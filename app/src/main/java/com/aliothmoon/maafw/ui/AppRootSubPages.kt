@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,6 +20,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import org.koin.androidx.compose.koinViewModel
 import androidx.navigation.NamedNavArgument
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraphBuilder
@@ -142,13 +146,15 @@ internal fun NavGraphBuilder.registerAppSubPages(
     scope: CoroutineScope,
     viewModel: SessionViewModel,
     scheduleViewModel: ScheduleViewModel,
-    islandMapViewModel: IslandMapViewModel,
+    projectReady: () -> Boolean,
+    pendingExpandMapIslandId: () -> String?,
+    onConsumePendingExpandMapIslandId: () -> Unit,
     openWakeUnlock: () -> Unit,
     onOpenBlueprintManager: () -> Unit,
     backendMode: () -> String,
     activeVirtualDisplayId: () -> Int,
     isFloatingMinimapActive: () -> Boolean,
-    onToggleFloatingMinimap: (Boolean) -> Unit,
+    onToggleFloatingMinimap: (Boolean, String?) -> Unit,
     onRunMapTask: (String) -> Unit,
 ) {
     subPage(
@@ -288,6 +294,20 @@ internal fun NavGraphBuilder.registerAppSubPages(
     }
     subPage(Routes.ISLAND_MAP_EDITOR) {
         val context = LocalContext.current
+        // 与 TasksQuickToolsTab 共享 Activity 级 IslandMapViewModel，但仅在真正进入地图页面时按需实例化
+        val vmOwner = (context.findActivity() as? ViewModelStoreOwner)
+            ?: checkNotNull(LocalViewModelStoreOwner.current)
+        val islandMapViewModel: IslandMapViewModel = koinViewModel(viewModelStoreOwner = vmOwner)
+        val isProjectReady = projectReady()
+        val pendingIslandId = pendingExpandMapIslandId()
+        LaunchedEffect(islandMapViewModel, isProjectReady, pendingIslandId) {
+            if (!pendingIslandId.isNullOrBlank()) {
+                islandMapViewModel.selectIsland(pendingIslandId)
+                onConsumePendingExpandMapIslandId()
+            } else {
+                islandMapViewModel.ensureLoaded(projectReady = isProjectReady)
+            }
+        }
         // 快照发起 SAF 导出时的目标 islandId，防选择器期间异步换岛或重建后写错岛
         var pendingExportIslandId by rememberSaveable { mutableStateOf<String?>(null) }
         val exportMapLauncher = rememberLauncherForActivityResult(
@@ -325,7 +345,11 @@ internal fun NavGraphBuilder.registerAppSubPages(
             backendMode = backendMode(),
             activeVirtualDisplayId = activeVirtualDisplayId(),
             isFloatingMinimapActive = isFloatingMinimapActive(),
-            onToggleFloatingMinimap = onToggleFloatingMinimap,
+            onToggleFloatingMinimap = { enable ->
+                val latestMap = islandMapViewModel.uiState.value
+                val targetId = latestMap.selectedIslandId ?: latestMap.islands.firstOrNull()?.islandId
+                onToggleFloatingMinimap(enable, targetId)
+            },
             onRunInitMap = { onRunMapTask(TASK_ISLAND_MAP_INIT) },
             onRunUpdateMap = { onRunMapTask(TASK_ISLAND_MAP_UPDATE) },
             onRequestExportZip = { islandId ->

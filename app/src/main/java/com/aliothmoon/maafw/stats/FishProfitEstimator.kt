@@ -481,6 +481,9 @@ class FishProfitEstimator private constructor(
         @Volatile
         private var cachedAssetEstimator: FishProfitEstimator? = null
 
+        /** 纯内存读取已缓存测算器；未加载时返回 [EMPTY]，不触发任何资产 I/O（供 Compose 首帧零阻塞占位）。 */
+        fun cachedOrEmpty(): FishProfitEstimator = cachedAssetEstimator ?: EMPTY
+
         /** 从纯 JSON 文本构造测算器，用于离线单测与资产加载核心路径。 */
         fun fromJson(rawJson: String): FishProfitEstimator {
             if (rawJson.isBlank()) return EMPTY

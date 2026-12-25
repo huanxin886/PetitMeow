@@ -163,7 +163,7 @@ class SessionViewModel(
         settingsState,
     ) { project, config, runner, privileged, settings ->
         stateAssembler.buildUiState(project, config, runner, privileged, settings)
-    }.flowOn(MaaDispatchers.Default) // resolve 属重计算，不占用主线程
+    }
         .combine(permissionGateway.watchdogState) { base, wd -> base.copy(watchdogState = wd) }
         .combine(piInstall.state) { base, install -> base.copy(piInstallState = install) }
         .combine(welcomePrompt) { base, welcome -> base.copy(welcomePrompt = welcome) }
@@ -213,6 +213,8 @@ class SessionViewModel(
                 )
             }
         }
+        // flowOn 置于全部 13 层 combine 之后，确保 buildUiState 与全部合流派生均运行于后台默认调度器，不占用主线程
+        .flowOn(MaaDispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,

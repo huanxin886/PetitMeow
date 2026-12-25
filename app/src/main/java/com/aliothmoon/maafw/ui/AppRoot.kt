@@ -53,14 +53,13 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskCatalogItem
 import com.aliothmoon.maafw.domain.ThemeMode
-import com.aliothmoon.maafw.map.IslandMapViewModel
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverContent
 import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
-import com.aliothmoon.maafw.privileged.callWithTimeout
+import com.aliothmoon.maafw.privileged.VirtualDisplayIdTracker
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.isBusy
@@ -95,9 +94,7 @@ import com.aliothmoon.maafw.ui.tasks.FullscreenPreview
 import com.aliothmoon.maafw.ui.tasks.TasksScreen
 import com.aliothmoon.maafw.ui.tasks.rememberMovablePreview
 import com.aliothmoon.maafw.wallpaper.WallpaperStore
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
@@ -109,11 +106,11 @@ fun AppRoot(
     viewModel: SessionViewModel = koinInject(),
     scheduleViewModel: ScheduleViewModel = koinViewModel(),
     settingsViewModel: SettingsViewModel = koinViewModel(),
-    islandMapViewModel: IslandMapViewModel = koinViewModel(),
     overlayController: OverlayController = koinInject(),
     floatingMinimapController: FloatingMinimapController = koinInject(),
     floatingMinimapNavigator: FloatingMinimapNavigator = koinInject(),
     servicePort: PrivilegedServicePort = koinInject(),
+    virtualDisplayTracker: VirtualDisplayIdTracker = koinInject(),
     screenSaverManager: ScreenSaverOverlayManager = koinInject(),
     pureBlackScreensaverManager: PureBlackScreensaverManager = koinInject(),
     searchNavigator: SettingSearchNavigator = koinInject(),
@@ -123,10 +120,10 @@ fun AppRoot(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val scheduleState by scheduleViewModel.uiState.collectAsStateWithLifecycle()
     val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
-    val islandMapState by islandMapViewModel.uiState.collectAsStateWithLifecycle()
     val announcementState by announcementRepository.uiState.collectAsStateWithLifecycle()
     val isFloatingMinimapActive by floatingMinimapController.isShowing.collectAsStateWithLifecycle()
     val blackScreensaverFallback by pureBlackScreensaverManager.inAppFallbackActive.collectAsStateWithLifecycle()
+    val activeVirtualDisplayId by virtualDisplayTracker.activeDisplayId.collectAsStateWithLifecycle()
     // 触点与运行日志各自单独一条流，不并进 SessionUiState（见 SessionViewModel）
     // 刻意不用 by 解构：在这一层读就等于让整棵树跟着触摸与日志频率重组，
     // 往下传取值函数，读推迟到真正显示它们的叶子
@@ -242,15 +239,24 @@ fun AppRoot(
 
         val context = LocalContext.current
         val backendMode = PetitAgentEnv.backendModeValue(state.remoteAccess.configuredBackend)
-        var activeVirtualDisplayId by remember { mutableIntStateOf(DefaultDisplayConfig.DISPLAY_NONE) }
         var hadActiveVirtualDisplay by remember { mutableStateOf(false) }
+        var lastSyncedVirtualDisplayId by remember { mutableIntStateOf(DefaultDisplayConfig.DISPLAY_NONE) }
+        var pendingExpandMapIslandId by remember { mutableStateOf<String?>(null) }
         val isMapUiVisible = currentRoute == Routes.ISLAND_MAP_EDITOR ||
             (pagerState.settledPage == TopDestination.Tasks.ordinal && !onSubPage)
+        val needsVirtualDisplayPolling = isMapUiVisible || isFloatingMinimapActive || previewFullscreen
 
-        // PI 解包就绪后刷新一次岛屿缓存列表，避免冷启动首帧 installedDir() 尚未提交
-        LaunchedEffect(state.projectState is ProjectState.Ready) {
-            if (state.projectState is ProjectState.Ready) {
-                islandMapViewModel.refreshIslands()
+        // 复用进程级 VirtualDisplayIdTracker 单一数据源，彻底消除 AppRoot 与 MaaFwApp 的双重 AIDL 轮询
+        DisposableEffect(virtualDisplayTracker, needsVirtualDisplayPolling) {
+            virtualDisplayTracker.setPollingRequired(
+                VirtualDisplayIdTracker.OWNER_APP_ROOT,
+                needsVirtualDisplayPolling,
+            )
+            onDispose {
+                virtualDisplayTracker.setPollingRequired(
+                    VirtualDisplayIdTracker.OWNER_APP_ROOT,
+                    false,
+                )
             }
         }
 
@@ -265,55 +271,27 @@ fun AppRoot(
             }
         }
 
-        // 跟踪后台虚拟屏 displayId 并实时执行浮窗隔离：无障碍或虚拟屏停止时立即撤窗
+        // 响应单一虚拟屏 ID 数据源变化：同步预览坐标源与历史活跃标记（悬浮小地图隔离已由 MaaFwApp 进程级统一守护）
         LaunchedEffect(
             state.remoteAccess.configuredBackend,
             state.privilegedServiceConnected,
             state.runMode,
-            state.runner.phase,
-            state.watchdogState,
-            isMapUiVisible,
-            isFloatingMinimapActive,
+            activeVirtualDisplayId,
             previewFullscreen,
         ) {
-            if (state.remoteAccess.configuredBackend == RemoteBackend.ACCESSIBILITY || !state.privilegedServiceConnected) {
-                activeVirtualDisplayId = DefaultDisplayConfig.DISPLAY_NONE
-                hadActiveVirtualDisplay = false
-                floatingMinimapController.enforceIsolation(backendMode, activeVirtualDisplayId)
-                return@LaunchedEffect
-            }
-            if (state.runMode != RunMode.BACKGROUND) {
+            if (state.remoteAccess.configuredBackend == RemoteBackend.ACCESSIBILITY ||
+                !state.privilegedServiceConnected ||
+                state.runMode != RunMode.BACKGROUND
+            ) {
                 hadActiveVirtualDisplay = false
             }
-            while (isActive) {
-                val vdId = servicePort.callWithTimeout(2.seconds) { it.virtualDisplayId }
-                    ?: DefaultDisplayConfig.DISPLAY_NONE
-                val vdChanged = vdId != activeVirtualDisplayId
-                activeVirtualDisplayId = vdId
-                if (vdId > 0) {
-                    hadActiveVirtualDisplay = true
-                }
-                if (vdChanged || previewFullscreen) {
-                    viewModel.resyncPreviewCoordinateSource()
-                }
-                floatingMinimapController.enforceIsolation(backendMode, vdId)
-                if (!isMapUiVisible && !isFloatingMinimapActive && !previewFullscreen) break
-                delay(2_000L)
+            if (activeVirtualDisplayId > 0) {
+                hadActiveVirtualDisplay = true
             }
-        }
-
-        // 任务页可见且正在运行时轮询小地图位姿（编辑器页由 IslandMapEditorScreen 自己管理）
-        val pollOnTasksTab = pagerState.settledPage == TopDestination.Tasks.ordinal &&
-            !onSubPage &&
-            state.runner.phase.isBusy
-        LaunchedEffect(currentRoute, pollOnTasksTab) {
-            if (currentRoute == Routes.ISLAND_MAP_EDITOR) return@LaunchedEffect
-            if (pollOnTasksTab) {
-                // 等待编辑器退场转场完成后的 DisposableEffect.onDispose，防止刚开启就被停掉
-                delay(400L)
-                islandMapViewModel.startLivePolling()
-            } else {
-                islandMapViewModel.stopLivePolling()
+            val vdChanged = activeVirtualDisplayId != lastSyncedVirtualDisplayId
+            lastSyncedVirtualDisplayId = activeVirtualDisplayId
+            if (vdChanged || previewFullscreen) {
+                viewModel.resyncPreviewCoordinateSource()
             }
         }
 
@@ -344,12 +322,12 @@ fun AppRoot(
         val openAnnouncements: () -> Unit = {
             navController.navigate(Routes.ANNOUNCEMENTS) { launchSingleTop = true }
         }
-        val toggleFloatingMinimap: (Boolean) -> Unit = { enable ->
+        val toggleFloatingMinimap: (Boolean, String?) -> Unit = { enable, targetIslandId ->
             toggleFloatingMinimapOverlay(
                 enable = enable,
                 context = context,
                 viewModel = viewModel,
-                islandMapViewModel = islandMapViewModel,
+                targetIslandId = targetIslandId,
                 floatingMinimapController = floatingMinimapController,
                 activeVirtualDisplayId = activeVirtualDisplayId,
             )
@@ -378,13 +356,17 @@ fun AppRoot(
             viewModel = viewModel,
             scheduleViewModel = scheduleViewModel,
             settingsViewModel = settingsViewModel,
-            islandMapViewModel = islandMapViewModel,
             overlayController = overlayController,
             floatingMinimapNavigator = floatingMinimapNavigator,
             screenSaverManager = screenSaverManager,
             pureBlackScreensaverManager = pureBlackScreensaverManager,
             onShowExportSheet = { exportSheetVisible = true },
-            onOpenMapEditor = openMapEditor,
+            onOpenMapEditor = { islandId ->
+                if (!islandId.isNullOrBlank()) {
+                    pendingExpandMapIslandId = islandId
+                }
+                openMapEditor()
+            },
             onShowDiagnostics = { diagnosticsDialog = it },
             onConfirmCloseTargetApp = { confirmCloseTargetApp = true },
             onRequestRunLog = { runLogRequest++ },
@@ -493,14 +475,15 @@ fun AppRoot(
                                             stateProvider = { state },
                                             activeVirtualDisplayId = activeVirtualDisplayId,
                                             hadActiveVirtualDisplay = { hadActiveVirtualDisplay },
-                                            onVirtualDisplayIdUpdated = { activeVirtualDisplayId = it },
+                                            onVirtualDisplayIdUpdated = {
+                                                virtualDisplayTracker.publishObservedDisplayId(it)
+                                            },
                                             onMarkHadActiveVirtualDisplay = { hadActiveVirtualDisplay = true },
                                             onEnterFullscreen = { previewFullscreen = true },
                                         )
                                     },
                                     onExportLogs = { exportSheetVisible = true },
                                     onIntent = viewModel::onIntent,
-                                    islandMapState = islandMapState,
                                     backendMode = backendMode,
                                     activeVirtualDisplayId = activeVirtualDisplayId,
                                     isFloatingMinimapActive = isFloatingMinimapActive,
@@ -606,7 +589,9 @@ fun AppRoot(
                                 scope = scope,
                                 viewModel = viewModel,
                                 scheduleViewModel = scheduleViewModel,
-                                islandMapViewModel = islandMapViewModel,
+                                projectReady = { state.projectState is ProjectState.Ready },
+                                pendingExpandMapIslandId = { pendingExpandMapIslandId },
+                                onConsumePendingExpandMapIslandId = { pendingExpandMapIslandId = null },
                                 openWakeUnlock = openWakeUnlock,
                                 onOpenBlueprintManager = { showBlueprintPackSheet = true },
                                 backendMode = { PetitAgentEnv.backendModeValue(state.remoteAccess.configuredBackend) },

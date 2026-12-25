@@ -108,6 +108,7 @@ data class IslandMapUiState(
 class IslandMapViewModel(
     private val repository: IslandMapRepository,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    autoLoadOnInit: Boolean = true,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(IslandMapUiState())
@@ -126,9 +127,31 @@ class IslandMapViewModel(
     private var watermarkReady = false
     private var siblingWatermarkUpdatedAtMs = 0L
     private var siblingWatermarkMtimeMs = Long.MIN_VALUE
+    private var hasLoadedOnce = false
+    private var loadedWithProjectReady = false
 
     init {
-        refreshIslands()
+        if (autoLoadOnInit) {
+            refreshIslands()
+        }
+    }
+
+    /**
+     * 幂等按需加载岛屿缓存列表，供延迟下沉到地图/快捷工具页的宿主调用：
+     * - 首次进入时触发单次加载；
+     * - 若首次加载时尚未完成 PI 解包导致列表为空，待 `projectReady == true` 后补刷一次；
+     * - 已就绪且已加载过时绝不重复刷盘解码全景图。
+     */
+    fun ensureLoaded(projectReady: Boolean = true) {
+        if (!hasLoadedOnce) {
+            loadedWithProjectReady = projectReady
+            refreshIslands()
+            return
+        }
+        if (projectReady && !loadedWithProjectReady && _uiState.value.islands.isEmpty()) {
+            loadedWithProjectReady = true
+            refreshIslands()
+        }
     }
 
     fun setAutoFollowActiveIsland(enabled: Boolean) {
@@ -136,6 +159,7 @@ class IslandMapViewModel(
     }
 
     fun refreshIslands(preferredIslandId: String? = null) {
+        hasLoadedOnce = true
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             _uiState.update {
