@@ -91,6 +91,7 @@ class DisplayManagerRefreshRateTest {
 
     @After
     fun tearDown() {
+        DisplayManager.setExperimentalRefreshRateHz(0f)
         unmockkStatic(Ln::class)
     }
 
@@ -241,5 +242,58 @@ class DisplayManagerRefreshRateTest {
         assertEquals(60f, result.requestedRefreshRate, 0.001f)
         assertNotNull(result.fallbackReason)
         assertTrue(result.fallbackReason!!.startsWith("downgraded_from_120hz:"))
+    }
+
+    @Test
+    fun `experimental refresh rate hook defaults strictly to 60Hz and safely supports 30Hz override with 60Hz fallback`() {
+        assertEquals(60f, DisplayManager.VD_REQUESTED_REFRESH_RATE_HZ, 0.001f)
+        assertEquals(0f, DisplayManager.getExperimentalRefreshRateHz(), 0.001f)
+        assertEquals(60f, DisplayManager.resolveRequestedRefreshRate(120f, false), 0.001f)
+        assertEquals(120f, DisplayManager.resolveRequestedRefreshRate(120f, true), 0.001f)
+
+        // 非法或越界实验值必须忽略并回退默认 60Hz
+        DisplayManager.setExperimentalRefreshRateHz(Float.NaN)
+        assertEquals(0f, DisplayManager.getExperimentalRefreshRateHz(), 0.001f)
+        assertEquals(60f, DisplayManager.resolveRequestedRefreshRate(60f, false), 0.001f)
+        DisplayManager.setExperimentalRefreshRateHz(5f)
+        assertEquals(0f, DisplayManager.getExperimentalRefreshRateHz(), 0.001f)
+        DisplayManager.setExperimentalRefreshRateHz(240f)
+        assertEquals(0f, DisplayManager.getExperimentalRefreshRateHz(), 0.001f)
+
+        // 显式指定 30Hz 实验钩子生效
+        DisplayManager.setExperimentalRefreshRateHz(30f)
+        assertEquals(30f, DisplayManager.getExperimentalRefreshRateHz(), 0.001f)
+        assertEquals(30f, DisplayManager.resolveRequestedRefreshRate(120f, false), 0.001f)
+
+        val vd30 = mockk<VirtualDisplay>()
+        val ok30 = DisplayManager.createVirtualDisplayWithRefreshRateFallback(
+            AndroidVersions.API_35_ANDROID_15,
+            30f,
+            { vd30 },
+            { error("60Hz fallback not needed when 30Hz succeeds") },
+            { error("legacy fallback not needed when 30Hz succeeds") },
+        )
+        assertSame(vd30, ok30.virtualDisplay)
+        assertEquals("config_builder_30hz", ok30.creationPath)
+        assertEquals(30f, ok30.requestedRefreshRate, 0.001f)
+        assertNull(ok30.fallbackReason)
+
+        // 若 ROM 拒绝 30Hz，自动降级回 60Hz ConfigBuilder 而非退化到旧 6 参接口
+        val vd60 = mockk<VirtualDisplay>()
+        val fallback = DisplayManager.createVirtualDisplayWithRefreshRateFallback(
+            AndroidVersions.API_35_ANDROID_15,
+            30f,
+            { throw IllegalArgumentException("30Hz unsupported") },
+            { vd60 },
+            { error("legacy fallback should not be called when 60Hz succeeds") },
+        )
+        assertSame(vd60, fallback.virtualDisplay)
+        assertEquals(DisplayManager.VD_CREATE_PATH_CONFIG_BUILDER_60HZ, fallback.creationPath)
+        assertEquals(60f, fallback.requestedRefreshRate, 0.001f)
+        assertTrue(fallback.fallbackReason!!.startsWith("downgraded_from_30hz:"))
+
+        // 清除覆盖后恢复默认 60Hz
+        DisplayManager.setExperimentalRefreshRateHz(0f)
+        assertEquals(60f, DisplayManager.resolveRequestedRefreshRate(60f, false), 0.001f)
     }
 }

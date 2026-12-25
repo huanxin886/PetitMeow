@@ -32,8 +32,11 @@ public final class DisplayManager {
     public static final String VD_CREATE_PATH_CONFIG_BUILDER_60HZ = "config_builder_60hz";
     public static final String VD_CREATE_PATH_LEGACY_6ARG_FALLBACK = "legacy_6arg_fallback";
     public static final float VD_REQUESTED_REFRESH_RATE_HZ = 60f;
+    public static final float VD_MIN_EXPERIMENTAL_REFRESH_RATE_HZ = 15f;
     public static final float VD_MAX_BOOST_REFRESH_RATE_HZ = 120f;
     private static final float HIGH_REFRESH_PANEL_MIN_HZ = 90f;
+    // 可选实验刷新率覆盖（0f 表示关闭，严格维持默认 60f，仅用于后续 30Hz vs 60Hz 真机对比实验）
+    private static volatile float experimentalRefreshRateOverrideHz = 0f;
     private static final String VIRTUAL_DISPLAY_CONFIG_CLASS = "android.hardware.display.VirtualDisplayConfig";
     private static final String VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS =
             "android.hardware.display.VirtualDisplayConfig$Builder";
@@ -271,11 +274,46 @@ public final class DisplayManager {
     }
 
     /**
+     * 设置或清除可选虚拟屏实验刷新率钩子（仅用于真机 30Hz vs 60Hz 对比实验）；
+     * 默认 0f（关闭），传入 <= 0、NaN 或越界值均清零并严格保持 60Hz 默认行为。
+     */
+    public static void setExperimentalRefreshRateHz(float refreshRateHz) {
+        if (isValidExperimentalRefreshRate(refreshRateHz)) {
+            experimentalRefreshRateOverrideHz = refreshRateHz;
+        } else {
+            experimentalRefreshRateOverrideHz = 0f;
+        }
+    }
+
+    /** 返回当前实验刷新率覆盖值；0f 表示未启用实验覆盖（走默认 60Hz 逻辑）。 */
+    public static float getExperimentalRefreshRateHz() {
+        return experimentalRefreshRateOverrideHz;
+    }
+
+    private static boolean isValidExperimentalRefreshRate(float refreshRateHz) {
+        return Float.isFinite(refreshRateHz)
+                && refreshRateHz >= VD_MIN_EXPERIMENTAL_REFRESH_RATE_HZ
+                && refreshRateHz <= VD_MAX_BOOST_REFRESH_RATE_HZ;
+    }
+
+    /**
      * 根据主屏刷新率与焦点增强开关推导 API 34+ VirtualDisplayConfig.Builder 请求刷新率：
-     * - 默认关闭增强时固定请求 60Hz（稳定省电）；
+     * - 未设置实验覆盖且关闭增强时严格固定请求 60Hz（默认行为不变）；
      * - 开启焦点增强且主屏为 >=90Hz 高刷 LTPO 屏时，按主屏能力请求上限 120Hz，避免 VRR 后台降分频锁 15 帧。
      */
     public static float resolveRequestedRefreshRate(float primaryRefreshRateHz, boolean focusBoostEnabled) {
+        return resolveRequestedRefreshRate(
+                primaryRefreshRateHz, focusBoostEnabled, experimentalRefreshRateOverrideHz);
+    }
+
+    /** 可显式传入实验覆盖刷新率（[15f, 120f]）的重载；0f 或非法值严格回退默认 60Hz 策略。 */
+    public static float resolveRequestedRefreshRate(
+            float primaryRefreshRateHz,
+            boolean focusBoostEnabled,
+            float experimentalOverrideHz) {
+        if (isValidExperimentalRefreshRate(experimentalOverrideHz)) {
+            return experimentalOverrideHz;
+        }
         if (!focusBoostEnabled) {
             return VD_REQUESTED_REFRESH_RATE_HZ;
         }
@@ -330,7 +368,7 @@ public final class DisplayManager {
                         surface,
                         flags,
                         safeRate),
-                safeRate > VD_REQUESTED_REFRESH_RATE_HZ
+                Math.round(safeRate) != Math.round(VD_REQUESTED_REFRESH_RATE_HZ)
                         ? () -> createVirtualDisplayViaConfigReflection(
                                 dm,
                                 VIRTUAL_DISPLAY_CONFIG_CLASS,
@@ -419,8 +457,9 @@ public final class DisplayManager {
                 }
             }
 
-            // 高刷（>60Hz）建屏失败时降级重试 60Hz，并如实记录实际生效路径与降级原因，绝不伪报高刷
-            if (requestedRefreshRate > VD_REQUESTED_REFRESH_RATE_HZ && fallback60HzCreator != null) {
+            // 非 60Hz（如 120Hz 高刷或 30Hz 实验档）建屏失败时先回退重试 60Hz，如实记录生效路径与原因
+            if (Math.round(requestedRefreshRate) != Math.round(VD_REQUESTED_REFRESH_RATE_HZ)
+                    && fallback60HzCreator != null) {
                 String highRateFailure = fallbackReason;
                 try {
                     VirtualDisplay vd60 = fallback60HzCreator.create();
