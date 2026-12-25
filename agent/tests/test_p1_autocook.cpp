@@ -20,6 +20,7 @@
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
+#include "../src/tasks/craft_shop/cooking_skip_controller.hpp"
 
 namespace fs = std::filesystem;
 
@@ -1927,6 +1928,233 @@ PETIT_TEST(AutoCookNoSlotsFadeRecoveryOffsetBandAndFailureStatus) {
             EXPECT_EQ(res.stop_reason, std::string("ingredients_exhausted"));
             EXPECT_TRUE(elapsed_transition >= elapsed_steady + 0.50);
         }
+    }
+}
+
+PETIT_TEST(AutoCookQuantityBubbleYellowBrownAndMissingReadNoRepeatPr1687) {
+    const auto assets720 = load_assets(false);
+    const auto assets1080 = load_assets(true);
+
+    struct FixedOcr final : public petit::IOcrProvider {
+        explicit FixedOcr(std::string t) : text(std::move(t)) {}
+        std::string text;
+        int calls = 0;
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+            ++calls;
+            return {petit::OcrHit{text, roi, 0.98}};
+        }
+    };
+
+    // 1. 720p 与 1080p 原生比例：滑块 2 份处的亮黄气泡紧邻黄棕色背景 (100,151,194)，
+    // 高饱和优先筛选必须干净分离气泡并读出 2，不被黄棕背景粘连成超宽 (>90px) 连通域。
+    for (bool is_1080 : {false, true}) {
+        const auto& a = is_1080 ? assets1080 : assets720;
+        const double sc = is_1080 ? 1.5 : 1.0;
+        const int fw = is_1080 ? 1920 : 1280;
+        const int fh = is_1080 ? 1080 : 720;
+        petit::CoordMapper mapper(fw, fh);
+        petit::Image frame(fw, fh, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(46, 52, 58);
+        blit_image(frame, a.start_btn, static_cast<int>(std::lround(1052.0 * sc)),
+                   static_cast<int>(std::lround(632.0 * sc)));
+        // 紧贴气泡左侧铺大片黄棕干扰背景 (100, 151, 194)：HSV 约 H=18, S=123, V=194（过低档、被高档排除）。
+        frame.fill_rect_bgr(
+            petit::Rect{static_cast<int>(std::lround(740.0 * sc)),
+                        static_cast<int>(std::lround(616.0 * sc)),
+                        static_cast<int>(std::lround(72.0 * sc)),
+                        static_cast<int>(std::lround(24.0 * sc))},
+            100, 151, 194);
+        // 气泡本体紧邻黄棕背景右侧 (812..846)，总拼接宽度 106 > 90，若未优先用高档必漏读。
+        frame.fill_rect_bgr(
+            petit::Rect{static_cast<int>(std::lround(812.0 * sc)),
+                        static_cast<int>(std::lround(616.0 * sc)),
+                        static_cast<int>(std::lround(34.0 * sc)),
+                        static_cast<int>(std::lround(24.0 * sc))},
+            40, 225, 250);
+
+        const auto btn = a.vision.detect_cook_button(frame.view(), mapper);
+        EXPECT_TRUE(btn.has_value() && btn->enabled);
+        const auto bubble = a.vision.detect_quantity_bubble(frame.view(), mapper, btn);
+        EXPECT_TRUE(bubble.has_value());
+        EXPECT_TRUE(bubble->readable);
+        EXPECT_TRUE(bubble->width_720 <= petit::MobileCookingVision::kCountBubbleMaxWidth720);
+        EXPECT_TRUE(bubble->area_720 >= petit::MobileCookingVision::kCountBubbleReadArea720);
+
+        FixedOcr ocr{"2"};
+        const auto qty = a.vision.read_batch_quantity(frame.view(), mapper, &ocr, btn);
+        EXPECT_TRUE(qty.has_value() && *qty == 2);
+        EXPECT_EQ(ocr.calls, 1);
+
+        // 纯暗淡超宽黄棕块（无亮黄气泡）：保留作为控件证据，但不可读 -> read_batch_quantity 返回 nullopt。
+        petit::Image faint_only(fw, fh, petit::PixelFormat::BGR24, 0);
+        faint_only.fill_bgr(46, 52, 58);
+        blit_image(faint_only, a.start_btn, static_cast<int>(std::lround(1052.0 * sc)),
+                   static_cast<int>(std::lround(632.0 * sc)));
+        faint_only.fill_rect_bgr(
+            petit::Rect{static_cast<int>(std::lround(720.0 * sc)),
+                        static_cast<int>(std::lround(616.0 * sc)),
+                        static_cast<int>(std::lround(115.0 * sc)),
+                        static_cast<int>(std::lround(22.0 * sc))},
+            100, 151, 194);
+        const auto faint_b = a.vision.detect_quantity_bubble(faint_only.view(), mapper, btn);
+        EXPECT_TRUE(faint_b.has_value());
+        EXPECT_FALSE(faint_b->readable);
+        EXPECT_FALSE(a.vision.read_batch_quantity(faint_only.view(), mapper, &ocr, btn).has_value());
+    }
+
+    // 2. #1687 漏读份数后绝不重复加量（完整复刻上游 3 组读数序列）
+    {
+        struct Case {
+            std::vector<std::optional<int>> counts;
+            std::optional<int> expected;
+            int expected_plus_clicks;
+        };
+        const std::vector<Case> cases = {
+            {{std::nullopt, 2}, 2, 0},
+            {{std::nullopt, std::nullopt, 1, std::nullopt, 2}, 2, 1},
+            {{std::nullopt, std::nullopt, 1, std::nullopt, std::nullopt}, std::nullopt, 1},
+        };
+
+        petit::CoordMapper mapper(1280, 720);
+        const petit::Image main_frame = make_main_cook_frame(
+            assets720,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            /*plus_enabled=*/true);
+        const auto init_btn = assets720.vision.detect_cook_button(main_frame.view(), mapper);
+        EXPECT_TRUE(init_btn.has_value() && init_btn->enabled);
+
+        for (const auto& tc : cases) {
+            FakeClock clock;
+            MockTouch touch_backend;
+            petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            LambdaFrameSource frames([&]() { return main_frame.clone(); });
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+
+            std::size_t read_idx = 0;
+            auto reader = [&](const petit::ImageView&, const petit::CookStartButtonHit&) -> std::optional<int> {
+                if (read_idx < tc.counts.size()) {
+                    return tc.counts[read_idx++];
+                }
+                return std::nullopt;
+            };
+            auto has_bar = [](const petit::ImageView&, const petit::CookStartButtonHit&) { return true; };
+
+            const auto res = petit::detail::cook::set_batch_quantity(
+                ctx, assets720.vision, main_frame.clone(), *init_btn, /*target=*/2, /*click_delay_s=*/0.05,
+                reader, has_bar);
+            EXPECT_EQ(res.count.has_value(), tc.expected.has_value());
+            if (tc.expected.has_value() && res.count.has_value()) {
+                EXPECT_EQ(*res.count, *tc.expected);
+            }
+            const petit::Point plus_pt = mapper.map_point(petit::MobileCookingVision::kQuantityPlusPoint720);
+            int plus_clicks = 0;
+            for (const auto& pt : touch_backend.clicks) {
+                if (near_pt(pt, plus_pt.x, plus_pt.y, 16)) ++plus_clicks;
+            }
+            EXPECT_EQ(plus_clicks, tc.expected_plus_clicks);
+        }
+    }
+
+    // 3. 最多 3 轮、总点击 <= 12 封顶，以及单锅材料上限早停（+ 不再推动份数即停）
+    {
+        petit::CoordMapper mapper(1280, 720);
+        const petit::Image main_frame = make_main_cook_frame(
+            assets720,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            /*plus_enabled=*/true);
+        const auto init_btn = assets720.vision.detect_cook_button(main_frame.view(), mapper);
+        EXPECT_TRUE(init_btn.has_value() && init_btn->enabled);
+
+        // 3a: 始终卡在 5 份且目标为 1（- 永远不生效）-> 3 轮 * 4 次 = 12 次封顶
+        {
+            FakeClock clock;
+            MockTouch touch_backend;
+            petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            LambdaFrameSource frames([&]() { return main_frame.clone(); });
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+
+            const auto res = petit::detail::cook::set_batch_quantity(
+                ctx, assets720.vision, main_frame.clone(), *init_btn, /*target=*/1, /*click_delay_s=*/0.02,
+                [](const petit::ImageView&, const petit::CookStartButtonHit&) { return std::optional<int>(5); },
+                [](const petit::ImageView&, const petit::CookStartButtonHit&) { return true; });
+            EXPECT_EQ(res.clicks, petit::MobileCookingVision::kQuantityMaxClicks);
+            EXPECT_EQ(static_cast<int>(touch_backend.clicks.size()), petit::MobileCookingVision::kQuantityMaxClicks);
+        }
+
+        // 3b: 材料最多只允许 3 份 -> 读 3 后点 2 次 + 仍为 3，立即早停不再继续补点
+        {
+            FakeClock clock;
+            MockTouch touch_backend;
+            petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            LambdaFrameSource frames([&]() { return main_frame.clone(); });
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+
+            const auto res = petit::detail::cook::set_batch_quantity(
+                ctx, assets720.vision, main_frame.clone(), *init_btn, /*target=*/5, /*click_delay_s=*/0.02,
+                [](const petit::ImageView&, const petit::CookStartButtonHit&) { return std::optional<int>(3); },
+                [](const petit::ImageView&, const petit::CookStartButtonHit&) { return true; });
+            EXPECT_TRUE(res.count.has_value() && *res.count == 3);
+            EXPECT_EQ(res.clicks, 2);
+        }
+    }
+
+    // 4. 端到端 run_auto_cook_task：黄棕背景上已为 2 份且 target_batch=2 -> 0 次加减量点击直接完成 1 轮。
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        FixedOcr ocr{"2"};
+
+        petit::Image main_frame = make_main_cook_frame(
+            assets720,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            /*plus_enabled=*/true);
+        main_frame.fill_rect_bgr(petit::Rect{740, 616, 72, 24}, 100, 151, 194);
+        main_frame.fill_rect_bgr(petit::Rect{812, 616, 34, 24}, 40, 225, 250);
+        const petit::Image reward_frame = make_reward_frame(assets720);
+
+        enum class Scene { Main, Reward };
+        Scene scene = Scene::Main;
+        touch_backend.on_click = [&](int x, int y) {
+            if (scene == Scene::Main && near_pt({x, y}, 1142, 653, 80)) {
+                scene = Scene::Reward;
+            } else if (scene == Scene::Reward) {
+                scene = Scene::Main;
+            }
+        };
+        LambdaFrameSource frames([&]() { return (scene == Scene::Main) ? main_frame.clone() : reward_frame.clone(); });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        auto cfg = fast_cfg();
+        cfg.auto_max_batch = true;
+        cfg.target_batch = 2;
+        cfg.max_rounds = 1;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets720.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+        EXPECT_EQ(res.quantity_clicks, 0);
     }
 }
 

@@ -52,6 +52,7 @@ struct AutoCookTaskConfig {
     CookMode mode = CookMode::AutoCook;
     CookMaxQuality max_quality = CookMaxQuality::Blue;
     bool auto_max_batch = true; // 每轮自动点「+」拉满至最大数量（最多 5 份）
+    int target_batch = 0;       // 0 表示沿用 auto_max_batch（拉满 5 份）；1..5 表示精确目标份数（#1687）
     int max_rounds = 0;         // [0, 9999]，0 表示不限轮数
     bool has_explicit_max_rounds = false;
     bool use_custom_rounds = false;
@@ -139,6 +140,22 @@ struct QuantityPlusButtonHit {
     double contrast = 0.0;
     double diag_v = 0.0;
     double cross_v = 0.0;
+};
+
+// 数量滑块上方黄色份数气泡检测结果（#1687：双档饱和/亮度优先分离气泡与黄棕背景）。
+struct QuantityBubbleHit {
+    Rect box{};
+    Rect inner_ocr_box{};
+    int area_px = 0;
+    double area_720 = 0.0;
+    double width_720 = 0.0;
+    bool readable = false;
+};
+
+enum class BatchQuantityState {
+    None,
+    Read,
+    Unread,
 };
 
 struct MobileIngredientSlot {
@@ -242,6 +259,12 @@ public:
     static constexpr PointSpec kQuantityMinusPoint720{Anchor::BottomRight, -606.1, -57.8};
     static constexpr double kQuantityPlusRelDx720 = 111.2;
     static constexpr double kQuantityPlusRelDy720 = 9.1;
+    static constexpr int kCookMaxBatch = 5;
+    static constexpr int kQuantityMaxClicks = 12;
+    static constexpr int kQuantityPasses = 3;
+    static constexpr double kCountBubbleMinArea720 = 40.0;
+    static constexpr double kCountBubbleReadArea720 = 120.0;
+    static constexpr double kCountBubbleMaxWidth720 = 90.0;
 
     // 以 1280x720 实机拟合圆心 right_dx ≈ -87.0 为中心对称覆盖 ±8px 受控安全带（已实测大世界零误报），
     // 兼容真机轻度安全区/比例微偏移；内背景环收至 29..33px，距内描边(~35.9)与食材图标(~26..27)均留 >=2.5px 缓冲。
@@ -325,6 +348,18 @@ public:
         const CoordMapper& mapper,
         const std::optional<CookStartButtonHit>& cook_btn = std::nullopt,
         double horizontal_scale = 1.0) const;
+    // #1687：双档饱和/亮度检测数量条上方黄色份数气泡（优先 (S>=120,V>=210) 避免与黄棕背景粘连，再回落 (S>=90,V>=170)）。
+    std::optional<QuantityBubbleHit> detect_quantity_bubble(
+        const ImageView& frame,
+        const CoordMapper& mapper,
+        const std::optional<CookStartButtonHit>& cook_btn = std::nullopt) const;
+    // 对可读黄色气泡内框调用 OCR 解析当前份数 [1..5]；不可读或 OCR 缺失返回 nullopt。
+    std::optional<int> read_batch_quantity(
+        const ImageView& frame,
+        const CoordMapper& mapper,
+        IOcrProvider* ocr,
+        const std::optional<CookStartButtonHit>& cook_btn = std::nullopt) const;
+    static std::optional<int> parse_quantity_bubble_ocr_text(std::string_view text) noexcept;
     std::optional<HighQualityWarningHit> detect_high_quality_warning(
         const ImageView& frame,
         const CoordMapper& mapper,

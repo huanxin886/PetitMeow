@@ -122,6 +122,9 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
     if (const auto* v = o.find("auto_max_batch"); v && v->is_bool()) {
         cfg.auto_max_batch = v->as_bool();
     }
+    if (const auto* v = o.find("target_batch"); v != nullptr && v->is_number()) {
+        cfg.target_batch = std::clamp(v->as_int(0), 0, MobileCookingVision::kCookMaxBatch);
+    }
     if (const auto* v = o.find("use_custom_rounds"); v && v->is_bool()) {
         cfg.use_custom_rounds = v->as_bool();
     }
@@ -389,7 +392,8 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         const int row_tol = std::max(4, static_cast<int>(std::lround(MobileCookingVision::kSlotRowTolerance720 * ctx.mapper->scale())));
         int retries = 0;
         int clear_frames = 0;
-        bool adjust_batch = cfg.auto_max_batch;
+        bool adjust_batch = (cfg.auto_max_batch || cfg.target_batch > 0);
+        const int desired_batch = (cfg.target_batch > 0) ? cfg.target_batch : MobileCookingVision::kCookMaxBatch;
 
         while (!ctx.should_stop()) {
             const auto report = MobileCookingVision::inspect_slots(frame1.view(), *ctx.mapper, cfg.max_quality);
@@ -432,7 +436,8 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
             } else {
                 if (adjust_batch) {
                     adjust_batch = false;
-                    auto batch = maximize_batch_quantity(ctx, vision, std::move(frame1), *btn1, cfg.quantity_click_delay_s);
+                    auto batch = maximize_batch_quantity(
+                        ctx, vision, std::move(frame1), *btn1, cfg.quantity_click_delay_s, desired_batch);
                     res.quantity_clicks += batch.clicks;
                     if (ctx.should_stop()) break;
                     if (batch.capture_failed) {

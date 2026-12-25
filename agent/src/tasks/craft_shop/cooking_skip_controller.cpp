@@ -262,11 +262,178 @@ void dismiss_hq_warning(TaskContext& ctx,
     }
 }
 
+MaximizeBatchOutcome set_batch_quantity(TaskContext& ctx,
+                                        const MobileCookingVision& vision,
+                                        Image frame,
+                                        CookStartButtonHit btn,
+                                        int target,
+                                        double click_delay_s,
+                                        BatchQuantityReadFn quantity_reader,
+                                        BatchControlCheckFn has_bar_fn) {
+    MaximizeBatchOutcome out{};
+    out.frame = std::move(frame);
+    out.btn = btn;
+    const int clamped_target = std::clamp(target, 1, MobileCookingVision::kCookMaxBatch);
+    const double step_delay_s = std::max(0.0, click_delay_s);
+
+    auto check_has_bar = [&](const ImageView& fv, const CookStartButtonHit& cur_btn) -> bool {
+        if (has_bar_fn) return has_bar_fn(fv, cur_btn);
+        if (const auto bubble = vision.detect_quantity_bubble(fv, *ctx.mapper, cur_btn);
+            bubble.has_value() && bubble->area_720 >= MobileCookingVision::kCountBubbleMinArea720) {
+            return true;
+        }
+        return vision.detect_quantity_plus_button(fv, *ctx.mapper, cur_btn).has_value();
+    };
+    auto read_qty = [&](const ImageView& fv, const CookStartButtonHit& cur_btn) -> std::optional<int> {
+        if (quantity_reader) return quantity_reader(fv, cur_btn);
+        return vision.read_batch_quantity(fv, *ctx.mapper, ctx.ocr, cur_btn);
+    };
+
+    if (!check_has_bar(out.frame.view(), *out.btn)) {
+        out.count = 1;
+        out.state = BatchQuantityState::None;
+        return out;
+    }
+
+    std::optional<int> count = read_qty(out.frame.view(), *out.btn);
+    int passes = 0;
+    int done = 0;
+    int blind_steps = 0;
+    bool bar_vanished = false;
+
+    while (passes < MobileCookingVision::kQuantityPasses && done < MobileCookingVision::kQuantityMaxClicks) {
+        if (ctx.should_stop() || !out.btn.has_value() || !out.btn->enabled ||
+            (count.has_value() && *count == clamped_target)) {
+            break;
+        }
+        if (!count.has_value()) {
+            // #1687：漏读份数时先等一拍重拍重读，严禁直接沿用旧状态重复发点击。
+            if (step_delay_s > 0.0) {
+                ctx.clock->sleep_s(step_delay_s);
+            }
+            if (ctx.should_stop()) break;
+            auto cap = ctx.frames->capture();
+            if (!cap.ok()) {
+                out.capture_failed = true;
+                out.capture_error = cap.error;
+                out.btn = std::nullopt;
+                return out;
+            }
+            out.frame = std::move(cap.value);
+            if (auto hq = vision.detect_high_quality_warning(out.frame.view(), *ctx.mapper, false);
+                hq.has_value()) {
+                out.btn = std::nullopt;
+                out.hq_hit = hq;
+                return out;
+            }
+            out.btn = vision.detect_cook_button(out.frame.view(), *ctx.mapper);
+            if (!out.btn.has_value() || !out.btn->enabled) break;
+            if (!check_has_bar(out.frame.view(), *out.btn)) {
+                bar_vanished = true;
+                break;
+            }
+            count = read_qty(out.frame.view(), *out.btn);
+            if (count.has_value() && *count == clamped_target) {
+                break;
+            }
+        }
+
+        Point minus_pt = ctx.mapper->map_point(MobileCookingVision::kQuantityMinusPoint720);
+        Point plus_pt = ctx.mapper->map_point(MobileCookingVision::kQuantityPlusPoint720);
+        if (const auto plus_hit = vision.detect_quantity_plus_button(out.frame.view(), *ctx.mapper, out.btn);
+            plus_hit.has_value()) {
+            plus_pt = plus_hit->click_pt;
+        }
+
+        bool clicking_plus = false;
+        int times = 0;
+        if (count.has_value()) {
+            clicking_plus = (*count < clamped_target);
+            times = clicking_plus ? (clamped_target - *count) : (*count - clamped_target);
+        } else if (passes == 0) {
+            // 仅初始漏读允许盲退到底（退回 1 份）。
+            clicking_plus = false;
+            times = MobileCookingVision::kCookMaxBatch;
+        } else if (blind_steps > 0) {
+            // 仅在刚盲退到底后盲加一次目标增量。
+            clicking_plus = true;
+            times = blind_steps;
+        } else {
+            // #1687：已调整过且重看仍不可读，绝不基于动作前的旧读数重复加/减量。
+            break;
+        }
+
+        times = std::min(times, MobileCookingVision::kQuantityMaxClicks - done);
+        if (times <= 0) break;
+
+        const Point target_pt = clicking_plus ? plus_pt : minus_pt;
+        int sent_clicks = 0;
+        for (int k = 0; k < times; ++k) {
+            if (ctx.should_stop()) break;
+            (void)ctx.touch->click(target_pt.x, target_pt.y);
+            ++sent_clicks;
+            if (step_delay_s > 0.0) {
+                ctx.clock->sleep_s(step_delay_s);
+            }
+        }
+        ++passes;
+        done += sent_clicks;
+        out.clicks = done;
+        const bool sent_all = (sent_clicks == times);
+        blind_steps = (!count.has_value() && !clicking_plus && sent_all) ? (clamped_target - 1) : 0;
+        if (ctx.should_stop()) break;
+
+        auto cap = ctx.frames->capture();
+        if (!cap.ok()) {
+            out.capture_failed = true;
+            out.capture_error = cap.error;
+            out.btn = std::nullopt;
+            return out;
+        }
+        out.frame = std::move(cap.value);
+        if (auto hq = vision.detect_high_quality_warning(out.frame.view(), *ctx.mapper, false);
+            hq.has_value()) {
+            out.btn = std::nullopt;
+            out.hq_hit = hq;
+            return out;
+        }
+        out.btn = vision.detect_cook_button(out.frame.view(), *ctx.mapper);
+        if (!out.btn.has_value() || !out.btn->enabled) break;
+
+        const std::optional<int> before = count;
+        count = read_qty(out.frame.view(), *out.btn);
+        if (sent_all && clicking_plus && before.has_value() && count.has_value() &&
+            *count == *before && *count < clamped_target) {
+            // 点 + 后份数不再上升，说明当前食材库存已达单锅上限。
+            break;
+        }
+    }
+
+    out.count = count;
+    if (bar_vanished) {
+        out.state = BatchQuantityState::None;
+    } else {
+        out.state = count.has_value() ? BatchQuantityState::Read : BatchQuantityState::Unread;
+    }
+    return out;
+}
+
 MaximizeBatchOutcome maximize_batch_quantity(TaskContext& ctx,
                                              const MobileCookingVision& vision,
                                              Image frame,
                                              CookStartButtonHit btn,
-                                             double click_delay_s) {
+                                             double click_delay_s,
+                                             int target_batch) {
+    const int clamped_target = std::clamp(target_batch, 1, MobileCookingVision::kCookMaxBatch);
+    const auto init_bubble = vision.detect_quantity_bubble(frame.view(), *ctx.mapper, btn);
+    const bool has_bubble =
+        init_bubble.has_value() && init_bubble->area_720 >= MobileCookingVision::kCountBubbleMinArea720;
+    // 当存在 OCR 且检测到数量条气泡（或请求非拉满的精确份数 < 5）时，启用 #1687 读数闭环调节器防重复加量；
+    // 无 OCR 或旧合成画面仅含白色「+」按钮时，保留原有逐点至「+」消失的安全回退路径。
+    if ((ctx.ocr != nullptr && has_bubble) || clamped_target < MobileCookingVision::kCookMaxBatch) {
+        return set_batch_quantity(ctx, vision, std::move(frame), btn, clamped_target, click_delay_s);
+    }
+
     MaximizeBatchOutcome out{};
     out.frame = std::move(frame);
     out.btn = btn;

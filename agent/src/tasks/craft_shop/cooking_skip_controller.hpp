@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -90,20 +91,39 @@ struct MaximizeBatchOutcome {
     Image frame;
     std::optional<CookStartButtonHit> btn;
     int clicks = 0;
+    std::optional<int> count;
+    BatchQuantityState state = BatchQuantityState::Unread;
     std::optional<HighQualityWarningHit> hq_hit;
     bool capture_failed = false;
     std::string capture_error;
 };
 
+using BatchQuantityReadFn =
+    std::function<std::optional<int>(const ImageView&, const CookStartButtonHit&)>;
+using BatchControlCheckFn =
+    std::function<bool(const ImageView&, const CookStartButtonHit&)>;
+
 void dismiss_hq_warning(TaskContext& ctx,
                         const MobileCookingVision& vision,
                         const Point& cancel_pt);
+
+// #1687：按目标份数 [1..5] 调节数量条；漏读份数先等一拍重看，仅初始漏读允许一次盲退到底并盲加，
+// 绝不基于上一轮之前的旧读数重复发加/减量点击。
+[[nodiscard]] MaximizeBatchOutcome set_batch_quantity(TaskContext& ctx,
+                                                      const MobileCookingVision& vision,
+                                                      Image frame,
+                                                      CookStartButtonHit btn,
+                                                      int target,
+                                                      double click_delay_s,
+                                                      BatchQuantityReadFn quantity_reader = {},
+                                                      BatchControlCheckFn has_bar_fn = {});
 
 [[nodiscard]] MaximizeBatchOutcome maximize_batch_quantity(TaskContext& ctx,
                                                            const MobileCookingVision& vision,
                                                            Image frame,
                                                            CookStartButtonHit btn,
-                                                           double click_delay_s);
+                                                           double click_delay_s,
+                                                           int target_batch = MobileCookingVision::kCookMaxBatch);
 
 [[nodiscard]] int check_cook_network_guard(TaskContext& ctx,
                                            NetworkReconnectGuard& net_guard,

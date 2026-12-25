@@ -200,6 +200,125 @@ std::optional<QuantityPlusButtonHit> MobileCookingVision::detect_quantity_plus_b
     return has_best ? std::optional<QuantityPlusButtonHit>(best_hit) : std::nullopt;
 }
 
+std::optional<int> MobileCookingVision::parse_quantity_bubble_ocr_text(std::string_view text) noexcept {
+    // 严格提取气泡内单一有效份数 [1..5]：排除 0、>=6 或多位数串读。
+    int found = -1;
+    int digits = 0;
+    for (unsigned char ch : text) {
+        if (ch >= '0' && ch <= '9') {
+            if (++digits > 1) return std::nullopt;
+            found = static_cast<int>(ch - '0');
+        }
+    }
+    if (digits == 1 && found >= 1 && found <= kCookMaxBatch) {
+        return found;
+    }
+    return std::nullopt;
+}
+
+std::optional<QuantityBubbleHit> MobileCookingVision::detect_quantity_bubble(
+    const ImageView& frame,
+    const CoordMapper& mapper,
+    const std::optional<CookStartButtonHit>& cook_btn) const {
+    if (frame.empty() || frame.channels() < 3) return std::nullopt;
+    const auto btn = cook_btn.has_value() ? cook_btn : detect_cook_button(frame, mapper);
+    if (!btn.has_value()) return std::nullopt;
+
+    const double s = std::max(0.25, mapper.scale());
+    const int cy = btn->click_pt.y;
+    const Point minus_pt = mapper.map_point(kQuantityMinusPoint720);
+    const Point plus_pt = mapper.map_point(kQuantityPlusPoint720);
+    const int pad_x = static_cast<int>(std::lround(16.0 * s));
+    const int x0 = std::clamp(std::min(minus_pt.x, plus_pt.x) - pad_x, 0, frame.width());
+    const int x1 = std::clamp(std::min(btn->box.x, std::max(minus_pt.x, plus_pt.x) + pad_x), x0, frame.width());
+    const int y0 = std::clamp(cy - static_cast<int>(std::lround(50.0 * s)), 0, frame.height());
+    const int y1 = std::clamp(cy - static_cast<int>(std::lround(10.0 * s)), y0, frame.height());
+    const int band_w = x1 - x0;
+    const int band_h = y1 - y0;
+    if (band_w < 8 || band_h < 6) return std::nullopt;
+
+    const ImageView band = frame.subview({x0, y0, band_w, band_h});
+    const Image hsv = bgr_to_hsv(band);
+    if (hsv.empty()) return std::nullopt;
+
+    // #1687：滑块处于低份数位置时，黄棕色背景会与暗黄阈值连通至带区左缘导致超宽漏读。
+    // 先筛选高饱和高亮核心填充 (S>=120, V>=210)，确认可读气泡即早停；否则回落 (S>=90, V>=170) 保留暗淡条存在证据。
+    struct SvTier {
+        std::uint8_t min_sat;
+        std::uint8_t min_val;
+    };
+    static constexpr std::array<SvTier, 2> kTiers = {{{120, 210}, {90, 170}}};
+    const double inv_s = 1.0 / s;
+    const double inv_s2 = inv_s * inv_s;
+
+    std::optional<QuantityBubbleHit> bubble;
+    Image yellow_mask(band_w, band_h, PixelFormat::Gray8, 0);
+    for (const auto& tier : kTiers) {
+        for (int y = 0; y < band_h; ++y) {
+            const std::uint8_t* hrow = hsv.row(y);
+            std::uint8_t* mrow = yellow_mask.row(y);
+            for (int x = 0; x < band_w; ++x) {
+                const std::uint8_t h = hrow[x * 3 + 0];
+                const std::uint8_t sat = hrow[x * 3 + 1];
+                const std::uint8_t val = hrow[x * 3 + 2];
+                mrow[x] = (h >= 15 && h <= 35 && sat >= tier.min_sat && val >= tier.min_val) ? 255u : 0u;
+            }
+        }
+        const auto comps = connected_components(yellow_mask.view());
+        if (comps.empty()) continue;
+        const auto best_it = std::max_element(
+            comps.begin(), comps.end(), [](const auto& a, const auto& b) { return a.area < b.area; });
+        const int bx = x0 + best_it->x;
+        const int by = y0 + best_it->y;
+        const int bw = best_it->w;
+        const int bh = best_it->h;
+        const double area_720 = static_cast<double>(best_it->area) * inv_s2;
+        const double width_720 = static_cast<double>(bw) * inv_s;
+        const bool readable = (area_720 >= kCountBubbleReadArea720 && width_720 <= kCountBubbleMaxWidth720);
+
+        const int ix = bx + static_cast<int>(std::lround(6.0 * s));
+        const int iy = by + static_cast<int>(std::lround(2.0 * s));
+        const int iw = std::max(static_cast<int>(std::lround(8.0 * s)), bw - static_cast<int>(std::lround(12.0 * s)));
+        const int ih = std::max(static_cast<int>(std::lround(8.0 * s)), bh - static_cast<int>(std::lround(9.0 * s)));
+
+        QuantityBubbleHit hit{};
+        hit.box = Rect{bx, by, bw, bh}.clamped(frame.width(), frame.height());
+        hit.inner_ocr_box = Rect{ix, iy, iw, ih}.clamped(frame.width(), frame.height());
+        hit.area_px = best_it->area;
+        hit.area_720 = area_720;
+        hit.width_720 = width_720;
+        hit.readable = readable;
+        bubble = hit;
+        if (readable) {
+            break;
+        }
+    }
+    return bubble;
+}
+
+std::optional<int> MobileCookingVision::read_batch_quantity(
+    const ImageView& frame,
+    const CoordMapper& mapper,
+    IOcrProvider* ocr,
+    const std::optional<CookStartButtonHit>& cook_btn) const {
+    if (ocr == nullptr) return std::nullopt;
+    const auto bubble = detect_quantity_bubble(frame, mapper, cook_btn);
+    if (!bubble.has_value() || !bubble->readable || bubble->inner_ocr_box.empty()) {
+        return std::nullopt;
+    }
+    const auto hits = ocr->recognize(frame, bubble->inner_ocr_box);
+    for (const auto& h : hits) {
+        if (const auto parsed = parse_quantity_bubble_ocr_text(h.text); parsed.has_value()) {
+            return parsed;
+        }
+    }
+    std::string joined;
+    for (const auto& h : hits) {
+        joined += h.text;
+    }
+    return parse_quantity_bubble_ocr_text(joined);
+}
+
 MobileIngredientSlot MobileCookingVision::classify_slot_bg_pixels(
     const std::vector<std::array<double, 3>>& bgr_pixels) {
     MobileIngredientSlot out{};
