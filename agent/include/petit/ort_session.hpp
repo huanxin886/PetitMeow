@@ -184,6 +184,10 @@ private:
                                                                       bool allow_ep_fallback,
                                                                       bool xnnpack_disabled);
 
+// 查询当前进程环境配置下 InferenceEp::Auto 是否仅走纯 CPU EP（默认 true；仅显式设置
+// PETIT_ORT_ENABLE_XNNPACK=1 且未设 PETIT_ORT_DISABLE_XNNPACK=1 时返回 false）。
+[[nodiscard]] bool ort_auto_uses_cpu_only() noexcept;
+
 // 进程级一次性记录 XNNPACK 注册失败降级至 CPU 的日志（避免多模型重复刷屏，也不静默吞错）。
 bool emit_xnnpack_fallback_log_once(std::string_view raw_error);
 void reset_xnnpack_fallback_log_once_for_test() noexcept;

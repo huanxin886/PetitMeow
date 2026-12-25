@@ -42,6 +42,22 @@ InferenceEp read_inference_ep_from_env() noexcept {
     return parse_inference_ep(raw);
 }
 
+MaaEpDispatchPlan resolve_maa_ep_dispatch_plan(InferenceEp requested_ep,
+                                               bool local_auto_uses_cpu) noexcept {
+    if (requested_ep == InferenceEp::Cpu || local_auto_uses_cpu) {
+        return MaaEpDispatchPlan{
+            InferenceEp::Cpu,
+            inference_ep_to_maa_value(InferenceEp::Cpu),
+            /*skip_auto=*/false,
+        };
+    }
+    return MaaEpDispatchPlan{
+        InferenceEp::Auto,
+        inference_ep_to_maa_value(InferenceEp::Auto),
+        /*skip_auto=*/true,
+    };
+}
+
 const char* active_ep_to_string(ActiveExecutionProvider ep) noexcept {
     switch (ep) {
     case ActiveExecutionProvider::Xnnpack: return "xnnpack";

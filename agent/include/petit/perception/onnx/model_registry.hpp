@@ -73,6 +73,9 @@ struct ModelDescriptor {
 [[nodiscard]] const ModelDescriptor& model_descriptor(ModelId id) noexcept;
 // 按模型名称（如 "coastal_seg"、"inland_seg_v7"）反查枚举，复用单一描述符真源。
 [[nodiscard]] std::optional<ModelId> parse_model_id(std::string_view name) noexcept;
+// 按模型计算规模返回默认 intra-op 线程数：极小分类网（reticle_cls）与轻分割网（coastal_seg/beach_seg）
+// 实测 2T 相对 4T 降低 ~20% 能耗与 32% P95 延迟，默认封顶 min(2, budget)；重模型沿用完整 budget。
+[[nodiscard]] int default_intra_threads_for_model(ModelId id, int budget) noexcept;
 
 // 轻量常驻单工作线程执行器：替代每帧 std::async 反复建/毁 OS 线程，仅在首次并行派发时懒启动，
 // 具备完整异常传播与 RAII 等待守卫（保证退出前工作线程必然完成，杜绝栈引用 UAF）。

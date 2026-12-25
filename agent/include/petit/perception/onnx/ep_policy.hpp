@@ -28,6 +28,17 @@ enum class InferenceEp : std::uint8_t {
 // 从 PETIT_INFERENCE_EP 环境变量读取配置（默认 Auto）。
 [[nodiscard]] InferenceEp read_inference_ep_from_env() noexcept;
 
+// 解析下发给 MaaFramework MaaResOption_InferenceExecutionProvider 的生效方案：
+// 当本端处于默认纯 CPU 策略（local_auto_uses_cpu == true）或显式指定 Cpu 时，
+// 强制显式下发 CPU(1)（skip_auto=false），彻底消除 MaaFramework 默认 Auto(0) 在 Android 误选慢 3-11x NNAPI 的隐患。
+struct MaaEpDispatchPlan {
+    InferenceEp effective_ep = InferenceEp::Cpu;
+    std::int32_t maa_ep_value = 1;
+    bool skip_auto = false;
+};
+[[nodiscard]] MaaEpDispatchPlan resolve_maa_ep_dispatch_plan(InferenceEp requested_ep,
+                                                             bool local_auto_uses_cpu = true) noexcept;
+
 // ORT 会话当前实际激活的执行后端。
 enum class ActiveExecutionProvider : std::uint8_t {
     Cpu = 0,

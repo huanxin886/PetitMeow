@@ -254,6 +254,20 @@ std::optional<ModelId> parse_model_id(std::string_view name) noexcept {
     return std::nullopt;
 }
 
+int default_intra_threads_for_model(ModelId id, int budget) noexcept {
+    const int safe_budget = std::max(1, budget);
+    switch (id) {
+    case ModelId::ReticleCls:
+    case ModelId::CoastalSeg:
+    case ModelId::BeachSeg:
+        // 实测 reticle_cls 与 320x192 轻分割模型（coastal_seg / beach_seg）2T 相对 4T 能耗降 ~20%、P95 降 32%，
+        // 避免超过 2T 时的线程池唤醒与同步开销反超算子计算收益。
+        return std::min(2, safe_budget);
+    default:
+        return safe_budget;
+    }
+}
+
 std::vector<ModelId> ModelRegistry::required_models_for_action(std::string_view action_name,
                                                                bool* out_dual_parallel) {
     if (out_dual_parallel != nullptr) *out_dual_parallel = false;
@@ -442,12 +456,16 @@ void ModelRegistry::prepare_for_action(std::string_view action_name,
     std::size_t failed = 0u;
     for (ModelId id : needed) {
         int threads = 0;
-        if (id == ModelId::ReticleCls) {
-            // #836: reticle_cls 为极小分类网络，懒加载路径与非懒加载路径一致封顶 2 线程以降低线程池同步开销。
-            threads = std::min(2, cfg_snap.inference.single_model_threads());
-        } else if (dual_parallel && cfg_snap.inference.allow_parallel_dual_model()) {
-            if (id == ModelId::CoastalSeg) threads = cfg_snap.inference.parallel_seg_threads();
-            else if (id == ModelId::FishDet) threads = cfg_snap.inference.parallel_fish_threads();
+        if (dual_parallel && cfg_snap.inference.allow_parallel_dual_model() &&
+            (id == ModelId::CoastalSeg || id == ModelId::FishDet)) {
+            if (id == ModelId::CoastalSeg) {
+                threads = std::min(2, cfg_snap.inference.parallel_seg_threads());
+            } else {
+                threads = cfg_snap.inference.parallel_fish_threads();
+            }
+        } else {
+            // 轻模型（reticle_cls / coastal_seg / beach_seg）统一封顶 min(2, budget)，重模型沿用单模满预算。
+            threads = default_intra_threads_for_model(id, cfg_snap.inference.single_model_threads());
         }
         const std::uint64_t before_loads = status(id).load_count;
         const auto res = ensure_loaded(id, eff_now, threads, diag_warnings);

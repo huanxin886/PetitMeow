@@ -109,26 +109,32 @@ void apply_managed_env_vars(const std::map<std::string, std::string>& env_map) {
     }
 }
 
-void apply_maa_inference_ep_once(const AgentRuntime& rt, MaaContext* ctx, MaaTasker* tasker) {
+void apply_maa_inference_ep_once_for_resource(const AgentRuntime& rt, MaaResource* res) {
+    if (!rt.api) {
+        return;
+    }
     const auto& api = *rt.api;
     const auto ep = rt.inference_ep;
-    MaaTasker* effective_tasker = tasker ? tasker : (ctx ? api.ContextGetTasker(ctx) : nullptr);
-    MaaResource* res = effective_tasker ? api.TaskerGetResource(effective_tasker) : nullptr;
+    // V-01: 默认配置下本端 ORT 走纯 CPU，若跳过设置让 MaaFramework 保持 Auto(0)，
+    // Android 端 PP-OCRv6 会误选慢 3-11x 的 NNAPI；因此在此统一显式锁定 CPU(1)。
+    const auto plan = petit::resolve_maa_ep_dispatch_plan(ep, petit::ort_auto_uses_cpu_only());
     if (!res) {
-        if (ep != petit::InferenceEp::Auto) {
+        if (!plan.skip_auto) {
             rt.log_diag("提示: 无法获取 MaaResource，跳过 InferenceEp=" +
-                        std::string(petit::inference_ep_to_string(ep)) + " 设置");
+                        std::string(petit::inference_ep_to_string(plan.effective_ep)) + " 设置");
         }
         return;
     }
-    const std::int32_t ep_val = petit::inference_ep_to_maa_value(ep);
     std::lock_guard<std::mutex> lk(rt.ep_apply_mutex);
     const auto outcome = petit::apply_inference_ep_option_state(
         rt.ep_applied,
         rt.last_applied_ep_val,
-        ep_val,
-        ep == petit::InferenceEp::Auto,
+        plan.maa_ep_value,
+        plan.skip_auto,
         [&](std::int32_t val) {
+            if (!api.ResourceSetOption) {
+                return false;
+            }
             MaaInferenceExecutionProvider opt_val = val;
             return api.ResourceSetOption(
                        res,
@@ -138,14 +144,25 @@ void apply_maa_inference_ep_once(const AgentRuntime& rt, MaaContext* ctx, MaaTas
         });
     if (outcome == petit::EpApplyOutcome::Failed) {
         rt.log_diag("提示: MaaResourceSetOption(InferenceExecutionProvider=" +
-                    std::string(petit::inference_ep_to_string(ep)) +
-                    ", val=" + std::to_string(ep_val) +
+                    std::string(petit::inference_ep_to_string(plan.effective_ep)) +
+                    ", val=" + std::to_string(plan.maa_ep_value) +
                     ") 返回 false（资源可能已加载或当前构建不支持该 EP），保持现有后端");
     } else if (outcome == petit::EpApplyOutcome::Applied) {
         rt.log_diag("已应用 InferenceExecutionProvider=" +
-                    std::string(petit::inference_ep_to_string(ep)) +
-                    " (val=" + std::to_string(ep_val) + ")");
+                    std::string(petit::inference_ep_to_string(plan.effective_ep)) +
+                    " (requested=" + std::string(petit::inference_ep_to_string(ep)) +
+                    ", val=" + std::to_string(plan.maa_ep_value) + ")");
     }
+}
+
+void apply_maa_inference_ep_once(const AgentRuntime& rt, MaaContext* ctx, MaaTasker* tasker) {
+    if (!rt.api) {
+        return;
+    }
+    const auto& api = *rt.api;
+    MaaTasker* effective_tasker = tasker ? tasker : (ctx ? api.ContextGetTasker(ctx) : nullptr);
+    MaaResource* res = effective_tasker ? api.TaskerGetResource(effective_tasker) : nullptr;
+    apply_maa_inference_ep_once_for_resource(rt, res);
 }
 
 struct ActionSession {
@@ -892,6 +909,8 @@ void* register_inproc_with_api(MaaResource* maa_resource,
             ? std::filesystem::path(working_dir)
             : std::filesystem::path{},
         safe_sv(env_json));
+    // 抢在 MaaResource 载入 OCR 模型前锁定执行后端（V-01），防止默认 Auto(0) 落入 NNAPI。
+    apply_maa_inference_ep_once_for_resource(session->runtime, maa_resource);
 
     auto rollback_registered = [&]() {
         for (const char* rname : session->registered_recos) {

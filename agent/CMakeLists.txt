@@ -1055,4 +1055,16 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_bpp_spot_tour COST 25)
     # 前台自动收线治本修复（竖屏画面门控）与手动/常驻自动收杆声音识别 + 鱼钩图标增强离线单测
     petit_add_host_test(test_fg_reel_and_bite_audio COST 25)
+    # L0-3 EP 策略与 V-01 MaaFramework CPU EP 显式锁定离线单测
+    petit_add_host_test(test_ep_policy
+        SOURCES
+            tests/test_ep_policy.cpp
+            src/maa_api_dispatch.cpp
+            src/maa_agent_adapters.cpp
+            src/maa_agent_runtime.cpp
+            src/maa_agent_actions.cpp
+            src/maa_agent_recognitions.cpp
+        DEFINES PETIT_INPROC_AGENT_STATIC=1
+        COST 20
+    )
 endif()

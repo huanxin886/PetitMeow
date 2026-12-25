@@ -337,13 +337,15 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
         if (registry_->ensure_loaded(id, -1.0, threads, diag_warnings).ok()) any_loaded = true;
     };
 
-    // #836: reticle_cls 为极小分类网络，多核设备上封顶 2 线程以降低线程池同步开销（同时保持 allow_spinning=0）。
-    load_one(ModelId::ReticleCls, std::min(2, safe_cfg.single_model_threads()));
-    load_one(ModelId::CoastalSeg, safe_cfg.parallel_seg_threads());
+    // 轻模型（reticle_cls / coastal_seg / beach_seg）统一封顶 min(2, budget)，降低多核线程池同步与功耗开销。
+    load_one(ModelId::ReticleCls,
+             perception::onnx::default_intra_threads_for_model(ModelId::ReticleCls, safe_cfg.single_model_threads()));
+    load_one(ModelId::CoastalSeg, std::min(2, safe_cfg.parallel_seg_threads()));
     load_one(ModelId::FishDet, safe_cfg.parallel_fish_threads());
     load_one(ModelId::InlandSeg, safe_cfg.single_model_threads());
     if (opts.enable_beach_seg) {
-        load_one(ModelId::BeachSeg, safe_cfg.single_model_threads());
+        load_one(ModelId::BeachSeg,
+                 perception::onnx::default_intra_threads_for_model(ModelId::BeachSeg, safe_cfg.single_model_threads()));
     }
     if (opts.load_beachcombing_detectors) {
         load_one(ModelId::BeachcombingDet, safe_cfg.single_model_threads());

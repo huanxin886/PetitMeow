@@ -403,4 +403,28 @@ bool should_use_xnnpack_for_model(const std::filesystem::path& model_path,
     return true;
 }
 
+bool should_prefer_int8_for_cpu_mlas(const std::filesystem::path& model_path,
+                                     std::string* reason_out) {
+    if (reason_out != nullptr) reason_out->clear();
+    const OnnxModelDescriptor desc = inspect_onnx_model_descriptor(model_path);
+    if (!desc.exists || !desc.has_magic_ok) {
+        if (reason_out != nullptr) *reason_out = "invalid_model_file";
+        return false;
+    }
+    if (desc.has_fp16_activation_cast) {
+        if (reason_out != nullptr) *reason_out = "fp16_activation_graph";
+        return false;
+    }
+    // 经 CPU MLAS 门禁实测验证的 QDQ 量化方案（s8s8 / u8s8）在多核设备上兼具更低能耗与延迟，直接优先选用。
+    if (desc.quant_scheme == "s8s8" || desc.quant_scheme == "u8s8") {
+        return true;
+    }
+    if (!desc.quant_scheme.empty()) {
+        if (reason_out != nullptr) *reason_out = "unsupported_quant_scheme=" + desc.quant_scheme;
+        return false;
+    }
+    if (reason_out != nullptr) *reason_out = "untagged_legacy_int8";
+    return false;
+}
+
 } // namespace petit

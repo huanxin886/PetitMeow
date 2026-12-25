@@ -533,6 +533,10 @@ std::vector<ActiveExecutionProvider> build_ort_ep_chain(InferenceEp ep,
     return chain;
 }
 
+bool ort_auto_uses_cpu_only() noexcept {
+    return is_xnnpack_disabled_by_env();
+}
+
 bool emit_xnnpack_fallback_log_once(std::string_view raw_error) {
     if (g_xnnpack_fallback_logged.exchange(true, std::memory_order_acq_rel)) {
         return false;

@@ -278,7 +278,7 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
             active_resolver = &resolver_copy;
         }
         const int budget = cfg_snap.inference.effective_budget();
-        const int default_threads = (id == ModelId::ReticleCls) ? std::min(2, budget) : budget;
+        const int default_threads = default_intra_threads_for_model(id, budget);
         target_threads = (thread_override > 0) ? std::clamp(thread_override, 1, budget) : default_threads;
         const ModelPrecision desired_prec = parse_model_precision(cfg_snap.precision_prefs[idx]);
         if (is_model_ready_slot(id) &&
@@ -326,9 +326,9 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
         const auto int8_probe = resolve_model_variant(*active_resolver, desc.primary_dir, fb_dirs, desc.stem, "int8");
         const bool has_valid_int8 =
             !int8_probe.path.empty() && int8_probe.resolved == ModelPrecision::Int8 && !int8_probe.fell_back;
-        // 单核低配机或经实测验证支持 XNNPACK 原生 S8S8 的 INT8 模型在多核下同样优于 FP16-B/FP32，直接优先选用；
-        // 仅当盘面为旧版 U8S8 *_int8.onnx 时多核机继续回退 FP32/FP16-B。
-        if (has_valid_int8 && (target_threads <= 1 || should_use_xnnpack_for_model(int8_probe.path))) {
+        // 单核低配机或经 CPU MLAS 门禁验证的现代 QDQ（s8s8 / u8s8）INT8 模型在多核下同样优于 FP32，直接优先选用；
+        // 仅当盘面为未标记元数据的旧版遗留 *_int8.onnx 时多核机安全回退 FP32。
+        if (has_valid_int8 && (target_threads <= 1 || should_prefer_int8_for_cpu_mlas(int8_probe.path))) {
             effective_pref = "int8";
         } else {
             const auto fp_probe = resolve_model_variant(*active_resolver, desc.primary_dir, fb_dirs, desc.stem, "fp32");

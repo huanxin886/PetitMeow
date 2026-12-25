@@ -352,7 +352,9 @@ PETIT_TEST(M2ModelRegistryLazyLoadIdleEvictionAndFramePerceptionSharing) {
     auto* beach = reg.get_beach_seg(20.0);
     EXPECT_TRUE(coastal != nullptr && coastal->ready());
     EXPECT_TRUE(beach != nullptr && beach->ready());
-    EXPECT_EQ(coastal->intra_threads(), 4);
+    // 轻分割模型 coastal_seg / beach_seg 默认封顶 min(2, budget)，重模型 chop / inland 仍保持 4T。
+    EXPECT_EQ(coastal->intra_threads(), 2);
+    EXPECT_EQ(beach->intra_threads(), 2);
     EXPECT_EQ(reg.loaded_count(), std::size_t{4});
 
     fp.reset_for_frame(frame.view(), 2u);
@@ -406,6 +408,19 @@ PETIT_TEST(M2ReticleClsLazyThreadCap) {
     using namespace petit;
     using namespace petit::perception::onnx;
 
+    // 1. 纯线程上限表不变量：reticle_cls / coastal_seg / beach_seg 统一封顶 min(2, budget)，重模型用满 budget。
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::ReticleCls, 1), 1);
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::ReticleCls, 4), 2);
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::CoastalSeg, 1), 1);
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::CoastalSeg, 2), 2);
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::CoastalSeg, 4), 2);
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::CoastalSeg, 8), 2);
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::BeachSeg, 1), 1);
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::BeachSeg, 4), 2);
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::BeachSeg, 8), 2);
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::FishDet, 4), 4);
+    EXPECT_EQ(default_intra_threads_for_model(ModelId::InlandSeg, 4), 4);
+
     {
         ResourceResolver empty_res;
         ModelRegistry reg_8c;
@@ -417,13 +432,32 @@ PETIT_TEST(M2ReticleClsLazyThreadCap) {
         EXPECT_EQ(reg_8c.status(ModelId::ReticleCls).intra_threads, 2);
         EXPECT_EQ(reg_8c.status(ModelId::FishDet).intra_threads, 4);
 
+        // 赶海场景（无 dual_parallel）与 16 核高预算下，coastal_seg / beach_seg 同样封顶 2T。
+        reg_8c.prepare_for_action("PetitCoastalPickup", 12.0);
+        EXPECT_EQ(reg_8c.status(ModelId::CoastalSeg).intra_threads, 2);
+        EXPECT_EQ(reg_8c.status(ModelId::BeachSeg).intra_threads, 2);
+        EXPECT_EQ(reg_8c.status(ModelId::BeachcombingDet).intra_threads, 4);
+
+        ModelRegistry reg_16c;
+        ModelRegistryConfig cfg_16c{};
+        cfg_16c.inference = InferenceConfig::from_cores(16, 0);
+        cfg_16c.inference_ep = InferenceEp::Auto;
+        reg_16c.configure(empty_res, cfg_16c);
+        reg_16c.prepare_for_action("PetitCoastalFishing", 14.0);
+        EXPECT_EQ(reg_16c.status(ModelId::ReticleCls).intra_threads, 2);
+        EXPECT_EQ(reg_16c.status(ModelId::CoastalSeg).intra_threads, 2);
+        EXPECT_EQ(reg_16c.status(ModelId::BeachSeg).intra_threads, 2);
+        EXPECT_EQ(reg_16c.status(ModelId::FishDet).intra_threads, 4);
+
         ModelRegistry reg_1c;
         ModelRegistryConfig cfg_1c{};
         cfg_1c.inference = InferenceConfig::from_cores(1, 0);
         cfg_1c.inference_ep = InferenceEp::Auto;
         reg_1c.configure(empty_res, cfg_1c);
-        reg_1c.prepare_for_action("PetitFixedFishing", 10.0);
+        reg_1c.prepare_for_action("PetitCoastalFishing", 10.0);
         EXPECT_EQ(reg_1c.status(ModelId::ReticleCls).intra_threads, 1);
+        EXPECT_EQ(reg_1c.status(ModelId::CoastalSeg).intra_threads, 1);
+        EXPECT_EQ(reg_1c.status(ModelId::BeachSeg).intra_threads, 1);
     }
 
     const fs::path repo_res = resolve_repo_res_dir();
@@ -449,12 +483,19 @@ PETIT_TEST(M2ReticleClsLazyThreadCap) {
     EXPECT_TRUE(reg.is_loaded(ModelId::ReticleCls));
     EXPECT_EQ(reg.status(ModelId::ReticleCls).intra_threads, 2);
     EXPECT_EQ(reg.status(ModelId::CoastalSeg).intra_threads, 2);
+    EXPECT_EQ(reg.status(ModelId::BeachSeg).intra_threads, 2);
     EXPECT_EQ(reg.status(ModelId::FishDet).intra_threads, 2);
 
     reg.release_all();
     auto* reticle = reg.get_reticle(30.0);
+    auto* coastal = reg.get_coastal_seg(30.0);
+    auto* beach = reg.get_beach_seg(30.0);
     EXPECT_TRUE(reticle != nullptr && reticle->ready());
+    EXPECT_TRUE(coastal != nullptr && coastal->ready());
+    EXPECT_TRUE(beach != nullptr && beach->ready());
     EXPECT_EQ(reticle->intra_threads(), 2);
+    EXPECT_EQ(coastal->intra_threads(), 2);
+    EXPECT_EQ(beach->intra_threads(), 2);
 }
 
 PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
@@ -518,6 +559,34 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     EXPECT_EQ(reason, std::string("quant_scheme=u8u8"));
     EXPECT_FALSE(should_use_xnnpack_for_model(u8s8_tagged, &reason));
     EXPECT_EQ(reason, std::string("quant_scheme=u8s8"));
+
+    // CPU MLAS 精度策略：经验证的 s8s8 与 u8s8 均放行优先选用，旧版无元数据 int8 与未验证方案回退 FP32。
+    EXPECT_TRUE(should_prefer_int8_for_cpu_mlas(s8s8_int8, &reason));
+    EXPECT_TRUE(should_prefer_int8_for_cpu_mlas(u8s8_tagged, &reason));
+    EXPECT_FALSE(should_prefer_int8_for_cpu_mlas(legacy_int8, &reason));
+    EXPECT_EQ(reason, std::string("untagged_legacy_int8"));
+    EXPECT_FALSE(should_prefer_int8_for_cpu_mlas(u8u8_int8, &reason));
+    EXPECT_EQ(reason, std::string("unsupported_quant_scheme=u8u8"));
+    EXPECT_FALSE(should_prefer_int8_for_cpu_mlas(tmp_dir / "missing.onnx", &reason));
+    EXPECT_EQ(reason, std::string("invalid_model_file"));
+
+    // 验证 auto_budget_aware 模型在多核 Auto 下遇到 u8s8 标记的 INT8 不会因旧 XNNPACK 判据误退回 FP32。
+    {
+        const fs::path synth_res = tmp_dir / "synth_mlas_u8s8";
+        fs::create_directories(synth_res / "model/inland");
+        write_minimal_onnx(synth_res / "model/inland/inland_seg_v7.onnx", "");
+        write_minimal_onnx(synth_res / "model/inland/inland_seg_v7_int8.onnx", "u8s8");
+        ResourceResolver synth_resolver(synth_res, fs::path{});
+        ModelRegistry synth_reg;
+        ModelRegistryConfig synth_cfg{};
+        synth_cfg.inference = InferenceConfig::from_cores(/*real_cores=*/8, /*configured=*/4);
+        synth_cfg.inference_ep = InferenceEp::Auto;
+        synth_reg.configure(synth_resolver, synth_cfg);
+        (void)synth_reg.ensure_loaded(ModelId::InlandSeg, 1.0);
+        // 占位最小 onnx 会被 ORT 拒载，但 status.filename 反映主选变体必须选中 u8s8 int8 而非退回 fp32。
+        EXPECT_EQ(synth_reg.status(ModelId::InlandSeg).filename, std::string("inland_seg_v7_int8.onnx"));
+        EXPECT_EQ(synth_reg.status(ModelId::InlandSeg).resolved, ModelPrecision::Int8);
+    }
 
     // 真实仓库模型结构探测：纯 FP16 激活图（beachcombing_det*.onnx）必须跳过 XNNPACK，FP16-B 与 FP32 正常放行。
     const fs::path repo_res = resolve_repo_res_dir();
