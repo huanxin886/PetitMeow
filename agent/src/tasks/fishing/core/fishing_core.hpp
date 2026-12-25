@@ -144,6 +144,8 @@ struct WaitBiteOptions {
     bool use_knock_audio = false;
     bool fast_bite = false;
     bool retract_with_wait_on_knock_silence = false;
+    // <=0 时沿用默认 kKnockSilenceSeconds (7.5s)；鱼塘高速档可配置为实测安全下界（如 5.9s）。
+    double knock_silence_timeout_s = 0.0;
     double calm_baseline_delay_s = 0.20;
     bool calm_baseline_delay_explicit = false;
     int cast_number = 0;
@@ -183,6 +185,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx, const PatrolFishingConfi
                                       bool allow_visual_toast_fallback = false, double max_post_wait_s = 1.20,
                                       bool fast_bite = false,
                                       const ImageView& pre_calm_button_baseline = {},
-                                      std::function<bool(const ImageView&)> passive_frame_poll = {});
+                                      std::function<bool(const ImageView&)> passive_frame_poll = {},
+                                      double knock_silence_timeout_s = 0.0);
 
 } // namespace petit::fishing_core

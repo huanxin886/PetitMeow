@@ -55,6 +55,7 @@ void overlay_non_default_pond_tuning(const PondTuningConfig& src, PondTuningConf
     cp_i(&PondTuningConfig::post_fish_pitch_passes);
     cp_d(&PondTuningConfig::cruise_step_s);
     cp_d(&PondTuningConfig::wl_fast_bite_timeout_s);
+    cp_d(&PondTuningConfig::wl_knock_silence_s);
     cp_b(&PondTuningConfig::fast_bite);
     cp_b(&PondTuningConfig::allow_visual_toast_catch_fallback);
     cp_d(&PondTuningConfig::post_reel_wait_s);

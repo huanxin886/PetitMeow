@@ -221,6 +221,7 @@ void apply_pond_tuning_json_object(const JsonValue& obj,
     read_int_field(obj, "post_fish_pitch_passes", 0, 3, dst.post_fish_pitch_passes, report);
     read_double_field(obj, "cruise_step_s", 0.0, 1.5, dst.cruise_step_s, report);
     read_double_field(obj, "wl_fast_bite_timeout_s", 5.0, 40.0, dst.wl_fast_bite_timeout_s, report);
+    read_double_field(obj, "wl_knock_silence_s", 4.5, 12.0, dst.wl_knock_silence_s, report);
     read_bool_field(obj, "fast_bite", dst.fast_bite, report);
     read_bool_field(obj, "allow_visual_toast_catch_fallback", dst.allow_visual_toast_catch_fallback, report);
     read_double_field(obj, "post_reel_wait_s", 0.15, 2.5, dst.post_reel_wait_s, report);

@@ -181,6 +181,16 @@ void test_pr896_pr905_pr983_pr793() {
           "unready food_vision vetoes skip");
     check(!petit::should_run_aim_stamina_ocr(petit::CastStrategy::FlickCast, true, true, true, false, true, 2, 0, 1.0),
           "flick_cast skips OCR after reticle_ever_seen");
+    check(!petit::should_run_aim_stamina_ocr(petit::CastStrategy::V040Adaptive, true, true, true, false, true, 2, 0, 1.0),
+          "v040_adaptive skips OCR after reticle_ever_seen when food_vision healthy");
+    check(!petit::should_run_aim_stamina_ocr(petit::CastStrategy::V040Adaptive, false, true, true, false, true, 2, 0, 1.0),
+          "v040_adaptive skips frame1-2 fade-in OCR when food_vision healthy");
+    check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::V040Adaptive, false, true, true, false, true, 3, 0, 1.0),
+          "v040_adaptive still runs fallback OCR when reticle missing for >=3 frames");
+    check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::V040Adaptive, true, true, true, true, true, 0, 0, 1.0),
+          "v040_adaptive always runs OCR immediately on center toast pill");
+    check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::V037FastPrecise, true, true, true, false, false, 1, 0, 1.0),
+          "v037 runs OCR when stamina unhealthy");
     check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::CenterRecheck, true, true, true, false, true, 2, 0, 1.0),
           "non-flick keeps OCR check");
     check(std::abs(petit::resolve_recenter_min_offset_720(petit::CastStrategy::FlickCast, 0) - 23.0) < 1e-6,

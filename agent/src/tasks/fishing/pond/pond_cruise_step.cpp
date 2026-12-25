@@ -308,7 +308,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                         need_water_cam_realign = false;
                         water_cam_tracker.reset();
                         early_water_fish_braked = false;
-                        ctx.clock->sleep_s(0.04);
+                        // drag_camera_yaw_calibrated 末尾已等待 inter_seg_wait_s=0.08s（wait_after_last=true），免重复 40ms 睡眠。
                         return PondFlow::ContinueTick;
                     } else if (bounce_locked) {
                         const char* block_cn =

@@ -421,9 +421,19 @@ bool should_run_aim_stamina_ocr(CastStrategy strategy,
     if (has_center_toast_pill) {
         return true;
     }
-    if (strategy == CastStrategy::FlickCast && reticle_ever_seen &&
-        food_vision_ready && toast_ready && stamina_healthy) {
-        return false;
+    const bool modern_fast_strategy =
+        (strategy == CastStrategy::FlickCast) ||
+        (strategy == CastStrategy::AdaptiveFlick) ||
+        (strategy == CastStrategy::IndependentReticle) ||
+        (strategy == CastStrategy::V037FastPrecise) ||
+        (strategy == CastStrategy::V040Adaptive);
+    if (modern_fast_strategy && food_vision_ready && toast_ready && stamina_healthy) {
+        if (reticle_ever_seen) {
+            return false;
+        }
+        // 首帧/第 2 帧抛竿圈尚未显形时无需同步跑 PP-OCRv6（food->inspect 与 has_center_toast_pill 已同帧守门）；
+        // 仅在连续 >=3 帧仍未见圈时补一次 OCR 兜底，避免每竿起手白耗 40~85ms。
+        return (none_streak >= 3) || (red_streak >= 4);
     }
     return (none_streak >= 1) || (red_streak >= 4);
 }

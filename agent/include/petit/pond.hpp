@@ -56,6 +56,7 @@ struct PondTuningConfig {
 
     // 5. 等咬超时与收竿结算
     double wl_fast_bite_timeout_s = 10.5;  // 白线+V037FastPrecise 默认 20s 时的实机加速等咬超时
+    double wl_knock_silence_s = 7.5;       // 白线高吞吐无碰钩静默提前收竿阈值（秒，默认与 kKnockSilenceSeconds 对齐）
     bool fast_bite = false;                // #1068 鱼塘可选快速咬钩识别（浮漂 240x240 局部 ROI + 0.20s 全区保底 + 逐竿性能日志）
     bool allow_visual_toast_catch_fallback = true; // OCR 漏检鱼名但无红线/断线且实证左栏弹出时按钓获结算
     double post_reel_wait_s = 0.35;        // 收线后 OCR/视觉补等上限（秒；正常已出提示 0ms 退出，仅覆盖快收延迟弹出的渔获提示）
@@ -341,7 +342,8 @@ PondReelOutcome reel_pond_cast(TaskContext& ctx,
                                double max_post_wait_s = 1.20,
                                bool fast_bite = false,
                                const ImageView& pre_calm_button_baseline = {},
-                               std::function<bool(const ImageView&)> passive_frame_poll = {});
+                               std::function<bool(const ImageView&)> passive_frame_poll = {},
+                               double knock_silence_timeout_s = 0.0);
 
 } // namespace detail
 } // namespace petit

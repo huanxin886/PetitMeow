@@ -15,7 +15,8 @@ namespace {
 // CenterRecheck/FlickCast/AdaptiveFlick/IndependentReticle 按扫描耗时动态压缩至 [0.036s, 0.075s]，其余策略维持 0.120s。
 double compute_pond_chain_recheck_delay_s(double scan_elapsed_s, CastStrategy strategy) noexcept {
     if (strategy == CastStrategy::CenterRecheck || strategy == CastStrategy::FlickCast ||
-        strategy == CastStrategy::AdaptiveFlick || strategy == CastStrategy::IndependentReticle) {
+        strategy == CastStrategy::AdaptiveFlick || strategy == CastStrategy::IndependentReticle ||
+        is_v037_or_newer(strategy)) {
         const double clamped_scan = std::max(0.0, scan_elapsed_s);
         return std::clamp(0.075 - clamped_scan, 0.036, 0.075);
     }
@@ -311,45 +312,69 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
         reliable_still = 0;
         low_texture_steps = 0;
         const double scan_elapsed_s = std::max(0.0, ctx.clock->now_s() - pond_det_t0);
-        // Run 24 Walk-1：静止态复核等待不低于 0.045s（跨过 30fps 的 33.3ms 帧周期），防 20ms 抓到同帧被判重吞鱼。
-        const double still_wait_s = std::max(
-            0.045,
-            std::min(tuning.confirm_settle_still_s,
-                     compute_pond_chain_recheck_delay_s(scan_elapsed_s, cfg.fishing.cast_strategy)));
-        const double confirm_wait_s = was_in_motion ? tuning.confirm_settle_moving_s : still_wait_s;
-        ctx.clock->sleep_s(confirm_wait_s);
-        if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
-        auto confirm = ctx.frames->capture();
-        if (ctx.should_stop()) return PondFlow::BreakLoop;
-        if (!confirm.ok() || !frame_geometry_ok(ctx, confirm.value.view(), geometry, safe)) {
-            fail("pond_capture", "找鱼复核失败或显示区域发生变化");
-            return PondFlow::BreakLoop;
-        }
-        bool cf_changed = route_frame_changed(frame, confirm.value.view());
-        if (!cf_changed && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 0.15) {
-            ctx.clock->sleep_s(0.050);
+        const bool rod_equipped_main =
+            ts.frame_rod_equipped.has_value()
+                ? *ts.frame_rod_equipped
+                : (ctx.hud_probe != nullptr && ctx.hud_probe->is_rod_equipped(frame, *ctx.mapper));
+        const bool fast_still_direct_pre =
+            cfg.route_material == "white_line" &&
+            is_v037_or_newer(cfg.fishing.cast_strategy) &&
+            !was_in_motion && tuning.skip_confirm_when_still &&
+            ts.main_frame_fresh && rod_equipped_main && !ts.frame_img.empty() &&
+            (candidates.front().is_gold ||
+             fish_score_pct(candidates.front()) >= tuning.confirm_min_score);
+        Result<Image> confirm{};
+        bool cf_changed = false;
+        bool rod_equipped_cf = false;
+        if (fast_still_direct_pre) {
+            // 静止高分白线直通：主帧已新鲜且确认持竿，跳过 45ms+50ms 冗余复核抓帧与丢弃路径，仅保留拜访申请检查。
+            (void)poll_visit_request_passive(frame);
             if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
-            auto confirm_retry = ctx.frames->capture();
+            confirm = Result<Image>::success(ts.frame_img.clone());
+            cf_changed = true;
+            rod_equipped_cf = true;
+        } else {
+            // Run 24 Walk-1：静止态复核等待不低于 0.045s（跨过 30fps 的 33.3ms 帧周期），防 20ms 抓到同帧被判重吞鱼。
+            const double still_wait_s = std::max(
+                0.045,
+                std::min(tuning.confirm_settle_still_s,
+                         compute_pond_chain_recheck_delay_s(scan_elapsed_s, cfg.fishing.cast_strategy)));
+            const double confirm_wait_s = was_in_motion ? tuning.confirm_settle_moving_s : still_wait_s;
+            ctx.clock->sleep_s(confirm_wait_s);
+            if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
+            confirm = ctx.frames->capture();
             if (ctx.should_stop()) return PondFlow::BreakLoop;
-            if (!confirm_retry.ok() || !frame_geometry_ok(ctx, confirm_retry.value.view(), geometry, safe)) {
+            if (!confirm.ok() || !frame_geometry_ok(ctx, confirm.value.view(), geometry, safe)) {
                 fail("pond_capture", "找鱼复核失败或显示区域发生变化");
                 return PondFlow::BreakLoop;
             }
-            confirm = std::move(confirm_retry);
             cf_changed = route_frame_changed(frame, confirm.value.view());
+            if (!cf_changed && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 0.15) {
+                ctx.clock->sleep_s(0.050);
+                if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
+                auto confirm_retry = ctx.frames->capture();
+                if (ctx.should_stop()) return PondFlow::BreakLoop;
+                if (!confirm_retry.ok() || !frame_geometry_ok(ctx, confirm_retry.value.view(), geometry, safe)) {
+                    fail("pond_capture", "找鱼复核失败或显示区域发生变化");
+                    return PondFlow::BreakLoop;
+                }
+                confirm = std::move(confirm_retry);
+                cf_changed = route_frame_changed(frame, confirm.value.view());
+            }
+            // #1518 安全抓帧点（摇杆已松开且尚未长按抛竿）：检查右上角白名单好友拜访星球申请。
+            (void)poll_visit_request_passive(confirm.value.view());
+            if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
+            rod_equipped_cf = ctx.hud_probe->is_rod_equipped(confirm.value.view(), *ctx.mapper);
         }
         auto cf = confirm.value.view();
-        // #1518 安全抓帧点（摇杆已松开且尚未长按抛竿）：检查右上角白名单好友拜访星球申请。
-        (void)poll_visit_request_passive(cf);
-        if (ctx.should_stop() || elapsed(ctx, deadline)) return PondFlow::BreakLoop;
         const bool fast_still_direct =
-            cfg.route_material == "white_line" &&
-            is_v037_or_newer(cfg.fishing.cast_strategy) &&
-            (tuning.direct_turn_to_fish_on_sight ||
-             (!was_in_motion && tuning.skip_confirm_when_still)) &&
-            (candidates.front().is_gold ||
-             fish_score_pct(candidates.front()) >= tuning.confirm_min_score);
-        const bool rod_equipped_cf = ctx.hud_probe->is_rod_equipped(cf, *ctx.mapper);
+            fast_still_direct_pre ||
+            (cfg.route_material == "white_line" &&
+             is_v037_or_newer(cfg.fishing.cast_strategy) &&
+             (tuning.direct_turn_to_fish_on_sight ||
+              (!was_in_motion && tuning.skip_confirm_when_still)) &&
+             (candidates.front().is_gold ||
+              fish_score_pct(candidates.front()) >= tuning.confirm_min_score));
         const bool still_direct_pass =
             !cf_changed && !was_in_motion && fast_still_direct && ts.main_frame_fresh && rod_equipped_cf;
         if ((cf_changed || still_direct_pass) && rod_equipped_cf) {

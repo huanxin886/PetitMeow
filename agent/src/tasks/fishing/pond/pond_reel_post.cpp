@@ -172,6 +172,10 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                     return poll_visit_request_passive(fv);
                 };
             }
+            const double pond_knock_silence_s =
+                (cfg.route_material == "white_line" && is_v037_or_newer(cfg.fishing.cast_strategy))
+                    ? tuning.wl_knock_silence_s
+                    : 0.0;
             reel = detail::reel_pond_cast(ctx, pond_reel_cfg, illuminant, out,
                                           last_call_check_s, deadline, *real_float,
                                           tracked.is_gold, session.session_id(),
@@ -180,7 +184,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                           tuning.post_reel_wait_s,
                                           tuning.fast_bite,
                                           early_calm_baseline.view(),
-                                          std::move(passive_visit_poll));
+                                          std::move(passive_visit_poll),
+                                          pond_knock_silence_s);
             if (reel == detail::PondReelOutcome::Caught) {
                 funnel.record_catch();
                 // 正常上鱼后清空旧跳过区，防止此前单竿失败遗留的禁区圈误杀同池剩余真鱼。
