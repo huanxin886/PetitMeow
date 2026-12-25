@@ -171,8 +171,8 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                     const double score = dry_dist + clip_penalty + (i == 0 ? -10.0 : 15.0);
                     cands.push_back(CancelRayCand{score, cand_ang, pt, i, ray_reaches_dry});
                 }
-                // Run 115：保水左侧时右缘可用行程仅 +131px，近岸 220px 扫描的候选常全部受限达不到干岸（导致 3.43s 落水收竿）；
-                // 仅当近岸候选无一具备可达实干岸行程时，在真实水陆掩膜内向 224..380px 补扫已验证干岸（严守 Run 91 绝不合成开阔水面兜底）。
+                // Run 115/121：保水左侧时右缘可用行程仅 +131px，近岸 220px 扫描的候选常全部受限达不到干岸（导致 3.2-3.4s 落水收竿）；
+                // 仅当近岸候选无一具备可达实干岸行程时，在真实水陆掩膜内向 224..460px 补扫已验证干岸（严守 Run 91 绝不合成开阔水面兜底）。
                 const bool has_reachable_dry = std::any_of(
                     cands.begin(), cands.end(), [](const CancelRayCand& c) { return c.reaches_dry; });
                 if (!has_reachable_dry) {
@@ -181,7 +181,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         const double ux = std::cos(cand_ang);
                         const double uy = std::sin(cand_ang);
                         double far_dry_dist = -1.0;
-                        for (double d720 = 224.0; d720 <= 380.0; d720 += 28.0) {
+                        for (double d720 = 224.0; d720 <= 460.0; d720 += 28.0) {
                             const bool d1 = is_dry_at(res.final_bobber.x + ux * d720 * s,
                                                       res.final_bobber.y + uy * d720 * s);
                             const bool d2 = is_dry_at(res.final_bobber.x + ux * (d720 + 32.0) * s,

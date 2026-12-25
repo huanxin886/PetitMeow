@@ -338,6 +338,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 /*large_turn_dur_s=*/hot_tuning.pre_cast_turn_large_dur_s,
                 /*settle_s=*/hot_tuning.pre_cast_turn_settle_s,
                 /*fish_dy_720=*/alt_dy_720,
+                /*skip_turn_max_deg=*/hot_tuning.pre_cast_turn_skip_deg,
             });
             if (alt_turn.should_turn &&
                 stick.step_move(alt_turn.effective_turn_ang, alt_turn.turn_mag, alt_turn.turn_dur_s,
@@ -389,6 +390,10 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                         alt_cancel_s, ctx.mapper->scale(), "alt_retry");
                     line.has_value() && ctx.log) {
                     ctx.log(*line);
+                }
+                if (cfg.route_material == "white_line" && aim.invalid_knob_early_abort) {
+                    // 次优鱼影触发起手红球说明站位偏内陆，立即结束原地换鱼防连续连红白耗时间。
+                    break;
                 }
                 if (should_stop_pond_alt_retries_after_fail(
                         aim.invalid_knob_early_abort, ac.aim_live.saw_live_fish,
