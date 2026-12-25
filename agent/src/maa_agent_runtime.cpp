@@ -1,4 +1,5 @@
 #include "petit/maa_agent_runtime.hpp"
+#include "petit/async_catch_settler.hpp"
 
 #include <chrono>
 #include <csignal>
@@ -289,6 +290,8 @@ struct ActionSession {
     petit::ViewportGeometrySettler viewport_settler;
     const AgentRuntime* runtime_ref = nullptr;
     petit::TaskContext task_ctx;
+    // 声明在 ocr 与 task_ctx 之后：析构时按逆序先 drain() 并 join 后台线程，再释放 MaaOcrProvider 与 MaaContext。
+    std::unique_ptr<petit::AsyncCatchSettler> async_catch_settler;
 
     ActionSession(MaaContext* ctx, const AgentRuntime& rt, bool load_v2_vision)
         : api(*rt.api),
@@ -405,6 +408,11 @@ struct ActionSession {
         task_ctx.log = [rt_ptr = &rt](std::string_view msg) {
             rt_ptr->log_from_ctx(msg);
         };
+        if (load_v2_vision) {
+            async_catch_settler = std::make_unique<petit::AsyncCatchSettler>(
+                &ocr, task_ctx.log, rt.result_dir);
+            task_ctx.async_catch_settler = async_catch_settler.get();
+        }
         if (!rt.result_dir.empty()) {
             std::string active_exec_id;
             if (const auto owner = petit::read_active_task_context(rt.result_dir); owner.has_value()) {
@@ -430,6 +438,8 @@ struct InProcSession {
 } // namespace
 
 void AgentLogSink::emit_line(std::string_view line, bool from_stderr) const {
+    static std::mutex g_log_sink_mu;
+    std::lock_guard<std::mutex> lk(g_log_sink_mu);
     if (callback != nullptr) {
         std::string owned(line);
         callback(owned.c_str(), from_stderr ? 1 : 0, user_data);
@@ -825,6 +835,9 @@ MaaBool run_guarded_action(MaaContext* context,
                 base_log(msg);
             }
         };
+        if (session.async_catch_settler) {
+            session.async_catch_settler->update_log_sink(session.task_ctx.log);
+        }
         // 按需准备本 Action 必需的最小模型集（自动卸载前序非必需模型，零常驻闲置占用）。
         {
             std::vector<std::string> model_warns;
@@ -835,6 +848,9 @@ MaaBool run_guarded_action(MaaContext* context,
         }
         ActionAudioDemandScope audio_demand_scope(action_name, param_sv);
         const bool ok = fn(session.task_ctx, param_sv);
+        if (session.async_catch_settler) {
+            session.async_catch_settler->drain();
+        }
         (void)rt->coastal_ai.release_idle(steady_now_s());
         // 在 TASK_RESULT 发射前显式刷出 task_timing 与 model_inference_summary，保证 Kotlin 归档前已收齐全部指标。
         flush_all_metrics();

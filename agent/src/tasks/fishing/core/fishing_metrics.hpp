@@ -136,6 +136,11 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
                                      const ReelResult& rr,
                                      const SettleReelOptions& opts);
 
+// 离线无阻塞结算入口（供后台异步渔获 OCR 线程调用）：仅扫描 rr 中已截好的裁剪帧，绝不触发实时抓帧或 sleep。
+SettleReelResult settle_reel_outcome_offline_ocr(TaskContext& ctx,
+                                                 const ReelResult& rr,
+                                                 const SettleReelOptions& opts);
+
 struct AimCastResult {
     bool cast_released = false;
     bool hit_fish = false;

@@ -23,6 +23,7 @@
 #include "petit/touch_guard.hpp"
 #include "../src/tasks/fishing/core/fishing_core.hpp"
 #include "../src/tasks/fishing/core/fishing_metrics.hpp"
+#include "../src/tasks/fishing/core/async_catch_settler_internal.hpp"
 
 namespace {
 
@@ -1772,6 +1773,111 @@ PETIT_TEST(RadiantTwoLineDialogueOcrSplitTypoAndTypewriterSettle) {
         EXPECT_EQ(settled.fish_name.value_or(""), std::string("红月雷龙"));
         EXPECT_FALSE(settled.radiant_live_frame.empty());
         EXPECT_EQ(static_cast<int>(settled.radiant_live_frame.row(15)[15 * 3 + 2]), 200);
+    }
+}
+
+// 14. 钓后卡顿根治回归：
+//     14a) 开启 radiant_screenshot 时，普通鱼在第 1 帧扫完 primary/wide 确认鱼名后必须立刻早退（零断线大框、零补等循环）；
+//     14b) AsyncCatchSettler 后台异步结算：主线程 <1ms 提交返回，后台完成鱼名识别与指标发射，drain() 后计数 100% 一致。
+PETIT_TEST(RadiantScreenshotNormalFishEarlyExitsAndAsyncCatchSettlerDrainsCleanly) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 14a: radiant_screenshot=true 普通鱼早退回归（禁止扫完所有候选帧与 1.2s 补等窗口）
+    {
+        Issue16Clock clk;
+        int ocr_calls = 0;
+        int live_captures = 0;
+        Issue16Frames frames([&](int) {
+            ++live_captures;
+            return make_base_frame(1280, 720, true);
+        });
+        Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            ++ocr_calls;
+            return {{"获得了蓝唐王鱼 +1", {20, 10, 140, 24}, 0.96}};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::Caught;
+        rr.saw_toast_visual_pop_in = true;
+        petit::CatchToastFrame tf{};
+        tf.img = make_base_frame(300, 120, true);
+        tf.origin = {0, 240, 300, 120};
+        rr.catch_toast_frames.push_back(tf);
+        rr.catch_toast_frames.push_back(tf);
+        rr.end_frame = make_base_frame(1280, 720, true);
+        rr.snap_check_crops.push_back(make_base_frame(400, 200, true));
+
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.radiant_screenshot = true;
+        sopts.strict_pond_result = false;
+        sopts.max_post_wait_s = 1.20;
+
+        const double t0 = clk.now_s();
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_EQ(settled.fish_name.value_or(""), std::string("蓝唐王鱼"));
+        EXPECT_FALSE(settled.is_radiant);
+        // 仅在第 1 帧执行 primary + wide 两次 OCR 即立刻早退，绝不进入补等循环或抓帧。
+        EXPECT_TRUE(ocr_calls <= 2);
+        EXPECT_EQ(live_captures, 0);
+        EXPECT_NEAR(clk.now_s() - t0, 0.0, 1e-9);
+    }
+
+    // 14b: AsyncCatchSettler 后台异步 OCR + drain 计数与指标一致性回归
+    {
+        std::vector<std::string> logs;
+        Issue16Ocr ocr([](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"钓到了小丑鱼", {20, 10, 140, 24}, 0.97}};
+        });
+        petit::AsyncCatchSettler settler(&ocr, [&](std::string_view line) {
+            logs.emplace_back(line);
+        });
+
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::Caught;
+        rr.saw_toast_visual_pop_in = true;
+        rr.end_frame = make_base_frame(1280, 720, true);
+
+        petit::fishing_core::AsyncCatchJob job{};
+        job.rr = std::move(rr);
+        job.settle_opts.ocr_catch_name = true;
+        job.settle_opts.radiant_screenshot = false;
+        job.settle_opts.strict_pond_result = false;
+        job.settle_opts.allow_visual_toast_fallback = true;
+        job.mapper = mapper;
+        job.ocr_catch_name = true;
+        job.task = "PetitInlandLakeFishing";
+        job.mode = "pond";
+        job.session_id = "test_async_1";
+        job.log_prefix = "巡逻上鱼：";
+        job.log_suffix = "｜累计上鱼 1";
+        job.casts = 1;
+        job.catches = 1;
+
+        std::string applied_name;
+        int applied_count = 0;
+        job.on_main_thread_apply = [&](const petit::detail::SettleReelResult& s,
+                                       const std::optional<std::string>& name) {
+            if (s.outcome == petit::detail::SettledReelOutcome::Caught) {
+                ++applied_count;
+                applied_name = name.value_or("");
+            }
+        };
+
+        petit::fishing_core::submit_async_catch_job(settler, std::move(job));
+        settler.drain();
+
+        EXPECT_EQ(applied_count, 1);
+        EXPECT_EQ(applied_name, std::string("小丑鱼"));
+        EXPECT_EQ(count_fish_catch_metrics(logs), 1);
+        EXPECT_TRUE(logs_contain(logs, "巡逻上鱼：小丑鱼"));
     }
 }
 

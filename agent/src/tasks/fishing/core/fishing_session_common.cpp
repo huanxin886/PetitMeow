@@ -1,4 +1,5 @@
 #include "fishing_core.hpp"
+#include "petit/async_catch_settler.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -101,6 +102,9 @@ void finalize_patrol_session(TaskContext& ctx,
                              std::string_view default_timeout_msg,
                              const std::string& funnel_summary_cn) {
     stick.release_all();
+    if (ctx.async_catch_settler != nullptr) {
+        ctx.async_catch_settler->drain();
+    }
     append_patrol_result_summary(res);
     if (!funnel_summary_cn.empty()) {
         detail::emit_info(ctx, funnel_summary_cn);

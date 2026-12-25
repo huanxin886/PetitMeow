@@ -1,4 +1,5 @@
 #include "fishing_core.hpp"
+#include "async_catch_settler_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -654,6 +655,64 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     sopts.deadline_s = deadline_s;
     if (strict_pond_result) {
         sopts.can_continue = can_start_pond;
+    }
+    if (ctx.async_catch_settler != nullptr) {
+        ctx.async_catch_settler->poll_apply_completed();
+    }
+    // 异步渔获结算快通道：正常起鱼已由收线循环视觉确认左栏吐司弹出且非红线爆张力时，
+    // 立即将已截好的吐司裁剪帧交由后台工作线程跑 PP-OCRv6 与上报指标，主线程 <1ms 放行开下一竿。
+    if (fishing_core::can_submit_async_catch_job(ctx, rr, sopts)) {
+        ++out.total_catches;
+        const std::string_view mode_tag =
+            (session_stats != nullptr && !session_stats->mode.empty())
+                ? std::string_view(session_stats->mode)
+                : (strict_pond_result ? std::string_view("pond") : std::string_view("patrol"));
+        const std::string_view task_tag =
+            (session_stats != nullptr && !session_stats->task.empty())
+                ? std::string_view(session_stats->task)
+                : (strict_pond_result ? std::string_view("PetitInlandLakeFishing") : std::string_view("coastal_fishing"));
+        fishing_core::AsyncCatchJob job{};
+        job.rr = std::move(rr);
+        job.settle_opts = sopts;
+        job.mapper = *ctx.mapper;
+        job.ocr_catch_name = cfg.ocr_catch_name;
+        job.radiant_cfg = cfg.radiant_screenshot;
+        job.task = std::string(task_tag);
+        job.mode = std::string(mode_tag);
+        job.session_id = session_stats ? session_stats->session_id : std::string{};
+        job.log_prefix = "巡逻上鱼：";
+        job.log_suffix = "｜累计上鱼 " + std::to_string(out.total_catches) +
+                         " / 抛竿 " + std::to_string(out.casts_attempted) +
+                         " / 鱼影 " + std::to_string(out.fish_sighted) +
+                         " / 红线 " + std::to_string(out.red_events);
+        job.is_gold_shadow = is_gold_shadow;
+        job.emit_metrics = (session_stats != nullptr);
+        job.casts = out.casts_attempted;
+        job.catches = out.total_catches;
+        job.red_events = out.red_events;
+        job.eats = out.eat_attempts;
+        job.escaped = session_stats ? session_stats->escaped : 0;
+        job.bite_timeouts = session_stats ? session_stats->bite_timeouts : out.bite_timeouts;
+        job.reel_timeouts = session_stats ? session_stats->reel_timeouts : out.reel_timeouts;
+        job.timeouts = session_stats ? session_stats->timeouts() : (out.bite_timeouts + out.reel_timeouts);
+        job.duration_s = (session_stats != nullptr && ctx.clock != nullptr)
+                             ? std::max(0.0, ctx.clock->now_s() - session_stats->session_start_s)
+                             : 0.0;
+        PatrolFishingResult* out_ptr = &out;
+        job.on_main_thread_apply = [out_ptr](const detail::SettleReelResult& settled,
+                                             const std::optional<std::string>& recorded_name) {
+            if (settled.outcome == detail::SettledReelOutcome::Caught) {
+                if (settled.is_new_catch) ++out_ptr->new_catches;
+                if (settled.is_radiant) ++out_ptr->radiant_catches;
+                if (recorded_name.has_value() && !recorded_name->empty()) {
+                    ++out_ptr->harvest_counts[*recorded_name];
+                }
+            } else if (out_ptr->total_catches > 0) {
+                --out_ptr->total_catches;
+            }
+        };
+        fishing_core::submit_async_catch_job(*ctx.async_catch_settler, std::move(job));
+        return CastReelOutcome::Caught;
     }
     const detail::SettleReelResult settled = detail::settle_reel_outcome(ctx, rr, sopts);
     if (settled.outcome == detail::SettledReelOutcome::Stopped || (strict_pond_result && !can_start_pond())) {

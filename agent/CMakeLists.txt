@@ -321,6 +321,7 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/task_fishing_aim.cpp
     src/tasks/fishing/task_auto_reel.cpp
     src/tasks/fishing/task_pond.cpp
+    src/tasks/fishing/core/async_catch_settler.cpp
     src/tasks/fishing/core/fishing_eat_rod.cpp
     src/tasks/fishing/core/fishing_hud_probe.cpp
     src/tasks/fishing/core/fishing_reel_loop.cpp

@@ -472,8 +472,9 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         if (live_for_radiant != nullptr && out.is_radiant && !prev_rad) {
             out.radiant_live_frame = live_for_radiant->clone();
         }
-        if ((out.fish_name.has_value() || saw_explicit_verb || out.is_radiant) &&
-            (!opts.radiant_screenshot || out.is_radiant)) {
+        // scan_catch_toast_in_view 已在同帧（need_radiant 且未命中时）同时覆盖 primary_roi 与 wide_roi；
+        // 一旦读出具体鱼名或显式上鱼动词即可立即早退，杜绝开启 radiant_screenshot 时每条普通鱼扫完所有帧+断线大框+补等窗口导致卡顿 2-3 秒。
+        if (out.fish_name.has_value() || saw_explicit_verb || out.is_radiant) {
             out.outcome = SettledReelOutcome::Caught;
             return true;
         }
@@ -585,6 +586,80 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         return out;
     }
     // Fail-Closed：有界窗口内无鱼名、无明确战利品词、无视觉吐司弹出 -> 一律判 Escaped，绝不产出「未知渔获」！
+    out.outcome = SettledReelOutcome::Escaped;
+    return out;
+}
+
+SettleReelResult settle_reel_outcome_offline_ocr(TaskContext& ctx,
+                                                 const ReelResult& rr,
+                                                 const SettleReelOptions& opts) {
+    SettleReelResult out{};
+    if (!ctx.mapper) {
+        out.outcome = SettledReelOutcome::Escaped;
+        return out;
+    }
+    const bool need_ocr =
+        (ctx.ocr != nullptr) && (opts.ocr_catch_name || opts.radiant_screenshot || opts.strict_pond_result);
+    const Rect primary_roi = ctx.mapper->roi("catch_toast");
+    const Rect wide_roi{
+        std::max(0, primary_roi.x - primary_roi.w / 6),
+        std::max(0, primary_roi.y - primary_roi.h),
+        primary_roi.w + primary_roi.w / 3,
+        primary_roi.h * 2 + primary_roi.h / 2,
+    };
+    bool saw_explicit_verb = false;
+    bool saw_line_snap = false;
+    bool saw_friend_toast = false;
+    const bool stale_end_frame_blocked = rr.had_stale_baseline_toast && !rr.saw_toast_visual_pop_in;
+    auto try_scan = [&](const ImageView& view, const Rect& p_roi, const Rect& w_roi) -> bool {
+        scan_catch_toast_in_view(ctx, view, p_roi, w_roi,
+                                 opts.strict_pond_result, opts.radiant_screenshot,
+                                 out.fish_name, out.is_radiant, saw_explicit_verb, saw_line_snap,
+                                 &saw_friend_toast);
+        if (saw_line_snap) {
+            out.outcome = SettledReelOutcome::Escaped;
+            out.confirmed_by_line_snap_ocr = true;
+            return true;
+        }
+        if (out.fish_name.has_value() || saw_explicit_verb || out.is_radiant) {
+            out.outcome = SettledReelOutcome::Caught;
+            return true;
+        }
+        return false;
+    };
+
+    if (need_ocr) {
+        for (const auto& tf : rr.catch_toast_frames) {
+            if (tf.empty()) continue;
+            if (try_scan(tf.img.view(), roi_in_crop(primary_roi, tf.origin), roi_in_crop(wide_roi, tf.origin))) {
+                return out;
+            }
+        }
+        if (!stale_end_frame_blocked && !rr.end_frame.empty() &&
+            try_scan(rr.end_frame.view(), primary_roi, wide_roi)) {
+            return out;
+        }
+    }
+
+    if (ctx.ocr != nullptr) {
+        const bool snap_hit = !rr.snap_check_crops.empty()
+                                  ? is_line_snap_in_frames(ctx, rr.snap_check_crops)
+                                  : (!rr.end_frame.empty() && is_line_snap_in_frame(ctx, rr.end_frame.view()));
+        if (snap_hit) {
+            out.outcome = SettledReelOutcome::Escaped;
+            out.confirmed_by_line_snap_ocr = true;
+            return out;
+        }
+    }
+
+    const bool allow_visual_fallback =
+        ((!opts.ocr_catch_name || ctx.ocr == nullptr) && !opts.strict_pond_result) ||
+        opts.allow_visual_toast_fallback;
+    if (allow_visual_fallback && rr.saw_toast_visual_pop_in && !rr.ended_near_red_tension && !saw_friend_toast) {
+        out.outcome = SettledReelOutcome::Caught;
+        out.confirmed_by_visual_toast = true;
+        return out;
+    }
     out.outcome = SettledReelOutcome::Escaped;
     return out;
 }

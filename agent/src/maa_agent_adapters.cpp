@@ -317,6 +317,7 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
 std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& frame,
                                                      const petit::Rect& roi,
                                                      const petit::OcrOptions& options) {
+    std::lock_guard<std::mutex> recognize_lock(recognize_mu_);
     std::vector<petit::OcrHit> out;
     if (!ctx_ || !tasker_ || frame.empty() || roi.empty()) return out;
     const petit::Rect region = roi.clamped(frame.width(), frame.height());
