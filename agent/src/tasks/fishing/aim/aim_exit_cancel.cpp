@@ -286,11 +286,11 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             return false;
         }
         if (!ctx.should_stop() && ctx.frames) {
-            // 鱼塘干岸取消要求连续 3 帧确认红球（~135ms 稳定驻留）；
-            // 上限给足 7 帧（315ms）以容纳 135ms 渲染延迟或单帧边界回弹，同时对零红水区 4 帧快退防空耗。
+            // 严守 Run 96/100 防边界回弹不变量：鱼塘干岸取消保持连续 3 帧红球确认与上限 7 帧，
+            // 仅将轮询节拍微调至 36ms（略高于 30 FPS 单帧 33.3ms）以缩短合法取消尾延迟。
             const int max_polls = dynamic_dry_shore_cancel ? 7 : 3;
             const int req_red_streak = dynamic_dry_shore_cancel ? 3 : 1;
-            constexpr double kCancelRedPollSleepS = 0.045;
+            constexpr double kCancelRedPollSleepS = 0.036;
             int red_streak = 0;
             bool saw_red_this_drag = false;
             for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {
@@ -353,12 +353,12 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         ctx.touch->release_all();
     }
 
-    // Step D：抬指后先快检 is_idle_hud（0.10s + 8×0.06s）；若已回空闲 HUD 则 0 次收竿直接返回，
+    // Step D：抬指后先快检 is_idle_hud（0.06s + 8×0.045s）；若已回空闲 HUD 则 0 次收竿直接返回，
     // 仅在极少数残线仍 !is_idle_hud 时，补足落水后 >=0.90s 再兜底单次收竿。
     if (!ctx.should_stop() && ctx.frames && ctx.hud_probe) {
         bool idle_restored = false;
         int polls_used = 0;
-        ctx.clock->sleep_s(0.10);
+        ctx.clock->sleep_s(0.06);
         Image last_after_cap;
         for (int poll = 0; poll < 8 && !ctx.should_stop(); ++poll) {
             ++polls_used;
@@ -370,7 +370,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 last_after_cap = std::move(after_cap.value);
             }
             if (poll + 1 < 8) {
-                ctx.clock->sleep_s(0.06);
+                ctx.clock->sleep_s(0.045);
             }
         }
         if (!idle_restored && !ctx.should_stop()) {

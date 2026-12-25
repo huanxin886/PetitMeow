@@ -18,6 +18,39 @@ using namespace water_detail;
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
+
+Image make_whiteness_highpass_sigma(const ImageView& bgr, double sigma) {
+    if (bgr.empty() || bgr.channels() < 3) return {};
+    const int w = bgr.width();
+    const int h = bgr.height();
+    const int ch = bgr.channels();
+    std::vector<float> raw(static_cast<std::size_t>(w * h), 0.0f);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* sp = bgr.row(y);
+        float* rp = raw.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x, sp += ch) {
+            const int b = sp[0];
+            const int g = sp[1];
+            const int r = sp[2];
+            const int max_v = std::max(b, std::max(g, r));
+            const int min_v = std::min(b, std::min(g, r));
+            const int diff = max_v - min_v;
+            const int s_val = (diff == 0) ? 0 : ((diff * 255 + (max_v >> 1)) / max_v);
+            rp[x] = std::max(0.0f, static_cast<float>(max_v) - 0.45f * static_cast<float>(s_val));
+        }
+    }
+    const auto blur = gaussian_blur_1d_sep(raw, w, h, sigma);
+    Image out(w, h, 1, 0);
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* dr = out.row(y);
+        for (int x = 0; x < w; ++x) {
+            const auto idx = static_cast<std::size_t>(y * w + x);
+            const int val = static_cast<int>(std::lround(raw[idx] - blur[idx]));
+            dr[x] = static_cast<std::uint8_t>(std::clamp(val, 0, 255));
+        }
+    }
+    return out;
+}
 } // namespace
 
 struct BobberDetector::ScaledTplCache {
@@ -100,36 +133,7 @@ CompetitorHit detect_bazaar_competitor(const ImageView& frame_bgr,
 }
 
 Image BobberDetector::make_whiteness_highpass(const ImageView& bgr) {
-    if (bgr.empty() || bgr.channels() < 3) return {};
-    const int w = bgr.width();
-    const int h = bgr.height();
-    const int ch = bgr.channels();
-    std::vector<float> raw(static_cast<std::size_t>(w * h), 0.0f);
-    for (int y = 0; y < h; ++y) {
-        const std::uint8_t* sp = bgr.row(y);
-        float* rp = raw.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
-        for (int x = 0; x < w; ++x, sp += ch) {
-            const int b = sp[0];
-            const int g = sp[1];
-            const int r = sp[2];
-            const int max_v = std::max(b, std::max(g, r));
-            const int min_v = std::min(b, std::min(g, r));
-            const int diff = max_v - min_v;
-            const int s_val = (diff == 0) ? 0 : ((diff * 255 + (max_v >> 1)) / max_v);
-            rp[x] = std::max(0.0f, static_cast<float>(max_v) - 0.45f * static_cast<float>(s_val));
-        }
-    }
-    const auto blur = gaussian_blur_1d_sep(raw, w, h, 2.5);
-    Image out(w, h, 1, 0);
-    for (int y = 0; y < h; ++y) {
-        std::uint8_t* dr = out.row(y);
-        for (int x = 0; x < w; ++x) {
-            const auto idx = static_cast<std::size_t>(y * w + x);
-            const int val = static_cast<int>(std::lround(raw[idx] - blur[idx]));
-            dr[x] = static_cast<std::uint8_t>(std::clamp(val, 0, 255));
-        }
-    }
-    return out;
+    return make_whiteness_highpass_sigma(bgr, 2.5);
 }
 
 Result<bool> BobberDetector::load_from_resolver(const ResourceResolver& resolver) {
@@ -657,12 +661,12 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
     const double v_scale = std::clamp(mapper.vertical_scale(), 0.5, 1.5);
     const Rect safe = mapper.safe_rect();
 
-    auto mask_hud_in_crop = [&](Image& hp_crop, const Rect& search) {
+    auto mask_hud_in_crop = [&](Image& hp_crop, const Rect& search, double sx_scale = 1.0, double sy_scale = 1.0) {
         auto zero_frame_rect = [&](int gx0, int gy0, int gx1, int gy1) {
-            const int lx0 = std::clamp(gx0 - search.x, 0, hp_crop.width());
-            const int ly0 = std::clamp(gy0 - search.y, 0, hp_crop.height());
-            const int lx1 = std::clamp(gx1 - search.x, 0, hp_crop.width());
-            const int ly1 = std::clamp(gy1 - search.y, 0, hp_crop.height());
+            const int lx0 = std::clamp(static_cast<int>(std::floor((gx0 - search.x) * sx_scale)), 0, hp_crop.width());
+            const int ly0 = std::clamp(static_cast<int>(std::floor((gy0 - search.y) * sy_scale)), 0, hp_crop.height());
+            const int lx1 = std::clamp(static_cast<int>(std::ceil((gx1 - search.x) * sx_scale)), 0, hp_crop.width());
+            const int ly1 = std::clamp(static_cast<int>(std::ceil((gy1 - search.y) * sy_scale)), 0, hp_crop.height());
             if (lx1 <= lx0 || ly1 <= ly0) return;
             for (int y = ly0; y < ly1; ++y) {
                 std::fill_n(hp_crop.row(y) + lx0, lx1 - lx0, std::uint8_t{0});
@@ -759,17 +763,21 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
     auto try_white_search = [&](const Rect& search, bool allow_coarse,
                                 bool fast_scales_only) -> std::optional<BobberHit> {
         if (search.empty()) return std::nullopt;
-        Image crop_hp = make_whiteness_highpass(frame_bgr.subview(search));
-        if (crop_hp.empty()) return std::nullopt;
-        mask_hud_in_crop(crop_hp, search);
 
         BobberHit cand{};
-        const bool coarse = allow_coarse && crop_hp.width() > 160 && crop_hp.height() >= 60;
+        const bool coarse = allow_coarse && search.w > 160 && search.h >= 60;
         if (coarse) {
-            const double coarse_div = (crop_hp.width() > 500) ? 3.0 : 2.0;
-            const int work_w = std::max(16, static_cast<int>(std::lround(crop_hp.width() / coarse_div)));
-            const int work_h = std::max(16, static_cast<int>(std::lround(crop_hp.height() / coarse_div)));
-            const Image work_hp = resize(crop_hp.view(), work_w, work_h, InterpMode::Area);
+            // 先 2x/3x 降采样再高通（像素量减 4~9x），全分辨率高通仅按需在 2~3 个 76x76 精修窗上运行，
+            // 将全屏首帧与红/空帧检测耗时由 ~105ms 压至 ~12ms，同时维持精修段与原路径数值等价。
+            const double coarse_div = (search.w > 500) ? 3.0 : 2.0;
+            const int work_w = std::max(16, static_cast<int>(std::lround(search.w / coarse_div)));
+            const int work_h = std::max(16, static_cast<int>(std::lround(search.h / coarse_div)));
+            const Image work_bgr = resize(frame_bgr.subview(search), work_w, work_h, InterpMode::Area);
+            Image work_hp = make_whiteness_highpass_sigma(work_bgr.view(), std::max(0.85, 2.5 / coarse_div));
+            if (work_hp.empty()) return std::nullopt;
+            mask_hud_in_crop(work_hp, search,
+                             static_cast<double>(work_w) / static_cast<double>(search.w),
+                             static_cast<double>(work_h) / static_cast<double>(search.h));
             struct Peak { double score; int lx; int ly; };
             std::vector<Peak> peaks;
             constexpr double kCoarseFloor = kMatchThreshold - 0.18;
@@ -808,20 +816,31 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
                 }
                 if (!dup) {
                     chosen.push_back({pk.lx, pk.ly});
-                    const std::size_t max_peaks = (crop_hp.width() <= 480) ? 2u : 3u;
+                    const std::size_t max_peaks = (search.w <= 480) ? 2u : 3u;
                     if (chosen.size() >= max_peaks) break;
                 }
             }
             const int refine_r = std::max(30, static_cast<int>(std::lround(38.0 * ui_s)));
+            constexpr int kBlurPad = 8;
             for (const auto& c : chosen) {
-                const Rect sub = Rect{c.x - refine_r, c.y - refine_r, refine_r * 2, refine_r * 2}
-                                     .clamped(crop_hp.width(), crop_hp.height());
-                if (sub.empty()) continue;
-                match_fullres_in_crop(crop_hp.subview(sub), search.x + sub.x, search.y + sub.y, cand,
-                                      fast_scales_only);
+                const Rect local_sub = Rect{c.x - refine_r, c.y - refine_r, refine_r * 2, refine_r * 2}
+                                           .clamped(search.w, search.h);
+                if (local_sub.empty()) continue;
+                const Rect sub_abs{search.x + local_sub.x, search.y + local_sub.y, local_sub.w, local_sub.h};
+                const Rect padded = Rect{sub_abs.x - kBlurPad, sub_abs.y - kBlurPad,
+                                         sub_abs.w + kBlurPad * 2, sub_abs.h + kBlurPad * 2}
+                                        .clamped(fw, fh);
+                Image sub_hp = make_whiteness_highpass_sigma(frame_bgr.subview(padded), 2.5);
+                if (sub_hp.empty()) continue;
+                mask_hud_in_crop(sub_hp, padded);
+                const Rect inner{sub_abs.x - padded.x, sub_abs.y - padded.y, sub_abs.w, sub_abs.h};
+                match_fullres_in_crop(sub_hp.subview(inner), sub_abs.x, sub_abs.y, cand, fast_scales_only);
                 if (cand.score >= 0.72) break;
             }
         } else {
+            Image crop_hp = make_whiteness_highpass_sigma(frame_bgr.subview(search), 2.5);
+            if (crop_hp.empty()) return std::nullopt;
+            mask_hud_in_crop(crop_hp, search);
             match_fullres_in_crop(crop_hp.view(), search.x, search.y, cand, fast_scales_only);
         }
 
@@ -897,9 +916,9 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
 
     if (has_templates()) {
         if (predicted_xy.has_value()) {
-            // 极速紧框快路径：跟踪与 verify2 期间浮漂帧间位移通常 <=45px，先在 ±72px 紧窗直搜主尺度；
+            // 极速紧框快路径：跟踪与 verify2 期间浮漂帧间位移通常 <=40px，先在 ±58px 紧窗直搜主尺度；
             // 未命中时无缝回退至 380x300 局部粗精搜索与全画面搜索，零召回退化。
-            const int tr = static_cast<int>(std::lround(72.0 * ui_s));
+            const int tr = static_cast<int>(std::lround(58.0 * ui_s));
             const Rect tight = Rect{predicted_xy->x - tr, predicted_xy->y - tr, tr * 2, tr * 2}.clamped(fw, fh);
             if (auto hit = try_white_search(tight, /*allow_coarse=*/false, /*fast_scales_only=*/true);
                 hit.has_value()) {

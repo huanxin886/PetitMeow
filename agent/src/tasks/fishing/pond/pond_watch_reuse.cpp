@@ -208,7 +208,8 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
         (cfg.fishing.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
             ? &ctx.coastal_ai->fish
             : nullptr;
-    // 巡航/分割前轻量 ONNX 预检一律走单遍 fish_ai->detect，杜绝夜间/黄昏空水帧回落 pond_fish 触发双遍 720p 归一化。
+    // 巡航/分割前轻量 ONNX 预检一律走单遍 fish_ai->detect，杜绝夜间/黄昏空水帧触发双遍 720p 归一化；
+    // 静止钓后连钓（chain_relaxed=true）若首遍无鱼，补跑一次 pond_fish 保住夜间暗鱼 200ms 极速连钓召回率。
     if (fish_ai != nullptr) {
         const double conf_fish = (cfg.route_material == "white_line") ? 0.24 : 0.18;
         const double conf_gold = (cfg.route_material == "white_line") ? 0.25 : 0.24;
@@ -217,6 +218,9 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
         have_raw_full = infer_ok;
         if (infer_ok) {
             det_cands = filter_pond_raw_fish_boxes(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m, raw_full_boxes);
+        }
+        if (chain_relaxed && det_cands.empty()) {
+            det_cands = pond_fish(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m, /*confirming=*/false);
         }
     } else {
         det_cands = pond_fish(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m, /*confirming=*/false);
