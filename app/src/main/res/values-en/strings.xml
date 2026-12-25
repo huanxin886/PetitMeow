@@ -4076,4 +4076,33 @@
     <string name="stats_radiant_filter_regular">Regular Only</string>
     <string name="harvest_species_filter_empty">No species match this radiant filter</string>
     <string name="harvest_species_split_badge_fmt">Radiant %1$d · Regular %2$d</string>
+
+    <!-- Wave 4B/4C: Cooking & Flower Workbench -->
+    <string name="recipe_workbench_tab_catalog">Recipes</string>
+    <string name="recipe_workbench_tab_inventory">Pantry &amp; Rules</string>
+    <string name="recipe_workbench_sort_efficiency_desc">Stamina / Coin</string>
+    <string name="recipe_workbench_sort_profit_desc">Profit desc</string>
+    <string name="recipe_workbench_craftable_only">Craftable only</string>
+    <string name="recipe_workbench_value_cost_fmt">Cost %1$d</string>
+    <string name="recipe_workbench_value_eff_fmt">Eff %1$.2f</string>
+    <string name="recipe_workbench_value_profit_fmt">Net %1$s</string>
+    <string name="recipe_workbench_craftable_badge_fmt">Make %1$d</string>
+    <string name="recipe_workbench_detail_sale_cost_profit_fmt">Cost %1$d · Net %2$s</string>
+    <string name="recipe_workbench_crab_guard_title">Crab anti-burn guard</string>
+    <string name="recipe_workbench_crab_guard_desc">Excludes crabs from generic seafood/meat slots to prevent accidental use (juicer always blocks crabs)</string>
+    <string name="recipe_workbench_fish_reserve_title">All-fish per-star reserve</string>
+    <string name="recipe_workbench_fish_reserve_desc">Keep a minimum count of every fish per star; enable Keep All to never consume that star tier</string>
+    <string name="recipe_workbench_keep_all_label">Keep all (∞)</string>
+    <string name="recipe_workbench_keep_count_fmt">Keep %1$d</string>
+    <string name="recipe_workbench_groups_title">Ingredient groups</string>
+    <string name="recipe_workbench_groups_empty">No custom ingredient groups yet; reuse a group across multiple recipes</string>
+    <string name="recipe_workbench_group_name_label">Group name</string>
+    <string name="recipe_workbench_group_add">Add group</string>
+    <string name="recipe_workbench_group_delete_desc">Delete group %1$s</string>
+    <string name="recipe_workbench_group_members_fmt">%1$d items</string>
+    <string name="recipe_workbench_pantry_title">Backpack ingredients</string>
+    <string name="recipe_workbench_pantry_search_hint">Search ingredients to edit 1★/2★/3★ stock</string>
+    <string name="recipe_workbench_pantry_usable_fmt">Usable %1$d</string>
+    <string name="recipe_workbench_pantry_unread_badge">Unread</string>
+    <string name="cook_plan_entry_unlimited_fmt">%1$s · Until empty (∞)</string>
 </resources>

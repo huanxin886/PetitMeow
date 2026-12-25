@@ -26,8 +26,8 @@ const val CUISINE_UNLOCKS_ASSET_PATH: String = "data/cuisine_unlocks.json"
 /**
  * 烹饪食谱目录加载器、库存反推与计划编排算法（纯离线 JVM 逻辑，无网络与 Android 依赖）。
  *
- * 序列化格式：`pot:时鱼汤:3,oven:麦烘蛋糕:2`
- * 与 `ShopBuyCatalog` 一致，避免 JSON 花括号与 `RunPlanBuilder` 的 `{placeholder}` 替换冲突。
+ * P1-01 契约真源：统一以标准 JSON 输出 `Cooking_Plan`（由 `RunPlanBuilder` 按整值占位符包裹为 JSON 字符串透传，
+ * 无花括号冲突）；解析层同时向后兼容历史 `pot:时鱼汤:3,oven:麦烘蛋糕:2` 紧凑串与 JSON 数组。
  */
 object CookingPlanner {
 
@@ -287,37 +287,160 @@ object CookingPlanner {
         return cleaned
     }
 
-    /** 序列化为 `appliance:recipeId:rounds` 逗号分隔格式。 */
+    /** 序列化为标准 `Cooking_Plan` JSON 真源（空计划输出空串以保持默认沿用游戏内已选菜谱语义）。 */
     fun serializePlan(entries: List<CookingPlanEntry>): String {
-        return entries
+        val clean = entries
             .take(MAX_COOKING_PLAN_ENTRIES)
             .mapNotNull { entry ->
                 val cleanId = sanitizeRecipeName(entry.recipeId) ?: return@mapNotNull null
-                val clampedRounds = entry.rounds.coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
-                "${entry.appliance.id}:$cleanId:$clampedRounds"
+                val cleanName = sanitizeRecipeName(entry.recipeName) ?: cleanId
+                val isUnlimited = entry.unlimited || entry.rounds == COOKING_UNLIMITED_PORTIONS
+                val normalizedRounds = if (isUnlimited) {
+                    COOKING_UNLIMITED_PORTIONS
+                } else {
+                    entry.rounds.coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
+                }
+                entry.copy(
+                    recipeId = cleanId,
+                    recipeName = cleanName,
+                    rounds = normalizedRounds,
+                    unlimited = isUnlimited,
+                )
             }
-            .joinToString(",")
+        if (clean.isEmpty()) return ""
+        return serializePlanDocument(CookingPlanDocument(entries = clean))
     }
 
-    /** 反序列化烹饪计划字符串，同时兼容紧凑格式与 JSON 数组。 */
-    fun parsePlan(raw: String?): List<CookingPlanEntry> {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return emptyList()
-        if (trimmed.startsWith("[")) {
-            val fromJson = runCatching {
-                lenientJson.parseToJsonElement(trimmed).jsonArray.mapNotNull { el ->
-                    val obj = el as? JsonObject ?: return@mapNotNull null
-                    val id = sanitizeRecipeName(obj.stringField("recipeId").ifBlank { obj.stringField("name") })
-                        ?: return@mapNotNull null
-                    val appliance = CookingAppliance.fromRaw(obj.stringField("appliance"))
-                    val rounds = ((obj["rounds"] as? JsonPrimitive)?.intOrNull ?: 1)
-                        .coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
-                    CookingPlanEntry(id, appliance, rounds)
+    /** 序列化完整 `Cooking_Plan` JSON 文档（包含保留策略、食材组、螃蟹防误烧护栏与每槽位指定食材）。 */
+    fun serializePlanDocument(document: CookingPlanDocument): String {
+        val cleanEntries = document.entries
+            .take(MAX_COOKING_PLAN_ENTRIES)
+            .mapNotNull { entry ->
+                val cleanId = sanitizeRecipeName(entry.recipeId) ?: return@mapNotNull null
+                val cleanName = sanitizeRecipeName(entry.recipeName) ?: cleanId
+                val isUnlimited = entry.unlimited || entry.rounds == COOKING_UNLIMITED_PORTIONS
+                val normalizedRounds = if (isUnlimited) {
+                    COOKING_UNLIMITED_PORTIONS
+                } else {
+                    entry.rounds.coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
                 }
-            }.getOrNull()
-            if (fromJson != null) return fromJson.take(MAX_COOKING_PLAN_ENTRIES)
+                val fields = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+                fields["recipe_id"] = JsonPrimitive(cleanId)
+                fields["recipe_name"] = JsonPrimitive(cleanName)
+                fields["appliance"] = JsonPrimitive(entry.appliance.id)
+                fields["target_count"] = JsonPrimitive(normalizedRounds)
+                fields["rounds"] = JsonPrimitive(normalizedRounds)
+                if (entry.category.isNotBlank()) {
+                    fields["category"] = JsonPrimitive(entry.category.trim())
+                }
+                if (entry.unlockFirst) {
+                    fields["unlock_first"] = JsonPrimitive(true)
+                }
+                if (entry.slotMaterials.isNotEmpty()) {
+                    fields["slot_materials"] = JsonArray(
+                        entry.slotMaterials.map { slot ->
+                            JsonArray(slot.map { JsonPrimitive(it.trim()) })
+                        },
+                    )
+                }
+                if (entry.followPrevious.isNotEmpty()) {
+                    fields["follow_previous"] = JsonArray(
+                        entry.followPrevious.filter { it >= 0 }.distinct().map { JsonPrimitive(it) },
+                    )
+                }
+                JsonObject(fields)
+            }
+
+        val root = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+        root["version"] = JsonPrimitive(document.version.coerceAtLeast(1))
+        if (document.maxStars != 3) {
+            root["max_stars"] = JsonPrimitive(document.maxStars.coerceIn(1, 3))
+        }
+        if (!document.crabGuardEnabled) {
+            root["crab_guard_enabled"] = JsonPrimitive(false)
+        }
+        document.fallbackToSelected?.let { root["fallback_to_selected"] = JsonPrimitive(it) }
+        document.exploreUnmastered?.let { root["explore_unmastered"] = JsonPrimitive(it) }
+        if (document.explore) {
+            root["explore"] = JsonPrimitive(true)
+        }
+        if (document.reserves.isNotEmpty()) {
+            val reservesObj = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+            for ((matId, rule) in document.reserves) {
+                if (matId.isBlank() || rule.isEmpty) continue
+                if (!rule.isByStar) {
+                    reservesObj[matId] = JsonPrimitive(rule.legacyTotal.coerceAtLeast(0))
+                } else {
+                    val rFields = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+                    rule.stars?.filter { it in 1..3 }?.distinct()?.sorted()?.takeIf { it.isNotEmpty() }?.let { st ->
+                        rFields["stars"] = JsonArray(st.map { JsonPrimitive(it) })
+                    }
+                    if (rule.keep.isNotEmpty()) {
+                        val keepObj = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+                        for ((lvl, cnt) in rule.keep.toSortedMap()) {
+                            if (lvl !in 0..3) continue
+                            if (cnt == COOKING_KEEP_ALL || cnt > 0) {
+                                keepObj[lvl.toString()] = JsonPrimitive(cnt)
+                            }
+                        }
+                        if (keepObj.isNotEmpty()) {
+                            rFields["keep"] = JsonObject(keepObj)
+                        }
+                    }
+                    if (rFields.isNotEmpty()) {
+                        reservesObj[matId] = JsonObject(rFields)
+                    }
+                }
+            }
+            if (reservesObj.isNotEmpty()) {
+                root["reserves"] = JsonObject(reservesObj)
+            }
+        }
+        val cleanGroups = CookingIngredientPolicy.sanitizeCustomGroups(document.ingredientGroups)
+        if (cleanGroups.isNotEmpty()) {
+            root["ingredient_groups"] = JsonArray(
+                cleanGroups.map { g ->
+                    JsonObject(
+                        mapOf(
+                            "id" to JsonPrimitive(g.id),
+                            "name" to JsonPrimitive(g.name),
+                            "items" to JsonArray(
+                                g.items.map { item ->
+                                    val m = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+                                    m["id"] = JsonPrimitive(item.id)
+                                    item.maxStars?.let { m["max_stars"] = JsonPrimitive(it) }
+                                    JsonObject(m)
+                                },
+                            ),
+                        ),
+                    )
+                },
+            )
+        }
+        root["entries"] = JsonArray(cleanEntries)
+        return JsonObject(root).toString()
+    }
+
+    /** 反序列化完整 `Cooking_Plan` 文档（优先标准 JSON 对象/数组，同时向后兼容旧 `pot:id:rounds` 紧凑串）。 */
+    fun parsePlanDocument(raw: String?): CookingPlanDocument {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return CookingPlanDocument()
+
+        if (trimmed.startsWith("{")) {
+            return runCatching {
+                parseJsonPlanObject(lenientJson.parseToJsonElement(trimmed).jsonObject)
+            }.getOrDefault(CookingPlanDocument())
+        }
+        if (trimmed.startsWith("[")) {
+            val entries = runCatching {
+                lenientJson.parseToJsonElement(trimmed).jsonArray.mapNotNull { el ->
+                    (el as? JsonObject)?.let(::parseJsonPlanEntry)
+                }.take(MAX_COOKING_PLAN_ENTRIES)
+            }.getOrDefault(emptyList())
+            return CookingPlanDocument(entries = entries)
         }
 
+        // 向后兼容历史紧凑格式：`pot:和煦花果茶:3,oven:麦烘蛋糕:2`
         val result = ArrayList<CookingPlanEntry>()
         for (token in trimmed.split(",", "\uFF0C", "\n", ";")) {
             val part = token.trim()
@@ -332,7 +455,9 @@ object CookingPlanner {
                     val maybeRounds = segs[1].trim().toIntOrNull()
                     if (maybeRounds != null) {
                         val id = sanitizeRecipeName(segs[0]) ?: continue
-                        CookingPlanEntry(id, CookingAppliance.ANY, maybeRounds.coerceIn(1, MAX_COOKING_PLAN_ROUNDS))
+                        val unlimited = maybeRounds == COOKING_UNLIMITED_PORTIONS
+                        val rounds = if (unlimited) COOKING_UNLIMITED_PORTIONS else maybeRounds.coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
+                        CookingPlanEntry(id, CookingAppliance.ANY, rounds, unlimited = unlimited)
                     } else {
                         val appliance = CookingAppliance.fromRaw(segs[0])
                         val id = sanitizeRecipeName(segs[1]) ?: continue
@@ -342,14 +467,160 @@ object CookingPlanner {
                 else -> {
                     val appliance = CookingAppliance.fromRaw(segs[0])
                     val id = sanitizeRecipeName(segs[1]) ?: continue
-                    val rounds = (segs[2].trim().toIntOrNull() ?: 1).coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
-                    CookingPlanEntry(id, appliance, rounds)
+                    val rawRounds = segs[2].trim().toIntOrNull() ?: 1
+                    val unlimited = rawRounds == COOKING_UNLIMITED_PORTIONS
+                    val rounds = if (unlimited) COOKING_UNLIMITED_PORTIONS else rawRounds.coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
+                    CookingPlanEntry(id, appliance, rounds, unlimited = unlimited)
                 }
             }
             result.add(entry)
             if (result.size >= MAX_COOKING_PLAN_ENTRIES) break
         }
-        return result
+        return CookingPlanDocument(entries = result)
+    }
+
+    /** 反序列化烹饪计划条目列表，同时兼容标准 JSON 对象、JSON 数组与历史紧凑格式。 */
+    fun parsePlan(raw: String?): List<CookingPlanEntry> = parsePlanDocument(raw).entries
+
+    private fun parseJsonPlanObject(root: JsonObject): CookingPlanDocument {
+        val version = (root["version"] as? JsonPrimitive)?.intOrNull ?: COOKING_PLAN_SCHEMA_VERSION
+        val maxStars = ((root["max_stars"] ?: root["maxStars"]) as? JsonPrimitive)?.intOrNull?.coerceIn(1, 3) ?: 3
+        val crabGuard = ((root["crab_guard_enabled"] ?: root["crabGuardEnabled"]) as? JsonPrimitive)?.booleanOrNull ?: true
+        val fallback = ((root["fallback_to_selected"] ?: root["fallbackToSelected"]) as? JsonPrimitive)?.booleanOrNull
+        val exploreUnmastered = ((root["explore_unmastered"] ?: root["exploreUnmastered"]) as? JsonPrimitive)?.booleanOrNull
+        val explore = (root["explore"] as? JsonPrimitive)?.booleanOrNull ?: false
+
+        val reserves = LinkedHashMap<String, IngredientReserveRule>()
+        val reservesObj = root["reserves"] as? JsonObject
+        if (reservesObj != null) {
+            for ((matId, el) in reservesObj) {
+                if (matId.isBlank()) continue
+                when (el) {
+                    is JsonPrimitive -> {
+                        val legacy = el.intOrNull
+                        if (legacy != null && legacy >= 0) {
+                            reserves[matId] = IngredientReserveRule(legacyTotal = legacy)
+                        }
+                    }
+                    is JsonObject -> {
+                        val stars = (el["stars"] as? JsonArray)?.mapNotNull {
+                            (it as? JsonPrimitive)?.intOrNull?.takeIf { s -> s in 1..3 }
+                        }?.distinct()?.sorted()?.takeIf { it.isNotEmpty() }
+                        val keep = LinkedHashMap<Int, Int>()
+                        val keepObj = el["keep"] as? JsonObject
+                        if (keepObj != null) {
+                            for ((sk, sv) in keepObj) {
+                                val lvl = sk.toIntOrNull()?.takeIf { it in 0..3 } ?: continue
+                                val prim = sv as? JsonPrimitive ?: continue
+                                val cnt = prim.intOrNull ?: when (prim.contentOrNull?.trim()?.lowercase(Locale.ROOT)) {
+                                    "inf", "all", "\u221E" -> COOKING_KEEP_ALL
+                                    else -> null
+                                } ?: continue
+                                if (cnt == COOKING_KEEP_ALL || cnt >= 0) {
+                                    keep[lvl] = cnt
+                                }
+                            }
+                        }
+                        val rule = IngredientReserveRule(keep = keep, stars = stars)
+                        if (!rule.isEmpty) reserves[matId] = rule
+                    }
+                    else -> Unit
+                }
+            }
+        }
+
+        val groups = ArrayList<IngredientGroup>()
+        val groupsArr = (root["ingredient_groups"] ?: root["ingredientGroups"]) as? JsonArray
+        if (groupsArr != null) {
+            for (gEl in groupsArr) {
+                val gObj = gEl as? JsonObject ?: continue
+                val gid = gObj.stringField("id")
+                val gName = gObj.stringField("name")
+                if (gid.isBlank() || gName.isBlank()) continue
+                val items = (gObj["items"] as? JsonArray).orEmpty().mapNotNull { iv ->
+                    when (iv) {
+                        is JsonPrimitive -> iv.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { IngredientGroupItem(it) }
+                        is JsonObject -> {
+                            val itemId = iv.stringField("id")
+                            if (itemId.isBlank()) return@mapNotNull null
+                            val ms = ((iv["max_stars"] ?: iv["maxStars"]) as? JsonPrimitive)?.intOrNull?.takeIf { it in 1..3 }
+                            IngredientGroupItem(itemId, ms)
+                        }
+                        else -> null
+                    }
+                }
+                groups.add(IngredientGroup(id = gid, name = gName, items = items))
+            }
+        }
+
+        val entriesArr = (root["entries"] ?: root["recipes"]) as? JsonArray
+        val entries = entriesArr.orEmpty().mapNotNull { el ->
+            (el as? JsonObject)?.let(::parseJsonPlanEntry)
+        }.take(MAX_COOKING_PLAN_ENTRIES)
+
+        return CookingPlanDocument(
+            version = version,
+            entries = entries,
+            reserves = reserves,
+            ingredientGroups = CookingIngredientPolicy.sanitizeCustomGroups(groups),
+            maxStars = maxStars,
+            crabGuardEnabled = crabGuard,
+            fallbackToSelected = fallback,
+            exploreUnmastered = exploreUnmastered,
+            explore = explore,
+        )
+    }
+
+    private fun parseJsonPlanEntry(obj: JsonObject): CookingPlanEntry? {
+        val rawId = obj.stringField("recipe_id")
+            .ifBlank { obj.stringField("recipeId") }
+            .ifBlank { obj.stringField("recipe_name") }
+            .ifBlank { obj.stringField("name") }
+            .ifBlank { obj.stringField("recipe") }
+        val id = sanitizeRecipeName(rawId) ?: return null
+        val name = sanitizeRecipeName(
+            obj.stringField("recipe_name")
+                .ifBlank { obj.stringField("recipeName") }
+                .ifBlank { obj.stringField("name") }
+                .ifBlank { id },
+        ) ?: id
+        val appliance = CookingAppliance.fromRaw(obj.stringField("appliance"))
+        val category = obj.stringField("category")
+        val rawCountPrim = (obj["rounds"] ?: obj["target_count"] ?: obj["portions"] ?: obj["count"]) as? JsonPrimitive
+        val rawRounds = rawCountPrim?.intOrNull ?: when (rawCountPrim?.contentOrNull?.trim()?.lowercase(Locale.ROOT)) {
+            "inf", "unlimited", "\u221E" -> COOKING_UNLIMITED_PORTIONS
+            else -> 1
+        }
+        val unlimited = rawRounds == COOKING_UNLIMITED_PORTIONS
+        val clampedRounds = if (unlimited) {
+            COOKING_UNLIMITED_PORTIONS
+        } else {
+            rawRounds.coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
+        }
+        val slotMaterials = ((obj["slot_materials"] ?: obj["slotMaterials"] ?: obj["materials"]) as? JsonArray)
+            .orEmpty()
+            .map { slotEl ->
+                when (slotEl) {
+                    is JsonPrimitive -> listOfNotNull(slotEl.contentOrNull?.trim()?.takeIf { it.isNotEmpty() })
+                    is JsonArray -> slotEl.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                    else -> emptyList()
+                }
+            }
+        val followPrevious = ((obj["follow_previous"] ?: obj["followPrevious"]) as? JsonArray)
+            .orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.intOrNull?.takeIf { idx -> idx >= 0 } }
+        val unlockFirst = ((obj["unlock_first"] ?: obj["unlockFirst"] ?: obj["unlock"]) as? JsonPrimitive)?.booleanOrNull ?: false
+        return CookingPlanEntry(
+            recipeId = id,
+            appliance = appliance,
+            rounds = clampedRounds,
+            recipeName = name,
+            category = category,
+            slotMaterials = slotMaterials,
+            followPrevious = followPrevious,
+            unlockFirst = unlockFirst,
+            unlimited = unlimited,
+        )
     }
 
     /** 按厨具、菜系、品质上限、未掌握状态与关键词筛选菜谱。 */
@@ -547,7 +818,11 @@ object CookingPlanner {
         var totalRounds = 0
         var estimatedStamina = 0
         for (entry in entries) {
-            val rounds = entry.rounds.coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
+            val rounds = if (entry.unlimited || entry.rounds == COOKING_UNLIMITED_PORTIONS) {
+                1
+            } else {
+                entry.rounds.coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
+            }
             totalRounds += rounds
             val recipe = byId[entry.recipeId] ?: byName[entry.recipeId]
             if (recipe != null) {

@@ -4,9 +4,22 @@ import java.util.Locale
 
 const val COOKING_PLAN_OPTION: String = "Cooking_Plan"
 const val COOKING_PLAN_FIELD_NAME: String = "cooking_plan"
+const val COOKING_PLAN_SCHEMA_VERSION: Int = 1
 const val MAX_COOKING_PLAN_ENTRIES: Int = 30
 const val MAX_COOKING_PLAN_ROUNDS: Int = 99
+const val MAX_COOKING_PLAN_PORTIONS: Int = 999
 const val MAX_RECIPE_NAME_LENGTH: Int = 48
+
+/** PR #1494：统一表示 ∞（份数为做到材料用完；星级保留为该星级全部保留）。 */
+const val COOKING_UNLIMITED_PORTIONS: Int = -1
+const val COOKING_KEEP_ALL: Int = -1
+const val ALL_FISH_RESERVE_KEY: String = "all_fish"
+const val NO_STAR_LEVEL: Int = 0
+
+/** PR #1446：食材组引用前缀与数量上限。 */
+const val INGREDIENT_GROUP_PREFIX: String = "group:"
+const val MAX_INGREDIENT_GROUPS: Int = 50
+const val MAX_INGREDIENT_GROUP_NAME_LENGTH: Int = 24
 
 /** 烹饪厨具类型，与 `cuisine_recipes.json` 的 `appliance` 字段一一对应。 */
 enum class CookingAppliance(val id: String) {
@@ -89,11 +102,83 @@ data class CookingRecipe(
     val unlockCondition: String = "",
 )
 
-/** 烹饪计划中的单条执行项。 */
+/** 烹饪计划中的单条执行项（P1-01 JSON 真源 + #1408/#1446/#1494 槽位食材组、跟随与 ∞ 份数）。 */
 data class CookingPlanEntry(
     val recipeId: String,
     val appliance: CookingAppliance = CookingAppliance.ANY,
     val rounds: Int = 1,
+    val recipeName: String = recipeId,
+    val category: String = "",
+    val slotMaterials: List<List<String>> = emptyList(),
+    val followPrevious: List<Int> = emptyList(),
+    val unlockFirst: Boolean = false,
+    val unlimited: Boolean = rounds == COOKING_UNLIMITED_PORTIONS,
+)
+
+/** PR #1446：食材组中的单个食材成员与可选星级上限（1..3）。 */
+@kotlinx.serialization.Serializable
+data class IngredientGroupItem(
+    val id: String,
+    val maxStars: Int? = null,
+)
+
+/** PR #1446：多菜可共用的自定义食材组（清单中以 `group:<id>` 引用）。 */
+@kotlinx.serialization.Serializable
+data class IngredientGroup(
+    val id: String,
+    val name: String,
+    val items: List<IngredientGroupItem> = emptyList(),
+)
+
+/**
+ * PR #955 / #1494：食材逐星保留规则。
+ * - `keep` 键为星级（0=无星级，1..3=对应星级），值 >= 0 为保留个数，[COOKING_KEEP_ALL] (-1) 表示全部保留；
+ * - `stars` 为允许使用的星级白名单（null 表示跟随全局 `maxStars`）；
+ * - `legacyTotal` 仅用于兼容旧版全星级合计保留数。
+ */
+@kotlinx.serialization.Serializable
+data class IngredientReserveRule(
+    val keep: Map<Int, Int> = emptyMap(),
+    val stars: List<Int>? = null,
+    val legacyTotal: Int = 0,
+) {
+    val isByStar: Boolean
+        get() = stars != null || keep.values.any { it > 0 || it == COOKING_KEEP_ALL }
+
+    val isEmpty: Boolean
+        get() = !isByStar && legacyTotal <= 0
+
+    fun isKeepAll(starLevel: Int): Boolean = keep[starLevel] == COOKING_KEEP_ALL
+
+    fun keepAt(starLevel: Int): Int {
+        val raw = keep[starLevel] ?: 0
+        return if (raw == COOKING_KEEP_ALL) COOKING_KEEP_ALL else raw.coerceAtLeast(0)
+    }
+
+    fun allowsStar(starLevel: Int, maxStars: Int = 3): Boolean {
+        if (isKeepAll(starLevel)) return false
+        if (!isByStar) return starLevel <= maxStars
+        if (starLevel == NO_STAR_LEVEL) {
+            val hasStarKeep = (1..3).any { (keep[it] ?: 0) != 0 }
+            return stars == null && !hasStarKeep
+        }
+        val explicit = stars
+        if (explicit != null) return starLevel in explicit
+        return starLevel <= maxStars
+    }
+}
+
+/** 完整 `Cooking_Plan` JSON 契约文档（Kotlin ↔ C++ 唯一真源）。 */
+data class CookingPlanDocument(
+    val version: Int = COOKING_PLAN_SCHEMA_VERSION,
+    val entries: List<CookingPlanEntry> = emptyList(),
+    val reserves: Map<String, IngredientReserveRule> = emptyMap(),
+    val ingredientGroups: List<IngredientGroup> = emptyList(),
+    val maxStars: Int = 3,
+    val crabGuardEnabled: Boolean = true,
+    val fallbackToSelected: Boolean? = null,
+    val exploreUnmastered: Boolean? = null,
+    val explore: Boolean = false,
 )
 
 /** 菜谱筛选条件。 */

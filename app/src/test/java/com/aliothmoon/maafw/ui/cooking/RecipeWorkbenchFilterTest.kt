@@ -235,6 +235,52 @@ class RecipeWorkbenchFilterTest {
     }
 
     @Test
+    fun `PR 1633 efficiency and profit sorting ranks valid recipes and places no-slot dishes last`() {
+        // 苹果特饮: cost=4, stamina=60 -> eff=15.0, sale=5, profit=+1
+        // 时鱼汤: cost=28, stamina=35 -> eff=1.25, sale=34, profit=+6
+        // 松露烤鱼: cost=85, stamina=120 -> eff=1.41, sale=102, profit=+17
+        // 奇迹盛宴丰年饭: 无固定槽位 -> valueMetrics == null，排最后
+        val byEff = filterAndSortRecipes(entries, RecipeWorkbenchFilter(sortOrder = RecipeSortOrder.EFFICIENCY_DESC))
+        assertEquals(
+            listOf("苹果特饮", "松露烤鱼", "时鱼汤", "奇迹盛宴丰年饭"),
+            byEff.map { it.recipe.name },
+        )
+
+        val byProfit = filterAndSortRecipes(entries, RecipeWorkbenchFilter(sortOrder = RecipeSortOrder.PROFIT_DESC))
+        assertEquals(
+            listOf("松露烤鱼", "时鱼汤", "苹果特饮", "奇迹盛宴丰年饭"),
+            byProfit.map { it.recipe.name },
+        )
+
+        // 商店买价试算：蛋 买价 10 / 回收价 2，2 个蛋 rawTotal=4 -> sale=5，cookingCost=20 -> netProfit=-15
+        val egg = CookingItemSpec("2000051", "蛋", "Egg", quality = 1, sellPrices = listOf(2, 2, 2), buyPrice = 10)
+        val eggEstimate = computeSaleEstimate(
+            listOf(
+                RecipeSlotSaleSelection(0, "蛋", CookingQuality.NORMAL, listOf(egg), selectedIndex = 0, star = 1),
+                RecipeSlotSaleSelection(1, "蛋", CookingQuality.NORMAL, listOf(egg), selectedIndex = 0, star = 1),
+            ),
+        )
+        assertEquals(4, eggEstimate.rawIngredientTotal)
+        assertEquals(5, eggEstimate.perfectSalePrice)
+        assertEquals(20, eggEstimate.cookingCostTotal)
+        assertEquals(-15, eggEstimate.netProfit)
+        assertEquals("-15", formatSignedCoins(eggEstimate.netProfit))
+        assertEquals("+6", formatSignedCoins(6))
+    }
+
+    @Test
+    fun `craftableOnly filter reflects usable backpack stock`() {
+        val withStock = buildRecipeEntries(
+            recipes = sampleRecipes,
+            detailsCatalog = detailsCatalog,
+            usableInventory = mapOf("30161" to 4), // 4 个苹果可做 2 份苹果特饮
+        )
+        val craftable = filterAndSortRecipes(withStock, RecipeWorkbenchFilter(craftableOnly = true))
+        assertEquals(listOf("苹果特饮"), craftable.map { it.recipe.name })
+        assertEquals(2, craftable.first().craftableDishes)
+    }
+
+    @Test
     fun `real bundled recipe catalog filters cleanly and parses gift reaction kinds`() {
         val root = locateRepoRoot()
         val recipes = CookingPlanner.loadCatalogFromFile(

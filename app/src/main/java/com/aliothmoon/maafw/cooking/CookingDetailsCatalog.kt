@@ -65,6 +65,7 @@ data class CookingItemSpec(
     val enName: String = "",
     val quality: Int = 0,
     val sellPrices: List<Int> = emptyList(),
+    val buyPrice: Int? = null,
 ) {
     val star1Price: Int get() = priceForStar(1)
     val star2Price: Int get() = priceForStar(2)
@@ -74,12 +75,29 @@ data class CookingItemSpec(
     val hasDistinctStarPrices: Boolean
         get() = sellPrices.size >= 3 && (sellPrices[0] != sellPrices[1] || sellPrices[1] != sellPrices[2])
 
+    /** PR #1633：是否为减产「瘦小」作物（价格减半，材料价估算时自动排除）。 */
+    val isStuntedCrop: Boolean
+        get() = id in CookingDetailsCatalog.STUNTED_CROP_IDS ||
+            (quality == 0 && enName.startsWith("Stunted ", ignoreCase = true))
+
+    /** PR #1601：是否为蟹类或寄居蟹（用于榨汁机拦截与防误烧护栏）。 */
+    val isCrab: Boolean
+        get() = id in CookingDetailsCatalog.CRAB_ITEM_IDS ||
+            enName.contains("crab", ignoreCase = true)
+
+    /** PR #1494：是否为水产鱼类（`cooking_details.json` 全部 125 种鱼为 5 位 `41xxx` ID）。 */
+    val isFish: Boolean
+        get() = id.length == 5 && id.startsWith("41") && id.all(Char::isDigit)
+
     /** 按 1..3 星级返回对应碎钱回收价；单价食材自动复用基础价，缺失返回 0。 */
     fun priceForStar(star: Int): Int {
         if (sellPrices.isEmpty()) return 0
         val index = (star - 1).coerceIn(0, sellPrices.lastIndex)
         return sellPrices[index].coerceAtLeast(0)
     }
+
+    /** PR #1633：做菜材料成本（肉/蛋/奶等商店直售材料按买价，其余按星级回收价）。 */
+    fun cookingCostForStar(star: Int = 1): Int = buyPrice ?: priceForStar(star)
 }
 
 @Serializable
@@ -94,6 +112,7 @@ private data class CookingItemWire(
     val enName: String = "",
     val quality: Int = 0,
     val sellPrices: List<Int> = emptyList(),
+    val buyPrice: Int? = null,
 )
 
 /**
@@ -165,6 +184,28 @@ class CookingDetailsCatalog(
 
         val EMPTY = CookingDetailsCatalog(emptyMap(), emptyMap())
 
+        /** PR #1633：商店直售材料买价（肉 / 蛋 / 奶，对应上游 `material_prices.json`）。 */
+        val STORE_BUY_PRICES: Map<String, Int> = mapOf(
+            "2000050" to 10,
+            "2000051" to 10,
+            "2000052" to 10,
+        )
+
+        /** PR #1633：全部 17 种减产「瘦小」作物 ID（材料价估算时排除）。 */
+        val STUNTED_CROP_IDS: Set<String> = setOf(
+            "120007", "120026", "120039", "120053", "120067", "120081",
+            "120095", "120109", "120123", "120137", "120151", "120165",
+            "120179", "120207", "30214", "30219", "30260",
+        )
+
+        /** PR #1601：全部 24 种蟹类与寄居蟹 ID（用于螃蟹防误烧护栏与榨汁机拦截）。 */
+        val CRAB_ITEM_IDS: Set<String> = setOf(
+            "43001", "43007", "43020", "43026", "43035", "43036",
+            "43037", "43041", "43052", "43060", "43064", "43065",
+            "43069", "43072", "43077", "43079", "43090", "43091",
+            "43095", "43113", "43116", "43117", "43121", "43133",
+        )
+
         @Volatile
         private var cachedAssetCatalog: CookingDetailsCatalog? = null
 
@@ -196,6 +237,7 @@ class CookingDetailsCatalog(
                     enName = wire.enName.trim(),
                     quality = wire.quality,
                     sellPrices = normalizedPrices,
+                    buyPrice = wire.buyPrice ?: STORE_BUY_PRICES[id],
                 )
             }
             return CookingDetailsCatalog(recipes = parsed.recipes, itemsById = items)

@@ -42,6 +42,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.cooking.COOKING_PLAN_FIELD_NAME
+import com.aliothmoon.maafw.cooking.COOKING_UNLIMITED_PORTIONS
 import com.aliothmoon.maafw.cooking.CookingAppliance
 import com.aliothmoon.maafw.cooking.CookingPlanEntry
 import com.aliothmoon.maafw.cooking.CookingPlanFilter
@@ -53,7 +54,6 @@ import com.aliothmoon.maafw.domain.OptionEditorState
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
-import java.io.File
 
 /**
  * 烹饪食谱计划编辑器（渲染于 `OptionEditor` 的 `Cooking_Plan` 分派分支）。
@@ -73,16 +73,14 @@ fun CookingPlanEditor(
 ) {
     val context = LocalContext.current
     val catalog: List<CookingRecipe> = remember(context) {
-        val dataDir = File(context.filesDir, "pi/resource/data")
-        val recipesFile = File(dataDir, "cuisine_recipes.json")
-        val unlocksFile = File(dataDir, "cuisine_unlocks.json")
-        CookingPlanner.loadCatalogFromFile(recipesFile, unlocksFile)
+        CookingPlanner.loadCatalogFromAssets(context)
     }
 
     val field = option.inputs.firstOrNull()
     val fieldName = field?.name ?: COOKING_PLAN_FIELD_NAME
     val rawValue = field?.value.orEmpty()
-    val entries = remember(rawValue) { CookingPlanner.parsePlan(rawValue) }
+    val planDocument = remember(rawValue) { CookingPlanner.parsePlanDocument(rawValue) }
+    val entries = planDocument.entries
     val preview = remember(entries, catalog) { CookingPlanner.previewPlan(entries, catalog) }
 
     var selectedAppliance by rememberSaveable { mutableStateOf(CookingAppliance.ANY) }
@@ -91,7 +89,12 @@ fun CookingPlanEditor(
     var customErrorRes by remember { mutableStateOf<Int?>(null) }
 
     fun commit(updated: List<CookingPlanEntry>) {
-        val serialized = CookingPlanner.serializePlan(updated)
+        // 保留既有文档级字段（如 reserves / ingredientGroups / crabGuardEnabled），空条目列表序列化为空串。
+        val serialized = if (updated.isEmpty()) {
+            ""
+        } else {
+            CookingPlanner.serializePlanDocument(planDocument.copy(entries = updated))
+        }
         val mergedInputs = if (option.inputs.isEmpty()) {
             mapOf(fieldName to serialized)
         } else {
@@ -184,8 +187,24 @@ fun CookingPlanEditor(
                         canMoveDown = index < entries.lastIndex,
                         locked = locked,
                         onAdjustRounds = { delta ->
-                            val next = (entry.rounds + delta).coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
-                            commit(entries.toMutableList().apply { this[index] = entry.copy(rounds = next) })
+                            val baseRounds = if (entry.unlimited || entry.rounds == COOKING_UNLIMITED_PORTIONS) 1 else entry.rounds
+                            val next = (baseRounds + delta).coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
+                            commit(
+                                entries.toMutableList().apply {
+                                    this[index] = entry.copy(rounds = next, unlimited = false)
+                                },
+                            )
+                        },
+                        onToggleUnlimited = {
+                            val nextUnlimited = !(entry.unlimited || entry.rounds == COOKING_UNLIMITED_PORTIONS)
+                            commit(
+                                entries.toMutableList().apply {
+                                    this[index] = entry.copy(
+                                        rounds = if (nextUnlimited) COOKING_UNLIMITED_PORTIONS else 1,
+                                        unlimited = nextUnlimited,
+                                    )
+                                },
+                            )
                         },
                         onMove = { delta ->
                             val target = index + delta
@@ -309,9 +328,11 @@ private fun CookingPlanEntryRow(
     canMoveDown: Boolean,
     locked: Boolean,
     onAdjustRounds: (Int) -> Unit,
+    onToggleUnlimited: () -> Unit,
     onMove: (Int) -> Unit,
     onRemove: () -> Unit,
 ) {
+    val isUnlimited = entry.unlimited || entry.rounds == COOKING_UNLIMITED_PORTIONS
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -327,25 +348,45 @@ private fun CookingPlanEntryRow(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = entry.recipeId,
+                    text = entry.recipeName.ifBlank { entry.recipeId },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = stringResource(
-                        R.string.cook_plan_entry_meta_fmt,
-                        applianceLabel(entry.appliance),
-                        entry.rounds,
-                    ),
+                    text = if (isUnlimited) {
+                        stringResource(
+                            R.string.cook_plan_entry_unlimited_fmt,
+                            applianceLabel(entry.appliance),
+                        )
+                    } else {
+                        stringResource(
+                            R.string.cook_plan_entry_meta_fmt,
+                            applianceLabel(entry.appliance),
+                            entry.rounds,
+                        )
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = onToggleUnlimited,
+                    enabled = !locked,
+                ) {
+                    Text(
+                        text = "\u221E",
+                        color = if (isUnlimited) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
                 IconButton(
                     onClick = { onAdjustRounds(-1) },
-                    enabled = !locked && entry.rounds > 1,
+                    enabled = !locked && !isUnlimited && entry.rounds > 1,
                     modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
@@ -356,7 +397,7 @@ private fun CookingPlanEntryRow(
                 }
                 IconButton(
                     onClick = { onAdjustRounds(1) },
-                    enabled = !locked && entry.rounds < MAX_COOKING_PLAN_ROUNDS,
+                    enabled = !locked && !isUnlimited && entry.rounds < MAX_COOKING_PLAN_ROUNDS,
                     modifier = Modifier.size(32.dp),
                 ) {
                     Icon(

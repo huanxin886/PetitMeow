@@ -93,20 +93,85 @@ class CookingPlannerTest {
     }
 
     @Test
-    fun `serialize and parse round-trip preserves order and clamps bounds`() {
+    fun `serialize and parse round-trip outputs canonical JSON and keeps legacy compact compatibility`() {
         val entries = listOf(
             CookingPlanEntry("和煦花果茶", CookingAppliance.POT, 3),
             CookingPlanEntry("菌菇汤", CookingAppliance.POT, 150),
             CookingPlanEntry("麦烘蛋糕", CookingAppliance.OVEN, 0),
         )
         val serialized = CookingPlanner.serializePlan(entries)
-        assertEquals("pot:和煦花果茶:3,pot:菌菇汤:99,oven:麦烘蛋糕:1", serialized)
+        // P1-01：唯一真源输出标准 JSON，包含 C++ 侧解析所需的 recipe_id / recipe_name / target_count 字段
+        assertTrue(serialized.startsWith("{"))
+        assertTrue(serialized.contains("\"entries\""))
+        assertTrue(serialized.contains("\"recipe_id\":\"和煦花果茶\""))
+        assertTrue(serialized.contains("\"target_count\":3"))
+        assertTrue(serialized.contains("\"target_count\":99"))
+        assertTrue(serialized.contains("\"target_count\":1"))
 
         val parsed = CookingPlanner.parsePlan(serialized)
         assertEquals(3, parsed.size)
+        assertEquals("和煦花果茶", parsed[0].recipeId)
+        assertEquals(3, parsed[0].rounds)
         assertEquals(99, parsed[1].rounds)
         assertEquals(1, parsed[2].rounds)
         assertEquals(CookingAppliance.OVEN, parsed[2].appliance)
+
+        // 空计划序列化为空串，确保无计划时直调单菜自动烹饪
+        assertEquals("", CookingPlanner.serializePlan(emptyList()))
+
+        // 向后兼容旧版 `pot:id:rounds` 紧凑串
+        val legacyParsed = CookingPlanner.parsePlan("pot:和煦花果茶:3,oven:麦烘蛋糕:2")
+        assertEquals(2, legacyParsed.size)
+        assertEquals(CookingAppliance.POT, legacyParsed[0].appliance)
+        assertEquals("和煦花果茶", legacyParsed[0].recipeId)
+        assertEquals(3, legacyParsed[0].rounds)
+        assertEquals(CookingAppliance.OVEN, legacyParsed[1].appliance)
+        assertEquals("麦烘蛋糕", legacyParsed[1].recipeId)
+        assertEquals(2, legacyParsed[1].rounds)
+    }
+
+    @Test
+    fun `full CookingPlanDocument JSON round-trip preserves reserves groups crabGuard and unlimited portions`() {
+        val doc = CookingPlanDocument(
+            entries = listOf(
+                CookingPlanEntry(
+                    recipeId = "时鱼汤",
+                    appliance = CookingAppliance.POT,
+                    rounds = COOKING_UNLIMITED_PORTIONS,
+                    slotMaterials = listOf(listOf("group:u-fish"), listOf("group:freshwater_fish")),
+                    followPrevious = listOf(1),
+                    unlimited = true,
+                ),
+            ),
+            reserves = mapOf(
+                ALL_FISH_RESERVE_KEY to IngredientReserveRule(keep = mapOf(2 to 2, 3 to COOKING_KEEP_ALL)),
+                "41002" to IngredientReserveRule(keep = mapOf(1 to 4), stars = listOf(1, 2)),
+            ),
+            ingredientGroups = listOf(
+                IngredientGroup("u-fish", "便宜鱼", listOf(IngredientGroupItem("41002", 2))),
+            ),
+            maxStars = 2,
+            crabGuardEnabled = false,
+            fallbackToSelected = false,
+            exploreUnmastered = true,
+        )
+        val raw = CookingPlanner.serializePlanDocument(doc)
+        assertTrue(raw.contains("\"all_fish\""))
+        assertTrue(raw.contains("\"crab_guard_enabled\":false"))
+        assertTrue(raw.contains("\"target_count\":-1"))
+
+        val roundTrip = CookingPlanner.parsePlanDocument(raw)
+        assertEquals(1, roundTrip.entries.size)
+        assertTrue(roundTrip.entries[0].unlimited)
+        assertEquals(COOKING_UNLIMITED_PORTIONS, roundTrip.entries[0].rounds)
+        assertEquals(listOf(1), roundTrip.entries[0].followPrevious)
+        assertEquals(COOKING_KEEP_ALL, roundTrip.reserves[ALL_FISH_RESERVE_KEY]?.keepAt(3))
+        assertEquals(2, roundTrip.reserves[ALL_FISH_RESERVE_KEY]?.keepAt(2))
+        assertEquals(1, roundTrip.ingredientGroups.size)
+        assertEquals(2, roundTrip.maxStars)
+        assertFalse(roundTrip.crabGuardEnabled)
+        assertEquals(false, roundTrip.fallbackToSelected)
+        assertEquals(true, roundTrip.exploreUnmastered)
     }
 
     @Test

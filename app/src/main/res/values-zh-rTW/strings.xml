@@ -4041,4 +4041,33 @@
     <string name="stats_radiant_filter_regular">僅普通</string>
     <string name="harvest_species_filter_empty">目前篩選維度下暫無符合條件的物種</string>
     <string name="harvest_species_split_badge_fmt">煥彩 %1$d · 普通 %2$d</string>
+
+    <!-- Wave 4B/4C: Cooking & Flower Workbench -->
+    <string name="recipe_workbench_tab_catalog">菜譜圖鑑</string>
+    <string name="recipe_workbench_tab_inventory">背包與策略</string>
+    <string name="recipe_workbench_sort_efficiency_desc">性價比降序</string>
+    <string name="recipe_workbench_sort_profit_desc">收益降序</string>
+    <string name="recipe_workbench_craftable_only">僅看可做</string>
+    <string name="recipe_workbench_value_cost_fmt">料 %1$d</string>
+    <string name="recipe_workbench_value_eff_fmt">效 %1$.2f</string>
+    <string name="recipe_workbench_value_profit_fmt">利 %1$s</string>
+    <string name="recipe_workbench_craftable_badge_fmt">可做 %1$d 份</string>
+    <string name="recipe_workbench_detail_sale_cost_profit_fmt">材料價 %1$d · 淨收益 %2$s</string>
+    <string name="recipe_workbench_crab_guard_title">螃蟹防誤燒護欄</string>
+    <string name="recipe_workbench_crab_guard_desc">開啟後泛用海鮮/葷菜槽位自動排除蟹類，避免高價螃蟹被誤燒（榨汁機始終禁蟹）</string>
+    <string name="recipe_workbench_fish_reserve_title">所有魚類逐星保留策略</string>
+    <string name="recipe_workbench_fish_reserve_desc">按 1★/2★/3★ 設定所有魚類通用保留數；開啟「全部保留」則永不消耗該星級魚類</string>
+    <string name="recipe_workbench_keep_all_label">全部保留 (∞)</string>
+    <string name="recipe_workbench_keep_count_fmt">留 %1$d</string>
+    <string name="recipe_workbench_groups_title">自訂食材組</string>
+    <string name="recipe_workbench_groups_empty">暫無自訂食材組；建立後可在多道菜譜的槽位中複用</string>
+    <string name="recipe_workbench_group_name_label">食材組名稱</string>
+    <string name="recipe_workbench_group_add">新建分組</string>
+    <string name="recipe_workbench_group_delete_desc">刪除食材組 %1$s</string>
+    <string name="recipe_workbench_group_members_fmt">%1$d 種食材</string>
+    <string name="recipe_workbench_pantry_title">背包食材庫存</string>
+    <string name="recipe_workbench_pantry_search_hint">搜尋食材調整 1★/2★/3★ 庫存</string>
+    <string name="recipe_workbench_pantry_usable_fmt">可用 %1$d</string>
+    <string name="recipe_workbench_pantry_unread_badge">未盤點</string>
+    <string name="cook_plan_entry_unlimited_fmt">%1$s · 用完為止 (∞)</string>
 </resources>

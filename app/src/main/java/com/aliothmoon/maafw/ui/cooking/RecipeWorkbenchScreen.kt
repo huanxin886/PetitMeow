@@ -40,13 +40,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,43 +66,72 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.cooking.ALL_FISH_RESERVE_KEY
 import com.aliothmoon.maafw.cooking.CookingAppliance
+import com.aliothmoon.maafw.cooking.CookingBackpackStore
 import com.aliothmoon.maafw.cooking.CookingCategory
 import com.aliothmoon.maafw.cooking.CookingDetailsCatalog
 import com.aliothmoon.maafw.cooking.CookingPlanner
 import com.aliothmoon.maafw.cooking.CookingQuality
+import com.aliothmoon.maafw.cooking.CookingRecipe
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
+import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private enum class RecipeWorkbenchTab {
+    CATALOG,
+    INVENTORY,
+}
+
 /**
  * 菜谱工作台二级页：
- * 支持离线检索全部 165 道菜谱，按厨具/分类/品质/零稀有食材/体力降序多维筛选，
- * 点击任意卡片打开含解锁信息、食材槽位、友邻赠礼与互动完美售价试算器的详情弹窗。
+ * 支持离线检索全部 165 道菜谱，按厨具/分类/品质/零稀有食材/仅看可做与体力/性价比/卖出收益多维筛选排序（#1633），
+ * 并联动账号背包食材库存、多鱼分星级保留、自定义食材组与螃蟹防误烧护栏。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecipeWorkbenchScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    backpackStore: CookingBackpackStore? = null,
 ) {
     val context = LocalContext.current
-    var entries by remember { mutableStateOf<List<RecipeCatalogEntry>>(emptyList()) }
+    val effectiveBackpackStore = remember(context, backpackStore) {
+        backpackStore ?: CookingBackpackStore(File(context.applicationContext.filesDir, "stats/backpack_default"))
+    }
+    val backpackState by effectiveBackpackStore.state.collectAsState()
+
+    var activeTab by remember { mutableStateOf(RecipeWorkbenchTab.CATALOG) }
+    var rawRecipes by remember { mutableStateOf<List<CookingRecipe>>(emptyList()) }
+    var detailsCatalog by remember { mutableStateOf(CookingDetailsCatalog.EMPTY) }
     var loading by remember { mutableStateOf(true) }
     var filter by remember { mutableStateOf(RecipeWorkbenchFilter()) }
     var selectedEntry by remember { mutableStateOf<RecipeCatalogEntry?>(null) }
 
     LaunchedEffect(context) {
         loading = true
-        entries = withContext(Dispatchers.IO) {
-            val recipes = CookingPlanner.loadCatalogFromAssets(context)
-            val details = CookingDetailsCatalog.fromAssets(context)
-            buildRecipeEntries(recipes, details)
+        val (recipes, details) = withContext(Dispatchers.IO) {
+            CookingPlanner.loadCatalogFromAssets(context) to CookingDetailsCatalog.fromAssets(context)
         }
+        rawRecipes = recipes
+        detailsCatalog = details
         loading = false
     }
 
+    val usableInventory = remember(backpackState, detailsCatalog) {
+        effectiveBackpackStore.usableStockMap(detailsCatalog)
+    }
+    val entries = remember(rawRecipes, detailsCatalog, usableInventory, backpackState.crabGuardEnabled) {
+        buildRecipeEntries(
+            recipes = rawRecipes,
+            detailsCatalog = detailsCatalog,
+            usableInventory = usableInventory,
+            crabGuardEnabled = backpackState.crabGuardEnabled,
+        )
+    }
     val filteredEntries = remember(entries, filter) { filterAndSortRecipes(entries, filter) }
     val gridColumns = if (LocalConfiguration.current.screenWidthDp >= 700) 3 else 2
 
@@ -158,69 +190,100 @@ fun RecipeWorkbenchScreen(
         },
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            RecipeSearchAndFilterPanel(
-                filter = filter,
-                onFilterChange = { filter = it },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            PrimaryTabRow(selectedTabIndex = activeTab.ordinal) {
+                Tab(
+                    selected = activeTab == RecipeWorkbenchTab.CATALOG,
+                    onClick = { activeTab = RecipeWorkbenchTab.CATALOG },
+                    text = { Text(stringResource(R.string.recipe_workbench_tab_catalog)) },
+                )
+                Tab(
+                    selected = activeTab == RecipeWorkbenchTab.INVENTORY,
+                    onClick = { activeTab = RecipeWorkbenchTab.INVENTORY },
+                    text = { Text(stringResource(R.string.recipe_workbench_tab_inventory)) },
+                )
+            }
 
-            when {
-                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator()
-                        Text(
-                            text = stringResource(R.string.recipe_workbench_loading),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            if (activeTab == RecipeWorkbenchTab.INVENTORY) {
+                RecipeInventoryPolicyTab(
+                    backpackState = backpackState,
+                    detailsCatalog = detailsCatalog,
+                    onToggleCrabGuard = { enabled -> effectiveBackpackStore.setCrabGuardEnabled(enabled) },
+                    onUpdateAllFishReserve = { rule ->
+                        effectiveBackpackStore.updateReserve(ALL_FISH_RESERVE_KEY, rule)
+                    },
+                    onUpsertGroup = { grp -> effectiveBackpackStore.upsertIngredientGroup(grp) },
+                    onDeleteGroup = { gid -> effectiveBackpackStore.deleteIngredientGroup(gid) },
+                    onSetIngredientCount = { id, star, count, starred ->
+                        effectiveBackpackStore.setIngredientCount(id, star, count, starred)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                RecipeSearchAndFilterPanel(
+                    filter = filter,
+                    hasInventory = usableInventory.isNotEmpty(),
+                    onFilterChange = { filter = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                when {
+                    loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator()
+                            Text(
+                                text = stringResource(R.string.recipe_workbench_loading),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                }
 
-                filteredEntries.isEmpty() -> Box(
-                    modifier = Modifier.fillMaxSize().padding(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    filteredEntries.isEmpty() -> Box(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.RestaurantMenu,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(36.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.recipe_workbench_empty_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(R.string.recipe_workbench_empty_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (filter.hasActiveFilters) {
-                            Spacer(Modifier.height(4.dp))
-                            MaaOutlinedButton(onClick = { filter = RecipeWorkbenchFilter() }) {
-                                Text(stringResource(R.string.recipe_workbench_reset_filters))
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.RestaurantMenu,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(36.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.recipe_workbench_empty_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = stringResource(R.string.recipe_workbench_empty_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (filter.hasActiveFilters) {
+                                Spacer(Modifier.height(4.dp))
+                                MaaOutlinedButton(onClick = { filter = RecipeWorkbenchFilter() }) {
+                                    Text(stringResource(R.string.recipe_workbench_reset_filters))
+                                }
                             }
                         }
                     }
-                }
 
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Fixed(gridColumns),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(items = filteredEntries, key = { it.recipe.id }) { entry ->
-                        RecipeGridCard(entry = entry, onClick = { selectedEntry = entry })
+                    else -> LazyVerticalGrid(
+                        columns = GridCells.Fixed(gridColumns),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(items = filteredEntries, key = { it.recipe.id }) { entry ->
+                            RecipeGridCard(entry = entry, onClick = { selectedEntry = entry })
+                        }
                     }
                 }
             }
@@ -235,6 +298,7 @@ fun RecipeWorkbenchScreen(
 @Composable
 private fun RecipeSearchAndFilterPanel(
     filter: RecipeWorkbenchFilter,
+    hasInventory: Boolean,
     onFilterChange: (RecipeWorkbenchFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -336,22 +400,28 @@ private fun RecipeSearchAndFilterPanel(
                 leadingIcon = { Icon(Icons.Outlined.Eco, null, Modifier.size(16.dp)) },
                 label = { Text(stringResource(R.string.recipe_workbench_zero_rare_only)) },
             )
-            val staminaSorted = filter.sortOrder == RecipeSortOrder.STAMINA_DESC
-            FilterChip(
-                selected = staminaSorted,
-                onClick = {
-                    val next = if (staminaSorted) RecipeSortOrder.DEFAULT else RecipeSortOrder.STAMINA_DESC
-                    onFilterChange(filter.copy(sortOrder = next))
-                },
-                leadingIcon = { Icon(Icons.Outlined.Sort, null, Modifier.size(16.dp)) },
-                label = {
-                    Text(
-                        stringResource(
-                            if (staminaSorted) R.string.recipe_workbench_sort_stamina_desc else R.string.recipe_workbench_sort_default,
-                        ),
-                    )
-                },
-            )
+            if (hasInventory) {
+                FilterChip(
+                    selected = filter.craftableOnly,
+                    onClick = { onFilterChange(filter.copy(craftableOnly = !filter.craftableOnly)) },
+                    label = { Text(stringResource(R.string.recipe_workbench_craftable_only)) },
+                )
+            }
+            listOf(
+                RecipeSortOrder.STAMINA_DESC to R.string.recipe_workbench_sort_stamina_desc,
+                RecipeSortOrder.EFFICIENCY_DESC to R.string.recipe_workbench_sort_efficiency_desc,
+                RecipeSortOrder.PROFIT_DESC to R.string.recipe_workbench_sort_profit_desc,
+            ).forEach { (mode, labelRes) ->
+                val active = filter.sortOrder == mode
+                FilterChip(
+                    selected = active,
+                    onClick = {
+                        onFilterChange(filter.copy(sortOrder = if (active) RecipeSortOrder.DEFAULT else mode))
+                    },
+                    leadingIcon = { Icon(Icons.Outlined.Sort, null, Modifier.size(16.dp)) },
+                    label = { Text(stringResource(labelRes)) },
+                )
+            }
         }
     }
 }
@@ -508,6 +578,54 @@ private fun RecipeGridCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+
+            // PR #1633：卡片底部展示最低材料价、性价比（力气/碎钱）、卖出收益与背包可做份数
+            val vm = entry.valueMetrics
+            val craftable = entry.craftableDishes
+            if (vm != null || (craftable != null && craftable > 0)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (vm != null) {
+                        Text(
+                            text = stringResource(R.string.recipe_workbench_value_cost_fmt, vm.cheapestCost),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        vm.staminaPerCoin?.let { eff ->
+                            Text(
+                                text = stringResource(R.string.recipe_workbench_value_eff_fmt, eff),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        Text(
+                            text = stringResource(
+                                R.string.recipe_workbench_value_profit_fmt,
+                                formatSignedCoins(vm.cookingProfit),
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = if (vm.cookingProfit >= 0) scheme.primary else scheme.error,
+                            maxLines = 1,
+                        )
+                    }
+                    if (craftable != null && craftable > 0) {
+                        Spacer(Modifier.weight(1f))
+                        RecipeTinyPill(
+                            text = stringResource(R.string.recipe_workbench_craftable_badge_fmt, craftable),
+                            containerColor = scheme.primaryContainer,
+                            contentColor = scheme.onPrimaryContainer,
+                        )
+                    }
+                }
             }
         }
     }

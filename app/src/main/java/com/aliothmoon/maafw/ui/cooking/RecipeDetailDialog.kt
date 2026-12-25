@@ -443,34 +443,48 @@ private fun RecipeSaleCalculatorSection(
             color = scheme.primaryContainer.copy(alpha = 0.55f),
             border = BorderStroke(1.dp, scheme.primary.copy(alpha = 0.35f)),
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(stringResource(R.string.recipe_workbench_detail_sale_raw_total), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                    Text(
-                        text = stringResource(R.string.recipe_workbench_detail_sale_price_fmt, estimate.rawIngredientTotal),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
-                        color = scheme.onSurface,
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(stringResource(R.string.recipe_workbench_detail_sale_perfect_price), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(stringResource(R.string.recipe_workbench_detail_sale_raw_total), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
                         Text(
-                            text = stringResource(R.string.recipe_workbench_detail_sale_price_fmt, estimate.perfectSalePrice),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
-                            color = scheme.primary,
-                        )
-                        RecipeTinyPill(
-                            text = stringResource(R.string.recipe_workbench_detail_sale_profit_fmt, estimate.profitDelta),
-                            containerColor = scheme.primary.copy(alpha = 0.16f),
-                            contentColor = scheme.primary,
+                            text = stringResource(R.string.recipe_workbench_detail_sale_price_fmt, estimate.rawIngredientTotal),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                            color = scheme.onSurface,
                         )
                     }
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(stringResource(R.string.recipe_workbench_detail_sale_perfect_price), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = stringResource(R.string.recipe_workbench_detail_sale_price_fmt, estimate.perfectSalePrice),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                color = scheme.primary,
+                            )
+                            RecipeTinyPill(
+                                text = stringResource(R.string.recipe_workbench_detail_sale_profit_fmt, estimate.profitDelta),
+                                containerColor = scheme.primary.copy(alpha = 0.16f),
+                                contentColor = scheme.primary,
+                            )
+                        }
+                    }
                 }
+                Text(
+                    text = stringResource(
+                        R.string.recipe_workbench_detail_sale_cost_profit_fmt,
+                        estimate.cookingCostTotal,
+                        formatSignedCoins(estimate.netProfit),
+                    ),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = if (estimate.netProfit >= 0) scheme.primary else scheme.error,
+                )
             }
         }
     }

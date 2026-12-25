@@ -5,17 +5,22 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.cooking.CookingAppliance
 import com.aliothmoon.maafw.cooking.CookingCategory
 import com.aliothmoon.maafw.cooking.CookingDetailsCatalog
+import com.aliothmoon.maafw.cooking.CookingIngredientPolicy
 import com.aliothmoon.maafw.cooking.CookingItemSpec
+import com.aliothmoon.maafw.cooking.CookingPlanner
 import com.aliothmoon.maafw.cooking.CookingQuality
 import com.aliothmoon.maafw.cooking.CookingRecipe
 import com.aliothmoon.maafw.cooking.CookingRecipeDetail
 import com.aliothmoon.maafw.cooking.IngredientSlot
+import com.aliothmoon.maafw.cooking.RecipeValueMetrics
 import java.util.Locale
 
-/** 菜谱工作台列表排序方式。 */
+/** 菜谱工作台列表排序方式（对齐上游 #1633：默认 / 体力 / 性价比 / 卖出收益）。 */
 enum class RecipeSortOrder {
     DEFAULT,
     STAMINA_DESC,
+    EFFICIENCY_DESC,
+    PROFIT_DESC,
 }
 
 /** 菜谱工作台多维筛选与排序状态。 */
@@ -25,6 +30,7 @@ data class RecipeWorkbenchFilter(
     val category: CookingCategory? = null,
     val quality: CookingQuality? = null,
     val zeroRareOnly: Boolean = false,
+    val craftableOnly: Boolean = false,
     val sortOrder: RecipeSortOrder = RecipeSortOrder.DEFAULT,
 ) {
     /** 存在任一非默认搜索、筛选或排序条件时返回 true，用于控制重置按钮显隐。 */
@@ -34,16 +40,19 @@ data class RecipeWorkbenchFilter(
             category != null ||
             quality != null ||
             zeroRareOnly ||
+            craftableOnly ||
             sortOrder != RecipeSortOrder.DEFAULT
 }
 
-/** 合并基础菜谱、补充详情与各槽位候选食材后的只读展示条目。 */
+/** 合并基础菜谱、补充详情、各槽位候选食材、材料价/收益与库存可做份数后的只读展示条目。 */
 data class RecipeCatalogEntry(
     val recipe: CookingRecipe,
     val detail: CookingRecipeDetail?,
     val slotCandidates: List<List<CookingItemSpec>>,
     val zeroRareIngredients: Boolean,
     val originalIndex: Int,
+    val valueMetrics: RecipeValueMetrics? = null,
+    val craftableDishes: Int? = null,
 )
 
 /** 单个食材槽位在互动售价试算器中的当前选择。 */
@@ -60,15 +69,20 @@ data class RecipeSlotSaleSelection(
 
     val unitPrice: Int
         get() = selectedItem?.priceForStar(star) ?: 0
+
+    val unitCookingCost: Int
+        get() = selectedItem?.cookingCostForStar(star) ?: 0
 }
 
-/** 互动售价试算器聚合结果。 */
+/** 互动售价试算器聚合结果（PR #1633：同时区分回收价基数与含商店买价的材料成本/净收益）。 */
 data class RecipeSaleEstimate(
     val rawIngredientTotal: Int,
     val perfectSalePrice: Int,
     val profitDelta: Int,
     val pricedSlotCount: Int,
     val totalSlotCount: Int,
+    val cookingCostTotal: Int = rawIngredientTotal,
+    val netProfit: Int = perfectSalePrice - cookingCostTotal,
 ) {
     val hasPricingData: Boolean get() = pricedSlotCount > 0
 }
@@ -117,11 +131,14 @@ fun isZeroRareRecipe(recipe: CookingRecipe): Boolean {
     return recipe.ingredients.all { CookingQuality.fromRaw(it.quality) == CookingQuality.NORMAL }
 }
 
-/** 将离线菜谱目录与详情/价格目录聚合为工作台检索条目列表。 */
+/** 将离线菜谱目录与详情/价格目录聚合为工作台检索条目列表（同步计算 #1633 材料价、性价比与收益）。 */
 fun buildRecipeEntries(
     recipes: List<CookingRecipe>,
     detailsCatalog: CookingDetailsCatalog,
+    usableInventory: Map<String, Int> = emptyMap(),
+    crabGuardEnabled: Boolean = true,
 ): List<RecipeCatalogEntry> {
+    val hasInventory = usableInventory.isNotEmpty()
     return recipes.mapIndexed { index, recipe ->
         val detail = detailsCatalog.detailForRecipe(recipe.name)
         val detailSlots = detailsCatalog.slotItemSpecs(recipe.name)
@@ -137,19 +154,91 @@ fun buildRecipeEntries(
                     .distinctBy { it.id }
             }
         }
+        val valueMetrics = CookingIngredientPolicy.computeRecipeValue(
+            recipe = recipe,
+            slotCandidates = candidates,
+            crabGuardEnabled = crabGuardEnabled,
+        )
+        val craftable = if (hasInventory && recipe.ingredients.isNotEmpty()) {
+            evaluateCraftableFromCandidates(recipe, candidates, usableInventory, crabGuardEnabled)
+        } else {
+            null
+        }
         RecipeCatalogEntry(
             recipe = recipe,
             detail = detail,
             slotCandidates = candidates,
             zeroRareIngredients = isZeroRareRecipe(recipe),
             originalIndex = index,
+            valueMetrics = valueMetrics,
+            craftableDishes = craftable,
         )
     }
 }
 
+private fun evaluateCraftableFromCandidates(
+    recipe: CookingRecipe,
+    slotCandidates: List<List<CookingItemSpec>>,
+    usableInventory: Map<String, Int>,
+    crabGuardEnabled: Boolean,
+): Int {
+    val stock = usableInventory.mapValues { it.value.coerceAtLeast(0) }.toMutableMap()
+    var made = 0
+    while (made < 999) {
+        val snapshot = stock.toMutableMap()
+        var ok = true
+        for (idx in recipe.ingredients.indices) {
+            val slot = recipe.ingredients[idx]
+            val cands = slotCandidates.getOrNull(idx).orEmpty().filter { item ->
+                CookingIngredientPolicy.isCandidateAllowedForSlot(item, slot, recipe.appliance, crabGuardEnabled)
+            }
+            var bestKey: String? = null
+            var bestQty = 0
+            for (item in cands) {
+                val qId = snapshot[item.id] ?: 0
+                if (qId > bestQty) {
+                    bestQty = qId
+                    bestKey = item.id
+                } else {
+                    val qName = snapshot[item.name] ?: 0
+                    if (qName > bestQty) {
+                        bestQty = qName
+                        bestKey = item.name
+                    }
+                }
+            }
+            if (bestKey == null) {
+                for (tok in slot.accepts) {
+                    if (!CookingPlanner.isIngredientAllowedForAppliance(tok, recipe.appliance)) continue
+                    if (crabGuardEnabled && slot.isCategory && CookingIngredientPolicy.isCrabToken(tok) &&
+                        "crab" !in slot.accepts
+                    ) {
+                        continue
+                    }
+                    val q = snapshot[tok] ?: 0
+                    if (q > bestQty) {
+                        bestQty = q
+                        bestKey = tok
+                    }
+                }
+            }
+            if (bestKey == null) {
+                ok = false
+                break
+            }
+            snapshot[bestKey] = (snapshot[bestKey] ?: 0) - 1
+        }
+        if (!ok) break
+        stock.clear()
+        stock.putAll(snapshot)
+        made++
+    }
+    return made
+}
+
 /**
  * 按关键词（多词空格组合，匹配中文名/英文名/繁体名/食材名/Buff/标签/解锁来源）、
- * 厨具、分类、品质、零稀有食材开关筛选菜谱，并按指定顺序稳定排序。
+ * 厨具、分类、品质、零稀有食材与仅看可做开关筛选菜谱，并按指定顺序稳定排序（含 #1633 性价比与卖出收益）。
  */
 fun filterAndSortRecipes(
     entries: List<RecipeCatalogEntry>,
@@ -167,6 +256,7 @@ fun filterAndSortRecipes(
         if (filter.category != null && recipe.category != filter.category) return@filter false
         if (filter.quality != null && recipe.quality != filter.quality) return@filter false
         if (filter.zeroRareOnly && !entry.zeroRareIngredients) return@filter false
+        if (filter.craftableOnly && (entry.craftableDishes ?: 0) <= 0) return@filter false
         if (tokens.isNotEmpty() && !matchesQueryTokens(entry, tokens)) return@filter false
         true
     }
@@ -176,6 +266,20 @@ fun filterAndSortRecipes(
         RecipeSortOrder.STAMINA_DESC -> filtered.sortedWith(
             compareByDescending<RecipeCatalogEntry> { it.recipe.stamina }
                 .thenByDescending { it.recipe.quality.rank }
+                .thenBy { it.originalIndex },
+        )
+        RecipeSortOrder.EFFICIENCY_DESC -> filtered.sortedWith(
+            compareByDescending<RecipeCatalogEntry> { it.valueMetrics?.staminaPerCoin ?: Double.NEGATIVE_INFINITY }
+                .thenByDescending { it.recipe.stamina }
+                .thenBy { it.recipe.ingredients.size }
+                .thenBy { it.originalIndex },
+        )
+        RecipeSortOrder.PROFIT_DESC -> filtered.sortedWith(
+            compareByDescending<RecipeCatalogEntry> {
+                it.valueMetrics?.cookingProfit?.toDouble() ?: Double.NEGATIVE_INFINITY
+            }
+                .thenByDescending { it.recipe.stamina }
+                .thenBy { it.recipe.ingredients.size }
                 .thenBy { it.originalIndex },
         )
     }
@@ -257,7 +361,7 @@ fun updateSaleSelectionStar(
     }
 }
 
-/** 按当前所选食材与星级实时聚合原始原料总价与上游 `CookingSale` 完美熟练度售价。 */
+/** 按当前所选食材与星级实时聚合原始原料总价、商店买价材料成本、上游 `CookingSale` 完美售价与净收益。 */
 fun computeSaleEstimate(selections: List<RecipeSlotSaleSelection>): RecipeSaleEstimate {
     if (selections.isEmpty()) {
         return RecipeSaleEstimate(
@@ -266,11 +370,14 @@ fun computeSaleEstimate(selections: List<RecipeSlotSaleSelection>): RecipeSaleEs
             profitDelta = 0,
             pricedSlotCount = 0,
             totalSlotCount = 0,
+            cookingCostTotal = 0,
+            netProfit = 0,
         )
     }
     val pricedSlots = selections.filter { it.selectedItem != null }
     val prices = pricedSlots.map { it.unitPrice }
     val rawTotal = prices.sum()
+    val cookingCostTotal = pricedSlots.sumOf { it.unitCookingCost }
     val perfect = CookingDetailsCatalog.computePerfectSalePrice(prices)
     return RecipeSaleEstimate(
         rawIngredientTotal = rawTotal,
@@ -278,7 +385,15 @@ fun computeSaleEstimate(selections: List<RecipeSlotSaleSelection>): RecipeSaleEs
         profitDelta = (perfect - rawTotal).coerceAtLeast(0),
         pricedSlotCount = pricedSlots.size,
         totalSlotCount = selections.size,
+        cookingCostTotal = cookingCostTotal,
+        netProfit = perfect - cookingCostTotal,
     )
+}
+
+/** 格式化带正负号的数值（如 `+12` / `-8` / `0`），用于收益指标展示。 */
+fun formatSignedCoins(value: Int): String = when {
+    value > 0 -> "+$value"
+    else -> value.toString()
 }
 
 /**
