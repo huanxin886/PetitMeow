@@ -78,9 +78,12 @@ public:
         const petit::FrameFreshnessPolicy& policy) override;
 
 private:
+    petit::Result<petit::Image> capture_raw_image(petit::FrameStamp* out_stamp);
     petit::FrameStamp query_controller_frame_stamp() const;
     const MaaApiTable& api_;
     MaaController* ctrl_ = nullptr;
+    // 线程安全帧缓冲池：复用同尺寸截屏存储消除每帧 MB 级堆分配，同时严守 Image 值语义独占所有权。
+    petit::FrameBufferPool frame_pool_{};
     std::function<void(const petit::ImageView&)> on_frame_captured_;
     std::function<void(std::string_view)> on_log_;
     petit::common::LogRateLimiter stale_log_limiter_{5.0};

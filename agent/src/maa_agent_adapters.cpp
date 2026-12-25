@@ -168,53 +168,74 @@ bool MaaAppLauncher::start_app(std::string_view package_or_intent) {
 }
 
 petit::Result<petit::Image> MaaFrameSource::capture() {
-    auto stamped = capture_stamped();
-    if (!stamped.ok()) return petit::Result<petit::Image>::failure(stamped.error);
-    return petit::Result<petit::Image>::success(std::move(stamped.value.image));
+    // 常规截屏热路径不请求 ControllerGetInfo，避免每帧构造并解析后立即丢弃的 FrameStamp JSON。
+    return capture_raw_image(/*out_stamp=*/nullptr);
 }
 
 petit::Result<petit::StampedFrame> MaaFrameSource::capture_stamped() {
+    petit::FrameStamp stamp = petit::FrameStamp::unknown();
+    auto img = capture_raw_image(&stamp);
+    if (!img.ok()) {
+        return petit::Result<petit::StampedFrame>::failure(img.code, img.error);
+    }
+    return petit::Result<petit::StampedFrame>::success(
+        petit::StampedFrame{std::move(img.value), stamp});
+}
+
+petit::Result<petit::Image> MaaFrameSource::capture_raw_image(petit::FrameStamp* out_stamp) {
     petit::common::ScopedOpSpan op_span(petit::common::OpCategory::Capture, "frame");
     if (!ctrl_) {
         op_span.mark_error();
-        return petit::Result<petit::StampedFrame>::failure("MaaController 为空");
+        return petit::Result<petit::Image>::failure("MaaController 为空");
     }
     const MaaCtrlId cid = api_.ControllerPostScreencap(ctrl_);
     if (cid == MaaInvalidId || api_.ControllerWait(ctrl_, cid) != MaaStatus_Succeeded) {
         op_span.mark_error();
-        return petit::Result<petit::StampedFrame>::failure("MaaControllerPostScreencap 失败");
+        return petit::Result<petit::Image>::failure("MaaControllerPostScreencap 失败");
     }
     MaaImageBuffer* buf = api_.ImageBufferCreate();
     if (!buf) {
         op_span.mark_error();
-        return petit::Result<petit::StampedFrame>::failure("MaaImageBufferCreate 返回空");
+        return petit::Result<petit::Image>::failure("MaaImageBufferCreate 返回空");
     }
+    struct ImageBufferGuard {
+        const MaaApiTable& api;
+        MaaImageBuffer* handle = nullptr;
+        ~ImageBufferGuard() { reset(); }
+        void reset() noexcept {
+            if (handle != nullptr) {
+                api.ImageBufferDestroy(handle);
+                handle = nullptr;
+            }
+        }
+    } buf_guard{api_, buf};
+
     const MaaBool ok = api_.ControllerCachedImage(ctrl_, buf);
     if (!ok || api_.ImageBufferIsEmpty(buf)) {
-        api_.ImageBufferDestroy(buf);
         op_span.mark_error();
-        return petit::Result<petit::StampedFrame>::failure("MaaControllerCachedImage 为空");
+        return petit::Result<petit::Image>::failure("MaaControllerCachedImage 为空");
     }
     const int32_t w = api_.ImageBufferWidth(buf);
     const int32_t h = api_.ImageBufferHeight(buf);
     const int32_t c = api_.ImageBufferChannels(buf);
     const auto* raw = static_cast<const std::uint8_t*>(api_.ImageBufferGetRawData(buf));
     if (!raw || w <= 0 || h <= 0 || (c != 1 && c != 3 && c != 4)) {
-        api_.ImageBufferDestroy(buf);
         op_span.mark_error();
-        return petit::Result<petit::StampedFrame>::failure(
+        return petit::Result<petit::Image>::failure(
             petit::ErrorCode::PerceptionEmptyFrame,
             "MaaImageBuffer 几何或通道数不受支持");
     }
-    petit::Image img = petit::Image::from_raw(raw, w, h, c);
-    api_.ImageBufferDestroy(buf);
-    const petit::FrameStamp stamp = query_controller_frame_stamp();
+    // 从线程安全帧缓冲池拷贝出独立值语义 Image 后立即释放 MaaImageBuffer，严禁对外暴露指向 Maa 缓冲的视图。
+    petit::Image img = petit::Image::from_raw_pooled(frame_pool_, raw, w, h, c);
+    buf_guard.reset();
+    if (out_stamp != nullptr) {
+        *out_stamp = query_controller_frame_stamp();
+    }
     if (on_frame_captured_) {
         auto cb = on_frame_captured_;
         cb(img.view());
     }
-    return petit::Result<petit::StampedFrame>::success(
-        petit::StampedFrame{std::move(img), stamp});
+    return petit::Result<petit::Image>::success(std::move(img));
 }
 
 void MaaFrameSource::flush_suppressed_logs() noexcept {
@@ -327,21 +348,18 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
     PETIT_OP_SPAN(petit::common::OpCategory::Ocr, "ocr");
     const bool crop_to_roi =
         (region.x > 0 || region.y > 0 || region.w < frame.width() || region.h < frame.height());
-    petit::Image bgr_owned;
-    petit::ImageView bgr_view = frame;
+    petit::Bgr24View bgr_guard;
     petit::Rect send_roi = region;
     if (crop_to_roi) {
         // 先在 C++ 侧裁出紧凑 BGR24 小图送入 MaaFramework，避免整帧传输与后端重复拷贝/转换。
         const petit::ImageView sub = frame.subview(region);
         if (sub.empty()) return out;
-        bgr_owned = petit::to_bgr24(sub);
-        bgr_view = bgr_owned.view();
+        bgr_guard = petit::Bgr24View(sub, /*require_contiguous=*/true);
         send_roi = {0, 0, region.w, region.h};
-    } else if (frame.channels() != 3 || frame.stride() != frame.width() * 3) {
-        bgr_owned = petit::to_bgr24(frame);
-        bgr_view = bgr_owned.view();
+    } else {
+        bgr_guard = petit::Bgr24View(frame, /*require_contiguous=*/true);
     }
-    MaaImageBuffer* img_buf = make_cv8uc3_buffer(api_, bgr_view);
+    MaaImageBuffer* img_buf = make_cv8uc3_buffer(api_, bgr_guard.view());
     if (!img_buf) return out;
 
     petit::JsonValue roi_arr = petit::JsonValue::array();
