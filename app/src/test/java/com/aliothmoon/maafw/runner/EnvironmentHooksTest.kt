@@ -241,7 +241,22 @@ class EnvironmentHooksTest {
         val hook = wakeHook(service, settings)
 
         assertTrue(hook.gating)
-        assertTrue(hook.engage(scheduleContext()) is EngageResult.Failed)
+        val failed = hook.engage(scheduleContext()) as EngageResult.Failed
+        assertEquals(NotRunCause.HookFailed, failed.notRun)
+    }
+
+    /** 锁屏态唤醒遇 IPC_FAILED 是特权服务断连，归入 BackendDown 而非锁屏/凭证失败 */
+    @Test
+    fun `wake unlock reports backend down on ipc failure while locked`() = runTest {
+        val service = FakePrivilegedService().apply {
+            unlockResult = WakeUnlockResult.IPC_FAILED
+        }
+        val hook = wakeHook(service, FakeAppSettingsGateway(), keyguardLocked = true)
+
+        val failed = hook.engage(scheduleContext()) as EngageResult.Failed
+
+        assertEquals(NotRunCause.BackendDown, failed.notRun)
+        assertTrue(failed.reason.isResource(R.string.wake_result_ipc_failed))
     }
 
     /** 报失败但锁屏已经不在（人脸先解开了、手机本就开着）：照常往下跑 */
@@ -296,7 +311,7 @@ class EnvironmentHooksTest {
 
         wakeHook(service, settings).engage(ctx)
 
-        assertEquals(listOf(RunNote.Warning, RunNote.Debug), journal.notes.map { it.first })
+        assertEquals(listOf(RunNote.Warning, RunNote.Info), journal.notes.map { it.first })
         assertEquals(uiTextOf(R.string.run_log_wake_trace, "+0ms unlock, pin"), journal.notes[1].second)
         assertTrue(journal.notes.none { it.second.toString().contains("1234") })
     }

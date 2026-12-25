@@ -65,6 +65,8 @@ class ScheduleLaunchOutcomeTest {
             RunLaunchResult.Blocked(reason, BlockSource.Hook("countdown", NotRunCause.Cancelled)) to null,
             RunLaunchResult.Blocked(reason, BlockSource.Hook("wake-unlock", NotRunCause.HookFailed)) to
                 ScheduleNotice.FAILED,
+            RunLaunchResult.Blocked(reason, BlockSource.Hook("wake-unlock", NotRunCause.BackendDown)) to
+                ScheduleNotice.BACKEND_DOWN,
             RunLaunchResult.Blocked(reason, BlockSource.Hook(PrivilegedConnectHook.ID, NotRunCause.HookFailed)) to
                 ScheduleNotice.BACKEND_DOWN,
             RunLaunchResult.Blocked(reason, BlockSource.Precheck(PrivilegedAccessPrecheck.ID)) to
@@ -85,6 +87,11 @@ class ScheduleLaunchOutcomeTest {
         assertEquals(
             PrivilegedAccessPrecheck.ID,
             RunLaunchResult.Blocked(reason, BlockSource.Precheck(PrivilegedAccessPrecheck.ID)).toScheduleOutcome().blockedBy,
+        )
+        assertEquals(
+            PrivilegedConnectHook.ID,
+            RunLaunchResult.Blocked(reason, BlockSource.Hook("wake-unlock", NotRunCause.BackendDown))
+                .toScheduleOutcome().blockedBy,
         )
         assertNull(
             RunLaunchResult.Blocked(reason, BlockSource.Hook(PrivilegedConnectHook.ID, NotRunCause.HookFailed))

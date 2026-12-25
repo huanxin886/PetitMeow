@@ -265,6 +265,36 @@ val runnerModule = module {
     single<DisplayHazardProbe> { SystemDisplayHazardProbe(androidContext(), get()) }
 
     single {
+        val context = androidContext()
+        val settings = get<AppSettingsManager>()
+        val servicePort = get<PrivilegedServicePort>()
+        val external = get<com.aliothmoon.maafw.notification.ExternalNotificationService>()
+        com.aliothmoon.maafw.runner.DeviceShutdown(
+            acquireWakeLock = { timeoutMs ->
+                val wl = com.aliothmoon.maafw.schedule.ScheduleWakeLock.acquire(context, timeoutMs)
+                ({ com.aliothmoon.maafw.schedule.ScheduleWakeLock.release(wl) })
+            },
+            runnerState = get<RunnerPort>().state,
+            hasWaitersFlow = get<RunLauncher>().hasWaitersFlow,
+            withShutdownGuard = { block -> get<RunLauncher>().withShutdownGuard(block) },
+            awaitPendingNotifications = external::awaitPendingSends,
+            requestRemoteShutdown = {
+                servicePort.useService { com.aliothmoon.maafw.runner.DeviceShutdown.invokeRemoteShutdown(it) }
+            },
+            notice = get(),
+            mode = {
+                if (settings.shutdownAfterTaskEnabled.value) {
+                    settings.shutdownOnTaskEnd.value
+                } else {
+                    com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF
+                }
+            },
+            setMode = settings::setShutdownOnTaskEnd,
+            scope = get(named<AppCoroutineScope>()),
+        )
+    }
+
+    single {
         val keyguardLocked = {
             androidContext().getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
         }
@@ -299,10 +329,15 @@ val runnerModule = module {
                 DisplayHazardPrecheck(get()),
             ),
             hooks = listOf(
+                // 调用时才取：DeviceShutdown 依赖 RunLauncher.hasWaitersFlow，构造期取会成环
+                com.aliothmoon.maafw.runner.DeviceShutdownHook { get<com.aliothmoon.maafw.runner.DeviceShutdown>() },
                 CollapseAfterRunHook(
                     servicePort = get(),
                     // 调用时才取：此刻 RunLauncher 还在构造
                     runQueued = { get<RunLauncher>().hasWaiters },
+                    willShutdown = { reason, stoppedAtLimit, mode ->
+                        get<com.aliothmoon.maafw.runner.DeviceShutdown>().armedFor(reason, stoppedAtLimit, mode)
+                    },
                     closeUi = {
                         withContext(Dispatchers.Main) {
                             // 仅退回后台绝不调 finishAndRemoveTask()，避免触发 onTaskRemoved() 误杀进程与虚拟屏
@@ -404,6 +439,10 @@ val runnerModule = module {
                     scope = get(named<AppCoroutineScope>()),
                     exitRecorder = get(),
                     notifications = get(),
+                ),
+                com.aliothmoon.maafw.runner.ScheduleStopDeadlineHook(
+                    runnerPort = get(),
+                    scope = get(named<AppCoroutineScope>()),
                 ),
                 RunDurationLimitHook(
                     settings = get<AppSettingsManager>(),

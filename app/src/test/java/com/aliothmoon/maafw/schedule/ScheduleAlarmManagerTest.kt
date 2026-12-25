@@ -9,6 +9,8 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,13 +19,18 @@ import org.junit.Before
 import org.junit.Test
 
 /** 漏触发账本：正常链挂上的触发点、闹钟到达的触发点，换新触发点时据此判漏 */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ScheduleAlarmManagerTest {
 
     private val platformAlarms = mockk<AlarmManager>(relaxed = true)
     private val ledger = FakePrefs()
+    private val prefsByName = mutableMapOf("schedule_alarm_ledger" to ledger)
+    private val jobSyncStates = mutableListOf<Boolean>()
     private val context = mockk<Context> {
         every { getSystemService(Context.ALARM_SERVICE) } returns platformAlarms
-        every { getSharedPreferences(any(), any()) } returns ledger
+        every { getSharedPreferences(any(), any()) } answers {
+            prefsByName.getOrPut(firstArg()) { FakePrefs() }
+        }
     }
     private lateinit var alarms: ScheduleAlarmManager
 
@@ -41,7 +48,8 @@ class ScheduleAlarmManagerTest {
         every { PendingIntent.getBroadcast(any(), any(), any(), any()) } returns mockk(relaxed = true)
         mockkStatic(SystemClock::class)
         every { SystemClock.elapsedRealtime() } returns 30L * 86_400_000L
-        alarms = ScheduleAlarmManager(context)
+        jobSyncStates.clear()
+        alarms = ScheduleAlarmManager(context) { jobSyncStates += it }
     }
 
     @After
@@ -147,6 +155,51 @@ class ScheduleAlarmManagerTest {
         alarms.forget(hourly.id)
 
         assertTrue(ledger.data.keys.none { it.endsWith(hourly.id) })
+    }
+
+    @Test
+    fun processStartHoldLateLeavesOverdueAlarmToPatrol() = runTest {
+        val due = System.currentTimeMillis() - 3_600_000L
+        val other = hourly.copy(id = "other")
+        ledger.data["armed:${hourly.id}"] = due
+
+        alarms.rescheduleAll(listOf(hourly, other), holdLate = true)
+
+        assertEquals(due, ledger.data["armed:${hourly.id}"])
+        assertTrue(alarms.drainMissed().isEmpty())
+        assertTrue((ledger.data["armed:${other.id}"] as Long) > System.currentTimeMillis())
+
+        val repaired = alarms.patrol { listOf(hourly, other) }
+        assertEquals(1, repaired)
+        assertEquals(listOf(due), alarms.drainMissed().map { it.scheduledTimeMs })
+    }
+
+    @Test
+    fun undoFiredRestoresPreviousFiredAndReparksReplacedSlot() {
+        val due = System.currentTimeMillis() - 3_600_000L
+        val prev = due - 3_600_000L
+        ledger.data["fired:${hourly.id}"] = prev
+        ledger.data["armed:${hourly.id}"] = due
+
+        val before = ScheduleAlarmManager.firedAt(context, hourly.id)
+        assertTrue(ScheduleTriggerClaim.claim(context, hourly.id, due))
+        assertEquals(due, ledger.data["fired:${hourly.id}"])
+
+        ScheduleAlarmManager.undoFired(context, hourly.id, due, before)
+        assertEquals(prev, ledger.data["fired:${hourly.id}"])
+        alarms.reconcile(listOf(hourly))
+        assertEquals(listOf(due), alarms.drainMissed().map { it.scheduledTimeMs })
+    }
+
+    @Test
+    fun resumeChainRestoresNextAlarmAfterDuplicateDelivery() {
+        val delivered = System.currentTimeMillis() - 120_000L
+        ledger.data["armed:${hourly.id}"] = delivered
+
+        alarms.resumeChain(hourly, delivered)
+
+        assertTrue((ledger.data["armed:${hourly.id}"] as Long) > delivered)
+        assertEquals(listOf(true), jobSyncStates)
     }
 
     private class FakePrefs : SharedPreferences {

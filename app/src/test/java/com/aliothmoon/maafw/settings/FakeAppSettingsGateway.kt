@@ -372,6 +372,21 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         experimentalTasksEnabled.value = enabled
     }
 
+    override val shutdownAfterTaskEnabled = MutableStateFlow(false)
+
+    override suspend fun setShutdownAfterTaskEnabled(enabled: Boolean) {
+        shutdownAfterTaskEnabled.value = enabled
+        if (!enabled) {
+            shutdownOnTaskEnd.value = com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF
+        }
+    }
+
+    override val shutdownOnTaskEnd = MutableStateFlow(com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF)
+
+    override suspend fun setShutdownOnTaskEnd(mode: com.aliothmoon.maafw.domain.ShutdownOnTaskEnd) {
+        shutdownOnTaskEnd.value = mode
+    }
+
     override val autoCheckHotfix = MutableStateFlow(false)
 
     override suspend fun setAutoCheckHotfix(enabled: Boolean) {
@@ -447,6 +462,8 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         fishDetLutGainMaxPct.value = FishDetLutConfig.DEFAULT_GAIN_MAX_PCT
         fishDetLutUpdateInterval.value = FishDetLutConfig.DEFAULT_UPDATE_INTERVAL
         experimentalTasksEnabled.value = false
+        shutdownAfterTaskEnabled.value = false
+        shutdownOnTaskEnd.value = com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF
         autoCheckHotfix.value = false
         autoFetchAnnouncements.value = true
     }

@@ -80,6 +80,7 @@ object SettingAnchors {
     const val AI_INFERENCE_THREADS = "ai.inference_threads"
     const val AI_INFERENCE_PRECISION = "ai.inference_precision"
     const val EXPERIMENTAL_TASKS = "experimental.tasks"
+    const val SHUTDOWN_AFTER_TASK = "experimental.shutdown_after_task"
     const val FISH_DET_LUT = "experimental.fish_det_lut"
     const val FISHING_STATS = "petit.fishing_stats"
     const val MULTI_ACCOUNT_STATS = "tools.multi_account_stats"
@@ -271,6 +272,12 @@ object SettingSearchIndex {
             SettingAnchors.EXPERIMENTAL_TASKS,
             R.string.settings_experimental_tasks_desc,
             R.string.search_keywords_experimental_tasks,
+        ),
+        entry(
+            R.string.lab_shutdown_on_task_end_title,
+            experimental,
+            SettingAnchors.SHUTDOWN_AFTER_TASK,
+            R.string.lab_shutdown_on_task_end_desc,
         ),
         entry(
             R.string.settings_fish_det_lut_title,

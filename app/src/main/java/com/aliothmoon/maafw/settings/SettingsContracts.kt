@@ -51,6 +51,7 @@ data class SettingsUiState(
     val multiAccountStatsEnabled: Boolean = true,
     val fishDetLut: FishDetLutConfig = FishDetLutConfig(),
     val experimentalTasksEnabled: Boolean = false,
+    val shutdownAfterTaskEnabled: Boolean = false,
     val volumeKeyEmergencyStop: Boolean = true,
     val autoFetchAnnouncements: Boolean = true,
 )
@@ -227,6 +228,7 @@ sealed interface SettingsIntent {
         val enabled: Boolean,
         val configurationLocked: Boolean = false,
     ) : SettingsIntent
+    data class SetShutdownAfterTaskEnabled(val enabled: Boolean) : SettingsIntent
     data class SetVolumeKeyEmergencyStop(val enabled: Boolean) : SettingsIntent
     /** 重置全部默认配置（含全局偏好、任务选项、壁纸/语言与实机框选校准，保留历史统计与 CDK） */
     data object ResetAllDefaults : SettingsIntent

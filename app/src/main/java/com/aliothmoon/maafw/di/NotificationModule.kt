@@ -23,6 +23,7 @@ import com.aliothmoon.maafw.notification.NotificationEventBridge
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.RunEventNotifier
+import com.aliothmoon.maafw.notification.ShutdownNotice
 import com.aliothmoon.maafw.notification.StarOrderReminderScheduler
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
@@ -80,6 +81,7 @@ val notificationModule = module {
         )
     }
     single { RunEventNotifier(androidContext(), get()) }
+    single { ShutdownNotice(androidContext(), get<LocalizedTextRenderer>()::render) }
 
     // 运行通知的三种展示方式：前台服务按它们拼进度通知，通知设置页读能力、发测试
     single { LiveCapabilityProbe(androidContext(), get()) }

@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.runner
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.UnlockCredential
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.schedule.WakeResult
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -83,6 +84,40 @@ class WakeDiagnosisTest {
                 uiTextOf(R.string.run_log_wake_keyguard_unlocked),
             ),
             text,
+        )
+    }
+
+    @Test
+    fun `parseWakeTraceSummary extracts fields and classifies specific unlock causes`() {
+        val proximityTrace = """
+            +0ms wakeUp wasOn=false display=OFF->ON startScreen=on endScreen=on
+            +1200ms replaying gesture after dismiss
+            snapshot: mKeyguardOccluded=false bouncer=false screenOn=true display=ON dismiss=none focus=com.miui.pocket.ProximityGuide
+        """.trimIndent()
+        val summary = parseWakeTraceSummary(proximityTrace)
+        assertEquals(true, summary.coldWake)
+        assertEquals("off_to_on", summary.initDisplay)
+        assertEquals("proximity_guide", summary.focusKind)
+        assertEquals(
+            uiTextOf(R.string.wake_result_proximity_blocked),
+            wakeFailureMessage(WakeResult.CREDENTIAL_REJECTED, UnlockCredential.TYPE_GESTURE, summary),
+        )
+
+        val sleptSummary = WakeTraceSummary(endScreen = "off", focusKind = "keyguard")
+        assertEquals(
+            uiTextOf(R.string.wake_result_screen_slept),
+            wakeFailureMessage(WakeResult.CREDENTIAL_REJECTED, UnlockCredential.TYPE_PIN, sleptSummary),
+        )
+
+        val occludedSummary = WakeTraceSummary(occluded = true, verify = 0, bouncer = false)
+        assertEquals(
+            uiTextOf(R.string.wake_result_occluded),
+            wakeFailureMessage(WakeResult.CREDENTIAL_REJECTED, UnlockCredential.TYPE_PIN, occludedSummary),
+        )
+
+        assertEquals(
+            uiTextOf(R.string.wake_result_gesture_rejected),
+            wakeFailureMessage(WakeResult.CREDENTIAL_REJECTED, UnlockCredential.TYPE_GESTURE, WakeTraceSummary()),
         )
     }
 }

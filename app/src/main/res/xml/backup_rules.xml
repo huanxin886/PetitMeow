@@ -24,4 +24,8 @@
     <exclude domain="sharedpref" path="petit_kook_secrets.xml" />
     <!-- 遥测二级开关（是否允许附图）是同意态，不随备份迁移 -->
     <exclude domain="sharedpref" path="petit_telemetry_opts.xml" />
+    <!-- 本机 AlarmManager 挂了什么、这台设备开没开自启动，带到新设备会误报漏触发 -->
+    <exclude domain="sharedpref" path="schedule_alarm_ledger.xml" />
+    <exclude domain="sharedpref" path="schedule_started.xml" />
+    <exclude domain="sharedpref" path="schedule_autostart.xml" />
 </full-backup-content>

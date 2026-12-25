@@ -426,6 +426,13 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _experimentalTasksEnabled = MutableStateFlow(defaults.experimentalTasksEnabled.toBoolean())
     override val experimentalTasksEnabled: StateFlow<Boolean> = _experimentalTasksEnabled.asStateFlow()
 
+    private val _shutdownAfterTaskEnabled = MutableStateFlow(defaults.shutdownAfterTaskEnabled.toBoolean())
+    override val shutdownAfterTaskEnabled: StateFlow<Boolean> = _shutdownAfterTaskEnabled.asStateFlow()
+
+    private val _shutdownOnTaskEnd = MutableStateFlow(parseShutdownOnTaskEnd(defaults.shutdownOnTaskEnd))
+    override val shutdownOnTaskEnd: StateFlow<com.aliothmoon.maafw.domain.ShutdownOnTaskEnd> =
+        _shutdownOnTaskEnd.asStateFlow()
+
     private val _autoCheckHotfix = MutableStateFlow(defaults.autoCheckHotfix.toBoolean())
     override val autoCheckHotfix: StateFlow<Boolean> = _autoCheckHotfix.asStateFlow()
 
@@ -601,6 +608,8 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         _fishDetLutGainMaxPct.value = FishDetLutConfig.parseGainMaxPct(s.fishDetLutGainMaxPct)
         _fishDetLutUpdateInterval.value = FishDetLutConfig.parseUpdateInterval(s.fishDetLutUpdateInterval)
         _experimentalTasksEnabled.value = s.experimentalTasksEnabled.toBoolean()
+        _shutdownAfterTaskEnabled.value = s.shutdownAfterTaskEnabled.toBoolean()
+        _shutdownOnTaskEnd.value = parseShutdownOnTaskEnd(s.shutdownOnTaskEnd)
         _autoCheckHotfix.value = s.autoCheckHotfix.toBoolean()
         _autoFetchAnnouncements.value = s.autoFetchAnnouncements.toBoolean()
     }
@@ -1043,6 +1052,26 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         _experimentalTasksEnabled.value = enabled
     }
 
+    override suspend fun setShutdownAfterTaskEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit {
+            it[shutdownAfterTaskEnabled] = enabled.toString()
+            if (!enabled) {
+                it[shutdownOnTaskEnd] = com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF.name
+            }
+        }
+        _shutdownAfterTaskEnabled.value = enabled
+        if (!enabled) {
+            _shutdownOnTaskEnd.value = com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF
+        }
+    }
+
+    override suspend fun setShutdownOnTaskEnd(
+        mode: com.aliothmoon.maafw.domain.ShutdownOnTaskEnd,
+    ): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[shutdownOnTaskEnd] = mode.name }
+        _shutdownOnTaskEnd.value = mode
+    }
+
     override suspend fun setAutoCheckHotfix(enabled: Boolean): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[autoCheckHotfix] = enabled.toString() }
         _autoCheckHotfix.value = enabled
@@ -1106,6 +1135,10 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         if (raw in UnlockCredential.TYPES) raw else UnlockCredential.TYPE_SWIPE
 
     private fun parseRunMode(raw: String): RunMode = RunMode.resolve(raw, BuildConfig.MAFW_FOREGROUND_ALLOWED)
+
+    private fun parseShutdownOnTaskEnd(raw: String): com.aliothmoon.maafw.domain.ShutdownOnTaskEnd =
+        runCatching { com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.valueOf(raw) }
+            .getOrDefault(com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF)
 
     private fun parseOverlayMode(raw: String): OverlayControlMode =
         runCatching { OverlayControlMode.valueOf(raw) }.getOrDefault(OverlayControlMode.FLOAT_BALL)

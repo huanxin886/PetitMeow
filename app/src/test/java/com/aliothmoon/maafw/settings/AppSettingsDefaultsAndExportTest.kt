@@ -38,6 +38,8 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("135", defaults.fishDetLutGainMaxPct)
         assertEquals("45", defaults.fishDetLutUpdateInterval)
         assertEquals("false", defaults.experimentalTasksEnabled)
+        assertEquals("false", defaults.shutdownAfterTaskEnabled)
+        assertEquals("OFF", defaults.shutdownOnTaskEnd)
         assertEquals("true", defaults.volumeKeyEmergencyStop)
         assertEquals("false", defaults.blackScreensaverAutoEnabled)
         assertEquals("true", defaults.autoFetchAnnouncements)
@@ -86,6 +88,14 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(
             "experimentalTasksEnabled is a local safety guardrail toggle and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.experimentalTasksEnabled.name in portableKeys,
+        )
+        assertFalse(
+            "shutdownAfterTaskEnabled is a local device power toggle and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.shutdownAfterTaskEnabled.name in portableKeys,
+        )
+        assertFalse(
+            "shutdownOnTaskEnd is a local device power mode and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.shutdownOnTaskEnd.name in portableKeys,
         )
         assertFalse(
             "autoFetchAnnouncements is a local network/privacy preference and must NEVER be exported in PORTABLE_SETTINGS",

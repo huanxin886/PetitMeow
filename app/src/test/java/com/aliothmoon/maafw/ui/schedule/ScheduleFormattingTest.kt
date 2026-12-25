@@ -2,11 +2,16 @@ package com.aliothmoon.maafw.ui.schedule
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextFormatted
+import com.aliothmoon.maafw.i18n.uiTextJoin
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.schedule.ScheduleStrategy
+import com.aliothmoon.maafw.schedule.ScheduleType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalTime
 
 class ScheduleFormattingTest {
 
@@ -48,5 +53,29 @@ class ScheduleFormattingTest {
         )
         assertEquals(uiTextFormatted("11-18"), triggerLogDateHeaderUiText(LocalDate.of(2026, 11, 18), today))
         assertEquals(uiTextFormatted("2025-12-31"), triggerLogDateHeaderUiText(LocalDate.of(2025, 12, 31), today))
+    }
+
+    @Test
+    fun `固定时刻展示支持跨天结束时间窗口`() {
+        val strategy = ScheduleStrategy(
+            name = "Night",
+            runConfigurationId = "cfg-1",
+            scheduleType = ScheduleType.FIXED_TIME,
+            daysOfWeek = setOf(DayOfWeek.MONDAY),
+            executionTimes = listOf(LocalTime.of(8, 0), LocalTime.of(23, 0)),
+            executionEndTimes = mapOf("08:00" to "10:00", "23:00" to "02:00"),
+        )
+        assertEquals(
+            uiTextJoin(
+                uiTextFormatted(DayOfWeek.MONDAY.shortLabel()),
+                uiTextJoin(
+                    uiTextFormatted("08:00–10:00"),
+                    uiTextOf(R.string.schedule_time_window_next_day, "23:00", "02:00"),
+                    separator = " ",
+                ),
+                separator = "  ",
+            ),
+            strategy.asUiText(),
+        )
     }
 }

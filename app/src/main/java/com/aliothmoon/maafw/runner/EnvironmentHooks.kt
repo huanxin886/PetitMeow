@@ -88,6 +88,9 @@ private suspend fun <R> PrivilegedServicePort.callConnecting(
  * 倒计时排最后：等待期间屏幕该已经亮着、屏保该已经盖好，用户看到的才是最终态
  */
 internal object HookOrder {
+    /** 排在全部收尾（含收起应用）之后：不阻塞 RunLauncher 收尾，异步拉起关机倒计时 */
+    const val DEVICE_SHUTDOWN = -25
+
     /** 收尾排在最后：熄屏、通知、会话日志都撤完了才断开特权进程 */
     const val COLLAPSE = -20
 
@@ -135,6 +138,9 @@ internal object HookOrder {
 
     /** 只写一次日志，没有可撤的 */
     const val DISPLAY_HAZARD_NOTICE = 57
+
+    /** 定时窗口截止时间（含跨天）到点停止本轮队列，排在全局时长上限前 */
+    const val SCHEDULE_STOP_DEADLINE = 59
 
     /** 收尾时最先撤计时器：别的挂载物撤到一半时它不该再到点去 stop */
     const val RUN_DURATION_LIMIT = 60
@@ -234,15 +240,18 @@ class WakeUnlockHook(
         }
         val result = WakeResult.fromCode(code)
         if (result.isUnlocked || !keyguardLocked()) return EngageResult.Skipped()
-        recordFailure(ctx, credential, startedAt)
-        return EngageResult.Failed(result.message)
+        val trace = recordFailure(ctx, credential, startedAt)
+        // 提权服务断连导致未实际执行解锁，归因为后端失联而非锁屏/凭证问题
+        val notRun = if (result == WakeResult.IPC_FAILED) NotRunCause.BackendDown else NotRunCause.HookFailed
+        val message = wakeFailureMessage(result, settings.wakeUnlockType.value, parseWakeTraceSummary(trace))
+        return EngageResult.Failed(message, notRun = notRun)
     }
 
     /**
      * 解锁失败多半没人在跟前，只一句原因查不下去：配置摘要与特权侧的步骤耗时写进本轮运行日志
      * （会话日志排在解锁前，没跑起来的一轮也归档）。运行日志可能随推送外发，两段都不带 PIN、位数与轨迹
      */
-    private suspend fun recordFailure(ctx: RunContext, credential: UnlockCredential, startedAt: Long) {
+    private suspend fun recordFailure(ctx: RunContext, credential: UnlockCredential, startedAt: Long): String {
         val recordedAt = if (credential is UnlockCredential.Gesture) gestures.recordedAtMs() else null
         ctx.journal.warn(
             ctx.executionId,
@@ -256,7 +265,8 @@ class WakeUnlockHook(
         )
         // 旧版特权进程没有这个方法，proxy 读回 null
         val trace = servicePort.callOrDefault("getLastWakeTrace", "") { it.getLastWakeTrace(startedAt).orEmpty() }
-        if (trace.isNotBlank()) ctx.journal.debug(ctx.executionId, uiTextOf(R.string.run_log_wake_trace, trace))
+        if (trace.isNotBlank()) ctx.journal.info(ctx.executionId, uiTextOf(R.string.run_log_wake_trace, trace))
+        return trace
     }
 
     companion object {
@@ -458,6 +468,7 @@ class IdleProbeHook(
 class CollapseAfterRunHook(
     private val servicePort: PrivilegedServicePort,
     private val runQueued: () -> Boolean,
+    private val willShutdown: (RunEndReason, Boolean, RunMode) -> Boolean = { _, _, _ -> false },
     private val closeUi: suspend () -> Unit,
 ) : RunEnvHook {
 
@@ -475,6 +486,10 @@ class CollapseAfterRunHook(
             if (!ranToEnd) return@Release
             if (runQueued()) {
                 Timber.i("collapse skipped: another run is waiting")
+                return@Release
+            }
+            if (willShutdown(reason, ctx.stoppedAtLimit.get(), ctx.runMode)) {
+                Timber.i("collapse skipped: device shutdown is armed")
                 return@Release
             }
             // 关过屏幕电源而系统还醒着：特权进程一退面板就被点亮，先上锁休眠

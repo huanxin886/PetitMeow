@@ -190,6 +190,12 @@ class SessionViewModel(
         .combine(appSettings.experimentalTasksEnabled) { base, expTasks ->
             base.copy(experimentalTasksEnabled = expTasks)
         }
+        .combine(appSettings.shutdownAfterTaskEnabled) { base, shutdownEnabled ->
+            base.copy(shutdownLabEnabled = shutdownEnabled)
+        }
+        .combine(appSettings.shutdownOnTaskEnd) { base, shutdownMode ->
+            base.copy(shutdownOnTaskEnd = shutdownMode)
+        }
         .combine(acknowledgedExperimentalTasks) { base, acked ->
             base.copy(acknowledgedExperimentalTasks = acked)
         }
@@ -612,6 +618,9 @@ class SessionViewModel(
             is SessionIntent.SetExperimentalTasksEnabled -> guarded {
                 appSettings.setExperimentalTasksEnabled(intent.enabled)
             }
+
+            is SessionIntent.SetShutdownOnTaskEnd ->
+                appSettings.setShutdownOnTaskEnd(intent.mode)
 
             is SessionIntent.AcknowledgeExperimentalTask -> {
                 val name = intent.taskName.trim()

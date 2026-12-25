@@ -13,14 +13,17 @@ import io.github.huanxin886.petitmeow.core.notification.NotificationTemplatePres
 import io.github.huanxin886.petitmeow.core.notification.TaskNotificationTemplateEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.time.ZoneId
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * 把一条消息投给全部已启用的推送渠道
@@ -41,6 +44,7 @@ class ExternalNotificationService(
 ) {
 
     private val providers = providerList.associateBy(NotificationProvider::id)
+    private val pendingSends = CopyOnWriteArraySet<Job>()
 
     fun registeredProviderIds(): Set<String> = providers.keys
 
@@ -51,7 +55,7 @@ class ExternalNotificationService(
     val feedbackMessages: SharedFlow<UiText> = _feedbackMessages.asSharedFlow()
 
     fun send(title: String, content: String, image: NotificationImage? = null) {
-        scope.launch(MaaDispatchers.IO) { dispatchLegacy(title, content, isTest = false, image = image) }
+        trackOutboundJob(scope.launch(MaaDispatchers.IO) { dispatchLegacy(title, content, isTest = false, image = image) })
     }
 
     /** 发送结构化报告；带 [permit] 时强制按 Astra 05-05 做 `start ∩ current` 交集校验并透传冻结快照。 */
@@ -60,9 +64,25 @@ class ExternalNotificationService(
         image: NotificationImage? = null,
         permit: NotificationRunPermit? = null,
     ) {
-        scope.launch(MaaDispatchers.IO) {
-            dispatchReportNow(report = report, isTest = false, image = image, permit = permit)
+        trackOutboundJob(
+            scope.launch(MaaDispatchers.IO) {
+                dispatchReportNow(report = report, isTest = false, image = image, permit = permit)
+            },
+        )
+    }
+
+    /** 等待在途的外发推送结束（关机前冲刷）；超时不抛异常 */
+    suspend fun awaitPendingSends(timeoutMs: Long) {
+        val snapshot = pendingSends.toList()
+        if (snapshot.isEmpty()) return
+        withTimeoutOrNull(timeoutMs) {
+            snapshot.forEach { it.join() }
         }
+    }
+
+    private fun trackOutboundJob(job: Job) {
+        pendingSends += job
+        job.invokeOnCompletion { pendingSends -= job }
     }
 
     /** 构造 Astra 05-05 运行期通知许可：按启动时自动推送渠道集合冻结快照与收件人指纹。 */

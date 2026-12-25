@@ -271,6 +271,16 @@ interface AppSettingsGateway {
         get() = DEFAULT_FISH_DET_LUT_UPDATE_INTERVAL_FLOW
     suspend fun setFishDetLutUpdateInterval(interval: Int) = Unit
 
+    /** 实验性设置：任务自动结束后倒计时关机总开关（默认关闭，严禁加入 PORTABLE_SETTINGS）。 */
+    val shutdownAfterTaskEnabled: StateFlow<Boolean>
+        get() = DEFAULT_SHUTDOWN_AFTER_TASK_ENABLED_FLOW
+    suspend fun setShutdownAfterTaskEnabled(enabled: Boolean) = Unit
+
+    /** 任务结束后倒计时关机档位（OFF / ONCE / ALWAYS，仅后台快捷面板展示，不进配置备份）。 */
+    val shutdownOnTaskEnd: StateFlow<com.aliothmoon.maafw.domain.ShutdownOnTaskEnd>
+        get() = DEFAULT_SHUTDOWN_ON_TASK_END_FLOW
+    suspend fun setShutdownOnTaskEnd(mode: com.aliothmoon.maafw.domain.ShutdownOnTaskEnd) = Unit
+
     /** 实验性设置：允许直接启用实验性任务（跳过首次勾选风险弹窗；默认关闭，严禁加入 PORTABLE_SETTINGS）。 */
     val experimentalTasksEnabled: StateFlow<Boolean>
         get() = DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW
@@ -327,6 +337,9 @@ interface AppSettingsGateway {
         private val DEFAULT_FISH_DET_LUT_UPDATE_INTERVAL_FLOW =
             MutableStateFlow(FishDetLutConfig.DEFAULT_UPDATE_INTERVAL)
         private val DEFAULT_EXPERIMENTAL_TASKS_ENABLED_FLOW = MutableStateFlow(false)
+        private val DEFAULT_SHUTDOWN_AFTER_TASK_ENABLED_FLOW = MutableStateFlow(false)
+        private val DEFAULT_SHUTDOWN_ON_TASK_END_FLOW =
+            MutableStateFlow(com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF)
         private val DEFAULT_AUTO_CHECK_HOTFIX_FLOW = MutableStateFlow(false)
         private val DEFAULT_AUTO_FETCH_ANNOUNCEMENTS_FLOW = MutableStateFlow(true)
         private val DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW = MutableStateFlow(true)

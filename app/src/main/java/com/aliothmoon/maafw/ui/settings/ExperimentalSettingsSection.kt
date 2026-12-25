@@ -100,6 +100,16 @@ internal fun ExperimentalSettingsSection(
                 },
             )
         }
+        SettingSearchTarget(SettingAnchors.SHUTDOWN_AFTER_TASK) {
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.lab_shutdown_on_task_end_title),
+                description = stringResource(R.string.lab_shutdown_on_task_end_desc),
+                checked = settingsState.shutdownAfterTaskEnabled,
+                onCheckedChange = { enabled ->
+                    onSettingsIntent(SettingsIntent.SetShutdownAfterTaskEnabled(enabled))
+                },
+            )
+        }
         SettingSearchTarget(SettingAnchors.FISH_DET_LUT) {
             MaaExpandableSettingRow(
                 title = stringResource(R.string.settings_fish_det_lut_title),

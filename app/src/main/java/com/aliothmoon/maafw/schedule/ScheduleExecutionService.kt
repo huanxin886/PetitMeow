@@ -11,9 +11,11 @@ import android.content.Intent
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.aliothmoon.maafw.BuildConfig
+import com.aliothmoon.maafw.di.AppCoroutineScope
 import com.aliothmoon.maafw.notification.NotificationCenter
 import com.aliothmoon.maafw.notification.ScheduleNotice
 import com.aliothmoon.maafw.notification.canRequestPromotedOngoing
+import com.aliothmoon.maafw.privileged.AutoConnectGate
 import com.aliothmoon.maafw.ui.schedule.asUiText
 import com.aliothmoon.maafw.MainActivity
 import com.aliothmoon.maafw.domain.RunConfigurationId
@@ -46,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.android.ext.android.inject
+import org.koin.core.qualifier.named
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -72,6 +75,8 @@ class ScheduleExecutionService : Service() {
     private val projectRepository: ProjectRepository by inject()
     private val piInstall: PiInstallCoordinator by inject()
     private val notifications: NotificationCenter by inject()
+    private val autoConnect: AutoConnectGate by inject()
+    private val appScope: CoroutineScope by inject(named<AppCoroutineScope>())
 
     /** 记账写盘的 IOException 不能把进程带崩：那会连同刚受理的这一轮一起杀掉 */
     private val serviceScope = CoroutineScope(
@@ -82,6 +87,12 @@ class ScheduleExecutionService : Service() {
 
     /** 生命周期跟在途触发数走，不跟最后一个 startId：并发触发时后到的收尾会把前一条掐掉 */
     private val starts = TriggerStartRegistry()
+
+    override fun onCreate() {
+        super.onCreate()
+        // 巡检拉起的进程还没连特权进程；Root 的授权只有放行后才会去要，不放前置检查等不到
+        autoConnect.open()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -193,10 +204,19 @@ class ScheduleExecutionService : Service() {
         // 去重只在内存里，所以还要记一笔已投递，免得整批重排把这一次再挂回来
         alarms.markDelivered(strategy.id, scheduledTimeMs)
         alarms.scheduleNext(strategy, scheduledTimeMs)
+        // 顺带巡检其他启用策略，避免某条闹钟被系统吞掉后长期断链。
+        // 可能要等晚到的闹钟，不挡这一轮，也不挂在随时会停的本服务上
+        appScope.launch(MaaDispatchers.IO) {
+            runCatching { alarms.patrol { store.strategies.value } }
+                .onFailure { Timber.w(it, "Schedule peer reconcile skipped") }
+        }
 
+        val endTimeRaw = ScheduleWindowDeadline.endTimeFor(strategy, scheduledTimeMs)
+        val stopAtEpochMs = ScheduleWindowDeadline.resolveDeadlineEpochMs(scheduledTimeMs, endTimeRaw)
+        val windowLeftMs = stopAtEpochMs?.let { it - now }
         val timeLeftMs = triggerTimeLeftMs(scheduledTimeMs, now)
-        if (timeLeftMs <= 0L) {
-            Timber.w("Schedule %s delivered %d min late; dropped", strategy.id, (now - scheduledTimeMs) / 60_000L)
+        if (timeLeftMs <= 0L || (windowLeftMs != null && windowLeftMs <= 0L)) {
+            Timber.w("Schedule %s delivered %d min late or past end window; dropped", strategy.id, (now - scheduledTimeMs) / 60_000L)
             record(
                 strategy,
                 scheduledTimeMs,
@@ -206,6 +226,7 @@ class ScheduleExecutionService : Service() {
             )
             return
         }
+        val effectiveQueueWaitMs = if (windowLeftMs != null) minOf(timeLeftMs, windowLeftMs) else timeLeftMs
 
         val steps = mutableListOf<TriggerStep>()
         val signals = RunSignals()
@@ -226,11 +247,12 @@ class ScheduleExecutionService : Service() {
                         closeAppAfterTask = strategy.closeAppAfterTask,
                         hardwareScreenOff = strategy.hardwareScreenOff,
                         collapseAfterTask = strategy.collapseAfterTask,
+                        scheduledStopAtEpochMs = stopAtEpochMs,
                     ),
                 ),
                 configurationId = RunConfigurationId(strategy.runConfigurationId),
                 requestId = scheduleRequestId(strategy.id, scheduledTimeMs),
-                whenBusy = if (strategy.forceStart) WhenBusy.Preempt else WhenBusy.Queue(timeLeftMs),
+                whenBusy = if (strategy.forceStart) WhenBusy.Preempt else WhenBusy.Queue(effectiveQueueWaitMs),
                 steps = RunStepSink {
                     steps += TriggerStep(
                         it.hookId,

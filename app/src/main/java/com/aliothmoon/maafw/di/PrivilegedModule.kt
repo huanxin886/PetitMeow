@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.di
 
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
+import com.aliothmoon.maafw.privileged.AutoConnectGate
 import com.aliothmoon.maafw.privileged.DisplaySizeController
 import com.aliothmoon.maafw.privileged.DisplaySizeGateway
 import com.aliothmoon.maafw.privileged.PermissionGateway
@@ -21,11 +22,15 @@ val privilegedModule = module {
     single<PrivilegedServicePort> { RemoteServiceManager }
     single<RemoteAccessPort> { RemoteAccessCoordinator }
 
+    single { AutoConnectGate() }
+
     single {
         val settings = get<AppSettingsManager>()
+        val autoConnect = get<AutoConnectGate>()
+        autoConnect.onAppReady()
         RootRemoteServiceConnector.preserveRootProvider = { settings.preserveRootPrivilege.value }
         RootServiceBootstrapRegistry.virtualDisplayFocusBoostProvider = { settings.virtualDisplayFocusBoost.value }
-        PermissionManager(androidContext(), settings, get(), get())
+        PermissionManager(androidContext(), settings, get(), get(), autoConnect)
     }
     single<PermissionGateway> { get<PermissionManager>() }
     single<DisplaySizeGateway> { DisplaySizeController(androidContext(), get()) }

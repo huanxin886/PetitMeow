@@ -326,6 +326,8 @@ class SettingsViewModel(
         base.copy(fishDetLut = lut)
     }.combine(appSettings.experimentalTasksEnabled) { base, expTasks ->
         base.copy(experimentalTasksEnabled = expTasks)
+    }.combine(appSettings.shutdownAfterTaskEnabled) { base, shutdownEnabled ->
+        base.copy(shutdownAfterTaskEnabled = shutdownEnabled)
     }.combine(appSettings.volumeKeyEmergencyStop) { base, volumeEstop ->
         base.copy(volumeKeyEmergencyStop = volumeEstop)
     }.combine(appSettings.autoFetchAnnouncements) { base, autoFetchAnnouncements ->
@@ -556,6 +558,10 @@ class SettingsViewModel(
             is SettingsIntent.SetExperimentalTasksEnabled -> viewModelScope.launch {
                 if (intent.configurationLocked || isConfigurationLocked()) return@launch
                 appSettings.setExperimentalTasksEnabled(intent.enabled)
+            }
+
+            is SettingsIntent.SetShutdownAfterTaskEnabled -> viewModelScope.launch {
+                appSettings.setShutdownAfterTaskEnabled(intent.enabled)
             }
 
             is SettingsIntent.SetVolumeKeyEmergencyStop -> viewModelScope.launch {

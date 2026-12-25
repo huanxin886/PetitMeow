@@ -64,6 +64,14 @@ data class AppSettings(
     @PrefKey(default = "false")
     val closeAppAfterTask: String = "false",
 
+    /** 实验性设置：任务自动结束后倒计时关机总开关（默认关闭，不进 PORTABLE_SETTINGS） */
+    @PrefKey(default = "false")
+    val shutdownAfterTaskEnabled: String = "false",
+
+    /** [com.aliothmoon.maafw.domain.ShutdownOnTaskEnd] 的 name；实验性开关关着时不生效，不进配置导出 */
+    @PrefKey(default = "OFF")
+    val shutdownOnTaskEnd: String = "OFF",
+
     /** 预览上是否画出注入的触点；默认开，关掉即不再向特权进程注册触点回调 */
     @PrefKey(default = "true")
     val touchPreviewEnabled: String = "true",

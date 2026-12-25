@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.i18n.uiTextJoin
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.schedule.ScheduleStrategy
 import com.aliothmoon.maafw.schedule.ScheduleType
+import com.aliothmoon.maafw.schedule.ScheduleWindowDeadline
 import com.aliothmoon.maafw.schedule.TRIGGER_EXPIRE_AFTER_MS
 import com.aliothmoon.maafw.schedule.TriggerFailureReason
 import com.aliothmoon.maafw.schedule.TriggerResult
@@ -52,12 +53,31 @@ fun DayOfWeek.shortLabel(): String = getDisplayName(TextStyle.SHORT, Locale.getD
 
 /** 一句话概括规则本身，不含下次触发时刻——那个是算出来的，另起一行 */
 fun ScheduleStrategy.asUiText(): UiText = when (scheduleType) {
-    ScheduleType.FIXED_TIME -> uiTextJoin(
-        // java.time 的产物已经随 locale 变，不查资源
-        uiTextFormatted(DayOfWeek.entries.filter { it in daysOfWeek }.joinToString(" ") { it.shortLabel() }),
-        uiTextFormatted(executionTimes.joinToString(" ") { it.format(TIME_ONLY) }),
-        separator = SEGMENT_SEPARATOR,
-    )
+    ScheduleType.FIXED_TIME -> {
+        val timesUi = if (executionEndTimes.isEmpty()) {
+            uiTextFormatted(executionTimes.joinToString(" ") { it.format(TIME_ONLY) })
+        } else {
+            uiTextJoin(
+                *executionTimes.map { time ->
+                    val startKey = time.format(TIME_ONLY)
+                    val endTime = ScheduleWindowDeadline.parseClockTime(executionEndTimes[startKey])
+                    when {
+                        endTime == null || endTime == time -> uiTextFormatted(startKey)
+                        ScheduleWindowDeadline.isOvernight(time, endTime) ->
+                            uiTextOf(R.string.schedule_time_window_next_day, startKey, endTime.format(TIME_ONLY))
+                        else -> uiTextFormatted("$startKey–${endTime.format(TIME_ONLY)}")
+                    }
+                }.toTypedArray(),
+                separator = " ",
+            )
+        }
+        uiTextJoin(
+            // java.time 的产物已经随 locale 变，不查资源
+            uiTextFormatted(DayOfWeek.entries.filter { it in daysOfWeek }.joinToString(" ") { it.shortLabel() }),
+            timesUi,
+            separator = SEGMENT_SEPARATOR,
+        )
+    }
 
     ScheduleType.INTERVAL -> uiTextJoin(
         uiTextFormatted(startTimeMs?.let { formatTriggerTime(it) }),

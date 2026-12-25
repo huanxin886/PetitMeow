@@ -79,6 +79,11 @@ data class ScheduleStrategy(
     val daysOfWeek: Set<@Serializable(with = DayOfWeekSerializer::class) DayOfWeek> = emptySet(),
     /** [ScheduleType.FIXED_TIME]：每天的触发时刻，已排序 */
     val executionTimes: List<@Serializable(with = LocalTimeSerializer::class) LocalTime> = emptyList(),
+    /**
+     * [ScheduleType.FIXED_TIME]：可选的逐时段结束时间映射（`"HH:mm"` 开始时刻 → `"HH:mm"` 结束时刻）。
+     * 结束时刻早于开始时刻视为跨天窗口（如 `23:00` → `02:00`）；未配置表示不限时
+     */
+    val executionEndTimes: Map<String, String> = emptyMap(),
     /** [ScheduleType.INTERVAL]：首次触发的绝对时间 */
     val startTimeMs: Long? = null,
     /** [ScheduleType.INTERVAL]：间隔天数 */
@@ -151,7 +156,7 @@ enum class TriggerFailureReason {
     BLACKLISTED,
 }
 /** 编辑期字段级校验；空集 = 可保存 */
-enum class ScheduleFieldError { NAME, CONFIGURATION, DAYS, TIMES, START, INTERVAL }
+enum class ScheduleFieldError { NAME, CONFIGURATION, DAYS, TIMES, END_TIMES, START, INTERVAL }
 
 val ScheduleStrategy.validationErrors: Set<ScheduleFieldError>
     get() = buildSet {
@@ -161,6 +166,16 @@ val ScheduleStrategy.validationErrors: Set<ScheduleFieldError>
             ScheduleType.FIXED_TIME -> {
                 if (daysOfWeek.isEmpty()) add(ScheduleFieldError.DAYS)
                 if (executionTimes.isEmpty()) add(ScheduleFieldError.TIMES)
+                if (executionEndTimes.isNotEmpty()) {
+                    val startKeys = executionTimes.mapTo(HashSet()) { ScheduleWindowDeadline.formatClock(it) }
+                    val invalidEnd = executionEndTimes.any { (startRaw, endRaw) ->
+                        val start = ScheduleWindowDeadline.parseClockTime(startRaw)
+                        start == null ||
+                            startRaw !in startKeys ||
+                            !ScheduleWindowDeadline.isValidEndTime(start, endRaw)
+                    }
+                    if (invalidEnd) add(ScheduleFieldError.END_TIMES)
+                }
             }
             ScheduleType.INTERVAL -> {
                 if (startTimeMs == null) add(ScheduleFieldError.START)

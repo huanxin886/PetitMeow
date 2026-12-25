@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -56,13 +57,17 @@ object RemoteAccessCoordinator : RemoteAccessPort {
     private val _state = MutableStateFlow(snapshot())
     override val state: StateFlow<RemoteAccessState> = _state.asStateFlow()
 
-    fun initialize(backendProvider: () -> RemoteBackend) {
+    fun initialize(
+        backendProvider: () -> RemoteBackend,
+        autoConnect: AutoConnectGate = AutoConnectGate().apply { open() },
+    ) {
         this.backendProvider = backendProvider
         if (initialized.compareAndSet(false, true)) {
             shizukuBackend.addStateListener(listener)
             rootBackend.addStateListener(listener)
 
             scope.launch {
+                autoConnect.isOpen.first { it }
                 val backend = configuredBackend()
                 if (backend == RemoteBackend.ROOT) {
                     rootBackend.requestPermission()

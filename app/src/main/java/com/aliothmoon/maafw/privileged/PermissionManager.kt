@@ -64,6 +64,7 @@ class PermissionManager internal constructor(
     private val clockMs: () -> Long,
     private val readSystemPermissionsFn: () -> SystemPermissionState,
     private val abiBlockedFn: () -> Boolean,
+    private val autoConnect: AutoConnectGate = AutoConnectGate().apply { open() },
 ) : PermissionGateway, DefaultLifecycleObserver {
 
     constructor(
@@ -71,6 +72,7 @@ class PermissionManager internal constructor(
         appSettings: AppSettingsManager,
         servicePort: PrivilegedServicePort,
         accessPort: RemoteAccessPort,
+        autoConnect: AutoConnectGate = AutoConnectGate().apply { open() },
     ) : this(
         context = context,
         appSettings = appSettings,
@@ -81,6 +83,7 @@ class PermissionManager internal constructor(
         clockMs = { SystemClock.elapsedRealtime() },
         readSystemPermissionsFn = { readSystemPermissionsFrom(context.applicationContext) },
         abiBlockedFn = { AbiCompatibility.detectMissingX8664ForIoApp(context.applicationContext) != null },
+        autoConnect = autoConnect,
     )
 
     private val appContext = context.applicationContext
@@ -215,8 +218,10 @@ class PermissionManager internal constructor(
                 }
             }
         }
-        // 授权状态变化：撤权/换后端时重置绑定守卫；获权时通过统一单次守卫触发绑定，避免与 onResume 重复 bind
+        // 授权状态变化：撤权/换后端时重置绑定守卫；获权时等自动连接闸门打开再经统一单次守卫触发绑定，
+        // 避免巡检 Job 冷启动白白拉起特权进程，也避免与 onResume 重复 bind
         scope.launch {
+            autoConnect.isOpen.first { it }
             accessPort.state
                 .map { it.configuredBackend to it.isGranted(it.configuredBackend) }
                 .distinctUntilChanged()
@@ -300,6 +305,10 @@ class PermissionManager internal constructor(
         if (!XiaomiAdbInput.isRestricted()) return
         val enabled = MiuiAdbInputEnabler.enable()
         Timber.w("Xiaomi USB debugging (Security settings) is off and blocks shell input; enabled with root: %s", enabled)
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        autoConnect.open()
     }
 
     /**

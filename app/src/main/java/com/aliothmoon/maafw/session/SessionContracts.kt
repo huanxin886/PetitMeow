@@ -88,6 +88,10 @@ data class SessionUiState(
     val blackScreensaverAutoEnabled: Boolean = false,
     /** 全局的跑完关目标应用；与 ScheduleStrategy 上的同名选项并存，本项优先 */
     val closeAppAfterTask: Boolean = false,
+    /** 实验性开关启用时在后台快捷面板展示「任务结束后关机」档位（默认关闭） */
+    val shutdownLabEnabled: Boolean = false,
+    val shutdownOnTaskEnd: com.aliothmoon.maafw.domain.ShutdownOnTaskEnd =
+        com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF,
     val touchPreviewEnabled: Boolean = true,
     /** 全局单轮运行时长上限默认值，供编辑配置页首次开启单独限时时起步 */
     val globalRunDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
@@ -468,6 +472,8 @@ sealed interface SessionIntent {
 
     data object ClearRunLog : SessionIntent
     data class SetExperimentalTasksEnabled(val enabled: Boolean) : SessionIntent
+    /** 后台快捷选项「任务结束后关机」：从不 / 仅本次 / 每次 */
+    data class SetShutdownOnTaskEnd(val mode: com.aliothmoon.maafw.domain.ShutdownOnTaskEnd) : SessionIntent
     data class AcknowledgeExperimentalTask(val taskName: String) : SessionIntent
 }
 

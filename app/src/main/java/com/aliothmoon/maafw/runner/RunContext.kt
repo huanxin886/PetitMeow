@@ -51,6 +51,8 @@ data class ScheduleRunOptions(
     val hardwareScreenOff: Boolean = false,
     /** 跑到头后收起：断开特权进程、关掉界面 */
     val collapseAfterTask: Boolean = false,
+    /** 定时窗口截止时刻（epoch ms，支持跨天，如 23:00–02:00）；到点仅停止本轮队列 */
+    val scheduledStopAtEpochMs: Long? = null,
 )
 
 /**

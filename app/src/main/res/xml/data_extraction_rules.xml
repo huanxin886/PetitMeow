@@ -23,6 +23,10 @@
         <exclude domain="sharedpref" path="petit_discord_secrets.xml" />
         <exclude domain="sharedpref" path="petit_kook_secrets.xml" />
         <exclude domain="sharedpref" path="petit_telemetry_opts.xml" />
+        <!-- 本机 AlarmManager 挂了什么、这台设备开没开自启动，带到新设备会误报漏触发 -->
+        <exclude domain="sharedpref" path="schedule_alarm_ledger.xml" />
+        <exclude domain="sharedpref" path="schedule_started.xml" />
+        <exclude domain="sharedpref" path="schedule_autostart.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="unlock/" />
@@ -39,5 +43,8 @@
         <exclude domain="sharedpref" path="petit_discord_secrets.xml" />
         <exclude domain="sharedpref" path="petit_kook_secrets.xml" />
         <exclude domain="sharedpref" path="petit_telemetry_opts.xml" />
+        <exclude domain="sharedpref" path="schedule_alarm_ledger.xml" />
+        <exclude domain="sharedpref" path="schedule_started.xml" />
+        <exclude domain="sharedpref" path="schedule_autostart.xml" />
     </device-transfer>
 </data-extraction-rules>

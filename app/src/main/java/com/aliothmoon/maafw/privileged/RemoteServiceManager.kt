@@ -259,11 +259,13 @@ object RemoteServiceManager : PrivilegedServicePort {
     fun initialize(
         context: Context,
         backendProvider: () -> RemoteBackend,
+        autoConnect: AutoConnectGate = org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<AutoConnectGate>()
+            ?: AutoConnectGate().apply { open() },
     ) {
         // 传入 Context 以启用外部不可写时的内部目录降级，确保无特权进程时仍有可导出日志
         ServiceBootLogger.init(context)
         ShizukuManager.initSui(context.packageName)
-        RemoteAccessCoordinator.initialize(backendProvider)
+        RemoteAccessCoordinator.initialize(backendProvider, autoConnect)
         initializeConnectors(context)
     }
 

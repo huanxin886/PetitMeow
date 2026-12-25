@@ -51,6 +51,7 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.schedule.ScheduleIntent
 import com.aliothmoon.maafw.schedule.ScheduleFieldError
 import com.aliothmoon.maafw.schedule.ScheduleStrategy
+import com.aliothmoon.maafw.schedule.ScheduleWindowDeadline
 import com.aliothmoon.maafw.schedule.validationErrors
 import com.aliothmoon.maafw.schedule.ScheduleType
 import com.aliothmoon.maafw.schedule.ScheduleViewModel
@@ -112,6 +113,7 @@ fun ScheduleEditScreen(
         mutableStateOf(initial.intervalHours?.takeIf { it > 0 }?.toString().orEmpty())
     }
     var pickingTimeIndex by remember { mutableStateOf<Int?>(null) }
+    var pickingEndTimeForStart by remember { mutableStateOf<LocalTime?>(null) }
     var confirmScreenPowerOff by remember { mutableStateOf(false) }
     var pickingStartDate by remember { mutableStateOf(false) }
     var pickingStartTime by remember { mutableStateOf(false) }
@@ -246,9 +248,21 @@ fun ScheduleEditScreen(
                     },
                     onEditTime = { pickingTimeIndex = it },
                     onRemoveTime = { index ->
+                        val removedKey = draft.executionTimes.getOrNull(index)
+                            ?.let(ScheduleWindowDeadline::formatClock)
                         draft = draft.copy(
                             executionTimes = draft.executionTimes.filterIndexed { i, _ -> i != index },
+                            executionEndTimes = if (removedKey != null) {
+                                draft.executionEndTimes - removedKey
+                            } else {
+                                draft.executionEndTimes
+                            },
                         )
+                    },
+                    onPickEndTime = { startTime -> pickingEndTimeForStart = startTime },
+                    onClearEndTime = { startTime ->
+                        val startKey = ScheduleWindowDeadline.formatClock(startTime)
+                        draft = draft.copy(executionEndTimes = draft.executionEndTimes - startKey)
                     },
                 )
 
@@ -304,12 +318,41 @@ fun ScheduleEditScreen(
         MaaTimePickerDialog(
             initial = draft.executionTimes.getOrNull(index) ?: LocalTime.of(DEFAULT_HOUR, 0),
             onConfirm = { time ->
+                val oldKey = draft.executionTimes.getOrNull(index)?.let(ScheduleWindowDeadline::formatClock)
+                val newKey = ScheduleWindowDeadline.formatClock(time)
                 val times = draft.executionTimes.toMutableList()
                 if (index in times.indices) times[index] = time else times.add(time)
-                draft = draft.copy(executionTimes = times.distinct().sorted())
+                val nextEndTimes = draft.executionEndTimes.toMutableMap()
+                if (oldKey != null && oldKey != newKey) {
+                    val existingEnd = nextEndTimes.remove(oldKey)
+                    if (existingEnd != null && ScheduleWindowDeadline.isValidEndTime(time, existingEnd)) {
+                        nextEndTimes[newKey] = existingEnd
+                    }
+                }
+                draft = draft.copy(
+                    executionTimes = times.distinct().sorted(),
+                    executionEndTimes = nextEndTimes,
+                )
                 pickingTimeIndex = null
             },
             onDismiss = { pickingTimeIndex = null },
+        )
+    }
+
+    pickingEndTimeForStart?.let { startTime ->
+        val startKey = ScheduleWindowDeadline.formatClock(startTime)
+        val initialEnd = ScheduleWindowDeadline.parseClockTime(draft.executionEndTimes[startKey])
+            ?: startTime.plusHours(1)
+        MaaTimePickerDialog(
+            initial = initialEnd,
+            onConfirm = { endTime ->
+                val endKey = ScheduleWindowDeadline.formatClock(endTime)
+                draft = draft.copy(
+                    executionEndTimes = draft.executionEndTimes + (startKey to endKey),
+                )
+                pickingEndTimeForStart = null
+            },
+            onDismiss = { pickingEndTimeForStart = null },
         )
     }
 
@@ -361,6 +404,8 @@ private fun FixedTimeSection(
     onToggleDay: (DayOfWeek) -> Unit,
     onEditTime: (Int) -> Unit,
     onRemoveTime: (Int) -> Unit,
+    onPickEndTime: (LocalTime) -> Unit,
+    onClearEndTime: (LocalTime) -> Unit,
 ) {
     ScheduleSection(stringResource(R.string.schedule_edit_days)) {
         // 选中色对齐 MaaMeow：primary 底 + onPrimary 字（非 M3 默认的 secondaryContainer）
@@ -398,28 +443,73 @@ private fun FixedTimeSection(
     }
     ScheduleSection(stringResource(R.string.schedule_edit_times)) {
         val timeFormatter = DateTimeFormatter.ofPattern("HH:mm")
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
             draft.executionTimes.forEachIndexed { index, time ->
-                InputChip(
-                    selected = false,
-                    onClick = { onEditTime(index) },
-                    label = { Text(time.format(timeFormatter)) },
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { onRemoveTime(index) },
-                            modifier = Modifier.size(18.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = stringResource(R.string.common_delete),
-                                modifier = Modifier.size(14.dp),
-                            )
+                val startKey = time.format(timeFormatter)
+                val endRaw = draft.executionEndTimes[startKey]
+                val endTime = ScheduleWindowDeadline.parseClockTime(endRaw)
+                val sameAsStart = endTime != null && endTime == time
+                val overnight = endTime != null && ScheduleWindowDeadline.isOvernight(time, endTime)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    InputChip(
+                        selected = false,
+                        onClick = { onEditTime(index) },
+                        label = { Text(startKey) },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { onRemoveTime(index) },
+                                modifier = Modifier.size(18.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.common_delete),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        },
+                    )
+                    if (endRaw != null) {
+                        val endLabel = when {
+                            endTime == null -> endRaw
+                            overnight -> stringResource(R.string.schedule_edit_end_time_next_day_fmt, endTime.format(timeFormatter))
+                            else -> stringResource(R.string.schedule_edit_end_time_fmt, endTime.format(timeFormatter))
                         }
-                    },
-                )
+                        InputChip(
+                            selected = !sameAsStart && endTime != null,
+                            onClick = { onPickEndTime(time) },
+                            label = {
+                                Text(
+                                    text = endLabel,
+                                    color = if (sameAsStart || endTime == null) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { onClearEndTime(time) },
+                                    modifier = Modifier.size(18.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = stringResource(R.string.schedule_edit_end_time_clear),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            },
+                        )
+                    } else {
+                        AssistChip(
+                            onClick = { onPickEndTime(time) },
+                            label = { Text(stringResource(R.string.schedule_edit_end_time_add)) },
+                        )
+                    }
+                }
             }
             AssistChip(
                 onClick = { onEditTime(draft.executionTimes.size) },
@@ -436,6 +526,13 @@ private fun FixedTimeSection(
         if (ScheduleFieldError.TIMES in errors) {
             Text(
                 text = stringResource(R.string.schedule_edit_error_times),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        if (ScheduleFieldError.END_TIMES in errors) {
+            Text(
+                text = stringResource(R.string.schedule_edit_error_end_times),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
@@ -559,18 +656,29 @@ OpaqueTheme {
 
 /** 保存前收口：名称留空给个占位、时刻去重排序，间隔模式清掉固定时刻的残留字段（反之亦然） */
 private fun ScheduleStrategy.normalized(): ScheduleStrategy = when (scheduleType) {
-    ScheduleType.FIXED_TIME -> copy(
-        name = name.trim(),
-        executionTimes = executionTimes.distinct().sorted(),
-        startTimeMs = null,
-        intervalDays = null,
-        intervalHours = null,
-    )
+    ScheduleType.FIXED_TIME -> {
+        val sortedTimes = executionTimes.distinct().sorted()
+        val validStarts = sortedTimes.associateBy(ScheduleWindowDeadline::formatClock)
+        val cleanedEndTimes = executionEndTimes.mapNotNull { (startRaw, endRaw) ->
+            val start = validStarts[startRaw] ?: return@mapNotNull null
+            val end = ScheduleWindowDeadline.parseClockTime(endRaw) ?: return@mapNotNull null
+            if (end == start) null else startRaw to ScheduleWindowDeadline.formatClock(end)
+        }.toMap()
+        copy(
+            name = name.trim(),
+            executionTimes = sortedTimes,
+            executionEndTimes = cleanedEndTimes,
+            startTimeMs = null,
+            intervalDays = null,
+            intervalHours = null,
+        )
+    }
 
     ScheduleType.INTERVAL -> copy(
         name = name.trim(),
         daysOfWeek = emptySet(),
         executionTimes = emptyList(),
+        executionEndTimes = emptyMap(),
     )
 }
 

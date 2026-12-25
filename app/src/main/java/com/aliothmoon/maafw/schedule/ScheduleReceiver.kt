@@ -1,21 +1,23 @@
 package com.aliothmoon.maafw.schedule
-import com.aliothmoon.maafw.MaaDispatchers
 
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
+import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.notification.NotificationCenter
+import com.aliothmoon.maafw.notification.ScheduleNotice
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager.Companion.ACTION_SCHEDULE_TRIGGER
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager.Companion.EXTRA_RETRY_COUNT
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager.Companion.EXTRA_SCHEDULED_TIME
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager.Companion.EXTRA_STRATEGY_ID
-import com.aliothmoon.maafw.notification.NotificationCenter
-import com.aliothmoon.maafw.notification.ScheduleNotice
 import com.aliothmoon.maafw.ui.schedule.asUiText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.context.GlobalContext
 import timber.log.Timber
 
@@ -28,8 +30,20 @@ class ScheduleReceiver : BroadcastReceiver() {
         val scheduledTime = intent.getLongExtra(EXTRA_SCHEDULED_TIME, 0L)
         val retryCount = intent.getIntExtra(EXTRA_RETRY_COUNT, 0)
         Timber.i("Schedule alarm fired: %s, retry=%d", strategyId, retryCount)
-        runCatching { GlobalContext.get().get<ScheduleAlarmManager>().markFired(strategyId, scheduledTime) }
+        val claimed = ScheduleTriggerClaim.claim(context, strategyId, scheduledTime)
+        // claim 已落盘 fired:；这里只为 Koin 就绪时马上把漏触发报出去
+        runCatching { GlobalContext.getOrNull()?.getOrNull<ScheduleAlarmManager>()?.markFired(strategyId, scheduledTime) }
             .onFailure { Timber.w(it, "markFired failed: %s", strategyId) }
+        // 重试属于当前通道的后续流程，不参与首次触发去重
+        if (retryCount == 0 && !claimed) {
+            Timber.i(
+                "Schedule alarm duplicate trigger already started, resuming chain: %s@%d",
+                strategyId,
+                scheduledTime,
+            )
+            resumeChain(strategyId, scheduledTime)
+            return
+        }
 
         val serviceIntent = Intent(context, ScheduleExecutionService::class.java).apply {
             action = ACTION_SCHEDULE_TRIGGER
@@ -42,6 +56,9 @@ class ScheduleReceiver : BroadcastReceiver() {
         val handoff = ScheduleWakeLock.acquire(context, HANDOFF_WAKE_TIMEOUT_MS)
         try {
             ContextCompat.startForegroundService(context, serviceIntent)
+            if (retryCount == 0) {
+                ScheduleTriggerClaim.markStarted(context, strategyId, scheduledTime, ScheduleTriggerSource.ALARM)
+            }
         } catch (e: Exception) {
             // 正常路径不该到这：精确闹钟（setExactAndAllowWhileIdle）在豁免内
             // 前台服务的后台启动限制。真到了这里，服务不会跑、scheduleNext 也不会被调用，
@@ -49,6 +66,21 @@ class ScheduleReceiver : BroadcastReceiver() {
             // 不只接 IllegalStateException：ROM 拦截时也可能是 SecurityException，漏接同样断链
             Timber.e(e, "Failed to start foreground service; rescheduling next alarm: %s", strategyId)
             rescheduleAfterFailure(strategyId, scheduledTime, retryCount, e.message, handoff)
+        }
+    }
+
+    /** 重复送达的那一发不再起服务，在此补接下一环；规则读不出就留给下一次巡检 */
+    private fun resumeChain(strategyId: String, scheduledTime: Long) {
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + MaaDispatchers.IO + scheduleReceiverExceptionHandler).launch {
+            try {
+                val koin = GlobalContext.getOrNull() ?: return@launch
+                val store: ScheduleStrategyStore = koin.get()
+                withTimeoutOrNull(STORE_READY_TIMEOUT_MS) { store.isLoaded.first { it } } ?: return@launch
+                store.findById(strategyId)?.let { koin.get<ScheduleAlarmManager>().resumeChain(it, scheduledTime) }
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 
