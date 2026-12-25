@@ -116,17 +116,24 @@ public:
     }
 
     ~ActionAudioDemandScope() {
-        // 动作结束/异常退出时兜底解除碰钩门控，防止跨动作残留 armed 状态继续空跑 200Hz FFT
-        petit::global_knock_audio_gate().disarm();
-        if (!demanded_) return;
+        bool should_disarm = false;
         PetitAgentAudioDemandCallback cb = nullptr;
         void* ud = nullptr;
         {
             std::lock_guard<std::mutex> lk(g_audio_demand_mu);
-            if (g_audio_demand_refs > 0 && --g_audio_demand_refs == 0) {
-                cb = g_audio_demand_cb;
-                ud = g_audio_demand_user_data;
+            if (demanded_) {
+                if (g_audio_demand_refs > 0 && --g_audio_demand_refs == 0) {
+                    should_disarm = true;
+                    cb = g_audio_demand_cb;
+                    ud = g_audio_demand_user_data;
+                }
+            } else if (g_audio_demand_refs == 0) {
+                should_disarm = true;
             }
+        }
+        if (should_disarm) {
+            // 仅在无其他活跃音频需求动作时兜底解除碰钩门控，防止跨动作残留 armed 空跑 FFT，也不误卸并发动作。
+            petit::global_knock_audio_gate().disarm();
         }
         if (cb != nullptr) {
             cb(0, ud);

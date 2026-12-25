@@ -100,6 +100,10 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
     };
 
     auto finish = [&](WaitBiteOutcome oc) -> WaitBiteResult {
+        // 除严格鱼塘超时需立即进入 0.07s 末帧复检外，离开等咬循环立即卸膛以停跑后台 FFT。
+        if (knock_gate != nullptr && !(opts.strict_pond_result && oc == WaitBiteOutcome::Timeout)) {
+            knock_gate->disarm();
+        }
         out.outcome = oc;
         out.wait_s = std::max(0.0, ctx.clock->now_s() - wait_start);
         out.bite_perf_log =
@@ -408,6 +412,12 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
 
     const auto fishing_prof = load_fishing_tuning_profile(ctx.resolver);
     IKnockGate* knock_gate = cfg.use_knock_audio ? ctx.knock_gate : nullptr;
+    struct KnockDisarmOnExit {
+        IKnockGate* gate = nullptr;
+        ~KnockDisarmOnExit() {
+            if (gate != nullptr) gate->disarm();
+        }
+    } disarm_knock_on_exit{knock_gate};
 
     if (!already_bitten) {
         WaitBiteOptions wopts{};
@@ -532,6 +542,10 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         if (!can_start_pond()) return CastReelOutcome::Stopped;
     }
 
+    // 复检窗口已彻底结束，进入收线/结算或返回巡逻前显式卸膛，避免拉鱼阶段空跑 200Hz FFT。
+    if (knock_gate != nullptr) {
+        knock_gate->disarm();
+    }
     ReelResult rr{};
     if (got_early_dialogue) {
         PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +

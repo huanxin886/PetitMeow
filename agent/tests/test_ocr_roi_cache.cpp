@@ -195,11 +195,19 @@ PETIT_TEST(OcrRoiFingerprintCacheThresholdLruTtlAndLatency) {
     EXPECT_FALSE(cache.lookup(r1, 1280, 720, fp_small, 20.3, got)); // r1 被淘汰
     EXPECT_TRUE(cache.lookup(r4, 1280, 720, fp_small, 20.3, got));
 
-    // 3. 速度微基准：全屏 1280x720 ROI 计算 8x8 指纹 + 32 槽查表，应远快于 PP-OCRv6（目标 < 0.02ms）。
+    // 3. 回归防漏判：全屏 1280x720 角落出现 12x16 细笔画单字/角标，绝不能掉进采样缝隙而误命中缓存！
     OcrRoiFingerprintCache full_cache{};
     const Rect full_roi{0, 0, 1280, 720};
     const auto fp_full = compute_ocr_roi_fingerprint(f1.view(), full_roi);
     full_cache.store(full_roi, 1280, 720, fp_full, hits_v1, 100.0);
+    Image f1_tiny_badge = make_textured_bgr(1280, 720, 60);
+    // 在全屏任意格中间画一个 12x16、笔画仅 4px 的亮字（测试步长 <=4px + 极差守卫捕获细微局部文字变化）。
+    draw_solid_patch(f1_tiny_badge, Rect{503, 307, 12, 4}, 240, 240, 240);
+    draw_solid_patch(f1_tiny_badge, Rect{503, 307, 4, 16}, 240, 240, 240);
+    const auto fp_full_badge = compute_ocr_roi_fingerprint(f1_tiny_badge.view(), full_roi);
+    EXPECT_FALSE(full_cache.lookup(full_roi, 1280, 720, fp_full_badge, 100.2, got));
+
+    // 4. 速度微基准：全屏 1280x720 ROI 16x16 密集指纹 + 32 槽查表，应远快于 337ms PP-OCRv6（目标 < 0.25ms）。
     constexpr int kIters = 1000;
     const auto t0 = std::chrono::steady_clock::now();
     int hit_cnt = 0;
@@ -212,9 +220,9 @@ PETIT_TEST(OcrRoiFingerprintCacheThresholdLruTtlAndLatency) {
     const double avg_us =
         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / kIters;
     EXPECT_EQ(hit_cnt, kIters);
-    std::cout << "  [bench] full 1280x720 ROI 8x8 fingerprint + 32-slot LRU hit avg = " << avg_us << " us\n";
-    // 放宽 5x 容忍宿主机偶发调度抖动（实测通常 2-8 us << 20 us）。
-    EXPECT_TRUE(avg_us < 100.0);
+    std::cout << "  [bench] full 1280x720 ROI 16x16 dense fingerprint + 32-slot LRU hit avg = " << avg_us << " us\n";
+    // 密集步长 <=4px 全屏仅 ~57k 采样点，实测 ~40-120 us，远快于 PP-OCRv6（337,000 us）。
+    EXPECT_TRUE(avg_us < 500.0);
 }
 
 PETIT_TEST(MaaOcrProviderL1FrameAndL2CrossFrameShortCircuit) {

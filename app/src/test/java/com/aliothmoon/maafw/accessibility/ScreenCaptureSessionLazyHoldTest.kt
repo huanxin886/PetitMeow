@@ -143,4 +143,34 @@ class ScreenCaptureSessionLazyHoldTest {
         assertEquals(listOf(1, 2), closedIds)
         assertFalse(ScreenCaptureSession.isBgrExportActive())
     }
+
+    @Test
+    fun `native 拒绝新帧返回 false 时绝不关闭已登记的上一帧，防止 deferred_src UAF`() {
+        val closedIds = mutableListOf<Int>()
+        var allowNext = true
+        ScreenCaptureSession.nativeFramePusher = { _, _, _, _, _ -> allowNext }
+        ScreenCaptureSession.nativeFrameClearer = {}
+
+        val gen = ScreenCaptureSession.currentCaptureGenerationForTest()
+        // 第 1 帧成功登记为 heldNativeImage
+        ScreenCaptureSession.processAcquiredImage(
+            acquired = fakeImage(1) { closedIds += it },
+            sessionGen = gen,
+            clockMs = { 10L },
+        )
+        assertTrue(closedIds.isEmpty())
+
+        // 第 2 帧被 native 校验拒绝返回 false：必须立即关掉第 2 帧、绝不能关掉仍在 native 指针中的第 1 帧
+        allowNext = false
+        ScreenCaptureSession.processAcquiredImage(
+            acquired = fakeImage(2) { closedIds += it },
+            sessionGen = gen,
+            clockMs = { 26L },
+        )
+        assertEquals(listOf(2), closedIds)
+
+        // 停采时再释放第 1 帧
+        ScreenCaptureSession.stopCapture(clearConsent = false)
+        assertEquals(listOf(2, 1), closedIds)
+    }
 }

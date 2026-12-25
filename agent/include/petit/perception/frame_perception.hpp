@@ -344,28 +344,32 @@ private:
 // 跨帧 ROI 像素感知指纹短路缓存（L1 通用组件，供 MaaOcrProvider 跳过静态重复 PP-OCRv6）
 // ============================================================================
 
-// 8x8 灰度均值缩略指纹（Q4 定点精度 0..4080，分辨率 1/16 灰阶，零堆分配）。
+// 16x16 密集灰度均值 + 极差跨度缩略指纹（Q4 定点精度 0..4080，分辨率 1/16 灰阶，零堆分配）。
+// 兼顾全屏/面板内细笔画 1-2 位数字变化检出（步长封顶 <=4px + 极差守卫）与全局 ±1 灰阶抗微扰。
 struct OcrRoiFingerprint {
-    static constexpr int kGridW = 8;
-    static constexpr int kGridH = 8;
+    static constexpr int kGridW = 16;
+    static constexpr int kGridH = 16;
     static constexpr std::size_t kCellCount = static_cast<std::size_t>(kGridW * kGridH);
 
     std::array<std::uint16_t, kCellCount> cells_q4{};
+    std::array<std::uint8_t, kCellCount> cell_span_u8{};
     int width = 0;
     int height = 0;
     bool valid = false;
 };
 
 struct OcrRoiDiffMetrics {
-    double mad = 255.0;           // 全 64 格平均绝对灰阶差 [0..255]
-    double max_cell_diff = 255.0; // 单格最大绝对灰阶差 [0..255]（防范局部单字/数字变化被全 ROI 平均稀释）
+    double mad = 255.0;           // 全 256 格平均绝对灰阶差 [0..255]
+    double max_cell_diff = 255.0; // 单格最大绝对灰阶均值差 [0..255]（防范局部单字/数字变化被全 ROI 稀释）
+    double max_span_diff = 255.0; // 单格最大亮暗极差跳变 [0..255]（防范细笔画/反色字均值抵消漏判）
 };
 
 struct OcrRoiCacheConfig {
     std::size_t max_slots = 32u;
     double ttl_s = 2.5;
     double max_mad = 1.2;
-    double max_cell_diff = 12.0;
+    double max_cell_diff = 6.0;
+    double max_span_diff = 18.0;
 };
 
 struct OcrRoiCacheStats {

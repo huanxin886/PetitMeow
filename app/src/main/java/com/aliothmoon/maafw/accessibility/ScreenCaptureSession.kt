@@ -74,7 +74,6 @@ object ScreenCaptureSession {
         { buffer, width, height, rowStride, pixelStride ->
             if (CustomControllerNative.loaded && buffer.isDirect) {
                 CustomControllerNative.pushRgbaFrame(buffer, width, height, rowStride, pixelStride)
-                true
             } else {
                 false
             }
@@ -359,7 +358,7 @@ object ScreenCaptureSession {
             val height = acquired.height
             val rowStride = plane.rowStride
             val pixelStride = plane.pixelStride
-            if (width <= 0 || height <= 0 || pixelStride < 3) return
+            if (width <= 0 || height <= 0 || rowStride <= 0 || pixelStride < 3) return
 
             // Kotlin 侧按需抓拍导出仅在显式开启时执行；此时 acquired 尚未交给 heldNativeImage，独占访问安全
             recordAvailableFrame(
@@ -519,7 +518,6 @@ object ScreenCaptureSession {
             nativeFramePusher = { buffer, width, height, rowStride, pixelStride ->
                 if (CustomControllerNative.loaded && buffer.isDirect) {
                     CustomControllerNative.pushRgbaFrame(buffer, width, height, rowStride, pixelStride)
-                    true
                 } else {
                     false
                 }

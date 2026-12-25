@@ -425,8 +425,8 @@ OcrRoiFingerprint compute_ocr_roi_fingerprint(const ImageView& frame,
         if (y1 <= y0) {
             y1 = std::min(rh, y0 + 1);
         }
-        // 每格按最多 ~4x4 均匀步长子采样，保证全屏 ROI 也能稳定在 < 0.01ms 完成。
-        const int step_y = std::max(1, (y1 - y0) / 4);
+        // 采样步长封顶 <=4px：面板/按钮 ROI 接近全像素覆盖，即便全屏 1280x720 也不会让 >=5px 字符/角标掉进采样缝隙。
+        const int step_y = std::clamp((y1 - y0) / 8, 1, 4);
 
         for (int bx = 0; bx < OcrRoiFingerprint::kGridW; ++bx) {
             const int x0 = (bx * rw) / OcrRoiFingerprint::kGridW;
@@ -434,15 +434,20 @@ OcrRoiFingerprint compute_ocr_roi_fingerprint(const ImageView& frame,
             if (x1 <= x0) {
                 x1 = std::min(rw, x0 + 1);
             }
-            const int step_x = std::max(1, (x1 - x0) / 4);
+            const int step_x = std::clamp((x1 - x0) / 8, 1, 4);
 
             std::uint64_t luma_sum = 0;
             std::uint32_t sample_cnt = 0;
+            std::uint32_t min_luma = 255u;
+            std::uint32_t max_luma = 0u;
             for (int y = y0; y < y1; y += step_y) {
                 const std::uint8_t* row = frame.row(base_y + y);
                 if (ch == 1) {
                     for (int x = x0; x < x1; x += step_x) {
-                        luma_sum += row[base_x + x];
+                        const std::uint32_t lv = row[base_x + x];
+                        luma_sum += lv;
+                        if (lv < min_luma) min_luma = lv;
+                        if (lv > max_luma) max_luma = lv;
                         ++sample_cnt;
                     }
                 } else {
@@ -450,9 +455,12 @@ OcrRoiFingerprint compute_ocr_roi_fingerprint(const ImageView& frame,
                         const std::uint8_t* p =
                             row + static_cast<std::size_t>(base_x + x) * static_cast<std::size_t>(ch);
                         // 快速整数亮度近似（0.25B + 0.5G + 0.25R），零浮点转换。
-                        luma_sum += (static_cast<std::uint32_t>(p[0]) +
-                                     (static_cast<std::uint32_t>(p[1]) << 1u) +
-                                     static_cast<std::uint32_t>(p[2])) >> 2u;
+                        const std::uint32_t lv = (static_cast<std::uint32_t>(p[0]) +
+                                                  (static_cast<std::uint32_t>(p[1]) << 1u) +
+                                                  static_cast<std::uint32_t>(p[2])) >> 2u;
+                        luma_sum += lv;
+                        if (lv < min_luma) min_luma = lv;
+                        if (lv > max_luma) max_luma = lv;
                         ++sample_cnt;
                     }
                 }
@@ -463,6 +471,8 @@ OcrRoiFingerprint compute_ocr_roi_fingerprint(const ImageView& frame,
                                          ? (((luma_sum << 4u) + (sample_cnt >> 1u)) / sample_cnt)
                                          : 0u;
             fp.cells_q4[cell_idx] = static_cast<std::uint16_t>(std::min<std::uint64_t>(q4, 4080u));
+            fp.cell_span_u8[cell_idx] =
+                (sample_cnt > 0u) ? static_cast<std::uint8_t>(max_luma - min_luma) : 0u;
         }
     }
 
@@ -475,10 +485,11 @@ OcrRoiFingerprint compute_ocr_roi_fingerprint(const ImageView& frame,
 OcrRoiDiffMetrics compare_ocr_roi_fingerprints(const OcrRoiFingerprint& a,
                                                const OcrRoiFingerprint& b) noexcept {
     if (!a.valid || !b.valid || a.width != b.width || a.height != b.height) {
-        return OcrRoiDiffMetrics{255.0, 255.0};
+        return OcrRoiDiffMetrics{255.0, 255.0, 255.0};
     }
     std::uint32_t sum_diff_q4 = 0;
     std::uint32_t max_diff_q4 = 0;
+    std::uint32_t max_span_diff = 0;
     for (std::size_t i = 0; i < OcrRoiFingerprint::kCellCount; ++i) {
         const std::uint16_t va = a.cells_q4[i];
         const std::uint16_t vb = b.cells_q4[i];
@@ -488,10 +499,18 @@ OcrRoiDiffMetrics compare_ocr_roi_fingerprints(const OcrRoiFingerprint& a,
         if (d > max_diff_q4) {
             max_diff_q4 = d;
         }
+        const std::uint8_t sa = a.cell_span_u8[i];
+        const std::uint8_t sb = b.cell_span_u8[i];
+        const std::uint32_t sd = (sa >= sb) ? static_cast<std::uint32_t>(sa - sb)
+                                            : static_cast<std::uint32_t>(sb - sa);
+        if (sd > max_span_diff) {
+            max_span_diff = sd;
+        }
     }
     return OcrRoiDiffMetrics{
         static_cast<double>(sum_diff_q4) / (16.0 * static_cast<double>(OcrRoiFingerprint::kCellCount)),
         static_cast<double>(max_diff_q4) / 16.0,
+        static_cast<double>(max_span_diff),
     };
 }
 
@@ -516,7 +535,10 @@ OcrRoiFingerprintCache::OcrRoiFingerprintCache(OcrRoiCacheConfig cfg)
         cfg_.max_mad = 1.2;
     }
     if (!std::isfinite(cfg_.max_cell_diff) || cfg_.max_cell_diff < 0.0) {
-        cfg_.max_cell_diff = 12.0;
+        cfg_.max_cell_diff = 6.0;
+    }
+    if (!std::isfinite(cfg_.max_span_diff) || cfg_.max_span_diff < 0.0) {
+        cfg_.max_span_diff = 18.0;
     }
 }
 
@@ -550,7 +572,9 @@ bool OcrRoiFingerprintCache::lookup(const Rect& clamped_roi,
             continue;
         }
         const OcrRoiDiffMetrics diff = compare_ocr_roi_fingerprints(slot.fingerprint, fp);
-        if (diff.mad <= cfg_.max_mad && diff.max_cell_diff <= cfg_.max_cell_diff) {
+        if (diff.mad <= cfg_.max_mad &&
+            diff.max_cell_diff <= cfg_.max_cell_diff &&
+            diff.max_span_diff <= cfg_.max_span_diff) {
             slot.last_access_seq = ++access_seq_;
             ++stats_.hits;
             out_hits = slot.hits;

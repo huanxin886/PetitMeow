@@ -510,7 +510,7 @@ MaaBool CbGetInfo(void*, MaaStringBuffer* buffer) {
     return g_api.string_buffer_set_ex(buffer, info, static_cast<MaaSize>(len));
 }
 
-void NativePushRgbaFrame(
+jboolean NativePushRgbaFrame(
     JNIEnv* env,
     jclass,
     jobject direct_buffer,
@@ -518,15 +518,19 @@ void NativePushRgbaFrame(
     jint height,
     jint row_stride,
     jint pixel_stride) {
-    if (!direct_buffer || width <= 0 || height <= 0 || row_stride <= 0 || pixel_stride < 3) return;
+    if (!direct_buffer || width <= 0 || height <= 0 || row_stride <= 0 || pixel_stride < 3) {
+        return JNI_FALSE;
+    }
     auto* src = static_cast<const uint8_t*>(env->GetDirectBufferAddress(direct_buffer));
     const jlong capacity = env->GetDirectBufferCapacity(direct_buffer);
+    // ARM64 NEON pixel_stride==4 分支使用 vld4q_u8/vld4_u8 读取完整 4 字节（含 Alpha），尾像素需校验满 4 字节。
+    const size_t tail_bytes = (pixel_stride == 4) ? 4u : 3u;
     const size_t min_bytes =
         static_cast<size_t>(height - 1) * static_cast<size_t>(row_stride) +
-        static_cast<size_t>(width - 1) * static_cast<size_t>(pixel_stride) + 3;
+        static_cast<size_t>(width - 1) * static_cast<size_t>(pixel_stride) + tail_bytes;
     if (!src || capacity < 0 || static_cast<size_t>(capacity) < min_bytes) {
         LOGW("Invalid RGBA buffer capacity=%lld expected>=%zu", static_cast<long long>(capacity), min_bytes);
-        return;
+        return JNI_FALSE;
     }
 
     // 仅记录最新 DirectByteBuffer 指针与帧元数据（零像素读写/零 NEON 转码），
@@ -542,6 +546,7 @@ void NativePushRgbaFrame(
     g_frame_store.height = height;
     g_frame_store.seq += 1;
     g_frame_store.monotonic_ns = CustomCtrlMonotonicNowNs();
+    return JNI_TRUE;
 }
 
 void NativePushBgrFrame(JNIEnv* env, jclass, jbyteArray bgr_array, jint width, jint height) {
@@ -686,7 +691,7 @@ void NativeReleaseControllerContext(JNIEnv* env, jclass, jlong controller_handle
 constexpr const char* kNativeClass = "com/aliothmoon/maafw/accessibility/CustomControllerNative";
 
 JNINativeMethod gMethods[] = {
-    {"nativePushRgbaFrame", "(Ljava/nio/ByteBuffer;IIII)V", reinterpret_cast<void*>(NativePushRgbaFrame)},
+    {"nativePushRgbaFrame", "(Ljava/nio/ByteBuffer;IIII)Z", reinterpret_cast<void*>(NativePushRgbaFrame)},
     {"nativePushBgrFrame", "([BII)V", reinterpret_cast<void*>(NativePushBgrFrame)},
     {"nativeClearFrame", "()V", reinterpret_cast<void*>(NativeClearFrame)},
     {"nativeCreateController", "(Lcom/aliothmoon/maafw/accessibility/AccessibilityControllerBridge;)J",

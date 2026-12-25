@@ -24,9 +24,9 @@ object CustomControllerNative {
         height: Int,
         rowStride: Int,
         pixelStride: Int,
-    ) {
-        if (!loaded) return
-        nativePushRgbaFrame(buffer, width, height, rowStride, pixelStride)
+    ): Boolean {
+        if (!loaded) return false
+        return nativePushRgbaFrame(buffer, width, height, rowStride, pixelStride)
     }
 
     fun pushBgrFrame(data: ByteArray, width: Int, height: Int) {
@@ -57,7 +57,7 @@ object CustomControllerNative {
         height: Int,
         rowStride: Int,
         pixelStride: Int,
-    )
+    ): Boolean
 
     @JvmStatic
     private external fun nativePushBgrFrame(bgrArray: ByteArray, width: Int, height: Int)

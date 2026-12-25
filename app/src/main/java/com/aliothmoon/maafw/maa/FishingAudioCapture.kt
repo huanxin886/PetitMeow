@@ -86,11 +86,11 @@ internal class FishingAudioCapture(
             } catch (_: Throwable) {
                 // 采集异常时静默降级纯视觉，不干扰主任务与系统音频。
             } finally {
-                if (activeSignaled) {
-                    runCatching { lib.petit_agent_inproc_set_audio_active(0) }
-                }
                 cap.release()
                 if (handle === cap) {
+                    if (activeSignaled) {
+                        runCatching { lib.petit_agent_inproc_set_audio_active(0) }
+                    }
                     handle = null
                 }
                 if (worker === Thread.currentThread()) {
@@ -99,9 +99,9 @@ internal class FishingAudioCapture(
             }
         }, "PetitFishingAudio").apply {
             isDaemon = true
-            start()
         }
         worker = t
+        t.start()
         true
     }
 

@@ -553,16 +553,26 @@ void run_all_models_for_precision(const petit::ResourceResolver& resolver, const
                 EXPECT_TRUE(last_res.has_value());
             },
             [&](const std::vector<float>&, const std::vector<int64_t>&) {
-                petit::ReticleClassifierAI api;
-                EXPECT_TRUE(api.load(v.path, cfg.threads));
-                const auto r = api.classify(coastal_img.view(), 820, 400, 1.0, 1.0);
+                // 先按显式 ORT 后端保持 1e-6 逐 bit 黄金一致性验证，同时验证默认零 ORT BuiltinTiny 后端与老师模型高精度对齐。
+                petit::ReticleClassifierAI api_ort;
+                api_ort.set_backend(petit::ReticleClassifierAI::Backend::Ort);
+                EXPECT_TRUE(api_ort.load(v.path, cfg.threads));
+                const auto r = api_ort.classify(coastal_img.view(), 820, 400, 1.0, 1.0);
                 EXPECT_TRUE(r.has_value());
                 EXPECT_EQ(r->label, last_res->label);
                 EXPECT_NEAR(r->confidence, last_res->confidence, 1e-6);
+
+                petit::ReticleClassifierAI api_builtin;
+                EXPECT_TRUE(api_builtin.load(v.path, cfg.threads));
+                const auto rb = api_builtin.classify(coastal_img.view(), 820, 400, 1.0, 1.0);
+                EXPECT_TRUE(rb.has_value());
+                EXPECT_EQ(rb->label, last_res->label);
+                EXPECT_NEAR(rb->confidence, last_res->confidence, 0.02);
                 std::ostringstream s;
                 s << std::fixed << std::setprecision(5)
                   << "cls=" << petit::reticle_class_to_string(last_res->label)
                   << ",conf=" << last_res->confidence
+                  << ",builtin_conf=" << rb->confidence
                   << ",p=[" << last_res->probs[0] << "," << last_res->probs[1]
                   << "," << last_res->probs[2] << "," << last_res->probs[3] << "]";
                 return s.str();

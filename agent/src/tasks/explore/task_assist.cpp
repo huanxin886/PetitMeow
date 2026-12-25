@@ -189,6 +189,9 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         rearm_reel_knock_gate(start_t);
         reel_knock_was_available = reel_knock_gate->available(start_t);
     }
+    auto disarm_reel_on_exit = common::make_scope_guard([&]() {
+        if (reel_knock_gate != nullptr) reel_knock_gate->disarm();
+    });
     const bool rhythm_audio_enabled = cfg.enable_rhythm && cfg.enable_rhythm_audio;
     RhythmAudioScope rhythm_audio_scope(rhythm_audio_enabled);
     RhythmAudioRuntime rhythm_audio;
@@ -276,6 +279,10 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 }
             }
             if (ctx.vision->rhythm.detect_banner_confirmed(fv, *ctx.mapper) != RhythmBanner::None) {
+                if (reel_knock_gate != nullptr) reel_knock_gate->disarm();
+                auto rearm_after_rhythm = common::make_scope_guard([&]() {
+                    rearm_reel_knock_gate(ctx.clock->now_s());
+                });
                 int bars = 0, notes = 0;
                 std::optional<SongCard> taken_card;
                 if (rhythm_song_card.ready()) {
@@ -308,7 +315,6 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 reel_calm_baseline = {};
                 reel_calm_baseline_t = -1e9;
                 last_rhythm_t = ctx.clock->now_s();
-                rearm_reel_knock_gate(last_rhythm_t);
                 reset_jump_prompt_missing_streak();
                 continue;
             }
@@ -444,6 +450,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             !in_eat_guard && (now - last_fish_t) >= 0.80) {
             if (fv.height() > fv.width()) {
                 // 前台竖屏画面门控：停留在 App 竖屏页时跳过自动收线判定与触控注入，清空冷静基线并 10s 限流提示。
+                if (reel_knock_gate != nullptr) reel_knock_gate->disarm();
                 reel_calm_baseline = {};
                 reel_calm_baseline_t = -1e9;
                 reel_was_portrait = true;
@@ -504,6 +511,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 }
 
                 if (trigger_bite) {
+                    if (reel_knock_gate != nullptr) reel_knock_gate->disarm();
                     auto rearm_after_reel = common::make_scope_guard([&]() {
                         rearm_reel_knock_gate(ctx.clock->now_s());
                     });

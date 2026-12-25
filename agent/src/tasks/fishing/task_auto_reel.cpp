@@ -88,6 +88,9 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
         rearm_knock_gate(start_t);
         knock_was_available = knock_gate->available(start_t);
     }
+    auto disarm_on_exit = common::make_scope_guard([&]() {
+        if (knock_gate != nullptr) knock_gate->disarm();
+    });
 
     while (!ctx.should_stop()) {
         const int cur_frame_idx = poll_idx++;
@@ -121,6 +124,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
         const ImageView fv = cap.value.view();
         // 前台竖屏画面门控（如停留在 App 日志页）：严禁对竖屏 UI 做咬钩判定与触控注入，切回横屏自动恢复。
         if (fv.height() > fv.width()) {
+            if (knock_gate != nullptr) knock_gate->disarm();
             calm_button_baseline = {};
             calm_baseline_t = -1e9;
             was_portrait = true;
@@ -183,6 +187,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
         }
 
         if (trigger_bite) {
+            if (knock_gate != nullptr) knock_gate->disarm();
             auto rearm_after_reel = common::make_scope_guard([&]() {
                 rearm_knock_gate(ctx.clock->now_s());
             });
