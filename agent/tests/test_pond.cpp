@@ -2614,14 +2614,14 @@ PETIT_TEST(PondTuningConfigJsonAndClamp) {
     EXPECT_NEAR(def.tuning.water_watch_min_score, 36.0, 1e-6);
     EXPECT_TRUE(def.tuning.water_watch_during_guide_back);
     EXPECT_TRUE(def.tuning.prefer_closest_fish);
-    EXPECT_NEAR(def.tuning.confirm_min_score, 30.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 195.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_max_fish_cy_720, 590.0, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 450.0, 1e-6);
-    EXPECT_NEAR(def.tuning.cruise_step_s, 0.18, 1e-6);
-    EXPECT_NEAR(def.tuning.wl_fast_bite_timeout_s, 10.5, 1e-6);
+    EXPECT_NEAR(def.tuning.confirm_min_score, 40.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_min_fish_cy_720, 220.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_max_fish_cy_720, 545.0, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_max_fish_dist_720, 425.0, 1e-6);
+    EXPECT_NEAR(def.tuning.cruise_step_s, 0.16, 1e-6);
+    EXPECT_NEAR(def.tuning.wl_fast_bite_timeout_s, 9.0, 1e-6);
     EXPECT_TRUE(def.tuning.allow_visual_toast_catch_fallback);
-    EXPECT_NEAR(def.tuning.post_reel_wait_s, 0.35, 1e-6);
+    EXPECT_NEAR(def.tuning.post_reel_wait_s, 0.15, 1e-6);
     EXPECT_FALSE(def.nn_white_line_fast_path);
 
     const auto flat = PondFishingConfig::from_json(

@@ -132,6 +132,8 @@ PETIT_TEST(PondHotTuning44DefaultsMatchRepoProfileExactly) {
     EXPECT_TRUE(near_eq(h.near_clamp_soft_retry_dist_720, 0.0) && near_eq(d.near_clamp_soft_retry_dist_720, 0.0));
     EXPECT_TRUE(near_eq(h.cast_hold_before_drag_s, 0.22) && near_eq(d.cast_hold_before_drag_s, 0.22));
     EXPECT_TRUE(near_eq(h.first_jump_glide_guard_s, 0.50) && near_eq(d.first_jump_glide_guard_s, 0.50));
+    EXPECT_TRUE(near_eq(h.first_jump_frac_override, 0.0) && near_eq(d.first_jump_frac_override, 0.0));
+    EXPECT_TRUE(near_eq(h.v040_inflight_fresh_s, 0.0) && near_eq(d.v040_inflight_fresh_s, 0.0));
     EXPECT_TRUE(near_eq(h.max_stick_radius_720, 420.0) && near_eq(d.max_stick_radius_720, 420.0));
     EXPECT_TRUE(near_eq(h.min_drag_x_720, 500.0) && near_eq(d.min_drag_x_720, 500.0));
     EXPECT_TRUE(near_eq(h.min_drag_y_720, 100.0) && near_eq(d.min_drag_y_720, 100.0));
@@ -140,17 +142,18 @@ PETIT_TEST(PondHotTuning44DefaultsMatchRepoProfileExactly) {
     EXPECT_TRUE(near_eq(h.solid_zero_nudge_max_dist_720, 46.0) && near_eq(d.solid_zero_nudge_max_dist_720, 46.0));
     EXPECT_TRUE(near_eq(h.solid_zero_nudge_low_conf_dist_720, 32.0) &&
                 near_eq(d.solid_zero_nudge_low_conf_dist_720, 32.0));
+    EXPECT_TRUE(near_eq(h.solid_zero_nudge_max_dy_720, 24.0) && near_eq(d.solid_zero_nudge_max_dy_720, 24.0));
     EXPECT_TRUE(near_eq(h.solid_one_nudge_max_dist_720, 58.0) && near_eq(d.solid_one_nudge_max_dist_720, 58.0));
-    EXPECT_TRUE(near_eq(h.solid_wide_max_dist_720, 68.0) && near_eq(d.solid_wide_max_dist_720, 68.0));
+    EXPECT_TRUE(near_eq(h.solid_wide_max_dist_720, 62.0) && near_eq(d.solid_wide_max_dist_720, 62.0));
     EXPECT_TRUE(near_eq(h.solid_edge_saturated_max_dist_720, 62.0) &&
                 near_eq(d.solid_edge_saturated_max_dist_720, 62.0));
     EXPECT_TRUE(near_eq(h.solid_inner_edge_max_dist_720, 98.0) && near_eq(d.solid_inner_edge_max_dist_720, 98.0));
     EXPECT_TRUE(near_eq(h.solid_dead_center_min_conf, 0.50) && near_eq(d.solid_dead_center_min_conf, 0.50));
-    EXPECT_TRUE(near_eq(h.solid_confirm_sleep_ms, 36.0) && near_eq(d.solid_confirm_sleep_ms, 36.0));
+    EXPECT_TRUE(near_eq(h.solid_confirm_sleep_ms, 34.0) && near_eq(d.solid_confirm_sleep_ms, 34.0));
     EXPECT_EQ(h.allow_outer_solid_frame1_seed, true);
     EXPECT_EQ(d.allow_outer_solid_frame1_seed, true);
-    EXPECT_EQ(h.verify_max_passes, 7);
-    EXPECT_EQ(d.verify_max_passes, 7);
+    EXPECT_EQ(h.verify_max_passes, 5);
+    EXPECT_EQ(d.verify_max_passes, 5);
 
     // 组 3：白线单岸可达包络、预转向物理模型与拐角脱困（21 项）
     EXPECT_TRUE(near_eq(h.side_level_max_dx_wl_720, 430.0) && near_eq(d.side_level_max_dx_wl_720, 430.0));
@@ -165,7 +168,9 @@ PETIT_TEST(PondHotTuning44DefaultsMatchRepoProfileExactly) {
     EXPECT_TRUE(near_eq(h.opposite_side_max_dx_720, 55.0) && near_eq(d.opposite_side_max_dx_720, 55.0));
     EXPECT_TRUE(near_eq(h.pre_cast_turn_min_mag, 0.54) && near_eq(d.pre_cast_turn_min_mag, 0.54));
     EXPECT_TRUE(near_eq(h.pre_cast_turn_large_dur_s, 0.160) && near_eq(d.pre_cast_turn_large_dur_s, 0.160));
-    EXPECT_TRUE(near_eq(h.pre_cast_turn_settle_s, 0.040) && near_eq(d.pre_cast_turn_settle_s, 0.040));
+    EXPECT_TRUE(near_eq(h.pre_cast_turn_settle_s, 0.025) && near_eq(d.pre_cast_turn_settle_s, 0.025));
+    EXPECT_TRUE(near_eq(h.pre_cast_turn_skip_deg, 20.0) && near_eq(d.pre_cast_turn_skip_deg, 20.0));
+    EXPECT_TRUE(near_eq(h.shore_approach_trigger_px_720, 115.0) && near_eq(d.shore_approach_trigger_px_720, 115.0));
     EXPECT_TRUE(near_eq(h.sector_clamp_realign_min_deg, 22.0) && near_eq(d.sector_clamp_realign_min_deg, 22.0));
     EXPECT_TRUE(near_eq(h.inner_blind_zone_max_dist_720, 168.0) && near_eq(d.inner_blind_zone_max_dist_720, 168.0));
     EXPECT_EQ(h.enable_sector_clamp_realign, true);
@@ -190,12 +195,13 @@ PETIT_TEST(PondHotTuning44DefaultsMatchRepoProfileExactly) {
     EXPECT_TRUE(near_eq(h.reel_pulse_hold_ms, 40.0) && near_eq(d.reel_pulse_hold_ms, 40.0));
     EXPECT_TRUE(near_eq(h.reel_pulse_gap_ms, 24.0) && near_eq(d.reel_pulse_gap_ms, 24.0));
 
-    // PondTuningConfig 新增与更新的 5 项最优默认值同步核对
-    EXPECT_TRUE(near_eq(prof->pond_tuning.wl_min_fish_cy_720, 195.0));
-    EXPECT_TRUE(near_eq(prof->pond_tuning.wl_max_fish_cy_720, 590.0));
-    EXPECT_TRUE(near_eq(prof->pond_tuning.wl_max_fish_dist_720, 450.0));
-    EXPECT_TRUE(near_eq(prof->pond_tuning.cruise_step_s, 0.18));
-    EXPECT_TRUE(near_eq(prof->pond_tuning.post_reel_wait_s, 0.35));
+    // PondTuningConfig 新增与更新的最优默认值同步核对
+    EXPECT_TRUE(near_eq(prof->pond_tuning.wl_min_fish_cy_720, 220.0));
+    EXPECT_TRUE(near_eq(prof->pond_tuning.wl_max_fish_cy_720, 545.0));
+    EXPECT_TRUE(near_eq(prof->pond_tuning.wl_max_fish_dist_720, 425.0));
+    EXPECT_TRUE(near_eq(prof->pond_tuning.cruise_step_s, 0.16));
+    EXPECT_TRUE(near_eq(prof->pond_tuning.post_reel_wait_s, 0.15));
+    EXPECT_TRUE(near_eq(prof->pond_tuning.wl_knock_silence_s, 5.9));
 }
 
 PETIT_TEST(PondHotTuningOverrideClampReportAndTlsScope) {

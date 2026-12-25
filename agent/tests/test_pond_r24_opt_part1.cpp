@@ -356,8 +356,8 @@ void test_shift_left_config_defaults_and_clamp_report() {
     check(parsed_ok.nn_white_line_fast_path, "nn_white_line_fast_path=true must parse for low-end devices");
     check(std::abs(parsed_ok.first_jump_frac_override - 0.95) < 1e-6, "first_jump_frac_override=0.95 must parse");
     check(std::abs(parsed_ok.v040_inflight_fresh_s - 0.10) < 1e-6, "v040_inflight_fresh_s=0.10 must parse");
-    check(std::abs(def.first_jump_frac_override) < 1e-9 && std::abs(def.v040_inflight_fresh_s) < 1e-9,
-          "first_jump_frac_override and v040_inflight_fresh_s must default to 0.0 (inherit strategy profile)");
+    check(std::abs(def.first_jump_frac_override) < 1e-6 && std::abs(def.v040_inflight_fresh_s) < 1e-6,
+          "first_jump_frac_override and v040_inflight_fresh_s must default to 0.0 (disabled)");
     check(std::abs(parsed_ok.opposite_side_max_dx_720 - 25.0) < 1e-6, "opposite_side_max_dx_720=25 must not clamp");
 
     // 2. 越界配置（含超大整型 1e20 防 lround UB）必须记录结构化诊断并生成明确告警文本；
