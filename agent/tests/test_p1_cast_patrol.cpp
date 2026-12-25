@@ -3892,6 +3892,13 @@ PETIT_TEST(Wave6_CoastalMovingConfirmPitchSkipAndOpenCoastMapSkip) {
     EXPECT_FALSE(should_defer_top_edge_ahead_fish(false, true, 245.0, 40.0, 175.0));
     EXPECT_FALSE(should_defer_top_edge_ahead_fish(false, true, 300.0, 320.0, 140.0));
     EXPECT_FALSE(should_defer_top_edge_ahead_fish(true, true, 296.0, 84.0, 136.0));
+
+    // 6. 复现 Run 10 进瞄静态掩膜漏鱼：首空触发重分割，同帧节流 <0.25s 与超 2 次上限禁止刷推理，有鱼不重分割。
+    EXPECT_TRUE(should_trigger_coastal_live_aim_resegment(true, 0, 10.0, -1e9));
+    EXPECT_FALSE(should_trigger_coastal_live_aim_resegment(false, 0, 10.0, -1e9));
+    EXPECT_FALSE(should_trigger_coastal_live_aim_resegment(true, 1, 10.10, 10.0));
+    EXPECT_TRUE(should_trigger_coastal_live_aim_resegment(true, 1, 10.30, 10.0));
+    EXPECT_FALSE(should_trigger_coastal_live_aim_resegment(true, 2, 11.0, 10.30));
 }
 
 int main() {

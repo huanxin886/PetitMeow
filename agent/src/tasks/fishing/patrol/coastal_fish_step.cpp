@@ -452,26 +452,79 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                     exclude_xy = Point{target.cx, target.cy};
                     return restore_and_skip_fish();
                 }
-                // 镜头与角色已静止：直接复用靠岸末帧已算好的 shared_scene，零冗余 coastal_seg.onnx 推理。
+                // 镜头与角色已静止：直接复用靠岸末帧已算好的 shared_scene，零冗余 coastal_seg.onnx 推理；
+                // 进瞄镜头缩放/平移 40–80px 或移步导致静态掩膜首次漏鱼时，按需触发实时重分割（对齐鱼塘 pond_cast_aim.cpp:106），
+                // 并放宽瞄准期岸边水体容差至 24px + 接入局部裁剪检测器，根治 Run 10 静态灰幕涂黑误杀 7 条近岸真鱼。
                 CoastalSceneSegment cached_scene = shared_scene;
+                int live_aim_reseg_count = 0;
+                double last_live_aim_reseg_t = -1e9;
                 auto refresh_cached_scene = [&]() {
                     if (ctx.frames && !ctx.should_stop()) {
                         if (auto sc_cap = ctx.frames->capture(); sc_cap.ok() && !sc_cap.value.empty()) {
                             cached_scene = seg_frame(sc_cap.value.view());
+                            live_aim_reseg_count = 0;
+                            last_live_aim_reseg_t = -1e9;
                         }
                     }
                 };
                 if (!shared_scene_computed) {
                     refresh_cached_scene();
                 }
-                auto aim_detect_fn = [&](const ImageView& rf) {
-                    const OceanSegmentResult cfo = build_fish_shadow_ocean_mask(cached_scene);
-                    const Image cexcl = build_coastal_non_fish_exclusion_mask(cached_scene, rf, ctx.mapper);
+                auto run_live_aim_full = [&](const CoastalSceneSegment& sc, const ImageView& rf) -> std::vector<FishShadow> {
+                    const OceanSegmentResult cfo = build_fish_shadow_ocean_mask(sc);
+                    if (cfg.use_onnx && fish_ai != nullptr && fish_ai->ready() && !cfo.mask_small.empty()) {
+                        FishRoiPreprocessOptions roi_opts{};
+                        roi_opts.suppress_non_water = true;
+                        roi_opts.mask_dilate_small_px = 5;
+                        roi_opts.suppress_blend = 0.35;
+                        roi_opts.pad_px_720 = 48;
+                        roi_opts.min_ocean_ratio = 0.015;
+                        roi_opts.max_scale_720 = 0.72;
+                        const auto boxes = fish_ai->detect_with_ocean_mask(
+                            rf, cfo.mask_small.view(), sc.pier_mask_small.view(),
+                            /*conf_fish=*/0.18, /*conf_gold=*/0.24, /*nms_iou=*/0.45,
+                            /*fallback_full_frame=*/true, roi_opts);
+                        if (boxes.empty()) return {};
+                        return filter_onnx_fish_boxes(
+                            rf, *ctx.mapper, boxes, cfo.mask_small.view(), sc.pier_mask_small.view(),
+                            std::nullopt, cfg.target_quality,
+                            /*min_y_720=*/35.0, /*max_y_720=*/610.0,
+                            /*water_tol_px_720=*/24.0, /*strict_water_inside=*/false,
+                            /*bazaar_layout=*/false, /*player_y_720=*/410.0);
+                    }
+                    const Image cexcl = build_coastal_non_fish_exclusion_mask(sc, rf, ctx.mapper);
                     return detect_fish_shadows(rf, *ctx.mapper, &cfo,
                                                ctx.fish_detector, cfg.use_onnx,
                                                std::nullopt, cfg.target_quality,
-                                               fish_ai, cached_scene.pier_mask_small.view(), cexcl.view());
+                                               fish_ai, sc.pier_mask_small.view(), cexcl.view());
                 };
+                auto aim_detect_fn = [&](const ImageView& rf) -> std::vector<FishShadow> {
+                    auto found = run_live_aim_full(cached_scene, rf);
+                    const double now_aim = ctx.clock ? ctx.clock->now_s() : 0.0;
+                    if (should_trigger_coastal_live_aim_resegment(
+                            found.empty(), live_aim_reseg_count, now_aim, last_live_aim_reseg_t)) {
+                        ++live_aim_reseg_count;
+                        last_live_aim_reseg_t = now_aim;
+                        cached_scene = seg_frame(rf);
+                        found = run_live_aim_full(cached_scene, rf);
+                    }
+                    return found;
+                };
+                LocalFishDetectFn aim_local_detect_fn;
+                if (cfg.use_onnx && fish_ai != nullptr && fish_ai->ready()) {
+                    aim_local_detect_fn = [&](const ImageView& rf, const Rect& crop_roi) -> std::vector<FishShadow> {
+                        const OceanSegmentResult cfo = build_fish_shadow_ocean_mask(cached_scene);
+                        if (cfo.mask_small.empty()) return {};
+                        LocalFishCropFilterOptions fopts{};
+                        fopts.min_y_720 = 35.0;
+                        fopts.max_y_720 = 610.0;
+                        fopts.bypass_ocean_cyan_fallback = true;
+                        return detect_fish_shadows_in_local_crop(
+                            rf, *ctx.mapper, crop_roi, cfo, *fish_ai,
+                            cached_scene.pier_mask_small.view(),
+                            std::nullopt, cfg.target_quality, /*water_tol_px_720=*/24.0, &fopts);
+                    };
+                }
                 detail::emit_info(ctx, "发现 " + std::to_string(fishes.size()) + " 条海鱼影，俯视估距 " +
                                            std::to_string(est_dist_720) + "px，停步瞄准鱼身 (" +
                                            std::to_string(target.cx) + "," + std::to_string(target.cy) + ")……");
@@ -506,7 +559,8 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                     /*cancel_down=*/false, side, reacquire_fn,
                     /*guard_competitor=*/false, cancel_water_mask.view(), deadline, &pre_aim_cam_dx,
                     aim_detect_fn, refresh_cached_scene, coast_water_mask_fn, &session_stats,
-                    has_pre_aim_body_heading ? std::optional<double>(pre_aim_body_heading_deg) : std::nullopt);
+                    has_pre_aim_body_heading ? std::optional<double>(pre_aim_body_heading_deg) : std::nullopt,
+                    aim_local_detect_fn);
                 const int delta_casts = std::max(0, res.casts_attempted - casts_before);
                 record_patrol_fish_cycle_metrics(
                     ctx, funnel, "coastal", f_res, delta_casts,

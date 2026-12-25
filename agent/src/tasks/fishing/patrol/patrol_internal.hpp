@@ -211,6 +211,14 @@ void record_patrol_fish_cycle_metrics(TaskContext& ctx, FishingFunnel& funnel, c
     return !arrived_via_nav && !startup_skipped_map_attach && use_map_enabled && map_nav_to_start;
 }
 
+// 瞄准态按需重分割门控（对齐鱼塘 pond_cast_aim.cpp:106）：
+// 进瞄镜头缩放/平移 40–80px 或 face_step/pre_align 移步后，若静态预分割掩膜首次漏鱼，允许至多 2 次（间隔 >=0.25s）
+// 对实时瞄准帧重跑 coastal_seg.onnx，彻底消除 Run 10 静态灰幕涂黑误杀 7 条近岸真鱼的问题。
+[[nodiscard]] inline bool should_trigger_coastal_live_aim_resegment(
+    bool fishes_empty, int reseg_count, double now_s, double last_reseg_t) noexcept {
+    return fishes_empty && reseg_count < 2 && (last_reseg_t < -1e8 || (now_s - last_reseg_t) >= 0.25);
+}
+
 const FishShadow* find_nearest_fish_shadow(const std::vector<FishShadow>& fishes, double ref_x, double ref_y,
                                            double max_dist_px = 1e18,
                                            std::optional<bool> require_gold = std::nullopt) noexcept;
@@ -236,7 +244,8 @@ FishAttemptResult attempt_fish_with_stamina_retry(
     const std::function<void()>& refresh_aim_cache_fn = {},
     const std::function<Image(const ImageView&)>& approach_water_mask_fn = {},
     fishing_core::PatrolSessionStats* session_stats = nullptr,
-    std::optional<double> initial_body_heading_screen_deg = std::nullopt);
+    std::optional<double> initial_body_heading_screen_deg = std::nullopt,
+    const LocalFishDetectFn& local_aim_detect_fn = {});
 
 // 寻岸/绕码头/内陆绕障控制器
 GuardWalkStatus walk_coastal_guarded(
