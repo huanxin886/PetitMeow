@@ -390,23 +390,19 @@ bool bypass_pier_obstacle(TaskContext& ctx,
 
         const PierPhase1MoveDecision p1 = evaluate_pier_phase1_step(
             side, p_st, shifting_inland, seen_pier_beside, forward_s, stall_cnt);
-        // R69b：必须连小码头的木斜坡引桥（side_front_px / total_px）也彻底甩过才允许结束 Phase 1，
-        // 严禁刚避开甲板前缘就提前向海侧回切，一脚踩上斜坡走回木桥！
-        const bool truly_clear_of_pier =
-            p1.cleared_pier &&
-            (p_st.near_feet_px < 1200) &&
-            (p_st.under_feet_px < 800) &&
-            (p_st.ahead_px < 3000) &&
-            (p_st.side_front_px < tuning.phase1_clear_side_max_px) &&
-            (p_st.total_px < tuning.phase1_clear_total_max_px);
-        // R80：宽大码头必须连续 3 帧清桥且前推 >=1.1s + 陆移 >=0.6s 才算真正越过斜坡，彻底杜绝单帧闪丢 1.3s 假绕过！
+        // R69b + 一次性绕桥：前方/侧前/脚下彻底清桥时放行；若桥体已完整甩至脚后屏底，放宽脚后桥尾残余像素，
+        // 避免已越过木桥却被迫继续向内陆推进触草边中止并倒车重绕。
+        const bool truly_clear_of_pier = is_pier_phase1_truly_clear(
+            p1, p_st, tuning.phase1_clear_side_max_px, tuning.phase1_clear_total_max_px);
+        // R80：宽大码头必须确认有效前推与陆移，但在桥已完全落于脚后且残余极低 (<3.5k) 时 2 帧即可转入斜前归岸。
         const bool moved_past_pier =
             saw_wide_pier
                 ? (forward_s >= 1.10 && inland_moved_s >= 0.60)
                 : ((forward_s >= 0.55) || (inland_moved_s >= 0.50 && phase1_step_count >= 3));
         if (truly_clear_of_pier && moved_past_pier) {
             ++clear_pier_streak;
-            const int need_clear_streak = saw_wide_pier ? 3 : 2;
+            const int need_clear_streak =
+                (saw_wide_pier && !(p1.pier_visibly_behind && p_st.total_px < 3500)) ? 3 : 2;
             if (clear_pier_streak >= need_clear_streak) {
                 cleared_pier = true;
                 handoff_seed_frame = std::move(cap.value);
@@ -568,10 +564,11 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             // R69b：Phase 2 仍有木斜坡/引桥贴近时严禁向海侧切，改为斜前向陆避开斜坡！
             move_angle = fwd_inland_angle;
         } else {
-            // R62/R64：仅在彻底失海且无残余桥尾时才纯向海快切；前 2 拍（宽大码头前 4 拍）一律沿 fwd_seaward_angle 斜前向海推进，
-            // 同时拉离坡道口并平滑贴回水线，严防纯横切沿坡道口爬上大码头；清桥 4 拍后且全屏无桥（<1k）允许纯向海跨宽沙滩快归岸。
+            // R62/R64：前 2 拍（宽大码头若桥尾尚未完全落于脚后则前 4 拍）沿 fwd_seaward_angle 斜前向海推进，
+            // 同时拉离坡道口并平滑贴回水线；桥尾已彻底甩在脚后 (top_y>=420) 或清桥满拍且无桥时允许纯向海快归岸。
             const bool ocean_barely_visible = (eff_ocean_ratio < 0.035 && ca.ocean_ratio < 0.035);
-            const int min_pure_seaward_steps = saw_wide_pier ? 4 : 2;
+            const bool pier_tail_far_behind = (p_st.pier_top_y_720.value_or(999.0) >= 420.0);
+            const int min_pure_seaward_steps = (saw_wide_pier && !pier_tail_far_behind) ? 4 : 2;
             const int max_pure_seaward_px = saw_wide_pier ? 1000 : 2000;
             const bool allow_pure_seaward = phase2_seaward_steps >= min_pure_seaward_steps &&
                                             ocean_barely_visible && p_st.total_px < max_pure_seaward_px;

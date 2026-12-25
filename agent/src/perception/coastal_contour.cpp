@@ -1718,6 +1718,30 @@ PierPhase1MoveDecision evaluate_pier_phase1_step(
     return out;
 }
 
+bool is_pier_phase1_truly_clear(
+    const PierPhase1MoveDecision& decision,
+    const PierObstacleState& pier,
+    int clear_side_max_px,
+    int clear_total_max_px) noexcept {
+    if (!decision.cleared_pier) {
+        return false;
+    }
+    if (pier.near_feet_px >= 1200 || pier.under_feet_px >= 800 ||
+        pier.ahead_px >= 3000 || pier.side_front_px >= clear_side_max_px) {
+        return false;
+    }
+    if (pier.total_px < clear_total_max_px) {
+        return true;
+    }
+    // 桥体整体已落于角色脚后屏底且前方/侧前/脚下全部干净，允许脚后残余桥尾像素直接清桥转入 Phase 2 归岸。
+    const bool tail_behind_feet =
+        decision.pier_visibly_behind &&
+        !is_pier_in_side_front(pier) &&
+        (pier.ahead_px < 2000) &&
+        (pier.pier_top_y_720.value_or(0.0) >= 420.0);
+    return tail_behind_feet && (pier.total_px < std::max(clear_total_max_px, 14000));
+}
+
 bool should_trigger_completely_inland_uturn(
     bool s3_inland_no_water,
     double raw_deep_ocean_ratio,

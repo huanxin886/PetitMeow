@@ -214,6 +214,8 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
                 ++res.obstacle_bypasses;
                 const double ok_now = ctx.clock->now_s();
                 pier_bypass_cooldown_until = ok_now + cooldown_s;
+                // 绕桥成功后同步施加 4s 桥尾脱离保护窗，防止刚斜切回岸时脚后桥尾余影经 cooldown_penetrate 二次抓回绕桥。
+                pier_post_uturn_grace_until = std::max(pier_post_uturn_grace_until, ok_now + 4.0);
                 pier_cooldown_from_failure = false;
                 post_pier_return_until = ok_now + post_return_s;
                 if (auto post_cap = ctx.frames->capture(); post_cap.ok() && !post_cap.value.empty()) {

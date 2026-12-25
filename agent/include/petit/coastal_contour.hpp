@@ -314,6 +314,16 @@ PierPhase1MoveDecision evaluate_pier_phase1_step(
     double forward_s,
     int stall_cnt);
 
+// 绕木码头 Phase 1 真正清桥判定（一次性绕桥 Shift-Left 几何契约）：
+// - 前方/侧前/脚下无桥残余且 total_px < clear_total_max_px 时直接放行；
+// - 若桥体已完整甩至角色脚后（pier_visibly_behind && pier_top_y >= 420 && ahead < 2000），
+//   放宽脚后桥尾残余 total_px 上限至 max(clear_total_max_px, 14000)，避免已过桥却继续向内陆硬走撞草倒车重绕。
+bool is_pier_phase1_truly_clear(
+    const PierPhase1MoveDecision& decision,
+    const PierObstacleState& pier,
+    int clear_side_max_px,
+    int clear_total_max_px) noexcept;
+
 // 丢海连续 >=6 拍时判断是否确属真内陆（草地/雪地或纯非滩无水地面）以直接触发 180° 折返；
 // 站在 0 草/0 雪的浅滩、浪花水线或湿暗沙滩上时返回 false，转交平视扫海重锁原海岸线。
 bool should_trigger_completely_inland_uturn(
