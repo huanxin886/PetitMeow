@@ -395,6 +395,9 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/coastal/smooth_turn_servo.cpp
     src/tasks/fishing/coastal/mobile_cast_controller.cpp
     src/tasks/fishing/coastal/coastal_micro_runner.cpp
+    src/tasks/fishing/six_pond/six_pond_vision.cpp
+    src/tasks/fishing/six_pond/six_pond_calibration.cpp
+    src/tasks/fishing/six_pond/six_pond_session.cpp
 
     # Domain 3: routine（日常领取/图鉴同步/星码拜访/足迹/收获目录与 UID）
     src/tasks/routine/routine_common.cpp
@@ -1035,4 +1038,6 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_pond_r24_opt_part1 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
     # 鱼塘高吞吐移植 Commit D：预转向、限幅自愈、多鱼换鱼与 Run 67-81 复用/ONNX 门控回归单测（Part 2）
     petit_add_host_test(test_pond_r24_opt_part2 INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 20)
+    # Wave 4A 双排六池自动巡回钓鱼与一键校准（标定表加载校验、路径安全、视觉算子、状态机与停步取消响应）离线单测
+    petit_add_host_test(test_six_pond_fishing INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 30)
 endif()

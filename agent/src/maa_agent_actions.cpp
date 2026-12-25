@@ -20,6 +20,7 @@
 #include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/pond.hpp"
 #include "petit/portable_appliance.hpp"
+#include "petit/six_pond.hpp"
 #include "petit/services/guard_policy.hpp"
 #include "petit/services/overlay_guard.hpp"
 #include "petit/services/phone_menu.hpp"
@@ -231,6 +232,18 @@ DEFINE_ACTION(act_river_fishing, "PetitRiverFishing", true, {
 DEFINE_ACTION(act_pond_fishing, "PetitInlandLakeFishing", true, {
     const auto r = petit::run_pond_fishing(ctx, petit::PondFishingConfig::from_json(p));
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_patrol_summary_cn("沿线鱼塘钓鱼", r));
+    return r.ok && !ctx.should_stop();
+})
+DEFINE_ACTION(act_six_pond_fishing, "PetitSixPondFishing", true, {
+    const auto r = petit::run_six_pond_fishing(ctx, petit::SixPondFishingConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"),
+                 petit::format_six_pond_fishing_summary_cn(r));
+    return r.ok && !ctx.should_stop();
+})
+DEFINE_ACTION(act_six_pond_calibrate, "PetitSixPondCalibrate", true, {
+    const auto r = petit::run_six_pond_calibrate(ctx, petit::SixPondCalibrateConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"),
+                 petit::format_six_pond_calibrate_summary_cn(r));
     return r.ok && !ctx.should_stop();
 })
 DEFINE_ACTION(act_bazaar_bridge_fishing, "PetitBazaarBridgeFishing", true, {
@@ -500,6 +513,8 @@ const ActionReg kActions[] = {
     {"PetitCoastalFishing", act_coastal_fishing},
     {"PetitRiverFishing", act_river_fishing},
     {"PetitInlandLakeFishing", act_pond_fishing},
+    {"PetitSixPondFishing", act_six_pond_fishing},
+    {"PetitSixPondCalibrate", act_six_pond_calibrate},
     {"PetitBazaarBridgeFishing", act_bazaar_bridge_fishing},
     {"PetitCoastalPickup", act_coastal_pickup},
     {"PetitExplorationAssist", act_exploration_assist},

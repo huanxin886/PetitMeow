@@ -694,7 +694,7 @@ void test_frame_source_log_routing() {
 void test_all_37_actions_emit_task_result() {
     std::size_t action_count = 0;
     const auto* actions = petit::agent_rt::get_registered_actions(action_count);
-    expect_true(actions != nullptr && action_count == 48u, "All 48 actions are registered");
+    expect_true(actions != nullptr && action_count == 50u, "All 50 actions are registered");
 
     const petit::MaaApiTable api = make_mock_api();
     g_maa.return_controller = false;
