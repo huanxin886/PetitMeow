@@ -58,7 +58,22 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     prev_main_frame = ts.frame_img.clone();
     ts.thumb = FrameMotionGate::extract_thumb_64x36(frame);
     ts.jump_prompt_ready = false;
-    if (const int rc = handle_net_boundary(frame, /*require_visual_hint=*/true); rc < 0) {
+    const double net_now_s = ctx.clock->now_s();
+    if (had_prev_main_frame && !ts.main_frame_fresh) {
+        if (frozen_main_frame_since_s < 0.0) frozen_main_frame_since_s = net_now_s;
+        ++frozen_main_frame_streak;
+    } else {
+        frozen_main_frame_streak = 0;
+        frozen_main_frame_since_s = -1.0;
+    }
+    const bool frozen_net_trigger =
+        (frozen_main_frame_streak >= 3) && (frozen_main_frame_since_s >= 0.0) &&
+        ((net_now_s - frozen_main_frame_since_s) >= 2.5) &&
+        ((net_now_s - last_frozen_net_ocr_s) >= 4.0);
+    if (frozen_net_trigger) {
+        last_frozen_net_ocr_s = net_now_s;
+    }
+    if (const int rc = handle_net_boundary(frame, /*require_visual_hint=*/!frozen_net_trigger); rc < 0) {
         return PondFlow::BreakLoop;
     } else if (rc > 0) {
         return PondFlow::ContinueTick;

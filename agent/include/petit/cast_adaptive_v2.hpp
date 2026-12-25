@@ -367,6 +367,16 @@ bool should_run_aim_stamina_ocr(CastStrategy strategy,
                                 int red_streak,
                                 double dt_since_last_ocr_s) noexcept;
 
+// 瞄准阶段居中提示胶囊触发同步 OCR 门控：
+// 抛竿圈已可见（Hit/Miss）或起手首帧尚未显形（None 且 none_streak==0 且体力健康）时，
+// 夜间白线/水面白圈易在 center_toast 触发 has_center_toast_pill 误报；
+// 仅在连续 >=2 帧未见圈（none_streak>=1）、红圈（Red）或体力异常时放行 pill 触发同步 OCR。
+[[nodiscard]] bool should_trigger_aim_toast_pill_ocr(bool has_center_toast_pill,
+                                                     bool is_none_state,
+                                                     bool is_red_state,
+                                                     int none_streak,
+                                                     bool stamina_healthy) noexcept;
+
 // #983 / #896 分级收心最小偏移门槛（720p px）：flick_cast 一/二次为 23/25px，其余策略为 17/18px。
 double resolve_recenter_min_offset_720(CastStrategy strategy, int recenter_attempt) noexcept;
 

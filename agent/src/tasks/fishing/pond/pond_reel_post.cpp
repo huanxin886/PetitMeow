@@ -37,11 +37,9 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
             pond_scene_water_valid(confirmed_scene) ? detail::PondSceneSegment{} : segment_frame(pre_release);
         const detail::PondSceneSegment& old_scene =
             pond_scene_water_valid(confirmed_scene) ? confirmed_scene : owned_old_scene;
-        auto old_floats = pond_floats(pre_release, old_scene, *ctx.mapper,
-                                      confirmed_route.feet, aim.final_bobber, &nav_profile);
-        const auto earlier = pond_floats(cf, confirmed_scene, *ctx.mapper,
-                                         confirmed_route.feet, aim.final_bobber, &nav_profile);
-        old_floats.insert(old_floats.end(), earlier.begin(), earlier.end());
+        // 延迟计算历史浮漂基准：白线高速路径 100% 走双帧非空闲 HUD 快检直出，仅当进入 CV 浮漂扫描兜底时才按需计算。
+        std::vector<Point> old_floats;
+        bool old_floats_ready = false;
         Image previous = aim.last_frame.clone();
         Image early_calm_baseline = aim.last_frame.clone();
         Image last_poll_frame;
@@ -110,6 +108,14 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 // Run 40：0.30s 双帧非空闲 HUD 已足够零开销确认落水，前 0.60s 内若已见非空闲 HUD 则免跑冗余 ONNX 分割。
                 if ((since_cast_s >= 0.60 || non_idle_confirm_polls == 0) &&
                     route_frame_changed(previous.view(), cast_view)) {
+                    if (!old_floats_ready) {
+                        old_floats = pond_floats(pre_release, old_scene, *ctx.mapper,
+                                                 confirmed_route.feet, aim.final_bobber, &nav_profile);
+                        const auto earlier = pond_floats(cf, confirmed_scene, *ctx.mapper,
+                                                         confirmed_route.feet, aim.final_bobber, &nav_profile);
+                        old_floats.insert(old_floats.end(), earlier.begin(), earlier.end());
+                        old_floats_ready = true;
+                    }
                     const auto cast_scene = segment_frame(cast_view);
                     const FishDetectorOnnx* bobber_ai =
                         (cfg.fishing.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())

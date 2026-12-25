@@ -311,6 +311,9 @@ struct PondPatrolSession {
     IlluminantCache illuminant{};
     NetworkReconnectGuard net_guard{};
     double last_call_check_s = 0.0, heading = kHeadingForward;
+    int frozen_main_frame_streak = 0;
+    double frozen_main_frame_since_s = -1.0;
+    double last_frozen_net_ocr_s = -1e9;
 
     int ui_blocked_frames = 0, non_idle_hud_ticks = 0, route_lost_frames = 0, post_move_lost_recoveries = 0;
     bool retried_line_loss_popup = false;

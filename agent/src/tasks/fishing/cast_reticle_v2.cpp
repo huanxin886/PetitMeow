@@ -438,6 +438,17 @@ bool should_run_aim_stamina_ocr(CastStrategy strategy,
     return (none_streak >= 1) || (red_streak >= 4);
 }
 
+bool should_trigger_aim_toast_pill_ocr(bool has_center_toast_pill,
+                                       bool is_none_state,
+                                       bool is_red_state,
+                                       int none_streak,
+                                       bool stamina_healthy) noexcept {
+    if (!has_center_toast_pill) {
+        return false;
+    }
+    return (is_none_state && none_streak >= 1) || is_red_state || !stamina_healthy;
+}
+
 double resolve_recenter_min_offset_720(CastStrategy strategy, int recenter_attempt) noexcept {
     const bool second_or_later = (recenter_attempt >= 1);
     if (strategy == CastStrategy::FlickCast) {

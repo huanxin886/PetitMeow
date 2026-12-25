@@ -189,6 +189,18 @@ void test_pr896_pr905_pr983_pr793() {
           "v040_adaptive still runs fallback OCR when reticle missing for >=3 frames");
     check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::V040Adaptive, true, true, true, true, true, 0, 0, 1.0),
           "v040_adaptive always runs OCR immediately on center toast pill");
+    check(!petit::should_trigger_aim_toast_pill_ocr(true, true, false, 0, true),
+          "frame-1 reticle fade-in (None, none_streak=0) suppresses false toast pill OCR when stamina healthy");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, true, false, 1, true),
+          "frame-2 missing reticle (None, none_streak>=1) allows toast pill OCR for reject toast");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, false, true, 0, true),
+          "red reticle always allows toast pill OCR");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, false, false, 0, false),
+          "unhealthy stamina always allows toast pill OCR even when reticle visible");
+    check(!petit::should_trigger_aim_toast_pill_ocr(true, false, false, 0, true),
+          "visible Hit/Miss reticle with healthy stamina suppresses false toast pill OCR");
+    check(!petit::should_trigger_aim_toast_pill_ocr(false, true, true, 5, false),
+          "absent toast pill never triggers pill OCR");
     check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::V037FastPrecise, true, true, true, false, false, 1, 0, 1.0),
           "v037 runs OCR when stamina unhealthy");
     check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::CenterRecheck, true, true, true, false, true, 2, 0, 1.0),

@@ -559,8 +559,10 @@ void PondPatrolSession::apply_camera_yaw_rotation(double yaw_deg) {
 }
 
 int PondPatrolSession::handle_net_boundary(const ImageView& frame, bool require_visual_hint) {
+    // 对齐海岸巡逻零冗余 OCR 架构：正常活动期仅每 2s 跑零 OCR 弹窗视觉线索预检（unconditional=0.0），
+    // 消除每竿钓获后与后台异步渔获 OCR 线程撞锁阻塞 ~110ms；停帧 >=2.5s / HUD 丢失 / 丢线时仍触发无条件 OCR。
     const auto nr = require_visual_hint
-                        ? net_guard.check_throttled(ctx, frame, &stick, 2.0, true, 8.0)
+                        ? net_guard.check_throttled(ctx, frame, &stick, 2.0, true, 0.0)
                         : net_guard.check_and_recover(ctx, frame, &stick, false);
     if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
     if (nr.recovered()) {

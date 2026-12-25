@@ -50,10 +50,16 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         }
         stamina_healthy = !fst.food_bag_open;
     }
-    // 抛竿圈已可见（Hit/Miss）且体力健康时，深水池白圈易在 center_toast (y=110..360) 触发 has_center_toast_pill 误报；
-    // 仅在未见圈（None）、红圈（Red）或体力异常时放行 pill 触发同步 OCR，消除每竿起手 ~50ms 误触发 PP-OCRv6。
-    const bool toast_pill_for_aim =
-        has_toast_pill && (bh.state == BobberState::None || bh.state == BobberState::Red || !stamina_healthy);
+    // 抛竿圈已可见（Hit/Miss）或起手首帧尚未显形（none_streak==0 且体力健康）时，
+    // 夜间白线/深水池白圈易在 center_toast (y=110..360) 触发 has_center_toast_pill 误报；
+    // 至少连续 2 帧未见圈（none_streak>=1）、红圈（Red）或体力异常时放行 pill 触发同步 OCR，
+    // 消除每竿起手 ~45ms 误触发 PP-OCRv6 同时保持真实拒抛/低体力提示即时捕获。
+    const bool toast_pill_for_aim = should_trigger_aim_toast_pill_ocr(
+        has_toast_pill,
+        bh.state == BobberState::None,
+        bh.state == BobberState::Red,
+        none_streak,
+        stamina_healthy);
     const bool allow_ocr = should_run_aim_stamina_ocr(
         prof.strategy,
         reticle_ever_seen,
