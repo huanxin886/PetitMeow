@@ -45,4 +45,9 @@ class AndroidCommonTest {
             resolveTargetAbis(listOf("armeabi-v7a"), emptyList(), "build.debugAbi")
         }
     }
+
+    @Test
+    fun `shipped locale filters retain traditional chinese alongside simplified chinese and english`() {
+        assertEquals(listOf("zh", "zh-rCN", "zh-rTW", "en"), SHIPPED_LOCALE_FILTERS)
+    }
 }

@@ -49,6 +49,9 @@ internal fun resolveAgentAbiLayoutRev(cmakeListsFile: File): Long {
 /** What the app's updater matches release assets against, see AndroidAbi.fromPackageAbi */
 internal const val UNIVERSAL_PACKAGE_ABI = "universal"
 
+/** 外壳实际打进 APK 的语言资源集合（含简体、繁体与英文），裁掉三方依赖带入的其余语言资源 */
+internal val SHIPPED_LOCALE_FILTERS = listOf("zh", "zh-rCN", "zh-rTW", "en")
+
 /** One ABI names its own package; several make a universal one */
 internal fun packageAbi(abis: List<String>): String = abis.singleOrNull() ?: UNIVERSAL_PACKAGE_ABI
 
@@ -130,8 +133,8 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
             }
 
             android.androidResources {
-                // 外壳仅支持中英双语（对齐 locales_config.xml / AppLocales.kt），裁掉依赖带入的多余语言资源
-                localeFilters += listOf("zh", "zh-rCN", "en")
+                // 外壳支持简中、繁中与英文（对齐 values-zh-rTW/strings.xml），裁掉依赖带入的多余语言资源
+                localeFilters += SHIPPED_LOCALE_FILTERS
             }
 
             android.packaging {
