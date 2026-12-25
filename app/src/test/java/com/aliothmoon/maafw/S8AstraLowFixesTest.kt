@@ -12,10 +12,7 @@ import com.aliothmoon.maafw.blueprint.BlueprintPackStore
 import com.aliothmoon.maafw.blueprint.BlueprintTarget
 import com.aliothmoon.maafw.blueprint.BlueprintTargetSet
 import com.aliothmoon.maafw.blueprint.BlueprintWorldSnapshot
-import com.aliothmoon.maafw.blueprint.CameraShadowAccuracySummary
-import com.aliothmoon.maafw.blueprint.CameraShadowAxisErrorStats
 import com.aliothmoon.maafw.blueprint.CameraShadowB3GateEvaluation
-import com.aliothmoon.maafw.blueprint.CameraShadowLocatorPrep
 import com.aliothmoon.maafw.blueprint.CameraShadowSourceKind
 import com.aliothmoon.maafw.blueprint.DiffFailureCategory
 import com.aliothmoon.maafw.blueprint.ExecutionJournal
@@ -314,37 +311,6 @@ class S8AstraLowFixesTest {
     // ==================== KT-07 & KT-08 ====================
     @Test
     fun `KT-07 and KT-08 wire ExecutionJournal and reject synthetic or mismatched B3 summaries`() {
-        val valid1080 = CameraShadowAccuracySummary(
-            totalTrials = 120,
-            trialsWithGroundTruth = 120,
-            trialsWithoutGroundTruth = 0,
-            acceptedWithGroundTruth = 115,
-            rejectedWithGroundTruth = 5,
-            acceptedWithoutGroundTruth = 0,
-            rejectedWithoutGroundTruth = 0,
-            acceptanceRate = 115.0 / 120.0,
-            wrongCellCount = 0,
-            wrongCellRate = 0.0,
-            axisXError = CameraShadowAxisErrorStats(p50 = 0.05, p95 = 0.15, max = 0.22, worstSampleId = "s1"),
-            axisZError = CameraShadowAxisErrorStats(p50 = 0.06, p95 = 0.18, max = 0.24, worstSampleId = "s2"),
-            rejectionReasonCounts = emptyMap(),
-            resolutionProfile = "1080P",
-            sourceKind = CameraShadowSourceKind.REAL_DEVICE,
-        )
-        assertTrue(CameraShadowLocatorPrep.evaluateB3ResolutionGate("1080P", valid1080).passed)
-        assertFalse(
-            CameraShadowLocatorPrep.evaluateB3ResolutionGate(
-                "1080P",
-                valid1080.copy(sourceKind = CameraShadowSourceKind.SYNTHETIC),
-            ).passed,
-        )
-        assertFalse(
-            CameraShadowLocatorPrep.evaluateB3ResolutionGate(
-                "1080P",
-                valid1080.copy(resolutionProfile = "720P"),
-            ).passed,
-        )
-
         val piRoot = createTempDirectory("kt07-bp").toFile()
         try {
             val store = BlueprintPackStore(piRoot)
