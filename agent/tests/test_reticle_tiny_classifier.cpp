@@ -11,6 +11,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "petit/coastal_ai.hpp"
@@ -213,6 +214,49 @@ PETIT_TEST(ReticleTinyClassifierSunsetNegativesAndL1Speed) {
               << (l1_us / 1000.0) << " ms) [sink=" << sink << "]\n";
     // 给不同宿主机/无 AVX2 调试构建筑底上限，Release AVX2 实测 < 20 us
     EXPECT_TRUE(l1_us < 200.0);
+}
+
+PETIT_TEST(ReticleTinyClassifierLazyUnpackThreadSafetyAndDeterminism) {
+    // 多线程并发执行 L1 与 L2 推理，验证惰性权重解包（std::call_once）线程安全且输出逐比特确定。
+    const petit::Image frame = make_coastal_scene_1280x720();
+    const auto ref_l1 = petit::ReticleTinyClassifier::classify_l1_only(frame.view(), 820, 400, 1.0, 1.0);
+    const auto ref_l2 = petit::ReticleTinyClassifier::classify_l2_exact(frame.view(), 820, 400, 1.0, 1.0);
+    EXPECT_TRUE(ref_l1.ok());
+    EXPECT_TRUE(ref_l2.ok());
+
+    constexpr int kThreads = 8;
+    std::array<bool, kThreads> ok_flags{};
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&, t]() {
+            bool all_ok = true;
+            for (int i = 0; i < 16; ++i) {
+                const auto r1 = petit::ReticleTinyClassifier::classify_l1_only(frame.view(), 820, 400, 1.0, 1.0);
+                const auto r2 = petit::ReticleTinyClassifier::classify_l2_exact(frame.view(), 820, 400, 1.0, 1.0);
+                if (!r1.ok() || !r2.ok() ||
+                    r1.value.label != ref_l1.value.label ||
+                    r2.value.label != ref_l2.value.label) {
+                    all_ok = false;
+                    break;
+                }
+                for (std::size_t k = 0; k < 4u; ++k) {
+                    if (std::abs(r1.value.probs[k] - ref_l1.value.probs[k]) > 1e-7 ||
+                        std::abs(r2.value.probs[k] - ref_l2.value.probs[k]) > 1e-7) {
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            ok_flags[static_cast<std::size_t>(t)] = all_ok;
+        });
+    }
+    for (auto& th : workers) {
+        th.join();
+    }
+    for (int t = 0; t < kThreads; ++t) {
+        EXPECT_TRUE(ok_flags[static_cast<std::size_t>(t)]);
+    }
 }
 
 PETIT_TEST(ReticleTinyClassifierRealEvalParityAndOrtAbBenchmark) {

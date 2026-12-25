@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
@@ -2707,8 +2708,11 @@ struct UnpackedWeights {
 };
 
 const UnpackedWeights& get_unpacked_weights() noexcept {
-    static const UnpackedWeights kWeights = []() noexcept {
-        UnpackedWeights u{};
+    // 必须通过 std::call_once 在首次推理时惰性解包到非 const 静态 .bss 对象（磁盘占 0 字节），
+    // 防止 static const + 纯函数 lambda 被 Clang -O3 常量折叠成 ~233 KB FP32 数组写死进 .rodata。
+    static std::once_flag init_flag;
+    static UnpackedWeights weights;
+    std::call_once(init_flag, []() noexcept {
         auto deq_t = [](const std::int8_t* src, std::size_t n, float sc, float* dst) noexcept {
             for (std::size_t i = 0; i < n; ++i) {
                 dst[i] = static_cast<float>(src[i]) * sc;
@@ -2724,24 +2728,23 @@ const UnpackedWeights& get_unpacked_weights() noexcept {
             }
         };
 
-        deq_t(kL1StemW, sizeof(kL1StemW), kL1StemWScale, u.l1_stem);
-        deq_t(kL1Dw2W,  sizeof(kL1Dw2W),  kL1Dw2WScale,  u.l1_dw2);
-        deq_t(kL1Pw2W,  sizeof(kL1Pw2W),  kL1Pw2WScale,  u.l1_pw2);
-        deq_t(kL1Dw3W,  sizeof(kL1Dw3W),  kL1Dw3WScale,  u.l1_dw3);
-        deq_t(kL1Pw3W,  sizeof(kL1Pw3W),  kL1Pw3WScale,  u.l1_pw3);
-        deq_t(kL1Dw4W,  sizeof(kL1Dw4W),  kL1Dw4WScale,  u.l1_dw4);
-        deq_t(kL1Pw4W,  sizeof(kL1Pw4W),  kL1Pw4WScale,  u.l1_pw4);
-        deq_t(kL1FcW,   sizeof(kL1FcW),   kL1FcWScale,   u.l1_fc);
+        deq_t(kL1StemW, sizeof(kL1StemW), kL1StemWScale, weights.l1_stem);
+        deq_t(kL1Dw2W,  sizeof(kL1Dw2W),  kL1Dw2WScale,  weights.l1_dw2);
+        deq_t(kL1Pw2W,  sizeof(kL1Pw2W),  kL1Pw2WScale,  weights.l1_pw2);
+        deq_t(kL1Dw3W,  sizeof(kL1Dw3W),  kL1Dw3WScale,  weights.l1_dw3);
+        deq_t(kL1Pw3W,  sizeof(kL1Pw3W),  kL1Pw3WScale,  weights.l1_pw3);
+        deq_t(kL1Dw4W,  sizeof(kL1Dw4W),  kL1Dw4WScale,  weights.l1_dw4);
+        deq_t(kL1Pw4W,  sizeof(kL1Pw4W),  kL1Pw4WScale,  weights.l1_pw4);
+        deq_t(kL1FcW,   sizeof(kL1FcW),   kL1FcWScale,   weights.l1_fc);
 
-        deq_kc(kL2C0W, 9 * 3,  16, kL2C0Sc, u.l2_c0);
-        deq_kc(kL2C1W, 9 * 16, 24, kL2C1Sc, u.l2_c1);
-        deq_kc(kL2C2W, 9 * 24, 36, kL2C2Sc, u.l2_c2);
-        deq_kc(kL2C3W, 9 * 36, 48, kL2C3Sc, u.l2_c3);
-        deq_kc(kL2C4W, 9 * 48, 64, kL2C4Sc, u.l2_c4);
-        deq_kc(kL2FcW, 64,      4, kL2FcSc, u.l2_fc);
-        return u;
-    }();
-    return kWeights;
+        deq_kc(kL2C0W, 9 * 3,  16, kL2C0Sc, weights.l2_c0);
+        deq_kc(kL2C1W, 9 * 16, 24, kL2C1Sc, weights.l2_c1);
+        deq_kc(kL2C2W, 9 * 24, 36, kL2C2Sc, weights.l2_c2);
+        deq_kc(kL2C3W, 9 * 36, 48, kL2C3Sc, weights.l2_c3);
+        deq_kc(kL2C4W, 9 * 48, 64, kL2C4Sc, weights.l2_c4);
+        deq_kc(kL2FcW, 64,      4, kL2FcSc, weights.l2_fc);
+    });
+    return weights;
 }
 
 struct CropBounds {
