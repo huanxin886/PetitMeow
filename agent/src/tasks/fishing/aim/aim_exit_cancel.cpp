@@ -524,6 +524,33 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         }
     }
 
+    const bool had_stick_displaced = std::hypot(stick_x, stick_y) >= 1.0;
+    if (should_recenter_stick_before_red_knob_up(
+            already_invalid, skip_drag_to_cancel, had_stick_displaced, ctx.should_stop())) {
+        const int sx = cur_ax;
+        const int sy = cur_ay;
+        for (int step = 1; step <= 2 && !ctx.should_stop(); ++step) {
+            const double frac = static_cast<double>(step) / 2.0;
+            const int mx = static_cast<int>(
+                std::lround(static_cast<double>(sx) + static_cast<double>(cast_pt.x - sx) * frac));
+            const int my = static_cast<int>(
+                std::lround(static_cast<double>(sy) + static_cast<double>(cast_pt.y - sy) * frac));
+            if (!ctx.touch->move(0, mx, my)) {
+                break;
+            }
+            cur_ax = mx;
+            cur_ay = my;
+            stick_x = static_cast<double>(cur_ax - cast_pt.x) / s;
+            stick_y = static_cast<double>(cur_ay - cast_pt.y) / s;
+            if (step < 2) {
+                ctx.clock->sleep_s(0.012);
+            }
+        }
+        if (!ctx.should_stop()) {
+            ctx.clock->sleep_s(0.012);
+        }
+    }
+
     const double up_ts = ctx.clock->now_s();
     if (!ctx.touch->up(0)) {
         ctx.touch->release_all();
@@ -534,7 +561,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
     // 仅当红球挽救曾拉偏摇杆且完整 1.15s 后仍滞留非空闲态（Run 138 r=67 意外落水）时才允许兜底安全收竿。
     if (!ctx.should_stop() && ctx.frames && ctx.hud_probe) {
         const bool red_knob_no_cast = already_invalid && skip_drag_to_cancel;
-        const bool stick_displaced = std::hypot(stick_x, stick_y) >= 1.0;
+        const bool stick_displaced = had_stick_displaced;
         bool idle_restored = false;
         int polls_used = 0;
         const CancelIdlePollBudget idle_budget =

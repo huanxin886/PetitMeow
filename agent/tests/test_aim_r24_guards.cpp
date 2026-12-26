@@ -583,6 +583,13 @@ PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
     EXPECT_FALSE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/true, /*has_v037_origin=*/false, /*has_prev_bobber=*/false));
     EXPECT_FALSE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/false, /*has_v037_origin=*/true, /*has_prev_bobber=*/false));
     EXPECT_FALSE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/false, /*has_v037_origin=*/false, /*has_prev_bobber=*/true));
+
+    // Run 141 r=87/r=184：起手红球挽救拉偏摇杆后跳过干岸拖拽直接抬指前，必须先归心防意外落水。
+    EXPECT_TRUE(should_recenter_stick_before_red_knob_up(/*already_invalid=*/true, /*skip_drag=*/true, /*displaced=*/true, /*stop=*/false));
+    EXPECT_FALSE(should_recenter_stick_before_red_knob_up(/*already_invalid=*/true, /*skip_drag=*/true, /*displaced=*/false, /*stop=*/false));
+    EXPECT_FALSE(should_recenter_stick_before_red_knob_up(/*already_invalid=*/false, /*skip_drag=*/true, /*displaced=*/true, /*stop=*/false));
+    EXPECT_FALSE(should_recenter_stick_before_red_knob_up(/*already_invalid=*/true, /*skip_drag=*/false, /*displaced=*/true, /*stop=*/false));
+    EXPECT_FALSE(should_recenter_stick_before_red_knob_up(/*already_invalid=*/true, /*skip_drag=*/true, /*displaced=*/true, /*stop=*/true));
 }
 
 } // namespace
