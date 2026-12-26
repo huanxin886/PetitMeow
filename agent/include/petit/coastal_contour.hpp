@@ -324,6 +324,20 @@ bool is_pier_phase1_truly_clear(
     int clear_side_max_px,
     int clear_total_max_px) noexcept;
 
+// 计算绕木码头 Phase 1 盲区陆移预算上限（秒）：
+// - 常规小码头维持 <=2.8s / 2.2s 防深入内陆；
+// - 宽大码头维持 configured_wide_blind_s（默认 5.5s），并在草/雪安全 (<25%) 时防止清桥尾部 total_px 跌破 12k 触发断崖回落；
+// - 超大型主岛大码头（ahead/total >= 55k）且草/雪安全时放宽至 max(configured_wide_blind_s, 8.0s)，消除 6.4s 腰斩二次重绕。
+double compute_pier_phase1_max_blind_inland_s(
+    bool saw_wide_pier,
+    bool saw_giant_dock,
+    double base_blind_inland_s,
+    double configured_wide_blind_s,
+    int pier_total_px,
+    double beach_sand_ratio,
+    double inland_grass_ratio,
+    double inland_snow_ratio) noexcept;
+
 // 丢海连续 >=6 拍时判断是否确属真内陆（草地/雪地或纯非滩无水地面）以直接触发 180° 折返；
 // 站在 0 草/0 雪的浅滩、浪花水线或湿暗沙滩上时返回 false，转交平视扫海重锁原海岸线。
 bool should_trigger_completely_inland_uturn(

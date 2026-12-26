@@ -1743,6 +1743,31 @@ bool is_pier_phase1_truly_clear(
     return tail_behind_feet && (pier.total_px < std::max(clear_total_max_px, 14000));
 }
 
+double compute_pier_phase1_max_blind_inland_s(
+    bool saw_wide_pier,
+    bool saw_giant_dock,
+    double base_blind_inland_s,
+    double configured_wide_blind_s,
+    int pier_total_px,
+    double beach_sand_ratio,
+    double inland_grass_ratio,
+    double inland_snow_ratio) noexcept {
+    const double safe_base = std::isfinite(base_blind_inland_s) ? std::max(0.5, base_blind_inland_s) : 2.4;
+    const double safe_wide = std::isfinite(configured_wide_blind_s) ? std::clamp(configured_wide_blind_s, 1.0, 15.0) : 5.5;
+    const bool terrain_safe = (inland_grass_ratio < 0.25 && inland_snow_ratio < 0.25);
+    if (saw_giant_dock && terrain_safe && (beach_sand_ratio >= 0.08 || pier_total_px >= 3500)) {
+        return std::max(safe_wide, 8.0);
+    }
+    if (saw_wide_pier &&
+        (beach_sand_ratio >= 0.10 || pier_total_px >= 12000 || (terrain_safe && pier_total_px >= 3500))) {
+        return safe_wide;
+    }
+    if (pier_total_px >= 3500 || saw_wide_pier) {
+        return 2.8;
+    }
+    return std::min(safe_base, 2.2);
+}
+
 bool should_trigger_completely_inland_uturn(
     bool s3_inland_no_water,
     double raw_deep_ocean_ratio,

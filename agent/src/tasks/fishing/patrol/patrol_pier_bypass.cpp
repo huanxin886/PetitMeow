@@ -155,6 +155,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
     bool prev_moving_forward = true;
     bool seen_pier_beside = false;
     bool saw_wide_pier = (initial_near_feet_px >= 12000);
+    bool saw_giant_dock = (initial_near_feet_px >= 18000);
     double forward_s = 0.0;
     double inland_moved_s = 0.0;
     int stall_cnt = 0;
@@ -175,14 +176,29 @@ bool bypass_pier_obstacle(TaskContext& ctx,
     double last_move_angle = fwd_angle;
     double last_step_mag = 1.0;
 
-    auto abort_backoff = [&](bool hit_inland_boundary) -> bool {
+    auto abort_backoff = [&](bool hit_inland_boundary, const char* reason_tag = "",
+                             double diag_max_blind = 0.0, double diag_oc = -1.0,
+                             int diag_pier_px = -1, double diag_grass = -1.0) -> bool {
         if (hit_inland_boundary && out_hit_inland_boundary != nullptr) {
             *out_hit_inland_boundary = true;
         }
         stick.release_move();
-        detail::emit_warn(ctx, hit_inland_boundary
-                                   ? "木码头绕行触及内陆草地/雪地边界立即早停，执行带码头保护的斜退归岸……"
-                                   : "木码头绕行深入内陆或受阻中止，执行带码头保护的斜退归岸……");
+        std::string diag;
+        if (reason_tag != nullptr && reason_tag[0] != '\0') {
+            diag = std::string(" [reason=") + reason_tag +
+                   " inl=" + std::to_string(static_cast<int>(inland_moved_s * 10) / 10.0).substr(0, 4) +
+                   "/" + std::to_string(static_cast<int>(diag_max_blind * 10) / 10.0).substr(0, 4) +
+                   "s oc=" + std::to_string(static_cast<int>(std::lround(std::max(0.0, diag_oc) * 100.0))) +
+                   "% pier=" + std::to_string(std::max(0, diag_pier_px) / 1000) +
+                   "k grass=" + std::to_string(static_cast<int>(std::lround(std::max(0.0, diag_grass) * 100.0))) +
+                   "% stall=" + std::to_string(stall_cnt) +
+                   " no_mot=" + std::to_string(static_cast<int>(phase1_no_motion_s * 10) / 10.0).substr(0, 4) +
+                   "s giant=" + std::to_string(saw_giant_dock ? 1 : 0) + "]";
+        }
+        detail::emit_warn(ctx, std::string(hit_inland_boundary
+                                               ? "木码头绕行触及内陆草地/雪地边界立即早停，执行带码头保护的斜退归岸……"
+                                               : "木码头绕行深入内陆或受阻中止，执行带码头保护的斜退归岸……") +
+                                   diag);
         const double ret_dur = std::min(std::clamp(inland_moved_s * 1.15 + 0.30, 0.55, 2.4),
                                         std::max(0.0, deadline - ctx.clock->now_s()));
         if (ret_dur > 0.05 && !ctx.should_stop()) {
@@ -279,6 +295,9 @@ bool bypass_pier_obstacle(TaskContext& ctx,
                 saw_wide_pier = true;
                 phase1_deadline = std::min(deadline, std::max(phase1_deadline, phase1_start + tuning.phase1_wide_deadline_s));
             }
+            if (p_st.total_px >= 55000 || p_st.ahead_px >= 55000) {
+                saw_giant_dock = true;
+            }
             if (p_st.pier_bottom_y_720.value_or(0.0) >= 290.0) {
                 seen_pier_beside = true;
             }
@@ -300,7 +319,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
              detail::should_abort_inland_bypass_for_terrain(fv, sc, oc.ocean_ratio, /*blind_bridge_mode=*/true));
         bool hug_grass_edge = false;
         if (deep_inland_wall) {
-            return abort_backoff(/*hit_inland_boundary=*/true);
+            return abort_backoff(/*hit_inland_boundary=*/true, "deep_inland", 0.0, oc.ocean_ratio, p_st.total_px, sc.inland_grass_ratio);
         }
         if (terrain_edge_hit) {
             ++inland_wall_streak;
@@ -308,17 +327,16 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             if (inland_wall_streak >= 4 &&
                 (stall_cnt >= 2 || phase1_no_motion_s >= 1.0 ||
                  sc.inland_grass_ratio >= 0.32 || sc.inland_snow_ratio >= 0.32)) {
-                return abort_backoff(/*hit_inland_boundary=*/true);
+                return abort_backoff(/*hit_inland_boundary=*/true, "terrain_edge", 0.0, oc.ocean_ratio, p_st.total_px, sc.inland_grass_ratio);
             }
         } else {
             inland_wall_streak = 0;
         }
 
-        // R58/R60：限制盲区向内陆绕行预算：常规小码头 <=2.8s；宽大码头放宽至 tuning.phase1_wide_blind_s 以支持一次性绕过。
-        const double max_blind_inland_s =
-            (saw_wide_pier && (sc.beach_sand_ratio >= 0.10 || p_st.total_px >= 12000))
-                ? tuning.phase1_wide_blind_s
-                : ((p_st.total_px >= 3500 || saw_wide_pier) ? 2.8 : std::min(base_blind_inland_s, 2.2));
+        // R58/R60/Wave 11：分层盲区陆移预算——小码头保持严控，宽大码头消除清桥尾部断崖跌落，超大型大码头（>=55k）放宽至 8.0s 一次过桥。
+        const double max_blind_inland_s = compute_pier_phase1_max_blind_inland_s(
+            saw_wide_pier, saw_giant_dock, base_blind_inland_s, tuning.phase1_wide_blind_s,
+            p_st.total_px, sc.beach_sand_ratio, sc.inland_grass_ratio, sc.inland_snow_ratio);
 
         // 绕桥原地停滞自愈：先重按左摇杆并尝试沿后内陆斜退脱离斜坡夹角（R74：斜坡向内陆深探时延长斜退滑出，不立刻正横顶回侧壁）。
         if ((stall_cnt >= 4 || phase1_no_motion_s >= 1.2) && !phase1_stall_reseated && stick.is_multitouch()) {
@@ -413,10 +431,12 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         }
 
         // 先校验深入内陆丢海中止，避免 ocean_ratio < 0.03 时木码头分割置空误判为已越过码头。
-        if ((prev_shifting_inland && inland_moved_s >= max_blind_inland_s && oc.ocean_ratio < 0.03) ||
-            stall_cnt >= 9 || (phase1_stall_reseated && (stall_cnt >= 5 || phase1_no_motion_s >= 1.6)) ||
+        if (prev_shifting_inland && inland_moved_s >= max_blind_inland_s && oc.ocean_ratio < 0.03) {
+            return abort_backoff(/*hit_inland_boundary=*/false, "prev_blind_cap", max_blind_inland_s, oc.ocean_ratio, p_st.total_px, sc.inland_grass_ratio);
+        }
+        if (stall_cnt >= 9 || (phase1_stall_reseated && (stall_cnt >= 5 || phase1_no_motion_s >= 1.6)) ||
             phase1_no_motion_s >= 3.2) {
-            return abort_backoff(/*hit_inland_boundary=*/false);
+            return abort_backoff(/*hit_inland_boundary=*/false, "stall_cap", max_blind_inland_s, oc.ocean_ratio, p_st.total_px, sc.inland_grass_ratio);
         }
 
         const bool early_clear_continue_inland =
@@ -453,7 +473,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
                                              : (shifting_inland ? fwd_inland_angle : edge_fwd_angle));
 
         if (shifting_inland && inland_moved_s >= max_blind_inland_s && oc.ocean_ratio < 0.03) {
-            return abort_backoff(/*hit_inland_boundary=*/false);
+            return abort_backoff(/*hit_inland_boundary=*/false, "next_blind_cap", max_blind_inland_s, oc.ocean_ratio, p_st.total_px, sc.inland_grass_ratio);
         }
 
         // R58/R60：绕码头步幅受 PierBypassTuningConfig 热更新控制（默认 1.0）。

@@ -826,6 +826,31 @@ PETIT_TEST(pier_phase1_truly_clear_allows_tail_behind_feet_and_blocks_front_or_s
     EXPECT_FALSE(petit::is_pier_phase1_truly_clear(d_ok, still_high, 1500, 5000));
 }
 
+PETIT_TEST(PierPhase1MaxBlindInlandBudgetNoCliffCollapseAndGiantDock) {
+    // 1. 幻歆岛 103k 超大型大码头且草/雪安全时放宽至 8.0s，防止 6.4s 腰斩二次重绕。
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/true, /*saw_giant_dock=*/true, 2.4, 5.5, 25000, 0.15, 0.05, 0.0),
+                8.0, 1e-6);
+    // 2. 大码头清桥尾部（pier 跌至 8k < 12k 且沙滩占比暂低至 0.05），只要草/雪安全绝不断崖跌回 2.8s。
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/true, /*saw_giant_dock=*/true, 2.4, 5.5, 8000, 0.05, 0.10, 0.0),
+                8.0, 1e-6);
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/true, /*saw_giant_dock=*/false, 2.4, 5.5, 8000, 0.05, 0.10, 0.0),
+                5.5, 1e-6);
+    // 3. 一旦草/雪占比达到 >=25%，立刻收紧保护，禁止放宽盲区深入内陆。
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/true, /*saw_giant_dock=*/true, 2.4, 5.5, 8000, 0.05, 0.28, 0.0),
+                2.8, 1e-6);
+    // 4. 常规小码头与极小残余维持严格 2.8s / 2.2s 预算。
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/false, /*saw_giant_dock=*/false, 2.4, 5.5, 6000, 0.30, 0.0, 0.0),
+                2.8, 1e-6);
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/false, /*saw_giant_dock=*/false, 2.4, 5.5, 1000, 0.30, 0.0, 0.0),
+                2.2, 1e-6);
+}
+
 } // namespace
 
 int main() {
