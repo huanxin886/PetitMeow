@@ -363,10 +363,14 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
         const int default_threads = default_intra_threads_for_model(id, budget);
         target_threads = (thread_override > 0) ? std::clamp(thread_override, 1, budget) : default_threads;
         const ModelPrecision desired_prec = parse_model_precision(cfg_snap.precision_prefs[idx]);
+        // backpack_item 等无经典重模型替代的专属轻模型常驻启用，不受 experimental_mobile_models 开关门控；
+        // coastal_seg / inland_seg / fish_det 仍严格受 experimental_mobile_models 灰度开关控制。
+        const bool attempt_mobile_exp =
+            is_mobile_exp_only_model(id) || (cfg_snap.experimental_mobile_models && is_mobile_exp_eligible_model(id));
         if (is_model_ready_slot(id) &&
             model_threads_slot(id) == target_threads &&
             statuses_[idx].requested == desired_prec &&
-            statuses_[idx].attempted_mobile_exp == cfg_snap.experimental_mobile_models) {
+            statuses_[idx].attempted_mobile_exp == attempt_mobile_exp) {
             statuses_[idx].last_used_s = effective_now_s;
             ++statuses_[idx].reuse_count;
             const ActiveExecutionProvider reused_ep = statuses_[idx].active_ep;
@@ -397,8 +401,10 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
     const std::string& raw_pref = cfg_snap.precision_prefs[idx];
     st.requested = parse_model_precision(raw_pref);
     st.intra_threads = target_threads;
+    const bool attempt_mobile_exp =
+        is_mobile_exp_only_model(id) || (cfg_snap.experimental_mobile_models && is_mobile_exp_eligible_model(id));
     st.load_attempted = true;
-    st.attempted_mobile_exp = cfg_snap.experimental_mobile_models;
+    st.attempted_mobile_exp = attempt_mobile_exp;
     st.last_used_s = effective_now_s;
     st.load_count = prev_load_count;
     st.reuse_count = prev_reuse_count;
@@ -406,29 +412,11 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
 
     const auto fb_dirs = make_fallback_dirs(desc);
 
-    // 专属 mobile_exp 模型（如 backpack_item，无现网经典重模型）关闭灰度时直接干净报告未就绪，不刷错误告警。
-    if (is_mobile_exp_only_model(id) && !cfg_snap.experimental_mobile_models) {
-        reset_model_slot(id);
-        const double elapsed_ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - load_t0).count();
-        st.ready = false;
-        st.used_mobile_exp = false;
-        st.fell_back = false;
-        st.fallback_reason = "mobile_exp_disabled";
-        st.load_error.clear();
-        st.last_load_ms = elapsed_ms;
-        {
-            std::lock_guard<std::mutex> meta_lock(mutex_);
-            clear_slot_metadata_locked(id);
-            statuses_[idx] = st;
-        }
-        return Result<void>::failure(ErrorCode::ModelFileMissing, "mobile_exp_disabled");
-    }
-
-    // 保守并存灰度分支：默认 experimental_mobile_models == false 时完全跳过，100% 保持原现网经典路径零改动。
+    // 1) 常驻专属轻模型（如 backpack_item）不依赖极速灰度开关，只要模型与原型库齐全即启用；
+    // 2) 其余可替换槽位（coastal_seg / inland_seg / fish_det）在 experimental_mobile_models == false 时保持经典路径零改动。
     bool fell_back_from_mobile_exp = false;
     std::string mobile_exp_fallback_detail;
-    if (cfg_snap.experimental_mobile_models && is_mobile_exp_eligible_model(id)) {
+    if (attempt_mobile_exp) {
         const MobileExpSlotTargets exp_targets{
             slots_.coastal_seg, slots_.inland_seg, slots_.fish_det, slots_.backpack_item};
         const MobileExpLoadOutcome exp = try_load_mobile_exp_slot(

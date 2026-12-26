@@ -841,7 +841,7 @@ PETIT_TEST(test_model_registry_and_coastal_ai_bundle_backpack_slot) {
     const fs::path res_root = tmp.path() / "resource";
     ResourceResolver resolver(res_root, {});
 
-    // 2. experimental_mobile_models == false：干净报告未就绪且零报错污染其他槽位
+    // 2. experimental_mobile_models == false 时 backpack_item 仍常驻尝试加载：缺少 bank 时干净报告 backpack_bank_missing（不报 mobile_exp_disabled）
     {
         CoastalAiBundle bundle;
         CoastalAiLoadOptions opts{};
@@ -855,12 +855,11 @@ PETIT_TEST(test_model_registry_and_coastal_ai_bundle_backpack_slot) {
         const auto st = bundle.registry().status(ModelId::BackpackItem);
         EXPECT_FALSE(st.ready);
         EXPECT_FALSE(st.fell_back);
-        EXPECT_EQ(st.fallback_reason, "mobile_exp_disabled");
-        EXPECT_TRUE(st.load_error.empty());
+        EXPECT_EQ(st.fallback_reason, "backpack_bank_missing");
         EXPECT_TRUE(bundle.load_report().format_diag_summary().find("backpack_item=absent") != std::string::npos);
     }
 
-    // 3. experimental_mobile_models == true 但缺少 bank：干净报告 backpack_bank_missing
+    // 3. experimental_mobile_models == true 且缺少 bank：同样干净报告 backpack_bank_missing
     {
         ModelRegistry reg;
         ModelRegistryConfig cfg{};
@@ -1009,10 +1008,11 @@ PETIT_TEST(test_real_exported_model_smoke_and_fp32_int8_parity) {
     CoastalAiBundle bundle;
     double fake_now = 50.0;
     bundle.registry().set_clock(&read_test_clock, &fake_now);
+    // 即使关闭 experimental_mobile_models，backpack_item 仍须常驻懒加载并正常推理。
     CoastalAiLoadOptions opts{};
     opts.inference = InferenceConfig::from_cores(8, 4);
     opts.inference_ep = InferenceEp::Auto;
-    opts.experimental_mobile_models = true;
+    opts.experimental_mobile_models = false;
     opts.auto_touch_on_inference = true;
     opts.lazy_load = true;
     bundle.configure_lazy(stage_res, opts);

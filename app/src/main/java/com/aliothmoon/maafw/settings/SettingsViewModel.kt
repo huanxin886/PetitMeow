@@ -227,8 +227,9 @@ class SettingsViewModel(
             val mobileExpAvailable = mobileExpSource?.isAvailable == true
             val resolvedMobileExpRuntime = mobileExpSource?.resolveRuntime(inferenceEp)
             val mobileExpOverrideMode = when {
-                !experimentalMobileModels || resolvedMobileExpRuntime == null -> MobileExpOverrideMode.NONE
-                spec.mobileExpOnly -> MobileExpOverrideMode.ENABLED_EXCLUSIVE
+                resolvedMobileExpRuntime == null -> MobileExpOverrideMode.NONE
+                spec.mobileExpOnly -> MobileExpOverrideMode.ALWAYS_ACTIVE
+                !experimentalMobileModels -> MobileExpOverrideMode.NONE
                 directMobileExp != null -> MobileExpOverrideMode.REPLACED
                 supersedingMobileExp != null -> MobileExpOverrideMode.MERGED_INTO_UNIFIED
                 else -> MobileExpOverrideMode.NONE

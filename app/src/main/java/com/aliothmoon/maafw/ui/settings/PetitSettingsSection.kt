@@ -952,10 +952,9 @@ private fun ModelPrecisionEntryCard(
             stringResource(R.string.settings_ai_mobile_exp_replaced_badge, runtimeLabel)
         item.mobileExpOverrideMode == MobileExpOverrideMode.MERGED_INTO_UNIFIED && runtimeLabel != null ->
             stringResource(R.string.settings_ai_mobile_exp_merged_badge, runtimeLabel)
-        item.mobileExpOverrideMode == MobileExpOverrideMode.ENABLED_EXCLUSIVE && runtimeLabel != null ->
+        item.mobileExpOverrideMode == MobileExpOverrideMode.ALWAYS_ACTIVE && runtimeLabel != null ->
             stringResource(R.string.settings_ai_mobile_exp_enabled_badge, runtimeLabel)
-        item.mobileExpOnly && item.mobileExpAvailable ->
-            stringResource(R.string.settings_ai_mobile_exp_standby_badge)
+        item.mobileExpOnly -> stringResource(R.string.settings_ai_precision_absent_badge)
         !item.isInstalled -> stringResource(R.string.settings_ai_precision_absent_badge)
         item.isSwitchable && soleOrEffective != null ->
             stringResource(R.string.settings_ai_precision_effective_badge, precisionLabel(soleOrEffective))
@@ -964,8 +963,8 @@ private fun ModelPrecisionEntryCard(
         else -> stringResource(R.string.settings_ai_precision_absent_badge)
     }
     val statusBadgeTone = when {
-        item.mobileExpActive -> MaaTheme.palette.success
-        item.mobileExpOnly && item.mobileExpAvailable -> MaaTheme.palette.neutral
+        item.mobileExpActive || item.mobileExpAlwaysActive -> MaaTheme.palette.success
+        item.mobileExpOnly -> MaaTheme.palette.neutral
         !item.isInstalled -> MaaTheme.palette.neutral
         item.isSwitchable -> MaaTheme.palette.info
         else -> MaaTheme.palette.success
@@ -1034,15 +1033,15 @@ private fun ModelPrecisionEntryCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = colorScheme.primary.copy(alpha = textAlpha),
                         )
-                        MobileExpOverrideMode.ENABLED_EXCLUSIVE -> Text(
+                        MobileExpOverrideMode.ALWAYS_ACTIVE -> Text(
                             text = stringResource(R.string.settings_ai_mobile_exp_enabled_detail, mobileExpTargetStem),
                             style = MaterialTheme.typography.bodySmall,
-                            color = colorScheme.primary.copy(alpha = textAlpha),
+                            color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
                         )
                         MobileExpOverrideMode.NONE -> {
-                            if (item.mobileExpOnly && item.mobileExpAvailable) {
+                            if (item.mobileExpOnly) {
                                 Text(
-                                    text = stringResource(R.string.settings_ai_mobile_exp_standby_detail),
+                                    text = stringResource(R.string.settings_ai_mobile_exp_only_absent),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
                                 )
@@ -1085,19 +1084,13 @@ private fun ModelPrecisionEntryCard(
                             color = colorScheme.primary.copy(alpha = textAlpha),
                             textAlign = TextAlign.End,
                         )
-                        item.mobileExpOverrideMode == MobileExpOverrideMode.ENABLED_EXCLUSIVE -> Text(
+                        item.mobileExpOverrideMode == MobileExpOverrideMode.ALWAYS_ACTIVE -> Text(
                             text = stringResource(R.string.settings_ai_mobile_exp_enabled_short),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colorScheme.primary.copy(alpha = textAlpha),
-                            textAlign = TextAlign.End,
-                        )
-                        item.mobileExpOnly && item.mobileExpAvailable -> Text(
-                            text = stringResource(R.string.settings_ai_mobile_exp_standby_short),
                             style = MaterialTheme.typography.bodySmall,
                             color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
                             textAlign = TextAlign.End,
                         )
-                        !item.isInstalled -> Text(
+                        item.mobileExpOnly || !item.isInstalled -> Text(
                             text = stringResource(
                                 if (item.mobileExpOnly) {
                                     R.string.settings_ai_mobile_exp_only_absent_short
@@ -1201,17 +1194,12 @@ private fun ModelPrecisionEntryCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.primary.copy(alpha = textAlpha),
                     )
-                    item.mobileExpOverrideMode == MobileExpOverrideMode.ENABLED_EXCLUSIVE -> Text(
+                    item.mobileExpOverrideMode == MobileExpOverrideMode.ALWAYS_ACTIVE -> Text(
                         text = stringResource(R.string.settings_ai_mobile_exp_enabled_detail, mobileExpTargetStem),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colorScheme.primary.copy(alpha = textAlpha),
-                    )
-                    item.mobileExpOnly && item.mobileExpAvailable -> Text(
-                        text = stringResource(R.string.settings_ai_mobile_exp_standby_detail),
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
                     )
-                    !item.isInstalled -> Text(
+                    item.mobileExpOnly || !item.isInstalled -> Text(
                         text = stringResource(
                             if (item.mobileExpOnly) {
                                 R.string.settings_ai_mobile_exp_only_absent

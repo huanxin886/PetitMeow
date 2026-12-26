@@ -59,14 +59,14 @@ data class SettingsUiState(
 
 /** 手机极速模型（`mobile_exp/`）对单个模型的生效接管模式，严格对齐 C++ 运行时路由。 */
 enum class MobileExpOverrideMode {
-    /** 未由极速模型接管（走经典模型，或极速专属模型尚未启用）。 */
+    /** 未由极速模型接管（走经典模型，或常驻轻模型缺失/在当前后端不可用）。 */
     NONE,
-    /** 经典模型被对应的 `mobile_exp/<stem>` 直接替换（coastal_seg / fish_det / inland_seg）。 */
+    /** 经典模型被对应的 `mobile_exp/<stem>` 直接替换（coastal_seg / fish_det / inland_seg，受极速开关控制）。 */
     REPLACED,
-    /** 由 5 类合并海岸模型 `coastal_unified_seg` 一并接管，运行时跳过独立加载（beach_seg）。 */
+    /** 由 5 类合并海岸模型 `coastal_unified_seg` 一并接管，运行时跳过独立加载（beach_seg，受极速开关控制）。 */
     MERGED_INTO_UNIFIED,
-    /** 仅在手机极速模型开启时启用的专属视觉模型（backpack_item）。 */
-    ENABLED_EXCLUSIVE,
+    /** 不依赖极速模型开关、常驻启用的专属轻模型（backpack_item）。 */
+    ALWAYS_ACTIVE,
 }
 
 /** 单个受管本地视觉模型在设置页的展示态（严格基于已安装资源包 + overrides/ 动态扫描结果）。 */
@@ -86,7 +86,14 @@ data class ModelPrecisionItemUiState(
     val mobileExpOverrideMode: MobileExpOverrideMode = MobileExpOverrideMode.NONE,
     val mobileExpRuntime: MobileExpRuntimeKind? = null,
 ) {
-    val mobileExpActive: Boolean get() = mobileExpOverrideMode != MobileExpOverrideMode.NONE
+    /** 是否正被「手机极速模型（实验）」开关接管替换/合并（不含常驻启用的 backpack_item）。 */
+    val mobileExpActive: Boolean
+        get() = mobileExpOverrideMode == MobileExpOverrideMode.REPLACED ||
+            mobileExpOverrideMode == MobileExpOverrideMode.MERGED_INTO_UNIFIED
+
+    /** 是否为不依赖极速开关、当前已常驻生效的专属轻模型（如 backpack_item）。 */
+    val mobileExpAlwaysActive: Boolean
+        get() = mobileExpOverrideMode == MobileExpOverrideMode.ALWAYS_ACTIVE
 
     val isInstalled: Boolean
         get() = if (mobileExpOnly) mobileExpAvailable else availablePrecisions.isNotEmpty()

@@ -1054,7 +1054,7 @@ void test_flower_placement_runner_neural_wiring() {
         CHECK(!runner.vision_for_test().flower_bank_loaded());
     }
 
-    // 2. experimental_mobile_models=false -> 零开销跳过神经路径与 flower_dock_bank 加载
+    // 2. backpack_item 常驻启用：即使 experimental_mobile_models=false，只要资源包与 ORT 运行时齐备也应自动挂载神经快路径与 flower_dock_bank
     {
         petit::CoastalAiBundle ai;
         petit::CoastalAiLoadOptions opts{};
@@ -1068,8 +1068,20 @@ void test_flower_placement_runner_neural_wiring() {
         ctx.coastal_ai = &ai;
         petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
         CHECK(runner.load_vision_from_resolver(resolver));
-        CHECK(runner.vision_for_test().item_recognizer() == nullptr);
-        CHECK(!runner.vision_for_test().flower_bank_loaded());
+        std::error_code ec;
+        const auto mobile_exp = res_root / "model" / "mobile_exp";
+        const bool has_real_assets =
+            petit::OrtRuntime::instance().available() &&
+            std::filesystem::is_regular_file(mobile_exp / "backpack_item_bank.bin", ec) &&
+            std::filesystem::is_regular_file(mobile_exp / "backpack_item_int8.onnx", ec) &&
+            std::filesystem::is_regular_file(mobile_exp / "flower_dock_bank.bin", ec);
+        if (has_real_assets) {
+            CHECK(runner.vision_for_test().item_recognizer() != nullptr);
+            CHECK(runner.vision_for_test().flower_bank_loaded());
+        } else {
+            CHECK(runner.vision_for_test().item_recognizer() == nullptr);
+            CHECK(!runner.vision_for_test().flower_bank_loaded());
+        }
     }
 
     // 3. 资源目录缺少 flower_dock_bank.bin 时安全回退 icons.npy
@@ -1178,7 +1190,7 @@ void test_real_flower_dock_bank_smoke_if_present() {
         petit::CoastalAiLoadOptions opts{};
         opts.inference = petit::InferenceConfig::from_cores(4, 2);
         opts.inference_ep = petit::InferenceEp::Cpu;
-        opts.experimental_mobile_models = true;
+        opts.experimental_mobile_models = false;
         opts.lazy_load = true;
         ai.configure_lazy(resolver, opts);
 

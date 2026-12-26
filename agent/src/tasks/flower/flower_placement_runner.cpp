@@ -197,7 +197,7 @@ void FlowerPlacementRunner::attach_neural_flower_vision(const ResourceResolver& 
     if (rec == nullptr || !rec->ready()) {
         return;
     }
-    // 仅当 experimental_mobile_models 开启且 flower_dock_bank.bin 通过 2*N 对齐校验时启用快路径；
+    // 只要 backpack_item 常驻视觉识别器与 flower_dock_bank.bin（2*N 对齐校验）均就绪即启用快路径；
     // 其余情形保持 item_recognizer_=nullptr，零开销运行原版 icons.npy 匹配。
     if (vision_.load_flower_bank(resolver)) {
         vision_.set_item_recognizer(rec);

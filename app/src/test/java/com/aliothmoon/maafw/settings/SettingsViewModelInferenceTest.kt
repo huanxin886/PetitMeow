@@ -368,7 +368,7 @@ class SettingsViewModelInferenceTest {
         assertTrue("Toggling experimentalMobileModels must trigger rescan", scanCalls > scansBeforeToggle)
         val infOn = vm.uiState.value.inferenceSettings
         assertTrue(infOn.experimentalMobileModels)
-        assertEquals(5, infOn.mobileExpActiveCount)
+        assertEquals(4, infOn.mobileExpActiveCount)
 
         val onById = infOn.models.associateBy { it.modelId }
         val coastal = onById.getValue(AiModelIds.COASTAL_SEG)
@@ -395,7 +395,9 @@ class SettingsViewModelInferenceTest {
         assertTrue(backpack.mobileExpOnly)
         assertTrue(backpack.isInstalled)
         assertTrue(backpack.shouldDisplay)
-        assertEquals(MobileExpOverrideMode.ENABLED_EXCLUSIVE, backpack.mobileExpOverrideMode)
+        assertTrue(backpack.mobileExpAlwaysActive)
+        assertFalse("Resident backpack_item is not gated by experimental toggle", backpack.mobileExpActive)
+        assertEquals(MobileExpOverrideMode.ALWAYS_ACTIVE, backpack.mobileExpOverrideMode)
         assertEquals(MobileExpRuntimeKind.NCNN, backpack.mobileExpRuntime)
 
         // 未被极速接管的经典模型保持可切换
@@ -434,7 +436,7 @@ class SettingsViewModelInferenceTest {
         assertEquals(MobileExpRuntimeKind.ORT_INT8, cpuById.getValue(AiModelIds.COASTAL_SEG).mobileExpRuntime)
         assertEquals(MobileExpRuntimeKind.ORT_INT8, cpuById.getValue(AiModelIds.BACKPACK_ITEM).mobileExpRuntime)
 
-        // 关闭开关后立即恢复经典精度切换，backpack_item 回到已安装待开启状态
+        // 关闭开关后立即恢复经典精度切换，而 backpack_item 仍常驻保持生效（CPU 模式下走 ORT INT8）
         vm.onIntent(SettingsIntent.SetExperimentalMobileModels(false))
         advanceUntilIdle()
         val offById = vm.uiState.value.inferenceSettings.models.associateBy { it.modelId }
@@ -444,8 +446,17 @@ class SettingsViewModelInferenceTest {
         val backpackOff = offById.getValue(AiModelIds.BACKPACK_ITEM)
         assertTrue(backpackOff.isInstalled)
         assertTrue(backpackOff.mobileExpAvailable)
+        assertTrue(backpackOff.mobileExpAlwaysActive)
         assertFalse(backpackOff.mobileExpActive)
-        assertEquals(MobileExpOverrideMode.NONE, backpackOff.mobileExpOverrideMode)
+        assertEquals(MobileExpOverrideMode.ALWAYS_ACTIVE, backpackOff.mobileExpOverrideMode)
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, backpackOff.mobileExpRuntime)
+
+        // 切回 AUTO 后端且极速开关仍关闭时，常驻 backpack_item 自动切回 NCNN
+        vm.onIntent(SettingsIntent.SetInferenceEp(InferenceEp.AUTO))
+        advanceUntilIdle()
+        val backpackOffAuto = vm.uiState.value.inferenceSettings.models.first { it.modelId == AiModelIds.BACKPACK_ITEM }
+        assertEquals(MobileExpOverrideMode.ALWAYS_ACTIVE, backpackOffAuto.mobileExpOverrideMode)
+        assertEquals(MobileExpRuntimeKind.NCNN, backpackOffAuto.mobileExpRuntime)
 
         collectJob.cancel()
     }
