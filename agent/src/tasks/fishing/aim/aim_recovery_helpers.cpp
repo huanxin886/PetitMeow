@@ -266,7 +266,7 @@ AimFlow AimSession::handle_zero_detect_none(AimTickState& ts) {
     // 1) 使用 3 段微斜坡（每段 12ms）向鱼影方向推进 48px 真正唤醒 Unity IBeginDragHandler，推出被遮挡落点圈；
     // 2) 超时抬手前需满足 none_streak>=5 防低帧误杀；抬手后先检是否已落水（非空闲 HUD），
     //    若已落水则严禁二次重按，立即退出并单次干净收竿止损。
-    if (!v037_origin_bobber.has_value() && !prev_bobber.has_value()) {
+    if (should_allow_zero_detect_recovery(reticle_ever_seen, v037_origin_bobber.has_value(), prev_bobber.has_value())) {
         const double zero_elapsed = now - started;
         if (!zero_detect_nudged && none_streak >= 3 && zero_elapsed >= 0.32 &&
             std::hypot(stick_x, stick_y) < 1.0) {
@@ -326,7 +326,7 @@ AimFlow AimSession::handle_zero_detect_none(AimTickState& ts) {
         } else if (zero_detect_repressed && zero_elapsed >= 1.75) {
             return AimFlow::BreakLoop;
         }
-    } else if (prof.fast_damped_first_jump && v037_origin_bobber.has_value() && none_streak >= 6) {
+    } else if (prof.fast_damped_first_jump && (v037_origin_bobber.has_value() || reticle_ever_seen) && none_streak >= 6) {
         return AimFlow::BreakLoop;
     }
 

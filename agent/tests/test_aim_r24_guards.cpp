@@ -577,6 +577,12 @@ PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
     EXPECT_FALSE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/true, /*stick_displaced=*/false));
     EXPECT_TRUE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/true, /*stick_displaced=*/true));
     EXPECT_TRUE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/false, /*stick_displaced=*/false));
+
+    // Run 139 r=92：已见过浮漂（如起手红球挽救后）严禁进入零检出盲抬手路径。
+    EXPECT_TRUE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/false, /*has_v037_origin=*/false, /*has_prev_bobber=*/false));
+    EXPECT_FALSE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/true, /*has_v037_origin=*/false, /*has_prev_bobber=*/false));
+    EXPECT_FALSE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/false, /*has_v037_origin=*/true, /*has_prev_bobber=*/false));
+    EXPECT_FALSE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/false, /*has_v037_origin=*/false, /*has_prev_bobber=*/true));
 }
 
 } // namespace

@@ -78,7 +78,9 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
             /*enable_realign=*/hot_tuning.enable_sector_clamp_realign,
             /*already_retried=*/false,
         });
+        const double first_aim_elapsed_s = std::max(0.0, ctx.clock->now_s() - aim_t0);
         if (!wl_has_closer_alt_fish &&
+            !should_skip_clamp_retry_after_heavy_cancel(first_aim_elapsed_s) &&
             clamp_recovery.action == PondClampRecoveryAction::RealignBodyAndRetryOnce &&
             !frames.failed() && !ctx.should_stop() &&
             deadline - ctx.clock->now_s() >= 2.8) {
@@ -476,7 +478,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     const auto shore_plan = detail::plan_pond_pre_cast_shore_approach(
                         confirmed_route.feet, center(ac.tracked), confirmed_scene.water.mask_small.view(),
                         confirmed_scene.size, ctx.mapper->scale(), water_norm,
-                        /*trigger_px_720=*/85.0, /*target_px_720=*/24.0);
+                        /*trigger_px_720=*/50.0, /*target_px_720=*/24.0);
                     if (shore_plan.needs_step) {
                         const double step_dur = std::clamp(shore_plan.step_dur_s, 0.22, 0.44);
                         if (stick.step_move(shore_plan.step_angle, 0.74, step_dur, /*release_after=*/true)) {

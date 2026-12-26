@@ -598,14 +598,18 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     upgrade_d(&PondHotTuningProfile::first_jump_frac_override, 0.96);
     upgrade_d(&PondHotTuningProfile::v040_inflight_fresh_s, 0.09);
     upgrade_d(&PondHotTuningProfile::max_stick_radius_720, 430.0);
-    upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dist_720, 50.0);
+    // Run 129/137/139 跨 121 竿实证：vn=0 且 dist<36px 命中 47/47 (100%)，而 [36,44) 空竿率高达 25% (3/12，每竿失血 9.4s)；
+    // 收紧零微调直放半径至 36px，仅对 37..50px 补 1 次 ~150ms 居心微调即可消除空竿。
+    upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dist_720, 36.0);
     upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dy_720, 32.0);
     upgrade_d(&PondHotTuningProfile::solid_one_nudge_max_dist_720, 56.0);
     upgrade_d(&PondHotTuningProfile::solid_wide_max_dist_720, 56.0);
     upgrade_d(&PondHotTuningProfile::solid_edge_saturated_max_dist_720, 58.0);
     upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 225.0);
     upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 545.0);
-    upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 95.0);
+    // Run 137/139 A/B 实证：95px 阈值在保水左侧形成 65–94px 棕条死区，pre_turn 起手红球率由 5.6% 暴涨至 23.8%；
+    // 降至 64px 可在保留 52–64px 近岸零冗余的同时，提前一步踩上白石水缘消除连环红球早停。
+    upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 64.0);
     upgrade_d(&PondHotTuningProfile::reel_confirm_min_s, 0.08);
     upgrade_d(&PondHotTuningProfile::reel_confirm_fallback_s, 0.10);
     upgrade_d(&PondHotTuningProfile::reel_pulse_hold_ms, 38.0);
@@ -652,6 +656,16 @@ inline constexpr double kPondObstacleBypassStepSliceS = 0.28;
         return gentle_slice_s;
     }
     return (cruise_step_s > 0.0) ? cruise_step_s : sprint_dur_s;
+}
+
+// 首竿限幅取消已重度耗时（如 red_ok=0 落水收竿烧掉 >=3.2s）时，跳过原地转正复钓止损（Shift Left 纯函数，Run 139 r=170 实证）：
+// 避免在首竿已耗 4.82s 后继续复钓同一受阻鱼再烧 3.93s（单鱼 9.08s）。
+inline constexpr double kPondHeavyClampCancelSkipRetryS = 3.2;
+
+[[nodiscard]] inline bool should_skip_clamp_retry_after_heavy_cancel(
+    double first_aim_elapsed_s,
+    double threshold_s = kPondHeavyClampCancelSkipRetryS) noexcept {
+    return std::isfinite(first_aim_elapsed_s) && first_aim_elapsed_s >= threshold_s;
 }
 
 // 窄堤双侧邻水撤离候选角排序（Shift Left 纯函数）：

@@ -940,4 +940,15 @@ inline constexpr double kAimTransientTouchDownBackoffS = 0.12;
     return !red_knob_no_cast || stick_displaced;
 }
 
+// 零检出盲抬手/重按自愈前置门控（Shift Left 纯函数，Run 139 r=92 实证）：
+// 仅当全程从未检出浮标（!reticle_ever_seen && !has_v037_origin && !has_prev_bobber）时才允许进入零检出盲抬手路径；
+// 起手红球拉杆挽救成功后虽因 hypot(stick)>=1 未写 v037_origin_bobber，但 reticle_ever_seen 已为真，
+// 严禁在 5 帧遮挡后盲目 touchUp 把鱼漂直接抛入水中白烧 4.1s。
+[[nodiscard]] inline bool should_allow_zero_detect_recovery(
+    bool reticle_ever_seen,
+    bool has_v037_origin,
+    bool has_prev_bobber) noexcept {
+    return !reticle_ever_seen && !has_v037_origin && !has_prev_bobber;
+}
+
 } // namespace petit

@@ -493,14 +493,14 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     check(std::abs(hot_v7.first_jump_frac_override - 0.96) < 1e-6, "v040 runtime first_jump must upgrade to 0.96");
     check(std::abs(hot_v7.v040_inflight_fresh_s - 0.09) < 1e-6, "v040 runtime inflight must upgrade to 0.09");
     check(std::abs(hot_v7.max_stick_radius_720 - 430.0) < 1e-6, "v040 runtime max_stick_radius must upgrade to 430");
-    check(std::abs(hot_v7.solid_zero_nudge_max_dist_720 - 50.0) < 1e-6, "v040 runtime zero_nudge dist must upgrade to 50");
+    check(std::abs(hot_v7.solid_zero_nudge_max_dist_720 - 36.0) < 1e-6, "v040 runtime zero_nudge dist must tighten to 36");
     check(std::abs(hot_v7.solid_zero_nudge_max_dy_720 - 32.0) < 1e-6, "v040 runtime zero_nudge dy must upgrade to 32");
     check(std::abs(hot_v7.solid_one_nudge_max_dist_720 - 56.0) < 1e-6, "v040 runtime one_nudge dist must upgrade to 56");
     check(std::abs(hot_v7.solid_wide_max_dist_720 - 56.0) < 1e-6, "v040 runtime solid_wide must upgrade to 56");
     check(std::abs(hot_v7.solid_edge_saturated_max_dist_720 - 58.0) < 1e-6, "v040 runtime edge_sat must upgrade to 58");
     check(std::abs(hot_v7.upper_bank_min_cy_720 - 225.0) < 1e-6, "v040 runtime upper_bank_min_cy must tighten to 225");
     check(std::abs(hot_v7.lower_bank_max_cy_720 - 545.0) < 1e-6, "v040 runtime lower_bank_max_cy must tighten to 545");
-    check(std::abs(hot_v7.shore_approach_trigger_px_720 - 95.0) < 1e-6, "v040 runtime shore trigger must upgrade to 95");
+    check(std::abs(hot_v7.shore_approach_trigger_px_720 - 64.0) < 1e-6, "v040 runtime shore trigger must upgrade to 64");
     check(std::abs(hot_v7.shore_approach_target_px_720 - 28.0) < 1e-6, "v040 runtime shore target must preserve verified 28");
     check(std::abs(hot_v7.pre_cast_turn_large_dur_s - 0.160) < 1e-6 &&
               std::abs(hot_v7.pre_cast_turn_settle_s - 0.025) < 1e-6,
@@ -578,6 +578,11 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
           "non-live occluded auth must preserve Run 78 coordinate isolation and not trust pre-zoom tracked dist");
     check(std::abs(resolve_pond_occluded_auth_dist(true, true, 42.0, true, 90.0) - 42.0) < 1e-6,
           "direct auth_tol hit must keep matched live fish distance");
+
+    // 7. Run 139 r=170：首竿重度取消（>=3.2s）跳过原地转正复钓止损，普通快取消（<3.2s）保留单次复钓。
+    check(should_skip_clamp_retry_after_heavy_cancel(4.82), "heavy 4.82s cancel must skip clamp retry");
+    check(should_skip_clamp_retry_after_heavy_cancel(3.20), "boundary 3.20s cancel must skip clamp retry");
+    check(!should_skip_clamp_retry_after_heavy_cancel(2.45), "normal 2.45s clamp cancel must still allow retry");
 }
 
 }  // namespace
