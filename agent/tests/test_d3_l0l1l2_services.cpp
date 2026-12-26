@@ -253,11 +253,14 @@ void test_eat_pre_guard_3step_bag_escalation_and_overeat() {
                     env.backend.has_key(common::kAndroidKeyBack),
                 "wait_pre_eat_ready escalates portable food bag close: close_pt -> high X -> BACK");
 
-    // 2. 进食前命中过饱确认弹窗 -> execute_eat_guarded 安全取消并返回 OvereatDismissed。
+    // 2. 进食前命中过饱确认弹窗 -> execute_eat_guarded 安全取消并复核弹窗消失后返回 OvereatDismissed。
     env.backend.events.clear();
     bag_open = false;
     idle_hud = false;
     env.ctx.ocr.recognize_fn = [&](const ImageView&, const Rect&) {
+        if (env.backend.has_click_near({550, 458})) {
+            return std::vector<OcrHit>{};
+        }
         return std::vector<OcrHit>{
             {"饱食度已满，是否继续食用", {460, 260, 320, 40}, 0.96},
             {"取消", {500, 440, 100, 36}, 0.98},
@@ -268,6 +271,27 @@ void test_eat_pre_guard_3step_bag_escalation_and_overeat() {
     expect_true(ov_res.outcome == EatOutcome::OvereatDismissed && ov_res.overeat_cancelled &&
                     env.backend.has_click_near({550, 458}),
                 "execute_eat_guarded dismisses overeat confirm before eating");
+
+    // 3. 取消按钮首击点空 -> 自动升级点击 overeat_cancel 与 BACK 键兜底，复核消失后才返回 OvereatDismissed。
+    env.backend.events.clear();
+    const Point miss_cancel_pt{550, 458};
+    const Point fallback_cancel_pt = env.mapper.point("overeat_cancel");
+    env.ctx.ocr.recognize_fn = [&](const ImageView&, const Rect&) {
+        if (env.backend.has_key(common::kAndroidKeyBack)) {
+            return std::vector<OcrHit>{};
+        }
+        return std::vector<OcrHit>{
+            {"效果覆盖，是否食用", {460, 260, 320, 40}, 0.96},
+            {"否", {miss_cancel_pt.x - 20, miss_cancel_pt.y - 12, 40, 24}, 0.98},
+        };
+    };
+    FramePerception fp_esc;
+    const auto esc_res = eat.execute_eat_guarded(env.ctx, fp_esc, GuardPolicy::standard(), env.now_s, pre_opts, true);
+    expect_true(esc_res.outcome == EatOutcome::OvereatDismissed && esc_res.overeat_cancelled &&
+                    env.backend.has_click_near(miss_cancel_pt) &&
+                    env.backend.has_click_near(fallback_cancel_pt) &&
+                    env.backend.has_key(common::kAndroidKeyBack),
+                "overeat cancel escalates OCR center -> overeat_cancel -> BACK and verifies dismissal");
 }
 
 // 4. 验证 map_safe_rect_to_grid 尺寸一致性回退与边界钳位、chop_viewgen y_start 子视图隔离，以及非空 warning 向量不吞告警。

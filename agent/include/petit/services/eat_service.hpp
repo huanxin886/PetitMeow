@@ -51,6 +51,13 @@ enum class EatOutcome : std::uint8_t {
 
 [[nodiscard]] const char* eat_outcome_cn(EatOutcome outcome) noexcept;
 
+// 自动进食弹窗闭环处理结果枚举（区分未检出、已关闭并复核消失、升级尝试后仍未关闭）。
+enum class EatModalActionStatus : std::uint8_t {
+    NotDetected = 0,
+    DismissedVerified,
+    StillOpenFailed,
+};
+
 // 自动进食诊断归因值对象（供全任务共享上报至遥测/日志）。
 struct EatDiagnostics {
     EatStopReason reason = EatStopReason::None;
@@ -286,13 +293,25 @@ public:
                                                              const PreEatGuardOptions& pre_opts,
                                                              bool force_attempt = false);
 
-    // 识别并自动确认「奇迹料理」使用确认弹窗（走 FramePerception 单帧 ROI OCR 缓存）。
+    // 识别并自动确认「奇迹料理」使用确认弹窗（走 FramePerception 单帧 ROI OCR 缓存，带闭环核验）。
     [[nodiscard]] bool try_confirm_miracle_modal(ServiceContext& ctx,
                                                  perception::FramePerception& fp) const;
+    [[nodiscard]] EatModalActionStatus try_confirm_miracle_modal_checked(
+        ServiceContext& ctx,
+        perception::FramePerception& fp,
+        const GuardPolicy& policy) const;
 
-    // 识别并安全取消「过饱/重复食用」确认弹窗（走 FramePerception 单帧 ROI OCR 缓存）。
+    // 识别并安全取消「过饱/重复食用」确认弹窗（走 FramePerception 单帧 ROI OCR 缓存，带闭环核验与有界升级）。
     [[nodiscard]] bool dismiss_overeat_confirm(ServiceContext& ctx,
                                                perception::FramePerception& fp) const;
+    [[nodiscard]] EatModalActionStatus dismiss_overeat_confirm_checked(
+        ServiceContext& ctx,
+        perception::FramePerception& fp,
+        const GuardPolicy& policy) const;
+
+    // 全屏模态暗幕覆盖检测：比较点击前后全屏亮度分布，防止暗幕压暗食槽区域被误判为真实吃食反馈。
+    [[nodiscard]] static bool is_fullscreen_modal_dimmed(const ImageView& before,
+                                                         const ImageView& after) noexcept;
 
     // ---- 跨帧状态查询与复位 ----
     [[nodiscard]] const FoodBagBackoff& bag_backoff() const noexcept { return bag_backoff_; }

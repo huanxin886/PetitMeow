@@ -663,6 +663,9 @@ void test_eat_diagnostics_reasons_and_overeat_cancel() {
     env.backend.events.clear();
     const Point cancel_pt{790, 488};
     env.ctx.ocr.recognize_fn = [&](const ImageView&, const Rect&) {
+        if (env.backend.has_click_near(cancel_pt)) {
+            return std::vector<OcrHit>{};
+        }
         return std::vector<OcrHit>{
             {"还不是很饿，继续食用吗", {680, 320, 200, 30}, 0.98},
             {"取消", {cancel_pt.x - 20, cancel_pt.y - 12, 40, 24}, 0.99},
@@ -673,8 +676,9 @@ void test_eat_diagnostics_reasons_and_overeat_cancel() {
     fp.reset_for_frame(frame.view(), 402u);
     const auto r_over = eat_over.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s);
     expect_true(r_over.outcome == EatOutcome::OvereatDismissed && r_over.overeat_cancelled &&
-                    r_over.error_code == ErrorCode::None && env.backend.has_click_near(cancel_pt),
-                "overeat confirm dialog clicks cancel and returns OvereatDismissed");
+                    r_over.error_code == ErrorCode::None && env.backend.has_click_near(cancel_pt) &&
+                    r_over.attempts == 0,
+                "pre-eat overeat confirm dialog clicks cancel, verifies dismissal, and avoids blind eat tap");
 }
 
 void test_eat_shared_slots_workbench_parity_and_slot_hidden_wait() {
@@ -775,6 +779,198 @@ void test_eat_shared_slots_workbench_parity_and_slot_hidden_wait() {
                 "SlotHiddenDeferred executes reappear wait, defers with zero touch, and preserves last_diagnostics");
 }
 
+// 12. 提交 2 Shift-Left 回归：封堵弹窗盖住「0」快退、暗幕伪造 hud_fb、无条件二次连点、
+//     fade_dl 迟到弹窗/迟到背包处理、过饱弹窗 3 步闭环失败熔断与 CircuitBroken 安全退回。
+void test_eat_closed_loop_overeat_dark_backdrop_and_no_blind_double_tap() {
+    // 12a. 全屏模态暗幕压暗食槽绝不伪造 has_eat_hud_feedback，微弱噪声(<24px)拒绝，局部食槽变化仍通过。
+    {
+        CoordMapper mapper(1280, 720);
+        Image bright = make_bgr_frame(1280, 720, 150, 175, 190);
+        const Rect slot = mapper.bottom_anchored_roi("food_slot", 0);
+        bright.fill_rect_bgr({slot.x + 16, slot.y + 16, 62, 62}, 70, 180, 230);
+
+        Image dimmed = make_bgr_frame(1280, 720, 68, 80, 88);
+        dimmed.fill_rect_bgr({slot.x + 16, slot.y + 16, 62, 62}, 32, 82, 105);
+        expect_true(AutoEatService::is_fullscreen_modal_dimmed(bright.view(), dimmed.view()),
+                    "fullscreen modal dim overlay detected by luma grid");
+        expect_true(!AutoEatService::has_eat_hud_feedback(bright.view(), dimmed.view(), mapper),
+                    "fullscreen modal dimming must never forge has_eat_hud_feedback");
+
+        Image tiny_noise = bright.clone();
+        tiny_noise.set_bgr(slot.x + 47, slot.y + 47, 10, 10, 10);
+        expect_true(!AutoEatService::has_eat_hud_feedback(bright.view(), tiny_noise.view(), mapper),
+                    "single-pixel noise inside food_slot is rejected by min_changed=24");
+
+        Image real_change = bright.clone();
+        real_change.fill_rect_bgr({slot.x + 20, slot.y + 20, 54, 54}, 30, 60, 80);
+        expect_true(AutoEatService::has_eat_hud_feedback(bright.view(), real_change.view(), mapper),
+                    "genuine local food_slot change on stable background triggers hud feedback");
+    }
+
+    // 12b. 封堵 eabdc52b 快退漏洞：点击吃食后弹窗盖住「0」（after_st.hunger_zero=false + 暗幕），
+    //      绝不跳过弹窗 OCR 误判 AteRestored，必须闭环取消过饱弹窗并返回 OvereatDismissed（仅点 1 次 eat_button）。
+    {
+        TestEnv env;
+        const Image bright_world = make_bgr_frame(1280, 720, 150, 175, 190);
+        const Image modal_dimmed = make_bgr_frame(1280, 720, 65, 76, 84);
+        const Point cancel_pt{790, 488};
+        bool ate_clicked = false;
+        bool modal_open = false;
+
+        env.ctx.is_idle_hud = [&](const ImageView&, const CoordMapper&) { return !modal_open; };
+        env.ctx.capture_frame = [&]() {
+            if (env.backend.count_kind("click_short") >= 1 && !ate_clicked) {
+                ate_clicked = true;
+                modal_open = true;
+            }
+            if (modal_open && env.backend.has_click_near(cancel_pt)) {
+                modal_open = false;
+            }
+            return Result<Image>::success(modal_open ? modal_dimmed.clone() : bright_world.clone());
+        };
+        env.ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
+            if (modal_open && roi == env.mapper.roi("overeat_choice")) {
+                return {
+                    {"已经很饱，不需要吃", {680, 310, 220, 32}, 0.98},
+                    {"算了", {cancel_pt.x - 24, cancel_pt.y - 14, 48, 28}, 0.99},
+                };
+            }
+            return {};
+        };
+
+        AutoEatService eat;
+        eat.set_probe_hooks(FoodProbeHooks{
+            [&](const ImageView&, const CoordMapper&) {
+                // 弹窗弹出时遮住了「0」导致 hunger_zero 变 false（精准复现 eabdc52b 误判场景）
+                const bool zero_visible = !ate_clicked;
+                return FoodPerception{!modal_open, zero_visible, false, true, !modal_open, false,
+                                      zero_visible ? 0.95 : 0.0, 0.0};
+            }, {}, {}, {}});
+
+        FramePerception fp;
+        fp.reset_for_frame(bright_world.view(), 600u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s);
+        expect_true(res.outcome == EatOutcome::OvereatDismissed && res.overeat_cancelled &&
+                        res.attempts == 1 && !modal_open && env.backend.has_click_near(cancel_pt),
+                    "modal covering hunger zero is never misclassified as AteRestored and cleanly dismisses");
+    }
+
+    // 12c. 消除无条件二次连点：第 1 次点击后 HUD 被非空闲界面遮挡且无恢复证据 -> 禁止继续盲点第 2 次 eat_button，
+    //      且进入 CircuitBroken 前执行安全退回发 1 次 BACK 防止卡死在确认界面。
+    {
+        TestEnv env;
+        const Image frame = make_bgr_frame(1280, 720, 140, 150, 160);
+        bool occluded_after_first = false;
+        env.ctx.is_idle_hud = [&](const ImageView&, const CoordMapper&) { return !occluded_after_first; };
+        env.ctx.capture_frame = [&]() {
+            if (env.backend.count_kind("click_short") >= 1) {
+                occluded_after_first = true;
+            }
+            return Result<Image>::success(frame.clone());
+        };
+
+        AutoEatServiceConfig cfg{};
+        cfg.max_eat_attempts = 2;
+        cfg.settle_timeout_s = 0.6;
+        cfg.poll_interval_s = 0.2;
+        AutoEatService eat(cfg);
+        eat.set_probe_hooks(FoodProbeHooks{
+            [&](const ImageView&, const CoordMapper&) {
+                // 仅在点击前显示低体力吐司，点击后吐司消失且画面被非空闲遮挡、无任何 hud_fb
+                const bool toast = !occluded_after_first;
+                return FoodPerception{!occluded_after_first, false, toast, true, !occluded_after_first, false,
+                                      0.0, toast ? 0.92 : 0.0};
+            }, {}, {}, [](const ImageView&, const ImageView&, const CoordMapper&) { return false; }});
+
+        FramePerception fp;
+        fp.reset_for_frame(frame.view(), 601u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s);
+        expect_true(res.outcome == EatOutcome::CircuitBroken && res.attempts == 1 &&
+                        env.backend.count_kind("click_short") == 1 &&
+                        env.backend.has_key(common::kAndroidKeyBack),
+                    "prev_unverified blocks blind 2nd eat tap when HUD is occluded and unwinds with BACK");
+    }
+
+    // 12d. fade_dl 迟到过饱弹窗与迟到奇迹弹窗均被闭环捕获处理。
+    {
+        TestEnv env;
+        const Image frame = make_bgr_frame(1280, 720, 130, 150, 160);
+        const Point cancel_pt{790, 488};
+        int post_eat_captures = 0;
+        bool late_overeat_open = false;
+        env.ctx.is_idle_hud = [&](const ImageView&, const CoordMapper&) { return !late_overeat_open; };
+        env.ctx.capture_frame = [&]() {
+            if (env.backend.count_kind("click_short") >= 1) {
+                ++post_eat_captures;
+                // 前 4 拍位于 settle 环内（旧吐司残留 + hud_fb=true，无弹窗）；
+                // 进入 fade_dl 环后迟到弹出过饱确认框。
+                if (post_eat_captures == 5) {
+                    late_overeat_open = true;
+                }
+                if (late_overeat_open && env.backend.has_click_near(cancel_pt)) {
+                    late_overeat_open = false;
+                }
+            }
+            return Result<Image>::success(frame.clone());
+        };
+        env.ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
+            if (late_overeat_open && roi == env.mapper.roi("overeat_choice")) {
+                return {
+                    {"体力充沛，是否食用", {680, 310, 220, 32}, 0.98},
+                    {"暂不", {cancel_pt.x - 20, cancel_pt.y - 12, 40, 24}, 0.99},
+                };
+            }
+            return {};
+        };
+
+        AutoEatServiceConfig cfg{};
+        cfg.settle_timeout_s = 0.7;
+        cfg.poll_interval_s = 0.2;
+        AutoEatService eat(cfg);
+        eat.set_probe_hooks(FoodProbeHooks{
+            [&](const ImageView&, const CoordMapper&) {
+                return FoodPerception{true, false, true, true, true, false, 0.0, 0.9};
+            }, {}, {},
+            [](const ImageView&, const ImageView&, const CoordMapper&) { return true; }});
+
+        FramePerception fp;
+        fp.reset_for_frame(frame.view(), 602u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s);
+        expect_true(res.outcome == EatOutcome::OvereatDismissed && res.overeat_cancelled &&
+                        res.attempts == 1 && !late_overeat_open && env.backend.has_click_near(cancel_pt),
+                    "fade_dl catches late overeat popup and dismisses cleanly");
+    }
+
+    // 12e. 过饱弹窗 3 步升级均未消失 -> 绝不返回 true / OvereatDismissed，必须返回 StillOpenFailed 并熔断。
+    {
+        TestEnv env;
+        const Image frame = make_bgr_frame(1280, 720, 120, 130, 140);
+        env.ctx.is_idle_hud = [](const ImageView&, const CoordMapper&) { return false; };
+        env.ctx.capture_frame = [&]() { return Result<Image>::success(frame.clone()); };
+        env.ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
+            if (roi == env.mapper.roi("overeat_choice")) {
+                return {
+                    {"太饱，吃不下", {680, 310, 200, 32}, 0.98},
+                    {"取消", {740, 420, 60, 28}, 0.99},
+                };
+            }
+            return {};
+        };
+        AutoEatService eat;
+        eat.set_probe_hooks(FoodProbeHooks{
+            [](const ImageView&, const CoordMapper&) {
+                return FoodPerception{false, true, false, true, true, false, 0.9, 0.0};
+            }, {}, {}, {}});
+        FramePerception fp;
+        fp.reset_for_frame(frame.view(), 603u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s, /*force_attempt=*/true);
+        expect_true(res.outcome == EatOutcome::CircuitBroken && res.error_code == ErrorCode::GuardEatBlocked &&
+                        res.attempts == 0 && env.backend.count_kind("click_short") == 0 &&
+                        env.backend.has_key(common::kAndroidKeyBack),
+                    "undismissable overeat popup never false-succeeds and trips CircuitBroken with 0 eat taps");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -789,11 +985,12 @@ int main() {
     test_eat_3x_bag_misopen_backoff_circuit_break_and_diagnostics();
     test_eat_diagnostics_reasons_and_overeat_cancel();
     test_eat_shared_slots_workbench_parity_and_slot_hidden_wait();
+    test_eat_closed_loop_overeat_dark_backdrop_and_no_blind_double_tap();
 
     if (g_failures > 0) {
         std::cerr << "[test_m3_tools_and_eat] FAILED count=" << g_failures << "\n";
         return 1;
     }
-    std::cout << "[test_m3_tools_and_eat] PASSED (11 test suites)\n";
+    std::cout << "[test_m3_tools_and_eat] PASSED (12 test suites)\n";
     return 0;
 }

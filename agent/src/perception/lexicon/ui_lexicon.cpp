@@ -110,17 +110,19 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
         "线断了", "拉断", "鱼儿跑了", "跑掉了", "溜走了", "挣脱",
         "钓鱼失败", "没钓到", "太可惜",
     };
-    static constexpr std::array<std::string_view, 21> kOvereatConfirm = {
+    static constexpr std::array<std::string_view, 28> kOvereatConfirm = {
         "还不是很饿", "不是很饿", "需要吃饭吗", "无法恢复", "无法完全恢复",
         "不会恢复", "溢出", "继续食用", "确定食用", "是否食用",
         "确认食用", "饱食度已满", "体力已满", "力气已满",
         "重复食用", "重复吃", "仍然食用", "仍要食用", "继续吃", "已有效果", "是否重复",
+        "已经很饱", "太饱", "吃不下", "不需要吃", "效果覆盖", "体力充沛", "精力充沛",
     };
     static constexpr std::array<std::string_view, 3> kOvereatContinue = {
         "继续食用", "确定食用", "确认食用",
     };
-    static constexpr std::array<std::string_view, 2> kOvereatCancel = {
-        "取消", "cancel",
+    static constexpr std::array<std::string_view, 12> kOvereatCancel = {
+        "取消", "cancel", "算了", "不了", "暂不", "不吃", "不食用",
+        "否", "关闭", "返回", "no", "not now",
     };
 
     static constexpr std::array<std::string_view, 4> kGuideModalButton = {
@@ -698,7 +700,28 @@ bool UiLexicon::is_overeat_continue(const std::vector<std::string>& texts) const
 }
 
 bool UiLexicon::is_overeat_cancel(std::string_view text) const {
-    return contains_any(text, LexiconCategory::OvereatCancel);
+    const std::string_view trimmed = common::trim_ascii_view(text);
+    if (trimmed.empty()) {
+        return false;
+    }
+    const std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
+    // 剥离空白与常见中英文标点得到按钮核心词，防止短词「否」/「no」误命中正文「是否食用」「normal」。
+    const std::string compact = common::to_lower_ascii(normalize_choice_text(lower));
+    const auto st = load_state();
+    const auto& words = st->tables[to_index(LexiconCategory::OvereatCancel)].lower;
+    for (const auto& kw : words) {
+        if (kw.empty()) continue;
+        if (kw == "否" || kw == "no") {
+            if (compact == kw) {
+                return true;
+            }
+            continue;
+        }
+        if (lower.find(kw) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool UiLexicon::is_guide_modal_button(std::string_view raw_text, bool has_guide_context) const {

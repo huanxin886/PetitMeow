@@ -271,6 +271,113 @@ void test_miracle_modal_confirms_while_overeat_cancels() {
         EXPECT_EQ(tb.clicks.size(), 1u);
         EXPECT_EQ(tb.clicks[0].y, 438);
     }
+
+    // 扩展：run_auto_eat 保留 sctx.is_idle_hud 回调，进食后弹窗盖住画面导致非空闲 HUD 时，
+    // 绝不跳过过饱弹窗核查，且「是否食用」正文绝不被短词「否」误点为取消按钮！
+    {
+        struct KeyAndClickTouch final : public petit::ITouchBackend {
+            std::vector<petit::Point> clicks;
+            int eat_short_clicks = 0;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                clicks.push_back({x, y});
+                return true;
+            }
+            bool click_short(int x, int y, int, int, int) override {
+                ++eat_short_clicks;
+                clicks.push_back({x, y});
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        } tb;
+
+        struct DynamicHudProbe final : public petit::IHudProbe {
+            bool idle = true;
+            int calls = 0;
+            bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override {
+                ++calls;
+                return idle;
+            }
+            bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        } hud_probe;
+
+        petit::Image hungry_world(1280, 720, 3, 0);
+        fill_bgr(hungry_world, 0, 0, 1280, 720, 145, 165, 175);
+        const petit::Rect hz = mapper.bottom_anchored_roi("hunger_zero", 0);
+        const int ox = hz.x + 8;
+        const int oy = hz.y + 4;
+        fill_bgr(hungry_world, ox, oy, 12, 3, 20, 62, 124);
+        fill_bgr(hungry_world, ox, oy + 13, 12, 3, 20, 62, 124);
+        fill_bgr(hungry_world, ox, oy, 3, 16, 20, 62, 124);
+        fill_bgr(hungry_world, ox + 9, oy, 3, 16, 20, 62, 124);
+        // 设置食槽内食物内容，避免误判为空槽
+        const petit::Rect slot = mapper.bottom_anchored_roi("food_slot", 0);
+        fill_bgr(hungry_world, slot.x + 16, slot.y + 16, 62, 62, 70, 180, 230);
+
+        petit::Image popup_covered(1280, 720, 3, 0);
+        fill_bgr(popup_covered, 0, 0, 1280, 720, 62, 70, 75); // 暗幕盖住 0
+
+        bool popup_open = false;
+        const petit::Point real_cancel{892, 438};
+        struct ScriptFrames final : public petit::IFrameSource {
+            std::function<petit::Image()> fn;
+            petit::Result<petit::Image> capture() override { return petit::Result<petit::Image>::success(fn()); }
+        } frames;
+        frames.fn = [&]() {
+            if (tb.eat_short_clicks >= 1 && tb.clicks.size() == 1u) {
+                popup_open = true;
+                hud_probe.idle = false;
+            }
+            for (const auto& pt : tb.clicks) {
+                if (std::abs(pt.x - real_cancel.x) <= 20 && std::abs(pt.y - real_cancel.y) <= 20) {
+                    popup_open = false;
+                    hud_probe.idle = true;
+                }
+            }
+            return popup_open ? popup_covered.clone() : hungry_world.clone();
+        };
+
+        struct NewWordOcr final : public petit::IOcrProvider {
+            bool* open = nullptr;
+            petit::Point cancel_center{};
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (!open || !*open) return {};
+                if (roi.x >= 600 && roi.y >= 200) {
+                    return {
+                        {"已經很飽，是否食用？", {670, 295, 220, 32}, 0.98f},
+                        {"否", {cancel_center.x - 24, cancel_center.y - 14, 48, 28}, 0.99f},
+                    };
+                }
+                return {};
+            }
+        } ocr;
+        ocr.open = &popup_open;
+        ocr.cancel_center = real_cancel;
+
+        petit::FoodVision food;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+        ctx.hud_probe = &hud_probe;
+
+        const auto res = petit::run_auto_eat(ctx, petit::AutoEatConfig{}, /*force_attempt=*/true);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::OvereatDismissed);
+        EXPECT_TRUE(res.overeat_cancelled);
+        EXPECT_EQ(res.attempts, 1);
+        EXPECT_TRUE(hud_probe.calls >= 1);
+        EXPECT_TRUE(!popup_open);
+        // 验证点击的是下方「否」按钮而非上方标题「已經很飽，是否食用？」
+        EXPECT_EQ(tb.clicks.size(), 2u);
+        EXPECT_EQ(tb.clicks[1].x, real_cancel.x);
+        EXPECT_EQ(tb.clicks[1].y, real_cancel.y);
+    }
 }
 
 } // namespace

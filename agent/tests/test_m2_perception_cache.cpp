@@ -505,6 +505,21 @@ void test_ui_lexicon_builtin_and_battle_pass() {
     const auto blk_custom = lex.match_dialogue_blacklist({"确认重建家园？"}, false, "删除，重建家园");
     expect_true(blk_custom.has_value() && *blk_custom == "重建家园",
                 "dialogue blacklist matches custom keyword list");
+
+    // 6. 过饱确认与取消扩充词表（繁简/英文全覆盖，且「否」「no」严格整词防误命中「是否食用」「normal」）。
+    for (const char* kw : {"已经很饱", "已經很飽", "太饱", "太飽", "吃不下", "不需要吃",
+                           "效果覆盖", "效果覆蓋", "体力充沛", "體力充沛", "精力充沛"}) {
+        const std::string msg = std::string("overeat confirm covers ") + kw;
+        expect_true(lex.is_overeat_confirm({kw}), msg.c_str());
+    }
+    for (const char* kw : {"算了", "不了", "暂不", "暫不", "不吃", "不食用", "否",
+                           "关闭", "關閉", "返回", "no", "NO", "not now", "Not Now"}) {
+        const std::string msg = std::string("overeat cancel covers ") + kw;
+        expect_true(lex.is_overeat_cancel(kw), msg.c_str());
+    }
+    expect_true(!lex.is_overeat_cancel("是否食用") && !lex.is_overeat_cancel("是否继续食用") &&
+                    !lex.is_overeat_cancel("normal") && !lex.is_overeat_cancel("cannot"),
+                "overeat cancel short words '否'/'no' never false-match prompt sentences");
 }
 
 void test_ui_lexicon_json_overrides() {

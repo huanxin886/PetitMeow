@@ -313,13 +313,16 @@ PETIT_TEST(FixedFishingEatCircuitBreakerAndOvereatCancel) {
     EXPECT_EQ(res.eat_attempts, petit::kMaxEatAttempts);
     EXPECT_EQ(backend.clicks, petit::kMaxEatAttempts);
 
-    // 2. 过饱确认弹窗：点击吃食后弹出"还不是很饿"与"取消"，自动点取消且不连按二次吃食。
+    // 2. 过饱确认弹窗：点击吃食后弹出"还不是很饿"与"取消"，自动点取消且复核弹窗消失，不连按二次吃食。
     backend.clicks = 0;
     backend.clicked_points.clear();
     int eat_polls = 0;
     LambdaOcrProvider overeat_ocr([&](const petit::ImageView& /*f*/, const petit::Rect& roi) {
         std::vector<petit::OcrHit> hits;
-        if (eat_polls > 0 && roi == mapper.roi("overeat_choice")) {
+        const bool cancel_clicked = std::any_of(
+            backend.clicked_points.begin(), backend.clicked_points.end(),
+            [](const petit::Point& pt) { return std::abs(pt.x - 906) <= 20 && std::abs(pt.y - 433) <= 20; });
+        if (eat_polls > 0 && !cancel_clicked && roi == mapper.roi("overeat_choice")) {
             hits.push_back({"继续食用", {862, 354, 125, 46}, 0.98});
             hits.push_back({"取消", {862, 410, 88, 47}, 0.99});
         }

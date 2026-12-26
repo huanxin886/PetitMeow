@@ -528,7 +528,6 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
         return cap;
     });
     bundle.sctx().dialogue = nullptr;
-    bundle.sctx().is_idle_hud = {};
     bundle.sctx().is_rod_equipped = {};
     services::GuardPolicy policy = services::GuardPolicy::standard();
     policy.exclude_beach_cream = true;
