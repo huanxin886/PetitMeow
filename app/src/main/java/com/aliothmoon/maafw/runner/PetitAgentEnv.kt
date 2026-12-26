@@ -61,6 +61,12 @@ object PetitAgentEnv {
     const val KEY_RUN_ID = "PETIT_RUN_ID"
     /** 全模型统一视觉遥测采图开关：仅当主遥测与二级「帮助我们优化」开关均开启时注入 `"1"`，默认不注入（严格关闭）。 */
     const val KEY_VISION_TELEMETRY_CAPTURE = "PETIT_VISION_TELEMETRY_CAPTURE"
+    /** Shizuku/Root 特权侧动态解析的游戏地图缓存目录候选列表（以 `|` 分隔，避免与 Windows 盘符 `:` 冲突）。 */
+    const val KEY_BPP_CACHE_ROOT = "PETIT_BPP_CACHE_ROOT"
+    /** Shizuku/Root 特权侧动态解析的目标游戏客户端包名。 */
+    const val KEY_GAME_PACKAGE = "PETIT_GAME_PACKAGE"
+    /** Shizuku/Root 特权侧动态解析的目标游戏所在 Android 用户空间 ID（非负整数，如 0 或分身 999）。 */
+    const val KEY_GAME_USER_ID = "PETIT_GAME_USER_ID"
 
     const val LOG_LEVEL_DEBUG = "debug"
     const val LOG_LEVEL_INFO = "info"

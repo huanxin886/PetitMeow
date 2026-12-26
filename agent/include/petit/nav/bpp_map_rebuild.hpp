@@ -221,6 +221,21 @@ Result<std::vector<NavPolygon>> parse_nvdb(std::span<const std::uint8_t> data,
                                            const MapKey* key = nullptr);
 Result<std::vector<std::uint8_t>> read_file_bytes(const std::filesystem::path& path);
 
+// 安全校验 Android 包名格式（仅 [A-Za-z0-9._]、长度 3..128、含至少一个点、无连续点）。
+bool is_valid_android_package_name(std::string_view pkg) noexcept;
+
+// 解析 `PETIT_BPP_CACHE_ROOT`：按 `|` 切分多候选路径（兼容单路径且不误切 Windows 盘符 `:`），去空白并保序去重。
+std::vector<std::filesystem::path> parse_bpp_cache_root_env(std::string_view raw);
+
+// 解析非负 Android 用户空间 ID（0..999999，拒绝负数/注入字符），非法时回退 fallback。
+int parse_android_user_id(std::string_view raw, int fallback = 0) noexcept;
+
+// 从运行时环境 `PETIT_GAME_USER_ID` 解析当前目标游戏所在 Android userId（缺省/非法回退 0）。
+int resolve_game_user_id() noexcept;
+
+// 构造特权缓存同步不可用诊断文案：精确区分纯 Shizuku/shell 身份直读受限与 Root (su) 不可用。
+std::string format_privileged_sync_unavailable_reason(bool is_root_euid, bool has_su);
+
 std::vector<std::filesystem::path> collect_candidate_cache_roots(
     const std::filesystem::path& game_path = {},
     std::string_view android_package = "com.miHoYo.Planet");

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -15,12 +16,58 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/runtime/runtime_env.hpp"
+
 namespace petit::nav::bpp {
 
 namespace {
 
 namespace fs = std::filesystem;
 using namespace detail;
+
+// 优先消费 Kotlin 特权侧动态注入的 `PETIT_BPP_CACHE_ROOT`（支持 `|` 多候选目录），
+// 再合并显式 game_path，最后才以动态 `PETIT_GAME_USER_ID` 对应的固定列表作无注入兜底。
+[[maybe_unused]] std::vector<fs::path> collect_privileged_sync_roots(
+    const fs::path& game_path,
+    std::string_view android_package) {
+    std::vector<fs::path> roots;
+    std::set<std::string> seen;
+    auto push_unique = [&](const fs::path& p) {
+        if (p.empty()) return;
+        const std::string k = path_key(p);
+        if (!k.empty() && seen.insert(k).second) {
+            roots.push_back(p);
+        }
+    };
+
+    if (const auto env_p = common::get_runtime_env("PETIT_BPP_CACHE_ROOT");
+        env_p.has_value() && !env_p->empty()) {
+        for (const auto& candidate : parse_bpp_cache_root_env(*env_p)) {
+            push_unique(candidate);
+        }
+    }
+    if (!game_path.empty()) {
+        std::error_code ec;
+        push_unique(fs::is_regular_file(game_path, ec) ? game_path.parent_path() : game_path);
+    }
+    const std::string pkg =
+        is_valid_android_package_name(android_package) ? std::string(android_package) : std::string{};
+    if (!pkg.empty()) {
+        const int game_uid = resolve_game_user_id();
+        const std::string uid_s = std::to_string(game_uid);
+        push_unique(fs::path("/storage/emulated/" + uid_s + "/Android/data/" + pkg + "/files"));
+        if (game_uid == 0) {
+            push_unique(fs::path("/sdcard/Android/data/" + pkg + "/files"));
+            push_unique(fs::path("/storage/self/primary/Android/data/" + pkg + "/files"));
+        }
+        push_unique(fs::path("/data/media/" + uid_s + "/Android/data/" + pkg + "/files"));
+        if (game_uid == 0) {
+            push_unique(fs::path("/data/data/" + pkg + "/files"));
+        }
+        push_unique(fs::path("/data/user/" + uid_s + "/" + pkg + "/files"));
+    }
+    return roots;
+}
 
 // 无权限列出游戏缓存时，用 root 只拷贝当前 map 的 Navmesh + BTID 文件；
 // 严禁复制游戏私有 mihoyo_sdk_preference.xml 或执行 chmod -R a+rX 放权，
@@ -35,22 +82,14 @@ using namespace detail;
         std::error_code rm_ec;
         fs::remove(destination_root / "mihoyo_sdk_preference.xml", rm_ec);
     }
-    std::vector<fs::path> roots;
-    if (!game_path.empty()) {
-        std::error_code ec;
-        roots.push_back(fs::is_regular_file(game_path, ec) ? game_path.parent_path() : game_path);
+    const bool is_root = is_running_as_root_euid();
+    const bool has_su = has_android_su_binary();
+    if (!is_root && !has_su) {
+        return Result<bool>::failure(format_privileged_sync_unavailable_reason(false, false));
     }
-    const std::string pkg = is_valid_android_package_name(android_package) ? std::string(android_package) : std::string{};
-    if (!pkg.empty()) {
-        for (const char* base : {"/storage/emulated/0/Android/data/",
-                                 "/sdcard/Android/data/",
-                                 "/storage/self/primary/Android/data/",
-                                 "/data/media/0/Android/data/"}) {
-            roots.emplace_back(std::string(base) + pkg + "/files");
-        }
-        roots.emplace_back("/data/data/" + pkg + "/files");
-        roots.emplace_back("/data/user/0/" + pkg + "/files");
-    }
+    const std::string pkg =
+        is_valid_android_package_name(android_package) ? std::string(android_package) : std::string{};
+    const std::vector<fs::path> roots = collect_privileged_sync_roots(game_path, pkg);
     for (const auto& root : roots) {
         const std::string cmd = build_privileged_sync_tree_command(destination_root, root, key);
         if (cmd.empty()) continue;
@@ -60,10 +99,10 @@ using namespace detail;
             return Result<bool>::success(true);
         }
     }
-    return Result<bool>::failure("root/Shizuku 复制通道不可用（su 失败且进程无 shell 身份）");
+    return Result<bool>::failure(format_privileged_sync_unavailable_reason(is_root, has_su));
 }
 
-// 单次 su 批量增量同步指定 scene 下全部地图模板的 Navmesh + BTID，绝不复制敏感 XML 或放权 chmod。
+// 单次特权批量增量同步指定 scene 下全部地图模板的 Navmesh + BTID，绝不复制敏感 XML 或放权 chmod。
 [[maybe_unused]] Result<bool> privileged_sync_scene_caches(const fs::path& destination_root,
                                           int scene,
                                           const fs::path& game_path,
@@ -73,22 +112,14 @@ using namespace detail;
         std::error_code rm_ec;
         fs::remove(destination_root / "mihoyo_sdk_preference.xml", rm_ec);
     }
-    std::vector<fs::path> roots;
-    if (!game_path.empty()) {
-        std::error_code ec;
-        roots.push_back(fs::is_regular_file(game_path, ec) ? game_path.parent_path() : game_path);
+    const bool is_root = is_running_as_root_euid();
+    const bool has_su = has_android_su_binary();
+    if (!is_root && !has_su) {
+        return Result<bool>::failure(format_privileged_sync_unavailable_reason(false, false));
     }
-    const std::string pkg = is_valid_android_package_name(android_package) ? std::string(android_package) : std::string{};
-    if (!pkg.empty()) {
-        for (const char* base : {"/storage/emulated/0/Android/data/",
-                                 "/sdcard/Android/data/",
-                                 "/storage/self/primary/Android/data/",
-                                 "/data/media/0/Android/data/"}) {
-            roots.emplace_back(std::string(base) + pkg + "/files");
-        }
-        roots.emplace_back("/data/data/" + pkg + "/files");
-        roots.emplace_back("/data/user/0/" + pkg + "/files");
-    }
+    const std::string pkg =
+        is_valid_android_package_name(android_package) ? std::string(android_package) : std::string{};
+    const std::vector<fs::path> roots = collect_privileged_sync_roots(game_path, pkg);
     for (const auto& root : roots) {
         const std::string cmd = build_privileged_sync_scene_command(destination_root, root, scene);
         if (cmd.empty()) continue;
@@ -100,7 +131,7 @@ using namespace detail;
             }
         }
     }
-    return Result<bool>::failure("单次批量 su 同步未命中可用缓存");
+    return Result<bool>::failure(format_privileged_sync_unavailable_reason(is_root, has_su));
 }
 
 Result<CacheSnapshot> try_load_manifest_file(const fs::path& destination_root,

@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/sha256.hpp"
 #include "petit/common/vision/uid_mask.hpp"
 #include "petit/image.hpp"
@@ -792,4 +793,76 @@ PETIT_TEST(BppUidHashSummaryMaskedCenterThumbAndDebugTilesCleanup) {
     EXPECT_TRUE(fs::exists(dbg_dir / "nested" / "keep.png"));
     EXPECT_TRUE(fs::exists(island_dir / "overrides" / "user_mask.png"));
     EXPECT_TRUE(fs::exists(island_dir / "overrides" / "user_note.json"));
+}
+
+// 回归：动态缓存环境解析（单路径 & `|` 多候选含 Windows 盘符）、PETIT_GAME_USER_ID 校验与分身路径拼装、
+// 以及纯 Shizuku 无 su 时诊断文案严禁误报 "su 失败"。
+PETIT_TEST(BppDynamicCacheEnvMultiRootsUserIdAndShizukuDiag) {
+    struct EnvResetGuard {
+        ~EnvResetGuard() { petit::common::clear_managed_runtime_env(); }
+    } env_guard;
+
+    // 1. parse_bpp_cache_root_env：单路径 & `|` 分隔多候选，Windows 盘符 `:` 绝不被误切，自动去重与去空段。
+    {
+        const auto single = bpp::parse_bpp_cache_root_env("/storage/emulated/999/Android/data/com.miHoYo.Planet/files");
+        EXPECT_EQ(static_cast<int>(single.size()), 1);
+        EXPECT_EQ(single[0].generic_string(),
+                  std::string("/storage/emulated/999/Android/data/com.miHoYo.Planet/files"));
+
+        const auto multi = bpp::parse_bpp_cache_root_env(
+            "  C:\\Games\\Planet\\files | D:\\SDCard\\Planet\\files | | C:\\Games\\Planet\\files  ");
+        EXPECT_EQ(static_cast<int>(multi.size()), 2);
+        EXPECT_EQ(multi[0].generic_string(), std::string("C:/Games/Planet/files"));
+        EXPECT_EQ(multi[1].generic_string(), std::string("D:/SDCard/Planet/files"));
+    }
+
+    // 2. collect_candidate_cache_roots 消费 `|` 多候选目录（均存在真实 Navmesh/BlockTerrainInfo）。
+    {
+        BppTempDir tmp("multi_env_roots");
+        const fs::path root_a = tmp.path / "root_a";
+        const fs::path root_b = tmp.path / "root_b";
+        fs::create_directories(root_a / "Navmesh");
+        fs::create_directories(root_a / "BlockTerrainInfo");
+        fs::create_directories(root_b / "Navmesh");
+        fs::create_directories(root_b / "BlockTerrainInfo");
+
+        petit::common::set_managed_runtime_env({
+            {"PETIT_BPP_CACHE_ROOT", root_a.string() + "|" + root_b.string()},
+            {"PETIT_GAME_USER_ID", "999"},
+        });
+        const auto roots = bpp::collect_candidate_cache_roots({}, "com.miHoYo.Planet");
+        EXPECT_TRUE(roots.size() >= 2u);
+        EXPECT_EQ(fs::weakly_canonical(roots[0]), fs::weakly_canonical(root_a));
+        EXPECT_EQ(fs::weakly_canonical(roots[1]), fs::weakly_canonical(root_b));
+    }
+
+    // 3. parse_android_user_id 与 PETIT_GAME_USER_ID 合法/非法值校验及分身 shared_prefs 路径拼装。
+    EXPECT_EQ(bpp::parse_android_user_id("0"), 0);
+    EXPECT_EQ(bpp::parse_android_user_id(" 999 "), 999);
+    EXPECT_EQ(bpp::parse_android_user_id(""), 0);
+    EXPECT_EQ(bpp::parse_android_user_id("-1"), 0);
+    EXPECT_EQ(bpp::parse_android_user_id("abc"), 0);
+    EXPECT_EQ(bpp::parse_android_user_id("999;id"), 0);
+    EXPECT_EQ(bpp::parse_android_user_id("1234567"), 0);
+
+    petit::common::set_managed_runtime_env({{"PETIT_GAME_USER_ID", "999"}});
+    EXPECT_EQ(bpp::resolve_game_user_id(), 999);
+    const std::string cmd_u999 = bpp::build_privileged_extract_uid_command("com.miHoYo.Planet");
+    EXPECT_TRUE(cmd_u999.find("/data/user/999/com.miHoYo.Planet/shared_prefs/mihoyo_sdk_preference.xml") !=
+                std::string::npos);
+    EXPECT_TRUE(cmd_u999.find("/data/user/0/") == std::string::npos);
+
+    petit::common::set_managed_runtime_env({{"PETIT_GAME_USER_ID", "bad;uid"}});
+    EXPECT_EQ(bpp::resolve_game_user_id(), 0);
+    const std::string cmd_u0 = bpp::build_privileged_extract_uid_command("com.miHoYo.Planet");
+    EXPECT_TRUE(cmd_u0.find("/data/user/0/com.miHoYo.Planet/shared_prefs/mihoyo_sdk_preference.xml") !=
+                std::string::npos);
+
+    // 4. 纯 Shizuku（非 Root 且无 su 二进制）诊断文案严禁误报 "su 失败"，须清晰区分权限与通道。
+    const std::string shizuku_msg = bpp::format_privileged_sync_unavailable_reason(false, false);
+    EXPECT_TRUE(shizuku_msg.find("su 失败") == std::string::npos);
+    EXPECT_TRUE(shizuku_msg.find("Shizuku") != std::string::npos);
+    const std::string root_msg = bpp::format_privileged_sync_unavailable_reason(true, false);
+    EXPECT_TRUE(root_msg.find("Root") != std::string::npos);
+    EXPECT_TRUE(root_msg.find("su 失败") == std::string::npos);
 }

@@ -32,6 +32,7 @@
 
 #if defined(__ANDROID__)
 #include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 #include "petit/common/io/atomic_file.hpp"
@@ -423,26 +424,6 @@ bool path_overlaps(const fs::path& a, const fs::path& b) {
     return na.rfind(nb, 0) == 0 || nb.rfind(na, 0) == 0;
 }
 
-bool is_valid_android_package_name(std::string_view pkg) noexcept {
-    if (pkg.size() < 3u || pkg.size() > 128u) return false;
-    if (pkg.front() == '.' || pkg.back() == '.') return false;
-    bool has_dot = false;
-    bool prev_dot = false;
-    for (const char ch : pkg) {
-        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '.';
-        if (!ok) return false;
-        if (ch == '.') {
-            if (prev_dot) return false;
-            has_dot = true;
-            prev_dot = true;
-        } else {
-            prev_dot = false;
-        }
-    }
-    return has_dot;
-}
-
 bool is_sensitive_sdk_prefs_path(const fs::path& path) {
     if (path.empty()) return false;
     const std::string low = petit::common::to_lower_ascii(path.generic_string());
@@ -472,25 +453,62 @@ std::string shell_quote(std::string_view text) {
 }
 
 #if defined(__ANDROID__)
+bool is_running_as_root_euid() noexcept {
+    return ::geteuid() == 0;
+}
+
+bool has_android_su_binary() noexcept {
+    static constexpr std::array<const char*, 6> kSuPaths = {
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/vendor/bin/su",
+        "/su/bin/su",
+        "/debug_ramdisk/su",
+    };
+    for (const char* path : kSuPaths) {
+        if (::access(path, X_OK) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 Result<bool> run_su_shell(const std::string& command) {
-    const std::string full = "su -c " + shell_quote(command) + " >/dev/null 2>&1";
+    if (command.empty()) {
+        return Result<bool>::failure("特权复制命令为空");
+    }
+    const bool is_root = is_running_as_root_euid();
+    if (!is_root && !has_android_su_binary()) {
+        return Result<bool>::failure(format_privileged_sync_unavailable_reason(false, false));
+    }
+    // Root 进程（--preserve-root, euid==0）直接走受控 sh -c，避免多余 su 嵌套；
+    // 仅非 Root 且系统存在可执行 su 二进制时才经 su -c 提权。
+    const std::string full =
+        (is_root ? "sh -c " : "su -c ") + shell_quote(command) + " >/dev/null 2>&1";
     errno = 0;
     const int rc = std::system(full.c_str());
     if (rc == 0) return Result<bool>::success(true);
-    std::string msg = "su 复制通道失败 (rc=" + std::to_string(rc) + ")";
+    std::string msg = std::string(is_root ? "Root sh 复制通道失败 (rc=" : "su 复制通道失败 (rc=") +
+                      std::to_string(rc) + ")";
     if (errno != 0) msg += "：" + std::string(std::strerror(errno));
     return Result<bool>::failure(std::move(msg));
 }
 
 Result<std::string> run_su_shell_capture(const std::string& command) {
     if (command.empty()) {
-        return Result<std::string>::failure("su 读取命令为空");
+        return Result<std::string>::failure("特权读取命令为空");
     }
-    const std::string full = "su -c " + shell_quote(command) + " 2>/dev/null";
+    const bool is_root = is_running_as_root_euid();
+    if (!is_root && !has_android_su_binary()) {
+        return Result<std::string>::failure(format_privileged_sync_unavailable_reason(false, false));
+    }
+    const std::string full =
+        (is_root ? "sh -c " : "su -c ") + shell_quote(command) + " 2>/dev/null";
     errno = 0;
     std::FILE* pipe = ::popen(full.c_str(), "r");
     if (pipe == nullptr) {
-        std::string msg = "su 管道启动失败";
+        std::string msg = is_root ? "Root sh 管道启动失败" : "su 管道启动失败";
         if (errno != 0) msg += "：" + std::string(std::strerror(errno));
         return Result<std::string>::failure(std::move(msg));
     }
@@ -506,15 +524,25 @@ Result<std::string> run_su_shell_capture(const std::string& command) {
     if (rc != -1 && WIFEXITED(rc) && WEXITSTATUS(rc) == 0) {
         return Result<std::string>::success(std::move(out));
     }
-    return Result<std::string>::failure("su 管道提取失败 (rc=" + std::to_string(rc) + ")");
+    return Result<std::string>::failure(
+        std::string(is_root ? "Root sh 管道提取失败 (rc=" : "su 管道提取失败 (rc=") +
+        std::to_string(rc) + ")");
 }
 #else
+bool is_running_as_root_euid() noexcept {
+    return false;
+}
+
+bool has_android_su_binary() noexcept {
+    return false;
+}
+
 Result<bool> run_su_shell(const std::string&) {
-    return Result<bool>::failure("宿主机无 Android su 复制通道");
+    return Result<bool>::failure("宿主机无 Android 特权复制通道");
 }
 
 Result<std::string> run_su_shell_capture(const std::string&) {
-    return Result<std::string>::failure("宿主机无 Android su 读取通道");
+    return Result<std::string>::failure("宿主机无 Android 特权读取通道");
 }
 #endif
 
@@ -656,6 +684,101 @@ bool write_snapshot_manifests_for_sets(const fs::path& destination_root,
 
 // --------------------------- discovery / snapshot ---------------------------
 
+bool is_valid_android_package_name(std::string_view pkg) noexcept {
+    if (pkg.size() < 3u || pkg.size() > 128u) return false;
+    if (pkg.front() == '.' || pkg.back() == '.') return false;
+    bool has_dot = false;
+    bool prev_dot = false;
+    for (const char ch : pkg) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '.';
+        if (!ok) return false;
+        if (ch == '.') {
+            if (prev_dot) return false;
+            has_dot = true;
+            prev_dot = true;
+        } else {
+            prev_dot = false;
+        }
+    }
+    return has_dot;
+}
+
+std::vector<fs::path> parse_bpp_cache_root_env(std::string_view raw) {
+    std::vector<fs::path> out;
+    std::set<std::string> seen;
+    auto trim = [](std::string_view sv) -> std::string_view {
+        std::size_t b = 0;
+        while (b < sv.size() && (sv[b] == ' ' || sv[b] == '\t' || sv[b] == '\r' || sv[b] == '\n')) {
+            ++b;
+        }
+        std::size_t e = sv.size();
+        while (e > b && (sv[e - 1] == ' ' || sv[e - 1] == '\t' || sv[e - 1] == '\r' || sv[e - 1] == '\n')) {
+            --e;
+        }
+        return sv.substr(b, e - b);
+    };
+    // 仅以 `|` 切分多候选路径，确保 Windows 盘符 `C:\...` 与单路径值零破坏。
+    std::size_t start = 0;
+    while (start <= raw.size()) {
+        const std::size_t sep = raw.find('|', start);
+        const std::string_view token =
+            (sep == std::string_view::npos) ? raw.substr(start) : raw.substr(start, sep - start);
+        const std::string_view clean = trim(token);
+        if (!clean.empty()) {
+            const fs::path p(clean);
+            const std::string key = path_key(p);
+            if (!key.empty() && seen.insert(key).second) {
+                out.push_back(p);
+            }
+        }
+        if (sep == std::string_view::npos) break;
+        start = sep + 1u;
+    }
+    return out;
+}
+
+int parse_android_user_id(std::string_view raw, int fallback) noexcept {
+    std::size_t b = 0;
+    while (b < raw.size() && (raw[b] == ' ' || raw[b] == '\t' || raw[b] == '\r' || raw[b] == '\n')) {
+        ++b;
+    }
+    std::size_t e = raw.size();
+    while (e > b && (raw[e - 1] == ' ' || raw[e - 1] == '\t' || raw[e - 1] == '\r' || raw[e - 1] == '\n')) {
+        --e;
+    }
+    const std::string_view clean = raw.substr(b, e - b);
+    if (clean.empty() || clean.size() > 6u) {
+        return fallback;
+    }
+    int value = 0;
+    for (const char ch : clean) {
+        if (ch < '0' || ch > '9') {
+            return fallback;
+        }
+        value = value * 10 + (ch - '0');
+    }
+    return value;
+}
+
+int resolve_game_user_id() noexcept {
+    if (const auto raw = common::get_runtime_env("PETIT_GAME_USER_ID");
+        raw.has_value() && !raw->empty()) {
+        return parse_android_user_id(*raw, 0);
+    }
+    return 0;
+}
+
+std::string format_privileged_sync_unavailable_reason(bool is_root_euid, bool has_su) {
+    if (is_root_euid) {
+        return "Root 进程内同步未命中可用游戏缓存";
+    }
+    if (!has_su) {
+        return "进程内直读（Shizuku/shell 身份）受限，且设备无可用 Root (su) 通道";
+    }
+    return "进程内直读受限，且 Root (su) 同步未命中可用游戏缓存";
+}
+
 std::vector<fs::path> collect_candidate_cache_roots(const fs::path& game_path,
                                                      std::string_view android_package) {
     std::vector<fs::path> roots;
@@ -720,20 +843,24 @@ std::vector<fs::path> collect_candidate_cache_roots(const fs::path& game_path,
 #endif
     if (const auto env_p = common::get_runtime_env("PETIT_BPP_CACHE_ROOT");
         env_p.has_value() && !env_p->empty()) {
-        add_if_has_navmesh(fs::path(*env_p));
+        for (const auto& candidate : parse_bpp_cache_root_env(*env_p)) {
+            add_if_has_navmesh(candidate);
+        }
     }
     if (!android_package.empty()) {
         const std::string pkg(android_package);
-        for (const char* base : {"/storage/emulated/0/Android/data/",
-                                 "/sdcard/Android/data/",
-                                 "/storage/self/primary/Android/data/"}) {
-            add_if_has_navmesh(fs::path(std::string(base) + pkg + "/files"));
+        const int game_uid = resolve_game_user_id();
+        const std::string uid_s = std::to_string(game_uid);
+        add_if_has_navmesh(fs::path("/storage/emulated/" + uid_s + "/Android/data/" + pkg + "/files"));
+        if (game_uid == 0) {
+            add_if_has_navmesh(fs::path("/sdcard/Android/data/" + pkg + "/files"));
+            add_if_has_navmesh(fs::path("/storage/self/primary/Android/data/" + pkg + "/files"));
+            add_if_has_navmesh(fs::path("/data/data/" + pkg + "/files"));
         }
-        add_if_has_navmesh(fs::path("/data/data/" + pkg + "/files"));
-        add_if_has_navmesh(fs::path("/data/user/0/" + pkg + "/files"));
-        add_if_has_navmesh(fs::path("/data/user_de/0/" + pkg + "/files"));
-        // root / SELinux 上下文下可见的 FUSE 后端路径（与 /storage/emulated/0 同一存储）。
-        add_if_has_navmesh(fs::path("/data/media/0/Android/data/" + pkg + "/files"));
+        add_if_has_navmesh(fs::path("/data/user/" + uid_s + "/" + pkg + "/files"));
+        add_if_has_navmesh(fs::path("/data/user_de/" + uid_s + "/" + pkg + "/files"));
+        // root / SELinux 上下文下可见的 FUSE 后端路径（按实际 game_uid 映射，避免分身误读 user 0）。
+        add_if_has_navmesh(fs::path("/data/media/" + uid_s + "/Android/data/" + pkg + "/files"));
     }
     if (!game_path.empty()) {
         std::error_code ec;
@@ -797,12 +924,16 @@ std::string build_privileged_extract_uid_command(std::string_view android_packag
         return {};
     }
     const std::string pkg(android_package);
+    const int game_uid = resolve_game_user_id();
+    const std::string uid_s = std::to_string(game_uid);
     // 严格只读管道：不落盘、不 cp、不 chmod，仅用 POSIX awk 提取 4 个候选键中的 5-16 位纯数字 UID 到 stdout。
     // 八进制 \076 / \074 对应 '>' / '<'，避免命令字符串出现重定向符，且完全兼容 Android toybox/busybox/nawk。
     std::ostringstream cmd;
-    cmd << "for P in "
-        << shell_quote("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << " "
-        << shell_quote("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << "; do "
+    cmd << "for P in ";
+    if (game_uid == 0) {
+        cmd << shell_quote("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << " ";
+    }
+    cmd << shell_quote("/data/user/" + uid_s + "/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << "; do "
         << "if [ -f \"$P\" ] && [ ! -L \"$P\" ]; then "
         << "awk 'BEGIN{k[1]=\"uid_for_jpush\";k[2]=\"last_login_uid\";k[3]=\"current_uid\";k[4]=\"account_uid\"} "
         << "{for(i=1;i<=4;i++){if(f[i]!=\"\")continue;n=\"name=\\\"\"k[i]\"\\\"\";p=index($0,n);if(p==0)continue;"
@@ -943,8 +1074,12 @@ std::string resolve_active_account_uid(const fs::path& snapshot_root,
     }
     if (is_valid_android_package_name(android_package)) {
         const std::string pkg(android_package);
-        xml_candidates.emplace_back("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml");
-        xml_candidates.emplace_back("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml");
+        const int game_uid = resolve_game_user_id();
+        const std::string uid_s = std::to_string(game_uid);
+        if (game_uid == 0) {
+            xml_candidates.emplace_back("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml");
+        }
+        xml_candidates.emplace_back("/data/user/" + uid_s + "/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml");
     }
     for (const auto& xp : xml_candidates) {
         if (const std::string u = try_xml_file(xp); !u.empty()) {

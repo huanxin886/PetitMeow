@@ -19,9 +19,11 @@
 
 #include "petit/common/io/atomic_file.hpp"
 #include "petit/common/io/dir_quota.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/vision/uid_mask.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/bpp_map_rebuild.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/nav/voxel_detector.hpp"
 #include "petit/nav/woodcut_orchard.hpp"
@@ -306,14 +308,18 @@ int score_package_cache_presence(const std::string& pkg,
             check_prefs_xml(root / "data" / "user" / "0" / pkg / "shared_prefs" / "mihoyo_sdk_preference.xml");
         }
     } else {
-        check_files_dir(fs::path("/storage/emulated/0/Android/data/" + pkg + "/files"));
-        check_files_dir(fs::path("/sdcard/Android/data/" + pkg + "/files"));
-        check_files_dir(fs::path("/data/media/0/Android/data/" + pkg + "/files"));
-        check_files_dir(fs::path("/data/data/" + pkg + "/files"));
-        check_files_dir(fs::path("/data/user/0/" + pkg + "/files"));
-        check_files_dir(fs::path("/data/user_de/0/" + pkg + "/files"));
-        check_prefs_xml(fs::path("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml"));
-        check_prefs_xml(fs::path("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml"));
+        const int game_uid = bpp::resolve_game_user_id();
+        const std::string uid_s = std::to_string(game_uid);
+        check_files_dir(fs::path("/storage/emulated/" + uid_s + "/Android/data/" + pkg + "/files"));
+        check_files_dir(fs::path("/data/media/" + uid_s + "/Android/data/" + pkg + "/files"));
+        check_files_dir(fs::path("/data/user/" + uid_s + "/" + pkg + "/files"));
+        check_files_dir(fs::path("/data/user_de/" + uid_s + "/" + pkg + "/files"));
+        check_prefs_xml(fs::path("/data/user/" + uid_s + "/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml"));
+        if (game_uid == 0) {
+            check_files_dir(fs::path("/sdcard/Android/data/" + pkg + "/files"));
+            check_files_dir(fs::path("/data/data/" + pkg + "/files"));
+            check_prefs_xml(fs::path("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml"));
+        }
     }
     return best;
 }
@@ -327,6 +333,17 @@ std::vector<std::string> build_bpp_candidate_packages(
     const std::string normalized = normalize_android_package_name(configured_package);
     if (!normalized.empty()) {
         return {normalized};
+    }
+
+    // 配置包名为空时，优先消费特权进程动态探测注入的 PETIT_GAME_PACKAGE（经安全包名校验），
+    // 再按目录存在度回落原有三服包名作为兜底。
+    std::string env_pkg;
+    if (const auto raw_env = common::get_runtime_env("PETIT_GAME_PACKAGE");
+        raw_env.has_value() && !raw_env->empty()) {
+        const std::string cand = normalize_android_package_name(*raw_env);
+        if (bpp::is_valid_android_package_name(cand)) {
+            env_pkg = cand;
+        }
     }
 
     static constexpr std::array<std::string_view, 3> kDefaultOrder = {
@@ -345,9 +362,13 @@ std::vector<std::string> build_bpp_candidate_packages(
         return a.first > b.first;
     });
     std::vector<std::string> out;
-    out.reserve(scored.size());
+    out.reserve(scored.size() + (env_pkg.empty() ? 0u : 1u));
+    if (!env_pkg.empty()) {
+        out.push_back(env_pkg);
+    }
     for (auto& [score, pkg] : scored) {
         (void)score;
+        if (!env_pkg.empty() && pkg == env_pkg) continue;
         out.push_back(std::move(pkg));
     }
     return out;

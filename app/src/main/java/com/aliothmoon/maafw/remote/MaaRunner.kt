@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.maa.PetitInProcAgentLoader
 import com.aliothmoon.maafw.maa.PetitInProcAgentSession
 import com.aliothmoon.maafw.remote.internal.BackgroundDisplay
+import com.aliothmoon.maafw.remote.internal.GameCachePathResolver
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
 import com.aliothmoon.maafw.remote.internal.PrivilegedCoroutineGuard
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
@@ -1168,6 +1169,34 @@ class MaaRunner(
         val agentPiEnv = buildMap {
             putAll(payload.piEnv)
             put(AgentResultChannel.ENV_RESULT_DIR, resultDir.absolutePath)
+            // Shizuku/Root 特权进程侧动态解析 (packageName, userId, storageRoot) 三元组，
+            // 避免 C++ 侧依赖硬编码 user 0 或静态路径；显式外部覆写优先级高于动态探测。
+            val resolvedCache = runCatching {
+                GameCachePathResolver.resolve(
+                    watchdogPackage = com.aliothmoon.maafw.remote.internal.AppWatchdog.targetPackage,
+                    configuredPackage = GameCachePathResolver.extractConfiguredPackage(payload.piEnv, payload.tasks),
+                )
+            }.onFailure {
+                Ln.w("MaaRunner: GameCachePathResolver degraded safely: ${it.message}")
+            }.getOrNull()
+            if (resolvedCache != null) {
+                if (resolvedCache.cacheRoots.isNotEmpty() && get(PetitAgentEnv.KEY_BPP_CACHE_ROOT).isNullOrBlank()) {
+                    put(
+                        PetitAgentEnv.KEY_BPP_CACHE_ROOT,
+                        resolvedCache.cacheRoots.joinToString(GameCachePathResolver.CACHE_ROOT_SEPARATOR),
+                    )
+                }
+                if (!resolvedCache.packageName.isNullOrBlank() && get(PetitAgentEnv.KEY_GAME_PACKAGE).isNullOrBlank()) {
+                    put(PetitAgentEnv.KEY_GAME_PACKAGE, resolvedCache.packageName)
+                }
+                if (resolvedCache.userId >= 0 && get(PetitAgentEnv.KEY_GAME_USER_ID).isNullOrBlank()) {
+                    put(PetitAgentEnv.KEY_GAME_USER_ID, resolvedCache.userId.toString())
+                }
+                Ln.i(
+                    "MaaRunner: resolved game cache env pkg=${resolvedCache.packageName ?: "none"} " +
+                        "userId=${resolvedCache.userId} roots=${resolvedCache.cacheRoots.size}",
+                )
+            }
         }
         val started = mutableListOf<ActiveAgent>()
         payload.agents.forEachIndexed { index, agent ->

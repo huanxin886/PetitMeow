@@ -11,6 +11,7 @@
 #include "petit/coastal/mobile_cast_controller.hpp"
 #include "petit/coastal/smooth_turn_servo.hpp"
 #include "petit/coastal/tongs_catch_detector.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
@@ -754,6 +755,23 @@ PETIT_TEST(v9_bpp_package_normalization_and_multiserver_autodetect) {
         petit::nav::build_bpp_candidate_packages("com.custom.planet/com.custom.Main", {}, {tmp_root});
     EXPECT_EQ(static_cast<int>(explicit_cands.size()), 1);
     EXPECT_EQ(explicit_cands[0], std::string("com.custom.planet"));
+
+    // 3e. 配置包名为空时优先消费合法 PETIT_GAME_PACKAGE 并保留三服兜底；非法值须被拒绝回落默认序。
+    {
+        struct EnvGuard {
+            ~EnvGuard() { petit::common::clear_managed_runtime_env(); }
+        } env_guard;
+
+        petit::common::set_managed_runtime_env({{"PETIT_GAME_PACKAGE", "com.miHoYo.Planet.bilibili/Main"}});
+        const auto env_cands = petit::nav::build_bpp_candidate_packages("", {}, {tmp_root});
+        EXPECT_EQ(static_cast<int>(env_cands.size()), 3);
+        EXPECT_EQ(env_cands[0], std::string("com.miHoYo.Planet.bilibili"));
+
+        petit::common::set_managed_runtime_env({{"PETIT_GAME_PACKAGE", "com.evil;rm -rf /"}});
+        const auto bad_env_cands = petit::nav::build_bpp_candidate_packages("", {}, {tmp_root});
+        EXPECT_EQ(static_cast<int>(bad_env_cands.size()), 3);
+        EXPECT_EQ(bad_env_cands[0], std::string("com.HoYoverse.Planet"));
+    }
 
     fs::remove_all(tmp_root, ec);
 }
