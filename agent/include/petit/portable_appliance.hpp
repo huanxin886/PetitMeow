@@ -16,6 +16,8 @@
 
 namespace petit {
 
+class BackpackItemRecognizer;
+
 enum class ApplianceKind {
     Any = 0,
     CookingStation,
@@ -107,10 +109,19 @@ bool is_backpack_slot_occupied(const ImageView& frame_bgr,
                                int col,
                                int row);
 
+// 计算 4x8 背包网格指定格位以图标中心为基准的 66x66 无畸变正方形裁剪框。
+Rect portable_appliance_slot_crop_rect(const CoordMapper& mapper,
+                                       int col,
+                                       int row,
+                                       int frame_w,
+                                       int frame_h) noexcept;
+
 // ---- 运行时主入口与 RAII 兜底回收 ----
 
-PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
-                                                  const PortableApplianceConfig& cfg = {});
+PortableApplianceResult deploy_portable_appliance(
+    TaskContext& ctx,
+    const PortableApplianceConfig& cfg = {},
+    const BackpackItemRecognizer* recognizer_override = nullptr);
 
 PortableApplianceResult stow_portable_appliance(TaskContext& ctx,
                                                 const PortableApplianceConfig& cfg = {});

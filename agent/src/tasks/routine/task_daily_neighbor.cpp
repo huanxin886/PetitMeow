@@ -8,8 +8,10 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/common/runtime/task_profile.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/dialogue_detector.hpp"
@@ -17,6 +19,7 @@
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/resident_catalog.hpp"
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/services/overlay_guard.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -1204,13 +1207,216 @@ bool try_send_selected_gift(TaskContext& ctx,
     return false;
 }
 
+std::string gift_category_to_bpp_tab(DailyNeighborGiftCategory cat) {
+    switch (cat) {
+        case DailyNeighborGiftCategory::Consumables:
+            return "Consumables";
+        case DailyNeighborGiftCategory::Creatures:
+            return "Creatures";
+        case DailyNeighborGiftCategory::Furniture:
+            return "Furniture";
+        case DailyNeighborGiftCategory::Clothing:
+            return "Clothes";
+        case DailyNeighborGiftCategory::Other:
+            return "Other";
+        case DailyNeighborGiftCategory::Materials:
+        case DailyNeighborGiftCategory::Auto:
+        default:
+            // 材料栏跨越 Planting 与 Other 两个原型库页签，留空不做单一 tab 过滤。
+            return {};
+    }
+}
+
+bool gift_text_matches_item(std::string_view candidate,
+                            std::string_view target,
+                            const BackpackPrototypeBank* bank) {
+    if (candidate.empty() || target.empty()) return false;
+    if (candidate == target || candidate.find(target) != std::string::npos) return true;
+    return bank != nullptr && bank->names_match(candidate, target);
+}
+
+bool gift_text_matches_tag(std::string_view candidate,
+                           std::string_view tag,
+                           const BackpackPrototypeBank* bank) {
+    if (candidate.empty() || tag.empty()) return false;
+    if (candidate.find(tag) != std::string::npos) return true;
+    if (bank != nullptr) {
+        const std::string resolved = bank->resolve_alias(candidate);
+        if (!resolved.empty() && resolved != candidate && resolved.find(tag) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+GiftCardScore score_gift_texts_for_neighbor(std::string_view neighbor_name,
+                                            const std::vector<std::string>& texts,
+                                            const std::vector<std::string>& user_preferred_items,
+                                            bool prefer_favorite,
+                                            const BackpackPrototypeBank* bank) {
+    GiftCardScore res{};
+    if (texts.empty()) return res;
+
+    // 1. 用户显式自选物品列表始终最高优先级（tier=3）。
+    for (const std::string& pref : user_preferred_items) {
+        if (pref.empty()) continue;
+        for (const std::string& t : texts) {
+            if (gift_text_matches_item(t, pref, bank)) {
+                res.tier = 3;
+                res.score = 1000;
+                res.matched_reason = "自选:" + pref;
+                return res;
+            }
+        }
+    }
+
+    const auto pref_opt = lookup_neighbor_gift_preference(neighbor_name);
+    if (!pref_opt.has_value()) {
+        return res;
+    }
+
+    // 2. 命中友邻讨厌/忌口标签或类别 -> 硬跳过（tier=-1）。
+    for (std::string_view bad : pref_opt->disliked_tags) {
+        if (bad.empty()) continue;
+        for (const std::string& t : texts) {
+            if (gift_text_matches_tag(t, bad, bank)) {
+                res.tier = -1;
+                res.score = -1000;
+                res.matched_reason = "忌口:" + std::string(bad);
+                return res;
+            }
+        }
+    }
+
+    if (!prefer_favorite) {
+        return res;
+    }
+
+    // 3. 命中友邻最爱物品（tier=2）。
+    for (std::string_view fav : pref_opt->favorite_items) {
+        if (fav.empty()) continue;
+        for (const std::string& t : texts) {
+            if (gift_text_matches_item(t, fav, bank)) {
+                res.tier = 2;
+                res.score = 200;
+                res.matched_reason = "最爱:" + std::string(fav);
+                return res;
+            }
+        }
+    }
+
+    // 4. 命中友邻喜爱标签（tier=1，多标签叠加加分）。
+    int liked_hits = 0;
+    std::string first_tag;
+    for (std::string_view tag : pref_opt->liked_tags) {
+        if (tag.empty()) continue;
+        for (const std::string& t : texts) {
+            if (gift_text_matches_tag(t, tag, bank)) {
+                ++liked_hits;
+                if (first_tag.empty()) first_tag = std::string(tag);
+                break;
+            }
+        }
+    }
+    if (liked_hits > 0) {
+        res.tier = 1;
+        res.score = liked_hits * 50;
+        res.matched_reason = "喜爱标签:" + first_tag;
+    }
+    return res;
+}
+
+GiftCardScore score_gift_card_with_bank(std::string_view neighbor_name,
+                                        const std::vector<OcrHit>& card_hits,
+                                        const std::vector<std::string>& user_preferred_items,
+                                        bool prefer_favorite,
+                                        const BackpackPrototypeBank* bank) {
+    static constexpr std::array<std::string_view, 6> kMeta = {
+        "赠送", "送出", "拥有", "数量", "背包", "喜好清单",
+    };
+
+    std::vector<std::string> texts;
+    texts.reserve(card_hits.size());
+    for (const auto& h : card_hits) {
+        const std::string clean = trim_name_ws(h.text);
+        if (clean.empty() || common::contains_any(clean, kMeta)) continue;
+        texts.push_back(clean);
+    }
+    return score_gift_texts_for_neighbor(neighbor_name, texts, user_preferred_items, prefer_favorite, bank);
+}
+
+// 赠礼品质安全护栏：
+// 1. 炫彩（Radiant 或 rarity_probs[4] >= 0.25）永久拦截，严禁误送；
+// 2. 金品（Gold）仅在明确命中用户自选白名单（preferred_gift_names）时放行，其余一律跳过。
+bool is_gift_prediction_rarity_blocked(const BackpackSlotPrediction& pred,
+                                       const std::vector<std::string>& whitelisted_preferred_items,
+                                       const BackpackPrototypeBank* bank,
+                                       bool allow_uncertain_gold_for_custom_pass) {
+    if (pred.is_empty()) return false;
+    if (pred.rarity == BackpackItemRarity::Radiant || pred.rarity_probs[4] >= 0.25f) {
+        return true;
+    }
+    if (pred.rarity == BackpackItemRarity::Gold) {
+        if (pred.is_high_confidence()) {
+            for (const std::string& pref : whitelisted_preferred_items) {
+                if (gift_text_matches_item(pred.canonical_name, pref, bank)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return !(allow_uncertain_gold_for_custom_pass && !whitelisted_preferred_items.empty());
+    }
+    return false;
+}
+
+std::optional<std::vector<BackpackSlotPrediction>> scan_gift_page_with_model(
+    const ImageView& page_frame,
+    const CoordMapper& mapper,
+    const BackpackItemRecognizer* bp,
+    DailyNeighborGiftCategory tab) {
+    if (bp == nullptr || !bp->ready() || bp->circuit_open() || page_frame.empty()) {
+        return std::nullopt;
+    }
+    std::vector<Rect> rois;
+    rois.reserve(16u);
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            const Point slot_720 = gift_grid_slot_center_720(r, c);
+            if (!gift_slot_looks_non_empty(page_frame, mapper, slot_720)) {
+                // 淡黄星形空槽传入空 Rect，scan_slots 直接返回 Empty 跳过推理，同时保持 16 槽下标对齐。
+                rois.push_back(Rect{});
+                continue;
+            }
+            rois.push_back(detail::map_720(mapper,
+                                           static_cast<double>(slot_720.x) - 32.0,
+                                           static_cast<double>(slot_720.y) - 32.0,
+                                           64.0,
+                                           64.0)
+                               .clamped(page_frame.width(), page_frame.height()));
+        }
+    }
+    BackpackScanOptions scan_opts{};
+    scan_opts.tab = gift_category_to_bpp_tab(tab);
+    scan_opts.exclude_cards = true;
+    scan_opts.skip_empty_check = true;
+    auto preds = bp->scan_slots(page_frame, rois, scan_opts);
+    if (!preds.has_value() || preds->size() != 16u) {
+        return std::nullopt;
+    }
+    return preds;
+}
+
+} // namespace
+
 // 执行「每日送礼」：进入赠礼界面，支持多页背包下滑翻页检索；
-// 优先级：用户自选物品 > 友邻最爱物品 > 友邻喜爱标签 > 中立安全回退，硬跳过友邻忌口/讨厌物品，
+// 优先级：用户自选物品 > 友邻最爱物品 > 友邻喜爱标签 > 中立安全回退，硬跳过友邻忌口/讨厌物品与炫彩/非白名单金品，
 // 若仍遇隐藏拒收（自动退回赠礼页），自动记录并换下一安全候选继续尝试。
 bool execute_neighbor_daily_gift(TaskContext& ctx,
                                  std::string_view target_name,
                                  const DailyNeighborConfig& cfg,
-                                 const std::vector<OcrHit>& submenu_hits) {
+                                 const std::vector<OcrHit>& submenu_hits,
+                                 const BackpackItemRecognizer* recognizer_override) {
     std::optional<OcrHit> gift_entry;
     for (const auto& h : submenu_hits) {
         if (is_gift_entry_choice(h.text)) {
@@ -1242,6 +1448,12 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
         detail::emit_warn(ctx, "每日友邻：未能进入「赠礼」背包界面");
         return false;
     }
+
+    const BackpackItemRecognizer* bp = recognizer_override;
+    if (bp == nullptr && ctx.coastal_ai != nullptr) {
+        bp = ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver);
+    }
+    const BackpackPrototypeBank* bank = (bp != nullptr && bp->bank_ready()) ? &bp->bank() : nullptr;
 
     const Rect card_roi = detail::map_720(*ctx.mapper, 500.0, 165.0, 300.0, 370.0);
     const Rect grid_roi = detail::map_720(*ctx.mapper, 830.0, 80.0, 340.0, 315.0);
@@ -1281,7 +1493,12 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
         return diff >= 3.0;
     };
 
-    auto send_recorded_slot_on_current_page = [&](const BestCandidate& cand, Image& page_frame) -> bool {
+    auto send_recorded_slot_on_current_page =
+        [&](const BestCandidate& cand,
+            const std::vector<std::string>& pass_preferred_items,
+            Image& page_frame,
+            bool* out_rejected = nullptr) -> bool {
+        if (out_rejected != nullptr) *out_rejected = false;
         const Point slot_720 = gift_grid_slot_center_720(cand.row, cand.col);
         const Point slot_pt = detail::map_pt_720(
             *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
@@ -1292,15 +1509,60 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
         const auto chits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
         const auto send_hit = detail::find_ocr_any(chits, {"赠送", "送出"});
         if (!send_hit.has_value()) return false;
+        const std::string card_title = extract_gift_card_title(chits);
+        if (!card_title.empty() && rejected_titles.count(card_title) > 0) return false;
+        // 二次安全带：即便模型命中也复核弹窗 OCR，硬拦截仅在详情标签中出现的友邻忌口。
+        const GiftCardScore ocr_sc = score_gift_card_with_bank(
+            target_name, chits, pass_preferred_items, cfg.prefer_favorite_gift, bank);
+        if (ocr_sc.tier < 0) {
+            if (!cand.title.empty()) rejected_titles.insert(cand.title);
+            if (!card_title.empty()) rejected_titles.insert(card_title);
+            return false;
+        }
         bool rejected = false;
         if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
+            const std::string& reason = !cand.score.matched_reason.empty()
+                                            ? cand.score.matched_reason
+                                            : ocr_sc.matched_reason;
             detail::emit_info(ctx, "每日友邻：已向「" + std::string(target_name) + "」赠送" +
-                                       (cand.score.matched_reason.empty() ? "物品" : ("（" + cand.score.matched_reason + "）")));
+                                       (reason.empty() ? "物品" : ("（" + reason + "）")));
             return true;
         }
-        if (rejected && !cand.title.empty()) {
-            rejected_titles.insert(cand.title);
+        if (rejected) {
+            if (out_rejected != nullptr) *out_rejected = true;
+            if (!cand.title.empty()) rejected_titles.insert(cand.title);
+            if (!card_title.empty()) rejected_titles.insert(card_title);
             detail::emit_info(ctx, "每日友邻：友邻「" + std::string(target_name) + "」拒收当前物品，自动更换候选");
+        }
+        return false;
+    };
+
+    auto probe_pass0_slot_legacy = [&](int r, int c, Image& page_frame) -> bool {
+        if (total_slots_checked >= kMaxGiftSlotsPerVisit) return false;
+        const Point slot_720 = gift_grid_slot_center_720(r, c);
+        if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) return false;
+        ++total_slots_checked;
+        const Point slot_pt = detail::map_pt_720(
+            *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
+        if (!ctx.touch->click(slot_pt.x, slot_pt.y)) return false;
+        sleep_interruptible(ctx, 0.55);
+        auto cc = ctx.frames->capture();
+        if (!cc.ok() || cc.value.empty()) return false;
+        const auto card_hits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
+        const auto send_hit = detail::find_ocr_any(card_hits, {"赠送", "送出"});
+        if (!send_hit.has_value()) return false;
+        const std::string title = extract_gift_card_title(card_hits);
+        if (!title.empty() && rejected_titles.count(title) > 0) return false;
+        const GiftCardScore sc = score_gift_card_with_bank(
+            target_name, card_hits, cfg.preferred_gift_names, cfg.prefer_favorite_gift, bank);
+        if (sc.tier >= 3) {
+            bool rejected = false;
+            if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
+                detail::emit_info(ctx, "每日友邻：已按自选列表向「" + std::string(target_name) +
+                                           "」赠送（" + sc.matched_reason + "）");
+                return true;
+            }
+            if (rejected && !title.empty()) rejected_titles.insert(title);
         }
         return false;
     };
@@ -1313,33 +1575,49 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
             Image page_frame;
             if (!open_tab(tab, page_frame)) continue;
             for (int page = 0; page < kMaxGiftGridPages && !ctx.should_stop(); ++page) {
-                for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
-                    for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
-                        if (total_slots_checked >= kMaxGiftSlotsPerVisit) break;
-                        const Point slot_720 = gift_grid_slot_center_720(r, c);
-                        if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) continue;
-                        ++total_slots_checked;
-                        const Point slot_pt = detail::map_pt_720(
-                            *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
-                        if (!ctx.touch->click(slot_pt.x, slot_pt.y)) continue;
-                        sleep_interruptible(ctx, 0.55);
-                        auto cc = ctx.frames->capture();
-                        if (!cc.ok() || cc.value.empty()) continue;
-                        const auto card_hits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
-                        const auto send_hit = detail::find_ocr_any(card_hits, {"赠送", "送出"});
-                        if (!send_hit.has_value()) continue;
-                        const std::string title = extract_gift_card_title(card_hits);
-                        if (!title.empty() && rejected_titles.count(title) > 0) continue;
-                        const GiftCardScore sc = score_gift_card_for_neighbor(
-                            target_name, card_hits, cfg.preferred_gift_names, cfg.prefer_favorite_gift);
-                        if (sc.tier >= 3) {
-                            bool rejected = false;
-                            if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
-                                detail::emit_info(ctx, "每日友邻：已按自选列表向「" + std::string(target_name) +
-                                                           "」赠送（" + sc.matched_reason + "）");
-                                return true;
+                const auto model_preds = scan_gift_page_with_model(page_frame.view(), *ctx.mapper, bp, tab);
+                if (model_preds.has_value()) {
+                    std::vector<BestCandidate> immediate_hits;
+                    std::vector<std::pair<int, int>> uncertain_slots;
+                    for (int r = 0; r < 4; ++r) {
+                        for (int c = 0; c < 4; ++c) {
+                            const auto& pred = (*model_preds)[static_cast<std::size_t>(r * 4 + c)];
+                            if (pred.is_empty()) continue;
+                            if (is_gift_prediction_rarity_blocked(
+                                    pred, cfg.preferred_gift_names, bank, /*allow_uncertain_gold_for_custom_pass=*/true)) {
+                                continue;
                             }
-                            if (rejected && !title.empty()) rejected_titles.insert(title);
+                            if (pred.is_high_confidence()) {
+                                if (!pred.canonical_name.empty() && rejected_titles.count(pred.canonical_name) > 0) {
+                                    continue;
+                                }
+                                const GiftCardScore sc = score_gift_item_for_neighbor(
+                                    target_name, pred.canonical_name, cfg.preferred_gift_names,
+                                    cfg.prefer_favorite_gift, bank);
+                                if (sc.tier >= 3) {
+                                    immediate_hits.push_back(BestCandidate{true, r, c, sc, pred.canonical_name});
+                                }
+                            } else {
+                                uncertain_slots.emplace_back(r, c);
+                            }
+                        }
+                    }
+                    for (const auto& hit : immediate_hits) {
+                        if (ctx.should_stop() || total_slots_checked >= kMaxGiftSlotsPerVisit) break;
+                        ++total_slots_checked;
+                        if (send_recorded_slot_on_current_page(hit, cfg.preferred_gift_names, page_frame)) {
+                            return true;
+                        }
+                    }
+                    for (const auto& [r, c] : uncertain_slots) {
+                        if (ctx.should_stop() || total_slots_checked >= kMaxGiftSlotsPerVisit) break;
+                        if (probe_pass0_slot_legacy(r, c, page_frame)) return true;
+                    }
+                } else {
+                    for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
+                        for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
+                            if (total_slots_checked >= kMaxGiftSlotsPerVisit) break;
+                            if (probe_pass0_slot_legacy(r, c, page_frame)) return true;
                         }
                     }
                 }
@@ -1351,10 +1629,11 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
     // Pass 1：按友邻偏好顺序扫描安全页签（仅材料/消耗品/生物，绝不碰服装家具）：
     // - 命中友邻最爱（tier=2）立即赠送；
     // - 命中喜爱标签（tier=1）记入本页最佳，扫完本页未见最爱时立即赠送该喜爱物品；
-    // - 全程硬跳过命中友邻忌口标签（tier=-1）的物品。
+    // - 全程硬跳过命中友邻忌口标签（tier=-1）与炫彩/非白名单金品的物品。
     const auto safe_tabs = build_gift_tab_order(target_name, cfg.gift_category, /*include_extended=*/false);
     int safe_checked = 0;
     bool had_any_neutral = false;
+    const std::vector<std::string> kNoCustomPreferred{};
     for (DailyNeighborGiftCategory tab : safe_tabs) {
         if (ctx.should_stop() || safe_checked >= kMaxGiftSlotsPerVisit) break;
         Image page_frame;
@@ -1365,64 +1644,135 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
             BestCandidate page_best_liked{};
             BestCandidate page_first_neutral{};
 
-            for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
-                for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
-                    if (safe_checked >= kMaxGiftSlotsPerVisit) break;
-                    const Point slot_720 = gift_grid_slot_center_720(r, c);
-                    if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) continue;
-                    ++safe_checked;
+            auto probe_pass1_slot_legacy = [&](int r, int c) -> bool {
+                if (safe_checked >= kMaxGiftSlotsPerVisit) return false;
+                const Point slot_720 = gift_grid_slot_center_720(r, c);
+                if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) return false;
+                ++safe_checked;
 
-                    const Point slot_pt = detail::map_pt_720(
-                        *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
-                    if (!ctx.touch->click(slot_pt.x, slot_pt.y)) continue;
-                    sleep_interruptible(ctx, 0.55);
+                const Point slot_pt = detail::map_pt_720(
+                    *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
+                if (!ctx.touch->click(slot_pt.x, slot_pt.y)) return false;
+                sleep_interruptible(ctx, 0.55);
 
-                    auto cc = ctx.frames->capture();
-                    if (!cc.ok() || cc.value.empty()) continue;
-                    const auto card_hits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
-                    const auto send_hit = detail::find_ocr_any(card_hits, {"赠送", "送出"});
-                    if (!send_hit.has_value()) continue;
+                auto cc = ctx.frames->capture();
+                if (!cc.ok() || cc.value.empty()) return false;
+                const auto card_hits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
+                const auto send_hit = detail::find_ocr_any(card_hits, {"赠送", "送出"});
+                if (!send_hit.has_value()) return false;
 
-                    const std::string title = extract_gift_card_title(card_hits);
-                    if (!title.empty() && rejected_titles.count(title) > 0) continue;
+                const std::string title = extract_gift_card_title(card_hits);
+                if (!title.empty() && rejected_titles.count(title) > 0) return false;
 
-                    const GiftCardScore sc = score_gift_card_for_neighbor(
-                        target_name, card_hits, /*user_preferred_items=*/{}, cfg.prefer_favorite_gift);
-                    if (sc.tier < 0) {
-                        continue; // 硬跳过友邻讨厌/忌口标签
+                const GiftCardScore sc = score_gift_card_with_bank(
+                    target_name, card_hits, kNoCustomPreferred, cfg.prefer_favorite_gift, bank);
+                if (sc.tier < 0) {
+                    if (!title.empty()) rejected_titles.insert(title);
+                    return false; // 硬跳过友邻讨厌/忌口标签
+                }
+
+                // 命中友邻最爱（tier>=2），或关闭喜爱优先时的首个安全项 -> 立即赠送！
+                if (sc.tier >= 2 || !cfg.prefer_favorite_gift) {
+                    bool rejected = false;
+                    if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
+                        detail::emit_info(ctx, "每日友邻：已向「" + std::string(target_name) + "」赠送" +
+                                                   (sc.matched_reason.empty() ? "安全物品" : ("喜爱物品（" + sc.matched_reason + "）")));
+                        return true;
                     }
-
-                    // 命中友邻最爱（tier>=2），或关闭喜爱优先时的首个安全项 -> 立即赠送！
-                    if (sc.tier >= 2 || !cfg.prefer_favorite_gift) {
-                        bool rejected = false;
-                        if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
-                            detail::emit_info(ctx, "每日友邻：已向「" + std::string(target_name) + "」赠送" +
-                                                       (sc.matched_reason.empty() ? "安全物品" : ("喜爱物品（" + sc.matched_reason + "）")));
-                            return true;
-                        }
-                        if (rejected) {
-                            ++rejections_in_tab;
-                            if (!title.empty()) rejected_titles.insert(title);
-                            detail::emit_info(ctx, "每日友邻：友邻「" + std::string(target_name) +
-                                                       "」拒收当前物品，自动更换物品/分类重试");
-                            if (rejections_in_tab >= 2) break;
-                        }
-                        continue;
+                    if (rejected) {
+                        ++rejections_in_tab;
+                        if (!title.empty()) rejected_titles.insert(title);
+                        detail::emit_info(ctx, "每日友邻：友邻「" + std::string(target_name) +
+                                                   "」拒收当前物品，自动更换物品/分类重试");
                     }
+                    return false;
+                }
 
-                    if (sc.tier == 1 && (!page_best_liked.valid || sc.score > page_best_liked.score.score)) {
-                        page_best_liked = BestCandidate{true, r, c, sc, title};
-                    } else if (sc.tier == 0 && !page_first_neutral.valid) {
-                        page_first_neutral = BestCandidate{true, r, c, sc, title};
-                        had_any_neutral = true;
+                if (sc.tier == 1 && (!page_best_liked.valid || sc.score > page_best_liked.score.score)) {
+                    page_best_liked = BestCandidate{true, r, c, sc, title};
+                } else if (sc.tier == 0 && !page_first_neutral.valid) {
+                    page_first_neutral = BestCandidate{true, r, c, sc, title};
+                    had_any_neutral = true;
+                }
+                return false;
+            };
+
+            const auto model_preds = scan_gift_page_with_model(page_frame.view(), *ctx.mapper, bp, tab);
+            if (model_preds.has_value()) {
+                std::vector<BestCandidate> immediate_hits;
+                std::vector<std::pair<int, int>> uncertain_slots;
+                std::vector<std::pair<int, int>> high_neutral_slots;
+                for (int r = 0; r < 4; ++r) {
+                    for (int c = 0; c < 4; ++c) {
+                        const auto& pred = (*model_preds)[static_cast<std::size_t>(r * 4 + c)];
+                        if (pred.is_empty()) continue;
+                        if (is_gift_prediction_rarity_blocked(
+                                pred, cfg.preferred_gift_names, bank, /*allow_uncertain_gold_for_custom_pass=*/false)) {
+                            continue;
+                        }
+                        if (pred.is_high_confidence()) {
+                            if (!pred.canonical_name.empty() && rejected_titles.count(pred.canonical_name) > 0) {
+                                continue;
+                            }
+                            const GiftCardScore sc = score_gift_item_for_neighbor(
+                                target_name, pred.canonical_name, kNoCustomPreferred,
+                                cfg.prefer_favorite_gift, bank);
+                            if (sc.tier < 0) continue;
+                            if (sc.tier >= 2 || !cfg.prefer_favorite_gift) {
+                                immediate_hits.push_back(BestCandidate{true, r, c, sc, pred.canonical_name});
+                            } else if (sc.tier == 1 &&
+                                       (!page_best_liked.valid || sc.score > page_best_liked.score.score)) {
+                                page_best_liked = BestCandidate{true, r, c, sc, pred.canonical_name};
+                            } else if (sc.tier == 0) {
+                                high_neutral_slots.emplace_back(r, c);
+                                if (!page_first_neutral.valid) {
+                                    page_first_neutral = BestCandidate{true, r, c, sc, pred.canonical_name};
+                                    had_any_neutral = true;
+                                }
+                            }
+                        } else {
+                            uncertain_slots.emplace_back(r, c);
+                        }
                     }
                 }
-                if (rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+
+                for (const auto& hit : immediate_hits) {
+                    if (ctx.should_stop() || rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+                    ++safe_checked;
+                    bool rejected = false;
+                    if (send_recorded_slot_on_current_page(hit, kNoCustomPreferred, page_frame, &rejected)) {
+                        return true;
+                    }
+                    if (rejected) ++rejections_in_tab;
+                }
+
+                for (const auto& [r, c] : uncertain_slots) {
+                    if (ctx.should_stop() || rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+                    if (probe_pass1_slot_legacy(r, c)) return true;
+                }
+
+                // 仅当本页既无最爱(tier>=2)也无离线可判定的喜爱标签(tier==1)时，对剩余高置信中立槽补查详情卡，
+                // 以覆盖仅在卡片标签中出现的偏好（如「饮品」「甜点」「烧烤」「炖菜」及颜色），同时保持命中快路径零多余点击。
+                if (cfg.prefer_favorite_gift && immediate_hits.empty() && !page_best_liked.valid) {
+                    for (const auto& [r, c] : high_neutral_slots) {
+                        if (ctx.should_stop() || rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+                        if (probe_pass1_slot_legacy(r, c)) return true;
+                    }
+                }
+            } else {
+                for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
+                    for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
+                        if (rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+                        if (probe_pass1_slot_legacy(r, c)) return true;
+                    }
+                    if (rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+                }
             }
 
             if (rejections_in_tab >= 2) break;
             if (page_best_liked.valid) {
-                if (send_recorded_slot_on_current_page(page_best_liked, page_frame)) {
+                bool rejected = false;
+                if (send_recorded_slot_on_current_page(page_best_liked, kNoCustomPreferred, page_frame, &rejected)) {
                     return true;
                 }
                 ++rejections_in_tab;
@@ -1442,37 +1792,84 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
             Image page_frame;
             if (!open_tab(tab, page_frame)) continue;
             int rejections_in_tab = 0;
-            for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
-                for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
-                    const Point slot_720 = gift_grid_slot_center_720(r, c);
-                    if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) continue;
-                    const Point slot_pt = detail::map_pt_720(
-                        *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
-                    if (!ctx.touch->click(slot_pt.x, slot_pt.y)) continue;
-                    sleep_interruptible(ctx, 0.55);
-                    auto cc = ctx.frames->capture();
-                    if (!cc.ok() || cc.value.empty()) continue;
-                    const auto card_hits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
-                    const auto send_hit = detail::find_ocr_any(card_hits, {"赠送", "送出"});
-                    if (!send_hit.has_value()) continue;
-                    const std::string title = extract_gift_card_title(card_hits);
-                    if (!title.empty() && rejected_titles.count(title) > 0) continue;
-                    const GiftCardScore sc = score_gift_card_for_neighbor(
-                        target_name, card_hits, {}, /*prefer_favorite=*/true);
-                    if (sc.tier < 0) continue;
-                    bool rejected = false;
-                    if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
-                        detail::emit_info(ctx, "每日友邻：背包未见「" + std::string(target_name) +
-                                                   "」专属喜爱物品，已安全回退赠送中立物品");
-                        return true;
-                    }
-                    if (rejected) {
-                        ++rejections_in_tab;
-                        if (!title.empty()) rejected_titles.insert(title);
-                        if (rejections_in_tab >= 2) break;
+
+            auto probe_pass2_slot_legacy = [&](int r, int c) -> bool {
+                const Point slot_720 = gift_grid_slot_center_720(r, c);
+                if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) return false;
+                const Point slot_pt = detail::map_pt_720(
+                    *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
+                if (!ctx.touch->click(slot_pt.x, slot_pt.y)) return false;
+                sleep_interruptible(ctx, 0.55);
+                auto cc = ctx.frames->capture();
+                if (!cc.ok() || cc.value.empty()) return false;
+                const auto card_hits = detail::ocr_roi(ctx, cc.value.view(), card_roi);
+                const auto send_hit = detail::find_ocr_any(card_hits, {"赠送", "送出"});
+                if (!send_hit.has_value()) return false;
+                const std::string title = extract_gift_card_title(card_hits);
+                if (!title.empty() && rejected_titles.count(title) > 0) return false;
+                const GiftCardScore sc = score_gift_card_with_bank(
+                    target_name, card_hits, kNoCustomPreferred, /*prefer_favorite=*/true, bank);
+                if (sc.tier < 0) return false;
+                bool rejected = false;
+                if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
+                    detail::emit_info(ctx, "每日友邻：背包未见「" + std::string(target_name) +
+                                               "」专属喜爱物品，已安全回退赠送中立物品");
+                    return true;
+                }
+                if (rejected) {
+                    ++rejections_in_tab;
+                    if (!title.empty()) rejected_titles.insert(title);
+                }
+                return false;
+            };
+
+            const auto model_preds = scan_gift_page_with_model(page_frame.view(), *ctx.mapper, bp, tab);
+            if (model_preds.has_value()) {
+                std::vector<BestCandidate> safe_high_slots;
+                std::vector<std::pair<int, int>> uncertain_slots;
+                for (int r = 0; r < 4; ++r) {
+                    for (int c = 0; c < 4; ++c) {
+                        const auto& pred = (*model_preds)[static_cast<std::size_t>(r * 4 + c)];
+                        if (pred.is_empty()) continue;
+                        if (is_gift_prediction_rarity_blocked(
+                                pred, cfg.preferred_gift_names, bank, /*allow_uncertain_gold_for_custom_pass=*/false)) {
+                            continue;
+                        }
+                        if (pred.is_high_confidence()) {
+                            if (!pred.canonical_name.empty() && rejected_titles.count(pred.canonical_name) > 0) {
+                                continue;
+                            }
+                            const GiftCardScore sc = score_gift_item_for_neighbor(
+                                target_name, pred.canonical_name, kNoCustomPreferred,
+                                /*prefer_favorite=*/true, bank);
+                            if (sc.tier >= 0) {
+                                safe_high_slots.push_back(BestCandidate{true, r, c, sc, pred.canonical_name});
+                            }
+                        } else {
+                            uncertain_slots.emplace_back(r, c);
+                        }
                     }
                 }
-                if (rejections_in_tab >= 2) break;
+                for (const auto& cand : safe_high_slots) {
+                    if (ctx.should_stop() || rejections_in_tab >= 2) break;
+                    bool rejected = false;
+                    if (send_recorded_slot_on_current_page(cand, kNoCustomPreferred, page_frame, &rejected)) {
+                        return true;
+                    }
+                    if (rejected) ++rejections_in_tab;
+                }
+                for (const auto& [r, c] : uncertain_slots) {
+                    if (ctx.should_stop() || rejections_in_tab >= 2) break;
+                    if (probe_pass2_slot_legacy(r, c)) return true;
+                }
+            } else {
+                for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
+                    for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
+                        if (rejections_in_tab >= 2) break;
+                        if (probe_pass2_slot_legacy(r, c)) return true;
+                    }
+                    if (rejections_in_tab >= 2) break;
+                }
             }
         }
     }
@@ -1495,8 +1892,6 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
     (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name);
     return false;
 }
-
-} // namespace
 
 std::string canonicalize_neighbor_name(std::string_view raw) {
     const std::string s = trim_name_ws(raw);
@@ -1748,91 +2143,123 @@ std::optional<NeighborGiftPreference> lookup_neighbor_gift_preference(std::strin
     return std::nullopt;
 }
 
+GiftCardScore score_gift_item_for_neighbor(std::string_view neighbor_name,
+                                           std::string_view title,
+                                           const std::vector<std::string>& user_preferred_items,
+                                           bool prefer_favorite,
+                                           const BackpackPrototypeBank* bank) {
+    static constexpr std::array<std::string_view, 6> kMeta = {
+        "赠送", "送出", "拥有", "数量", "背包", "喜好清单",
+    };
+    const std::string clean = trim_name_ws(title);
+    if (clean.empty() || common::contains_any(clean, kMeta)) {
+        return GiftCardScore{};
+    }
+
+    std::vector<std::string> texts;
+    texts.reserve(12u);
+    auto push_unique = [&](std::string_view tag) {
+        if (tag.empty()) return;
+        for (const auto& existing : texts) {
+            if (existing == tag) return;
+        }
+        texts.emplace_back(tag);
+    };
+    push_unique(clean);
+
+    const std::string resolved = (bank != nullptr) ? bank->resolve_alias(clean) : clean;
+    if (!resolved.empty() && resolved != clean) {
+        push_unique(resolved);
+    }
+
+    // Layer A：依据原型库食材词元与生物命名规律补全友邻偏好/忌口标签，避免仅靠单品名漏判水果/海鲜/鱼/蝴蝶/甲虫。
+    // 注意：绝不将 raw meat_dish 映射为「荤菜」，因为生鱼与螃蟹均带有 meat_dish 词元。
+    if (bank != nullptr) {
+        auto enrich_from_tokens = [&](std::string_view key) {
+            for (const std::string& tok : bank->resolve_ingredient_tokens(key)) {
+                if (tok == "any_fruit") {
+                    push_unique("水果");
+                    push_unique("含水果");
+                } else if (tok == "apple" || tok == "plum" || tok == "avocado" ||
+                           tok == "mango" || tok == "cactus_fruit") {
+                    push_unique("水果");
+                    push_unique("含水果");
+                    push_unique("树生水果");
+                } else if (tok == "any_fish") {
+                    push_unique("鱼");
+                    push_unique("含鱼");
+                    push_unique("水生生物");
+                } else if (tok == "freshwater_fish") {
+                    push_unique("鱼");
+                    push_unique("含鱼");
+                    push_unique("水生生物");
+                    push_unique("河鱼");
+                } else if (tok == "sea_fish") {
+                    push_unique("鱼");
+                    push_unique("含鱼");
+                    push_unique("水生生物");
+                    push_unique("海鱼");
+                } else if (tok == "any_seafood" || tok == "crab" || tok == "shrimp" ||
+                           tok == "lobster" || tok == "sea_urchin" || tok == "shellfish") {
+                    push_unique("海鲜");
+                    push_unique("含海鲜");
+                    push_unique("海岸生物");
+                    push_unique("赶海生物");
+                } else if (tok == "flower") {
+                    push_unique("鲜花");
+                    push_unique("含鲜花");
+                } else if (tok == "tomato") {
+                    push_unique("番茄");
+                    push_unique("含番茄");
+                } else if (tok == "chili") {
+                    push_unique("辣椒");
+                    push_unique("含辣椒");
+                } else if (tok == "pineapple") {
+                    push_unique("菠萝");
+                    push_unique("含菠萝");
+                }
+            }
+        };
+        enrich_from_tokens(clean);
+        if (!resolved.empty() && resolved != clean) {
+            enrich_from_tokens(resolved);
+        }
+    }
+
+    auto enrich_creature_tags = [&](std::string_view name) {
+        if (name.empty()) return;
+        // 排除雕像/挂画/发饰/面包/创想卡等非生物制品，避免「木大兜丸像」「蝴蝶结发箍」误标生物标签。
+        static constexpr std::array<std::string_view, 8> kNonCreature = {
+            "雕像", "挂画", "挂饰", "创想卡", "面包", "发箍", "发饰", "像",
+        };
+        if (common::contains_any(name, kNonCreature)) return;
+        if (name.find("蝶鱼") == std::string::npos && common::ends_with(name, "蝶")) {
+            push_unique("蝴蝶");
+        }
+        static constexpr std::array<std::string_view, 6> kBeetleTokens = {
+            "锹", "兜", "金龟", "天牛", "瓢虫", "甲虫",
+        };
+        if (common::contains_any(name, kBeetleTokens) ||
+            common::ends_with(name, "步甲") ||
+            common::ends_with(name, "叶甲") ||
+            common::ends_with(name, "木甲")) {
+            push_unique("甲虫");
+        }
+    };
+    enrich_creature_tags(clean);
+    if (!resolved.empty() && resolved != clean) {
+        enrich_creature_tags(resolved);
+    }
+
+    return score_gift_texts_for_neighbor(
+        neighbor_name, texts, user_preferred_items, prefer_favorite, bank);
+}
+
 GiftCardScore score_gift_card_for_neighbor(std::string_view neighbor_name,
                                            const std::vector<OcrHit>& card_hits,
                                            const std::vector<std::string>& user_preferred_items,
                                            bool prefer_favorite) {
-    GiftCardScore res{};
-    static constexpr std::array<std::string_view, 6> kMeta = {
-        "赠送", "送出", "拥有", "数量", "背包", "喜好清单",
-    };
-
-    std::vector<std::string> texts;
-    texts.reserve(card_hits.size());
-    for (const auto& h : card_hits) {
-        const std::string clean = trim_name_ws(h.text);
-        if (clean.empty() || common::contains_any(clean, kMeta)) continue;
-        texts.push_back(clean);
-    }
-    if (texts.empty()) return res;
-
-    // 1. 用户显式自选物品列表始终最高优先级（tier=3）。
-    for (const std::string& pref : user_preferred_items) {
-        if (pref.empty()) continue;
-        for (const std::string& t : texts) {
-            if (t == pref || t.find(pref) != std::string::npos) {
-                res.tier = 3;
-                res.score = 1000;
-                res.matched_reason = "自选:" + pref;
-                return res;
-            }
-        }
-    }
-
-    const auto pref_opt = lookup_neighbor_gift_preference(neighbor_name);
-    if (!pref_opt.has_value()) {
-        return res;
-    }
-
-    // 2. 命中友邻讨厌/忌口标签或类别 -> 硬跳过（tier=-1）。
-    for (std::string_view bad : pref_opt->disliked_tags) {
-        if (bad.empty()) continue;
-        for (const std::string& t : texts) {
-            if (t.find(bad) != std::string::npos) {
-                res.tier = -1;
-                res.score = -1000;
-                res.matched_reason = "忌口:" + std::string(bad);
-                return res;
-            }
-        }
-    }
-
-    if (!prefer_favorite) {
-        return res;
-    }
-
-    // 3. 命中友邻最爱物品（tier=2）。
-    for (std::string_view fav : pref_opt->favorite_items) {
-        if (fav.empty()) continue;
-        for (const std::string& t : texts) {
-            if (t == fav || t.find(fav) != std::string::npos) {
-                res.tier = 2;
-                res.score = 200;
-                res.matched_reason = "最爱:" + std::string(fav);
-                return res;
-            }
-        }
-    }
-
-    // 4. 命中友邻喜爱标签（tier=1，多标签叠加加分）。
-    int liked_hits = 0;
-    std::string first_tag;
-    for (std::string_view tag : pref_opt->liked_tags) {
-        if (tag.empty()) continue;
-        for (const std::string& t : texts) {
-            if (t.find(tag) != std::string::npos) {
-                ++liked_hits;
-                if (first_tag.empty()) first_tag = std::string(tag);
-                break;
-            }
-        }
-    }
-    if (liked_hits > 0) {
-        res.tier = 1;
-        res.score = liked_hits * 50;
-        res.matched_reason = "喜爱标签:" + first_tag;
-    }
-    return res;
+    return score_gift_card_with_bank(neighbor_name, card_hits, user_preferred_items, prefer_favorite, nullptr);
 }
 
 NeighborMapStatus inspect_neighbor_map_panel(const ImageView& frame_bgr,

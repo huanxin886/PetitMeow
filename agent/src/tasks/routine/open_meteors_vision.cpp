@@ -1,6 +1,7 @@
 #include "open_meteors_internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -10,6 +11,7 @@
 
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
 
 namespace petit {
 
@@ -98,6 +100,23 @@ void scan_template_in_grid(const ImageView& grid_bgr,
             }
         }
     }
+}
+
+std::optional<MeteorKind> classify_meteor_prediction(const BackpackSlotPrediction& pred,
+                                                     const BackpackPrototypeBank& bank) {
+    if (pred.canonical_name.empty()) return std::nullopt;
+    // 直接复用详情标题严格分类器（精确匹配「飞流星」/「漂流星」，拒绝「飞流星碎片」等近似名）。
+    if (auto k = classify_meteor_detail_title({OcrHit{pred.canonical_name, {}, 1.0}}); k.has_value()) {
+        return k;
+    }
+    if (bank.names_match(pred.canonical_name, "飞流星")) {
+        return MeteorKind::Flying;
+    }
+    if (bank.names_match(pred.canonical_name, "漂流星") ||
+        bank.names_match(pred.canonical_name, "旅行漂流星")) {
+        return MeteorKind::Drifting;
+    }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -261,6 +280,57 @@ bool contains_any_keyword_vec(const std::vector<OcrHit>& hits, const std::vector
     return false;
 }
 
+std::vector<Rect> build_meteor_grid_slot_rois(
+    const Rect& grid_roi_ref,
+    double scale_x,
+    double scale_y,
+    int frame_w,
+    int frame_h) {
+    std::vector<Rect> rois;
+    if (frame_w <= 0 || frame_h <= 0) return rois;
+
+    // 默认 720p 背包网格直接对齐实机标定的 4x8 消耗品槽中心（与 portable_appliance 同源），
+    // 避免把外围留白均匀等分造成底部行中心偏移；自定义 profile ROI 则按 4 列自适应切分正方形框。
+    const bool is_default_grid =
+        grid_roi_ref.x == kBagGridRoi.x && grid_roi_ref.y == kBagGridRoi.y &&
+        grid_roi_ref.w == kBagGridRoi.w && grid_roi_ref.h == kBagGridRoi.h;
+    if (is_default_grid) {
+        static constexpr std::array<int, 4> kXs720{932, 1002, 1073, 1143};
+        static constexpr std::array<int, 8> kYs720{100, 170, 240, 310, 380, 450, 520, 590};
+        rois.reserve(kXs720.size() * kYs720.size());
+        for (int cy720 : kYs720) {
+            for (int cx720 : kXs720) {
+                const Rect raw = scale_rect_ref(Rect{cx720 - 33, cy720 - 33, 66, 66},
+                                                scale_x, scale_y, frame_w, frame_h);
+                rois.push_back(BackpackItemRecognizer::make_square_icon_crop(raw, 0.5, 1.0));
+            }
+        }
+        return rois;
+    }
+
+    const Rect grid_roi = scale_rect_ref(grid_roi_ref, scale_x, scale_y, frame_w, frame_h);
+    if (grid_roi.empty()) return rois;
+    constexpr int kCols = 4;
+    const double cell_w = static_cast<double>(grid_roi.w) / static_cast<double>(kCols);
+    const int rows = std::clamp(static_cast<int>(std::lround(static_cast<double>(grid_roi.h) / std::max(1.0, cell_w))),
+                                1, 10);
+    const double cell_h = static_cast<double>(grid_roi.h) / static_cast<double>(rows);
+    rois.reserve(static_cast<std::size_t>(kCols * rows));
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < kCols; ++c) {
+            Rect cell{
+                grid_roi.x + static_cast<int>(std::lround(c * cell_w)),
+                grid_roi.y + static_cast<int>(std::lround(r * cell_h)),
+                std::max(8, static_cast<int>(std::lround(cell_w))),
+                std::max(8, static_cast<int>(std::lround(cell_h))),
+            };
+            cell = cell.clamped(frame_w, frame_h);
+            rois.push_back(BackpackItemRecognizer::make_square_icon_crop(cell, 0.5, 0.92));
+        }
+    }
+    return rois;
+}
+
 std::vector<MeteorCandidate> detect_meteors_in_grid(
     const ImageView& frame_bgr,
     const ImageView* flying_tpl,
@@ -269,8 +339,50 @@ std::vector<MeteorCandidate> detect_meteors_in_grid(
     double scale_x,
     double scale_y,
     double threshold,
-    const Rect& grid_roi_ref) {
+    const Rect& grid_roi_ref,
+    const BackpackItemRecognizer* recognizer) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return {};
+
+    // 优先使用共享 L1 背包物品识别器单批扫格；遇熔断/nullopt 或 0 命中且存在 Uncertain 槽位时回退 BGR 滑窗模板匹配。
+    if (recognizer != nullptr && recognizer->ready() && !recognizer->circuit_open()) {
+        const auto slot_rois = build_meteor_grid_slot_rois(
+            grid_roi_ref, scale_x, scale_y, frame_bgr.width(), frame_bgr.height());
+        if (!slot_rois.empty()) {
+            BackpackScanOptions scan_opts{};
+            scan_opts.tab = "Consumables";
+            scan_opts.exclude_cards = true;
+            if (const auto preds = recognizer->scan_slots(frame_bgr, slot_rois, scan_opts); preds.has_value()) {
+                std::vector<MeteorCandidate> model_hits;
+                bool has_uncertain = false;
+                for (const auto& pred : *preds) {
+                    if (pred.is_empty()) continue;
+                    if (pred.is_high_confidence()) {
+                        if (auto kind = classify_meteor_prediction(pred, recognizer->bank());
+                            kind.has_value() && kind_allowed(*kind, filter)) {
+                            model_hits.push_back(MeteorCandidate{
+                                *kind,
+                                pred.roi.center(),
+                                static_cast<double>(std::clamp(pred.top1_cos, 0.0f, 1.0f)),
+                            });
+                        }
+                    } else {
+                        has_uncertain = true;
+                    }
+                }
+                if (!model_hits.empty() || !has_uncertain) {
+                    const int row_bucket = std::max(12, static_cast<int>(std::lround(kBaseRowBucket * scale_y)));
+                    std::sort(model_hits.begin(), model_hits.end(),
+                              [row_bucket](const MeteorCandidate& a, const MeteorCandidate& b) {
+                                  const int ra = a.center.y / row_bucket;
+                                  const int rb = b.center.y / row_bucket;
+                                  if (ra != rb) return ra < rb;
+                                  return a.center.x < b.center.x;
+                              });
+                    return model_hits;
+                }
+            }
+        }
+    }
 
     const bool use_fly = kind_allowed(MeteorKind::Flying, filter) && flying_tpl != nullptr && !flying_tpl->empty();
     const bool use_dri = kind_allowed(MeteorKind::Drifting, filter) && drifting_tpl != nullptr && !drifting_tpl->empty();

@@ -17,6 +17,10 @@
 
 namespace petit {
 
+class BackpackItemRecognizer;
+class BackpackPrototypeBank;
+struct BackpackSlotPrediction;
+
 // ============================================================================
 // #789 格连每日渔获自动勾选（PetitGlenSellDailyFish — MVP）
 //
@@ -209,6 +213,9 @@ public:
     static std::vector<Rect> compute_grid_slot_rects(const CoordMapper& mapper,
                                                      const GlenSellProfile* profile = nullptr);
 
+    // 从格连高矩形格位（~79x122）裁出避开底部堆叠角标的无畸变正方形图标框（供 L1 背包物品识别器使用）。
+    static Rect compute_slot_icon_crop(const Rect& tile_box) noexcept;
+
     static bool is_point_in_forbidden_sell_zone(Point pt,
                                                 const CoordMapper& mapper,
                                                 const GlenSellProfile* profile = nullptr);
@@ -251,9 +258,19 @@ struct GlenSellResult {
     std::string message;
 };
 
+// 基于 L1 背包物品识别预测做零点击前置过滤：
+// 高置信炫彩鱼直接返回 Radiant，非水产/未知/非今日渔获/配额已满直接跳过，
+// 目标鱼或低置信度（Uncertain）返回 None 放行至原有点击与气泡 OCR 二次核验。
+GlenSkipReason prefilter_glen_slot_prediction(const BackpackSlotPrediction& pred,
+                                              const GlenSellConfig& cfg,
+                                              const GlenSellPlanner& planner,
+                                              const TodayFishingRecord& today_record,
+                                              const BackpackPrototypeBank* bank = nullptr);
+
 GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
                                         const GlenSellConfig& cfg,
                                         const HarvestCatalog* injected_catalog = nullptr,
-                                        const TodayFishingRecord* injected_record = nullptr);
+                                        const TodayFishingRecord* injected_record = nullptr,
+                                        const BackpackItemRecognizer* injected_recognizer = nullptr);
 
 } // namespace petit

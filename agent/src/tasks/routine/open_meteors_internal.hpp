@@ -9,6 +9,10 @@
 #include "petit/common/runtime/task_profile.hpp"
 #include "petit/task_open_meteors.hpp"
 
+namespace petit {
+class BackpackItemRecognizer;
+}  // namespace petit
+
 namespace petit::open_meteors_detail {
 
 inline constexpr double kDefaultMatchThreshold = 0.80;
@@ -63,6 +67,13 @@ struct OpenMeteorsProfile {
 
 OpenMeteorsProfile load_open_meteors_profile(const ResourceResolver* resolver);
 bool contains_any_keyword_vec(const std::vector<OcrHit>& hits, const std::vector<std::string>& kws);
+std::vector<Rect> build_meteor_grid_slot_rois(
+    const Rect& grid_roi_ref,
+    double scale_x,
+    double scale_y,
+    int frame_w,
+    int frame_h);
+
 std::vector<MeteorCandidate> detect_meteors_in_grid(
     const ImageView& frame_bgr,
     const ImageView* flying_tpl,
@@ -71,7 +82,8 @@ std::vector<MeteorCandidate> detect_meteors_in_grid(
     double scale_x,
     double scale_y,
     double threshold,
-    const Rect& grid_roi_ref);
+    const Rect& grid_roi_ref,
+    const BackpackItemRecognizer* recognizer = nullptr);
 
 const char* meteor_kind_cn(MeteorKind k) noexcept;
 bool kind_allowed(MeteorKind k, MeteorFilter filter) noexcept;

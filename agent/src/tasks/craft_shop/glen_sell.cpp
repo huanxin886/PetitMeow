@@ -9,10 +9,12 @@
 #include <utility>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/shop_craft.hpp"
 #include "petit/zh_text.hpp"
@@ -178,6 +180,11 @@ std::vector<Rect> GlenSellVision::compute_grid_slot_rects(const CoordMapper& map
         }
     }
     return rects;
+}
+
+Rect GlenSellVision::compute_slot_icon_crop(const Rect& tile_box) noexcept {
+    // 格连网格为 79x122 高矩形，底部 40% 为堆叠数角标，center_y_bias=0.40 精准包络上方圆形鱼图标。
+    return BackpackItemRecognizer::make_square_icon_crop(tile_box, /*center_y_bias=*/0.40, /*scale=*/0.90);
 }
 
 bool GlenSellVision::is_point_in_forbidden_sell_zone(Point pt,
@@ -406,6 +413,44 @@ bool GlenSellVision::detect_radiant_text(const std::vector<OcrHit>& ocr_hits,
     return false;
 }
 
+GlenSkipReason prefilter_glen_slot_prediction(const BackpackSlotPrediction& pred,
+                                              const GlenSellConfig& cfg,
+                                              const GlenSellPlanner& planner,
+                                              const TodayFishingRecord& today_record,
+                                              const BackpackPrototypeBank* bank) {
+    if (!pred.is_high_confidence()) {
+        return GlenSkipReason::None;
+    }
+    // 高置信炫彩鱼零点击硬跳过（含概率阈值 0.25 兜底，防止炫彩与金品边界漏放）。
+    if (cfg.exclude_radiant &&
+        (pred.rarity == BackpackItemRarity::Radiant || pred.rarity_probs[4] >= 0.25f)) {
+        return GlenSkipReason::Radiant;
+    }
+
+    std::string canonical;
+    GlenSkipReason species_rc = planner.canonicalize_known_fish(pred.canonical_name, canonical);
+    if (species_rc == GlenSkipReason::UnknownSpecies && bank != nullptr) {
+        const std::string resolved = bank->resolve_alias(pred.canonical_name);
+        if (!resolved.empty() && resolved != pred.canonical_name) {
+            species_rc = planner.canonicalize_known_fish(resolved, canonical);
+        }
+    }
+    if (species_rc != GlenSkipReason::None) {
+        return species_rc;
+    }
+
+    if (cfg.quota_mode != GlenQuotaMode::AllSpecies) {
+        if (today_record.count_for(canonical) <= 0) {
+            return GlenSkipReason::NotCaughtToday;
+        }
+        if (cfg.quota_mode == GlenQuotaMode::TodayQuota &&
+            planner.remaining_quota_for(canonical) <= 0) {
+            return GlenSkipReason::QuotaExhausted;
+        }
+    }
+    return GlenSkipReason::None;
+}
+
 // ============================================================================
 // run_glen_sell_daily_fish
 // ============================================================================
@@ -413,7 +458,8 @@ bool GlenSellVision::detect_radiant_text(const std::vector<OcrHit>& ocr_hits,
 GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
                                         const GlenSellConfig& cfg,
                                         const HarvestCatalog* injected_catalog,
-                                        const TodayFishingRecord* injected_record) {
+                                        const TodayFishingRecord* injected_record,
+                                        const BackpackItemRecognizer* injected_recognizer) {
     GlenSellResult res{};
     if (cfg.auto_confirm_sell) {
         res.ok = false;
@@ -483,7 +529,11 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
         return res;
     }
 
-    GlenSellPlanner planner(cfg, *catalog, std::move(record));
+    GlenSellPlanner planner(cfg, *catalog, record);
+    const BackpackItemRecognizer* recognizer = injected_recognizer;
+    if (recognizer == nullptr && ctx.coastal_ai != nullptr) {
+        recognizer = ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver);
+    }
     detail::emit_info(ctx, "格连每日渔获自动勾选启动：模式=" +
                                std::string(glen_quota_mode_to_id(cfg.quota_mode)) +
                                "，每格保留=" + std::to_string(cfg.effective_reserve_count()) +
@@ -565,7 +615,38 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
 
         const Image prev_sig = GlenSellVision::compute_bag_grid_signature(cur_frame.view(), *ctx.mapper, &profile);
 
-        for (const Rect& tile : slot_rects) {
+        // 本页批量预扫：单次前向过滤非目标鱼与炫彩鱼，避免对无关槽位逐格点击弹气泡；
+        // 模型未就绪、已熔断或返回 nullopt 时无缝退回原逐格点击 + OCR 路径。
+        std::vector<std::optional<BackpackSlotPrediction>> page_preds(slot_rects.size());
+        if (recognizer != nullptr && recognizer->ready() && !recognizer->circuit_open()) {
+            std::vector<std::size_t> batch_indices;
+            std::vector<Rect> batch_rois;
+            batch_indices.reserve(slot_rects.size());
+            batch_rois.reserve(slot_rects.size());
+            for (std::size_t i = 0; i < slot_rects.size(); ++i) {
+                const Rect& tile = slot_rects[i];
+                if (!GlenSellVision::is_tile_occupied(cur_frame.view(), tile)) continue;
+                if (GlenSellVision::is_tile_selected(cur_frame.view(), tile, *ctx.mapper)) continue;
+                batch_indices.push_back(i);
+                batch_rois.push_back(GlenSellVision::compute_slot_icon_crop(tile));
+            }
+            if (!batch_rois.empty()) {
+                BackpackScanOptions scan_opts{};
+                scan_opts.tab = "Creatures";
+                scan_opts.exclude_cards = true;
+                // 前置已用 is_tile_occupied 滤除空格，关闭内部空格预检防止浅色银白鱼类被误判 Empty。
+                scan_opts.skip_empty_check = true;
+                if (auto preds = recognizer->scan_slots(cur_frame.view(), batch_rois, scan_opts);
+                    preds.has_value() && preds->size() == batch_indices.size()) {
+                    for (std::size_t k = 0; k < batch_indices.size(); ++k) {
+                        page_preds[batch_indices[k]] = std::move((*preds)[k]);
+                    }
+                }
+            }
+        }
+
+        for (std::size_t slot_idx = 0; slot_idx < slot_rects.size(); ++slot_idx) {
+            const Rect& tile = slot_rects[slot_idx];
             if (ctx.should_stop()) break;
             if (!check_glen_net(cur_frame, false)) {
                 res.summary = planner.summary();
@@ -577,6 +658,14 @@ GlenSellResult run_glen_sell_daily_fish(TaskContext& ctx,
             if (GlenSellVision::is_tile_selected(cur_frame.view(), tile, *ctx.mapper)) {
                 planner.record_skip(GlenSkipReason::AlreadySelected);
                 continue;
+            }
+            if (page_preds[slot_idx].has_value() && recognizer != nullptr) {
+                const GlenSkipReason pre_skip = prefilter_glen_slot_prediction(
+                    *page_preds[slot_idx], cfg, planner, record, &recognizer->bank());
+                if (pre_skip != GlenSkipReason::None) {
+                    planner.record_skip(pre_skip);
+                    continue;
+                }
             }
 
             // 读取格子右下角堆叠数字（紧致单行数字框：优先 only_rec 跳过 DBNet 提速 ~5x，未解析出正整数时自动回退 det+rec）

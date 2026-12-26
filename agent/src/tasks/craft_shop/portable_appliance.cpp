@@ -5,12 +5,15 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/network_recovery.hpp"
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/zh_text.hpp"
 #include "../task_internal.hpp"
 
@@ -250,8 +253,23 @@ bool is_backpack_slot_occupied(const ImageView& frame_bgr,
     return stddev >= 18.0 || sat_ratio >= 0.12;
 }
 
+Rect portable_appliance_slot_crop_rect(const CoordMapper& mapper,
+                                       int col,
+                                       int row,
+                                       int frame_w,
+                                       int frame_h) noexcept {
+    if (col < 0 || col >= static_cast<int>(portable_appliance_rois::kBackpackGridXs720.size()) ||
+        row < 0 || row >= static_cast<int>(portable_appliance_rois::kBackpackGridYs720.size())) {
+        return {};
+    }
+    const int cx720 = portable_appliance_rois::kBackpackGridXs720[static_cast<std::size_t>(col)];
+    const int cy720 = portable_appliance_rois::kBackpackGridYs720[static_cast<std::size_t>(row)];
+    return detail::map_720(mapper, cx720 - 33, cy720 - 33, 66, 66).clamped(frame_w, frame_h);
+}
+
 PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
-                                                  const PortableApplianceConfig& cfg) {
+                                                  const PortableApplianceConfig& cfg,
+                                                  const BackpackItemRecognizer* recognizer_override) {
     PETIT_OP_SPAN(common::OpCategory::Action, "deploy_appliance");
     PortableApplianceResult res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
@@ -318,9 +336,74 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
         ctx.clock->sleep_s(0.45);
     }
 
-    // 3. 扫描 4x8 家具网格，逐格校验详情标题与放置按钮（严格执行 y <= 502 + 禁点丢弃护栏）。
+    // 3. 扫描 4x8 家具网格，优先用共享 L1 背包识别器单批定位目标厨具，仍保留详情 OCR + y <= 502 + 禁点丢弃硬护栏。
+    const BackpackItemRecognizer* bp = recognizer_override;
+    if (bp == nullptr && ctx.coastal_ai != nullptr) {
+        bp = ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver);
+    }
+
     bool found_and_clicked_place = false;
     bool place_click_failed = false;
+    auto try_probe_and_place_slot = [&](int col, int row) {
+        const Point slot_pt = detail::map_pt_720(
+            *ctx.mapper,
+            portable_appliance_rois::kBackpackGridXs720[static_cast<std::size_t>(col)],
+            portable_appliance_rois::kBackpackGridYs720[static_cast<std::size_t>(row)]);
+        (void)ctx.touch->click(slot_pt.x, slot_pt.y);
+        ctx.clock->sleep_s(0.30);
+
+        auto cap_det = ctx.frames->capture();
+        if (!cap_det.ok() || cap_det.value.empty()) return;
+        const std::string title = ocr_roi_merged(ctx, cap_det.value.view(),
+                                                 portable_appliance_rois::kDetailTitleRoi720);
+        if (!matches_appliance_name(title, cfg.target)) {
+            return;
+        }
+
+        // 二次硬校验：读取放置按钮 ROI，严禁命中「丢在地上/丢弃/Drop」，且仅在 y <= 502 安全区间点击。
+        if (!ctx.ocr) return;
+        const Rect& pb720 = portable_appliance_rois::kPlaceBtnRoi720;
+        const Rect btn_roi = detail::map_720(*ctx.mapper, pb720.x, pb720.y, pb720.w, pb720.h);
+        const auto btn_hits = ctx.ocr->recognize(cap_det.value.view(), btn_roi);
+        for (const auto& h : btn_hits) {
+            if (is_forbidden_drop_text(h.text)) {
+                detail::emit_warn(ctx, "便携厨具详情页检测到禁止按钮（丢弃/丢在地上），已严格跳过。");
+                continue;
+            }
+            if (!is_place_action_text(h.text)) continue;
+
+            if (ctx.mapper->frame_height() <= 0) {
+                detail::emit_warn(ctx, "便携厨具放置按钮校验失败：帧高度无效，拒绝点击。");
+                continue;
+            }
+            const int cy_frame = h.box.y + h.box.h / 2;
+            const int bottom_frame = h.box.y + h.box.h;
+            const int min_safe_y_frame =
+                detail::map_pt_720(*ctx.mapper, 640, portable_appliance_rois::kPlaceMinSafeY720).y;
+            const int max_safe_y_frame =
+                detail::map_pt_720(*ctx.mapper, 640, portable_appliance_rois::kPlaceMaxSafeY720).y;
+            if (cy_frame < min_safe_y_frame || cy_frame > max_safe_y_frame ||
+                bottom_frame > max_safe_y_frame) {
+                detail::emit_warn(ctx, "便携厨具放置按钮纵坐标越过安全红线（cy=" +
+                                           std::to_string(cy_frame) + ", bottom=" +
+                                           std::to_string(bottom_frame) + ", max_safe=" +
+                                           std::to_string(max_safe_y_frame) + "），拒绝点击。");
+                continue;
+            }
+
+            const int cx_frame = h.box.x + h.box.w / 2;
+            if (!ctx.touch->click(cx_frame, cy_frame)) {
+                detail::emit_warn(ctx, "便携厨具详情页点击「放置」按钮失败，放弃本次放置点击。");
+                place_click_failed = true;
+                break;
+            }
+            res.appliance_name = title;
+            found_and_clicked_place = true;
+            ctx.clock->sleep_s(0.55);
+            break;
+        }
+    };
+
     int page_reconnects = 0;
     constexpr int kMaxPageReconnects = 3;
     for (int page = 0; page < cfg.max_scroll_pages && !ctx.should_stop() && !found_and_clicked_place; ++page) {
@@ -335,68 +418,63 @@ PortableApplianceResult deploy_portable_appliance(TaskContext& ctx,
             }
         }
 
-        for (int row = 0; row < 8 && !ctx.should_stop() && !found_and_clicked_place; ++row) {
-            for (int col = 0; col < 4 && !ctx.should_stop() && !found_and_clicked_place; ++col) {
-                if (!is_backpack_slot_occupied(cap_page.value.view(), *ctx.mapper, col, row)) {
-                    continue;
+        std::vector<std::pair<int, int>> occupied_slots;
+        occupied_slots.reserve(32);
+        for (int row = 0; row < 8; ++row) {
+            for (int col = 0; col < 4; ++col) {
+                if (is_backpack_slot_occupied(cap_page.value.view(), *ctx.mapper, col, row)) {
+                    occupied_slots.emplace_back(col, row);
                 }
-                const Point slot_pt = detail::map_pt_720(
-                    *ctx.mapper,
-                    portable_appliance_rois::kBackpackGridXs720[static_cast<std::size_t>(col)],
-                    portable_appliance_rois::kBackpackGridYs720[static_cast<std::size_t>(row)]);
-                (void)ctx.touch->click(slot_pt.x, slot_pt.y);
-                ctx.clock->sleep_s(0.30);
+            }
+        }
 
-                auto cap_det = ctx.frames->capture();
-                if (!cap_det.ok() || cap_det.value.empty()) continue;
-                const std::string title = ocr_roi_merged(ctx, cap_det.value.view(),
-                                                         portable_appliance_rois::kDetailTitleRoi720);
-                if (!matches_appliance_name(title, cfg.target)) {
-                    continue;
+        bool used_model_scan = false;
+        if (!occupied_slots.empty() && bp != nullptr && bp->ready() && !bp->circuit_open()) {
+            std::vector<Rect> slot_rois;
+            slot_rois.reserve(occupied_slots.size());
+            for (const auto& [col, row] : occupied_slots) {
+                slot_rois.push_back(portable_appliance_slot_crop_rect(
+                    *ctx.mapper, col, row, cap_page.value.width(), cap_page.value.height()));
+            }
+            BackpackScanOptions scan_opts{};
+            // 实机目录中日光小煮锅位于 Furniture，而烹饪台/煮锅/烤箱/榨汁机位于 Other，联合过滤避免漏匹配并屏蔽卡片。
+            scan_opts.tabs = {"Furniture", "Other"};
+            scan_opts.exclude_cards = true;
+            scan_opts.skip_empty_check = true;
+            if (const auto preds = bp->scan_slots(cap_page.value.view(), slot_rois, scan_opts);
+                preds.has_value() && preds->size() == occupied_slots.size()) {
+                used_model_scan = true;
+                std::vector<std::pair<int, int>> matched_slots;
+                std::vector<std::pair<int, int>> uncertain_slots;
+                for (std::size_t i = 0; i < occupied_slots.size(); ++i) {
+                    const auto& pred = (*preds)[i];
+                    if (pred.is_empty()) continue;
+                    if (pred.is_high_confidence()) {
+                        const bool hit =
+                            matches_appliance_name(pred.canonical_name, cfg.target) ||
+                            matches_appliance_name(bp->bank().resolve_alias(pred.canonical_name), cfg.target);
+                        if (hit) {
+                            matched_slots.push_back(occupied_slots[i]);
+                        }
+                    } else {
+                        uncertain_slots.push_back(occupied_slots[i]);
+                    }
                 }
-
-                // 二次硬校验：读取放置按钮 ROI，严禁命中「丢在地上/丢弃/Drop」，且仅在 y <= 502 安全区间点击。
-                if (!ctx.ocr) continue;
-                const Rect& pb720 = portable_appliance_rois::kPlaceBtnRoi720;
-                const Rect btn_roi = detail::map_720(*ctx.mapper, pb720.x, pb720.y, pb720.w, pb720.h);
-                const auto btn_hits = ctx.ocr->recognize(cap_det.value.view(), btn_roi);
-                for (const auto& h : btn_hits) {
-                    if (is_forbidden_drop_text(h.text)) {
-                        detail::emit_warn(ctx, "便携厨具详情页检测到禁止按钮（丢弃/丢在地上），已严格跳过。");
-                        continue;
-                    }
-                    if (!is_place_action_text(h.text)) continue;
-
-                    if (ctx.mapper->frame_height() <= 0) {
-                        detail::emit_warn(ctx, "便携厨具放置按钮校验失败：帧高度无效，拒绝点击。");
-                        continue;
-                    }
-                    const int cy_frame = h.box.y + h.box.h / 2;
-                    const int bottom_frame = h.box.y + h.box.h;
-                    const int min_safe_y_frame =
-                        detail::map_pt_720(*ctx.mapper, 640, portable_appliance_rois::kPlaceMinSafeY720).y;
-                    const int max_safe_y_frame =
-                        detail::map_pt_720(*ctx.mapper, 640, portable_appliance_rois::kPlaceMaxSafeY720).y;
-                    if (cy_frame < min_safe_y_frame || cy_frame > max_safe_y_frame ||
-                        bottom_frame > max_safe_y_frame) {
-                        detail::emit_warn(ctx, "便携厨具放置按钮纵坐标越过安全红线（cy=" +
-                                                   std::to_string(cy_frame) + ", bottom=" +
-                                                   std::to_string(bottom_frame) + ", max_safe=" +
-                                                   std::to_string(max_safe_y_frame) + "），拒绝点击。");
-                        continue;
-                    }
-
-                    const int cx_frame = h.box.x + h.box.w / 2;
-                    if (!ctx.touch->click(cx_frame, cy_frame)) {
-                        detail::emit_warn(ctx, "便携厨具详情页点击「放置」按钮失败，放弃本次放置点击。");
-                        place_click_failed = true;
-                        break;
-                    }
-                    res.appliance_name = title;
-                    found_and_clicked_place = true;
-                    ctx.clock->sleep_s(0.55);
-                    break;
+                for (const auto& [col, row] : matched_slots) {
+                    if (ctx.should_stop() || found_and_clicked_place || place_click_failed) break;
+                    try_probe_and_place_slot(col, row);
                 }
+                for (const auto& [col, row] : uncertain_slots) {
+                    if (ctx.should_stop() || found_and_clicked_place || place_click_failed) break;
+                    try_probe_and_place_slot(col, row);
+                }
+            }
+        }
+
+        if (!used_model_scan) {
+            for (const auto& [col, row] : occupied_slots) {
+                if (ctx.should_stop() || found_and_clicked_place) break;
+                try_probe_and_place_slot(col, row);
             }
         }
 

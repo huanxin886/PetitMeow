@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/perception/frame_perception.hpp"
@@ -367,10 +368,16 @@ OpenMeteorsResult run_open_meteors(
         }
     }
 
+    const BackpackItemRecognizer* recognizer =
+        (ctx.coastal_ai != nullptr) ? ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver) : nullptr;
+    const bool has_model_recognizer =
+        recognizer != nullptr && recognizer->ready() && !recognizer->circuit_open();
+
     const bool need_fly = kind_allowed(MeteorKind::Flying, cfg.meteor_types);
     const bool need_dri = kind_allowed(MeteorKind::Drifting, cfg.meteor_types);
-    if ((need_fly && (fly_ptr == nullptr || fly_ptr->empty())) ||
-        (need_dri && (dri_ptr == nullptr || dri_ptr->empty()))) {
+    if (!has_model_recognizer &&
+        ((need_fly && (fly_ptr == nullptr || fly_ptr->empty())) ||
+         (need_dri && (dri_ptr == nullptr || dri_ptr->empty())))) {
         res.stop_reason = "missing_template";
         res.message = "缺少流星图标模板资源，无法执行【自动打开流星】。";
         detail::emit_err(ctx, res.message);
@@ -459,7 +466,8 @@ OpenMeteorsResult run_open_meteors(
             sx,
             sy,
             mp.match_thr,
-            mp.bag_grid_roi);
+            mp.bag_grid_roi,
+            recognizer);
 
         const int skip_rx = std::max(16, static_cast<int>(std::lround(24.0 * sx)));
         const int skip_ry = std::max(16, static_cast<int>(std::lround(24.0 * sy)));

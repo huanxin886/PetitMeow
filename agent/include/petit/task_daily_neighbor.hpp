@@ -11,6 +11,9 @@
 
 namespace petit {
 
+class BackpackItemRecognizer;
+class BackpackPrototypeBank;
+
 enum class DailyNeighborGiftCategory {
     Auto,
     Materials,
@@ -93,6 +96,14 @@ std::optional<DailyNeighborTargetRule> resolve_neighbor_rule(std::string_view ne
 // 查询内置的 12 位星湾友邻送礼喜好与忌口配置（未知新友邻返回 nullopt，走中立安全回退）。
 std::optional<NeighborGiftPreference> lookup_neighbor_gift_preference(std::string_view neighbor_name);
 
+// 根据单个物品标题（L1 模型规范名或卡片标题）综合「用户自选 > 友邻最爱 > 友邻喜爱标签 > 安全中立」评分，
+// 并对命中该友邻忌口/讨厌标签的物品返回 tier=-1（硬跳过）；传入 bank 时启用别名感知匹配。
+GiftCardScore score_gift_item_for_neighbor(std::string_view neighbor_name,
+                                           std::string_view title,
+                                           const std::vector<std::string>& user_preferred_items,
+                                           bool prefer_favorite,
+                                           const BackpackPrototypeBank* bank = nullptr);
+
 // 根据赠礼界面中间物品卡片的 OCR 文本，综合「用户自选 > 友邻最爱 > 友邻喜爱标签 > 安全中立」评分，
 // 并对命中该友邻忌口/讨厌标签的物品返回 tier=-1（硬跳过）。
 GiftCardScore score_gift_card_for_neighbor(std::string_view neighbor_name,
@@ -134,6 +145,14 @@ Point gift_category_tab_center_720(DailyNeighborGiftCategory cat) noexcept;
 
 // 检测当前是否处于「赠礼：<友邻名>」界面（仅检查左上角标题与喜好清单 ROI，避免全屏提示条误判）。
 bool is_gift_screen_open(TaskContext& ctx, const ImageView& frame_bgr);
+
+// 执行「每日送礼」完整流程（优先使用共享 L1 背包物品识别器单批扫格直达目标格位并硬拦截炫彩/非白名单金品，
+// 对 Uncertain/未加载/熔断无缝回退原逐格点击 + OCR 确认）。
+bool execute_neighbor_daily_gift(TaskContext& ctx,
+                                 std::string_view target_name,
+                                 const DailyNeighborConfig& cfg,
+                                 const std::vector<OcrHit>& submenu_hits,
+                                 const BackpackItemRecognizer* recognizer_override = nullptr);
 
 // 执行「每日友邻」全流程：清弹窗确认主世界（若身在屋内先自动出门）-> 打开手机/地图 ->
 // 扫描底部友邻栏与黄钩完成态 -> 标记寻找并结合地图/信标寻路接近（支持进入友邻房屋、屋内追踪与出门）->
