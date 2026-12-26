@@ -4171,6 +4171,8 @@
     <string name="shore_stats_delete_session_title">Delete this shore session?</string>
     <string name="shore_stats_delete_session_message">Permanently removes this shore session without affecting other sessions or the fishing ledger.</string>
     <string name="shore_stats_cleared_session">Shore session deleted</string>
+    <string name="shore_stats_split_normal_fmt">Regular %1$d</string>
+    <string name="shore_stats_split_radiant_fmt">Radiant %1$d (%2$s%%)</string>
 
     <!-- Wave 4B/4C: Cooking & Flower Workbench -->
     <string name="recipe_workbench_tab_catalog">Recipes</string>

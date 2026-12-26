@@ -346,6 +346,9 @@ bool should_engage_coastal_pickup_sprint(const CoastalPickupSprintGateInput& in)
     if (in.deep_ahead_water_ratio >= 0.22 || in.deep_feet_water_ratio >= 0.12 || in.pier_ahead_ratio >= 0.10) {
         return false;
     }
+    if (!in.has_coastal_evidence || (in.inland_grass_ratio + in.inland_snow_ratio) >= 0.22) {
+        return false;
+    }
     if (in.stall_ticks > 0 || in.lost_streak > 0) return false;
     return true;
 }

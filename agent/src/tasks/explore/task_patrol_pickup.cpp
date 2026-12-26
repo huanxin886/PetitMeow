@@ -996,6 +996,11 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                       bool target_missing,
                                       bool out_of_zone_only,
                                       bool reset_hard_stall_on_arrive) -> bool {
+            // 严格锚定不变量：未取得真实 M 图锚点（has_map_anchor()==false）或位姿不确定半径 >14 格时，
+            // 严禁采信岛心默认假坐标执行 A* 寻路，避免未锚定时反向甩转把角色带进内陆雪林。
+            if (!nav.has_map_anchor() || nav.pose().sigma_xy > 14.0) {
+                return false;
+            }
             bool arrived = false;
             if (!nav::try_nav_shore_recovery(ctx, stick, nav, cur_frame, nav_track.prev_frame(),
                                              "coastal_pickup", stalled, target_missing,
@@ -2293,6 +2298,14 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 sp_in.deep_ahead_water_ratio = deep_coast.ahead_water_ratio;
                 sp_in.deep_feet_water_ratio = deep_coast.feet_water_ratio;
                 sp_in.pier_ahead_ratio = pier_ahead_ratio;
+                sp_in.has_coastal_evidence =
+                    (ocean.ocean_ratio >= 0.04) || (scene.tidal_ratio >= 0.10) || scene.on_tidal_flat ||
+                    (map_pose_anchored && nav.terrain_zones() != nullptr &&
+                     (nav.terrain_zones()->is_beach(static_cast<int>(std::floor(cur_pose_xy.x)),
+                                                    static_cast<int>(std::floor(cur_pose_xy.y))) ||
+                      map_in_true_shoal));
+                sp_in.inland_grass_ratio = scene.inland_grass_ratio;
+                sp_in.inland_snow_ratio = scene.inland_snow_ratio;
                 sp_in.stall_ticks = stall_ticks;
                 sp_in.lost_streak = lost_streak;
                 sp_in.chase_or_pickup_active = false;

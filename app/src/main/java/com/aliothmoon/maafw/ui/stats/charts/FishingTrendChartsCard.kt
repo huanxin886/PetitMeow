@@ -280,6 +280,8 @@ internal fun PeriodComparisonCard(comparison: PeriodComparison) {
 internal fun RadiantNormalSplitBar(
     totalCatches: Int,
     radiantCatches: Int,
+    @androidx.annotation.StringRes normalFmtRes: Int = R.string.stats_chart_split_normal_fmt,
+    @androidx.annotation.StringRes radiantFmtRes: Int = R.string.stats_chart_split_radiant_fmt,
 ) {
     val split = RadiantNormalSplit.of(totalCatches, radiantCatches)
     val scheme = MaterialTheme.colorScheme
@@ -303,14 +305,14 @@ internal fun RadiantNormalSplitBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(R.string.stats_chart_split_normal_fmt, split.regularCount),
+                    text = stringResource(normalFmtRes, split.regularCount),
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Medium,
                     color = scheme.onSurface,
                 )
                 Text(
                     text = stringResource(
-                        R.string.stats_chart_split_radiant_fmt,
+                        radiantFmtRes,
                         split.radiantCount,
                         String.format(Locale.US, "%.1f", split.radiantSharePct),
                     ),

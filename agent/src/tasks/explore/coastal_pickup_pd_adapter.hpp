@@ -168,6 +168,9 @@ struct CoastalPickupSprintGateInput {
     double deep_ahead_water_ratio = 0.0;
     double deep_feet_water_ratio = 0.0;
     double pier_ahead_ratio = 0.0;
+    bool has_coastal_evidence = true;
+    double inland_grass_ratio = 0.0;
+    double inland_snow_ratio = 0.0;
     int stall_ticks = 0;
     int lost_streak = 0;
     bool chase_or_pickup_active = false;

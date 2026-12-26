@@ -4136,6 +4136,8 @@
     <string name="shore_stats_delete_session_title">刪除此場趕海紀錄？</string>
     <string name="shore_stats_delete_session_message">將永久刪除此場趕海統計紀錄（不影響其他場次與釣魚帳本）。</string>
     <string name="shore_stats_cleared_session">已刪除該次趕海紀錄</string>
+    <string name="shore_stats_split_normal_fmt">普通 %1$d 隻</string>
+    <string name="shore_stats_split_radiant_fmt">煥彩 %1$d 隻 (%2$s%%)</string>
 
     <!-- Wave 4B/4C: Cooking & Flower Workbench -->
     <string name="recipe_workbench_tab_catalog">菜譜圖鑑</string>

@@ -374,6 +374,19 @@ PETIT_TEST(AutoSprintConfigAndSafetyGateGuardsTurnsHazardsAndCaptures) {
         auto in = base; in.stall_ticks = 1;
         EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
     }
+    // 失海（无海岸/浅滩视觉与地图证据）或踏入内陆草地/雪地 (>=22%) -> 立即拦截疾跑，严防内陆雪林狂奔
+    {
+        auto in = base; in.has_coastal_evidence = false;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.inland_snow_ratio = 0.24;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.inland_grass_ratio = 0.12; in.inland_snow_ratio = 0.11;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
 }
 
 int main() {

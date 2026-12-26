@@ -908,6 +908,8 @@ private fun ShoreCompositionAndRarityCard(summary: HarvestKindSummary) {
             RadiantNormalSplitBar(
                 totalCatches = summary.totalCount,
                 radiantCatches = summary.radiantCount,
+                normalFmtRes = R.string.shore_stats_split_normal_fmt,
+                radiantFmtRes = R.string.shore_stats_split_radiant_fmt,
             )
         }
     }
