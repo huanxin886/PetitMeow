@@ -3336,6 +3336,12 @@
     <string name="settings_experimental_tasks_title">允許實驗性任務</string>
     <string name="settings_experimental_tasks_desc">開啟後啟用實驗性任務不再彈出風險確認；關閉時已有設定中的實驗性任務仍可正常檢視與執行</string>
     <string name="search_keywords_experimental_tasks">實驗 實驗性 任務 成熟度 護欄 確認 新功能 experimental maturity</string>
+    <string name="settings_disable_live_preview_title">關閉即時預覽</string>
+    <string name="settings_disable_live_preview_desc">關閉任務頁、全螢幕與子母畫面的背景虛擬螢幕即時預覽（停止預覽算繪與觸控點疊加），降低 CPU/GPU 佔用與影格延遲；背景任務與 AI 辨識不受影響，可隨時恢復</string>
+    <string name="search_keywords_disable_live_preview">實驗 預覽 即時預覽 關閉 省電 效能 低延遲 影格率 preview live headless</string>
+    <string name="preview_disabled_banner_title">即時預覽已關閉（實驗性）</string>
+    <string name="preview_disabled_banner_desc">低佔用模式 · 背景任務與 AI 辨識正常執行</string>
+    <string name="preview_disabled_banner_enable">恢復預覽</string>
     <string name="settings_fish_det_lut_dark_luma_title">暗度觸發閾值</string>
     <string name="settings_fish_det_lut_enable_desc">針對極暗夜間水面，預設關閉防誤判</string>
     <string name="settings_fish_det_lut_enable_title">啟用暗夜 LUT 預處理</string>

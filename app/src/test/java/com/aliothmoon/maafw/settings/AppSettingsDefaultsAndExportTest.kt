@@ -43,6 +43,7 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("true", defaults.volumeKeyEmergencyStop)
         assertEquals("false", defaults.blackScreensaverAutoEnabled)
         assertEquals("true", defaults.autoFetchAnnouncements)
+        assertEquals("false", defaults.disableLivePreview)
     }
 
     @Test
@@ -100,6 +101,10 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(
             "autoFetchAnnouncements is a local network/privacy preference and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.autoFetchAnnouncements.name in portableKeys,
+        )
+        assertFalse(
+            "disableLivePreview is an experimental local performance toggle and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.disableLivePreview.name in portableKeys,
         )
         assertTrue(
             "themeStyle must remain in PORTABLE_SETTINGS for cross-device backup",

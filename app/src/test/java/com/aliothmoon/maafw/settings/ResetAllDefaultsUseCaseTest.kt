@@ -112,6 +112,7 @@ class ResetAllDefaultsUseCaseTest {
                 aiPrecisionFishDet.value = ModelPrecision.INT8
                 fishDetLutEnabled.value = true
                 experimentalTasksEnabled.value = true
+                disableLivePreview.value = true
                 previewSmoothnessMode.value = PreviewSmoothnessMode.OPTICAL_FLOW_60FPS
                 themeStyle.value = ThemeStyle.ARC
                 customThemeConfig.value = CustomThemeConfig(accentHex = "#FF00AA")
@@ -194,6 +195,7 @@ class ResetAllDefaultsUseCaseTest {
             assertEquals(ModelPrecision.AUTO, settings.aiPrecisionFishDet.value)
             assertFalse(settings.fishDetLutEnabled.value)
             assertFalse(settings.experimentalTasksEnabled.value)
+            assertFalse(settings.disableLivePreview.value)
             assertEquals(PreviewSmoothnessMode.OFF, settings.previewSmoothnessMode.value)
             assertEquals(ThemeStyle.DEFAULT, settings.themeStyle.value)
             assertEquals(CustomThemeConfig.Default, settings.customThemeConfig.value)

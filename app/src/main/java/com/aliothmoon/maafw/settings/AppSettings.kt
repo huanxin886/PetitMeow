@@ -411,4 +411,8 @@ data class AppSettings(
     /** 启动时自动匿名只读拉取公开在线公告；默认开启（绝不上传设备或账号数据，严禁加入 PORTABLE_SETTINGS）。 */
     @PrefKey(default = "true")
     val autoFetchAnnouncements: String = "true",
+
+    /** 实验性设置：关闭实时预览（任务页/全屏/画中画不挂接预览 Surface 与触点叠加，降低 CPU/GPU 与帧延迟；默认关闭，严禁加入 PORTABLE_SETTINGS）。 */
+    @PrefKey(default = "false")
+    val disableLivePreview: String = "false",
 )

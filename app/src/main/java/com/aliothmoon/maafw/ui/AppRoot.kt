@@ -67,6 +67,7 @@ import com.aliothmoon.maafw.schedule.ScheduleHealthIssue
 import com.aliothmoon.maafw.schedule.ScheduleViewModel
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionViewModel
+import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsViewModel
 import com.aliothmoon.maafw.settings.search.SettingLocation
 import com.aliothmoon.maafw.settings.search.SettingSearchNavigator
@@ -183,7 +184,8 @@ fun AppRoot(
             viewModel.onIntent(SessionIntent.SetPreviewHeld(true))
             onStopOrDispose { viewModel.onIntent(SessionIntent.SetPreviewHeld(false)) }
         }
-        val previewContent = state.previewResolution?.let { resolution ->
+        val disableLivePreview = settingsState.disableLivePreview
+        val previewContent = state.previewResolution?.takeUnless { disableLivePreview }?.let { resolution ->
             rememberMovablePreview(
                 resolution = resolution,
                 markers = { previewMarkersState.value },
@@ -209,9 +211,12 @@ fun AppRoot(
                 },
             )
         }
-        // 项目重载后分辨率可能变；此时全屏没有内容可显示，先退回来
+        // 项目重载或实验性关闭实时预览后无预览面可显示，退回全屏并复位就绪标志
         LaunchedEffect(previewContent) {
-            if (previewContent == null) previewFullscreen = false
+            if (previewContent == null) {
+                previewFullscreen = false
+                previewSurfaceReady = false
+            }
         }
         val scope = rememberCoroutineScope()
         var diagnosticsDialog by remember { mutableStateOf<List<Diagnostic>?>(null) }
@@ -460,6 +465,10 @@ fun AppRoot(
                                     previewSurfaceReady = previewSurfaceReady,
                                     // 全屏时这里让位，同一份 previewContent 搬到下面的全屏宿主
                                     previewContent = previewContent.takeUnless { previewFullscreen },
+                                    livePreviewDisabled = disableLivePreview,
+                                    onReenableLivePreview = {
+                                        settingsViewModel.onIntent(SettingsIntent.SetDisableLivePreview(false))
+                                    },
                                     // settledPage 只在滑动落定后翻页，手势中途弹回去仍是旧页——组合≠可见
                                     isActivePage = pagerState.settledPage == page,
                                     screenSaverShowing = screenSaverShowingState.value || pureBlackShowingState.value,

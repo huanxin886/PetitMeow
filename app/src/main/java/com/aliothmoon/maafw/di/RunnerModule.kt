@@ -249,11 +249,13 @@ val runnerModule = module {
     }
 
     single<PreviewPort> {
+        val settings = get<AppSettingsManager>()
         RemotePreviewPort(
             scope = get(named<AppCoroutineScope>()),
             servicePort = get(),
-            touchPreviewEnabled = get<AppSettingsManager>().touchPreviewEnabled,
+            touchPreviewEnabled = settings.touchPreviewEnabled,
             onPreviewActiveChanged = get<GameFpsWatcher>()::setPreviewActive,
+            livePreviewDisabled = settings.disableLivePreview,
         )
     }
 

@@ -301,6 +301,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_AUTO_FETCH_ANNOUNCEMENTS_FLOW
     suspend fun setAutoFetchAnnouncements(enabled: Boolean) = Unit
 
+    /** 实验性设置：关闭任务页/全屏/画中画实时预览以降低性能占用与帧延迟（默认关闭，严禁加入 PORTABLE_SETTINGS）。 */
+    val disableLivePreview: StateFlow<Boolean>
+        get() = DEFAULT_DISABLE_LIVE_PREVIEW_FLOW
+    suspend fun setDisableLivePreview(disabled: Boolean) = Unit
+
     fun fishDetLutConfigSnapshot(): FishDetLutConfig = FishDetLutConfig(
         enabled = fishDetLutEnabled.value,
         mode = fishDetLutMode.value,
@@ -350,5 +355,6 @@ interface AppSettingsGateway {
         private val DEFAULT_AUTO_FETCH_ANNOUNCEMENTS_FLOW = MutableStateFlow(true)
         private val DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW = MutableStateFlow(true)
         private val DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW = MutableStateFlow(false)
+        private val DEFAULT_DISABLE_LIVE_PREVIEW_FLOW = MutableStateFlow(false)
     }
 }

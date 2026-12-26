@@ -3212,6 +3212,12 @@
     <string name="settings_experimental_tasks_title">Allow experimental tasks</string>
     <string name="settings_experimental_tasks_desc">Skip confirmation prompts when enabling experimental tasks; existing enabled experimental tasks remain visible and runnable even when off</string>
     <string name="search_keywords_experimental_tasks">experimental task maturity guardrail confirm preview beta</string>
+    <string name="settings_disable_live_preview_title">Disable live preview</string>
+    <string name="settings_disable_live_preview_desc">Turn off virtual display live preview across Tasks, fullscreen, and PiP (stops preview rendering and touch markers) to cut CPU/GPU usage and frame latency; background tasks and AI vision remain unaffected and can be re-enabled anytime</string>
+    <string name="search_keywords_disable_live_preview">experimental preview live disable headless performance latency battery</string>
+    <string name="preview_disabled_banner_title">Live preview disabled (Experimental)</string>
+    <string name="preview_disabled_banner_desc">Low-overhead mode · Background tasks &amp; AI vision stay active</string>
+    <string name="preview_disabled_banner_enable">Restore</string>
     <string name="settings_fish_det_lut_title">Night Fish-Shadow LUT Preprocess</string>
     <string name="settings_fish_det_lut_info">Applies 3x256 LUT brightness and optional white-balance preprocessing to very dark nighttime water surfaces for fish-shadow detection only. Off by default to avoid daytime false positives or recall drops.</string>
     <string name="settings_fish_det_lut_status_off">Off</string>
