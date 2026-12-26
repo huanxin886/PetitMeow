@@ -9,21 +9,29 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class PetitInProcAgentSessionTest {
 
     private class FakeInProcLib(
         private val shouldSucceed: Boolean = true,
+        private val throwUnsatisfiedLinkOnUpdateEnv: Boolean = false,
     ) : PetitInProcAgentLibrary {
         var registerCalls = 0
         var unregisterCalls = 0
         var requestStopCalls = 0
         var resetStopCalls = 0
+        var updateRunEnvCalls = 0
         var disarmCalls = 0
         var demandCbSetCalls = 0
         var lastDemandCb: PetitInProcAgentLibrary.PetitAgentAudioDemandCallback? = null
         var lastWorkingDir: String? = null
         var lastEnvJson: String? = null
+        var lastUpdateRunEnvJson: String? = null
 
         override fun petit_agent_inproc_set_audio_active(active: Int) = Unit
 
@@ -75,6 +83,14 @@ class PetitInProcAgentSessionTest {
 
         override fun petit_agent_inproc_reset_stop(handle: Pointer) {
             resetStopCalls++
+        }
+
+        override fun petit_agent_inproc_update_run_env(handle: Pointer, envJson: String?) {
+            updateRunEnvCalls++
+            if (throwUnsatisfiedLinkOnUpdateEnv) {
+                throw UnsatisfiedLinkError("missing symbol petit_agent_inproc_update_run_env")
+            }
+            lastUpdateRunEnvJson = envJson
         }
 
         override fun petit_agent_inproc_action_count(): Int = 35
@@ -276,5 +292,165 @@ class PetitInProcAgentSessionTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun `updateRunEnv forwards per-run trace json and degrades cleanly on UnsatisfiedLinkError`() {
+        val modernLib = FakeInProcLib(shouldSucceed = true)
+        val modernSession = PetitInProcAgentSession.register(
+            lib = modernLib,
+            resource = Pointer(0xABCDL),
+            workingDir = "/tmp/pi",
+            piEnv = emptyMap(),
+            onOutputLine = { _, _ -> },
+            audioCaptureFactory = { null },
+            runAudioToggleAsync = { it() },
+        )!!
+        modernSession.updateRunEnv(
+            mapOf(
+                "PETIT_RUN_ID" to "exec-2",
+                "PETIT_TRACE_ID" to "aaaa",
+                "PETIT_SPAN_ID" to "bbbb",
+            ),
+        )
+        assertEquals(1, modernLib.updateRunEnvCalls)
+        assertTrue(modernLib.lastUpdateRunEnvJson.orEmpty().contains("\"PETIT_RUN_ID\":\"exec-2\""))
+        modernSession.close()
+
+        val legacyLib = FakeInProcLib(shouldSucceed = true, throwUnsatisfiedLinkOnUpdateEnv = true)
+        val legacySession = PetitInProcAgentSession.register(
+            lib = legacyLib,
+            resource = Pointer(0xABCDL),
+            workingDir = "/tmp/pi",
+            piEnv = emptyMap(),
+            onOutputLine = { _, _ -> },
+            audioCaptureFactory = { null },
+            runAudioToggleAsync = { it() },
+        )!!
+        legacySession.updateRunEnv(mapOf("PETIT_RUN_ID" to "exec-legacy-1"))
+        legacySession.updateRunEnv(mapOf("PETIT_RUN_ID" to "exec-legacy-2"))
+        // 首次探测到旧 .so 缺失符号后静默降级，后续不再反复触发 JNI 查找失败
+        assertEquals(1, legacyLib.updateRunEnvCalls)
+        assertTrue(legacySession.isAlive())
+        legacySession.close()
+    }
+
+    @Test
+    fun `concurrent requestStop and close never invoke native API with an unregistered handle`() {
+        val uafDetected = AtomicBoolean(false)
+        val overlapDetected = AtomicBoolean(false)
+        val activeReaders = AtomicInteger(0)
+        val executor = Executors.newFixedThreadPool(8)
+        try {
+            repeat(120) { round ->
+                val handleFreed = AtomicBoolean(false)
+                val expectedHandle = Pointer(0x5000L + round)
+                val strictLib = object : PetitInProcAgentLibrary {
+                    override fun petit_agent_inproc_register(
+                        maaResource: Pointer,
+                        workingDir: String,
+                        envJson: String?,
+                        logCb: PetitInProcAgentLibrary.PetitAgentLogCallback?,
+                        userData: Pointer?,
+                    ): Pointer = expectedHandle
+
+                    override fun petit_agent_inproc_unregister(handle: Pointer) {
+                        if (activeReaders.get() != 0) overlapDetected.set(true)
+                        if (handle != expectedHandle || !handleFreed.compareAndSet(false, true)) {
+                            uafDetected.set(true)
+                        }
+                    }
+
+                    override fun petit_agent_inproc_request_stop(handle: Pointer) {
+                        activeReaders.incrementAndGet()
+                        try {
+                            if (handle != expectedHandle || handleFreed.get()) {
+                                uafDetected.set(true)
+                            }
+                        } finally {
+                            activeReaders.decrementAndGet()
+                        }
+                    }
+
+                    override fun petit_agent_inproc_reset_stop(handle: Pointer) {
+                        activeReaders.incrementAndGet()
+                        try {
+                            if (handle != expectedHandle || handleFreed.get()) {
+                                uafDetected.set(true)
+                            }
+                        } finally {
+                            activeReaders.decrementAndGet()
+                        }
+                    }
+
+                    override fun petit_agent_inproc_update_run_env(handle: Pointer, envJson: String?) {
+                        activeReaders.incrementAndGet()
+                        try {
+                            if (handle != expectedHandle || handleFreed.get()) {
+                                uafDetected.set(true)
+                            }
+                        } finally {
+                            activeReaders.decrementAndGet()
+                        }
+                    }
+
+                    override fun petit_agent_inproc_action_count(): Int = 50
+                    override fun petit_agent_inproc_set_audio_active(active: Int) = Unit
+                    override fun petit_agent_inproc_feed_audio_pcm16(samples: ShortArray, sampleCount: Int, sampleRateHz: Int) = Unit
+                    override fun petit_agent_inproc_set_audio_demand_callback(
+                        cb: PetitInProcAgentLibrary.PetitAgentAudioDemandCallback?,
+                        userData: Pointer?,
+                    ) = Unit
+                    override fun petit_agent_inproc_disarm_knock_audio() = Unit
+                    override fun petit_agent_inproc_is_knock_audio_armed(): Int = 0
+                }
+
+                val session = PetitInProcAgentSession.register(
+                    lib = strictLib,
+                    resource = Pointer(0xABCDL),
+                    workingDir = "/tmp/pi",
+                    piEnv = emptyMap(),
+                    onOutputLine = { _, _ -> },
+                    audioCaptureFactory = { null },
+                    runAudioToggleAsync = { it() },
+                )!!
+
+                val startGate = CountDownLatch(1)
+                val doneGate = CountDownLatch(8)
+                repeat(7) { workerIdx ->
+                    executor.execute {
+                        try {
+                            startGate.await()
+                            repeat(30) {
+                                when ((workerIdx + it) % 3) {
+                                    0 -> session.requestStop()
+                                    1 -> session.resetStop()
+                                    else -> session.updateRunEnv(mapOf("PETIT_RUN_ID" to "r-$round-$it"))
+                                }
+                            }
+                        } finally {
+                            doneGate.countDown()
+                        }
+                    }
+                }
+                executor.execute {
+                    try {
+                        startGate.await()
+                        Thread.yield()
+                        session.close()
+                    } finally {
+                        doneGate.countDown()
+                    }
+                }
+                startGate.countDown()
+                assertTrue("stress round $round timed out", doneGate.await(5, TimeUnit.SECONDS))
+                assertTrue("handle must be unregistered", handleFreed.get())
+                assertFalse("session must be dead after close", session.isAlive())
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+        assertFalse("detected native call on already unregistered handle (UAF)", uafDetected.get())
+        assertFalse("detected unregister running concurrently with reader call", overlapDetected.get())
     }
 }

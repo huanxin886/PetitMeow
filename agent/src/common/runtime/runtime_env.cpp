@@ -104,6 +104,30 @@ void set_managed_runtime_env(const std::map<std::string, std::string>& env_map) 
     store.snapshot = std::move(next);
 }
 
+void patch_managed_runtime_env(
+    const std::map<std::string, std::optional<std::string>>& updates) {
+    if (updates.empty()) {
+        return;
+    }
+    auto& store = runtime_env_store();
+    std::lock_guard<std::mutex> lock(store.mu);
+    auto next = std::make_shared<ManagedEnvSnapshot>();
+    if (store.snapshot != nullptr) {
+        next->entries = store.snapshot->entries;
+    }
+    bool any_managed = false;
+    for (const auto& [k, v] : updates) {
+        if (!is_managed_runtime_env_key(k)) {
+            continue;
+        }
+        next->entries[k] = v;
+        any_managed = true;
+    }
+    if (any_managed) {
+        store.snapshot = std::move(next);
+    }
+}
+
 void unset_managed_runtime_env(std::string_view key) {
     if (!is_managed_runtime_env_key(key)) {
         return;

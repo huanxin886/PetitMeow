@@ -38,6 +38,7 @@ import com.aliothmoon.maafw.remote.internal.PrivilegedCoroutineGuard
 import com.aliothmoon.maafw.remote.internal.ProcessExitQuery
 import com.aliothmoon.maafw.remote.internal.RemoteDisplayControlHelper
 import com.aliothmoon.maafw.remote.internal.RemotePreviewSessionCoordinator
+import com.aliothmoon.maafw.remote.internal.RunSessionTracker
 import com.aliothmoon.maafw.remote.internal.ScreenManager
 import com.aliothmoon.maafw.remote.internal.StaleFrameGuard
 import com.aliothmoon.maafw.remote.internal.SystemLogDump
@@ -72,6 +73,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private val destroyed = AtomicBoolean(false)
     private val automationStopRequested = AtomicBoolean(false)
     private val setupAttemptSeq = AtomicInteger(0)
+    private val runSessionTracker = RunSessionTracker()
 
     @Volatile private var piRoot: String? = null
     @Volatile private var logDir: String? = null
@@ -85,10 +87,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private val runnerDelegate = lazy {
         MaaRunner(
             agentHost = agentHost,
-            onRunFinished = ::onRunnerFinished,
             // 直接透传 ::releaseAutomationTouches，仅清理自动化槽位且由 MaaRunner.releaseTouchesSafely 传播 false/异常到 cleanupErrors
             onReleaseTouches = ::releaseAutomationTouches,
             currentDisplayGeneration = { BackgroundDisplay.displayGeneration() },
+            onRunFinishedForSession = ::onRunnerFinished,
         )
     }
     private val runner: MaaRunner by runnerDelegate
@@ -435,7 +437,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun stopVirtualDisplay() {
-        stopDisplayWatchers()
+        stopDisplayWatchersUnconditional()
         GameFpsMonitor.stop()
         synchronized(DisplayLifecycle.lock) {
             when (virtualDisplayMode.get()) {
@@ -572,80 +574,112 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun startRun(runPlanJson: String?): Boolean {
         if (runPlanJson.isNullOrBlank()) return false
         val expectedDisplayGen = BackgroundDisplay.displayGeneration()
-        return executeStartRun(
-            displayMode = virtualDisplayMode.get(),
-            setBgrConsumerActive = NativeBridgeLib::setBgrConsumerActive,
-            ensureDisplayAwake = {
-                previewSession.backgroundDisplayId()?.let { vdId ->
-                    if (!PowerController.ensureDisplayAwake(vdId)) {
-                        Ln.w("$TAG: startRun found sleeping VD $vdId that could not be woken in-place")
+        val sessionSeq = runSessionTracker.beginStart()
+        val started = try {
+            executeStartRun(
+                displayMode = virtualDisplayMode.get(),
+                setBgrConsumerActive = NativeBridgeLib::setBgrConsumerActive,
+                ensureDisplayAwake = {
+                    previewSession.backgroundDisplayId()?.let { vdId ->
+                        if (!PowerController.ensureDisplayAwake(vdId)) {
+                            Ln.w("$TAG: startRun found sleeping VD $vdId that could not be woken in-place")
+                        }
                     }
-                }
-            },
-            onRunStartedBackground = {
-                previewSession.backgroundDisplayId()?.let { VirtualDisplayManager.applyFocusBoostIfEnabled(it) }
-            },
-            blankIfVacant = StaleFrameGuard::blankIfVacant,
-            startRunner = {
-                automationStopRequested.set(false)
-                ShellTouchFallback.resetRunCounters()
-                StaleFrameGuard.clearStaleVerdictForNewRun()
-                previewSession.previewShellTracker.invalidateAll()
-                if (previewSession.inputLease.hasActiveNonAutomationLeases()) runCatching { cancelTouches() }
-                runner.start(runPlanJson)
-            },
-            startWatchdog = {
-                AppWatchdog.startWatching(runner::isRunning)
-                previewSession.backgroundDisplayId()?.let { vdId ->
-                    DisplayPinEnforcer.start(
-                        displayId = vdId,
-                        isRunActive = runner::isRunning,
+                },
+                onRunStartedBackground = {
+                    previewSession.backgroundDisplayId()?.let { VirtualDisplayManager.applyFocusBoostIfEnabled(it) }
+                },
+                blankIfVacant = StaleFrameGuard::blankIfVacant,
+                startRunner = {
+                    automationStopRequested.set(false)
+                    ShellTouchFallback.resetRunCounters()
+                    StaleFrameGuard.clearStaleVerdictForNewRun()
+                    previewSession.previewShellTracker.invalidateAll()
+                    if (previewSession.inputLease.hasActiveNonAutomationLeases()) runCatching { cancelTouches() }
+                    runner.start(runPlanJson, runSessionSeq = sessionSeq)
+                },
+                startWatchdog = {
+                    if (!runSessionTracker.isSessionActive(sessionSeq)) return@executeStartRun
+                    val isSessionStillActive = { runner.isRunning() && runSessionTracker.isSessionActive(sessionSeq) }
+                    AppWatchdog.startWatching(isSessionStillActive)
+                    previewSession.backgroundDisplayId()?.let { vdId ->
+                        DisplayPinEnforcer.start(
+                            displayId = vdId,
+                            isRunActive = isSessionStillActive,
+                            targetPackageProvider = { AppWatchdog.targetPackage },
+                        )
+                    }
+                },
+                startStaleFrameGuard = {
+                    if (!runSessionTracker.isSessionActive(sessionSeq)) return@executeStartRun
+                    val isSessionStillActive = { runner.isRunning() && runSessionTracker.isSessionActive(sessionSeq) }
+                    previewSession.resetBeforeRunStart()
+                    previewSession.staleFrameGuardActive.set(true)
+                    previewSession.pushPreviewGuardStateToNative()
+                    StaleFrameGuard.start(
+                        isRunActive = isSessionStillActive,
+                        expectedDisplayGeneration = { expectedDisplayGen },
                         targetPackageProvider = { AppWatchdog.targetPackage },
+                        isColdStartActive = { runner.isColdStartTaskActive() },
+                        onVerdict = previewSession::handleStaleFrameVerdict,
+                        onSilentTouchUnresponsive = previewSession::scheduleAsyncInputRecovery,
                     )
+                },
+                syncKeepAlive = previewSession::syncUserActivityKeepAlive,
+                syncBgrConsumerOnReject = {
+                    runSessionTracker.rollbackStart(sessionSeq)
+                    previewSession.syncBgrConsumerActive()
+                },
+            )
+        } catch (t: Throwable) {
+            runSessionTracker.rollbackStart(sessionSeq)
+            throw t
+        }
+        if (!started) {
+            runSessionTracker.rollbackStart(sessionSeq)
+        }
+        return started
+    }
+
+    override fun stopRun(): Boolean {
+        val seq = runSessionTracker.currentSeq()
+        return executeStopRun(
+            onBeforeRunnerStop = {
+                if (seq == 0L || runSessionTracker.matchesCurrent(seq)) {
+                    automationStopRequested.set(true)
+                    DriverClass.abortPendingAutomationAttempts()
+                    previewSession.previewShellTracker.invalidateAll()
                 }
             },
-            startStaleFrameGuard = {
-                previewSession.resetBeforeRunStart()
-                previewSession.staleFrameGuardActive.set(true)
-                previewSession.pushPreviewGuardStateToNative()
-                StaleFrameGuard.start(
-                    isRunActive = runner::isRunning,
-                    expectedDisplayGeneration = { expectedDisplayGen },
-                    targetPackageProvider = { AppWatchdog.targetPackage },
-                    isColdStartActive = { runner.isColdStartTaskActive() },
-                    onVerdict = previewSession::handleStaleFrameVerdict,
-                    onSilentTouchUnresponsive = previewSession::scheduleAsyncInputRecovery,
-                )
+            stopRunner = { runner.stop(expectedSessionSeq = seq.takeIf { it != 0L }) },
+            stopWatchers = {
+                if (seq != 0L) stopDisplayWatchers(expectedSeq = seq)
             },
-            syncKeepAlive = previewSession::syncUserActivityKeepAlive,
-            syncBgrConsumerOnReject = previewSession::syncBgrConsumerActive,
         )
     }
 
-    override fun stopRun(): Boolean = executeStopRun(
-        onBeforeRunnerStop = {
-            automationStopRequested.set(true)
-            DriverClass.abortPendingAutomationAttempts()
-            previewSession.previewShellTracker.invalidateAll()
-        },
-        stopRunner = { runner.stop() },
-        stopWatchers = ::stopDisplayWatchers,
-    )
-
-    override fun stopRunWithFailure(errorCode: String?, reason: String?): Boolean = executeStopRun(
-        onBeforeRunnerStop = {
-            automationStopRequested.set(true)
-            DriverClass.abortPendingAutomationAttempts()
-            previewSession.previewShellTracker.invalidateAll()
-        },
-        stopRunner = {
-            runner.stopForFailure(
-                errorCode = errorCode?.takeIf(String::isNotBlank) ?: RunErrorCode.FRAMEWORK_TASK_FAILED,
-                reason = reason.orEmpty(),
-            )
-        },
-        stopWatchers = ::stopDisplayWatchers,
-    )
+    override fun stopRunWithFailure(errorCode: String?, reason: String?): Boolean {
+        val seq = runSessionTracker.currentSeq()
+        return executeStopRun(
+            onBeforeRunnerStop = {
+                if (seq == 0L || runSessionTracker.matchesCurrent(seq)) {
+                    automationStopRequested.set(true)
+                    DriverClass.abortPendingAutomationAttempts()
+                    previewSession.previewShellTracker.invalidateAll()
+                }
+            },
+            stopRunner = {
+                runner.stopForFailure(
+                    errorCode = errorCode?.takeIf(String::isNotBlank) ?: RunErrorCode.FRAMEWORK_TASK_FAILED,
+                    reason = reason.orEmpty(),
+                    expectedSessionSeq = seq.takeIf { it != 0L },
+                )
+            },
+            stopWatchers = {
+                if (seq != 0L) stopDisplayWatchers(expectedSeq = seq)
+            },
+        )
+    }
 
     override fun isRunning(): Boolean = runner.isRunning()
 
@@ -824,10 +858,14 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     // ── 内部收尾与心跳监控 ──
 
-    private fun onRunnerFinished() {
+    private fun onRunnerFinished(sessionSeq: Long) {
+        if (!runSessionTracker.tryClaimFinish(sessionSeq)) {
+            Ln.i("$TAG: ignoring stale onRunnerFinished(seq=$sessionSeq, current=${runSessionTracker.currentSeq()})")
+            return
+        }
         automationStopRequested.set(false)
         DriverClass.abortPendingAutomationAttempts()
-        stopDisplayWatchers()
+        stopDisplayWatchers(expectedSeq = sessionSeq)
         if (!previewSession.isPreviewSurfaceAttached()) {
             VirtualDisplayManager.restoreMainDisplayFocusIfNeeded()
         }
@@ -842,9 +880,18 @@ class RemoteServiceImpl : RemoteService.Stub() {
             selfPackage = BuildConfig.APPLICATION_ID,
         )
 
-    private fun isTaskKeepAlive(): Boolean = runnerDelegate.isInitialized() && runner.isRunning()
+    private fun isTaskKeepAlive(): Boolean =
+        runnerDelegate.isInitialized() && runner.isRunning() && runSessionTracker.isSessionActive()
 
-    private fun stopDisplayWatchers() {
+    private fun stopDisplayWatchers(expectedSeq: Long) {
+        if (!runSessionTracker.matchesCurrent(expectedSeq)) {
+            Ln.i("$TAG: ignoring stale stopDisplayWatchers(seq=$expectedSeq, current=${runSessionTracker.currentSeq()})")
+            return
+        }
+        stopDisplayWatchersUnconditional()
+    }
+
+    private fun stopDisplayWatchersUnconditional() {
         previewSession.staleFrameGuardActive.set(false)
         previewSession.pushPreviewGuardStateToNative()
         DisplayPinEnforcer.stop()

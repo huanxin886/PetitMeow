@@ -12,6 +12,7 @@ import com.aliothmoon.maafw.maa.MaaGlobalOption
 import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.maa.PetitInProcAgentLoader
 import com.aliothmoon.maafw.maa.PetitInProcAgentSession
+import com.aliothmoon.maafw.maa.ResolvedInProcLibrary
 import com.aliothmoon.maafw.remote.internal.BackgroundDisplay
 import com.aliothmoon.maafw.remote.internal.GameCachePathResolver
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
@@ -66,6 +67,7 @@ class MaaRunner(
     private val currentDisplayGeneration: () -> Long = { 0L },
     idleAgentReleaseDelayMs: Long = MaaRunnerIdleMemoryReaper.DEFAULT_IDLE_TTL_MS,
     private val frameworkLibraryProvider: () -> MaaFrameworkLibrary? = { MaaFrameworkLoader.library },
+    private val onRunFinishedForSession: (Long) -> Unit = {},
 ) {
 
     // agent child 由这条线程 fork，PDEATHSIG 认线程：线程被换掉时 child 一并收走，下一轮判不可复用重拉
@@ -78,6 +80,7 @@ class MaaRunner(
     private val shuttingDown = AtomicBoolean(false)
     internal val idleReaper = MaaRunnerIdleMemoryReaper(idleTtlMs = idleAgentReleaseDelayMs)
     private var running = false
+    private var activeSessionSeq = 0L
     private var userStopRequested = false
     private var failureStopRequested = false
     private var failureStopCode: String? = null
@@ -133,8 +136,10 @@ class MaaRunner(
 
     /**
      * 与 resource 同生命周期：client 绑在 resource 上，resource 重建则整批重来
-     * 另外每个 client 还登记着当前的 resource / controller / tasker（见 [registerAgentSinks]）
+     * 另外每个 client 还登记着当前的 resource / controller / tasker（见 [registerAgentSinks]）；
+     * 所有变更均在 [lifecycleLock] 下提交不可变快照，杜绝 Binder 线程 stop 与 worker 线程 release 产生 TOCTOU UAF。
      */
+    @Volatile
     private var agents: List<ActiveAgent> = emptyList()
     private var loadedAgents: List<AgentPayload> = emptyList()
     /**
@@ -143,6 +148,9 @@ class MaaRunner(
      */
     private var loadedPiEnv: Map<String, String>? = null
     private var loadedInProcTag: String? = null
+
+    /** 允许纯 JVM 单测注入伪进程内 Agent 库，默认直接解析内置/热补丁 `.so`。 */
+    internal var inProcLibraryProvider: () -> ResolvedInProcLibrary? = { PetitInProcAgentLoader.resolveForRun() }
 
     /** app 侧经 binder 现读设置后设置；不设时框架核心默认 false，出错不存现场图 */
     @Volatile
@@ -214,6 +222,10 @@ class MaaRunner(
 
         fun resetStop() {
             inProc?.resetStop()
+        }
+
+        fun updateRunEnv(runEnv: Map<String, String>) {
+            inProc?.updateRunEnv(runEnv)
         }
 
         fun setTaskAudioDemand(needed: Boolean) {
@@ -339,7 +351,7 @@ class MaaRunner(
     }
 
     /** 立即返回；执行进度与结果走 [IMaaRunnerCallback] */
-    fun start(payloadJson: String): Boolean {
+    fun start(payloadJson: String, runSessionSeq: Long = 0L): Boolean {
         val runGen: Long
         synchronized(lifecycleLock) {
             if (shuttingDown.get()) {
@@ -351,6 +363,7 @@ class MaaRunner(
                 return false
             }
             running = true
+            activeSessionSeq = runSessionSeq
             userStopRequested = false
             failureStopRequested = false
             failureStopCode = null
@@ -359,14 +372,20 @@ class MaaRunner(
         }
         val payload = runCatching { runPlanWireJson.decodeFromString<RunPlanPayload>(payloadJson) }
             .getOrElse {
-                synchronized(lifecycleLock) { running = false }
+                synchronized(lifecycleLock) {
+                    running = false
+                    activeSessionSeq = 0L
+                }
                 if (!shuttingDown.get()) scheduleIdleAgentRelease(runGen)
                 Ln.e("MaaRunner: bad payload: ${it.message}")
                 return false
             }
-        runCatching { worker.execute { runPlan(payload, runGen) } }
+        runCatching { worker.execute { runPlan(payload, runGen, runSessionSeq) } }
             .onFailure { err ->
-                synchronized(lifecycleLock) { running = false }
+                synchronized(lifecycleLock) {
+                    running = false
+                    activeSessionSeq = 0L
+                }
                 Ln.w("MaaRunner: worker rejected start: ${err.message}")
                 return false
             }
@@ -374,14 +393,23 @@ class MaaRunner(
     }
 
     /** 幂等：未在跑时也返回 true，避免 app 侧为了停止先查状态 */
-    fun stop(): Boolean {
+    fun stop(expectedSessionSeq: Long? = null): Boolean {
         val lib = frameworkLibraryProvider() ?: return false
-        return stopWithLibrary(lib)
+        return stopWithLibrary(lib, expectedSessionSeq)
     }
 
-    internal fun stopWithLibrary(lib: MaaFrameworkLibrary): Boolean {
+    internal fun stopWithLibrary(
+        lib: MaaFrameworkLibrary,
+        expectedSessionSeq: Long? = null,
+    ): Boolean {
+        val agentsSnapshot: List<ActiveAgent>
+        val taskerHandle: Pointer?
         synchronized(lifecycleLock) {
             if (!running) return true
+            if (expectedSessionSeq != null && activeSessionSeq != 0L && activeSessionSeq != expectedSessionSeq) {
+                Ln.i("MaaRunner: ignoring stale stop for session=$expectedSessionSeq (active=$activeSessionSeq)")
+                return true
+            }
             userStopRequested = true
             activeCoordinator?.markUserStopRequested()
             // 首因已锁定 BUSINESS_FAILURE 时，迟到的用户 stop() 绝不覆写 stop_signal.json，防止 Agent 误报为用户取消
@@ -394,8 +422,10 @@ class MaaRunner(
                     reason = "",
                 )
             }
-            agents.forEach { it.requestStop() }
-            tasker?.let(lib::MaaTaskerPostStop)
+            agentsSnapshot = agents
+            taskerHandle = tasker
+            agentsSnapshot.forEach { it.requestStop() }
+            taskerHandle?.let(lib::MaaTaskerPostStop)
         }
         return true
     }
@@ -403,19 +433,28 @@ class MaaRunner(
     /**
      * 业务/配置硬拒收熔断停机：锁定 BUSINESS_FAILURE 与首因错误码，严禁调用 markUserStopRequested()。
      */
-    fun stopForFailure(errorCode: String, reason: String = ""): Boolean {
+    fun stopForFailure(
+        errorCode: String,
+        reason: String = "",
+        expectedSessionSeq: Long? = null,
+    ): Boolean {
         val lib = MaaFrameworkLoader.library ?: return false
-        return stopForFailureWithLibrary(lib, errorCode, reason)
+        return stopForFailureWithLibrary(lib, errorCode, reason, expectedSessionSeq)
     }
 
     internal fun stopForFailureWithLibrary(
         lib: MaaFrameworkLibrary,
         errorCode: String,
         reason: String = "",
+        expectedSessionSeq: Long? = null,
     ): Boolean {
         val normalized = RunOutcomeMapper.normalizeFailureStop(errorCode, reason, StopOrigin.BUSINESS_FAILURE)
         synchronized(lifecycleLock) {
             if (!running) return true
+            if (expectedSessionSeq != null && activeSessionSeq != 0L && activeSessionSeq != expectedSessionSeq) {
+                Ln.i("MaaRunner: ignoring stale stopForFailure for session=$expectedSessionSeq (active=$activeSessionSeq)")
+                return true
+            }
             failureStopRequested = true
             if (failureStopCode.isNullOrBlank()) {
                 failureStopCode = normalized.errorCode
@@ -507,7 +546,7 @@ class MaaRunner(
     internal fun isStrictDisplayVerification(payload: RunPlanPayload): Boolean =
         payload.displayMode == DisplayMode.BACKGROUND && payload.strictDisplayVerification
 
-    private fun runPlan(payload: RunPlanPayload, runGen: Long) {
+    private fun runPlan(payload: RunPlanPayload, runGen: Long, runSessionSeq: Long) {
         val executionId = payload.executionId.ifBlank { "remote-${System.nanoTime()}" }
         // Fail-closed: strict background mode stays enabled even if payload.displayGeneration <= 0L
         // so RunDispatchCoordinator blocks business tasks with DISPLAY_NOT_READY instead of fail-open.
@@ -619,18 +658,23 @@ class MaaRunner(
             storeRunSummary(executionId, summaryJson)
             activeResultChannel.getAndSet(null)?.clearStopSignal()
             activeColdStartTask = false
+            // agent 输出按窗口攒批，晚于终局到 app 就进不了这一轮的日志；在释放 running 锁前同一线程先交，顺序不会乱
+            agents.forEach { runCatching { it.flushOutput() } }
+            // 必须在释放 running=false 之前完成本轮收尾回调（onRunFinished），
+            // 阻止下一轮 startRun 在旧轮收尾前抢入并被旧轮收尾误杀守护与在途触控。
+            runCatching { onRunFinishedForSession(runSessionSeq) }
+                .onFailure { Ln.w("MaaRunner: onRunFinishedForSession failed: ${it.message}") }
+            runCatching(onRunFinished)
+                .onFailure { Ln.w("MaaRunner: onRunFinished failed: ${it.message}") }
             synchronized(lifecycleLock) {
                 running = false
+                activeSessionSeq = 0L
                 userStopRequested = false
                 failureStopRequested = false
                 failureStopCode = null
                 failureStopReason = null
                 activeCoordinator = null
             }
-            runCatching(onRunFinished)
-                .onFailure { Ln.w("MaaRunner: onRunFinished failed: ${it.message}") }
-            // agent 输出按窗口攒批，晚于终局到 app 就进不了这一轮的日志；同一线程先交，顺序不会乱
-            agents.forEach { runCatching { it.flushOutput() } }
             notify { onRunSummaryJson(executionId, summaryJson) }
             notify { onFinished(finalSummary.runOutcome, finalSummary.reason) }
             if (!shuttingDown.get()) {
@@ -1119,13 +1163,19 @@ class MaaRunner(
      * client 绑在 resource 上，所以整批与 resource 同生命周期；child 死了也要连 client 一起重来，
      * 光重起 child 连不回已经 bind 在旧 socket 上的 client
      */
-    private fun prepareAgents(lib: MaaFrameworkLibrary, payload: RunPlanPayload): PrepareFailure? {
+    internal fun configureForAgentReuseTest(res: Pointer, resultDir: File, projectRootPath: String) {
+        resource = res
+        preferredResultDir = resultDir
+        projectRoot = projectRootPath
+    }
+
+    internal fun prepareAgents(lib: MaaFrameworkLibrary, payload: RunPlanPayload): PrepareFailure? {
         if (payload.agents.isEmpty()) {
             if (agents.isNotEmpty()) releaseTasker(lib)
             releaseAgents()
             return null
         }
-        val resolvedInProc = PetitInProcAgentLoader.resolveForRun()
+        val resolvedInProc = inProcLibraryProvider()
         val inProcLib = resolvedInProc?.lib
         val requestedInProcTag = resolvedInProc?.sourceTag
         val agentLib = MaaAgentClientLoader.library
@@ -1137,6 +1187,7 @@ class MaaRunner(
         }
 
         val resultDir = resolveWritableResultDir()
+        val activeSnapshot = agents
         val reusable = canReuseLoadedAgents(
             loadedAgents = loadedAgents,
             requestedAgents = payload.agents,
@@ -1144,19 +1195,26 @@ class MaaRunner(
             requestedResultDir = resultDir,
             loadedPiEnv = loadedPiEnv,
             requestedPiEnv = payload.piEnv,
-            activeCount = agents.size,
+            activeCount = activeSnapshot.size,
             allAlive = {
-                agents.all { it.isAlive(agentLib) }
+                activeSnapshot.all { it.isAlive(agentLib) }
             },
             loadedInProcTag = loadedInProcTag,
             requestedInProcTag = requestedInProcTag,
         )
         if (reusable) {
-            agents.forEach { it.resetStop() }
+            val volatileRunEnv = extractVolatileRunPiEnv(payload.piEnv)
+            activeSnapshot.forEach {
+                it.resetStop()
+                it.updateRunEnv(volatileRunEnv)
+            }
+            loadedPiEnv = payload.piEnv.toMap()
             notifyAgentsConnected()
             return null
         }
-        if (agents.isNotEmpty() && loadedPiEnv != payload.piEnv) {
+        if (activeSnapshot.isNotEmpty() &&
+            (loadedPiEnv == null || filterCompatibilityPiEnv(loadedPiEnv!!) != filterCompatibilityPiEnv(payload.piEnv))
+        ) {
             Ln.i("MaaRunner: agent piEnv changed, restarting live agents to apply updated display/insets env")
         }
 
@@ -1289,7 +1347,13 @@ class MaaRunner(
             started += ActiveAgent(client = client, session = session)
         }
 
-        agents = started
+        val shouldStopImmediately = synchronized(lifecycleLock) {
+            agents = started.toList()
+            running && (userStopRequested || failureStopRequested)
+        }
+        if (shouldStopImmediately) {
+            started.forEach { it.requestStop() }
+        }
         loadedAgents = payload.agents
         loadedResultDir = resultDir
         loadedPiEnv = payload.piEnv.toMap()
@@ -1322,8 +1386,13 @@ class MaaRunner(
         PrepareFailure(detail, RunOutcome.AGENT_LAUNCH_FAILED, index?.toString().orEmpty())
 
     private fun releaseAgents() {
-        agents.forEach { releaseAgent(it) }
-        agents = emptyList()
+        // 先在 lifecycleLock 下原子摘除 agents 引用再在锁外释放，既防止 Binder stop 线程拿到待拆句柄，又避免与 handleLock 形成锁环。
+        val toRelease = synchronized(lifecycleLock) {
+            val current = agents
+            agents = emptyList()
+            current
+        }
+        toRelease.forEach { releaseAgent(it) }
         loadedAgents = emptyList()
         loadedResultDir = null
         loadedPiEnv = null
@@ -1588,10 +1657,26 @@ internal fun shouldRebuildController(
     return false
 }
 
+/** 每轮运行必变的链路追踪环境变量键：热复用判兼容时剥离，命中复用后轻量刷入进程内托管环境。 */
+internal val VOLATILE_RUN_PI_ENV_KEYS: Set<String> = setOf(
+    PetitAgentEnv.KEY_RUN_ID,
+    PetitAgentEnv.KEY_TRACE_ID,
+    PetitAgentEnv.KEY_SPAN_ID,
+)
+
+/** 过滤每轮必变追踪键，仅保留影响进程/模型初始化的配置型环境变量用于热复用判等。 */
+internal fun filterCompatibilityPiEnv(piEnv: Map<String, String>): Map<String, String> =
+    piEnv.filterKeys { it !in VOLATILE_RUN_PI_ENV_KEYS }
+
+/** 提取本轮需轻量刷入存活进程内 Agent 的追踪环境变量子集。 */
+internal fun extractVolatileRunPiEnv(piEnv: Map<String, String>): Map<String, String> =
+    piEnv.filterKeys { it in VOLATILE_RUN_PI_ENV_KEYS }
+
 /**
- * 校验当前存活的 agent 子进程批次能否安全复用于本轮 [RunPlanPayload]。
- * 除声明清单、结果目录与进程存活外，必须逐键核对 `piEnv`（含 `PETIT_DISPLAY_MODE` 与 `PETIT_SAFE_INSETS`），
- * 确保同进程热切「后台虚拟屏 <-> 前台主屏」时触发重拉而非沿用旧环境变量。
+ * 校验当前存活的 agent 批次能否安全复用于本轮 [RunPlanPayload]。
+ * 除声明清单、结果目录与进程存活外，剥离每轮必变的追踪键（`PETIT_RUN_ID`/`PETIT_TRACE_ID`/`PETIT_SPAN_ID`）后
+ * 逐键核对剩余配置型 `piEnv`（含 `PETIT_DISPLAY_MODE`、`PETIT_SAFE_INSETS`、`PETIT_LOG_LEVEL`、推理参数等），
+ * 确保 90s 热窗内连续启停走热复用，而配置/模式变更仍严格触发重建。
  */
 internal fun canReuseLoadedAgents(
     loadedAgents: List<AgentPayload>,
@@ -1607,7 +1692,8 @@ internal fun canReuseLoadedAgents(
 ): Boolean =
     loadedAgents == requestedAgents &&
         loadedResultDir == requestedResultDir &&
-        loadedPiEnv == requestedPiEnv &&
+        loadedPiEnv != null &&
+        filterCompatibilityPiEnv(loadedPiEnv) == filterCompatibilityPiEnv(requestedPiEnv) &&
         loadedInProcTag == requestedInProcTag &&
         activeCount == requestedAgents.size &&
         allAlive()

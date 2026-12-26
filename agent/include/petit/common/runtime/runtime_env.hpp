@@ -24,6 +24,11 @@ namespace petit::common {
 // 上一轮托管快照中存在、但新 env_map 未包含的键会被标记为显式清除（std::nullopt），确保跨轮次不残留旧值。
 void set_managed_runtime_env(const std::map<std::string, std::string>& env_map);
 
+// 按键增量更新托管环境变量快照中的指定 PETIT_* / PI_* 键（保留未出现在 updates 中的既有托管键值）；
+// 若某键对应值为 std::nullopt 则写入显式清除 tombstone，确保热复用切换轮次时不残留旧值。
+void patch_managed_runtime_env(
+    const std::map<std::string, std::optional<std::string>>& updates);
+
 // 显式清除单个托管环境变量键（仅接受 PETIT_* / PI_* 键），使其在托管快照中返回 std::nullopt。
 void unset_managed_runtime_env(std::string_view key);
 

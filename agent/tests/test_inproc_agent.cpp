@@ -549,6 +549,80 @@ void test_audio_arm_disarm_and_demand_callback() {
     petit_agent_inproc_set_audio_demand_callback(nullptr, nullptr);
 }
 
+void test_unregister_clears_audio_demand_refs_and_multi_round_reuse() {
+    g_fake_state = FakeRegistryState{};
+    CapturedLogs logs;
+    auto api = make_fake_inproc_api();
+    int dummy_res = 202;
+
+    const char* round1_env = R"({
+        "PETIT_BACKEND_MODE": "shizuku",
+        "PETIT_DISPLAY_MODE": "virtual",
+        "PETIT_RUN_ID": "run-001",
+        "PETIT_TRACE_ID": "11111111111111111111111111111111",
+        "PETIT_SPAN_ID": "1111111111111111"
+    })";
+    void* handle = petit::agent_rt::register_inproc_with_api(
+        reinterpret_cast<MaaResource*>(&dummy_res),
+        api,
+        ".",
+        round1_env,
+        capture_log_cb,
+        &logs);
+    EXPECT_TRUE(handle != nullptr);
+    EXPECT_TRUE(g_fake_state.registered.size() == 50u);
+    EXPECT_TRUE(g_fake_state.unregistered.empty());
+
+    // 连续多轮 request_stop -> reset_stop -> update_run_env：无需 unregister，保留静态配置并精准刷新追踪键。
+    for (int round = 2; round <= 4; ++round) {
+        petit_agent_inproc_request_stop(handle);
+        petit_agent_inproc_reset_stop(handle);
+        const std::string run_id = "run-00" + std::to_string(round);
+        const std::string trace_id = std::string(32, static_cast<char>('0' + round));
+        const std::string span_id = std::string(16, static_cast<char>('0' + round));
+        const std::string patch_json =
+            std::string("{\"PETIT_RUN_ID\":\"") + run_id +
+            "\",\"PETIT_TRACE_ID\":\"" + trace_id +
+            "\",\"PETIT_SPAN_ID\":\"" + span_id +
+            "\",\"PETIT_DISPLAY_MODE\":\"forged_must_be_ignored\"}";
+        petit_agent_inproc_update_run_env(handle, patch_json.c_str());
+
+        const auto got_run = petit::common::get_runtime_env("PETIT_RUN_ID");
+        const auto got_trace = petit::common::get_runtime_env("PETIT_TRACE_ID");
+        const auto got_span = petit::common::get_runtime_env("PETIT_SPAN_ID");
+        const auto got_dm = petit::common::get_runtime_env("PETIT_DISPLAY_MODE");
+        EXPECT_TRUE(got_run.has_value() && *got_run == run_id);
+        EXPECT_TRUE(got_trace.has_value() && *got_trace == trace_id);
+        EXPECT_TRUE(got_span.has_value() && *got_span == span_id);
+        EXPECT_TRUE(got_dm.has_value() && *got_dm == "virtual");
+    }
+    EXPECT_TRUE(g_fake_state.unregistered.empty());
+
+    // 省略可选追踪键时必须写入 tombstone 清空旧值，避免跨轮串味。
+    petit_agent_inproc_update_run_env(handle, R"({"PETIT_RUN_ID":"run-005"})");
+    EXPECT_TRUE(petit::common::get_runtime_env("PETIT_RUN_ID") == std::optional<std::string>("run-005"));
+    EXPECT_TRUE(!petit::common::get_runtime_env("PETIT_TRACE_ID").has_value());
+    EXPECT_TRUE(!petit::common::get_runtime_env("PETIT_SPAN_ID").has_value());
+    EXPECT_TRUE(petit::common::get_runtime_env("PETIT_DISPLAY_MODE") == std::optional<std::string>("virtual"));
+    petit_agent_inproc_update_run_env(nullptr, "{}");
+
+    // 模拟异常中断残留音频引用计数：unregister 必须在 g_audio_demand_mu 锁下归零，避免下轮误触发音频采集。
+    petit::agent_rt::set_audio_demand_refs_for_test(2);
+    EXPECT_TRUE(petit::agent_rt::get_audio_demand_refs_for_test() == 2);
+    petit_agent_inproc_unregister(handle);
+    EXPECT_TRUE(petit::agent_rt::get_audio_demand_refs_for_test() == 0);
+    EXPECT_TRUE(g_fake_state.unregistered.size() == 50u);
+
+    int cb_demanded = 0;
+    petit_agent_inproc_set_audio_demand_callback(
+        [](int32_t demanded, void* ud) {
+            if (ud && demanded != 0) ++(*static_cast<int*>(ud));
+        },
+        &cb_demanded);
+    EXPECT_TRUE(cb_demanded == 0);
+    petit_agent_inproc_set_audio_demand_callback(nullptr, nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -560,6 +634,7 @@ int main() {
     test_onnx_scratch_release_memory();
     test_maa_ocr_provider_crops_roi_and_offsets_boxes();
     test_audio_arm_disarm_and_demand_callback();
+    test_unregister_clears_audio_demand_refs_and_multi_round_reuse();
     std::cout << "[test_inproc_agent] ALL PASSED (50 actions + 3 recognitions verified)\n";
     return 0;
 }

@@ -1,16 +1,28 @@
 package com.aliothmoon.maafw.remote
 
+import com.aliothmoon.maafw.constant.DisplayMode
+import com.aliothmoon.maafw.maa.MaaFrameworkLibrary
+import com.aliothmoon.maafw.maa.PetitInProcAgentLibrary
+import com.aliothmoon.maafw.maa.ResolvedInProcLibrary
 import com.aliothmoon.maafw.runner.AgentPayload
 import com.aliothmoon.maafw.runner.PetitAgentEnv
+import com.aliothmoon.maafw.runner.RunPlanPayload
+import com.sun.jna.Pointer
 import io.mockk.mockk
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MaaRunnerAgentReuseTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
 
     private val defaultAgents = listOf(
         AgentPayload(childExec = "libpetit_agent.so", childArgs = listOf("--mode", "default")),
@@ -179,5 +191,154 @@ class MaaRunnerAgentReuseTest {
                 allAlive = { true },
             ),
         )
+    }
+
+    @Test
+    fun `changing per-run PETIT_RUN_ID TRACE_ID SPAN_ID still hits hot reuse`() {
+        val round1Env = virtualPiEnv + mapOf(
+            PetitAgentEnv.KEY_RUN_ID to "exec-round-1",
+            PetitAgentEnv.KEY_TRACE_ID to "0123456789abcdef0123456789abcdef",
+            PetitAgentEnv.KEY_SPAN_ID to "0123456789abcdef",
+        )
+        val round2Env = virtualPiEnv + mapOf(
+            PetitAgentEnv.KEY_RUN_ID to "exec-round-2",
+            PetitAgentEnv.KEY_TRACE_ID to "fedcba9876543210fedcba9876543210",
+            PetitAgentEnv.KEY_SPAN_ID to "fedcba9876543210",
+        )
+
+        assertTrue(
+            "不同轮次仅变化 RUN_ID/TRACE_ID/SPAN_ID 必须命中热复用",
+            canReuseLoadedAgents(
+                loadedAgents = defaultAgents,
+                requestedAgents = defaultAgents,
+                loadedResultDir = defaultResultDir,
+                requestedResultDir = defaultResultDir,
+                loadedPiEnv = round1Env,
+                requestedPiEnv = round2Env,
+                activeCount = defaultAgents.size,
+                allAlive = { true },
+            ),
+        )
+    }
+
+    @Test
+    fun `consecutive start stop start with different run trace span ids reuses inproc agent with zero unregister`() {
+        var registerCalls = 0
+        var unregisterCalls = 0
+        var requestStopCalls = 0
+        var resetStopCalls = 0
+        val updatedRunEnvs = mutableListOf<String>()
+
+        val fakeInProc = object : PetitInProcAgentLibrary {
+            override fun petit_agent_inproc_register(
+                maaResource: Pointer,
+                workingDir: String,
+                envJson: String?,
+                logCb: PetitInProcAgentLibrary.PetitAgentLogCallback?,
+                userData: Pointer?,
+            ): Pointer {
+                registerCalls++
+                return Pointer(0x8800L + registerCalls)
+            }
+
+            override fun petit_agent_inproc_unregister(handle: Pointer) {
+                unregisterCalls++
+            }
+
+            override fun petit_agent_inproc_request_stop(handle: Pointer) {
+                requestStopCalls++
+            }
+
+            override fun petit_agent_inproc_reset_stop(handle: Pointer) {
+                resetStopCalls++
+            }
+
+            override fun petit_agent_inproc_update_run_env(handle: Pointer, envJson: String?) {
+                updatedRunEnvs += envJson.orEmpty()
+            }
+
+            override fun petit_agent_inproc_action_count(): Int = 50
+            override fun petit_agent_inproc_set_audio_active(active: Int) = Unit
+            override fun petit_agent_inproc_feed_audio_pcm16(samples: ShortArray, sampleCount: Int, sampleRateHz: Int) = Unit
+            override fun petit_agent_inproc_set_audio_demand_callback(
+                cb: PetitInProcAgentLibrary.PetitAgentAudioDemandCallback?,
+                userData: Pointer?,
+            ) = Unit
+            override fun petit_agent_inproc_disarm_knock_audio() = Unit
+            override fun petit_agent_inproc_is_knock_audio_armed(): Int = 0
+        }
+
+        val runner = MaaRunner(agentHost = mockk(relaxed = true))
+        val resultDir = temp.newFolder("reuse-results")
+        val piRoot = temp.newFolder("reuse-pi")
+        val maaLib = mockk<MaaFrameworkLibrary>(relaxed = true)
+        runner.configureForAgentReuseTest(Pointer(0x7001L), resultDir, piRoot.absolutePath)
+        runner.inProcLibraryProvider = {
+            ResolvedInProcLibrary(
+                lib = fakeInProc,
+                sourceTag = "builtin",
+                executableLabel = "inproc:test",
+            )
+        }
+
+        val inProcAgents = listOf(AgentPayload(childExec = "libpetit_agent.so", childArgs = emptyList()))
+        fun makePayload(execId: String, traceId: String, spanId: String, displayModeEnv: String = "virtual") = RunPlanPayload(
+            resourcePaths = listOf("./resource"),
+            screenWidth = 1280,
+            screenHeight = 720,
+            displayMode = DisplayMode.BACKGROUND,
+            executionId = execId,
+            tasks = emptyList(),
+            agents = inProcAgents,
+            piEnv = virtualPiEnv + mapOf(
+                PetitAgentEnv.KEY_DISPLAY_MODE to displayModeEnv,
+                PetitAgentEnv.KEY_RUN_ID to execId,
+                PetitAgentEnv.KEY_TRACE_ID to traceId,
+                PetitAgentEnv.KEY_SPAN_ID to spanId,
+            ),
+        )
+
+        // Round 1: 冷启动注册进程内 Agent
+        assertNull(
+            runner.prepareAgents(
+                maaLib,
+                makePayload("exec-1", "11111111111111111111111111111111", "1111111111111111"),
+            ),
+        )
+        assertEquals(1, registerCalls)
+        assertEquals(0, unregisterCalls)
+        assertEquals(0, resetStopCalls)
+
+        // 模拟运行中触发用户停止
+        val runningField = MaaRunner::class.java.getDeclaredField("running").apply { isAccessible = true }
+        runningField.setBoolean(runner, true)
+        assertTrue(runner.stopWithLibrary(maaLib))
+        assertEquals(1, requestStopCalls)
+        runningField.setBoolean(runner, false)
+
+        // Round 2: 更换 RUN_ID / TRACE_ID / SPAN_ID 再次启动，必须命中热复用、unregister=0、resetStop=1 并刷新追踪环境
+        assertNull(
+            runner.prepareAgents(
+                maaLib,
+                makePayload("exec-2", "22222222222222222222222222222222", "2222222222222222"),
+            ),
+        )
+        assertEquals(1, registerCalls)
+        assertEquals(0, unregisterCalls)
+        assertEquals(1, resetStopCalls)
+        assertEquals(1, updatedRunEnvs.size)
+        assertTrue(updatedRunEnvs[0].contains("\"PETIT_RUN_ID\":\"exec-2\""))
+        assertTrue(updatedRunEnvs[0].contains("\"PETIT_TRACE_ID\":\"22222222222222222222222222222222\""))
+        assertTrue(updatedRunEnvs[0].contains("\"PETIT_SPAN_ID\":\"2222222222222222\""))
+
+        // Round 3: 配置型键（PETIT_DISPLAY_MODE）变化，必须触发注销重建
+        assertNull(
+            runner.prepareAgents(
+                maaLib,
+                makePayload("exec-3", "33333333333333333333333333333333", "3333333333333333", displayModeEnv = "foreground"),
+            ),
+        )
+        assertEquals(1, unregisterCalls)
+        assertEquals(2, registerCalls)
     }
 }

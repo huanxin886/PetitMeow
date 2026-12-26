@@ -65,6 +65,14 @@ PETIT_INPROC_API void petit_agent_inproc_request_stop(void* handle);
 PETIT_INPROC_API void petit_agent_inproc_reset_stop(void* handle);
 
 /**
+ * Refreshes per-run tracing environment variables (PETIT_RUN_ID, PETIT_TRACE_ID, PETIT_SPAN_ID)
+ * on a reused in-process session without tearing down custom actions or loaded ONNX sessions.
+ * Keys omitted from env_json are explicitly cleared so stale IDs never leak across runs.
+ * Thread-safe and safe to call with NULL.
+ */
+PETIT_INPROC_API void petit_agent_inproc_update_run_env(void* handle, const char* env_json);
+
+/**
  * Returns the number of custom actions registered by this agent build (currently 46; covering 42 user tasks + 2 declarative pipeline leaves + aliases).
  */
 PETIT_INPROC_API int32_t petit_agent_inproc_action_count(void);

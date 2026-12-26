@@ -15,6 +15,9 @@ import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * 进程内直连版 Petit C++ Agent（libpetit_agent_inproc.so）JNA 绑定。
@@ -45,6 +48,8 @@ internal interface PetitInProcAgentLibrary : Library {
     fun petit_agent_inproc_request_stop(handle: Pointer)
 
     fun petit_agent_inproc_reset_stop(handle: Pointer)
+
+    fun petit_agent_inproc_update_run_env(handle: Pointer, envJson: String?)
 
     fun petit_agent_inproc_action_count(): Int
 
@@ -181,6 +186,10 @@ internal class PetitInProcAgentSession private constructor(
 ) : AutoCloseable {
 
     private val closed = AtomicBoolean(false)
+    /** 保护原生 session 句柄：读锁包住并发 stop/reset/env 刷新，写锁包住 close 置空与 unregister，彻底消除 TOCTOU UAF。 */
+    private val handleLock = ReentrantReadWriteLock()
+    @Volatile
+    private var updateRunEnvSupported = true
     private val audioLock = Any()
     private var taskAudioDemanded = false
     private var nativeAudioDemanded = false
@@ -218,7 +227,7 @@ internal class PetitInProcAgentSession private constructor(
         runCatching { executor.execute(action) }
     }
 
-    fun isAlive(): Boolean = !closed.get() && handle != null
+    fun isAlive(): Boolean = handleLock.read { !closed.get() && handle != null }
 
     internal fun isAudioCaptureActiveForTest(): Boolean = synchronized(audioLock) { audioActive }
 
@@ -255,16 +264,41 @@ internal class PetitInProcAgentSession private constructor(
     }
 
     fun requestStop() {
-        val h = handle
-        if (!closed.get() && h != null) {
-            runCatching { lib.petit_agent_inproc_request_stop(h) }
+        handleLock.read {
+            val h = handle
+            if (!closed.get() && h != null) {
+                runCatching { lib.petit_agent_inproc_request_stop(h) }
+            }
         }
     }
 
     fun resetStop() {
-        val h = handle
-        if (!closed.get() && h != null) {
-            runCatching { lib.petit_agent_inproc_reset_stop(h) }
+        handleLock.read {
+            val h = handle
+            if (!closed.get() && h != null) {
+                runCatching { lib.petit_agent_inproc_reset_stop(h) }
+            }
+        }
+    }
+
+    /**
+     * 热复用存活进程内会话时轻量刷新每轮必变的追踪环境变量（`PETIT_RUN_ID` / `PETIT_TRACE_ID` / `PETIT_SPAN_ID`）。
+     * 若宿主仍挂载旧版 `libpetit_agent_inproc.so` 未导出该符号，捕获 [UnsatisfiedLinkError] 后静默降级绝不崩溃。
+     */
+    fun updateRunEnv(runEnv: Map<String, String>) {
+        if (!updateRunEnvSupported) return
+        val envJson = encodeEnvJson(runEnv)
+        handleLock.read {
+            val h = handle
+            if (!closed.get() && h != null) {
+                try {
+                    lib.petit_agent_inproc_update_run_env(h, envJson)
+                } catch (_: UnsatisfiedLinkError) {
+                    updateRunEnvSupported = false
+                } catch (_: Throwable) {
+                    // 非致命：保持热复用路径畅通，C++ 侧仍会从 active_task.json 读取最新 execution_id
+                }
+            }
         }
     }
 
@@ -285,10 +319,12 @@ internal class PetitInProcAgentSession private constructor(
         runCatching { exec?.shutdownNow() }
         runCatching { ctrl?.close() }
         runCatching { lib.petit_agent_inproc_disarm_knock_audio() }
-        val h = handle
-        handle = null
-        if (h != null) {
-            runCatching { lib.petit_agent_inproc_unregister(h) }
+        handleLock.write {
+            val h = handle
+            handle = null
+            if (h != null) {
+                runCatching { lib.petit_agent_inproc_unregister(h) }
+            }
         }
     }
 

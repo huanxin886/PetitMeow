@@ -542,6 +542,57 @@ internal class CompatManualKeepAliveLease(
 }
 
 /**
+ * 特权端运行轮次单调归属追踪器（纯 JVM 可测）：
+ * - 每轮 `startRun` 分配唯一单调递增 `seq`，并在启动失败或异常时精确回滚该 `seq` 的活跃态；
+ * - `onRunnerFinished(seq)` 与 `stopDisplayWatchers(seq)` 仅在 `seq == currentSeq` 时生效，
+ *   杜绝旧轮收尾或迟到停机误杀新轮的 `AppWatchdog` / `DisplayPinEnforcer` / `StaleFrameGuard` 与触控；
+ * - 在 `MaaRunner` 释放 `running = false` 之前触发收尾回调时，[tryClaimFinish] 先行清零活跃态，
+ *   让保活决策立刻感知本轮结束，同时 `running = true` 仍物理阻塞下一轮提前抢跑。
+ */
+internal class RunSessionTracker {
+    private val lock = Any()
+    private var currentSeq: Long = 0L
+    private var activeSeq: Long = 0L
+
+    fun currentSeq(): Long = synchronized(lock) { currentSeq }
+
+    fun isSessionActive(): Boolean = synchronized(lock) { activeSeq != 0L }
+
+    fun isSessionActive(seq: Long): Boolean = synchronized(lock) {
+        seq != 0L && activeSeq == seq
+    }
+
+    fun beginStart(): Long = synchronized(lock) {
+        val next = ++currentSeq
+        activeSeq = next
+        next
+    }
+
+    /** `runner.start()` 拒收或抛异常时撤销本轮活跃态（不回退 `currentSeq`，保持严格单调）。 */
+    fun rollbackStart(seq: Long) {
+        synchronized(lock) {
+            if (activeSeq == seq) {
+                activeSeq = 0L
+            }
+        }
+    }
+
+    /** 仅当 `seq` 仍归属当前最新轮次时返回 true，并立即将本轮标为非活跃。 */
+    fun tryClaimFinish(seq: Long): Boolean = synchronized(lock) {
+        if (seq == 0L || seq != currentSeq) return@synchronized false
+        if (activeSeq == seq) {
+            activeSeq = 0L
+        }
+        true
+    }
+
+    /** 仅当 `expectedSeq` 匹配当前最新轮次时返回 true，防止过期 `stopRun` 误撤新轮守护。 */
+    fun matchesCurrent(expectedSeq: Long): Boolean = synchronized(lock) {
+        expectedSeq != 0L && expectedSeq == currentSeq
+    }
+}
+
+/**
  * 预览 Surface 短时 detach 防抖状态机（纯 JVM 可测）。
  */
 internal class PreviewDetachDebouncer(

@@ -128,4 +128,8 @@ void* register_inproc_with_api(MaaResource* maa_resource,
                                PetitAgentLogCallback log_cb,
                                void* user_data);
 
+/** Host test helpers for verifying audio demand reference count cleanup across session teardown. */
+void set_audio_demand_refs_for_test(int refs);
+int get_audio_demand_refs_for_test();
+
 } // namespace petit::agent_rt

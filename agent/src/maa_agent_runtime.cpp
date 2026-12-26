@@ -1361,6 +1361,16 @@ void* register_inproc_with_api(MaaResource* maa_resource,
     return session.release();
 }
 
+void set_audio_demand_refs_for_test(int refs) {
+    std::lock_guard<std::mutex> lk(g_audio_demand_mu);
+    g_audio_demand_refs = refs;
+}
+
+int get_audio_demand_refs_for_test() {
+    std::lock_guard<std::mutex> lk(g_audio_demand_mu);
+    return g_audio_demand_refs;
+}
+
 } // namespace petit::agent_rt
 
 extern "C" {
@@ -1400,6 +1410,11 @@ PETIT_INPROC_API void petit_agent_inproc_unregister(void* handle) {
     session->runtime.log_diag("已注销 " + std::to_string(session->registered_names.size()) +
                               " 个进程内自定义 Action 与 " + std::to_string(session->registered_recos.size()) +
                               " 个自定义 Recognition");
+    {
+        // 防止异常路径中断导致音频需求引用计数跨轮残留，下轮一注册回调即误拉 AudioRecord。
+        std::lock_guard<std::mutex> lk(petit::agent_rt::g_audio_demand_mu);
+        petit::agent_rt::g_audio_demand_refs = 0;
+    }
     petit::global_knock_audio_gate().disarm();
     petit::services::shared_session_network_quota().reset();
     petit::common::clear_managed_runtime_env();
@@ -1422,6 +1437,30 @@ PETIT_INPROC_API void petit_agent_inproc_reset_stop(void* handle) {
     session->runtime.stop_requested.store(false, std::memory_order_relaxed);
     // 复用同一进程内句柄开启新一轮运行时，重置会话级断网重连熔断配额，防止跨运行串账。
     petit::services::shared_session_network_quota().reset();
+}
+
+PETIT_INPROC_API void petit_agent_inproc_update_run_env(void* handle, const char* env_json) {
+    if (!handle) return;
+    try {
+        const std::string_view raw = petit::agent_rt::safe_sv(env_json);
+        std::map<std::string, std::optional<std::string>> patch{
+            {"PETIT_RUN_ID", std::nullopt},
+            {"PETIT_TRACE_ID", std::nullopt},
+            {"PETIT_SPAN_ID", std::nullopt},
+        };
+        if (!raw.empty()) {
+            const auto parsed = petit::parse_json(raw);
+            if (parsed.ok() && parsed.value.is_object()) {
+                for (auto& [key, slot] : patch) {
+                    if (const auto* val = parsed.value.find(key); val && val->is_string()) {
+                        slot = val->as_string();
+                    }
+                }
+            }
+        }
+        petit::common::patch_managed_runtime_env(patch);
+    } catch (...) {
+    }
 }
 
 PETIT_INPROC_API int32_t petit_agent_inproc_action_count(void) {
