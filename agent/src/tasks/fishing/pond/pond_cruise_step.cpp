@@ -570,14 +570,14 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 !tuning.running_mode && tuning.water_watch_enabled &&
                 (tuning.water_watch_during_guide_back || !guiding_back) &&
                 !bypass_step_active && !skip_search_once && pond_scene_water_valid(active_scene);
-            // 多核白线巡航切片内每隔 ~75ms 穿插一次 ~20ms 轻量 ONNX fish_det 预刹，
-            // 彻底补齐纯 CV water_watch 对暗夜/逆光/斜角/低对比鱼影的漏检短板。
+            // 多核白线巡航切片内每隔 ~115ms 穿插一次 ~20ms 轻量 ONNX fish_det 预刹；
+            // 拍首 pre_seg 刚完成同帧全图推理，起始锚定 now-40ms 让切片内仅在中点 ~75ms 触发 1 次（免 t=30ms 紧贴重跑）。
             const bool use_onnx_slice_watch = should_use_onnx_pre_seg_fish_check(
                 cfg.route_material == "white_line",
                 cfg.fishing.use_onnx,
                 ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready(),
                 ctx.coastal_ai != nullptr && ctx.coastal_ai->allow_parallel());
-            double last_onnx_slice_watch_s = -1e9;
+            double last_onnx_slice_watch_s = ctx.clock->now_s() - 0.040;
             while (!ctx.should_stop() && !elapsed(ctx, deadline)) {
                 const double left_s = slice_end_s - ctx.clock->now_s();
                 if (left_s <= 0.005) break;

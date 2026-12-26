@@ -221,6 +221,7 @@ bool PondPatrolSession::authorize_pond_aim_release(PondAimAttemptCtx& ac,
             auth_route_mask, /*confirming=*/true, /*live_aiming=*/true);
     }
     std::optional<FishShadow> same;
+    bool same_within_auth_tol = false;
     if (!fresh_fish.empty()) {
         const FishShadow* hit_any = nullptr;
         double best_bob_d = auth_tol;
@@ -232,7 +233,10 @@ bool PondPatrolSession::authorize_pond_aim_release(PondAimAttemptCtx& ac,
                 hit_any = &f;
             }
         }
-        if (hit_any) same = *hit_any;
+        if (hit_any) {
+            same = *hit_any;
+            same_within_auth_tol = true;
+        }
     }
     if (!same) {
         same = match_pond_fish_for_confirm(
@@ -247,7 +251,10 @@ bool PondPatrolSession::authorize_pond_aim_release(PondAimAttemptCtx& ac,
                           (!ac.prev_live_frame.empty() &&
                            route_frame_changed(ac.prev_live_frame.view(), fv));
     const double now_auth_s = ctx.clock->now_s();
-    const double bob_d = same ? distance(center(*same), bobber) : distance(center(ac.tracked), bobber);
+    const double tracked_bob_d = distance(center(ac.tracked), bobber);
+    const double same_bob_d = same ? distance(center(*same), bobber) : tracked_bob_d;
+    const double bob_d = resolve_pond_occluded_auth_dist(
+        same_within_auth_tol, same.has_value(), same_bob_d, ac.aim_live.saw_live_fish, tracked_bob_d);
     const bool fresh_enough =
         (ac.aim_live.saw_live_fish && (now_auth_s - ac.aim_live.last_live_fish_t) <= 2.2) ||
         (!ac.aim_live.saw_live_fish && (now_auth_s - ac.confirmed_fish_t) <= 3.5);
@@ -735,7 +742,7 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
     const double aim_t0 = ctx.clock->now_s();
     const double aim_default_s = (cfg.fishing.cast_strategy == CastStrategy::IndependentReticle)
                                      ? kIndependentAimWindowDefaultS
-                                     : (cfg.route_material == "white_line" ? 2.2 : 5.5);
+                                     : (cfg.route_material == "white_line" ? 2.6 : 5.5);
     double aim_budget_s = 0.0;
     auto aim = invoke_pond_aim_attempt(ac, aim_default_s, aim_budget_s, /*pass_player_feet=*/true);
 

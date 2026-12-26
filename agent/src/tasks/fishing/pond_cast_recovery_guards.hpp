@@ -142,6 +142,21 @@ struct PondPreCastTurnPlan {
         plan.settle_s = std::clamp(base_settle * 0.75, 0.020, 0.10);
     }
 
+    // 远距大偏角防右缘 +135px 限幅补转（Run 133/134 实证）：
+    // cast_pt=1136 右向可用拉杆仅 +135px，远水鱼（>=250px）若偏角 >50° 仅转半程（140-160ms）会直撞右屏边触发 6 次 clamped（烧 15s）；
+    // 远距鱼距内盲环安全裕度充足，适度给足转向脉宽与 30-35ms 稳停窗可一次到位免重瞄。
+    if (std::isfinite(in.fish_ground_dist_720) && in.fish_ground_dist_720 >= 250.0) {
+        if (abs_diff > 75.0) {
+            plan.turn_dur_s = std::clamp(std::max(plan.turn_dur_s, large_dur + 0.035), 0.14, 0.22);
+            plan.turn_mag = std::clamp(std::max(plan.turn_mag, 0.62), 0.45, 0.72);
+            plan.settle_s = std::max(plan.settle_s, 0.035);
+        } else if (abs_diff > 50.0) {
+            plan.turn_dur_s = std::clamp(std::max(plan.turn_dur_s, large_dur), 0.12, 0.20);
+            plan.turn_mag = std::clamp(std::max(plan.turn_mag, 0.58), 0.45, 0.70);
+            plan.settle_s = std::max(plan.settle_s, 0.030);
+        }
+    }
+
     const double near_feet_cap_dist_720 = (in.fish_dy_720 > 35.0) ? 170.0 : 130.0;
     if (std::isfinite(in.fish_ground_dist_720) && in.fish_ground_dist_720 > 1.0 &&
         in.fish_ground_dist_720 < near_feet_cap_dist_720) {
@@ -673,6 +688,25 @@ inline constexpr double kPondObstacleBypassStepSliceS = 0.28;
         std::remainder(last_move_angle + sign * 0.61, kTwoPi),
         std::remainder(last_move_angle - sign * 0.61, kTwoPi),
     };
+}
+
+// 鱼塘实线遮挡放行复核距离解析器（Shift Left 纯函数，严守 Run 78 缩放坐标系隔离）：
+// 当浮漂正压鱼身遮挡致 auth_tol 内无直出鱼影时，若兜底 match_pond_fish_for_confirm 误匹配到远处邻鱼（如 d=216px），
+// 且本轮已进入缩放实瞄并新鲜观测到目标鱼（saw_live_fish=true，tracked 为实瞄坐标系），应取 min(fallback_same_dist, tracked_dist)，
+// 避免把 16px 正中实线强行拒放白烧 3.4s（Run 134 r=236）。
+[[nodiscard]] inline double resolve_pond_occluded_auth_dist(
+    bool same_within_auth_tol,
+    bool has_fallback_same,
+    double fallback_same_dist,
+    bool saw_live_fish,
+    double tracked_dist) noexcept {
+    if (same_within_auth_tol) {
+        return fallback_same_dist;
+    }
+    if (saw_live_fish) {
+        return has_fallback_same ? std::min(fallback_same_dist, tracked_dist) : tracked_dist;
+    }
+    return has_fallback_same ? fallback_same_dist : tracked_dist;
 }
 
 }  // namespace petit

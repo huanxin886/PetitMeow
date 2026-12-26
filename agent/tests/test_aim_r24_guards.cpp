@@ -547,6 +547,20 @@ PETIT_TEST(Run127_KnobRedRescueRadius_AndUltraSolidZeroNudgeRelease) {
     EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.99, 45.0, 43.0, 50.0));
 }
 
+PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
+    const auto b_nocast = resolve_cancel_idle_poll_budget(/*red_knob_no_cast=*/true, /*cancel_red_confirmed=*/false);
+    EXPECT_EQ(b_nocast.max_polls, 24);
+    EXPECT_NEAR(b_nocast.budget_s, 1.15, 1e-6);
+
+    const auto b_red = resolve_cancel_idle_poll_budget(/*red_knob_no_cast=*/false, /*cancel_red_confirmed=*/true);
+    EXPECT_EQ(b_red.max_polls, 22);
+    EXPECT_NEAR(b_red.budget_s, 1.05, 1e-6);
+
+    const auto b_unconf = resolve_cancel_idle_poll_budget(/*red_knob_no_cast=*/false, /*cancel_red_confirmed=*/false);
+    EXPECT_EQ(b_unconf.max_polls, 14);
+    EXPECT_NEAR(b_unconf.budget_s, 0.70, 1e-6);
+}
+
 } // namespace
 
 int main() {

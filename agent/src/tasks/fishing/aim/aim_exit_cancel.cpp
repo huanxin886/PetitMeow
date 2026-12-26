@@ -535,8 +535,10 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         const bool red_knob_no_cast = already_invalid && skip_drag_to_cancel;
         bool idle_restored = false;
         int polls_used = 0;
-        const int idle_fast_poll_max = red_knob_no_cast ? 24 : 14;
-        const double idle_fast_poll_budget_s = red_knob_no_cast ? 1.15 : 0.70;
+        const CancelIdlePollBudget idle_budget =
+            resolve_cancel_idle_poll_budget(red_knob_no_cast, cancel_red_confirmed);
+        const int idle_fast_poll_max = idle_budget.max_polls;
+        const double idle_fast_poll_budget_s = idle_budget.budget_s;
         ctx.clock->sleep_s(0.06);
         Image last_after_cap;
         for (int poll = 0; poll < idle_fast_poll_max && !ctx.should_stop(); ++poll) {

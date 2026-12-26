@@ -879,4 +879,26 @@ inline void record_last_aim_diag_snapshot(const LastAimDiagSnapshot& snap) {
            abs_dy_720 <= 42.0;
 }
 
+// 取消抛竿抬指后的空闲 HUD 快检预算（Shift Left 纯函数）：
+// - red_knob_no_cast（红球原地取消未入水）：保持 1.15s / 24 轮纯空闲轮询；
+// - cancel_red_confirmed（干岸 3 帧红球已确认未入水）：放宽至 1.05s / 22 轮等待游戏 HUD 渐显，
+//   避免 0.72–0.95s 渐显尾抖落入 retract_if_line_still_active 误点抛竿键白烧 +2.2s（Run 134 r=169）；
+// - 未确认变红（可能意外落水）：维持 0.70s / 14 轮快速收竿止损。
+struct CancelIdlePollBudget {
+    int max_polls = 14;
+    double budget_s = 0.70;
+};
+
+[[nodiscard]] inline CancelIdlePollBudget resolve_cancel_idle_poll_budget(
+    bool red_knob_no_cast,
+    bool cancel_red_confirmed) noexcept {
+    if (red_knob_no_cast) {
+        return CancelIdlePollBudget{24, 1.15};
+    }
+    if (cancel_red_confirmed) {
+        return CancelIdlePollBudget{22, 1.05};
+    }
+    return CancelIdlePollBudget{14, 0.70};
+}
+
 } // namespace petit
