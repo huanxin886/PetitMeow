@@ -268,9 +268,9 @@ PETIT_TEST(H2RepoWoodcuttingAndNavProfilesMatchDefaults) {
     // 2b. 验证 nav.json 新增赶海真浅滩与沙滩车道偏置默认值与设计规格 100% 一致。
     EXPECT_TRUE(near_eq(nav->coastal_shoal.shoal_nav_y_min, -0.58));
     EXPECT_TRUE(near_eq(nav->coastal_shoal.shoal_deep_sea_inset_cells, 2.0));
-    EXPECT_TRUE(near_eq(nav->coastal_shoal.shoal_sweep_lane_spacing_cells, 5.5));
-    EXPECT_TRUE(near_eq(nav->coastal_shoal.beach_seaward_offset_px_720, 50.0));
-    EXPECT_TRUE(near_eq(nav->coastal_shoal.beach_inland_offset_px_720, 135.0));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.shoal_sweep_lane_spacing_cells, 8.0));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.beach_seaward_offset_px_720, 68.0));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.beach_inland_offset_px_720, 140.0));
     EXPECT_TRUE(near_eq(nav->coastal_shoal.beach_non_preferred_half_penalty, 0.6));
     EXPECT_TRUE(near_eq(nav->coastal_shoal.grass_near_penalty_no_pickup, 2.2));
     EXPECT_TRUE(near_eq(nav->coastal_shoal.grass_deep_penalty_no_pickup, 4.0));

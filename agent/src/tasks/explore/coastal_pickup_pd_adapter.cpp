@@ -109,21 +109,24 @@ bool CoastalPickupPdAdapter::evaluate_deep_sea_hazard(const CoastalPickupTickInp
 }
 
 bool CoastalPickupPdAdapter::is_standing_on_grass_now(const CoastalPickupTickInput& in) const noexcept {
-    // 双源判定：有缓存地图与地形分区时以地图 Grass(>1.5格) 为主，叠加极端视觉草地兜底；无地图走视觉草地占比。
+    // 双源判定：有缓存地图与地形分区时以地图 Grass(>1.5格) 为主，叠加极端视觉草地/冬日雪地兜底；无地图走视觉混合占比。
+    const double inland_surface = std::min(1.0, in.inland_grass_ratio + in.inland_snow_ratio * 0.90);
     if (in.has_map_pose && in.terrain_zones != nullptr && !in.terrain_zones->empty()) {
         if (is_map_grass_interior(*in.terrain_zones, in.map_pose_xy, cfg_.grass_enter_map_dist_cells)) {
             return true;
         }
         return (!in.map_in_true_shoal && !in.on_tidal_flat &&
-                in.inland_grass_ratio >= std::max(0.48, cfg_.grass_enter_visual_ratio + 0.14) &&
-                in.beach_sand_ratio < 0.12);
+                inland_surface >= std::max(0.42, cfg_.grass_enter_visual_ratio + 0.08) &&
+                in.beach_sand_ratio < 0.14);
     }
     return (!in.on_tidal_flat &&
-            in.inland_grass_ratio >= cfg_.grass_enter_visual_ratio &&
-            in.beach_sand_ratio < 0.22);
+            inland_surface >= std::min(0.28, cfg_.grass_enter_visual_ratio) &&
+            in.beach_sand_ratio < 0.16 &&
+            in.raw_deep_ocean_ratio < 0.12);
 }
 
 bool CoastalPickupPdAdapter::is_exited_grass_now(const CoastalPickupTickInput& in) const noexcept {
+    const double inland_surface = std::min(1.0, in.inland_grass_ratio + in.inland_snow_ratio * 0.90);
     if (in.has_map_pose && in.terrain_zones != nullptr && !in.terrain_zones->empty()) {
         const int gx = static_cast<int>(std::floor(in.map_pose_xy.x));
         const int gy = static_cast<int>(std::floor(in.map_pose_xy.y));
@@ -131,13 +134,13 @@ bool CoastalPickupPdAdapter::is_exited_grass_now(const CoastalPickupTickInput& i
             return true;
         }
         if (!is_map_grass_interior(*in.terrain_zones, in.map_pose_xy, 0.5) &&
-            in.inland_grass_ratio <= cfg_.grass_exit_visual_ratio) {
+            inland_surface <= cfg_.grass_exit_visual_ratio) {
             return true;
         }
         return false;
     }
-    return (in.inland_grass_ratio <= cfg_.grass_exit_visual_ratio) &&
-           (in.beach_sand_ratio >= 0.18 || in.on_tidal_flat || in.raw_deep_ocean_ratio >= 0.08);
+    return (inland_surface <= cfg_.grass_exit_visual_ratio) &&
+           (in.beach_sand_ratio >= 0.16 || in.on_tidal_flat || in.raw_deep_ocean_ratio >= 0.08);
 }
 
 CoastalPickupTickOutput CoastalPickupPdAdapter::step(const CoastalPickupTickInput& in) {
@@ -277,7 +280,16 @@ CoastalPickupTickOutput CoastalPickupPdAdapter::step(const CoastalPickupTickInpu
         pd_in.dt_s = in.dt_s;
 
         const coastal::PureYawEdgePDOutput pd_out = pd_.step(pd_in);
-        out.yaw_dx_px_720 = pd_out.yaw_dx_px;
+        double yaw_cmd = pd_out.yaw_dx_px;
+        // 木码头/栈桥前置预偏（对齐海钓 R135 策略）：前方检出木栈桥时禁止向海冲坡道，轻向陆预偏绕开桥栏。
+        if (in.pier_ahead_ratio >= 0.035) {
+            if (in.ocean_side == OceanSide::Left) {
+                yaw_cmd = std::clamp(std::max(yaw_cmd, 24.0), 0.0, 44.0);
+            } else {
+                yaw_cmd = std::clamp(std::min(yaw_cmd, -24.0), -44.0, 0.0);
+            }
+        }
+        out.yaw_dx_px_720 = yaw_cmd;
         out.need_pivot = pd_out.need_pivot;
         out.walk_forward = !pd_out.need_pivot;
         out.walk_angle_rad = -0.5 * kPi;

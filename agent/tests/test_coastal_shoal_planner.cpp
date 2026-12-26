@@ -376,6 +376,56 @@ PETIT_TEST(GrassReturnAvoidsRiverAndCliffAndHybridTourOrdersShoals) {
     EXPECT_EQ(tour.stops[2].shoal_id, 1); // 东 (x=40)
 }
 
+// 4) 前瞻格选取防原地转圈回归：A* 路径首格为脚下 cur_cell 时，必须严格跳过并前瞻 >=2.2 格远端航点
+PETIT_TEST(SelectCoastalLookaheadCellNeverChasesCurrentCell) {
+    const std::vector<nav::Waypoint> wps = {
+        nav::Waypoint{6, 71},
+        nav::Waypoint{6, 70},
+        nav::Waypoint{6, 69},
+        nav::Waypoint{6, 68},
+        nav::Waypoint{7, 67},
+    };
+    const nav::Vec2d cur_pos{6.69, 71.19};
+    const petit::Point look = ex::select_coastal_lookahead_cell(wps, cur_pos, petit::Point{7, 67}, 2.2);
+    EXPECT_TRUE(!(look.x == 6 && look.y == 71));
+    EXPECT_EQ(look.x, 6);
+    EXPECT_EQ(look.y, 68);
+}
+
+// 5) 零开图几何镜头航向解算：验证东西南北四向海岸在海在左/右侧时的精确镜头真航向
+PETIT_TEST(InferCameraYawFromCoastSideMatchesAllFourCoasts) {
+    nav::TerrainZonesData z{};
+    z.width = 40;
+    z.height = 40;
+    z.bits.assign(40u * 40u, nav::TerrainZoneBits::Beach);
+    z.nav_y_mm.assign(40u * 40u, 100);
+    // 外圈 6 格设为外海深水（西 x<=5，东 x>=34，北 y<=5，南 y>=34）
+    for (int y = 0; y < 40; ++y) {
+        for (int x = 0; x < 40; ++x) {
+            if (x <= 5 || x >= 34 || y <= 5 || y >= 34) {
+                z.bits[z.index(x, y)] = nav::TerrainZoneBits::DeepSeaExt;
+            }
+        }
+    }
+    // 西岸 (8,20)：海在西 (-90°)，海在左 -> 朝北 (0°)，海在右 -> 朝南 (±180°)
+    const auto w_left = ex::infer_camera_yaw_from_coast_side(z, nav::Vec2d{8.5, 20.5}, petit::OceanSide::Left);
+    const auto w_right = ex::infer_camera_yaw_from_coast_side(z, nav::Vec2d{8.5, 20.5}, petit::OceanSide::Right);
+    EXPECT_TRUE(w_left.has_value() && w_right.has_value());
+    EXPECT_NEAR(*w_left, 0.0, 12.0);
+    EXPECT_TRUE(std::abs(*w_right) > 168.0);
+
+    // 南岸 (20,31)：海在南 (180°)，海在左 -> 朝西 (-90°)，海在右 -> 朝东 (+90°)
+    const auto s_left = ex::infer_camera_yaw_from_coast_side(z, nav::Vec2d{20.5, 31.5}, petit::OceanSide::Left);
+    const auto s_right = ex::infer_camera_yaw_from_coast_side(z, nav::Vec2d{20.5, 31.5}, petit::OceanSide::Right);
+    EXPECT_TRUE(s_left.has_value() && s_right.has_value());
+    EXPECT_NEAR(*s_left, -90.0, 12.0);
+    EXPECT_NEAR(*s_right, 90.0, 12.0);
+
+    // 岛内中心 (20,20) 14格内无深海 -> 返回 nullopt，不乱估航向
+    const auto inland = ex::infer_camera_yaw_from_coast_side(z, nav::Vec2d{20.5, 20.5}, petit::OceanSide::Left, 10);
+    EXPECT_FALSE(inland.has_value());
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

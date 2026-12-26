@@ -1211,4 +1211,76 @@ GrassReturnResult plan_grass_return_target(
     return out;
 }
 
+Point select_coastal_lookahead_cell(const std::vector<nav::Waypoint>& waypoints,
+                                    nav::Vec2d cur_pos,
+                                    Point fallback_goal,
+                                    double min_lookahead_cells) noexcept {
+    if (waypoints.empty()) {
+        return fallback_goal;
+    }
+    const double min_d = std::max(1.0, min_lookahead_cells);
+    const std::size_t start_idx = (waypoints.size() > 1u) ? 1u : 0u;
+    for (std::size_t i = start_idx; i < waypoints.size(); ++i) {
+        const double wx = static_cast<double>(waypoints[i].gx) + 0.5;
+        const double wy = static_cast<double>(waypoints[i].gy) + 0.5;
+        if (std::hypot(wx - cur_pos.x, wy - cur_pos.y) >= min_d) {
+            return Point{waypoints[i].gx, waypoints[i].gy};
+        }
+    }
+    const auto& tail = waypoints.back();
+    const double tail_d = std::hypot((static_cast<double>(tail.gx) + 0.5) - cur_pos.x,
+                                     (static_cast<double>(tail.gy) + 0.5) - cur_pos.y);
+    if (tail_d >= 0.75) {
+        return Point{tail.gx, tail.gy};
+    }
+    return fallback_goal;
+}
+
+std::optional<double> infer_camera_yaw_from_coast_side(const nav::TerrainZonesData& zones,
+                                                       nav::Vec2d cur_pos,
+                                                       OceanSide ocean_side,
+                                                       int search_radius_cells) noexcept {
+    if (zones.empty() || (ocean_side != OceanSide::Left && ocean_side != OceanSide::Right)) {
+        return std::nullopt;
+    }
+    const int rad = std::clamp(search_radius_cells, 4, 28);
+    const int cx = static_cast<int>(std::floor(cur_pos.x));
+    const int cy = static_cast<int>(std::floor(cur_pos.y));
+    const int x0 = std::max(0, cx - rad);
+    const int x1 = std::min(zones.width - 1, cx + rad);
+    const int y0 = std::max(0, cy - rad);
+    const int y1 = std::min(zones.height - 1, cy + rad);
+
+    double sum_vx = 0.0;
+    double sum_vy = 0.0;
+    double sum_w = 0.0;
+    int sea_cnt = 0;
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            if (!zones.is_deep_sea_ext(x, y)) continue;
+            const double dx = (static_cast<double>(x) + 0.5) - cur_pos.x;
+            const double dy = (static_cast<double>(y) + 0.5) - cur_pos.y;
+            const double d = std::hypot(dx, dy);
+            if (d < 0.8 || d > static_cast<double>(rad)) continue;
+            // 反距离平方加权：近岸外海方向占主导，避开岛屿对岸深海干扰。
+            const double w = 1.0 / (d * d);
+            sum_vx += (dx / d) * w;
+            sum_vy += (dy / d) * w;
+            sum_w += w;
+            ++sea_cnt;
+        }
+    }
+    if (sea_cnt < 6 || sum_w <= 1e-9) {
+        return std::nullopt;
+    }
+    const double mean_mag = std::hypot(sum_vx, sum_vy) / sum_w;
+    // 主向量一致性 < 0.35（例如四面环海的孤立礁石尖端）时放弃强解，避免角度失真。
+    if (mean_mag < 0.35) {
+        return std::nullopt;
+    }
+    const double ocean_bearing_deg = heading_deg_from_delta(sum_vx, sum_vy);
+    const double offset_deg = (ocean_side == OceanSide::Left) ? 90.0 : -90.0;
+    return nav::normalize_angle_deg(ocean_bearing_deg + offset_deg);
+}
+
 } // namespace petit::explore

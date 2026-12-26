@@ -28,8 +28,8 @@ const char* coastal_pickup_state_name(CoastalPickupState s) noexcept;
 
 struct CoastalPickupPdConfig {
     bool shell_coral_pickup_enabled = true;
-    double beach_seaward_offset_px_720 = 50.0;   // 禁捡贝壳/珊瑚枝时沙滩偏海侧目标偏移
-    double beach_inland_offset_px_720 = 135.0;   // 启用捡贝壳/珊瑚枝时沙滩偏内陆侧目标偏移
+    double beach_seaward_offset_px_720 = 68.0;   // 禁捡贝壳/珊瑚枝时沙滩偏海侧甜点偏移（避开 50px 浪花硬擦边与木栈桥护栏）
+    double beach_inland_offset_px_720 = 140.0;   // 启用捡贝壳/珊瑚枝时沙滩偏内陆侧甜点偏移（精准覆盖贝壳/珊瑚生成带）
     double deep_sea_hard_evade_ratio = 0.36;     // 纯深海前方硬拦截阈值
     int deep_sea_hard_evade_frames = 2;          // 纯深海连续确认帧数
     double deep_sea_emergency_feet_ratio = 0.70; // 脚下与前方全深海极端应急单帧立即拦截
@@ -63,6 +63,7 @@ struct CoastalPickupTickInput {
     double inland_grass_ratio = 0.0;
     double inland_snow_ratio = 0.0;
     double beach_sand_ratio = 0.0;
+    double pier_ahead_ratio = 0.0;
     std::optional<Contour2DPlan> contour_plan;
     double fallback_steer_err_x_720 = 0.0;
     bool has_fallback_steer = false;

@@ -82,9 +82,9 @@ struct BppChunkLatticeProfile {
 struct BppCoastalShoalProfile {
     float shoal_nav_y_min = -0.58f;
     float shoal_deep_sea_inset_cells = 2.0f;
-    float shoal_sweep_lane_spacing_cells = 5.5f;
-    double beach_seaward_offset_px_720 = 50.0;
-    double beach_inland_offset_px_720 = 135.0;
+    float shoal_sweep_lane_spacing_cells = 8.0f;
+    double beach_seaward_offset_px_720 = 68.0;
+    double beach_inland_offset_px_720 = 140.0;
     double beach_non_preferred_half_penalty = 0.6;
     double grass_near_penalty_no_pickup = 2.2;
     double grass_deep_penalty_no_pickup = 4.0;

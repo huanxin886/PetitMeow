@@ -10,6 +10,7 @@
 #include "petit/nav/route_planner.hpp"
 #include "petit/nav/terrain_zones.hpp"
 #include "petit/types.hpp"
+#include "petit/water_vision.hpp"
 
 namespace petit::explore {
 
@@ -120,6 +121,22 @@ nav::AStarResult plan_coastal_path(const nav::WeightedTraversableGrid& coastal_g
                                    Point goal,
                                    bool allow_cliff_jump = true,
                                    int snap_radius = 14);
+
+// 从 A* 路径中挑选真正前方的导航前瞻格（Shift-Left 杜绝选中脚下 cur_cell 导致原地绕单格打转）：
+// 严格跳过 waypoints[0]（起步格）及与 cur_pos 欧氏距离 < min_lookahead_cells 的前缀航点，均近时直指终格。
+Point select_coastal_lookahead_cell(const std::vector<nav::Waypoint>& waypoints,
+                                    nav::Vec2d cur_pos,
+                                    Point fallback_goal,
+                                    double min_lookahead_cells = 2.2) noexcept;
+
+// 零开图几何解算真实镜头航向（消除 flat_max_zoom 身体箭头与镜头朝向差 180° 导致的反向冲入内陆）：
+// 统计当前点周围外海深水（DeepSeaExt）加权主方位角 ocean_bearing_deg，再按视觉海面左右侧解算：
+//   OceanSide::Left  -> cam_yaw = normalize(ocean_bearing_deg + 90°)
+//   OceanSide::Right -> cam_yaw = normalize(ocean_bearing_deg - 90°)
+std::optional<double> infer_camera_yaw_from_coast_side(const nav::TerrainZonesData& zones,
+                                                       nav::Vec2d cur_pos,
+                                                       OceanSide ocean_side,
+                                                       int search_radius_cells = 14) noexcept;
 
 struct HybridShoalTourConfig {
     bool closed_cycle = true;

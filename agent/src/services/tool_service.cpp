@@ -79,8 +79,18 @@ void ToolService::init_builtin_specs() {
     }
     add(ToolKind::BugNet, "bug_net", "捕虫网", {"捕虫网", "捕蟲網", "虫网", "bug net"},
         {}, "exploration/bug_catch_icon.png");
-    add(ToolKind::Tongs, "tongs", "赶海钳", {"赶海钳", "趕海鉗", "夹子", "钳子", "tongs"},
-        {}, "exploration/tongs_catch_icon.png");
+    {
+        // 赶海钳：实机移动端 PaddleOCR 常将「赶海钳」识成简繁混合「赶海鉗」，优先匹配「赶海/海钳」全变体，
+        // 展开帧差 >= 18.0 时回退点击右侧第 3 槽微弧中心 TopRight(-240, 214)（幂等装备，安全防误触「星湾」）。
+        ToolWheelSpec tongs{};
+        tongs.kind = ToolKind::Tongs;
+        tongs.id = "tongs";
+        tongs.display_name = "赶海钳";
+        tongs.ocr_keywords = {"赶海钳", "趕海鉗", "赶海鉗", "赶海", "趕海", "海钳", "海鉗", "夹子", "钳子", "tongs"};
+        tongs.fallback_point_spec = PointSpec{Anchor::TopRight, -240.0, 214.0};
+        tongs.template_key = "exploration/tongs_catch_icon.png";
+        specs_.push_back(std::move(tongs));
+    }
     add(ToolKind::WateringCan, "watering_can", "水壶", {"水壶", "水壺", "浇水壶", "watering can"}, {}, {});
     add(ToolKind::Shovel, "shovel", "铲子", {"铲子", "鏟子", "shovel"}, {}, {});
 }
