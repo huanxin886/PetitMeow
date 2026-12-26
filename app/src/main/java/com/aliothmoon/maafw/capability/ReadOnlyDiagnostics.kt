@@ -203,8 +203,8 @@ internal suspend fun executeReadRecentLogs(platform: CapabilityPlatform, args: J
             }
         }
 
-        // 若内存缓冲不足，回退读取最新会话 .jsonl 与 maafw.log 尾部
-        if (rawLines.size < limit) {
+        // 仅当内存缓冲为空时才回退读取最新会话 .jsonl，避免同一轮日志在内存与磁盘文件中被重复拼接两遍
+        if (rawLines.isEmpty()) {
             val latestSession = runCatching { platform.sessionLogStore?.list()?.firstOrNull() }.getOrNull()
             if (latestSession != null) {
                 val records = runCatching { platform.sessionLogStore?.read(latestSession.fileName).orEmpty() }.getOrDefault(emptyList())

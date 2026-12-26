@@ -42,9 +42,10 @@ bool CoastalPatrolSession::do_turn_around(bool force_inland_180) {
     const double half_turn_px = stick.is_multitouch()
                                     ? std::clamp(pier_tuning.uturn_fallback_yaw_px, 400.0, 2000.0)
                                     : 1600.0;
-    const double max_turn_net_px = half_turn_px * 1.26;
+    // 移动端多指严格限制最大净偏航至 1.18x 半圈 (≈212°)，防止掉头过冲 242°~266° 面向内陆雪/草循环回撞原礁石。
+    const double max_turn_net_px = half_turn_px * (stick.is_multitouch() ? 1.18 : 1.26);
     const double full_turn_px = half_turn_px * 2.0;
-    const double max_uturn_accept_px = half_turn_px * 1.40;
+    const double max_uturn_accept_px = half_turn_px * (stick.is_multitouch() ? 1.22 : 1.40);
     const double deg_per_px = 180.0 / std::max(300.0, half_turn_px);
     auto cap_projected_yaw = [&](double dx, double max_net) noexcept -> double {
         const double projected = sent_yaw_dx + dx;
@@ -236,11 +237,12 @@ bool CoastalPatrolSession::do_turn_around(bool force_inland_180) {
         tcfg.ramp_min_dx = 110;
         tcfg.ramp_max_dx = 150;
         tcfg.cruise_end_dx = std::max(520, min_turn_cfg_px);
-        tcfg.cruise_dx = 180;
-        tcfg.late_search_dx = 120;
+        tcfg.cruise_dx = stick.is_multitouch() ? 195 : 180;
+        tcfg.late_search_dx = stick.is_multitouch() ? 140 : 120;
         tcfg.converge_start_dx = std::max(480, min_turn_cfg_px - 60);
         tcfg.min_turn_dx = min_turn_cfg_px;
-        tcfg.max_total_dx = static_cast<int>(std::lround(half_turn_px * 1.25));
+        tcfg.max_total_dx = static_cast<int>(
+            std::lround(half_turn_px * (stick.is_multitouch() ? 1.15 : 1.25)));
         tcfg.fine_min_dx = 45;
         tcfg.fine_max_dx = 95;
         tcfg.fine_kp = 0.48;
@@ -329,14 +331,19 @@ bool CoastalPatrolSession::do_turn_around(bool force_inland_180) {
         if (stick.is_camera_held()) {
             stick.release_camera(TouchReleaseReason::SharpTurn);
         }
+        const double servo_complete_ratio = stick.is_multitouch() ? 0.72 : 0.90;
         if (locked == OceanSide::None && pre_turn_side != OceanSide::None &&
-            std::abs(sent_yaw_dx) >= half_turn_px * 0.90 && !ctx.should_stop()) {
-            // R37/R71：已转足 >=90% 半圈，跳过 scan_360_in_place；若超过 108% 则修回 ±half_turn_px。
-            if (std::abs(sent_yaw_dx) > half_turn_px * 1.08) {
+            std::abs(sent_yaw_dx) >= half_turn_px * servo_complete_ratio && !ctx.should_stop()) {
+            // R37/R71：已转过足够半圈（多指 >=72%≈130°，单指 >=90%），跳过 220px 大步 scan_360_in_place 防止叠加过冲至 242°~266°，
+            // 直接精准补齐/修回 ±half_turn_px (≈180°) 并切换对侧。
+            if (std::abs(sent_yaw_dx) < half_turn_px * 0.94 || std::abs(sent_yaw_dx) > half_turn_px * 1.08) {
                 const double target_180 = std::copysign(half_turn_px, sent_yaw_dx);
                 drag_yaw_segmented(target_180 - sent_yaw_dx, 4, 0.012);
             }
             locked = (pre_turn_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left;
+        } else if (locked != OceanSide::None && std::abs(sent_yaw_dx) > max_turn_net_px && !ctx.should_stop()) {
+            const double target_trim = std::copysign(half_turn_px * 1.04, sent_yaw_dx);
+            drag_yaw_segmented(target_trim - sent_yaw_dx, 4, 0.012);
         }
         if (locked == OceanSide::None && !ctx.should_stop() && (deadline - ctx.clock->now_s()) >= 3.5) {
             // 若 SmoothTurnServo 已旋转 >=58% 半圈（>100°），禁止强制 require_turn 再补转把镜头转回 360° 原侧石头；
@@ -363,6 +370,11 @@ bool CoastalPatrolSession::do_turn_around(bool force_inland_180) {
                                                  /*force_scan_sign=*/scan_dir_override);
             if (found_coast) {
                 sent_yaw_dx += scan_net_yaw_dx;
+                // 严防 scan_360_in_place 的 220px 步进叠加到 SmoothTurnServo 后突破 max_turn_net_px 引发 242°~266° 过转。
+                if (!via_map_nav && std::abs(sent_yaw_dx) > kMaxTurnNetYawPx && !ctx.should_stop()) {
+                    const double target_trim = std::copysign(kTargetHalfTurnPx * 1.04, sent_yaw_dx);
+                    drag_yaw_segmented(target_trim - sent_yaw_dx, 4, 0.012);
+                }
             } else if (force_inland_180 && std::abs(pre_scan_yaw_dx) >= half_turn_px * 0.90 && !ctx.should_stop()) {
                 // 误入内陆已由伺服转足 ~180° 且局部平视扫海未见海时，按最短角归正至精确 ±1600px (≈180°)，
                 // 彻底杜绝失败残余扫视抵消已转偏航并引发后续 0px 回滚清零。
@@ -488,6 +500,10 @@ bool CoastalPatrolSession::do_turn_around(bool force_inland_180) {
                 }
             }
             if (now_side != OceanSide::None && now_side != pre_turn_side) {
+                if (std::abs(sent_yaw_dx) > max_turn_net_px && !ctx.should_stop()) {
+                    const double target_trim = std::copysign(half_turn_px * 1.05, sent_yaw_dx);
+                    drag_yaw_segmented(target_trim - sent_yaw_dx, 4, 0.012);
+                }
                 const auto post_ca = analyze_coastline(turn_mask_view, now_side, coast_track_offset);
                 // 压俯角复核：若掉头略过冲使车头斜指内陆 (|steer_err|>135px)，向新海侧微修拉平岸线，同时硬封顶总偏航 <=2020px(≈226°)。
                 if (post_ca.steer_err_x_720.has_value() && std::abs(*post_ca.steer_err_x_720) > 135.0 &&

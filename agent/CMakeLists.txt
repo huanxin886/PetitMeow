@@ -324,6 +324,7 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/task_fishing_aim.cpp
     src/tasks/fishing/task_auto_reel.cpp
     src/tasks/fishing/task_pond.cpp
+    src/tasks/fishing/core/async_catch_settler.cpp
     src/tasks/fishing/core/fishing_eat_rod.cpp
     src/tasks/fishing/core/fishing_hud_probe.cpp
     src/tasks/fishing/core/fishing_reel_loop.cpp
@@ -597,6 +598,11 @@ if (PETIT_BUILD_AGENT_BIN)
         SUFFIX ".so"
         POSITION_INDEPENDENT_CODE ON
     )
+    # 仅 Debug 免重装热插拔单独编译版本化 .so 时允许显式去 SONAME，避免 Android Bionic 按旧 SONAME 复用缓存句柄。
+    option(PETIT_INPROC_NO_SONAME "Omit DT_SONAME on petit_agent_inproc for Debug hot-swap .so" OFF)
+    if (PETIT_INPROC_NO_SONAME)
+        set_target_properties(petit_agent_inproc PROPERTIES NO_SONAME ON)
+    endif()
     target_compile_definitions(petit_agent_inproc PRIVATE
         PETIT_HAS_MAA_SDK=1
         PETIT_INPROC_AGENT_EXPORTS=1

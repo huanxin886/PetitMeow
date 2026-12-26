@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.capability
 
+import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.config.UserConfigurationStore
+import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.domain.ConfiguredTask
 import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.RemoteBackend
@@ -10,6 +12,7 @@ import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.TaskDefinition
 import com.aliothmoon.maafw.domain.TaskGroupDefinition
 import com.aliothmoon.maafw.domain.UserConfiguration
+import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
@@ -18,19 +21,28 @@ import com.aliothmoon.maafw.runner.Anchor
 import com.aliothmoon.maafw.runner.DiscardingRunJournal
 import com.aliothmoon.maafw.runner.EngageResult
 import com.aliothmoon.maafw.runner.ExecutionResult
+import com.aliothmoon.maafw.runner.FocusDispatcher
+import com.aliothmoon.maafw.runner.NotRunCause
+import com.aliothmoon.maafw.runner.PassthroughFocusContentResolver
 import com.aliothmoon.maafw.runner.Release
 import com.aliothmoon.maafw.runner.RunContext
+import com.aliothmoon.maafw.runner.RunEndReason
 import com.aliothmoon.maafw.runner.RunEnvHook
 import com.aliothmoon.maafw.runner.RunLauncher
+import com.aliothmoon.maafw.runner.RunLogRecorder
 import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunPlanBuilder
+import com.aliothmoon.maafw.runner.RunSessionLogStore
+import com.aliothmoon.maafw.runner.RunSessionRecord
 import com.aliothmoon.maafw.runner.RunnerCommandResult
+import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.RunnerState
 import com.aliothmoon.maafw.runner.TaskResult
 import com.aliothmoon.maafw.domain.RunMode
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
@@ -663,5 +675,170 @@ class TaskExecutionToolsTest {
         assertEquals(1, runner.stopCount)
         assertEquals(RunnerPhase.Idle, runner.state.value.phase)
         assertEquals("cancelled", platform.executionTracker.snapshotHistory(1).first().status)
+    }
+
+    @Test
+    fun `start_task records RunLogRecorder events even after a prior run populated latestExecutionId`() = runTest {
+        val logDir = tempFolder.newFolder("run_log_mcp")
+        val ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        AppPaths.setForTest(logDir = logDir)
+        MaaDispatchers.setForTest(io = ioDispatcher)
+        try {
+            val eventsFlow = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = 32)
+            val stateFlow = MutableStateFlow(RunnerState(phase = RunnerPhase.Idle))
+            val runner = object : RunnerPort {
+                override val state: StateFlow<RunnerState> = stateFlow
+                override val events: Flow<RunnerEventEnvelope> = eventsFlow
+
+                override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult {
+                    val taskName = plan.tasks.first().taskName
+                    stateFlow.value = RunnerState(
+                        phase = RunnerPhase.Running,
+                        activeExecution = ActiveExecution(
+                            executionId = executionId,
+                            runConfigurationId = plan.runConfigurationId,
+                            currentTaskName = taskName,
+                            completedTaskCount = 0,
+                            totalTaskCount = plan.tasks.size,
+                            taskResults = emptyList(),
+                        ),
+                    )
+                    eventsFlow.tryEmit(
+                        RunnerEventEnvelope(
+                            executionId = executionId,
+                            taskLabel = taskName,
+                            event = RunnerEvent.AgentOutput("mcp fishing line 1", fromStderr = false),
+                        ),
+                    )
+                    val completed = ExecutionResult.Completed(listOf(TaskResult(taskName, true)))
+                    eventsFlow.tryEmit(
+                        RunnerEventEnvelope(
+                            executionId = executionId,
+                            taskLabel = taskName,
+                            event = RunnerEvent.ExecutionFinished(completed),
+                        ),
+                    )
+                    stateFlow.value = RunnerState(
+                        phase = RunnerPhase.Idle,
+                        activeExecution = null,
+                        latestResult = completed,
+                    )
+                    return RunnerCommandResult.Accepted
+                }
+
+                override suspend fun stop(): RunnerCommandResult = RunnerCommandResult.Accepted
+            }
+
+            val (registry, platform) = buildFixture(runner, this)
+            val sessionStore = RunSessionLogStore()
+            val recorder = RunLogRecorder(
+                focusDispatcher = FocusDispatcher(
+                    projectRepository = platform.projectRepository,
+                    resolver = PassthroughFocusContentResolver,
+                    runnerPort = runner,
+                    scope = backgroundScope,
+                ),
+                store = sessionStore,
+                renderText = { text -> (text as? UiText.Verbatim)?.value ?: text.toString() },
+                includeDetails = { false },
+                scope = backgroundScope,
+            )
+
+            // 模拟此前已跑过一轮任务，使 RunLogRecorder.latestExecutionId 非空
+            val priorBuilt = RunPlanBuilder.build(
+                (platform.projectRepository.state.value as ProjectState.Ready).definition,
+                UserConfiguration(
+                    initialized = true,
+                    activeConfigurationId = RunConfigurationId("p1"),
+                    configurations = listOf(
+                        RunConfiguration(
+                            id = RunConfigurationId("p1"),
+                            name = "Prior",
+                            tasks = listOf(ConfiguredTask("PetitClaimMail", enabled = true)),
+                        ),
+                    ),
+                ),
+            ) as com.aliothmoon.maafw.runner.RunPlanResult.Success
+            recorder.begin(priorBuilt.plan, "prior-exec-id")
+            recorder.end("prior-exec-id", RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
+
+            coEvery { platform.beginRunLog(any(), any()) } coAnswers {
+                recorder.begin(firstArg(), secondArg())
+            }
+            coEvery { platform.endRunLog(any(), any()) } coAnswers {
+                recorder.end(firstArg(), secondArg())
+            }
+            every { platform.recentRunLogLines(any()) } answers {
+                recorder.runLog.value.all.takeLast(firstArg()).map { e ->
+                    LogLineRecord(e.atMillis, e.kind, (e.text as? UiText.Verbatim)?.value ?: e.text.toString())
+                }
+            }
+
+            val tiers = PermissionTier.entries.toSet()
+            val ctx = DefaultCapabilityContext(platform, permissionChecker = { it in tiers })
+            val res = registry.invokeTool(
+                name = "start_task",
+                args = buildJsonObject {
+                    put("task", "PetitFixedFishing")
+                    put("timeout_seconds", 30)
+                },
+                allowedTiers = tiers,
+                ctx = ctx,
+            ) as CapabilityResult.Success
+            assertTrue(res.data["accepted"]!!.jsonPrimitive.boolean)
+            advanceUntilIdle()
+
+            val recordedTexts = platform.recentRunLogLines(30).map { it.text }
+            assertTrue(
+                "MCP start_task logs must not be dropped when latestExecutionId is non-null: $recordedTexts",
+                recordedTexts.any { it.contains("mcp fishing line 1") },
+            )
+            // 验证会话已通过 endRunLog 正常收尾落盘 Footer
+            val sessions = sessionStore.list()
+            assertTrue("Expected at least 2 persisted sessions", sessions.size >= 2)
+            val latestRecords = sessionStore.read(sessions.first().fileName)
+            assertTrue(
+                "Latest MCP session file must contain Footer after completion",
+                latestRecords.any { it is RunSessionRecord.Footer },
+            )
+        } finally {
+            AppPaths.resetForTest()
+            MaaDispatchers.resetForTest()
+        }
+    }
+
+    @Test
+    fun `start_task closes RunLogRecorder session with NotRun when runner rejects start`() = runTest {
+        val rejectingRunner = object : RunnerPort {
+            override val state: StateFlow<RunnerState> = MutableStateFlow(RunnerState(phase = RunnerPhase.Idle))
+            override val events: Flow<RunnerEventEnvelope> = MutableSharedFlow()
+            override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult =
+                RunnerCommandResult.Rejected(uiTextFromFramework("backend_not_ready"))
+            override suspend fun stop(): RunnerCommandResult = RunnerCommandResult.Accepted
+        }
+        val (registry, platform) = buildFixture(rejectingRunner, backgroundScope)
+        val begunIds = mutableListOf<String>()
+        val endedReasons = mutableListOf<Pair<String, RunEndReason>>()
+        coEvery { platform.beginRunLog(any(), any()) } coAnswers {
+            begunIds += secondArg<String>()
+        }
+        coEvery { platform.endRunLog(any(), any()) } coAnswers {
+            endedReasons += (firstArg<String>() to secondArg())
+        }
+
+        val tiers = PermissionTier.entries.toSet()
+        val ctx = DefaultCapabilityContext(platform, permissionChecker = { it in tiers })
+        val res = registry.invokeTool(
+            name = "start_task",
+            args = buildJsonObject { put("task", "PetitFixedFishing") },
+            allowedTiers = tiers,
+            ctx = ctx,
+        )
+        assertTrue(res is CapabilityResult.Failure)
+        assertEquals(1, begunIds.size)
+        assertEquals(1, endedReasons.size)
+        assertEquals(begunIds.single(), endedReasons.single().first)
+        val reason = endedReasons.single().second
+        assertTrue(reason is RunEndReason.NotRun && reason.cause == NotRunCause.Rejected)
     }
 }

@@ -172,9 +172,12 @@ void PreviewVsyncMonitor::Loop() {
     available_.store(avail, std::memory_order_release);
     if (!avail) {
         if (looper) {
+            // 必须先在锁内置空 looper_ 再 release，避免并发 SetActive/Shutdown 唤醒悬空指针
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                looper_ = nullptr;
+            }
             ALooper_release(looper);
-            std::lock_guard<std::mutex> lock(mu_);
-            looper_ = nullptr;
         }
         return;
     }

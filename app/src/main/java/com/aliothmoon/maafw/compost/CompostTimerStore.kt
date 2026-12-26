@@ -20,11 +20,16 @@ import java.io.File
 class CompostTimerStore(
     private val storageDir: File,
     private val clock: () -> Long = System::currentTimeMillis,
+    deferInitialLoad: Boolean = false,
 ) {
     private val lock = Any()
     private val storageFile = File(storageDir, FILE_NAME)
     private val recordsById = LinkedHashMap<String, CompostSlotRecord>()
     private var reminderMuted: Boolean = false
+
+    @Volatile
+    private var loadedFromDisk: Boolean = false
+    val isLoaded: Boolean get() = loadedFromDisk
 
     @Volatile
     private var _persistFailureCount: Int = 0
@@ -47,25 +52,49 @@ class CompostTimerStore(
     val isPersistBlocked: Boolean get() = guard.isPersistBlocked
 
     init {
-        reload()
+        if (!deferInitialLoad) {
+            reload()
+        }
     }
 
     fun snapshot(): CompostTimerSnapshot = synchronized(lock) { _state.value }
 
+    /** 仅在尚未从磁盘加载过时执行一次重载（供 Compose 页面在 `Dispatchers.IO` 异步首载）。 */
+    fun ensureLoaded() {
+        if (loadedFromDisk) return
+        synchronized(lock) {
+            if (!loadedFromDisk) {
+                reloadLocked()
+            }
+        }
+    }
+
     fun reload() {
         synchronized(lock) {
-            recordsById.clear()
-            reminderMuted = false
-            val parsed = guard.load(nowMs = clock())
-            if (parsed != null) {
-                reminderMuted = parsed.reminderMuted
-                for (rec in parsed.slots) {
-                    if (!rec.isStructurallyValid()) continue
-                    recordsById[rec.id] = rec
-                }
-                enforceSingleActivePerSlotLocked()
+            reloadLocked()
+        }
+    }
+
+    private fun reloadLocked() {
+        recordsById.clear()
+        reminderMuted = false
+        val parsed = guard.load(nowMs = clock())
+        if (parsed != null) {
+            reminderMuted = parsed.reminderMuted
+            for (rec in parsed.slots) {
+                if (!rec.isStructurallyValid()) continue
+                recordsById[rec.id] = rec
             }
-            publishLocked()
+            enforceSingleActivePerSlotLocked()
+        }
+        loadedFromDisk = true
+        publishLocked()
+    }
+
+    /** 延迟首载场景下，若异步首载尚未完成即触发写操作，先补读磁盘避免以空态覆写已有记录。 */
+    private fun ensureLoadedLocked() {
+        if (!loadedFromDisk) {
+            reloadLocked()
         }
     }
 
@@ -113,6 +142,7 @@ class CompostTimerStore(
         )
         if (!record.isStructurallyValid()) return@synchronized null
 
+        ensureLoadedLocked()
         val prevSnapshot = LinkedHashMap(recordsById)
         markActiveSlotsClearedLocked(slotIndex)
         recordsById[record.id] = record
@@ -144,6 +174,7 @@ class CompostTimerStore(
         if (event.startedAtMs !in minAllowed..maxAllowed) return@synchronized false
 
         // 幂等与墓碑防护：统一小写化 ID，同 ID 已存在（无论活跃还是已取消）直接忽略
+        ensureLoadedLocked()
         val normalizedId = event.id.lowercase()
         if (recordsById.containsKey(normalizedId)) return@synchronized false
         // 同槽位已存在更晚开始或同时开始的记录（含已取消的更新记录）时，不接受乱序旧事件
@@ -184,6 +215,7 @@ class CompostTimerStore(
 
     /** 取消或清空指定 ID 的活跃槽位（保留墓碑以防延迟重放）。 */
     fun clearSlot(id: String, nowMs: Long = clock()): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
         val current = recordsById[id] ?: return@synchronized false
         if (current.cleared) return@synchronized false
         val prevSnapshot = LinkedHashMap(recordsById)
@@ -200,6 +232,7 @@ class CompostTimerStore(
 
     /** 一键清空全部已到期（[CompostSlotStatus.READY]）槽位。 */
     fun clearAllReady(nowMs: Long = clock()): Int = synchronized(lock) {
+        ensureLoadedLocked()
         val readyIds = recordsById.values
             .filter { !it.cleared && it.statusAt(nowMs) == CompostSlotStatus.READY }
             .map { it.id }
@@ -226,6 +259,7 @@ class CompostTimerStore(
      * - 仅返回允许通知（`!reminderMuted && slot.reminderEnabled`）的槽位列表供外层派发系统提醒。
      */
     fun claimDueSlots(nowMs: Long = clock()): List<CompostSlotRecord> = synchronized(lock) {
+        if (!loadedFromDisk) return@synchronized emptyList()
         val due = recordsById.values
             .filter { !it.cleared && !it.notified && it.dueAtMs <= nowMs }
             .sortedBy { it.dueAtMs }
@@ -252,6 +286,7 @@ class CompostTimerStore(
     }
 
     fun setReminderMuted(muted: Boolean, nowMs: Long = clock()): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
         if (reminderMuted == muted) return@synchronized true
         val prevMuted = reminderMuted
         reminderMuted = muted
@@ -265,6 +300,7 @@ class CompostTimerStore(
     }
 
     fun setSlotReminderEnabled(id: String, enabled: Boolean, nowMs: Long = clock()): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
         val current = recordsById[id] ?: return@synchronized false
         if (current.cleared || current.reminderEnabled == enabled) return@synchronized true
         val prevSnapshot = LinkedHashMap(recordsById)
@@ -289,6 +325,7 @@ class CompostTimerStore(
             _persistFailureCount += 1
             return@synchronized false
         }
+        loadedFromDisk = true
         publishLocked(nowMs)
         true
     }

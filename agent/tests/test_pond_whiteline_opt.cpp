@@ -692,6 +692,14 @@ PETIT_TEST(PondTickPreSegCandidatesReuseAndScopedFramePerception) {
     (void)session.run_fish_search_and_confirm_step(ts);
     EXPECT_FALSE(ts.pre_seg_raw_fish_boxes.has_value());
     EXPECT_TRUE(session.water_watch_false_brake_until_s < 0.0);
+
+    // 4.0 暗夜 LUT 已启用时，空水帧 pre_seg 原始框（空 vector）也应直接消费复用，免除同帧二次推理。
+    ts.pre_seg_raw_fish_boxes = std::vector<FishDetBox>{};
+    session.v040_lut_guard.active = true;
+    session.early_water_fish_braked = false;
+    (void)session.run_fish_search_and_confirm_step(ts);
+    EXPECT_FALSE(ts.pre_seg_raw_fish_boxes.has_value());
+    session.v040_lut_guard.active = false;
 }
 
 int main() {

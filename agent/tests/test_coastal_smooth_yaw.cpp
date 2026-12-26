@@ -5,6 +5,7 @@
 
 #include "petit/coastal/large_dock_escape.hpp"
 #include "petit/coastal/smooth_turn_servo.hpp"
+#include "petit/coastal_contour.hpp"
 
 namespace {
 
@@ -745,6 +746,241 @@ PETIT_TEST(pure_yaw_edge_pd_r142_closed_loop_regressions_and_narrow_grass_corner
             EXPECT_TRUE(so.need_pivot);
         }
     }
+}
+
+PETIT_TEST(pure_yaw_edge_pd_outer_convex_preview_soft_deadzone_and_slow_frame_memory) {
+    // 1) 外弯凸角前瞻（pb 向海 +56°, b=0°, aw=0.08）：高速巡航提前向海跟弯防飘上干沙，L/R 严格对称。
+    PureYawEdgePDController ctrl_r;
+    PureYawEdgePDController ctrl_l;
+    PureYawEdgePDInput out_r{};
+    out_r.ocean_side = OceanSide::Right;
+    out_r.contour_bearing_deg = 0.0;
+    out_r.preview_bearing_deg = 56.0;
+    out_r.dist_to_lane_px = 40.0;
+    out_r.ctrl_ocean_dist_px = 40.0;
+    out_r.raw_deep_ocean_ratio = 0.36;
+    out_r.raw_ahead_water_ratio = 0.08;
+    out_r.dt_s = 0.10;
+
+    PureYawEdgePDInput out_l = out_r;
+    out_l.ocean_side = OceanSide::Left;
+    out_l.preview_bearing_deg = -56.0;
+
+    const auto res_r = ctrl_r.step(out_r);
+    const auto res_l = ctrl_l.step(out_l);
+    EXPECT_TRUE(res_r.yaw_dx_px > 5.0);
+    EXPECT_TRUE(res_l.yaw_dx_px < -5.0);
+    EXPECT_TRUE(std::abs(res_r.yaw_dx_px + res_l.yaw_dx_px) < 1e-6);
+
+    // 2) C0 软死区防 ±6.5° 边界阶跃跳变：7.0° 仅微小平滑过渡，绝不突跳 >= 4px。
+    PureYawEdgePDController ctrl_dz;
+    PureYawEdgePDInput dz = out_r;
+    dz.preview_bearing_deg = 0.0;
+    dz.contour_bearing_deg = 6.5;
+    EXPECT_TRUE(std::abs(ctrl_dz.step(dz).yaw_dx_px) < 1e-6);
+    dz.contour_bearing_deg = 7.2;
+    const auto dz_edge = ctrl_dz.step(dz);
+    EXPECT_TRUE(std::abs(dz_edge.yaw_dx_px) < 3.1);
+
+    // 3) 慢帧记忆保持（dt_s = 0.45s < fresh_window_s=0.65s）：第 2 拍贴墙仍累积 wall_pivot_streak_。
+    PureYawEdgePDController ctrl_slow;
+    PureYawEdgePDInput w = out_r;
+    w.contour_bearing_deg = -60.0;
+    w.preview_bearing_deg = -60.0;
+    w.raw_ahead_water_ratio = 0.66;
+    w.dt_s = 0.10;
+    EXPECT_FALSE(ctrl_slow.step(w).need_pivot);
+    w.dt_s = 0.45;
+    EXPECT_TRUE(ctrl_slow.step(w).need_pivot);
+
+    // 4) 窄湾低深海凹角防顶墙（deep=0.18, aw=0.30, b=-55°, side=R）：必须触发平滑向陆滑边排斥 (< -12px)。
+    PureYawEdgePDController ctrl_cove;
+    PureYawEdgePDInput cove{};
+    cove.ocean_side = OceanSide::Right;
+    cove.contour_bearing_deg = -55.0;
+    cove.dist_to_lane_px = 45.0;
+    cove.ctrl_ocean_dist_px = 45.0;
+    cove.raw_deep_ocean_ratio = 0.18;
+    cove.raw_ahead_water_ratio = 0.30;
+    cove.dt_s = 0.10;
+    EXPECT_TRUE(ctrl_cove.step(cove).yaw_dx_px < -12.0);
+}
+
+PETIT_TEST(pure_yaw_edge_pd_convex_cape_hysteresis_and_tidal_flat_no_pingpong) {
+    // 1) 宽浅滩凸角 Point A -> Point B 复现（side=L/R 严格镜像）：
+    //    Point A 顶深海墙 (deep=0.38, tidal=0.53, aw=0.55) 排斥转出后，下一帧落到 Point B
+    //    (deep=0.186, tidal=0.58, aw=0.06, grass=0.148, b=+8°/-8°)：绝不得被 u_ocean+u_grass 反拉回原海墙！
+    PureYawEdgePDController ctrl_l;
+    PureYawEdgePDController ctrl_r;
+    PureYawEdgePDInput wall_l{};
+    wall_l.ocean_side = OceanSide::Left;
+    wall_l.contour_bearing_deg = 65.0;
+    wall_l.raw_deep_ocean_ratio = 0.38;
+    wall_l.tidal_ratio = 0.53;
+    wall_l.raw_ahead_water_ratio = 0.55;
+    wall_l.ctrl_ocean_dist_px = 40.0;
+    wall_l.dist_to_lane_px = 20.0;
+    wall_l.dt_s = 0.10;
+
+    PureYawEdgePDInput wall_r = wall_l;
+    wall_r.ocean_side = OceanSide::Right;
+    wall_r.contour_bearing_deg = -65.0;
+
+    const auto a_l = ctrl_l.step(wall_l);
+    const auto a_r = ctrl_r.step(wall_r);
+    EXPECT_TRUE(a_l.yaw_dx_px > 20.0);
+    EXPECT_TRUE(a_r.yaw_dx_px < -20.0);
+    EXPECT_TRUE(std::abs(a_l.yaw_dx_px + a_r.yaw_dx_px) < 1e-6);
+
+    PureYawEdgePDInput ptb_l{};
+    ptb_l.ocean_side = OceanSide::Left;
+    ptb_l.contour_bearing_deg = 8.0;
+    ptb_l.raw_deep_ocean_ratio = 0.186;
+    ptb_l.tidal_ratio = 0.58;
+    ptb_l.raw_ahead_water_ratio = 0.06;
+    ptb_l.inland_grass_ratio = 0.148;
+    ptb_l.ctrl_ocean_dist_px = 50.0;
+    ptb_l.dist_to_lane_px = 25.0;
+    ptb_l.dt_s = 0.10;
+
+    PureYawEdgePDInput ptb_r = ptb_l;
+    ptb_r.ocean_side = OceanSide::Right;
+    ptb_r.contour_bearing_deg = -8.0;
+
+    const auto b_l = ctrl_l.step(ptb_l);
+    const auto b_r = ctrl_r.step(ptb_r);
+    EXPECT_TRUE(b_l.yaw_dx_px >= 0.0);
+    EXPECT_TRUE(b_r.yaw_dx_px <= 0.0);
+    EXPECT_TRUE(std::abs(b_l.yaw_dx_px + b_r.yaw_dx_px) < 1e-6);
+
+    // 2) 干沙滩凸角（tidal=0）过墙防回弹迟滞：排斥海墙后刚转清 (deep=0.20, grass=0.14, aw=0.06)
+    //    首段向海反拉必须温和限幅 (<= 8px)，避免 0.4s 内猛拉回原墙；迟滞窗过期后恢复全额贴海 (> 12px)。
+    PureYawEdgePDController ctrl_dry;
+    PureYawEdgePDInput dry_wall = wall_l;
+    dry_wall.tidal_ratio = 0.0;
+    EXPECT_TRUE(ctrl_dry.step(dry_wall).yaw_dx_px > 20.0);
+
+    PureYawEdgePDInput dry_post{};
+    dry_post.ocean_side = OceanSide::Left;
+    dry_post.contour_bearing_deg = 0.0;
+    dry_post.raw_deep_ocean_ratio = 0.20;
+    dry_post.tidal_ratio = 0.0;
+    dry_post.raw_ahead_water_ratio = 0.06;
+    dry_post.inland_grass_ratio = 0.14;
+    dry_post.ctrl_ocean_dist_px = 50.0;
+    dry_post.dist_to_lane_px = 30.0;
+    dry_post.dt_s = 0.10;
+    const auto dry_hold_out = ctrl_dry.step(dry_post);
+    EXPECT_TRUE(dry_hold_out.yaw_dx_px >= -8.0 - 1e-6);
+
+    // 迟滞窗口（1.6s）自然衰减结束后，恢复完整贴海回归拉力防漂上内陆。
+    PureYawEdgePDOutput dry_after{};
+    for (int k = 0; k < 20; ++k) {
+        dry_after = ctrl_dry.step(dry_post);
+    }
+    EXPECT_TRUE(dry_after.yaw_dx_px < -12.0);
+
+    // 3) reset() + notify_wall_escape(2.0) 在首次绑定海侧时必须保留迟滞窗，
+    //    但一旦真逼近失海 (deep=0.10) 或高草 (grass=0.26) 必须立即解除迟滞、强力回海。
+    PureYawEdgePDController ctrl_post_slide;
+    ctrl_post_slide.reset();
+    ctrl_post_slide.notify_wall_escape(2.0);
+    const auto post_slide_out = ctrl_post_slide.step(dry_post);
+    EXPECT_TRUE(post_slide_out.yaw_dx_px >= -8.0 - 1e-6);
+
+    PureYawEdgePDController ctrl_safe;
+    ctrl_safe.reset();
+    ctrl_safe.notify_wall_escape(2.0);
+    PureYawEdgePDInput danger = dry_post;
+    danger.raw_deep_ocean_ratio = 0.10;
+    danger.inland_grass_ratio = 0.26;
+    const auto danger_out = ctrl_safe.step(danger);
+    EXPECT_TRUE(danger_out.yaw_dx_px < -18.0);
+}
+
+PETIT_TEST(pier_phase1_truly_clear_allows_tail_behind_feet_and_blocks_front_or_side) {
+    petit::PierObstacleState tail_behind{};
+    tail_behind.total_px = 9500;
+    tail_behind.ahead_px = 800;
+    tail_behind.side_front_px = 400;
+    tail_behind.near_feet_px = 300;
+    tail_behind.under_feet_px = 0;
+    tail_behind.pier_top_y_720 = 460.0;
+    tail_behind.pier_bottom_y_720 = 660.0;
+    tail_behind.pier_right_x_720 = 420.0;
+
+    const auto d_ok = petit::evaluate_pier_phase1_step(
+        OceanSide::Left, tail_behind, /*prev_shifting_inland=*/false, /*seen_pier_beside=*/true, 1.2, 0);
+    EXPECT_TRUE(d_ok.pier_visibly_behind);
+    EXPECT_TRUE(petit::is_pier_phase1_truly_clear(d_ok, tail_behind, 1500, 5000));
+
+    // 侧前仍有木斜坡残留时严禁提前放行。
+    auto side_blocked = tail_behind;
+    side_blocked.side_front_px = 1800;
+    EXPECT_FALSE(petit::is_pier_phase1_truly_clear(d_ok, side_blocked, 1500, 5000));
+
+    // 脚底仍踩板时严禁提前放行。
+    auto feet_blocked = tail_behind;
+    feet_blocked.under_feet_px = 900;
+    EXPECT_FALSE(petit::is_pier_phase1_truly_clear(d_ok, feet_blocked, 1500, 5000));
+
+    // 桥体仍高悬屏幕上半部（top_y < 420）且 total_px 超 5k 时严禁提前放行。
+    auto still_high = tail_behind;
+    still_high.pier_top_y_720 = 360.0;
+    EXPECT_FALSE(petit::is_pier_phase1_truly_clear(d_ok, still_high, 1500, 5000));
+}
+
+PETIT_TEST(PierPhase1MaxBlindInlandBudgetNoCliffCollapseAndGiantDock) {
+    // 1. 幻歆岛 180k 超大码头仍在主体且开阔零草/零雪沙滩时给足 12.0s 防止贴护栏横移后在 8.2s 被腰斩；
+    //    常规 25k/8k 大码头仍保持 8.0s，防止 6.4s 断崖跌落。
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/true, /*saw_giant_dock=*/true, 2.4, 5.5, 180000, 0.40, 0.0, 0.0),
+                12.0, 1e-6);
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/true, /*saw_giant_dock=*/true, 2.4, 5.5, 25000, 0.15, 0.05, 0.0),
+                8.0, 1e-6);
+    // 2. 大码头清桥尾部（pier 跌至 8k < 12k 且沙滩占比暂低至 0.05），只要草/雪安全绝不断崖跌回 2.8s。
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/true, /*saw_giant_dock=*/true, 2.4, 5.5, 8000, 0.05, 0.10, 0.0),
+                8.0, 1e-6);
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/true, /*saw_giant_dock=*/false, 2.4, 5.5, 8000, 0.05, 0.10, 0.0),
+                5.5, 1e-6);
+    // 3. 一旦草/雪占比达到 >=25%，立刻收紧保护，禁止放宽盲区深入内陆。
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/true, /*saw_giant_dock=*/true, 2.4, 5.5, 8000, 0.05, 0.28, 0.0),
+                2.8, 1e-6);
+    // 4. 常规小码头与极小残余维持严格 2.8s / 2.2s 预算。
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/false, /*saw_giant_dock=*/false, 2.4, 5.5, 6000, 0.30, 0.0, 0.0),
+                2.8, 1e-6);
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/false, /*saw_giant_dock=*/false, 2.4, 5.5, 1000, 0.30, 0.0, 0.0),
+                2.2, 1e-6);
+}
+
+PETIT_TEST(PierPhase1MovedPastUnlocksGrassEdgeWideDockWithoutInlandDeadlock) {
+    // 复现幻歆岛 v2 Round 2 t=95.85s 现场：hug_grass_edge 将 inland_moved_s 冻结在 0.40s (<0.60s)，
+    // 但已前推 >=1.60s 且码头像素清零 (pier=0k) -> 必须立即放行转入 Phase 2 归岸，绝不死锁冲进草坪！
+    EXPECT_TRUE(petit::has_pier_phase1_moved_past(
+        /*saw_wide_pier=*/true, /*forward_s=*/2.0, /*inland_moved_s=*/0.40,
+        /*phase1_step_count=*/6, /*pier_total_px=*/0, /*pier_visibly_behind=*/false));
+    // 桥体已完整甩在脚后且 <3500px 时同样解锁。
+    EXPECT_TRUE(petit::has_pier_phase1_moved_past(
+        /*saw_wide_pier=*/true, /*forward_s=*/1.8, /*inland_moved_s=*/0.35,
+        /*phase1_step_count=*/5, /*pier_total_px=*/2400, /*pier_visibly_behind=*/true));
+    // 码头仍大量残留且未甩在脚后时，绝不因前推提前放行。
+    EXPECT_FALSE(petit::has_pier_phase1_moved_past(
+        /*saw_wide_pier=*/true, /*forward_s=*/2.5, /*inland_moved_s=*/0.40,
+        /*phase1_step_count=*/8, /*pier_total_px=*/6000, /*pier_visibly_behind=*/false));
+    // 前推不足 1.60s 且陆移不足 0.60s 时仍继续绕行，防单帧漏检闪清。
+    EXPECT_FALSE(petit::has_pier_phase1_moved_past(
+        /*saw_wide_pier=*/true, /*forward_s=*/1.2, /*inland_moved_s=*/0.40,
+        /*phase1_step_count=*/4, /*pier_total_px=*/0, /*pier_visibly_behind=*/false));
+    // 经典宽码头路径（前推 >=1.10s 且陆移 >=0.60s）保持放行。
+    EXPECT_TRUE(petit::has_pier_phase1_moved_past(
+        /*saw_wide_pier=*/true, /*forward_s=*/1.15, /*inland_moved_s=*/0.65,
+        /*phase1_step_count=*/4, /*pier_total_px=*/4000, /*pier_visibly_behind=*/false));
 }
 
 } // namespace

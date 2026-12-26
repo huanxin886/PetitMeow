@@ -33,9 +33,11 @@ import com.aliothmoon.maafw.project.ResourceFileManager
 import com.aliothmoon.maafw.project.ZipSafety
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.ResolutionPresets
+import com.aliothmoon.maafw.runner.RunEndReason
 import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunLogRecorder
+import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunSessionLogStore
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.isBusy
@@ -206,6 +208,10 @@ interface CapabilityPlatform {
     fun appVersion(): String
     fun renderUiText(text: UiText): String
     fun recentRunLogLines(limit: Int): List<LogLineRecord>
+    /** 为 MCP 直接启动的任务开启 [RunLogRecorder] 会话，确保 `latestExecutionId` 与事件采集同步生效。 */
+    suspend fun beginRunLog(plan: RunPlan, executionId: String) = Unit
+    /** 结束并落盘对应的 [RunLogRecorder] 会话（幂等）。 */
+    suspend fun endRunLog(executionId: String, reason: RunEndReason) = Unit
     fun deviceInfo(): DeviceRuntimeInfo
     fun currentBackend(): RemoteBackend
     fun isForegroundAccessibilityControlAllowed(): Boolean

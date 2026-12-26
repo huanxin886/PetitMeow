@@ -1,6 +1,7 @@
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "core/fishing_core.hpp"
+#include "core/async_catch_settler_internal.hpp"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -19,6 +20,8 @@ namespace petit {
 
 FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig& cfg) {
     FixedFishingResult res{};
+    int radiant_catches = 0;
+    AsyncCatchSettler::ScopedDrain async_drain(ctx.async_catch_settler);
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr ||
         ctx.mapper == nullptr || ctx.bite == nullptr) {
         res.reason = FishingStopReason::CaptureFailed;
@@ -61,7 +64,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
         return -1;
     };
-    int consecutive_eat_failures = 0, radiant_catches = 0;
+    int consecutive_eat_failures = 0;
     double last_call_check_t = -1e9;
     std::string target_note = "目标 " + std::to_string(max_casts) + " 竿";
     if (use_custom_stop) {
@@ -162,7 +165,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     };
 
     // 统一收尾（early_dialogue 与常规 run_reel_loop 共享）：结算、漏斗计数、足迹领奖、镜头回正与自定义停机。
-    auto finalize_fixed_catch_cycle = [&](const ReelResult& rr, bool is_gold_shadow, double cast_cycle_t0,
+    auto finalize_fixed_catch_cycle = [&](ReelResult& rr, bool is_gold_shadow, double cast_cycle_t0,
                                           double aim_cam_dx, bool emit_cycle_telem, double bite_wait_ms,
                                           double reel_ms) -> bool {
         (void)bite_wait_ms;
@@ -174,37 +177,89 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         sopts.max_dialogue_dismiss_clicks = 8;
         sopts.dialogue_dismiss_sleep_s = 0.45;
         if (use_custom_stop) sopts.deadline_s = custom_deadline;
-        const detail::SettleReelResult settled = detail::settle_reel_outcome(ctx, rr, sopts);
+        if (ctx.async_catch_settler != nullptr) {
+            ctx.async_catch_settler->poll_apply_completed();
+        }
         bool caught_ok = false;
-        if (settled.outcome == detail::SettledReelOutcome::Stopped) {
-            res.reason = FishingStopReason::Stopped;
-            if (res.message.empty()) res.message = detail::fishing_stop_reason_cn(res.reason);
-        } else if (settled.outcome != detail::SettledReelOutcome::Caught) {
-            ++res.escaped;
-            detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
-                                          "escaped", res.escaped, res.bite_timeouts, res.reel_timeouts);
-            detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
-                                       (settled.confirmed_by_line_snap_ocr
-                                            ? " 竿检测到断线/脱钩提示，不计入钓获条数"
-                                            : " 竿未检测到有效渔获提示，按断线/脱钩处理不计入钓获条数"));
-        } else {
+        if (fishing_core::can_submit_async_catch_job(ctx, rr, sopts)) {
             caught_ok = true;
-            std::optional<std::string> fish_name;
-            const std::string fname = fishing_core::apply_settled_catch_record(
-                ctx, cfg.ocr_catch_name, cfg.radiant_screenshot, rr, settled, "fixed",
-                res.total_catches, res.new_catches, radiant_catches, res.harvest_counts, &fish_name);
-            detail::emit_ok(ctx, "第 " + std::to_string(res.casts_attempted) +
-                                     (use_custom_stop ? std::string() : ("/" + std::to_string(max_casts))) +
-                                     " 竿上鱼：" + fname + "｜累计上鱼 " + std::to_string(res.total_catches) +
-                                     " / 等咬超时 " + std::to_string(res.bite_timeouts) + " / 收线超时 " +
-                                     std::to_string(res.reel_timeouts) + " / 断线脱钩 " + std::to_string(res.escaped) +
-                                     " / 红线 " + std::to_string(res.red_events) + " / 补食 " +
-                                     std::to_string(res.eat_attempts));
-            fishing_core::emit_settled_fish_catch_metric(
-                ctx, session_guard.task(), session_guard.mode(), session_guard.session_id(),
-                settled, fish_name, is_gold_shadow, res.casts_attempted, res.total_catches,
-                res.red_events, res.eat_attempts, res.escaped, res.bite_timeouts, res.reel_timeouts,
-                res.bite_timeouts + res.reel_timeouts, session_guard.elapsed_s());
+            ++res.total_catches;
+            fishing_core::AsyncCatchJob job{};
+            job.rr = std::move(rr);
+            job.settle_opts = sopts;
+            job.mapper = *ctx.mapper;
+            job.ocr_catch_name = cfg.ocr_catch_name;
+            job.radiant_cfg = cfg.radiant_screenshot;
+            job.task = std::string(session_guard.task());
+            job.mode = std::string(session_guard.mode());
+            job.session_id = session_guard.session_id();
+            job.log_prefix = "第 " + std::to_string(res.casts_attempted) +
+                             (use_custom_stop ? std::string() : ("/" + std::to_string(max_casts))) +
+                             " 竿上鱼：";
+            job.log_suffix = "｜累计上鱼 " + std::to_string(res.total_catches) +
+                             " / 等咬超时 " + std::to_string(res.bite_timeouts) + " / 收线超时 " +
+                             std::to_string(res.reel_timeouts) + " / 断线脱钩 " + std::to_string(res.escaped) +
+                             " / 红线 " + std::to_string(res.red_events) + " / 补食 " +
+                             std::to_string(res.eat_attempts);
+            job.is_gold_shadow = is_gold_shadow;
+            job.emit_metrics = true;
+            job.casts = res.casts_attempted;
+            job.catches = res.total_catches;
+            job.red_events = res.red_events;
+            job.eats = res.eat_attempts;
+            job.escaped = res.escaped;
+            job.bite_timeouts = res.bite_timeouts;
+            job.reel_timeouts = res.reel_timeouts;
+            job.timeouts = res.bite_timeouts + res.reel_timeouts;
+            job.duration_s = session_guard.elapsed_s();
+            FixedFishingResult* res_ptr = &res;
+            int* rad_ptr = &radiant_catches;
+            job.on_main_thread_apply = [res_ptr, rad_ptr](const detail::SettleReelResult& settled,
+                                                          const std::optional<std::string>& recorded_name) {
+                if (settled.outcome == detail::SettledReelOutcome::Caught) {
+                    if (settled.is_new_catch) ++res_ptr->new_catches;
+                    if (settled.is_radiant) ++(*rad_ptr);
+                    if (recorded_name.has_value() && !recorded_name->empty()) {
+                        ++res_ptr->harvest_counts[*recorded_name];
+                    }
+                } else {
+                    if (res_ptr->total_catches > 0) --res_ptr->total_catches;
+                    ++res_ptr->escaped;
+                }
+            };
+            fishing_core::submit_async_catch_job(*ctx.async_catch_settler, std::move(job));
+        } else {
+            const detail::SettleReelResult settled = detail::settle_reel_outcome(ctx, rr, sopts);
+            if (settled.outcome == detail::SettledReelOutcome::Stopped) {
+                res.reason = FishingStopReason::Stopped;
+                if (res.message.empty()) res.message = detail::fishing_stop_reason_cn(res.reason);
+            } else if (settled.outcome != detail::SettledReelOutcome::Caught) {
+                ++res.escaped;
+                detail::emit_fish_cast_result(ctx, "fixed_fishing", "fixed", session_guard.session_id(),
+                                              "escaped", res.escaped, res.bite_timeouts, res.reel_timeouts);
+                detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
+                                           (settled.confirmed_by_line_snap_ocr
+                                                ? " 竿检测到断线/脱钩提示，不计入钓获条数"
+                                                : " 竿未检测到有效渔获提示，按断线/脱钩处理不计入钓获条数"));
+            } else {
+                caught_ok = true;
+                std::optional<std::string> fish_name;
+                const std::string fname = fishing_core::apply_settled_catch_record(
+                    ctx, cfg.ocr_catch_name, cfg.radiant_screenshot, rr, settled, "fixed",
+                    res.total_catches, res.new_catches, radiant_catches, res.harvest_counts, &fish_name);
+                detail::emit_ok(ctx, "第 " + std::to_string(res.casts_attempted) +
+                                         (use_custom_stop ? std::string() : ("/" + std::to_string(max_casts))) +
+                                         " 竿上鱼：" + fname + "｜累计上鱼 " + std::to_string(res.total_catches) +
+                                         " / 等咬超时 " + std::to_string(res.bite_timeouts) + " / 收线超时 " +
+                                         std::to_string(res.reel_timeouts) + " / 断线脱钩 " + std::to_string(res.escaped) +
+                                         " / 红线 " + std::to_string(res.red_events) + " / 补食 " +
+                                         std::to_string(res.eat_attempts));
+                fishing_core::emit_settled_fish_catch_metric(
+                    ctx, session_guard.task(), session_guard.mode(), session_guard.session_id(),
+                    settled, fish_name, is_gold_shadow, res.casts_attempted, res.total_catches,
+                    res.red_events, res.eat_attempts, res.escaped, res.bite_timeouts, res.reel_timeouts,
+                    res.bite_timeouts + res.reel_timeouts, session_guard.elapsed_s());
+            }
         }
         if (caught_ok) funnel.record_catch(); else funnel.record_hooked_lost();
         const double cycle_ms = std::max(0.0, (ctx.clock->now_s() - cast_cycle_t0) * 1000.0);
@@ -769,6 +824,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             }
             ++res.reel_timeouts;
             funnel.record_hooked_lost();
+            // Wave5 / Wave14 提前退环时若浮漂仍留在水中（非空闲 HUD），必须主动收线恢复空闲态避免下竿卡死。
+            const bool need_retract =
+                !rr.end_frame.empty() && !fishing_core::is_idle_hud(ctx, rr.end_frame.view());
             finish_timeout_cycle(
                 "reel_timeout", cast_cycle_t0, session_aim_cam_dx,
                 " wait_ms=" + std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
@@ -776,7 +834,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 "第 " + std::to_string(res.casts_attempted) +
                     " 竿收线拉鱼超时，鱼已脱钩（累计收线超时 " + std::to_string(res.reel_timeouts) +
                     " 次，成功 " + std::to_string(res.total_catches) + " 条）",
-                /*retract=*/false);
+                /*retract=*/need_retract);
             continue;
         }
 
@@ -791,6 +849,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         res.reason = FishingStopReason::LoopLimitReached;
     }
     ctx.touch->release_all();
+    if (ctx.async_catch_settler != nullptr) {
+        ctx.async_catch_settler->drain();
+    }
     res.footprints_claimed = fp_state.total_claimed;
     fishing_core::append_fixed_result_summary(res, radiant_catches);
     if (res.message.empty()) res.message = detail::fishing_stop_reason_cn(res.reason);

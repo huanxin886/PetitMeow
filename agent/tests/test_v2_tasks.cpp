@@ -2583,6 +2583,25 @@ PETIT_TEST(DetectClose3DBoulderBlockProtectsBeachAndSmallReefs) {
         EXPECT_FALSE(h.detected);
         EXPECT_TRUE(h.right_walkable >= 0.18);
     }
+    // 13f. 暮色开阔直海岸（暗粉平沙 BGR=(65,65,97) + 青绿碎浪浅水 BGR=(88,93,72)/(98,99,75)）-> L/R 均必须 0 误报且可走走廊充足！
+    {
+        for (const bool sea_left : {true, false}) {
+            petit::Image dusk_beach(1280, 720, 3);
+            dusk_beach.fill_bgr(65, 65, 97); // 暮色暗粉沙滩 (H≈150, R-B=32, R-G=32)
+            const int sea_x = sea_left ? 0 : 620;
+            const int surf_x = sea_left ? 540 : 560;
+            dusk_beach.fill_rect_bgr({sea_x, 0, 660, 720}, 81, 79, 60); // 暮色青灰浅海
+            // 交替碎浪高梯度条纹（曾欺骗 3D 棱面梯度检测）
+            for (int y = 60; y < 400; y += 12) {
+                dusk_beach.fill_rect_bgr({surf_x, y, 180, 6}, 98, 99, 75);
+                dusk_beach.fill_rect_bgr({surf_x, y + 6, 180, 6}, 88, 93, 72);
+            }
+            const auto h = petit::detect_close_3d_boulder_block(dusk_beach.view());
+            EXPECT_FALSE(h.detected);
+            EXPECT_TRUE(h.area_px_720 < 22000);
+            EXPECT_TRUE((sea_left ? h.right_walkable : h.left_walkable) >= 0.35);
+        }
+    }
 }
 
 // 14. 浅滩拒抛快退护栏：持续红圈或“离水面近一点”弹窗必须提前返回 CastRejected（绝不空耗 5.5s 或盲放抛竿）。

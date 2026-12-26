@@ -356,6 +356,16 @@ bool should_skip_confirm_stamina_ocr(bool food_vision_ready,
                                      bool stamina_healthy,
                                      bool rod_active) noexcept;
 
+// 瞄准阶段 center_toast 胶囊触发同步 OCR 门控：
+// 体力健康且抛竿圈可见或首 2 帧淡入未见圈时，屏蔽浅滩白浪/水面反光误触中心白胶囊，
+// 仅在体力异常、红圈、见圈后骤失或连续 >=2 帧无圈时放行 pill 触发 OCR。
+bool should_trigger_aim_toast_pill_ocr(bool has_toast_pill,
+                                       bool reticle_visible,
+                                       bool reticle_is_red,
+                                       bool stamina_healthy,
+                                       bool reticle_ever_seen,
+                                       int none_streak) noexcept;
+
 // 瞄准循环体力 OCR 门控（#983：flick_cast 引入 reticle_ever_seen + food_vision 门控）。
 bool should_run_aim_stamina_ocr(CastStrategy strategy,
                                 bool reticle_ever_seen,
@@ -366,6 +376,16 @@ bool should_run_aim_stamina_ocr(CastStrategy strategy,
                                 int none_streak,
                                 int red_streak,
                                 double dt_since_last_ocr_s) noexcept;
+
+// 瞄准阶段居中提示胶囊触发同步 OCR 门控：
+// 抛竿圈已可见（Hit/Miss）或起手首帧尚未显形（None 且 none_streak==0 且体力健康）时，
+// 夜间白线/水面白圈易在 center_toast 触发 has_center_toast_pill 误报；
+// 仅在连续 >=2 帧未见圈（none_streak>=1）、红圈（Red）或体力异常时放行 pill 触发同步 OCR。
+[[nodiscard]] bool should_trigger_aim_toast_pill_ocr(bool has_center_toast_pill,
+                                                     bool is_none_state,
+                                                     bool is_red_state,
+                                                     int none_streak,
+                                                     bool stamina_healthy) noexcept;
 
 // #983 / #896 分级收心最小偏移门槛（720p px）：flick_cast 一/二次为 23/25px，其余策略为 17/18px。
 double resolve_recenter_min_offset_720(CastStrategy strategy, int recenter_attempt) noexcept;

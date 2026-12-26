@@ -58,7 +58,13 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
     knob_red_ever_seen = true;
     last_knob_red_pixels_720 = knob_red.red_pixels_720;
 
-    if (check_aim_toasts(fv, /*allow_ocr=*/true, nullptr)) {
+    // Run 110 实测：连续红球观察窗内每帧硬跑同步 PP-OCR 会白耗 50ms×5-9 帧；
+    // 节流为每 >=0.65s 跑一次 OCR（首帧必跑，100% 保留体力耗尽弹窗瞬检，零冗余主线程阻塞）。
+    const bool allow_red_ocr = (now - last_stamina_ocr_t) >= 0.65;
+    if (allow_red_ocr) {
+        last_stamina_ocr_t = now;
+    }
+    if (check_aim_toasts(fv, allow_red_ocr, nullptr)) {
         res = abort_stamina(ts.frame);
         return AimFlow::ReturnOutcome;
     }
@@ -78,11 +84,11 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
             vx /= vn;
             vy /= vn;
         }
-        constexpr double kKnobRedRescueR720 = 68.0;
+        const double rescue_r_720 = compute_knob_red_rescue_radius_720(vn / std::max(0.25, s));
         const int ax = std::clamp(
-            static_cast<int>(std::lround(cast_pt.x + vx * kKnobRedRescueR720 * s)), drag_x0, drag_x1);
+            static_cast<int>(std::lround(cast_pt.x + vx * rescue_r_720 * s)), drag_x0, drag_x1);
         const int ay = std::clamp(
-            static_cast<int>(std::lround(cast_pt.y + vy * kKnobRedRescueR720 * s)), drag_y0, drag_y1);
+            static_cast<int>(std::lround(cast_pt.y + vy * rescue_r_720 * s)), drag_y0, drag_y1);
         const bool moved = move_stick_with_3step_ramp(ax, ay, 0.012);
         knob_red_rescue_tried = true;
         knob_red_rescue_started_s = ctx.clock->now_s();
@@ -260,9 +266,10 @@ AimFlow AimSession::handle_zero_detect_none(AimTickState& ts) {
     // 1) 使用 3 段微斜坡（每段 12ms）向鱼影方向推进 48px 真正唤醒 Unity IBeginDragHandler，推出被遮挡落点圈；
     // 2) 超时抬手前需满足 none_streak>=5 防低帧误杀；抬手后先检是否已落水（非空闲 HUD），
     //    若已落水则严禁二次重按，立即退出并单次干净收竿止损。
-    if (!v037_origin_bobber.has_value() && !prev_bobber.has_value()) {
+    if (should_allow_zero_detect_recovery(reticle_ever_seen, v037_origin_bobber.has_value(), prev_bobber.has_value())) {
         const double zero_elapsed = now - started;
-        if (!zero_detect_nudged && none_streak >= 3 && std::hypot(stick_x, stick_y) < 1.0) {
+        if (!zero_detect_nudged && none_streak >= 3 && zero_elapsed >= 0.32 &&
+            std::hypot(stick_x, stick_y) < 1.0) {
             const Point anchor = player_feet.value_or(
                 Point{fv.width() / 2, static_cast<int>(std::lround(fv.height() * 0.54))});
             double vx = static_cast<double>(target_xy.x - anchor.x);
@@ -319,10 +326,12 @@ AimFlow AimSession::handle_zero_detect_none(AimTickState& ts) {
         } else if (zero_detect_repressed && zero_elapsed >= 1.75) {
             return AimFlow::BreakLoop;
         }
-    } else if (prof.fast_damped_first_jump && v037_origin_bobber.has_value() && none_streak >= 6) {
+    } else if (prof.fast_damped_first_jump && (v037_origin_bobber.has_value() || reticle_ever_seen) && none_streak >= 6) {
         return AimFlow::BreakLoop;
     }
 
+    // 必须保持 60ms 节拍（Run 128/129/131 三方实机 A/B 实证）：36ms 过快轮询会在镜头缩放动画尚未稳停时抢拍首帧，
+    // 导致 0.3.7 直达首跳基于缩放中旧坐标大过冲（verify2 p50 39->169ms、微调数翻倍 26->47 并诱发空竿）。
     ctx.clock->sleep_s(0.06);
     return AimFlow::ContinueTick;
 }

@@ -507,18 +507,13 @@ TickFlow CoastalPatrolSession::run_contour_cruise_step(CoastalTickState& ts, con
     const bool sprint_curve_ok =
         (coast.ahead_corridor_water_ratio < 0.60) || ((abs_b <= 115.0) && (abs_pb <= 115.0));
     const double sprint_max_aw = 0.78;
-    const bool allow_sprint_now =
-        !pure_yaw_patrol_active &&
-        !route_recast.active() && !pier_close_for_sprint &&
-        !boulder_close_for_sprint &&
-        stall_ticks == 0 && coastal_fish_confirm_streak == 0 && sprint_ocean_ok &&
-        coast.ahead_corridor_water_ratio < sprint_max_aw && sprint_curve_ok;
-    // R142: 统一连续 P/PD 边缘碰撞贴岸控制器（先于 drive_cruise 求值以支持极端贴脸 90° 深海墙 need_pivot 停步转出）。
+    // R142: 统一连续 P/PD 边缘碰撞贴岸控制器（先于疾跑门控与 drive_cruise 求值，
+    // 以便曲率安全窗与 need_pivot 直接联动控制直道满速疾跑、弯道/临桥自动退跑）。
     petit::coastal::PureYawEdgePDOutput pure_pd_out{};
     if (pure_yaw_patrol_active) {
         const double pd_dt_s =
             (last_pure_yaw_t > 0.0 && now > last_pure_yaw_t)
-                ? std::clamp(now - last_pure_yaw_t, 0.04, 0.50)
+                ? std::clamp(now - last_pure_yaw_t, 0.04, 0.75)
                 : 0.10;
         last_pure_yaw_t = now;
         petit::coastal::PureYawEdgePDInput pd_in{};
@@ -540,6 +535,34 @@ TickFlow CoastalPatrolSession::run_contour_cruise_step(CoastalTickState& ts, con
     }
     const bool pure_yaw_wall_pivot =
         pure_yaw_patrol_active && pure_pd_out.need_pivot && !pier_auto_pre_steer;
+    // 纯镜头巡航解锁曲率门控安全疾跑：直道/缓弯且远离木桥、巨石与草/雪边界时满速疾跑，
+    // 兼容冬日雪岛岸边常态 15%~26% 积雪与平缓弧湾（48°/58°），遇急弯、深海墙或临桥早警自动抑制续跑，
+    // 兼顾巡航满速提效与 0 冲海/0 撞桥。
+    const bool pure_yaw_sprint_safe =
+        !pure_yaw_patrol_active ||
+        (!pier_early_warning && !pure_pd_out.need_pivot && !pure_pd_out.urgent &&
+         coast.ahead_corridor_water_ratio < 0.48 &&
+         std::abs(contour_plan->bearing_deg) <= 48.0 &&
+         std::abs(contour_plan->preview_bearing_deg) <= 58.0 &&
+         scene.inland_grass_ratio < 0.16 && scene.inland_snow_ratio < 0.28);
+    const bool allow_sprint_now =
+        pure_yaw_sprint_safe &&
+        !route_recast.active() && !pier_close_for_sprint &&
+        !boulder_close_for_sprint &&
+        stall_ticks == 0 && coastal_fish_confirm_streak == 0 && sprint_ocean_ok &&
+        coast.ahead_corridor_water_ratio < sprint_max_aw && sprint_curve_ok;
+    // 多指纯镜头疾跑态突发临桥高危预警时主动短松杆退跑，防止 2x 高速冲上木码头斜坡。
+    if (pure_yaw_patrol_active && stick.is_multitouch() &&
+        pier_early_warning && pier_high_risk_brake &&
+        sprinting_or_dark_tap_pre && stick.is_move_held() &&
+        ((now - last_pier_brake_t) >= 0.45)) {
+        stick.release_move(TouchReleaseReason::Interact);
+        sync_sprint_rearm_on_stick_drop();
+        last_pier_brake_t = now;
+        if (!ctx.should_stop()) {
+            ctx.clock->sleep_s(kReleaseRepressDwellS);
+        }
+    }
     bool sprint_fired = false;
     [[maybe_unused]] bool cruise_ok = true;
     if (pure_yaw_wall_pivot) {
@@ -547,14 +570,15 @@ TickFlow CoastalPatrolSession::run_contour_cruise_step(CoastalTickState& ts, con
         stick.set_motion_intent("coastal_wall_pivot");
         if (stick.is_move_held()) {
             stick.release_move(TouchReleaseReason::SharpTurn);
+            sync_sprint_rearm_on_stick_drop();
         }
         commanded_walk = false;
     } else {
         if (const TickFlow cf = drive_cruise_tick(
                 ts, desired_walk_angle, throttle,
                 yaw_out.safety_pass_through ? "shore_converge_cruise" : "coastal_cruise",
-                allow_sprint_now, pier_close_for_sprint, /*reset_false_lost=*/true, &sprint_fired,
-                /*sprint_disabled_mode=*/pure_yaw_patrol_active);
+                allow_sprint_now, pier_close_for_sprint || pier_early_warning, /*reset_false_lost=*/true,
+                &sprint_fired, /*sprint_disabled_mode=*/false);
             cf != TickFlow::NextStep) {
             return cf;
         }
@@ -599,9 +623,9 @@ TickFlow CoastalPatrolSession::run_contour_cruise_step(CoastalTickState& ts, con
     }
     CameraSlewConfig cruise_slew_cfg{};
     cruise_slew_cfg.max_yaw_rate_px720_s =
-        pure_yaw_patrol_active ? (pure_yaw_wall_pivot ? 720.0 : 600.0) : 950.0;
+        pure_yaw_patrol_active ? (pure_yaw_wall_pivot ? 960.0 : 860.0) : 950.0;
     cruise_slew_cfg.max_yaw_accel_px720_s2 =
-        pure_yaw_patrol_active ? (pure_yaw_wall_pivot ? 4000.0 : 3400.0) : 5500.0;
+        pure_yaw_patrol_active ? (pure_yaw_wall_pivot ? 5200.0 : 4600.0) : 5500.0;
     const double yaw_trigger_thresh =
         pure_yaw_patrol_active ? pure_yaw_pd.config().deadband_px
                                : cruise_yaw_ctrl.config().keep_dx_threshold_px;
@@ -695,38 +719,12 @@ TickFlow CoastalPatrolSession::run_contour_cruise_step(CoastalTickState& ts, con
                 side != OceanSide::None &&
                 (deep_ahead_water_ratio >= 0.22 || coast.feet_water_ratio >= 0.14 ||
                  scene.raw_deep_ocean_ratio >= 0.10);
-            if ((now - last_corner_slide_t) > 15.0) {
-                corner_slide_streak = 0;
-            }
-            if (at_deep_water_corner && corner_slide_streak < 3 && scene.inland_grass_ratio < 0.35) {
-                ++corner_slide_streak;
-                last_corner_slide_t = now;
-                detail::emit_info(
-                    ctx, "深海直角防卡死：顺向转角 80° 滑出（第 " +
-                             std::to_string(corner_slide_streak) + "/3 次，保持原巡海方向、严禁错误掉头）");
-                stick.release_camera(TouchReleaseReason::SharpTurn);
-                stick.release_move(TouchReleaseReason::SharpTurn);
-                sync_sprint_rearm_on_stick_drop();
-                const double turn_seg = (side == OceanSide::Left) ? 175.0 : -175.0;
-                for (int ts_i = 0; ts_i < 2 && !ctx.should_stop(); ++ts_i) {
-                    if (stick.drag_camera(turn_seg, 0.0, 4, 0.015, false)) {
-                        if (nav.active()) nav_trk.pending_cam_dx += turn_seg;
-                    }
-                    if (ts_i == 0) ctx.clock->sleep_s(0.03);
+            if (at_deep_water_corner && can_try_corner_slide(now) && scene.inland_grass_ratio < 0.35) {
+                if (execute_closed_loop_corner_slide("深海直角防卡死")) {
+                    reset_stall_motion_counters(ctx.clock->now_s());
+                    prev_frame = {};
+                    return TickFlow::ContinueTick;
                 }
-                if (!ctx.should_stop()) {
-                    const double slide_ang = (side == OceanSide::Left)
-                                                 ? (-VirtualJoystick::kPi * 0.5 + 0.28)
-                                                 : (-VirtualJoystick::kPi * 0.5 - 0.28);
-                    (void)walk_coastal_guarded(
-                        ctx, stick, nav, slide_ang, 0.75, side, coast_track_offset,
-                        /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/false,
-                        /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
-                        0.02, 0.14, 3, nullptr, /*stop_on_pier=*/true, seg_ai, false, 0.90, true, true);
-                }
-                stall_ticks = 0;
-                prev_frame = {};
-                return TickFlow::ContinueTick;
             }
             PETIT_DBG_LOG(
                 ctx, "[PATROL_EVT] wall_escape side=" + std::string(side == OceanSide::Left ? "L" : "R") +

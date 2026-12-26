@@ -314,6 +314,42 @@ PierPhase1MoveDecision evaluate_pier_phase1_step(
     double forward_s,
     int stall_cnt);
 
+// 绕木码头 Phase 1 真正清桥判定（一次性绕桥 Shift-Left 几何契约）：
+// - 前方/侧前/脚下无桥残余且 total_px < clear_total_max_px 时直接放行；
+// - 若桥体已完整甩至角色脚后（pier_visibly_behind && pier_top_y >= 420 && ahead < 2000），
+//   放宽脚后桥尾残余 total_px 上限至 max(clear_total_max_px, 14000)，避免已过桥却继续向内陆硬走撞草倒车重绕。
+bool is_pier_phase1_truly_clear(
+    const PierPhase1MoveDecision& decision,
+    const PierObstacleState& pier,
+    int clear_side_max_px,
+    int clear_total_max_px) noexcept;
+
+// 计算绕木码头 Phase 1 盲区陆移预算上限（秒）：
+// - 常规小码头维持 <=2.8s / 2.2s 防深入内陆；
+// - 宽大码头维持 configured_wide_blind_s（默认 5.5s），并在草/雪安全 (<25%) 时防止清桥尾部 total_px 跌破 12k 触发断崖回落；
+// - 超大型主岛大码头（ahead/total >= 55k）且草/雪安全时放宽至 max(configured_wide_blind_s, 8.0s)，消除 6.4s 腰斩二次重绕。
+double compute_pier_phase1_max_blind_inland_s(
+    bool saw_wide_pier,
+    bool saw_giant_dock,
+    double base_blind_inland_s,
+    double configured_wide_blind_s,
+    int pier_total_px,
+    double beach_sand_ratio,
+    double inland_grass_ratio,
+    double inland_snow_ratio) noexcept;
+
+// 绕木码头 Phase 1 已充分越过码头判定：
+// 宽大码头正常要求前推 >=1.10s 且陆移 >=0.60s；但若沿草/雪边缘（hug_grass_edge）直线前推绕过大码头，
+// inland_moved_s 会冻结在 <0.60s（实测 0.40s）导致已彻底清桥（pier<1500px）仍死锁在 Phase 1 直冲草坪。
+// 此时只要持续有效前推 >=1.60s（>=4 拍）且码头已彻底清空（<1500px）或完整落于脚后（<3500px），立即放行进入 Phase 2 归岸。
+bool has_pier_phase1_moved_past(
+    bool saw_wide_pier,
+    double forward_s,
+    double inland_moved_s,
+    int phase1_step_count,
+    int pier_total_px,
+    bool pier_visibly_behind) noexcept;
+
 // 丢海连续 >=6 拍时判断是否确属真内陆（草地/雪地或纯非滩无水地面）以直接触发 180° 折返；
 // 站在 0 草/0 雪的浅滩、浪花水线或湿暗沙滩上时返回 false，转交平视扫海重锁原海岸线。
 bool should_trigger_completely_inland_uturn(

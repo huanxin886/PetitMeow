@@ -12,6 +12,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                                                  AimCastOutcome& aim,
                                                  double aim_t0,
                                                  double aim_budget_s) {
+    recovery_walked_this_tick = false;
     auto& confirmed_scene = ac.cc.confirmed_scene;
     auto& confirmed_route = ac.cc.confirmed_route;
     auto& confirmed_fish = ac.cc.confirmed_fish;
@@ -73,11 +74,13 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
             /*locked_water_side=*/locked_water_side,
             /*min_misalign_deg=*/hot_tuning.sector_clamp_realign_min_deg,
             /*inner_blind_max_dist_720=*/hot_tuning.inner_blind_zone_max_dist_720,
-            /*max_catchable_dist_720=*/tuning.wl_max_fish_dist_720,
+            /*max_catchable_dist_720=*/std::min(tuning.wl_max_fish_dist_720, 330.0),
             /*enable_realign=*/hot_tuning.enable_sector_clamp_realign,
             /*already_retried=*/false,
         });
+        const double first_aim_elapsed_s = std::max(0.0, ctx.clock->now_s() - aim_t0);
         if (!wl_has_closer_alt_fish &&
+            !should_skip_clamp_retry_after_heavy_cancel(first_aim_elapsed_s) &&
             clamp_recovery.action == PondClampRecoveryAction::RealignBodyAndRetryOnce &&
             !frames.failed() && !ctx.should_stop() &&
             deadline - ctx.clock->now_s() >= 2.8) {
@@ -128,7 +131,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     if (realign_rematched && !frames.failed() && !ctx.should_stop() &&
                         deadline - ctx.clock->now_s() >= 1.6) {
                         wl_sector_realign_retried = true;
-                        ac.aim_live.reset_for_new_attempt();
+                        ac.reset_live_attempt();
                         double realign_budget_s = 0.0;
                         aim = invoke_pond_aim_attempt(ac, 2.4, realign_budget_s, /*pass_player_feet=*/true);
                         clamp_bob_fish_dist_720 =
@@ -311,7 +314,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                              });
             ac.tracked = alt_eligible.front();
             ac.initial_locked_pt = center(ac.tracked);
-            ac.aim_live.reset_for_new_attempt();
+            ac.reset_live_attempt();
             ac.confirmed_fish_t = ctx.clock->now_s();
             ac.initial_locked_t = ac.confirmed_fish_t;
             detail::emit_info(
@@ -337,6 +340,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 /*large_turn_dur_s=*/hot_tuning.pre_cast_turn_large_dur_s,
                 /*settle_s=*/hot_tuning.pre_cast_turn_settle_s,
                 /*fish_dy_720=*/alt_dy_720,
+                /*skip_turn_max_deg=*/hot_tuning.pre_cast_turn_skip_deg,
             });
             if (alt_turn.should_turn &&
                 stick.step_move(alt_turn.effective_turn_ang, alt_turn.turn_mag, alt_turn.turn_dur_s,
@@ -389,6 +393,10 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     line.has_value() && ctx.log) {
                     ctx.log(*line);
                 }
+                if (cfg.route_material == "white_line" && aim.invalid_knob_early_abort) {
+                    // 次优鱼影触发起手红球说明站位偏内陆，立即结束原地换鱼防连续连红白耗时间。
+                    break;
+                }
                 if (should_stop_pond_alt_retries_after_fail(
                         aim.invalid_knob_early_abort, ac.aim_live.saw_live_fish,
                         aim.clamped, aim.dashed_aborted)) {
@@ -414,6 +422,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
         const double step_dur = wl_soft_near_clamp ? 0.32 : 0.26;
         if (stick.step_move(heading, step_mag, step_dur, /*release_after=*/true)) {
             last_move_angle = heading;
+            recovery_walked_this_tick = true;
         }
         const std::string step_desc =
             std::to_string(static_cast<int>(std::lround(step_dur * 1000.0))) +
@@ -448,18 +457,21 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
             if (!aim.invalid_knob_early_abort) {
                 if (stick.step_move(heading, 0.68, 0.38, /*release_after=*/true)) {
                     last_move_angle = heading;
+                    recovery_walked_this_tick = true;
                 }
                 detail::emit_info(ctx, "白线不可抛区/浅滩拒抛，沿巡逻方向前推 380ms@0.68 换位继续巡逻");
             } else if (wl_force_skip_red) {
                 if (stick.step_move(heading, 0.80, 0.75, /*release_after=*/true)) {
                     last_move_angle = heading;
+                    recovery_walked_this_tick = true;
                 }
                 detail::emit_info(ctx, "白线连续2次红球早停，沿巡逻方向大步 750ms@0.80 脱困并拉黑当前阻挡鱼位");
             } else {
                 // Run 88：白线首遇起手红球且非砖角时，先测脚底距水缘距离；若仍偏内陆（>42px），
                 // 垂直朝水缘石坎贴步并立即补抛 1 次，避免平行白线空走继续连红。
                 bool stepped_to_shore_retry = false;
-                if (!is_corner_red && pond_scene_water_valid(confirmed_scene)) {
+                if (should_allow_post_red_shore_retry(is_corner_red, ac.shore_step_pushed) &&
+                    pond_scene_water_valid(confirmed_scene)) {
                     const std::optional<double> water_norm =
                         (locked_water_side != 0)
                             ? std::optional<double>(heading + static_cast<double>(locked_water_side) * (std::numbers::pi * 0.5))
@@ -467,7 +479,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     const auto shore_plan = detail::plan_pond_pre_cast_shore_approach(
                         confirmed_route.feet, center(ac.tracked), confirmed_scene.water.mask_small.view(),
                         confirmed_scene.size, ctx.mapper->scale(), water_norm,
-                        /*trigger_px_720=*/42.0, /*target_px_720=*/24.0);
+                        /*trigger_px_720=*/85.0, /*target_px_720=*/24.0);
                     if (shore_plan.needs_step) {
                         const double step_dur = std::clamp(shore_plan.step_dur_s, 0.22, 0.44);
                         if (stick.step_move(shore_plan.step_angle, 0.74, step_dur, /*release_after=*/true)) {
@@ -481,7 +493,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                                          std::to_string(static_cast<int>(std::lround(step_dur * 1000.0))) +
                                          "ms 后立即补钓");
                             const bool rematched = reacquire_fish_after_align(ac, /*force_resegment=*/true);
-                            ac.aim_live.reset_for_new_attempt();
+                            ac.reset_live_attempt();
                             ac.confirmed_fish_t = ctx.clock->now_s();
                             if (!rematched) ac.initial_locked_t = -1e9;
                             if (!frames.failed() && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 1.2) {
@@ -493,13 +505,16 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 }
                 if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                     (!stepped_to_shore_retry || aim.invalid_knob_early_abort)) {
-                    if (stick.step_move(heading, 0.75, 0.52, /*release_after=*/true)) {
+                    if (stick.step_move(heading, 0.78, 0.50, /*release_after=*/true)) {
                         last_move_angle = heading;
+                        recovery_walked_this_tick = true;
                     }
                     red_retry_protect_ticks = 0;
                     detail::emit_info(ctx, is_corner_red
-                                               ? "白线砖角处红球早停，沿巡逻方向前推 520ms@0.75 绕角继续巡逻"
-                                               : "白线直岸红球早停，沿巡逻方向前推 520ms@0.75 绕离石埂");
+                                               ? "白线砖角处红球早停，沿巡逻方向前推 500ms@0.78 绕角继续巡逻"
+                                               : "白线直岸红球早停，沿巡逻方向前推 500ms@0.78 绕离石埂");
+                } else if (!aim.cast_released && stepped_to_shore_retry) {
+                    recovery_walked_this_tick = true;
                 }
             }
         } else {
@@ -517,7 +532,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                              " 贴近水缘石坎面对鱼影");
                 last_move_angle = turn_ang;
                 const bool retry_rematched = reacquire_fish_after_align(ac, /*force_resegment=*/true);
-                ac.aim_live.reset_for_new_attempt();
+                ac.reset_live_attempt();
                 ac.confirmed_fish_t = ctx.clock->now_s();
                 if (!retry_rematched) {
                     ac.initial_locked_t = -1e9;

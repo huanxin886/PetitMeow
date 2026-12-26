@@ -503,4 +503,18 @@ class FrameHealthTriageTest {
         assertEquals(FrameHealthStatus.CAPTURE_STALE, stop.status)
         assertEquals(RecoveryAction.STOP_AND_DIAGNOSE, stop.recoveryAction)
     }
+
+    @Test
+    fun `SINGLE_SOLID_TOLERATED 期间缩短 StaleFrameGuard 复检间隔至 80ms，其余状态保持 500ms`() {
+        assertEquals(
+            StaleFrameGuard.TRANSIENT_SOLID_RECHECK_MS,
+            StaleFrameGuard.nextTickDelayMs(FrameHealthStatus.SINGLE_SOLID_TOLERATED),
+        )
+        assertEquals(StaleFrameGuard.TICK_MS, StaleFrameGuard.nextTickDelayMs(null))
+        assertEquals(StaleFrameGuard.TICK_MS, StaleFrameGuard.nextTickDelayMs(FrameHealthStatus.OK))
+        assertEquals(StaleFrameGuard.TICK_MS, StaleFrameGuard.nextTickDelayMs(FrameHealthStatus.LOADING_STATIC))
+        assertEquals(StaleFrameGuard.TICK_MS, StaleFrameGuard.nextTickDelayMs(FrameHealthStatus.CAPTURE_STALE))
+        assertEquals(StaleFrameGuard.TICK_MS, StaleFrameGuard.nextTickDelayMs(FrameHealthStatus.FRAME_WHITE_PERSISTENT))
+        assertEquals(StaleFrameGuard.TICK_MS, StaleFrameGuard.nextTickDelayMs(FrameHealthStatus.DISPLAY_TARGET_MISMATCH))
+    }
 }

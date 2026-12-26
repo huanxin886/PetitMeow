@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string_view>
 #include <vector>
 
@@ -133,6 +134,7 @@ private:
     const MaaApiTable& api_;
     MaaContext* ctx_ = nullptr;
     MaaTasker* tasker_ = nullptr;
+    mutable std::mutex recognize_mu_;
     petit::perception::OcrRoiFingerprintCache cross_frame_cache_;
     ClockFn clock_fn_ = nullptr;
     void* clock_ctx_ = nullptr;

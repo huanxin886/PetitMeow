@@ -1037,8 +1037,9 @@ SmoothTurnStep SmoothTurnServo::step(double now_s,
 
     if (prog >= cfg_.min_turn_dx || (max_progress_dx_ >= cfg_.min_turn_dx && reverse_adjusts_ > 0)) {
         if (ocean_ratio >= cfg_.min_ocean_ratio && obs_side == new_side_) {
-            // 对明显越过 180° 的过转候选施加惩罚，使回拉优先锁定接近 180° 的对岸线而非 220°+ 过冲朝向。
-            const int soft_overshoot_dx = std::max(cfg_.min_turn_dx + 450, (cfg_.max_total_dx * 85) / 100);
+            // 对明显越过 180° 的过转候选按最大偏航预算比例施加惩罚（兼容桌面 2000px 与移动端多指 874px 标定），
+            // 使回拉优先锁定接近 180° 的对岸线而非 210°+ 内陆雪/草过冲朝向。
+            const int soft_overshoot_dx = std::min(cfg_.max_total_dx, (cfg_.max_total_dx * 88) / 100);
             const double overshoot_pen =
                 (prog > soft_overshoot_dx) ? (static_cast<double>(prog - soft_overshoot_dx) * 180.0) : 0.0;
             const double sc = score_turn_candidate(ocean_ratio, ahead_water_ratio, has_ahead_coast, steer_err_x) -
@@ -1716,6 +1717,79 @@ PierPhase1MoveDecision evaluate_pier_phase1_step(
     const bool stalled_against_pier = (stall_cnt >= 2 && out.clearance_px < 65.0);
     out.pure_inland_step = out.shifting_inland && (out.wide_wall_ahead || stalled_against_pier);
     return out;
+}
+
+bool is_pier_phase1_truly_clear(
+    const PierPhase1MoveDecision& decision,
+    const PierObstacleState& pier,
+    int clear_side_max_px,
+    int clear_total_max_px) noexcept {
+    if (!decision.cleared_pier) {
+        return false;
+    }
+    if (pier.near_feet_px >= 1200 || pier.under_feet_px >= 800 ||
+        pier.ahead_px >= 3000 || pier.side_front_px >= clear_side_max_px) {
+        return false;
+    }
+    if (pier.total_px < clear_total_max_px) {
+        return true;
+    }
+    // 桥体整体已落于角色脚后屏底且前方/侧前/脚下全部干净，允许脚后残余桥尾像素直接清桥转入 Phase 2 归岸。
+    const bool tail_behind_feet =
+        decision.pier_visibly_behind &&
+        !is_pier_in_side_front(pier) &&
+        (pier.ahead_px < 2000) &&
+        (pier.pier_top_y_720.value_or(0.0) >= 420.0);
+    return tail_behind_feet && (pier.total_px < std::max(clear_total_max_px, 14000));
+}
+
+double compute_pier_phase1_max_blind_inland_s(
+    bool saw_wide_pier,
+    bool saw_giant_dock,
+    double base_blind_inland_s,
+    double configured_wide_blind_s,
+    int pier_total_px,
+    double beach_sand_ratio,
+    double inland_grass_ratio,
+    double inland_snow_ratio) noexcept {
+    const double safe_base = std::isfinite(base_blind_inland_s) ? std::max(0.5, base_blind_inland_s) : 2.4;
+    const double safe_wide = std::isfinite(configured_wide_blind_s) ? std::clamp(configured_wide_blind_s, 1.0, 15.0) : 5.5;
+    const bool terrain_safe = (inland_grass_ratio < 0.25 && inland_snow_ratio < 0.25);
+    const bool open_sand_giant_active =
+        saw_giant_dock && (pier_total_px >= 60000) &&
+        (inland_grass_ratio < 0.12 && inland_snow_ratio < 0.16);
+    if (open_sand_giant_active) {
+        return std::max(safe_wide, 12.0);
+    }
+    if (saw_giant_dock && terrain_safe && (beach_sand_ratio >= 0.08 || pier_total_px >= 3500)) {
+        return std::max(safe_wide, 8.0);
+    }
+    if (saw_wide_pier &&
+        (beach_sand_ratio >= 0.10 || pier_total_px >= 12000 || (terrain_safe && pier_total_px >= 3500))) {
+        return safe_wide;
+    }
+    if (pier_total_px >= 3500 || saw_wide_pier) {
+        return 2.8;
+    }
+    return std::min(safe_base, 2.2);
+}
+
+bool has_pier_phase1_moved_past(
+    bool saw_wide_pier,
+    double forward_s,
+    double inland_moved_s,
+    int phase1_step_count,
+    int pier_total_px,
+    bool pier_visibly_behind) noexcept {
+    if (!saw_wide_pier) {
+        return (forward_s >= 0.55) || (inland_moved_s >= 0.50 && phase1_step_count >= 3);
+    }
+    if (forward_s >= 1.10 && inland_moved_s >= 0.60) {
+        return true;
+    }
+    const bool pier_gone_or_far_behind =
+        (pier_total_px < 1500) || (pier_visibly_behind && pier_total_px < 3500);
+    return (forward_s >= 1.60) && pier_gone_or_far_behind && (phase1_step_count >= 4);
 }
 
 bool should_trigger_completely_inland_uturn(

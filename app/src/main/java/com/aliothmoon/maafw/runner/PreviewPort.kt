@@ -180,6 +180,7 @@ class RemotePreviewPort(
     private val touchPreviewEnabled: StateFlow<Boolean>,
     private val onPreviewActiveChanged: (Boolean) -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher? = null,
+    private val livePreviewDisabled: StateFlow<Boolean> = MutableStateFlow(false),
 ) : PreviewPort {
 
     private val current = AtomicReference<Surface?>(null)
@@ -240,7 +241,7 @@ class RemotePreviewPort(
                 if (state == PrivilegedServiceState.Connected) {
                     pushMinInterval()
                     pushHeld()
-                    push(current.get())
+                    push(if (livePreviewDisabled.value) null else current.get())
                     syncPreviewControlState()
                     // 08-D: 异步原子重同步后台虚拟屏坐标源，避免阻塞 serviceState 断连事件响应
                     resyncJob?.cancel()
@@ -260,6 +261,16 @@ class RemotePreviewPort(
             touchPreviewEnabled.collect { enabled ->
                 pushTouchCallback()
                 if (!enabled) clearMarkers()
+            }
+        }
+        // 实验性「关闭实时预览」开启时立即脱钩预览面并停止触点回调；重新开启后由 UI 重挂 Surface 恢复
+        scope.launch {
+            livePreviewDisabled.collect { disabled ->
+                if (disabled) {
+                    detachSurface()
+                } else {
+                    pushTouchCallback()
+                }
             }
         }
     }
@@ -293,6 +304,7 @@ class RemotePreviewPort(
     }
 
     override fun attachSurface(surface: Surface) {
+        if (livePreviewDisabled.value) return
         synchronized(this) {
             if (current.getAndSet(surface) !== surface) handedTo = null
         }
@@ -602,7 +614,7 @@ class RemotePreviewPort(
     }
 
     private fun callbackFor(surface: Surface?): ITouchEventCallback? =
-        if (surface != null && touchPreviewEnabled.value) touchCallback else null
+        if (!livePreviewDisabled.value && surface != null && touchPreviewEnabled.value) touchCallback else null
 
     private fun clearMarkers() {
         cleanupJob?.cancel()

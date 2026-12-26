@@ -1,5 +1,7 @@
 #include "pond/pond_session.hpp"
 
+#include "petit/async_catch_settler.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -53,6 +55,7 @@ void overlay_non_default_pond_tuning(const PondTuningConfig& src, PondTuningConf
     cp_i(&PondTuningConfig::post_fish_pitch_passes);
     cp_d(&PondTuningConfig::cruise_step_s);
     cp_d(&PondTuningConfig::wl_fast_bite_timeout_s);
+    cp_d(&PondTuningConfig::wl_knock_silence_s);
     cp_b(&PondTuningConfig::fast_bite);
     cp_b(&PondTuningConfig::allow_visual_toast_catch_fallback);
     cp_d(&PondTuningConfig::post_reel_wait_s);
@@ -78,7 +81,7 @@ PondPatrolSession::PondPatrolSession(TaskContext& ctx_in,
           report.new_catches = out.new_catches;
           report.red_events = out.red_events;
           report.eats = out.eat_attempts;
-          report.escaped = escaped;
+          report.escaped = std::max(escaped, out.escaped);
           report.bite_timeouts = out.bite_timeouts;
           report.reel_timeouts = out.reel_timeouts;
           report.timeouts = std::max(timeouts, out.bite_timeouts + out.reel_timeouts);
@@ -400,6 +403,30 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
         has_profile_fp = true;
     }
 
+    const bool use_wl_v040_runtime =
+        (cfg.route_material == "white_line" && is_v037_or_newer(cfg.fishing.cast_strategy));
+    const bool use_v7_fast =
+        (inland_ai != nullptr && !using_v4_line_model && active_line_model == "v7");
+    if (use_wl_v040_runtime) {
+        apply_white_line_v040_runtime_defaults(next_hot, use_v7_fast);
+        next.fast_bite = true;
+        // Run 137/145 实证：0.18s 巡航步长 + 适度放宽白线近岸可达带 (202..570, dist<=435) 接住眼前近岸鱼影，
+        // 仅在仍等于全局默认值时平滑升级，严守外部 pond_tuning.json / 显式覆写优先与全局契约单测不变。
+        const PondTuningConfig def_pond{};
+        if (std::abs(next.cruise_step_s - def_pond.cruise_step_s) <= 1e-6) {
+            next.cruise_step_s = 0.18;
+        }
+        if (std::abs(next.wl_min_fish_cy_720 - def_pond.wl_min_fish_cy_720) <= 1e-6) {
+            next.wl_min_fish_cy_720 = 202.0;
+        }
+        if (std::abs(next.wl_max_fish_cy_720 - def_pond.wl_max_fish_cy_720) <= 1e-6) {
+            next.wl_max_fish_cy_720 = 570.0;
+        }
+        if (std::abs(next.wl_max_fish_dist_720 - def_pond.wl_max_fish_dist_720) <= 1e-6) {
+            next.wl_max_fish_dist_720 = 435.0;
+        }
+    }
+
     bool loaded_file = false;
     if (file_exists) {
         constexpr std::size_t kMaxPondTuningFileBytes = 256u * 1024u;
@@ -419,6 +446,11 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
     if (cfg.tuning.has_inline_override && !cfg.tuning.inline_override_json.empty()) {
         (void)apply_pond_tuning_inline_json_text(cfg.tuning.inline_override_json, next, &next_hot, &parse_report);
     }
+    // pipeline/fishing.json 默认透传 "nn_white_line_fast_path": false 导致直道每拍白跑全图 CV 融合；
+    // v7 多光照四类模型在白线 4.0 无外部 pond_tuning.json 覆写时直道启用纯神经直通（弯道/失锁仍自动补跑 CV+NN 融合）。
+    if (use_wl_v040_runtime && use_v7_fast && !loaded_file) {
+        next_hot.nn_white_line_fast_path = true;
+    }
     next.tuning_file = tuning_file_path;
     next.has_inline_override = cfg.tuning.has_inline_override;
     next.inline_override_json = cfg.tuning.inline_override_json;
@@ -430,12 +462,17 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
         detail::emit_warn(ctx, parse_report.format_clamp_warnings());
     }
 
-    if (ctx.log && (loaded_file || (profile_changed && !force))) {
+    if (ctx.log && (loaded_file || profile_changed)) {
         ctx.log("[POND][HOT_RELOAD] 已热重载调优配置: " +
                 (loaded_file ? tuning_file_path : std::string("task_profiles/fishing.json")) +
                 " (ww=" + std::string(tuning.water_watch_enabled ? "1" : "0") +
                 " slice=" + std::to_string(tuning.water_watch_slice_ms) + "ms" +
+                " cruise=" + std::to_string(static_cast<int>(std::lround(tuning.cruise_step_s * 1000.0))) + "ms" +
+                " hold=" + std::to_string(static_cast<int>(std::lround(hot_tuning.cast_hold_before_drag_s * 1000.0))) + "ms" +
+                " jump=" + std::to_string(static_cast<int>(std::lround(hot_tuning.first_jump_frac_override * 100.0))) + "%" +
                 " min_sc=" + std::to_string(static_cast<int>(std::lround(tuning.water_watch_min_score))) +
+                " conf=" + std::to_string(static_cast<int>(std::lround(tuning.confirm_min_score))) +
+                " shore=" + std::to_string(static_cast<int>(std::lround(hot_tuning.shore_approach_trigger_px_720))) +
                 " min_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_min_fish_cy_720))) +
                 " max_cy=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_cy_720))) +
                 " max_d=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_dist_720))) +
@@ -443,7 +480,11 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
                 " nn_fast=" + std::string(hot_tuning.nn_white_line_fast_path ? "1" : "0") +
                 " edge_sat=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_edge_saturated_max_dist_720))) +
                 " zero_r=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_zero_nudge_max_dist_720))) +
-                " glide=" + std::to_string(static_cast<int>(std::lround(hot_tuning.first_jump_glide_guard_s * 1000.0))) + "ms" +
+                " zero_dy=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_zero_nudge_max_dy_720))) +
+                " turn_skip=" + std::to_string(static_cast<int>(std::lround(hot_tuning.pre_cast_turn_skip_deg))) +
+                " up_cy=" + std::to_string(static_cast<int>(std::lround(hot_tuning.upper_bank_min_cy_720))) +
+                " low_cy=" + std::to_string(static_cast<int>(std::lround(hot_tuning.lower_bank_max_cy_720))) +
+                " sil=" + std::to_string(static_cast<int>(std::lround(tuning.wl_knock_silence_s * 10.0))) +
                 " dx_wl=" + std::to_string(static_cast<int>(std::lround(hot_tuning.side_level_max_dx_wl_720))) + ")");
     }
 }
@@ -556,8 +597,10 @@ void PondPatrolSession::apply_camera_yaw_rotation(double yaw_deg) {
 }
 
 int PondPatrolSession::handle_net_boundary(const ImageView& frame, bool require_visual_hint) {
+    // 对齐海岸巡逻零冗余 OCR 架构：正常活动期仅每 2s 跑零 OCR 弹窗视觉线索预检（unconditional=0.0），
+    // 消除每竿钓获后与后台异步渔获 OCR 线程撞锁阻塞 ~110ms；停帧 >=2.5s / HUD 丢失 / 丢线时仍触发无条件 OCR。
     const auto nr = require_visual_hint
-                        ? net_guard.check_throttled(ctx, frame, &stick, 2.0, true, 8.0)
+                        ? net_guard.check_throttled(ctx, frame, &stick, 2.0, true, 0.0)
                         : net_guard.check_and_recover(ctx, frame, &stick, false);
     if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
     if (nr.recovered()) {
@@ -732,6 +775,10 @@ void PondPatrolSession::run() {
     }
 
     stick.release_all();
+    // 在格式化最终鱼获汇总与结束指标前强制排空异步结算队列，保证末条鱼名写入 out.harvest_counts 且不残留悬空回调。
+    if (ctx.async_catch_settler != nullptr) {
+        ctx.async_catch_settler->drain();
+    }
     if (frames.failed()) {
         fail("pond_capture_unverified", "画面无法核验或显示区域发生变化，本轮已停止");
     } else if (frames.externally_stopped() && !pond_network_fatal) {
@@ -780,6 +827,7 @@ namespace petit {
 
 PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& cfg) {
     PatrolFishingResult out;
+    AsyncCatchSettler::ScopedDrain async_drain(ctx.async_catch_settler);
     auto fail = [&](std::string code, std::string message) {
         out.ok = false;
         out.error_code = std::move(code);

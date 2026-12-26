@@ -83,6 +83,7 @@ class OverlayController(
     val isActive: StateFlow<Boolean> = _isActive.asStateFlow()
 
     private val isPanelLocked = MutableStateFlow(true)
+    private val isPanelVisible = MutableStateFlow(false)
 
     /** 面板「导出」的跨窗口通道：SAF 导出在 Activity 里（LogExportController），悬浮窗只发请求 */
     private val _exportLogRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -224,6 +225,7 @@ class OverlayController(
     }
 
     private fun uninstall() {
+        isPanelVisible.value = false
         FloatingX.uninstallAll()
         Timber.d("Control overlay detached")
     }
@@ -231,12 +233,14 @@ class OverlayController(
     private fun createPanelView(): ComposeView = newComposeView().apply {
         panelLayout?.let { layoutParams = ViewGroup.LayoutParams(it.first, it.second) }
         setContent {
+            val panelVisible by isPanelVisible.collectAsState()
+            // 面板隐藏时彻底退订高频 uiState / runLog，避免后台任务期每条日志驱动离屏悬浮窗重组；
+            // showPanel() 置 true 后立即重新订阅最新 StateFlow.value，不存在过期数据问题
+            if (!panelVisible) return@setContent
             val themeStyle by appSettings.themeStyle.collectAsState()
             val uiScale by appSettings.uiScale.collectAsState()
             ProvideUiScale(uiScale, overlay = true) {
                 MaaFwTheme(themeStyle = themeStyle) {
-                    // 不用 collectAsStateWithLifecycle：悬浮窗隐藏时 owner 停在 CREATED，
-                    // 那样收不到运行态变化，再显示出来就是过期数据
                     val state by sessionViewModel.uiState.collectAsState()
                     val logEntries by sessionViewModel.runLog.collectAsState()
                     val locked by isPanelLocked.collectAsState()
@@ -377,12 +381,14 @@ class OverlayController(
     }
 
     private fun showPanel() {
+        isPanelVisible.value = true
         viewModelOwner.start()
         FloatingX.controlOrNull(PANEL_TAG)?.show()
     }
 
     /** 主线程调用 */
     private fun hidePanel() {
+        isPanelVisible.value = false
         val control = FloatingX.controlOrNull(PANEL_TAG)
         if (control?.isShow() == true) {
             control.hide()

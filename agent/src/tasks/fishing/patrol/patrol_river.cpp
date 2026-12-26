@@ -12,6 +12,7 @@
 #include "petit/network_recovery.hpp"
 #include "petit/pond.hpp"
 #include "petit/route_metrics.hpp"
+#include "petit/async_catch_settler.hpp"
 #include "petit/task_recovery.hpp"
 
 namespace petit {
@@ -20,6 +21,7 @@ using namespace patrol_internal;
 
 PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfig& cfg) {
     PatrolFishingResult res{};
+    AsyncCatchSettler::ScopedDrain async_drain(ctx.async_catch_settler);
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         res.ok = false;
         res.message = "缺少必要依赖";

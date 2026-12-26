@@ -84,8 +84,10 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
     read_double_field(obj, "dragged_red_pullback_wait_ms", 0.0, 200.0, dst.dragged_red_pullback_wait_ms, report);
     read_double_field(obj, "bobber_jump_filter_px_720", 160.0, 600.0, dst.bobber_jump_filter_px_720, report);
     read_double_field(obj, "near_clamp_soft_retry_dist_720", 0.0, 200.0, dst.near_clamp_soft_retry_dist_720, report);
-    read_double_field(obj, "cast_hold_before_drag_s", 0.14, 0.35, dst.cast_hold_before_drag_s, report);
-    read_double_field(obj, "first_jump_glide_guard_s", 0.25, 0.80, dst.first_jump_glide_guard_s, report);
+    read_double_field(obj, "cast_hold_before_drag_s", 0.08, 0.35, dst.cast_hold_before_drag_s, report);
+    read_double_field(obj, "first_jump_glide_guard_s", 0.16, 0.80, dst.first_jump_glide_guard_s, report);
+    read_double_field(obj, "first_jump_frac_override", 0.0, 0.99, dst.first_jump_frac_override, report);
+    read_double_field(obj, "v040_inflight_fresh_s", 0.0, 0.25, dst.v040_inflight_fresh_s, report);
     read_double_field(obj, "max_stick_radius_720", 114.0, 560.0, dst.max_stick_radius_720, report);
     read_double_field(obj, "min_drag_x_720", 280.0, 960.0, dst.min_drag_x_720, report);
     read_double_field(obj, "min_drag_y_720", 40.0, 320.0, dst.min_drag_y_720, report);
@@ -117,8 +119,9 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
                       dst.corner_wrong_side_block_heading_deg, report);
     read_double_field(obj, "opposite_side_max_dx_720", 10.0, 360.0, dst.opposite_side_max_dx_720, report);
     read_double_field(obj, "pre_cast_turn_min_mag", 0.40, 0.85, dst.pre_cast_turn_min_mag, report);
-    read_double_field(obj, "pre_cast_turn_large_dur_s", 0.12, 0.30, dst.pre_cast_turn_large_dur_s, report);
+    read_double_field(obj, "pre_cast_turn_large_dur_s", 0.08, 0.30, dst.pre_cast_turn_large_dur_s, report);
     read_double_field(obj, "pre_cast_turn_settle_s", 0.02, 0.20, dst.pre_cast_turn_settle_s, report);
+    read_double_field(obj, "pre_cast_turn_skip_deg", 12.0, 50.0, dst.pre_cast_turn_skip_deg, report);
     read_double_field(obj, "shore_approach_trigger_px_720", 0.0, 180.0, dst.shore_approach_trigger_px_720, report);
     read_double_field(obj, "shore_approach_target_px_720", 12.0, 90.0, dst.shore_approach_target_px_720, report);
     read_double_field(obj, "sector_clamp_realign_min_deg", 12.0, 90.0, dst.sector_clamp_realign_min_deg, report);
@@ -134,10 +137,10 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
     read_bool_field(obj, "clamp_turn_strict_water_side", dst.clamp_turn_strict_water_side, report);
     read_bool_field(obj, "nn_white_line_fast_path", dst.nn_white_line_fast_path, report);
 
-    // 4. 收线确认窗与普通鱼连点拍频（4 项）
+    // 4. 收线确认窗与普通鱼连点拍频（4 项；Shift Left：30 FPS 下 <33.3ms 会帧间丢点致收线超时，强制下限 >=36ms）
     read_double_field(obj, "reel_confirm_min_s", 0.07, 0.30, dst.reel_confirm_min_s, report);
     read_double_field(obj, "reel_confirm_fallback_s", 0.09, 0.40, dst.reel_confirm_fallback_s, report);
-    read_double_field(obj, "reel_pulse_hold_ms", 25.0, 90.0, dst.reel_pulse_hold_ms, report);
+    read_double_field(obj, "reel_pulse_hold_ms", 36.0, 90.0, dst.reel_pulse_hold_ms, report);
     read_double_field(obj, "reel_pulse_gap_ms", 20.0, 90.0, dst.reel_pulse_gap_ms, report);
 }
 
@@ -221,6 +224,7 @@ void apply_pond_tuning_json_object(const JsonValue& obj,
     read_int_field(obj, "post_fish_pitch_passes", 0, 3, dst.post_fish_pitch_passes, report);
     read_double_field(obj, "cruise_step_s", 0.0, 1.5, dst.cruise_step_s, report);
     read_double_field(obj, "wl_fast_bite_timeout_s", 5.0, 40.0, dst.wl_fast_bite_timeout_s, report);
+    read_double_field(obj, "wl_knock_silence_s", 4.5, 12.0, dst.wl_knock_silence_s, report);
     read_bool_field(obj, "fast_bite", dst.fast_bite, report);
     read_bool_field(obj, "allow_visual_toast_catch_fallback", dst.allow_visual_toast_catch_fallback, report);
     read_double_field(obj, "post_reel_wait_s", 0.15, 2.5, dst.post_reel_wait_s, report);

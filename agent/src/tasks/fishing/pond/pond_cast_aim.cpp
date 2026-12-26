@@ -28,6 +28,7 @@ std::vector<FishShadow> PondPatrolSession::detect_live_aim_fish(PondAimAttemptCt
     }
     auto& confirmed_scene = ac.cc.confirmed_scene;
     const auto& confirmed_route = ac.cc.confirmed_route;
+    ac.prev_live_frame = std::move(ac.last_live_frame);
     ac.last_live_frame = Image::from_view(fv);
 
     // Run 24 Aim-1：进入瞄准前刚完成 confirmed_scene 分割，首帧优先直接复用 confirmed_scene；
@@ -220,6 +221,7 @@ bool PondPatrolSession::authorize_pond_aim_release(PondAimAttemptCtx& ac,
             auth_route_mask, /*confirming=*/true, /*live_aiming=*/true);
     }
     std::optional<FishShadow> same;
+    bool same_within_auth_tol = false;
     if (!fresh_fish.empty()) {
         const FishShadow* hit_any = nullptr;
         double best_bob_d = auth_tol;
@@ -231,18 +233,28 @@ bool PondPatrolSession::authorize_pond_aim_release(PondAimAttemptCtx& ac,
                 hit_any = &f;
             }
         }
-        if (hit_any) same = *hit_any;
+        if (hit_any) {
+            same = *hit_any;
+            same_within_auth_tol = true;
+        }
     }
     if (!same) {
         same = match_pond_fish_for_confirm(
             ac.tracked, fresh_fish, (ac.aim_live.saw_live_fish ? 95.0 : 140.0) * ctx.mapper->scale(),
             cfg.fishing.target_quality);
     }
+    // detect_live_aim_fish 已在同一帧 fv 校验帧变并覆写 last_live_frame，需同时对照 O(1) 移存的 prev_live_frame，
+    // 避免偶发帧内容近似 pre_aim_frame（如暗夜静水或交替帧）时把刚通过实时帧变校验的真帧误判为停帧拒放。
     const bool frame_ok = ac.aim_live.release_verified ||
                           route_frame_changed(ac.pre_aim_frame.view(), fv) ||
-                          route_frame_changed(ac.last_live_frame.view(), fv);
+                          route_frame_changed(ac.last_live_frame.view(), fv) ||
+                          (!ac.prev_live_frame.empty() &&
+                           route_frame_changed(ac.prev_live_frame.view(), fv));
     const double now_auth_s = ctx.clock->now_s();
-    const double bob_d = same ? distance(center(*same), bobber) : distance(center(ac.tracked), bobber);
+    const double tracked_bob_d = distance(center(ac.tracked), bobber);
+    const double same_bob_d = same ? distance(center(*same), bobber) : tracked_bob_d;
+    const double bob_d = resolve_pond_occluded_auth_dist(
+        same_within_auth_tol, same.has_value(), same_bob_d, ac.aim_live.saw_live_fish, tracked_bob_d);
     const bool fresh_enough =
         (ac.aim_live.saw_live_fish && (now_auth_s - ac.aim_live.last_live_fish_t) <= 2.2) ||
         (!ac.aim_live.saw_live_fish && (now_auth_s - ac.confirmed_fish_t) <= 3.5);
@@ -439,6 +451,7 @@ bool PondPatrolSession::reacquire_fish_after_align(PondAimAttemptCtx& ac,
         if (should_segment) {
             if (!run_post_resegment(post_fv)) return false;
         }
+        ac.prev_live_frame = Image{};
         ac.last_live_frame = post.value.clone();
         ac.pre_aim_frame = post.value.clone();
         std::vector<FishShadow> local_fish_raw;
@@ -581,8 +594,11 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
             }
         }
     }
-    if (!aligned_pushed && cfg.route_material == "white_line" &&
-        pond_scene_water_valid(confirmed_scene) && hot_tuning.shore_approach_trigger_px_720 > 0.0) {
+    if (should_run_pre_cast_shore_approach(
+            aligned_pushed, cfg.route_material == "white_line",
+            pond_scene_water_valid(confirmed_scene),
+            hot_tuning.shore_approach_trigger_px_720,
+            last_cast_released_here)) {
         const std::optional<double> water_norm =
             (locked_water_side != 0)
                 ? std::optional<double>(heading + static_cast<double>(locked_water_side) * (std::numbers::pi * 0.5))
@@ -596,6 +612,7 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
                             /*release_after=*/true)) {
             aligned_pushed = true;
             shore_step_pushed = true;
+            ac.shore_step_pushed = true;
             last_move_angle = shore_plan.step_angle;
             if (!ctx.should_stop()) ctx.clock->sleep_s(0.05);
             detail::emit_info(
@@ -625,6 +642,7 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
             /*large_turn_dur_s=*/hot_tuning.pre_cast_turn_large_dur_s,
             /*settle_s=*/hot_tuning.pre_cast_turn_settle_s,
             /*fish_dy_720=*/fish_dy_720,
+            /*skip_turn_max_deg=*/hot_tuning.pre_cast_turn_skip_deg,
         });
         if (turn_plan.should_turn) {
             double effective_turn_ang = turn_plan.effective_turn_ang;
@@ -761,7 +779,8 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
         }
     }
 
-    return run_pond_reel_and_post(ts, cc, aim, ac.aim_live.release_verified, ac.tracked, aim_elapsed_s);
+    return run_pond_reel_and_post(ts, cc, aim, ac.aim_live.release_verified, ac.tracked,
+                                  ac.initial_locked_pt, aim_elapsed_s);
 }
 
 } // namespace petit::pond_internal

@@ -54,6 +54,30 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
         if (nav.active()) nav_trk.reset(last_dlg_check_t);
         return TickFlow::ContinueTick;
     }
+    if (ctx.hud_probe != nullptr && ctx.mapper != nullptr &&
+        should_try_stall_line_retract(
+            cfg.patrol_only,
+            ctx.hud_probe->is_idle_hud(fv, *ctx.mapper),
+            now, hud_missing_since, last_stall_retract_t)) {
+        stick.release_move();
+        sync_sprint_rearm_on_stick_drop();
+        last_stall_retract_t = ctx.clock->now_s();
+        detail::emit_warn(ctx, "卡滞自检发现空闲 HUD 持续消失（疑似误抛鱼线在水中导致左摇杆隐藏），执行安全收线脱困……");
+        if (retract_if_line_still_active(ctx, fv, 0.12)) {
+            const double after_t = ctx.clock->now_s();
+            hud_missing_since = -1.0;
+            hud_no_ocean_since = -1.0;
+            stall_ticks = 0;
+            quick_stall_streak = 0;
+            place_history.clear();
+            place_warned = false;
+            place_reseated_since_progress = false;
+            stall_grace_until = after_t + 2.0;
+            prev_frame = {};
+            if (nav.active()) nav_trk.reset(after_t);
+            return TickFlow::ContinueTick;
+        }
+    }
     if (coast_patrol_use_map_nav && nav.active()) {
         nav_trk.flush_yaw();
         if (!stick.is_multitouch() && commanded_walk) {
@@ -74,8 +98,9 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
         (now - last_raised_scan_t) >= 18.0 && (deadline - ctx.clock->now_s()) >= 5.0) {
         stick.release_move();
         detail::emit_info(ctx, "浅滩区域卡滞且深海视野不足，切平视视角左右扫海脱困……");
+        const bool require_turn_away = should_require_turn_on_shallow_stall_scan(side);
         const bool raised_ok = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, side,
-                                                 coast_track_offset, seg_ai, /*require_turn=*/false,
+                                                 coast_track_offset, seg_ai, require_turn_away,
                                                  /*deep_confirm_min=*/0.025);
         last_raised_scan_t = ctx.clock->now_s();
         last_lost_scan_t = last_raised_scan_t;
@@ -168,16 +193,8 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
         (void)stick.tap_slot("jump_button", 0.04, stick.is_multitouch());
     }
     int cleared = 0;
-    // R119 一级脱困（深海直角单向转角滑出，不改变海侧方向、严禁中途错误掉头）：
-    // 当角色顶在 90° 深海空气墙转角停滞时，分段向陆侧转镜头约 80°（2×175px，而非旧版 47°），
-    // 并关闭 stop_on_front_ocean 避免刚转身即被拐角残余前水秒中断，沿带陆侧偏移方向滑步 0.80s 彻底脱离直角；
-    // 仅当 15s 内连续 3 次滑出仍卡死才降级进入后续绕障/掉头。
-    if ((ctx.clock->now_s() - last_corner_slide_t) > 15.0) {
-        corner_slide_streak = 0;
-    }
-    // 仅在真正贴近深海/前水转角时才走深海转角一级滑出；
-    // 若在宽浅滩/沙滩中部顶到珊瑚礁石（aw<16% 且 fw<8% 且离海>95px），直接交由下方阶梯内陆绕障绕过礁石，
-    // 避免连触发 3 次无效滑出耗尽 quick_stall_streak 后被迫中途错误掉头。
+    // R119 一级脱困（深海直角单向视觉闭环滑出，不改变海侧方向、严禁中途错误掉头）：
+    // 仅当 35s 内连续 3 次滑出仍卡滞才降级进入后续绕障/掉头。
     const double deep_ahead_water_ratio = ts.deep_ahead_water_ratio;
     const bool at_water_corner =
         (deep_ahead_water_ratio >= 0.16 ||
@@ -187,55 +204,15 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
     const bool can_corner_slide_escape =
         !boulder_deadend_stall && side != OceanSide::None &&
         at_water_corner &&
-        corner_slide_streak < 3 &&
+        can_try_corner_slide(ctx.clock->now_s()) &&
         (coast.ocean_ratio >= 0.05 || scene.tidal_ratio >= 0.25) &&
         scene.inland_grass_ratio < 0.35 && !ctx.should_stop();
     if (can_corner_slide_escape) {
-        ++corner_slide_streak;
-        last_corner_slide_t = ctx.clock->now_s();
-        const bool deep_right_angle =
-            (deep_ahead_water_ratio >= 0.28 || coast.feet_water_ratio >= 0.16);
-        const int turn_segs = deep_right_angle ? 2 : 1;
-        const double turn_seg_px =
-            (side == OceanSide::Left)
-                ? (deep_right_angle ? 175.0 : 210.0)
-                : (deep_right_angle ? -175.0 : -210.0);
-        stick.release_camera(TouchReleaseReason::SharpTurn);
-        stick.release_move(TouchReleaseReason::SharpTurn);
-        nav::SegmentedYawConfig yaw_cfg{};
-        yaw_cfg.max_seg_px = std::abs(turn_seg_px);
-        yaw_cfg.steps = 4;
-        yaw_cfg.step_dt_s = 0.015;
-        yaw_cfg.inter_seg_wait_s = 0.03;
-        yaw_cfg.wait_after_last = false;
-        yaw_cfg.release_before = false;
-        yaw_cfg.resume_move = false;
-        yaw_cfg.stop_on_drag_fail = false;
-        yaw_cfg.even_split = true;
-        yaw_cfg.min_segments = turn_segs;
-        yaw_cfg.max_segments = turn_segs;
-        (void)nav::drag_yaw_segmented(
-            stick, turn_seg_px * static_cast<double>(turn_segs), yaw_cfg,
-            [&]() { return ctx.should_stop(); },
-            [&](double w) { ctx.clock->sleep_s(w); },
-            [&](double seg_dx, bool ok) {
-                if (ok && nav.active()) nav_trk.pending_cam_dx += seg_dx;
-            });
-        if (!ctx.should_stop()) {
-            const double slide_ang = (side == OceanSide::Left)
-                                         ? (-VirtualJoystick::kPi * 0.5 + 0.30)
-                                         : (-VirtualJoystick::kPi * 0.5 - 0.30);
-            const auto sr = walk_coastal_guarded(
-                ctx, stick, nav, slide_ang, 0.80, side, coast_track_offset,
-                /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/false,
-                /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
-                0.02, 0.14, 3, nullptr, /*stop_on_pier=*/true, seg_ai, false, 0.90, true, true);
-            if (sr != GuardWalkStatus::Stopped && sr != GuardWalkStatus::Stalled) {
-                cleared = 1;
-                detail::emit_info(ctx, "深海转角一级滑出脱困完成（第 " +
-                                           std::to_string(corner_slide_streak) +
-                                           "/3 次，保持原方向继续巡海）");
-            }
+        if (execute_closed_loop_corner_slide("深海转角闭环滑出")) {
+            cleared = 1;
+            detail::emit_info(ctx, "深海转角一级滑出脱困完成（第 " +
+                                       std::to_string(corner_slide_streak) +
+                                       "/3 次，保持原方向继续巡海）");
         }
     }
     if (cleared == 0 && !force_turn_quick_stall && budget.max_stages > 0 && side != OceanSide::None) {

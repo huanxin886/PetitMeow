@@ -417,6 +417,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         autoFetchAnnouncements.value = enabled
     }
 
+    override val disableLivePreview = MutableStateFlow(false)
+
+    override suspend fun setDisableLivePreview(disabled: Boolean) {
+        disableLivePreview.value = disabled
+    }
+
     var resetAllDefaultsCalls: Int = 0
         private set
 
@@ -488,5 +494,6 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         shutdownOnTaskEnd.value = com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF
         autoCheckHotfix.value = false
         autoFetchAnnouncements.value = true
+        disableLivePreview.value = false
     }
 }

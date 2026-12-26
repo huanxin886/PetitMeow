@@ -208,7 +208,18 @@ internal fun toggleFloatingMinimapOverlay(
     }
     val latestSession = viewModel.uiState.value
     val backendMode = PetitAgentEnv.backendModeValue(latestSession.remoteAccess.configuredBackend)
-    val shown = floatingMinimapController.show(targetIslandId, backendMode, activeVirtualDisplayId)
+    val shown = floatingMinimapController.show(
+        islandId = targetIslandId,
+        backendMode = backendMode,
+        activeVirtualDisplayId = activeVirtualDisplayId,
+        onNoCachedIsland = {
+            Toast.makeText(
+                context,
+                context.getString(R.string.map_empty_title),
+                Toast.LENGTH_SHORT,
+            ).show()
+        },
+    )
     if (!shown) {
         when {
             latestSession.remoteAccess.configuredBackend == RemoteBackend.ACCESSIBILITY ->

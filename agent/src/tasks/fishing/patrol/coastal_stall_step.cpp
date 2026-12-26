@@ -137,6 +137,9 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
         }
         place_warned = false;
         last_place_sample_walk = walk_time_s;
+        lowres_anchors.clear();
+        lowres_stall_streak = 0;
+        last_lowres_sample_t = -1e9;
         stall_ticks = 0;
         joy_zero_shift_ticks = 0;
         joy_reseated_since_move = false;
@@ -273,10 +276,13 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
                         (!place_warned ||
                          (!beach_guard_history.empty() &&
                           (now - beach_guard_history.back().wall_time) < 6.2 && stag_dt < 4.5));
+                    const bool hud_missing_for_retract =
+                        !cfg.patrol_only && hud_missing_since >= 0.0 && (now - hud_missing_since) >= 3.0;
                     if (defer_sprint_confirm_or_bg) {
                         place_warned = true;
                     } else if (!place_reseated_since_progress && !boulder_blocking_front &&
-                               !sprint_proves_stick_alive && !a4_hard_floor && stick.is_multitouch()) {
+                               !sprint_proves_stick_alive && !a4_hard_floor &&
+                               !hud_missing_for_retract && stick.is_multitouch()) {
                         // 首次检出开阔滩面原地零推进（且非黄圈疾跑态、前方无巨石阻挡）时优先抬镜头指+校准重按左摇杆自愈。
                         detail::emit_warn(ctx, "视觉地标检出原地零推进，先松开校准并重按左摇杆尝试恢复移动……");
                         stick.release_camera(TouchReleaseReason::Interact);
@@ -330,6 +336,8 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
                 progress_since_last_bg = true;
                 last_confirmed_fwd_progress_t = now;
                 last_orb_real_progress_t = now;
+                lowres_anchors.clear();
+                lowres_stall_streak = 0;
                 reset_unconfirmed_walk();
             }
             // 修复死锁：此前 (!place_history.empty() || !joy_reseated_since_move) 在重按清空 place_history 后
@@ -407,6 +415,8 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
                 unconfirmed_walk_s = 0.0;
                 unconfirmed_post_reseat_s = 0.0;
                 unconfirmed_reseated = false;
+                lowres_anchors.clear();
+                lowres_stall_streak = 0;
                 // R20-B：低纹理平滑浅滩重按后，累计 >= 2 拍实测光流推进且无巨石/告警/空圈/静止时解除 4.0s ORB 盲熔断。
                 if (place_reseated_since_progress && place_reseat_wall_t > 0.0 &&
                     now > place_reseat_wall_t) {
@@ -576,6 +586,72 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
                 unconfirmed_post_reseat_s = 0.0;
                 unconfirmed_reseated = false;
                 trigger_stall = true;
+            }
+        }
+
+        // 低频宏观场景锚点防卡死兜底（抗平滑沙滩 ORB 稀疏 + 抗近岸翻涌白浪高 MAD）：
+        // 连续 >=5.5s 无确认前向推进且 32x18 宏观灰度与 4.5~14s 前锚点 MAD < 8.0 连续 2 拍时，
+        // 实证角色原地受阻或小幅摆镜滞留——海角场景顺向转角 80° 滑出保持巡海方向，否则走标准绕障脱困。
+        if (!trigger_stall && commanded_walk && !fv.empty() &&
+            (now - last_confirmed_fwd_progress_t) >= 1.0 &&
+            (now - last_lowres_sample_t) >= 0.55) {
+            last_lowres_sample_t = now;
+            const auto cur_lr = sample_lowres_scene_32x18(fv);
+            double min_lr_mad = 999.0;
+            bool has_aged_anchor = false;
+            for (const auto& anc : lowres_anchors) {
+                const double age_s = now - anc.wall_t;
+                if (age_s >= 4.5 && age_s <= 14.0) {
+                    has_aged_anchor = true;
+                    min_lr_mad = std::min(min_lr_mad, compute_lowres_scene_mad(anc.gray, cur_lr));
+                }
+            }
+            const bool no_fwd_long =
+                (now - last_confirmed_fwd_progress_t) >= 5.5 &&
+                (now - last_orb_real_progress_t) >= 5.5;
+            if (no_fwd_long && has_aged_anchor && min_lr_mad < 8.0) {
+                if (++lowres_stall_streak >= 2) {
+                    lowres_anchors.clear();
+                    lowres_stall_streak = 0;
+                    const bool pier_near =
+                        ts.s3_dec.pier_in_no_go_zone || ts.s3_dec.pier.detected ||
+                        ts.pier_early_warning || ts.s3_dec.pier.ahead_px >= 5000 ||
+                        ts.s3_dec.pier.near_feet_px >= 900;
+                    const bool at_sea_corner =
+                        (side != OceanSide::None) && !pier_near &&
+                        (scene.raw_deep_ocean_ratio >= 0.14 || coast.ocean_ratio >= 0.14 ||
+                         coast.feet_water_ratio >= 0.10) &&
+                        (scene.inland_grass_ratio < 0.35);
+                    if (at_sea_corner && !one_way && can_try_corner_slide(now) && !ctx.should_stop()) {
+                        const std::string tag =
+                            "低频宏观锚点检出海角零推进（MAD=" +
+                            std::to_string(static_cast<int>(std::lround(min_lr_mad * 10.0)) / 10) + "." +
+                            std::to_string(static_cast<int>(std::lround(min_lr_mad * 10.0)) % 10) + "）";
+                        if (execute_closed_loop_corner_slide(tag.c_str())) {
+                            reset_stall_motion_counters(ctx.clock->now_s());
+                            prev_frame = {};
+                            return TickFlow::ContinueTick;
+                        }
+                    }
+                    detail::emit_warn(
+                        ctx, "低频宏观锚点连续 5.5s 未见位移（MAD=" +
+                                 std::to_string(static_cast<int>(std::lround(min_lr_mad * 10.0)) / 10) + "." +
+                                 std::to_string(static_cast<int>(std::lround(min_lr_mad * 10.0)) % 10) +
+                                 "），触发绕障/掉头脱困……");
+                    joy_reseated_since_move = false;
+                    clear_post_reseat_progress();
+                    reset_unconfirmed_walk();
+                    trigger_stall = true;
+                }
+            } else {
+                lowres_stall_streak = 0;
+            }
+            if (!trigger_stall &&
+                (lowres_anchors.empty() || (now - lowres_anchors.back().wall_t) >= 1.2)) {
+                lowres_anchors.push_back({now, cur_lr});
+                std::erase_if(lowres_anchors, [&](const LowresSceneAnchor& a) {
+                    return (now - a.wall_t) > 14.0;
+                });
             }
         }
     }

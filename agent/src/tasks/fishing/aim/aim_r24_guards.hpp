@@ -515,6 +515,14 @@ struct FirstLiveSnapCloseInput {
     return base_max_dist_720;
 }
 
+// 零微调实线直放预测距校验门控（Run 122 Shift Left）：
+// 仅对真实游动鱼（55 <= v_sp <= 145 px/s）启用预测距拦截防尾后空钩；
+// 单帧 YOLO 检测框微抖产生的伪速度（>145 px/s，与 pseudo_speed 口径一致）不得否决已实心锁中的零微调放竿。
+[[nodiscard]] inline bool should_apply_zero_nudge_lead_check(bool valid_lead_speed,
+                                                             double v_sp_720) noexcept {
+    return valid_lead_speed && std::isfinite(v_sp_720) && v_sp_720 >= 55.0 && v_sp_720 <= 145.0;
+}
+
 struct FirstJumpGlideGuardInput {
     bool fast_jump_done = false;
     bool first_jump_was_clipped = false;
@@ -851,6 +859,140 @@ inline void record_last_aim_diag_snapshot(const LastAimDiagSnapshot& snap) {
         retry.cy = diag.final_fish.y;
     }
     return retry;
+}
+
+// 起手零点红球拉杆入水挽救半径（720p）：Run 127/128 实机对照验证固定 68px 可越死区脱红救回 33%，
+// 拉大至 115..170px 会拖入外圈红球区导致 red_px 飙升 561->903 (0/6 挽救)，严守 68px 最优包络。
+[[nodiscard]] inline double compute_knob_red_rescue_radius_720(double /*dist_to_fish_720*/) noexcept {
+    return 68.0;
+}
+
+// 超高置信（>=0.95）实线零微调放行守卫：实线已稳亮在鱼身核心（<=max_dist_720）且纵向偏差在安全窗内时直接进入 2 帧确认；
+// 严守 3/4 俯视下偏红线（Run 88 / Run 137 r=152）：浮漂在鱼上方（signed_dy<=0）可放宽至 42px，浮漂在鱼下方（signed_dy>0）不得越过 max_below_dy_720。
+[[nodiscard]] inline bool should_fast_release_ultra_solid_zero_nudge(
+    double ai_confidence,
+    double check_dist_720,
+    double signed_dy_720,
+    double max_dist_720,
+    double max_below_dy_720) noexcept {
+    return ai_confidence >= 0.95 &&
+           check_dist_720 <= max_dist_720 &&
+           std::abs(signed_dy_720) <= 42.0 &&
+           signed_dy_720 <= max_below_dy_720;
+}
+
+// 取消抛竿抬指后的空闲 HUD 快检预算（Shift Left 纯函数）：
+// - red_knob_no_cast（红球原地取消未入水）：保持 1.15s / 24 轮纯空闲轮询；
+// - cancel_red_confirmed（干岸 3 帧红球已确认未入水）：放宽至 1.05s / 22 轮等待游戏 HUD 渐显，
+//   避免 0.72–0.95s 渐显尾抖落入 retract_if_line_still_active 误点抛竿键白烧 +2.2s（Run 134 r=169）；
+// - 未确认变红（可能意外落水）：维持 0.70s / 14 轮快速收竿止损。
+struct CancelIdlePollBudget {
+    int max_polls = 14;
+    double budget_s = 0.70;
+};
+
+[[nodiscard]] inline CancelIdlePollBudget resolve_cancel_idle_poll_budget(
+    bool red_knob_no_cast,
+    bool cancel_red_confirmed) noexcept {
+    if (red_knob_no_cast) {
+        return CancelIdlePollBudget{24, 1.15};
+    }
+    if (cancel_red_confirmed) {
+        return CancelIdlePollBudget{22, 1.05};
+    }
+    return CancelIdlePollBudget{14, 0.70};
+}
+
+// 抛竿起手 touchDown 短暂被单帧黑屏容忍窗（SINGLE_SOLID_TOLERATED）拦截时的有界重试守卫（Run 135 实证）：
+// 最多重试 2 次（每次等待 120ms 并补抓 1 帧刷新 StaleFrameGuard 健康态），避免 0ms 瞬败并误将好鱼拉入 8s 跳过区。
+inline constexpr int kAimTransientTouchDownMaxRetries = 2;
+inline constexpr double kAimTransientTouchDownBackoffS = 0.12;
+
+[[nodiscard]] inline bool should_retry_transient_aim_touch_down(
+    int failed_attempts,
+    bool should_stop,
+    int max_retries = kAimTransientTouchDownMaxRetries) noexcept {
+    return !should_stop && failed_attempts > 0 && failed_attempts <= max_retries;
+}
+
+// 2 次微调后宽距实线放行的下偏红线守卫（Shift Left 纯函数，Run 137 r=152 实证）：
+// 非顶边饱和且余时充裕（>=0.65s）时，仍须遵守 3/4 透视下偏门禁 below_dy_ok（<=32px），
+// 防止 v037_nudges>=2 绕过 below_dy_ok 在鱼身下方 +35px 放空竿白烧 9.5s。
+[[nodiscard]] inline bool should_allow_full_wide_solid_below_dy(
+    bool below_dy_ok,
+    bool nudge_edge_saturated,
+    double remain_s) noexcept {
+    return below_dy_ok || nudge_edge_saturated || (remain_s < 0.65);
+}
+
+// 取消抛竿抬指后完整空闲轮询超时且仍非空闲态时的安全收竿守卫（Shift Left 纯函数，Run 138 r=67 实证）：
+// - 普通取消（!red_knob_no_cast）：按既有逻辑走 0.90s 后兜底收竿；
+// - 红球原地取消（red_knob_no_cast）：0..1.15s/24 轮仍严格纯空闲轮询（严守 Run 112 零误点不变量），
+//   仅当起手红球挽救曾把摇杆拉离圆心（stick_displaced=true）且完整 1.15s 后仍未恢复空闲 HUD 时，
+//   说明松手时已意外落水抛竿，必须允许执行一次安全收竿，防止滞留垂钓态在 12 帧后触发「未知界面遮挡」早停。
+[[nodiscard]] inline bool should_retract_after_cancel_idle_timeout(
+    bool idle_restored,
+    bool red_knob_no_cast,
+    bool stick_displaced) noexcept {
+    if (idle_restored) {
+        return false;
+    }
+    return !red_knob_no_cast || stick_displaced;
+}
+
+// 零检出盲抬手/重按自愈前置门控（Shift Left 纯函数，Run 139 r=92 实证）：
+// 仅当全程从未检出浮标（!reticle_ever_seen && !has_v037_origin && !has_prev_bobber）时才允许进入零检出盲抬手路径；
+// 起手红球拉杆挽救成功后虽因 hypot(stick)>=1 未写 v037_origin_bobber，但 reticle_ever_seen 已为真，
+// 严禁在 5 帧遮挡后盲目 touchUp 把鱼漂直接抛入水中白烧 4.1s。
+[[nodiscard]] inline bool should_allow_zero_detect_recovery(
+    bool reticle_ever_seen,
+    bool has_v037_origin,
+    bool has_prev_bobber) noexcept {
+    return !reticle_ever_seen && !has_v037_origin && !has_prev_bobber;
+}
+
+// 干岸取消包络扫红右缘去重守卫（Shift Left 纯函数，Run 141/142 实证）：
+// 保水左侧时右缘仅剩 +131px 行程，若前序主拖与备选拖已连续 >=2 次顶在右缘 (drag_x1) 仍未变红，
+// 包络扫红 (0.65x/1.35x) 再次被截断到同一右缘毫无收益，直接跳过避免白烧 600ms+ 额外失败轮询。
+[[nodiscard]] inline bool should_skip_redundant_right_edge_cancel_bracket(
+    int bracket_x,
+    int drag_x1,
+    double scale,
+    int right_edge_fail_count) noexcept {
+    const int margin = static_cast<int>(std::lround(12.0 * std::max(0.25, scale)));
+    return right_edge_fail_count >= 2 && bracket_x >= drag_x1 - margin;
+}
+
+// 起手红球挽救失败后抬指前归心守卫（Shift Left 纯函数，Run 141 r=87,184 + Run 142 r=186 + Run 144 r=178 实证）：
+// - 仅当全程从未见到过合法抛竿圈（!reticle_ever_seen，即起手圆心本为红球无效态）且挽救斜坡把摇杆拉偏至水面方向时，
+//   抬指前 2 步 (24ms) 归回 cast_pt 圆心红球态再松手，消除 r=87/184/178 误抛落水（3.05s -> 0.58s）；
+// - 若 reticle_ever_seen==true（如 r=186 dragged_into_red，圆心本为有效水面、拉偏处才是红球），严格禁止归心防拖回水面误抛！
+[[nodiscard]] inline bool should_recenter_initial_red_rescue_before_up(
+    bool already_invalid,
+    bool skip_drag_to_cancel,
+    bool reticle_ever_seen,
+    bool had_stick_displaced,
+    bool should_stop) noexcept {
+    return already_invalid && skip_drag_to_cancel && !reticle_ever_seen && had_stick_displaced && !should_stop;
+}
+
+// 复核冷却绕过守卫（Shift Left 纯函数，Run 145 L21476/L25754/L29555/L25472 实证）：
+// v037_verify_cooldown_frames 仅用于阻断远距实线反复重入复核；若外层已观测到核心区实线（<=36px 且满足下偏红线），
+// 继续跳过复核会把已套牢的鱼重新拖偏诱发二次重跳甚至 6.5s 超时取消。
+inline constexpr double kVerifyRelocFastJumpMinDist720 = 115.0;
+
+[[nodiscard]] inline bool should_bypass_v037_verify_cooldown(
+    bool ai_used,
+    bool is_solid,
+    double ai_conf,
+    double d_body_720,
+    double signed_dy_720,
+    double max_dy_720) noexcept {
+    if (ai_used && (!is_solid || !std::isfinite(ai_conf) || ai_conf < 0.72)) {
+        return false;
+    }
+    return std::isfinite(d_body_720) && d_body_720 <= 36.0 &&
+           std::isfinite(signed_dy_720) && signed_dy_720 <= max_dy_720;
 }
 
 } // namespace petit

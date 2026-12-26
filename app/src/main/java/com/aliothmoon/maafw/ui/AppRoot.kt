@@ -67,6 +67,7 @@ import com.aliothmoon.maafw.schedule.ScheduleHealthIssue
 import com.aliothmoon.maafw.schedule.ScheduleViewModel
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionViewModel
+import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsViewModel
 import com.aliothmoon.maafw.settings.search.SettingLocation
 import com.aliothmoon.maafw.settings.search.SettingSearchNavigator
@@ -183,7 +184,8 @@ fun AppRoot(
             viewModel.onIntent(SessionIntent.SetPreviewHeld(true))
             onStopOrDispose { viewModel.onIntent(SessionIntent.SetPreviewHeld(false)) }
         }
-        val previewContent = state.previewResolution?.let { resolution ->
+        val disableLivePreview = settingsState.disableLivePreview
+        val previewContent = state.previewResolution?.takeUnless { disableLivePreview }?.let { resolution ->
             rememberMovablePreview(
                 resolution = resolution,
                 markers = { previewMarkersState.value },
@@ -209,9 +211,12 @@ fun AppRoot(
                 },
             )
         }
-        // 项目重载后分辨率可能变；此时全屏没有内容可显示，先退回来
+        // 项目重载或实验性关闭实时预览后无预览面可显示，退回全屏并复位就绪标志
         LaunchedEffect(previewContent) {
-            if (previewContent == null) previewFullscreen = false
+            if (previewContent == null) {
+                previewFullscreen = false
+                previewSurfaceReady = false
+            }
         }
         val scope = rememberCoroutineScope()
         var diagnosticsDialog by remember { mutableStateOf<List<Diagnostic>?>(null) }
@@ -414,8 +419,22 @@ fun AppRoot(
                         layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(0, 0) }
                     },
             ) {
-                // 主 tab 与二级页面共用一张背景；弹窗另开窗口，在这层之外，配色仍是不透明的
-                WallpaperHost(image = wallpaperImage, settings = wallpaperSettings, parallax = wallpaperParallax) {
+                // 主 tab 与二级页面共用一张背景；二级页完全覆盖后延迟隐藏底层主 tab 背景，避免双层全屏 GPU blur 叠加
+                var suppressBaseBackdrop by remember { mutableStateOf(false) }
+                LaunchedEffect(onSubPage) {
+                    if (onSubPage) {
+                        delay(280L)
+                        suppressBaseBackdrop = true
+                    } else {
+                        suppressBaseBackdrop = false
+                    }
+                }
+                WallpaperHost(
+                    image = wallpaperImage,
+                    settings = wallpaperSettings,
+                    parallax = wallpaperParallax,
+                    suppressBaseBackdrop = suppressBaseBackdrop,
+                ) {
                     Scaffold(
                         modifier = Modifier.fillMaxSize(),
                         containerColor = MaterialTheme.colorScheme.background,
@@ -426,15 +445,10 @@ fun AppRoot(
                             )
                         },
                     ) { padding ->
-                        // 首帧保持 1 不拖慢冷启动；350ms 后常驻全部 4 个主 tab，消除跨页（如首页↔设置）切页现组合掉帧
-                        var beyondPageCount by remember { mutableIntStateOf(1) }
-                        LaunchedEffect(Unit) {
-                            delay(350L)
-                            beyondPageCount = (TopDestination.entries.size - 1).coerceAtLeast(1)
-                        }
+                        // 仅预缓存 1 个相邻主 tab，避免 4 个重型主页常驻内存并随全局状态同步重组掉帧
                         HorizontalPager(
                             state = pagerState,
-                            beyondViewportPageCount = beyondPageCount,
+                            beyondViewportPageCount = 1,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(padding)
@@ -460,6 +474,10 @@ fun AppRoot(
                                     previewSurfaceReady = previewSurfaceReady,
                                     // 全屏时这里让位，同一份 previewContent 搬到下面的全屏宿主
                                     previewContent = previewContent.takeUnless { previewFullscreen },
+                                    livePreviewDisabled = disableLivePreview,
+                                    onReenableLivePreview = {
+                                        settingsViewModel.onIntent(SettingsIntent.SetDisableLivePreview(false))
+                                    },
                                     // settledPage 只在滑动落定后翻页，手势中途弹回去仍是旧页——组合≠可见
                                     isActivePage = pagerState.settledPage == page,
                                     screenSaverShowing = screenSaverShowingState.value || pureBlackShowingState.value,

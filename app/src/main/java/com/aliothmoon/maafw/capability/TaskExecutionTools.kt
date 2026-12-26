@@ -12,6 +12,8 @@ import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.project.ZipSafety
 import com.aliothmoon.maafw.runner.BlockSource
 import com.aliothmoon.maafw.runner.ExecutionResult
+import com.aliothmoon.maafw.runner.NotRunCause
+import com.aliothmoon.maafw.runner.RunEndReason
 import com.aliothmoon.maafw.runner.RunLaunchResult
 import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunPlanBuilder
@@ -79,6 +81,21 @@ private suspend fun awaitExecutionFinished(
     }
 }
 
+private fun resolveRunEndReason(
+    latestResult: ExecutionResult?,
+    previousLatest: ExecutionResult? = null,
+    fallbackCancelled: Boolean = false,
+): RunEndReason {
+    val effectiveLatest = latestResult?.takeIf { it !== previousLatest }
+    return RunEndReason.Ran(
+        effectiveLatest ?: if (fallbackCancelled) {
+            ExecutionResult.Cancelled(emptyList())
+        } else {
+            ExecutionResult.Completed(emptyList())
+        },
+    )
+}
+
 // ── 任务与队列编排 ──
 
 private data class QueueItemSpec(
@@ -105,6 +122,7 @@ internal suspend fun executeRunTaskEntry(platform: CapabilityPlatform, args: Jso
     val startMs = System.currentTimeMillis()
     val previousLatest = platform.runnerPort.state.value.latestResult
     platform.executionTracker.recordStarted(executionId, taskName, listOf(taskName), startMs)
+    val manageRunLog = platform.runLauncher == null
     val startFailure = try {
         dispatchAdHocPlan(platform, plan, executionId)
     } catch (ce: CancellationException) {
@@ -118,56 +136,85 @@ internal suspend fun executeRunTaskEntry(platform: CapabilityPlatform, args: Jso
         return startFailure
     }
 
-    val finished = try {
-        val completed = withTimeoutOrNull(timeoutS * 1000L) {
-            awaitExecutionFinished(platform, executionId, previousLatest, pollMs = 150L)
-            true
-        } ?: false
-        if (!completed) {
-            platform.runnerPort.stop()
-            withTimeoutOrNull(5_000L) {
-                while (platform.runnerPort.state.value.phase.isBusy) delay(150L)
-            }
-        }
-        completed
-    } catch (ce: CancellationException) {
-        // 调用协程被取消（如 MCP 客户端断连）时须在 NonCancellable 中发停机并记 cancelled，杜绝孤儿运行
+    var logEnded = !manageRunLog
+    suspend fun closeLogOnce(reason: RunEndReason) {
+        if (logEnded) return
+        logEnded = true
         withContext(NonCancellable) {
-            runCatching { platform.runnerPort.stop() }
-            platform.executionTracker.recordFinished(executionId, "cancelled")
+            platform.endRunLog(executionId, reason)
         }
-        throw ce
     }
 
-    val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
-    val latest = platform.runnerPort.state.value.latestResult
-    val success = finished && latest is ExecutionResult.Completed
-    val status = if (!finished) "timeout" else (latest?.let(::executionResultName) ?: "completed")
-    platform.executionTracker.recordFinished(executionId, status)
+    try {
+        val finished = try {
+            val completed = withTimeoutOrNull(timeoutS * 1000L) {
+                awaitExecutionFinished(platform, executionId, previousLatest, pollMs = 150L)
+                true
+            } ?: false
+            if (!completed) {
+                platform.runnerPort.stop()
+                withTimeoutOrNull(5_000L) {
+                    while (platform.runnerPort.state.value.phase.isBusy) delay(150L)
+                }
+            }
+            completed
+        } catch (ce: CancellationException) {
+            // 调用协程被取消（如 MCP 客户端断连）时须在 NonCancellable 中发停机并记 cancelled，杜绝孤儿运行
+            withContext(NonCancellable) {
+                runCatching { platform.runnerPort.stop() }
+                closeLogOnce(
+                    resolveRunEndReason(
+                        platform.runnerPort.state.value.latestResult,
+                        previousLatest = previousLatest,
+                        fallbackCancelled = true,
+                    ),
+                )
+                platform.executionTracker.recordFinished(executionId, "cancelled")
+            }
+            throw ce
+        }
 
-    val cfg = try {
-        platform.configurationStore.data.first()
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (_: Exception) {
-        UserConfiguration()
-    }
-    val secrets = cfg.passwordPlaintexts()
-    val logs = platform.recentRunLogLines(30).map {
-        TelemetryScrubber.scrubText("[${it.kind.name.uppercase(Locale.ROOT)}] ${it.text}", secrets)
-    }
+        val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+        val latest = platform.runnerPort.state.value.latestResult
+        closeLogOnce(resolveRunEndReason(latest, previousLatest = previousLatest, fallbackCancelled = !finished))
+        val success = finished && latest is ExecutionResult.Completed
+        val status = if (!finished) "timeout" else (latest?.let(::executionResultName) ?: "completed")
+        platform.executionTracker.recordFinished(executionId, status)
 
-    return CapabilityResult.Success(
-        buildJsonObject {
-            put("task", taskName)
-            put("execution_id", executionId)
-            put("success", success)
-            put("timed_out", !finished)
-            put("status", status)
-            put("elapsed_ms", elapsedMs)
-            put("logs", buildJsonArray { logs.forEach { add(JsonPrimitive(it)) } })
-        },
-    )
+        val cfg = try {
+            platform.configurationStore.data.first()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            UserConfiguration()
+        }
+        val secrets = cfg.passwordPlaintexts()
+        val logs = platform.recentRunLogLines(30).map {
+            TelemetryScrubber.scrubText("[${it.kind.name.uppercase(Locale.ROOT)}] ${it.text}", secrets)
+        }
+
+        return CapabilityResult.Success(
+            buildJsonObject {
+                put("task", taskName)
+                put("execution_id", executionId)
+                put("success", success)
+                put("timed_out", !finished)
+                put("status", status)
+                put("elapsed_ms", elapsedMs)
+                put("logs", buildJsonArray { logs.forEach { add(JsonPrimitive(it)) } })
+            },
+        )
+    } finally {
+        if (!logEnded) {
+            closeLogOnce(
+                resolveRunEndReason(
+                    platform.runnerPort.state.value.latestResult,
+                    previousLatest = previousLatest,
+                    fallbackCancelled = true,
+                ),
+            )
+        }
+    }
 }
 
 internal suspend fun executeStartTask(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
@@ -188,12 +235,22 @@ internal suspend fun executeStartTask(platform: CapabilityPlatform, args: JsonOb
     val executionId = UUID.randomUUID().toString()
     val previousLatest = platform.runnerPort.state.value.latestResult
     platform.executionTracker.recordStarted(executionId, taskName, listOf(taskName))
-    dispatchAdHocPlan(platform, plan, executionId)?.let { failure ->
-        platform.executionTracker.recordFinished(executionId, "rejected", failure.message)
-        return failure
+    val manageRunLog = platform.runLauncher == null
+    val startFailure = try {
+        dispatchAdHocPlan(platform, plan, executionId)
+    } catch (ce: CancellationException) {
+        withContext(NonCancellable) {
+            platform.executionTracker.recordFinished(executionId, "cancelled")
+        }
+        throw ce
+    }
+    if (startFailure != null) {
+        platform.executionTracker.recordFinished(executionId, "rejected", startFailure.message)
+        return startFailure
     }
 
     val watchJob = platform.backgroundScope.launch {
+        var endReason: RunEndReason = RunEndReason.Ran(ExecutionResult.Cancelled(emptyList()))
         try {
             val completed = withTimeoutOrNull(timeoutS * 1000L) {
                 awaitExecutionFinished(platform, executionId, previousLatest, pollMs = 250L)
@@ -201,14 +258,35 @@ internal suspend fun executeStartTask(platform: CapabilityPlatform, args: JsonOb
             } ?: false
             if (!completed) {
                 platform.runnerPort.stop()
+                withTimeoutOrNull(5_000L) {
+                    while (platform.runnerPort.state.value.phase.isBusy) delay(150L)
+                }
+                endReason = resolveRunEndReason(
+                    platform.runnerPort.state.value.latestResult,
+                    previousLatest = previousLatest,
+                    fallbackCancelled = true,
+                )
                 platform.executionTracker.recordFinished(executionId, "timeout")
             } else {
-                val resName = platform.runnerPort.state.value.latestResult?.let(::executionResultName) ?: "completed"
+                val latest = platform.runnerPort.state.value.latestResult
+                endReason = resolveRunEndReason(latest, previousLatest = previousLatest, fallbackCancelled = false)
+                val resName = latest?.let(::executionResultName) ?: "completed"
                 platform.executionTracker.recordFinished(executionId, resName)
             }
         } catch (ce: CancellationException) {
+            endReason = resolveRunEndReason(
+                platform.runnerPort.state.value.latestResult,
+                previousLatest = previousLatest,
+                fallbackCancelled = true,
+            )
             platform.executionTracker.recordFinished(executionId, "cancelled")
             throw ce
+        } finally {
+            if (manageRunLog) {
+                withContext(NonCancellable) {
+                    platform.endRunLog(executionId, endReason)
+                }
+            }
         }
     }
     platform.executionTracker.setQueueJob(watchJob)
@@ -268,21 +346,40 @@ internal suspend fun executeStartTaskQueue(platform: CapabilityPlatform, args: J
                     }
                     val stepId = "${queueExecId}_r${round}_${item.taskName}"
                     val previousLatest = platform.runnerPort.state.value.latestResult
+                    val manageRunLog = platform.runLauncher == null
                     if (dispatchAdHocPlan(platform, plan, stepId) != null) {
                         roundFailed = true
                         if (stopOnError) break else continue
                     }
-                    awaitExecutionFinished(platform, stepId, previousLatest, pollMs = 200L)
-                    when (platform.runnerPort.state.value.latestResult) {
-                        is ExecutionResult.Cancelled -> {
-                            finalStatus = "cancelled"
-                            return@launch
-                        }
+                    var stepEndReason: RunEndReason? = null
+                    try {
+                        awaitExecutionFinished(platform, stepId, previousLatest, pollMs = 200L)
+                        val stepLatest = platform.runnerPort.state.value.latestResult
+                        stepEndReason = resolveRunEndReason(stepLatest, previousLatest = previousLatest, fallbackCancelled = false)
+                        when (stepLatest) {
+                            is ExecutionResult.Cancelled -> {
+                                finalStatus = "cancelled"
+                                return@launch
+                            }
 
-                        is ExecutionResult.Completed -> Unit
-                        else -> {
-                            roundFailed = true
-                            if (stopOnError) break
+                            is ExecutionResult.Completed -> Unit
+                            else -> {
+                                roundFailed = true
+                                if (stopOnError) break
+                            }
+                        }
+                    } finally {
+                        if (manageRunLog) {
+                            withContext(NonCancellable) {
+                                platform.endRunLog(
+                                    stepId,
+                                    stepEndReason ?: resolveRunEndReason(
+                                        platform.runnerPort.state.value.latestResult,
+                                        previousLatest = previousLatest,
+                                        fallbackCancelled = true,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -386,23 +483,59 @@ internal suspend fun executeRestartTask(platform: CapabilityPlatform, args: Json
         ?: return CapabilityResult.Failure("no_executable_tasks", "Active configuration page has no executable tasks")
     val enriched = applySessionAndRedeemOverrides(platform, basePlan, extraOverride = null)
     val execId = UUID.randomUUID().toString()
+    val previousLatest = platform.runnerPort.state.value.latestResult
     platform.executionTracker.recordStarted(execId, "restart_active_page", enriched.tasks.map { it.taskName })
-    return when (val cmd = platform.runnerPort.start(enriched, execId)) {
-        RunnerCommandResult.Accepted -> CapabilityResult.Success(
-            buildJsonObject {
-                put("restarted", true)
-                put("reloaded", reloadResources)
-                put("execution_id", execId)
-                put("total_tasks", enriched.tasks.size)
-            },
-        )
-
-        is RunnerCommandResult.Rejected -> {
-            val reason = TelemetryScrubber.scrubText(platform.renderUiText(cmd.reason))
-            platform.executionTracker.recordFinished(execId, "rejected", reason)
-            CapabilityResult.Failure("restart_rejected", reason)
+    platform.beginRunLog(enriched, execId)
+    var accepted = false
+    try {
+        when (val cmd = platform.runnerPort.start(enriched, execId)) {
+            RunnerCommandResult.Accepted -> accepted = true
+            is RunnerCommandResult.Rejected -> {
+                val reason = TelemetryScrubber.scrubText(platform.renderUiText(cmd.reason))
+                withContext(NonCancellable) {
+                    platform.endRunLog(execId, RunEndReason.NotRun(NotRunCause.Rejected, cmd.reason, cmd.error))
+                }
+                platform.executionTracker.recordFinished(execId, "rejected", reason)
+                return CapabilityResult.Failure("restart_rejected", reason)
+            }
+        }
+    } catch (t: Throwable) {
+        if (!accepted) {
+            withContext(NonCancellable) {
+                platform.endRunLog(execId, RunEndReason.NotRun(NotRunCause.Cancelled, error = t))
+            }
+        }
+        throw t
+    }
+    val watchJob = platform.backgroundScope.launch {
+        var endReason: RunEndReason = RunEndReason.Ran(ExecutionResult.Cancelled(emptyList()))
+        try {
+            awaitExecutionFinished(platform, execId, previousLatest, pollMs = 250L)
+            val latest = platform.runnerPort.state.value.latestResult
+            endReason = resolveRunEndReason(latest, previousLatest = previousLatest, fallbackCancelled = false)
+            platform.executionTracker.recordFinished(execId, latest?.let(::executionResultName) ?: "completed")
+        } catch (_: CancellationException) {
+            endReason = resolveRunEndReason(
+                platform.runnerPort.state.value.latestResult,
+                previousLatest = previousLatest,
+                fallbackCancelled = true,
+            )
+            platform.executionTracker.recordFinished(execId, "cancelled")
+        } finally {
+            withContext(NonCancellable) {
+                platform.endRunLog(execId, endReason)
+            }
         }
     }
+    platform.executionTracker.setQueueJob(watchJob)
+    return CapabilityResult.Success(
+        buildJsonObject {
+            put("restarted", true)
+            put("reloaded", reloadResources)
+            put("execution_id", execId)
+            put("total_tasks", enriched.tasks.size)
+        },
+    )
 }
 
 private suspend fun stopCurrentExecution(platform: CapabilityPlatform, waitMs: Long): Boolean {
@@ -505,8 +638,9 @@ private suspend fun buildAdHocPlan(
 }
 
 /**
- * 生产环境优先经 [RunLauncher.launchPlan] 投递（共享 gate 互斥、全部 RunEnvHook、PiConfigAckBus 注戳与 settling 收尾）；
- * 单测未注入 [CapabilityPlatform.runLauncher] 时回落直连 [RunnerPort.start]。
+ * 生产环境优先经 [RunLauncher.launchPlan] 投递（共享 gate 互斥、全部 RunEnvHook 含 SessionLogHook、
+ * PiConfigAckBus 注戳与 settling 收尾）；单测未注入 [CapabilityPlatform.runLauncher] 时回落直连
+ * [RunnerPort.start]，并在此开启 [CapabilityPlatform.beginRunLog]（拒单或异常时同步关闭，成功启动后由调用方收尾）。
  */
 private suspend fun dispatchAdHocPlan(
     platform: CapabilityPlatform,
@@ -554,12 +688,29 @@ private suspend fun dispatchAdHocPlan(
                 CapabilityResult.Failure("queue_timed_out", "Timed out waiting for runner queue", retryable = true)
         }
     }
-    return when (val cmd = platform.runnerPort.start(plan, executionId)) {
-        RunnerCommandResult.Accepted -> null
-        is RunnerCommandResult.Rejected -> {
-            val reason = TelemetryScrubber.scrubText(platform.renderUiText(cmd.reason))
-            CapabilityResult.Failure("start_rejected", reason)
+    platform.beginRunLog(plan, executionId)
+    var accepted = false
+    return try {
+        when (val cmd = platform.runnerPort.start(plan, executionId)) {
+            RunnerCommandResult.Accepted -> {
+                accepted = true
+                null
+            }
+            is RunnerCommandResult.Rejected -> {
+                val reason = TelemetryScrubber.scrubText(platform.renderUiText(cmd.reason))
+                withContext(NonCancellable) {
+                    platform.endRunLog(executionId, RunEndReason.NotRun(NotRunCause.Rejected, cmd.reason, cmd.error))
+                }
+                CapabilityResult.Failure("start_rejected", reason)
+            }
         }
+    } catch (t: Throwable) {
+        if (!accepted) {
+            withContext(NonCancellable) {
+                platform.endRunLog(executionId, RunEndReason.NotRun(NotRunCause.Cancelled, error = t))
+            }
+        }
+        throw t
     }
 }
 

@@ -62,6 +62,21 @@ void test_universal_pre_cast_turn_and_clamp_recovery() {
     check(close_plan.should_turn && close_plan.turn_mag <= 0.52 + 1e-6 && close_plan.turn_dur_s <= 0.136,
           "near-feet fish (<130px) must cap turn_mag<=0.52 and dur<=0.135s to avoid walking closer into inner blind zone");
 
+    // 1c) Run 112 热参 skip_turn_max_deg=38° 跳过小偏角 32°，且放宽大偏角脉宽下限至 0.10s
+    PondPreCastTurnInput fast_turn = stale_in;
+    fast_turn.last_cast_released_here = false;
+    fast_turn.fish_turn_ang = 32.0 * kDeg;
+    fast_turn.skip_turn_max_deg = 38.0;
+    fast_turn.large_turn_dur_s = 0.10;
+    fast_turn.settle_s = 0.02;
+    check(!plan_pond_pre_cast_turn(fast_turn).should_turn,
+          "skip_turn_max_deg=38 must skip redundant 32-deg pre-cast turn");
+    fast_turn.fish_turn_ang = 75.0 * kDeg;
+    const auto fast_big_plan = plan_pond_pre_cast_turn(fast_turn);
+    check(fast_big_plan.should_turn && std::abs(fast_big_plan.turn_dur_s - 0.10) < 1e-6 &&
+              std::abs(fast_big_plan.settle_s - 0.02) < 1e-6,
+          "large_turn_dur_s=0.10 & settle_s=0.02 must not be clamped back to 0.12");
+
     // 2. 限幅闭环自愈诊断：
     // 2a) 朝向偏角错位（25.4° >= 22°，距脚 170px 在可钓区）-> 单次朝鱼转正重瞄
     PondClampRecoveryInput misalign_in{};
@@ -292,6 +307,48 @@ void test_aim_live_attempt_reset_and_alt_retry_guards() {
     check(evaluate_pond_low_texture_stall(9, 8, 0, 2, 6) == PondLowTextureStallAction::FailUnverified,
           "low_texture_steps exceeding max_steps must still safely terminate");
 
+    // 4b. Run 116 回归：夜间/雪地纯直道低纹理行走纯陆地 MAD 检验（剔除水面波纹与角色呼吸框）
+    {
+        Image f_prev(320, 180, 3);
+        f_prev.fill_bgr(40, 45, 50);
+        Image wmask(80, 45, 1, 0);
+        for (int y = 0; y < 45; ++y) {
+            for (int x = 0; x < 40; ++x) wmask.ptr(x, y)[0] = 255; // 左半水体
+        }
+        // 子例 A：真卡路缘 + 水面剧烈波纹 + 角色框剧烈抖动 -> 纯陆地 MAD 必须为 0（不误判推进）
+        Image f_stuck = f_prev.clone();
+        for (int y = 0; y < 180; ++y) {
+            for (int x = 0; x < 160; ++x) f_stuck.set_bgr(x, y, 160, 150, 140);
+        }
+        for (int y = 68; y <= 112; ++y) {
+            for (int x = 138; x <= 182; ++x) f_stuck.set_bgr(x, y, 220, 220, 220);
+        }
+        const double mad_stuck = compute_pond_dry_ground_motion_mad(f_prev.view(), f_stuck.view(), wmask.view());
+        check(mad_stuck >= 0.0 && mad_stuck < 0.5 && !pond_low_texture_dry_ground_progressed(mad_stuck),
+              "stuck frame with wild water ripples and avatar motion must NOT count as dry-ground progress");
+
+        // 子例 B：夜间纯直道前行（右侧低纹理砖缝向下滚动，微弱亮度变化）-> 确认推进
+        Image f_road0 = f_prev.clone();
+        Image f_road1 = f_prev.clone();
+        for (int y = 0; y < 180; ++y) {
+            const std::uint8_t b0 = ((y / 12) % 2 == 0) ? 40 : 54;
+            const std::uint8_t b1 = (((y + 6) / 12) % 2 == 0) ? 40 : 54;
+            for (int x = 160; x < 320; ++x) {
+                f_road0.set_bgr(x, y, b0, b0, b0);
+                f_road1.set_bgr(x, y, b1, b1, b1);
+            }
+        }
+        const double mad_move = compute_pond_dry_ground_motion_mad(f_road0.view(), f_road1.view(), wmask.view());
+        check(pond_low_texture_dry_ground_progressed(mad_move),
+              "straight-line low-texture night road scrolling must count as dry-ground progress");
+
+        // 子例 C：空帧/尺寸不匹配必须安全返回 -1.0 且不判推进
+        Image f_small(160, 90, 3);
+        const double mad_bad = compute_pond_dry_ground_motion_mad(f_prev.view(), f_small.view(), wmask.view());
+        check(mad_bad < 0.0 && !pond_low_texture_dry_ground_progressed(mad_bad),
+              "mismatched frame dimensions must return invalid MAD and not report progress");
+    }
+
     // 5. Run 67 回归：预对准原鱼失联同帧切鱼内盲环护栏 + 白线退离后干侧斜绕两步闭环
     const Point feet420{640, 420};
     check(!is_pond_reacquire_switch_outside_inner_blind(Point{562, 441}, feet420, 1.0),
@@ -366,6 +423,10 @@ void test_aim_live_attempt_reset_and_alt_retry_guards() {
           "mismatched frame size must run fresh segmentation");
     check(!should_reuse_post_catch_cached_scene(true, true, true, false, true, true, true),
           "pending camera realign must run fresh segmentation");
+    check(should_chain_after_aim_cancel(false),
+          "stationary aim cancel may keep post-cancel chain reuse");
+    check(!should_chain_after_aim_cancel(true),
+          "recovery walk after aim cancel must disable stale cached scene reuse");
 
     // 10. Run 81 回归：多核设备 ONNX 分割前预刹与钓后复扫门控（单核低配机 allow_parallel=false 自动回退轻量 CV）
     check(should_use_onnx_pre_seg_fish_check(true, true, true, true),
@@ -423,6 +484,123 @@ void test_aim_live_attempt_reset_and_alt_retry_guards() {
           "saw_live=false must still permit <=220px first-frame zoom-shift sync");
 }
 
+void test_white_line_v040_runtime_defaults_and_override_precedence() {
+    // 1. 纯默认配置在 v7 白线鱼塘运行态升级为实机验证高吞吐参数（对齐 Run 117/120 最优包络）。
+    PondHotTuningProfile hot_v7{};
+    apply_white_line_v040_runtime_defaults(hot_v7, /*use_v7_fast_route=*/true);
+    check(std::abs(hot_v7.cast_hold_before_drag_s - 0.12) < 1e-6, "v040 runtime cast_hold must upgrade to 0.12");
+    check(std::abs(hot_v7.first_jump_glide_guard_s - 0.28) < 1e-6, "v040 runtime glide_guard must upgrade to 0.28");
+    check(std::abs(hot_v7.first_jump_frac_override - 0.96) < 1e-6, "v040 runtime first_jump must upgrade to 0.96");
+    check(std::abs(hot_v7.v040_inflight_fresh_s - 0.09) < 1e-6, "v040 runtime inflight must upgrade to 0.09");
+    check(std::abs(hot_v7.max_stick_radius_720 - 430.0) < 1e-6, "v040 runtime max_stick_radius must upgrade to 430");
+    check(std::abs(hot_v7.solid_zero_nudge_max_dist_720 - 50.0) < 1e-6, "v040 runtime zero_nudge dist must stay at 50");
+    check(std::abs(hot_v7.solid_zero_nudge_max_dy_720 - 32.0) < 1e-6, "v040 runtime zero_nudge dy must upgrade to 32");
+    check(std::abs(hot_v7.solid_one_nudge_max_dist_720 - 56.0) < 1e-6, "v040 runtime one_nudge dist must upgrade to 56");
+    check(std::abs(hot_v7.solid_wide_max_dist_720 - 56.0) < 1e-6, "v040 runtime solid_wide must upgrade to 56");
+    check(std::abs(hot_v7.solid_edge_saturated_max_dist_720 - 58.0) < 1e-6, "v040 runtime edge_sat must upgrade to 58");
+    check(std::abs(hot_v7.upper_bank_min_cy_720 - 205.0) < 1e-6, "v040 runtime upper_bank_min_cy must align to 205");
+    check(std::abs(hot_v7.lower_bank_max_cy_720 - 570.0) < 1e-6, "v040 runtime lower_bank_max_cy must align to 570");
+    check(std::abs(hot_v7.shore_approach_trigger_px_720 - 95.0) < 1e-6, "v040 runtime shore trigger must preserve 95");
+    check(std::abs(hot_v7.shore_approach_target_px_720 - 28.0) < 1e-6, "v040 runtime shore target must preserve verified 28");
+    check(std::abs(hot_v7.pre_cast_turn_large_dur_s - 0.160) < 1e-6 &&
+              std::abs(hot_v7.pre_cast_turn_settle_s - 0.025) < 1e-6,
+          "v040 runtime pre-turn duration/settle must preserve verified 0.160/0.025");
+    check(std::abs(hot_v7.pre_cast_turn_skip_deg - 20.0) < 1e-6, "v040 runtime pre_cast_turn_skip_deg must stay at 20");
+    check(std::abs(hot_v7.reel_confirm_min_s - 0.08) < 1e-6 && std::abs(hot_v7.reel_confirm_fallback_s - 0.10) < 1e-6 &&
+              std::abs(hot_v7.reel_pulse_hold_ms - 38.0) < 1e-6,
+          "v040 runtime reel timings must match verified 0.08/0.10/38ms");
+    check(hot_v7.nn_white_line_fast_path, "v7 route must enable nn_white_line_fast_path");
+
+    // 2. 非 v7 模型（如 v4/v6/CV）不得启用 nn_white_line_fast_path，且显式自定义字段严禁被覆写。
+    PondHotTuningProfile custom{};
+    custom.cast_hold_before_drag_s = 0.25;
+    custom.solid_zero_nudge_max_dist_720 = 42.0;
+    custom.lower_bank_max_cy_720 = 600.0;
+    apply_white_line_v040_runtime_defaults(custom, /*use_v7_fast_route=*/false);
+    check(std::abs(custom.cast_hold_before_drag_s - 0.25) < 1e-6, "explicit cast_hold override must be preserved");
+    check(std::abs(custom.solid_zero_nudge_max_dist_720 - 42.0) < 1e-6, "explicit zero_nudge override must be preserved");
+    check(std::abs(custom.lower_bank_max_cy_720 - 600.0) < 1e-6, "explicit lower_bank_max_cy override must be preserved");
+    check(!custom.nn_white_line_fast_path, "non-v7 route must keep nn_white_line_fast_path=false");
+
+    // 3. 沿线巡航短暂触控拦截重试守卫（覆盖 StaleFrameGuard SINGLE_SOLID_TOLERATED 500ms 宽限窗，第 4 次仍失败必须停机）
+    check(should_retry_pond_cruise_touch_failure(1), "1st transient touch failure must retry");
+    check(should_retry_pond_cruise_touch_failure(2), "2nd transient touch failure must retry");
+    check(should_retry_pond_cruise_touch_failure(3), "3rd transient touch failure must retry (660ms > 500ms tick)");
+    check(!should_retry_pond_cruise_touch_failure(4), "4th consecutive touch failure must abort cleanly");
+    check(!should_retry_pond_cruise_touch_failure(0), "0 failures must not enter retry path");
+    check(kPondMaxTransientTouchRetries * kPondTransientTouchRetryBackoffS > 0.50,
+          "retry backoff window must exceed StaleFrameGuard 500ms tick");
+
+    // 4. 绕障脱困微步时长不被 sharp_steering 压扁至 0.08s（Run 129 t=565s 贴坎 vo_px=0 回归锁死）
+    const double bypass_slice = resolve_pond_cruise_step_slice_s(
+        /*guiding_back=*/false, /*bypass_step_active=*/true, /*sharp_steering=*/true, /*gentle_mode=*/true,
+        /*guide_back_slice_s=*/0.26, /*sharp_bend_dur_s=*/0.08, /*gentle_slice_s=*/0.16,
+        /*cruise_step_s=*/0.16, /*sprint_dur_s=*/0.24);
+    check(bypass_slice >= 0.28 - 1e-6, "bypass step must not be crushed to 0.08s sharp_bend_dur_s");
+    const double normal_sharp = resolve_pond_cruise_step_slice_s(
+        /*guiding_back=*/false, /*bypass_step_active=*/false, /*sharp_steering=*/true, /*gentle_mode=*/false,
+        /*guide_back_slice_s=*/0.26, /*sharp_bend_dur_s=*/0.08, /*gentle_slice_s=*/0.16,
+        /*cruise_step_s=*/0.16, /*sprint_dur_s=*/0.24);
+    check(std::abs(normal_sharp - 0.08) < 1e-6, "normal sharp steering must still use sharp_bend_dur_s");
+    const double gb_slice = resolve_pond_cruise_step_slice_s(
+        /*guiding_back=*/true, /*bypass_step_active=*/false, /*sharp_steering=*/true, /*gentle_mode=*/true,
+        /*guide_back_slice_s=*/0.26, /*sharp_bend_dur_s=*/0.08, /*gentle_slice_s=*/0.16,
+        /*cruise_step_s=*/0.16, /*sprint_dur_s=*/0.24);
+    check(std::abs(gb_slice - 0.26) < 1e-6, "guiding_back must preserve guide_back_slice_s");
+
+    // 5. 窄堤背水撤离候选角排序：away_water 与 180°/±135° 后撤必须排在 ±35° 前向轻偏之前
+    const auto back_cands = build_pond_backout_candidates(/*last_move_angle=*/-1.57, /*away_water=*/0.80, /*pref_nudge=*/1.0);
+    check(std::abs(back_cands[0] - 0.80) < 1e-6, "backout candidate #0 must prioritize away_water");
+    const double rev_diff = std::abs(std::remainder(back_cands[1] - (-1.57), 2.0 * std::numbers::pi));
+    check(rev_diff > 3.0, "backout candidate #1 must be pure 180-deg reverse");
+    const double rear_diag_diff = std::abs(std::remainder(back_cands[2] - (-1.57), 2.0 * std::numbers::pi));
+    check(rear_diag_diff > 2.2, "backout candidate #2 must be rear diagonal (~135 deg), not +35 deg forward");
+    const double last_fwd_diff = std::abs(std::remainder(back_cands[6] - (-1.57), 2.0 * std::numbers::pi));
+    check(last_fwd_diff < 0.70, "+/-35 deg forward nudge must stay at tail fallback slots");
+
+    // 6. Run 134/135 实线遮挡邻鱼误匹配防拒放 + 远距鱼保持 160ms 原地轻转（严禁 195ms 顶岸偏转引发右缘 clamped）
+    PondPreCastTurnInput far_in{};
+    far_in.fish_turn_ang = 0.0;
+    far_in.last_move_angle = 82.0 * (std::numbers::pi / 180.0);
+    far_in.heading = -90.0 * (std::numbers::pi / 180.0);
+    far_in.locked_water_side = +1;
+    far_in.fish_ground_dist_720 = 310.0;
+    far_in.large_turn_dur_s = 0.16;
+    far_in.settle_s = 0.025;
+    const auto far_big = plan_pond_pre_cast_turn(far_in);
+    check(far_big.should_turn && std::abs(far_big.turn_dur_s - 0.16) < 1e-6 &&
+              std::abs(far_big.settle_s - 0.025) < 1e-6,
+          "far fish (>=250px) must keep proven 160ms in-place pivot without 195ms shoreline-deflection walk");
+
+    check(std::abs(resolve_pond_occluded_auth_dist(false, true, 216.0, true, 16.0) - 16.0) < 1e-6,
+          "live occluded auth must prefer tracked zoomed dist (16px) over mismatched neighbor fish (216px)");
+    check(std::abs(resolve_pond_occluded_auth_dist(false, true, 216.0, false, 16.0) - 216.0) < 1e-6,
+          "non-live occluded auth must preserve Run 78 coordinate isolation and not trust pre-zoom tracked dist");
+    check(std::abs(resolve_pond_occluded_auth_dist(true, true, 42.0, true, 90.0) - 42.0) < 1e-6,
+          "direct auth_tol hit must keep matched live fish distance");
+
+    // 7. Run 139 r=170：首竿重度取消（>=3.2s）跳过原地转正复钓止损，普通快取消（<3.2s）保留单次复钓。
+    check(should_skip_clamp_retry_after_heavy_cancel(4.82), "heavy 4.82s cancel must skip clamp retry");
+    check(should_skip_clamp_retry_after_heavy_cancel(3.20), "boundary 3.20s cancel must skip clamp retry");
+    check(!should_skip_clamp_retry_after_heavy_cancel(2.45), "normal 2.45s clamp cancel must still allow retry");
+
+    // 8. Run 140 r=56/117/137/224/246：首竿前已贴岸仍红球说明前方物理阻挡，严禁二次贴岸撞墙。
+    check(should_allow_post_red_shore_retry(/*is_corner_red=*/false, /*shore_step_pushed=*/false),
+          "straight bank without prior shore step may retry shore approach");
+    check(!should_allow_post_red_shore_retry(/*is_corner_red=*/false, /*shore_step_pushed=*/true),
+          "prior shore_step_pushed must block second wall-ram shore retry");
+    check(!should_allow_post_red_shore_retry(/*is_corner_red=*/true, /*shore_step_pushed=*/false),
+          "corner red must block shore retry");
+
+    // 9. Run 145 L32982->L33003：同站位刚出竿成功连钓跳过多余垂直贴岸步进。
+    check(should_run_pre_cast_shore_approach(false, true, true, 95.0, /*last_cast_released_here=*/false),
+          "fresh spot must allow pre-cast shore approach");
+    check(!should_run_pre_cast_shore_approach(false, true, true, 95.0, /*last_cast_released_here=*/true),
+          "same-spot chain catch must skip redundant pre-cast shore approach");
+    check(!should_run_pre_cast_shore_approach(true, true, true, 95.0, false),
+          "already aligned must skip shore approach");
+}
+
 }  // namespace
 
 int main() {
@@ -430,8 +608,9 @@ int main() {
     test_corner_guard_concave_confirm_and_dead_end_recovery();
     test_same_spot_multi_fish_alt_candidate_guard();
     test_aim_live_attempt_reset_and_alt_retry_guards();
+    test_white_line_v040_runtime_defaults_and_override_precedence();
     if (g_failed == 0) {
-        std::cout << "[PASS] test_pond_r24_opt_part2: 4/4 passed\n";
+        std::cout << "[PASS] test_pond_r24_opt_part2: 5/5 passed\n";
         return 0;
     }
     std::cerr << "[FAIL] test_pond_r24_opt_part2: " << g_failed << " failed\n";

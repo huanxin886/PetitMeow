@@ -269,14 +269,15 @@ static FrameBuffer *AcquireWriteBuffer() {
 
         int expected = FRAME_STATE_FREE;
         if (!g_buffer_states[i].compare_exchange_strong(expected, FRAME_STATE_WRITING,
-                                                        std::memory_order_acq_rel)) {
+                                                        std::memory_order_seq_cst)) {
             continue;
         }
 
-        if (g_reader_counts[i].load(std::memory_order_acquire) > 0 ||
-            g_read_buffer.load(std::memory_order_acquire) == candidate ||
-            !g_frame_buffers_initialized.load(std::memory_order_acquire)) {
-            g_buffer_states[i].store(FRAME_STATE_FREE, std::memory_order_release);
+        // seq_cst 与 LockCurrentFrame / ReleaseFrameBuffers 构成 Dekker 双向屏障，杜绝 ARM64 弱序重排 UAF
+        if (g_reader_counts[i].load(std::memory_order_seq_cst) > 0 ||
+            g_read_buffer.load(std::memory_order_seq_cst) == candidate ||
+            !g_frame_buffers_initialized.load(std::memory_order_seq_cst)) {
+            g_buffer_states[i].store(FRAME_STATE_FREE, std::memory_order_seq_cst);
             continue;
         }
         return candidate;
@@ -317,23 +318,24 @@ static const FrameBuffer *LockCurrentFrame() {
             return nullptr;
         }
 
-        g_reader_counts[idx].fetch_add(1, std::memory_order_acquire);
-        if (g_read_buffer.load(std::memory_order_acquire) != frame ||
-            !g_frame_buffers_initialized.load(std::memory_order_acquire)) {
-            g_reader_counts[idx].fetch_sub(1, std::memory_order_release);
+        // 先以 seq_cst 递增读计数再核验初始化与当前读槽，防止 ARM64 读/写重排与 ReleaseFrameBuffers 错肩
+        g_reader_counts[idx].fetch_add(1, std::memory_order_seq_cst);
+        if (g_read_buffer.load(std::memory_order_seq_cst) != frame ||
+            !g_frame_buffers_initialized.load(std::memory_order_seq_cst)) {
+            g_reader_counts[idx].fetch_sub(1, std::memory_order_seq_cst);
             continue;
         }
 
-        if (g_buffer_states[idx].load(std::memory_order_acquire) == FRAME_STATE_WRITING) {
+        if (g_buffer_states[idx].load(std::memory_order_seq_cst) == FRAME_STATE_WRITING) {
             bool ready = false;
             for (int spin = 0; spin < 500; ++spin) {
-                if (g_buffer_states[idx].load(std::memory_order_acquire) != FRAME_STATE_WRITING) {
+                if (g_buffer_states[idx].load(std::memory_order_seq_cst) != FRAME_STATE_WRITING) {
                     ready = true;
                     break;
                 }
             }
             if (!ready) {
-                g_reader_counts[idx].fetch_sub(1, std::memory_order_release);
+                g_reader_counts[idx].fetch_sub(1, std::memory_order_seq_cst);
                 return nullptr;
             }
         }
@@ -517,8 +519,8 @@ void ReleaseFrameBuffers() {
         g_release_slot.store(i, std::memory_order_release);
         bool slotIdle = false;
         while (true) {
-            if (g_buffer_states[i].load(std::memory_order_acquire) != FRAME_STATE_WRITING &&
-                g_reader_counts[i].load(std::memory_order_acquire) <= 0) {
+            if (g_buffer_states[i].load(std::memory_order_seq_cst) != FRAME_STATE_WRITING &&
+                g_reader_counts[i].load(std::memory_order_seq_cst) <= 0) {
                 slotIdle = true;
                 break;
             }

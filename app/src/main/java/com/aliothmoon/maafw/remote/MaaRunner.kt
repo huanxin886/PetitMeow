@@ -141,6 +141,7 @@ class MaaRunner(
      * `PETIT_SAFE_INSETS` / `PETIT_DISPLAY_MODE` 时必须重拉子进程，禁止复用旧环境进程。
      */
     private var loadedPiEnv: Map<String, String>? = null
+    private var loadedInProcTag: String? = null
 
     /** app 侧经 binder 现读设置后设置；不设时框架核心默认 false，出错不存现场图 */
     @Volatile
@@ -1123,7 +1124,9 @@ class MaaRunner(
             releaseAgents()
             return null
         }
-        val inProcLib = PetitInProcAgentLoader.library
+        val resolvedInProc = PetitInProcAgentLoader.resolveForRun()
+        val inProcLib = resolvedInProc?.lib
+        val requestedInProcTag = resolvedInProc?.sourceTag
         val agentLib = MaaAgentClientLoader.library
         val allCanUseInProc = inProcLib != null && payload.agents.all {
             PetitInProcAgentSession.isPetitAgentExecutable(it.childExec, it.childArgs)
@@ -1144,6 +1147,8 @@ class MaaRunner(
             allAlive = {
                 agents.all { it.isAlive(agentLib) }
             },
+            loadedInProcTag = loadedInProcTag,
+            requestedInProcTag = requestedInProcTag,
         )
         if (reusable) {
             agents.forEach { it.resetStop() }
@@ -1186,9 +1191,10 @@ class MaaRunner(
                     piEnv = agentPiEnv,
                     onOutputLine = outputRelay::accept,
                     targetPackage = com.aliothmoon.maafw.remote.internal.AppWatchdog.targetPackage,
+                    executableLabel = resolvedInProc.executableLabel,
                 )
                 if (inProc != null) {
-                    Ln.i("MaaRunner: agent[$index] registered in-process (zero TCP loopback)")
+                    Ln.i("MaaRunner: agent[$index] registered in-process (zero TCP loopback, exec=${inProc.executable})")
                     notify { onAgentConnected(index, payload.agents.size, inProc.executable) }
                     started += ActiveAgent(inProc = inProc, inProcOutput = outputRelay)
                     return@forEachIndexed
@@ -1258,6 +1264,7 @@ class MaaRunner(
         loadedAgents = payload.agents
         loadedResultDir = resultDir
         loadedPiEnv = payload.piEnv.toMap()
+        loadedInProcTag = if (started.isNotEmpty() && started.all { it.inProc != null }) requestedInProcTag else null
         return null
     }
 
@@ -1291,6 +1298,7 @@ class MaaRunner(
         loadedAgents = emptyList()
         loadedResultDir = null
         loadedPiEnv = null
+        loadedInProcTag = null
     }
 
     private fun releaseAgent(agent: ActiveAgent) {
@@ -1565,10 +1573,13 @@ internal fun canReuseLoadedAgents(
     requestedPiEnv: Map<String, String>,
     activeCount: Int,
     allAlive: () -> Boolean,
+    loadedInProcTag: String? = null,
+    requestedInProcTag: String? = null,
 ): Boolean =
     loadedAgents == requestedAgents &&
         loadedResultDir == requestedResultDir &&
         loadedPiEnv == requestedPiEnv &&
+        loadedInProcTag == requestedInProcTag &&
         activeCount == requestedAgents.size &&
         allAlive()
 

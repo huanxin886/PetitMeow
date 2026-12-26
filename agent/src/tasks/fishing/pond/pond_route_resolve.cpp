@@ -423,6 +423,15 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         reliable_still = 0;
         stable_follow_ticks = 0;
         canopy_missing_ticks = 0;
+        // Run 114 回归：若本帧系钓后连钓复用的陈旧缓存分割掩膜且路线呈 Ambiguous/Lost，
+        // 严禁在未重跑新鲜 ONNX 分割前累加 route_lost_frames 误杀整趟任务；立即清空缓存并重跑新鲜分割。
+        if (ts.reused_seg_this_tick) {
+            chain_fish_ready = false;
+            invalidate_pond_seg_reuse();
+            last_valid_water_scene.reset();
+            last_valid_route_mask = Image{};
+            return PondFlow::ContinueTick;
+        }
         if (inner_bank_enabled && last_inner_bank_rejoin_dx_720 != 0) {
             if (inner_bank_route.attempts < kInnerBankMaxRejoinAttempts) {
                 const double strafe_ang = (last_inner_bank_rejoin_dx_720 > 0) ? 0.0 : std::numbers::pi;
@@ -484,7 +493,8 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
         const int rc = handle_net_boundary(frame, /*require_visual_hint=*/false);
         if (rc < 0) return PondFlow::BreakLoop;
         if (rc > 0) return PondFlow::ContinueTick;
-        if (moved && cfg.auto_lock_pitch && post_move_lost_recoveries < tuning.post_move_lost_recoveries &&
+        const bool active_session = moved || (out.total_catches > 0);
+        if (active_session && cfg.auto_lock_pitch && post_move_lost_recoveries < tuning.post_move_lost_recoveries &&
             !ctx.should_stop() && !elapsed(ctx, deadline)) {
             ++post_move_lost_recoveries;
             route_lost_frames = 0;
@@ -663,10 +673,13 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
 
     if (pending_low_texture_verify) {
         const double scale = ctx.mapper->scale();
+        const bool dry_ground_progressed =
+            pond_low_texture_dry_ground_progressed(ts.low_texture_dry_ground_mad);
         const bool route_progressed =
-            has_prev_route &&
-            (distance(route.nearest, prev_nearest) >= 2.0 * scale ||
-             std::abs(std::remainder(route.heading - prev_heading, 2.0 * std::numbers::pi)) >= 0.03);
+            dry_ground_progressed ||
+            (has_prev_route &&
+             (distance(route.nearest, prev_nearest) >= 2.0 * scale ||
+              std::abs(std::remainder(route.heading - prev_heading, 2.0 * std::numbers::pi)) >= 0.03));
         if (route_progressed) {
             low_texture_steps = 0;
             if (stall_heal_stage != StallHealStage::None && stall_bypass_remaining == 0) {

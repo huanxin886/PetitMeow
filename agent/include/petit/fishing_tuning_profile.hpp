@@ -215,8 +215,10 @@ struct PondHotTuningProfile {
     double dragged_red_pullback_wait_ms = 75.0;   // 近鱼拖红 3 段内收后等待 >=2 渲染帧再复检红球
     double bobber_jump_filter_px_720 = 300.0;     // 过滤单帧跳入右侧 HUD 区的红圈误检跳变
     double near_clamp_soft_retry_dist_720 = 0.0;  // 0.0 禁用近岸 clamped 二次复瞄，压低无效耗时
-    double cast_hold_before_drag_s = 0.22;        // 按下抛竿后首帧检圈前等待时长（秒）
+    double cast_hold_before_drag_s = 0.22;        // 按下抛竿后首帧检圈前等待时长（秒，严守 Unity 长按与红球早检门控）
     double first_jump_glide_guard_s = 0.50;       // 满幅裁剪首跳物理滑行保护窗（秒），防误触发可达性预判/顶边早退
+    double first_jump_frac_override = 0.0;        // 0.0 沿用策略默认首跳阻尼比例；>0 时覆盖 v037/v040 首跳比例 [0.70, 0.99]
+    double v040_inflight_fresh_s = 0.0;           // 0.0 沿用默认 0.15s 在途指令防重发窗；>0 时覆盖 [0.05, 0.25]
     double max_stick_radius_720 = 420.0;          // 全屏抛竿拖拽有效半径（720p px；突破视觉蓝球 114px 外圈限制，对齐实测 537px 抛距）
     double min_drag_x_720 = 500.0;                // 全屏拖拽左侧安全边界（720p px；严守实测 x<=412 左移摇杆重置红线并留 +88px 裕量）
     double min_drag_y_720 = 100.0;                // 全屏拖拽顶部安全边界（720p px；避开顶部状态栏）
@@ -226,13 +228,13 @@ struct PondHotTuningProfile {
     double solid_zero_nudge_low_conf_dist_720 = 32.0;
     double solid_zero_nudge_max_dy_720 = 24.0;       // 3/4 俯视角纵向透视压缩护栏：零微调放竿时 |dy|>24px 先纵向收心
     double solid_one_nudge_max_dist_720 = 58.0;
-    double solid_wide_max_dist_720 = 68.0;
+    double solid_wide_max_dist_720 = 62.0;
     double solid_edge_saturated_max_dist_720 = 62.0; // 顶边饱和高置信放行上限（贴合 123x90 椭圆白圈半宽）
     double solid_inner_edge_max_dist_720 = 98.0;     // 贴岸近脚鱼内限饱和高置信实线放行上限
     double solid_dead_center_min_conf = 0.50;        // 死心贴鱼实线最低置信，防误超时
-    double solid_confirm_sleep_ms = 36.0;            // 实线 2 帧确认帧间隔（>1 渲染帧 33.3ms）
+    double solid_confirm_sleep_ms = 34.0;            // 实线 2 帧确认帧间隔（>1 渲染帧 33.3ms）
     bool allow_outer_solid_frame1_seed = true;       // 外层已稳停高置信实线直接计为第 1 帧
-    int verify_max_passes = 7;
+    int verify_max_passes = 5;
 
     // 3. 白线单岸可达包络、预转向物理模型与拐角脱困（21 项）
     double side_level_max_dx_wl_720 = 430.0;
@@ -244,8 +246,9 @@ struct PondHotTuningProfile {
     double opposite_side_max_dx_720 = 55.0;          // 直道保水反侧最大横向偏移，拦截跨堤红球鱼且不误伤近中线水鱼
     double pre_cast_turn_min_mag = 0.54;             // 抛竿前身体原地轻转幅值，防跨步前冲
     double pre_cast_turn_large_dur_s = 0.160;        // 大偏角 (>65°) 抛竿前原地转向脉冲时长（秒）
-    double pre_cast_turn_settle_s = 0.040;           // 抛竿前转身后姿态稳定等待时长（秒）
-    double shore_approach_trigger_px_720 = 52.0;     // 抛竿前距最近水缘 >52px（停在内陆砖道）时先垂直迈步贴坎，0 禁用
+    double pre_cast_turn_settle_s = 0.025;           // 抛竿前转身后姿态稳定等待时长（秒）
+    double pre_cast_turn_skip_deg = 20.0;            // <=该偏角免做抛竿前冗余转向（度，实测 20° 兼顾提速与防红球）
+    double shore_approach_trigger_px_720 = 115.0;    // 抛竿前距最近水缘 >115px（明显停在内陆砖道）时先垂直迈步贴坎，0 禁用
     double shore_approach_target_px_720 = 28.0;      // 抛竿前贴岸步进目标距水缘像素（落在最外侧临水石坎）
     double sector_clamp_realign_min_deg = 22.0;      // 限幅后基于实测初始白圈判定扇区偏角错位重试的最小夹角（度）
     double inner_blind_zone_max_dist_720 = 168.0;    // 贴岸内盲环判定阈值（略低于 173px 最小抛距）
@@ -259,10 +262,10 @@ struct PondHotTuningProfile {
     bool clamp_turn_strict_water_side = false;       // 关闭过严法线钳制，防斜角真鱼误扭转
     bool nn_white_line_fast_path = false;            // 低配防卡顿选项：true 时直道优先纯神经白线直通，false 默认走完整 CV+NN 融合保稳
 
-    // 4. 收线确认窗与普通鱼连点拍频（4 项）
+    // 4. 收线确认窗与普通鱼连点拍频（4 项；30 FPS 下单帧 33.3ms，默认 40ms 防帧间丢点）
     double reel_confirm_min_s = 0.09;
     double reel_confirm_fallback_s = 0.13;
-    double reel_pulse_hold_ms = 30.0;
+    double reel_pulse_hold_ms = 40.0;
     double reel_pulse_gap_ms = 24.0;
 };
 

@@ -164,9 +164,14 @@ void detect_cross_lighting_connected_tidal_flat(const ImageView& small,
             const int h = hr[x * 3 + 0];
             const int s = hr[x * 3 + 1];
             const int v = hr[x * 3 + 2];
-            const bool is_shoal_green =
+            const bool is_dark_shoal_green =
                 (h >= 28 && h <= 96 && s >= 46 && v >= 42 && v <= 152 && g >= r - 2 &&
                  ((g >= b + 12) || (h >= 68 && b >= r + 10 && g >= r + 10)));
+            // 黄昏/金光浅水折射区中位亮度可达 V=153..192，以严格绿通道优势 (g>=r+10, g>=b+14) 与暖干沙/亮黄星标硬隔离。
+            const bool is_sunset_golden_shallow =
+                (h >= 34 && h <= 86 && s >= 60 && v > 152 && v <= 192 &&
+                 (g - r) >= 10 && (g - b) >= 14);
+            const bool is_shoal_green = is_dark_shoal_green || is_sunset_golden_shallow;
             if (is_shoal_green) {
                 grow[x] = 255;
                 crow[x] = 255;
@@ -317,10 +322,18 @@ void detect_cross_lighting_connected_tidal_flat(const ImageView& small,
 }
 
 // 独立像素级识别夜间青绿星草内陆（不受 ONNX 将青绿星草误判为深海的循环屏蔽影响）：
+// 夜间星草内陆发光黄星斑（高饱和亮黄：S>=115, V>=145, R-B>=65, G-B>=52），
+// 严格排除白天/黄昏低饱和米黄沙滩与木码头阴影板材（实测 S≈95..101, V≈116..138, R-B≈46..52）。
+bool is_night_star_flower_pixel(int b, int g, int r, int h, int s, int v) noexcept {
+    return h >= 18 && h <= 40 && s >= 115 && v >= 145 &&
+           r >= 140 && g >= 125 && (r - b) >= 65 && (g - b) >= 52 &&
+           (r - g) >= -22 && (r - g) <= 42;
+}
+
 // 必须同时满足：
 // 1) 无真实高饱和深海蓝锚点（H∈[94,116], S>=215, V>=115, B>=G+10, B>=R+40 占比 < 3%）；
-// 2) 大片青绿星草底色（H∈[72,95], S>=78, V∈[45,155], G-R>=18, B-R>=18 占比 >= 22%）；
-// 3) 排除居中角色圆与对称底角 HUD 后存在显著暖黄五角星斑（占比 >= 1.2% 或最大连通块 >= 45 px）。
+// 2) 暗夜低亮度背景（meanV <= 134）+ 大片青绿星草底色（H∈[72,95], S>=78, V∈[45,155], G-R>=18, B-R>=18 占比 >= 22%）；
+// 3) 排除居中角色圆与对称底角 HUD 后存在显著高饱和发光暖黄五角星斑（占比 >= 1.2% 或最大连通块 >= 45 px）。
 bool is_night_star_grass_inland_raw(const ImageView& small,
                                     const ImageView& hsv,
                                     const ImageView& pier_mask) {
@@ -334,6 +347,7 @@ bool is_night_star_grass_inland_raw(const ImageView& small,
 
     std::vector<std::uint8_t> star_mask(static_cast<std::size_t>(kWorkW * kWorkH), 0);
     int valid_cnt = 0;
+    long long v_sum = 0;
     int deep_blue_cnt = 0;
     int true_blue_sea_cnt = 0;
     int night_teal_cnt = 0;
@@ -354,10 +368,19 @@ bool is_night_star_grass_inland_raw(const ImageView& small,
             const int h = hr[x * 3 + 0];
             const int s = hr[x * 3 + 1];
             const int v = hr[x * 3 + 2];
+            v_sum += v;
             if (h >= 94 && h <= 116 && s >= 215 && v >= 115 && (b - g) >= 10 && (b - r) >= 40) {
                 ++deep_blue_cnt;
             }
-            if (h >= 92 && h <= 135 && s >= 20 && v >= 40 && (b - r) >= 10) {
+            // 同步覆盖晴天蓝海 (H∈[92,135], B-R>=10) 与暮色/阴暗低饱和冷青灰深海
+            // (H∈[66,135], S∈[16,72], V∈[35,145], B-R>=2, G-R>=2；与高饱和绿草 S>=85 / 夜星草 S>=130 严格隔离)，
+            // 杜绝暮色绿苔浅滩跨越 45% 门限时整片真深海被误判为内陆草地清零导致 53%<->0% 闪灭。
+            const bool is_day_blue_sea =
+                (h >= 92 && h <= 135 && s >= 20 && v >= 40 && (b - r) >= 10);
+            const bool is_dusk_cool_sea =
+                (h >= 66 && h <= 135 && s >= 16 && s <= 72 && v >= 35 && v <= 145 &&
+                 (b - r) >= 2 && (g - r) >= 2);
+            if (is_day_blue_sea || is_dusk_cool_sea) {
                 ++true_blue_sea_cnt;
             }
             if (h >= 72 && h <= 95 && s >= 78 && v >= 45 && v <= 155 && (g - r) >= 18 && (b - r) >= 18) {
@@ -368,9 +391,7 @@ bool is_night_star_grass_inland_raw(const ImageView& small,
             }
             const int dx = x - kAvatarCx;
             if (dx * dx + dy * dy <= kAvatarR2) continue;
-            if (h >= 18 && h <= 40 && s >= 70 && v >= 105 &&
-                r >= 105 && g >= 95 && (r - b) >= 24 && (g - b) >= 22 &&
-                (r - g) >= -22 && (r - g) <= 36) {
+            if (is_night_star_flower_pixel(b, g, r, h, s, v)) {
                 star_mask[static_cast<std::size_t>(y * kWorkW + x)] = 255;
                 ++star_cnt;
             }
@@ -390,6 +411,10 @@ bool is_night_star_grass_inland_raw(const ImageView& small,
     // 真海/浅滩帧 true_blue_sea=51%~62%）。
     if (pure_grass_ratio >= 0.45 && true_blue_sea_ratio < 0.12) {
         return true;
+    }
+    const double mean_v = static_cast<double>(v_sum) / static_cast<double>(valid_cnt);
+    if (mean_v > 134.0) {
+        return false;
     }
     const double night_teal_ratio = static_cast<double>(night_teal_cnt) / static_cast<double>(valid_cnt);
     if (night_teal_ratio < 0.22) {
@@ -460,6 +485,7 @@ bool is_night_star_grass_inland(const ImageView& small,
 
     std::vector<std::uint8_t> star_mask(static_cast<std::size_t>(kWorkW * kWorkH), 0);
     int valid_non_water = 0;
+    long long v_sum = 0;
     int night_teal_cnt = 0;
     int star_cnt = 0;
     // 严格使用左右镜像对称的有效观测域（仅屏蔽顶部 24 行 HUD、对称底角摇杆/疾跑钮区与居中角色剪影），
@@ -481,20 +507,23 @@ bool is_night_star_grass_inland(const ImageView& small,
             const int h = hr[x * 3 + 0];
             const int s = hr[x * 3 + 1];
             const int v = hr[x * 3 + 2];
+            v_sum += v;
             if (h >= 72 && h <= 98 && s >= 78 && v >= 45 && v <= 150 && (g - r) >= 18 && (b - r) >= 18) {
                 ++night_teal_cnt;
             }
             const int dx = x - kAvatarCx;
             if (dx * dx + dy * dy <= kAvatarR2) continue;
-            if (h >= 18 && h <= 40 && s >= 70 && v >= 105 &&
-                r >= 105 && g >= 95 && (r - b) >= 24 && (g - b) >= 22 &&
-                (r - g) >= -22 && (r - g) <= 36) {
+            if (is_night_star_flower_pixel(b, g, r, h, s, v)) {
                 star_mask[static_cast<std::size_t>(y * kWorkW + x)] = 255;
                 ++star_cnt;
             }
         }
     }
     if (valid_non_water < 60) {
+        return false;
+    }
+    const double mean_v = static_cast<double>(v_sum) / static_cast<double>(valid_non_water);
+    if (mean_v > 134.0) {
         return false;
     }
     const double night_teal_ratio = static_cast<double>(night_teal_cnt) / static_cast<double>(valid_non_water);

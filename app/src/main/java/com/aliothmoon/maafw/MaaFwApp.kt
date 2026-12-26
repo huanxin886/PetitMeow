@@ -147,14 +147,27 @@ class MaaFwApp : Application() {
     private var cookingBackpackStoreInstance: CookingBackpackStore? = null
 
     /** 获取进程级做菜背包库存仓库，跟随多账号分账目录自动切换。 */
-    fun getOrCreateCookingBackpackStore(): CookingBackpackStore {
-        cookingBackpackStoreInstance?.let { return it }
+    fun getOrCreateCookingBackpackStore(deferInitialLoad: Boolean = false): CookingBackpackStore {
+        cookingBackpackStoreInstance?.let { existing ->
+            if (!deferInitialLoad && !existing.isLoaded) {
+                existing.ensureLoaded()
+            }
+            return existing
+        }
         return synchronized(backpackStoreLock) {
-            cookingBackpackStoreInstance ?: run {
+            val current = cookingBackpackStoreInstance
+            if (current != null) {
+                if (!deferInitialLoad && !current.isLoaded) {
+                    current.ensureLoaded()
+                }
+                current
+            } else {
                 val statsRoot = AppPaths.storageLayoutOrNull()?.accountStatsDir
                     ?: File(filesDir, "account_stats")
                 val defaultDir = File(statsRoot, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_BACKPACK_DIR_NAME)
-                CookingBackpackStore(defaultDir).also { cookingBackpackStoreInstance = it }
+                CookingBackpackStore(defaultDir, deferInitialLoad = deferInitialLoad).also {
+                    cookingBackpackStoreInstance = it
+                }
             }
         }
     }

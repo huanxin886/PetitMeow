@@ -251,11 +251,11 @@ AimSession::AimSession(TaskContext& ctx_in,
       verify_step_prof(load_fishing_tuning_profile(ctx_in.resolver)->cast_aim.aim_verify_step),
       eff_v037_first_jump_frac(prof.fast_first_jump_frac),
       eff_v037_min_solid_conf(prof.min_solid_conf),
-      eff_v037_occluded_max_dist_720(prof.occluded_max_dist_720),
+      eff_v037_occluded_max_dist_720(std::min(prof.occluded_max_dist_720, hot.solid_one_nudge_max_dist_720)),
       eff_v037_require_real_fish(prof.require_real_fish_obs_for_occluded),
       eff_v037_release_max_drift_720(prof.release_max_drift_720),
       eff_v037_nudge_settle_s(prof.nudge_settle_s),
-      eff_v037_release_max_dist_720(prof.release_max_dist_720),
+      eff_v037_release_max_dist_720(std::min(prof.release_max_dist_720, hot.solid_one_nudge_max_dist_720)),
       eff_v037_micro_sweep_step_720(prof.micro_sweep_step_720),
       eff_loop_sleep_s(prof.loop_sleep_s),
       cast_pt(ctx_in.mapper->cast_stick_center()),
@@ -763,14 +763,61 @@ AimCastOutcome AimSession::run() {
     }
 
     if (authorize_release && ctx.should_stop()) return make_cancelled(AimCastStatus::Stopped);
-    down_ts = ctx.clock->now_s();
-    if (!ctx.touch->down(0, cast_pt.x, cast_pt.y)) {
+    auto frame_is_non_solid_live = [](const ImageView& fv) noexcept -> bool {
+        if (fv.empty() || fv.width() < 16 || fv.height() < 16 || fv.channels() < 3) {
+            return false;
+        }
+        const std::uint8_t* p0 = fv.row(fv.height() / 5) + (fv.width() / 5) * fv.channels();
+        const int b0 = p0[0];
+        const int g0 = p0[1];
+        const int r0 = p0[2];
+        for (int gy = 1; gy <= 4; ++gy) {
+            const int y = (fv.height() * gy) / 5;
+            const std::uint8_t* row = fv.row(y);
+            for (int gx = 1; gx <= 4; ++gx) {
+                const int x = (fv.width() * gx) / 5;
+                const std::uint8_t* px = row + x * fv.channels();
+                if (std::abs(static_cast<int>(px[0]) - b0) +
+                        std::abs(static_cast<int>(px[1]) - g0) +
+                        std::abs(static_cast<int>(px[2]) - r0) >= 18) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    bool cast_down_ok = false;
+    for (int attempt = 1; ; ++attempt) {
+        down_ts = ctx.clock->now_s();
+        if (ctx.touch->down(0, cast_pt.x, cast_pt.y)) {
+            cast_down_ok = true;
+            break;
+        }
+        if (!should_retry_transient_aim_touch_down(attempt, ctx.should_stop()) || ctx.frames == nullptr) {
+            break;
+        }
+        // 单帧短暂黑屏容忍窗（SINGLE_SOLID_TOLERATED）会短暂拒绝 touchDown；
+        // 先退避 120ms 并补抓 1 帧刷新 StaleFrameGuard 健康态，仅在确认画面已恢复非纯色活帧时才重试，
+        // 若仍为纯色冻帧或后端硬拒触控则立刻止损（严守 B2 单次 down 契约）。
+        ctx.clock->sleep_s(kAimTransientTouchDownBackoffS);
+        if (ctx.should_stop()) {
+            break;
+        }
+        const auto refresh_cap = ctx.frames->capture();
+        if (!refresh_cap.ok() || !frame_is_non_solid_live(refresh_cap.value.view())) {
+            break;
+        }
+    }
+    if (!cast_down_ok) {
         return make_cancelled(ctx.should_stop() ? AimCastStatus::Stopped : AimCastStatus::Cancelled);
     }
-    const double base_hold_s = prof.fast_damped_first_jump
-        ? std::clamp(hot.cast_hold_before_drag_s, 0.14, 0.35)
-        : kCastHoldBeforeDragS;
-    ctx.clock->sleep_s(std::max(base_hold_s, std::clamp(fallback_hold_s, base_hold_s, 0.35)));
+    // 4.0 / v037 快速阻尼瞄准直接采信 cast_hold_before_drag_s（不再被无模板兜底参数 fallback_hold_s 强行抬高至 200-350ms）；
+    // 传统经典路径保持 kCastHoldBeforeDragS 下限兼容既有校准单测。
+    if (prof.fast_damped_first_jump) {
+        ctx.clock->sleep_s(std::clamp(hot.cast_hold_before_drag_s, 0.11, 0.35));
+    } else {
+        ctx.clock->sleep_s(std::max(kCastHoldBeforeDragS, std::clamp(fallback_hold_s, kCastHoldBeforeDragS, 0.35)));
+    }
 
     started = ctx.clock->now_s();
     last_stamina_ocr_t = started - 1.0;

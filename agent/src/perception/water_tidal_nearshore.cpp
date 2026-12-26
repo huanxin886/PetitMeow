@@ -323,6 +323,10 @@ void detect_connected_tidal_flat(const ImageView& small,
 
     const int tidal_px = count_nonzero(tidal_clean.view());
     if (tidal_px <= 0) {
+        if (has_ocean_already) {
+            detect_cross_lighting_connected_tidal_flat(small, hsv, valid, obs_valid, total_valid, obs_total_valid,
+                                                       has_ocean_mask, has_pier_mask, allow_nav_merge, out);
+        }
         return;
     }
 
@@ -351,10 +355,13 @@ void detect_connected_tidal_flat(const ImageView& small,
 
     out.tidal_mask_small = std::move(tidal_clean);
     // ONNX 路径下若仅为普通干沙滩旁的一条窄青浪带（脚下未踏滩且无大片连通海藻浅滩），
-    // 保留 tidal_mask_small 供草地统计剔除浅水，但避免虚高 tidal_ratio 误触发干沙滩侧的浅滩拉回。
+    // 先尝试跨光照浅滩补检（仅非晴天光照生效），否则保留 tidal_mask_small 供草地统计剔除浅水并保持 tidal_ratio=0。
     if (allow_nav_merge || on_flat || grown_flat_ratio >= 0.05) {
         out.tidal_ratio = full_tidal_ratio;
         out.on_tidal_flat = on_flat;
+    } else if (has_ocean_already && full_tidal_ratio < 0.06) {
+        detect_cross_lighting_connected_tidal_flat(small, hsv, valid, obs_valid, total_valid, obs_total_valid,
+                                                   has_ocean_mask, has_pier_mask, allow_nav_merge, out);
     }
 
     if (allow_nav_merge && out.raw_deep_ocean_ratio < 0.03 && !out.on_tidal_flat) {

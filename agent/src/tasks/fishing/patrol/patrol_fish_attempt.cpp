@@ -136,7 +136,8 @@ FishAttemptResult attempt_fish_with_stamina_retry(
     const std::function<void()>& refresh_aim_cache_fn,
     const std::function<Image(const ImageView&)>& approach_water_mask_fn,
     fishing_core::PatrolSessionStats* session_stats,
-    std::optional<double> initial_body_heading_screen_deg) {
+    std::optional<double> initial_body_heading_screen_deg,
+    const LocalFishDetectFn& local_aim_detect_fn) {
     const CastStrategyProfile prof = resolve_effective_cast_strategy_profile(cfg.cast_strategy, ctx.resolver);
     // 进抛竿前强制释放任何残留镜头按住，防止 contact 1 与抛竿 contact 0 并发抢占。
     stick.release_camera(TouchReleaseReason::Interact);
@@ -223,6 +224,9 @@ FishAttemptResult attempt_fish_with_stamina_retry(
                 /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/true);
             tracked_body_heading_deg = pre_align.new_body_heading_screen_deg;
             if (pre_align.aligned_pushed && live_detect_fn && ctx.frames && !ctx.should_stop()) {
+                if (refresh_aim_cache_fn) {
+                    refresh_aim_cache_fn();
+                }
                 if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
                     const auto fresh = live_detect_fn(fc.value.view());
                     const double s_pa = std::max(0.25, ctx.mapper->scale());
@@ -233,10 +237,49 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             }
         }
         const double eff_max_aim_s = prof.fast_damped_first_jump ? 2.8 : 5.5;
+        // 0.3.7 极速精准严格遵循热配置 cast_hold_before_drag_s（默认 0.22s），避免硬编码 0.35s 覆盖掉 130ms 起手加速；
+        // 同时为海岸巡逻安装收紧版 ScopedPondHotTuningProfile：海鱼持续游动，实测 <=30px 放竿 100% 秒咬，
+        // 而 43~50px 零微调外缘放竿易在 0.35s 落钩期被游离导致 10s 空竿超时，迫使 >28px 先花 ~0.18s 收心 1 拍再松手（零影响鱼塘）。
+        const auto tuning_prof = load_fishing_tuning_profile(ctx.resolver);
+        PondHotTuningProfile coastal_hot =
+            (tuning_prof != nullptr && tuning_prof->has_data)
+                ? tuning_prof->pond_hot_tuning
+                : PondHotTuningProfile{};
+        // 海岸极速首跳参数（对齐 Shared 4.0 1d0abf5b，零影响鱼塘、零依赖外部调试覆盖文件）：
+        // 抬高首跳阻尼至 0.94 + 收紧在途防重发窗至 0.10s + 起手按压降至 0.15s，每竿瞄准再省 ~0.4–0.6s。
+        coastal_hot.cast_hold_before_drag_s = std::min(coastal_hot.cast_hold_before_drag_s, 0.15);
+        coastal_hot.first_jump_frac_override = std::max(coastal_hot.first_jump_frac_override, 0.94);
+        coastal_hot.v040_inflight_fresh_s = (coastal_hot.v040_inflight_fresh_s > 0.0)
+            ? std::min(coastal_hot.v040_inflight_fresh_s, 0.10)
+            : 0.10;
+        double eff_hold_before_drag_s = 0.35;
+        if (prof.fast_damped_first_jump) {
+            eff_hold_before_drag_s = std::clamp(coastal_hot.cast_hold_before_drag_s, 0.11, 0.35);
+        }
+        coastal_hot.solid_zero_nudge_max_dist_720 = std::min(coastal_hot.solid_zero_nudge_max_dist_720, 28.0);
+        coastal_hot.solid_zero_nudge_low_conf_dist_720 = std::min(coastal_hot.solid_zero_nudge_low_conf_dist_720, 22.0);
+        coastal_hot.solid_zero_nudge_max_dy_720 = std::min(coastal_hot.solid_zero_nudge_max_dy_720, 18.0);
+        coastal_hot.solid_one_nudge_max_dist_720 = std::min(coastal_hot.solid_one_nudge_max_dist_720, 36.0);
+        coastal_hot.solid_wide_max_dist_720 = std::min(coastal_hot.solid_wide_max_dist_720, 40.0);
+        // 海岸模式抬高普通鱼黄波确认窗（0.14s / 0.28s）：
+        // RMX3888 实测咬钩黄钩残影可持续 ~165ms，默认 0.13s 兜底窗会让拉线鱼单帧误锁普通鱼连点；
+        // 要求 0.14~0.28s 内连续 2 帧确认，既零拖慢真普通鱼又杜绝拉线鱼早判误锁（零影响鱼塘）。
+        coastal_hot.reel_confirm_min_s = std::max(coastal_hot.reel_confirm_min_s, 0.14);
+        coastal_hot.reel_confirm_fallback_s = std::max(coastal_hot.reel_confirm_fallback_s, 0.28);
+        std::optional<Point> coastal_feet;
+        if (!canal_mask_small.empty() && ctx.mapper != nullptr) {
+            const Rect safe_f = ctx.mapper->safe_rect();
+            const double s_f = std::max(0.25, ctx.mapper->scale());
+            coastal_feet = Point{
+                static_cast<int>(std::lround(static_cast<double>(safe_f.x) + static_cast<double>(safe_f.w) * 0.5)),
+                static_cast<int>(std::lround(static_cast<double>(safe_f.y) + 420.0 * s_f))
+            };
+        }
+        ScopedPondHotTuningProfile coastal_hot_scope(&coastal_hot);
         const AimCastOutcome ar = aim_and_cast_reticle_guarded(
-            ctx, {target.cx, target.cy}, 0.35, eff_max_aim_s, strict_hit, cancel_down,
+            ctx, {target.cx, target.cy}, eff_hold_before_drag_s, eff_max_aim_s, strict_hit, cancel_down,
             side, guard_competitor, canal_mask_small, live_detect_fn, init_vel, cfg.cast_strategy,
-            {}, {}, cfg.use_onnx);
+            local_aim_detect_fn, {}, cfg.use_onnx, coastal_feet);
         if (ar.status == AimCastStatus::Stopped || ctx.should_stop()) {
             fishing_timing.finish(RouteResult::Cancelled);
             return FishAttemptResult::Aborted;

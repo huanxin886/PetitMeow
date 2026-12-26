@@ -181,8 +181,47 @@ void test_pr896_pr905_pr983_pr793() {
           "unready food_vision vetoes skip");
     check(!petit::should_run_aim_stamina_ocr(petit::CastStrategy::FlickCast, true, true, true, false, true, 2, 0, 1.0),
           "flick_cast skips OCR after reticle_ever_seen");
+    check(!petit::should_run_aim_stamina_ocr(petit::CastStrategy::V040Adaptive, true, true, true, false, true, 2, 0, 1.0),
+          "v040_adaptive skips OCR after reticle_ever_seen when food_vision healthy");
+    check(!petit::should_run_aim_stamina_ocr(petit::CastStrategy::V040Adaptive, false, true, true, false, true, 2, 0, 1.0),
+          "v040_adaptive skips frame1-2 fade-in OCR when food_vision healthy");
+    check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::V040Adaptive, false, true, true, false, true, 3, 0, 1.0),
+          "v040_adaptive still runs fallback OCR when reticle missing for >=3 frames");
+    check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::V040Adaptive, true, true, true, true, true, 0, 0, 1.0),
+          "v040_adaptive always runs OCR immediately on center toast pill");
+    check(!petit::should_trigger_aim_toast_pill_ocr(true, true, false, 0, true),
+          "frame-1 reticle fade-in (None, none_streak=0) suppresses false toast pill OCR when stamina healthy");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, true, false, 1, true),
+          "frame-2 missing reticle (None, none_streak>=1) allows toast pill OCR for reject toast");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, false, true, 0, true),
+          "red reticle always allows toast pill OCR");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, false, false, 0, false),
+          "unhealthy stamina always allows toast pill OCR even when reticle visible");
+    check(!petit::should_trigger_aim_toast_pill_ocr(true, false, false, 0, true),
+          "visible Hit/Miss reticle with healthy stamina suppresses false toast pill OCR");
+    check(!petit::should_trigger_aim_toast_pill_ocr(false, true, true, 5, false),
+          "absent toast pill never triggers pill OCR");
+    check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::V037FastPrecise, true, true, true, false, false, 1, 0, 1.0),
+          "v037 runs OCR when stamina unhealthy");
     check(petit::should_run_aim_stamina_ocr(petit::CastStrategy::CenterRecheck, true, true, true, false, true, 2, 0, 1.0),
           "non-flick keeps OCR check");
+    // Wave 10 / Shared 4.0 aim toast-pill Frame-1 fade-in guard
+    check(!petit::should_trigger_aim_toast_pill_ocr(false, false, false, false, false, 5),
+          "no toast pill never triggers pill OCR");
+    check(!petit::should_trigger_aim_toast_pill_ocr(true, true, false, true, true, 0),
+          "visible healthy reticle suppresses white-ring toast pill false positive");
+    check(!petit::should_trigger_aim_toast_pill_ocr(true, false, false, true, false, 0),
+          "frame-1 fade-in with healthy stamina suppresses splash toast pill false positive");
+    check(!petit::should_trigger_aim_toast_pill_ocr(true, false, false, true, false, 1),
+          "frame-2 fade-in with healthy stamina suppresses splash toast pill false positive");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, false, false, true, false, 2),
+          "missing reticle for >=2 prior frames allows toast pill OCR fallback");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, false, false, true, true, 0),
+          "sudden reticle loss after seen allows toast pill OCR immediately");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, false, true, true, true, 0),
+          "red reticle always allows toast pill OCR");
+    check(petit::should_trigger_aim_toast_pill_ocr(true, true, false, false, true, 0),
+          "unhealthy stamina always allows toast pill OCR");
     check(std::abs(petit::resolve_recenter_min_offset_720(petit::CastStrategy::FlickCast, 0) - 23.0) < 1e-6,
           "flick_cast 1st recenter 23px");
     check(std::abs(petit::resolve_recenter_min_offset_720(petit::CastStrategy::FlickCast, 1) - 25.0) < 1e-6,

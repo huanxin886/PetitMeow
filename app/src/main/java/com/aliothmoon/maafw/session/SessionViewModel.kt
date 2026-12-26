@@ -340,13 +340,14 @@ class SessionViewModel(
         viewModelScope.launch {
             focusDispatcher.resolved.collect { focus -> dispatchFocus(focus) }
         }
-        // P4: 同步 App 全局危险性设置（预览稳帧/补帧）到特权端；非特权后端强制归零 OFF
+        // P4: 同步 App 全局危险性设置（预览稳帧/补帧）到特权端；非特权后端或已关闭实时预览时强制归零 OFF
         viewModelScope.launch {
             combine(
                 appSettings.previewSmoothnessMode,
+                appSettings.disableLivePreview,
                 permissionGateway.state.map { it.configuredBackend.isPrivileged }.distinctUntilChanged(),
-            ) { mode, privileged ->
-                if (privileged) mode else PreviewSmoothnessMode.OFF
+            ) { mode, previewDisabled, privileged ->
+                if (privileged && !previewDisabled) mode else PreviewSmoothnessMode.OFF
             }.distinctUntilChanged().collect { effectiveRequested ->
                 previewPort.setPreviewSmoothnessMode(effectiveRequested.nativeMode)
                 if (effectiveRequested == PreviewSmoothnessMode.OFF) {
@@ -354,16 +355,17 @@ class SessionViewModel(
                 }
             }
         }
-        // P4: 同步温控（42°C 降级 / 45°C 强制回退 OFF）与 PiP/隐藏守卫到特权端
+        // P4: 同步温控（42°C 降级 / 45°C 强制回退 OFF）与 PiP/隐藏/关闭预览守卫到特权端
         viewModelScope.launch {
             combine(
                 LiveThermalStatusBus.state,
                 _previewPipOrHidden,
-            ) { thermal, pipOrHidden ->
+                appSettings.disableLivePreview,
+            ) { thermal, pipOrHidden, previewDisabled ->
                 val throttle = thermal.tier == ThermalTier.THROTTLE ||
                     thermal.tier == ThermalTier.CRITICAL_PAUSE
                 val critical = thermal.tier == ThermalTier.CRITICAL_PAUSE
-                Triple(throttle, critical, pipOrHidden)
+                Triple(throttle, critical, pipOrHidden || previewDisabled)
             }.distinctUntilChanged().collect { (throttle, critical, pipOrHidden) ->
                 previewPort.setPreviewGuardState(
                     thermalThrottle = throttle,
@@ -373,12 +375,15 @@ class SessionViewModel(
                 )
             }
         }
-        // 仅在启用稳帧/补帧且特权后端就绪时每秒拉取一次原生状态，供双态 FPS 角标如实显示
+        // 仅在启用稳帧/补帧、未关闭实时预览且特权后端就绪时每秒拉取一次原生状态，供双态 FPS 角标如实显示
         viewModelScope.launch {
             combine(
                 appSettings.previewSmoothnessMode,
+                appSettings.disableLivePreview,
                 permissionGateway.state.map { it.configuredBackend.isPrivileged }.distinctUntilChanged(),
-            ) { mode, privileged -> privileged && mode != PreviewSmoothnessMode.OFF }
+            ) { mode, previewDisabled, privileged ->
+                privileged && !previewDisabled && mode != PreviewSmoothnessMode.OFF
+            }
                 .distinctUntilChanged()
                 .collectLatest { shouldPoll ->
                     if (!shouldPoll) {
@@ -674,8 +679,12 @@ class SessionViewModel(
             SessionIntent.DismissDeviceConfigWarning -> startPrecheckHelper.dismissDeviceConfigWarning()
             SessionIntent.Stop -> startPrecheckHelper.stop()
 
-            // 不走 guarded：预览与配置写入无关，运行中反而更需要它
-            is SessionIntent.AttachPreviewSurface -> previewPort.attachSurface(intent.surface)
+            // 不走 guarded：预览与配置写入无关，运行中反而更需要它；但实验性关闭实时预览时拒挂 Surface
+            is SessionIntent.AttachPreviewSurface -> {
+                if (!appSettings.disableLivePreview.value) {
+                    previewPort.attachSurface(intent.surface)
+                }
+            }
             SessionIntent.DetachPreviewSurface -> {
                 previewTouchDispatcher.clearActiveContacts()
                 previewPort.detachSurface()

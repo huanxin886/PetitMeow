@@ -230,6 +230,12 @@ internal class RemotePreviewSessionCoordinator(
 
     fun setMonitorSurface(surface: Surface?) {
         val attached = surface != null
+        if (surface != null && destroyed.get()) {
+            // 销毁态拒绝挂载新预览 Surface，避免在 shutdownPreview() 后重启原生渲染线程
+            runCatching { surface.release() }
+                .onFailure { Ln.w("$tag: release ignored preview surface proxy failed: ${it.message}") }
+            return
+        }
         Ln.i("$tag: setMonitorSurface($attached)")
         try {
             setPreviewSurfaceNative(surface)

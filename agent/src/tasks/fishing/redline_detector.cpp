@@ -1356,12 +1356,15 @@ void RedLinePulser::reset() {
     yellow_preempt_active_ = false;
     saw_line_evidence_ = false;
     missed_prev_ = false;
+    last_evidence_level_ = LineTensionLevel::None;
     clear_streak_ = 0;
     safe_streak_ = 0;
     round_count_ = 1;
     red_since_s_.reset();
     yellow_since_s_.reset();
     last_evidence_s_.reset();
+    lost_since_s_.reset();
+    lost_next_tap_at_ = 0.0;
     next_tap_at_ = 0.0;
     last_event_s_ = -1e9;
     red_event_count_ = 0;
@@ -1449,10 +1452,10 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
     const double now_s = input.now_s;
     const bool has_evidence = input.has_line_evidence && input.level != LineTensionLevel::None;
 
-    // 1. 失线/水花遮挡分支（对照 IFishingTensionAlgorithm.cs:53-65）：
-    //    - 失线绝不可计作安全确认帧（safe_streak 清零），且严禁解除 red_latched 或重置 red_since；
-    //    - 若已处于红线恢复或早红防抖锁，立即松手保护；
-    //    - 若本轮曾观测到有效鱼线且连续失线或超时 >= missing_line_release_s，同样松手保护。
+    // 1. 失线/水花遮挡分支（兼顾瞬态保护与防 0% 占空比死锁）：
+    //    - 失线绝不可计作安全确认帧（safe_streak 清零），且瞬态失线绝不解除早红宽限计时；
+    //    - 移动端画质压缩/水花/暗光下 Tier 1 易掉线，而 Tier 2 严格红线安全网每帧仍在巡检，
+    //      因此严禁在任何失线分支陷入永久 0% 占空比纯松手（修复 2c1f74dc「拉半天拉不起来」回归）。
     if (!has_evidence) {
         safe_streak_ = 0;
         clear_streak_ = 0;
@@ -1461,14 +1464,81 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
             saw_line_evidence_ &&
             (missed_prev_ || !last_evidence_s_.has_value() ||
              (now_s - *last_evidence_s_) + 1e-9 >= tension_cfg_.missing_line_release_s);
-        const bool must_release = in_red_mode_ || red_latched_ || lost_after_evidence;
         missed_prev_ = true;
-        return must_release ? PulseAction::ReleaseAndWait : PulseAction::HoldContinuous;
+        if (!lost_since_s_.has_value()) {
+            lost_since_s_ = now_s;
+        }
+        const double lost_dur_s = std::max(0.0, now_s - *lost_since_s_);
+
+        // 1a. 红线/预泄压恢复态中失线：首帧瞬态仍松手保护；持续失线到达节拍则照常 PulseTapNow，
+        //     若连续 >=0.90s 无任何红线证据则自动解锁恢复满拉，防止暗水花锁死 0% 占空比。
+        if (in_red_mode_) {
+            if (lost_dur_s >= 0.90) {
+                in_red_mode_ = false;
+                red_latched_ = false;
+                yellow_preempt_active_ = false;
+                saw_line_evidence_ = false;
+                last_evidence_level_ = LineTensionLevel::None;
+                red_since_s_.reset();
+                lost_since_s_.reset();
+                lost_next_tap_at_ = 0.0;
+                ++round_count_;
+                return PulseAction::HoldContinuous;
+            }
+            if (lost_dur_s + 1e-9 >= std::max(0.02, cap_.red_release_s) && now_s + 1e-9 >= next_tap_at_) {
+                next_tap_at_ = now_s + std::max(0.02, pulse_duration_s()) + std::max(0.02, cap_.red_release_s);
+                return PulseAction::PulseTapNow;
+            }
+            return PulseAction::ReleaseAndWait;
+        }
+
+        // 1b. 早红防抖锁（未入恢复态）遭遇失线：瞬态 (<0.15s) 严守原逻辑松手且不重置 red_since_s_；
+        //     持续失线 >=0.45s 且无严格红线命中时自动解陈旧锁，中间窗口按脉冲点放维持拉鱼。
+        if (red_latched_) {
+            if (lost_dur_s >= 0.45) {
+                red_latched_ = false;
+                saw_line_evidence_ = false;
+                last_evidence_level_ = LineTensionLevel::None;
+                red_since_s_.reset();
+                lost_since_s_.reset();
+                lost_next_tap_at_ = 0.0;
+                return PulseAction::HoldContinuous;
+            }
+            if (lost_dur_s >= 0.15 && now_s + 1e-9 >= next_tap_at_) {
+                next_tap_at_ = now_s + std::max(0.02, pulse_duration_s()) + std::max(0.02, cap_.red_release_s);
+                return PulseAction::PulseTapNow;
+            }
+            return PulseAction::ReleaseAndWait;
+        }
+
+        // 1c. 非红态失线：首次触发 lost_after_evidence 保留 1 拍短松手防抖（red_release_s）；
+        //     随后若失线前为安全白线且持续无红线 >=0.12s 立即恢复满拉；若失线前为黄线则脉冲点放并在 >=0.50s 恢复满拉。
+        if (!lost_after_evidence) {
+            return PulseAction::HoldContinuous;
+        }
+        if (lost_next_tap_at_ <= 0.0) {
+            lost_next_tap_at_ = now_s + std::max(0.02, cap_.red_release_s);
+            return PulseAction::ReleaseAndWait;
+        }
+        if (last_evidence_level_ == LineTensionLevel::WhiteSafe && lost_dur_s >= 0.12) {
+            return PulseAction::HoldContinuous;
+        }
+        if (lost_dur_s >= 0.50) {
+            return PulseAction::HoldContinuous;
+        }
+        if (now_s + 1e-9 >= lost_next_tap_at_) {
+            lost_next_tap_at_ = now_s + std::max(0.02, pulse_duration_s()) + std::max(0.02, cap_.red_release_s);
+            return PulseAction::PulseTapNow;
+        }
+        return PulseAction::ReleaseAndWait;
     }
 
     saw_line_evidence_ = true;
     missed_prev_ = false;
     last_evidence_s_ = now_s;
+    last_evidence_level_ = input.level;
+    lost_since_s_.reset();
+    lost_next_tap_at_ = 0.0;
 
     if (input.level == LineTensionLevel::YellowCaution) {
         if (!yellow_since_s_.has_value()) {

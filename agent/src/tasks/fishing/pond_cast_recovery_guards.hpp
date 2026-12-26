@@ -1,12 +1,15 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 #include <optional>
 #include <string_view>
 #include <vector>
 
+#include "petit/image.hpp"
 #include "aim/aim_r24_guards.hpp"
 #include "pond_cast_reach.hpp"
 
@@ -83,6 +86,7 @@ struct PondPreCastTurnInput {
     double large_turn_dur_s = 0.160;
     double settle_s = 0.040;
     double fish_dy_720 = 0.0;
+    double skip_turn_max_deg = 12.0;
 };
 
 struct PondPreCastTurnPlan {
@@ -105,10 +109,11 @@ struct PondPreCastTurnPlan {
     plan.turn_diff_deg = diff_rad * (180.0 / std::numbers::pi);
     const double abs_diff = std::abs(plan.turn_diff_deg);
 
-    if (in.last_cast_released_here && abs_diff <= 15.0) {
+    const double skip_deg = std::clamp(in.skip_turn_max_deg, 12.0, 50.0);
+    if (in.last_cast_released_here && abs_diff <= std::max(15.0, skip_deg)) {
         return plan;
     }
-    if (abs_diff <= 12.0 && std::isfinite(in.last_move_angle)) {
+    if (abs_diff <= skip_deg && std::isfinite(in.last_move_angle)) {
         return plan;
     }
 
@@ -120,7 +125,7 @@ struct PondPreCastTurnPlan {
 
     const double base_mag = std::clamp(in.base_mag, 0.35, 0.85);
     const double min_mag = std::clamp(in.min_turn_mag, 0.40, 0.85);
-    const double large_dur = std::clamp(in.large_turn_dur_s, 0.12, 0.28);
+    const double large_dur = std::clamp(in.large_turn_dur_s, 0.08, 0.28);
     const double base_settle = std::clamp(in.settle_s, 0.02, 0.16);
 
     if (abs_diff > 65.0) {
@@ -129,12 +134,12 @@ struct PondPreCastTurnPlan {
         plan.settle_s = base_settle;
     } else if (abs_diff > 35.0) {
         plan.turn_mag = std::clamp(std::max(base_mag, min_mag + 0.02), 0.45, 0.68);
-        plan.turn_dur_s = std::clamp(large_dur * 0.875, 0.115, large_dur);
-        plan.settle_s = std::clamp(base_settle * 0.85, 0.025, 0.12);
+        plan.turn_dur_s = std::clamp(large_dur * 0.875, 0.075, large_dur);
+        plan.settle_s = std::clamp(base_settle * 0.85, 0.020, 0.12);
     } else {
         plan.turn_mag = std::clamp(std::max(base_mag, min_mag), 0.42, 0.64);
-        plan.turn_dur_s = std::clamp(large_dur * 0.75, 0.105, large_dur);
-        plan.settle_s = std::clamp(base_settle * 0.75, 0.025, 0.10);
+        plan.turn_dur_s = std::clamp(large_dur * 0.75, 0.070, large_dur);
+        plan.settle_s = std::clamp(base_settle * 0.75, 0.020, 0.10);
     }
 
     const double near_feet_cap_dist_720 = (in.fish_dy_720 > 35.0) ? 170.0 : 130.0;
@@ -417,6 +422,12 @@ enum class PondBypassStepMode {
            has_valid_cached_scene && same_frame_size && !need_water_cam_realign;
 }
 
+// 瞄准取消后是否允许原地连钓复用缓存场景（Shift Left 纯函数）：
+// 若取消阶段已执行移步脱困/绕角/靠岸位移，角色位置与水域掩膜已失效，严禁复用旧场景。
+[[nodiscard]] inline bool should_chain_after_aim_cancel(bool recovery_walked) noexcept {
+    return !recovery_walked;
+}
+
 // 多核设备分割前预刹与钓后复扫 ONNX 鱼影门控（Shift Left 纯函数）：
 // 必须以 allow_parallel 为门控，单核低配设备自动回退轻量 CV 兜底。
 [[nodiscard]] inline bool should_use_onnx_pre_seg_fish_check(
@@ -489,6 +500,233 @@ struct PondLocalSyncCandidate {
         return std::nullopt;
     }
     return find_best(/*require_same_gold=*/false);
+}
+
+// 低纹理直道纯陆地帧差推进检验（Shift Left 纯函数）：
+// 夜间/雪地纯色砖道上直线疾跑时，白线最近点与航向均不变且 VO 易报 LowTexture；
+// 在中景地面带（x∈[18%,82%], y∈[18%,84%]）剔除角色自身框与水体掩膜像素，计算纯陆地 Rec.601 亮度 MAD：
+// - 真卡路缘时，即便水波荡漾或角色原地呼吸，纯陆地像素几乎静止（MAD < 1.2），正常累计绕障脱困；
+// - 直线推进时，石坎砖缝、草边与光影整体滚动（MAD >= 2.8），确认推进并清零低纹理误绕障计数。
+constexpr double kPondLowTextureDryGroundProgressMad = 2.8;
+
+[[nodiscard]] inline double compute_pond_dry_ground_motion_mad(
+    const ImageView& prev,
+    const ImageView& cur,
+    const ImageView& water_mask = {}) noexcept {
+    if (prev.empty() || cur.empty() ||
+        prev.width() != cur.width() || prev.height() != cur.height() ||
+        prev.channels() != cur.channels() || prev.channels() <= 0) {
+        return -1.0;
+    }
+    const int w = prev.width();
+    const int h = prev.height();
+    const int ch = prev.channels();
+    const int x0 = (w * 18) / 100;
+    const int x1 = (w * 82) / 100;
+    const int y0 = (h * 18) / 100;
+    const int y1 = (h * 84) / 100;
+    const int ax0 = (w * 42) / 100;
+    const int ax1 = (w * 58) / 100;
+    const int ay0 = (h * 36) / 100;
+    const int ay1 = (h * 64) / 100;
+    const bool use_mask = !water_mask.empty() && water_mask.channels() == 1 &&
+                          water_mask.width() > 0 && water_mask.height() > 0;
+    const int mw = use_mask ? water_mask.width() : 0;
+    const int mh = use_mask ? water_mask.height() : 0;
+    constexpr int kStep = 4;
+    std::int64_t diff_sum = 0;
+    std::int64_t sample_cnt = 0;
+    for (int y = y0; y < y1; y += kStep) {
+        const auto* prow = prev.row(y);
+        const auto* crow = cur.row(y);
+        const std::uint8_t* mrow = nullptr;
+        if (use_mask) {
+            const int my = std::clamp((y * mh) / h, 0, mh - 1);
+            mrow = water_mask.row(my);
+        }
+        const bool in_ay = (y >= ay0 && y <= ay1);
+        for (int x = x0; x < x1; x += kStep) {
+            if (in_ay && x >= ax0 && x <= ax1) {
+                continue;
+            }
+            if (use_mask) {
+                const int mx = std::clamp((x * mw) / w, 0, mw - 1);
+                if (mrow[mx] > 0u) {
+                    continue;
+                }
+            }
+            int yp = 0;
+            int yc = 0;
+            const int off = x * ch;
+            if (ch >= 3) {
+                yp = (29 * static_cast<int>(prow[off]) + 150 * static_cast<int>(prow[off + 1]) +
+                      77 * static_cast<int>(prow[off + 2])) >> 8;
+                yc = (29 * static_cast<int>(crow[off]) + 150 * static_cast<int>(crow[off + 1]) +
+                      77 * static_cast<int>(crow[off + 2])) >> 8;
+            } else {
+                yp = static_cast<int>(prow[off]);
+                yc = static_cast<int>(crow[off]);
+            }
+            diff_sum += std::abs(yc - yp);
+            ++sample_cnt;
+        }
+    }
+    if (sample_cnt < 40) {
+        return -1.0;
+    }
+    return static_cast<double>(diff_sum) / static_cast<double>(sample_cnt);
+}
+
+[[nodiscard]] inline bool pond_low_texture_dry_ground_progressed(double dry_mad) noexcept {
+    return std::isfinite(dry_mad) && dry_mad >= kPondLowTextureDryGroundProgressMad;
+}
+
+// 白线鱼塘 v037/v040 高吞吐运行态默认优化（Shift Left 单一真相源，完整对齐 Run 117/120 实测最优包络）：
+// 保持 PondHotTuningProfile{} 全局契约供海钓/河钓与通用单测不变，
+// 仅在白线鱼塘运行期对仍等于全局默认值的字段套用经实机验证的高吞吐参数；
+// 任何在 fishing.json / pond_tuning.json / inline_override 中显式定制的字段均严格保留不被覆盖。
+inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
+                                                   bool use_v7_fast_route) noexcept {
+    const PondHotTuningProfile def{};
+    auto upgrade_d = [&](double PondHotTuningProfile::*m, double fast_val) {
+        if (std::abs(hot.*m - def.*m) <= 1e-9) {
+            hot.*m = fast_val;
+        }
+    };
+    upgrade_d(&PondHotTuningProfile::cast_hold_before_drag_s, 0.12);
+    upgrade_d(&PondHotTuningProfile::first_jump_glide_guard_s, 0.28);
+    upgrade_d(&PondHotTuningProfile::first_jump_frac_override, 0.96);
+    upgrade_d(&PondHotTuningProfile::v040_inflight_fresh_s, 0.09);
+    upgrade_d(&PondHotTuningProfile::max_stick_radius_720, 430.0);
+    // 严格保留 Run 128 (42/42 零空竿, HIT AIM=995ms) 与 Run 129 (247.3/h) 实证最优零微调直放半径 50px；
+    // Run 140 A/B 证实压窄至 36px 会使 HIT AIM 恶化 +230ms/竿、vn 翻倍并诱发 r=149/217 虚线取消。
+    upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dist_720, 50.0);
+    upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dy_720, 32.0);
+    upgrade_d(&PondHotTuningProfile::solid_one_nudge_max_dist_720, 56.0);
+    upgrade_d(&PondHotTuningProfile::solid_wide_max_dist_720, 56.0);
+    upgrade_d(&PondHotTuningProfile::solid_edge_saturated_max_dist_720, 58.0);
+    upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 205.0);
+    upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 570.0);
+    // 保留 Run 129 (BEST 247.3/h) 95px 贴岸阈值；Run 140 实证 64px 会导致贴岸步暴涨至 23 次并频繁顶入凸起白墩触发绕障。
+    upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 95.0);
+    upgrade_d(&PondHotTuningProfile::reel_confirm_min_s, 0.08);
+    upgrade_d(&PondHotTuningProfile::reel_confirm_fallback_s, 0.10);
+    upgrade_d(&PondHotTuningProfile::reel_pulse_hold_ms, 38.0);
+    if (use_v7_fast_route && hot.nn_white_line_fast_path == def.nn_white_line_fast_path) {
+        hot.nn_white_line_fast_path = true;
+    }
+}
+
+// 沿线巡航短暂触控未确认（如 StaleFrameGuard 单帧黑/白屏 500ms 宽限窗内拦截 touchDown）的有界重试守卫：
+// 最多重试 3 次（每次退避 220ms，共 660ms 覆盖完整 500ms 帧健康刷新周期）；第 4 次仍失败说明通道真异常，立即停机。
+inline constexpr int kPondMaxTransientTouchRetries = 3;
+inline constexpr double kPondTransientTouchRetryBackoffS = 0.22;
+
+[[nodiscard]] inline bool should_retry_pond_cruise_touch_failure(
+    int consecutive_failures,
+    int max_retries = kPondMaxTransientTouchRetries) noexcept {
+    return consecutive_failures > 0 && consecutive_failures <= max_retries;
+}
+
+// 停滞自愈绕障微步的最小有效持杆时长（秒）：
+// 正交 ±90° 或背水 180° 绕障步的 turn_delta_deg 恒 >=40°，若不优先于 sharp_steering 分支，
+// 会被压扁至 sharp_bend_dur_s (0.08s，含斜坡仅 ~180ms 原地转体、零位移 vo_px=0) 导致 2.3s 内耗尽绕障预算误停。
+inline constexpr double kPondObstacleBypassStepSliceS = 0.28;
+
+[[nodiscard]] inline double resolve_pond_cruise_step_slice_s(bool guiding_back,
+                                                             bool bypass_step_active,
+                                                             bool sharp_steering,
+                                                             bool gentle_mode,
+                                                             double guide_back_slice_s,
+                                                             double sharp_bend_dur_s,
+                                                             double gentle_slice_s,
+                                                             double cruise_step_s,
+                                                             double sprint_dur_s) noexcept {
+    if (guiding_back) {
+        return guide_back_slice_s;
+    }
+    if (bypass_step_active) {
+        return std::max(kPondObstacleBypassStepSliceS, gentle_slice_s);
+    }
+    if (sharp_steering) {
+        return sharp_bend_dur_s;
+    }
+    if (gentle_mode) {
+        return gentle_slice_s;
+    }
+    return (cruise_step_s > 0.0) ? cruise_step_s : sprint_dur_s;
+}
+
+// 首竿限幅取消已重度耗时（如 red_ok=0 落水收竿烧掉 >=3.2s）时，跳过原地转正复钓止损（Shift Left 纯函数，Run 139 r=170 实证）：
+// 避免在首竿已耗 4.82s 后继续复钓同一受阻鱼再烧 3.93s（单鱼 9.08s）。
+inline constexpr double kPondHeavyClampCancelSkipRetryS = 3.2;
+
+[[nodiscard]] inline bool should_skip_clamp_retry_after_heavy_cancel(
+    double first_aim_elapsed_s,
+    double threshold_s = kPondHeavyClampCancelSkipRetryS) noexcept {
+    return std::isfinite(first_aim_elapsed_s) && first_aim_elapsed_s >= threshold_s;
+}
+
+// 红球早停后是否允许执行垂直贴岸补钓（Shift Left 纯函数，Run 140 r=56/117/137/224/246 实证）：
+// 若首竿前已执行过 shore_step_pushed 贴岸步进却仍触发红球，说明前方存在凸起石墩/堰坝转角/NPC 物理阻挡，
+// 再次贴岸只会在原地二次撞墙（5/5 失败并诱发绕障停滞），必须直接跳过贴岸补钓改为沿巡逻方向绕离。
+[[nodiscard]] inline bool should_allow_post_red_shore_retry(
+    bool is_corner_red,
+    bool shore_step_pushed) noexcept {
+    return !is_corner_red && !shore_step_pushed;
+}
+
+// 抛竿前垂直贴岸步进守卫（Shift Left 纯函数，Run 145 L32982->L33003 实证）：
+// 若刚刚在同一站位成功出竿连钓（last_cast_released_here==true），说明当前站位已证实可直接顺畅入水，
+// 跳过多余 470-570ms 贴岸步进避免重复浪费耗时或顶进石坎触发起手红球。
+[[nodiscard]] inline bool should_run_pre_cast_shore_approach(
+    bool aligned_pushed,
+    bool is_white_line,
+    bool water_valid,
+    double trigger_px_720,
+    bool last_cast_released_here) noexcept {
+    return !aligned_pushed && is_white_line && water_valid &&
+           (trigger_px_720 > 0.0) && !last_cast_released_here;
+}
+
+// 窄堤双侧邻水撤离候选角排序（Shift Left 纯函数）：
+// 先尝试真正远离水体/远离受阻角方向（away_water、180° 纯反向、±135° 后侧斜撤），
+// 最后才尝试 ±35° 轻偏前向角，杜绝顶死 90° 窄堤石角时候选 #0 继续斜顶同一石坎致 1 步即 Exhausted 误停。
+[[nodiscard]] inline std::array<double, 8> build_pond_backout_candidates(
+    double last_move_angle,
+    double away_water,
+    double pref_nudge) noexcept {
+    const double sign = (pref_nudge < 0.0) ? -1.0 : 1.0;
+    constexpr double kTwoPi = 2.0 * std::numbers::pi;
+    return {
+        away_water,
+        std::remainder(last_move_angle + std::numbers::pi, kTwoPi),
+        std::remainder(last_move_angle + sign * 2.35, kTwoPi),
+        std::remainder(last_move_angle - sign * 2.35, kTwoPi),
+        std::remainder(away_water + 0.55, kTwoPi),
+        std::remainder(away_water - 0.55, kTwoPi),
+        std::remainder(last_move_angle + sign * 0.61, kTwoPi),
+        std::remainder(last_move_angle - sign * 0.61, kTwoPi),
+    };
+}
+
+// 鱼塘实线遮挡放行复核距离解析器（Shift Left 纯函数，严守 Run 78 缩放坐标系隔离）：
+// 当浮漂正压鱼身遮挡致 auth_tol 内无直出鱼影时，若兜底 match_pond_fish_for_confirm 误匹配到远处邻鱼（如 d=216px），
+// 且本轮已进入缩放实瞄并新鲜观测到目标鱼（saw_live_fish=true，tracked 为实瞄坐标系），应取 min(fallback_same_dist, tracked_dist)，
+// 避免把 16px 正中实线强行拒放白烧 3.4s（Run 134 r=236）。
+[[nodiscard]] inline double resolve_pond_occluded_auth_dist(
+    bool same_within_auth_tol,
+    bool has_fallback_same,
+    double fallback_same_dist,
+    bool saw_live_fish,
+    double tracked_dist) noexcept {
+    if (same_within_auth_tol) {
+        return fallback_same_dist;
+    }
+    if (saw_live_fish) {
+        return has_fallback_same ? std::min(fallback_same_dist, tracked_dist) : tracked_dist;
+    }
+    return has_fallback_same ? fallback_same_dist : tracked_dist;
 }
 
 }  // namespace petit
