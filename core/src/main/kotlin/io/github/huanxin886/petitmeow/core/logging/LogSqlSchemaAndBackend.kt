@@ -37,6 +37,12 @@ interface StructuredSqliteLogBackend : SqliteLogBackend {
     fun upsertSessionSnapshot(snapshot: AuthoritativeRunSnapshot)
     fun queryUnclosedSessionSnapshots(excludeAppSessionId: String): List<AuthoritativeRunSnapshot>
     fun queryLatestSnapshot(executionId: String? = null, onlyFailed: Boolean = false): AuthoritativeRunSnapshot?
+
+    /** 裁剪已闭合会话快照，仅保留最新 [maxClosedRows] 条，绝不删除活跃态（PREPARING/RUNNING/STOPPING）快照。 */
+    fun pruneClosedSnapshotsBeyond(maxClosedRows: Int): Int = 0
+
+    /** 空闲阶段执行 `PRAGMA wal_checkpoint(TRUNCATE)` 截断 WAL 文件；未开库或被忙锁阻塞时返回 `false`。 */
+    fun checkpointWalTruncate(): Boolean = false
 }
 
 internal data class BuiltSqlQuery(
@@ -182,6 +188,27 @@ internal object LogSqlSchema {
         WHERE id NOT IN (
             SELECT id FROM structured_events ORDER BY critical DESC, id DESC LIMIT ?
         )
+    """
+
+    /** 统计已闭合会话快照数量（排除 PREPARING/RUNNING/STOPPING 活跃态），供裁剪前置只读短路。 */
+    const val COUNT_CLOSED_SNAPSHOTS_SQL: String = """
+        SELECT COUNT(*) FROM session_snapshots
+        WHERE session_phase NOT IN (?, ?, ?)
+    """
+
+    /**
+     * 裁剪已闭合会话快照，仅保留最新 N 条（按 updated_at_ms / snapshot_revision / snapshot_key 降序），
+     * 绝不删除 PREPARING/RUNNING/STOPPING 活跃快照；内外层均过滤活跃态以避免活跃行挤占保留名额，复用既有索引且不升表结构版本。
+     */
+    const val PRUNE_CLOSED_SNAPSHOTS_SQL: String = """
+        DELETE FROM session_snapshots
+        WHERE session_phase NOT IN (?, ?, ?)
+          AND snapshot_key NOT IN (
+              SELECT snapshot_key FROM session_snapshots
+              WHERE session_phase NOT IN (?, ?, ?)
+              ORDER BY updated_at_ms DESC, snapshot_revision DESC, snapshot_key DESC
+              LIMIT ?
+          )
     """
 
     fun buildSelect(filter: LogQueryFilter): BuiltSqlQuery {

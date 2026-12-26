@@ -34,6 +34,7 @@ object LogExportCollector {
     private val ROLLING_MARKERS = listOf(
         "/run/",
         "/debug/runs/",
+        "/debug/inspect/",
         "/focus/",
         "/manual/",
         "/logcat/",
@@ -57,7 +58,7 @@ object LogExportCollector {
 
     private const val MAAFW_LOG = "maafw.log"
 
-    private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg")
+    private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "bmp", "webp")
 
     /**
      * 一次导出怎么装：[required] 全带；[texts]、[shellBackups]、[errorShots] 依次各先占剩余预算的一半；

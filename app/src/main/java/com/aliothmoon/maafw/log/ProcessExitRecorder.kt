@@ -79,8 +79,10 @@ open class ProcessExitRecorder(
             val bytes = info.traceInputStream?.use { it.readAtMost(MAX_ANR_TRACE_BYTES) } ?: return
             if (bytes.isEmpty()) return
             val stamp = Instant.ofEpochMilli(info.timestamp).atZone(ZoneId.systemDefault()).format(FILE_STAMP)
-            val file = File(crashDir().apply { mkdirs() }, "anr_${stamp}_${info.pid}.txt")
+            val dir = crashDir().apply { mkdirs() }
+            val file = File(dir, "anr_${stamp}_${info.pid}.txt")
             file.writeBytes(bytes)
+            CrashHandler.pruneOld(dir)
             Timber.w("saved ANR trace (%d bytes) to %s", bytes.size, file.name)
         }.onFailure { Timber.w(it, "save ANR trace failed for pid %d", info.pid) }
     }

@@ -205,19 +205,50 @@ class AndroidSqliteLogBackend(
     }
 
     override fun pruneOldestBeyond(maxRows: Int): Int {
+        val safeMaxRows = maxRows.coerceAtLeast(0)
         val database = requireDb()
-        val before = countAll()
-        if (before <= maxRows) return 0
-        database.execSQL(LogSqlSchema.PRUNE_SQL, arrayOf(maxRows))
-        return (before - countAll()).coerceAtLeast(0)
+        if (countAll() <= safeMaxRows) return 0
+        // 用 executeUpdateDelete 直接返回删除行数，消除删除后的冗余第 2 次 COUNT(*)
+        return database.compileStatement(LogSqlSchema.PRUNE_SQL).use { stmt ->
+            stmt.bindLong(1, safeMaxRows.toLong())
+            stmt.executeUpdateDelete()
+        }
     }
 
     override fun pruneStructuredBeyond(maxRows: Int): Int {
+        val safeMaxRows = maxRows.coerceAtLeast(0)
         val database = requireDb()
-        val before = countStructured()
-        if (before <= maxRows) return 0
-        database.execSQL(LogSqlSchema.PRUNE_STRUCTURED_SQL, arrayOf(maxRows))
-        return (before - countStructured()).coerceAtLeast(0)
+        if (countStructured() <= safeMaxRows) return 0
+        // 用 executeUpdateDelete 直接返回删除行数，消除删除后的冗余第 2 次 COUNT(*)
+        return database.compileStatement(LogSqlSchema.PRUNE_STRUCTURED_SQL).use { stmt ->
+            stmt.bindLong(1, safeMaxRows.toLong())
+            stmt.executeUpdateDelete()
+        }
+    }
+
+    override fun pruneClosedSnapshotsBeyond(maxClosedRows: Int): Int {
+        val safeMaxRows = maxClosedRows.coerceAtLeast(0)
+        val database = requireDb()
+        if (countClosedSnapshots(database) <= safeMaxRows) return 0
+        return database.compileStatement(LogSqlSchema.PRUNE_CLOSED_SNAPSHOTS_SQL).use { stmt ->
+            stmt.bindString(1, SessionLifecyclePhase.PREPARING.name)
+            stmt.bindString(2, SessionLifecyclePhase.RUNNING.name)
+            stmt.bindString(3, SessionLifecyclePhase.STOPPING.name)
+            stmt.bindString(4, SessionLifecyclePhase.PREPARING.name)
+            stmt.bindString(5, SessionLifecyclePhase.RUNNING.name)
+            stmt.bindString(6, SessionLifecyclePhase.STOPPING.name)
+            stmt.bindLong(7, safeMaxRows.toLong())
+            stmt.executeUpdateDelete()
+        }
+    }
+
+    override fun checkpointWalTruncate(): Boolean {
+        val database = db ?: return false
+        if (!database.isOpen) return false
+        // Android SQLiteDatabase.execSQL 拒绝返回结果行的 PRAGMA，必须走 rawQuery 并核对 busy 列为 0
+        return database.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { cursor ->
+            cursor.moveToFirst() && cursor.getInt(0) == 0
+        }
     }
 
     override fun countAll(): Int {
@@ -310,6 +341,17 @@ class AndroidSqliteLogBackend(
 
     private fun queryUserVersion(database: SQLiteDatabase): Int {
         database.rawQuery("PRAGMA user_version", null).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
+    }
+
+    private fun countClosedSnapshots(database: SQLiteDatabase): Int {
+        val args = arrayOf(
+            SessionLifecyclePhase.PREPARING.name,
+            SessionLifecyclePhase.RUNNING.name,
+            SessionLifecyclePhase.STOPPING.name,
+        )
+        database.rawQuery(LogSqlSchema.COUNT_CLOSED_SNAPSHOTS_SQL, args).use { cursor ->
             return if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
     }

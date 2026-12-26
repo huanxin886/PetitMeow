@@ -1,9 +1,16 @@
 package io.github.huanxin886.petitmeow.core
 
 import io.github.huanxin886.petitmeow.core.logging.AndroidSqliteLogBackend
+import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.LogEvent
+import io.github.huanxin886.petitmeow.core.logging.LogQueryFilter
 import io.github.huanxin886.petitmeow.core.logging.LogSqlSchema
 import io.github.huanxin886.petitmeow.core.logging.SqliteDatabaseInitOps
+import io.github.huanxin886.petitmeow.core.logging.StructuredEventFilter
+import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
+import io.github.huanxin886.petitmeow.core.logging.StructuredSqliteLogBackend
 import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -180,5 +187,94 @@ class AndroidSqliteLogBackendTest {
         assertFalse(source.contains("""execSQL("PRAGMA busy_timeout"""))
         assertFalse(source.contains("""execSQL("PRAGMA synchronous"""))
         assertFalse(source.contains("""execSQL("PRAGMA journal_mode"""))
+    }
+
+    @Test
+    fun `checkpointWalTruncate returns false without opening database when uninitialized`() {
+        val dir = Files.createTempDirectory("android-sqlite-wal-unopened").toFile()
+        try {
+            val dbFile = File(dir, "petit_runs_unopened.db")
+            val backend = AndroidSqliteLogBackend(dbFile)
+            assertFalse(backend.checkpointWalTruncate())
+            assertFalse("未初始化后端执行 checkpointWalTruncate 不得反向创建数据库文件", dbFile.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `source contract ensures wal_checkpoint uses rawQuery and prune uses compileStatement executeUpdateDelete`() {
+        val candidates = listOf(
+            File("src/main/kotlin/io/github/huanxin886/petitmeow/core/logging/AndroidSqliteLogBackend.kt"),
+            File("core/src/main/kotlin/io/github/huanxin886/petitmeow/core/logging/AndroidSqliteLogBackend.kt"),
+            File("../core/src/main/kotlin/io/github/huanxin886/petitmeow/core/logging/AndroidSqliteLogBackend.kt"),
+        )
+        val sourceFile = candidates.firstOrNull { it.isFile }
+            ?: error("AndroidSqliteLogBackend.kt not found from cwd=${File(".").absolutePath}")
+        val source = sourceFile.readText()
+
+        assertTrue(source.contains("""database.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use"""))
+        assertTrue(source.contains("cursor.moveToFirst() && cursor.getInt(0) == 0"))
+        assertTrue(source.contains("if (!database.isOpen) return false"))
+        assertFalse(
+            "严禁通过 execSQL 执行 wal_checkpoint PRAGMA",
+            Regex("""execSQL\s*\(\s*"[^"]*wal_checkpoint""", RegexOption.IGNORE_CASE).containsMatchIn(source),
+        )
+
+        // 裁剪路径必须改用 compileStatement + executeUpdateDelete，消除删除后第 2 次 COUNT(*)
+        assertTrue(source.contains("database.compileStatement(LogSqlSchema.PRUNE_SQL).use"))
+        assertTrue(source.contains("database.compileStatement(LogSqlSchema.PRUNE_STRUCTURED_SQL).use"))
+        assertTrue(source.contains("database.compileStatement(LogSqlSchema.PRUNE_CLOSED_SNAPSHOTS_SQL).use"))
+        assertTrue(source.contains("stmt.executeUpdateDelete()"))
+        assertFalse(source.contains("execSQL(LogSqlSchema.PRUNE_SQL"))
+        assertFalse(source.contains("execSQL(LogSqlSchema.PRUNE_STRUCTURED_SQL"))
+        assertTrue(source.contains("stmt.bindString(1, SessionLifecyclePhase.PREPARING.name)"))
+        assertTrue(source.contains("stmt.bindString(2, SessionLifecyclePhase.RUNNING.name)"))
+        assertTrue(source.contains("stmt.bindString(3, SessionLifecyclePhase.STOPPING.name)"))
+        assertTrue(source.contains("stmt.bindString(4, SessionLifecyclePhase.PREPARING.name)"))
+        assertTrue(source.contains("stmt.bindString(5, SessionLifecyclePhase.RUNNING.name)"))
+        assertTrue(source.contains("stmt.bindString(6, SessionLifecyclePhase.STOPPING.name)"))
+        assertTrue(source.contains("stmt.bindLong(7, safeMaxRows.toLong())"))
+    }
+
+    @Test
+    fun `closed snapshot prune sql and default backend methods preserve v2 schema and exclude unclosed phases`() {
+        assertEquals("新增裁剪 SQL 不得升级 SCHEMA_VERSION_V2", 2, LogSqlSchema.SCHEMA_VERSION_V2)
+
+        val countSql = LogSqlSchema.COUNT_CLOSED_SNAPSHOTS_SQL
+        assertTrue(countSql.contains("SELECT COUNT(*) FROM session_snapshots"))
+        assertTrue(countSql.contains("WHERE session_phase NOT IN (?, ?, ?)"))
+        assertEquals(3, countSql.count { it == '?' })
+
+        val pruneSql = LogSqlSchema.PRUNE_CLOSED_SNAPSHOTS_SQL
+        assertTrue(pruneSql.contains("DELETE FROM session_snapshots"))
+        assertEquals(
+            "内外层查询均须排除活跃态 PREPARING/RUNNING/STOPPING",
+            2,
+            Regex("""WHERE\s+session_phase\s+NOT\s+IN\s*\(\?,\s*\?,\s*\?\)""").findAll(pruneSql).count(),
+        )
+        assertTrue(pruneSql.contains("ORDER BY updated_at_ms DESC, snapshot_revision DESC, snapshot_key DESC"))
+        assertTrue(pruneSql.contains("LIMIT ?"))
+        assertEquals(7, pruneSql.count { it == '?' })
+
+        // 验证 StructuredSqliteLogBackend 新增默认方法不破坏既有测试桩
+        val legacyStub = object : StructuredSqliteLogBackend {
+            override fun initializeSchema() = Unit
+            override fun schemaVersion(): Int = LogSqlSchema.SCHEMA_VERSION_V2
+            override fun insertBatch(events: List<LogEvent>) = Unit
+            override fun query(filter: LogQueryFilter): List<LogEvent> = emptyList()
+            override fun pruneOldestBeyond(maxRows: Int): Int = 0
+            override fun countAll(): Int = 0
+            override fun insertStructuredBatch(events: List<StructuredLogEvent>) = Unit
+            override fun queryStructured(filter: StructuredEventFilter): List<StructuredLogEvent> = emptyList()
+            override fun pruneStructuredBeyond(maxRows: Int): Int = 0
+            override fun countStructured(): Int = 0
+            override fun upsertSessionSnapshot(snapshot: AuthoritativeRunSnapshot) = Unit
+            override fun queryUnclosedSessionSnapshots(excludeAppSessionId: String): List<AuthoritativeRunSnapshot> = emptyList()
+            override fun queryLatestSnapshot(executionId: String?, onlyFailed: Boolean): AuthoritativeRunSnapshot? = null
+            override fun close() = Unit
+        }
+        assertEquals(0, legacyStub.pruneClosedSnapshotsBeyond(100))
+        assertFalse(legacyStub.checkpointWalTruncate())
     }
 }

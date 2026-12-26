@@ -9,6 +9,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.aliothmoon.maafw.ai.aiModule
 import com.aliothmoon.maafw.capability.OfflineOcrEngine
 import com.aliothmoon.maafw.capability.capabilityModule
+import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.cooking.CookingBackpackStore
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
@@ -25,6 +26,7 @@ import com.aliothmoon.maafw.di.updateModule
 import com.aliothmoon.maafw.di.viewModelModule
 import com.aliothmoon.maafw.log.AppLogWriter
 import com.aliothmoon.maafw.log.CrashHandler
+import com.aliothmoon.maafw.log.IdleStorageQuotaCleaner
 import com.aliothmoon.maafw.log.LogTreeHolder
 import com.aliothmoon.maafw.log.ProcessForensics
 import com.aliothmoon.maafw.mcp.McpControlBridgeService
@@ -53,12 +55,14 @@ import com.aliothmoon.maafw.privileged.PermissionManager
 import com.aliothmoon.maafw.privileged.PrimaryScreenKeepOnSync
 import com.aliothmoon.maafw.privileged.RemoteServiceManager
 import com.aliothmoon.maafw.privileged.VirtualDisplayIdTracker
+import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.runner.CookingBackpackSyncBus
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunSessionLogStore
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.ScreenshotGallerySyncBus
+import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager
 import com.aliothmoon.maafw.schedule.ScheduleMissedReporter
 import com.aliothmoon.maafw.schedule.ScheduleStrategyStore
@@ -79,11 +83,13 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import com.aliothmoon.maafw.ui.SessionMessagePresenter
 import com.aliothmoon.maafw.ui.settings.ContributorsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -106,6 +112,7 @@ class MaaFwApp : Application() {
     @Volatile
     private var memoryTrimCoordinator: AppMemoryTrimCoordinator? = null
     private val initialScheduleSyncDone = AtomicBoolean(false)
+    private val idleStorageCleanupRunning = AtomicBoolean(false)
 
     // 仅追踪实际按需激活过的后台可选组件：停机时绝不经 koin.get() 反向构造未启用的重型单例
     @Volatile
@@ -380,6 +387,8 @@ class MaaFwApp : Application() {
         startLazyOptionalServices(koin, appScope)
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
         observeFloatingMinimapIsolation(koin)
+        // 空闲态本地诊断目录配额清理：启动先扫一次，再仅在 runner 从忙转闲的边沿异步触发（严防 #631 并发冲突）
+        observeIdleStorageCleanup(koin, appScope)
         // App 切回前台时巡检一次已挂起/晚到的定时闹钟（避免与冷启首次重排竞争）
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
@@ -523,6 +532,65 @@ class MaaFwApp : Application() {
                 },
             ),
         )
+    }
+
+    /**
+     * 监听 [RunnerPort] 忙闲状态：启动先按空闲门禁执行一次，再仅在 `isBusy: true -> false` 边沿触发配额清理。
+     * 挂载于 [MaaFwApp] 而非 `RunLauncher.finalize`，规避 `Stopping` 超时强退时仍在忙态的窗口。
+     */
+    private fun observeIdleStorageCleanup(koin: Koin, appScope: CoroutineScope) {
+        appScope.launch(MaaDispatchers.IO) {
+            val runnerPort = koin.get<RunnerPort>()
+            val piInstaller = koin.get<PiInstaller>()
+            val isIdle: () -> Boolean = {
+                !AppShutdownCoordinator.isShuttingDown && !runnerPort.state.value.phase.isBusy
+            }
+
+            fun runCleanupIfIdle(trigger: String) {
+                if (!isIdle()) return
+                if (!idleStorageCleanupRunning.compareAndSet(false, true)) return
+                try {
+                    val piRoot = runCatching { piInstaller.installedDir() }
+                        .getOrElse { File(AppPaths.ROOT, AppFiles.PI_DIR) }
+                    val summary = IdleStorageQuotaCleaner.cleanupAll(
+                        logDir = AppPaths.LOG_DIR,
+                        debugDir = AppPaths.DEBUG_DIR,
+                        piRoot = piRoot,
+                        isIdle = isIdle,
+                    )
+                    if (summary.deletedFiles > 0 || summary.abortedBecauseBusy) {
+                        Timber.i(
+                            "IdleStorageQuotaCleaner(%s): deleted=%d freedBytes=%d protected=%d symlinks=%d aborted=%s",
+                            trigger,
+                            summary.deletedFiles,
+                            summary.freedBytes,
+                            summary.skippedProtectedFiles,
+                            summary.skippedSymlinks,
+                            summary.abortedBecauseBusy,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Timber.w(t, "IdleStorageQuotaCleaner(%s) failed", trigger)
+                } finally {
+                    idleStorageCleanupRunning.set(false)
+                }
+            }
+
+            runCleanupIfIdle("startup")
+            var wasBusy = runnerPort.state.value.phase.isBusy
+            runnerPort.state
+                .map { it.phase.isBusy }
+                .distinctUntilChanged()
+                .collect { busy ->
+                    val settledToIdle = wasBusy && !busy
+                    wasBusy = busy
+                    if (settledToIdle) {
+                        runCleanupIfIdle("idle_transition")
+                    }
+                }
+        }
     }
 
     private fun observeFloatingMinimapIsolation(koin: Koin) {

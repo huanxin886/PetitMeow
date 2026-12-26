@@ -26,7 +26,7 @@ class CrashHandler(
     fun install() {
         previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler(this)
-        pruneOld()
+        pruneOld(logDir)
     }
 
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
@@ -62,20 +62,27 @@ class CrashHandler(
         File(dir, "crash_${STAMP_FILE.format(Date())}.txt").writeText(content)
     }
 
-    private fun pruneOld() {
-        runCatching {
-            logDir.listFiles()
-                ?.filter { it.isFile }
-                ?.sortedByDescending { it.lastModified() }
-                ?.drop(MAX_FILES)
-                ?.forEach { it.delete() }
+    companion object {
+        internal const val MAX_FILES = 10
+
+        private val STAMP_FILE = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+        private val STAMP_READABLE = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+
+        /** 保留 [logDir] 中最新的 [maxFiles] 份普通文件（含 crash 与 ANR trace），返回实际删除数量。 */
+        internal fun pruneOld(logDir: File, maxFiles: Int = MAX_FILES): Int {
+            val keep = maxFiles.coerceAtLeast(1)
+            return runCatching {
+                if (!logDir.isDirectory) return@runCatching 0
+                var deleted = 0
+                logDir.listFiles()
+                    ?.filter { it.isFile }
+                    ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+                    ?.drop(keep)
+                    ?.forEach { file ->
+                        if (file.delete()) deleted++
+                    }
+                deleted
+            }.getOrDefault(0)
         }
-    }
-
-    private companion object {
-        const val MAX_FILES = 10
-
-        val STAMP_FILE = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-        val STAMP_READABLE = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
     }
 }

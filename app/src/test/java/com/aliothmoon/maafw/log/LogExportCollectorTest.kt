@@ -344,4 +344,42 @@ class LogExportCollectorTest {
         )
         assertTrue(stalePriorRun.name in unscoped.map { it.name })
     }
+
+    @Test
+    fun `debug inspect respects 7-day rolling window and bmp or webp images stay out of required`() {
+        val recentBmp = write("debug/inspect/inspect_new.bmp", ageDays = 1)
+        val recentWebp = write("debug/inspect/inspect_new.webp", ageDays = 2)
+        val recentJson = write("debug/inspect/inspect_new.json", ageDays = 1)
+        write("debug/inspect/inspect_old.bmp", ageDays = 8)
+        write("debug/inspect/inspect_old.json", ageDays = 9)
+        val onErrBmp = write("log/on_error/err.bmp", ageDays = 1)
+        val onErrWebp = write("log/on_error/err.webp", ageDays = 2)
+        val appLog = write("log/app.log", ageDays = 30)
+
+        val collected = collect().toSet()
+        assertTrue("debug/inspect/inspect_new.bmp" in collected)
+        assertTrue("debug/inspect/inspect_new.webp" in collected)
+        assertTrue("debug/inspect/inspect_new.json" in collected)
+        assertFalse("debug/inspect/inspect_old.bmp" in collected)
+        assertFalse("debug/inspect/inspect_old.json" in collected)
+
+        val plan = LogExportCollector.plan(
+            listOf(appLog, recentBmp, recentWebp, recentJson, onErrBmp, onErrWebp),
+        )
+        fun List<File>.names() = map { it.relativeTo(base).invariantSeparatorsPath }
+
+        assertEquals(listOf("log/app.log"), plan.required.names())
+        assertTrue("debug/inspect/inspect_new.json" in plan.texts.names())
+        assertTrue("debug/inspect/inspect_new.bmp" in plan.optional.names())
+        assertTrue("debug/inspect/inspect_new.webp" in plan.optional.names())
+        assertTrue("debug/inspect/inspect_new.json" in plan.optional.names())
+        assertEquals(setOf("log/on_error/err.bmp", "log/on_error/err.webp"), plan.errorShots.names().toSet())
+
+        val evidence = LogExportCollector.collectEvidenceScreenshots(
+            roots = listOf(File(base, "log")),
+            windowStartMs = now - 3 * day,
+            windowEndMs = now,
+        ).map { it.name }.toSet()
+        assertEquals(setOf("err.bmp", "err.webp"), evidence)
+    }
 }

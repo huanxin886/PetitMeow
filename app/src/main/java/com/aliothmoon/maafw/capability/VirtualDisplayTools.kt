@@ -734,6 +734,7 @@ private suspend fun executeHoldAndCapture(platform: CapabilityPlatform, args: Js
         } else {
             OfflineOcrEngine.readImageDimensions(outFile.readBytes()) ?: (UidMasker.REF_WIDTH to UidMasker.REF_HEIGHT)
         }
+        pruneMcpCaptures(capturesDir)
         val images = if (inlineBase64) {
             listOf(platform.readInlineImage(outFile, format).getOrElse { return mapPlatformFailure(it) })
         } else {

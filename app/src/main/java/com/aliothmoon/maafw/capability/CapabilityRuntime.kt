@@ -60,6 +60,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.security.SecureRandom
 import java.time.Instant
 import java.time.ZoneId
@@ -373,7 +374,7 @@ class DefaultCapabilityContext(
                     val bytes = outFile.readBytes()
                     OfflineOcrEngine.readImageDimensions(bytes) ?: (UidMasker.REF_WIDTH to UidMasker.REF_HEIGHT)
                 }
-                pruneOldCaptures(capturesDir)
+                pruneMcpCaptures(capturesDir, maxStoredCaptures = maxStoredCaptures)
                 CapturedFrame(
                     path = outFile.absolutePath,
                     width = w,
@@ -403,21 +404,62 @@ class DefaultCapabilityContext(
 
     override fun isPermissionAllowed(tier: PermissionTier): Boolean = permissionChecker(tier)
 
-    private fun pruneOldCaptures(dir: File) {
-        val cap = maxStoredCaptures.coerceAtLeast(10)
-        val files = dir.listFiles()
-            ?.filter { it.isFile && !it.name.startsWith(".raw_") }
-            ?.sortedBy { it.lastModified() }
-            ?: return
-        val excess = files.size - cap
-        if (excess > 0) {
-            files.take(excess).forEach { runCatching { it.delete() } }
-        }
-    }
-
     companion object {
         const val DEFAULT_MAX_CAPTURES = 200
     }
+}
+
+private const val DEFAULT_STALE_RAW_AGE_MS: Long = 300_000L
+private const val MIN_STORED_CAPTURES: Int = 10
+
+/**
+ * 裁剪 `mcp_captures/` 目录：
+ * 1. 先清理静默超过 [staleRawAgeMs]（默认 5 分钟）的崩溃残留孤儿 `.raw_*` 文件，绝不触碰活跃长按抓帧或符号链接；
+ * 2. 再按 [maxStoredCaptures]（保底至少 10 张）淘汰最旧的常规截图（同样跳过符号链接）。
+ *
+ * 供 [DefaultCapabilityContext.captureScreen] 与 `VirtualDisplayTools.executeHoldAndCapture` 共用，返回实际删除文件数。
+ */
+internal fun pruneMcpCaptures(
+    dir: File,
+    maxStoredCaptures: Int = DefaultCapabilityContext.DEFAULT_MAX_CAPTURES,
+    nowMs: Long = System.currentTimeMillis(),
+    staleRawAgeMs: Long = DEFAULT_STALE_RAW_AGE_MS,
+): Int {
+    if (!dir.isDirectory) return 0
+    if (runCatching { Files.isSymbolicLink(dir.toPath()) }.getOrDefault(true)) return 0
+    val entries = dir.listFiles() ?: return 0
+
+    val safeRawAgeMs = staleRawAgeMs.coerceAtLeast(0L)
+    val cap = maxStoredCaptures.coerceAtLeast(MIN_STORED_CAPTURES)
+    var deleted = 0
+    val regularFiles = ArrayList<File>()
+
+    for (entry in entries) {
+        val isSymlink = runCatching { Files.isSymbolicLink(entry.toPath()) }.getOrDefault(true)
+        if (isSymlink || !entry.isFile) continue
+
+        if (entry.name.startsWith(".raw_")) {
+            val mtime = entry.lastModified()
+            if (mtime > 0L && (nowMs - mtime) >= safeRawAgeMs) {
+                if (runCatching { entry.delete() }.getOrDefault(false)) {
+                    deleted++
+                }
+            }
+        } else {
+            regularFiles += entry
+        }
+    }
+
+    val excess = regularFiles.size - cap
+    if (excess > 0) {
+        regularFiles.sortWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
+        regularFiles.take(excess).forEach { stale ->
+            if (runCatching { stale.delete() }.getOrDefault(false)) {
+                deleted++
+            }
+        }
+    }
+    return deleted
 }
 
 /** 供 Koin DI 一次性装配并暴露各公共存储与注册表的聚合容器 */

@@ -54,7 +54,19 @@ class SingleWriterLogStore(
     private val criticalRingCapacity: Int = 256,
     private val maxPendingNonCritical: Int = 512,
     val appSessionId: String = "app-${System.currentTimeMillis()}",
+    pruneCheckInterval: Int = defaultPruneCheckInterval(maxPersistedRows),
+    pruneHysteresisRows: Int = defaultPruneHysteresisRows(maxPersistedRows),
+    maxClosedSnapshots: Int = DEFAULT_MAX_CLOSED_SNAPSHOTS,
 ) : AutoCloseable {
+
+    private val effectivePruneCheckInterval: Int = pruneCheckInterval.coerceAtLeast(1)
+    private val effectivePruneHysteresisRows: Int = pruneHysteresisRows.coerceAtLeast(0)
+    private val effectiveMaxClosedSnapshots: Int = maxClosedSnapshots.coerceAtLeast(0)
+    private val pruneTriggerThreshold: Long =
+        maxPersistedRows.coerceAtLeast(0).toLong() + effectivePruneHysteresisRows.toLong()
+    /** 仅在 backendLock 临界区内读写，统计距上次行数检查后累计写入的条数，避免每行落库都触发全表 COUNT(*)。 */
+    private var legacyWritesSincePruneCheck: Int = 0
+    private var structuredWritesSincePruneCheck: Int = 0
 
     private val writerLane: CoroutineDispatcher = baseDispatcher.limitedParallelism(1)
     private val ringLock = Any()
@@ -167,8 +179,12 @@ class SingleWriterLogStore(
                 if (!ensureInitializedLocked()) return@withContext
                 try {
                     backend.insertBatch(sanitizedEvents)
-                    if (backend.countAll() > maxPersistedRows) {
-                        backend.pruneOldestBeyond(maxPersistedRows)
+                    legacyWritesSincePruneCheck += sanitizedEvents.size
+                    if (legacyWritesSincePruneCheck >= effectivePruneCheckInterval) {
+                        legacyWritesSincePruneCheck = 0
+                        if (backend.countAll().toLong() > pruneTriggerThreshold) {
+                            backend.pruneOldestBeyond(maxPersistedRows)
+                        }
                     }
                 } catch (t: Throwable) {
                     rethrowFatalOrCancellation(t)
@@ -293,8 +309,12 @@ class SingleWriterLogStore(
                         if (!ensureInitializedLocked()) return@withContext false
                         val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext false
                         structuredBackend.insertStructuredBatch(listOf(stamped))
-                        if (structuredBackend.countStructured() > maxPersistedRows) {
-                            structuredBackend.pruneStructuredBeyond(maxPersistedRows)
+                        structuredWritesSincePruneCheck += 1
+                        if (structuredWritesSincePruneCheck >= effectivePruneCheckInterval) {
+                            structuredWritesSincePruneCheck = 0
+                            if (structuredBackend.countStructured().toLong() > pruneTriggerThreshold) {
+                                structuredBackend.pruneStructuredBeyond(maxPersistedRows)
+                            }
                         }
                         true
                     } catch (t: Throwable) {
@@ -349,6 +369,9 @@ class SingleWriterLogStore(
                 val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext
                 try {
                     structuredBackend.upsertSessionSnapshot(snapshot)
+                    if (snapshot.sessionPhase !in UNCLOSED_PHASES) {
+                        structuredBackend.pruneClosedSnapshotsBeyond(effectiveMaxClosedSnapshots)
+                    }
                 } catch (t: Throwable) {
                     rethrowFatalOrCancellation(t)
                     markDegraded("sqlite_snapshot_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
@@ -407,11 +430,26 @@ class SingleWriterLogStore(
                 try {
                     structuredBackend.upsertSessionSnapshot(interrupted)
                     structuredBackend.insertStructuredBatch(listOf(event))
+                    structuredWritesSincePruneCheck += 1
+                    if (structuredWritesSincePruneCheck >= effectivePruneCheckInterval) {
+                        structuredWritesSincePruneCheck = 0
+                        if (structuredBackend.countStructured().toLong() > pruneTriggerThreshold) {
+                            structuredBackend.pruneStructuredBeyond(maxPersistedRows)
+                        }
+                    }
                 } catch (t: Throwable) {
                     rethrowFatalOrCancellation(t)
                     markDegraded("sqlite_recovery_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
                 }
                 memoryUpdates += interrupted to event
+            }
+            if (!backendDegraded) {
+                try {
+                    structuredBackend.pruneClosedSnapshotsBeyond(effectiveMaxClosedSnapshots)
+                } catch (t: Throwable) {
+                    rethrowFatalOrCancellation(t)
+                    markDegraded("sqlite_recovery_prune_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+                }
             }
         }
         if (memoryUpdates.isNotEmpty()) {
@@ -729,6 +767,29 @@ class SingleWriterLogStore(
         )
     }
 
+    /**
+     * 空闲阶段执行 `PRAGMA wal_checkpoint(TRUNCATE)` 回收 WAL 磁盘空间。
+     *
+     * 安全边界：
+     * - 未建库（`!schemaReady`）、已关闭或已降级时直接返回 `false`，绝不反向开库；
+     * - 仅重抛 `CancellationException`/`Error`，普通异常吞掉并返回 `false`，严禁调用 [markDegraded] 误伤健康存储。
+     */
+    suspend fun checkpointWalOnIdle(): Boolean {
+        if (closed || backendDegraded || !schemaReady) return false
+        return withContext(writerLane) {
+            synchronized(backendLock) {
+                if (closed || backendDegraded || !schemaReady) return@withContext false
+                val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext false
+                try {
+                    structuredBackend.checkpointWalTruncate()
+                } catch (t: Throwable) {
+                    rethrowFatalOrCancellation(t)
+                    false
+                }
+            }
+        }
+    }
+
     override fun close() {
         synchronized(backendLock) {
             if (closed) return
@@ -744,8 +805,26 @@ class SingleWriterLogStore(
     companion object {
         const val MODULE_CONFIG_DISPATCH: String = "pi.config.dispatch"
         const val MODULE_CONFIG_ACK: String = "pi.config.ack"
+        const val DEFAULT_PRUNE_CHECK_INTERVAL: Int = 256
+        const val DEFAULT_PRUNE_HYSTERESIS_ROWS: Int = 1_000
+        const val DEFAULT_MAX_CLOSED_SNAPSHOTS: Int = 100
+        private const val HYSTERESIS_ENABLE_MIN_ROWS: Int = 1_024
         private const val MAX_SEEN_EVENT_IDS: Int = 4_096
         private const val MAX_SOURCE_SEQ_SCOPES: Int = 2_048
         private const val MAX_MEMORY_SNAPSHOTS: Int = 64
+
+        private val UNCLOSED_PHASES: Set<SessionLifecyclePhase> = setOf(
+            SessionLifecyclePhase.PREPARING,
+            SessionLifecyclePhase.RUNNING,
+            SessionLifecyclePhase.STOPPING,
+        )
+
+        /** 生产级行数阈值（>= 1024）启用 256 行检查步长降写放大；小阈值单测保持每行即时裁剪语义。 */
+        fun defaultPruneCheckInterval(maxPersistedRows: Int): Int =
+            if (maxPersistedRows >= HYSTERESIS_ENABLE_MIN_ROWS) DEFAULT_PRUNE_CHECK_INTERVAL else 1
+
+        /** 生产级行数阈值（>= 1024）启用 1000 行迟滞带防每批抖动；小阈值单测保持精确上限。 */
+        fun defaultPruneHysteresisRows(maxPersistedRows: Int): Int =
+            if (maxPersistedRows >= HYSTERESIS_ENABLE_MIN_ROWS) DEFAULT_PRUNE_HYSTERESIS_ROWS else 0
     }
 }

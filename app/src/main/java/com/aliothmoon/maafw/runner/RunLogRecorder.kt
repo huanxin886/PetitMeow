@@ -327,32 +327,60 @@ class RunLogRecorder(
 
         val endedMs = clock()
         val finalSnapshot = settleSessionEndInAggregator(executionId, reason, endedMs)
-        persistSnapshotAsync(finalSnapshot)
-        recordStructuredFact(
-            StructuredLogEvent(
-                appSessionId = progressAggregator.appSessionId,
-                executionId = executionId,
-                eventId = "rec-end-$executionId-$endedMs",
-                source = "recorder",
-                sourceSeq = sourceSeq.incrementAndGet(),
-                wallTime = formatWallTime(endedMs),
-                wallTimeEpochMs = endedMs,
-                stage = "session",
-                event = "session_ended",
-                outcome = finalSnapshot.sessionOutcome.toEventOutcome(),
-                errorCode = finalSnapshot.primaryFailure?.errorCode,
-                causeEventId = finalSnapshot.primaryFailure?.eventId,
-                evidence = mapOf(
-                    "snapshotRevision" to finalSnapshot.snapshotRevision.toString(),
-                    "stopSource" to finalSnapshot.stopSource.name,
-                    "settledCount" to finalSnapshot.queueSummary.settledCount.toString(),
-                    "plannedCount" to finalSnapshot.queueSummary.planned.toString(),
-                ),
-                critical = true,
+        val endedEvent = StructuredLogEvent(
+            appSessionId = progressAggregator.appSessionId,
+            executionId = executionId,
+            eventId = "rec-end-$executionId-$endedMs",
+            source = "recorder",
+            sourceSeq = sourceSeq.incrementAndGet(),
+            wallTime = formatWallTime(endedMs),
+            wallTimeEpochMs = endedMs,
+            stage = "session",
+            event = "session_ended",
+            outcome = finalSnapshot.sessionOutcome.toEventOutcome(),
+            errorCode = finalSnapshot.primaryFailure?.errorCode,
+            causeEventId = finalSnapshot.primaryFailure?.eventId,
+            evidence = mapOf(
+                "snapshotRevision" to finalSnapshot.snapshotRevision.toString(),
+                "stopSource" to finalSnapshot.stopSource.name,
+                "settledCount" to finalSnapshot.queueSummary.settledCount.toString(),
+                "plannedCount" to finalSnapshot.queueSummary.planned.toString(),
             ),
+            critical = true,
         )
 
         sessions.remove(executionId)
+        val isIdleAfterEnd = sessions.isEmpty()
+        structuredStore?.let { targetStore ->
+            scope.launch {
+                // 合并为单条顺序协程，保证 WAL 截断一定排在终态快照与 session_ended 落库之后，
+                // 且仅在本轮移除当下与写入完成后均无其他活跃会话时才触发。
+                try {
+                    targetStore.saveSnapshot(finalSnapshot)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (err: Throwable) {
+                    Timber.w(err, "persist authoritative snapshot failed")
+                }
+                try {
+                    targetStore.appendStructured(endedEvent, isMetric = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (err: Throwable) {
+                    Timber.w(err, "structured log append failed")
+                    markLocalStorageDegraded("structured_append_error")
+                }
+                if (isIdleAfterEnd && sessions.isEmpty()) {
+                    try {
+                        targetStore.checkpointWalOnIdle()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (err: Throwable) {
+                        Timber.w(err, "idle wal checkpoint failed")
+                    }
+                }
+            }
+        }
         session.flushLoop?.cancel()
         session.diskDirty.close()
         session.urgentFlush.close()
