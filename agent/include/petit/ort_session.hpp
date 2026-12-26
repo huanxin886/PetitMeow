@@ -141,6 +141,14 @@ public:
     std::vector<int64_t> input_shape(std::size_t index = 0) const;
     std::vector<int64_t> output_shape(std::size_t index = 0) const;
     std::string input_name(std::size_t index = 0) const;
+    std::string output_name(std::size_t index = 0) const;
+    [[nodiscard]] std::size_t output_count() const noexcept;
+
+    struct MultiOutputTarget {
+        const char* output_name = nullptr;
+        std::vector<float>* out_buf = nullptr;
+        std::vector<int64_t>* out_shape = nullptr;
+    };
 
     // 复用 out_buf 零堆重分配推理；若 out_buf 已有容量且与固定输出形状一致，直接绑定为 ORT 输出张量零拷贝写入。
     [[nodiscard]] Result<void> run_float_into_result(const char* input_name,
@@ -150,6 +158,14 @@ public:
                                                      std::vector<float>& out_buf,
                                                      std::vector<int64_t>& out_shape,
                                                      double* elapsed_ms_out = nullptr) const;
+
+    // 单次 ORT Run 同步提取多个 float32 输出张量（避免多头模型重复前向主干网络）。
+    [[nodiscard]] Result<void> run_float_multi_into_result(const char* input_name,
+                                                           const float* input_data,
+                                                           const std::vector<int64_t>& input_shape,
+                                                           const MultiOutputTarget* outputs,
+                                                           std::size_t output_count,
+                                                           double* elapsed_ms_out = nullptr) const;
 
     bool run_float_into(const char* input_name,
                         const float* input_data,

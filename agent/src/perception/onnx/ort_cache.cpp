@@ -10,6 +10,7 @@
 #include <system_error>
 #include <vector>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/perception/onnx/model_probe.hpp"
 
 #ifdef _WIN32
@@ -272,8 +273,9 @@ std::string sanitize_ort_cache_token(std::string_view raw, std::size_t max_len) 
 }
 
 std::filesystem::path resolve_ort_cache_dir() {
-    if (const char* env_dir = std::getenv("PETIT_ORT_CACHE_DIR"); env_dir != nullptr && env_dir[0] != '\0') {
-        return std::filesystem::path(env_dir);
+    if (const auto env_dir = common::get_runtime_env("PETIT_ORT_CACHE_DIR");
+        env_dir.has_value() && !env_dir->empty()) {
+        return std::filesystem::path(*env_dir);
     }
     std::error_code tec;
     const std::filesystem::path tmp = std::filesystem::temp_directory_path(tec);

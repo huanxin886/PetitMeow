@@ -28,6 +28,8 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/runtime/runtime_env.hpp"
+
 #if defined(__ANDROID__)
 #include <sys/wait.h>
 #endif
@@ -690,10 +692,11 @@ std::vector<fs::path> collect_candidate_cache_roots(const fs::path& game_path,
     };
 
 #if !defined(__ANDROID__)
-    const char* allow_host_locallow = std::getenv("PETIT_ALLOW_HOST_LOCALLOW_CACHE");
-    if (allow_host_locallow != nullptr && std::string_view(allow_host_locallow) == "1") {
-        if (const char* local = std::getenv("LOCALAPPDATA"); local != nullptr && local[0] != '\0') {
-            const fs::path mihoyo = fs::path(local).parent_path() / "LocalLow" / "miHoYo";
+    const auto allow_host_locallow = common::get_runtime_env("PETIT_ALLOW_HOST_LOCALLOW_CACHE");
+    if (allow_host_locallow.has_value() && *allow_host_locallow == "1") {
+        if (const auto local = common::get_runtime_env("LOCALAPPDATA");
+            local.has_value() && !local->empty()) {
+            const fs::path mihoyo = fs::path(*local).parent_path() / "LocalLow" / "miHoYo";
             std::error_code ec;
             if (fs::is_directory(mihoyo, ec)) {
                 for (const auto& entry : fs::directory_iterator(mihoyo, ec)) {
@@ -702,8 +705,9 @@ std::vector<fs::path> collect_candidate_cache_roots(const fs::path& game_path,
                 }
             }
         }
-        if (const char* profile = std::getenv("USERPROFILE"); profile != nullptr && profile[0] != '\0') {
-            const fs::path mihoyo = fs::path(profile) / "AppData" / "LocalLow" / "miHoYo";
+        if (const auto profile = common::get_runtime_env("USERPROFILE");
+            profile.has_value() && !profile->empty()) {
+            const fs::path mihoyo = fs::path(*profile) / "AppData" / "LocalLow" / "miHoYo";
             std::error_code ec;
             if (fs::is_directory(mihoyo, ec)) {
                 for (const auto& entry : fs::directory_iterator(mihoyo, ec)) {
@@ -714,9 +718,9 @@ std::vector<fs::path> collect_candidate_cache_roots(const fs::path& game_path,
         }
     }
 #endif
-    if (const char* env_p = std::getenv("PETIT_BPP_CACHE_ROOT");
-        env_p != nullptr && env_p[0] != '\0') {
-        add_if_has_navmesh(fs::path(env_p));
+    if (const auto env_p = common::get_runtime_env("PETIT_BPP_CACHE_ROOT");
+        env_p.has_value() && !env_p->empty()) {
+        add_if_has_navmesh(fs::path(*env_p));
     }
     if (!android_package.empty()) {
         const std::string pkg(android_package);
@@ -924,8 +928,9 @@ std::string resolve_active_account_uid(const fs::path& snapshot_root,
             std::string_view(reinterpret_cast<const char*>(bytes.value.data()), bytes.value.size()));
     };
 
-    if (const char* env_uid = std::getenv("PETIT_ACTIVE_UID"); env_uid != nullptr && env_uid[0] != '\0') {
-        if (const std::string u = sanitize_digits_uid(env_uid); !u.empty()) return u;
+    if (const auto env_uid = common::get_runtime_env("PETIT_ACTIVE_UID");
+        env_uid.has_value() && !env_uid->empty()) {
+        if (const std::string u = sanitize_digits_uid(*env_uid); !u.empty()) return u;
     }
 
     std::vector<fs::path> xml_candidates;

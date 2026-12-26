@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <limits>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/resize_area.hpp"
 
@@ -534,11 +535,11 @@ OcrRoiDiffMetrics compare_ocr_roi_fingerprints(const OcrRoiFingerprint& a,
 }
 
 bool is_ocr_cross_frame_cache_enabled_by_env() noexcept {
-    const char* raw = std::getenv("PETIT_OCR_CACHE");
-    if (raw == nullptr || raw[0] == '\0') {
+    const auto raw = common::get_runtime_env("PETIT_OCR_CACHE");
+    if (!raw.has_value() || raw->empty()) {
         return true;
     }
-    const std::string low = common::to_lower_ascii(common::trim_ascii_view(raw));
+    const std::string low = common::to_lower_ascii(common::trim_ascii_view(*raw));
     if (low == "0" || low == "off" || low == "false" || low == "disable" || low == "disabled") {
         return false;
     }
@@ -546,11 +547,11 @@ bool is_ocr_cross_frame_cache_enabled_by_env() noexcept {
 }
 
 bool is_ocr_only_rec_enabled_by_env() noexcept {
-    const char* raw = std::getenv("PETIT_OCR_ONLY_REC");
-    if (raw == nullptr || raw[0] == '\0') {
+    const auto raw = common::get_runtime_env("PETIT_OCR_ONLY_REC");
+    if (!raw.has_value() || raw->empty()) {
         return true;
     }
-    const std::string low = common::to_lower_ascii(common::trim_ascii_view(raw));
+    const std::string low = common::to_lower_ascii(common::trim_ascii_view(*raw));
     if (low == "0" || low == "off" || low == "false" || low == "disable" || low == "disabled") {
         return false;
     }

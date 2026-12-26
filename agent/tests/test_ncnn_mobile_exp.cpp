@@ -496,8 +496,9 @@ PETIT_TEST(test_real_ort_classic_unchanged_and_mobile_exp_safe_fallback_to_class
         EXPECT_EQ(st.active_ep, ActiveExecutionProvider::Cpu);
     }
 
-    // 2. 开启（experimental_mobile_models=true）且仓内尚无 mobile_exp/ 产物：安全回退经典模型且记录回退原因
-    {
+    // 2. 开启（experimental_mobile_models=true）且仓内已有 mobile_exp/coastal_unified_seg_int8.onnx：
+    //    在 Windows 无 libncnn.so 环境下应无感回退 ORT 加载 5 类合并轻分割模型，并跑通真实前向推理。
+    if (std::filesystem::is_regular_file(repo_res / "model/mobile_exp/coastal_unified_seg_int8.onnx")) {
         CoastalAiBundle bundle;
         CoastalAiLoadOptions opts{};
         opts.inference = InferenceConfig::from_cores(4, 2);
@@ -505,6 +506,44 @@ PETIT_TEST(test_real_ort_classic_unchanged_and_mobile_exp_safe_fallback_to_class
         opts.experimental_mobile_models = true;
         opts.lazy_load = true;
         bundle.configure_lazy(resolver, opts);
+
+        std::vector<std::string> warnings;
+        const auto* seg = bundle.resolve_coastal_segmenter(nullptr, &warnings);
+        EXPECT_TRUE(seg != nullptr && seg->ready());
+        EXPECT_TRUE(seg->is_unified_5class());
+        const auto st = bundle.registry().status(ModelId::CoastalSeg);
+        EXPECT_TRUE(st.ready);
+        EXPECT_TRUE(st.used_mobile_exp);
+        EXPECT_EQ(st.filename, "coastal_unified_seg_int8.onnx");
+        EXPECT_TRUE(st.fell_back);
+        EXPECT_EQ(st.fallback_reason, "ncnn_fallback_to_ort");
+        Image dummy(320, 180, 3);
+        const auto out = seg->segment(dummy.view());
+        EXPECT_TRUE(out.has_value());
+    }
+
+    // 3. 开启（experimental_mobile_models=true）但目录中无 mobile_exp/（模拟 -NoModels / 精简包）：
+    //    必须安全回退经典模型并记录回退原因与诊断告警。
+    {
+        ScopedTempDir tmp_dir("classic_fallback_only");
+        std::filesystem::create_directories(tmp_dir.path() / "model/coastal");
+        const auto classic_src =
+            std::filesystem::is_regular_file(repo_res / "model/coastal/coastal_seg_int8.onnx")
+                ? (repo_res / "model/coastal/coastal_seg_int8.onnx")
+                : (repo_res / "model/coastal/coastal_seg.onnx");
+        std::filesystem::copy_file(
+            classic_src,
+            tmp_dir.path() / "model/coastal" / classic_src.filename(),
+            std::filesystem::copy_options::overwrite_existing);
+        ResourceResolver classic_only_resolver(tmp_dir.path(), {});
+
+        CoastalAiBundle bundle;
+        CoastalAiLoadOptions opts{};
+        opts.inference = InferenceConfig::from_cores(4, 2);
+        opts.inference_ep = InferenceEp::Auto;
+        opts.experimental_mobile_models = true;
+        opts.lazy_load = true;
+        bundle.configure_lazy(classic_only_resolver, opts);
 
         std::vector<std::string> warnings;
         const auto* seg = bundle.resolve_coastal_segmenter(nullptr, &warnings);

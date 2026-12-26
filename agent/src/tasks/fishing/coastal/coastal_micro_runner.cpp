@@ -11,6 +11,7 @@
 #include "petit/coastal/coastal_obstacle_avoidance.hpp"
 #include "petit/coastal/mobile_cast_controller.hpp"
 #include "petit/coastal/smooth_turn_servo.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
@@ -202,8 +203,8 @@ void emit_risk_circuit_breaker(const TaskContext& ctx,
 
 CoastalMicroConfig CoastalMicroConfig::from_json(std::string_view json_text) {
     CoastalMicroConfig cfg{};
-    if (const char* env_stride = std::getenv("PETIT_THERMAL_STRIDE"); env_stride != nullptr) {
-        const int parsed_stride = std::atoi(env_stride);
+    if (const auto env_stride = common::get_runtime_env("PETIT_THERMAL_STRIDE"); env_stride.has_value()) {
+        const int parsed_stride = std::atoi(env_stride->c_str());
         if (parsed_stride >= 1) {
             cfg.thermal_infer_stride = std::clamp(parsed_stride, 1, 6);
         }

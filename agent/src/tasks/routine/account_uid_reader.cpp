@@ -10,6 +10,7 @@
 #include <system_error>
 
 #include "petit/common/io/atomic_file.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/sha256.hpp"
@@ -374,8 +375,8 @@ void AccountUidReader::emit_account_metric(TaskContext& ctx, const AccountUidDet
 void AccountUidReader::maybe_detect_for_execution(TaskContext& ctx,
                                                   const std::filesystem::path& result_dir) {
     try {
-        if (const char* multi = std::getenv("PETIT_MULTI_ACCOUNT_STATS")) {
-            const std::string_view v(multi);
+        if (const auto multi = common::get_runtime_env("PETIT_MULTI_ACCOUNT_STATS"); multi.has_value()) {
+            const std::string_view v(*multi);
             if (v == "0" || v == "false" || v == "FALSE") return;
         }
         if (!ctx.frames || !ctx.ocr || !ctx.mapper || ctx.should_stop()) return;
@@ -398,12 +399,12 @@ void AccountUidReader::maybe_detect_for_execution(TaskContext& ctx,
         }
 
         std::filesystem::path salt_path;
-        if (const char* env_salt = std::getenv("PETIT_ACCOUNT_SALT_FILE");
-            env_salt && env_salt[0] != '\0') {
-            salt_path = std::filesystem::path(env_salt);
-        } else if (const char* user_dir = std::getenv("PI_USER_DATA_DIR");
-                   user_dir && user_dir[0] != '\0') {
-            salt_path = std::filesystem::path(user_dir) / "account_salt.bin";
+        if (const auto env_salt = common::get_runtime_env("PETIT_ACCOUNT_SALT_FILE");
+            env_salt.has_value() && !env_salt->empty()) {
+            salt_path = std::filesystem::path(*env_salt);
+        } else if (const auto user_dir = common::get_runtime_env("PI_USER_DATA_DIR");
+                   user_dir.has_value() && !user_dir->empty()) {
+            salt_path = std::filesystem::path(*user_dir) / "account_salt.bin";
         } else {
             return;
         }

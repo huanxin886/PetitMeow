@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "petit/coastal_ai.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/coastal_contour.hpp"
 #include "petit/exploration_vision.hpp"
@@ -75,8 +76,9 @@ bool has_png_extension(const fs::path& p) {
 
 Insets resolve_safe_insets(const ProbeOptions& opts) {
     if (opts.safe_insets != Insets{}) return opts.safe_insets;
-    if (const char* env = std::getenv("PETIT_SAFE_INSETS"); env != nullptr && env[0] != '\0') {
-        auto parsed = CoordMapper::parse_safe_insets(env);
+    if (const auto env = common::get_runtime_env("PETIT_SAFE_INSETS");
+        env.has_value() && !env->empty()) {
+        auto parsed = CoordMapper::parse_safe_insets(*env);
         if (parsed.ok()) return parsed.value;
     }
     return {};

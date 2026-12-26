@@ -19,6 +19,7 @@ namespace petit {
 class CoastalSegmenterAI;
 class InlandSegmenterAI;
 class FishDetectorOnnx;
+class BackpackItemRecognizer;
 namespace perception::onnx {
 class VisionTelemetryObserver;
 }
@@ -119,6 +120,9 @@ inline constexpr std::string_view kMobileExpModelDir = "mobile_exp";
 inline constexpr std::string_view kMobileExpCoastalUnifiedStem = "coastal_unified_seg";
 inline constexpr std::string_view kMobileExpInlandLiteStem = "inland_seg_lite";
 inline constexpr std::string_view kMobileExpFishDetStem = "fish_det_mobile";
+inline constexpr std::string_view kMobileExpBackpackItemStem = "backpack_item";
+inline constexpr std::string_view kMobileExpBackpackBankFilename = "backpack_item_bank.bin";
+inline constexpr std::string_view kMobileExpBackpackCatalogFilename = "backpack_item_catalog.json";
 
 struct MobileExpNcnnPair {
     std::filesystem::path param_path;
@@ -146,8 +150,10 @@ struct MobileExpLoadOutcome {
     double session_ms = 0.0;
 };
 
-// 判断指定槽位是否参与 experimental_mobile_models（仅 coastal_seg / inland_seg / fish_det 三大手游极速模型）。
+// 判断指定槽位是否参与 experimental_mobile_models（coastal_seg / inland_seg / fish_det / backpack_item）。
 [[nodiscard]] bool is_mobile_exp_eligible_model(ModelId id) noexcept;
+// 判断指定槽位是否仅存在 mobile_exp/ 产物、无现网经典重模型回退（如 backpack_item）。
+[[nodiscard]] bool is_mobile_exp_only_model(ModelId id) noexcept;
 [[nodiscard]] std::string_view mobile_exp_stem_for_model(ModelId id) noexcept;
 
 // 解析 mobile_exp/<stem>.ncnn.param+.ncnn.bin（优先）或 mobile_exp/<stem>.param+.bin。
@@ -169,6 +175,7 @@ struct MobileExpSlotTargets {
     CoastalSegmenterAI* coastal_seg = nullptr;
     InlandSegmenterAI* inland_seg = nullptr;
     FishDetectorOnnx* fish_det = nullptr;
+    BackpackItemRecognizer* backpack_item = nullptr;
 };
 
 [[nodiscard]] MobileExpLoadOutcome try_load_mobile_exp_slot(ModelId id,

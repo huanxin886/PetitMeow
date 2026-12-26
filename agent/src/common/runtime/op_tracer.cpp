@@ -9,6 +9,7 @@
 #include <limits>
 #include <utility>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/task_descriptor.hpp"
 #include "petit/common/text/ascii_str.hpp"
 
@@ -16,17 +17,17 @@ namespace petit::common {
 
 namespace {
 
-// 缓存 PETIT_OP_TRACE 开关，热路径零 std::getenv 调用（-1=未探测, 0=禁用, 1=启用）。
+// 缓存 PETIT_OP_TRACE 开关，热路径零环境变量查询开销（-1=未探测, 0=禁用, 1=启用）。
 std::atomic<int> g_op_trace_enabled_cache{-1};
 
 thread_local OperationTracer* g_current_op_tracer = nullptr;
 
 bool probe_op_trace_env() noexcept {
-    const char* raw = std::getenv("PETIT_OP_TRACE");
-    if (raw == nullptr || raw[0] == '\0') {
+    const auto raw = get_runtime_env("PETIT_OP_TRACE");
+    if (!raw.has_value() || raw->empty()) {
         return true;
     }
-    const std::string_view sv = trim_ascii_view(raw);
+    const std::string_view sv = trim_ascii_view(*raw);
     if (sv == "0" || ieq_ascii(sv, "false") || ieq_ascii(sv, "off")) {
         return false;
     }

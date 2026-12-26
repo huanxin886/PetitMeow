@@ -6,6 +6,7 @@
 #include <system_error>
 #include <utility>
 
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/perception/onnx/coastal_models.hpp"
 #include "petit/perception/onnx/model_probe.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
@@ -324,7 +325,12 @@ std::optional<CoastalUnifiedSegResult> CoastalUnifiedSegmenterAI::segment(const 
 namespace perception::onnx {
 
 bool is_mobile_exp_eligible_model(ModelId id) noexcept {
-    return id == ModelId::CoastalSeg || id == ModelId::InlandSeg || id == ModelId::FishDet;
+    return id == ModelId::CoastalSeg || id == ModelId::InlandSeg ||
+           id == ModelId::FishDet || id == ModelId::BackpackItem;
+}
+
+bool is_mobile_exp_only_model(ModelId id) noexcept {
+    return id == ModelId::BackpackItem;
 }
 
 std::string_view mobile_exp_stem_for_model(ModelId id) noexcept {
@@ -332,6 +338,7 @@ std::string_view mobile_exp_stem_for_model(ModelId id) noexcept {
     case ModelId::CoastalSeg: return kMobileExpCoastalUnifiedStem;
     case ModelId::InlandSeg: return kMobileExpInlandLiteStem;
     case ModelId::FishDet: return kMobileExpFishDetStem;
+    case ModelId::BackpackItem: return kMobileExpBackpackItemStem;
     default: return {};
     }
 }
@@ -424,6 +431,37 @@ MobileExpLoadOutcome try_load_mobile_exp_slot(ModelId id,
     bool ncnn_tried_and_failed = false;
     std::string ncnn_fail_reason;
 
+    // BackpackItem 强依赖原型库 backpack_item_bank.bin（可选伴随 backpack_item_catalog.json）；
+    // 先校验并加载原型库，缺失或损坏时立刻返回，避免白白冷加载神经网络会话。
+    if (id == ModelId::BackpackItem) {
+        if (targets.backpack_item == nullptr) {
+            out.fallback_reason = "backpack_target_null";
+            append_detail("backpack_item slot unbound");
+            return out;
+        }
+        const std::string bank_rel = join_mobile_exp_rel(std::string(kMobileExpBackpackBankFilename));
+        const auto bank_path = resolver.resolve_model(bank_rel);
+        if (!bank_path.has_value() || !is_non_empty_regular_file(*bank_path)) {
+            targets.backpack_item->reset();
+            out.fallback_reason = "backpack_bank_missing";
+            append_detail("backpack_bank_missing:" + bank_rel);
+            return out;
+        }
+        const std::string cat_rel = join_mobile_exp_rel(std::string(kMobileExpBackpackCatalogFilename));
+        const auto cat_path_opt = resolver.resolve_model(cat_rel);
+        const std::filesystem::path cat_path =
+            (cat_path_opt.has_value() && is_non_empty_regular_file(*cat_path_opt))
+                ? *cat_path_opt
+                : std::filesystem::path{};
+        std::string bank_err;
+        if (!targets.backpack_item->load_bank(*bank_path, cat_path, &bank_err)) {
+            targets.backpack_item->reset();
+            out.fallback_reason = "backpack_bank_invalid";
+            append_detail("backpack_bank_invalid: " + (bank_err.empty() ? std::string("load_failed") : bank_err));
+            return out;
+        }
+    }
+
     // 1. InferenceEp::Auto 优先走 NCNN（mobile_exp/<stem>.ncnn.param+.ncnn.bin 或 .param+.bin）；
     //    InferenceEp::Cpu 显式跳过 NCNN，直接使用同构 ONNX 走 Stock ORT CPU。
     if (ep == InferenceEp::Auto) {
@@ -450,6 +488,12 @@ MobileExpLoadOutcome try_load_mobile_exp_slot(ModelId id,
                     ok = targets.fish_det->load_ncnn(
                         pair->param_path, pair->bin_path, intra_threads, &err, /*expected_w=*/480, /*expected_h=*/288);
                     actual_ep = targets.fish_det->active_ep();
+                }
+                break;
+            case ModelId::BackpackItem:
+                if (targets.backpack_item != nullptr) {
+                    ok = targets.backpack_item->load_ncnn(pair->param_path, pair->bin_path, intra_threads, &err);
+                    actual_ep = targets.backpack_item->active_ep();
                 }
                 break;
             default:
@@ -505,6 +549,12 @@ MobileExpLoadOutcome try_load_mobile_exp_slot(ModelId id,
                 actual_ep = targets.fish_det->active_ep();
             }
             break;
+        case ModelId::BackpackItem:
+            if (targets.backpack_item != nullptr) {
+                ok = targets.backpack_item->load_onnx(cand.path, intra_threads, &err, ep);
+                actual_ep = targets.backpack_item->active_ep();
+            }
+            break;
         default:
             break;
         }
@@ -538,6 +588,13 @@ MobileExpLoadOutcome try_load_mobile_exp_slot(ModelId id,
 
     if (onnx_cands.empty()) {
         append_detail("mobile_exp_onnx_missing:" + std::string(stem));
+    }
+    if (id == ModelId::BackpackItem && targets.backpack_item != nullptr) {
+        // 模型双轨均未加载时顺带释放已预载原型库，避免常驻 ~2MB 孤立内存。
+        targets.backpack_item->reset();
+        if (out.fallback_reason.empty()) {
+            out.fallback_reason = "backpack_model_missing";
+        }
     }
     return out;
 }

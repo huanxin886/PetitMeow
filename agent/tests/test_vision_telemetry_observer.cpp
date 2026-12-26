@@ -139,6 +139,7 @@ PETIT_TEST(VisionTelemetryMapsAllNineModelsToCategoriesAndStructuredTags) {
         {ModelId::BeachcombingDetCrop, "beachcombing", "model:beachcombing_det_crop|reason:hard", "model:beachcombing_det_crop|reason:uniform"},
         {ModelId::ChopTileSeg, "woodcut", "model:chop_tile_seg|reason:hard", "model:chop_tile_seg|reason:uniform"},
         {ModelId::ChopViewgenSeg, "woodcut", "model:chop_viewgen_seg|reason:hard", "model:chop_viewgen_seg|reason:uniform"},
+        {ModelId::BackpackItem, "stuck", "model:backpack_item|reason:hard", "model:backpack_item|reason:uniform"},
     }};
 
     for (const auto& item : kExpected) {

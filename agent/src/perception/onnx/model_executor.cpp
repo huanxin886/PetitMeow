@@ -1,3 +1,4 @@
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/perception/onnx/coastal_models.hpp"
 #include "petit/perception/onnx/vision_telemetry_observer.hpp"
@@ -23,6 +24,7 @@ constexpr std::array<ModelDescriptor, kActiveModelCount> kModelDescriptors = {{
     {ModelId::BeachcombingDetCrop, "beachcombing_det_crop", "detect/beachcombing", "beachcombing", "beachcombing_det_crop", false, 0, "images", "output0"},
     {ModelId::ChopTileSeg, "chop_tile_seg", "tree", "", "chop_tile_seg", true, 3, "input", "logits"},
     {ModelId::ChopViewgenSeg, "chop_viewgen_seg", "tree", "", "chop_viewgen_seg", true, 5, "input", "logits"},
+    {ModelId::BackpackItem, "backpack_item", "mobile_exp", "", "backpack_item", false, 0, "input", "emb"},
 }};
 
 thread_local FramePerception* tls_active_frame_perception = nullptr;
@@ -46,8 +48,13 @@ private:
 };
 
 std::string read_env_str_or_default(const char* key, const char* fallback) noexcept {
-    const char* v = std::getenv(key);
-    return (v != nullptr && v[0] != '\0') ? std::string(v) : std::string(fallback);
+    if (key == nullptr || key[0] == '\0') {
+        return std::string(fallback ? fallback : "");
+    }
+    if (const auto v = common::get_runtime_env(key); v.has_value() && !v->empty()) {
+        return *v;
+    }
+    return std::string(fallback ? fallback : "");
 }
 
 } // namespace
@@ -283,6 +290,8 @@ ModelRegistryConfig ModelRegistryConfig::from_env(int real_cores_override) noexc
         read_env_str_or_default("PETIT_MODEL_PRECISION_CHOP_TILE_SEG", "auto");
     cfg.precision_prefs[model_id_index(ModelId::ChopViewgenSeg)] =
         read_env_str_or_default("PETIT_MODEL_PRECISION_CHOP_VIEWGEN_SEG", "auto");
+    cfg.precision_prefs[model_id_index(ModelId::BackpackItem)] =
+        read_env_str_or_default("PETIT_MODEL_PRECISION_BACKPACK_ITEM", "auto");
     return cfg;
 }
 
@@ -314,6 +323,9 @@ int default_intra_threads_for_model(ModelId id, int budget) noexcept {
         // 实测 reticle_cls 与 320x192 轻分割模型（coastal_seg / beach_seg）2T 相对 4T 能耗降 ~20%、P95 降 32%，
         // 避免超过 2T 时的线程池唤醒与同步开销反超算子计算收益。
         return std::min(2, safe_budget);
+    case ModelId::BackpackItem:
+        // 实测 MobileNetV4-Conv-Small 96x96 在 4T 下延迟最优（NCNN FP16/ORT INT8 均 <1.4ms），封顶 4T 防高核过订阅。
+        return std::min(4, safe_budget);
     default:
         return safe_budget;
     }
@@ -604,6 +616,9 @@ ChopTileSegmenterAI* ModelRegistry::get_chop_tile_seg(double now_s) {
 }
 ChopViewGenSegmenterAI* ModelRegistry::get_chop_viewgen_seg(double now_s) {
     return ensure_loaded(ModelId::ChopViewgenSeg, now_s).ok() ? slots_.chop_viewgen_seg : nullptr;
+}
+BackpackItemRecognizer* ModelRegistry::get_backpack_item(double now_s) {
+    return ensure_loaded(ModelId::BackpackItem, now_s).ok() ? slots_.backpack_item : nullptr;
 }
 
 Result<void> load_ort_session_with_input_name(OrtSession& session,

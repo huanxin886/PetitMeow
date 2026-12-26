@@ -12,6 +12,7 @@
 
 #include "petit/common/input/input_guards.hpp"
 #include "petit/common/input/touch_actions.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/text/ascii_str.hpp"
@@ -73,8 +74,9 @@ std::int64_t current_epoch_ms() {
 
 fs::path resolve_pi_root(const TaskContext& ctx, const fs::path& explicit_root) {
     if (!explicit_root.empty()) return explicit_root;
-    if (const char* env_p = std::getenv("PETIT_PI_ROOT"); env_p != nullptr && env_p[0] != '\0') {
-        return fs::path(env_p);
+    if (const auto env_p = common::get_runtime_env("PETIT_PI_ROOT");
+        env_p.has_value() && !env_p->empty()) {
+        return fs::path(*env_p);
     }
     if (ctx.resolver != nullptr && !ctx.resolver->resource_root().empty()) {
         const fs::path rr = ctx.resolver->resource_root();

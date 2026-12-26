@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "petit/common/runtime/log.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/fishing_audio.hpp"
 #include "petit/inproc_agent_api.h"
 #include "petit/maa_agent_adapters.hpp"
@@ -13,6 +14,7 @@
 #include "petit/maa_api_dispatch.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
 #include "petit/perception/onnx/ops.hpp"
+#include "petit/services/overlay_guard.hpp"
 
 #define EXPECT_TRUE(cond)                                                                              \
     do {                                                                                               \
@@ -290,6 +292,10 @@ void test_empty_env_json_clears_previous_managed_env() {
     auto api = make_fake_inproc_api();
     int dummy_res = 77;
 
+    // 确认测试前 OS 环境变量未预设 PETIT_DISPLAY_MODE（确保下方能验证进程内注册不写 OS environ）。
+    const char* os_before_dm = std::getenv("PETIT_DISPLAY_MODE");
+    const std::string os_before_dm_str = (os_before_dm != nullptr) ? std::string(os_before_dm) : std::string{};
+
     const char* first_env = R"({
         "PETIT_DISPLAY_MODE": "primary",
         "PETIT_SAFE_INSETS": "12,24,36,48"
@@ -302,11 +308,26 @@ void test_empty_env_json_clears_previous_managed_env() {
         capture_log_cb,
         &logs);
     EXPECT_TRUE(h1 != nullptr);
-    const char* dm1 = std::getenv("PETIT_DISPLAY_MODE");
-    EXPECT_TRUE(dm1 != nullptr && std::string(dm1) == "primary");
+    const auto dm1 = petit::common::get_runtime_env("PETIT_DISPLAY_MODE");
+    EXPECT_TRUE(dm1.has_value() && *dm1 == "primary");
+    const auto insets1 = petit::common::get_runtime_env("PETIT_SAFE_INSETS");
+    EXPECT_TRUE(insets1.has_value() && *insets1 == "12,24,36,48");
+    // CPP-03 硬约束：进程内注册严禁调用 POSIX setenv/unsetenv 修改宿主进程全局 environ。
+    const char* os_during_dm = std::getenv("PETIT_DISPLAY_MODE");
+    const std::string os_during_dm_str = (os_during_dm != nullptr) ? std::string(os_during_dm) : std::string{};
+    EXPECT_TRUE(os_during_dm_str == os_before_dm_str);
+
+    // 不断开直接传入空 JSON 对象 "{}" 覆写同一托管快照，必须清理上一轮写入的托管键，绝不残留旧值。
+    petit::agent_rt::AgentRuntime second_rt;
+    second_rt.init_from_config(".", "{}");
+    const auto dm_cleared_inline = petit::common::get_runtime_env("PETIT_DISPLAY_MODE");
+    const auto insets_cleared_inline = petit::common::get_runtime_env("PETIT_SAFE_INSETS");
+    EXPECT_TRUE(!dm_cleared_inline.has_value());
+    EXPECT_TRUE(!insets_cleared_inline.has_value());
+
     petit_agent_inproc_unregister(h1);
 
-    // 传入空 JSON 对象 "{}" 时必须清理上一轮写入的托管环境变量，不能残留旧值
+    // 注销后再传入空 JSON 对象 "{}" 注册，同样不得残留任何旧托管值。
     void* h2 = petit::agent_rt::register_inproc_with_api(
         reinterpret_cast<MaaResource*>(&dummy_res),
         api,
@@ -315,11 +336,48 @@ void test_empty_env_json_clears_previous_managed_env() {
         capture_log_cb,
         &logs);
     EXPECT_TRUE(h2 != nullptr);
-    const char* dm2 = std::getenv("PETIT_DISPLAY_MODE");
-    const char* insets2 = std::getenv("PETIT_SAFE_INSETS");
-    EXPECT_TRUE(dm2 == nullptr || dm2[0] == '\0');
-    EXPECT_TRUE(insets2 == nullptr || insets2[0] == '\0');
+    const auto dm2 = petit::common::get_runtime_env("PETIT_DISPLAY_MODE");
+    const auto insets2 = petit::common::get_runtime_env("PETIT_SAFE_INSETS");
+    EXPECT_TRUE(!dm2.has_value() || dm2->empty());
+    EXPECT_TRUE(!insets2.has_value() || insets2->empty());
     petit_agent_inproc_unregister(h2);
+}
+
+void test_inproc_lifecycle_resets_shared_network_quota() {
+    auto& quota = petit::services::shared_session_network_quota();
+    quota.reset();
+    auto exhaust_quota = [&]() {
+        EXPECT_TRUE(quota.try_consume(100.0));
+        EXPECT_TRUE(quota.try_consume(110.0));
+        EXPECT_TRUE(quota.try_consume(120.0));
+        EXPECT_TRUE(quota.is_open(130.0));
+    };
+
+    // 1. init_from_config（进程内注册）必须重置共享断网熔断配额。
+    exhaust_quota();
+    g_fake_state = FakeRegistryState{};
+    CapturedLogs logs;
+    auto api = make_fake_inproc_api();
+    int dummy_res = 123;
+    void* handle = petit::agent_rt::register_inproc_with_api(
+        reinterpret_cast<MaaResource*>(&dummy_res),
+        api,
+        ".",
+        "{}",
+        capture_log_cb,
+        &logs);
+    EXPECT_TRUE(handle != nullptr);
+    EXPECT_TRUE(quota.retries_in_window(130.0) == 0 && !quota.is_open(130.0));
+
+    // 2. petit_agent_inproc_reset_stop（复用句柄开启下一轮运行）必须重置共享断网熔断配额。
+    exhaust_quota();
+    petit_agent_inproc_reset_stop(handle);
+    EXPECT_TRUE(quota.retries_in_window(130.0) == 0 && !quota.is_open(130.0));
+
+    // 3. petit_agent_inproc_unregister（会话卸载）必须重置共享断网熔断配额。
+    exhaust_quota();
+    petit_agent_inproc_unregister(handle);
+    EXPECT_TRUE(quota.retries_in_window(130.0) == 0 && !quota.is_open(130.0));
 }
 
 void test_onnx_scratch_release_memory() {
@@ -498,6 +556,7 @@ int main() {
     test_action_count_and_lifecycle();
     test_partial_registration_rollback();
     test_empty_env_json_clears_previous_managed_env();
+    test_inproc_lifecycle_resets_shared_network_quota();
     test_onnx_scratch_release_memory();
     test_maa_ocr_provider_crops_roi_and_offsets_boxes();
     test_audio_arm_disarm_and_demand_callback();

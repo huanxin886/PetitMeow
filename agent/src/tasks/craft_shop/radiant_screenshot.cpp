@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <sstream>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/uid_mask.hpp"
@@ -66,8 +67,9 @@ fs::path resolve_writable_base(const TaskContext& ctx) {
     if (!ctx.debug_root.empty()) {
         return ctx.debug_root;
     }
-    if (const char* env_p = std::getenv("PETIT_PI_ROOT"); env_p != nullptr && env_p[0] != '\0') {
-        return fs::path(env_p);
+    if (const auto env_p = common::get_runtime_env("PETIT_PI_ROOT");
+        env_p.has_value() && !env_p->empty()) {
+        return fs::path(*env_p);
     }
     if (ctx.resolver != nullptr) {
         if (!ctx.resolver->overrides_root().empty()) {

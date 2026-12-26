@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <string>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 
 namespace petit::common {
@@ -51,8 +52,8 @@ LogLevel parse_log_level(std::string_view raw, LogLevel fallback) noexcept {
 
 LogLevel sync_runtime_log_level_from_env() noexcept {
     const LogLevel fallback = default_runtime_log_level();
-    const char* raw = std::getenv("PETIT_LOG_LEVEL");
-    const LogLevel resolved = (raw != nullptr) ? parse_log_level(raw, fallback) : fallback;
+    const auto raw = get_runtime_env("PETIT_LOG_LEVEL");
+    const LogLevel resolved = raw.has_value() ? parse_log_level(*raw, fallback) : fallback;
     set_runtime_log_level(resolved);
     return resolved;
 }

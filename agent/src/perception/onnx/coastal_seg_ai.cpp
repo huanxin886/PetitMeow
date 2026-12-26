@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <utility>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
 #include "petit/perception/onnx/model_probe.hpp"
@@ -26,11 +27,11 @@ using perception::onnx::tls_onnx_scratch;
 
 // 环境变量开关：默认启用内置零 ORT 纯 C++ 极速分类器；设为 "ort" 时回退原 OrtSession 便于 A/B 对照。
 ReticleClassifierAI::Backend resolve_default_reticle_backend() noexcept {
-    const char* raw = std::getenv("PETIT_RETICLE_CLS_BACKEND");
-    if (raw == nullptr || raw[0] == '\0') {
+    const auto raw = common::get_runtime_env("PETIT_RETICLE_CLS_BACKEND");
+    if (!raw.has_value() || raw->empty()) {
         return ReticleClassifierAI::Backend::BuiltinTiny;
     }
-    const std::string norm = common::to_lower_ascii(common::compact_ascii_ws(raw));
+    const std::string norm = common::to_lower_ascii(common::compact_ascii_ws(*raw));
     if (norm == "ort" || norm == "onnx") {
         return ReticleClassifierAI::Backend::Ort;
     }

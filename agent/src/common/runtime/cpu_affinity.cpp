@@ -15,6 +15,7 @@
 #include <string_view>
 #include <system_error>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 
 #if defined(__linux__)
@@ -202,11 +203,11 @@ const CpuClusterPlan& cached_device_cpu_cluster_plan() {
 }
 
 bool is_cpu_affinity_enabled_by_env() noexcept {
-    const char* raw = std::getenv("PETIT_CPU_AFFINITY");
-    if (raw == nullptr || raw[0] == '\0') {
+    const auto raw = common::get_runtime_env("PETIT_CPU_AFFINITY");
+    if (!raw.has_value() || raw->empty()) {
         return true;
     }
-    const std::string low = common::to_lower_ascii(common::trim_ascii_view(raw));
+    const std::string low = common::to_lower_ascii(common::trim_ascii_view(*raw));
     if (low == "0" || low == "off" || low == "false" || low == "disable" || low == "disabled") {
         return false;
     }

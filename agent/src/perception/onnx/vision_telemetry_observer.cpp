@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/perception/onnx/ep_policy.hpp"
@@ -72,6 +73,7 @@ const char* vision_telemetry_category(ModelId id) noexcept {
     case ModelId::BeachcombingDetCrop: return "beachcombing";
     case ModelId::ChopTileSeg: return "woodcut";
     case ModelId::ChopViewgenSeg: return "woodcut";
+    case ModelId::BackpackItem: return "stuck";
     }
     return "stuck";
 }
@@ -81,11 +83,11 @@ std::string format_vision_telemetry_tag(ModelId id, VisionSampleReason reason) {
 }
 
 bool read_vision_telemetry_capture_from_env() noexcept {
-    const char* raw = std::getenv("PETIT_VISION_TELEMETRY_CAPTURE");
-    if (raw == nullptr || raw[0] == '\0') {
+    const auto raw = common::get_runtime_env("PETIT_VISION_TELEMETRY_CAPTURE");
+    if (!raw.has_value() || raw->empty()) {
         return false;
     }
-    const std::string norm = common::to_lower_ascii(common::compact_ascii_ws(raw));
+    const std::string norm = common::to_lower_ascii(common::compact_ascii_ws(*raw));
     return norm == "1" || norm == "true" || norm == "on" || norm == "yes";
 }
 

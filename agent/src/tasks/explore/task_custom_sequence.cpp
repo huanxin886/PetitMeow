@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -38,17 +39,18 @@ bool is_finite_double(double v) noexcept { return std::isfinite(v); }
 
 int resolve_effective_display_id(const CustomSequenceConfig& cfg) noexcept {
     if (cfg.display_id >= 0) return cfg.display_id;
-    if (const char* env = std::getenv("PETIT_DISPLAY_ID"); env != nullptr && env[0] != '\0') {
+    if (const auto env = common::get_runtime_env("PETIT_DISPLAY_ID");
+        env.has_value() && !env->empty()) {
         char* end = nullptr;
-        const long v = std::strtol(env, &end, 10);
-        if (end != env && *end == '\0' && v >= 0 && v <= 100000) return static_cast<int>(v);
+        const long v = std::strtol(env->c_str(), &end, 10);
+        if (end != env->c_str() && *end == '\0' && v >= 0 && v <= 100000) return static_cast<int>(v);
     }
     return -1;
 }
 
 bool env_requires_virtual_display() noexcept {
-    if (const char* env = std::getenv("PETIT_REQUIRE_VIRTUAL_DISPLAY"); env != nullptr) {
-        const std::string s = common::to_lower_ascii(trim_whitespace(env));
+    if (const auto env = common::get_runtime_env("PETIT_REQUIRE_VIRTUAL_DISPLAY"); env.has_value()) {
+        const std::string s = common::to_lower_ascii(trim_whitespace(*env));
         return s == "1" || s == "true" || s == "yes";
     }
     return false;

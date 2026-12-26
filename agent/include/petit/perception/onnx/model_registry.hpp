@@ -31,6 +31,7 @@ class BeachSegmenterAI;
 class BeachDetectorAI;
 class ChopTileSegmenterAI;
 class ChopViewGenSegmenterAI;
+class BackpackItemRecognizer;
 struct CoastalAiModelLoadStatus;
 } // namespace petit
 
@@ -38,7 +39,7 @@ namespace petit::perception::onnx {
 
 class VisionTelemetryObserver;
 
-// 全部 9 个现役非 OCR 逻辑模型唯一枚举标识（inland_seg 已彻底收口为 v7，新增 chop_viewgen_seg）。
+// 全部 10 个现役非 OCR 逻辑模型唯一枚举标识（含 mobile_exp 专属背包物品识别器 backpack_item）。
 enum class ModelId : std::uint8_t {
     ReticleCls = 0,
     CoastalSeg = 1,
@@ -49,9 +50,10 @@ enum class ModelId : std::uint8_t {
     BeachcombingDetCrop = 6,
     ChopTileSeg = 7,
     ChopViewgenSeg = 8,
+    BackpackItem = 9,
 };
 
-inline constexpr std::size_t kActiveModelCount = 9u;
+inline constexpr std::size_t kActiveModelCount = 10u;
 
 [[nodiscard]] constexpr std::size_t model_id_index(ModelId id) noexcept {
     return static_cast<std::size_t>(id);
@@ -158,7 +160,7 @@ private:
     bool detach_on_exit_ = false;
 };
 
-// 统一模型注册表配置：集中管理 9 个现役模型的精度偏好、线程预算、EP 策略与空闲卸载 TTL。
+// 统一模型注册表配置：集中管理 10 个现役模型的精度偏好、线程预算、EP 策略与空闲卸载 TTL。
 struct ModelRegistryConfig {
     InferenceConfig inference = InferenceConfig::from_cores(1, 0);
     InferenceEp inference_ep = InferenceEp::Auto;
@@ -167,10 +169,10 @@ struct ModelRegistryConfig {
     bool auto_touch_on_inference = false;
     // 全模型统一视觉遥测采图开关：默认严格关闭，仅当主遥测与二级优化开关均开启时通过环境变量启用。
     bool vision_telemetry_capture = false;
-    // 保守并存灰度开关（严格默认 false）：开启后对 coastal_seg / inland_seg / fish_det 优先尝试 mobile_exp/ 轻量模型（NCNN -> ORT -> 经典模型安全回退）。
+    // 保守并存灰度开关（严格默认 false）：开启后对 coastal_seg / inland_seg / fish_det / backpack_item 优先尝试 mobile_exp/ 轻量模型（NCNN -> ORT -> 安全回退）。
     bool experimental_mobile_models = false;
     std::array<std::string, kActiveModelCount> precision_prefs = {
-        "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto",
+        "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto",
     };
 
     [[nodiscard]] static ModelRegistryConfig from_env(int real_cores_override = 0) noexcept;
@@ -216,6 +218,7 @@ public:
         BeachDetectorAI* beach_crop_det = nullptr;
         ChopTileSegmenterAI* chop_tile_seg = nullptr;
         ChopViewGenSegmenterAI* chop_viewgen_seg = nullptr;
+        BackpackItemRecognizer* backpack_item = nullptr;
     };
 
     ModelRegistry();
@@ -286,6 +289,7 @@ public:
     BeachDetectorAI* get_beach_crop_det(double now_s = 0.0);
     ChopTileSegmenterAI* get_chop_tile_seg(double now_s = 0.0);
     ChopViewGenSegmenterAI* get_chop_viewgen_seg(double now_s = 0.0);
+    BackpackItemRecognizer* get_backpack_item(double now_s = 0.0);
 
 private:
     struct OwnedModels;

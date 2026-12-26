@@ -848,6 +848,142 @@ PETIT_TEST(SourceFilteringAndSkipUnknownSafeOnlyPolicy) {
     EXPECT_TRUE(r_journal.planned_batches.empty());
 }
 
+PETIT_TEST(BlueprintCpp01OverflowAndProtectedUnionAreaGuard) {
+    ScopedTempDir tmp("cpp01_overflow_oom");
+    bp::BlueprintBuildContext ctx{};
+    ctx.overrides_dir = tmp.path / "overrides";
+    write_text(ctx.overrides_dir / "blueprints" / "index.json",
+               make_index_json("pack_cpp01", {
+                   {"pack_cpp01", "CPP01 边界压测包", "USER_UPLOAD", "2_10000031", 1000},
+               }));
+
+    const auto cfg = bp::BlueprintBuildConfig::from_json(R"({
+        "blueprint_source": "active_pack",
+        "execution_mode": "dry_run",
+        "verify_island_match": false
+    })");
+
+    // 1. 超大重叠 KEEP 保护区（2 个 10000x10000 重叠 5000x5000，并集精确为 175,000,000 格）零 OOM 且精确计数。
+    write_text(ctx.overrides_dir / "blueprints" / "pack_cpp01.json", R"({
+        "schemaVersion": 1,
+        "blueprintId": "bp_huge_keep",
+        "revision": 1,
+        "templateMapKey": "2_10000031",
+        "coordinateVersion": "world-cell-v1",
+        "metersPerCell": 0.6,
+        "scope": [{"gx": 0, "gz": 0, "width": 50000, "height": 50000}],
+        "protected": [
+            {"gx": 1000, "gz": 1000, "width": 10000, "height": 10000},
+            {"gx": 6000, "gz": 6000, "width": 10000, "height": 10000}
+        ],
+        "defaultPolicy": "KEEP",
+        "targets": [
+            {"id": "t_safe", "kind": "terrain", "gx": 10, "gz": 10, "width": 2, "height": 2, "set": {"terrainTag": "farmland"}}
+        ]
+    })");
+    const auto r_huge = bp::run_planet_blueprint_build(ctx, cfg);
+    EXPECT_TRUE(r_huge.ok);
+    EXPECT_EQ(r_huge.protected_cell_count, static_cast<std::size_t>(175000000u));
+    EXPECT_EQ(r_huge.progress.keep_protected_cells, static_cast<std::size_t>(175000000u));
+    const auto parsed_huge_json = petit::parse_json(r_huge.to_summary_json());
+    EXPECT_TRUE(parsed_huge_json.ok());
+    const auto* prog_v = parsed_huge_json.value.find("progress");
+    EXPECT_TRUE(prog_v != nullptr && prog_v->is_object());
+    EXPECT_EQ(prog_v->find("keep_protected_cells")->as_int64(), std::int64_t{175000000});
+
+    // 2. 超 INT32_MAX 的 KEEP 保护区面积（100000 x 100000 = 1e10）在 64 位下不回绕负数且 to_summary_json 安全序列化。
+    if constexpr (sizeof(std::size_t) >= 8) {
+        write_text(ctx.overrides_dir / "blueprints" / "pack_cpp01.json", R"({
+            "schemaVersion": 1,
+            "blueprintId": "bp_huge_keep_64",
+            "revision": 1,
+            "templateMapKey": "2_10000031",
+            "coordinateVersion": "world-cell-v1",
+            "metersPerCell": 0.6,
+            "scope": [{"gx": 0, "gz": 0, "width": 200000, "height": 200000}],
+            "protected": [{"gx": 1000, "gz": 1000, "width": 100000, "height": 100000}],
+            "defaultPolicy": "KEEP",
+            "targets": [
+                {"id": "t_safe", "kind": "terrain", "gx": 10, "gz": 10, "width": 1, "height": 1, "set": {"terrainTag": "farmland"}}
+            ]
+        })");
+        const auto r_64 = bp::run_planet_blueprint_build(ctx, cfg);
+        EXPECT_TRUE(r_64.ok);
+        EXPECT_EQ(r_64.protected_cell_count, static_cast<std::size_t>(10000000000ULL));
+        const auto parsed_64 = petit::parse_json(r_64.to_summary_json());
+        EXPECT_TRUE(parsed_64.ok());
+        EXPECT_EQ(parsed_64.value.find("progress")->find("keep_protected_cells")->as_int64(),
+                  std::int64_t{10000000000LL});
+    }
+
+    // 3. protected 矩形 gx + width 32 位有符号溢出必须显式拒绝，禁止静默绕过 KEEP 保护。
+    write_text(ctx.overrides_dir / "blueprints" / "pack_cpp01.json", R"({
+        "schemaVersion": 1,
+        "blueprintId": "bp_prot_overflow",
+        "revision": 1,
+        "templateMapKey": "2_10000031",
+        "coordinateVersion": "world-cell-v1",
+        "metersPerCell": 0.6,
+        "scope": [{"gx": 0, "gz": 0, "width": 10, "height": 10}],
+        "protected": [{"gx": 2147483640, "gz": 0, "width": 20, "height": 10}],
+        "defaultPolicy": "KEEP",
+        "targets": [
+            {"id": "t_1", "kind": "terrain", "gx": 0, "gz": 0, "width": 1, "height": 1, "set": {"terrainTag": "farmland"}}
+        ]
+    })");
+    const auto r_prot_ovf = bp::run_planet_blueprint_build(ctx, cfg);
+    EXPECT_FALSE(r_prot_ovf.ok);
+    EXPECT_EQ(r_prot_ovf.stop_code, "invalid_blueprint_json");
+
+    // 4. target 矩形 width * height 32 位回绕（65536 * 65536 == 2^32）必须按 uint64_t 上限拦截，禁止绕过 50000 格限制。
+    write_text(ctx.overrides_dir / "blueprints" / "pack_cpp01.json", R"({
+        "schemaVersion": 1,
+        "blueprintId": "bp_mul_wrap",
+        "revision": 1,
+        "templateMapKey": "2_10000031",
+        "coordinateVersion": "world-cell-v1",
+        "metersPerCell": 0.6,
+        "scope": [{"gx": 0, "gz": 0, "width": 100000, "height": 100000}],
+        "protected": [],
+        "defaultPolicy": "KEEP",
+        "targets": [
+            {"id": "t_wrap", "kind": "terrain", "gx": 0, "gz": 0, "width": 65536, "height": 65536, "set": {"terrainTag": "farmland"}}
+        ]
+    })");
+    const auto r_mul_wrap = bp::run_planet_blueprint_build(ctx, cfg);
+    EXPECT_FALSE(r_mul_wrap.ok);
+    EXPECT_EQ(r_mul_wrap.stop_code, "invalid_blueprint_json");
+
+    // 5. target footprintOffsets 锚点/偏移有符号溢出必须显式拒绝。
+    write_text(ctx.overrides_dir / "blueprints" / "pack_cpp01.json", R"({
+        "schemaVersion": 1,
+        "blueprintId": "bp_offset_overflow",
+        "revision": 1,
+        "templateMapKey": "2_10000031",
+        "coordinateVersion": "world-cell-v1",
+        "metersPerCell": 0.6,
+        "scope": [{"gx": 0, "gz": 0, "width": 10, "height": 10}],
+        "protected": [],
+        "defaultPolicy": "KEEP",
+        "targets": [
+            {
+                "id": "t_off",
+                "kind": "object",
+                "gx": 2147483640,
+                "gz": 0,
+                "width": 1,
+                "height": 1,
+                "pivotOffsetGx": 10,
+                "footprintOffsets": [{"gx": 0, "gz": 0}],
+                "set": {"catalogId": "bench_01"}
+            }
+        ]
+    })");
+    const auto r_off_ovf = bp::run_planet_blueprint_build(ctx, cfg);
+    EXPECT_FALSE(r_off_ovf.ok);
+    EXPECT_EQ(r_off_ovf.stop_code, "invalid_blueprint_json");
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

@@ -17,6 +17,7 @@
 #include "petit/common/json/json_extract.hpp"
 #include "petit/common/runtime/log.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
@@ -94,8 +95,23 @@ std::optional<int> get_opt_int_any(const JsonValue& obj, std::string_view k1, st
     const auto* v = find_any(obj, k1, k2);
     if (v == nullptr || !v->is_number()) return std::nullopt;
     const double d = v->as_double();
-    if (!std::isfinite(d)) return std::nullopt;
+    if (!std::isfinite(d) ||
+        d < static_cast<double>(std::numeric_limits<int>::min()) ||
+        d > static_cast<double>(std::numeric_limits<int>::max())) {
+        return std::nullopt;
+    }
     return v->as_int();
+}
+
+// 32 位有符号整数防溢出加法：在 int64_t 域完成求合并校验范围，消除有符号整数溢出 UB。
+[[nodiscard]] bool checked_add_i32(int a, int b, int& out) noexcept {
+    const std::int64_t sum = static_cast<std::int64_t>(a) + static_cast<std::int64_t>(b);
+    if (sum < static_cast<std::int64_t>(std::numeric_limits<int>::min()) ||
+        sum > static_cast<std::int64_t>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    out = static_cast<int>(sum);
+    return true;
 }
 
 std::optional<std::int64_t> get_opt_int64_any(const JsonValue& obj,
@@ -157,14 +173,17 @@ Result<std::string> read_text_file_bounded(const fs::path& path, std::size_t max
 fs::path resolve_overrides_dir(const BlueprintBuildContext& ctx, const BlueprintBuildConfig& cfg) {
     if (!cfg.overrides_dir.empty()) return cfg.overrides_dir;
     if (!ctx.overrides_dir.empty()) return ctx.overrides_dir;
-    if (const char* env_ov = std::getenv("PETIT_OVERRIDES_DIR"); env_ov != nullptr && env_ov[0] != '\0') {
-        return fs::path(env_ov);
+    if (const auto env_ov = ::petit::common::get_runtime_env("PETIT_OVERRIDES_DIR");
+        env_ov.has_value() && !env_ov->empty()) {
+        return fs::path(*env_ov);
     }
-    if (const char* env_pi = std::getenv("PI_USER_DATA_DIR"); env_pi != nullptr && env_pi[0] != '\0') {
-        return fs::path(env_pi) / "overrides";
+    if (const auto env_pi = ::petit::common::get_runtime_env("PI_USER_DATA_DIR");
+        env_pi.has_value() && !env_pi->empty()) {
+        return fs::path(*env_pi) / "overrides";
     }
-    if (const char* env_root = std::getenv("PETIT_PI_ROOT"); env_root != nullptr && env_root[0] != '\0') {
-        return fs::path(env_root) / "overrides";
+    if (const auto env_root = ::petit::common::get_runtime_env("PETIT_PI_ROOT");
+        env_root.has_value() && !env_root->empty()) {
+        return fs::path(*env_root) / "overrides";
     }
     std::error_code ec;
     const fs::path cwd = fs::current_path(ec);
@@ -216,9 +235,83 @@ struct GridRectDoc {
 
     bool has_positive_size() const noexcept { return width > 0 && height > 0; }
     bool contains(WorldCell c) const noexcept {
-        return has_positive_size() && c.gx >= gx && c.gx < gx + width && c.gz >= gz && c.gz < gz + height;
+        if (!has_positive_size()) return false;
+        // 统一提升至 int64_t 比较，防止极值矩形 gx + width / gz + height 32 位有符号溢出绕过 KEEP 保护。
+        const std::int64_t cx = static_cast<std::int64_t>(c.gx);
+        const std::int64_t cz = static_cast<std::int64_t>(c.gz);
+        const std::int64_t x0 = static_cast<std::int64_t>(gx);
+        const std::int64_t z0 = static_cast<std::int64_t>(gz);
+        return cx >= x0 && cx < (x0 + static_cast<std::int64_t>(width)) &&
+               cz >= z0 && cz < (z0 + static_cast<std::int64_t>(height));
     }
 };
+
+// 精确计算 2D 轴对齐矩形并集覆盖格数：坐标压缩 + 扫描线区间合并，时间 O(K^2 log K)、空间 O(K)，
+// 彻底取代逐格插入 std::set<WorldCell> 的 O(W*H) 分配，杜绝大尺寸 KEEP 保护区 OOM。
+std::uint64_t compute_rect_union_area(const std::vector<GridRectDoc>& rects) {
+    if (rects.empty()) return 0u;
+    std::vector<std::int64_t> xs;
+    xs.reserve(rects.size() * 2u);
+    for (const auto& r : rects) {
+        if (!r.has_positive_size()) continue;
+        const std::int64_t x0 = static_cast<std::int64_t>(r.gx);
+        const std::int64_t x1 = x0 + static_cast<std::int64_t>(r.width);
+        xs.push_back(x0);
+        xs.push_back(x1);
+    }
+    if (xs.size() < 2u) return 0u;
+    std::sort(xs.begin(), xs.end());
+    xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
+
+    std::uint64_t total_area = 0u;
+    std::vector<std::pair<std::int64_t, std::int64_t>> z_intervals;
+    z_intervals.reserve(rects.size());
+    constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+
+    for (std::size_t i = 0; i + 1u < xs.size(); ++i) {
+        const std::int64_t strip_x0 = xs[i];
+        const std::int64_t strip_x1 = xs[i + 1u];
+        if (strip_x1 <= strip_x0) continue;
+        const std::uint64_t strip_w = static_cast<std::uint64_t>(strip_x1 - strip_x0);
+
+        z_intervals.clear();
+        for (const auto& r : rects) {
+            if (!r.has_positive_size()) continue;
+            const std::int64_t rx0 = static_cast<std::int64_t>(r.gx);
+            const std::int64_t rx1 = rx0 + static_cast<std::int64_t>(r.width);
+            if (rx0 <= strip_x0 && rx1 >= strip_x1) {
+                const std::int64_t rz0 = static_cast<std::int64_t>(r.gz);
+                const std::int64_t rz1 = rz0 + static_cast<std::int64_t>(r.height);
+                z_intervals.emplace_back(rz0, rz1);
+            }
+        }
+        if (z_intervals.empty()) continue;
+
+        std::sort(z_intervals.begin(), z_intervals.end());
+        std::uint64_t covered_z = 0u;
+        std::int64_t cur_z0 = z_intervals[0].first;
+        std::int64_t cur_z1 = z_intervals[0].second;
+        for (std::size_t j = 1u; j < z_intervals.size(); ++j) {
+            if (z_intervals[j].first <= cur_z1) {
+                if (z_intervals[j].second > cur_z1) {
+                    cur_z1 = z_intervals[j].second;
+                }
+            } else {
+                covered_z += static_cast<std::uint64_t>(cur_z1 - cur_z0);
+                cur_z0 = z_intervals[j].first;
+                cur_z1 = z_intervals[j].second;
+            }
+        }
+        covered_z += static_cast<std::uint64_t>(cur_z1 - cur_z0);
+
+        if (covered_z > 0u) {
+            const std::uint64_t strip_area =
+                (strip_w > kMaxU64 / covered_z) ? kMaxU64 : (strip_w * covered_z);
+            total_area = (total_area > kMaxU64 - strip_area) ? kMaxU64 : (total_area + strip_area);
+        }
+    }
+    return total_area;
+}
 
 struct TargetSetDoc {
     std::optional<int> build_level;
@@ -355,6 +448,13 @@ bool parse_rect_array(const JsonValue* arr, std::vector<GridRectDoc>& out, std::
             err = "矩形区域缺少 gx/gz/width/height 整数属性";
             return false;
         }
+        int end_x = 0;
+        int end_z = 0;
+        if ((*w > 0 && !checked_add_i32(*gx, *w, end_x)) ||
+            (*h > 0 && !checked_add_i32(*gz, *h, end_z))) {
+            err = "矩形区域坐标与尺寸之和超出 32 位整数安全范围";
+            return false;
+        }
         out.push_back(GridRectDoc{*gx, *gz, *w, *h});
     }
     return true;
@@ -413,12 +513,26 @@ Result<BlueprintDoc> parse_blueprint_document(std::string_view raw_json) {
         TargetDoc t{};
         t.id = get_string_any(t_val, "id");
         t.kind = to_lower_ascii(trim_ascii(get_string_any(t_val, "kind")));
-        t.gx = get_opt_int_any(t_val, "gx").value_or(0);
-        t.gz = get_opt_int_any(t_val, "gz").value_or(0);
-        t.width = get_opt_int_any(t_val, "width").value_or(0);
-        t.height = get_opt_int_any(t_val, "height").value_or(0);
-        t.pivot_offset_gx = get_opt_int_any(t_val, "pivotOffsetGx", "pivot_offset_gx").value_or(0);
-        t.pivot_offset_gz = get_opt_int_any(t_val, "pivotOffsetGz", "pivot_offset_gz").value_or(0);
+        auto read_target_i32 = [&](std::string_view k1, std::string_view k2, int& out_v) -> bool {
+            if (find_any(t_val, k1, k2) == nullptr) {
+                out_v = 0;
+                return true;
+            }
+            const auto parsed_v = get_opt_int_any(t_val, k1, k2);
+            if (!parsed_v.has_value()) {
+                return false;
+            }
+            out_v = *parsed_v;
+            return true;
+        };
+        if (!read_target_i32("gx", {}, t.gx) ||
+            !read_target_i32("gz", {}, t.gz) ||
+            !read_target_i32("width", {}, t.width) ||
+            !read_target_i32("height", {}, t.height) ||
+            !read_target_i32("pivotOffsetGx", "pivot_offset_gx", t.pivot_offset_gx) ||
+            !read_target_i32("pivotOffsetGz", "pivot_offset_gz", t.pivot_offset_gz)) {
+            return Result<BlueprintDoc>::failure("蓝图目标 " + t.id + " 坐标或尺寸超出 32 位整数安全范围");
+        }
 
         if (const auto* set_v = t_val.find("set"); set_v != nullptr && set_v->is_object()) {
             t.set.build_level = get_opt_int_any(*set_v, "buildLevel", "build_level");
@@ -466,23 +580,49 @@ Result<BlueprintDoc> parse_blueprint_document(std::string_view raw_json) {
         if (t.width > 0 && t.height > 0) {
             std::set<WorldCell, WorldCellLess> dedup;
             if (!t.footprint_offsets.empty()) {
-                const int px = t.gx + t.pivot_offset_gx;
-                const int pz = t.gz + t.pivot_offset_gz;
+                int px = 0;
+                int pz = 0;
+                if (!checked_add_i32(t.gx, t.pivot_offset_gx, px) ||
+                    !checked_add_i32(t.gz, t.pivot_offset_gz, pz)) {
+                    return Result<BlueprintDoc>::failure(
+                        "蓝图目标 " + t.id + " 锚点偏移超出 32 位整数安全范围");
+                }
                 for (const auto& off : t.footprint_offsets) {
-                    const WorldCell c{px + off.gx, pz + off.gz};
+                    int cx = 0;
+                    int cz = 0;
+                    if (!checked_add_i32(px, off.gx, cx) || !checked_add_i32(pz, off.gz, cz)) {
+                        return Result<BlueprintDoc>::failure(
+                            "蓝图目标 " + t.id + " 占地格坐标超出 32 位整数安全范围");
+                    }
+                    const WorldCell c{cx, cz};
                     if (dedup.insert(c).second) {
+                        if (total_expanded_cells + t.expanded_cells.size() >= kMaxTotalBlueprintCells) {
+                            return Result<BlueprintDoc>::failure("蓝图展开总格数超过安全上限（50000 格）");
+                        }
                         t.expanded_cells.push_back(c);
                     }
                 }
             } else {
-                const std::size_t area =
-                    static_cast<std::size_t>(t.width) * static_cast<std::size_t>(t.height);
-                if (total_expanded_cells + area > kMaxTotalBlueprintCells) {
+                int end_x = 0;
+                int end_z = 0;
+                if (!checked_add_i32(t.gx, t.width, end_x) ||
+                    !checked_add_i32(t.gz, t.height, end_z)) {
+                    return Result<BlueprintDoc>::failure(
+                        "蓝图目标 " + t.id + " 矩形范围超出 32 位整数安全范围");
+                }
+                // 使用 uint64_t 校验面积上限，杜绝 32 位 ABI（armeabi-v7a）下 size_t 乘法回绕绕过 50000 格护栏。
+                const std::uint64_t area =
+                    static_cast<std::uint64_t>(t.width) * static_cast<std::uint64_t>(t.height);
+                const std::uint64_t remaining =
+                    (total_expanded_cells <= kMaxTotalBlueprintCells)
+                        ? static_cast<std::uint64_t>(kMaxTotalBlueprintCells - total_expanded_cells)
+                        : 0u;
+                if (area > remaining) {
                     return Result<BlueprintDoc>::failure("蓝图展开总格数超过安全上限（50000 格）");
                 }
-                t.expanded_cells.reserve(area);
-                for (int z = t.gz; z < t.gz + t.height; ++z) {
-                    for (int x = t.gx; x < t.gx + t.width; ++x) {
+                t.expanded_cells.reserve(static_cast<std::size_t>(area));
+                for (int z = t.gz; z < end_z; ++z) {
+                    for (int x = t.gx; x < end_x; ++x) {
                         t.expanded_cells.push_back(WorldCell{x, z});
                     }
                 }
@@ -657,8 +797,12 @@ struct SnapshotCellIndex {
     }
 
     bool in_grid(WorldCell c) const noexcept {
-        return c.gx >= grid.gx_min && c.gx < grid.gx_min + grid.width &&
-               c.gz >= grid.gz_min && c.gz < grid.gz_min + grid.height;
+        const std::int64_t cx = static_cast<std::int64_t>(c.gx);
+        const std::int64_t cz = static_cast<std::int64_t>(c.gz);
+        const std::int64_t x0 = static_cast<std::int64_t>(grid.gx_min);
+        const std::int64_t z0 = static_cast<std::int64_t>(grid.gz_min);
+        return cx >= x0 && cx < (x0 + static_cast<std::int64_t>(grid.width)) &&
+               cz >= z0 && cz < (z0 + static_cast<std::int64_t>(grid.height));
     }
 };
 
@@ -1232,19 +1376,18 @@ BlueprintBuildResult run_planet_blueprint_build(const BlueprintBuildContext& ctx
             return fail_with("invalid_blueprint_contract", "蓝图 scope 矩形宽高必须为正整数");
         }
     }
-    std::set<WorldCell, WorldCellLess> protected_cells;
     for (const auto& r : doc.protected_zones) {
         if (!r.has_positive_size()) {
             return fail_with("invalid_blueprint_contract", "蓝图 KEEP 保护区矩形宽高必须为正整数");
         }
-        for (int z = r.gz; z < r.gz + r.height; ++z) {
-            for (int x = r.gx; x < r.gx + r.width; ++x) {
-                protected_cells.insert(WorldCell{x, z});
-            }
-        }
     }
-    res.protected_cell_count = protected_cells.size();
-    res.progress.keep_protected_cells = protected_cells.size();
+    const std::uint64_t protected_area = compute_rect_union_area(doc.protected_zones);
+    const std::size_t protected_count_sat =
+        (protected_area > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()))
+            ? std::numeric_limits<std::size_t>::max()
+            : static_cast<std::size_t>(protected_area);
+    res.protected_cell_count = protected_count_sat;
+    res.progress.keep_protected_cells = protected_count_sat;
 
     // 校验目标格集合、KEEP 保护区零侵犯、目标重叠冲突及 Kahn 依赖无环。
     std::map<std::string, const TargetDoc*> targets_by_id;
@@ -1683,20 +1826,25 @@ std::string BlueprintBuildResult::to_summary_json() const {
     root.set("execution_paused", execution_paused);
     root.set("has_conflicts", has_conflicts);
     root.set("calibration_gate_blocked", calibration_gate_blocked);
-    root.set("planned_batch_count", static_cast<int>(planned_batches.size()));
+    auto to_json_i64 = [](std::size_t v) noexcept -> std::int64_t {
+        constexpr auto kMaxI64 = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+        const auto u = static_cast<std::uint64_t>(v);
+        return (u > kMaxI64) ? std::numeric_limits<std::int64_t>::max() : static_cast<std::int64_t>(u);
+    };
+    root.set("planned_batch_count", to_json_i64(planned_batches.size()));
 
     JsonValue prog = JsonValue::object();
-    prog.set("total_targets", static_cast<int>(progress.total_targets));
-    prog.set("already_present", static_cast<int>(progress.already_present));
-    prog.set("verified", static_cast<int>(progress.verified));
-    prog.set("pending", static_cast<int>(progress.pending));
-    prog.set("unknown", static_cast<int>(progress.unknown));
-    prog.set("waiting_sync", static_cast<int>(progress.waiting_sync));
-    prog.set("blocked", static_cast<int>(progress.blocked));
-    prog.set("misplaced", static_cast<int>(progress.misplaced));
-    prog.set("conflict", static_cast<int>(progress.conflict));
-    prog.set("keep_protected_cells", static_cast<int>(progress.keep_protected_cells));
-    prog.set("keep_violations", static_cast<int>(progress.keep_violations));
+    prog.set("total_targets", to_json_i64(progress.total_targets));
+    prog.set("already_present", to_json_i64(progress.already_present));
+    prog.set("verified", to_json_i64(progress.verified));
+    prog.set("pending", to_json_i64(progress.pending));
+    prog.set("unknown", to_json_i64(progress.unknown));
+    prog.set("waiting_sync", to_json_i64(progress.waiting_sync));
+    prog.set("blocked", to_json_i64(progress.blocked));
+    prog.set("misplaced", to_json_i64(progress.misplaced));
+    prog.set("conflict", to_json_i64(progress.conflict));
+    prog.set("keep_protected_cells", to_json_i64(progress.keep_protected_cells));
+    prog.set("keep_violations", to_json_i64(progress.keep_violations));
     root.set("progress", std::move(prog));
     return root.dump();
 }

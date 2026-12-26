@@ -124,6 +124,7 @@ add_library(petit_common STATIC
     src/common/vision/png_loader.cpp
     src/common/vision/illuminant.cpp
     src/common/runtime/log.cpp
+    src/common/runtime/runtime_env.cpp
     src/common/runtime/telemetry.cpp
     src/common/runtime/telemetry_redact.cpp
     src/common/runtime/coord_mapper.cpp
@@ -183,6 +184,7 @@ add_library(petit_perception STATIC
     src/perception/onnx/ort_session.cpp
     src/perception/ncnn_session.cpp
     src/perception/onnx/mobile_exp_models.cpp
+    src/perception/onnx/backpack_item_recognizer.cpp
     src/perception/onnx/fish_det_lut.cpp
     src/perception/onnx/coastal_ai.cpp
     src/perception/onnx/coastal_seg_ai.cpp
@@ -1070,4 +1072,6 @@ if (PETIT_BUILD_TESTS)
         LIBS petit_inproc_agent_test_objs petit_core
         COST 25
     )
+    # P0 L1 共享背包物品识别器（BPBK v1 原型库、FP16 解包、三头解析、3 连败熔断与 ModelRegistry 集成，仅链 petit_perception）
+    petit_add_host_test(test_backpack_item_recognizer LIBS petit_perception COST 40)
 endif()

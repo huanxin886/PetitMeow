@@ -7,6 +7,7 @@
 #include <sstream>
 #include <system_error>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 
@@ -175,34 +176,37 @@ ResourceResolver ResourceResolver::from_pi_resource_json(const std::filesystem::
 
 ResourceResolver ResourceResolver::from_environment(const std::filesystem::path& pi_root) {
     std::filesystem::path base_pi = pi_root;
-    if (const char* env_pi = std::getenv("PI_USER_DATA_DIR"); env_pi != nullptr && env_pi[0] != '\0') {
-        if (dir_exists(std::filesystem::path(env_pi))) {
-            base_pi = std::filesystem::path(env_pi);
+    if (const auto env_pi = common::get_runtime_env("PI_USER_DATA_DIR");
+        env_pi.has_value() && !env_pi->empty()) {
+        if (dir_exists(std::filesystem::path(*env_pi))) {
+            base_pi = std::filesystem::path(*env_pi);
         }
-    } else if (const char* env_petit = std::getenv("PETIT_PI_ROOT"); env_petit != nullptr && env_petit[0] != '\0') {
-        if (dir_exists(std::filesystem::path(env_petit))) {
-            base_pi = std::filesystem::path(env_petit);
+    } else if (const auto env_petit = common::get_runtime_env("PETIT_PI_ROOT");
+               env_petit.has_value() && !env_petit->empty()) {
+        if (dir_exists(std::filesystem::path(*env_petit))) {
+            base_pi = std::filesystem::path(*env_petit);
         }
     }
     const std::filesystem::path eff_pi = normalize_pi_root(base_pi);
     std::filesystem::path ov_root = eff_pi / "overrides";
-    if (const char* env_ov = std::getenv("PETIT_OVERRIDES_DIR"); env_ov != nullptr && env_ov[0] != '\0') {
-        ov_root = std::filesystem::path(env_ov);
+    if (const auto env_ov = common::get_runtime_env("PETIT_OVERRIDES_DIR");
+        env_ov.has_value() && !env_ov->empty()) {
+        ov_root = std::filesystem::path(*env_ov);
     }
-    const char* env_res = std::getenv("PI_RESOURCE");
-    const std::string_view res_json = (env_res != nullptr) ? std::string_view(env_res) : std::string_view{};
+    const auto env_res = common::get_runtime_env("PI_RESOURCE");
+    const std::string_view res_json = env_res.has_value() ? std::string_view(*env_res) : std::string_view{};
     auto rr = from_pi_resource_json(eff_pi, res_json, std::move(ov_root));
-    const char* env_hf = std::getenv("PETIT_HOTFIX_DIR");
-    const char* env_hf_hd = std::getenv("PETIT_HOTFIX_1080P_DIR");
-    const char* env_mhf = std::getenv("PETIT_MODEL_HOTFIX_DIR");
-    if ((env_hf != nullptr && env_hf[0] != '\0') ||
-        (env_hf_hd != nullptr && env_hf_hd[0] != '\0') ||
-        (env_mhf != nullptr && env_mhf[0] != '\0')) {
+    const auto env_hf = common::get_runtime_env("PETIT_HOTFIX_DIR");
+    const auto env_hf_hd = common::get_runtime_env("PETIT_HOTFIX_1080P_DIR");
+    const auto env_mhf = common::get_runtime_env("PETIT_MODEL_HOTFIX_DIR");
+    if ((env_hf.has_value() && !env_hf->empty()) ||
+        (env_hf_hd.has_value() && !env_hf_hd->empty()) ||
+        (env_mhf.has_value() && !env_mhf->empty())) {
         rr.attach_hotfix_layers(
             eff_pi,
-            env_hf != nullptr ? std::string_view(env_hf) : std::string_view{},
-            env_hf_hd != nullptr ? std::string_view(env_hf_hd) : std::string_view{},
-            env_mhf != nullptr ? std::string_view(env_mhf) : std::string_view{});
+            env_hf.has_value() ? std::string_view(*env_hf) : std::string_view{},
+            env_hf_hd.has_value() ? std::string_view(*env_hf_hd) : std::string_view{},
+            env_mhf.has_value() ? std::string_view(*env_mhf) : std::string_view{});
     }
     return rr;
 }

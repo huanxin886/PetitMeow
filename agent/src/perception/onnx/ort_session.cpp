@@ -14,6 +14,7 @@
 
 #include "ort_cache.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/cpu_affinity.hpp"
 #include "petit/model_metrics.hpp"
@@ -194,12 +195,13 @@ bool load_ort_symbol_posix(void*& out_handle,
         return fn;
     };
 
-    if (const char* env_lib = std::getenv("PETIT_ORT_LIB"); env_lib != nullptr && env_lib[0] != '\0') {
+    if (const auto env_lib = common::get_runtime_env("PETIT_ORT_LIB");
+        env_lib.has_value() && !env_lib->empty()) {
         ::dlerror();
-        void* handle = ::dlopen(env_lib, RTLD_LAZY | RTLD_LOCAL);
+        void* handle = ::dlopen(env_lib->c_str(), RTLD_LAZY | RTLD_LOCAL);
         if (handle == nullptr) {
             const char* err = ::dlerror();
-            out_error = std::string("failed to dlopen PETIT_ORT_LIB='") + env_lib + "': " +
+            out_error = std::string("failed to dlopen PETIT_ORT_LIB='") + *env_lib + "': " +
                         (err != nullptr ? err : "unknown error");
             return false;
         }
@@ -276,12 +278,12 @@ bool is_xnnpack_disabled_by_env() noexcept {
     // Android 下 XNNPACK 内部 pthreadpool 硬编码 10 万次忙等自旋，会绕过 allow_spinning=0
     // 并与前台 3D 游戏争抢大核引发热降频；默认走纯 CPU EP，仅在显式配置 PETIT_ORT_ENABLE_XNNPACK=1
     // 且未设置 PETIT_ORT_DISABLE_XNNPACK=1 时才开启实验性 XNNPACK 路径。
-    if (const char* dis = std::getenv("PETIT_ORT_DISABLE_XNNPACK");
-        dis != nullptr && std::strcmp(dis, "1") == 0) {
+    if (const auto dis = common::get_runtime_env("PETIT_ORT_DISABLE_XNNPACK");
+        dis.has_value() && *dis == "1") {
         return true;
     }
-    const char* en = std::getenv("PETIT_ORT_ENABLE_XNNPACK");
-    return !(en != nullptr && std::strcmp(en, "1") == 0);
+    const auto en = common::get_runtime_env("PETIT_ORT_ENABLE_XNNPACK");
+    return !(en.has_value() && *en == "1");
 }
 
 std::optional<int> parse_decimal_uint_bounded(std::string_view text, int max_val) noexcept {
@@ -676,6 +678,40 @@ std::string OrtSession::input_name(std::size_t index) const {
     std::string name(raw_name);
     (void)consume_status(api, api->AllocatorFree(allocator, raw_name), nullptr);
     return name;
+}
+
+std::string OrtSession::output_name(std::size_t index) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!impl_ || impl_->session == nullptr || impl_->api == nullptr) return {};
+    const ::OrtApi* api = impl_->api;
+    if (api->GetAllocatorWithDefaultOptions == nullptr || api->SessionGetOutputName == nullptr ||
+        api->AllocatorFree == nullptr) {
+        return {};
+    }
+    ::OrtAllocator* allocator = nullptr;
+    if (!consume_status(api, api->GetAllocatorWithDefaultOptions(&allocator), nullptr) || allocator == nullptr) {
+        return {};
+    }
+    char* raw_name = nullptr;
+    if (!consume_status(api, api->SessionGetOutputName(impl_->session, index, allocator, &raw_name), nullptr) ||
+        raw_name == nullptr) {
+        return {};
+    }
+    std::string name(raw_name);
+    (void)consume_status(api, api->AllocatorFree(allocator, raw_name), nullptr);
+    return name;
+}
+
+std::size_t OrtSession::output_count() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!impl_ || impl_->session == nullptr || impl_->api == nullptr) return 0u;
+    const ::OrtApi* api = impl_->api;
+    if (api->SessionGetOutputCount == nullptr) return 0u;
+    std::size_t count = 0u;
+    if (!consume_status(api, api->SessionGetOutputCount(impl_->session, &count), nullptr)) {
+        return 0u;
+    }
+    return count;
 }
 
 Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
@@ -1165,6 +1201,216 @@ Result<void> OrtSession::run_float_into_result(const char* input_name,
     return Result<void>::success();
 }
 
+Result<void> OrtSession::run_float_multi_into_result(const char* input_name,
+                                                     const float* input_data,
+                                                     const std::vector<int64_t>& input_shape,
+                                                     const MultiOutputTarget* outputs,
+                                                     std::size_t output_count,
+                                                     double* elapsed_ms_out) const {
+    if (elapsed_ms_out != nullptr) *elapsed_ms_out = 0.0;
+    if (input_name == nullptr || input_name[0] == '\0' || outputs == nullptr || output_count == 0u) {
+        return Result<void>::failure(ErrorCode::ModelShapeMismatch, "input_name or outputs is empty");
+    }
+    if (input_data == nullptr || input_shape.empty()) {
+        return Result<void>::failure(ErrorCode::ModelShapeMismatch, "input_data or input_shape is empty");
+    }
+    for (std::size_t i = 0; i < output_count; ++i) {
+        if (outputs[i].output_name == nullptr || outputs[i].output_name[0] == '\0' ||
+            outputs[i].out_buf == nullptr || outputs[i].out_shape == nullptr) {
+            return Result<void>::failure(ErrorCode::ModelShapeMismatch, "multi-output target is null or unnamed");
+        }
+        outputs[i].out_shape->clear();
+    }
+
+    std::size_t elem_count = 1u;
+    for (int64_t dim : input_shape) {
+        if (dim <= 0) {
+            return Result<void>::failure(ErrorCode::ModelShapeMismatch, "input_shape contains non-positive dimension");
+        }
+        const auto udim = static_cast<std::size_t>(dim);
+        if (elem_count > std::numeric_limits<std::size_t>::max() / udim) {
+            return Result<void>::failure(ErrorCode::ModelShapeMismatch, "input_shape element count overflow");
+        }
+        elem_count *= udim;
+    }
+    if (elem_count > std::numeric_limits<std::size_t>::max() / sizeof(float)) {
+        return Result<void>::failure(ErrorCode::ModelShapeMismatch, "input byte size overflow");
+    }
+
+    OrtRuntime& runtime = OrtRuntime::instance();
+    if (!runtime.available() || !runtime.impl_ || runtime.impl_->cpu_mem_info == nullptr) {
+        return Result<void>::failure(ErrorCode::EnvRuntimeUnavailable, "ONNX Runtime unavailable");
+    }
+
+    std::string metric_model_name;
+    double elapsed_ms = 0.0;
+    bool run_ok = false;
+    std::string run_err;
+    ErrorCode err_code = ErrorCode::None;
+    OutcomeHook hook = nullptr;
+    void* hook_ctx = nullptr;
+
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (!impl_ || impl_->session == nullptr || impl_->api == nullptr) {
+            return Result<void>::failure(ErrorCode::ModelLoadFailed, "OrtSession is not loaded");
+        }
+        const ::OrtApi* api = impl_->api;
+        metric_model_name = impl_->model_name;
+        const std::string op_tracer_model_tag =
+            impl_->op_tracer_model_tag.empty()
+                ? common::normalize_op_tag(metric_model_name, "ort_model")
+                : impl_->op_tracer_model_tag;
+        const ActiveExecutionProvider run_ep = impl_->active_ep;
+        hook = outcome_hook_;
+        hook_ctx = outcome_ctx_;
+
+        ValueGuard input_val(api);
+        if (!consume_status(
+                api,
+                api->CreateTensorWithDataAsOrtValue(runtime.impl_->cpu_mem_info,
+                                                     const_cast<float*>(input_data),
+                                                     elem_count * sizeof(float),
+                                                     input_shape.data(),
+                                                     input_shape.size(),
+                                                     ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                                                     input_val.out_ptr()),
+                &run_err)) {
+            return Result<void>::failure(ErrorCode::ModelInferFailed, std::move(run_err));
+        }
+
+        const char* input_names[1] = {input_name};
+        const ::OrtValue* input_values[1] = {input_val.get()};
+        std::vector<const char*> output_names(output_count, nullptr);
+        for (std::size_t i = 0; i < output_count; ++i) {
+            output_names[i] = outputs[i].output_name;
+        }
+        std::vector<::OrtValue*> raw_outputs(output_count, nullptr);
+
+        // RAII 兜底释放全部 ORT 输出句柄，杜绝任意分支早退泄漏。
+        struct MultiValueGuard {
+            const ::OrtApi* api = nullptr;
+            std::vector<::OrtValue*>* ptrs = nullptr;
+            ~MultiValueGuard() noexcept {
+                if (api != nullptr && ptrs != nullptr && api->ReleaseValue != nullptr) {
+                    for (::OrtValue* v : *ptrs) {
+                        if (v != nullptr) {
+                            api->ReleaseValue(v);
+                        }
+                    }
+                }
+            }
+        } out_guard{api, &raw_outputs};
+
+        const char* ep_tag = (run_ep == ActiveExecutionProvider::Xnnpack) ? "XNNPACK" : "CPU";
+        const bool is_cold_run = !impl_->has_run_once;
+        impl_->has_run_once = true;
+        {
+            const ScopedCpuAffinity infer_affinity;
+            common::ScopedOpSpan op_span(common::OpCategory::Inference, op_tracer_model_tag);
+            op_span.set_inference_meta(ep_tag, is_cold_run);
+            const auto t0 = std::chrono::steady_clock::now();
+            run_ok = consume_status(
+                api,
+                api->Run(impl_->session,
+                         nullptr,
+                         input_names,
+                         input_values,
+                         1u,
+                         output_names.data(),
+                         output_count,
+                         raw_outputs.data()),
+                &run_err);
+            const auto t1 = std::chrono::steady_clock::now();
+            elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            if (!run_ok) {
+                op_span.mark_error();
+            }
+        }
+
+        if (!run_ok) {
+            err_code = ErrorCode::ModelInferFailed;
+            if (run_err.empty()) run_err = "ORT multi-output Run failed";
+        } else {
+            for (std::size_t i = 0; i < output_count; ++i) {
+                ::OrtValue* active_out = raw_outputs[i];
+                if (active_out == nullptr) {
+                    err_code = ErrorCode::ModelInferFailed;
+                    run_err = "ORT output[" + std::to_string(i) + "] is null";
+                    run_ok = false;
+                    break;
+                }
+                int is_tensor = 0;
+                TensorInfoGuard shape_info(api);
+                ONNXTensorElementDataType elem_type = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+                std::size_t dim_count = 0u;
+                std::size_t out_elem_count = 0u;
+                if (!consume_status(api, api->IsTensor(active_out, &is_tensor), &run_err) || is_tensor == 0) {
+                    err_code = ErrorCode::ModelShapeMismatch;
+                    if (run_err.empty()) run_err = "ORT output is not a tensor";
+                    run_ok = false;
+                    break;
+                }
+                if (!consume_status(api, api->GetTensorTypeAndShape(active_out, shape_info.out_ptr()), &run_err) ||
+                    shape_info.get() == nullptr ||
+                    !consume_status(api, api->GetTensorElementType(shape_info.get(), &elem_type), &run_err)) {
+                    err_code = ErrorCode::ModelShapeMismatch;
+                    run_ok = false;
+                    break;
+                }
+                if (elem_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+                    err_code = ErrorCode::ModelShapeMismatch;
+                    run_err = "ORT output tensor element type is not float32";
+                    run_ok = false;
+                    break;
+                }
+                if (!consume_status(api, api->GetDimensionsCount(shape_info.get(), &dim_count), &run_err)) {
+                    err_code = ErrorCode::ModelShapeMismatch;
+                    run_ok = false;
+                    break;
+                }
+                std::vector<int64_t>& dst_shape = *outputs[i].out_shape;
+                std::vector<float>& dst_buf = *outputs[i].out_buf;
+                dst_shape.resize(dim_count);
+                if ((dim_count > 0u &&
+                     !consume_status(api, api->GetDimensions(shape_info.get(), dst_shape.data(), dim_count), &run_err)) ||
+                    !consume_status(api, api->GetTensorShapeElementCount(shape_info.get(), &out_elem_count), &run_err)) {
+                    dst_shape.clear();
+                    err_code = ErrorCode::ModelShapeMismatch;
+                    run_ok = false;
+                    break;
+                }
+                if (out_elem_count > 0u) {
+                    void* raw_data = nullptr;
+                    if (!consume_status(api, api->GetTensorMutableData(active_out, &raw_data), &run_err) ||
+                        raw_data == nullptr) {
+                        dst_shape.clear();
+                        err_code = ErrorCode::ModelInferFailed;
+                        if (run_err.empty()) run_err = "ORT output tensor data pointer is null";
+                        run_ok = false;
+                        break;
+                    }
+                    dst_buf.resize(out_elem_count);
+                    std::memcpy(dst_buf.data(), raw_data, out_elem_count * sizeof(float));
+                } else {
+                    dst_buf.clear();
+                }
+            }
+        }
+    }
+
+    if (elapsed_ms_out != nullptr) *elapsed_ms_out = elapsed_ms;
+    ModelMetricsRegistry::instance().record(metric_model_name, elapsed_ms, run_ok);
+    if (hook != nullptr) {
+        hook(hook_ctx, run_ok, elapsed_ms);
+    }
+    if (!run_ok) {
+        return Result<void>::failure(err_code == ErrorCode::None ? ErrorCode::ModelInferFailed : err_code,
+                                     std::move(run_err));
+    }
+    return Result<void>::success();
+}
+
 bool OrtSession::run_float_into(const char* input_name,
                                 const float* input_data,
                                 const std::vector<int64_t>& input_shape,
@@ -1308,8 +1554,9 @@ InferenceConfig InferenceConfig::from_cores(int real_cores, int configured) noex
 InferenceConfig InferenceConfig::from_env(int real_cores_override) noexcept {
     const int real_cores = (real_cores_override > 0) ? real_cores_override : probe_real_cpu_cores();
     int configured = 0;
-    if (const char* env_threads = std::getenv("PETIT_ORT_THREADS"); env_threads != nullptr && env_threads[0] != '\0') {
-        const std::string_view trimmed = common::trim_ascii_view(env_threads);
+    if (const auto env_threads = common::get_runtime_env("PETIT_ORT_THREADS");
+        env_threads.has_value() && !env_threads->empty()) {
+        const std::string_view trimmed = common::trim_ascii_view(*env_threads);
         if (const auto parsed = parse_decimal_uint_bounded(trimmed, 1024); parsed.has_value()) {
             configured = *parsed;
         } else if (!trimmed.empty() && trimmed.front() >= '0' && trimmed.front() <= '9') {

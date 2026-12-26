@@ -161,6 +161,7 @@ ModelRegistryConfig to_registry_config(const CoastalAiLoadOptions& opts) {
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::BeachcombingDetCrop)] = opts.beachcombing_det_crop_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ChopTileSeg)] = opts.chop_tile_seg_precision;
     cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ChopViewgenSeg)] = opts.chop_viewgen_seg_precision;
+    cfg.precision_prefs[perception::onnx::model_id_index(ModelId::BackpackItem)] = opts.backpack_item_precision;
     return cfg;
 }
 
@@ -259,6 +260,7 @@ CoastalAiLoadOptions CoastalAiLoadOptions::from_env(int real_cores_override) noe
     opts.chop_tile_seg_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ChopTileSeg)];
     opts.chop_viewgen_seg_precision =
         reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::ChopViewgenSeg)];
+    opts.backpack_item_precision = reg_cfg.precision_prefs[perception::onnx::model_id_index(ModelId::BackpackItem)];
     opts.fish_det_lut = fish_det_lut_config_from_env();
     opts.fish_det_lut_enabled = opts.fish_det_lut.enabled;
     return opts;
@@ -279,12 +281,14 @@ std::string CoastalAiLoadReport::format_diag_summary() const {
            " beachcombing_det=" + format_model_status_tag(beachcombing_det) +
            " beachcombing_det_crop=" + format_model_status_tag(beachcombing_det_crop) +
            " chop_tile_seg=" + format_model_status_tag(chop_tile_seg) +
-           " chop_viewgen_seg=" + format_model_status_tag(chop_viewgen_seg);
+           " chop_viewgen_seg=" + format_model_status_tag(chop_viewgen_seg) +
+           " backpack_item=" + format_model_status_tag(backpack_item);
 }
 
 CoastalAiBundle::CoastalAiBundle() {
     ModelRegistry::BoundModels bound{
-        &reticle, &segmenter, &fish, &inland_seg, &beach_seg, &beach_det, &beach_crop_det, &chop_tile, &chop_viewgen};
+        &reticle, &segmenter, &fish, &inland_seg, &beach_seg, &beach_det, &beach_crop_det,
+        &chop_tile, &chop_viewgen, &backpack_item_ai};
     registry_ = std::make_unique<ModelRegistry>(bound);
 }
 
@@ -304,6 +308,7 @@ void CoastalAiBundle::sync_load_report_from_registry() const {
     next.beachcombing_det_crop = to_legacy_status(registry_->status(ModelId::BeachcombingDetCrop));
     next.chop_tile_seg = to_legacy_status(registry_->status(ModelId::ChopTileSeg));
     next.chop_viewgen_seg = to_legacy_status(registry_->status(ModelId::ChopViewgenSeg));
+    next.backpack_item = to_legacy_status(registry_->status(ModelId::BackpackItem));
     std::lock_guard<std::mutex> lock(report_mu_);
     load_report_ = std::move(next);
 }
@@ -486,6 +491,33 @@ const ChopViewGenSegmenterAI* CoastalAiBundle::resolve_chop_viewgen_segmenter(
         *resolved_filename_out = registry_->status(ModelId::ChopViewgenSeg).filename;
     }
     return &chop_viewgen;
+}
+
+bool CoastalAiBundle::ensure_backpack_item(const ResourceResolver* resolver,
+                                           std::vector<std::string>* diag_warnings) const {
+    if (backpack_item_ai.ready()) {
+        return true;
+    }
+    return ensure_lazy_slot(ModelId::BackpackItem, resolver, diag_warnings);
+}
+
+const BackpackItemRecognizer* CoastalAiBundle::backpack_item() const {
+    if (backpack_item_ai.ready()) {
+        return &backpack_item_ai;
+    }
+    if (!ensure_lazy_slot(ModelId::BackpackItem, nullptr, nullptr)) {
+        return nullptr;
+    }
+    return backpack_item_ai.ready() ? &backpack_item_ai : nullptr;
+}
+
+const BackpackItemRecognizer* CoastalAiBundle::resolve_backpack_item_recognizer(
+    const ResourceResolver* resolver,
+    std::vector<std::string>* diag_warnings) const {
+    if (!backpack_item_ai.ready() && !ensure_lazy_slot(ModelId::BackpackItem, resolver, diag_warnings)) {
+        return nullptr;
+    }
+    return backpack_item_ai.ready() ? &backpack_item_ai : nullptr;
 }
 
 void CoastalAiBundle::prepare_for_action(std::string_view action_name,

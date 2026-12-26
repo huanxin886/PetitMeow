@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/perception/onnx/chop_tile_segmenter.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
 #include "petit/perception/onnx/coastal_models.hpp"
@@ -17,7 +18,7 @@
 
 namespace petit {
 
-// ---- 4. 模型精度变体解析与 CoastalAiBundle（底层统一委托 ModelRegistry 管理 9 模型） ----
+// ---- 4. 模型精度变体解析与 CoastalAiBundle（底层统一委托 ModelRegistry 管理 10 模型） ----
 
 struct ResolvedModelVariant {
     std::filesystem::path path;
@@ -52,6 +53,7 @@ struct CoastalAiLoadOptions {
     std::string beachcombing_det_crop_precision = "auto";
     std::string chop_tile_seg_precision = "auto";
     std::string chop_viewgen_seg_precision = "auto";
+    std::string backpack_item_precision = "auto";
     bool enable_beach_seg = true;
     bool load_beachcombing_detectors = true;
     bool lazy_load = false;
@@ -95,6 +97,7 @@ struct CoastalAiLoadReport {
     CoastalAiModelLoadStatus beachcombing_det_crop{};
     CoastalAiModelLoadStatus chop_tile_seg{};
     CoastalAiModelLoadStatus chop_viewgen_seg{};
+    CoastalAiModelLoadStatus backpack_item{};
 
     std::string format_diag_summary() const;
 };
@@ -134,6 +137,7 @@ struct CoastalAiBundle {
     mutable BeachDetectorAI beach_crop_det{BeachDetectorAI::kDefaultCropInputW, BeachDetectorAI::kDefaultCropInputH};
     mutable ChopTileSegmenterAI chop_tile;
     mutable ChopViewGenSegmenterAI chop_viewgen;
+    mutable BackpackItemRecognizer backpack_item_ai;
 
     CoastalAiBundle();
     ~CoastalAiBundle();
@@ -180,6 +184,14 @@ struct CoastalAiBundle {
     const ChopViewGenSegmenterAI* resolve_chop_viewgen_segmenter(const ResourceResolver* resolver = nullptr,
                                                                  std::vector<std::string>* diag_warnings = nullptr,
                                                                  std::string* resolved_filename_out = nullptr) const;
+
+    // 背包物品轻量识别器统一收编至 ModelRegistry 按需懒加载（mobile_exp 未启用或缺文件时静默返回 false/nullptr）。
+    [[nodiscard]] bool ensure_backpack_item(const ResourceResolver* resolver = nullptr,
+                                            std::vector<std::string>* diag_warnings = nullptr) const;
+    [[nodiscard]] const BackpackItemRecognizer* backpack_item() const;
+    [[nodiscard]] const BackpackItemRecognizer* resolve_backpack_item_recognizer(
+        const ResourceResolver* resolver = nullptr,
+        std::vector<std::string>* diag_warnings = nullptr) const;
 
     void prepare_for_action(std::string_view action_name,
                             double now_s,

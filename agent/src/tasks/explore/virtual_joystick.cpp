@@ -10,6 +10,7 @@
 
 #include "petit/common/math/angle.hpp"
 #include "petit/common/runtime/log.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/tasks.hpp"
 
@@ -195,11 +196,11 @@ bool eval_sprint_core_compat_at(const ImageView& frame_bgr, int cx, int cy, doub
 
 // 读取环境变量 PETIT_DISPLAY_SHORT_SIDE（合法正整数钳位到 360..4320；未设/0/非法返回 0 以便回退 frame_height）。
 int read_env_display_short_side() noexcept {
-    const char* env_short = std::getenv("PETIT_DISPLAY_SHORT_SIDE");
-    if (env_short == nullptr || env_short[0] == '\0') {
+    const auto env_short = common::get_runtime_env("PETIT_DISPLAY_SHORT_SIDE");
+    if (!env_short.has_value() || env_short->empty()) {
         return 0;
     }
-    std::string_view sv(env_short);
+    std::string_view sv(*env_short);
     while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
         sv.remove_prefix(1);
     }
@@ -243,8 +244,9 @@ int resolve_display_dpi(int frame_height, int explicit_dpi) noexcept {
     if (explicit_dpi > 0) {
         return std::clamp(explicit_dpi, 80, 1200);
     }
-    if (const char* env_dpi = std::getenv("PETIT_DISPLAY_DPI"); env_dpi != nullptr && env_dpi[0] != '\0') {
-        std::string_view sv(env_dpi);
+    if (const auto env_dpi = common::get_runtime_env("PETIT_DISPLAY_DPI");
+        env_dpi.has_value() && !env_dpi->empty()) {
+        std::string_view sv(*env_dpi);
         while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
             sv.remove_prefix(1);
         }

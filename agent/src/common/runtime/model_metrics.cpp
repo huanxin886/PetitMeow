@@ -1,5 +1,6 @@
 #include "petit/model_metrics.hpp"
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/json_lite.hpp"
 
@@ -96,15 +97,17 @@ RegistryData& registry_data() {
     return data;
 }
 
-// 缓存 PETIT_MODEL_METRICS / MAAPETIT_MODEL_METRICS 解析结果，消除每帧两次 std::getenv 热路径开销。
+// 缓存 PETIT_MODEL_METRICS / MAAPETIT_MODEL_METRICS 解析结果，消除每帧两次环境变量查询开销。
 // -1=未初始化, 0=禁用, 1=启用；reset_for_tests() 时重置以便单测动态切换环境变量。
 std::atomic<int> g_metrics_enabled_cache{-1};
 
 bool probe_metrics_enabled_env() noexcept {
-    if (const char* v = std::getenv("PETIT_MODEL_METRICS"); v != nullptr && std::string_view(v) == "0") {
+    if (const auto v = common::get_runtime_env("PETIT_MODEL_METRICS");
+        v.has_value() && *v == "0") {
         return false;
     }
-    if (const char* v = std::getenv("MAAPETIT_MODEL_METRICS"); v != nullptr && std::string_view(v) == "0") {
+    if (const auto v = common::get_runtime_env("MAAPETIT_MODEL_METRICS");
+        v.has_value() && *v == "0") {
         return false;
     }
     return true;

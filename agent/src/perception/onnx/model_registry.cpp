@@ -8,6 +8,7 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/perception/onnx/chop_tile_segmenter.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
 #include "petit/perception/onnx/mobile_exp_models.hpp"
@@ -55,6 +56,7 @@ struct ModelRegistry::OwnedModels {
     BeachDetectorAI beach_crop_det{BeachDetectorAI::kDefaultCropInputW, BeachDetectorAI::kDefaultCropInputH};
     ChopTileSegmenterAI chop_tile_seg;
     ChopViewGenSegmenterAI chop_viewgen_seg;
+    BackpackItemRecognizer backpack_item;
 };
 
 ModelRegistry::ModelRegistry()
@@ -69,6 +71,7 @@ ModelRegistry::ModelRegistry()
     slots_.beach_crop_det = &owned_->beach_crop_det;
     slots_.chop_tile_seg = &owned_->chop_tile_seg;
     slots_.chop_viewgen_seg = &owned_->chop_viewgen_seg;
+    slots_.backpack_item = &owned_->backpack_item;
     for (std::size_t i = 0; i < kActiveModelCount; ++i) {
         const auto id = static_cast<ModelId>(i);
         statuses_[i].id = id;
@@ -132,6 +135,10 @@ void ModelRegistry::bind_outcome_hooks() noexcept {
         slots_.chop_viewgen_seg->set_outcome_hook(&dispatch_session_outcome<ModelId::ChopViewgenSeg>, this);
         slots_.chop_viewgen_seg->set_telemetry_observer(obs);
     }
+    if (slots_.backpack_item) {
+        slots_.backpack_item->set_outcome_hook(&dispatch_session_outcome<ModelId::BackpackItem>, this);
+        slots_.backpack_item->set_telemetry_observer(obs);
+    }
 }
 
 void ModelRegistry::unbind_outcome_hooks() noexcept {
@@ -170,6 +177,10 @@ void ModelRegistry::unbind_outcome_hooks() noexcept {
     if (slots_.chop_viewgen_seg) {
         slots_.chop_viewgen_seg->set_outcome_hook(nullptr, nullptr);
         slots_.chop_viewgen_seg->set_telemetry_observer(nullptr);
+    }
+    if (slots_.backpack_item) {
+        slots_.backpack_item->set_outcome_hook(nullptr, nullptr);
+        slots_.backpack_item->set_telemetry_observer(nullptr);
     }
 }
 
@@ -226,6 +237,7 @@ void ModelRegistry::reset_model_slot(ModelId id) noexcept {
     case ModelId::BeachcombingDetCrop: if (slots_.beach_crop_det) slots_.beach_crop_det->reset(); break;
     case ModelId::ChopTileSeg: if (slots_.chop_tile_seg) slots_.chop_tile_seg->reset(); break;
     case ModelId::ChopViewgenSeg: if (slots_.chop_viewgen_seg) slots_.chop_viewgen_seg->reset(); break;
+    case ModelId::BackpackItem: if (slots_.backpack_item) slots_.backpack_item->reset(); break;
     }
 }
 
@@ -252,6 +264,7 @@ bool ModelRegistry::is_model_ready_slot(ModelId id) const noexcept {
     case ModelId::BeachcombingDetCrop: return slots_.beach_crop_det && slots_.beach_crop_det->ready();
     case ModelId::ChopTileSeg: return slots_.chop_tile_seg && slots_.chop_tile_seg->ready();
     case ModelId::ChopViewgenSeg: return slots_.chop_viewgen_seg && slots_.chop_viewgen_seg->ready();
+    case ModelId::BackpackItem: return slots_.backpack_item && slots_.backpack_item->ready();
     }
     return false;
 }
@@ -267,6 +280,7 @@ int ModelRegistry::model_threads_slot(ModelId id) const noexcept {
     case ModelId::BeachcombingDetCrop: return slots_.beach_crop_det ? slots_.beach_crop_det->intra_threads() : 0;
     case ModelId::ChopTileSeg: return slots_.chop_tile_seg ? slots_.chop_tile_seg->intra_threads() : 0;
     case ModelId::ChopViewgenSeg: return slots_.chop_viewgen_seg ? slots_.chop_viewgen_seg->intra_threads() : 0;
+    case ModelId::BackpackItem: return slots_.backpack_item ? slots_.backpack_item->intra_threads() : 0;
     }
     return 0;
 }
@@ -309,6 +323,9 @@ bool ModelRegistry::load_model_path_unlocked(ModelId id,
     case ModelId::ChopViewgenSeg:
         if (!slots_.chop_viewgen_seg) return false;
         return finish(slots_.chop_viewgen_seg->load(path, threads, err_out, ep), slots_.chop_viewgen_seg->active_ep());
+    case ModelId::BackpackItem:
+        if (!slots_.backpack_item) return false;
+        return finish(slots_.backpack_item->load_onnx(path, threads, err_out, ep), slots_.backpack_item->active_ep());
     }
     return false;
 }
@@ -389,11 +406,31 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
 
     const auto fb_dirs = make_fallback_dirs(desc);
 
+    // 专属 mobile_exp 模型（如 backpack_item，无现网经典重模型）关闭灰度时直接干净报告未就绪，不刷错误告警。
+    if (is_mobile_exp_only_model(id) && !cfg_snap.experimental_mobile_models) {
+        reset_model_slot(id);
+        const double elapsed_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - load_t0).count();
+        st.ready = false;
+        st.used_mobile_exp = false;
+        st.fell_back = false;
+        st.fallback_reason = "mobile_exp_disabled";
+        st.load_error.clear();
+        st.last_load_ms = elapsed_ms;
+        {
+            std::lock_guard<std::mutex> meta_lock(mutex_);
+            clear_slot_metadata_locked(id);
+            statuses_[idx] = st;
+        }
+        return Result<void>::failure(ErrorCode::ModelFileMissing, "mobile_exp_disabled");
+    }
+
     // 保守并存灰度分支：默认 experimental_mobile_models == false 时完全跳过，100% 保持原现网经典路径零改动。
     bool fell_back_from_mobile_exp = false;
     std::string mobile_exp_fallback_detail;
     if (cfg_snap.experimental_mobile_models && is_mobile_exp_eligible_model(id)) {
-        const MobileExpSlotTargets exp_targets{slots_.coastal_seg, slots_.inland_seg, slots_.fish_det};
+        const MobileExpSlotTargets exp_targets{
+            slots_.coastal_seg, slots_.inland_seg, slots_.fish_det, slots_.backpack_item};
         const MobileExpLoadOutcome exp = try_load_mobile_exp_slot(
             id, exp_targets, *active_resolver, target_threads, cfg_snap.inference_ep, diag_warnings);
         if (exp.loaded) {
@@ -433,6 +470,29 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
                 ModelDiagnostics::instance().emit_log(log_lvl, log_msg);
             }
             return Result<void>::success();
+        }
+        if (is_mobile_exp_only_model(id)) {
+            reset_model_slot(id);
+            const double fail_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - load_t0).count();
+            st.ready = false;
+            st.used_mobile_exp = false;
+            st.fell_back = false;
+            st.fallback_reason = exp.fallback_reason.empty() ? std::string("mobile_exp_unavailable") : exp.fallback_reason;
+            st.load_error = exp.detail.empty() ? st.fallback_reason : exp.detail;
+            st.last_load_ms = fail_ms;
+            {
+                std::lock_guard<std::mutex> meta_lock(mutex_);
+                clear_slot_metadata_locked(id);
+                statuses_[idx] = st;
+            }
+            if (common::is_log_enabled(common::LogLevel::Info)) {
+                ModelDiagnostics::instance().emit_log(
+                    common::LogLevel::Info,
+                    "可选极速模型未就绪（上层无感回退传统逻辑）: " + std::string(desc.name) +
+                        " reason=" + st.fallback_reason + " detail=" + st.load_error);
+            }
+            return Result<void>::failure(ErrorCode::ModelFileMissing, st.load_error);
         }
         fell_back_from_mobile_exp = true;
         mobile_exp_fallback_detail = exp.detail.empty() ? std::string("mobile_exp_unavailable") : exp.detail;

@@ -1,8 +1,11 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,6 +21,7 @@
 #include "petit/common/runtime/error.hpp"
 #include "petit/common/runtime/log.hpp"
 #include "petit/common/runtime/log_context.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/text/ascii_str.hpp"
@@ -406,6 +410,108 @@ void test_runtime_and_input_l0() {
     expect_true(current_log_context_depth() == 0u, "ScopedLogContext restored on exit");
 }
 
+void test_runtime_env_l0() {
+    using namespace petit::common;
+
+    auto set_os_env = [](const char* k, const char* v) {
+#if defined(_WIN32)
+        (void)_putenv_s(k, v ? v : "");
+#else
+        if (v != nullptr) (void)setenv(k, v, 1);
+        else (void)unsetenv(k);
+#endif
+    };
+
+    struct EnvCleanup {
+        void (*fn)(const char*, const char*);
+        ~EnvCleanup() {
+            clear_managed_runtime_env();
+            fn("PETIT_L0_ENV_TEST", nullptr);
+            fn("PETIT_L0_ONLY_MANAGED", nullptr);
+        }
+    } cleanup{+[](const char* k, const char* v) {
+#if defined(_WIN32)
+        (void)_putenv_s(k, v ? v : "");
+#else
+        if (v != nullptr) (void)setenv(k, v, 1);
+        else (void)unsetenv(k);
+#endif
+    }};
+
+    clear_managed_runtime_env();
+    expect_true(is_managed_runtime_env_key("PETIT_RUN_ID") && is_managed_runtime_env_key("PI_RESOURCE"),
+                "managed env key prefixes recognized");
+    expect_true(!is_managed_runtime_env_key("LOCALAPPDATA") && !is_managed_runtime_env_key("PATH"),
+                "non-managed OS env keys rejected");
+
+    // 1. 未启用托管快照时透明回退读取 OS 环境变量（兼容直接 setenv/_putenv_s 的离线单测）。
+    set_os_env("PETIT_L0_ENV_TEST", "os_value_1");
+    set_os_env("PETIT_L0_ONLY_MANAGED", nullptr);
+    expect_true(get_runtime_env("PETIT_L0_ENV_TEST") == std::optional<std::string>("os_value_1"),
+                "fallback to OS getenv when no managed override");
+    expect_true(!get_runtime_env("PETIT_L0_ONLY_MANAGED").has_value(),
+                "unset key returns nullopt");
+
+    // 2. 启用托管快照：覆盖 PETIT_*/PI_* 读值且绝不调用 OS setenv 修改进程全局 environ。
+    set_managed_runtime_env({
+        {"PETIT_L0_ENV_TEST", "managed_v2"},
+        {"PETIT_L0_ONLY_MANAGED", "only_v2"},
+        {"UNMANAGED_EXTERNAL", "should_ignore"},
+    });
+    expect_true(has_managed_runtime_env(), "managed runtime env active");
+    expect_true(get_runtime_env("PETIT_L0_ENV_TEST") == std::optional<std::string>("managed_v2"),
+                "managed override shadows OS env");
+    expect_true(get_runtime_env("PETIT_L0_ONLY_MANAGED") == std::optional<std::string>("only_v2"),
+                "managed-only key readable via get_runtime_env");
+    expect_true(!get_runtime_env("UNMANAGED_EXTERNAL").has_value(),
+                "non-PETIT/PI key ignored by set_managed_runtime_env");
+    const char* raw_os_1 = std::getenv("PETIT_L0_ENV_TEST");
+    const char* raw_os_2 = std::getenv("PETIT_L0_ONLY_MANAGED");
+    expect_true(raw_os_1 != nullptr && std::string(raw_os_1) == "os_value_1",
+                "set_managed_runtime_env does not mutate existing OS env var");
+    expect_true(raw_os_2 == nullptr || raw_os_2[0] == '\0',
+                "set_managed_runtime_env does not inject new OS env var");
+
+    // 3. 下一轮托管快照移除旧键：生成 tombstone 返回 std::nullopt，既不残留旧托管值也不穿透回旧 OS 值。
+    set_managed_runtime_env({{"PETIT_L0_ONLY_MANAGED", "only_v3"}});
+    expect_true(!get_runtime_env("PETIT_L0_ENV_TEST").has_value(),
+                "removed managed key becomes tombstone nullopt (no OS fallback leak)");
+    expect_true(get_runtime_env_or("PETIT_L0_ENV_TEST", "fb") == "fb",
+                "get_runtime_env_or returns fallback on tombstone");
+    expect_true(get_runtime_env("PETIT_L0_ONLY_MANAGED") == std::optional<std::string>("only_v3"),
+                "retained managed key updated cleanly");
+
+    // 4. unset_managed_runtime_env 与 clear_managed_runtime_env 恢复 OS 回退。
+    unset_managed_runtime_env("PETIT_L0_ONLY_MANAGED");
+    expect_true(!get_runtime_env("PETIT_L0_ONLY_MANAGED").has_value(),
+                "unset_managed_runtime_env marks key nullopt");
+    clear_managed_runtime_env();
+    expect_true(!has_managed_runtime_env(), "clear_managed_runtime_env clears active state");
+    expect_true(get_runtime_env("PETIT_L0_ENV_TEST") == std::optional<std::string>("os_value_1"),
+                "clear_managed_runtime_env restores OS getenv fallback");
+
+    // 5. 多线程并发读写压测（无 OS setenv 竞态）。
+    std::atomic<bool> stop{false};
+    std::atomic<bool> race_err{false};
+    std::vector<std::thread> readers;
+    for (int i = 0; i < 4; ++i) {
+        readers.emplace_back([&]() {
+            while (!stop.load(std::memory_order_relaxed)) {
+                const auto v = get_runtime_env("PETIT_L0_ENV_TEST");
+                if (v.has_value() && *v != "os_value_1" && *v != "w_a" && *v != "w_b") {
+                    race_err.store(true, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+    for (int iter = 0; iter < 500; ++iter) {
+        set_managed_runtime_env({{"PETIT_L0_ENV_TEST", (iter % 2 == 0) ? "w_a" : "w_b"}});
+    }
+    stop.store(true, std::memory_order_relaxed);
+    for (auto& t : readers) t.join();
+    expect_true(!race_err.load(), "concurrent get_runtime_env / set_managed_runtime_env thread-safe");
+}
+
 } // namespace
 
 int main() {
@@ -413,6 +519,7 @@ int main() {
     test_vision_l0();
     test_image_hsv_lut_to_bgr24_and_pool();
     test_runtime_and_input_l0();
+    test_runtime_env_l0();
     if (g_failures > 0) {
         std::cerr << "[SUMMARY] test_m1_common_l0 FAILED (" << g_failures << " failures)\n";
         return 1;

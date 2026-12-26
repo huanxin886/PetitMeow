@@ -82,6 +82,14 @@ public:
     [[nodiscard]] std::vector<int64_t> output_shape(std::size_t index = 0) const;
     [[nodiscard]] std::string input_name(std::size_t index = 0) const;
     [[nodiscard]] std::string output_name(std::size_t index = 0) const;
+    [[nodiscard]] std::size_t output_count() const noexcept;
+
+    struct MultiOutputTarget {
+        const char* output_name = nullptr;
+        std::size_t fallback_index = 0u;
+        std::vector<float>* out_buf = nullptr;
+        std::vector<int64_t>* out_shape = nullptr;
+    };
 
     // 接收紧凑 NCHW [1, C, H, W] float 输入，按 NCNN cstep 逐通道安全填充并推理，
     // 再通过 ncnn_mat_get_channel_data 逐通道紧密拷贝回 out_buf（兼容 PNNX in0/out0 动态解析）。
@@ -92,6 +100,14 @@ public:
                                                      std::vector<float>& out_buf,
                                                      std::vector<int64_t>& out_shape,
                                                      double* elapsed_ms_out = nullptr) const;
+
+    // 单次前向同步提取多个输出张量（避免多头模型重复创建 Extractor 多次跑主干网络）。
+    [[nodiscard]] Result<void> run_float_multi_into_result(const char* input_name,
+                                                           const float* input_data,
+                                                           const std::vector<int64_t>& input_shape,
+                                                           const MultiOutputTarget* outputs,
+                                                           std::size_t output_count,
+                                                           double* elapsed_ms_out = nullptr) const;
 
     bool run_float_into(const char* input_name,
                         const float* input_data,

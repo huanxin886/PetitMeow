@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/cpu_affinity.hpp"
 #include "petit/model_metrics.hpp"
 
@@ -296,12 +297,13 @@ bool load_ncnn_library_posix(void*& out_handle,
     out_owns_handle = false;
     out_api = {};
 
-    if (const char* env_lib = std::getenv("PETIT_NCNN_LIB"); env_lib != nullptr && env_lib[0] != '\0') {
+    if (const auto env_lib = common::get_runtime_env("PETIT_NCNN_LIB");
+        env_lib.has_value() && !env_lib->empty()) {
         ::dlerror();
-        void* handle = ::dlopen(env_lib, RTLD_NOW | RTLD_LOCAL);
+        void* handle = ::dlopen(env_lib->c_str(), RTLD_NOW | RTLD_LOCAL);
         if (handle == nullptr) {
             const char* err = ::dlerror();
-            out_error = std::string("failed to dlopen PETIT_NCNN_LIB='") + env_lib + "': " +
+            out_error = std::string("failed to dlopen PETIT_NCNN_LIB='") + *env_lib + "': " +
                         (err != nullptr ? err : "unknown error");
             return false;
         }
@@ -527,11 +529,73 @@ Result<void> run_ncnn_net_once(const NcnnCApiTable& api,
     return copy_ncnn_mat_to_compact_floats(api, out_mat.get(), out_buf, out_shape, max_out_elements);
 }
 
+Result<void> run_ncnn_net_multi_once(const NcnnCApiTable& api,
+                                     ncnn_net_t net,
+                                     const std::string& resolved_in_name,
+                                     int resolved_in_index,
+                                     const std::vector<std::pair<std::string, int>>& resolved_outputs,
+                                     const float* input_data,
+                                     int in_w,
+                                     int in_h,
+                                     int in_c,
+                                     const NcnnSession::MultiOutputTarget* targets,
+                                     std::size_t max_out_elements) {
+    if (resolved_outputs.empty() || targets == nullptr) {
+        return Result<void>::failure(ErrorCode::ModelShapeMismatch, "ncnn multi-output targets empty");
+    }
+    auto in_mat_res = make_ncnn_input_mat_3d(api, input_data, in_w, in_h, in_c);
+    if (!in_mat_res.ok()) {
+        return Result<void>::failure(in_mat_res.code, std::move(in_mat_res.error));
+    }
+    MatGuard in_mat(&api, in_mat_res.value);
+
+    ExtractorGuard ex(&api, api.extractor_create(net));
+    if (ex.get() == nullptr) {
+        return Result<void>::failure(ErrorCode::ModelInferFailed, "ncnn_extractor_create failed");
+    }
+
+    int rc_in = -1;
+    if (!resolved_in_name.empty()) {
+        rc_in = api.extractor_input(ex.get(), resolved_in_name.c_str(), in_mat.get());
+    } else if (resolved_in_index >= 0) {
+        rc_in = api.extractor_input_index(ex.get(), resolved_in_index, in_mat.get());
+    }
+    if (rc_in != 0) {
+        return Result<void>::failure(ErrorCode::ModelInferFailed,
+                                     "ncnn_extractor_input failed (rc=" + std::to_string(rc_in) + ")");
+    }
+
+    for (std::size_t i = 0; i < resolved_outputs.size(); ++i) {
+        if (targets[i].out_buf == nullptr || targets[i].out_shape == nullptr) {
+            return Result<void>::failure(ErrorCode::ModelShapeMismatch, "ncnn multi-output buffer pointer is null");
+        }
+        MatGuard out_mat(&api);
+        int rc_out = -1;
+        if (!resolved_outputs[i].first.empty()) {
+            rc_out = api.extractor_extract(ex.get(), resolved_outputs[i].first.c_str(), out_mat.out_ptr());
+        } else if (resolved_outputs[i].second >= 0) {
+            rc_out = api.extractor_extract_index(ex.get(), resolved_outputs[i].second, out_mat.out_ptr());
+        }
+        if (rc_out != 0) {
+            return Result<void>::failure(ErrorCode::ModelInferFailed,
+                                         "ncnn_extractor_extract[" + std::to_string(i) +
+                                             "] failed (rc=" + std::to_string(rc_out) + ")");
+        }
+        auto copy_res = copy_ncnn_mat_to_compact_floats(
+            api, out_mat.get(), *targets[i].out_buf, *targets[i].out_shape, max_out_elements);
+        if (!copy_res.ok()) {
+            return copy_res;
+        }
+    }
+    return Result<void>::success();
+}
+
 void resolve_blob_target(const char* requested_name,
                          const std::vector<std::string>& known_names,
                          const std::vector<int>& known_indexes,
                          std::string& out_name,
-                         int& out_index) {
+                         int& out_index,
+                         std::size_t fallback_index = 0u) {
     out_name.clear();
     out_index = -1;
     if (requested_name != nullptr && requested_name[0] != '\0') {
@@ -546,12 +610,12 @@ void resolve_blob_target(const char* requested_name,
             }
         }
     }
-    // PNNX 导出模型默认 blob 名常为 in0 / out0，未命中调用方别名时动态回退第 0 个真实 blob 名或索引。
-    if (!known_names.empty() && !known_names[0].empty()) {
-        out_name = known_names[0];
+    // PNNX 导出模型默认 blob 名常为 in0 / out0 / out1 / out2，未命中调用方别名时按 fallback_index 安全回退。
+    if (fallback_index < known_names.size() && !known_names[fallback_index].empty()) {
+        out_name = known_names[fallback_index];
     }
-    if (!known_indexes.empty()) {
-        out_index = known_indexes[0];
+    if (fallback_index < known_indexes.size()) {
+        out_index = known_indexes[fallback_index];
     }
 }
 
@@ -765,6 +829,14 @@ std::string NcnnSession::output_name(std::size_t index) const {
     return impl_->output_names[index];
 }
 
+std::size_t NcnnSession::output_count() const noexcept {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!impl_ || impl_->net == nullptr) {
+        return 0u;
+    }
+    return impl_->output_names.size();
+}
+
 Result<void> NcnnSession::load_result(const std::filesystem::path& param_path,
                                       const std::filesystem::path& bin_path,
                                       int intra_threads,
@@ -906,26 +978,39 @@ Result<void> NcnnSession::load_result(const std::filesystem::path& param_path,
                                          "ncnn model primary input/output name is empty");
         }
 
-        std::vector<float> probe_out;
-        std::vector<int64_t> probe_out_shape;
+        std::vector<std::vector<float>> probe_outs(static_cast<std::size_t>(out_cnt));
+        std::vector<std::vector<int64_t>> probe_out_shapes(static_cast<std::size_t>(out_cnt));
+        std::vector<std::pair<std::string, int>> probe_targets_resolved;
+        std::vector<MultiOutputTarget> probe_targets;
+        probe_targets_resolved.reserve(static_cast<std::size_t>(out_cnt));
+        probe_targets.reserve(static_cast<std::size_t>(out_cnt));
+        for (int i = 0; i < out_cnt; ++i) {
+            const std::size_t ui = static_cast<std::size_t>(i);
+            const int oidx = (ui < out_indexes.size()) ? out_indexes[ui] : -1;
+            probe_targets_resolved.emplace_back(out_names[ui], oidx);
+            probe_targets.push_back(MultiOutputTarget{
+                out_names[ui].c_str(), ui, &probe_outs[ui], &probe_out_shapes[ui]});
+        }
         const int in_idx0 = in_indexes.empty() ? -1 : in_indexes[0];
-        const int out_idx0 = out_indexes.empty() ? -1 : out_indexes[0];
         const ScopedCpuAffinity probe_affinity;
-        auto probe_res = run_ncnn_net_once(api, net.get(), in_names[0], in_idx0, out_names[0], out_idx0,
-                                           probe_in.data(), eff_w, eff_h, eff_c,
-                                           probe_out, probe_out_shape, kMaxProbeOutputElements);
+        auto probe_res = run_ncnn_net_multi_once(api, net.get(), in_names[0], in_idx0, probe_targets_resolved,
+                                                 probe_in.data(), eff_w, eff_h, eff_c,
+                                                 probe_targets.data(), kMaxProbeOutputElements);
         if (!probe_res.ok()) {
             return Result<void>::failure(ErrorCode::ModelLoadFailed,
                                          "ncnn self-probe inference failed: " + probe_res.error);
         }
-        if (probe_out.empty() || probe_out_shape.empty()) {
-            return Result<void>::failure(ErrorCode::ModelShapeMismatch,
-                                         "ncnn self-probe produced empty output");
-        }
-        for (float v : probe_out) {
-            if (!std::isfinite(v)) {
-                return Result<void>::failure(ErrorCode::ModelInferFailed,
-                                             "ncnn self-probe output contains NaN/Inf");
+        for (int i = 0; i < out_cnt; ++i) {
+            const std::size_t ui = static_cast<std::size_t>(i);
+            if (probe_outs[ui].empty() || probe_out_shapes[ui].empty()) {
+                return Result<void>::failure(ErrorCode::ModelShapeMismatch,
+                                             "ncnn self-probe produced empty output[" + std::to_string(i) + "]");
+            }
+            for (float v : probe_outs[ui]) {
+                if (!std::isfinite(v)) {
+                    return Result<void>::failure(ErrorCode::ModelInferFailed,
+                                                 "ncnn self-probe output[" + std::to_string(i) + "] contains NaN/Inf");
+                }
             }
         }
 
@@ -935,7 +1020,7 @@ Result<void> NcnnSession::load_result(const std::filesystem::path& param_path,
         built_out_names = std::move(out_names);
         built_in_indexes = std::move(in_indexes);
         built_out_indexes = std::move(out_indexes);
-        built_out_shape = std::move(probe_out_shape);
+        built_out_shape = std::move(probe_out_shapes[0]);
         return Result<void>::success();
     };
 
@@ -1065,6 +1150,98 @@ Result<void> NcnnSession::run_float_into_result(const char* input_name,
                                         resolved_out_name, resolved_out_idx,
                                         input_data, in_w, in_h, in_c,
                                         out_buf, out_shape, /*max_out_elements=*/0u);
+        }
+        elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (!run_res.ok()) {
+            op_span.mark_error();
+        }
+        ModelMetricsRegistry::instance().record(impl_->model_name, elapsed_ms, run_res.ok());
+    }
+
+    if (elapsed_ms_out != nullptr) {
+        *elapsed_ms_out = elapsed_ms;
+    }
+    if (hook != nullptr) {
+        hook(hook_ctx, run_res.ok(), elapsed_ms);
+    }
+    return run_res;
+}
+
+Result<void> NcnnSession::run_float_multi_into_result(const char* input_name,
+                                                      const float* input_data,
+                                                      const std::vector<int64_t>& input_shape,
+                                                      const MultiOutputTarget* outputs,
+                                                      std::size_t output_count,
+                                                      double* elapsed_ms_out) const {
+    if (elapsed_ms_out != nullptr) {
+        *elapsed_ms_out = 0.0;
+    }
+    if (input_data == nullptr || outputs == nullptr || output_count == 0u) {
+        return Result<void>::failure(ErrorCode::ModelShapeMismatch, "ncnn multi-output arguments invalid");
+    }
+
+    int in_c = 0;
+    int in_h = 0;
+    int in_w = 0;
+    if (input_shape.size() == 4u && input_shape[0] == 1 &&
+        input_shape[1] > 0 && input_shape[2] > 0 && input_shape[3] > 0 &&
+        input_shape[1] <= 64 && input_shape[2] <= kMaxSpatialDim && input_shape[3] <= kMaxSpatialDim) {
+        in_c = static_cast<int>(input_shape[1]);
+        in_h = static_cast<int>(input_shape[2]);
+        in_w = static_cast<int>(input_shape[3]);
+    } else if (input_shape.size() == 3u &&
+               input_shape[0] > 0 && input_shape[1] > 0 && input_shape[2] > 0 &&
+               input_shape[0] <= 64 && input_shape[1] <= kMaxSpatialDim && input_shape[2] <= kMaxSpatialDim) {
+        in_c = static_cast<int>(input_shape[0]);
+        in_h = static_cast<int>(input_shape[1]);
+        in_w = static_cast<int>(input_shape[2]);
+    } else {
+        return Result<void>::failure(ErrorCode::ModelShapeMismatch, "ncnn expects [1, C, H, W] or [C, H, W] input");
+    }
+
+    OutcomeHook hook = nullptr;
+    void* hook_ctx = nullptr;
+    double elapsed_ms = 0.0;
+    Result<void> run_res = Result<void>::failure(ErrorCode::ModelLoadFailed, "ncnn session not loaded");
+
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (!loaded_flag_.load(std::memory_order_acquire) || !impl_ || impl_->net == nullptr || impl_->api == nullptr) {
+            return Result<void>::failure(ErrorCode::ModelLoadFailed, "ncnn session not loaded");
+        }
+        hook = outcome_hook_;
+        hook_ctx = outcome_ctx_;
+
+        std::string resolved_in_name;
+        int resolved_in_idx = -1;
+        resolve_blob_target(input_name, impl_->input_names, impl_->input_indexes, resolved_in_name, resolved_in_idx);
+
+        std::vector<std::pair<std::string, int>> resolved_outs(output_count);
+        for (std::size_t i = 0; i < output_count; ++i) {
+            resolve_blob_target(outputs[i].output_name,
+                                impl_->output_names,
+                                impl_->output_indexes,
+                                resolved_outs[i].first,
+                                resolved_outs[i].second,
+                                outputs[i].fallback_index);
+            if (resolved_outs[i].first.empty() && resolved_outs[i].second < 0) {
+                return Result<void>::failure(ErrorCode::ModelShapeMismatch,
+                                             "ncnn output target[" + std::to_string(i) + "] unresolved");
+            }
+        }
+
+        const std::string op_tag = common::normalize_op_tag(impl_->model_name, "ncnn_infer");
+        common::ScopedOpSpan op_span(common::OpCategory::Inference, op_tag);
+        op_span.set_inference_meta("NCNN", /*cold=*/false);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        {
+            const ScopedCpuAffinity infer_affinity;
+            run_res = run_ncnn_net_multi_once(*impl_->api, impl_->net,
+                                              resolved_in_name, resolved_in_idx,
+                                              resolved_outs,
+                                              input_data, in_w, in_h, in_c,
+                                              outputs, /*max_out_elements=*/0u);
         }
         elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (!run_res.ok()) {

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdlib>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
 #include "petit/common/vision/color.hpp"
@@ -21,11 +22,11 @@ float compute_rec601_luma(float mean_r, float mean_g, float mean_b) noexcept {
     return static_cast<float>(common::luma_rec601_f(mean_b, mean_g, mean_r)) * kInv255;
 }
 
-std::optional<float> parse_env_float(const char* raw) noexcept {
-    if (raw == nullptr) {
+std::optional<float> parse_env_float(const std::optional<std::string>& raw) noexcept {
+    if (!raw.has_value()) {
         return std::nullopt;
     }
-    const auto parsed = common::parse_double(raw);
+    const auto parsed = common::parse_double(*raw);
     if (!parsed.has_value()) {
         return std::nullopt;
     }
@@ -33,11 +34,11 @@ std::optional<float> parse_env_float(const char* raw) noexcept {
     return std::isfinite(val) ? std::optional<float>(val) : std::nullopt;
 }
 
-std::optional<int> parse_env_int(const char* raw) noexcept {
-    if (raw == nullptr) {
+std::optional<int> parse_env_int(const std::optional<std::string>& raw) noexcept {
+    if (!raw.has_value()) {
         return std::nullopt;
     }
-    const auto parsed = common::parse_int64(raw);
+    const auto parsed = common::parse_int64(*raw);
     if (!parsed.has_value()) {
         return std::nullopt;
     }
@@ -112,8 +113,8 @@ const char* fish_det_lut_preset_to_string(FishDetLutPreset preset) noexcept {
 FishDetLutConfig fish_det_lut_config_from_env() noexcept {
     FishDetLutConfig cfg = make_fish_det_lut_preset(FishDetLutPreset::NightGamma, false);
 
-    if (const char* raw_lut = std::getenv("PETIT_FISH_DET_LUT"); raw_lut != nullptr) {
-        const std::string_view sv(raw_lut);
+    if (const auto raw_lut = common::get_runtime_env("PETIT_FISH_DET_LUT"); raw_lut.has_value()) {
+        const std::string_view sv(*raw_lut);
         if (const auto b = common::parse_bool(sv); b.has_value()) {
             cfg.enabled = *b;
         } else if (const auto preset = parse_fish_det_lut_preset(sv); preset.has_value()) {
@@ -121,8 +122,8 @@ FishDetLutConfig fish_det_lut_config_from_env() noexcept {
         }
     }
 
-    if (const char* raw_mode = std::getenv("PETIT_FISH_DET_LUT_MODE"); raw_mode != nullptr) {
-        const std::string_view trimmed = common::trim_ascii_view(raw_mode);
+    if (const auto raw_mode = common::get_runtime_env("PETIT_FISH_DET_LUT_MODE"); raw_mode.has_value()) {
+        const std::string_view trimmed = common::trim_ascii_view(*raw_mode);
         if (common::ieq_ascii(trimmed, "custom")) {
             cfg = make_fish_det_lut_preset(FishDetLutPreset::NightGamma, cfg.enabled);
         } else if (const auto preset = parse_fish_det_lut_preset(trimmed); preset.has_value()) {
@@ -130,25 +131,25 @@ FishDetLutConfig fish_det_lut_config_from_env() noexcept {
         }
     }
 
-    if (const auto v = parse_env_float(std::getenv("PETIT_FISH_DET_LUT_DARK_LUMA_THRESHOLD"));
+    if (const auto v = parse_env_float(common::get_runtime_env("PETIT_FISH_DET_LUT_DARK_LUMA_THRESHOLD"));
         v.has_value()) {
         cfg.dark_luma_threshold = std::clamp(*v, cfg.dark_luma_floor + 0.02f, 0.80f);
     }
-    if (const auto v = parse_env_float(std::getenv("PETIT_FISH_DET_LUT_GAMMA_MIN"));
+    if (const auto v = parse_env_float(common::get_runtime_env("PETIT_FISH_DET_LUT_GAMMA_MIN"));
         v.has_value()) {
         cfg.gamma_min = std::clamp(*v, 0.35f, 1.0f);
     }
-    if (const char* raw_wb = std::getenv("PETIT_FISH_DET_LUT_WB"); raw_wb != nullptr) {
-        if (const auto wb = common::parse_bool(raw_wb); wb.has_value()) {
+    if (const auto raw_wb = common::get_runtime_env("PETIT_FISH_DET_LUT_WB"); raw_wb.has_value()) {
+        if (const auto wb = common::parse_bool(*raw_wb); wb.has_value()) {
             cfg.enable_white_balance = *wb;
         }
     }
-    if (const auto v = parse_env_float(std::getenv("PETIT_FISH_DET_LUT_GAIN_MAX"));
+    if (const auto v = parse_env_float(common::get_runtime_env("PETIT_FISH_DET_LUT_GAIN_MAX"));
         v.has_value()) {
         cfg.gain_max = std::clamp(*v, 1.0f, 2.0f);
         cfg.gain_min = std::clamp(1.0f / cfg.gain_max, 0.5f, 1.0f);
     }
-    if (const auto v = parse_env_int(std::getenv("PETIT_FISH_DET_LUT_UPDATE_INTERVAL"));
+    if (const auto v = parse_env_int(common::get_runtime_env("PETIT_FISH_DET_LUT_UPDATE_INTERVAL"));
         v.has_value()) {
         cfg.update_interval_frames = std::clamp(*v, 1, 600);
     }

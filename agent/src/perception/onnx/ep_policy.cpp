@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 
@@ -35,11 +36,11 @@ std::int32_t inference_ep_to_maa_value(InferenceEp ep) noexcept {
 }
 
 InferenceEp read_inference_ep_from_env() noexcept {
-    const char* raw = std::getenv("PETIT_INFERENCE_EP");
-    if (raw == nullptr || raw[0] == '\0') {
+    const auto raw = common::get_runtime_env("PETIT_INFERENCE_EP");
+    if (!raw.has_value() || raw->empty()) {
         return InferenceEp::Auto;
     }
-    return parse_inference_ep(raw);
+    return parse_inference_ep(*raw);
 }
 
 MaaEpDispatchPlan resolve_maa_ep_dispatch_plan(InferenceEp requested_ep,
@@ -98,11 +99,11 @@ bool parse_experimental_mobile_models_flag(std::string_view text) noexcept {
 }
 
 bool read_experimental_mobile_models_from_env() noexcept {
-    const char* raw = std::getenv("PETIT_EXPERIMENTAL_MOBILE_MODELS");
-    if (raw == nullptr || raw[0] == '\0') {
+    const auto raw = common::get_runtime_env("PETIT_EXPERIMENTAL_MOBILE_MODELS");
+    if (!raw.has_value() || raw->empty()) {
         return false;
     }
-    return parse_experimental_mobile_models_flag(raw);
+    return parse_experimental_mobile_models_flag(*raw);
 }
 
 namespace perception::onnx {

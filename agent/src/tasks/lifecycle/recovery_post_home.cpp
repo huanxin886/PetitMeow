@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -23,7 +24,8 @@ thread_local PitchLockMode g_pitch_lock_mode = PitchLockMode::Auto;
 
 bool has_writable_pi_root(const TaskContext& ctx, const nav::NavSessionOptions& opt) {
     if (!opt.pi_root.empty()) return true;
-    if (const char* env_p = std::getenv("PETIT_PI_ROOT"); env_p != nullptr && env_p[0] != '\0') {
+    if (const auto env_p = common::get_runtime_env("PETIT_PI_ROOT");
+        env_p.has_value() && !env_p->empty()) {
         return true;
     }
     if (ctx.resolver != nullptr && !ctx.resolver->resource_root().empty()) {

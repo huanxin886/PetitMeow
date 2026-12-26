@@ -16,6 +16,7 @@
 #include "petit/common/runtime/log.hpp"
 #include "petit/common/runtime/log_context.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/task_descriptor.hpp"
 #include "petit/common/runtime/task_profile.hpp"
 #include "petit/common/text/ascii_str.hpp"
@@ -34,6 +35,7 @@
 #include "petit/perception/onnx/ops.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/rhythm_audio.hpp"
+#include "petit/services/overlay_guard.hpp"
 #include "petit/task_metric_stream.hpp"
 #include "petit/user_log.hpp"
 
@@ -170,47 +172,16 @@ void handle_termination_signal(int /*sig*/) {
 }
 
 std::string get_env_str(const char* key, const char* fallback = "") {
-    if (const char* v = std::getenv(key); v != nullptr) {
-        return std::string(v);
+    if (key == nullptr || key[0] == '\0') {
+        return std::string(fallback ? fallback : "");
     }
-    return std::string(fallback);
-}
-
-void set_process_env_var(const std::string& key, const std::string& value) {
-#if defined(_WIN32)
-    (void)_putenv_s(key.c_str(), value.c_str());
-#else
-    (void)setenv(key.c_str(), value.c_str(), 1);
-#endif
-}
-
-void unset_process_env_var(const std::string& key) {
-#if defined(_WIN32)
-    (void)_putenv_s(key.c_str(), "");
-#else
-    (void)unsetenv(key.c_str());
-#endif
-}
-
-bool is_managed_env_key(std::string_view key) {
-    return key.rfind("PETIT_", 0) == 0 || key.rfind("PI_", 0) == 0;
+    return petit::common::get_runtime_env_or(key, fallback ? fallback : "");
 }
 
 void apply_managed_env_vars(const std::map<std::string, std::string>& env_map) {
-    static std::mutex g_env_mutex;
-    static std::vector<std::string> g_applied_keys;
-    std::lock_guard<std::mutex> lk(g_env_mutex);
-    for (const auto& prev_key : g_applied_keys) {
-        if (env_map.find(prev_key) == env_map.end()) {
-            unset_process_env_var(prev_key);
-        }
-    }
-    g_applied_keys.clear();
-    for (const auto& [k, v] : env_map) {
-        if (!is_managed_env_key(k)) continue;
-        set_process_env_var(k, v);
-        g_applied_keys.push_back(k);
-    }
+    // 进程内模式严禁调用不线程安全的 POSIX setenv/unsetenv 修改宿主全局 environ（会与 ART/Bionic 并发 getenv 竞态）；
+    // 统一写入 L0 线程安全托管快照，由全仓 25 处读端通过 petit::common::get_runtime_env 读取。
+    petit::common::set_managed_runtime_env(env_map);
 }
 
 void apply_maa_inference_ep_once_for_resource(const AgentRuntime& rt, MaaResource* res) {
@@ -543,6 +514,8 @@ void AgentRuntime::emit_generic_task_result(
 }
 
 void AgentRuntime::init_from_config(const std::filesystem::path& working_dir, std::string_view env_json) {
+    // 每次会话初始化清空进程共享的 10 分钟断网滑窗配额，避免上一轮断网熔断污染新会话。
+    petit::services::shared_session_network_quota().reset();
     std::map<std::string, std::string> env_map;
     bool has_env_object = false;
     if (!env_json.empty()) {
@@ -1028,6 +1001,8 @@ void* register_inproc_with_api(MaaResource* maa_resource,
             (void)session->api.ResourceUnregisterCustomAction(maa_resource, name);
         }
         petit::global_knock_audio_gate().disarm();
+        petit::services::shared_session_network_quota().reset();
+        petit::common::clear_managed_runtime_env();
         petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
         petit::common::Logger::instance().clear_sink();
     };
@@ -1104,6 +1079,8 @@ PETIT_INPROC_API void petit_agent_inproc_unregister(void* handle) {
                               " 个进程内自定义 Action 与 " + std::to_string(session->registered_recos.size()) +
                               " 个自定义 Recognition");
     petit::global_knock_audio_gate().disarm();
+    petit::services::shared_session_network_quota().reset();
+    petit::common::clear_managed_runtime_env();
     petit::perception::onnx::ModelDiagnostics::instance().clear_emitter();
     petit::common::Logger::instance().clear_sink();
     // 显式先析构 session（卸载全部 ORT Session 与工作线程），再回收当前调用线程的 TLS 推理暂存堆容量。
@@ -1121,6 +1098,8 @@ PETIT_INPROC_API void petit_agent_inproc_reset_stop(void* handle) {
     if (!handle) return;
     auto* session = static_cast<petit::agent_rt::InProcSession*>(handle);
     session->runtime.stop_requested.store(false, std::memory_order_relaxed);
+    // 复用同一进程内句柄开启新一轮运行时，重置会话级断网重连熔断配额，防止跨运行串账。
+    petit::services::shared_session_network_quota().reset();
 }
 
 PETIT_INPROC_API int32_t petit_agent_inproc_action_count(void) {
