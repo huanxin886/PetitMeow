@@ -1,0 +1,334 @@
+#include "petit/explore/beach_capture_tracker.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace petit::explore {
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+double to_720_x(double x, int frame_w) noexcept {
+    return x * (1280.0 / static_cast<double>(std::max(1, frame_w)));
+}
+
+double to_720_y(double y, int frame_h) noexcept {
+    return y * (720.0 / static_cast<double>(std::max(1, frame_h)));
+}
+
+} // namespace
+
+double resolve_beach_lead_time_s(int class_id, const BeachCaptureTrackerConfig& cfg) noexcept {
+    if (is_beach_fleeing_small(class_id)) {
+        return std::clamp(cfg.lead_fleeing_small_s, 0.0, 0.80);
+    }
+    if (is_beach_langoustine(class_id) || is_beach_clawed_lobster(class_id)) {
+        return std::clamp(cfg.lead_lobster_s, 0.0, 0.60);
+    }
+    return std::clamp(cfg.lead_stationary_s, 0.0, 0.30);
+}
+
+ReefRockAvoidance compute_reef_rock_avoidance(const std::vector<BeachDetection>& reef_rocks,
+                                              int frame_w,
+                                              int frame_h,
+                                              OceanSide ocean_side) noexcept {
+    ReefRockAvoidance out{};
+    if (frame_w <= 0 || frame_h <= 0 || reef_rocks.empty()) {
+        return out;
+    }
+    const double sx = 1280.0 / static_cast<double>(frame_w);
+    const double sy = 720.0 / static_cast<double>(frame_h);
+    double best_score = -1.0;
+    for (const auto& r : reef_rocks) {
+        if (r.class_id != kBeachClassReefRock || r.confidence < 0.40f) continue;
+        const double x1 = r.x1 * sx;
+        const double x2 = r.x2 * sx;
+        const double y1 = r.y1 * sy;
+        const double y2 = r.y2 * sy;
+        const double w = x2 - x1;
+        const double h = y2 - y1;
+        const double cx = 0.5 * (x1 + x2);
+        const double cy = 0.5 * (y1 + y2);
+        // 角色位于 (640, 418)：礁石侵入正前方近距走廊 [450..830] x [250..470] 且具有明显体量时触发滑绕。
+        const bool overlaps_corridor =
+            (x2 >= 520.0 && x1 <= 760.0 && y2 >= 275.0 && y1 <= 465.0 && w >= 72.0 && h >= 48.0);
+        if (!overlaps_corridor) continue;
+        const double closeness = (y2 - 250.0) + w * 0.5 - std::abs(cx - 640.0) * 0.6;
+        if (closeness > best_score) {
+            best_score = closeness;
+            out.blocked = true;
+            out.rock_cx_720 = cx;
+            out.rock_cy_720 = cy;
+            out.rock_w_720 = w;
+        }
+    }
+    if (!out.blocked) {
+        return out;
+    }
+    // 优先绕向礁石偏离更宽敞一侧；若正居中挡路，则优先向内陆安全侧滑绕（避免绕进深海）。
+    bool go_right = (out.rock_cx_720 < 625.0);
+    if (std::abs(out.rock_cx_720 - 640.0) <= 32.0 && ocean_side != OceanSide::None) {
+        go_right = (ocean_side == OceanSide::Left);
+    }
+    out.walk_angle_rad = go_right ? (-0.22 * kPi) : (-0.78 * kPi);
+    out.yaw_dx_px_720 = go_right ? 46.0 : -46.0;
+    return out;
+}
+
+void BeachTargetTracker::reset() noexcept {
+    active_.reset();
+    skip_zones_.clear();
+}
+
+void BeachTargetTracker::notify_strike_executed(double now_s) noexcept {
+    last_strike_s_ = now_s;
+    active_.reset();
+}
+
+bool BeachTargetTracker::is_in_skip_zone(double x_720, double y_720, double now_s) const noexcept {
+    const double r = std::max(10.0, cfg_.skip_zone_radius_px_720);
+    for (const auto& z : skip_zones_) {
+        if (now_s < z.until_s && std::hypot(x_720 - z.x_720, y_720 - z.y_720) <= r) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool BeachTargetTracker::is_target_deep_sea_safe(double x_720,
+                                                 const CoastlineAnalysis& deep_coast,
+                                                 OceanSide ocean_side,
+                                                 bool in_shallow_wade) const noexcept {
+    if (!deep_coast.ahead_edge_x_720.has_value() || ocean_side == OceanSide::None) {
+        return true;
+    }
+    const double margin_px = in_shallow_wade ? 10.0 : 24.0;
+    if (ocean_side == OceanSide::Left) {
+        return x_720 >= (*deep_coast.ahead_edge_x_720 + margin_px);
+    }
+    return x_720 <= (*deep_coast.ahead_edge_x_720 - margin_px);
+}
+
+bool BeachTargetTracker::is_eligible_target(const BeachDetection& det,
+                                            int frame_w,
+                                            int frame_h,
+                                            const CoastlineAnalysis& deep_coast,
+                                            OceanSide ocean_side,
+                                            bool in_shallow_wade,
+                                            bool shell_coral_pickup_enabled,
+                                            double now_s) const noexcept {
+    if (det.has_warning() || is_beach_ignored_class(det.class_id) || det.class_id == kBeachClassReefRock) {
+        return false;
+    }
+    if (det.class_id == kBeachClassShell && !shell_coral_pickup_enabled) {
+        return false;
+    }
+    const double x_720 = to_720_x(det.cx(), frame_w);
+    const double y_720 = to_720_y(det.cy(), frame_h);
+    if (!is_target_deep_sea_safe(x_720, deep_coast, ocean_side, in_shallow_wade)) {
+        return false;
+    }
+    if (is_in_skip_zone(x_720, y_720, now_s)) {
+        return false;
+    }
+    const double dist = std::hypot(x_720 - cfg_.player_x_720, y_720 - cfg_.player_y_720);
+    return dist <= std::max(80.0, cfg_.max_chase_dist_px_720);
+}
+
+bool BeachTargetTracker::is_in_tongs_strike_zone(double x_720, double y_720) const noexcept {
+    const double rx = std::max(12.0, cfg_.strike_radius_x_720);
+    const double ry = std::max(12.0, cfg_.strike_radius_y_720);
+    const double nx = (x_720 - cfg_.strike_center_x_720) / rx;
+    const double ny = (y_720 - cfg_.strike_center_y_720) / ry;
+    return (nx * nx + ny * ny) <= 1.0;
+}
+
+BeachChaseCommand BeachTargetTracker::update(double now_s,
+                                             double dt_s,
+                                             int frame_w,
+                                             int frame_h,
+                                             const std::vector<BeachDetection>& ranked_targets,
+                                             const CoastlineAnalysis& deep_coast,
+                                             OceanSide ocean_side,
+                                             bool in_shallow_wade,
+                                             bool shell_coral_pickup_enabled,
+                                             bool enable_tongs,
+                                             bool tongs_equipped,
+                                             double applied_cam_dx_720) {
+    BeachChaseCommand out{};
+    if (frame_w <= 0 || frame_h <= 0) {
+        return out;
+    }
+
+    // 清理过期跳过区。
+    skip_zones_.erase(
+        std::remove_if(skip_zones_.begin(), skip_zones_.end(),
+                       [now_s](const SkipZone& z) { return now_s >= z.until_s; }),
+        skip_zones_.end());
+
+    const double safe_dt = std::clamp(dt_s, 0.03, 0.75);
+    // 相机向右拖 (+dx) 会导致静止地面物体在屏幕上向左平移 (-dx * gain)，先做相机运动补偿再算生物速度。
+    const double cam_comp_x = -applied_cam_dx_720 * cfg_.cam_yaw_pixel_gain;
+
+    // 1. 尝试与既有活跃轨迹关联（优先同层/同类且落于门限半径内的最近候选）。
+    const BeachDetection* matched = nullptr;
+    if (active_.has_value()) {
+        const double pred_x = active_->x_720 + cam_comp_x + active_->vx_720_s * safe_dt;
+        const double pred_y = active_->y_720 + active_->vy_720_s * safe_dt;
+        const double gate = cfg_.match_base_radius_px_720 + cfg_.match_speed_pad_px_s * safe_dt;
+        double best_d = gate;
+        const BeachTargetTier active_tier = beach_target_tier(active_->class_id);
+        for (const auto& det : ranked_targets) {
+            if (!is_eligible_target(det, frame_w, frame_h, deep_coast, ocean_side, in_shallow_wade,
+                                    shell_coral_pickup_enabled, now_s)) {
+                continue;
+            }
+            if (beach_target_tier(det.class_id) != active_tier) {
+                continue;
+            }
+            const double dx = to_720_x(det.cx(), frame_w) - pred_x;
+            const double dy = to_720_y(det.cy(), frame_h) - pred_y;
+            const double d = std::hypot(dx, dy);
+            if (d <= best_d) {
+                best_d = d;
+                matched = &det;
+            }
+        }
+    }
+
+    if (matched != nullptr && active_.has_value()) {
+        const double nx = to_720_x(matched->cx(), frame_w);
+        const double ny = to_720_y(matched->cy(), frame_h);
+        const double inst_vx = (nx - (active_->x_720 + cam_comp_x)) / safe_dt;
+        const double inst_vy = (ny - active_->y_720) / safe_dt;
+        const double speed = std::hypot(inst_vx, inst_vy);
+        if (speed <= cfg_.max_valid_speed_px_s) {
+            const double alpha = std::clamp(cfg_.velocity_ema_alpha, 0.1, 0.9);
+            if (active_->age_frames <= 1) {
+                active_->vx_720_s = inst_vx;
+                active_->vy_720_s = inst_vy;
+            } else {
+                active_->vx_720_s = alpha * inst_vx + (1.0 - alpha) * active_->vx_720_s;
+                active_->vy_720_s = alpha * inst_vy + (1.0 - alpha) * active_->vy_720_s;
+            }
+        }
+        active_->class_id = matched->class_id;
+        active_->confidence = matched->confidence;
+        active_->x_720 = nx;
+        active_->y_720 = ny;
+        active_->age_frames += 1;
+        active_->miss_frames = 0;
+        active_->last_seen_s = now_s;
+    } else if (active_.has_value()) {
+        // 短暂水花/波纹遮挡容忍 <= max_miss_frames 拍外推，避免刚追到面前就放弃目标。
+        active_->miss_frames += 1;
+        if (active_->miss_frames > std::max(0, cfg_.max_miss_frames)) {
+            active_.reset();
+        } else {
+            active_->x_720 = std::clamp(active_->x_720 + cam_comp_x + active_->vx_720_s * safe_dt, 0.0, 1280.0);
+            active_->y_720 = std::clamp(active_->y_720 + active_->vy_720_s * safe_dt, 0.0, 720.0);
+            active_->vx_720_s *= 0.7;
+            active_->vy_720_s *= 0.7;
+        }
+    }
+
+    // 2. 无活跃轨迹时，从已按价值/近距排序的合法目标中起锁最高优目标。
+    if (!active_.has_value()) {
+        for (const auto& det : ranked_targets) {
+            if (!is_eligible_target(det, frame_w, frame_h, deep_coast, ocean_side, in_shallow_wade,
+                                    shell_coral_pickup_enabled, now_s)) {
+                continue;
+            }
+            BeachTrackedTarget tr{};
+            tr.class_id = det.class_id;
+            tr.confidence = det.confidence;
+            tr.x_720 = to_720_x(det.cx(), frame_w);
+            tr.y_720 = to_720_y(det.cy(), frame_h);
+            tr.age_frames = 1;
+            tr.miss_frames = 0;
+            tr.first_seen_s = now_s;
+            tr.last_seen_s = now_s;
+            active_ = tr;
+            break;
+        }
+    }
+
+    if (!active_.has_value()) {
+        return out;
+    }
+
+    // 3. 单目标追击超时保护：防止跨礁石/跨深海死追同一只生物。
+    if ((now_s - active_->first_seen_s) >= std::max(1.0, cfg_.max_chase_duration_s)) {
+        skip_zones_.push_back(SkipZone{active_->x_720, active_->y_720, now_s + std::max(1.0, cfg_.skip_cooldown_s)});
+        active_.reset();
+        out.timed_out_skipped = true;
+        return out;
+    }
+
+    // 4. 计算预判截击点与赶海钳起手打击点。
+    const double t_lead = resolve_beach_lead_time_s(active_->class_id, cfg_);
+    double lead_dx = active_->vx_720_s * t_lead;
+    double lead_dy = active_->vy_720_s * t_lead;
+    const double lead_norm = std::hypot(lead_dx, lead_dy);
+    if (lead_norm > cfg_.max_lead_px_720 && lead_norm > 1e-6) {
+        const double scale = cfg_.max_lead_px_720 / lead_norm;
+        lead_dx *= scale;
+        lead_dy *= scale;
+    }
+    const double lead_x = std::clamp(active_->x_720 + lead_dx, 24.0, 1256.0);
+    const double lead_y = std::clamp(active_->y_720 + lead_dy, 24.0, 696.0);
+
+    const double strike_x = std::clamp(active_->x_720 + active_->vx_720_s * cfg_.tongs_windup_s, 0.0, 1280.0);
+    const double strike_y = std::clamp(active_->y_720 + active_->vy_720_s * cfg_.tongs_windup_s, 0.0, 720.0);
+
+    const double vec_x = lead_x - cfg_.player_x_720;
+    const double vec_y = lead_y - cfg_.player_y_720;
+    const double dist = std::hypot(vec_x, vec_y);
+
+    out.active = true;
+    out.class_id = active_->class_id;
+    out.confidence = active_->confidence;
+    out.track_age = active_->age_frames;
+    out.is_shell_ground_pickup = (active_->class_id == kBeachClassShell);
+    out.raw_x_720 = active_->x_720;
+    out.raw_y_720 = active_->y_720;
+    out.lead_x_720 = lead_x;
+    out.lead_y_720 = lead_y;
+    out.strike_x_720 = strike_x;
+    out.strike_y_720 = strike_y;
+    out.vx_720_s = active_->vx_720_s;
+    out.vy_720_s = active_->vy_720_s;
+    out.dist_px_720 = dist;
+
+    // 360° 截击摇杆方向（screen_y 向下为正，与 VirtualJoystick 极角一致：-pi/2=正前上，0=正右，pi=正左）。
+    if (dist > 6.0) {
+        out.walk_angle_rad = std::atan2(vec_y, vec_x);
+        out.walk_mag = (dist < 85.0) ? 0.72 : 1.0;
+    } else {
+        out.walk_angle_rad = -0.5 * kPi;
+        out.walk_mag = 0.45;
+    }
+    // 同步轻转镜头使预判点落在角色正前方（便于赶海钳挥击方向与视野居中）。
+    out.yaw_dx_px_720 = std::clamp(vec_x * 0.24, -56.0, 56.0);
+
+    // 5. 预判出钳门控：
+    // - 常规：非贝壳海洋生物、连续跟踪 >= min_strike_track_age、未丢检且预测落入打击椭圆；
+    // - 贴身抢钳：高置信易惊逃小海鲜（0..2）已贴身落于内圈 <= close_instant_strike_px_720 时，允许第 1 帧即时抢钳防惊逃！
+    const bool cooldown_ok = (now_s - last_strike_s_) >= std::max(0.25, cfg_.min_strike_cooldown_s);
+    const double raw_strike_dist = std::hypot(active_->x_720 - cfg_.strike_center_x_720,
+                                              active_->y_720 - cfg_.strike_center_y_720);
+    const bool close_instant_ok =
+        is_beach_fleeing_small(active_->class_id) &&
+        active_->confidence >= cfg_.close_instant_strike_min_conf &&
+        raw_strike_dist <= std::max(0.0, cfg_.close_instant_strike_px_720);
+    const bool age_ok = (active_->age_frames >= std::max(1, cfg_.min_strike_track_age)) || close_instant_ok;
+    if (enable_tongs && tongs_equipped && !out.is_shell_ground_pickup && cooldown_ok &&
+        active_->miss_frames == 0 && age_ok &&
+        is_in_tongs_strike_zone(strike_x, strike_y)) {
+        out.should_predictive_strike = true;
+    }
+    return out;
+}
+
+} // namespace petit::explore

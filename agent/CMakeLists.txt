@@ -464,6 +464,7 @@ add_library(petit_tasks STATIC
     src/tasks/explore/task_auto_navigate.cpp
     src/tasks/explore/coastal_shoal_planner.cpp
     src/tasks/explore/coastal_pickup_pd_adapter.cpp
+    src/tasks/explore/beach_capture_tracker.cpp
     src/tasks/explore/task_patrol_pickup.cpp
     src/tasks/explore/task_custom_sequence_config.cpp
     src/tasks/explore/task_custom_sequence.cpp
@@ -1090,4 +1091,5 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_coastal_shoal_planner COST 25)
     # 赶海全面升级 Commit 4：赶海五态互斥与 PD 重置、纯 P/PD 禁捡贝壳、靠海/内陆偏置、浅滩解禁、草地迟滞回岸与海钓黄金回归单测
     petit_add_host_test(test_coastal_pickup_pd_state_machine INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
+    petit_add_host_test(test_beach_capture_tracker COST 25)
 endif()
