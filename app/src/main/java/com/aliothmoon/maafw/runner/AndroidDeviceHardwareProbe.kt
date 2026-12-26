@@ -69,9 +69,10 @@ class AndroidDeviceHardwareProbe(
         } else {
             emptyList()
         }
-        val totalManagedModels = ModelVariantScanner.MANAGED_MODELS.size
-        val installedModelsCount = scanned.count { it.isInstalled }
-        val switchableModelsCount = scanned.count { it.isSwitchable }
+        val coreScanned = scanned.filter { !it.spec.mobileExpOnly }
+        val totalManagedModels = ModelVariantScanner.MANAGED_MODELS.count { !it.mobileExpOnly }
+        val installedModelsCount = coreScanned.count { it.isInstalled }
+        val switchableModelsCount = coreScanned.count { it.isSwitchable }
 
         val snapshot = DeviceConfigSnapshot(
             apiLevel = Build.VERSION.SDK_INT,

@@ -10,6 +10,8 @@ import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuInferenceBounds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
+import com.aliothmoon.maafw.runner.InferenceEp
+import com.aliothmoon.maafw.runner.MobileExpRuntimeKind
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ModelVariantScanner
 import com.aliothmoon.maafw.update.AndroidAbi
@@ -122,7 +124,7 @@ class SettingsViewModelInferenceTest {
         assertEquals(4, inf.maxAllowedThreads)
         assertTrue(inf.supportsParallelDualModel)
 
-        assertEquals(9, inf.models.size)
+        assertEquals(10, inf.models.size)
         val fish = inf.models.first { it.modelId == AiModelIds.FISH_DET }
         assertTrue(fish.isInstalled)
         assertFalse("Single-precision model must not expose switch", fish.isSwitchable)
@@ -266,9 +268,11 @@ class SettingsViewModelInferenceTest {
         advanceUntilIdle()
 
         val initial = vm.uiState.value.inferenceSettings.models
-        assertEquals(9, initial.size)
-        assertTrue(initial.all { it.isInstalled && it.isSwitchable && it.shouldDisplay })
-        assertTrue(initial.all { it.availablePrecisions == listOf(ModelPrecision.FP32, ModelPrecision.INT8) })
+        assertEquals(10, initial.size)
+        val classic = initial.filter { !it.mobileExpOnly }
+        assertEquals(9, classic.size)
+        assertTrue(classic.all { it.isInstalled && it.isSwitchable && it.shouldDisplay })
+        assertTrue(classic.all { it.availablePrecisions == listOf(ModelPrecision.FP32, ModelPrecision.INT8) })
 
         for (modelId in listOf(
             AiModelIds.COASTAL_SEG,
@@ -298,6 +302,131 @@ class SettingsViewModelInferenceTest {
         val envMap = ModelVariantScanner.resolveEffectiveEnvMap(piRoot, snap)
         assertEquals(9, envMap.size)
         assertTrue(envMap.values.all { it == "int8" })
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `toggling experimentalMobileModels auto-rescans and marks replaced, merged, and backpack_item models`() = runTest {
+        val piRoot = temp.newFolder("pi_mobile_exp_vm")
+        val classicPairs = listOf(
+            "resource/model/coastal/coastal_seg",
+            "resource/model/detect/fishing/fish_det",
+            "resource/model/coastal/reticle_cls",
+            "resource/model/inland/inland_seg_v7",
+            "resource/model/coastal/beach_seg",
+            "resource/model/detect/beachcombing/beachcombing_det",
+            "resource/model/detect/beachcombing/beachcombing_det_crop",
+            "resource/model/tree/chop_tile_seg",
+            "resource/model/tree/chop_viewgen_seg",
+        )
+        for (base in classicPairs) {
+            writeModel(File(piRoot, "$base.onnx"))
+            writeModel(File(piRoot, "${base}_int8.onnx"))
+        }
+
+        var scanCalls = 0
+        val settings = FakeAppSettingsGateway()
+        val cap = CpuTopologyProbe.maxAllowedThreads(8)
+        settings.maxAllowedInferenceThreads = cap
+        val vm = SettingsViewModel(
+            permissionGateway = FakePermissionGateway(),
+            appSettings = settings,
+            projectRepository = FakeProjectRepository(ProjectState.Ready(projectDef(), emptyList())),
+            updateService = mockk {
+                coEvery { verifyCdk(any()) } returns CdkVerification.Unverified
+                coEvery { check(any()) } returns UpdateCheckResult.UpToDate(UpdateSource.GITHUB, "1.0.0")
+            },
+            updateDownloader = mockk<OkHttpUpdateDownloader>(relaxed = true),
+            apkInstaller = mockk<SystemApkInstaller>(relaxed = true),
+            currentVersion = "1.0.0",
+            abi = AndroidAbi.ARM64,
+            buildMirrorchyanRid = "",
+            cpuBoundsProvider = { CpuInferenceBounds(realCores = 8, maxAllowedThreads = cap) },
+            modelVariantsScanner = {
+                scanCalls += 1
+                ModelVariantScanner.scanAll(piRoot)
+            },
+            isConfigurationLocked = { false },
+            ioDispatcher = dispatcher,
+        )
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+        val scansBeforeToggle = scanCalls
+
+        // 在开关开启前向磁盘写入 mobile_exp/ 资源，验证点击开关会自动重扫并刷新替换状态
+        for (stem in listOf("coastal_unified_seg", "fish_det_mobile", "inland_seg_lite", "backpack_item")) {
+            writeModel(File(piRoot, "resource/model/mobile_exp/$stem.ncnn.param"))
+            writeModel(File(piRoot, "resource/model/mobile_exp/$stem.ncnn.bin"))
+            writeModel(File(piRoot, "resource/model/mobile_exp/${stem}_int8.onnx"))
+        }
+        writeModel(File(piRoot, "resource/model/mobile_exp/backpack_item_bank.bin"))
+
+        vm.onIntent(SettingsIntent.SetExperimentalMobileModels(true))
+        advanceUntilIdle()
+
+        assertTrue("Toggling experimentalMobileModels must trigger rescan", scanCalls > scansBeforeToggle)
+        val infOn = vm.uiState.value.inferenceSettings
+        assertTrue(infOn.experimentalMobileModels)
+        assertEquals(5, infOn.mobileExpActiveCount)
+
+        val onById = infOn.models.associateBy { it.modelId }
+        val coastal = onById.getValue(AiModelIds.COASTAL_SEG)
+        assertEquals(MobileExpOverrideMode.REPLACED, coastal.mobileExpOverrideMode)
+        assertEquals("coastal_unified_seg", coastal.mobileExpStem)
+        assertEquals(MobileExpRuntimeKind.NCNN, coastal.mobileExpRuntime)
+        assertFalse("Replaced classic model must lock classic precision switch", coastal.isSwitchable)
+
+        val beach = onById.getValue(AiModelIds.BEACH_SEG)
+        assertEquals(MobileExpOverrideMode.MERGED_INTO_UNIFIED, beach.mobileExpOverrideMode)
+        assertEquals("coastal_unified_seg", beach.mobileExpStem)
+        assertEquals(MobileExpRuntimeKind.NCNN, beach.mobileExpRuntime)
+        assertFalse(beach.isSwitchable)
+
+        val fish = onById.getValue(AiModelIds.FISH_DET)
+        assertEquals(MobileExpOverrideMode.REPLACED, fish.mobileExpOverrideMode)
+        assertEquals("fish_det_mobile", fish.mobileExpStem)
+
+        val inland = onById.getValue(AiModelIds.INLAND_SEG)
+        assertEquals(MobileExpOverrideMode.REPLACED, inland.mobileExpOverrideMode)
+        assertEquals("inland_seg_lite", inland.mobileExpStem)
+
+        val backpack = onById.getValue(AiModelIds.BACKPACK_ITEM)
+        assertTrue(backpack.mobileExpOnly)
+        assertTrue(backpack.isInstalled)
+        assertTrue(backpack.shouldDisplay)
+        assertEquals(MobileExpOverrideMode.ENABLED_EXCLUSIVE, backpack.mobileExpOverrideMode)
+        assertEquals(MobileExpRuntimeKind.NCNN, backpack.mobileExpRuntime)
+
+        // 未被极速接管的经典模型保持可切换
+        assertTrue(onById.getValue(AiModelIds.RETICLE_CLS).isSwitchable)
+        assertEquals(MobileExpOverrideMode.NONE, onById.getValue(AiModelIds.RETICLE_CLS).mobileExpOverrideMode)
+
+        // 被极速接管的模型及 backpack_item 拒绝经典精度写入
+        vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.COASTAL_SEG, ModelPrecision.FP32))
+        vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.BACKPACK_ITEM, ModelPrecision.INT8))
+        advanceUntilIdle()
+        assertEquals(ModelPrecision.AUTO, settings.aiPrecisionCoastalSeg.value)
+
+        // 切换至 CPU 后端后极速模型运行时立即切换为 ORT INT8
+        vm.onIntent(SettingsIntent.SetInferenceEp(InferenceEp.CPU))
+        advanceUntilIdle()
+        val cpuById = vm.uiState.value.inferenceSettings.models.associateBy { it.modelId }
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, cpuById.getValue(AiModelIds.COASTAL_SEG).mobileExpRuntime)
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, cpuById.getValue(AiModelIds.BACKPACK_ITEM).mobileExpRuntime)
+
+        // 关闭开关后立即恢复经典精度切换，backpack_item 回到已安装待开启状态
+        vm.onIntent(SettingsIntent.SetExperimentalMobileModels(false))
+        advanceUntilIdle()
+        val offById = vm.uiState.value.inferenceSettings.models.associateBy { it.modelId }
+        assertEquals(0, vm.uiState.value.inferenceSettings.mobileExpActiveCount)
+        assertTrue(offById.getValue(AiModelIds.COASTAL_SEG).isSwitchable)
+        assertTrue(offById.getValue(AiModelIds.BEACH_SEG).isSwitchable)
+        val backpackOff = offById.getValue(AiModelIds.BACKPACK_ITEM)
+        assertTrue(backpackOff.isInstalled)
+        assertTrue(backpackOff.mobileExpAvailable)
+        assertFalse(backpackOff.mobileExpActive)
+        assertEquals(MobileExpOverrideMode.NONE, backpackOff.mobileExpOverrideMode)
 
         collectJob.cancel()
     }

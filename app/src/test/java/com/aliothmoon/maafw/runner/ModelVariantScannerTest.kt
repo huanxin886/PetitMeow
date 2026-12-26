@@ -33,7 +33,7 @@ class ModelVariantScannerTest {
         writeModel(File(piRoot, "resource/model/tree/chop_viewgen_seg.onnx"))
 
         val scanned = ModelVariantScanner.scanAll(piRoot).associateBy { it.spec.modelId }
-        assertEquals(9, scanned.size)
+        assertEquals(10, scanned.size)
         for (id in listOf(
             AiModelIds.COASTAL_SEG,
             AiModelIds.FISH_DET,
@@ -50,6 +50,10 @@ class ModelVariantScannerTest {
             assertFalse("$id must not expose switch with single precision", item.isSwitchable)
             assertEquals(listOf(ModelPrecision.FP32), item.availablePrecisions)
         }
+        val backpack = scanned.getValue(AiModelIds.BACKPACK_ITEM)
+        assertTrue(backpack.spec.mobileExpOnly)
+        assertFalse("backpack_item without mobile_exp assets must be absent", backpack.isInstalled)
+        assertFalse(backpack.isSwitchable)
     }
 
     @Test
@@ -72,8 +76,10 @@ class ModelVariantScannerTest {
         }
 
         val scanned = ModelVariantScanner.scanAll(piRoot)
-        assertEquals(9, scanned.size)
-        for (item in scanned) {
+        assertEquals(10, scanned.size)
+        val classic = scanned.filter { !it.spec.mobileExpOnly }
+        assertEquals(9, classic.size)
+        for (item in classic) {
             assertTrue("${item.spec.modelId} should be installed", item.isInstalled)
             assertTrue("${item.spec.modelId} should be switchable", item.isSwitchable)
             assertEquals(listOf(ModelPrecision.FP32, ModelPrecision.INT8), item.availablePrecisions)
@@ -169,13 +175,14 @@ class ModelVariantScannerTest {
     }
 
     @Test
-    fun `repository bundled resource pack discovers all 9 models with fp32 and int8 variants`() {
+    fun `repository bundled resource pack discovers all 10 models including mobile_exp and backpack_item`() {
         val repoResourceDir = listOf(File("../resource"), File("resource"))
             .firstOrNull { File(it, "resource/model").isDirectory }
             ?: return
         val scanned = ModelVariantScanner.scanAll(repoResourceDir)
-        assertEquals(9, scanned.size)
-        for (item in scanned) {
+        assertEquals(10, scanned.size)
+        val byId = scanned.associateBy { it.spec.modelId }
+        for (item in scanned.filter { !it.spec.mobileExpOnly }) {
             assertTrue("${item.spec.modelId} should be installed in repo resource", item.isInstalled)
             assertTrue("${item.spec.modelId} should be switchable in repo resource", item.isSwitchable)
             assertEquals(
@@ -184,6 +191,20 @@ class ModelVariantScannerTest {
                 item.availablePrecisions,
             )
         }
+        for (id in listOf(
+            AiModelIds.COASTAL_SEG,
+            AiModelIds.FISH_DET,
+            AiModelIds.INLAND_SEG,
+            AiModelIds.BACKPACK_ITEM,
+        )) {
+            val mobileExp = byId.getValue(id).mobileExp
+            assertTrue("$id mobile_exp should be available in repo resource", mobileExp?.isAvailable == true)
+            assertEquals(MobileExpRuntimeKind.NCNN, mobileExp?.resolveRuntime(InferenceEp.AUTO))
+            assertEquals(MobileExpRuntimeKind.ORT_INT8, mobileExp?.resolveRuntime(InferenceEp.CPU))
+        }
+        val backpack = byId.getValue(AiModelIds.BACKPACK_ITEM)
+        assertTrue(backpack.isInstalled)
+        assertFalse(backpack.isSwitchable)
     }
 
     @Test
@@ -205,8 +226,8 @@ class ModelVariantScannerTest {
         }
 
         val scanned = ModelVariantScanner.scanAll(piRoot)
-        assertEquals(9, scanned.size)
-        for (item in scanned) {
+        assertEquals(10, scanned.size)
+        for (item in scanned.filter { !it.spec.mobileExpOnly }) {
             assertTrue("${item.spec.modelId} should be installed", item.isInstalled)
             assertFalse("${item.spec.modelId} must not expose switch with single int8 precision", item.isSwitchable)
             assertEquals(listOf(ModelPrecision.INT8), item.availablePrecisions)
@@ -292,5 +313,45 @@ class ModelVariantScannerTest {
         assertTrue(viewgen.isInstalled)
         assertFalse(viewgen.isSwitchable)
         assertEquals(listOf(ModelPrecision.INT8), viewgen.availablePrecisions)
+    }
+
+    @Test
+    fun `mobile_exp scanner enforces backpack bank requirement, same-dir ncnn pair, and ep runtime selection`() {
+        val piRoot = temp.newFolder("pi_mobile_exp_contract")
+        // 1. backpack_item 缺少 backpack_item_bank.bin 时必须视为未安装，补齐后可用且不进经典精度 envMap
+        writeModel(File(piRoot, "resource/model/mobile_exp/backpack_item.ncnn.param"))
+        writeModel(File(piRoot, "resource/model/mobile_exp/backpack_item.ncnn.bin"))
+        writeModel(File(piRoot, "resource/model/mobile_exp/backpack_item_int8.onnx"))
+        val backpackSpec = ModelVariantScanner.specFor(AiModelIds.BACKPACK_ITEM)!!
+        val withoutBank = ModelVariantScanner.scanModel(piRoot, backpackSpec)
+        assertFalse(withoutBank.isInstalled)
+        assertEquals(listOf("backpack_item_bank.bin"), withoutBank.mobileExp?.missingRequiredFiles)
+        assertNull(withoutBank.mobileExp?.resolveRuntime(InferenceEp.AUTO))
+
+        writeModel(File(piRoot, "resource/model/mobile_exp/backpack_item_bank.bin"))
+        val withBank = ModelVariantScanner.scanModel(piRoot, backpackSpec)
+        assertTrue(withBank.isInstalled)
+        assertFalse(withBank.isSwitchable)
+        assertEquals(MobileExpRuntimeKind.NCNN, withBank.mobileExp?.resolveRuntime(InferenceEp.AUTO))
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, withBank.mobileExp?.resolveRuntime(InferenceEp.CPU))
+        assertTrue(
+            "backpack_item has no PETIT_MODEL_PRECISION_* env key and must stay out of resolveEffectiveEnvMap",
+            ModelVariantScanner.resolveEffectiveEnvMap(piRoot, emptyMap()).isEmpty(),
+        )
+
+        // 2. NCNN .param 与 .bin 跨目录混搭必须拒绝，优雅回退至 ORT INT8（对齐 C++ mobile_exp_models.cpp）
+        writeModel(File(piRoot, "overrides/model/mobile_exp/fish_det_mobile.ncnn.param"))
+        writeModel(File(piRoot, "resource/model/mobile_exp/fish_det_mobile.ncnn.bin"))
+        writeModel(File(piRoot, "resource/model/mobile_exp/fish_det_mobile_int8.onnx"))
+        val fishMixed = ModelVariantScanner.scanModel(piRoot, ModelVariantScanner.specFor(AiModelIds.FISH_DET)!!)
+        assertFalse(fishMixed.mobileExp?.hasNcnnPair == true)
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, fishMixed.mobileExp?.resolveRuntime(InferenceEp.AUTO))
+
+        // 3. 仅有 NCNN（无 ONNX）时：AUTO 走 NCNN，CPU 返回 null（回退经典模型）
+        writeModel(File(piRoot, "resource/model/mobile_exp/inland_seg_lite.ncnn.param"))
+        writeModel(File(piRoot, "resource/model/mobile_exp/inland_seg_lite.ncnn.bin"))
+        val inlandNcnnOnly = ModelVariantScanner.scanModel(piRoot, ModelVariantScanner.specFor(AiModelIds.INLAND_SEG)!!)
+        assertEquals(MobileExpRuntimeKind.NCNN, inlandNcnnOnly.mobileExp?.resolveRuntime(InferenceEp.AUTO))
+        assertNull(inlandNcnnOnly.mobileExp?.resolveRuntime(InferenceEp.CPU))
     }
 }

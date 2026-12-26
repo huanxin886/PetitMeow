@@ -216,6 +216,28 @@ class SettingsViewModel(
             val variant = scannedById[spec.modelId]
             val available = variant?.availablePrecisions.orEmpty()
             val stored = precisions[spec.modelId] ?: ModelPrecision.AUTO
+            val directMobileExp = variant?.mobileExp
+            val supersedingVariant = spec.mobileExpSupersededByModelId?.let { scannedById[it] }
+            val supersedingMobileExp = supersedingVariant?.mobileExp
+            val mobileExpSource = when {
+                directMobileExp != null -> directMobileExp
+                supersedingMobileExp != null -> supersedingMobileExp
+                else -> null
+            }
+            val mobileExpAvailable = mobileExpSource?.isAvailable == true
+            val resolvedMobileExpRuntime = mobileExpSource?.resolveRuntime(inferenceEp)
+            val mobileExpOverrideMode = when {
+                !experimentalMobileModels || resolvedMobileExpRuntime == null -> MobileExpOverrideMode.NONE
+                spec.mobileExpOnly -> MobileExpOverrideMode.ENABLED_EXCLUSIVE
+                directMobileExp != null -> MobileExpOverrideMode.REPLACED
+                supersedingMobileExp != null -> MobileExpOverrideMode.MERGED_INTO_UNIFIED
+                else -> MobileExpOverrideMode.NONE
+            }
+            val mobileExpRuntime = if (mobileExpOverrideMode != MobileExpOverrideMode.NONE) {
+                resolvedMobileExpRuntime
+            } else {
+                null
+            }
             ModelPrecisionItemUiState(
                 modelId = spec.modelId,
                 availablePrecisions = available,
@@ -226,6 +248,11 @@ class SettingsViewModel(
                 showOnlyWhenMultiple = spec.showOnlyWhenMultiple,
                 activeVersionTag = variant?.activeVersionTag,
                 versionFellBack = variant?.versionFellBack == true,
+                mobileExpOnly = spec.mobileExpOnly,
+                mobileExpStem = mobileExpSource?.stem ?: spec.mobileExpStem,
+                mobileExpAvailable = mobileExpAvailable,
+                mobileExpOverrideMode = mobileExpOverrideMode,
+                mobileExpRuntime = mobileExpRuntime,
             )
         }
         InferenceSettingsUiState(
@@ -451,15 +478,21 @@ class SettingsViewModel(
             is SettingsIntent.SetExperimentalMobileModels -> viewModelScope.launch {
                 if (intent.configurationLocked || isConfigurationLocked()) return@launch
                 appSettings.setExperimentalMobileModels(intent.enabled)
+                // 开关切换后立即重扫本地资源目录，确保 mobile_exp/ 替换与启用状态实时刷新。
+                refreshAiModelVariants()
             }
 
             is SettingsIntent.SetModelPrecision -> viewModelScope.launch {
                 if (intent.configurationLocked || isConfigurationLocked()) return@launch
-                val scanned = scannedModelVariants.value
-                    ?.firstOrNull { it.spec.modelId == intent.modelId }
+                val allScanned = scannedModelVariants.value ?: return@launch
+                val scanned = allScanned
+                    .firstOrNull { it.spec.modelId == intent.modelId }
                     ?: return@launch
-                // 硬前提守卫：仅允许在实存 >= 2 种精度时切换到真实存在的精度档位，拒绝伪造选项写入。
+                // 硬前提守卫：极速专属模型、已被极速模型接管的槽位，以及单精度模型均不允许写入经典精度偏好。
                 if (!scanned.isSwitchable || intent.precision !in scanned.availablePrecisions) {
+                    return@launch
+                }
+                if (appSettings.experimentalMobileModels.value && isOverriddenByMobileExp(scanned, allScanned)) {
                     return@launch
                 }
                 appSettings.setAiModelPrecision(intent.modelId, intent.precision)
@@ -759,6 +792,17 @@ class SettingsViewModel(
             runCatching { modelVariantsScanner() }.getOrDefault(emptyList())
         }
         scannedModelVariants.value = result
+    }
+
+    private fun isOverriddenByMobileExp(
+        target: ScannedModelVariants,
+        allScanned: List<ScannedModelVariants>,
+    ): Boolean {
+        val ep = appSettings.aiInferenceEp.value
+        if (target.mobileExp?.resolveRuntime(ep) != null) return true
+        val supersedingId = target.spec.mobileExpSupersededByModelId ?: return false
+        return allScanned.firstOrNull { it.spec.modelId == supersedingId }
+            ?.mobileExp?.resolveRuntime(ep) != null
     }
 
     private fun versionsMatch(expected: String, actual: String): Boolean {

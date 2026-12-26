@@ -246,6 +246,7 @@ object PetitAgentEnv {
             }
             if (modelPrecisions.isNotEmpty()) {
                 for (spec in ModelVariantScanner.MANAGED_MODELS) {
+                    if (spec.mobileExpOnly || spec.envKey.isBlank()) continue
                     val raw = modelPrecisions[spec.modelId]?.trim()?.lowercase(Locale.ROOT)
                     if (!raw.isNullOrEmpty()) {
                         put(spec.envKey, raw)

@@ -9,6 +9,7 @@ import com.aliothmoon.maafw.privileged.RemoteAccessState
 import com.aliothmoon.maafw.runner.DeviceConfigReport
 import com.aliothmoon.maafw.runner.FishDetLutConfig
 import com.aliothmoon.maafw.runner.InferenceEp
+import com.aliothmoon.maafw.runner.MobileExpRuntimeKind
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.RunDurationLimit
@@ -56,6 +57,18 @@ data class SettingsUiState(
     val autoFetchAnnouncements: Boolean = true,
 )
 
+/** 手机极速模型（`mobile_exp/`）对单个模型的生效接管模式，严格对齐 C++ 运行时路由。 */
+enum class MobileExpOverrideMode {
+    /** 未由极速模型接管（走经典模型，或极速专属模型尚未启用）。 */
+    NONE,
+    /** 经典模型被对应的 `mobile_exp/<stem>` 直接替换（coastal_seg / fish_det / inland_seg）。 */
+    REPLACED,
+    /** 由 5 类合并海岸模型 `coastal_unified_seg` 一并接管，运行时跳过独立加载（beach_seg）。 */
+    MERGED_INTO_UNIFIED,
+    /** 仅在手机极速模型开启时启用的专属视觉模型（backpack_item）。 */
+    ENABLED_EXCLUSIVE,
+}
+
 /** 单个受管本地视觉模型在设置页的展示态（严格基于已安装资源包 + overrides/ 动态扫描结果）。 */
 data class ModelPrecisionItemUiState(
     val modelId: String,
@@ -67,11 +80,19 @@ data class ModelPrecisionItemUiState(
     val showOnlyWhenMultiple: Boolean = false,
     val activeVersionTag: String? = null,
     val versionFellBack: Boolean = false,
+    val mobileExpOnly: Boolean = false,
+    val mobileExpStem: String? = null,
+    val mobileExpAvailable: Boolean = false,
+    val mobileExpOverrideMode: MobileExpOverrideMode = MobileExpOverrideMode.NONE,
+    val mobileExpRuntime: MobileExpRuntimeKind? = null,
 ) {
-    val isInstalled: Boolean get() = availablePrecisions.isNotEmpty()
+    val mobileExpActive: Boolean get() = mobileExpOverrideMode != MobileExpOverrideMode.NONE
 
-    /** 硬前提：仅当当前包内真实存在 >= 2 种精度文件时，UI 才允许渲染精度切换选项。 */
-    val isSwitchable: Boolean get() = availablePrecisions.size >= 2
+    val isInstalled: Boolean
+        get() = if (mobileExpOnly) mobileExpAvailable else availablePrecisions.isNotEmpty()
+
+    /** 硬前提：仅当当前包内真实存在 >= 2 种经典精度文件且未被极速模型接管时，UI 才允许渲染精度切换选项。 */
+    val isSwitchable: Boolean get() = !mobileExpOnly && !mobileExpActive && availablePrecisions.size >= 2
 
     val shouldDisplay: Boolean get() = !showOnlyWhenMultiple || isSwitchable
 }
@@ -88,6 +109,10 @@ data class InferenceSettingsUiState(
     val scanned: Boolean = false,
 ) {
     val supportsParallelDualModel: Boolean get() = maxAllowedThreads >= 2
+
+    val mobileExpActiveCount: Int get() = models.count { it.mobileExpActive }
+
+    val mobileExpAvailableCount: Int get() = models.count { it.mobileExpAvailable }
 
     val effectiveThreads: Int
         get() = if (configuredThreads <= 0) {

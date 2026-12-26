@@ -2505,6 +2505,7 @@
     <string name="settings_ai_model_beachcombing_det_crop">Beachcombing Crop Verifier (beachcombing_det_crop)</string>
     <string name="settings_ai_model_chop_tile_seg">Chop Tile Segmentation (chop_tile_seg)</string>
     <string name="settings_ai_model_chop_viewgen_seg">Low-Angle Chop Segmentation (chop_viewgen_seg)</string>
+    <string name="settings_ai_model_backpack_item">Backpack &amp; Flower Item Recognition (backpack_item)</string>
     <string name="settings_ai_model_ocr_managed">Text recognition (OCR) is managed by the runtime framework; custom weights can be placed in overrides/model/ocr/</string>
     <string name="settings_ai_precision_single_variant">Current precision: %1$s (only variant in pack)</string>
     <string name="settings_ai_precision_absent">Model not installed (falls back to classical vision)</string>
@@ -2515,6 +2516,30 @@
     <string name="settings_ai_precision_fp16">FP16</string>
     <string name="settings_ai_precision_int8">INT8</string>
     <string name="settings_ai_precision_collapsed_summary">%1$d/%2$d models · %3$d switchable</string>
+    <string name="settings_ai_precision_collapsed_summary_mobile_exp">%1$d/%2$d models · %3$d fast-mode active</string>
+    <string name="settings_ai_mobile_exp_active_count_badge">%1$d active</string>
+    <string name="settings_ai_mobile_exp_missing_pack_badge">No fast pack</string>
+    <string name="settings_ai_mobile_exp_active_summary">Refreshed and took over %1$d models below (%2$s); turn off to restore classic precision</string>
+    <string name="settings_ai_mobile_exp_no_assets_hint">Switch enabled, but no mobile_exp/ assets were found in this pack; classic models remain active</string>
+    <string name="settings_ai_mobile_exp_ep_auto_label">Auto · NCNN-first</string>
+    <string name="settings_ai_mobile_exp_ep_cpu_label">CPU · ORT INT8</string>
+    <string name="settings_ai_mobile_exp_runtime_ncnn">NCNN</string>
+    <string name="settings_ai_mobile_exp_runtime_ort_int8">ORT INT8</string>
+    <string name="settings_ai_mobile_exp_runtime_ort_fp32">ORT FP32</string>
+    <string name="settings_ai_mobile_exp_replaced_badge">Fast · %1$s</string>
+    <string name="settings_ai_mobile_exp_merged_badge">Merged · %1$s</string>
+    <string name="settings_ai_mobile_exp_enabled_badge">Enabled · %1$s</string>
+    <string name="settings_ai_mobile_exp_standby_badge">Fast Mode Off</string>
+    <string name="settings_ai_mobile_exp_replaced_detail">Replaced by mobile_exp/%1$s (turn off switch above to restore classic precision)</string>
+    <string name="settings_ai_mobile_exp_replaced_short">Replaced by %1$s</string>
+    <string name="settings_ai_mobile_exp_merged_detail">Merged into mobile_exp/%1$s (5-class unified coastal model; skips separate load)</string>
+    <string name="settings_ai_mobile_exp_merged_short">Merged into %1$s</string>
+    <string name="settings_ai_mobile_exp_enabled_detail">Active via mobile_exp/%1$s (backpack &amp; flower visual recognition; falls back to OCR when off)</string>
+    <string name="settings_ai_mobile_exp_enabled_short">Fast-only active</string>
+    <string name="settings_ai_mobile_exp_standby_detail">Installed; enable Mobile Fast Models above to activate (falls back to OCR when off)</string>
+    <string name="settings_ai_mobile_exp_standby_short">Requires Fast Mode</string>
+    <string name="settings_ai_mobile_exp_only_absent">Fast item model or prototype bank not installed (falls back to OCR)</string>
+    <string name="settings_ai_mobile_exp_only_absent_short">OCR fallback</string>
     <string name="settings_ai_precision_effective_badge">Active %1$s</string>
     <string name="settings_ai_precision_fixed_badge">Fixed %1$s</string>
     <string name="settings_ai_precision_absent_badge">Absent</string>
@@ -2522,7 +2547,7 @@
     <string name="settings_ai_precision_column_precision">Precision</string>
     <string name="settings_ai_precision_absent_short">Classical CV fallback</string>
     <string name="settings_ai_precision_fixed_short">%1$s only</string>
-    <string name="search_keywords_ai_inference">local vision inference backend ep xnnpack kleidiai acceleration threads cores cpu cap model precision fp32 fp16 int8 quantized onnx coastal_seg fish_det reticle_cls inland_seg beach_seg beachcombing_det beachcombing_det_crop inland white-line tilled soil beach beachcombing</string>
+    <string name="search_keywords_ai_inference">local vision inference backend ep xnnpack kleidiai acceleration threads cores cpu cap model precision fp32 fp16 int8 quantized onnx ncnn mobile_exp fast models coastal_seg coastal_unified_seg fish_det fish_det_mobile reticle_cls inland_seg inland_seg_lite beach_seg beachcombing_det beachcombing_det_crop backpack_item backpack item flower inland white-line tilled soil beach beachcombing</string>
 
     <!-- Four-tier device configuration check & pre-start warning -->
     <string name="settings_device_config_check_title">Check Device Config</string>

@@ -2491,6 +2491,7 @@
     <string name="settings_ai_model_beachcombing_det_crop">赶海局部复核检测（beachcombing_det_crop）</string>
     <string name="settings_ai_model_chop_tile_seg">砍树点分割（chop_tile_seg）</string>
     <string name="settings_ai_model_chop_viewgen_seg">低视角砍树分割（chop_viewgen_seg）</string>
+    <string name="settings_ai_model_backpack_item">背包与花卉物品识别（backpack_item）</string>
     <string name="settings_ai_model_ocr_managed">文字识别（OCR）引擎由运行框架托管，如需替换模型可通过 overrides/model/ocr/ 覆写</string>
     <string name="settings_ai_precision_single_variant">当前精度：%1$s（资源包仅含此版本）</string>
     <string name="settings_ai_precision_absent">未安装模型（将自动退回纯视觉算法）</string>
@@ -2501,6 +2502,30 @@
     <string name="settings_ai_precision_fp16">FP16</string>
     <string name="settings_ai_precision_int8">INT8</string>
     <string name="settings_ai_precision_collapsed_summary">已安装 %1$d/%2$d 个模型 · %3$d 项可切换</string>
+    <string name="settings_ai_precision_collapsed_summary_mobile_exp">已安装 %1$d/%2$d 个模型 · 极速接管 %3$d 项</string>
+    <string name="settings_ai_mobile_exp_active_count_badge">极速接管 %1$d 项</string>
+    <string name="settings_ai_mobile_exp_missing_pack_badge">未检测到极速包</string>
+    <string name="settings_ai_mobile_exp_active_summary">已自动刷新并接管下方 %1$d 项模型（当前后端：%2$s），关闭开关即恢复经典精度</string>
+    <string name="settings_ai_mobile_exp_no_assets_hint">已开启开关，但当前资源包未检测到 mobile_exp/ 模型文件，将继续使用经典模型</string>
+    <string name="settings_ai_mobile_exp_ep_auto_label">自动 · NCNN 优先</string>
+    <string name="settings_ai_mobile_exp_ep_cpu_label">CPU · ORT INT8</string>
+    <string name="settings_ai_mobile_exp_runtime_ncnn">NCNN</string>
+    <string name="settings_ai_mobile_exp_runtime_ort_int8">ORT INT8</string>
+    <string name="settings_ai_mobile_exp_runtime_ort_fp32">ORT FP32</string>
+    <string name="settings_ai_mobile_exp_replaced_badge">极速替换 · %1$s</string>
+    <string name="settings_ai_mobile_exp_merged_badge">合并接管 · %1$s</string>
+    <string name="settings_ai_mobile_exp_enabled_badge">极速启用 · %1$s</string>
+    <string name="settings_ai_mobile_exp_standby_badge">待开启极速</string>
+    <string name="settings_ai_mobile_exp_replaced_detail">已替换为 mobile_exp/%1$s（关闭上方开关恢复经典精度）</string>
+    <string name="settings_ai_mobile_exp_replaced_short">已由 %1$s 替换</string>
+    <string name="settings_ai_mobile_exp_merged_detail">已合并至 mobile_exp/%1$s（5 类合并海岸模型同步输出，跳过独立加载）</string>
+    <string name="settings_ai_mobile_exp_merged_short">已合并至 %1$s</string>
+    <string name="settings_ai_mobile_exp_enabled_detail">已启用 mobile_exp/%1$s（覆盖背包物品与花卉视觉识别，关闭时退回 OCR / 传统识别）</string>
+    <string name="settings_ai_mobile_exp_enabled_short">极速专属已启用</string>
+    <string name="settings_ai_mobile_exp_standby_detail">已安装极速物品模型与原型库，开启上方「手机极速模型（实验）」后启用（关闭时退回 OCR / 传统识别）</string>
+    <string name="settings_ai_mobile_exp_standby_short">需开启上方极速模型</string>
+    <string name="settings_ai_mobile_exp_only_absent">未安装极速物品模型或原型库（将自动退回 OCR / 传统识别）</string>
+    <string name="settings_ai_mobile_exp_only_absent_short">退回 OCR / 传统识别</string>
     <string name="settings_ai_precision_effective_badge">生效 %1$s</string>
     <string name="settings_ai_precision_fixed_badge">固定 %1$s</string>
     <string name="settings_ai_precision_absent_badge">未安装</string>
@@ -2508,7 +2533,7 @@
     <string name="settings_ai_precision_column_precision">精度</string>
     <string name="settings_ai_precision_absent_short">自动退回纯视觉</string>
     <string name="settings_ai_precision_fixed_short">仅含 %1$s</string>
-    <string name="search_keywords_ai_inference">本地 视觉 推理 后端 加速 XNNPACK KleidiAI EP 核数 线程 CPU 上限 模型 精度 FP32 FP16 INT8 量化 ONNX coastal_seg fish_det reticle_cls inland_seg beach_seg beachcombing_det beachcombing_det_crop 内陆 白线 耕土 沙滩 赶海</string>
+    <string name="search_keywords_ai_inference">本地 视觉 推理 后端 加速 XNNPACK KleidiAI EP 核数 线程 CPU 上限 模型 精度 FP32 FP16 INT8 量化 ONNX NCNN 极速模型 mobile_exp coastal_seg coastal_unified_seg fish_det fish_det_mobile reticle_cls inland_seg inland_seg_lite beach_seg beachcombing_det beachcombing_det_crop backpack_item 背包 物品 花卉 内陆 白线 耕土 沙滩 赶海</string>
 
     <!-- 本机配置四档检测与启动前风险提醒 -->
     <string name="settings_device_config_check_title">检查本机配置</string>
