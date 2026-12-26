@@ -128,6 +128,8 @@ class LogExportService(
     private val flushAppLog: suspend () -> Unit = {},
     /** 外置目录不可写时的回退落点，默认内部 cacheDir（provider_paths.xml 已覆盖） */
     private val fallbackExportDir: () -> File = { File(context.cacheDir, LogExportCollector.EXPORT_DIR_NAME) },
+    /** 应用日志队列累计丢弃条数提供器（默认 0，在 LogModule 接线至 AppLogWriter.droppedCount） */
+    private val appLogDroppedProvider: () -> Long = { 0L },
 ) {
 
     /**
@@ -947,6 +949,7 @@ class LogExportService(
                 }
             }
 
+            val appLogDropped = runCatching { appLogDroppedProvider() }.getOrDefault(0L).coerceAtLeast(0L)
             val manifest = DiagnosticExportManifest(
                 schemaVersion = OBSERVABILITY_SCHEMA_VERSION,
                 exportScope = scope.label,
@@ -967,6 +970,7 @@ class LogExportService(
                     skippedUnreadableFiles = skippedUnreadableCount,
                     omittedConfigKeys = omittedConfigKeys,
                     rejectedUnredactedScreenshots = rejectedUnredactedScreenshots,
+                    appLogDropped = appLogDropped,
                 ),
             )
             val manifestBytes = DiagnosticExportFormatter.encodeManifestJson(manifest).toByteArray(Charsets.UTF_8)
@@ -1296,7 +1300,7 @@ class LogExportService(
         const val MIME_ZIP = "application/zip"
         const val BUFFER_SIZE = 8 * 1024
         val TEXT_EXTENSIONS = setOf("log", "txt", "json", "jsonl")
-        val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+        val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "bmp")
         val AUTH_BOOT_STAGES = setOf("auth", "service_bind", "pi_setup", "session")
         val FAILED_OUTCOMES = setOf(
             SessionOutcome.FAILED,

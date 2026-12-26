@@ -114,10 +114,11 @@ object DatasetCaptureBus {
         }
         val queued = runCatching { frameUploader?.invoke(frame) == true }.getOrDefault(false)
         Timber.d(
-            "DatasetCapture: kept %s (%s, %d bytes, streamed=%s)",
+            "DatasetCapture: kept %s (%s, %s, %d bytes, streamed=%s)",
             frame.file.name,
             cmd.shot.event,
-            frame.jpegBytes.size,
+            frame.contentType,
+            frame.imageBytes.size,
             queued,
         )
     }

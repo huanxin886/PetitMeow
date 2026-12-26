@@ -73,6 +73,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.GZIPInputStream
 import kotlin.io.path.createTempDirectory
 
@@ -991,7 +992,7 @@ class RunsTelemetryReporterTest {
                         job1Started.countDown()
                         try {
                             delay(60_000L)
-                            202
+                            TelemetryHttpResponse(202)
                         } catch (e: CancellationException) {
                             job1Cancelled.countDown()
                             withContext(NonCancellable) {
@@ -1006,7 +1007,7 @@ class RunsTelemetryReporterTest {
                         job2Started.countDown()
                         try {
                             delay(60_000L)
-                            202
+                            TelemetryHttpResponse(202)
                         } catch (e: CancellationException) {
                             job2Cancelled.countDown()
                             throw e
@@ -1362,4 +1363,108 @@ class RunsTelemetryReporterTest {
         assertEquals("1280x720@240", TelemetryRunTags.resolveResolutionTag(RunMode.BACKGROUND, preset))
         assertNull(TelemetryRunTags.resolveResolutionTag(RunMode.FOREGROUND, preset))
     }
+
+    @Test
+    fun `channel 1 honors clamped Retry-After on 429 and 503 while falling back on invalid headers and 500`() =
+        runBlocking {
+            val attemptCounter = AtomicInteger(0)
+            val scenario = AtomicReference("429_1s")
+            val server = LoopbackServer { exchange, _ ->
+                val attempt = attemptCounter.incrementAndGet()
+                if (attempt == 1) {
+                    when (scenario.get()) {
+                        "429_1s" -> {
+                            exchange.responseHeaders.add("Retry-After", "1")
+                            429 to """{"ok":false}"""
+                        }
+                        "503_negative" -> {
+                            exchange.responseHeaders.add("Retry-After", "-5")
+                            503 to """{"ok":false}"""
+                        }
+                        "500_ignored" -> {
+                            exchange.responseHeaders.add("Retry-After", "10")
+                            500 to """{"ok":false}"""
+                        }
+                        else -> 202 to """{"ok":true}"""
+                    }
+                } else {
+                    202 to """{"ok":true,"accepted":1,"duplicates":0}"""
+                }
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val active = ActiveTelemetry(
+                    dsn = fakeDsn,
+                    tracing = false,
+                    tracesSampleRate = 0.0,
+                    appName = "PetitMeow",
+                    appVersion = "v0.3.7",
+                    environment = "production",
+                )
+                val reporter = RunsTelemetryReporter(
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    transport = RunsTelemetryReporter.defaultHttpTransport(newHttpClient()),
+                    clientMetaProvider = {
+                        RunsTelemetryReporter.buildClientMeta(
+                            anonId = fakeAnonId,
+                            appVersion = "v0.3.7",
+                            buildType = "release",
+                            channel = "stable",
+                            hardware = TelemetryHardware.collectMeta(null),
+                        )
+                    },
+                    baseUrlOverride = server.baseUrl,
+                    retryDelayMs = 15L,
+                )
+                reporter.activate(active)
+
+                fun item(id: String) = RunItemDto(
+                    runId = id,
+                    task = "PetitAutoWoodcutting",
+                    taskGroup = "mapping",
+                    preset = "",
+                    outcome = "interrupted",
+                    startedAtMs = 1_797_292_800_000L,
+                    durationMs = 1_000L,
+                    stepCount = 1,
+                    stopReason = "thermal_guard",
+                    backend = "shizuku",
+                    displayMode = "virtual",
+                    resolution = "1280x720",
+                )
+
+                // 1) 429 + Retry-After: 1 -> 遵守 1s 退避并重试成功
+                val t0 = System.currentTimeMillis()
+                reporter.enqueue(item("ra-429#0"))
+                assertTrue(server.awaitRequests(2, timeoutMs = 4_000L))
+                val elapsed429 = System.currentTimeMillis() - t0
+                assertTrue("Expected 429 Retry-After: 1 >= 850ms, got ${elapsed429}ms", elapsed429 >= 850L)
+
+                // 2) 503 + 负数 Retry-After -> 回退 fallback (15ms) 快速重试
+                server.requests.clear()
+                attemptCounter.set(0)
+                scenario.set("503_negative")
+                val t1 = System.currentTimeMillis()
+                reporter.enqueue(item("ra-503#0"))
+                assertTrue(server.awaitRequests(2, timeoutMs = 3_000L))
+                val elapsed503 = System.currentTimeMillis() - t1
+                assertTrue("Expected negative Retry-After fallback < 700ms, got ${elapsed503}ms", elapsed503 < 700L)
+
+                // 3) 500 + Retry-After: 10 -> 忽略 Retry-After 并回退 fallback (15ms)
+                server.requests.clear()
+                attemptCounter.set(0)
+                scenario.set("500_ignored")
+                val t2 = System.currentTimeMillis()
+                reporter.enqueue(item("ra-500#0"))
+                assertTrue(server.awaitRequests(2, timeoutMs = 3_000L))
+                val elapsed500 = System.currentTimeMillis() - t2
+                assertTrue("Expected 500 to ignore Retry-After (< 700ms), got ${elapsed500}ms", elapsed500 < 700L)
+
+                reporter.deactivateAndClear()
+            } finally {
+                scope.cancel()
+                server.close()
+            }
+        }
 }

@@ -2,6 +2,8 @@ package com.aliothmoon.maafw.dataset
 
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.media.EncodedScreenshot
+import com.aliothmoon.maafw.media.OutputImageFormat
 import com.aliothmoon.maafw.media.ScreenshotPipeline
 import com.aliothmoon.maafw.media.ScreenshotProfile
 import com.aliothmoon.maafw.runner.PetitShot
@@ -28,13 +30,14 @@ import kotlinx.serialization.json.put
 import timber.log.Timber
 
 /**
- * 运行期 11 类脱敏截图的内存内涂黑强压缩与本地导出缓存存储：`files/datasets/pending/<runId>/<event>/<seq>_<tag>.jpg`
+ * 运行期 11 类脱敏截图的内存内涂黑强压缩与本地导出缓存存储：`files/datasets/pending/<runId>/<event>/<seq>_<tag>.<ext>`
  *
  * 硬约束（统一在存储层闭环，调用方不需要各自判重或脱敏）：
  * 1. **内存内涂黑强压缩、绝不在 `.staging/` 落盘未涂黑原图**：原始截帧直接进内存（跨进程 IPC
  *    需要文件路径中转时仅在持久化目录外的瞬时文件停留，读入内存后 `finally` 立即销毁），在内存内完成
- *    `UidMasker.maskBottomRightUid` 100% 涂黑 → 等比缩放（最长边 `<= 960px`）→ 阶梯高压缩 JPEG
- *    （`78 -> 66 -> 54 -> 42`，目标 `<= 112 KiB`，严格小于后端 `512 KiB` 上限）；仅把已涂黑压缩字节
+ *    `UidMasker.maskBottomRightUid` 100% 涂黑 → 等比缩放（最长边 `<= 960px`）→ 阶梯高压缩编码
+ *    （API 30+ 优先 `WEBP_LOSSY` `72->60->48->36`，API 28-29 回退 JPEG `78->66->54->42`，目标 `<= 112 KiB`，
+ *    严格小于后端 `512 KiB` 上限）；对 `mimeType`/`ext` 一致性做 fail-closed 校验后，仅把已涂黑压缩字节
  *    交付给单图连续直传队列与用户显式本地导出缓存。
  * 2. **分级限频与单轮上限**：同一 `event+tag` 在 [throttleWindowMs] 内只留 1 帧；单类上限 [maxPerCategoryPerRun]
  *    防止高频鱼影挤占掉头/过桥/卡住名额；单轮总上限 [maxPerRun]（默认 32 张）。
@@ -51,9 +54,9 @@ class DatasetCaptureStore(
     private val maxTotalBytes: Long = MAX_TOTAL_BYTES,
     private val maxFrameBytes: Int = MAX_FRAME_BYTES,
     private val maxLongSidePx: Int = MAX_LONG_SIDE_PX,
-    /** 内存内接收原始帧字节 → 100% 右下角 UID 涂黑 + 缩放 + 阶梯高压缩输出 JPEG 字节；返回 null/空/超限时丢弃该帧 */
-    private val maskAndCompressBytes: (rawBytes: ByteArray) -> ByteArray? = { raw ->
-        defaultMaskAndCompressBytesToJpeg(raw, maxFrameBytes, maxLongSidePx)
+    /** 内存内接收原始帧字节 → 100% 右下角 UID 涂黑 + 缩放 + 阶梯高压缩输出 [EncodedScreenshot]；返回 null/空/超限或 mime/ext 失配时 fail-closed 丢弃该帧 */
+    private val encodeFrame: (rawBytes: ByteArray) -> EncodedScreenshot? = { raw ->
+        defaultEncodeTelemetryOptimizeFrame(raw, maxFrameBytes, maxLongSidePx)
     },
     /** 仅在对接需要路径的跨进程 IPC 回调时用于毫秒级中转，严禁落入 `rootDir/.staging/` 或 `maafw.log` 目录 */
     private val ephemeralDirProvider: () -> File = ::defaultEphemeralFrameDir,
@@ -97,7 +100,7 @@ class DatasetCaptureStore(
 
     /**
      * 通过 RunnerPort 回调采集原始帧并立即读入内存，销毁瞬时中转文件后在内存内完成 UID 涂黑与强压缩，
-     * 返回包含已涂黑 JPEG 字节与 SHA-256 的 [CapturedFrame] 供单图连续直传，同时原子写入本地导出缓存。
+     * 返回包含已涂黑编码字节、动态 MIME 与 SHA-256 的 [CapturedFrame] 供单图连续直传，同时原子写入本地导出缓存。
      */
     suspend fun captureFrame(
         runId: String,
@@ -164,21 +167,31 @@ class DatasetCaptureStore(
         var atomicTmp: File? = null
         var committed = false
         var compressedBytes: ByteArray? = null
+        var validatedFormat: OutputImageFormat? = null
         try {
             val rawBytes = rawBytesProvider() ?: return null
             if (rawBytes.isEmpty()) return null
 
-            val encoded = runCatching { maskAndCompressBytes(rawBytes) }.getOrNull() ?: return null
-            if (encoded.isEmpty() || encoded.size > effectiveFrameLimit) return null
-            compressedBytes = encoded
+            val encoded = runCatching { encodeFrame(rawBytes) }.getOrNull() ?: return null
+            val format = validateEncodedFormat(encoded) ?: run {
+                Timber.w(
+                    "DatasetCapture: dropped frame with mismatched or unsupported format mime=%s ext=%s",
+                    encoded.mimeType,
+                    encoded.ext,
+                )
+                return null
+            }
+            if (encoded.bytes.isEmpty() || encoded.bytes.size > effectiveFrameLimit) return null
+            compressedBytes = encoded.bytes
+            validatedFormat = format
 
             // 仅把内存内已完成 100% UID 涂黑与强压缩的字节原子落入 pending/ 供本地手动导出；绝不创建 .staging/
             val targetDir = File(pendingDir, "$safeRun/$canonicalEvent").apply { mkdirs() }
-            val dest = File(targetDir, String.format(Locale.US, "%04d_%s.jpg", seq, safeTag))
-            val tmp = File(targetDir, String.format(Locale.US, ".masked_%04d_%s_%s.jpg.tmp", seq, safeTag, nonce))
+            val dest = File(targetDir, String.format(Locale.US, "%04d_%s.%s", seq, safeTag, format.ext))
+            val tmp = File(targetDir, String.format(Locale.US, ".masked_%04d_%s_%s.%s.tmp", seq, safeTag, nonce, format.ext))
             target = dest
             atomicTmp = tmp
-            FileOutputStream(tmp).use { it.write(encoded) }
+            FileOutputStream(tmp).use { it.write(encoded.bytes) }
             if (!moveAtomically(tmp, dest) || !dest.isFile || dest.length() <= 0L) {
                 return null
             }
@@ -196,9 +209,20 @@ class DatasetCaptureStore(
 
         val finalTarget = target
         val finalBytes = compressedBytes
+        val finalFormat = validatedFormat
         val scrubbedStage = scrubCaptureText(shot.stage, dynamicSecrets)
         val scrubbedTag = scrubCaptureText(shot.tag, dynamicSecrets)
-        appendMetadata(safeRun, canonicalEvent, finalTarget, shot, scrubbedStage, scrubbedTag, now, dynamicSecrets)
+        appendMetadata(
+            safeRun = safeRun,
+            canonicalEvent = canonicalEvent,
+            file = finalTarget,
+            shot = shot,
+            scrubbedStage = scrubbedStage,
+            scrubbedTag = scrubbedTag,
+            contentType = finalFormat.mimeType,
+            at = now,
+            dynamicSecrets = dynamicSecrets,
+        )
         sweepQuota(protectRunId = safeRun)
         if (!finalTarget.isFile) return null
         return CapturedFrame(
@@ -206,8 +230,8 @@ class DatasetCaptureStore(
             category = shot.category?.wireName.orEmpty(),
             stage = scrubbedStage,
             tag = scrubbedTag,
-            contentType = CONTENT_TYPE_JPEG,
-            jpegBytes = finalBytes,
+            contentType = finalFormat.mimeType,
+            imageBytes = finalBytes,
             sha256 = sha256Hex(finalBytes),
             capturedAtMs = now,
             file = finalTarget,
@@ -375,6 +399,7 @@ class DatasetCaptureStore(
         shot: PetitShot,
         scrubbedStage: String,
         scrubbedTag: String,
+        contentType: String,
         at: Long,
         dynamicSecrets: Collection<String>,
     ) {
@@ -391,6 +416,7 @@ class DatasetCaptureStore(
             put("event", canonicalEvent)
             put("stage", scrubbedStage)
             put("tag", scrubbedTag)
+            put("content_type", contentType)
             put("uid_masked", true)
             scrubbedMeta?.let { put("meta", it) }
         }.toString()
@@ -452,7 +478,7 @@ class DatasetCaptureStore(
         val stage: String,
         val tag: String,
         val contentType: String,
-        val jpegBytes: ByteArray,
+        val imageBytes: ByteArray,
         val sha256: String,
         val capturedAtMs: Long,
         val file: File,
@@ -465,7 +491,7 @@ class DatasetCaptureStore(
                 stage == other.stage &&
                 tag == other.tag &&
                 contentType == other.contentType &&
-                jpegBytes.contentEquals(other.jpegBytes) &&
+                imageBytes.contentEquals(other.imageBytes) &&
                 sha256 == other.sha256 &&
                 capturedAtMs == other.capturedAtMs &&
                 file == other.file
@@ -477,7 +503,7 @@ class DatasetCaptureStore(
             result = 31 * result + stage.hashCode()
             result = 31 * result + tag.hashCode()
             result = 31 * result + contentType.hashCode()
-            result = 31 * result + jpegBytes.contentHashCode()
+            result = 31 * result + imageBytes.contentHashCode()
             result = 31 * result + sha256.hashCode()
             result = 31 * result + capturedAtMs.hashCode()
             result = 31 * result + file.hashCode()
@@ -501,6 +527,7 @@ class DatasetCaptureStore(
         const val EXPORTED_MARKER = ".exported"
         const val UPLOAD_SETTLED_MARKER = ".upload_settled"
         const val CONTENT_TYPE_JPEG = "image/jpeg"
+        const val CONTENT_TYPE_WEBP = "image/webp"
 
         /** 同 event+tag 采样限频窗口（10s）：避免卡住/鱼影连续刷屏 */
         const val THROTTLE_WINDOW_MS = 10_000L
@@ -545,6 +572,19 @@ class DatasetCaptureStore(
                 .joinToString("")
                 .take(64)
                 .ifEmpty { "shot" }
+
+        /**
+         * 严格白名单校验编码结果的 `mimeType` 与 `ext` 一致性（fail-closed）：
+         * 仅接受与 [OutputImageFormat] 1:1 匹配的 `(image/webp, webp)` 与 `(image/jpeg, jpg)`，
+         * 阻断因 MIME/魔数失配导致的后端 HTTP 400 静默丢帧及非法扩展名路径穿越。
+         */
+        internal fun validateEncodedFormat(encoded: EncodedScreenshot): OutputImageFormat? {
+            val normalizedMime = encoded.mimeType.trim().lowercase(Locale.ROOT)
+            val normalizedExt = encoded.ext.trim().lowercase(Locale.ROOT)
+            return OutputImageFormat.entries.firstOrNull { fmt ->
+                fmt.mimeType == normalizedMime && fmt.ext == normalizedExt
+            }
+        }
 
         /** 按最长边 [maxLongSidePx]（默认 960px）等比缩放尺寸，委托 [ScreenshotPipeline]。 */
         internal fun scaleDimensionsToMaxLongSide(
@@ -647,14 +687,14 @@ private fun JsonElement.asStringOrEmpty(): String =
     (this as? JsonPrimitive)?.content.orEmpty()
 
 /**
- * 生产默认纯内存管线：统一委托 [ScreenshotPipeline.processForTelemetryOptimize]，
- * 保证 100% 右下角 UID 涂黑、等比缩放（`<= maxLongSidePx`）与 `78->66->54->42` 阶梯压缩（`<= targetMaxBytes`）。
+ * 生产默认纯内存管线：统一委托 [ScreenshotPipeline.processForTelemetryOptimizeEncoded]，
+ * 保证 100% 右下角 UID 涂黑、等比缩放（`<= maxLongSidePx`）与 API 30+ WebP / API 28-29 JPEG 阶梯压缩（`<= targetMaxBytes`）。
  */
-private fun defaultMaskAndCompressBytesToJpeg(
+private fun defaultEncodeTelemetryOptimizeFrame(
     rawBytes: ByteArray,
     targetMaxBytes: Int,
     maxLongSidePx: Int,
-): ByteArray? = ScreenshotPipeline.processForTelemetryOptimize(
+): EncodedScreenshot? = ScreenshotPipeline.processForTelemetryOptimizeEncoded(
     rawBytes = rawBytes,
     maxBytes = targetMaxBytes.coerceAtMost(DatasetCaptureStore.BACKEND_MAX_FRAME_BYTES),
     maxLongSidePx = maxLongSidePx,

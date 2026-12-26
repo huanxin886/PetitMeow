@@ -28,6 +28,9 @@ data class DeviceInfo(
     val batteryOptimization: String,
     val exactAlarm: String,
     val selinux: String,
+    val battery: String? = null,
+    val thermal: String? = null,
+    val appLogDropped: Long? = null,
 )
 
 object DeviceInfoText {
@@ -59,6 +62,16 @@ object DeviceInfoText {
         append("Battery Opt : ").append(info.batteryOptimization).append('\n')
         append("Exact Alarm : ").append(info.exactAlarm).append('\n')
         append("SELinux     : ").append(info.selinux).append('\n')
+        // 新指标严格追加在 SELinux 之后，保持既有头部行号（含 lines()[2] Export Time）稳定
+        info.battery?.takeIf(String::isNotBlank)?.let {
+            append("Battery     : ").append(it).append('\n')
+        }
+        info.thermal?.takeIf(String::isNotBlank)?.let {
+            append("Thermal     : ").append(it).append('\n')
+        }
+        info.appLogDropped?.let { dropped ->
+            append("Log Dropped : ").append(dropped.coerceAtLeast(0L)).append('\n')
+        }
         append(line).append('\n')
     }
 }

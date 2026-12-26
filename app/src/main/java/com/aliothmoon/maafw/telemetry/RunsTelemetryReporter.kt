@@ -108,12 +108,17 @@ internal data class FishingStatsDto(
  *    立即取消在途协程并清空内存队列，杜绝隐私开关关闭后的残留发送；
  * 2. 内存队列硬上限 [maxQueueSize]（默认 20 条），超限自动淘汰最旧记录；
  * 3. 单批 1..=50 条，GZIP 压缩后严格 `<= 256 KiB`（超限自动拆批）；
- * 4. `400/401/403/413` 不重试静默丢弃；`429/5xx`/网络异常静默退避并最多重试 1 次，绝不阻塞前台挂机。
+ * 4. 短超时派生客户端完整继承系统 HTTP 代理；`400/401/403/413` 不重试静默丢弃；`429/5xx`/网络异常静默退避
+ *    并最多重试 1 次（`429/503` 遵守受钳位的 `Retry-After` 整数秒），且不接入图像流量/低电/温控门禁，确保高温/低电中断统计不丢失。
  */
 internal class RunsTelemetryReporter(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher,
-    private val transport: suspend (url: String, headers: Map<String, String>, gzipBody: ByteArray) -> Int,
+    private val transport: suspend (
+        url: String,
+        headers: Map<String, String>,
+        gzipBody: ByteArray,
+    ) -> TelemetryHttpResponse,
     private val clientMetaProvider: (ActiveTelemetry) -> ClientMetaDto,
     private val baseUrlOverride: String? = null,
     private val retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS,
@@ -238,7 +243,7 @@ internal class RunsTelemetryReporter(
         var attempt = 0
         while (attempt <= MAX_RETRIES) {
             if (synchronized(lock) { activeTelemetry == null }) return
-            val statusCode = try {
+            val response = try {
                 transport(url, headers, gzipBytes)
             } catch (e: CancellationException) {
                 throw e
@@ -256,6 +261,7 @@ internal class RunsTelemetryReporter(
                 return
             }
 
+            val statusCode = response.statusCode
             if (statusCode in 200..299) {
                 return
             }
@@ -270,7 +276,12 @@ internal class RunsTelemetryReporter(
             val retryable = statusCode == 429 || statusCode in 500..599
             if (retryable && attempt < MAX_RETRIES && synchronized(lock) { activeTelemetry != null }) {
                 attempt++
-                if (retryDelayMs > 0L) delay(retryDelayMs)
+                val effectiveDelayMs = TelemetryRetryPolicy.resolveRetryDelayMs(
+                    statusCode = statusCode,
+                    retryAfterHeader = response.retryAfterHeader,
+                    fallbackDelayMs = retryDelayMs,
+                )
+                if (effectiveDelayMs > 0L) delay(effectiveDelayMs)
                 continue
             }
             Timber.w(
@@ -384,17 +395,20 @@ internal class RunsTelemetryReporter(
         @OptIn(ExperimentalSerializationApi::class)
         internal val WIRE_JSON: Json = AppJson.DefaultEncoded
 
-        fun defaultHttpTransport(httpClient: HttpClientHelper): suspend (String, Map<String, String>, ByteArray) -> Int =
-            { url, headers, gzipBody ->
-                httpClient.postBytes(
+        fun defaultHttpTransport(
+            httpClient: HttpClientHelper,
+        ): suspend (String, Map<String, String>, ByteArray) -> TelemetryHttpResponse {
+            val shortClient = TelemetryHttpClient.deriveShortTimeoutClient(httpClient.rawClient())
+            return { url, headers, gzipBody ->
+                TelemetryHttpClient.postBytes(
+                    client = shortClient,
                     url = url,
                     bytes = gzipBody,
                     mediaType = HttpClientHelper.JSON_MEDIA_TYPE,
                     headers = headers,
-                ).use { response ->
-                    response.code
-                }
+                )
             }
+        }
 
         fun gzipCompress(raw: ByteArray): ByteArray = ByteArrayOutputStream().use { baos ->
             GZIPOutputStream(baos).use { gzip ->

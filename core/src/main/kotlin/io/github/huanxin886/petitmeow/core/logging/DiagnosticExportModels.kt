@@ -60,6 +60,7 @@ data class ExportManifestDropCounts(
     val skippedUnreadableFiles: Int = 0,
     val omittedConfigKeys: Int = 0,
     val rejectedUnredactedScreenshots: Int = 0,
+    val appLogDropped: Long = 0L,
 )
 
 /** 统一导出包 `manifest.json` 模型。 */

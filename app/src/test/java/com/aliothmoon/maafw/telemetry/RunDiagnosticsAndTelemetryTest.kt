@@ -1007,4 +1007,270 @@ class RunDiagnosticsAndTelemetryTest {
             assertNull(runtime.maskedAttachments[0])
             assertEquals(ATTACHMENT_STATUS_DISABLED, runtime.events[0].getExtra("attachment.status"))
         }
+
+    @Test
+    fun `pruneOldRuns enforces maxTotalBytes even under maxRetainedRuns and always retains newest run`() {
+        val runsDir = File(tempRoot, "debug/byte_budget_runs")
+        val store = RunDiagnosticsStore(
+            runsDir = runsDir,
+            maxRetainedRuns = 30,
+            maxTotalBytes = 10_000L,
+        )
+
+        // 先写入 5 份轻量 report.json（总计 < 10 KiB 不会提前触发 saveReport 内部裁剪），再附带 4 KiB 截图 -> 总计 > 20 KiB，测试单次按字节裁剪
+        for (i in 1..5) {
+            val runId = "run_byte_%02d".format(i)
+            store.saveReport(
+                RunDiagnosticReport(
+                    runId = runId,
+                    startedAtMs = 2_000_000L + i * 1_000L,
+                    outcome = RunDiagnosticReport.OUTCOME_OK,
+                ),
+            )
+        }
+        for (i in 1..5) {
+            val runId = "run_byte_%02d".format(i)
+            File(runsDir, "$runId/shot.jpg").writeBytes(ByteArray(4_096) { i.toByte() })
+        }
+
+        val deleted = store.pruneOldRuns()
+        assertEquals(3, deleted)
+        val keptIds = store.listReports(limit = 30).map { it.runId }
+        assertEquals(listOf("run_byte_05", "run_byte_04"), keptIds)
+
+        // 即使最新单个目录体积本身超过 maxTotalBytes，仍必须保底保留最新 1 个运行目录
+        File(runsDir, "run_byte_05/huge.jpg").writeBytes(ByteArray(20_000) { 0x11 })
+        val deletedWithOversizedLatest = store.pruneOldRuns(maxRuns = 30, maxBytes = 10_000L)
+        assertEquals(1, deletedWithOversizedLatest)
+        assertEquals(listOf("run_byte_05"), store.listReports(limit = 30).map { it.runId })
+    }
+
+    @Test
+    fun `listReports resolves same-second burst writes accurately and skips stale dirs outside tie window`() {
+        val runsDir = File(tempRoot, "debug/burst_runs")
+        val store = RunDiagnosticsStore(runsDir, maxRetainedRuns = 30)
+
+        val baseMtime = System.currentTimeMillis() - 10_000L
+        // 1) 同秒突发写盘：dirName 字典序更小的 run_a 实际 startedAtMs 更大，两者 mtime 相同
+        val reportZ = store.saveReport(
+            RunDiagnosticReport(runId = "run_z", startedAtMs = 1_700_000_010_000L, outcome = RunDiagnosticReport.OUTCOME_OK),
+        )
+        val reportA = store.saveReport(
+            RunDiagnosticReport(runId = "run_a", startedAtMs = 1_700_000_020_000L, outcome = RunDiagnosticReport.OUTCOME_OK),
+        )
+        // 验证 saveReport 绝不用合成/历史 startedAtMs 覆写文件真实 mtime
+        assertTrue(
+            "saveReport must not overwrite report.json mtime with startedAtMs",
+            kotlin.math.abs(reportA.lastModified() - System.currentTimeMillis()) < 60_000L,
+        )
+
+        // 手动对齐同秒并列窗，再放一个 6 秒前的旧 mtime 目录（其 JSON 内含极大伪造 started_at_ms 用于验证早停）
+        val oldDir = File(runsDir, "run_stale_far").apply { mkdirs() }
+        val oldReport = File(oldDir, RunDiagnosticsStore.REPORT_FILE_NAME).apply {
+            writeText(
+                """{"run_id":"run_stale_far","started_at_ms":9999999999999,"outcome":"ok"}""",
+                Charsets.UTF_8,
+            )
+            setLastModified(baseMtime - 6_000L)
+        }
+        oldDir.setLastModified(baseMtime - 6_000L)
+
+        // 放一个最新 mtime 但 JSON 损坏的目录，验证流式解析自动跳过损坏文件
+        val corruptDir = File(runsDir, "run_zz_corrupt").apply { mkdirs() }
+        File(corruptDir, RunDiagnosticsStore.REPORT_FILE_NAME).apply {
+            writeText("{broken json", Charsets.UTF_8)
+            setLastModified(baseMtime + 500L)
+        }
+        corruptDir.setLastModified(baseMtime + 500L)
+
+        reportZ.setLastModified(baseMtime)
+        reportZ.parentFile!!.setLastModified(baseMtime)
+        reportA.setLastModified(baseMtime - 200L)
+        reportA.parentFile!!.setLastModified(baseMtime - 200L)
+
+        val latest = store.latestReport()
+        assertNotNull(latest)
+        assertEquals("run_a", latest!!.runId)
+        assertTrue(oldReport.isFile)
+    }
+
+    @Test
+    fun `scanAvailableSnapshots recognizes bmp and webp screenshots across all sources`() {
+        val runsDir = File(tempRoot, "debug/runs")
+        val logDir = File(tempRoot, "log")
+        val piRoot = File(tempRoot, "pi")
+        val store = RunDiagnosticsStore(runsDir)
+
+        val now = System.currentTimeMillis()
+        val runWebp = File(runsDir, "run_img/shot.webp").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(1, 2))
+            setLastModified(now - 1_000L)
+        }
+        val onErrBmp = File(logDir, "on_error/err.bmp").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(3, 4))
+            setLastModified(now - 2_000L)
+        }
+        val inspectBmp = File(tempRoot, "debug/inspect/ui.bmp").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(5, 6))
+            setLastModified(now - 3_000L)
+        }
+        val piInspectWebp = File(piRoot, "debug/inspect/pi_ui.webp").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(7, 8))
+            setLastModified(now - 4_000L)
+        }
+
+        val scanned = store.scanAvailableSnapshots(logDir, piRoot)
+        assertEquals(
+            listOf(runWebp.name, onErrBmp.name, inspectBmp.name, piInspectWebp.name),
+            scanned.map { it.name },
+        )
+    }
+
+    @Test
+    fun `diagnostic report serializes 8 device health and drop fields when present and omits them when null`() {
+        val runsDir = File(tempRoot, "debug/health_fields_runs")
+        val store = RunDiagnosticsStore(runsDir)
+
+        // 1) 全 8 个新增字段为 null 时受 @EncodeDefault(NEVER) 约束绝不写入 JSON
+        val minimalFile = store.saveReport(
+            RunDiagnosticReport(
+                runId = "run_minimal_health",
+                startedAtMs = 1_700_000_000_000L,
+                outcome = RunDiagnosticReport.OUTCOME_OK,
+            ),
+        )
+        val minimalJson = minimalFile.readText(Charsets.UTF_8)
+        for (key in listOf(
+            "\"battery_pct\"",
+            "\"charging\"",
+            "\"battery_temp_c\"",
+            "\"thermal_status\"",
+            "\"avail_mem_mb\"",
+            "\"low_memory\"",
+            "\"app_log_dropped\"",
+            "\"dropped_non_critical_logs\"",
+        )) {
+            assertFalse("Null field $key must be omitted by @EncodeDefault(NEVER)", minimalJson.contains(key))
+        }
+
+        // 2) 旧版 JSON 不含任何新增键时 100% 向后兼容反序列化（全部回落 null）
+        val legacyDir = File(runsDir, "run_legacy_no_health").apply { mkdirs() }
+        File(legacyDir, RunDiagnosticsStore.REPORT_FILE_NAME).writeText(
+            """{"run_id":"run_legacy_no_health","started_at_ms":1700000001000,"outcome":"ok"}""",
+            Charsets.UTF_8,
+        )
+        val legacyLoaded = store.loadReport("run_legacy_no_health")
+        assertNotNull(legacyLoaded)
+        assertNull(legacyLoaded!!.batteryPct)
+        assertNull(legacyLoaded.charging)
+        assertNull(legacyLoaded.batteryTempC)
+        assertNull(legacyLoaded.thermalStatus)
+        assertNull(legacyLoaded.availMemMb)
+        assertNull(legacyLoaded.lowMemory)
+        assertNull(legacyLoaded.appLogDropped)
+        assertNull(legacyLoaded.droppedNonCriticalLogs)
+
+        // 3) 8 字段全部填充时按契约精确键名序列化并完整回读
+        val populated = RunDiagnosticReport(
+            runId = "run_full_health",
+            startedAtMs = 1_700_000_002_000L,
+            durationMs = 4_200L,
+            outcome = RunDiagnosticReport.OUTCOME_OK,
+            batteryPct = 82,
+            charging = true,
+            batteryTempC = 38.5f,
+            thermalStatus = "MODERATE",
+            availMemMb = 2048L,
+            lowMemory = false,
+            appLogDropped = 4L,
+            droppedNonCriticalLogs = 9L,
+        )
+        val populatedFile = store.saveReport(populated)
+        val populatedJson = populatedFile.readText(Charsets.UTF_8)
+        assertTrue(populatedJson.contains("\"battery_pct\""))
+        assertTrue(populatedJson.contains("\"charging\""))
+        assertTrue(populatedJson.contains("\"battery_temp_c\""))
+        assertTrue(populatedJson.contains("\"thermal_status\""))
+        assertTrue(populatedJson.contains("\"avail_mem_mb\""))
+        assertTrue(populatedJson.contains("\"low_memory\""))
+        assertTrue(populatedJson.contains("\"app_log_dropped\""))
+        assertTrue(populatedJson.contains("\"dropped_non_critical_logs\""))
+
+        val reloaded = store.loadReport("run_full_health")!!
+        assertEquals(82, reloaded.batteryPct)
+        assertEquals(true, reloaded.charging)
+        assertEquals(38.5f, reloaded.batteryTempC!!, 1e-4f)
+        assertEquals("MODERATE", reloaded.thermalStatus)
+        assertEquals(2048L, reloaded.availMemMb)
+        assertEquals(false, reloaded.lowMemory)
+        assertEquals(4L, reloaded.appLogDropped)
+        assertEquals(9L, reloaded.droppedNonCriticalLogs)
+
+        // 4) 非有限浮点温度（NaN）自动清洗为 null 防止 JSON 序列化抛异常，且 thermalStatus 经过脱敏
+        store.saveReport(
+            RunDiagnosticReport(
+                runId = "run_nan_temp",
+                startedAtMs = 1_700_000_003_000L,
+                outcome = RunDiagnosticReport.OUTCOME_OK,
+                batteryTempC = Float.NaN,
+                thermalStatus = "LIGHT DynLeak99",
+            ),
+            dynamicSecrets = listOf("DynLeak99"),
+        )
+        val sanitized = store.loadReport("run_nan_temp")!!
+        assertNull(sanitized.batteryTempC)
+        assertFalse(sanitized.thermalStatus!!.contains("DynLeak99"))
+    }
+
+    @Test
+    fun `formatRedactedTextSummary renders compact redacted device health line only when metrics exist`() {
+        val emptyMetrics = RunDiagnosticReport(
+            runId = "run_no_health",
+            startedAtMs = 1_700_000_000_000L,
+            outcome = RunDiagnosticReport.OUTCOME_OK,
+        )
+        val emptySummary = RunDiagnosticsStore.formatRedactedTextSummary(emptyMetrics)
+        assertFalse("Summary must omit device_health line when all 8 fields are null", emptySummary.contains("device_health:"))
+
+        val fullMetrics = RunDiagnosticReport(
+            runId = "run_with_health",
+            startedAtMs = 1_700_000_001_000L,
+            outcome = RunDiagnosticReport.OUTCOME_OK,
+            batteryPct = 82,
+            charging = true,
+            batteryTempC = 38.5f,
+            thermalStatus = "MODERATE",
+            availMemMb = 2048L,
+            lowMemory = false,
+            appLogDropped = 4L,
+            droppedNonCriticalLogs = 9L,
+        )
+        val fullSummary = RunDiagnosticsStore.formatRedactedTextSummary(fullMetrics)
+        assertTrue(
+            "Expected compact device_health summary line, got:\n$fullSummary",
+            fullSummary.contains(
+                "device_health: battery=82%(charging) temp=38.5C thermal=MODERATE avail_mem=2048MB low_mem=false app_log_dropped=4 dropped_non_critical_logs=9",
+            ),
+        )
+
+        // 仅存在丢弃计数时同样输出紧凑摘要行，并对敏感词脱敏
+        val dropOnly = RunDiagnosticReport(
+            runId = "run_drop_only",
+            startedAtMs = 1_700_000_002_000L,
+            outcome = RunDiagnosticReport.OUTCOME_OK,
+            thermalStatus = "token=secret_health_tok",
+            droppedNonCriticalLogs = 3L,
+        )
+        val dropOnlySummary = RunDiagnosticsStore.formatRedactedTextSummary(
+            dropOnly,
+            dynamicSecrets = listOf("secret_health_tok"),
+        )
+        assertTrue(dropOnlySummary.contains("device_health:"))
+        assertTrue(dropOnlySummary.contains("dropped_non_critical_logs=3"))
+        assertFalse(dropOnlySummary.contains("secret_health_tok"))
+    }
 }

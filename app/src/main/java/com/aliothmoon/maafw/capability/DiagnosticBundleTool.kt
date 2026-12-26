@@ -234,6 +234,7 @@ internal fun summarizeDiagnosticBundleZip(zipFile: File): JsonObject {
                     put("skipped_unreadable_files", m.droppedCounts.skippedUnreadableFiles)
                     put("omitted_config_keys", m.droppedCounts.omittedConfigKeys)
                     put("rejected_unredacted_screenshots", m.droppedCounts.rejectedUnredactedScreenshots)
+                    put("app_log_dropped", m.droppedCounts.appLogDropped)
                 },
             )
             put(

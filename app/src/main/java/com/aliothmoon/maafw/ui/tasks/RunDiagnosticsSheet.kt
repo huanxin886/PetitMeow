@@ -53,6 +53,7 @@ import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunLogSnapshot
 import com.aliothmoon.maafw.runner.RunLogTaskStatus
 import com.aliothmoon.maafw.runner.groupRunLog
+import com.aliothmoon.maafw.telemetry.AgentDiagTailBus
 import com.aliothmoon.maafw.telemetry.ErrorHintKind
 import com.aliothmoon.maafw.telemetry.RunDiagnosticReport
 import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
@@ -332,6 +333,8 @@ private fun rememberLiveFallbackReport(
         .filter { it.kind == RunLogKind.AgentError }
         .takeLast(40)
         .map { entry -> TelemetryScrubber.scrubText(entry.text.asString()) }
+    val renderedAgentDiag = AgentDiagTailBus.snapshotLines(liveMetrics.runId)
+        .map { line -> TelemetryScrubber.scrubText(line) }
 
     val groups = remember(runLog.progress) { groupRunLog(runLog.progress) }
     val taskRows = groups.mapIndexedNotNull { idx, grp ->
@@ -388,6 +391,7 @@ private fun rememberLiveFallbackReport(
         tasks = taskRows,
         recentLogs = renderedProgress,
         stderrTail = renderedStderr,
+        agentDiagTail = renderedAgentDiag,
         traceId = liveMetrics.traceId,
         spanId = liveMetrics.spanId,
     )

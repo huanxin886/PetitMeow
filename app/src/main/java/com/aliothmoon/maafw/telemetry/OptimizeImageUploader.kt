@@ -68,8 +68,10 @@ internal data class OptimizeImageItem(
  *    `stuck|fishing|fish|cast|turnaround|pier_bypass|white_line|inland_seg|coastal_seg|beachcombing|woodcut`）
  *    与 `uidMasked == true`；所有可选文本头先经 [TelemetryScrubber.scrubText] 脱敏并清洗为安全 ASCII；
  * 4. **平滑节流与有界容错**：按 `sha256` 客户端近期去重，最小发送间隔 [minSendIntervalMs]（默认 1.5s，
- *    避开后端 `0.8 req/s` 令牌桶）；`202/2xx` 成功，`400/401/403/413` 不重试，`429/5xx`/网络异常最多
- *    重试 1 次后退避丢弃，绝不抛未捕获异常阻塞挂机，且始终遵守系统 HTTP 代理设置。
+ *    避开后端 `0.8 req/s` 令牌桶）；短超时派生客户端复用系统 HTTP 代理；`202/2xx` 成功，`400/401/403/413`
+ *    不重试，`429/5xx`/网络异常最多重试 1 次（`429/503` 遵守受钳位的 `Retry-After` 整数秒）后退避丢弃；
+ * 5. **零轮询网络与电源门禁**：每次发送前评估 [uploadGate]，在蜂窝/计量/低电未充/高温下零空转暂停，
+ *    等待后续 `enqueue()`/`flushAsync()` 自动恢复，队列仍受 16 帧 / 2 MiB FIFO 封顶且撤回秒清。
  */
 internal class OptimizeImageUploader(
     private val scope: CoroutineScope,
@@ -79,7 +81,7 @@ internal class OptimizeImageUploader(
         contentType: String,
         headers: Map<String, String>,
         body: ByteArray,
-    ) -> Int,
+    ) -> TelemetryHttpResponse,
     private val anonIdProvider: () -> String,
     private val secretsProvider: () -> Collection<String> = { emptyList() },
     private val baseUrlOverride: String? = null,
@@ -90,6 +92,7 @@ internal class OptimizeImageUploader(
     private val maxImageBytes: Int = MAX_IMAGE_BYTES,
     private val clock: () -> Long = System::currentTimeMillis,
     private val onFrameAccepted: (OptimizeImageItem) -> Unit = {},
+    private val uploadGate: OptimizeUploadGate = OptimizeUploadGate.ALLOW_ALL,
 ) {
     private val lock = Any()
     private val queue = ArrayDeque<OptimizeImageItem>(maxQueueFrames.coerceAtLeast(1))
@@ -136,7 +139,7 @@ internal class OptimizeImageUploader(
                 stage = frame.stage,
                 tag = frame.tag,
                 contentType = frame.contentType,
-                imageBytes = frame.jpegBytes,
+                imageBytes = frame.imageBytes,
                 sha256 = frame.sha256,
                 uidMasked = true,
             ),
@@ -219,15 +222,21 @@ internal class OptimizeImageUploader(
             if (drainJob?.isActive == true) return
             scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
                 val self = coroutineContext[Job]
+                var pausedByGate = false
                 try {
-                    drainLoop()
+                    pausedByGate = drainLoop()
                 } finally {
                     val restart = synchronized(lock) {
                         if (drainJob === self) {
                             drainJob = null
                         }
                         val act = activeTelemetry
-                        drainJob == null && act != null && act.attachMaskedScreenshot && queue.isNotEmpty()
+                        // 门禁主动暂停时严禁在 finally 中重启，避免队列非空触发 100% CPU 紧循环空转
+                        !pausedByGate &&
+                            drainJob == null &&
+                            act != null &&
+                            act.attachMaskedScreenshot &&
+                            queue.isNotEmpty()
                     }
                     if (restart) {
                         launchDrainLocked()
@@ -238,11 +247,35 @@ internal class OptimizeImageUploader(
         jobToStart.start()
     }
 
-    private suspend fun drainLoop() {
+    /** 返回 `true` 表示因网络/电量/温控门禁主动暂停，交由后续 `enqueue()`/`flushAsync()` 零轮询自恢复。 */
+    private suspend fun drainLoop(): Boolean {
         while (true) {
+            val hasWork = synchronized(lock) {
+                val current = activeTelemetry?.takeIf { it.attachMaskedScreenshot && it.endpoint != null }
+                current != null && queue.isNotEmpty()
+            }
+            if (!hasWork) return false
+
+            val decision = try {
+                uploadGate.evaluate()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Timber.w(e, "[telemetry] optimize-image upload gate evaluation failed; pausing")
+                UploadGateDecision.pause(UploadGatePauseReason.OFFLINE)
+            }
+            if (!decision.allowed) {
+                Timber.d(
+                    "[telemetry] optimize-image upload paused by gate reason=%s pending=%d",
+                    decision.reason?.wireReason ?: "unknown",
+                    pendingCount(),
+                )
+                return true
+            }
+
             val popped = synchronized(lock) {
-                val current = activeTelemetry?.takeIf { it.attachMaskedScreenshot && it.endpoint != null } ?: return
-                if (queue.isEmpty()) return
+                val current = activeTelemetry?.takeIf { it.attachMaskedScreenshot && it.endpoint != null } ?: return false
+                if (queue.isEmpty()) return false
                 val next = queue.removeFirst()
                 queuedBytes = (queuedBytes - next.imageBytes.size).coerceAtLeast(0)
                 PoppedItem(
@@ -260,7 +293,7 @@ internal class OptimizeImageUploader(
                     delay(waitMs)
                 }
             }
-            if (!isGenerationStillAuthorized(popped.generation)) return
+            if (!isGenerationStillAuthorized(popped.generation)) return false
 
             val endpoint = popped.telemetry.endpoint ?: continue
             val base = (baseUrlOverride ?: endpoint.baseUrl).trimEnd('/')
@@ -295,7 +328,7 @@ internal class OptimizeImageUploader(
         var attempt = 0
         while (attempt <= MAX_RETRIES) {
             if (!isGenerationStillAuthorized(expectedGeneration)) return
-            val statusCode = try {
+            val response = try {
                 transport(url, item.contentType, headers, item.imageBytes)
             } catch (e: CancellationException) {
                 throw e
@@ -320,6 +353,7 @@ internal class OptimizeImageUploader(
                 }
             }
 
+            val statusCode = response.statusCode
             if (statusCode in 200..299) {
                 runCatching { onFrameAccepted(item) }
                 return
@@ -336,7 +370,12 @@ internal class OptimizeImageUploader(
             val retryable = statusCode == 429 || statusCode in 500..599
             if (retryable && attempt < MAX_RETRIES && isGenerationStillAuthorized(expectedGeneration)) {
                 attempt++
-                if (retryDelayMs > 0L) delay(retryDelayMs)
+                val effectiveDelayMs = TelemetryRetryPolicy.resolveRetryDelayMs(
+                    statusCode = statusCode,
+                    retryAfterHeader = response.retryAfterHeader,
+                    fallbackDelayMs = retryDelayMs,
+                )
+                if (effectiveDelayMs > 0L) delay(effectiveDelayMs)
                 continue
             }
             Timber.w(
@@ -385,17 +424,18 @@ internal class OptimizeImageUploader(
 
         fun defaultHttpTransport(
             httpClient: HttpClientHelper,
-        ): suspend (String, String, Map<String, String>, ByteArray) -> Int =
-            { url, contentType, headers, body ->
-                httpClient.postBytes(
+        ): suspend (String, String, Map<String, String>, ByteArray) -> TelemetryHttpResponse {
+            val shortClient = TelemetryHttpClient.deriveShortTimeoutClient(httpClient.rawClient())
+            return { url, contentType, headers, body ->
+                TelemetryHttpClient.postBytes(
+                    client = shortClient,
                     url = url,
                     bytes = body,
                     mediaType = contentType.toMediaType(),
                     headers = headers,
-                ).use { response ->
-                    response.code
-                }
+                )
             }
+        }
 
         /** 对可选文本请求头先经 [TelemetryScrubber.scrubText]（底层 [UnifiedRedactor]）脱敏并将地址占位符压缩为 `[ip]`，再过滤为纯安全可打印 ASCII，杜绝 OkHttp 校验异常或敏感泄漏。 */
         internal fun sanitizeHeaderValue(

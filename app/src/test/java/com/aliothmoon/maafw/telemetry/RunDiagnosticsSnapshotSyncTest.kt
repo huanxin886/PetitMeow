@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.telemetry
 import com.aliothmoon.maafw.notification.RunProgressSnapshots
 import io.github.huanxin886.petitmeow.core.logging.CurrentTaskProgress
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportFormatter
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticsHealth
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
@@ -221,5 +222,93 @@ class RunDiagnosticsSnapshotSyncTest {
         store.saveReport(reconciled)
         val loaded = store.loadReport("run-planned-1")!!
         assertEquals(RunTaskDiagnostic.STATUS_PLANNED, loaded.tasks[1].status)
+    }
+
+    @Test
+    fun `reconciledWithAuthoritativeSnapshot preserves all 8 local health fields and backfills droppedNonCriticalLogs`() {
+        var now = 1_765_527_000_000L
+        val aggregator = RunProgressAggregator(appSessionId = "app-health-sync", clock = { now += 1_000L; now })
+        aggregator.beginRun(
+            executionId = "run-health-sync",
+            attemptId = "att-health-sync",
+            plannedTasks = listOf(PlannedTaskSpec("start-1", "PetitStartApp", "Start Game")),
+        )
+        aggregator.onTaskStarted("run-health-sync", "start-1", taskAttempt = 1)
+        aggregator.onTaskSettled(
+            executionId = "run-health-sync",
+            taskInstanceId = "start-1",
+            taskAttempt = 1,
+            status = TaskLifecycleStatus.SUCCEEDED,
+            eventId = "ev-ok",
+            stage = "done",
+        )
+        aggregator.updateDiagnosticsHealth(
+            DiagnosticsHealth(
+                degraded = true,
+                droppedNonCriticalCount = 11L,
+                degradeReason = "queue_overflow",
+            ),
+        )
+        val snapWithDrops = aggregator.endRun("run-health-sync", SessionOutcome.COMPLETED)
+
+        val localWithMetrics = RunDiagnosticReport(
+            runId = "run-health-sync",
+            startedAtMs = 1_765_527_000_000L,
+            outcome = RunDiagnosticReport.OUTCOME_OK,
+            backend = "SHIZUKU",
+            displayMode = "VIRTUAL",
+            batteryPct = 76,
+            charging = false,
+            batteryTempC = 41.2f,
+            thermalStatus = "MODERATE",
+            availMemMb = 1536L,
+            lowMemory = true,
+            appLogDropped = 5L,
+            droppedNonCriticalLogs = 2L,
+        )
+
+        // 1) 权威快照含非零 droppedNonCriticalCount -> 透传全部 7 个本地字段并回填 droppedNonCriticalLogs = 11L
+        val reconciled = localWithMetrics.reconciledWithAuthoritativeSnapshot(snapWithDrops)
+        assertEquals(76, reconciled.batteryPct)
+        assertEquals(false, reconciled.charging)
+        assertEquals(41.2f, reconciled.batteryTempC!!, 1e-4f)
+        assertEquals("MODERATE", reconciled.thermalStatus)
+        assertEquals(1536L, reconciled.availMemMb)
+        assertEquals(true, reconciled.lowMemory)
+        assertEquals(5L, reconciled.appLogDropped)
+        assertEquals(11L, reconciled.droppedNonCriticalLogs)
+        assertEquals(true, reconciled.diagnosticsIncomplete)
+
+        // 直接从权威快照投影时同样填充非零 droppedNonCriticalLogs
+        val projected = RunDiagnosticReport.fromAuthoritativeSnapshot(snapWithDrops)
+        assertEquals(11L, projected.droppedNonCriticalLogs)
+
+        // 2) 权威快照 droppedNonCriticalCount == 0L -> 严禁把本地已记录的 droppedNonCriticalLogs 或其他 7 字段洗成 null
+        val zeroDropAgg = RunProgressAggregator(appSessionId = "app-health-zero", clock = { now += 1_000L; now })
+        zeroDropAgg.beginRun(
+            executionId = "run-health-sync",
+            attemptId = "att-health-zero",
+            plannedTasks = listOf(PlannedTaskSpec("start-1", "PetitStartApp", "Start Game")),
+        )
+        zeroDropAgg.onTaskStarted("run-health-sync", "start-1", taskAttempt = 1)
+        zeroDropAgg.onTaskSettled(
+            executionId = "run-health-sync",
+            taskInstanceId = "start-1",
+            taskAttempt = 1,
+            status = TaskLifecycleStatus.SUCCEEDED,
+            eventId = "ev-ok-2",
+            stage = "done",
+        )
+        val snapZeroDrops = zeroDropAgg.endRun("run-health-sync", SessionOutcome.COMPLETED)
+        val reconciledZero = localWithMetrics.reconciledWithAuthoritativeSnapshot(snapZeroDrops)
+        assertEquals(76, reconciledZero.batteryPct)
+        assertEquals(false, reconciledZero.charging)
+        assertEquals(41.2f, reconciledZero.batteryTempC!!, 1e-4f)
+        assertEquals("MODERATE", reconciledZero.thermalStatus)
+        assertEquals(1536L, reconciledZero.availMemMb)
+        assertEquals(true, reconciledZero.lowMemory)
+        assertEquals(5L, reconciledZero.appLogDropped)
+        assertEquals(2L, reconciledZero.droppedNonCriticalLogs)
+        assertNull(RunDiagnosticReport.fromAuthoritativeSnapshot(snapZeroDrops).droppedNonCriticalLogs)
     }
 }

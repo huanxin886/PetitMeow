@@ -1770,6 +1770,7 @@
     <string name="diag_copied_redacted">已複製脫敏報告</string>
     <string name="diag_section_recent_logs">脫敏運行日誌</string>
     <string name="diag_section_stderr">Agent 錯誤輸出（stderr）</string>
+    <string name="diag_section_agent_diag">Agent 診斷尾日誌</string>
     <string name="diag_logs_empty">暫無日誌紀錄</string>
     <string name="diag_shots_privacy_banner">預覽前已自動塗黑右下角 UID 區域（1010..1280, 675..720）</string>
     <string name="diag_shots_filter_all">全部</string>

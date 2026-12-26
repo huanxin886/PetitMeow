@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
+import com.aliothmoon.maafw.log.AppLogWriter
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
@@ -218,6 +219,7 @@ val runnerModule = module {
             secrets = { configurationStore.data.first().passwordPlaintexts() },
             progressAggregator = get(),
             httpClient = get(),
+            appLogDroppedProvider = { get<AppLogWriter>().droppedCount() },
         )
     }
 

@@ -1792,6 +1792,7 @@
     <string name="diag_copied_redacted">Redacted Report Copied</string>
     <string name="diag_section_recent_logs">Scrubbed Recent Logs</string>
     <string name="diag_section_stderr">Agent Stderr Tail</string>
+    <string name="diag_section_agent_diag">Agent Diagnostics Tail</string>
     <string name="diag_logs_empty">No log lines recorded</string>
     <string name="diag_shots_privacy_banner">Bottom-right UID region (1010..1280, 675..720) is automatically blacked out before preview</string>
     <string name="diag_shots_filter_all">All</string>

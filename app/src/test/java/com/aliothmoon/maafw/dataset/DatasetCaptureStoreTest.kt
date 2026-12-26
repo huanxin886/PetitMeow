@@ -4,6 +4,8 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import com.aliothmoon.maafw.capability.UidMasker
+import com.aliothmoon.maafw.media.EncodedScreenshot
+import com.aliothmoon.maafw.media.OutputImageFormat
 import com.aliothmoon.maafw.runner.PetitShot
 import com.aliothmoon.maafw.runner.RuntimeShotCategory
 import com.aliothmoon.maafw.runner.isPetitShotLine
@@ -65,7 +67,13 @@ class DatasetCaptureStoreTest {
         maxTotalBytes: Long = DatasetCaptureStore.MAX_TOTAL_BYTES,
         maxFrameBytes: Int = DatasetCaptureStore.MAX_FRAME_BYTES,
         now: () -> Long = { 1_000L },
-        maskAndCompressBytes: (ByteArray) -> ByteArray? = { raw -> raw.copyOf() },
+        encodeFrame: (ByteArray) -> EncodedScreenshot? = { raw ->
+            EncodedScreenshot(
+                bytes = raw.copyOf(),
+                mimeType = DatasetCaptureStore.CONTENT_TYPE_JPEG,
+                ext = "jpg",
+            )
+        },
     ) = DatasetCaptureStore(
         rootDir = root,
         clock = now,
@@ -74,7 +82,7 @@ class DatasetCaptureStoreTest {
         maxPerCategoryPerRun = maxPerCategory,
         maxTotalBytes = maxTotalBytes,
         maxFrameBytes = maxFrameBytes,
-        maskAndCompressBytes = maskAndCompressBytes,
+        encodeFrame = encodeFrame,
         ephemeralDirProvider = { ephemeralRoot },
     )
 
@@ -129,7 +137,7 @@ class DatasetCaptureStoreTest {
             repeat(width * height) { putInt(white) }
         }.array()
 
-        val uidMaskingProcessor: (ByteArray) -> ByteArray? = { rawBytes ->
+        val uidMaskingProcessor: (ByteArray) -> EncodedScreenshot? = { rawBytes ->
             // 内存涂黑期间，datasets/.staging 与 pending 均不得出现任何原图文件
             assertFalse(
                 "Legacy .staging dir must NEVER be created",
@@ -145,11 +153,15 @@ class DatasetCaptureStoreTest {
             val masked = RunDiagnosticsStore.maskPixelsBottomRightUid(pixels, width, height)
             val outBuf = ByteBuffer.allocate(masked.size * 4)
             for (px in masked) outBuf.putInt(px)
-            outBuf.array()
+            EncodedScreenshot(
+                bytes = outBuf.array(),
+                mimeType = DatasetCaptureStore.CONTENT_TYPE_JPEG,
+                ext = "jpg",
+            )
         }
 
         // 1) 纯内存路径：零临时文件、100% 内存涂黑后才落盘
-        val s = store(windowMs = 0L, maskAndCompressBytes = uidMaskingProcessor)
+        val s = store(windowMs = 0L, encodeFrame = uidMaskingProcessor)
         val frame = s.captureFromBytes("run_mem", shot(event = "turnaround", tag = "u1"), rawPixelsBuf)
         assertNotNull(frame)
         assertEquals("turnaround", frame!!.category)
@@ -158,7 +170,7 @@ class DatasetCaptureStoreTest {
         assertFalse(File(root, DatasetCaptureStore.STAGING_DIR).exists())
 
         val rect = UidMasker.uidRectPx(width, height) // [x, y, w, h]
-        val savedBuf = ByteBuffer.wrap(frame.jpegBytes)
+        val savedBuf = ByteBuffer.wrap(frame.imageBytes)
         val persistedPixels = IntArray(width * height) { savedBuf.getInt() }
         for (y in rect[1] until height) {
             for (x in rect[0] until width) {
@@ -166,7 +178,7 @@ class DatasetCaptureStoreTest {
             }
         }
         assertEquals("Non-UID pixel (0,0) remains intact", white, persistedPixels[0])
-        assertArrayEquals(frame.jpegBytes, frame.file.readBytes())
+        assertArrayEquals(frame.imageBytes, frame.file.readBytes())
 
         // 2) IPC 回调路径：瞬时中转文件位于 datasets 外，读入内存后立即销毁，datasets/.staging 永不创建
         val ipcFrame = s.captureFrame("run_ipc", shot(event = "cast", tag = "c1"), { path ->
@@ -179,7 +191,7 @@ class DatasetCaptureStoreTest {
         assertTrue(ephemeralRoot.listFiles().orEmpty().isEmpty())
 
         // 3) 涂黑失败或体积超限时安全丢弃，不占配额且不留任何文件
-        val failingMaskStore = store(windowMs = 0L, maxPerRun = 1, maskAndCompressBytes = { null })
+        val failingMaskStore = store(windowMs = 0L, maxPerRun = 1, encodeFrame = { null })
         assertNull(failingMaskStore.captureFromBytes("run_fail_mask", shot(event = "cast", tag = "c2"), rawPixelsBuf))
         assertEquals(0, failingMaskStore.stats("run_fail_mask").saved)
         assertFalse(File(root, DatasetCaptureStore.STAGING_DIR).exists())
@@ -189,7 +201,13 @@ class DatasetCaptureStoreTest {
         val oversizedStore = store(
             windowMs = 0L,
             maxFrameBytes = 64,
-            maskAndCompressBytes = { ByteArray(65) { 0x33 } },
+            encodeFrame = {
+                EncodedScreenshot(
+                    bytes = ByteArray(65) { 0x33 },
+                    mimeType = DatasetCaptureStore.CONTENT_TYPE_JPEG,
+                    ext = "jpg",
+                )
+            },
         )
         assertNull(oversizedStore.captureFromBytes("run_over", shot(event = "fish", tag = "f1"), rawPixelsBuf))
         assertEquals(0, oversizedStore.stats("run_over").saved)
@@ -346,7 +364,13 @@ class DatasetCaptureStoreTest {
                     DatasetCaptureStore(
                         rootDir = dir,
                         throttleWindowMs = 0L,
-                        maskAndCompressBytes = { raw -> raw.copyOf() },
+                        encodeFrame = { raw ->
+                            EncodedScreenshot(
+                                bytes = raw.copyOf(),
+                                mimeType = DatasetCaptureStore.CONTENT_TYPE_JPEG,
+                                ext = "jpg",
+                            )
+                        },
                         ephemeralDirProvider = { ephemeralRoot },
                     )
                 },
@@ -376,7 +400,7 @@ class DatasetCaptureStoreTest {
             assertEquals("Frame must be streamed immediately on capture without waiting for end()", 1, streamedFrames.size)
             assertEquals("pier_bypass", streamedFrames.single().category)
             assertEquals("run_stream", streamedFrames.single().runId)
-            assertEquals(96, streamedFrames.single().jpegBytes.size)
+            assertEquals(96, streamedFrames.single().imageBytes.size)
             assertFalse(File(root, DatasetCaptureStore.STAGING_DIR).exists())
 
             // 3) Revoke immediately invokes onRevoke and clears all pending local files
@@ -502,4 +526,127 @@ class DatasetCaptureStoreTest {
         assertNotNull("Distinct structured tag (uniform vs hard) must not be blocked",
             s.captureFrame("run_v11", uniformShot, writeBytesFrame(128)))
     }
+
+    @Test
+    fun `persists webp frames with dynamic extension and mime, exports in SAF ZIP, and fails closed on mime-ext mismatch`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val webpBytes = byteArrayOf(
+                'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+                0x20, 0x00, 0x00, 0x00,
+                'W'.code.toByte(), 'E'.code.toByte(), 'B'.code.toByte(), 'P'.code.toByte(),
+                'V'.code.toByte(), 'P'.code.toByte(), '8'.code.toByte(), ' '.code.toByte(),
+            )
+            val webpStore = store(
+                windowMs = 0L,
+                now = { 20_000L },
+                encodeFrame = {
+                    EncodedScreenshot(
+                        bytes = webpBytes,
+                        mimeType = DatasetCaptureStore.CONTENT_TYPE_WEBP,
+                        ext = "webp",
+                    )
+                },
+            )
+            val frame = webpStore.captureFromBytes(
+                runId = "run_webp",
+                shot = shot(event = "coastal_seg", stage = "seg_fg_drop", tag = "webp_ok"),
+                rawBytes = ByteArray(32) { 0x11 },
+            )
+            assertNotNull(frame)
+            assertEquals(DatasetCaptureStore.CONTENT_TYPE_WEBP, frame!!.contentType)
+            assertEquals("0001_webp_ok.webp", frame.file.name)
+            assertArrayEquals(webpBytes, frame.imageBytes)
+            assertArrayEquals(webpBytes, frame.file.readBytes())
+
+            // index.jsonl 记录动态 content_type 且 SAF ZIP 正常打包 .webp
+            val exportOut = ByteArrayOutputStream()
+            val exportResult = DatasetExport.exportToStream(root, exportOut)
+            assertNotNull(exportResult)
+            assertEquals(1, exportResult!!.files)
+            val zipEntries = LinkedHashMap<String, ByteArray>()
+            ZipInputStream(ByteArrayInputStream(exportOut.toByteArray())).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    zipEntries[entry.name] = zis.readBytes()
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            assertTrue(zipEntries.keys.any { it.endsWith("0001_webp_ok.webp") })
+            val indexLine = zipEntries[DatasetCaptureStore.INDEX_FILE]!!.toString(Charsets.UTF_8)
+                .lineSequence()
+                .first { it.isNotBlank() }
+            assertEquals(
+                DatasetCaptureStore.CONTENT_TYPE_WEBP,
+                Json.parseToJsonElement(indexLine).jsonObject["content_type"]!!.jsonPrimitive.content,
+            )
+
+            // DatasetCaptureBus 透传 WebP CapturedFrame
+            val streamed = CopyOnWriteArrayList<DatasetCaptureStore.CapturedFrame>()
+            DatasetCaptureBus.resetForTest(
+                testRootDir = root,
+                testScope = backgroundScope,
+                testDispatcher = UnconfinedTestDispatcher(testScheduler),
+                testStoreFactory = { dir ->
+                    DatasetCaptureStore(
+                        rootDir = dir,
+                        throttleWindowMs = 0L,
+                        encodeFrame = {
+                            EncodedScreenshot(
+                                bytes = webpBytes,
+                                mimeType = DatasetCaptureStore.CONTENT_TYPE_WEBP,
+                                ext = "webp",
+                            )
+                        },
+                        ephemeralDirProvider = { ephemeralRoot },
+                    )
+                },
+            )
+            DatasetCaptureBus.consentProvider = { true }
+            DatasetCaptureBus.frameUploader = { captured ->
+                streamed += captured
+                true
+            }
+            DatasetCaptureBus.begin("run_bus_webp", writeBytesFrame(32))
+            assertTrue(DatasetCaptureBus.onShotLine("""@@PETIT:SHOT@@ {"event":"woodcut","stage":"uniform","tag":"w1"}"""))
+            advanceUntilIdle()
+            assertEquals(1, streamed.size)
+            assertEquals(DatasetCaptureStore.CONTENT_TYPE_WEBP, streamed.single().contentType)
+            assertTrue(streamed.single().file.name.endsWith(".webp"))
+            assertArrayEquals(webpBytes, streamed.single().imageBytes)
+
+            // 大小写规范化校验
+            assertEquals(
+                OutputImageFormat.WEBP_LOSSY,
+                DatasetCaptureStore.validateEncodedFormat(EncodedScreenshot(webpBytes, " IMAGE/WEBP ", " WEBP ")),
+            )
+            assertEquals(
+                OutputImageFormat.JPEG,
+                DatasetCaptureStore.validateEncodedFormat(EncodedScreenshot(webpBytes, "image/jpeg", "jpg")),
+            )
+
+            // mime/ext 不一致、非白名单格式或路径穿越必须 fail-closed 丢弃，不留文件且回滚配额
+            val invalidPairs = listOf(
+                DatasetCaptureStore.CONTENT_TYPE_WEBP to "jpg",
+                DatasetCaptureStore.CONTENT_TYPE_JPEG to "webp",
+                "image/png" to "png",
+                DatasetCaptureStore.CONTENT_TYPE_WEBP to "../webp",
+                "" to "jpg",
+                DatasetCaptureStore.CONTENT_TYPE_JPEG to "",
+            )
+            invalidPairs.forEachIndexed { idx, (mime, ext) ->
+                val runId = "run_bad_$idx"
+                val badStore = store(
+                    windowMs = 0L,
+                    encodeFrame = { EncodedScreenshot(webpBytes, mime, ext) },
+                )
+                assertNull(
+                    "Mismatched or unsupported ($mime, $ext) must be rejected fail-closed",
+                    badStore.captureFromBytes(runId, shot(event = "stuck", tag = "bad_$idx"), ByteArray(16) { 0x22 }),
+                )
+                assertEquals(0, badStore.stats(runId).saved)
+                val badDir = File(root, "${DatasetCaptureStore.PENDING_DIR}/$runId")
+                assertTrue(badDir.walkTopDown().none { it.isFile })
+            }
+        }
 }

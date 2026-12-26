@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.capability.summarizeDiagnosticBundleZip
 import com.aliothmoon.maafw.privileged.ServiceBootLogger
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -24,6 +25,10 @@ import io.mockk.unmockkObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -444,6 +449,78 @@ class UnifiedDiagnosticExportTest {
                 assertEquals(setOf("rootA core logcat line", "rootB core logcat line"), contents)
                 val manifest = json.decodeFromString(DiagnosticExportManifest.serializer(), archive.readUtf8("manifest.json"))
                 assertEquals(0, manifest.droppedCounts.skippedUnreadableFiles)
+            }
+        }
+
+    @Test
+    fun `manifest and DiagnosticBundleTool expose appLogDropped and debug index categorizes bmp images`() =
+        runTest {
+            val nowMs = 1_765_527_000_000L
+            val logDir = File(base, "log").apply { mkdirs() }
+            val debugDir = File(base, "debug").apply { mkdirs() }
+            File(debugDir, "inspect/sample.bmp").apply {
+                parentFile!!.mkdirs()
+                writeBytes(byteArrayOf(0x42, 0x4D, 0x00, 0x01))
+                setLastModified(nowMs - 5_000L)
+            }
+
+            val service = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { base },
+                roots = { listOf(logDir, debugDir) },
+                debugMode = { true },
+                deviceInfo = { "SELinux     : enforcing\nLog Dropped : 42\n" },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+                nowProvider = { nowMs },
+                devicePropertiesProvider = { null },
+                appLogDroppedProvider = { 42L },
+            )
+
+            val bundleZip = service.exportDiagnosticBundle(scope = DiagnosticExportScope.AuthAndBoot)
+            assertNotNull(bundleZip)
+            ZipFile(bundleZip!!).use { archive ->
+                val manifest = json.decodeFromString(
+                    DiagnosticExportManifest.serializer(),
+                    archive.readUtf8("manifest.json"),
+                )
+                assertEquals(42L, manifest.droppedCounts.appLogDropped)
+                assertTrue(archive.readUtf8("device_info.txt").contains("Log Dropped : 42"))
+            }
+
+            val toolSummary = summarizeDiagnosticBundleZip(bundleZip)
+            assertEquals(
+                42L,
+                toolSummary["dropped_counts"]!!.jsonObject["app_log_dropped"]!!.jsonPrimitive.long,
+            )
+
+            // 提供器抛错或返回负值时必须安全回落 0L，绝不拖垮诊断包导出
+            val faultTolerantService = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { base },
+                roots = { listOf(logDir, debugDir) },
+                debugMode = { false },
+                deviceInfo = { "model=FaultTolerant" },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+                nowProvider = { nowMs + 1_000L },
+                appLogDroppedProvider = { error("provider failure") },
+            )
+            val fallbackZip = faultTolerantService.exportDiagnosticBundle(scope = DiagnosticExportScope.AuthAndBoot)
+            assertNotNull(fallbackZip)
+            assertEquals(
+                0L,
+                summarizeDiagnosticBundleZip(fallbackZip!!)["dropped_counts"]!!
+                    .jsonObject["app_log_dropped"]!!.jsonPrimitive.long,
+            )
+
+            // 同步验证旧导出路径 diagnostics_index.json 将 .bmp 归类到 images
+            val legacyZip = service.exportZip()
+            assertNotNull(legacyZip)
+            ZipFile(legacyZip!!).use { archive ->
+                val indexObj = json.parseToJsonElement(archive.readUtf8("diagnostics_index.json")).jsonObject
+                val categories = indexObj["categories"]!!.jsonObject
+                assertEquals(1, categories["images"]!!.jsonPrimitive.int)
             }
         }
 

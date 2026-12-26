@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.media
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import com.aliothmoon.maafw.capability.UidMasker
 import com.aliothmoon.maafw.constant.AppPaths
 import io.github.huanxin886.petitmeow.core.media.UidMaskSpec
@@ -54,6 +55,37 @@ enum class ScreenshotProfile(
     ),
 }
 
+/** 截图编码输出格式元数据：将 MIME 类型与标准文件扩展名绑定为单一真源，防止声明与魔数失配。 */
+enum class OutputImageFormat(
+    val mimeType: String,
+    val ext: String,
+) {
+    WEBP_LOSSY("image/webp", "webp"),
+    JPEG("image/jpeg", "jpg"),
+}
+
+/** 已完成隐私涂黑与体积压缩的编码截图载荷，确保字节流、MIME 与扩展名全链路一致。 */
+data class EncodedScreenshot(
+    val bytes: ByteArray,
+    val mimeType: String,
+    val ext: String,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is EncodedScreenshot) return false
+        return bytes.contentEquals(other.bytes) &&
+            mimeType == other.mimeType &&
+            ext == other.ext
+    }
+
+    override fun hashCode(): Int {
+        var result = bytes.contentHashCode()
+        result = 31 * result + mimeType.hashCode()
+        result = 31 * result + ext.hashCode()
+        return result
+    }
+}
+
 /** 过期临时截图缓存清理配额策略。 */
 data class ScreenshotCleanupPolicy(
     val maxFiles: Int = DEFAULT_MAX_CACHE_FILES,
@@ -95,6 +127,29 @@ object ScreenshotPipeline {
     private const val MAX_DOWNSCALE_ROUNDS = 5
     private const val MAX_DECODE_CAP_PX = 2560
 
+    /** API 30+ 二级优化图使用有损 WebP 时的阶梯画质档位（保住 TELEMETRY_OPTIMIZE 原 JPEG 枚举档位不动）。 */
+    private val WEBP_OPTIMIZE_QUALITY_STEPS = intArrayOf(72, 60, 48, 36)
+    private val WEBP_OPTIMIZE_EMERGENCY_QUALITY_STEPS = intArrayOf(30, 24)
+
+    /**
+     * 按系统 API 级别解析通道 3 二级优化图编码格式：
+     * - API 30+ (Android 11 / R)：优先有损 WebP（显著压缩体积，且受后端全链路支持）；
+     * - API 28-29：回退标准 JPEG，避开缺失的 `Bitmap.CompressFormat.WEBP_LOSSY`。
+     */
+    internal fun resolveOptimizeFormat(sdkInt: Int = Build.VERSION.SDK_INT): OutputImageFormat =
+        if (sdkInt >= Build.VERSION_CODES.R) OutputImageFormat.WEBP_LOSSY else OutputImageFormat.JPEG
+
+    /** 返回指定场景与输出格式对应的常规与紧急画质阶梯；仅 `TELEMETRY_OPTIMIZE + WEBP_LOSSY` 切至 WebP 档位。 */
+    internal fun qualityStepsFor(
+        profile: ScreenshotProfile,
+        format: OutputImageFormat,
+    ): Pair<IntArray, IntArray> =
+        if (profile == ScreenshotProfile.TELEMETRY_OPTIMIZE && format == OutputImageFormat.WEBP_LOSSY) {
+            WEBP_OPTIMIZE_QUALITY_STEPS.copyOf() to WEBP_OPTIMIZE_EMERGENCY_QUALITY_STEPS.copyOf()
+        } else {
+            profile.qualitySteps.copyOf() to profile.emergencyQualitySteps.copyOf()
+        }
+
     /** 计算 2 的幂次 `inSampleSize`，使采样后长边不超过 [maxSidePx]。 */
     fun computeInSampleSize(rawWidth: Int, rawHeight: Int, maxSidePx: Int): Int {
         if (rawWidth <= 0 || rawHeight <= 0) return 1
@@ -124,11 +179,15 @@ object ScreenshotPipeline {
         maxBytesOverride: Int? = null,
         maxLongSideOverride: Int? = null,
         capInitialLongSide: Boolean = true,
+        qualityStepsOverride: IntArray? = null,
+        emergencyQualityStepsOverride: IntArray? = null,
         encode: (targetW: Int, targetH: Int, quality: Int) -> ByteArray?,
     ): ByteArray? {
         val capBytes = maxBytesOverride ?: profile.maxBytes
         if (width <= 0 || height <= 0 || capBytes <= 0) return null
         val targetLongSide = (maxLongSideOverride ?: profile.maxLongSidePx).coerceAtLeast(1)
+        val steps = qualityStepsOverride ?: profile.qualitySteps
+        val emergencySteps = emergencyQualityStepsOverride ?: profile.emergencyQualitySteps
         var (curW, curH) = if (capInitialLongSide) {
             scaleDimensionsToMaxLongSide(width, height, targetLongSide)
         } else {
@@ -137,7 +196,7 @@ object ScreenshotPipeline {
         if (curW <= 0 || curH <= 0) return null
 
         for (round in 0..MAX_DOWNSCALE_ROUNDS) {
-            for (q in profile.qualitySteps) {
+            for (q in steps) {
                 val bytes = encode(curW, curH, q) ?: continue
                 if (bytes.isNotEmpty() && bytes.size <= capBytes) return bytes
             }
@@ -148,11 +207,41 @@ object ScreenshotPipeline {
             curW = nextW
             curH = nextH
         }
-        for (q in profile.emergencyQualitySteps) {
+        for (q in emergencySteps) {
             val bytes = encode(curW, curH, q) ?: continue
             if (bytes.isNotEmpty() && bytes.size <= capBytes) return bytes
         }
         return null
+    }
+
+    /** 纯 JVM 可测的通道 3 优化采样格式/画质档位选择器：按 [sdkInt] 自动选择 WebP 或 JPEG 并校验体积上限。 */
+    internal fun selectTelemetryOptimizeEncoded(
+        width: Int,
+        height: Int,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        maxBytes: Int = ScreenshotProfile.TELEMETRY_OPTIMIZE.maxBytes,
+        maxLongSidePx: Int = ScreenshotProfile.TELEMETRY_OPTIMIZE.maxLongSidePx,
+        encode: (format: OutputImageFormat, targetW: Int, targetH: Int, quality: Int) -> ByteArray?,
+    ): EncodedScreenshot? {
+        val format = resolveOptimizeFormat(sdkInt)
+        val (steps, emergencySteps) = qualityStepsFor(ScreenshotProfile.TELEMETRY_OPTIMIZE, format)
+        val bytes = selectCompressedPayload(
+            width = width,
+            height = height,
+            profile = ScreenshotProfile.TELEMETRY_OPTIMIZE,
+            maxBytesOverride = maxBytes,
+            maxLongSideOverride = maxLongSidePx,
+            capInitialLongSide = true,
+            qualityStepsOverride = steps,
+            emergencyQualityStepsOverride = emergencySteps,
+        ) { targetW, targetH, quality ->
+            encode(format, targetW, targetH, quality)
+        } ?: return null
+        return EncodedScreenshot(
+            bytes = bytes,
+            mimeType = format.mimeType,
+            ext = format.ext,
+        )
     }
 
     /** 纯 JVM ARGB 像素处理入口：按 [maskUid] 涂黑右下角并经 [selectCompressedPayload] 校验体积上限。 */
@@ -291,20 +380,47 @@ object ScreenshotPipeline {
         maskUid: Boolean,
         maxBytesOverride: Int? = null,
         maxLongSideOverride: Int? = null,
-    ): ByteArray? {
+    ): ByteArray? = compressPreparedBitmap(
+        prepared = prepared,
+        profile = profile,
+        format = OutputImageFormat.JPEG,
+        maskUid = maskUid,
+        maxBytesOverride = maxBytesOverride,
+        maxLongSideOverride = maxLongSideOverride,
+    )?.bytes
+
+    private fun compressPreparedBitmap(
+        prepared: Bitmap,
+        profile: ScreenshotProfile,
+        format: OutputImageFormat,
+        maskUid: Boolean,
+        maxBytesOverride: Int? = null,
+        maxLongSideOverride: Int? = null,
+    ): EncodedScreenshot? {
         if (prepared.width <= 0 || prepared.height <= 0) return null
+        // 必须在编码前锁定实际生效格式，确保返回值 MIME/ext 与真实写入的魔数 100% 一致，且 API 28-29 绝不触碰 WEBP_LOSSY
+        val effectiveFormat = if (
+            format == OutputImageFormat.WEBP_LOSSY && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        ) {
+            OutputImageFormat.WEBP_LOSSY
+        } else {
+            OutputImageFormat.JPEG
+        }
+        val (qualitySteps, emergencySteps) = qualityStepsFor(profile, effectiveFormat)
         val capBytes = (maxBytesOverride ?: profile.maxBytes).coerceAtLeast(1)
         var cachedScaleW = prepared.width
         var cachedScaleH = prepared.height
         var cachedScaled: Bitmap? = null
         return try {
-            selectCompressedPayload(
+            val bytes = selectCompressedPayload(
                 width = prepared.width,
                 height = prepared.height,
                 profile = profile,
                 maxBytesOverride = capBytes,
                 maxLongSideOverride = maxLongSideOverride,
                 capInitialLongSide = true,
+                qualityStepsOverride = qualitySteps,
+                emergencyQualityStepsOverride = emergencySteps,
             ) { targetW, targetH, quality ->
                 val target: Bitmap = if (targetW == prepared.width && targetH == prepared.height) {
                     prepared
@@ -335,11 +451,29 @@ object ScreenshotPipeline {
                     }
                 }
                 ByteArrayOutputStream(minOf(capBytes, 64 * 1024)).use { out ->
-                    if (target.compress(Bitmap.CompressFormat.JPEG, quality, out)) out.toByteArray() else null
+                    val compressed = if (
+                        effectiveFormat == OutputImageFormat.WEBP_LOSSY &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ) {
+                        target.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, out)
+                    } else {
+                        target.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    }
+                    if (compressed) out.toByteArray() else null
                 }
-            }
+            } ?: return null
+            EncodedScreenshot(
+                bytes = bytes,
+                mimeType = effectiveFormat.mimeType,
+                ext = effectiveFormat.ext,
+            )
         } catch (err: Throwable) {
-            Timber.w(err, "ScreenshotPipeline: bitmap compression failed for profile=%s", profile.name)
+            Timber.w(
+                err,
+                "ScreenshotPipeline: bitmap compression failed for profile=%s format=%s",
+                profile.name,
+                effectiveFormat.name,
+            )
             null
         } finally {
             cachedScaled?.recycle()
@@ -394,7 +528,7 @@ object ScreenshotPipeline {
         maxBytes: Int = ScreenshotProfile.DIAGNOSTIC_FAILURE.maxBytes,
     ): ByteArray? = processFileToJpegBytes(file, ScreenshotProfile.DIAGNOSTIC_FAILURE, maskUid = true, maxBytes)
 
-    /** 遥测二级优化采样图入口：纯内存强制 UID 涂黑，`<= 960px`、`<= 112 KiB`、画质 `78->66->54->42`。 */
+    /** 遥测二级优化采样图入口（传统 JPEG 字节视图）：纯内存强制 UID 涂黑、`<= 960px`、`<= 112 KiB`、画质 `78->66->54->42`。 */
     fun processForTelemetryOptimize(
         rawBytes: ByteArray,
         maxBytes: Int = ScreenshotProfile.TELEMETRY_OPTIMIZE.maxBytes,
@@ -406,6 +540,37 @@ object ScreenshotPipeline {
         maxBytesOverride = maxBytes,
         maxLongSideOverride = maxLongSidePx,
     )
+
+    /**
+     * 遥测二级优化采样图编码入口：纯内存强制 UID 涂黑（含缩放后二次涂黑防双线性渗漏）、`<= 960px`、`<= 112 KiB`；
+     * API 30+ 走 `WEBP_LOSSY`（`72->60->48->36` + 紧急 `30->24`），API 28-29 自动回退 JPEG（`78->66->54->42` + 紧急 `36->30`），
+     * 返回严格自洽的 [EncodedScreenshot]（字节流、MIME、扩展名一致）。
+     */
+    fun processForTelemetryOptimizeEncoded(
+        rawBytes: ByteArray,
+        maxBytes: Int = ScreenshotProfile.TELEMETRY_OPTIMIZE.maxBytes,
+        maxLongSidePx: Int = ScreenshotProfile.TELEMETRY_OPTIMIZE.maxLongSidePx,
+    ): EncodedScreenshot? {
+        val profile = ScreenshotProfile.TELEMETRY_OPTIMIZE
+        val targetLongSide = maxLongSidePx.coerceAtLeast(MIN_DOWNSCALE_SIDE_PX)
+        val decoded = decodeBytesOomSafe(
+            rawBytes = rawBytes,
+            maxSidePx = minOf(targetLongSide * 2, MAX_DECODE_CAP_PX),
+            maskUid = true,
+        ) ?: return null
+        return try {
+            compressPreparedBitmap(
+                prepared = decoded,
+                profile = profile,
+                format = resolveOptimizeFormat(),
+                maskUid = true,
+                maxBytesOverride = maxBytes,
+                maxLongSideOverride = targetLongSide,
+            )
+        } finally {
+            decoded.recycle()
+        }
+    }
 
     /**
      * 通知结束附图处理入口：开启 [maskUid] 时 fail-closed 绝不外发脱敏失败原图，关闭时按 `<= 1280px / <= 512 KiB` 输出。

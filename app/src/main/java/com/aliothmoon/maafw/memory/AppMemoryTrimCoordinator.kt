@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.memory
 import android.content.ComponentCallbacks2
 import com.aliothmoon.maafw.capability.OfflineOcrEngine
 import com.aliothmoon.maafw.privileged.RemoteServiceManager
+import com.aliothmoon.maafw.telemetry.SentryTelemetryRuntime
 import com.aliothmoon.maafw.ui.components.clearMaaAppIconMemoryCache
 import com.aliothmoon.maafw.ui.components.clearMaaPiIconMemoryCache
 import com.aliothmoon.maafw.ui.settings.ContributorsRepository
@@ -79,6 +80,9 @@ class AppMemoryTrimCoordinator(
     private val onTrimHandled: (level: Int, tier: MemoryTrimTier) -> Unit = { level, tier ->
         Timber.i("AppMemoryTrimCoordinator: trimMemory level=%d tier=%s", level, tier)
     },
+    private val onMemoryPressure: (level: Int, tier: MemoryTrimTier) -> Unit = { level, tier ->
+        SentryTelemetryRuntime.recordMemoryTrimIfActive(level, tier.name)
+    },
 ) {
 
     /**
@@ -96,9 +100,11 @@ class AppMemoryTrimCoordinator(
         runStep("avatar_cache", clearAvatarCache)
         runStep("remote_trim_memory") { dispatchRemoteTrimMemory(level) }
 
-        // MODERATE 及以上（含 CRITICAL）：额外释放主进程离线 PP-OCRv6 会话（其内部持锁串行，绝不打断进行中的识别）
+        // MODERATE 及以上（含 CRITICAL）：额外释放主进程离线 PP-OCRv6 会话（其内部持锁串行，绝不打断进行中的识别），
+        // 并向已激活的遥测会话记录脱敏内存压力面包屑（遥测未开启时 O(1) 空返、零 Koin 解析）
         if (tier == MemoryTrimTier.MODERATE || tier == MemoryTrimTier.CRITICAL) {
             runStep("offline_ocr_invalidate", invalidateOfflineOcr)
+            runStep("memory_pressure_telemetry") { onMemoryPressure(level, tier) }
         }
         return tier
     }

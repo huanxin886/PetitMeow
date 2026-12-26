@@ -12,6 +12,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -427,6 +428,187 @@ class OptimizeImageUploaderTest {
             } finally {
                 scope.cancel()
                 server.close()
+            }
+        }
+
+    @Test
+    fun `streams webp CapturedFrame and honors clamped Retry-After on 429 while falling back on invalid headers`() =
+        runBlocking {
+            val attemptCounter = AtomicInteger(0)
+            val mode = AtomicReference("webp_ok")
+            val server = LoopbackImageServer { exchange, req ->
+                when (mode.get()) {
+                    "webp_ok" -> 202 to """{"ok":true,"category":"${req.headers["x-sample-category"]}"}"""
+                    "retry_after_1s" -> {
+                        if (attemptCounter.incrementAndGet() == 1) {
+                            exchange.responseHeaders.add("Retry-After", "1")
+                            429 to """{"ok":false}"""
+                        } else {
+                            202 to """{"ok":true}"""
+                        }
+                    }
+                    "retry_after_invalid" -> {
+                        if (attemptCounter.incrementAndGet() == 1) {
+                            exchange.responseHeaders.add("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT")
+                            503 to """{"ok":false}"""
+                        } else {
+                            202 to """{"ok":true}"""
+                        }
+                    }
+                    else -> 202 to """{"ok":true}"""
+                }
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val uploader = OptimizeImageUploader(
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    transport = OptimizeImageUploader.defaultHttpTransport(newHttpClient()),
+                    anonIdProvider = { fakeAnonId },
+                    baseUrlOverride = server.baseUrl,
+                    minSendIntervalMs = 0L,
+                    retryDelayMs = 15L,
+                )
+                uploader.activate(dualOptInActive(attachScreenshots = true))
+
+                // 1) WebP CapturedFrame 完整透传 image/webp 与字节流
+                val webpBytes = byteArrayOf(
+                    'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+                    0x18, 0x00, 0x00, 0x00,
+                    'W'.code.toByte(), 'E'.code.toByte(), 'B'.code.toByte(), 'P'.code.toByte(),
+                    0x01, 0x02, 0x03, 0x04,
+                )
+                val capturedFrame = DatasetCaptureStore.CapturedFrame(
+                    runId = "run-webp-1",
+                    category = "coastal_seg",
+                    stage = "seg_fg_drop",
+                    tag = "webp_1",
+                    contentType = DatasetCaptureStore.CONTENT_TYPE_WEBP,
+                    imageBytes = webpBytes,
+                    sha256 = "",
+                    capturedAtMs = 1_000L,
+                    file = java.io.File("0001_webp_1.webp"),
+                )
+                assertTrue(uploader.enqueue(capturedFrame))
+                assertTrue(server.awaitRequests(1))
+                assertEquals("image/webp", server.requests.single().headers["content-type"])
+                assertArrayEquals(webpBytes, server.requests.single().body)
+
+                // 2) 429 + Retry-After: 1 -> 遵守 1s 退避并重试成功
+                server.requests.clear()
+                attemptCounter.set(0)
+                mode.set("retry_after_1s")
+                val t0 = System.currentTimeMillis()
+                assertTrue(uploader.enqueue(OptimizeImageItem("run-ra-1", "stuck", imageBytes = jpegPayload(801))))
+                assertTrue(server.awaitRequests(2, timeoutMs = 4_000L))
+                val elapsedRetryAfter = System.currentTimeMillis() - t0
+                assertTrue(
+                    "Expected Retry-After: 1 delay >= 850ms, got ${elapsedRetryAfter}ms",
+                    elapsedRetryAfter >= 850L,
+                )
+
+                // 3) 503 + HTTP-date Retry-After -> 回退 retryDelayMs (15ms) 快速重试
+                server.requests.clear()
+                attemptCounter.set(0)
+                mode.set("retry_after_invalid")
+                val t1 = System.currentTimeMillis()
+                assertTrue(uploader.enqueue(OptimizeImageItem("run-ra-2", "fish", imageBytes = jpegPayload(802))))
+                assertTrue(server.awaitRequests(2, timeoutMs = 3_000L))
+                val elapsedFallback = System.currentTimeMillis() - t1
+                assertTrue(
+                    "Expected HTTP-date Retry-After fallback (< 700ms), got ${elapsedFallback}ms",
+                    elapsedFallback < 700L,
+                )
+                uploader.deactivateAndClear()
+            } finally {
+                scope.cancel()
+                server.close()
+            }
+        }
+
+    @Test
+    fun `upload gate pause avoids spin loop, keeps bounded FIFO queue, resumes after recovery, and clears on revoke`() =
+        runBlocking {
+            val gateChecks = AtomicInteger(0)
+            val firstCheckLatch = AtomicReference(CountDownLatch(1))
+            val gateDecision = AtomicReference(UploadGateDecision.pause(UploadGatePauseReason.CELLULAR_OR_METERED))
+            val sentTags = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val uploader = OptimizeImageUploader(
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    transport = { _, _, headers, _ ->
+                        sentTags += headers["X-Sample-Tag"].orEmpty()
+                        TelemetryHttpResponse(statusCode = 202)
+                    },
+                    anonIdProvider = { fakeAnonId },
+                    minSendIntervalMs = 0L,
+                    retryDelayMs = 10L,
+                    maxQueueFrames = 16,
+                    maxQueueBytes = 2 * 1024 * 1024,
+                    uploadGate = OptimizeUploadGate {
+                        gateChecks.incrementAndGet()
+                        firstCheckLatch.get().countDown()
+                        gateDecision.get()
+                    },
+                )
+                uploader.activate(dualOptInActive(attachScreenshots = true))
+
+                // 1) 门禁暂停态入队 1 帧：只评估 1 次门禁即退出 drain，绝不触发 finally 死循环空转
+                assertTrue(uploader.enqueue(OptimizeImageItem("run-gate", "fishing", tag = "g0", imageBytes = jpegPayload(900))))
+                assertTrue("Expected initial gate check", firstCheckLatch.get().await(2, TimeUnit.SECONDS))
+                Thread.sleep(150L)
+                assertEquals("Gate pause must NOT spin-loop drain", 1, gateChecks.get())
+                assertEquals("Zero frames uploaded while paused", 0, sentTags.size)
+                assertEquals(1, uploader.pendingCount())
+                assertFalse("Drain job must exit cleanly while paused", uploader.hasActiveUpload())
+
+                // 2) 暂停期间继续压入 19 帧（共 20 帧）仍受 16 帧 FIFO 上限封顶且不空转
+                for (i in 1..19) {
+                    assertTrue(
+                        uploader.enqueue(
+                            OptimizeImageItem("run-gate", "fishing", tag = "g$i", imageBytes = jpegPayload(900 + i)),
+                            triggerFlush = false,
+                        ),
+                    )
+                }
+                assertEquals(16, uploader.pendingCount())
+                assertEquals(1, gateChecks.get())
+
+                // 3) 门禁恢复后调用 flushAsync() 自动按 FIFO 续传剩余 16 帧（g4..g19）
+                gateDecision.set(UploadGateDecision.ALLOW)
+                uploader.flushAsync()
+                val deadline = System.nanoTime() + 3_000L * 1_000_000L
+                while ((sentTags.size < 16 || uploader.hasActiveUpload()) && System.nanoTime() < deadline) {
+                    Thread.sleep(15L)
+                }
+                assertEquals((4..19).map { "g$it" }, sentTags.toList())
+                assertEquals(0, uploader.pendingCount())
+                assertFalse(uploader.hasActiveUpload())
+
+                // 4) 再次暂停入队后撤回授权 -> 立即清空，恢复后绝不补发
+                sentTags.clear()
+                gateChecks.set(0)
+                val revokeCheckLatch = CountDownLatch(1)
+                firstCheckLatch.set(revokeCheckLatch)
+                gateDecision.set(UploadGateDecision.pause(UploadGatePauseReason.LOW_BATTERY))
+                assertTrue(uploader.enqueue(OptimizeImageItem("run-gate-rev", "stuck", tag = "rev1", imageBytes = jpegPayload(950))))
+                assertTrue("Expected gate check before revoke", revokeCheckLatch.await(2, TimeUnit.SECONDS))
+                Thread.sleep(100L)
+                assertEquals(1, gateChecks.get())
+                assertEquals(1, uploader.pendingCount())
+
+                uploader.deactivateAndClear()
+                assertEquals(0, uploader.pendingCount())
+                assertEquals(0, uploader.pendingBytes())
+
+                gateDecision.set(UploadGateDecision.ALLOW)
+                uploader.flushAsync()
+                Thread.sleep(80L)
+                assertTrue("Revoked queue must remain empty after gate recovery", sentTags.isEmpty())
+            } finally {
+                scope.cancel()
             }
         }
 }

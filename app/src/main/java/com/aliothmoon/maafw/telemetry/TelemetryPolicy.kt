@@ -11,6 +11,7 @@ import io.sentry.NoOpSpan
 import io.sentry.Sentry
 import io.sentry.SentryAttributes
 import io.sentry.SentryEvent
+import io.sentry.SentryLevel
 import io.sentry.SentryLogLevel
 import io.sentry.SentryOptions
 import io.sentry.android.core.SentryAndroid
@@ -304,6 +305,9 @@ internal class SentryTelemetryRuntime(
     @Volatile
     private var allowSecondaryCapture: Boolean = false
 
+    @Volatile
+    private var activeSecretsProvider: () -> List<String> = { emptyList() }
+
     override fun init(
         telemetry: ActiveTelemetry,
         release: String,
@@ -382,6 +386,8 @@ internal class SentryTelemetryRuntime(
         Sentry.setTag("client.build_type", buildType)
         applySecondaryTags(telemetry.attachMaskedScreenshot)
         Sentry.configureScope { it.setContexts("hardware", hardware) }
+        activeSecretsProvider = secretsProvider
+        activeRuntime = this
     }
 
     override fun setSecondaryCaptureEnabled(enabled: Boolean) {
@@ -404,6 +410,11 @@ internal class SentryTelemetryRuntime(
     }
 
     override fun endSessionAndClose() {
+        // 先解除全局激活引用，确保关闭瞬间并发进入的 onTrimMemory 立即 O(1) 空返
+        if (activeRuntime === this) {
+            activeRuntime = null
+        }
+        activeSecretsProvider = { emptyList() }
         allowSecondaryCapture = false
         consentGeneration.incrementAndGet()
         secondaryConsentGeneration.incrementAndGet()
@@ -454,7 +465,50 @@ internal class SentryTelemetryRuntime(
         )
     }
 
-    private companion object {
-        const val MAX_BREADCRUMBS = 60
+    private fun recordMemoryTrimBreadcrumb(level: Int, tierName: String): Boolean {
+        if (activeRuntime !== this) return false
+        return runCatching {
+            val secrets = runCatching { activeSecretsProvider() }.getOrDefault(emptyList())
+            addBreadcrumb(buildMemoryTrimBreadcrumb(level, tierName, secrets))
+            true
+        }.getOrDefault(false)
+    }
+
+    companion object {
+        private const val MAX_BREADCRUMBS = 60
+        internal const val MEMORY_TRIM_BREADCRUMB_CATEGORY = "memory.trim"
+
+        @Volatile
+        private var activeRuntime: SentryTelemetryRuntime? = null
+
+        /**
+         * 仅当遥测运行时处于激活态时记录脱敏内存压力面包屑；
+         * 未开启或已关闭遥测时 O(1) 空返，绝不触碰 Sentry SDK 或反向解析 Koin 单例。
+         */
+        fun recordMemoryTrimIfActive(level: Int, tierName: String): Boolean {
+            val runtime = activeRuntime ?: return false
+            return runtime.recordMemoryTrimBreadcrumb(level, tierName)
+        }
+
+        internal fun buildMemoryTrimBreadcrumb(
+            level: Int,
+            tierName: String,
+            dynamicSecrets: Collection<String> = emptyList(),
+        ): Breadcrumb {
+            val normalizedTier = tierName.trim().ifEmpty { "UNKNOWN" }
+            val crumb = Breadcrumb().apply {
+                category = MEMORY_TRIM_BREADCRUMB_CATEGORY
+                type = "system"
+                this.level = if (normalizedTier.equals("CRITICAL", ignoreCase = true)) {
+                    SentryLevel.WARNING
+                } else {
+                    SentryLevel.INFO
+                }
+                message = "Memory trim level=$level tier=$normalizedTier"
+                setData("trim_level", level)
+                setData("trim_tier", normalizedTier)
+            }
+            return TelemetryScrubber.scrubBreadcrumb(crumb, dynamicSecrets)
+        }
     }
 }

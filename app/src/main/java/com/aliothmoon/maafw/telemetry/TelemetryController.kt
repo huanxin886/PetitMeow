@@ -9,6 +9,8 @@ import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.dataset.DatasetCaptureStore
 import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.log.DeviceRuntimeMetricsSampler
+import com.aliothmoon.maafw.log.DeviceRuntimeMetricsSnapshot
 import com.aliothmoon.maafw.log.SecretRedaction
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.project.ProjectRepository
@@ -97,6 +99,9 @@ class TelemetryController internal constructor(
     private val runsRetryDelayMs: Long = RunsTelemetryReporter.DEFAULT_RETRY_DELAY_MS,
     private val optimizeMinSendIntervalMs: Long = OptimizeImageUploader.DEFAULT_MIN_SEND_INTERVAL_MS,
     private val optimizeRetryDelayMs: Long = OptimizeImageUploader.DEFAULT_RETRY_DELAY_MS,
+    private val uploadGate: OptimizeUploadGate = OptimizeUploadGate.ALLOW_ALL,
+    private val deviceMetricsSampler: () -> DeviceRuntimeMetricsSnapshot? = { null },
+    private val appLogDroppedProvider: () -> Long = { 0L },
 ) {
     /** 保持与 Koin `RunnerModule` 既有接线一致的公开构造函数，支持注入共享 [HttpClientHelper] 与权威快照源 */
     constructor(
@@ -109,6 +114,11 @@ class TelemetryController internal constructor(
         secrets: suspend () -> Collection<String>,
         progressAggregator: RunProgressAggregator? = null,
         httpClient: HttpClientHelper? = null,
+        uploadGate: OptimizeUploadGate = AndroidNetworkAndPowerGate(context),
+        deviceMetricsSampler: () -> DeviceRuntimeMetricsSnapshot? = {
+            DeviceRuntimeMetricsSampler.sample(context.applicationContext ?: context)
+        },
+        appLogDroppedProvider: () -> Long = { 0L },
     ) : this(
         projectState = projectRepository.state,
         settings = settings,
@@ -146,6 +156,9 @@ class TelemetryController internal constructor(
         backendProvider = { settings.startupBackend.value },
         anonIdProvider = { TelemetryUserId.get(context.applicationContext) },
         hardwareMetaProvider = { TelemetryHardware.collectMeta(context.applicationContext) },
+        uploadGate = uploadGate,
+        deviceMetricsSampler = deviceMetricsSampler,
+        appLogDroppedProvider = appLogDroppedProvider,
     )
 
     private val lock = Any()
@@ -194,6 +207,7 @@ class TelemetryController internal constructor(
             minSendIntervalMs = optimizeMinSendIntervalMs,
             retryDelayMs = optimizeRetryDelayMs,
             clock = clock,
+            uploadGate = uploadGate,
         )
     }
 
@@ -224,6 +238,8 @@ class TelemetryController internal constructor(
             )
         },
         knownPresetsProvider = ::resolveKnownPresetNames,
+        deviceMetricsSampler = deviceMetricsSampler,
+        appLogDroppedProvider = appLogDroppedProvider,
     )
 
     private val tracer = RunTracer(
@@ -315,10 +331,33 @@ class TelemetryController internal constructor(
         // 使用 UNDISPATCHED 在 setup() 返回前同步挂上事件流与权威快照订阅，消除 replay=0 SharedFlow 首帧事件丢失窗口
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             runnerEvents.collect { envelope ->
+                // 仅在轮次起止边界于锁外按需采样一次，零后台轮询且绝不持锁执行系统 IPC
+                val sampledStartMetrics = if (
+                    envelope.event is RunnerEvent.Progress || envelope.event is RunnerEvent.AgentExited
+                ) {
+                    val needsStart = synchronized(lock) {
+                        reportFinalizer.needsLazyStartSampleLocked(envelope.executionId)
+                    }
+                    if (needsStart) reportFinalizer.sampleDeviceMetricsSafe() else null
+                } else {
+                    null
+                }
+                val sampledEndMetrics = if (envelope.event is RunnerEvent.ExecutionFinished) {
+                    val isActive = synchronized(lock) {
+                        reportFinalizer.isActiveRunLocked(envelope.executionId)
+                    }
+                    if (isActive) reportFinalizer.sampleDeviceMetricsSafe() else null
+                } else {
+                    null
+                }
                 var reportToPersist: RunDiagnosticReport? = null
                 var finalizedForTelemetry: List<FinalizedTaskSnapshot> = emptyList()
                 synchronized(lock) {
-                    val diag = reportFinalizer.recordLocalDiagnosticsLocked(envelope)
+                    val diag = reportFinalizer.recordLocalDiagnosticsLocked(
+                        envelope = envelope,
+                        sampledStartMetrics = sampledStartMetrics,
+                        sampledEndMetrics = sampledEndMetrics,
+                    )
                     reportToPersist = diag.reportToPersist
 
                     val telemetry = active ?: return@synchronized
@@ -400,10 +439,17 @@ class TelemetryController internal constructor(
             ?: TraceContext.sanitizeTraceId(plan.piEnv[PetitAgentEnv.KEY_TRACE_ID])
         val runSpanId = TraceContext.sanitizeSpanId(plan.spanId)
             ?: TraceContext.sanitizeSpanId(plan.piEnv[PetitAgentEnv.KEY_SPAN_ID])
-        val (enabled, activated) = synchronized(lock) {
+        val (enabled, activated, shouldSampleStart) = synchronized(lock) {
             tracer.begin(executionId, plan)
             val shouldActivate = reportFinalizer.beginRunLocked(executionId, plan, runTraceId, runSpanId)
-            (active != null) to shouldActivate
+            val needsStartSample = shouldActivate && reportFinalizer.needsStartMetricsSampleLocked(executionId)
+            Triple(active != null, shouldActivate, needsStartSample)
+        }
+        if (shouldSampleStart) {
+            val startMetrics = reportFinalizer.sampleDeviceMetricsSafe()
+            synchronized(lock) {
+                reportFinalizer.recordStartMetricsLocked(executionId, startMetrics)
+            }
         }
         if (enabled && activated) {
             scope.launch(ioDispatcher) {

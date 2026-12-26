@@ -28,6 +28,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import timber.log.Timber
 import java.io.File
+import java.nio.file.Files
 import java.util.Locale
 import kotlin.math.max
 
@@ -133,6 +134,22 @@ data class RunDiagnosticReport(
     @SerialName("trace_id") val traceId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("span_id") val spanId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("battery_pct") val batteryPct: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("charging") val charging: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("battery_temp_c") val batteryTempC: Float? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("thermal_status") val thermalStatus: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("avail_mem_mb") val availMemMb: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("low_memory") val lowMemory: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("app_log_dropped") val appLogDropped: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("dropped_non_critical_logs") val droppedNonCriticalLogs: Long? = null,
 ) {
     companion object {
         const val OUTCOME_OK = "ok"
@@ -258,6 +275,7 @@ data class RunDiagnosticReport(
                 displayGeneration = snapshot.displaySummary?.displayGeneration,
                 postTimeoutInputs = snapshot.postTimeoutInputEvidenceCount,
                 modelEpNotes = extractedEpNotes,
+                droppedNonCriticalLogs = snapshot.diagnosticsHealth.droppedNonCriticalCount.takeIf { it > 0L },
             )
         }
     }
@@ -340,6 +358,16 @@ data class RunDiagnosticReport(
             modelEpNotes = mergeModelEpNotes(modelEpNotes, projected.modelEpNotes),
             traceId = TraceContext.sanitizeTraceId(traceId) ?: projected.traceId,
             spanId = TraceContext.sanitizeSpanId(spanId) ?: projected.spanId,
+            // 显式透传本地运行边界采集的设备健康与丢弃指标，并回填权威非关键日志丢弃计数，严禁权威对账将其洗成 null
+            batteryPct = batteryPct,
+            charging = charging,
+            batteryTempC = batteryTempC,
+            thermalStatus = thermalStatus,
+            availMemMb = availMemMb,
+            lowMemory = lowMemory,
+            appLogDropped = appLogDropped,
+            droppedNonCriticalLogs = snapshot.diagnosticsHealth.droppedNonCriticalCount.takeIf { it > 0L }
+                ?: droppedNonCriticalLogs,
         )
     }
 }
@@ -385,8 +413,22 @@ enum class ErrorHintKind {
 class RunDiagnosticsStore(
     val runsDir: File,
     private val maxRetainedRuns: Int = MAX_RETAINED_RUNS,
+    private val maxTotalBytes: Long = MAX_TOTAL_BYTES,
 ) {
     private val safeMaxRuns = maxRetainedRuns.coerceAtLeast(1)
+    private val safeMaxBytes = maxTotalBytes.coerceAtLeast(1L)
+
+    private data class CandidateReportFile(
+        val dirName: String,
+        val reportFile: File,
+        val sortMtime: Long,
+    )
+
+    private data class RunDirEntry(
+        val dir: File,
+        val sizeBytes: Long,
+        val sortTimestamp: Long,
+    )
 
     fun runDir(runId: String): File {
         val safeId = requireSafeRunId(runId)
@@ -417,7 +459,7 @@ class RunDiagnosticsStore(
         val encoded = STORE_JSON.encodeToString(scrubbed)
         val target = File(dir, REPORT_FILE_NAME)
         writeAtomically(target, encoded)
-        pruneOldRuns(safeMaxRuns)
+        pruneOldRuns(safeMaxRuns, safeMaxBytes)
         return target
     }
 
@@ -455,42 +497,143 @@ class RunDiagnosticsStore(
 
     fun listReports(limit: Int = safeMaxRuns): List<RunDiagnosticReport> {
         if (!runsDir.isDirectory) return emptyList()
-        val dirs = runsDir.listFiles()?.filter { it.isDirectory && isSafeRunId(it.name) }.orEmpty()
-        return dirs.mapNotNull { dir ->
-            val file = File(dir, REPORT_FILE_NAME)
-            if (!file.isFile) return@mapNotNull null
-            runCatching {
-                STORE_JSON.decodeFromString<RunDiagnosticReport>(file.readText(Charsets.UTF_8))
-            }.getOrNull()
+        val targetCount = limit.coerceAtLeast(1)
+        val candidates = runsDir.listFiles()
+            ?.asSequence()
+            ?.filter { it.isDirectory && isSafeRunId(it.name) }
+            ?.mapNotNull { dir ->
+                val reportFile = File(dir, REPORT_FILE_NAME)
+                if (!reportFile.isFile) return@mapNotNull null
+                CandidateReportFile(
+                    dirName = dir.name,
+                    reportFile = reportFile,
+                    sortMtime = max(reportFile.lastModified(), dir.lastModified()),
+                )
+            }
+            ?.sortedWith(
+                compareByDescending<CandidateReportFile> { it.sortMtime }
+                    .thenByDescending { it.dirName },
+            )
+            ?.toList()
+            .orEmpty()
+        if (candidates.isEmpty()) return emptyList()
+
+        // 流式解析前 targetCount 份有效 JSON，仅对同秒并列窗（<= 1_000L ms）补读以消除粗粒度 mtime 抖动
+        val parsed = ArrayList<RunDiagnosticReport>(minOf(candidates.size, targetCount + 4))
+        var boundaryMtime: Long? = null
+        for (candidate in candidates) {
+            val cutoff = boundaryMtime
+            if (cutoff != null && (cutoff - candidate.sortMtime) > MTIME_TIE_WINDOW_MS) {
+                break
+            }
+            val report = runCatching {
+                STORE_JSON.decodeFromString<RunDiagnosticReport>(candidate.reportFile.readText(Charsets.UTF_8))
+            }.getOrNull() ?: continue
+            parsed += report
+            if (parsed.size == targetCount) {
+                boundaryMtime = candidate.sortMtime
+            }
         }
-            .sortedByDescending { it.startedAtMs }
-            .take(limit.coerceAtLeast(1))
+        return parsed
+            .sortedWith(compareByDescending<RunDiagnosticReport> { it.startedAtMs }.thenByDescending { it.runId })
+            .take(targetCount)
     }
 
     fun latestReport(): RunDiagnosticReport? = listReports(limit = 1).firstOrNull()
 
-    /** Keeps at most [maxRuns] newest run directories sorted by `started_at_ms` (fallback `lastModified`). */
-    fun pruneOldRuns(maxRuns: Int = safeMaxRuns): Int {
+    /**
+     * 按数量上限 [maxRuns] 与总字节预算 [maxBytes] 双重裁剪旧运行目录：
+     * - 始终保底留最新至少 1 个运行目录；
+     * - 仅读每个 `report.json` 前 512 字节正则提取 `started_at_ms`（fallback `max(report.lastModified, dir.lastModified)`），
+     *   避免裁剪阶段触发全量 JSON 反序列化。
+     */
+    fun pruneOldRuns(
+        maxRuns: Int = safeMaxRuns,
+        maxBytes: Long = safeMaxBytes,
+    ): Int {
         if (!runsDir.isDirectory) return 0
         val keep = maxRuns.coerceAtLeast(1)
+        val byteCap = maxBytes.coerceAtLeast(1L)
         val dirs = runsDir.listFiles()?.filter { it.isDirectory }.orEmpty()
-        if (dirs.size <= keep) return 0
-        val ranked = dirs.sortedByDescending { dir ->
-            val report = File(dir, REPORT_FILE_NAME)
-            val parsedTs = if (report.isFile) {
-                runCatching {
-                    STORE_JSON.decodeFromString<RunDiagnosticReport>(report.readText(Charsets.UTF_8)).startedAtMs
-                }.getOrNull()
-            } else {
-                null
-            }
-            parsedTs ?: max(report.lastModified(), dir.lastModified())
-        }
+        if (dirs.isEmpty()) return 0
+
+        val sizesByDir = dirs.associateWith(::directoryBytes)
+        val totalBytes = sizesByDir.values.sum()
+        if (dirs.size <= keep && totalBytes <= byteCap) return 0
+
+        val ranked = dirs.map { dir ->
+            RunDirEntry(
+                dir = dir,
+                sizeBytes = sizesByDir.getValue(dir),
+                sortTimestamp = extractStartedAtMsFast(dir),
+            )
+        }.sortedWith(
+            compareByDescending<RunDirEntry> { it.sortTimestamp }
+                .thenByDescending { it.dir.name },
+        )
+
+        var keptCount = 0
+        var keptBytes = 0L
+        var budgetExceeded = false
         var deleted = 0
-        ranked.drop(keep).forEach { stale ->
-            if (stale.deleteRecursively()) deleted++
+        for (entry in ranked) {
+            val canKeep = !budgetExceeded &&
+                keptCount < keep &&
+                (keptCount == 0 || keptBytes + entry.sizeBytes <= byteCap)
+            if (canKeep) {
+                keptCount++
+                keptBytes += entry.sizeBytes
+            } else {
+                budgetExceeded = true
+                val isSymlink = runCatching { Files.isSymbolicLink(entry.dir.toPath()) }.getOrDefault(true)
+                if (!isSymlink && entry.dir.deleteRecursively()) deleted++
+            }
         }
         return deleted
+    }
+
+    private fun extractStartedAtMsFast(dir: File): Long {
+        val report = File(dir, REPORT_FILE_NAME)
+        if (report.isFile) {
+            val parsed = runCatching {
+                val buf = ByteArray(REPORT_HEADER_PEEK_BYTES)
+                var totalRead = 0
+                report.inputStream().use { input ->
+                    while (totalRead < buf.size) {
+                        val n = input.read(buf, totalRead, buf.size - totalRead)
+                        if (n <= 0) break
+                        totalRead += n
+                    }
+                }
+                if (totalRead > 0) {
+                    val header = String(buf, 0, totalRead, Charsets.UTF_8)
+                    STARTED_AT_MS_RE.find(header)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return max(report.lastModified(), dir.lastModified())
+    }
+
+    private fun directoryBytes(dir: File): Long {
+        var total = 0L
+        val stack = ArrayDeque<File>()
+        stack.addLast(dir)
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            if (runCatching { Files.isSymbolicLink(current.toPath()) }.getOrDefault(true)) continue
+            current.listFiles()?.forEach { child ->
+                if (runCatching { Files.isSymbolicLink(child.toPath()) }.getOrDefault(true)) return@forEach
+                if (child.isFile) {
+                    total += child.length().coerceAtLeast(0L)
+                } else if (child.isDirectory) {
+                    stack.addLast(child)
+                }
+            }
+        }
+        return total
     }
 
     /** Masks bottom-right UID and writes JPEG `<= 250 KiB` into `debug/runs/<runId>/<label>.jpg`. */
@@ -531,7 +674,7 @@ class RunDiagnosticsStore(
         return runCatching {
             writeBytesAtomically(outFile, jpegBytes)
             appendScreenshotToReportIfPresent(safeId, fileName)
-            pruneOldRuns(safeMaxRuns)
+            pruneOldRuns(safeMaxRuns, safeMaxBytes)
             outFile
         }.onFailure {
             Timber.w(it, "Failed to write masked diagnostic screenshot: %s", fileName)
@@ -547,8 +690,8 @@ class RunDiagnosticsStore(
 
     /**
      * Scans screenshot metadata from:
-     * 1. `<runsDir>/<run_id>/` images (`jpg/jpeg/png`, [SnapshotSource.RUN_DIAGNOSTICS], already masked)
-     * 2. `<logDir>/on_error/` images (`png/jpg/jpeg`, [SnapshotSource.ON_ERROR], must mask before display/share)
+     * 1. `<runsDir>/<run_id>/` images (`jpg/jpeg/png/bmp/webp`, [SnapshotSource.RUN_DIAGNOSTICS], already masked)
+     * 2. `<logDir>/on_error/` images (`png/jpg/jpeg/bmp/webp`, [SnapshotSource.ON_ERROR], must mask before display/share)
      * 3. `<debugDir>/inspect/` & `<piRoot>/debug/inspect/` ([SnapshotSource.INSPECT], must mask before display/share)
      */
     fun scanAvailableSnapshots(
@@ -663,6 +806,7 @@ class RunDiagnosticsStore(
 
     companion object {
         const val MAX_RETAINED_RUNS = 30
+        const val MAX_TOTAL_BYTES: Long = 32L * 1024L * 1024L
         const val MAX_SCREENSHOT_BYTES = 250 * 1024
         const val MASKED_ATTACHMENT_FILENAME = "masked_error_snapshot.jpg"
         const val REPORT_FILE_NAME = "report.json"
@@ -672,13 +816,16 @@ class RunDiagnosticsStore(
         private const val MAX_RUN_ID_LENGTH = 96
         private const val MAX_DECODE_SIDE_PX = 1600
         private const val DEFAULT_SNAPSHOT_LIMIT = 60
+        private const val REPORT_HEADER_PEEK_BYTES = 512
+        private const val MTIME_TIE_WINDOW_MS = 1_000L
         private const val MAX_STORED_LOG_LINES = 80
         private const val MAX_STORED_STDERR_LINES = 60
         private const val MAX_STORED_AGENT_DIAG_LINES = AgentDiagTailBuffer.MAX_DIAG_LINES
 
         val JPEG_QUALITY_STEPS = ScreenshotProfile.DIAGNOSTIC_FAILURE.qualitySteps
-        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png")
+        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "bmp", "webp")
         private val SAFE_LABEL_RE = Regex("""[^A-Za-z0-9._-]""")
+        private val STARTED_AT_MS_RE = Regex(""""started_at_ms"\s*:\s*(-?\d+)""")
 
         internal val STORE_JSON = AppJson.Pretty
 
@@ -860,6 +1007,9 @@ class RunDiagnosticsStore(
                     scrubbed.fpsP95,
                 ),
             )
+            formatDeviceHealthSummary(scrubbed)?.let { healthSummary ->
+                sb.append("device_health: ").append(healthSummary).append('\n')
+            }
             if (scrubbed.tasks.isNotEmpty()) {
                 sb.append("\n[Tasks]\n")
                 scrubbed.tasks.forEach { t ->
@@ -917,6 +1067,38 @@ class RunDiagnosticsStore(
             return TelemetryScrubber.scrubText(sb.toString().trimEnd(), dynamicSecrets)
         }
 
+        private fun formatDeviceHealthSummary(report: RunDiagnosticReport): String? {
+            val parts = buildList {
+                val pct = report.batteryPct
+                val chg = report.charging
+                when {
+                    pct != null && chg != null ->
+                        add("battery=$pct%(${if (chg) "charging" else "discharging"})")
+                    pct != null -> add("battery=$pct%")
+                    chg != null -> add("charging=$chg")
+                }
+                report.batteryTempC?.takeIf { it.isFinite() }?.let { temp ->
+                    add(String.format(Locale.ROOT, "temp=%.1fC", temp))
+                }
+                report.thermalStatus?.trim()?.takeIf(String::isNotEmpty)?.let { status ->
+                    add("thermal=$status")
+                }
+                report.availMemMb?.let { memMb ->
+                    add("avail_mem=${memMb.coerceAtLeast(0L)}MB")
+                }
+                report.lowMemory?.let { lowMem ->
+                    add("low_mem=$lowMem")
+                }
+                report.appLogDropped?.let { dropped ->
+                    add("app_log_dropped=${dropped.coerceAtLeast(0L)}")
+                }
+                report.droppedNonCriticalLogs?.let { dropped ->
+                    add("dropped_non_critical_logs=${dropped.coerceAtLeast(0L)}")
+                }
+            }
+            return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
+        }
+
         private fun formatCompactNum(v: Double): String =
             if (v == v.toLong().toDouble()) v.toLong().toString() else String.format(Locale.ROOT, "%.2f", v)
 
@@ -957,6 +1139,8 @@ class RunDiagnosticsStore(
             modelEpNotes = modelEpNotes.map { TelemetryScrubber.scrubText(it, dynamicSecrets) },
             traceId = TraceContext.sanitizeTraceId(traceId),
             spanId = TraceContext.sanitizeSpanId(spanId),
+            batteryTempC = batteryTempC?.takeIf { it.isFinite() },
+            thermalStatus = thermalStatus?.let { TelemetryScrubber.scrubText(it, dynamicSecrets) },
             screenshots = mergedShots,
         )
 

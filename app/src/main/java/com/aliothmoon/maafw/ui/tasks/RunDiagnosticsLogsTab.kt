@@ -45,16 +45,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.resolve
-import com.aliothmoon.maafw.runner.AppLogLevelFilter
 import com.aliothmoon.maafw.runner.LogSeverityFilter
+import com.aliothmoon.maafw.runner.RunLogFilterState
 import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunLogSnapshot
+import com.aliothmoon.maafw.runner.filterDiagnosticTailLines
+import com.aliothmoon.maafw.runner.filterRunLogEntries
 import com.aliothmoon.maafw.runner.formatDiagnosticTailRedactedJsonl
 import com.aliothmoon.maafw.runner.formatEntriesRedactedJsonl
 import com.aliothmoon.maafw.runner.inferEntryTaskNames
-import com.aliothmoon.maafw.runner.inferPlainLineSeverity
 import com.aliothmoon.maafw.runner.isErrorLevel
-import com.aliothmoon.maafw.runner.matches
 import com.aliothmoon.maafw.runner.redactLogText
 import com.aliothmoon.maafw.telemetry.RunDiagnosticReport
 import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
@@ -62,8 +62,8 @@ import com.aliothmoon.maafw.telemetry.RunTaskDiagnostic
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.components.MaaCard
-import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
+import com.aliothmoon.maafw.ui.logs.LogConsoleBar
 import kotlinx.coroutines.delay
 
 /** 诊断弹窗「错误与日志」页：按级别筛选错误/警告、展示失败任务诊断卡与排查建议，并支持复制脱敏摘要/JSONL */
@@ -80,9 +80,9 @@ internal fun ErrorsAndLogsTab(
     val palette = MaaTheme.palette
     var copied by remember { mutableStateOf(false) }
     var copiedJsonl by remember { mutableStateOf(false) }
-    var severityFilterName by rememberSaveable { mutableStateOf(LogSeverityFilter.ALL.name) }
-    val severityFilter = runCatching { LogSeverityFilter.valueOf(severityFilterName) }
-        .getOrDefault(LogSeverityFilter.ALL)
+    var filterState by rememberSaveable(stateSaver = RunLogFilterStateSaver) {
+        mutableStateOf(RunLogFilterState())
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -108,31 +108,45 @@ internal fun ErrorsAndLogsTab(
     }
 
     val useLiveEntries = isLiveReport && runLog.all.isNotEmpty()
-    val metricTotal = remember(useLiveEntries, runLog, report) {
-        if (useLiveEntries) runLog.all.size else report.recentLogs.size + report.stderrTail.size
+    val tailFilterResult = remember(report.recentLogs, report.stderrTail, report.agentDiagTail, filterState) {
+        filterDiagnosticTailLines(
+            recentLogs = report.recentLogs,
+            stderrTail = report.stderrTail,
+            agentDiagTail = report.agentDiagTail,
+            state = filterState,
+        )
     }
-    val metricErrors = remember(useLiveEntries, runLog, report) {
+    val liveFilterResult = remember(useLiveEntries, runLog.all, filterState, context) {
+        if (!useLiveEntries) {
+            null
+        } else {
+            filterRunLogEntries(
+                entries = runLog.all,
+                state = filterState,
+                textOf = { it.text.resolve(context) },
+            )
+        }
+    }
+    val liveFilteredEntries = liveFilterResult?.entries.orEmpty()
+    val metricTotal = if (useLiveEntries) runLog.all.size else tailFilterResult.totalCount
+    val metricErrors = remember(useLiveEntries, runLog.all, tailFilterResult.errorCount) {
         if (useLiveEntries) {
             runLog.all.count { it.kind.isErrorLevel() }
         } else {
-            report.recentLogs.count { inferPlainLineSeverity(it) == AppLogLevelFilter.ERROR } + report.stderrTail.size
+            tailFilterResult.errorCount
         }
     }
-    val metricWarns = remember(useLiveEntries, runLog, report) {
+    val metricWarns = remember(useLiveEntries, runLog.all, tailFilterResult.warnCount) {
         if (useLiveEntries) {
             runLog.all.count { it.kind == RunLogKind.Warning }
         } else {
-            report.recentLogs.count { inferPlainLineSeverity(it) == AppLogLevelFilter.WARN }
+            tailFilterResult.warnCount
         }
     }
-    val metricDropped = if (useLiveEntries) runLog.omittedRaw else 0L
-
-    val filteredRecentLogs = remember(report.recentLogs, severityFilter) {
-        when (severityFilter) {
-            LogSeverityFilter.ERROR -> report.recentLogs.filter { inferPlainLineSeverity(it) == AppLogLevelFilter.ERROR }
-            LogSeverityFilter.WARN -> report.recentLogs.filter { inferPlainLineSeverity(it) == AppLogLevelFilter.WARN }
-            else -> report.recentLogs
-        }
+    val metricDropped = if (useLiveEntries) {
+        runLog.omittedRaw
+    } else {
+        (report.appLogDropped ?: 0L) + (report.droppedNonCriticalLogs ?: 0L)
     }
 
     val failedTasks = remember(report, focusTaskId) {
@@ -185,49 +199,35 @@ internal fun ErrorsAndLogsTab(
                         monospace = true,
                     )
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MaaChoiceChip(
-                        label = stringResource(R.string.log_console_severity_all),
-                        selected = severityFilter == LogSeverityFilter.ALL,
-                        onClick = { severityFilterName = LogSeverityFilter.ALL.name },
-                    )
-                    MaaChoiceChip(
-                        label = stringResource(R.string.log_console_severity_error, metricErrors),
-                        selected = severityFilter == LogSeverityFilter.ERROR,
-                        onClick = {
-                            severityFilterName = if (severityFilter == LogSeverityFilter.ERROR) {
-                                LogSeverityFilter.ALL.name
-                            } else {
-                                LogSeverityFilter.ERROR.name
-                            }
-                        },
-                    )
-                    MaaChoiceChip(
-                        label = stringResource(R.string.log_console_severity_warn, metricWarns),
-                        selected = severityFilter == LogSeverityFilter.WARN,
-                        onClick = {
-                            severityFilterName = if (severityFilter == LogSeverityFilter.WARN) {
-                                LogSeverityFilter.ALL.name
-                            } else {
-                                LogSeverityFilter.WARN.name
-                            }
-                        },
-                    )
-                }
+                LogConsoleBar(
+                    state = filterState,
+                    onStateChange = { updated -> filterState = updated },
+                    matchedCount = liveFilterResult?.entries?.size ?: tailFilterResult.allLines.size,
+                    totalCount = liveFilterResult?.totalCount ?: tailFilterResult.totalCount,
+                    debugCount = liveFilterResult?.debugCount ?: tailFilterResult.debugCount,
+                    infoCount = liveFilterResult?.infoCount ?: tailFilterResult.infoCount,
+                    successCount = liveFilterResult?.successCount ?: tailFilterResult.successCount,
+                    warnCount = liveFilterResult?.warnCount ?: tailFilterResult.warnCount,
+                    errorCount = liveFilterResult?.errorCount ?: tailFilterResult.errorCount,
+                    channelCounts = liveFilterResult?.channelCounts ?: tailFilterResult.channelCounts,
+                    regexError = liveFilterResult?.regexError ?: tailFilterResult.regexError,
+                    errorJumpIndex = 0,
+                    errorJumpTotal = 0,
+                    onPrevError = {},
+                    onNextError = {},
+                    onCopyRedactedText = {},
+                    showExtendedSeverities = false,
+                    showDensityAndTimestamp = false,
+                    showCopyActions = false,
+                )
             }
         }
 
         item(key = "copy_bar") {
-            val hasCopyableJsonl = when (severityFilter) {
-                LogSeverityFilter.ERROR -> metricErrors > 0
-                LogSeverityFilter.WARN -> metricWarns > 0
-                else -> metricTotal > 0
+            val hasCopyableJsonl = if (useLiveEntries) {
+                liveFilteredEntries.isNotEmpty() || tailFilterResult.agentDiagTail.isNotEmpty()
+            } else {
+                tailFilterResult.allLines.isNotEmpty()
             }
             Row(
                 modifier = Modifier
@@ -239,16 +239,24 @@ internal fun ErrorsAndLogsTab(
                     onClick = {
                         val jsonl = if (useLiveEntries) {
                             val taskByEntryId = inferEntryTaskNames(runLog.all)
-                            val entries = runLog.all.filter { severityFilter.matches(it.kind) }
-                            formatEntriesRedactedJsonl(
-                                entries = entries,
+                            val livePart = formatEntriesRedactedJsonl(
+                                entries = liveFilteredEntries,
                                 textOf = { it.text.resolve(context) },
                                 taskByEntryId = taskByEntryId,
                             )
+                            val agentDiagPart = formatDiagnosticTailRedactedJsonl(
+                                recentLogs = emptyList(),
+                                stderrTail = emptyList(),
+                                agentDiagTail = tailFilterResult.agentDiagTail,
+                            )
+                            listOf(livePart, agentDiagPart)
+                                .filter(String::isNotBlank)
+                                .joinToString("\n")
                         } else {
                             formatDiagnosticTailRedactedJsonl(
-                                recentLogs = filteredRecentLogs,
-                                stderrTail = if (severityFilter == LogSeverityFilter.WARN) emptyList() else report.stderrTail,
+                                recentLogs = tailFilterResult.recentLogs,
+                                stderrTail = tailFilterResult.stderrTail,
+                                agentDiagTail = tailFilterResult.agentDiagTail,
                             )
                         }
                         onCopyRedacted(jsonl)
@@ -425,12 +433,13 @@ internal fun ErrorsAndLogsTab(
 
         item(key = "recent_logs") {
             MaaCard(
-                title = "${stringResource(R.string.diag_section_recent_logs)} (${filteredRecentLogs.size}/${report.recentLogs.size})",
+                title = "${stringResource(R.string.diag_section_recent_logs)} (${tailFilterResult.recentLogs.size}/${report.recentLogs.size})",
                 collapsible = true,
-                initiallyExpanded = failedTasks.isNotEmpty() || severityFilter != LogSeverityFilter.ALL,
+                initiallyExpanded = failedTasks.isNotEmpty() || filterState.hasActiveFilter,
+                revealToken = filterState.takeIf { it.hasActiveFilter },
             ) {
-                val scrubbedText = remember(filteredRecentLogs) {
-                    filteredRecentLogs.takeLast(60).joinToString("\n") { redactLogText(it) }
+                val scrubbedText = remember(tailFilterResult.recentLogs) {
+                    tailFilterResult.recentLogs.takeLast(60).joinToString("\n") { redactLogText(it) }
                 }
                 Text(
                     text = scrubbedText.ifBlank {
@@ -447,15 +456,16 @@ internal fun ErrorsAndLogsTab(
             }
         }
 
-        if (report.stderrTail.isNotEmpty() && severityFilter != LogSeverityFilter.WARN) {
+        if (tailFilterResult.stderrTail.isNotEmpty()) {
             item(key = "stderr_tail") {
                 MaaCard(
-                    title = "${stringResource(R.string.diag_section_stderr)} (${report.stderrTail.size})",
+                    title = "${stringResource(R.string.diag_section_stderr)} (${tailFilterResult.stderrTail.size}/${report.stderrTail.size})",
                     collapsible = true,
-                    initiallyExpanded = severityFilter == LogSeverityFilter.ERROR,
+                    initiallyExpanded = filterState.severity == LogSeverityFilter.ERROR || filterState.hasActiveFilter,
+                    revealToken = filterState.takeIf { it.hasActiveFilter },
                 ) {
-                    val scrubbedStderr = remember(report.stderrTail) {
-                        report.stderrTail.takeLast(60).joinToString("\n") { redactLogText(it) }
+                    val scrubbedStderr = remember(tailFilterResult.stderrTail) {
+                        tailFilterResult.stderrTail.takeLast(60).joinToString("\n") { redactLogText(it) }
                     }
                     Text(
                         text = scrubbedStderr,
@@ -464,6 +474,29 @@ internal fun ErrorsAndLogsTab(
                             lineHeight = 16.sp,
                         ),
                         color = scheme.error,
+                    )
+                }
+            }
+        }
+
+        if (tailFilterResult.agentDiagTail.isNotEmpty()) {
+            item(key = "agent_diag_tail") {
+                MaaCard(
+                    title = "${stringResource(R.string.diag_section_agent_diag)} (${tailFilterResult.agentDiagTail.size}/${report.agentDiagTail.size})",
+                    collapsible = true,
+                    initiallyExpanded = failedTasks.isNotEmpty() || filterState.hasActiveFilter,
+                    revealToken = filterState.takeIf { it.hasActiveFilter },
+                ) {
+                    val scrubbedAgentDiag = remember(tailFilterResult.agentDiagTail) {
+                        tailFilterResult.agentDiagTail.takeLast(60).joinToString("\n") { redactLogText(it) }
+                    }
+                    Text(
+                        text = scrubbedAgentDiag,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp,
+                        ),
+                        color = scheme.onSurfaceVariant,
                     )
                 }
             }

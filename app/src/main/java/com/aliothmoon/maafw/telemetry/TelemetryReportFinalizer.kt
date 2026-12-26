@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.telemetry
 
 import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.log.DeviceRuntimeMetricsSnapshot
 import com.aliothmoon.maafw.log.SecretRedaction
 import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
@@ -18,6 +19,7 @@ import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -62,8 +64,17 @@ internal class TelemetryReportFinalizer(
     private val runsReporter: RunsTelemetryReporter?,
     private val consentSnapshotLocked: () -> TelemetryConsentSnapshot,
     private val knownPresetsProvider: () -> Set<String> = { emptySet() },
+    private val deviceMetricsSampler: () -> DeviceRuntimeMetricsSnapshot? = { null },
+    private val appLogDroppedProvider: () -> Long = { 0L },
 ) {
+    private data class RunBoundaryBaseline(
+        val startMetrics: DeviceRuntimeMetricsSnapshot? = null,
+        val startMetricsSampled: Boolean = false,
+        val startAppLogDropped: Long = 0L,
+    )
+
     private val pendingPlans = mutableMapOf<String, RunPlan>()
+    private val runBaselines = mutableMapOf<String, RunBoundaryBaseline>()
     private var localRun: LocalRunState? = null
 
     // 缓存最近已结束轮次的本地证据底稿与已落盘权威 revision，消除 TelemetryController 与 RunLogRecorder
@@ -84,8 +95,44 @@ internal class TelemetryReportFinalizer(
         if (shouldActivate) {
             localRun = createLocalRunState(executionId, plan)
             metricsAccumulator.beginRun(executionId, clock(), traceId = runTraceId, spanId = runSpanId)
+            if (executionId !in runBaselines) {
+                runBaselines[executionId] = RunBoundaryBaseline(
+                    startAppLogDropped = readAppLogDroppedSafe(),
+                )
+            }
         }
         return shouldActivate
+    }
+
+    fun needsStartMetricsSampleLocked(executionId: String): Boolean =
+        runBaselines[executionId]?.startMetricsSampled == false
+
+    fun needsLazyStartSampleLocked(executionId: String): Boolean =
+        localRun == null &&
+            executionId !in finishedLocalReports &&
+            executionId !in runBaselines
+
+    fun isActiveRunLocked(executionId: String): Boolean =
+        localRun?.runId == executionId
+
+    /** 在锁外按需单次采样设备运行态指标，异常降级为 null，严禁吞掉取消异常。 */
+    fun sampleDeviceMetricsSafe(): DeviceRuntimeMetricsSnapshot? = try {
+        deviceMetricsSampler()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Timber.w(t, "[telemetry] failed to sample device runtime metrics")
+        null
+    }
+
+    fun recordStartMetricsLocked(executionId: String, metrics: DeviceRuntimeMetricsSnapshot?) {
+        val existing = runBaselines[executionId] ?: return
+        if (!existing.startMetricsSampled) {
+            runBaselines[executionId] = existing.copy(
+                startMetrics = metrics,
+                startMetricsSampled = true,
+            )
+        }
     }
 
     fun updateRunTagsLocked(executionId: String, tags: Map<String, String>) {
@@ -94,6 +141,7 @@ internal class TelemetryReportFinalizer(
 
     fun forgetRunLocked(executionId: String) {
         pendingPlans.remove(executionId)
+        runBaselines.remove(executionId)
         if (localRun?.runId == executionId) localRun = null
     }
 
@@ -131,14 +179,18 @@ internal class TelemetryReportFinalizer(
         )
     }
 
-    fun recordLocalDiagnosticsLocked(envelope: RunnerEventEnvelope): DiagnosticsOutcome {
+    fun recordLocalDiagnosticsLocked(
+        envelope: RunnerEventEnvelope,
+        sampledStartMetrics: DeviceRuntimeMetricsSnapshot? = null,
+        sampledEndMetrics: DeviceRuntimeMetricsSnapshot? = null,
+    ): DiagnosticsOutcome {
         val event = envelope.event
         when (event) {
             is RunnerEvent.Progress -> {
                 if (localRun?.runId?.let { it != envelope.executionId } == true || envelope.executionId in finishedLocalReports) {
                     return DiagnosticsOutcome()
                 }
-                val run = ensureLocalRunLocked(envelope.executionId)
+                val run = ensureLocalRunLocked(envelope.executionId, sampledStartMetrics)
                 if (event.completed < run.lastIndex || (event.completed == run.lastIndex && event.taskAttempt <= run.lastAttempt)) {
                     return DiagnosticsOutcome()
                 }
@@ -211,7 +263,7 @@ internal class TelemetryReportFinalizer(
                 if (localRun?.runId?.let { it != envelope.executionId } == true || envelope.executionId in finishedLocalReports) {
                     return DiagnosticsOutcome()
                 }
-                val run = ensureLocalRunLocked(envelope.executionId)
+                val run = ensureLocalRunLocked(envelope.executionId, sampledStartMetrics)
                 val cause = event.signal?.let { "signal=$it" } ?: "code=${event.exitCode}"
                 TelemetryStdoutRouter.appendLogLine(
                     run.recentLogs,
@@ -230,7 +282,7 @@ internal class TelemetryReportFinalizer(
                 val finalizedDangling = run.activeTask?.let { dangling ->
                     finalizeDanglingTaskLocked(run, dangling, event.result)
                 }
-                val report = snapshotLocalReportLocked(run, event.result)
+                val report = snapshotLocalReportLocked(run, event.result, sampledEndMetrics)
                 localRun = null
                 return DiagnosticsOutcome(
                     reportToPersist = report,
@@ -479,11 +531,21 @@ internal class TelemetryReportFinalizer(
         )
     }
 
-    private fun ensureLocalRunLocked(executionId: String): LocalRunState {
+    private fun ensureLocalRunLocked(
+        executionId: String,
+        sampledStartMetrics: DeviceRuntimeMetricsSnapshot? = null,
+    ): LocalRunState {
         val existing = localRun
         if (existing != null && existing.runId == executionId) return existing
         val plan = pendingPlans.remove(executionId)
         val created = createLocalRunState(executionId, plan)
+        if (executionId !in runBaselines) {
+            runBaselines[executionId] = RunBoundaryBaseline(
+                startMetrics = sampledStartMetrics,
+                startMetricsSampled = true,
+                startAppLogDropped = readAppLogDroppedSafe(),
+            )
+        }
         if (metricsAccumulator.snapshot().runId != executionId) {
             metricsAccumulator.beginRun(executionId, clock(), traceId = created.traceId, spanId = created.spanId)
         }
@@ -696,8 +758,27 @@ internal class TelemetryReportFinalizer(
         )
     }
 
-    private fun snapshotLocalReportLocked(run: LocalRunState, result: ExecutionResult): RunDiagnosticReport {
+    private fun readAppLogDroppedSafe(): Long = try {
+        appLogDroppedProvider().coerceAtLeast(0L)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Timber.w(t, "[telemetry] failed to read app log dropped count")
+        0L
+    }
+
+    private fun snapshotLocalReportLocked(
+        run: LocalRunState,
+        result: ExecutionResult,
+        sampledEndMetrics: DeviceRuntimeMetricsSnapshot?,
+    ): RunDiagnosticReport {
         val snap = metricsAccumulator.snapshot()
+        val baseline = runBaselines.remove(run.runId)
+        val endAppLogDropped = readAppLogDroppedSafe()
+        val appLogDroppedDelta = baseline?.let {
+            (endAppLogDropped - it.startAppLogDropped).coerceAtLeast(0L)
+        } ?: 0L
+        val effectiveMetrics = sampledEndMetrics ?: baseline?.startMetrics
         val outcome = when (result) {
             is ExecutionResult.Completed -> RunDiagnosticReport.OUTCOME_OK
             is ExecutionResult.Cancelled -> RunDiagnosticReport.OUTCOME_CANCELLED
@@ -729,6 +810,13 @@ internal class TelemetryReportFinalizer(
             modelEpNotes = snap.modelEpNotes,
             traceId = run.traceId,
             spanId = run.spanId,
+            batteryPct = effectiveMetrics?.batteryPct,
+            charging = effectiveMetrics?.charging,
+            batteryTempC = effectiveMetrics?.batteryTempC?.takeIf { it.isFinite() },
+            thermalStatus = effectiveMetrics?.thermalStatus?.takeIf(String::isNotBlank),
+            availMemMb = effectiveMetrics?.availMemMb,
+            lowMemory = effectiveMetrics?.lowMemory,
+            appLogDropped = appLogDroppedDelta.takeIf { it > 0L },
         )
         cacheFinishedLocalReportLocked(rawReport)
         val auth = authoritativeSnapshotFlow?.value

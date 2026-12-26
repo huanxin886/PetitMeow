@@ -98,6 +98,7 @@ val logModule = module {
         val configurationStore = get<UserConfigurationStore>()
         val settings = get<AppSettingsManager>()
         val servicePort = get<PrivilegedServicePort>()
+        val appLogDroppedProvider = { get<AppLogWriter>().droppedCount() }
         LogExportService(
             context = context,
             baseDir = { AppPaths.ROOT },
@@ -107,10 +108,17 @@ val logModule = module {
             },
             debugMode = settings.debugMode::value,
             deviceInfo = {
-                DeviceInfoText.render(DeviceInfoCollector.collect(context, AppPaths.ROOT))
+                DeviceInfoText.render(
+                    DeviceInfoCollector.collect(
+                        context = context,
+                        storageDir = AppPaths.ROOT,
+                        appLogDropped = appLogDroppedProvider(),
+                    ),
+                )
             },
             secrets = { configurationStore.data.first().passwordPlaintexts() },
             flushAppLog = { get<AppLogWriter>().flush() },
+            appLogDroppedProvider = appLogDroppedProvider,
             structuredLogStore = { get<SingleWriterLogStore>() },
             authoritativeSnapshotProvider = { get<RunProgressAggregator>().currentSnapshot() },
             displayJsonProvider = { executionId ->

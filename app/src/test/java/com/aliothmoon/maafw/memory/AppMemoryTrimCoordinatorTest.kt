@@ -10,12 +10,14 @@ import com.aliothmoon.maafw.capability.CapabilityOcrMaaLibrary
 import com.aliothmoon.maafw.capability.OfflineOcrEngine
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.RemoteServiceManager
+import com.aliothmoon.maafw.telemetry.SentryTelemetryRuntime
 import com.aliothmoon.maafw.ui.settings.ContributorEntry
 import com.aliothmoon.maafw.ui.settings.ContributorsRepository
 import com.sun.jna.Pointer
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import io.sentry.SentryLevel
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -374,5 +376,94 @@ class AppMemoryTrimCoordinatorTest {
 
         assertFalse("ContributorsRepository must remain uncreated", ContributorsRepository.clearActiveMemoryCacheIfCreated())
         assertNull("OfflineOcrEngine must remain uncreated", OfflineOcrEngine.activeInstanceIfCreated())
+    }
+
+    @Test
+    fun `onMemoryPressure triggers only on MODERATE and CRITICAL, skips LIGHT, and isolates failures`() {
+        val pressureEvents = mutableListOf<Pair<Int, MemoryTrimTier>>()
+        val failedSteps = mutableListOf<String>()
+
+        val coordinator = AppMemoryTrimCoordinator(
+            clearAppIconCache = {},
+            clearPiIconCache = {},
+            clearAvatarCache = {},
+            invalidateOfflineOcr = {},
+            dispatchRemoteTrimMemory = {},
+            onStepFailure = { step, _ -> failedSteps += step },
+            onTrimHandled = { _, _ -> },
+            onMemoryPressure = { level, tier -> pressureEvents += level to tier },
+        )
+
+        assertEquals(MemoryTrimTier.NONE, coordinator.onTrimMemory(0))
+        assertEquals(MemoryTrimTier.LIGHT, coordinator.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN))
+        assertEquals(MemoryTrimTier.LIGHT, coordinator.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE))
+        assertTrue("LIGHT/NONE tiers must not trigger onMemoryPressure", pressureEvents.isEmpty())
+
+        assertEquals(MemoryTrimTier.MODERATE, coordinator.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW))
+        assertEquals(MemoryTrimTier.MODERATE, coordinator.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND))
+        assertEquals(MemoryTrimTier.CRITICAL, coordinator.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL))
+        assertEquals(MemoryTrimTier.CRITICAL, coordinator.onLowMemory())
+
+        assertEquals(
+            listOf(
+                ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW to MemoryTrimTier.MODERATE,
+                ComponentCallbacks2.TRIM_MEMORY_BACKGROUND to MemoryTrimTier.MODERATE,
+                ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL to MemoryTrimTier.CRITICAL,
+                ComponentCallbacks2.TRIM_MEMORY_COMPLETE to MemoryTrimTier.CRITICAL,
+            ),
+            pressureEvents,
+        )
+        assertTrue(failedSteps.isEmpty())
+
+        // 遥测记录抛错必须被 memory_pressure_telemetry 步骤隔离，绝不逃逸至系统回调
+        val failingCoordinator = AppMemoryTrimCoordinator(
+            clearAppIconCache = {},
+            clearPiIconCache = {},
+            clearAvatarCache = {},
+            invalidateOfflineOcr = {},
+            dispatchRemoteTrimMemory = {},
+            onStepFailure = { step, _ -> failedSteps += step },
+            onTrimHandled = { _, _ -> },
+            onMemoryPressure = { _, _ -> throw IllegalStateException("telemetry crumb boom") },
+        )
+        assertEquals(MemoryTrimTier.CRITICAL, failingCoordinator.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE))
+        assertEquals(listOf("memory_pressure_telemetry"), failedSteps)
+    }
+
+    @Test
+    fun `SentryTelemetryRuntime memory trim helper is no-op when inactive and produces scrubbed memory trim breadcrumb`() {
+        // 默认遥测未激活时 O(1) 返回 false，绝不触碰 Sentry SDK
+        assertFalse(
+            SentryTelemetryRuntime.recordMemoryTrimIfActive(
+                ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+                MemoryTrimTier.CRITICAL.name,
+            ),
+        )
+
+        val moderateCrumb = SentryTelemetryRuntime.buildMemoryTrimBreadcrumb(
+            level = ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+            tierName = MemoryTrimTier.MODERATE.name,
+        )
+        assertEquals("memory.trim", moderateCrumb.category)
+        assertEquals(SentryLevel.INFO, moderateCrumb.level)
+        assertEquals(ComponentCallbacks2.TRIM_MEMORY_MODERATE, moderateCrumb.data["trim_level"])
+        assertEquals("MODERATE", moderateCrumb.data["trim_tier"])
+
+        val criticalCrumb = SentryTelemetryRuntime.buildMemoryTrimBreadcrumb(
+            level = ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+            tierName = "CRITICAL",
+        )
+        assertEquals("memory.trim", criticalCrumb.category)
+        assertEquals(SentryLevel.WARNING, criticalCrumb.level)
+        assertEquals(ComponentCallbacks2.TRIM_MEMORY_COMPLETE, criticalCrumb.data["trim_level"])
+        assertEquals("CRITICAL", criticalCrumb.data["trim_tier"])
+
+        val scrubbedCrumb = SentryTelemetryRuntime.buildMemoryTrimBreadcrumb(
+            level = ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+            tierName = "CRITICAL_UID_102863335_MySecret99",
+            dynamicSecrets = listOf("MySecret99"),
+        )
+        assertFalse(scrubbedCrumb.message.orEmpty().contains("MySecret99"))
+        assertFalse(scrubbedCrumb.data["trim_tier"].toString().contains("MySecret99"))
     }
 }

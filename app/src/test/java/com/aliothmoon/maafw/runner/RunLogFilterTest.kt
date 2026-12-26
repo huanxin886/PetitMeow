@@ -484,4 +484,243 @@ class RunLogFilterTest {
         assertEquals("IslandNav", Json.parseToJsonElement(sessionJsonl[0]).jsonObject["task"]!!.jsonPrimitive.content)
         assertEquals("CoralRun", Json.parseToJsonElement(sessionJsonl[1]).jsonObject["task"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `filterDiagnosticTailLines filters three streams by severity, channel, keyword, and regex`() {
+        val recent = listOf(
+            "[Info] astar route ready",
+            "[Warning] onnx infer latency spike",
+            "[Error] task failed on frame 12",
+            "[Debug] trace checkpoint",
+        )
+        val stderr = listOf(
+            "Traceback: native segfault in worker",
+        )
+        val agentDiag = listOf(
+            "[petit-agent] ort=1.20.0 providers=CPUExecutionProvider",
+            "@@PETIT:WARN@@ onnx fallback to cpu",
+            "[stderr] \u001B[31mFatalModelError\u001B[0m on frame 12",
+            "@@PETIT:ERR@@ MODEL_LOAD_FAILED",
+        )
+
+        val all = filterDiagnosticTailLines(recent, stderr, agentDiag, RunLogFilterState())
+        assertEquals(9, all.totalCount)
+        assertEquals(9, all.allLines.size)
+        assertEquals(recent, all.recentLogs)
+        assertEquals(stderr, all.stderrTail)
+        assertEquals(agentDiag, all.agentDiagTail)
+        assertEquals(1, all.debugCount)
+        assertEquals(2, all.infoCount)
+        assertEquals(2, all.warnCount)
+        assertEquals(4, all.errorCount)
+        assertEquals(listOf(2, 4, 7, 8), all.errorPositions)
+        assertEquals(DiagnosticTailStream.AGENT_DIAG, all.allLines.last().stream)
+        assertEquals(3, all.allLines.last().sourceIndex)
+        assertFalse(all.regexError)
+
+        // Severity filter preserves full base counts while narrowing all three streams
+        val errorsOnly = filterDiagnosticTailLines(
+            recentLogs = recent,
+            stderrTail = stderr,
+            agentDiagTail = agentDiag,
+            state = RunLogFilterState(severity = LogSeverityFilter.ERROR),
+        )
+        assertEquals(listOf("[Error] task failed on frame 12"), errorsOnly.recentLogs)
+        assertEquals(stderr, errorsOnly.stderrTail)
+        assertEquals(
+            listOf(
+                "[stderr] \u001B[31mFatalModelError\u001B[0m on frame 12",
+                "@@PETIT:ERR@@ MODEL_LOAD_FAILED",
+            ),
+            errorsOnly.agentDiagTail,
+        )
+        assertEquals(9, errorsOnly.totalCount)
+        assertEquals(2, errorsOnly.warnCount)
+        assertEquals(4, errorsOnly.errorCount)
+        assertEquals(listOf(0, 1, 2, 3), errorsOnly.errorPositions)
+
+        val warnsOnly = filterDiagnosticTailLines(
+            recentLogs = recent,
+            stderrTail = stderr,
+            agentDiagTail = agentDiag,
+            state = RunLogFilterState(severity = LogSeverityFilter.WARN),
+        )
+        assertEquals(listOf("[Warning] onnx infer latency spike"), warnsOnly.recentLogs)
+        assertTrue(warnsOnly.stderrTail.isEmpty())
+        assertEquals(listOf("@@PETIT:WARN@@ onnx fallback to cpu"), warnsOnly.agentDiagTail)
+        assertTrue(warnsOnly.errorPositions.isEmpty())
+
+        // Channel filter narrows across streams (VISION catches recent onnx line; @@PETIT routes to AGENT)
+        val visionOnly = filterDiagnosticTailLines(
+            recentLogs = recent,
+            stderrTail = stderr,
+            agentDiagTail = agentDiag,
+            state = RunLogFilterState(channel = LogChannel.VISION),
+        )
+        assertEquals(listOf("[Warning] onnx infer latency spike"), visionOnly.recentLogs)
+        assertTrue(visionOnly.stderrTail.isEmpty())
+        assertTrue(visionOnly.agentDiagTail.isEmpty())
+        assertEquals(1, visionOnly.channelCounts[LogChannel.NAV])
+        assertEquals(1, visionOnly.channelCounts[LogChannel.VISION])
+        assertTrue((visionOnly.channelCounts[LogChannel.AGENT] ?: 0) >= 4)
+
+        // Case-insensitive keyword search spans streams and strips ANSI escapes
+        val keywordHit = filterDiagnosticTailLines(
+            recentLogs = recent,
+            stderrTail = stderr,
+            agentDiagTail = agentDiag,
+            state = RunLogFilterState(query = "fatalmodelerror"),
+        )
+        assertTrue(keywordHit.recentLogs.isEmpty())
+        assertTrue(keywordHit.stderrTail.isEmpty())
+        assertEquals(listOf("[stderr] \u001B[31mFatalModelError\u001B[0m on frame 12"), keywordHit.agentDiagTail)
+
+        // Regex search matches across recentLogs and agentDiagTail
+        val regexHit = filterDiagnosticTailLines(
+            recentLogs = recent,
+            stderrTail = stderr,
+            agentDiagTail = agentDiag,
+            state = RunLogFilterState(query = """frame\s+12""", useRegex = true),
+        )
+        assertFalse(regexHit.regexError)
+        assertNotNull(regexHit.compiledRegex)
+        assertEquals(listOf("[Error] task failed on frame 12"), regexHit.recentLogs)
+        assertTrue(regexHit.stderrTail.isEmpty())
+        assertEquals(listOf("[stderr] \u001B[31mFatalModelError\u001B[0m on frame 12"), regexHit.agentDiagTail)
+    }
+
+    @Test
+    fun `filterDiagnosticTailLines guards invalid, overlong, and catastrophic ReDoS regex safely`() {
+        val evilPattern = "(a+a+)+b"
+        val evilInput = "a".repeat(60) + "c"
+        val recent = listOf("[Info] normal line", "[Error] recent err")
+        val stderr = listOf("stderr failure")
+        val agentDiag = listOf("[petit-agent] $evilInput", "[stderr] $evilInput", "@@PETIT:ERR@@ tail after timeout")
+
+        val badSyntax = filterDiagnosticTailLines(
+            recentLogs = recent,
+            stderrTail = stderr,
+            agentDiagTail = agentDiag,
+            state = RunLogFilterState(query = "[unclosed(", useRegex = true, severity = LogSeverityFilter.ERROR),
+        )
+        assertTrue(badSyntax.regexError)
+        assertNull(badSyntax.compiledRegex)
+        assertEquals(listOf("[Error] recent err"), badSyntax.recentLogs)
+        assertEquals(stderr, badSyntax.stderrTail)
+        assertEquals(listOf("[stderr] $evilInput", "@@PETIT:ERR@@ tail after timeout"), badSyntax.agentDiagTail)
+
+        val tooLong = filterDiagnosticTailLines(
+            recentLogs = recent,
+            stderrTail = stderr,
+            agentDiagTail = agentDiag,
+            state = RunLogFilterState(query = "x".repeat(MAX_LOG_REGEX_LENGTH + 1), useRegex = true),
+        )
+        assertTrue(tooLong.regexError)
+        assertNull(tooLong.compiledRegex)
+        assertEquals(6, tooLong.allLines.size)
+
+        val t0 = System.nanoTime()
+        val redos = filterDiagnosticTailLines(
+            recentLogs = recent,
+            stderrTail = stderr,
+            agentDiagTail = agentDiag,
+            state = RunLogFilterState(query = evilPattern, useRegex = true, severity = LogSeverityFilter.ERROR),
+        )
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+
+        assertTrue("ReDoS guard took too long: ${elapsedMs}ms", elapsedMs < 1_000L)
+        assertTrue(redos.regexError)
+        assertNull(redos.compiledRegex)
+        // Safe fallback keeps all severity-matched lines across all 3 streams without partial truncation
+        assertEquals(listOf("[Error] recent err"), redos.recentLogs)
+        assertEquals(stderr, redos.stderrTail)
+        assertEquals(listOf("[stderr] $evilInput", "@@PETIT:ERR@@ tail after timeout"), redos.agentDiagTail)
+        assertEquals(listOf(0, 1, 2, 3), redos.errorPositions)
+    }
+
+    @Test
+    fun `formatDiagnosticTailRedactedJsonl exports redacted agent_diag stream and remains backward compatible`() {
+        assertEquals("", formatDiagnosticTailRedactedJsonl(emptyList(), emptyList()))
+        assertEquals("", formatDiagnosticTailRedactedJsonl(emptyList(), emptyList(), emptyList()))
+
+        val recent = listOf("[Info] started ok")
+        val stderr = listOf("RuntimeError: token=sk-test1234567890")
+        val agentDiag = listOf(
+            "[petit-agent] \u001B[32mort=1.20.0\u001B[0m Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_diag " +
+                "UID: 123456789 path=/data/user/0/com.app/secret.bin",
+            "@@PETIT:WARN@@ email=dev@example.com redeem XBGD2026GIFT key=sk-ant-secretkey12345",
+            "[stderr] crash at C:\\Users\\bob\\agent.log",
+        )
+
+        val jsonl = formatDiagnosticTailRedactedJsonl(
+            recentLogs = recent,
+            stderrTail = stderr,
+            agentDiagTail = agentDiag,
+        )
+        val forbidden = listOf(
+            "sk-test1234567890",
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_diag",
+            "123456789",
+            "/data/user/0/com.app/secret.bin",
+            "dev@example.com",
+            "XBGD2026GIFT",
+            "sk-ant-secretkey12345",
+            "C:\\Users\\bob\\agent.log",
+            "\u001B[32m",
+        )
+        for (secret in forbidden) {
+            assertFalse("Diagnostic tail JSONL leaked secret/ANSI: $secret\n$jsonl", secret in jsonl)
+        }
+
+        val parsed = jsonl.lines().map { Json.parseToJsonElement(it).jsonObject }
+        assertEquals(5, parsed.size)
+        assertEquals(listOf("log", "stderr", "agent_diag", "agent_diag", "agent_diag"), parsed.map { it["stream"]!!.jsonPrimitive.content })
+
+        val diag0 = parsed[2]
+        assertEquals("agent_diag", diag0["stream"]!!.jsonPrimitive.content)
+        assertEquals("INFO", diag0["level"]!!.jsonPrimitive.content)
+        assertEquals("AGENT", diag0["channel"]!!.jsonPrimitive.content)
+        val diag0Msg = diag0["message"]!!.jsonPrimitive.content
+        assertTrue(diag0Msg.contains(TelemetryScrubber.REDACTED_SECRET))
+        assertTrue(diag0Msg.contains(TelemetryScrubber.REDACTED_UID))
+        assertTrue(diag0Msg.contains(TelemetryScrubber.REDACTED_PATH))
+
+        val diag1 = parsed[3]
+        assertEquals("WARN", diag1["level"]!!.jsonPrimitive.content)
+        assertEquals("AGENT", diag1["channel"]!!.jsonPrimitive.content)
+        val diag1Msg = diag1["message"]!!.jsonPrimitive.content
+        assertTrue(diag1Msg.contains(TelemetryScrubber.REDACTED_EMAIL))
+        assertTrue(diag1Msg.contains(TelemetryScrubber.REDACTED_CODE))
+        assertTrue(diag1Msg.contains(TelemetryScrubber.REDACTED_SECRET))
+
+        val diag2 = parsed[4]
+        assertEquals("ERROR", diag2["level"]!!.jsonPrimitive.content)
+        assertEquals("AGENT", diag2["channel"]!!.jsonPrimitive.content)
+        assertTrue(diag2["message"]!!.jsonPrimitive.content.contains(TelemetryScrubber.REDACTED_PATH))
+
+        // agentDiagTail alone (with empty recentLogs/stderrTail) emits valid agent_diag JSONL
+        val diagOnly = formatDiagnosticTailRedactedJsonl(
+            recentLogs = emptyList(),
+            stderrTail = emptyList(),
+            agentDiagTail = listOf("[petit-agent] ort=1.20.0"),
+        )
+        val diagOnlyObj = Json.parseToJsonElement(diagOnly).jsonObject
+        assertEquals("agent_diag", diagOnlyObj["stream"]!!.jsonPrimitive.content)
+        assertEquals("INFO", diagOnlyObj["level"]!!.jsonPrimitive.content)
+        assertEquals("AGENT", diagOnlyObj["channel"]!!.jsonPrimitive.content)
+
+        // Explicit protocol prefixes must take precedence over substring "error" in payload text
+        assertEquals(
+            AppLogLevelFilter.WARN,
+            inferPlainLineSeverity("@@PETIT:WARN@@ retry after transient error"),
+        )
+        assertEquals(
+            AppLogLevelFilter.DEBUG,
+            inferPlainLineSeverity("@@PETIT:DEBUG@@ last_error=none"),
+        )
+        assertEquals(
+            AppLogLevelFilter.ERROR,
+            inferPlainLineSeverity("@@PETIT:ERROR@@ fatal crash"),
+        )
+    }
 }

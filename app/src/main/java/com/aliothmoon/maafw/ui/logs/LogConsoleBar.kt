@@ -82,7 +82,7 @@ import kotlinx.coroutines.delay
 private const val COPY_FEEDBACK_MS = 1_600L
 
 /**
- * 共享开发者日志控制台工具栏，复用于 `RunLogPanel` 与 `RunLogDetailScreen`。
+ * 共享开发者日志控制台工具栏，复用于 `RunLogPanel`、`RunLogDetailScreen` 与诊断弹窗 `ErrorsAndLogsTab`。
  *
  * 默认折叠为单行紧凑条带（横向滚动适配 360dp 窄屏与横屏），点选搜索/通道后再动画展开二级行，
  * 避免抢占实时日志或悬浮窗的宝贵视口高度。不依赖 Popup 菜单以兼容悬浮窗 `WindowManager` 环境。
@@ -111,6 +111,9 @@ fun LogConsoleBar(
     following: Boolean? = null,
     onToggleFollow: (() -> Unit)? = null,
     copyEnabled: Boolean = matchedCount > 0,
+    showChannelFilter: Boolean = true,
+    showDensityAndTimestamp: Boolean = true,
+    showCopyActions: Boolean = true,
 ) {
     var searchExpanded by rememberSaveable { mutableStateOf(state.query.isNotBlank()) }
     var channelsExpanded by rememberSaveable { mutableStateOf(state.channel != null) }
@@ -243,13 +246,15 @@ fun LogConsoleBar(
                 errorTint = regexError,
                 onClick = { searchExpanded = !searchExpanded },
             )
-            ConsoleIconChip(
-                icon = Icons.Outlined.FilterList,
-                label = state.channel?.let { stringResource(it.shortLabelRes()) },
-                contentDescription = stringResource(R.string.log_console_channel_toggle),
-                active = channelsExpanded || state.channel != null,
-                onClick = { channelsExpanded = !channelsExpanded },
-            )
+            if (showChannelFilter) {
+                ConsoleIconChip(
+                    icon = Icons.Outlined.FilterList,
+                    label = state.channel?.let { stringResource(it.shortLabelRes()) },
+                    contentDescription = stringResource(R.string.log_console_channel_toggle),
+                    active = channelsExpanded || state.channel != null,
+                    onClick = { channelsExpanded = !channelsExpanded },
+                )
+            }
 
             if (errorJumpTotal > 0) {
                 ErrorJumpStepper(
@@ -260,7 +265,12 @@ fun LogConsoleBar(
                 )
             }
 
-            ConsoleStripDivider()
+            val hasTrailingControls = (following != null && onToggleFollow != null) ||
+                showDensityAndTimestamp ||
+                showCopyActions
+            if (hasTrailingControls) {
+                ConsoleStripDivider()
+            }
 
             if (following != null && onToggleFollow != null) {
                 ConsoleIconChip(
@@ -277,90 +287,94 @@ fun LogConsoleBar(
                 )
             }
 
-            val densityIcon = when (state.density) {
-                LogDensityMode.COMFORTABLE -> Icons.Outlined.ViewAgenda
-                LogDensityMode.COMPACT -> Icons.Outlined.ViewHeadline
-                LogDensityMode.RAW_MONO -> Icons.Outlined.Code
-            }
-            val densityLabel = stringResource(
-                when (state.density) {
-                    LogDensityMode.COMFORTABLE -> R.string.log_console_density_comfortable
-                    LogDensityMode.COMPACT -> R.string.log_console_density_compact
-                    LogDensityMode.RAW_MONO -> R.string.log_console_density_mono
-                },
-            )
-            ConsoleIconChip(
-                icon = densityIcon,
-                label = densityLabel,
-                contentDescription = stringResource(R.string.log_console_density_cycle),
-                active = state.density != LogDensityMode.COMFORTABLE,
-                onClick = { onStateChange(state.copy(density = state.density.next())) },
-            )
-
-            if (state.density == LogDensityMode.RAW_MONO) {
+            if (showDensityAndTimestamp) {
+                val densityIcon = when (state.density) {
+                    LogDensityMode.COMFORTABLE -> Icons.Outlined.ViewAgenda
+                    LogDensityMode.COMPACT -> Icons.Outlined.ViewHeadline
+                    LogDensityMode.RAW_MONO -> Icons.Outlined.Code
+                }
+                val densityLabel = stringResource(
+                    when (state.density) {
+                        LogDensityMode.COMFORTABLE -> R.string.log_console_density_comfortable
+                        LogDensityMode.COMPACT -> R.string.log_console_density_compact
+                        LogDensityMode.RAW_MONO -> R.string.log_console_density_mono
+                    },
+                )
                 ConsoleIconChip(
-                    icon = Icons.AutoMirrored.Outlined.WrapText,
-                    contentDescription = stringResource(R.string.log_console_wrap_toggle),
-                    active = state.softWrap,
-                    onClick = { onStateChange(state.copy(softWrap = !state.softWrap)) },
+                    icon = densityIcon,
+                    label = densityLabel,
+                    contentDescription = stringResource(R.string.log_console_density_cycle),
+                    active = state.density != LogDensityMode.COMFORTABLE,
+                    onClick = { onStateChange(state.copy(density = state.density.next())) },
+                )
+
+                if (state.density == LogDensityMode.RAW_MONO) {
+                    ConsoleIconChip(
+                        icon = Icons.AutoMirrored.Outlined.WrapText,
+                        contentDescription = stringResource(R.string.log_console_wrap_toggle),
+                        active = state.softWrap,
+                        onClick = { onStateChange(state.copy(softWrap = !state.softWrap)) },
+                    )
+                }
+
+                val tsLabel = stringResource(
+                    when (state.timestampMode) {
+                        LogTimestampMode.CLOCK_MS -> R.string.log_console_ts_clock
+                        LogTimestampMode.DELTA_MS -> R.string.log_console_ts_delta
+                        LogTimestampMode.ELAPSED -> R.string.log_console_ts_elapsed
+                    },
+                )
+                ConsoleIconChip(
+                    icon = Icons.Outlined.Schedule,
+                    label = tsLabel,
+                    contentDescription = stringResource(R.string.log_console_ts_cycle),
+                    active = state.timestampMode != LogTimestampMode.CLOCK_MS,
+                    onClick = { onStateChange(state.copy(timestampMode = state.timestampMode.next())) },
                 )
             }
 
-            val tsLabel = stringResource(
-                when (state.timestampMode) {
-                    LogTimestampMode.CLOCK_MS -> R.string.log_console_ts_clock
-                    LogTimestampMode.DELTA_MS -> R.string.log_console_ts_delta
-                    LogTimestampMode.ELAPSED -> R.string.log_console_ts_elapsed
-                },
-            )
-            ConsoleIconChip(
-                icon = Icons.Outlined.Schedule,
-                label = tsLabel,
-                contentDescription = stringResource(R.string.log_console_ts_cycle),
-                active = state.timestampMode != LogTimestampMode.CLOCK_MS,
-                onClick = { onStateChange(state.copy(timestampMode = state.timestampMode.next())) },
-            )
-
-            ConsoleIconChip(
-                icon = if (copiedKind == CopiedKind.TEXT) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                label = if (copiedKind == CopiedKind.TEXT) {
-                    stringResource(R.string.log_console_copied)
-                } else if (onCopyRedactedJsonl != null) {
-                    stringResource(R.string.log_console_copy_text)
-                } else {
-                    null
-                },
-                contentDescription = stringResource(R.string.log_console_copy_redacted),
-                active = copiedKind == CopiedKind.TEXT,
-                activeContainer = palette.success.container,
-                activeContent = palette.success.content,
-                activeBorder = palette.success.content,
-                enabled = copyEnabled,
-                onClick = {
-                    onCopyRedactedText()
-                    copiedKind = CopiedKind.TEXT
-                },
-            )
-
-            if (onCopyRedactedJsonl != null) {
+            if (showCopyActions) {
                 ConsoleIconChip(
-                    icon = if (copiedKind == CopiedKind.JSONL) Icons.Outlined.Check else Icons.Outlined.DataObject,
-                    label = if (copiedKind == CopiedKind.JSONL) {
+                    icon = if (copiedKind == CopiedKind.TEXT) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                    label = if (copiedKind == CopiedKind.TEXT) {
                         stringResource(R.string.log_console_copied)
+                    } else if (onCopyRedactedJsonl != null) {
+                        stringResource(R.string.log_console_copy_text)
                     } else {
-                        "JSONL"
+                        null
                     },
-                    contentDescription = stringResource(R.string.log_console_copy_jsonl),
-                    active = copiedKind == CopiedKind.JSONL,
+                    contentDescription = stringResource(R.string.log_console_copy_redacted),
+                    active = copiedKind == CopiedKind.TEXT,
                     activeContainer = palette.success.container,
                     activeContent = palette.success.content,
                     activeBorder = palette.success.content,
                     enabled = copyEnabled,
                     onClick = {
-                        onCopyRedactedJsonl()
-                        copiedKind = CopiedKind.JSONL
+                        onCopyRedactedText()
+                        copiedKind = CopiedKind.TEXT
                     },
                 )
+
+                if (onCopyRedactedJsonl != null) {
+                    ConsoleIconChip(
+                        icon = if (copiedKind == CopiedKind.JSONL) Icons.Outlined.Check else Icons.Outlined.DataObject,
+                        label = if (copiedKind == CopiedKind.JSONL) {
+                            stringResource(R.string.log_console_copied)
+                        } else {
+                            "JSONL"
+                        },
+                        contentDescription = stringResource(R.string.log_console_copy_jsonl),
+                        active = copiedKind == CopiedKind.JSONL,
+                        activeContainer = palette.success.container,
+                        activeContent = palette.success.content,
+                        activeBorder = palette.success.content,
+                        enabled = copyEnabled,
+                        onClick = {
+                            onCopyRedactedJsonl()
+                            copiedKind = CopiedKind.JSONL
+                        },
+                    )
+                }
             }
         }
 
@@ -382,7 +396,7 @@ fun LogConsoleBar(
         }
 
         AnimatedVisibility(
-            visible = channelsExpanded,
+            visible = showChannelFilter && channelsExpanded,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically(),
         ) {

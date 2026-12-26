@@ -550,6 +550,79 @@ class PhaseU6TraceLogAndScreenshotTest {
     }
 
     @Test
+    fun `resolveOptimizeFormat switches between API 30+ WEBP_LOSSY and API 28-29 JPEG while keeping DIAGNOSTIC_FAILURE JPEG`() {
+        // API 28-29 回退 JPEG，API 30+ 切换 WEBP_LOSSY
+        assertEquals(OutputImageFormat.JPEG, ScreenshotPipeline.resolveOptimizeFormat(28))
+        assertEquals(OutputImageFormat.JPEG, ScreenshotPipeline.resolveOptimizeFormat(29))
+        assertEquals(OutputImageFormat.WEBP_LOSSY, ScreenshotPipeline.resolveOptimizeFormat(30))
+        assertEquals(OutputImageFormat.WEBP_LOSSY, ScreenshotPipeline.resolveOptimizeFormat(35))
+        assertEquals("image/webp", OutputImageFormat.WEBP_LOSSY.mimeType)
+        assertEquals("webp", OutputImageFormat.WEBP_LOSSY.ext)
+        assertEquals("image/jpeg", OutputImageFormat.JPEG.mimeType)
+        assertEquals("jpg", OutputImageFormat.JPEG.ext)
+
+        // 既有 ScreenshotProfile.TELEMETRY_OPTIMIZE JPEG 枚举与 DIAGNOSTIC_FAILURE 严格保持原值不动
+        assertArrayEquals(intArrayOf(78, 66, 54, 42), ScreenshotProfile.TELEMETRY_OPTIMIZE.qualitySteps)
+        assertArrayEquals(intArrayOf(36, 30), ScreenshotProfile.TELEMETRY_OPTIMIZE.emergencyQualitySteps)
+        assertArrayEquals(intArrayOf(82, 68, 52), ScreenshotProfile.DIAGNOSTIC_FAILURE.qualitySteps)
+        assertArrayEquals(intArrayOf(40, 30), ScreenshotProfile.DIAGNOSTIC_FAILURE.emergencyQualitySteps)
+        val (diagSteps, diagEmergency) = ScreenshotPipeline.qualityStepsFor(
+            ScreenshotProfile.DIAGNOSTIC_FAILURE,
+            OutputImageFormat.WEBP_LOSSY,
+        )
+        assertArrayEquals(intArrayOf(82, 68, 52), diagSteps)
+        assertArrayEquals(intArrayOf(40, 30), diagEmergency)
+
+        // API 30+ 走 WEBP_LOSSY [72, 60, 48, 36] + 紧急 [30, 24]
+        val webpAttempts = mutableListOf<Triple<OutputImageFormat, Pair<Int, Int>, Int>>()
+        val webpEncoded = ScreenshotPipeline.selectTelemetryOptimizeEncoded(
+            width = 1920,
+            height = 1080,
+            sdkInt = 30,
+            maxBytes = 100,
+        ) { format, w, h, q ->
+            webpAttempts += Triple(format, w to h, q)
+            if (q == 24) ByteArray(80) { 0x57 } else ByteArray(150) { 0x57 }
+        }
+        assertNotNull(webpEncoded)
+        assertEquals("image/webp", webpEncoded!!.mimeType)
+        assertEquals("webp", webpEncoded.ext)
+        assertEquals(80, webpEncoded.bytes.size)
+        assertTrue(webpAttempts.all { it.first == OutputImageFormat.WEBP_LOSSY })
+        assertEquals(listOf(72, 60, 48, 36), webpAttempts.take(4).map { it.third })
+        assertEquals(listOf(30, 24), webpAttempts.takeLast(2).map { it.third })
+
+        // API 28 与 API 29 走 JPEG [78, 66, 54, 42] + 紧急 [36, 30]
+        for (legacySdk in listOf(28, 29)) {
+            val jpegAttempts = mutableListOf<Triple<OutputImageFormat, Pair<Int, Int>, Int>>()
+            val jpegEncoded = ScreenshotPipeline.selectTelemetryOptimizeEncoded(
+                width = 1920,
+                height = 1080,
+                sdkInt = legacySdk,
+                maxBytes = 100,
+            ) { format, w, h, q ->
+                jpegAttempts += Triple(format, w to h, q)
+                if (q == 30) ByteArray(72) { 0x4A } else ByteArray(150) { 0x4A }
+            }
+            assertNotNull(jpegEncoded)
+            assertEquals("image/jpeg", jpegEncoded!!.mimeType)
+            assertEquals("jpg", jpegEncoded.ext)
+            assertEquals(72, jpegEncoded.bytes.size)
+            assertTrue(jpegAttempts.all { it.first == OutputImageFormat.JPEG })
+            assertEquals(listOf(78, 66, 54, 42), jpegAttempts.take(4).map { it.third })
+            assertEquals(listOf(36, 30), jpegAttempts.takeLast(2).map { it.third })
+        }
+
+        // EncodedScreenshot 基于 ByteArray 内容正确覆写 equals / hashCode
+        val a = EncodedScreenshot(byteArrayOf(1, 2, 3), "image/webp", "webp")
+        val b = EncodedScreenshot(byteArrayOf(1, 2, 3), "image/webp", "webp")
+        val c = EncodedScreenshot(byteArrayOf(1, 2, 4), "image/webp", "webp")
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+        assertFalse(a == c)
+    }
+
+    @Test
     fun `notification screenshot UID masking defaults on, supports opt-out, fails closed, and cleans cache on release`() = runTest {
         // 默认开启与旧配置空白值回落 true
         assertEquals("true", NotificationSettings().maskNotificationScreenshotUid)

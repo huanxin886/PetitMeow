@@ -2,22 +2,40 @@ package com.aliothmoon.maafw.telemetry
 
 import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.TelemetryDefinition
+import com.aliothmoon.maafw.log.DeviceRuntimeMetricsSnapshot
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.runner.ExecutionResult
+import com.aliothmoon.maafw.runner.RunPlan
+import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
 import com.aliothmoon.maafw.update.UpdateChannel
+import com.aliothmoon.maafw.util.HttpClientHelper
+import com.sun.net.httpserver.HttpServer
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticsHealth
+import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
+import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
+import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
+import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
+import io.mockk.mockk
 import io.sentry.Breadcrumb
 import io.sentry.ISpan
 import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
 import io.sentry.SentryLogLevel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -25,6 +43,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.io.path.createTempDirectory
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TelemetryPolicyAndControllerTest {
@@ -402,4 +429,241 @@ class TelemetryPolicyAndControllerTest {
         assertTrue(TelemetryPolicy.isTrustedDsn("https://0123456789abcdef@sub.errors.myteam.io/9", customAllowlist))
         assertFalse(TelemetryPolicy.isTrustedDsn("https://0123456789abcdef@fakeglitchtip.example.org/9", customAllowlist))
     }
+
+    @Test
+    fun `telemetry controller samples device metrics at run boundaries and computes appLogDropped delta`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val tempRoot = createTempDirectory("telemetry-controller-metrics").toFile()
+            try {
+                val store = RunDiagnosticsStore(File(tempRoot, "runs"))
+                val events = MutableSharedFlow<RunnerEventEnvelope>()
+                val settings = FakeAppSettingsGateway().apply {
+                    loaded.value = true
+                    telemetryEnabled.value = false
+                }
+                val aggregator = RunProgressAggregator(appSessionId = "app-wire-1")
+                val samplerCalls = AtomicInteger(0)
+                val startSnap = DeviceRuntimeMetricsSnapshot(
+                    batteryPct = 90,
+                    charging = true,
+                    batteryTempC = 34.0f,
+                    thermalStatus = "NONE",
+                    availMemMb = 3072L,
+                    lowMemory = false,
+                )
+                val endSnap = DeviceRuntimeMetricsSnapshot(
+                    batteryPct = 84,
+                    charging = false,
+                    batteryTempC = 40.5f,
+                    thermalStatus = "LIGHT",
+                    availMemMb = 2400L,
+                    lowMemory = false,
+                )
+                val totalAppLogDropped = AtomicLong(10L)
+
+                val controller = TelemetryController(
+                    projectState = MutableStateFlow<ProjectState>(readyProject(null)),
+                    settings = settings,
+                    runnerEvents = events,
+                    scope = backgroundScope,
+                    secrets = { emptyList() },
+                    runtime = RecordingRuntime(),
+                    logSources = { emptyList() },
+                    crashDir = { File(tempRoot, "crash") },
+                    collectRunTags = { emptyMap() },
+                    diagnosticsStoreProvider = { store },
+                    authoritativeSnapshotFlow = aggregator.snapshot,
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                    deviceMetricsSampler = {
+                        when (samplerCalls.incrementAndGet()) {
+                            1 -> startSnap
+                            2 -> endSnap
+                            else -> endSnap.copy(batteryPct = 70)
+                        }
+                    },
+                    appLogDroppedProvider = { totalAppLogDropped.get() },
+                )
+                controller.setup()
+                advanceUntilIdle()
+
+                // 1) 多任务运行：起止边界各采样 1 次（总计 2 次，零轮询），写入结束态 6 字段 + 增量 appLogDropped(17-10=7)
+                val run1 = "run-metrics-1"
+                aggregator.beginRun(
+                    executionId = run1,
+                    attemptId = "att-1",
+                    plannedTasks = listOf(
+                        PlannedTaskSpec("t1", "TaskA", "Task A"),
+                        PlannedTaskSpec("t2", "TaskB", "Task B"),
+                    ),
+                )
+                controller.begin(run1, mockk<RunPlan>(relaxed = true))
+                events.emit(RunnerEventEnvelope(run1, "Task A", RunnerEvent.Progress("TaskA", 0, 2, "t1", 1)))
+                events.emit(RunnerEventEnvelope(run1, "Task A", RunnerEvent.TaskFinished(0, success = true, taskInstanceId = "t1", taskAttempt = 1)))
+                events.emit(RunnerEventEnvelope(run1, "Task B", RunnerEvent.Progress("TaskB", 1, 2, "t2", 1)))
+                totalAppLogDropped.set(17L)
+                events.emit(RunnerEventEnvelope(run1, "Task B", RunnerEvent.TaskFinished(1, success = true, taskInstanceId = "t2", taskAttempt = 1)))
+                events.emit(RunnerEventEnvelope(run1, "Task B", RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList()))))
+                advanceUntilIdle()
+
+                assertEquals("Device metrics sampler must be called strictly at start and end boundaries", 2, samplerCalls.get())
+                val persistedBeforeAuth = store.loadReport(run1)!!
+                assertEquals(84, persistedBeforeAuth.batteryPct)
+                assertEquals(false, persistedBeforeAuth.charging)
+                assertEquals(40.5f, persistedBeforeAuth.batteryTempC!!, 1e-4f)
+                assertEquals("LIGHT", persistedBeforeAuth.thermalStatus)
+                assertEquals(2400L, persistedBeforeAuth.availMemMb)
+                assertEquals(false, persistedBeforeAuth.lowMemory)
+                assertEquals(7L, persistedBeforeAuth.appLogDropped)
+
+                // 随后权威快照落终态并携带 droppedNonCriticalCount = 6L -> 对账后 8 字段全部齐全
+                aggregator.onTaskStarted(run1, "t1", 1)
+                aggregator.onTaskSettled(run1, "t1", 1, TaskLifecycleStatus.SUCCEEDED, "e1", "done")
+                aggregator.onTaskStarted(run1, "t2", 1)
+                aggregator.onTaskSettled(run1, "t2", 1, TaskLifecycleStatus.SUCCEEDED, "e2", "done")
+                aggregator.updateDiagnosticsHealth(DiagnosticsHealth(degraded = true, droppedNonCriticalCount = 6L))
+                aggregator.endRun(run1, SessionOutcome.COMPLETED)
+                advanceUntilIdle()
+
+                val reconciledReport = store.loadReport(run1)!!
+                assertEquals(84, reconciledReport.batteryPct)
+                assertEquals(false, reconciledReport.charging)
+                assertEquals(40.5f, reconciledReport.batteryTempC!!, 1e-4f)
+                assertEquals("LIGHT", reconciledReport.thermalStatus)
+                assertEquals(2400L, reconciledReport.availMemMb)
+                assertEquals(false, reconciledReport.lowMemory)
+                assertEquals(7L, reconciledReport.appLogDropped)
+                assertEquals(6L, reconciledReport.droppedNonCriticalLogs)
+
+                // 2) 第二轮未发生新增丢弃（甚至计数回落）-> appLogDropped 为 null（严禁负值或写入 0 噪音）
+                val run2 = "run-metrics-2"
+                controller.begin(run2, mockk<RunPlan>(relaxed = true))
+                totalAppLogDropped.set(3L)
+                events.emit(RunnerEventEnvelope(run2, "Task A", RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList()))))
+                advanceUntilIdle()
+
+                assertEquals(4, samplerCalls.get())
+                val report2 = store.loadReport(run2)!!
+                assertEquals(70, report2.batteryPct)
+                assertNull(report2.appLogDropped)
+            } finally {
+                tempRoot.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `telemetry controller wires uploadGate into optimize image uploader pausing and resuming cleanly`() =
+        runBlocking {
+            val requestPaths = CopyOnWriteArrayList<String>()
+            val executor = Executors.newCachedThreadPool()
+            val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
+                this.executor = executor
+                createContext("/") { exchange ->
+                    exchange.requestBody.use { it.readBytes() }
+                    requestPaths += exchange.requestURI.rawPath
+                    val resp = """{"ok":true}""".toByteArray(Charsets.UTF_8)
+                    exchange.sendResponseHeaders(202, resp.size.toLong())
+                    exchange.responseBody.use { it.write(resp) }
+                }
+                start()
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val baseUrl = "http://127.0.0.1:${server.address.port}"
+                val settings = FakeAppSettingsGateway().apply {
+                    loaded.value = true
+                    telemetryEnabled.value = true
+                    telemetryAttachScreenshots.value = true
+                }
+                val project = MutableStateFlow<ProjectState>(
+                    readyProject(
+                        TelemetryDefinition(
+                            dsn = selfHostPmkDsn,
+                            tracing = false,
+                            tracesSampleRate = 0.0,
+                            failureAttachmentsSampleRate = 0.0,
+                            environment = "production",
+                        ),
+                    ),
+                )
+                val gateCalls = AtomicInteger(0)
+                val gateDecision = AtomicReference(UploadGateDecision.pause(UploadGatePauseReason.CELLULAR_OR_METERED))
+                val httpClient = HttpClientHelper(
+                    OkHttpClient.Builder()
+                        .connectTimeout(2, TimeUnit.SECONDS)
+                        .readTimeout(2, TimeUnit.SECONDS)
+                        .writeTimeout(2, TimeUnit.SECONDS)
+                        .build(),
+                )
+                val controller = TelemetryController(
+                    projectState = project,
+                    settings = settings,
+                    runnerEvents = MutableSharedFlow(),
+                    scope = scope,
+                    secrets = { emptyList() },
+                    runtime = RecordingRuntime(),
+                    logSources = { emptyList() },
+                    crashDir = { File("nonexistent") },
+                    collectRunTags = { emptyMap() },
+                    trustedDomains = TelemetryPolicy.DEFAULT_TRUSTED_DOMAINS,
+                    ioDispatcher = Dispatchers.IO,
+                    httpClient = httpClient,
+                    anonIdProvider = { "a".repeat(64) },
+                    ingestBaseUrlOverride = baseUrl,
+                    optimizeMinSendIntervalMs = 0L,
+                    optimizeRetryDelayMs = 10L,
+                    uploadGate = OptimizeUploadGate {
+                        gateCalls.incrementAndGet()
+                        gateDecision.get()
+                    },
+                )
+                controller.setup()
+
+                fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean): Boolean {
+                    val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+                    while (!predicate() && System.nanoTime() < deadline) {
+                        Thread.sleep(15L)
+                    }
+                    return predicate()
+                }
+
+                assertTrue(awaitCondition { controller.currentActive()?.attachMaskedScreenshot == true })
+
+                // 门禁暂停态：入队成功、仅评估 1 次（零空转死循环）、不发请求、帧保留在队列
+                assertTrue(
+                    controller.enqueueOptimizeImage(
+                        OptimizeImageItem(
+                            runId = "run-gate-wire",
+                            category = "fishing",
+                            imageBytes = byteArrayOf(0x01, 0x02, 0x03, 0x04),
+                        ),
+                    ),
+                )
+                assertTrue(awaitCondition { gateCalls.get() >= 1 && !controller.hasActiveOptimizeImageUpload() })
+                Thread.sleep(60L)
+                assertEquals("Paused gate must not spin-loop", 1, gateCalls.get())
+                assertEquals(1, controller.pendingOptimizeImagesCount())
+                assertTrue(requestPaths.isEmpty())
+
+                // 门禁放行后追加第 2 帧 -> 两帧按序通过通道 3 完成直传
+                gateDecision.set(UploadGateDecision.ALLOW)
+                assertTrue(
+                    controller.enqueueOptimizeImage(
+                        OptimizeImageItem(
+                            runId = "run-gate-wire",
+                            category = "fishing",
+                            imageBytes = byteArrayOf(0x05, 0x06, 0x07, 0x08),
+                        ),
+                    ),
+                )
+                assertTrue(awaitCondition { requestPaths.size == 2 && controller.pendingOptimizeImagesCount() == 0 })
+                assertEquals(
+                    listOf(OptimizeImageUploader.OPTIMIZE_IMAGE_PATH, OptimizeImageUploader.OPTIMIZE_IMAGE_PATH),
+                    requestPaths.toList(),
+                )
+            } finally {
+                scope.cancel()
+                server.stop(0)
+                executor.shutdownNow()
+            }
+        }
 }

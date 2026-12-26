@@ -207,6 +207,39 @@ data class AppLogFilterResult(
     val compiledRegex: Regex?,
 )
 
+/** 诊断报告三路纯文本尾日志的来源流标识 */
+enum class DiagnosticTailStream {
+    RECENT,
+    STDERR,
+    AGENT_DIAG,
+}
+
+/** 诊断报告单条尾日志包装，保留原始流归属与源索引以便过滤后按卡片回拆 */
+data class DiagnosticTailLine(
+    val stream: DiagnosticTailStream,
+    val sourceIndex: Int,
+    val text: String,
+    val kind: RunLogKind,
+)
+
+/** 诊断报告三路尾日志统一过滤结果：保留全量基准统计与拆分后的三路匹配行 */
+data class DiagnosticTailFilterResult(
+    val allLines: List<DiagnosticTailLine>,
+    val recentLogs: List<String>,
+    val stderrTail: List<String>,
+    val agentDiagTail: List<String>,
+    val errorPositions: List<Int>,
+    val totalCount: Int,
+    val debugCount: Int,
+    val infoCount: Int,
+    val successCount: Int,
+    val warnCount: Int,
+    val errorCount: Int,
+    val channelCounts: Map<LogChannel, Int>,
+    val regexError: Boolean,
+    val compiledRegex: Regex?,
+)
+
 fun RunLogKind.toSeverityFilter(): LogSeverityFilter = when (this) {
     RunLogKind.Debug, RunLogKind.Verbose -> LogSeverityFilter.DEBUG
     RunLogKind.Info, RunLogKind.Agent, RunLogKind.Focus -> LogSeverityFilter.INFO
@@ -437,6 +470,104 @@ fun filterSessionLogLines(
     detailOf = RunSessionRecord.Line::detail,
     taskMarkOf = RunSessionRecord.Line::task,
 )
+
+private fun inferDiagnosticTailKind(line: String, stream: DiagnosticTailStream): RunLogKind = when (stream) {
+    DiagnosticTailStream.STDERR -> RunLogKind.AgentError
+    DiagnosticTailStream.RECENT -> when (inferPlainLineSeverity(line)) {
+        AppLogLevelFilter.VERBOSE, AppLogLevelFilter.DEBUG -> RunLogKind.Debug
+        AppLogLevelFilter.WARN -> RunLogKind.Warning
+        AppLogLevelFilter.ERROR -> RunLogKind.Error
+        AppLogLevelFilter.ALL, AppLogLevelFilter.INFO -> RunLogKind.Info
+    }
+    DiagnosticTailStream.AGENT_DIAG -> when (inferPlainLineSeverity(line)) {
+        AppLogLevelFilter.VERBOSE, AppLogLevelFilter.DEBUG -> RunLogKind.Debug
+        AppLogLevelFilter.WARN -> RunLogKind.Warning
+        AppLogLevelFilter.ERROR -> RunLogKind.AgentError
+        AppLogLevelFilter.ALL, AppLogLevelFilter.INFO -> RunLogKind.Agent
+    }
+}
+
+/**
+ * 统一过滤诊断报告的三路纯文本尾日志（`recentLogs`、`stderrTail`、`agentDiagTail`）。
+ *
+ * 内部委托 [filterLogItems] 复用 ReDoS 字符探针预算、ANSI 剥离与级别/通道/关键词/正则逻辑，
+ * 过滤后按原来源流回拆为三组列表，确保卡片渲染与脱敏 JSONL 导出口径一致。
+ */
+fun filterDiagnosticTailLines(
+    recentLogs: List<String>,
+    stderrTail: List<String>,
+    agentDiagTail: List<String> = emptyList(),
+    state: RunLogFilterState = RunLogFilterState(),
+): DiagnosticTailFilterResult {
+    val combined = ArrayList<DiagnosticTailLine>(recentLogs.size + stderrTail.size + agentDiagTail.size)
+    recentLogs.forEachIndexed { index, line ->
+        combined.add(
+            DiagnosticTailLine(
+                stream = DiagnosticTailStream.RECENT,
+                sourceIndex = index,
+                text = line,
+                kind = inferDiagnosticTailKind(line, DiagnosticTailStream.RECENT),
+            ),
+        )
+    }
+    stderrTail.forEachIndexed { index, line ->
+        combined.add(
+            DiagnosticTailLine(
+                stream = DiagnosticTailStream.STDERR,
+                sourceIndex = index,
+                text = line,
+                kind = inferDiagnosticTailKind(line, DiagnosticTailStream.STDERR),
+            ),
+        )
+    }
+    agentDiagTail.forEachIndexed { index, line ->
+        combined.add(
+            DiagnosticTailLine(
+                stream = DiagnosticTailStream.AGENT_DIAG,
+                sourceIndex = index,
+                text = line,
+                kind = inferDiagnosticTailKind(line, DiagnosticTailStream.AGENT_DIAG),
+            ),
+        )
+    }
+
+    val filtered = filterLogItems(
+        entries = combined,
+        state = state,
+        kindOf = DiagnosticTailLine::kind,
+        textOf = DiagnosticTailLine::text,
+        detailOf = { null },
+        taskMarkOf = { null },
+    )
+
+    val filteredRecent = ArrayList<String>()
+    val filteredStderr = ArrayList<String>()
+    val filteredAgentDiag = ArrayList<String>()
+    for (line in filtered.entries) {
+        when (line.stream) {
+            DiagnosticTailStream.RECENT -> filteredRecent.add(line.text)
+            DiagnosticTailStream.STDERR -> filteredStderr.add(line.text)
+            DiagnosticTailStream.AGENT_DIAG -> filteredAgentDiag.add(line.text)
+        }
+    }
+
+    return DiagnosticTailFilterResult(
+        allLines = filtered.entries,
+        recentLogs = filteredRecent,
+        stderrTail = filteredStderr,
+        agentDiagTail = filteredAgentDiag,
+        errorPositions = filtered.errorPositions,
+        totalCount = filtered.totalCount,
+        debugCount = filtered.debugCount,
+        infoCount = filtered.infoCount,
+        successCount = filtered.successCount,
+        warnCount = filtered.warnCount,
+        errorCount = filtered.errorCount,
+        channelCounts = filtered.channelCounts,
+        regexError = filtered.regexError,
+        compiledRegex = filtered.compiledRegex,
+    )
+}
 
 /**
  * 解析应用错误日志单行级别：优先识别 `AppLogWriter` 的 `[timestamp] E tag: msg` 单字母格式，
@@ -925,21 +1056,18 @@ private fun <T> formatItemsRedactedJsonl(
     }
 }
 
-/** 供诊断页在查看历史报告（仅有纯文本 recentLogs / stderrTail）时导出合法脱敏 JSONL */
+/** 供诊断页在查看历史报告（纯文本 recentLogs / stderrTail / agentDiagTail）时导出合法脱敏 JSONL */
 fun formatDiagnosticTailRedactedJsonl(
     recentLogs: List<String>,
     stderrTail: List<String>,
+    agentDiagTail: List<String> = emptyList(),
     scrubber: (String) -> String = ::redactLogText,
 ): String {
-    if (recentLogs.isEmpty() && stderrTail.isEmpty()) return ""
-    val lines = ArrayList<String>(recentLogs.size + stderrTail.size)
+    if (recentLogs.isEmpty() && stderrTail.isEmpty() && agentDiagTail.isEmpty()) return ""
+    val lines = ArrayList<String>(recentLogs.size + stderrTail.size + agentDiagTail.size)
     for (raw in recentLogs) {
-        val parsedLevel = parseAppLogLineLevel(raw) ?: inferPlainLineSeverity(raw)
-        val kind = when (parsedLevel) {
-            AppLogLevelFilter.ERROR -> RunLogKind.Error
-            AppLogLevelFilter.WARN -> RunLogKind.Warning
-            else -> RunLogKind.Info
-        }
+        val parsedLevel = inferPlainLineSeverity(raw)
+        val kind = inferDiagnosticTailKind(raw, DiagnosticTailStream.RECENT)
         val channel = inferLogChannel(kind, raw)
         val obj = buildJsonObject {
             put("stream", "log")
@@ -959,18 +1087,41 @@ fun formatDiagnosticTailRedactedJsonl(
         }
         lines.add(COMPACT_JSON.encodeToString(JsonObject.serializer(), obj))
     }
+    for (raw in agentDiagTail) {
+        val parsedLevel = inferPlainLineSeverity(raw)
+        val kind = inferDiagnosticTailKind(raw, DiagnosticTailStream.AGENT_DIAG)
+        val channel = inferLogChannel(kind, raw)
+        val obj = buildJsonObject {
+            put("stream", "agent_diag")
+            put("level", parsedLevel.name)
+            put("channel", channel.name)
+            put("message", scrubber(stripAnsiEscapes(raw)))
+        }
+        lines.add(COMPACT_JSON.encodeToString(JsonObject.serializer(), obj))
+    }
     return lines.joinToString("\n")
 }
 
-/** 诊断页纯文本 tail 行级别粗判：用于 All / Error / Warn 快捷筛选 */
+/** 诊断页纯文本 tail 行级别粗判：剥离 ANSI 后兼容标准日志头、`[stderr]` 与 `@@PETIT:*@@` 诊断前缀 */
 fun inferPlainLineSeverity(line: String): AppLogLevelFilter {
-    parseAppLogLineLevel(line)?.let { return it }
-    val upper = line.uppercase(Locale.US)
+    val clean = stripAnsiEscapes(line)
+    parseAppLogLineLevel(clean)?.let { return it }
+    val upper = clean.uppercase(Locale.US)
+    val trimmedUpper = upper.trimStart()
     return when {
-        "[ERR" in upper || "ERROR" in upper || "FATAL" in upper || "TRACEBACK" in upper || "EXCEPTION" in upper ->
-            AppLogLevelFilter.ERROR
-        "[WARN" in upper || "WARN" in upper ->
-            AppLogLevelFilter.WARN
+        // 显式协议前缀优先于正文关键词子串，避免 WARN/DEBUG 正文含 "error" 字样被误判为 ERROR
+        trimmedUpper.startsWith("[STDERR]") ||
+            trimmedUpper.startsWith("@@PETIT:ERR@@") ||
+            trimmedUpper.startsWith("@@PETIT:ERROR@@") -> AppLogLevelFilter.ERROR
+        trimmedUpper.startsWith("@@PETIT:WARN@@") -> AppLogLevelFilter.WARN
+        trimmedUpper.startsWith("@@PETIT:DEBUG@@") -> AppLogLevelFilter.DEBUG
+        "[ERR" in upper ||
+            "ERROR" in upper ||
+            "FATAL" in upper ||
+            "TRACEBACK" in upper ||
+            "EXCEPTION" in upper -> AppLogLevelFilter.ERROR
+        "[WARN" in upper || "WARN" in upper -> AppLogLevelFilter.WARN
+        "[DBG]" in upper -> AppLogLevelFilter.DEBUG
         else -> AppLogLevelFilter.INFO
     }
 }

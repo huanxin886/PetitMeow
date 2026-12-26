@@ -17,28 +17,38 @@ import java.util.Locale
 /** 单项取不到就填 unknown：导出是排障用的，不能被某个系统服务拖成整份拿不到 */
 object DeviceInfoCollector {
 
-    fun collect(context: Context, storageDir: File) = DeviceInfo(
-        exportTime = ZonedDateTime.now(),
-        applicationId = BuildConfig.APPLICATION_ID,
-        versionName = BuildConfig.VERSION_NAME,
-        versionCode = BuildConfig.VERSION_CODE.toLong(),
-        buildType = BuildConfig.BUILD_TYPE,
-        appVersion = BuildConfig.MAFW_APP_VERSION,
-        frameworkVersion = BuildConfig.MAFW_FRAMEWORK_VERSION,
-        inferenceBackend = BuildConfig.MAFW_INFERENCE_BACKEND,
-        device = "${Build.MANUFACTURER} ${Build.MODEL}",
-        android = "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-        securityPatch = Build.VERSION.SECURITY_PATCH,
-        abi = Build.SUPPORTED_ABIS.joinToString(),
-        screen = screenInfo(context),
-        memory = memoryInfo(context),
-        externalDir = externalDirInfo(context, storageDir),
-        storage = storageInfo(storageDir),
-        internalStorage = internalStorageInfo(context),
-        batteryOptimization = batteryOptimized(context),
-        exactAlarm = exactAlarm(context),
-        selinux = selinuxMode(),
-    )
+    fun collect(
+        context: Context,
+        storageDir: File,
+        appLogDropped: Long? = null,
+    ): DeviceInfo {
+        val runtimeMetrics = DeviceRuntimeMetricsSampler.sample(context)
+        return DeviceInfo(
+            exportTime = ZonedDateTime.now(),
+            applicationId = BuildConfig.APPLICATION_ID,
+            versionName = BuildConfig.VERSION_NAME,
+            versionCode = BuildConfig.VERSION_CODE.toLong(),
+            buildType = BuildConfig.BUILD_TYPE,
+            appVersion = BuildConfig.MAFW_APP_VERSION,
+            frameworkVersion = BuildConfig.MAFW_FRAMEWORK_VERSION,
+            inferenceBackend = BuildConfig.MAFW_INFERENCE_BACKEND,
+            device = "${Build.MANUFACTURER} ${Build.MODEL}",
+            android = "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+            securityPatch = Build.VERSION.SECURITY_PATCH,
+            abi = Build.SUPPORTED_ABIS.joinToString(),
+            screen = screenInfo(context),
+            memory = memoryInfo(context),
+            externalDir = externalDirInfo(context, storageDir),
+            storage = storageInfo(storageDir),
+            internalStorage = internalStorageInfo(context),
+            batteryOptimization = batteryOptimized(context),
+            exactAlarm = exactAlarm(context),
+            selinux = selinuxMode(),
+            battery = DeviceRuntimeMetricsSampler.formatBatterySummary(runtimeMetrics),
+            thermal = DeviceRuntimeMetricsSampler.formatThermalSummary(runtimeMetrics),
+            appLogDropped = appLogDropped?.coerceAtLeast(0L),
+        )
+    }
 
     // 取生效尺寸而非物理尺寸：改过分辨率的机器上，这份快照要能对上 app 实际看到的屏
     private fun screenInfo(context: Context): String = runCatching {

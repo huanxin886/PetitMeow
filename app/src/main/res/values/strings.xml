@@ -1787,6 +1787,7 @@
     <string name="diag_copied_redacted">已复制脱敏报告</string>
     <string name="diag_section_recent_logs">脱敏运行日志</string>
     <string name="diag_section_stderr">Agent 错误输出（stderr）</string>
+    <string name="diag_section_agent_diag">Agent 诊断尾日志</string>
     <string name="diag_logs_empty">暂无日志记录</string>
     <string name="diag_shots_privacy_banner">预览前已自动涂黑右下角 UID 区域（1010..1280, 675..720）</string>
     <string name="diag_shots_filter_all">全部</string>
