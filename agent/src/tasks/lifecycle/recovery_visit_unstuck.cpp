@@ -4,6 +4,7 @@
 #include <cmath>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -214,6 +215,8 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                 return std::any_of(frame_card_cys_720.begin(), frame_card_cys_720.end(),
                                    [&](int existing_cy) { return std::abs(existing_cy - cy_720) < 48; });
             };
+            std::vector<std::pair<int, Point>> new_offline_candidates;
+            std::vector<std::tuple<int, Point, std::string>> new_online_candidates;
             for (const auto& h : hits) {
                 const std::string c = compact_ws(h.text);
                 if (c.empty() || c.find("好友申请") != std::string::npos) {
@@ -232,10 +235,11 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                     }
                     const std::string dedup_key = build_card_dedup_key(c, cy_720);
                     if (!has_seen_friend(dedup_key) &&
-                        static_cast<int>(friend_candidates.size()) < kMaxFriendVisitAttempts) {
+                        static_cast<int>(friend_candidates.size() + new_offline_candidates.size()) <
+                            kMaxFriendVisitAttempts) {
                         frame_card_cys_720.push_back(cy_720);
                         seen_friend_labels.push_back(dedup_key);
-                        friend_candidates.push_back(h.box.center());
+                        new_offline_candidates.emplace_back(cy_720, h.box.center());
                     }
                     continue;
                 }
@@ -245,15 +249,29 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                         continue;
                     }
                     const std::string dedup_key = build_card_dedup_key(c, cy_720);
-                    const bool already_queued = std::any_of(
-                        online_friend_candidates.begin(), online_friend_candidates.end(),
-                        [&](const auto& item) { return item.second == dedup_key; });
+                    const bool already_queued =
+                        std::any_of(online_friend_candidates.begin(), online_friend_candidates.end(),
+                                    [&](const auto& item) { return item.second == dedup_key; }) ||
+                        std::any_of(new_online_candidates.begin(), new_online_candidates.end(),
+                                    [&](const auto& item) { return std::get<2>(item) == dedup_key; });
                     if (!has_seen_friend(dedup_key) && !already_queued &&
-                        static_cast<int>(online_friend_candidates.size()) < kMaxFriendVisitAttempts) {
+                        static_cast<int>(online_friend_candidates.size() + new_online_candidates.size()) <
+                            kMaxFriendVisitAttempts) {
                         frame_card_cys_720.push_back(cy_720);
-                        online_friend_candidates.emplace_back(h.box.center(), dedup_key);
+                        new_online_candidates.emplace_back(cy_720, h.box.center(), dedup_key);
                     }
                 }
+            }
+            // 按 720P 纵坐标自上而下稳定排序，消除 OCR 框输出顺序抖动导致的跳点列表底部好友。
+            std::sort(new_offline_candidates.begin(), new_offline_candidates.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (const auto& item : new_offline_candidates) {
+                friend_candidates.push_back(item.second);
+            }
+            std::sort(new_online_candidates.begin(), new_online_candidates.end(),
+                      [](const auto& a, const auto& b) { return std::get<0>(a) < std::get<0>(b); });
+            for (const auto& item : new_online_candidates) {
+                online_friend_candidates.emplace_back(std::get<1>(item), std::get<2>(item));
             }
             if (allow_fallback && friend_candidates.empty() && !found_online_only) {
                 const bool has_interact_now =
@@ -332,26 +350,43 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                 ctx.clock->sleep_s(0.60);
                 bool visit_sent = false;
                 if (auto vc = ctx.frames->capture(); vc.ok() && !vc.value.empty() && !ctx.should_stop()) {
-                    // 实机 2 步：右下「互动」(1126,658) -> 弹出浮层「拜访星球」(1122,434)。
+                    // 实机 2 步：右下「互动」(1126,658) -> 弹出浮层「拜访星球」(1118,442)。
+                    // 切换好友加载 3D 星球预览时浮层展开可能慢于 0.8s，轮询最多 3 拍确认「拜访星球」现身后再点击，
+                    // 避免单拍落空后盲点空气导致菜单打开却原地卡 55s。
                     if (auto interact_btn = detail::find_ocr_roi(ctx, vc.value.view(), interact_roi, {"互动"});
                         interact_btn.has_value()) {
                         const Point ipt = interact_btn->box.center();
                         if (ctx.touch->click(ipt.x, ipt.y)) {
-                            ctx.clock->sleep_s(0.80);
-                            if (auto pc2 = ctx.frames->capture(); pc2.ok() && !pc2.value.empty() && !ctx.should_stop()) {
-                                const Rect popup_roi = detail::map_720(*ctx.mapper, 940.0, 300.0, 330.0, 320.0);
-                                Point visit_pt = detail::map_pt_720(*ctx.mapper, 1122.0, 434.0);
-                                bool visit_ready = true;
+                            const Rect popup_roi = detail::map_720(*ctx.mapper, 940.0, 220.0, 330.0, 400.0);
+                            Point visit_pt = detail::map_pt_720(*ctx.mapper, 1118.0, 442.0);
+                            bool visit_ready = false;
+                            bool matched_ocr = false;
+                            for (int pp = 0; pp < 3 && !ctx.should_stop(); ++pp) {
+                                ctx.clock->sleep_s(pp == 0 ? 0.65 : 0.55);
+                                if (ctx.should_stop()) break;
+                                auto pc2 = ctx.frames->capture();
+                                if (!pc2.ok() || pc2.value.empty()) continue;
                                 if (auto go = detail::find_ocr_roi(ctx, pc2.value.view(), popup_roi,
                                                                    {"拜访星球", "前往星球", "拜访", "去Ta的星球", "前往"});
                                     go.has_value()) {
                                     visit_pt = go->box.center();
-                                } else if (ctx.ocr != nullptr) {
+                                    visit_ready = true;
+                                    matched_ocr = true;
+                                    break;
+                                }
+                                if (ctx.ocr == nullptr) {
+                                    visit_ready = true;
+                                    break;
+                                }
+                                if (pp == 2) {
                                     visit_ready = switched_friends_tab || is_youhu_page(pc2.value.view());
                                 }
-                                if (visit_ready && ctx.touch->click(visit_pt.x, visit_pt.y)) {
-                                    visit_sent = true;
-                                }
+                            }
+                            if (!matched_ocr && visit_ready && !ctx.should_stop()) {
+                                detail::emit_info(ctx, "互动浮层未检出「拜访星球」文字，使用标定坐标兜底点击……");
+                            }
+                            if (visit_ready && !ctx.should_stop() && ctx.touch->click(visit_pt.x, visit_pt.y)) {
+                                visit_sent = true;
                             }
                         }
                     } else if (auto go = detail::find_ocr_roi(ctx, vc.value.view(), full_roi,
@@ -512,8 +547,11 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                 top_home_pt.reset();
                 int skip_clicks = 0;
                 int main_world_no_top_home_streak = 0;
+                int stuck_in_youhu_streak = 0;
+                bool retried_open_popup_click = false;
                 bool retry_next_friend = false;
-                const double wait_friend_start = ctx.clock->now_s();
+                double wait_friend_start = ctx.clock->now_s();
+                const Rect wait_popup_roi = detail::map_720(*ctx.mapper, 940.0, 220.0, 330.0, 400.0);
                 if (!already_on_friend_planet) {
                     nav::sleep_interruptible(ctx, 4.0);
                 }
@@ -564,6 +602,51 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                                 res.message = "深度脱卡拜访失败：" + fm.label;
                                 return res;
                             }
+                        }
+                        // 滞留友呼页自愈：若点击拜访后已超过 9s 且连续 3 拍仍在「友呼」页未进入加载过场，
+                        // 先检查是否「拜访星球」浮层仍展开（动画竞态漏点）补点一次；否则直接顺延下一位好友，杜绝 55s 空等。
+                        if (!already_on_friend_planet && cfg.visit_star_code.empty() && in_youhu) {
+                            ++stuck_in_youhu_streak;
+                            if (stuck_in_youhu_streak >= 3 && (ctx.clock->now_s() - wait_friend_start) >= 9.0) {
+                                if (!retried_open_popup_click) {
+                                    if (auto go = detail::find_ocr_roi(ctx, fv, wait_popup_roi,
+                                                                       {"拜访星球", "前往星球", "拜访", "去Ta的星球", "前往"});
+                                        go.has_value()) {
+                                        retried_open_popup_click = true;
+                                        stuck_in_youhu_streak = 0;
+                                        wait_friend_start = ctx.clock->now_s();
+                                        detail::emit_warn(ctx, "拜访等待期间检测到「拜访星球」浮层仍滞留展开，补点一次……");
+                                        (void)ctx.touch->click(go->box.center().x, go->box.center().y);
+                                        if (auto fm = probe_immediate_visit_failure(); fm.matched()) {
+                                            last_visit_failure = fm;
+                                            if (fm.reason == VisitFailureReason::HostOffline) {
+                                                saw_host_offline = true;
+                                            }
+                                            emit_visit_failure_metric("friend_list", fm);
+                                            (void)wait_visit_failure_toast_dismissed(ctx);
+                                            departed = try_next_friend_candidate();
+                                            if (departed) {
+                                                retry_next_friend = true;
+                                                break;
+                                            }
+                                            break;
+                                        }
+                                        nav::sleep_interruptible(ctx, 2.0);
+                                        continue;
+                                    }
+                                }
+                                if (total_friend_attempts < kMaxFriendVisitAttempts && !ctx.should_stop()) {
+                                    detail::emit_warn(ctx, "点击拜访后持续滞留友呼页未进入过场，提前切换下一位可见好友……");
+                                    departed = try_next_friend_candidate();
+                                    if (departed) {
+                                        retry_next_friend = true;
+                                        break;
+                                    }
+                                    break;
+                                }
+                            }
+                        } else {
+                            stuck_in_youhu_streak = 0;
                         }
                         // 仅在已离开「友呼」页签且非主世界 HUD 时点击过场「跳过」，防止误点友呼右上关闭 X。
                         if (!in_youhu && !hud_ready && skip_clicks < 3) {

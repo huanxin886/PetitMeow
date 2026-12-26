@@ -526,6 +526,177 @@ void test_host_offline_falls_back_to_online_friend_at_home() {
     EXPECT_TRUE(saw_host_offline_metric);
 }
 
+void test_delayed_interact_popup_and_top_to_bottom_friend_order() {
+    // 复现实机动画竞态：OCR 倒序返回列表时必须仍自上而下先点首位好友；
+    // 且点击「互动」后浮层延迟 2 拍才出现「拜访星球」时，轮询等待浮层就绪再点击而非盲点空气卡 55s。
+    enum class Page { WorldA, PhoneMenu, Youhu, FriendPlanet, HomeConfirm, WorldB };
+    struct PopupRaceState {
+        Page page = Page::WorldA;
+        int selected_friend = 0;
+        int interact_polls = 0;
+        bool interact_clicked = false;
+        std::vector<int> click_order;
+        int visit_clicks_ready = 0;
+        int visit_clicks_premature = 0;
+    } st;
+
+    class RaceFrames final : public petit::IFrameSource {
+    public:
+        explicit RaceFrames(PopupRaceState& s) : st_(s) {
+            world_a_ = petit::Image(1280, 720, 3);
+            std::memset(world_a_.data(), 40, static_cast<std::size_t>(world_a_.stride()) * world_a_.height());
+            world_b_ = petit::Image(1280, 720, 3);
+            std::memset(world_b_.data(), 210, static_cast<std::size_t>(world_b_.stride()) * world_b_.height());
+        }
+        petit::Result<petit::Image> capture() override {
+            if (st_.interact_clicked) {
+                ++st_.interact_polls;
+            }
+            return petit::Result<petit::Image>::success(
+                (st_.page == Page::WorldB) ? world_b_.clone() : world_a_.clone());
+        }
+
+    private:
+        PopupRaceState& st_;
+        petit::Image world_a_;
+        petit::Image world_b_;
+    };
+
+    class RaceTouch final : public petit::ITouchBackend {
+    public:
+        explicit RaceTouch(PopupRaceState& s) : st_(s) {}
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            if (st_.page == Page::WorldA && std::abs(x - 62) <= 25 && std::abs(y - 34) <= 25) {
+                st_.page = Page::PhoneMenu;
+                return true;
+            }
+            if (st_.page == Page::PhoneMenu && std::abs(x - 300) <= 30 && std::abs(y - 300) <= 30) {
+                st_.page = Page::Youhu;
+                return true;
+            }
+            if (st_.page == Page::Youhu) {
+                if (std::abs(x - 234) <= 30 && std::abs(y - 208) <= 30) {
+                    st_.selected_friend = 1;
+                    st_.interact_clicked = false;
+                    st_.interact_polls = 0;
+                    st_.click_order.push_back(1);
+                    return true;
+                }
+                if (std::abs(x - 234) <= 30 && std::abs(y - 500) <= 30) {
+                    st_.selected_friend = 2;
+                    st_.interact_clicked = false;
+                    st_.interact_polls = 0;
+                    st_.click_order.push_back(2);
+                    return true;
+                }
+                if (std::abs(x - 1126) <= 30 && std::abs(y - 658) <= 30) {
+                    st_.interact_clicked = true;
+                    st_.interact_polls = 0;
+                    return true;
+                }
+                if (std::abs(x - 1118) <= 35 && std::abs(y - 442) <= 35) {
+                    if (st_.interact_polls >= 2) {
+                        ++st_.visit_clicks_ready;
+                        st_.page = Page::FriendPlanet;
+                    } else {
+                        ++st_.visit_clicks_premature;
+                    }
+                    return true;
+                }
+            }
+            if (st_.page == Page::FriendPlanet && std::abs(x - 728) <= 25 && std::abs(y - 48) <= 25) {
+                st_.page = Page::HomeConfirm;
+                return true;
+            }
+            if (st_.page == Page::HomeConfirm && std::abs(x - 640) <= 30 && std::abs(y - 430) <= 30) {
+                st_.page = Page::WorldB;
+                return true;
+            }
+            return true;
+        }
+
+    private:
+        PopupRaceState& st_;
+    };
+
+    class RaceOcr final : public petit::IOcrProvider {
+    public:
+        explicit RaceOcr(PopupRaceState& s) : st_(s) {}
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+            std::vector<petit::OcrHit> out;
+            auto add = [&](const char* txt, int cx, int cy) {
+                if (cx >= roi.x && cx < roi.right() && cy >= roi.y && cy < roi.bottom()) {
+                    out.push_back({txt, {cx - 20, cy - 10, 40, 20}, 0.96f});
+                }
+            };
+            switch (st_.page) {
+                case Page::PhoneMenu:
+                    add("友呼", 300, 300);
+                    add("设置", 200, 653);
+                    break;
+                case Page::Youhu:
+                    add("星空好友", 384, 46);
+                    // 刻意倒序返回底部好友在前、顶部好友在后，检验按 y 排序稳定性
+                    add("底部好友", 234, 472);
+                    add("20小时前在线", 234, 500);
+                    add("顶部好友", 234, 180);
+                    add("5小时前在线", 234, 208);
+                    if (st_.selected_friend > 0) {
+                        add("互动", 1126, 658);
+                    }
+                    // 模拟 3D 预览掉帧：点击互动后第 1 拍浮层尚未展开，第 2 拍才出现「拜访星球」
+                    if (st_.interact_clicked && st_.interact_polls >= 2) {
+                        add("拜访星球", 1118, 442);
+                    }
+                    break;
+                case Page::FriendPlanet:
+                    add("回家", 728, 48);
+                    break;
+                case Page::HomeConfirm:
+                    add("确认", 640, 430);
+                    break;
+                case Page::WorldB:
+                case Page::WorldA:
+                    add("活动中心", 880, 48);
+                    break;
+            }
+            return out;
+        }
+
+    private:
+        PopupRaceState& st_;
+    };
+
+    FakeClock clock;
+    RaceFrames frames(st);
+    RaceTouch backend(st);
+    petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    RaceOcr ocr(st);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.clock = &clock;
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.mapper = &mapper;
+
+    petit::nav::UnstuckConfig cfg{};
+    cfg.enable_visit_unstuck = true;
+    cfg.cooldown_s = 0.0;
+    petit::nav::UnstuckState state{};
+    const auto res = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, state);
+
+    EXPECT_TRUE(res.recovered);
+    EXPECT_TRUE(!st.click_order.empty() && st.click_order[0] == 1);
+    EXPECT_EQ(st.visit_clicks_premature, 0);
+    EXPECT_EQ(st.visit_clicks_ready, 1);
+}
+
 } // namespace
 
 int main() {
@@ -534,6 +705,7 @@ int main() {
     test_wait_toast_dismissed();
     test_delayed_version_mismatch_retries_next_friend();
     test_host_offline_falls_back_to_online_friend_at_home();
+    test_delayed_interact_popup_and_top_to_bottom_friend_order();
     if (g_failed == 0) {
         std::printf("[PASS] test_visit_failure_reasons: all tests passed.\n");
         return 0;
