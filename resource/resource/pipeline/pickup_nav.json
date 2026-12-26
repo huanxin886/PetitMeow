@@ -4,7 +4,8 @@
     "action": "Custom",
     "custom_action": "PetitCoastalPickup",
     "custom_action_param": {
-      "nav_mode": "coastal_visual",
+      "nav_mode": "hybrid_pd_map",
+      "auto_generate_hybrid_route": true,
       "map_nav_to_start": true,
       "map_checkpoint_density": "medium",
       "map_nav_timeout_s": 90,

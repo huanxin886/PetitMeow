@@ -671,6 +671,9 @@ bool coastal_item_matches_filter(CoastalItemKind kind, std::string_view filter_m
     if (kind == CoastalItemKind::PierNpc || kind == CoastalItemKind::NonTarget) {
         return false;
     }
+    if (filter_mode == "none" || filter_mode == "off") {
+        return false;
+    }
     if (filter_mode == "shell" || filter_mode == "shell_only") {
         return kind == CoastalItemKind::Shell;
     }

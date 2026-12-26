@@ -13,7 +13,7 @@
     "count": 52,
     "groups": 8,
     "presets": 8,
-    "options": 368
+    "options": 369
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",

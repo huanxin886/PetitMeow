@@ -394,9 +394,13 @@ CoastalPickupConfig CoastalPickupConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("nav_mode"); v && v->is_string() && !v->as_string().empty()) {
         const std::string& nm = v->as_string();
-        if (nm == "coastal_visual" || nm == "map_patrol" || nm == "white_line") {
+        if (nm == "hybrid_pd_map" || nm == "coastal_visual" ||
+            nm == "map_patrol" || nm == "white_line") {
             cfg.nav_mode = nm;
         }
+    }
+    if (const auto* v = obj.find("auto_generate_hybrid_route"); v && v->is_bool()) {
+        cfg.auto_generate_hybrid_route = v->as_bool();
     }
     if (const auto* v = obj.find("route_material"); v && v->is_string() && !v->as_string().empty()) {
         cfg.route_material = v->as_string();
@@ -452,10 +456,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     perception::FramePerception tick_fp{};
     std::uint64_t frame_seq = 0;
 
-    // 统一起步：若开启「启用地图寻路到开始点」或「初始化导航点」，先执行标定/导航至起点（或子配置自动寻路到海边），
-    // 到点后 NavSession 随作用域销毁，彻底停用地图寻路，交由所选模式（海岸视觉 / 地图巡逻 / 白线地砖）接管。
+    // 统一起步：白线模式或显式初始化开始点先执行起点标定/寻路；
+    // hybrid_pd_map / map_patrol 直接挂载长生命周期 NavSession 避免开局重复开两次 M 图。
     bool handled_start_nav = false;
-    if (cfg.init_start_point || (cfg.map_nav_to_start && cfg.nav_mode != "coastal_visual")) {
+    if (cfg.init_start_point || (cfg.map_nav_to_start && cfg.nav_mode == "white_line")) {
         nav::StartPointNavConfig sp_cfg{};
         sp_cfg.map_nav_to_start = cfg.map_nav_to_start;
         sp_cfg.init_start_point = cfg.init_start_point;
@@ -533,6 +537,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                 break;
                             }
                             if (!target_tag.has_value() &&
+                                is_shell_coral_pickup_enabled(cfg) &&
                                 coastal_item_matches_filter(kind, cfg.filter_mode)) {
                                 target_tag = h;
                             }
@@ -593,7 +598,9 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         return res;
     }
 
-    const bool keep_map_patrol = (cfg.nav_mode == "map_patrol");
+    const bool shell_coral_pickup_on = is_shell_coral_pickup_enabled(cfg);
+    const bool keep_map_patrol =
+        (cfg.nav_mode == "map_patrol" || cfg.nav_mode == "hybrid_pd_map");
     nav::NavSession nav;
     nav::NavSessionOptions nav_opt{};
     nav_opt.use_cached_map = keep_map_patrol && cfg.use_cached_map;
@@ -606,9 +613,12 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     nav::NavIdleGuard nav_idle_guard{&nav, &ctx};
     nav::UnstuckState unstuck_state{};
     if (nav.active()) {
-        detail::emit_info(ctx, "赶海已启用地图寻路巡逻（网格 " +
-                                   std::to_string(nav.grid().width()) + "x" +
+        detail::emit_info(ctx, std::string("赶海已启用") +
+                                   (cfg.nav_mode == "hybrid_pd_map" ? "混合 P/PD + 缓存地图" : "缓存地图巡滩") +
+                                   "导航（网格 " + std::to_string(nav.grid().width()) + "x" +
                                    std::to_string(nav.grid().height()) + "）");
+    } else if (cfg.nav_mode == "hybrid_pd_map") {
+        detail::emit_info(ctx, "未检测到可用缓存岛屿地图，混合赶海模式已静默降级为视觉 P/PD 巡航");
     }
     (void)lock_top_down_pitch(ctx, stick);
 
@@ -834,11 +844,11 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             }
             const OceanSegmentResult& ocean = scene.ocean;
 
-            // 首帧若位于内陆（无明显海面）且开启「启用地图寻路到开始点」，先用一次性作用域 NavSession 导至开始点/海边，
-            // 抵达后立即销毁 NavSession 停止使用地图寻路！
+            // 首帧若位于内陆（无明显海面）且尚未挂载长生命周期 NavSession，则用一次性作用域 NavSession 导至开始点/海边；
+            // 已挂载 nav.active() 时严禁重复新建内层 NavSession（防双开 M 图及退出时陈旧位姿覆写 minimap_state.json）。
             if (!startup_coast_checked) {
                 startup_coast_checked = true;
-                if (cfg.map_nav_to_start && (cfg.auto_nav_to_coast || keep_map_patrol) &&
+                if (!nav.active() && cfg.map_nav_to_start && (cfg.auto_nav_to_coast || keep_map_patrol) &&
                     cfg.patrol_minutes >= 0.10) {
                     const double rem_s = std::max(0.0, cycle_end - ctx.clock->now_s());
                     const double cfg_timeout_s = std::clamp(cfg.map_nav_timeout_s, 15.0, 600.0);
@@ -1032,7 +1042,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         saw_pier_npc = true;
                         break;
                     }
-                    if (coastal_item_matches_filter(kind, cfg.filter_mode) &&
+                    if (shell_coral_pickup_on &&
+                        coastal_item_matches_filter(kind, cfg.filter_mode) &&
                         (kind == CoastalItemKind::Shell || kind == CoastalItemKind::Coral || tpl_hit)) {
                         target_tag = h;
                         break;
@@ -1145,8 +1156,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                             }
                             break;
                         }
-                    } else {
-                        // 无赶海检测器时无缝回退 LAB 显著度 detect_beach_collectibles。
+                    } else if (shell_coral_pickup_on) {
+                        // 无赶海检测器时仅在启用贝壳/珊瑚枝拾取时回退 LAB 显著度 detect_beach_collectibles。
                         for (const auto& cand : detect_beach_collectibles(fv, ocean.mask_small.view())) {
                             if (cand.saliency < 28.0 || cand.area_px_720 < 80 || cand.area_px_720 > 8500) continue;
                             if (!try_blend_beach_target_steer(

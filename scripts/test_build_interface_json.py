@@ -243,6 +243,7 @@ EXPECTED_MODIFIED_OPTIONS = {
     "PondFish_FootprintsTriggerMode",
     "PondFish_PatrolSource",
     "PondFish_CustomStop",
+    "CoastalPickup_FilterMode",
     "CoastalPickup_AutoNavToCoast",
     "Nav_AllowJump",
     # Phase H3：7 大日常任务切为 MaaFramework 声明式 Pipeline 后，对应选项的 pipeline_override 绑定目标同步升级
@@ -317,6 +318,7 @@ EXPECTED_ADDED_OPTIONS = {
     "BazaarFish_CustomStop",
     "BazaarFish_CustomStopLimits",
     "CoastalPickup_NavMode",
+    "CoastalPickup_AutoHybridRoute",
     "CoastalPickup_MapNavToStart",
     "CoastalPickup_InitStartPoint",
     "CoastalPickup_RouteMaterial",
@@ -475,7 +477,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 52, "groups": 8, "presets": 8, "options": 368})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 52, "groups": 8, "presets": 8, "options": 369})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -523,7 +525,31 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 368)
+        self.assertEqual(len(disk_opts), 369)
+
+        # 赶海三模式 + 兼容白线条件显隐契约：默认 hybrid_pd_map，纯 P/PD 隐藏混合路线与贝壳拾取过滤，FilterMode 含 none
+        cp_nav = disk_opts["CoastalPickup_NavMode"]
+        self.assertEqual(cp_nav["default_case"], "hybrid_pd_map")
+        cp_nav_cases = {c["name"]: c for c in cp_nav["cases"]}
+        self.assertEqual(
+            list(cp_nav_cases.keys()),
+            ["hybrid_pd_map", "coastal_visual", "map_patrol", "white_line"],
+        )
+        self.assertEqual(
+            cp_nav_cases["hybrid_pd_map"]["option"],
+            ["CoastalPickup_AutoHybridRoute", "CoastalPickup_FilterMode"],
+        )
+        self.assertNotIn("option", cp_nav_cases["coastal_visual"])
+        self.assertEqual(
+            cp_nav_cases["map_patrol"]["option"],
+            ["CoastalPickup_AutoHybridRoute", "CoastalPickup_FilterMode"],
+        )
+        self.assertEqual(
+            cp_nav_cases["white_line"]["option"],
+            ["CoastalPickup_FilterMode", "CoastalPickup_RouteMaterial", "CoastalPickup_SunHours"],
+        )
+        self.assertEqual(disk_opts["CoastalPickup_AutoHybridRoute"]["default_case"], "on")
+        self.assertIn("none", [c["name"] for c in disk_opts["CoastalPickup_FilterMode"]["cases"]])
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
@@ -1112,7 +1138,6 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 [
                     "CoastalPickup_NavMode",
                     "CoastalPickup_MapNavToStart",
-                    "CoastalPickup_FilterMode",
                     "CoastalPickup_BlockSnowball",
                     "CoastalPickup_PatrolMode",
                     "CoastalPickup_PatrolMinutes",

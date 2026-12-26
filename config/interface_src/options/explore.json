@@ -22,6 +22,10 @@
       {
         "name": "coral",
         "label": "仅珊瑚枝"
+      },
+      {
+        "name": "none",
+        "label": "关闭（不捡贝壳与珊瑚枝）"
       }
     ]
   },
@@ -41,27 +45,52 @@
   "CoastalPickup_NavMode": {
     "$kind": "select",
     "label": "寻路与巡逻方式",
-    "description": "自由切换赶海巡逻方式：海岸视觉巡逻（推荐）、地图寻路巡逻或白线/地砖寻路。",
+    "description": "自由切换赶海巡逻方式：P/PD + 缓存地图混用（推荐，无缓存时静默降级为纯视觉 P/PD）、纯视觉 P/PD 沿海巡航（仅钳子赶海，禁捡贝壳/珊瑚枝）、缓存地图巡滩导航或白线/地砖寻路（兼容）。",
     "node": "PetitCoastalPickup",
     "param": "nav_mode",
-    "default_case": "coastal_visual",
+    "default_case": "hybrid_pd_map",
     "cases": [
       {
+        "name": "hybrid_pd_map",
+        "label": "P/PD + 缓存地图混用（推荐）",
+        "option": [
+          "CoastalPickup_AutoHybridRoute",
+          "CoastalPickup_FilterMode"
+        ]
+      },
+      {
         "name": "coastal_visual",
-        "label": "海岸视觉巡逻（推荐）"
+        "label": "纯视觉 P/PD 沿海巡航"
       },
       {
         "name": "map_patrol",
-        "label": "地图寻路巡逻"
+        "label": "缓存地图巡滩导航",
+        "option": [
+          "CoastalPickup_AutoHybridRoute",
+          "CoastalPickup_FilterMode"
+        ]
       },
       {
         "name": "white_line",
-        "label": "白线 / 地砖寻路",
+        "label": "白线 / 地砖寻路（兼容）",
         "option": [
+          "CoastalPickup_FilterMode",
           "CoastalPickup_RouteMaterial",
           "CoastalPickup_SunHours"
         ]
       }
+    ]
+  },
+  "CoastalPickup_AutoHybridRoute": {
+    "$kind": "switch",
+    "label": "启动自动生成混合路线",
+    "description": "开启后启动时按缓存地图自动排序环岛真浅滩并规划多趟弓字形往返扫滩；关闭时从当前位置沿海巡逻，遇到真浅滩（或框选区域内真浅滩）仍切入多趟弓字形往返扫滩。",
+    "node": "PetitCoastalPickup",
+    "param": "auto_generate_hybrid_route",
+    "default": "on",
+    "labels": [
+      "开启（推荐）",
+      "关闭（遇滩再扫）"
     ]
   },
   "CoastalPickup_MapNavToStart": {

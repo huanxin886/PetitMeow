@@ -243,7 +243,8 @@
         "name": "PetitCoastalPickup",
         "enabled": true,
         "option": {
-          "CoastalPickup_NavMode": "coastal_visual",
+          "CoastalPickup_NavMode": "hybrid_pd_map",
+          "CoastalPickup_AutoHybridRoute": "on",
           "CoastalPickup_MapNavToStart": "on",
           "CoastalPickup_AutoNavToCoast": "on",
           "CoastalPickup_InitStartPoint": "off",

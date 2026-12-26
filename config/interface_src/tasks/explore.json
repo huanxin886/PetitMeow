@@ -15,7 +15,6 @@
     "option": [
       "CoastalPickup_NavMode",
       "CoastalPickup_MapNavToStart",
-      "CoastalPickup_FilterMode",
       "CoastalPickup_BlockSnowball",
       "CoastalPickup_PatrolMode",
       "CoastalPickup_PatrolMinutes",

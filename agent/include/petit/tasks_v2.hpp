@@ -921,10 +921,11 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
 PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFishingConfig& cfg);
 
 struct CoastalPickupConfig {
-    std::string filter_mode = "shell_coral"; // "all"|"shell_coral"|"shell"|"coral"
+    std::string filter_mode = "shell_coral"; // "all"|"shell_coral"|"shell"|"coral"|"none"
     bool block_snowball = true;
     std::string patrol_mode = "loop";        // "loop"|"one_way"
-    std::string nav_mode = "coastal_visual"; // "coastal_visual" | "map_patrol" | "white_line"
+    std::string nav_mode = "hybrid_pd_map";  // "hybrid_pd_map" | "coastal_visual" | "map_patrol" | "white_line"
+    bool auto_generate_hybrid_route = true;  // map_patrol / hybrid_pd_map 启动是否自动排序环岛真浅滩
     std::string route_material = "white_line";
     std::string custom_hsv;
     int sunrise = 420;
@@ -945,8 +946,17 @@ struct CoastalPickupConfig {
     bool enable_visit_unstuck = false;
     std::string visit_star_code;
 
+    bool shell_coral_pickup_enabled() const noexcept {
+        return nav_mode != "coastal_visual" && filter_mode != "none" && filter_mode != "off";
+    }
+
     static CoastalPickupConfig from_json(std::string_view json_text);
 };
+
+// 运行期单一事实源：纯 P/PD（coastal_visual）强制禁捡贝壳与珊瑚枝；其余模式按 filter_mode != "none" 决定。
+inline bool is_shell_coral_pickup_enabled(const CoastalPickupConfig& cfg) noexcept {
+    return cfg.shell_coral_pickup_enabled();
+}
 
 struct CoastalPickupResult {
     bool ok = true;
