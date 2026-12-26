@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-25T06:49:10Z",
+  "generated_at": "2026-12-26T11:26:20Z",
   "repos": {
     "petitmeow": "huanxin886/PetitMeow",
     "upstream": "architect9331/MaaPetit"
@@ -16,9 +16,9 @@
       "login": "huanxin886",
       "avatar_url": "https://avatars.githubusercontent.com/u/318361438?v=4",
       "html_url": "https://github.com/huanxin886",
-      "petitmeow_commits": 1252,
+      "petitmeow_commits": 1391,
       "upstream_commits": 20,
-      "total_commits": 1272,
+      "total_commits": 1411,
       "sources": [
         "petitmeow",
         "upstream"
