@@ -39,6 +39,7 @@ WhiteLineNavigator::WhiteLineNavigator(TaskContext& ctx,
         cal_dpp.has_value() && std::isfinite(*cal_dpp) && *cal_dpp > 0.05) {
         const double ratio = kCameraBaseDegPerPx720 / (*cal_dpp);
         adaptive_yaw_px_per_deg_ = std::clamp(adaptive_yaw_px_per_deg_ * ratio, 0.55, 1.85);
+        yaw_cal_ = YawSensitivity(1.0 / (*cal_dpp));
     }
     CornerTurnGateConfig gate_cfg{};
     gate_cfg.cooldown_s = cfg_.corner_cooldown_s;
@@ -237,6 +238,148 @@ void WhiteLineNavigator::rotate_camera_to_vertical(double initial_turn_deg) {
     int final_up_px = 0;
     int final_status = -1;
     int final_rem_deg = 0;
+    // 严格垂直回正模式（砍树开启）：
+    // - 90° 拐角优先走自适应闭环 turn_quarter_closed_loop，彻底摆脱 182px 历史死区欠转/高敏 180° 过冲；
+    // - 非 90° 缓弯/斜角按实测 px/deg 无死区转镜 + 闭环精调至正上方 ±align_tol_deg。
+    if (cfg_.strict_vertical_align && !stopped()) {
+        if (is_quarter_turn) {
+            auto skew_fn_4fold = [this](const ImageView& fv) -> std::optional<double> {
+                const auto probe_snap = observe_snapshot(fv, /*line_only=*/true);
+                if (probe_snap.has_rail_angle && probe_snap.leg_rows >= 40) {
+                    return probe_snap.rail_heading_err_deg;
+                }
+                return estimate_route_yaw_deg(fv, ctx_.mapper, /*clock_free=*/true);
+            };
+            joy_.release_all();
+            (void)turn_quarter_closed_loop(
+                ctx_, joy_, init_sign, yaw_cal_, skew_fn_4fold, {}, /*pitch_restore=*/false);
+            heading_ = kUpHeadingRad;
+            wait(0.14);
+
+            if (!stopped()) {
+                if (Image post = capture(); !post.empty()) {
+                    WhiteLineSnapshot post_snap = observe_snapshot(post.view(), /*line_only=*/true);
+                    const ImageView pm = post_snap.fused_mask.empty() ? post_snap.route.mask.view()
+                                                                      : post_snap.fused_mask.view();
+                    Image fallback_wl;
+                    ImageView ov_mask = pm;
+                    if (ov_mask.empty()) {
+                        fallback_wl = extract_soil_sandwich_white_line(post.view(), {}, ctx_.mapper);
+                        ov_mask = fallback_wl.view();
+                    }
+                    if (!ov_mask.empty()) {
+                        const double ahead_px =
+                            measure_white_line_extent_720(ov_mask, post_snap.route.feet, scale_, 0.0, -1.0);
+                        const double behind_px =
+                            measure_white_line_extent_720(ov_mask, post_snap.route.feet, scale_, 0.0, 1.0);
+                        const double left_px =
+                            measure_white_line_extent_720(ov_mask, post_snap.route.feet, scale_, -1.0, 0.0);
+                        const double right_px =
+                            measure_white_line_extent_720(ov_mask, post_snap.route.feet, scale_, 1.0, 0.0);
+                        const bool opposite_branch = (init_sign > 0 ? left_px : right_px) >= 55.0;
+                        const bool expected_back_branch = (init_sign > 0 ? right_px : left_px) >= 55.0;
+                        if (looks_like_corner_180_overshoot(
+                                ahead_px, behind_px, opposite_branch, expected_back_branch, init_sign)) {
+                            detail::emit_warn(
+                                ctx_,
+                                cfg_.task_label + "：闭环拐角检测到疑似 180° 过冲，自动反向纠偏 90°");
+                            yaw_cal_.reset();
+                            (void)turn_quarter_closed_loop(
+                                ctx_, joy_, -init_sign, yaw_cal_, skew_fn_4fold, {},
+                                /*pitch_restore=*/false);
+                            wait(0.14);
+                            if (Image re_post = capture(); !re_post.empty()) {
+                                post = std::move(re_post);
+                                post_snap = observe_snapshot(post.view(), /*line_only=*/true);
+                            }
+                        }
+                    }
+                    (void)try_fine_vertical_align(post, post_snap, /*max_iters=*/3, "转角后");
+                    final_up_px = post_snap.up_px;
+                    final_status = static_cast<int>(post_snap.route.status);
+                    if (const auto sk = measure_line_skew_deg(post_snap, post.view()); sk.has_value()) {
+                        final_rem_deg = static_cast<int>(std::lround(*sk));
+                    }
+                }
+            }
+            ++corner_turns_;
+            stall_guard_.mark_non_cruise_event();
+            const double eff_ppd = yaw_cal_.px_per_deg().value_or(
+                1.0 / std::max(0.05, joy_.effective_deg_per_camera_px720()));
+            detail::emit_info(
+                ctx_,
+                cfg_.task_label + "：闭环拐角转镜完成（初角=" +
+                    std::to_string(static_cast<int>(std::lround(initial_turn_deg))) +
+                    "°，转后状态=" + std::to_string(final_status) +
+                    " 前臂=" + std::to_string(final_up_px) +
+                    " 残余偏角=" + std::to_string(final_rem_deg) +
+                    "° 标定ppd=" + std::to_string(static_cast<int>(std::lround(eff_ppd * 10.0)) / 10) +
+                    "." + std::to_string(std::abs(static_cast<int>(std::lround(eff_ppd * 10.0))) % 10) +
+                    "px/°）");
+            return;
+        }
+
+        // 非 90° 缓弯/斜角转镜：按无死区标定灵敏度分块直推 + 前向锥补齐 + 闭环垂直精调。
+        if (std::isfinite(initial_turn_deg) && std::abs(initial_turn_deg) >= cfg_.align_trigger_deg) {
+            const double ppd = yaw_cal_.px_per_deg().value_or(
+                1.0 / std::max(0.05, joy_.effective_deg_per_camera_px720()));
+            SegmentedYawConfig seg_cfg{};
+            seg_cfg.max_seg_px = 220.0;
+            seg_cfg.min_rem_px = 0.5;
+            seg_cfg.steps = 6;
+            seg_cfg.step_dt_s = 0.018;
+            seg_cfg.inter_seg_wait_s = 0.055;
+            seg_cfg.wait_after_last = true;
+            seg_cfg.release_before = true;
+            seg_cfg.release_reason = TouchReleaseReason::SharpTurn;
+            seg_cfg.stop_on_drag_fail = false;
+            (void)drag_yaw_segmented(
+                joy_, initial_turn_deg * ppd, seg_cfg,
+                [this]() { return stopped(); },
+                [this](double s) { wait(s); });
+            heading_ = kUpHeadingRad;
+            wait(0.16);
+            if (!stopped()) {
+                if (Image post = capture(); !post.empty()) {
+                    WhiteLineSnapshot post_snap = observe_snapshot(post.view(), /*line_only=*/true);
+                    const ImageView pm = post_snap.fused_mask.empty() ? post_snap.route.mask.view()
+                                                                      : post_snap.fused_mask.view();
+                    if (!pm.empty()) {
+                        const auto [fwd_deg, fwd_px] = find_best_arm_deg(
+                            pm, post_snap.route.feet, scale_, kForwardCone75AnglesDeg, init_sign);
+                        if (fwd_px >= 24 && std::abs(fwd_deg) > 42.0) {
+                            (void)drag_yaw_segmented(
+                                joy_, fwd_deg * 0.85 * ppd, seg_cfg,
+                                [this]() { return stopped(); },
+                                [this](double s) { wait(s); });
+                            wait(0.16);
+                            if (Image re_post = capture(); !re_post.empty()) {
+                                post = std::move(re_post);
+                                post_snap = observe_snapshot(post.view(), /*line_only=*/true);
+                            }
+                        }
+                    }
+                    (void)try_fine_vertical_align(post, post_snap, /*max_iters=*/4, "弯道转镜后");
+                    final_up_px = post_snap.up_px;
+                    final_status = static_cast<int>(post_snap.route.status);
+                    if (const auto sk = measure_line_skew_deg(post_snap, post.view()); sk.has_value()) {
+                        final_rem_deg = static_cast<int>(std::lround(*sk));
+                    }
+                }
+            }
+            ++corner_turns_;
+            stall_guard_.mark_non_cruise_event();
+            detail::emit_info(
+                ctx_,
+                cfg_.task_label + "：弯道闭环转镜完成（初角=" +
+                    std::to_string(static_cast<int>(std::lround(initial_turn_deg))) +
+                    "°，转后状态=" + std::to_string(final_status) +
+                    " 前臂=" + std::to_string(final_up_px) +
+                    " 残余偏角=" + std::to_string(final_rem_deg) + "°）");
+            return;
+        }
+    }
+
     for (int iter = 0; iter < 3 && !stopped(); ++iter) {
         if (!std::isfinite(turn_deg) || std::abs(turn_deg) < 15.0) break;
         drag_yaw_calibrated(turn_deg);
@@ -346,6 +489,18 @@ void WhiteLineNavigator::rotate_camera_to_vertical(double initial_turn_deg) {
     }
     ++corner_turns_;
     stall_guard_.mark_non_cruise_event();
+    if (cfg_.strict_vertical_align && !stopped()) {
+        if (Image post = capture(); !post.empty()) {
+            WhiteLineSnapshot post_snap = observe_snapshot(post.view(), /*line_only=*/true);
+            if (try_fine_vertical_align(post, post_snap, /*max_iters=*/3, "转角后")) {
+                final_up_px = post_snap.up_px;
+                final_status = static_cast<int>(post_snap.route.status);
+                if (const auto sk = measure_line_skew_deg(post_snap, post.view()); sk.has_value()) {
+                    final_rem_deg = static_cast<int>(std::lround(*sk));
+                }
+            }
+        }
+    }
     const int k_x100 = static_cast<int>(std::lround(adaptive_yaw_px_per_deg_ * 100.0));
     detail::emit_info(
         ctx_,
@@ -360,11 +515,30 @@ void WhiteLineNavigator::rotate_camera_to_vertical(double initial_turn_deg) {
 }
 
 void WhiteLineNavigator::rotate_camera_180() {
-    drag_yaw_calibrated(180.0);
+    if (cfg_.strict_vertical_align && !stopped()) {
+        auto skew_fn_4fold = [this](const ImageView& fv) -> std::optional<double> {
+            const auto probe_snap = observe_snapshot(fv, /*line_only=*/true);
+            if (probe_snap.has_rail_angle && probe_snap.leg_rows >= 40) {
+                return probe_snap.rail_heading_err_deg;
+            }
+            return estimate_route_yaw_deg(fv, ctx_.mapper, /*clock_free=*/true);
+        };
+        joy_.release_all();
+        (void)turn_quarter_closed_loop(
+            ctx_, joy_, 2, yaw_cal_, skew_fn_4fold, {}, /*pitch_restore=*/false);
+    } else {
+        drag_yaw_calibrated(180.0);
+    }
     wait(0.18);
     heading_ = kUpHeadingRad;
     ++uturns_;
     stall_guard_.mark_non_cruise_event();
+    if (cfg_.strict_vertical_align && !stopped()) {
+        if (Image post = capture(); !post.empty()) {
+            WhiteLineSnapshot post_snap = observe_snapshot(post.view(), /*line_only=*/true);
+            (void)try_fine_vertical_align(post, post_snap, /*max_iters=*/3, "掉头后");
+        }
+    }
     if (hooks_ != nullptr) {
         hooks_->on_corner_turned(2);
     }
@@ -458,6 +632,9 @@ bool WhiteLineNavigator::run_startup_align(Image& frame, WhiteLineSnapshot& snap
             frame = std::move(post);
             snap = observe_snapshot(frame.view(), /*line_only=*/true);
             (void)try_startup_recenter_off_line(frame, snap, "启动转角后", /*log_offset=*/false);
+            if (cfg_.strict_vertical_align) {
+                (void)try_fine_vertical_align(frame, snap, /*max_iters=*/4, "起步转角后");
+            }
         }
         stall_guard_.mark_non_cruise_event();
         return true;
@@ -524,8 +701,10 @@ bool WhiteLineNavigator::run_startup_align(Image& frame, WhiteLineSnapshot& snap
         }
     }
 
-    // 4. 默认 12 扇区罗盘对齐兜底（仅当业务钩子未接管 custom_align 时启用）。
-    if (!custom_align.has_value() && cfg_.allow_corner_turns) {
+    // 4. 默认 12 扇区罗盘对齐兜底（仅当业务钩子未接管 custom_align 且起步尚无正前主腿时启用，
+    //    防止已基本对正但正前/身后对称满长时被排在首位的 -180° 抢平局误倒转 180°）。
+    if (!has_aligned_startup_leg(snap, cfg_.dead_end_up_max_px) &&
+        !custom_align.has_value() && cfg_.allow_corner_turns) {
         const int pref = hooks_ ? hooks_->preferred_turn_sign() : 0;
         const ImageView am = snap.fused_mask.empty() ? snap.route.mask.view() : snap.fused_mask.view();
         const auto [best_deg, best_px] =
@@ -546,7 +725,91 @@ bool WhiteLineNavigator::run_startup_align(Image& frame, WhiteLineSnapshot& snap
             return true;
         }
     }
+
+    // 5. 严格垂直回正模式兜底：起步白线处于 7°..46° 中小倾斜区间时，直接闭环转正至正上方 12 点 ±align_tol_deg。
+    if (cfg_.strict_vertical_align &&
+        try_fine_vertical_align(frame, snap, /*max_iters=*/4, "起步")) {
+        return true;
+    }
     return false;
+}
+
+std::optional<double> WhiteLineNavigator::measure_line_skew_deg(const WhiteLineSnapshot& snap,
+                                                                const ImageView& frame) const {
+    if (snap.has_rail_angle && snap.leg_rows >= 40) {
+        return snap.rail_heading_err_deg;
+    }
+    // 脱离竖直 RANSAC 斜率窗（>21.8°）时优先取无历史平滑滞后的瞬时 4 折路网偏角，缺测时回退局部航向偏角。
+    if (!frame.empty()) {
+        if (const auto est = estimate_route_yaw_deg(frame, ctx_.mapper, /*clock_free=*/true);
+            est.has_value() && std::isfinite(*est)) {
+            return *est;
+        }
+    }
+    if (snap.route.status == RouteStatus::Follow && snap.up_px >= 20 &&
+        std::abs(snap.heading_err_deg) <= 48.0) {
+        return snap.heading_err_deg;
+    }
+    if (snap.route.status == RouteStatus::Follow && std::abs(snap.heading_err_deg) <= 48.0) {
+        return snap.heading_err_deg;
+    }
+    return std::nullopt;
+}
+
+bool WhiteLineNavigator::try_fine_vertical_align(Image& frame,
+                                                 WhiteLineSnapshot& snap,
+                                                 int max_iters,
+                                                 std::string_view phase_label) {
+    if (!cfg_.strict_vertical_align || !cfg_.allow_corner_turns || stopped() || frame.empty()) {
+        return false;
+    }
+    const auto init_skew = measure_line_skew_deg(snap, frame.view());
+    if (!init_skew.has_value() || !std::isfinite(*init_skew)) {
+        return false;
+    }
+    const double abs_init = std::abs(*init_skew);
+    if (abs_init < cfg_.align_trigger_deg || abs_init > 46.0) {
+        return false;
+    }
+    detail::emit_info(
+        ctx_,
+        cfg_.task_label + "：" + std::string(phase_label) + "检测到白线倾斜 " +
+            std::to_string(static_cast<int>(std::lround(*init_skew))) +
+            "°，闭环转正视角至屏幕正上方……");
+    joy_.release_all();
+    auto skew_fn = [this](const ImageView& fv) -> std::optional<double> {
+        const auto probe_snap = observe_snapshot(fv, /*line_only=*/true);
+        return measure_line_skew_deg(probe_snap, fv);
+    };
+    (void)align_camera_to_line_closed_loop(
+        ctx_, joy_, yaw_cal_, skew_fn, std::max(1, max_iters), cfg_.align_tol_deg, {},
+        /*pitch_restore=*/false);
+    heading_ = kUpHeadingRad;
+    stall_guard_.mark_non_cruise_event();
+    last_fine_align_s_ = now();
+    fine_align_tilt_frames_ = 0;
+    fine_align_tilt_sign_ = 0;
+
+    if (Image refreshed = capture(); !refreshed.empty()) {
+        frame = std::move(refreshed);
+        snap = observe_snapshot(frame.view(), /*line_only=*/false);
+        const auto post_skew = measure_line_skew_deg(snap, frame.view());
+        const double post_abs =
+            (post_skew.has_value() && std::isfinite(*post_skew)) ? std::abs(*post_skew) : abs_init;
+        if (post_abs <= cfg_.align_tol_deg + 1.5 || (abs_init - post_abs) >= 2.5) {
+            fine_align_fail_streak_ = 0;
+        } else {
+            ++fine_align_fail_streak_;
+        }
+        PETIT_DBG_LOG(ctx_, "[WHITELINE] fine_align phase=" + std::string(phase_label) +
+                                " before=" + std::to_string(static_cast<int>(std::lround(*init_skew))) +
+                                " after=" +
+                                (post_skew.has_value()
+                                     ? std::to_string(static_cast<int>(std::lround(*post_skew)))
+                                     : std::string("na")) +
+                                " fail_streak=" + std::to_string(fine_align_fail_streak_));
+    }
+    return true;
 }
 
 bool WhiteLineNavigator::try_diagonal_yaw_recovery(Image& frame, WhiteLineSnapshot& snap) {
@@ -583,11 +846,7 @@ bool WhiteLineNavigator::try_diagonal_yaw_recovery(Image& frame, WhiteLineSnapsh
     joy_.release_all();
     auto skew_fn = [this](const ImageView& fv) -> std::optional<double> {
         const auto probe_snap = observe_snapshot(fv, /*line_only=*/true);
-        const int p_rows = std::max(probe_snap.leg_rows, probe_snap.route.leg_rows);
-        if (probe_snap.route.status == RouteStatus::Follow && p_rows >= kLineSkewMinRows) {
-            return probe_snap.heading_err_deg;
-        }
-        return estimate_route_yaw_deg(fv, ctx_.mapper, /*clock_free=*/true);
+        return measure_line_skew_deg(probe_snap, fv);
     };
     (void)align_camera_to_line_closed_loop(
         ctx_, joy_, yaw_cal_, skew_fn, kLineYawRecoveryMaxIters, kYawAlignTolDeg, {}, /*pitch_restore=*/false);
@@ -642,7 +901,7 @@ void WhiteLineNavigator::load_hot_reload_tuning() {
                 apply_white_line_tuning_profile(prof->white_line, cfg_);
                 stall_guard_ = SlidingWindowStallGuard(cfg_.stall_cfg);
             }
-        } else {
+        } else if (cfg_.profile_rel_path == "task_profiles/fishing.json") {
             if (const auto prof = load_fishing_tuning_profile(ctx_.resolver); prof != nullptr && prof->has_data) {
                 const WhiteLineTuningProfile& wl =
                     (cfg_.profile_section == "pond_white_line") ? prof->pond_white_line : prof->white_line;

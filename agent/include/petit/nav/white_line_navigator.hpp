@@ -128,6 +128,8 @@ struct WhiteLineGeometryMetrics {
     double lateral_offset_720 = 0.0;
     double ahead_px_720 = 0.0;
     double behind_px_720 = 0.0;
+    bool has_rail_angle = false;
+    double rail_heading_err_deg = 0.0; // 与 heading_err_deg 同号：顶部偏左为负（需左转镜 dx<0），偏右为正
     bool has_near_branch = false;
     int near_branch_side = 0;         // -1 西/左，+1 东/右
     double near_branch_dy_720 = 0.0;
@@ -155,6 +157,8 @@ struct WhiteLineSnapshot {
     double behind_px_720 = 0.0;   // 沿主腿向后可见延伸距离（720p px）
     std::optional<double> rail_x_720;
     double lateral_offset_720 = 0.0;
+    bool has_rail_angle = false;
+    double rail_heading_err_deg = 0.0; // 竖直主腿全局线性拟合偏角（度，与人物横向偏移解耦）
     bool has_near_branch = false;
     int near_branch_side = 0;
     double near_branch_dy_720 = 0.0;
@@ -199,6 +203,11 @@ struct WhiteLineNavConfig {
     std::string profile_section = "white_line";
     bool explicit_dead_end_mode = false;
     bool explicit_max_steps = false;
+    // 严格垂直回正模式（砍树开启）：消除 8°..52° 视角倾斜死区，使起步/转角后/巡线中白线锁定在正上方 ±align_tol_deg 内。
+    bool strict_vertical_align = false;
+    double align_trigger_deg = 7.0;
+    double align_tol_deg = 3.5;
+    double align_cooldown_s = 2.5;
 };
 
 enum class HookDecision {
@@ -367,6 +376,12 @@ private:
                                        bool log_offset);
     bool run_startup_align(Image& frame, WhiteLineSnapshot& snap);
     bool try_diagonal_yaw_recovery(Image& frame, WhiteLineSnapshot& snap);
+    [[nodiscard]] std::optional<double> measure_line_skew_deg(const WhiteLineSnapshot& snap,
+                                                              const ImageView& frame) const;
+    bool try_fine_vertical_align(Image& frame,
+                                 WhiteLineSnapshot& snap,
+                                 int max_iters,
+                                 std::string_view phase_label);
     void rotate_camera_to_vertical(double initial_turn_deg);
     void rotate_camera_180();
     bool advance_step_or_cruise(const LineObservation& step_route, bool force_step = false);
@@ -409,6 +424,10 @@ private:
     double adaptive_yaw_px_per_deg_ = 1.05;
     int adaptive_yaw_samples_ = 0;
     int diag_yaw_recoveries_ = 0;
+    double last_fine_align_s_ = -1e9;
+    int fine_align_tilt_frames_ = 0;
+    int fine_align_tilt_sign_ = 0;
+    int fine_align_fail_streak_ = 0;
     WhiteLineNavState state_ = WhiteLineNavState::AlignStart;
     CornerTurnGate corner_gate_{};
     SlidingWindowStallGuard stall_guard_;

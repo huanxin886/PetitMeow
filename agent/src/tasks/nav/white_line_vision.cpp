@@ -677,16 +677,44 @@ WhiteLineGeometryMetrics analyze_white_line_geometry(const ImageView& line_mask,
             out.lateral_offset_720 = (best_a - static_cast<double>(feet.x)) * inv_scale;
             int min_y = h;
             int max_y = -1;
+            double sum_y = 0.0;
+            double sum_x = 0.0;
+            int inlier_n = 0;
             for (const auto& pt : row_pts) {
                 const double pred_x = best_a + best_b * (static_cast<double>(pt.first - feet.y));
                 if (std::abs(pt.second - pred_x) <= inlier_tol) {
                     min_y = std::min(min_y, pt.first);
                     max_y = std::max(max_y, pt.first);
+                    sum_y += static_cast<double>(pt.first);
+                    sum_x += pt.second;
+                    ++inlier_n;
                 }
             }
             if (min_y <= max_y) {
                 out.ahead_px_720 = std::max(0.0, static_cast<double>(feet.y - min_y) * inv_scale);
                 out.behind_px_720 = std::max(0.0, static_cast<double>(max_y - feet.y) * inv_scale);
+                // 对所有内点执行最小二乘精修斜率 dx/dy，消除 2 点 RANSAC 量化误差，输出与横向偏移解耦的纯视角偏角。
+                const double y_span_720 = static_cast<double>(max_y - min_y) * inv_scale;
+                if (inlier_n >= 14 && y_span_720 >= 40.0) {
+                    const double mean_y = sum_y / static_cast<double>(inlier_n);
+                    const double mean_x = sum_x / static_cast<double>(inlier_n);
+                    double s_yy = 0.0;
+                    double s_yx = 0.0;
+                    for (const auto& pt : row_pts) {
+                        const double pred_x = best_a + best_b * (static_cast<double>(pt.first - feet.y));
+                        if (std::abs(pt.second - pred_x) <= inlier_tol) {
+                            const double dy = static_cast<double>(pt.first) - mean_y;
+                            const double dx = pt.second - mean_x;
+                            s_yy += dy * dy;
+                            s_yx += dy * dx;
+                        }
+                    }
+                    if (s_yy > 1e-6) {
+                        const double fit_b = std::clamp(s_yx / s_yy, -0.55, 0.55);
+                        out.has_rail_angle = true;
+                        out.rail_heading_err_deg = -std::atan(fit_b) * (180.0 / kPi);
+                    }
+                }
             }
         }
     }
@@ -734,6 +762,8 @@ void populate_white_line_snapshot_arms(WhiteLineSnapshot& snap, double scale) {
         snap.behind_px_720 = geom.behind_px_720;
         snap.rail_x_720 = geom.rail_x_720;
         snap.lateral_offset_720 = geom.lateral_offset_720;
+        snap.has_rail_angle = geom.has_rail_angle;
+        snap.rail_heading_err_deg = geom.rail_heading_err_deg;
         snap.has_near_branch = geom.has_near_branch;
         snap.near_branch_side = geom.near_branch_side;
         snap.near_branch_dy_720 = geom.near_branch_dy_720;

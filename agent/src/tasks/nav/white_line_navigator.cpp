@@ -40,6 +40,30 @@ std::optional<WhiteLineRunStats> WhiteLineNavigator::execute_corner_turn(
     detail::emit_info(ctx_, std::string(log_msg));
     rotate_camera_to_vertical(turn_deg);
     corner_gate_.record_turn(turn_sign, now(), forward_steps_, std::abs(turn_deg));
+    // 严格模式下转角完成后立即检查新白线横向偏移，若因进弯惯性偏离新线中心 >22px 且新段前向白线清晰则就地横移回中
+    // （转角顶点处旧来路仍会呈现水平分支，因此不再用 has_near_branch 拦截转后回中，改用 ahead_px_720 >= 60 判定新段有效）。
+    if (cfg_.strict_vertical_align && !stopped()) {
+        for (int rc = 0; rc < 2 && !stopped(); ++rc) {
+            Image post = capture();
+            if (post.empty()) break;
+            const WhiteLineSnapshot post_snap = observe_snapshot(post.view(), /*line_only=*/true);
+            if (!post_snap.rail_x_720.has_value() || post_snap.leg_rows < 30 ||
+                post_snap.ahead_px_720 < 60.0) {
+                break;
+            }
+            const double lat = post_snap.lateral_offset_720;
+            if (std::abs(lat) <= 22.0 || std::abs(lat) > 165.0) {
+                break;
+            }
+            const double move_ang = (lat > 0.0) ? 0.0 : kPi;
+            const double dur = std::clamp(0.14 + std::max(0.0, std::abs(lat) - 8.0) / 480.0, 0.16, 0.34);
+            if (!joy_.step_move(move_ang, 0.78, dur, /*release_after=*/true)) {
+                break;
+            }
+            joy_.release_all();
+            wait(0.08);
+        }
+    }
     if (hooks_ != nullptr && turn_sign != 0) {
         const int q_turns = (std::abs(turn_deg) >= 135.0) ? (turn_sign * 2) : turn_sign;
         hooks_->on_corner_turned(q_turns);
@@ -223,7 +247,8 @@ WhiteLineRunStats WhiteLineNavigator::run() {
         }
 
         // 在本帧只读感知期间绑定单帧缓存；启动探测与丢线/回退复核控制帧走 line_only 跳过 chop_tile_seg。
-        const bool startup_probe = (!moved && live_runtime && !startup_aligned);
+        const bool startup_probe =
+            (!moved && (live_runtime || cfg_.strict_vertical_align) && !startup_aligned);
         const bool control_probe = (lost > 0 || overshoot_back_steps > 0);
         const bool can_upgrade_line_only =
             (hooks_ != nullptr) ? hooks_->has_distinct_line_only_observe() : cfg_.wood_stations;
@@ -238,9 +263,15 @@ WhiteLineRunStats WhiteLineNavigator::run() {
             snap.rail_x_720.has_value() &&
             std::abs(snap.lateral_offset_720) > 70.0 &&
             std::abs(snap.lateral_offset_720) <= 170.0;
+        const bool strict_skew_start =
+            cfg_.strict_vertical_align &&
+            ((snap.has_rail_angle && snap.leg_rows >= 40 &&
+              std::abs(snap.rail_heading_err_deg) >= cfg_.align_trigger_deg) ||
+             (snap.route.status == RouteStatus::Follow &&
+              std::abs(snap.heading_err_deg) >= cfg_.align_trigger_deg));
         if (startup_probe &&
             (snap.route.status == RouteStatus::Lost || snap.route.status == RouteStatus::End ||
-             off_line_start ||
+             off_line_start || strict_skew_start ||
              (snap.route.status == RouteStatus::Follow && std::abs(snap.heading_err_deg) >= 38.0))) {
             state_ = WhiteLineNavState::AlignStart;
             startup_aligned = true;
@@ -267,6 +298,56 @@ WhiteLineRunStats WhiteLineNavigator::run() {
         if (try_diagonal_yaw_recovery(frame, snap)) {
             prev_frame = {};
             lost = 0;
+        }
+
+        // 严格垂直回正模式（巡线直道 + 缓弯平滑跟随）：
+        // 1) 直道全局主腿倾斜 >= align_trigger_deg（默认 7°）且避开分支；
+        // 2) 缓弯/弧线（>21.8° 脱离竖直 RANSAC 或偏角 >= 12°..46°）主动平滑转镜跟随弯道，保持前方白线 12 点正上方。
+        if (cfg_.strict_vertical_align && cfg_.allow_corner_turns && !stopped() &&
+            snap.route.status == RouteStatus::Follow && !snap.has_near_branch &&
+            snap.left_px < cfg_.corner_arm_min_px && snap.right_px < cfg_.corner_arm_min_px) {
+            // 注意：不可用窄扇区正上臂 up_px 做门槛——白线倾斜 >= 20° 时正上臂会自然掉到 0，
+            // 恰恰最需要转镜回正；改用主腿行数 leg_rows / 有效白线像素 line_px 判真白线即可。
+            const bool straight_drift =
+                snap.has_rail_angle && snap.leg_rows >= 50 &&
+                std::abs(snap.rail_heading_err_deg) >= cfg_.align_trigger_deg;
+            std::optional<double> bend_skew;
+            if (!straight_drift && !corner_gate_.in_cooldown(now()) &&
+                std::max(snap.line_px, snap.route.line_px) >= 200) {
+                bend_skew = measure_line_skew_deg(snap, frame.view());
+            }
+            const bool curved_bend =
+                !straight_drift && bend_skew.has_value() && std::isfinite(*bend_skew) &&
+                std::abs(*bend_skew) >= std::max(cfg_.align_trigger_deg, 12.0) &&
+                std::abs(*bend_skew) <= 46.0;
+            const double skew = straight_drift ? snap.rail_heading_err_deg
+                                               : (curved_bend ? *bend_skew : 0.0);
+            const double eff_cooldown = (fine_align_fail_streak_ >= 2)
+                                            ? std::max(15.0, cfg_.align_cooldown_s * 6.0)
+                                            : cfg_.align_cooldown_s;
+            if ((straight_drift || curved_bend) &&
+                (now() - last_fine_align_s_) >= eff_cooldown) {
+                const int sgn = (skew >= 0.0) ? 1 : -1;
+                if (sgn == fine_align_tilt_sign_) {
+                    ++fine_align_tilt_frames_;
+                } else {
+                    fine_align_tilt_sign_ = sgn;
+                    fine_align_tilt_frames_ = 1;
+                }
+                if (fine_align_tilt_frames_ >= 2) {
+                    const std::string_view phase = curved_bend ? "弯道跟随" : "巡线中";
+                    if (try_fine_vertical_align(frame, snap, curved_bend ? 4 : 3, phase)) {
+                        prev_frame = {};
+                        lost = 0;
+                    }
+                }
+            } else {
+                fine_align_tilt_frames_ = 0;
+                fine_align_tilt_sign_ = 0;
+            }
+        } else {
+            fine_align_tilt_frames_ = 0;
+            fine_align_tilt_sign_ = 0;
         }
         const auto& route = snap.route;
 
@@ -347,7 +428,7 @@ WhiteLineRunStats WhiteLineNavigator::run() {
                     const bool forward_still_straight =
                         (side_arm_sign == 0 && snap.up_px >= cfg_.up_straight_guard_px &&
                          snap.up_px * 2 >= turn_px);
-                    const bool bounce_blocked = is_turn_blocked(sign, /*check_repeat_spot=*/false);
+                    const bool bounce_blocked = is_turn_blocked(sign, /*check_repeat_spot=*/true);
 
                     if (!forward_still_straight && !bounce_blocked) {
                         if (sign == corner_confirm_sign) {
@@ -433,10 +514,14 @@ WhiteLineRunStats WhiteLineNavigator::run() {
                 step_route.heading = kUpHeadingRad;
             }
 
-            // 接近拐角/尽头（前臂明显缩短 < 240px）或业务钩子请求慢步（如接近砍树站点）时自动切换为点步减速
+            // 接近拐角/分支/尽头或业务钩子请求慢步（如接近砍树站点）时自动切换为慢速点步减速，防冲过直角顶点
             const bool hook_gentle = (hooks_ != nullptr && hooks_->request_gentle_step());
             const bool approaching_corner =
-                (cfg_.continuous_cruise && snap.up_px < 240) || hook_gentle;
+                snap.has_near_branch ||
+                (snap.up_px < 160 &&
+                 (snap.left_px >= cfg_.corner_arm_min_px || snap.right_px >= cfg_.corner_arm_min_px)) ||
+                (cfg_.continuous_cruise && snap.up_px < 240) ||
+                hook_gentle;
             if (approaching_corner) {
                 step_route.bend = true;
             }
@@ -484,11 +569,19 @@ WhiteLineRunStats WhiteLineNavigator::run() {
         }
 
         // 状态 2b：前方到头或丢失时，检查 90° 左右垂直白线臂（消除 up_px 处于 [guard, dead_end] 的死区）
+        // 若脚旁存在清晰竖直平行白线主腿且无水平近分支，说明角色只是横移偏离白线（例如砍树进站后未完全居中），
+        // 必须跳过 90° 转镜，直接交给下方状态 3 横移回线，严禁把旁侧平行白线误判成直角拐弯而甩偏镜头。
         const ImageView mask_view = snap.fused_mask.empty() ? route.mask.view() : snap.fused_mask.view();
+        const bool parallel_offline_rail =
+            snap.rail_x_720.has_value() &&
+            snap.leg_rows >= 35 &&
+            !snap.has_near_branch &&
+            std::abs(snap.lateral_offset_720) > 30.0 &&
+            std::abs(snap.lateral_offset_720) <= 185.0;
         const bool side_arm_dominant =
             std::max(snap.left_px, snap.right_px) >= std::max(cfg_.corner_arm_min_px * 3, snap.up_px * 4);
         const bool corner_guard_clear = !corner_gate_.in_cooldown(now()) || (snap.up_px < 16);
-        if (cfg_.allow_corner_turns && !mask_view.empty() && corner_guard_clear &&
+        if (cfg_.allow_corner_turns && !mask_view.empty() && corner_guard_clear && !parallel_offline_rail &&
             (snap.up_px < cfg_.up_straight_guard_px || side_arm_dominant)) {
             const int min_arm = std::max(cfg_.corner_arm_min_px, snap.up_px * 2);
             const int pref = hooks_ ? hooks_->preferred_turn_sign() : 0;
@@ -496,7 +589,10 @@ WhiteLineRunStats WhiteLineNavigator::run() {
             const bool bounce_blocked = corner_gate_.is_bounce_blocked(turn_sign, now(), forward_steps_);
             const bool repeat_spot_blocked =
                 corner_gate_.is_repeat_spot_blocked(turn_sign, now(), forward_steps_);
-            if ((bounce_blocked || repeat_spot_blocked) && snap.up_px < 24) {
+            const bool forward_rail_locked =
+                snap.rail_x_720.has_value() && snap.leg_rows >= 35 && snap.ahead_px_720 >= 60.0 &&
+                (!snap.has_rail_angle || std::abs(snap.rail_heading_err_deg) <= 12.0);
+            if ((bounce_blocked || repeat_spot_blocked) && snap.up_px < 24 && !forward_rail_locked) {
                 // 刚完成转弯且尚未走出新一步时，严禁原地再甩 ±90°（反向乒乓或同向连转 360°）；
                 // 优先在前半平面 [-75°, +75°] 寻找真正前向白线补齐残余角度，找不到则落入下方回踩/吸线脱困。
                 const auto [fwd_deg, fwd_px] = find_best_arm_deg(
@@ -555,6 +651,29 @@ WhiteLineRunStats WhiteLineNavigator::run() {
         // 状态 3：Recover —— 起步吸线 / 脱线拉回（砍树末端站点存在 station_side 时避让，防止将角色拖离末端站点）
         const bool allow_startup_reacquire = (!moved && live_runtime);
         const bool block_station_reacquire = (cfg_.wood_stations && route.station_side != 0);
+        if ((moved || allow_startup_reacquire) && !block_station_reacquire &&
+            offtrack_steps < kMaxOfftrackReacquireSteps &&
+            snap.rail_x_720.has_value() && snap.leg_rows >= 30 &&
+            std::abs(snap.lateral_offset_720) > 26.0 && std::abs(snap.lateral_offset_720) <= 185.0) {
+            state_ = WhiteLineNavState::Recover;
+            ++offtrack_steps;
+            lost = 0;
+            stall_guard_.mark_non_cruise_event();
+            const double lat = snap.lateral_offset_720;
+            const double move_ang = (lat > 0.0) ? 0.0 : kPi;
+            const double dur = std::clamp(0.14 + std::max(0.0, std::abs(lat) - 8.0) / 480.0, 0.16, 0.34);
+            prev_frame = frame.clone();
+            if (stopped() || !joy_.step_move(move_ang, 0.78, dur, /*release_after=*/true)) {
+                return finish_timeout_or_err("平行偏线横移回线推杆失败");
+            }
+            if (hooks_ != nullptr) {
+                const auto hr = hooks_->on_recovery_step(lat > 0.0 ? 1 : -1);
+                if (hr.decision == HookDecision::Complete) return finish_ok(hr.reason);
+                if (hr.decision == HookDecision::Abort) return finish_err(hr.reason);
+            }
+            wait(0.08);
+            continue;
+        }
         if ((moved || allow_startup_reacquire) && !block_station_reacquire && !mask_view.empty() &&
             offtrack_steps < kMaxOfftrackReacquireSteps) {
             const int pref = hooks_ ? hooks_->preferred_turn_sign() : 0;
@@ -672,6 +791,12 @@ WhiteLineRunStats WhiteLineNavigator::run() {
                     guide_back_steps = 0;
                     corner_gate_.start_cooldown(now());
                     stall_guard_.mark_non_cruise_event();
+                    if (cfg_.strict_vertical_align && !stopped()) {
+                        if (Image post = capture(); !post.empty()) {
+                            WhiteLineSnapshot post_snap = observe_snapshot(post.view(), /*line_only=*/true);
+                            (void)try_fine_vertical_align(post, post_snap, /*max_iters=*/4, "起步掉头后");
+                        }
+                    }
                     prev_frame = {};
                     continue;
                 }
