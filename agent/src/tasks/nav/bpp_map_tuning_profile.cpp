@@ -117,6 +117,37 @@ void parse_chunk_lattice(TaskProfileView sec, BppChunkLatticeProfile& dst) noexc
     }
 }
 
+void parse_coastal_shoal(TaskProfileView sec, BppCoastalShoalProfile& dst) noexcept {
+    if (!sec.valid()) return;
+    dst.shoal_nav_y_min =
+        static_cast<float>(sec.read_double("shoal_nav_y_min", dst.shoal_nav_y_min, -1.50, -0.10));
+    dst.shoal_deep_sea_inset_cells = static_cast<float>(
+        sec.read_double("shoal_deep_sea_inset_cells", dst.shoal_deep_sea_inset_cells, 0.0, 6.0));
+    dst.shoal_sweep_lane_spacing_cells = static_cast<float>(sec.read_double(
+        "shoal_sweep_lane_spacing_cells", dst.shoal_sweep_lane_spacing_cells, 2.0, 12.0));
+    dst.beach_seaward_offset_px_720 =
+        sec.read_double("beach_seaward_offset_px_720", dst.beach_seaward_offset_px_720, 28.0, 160.0);
+    // 保证靠内陆车道偏移严格大于靠海车道至少 15px，防止热更误填倒挂导致双车道退化重合。
+    const double min_inland = std::max(60.0, dst.beach_seaward_offset_px_720 + 15.0);
+    dst.beach_inland_offset_px_720 = std::max(
+        min_inland,
+        sec.read_double("beach_inland_offset_px_720", dst.beach_inland_offset_px_720, 60.0, 240.0));
+    dst.beach_non_preferred_half_penalty = sec.read_double(
+        "beach_non_preferred_half_penalty", dst.beach_non_preferred_half_penalty, 0.0, 4.0);
+    dst.grass_near_penalty_no_pickup = sec.read_double(
+        "grass_near_penalty_no_pickup", dst.grass_near_penalty_no_pickup, 0.0, 12.0);
+    dst.grass_deep_penalty_no_pickup = std::max(
+        dst.grass_near_penalty_no_pickup,
+        sec.read_double("grass_deep_penalty_no_pickup", dst.grass_deep_penalty_no_pickup, 0.0, 16.0));
+    dst.grass_near_penalty_with_pickup = sec.read_double(
+        "grass_near_penalty_with_pickup", dst.grass_near_penalty_with_pickup, 0.0, 12.0);
+    dst.grass_deep_penalty_with_pickup = std::max(
+        dst.grass_near_penalty_with_pickup,
+        sec.read_double("grass_deep_penalty_with_pickup", dst.grass_deep_penalty_with_pickup, 0.0, 16.0));
+    dst.dock_apron_penalty =
+        sec.read_double("dock_apron_penalty", dst.dock_apron_penalty, 0.0, 12.0);
+}
+
 thread_local const BppMapTuningProfile* g_tl_bpp_map_profile = nullptr;
 thread_local ScopedBppMapTuningProfile* g_tl_bpp_map_top_scope = nullptr;
 
@@ -142,6 +173,7 @@ BppMapTuningProfile BppMapTuningProfile::from_task_profile(const TaskProfile& pr
     parse_fusion_costs(sec.section("fusion_costs"), out.fusion_costs);
     parse_inland_hole_fill(sec.section("inland_hole_fill"), out.inland_hole_fill);
     parse_chunk_lattice(sec.section("chunk_lattice"), out.chunk_lattice);
+    parse_coastal_shoal(sec.section("coastal_shoal"), out.coastal_shoal);
     return out;
 }
 

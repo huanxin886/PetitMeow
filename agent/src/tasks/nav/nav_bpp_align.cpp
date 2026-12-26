@@ -79,7 +79,11 @@ void append_bpp_sidecar_staged(const BppTerrainProbe& bpp,
     }
 
     try {
-        const TerrainZonesData zones = build_terrain_zones_from_fusion(bpp.fusion);
+        const auto& cs = bpp::active_bpp_map_tuning_profile().coastal_shoal;
+        ShoalExtractConfig shoal_cfg{};
+        shoal_cfg.shoal_nav_y_min = cs.shoal_nav_y_min;
+        shoal_cfg.deep_sea_inset_cells = cs.shoal_deep_sea_inset_cells;
+        const TerrainZonesData zones = build_terrain_zones_from_fusion(bpp.fusion, shoal_cfg);
         if (!zones.empty() && zones.width == grid.width && zones.height == grid.height) {
             auto tz_bytes = encode_terrain_zones_bin(zones, true);
             if (tz_bytes.ok()) {

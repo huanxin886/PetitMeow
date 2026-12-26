@@ -58,6 +58,19 @@
       "sea_thr_max": 30.0,
       "dry_iou_weight": 0.88,
       "nondeep_iou_weight": 0.12
+    },
+    "coastal_shoal": {
+      "shoal_nav_y_min": -0.58,
+      "shoal_deep_sea_inset_cells": 2.0,
+      "shoal_sweep_lane_spacing_cells": 5.5,
+      "beach_seaward_offset_px_720": 50.0,
+      "beach_inland_offset_px_720": 135.0,
+      "beach_non_preferred_half_penalty": 0.6,
+      "grass_near_penalty_no_pickup": 2.2,
+      "grass_deep_penalty_no_pickup": 4.0,
+      "grass_near_penalty_with_pickup": 1.8,
+      "grass_deep_penalty_with_pickup": 3.8,
+      "dock_apron_penalty": 4.0
     }
   }
 }

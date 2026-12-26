@@ -264,6 +264,98 @@ PETIT_TEST(H2RepoWoodcuttingAndNavProfilesMatchDefaults) {
     EXPECT_TRUE(near_eq(nav->chunk_lattice.dry_iou_weight, 0.88));
     EXPECT_TRUE(near_eq(nav->chunk_lattice.nondeep_iou_weight, 0.12));
     EXPECT_TRUE(near_eq(nav->chunk_lattice.dry_iou_weight + nav->chunk_lattice.nondeep_iou_weight, 1.0));
+
+    // 2b. 验证 nav.json 新增赶海真浅滩与沙滩车道偏置默认值与设计规格 100% 一致。
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.shoal_nav_y_min, -0.58));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.shoal_deep_sea_inset_cells, 2.0));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.shoal_sweep_lane_spacing_cells, 5.5));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.beach_seaward_offset_px_720, 50.0));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.beach_inland_offset_px_720, 135.0));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.beach_non_preferred_half_penalty, 0.6));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.grass_near_penalty_no_pickup, 2.2));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.grass_deep_penalty_no_pickup, 4.0));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.grass_near_penalty_with_pickup, 1.8));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.grass_deep_penalty_with_pickup, 3.8));
+    EXPECT_TRUE(near_eq(nav->coastal_shoal.dock_apron_penalty, 4.0));
+}
+
+PETIT_TEST(H2CoastalShoalHotfixParsingBoundsAndInvariants) {
+    using namespace petit;
+    using namespace petit::common;
+    using namespace petit::nav::bpp;
+
+    ScopedTempDir tmp("coastal_shoal_hotfix");
+    const fs::path pi_root = tmp.dir / "pi";
+    const fs::path base_file = pi_root / "resource/data/task_profiles/nav.json";
+    const fs::path hotfix_file = pi_root / "hotfix/resource/data/task_profiles/nav.json";
+
+    write_text_file(pi_root / "interface.json", R"({"interface_version":2})");
+    write_text_file(base_file, R"({
+        "schema_version": 1,
+        "bpp_map_rebuild": {
+            "coastal_shoal": {
+                "shoal_nav_y_min": -0.58,
+                "shoal_deep_sea_inset_cells": 2.0,
+                "shoal_sweep_lane_spacing_cells": 5.5,
+                "beach_seaward_offset_px_720": 50.0,
+                "beach_inland_offset_px_720": 135.0
+            }
+        }
+    })");
+    // 热更层注入越界值与倒挂值（inland < seaward、grass_deep < grass_near），验证严格安全钳制与单调不变量。
+    write_text_file(hotfix_file, R"({
+        "bpp_map_rebuild": {
+            "coastal_shoal": {
+                "shoal_nav_y_min": -5.0,
+                "shoal_deep_sea_inset_cells": 99.0,
+                "shoal_sweep_lane_spacing_cells": 0.5,
+                "beach_seaward_offset_px_720": 120.0,
+                "beach_inland_offset_px_720": 80.0,
+                "beach_non_preferred_half_penalty": -1.0,
+                "grass_near_penalty_no_pickup": 6.0,
+                "grass_deep_penalty_no_pickup": 2.0,
+                "grass_near_penalty_with_pickup": 5.0,
+                "grass_deep_penalty_with_pickup": 1.0,
+                "dock_apron_penalty": 25.0
+            }
+        }
+    })");
+
+    const ResourceResolver rr = ResourceResolver::from_pi_resource_json(pi_root, R"({"path":["./resource"]})");
+    const auto clamped = load_bpp_map_tuning_profile(&rr);
+    EXPECT_TRUE(clamped != nullptr);
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.shoal_nav_y_min, -1.50));
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.shoal_deep_sea_inset_cells, 6.0));
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.shoal_sweep_lane_spacing_cells, 2.0));
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.beach_seaward_offset_px_720, 120.0));
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.beach_inland_offset_px_720, 135.0)); // >= seaward + 15
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.beach_non_preferred_half_penalty, 0.0));
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.grass_near_penalty_no_pickup, 6.0));
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.grass_deep_penalty_no_pickup, 6.0)); // >= near
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.grass_near_penalty_with_pickup, 5.0));
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.grass_deep_penalty_with_pickup, 5.0)); // >= near
+    EXPECT_TRUE(near_eq(clamped->coastal_shoal.dock_apron_penalty, 12.0));
+
+    // 热更回合法定制值（如真机微调水深 -0.48m、内缩 2.5 格、间距 4.8 格），验证指纹失效后即时生效。
+    write_text_file(hotfix_file, R"({
+        "bpp_map_rebuild": {
+            "coastal_shoal": {
+                "shoal_nav_y_min": -0.48,
+                "shoal_deep_sea_inset_cells": 2.5,
+                "shoal_sweep_lane_spacing_cells": 4.8,
+                "beach_seaward_offset_px_720": 45.0,
+                "beach_inland_offset_px_720": 145.0
+            }
+        },
+        "_rev": "shoal_v2"
+    })");
+    const auto tuned = load_bpp_map_tuning_profile(&rr);
+    EXPECT_TRUE(tuned != nullptr);
+    EXPECT_TRUE(near_eq(tuned->coastal_shoal.shoal_nav_y_min, -0.48));
+    EXPECT_TRUE(near_eq(tuned->coastal_shoal.shoal_deep_sea_inset_cells, 2.5));
+    EXPECT_TRUE(near_eq(tuned->coastal_shoal.shoal_sweep_lane_spacing_cells, 4.8));
+    EXPECT_TRUE(near_eq(tuned->coastal_shoal.beach_seaward_offset_px_720, 45.0));
+    EXPECT_TRUE(near_eq(tuned->coastal_shoal.beach_inland_offset_px_720, 145.0));
 }
 
 PETIT_TEST(H2WoodcuttingProfileHotReloadClampingAndRuntimeHooks) {

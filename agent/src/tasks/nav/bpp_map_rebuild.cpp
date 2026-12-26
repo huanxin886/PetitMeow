@@ -603,7 +603,11 @@ Result<bool> save_terrain_only_island(const fs::path& island_dir,
     } else {
         stale.emplace_back("soft_cost.bin");
     }
-    const TerrainZonesData zones = build_terrain_zones_from_fusion(fusion);
+    const auto& cs = active_bpp_map_tuning_profile().coastal_shoal;
+    ShoalExtractConfig shoal_cfg{};
+    shoal_cfg.shoal_nav_y_min = cs.shoal_nav_y_min;
+    shoal_cfg.deep_sea_inset_cells = cs.shoal_deep_sea_inset_cells;
+    const TerrainZonesData zones = build_terrain_zones_from_fusion(fusion, shoal_cfg);
     if (!zones.empty() && zones.width == terrain_grid.width && zones.height == terrain_grid.height) {
         auto tz_bytes = encode_terrain_zones_bin(zones, true);
         if (tz_bytes.ok()) {

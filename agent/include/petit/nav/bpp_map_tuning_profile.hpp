@@ -78,6 +78,21 @@ struct BppChunkLatticeProfile {
     double nondeep_iou_weight = 0.12;
 };
 
+// 赶海真浅滩涉水水深、外海单侧内缩、扫滩条带间距、沙滩车道偏置与草地/码头软代价（对应 nav.json:bpp_map_rebuild.coastal_shoal）。
+struct BppCoastalShoalProfile {
+    float shoal_nav_y_min = -0.58f;
+    float shoal_deep_sea_inset_cells = 2.0f;
+    float shoal_sweep_lane_spacing_cells = 5.5f;
+    double beach_seaward_offset_px_720 = 50.0;
+    double beach_inland_offset_px_720 = 135.0;
+    double beach_non_preferred_half_penalty = 0.6;
+    double grass_near_penalty_no_pickup = 2.2;
+    double grass_deep_penalty_no_pickup = 4.0;
+    double grass_near_penalty_with_pickup = 1.8;
+    double grass_deep_penalty_with_pickup = 3.8;
+    double dock_apron_penalty = 4.0;
+};
+
 // BPP 地图重建全域热更新纯 POD 配置（对应 data/task_profiles/nav.json:bpp_map_rebuild）。
 // 仅在建图外层入口加载一次并绑定线程局部快照，热路径逐像素/逐格循环顶部按值拷贝后零开销读取。
 struct BppMapTuningProfile {
@@ -91,6 +106,7 @@ struct BppMapTuningProfile {
     BppFusionCostsProfile fusion_costs{};
     BppInlandHoleFillProfile inland_hole_fill{};
     BppChunkLatticeProfile chunk_lattice{};
+    BppCoastalShoalProfile coastal_shoal{};
 
     [[nodiscard]] static BppMapTuningProfile from_task_profile(const common::TaskProfile& profile);
 };

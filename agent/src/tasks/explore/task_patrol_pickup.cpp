@@ -18,6 +18,7 @@
 #include "petit/frame_motion_gate.hpp"
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/bpp_map_tuning_profile.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/start_point_navigator.hpp"
 #include "petit/nav/terrain_zones.hpp"
@@ -666,18 +667,35 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         detail::emit_info(ctx, "未检测到可用缓存岛屿地图，混合赶海模式已静默降级为视觉 P/PD 巡航");
     }
 
+    // 加载赶海真浅滩与沙滩车道热更新调参（复用既有 nav.json 指纹缓存，零冗余新配置系统）。
+    const auto bpp_tuning = nav::bpp::load_bpp_map_tuning_profile(ctx.resolver);
+    const nav::bpp::BppCoastalShoalProfile shoal_tuning =
+        (bpp_tuning != nullptr) ? bpp_tuning->coastal_shoal : nav::bpp::BppCoastalShoalProfile{};
+
+    auto make_beach_weight_cfg = [&]() {
+        explore::CoastalBeachWeightConfig bw_cfg{};
+        bw_cfg.shell_coral_pickup_enabled = shell_coral_pickup_on;
+        bw_cfg.beach_non_preferred_half_penalty = shoal_tuning.beach_non_preferred_half_penalty;
+        bw_cfg.grass_near_penalty_no_pickup = shoal_tuning.grass_near_penalty_no_pickup;
+        bw_cfg.grass_deep_penalty_no_pickup = shoal_tuning.grass_deep_penalty_no_pickup;
+        bw_cfg.grass_near_penalty_with_pickup = shoal_tuning.grass_near_penalty_with_pickup;
+        bw_cfg.grass_deep_penalty_with_pickup = shoal_tuning.grass_deep_penalty_with_pickup;
+        bw_cfg.dock_apron_penalty = shoal_tuning.dock_apron_penalty;
+        return bw_cfg;
+    };
+
     // 构造赶海专属内存临时沙滩加权网格与跨岛真浅滩提取结果（零修改磁盘 soft_cost.bin）。
     nav::ShoalExtractConfig shoal_ext_cfg{};
+    shoal_ext_cfg.shoal_nav_y_min = shoal_tuning.shoal_nav_y_min;
+    shoal_ext_cfg.deep_sea_inset_cells = shoal_tuning.shoal_deep_sea_inset_cells;
     nav::ShoalExtractionResult shoal_extraction{};
     std::vector<nav::ShoalRegion> shoal_regions;
     nav::WeightedTraversableGrid coastal_grid{};
     if (nav.active() && nav.terrain_zones() != nullptr) {
         shoal_extraction = nav::extract_true_shoals(*nav.terrain_zones(), shoal_ext_cfg);
         shoal_regions = filter_allowed_shoals(nav, shoal_extraction);
-        explore::CoastalBeachWeightConfig bw_cfg{};
-        bw_cfg.shell_coral_pickup_enabled = shell_coral_pickup_on;
         coastal_grid = explore::build_coastal_beach_weighted_grid(
-            nav.grid(), *nav.terrain_zones(), bw_cfg);
+            nav.grid(), *nav.terrain_zones(), make_beach_weight_cfg());
         detail::emit_info(
             ctx, "赶海地形分区已就绪：真浅滩 " + std::to_string(shoal_regions.size()) +
                      " 片，沙滩车道偏向=" + std::string(shell_coral_pickup_on ? "靠内陆（捡贝壳/珊瑚枝）" : "靠海（纯钳子/不捡贝壳）"));
@@ -685,6 +703,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
 
     explore::CoastalPickupPdConfig pd_cfg{};
     pd_cfg.shell_coral_pickup_enabled = shell_coral_pickup_on;
+    pd_cfg.beach_seaward_offset_px_720 = shoal_tuning.beach_seaward_offset_px_720;
+    pd_cfg.beach_inland_offset_px_720 = shoal_tuning.beach_inland_offset_px_720;
     pd_cfg.deg_per_camera_px_720 =
         nav.active() ? nav.effective_deg_per_camera_px(ctx.mapper->frame_height()) : 0.24;
     explore::CoastalPickupPdAdapter pd_adapter(pd_cfg);
@@ -847,10 +867,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     seg_cache.invalidate();
                     if (nav.terrain_zones() != nullptr) {
                         shoal_regions = filter_allowed_shoals(nav, shoal_extraction);
-                        explore::CoastalBeachWeightConfig bw_cfg{};
-                        bw_cfg.shell_coral_pickup_enabled = shell_coral_pickup_on;
                         coastal_grid = explore::build_coastal_beach_weighted_grid(
-                            nav.grid(), *nav.terrain_zones(), bw_cfg);
+                            nav.grid(), *nav.terrain_zones(), make_beach_weight_cfg());
                     }
                 }
             }
@@ -1325,6 +1343,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         near_idx.has_value()) {
                         const auto& reg = shoal_regions[*near_idx];
                         explore::ShoalSweepPlanConfig sw_cfg{};
+                        sw_cfg.lane_spacing_cells = shoal_tuning.shoal_sweep_lane_spacing_cells;
                         auto sw_plan = explore::plan_shoal_serpentine_sweep(
                             reg, shoal_extraction, sw_cfg, cur_xy, &coastal_grid);
                         if (!sw_plan.empty()) {
