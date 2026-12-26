@@ -60,6 +60,51 @@ struct BiteFrameEval {
     bool got_bite() const noexcept { return bite_by_audio || bite_by_icon; }
 };
 
+// 30Hz 等咬钩单帧命中确认结果：区分严格视觉瞬发命中与音频放宽阈值边缘命中。
+struct WaitBiteHitDecision {
+    bool confirmed = false;
+    bool by_audio = false;
+    bool by_icon = false;
+    bool pending_audio_relax = false;
+};
+
+// 音频放宽咬钩阈值双帧确认守卫（Shift Left 纯函数）：
+// - 满足严格视觉阈值（cc>=strict.cc && sq>=strict.sq）时单帧零延迟即刻命中并清零放宽连击；
+// - 仅靠音频放宽阈值（audio_relax_margin）边缘命中时，须连续 2 帧（~33ms）均命中才确认提竿，
+//   过滤鱼轻啄碰钩声伴随 1 帧水面反光/边缘误匹配导致的抢拉空竿。
+[[nodiscard]] inline WaitBiteHitDecision confirm_wait_bite_hit(
+    const std::optional<BiteHit>& hit,
+    const BiteDetectThresholds& strict_thr,
+    bool bite_by_audio_raw,
+    int& audio_relaxed_streak) noexcept {
+    WaitBiteHitDecision dec{};
+    if (!hit.has_value()) {
+        audio_relaxed_streak = 0;
+        return dec;
+    }
+    const bool meets_strict =
+        (hit->cc_score >= strict_thr.cc_threshold) && (hit->sq_score >= strict_thr.sq_threshold);
+    if (meets_strict) {
+        audio_relaxed_streak = 0;
+        dec.confirmed = true;
+        dec.by_audio = bite_by_audio_raw;
+        dec.by_icon = !bite_by_audio_raw;
+        return dec;
+    }
+    if (bite_by_audio_raw) {
+        ++audio_relaxed_streak;
+        if (audio_relaxed_streak >= 2) {
+            dec.confirmed = true;
+            dec.by_audio = true;
+            return dec;
+        }
+        dec.pending_audio_relax = true;
+        return dec;
+    }
+    audio_relaxed_streak = 0;
+    return dec;
+}
+
 // ---- 会话指标与总结公共工具 ----
 detail::FishSessionEndMetric make_patrol_session_end_metric(const PatrolFishingResult& res, const PatrolSessionStats& stats);
 detail::FishSessionEndMetric make_fixed_session_end_metric(const FixedFishingResult& res, int radiant_catches);
@@ -156,6 +201,7 @@ struct WaitBiteResult {
     WaitBiteOutcome outcome = WaitBiteOutcome::Timeout;
     double wait_s = 0.0;
     bool bite_by_audio = false;
+    double bite_cc = 0.0;
     Image early_frame, stamina_frame, calm_button_baseline;
     std::string bite_perf_log;
     std::string error_msg;

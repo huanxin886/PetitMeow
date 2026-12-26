@@ -1932,6 +1932,240 @@ PETIT_TEST(Wave14_PullDeadHoldProbesReleaseAndAbortsDeadLoop) {
     }
 }
 
+// 回归：confirm_wait_bite_hit 纯函数不变量——严格高置信黄钩单帧零延迟即出；
+// 仅音频放宽阈值边缘命中时必须连续 2 帧确认，单帧闪现或断开则归零拒绝抢拉。
+PETIT_TEST(ConfirmWaitBiteHitGuardRequiresTwoFramesForAudioRelaxedOnly) {
+    const BiteDetectThresholds strict_thr{}; // cc=0.78, sq=0.70, relax=0.06
+    BiteHit strict_hit{};
+    strict_hit.cc_score = 0.82;
+    strict_hit.sq_score = 0.76;
+
+    BiteHit relaxed_hit{};
+    relaxed_hit.cc_score = 0.74;
+    relaxed_hit.sq_score = 0.66;
+
+    int streak = 0;
+    // 1. 严格高置信黄钩：纯视觉或叠加音频均 1 帧瞬发且重置连击。
+    {
+        streak = 1;
+        const auto d_icon = fishing_core::confirm_wait_bite_hit(strict_hit, strict_thr, false, streak);
+        EXPECT_TRUE(d_icon.confirmed);
+        EXPECT_TRUE(d_icon.by_icon);
+        EXPECT_FALSE(d_icon.by_audio);
+        EXPECT_FALSE(d_icon.pending_audio_relax);
+        EXPECT_EQ(streak, 0);
+
+        streak = 1;
+        const auto d_audio = fishing_core::confirm_wait_bite_hit(strict_hit, strict_thr, true, streak);
+        EXPECT_TRUE(d_audio.confirmed);
+        EXPECT_TRUE(d_audio.by_audio);
+        EXPECT_FALSE(d_audio.by_icon);
+        EXPECT_EQ(streak, 0);
+    }
+
+    // 2. 音频放宽边缘命中单帧后断开：第 1 帧不触发，断帧归零，后续再单帧仍不触发。
+    {
+        streak = 0;
+        const auto d1 = fishing_core::confirm_wait_bite_hit(relaxed_hit, strict_thr, true, streak);
+        EXPECT_FALSE(d1.confirmed);
+        EXPECT_TRUE(d1.pending_audio_relax);
+        EXPECT_EQ(streak, 1);
+
+        const auto d_gap = fishing_core::confirm_wait_bite_hit(std::nullopt, strict_thr, true, streak);
+        EXPECT_FALSE(d_gap.confirmed);
+        EXPECT_FALSE(d_gap.pending_audio_relax);
+        EXPECT_EQ(streak, 0);
+
+        // 非音频帧即使出现边缘分数也不计连击且不触发。
+        const auto d_no_audio = fishing_core::confirm_wait_bite_hit(relaxed_hit, strict_thr, false, streak);
+        EXPECT_FALSE(d_no_audio.confirmed);
+        EXPECT_EQ(streak, 0);
+    }
+
+    // 3. 音频放宽边缘命中连续 2 帧：第 1 帧挂起，第 2 帧确认命中并标记 by_audio=true。
+    {
+        streak = 0;
+        const auto d1 = fishing_core::confirm_wait_bite_hit(relaxed_hit, strict_thr, true, streak);
+        EXPECT_FALSE(d1.confirmed);
+        EXPECT_TRUE(d1.pending_audio_relax);
+        EXPECT_EQ(streak, 1);
+
+        const auto d2 = fishing_core::confirm_wait_bite_hit(relaxed_hit, strict_thr, true, streak);
+        EXPECT_TRUE(d2.confirmed);
+        EXPECT_TRUE(d2.by_audio);
+        EXPECT_FALSE(d2.by_icon);
+        EXPECT_FALSE(d2.pending_audio_relax);
+        EXPECT_EQ(streak, 2);
+    }
+}
+
+// 回归：wait_for_bite_30hz 端到端验证——降质黄钩仅靠音频放宽阈值命中时单帧不抢拉、连续 2 帧稳定返回 Bite(by_audio=true)，
+// 严格高置信黄钩帧仍保持 1 帧瞬发。
+PETIT_TEST(WaitForBiteAudioRelaxedRequiresTwoConsecutiveFrames) {
+    CoordMapper mapper(1280, 720);
+    Image tpl(26, 34, 3);
+    tpl.fill_bgr(104, 213, 243);
+    for (int x = 0; x < 26; ++x) {
+        tpl.set_bgr(x, 0, 50, 169, 218);
+        tpl.set_bgr(x, 1, 50, 169, 218);
+        tpl.set_bgr(x, 32, 50, 169, 218);
+        tpl.set_bgr(x, 33, 50, 169, 218);
+    }
+    tpl.fill_rect_bgr({14, 5, 5, 20}, 59, 88, 109);
+    tpl.fill_rect_bgr({6, 21, 13, 5}, 59, 88, 109);
+    tpl.fill_rect_bgr({5, 14, 5, 10}, 59, 88, 109);
+    tpl.fill_rect_bgr({13, 4, 7, 5}, 59, 88, 109);
+    tpl.fill_rect_bgr({15, 5, 3, 3}, 104, 213, 243);
+
+    BiteDetector bite;
+    EXPECT_TRUE(bite.set_template(tpl, 1.0));
+
+    auto make_water = [&]() {
+        Image img(1280, 720, 3);
+        img.fill_bgr(135, 110, 55);
+        return img;
+    };
+    auto blit_bgr = [](Image& dst, const Image& src, int ox, int oy) {
+        for (int y = 0; y < src.height(); ++y) {
+            for (int x = 0; x < src.width(); ++x) {
+                const std::uint8_t* p = src.ptr(x, y);
+                dst.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
+            }
+        }
+    };
+
+    Image strict_frame = make_water();
+    blit_bgr(strict_frame, tpl, 580, 310);
+
+    BiteDetectThresholds strict_thr{};
+    BiteDetectThresholds rel_thr{};
+    rel_thr.cc_threshold = std::max(0.50, strict_thr.cc_threshold - strict_thr.audio_relax_margin);
+    rel_thr.sq_threshold = std::max(0.45, strict_thr.sq_threshold - strict_thr.audio_relax_margin);
+    EXPECT_TRUE(bite.detect(strict_frame.view(), mapper, nullptr, nullptr, &strict_thr).has_value());
+
+    // 标定一帧仅音频放宽阈值命中而严格阈值不命中的降质黄钩帧。
+    Image relaxed_frame = make_water();
+    bool calibrated = false;
+    for (int erase_rows = 1; erase_rows <= tpl.height() - 4; ++erase_rows) {
+        Image deg = tpl.clone();
+        for (int y = 0; y < erase_rows; ++y) {
+            for (int x = 0; x < deg.width(); ++x) {
+                deg.set_bgr(x, y, 104, 213, 243);
+            }
+        }
+        Image cand = make_water();
+        blit_bgr(cand, deg, 580, 310);
+        const bool strict_hit = bite.detect(cand.view(), mapper, nullptr, nullptr, &strict_thr).has_value();
+        const bool relax_hit = bite.detect(cand.view(), mapper, nullptr, nullptr, &rel_thr).has_value();
+        if (!strict_hit && relax_hit) {
+            relaxed_frame = std::move(cand);
+            calibrated = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(calibrated);
+
+    // 1. 仅喂 1 帧音频放宽边缘命中帧（其余为空水面）：绝不误返 Bite，平稳走到 Timeout。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        LambdaHudProbe hud([]() { return false; });
+        ScriptedKnockGate knock;
+        knock.clock = &clock;
+        knock.bite_offset_s = 0.0;
+        LambdaFrames frames([&](int idx) {
+            clock.sleep_s(0.035);
+            return (idx == 2) ? relaxed_frame.clone() : make_water();
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.knock_gate = &knock;
+
+        fishing_core::WaitBiteOptions wopts{};
+        wopts.timeout_s = 0.25;
+        wopts.cancel_grace_s = 1.8;
+        wopts.use_knock_audio = true;
+        double last_call = 0.0;
+        const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
+        EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::Timeout);
+        EXPECT_FALSE(wr.bite_by_audio);
+    }
+
+    // 2. 连续喂 2 帧音频放宽边缘命中帧（第 2、3 帧）：在第 2 帧连击处稳定返回 Bite 且 bite_by_audio=true。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        LambdaHudProbe hud([]() { return false; });
+        ScriptedKnockGate knock;
+        knock.clock = &clock;
+        knock.bite_offset_s = 0.0;
+        LambdaFrames frames([&](int idx) {
+            clock.sleep_s(0.035);
+            return (idx == 2 || idx == 3) ? relaxed_frame.clone() : make_water();
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.knock_gate = &knock;
+
+        fishing_core::WaitBiteOptions wopts{};
+        wopts.timeout_s = 0.50;
+        wopts.cancel_grace_s = 1.8;
+        wopts.use_knock_audio = true;
+        double last_call = 0.0;
+        const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
+        EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::Bite);
+        EXPECT_TRUE(wr.bite_by_audio);
+        EXPECT_EQ(frames.count(), 3);
+    }
+
+    // 3. 严格高置信黄钩帧（仅第 2 帧）：仍保持单帧零延迟瞬发返回 Bite。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        LambdaHudProbe hud([]() { return false; });
+        LambdaFrames frames([&](int idx) {
+            clock.sleep_s(0.035);
+            return (idx == 2) ? strict_frame.clone() : make_water();
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+
+        fishing_core::WaitBiteOptions wopts{};
+        wopts.timeout_s = 0.50;
+        wopts.cancel_grace_s = 1.8;
+        wopts.use_knock_audio = false;
+        double last_call = 0.0;
+        const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
+        EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::Bite);
+        EXPECT_FALSE(wr.bite_by_audio);
+        EXPECT_EQ(frames.count(), 2);
+    }
+}
+
 } // namespace
 
 int main() {

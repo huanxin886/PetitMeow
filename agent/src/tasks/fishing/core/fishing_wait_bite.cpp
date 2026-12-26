@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -89,6 +90,7 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
     int fast_local_scans = 0;
     int fast_full_scans = 0;
     int idle_streak = 0;
+    int audio_relaxed_streak = 0;
     double effective_bite_timeout_s = opts.timeout_s;
 
     std::vector<double> frame_intervals_ms;
@@ -237,12 +239,14 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
             return ev.idle_now;
         };
 
-        // 30Hz 纯黄钩气泡图标主检测（< 2-3ms/帧全屏无漏检）；音频咬钩初报时同帧适度放宽图标门槛做防瀑布误触双保险。
+        // 30Hz 纯黄钩气泡图标主检测（< 2-3ms/帧全屏无漏检）；音频咬钩初报时同帧适度放宽图标门槛，
+        // 仅靠放宽阈值边缘命中时须连续 2 帧确认防轻啄误提竿，满足严格阈值仍单帧零延迟瞬发。
         BiteDetectThresholds eff_thr = bd.thresholds;
         if (bite_by_audio_raw && bd.thresholds.audio_relax_margin > 0.0) {
             eff_thr.cc_threshold = std::max(0.50, bd.thresholds.cc_threshold - bd.thresholds.audio_relax_margin);
             eff_thr.sq_threshold = std::max(0.45, bd.thresholds.sq_threshold - bd.thresholds.audio_relax_margin);
         }
+        WaitBiteHitDecision hit_dec{};
         if (ctx.bite != nullptr && ctx.bite->ready()) {
             const double det_t0 = ctx.clock->now_s();
             if (opts.fast_bite && opts.bobber_hint.has_value()) {
@@ -266,15 +270,23 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
             }
             ev.detect_ms = std::max(0.0, (ctx.clock->now_s() - det_t0) * 1000.0);
             detect_costs_ms.push_back(ev.detect_ms);
-            if (ev.bite_hit.has_value() && !check_idle_once()) {
-                if (bite_by_audio_raw) {
-                    ev.bite_by_audio = true;
-                } else {
-                    ev.bite_by_icon = true;
-                }
+            const bool valid_hit_candidate = ev.bite_hit.has_value() && !check_idle_once();
+            hit_dec = confirm_wait_bite_hit(
+                valid_hit_candidate ? ev.bite_hit : std::nullopt,
+                bd.thresholds,
+                bite_by_audio_raw,
+                audio_relaxed_streak);
+            if (hit_dec.confirmed) {
+                ev.bite_by_audio = hit_dec.by_audio;
+                ev.bite_by_icon = hit_dec.by_icon;
+            } else if (hit_dec.pending_audio_relax) {
+                // 未确认的音频放宽首帧不触发提竿，清理 ev.bite_hit 避免误导下游逻辑。
+                ev.bite_hit.reset();
             }
+        } else {
+            audio_relaxed_streak = 0;
         }
-        if (out.calm_button_baseline.empty() && !ev.got_bite() &&
+        if (out.calm_button_baseline.empty() && !ev.got_bite() && !hit_dec.pending_audio_relax &&
             (now_t - wait_start) >= calm_baseline_delay_s) {
             out.calm_button_baseline = cap.value.clone();
         }
@@ -284,6 +296,7 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
 
         if (ev.got_bite()) {
             out.bite_by_audio = ev.bite_by_audio;
+            out.bite_cc = bite_cc;
             if (opts.emit_metrics_and_shots) {
                 emit_wait_bite_metric(ctx, ev.detect_ms, bite_cc, cur_fps, true, safety_refine);
                 JsonValue shot_meta = JsonValue::object();
@@ -318,6 +331,7 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
         if (opts.passive_frame_poll && opts.passive_frame_poll(fv)) {
             if (ctx.should_stop()) return finish(WaitBiteOutcome::Stopped);
             idle_streak = 0;
+            audio_relaxed_streak = 0;
             continue;
         }
         if (opts.check_stamina_hot && (now_t - last_stamina_check_t) >= 0.45) {
@@ -333,6 +347,7 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
         (void)detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5);
         if (detail::dismiss_friend_summary_if_present(ctx, fv, last_friend_popup_t, 1.2)) {
             idle_streak = 0;
+            audio_relaxed_streak = 0;
             continue;
         }
         if ((ctx.clock->now_s() - wait_start) >= opts.cancel_grace_s) {
@@ -414,6 +429,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     }
     auto bite_timing = RouteMetrics::measure_active(ctx, RoutePhase::BiteWait);
     bool got_bite = already_bitten;
+    bool bite_by_audio = false;
+    double bite_cc = 0.0;
     bool got_early_dialogue = false;
     bool duration_expired = false;
     Image early_frame;
@@ -446,6 +463,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         wopts.passive_frame_poll = passive_frame_poll;
         WaitBiteResult wr = wait_for_bite_30hz(ctx, wopts, last_call_check_t);
         bite_wait_s = wr.wait_s;
+        bite_by_audio = wr.bite_by_audio;
+        bite_cc = wr.bite_cc;
         calm_button_baseline = std::move(wr.calm_button_baseline);
         bite_perf_log = std::move(wr.bite_perf_log);
         switch (wr.outcome) {
@@ -502,6 +521,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                 return can_start_pond() && !f.empty() && f.width() == ctx.mapper->frame_width() &&
                        f.height() == ctx.mapper->frame_height();
             };
+            int last_chance_audio_relaxed_streak = 0;
             auto check_last_chance_bite = [&](Image& frame) -> bool {
                 const ImageView fv_chk = frame.view();
                 const double now_chk = ctx.clock->now_s();
@@ -515,18 +535,27 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                 if (knock_gate != nullptr && knock_gate->available(now_chk)) {
                     bite_by_audio_chk = knock_gate->bite_detected();
                 }
-                BiteDetectThresholds chk_thr = fishing_prof->bite_detect.thresholds;
+                const BiteDetectThresholds& strict_chk_thr = fishing_prof->bite_detect.thresholds;
+                BiteDetectThresholds chk_thr = strict_chk_thr;
                 if (bite_by_audio_chk && chk_thr.audio_relax_margin > 0.0) {
                     chk_thr.cc_threshold = std::max(0.50, chk_thr.cc_threshold - chk_thr.audio_relax_margin);
                     chk_thr.sq_threshold = std::max(0.45, chk_thr.sq_threshold - chk_thr.audio_relax_margin);
                 }
-                const bool icon_hit =
-                    ctx.bite != nullptr && ctx.bite->ready() &&
-                    ctx.bite->detect(fv_chk, *ctx.mapper, nullptr, nullptr, &chk_thr, bobber_hint).has_value();
+                const std::optional<BiteHit> hit =
+                    (ctx.bite != nullptr && ctx.bite->ready())
+                        ? ctx.bite->detect(fv_chk, *ctx.mapper, nullptr, nullptr, &chk_thr, bobber_hint)
+                        : std::nullopt;
                 const bool idle_chk = (ctx.hud_probe != nullptr) &&
                                       ctx.hud_probe->is_idle_hud(fv_chk, *ctx.mapper);
-                if (icon_hit && !idle_chk) {
+                const WaitBiteHitDecision hit_dec = confirm_wait_bite_hit(
+                    (hit.has_value() && !idle_chk) ? hit : std::nullopt,
+                    strict_chk_thr,
+                    bite_by_audio_chk,
+                    last_chance_audio_relaxed_streak);
+                if (hit_dec.confirmed) {
                     got_bite = true;
+                    bite_by_audio = hit_dec.by_audio;
+                    bite_cc = hit->cc_score;
                     detail::emit_info(ctx, "等咬超时前复检帧捕获延迟黄钩咬钩图标，直接进入收线");
                     return true;
                 }
@@ -558,11 +587,18 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     if (knock_gate != nullptr) {
         knock_gate->disarm();
     }
+    auto format_bite_diag = [&]() -> std::string {
+        char cc_buf[16];
+        std::snprintf(cc_buf, sizeof(cc_buf), "%.3f", bite_cc);
+        return " by_audio=" + std::string(bite_by_audio ? "1" : "0") +
+               " bite_cc=" + std::string(cc_buf);
+    };
     ReelResult rr{};
     if (got_early_dialogue) {
         PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
                                " outcome=early_dialogue wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
+                               format_bite_diag() +
                                bite_perf_log);
         rr.outcome = ReelOutcome::NewCatch;
         rr.dialogue_frame = std::move(early_frame);
@@ -571,6 +607,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
                                " outcome=bite wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
+                               format_bite_diag() +
                                bite_perf_log);
         FixedFishingConfig fcfg{};
         fcfg.reel_timeout_s = strict_pond_result
@@ -618,6 +655,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
                                " outcome=timeout wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
+                               format_bite_diag() +
                                bite_perf_log);
         detail::emit_warn(ctx, "抛钩等咬超时（未出现黄钩咬钩图标），收竿继续巡逻");
         const Point cp = ctx.mapper->point("cast_button");
@@ -632,6 +670,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         PETIT_DBG_LOG(ctx, "[TELEM][BITE] algo=" + std::string(active_fishing_algo()) +
                                " outcome=timeout_pond wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
+                               format_bite_diag() +
                                bite_perf_log);
         if (!can_start_pond()) return CastReelOutcome::Stopped;
         if (pond_timeout_non_idle_hud && ctx.clock->now_s() + 0.60 < deadline_s) {
