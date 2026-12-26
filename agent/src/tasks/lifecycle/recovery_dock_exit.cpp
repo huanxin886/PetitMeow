@@ -454,22 +454,39 @@ DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
     res.buffer_direction = buffer_dir;
     if (ctx.should_stop()) return res;
 
-    // 5. 水平分段转镜 180° 对准海边（若欠转未见海面，按 45° 闭环补转直至锁定海面）。
+    // 5. 水平分段转镜 180° 对准海边（对称探测 ±45° 兼容轻微欠/过转；
+    //    若宽沙滩全俯视暂未见海，必须归位正 180° 向海航向，严禁单向连转 +135° 转回内陆）。
     detail::emit_info(ctx, "已走出码头桥并留足沙滩缓冲，分段转镜 180° 对准海边……");
     turn_camera_horizontal_deg(ctx, stick, 180.0);
     ctx.clock->sleep_s(0.22);
-    for (int fix = 0; fix < 3 && !ctx.should_stop(); ++fix) {
-        auto sea_cap = ctx.frames->capture();
-        if (!sea_cap.ok() || sea_cap.value.empty()) break;
-        const DockCoastProbe sp = probe_dock_coast_frame(ctx, sea_cap.value.view());
-        if (sp.ocean_ratio >= 0.06 || sp.raw_deep_ratio >= 0.05) {
-            break;
+    if (!ctx.should_stop()) {
+        auto sea_visible = [&](const DockCoastProbe& sp) noexcept {
+            return sp.ocean_ratio >= 0.06 || sp.raw_deep_ratio >= 0.05;
+        };
+        bool sea_locked = false;
+        if (auto sea_cap = ctx.frames->capture(); sea_cap.ok() && !sea_cap.value.empty()) {
+            sea_locked = sea_visible(probe_dock_coast_frame(ctx, sea_cap.value.view()));
         }
-        detail::emit_info(ctx, "转海 180° 后海面仍偏少(oc=" +
-                                   std::to_string(static_cast<int>(sp.ocean_ratio * 100.0)) +
-                                   "%)，补转 +45° 对准海边……");
-        turn_camera_horizontal_deg(ctx, stick, 45.0);
-        ctx.clock->sleep_s(0.20);
+        if (!sea_locked && !ctx.should_stop()) {
+            detail::emit_info(ctx, "转海 180° 后海面仍偏少，对称探测 ±45° 锁海（未见海则保正 180° 航向直行）……");
+            turn_camera_horizontal_deg(ctx, stick, 45.0);
+            ctx.clock->sleep_s(0.20);
+            if (auto c_pos = ctx.frames->capture(); c_pos.ok() && !c_pos.value.empty()) {
+                sea_locked = sea_visible(probe_dock_coast_frame(ctx, c_pos.value.view()));
+            }
+            if (!sea_locked && !ctx.should_stop()) {
+                turn_camera_horizontal_deg(ctx, stick, -90.0);
+                ctx.clock->sleep_s(0.20);
+                if (auto c_neg = ctx.frames->capture(); c_neg.ok() && !c_neg.value.empty()) {
+                    sea_locked = sea_visible(probe_dock_coast_frame(ctx, c_neg.value.view()));
+                }
+            }
+            if (!sea_locked && !ctx.should_stop()) {
+                // ±45° 均未见海（典型为宽沙滩俯视距水线尚远），归位正 180° 向海航向交由 Step 6 直抵水线。
+                turn_camera_horizontal_deg(ctx, stick, 45.0);
+                ctx.clock->sleep_s(0.18);
+            }
+        }
     }
     if (ctx.should_stop()) return res;
 

@@ -3684,6 +3684,17 @@ PETIT_TEST(v10_r10_night_cool_sand_vs_true_inland_star_grass_and_snow) {
         EXPECT_TRUE(dec.ocean_lost_reason != petit::coastal::CoastalOceanLostReason::InlandNoWater);
     }
 
+    // 1b) 通用防误报回归：白天/黄昏近岸翠绿浅海 (H≈84, S≈130, V≈120) + 暖灰米黄沙滩/木板 (S≈100, V≈125, R-B≈48)
+    //     严禁被 is_night_star_grass_inland 误判为夜间星草内陆（否则整片浅海被计入 grass>=40% 触发 deep_inland 误杀）。
+    {
+        Image daytime_emerald_shore(1280, 720, PixelFormat::BGR24, 0);
+        daytime_emerald_shore.fill_bgr(145, 175, 198); // 上半屏明亮沙滩/海天背景 (V≈198)
+        daytime_emerald_shore.fill_rect_bgr({0, 260, 1280, 280}, 106, 122, 62); // 近岸翠绿浅海 (H≈84, S≈125, V≈122)
+        daytime_emerald_shore.fill_rect_bgr({0, 540, 1280, 180}, 74, 114, 124); // 低饱和暖米黄沙滩/木板 (S≈103, V≈124, R-B=50)
+        const CoastalSceneSegment sc_day = segment_coastal_scene(daytime_emerald_shore.view(), nullptr, &mapper, false);
+        EXPECT_TRUE(sc_day.inland_grass_ratio < 0.10);
+    }
+
     // 2) 夜间星草谷、晴天绿草、雪地内陆：全部可靠判 InlandNoWater，且夜间星草谷不误标 tidal_flat
     for (const OceanSide side : {OceanSide::Left, OceanSide::Right}) {
         const Image star_grass = make_night_star_grass_valley();

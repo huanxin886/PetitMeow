@@ -1133,3 +1133,67 @@ PETIT_TEST(DockExitStep6PierAvoidMovesOppositeToStep4ScreenAxisAfter180Turn) {
     EXPECT_FALSE(saw_step6_avoid_wrong_right);
     EXPECT_EQ(guard.active_count(), 0);
 }
+
+PETIT_TEST(DockExitStep5WideBeachRestoresExact180HeadingInsteadOfSpinningInland) {
+    // 通用宽沙滩出港回归（Shift Left）：全俯视 180° 转海且 ±45° 探测均因离水线尚远呈 oc=0% 时，
+    // Step 5 必须归位正 180° 向海航向（净偏航 ≈837px，而非单向 +135° 转至 315° 冲回内陆），随后 Step 6 直行抵海。
+    DockFakeClock clk;
+    DockMockTouch tb;
+    bool in_step5 = false;
+    bool captured_step6_first_move = false;
+    double step5_net_yaw_dx = 0.0;
+    double yaw_at_step6_start = 0.0;
+    int step6_walks = 0;
+
+    tb.on_drag_end = [&](const RecordedDrag& d) {
+        if (d.contact == petit::VirtualJoystick::kCameraContact && in_step5) {
+            step5_net_yaw_dx += static_cast<double>(d.x1 - d.x0);
+        } else if (d.contact == petit::VirtualJoystick::kMoveContact && in_step5) {
+            if (!captured_step6_first_move) {
+                captured_step6_first_move = true;
+                yaw_at_step6_start = step5_net_yaw_dx;
+            }
+            ++step6_walks;
+        }
+    };
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::VirtualJoystick stick(guard, mapper, clk);
+
+    DockScriptFrames frames{[&](int) -> petit::Image {
+        if (in_step5 && step6_walks >= 2) {
+            // 只要 Step 5 保持正 180°（未偏转超过 ±80px），直行 2 步即抵海（随后 Step 7 左/右转 90° 交棒）
+            if (std::abs(yaw_at_step6_start - 837.0) <= 80.0) {
+                return (std::abs(step5_net_yaw_dx - yaw_at_step6_start) >= 300.0)
+                           ? make_ocean_side_frame(/*right_side=*/false)
+                           : make_ocean_ahead_frame(0.50);
+            }
+        }
+        return make_sand_frame(step6_walks * 35);
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view msg) {
+        if (msg.find("已走出码头桥并留足沙滩缓冲") != std::string_view::npos) {
+            in_step5 = true;
+            step5_net_yaw_dx = 0.0;
+        }
+    };
+
+    petit::DockExitToCoastConfig dcfg{};
+    dcfg.align_camera_behind_spawn = false;
+    dcfg.lateral_stall_mad = 0.0;
+    const auto r = petit::navigate_out_of_dock_to_coast(ctx, stick, dcfg);
+
+    EXPECT_TRUE(r.completed);
+    EXPECT_TRUE(captured_step6_first_move);
+    EXPECT_TRUE(std::abs(yaw_at_step6_start - 837.0) <= 80.0);
+    EXPECT_TRUE(r.reached_coast);
+    EXPECT_FALSE(r.used_visual_scan);
+    EXPECT_EQ(guard.active_count(), 0);
+}
