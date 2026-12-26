@@ -1,0 +1,394 @@
+#include "test_framework.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+#include "petit/explore/coastal_shoal_planner.hpp"
+#include "petit/nav/bpp_map_rebuild.hpp"
+#include "petit/nav/route_planner.hpp"
+#include "petit/nav/terrain_zones.hpp"
+
+namespace nav = petit::nav;
+namespace bpp = petit::nav::bpp;
+namespace ex = petit::explore;
+
+namespace {
+
+bpp::NavGrid make_empty_nav(int w, int h) {
+    bpp::NavGrid ng{};
+    ng.width = w;
+    ng.height = h;
+    const std::size_t n = static_cast<std::size_t>(w * h);
+    ng.heights.assign(n, std::numeric_limits<float>::quiet_NaN());
+    ng.flags.assign(n, 0u);
+    ng.coverage.assign(n, 0.0f);
+    return ng;
+}
+
+bpp::LayerMasks make_empty_layers(int w, int h) {
+    bpp::LayerMasks lm{};
+    for (std::size_t i = 0; i < bpp::kLayerCount; ++i) {
+        lm.masks[i] = bpp::LayerMask::filled(w, h, false);
+        lm.present[i] = true;
+    }
+    return lm;
+}
+
+void set_nav_rect(bpp::NavGrid& ng, int x0, int y0, int x1, int y1, float y, float cov = 1.0f) {
+    for (int r = y0; r <= y1; ++r) {
+        for (int c = x0; c <= x1; ++c) {
+            const std::size_t idx = static_cast<std::size_t>(r * ng.width + c);
+            ng.heights[idx] = y;
+            ng.coverage[idx] = cov;
+            ng.flags[idx] = 1u;
+        }
+    }
+}
+
+void set_mask_rect(bpp::LayerMask& m, int x0, int y0, int x1, int y1) {
+    for (int r = y0; r <= y1; ++r) {
+        for (int c = x0; c <= x1; ++c) m.set(c, r, true);
+    }
+}
+
+double min_dist_to_mask(petit::Point p, const std::vector<std::uint8_t>& mask, int w, int h) {
+    double best = 1e9;
+    for (int r = 0; r < h; ++r) {
+        for (int c = 0; c < w; ++c) {
+            if (mask[static_cast<std::size_t>(r * w + c)] == 0u) continue;
+            best = std::min(best, std::hypot(static_cast<double>(p.x - c), static_cast<double>(p.y - r)));
+        }
+    }
+    return best;
+}
+
+} // namespace
+
+// 1) 小凹湾（~2 趟）与超大浅滩（~5-6 趟）PCA 弓字形扫滩：覆盖率 >= 93%，全部航点严格落于 S_safe 且满足深海安全内缩
+PETIT_TEST(SerpentineSweepSmallCoveAndHugeShoalCoverageAndSafety) {
+    constexpr int kW = 100;
+    constexpr int kH = 85;
+    bpp::NavGrid ng = make_empty_nav(kW, kH);
+    bpp::LayerMasks lm = make_empty_layers(kW, kH);
+
+    // 干沙滩底座（x=10..89, y=10..24）
+    set_nav_rect(ng, 10, 10, 89, 24, 0.15f);
+    set_mask_rect(lm.masks[static_cast<std::size_t>(bpp::Layer::Beach)], 10, 10, 89, 24);
+
+    // 小凹湾真浅滩（12x9 = 108 格，深海在南 y>=34 -> 安全宽度 ~7 格，预期 2 趟）
+    set_nav_rect(ng, 14, 25, 25, 33, -0.35f);
+    set_mask_rect(lm.masks[static_cast<std::size_t>(bpp::Layer::SeaCatchingArea)], 14, 25, 25, 33);
+
+    // 超大真浅滩（44x28 = 1232 格，深海在南 y>=53 -> 安全宽度 ~26 格，按 5.5 间距预期 5-6 趟）
+    set_nav_rect(ng, 40, 25, 83, 52, -0.38f);
+    set_mask_rect(lm.masks[static_cast<std::size_t>(bpp::Layer::SeaCatchingArea)], 40, 25, 83, 52);
+
+    nav::ShoalExtractConfig ext_cfg{};
+    const nav::ShoalExtractionResult ext = nav::extract_true_shoals(ng, lm, ext_cfg);
+    EXPECT_EQ(ext.regions.size(), std::size_t{2});
+
+    const nav::ShoalRegion* small_cove = nullptr;
+    const nav::ShoalRegion* huge_shoal = nullptr;
+    for (const auto& reg : ext.regions) {
+        if (reg.area_cells < 200) small_cove = &reg;
+        else huge_shoal = &reg;
+    }
+    EXPECT_TRUE(small_cove != nullptr);
+    EXPECT_TRUE(huge_shoal != nullptr);
+
+    ex::ShoalSweepPlanConfig sweep_cfg{};
+    sweep_cfg.lane_spacing_cells = 5.5;
+    sweep_cfg.vis_radius_cells = 4.0;
+
+    const auto cove_plan =
+        ex::plan_shoal_serpentine_sweep(*small_cove, ext, sweep_cfg, nav::Vec2d{16.5, 24.5});
+    EXPECT_FALSE(cove_plan.empty());
+    EXPECT_TRUE(cove_plan.lane_count >= 2 && cove_plan.lane_count <= 3);
+    EXPECT_TRUE(cove_plan.estimated_coverage_ratio >= 0.93);
+    for (const auto& wp : cove_plan.waypoints) {
+        EXPECT_TRUE(ext.is_safe_wade(wp.cell.x, wp.cell.y));
+        EXPECT_TRUE(min_dist_to_mask(wp.cell, ext.deep_sea_ext_mask, kW, kH) >=
+                    static_cast<double>(ext_cfg.deep_sea_inset_cells) - 1e-3);
+    }
+
+    const auto huge_plan =
+        ex::plan_shoal_serpentine_sweep(*huge_shoal, ext, sweep_cfg, nav::Vec2d{42.5, 24.5});
+    EXPECT_FALSE(huge_plan.empty());
+    EXPECT_TRUE(huge_plan.lane_count >= 5 && huge_plan.lane_count <= 6);
+    EXPECT_TRUE(huge_plan.estimated_coverage_ratio >= 0.93);
+    for (const auto& wp : huge_plan.waypoints) {
+        EXPECT_TRUE(ext.is_safe_wade(wp.cell.x, wp.cell.y));
+        EXPECT_TRUE(min_dist_to_mask(wp.cell, ext.deep_sea_ext_mask, kW, kH) >=
+                    static_cast<double>(ext_cfg.deep_sea_inset_cells) - 1e-3);
+    }
+}
+
+// 2) 捕捉偏移 10 格后断点续扫：不回头重扫已覆盖区域，直接就近续扫未扫条带直至覆盖率达标
+PETIT_TEST(SweepTrackerResumesNearestLaneAfter10CellCaptureDisplacement) {
+    constexpr int kW = 70;
+    constexpr int kH = 60;
+    bpp::NavGrid ng = make_empty_nav(kW, kH);
+    bpp::LayerMasks lm = make_empty_layers(kW, kH);
+    set_nav_rect(ng, 10, 10, 58, 18, 0.12f);
+    set_mask_rect(lm.masks[static_cast<std::size_t>(bpp::Layer::Beach)], 10, 10, 58, 18);
+    set_nav_rect(ng, 15, 19, 52, 40, -0.35f);
+    set_mask_rect(lm.masks[static_cast<std::size_t>(bpp::Layer::SeaCatchingArea)], 15, 19, 52, 40);
+
+    const auto ext = nav::extract_true_shoals(ng, lm);
+    EXPECT_EQ(ext.regions.size(), std::size_t{1});
+
+    const auto plan =
+        ex::plan_shoal_serpentine_sweep(ext.regions[0], ext, {}, nav::Vec2d{16.5, 18.5});
+    EXPECT_TRUE(plan.lane_count >= 4);
+
+    ex::ShoalSweepTracker tracker(plan, /*vis_radius=*/4.0, /*resume_jump=*/6.5);
+    const auto first_idx = tracker.select_next_waypoint_index(nav::Vec2d{16.5, 19.5});
+    EXPECT_TRUE(first_idx.has_value());
+    const int first_lane = plan.waypoints[*first_idx].lane_index;
+
+    // 模拟在第 0 趟前进若干航点，标为已覆盖
+    nav::Vec2d pos{
+        static_cast<double>(plan.waypoints[*first_idx].cell.x) + 0.5,
+        static_cast<double>(plan.waypoints[*first_idx].cell.y) + 0.5,
+    };
+    for (int step = 0; step < 3; ++step) {
+        auto next_i = tracker.select_next_waypoint_index(pos);
+        EXPECT_TRUE(next_i.has_value());
+        const nav::Vec2d dst{
+            static_cast<double>(plan.waypoints[*next_i].cell.x) + 0.5,
+            static_cast<double>(plan.waypoints[*next_i].cell.y) + 0.5,
+        };
+        tracker.mark_segment_visited(pos, dst);
+        tracker.mark_waypoint_reached(*next_i);
+        pos = dst;
+    }
+
+    // 模拟追捕龙虾向南偏移 10 格（落入更南条带附近）
+    const nav::Vec2d displaced{pos.x, pos.y + 10.0};
+    tracker.mark_visited(displaced);
+    const auto resume_idx = tracker.select_next_waypoint_index(displaced);
+    EXPECT_TRUE(resume_idx.has_value());
+    const auto& resume_wp = plan.waypoints[*resume_idx];
+
+    // 续扫航点必须比已扫过的第 0 趟更靠近 displaced，且不能跳回第 0 趟已走起点
+    EXPECT_TRUE(resume_wp.lane_index != first_lane);
+    const double d_resume = std::hypot(
+        displaced.x - (static_cast<double>(resume_wp.cell.x) + 0.5),
+        displaced.y - (static_cast<double>(resume_wp.cell.y) + 0.5));
+    EXPECT_TRUE(d_resume < 6.5);
+
+    // 继续按续扫序列走完，应达到 >= 92% 覆盖率完成退出
+    nav::Vec2d walk_pos = displaced;
+    int guard_steps = 0;
+    while (!tracker.is_complete(0.92) && guard_steps < 200) {
+        auto ni = tracker.select_next_waypoint_index(walk_pos);
+        if (!ni.has_value()) break;
+        const nav::Vec2d dst{
+            static_cast<double>(plan.waypoints[*ni].cell.x) + 0.5,
+            static_cast<double>(plan.waypoints[*ni].cell.y) + 0.5,
+        };
+        tracker.mark_segment_visited(walk_pos, dst);
+        tracker.mark_waypoint_reached(*ni);
+        walk_pos = dst;
+        ++guard_steps;
+    }
+    EXPECT_TRUE(tracker.is_complete(0.92));
+    EXPECT_TRUE(tracker.coverage_ratio() >= 0.92);
+}
+
+// 3) 沙滩车道软代价对比：禁捡贝壳贴靠海半侧 vs 启用捡贝壳贴靠内陆半侧；海岸封死时可短程草地绕行不死锁
+PETIT_TEST(BeachLaneWeightsSeawardVsInlandAndBlockedCoastDetour) {
+    constexpr int kW = 50;
+    constexpr int kH = 30;
+    nav::GridData base{};
+    base.width = kW;
+    base.height = kH;
+    base.tile_size_px = 32.0;
+    base.cells.assign(static_cast<std::size_t>(kW * kH),
+                      static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+
+    nav::TerrainZonesData zones{};
+    zones.width = kW;
+    zones.height = kH;
+    zones.bits.assign(static_cast<std::size_t>(kW * kH), nav::TerrainZoneBits::None);
+    zones.nav_y_mm.assign(static_cast<std::size_t>(kW * kH), 100);
+
+    // y=0..9: 外海深水；y=10..17: 8 格宽干沙滩（靠海 y=10..13，靠内陆 y=14..17）；y=18..29: 内陆草地
+    for (int r = 0; r < kH; ++r) {
+        for (int c = 0; c < kW; ++c) {
+            const std::size_t idx = zones.index(c, r);
+            if (r <= 9) {
+                base.set(c, r, nav::GridCellKind::WaterDeep);
+                zones.bits[idx] = nav::TerrainZoneBits::DeepSeaExt;
+                zones.nav_y_mm[idx] = nav::kNavYMissingMm;
+            } else if (r <= 17) {
+                zones.bits[idx] = nav::TerrainZoneBits::Beach | nav::TerrainZoneBits::NavWalkable;
+                zones.nav_y_mm[idx] = 80;
+            } else {
+                zones.bits[idx] = nav::TerrainZoneBits::Grass | nav::TerrainZoneBits::NavWalkable;
+                zones.nav_y_mm[idx] = 600;
+            }
+        }
+    }
+
+    const nav::WeightedTraversableGrid base_w(base);
+    ex::CoastalBeachWeightConfig cfg_no_pickup{};
+    cfg_no_pickup.shell_coral_pickup_enabled = false;
+    const auto grid_seaward = ex::build_coastal_beach_weighted_grid(base_w, zones, cfg_no_pickup);
+
+    ex::CoastalBeachWeightConfig cfg_with_pickup{};
+    cfg_with_pickup.shell_coral_pickup_enabled = true;
+    const auto grid_inland = ex::build_coastal_beach_weighted_grid(base_w, zones, cfg_with_pickup);
+
+    // 确认未修改 base_w（内存临时副本）
+    EXPECT_NEAR(base_w.total_soft_cost_at(25, 12), 0.0, 1e-6);
+    EXPECT_NEAR(base_w.total_soft_cost_at(25, 16), 0.0, 1e-6);
+
+    // 赶海寻路从 (5, 14) 走到 (44, 14)：禁捡贝壳时贴靠海车道（平均 y 更小），启用捡贝壳时贴靠内陆车道（平均 y 更大）
+    const auto p_sea = ex::plan_coastal_path(grid_seaward, petit::Point{5, 14}, petit::Point{44, 14});
+    const auto p_in = ex::plan_coastal_path(grid_inland, petit::Point{5, 14}, petit::Point{44, 14});
+    EXPECT_TRUE(p_sea.found);
+    EXPECT_TRUE(p_in.found);
+
+    auto mean_y = [](const nav::AStarResult& r) {
+        if (r.waypoints.size() < 2u) {
+            return r.waypoints.empty() ? 0.0 : static_cast<double>(r.waypoints[0].gy);
+        }
+        double weighted = 0.0;
+        double total_len = 0.0;
+        for (std::size_t i = 0; i + 1u < r.waypoints.size(); ++i) {
+            const double len = std::hypot(
+                static_cast<double>(r.waypoints[i + 1u].gx - r.waypoints[i].gx),
+                static_cast<double>(r.waypoints[i + 1u].gy - r.waypoints[i].gy));
+            const double mid_y =
+                0.5 * static_cast<double>(r.waypoints[i].gy + r.waypoints[i + 1u].gy);
+            weighted += mid_y * len;
+            total_len += len;
+        }
+        return (total_len > 1e-9) ? (weighted / total_len) : 0.0;
+    };
+    const double my_sea = mean_y(p_sea);
+    const double my_in = mean_y(p_in);
+    EXPECT_TRUE(my_sea < 12.0);
+    EXPECT_TRUE(my_in > 15.5);
+    EXPECT_TRUE(my_in - my_sea > 3.5);
+
+    // 在 x=24..26 用建筑彻底封死全部沙滩（y=10..17），验证草地仅软惩罚不硬锁死，仍可经 y=18 短程绕行
+    nav::GridData blocked_coast = base;
+    for (int r = 10; r <= 17; ++r) {
+        for (int c = 24; c <= 26; ++c) {
+            blocked_coast.set(c, r, nav::GridCellKind::Building);
+        }
+    }
+    const auto grid_detour = ex::build_coastal_beach_weighted_grid(
+        nav::WeightedTraversableGrid(blocked_coast), zones, cfg_with_pickup);
+    const auto p_detour =
+        ex::plan_coastal_path(grid_detour, petit::Point{10, 14}, petit::Point{40, 14});
+    EXPECT_TRUE(p_detour.found);
+    bool stepped_on_grass = false;
+    for (const auto& wp : p_detour.waypoints) {
+        if (zones.is_grass(wp.gx, wp.gy)) stepped_on_grass = true;
+    }
+    EXPECT_TRUE(stepped_on_grass);
+}
+
+// 4) 草地 Dijkstra 回岸绕障（绕开河道与悬崖直达最近沙滩）+ 环岛真浅滩混合访问序
+PETIT_TEST(GrassReturnAvoidsRiverAndCliffAndHybridTourOrdersShoals) {
+    constexpr int kW = 48;
+    constexpr int kH = 36;
+    nav::GridData base{};
+    base.width = kW;
+    base.height = kH;
+    base.tile_size_px = 32.0;
+    base.cells.assign(static_cast<std::size_t>(kW * kH),
+                      static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+
+    nav::TerrainZonesData zones{};
+    zones.width = kW;
+    zones.height = kH;
+    zones.bits.assign(static_cast<std::size_t>(kW * kH), nav::TerrainZoneBits::None);
+    zones.nav_y_mm.assign(static_cast<std::size_t>(kW * kH), 100);
+
+    // y=0..6: 外海深水；y=7..11: 干沙滩；y=12..35: 内陆草地
+    for (int r = 0; r < kH; ++r) {
+        for (int c = 0; c < kW; ++c) {
+            const std::size_t idx = zones.index(c, r);
+            if (r <= 6) {
+                base.set(c, r, nav::GridCellKind::WaterDeep);
+                zones.bits[idx] = nav::TerrainZoneBits::DeepSeaExt;
+                zones.nav_y_mm[idx] = nav::kNavYMissingMm;
+            } else if (r <= 11) {
+                zones.bits[idx] = nav::TerrainZoneBits::Beach | nav::TerrainZoneBits::NavWalkable;
+            } else {
+                zones.bits[idx] = nav::TerrainZoneBits::Grass | nav::TerrainZoneBits::NavWalkable;
+            }
+        }
+    }
+
+    // 在角色 (24, 22) 正北放一道横向河道 + 高崖墙（y=15, x=14..32），仅在 x=33 留平地豁口
+    for (int c = 14; c <= 23; ++c) {
+        base.set(c, 15, nav::GridCellKind::WaterDeep);
+        zones.bits[zones.index(c, 15)] = nav::TerrainZoneBits::Fishing;
+    }
+    for (int c = 24; c <= 32; ++c) {
+        base.set(c, 15, nav::GridCellKind::CliffHigh);
+        zones.bits[zones.index(c, 15)] = nav::TerrainZoneBits::Cliff;
+    }
+
+    EXPECT_TRUE(ex::is_map_grass_interior(zones, nav::Vec2d{24.5, 22.5}, 1.5));
+    EXPECT_FALSE(ex::is_map_grass_interior(zones, nav::Vec2d{24.5, 12.5}, 1.5)); // 距沙滩仅 1 格
+
+    const auto coastal = ex::build_coastal_beach_weighted_grid(
+        nav::WeightedTraversableGrid(base), zones, {});
+    const auto ret = ex::plan_grass_return_target(coastal, zones, nav::Vec2d{24.5, 22.5});
+    EXPECT_TRUE(ret.found);
+    EXPECT_TRUE(zones.is_beach(ret.target_cell.x, ret.target_cell.y));
+    EXPECT_FALSE(ret.path.empty());
+    // 路径严禁穿过河道或高崖，且应向东绕过 x=32 豁口（lookahead 偏东，yaw in (10°, 170°)）
+    for (const auto& p : ret.path) {
+        EXPECT_TRUE(base.get(p.x, p.y) != nav::GridCellKind::WaterDeep);
+        EXPECT_TRUE(base.get(p.x, p.y) != nav::GridCellKind::CliffHigh);
+    }
+    EXPECT_TRUE(ret.target_yaw_deg > 10.0 && ret.target_yaw_deg < 170.0);
+
+    // 环岛真浅滩排序：沿沙滩放 3 片真浅滩（西 x=8、中 x=24、东 x=40），从西侧 (6, 9) 起步必按 西 -> 中 -> 东 排序
+    std::vector<nav::ShoalRegion> regions(3);
+    regions[0].id = 1;
+    regions[0].safe_cells = {petit::Point{40, 8}};
+    regions[0].centroid = nav::Vec2d{40.5, 8.5};
+    regions[1].id = 2;
+    regions[1].safe_cells = {petit::Point{8, 8}};
+    regions[1].centroid = nav::Vec2d{8.5, 8.5};
+    regions[2].id = 3;
+    regions[2].safe_cells = {petit::Point{24, 8}};
+    regions[2].centroid = nav::Vec2d{24.5, 8.5};
+
+    ex::HybridShoalTourConfig tour_cfg{};
+    tour_cfg.closed_cycle = false;
+    const auto tour = ex::plan_hybrid_shoal_tour(coastal, zones, nav::Vec2d{6.5, 9.5}, regions, tour_cfg);
+    EXPECT_EQ(tour.stops.size(), std::size_t{3});
+    EXPECT_EQ(tour.unreachable_gaps, 0);
+    EXPECT_EQ(tour.stops[0].shoal_id, 2); // 西 (x=8)
+    EXPECT_EQ(tour.stops[1].shoal_id, 3); // 中 (x=24)
+    EXPECT_EQ(tour.stops[2].shoal_id, 1); // 东 (x=40)
+}
+
+int main() {
+    int passed = 0;
+    int failed = 0;
+    for (const auto& tc : petit::test::registry()) {
+        try {
+            tc.fn();
+            std::cout << "[PASS] " << tc.name << "\n";
+            ++passed;
+        } catch (const std::exception& e) {
+            std::cerr << "[FAIL] " << tc.name << ": " << e.what() << "\n";
+            ++failed;
+        }
+    }
+    std::cout << "Summary: " << passed << " passed, " << failed << " failed\n";
+    return failed == 0 ? 0 : 1;
+}

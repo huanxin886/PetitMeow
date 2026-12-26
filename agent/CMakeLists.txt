@@ -462,6 +462,7 @@ add_library(petit_tasks STATIC
     src/tasks/explore/task_rhythm_challenge.cpp
     src/tasks/explore/resident_tracking.cpp
     src/tasks/explore/task_auto_navigate.cpp
+    src/tasks/explore/coastal_shoal_planner.cpp
     src/tasks/explore/task_patrol_pickup.cpp
     src/tasks/explore/task_custom_sequence_config.cpp
     src/tasks/explore/task_custom_sequence.cpp
@@ -1084,4 +1085,6 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_backpack_item_recognizer LIBS petit_perception COST 40)
     # 赶海全面升级 Commit 1：terrain_zones.bin 只读侧车（PMTZ v1）、双轨真浅滩几何分类器、单侧外海内缩与 208x192 热回退单测
     petit_add_host_test(test_terrain_zones COST 25)
+    # 赶海全面升级 Commit 2：PCA 弓字形扫滩、断点续扫、沙滩车道软代价、环岛排序与草地 Dijkstra 归岸单测
+    petit_add_host_test(test_coastal_shoal_planner COST 25)
 endif()
