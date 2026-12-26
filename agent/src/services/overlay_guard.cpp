@@ -501,6 +501,20 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
     PETIT_OP_SPAN(common::OpCategory::GuardOverlay, "dismiss_reward");
     OverlayHandleResult res{};
     res.kind = OverlayKind::RewardPopup;
+    // 内部复核循环使用局部 FramePerception，绝不把栈上临时 Image 视图写入调用方 fp（防 UAF）；
+    // 一旦期间产生点击或返回键变更画面状态，退出前统一失效调用方 fp 槽位并清本守卫帧缓存。
+    struct CallerFpInvalidateGuard {
+        OverlayGuard& self;
+        perception::FramePerception& caller_fp;
+        const OverlayHandleResult& result;
+        ~CallerFpInvalidateGuard() noexcept {
+            if (result.handled || result.clicks > 0 || result.back_fallbacks > 0) {
+                caller_fp.invalidate();
+                self.reset_frame_cache();
+            }
+        }
+    } caller_fp_guard{*this, fp, res};
+
     if (!policy.can_act_overlay()) {
         res.deferred_by_policy = true;
         res.message = "overlay_guard: reward dismiss deferred by GuardPolicy";
@@ -523,6 +537,7 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
     int consecutive_popup_frames = 0;
     const int max_detail_recoveries = guard_cfg->max_reward_detail_recoveries;
     const int max_rounds = tap_limit + max_detail_recoveries + 3;
+    perception::FramePerception local_fp;
 
     for (int round = 0; round < max_rounds; ++round) {
         if (ctx.should_stop()) {
@@ -530,7 +545,7 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
             res.message = "overlay_guard: stopped";
             return res;
         }
-        auto cap = ctx.capture_into_perception(fp);
+        auto cap = ctx.capture_scoped(local_fp);
         if (!cap.ok()) {
             res.error_code = cap.code;
             res.message = cap.error;
@@ -543,7 +558,7 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
         ErrorCode ocr_err = ErrorCode::None;
         if (ctx.ocr.valid()) {
             auto collect_roi = [&](const Rect& r, std::vector<OcrHit>* out_hits = nullptr) {
-                const auto o = fp.get_ocr_roi(ctx.ocr, r);
+                const auto o = local_fp.get_ocr_roi(ctx.ocr, r);
                 if (!o.ok()) {
                     ocr_failed = true;
                     if (ocr_err == ErrorCode::None) {
@@ -577,7 +592,7 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
             lexicon.is_monthly_card_overlay(all_texts) ||
             is_daily_card_overlay_texts(all_texts);
         const bool has_reward_visual =
-            ctx.is_reward_visual_overlay && ctx.is_reward_visual_overlay(fp.frame(), *ctx.mapper);
+            ctx.is_reward_visual_overlay && ctx.is_reward_visual_overlay(local_fp.frame(), *ctx.mapper);
         if (ocr_failed) {
             res.cleared = false;
             res.error_code = (ocr_err != ErrorCode::None) ? ocr_err : ErrorCode::PerceptionOcrFailed;
@@ -670,6 +685,18 @@ OverlayHandleResult OverlayGuard::handle_overlay(
     res.kind = verdict.kind;
     res.error_code = verdict.error_code;
     res.retries_in_window = verdict.retries_in_window;
+    // 任意触控发生后统一失效调用方 fp 感知槽位（同时保持其自有 frame 视图有效不悬空）。
+    struct CallerFpInvalidateGuard {
+        OverlayGuard& self;
+        perception::FramePerception& caller_fp;
+        const OverlayHandleResult& result;
+        ~CallerFpInvalidateGuard() noexcept {
+            if (result.handled || result.clicks > 0 || result.back_fallbacks > 0) {
+                caller_fp.invalidate();
+                self.reset_frame_cache();
+            }
+        }
+    } caller_fp_guard{*this, fp, res};
 
     if (!verdict.detected()) {
         res.cleared = true;

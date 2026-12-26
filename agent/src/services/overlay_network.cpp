@@ -343,7 +343,8 @@ void SessionNetworkQuota::prune_locked(double now_s) const {
         return;
     }
     const double cutoff = now_s - std::max(1.0, cfg_.window_seconds);
-    std::erase_if(timestamps_, [cutoff](double ts) { return ts < cutoff; });
+    // 同时清理过期与未来时间戳（如测试时钟重置或异常回拨），避免残留记录永久占满 10 分钟熔断窗口。
+    std::erase_if(timestamps_, [cutoff, now_s](double ts) { return ts < cutoff || ts > now_s; });
 }
 
 int SessionNetworkQuota::retries_in_window(double now_s) const {
@@ -464,6 +465,19 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
     PETIT_OP_SPAN(common::OpCategory::GuardNetwork, "network_reconnect");
     OverlayHandleResult res{};
     res.kind = OverlayKind::NetworkDisconnect;
+    // 内部重连轮询必须使用局部 FramePerception，避免把栈上临时帧绑定到调用方 fp 触发 UAF；
+    // 若重连已发起点击，退出前统一失效调用方 fp 槽位并清守卫帧缓存。
+    struct CallerFpInvalidateGuard {
+        OverlayGuard& self;
+        perception::FramePerception& caller_fp;
+        const OverlayHandleResult& result;
+        ~CallerFpInvalidateGuard() noexcept {
+            if (result.handled || result.clicks > 0) {
+                caller_fp.invalidate();
+                self.reset_frame_cache();
+            }
+        }
+    } caller_fp_guard{*this, fp, res};
 
     if (!policy.can_act_network_reconnect()) {
         res.deferred_by_policy = true;
@@ -535,6 +549,7 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
     int stalled_iters = 0;
     double prev_now = ctx.clock.now_s();
     double last_modal_click_at = start_t;
+    perception::FramePerception local_fp;
 
     while (!ctx.should_stop()) {
         const double now = ctx.clock.now_s();
@@ -556,14 +571,14 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
             stalled_iters = 0;
         }
 
-        auto cap = ctx.capture_into_perception(fp);
+        auto cap = ctx.capture_scoped(local_fp);
         if (!cap.ok()) {
             res.error_code = cap.code;
             res.message = cap.error;
             return res;
         }
 
-        const OverlayVerdict again = evaluate_overlay(fp, ctx, policy, ctx.clock.now_s());
+        const OverlayVerdict again = evaluate_overlay(local_fp, ctx, policy, ctx.clock.now_s());
         if (again.kind == OverlayKind::NetworkFatalRisk) {
             res.blocked_unsafe = true;
             res.requires_stop = true;
@@ -611,7 +626,7 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
         }
 
         if (ctx.ocr.valid()) {
-            const auto title_res = fp.get_ocr_roi(ctx.ocr, ctx.mapper->roi("title_btn"));
+            const auto title_res = local_fp.get_ocr_roi(ctx.ocr, ctx.mapper->roi("title_btn"));
             if (title_res.ok()) {
                 if (const auto hit = perception::find_ocr_any(title_res.value, net_cfg->title_reentry_keywords);
                     hit.has_value()) {
@@ -626,7 +641,7 @@ OverlayHandleResult OverlayGuard::handle_network_disconnect(
             }
         }
 
-        if (is_main_world_after_reconnect(ctx, fp)) {
+        if (is_main_world_after_reconnect(ctx, local_fp)) {
             if (++ready_streak >= net_cfg->ready_streak_need) {
                 res.cleared = true;
                 res.message = "network_reconnected";

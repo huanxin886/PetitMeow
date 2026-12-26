@@ -875,6 +875,156 @@ void test_review_hardening_regressions() {
     }
 }
 
+// 9. CPP-02 & CPP-04 回归：局部复核抓帧绝不悬空写入调用方 fp、画面变更自动失效槽位、ScopedPerceptionFrame 与时钟回拨剪枝。
+void test_cpp02_non_dangling_fp_and_cpp04_quota_prune() {
+    CoordMapper mapper(1280, 720);
+
+    // 9a. ScopedPerceptionFrame 离开作用域自动解绑，覆写新帧时绝不误摘除新帧视图。
+    {
+        ServiceContext ctx{};
+        ctx.capture_frame = []() { return Result<Image>::success(make_blank_frame(64, 64, 55)); };
+        perception::FramePerception local_fp;
+        {
+            auto cap1 = ctx.capture_scoped(local_fp);
+            expect_true(cap1.ok() && local_fp.has_frame() && local_fp.frame().data() == cap1.value.image().data(),
+                        "capture_scoped binds live image");
+            ScopedPerceptionFrame held = std::move(cap1.value);
+            auto cap2 = ctx.capture_scoped(local_fp);
+            expect_true(cap2.ok(), "second capture_scoped succeeds");
+            const std::uint8_t* ptr2 = cap2.value.image().data();
+            held = std::move(cap2.value);
+            expect_true(local_fp.has_frame() && local_fp.frame().data() == ptr2,
+                        "replacing ScopedPerceptionFrame keeps newer bound frame intact");
+        }
+        expect_true(!local_fp.has_frame() && local_fp.frame().data() == nullptr,
+                    "ScopedPerceptionFrame auto-detaches local_fp on scope exit");
+    }
+
+    // 9b. OverlayGuard::handle_overlay -> dismiss_reward_popup_loop 超时失败后，调用方 fp 仍指向调用方自有帧（零 UAF），
+    //     且缓存槽位已失效，紧接 DialogueService::evaluate 仅读取调用方存活帧像素。
+    {
+        Image caller_frame = make_blank_frame(1280, 720, 77);
+        const std::uint8_t* caller_ptr = caller_frame.data();
+        perception::FramePerception caller_fp;
+        caller_fp.reset_for_frame(caller_frame.view(), 501);
+        caller_fp.store_dialogue(perception::DialoguePerception{true, false, true, Point{640, 500}, {}, 0.9});
+        caller_fp.store_overlay(perception::OverlayPerception{});
+
+        RecordingTouchBackend backend{};
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        FakeClockState clk{};
+        SessionNetworkQuota quota{};
+        OverlayGuard ov(&quota);
+        ServiceContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.touch = &touch;
+        ctx.clock = clk.make_clock();
+        ctx.capture_frame = []() { return Result<Image>::success(make_blank_frame(1280, 720, 12)); };
+        const Rect reward_title = mapper.roi("reward_title");
+        ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
+            return (roi == reward_title) ? std::vector<OcrHit>{make_hit("获得物品", 560, 140, 140, 36)}
+                                         : std::vector<OcrHit>{};
+        };
+
+        OverlayVerdict reward_v{};
+        reward_v.kind = OverlayKind::RewardPopup;
+        reward_v.safe_to_act = true;
+        reward_v.action_pt = reward_safe_blank_point(mapper);
+
+        const OverlayHandleResult h = ov.handle_overlay(ctx, caller_fp, reward_v, GuardPolicy::standard());
+        expect_true(!h.cleared && h.handled && h.error_code == ErrorCode::GuardOverlayTimeout,
+                    "reward popup timeout reproduces pond_config_guard failure path");
+        expect_true(caller_fp.has_frame() && caller_fp.frame().data() == caller_ptr,
+                    "caller fp still references live caller_frame after dismiss_reward_popup_loop timeout");
+        expect_true(!caller_fp.cached_dialogue().has_value() && !caller_fp.cached_overlay().has_value(),
+                    "caller fp perception slots invalidated after screen mutation");
+
+        const std::uint8_t* seen_in_dialogue = nullptr;
+        DialogueDetectHooks dlg_hooks{};
+        dlg_hooks.detect = [&](const ImageView& view, const CoordMapper&) -> std::optional<DialogueHit> {
+            seen_in_dialogue = view.data();
+            return std::nullopt;
+        };
+        dlg_hooks.has_cream_bubble = [](const ImageView&, const CoordMapper&) { return false; };
+        dlg_hooks.has_dark_broadcast = [](const ImageView&, const CoordMapper&) { return false; };
+        DialogueService dlg(dlg_hooks);
+        (void)dlg.evaluate(caller_fp, ctx, GuardPolicy::standard(), clk.now);
+        expect_true(seen_in_dialogue == caller_ptr,
+                    "subsequent DialogueService::evaluate reads live caller_frame without UAF");
+
+        // 传入空 fp 时退出后同样保持未绑定（绝不残留悬空指针）。
+        perception::FramePerception empty_fp;
+        (void)ov.dismiss_reward_popup_loop(ctx, empty_fp, GuardPolicy::standard(), 1, false);
+        expect_true(!empty_fp.has_frame() && empty_fp.frame().data() == nullptr,
+                    "unbound caller fp stays unbound after dismiss_reward_popup_loop");
+    }
+
+    // 9c. OverlayGuard::handle_network_disconnect 与 PhoneMenuService 全路径均不覆写调用方 fp 帧指针。
+    {
+        Image caller_frame = make_blank_frame(1280, 720, 88);
+        const std::uint8_t* caller_ptr = caller_frame.data();
+        perception::FramePerception caller_fp;
+        caller_fp.reset_for_frame(caller_frame.view(), 502);
+        caller_fp.store_hud(perception::HudPerception{true, true, false, "idle_hud"});
+
+        RecordingTouchBackend backend{};
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        FakeClockState clk{};
+        NetworkCircuitConfig ncfg{};
+        ncfg.max_wait_seconds = 1.5;
+        SessionNetworkQuota quota(ncfg);
+        OverlayGuard ov(&quota);
+        ServiceContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.touch = &touch;
+        ctx.clock = clk.make_clock();
+        ctx.capture_frame = []() { return Result<Image>::success(make_blank_frame(1280, 720, 33)); };
+
+        OverlayVerdict net_v{};
+        net_v.kind = OverlayKind::NetworkDisconnect;
+        net_v.safe_to_act = true;
+        net_v.action_pt = Point{760, 455};
+        const auto net_res = ov.handle_overlay(ctx, caller_fp, net_v, GuardPolicy::standard());
+        expect_true(net_res.handled && !net_res.cleared && net_res.error_code == ErrorCode::GuardOverlayTimeout,
+                    "network disconnect timeout path exercised");
+        expect_true(caller_fp.has_frame() && caller_fp.frame().data() == caller_ptr,
+                    "caller fp keeps live caller_frame after handle_network_disconnect");
+        expect_true(!caller_fp.cached_hud().has_value(),
+                    "caller fp HUD slot invalidated after network reconnect click");
+
+        // PhoneMenuService::open_phone_menu / close_phone_menu / close_subapp_and_phone_to_world
+        caller_fp.store_hud(perception::HudPerception{true, true, false, "idle_hud"});
+        const auto open_res = PhoneMenuService::open_phone_menu(ctx, caller_fp, GuardPolicy::standard());
+        expect_true(!open_res.ok && open_res.clicks > 0, "open_phone_menu timeout exercised");
+        expect_true(caller_fp.has_frame() && caller_fp.frame().data() == caller_ptr &&
+                        !caller_fp.cached_hud().has_value(),
+                    "open_phone_menu preserves caller_frame and invalidates cached HUD");
+
+        const auto subapp_res = PhoneMenuService::close_subapp_and_phone_to_world(
+            ctx, caller_fp, ov, [](const ImageView&) { return true; }, GuardPolicy::standard(), PhoneExitOptions{});
+        expect_true(!subapp_res.ok && subapp_res.clicks > 0, "close_subapp timeout exercised");
+        expect_true(caller_fp.has_frame() && caller_fp.frame().data() == caller_ptr,
+                    "close_subapp_and_phone_to_world preserves live caller_frame");
+    }
+
+    // 9d. CPP-04: SessionNetworkQuota::prune_locked 清理未来时间戳（时钟回拨后不锁死配额）。
+    {
+        NetworkCircuitConfig cfg{};
+        cfg.enabled = true;
+        cfg.max_retries = 3;
+        cfg.window_seconds = 600.0;
+        SessionNetworkQuota quota(cfg);
+        expect_true(quota.try_consume(500.0) && quota.try_consume(510.0) && quota.try_consume(520.0),
+                    "consume 3 retries at t=500..520");
+        expect_true(quota.is_open(530.0), "circuit open at t=530");
+        // 时钟重置/回拨到 t=10.0 时，未来时间戳应被 prune_locked 清除，允许新会话重试。
+        expect_true(quota.retries_in_window(10.0) == 0 && !quota.is_open(10.0),
+                    "future timestamps pruned on clock reset");
+        expect_true(quota.try_consume(10.0) && quota.retries_in_window(10.0) == 1,
+                    "quota usable again after pruning future timestamps");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -886,11 +1036,12 @@ int main() {
     test_dialogue_guards_and_exclusions();
     test_phone_menu_and_reward_owned_recovery();
     test_review_hardening_regressions();
+    test_cpp02_non_dangling_fp_and_cpp04_quota_prune();
 
     if (g_failures > 0) {
         std::cerr << "[M3-A] test_m3_services FAILED with " << g_failures << " failure(s).\n";
         return 1;
     }
-    std::cout << "[M3-A] test_m3_services PASSED (all 8 suites green).\n";
+    std::cout << "[M3-A] test_m3_services PASSED (all 9 suites green).\n";
     return 0;
 }

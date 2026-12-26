@@ -56,6 +56,56 @@ struct ServiceClock {
     }
 };
 
+// RAII 帧视图借用守卫：同时持有像素缓冲 Image 与绑定目标 FramePerception 指针，
+// 作用域退出或被覆写前若 fp 仍指向本帧，则自动先 detach_frame() 再释放像素缓冲，
+// 从所有权层面杜绝栈上局部 Image 析构后在 FramePerception 残留悬空 ImageView（UAF）。
+class ScopedPerceptionFrame {
+public:
+    ScopedPerceptionFrame() = default;
+    ScopedPerceptionFrame(Image img, perception::FramePerception* fp, std::uint64_t bound_frame_id) noexcept
+        : image_(std::move(img)), fp_(fp), bound_frame_id_(bound_frame_id) {}
+    ~ScopedPerceptionFrame() noexcept { reset(); }
+
+    ScopedPerceptionFrame(const ScopedPerceptionFrame&) = delete;
+    ScopedPerceptionFrame& operator=(const ScopedPerceptionFrame&) = delete;
+
+    ScopedPerceptionFrame(ScopedPerceptionFrame&& other) noexcept
+        : image_(std::move(other.image_)),
+          fp_(std::exchange(other.fp_, nullptr)),
+          bound_frame_id_(std::exchange(other.bound_frame_id_, 0u)) {}
+
+    ScopedPerceptionFrame& operator=(ScopedPerceptionFrame&& other) noexcept {
+        if (this != &other) {
+            reset();
+            image_ = std::move(other.image_);
+            fp_ = std::exchange(other.fp_, nullptr);
+            bound_frame_id_ = std::exchange(other.bound_frame_id_, 0u);
+        }
+        return *this;
+    }
+
+    void reset() noexcept {
+        if (fp_ != nullptr) {
+            // 仅当 fp_ 仍绑定本守卫持有的帧标识与像素地址时解绑，避免覆写新帧时误摘除新视图。
+            if (fp_->frame_id() == bound_frame_id_ && fp_->frame().data() == image_.data()) {
+                fp_->detach_frame();
+            }
+            fp_ = nullptr;
+            bound_frame_id_ = 0u;
+        }
+        image_ = Image{};
+    }
+
+    [[nodiscard]] const Image& image() const noexcept { return image_; }
+    [[nodiscard]] ImageView view() const noexcept { return image_.view(); }
+    [[nodiscard]] bool empty() const noexcept { return image_.empty(); }
+
+private:
+    Image image_;
+    perception::FramePerception* fp_ = nullptr;
+    std::uint64_t bound_frame_id_ = 0u;
+};
+
 // L2 统一服务执行上下文（值语义，零反向依赖 tasks.hpp / petit_core）：
 // - 供 DialogueService / OverlayGuard / PhoneMenuService / ToolService / AutoEatService / GuardArbiter 共用；
 // - L3 业务任务仅需按需填充对应指针与回调即可接入，离线单测可直接构造确定性 Mock。
@@ -143,7 +193,9 @@ struct ServiceContext {
         return is_idle_hud && mapper != nullptr && !frame.empty() && is_idle_hud(frame, *mapper);
     }
 
-    // 捕获新帧并自动刷新 FramePerception 帧号；返回拥有像素缓冲的 Image，调用方须在帧生命周期内持有该 Image。
+    // 捕获新帧并自动刷新 FramePerception 帧号；返回拥有像素缓冲的 Image。
+    // 重要不变量：调用方必须确保返回的 Image 存活时间不短于 fp 对该帧的访问期；
+    // 严禁把栈上局部 Image 绑定到外部调用方传入的 FramePerception& fp 上，内部循环抓帧应优先使用 capture_scoped(local_fp)。
     [[nodiscard]] Result<Image> capture_into_perception(perception::FramePerception& fp) {
         if (!capture_frame) {
             return Result<Image>::failure(
@@ -167,6 +219,18 @@ struct ServiceContext {
         }
         fp.reset_for_frame(cap.value.view(), frame_seq);
         return cap;
+    }
+
+    // 捕获新帧并绑定到局部 FramePerception，同时返回 RAII 守卫：
+    // 守卫析构或覆写时自动解绑旧帧视图，防止任何错误/早退路径残留悬空 ImageView。
+    [[nodiscard]] Result<ScopedPerceptionFrame> capture_scoped(perception::FramePerception& local_fp) {
+        auto cap = capture_into_perception(local_fp);
+        if (!cap.ok()) {
+            return Result<ScopedPerceptionFrame>::failure(cap.code, std::move(cap.error));
+        }
+        const std::uint64_t bound_id = local_fp.frame_id();
+        return Result<ScopedPerceptionFrame>::success(
+            ScopedPerceptionFrame(std::move(cap.value), &local_fp, bound_id));
     }
 };
 

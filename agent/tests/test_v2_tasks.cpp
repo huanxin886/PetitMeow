@@ -6036,6 +6036,77 @@ PETIT_TEST(RedeemCodesOnlineMergeSkipAndHashedUidMetrics) {
     EXPECT_EQ(r_skip.skipped_already_done, 4);
 }
 
+// 50b. CPP-05 回归：detect_hashed_account_key 拒绝裸 6 位数字/截断 UID/低置信度误哈希，支持乱序拆框 "UID:" + 9 位数字。
+PETIT_TEST(RedeemCodesUidStrictLabelNineDigitsAndSplitBoxCPP05) {
+    auto run_with_uid_hits = [](std::vector<petit::OcrHit> uid_hits, std::vector<std::string>& out_logs) {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        RecordingInput input;
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.x == 1020 && roi.y == 680) return uid_hits;
+            if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+            if (roi.y == 405 && roi.h == 95) return {{"兑换", {600, 440, 80, 26}, 0.99}};
+            if (roi.y == 140 && roi.h == 380) return {{"兑换提示", {580, 200, 100, 30}, 0.99}};
+            if (roi.y == 210 && roi.h == 200) return {{"兑换成功，奖励已发至飞件箱", {460, 300, 260, 30}, 0.99}};
+            return {};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames; ctx.touch = &guard; ctx.ocr = &ocr; ctx.clock = &clock;
+        ctx.mapper = &mapper; ctx.text_input = &input;
+        ctx.log = [&](std::string_view line) { out_logs.emplace_back(line); };
+        petit::RedeemCodesConfig cfg{};
+        cfg.use_builtin = false;
+        cfg.custom_codes = "CODE_CPP05";
+        return petit::run_redeem_codes(ctx, cfg);
+    };
+
+    // (a) 裸 6 位/9 位数字无 UID:/ID: 前缀、8 位截断、10 位超长、低置信度 (<0.65) 必须全部拒识，严禁生成幽灵账号桶。
+    const std::vector<std::vector<petit::OcrHit>> bad_cases = {
+        {{"123456", {1080, 686, 100, 24}, 0.99}},
+        {{"123456789", {1080, 686, 120, 24}, 0.99}},
+        {{"UID: 12345678", {1040, 686, 160, 24}, 0.99}},
+        {{"UID: 1234567890", {1040, 686, 180, 24}, 0.99}},
+        {{"UID: 123456789", {1040, 686, 160, 24}, 0.50}},
+    };
+    for (const auto& hits : bad_cases) {
+        std::vector<std::string> logs;
+        const auto r = run_with_uid_hits(hits, logs);
+        EXPECT_TRUE(r.ok);
+        EXPECT_EQ(r.account_hash, std::string("default"));
+        bool saw_redeem_acct = false;
+        for (const auto& l : logs) {
+            if (l.find("\"redeem_account\"") != std::string::npos) saw_redeem_acct = true;
+        }
+        EXPECT_FALSE(saw_redeem_acct);
+    }
+
+    // (b) 拆框且乱序返回的 "123456789" (x=1120) + "UID:" (x=1040) 经 x 排序拼接后精确识别并哈希。
+    {
+        std::vector<std::string> logs;
+        const auto r = run_with_uid_hits(
+            {
+                {"123456789", {1120, 686, 110, 24}, 0.95},
+                {"UID:", {1040, 686, 48, 24}, 0.96},
+                {"999999", {1025, 686, 12, 20}, 0.30}, // 低置信度噪声应被过滤
+            },
+            logs);
+        const std::string expected = petit::hash_account_uid_for_storage("123456789");
+        EXPECT_TRUE(r.ok);
+        EXPECT_EQ(r.account_hash, expected);
+        bool saw_redeem_acct = false;
+        for (const auto& l : logs) {
+            EXPECT_TRUE(l.find("123456789") == std::string::npos);
+            if (l.find("\"redeem_account\"") != std::string::npos && l.find(expected) != std::string::npos) {
+                saw_redeem_acct = true;
+            }
+        }
+        EXPECT_TRUE(saw_redeem_acct);
+    }
+}
+
 // 51. PetitRedeemCodes（#367）：手机面板空白加载帧宽限等待不误关；持续空白帧时严禁盲点设置兜底坐标。
 PETIT_TEST(RedeemCodesPhoneBlankLoadingGuardPR367) {
     // (a) 点击手机钮后前 2.2s 为空白加载帧（既非主 HUD 也无手机图标），随后渲染完成 -> 仅点击手机钮 1 次且正常进入设置。

@@ -184,6 +184,8 @@ bool PhoneMenuService::wait_phone_render(
     const double deadline = start_t + std::max(0.0, timeout_s);
     int stalled = 0;
     double prev_t = start_t;
+    // 轮询等待阶段使用局部 FramePerception，绝不把栈上临时 Image 视图写入调用方 fp（防 UAF）。
+    perception::FramePerception local_fp;
 
     while (!ctx.should_stop() && ctx.clock.now_s() < deadline) {
         ctx.clock.sleep_s(cfg->render_poll_s);
@@ -199,14 +201,15 @@ bool PhoneMenuService::wait_phone_render(
             prev_t = now;
             stalled = 0;
         }
-        auto cap = ctx.capture_into_perception(fp);
+        auto cap = ctx.capture_scoped(local_fp);
         if (!cap.ok()) {
             continue;
         }
-        if (is_phone_menu_open(ctx, fp)) {
+        if (is_phone_menu_open(ctx, local_fp)) {
+            fp.invalidate();
             return true;
         }
-        if ((now - start_t) >= cfg->main_world_grace_s && is_main_world_hud(ctx, fp)) {
+        if ((now - start_t) >= cfg->main_world_grace_s && is_main_world_hud(ctx, local_fp)) {
             return false;
         }
     }
@@ -219,6 +222,16 @@ PhoneMenuResult PhoneMenuService::open_phone_menu(
     const GuardPolicy& policy) {
     PETIT_OP_SPAN(common::OpCategory::PhoneMenu, "phone_open");
     PhoneMenuResult res{};
+    struct CallerFpInvalidateGuard {
+        perception::FramePerception& caller_fp;
+        const PhoneMenuResult& result;
+        ~CallerFpInvalidateGuard() noexcept {
+            if (result.clicks > 0) {
+                caller_fp.invalidate();
+            }
+        }
+    } caller_fp_guard{fp, res};
+
     if (ctx.should_stop()) {
         res.error_code = ErrorCode::TaskCancelled;
         res.message = "phone_menu: stopped";
@@ -239,19 +252,20 @@ PhoneMenuResult PhoneMenuService::open_phone_menu(
     const auto cfg = load_phone_menu_profile(ctx.resolver);
     const Point btn = ctx.mapper->point("phone_button");
     bool released_joystick = false;
+    perception::FramePerception local_fp;
     for (int attempt = 0; attempt < cfg->open_attempts; ++attempt) {
         if (ctx.should_stop()) {
             res.error_code = ErrorCode::TaskCancelled;
             res.message = "phone_menu: stopped";
             return res;
         }
-        auto cap = ctx.capture_into_perception(fp);
+        auto cap = ctx.capture_scoped(local_fp);
         if (!cap.ok()) {
             res.error_code = cap.code;
             res.message = cap.error;
             return res;
         }
-        if (is_phone_menu_open(ctx, fp)) {
+        if (is_phone_menu_open(ctx, local_fp)) {
             res.ok = true;
             res.phone_open = true;
             res.message = "phone_menu_open";
@@ -267,7 +281,8 @@ PhoneMenuResult PhoneMenuService::open_phone_menu(
             return res;
         }
         ++res.clicks;
-        if (wait_phone_render(ctx, fp, cfg->open_wait_s)) {
+        cap.value.reset();
+        if (wait_phone_render(ctx, local_fp, cfg->open_wait_s)) {
             res.ok = true;
             res.phone_open = true;
             res.message = "phone_menu_opened";
@@ -280,8 +295,8 @@ PhoneMenuResult PhoneMenuService::open_phone_menu(
         res.message = "phone_menu: stopped";
         return res;
     }
-    auto final_cap = ctx.capture_into_perception(fp);
-    if (final_cap.ok() && is_phone_menu_open(ctx, fp)) {
+    auto final_cap = ctx.capture_scoped(local_fp);
+    if (final_cap.ok() && is_phone_menu_open(ctx, local_fp)) {
         res.ok = true;
         res.phone_open = true;
         res.message = "phone_menu_opened";
@@ -298,6 +313,16 @@ PhoneMenuResult PhoneMenuService::close_phone_menu(
     const GuardPolicy& policy) {
     PETIT_OP_SPAN(common::OpCategory::PhoneMenu, "phone_close");
     PhoneMenuResult res{};
+    struct CallerFpInvalidateGuard {
+        perception::FramePerception& caller_fp;
+        const PhoneMenuResult& result;
+        ~CallerFpInvalidateGuard() noexcept {
+            if (result.clicks > 0) {
+                caller_fp.invalidate();
+            }
+        }
+    } caller_fp_guard{fp, res};
+
     if (ctx.should_stop()) {
         res.error_code = ErrorCode::TaskCancelled;
         res.message = "phone_menu: stopped";
@@ -318,22 +343,23 @@ PhoneMenuResult PhoneMenuService::close_phone_menu(
     const auto cfg = load_phone_menu_profile(ctx.resolver);
     const Point close_pt = ctx.mapper->map_pt_720(cfg->close_x_720, cfg->close_y_720);
     bool released_joystick = false;
+    perception::FramePerception local_fp;
     for (int attempt = 0; attempt < cfg->close_attempts; ++attempt) {
         if (ctx.should_stop()) {
             res.error_code = ErrorCode::TaskCancelled;
             res.message = "phone_menu: stopped";
             return res;
         }
-        auto cap = ctx.capture_into_perception(fp);
+        auto cap = ctx.capture_scoped(local_fp);
         if (!cap.ok()) {
             res.error_code = cap.code;
             res.message = cap.error;
             return res;
         }
-        if (!is_phone_menu_open(ctx, fp)) {
+        if (!is_phone_menu_open(ctx, local_fp)) {
             res.ok = true;
             res.closed_phone = (res.clicks > 0);
-            res.in_main_world = is_main_world_hud(ctx, fp);
+            res.in_main_world = is_main_world_hud(ctx, local_fp);
             res.message = "phone_menu_closed";
             return res;
         }
@@ -347,6 +373,7 @@ PhoneMenuResult PhoneMenuService::close_phone_menu(
             return res;
         }
         ++res.clicks;
+        cap.value.reset();
         for (int poll = 0; poll < 4; ++poll) {
             if (ctx.should_stop()) {
                 res.error_code = ErrorCode::TaskCancelled;
@@ -354,11 +381,11 @@ PhoneMenuResult PhoneMenuService::close_phone_menu(
                 return res;
             }
             ctx.clock.sleep_s(cfg->close_poll_s);
-            auto pc = ctx.capture_into_perception(fp);
-            if (pc.ok() && !is_phone_menu_open(ctx, fp)) {
+            auto pc = ctx.capture_scoped(local_fp);
+            if (pc.ok() && !is_phone_menu_open(ctx, local_fp)) {
                 res.ok = true;
                 res.closed_phone = true;
-                res.in_main_world = is_main_world_hud(ctx, fp);
+                res.in_main_world = is_main_world_hud(ctx, local_fp);
                 res.message = "phone_menu_closed";
                 return res;
             }
@@ -404,6 +431,18 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
     const PhoneExitOptions& opts) {
     PETIT_OP_SPAN(common::OpCategory::PhoneMenu, "phone_exit_subapp");
     PhoneMenuResult res{};
+    bool screen_mutated = false;
+    struct CallerFpInvalidateGuard {
+        perception::FramePerception& caller_fp;
+        const PhoneMenuResult& result;
+        const bool& mutated;
+        ~CallerFpInvalidateGuard() noexcept {
+            if (mutated || result.clicks > 0 || result.closed_subapp || result.closed_phone) {
+                caller_fp.invalidate();
+            }
+        }
+    } caller_fp_guard{fp, res, screen_mutated};
+
     if (ctx.should_stop()) {
         res.error_code = ErrorCode::TaskCancelled;
         res.message = "phone_menu: stopped";
@@ -421,11 +460,17 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
         return res;
     }
 
-    auto cap = ctx.capture_into_perception(fp);
-    if (!cap.ok()) {
-        res.error_code = cap.code;
-        res.message = cap.error;
-        return res;
+    // 所有内部复核截屏均绑定至方法局部 local_fp 与单一 held_frame，避免写入调用方 fp 产生悬空引用。
+    perception::FramePerception local_fp;
+    ScopedPerceptionFrame held_frame;
+    {
+        auto cap = ctx.capture_scoped(local_fp);
+        if (!cap.ok()) {
+            res.error_code = cap.code;
+            res.message = cap.error;
+            return res;
+        }
+        held_frame = std::move(cap.value);
     }
 
     // 同一帧内缓存 still_in_subapp 判定，既保证子页标题优先于右上角 HUD 误命中，又避免重复 OCR。
@@ -435,38 +480,47 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
             return false;
         }
         if (!subapp_cached.has_value()) {
-            subapp_cached = still_in_subapp(fp.frame());
+            subapp_cached = still_in_subapp(local_fp.frame());
         }
         return *subapp_cached;
     };
 
-    if (is_main_world_hud(ctx, fp) && !is_still_in_subapp()) {
+    if (is_main_world_hud(ctx, local_fp) && !is_still_in_subapp()) {
         res.ok = true;
         res.in_main_world = true;
         res.message = "already_in_main_world";
         return res;
     }
-    if (is_phone_menu_open(ctx, fp)) {
+    if (is_phone_menu_open(ctx, local_fp)) {
         if (!opts.close_phone_if_open) {
             res.ok = true;
             res.phone_open = true;
             res.message = "phone_menu_open";
             return res;
         }
-        return close_phone_menu(ctx, fp, policy);
+        held_frame.reset();
+        PhoneMenuResult closed = close_phone_menu(ctx, local_fp, policy);
+        if (closed.clicks > 0 || closed.closed_phone) {
+            screen_mutated = true;
+        }
+        return closed;
     }
 
     if (is_still_in_subapp()) {
         policy.prepare_touch_safely(ctx.touch);
-        if (click_close_x_or_fallback(ctx, fp.frame(), opts.close_x_threshold)) {
+        if (click_close_x_or_fallback(ctx, local_fp.frame(), opts.close_x_threshold)) {
             res.closed_subapp = true;
             ++res.clicks;
+            screen_mutated = true;
         }
     } else {
         // 子 App 页头可能被残留领奖弹窗或误触「持有」遮挡，先交由 OverlayGuard 清理复核。
         const OverlayHandleResult gd = overlay_guard.dismiss_reward_popup_loop(
-            ctx, fp, policy, /*max_taps=*/3, opts.assume_post_reward);
+            ctx, local_fp, policy, /*max_taps=*/3, opts.assume_post_reward);
         res.clicks += gd.clicks;
+        if (gd.handled || gd.clicks > 0 || gd.back_fallbacks > 0) {
+            screen_mutated = true;
+        }
         if (!gd.cleared || gd.blocked_unsafe) {
             res.error_code = (gd.error_code != ErrorCode::None)
                                  ? gd.error_code
@@ -475,33 +529,39 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
             return res;
         }
         if (gd.handled && !ctx.should_stop()) {
-            auto after_guard = ctx.capture_into_perception(fp);
+            auto after_guard = ctx.capture_scoped(local_fp);
             if (!after_guard.ok()) {
                 res.error_code = after_guard.code;
                 res.message = after_guard.error;
                 return res;
             }
+            held_frame = std::move(after_guard.value);
             subapp_cached.reset();
-            if (is_main_world_hud(ctx, fp) && !is_still_in_subapp()) {
+            if (is_main_world_hud(ctx, local_fp) && !is_still_in_subapp()) {
                 res.ok = true;
                 res.in_main_world = true;
                 res.message = "returned_to_main_world_after_overlay";
                 return res;
             }
-            if (is_phone_menu_open(ctx, fp)) {
+            if (is_phone_menu_open(ctx, local_fp)) {
                 if (!opts.close_phone_if_open) {
                     res.ok = true;
                     res.phone_open = true;
                     return res;
                 }
-                PhoneMenuResult closed = close_phone_menu(ctx, fp, policy);
+                held_frame.reset();
+                PhoneMenuResult closed = close_phone_menu(ctx, local_fp, policy);
+                if (closed.clicks > 0 || closed.closed_phone) {
+                    screen_mutated = true;
+                }
                 closed.clicks += res.clicks;
                 return closed;
             }
             if (is_still_in_subapp()) {
-                if (click_close_x_or_fallback(ctx, fp.frame(), opts.close_x_threshold)) {
+                if (click_close_x_or_fallback(ctx, local_fp.frame(), opts.close_x_threshold)) {
                     res.closed_subapp = true;
                     ++res.clicks;
+                    screen_mutated = true;
                 }
             }
         }
@@ -512,6 +572,7 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
         }
     }
 
+    held_frame.reset();
     const auto cfg = load_phone_menu_profile(ctx.resolver);
     const double start_t = ctx.clock.now_s();
     const double deadline = start_t + std::clamp(opts.wait_timeout_s, 0.25, 4.0);
@@ -535,26 +596,31 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
             prev_t = now;
             stalled = 0;
         }
-        auto pc = ctx.capture_into_perception(fp);
+        auto pc = ctx.capture_scoped(local_fp);
         if (!pc.ok()) {
             res.error_code = pc.code;
             res.message = pc.error;
             return res;
         }
+        held_frame = std::move(pc.value);
         subapp_cached.reset();
-        if (is_phone_menu_open(ctx, fp)) {
+        if (is_phone_menu_open(ctx, local_fp)) {
             if (!opts.close_phone_if_open) {
                 res.ok = true;
                 res.phone_open = true;
                 res.message = "returned_to_phone_menu";
                 return res;
             }
-            PhoneMenuResult closed = close_phone_menu(ctx, fp, policy);
+            held_frame.reset();
+            PhoneMenuResult closed = close_phone_menu(ctx, local_fp, policy);
+            if (closed.clicks > 0 || closed.closed_phone) {
+                screen_mutated = true;
+            }
             closed.closed_subapp = res.closed_subapp;
             closed.clicks += res.clicks;
             return closed;
         }
-        if (is_main_world_hud(ctx, fp) && !is_still_in_subapp()) {
+        if (is_main_world_hud(ctx, local_fp) && !is_still_in_subapp()) {
             res.ok = true;
             res.in_main_world = true;
             res.message = "returned_to_main_world";
@@ -563,10 +629,12 @@ PhoneMenuResult PhoneMenuService::close_subapp_and_phone_to_world(
         if (res.closed_subapp && !retried_close_x && (now - start_t) >= cfg->main_world_grace_s &&
             is_still_in_subapp()) {
             retried_close_x = true;
-            if (click_close_x_or_fallback(ctx, fp.frame(), opts.close_x_threshold)) {
+            if (click_close_x_or_fallback(ctx, local_fp.frame(), opts.close_x_threshold)) {
                 ++res.clicks;
+                screen_mutated = true;
             }
         }
+        held_frame.reset();
     }
 
     res.error_code = ErrorCode::GuardOverlayTimeout;

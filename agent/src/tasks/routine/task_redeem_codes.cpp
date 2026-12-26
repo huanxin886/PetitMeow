@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/account_uid_reader.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/runtime_file_utils.hpp"
@@ -84,15 +85,39 @@ void emit_redeem_outcome_metric(TaskContext& ctx,
     detail::emit_metric_json(ctx, obj);
 }
 
-// 从右下角 HUD 水印提取 UID 并立即单向哈希；绝不在内存中保留或向日志输出原始数字 UID。
+// 从右下角 HUD 水印提取带显式标签（UID:/ID:）的严格 9 位 UID 并立即单向哈希；
+// 过滤低置信度碎框、按 x 坐标排序拼接以兼容拆框 OCR，拒绝把 6-8 位碎片/普通数字误哈希成幽灵账号桶。
 std::optional<std::string> detect_hashed_account_key(TaskContext& ctx, const ImageView& fv) {
     if (!ctx.ocr || !ctx.mapper || fv.empty()) return std::nullopt;
     const Rect uid_roi = detail::map_720(*ctx.mapper, 1020, 680, 260, 40);
-    for (const auto& h : detail::ocr_roi(ctx, fv, uid_roi)) {
-        const std::string hashed = hash_account_uid_for_storage(h.text);
-        if (!hashed.empty()) return hashed;
+    const auto hits = detail::ocr_roi(ctx, fv, uid_roi);
+    std::vector<std::pair<int, std::string>> ordered;
+    ordered.reserve(hits.size());
+    for (const auto& h : hits) {
+        if (h.score < AccountUidReader::kMinOcrScore) continue;
+        const std::string compacted = common::compact_ascii_ws(h.text);
+        if (compacted.empty()) continue;
+        ordered.emplace_back(h.box.x, compacted);
     }
-    return std::nullopt;
+    if (ordered.empty()) return std::nullopt;
+
+    std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    });
+    std::vector<std::string> texts;
+    texts.reserve(ordered.size());
+    for (const auto& item : ordered) {
+        texts.push_back(item.second);
+    }
+
+    UidTextMatch parsed = AccountUidReader::parse_uid_from_texts(texts);
+    if (parsed.status != AccountUidStatus::Recognized || parsed.uid.empty()) {
+        return std::nullopt;
+    }
+    const std::string hashed = hash_account_uid_for_storage(parsed.uid);
+    parsed.uid.assign(parsed.uid.size(), '0');
+    if (hashed.empty()) return std::nullopt;
+    return hashed;
 }
 
 bool is_already_redeemed_detail(std::string_view text) {
