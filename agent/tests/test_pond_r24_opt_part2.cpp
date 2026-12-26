@@ -558,7 +558,7 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     const double last_fwd_diff = std::abs(std::remainder(back_cands[6] - (-1.57), 2.0 * std::numbers::pi));
     check(last_fwd_diff < 0.70, "+/-35 deg forward nudge must stay at tail fallback slots");
 
-    // 6. Run 134 远距大偏角防右缘限幅补转 + 实线遮挡邻鱼误匹配防拒放
+    // 6. Run 134/135 实线遮挡邻鱼误匹配防拒放 + 远距鱼保持 160ms 原地轻转（严禁 195ms 顶岸偏转引发右缘 clamped）
     PondPreCastTurnInput far_in{};
     far_in.fish_turn_ang = 0.0;
     far_in.last_move_angle = 82.0 * (std::numbers::pi / 180.0);
@@ -568,14 +568,9 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     far_in.large_turn_dur_s = 0.16;
     far_in.settle_s = 0.025;
     const auto far_big = plan_pond_pre_cast_turn(far_in);
-    check(far_big.should_turn && far_big.turn_dur_s >= 0.19 && far_big.turn_mag >= 0.619 &&
-              far_big.settle_s >= 0.034,
-          "far fish (>=250px) >75deg must boost pre-turn duration/mag/settle to prevent right-edge clamp");
-
-    far_in.last_move_angle = 58.0 * (std::numbers::pi / 180.0);
-    const auto far_mid = plan_pond_pre_cast_turn(far_in);
-    check(far_mid.should_turn && far_mid.turn_dur_s >= 0.159 && far_mid.settle_s >= 0.029,
-          "far fish (>=250px) 50..75deg must use full large_turn_dur_s instead of 0.875x");
+    check(far_big.should_turn && std::abs(far_big.turn_dur_s - 0.16) < 1e-6 &&
+              std::abs(far_big.settle_s - 0.025) < 1e-6,
+          "far fish (>=250px) must keep proven 160ms in-place pivot without 195ms shoreline-deflection walk");
 
     check(std::abs(resolve_pond_occluded_auth_dist(false, true, 216.0, true, 16.0) - 16.0) < 1e-6,
           "live occluded auth must prefer tracked zoomed dist (16px) over mismatched neighbor fish (216px)");

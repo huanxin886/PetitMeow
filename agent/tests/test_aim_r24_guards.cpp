@@ -559,6 +559,11 @@ PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
     const auto b_unconf = resolve_cancel_idle_poll_budget(/*red_knob_no_cast=*/false, /*cancel_red_confirmed=*/false);
     EXPECT_EQ(b_unconf.max_polls, 14);
     EXPECT_NEAR(b_unconf.budget_s, 0.70, 1e-6);
+
+    EXPECT_TRUE(should_retry_transient_aim_touch_down(1, false));
+    EXPECT_TRUE(should_retry_transient_aim_touch_down(2, false));
+    EXPECT_FALSE(should_retry_transient_aim_touch_down(3, false));
+    EXPECT_FALSE(should_retry_transient_aim_touch_down(1, true));
 }
 
 } // namespace

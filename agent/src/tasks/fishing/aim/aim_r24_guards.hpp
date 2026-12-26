@@ -901,4 +901,16 @@ struct CancelIdlePollBudget {
     return CancelIdlePollBudget{14, 0.70};
 }
 
+// 抛竿起手 touchDown 短暂被单帧黑屏容忍窗（SINGLE_SOLID_TOLERATED）拦截时的有界重试守卫（Run 135 实证）：
+// 最多重试 2 次（每次等待 120ms 并补抓 1 帧刷新 StaleFrameGuard 健康态），避免 0ms 瞬败并误将好鱼拉入 8s 跳过区。
+inline constexpr int kAimTransientTouchDownMaxRetries = 2;
+inline constexpr double kAimTransientTouchDownBackoffS = 0.12;
+
+[[nodiscard]] inline bool should_retry_transient_aim_touch_down(
+    int failed_attempts,
+    bool should_stop,
+    int max_retries = kAimTransientTouchDownMaxRetries) noexcept {
+    return !should_stop && failed_attempts > 0 && failed_attempts <= max_retries;
+}
+
 } // namespace petit

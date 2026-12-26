@@ -763,8 +763,24 @@ AimCastOutcome AimSession::run() {
     }
 
     if (authorize_release && ctx.should_stop()) return make_cancelled(AimCastStatus::Stopped);
-    down_ts = ctx.clock->now_s();
-    if (!ctx.touch->down(0, cast_pt.x, cast_pt.y)) {
+    bool cast_down_ok = false;
+    for (int attempt = 1; ; ++attempt) {
+        down_ts = ctx.clock->now_s();
+        if (ctx.touch->down(0, cast_pt.x, cast_pt.y)) {
+            cast_down_ok = true;
+            break;
+        }
+        if (!should_retry_transient_aim_touch_down(attempt, ctx.should_stop())) {
+            break;
+        }
+        // 单帧短暂黑屏容忍窗（SINGLE_SOLID_TOLERATED）会短暂拒绝 touchDown；
+        // 先补抓 1 帧刷新 StaleFrameGuard 健康态并短暂退避 120ms 再重试，避免 0ms 瞬败误拉黑好鱼。
+        ctx.clock->sleep_s(kAimTransientTouchDownBackoffS);
+        if (!ctx.should_stop() && ctx.frames) {
+            (void)ctx.frames->capture();
+        }
+    }
+    if (!cast_down_ok) {
         return make_cancelled(ctx.should_stop() ? AimCastStatus::Stopped : AimCastStatus::Cancelled);
     }
     // 4.0 / v037 快速阻尼瞄准直接采信 cast_hold_before_drag_s（不再被无模板兜底参数 fallback_hold_s 强行抬高至 200-350ms）；

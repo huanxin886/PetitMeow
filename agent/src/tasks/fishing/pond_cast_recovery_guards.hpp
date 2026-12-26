@@ -142,21 +142,6 @@ struct PondPreCastTurnPlan {
         plan.settle_s = std::clamp(base_settle * 0.75, 0.020, 0.10);
     }
 
-    // 远距大偏角防右缘 +135px 限幅补转（Run 133/134 实证）：
-    // cast_pt=1136 右向可用拉杆仅 +135px，远水鱼（>=250px）若偏角 >50° 仅转半程（140-160ms）会直撞右屏边触发 6 次 clamped（烧 15s）；
-    // 远距鱼距内盲环安全裕度充足，适度给足转向脉宽与 30-35ms 稳停窗可一次到位免重瞄。
-    if (std::isfinite(in.fish_ground_dist_720) && in.fish_ground_dist_720 >= 250.0) {
-        if (abs_diff > 75.0) {
-            plan.turn_dur_s = std::clamp(std::max(plan.turn_dur_s, large_dur + 0.035), 0.14, 0.22);
-            plan.turn_mag = std::clamp(std::max(plan.turn_mag, 0.62), 0.45, 0.72);
-            plan.settle_s = std::max(plan.settle_s, 0.035);
-        } else if (abs_diff > 50.0) {
-            plan.turn_dur_s = std::clamp(std::max(plan.turn_dur_s, large_dur), 0.12, 0.20);
-            plan.turn_mag = std::clamp(std::max(plan.turn_mag, 0.58), 0.45, 0.70);
-            plan.settle_s = std::max(plan.settle_s, 0.030);
-        }
-    }
-
     const double near_feet_cap_dist_720 = (in.fish_dy_720 > 35.0) ? 170.0 : 130.0;
     if (std::isfinite(in.fish_ground_dist_720) && in.fish_ground_dist_720 > 1.0 &&
         in.fish_ground_dist_720 < near_feet_cap_dist_720) {

@@ -74,7 +74,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
             /*locked_water_side=*/locked_water_side,
             /*min_misalign_deg=*/hot_tuning.sector_clamp_realign_min_deg,
             /*inner_blind_max_dist_720=*/hot_tuning.inner_blind_zone_max_dist_720,
-            /*max_catchable_dist_720=*/tuning.wl_max_fish_dist_720,
+            /*max_catchable_dist_720=*/std::min(tuning.wl_max_fish_dist_720, 330.0),
             /*enable_realign=*/hot_tuning.enable_sector_clamp_realign,
             /*already_retried=*/false,
         });
