@@ -629,7 +629,11 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                                                 retry_next_friend = true;
                                                 break;
                                             }
-                                            break;
+                                            close_residual_ui();
+                                            res.failure_reason_code = last_visit_failure.code;
+                                            res.failure_reason_label = last_visit_failure.label;
+                                            res.message = "深度脱卡拜访失败：" + last_visit_failure.label;
+                                            return res;
                                         }
                                         nav::sleep_interruptible(ctx, 2.0);
                                         continue;
@@ -642,7 +646,17 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                                         retry_next_friend = true;
                                         break;
                                     }
-                                    break;
+                                    close_residual_ui();
+                                    if (last_visit_failure.matched()) {
+                                        res.failure_reason_code = last_visit_failure.code;
+                                        res.failure_reason_label = last_visit_failure.label;
+                                        res.message = "深度脱卡拜访失败：" + last_visit_failure.label;
+                                    } else {
+                                        res.failure_reason_code = "youhu_stuck_no_candidate";
+                                        res.failure_reason_label = "友呼列表无可切换候选好友";
+                                        res.message = "深度脱卡拜访失败：滞留友呼页且无更多可拜访好友";
+                                    }
+                                    return res;
                                 }
                             }
                         } else {

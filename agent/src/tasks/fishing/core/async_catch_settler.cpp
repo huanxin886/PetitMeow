@@ -198,8 +198,11 @@ namespace fishing_core {
 bool can_submit_async_catch_job(const TaskContext& ctx,
                                 const ReelResult& rr,
                                 const detail::SettleReelOptions& sopts) noexcept {
-    (void)sopts;
     if (ctx.async_catch_settler == nullptr || ctx.mapper == nullptr) {
+        return false;
+    }
+    // 严格模式且显式关闭视觉吐司兜底时，必须走同步结算保留 max_post_wait_s 补抓帧窗，避免淡入初期误回退合法渔获。
+    if (sopts.strict_pond_result && !sopts.allow_visual_toast_fallback) {
         return false;
     }
     if (rr.outcome != ReelOutcome::Caught) {

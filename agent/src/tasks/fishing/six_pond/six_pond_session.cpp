@@ -1780,8 +1780,11 @@ private:
                 pstats.bite_timeouts = out_.bite_timeouts;
                 pstats.reel_timeouts = out_.reel_timeouts;
 
+                // sub_out 为本轮循环栈局部变量，必须剥离 async_catch_settler 走同步结算，杜绝后台线程持有悬空 &sub_out 导致栈 UAF。
+                TaskContext sync_ctx = ctx_;
+                sync_ctx.async_catch_settler = nullptr;
                 const auto reel_outcome = fishing_core::run_one_bite_and_reel(
-                    ctx_, core_cfg, illum_cache_, sub_out, last_call_check_s_,
+                    sync_ctx, core_cfg, illum_cache_, sub_out, last_call_check_s_,
                     nullptr, deadline_s_, aim.final_bobber, &pstats, target.is_gold,
                     /*strict_pond_result=*/true, /*already_bitten=*/false,
                     /*allow_visual_toast_fallback=*/true, /*max_post_wait_s=*/0.45,

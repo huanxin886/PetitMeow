@@ -20,6 +20,7 @@ namespace petit {
 
 FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig& cfg) {
     FixedFishingResult res{};
+    int radiant_catches = 0;
     AsyncCatchSettler::ScopedDrain async_drain(ctx.async_catch_settler);
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr ||
         ctx.mapper == nullptr || ctx.bite == nullptr) {
@@ -63,7 +64,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
         return -1;
     };
-    int consecutive_eat_failures = 0, radiant_catches = 0;
+    int consecutive_eat_failures = 0;
     double last_call_check_t = -1e9;
     std::string target_note = "目标 " + std::to_string(max_casts) + " 竿";
     if (use_custom_stop) {

@@ -25,7 +25,10 @@ class TasksWave2BUiContractTest {
         // 布局权重与 PiP 资格校验保留
         assertTrue(tasksSrc.contains("LivePreview("))
         assertTrue(tasksSrc.contains(".weight(3f)"))
-        assertTrue(tasksSrc.contains(".weight(7f)"))
+        assertTrue(
+            tasksSrc.contains(".weight(7f)") ||
+                tasksSrc.contains(".weight(if (livePreviewDisabled) 1f else 7f)"),
+        )
         assertTrue(tasksSrc.contains("val pipEligible = pipOnHome &&"))
         assertTrue(tasksSrc.contains("previewContent != null &&"))
         assertTrue(tasksSrc.contains("previewResolution != null &&"))

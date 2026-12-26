@@ -81,7 +81,7 @@ PondPatrolSession::PondPatrolSession(TaskContext& ctx_in,
           report.new_catches = out.new_catches;
           report.red_events = out.red_events;
           report.eats = out.eat_attempts;
-          report.escaped = escaped;
+          report.escaped = std::max(escaped, out.escaped);
           report.bite_timeouts = out.bite_timeouts;
           report.reel_timeouts = out.reel_timeouts;
           report.timeouts = std::max(timeouts, out.bite_timeouts + out.reel_timeouts);

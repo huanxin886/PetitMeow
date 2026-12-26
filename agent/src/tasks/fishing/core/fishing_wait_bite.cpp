@@ -718,8 +718,11 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                 if (recorded_name.has_value() && !recorded_name->empty()) {
                     ++out_ptr->harvest_counts[*recorded_name];
                 }
-            } else if (out_ptr->total_catches > 0) {
-                --out_ptr->total_catches;
+            } else {
+                if (out_ptr->total_catches > 0) {
+                    --out_ptr->total_catches;
+                }
+                ++out_ptr->escaped;
             }
         };
         fishing_core::submit_async_catch_job(*ctx.async_catch_settler, std::move(job));

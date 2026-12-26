@@ -82,14 +82,18 @@ private suspend fun awaitExecutionFinished(
 
 private fun resolveRunEndReason(
     latestResult: ExecutionResult?,
+    previousLatest: ExecutionResult? = null,
     fallbackCancelled: Boolean = false,
-): RunEndReason = RunEndReason.Ran(
-    latestResult ?: if (fallbackCancelled) {
-        ExecutionResult.Cancelled(emptyList())
-    } else {
-        ExecutionResult.Completed(emptyList())
-    },
-)
+): RunEndReason {
+    val effectiveLatest = latestResult?.takeIf { it !== previousLatest }
+    return RunEndReason.Ran(
+        effectiveLatest ?: if (fallbackCancelled) {
+            ExecutionResult.Cancelled(emptyList())
+        } else {
+            ExecutionResult.Completed(emptyList())
+        },
+    )
+}
 
 // ── 任务与队列编排 ──
 
@@ -152,7 +156,7 @@ internal suspend fun executeRunTaskEntry(platform: CapabilityPlatform, args: Jso
 
         val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
         val latest = platform.runnerPort.state.value.latestResult
-        closeLogOnce(resolveRunEndReason(latest, fallbackCancelled = !finished))
+        closeLogOnce(resolveRunEndReason(latest, previousLatest = previousLatest, fallbackCancelled = !finished))
         val success = finished && latest is ExecutionResult.Completed
         val status = if (!finished) "timeout" else (latest?.let(::executionResultName) ?: "completed")
         platform.executionTracker.recordFinished(executionId, status)
@@ -177,7 +181,11 @@ internal suspend fun executeRunTaskEntry(platform: CapabilityPlatform, args: Jso
     } finally {
         if (!logEnded) {
             val fallbackReason = if (accepted) {
-                resolveRunEndReason(platform.runnerPort.state.value.latestResult, fallbackCancelled = true)
+                resolveRunEndReason(
+                    platform.runnerPort.state.value.latestResult,
+                    previousLatest = previousLatest,
+                    fallbackCancelled = true,
+                )
             } else {
                 RunEndReason.NotRun(NotRunCause.Cancelled)
             }
@@ -239,16 +247,24 @@ internal suspend fun executeStartTask(platform: CapabilityPlatform, args: JsonOb
                 withTimeoutOrNull(5_000L) {
                     while (platform.runnerPort.state.value.phase.isBusy) delay(150L)
                 }
-                endReason = resolveRunEndReason(platform.runnerPort.state.value.latestResult, fallbackCancelled = true)
+                endReason = resolveRunEndReason(
+                    platform.runnerPort.state.value.latestResult,
+                    previousLatest = previousLatest,
+                    fallbackCancelled = true,
+                )
                 platform.executionTracker.recordFinished(executionId, "timeout")
             } else {
                 val latest = platform.runnerPort.state.value.latestResult
-                endReason = resolveRunEndReason(latest, fallbackCancelled = false)
+                endReason = resolveRunEndReason(latest, previousLatest = previousLatest, fallbackCancelled = false)
                 val resName = latest?.let(::executionResultName) ?: "completed"
                 platform.executionTracker.recordFinished(executionId, resName)
             }
         } catch (_: CancellationException) {
-            endReason = resolveRunEndReason(platform.runnerPort.state.value.latestResult, fallbackCancelled = true)
+            endReason = resolveRunEndReason(
+                platform.runnerPort.state.value.latestResult,
+                previousLatest = previousLatest,
+                fallbackCancelled = true,
+            )
             platform.executionTracker.recordFinished(executionId, "cancelled")
         } finally {
             withContext(NonCancellable) {
@@ -326,7 +342,7 @@ internal suspend fun executeStartTaskQueue(platform: CapabilityPlatform, args: J
                         }
                         awaitExecutionFinished(platform, stepId, previousLatest, pollMs = 200L)
                         val stepLatest = platform.runnerPort.state.value.latestResult
-                        stepEndReason = resolveRunEndReason(stepLatest, fallbackCancelled = false)
+                        stepEndReason = resolveRunEndReason(stepLatest, previousLatest = previousLatest, fallbackCancelled = false)
                         when (stepLatest) {
                             is ExecutionResult.Cancelled -> {
                                 finalStatus = "cancelled"
@@ -345,6 +361,7 @@ internal suspend fun executeStartTaskQueue(platform: CapabilityPlatform, args: J
                                 stepId,
                                 stepEndReason ?: resolveRunEndReason(
                                     platform.runnerPort.state.value.latestResult,
+                                    previousLatest = previousLatest,
                                     fallbackCancelled = true,
                                 ),
                             )
@@ -480,10 +497,14 @@ internal suspend fun executeRestartTask(platform: CapabilityPlatform, args: Json
         try {
             awaitExecutionFinished(platform, execId, previousLatest, pollMs = 250L)
             val latest = platform.runnerPort.state.value.latestResult
-            endReason = resolveRunEndReason(latest, fallbackCancelled = false)
+            endReason = resolveRunEndReason(latest, previousLatest = previousLatest, fallbackCancelled = false)
             platform.executionTracker.recordFinished(execId, latest?.let(::executionResultName) ?: "completed")
         } catch (_: CancellationException) {
-            endReason = resolveRunEndReason(platform.runnerPort.state.value.latestResult, fallbackCancelled = true)
+            endReason = resolveRunEndReason(
+                platform.runnerPort.state.value.latestResult,
+                previousLatest = previousLatest,
+                fallbackCancelled = true,
+            )
             platform.executionTracker.recordFinished(execId, "cancelled")
         } finally {
             withContext(NonCancellable) {
