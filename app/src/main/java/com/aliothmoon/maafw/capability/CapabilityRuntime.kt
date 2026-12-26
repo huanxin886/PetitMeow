@@ -546,6 +546,8 @@ object CapabilityFactory {
                     piRoot = resolvedPiRoot,
                     foregroundSafeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext),
                     inferenceEp = appSettings.aiInferenceEp.value,
+                    aiCpuAffinity = appSettings.aiCpuAffinity.value,
+                    aiNcnnFp16 = appSettings.aiNcnnFp16.value,
                     experimentalMobileModels = appSettings.experimentalMobileModels.value,
                     displayDpi = effectiveDpi,
                     displayShortSide = effectiveShortSide,

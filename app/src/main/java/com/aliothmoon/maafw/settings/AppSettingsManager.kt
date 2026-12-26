@@ -151,7 +151,7 @@ class AppSettingsManager internal constructor(
             return resolved.takeIf { it != stored }
         }
 
-        /** 磁盘存在已下线（nnapi/xnnpack/ncnn）或非规范推理后端名时返回待写回的规范 wire 值；有效或空串返回 null */
+        /** 磁盘存在已下线（nnapi/xnnpack）或非规范推理后端名时返回待写回的规范 wire 值；有效或空串返回 null */
         internal fun inferenceEpSelfHealTarget(stored: String): String? {
             if (stored.isEmpty()) return null
             val resolved = InferenceEp.fromWire(stored).wire
@@ -349,6 +349,12 @@ class AppSettingsManager internal constructor(
 
     private val _aiInferenceEp = MutableStateFlow(InferenceEp.fromWire(defaults.aiInferenceEp))
     override val aiInferenceEp: StateFlow<InferenceEp> = _aiInferenceEp.asStateFlow()
+
+    private val _aiCpuAffinity = MutableStateFlow(defaults.aiCpuAffinity)
+    override val aiCpuAffinity: StateFlow<Boolean> = _aiCpuAffinity.asStateFlow()
+
+    private val _aiNcnnFp16 = MutableStateFlow(defaults.aiNcnnFp16)
+    override val aiNcnnFp16: StateFlow<Boolean> = _aiNcnnFp16.asStateFlow()
 
     private val _experimentalMobileModels = MutableStateFlow(defaults.experimentalMobileModels)
     override val experimentalMobileModels: StateFlow<Boolean> = _experimentalMobileModels.asStateFlow()
@@ -711,6 +717,12 @@ class AppSettingsManager internal constructor(
                         }
                     }
                 }
+            }
+            if (prev == null || prev.aiCpuAffinity != s.aiCpuAffinity) {
+                _aiCpuAffinity.value = s.aiCpuAffinity
+            }
+            if (prev == null || prev.aiNcnnFp16 != s.aiNcnnFp16) {
+                _aiNcnnFp16.value = s.aiNcnnFp16
             }
             if (prev == null || prev.experimentalMobileModels != s.experimentalMobileModels) {
                 _experimentalMobileModels.value = s.experimentalMobileModels
@@ -1113,6 +1125,20 @@ class AppSettingsManager internal constructor(
             prefs[aiInferenceEp] = normalized.wire
         }
         _aiInferenceEp.value = normalized
+    }
+
+    override suspend fun setAiCpuAffinity(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { prefs ->
+            prefs[aiCpuAffinity] = enabled
+        }
+        _aiCpuAffinity.value = enabled
+    }
+
+    override suspend fun setAiNcnnFp16(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { prefs ->
+            prefs[aiNcnnFp16] = enabled
+        }
+        _aiNcnnFp16.value = enabled
     }
 
     override suspend fun setExperimentalMobileModels(enabled: Boolean): Unit = with(AppSettingsSchema) {

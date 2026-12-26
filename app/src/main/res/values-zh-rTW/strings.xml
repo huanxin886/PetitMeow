@@ -2466,6 +2466,8 @@
     <string name="settings_ai_mobile_exp_active_summary">已自動刷新並接管下方 %1$d 項模型（目前後端：%2$s），關閉開關即恢復經典精度</string>
     <string name="settings_ai_mobile_exp_no_assets_hint">已開啟開關，但目前資源包未偵測到 mobile_exp/ 模型檔案，將繼續使用經典模型</string>
     <string name="settings_ai_mobile_exp_ep_auto_label">自動 · NCNN 優先</string>
+    <string name="settings_ai_mobile_exp_ep_ncnn_label">NCNN 極速優先</string>
+    <string name="settings_ai_mobile_exp_ep_ncnn_fp32_label">NCNN · FP32 相容</string>
     <string name="settings_ai_mobile_exp_ep_cpu_label">CPU · ORT INT8</string>
     <string name="settings_ai_mobile_exp_runtime_ncnn">NCNN</string>
     <string name="settings_ai_mobile_exp_runtime_ort_int8">ORT INT8</string>
@@ -2491,7 +2493,7 @@
     <string name="settings_ai_precision_column_precision">精度</string>
     <string name="settings_ai_precision_absent_short">自動退回純視覺</string>
     <string name="settings_ai_precision_fixed_short">僅含 %1$s</string>
-    <string name="search_keywords_ai_inference">本地 視覺 推理 後端 加速 XNNPACK KleidiAI EP 核數 執行緒 CPU 上限 模型 精度 FP32 FP16 INT8 量化 ONNX NCNN 極速模型 mobile_exp coastal_seg coastal_unified_seg fish_det fish_det_mobile reticle_cls inland_seg inland_seg_lite beach_seg beachcombing_det beachcombing_det_crop backpack_item 背包 物品 花卉 內陸 白線 耕土 沙灘 趕海</string>
+    <string name="search_keywords_ai_inference">本地 視覺 推理 後端 加速 XNNPACK KleidiAI EP 核數 執行緒 CPU 中核 親和性 affinity 上限 模型 精度 FP32 FP16 INT8 量化 ONNX NCNN 極速模型 mobile_exp coastal_seg coastal_unified_seg fish_det fish_det_mobile reticle_cls inland_seg inland_seg_lite beach_seg beachcombing_det beachcombing_det_crop backpack_item 背包 物品 花卉 內陸 白線 耕土 沙灘 趕海</string>
 
     <!-- 本机配置四档检测与启动前风险提醒 -->
     <string name="settings_device_config_check_title">檢查本機配置</string>
@@ -3294,9 +3296,17 @@
 
     <!-- 推理計算後端 (M2) -->
     <string name="settings_ai_ep_title">推理</string>
-    <string name="settings_ai_ep_desc">自動模式預設選用低發熱、關閉忙等自旋的原生 CPU 推理後端，兼顧速度與 3D 遊戲併發穩定性；CPU 模式固定僅使用 CPU</string>
+    <string name="settings_ai_ep_desc">自動模式對極速模型優先啟用 NCNN 加速（異常自動回退 ORT INT8），經典模型走防自旋 ORT CPU；NCNN 模式顯式優先 NCNN；CPU 模式全域強制走 ORT CPU</string>
     <string name="settings_ai_ep_auto">自動（推薦·預設）</string>
+    <string name="settings_ai_ep_ncnn">NCNN（極速優先）</string>
     <string name="settings_ai_ep_cpu">CPU（穩定相容）</string>
+    <string name="settings_ai_ep_ncnn_requires_mobile_exp_hint">提示：NCNN 加速僅作用於下方「分模型精度」中已開啟的手機極速模型；未開啟時經典模型仍執行於 ORT CPU</string>
+    <string name="settings_ai_cpu_affinity_title">ARM64 中核能效親和性</string>
+    <string name="settings_ai_cpu_affinity_desc">推理執行緒優先綁定能效中核，降低超大核搶佔發熱與小核慢尾抖動（推薦開啟）</string>
+    <string name="settings_ai_ncnn_precision_title">NCNN 計算精度</string>
+    <string name="settings_ai_ncnn_precision_desc">預設啟用 ARM64 FP16 加速並在探針異常時自動降級；若老舊晶片出現辨識漂移可切換 FP32 相容</string>
+    <string name="settings_ai_ncnn_precision_fp16">自動 FP16（推薦）</string>
+    <string name="settings_ai_ncnn_precision_fp32">FP32 相容模式</string>
     <string name="settings_ai_experimental_mobile_models_title">手機極速模型（實驗）</string>
     <string name="settings_ai_experimental_mobile_models_desc">使用手遊專用輕量模型（優先 NCNN 加速，異常自動回退經典模型），關閉即恢復原版</string>
 
@@ -4153,10 +4163,11 @@
     <string name="msg_reject_display_backend_switch_blocked">虛擬螢幕模式已變更，但上一輪的虛擬螢幕仍在執行，請先關閉目標應用後再啟動</string>
     <string name="msg_reject_vdm_display_failed">VDM 獨立虛擬螢幕建立失敗，已取消本次啟動，請在設定中切回 Legacy 重試</string>
     <string name="settings_virtual_display_backend_title">虛擬螢幕模式</string>
-    <string name="settings_virtual_display_backend_desc">Legacy 保持原有行為；VDM 使用獨立顯示群組，失敗時不會回退到 Legacy</string>
+    <string name="settings_virtual_display_backend_desc">自動模式優先嘗試 Legacy，失敗時自動回退 VDM 獨立顯示群組；Legacy 保持原有行為；VDM 嚴格使用獨立顯示群組，失敗不回退</string>
+    <string name="settings_virtual_display_backend_auto">自動（優先 Legacy）</string>
     <string name="settings_virtual_display_backend_legacy">Legacy</string>
     <string name="settings_virtual_display_backend_vdm">VDM（實驗性）</string>
-    <string name="search_keywords_virtual_display_backend">虛擬螢幕 vdm legacy 顯示群組 獨立螢幕</string>
+    <string name="search_keywords_virtual_display_backend">虛擬螢幕 自動 auto vdm legacy 顯示群組 獨立螢幕</string>
     <string name="run_log_virtual_display_group0">目前虛擬螢幕未能取得獨立顯示群組（落入主螢幕組 0）：熄屏或鎖屏時任務會暫停，執行期間請保持螢幕常亮或使用硬體熄屏</string>
 
     <!-- Wave 3C/3D/3E: Schedule, Update, Notify & UX -->

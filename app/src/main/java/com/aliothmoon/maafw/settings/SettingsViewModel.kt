@@ -264,6 +264,10 @@ class SettingsViewModel(
             models = models,
             scanned = scanned != null,
         )
+    }.combine(appSettings.aiCpuAffinity) { base, affinity ->
+        base.copy(aiCpuAffinity = affinity)
+    }.combine(appSettings.aiNcnnFp16) { base, ncnnFp16 ->
+        base.copy(aiNcnnFp16 = ncnnFp16)
     }
 
     private val updatePanel = combine(
@@ -473,6 +477,16 @@ class SettingsViewModel(
             is SettingsIntent.SetInferenceEp -> viewModelScope.launch {
                 if (intent.configurationLocked || isConfigurationLocked()) return@launch
                 appSettings.setAiInferenceEp(intent.ep.toSelectable())
+            }
+
+            is SettingsIntent.SetAiCpuAffinity -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setAiCpuAffinity(intent.enabled)
+            }
+
+            is SettingsIntent.SetAiNcnnFp16 -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                appSettings.setAiNcnnFp16(intent.enabled)
             }
 
             is SettingsIntent.SetExperimentalMobileModels -> viewModelScope.launch {

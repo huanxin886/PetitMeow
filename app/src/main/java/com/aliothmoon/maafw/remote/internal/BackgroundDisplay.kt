@@ -16,10 +16,12 @@ import com.aliothmoon.maafw.runner.DisplayErrorCodes
 import com.aliothmoon.maafw.third.Ln
 
 /**
- * 后台虚拟屏在 Legacy 与 VDM（Android 14+）间分流，同一时刻最多一个在跑
+ * 后台虚拟屏在 Auto（优先 Legacy，Android 14+ 失败自动回退 VDM）、Legacy 与 VDM（Android 14+）间分流，同一时刻最多一个在跑
  *
- * 仅提供 Legacy（默认）与 VDM 两档，显式选 VDM 时严格建独立显示组，失败不静默回退到 Legacy；
- * 同时对外透传代次追踪、帧探针与 `display.json` 实测诊断，确保本仓定制能力在两档后端下等价生效。
+ * - Auto（默认）：优先尝试 Legacy，若 Legacy 建屏失败且本机支持 Android 14+ VDM，则清理残余状态并自动回退 VDM；
+ * - Legacy：严格走 DisplayManager，不自动切 VDM；
+ * - VDM：严格建独立显示组，失败不静默回退到 Legacy；
+ * 同时对外透传代次追踪、帧探针与 `display.json` 实测诊断，确保本仓定制能力在各档后端下等价生效。
  */
 object BackgroundDisplay {
     private const val TAG = "BackgroundDisplay"
@@ -105,13 +107,17 @@ object BackgroundDisplay {
 
     /** 换后端前须先 [stop] */
     @Volatile
-    var backendMode = VirtualDisplayBackendMode.LEGACY
+    var backendMode = VirtualDisplayBackendMode.AUTO
 
     @Volatile
     private var activeBackend = ActiveBackend.NONE
 
+    @Volatile
+    private var lastAttemptedBackend = ActiveBackend.NONE
+
     fun start(): Int = when (effectiveMode()) {
         VirtualDisplayBackendMode.VDM -> startVdmStrict()
+        VirtualDisplayBackendMode.AUTO -> startAutoLegacyFirst()
         else -> startLegacy()
     }
 
@@ -123,15 +129,8 @@ object BackgroundDisplay {
         verifyComposing: Boolean = true,
     ): DisplayConfirmationResult = when (effectiveMode()) {
         VirtualDisplayBackendMode.VDM -> ensureVdmDisplayStrict(width, height, dpi, strictMatch, verifyComposing)
-        else -> {
-            val result = VirtualDisplayManager.ensureConfiguredDisplay(width, height, dpi, strictMatch, verifyComposing)
-            activeBackend = if (result.ok && result.displayId > Display.DEFAULT_DISPLAY) {
-                ActiveBackend.LEGACY
-            } else {
-                ActiveBackend.NONE
-            }
-            result
-        }
+        VirtualDisplayBackendMode.AUTO -> ensureAutoDisplayLegacyFirst(width, height, dpi, strictMatch, verifyComposing)
+        else -> ensureLegacyDisplay(width, height, dpi, strictMatch, verifyComposing)
     }
 
     fun stop() {
@@ -142,7 +141,7 @@ object BackgroundDisplay {
         activeBackend = ActiveBackend.NONE
     }
 
-    /** Android 14 以下只接受 LEGACY；14+ 旧屏还在时拒绝切换，由 App 侧先关屏再重试 */
+    /** Android 14 以下只接受 AUTO/LEGACY（自动落到 LEGACY）；14+ 旧屏还在时拒绝切换，由 App 侧先关屏再重试 */
     fun setBackendMode(mode: Int): Boolean {
         val label = backendModeLabel(mode) ?: return false
         if (mode == VirtualDisplayBackendMode.VDM && !canUseVdmApi()) return false
@@ -200,7 +199,8 @@ object BackgroundDisplay {
 
         ActiveBackend.LEGACY -> VirtualDisplayManager.getLastConfirmation()
         ActiveBackend.NONE -> when {
-            effectiveMode() == VirtualDisplayBackendMode.VDM && Build.VERSION.SDK_INT >= AndroidVersions.API_34_ANDROID_14 ->
+            (lastAttemptedBackend == ActiveBackend.VDM || effectiveMode() == VirtualDisplayBackendMode.VDM) &&
+                Build.VERSION.SDK_INT >= AndroidVersions.API_34_ANDROID_14 ->
                 VdmDisplayController.getLastConfirmation()
 
             else -> VirtualDisplayManager.getLastConfirmation()
@@ -290,20 +290,75 @@ object BackgroundDisplay {
 
     @VisibleForTesting
     internal fun resetForTest() {
-        backendMode = VirtualDisplayBackendMode.LEGACY
+        backendMode = VirtualDisplayBackendMode.AUTO
         activeBackend = ActiveBackend.NONE
+        lastAttemptedBackend = ActiveBackend.NONE
         ops = SystemBackendOps
         sdkInt = { Build.VERSION.SDK_INT }
     }
 
     private fun startLegacy(): Int {
+        lastAttemptedBackend = ActiveBackend.LEGACY
         val id = ops.startLegacy()
         activeBackend = if (id != DefaultDisplayConfig.DISPLAY_NONE) ActiveBackend.LEGACY else ActiveBackend.NONE
         return id
     }
 
+    // Auto 模式：优先尝试 Legacy，失败且 Android 14+ VDM 可用时清理残余状态并自动回退 VDM。
+    private fun startAutoLegacyFirst(): Int {
+        val legacyId = startLegacy()
+        if (legacyId != DefaultDisplayConfig.DISPLAY_NONE) {
+            return legacyId
+        }
+        if (!canUseVdmApi() || !ops.isVdmSupported()) {
+            return DefaultDisplayConfig.DISPLAY_NONE
+        }
+        Ln.w("$TAG: AUTO mode legacy virtual display start failed, falling back to VDM")
+        ops.stopLegacy()
+        return startVdmStrict()
+    }
+
+    private fun ensureLegacyDisplay(
+        width: Int,
+        height: Int,
+        dpi: Int,
+        strictMatch: Boolean,
+        verifyComposing: Boolean,
+    ): DisplayConfirmationResult {
+        lastAttemptedBackend = ActiveBackend.LEGACY
+        val result = VirtualDisplayManager.ensureConfiguredDisplay(width, height, dpi, strictMatch, verifyComposing)
+        activeBackend = if (result.ok && result.displayId > Display.DEFAULT_DISPLAY) {
+            ActiveBackend.LEGACY
+        } else {
+            ActiveBackend.NONE
+        }
+        return result
+    }
+
+    private fun ensureAutoDisplayLegacyFirst(
+        width: Int,
+        height: Int,
+        dpi: Int,
+        strictMatch: Boolean,
+        verifyComposing: Boolean,
+    ): DisplayConfirmationResult {
+        val legacyResult = ensureLegacyDisplay(width, height, dpi, strictMatch, verifyComposing)
+        if (legacyResult.ok && legacyResult.displayId > Display.DEFAULT_DISPLAY) {
+            return legacyResult
+        }
+        if (!canUseVdmApi() || !ops.isVdmSupported()) {
+            return legacyResult
+        }
+        Ln.w(
+            "$TAG: AUTO mode legacy ensureConfiguredDisplay failed (${legacyResult.failureCode ?: "unknown"}), falling back to VDM",
+        )
+        ops.stopLegacy()
+        return ensureVdmDisplayStrict(width, height, dpi, strictMatch, verifyComposing)
+    }
+
     // 显式选 VDM 就要独立显示组，失败不回退 Legacy
     private fun startVdmStrict(): Int {
+        lastAttemptedBackend = ActiveBackend.VDM
         if (!ops.isVdmSupported()) {
             Ln.e("$TAG: VDM start failed: VDM services unavailable")
             activeBackend = ActiveBackend.NONE
@@ -323,6 +378,7 @@ object BackgroundDisplay {
         strictMatch: Boolean,
         verifyComposing: Boolean,
     ): DisplayConfirmationResult {
+        lastAttemptedBackend = ActiveBackend.VDM
         if (Build.VERSION.SDK_INT < AndroidVersions.API_34_ANDROID_14 || !ops.isVdmSupported()) {
             Ln.e("$TAG: VDM start failed: VDM services unavailable")
             activeBackend = ActiveBackend.NONE
@@ -361,6 +417,7 @@ object BackgroundDisplay {
     }
 
     private fun backendModeLabel(mode: Int): String? = when (mode) {
+        VirtualDisplayBackendMode.AUTO -> "AUTO"
         VirtualDisplayBackendMode.LEGACY -> "LEGACY"
         VirtualDisplayBackendMode.VDM -> "VDM"
         else -> null

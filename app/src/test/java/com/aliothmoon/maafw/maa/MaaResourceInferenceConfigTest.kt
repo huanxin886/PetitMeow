@@ -13,11 +13,12 @@ class MaaResourceInferenceConfigTest {
     fun `default build uses onnx backend and keeps Android ORT default on CPU EP`() {
         assertEquals(MaaResourceInferenceConfig.BACKEND_ONNX, BuildConfig.MAFW_INFERENCE_BACKEND)
         assertFalse(MaaResourceInferenceConfig.isNcnnBackend)
-        assertEquals(listOf(InferenceEp.AUTO, InferenceEp.CPU), InferenceEp.SELECTABLE_OPTIONS)
+        assertEquals(listOf(InferenceEp.AUTO, InferenceEp.NCNN, InferenceEp.CPU), InferenceEp.SELECTABLE_OPTIONS)
         assertEquals("auto", InferenceEp.AUTO.wire)
+        assertEquals("ncnn", InferenceEp.NCNN.wire)
         assertEquals("cpu", InferenceEp.CPU.wire)
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("xnnpack"))
-        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("ncnn"))
+        assertEquals(InferenceEp.NCNN, InferenceEp.fromWire("ncnn"))
     }
 
     @Test

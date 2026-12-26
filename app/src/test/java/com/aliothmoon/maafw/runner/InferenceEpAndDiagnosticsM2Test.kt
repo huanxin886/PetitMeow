@@ -66,15 +66,23 @@ class InferenceEpAndDiagnosticsM2Test {
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(" NNAPI "))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("xnnpack"))
         assertEquals(InferenceEp.CPU, InferenceEp.fromWire("CPU"))
-        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(" ncnn "))
+        assertEquals(InferenceEp.NCNN, InferenceEp.fromWire(" ncnn "))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("cuda"))
         assertEquals(
-            listOf(InferenceEp.AUTO, InferenceEp.CPU),
+            listOf(InferenceEp.AUTO, InferenceEp.NCNN, InferenceEp.CPU),
             InferenceEp.SELECTABLE_OPTIONS,
         )
         assertFalse(
             "aiInferenceEp is hardware-bound and must never be exported in PORTABLE_SETTINGS",
             "aiInferenceEp" in AppSettingsManager.portableSettingKeyNames(),
+        )
+        assertFalse(
+            "aiCpuAffinity is hardware-bound and must never be exported in PORTABLE_SETTINGS",
+            "aiCpuAffinity" in AppSettingsManager.portableSettingKeyNames(),
+        )
+        assertFalse(
+            "aiNcnnFp16 is hardware-bound and must never be exported in PORTABLE_SETTINGS",
+            "aiNcnnFp16" in AppSettingsManager.portableSettingKeyNames(),
         )
         assertTrue(
             "inferenceEp must be allowed in config.redacted.json whitelist",
@@ -99,8 +107,20 @@ class InferenceEpAndDiagnosticsM2Test {
             foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
             inferenceEp = InferenceEp.AUTO,
         )
+        val ncnnEnv = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            inferenceEp = InferenceEp.NCNN,
+            aiCpuAffinity = false,
+            aiNcnnFp16 = false,
+        )
         assertEquals("cpu", cpuEnv[PetitAgentEnv.KEY_INFERENCE_EP])
         assertEquals("auto", autoEnv[PetitAgentEnv.KEY_INFERENCE_EP])
+        assertEquals("ncnn", ncnnEnv[PetitAgentEnv.KEY_INFERENCE_EP])
+        assertEquals("0", ncnnEnv[PetitAgentEnv.KEY_CPU_AFFINITY])
+        assertEquals("0", ncnnEnv[PetitAgentEnv.KEY_NCNN_FP16])
 
         val plan = RunPlan(
             projectName = "PetitMeow",

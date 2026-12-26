@@ -1025,9 +1025,12 @@ Result<void> NcnnSession::load_result(const std::filesystem::path& param_path,
     };
 
 #if defined(__aarch64__) || defined(_M_ARM64)
-    // ARM64 两级无感自检：先走原生 FP16 NEON；若老旧 ARMv8.0-A 无 asimdhp 或偶发溢出导致探针失败，自动降级 NCNN FP32-safe 重试。
-    auto built = try_build_and_probe(/*enable_fp16=*/true);
-    if (!built.ok()) {
+    // ARM64 两级无感自检：默认走原生 FP16 NEON（老旧 ARMv8.0-A 无 asimdhp 或探针溢出时自动降级 FP32-safe）；
+    // 若通过 PETIT_NCNN_FP16=0 显式选择 FP32 兼容模式，则跳过 FP16 直走 FP32-safe。
+    const bool allow_fp16 = read_ncnn_fp16_from_env();
+    auto built = allow_fp16 ? try_build_and_probe(/*enable_fp16=*/true)
+                            : try_build_and_probe(/*enable_fp16=*/false);
+    if (allow_fp16 && !built.ok()) {
         const std::string fp16_err = built.error;
         built = try_build_and_probe(/*enable_fp16=*/false);
         if (!built.ok()) {
@@ -1035,6 +1038,8 @@ Result<void> NcnnSession::load_result(const std::filesystem::path& param_path,
                                          "ncnn fp16 failed (" + fp16_err + "); fp32-safe fallback failed (" +
                                              built.error + ")");
         }
+    } else if (!allow_fp16 && !built.ok()) {
+        return Result<void>::failure(built.code, std::move(built.error));
     }
 #else
     // x86_64 等模拟器/非 ARM64 架构直接走 FP32-safe，防止老模拟器指令集饱和与精度异常。

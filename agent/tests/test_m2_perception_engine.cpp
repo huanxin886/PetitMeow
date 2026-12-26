@@ -65,20 +65,22 @@ PETIT_TEST(M2InferenceEpParsingAndMaaMapping) {
     using namespace petit;
     EXPECT_EQ(parse_inference_ep("auto"), InferenceEp::Auto);
     EXPECT_EQ(parse_inference_ep("  AUTO "), InferenceEp::Auto);
-    // 历史配置值（nnapi / xnnpack / ncnn）与未知值统一归一化为 Auto（XNNPACK -> CPU）。
+    // 历史已下线配置值（nnapi / xnnpack）与未知值统一归一化为 Auto；ncnn 显式保留为 Ncnn。
     EXPECT_EQ(parse_inference_ep("nnapi"), InferenceEp::Auto);
     EXPECT_EQ(parse_inference_ep("NNAPI"), InferenceEp::Auto);
     EXPECT_EQ(parse_inference_ep("xnnpack"), InferenceEp::Auto);
     EXPECT_EQ(parse_inference_ep(" XnnPack "), InferenceEp::Auto);
-    EXPECT_EQ(parse_inference_ep("ncnn"), InferenceEp::Auto);
+    EXPECT_EQ(parse_inference_ep("ncnn"), InferenceEp::Ncnn);
     EXPECT_EQ(parse_inference_ep("cpu"), InferenceEp::Cpu);
     EXPECT_EQ(parse_inference_ep(" CPU "), InferenceEp::Cpu);
     EXPECT_EQ(parse_inference_ep("bogus"), InferenceEp::Auto);
 
     EXPECT_EQ(std::string(inference_ep_to_string(InferenceEp::Auto)), "auto");
+    EXPECT_EQ(std::string(inference_ep_to_string(InferenceEp::Ncnn)), "ncnn");
     EXPECT_EQ(std::string(inference_ep_to_string(InferenceEp::Cpu)), "cpu");
 
     EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Auto), 0);
+    EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Ncnn), 0);
     EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Cpu), 1);
 
     // 后端尝试链：Auto -> XNNPACK -> CPU（禁回退时仅 XNNPACK）；Cpu -> 仅 CPU。

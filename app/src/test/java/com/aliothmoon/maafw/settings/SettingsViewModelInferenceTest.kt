@@ -408,6 +408,25 @@ class SettingsViewModelInferenceTest {
         advanceUntilIdle()
         assertEquals(ModelPrecision.AUTO, settings.aiPrecisionCoastalSeg.value)
 
+        // 切换至 NCNN 极速后端后继续保持 NCNN 运行时；中核亲和性与 NCNN FP16 开关正常响应并尊重锁定态
+        vm.onIntent(SettingsIntent.SetInferenceEp(InferenceEp.NCNN))
+        vm.onIntent(SettingsIntent.SetAiCpuAffinity(false))
+        vm.onIntent(SettingsIntent.SetAiNcnnFp16(false))
+        advanceUntilIdle()
+        val ncnnInf = vm.uiState.value.inferenceSettings
+        assertEquals(InferenceEp.NCNN, ncnnInf.inferenceEp)
+        assertFalse(ncnnInf.aiCpuAffinity)
+        assertFalse(ncnnInf.aiNcnnFp16)
+        assertEquals(
+            MobileExpRuntimeKind.NCNN,
+            ncnnInf.models.first { it.modelId == AiModelIds.COASTAL_SEG }.mobileExpRuntime,
+        )
+        vm.onIntent(SettingsIntent.SetAiCpuAffinity(true, configurationLocked = true))
+        vm.onIntent(SettingsIntent.SetAiNcnnFp16(true, configurationLocked = true))
+        advanceUntilIdle()
+        assertFalse(settings.aiCpuAffinity.value)
+        assertFalse(settings.aiNcnnFp16.value)
+
         // 切换至 CPU 后端后极速模型运行时立即切换为 ORT INT8
         vm.onIntent(SettingsIntent.SetInferenceEp(InferenceEp.CPU))
         advanceUntilIdle()

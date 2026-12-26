@@ -79,7 +79,7 @@ class MaaFrameworkRunnerPort(
     /** 同上：分辨率预设可能两轮之间被改 */
     private val resolutionPreset: () -> ResolutionPreset,
     /** 同上：后台虚拟屏后端（Legacy / VDM）可能两轮之间被改 */
-    private val virtualDisplayBackend: () -> VirtualDisplayBackend = { VirtualDisplayBackend.LEGACY },
+    private val virtualDisplayBackend: () -> VirtualDisplayBackend = { VirtualDisplayBackend.AUTO },
     /** 调试模式：传给特权进程 setup 的 isDebug，开启 MaaFramework 详细日志 */
     private val debugMode: () -> Boolean,
     /** 同上：出错存图可能两轮之间被改，每轮 setup 后现读 */
@@ -105,8 +105,12 @@ class MaaFrameworkRunnerPort(
     private val piMirrorSyncer: PiMirrorSyncer = BinderPiMirrorSyncer,
     /** 本地视觉推理线程预算（0=自动取 <=50% 上限，>0 为手动档位；null 表示保持兼容不注入） */
     private val inferenceThreadsProvider: () -> Int? = { null },
-    /** 本地视觉推理计算后端（auto/cpu；null 表示保持兼容不注入） */
+    /** 本地视觉推理计算后端（auto/ncnn/cpu；null 表示保持兼容不注入） */
     private val inferenceEpProvider: () -> InferenceEp? = { null },
+    /** ARM64 中核能效亲和性开关（PETIT_CPU_AFFINITY，null 表示保持兼容不注入由 C++ 默认开启） */
+    private val aiCpuAffinityProvider: () -> Boolean? = { null },
+    /** NCNN 计算精度开关（PETIT_NCNN_FP16，true=自动 FP16，false=FP32 兼容，null 表示保持兼容不注入） */
+    private val aiNcnnFp16Provider: () -> Boolean? = { null },
     /** 保守并存灰度开关：手机极速模型（PETIT_EXPERIMENTAL_MOBILE_MODELS，默认关闭） */
     private val experimentalMobileModelsProvider: () -> Boolean = { false },
     /** 分模型生效精度映射（按资源包动态扫描回退后的规范小写值） */
@@ -1002,6 +1006,8 @@ class MaaFrameworkRunnerPort(
                 foregroundSafeInsets = foregroundSafeInsets(),
                 inferenceThreads = inferenceThreadsProvider(),
                 inferenceEp = inferenceEpProvider(),
+                aiCpuAffinity = aiCpuAffinityProvider(),
+                aiNcnnFp16 = aiNcnnFp16Provider(),
                 experimentalMobileModels = experimentalMobileModelsProvider(),
                 modelPrecisions = modelPrecisionsProvider(),
                 displayDpi = effectiveDisplayDpi,

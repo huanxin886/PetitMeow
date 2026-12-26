@@ -229,25 +229,29 @@ class AppSettingsDefaultsAndExportTest {
     }
 
     @Test
-    fun `aiInferenceEp defaults to auto, exposes AUTO and CPU, and self-heals retired values`() {
+    fun `aiInferenceEp defaults to auto, exposes AUTO NCNN CPU, and self-heals retired values`() {
         assertEquals("auto", AppSettings().aiInferenceEp)
-        assertEquals(listOf(InferenceEp.AUTO, InferenceEp.CPU), InferenceEp.SELECTABLE_OPTIONS)
+        assertTrue(AppSettings().aiCpuAffinity)
+        assertTrue(AppSettings().aiNcnnFp16)
+        assertEquals("AUTO", AppSettings().virtualDisplayBackend)
+        assertEquals(listOf(InferenceEp.AUTO, InferenceEp.NCNN, InferenceEp.CPU), InferenceEp.SELECTABLE_OPTIONS)
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(null))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(""))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("auto"))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("xnnpack"))
-        assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("ncnn"))
+        assertEquals(InferenceEp.NCNN, InferenceEp.fromWire("ncnn"))
         assertEquals(InferenceEp.CPU, InferenceEp.fromWire("cpu"))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire("nnapi"))
         assertEquals(InferenceEp.AUTO, InferenceEp.fromWire(" NNAPI "))
 
-        // 自愈写回：有效规范值（auto/cpu）或空串无需写回，历史下线值（nnapi/xnnpack/ncnn）或非规范大小写自动规整
+        // 自愈写回：有效规范值（auto/ncnn/cpu）或空串无需写回，历史下线值（nnapi/xnnpack）或非规范大小写自动规整
         assertNull(AppSettingsManager.inferenceEpSelfHealTarget(""))
         assertNull(AppSettingsManager.inferenceEpSelfHealTarget("auto"))
+        assertNull(AppSettingsManager.inferenceEpSelfHealTarget("ncnn"))
         assertNull(AppSettingsManager.inferenceEpSelfHealTarget("cpu"))
         assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget("AUTO"))
         assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget("xnnpack"))
-        assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget("ncnn"))
+        assertEquals("ncnn", AppSettingsManager.inferenceEpSelfHealTarget("NCNN"))
         assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget("nnapi"))
         assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget(" NNAPI "))
         assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("CPU"))

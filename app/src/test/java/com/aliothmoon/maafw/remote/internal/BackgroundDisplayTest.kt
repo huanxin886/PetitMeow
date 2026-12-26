@@ -38,11 +38,11 @@ class BackgroundDisplayTest {
     }
 
     @Test
-    fun defaultMode_isLegacyAndStartsLegacyDisplay() {
+    fun defaultMode_isAutoAndPrefersLegacyDisplay() {
         val fake = FakeOps(legacyId = 5, legacyTier = 0, legacyGroupId = 2, vdmSupported = true)
         install(fake, sdk = AndroidVersions.API_34_ANDROID_14, mode = BackgroundDisplay.backendMode)
 
-        assertEquals(VirtualDisplayBackendMode.LEGACY, BackgroundDisplay.backendMode)
+        assertEquals(VirtualDisplayBackendMode.AUTO, BackgroundDisplay.backendMode)
         assertEquals(5, BackgroundDisplay.start())
         val status = BackgroundDisplay.status()
         assertFalse(status.usingVdm)
@@ -50,6 +50,41 @@ class BackgroundDisplayTest {
         assertEquals(0, status.flagTier)
         assertEquals(2, status.displayGroupId)
         assertTrue(status.hasOwnFocus)
+        assertEquals(1, fake.legacyStartCalls)
+        assertEquals(0, fake.vdmStartCalls)
+    }
+
+    @Test
+    fun autoMode_fallsBackToVdmWhenLegacyFailsOnAndroid14Plus() {
+        val fake = FakeOps(
+            legacyId = DefaultDisplayConfig.DISPLAY_NONE,
+            vdmSupported = true,
+            vdmId = 17,
+            vdmTier = 0,
+            vdmGroupId = 4,
+        )
+        install(fake, sdk = AndroidVersions.API_35_ANDROID_15, mode = VirtualDisplayBackendMode.AUTO)
+
+        assertEquals(17, BackgroundDisplay.start())
+        val status = BackgroundDisplay.status()
+        assertTrue(status.usingVdm)
+        assertEquals(17, status.displayId)
+        assertEquals(4, status.displayGroupId)
+        assertEquals(1, fake.legacyStartCalls)
+        assertEquals(1, fake.legacyStopCalls)
+        assertEquals(1, fake.vdmStartCalls)
+    }
+
+    @Test
+    fun autoMode_belowAndroid14_neverAttemptsVdmFallback() {
+        val fake = FakeOps(
+            legacyId = DefaultDisplayConfig.DISPLAY_NONE,
+            vdmSupported = true,
+            vdmId = 17,
+        )
+        install(fake, sdk = Build.VERSION_CODES.TIRAMISU, mode = VirtualDisplayBackendMode.AUTO)
+
+        assertEquals(DefaultDisplayConfig.DISPLAY_NONE, BackgroundDisplay.start())
         assertEquals(1, fake.legacyStartCalls)
         assertEquals(0, fake.vdmStartCalls)
     }
@@ -100,14 +135,15 @@ class BackgroundDisplayTest {
     }
 
     @Test
-    fun setBackendMode_belowAndroid14_acceptsLegacyAndRejectsVdmOrInvalid() {
+    fun setBackendMode_belowAndroid14_acceptsAutoAndLegacyAndRejectsVdmOrInvalid() {
         val fake = FakeOps(legacyId = 4)
         install(fake, sdk = Build.VERSION_CODES.TIRAMISU, mode = VirtualDisplayBackendMode.LEGACY)
         assertEquals(4, BackgroundDisplay.start())
 
+        assertTrue(BackgroundDisplay.setBackendMode(VirtualDisplayBackendMode.AUTO))
         assertTrue(BackgroundDisplay.setBackendMode(VirtualDisplayBackendMode.LEGACY))
         assertFalse(BackgroundDisplay.setBackendMode(VirtualDisplayBackendMode.VDM))
-        assertFalse(BackgroundDisplay.setBackendMode(0))
+        assertFalse(BackgroundDisplay.setBackendMode(-1))
         assertFalse(BackgroundDisplay.setBackendMode(99))
         assertEquals(0, fake.legacyStopCalls)
         assertEquals(4, BackgroundDisplay.displayId())

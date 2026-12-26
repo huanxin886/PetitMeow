@@ -163,6 +163,16 @@ interface AppSettingsGateway {
         get() = DEFAULT_AI_INFERENCE_EP_FLOW
     suspend fun setAiInferenceEp(ep: InferenceEp) = Unit
 
+    /** ARM64 中核能效亲和性开关（`PETIT_CPU_AFFINITY`，默认开启，绝不跨机导入导出） */
+    val aiCpuAffinity: StateFlow<Boolean>
+        get() = DEFAULT_AI_CPU_AFFINITY_FLOW
+    suspend fun setAiCpuAffinity(enabled: Boolean) = Unit
+
+    /** NCNN 计算精度开关（`PETIT_NCNN_FP16`，默认开启 FP16 优先，关闭则走 FP32 兼容，绝不跨机导入导出） */
+    val aiNcnnFp16: StateFlow<Boolean>
+        get() = DEFAULT_AI_NCNN_FP16_FLOW
+    suspend fun setAiNcnnFp16(enabled: Boolean) = Unit
+
     /** 保守并存灰度开关：手机极速模型（`PETIT_EXPERIMENTAL_MOBILE_MODELS`，默认关闭，绝不跨机导入导出） */
     val experimentalMobileModels: StateFlow<Boolean>
         get() = DEFAULT_EXPERIMENTAL_MOBILE_MODELS_FLOW
@@ -319,6 +329,8 @@ interface AppSettingsGateway {
         private val DEFAULT_LAST_VERIFIED_RESOLUTION_FLOW = MutableStateFlow<ResolutionPreset?>(null)
         private val DEFAULT_AI_INFERENCE_THREADS_FLOW = MutableStateFlow(0)
         private val DEFAULT_AI_INFERENCE_EP_FLOW = MutableStateFlow(InferenceEp.AUTO)
+        private val DEFAULT_AI_CPU_AFFINITY_FLOW = MutableStateFlow(true)
+        private val DEFAULT_AI_NCNN_FP16_FLOW = MutableStateFlow(true)
         private val DEFAULT_EXPERIMENTAL_MOBILE_MODELS_FLOW = MutableStateFlow(false)
         private val DEFAULT_AI_PRECISION_FLOW = MutableStateFlow(ModelPrecision.AUTO)
         private val DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW = MutableStateFlow(false)

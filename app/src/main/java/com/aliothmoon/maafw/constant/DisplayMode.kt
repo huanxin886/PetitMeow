@@ -11,8 +11,9 @@ object DisplayMode {
     const val BACKGROUND = 2
 }
 
-/** 后台虚拟屏的建屏后端；外壳仅提供 Legacy 与 VDM（Android 14+）两档，默认 Legacy */
+/** 后台虚拟屏的建屏后端：Auto（优先 Legacy，Android 14+ 失败时回退 VDM）、Legacy、VDM（Android 14+ 严格独立显示组） */
 object VirtualDisplayBackendMode {
+    const val AUTO = 0
     const val LEGACY = 1
     const val VDM = 2
 }

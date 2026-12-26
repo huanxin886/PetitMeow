@@ -34,6 +34,8 @@ object PetitAgentEnv {
     const val KEY_ORT_THREADS = "PETIT_ORT_THREADS"
     const val KEY_ORT_CACHE_DIR = "PETIT_ORT_CACHE_DIR"
     const val KEY_INFERENCE_EP = "PETIT_INFERENCE_EP"
+    const val KEY_CPU_AFFINITY = "PETIT_CPU_AFFINITY"
+    const val KEY_NCNN_FP16 = "PETIT_NCNN_FP16"
     const val KEY_EXPERIMENTAL_MOBILE_MODELS = "PETIT_EXPERIMENTAL_MOBILE_MODELS"
     const val KEY_MODEL_PRECISION_COASTAL_SEG = "PETIT_MODEL_PRECISION_COASTAL_SEG"
     const val KEY_MODEL_PRECISION_FISH_DET = "PETIT_MODEL_PRECISION_FISH_DET"
@@ -195,6 +197,8 @@ object PetitAgentEnv {
         foregroundSafeInsets: SafeInsets,
         inferenceThreads: Int? = null,
         inferenceEp: InferenceEp? = null,
+        aiCpuAffinity: Boolean? = null,
+        aiNcnnFp16: Boolean? = null,
         experimentalMobileModels: Boolean? = null,
         modelPrecisions: Map<String, String> = emptyMap(),
         displayDpi: Int = 0,
@@ -240,6 +244,12 @@ object PetitAgentEnv {
             }
             if (inferenceEp != null) {
                 put(KEY_INFERENCE_EP, inferenceEp.toSelectable().wire)
+            }
+            if (aiCpuAffinity != null) {
+                put(KEY_CPU_AFFINITY, if (aiCpuAffinity) "1" else "0")
+            }
+            if (aiNcnnFp16 != null) {
+                put(KEY_NCNN_FP16, if (aiNcnnFp16) "1" else "0")
             }
             if (experimentalMobileModels != null) {
                 put(KEY_EXPERIMENTAL_MOBILE_MODELS, if (experimentalMobileModels) "1" else "0")

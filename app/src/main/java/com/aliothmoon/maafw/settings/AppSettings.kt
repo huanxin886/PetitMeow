@@ -85,9 +85,9 @@ data class AppSettings(
     @PrefKey(default = "")
     val resolutionPreset: String = "",
 
-    /** [com.aliothmoon.maafw.domain.VirtualDisplayBackend] 的 name；仅 Android 14+ 后台模式有效，默认 LEGACY */
-    @PrefKey(default = "LEGACY")
-    val virtualDisplayBackend: String = "LEGACY",
+    /** [com.aliothmoon.maafw.domain.VirtualDisplayBackend] 的 name；仅 Android 14+ 后台模式有效，默认 AUTO（优先 Legacy） */
+    @PrefKey(default = "AUTO")
+    val virtualDisplayBackend: String = "AUTO",
 
     /** 后台虚拟屏分辨率策略：follow_resource（跟随资源建议）或 manual（手动固定，切资源不覆盖） */
     @PrefKey(default = "follow_resource")
@@ -268,11 +268,25 @@ data class AppSettings(
 
     /**
      * 本地视觉推理计算后端（`PETIT_INFERENCE_EP`）：
-     * `"auto"`（默认：低发热防自旋原生 CPU 后端）/ `"cpu"`（稳定兼容，仅使用 CPU）；
-     * 历史配置 `"nnapi"` / `"xnnpack"` / `"ncnn"` 加载时平滑规整为 `"auto"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
+     * `"auto"`（默认：极速模型优先 NCNN，经典模型走防自旋 ORT CPU）/ `"ncnn"`（显式优先 NCNN 极速）/ `"cpu"`（纯 ORT CPU）；
+     * 历史已下线配置 `"nnapi"` / `"xnnpack"` 加载时平滑规整为 `"auto"`。属于本机硬件策略，严禁加入 PORTABLE_SETTINGS。
      */
     @PrefKey(default = "auto")
     val aiInferenceEp: String = "auto",
+
+    /**
+     * ARM64 异构中核能效亲和性开关（`PETIT_CPU_AFFINITY`，默认开启，严禁加入 PORTABLE_SETTINGS）。
+     * 开启后将推理线程优先绑定中核，避免抢占超大核升温或滑入小核引起慢尾抖动。
+     */
+    @PrefKey(default = "true")
+    val aiCpuAffinity: Boolean = true,
+
+    /**
+     * NCNN 移动端极速模型计算精度开关（`PETIT_NCNN_FP16`，默认开启，严禁加入 PORTABLE_SETTINGS）。
+     * 开启时优先使用 ARM64 FP16 NEON（探针失败自动降级 FP32-safe）；关闭时固定走 FP32 兼容模式。
+     */
+    @PrefKey(default = "true")
+    val aiNcnnFp16: Boolean = true,
 
     /**
      * 保守并存灰度开关：手机极速模型（`PETIT_EXPERIMENTAL_MOBILE_MODELS`，严格默认关闭）。

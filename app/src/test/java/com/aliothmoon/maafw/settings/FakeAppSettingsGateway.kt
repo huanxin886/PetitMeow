@@ -90,7 +90,7 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         resolutionPreset.value = preset
     }
 
-    override val virtualDisplayBackend = MutableStateFlow(VirtualDisplayBackend.LEGACY)
+    override val virtualDisplayBackend = MutableStateFlow(VirtualDisplayBackend.AUTO)
 
     override suspend fun setVirtualDisplayBackend(backend: VirtualDisplayBackend) {
         virtualDisplayBackend.value = backend
@@ -254,6 +254,18 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setAiInferenceEp(ep: InferenceEp) {
         aiInferenceEp.value = ep.toSelectable()
+    }
+
+    override val aiCpuAffinity = MutableStateFlow(true)
+
+    override suspend fun setAiCpuAffinity(enabled: Boolean) {
+        aiCpuAffinity.value = enabled
+    }
+
+    override val aiNcnnFp16 = MutableStateFlow(true)
+
+    override suspend fun setAiNcnnFp16(enabled: Boolean) {
+        aiNcnnFp16.value = enabled
     }
 
     override val experimentalMobileModels = MutableStateFlow(false)
@@ -420,6 +432,7 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         closeAppAfterTask.value = false
         touchPreviewEnabled.value = true
         resolutionPreset.value = ResolutionPresets.builtIn.first()
+        virtualDisplayBackend.value = VirtualDisplayBackend.AUTO
         resolutionPolicy.value = DisplayResolutionPolicy.FOLLOW_RESOURCE
         lastVerifiedResolutionPreset.value = null
         runLogVisibility.value = RunLogVisibility()
@@ -444,6 +457,8 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         developerModeEnabled.value = false
         aiInferenceThreads.value = 0
         aiInferenceEp.value = InferenceEp.AUTO
+        aiCpuAffinity.value = true
+        aiNcnnFp16.value = true
         experimentalMobileModels.value = false
         aiPrecisionCoastalSeg.value = ModelPrecision.AUTO
         aiPrecisionFishDet.value = ModelPrecision.AUTO

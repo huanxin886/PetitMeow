@@ -63,7 +63,8 @@ data class ScannedMobileExpVariant(
     /** 按 C++ `try_load_mobile_exp_slot` 优先级推导当前执行后端实际生效的极速运行时。 */
     fun resolveRuntime(ep: InferenceEp): MobileExpRuntimeKind? {
         if (!isAvailable) return null
-        if (ep.toSelectable() == InferenceEp.AUTO && hasNcnnPair) {
+        val normalized = ep.toSelectable()
+        if ((normalized == InferenceEp.AUTO || normalized == InferenceEp.NCNN) && hasNcnnPair) {
             return MobileExpRuntimeKind.NCNN
         }
         return when {

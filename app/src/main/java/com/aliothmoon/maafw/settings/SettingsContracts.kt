@@ -31,7 +31,7 @@ import com.aliothmoon.maafw.update.UpdateSource
 data class SettingsUiState(
     val remoteAccess: RemoteAccessState = RemoteAccessState(),
     val update: UpdatePanelState = UpdatePanelState(),
-    val virtualDisplayBackend: VirtualDisplayBackend = VirtualDisplayBackend.LEGACY,
+    val virtualDisplayBackend: VirtualDisplayBackend = VirtualDisplayBackend.AUTO,
     val pipOnHome: Boolean = true,
     val runDurationLimitEnabled: Boolean = false,
     val runDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
@@ -104,6 +104,8 @@ data class InferenceSettingsUiState(
     /** 0 表示自动（取 <=50% 硬上限），正整数表示手动档位（1..maxAllowedThreads）。 */
     val configuredThreads: Int = 0,
     val inferenceEp: InferenceEp = InferenceEp.AUTO,
+    val aiCpuAffinity: Boolean = true,
+    val aiNcnnFp16: Boolean = true,
     val experimentalMobileModels: Boolean = false,
     val models: List<ModelPrecisionItemUiState> = emptyList(),
     val scanned: Boolean = false,
@@ -208,6 +210,8 @@ sealed interface SettingsIntent {
     data class SetDeveloperModeEnabled(val enabled: Boolean) : SettingsIntent
     data class SetInferenceThreads(val threads: Int, val configurationLocked: Boolean = false) : SettingsIntent
     data class SetInferenceEp(val ep: InferenceEp, val configurationLocked: Boolean = false) : SettingsIntent
+    data class SetAiCpuAffinity(val enabled: Boolean, val configurationLocked: Boolean = false) : SettingsIntent
+    data class SetAiNcnnFp16(val enabled: Boolean, val configurationLocked: Boolean = false) : SettingsIntent
     data class SetExperimentalMobileModels(val enabled: Boolean, val configurationLocked: Boolean = false) : SettingsIntent
     data class SetModelPrecision(
         val modelId: String,

@@ -18,13 +18,15 @@ InferenceEp parse_inference_ep(std::string_view text) noexcept {
     }
     const std::string low = common::to_lower_ascii(trimmed);
     if (low == "cpu") return InferenceEp::Cpu;
-    // 历史配置值（nnapi / xnnpack / ncnn）与未知值统一归一化为 Auto（XNNPACK -> CPU）。
+    if (low == "ncnn") return InferenceEp::Ncnn;
+    // 历史已下线配置值（nnapi / xnnpack）与未知值统一归一化为 Auto。
     return InferenceEp::Auto;
 }
 
 const char* inference_ep_to_string(InferenceEp ep) noexcept {
     switch (ep) {
     case InferenceEp::Cpu: return "cpu";
+    case InferenceEp::Ncnn: return "ncnn";
     case InferenceEp::Auto:
     default: return "auto";
     }
@@ -104,6 +106,26 @@ bool read_experimental_mobile_models_from_env() noexcept {
         return false;
     }
     return parse_experimental_mobile_models_flag(*raw);
+}
+
+bool parse_ncnn_fp16_flag(std::string_view text) noexcept {
+    const std::string_view trimmed = common::trim_ascii_view(text);
+    if (trimmed.empty()) {
+        return true;
+    }
+    const std::string low = common::to_lower_ascii(trimmed);
+    if (low == "0" || low == "false" || low == "off" || low == "disable" || low == "disabled" || low == "fp32") {
+        return false;
+    }
+    return true;
+}
+
+bool read_ncnn_fp16_from_env() noexcept {
+    const auto raw = common::get_runtime_env("PETIT_NCNN_FP16");
+    if (!raw.has_value() || raw->empty()) {
+        return true;
+    }
+    return parse_ncnn_fp16_flag(*raw);
 }
 
 namespace perception::onnx {

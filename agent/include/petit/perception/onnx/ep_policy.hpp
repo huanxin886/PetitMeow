@@ -13,17 +13,18 @@
 
 namespace petit {
 
-// 统一推理执行后端策略：仅保留 Auto（XNNPACK -> CPU）与 Cpu（纯 CPU）。
-// 历史配置值 "nnapi" / "xnnpack" / "ncnn" 在解析层静默归一化为 Auto。
+// 统一推理执行后端策略：Auto（极速模型 NCNN 优先 + 经典模型防自旋 CPU）、Ncnn（显式 NCNN 极速优先）与 Cpu（纯 ORT CPU）。
+// 历史已下线配置值 "nnapi" / "xnnpack" 在解析层静默归一化为 Auto。
 enum class InferenceEp : std::uint8_t {
     Auto = 0,
     Cpu = 1,
+    Ncnn = 2,
 };
 
-// 解析 "auto" / "cpu"（大小写不敏感，去首尾空白；历史值 "nnapi" / "xnnpack" / "ncnn" 及未知值归一化为 Auto）。
+// 解析 "auto" / "ncnn" / "cpu"（大小写不敏感，去首尾空白；历史值 "nnapi" / "xnnpack" 及未知值归一化为 Auto）。
 [[nodiscard]] InferenceEp parse_inference_ep(std::string_view text) noexcept;
 [[nodiscard]] const char* inference_ep_to_string(InferenceEp ep) noexcept;
-// 映射到 MaaFramework v6.0.0 MaaInferenceExecutionProviderEnum（Auto=0, CPU=1）。
+// 映射到 MaaFramework v6.0.0 MaaInferenceExecutionProviderEnum（Auto=0, CPU=1；Ncnn 仅用于自研视觉，框架 OCR 仍走 Auto/CPU 策略）。
 [[nodiscard]] std::int32_t inference_ep_to_maa_value(InferenceEp ep) noexcept;
 // 从 PETIT_INFERENCE_EP 环境变量读取配置（默认 Auto）。
 [[nodiscard]] InferenceEp read_inference_ep_from_env() noexcept;
@@ -56,6 +57,12 @@ enum class ActiveExecutionProvider : std::uint8_t {
 [[nodiscard]] bool parse_experimental_mobile_models_flag(std::string_view text) noexcept;
 // 从 PETIT_EXPERIMENTAL_MOBILE_MODELS 环境变量读取灰度开关（默认 false）。
 [[nodiscard]] bool read_experimental_mobile_models_from_env() noexcept;
+
+// 解析 NCNN 计算精度开关（默认 true = 自动 FP16 优先 + 探针失败回退 FP32-safe；
+// "0" / "false" / "off" / "disable" / "disabled" / "fp32" 显式关闭 FP16 直走 FP32 兼容模式）。
+[[nodiscard]] bool parse_ncnn_fp16_flag(std::string_view text) noexcept;
+// 从 PETIT_NCNN_FP16 环境变量读取 NCNN FP16 开关（默认 true）。
+[[nodiscard]] bool read_ncnn_fp16_from_env() noexcept;
 
 namespace perception::onnx {
 

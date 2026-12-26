@@ -454,6 +454,7 @@ private fun LocalVisionInferenceRows(
     }
     val epValue = when (selectedEp) {
         InferenceEp.AUTO -> stringResource(R.string.settings_ai_ep_auto)
+        InferenceEp.NCNN -> stringResource(R.string.settings_ai_ep_ncnn)
         InferenceEp.CPU -> stringResource(R.string.settings_ai_ep_cpu)
     }
     var epExpanded by rememberSaveable { mutableStateOf(false) }
@@ -474,18 +475,21 @@ private fun LocalVisionInferenceRows(
             value = epValue,
             enabled = true,
         ) {
+            val colorScheme = MaterialTheme.colorScheme
+            val textAlpha = if (locked) MaaDesignTokens.Alpha.disabledContent else 1f
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
             ) {
                 Text(
                     text = stringResource(R.string.settings_ai_framework_backend_fmt, buildInferenceLabel),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colorScheme.onSurfaceVariant,
                 )
                 val epOptions = InferenceEp.SELECTABLE_OPTIONS.map { ep ->
                     val label = when (ep) {
                         InferenceEp.AUTO -> stringResource(R.string.settings_ai_ep_auto)
+                        InferenceEp.NCNN -> stringResource(R.string.settings_ai_ep_ncnn)
                         InferenceEp.CPU -> stringResource(R.string.settings_ai_ep_cpu)
                     }
                     ep to label
@@ -503,6 +507,96 @@ private fun LocalVisionInferenceRows(
                         )
                     },
                 )
+                if (selectedEp == InferenceEp.NCNN && !inference.experimentalMobileModels) {
+                    Text(
+                        text = stringResource(R.string.settings_ai_ep_ncnn_requires_mobile_exp_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.tertiary.copy(alpha = textAlpha),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !locked) {
+                            onSettingsIntent(
+                                SettingsIntent.SetAiCpuAffinity(
+                                    enabled = !inference.aiCpuAffinity,
+                                    configurationLocked = locked,
+                                ),
+                            )
+                        }
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Switch
+                            toggleableState = ToggleableState(inference.aiCpuAffinity)
+                        }
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_ai_cpu_affinity_title),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = colorScheme.onSurface.copy(alpha = textAlpha),
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_ai_cpu_affinity_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                        )
+                    }
+                    MaaSwitch(
+                        checked = inference.aiCpuAffinity,
+                        onCheckedChange = null,
+                        enabled = !locked,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_ai_ncnn_precision_title),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = colorScheme.onSurface.copy(alpha = textAlpha),
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_ai_ncnn_precision_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                    )
+                    MaaSingleChoiceFlow(
+                        options = listOf(
+                            true to stringResource(R.string.settings_ai_ncnn_precision_fp16),
+                            false to stringResource(R.string.settings_ai_ncnn_precision_fp32),
+                        ),
+                        selected = inference.aiNcnnFp16,
+                        enabled = !locked,
+                        onSelect = { enableFp16 ->
+                            onSettingsIntent(
+                                SettingsIntent.SetAiNcnnFp16(
+                                    enabled = enableFp16,
+                                    configurationLocked = locked,
+                                ),
+                            )
+                        },
+                    )
+                }
             }
         }
     }
@@ -620,6 +714,7 @@ private fun LocalVisionInferenceRows(
                             checked = inference.experimentalMobileModels,
                             activeCount = mobileExpActiveCount,
                             inferenceEp = selectedEp,
+                            aiNcnnFp16 = inference.aiNcnnFp16,
                             locked = locked,
                             onCheckedChange = { enabled ->
                                 onSettingsIntent(
@@ -686,6 +781,7 @@ private fun MobileExpToggleCard(
     checked: Boolean,
     activeCount: Int,
     inferenceEp: InferenceEp,
+    aiNcnnFp16: Boolean,
     locked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -695,7 +791,16 @@ private fun MobileExpToggleCard(
     val textAlpha = if (locked) MaaDesignTokens.Alpha.disabledContent else 1f
     val cardShape = RoundedCornerShape(style.radii.inner)
     val epLabel = when (inferenceEp.toSelectable()) {
-        InferenceEp.AUTO -> stringResource(R.string.settings_ai_mobile_exp_ep_auto_label)
+        InferenceEp.AUTO -> if (aiNcnnFp16) {
+            stringResource(R.string.settings_ai_mobile_exp_ep_auto_label)
+        } else {
+            stringResource(R.string.settings_ai_mobile_exp_ep_ncnn_fp32_label)
+        }
+        InferenceEp.NCNN -> if (aiNcnnFp16) {
+            stringResource(R.string.settings_ai_mobile_exp_ep_ncnn_label)
+        } else {
+            stringResource(R.string.settings_ai_mobile_exp_ep_ncnn_fp32_label)
+        }
         InferenceEp.CPU -> stringResource(R.string.settings_ai_mobile_exp_ep_cpu_label)
     }
 

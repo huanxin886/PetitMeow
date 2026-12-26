@@ -501,15 +501,17 @@ PETIT_TEST(V3OrtFishEngineEpParserHudMaskAndParamCompat) {
     EXPECT_EQ(petit::parse_inference_ep("AUTO"), petit::InferenceEp::Auto);
     EXPECT_EQ(petit::parse_inference_ep("cpu"), petit::InferenceEp::Cpu);
     EXPECT_EQ(petit::parse_inference_ep("  Cpu "), petit::InferenceEp::Cpu);
-    EXPECT_EQ(petit::parse_inference_ep("ncnn"), petit::InferenceEp::Auto);
-    EXPECT_EQ(petit::parse_inference_ep("NCNN"), petit::InferenceEp::Auto);
+    EXPECT_EQ(petit::parse_inference_ep("ncnn"), petit::InferenceEp::Ncnn);
+    EXPECT_EQ(petit::parse_inference_ep("NCNN"), petit::InferenceEp::Ncnn);
     EXPECT_EQ(petit::parse_inference_ep("nnapi"), petit::InferenceEp::Auto);
     EXPECT_EQ(petit::parse_inference_ep("xnnpack"), petit::InferenceEp::Auto);
     EXPECT_EQ(petit::parse_inference_ep("unknown_ep"), petit::InferenceEp::Auto);
 
     EXPECT_EQ(std::string(petit::inference_ep_to_string(petit::InferenceEp::Auto)), "auto");
+    EXPECT_EQ(std::string(petit::inference_ep_to_string(petit::InferenceEp::Ncnn)), "ncnn");
     EXPECT_EQ(std::string(petit::inference_ep_to_string(petit::InferenceEp::Cpu)), "cpu");
     EXPECT_EQ(petit::inference_ep_to_maa_value(petit::InferenceEp::Auto), 0);
+    EXPECT_EQ(petit::inference_ep_to_maa_value(petit::InferenceEp::Ncnn), 0);
     EXPECT_EQ(petit::inference_ep_to_maa_value(petit::InferenceEp::Cpu), 1);
 
     // 1280x720 精确边界清零：(x<=390, y>=405) 与 (x>=960, y>=520)。

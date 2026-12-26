@@ -795,23 +795,36 @@ private fun RuntimeAndPermissionsSection(
         }
         if (android.os.Build.VERSION.SDK_INT >= AndroidVersions.API_34_ANDROID_14) {
             SettingSearchTarget(SettingAnchors.VIRTUAL_DISPLAY_BACKEND) {
-                MaaSettingRow(
+                var vdExpanded by rememberSaveable { mutableStateOf(false) }
+                val vdReveal = anchorRevealToken(SettingAnchors.VIRTUAL_DISPLAY_BACKEND)
+                LaunchedEffect(vdReveal) {
+                    if (vdReveal != null) vdExpanded = true
+                }
+                val selectedVdLabel = when (settingsState.virtualDisplayBackend) {
+                    VirtualDisplayBackend.AUTO -> stringResource(R.string.settings_virtual_display_backend_auto)
+                    VirtualDisplayBackend.LEGACY -> stringResource(R.string.settings_virtual_display_backend_legacy)
+                    VirtualDisplayBackend.VDM -> stringResource(R.string.settings_virtual_display_backend_vdm)
+                }
+                MaaExpandableSettingRow(
                     title = stringResource(R.string.settings_virtual_display_backend_title),
+                    expanded = vdExpanded,
+                    onExpandedChange = { vdExpanded = it },
                     icon = MaaIcons.Resolution,
                     info = stringResource(R.string.settings_virtual_display_backend_desc),
-                    enabled = !locked,
-                    footer = {
-                        MaaSingleChoiceFlow(
-                            options = listOf(
-                                VirtualDisplayBackend.LEGACY to stringResource(R.string.settings_virtual_display_backend_legacy),
-                                VirtualDisplayBackend.VDM to stringResource(R.string.settings_virtual_display_backend_vdm),
-                            ),
-                            selected = settingsState.virtualDisplayBackend,
-                            enabled = !locked,
-                            onSelect = { onSettingsIntent(SettingsIntent.SetVirtualDisplayBackend(it)) },
-                        )
-                    },
-                )
+                    value = selectedVdLabel,
+                    enabled = true,
+                ) {
+                    MaaSingleChoiceFlow(
+                        options = listOf(
+                            VirtualDisplayBackend.AUTO to stringResource(R.string.settings_virtual_display_backend_auto),
+                            VirtualDisplayBackend.LEGACY to stringResource(R.string.settings_virtual_display_backend_legacy),
+                            VirtualDisplayBackend.VDM to stringResource(R.string.settings_virtual_display_backend_vdm),
+                        ),
+                        selected = settingsState.virtualDisplayBackend,
+                        enabled = !locked,
+                        onSelect = { onSettingsIntent(SettingsIntent.SetVirtualDisplayBackend(it)) },
+                    )
+                }
             }
         }
         SettingSearchTarget(SettingAnchors.PRESERVE_ROOT_PRIVILEGE) {

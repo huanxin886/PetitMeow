@@ -462,9 +462,9 @@ MobileExpLoadOutcome try_load_mobile_exp_slot(ModelId id,
         }
     }
 
-    // 1. InferenceEp::Auto 优先走 NCNN（mobile_exp/<stem>.ncnn.param+.ncnn.bin 或 .param+.bin）；
+    // 1. InferenceEp::Auto / Ncnn 优先走 NCNN（mobile_exp/<stem>.ncnn.param+.ncnn.bin 或 .param+.bin）；
     //    InferenceEp::Cpu 显式跳过 NCNN，直接使用同构 ONNX 走 Stock ORT CPU。
-    if (ep == InferenceEp::Auto) {
+    if (ep == InferenceEp::Auto || ep == InferenceEp::Ncnn) {
         if (const auto pair = resolve_mobile_exp_ncnn_pair(resolver, stem); pair.has_value()) {
             const auto t0 = std::chrono::steady_clock::now();
             std::string err;

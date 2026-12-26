@@ -887,7 +887,7 @@ Result<void> OrtSession::load_result(const std::filesystem::path& model_path,
     // 构建后端尝试链：Auto 下对纯 FP16 激活图或未标记 s8s8 的旧版 U8S8 *_int8.onnx 自动跳过 XNNPACK 直走 CPU EP。
     const bool xnnpack_disabled = is_xnnpack_disabled_by_env();
     bool skip_xnn_for_legacy_int8 = false;
-    if (ep == InferenceEp::Auto && !xnnpack_disabled) {
+    if ((ep == InferenceEp::Auto || ep == InferenceEp::Ncnn) && !xnnpack_disabled) {
         std::string skip_reason;
         if (!should_use_xnnpack_for_model(model_path, &skip_reason)) {
             skip_xnn_for_legacy_int8 = true;

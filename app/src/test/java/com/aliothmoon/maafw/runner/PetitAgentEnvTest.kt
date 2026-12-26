@@ -334,13 +334,13 @@ class PetitAgentEnvTest {
     }
 
     @Test
-    fun `默认推理后端为auto且支持两档切换并归整历史nnapi与xnnpack和ncnn配置`() {
+    fun `默认推理后端为auto且支持三档切换并归整历史nnapi与xnnpack配置`() {
         val piRoot = temp.newFolder("pi_ep_compat")
         val defaultEp = InferenceEp.fromWire(AppSettings().aiInferenceEp)
         assertEquals(InferenceEp.AUTO, defaultEp)
-        assertEquals(listOf(InferenceEp.AUTO, InferenceEp.CPU), InferenceEp.SELECTABLE_OPTIONS)
+        assertEquals(listOf(InferenceEp.AUTO, InferenceEp.NCNN, InferenceEp.CPU), InferenceEp.SELECTABLE_OPTIONS)
 
-        for (autoRaw in listOf("auto", "AUTO", "nnapi", "NNAPI", "xnnpack", "XNNPACK", "ncnn", "NCNN", "", "unknown")) {
+        for (autoRaw in listOf("auto", "AUTO", "nnapi", "NNAPI", "xnnpack", "XNNPACK", "", "unknown")) {
             val resolved = InferenceEp.fromWire(autoRaw)
             assertEquals("raw '$autoRaw' must map to AUTO", InferenceEp.AUTO, resolved)
             val env = PetitAgentEnv.build(
@@ -353,14 +353,35 @@ class PetitAgentEnvTest {
             assertEquals("auto", env[PetitAgentEnv.KEY_INFERENCE_EP])
         }
 
+        for (ncnnRaw in listOf("ncnn", "NCNN", " Ncnn ")) {
+            val resolved = InferenceEp.fromWire(ncnnRaw)
+            assertEquals("raw '$ncnnRaw' must map to NCNN", InferenceEp.NCNN, resolved)
+            val env = PetitAgentEnv.build(
+                backend = RemoteBackend.SHIZUKU,
+                runMode = RunMode.BACKGROUND,
+                piRoot = piRoot,
+                foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+                inferenceEp = resolved,
+                aiCpuAffinity = false,
+                aiNcnnFp16 = false,
+            )
+            assertEquals("ncnn", env[PetitAgentEnv.KEY_INFERENCE_EP])
+            assertEquals("0", env[PetitAgentEnv.KEY_CPU_AFFINITY])
+            assertEquals("0", env[PetitAgentEnv.KEY_NCNN_FP16])
+        }
+
         val cpuEnv = PetitAgentEnv.build(
             backend = RemoteBackend.SHIZUKU,
             runMode = RunMode.BACKGROUND,
             piRoot = piRoot,
             foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
             inferenceEp = InferenceEp.fromWire("cpu"),
+            aiCpuAffinity = true,
+            aiNcnnFp16 = true,
         )
         assertEquals("cpu", cpuEnv[PetitAgentEnv.KEY_INFERENCE_EP])
+        assertEquals("1", cpuEnv[PetitAgentEnv.KEY_CPU_AFFINITY])
+        assertEquals("1", cpuEnv[PetitAgentEnv.KEY_NCNN_FP16])
     }
 
     @Test

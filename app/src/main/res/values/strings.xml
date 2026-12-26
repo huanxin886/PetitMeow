@@ -2471,9 +2471,17 @@
     <!-- 本地视觉推理设置（真实 CPU 核数 ≤50% 上限与分模型实存精度切换） -->
     <string name="settings_ai_inference_desc">按当前已安装资源包与 overrides/ 实际包含的模型变体动态开放精度切换，缺失时自动回退默认版本</string>
     <string name="settings_ai_ep_title">推理</string>
-    <string name="settings_ai_ep_desc">自动模式默认选用低发热、关闭忙等自旋的原生 CPU 推理后端，兼顾速度与 3D 游戏并发稳定性；CPU 模式固定仅使用 CPU</string>
+    <string name="settings_ai_ep_desc">自动模式对极速模型优先启用 NCNN 加速（异常自动回退 ORT INT8），经典模型走防自旋 ORT CPU；NCNN 模式显式优先 NCNN；CPU 模式全局强制走 ORT CPU</string>
     <string name="settings_ai_ep_auto">自动（推荐·默认）</string>
+    <string name="settings_ai_ep_ncnn">NCNN（极速优先）</string>
     <string name="settings_ai_ep_cpu">CPU（稳定兼容）</string>
+    <string name="settings_ai_ep_ncnn_requires_mobile_exp_hint">提示：NCNN 加速仅作用于下方「分模型精度」中已开启的手机极速模型；未开启时经典模型仍运行在 ORT CPU</string>
+    <string name="settings_ai_cpu_affinity_title">ARM64 中核能效亲和性</string>
+    <string name="settings_ai_cpu_affinity_desc">推理线程优先绑定能效中核，降低超大核抢占发热与小核慢尾抖动（推荐开启）</string>
+    <string name="settings_ai_ncnn_precision_title">NCNN 计算精度</string>
+    <string name="settings_ai_ncnn_precision_desc">默认启用 ARM64 FP16 加速并在探针异常时自动降级；若老旧芯片出现识别漂移可切换 FP32 兼容</string>
+    <string name="settings_ai_ncnn_precision_fp16">自动 FP16（推荐）</string>
+    <string name="settings_ai_ncnn_precision_fp32">FP32 兼容模式</string>
     <string name="settings_ai_experimental_mobile_models_title">手机极速模型（实验）</string>
     <string name="settings_ai_experimental_mobile_models_desc">使用手游专用轻量模型（优先 NCNN 加速，异常自动回退经典模型），关闭即恢复原版</string>
     <string name="settings_ai_threads_title">推理线程上限</string>
@@ -2508,6 +2516,8 @@
     <string name="settings_ai_mobile_exp_active_summary">已自动刷新并接管下方 %1$d 项模型（当前后端：%2$s），关闭开关即恢复经典精度</string>
     <string name="settings_ai_mobile_exp_no_assets_hint">已开启开关，但当前资源包未检测到 mobile_exp/ 模型文件，将继续使用经典模型</string>
     <string name="settings_ai_mobile_exp_ep_auto_label">自动 · NCNN 优先</string>
+    <string name="settings_ai_mobile_exp_ep_ncnn_label">NCNN 极速优先</string>
+    <string name="settings_ai_mobile_exp_ep_ncnn_fp32_label">NCNN · FP32 兼容</string>
     <string name="settings_ai_mobile_exp_ep_cpu_label">CPU · ORT INT8</string>
     <string name="settings_ai_mobile_exp_runtime_ncnn">NCNN</string>
     <string name="settings_ai_mobile_exp_runtime_ort_int8">ORT INT8</string>
@@ -2533,7 +2543,7 @@
     <string name="settings_ai_precision_column_precision">精度</string>
     <string name="settings_ai_precision_absent_short">自动退回纯视觉</string>
     <string name="settings_ai_precision_fixed_short">仅含 %1$s</string>
-    <string name="search_keywords_ai_inference">本地 视觉 推理 后端 加速 XNNPACK KleidiAI EP 核数 线程 CPU 上限 模型 精度 FP32 FP16 INT8 量化 ONNX NCNN 极速模型 mobile_exp coastal_seg coastal_unified_seg fish_det fish_det_mobile reticle_cls inland_seg inland_seg_lite beach_seg beachcombing_det beachcombing_det_crop backpack_item 背包 物品 花卉 内陆 白线 耕土 沙滩 赶海</string>
+    <string name="search_keywords_ai_inference">本地 视觉 推理 后端 加速 XNNPACK KleidiAI EP 核数 线程 CPU 中核 亲和性 affinity 上限 模型 精度 FP32 FP16 INT8 量化 ONNX NCNN 极速模型 mobile_exp coastal_seg coastal_unified_seg fish_det fish_det_mobile reticle_cls inland_seg inland_seg_lite beach_seg beachcombing_det beachcombing_det_crop backpack_item 背包 物品 花卉 内陆 白线 耕土 沙滩 赶海</string>
 
     <!-- 本机配置四档检测与启动前风险提醒 -->
     <string name="settings_device_config_check_title">检查本机配置</string>
@@ -4174,10 +4184,11 @@
     <string name="msg_reject_display_backend_switch_blocked">虚拟屏模式已更改，但上一轮的虚拟屏仍在运行，请先关闭目标应用后再启动</string>
     <string name="msg_reject_vdm_display_failed">VDM 独立虚拟屏创建失败，已取消本次启动，请在设置中切回 Legacy 重试</string>
     <string name="settings_virtual_display_backend_title">虚拟屏模式</string>
-    <string name="settings_virtual_display_backend_desc">Legacy 保持原有行为；VDM 使用独立显示组，失败时不会回退到 Legacy</string>
+    <string name="settings_virtual_display_backend_desc">自动模式优先尝试 Legacy，失败时自动回退 VDM 独立显示组；Legacy 保持原有行为；VDM 严格使用独立显示组，失败不回退</string>
+    <string name="settings_virtual_display_backend_auto">自动（优先 Legacy）</string>
     <string name="settings_virtual_display_backend_legacy">Legacy</string>
     <string name="settings_virtual_display_backend_vdm">VDM（实验性）</string>
-    <string name="search_keywords_virtual_display_backend">虚拟屏 vdm legacy 显示组 独立屏</string>
+    <string name="search_keywords_virtual_display_backend">虚拟屏 自动 auto vdm legacy 显示组 独立屏</string>
     <string name="run_log_virtual_display_group0">当前虚拟屏未能获得独立显示组（落入主屏组 0）：熄屏或锁屏时任务会暂停，运行期间请保持屏幕常亮或使用硬件熄屏</string>
 
     <!-- Wave 3C/3D/3E: Schedule, Update, Notify & UX -->

@@ -153,16 +153,26 @@ void noop_log_cb(const char*, int32_t, void*) {}
 PETIT_TEST(EpPolicyParsingAndDispatchPlanV01) {
     using namespace petit;
 
-    // 1. 基础枚举解析与 MaaFramework 常量映射保持不变。
+    // 1. 基础枚举解析与 MaaFramework 常量映射保持不变，新增显式 Ncnn 档位。
     EXPECT_EQ(parse_inference_ep("auto"), InferenceEp::Auto);
+    EXPECT_EQ(parse_inference_ep("ncnn"), InferenceEp::Ncnn);
+    EXPECT_EQ(parse_inference_ep(" NCNN "), InferenceEp::Ncnn);
     EXPECT_EQ(parse_inference_ep("cpu"), InferenceEp::Cpu);
     EXPECT_EQ(parse_inference_ep("nnapi"), InferenceEp::Auto);
+    EXPECT_EQ(std::string(inference_ep_to_string(InferenceEp::Ncnn)), "ncnn");
     EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Auto), 0);
+    EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Ncnn), 0);
     EXPECT_EQ(inference_ep_to_maa_value(InferenceEp::Cpu), 1);
 
-    // 2. V-01 核心判据：当本端默认走纯 CPU 时，即使配置为 Auto 也必须显式下发 CPU(1)，不跳过设置。
+    // 2. V-01 核心判据：当本端默认走纯 CPU 时，Auto 与 Ncnn 均向 MaaFramework 显式下发 CPU(1)，不跳过设置。
     {
         const auto plan = resolve_maa_ep_dispatch_plan(InferenceEp::Auto, /*local_auto_uses_cpu=*/true);
+        EXPECT_EQ(plan.effective_ep, InferenceEp::Cpu);
+        EXPECT_EQ(plan.maa_ep_value, 1);
+        EXPECT_FALSE(plan.skip_auto);
+    }
+    {
+        const auto plan = resolve_maa_ep_dispatch_plan(InferenceEp::Ncnn, /*local_auto_uses_cpu=*/true);
         EXPECT_EQ(plan.effective_ep, InferenceEp::Cpu);
         EXPECT_EQ(plan.maa_ep_value, 1);
         EXPECT_FALSE(plan.skip_auto);
@@ -192,6 +202,23 @@ PETIT_TEST(EpPolicyParsingAndDispatchPlanV01) {
         ScopedEnvGuard g1("PETIT_ORT_ENABLE_XNNPACK", std::nullopt);
         ScopedEnvGuard g2("PETIT_ORT_DISABLE_XNNPACK", std::nullopt);
         EXPECT_TRUE(ort_auto_uses_cpu_only());
+    }
+
+    // 4. PETIT_NCNN_FP16 开关解析：默认 true，0/false/off/fp32 关闭 FP16 直走 FP32 兼容模式。
+    EXPECT_TRUE(parse_ncnn_fp16_flag(""));
+    EXPECT_TRUE(parse_ncnn_fp16_flag("1"));
+    EXPECT_TRUE(parse_ncnn_fp16_flag("true"));
+    EXPECT_FALSE(parse_ncnn_fp16_flag("0"));
+    EXPECT_FALSE(parse_ncnn_fp16_flag("false"));
+    EXPECT_FALSE(parse_ncnn_fp16_flag("OFF"));
+    EXPECT_FALSE(parse_ncnn_fp16_flag("fp32"));
+    {
+        ScopedEnvGuard g("PETIT_NCNN_FP16", std::nullopt);
+        EXPECT_TRUE(read_ncnn_fp16_from_env());
+    }
+    {
+        ScopedEnvGuard g("PETIT_NCNN_FP16", std::string("0"));
+        EXPECT_FALSE(read_ncnn_fp16_from_env());
     }
     {
         ScopedEnvGuard g1("PETIT_ORT_ENABLE_XNNPACK", "1");
