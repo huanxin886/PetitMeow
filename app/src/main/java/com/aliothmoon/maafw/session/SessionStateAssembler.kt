@@ -39,6 +39,7 @@ internal data class SettingsSnapshot(
     val themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
     val quick: QuickSnapshot = QuickSnapshot(),
     val runDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
+    val disableLivePreview: Boolean = false,
 )
 
 /** 快捷面板「自动设置」那几项；同样只为压元数 */
@@ -119,6 +120,9 @@ internal class SessionStateAssembler(
         .combine(appSettings.runDurationLimitMinutes) { snapshot, minutes ->
             snapshot.copy(runDurationLimitMinutes = minutes)
         }
+        .combine(appSettings.disableLivePreview) { snapshot, disabled ->
+            snapshot.copy(disableLivePreview = disabled)
+        }
 
     fun buildUiState(
         project: ProjectState,
@@ -142,6 +146,7 @@ internal class SessionStateAssembler(
             blackScreensaverAutoEnabled = settings.quick.blackScreensaverAutoEnabled,
             closeAppAfterTask = settings.quick.closeAppAfterTask,
             touchPreviewEnabled = settings.quick.touchPreviewEnabled,
+            disableLivePreview = settings.disableLivePreview,
             globalRunDurationLimitMinutes = settings.runDurationLimitMinutes,
             telemetryEnabled = false,
             telemetryAttachScreenshots = false,

@@ -624,6 +624,9 @@ class SessionViewModel(
             is SessionIntent.SetTouchPreviewEnabled ->
                 appSettings.setTouchPreviewEnabled(intent.enabled)
 
+            is SessionIntent.SetDisableLivePreview ->
+                appSettings.setDisableLivePreview(intent.disabled)
+
             is SessionIntent.SetExperimentalTasksEnabled -> guarded {
                 appSettings.setExperimentalTasksEnabled(intent.enabled)
             }

@@ -490,7 +490,7 @@ internal fun LivePreview(
 }
 
 /**
- * 实验性「关闭实时预览」开启后替代 [LivePreview] 的紧凑状态条：
+ * 「关闭实时预览」开启后替代 [LivePreview] 的紧凑状态条：
  * 保留后台虚拟屏运行态徽章与一键恢复入口，不创建任何 SurfaceView 与预览叠加层。
  */
 @Composable

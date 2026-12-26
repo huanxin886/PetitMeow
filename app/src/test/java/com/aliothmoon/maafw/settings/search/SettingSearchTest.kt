@@ -308,4 +308,36 @@ class SettingSearchTest {
         assertEquals(SettingsSections.BACKUP, sectionOf(SettingAnchors.AUTO_DOWNLOAD_UPDATE))
         assertEquals(SettingsSections.BACKUP, sectionOf(SettingAnchors.RESET_ALL_DEFAULTS))
     }
+
+    @Test
+    fun `disable live preview entry is migrated to TasksQuickOptions with BACKGROUND_MODE condition`() {
+        val disableEntry = SettingSearchIndex.staticEntries.singleOrNull {
+            it.anchor == SettingAnchors.DISABLE_LIVE_PREVIEW
+        }
+        assertTrue("DISABLE_LIVE_PREVIEW must be indexed in staticEntries", disableEntry != null)
+        assertEquals(SettingLocation.TasksQuickOptions, disableEntry!!.location)
+        assertEquals(SearchCondition.BACKGROUND_MODE, disableEntry.condition)
+
+        val quickBarSrc = File("src/main/java/com/aliothmoon/maafw/ui/tasks/TasksRunnerBar.kt").readText(Charsets.UTF_8)
+        val expSrc = File("src/main/java/com/aliothmoon/maafw/ui/settings/ExperimentalSettingsSection.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "TasksRunnerBar must host SettingSearchTarget(SettingAnchors.DISABLE_LIVE_PREVIEW)",
+            "SettingSearchTarget(SettingAnchors.DISABLE_LIVE_PREVIEW)" in quickBarSrc,
+        )
+        assertFalse(
+            "ExperimentalSettingsSection must no longer host DISABLE_LIVE_PREVIEW",
+            "SettingAnchors.DISABLE_LIVE_PREVIEW" in expSrc,
+        )
+
+        val zhXml = File("src/main/res/values/strings.xml").readText(Charsets.UTF_8)
+        val enXml = File("src/main/res/values-en/strings.xml").readText(Charsets.UTF_8)
+        val zhBanner = Regex("""<string name="preview_disabled_banner_title">([^<]+)</string>""")
+            .find(zhXml)?.groupValues?.get(1).orEmpty()
+        val enBanner = Regex("""<string name="preview_disabled_banner_title">([^<]+)</string>""")
+            .find(enXml)?.groupValues?.get(1).orEmpty()
+        assertTrue("zh banner title should be non-empty", zhBanner.isNotBlank())
+        assertTrue("en banner title should be non-empty", enBanner.isNotBlank())
+        assertFalse("zh banner title must drop 实验性 suffix", zhBanner.contains("实验性"))
+        assertFalse("en banner title must drop Experimental suffix", enBanner.contains("Experimental", ignoreCase = true))
+    }
 }

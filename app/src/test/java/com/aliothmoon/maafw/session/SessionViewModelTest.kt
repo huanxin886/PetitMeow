@@ -1379,4 +1379,25 @@ class SessionViewModelTest {
             advanceUntilIdle()
             assertEquals(1, store.updateCount)
         }
+
+    @Test
+    fun `SetDisableLivePreview intent updates AppSettingsGateway and reflects in uiState`() = runTest(mainDispatcher) {
+        val settings = FakeAppSettingsGateway()
+        val (vm, _, _) = createVm(settings = settings)
+        backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        assertFalse(settings.disableLivePreview.value)
+        assertFalse(vm.uiState.value.disableLivePreview)
+
+        vm.onIntent(SessionIntent.SetDisableLivePreview(true))
+        advanceUntilIdle()
+        assertTrue(settings.disableLivePreview.value)
+        assertTrue(vm.uiState.value.disableLivePreview)
+
+        vm.onIntent(SessionIntent.SetDisableLivePreview(false))
+        advanceUntilIdle()
+        assertFalse(settings.disableLivePreview.value)
+        assertFalse(vm.uiState.value.disableLivePreview)
+    }
 }

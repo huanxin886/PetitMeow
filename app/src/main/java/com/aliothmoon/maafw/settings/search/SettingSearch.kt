@@ -289,13 +289,6 @@ object SettingSearchIndex {
             R.string.lab_shutdown_on_task_end_desc,
         ),
         entry(
-            R.string.settings_disable_live_preview_title,
-            experimental,
-            SettingAnchors.DISABLE_LIVE_PREVIEW,
-            R.string.settings_disable_live_preview_desc,
-            R.string.search_keywords_disable_live_preview,
-        ),
-        entry(
             R.string.settings_fish_det_lut_title,
             experimental,
             SettingAnchors.FISH_DET_LUT,
@@ -375,6 +368,14 @@ object SettingSearchIndex {
 
         entry(R.string.settings_screen_saver_auto, SettingLocation.TasksQuickOptions, SettingAnchors.SCREEN_SAVER, keywordsRes = R.string.search_keywords_screen_saver, condition = SearchCondition.BACKGROUND_MODE),
         entry(R.string.quick_setting_close_app_after_task, SettingLocation.TasksQuickOptions, SettingAnchors.CLOSE_APP_AFTER_TASK, condition = SearchCondition.BACKGROUND_MODE),
+        entry(
+            R.string.settings_disable_live_preview_title,
+            SettingLocation.TasksQuickOptions,
+            SettingAnchors.DISABLE_LIVE_PREVIEW,
+            R.string.settings_disable_live_preview_desc,
+            R.string.search_keywords_disable_live_preview,
+            condition = SearchCondition.BACKGROUND_MODE,
+        ),
         entry(R.string.quick_setting_touch_preview, SettingLocation.TasksQuickOptions, SettingAnchors.TOUCH_PREVIEW),
     )
 

@@ -21,10 +21,14 @@ import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunPlanBuilder
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerState
+import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import timber.log.Timber
@@ -190,5 +194,28 @@ class SessionStateAssemblerCacheTest {
         } finally {
             Timber.uproot(recordingTree)
         }
+    }
+
+    @Test
+    fun `buildSettingsFlow and buildUiState propagate disableLivePreview from AppSettingsGateway`() = runTest {
+        val settingsGateway = FakeAppSettingsGateway()
+        val assembler = SessionStateAssembler()
+        val project = ProjectState.Ready(sampleDefinition(), emptyList())
+        val config = sampleConfig()
+
+        val initialSettings = assembler.buildSettingsFlow(settingsGateway).first()
+        assertFalse(initialSettings.disableLivePreview)
+        assertFalse(
+            assembler.buildUiState(project, config, RunnerState(), privilegedSnapshot(), initialSettings)
+                .disableLivePreview,
+        )
+
+        settingsGateway.setDisableLivePreview(true)
+        val updatedSettings = assembler.buildSettingsFlow(settingsGateway).first()
+        assertTrue(updatedSettings.disableLivePreview)
+        assertTrue(
+            assembler.buildUiState(project, config, RunnerState(), privilegedSnapshot(), updatedSettings)
+                .disableLivePreview,
+        )
     }
 }

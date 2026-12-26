@@ -184,7 +184,7 @@ fun AppRoot(
             viewModel.onIntent(SessionIntent.SetPreviewHeld(true))
             onStopOrDispose { viewModel.onIntent(SessionIntent.SetPreviewHeld(false)) }
         }
-        val disableLivePreview = settingsState.disableLivePreview
+        val disableLivePreview = state.disableLivePreview
         val previewContent = state.previewResolution?.takeUnless { disableLivePreview }?.let { resolution ->
             rememberMovablePreview(
                 resolution = resolution,
@@ -211,7 +211,7 @@ fun AppRoot(
                 },
             )
         }
-        // 项目重载或实验性关闭实时预览后无预览面可显示，退回全屏并复位就绪标志
+        // 项目重载或关闭实时预览后无预览面可显示，退回全屏并复位就绪标志
         LaunchedEffect(previewContent) {
             if (previewContent == null) {
                 previewFullscreen = false
@@ -476,7 +476,7 @@ fun AppRoot(
                                     previewContent = previewContent.takeUnless { previewFullscreen },
                                     livePreviewDisabled = disableLivePreview,
                                     onReenableLivePreview = {
-                                        settingsViewModel.onIntent(SettingsIntent.SetDisableLivePreview(false))
+                                        viewModel.onIntent(SessionIntent.SetDisableLivePreview(false))
                                     },
                                     // settledPage 只在滑动落定后翻页，手势中途弹回去仍是旧页——组合≠可见
                                     isActivePage = pagerState.settledPage == page,

@@ -95,6 +95,8 @@ data class SessionUiState(
     val shutdownOnTaskEnd: com.aliothmoon.maafw.domain.ShutdownOnTaskEnd =
         com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF,
     val touchPreviewEnabled: Boolean = true,
+    /** 仅后台模式：关闭任务页、全屏与画中画的虚拟屏实时预览（单一配置源 AppSettings.disableLivePreview） */
+    val disableLivePreview: Boolean = false,
     /** 全局单轮运行时长上限默认值，供编辑配置页首次开启单独限时时起步 */
     val globalRunDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
     val resolutionPreset: ResolutionPreset = ResolutionPresets.default,
@@ -358,6 +360,9 @@ sealed interface SessionIntent {
 
     /** 预览上是否画注入的触点 */
     data class SetTouchPreviewEnabled(val enabled: Boolean) : SessionIntent
+
+    /** 仅后台模式：关闭/恢复后台虚拟屏实时预览，写回 AppSettings.disableLivePreview */
+    data class SetDisableLivePreview(val disabled: Boolean) : SessionIntent
 
     data class SetTelemetryEnabled(val enabled: Boolean) : SessionIntent
 

@@ -3242,7 +3242,7 @@
     <string name="settings_disable_live_preview_title">关闭实时预览</string>
     <string name="settings_disable_live_preview_desc">关闭任务页、全屏与画中画的后台虚拟屏实时预览（停止预览渲染与触点叠加），降低 CPU/GPU 占用与帧延迟；后台任务与 AI 识别不受影响，可随时恢复</string>
     <string name="search_keywords_disable_live_preview">实验 预览 实时预览 关闭 省电 性能 低延迟 帧率 无头 preview live headless</string>
-    <string name="preview_disabled_banner_title">实时预览已关闭（实验性）</string>
+    <string name="preview_disabled_banner_title">实时预览已关闭</string>
     <string name="preview_disabled_banner_desc">低占用模式 · 后台任务与 AI 识别正常运行</string>
     <string name="preview_disabled_banner_enable">恢复预览</string>
     <string name="settings_fish_det_lut_title">鱼影暗夜 LUT 预处理</string>

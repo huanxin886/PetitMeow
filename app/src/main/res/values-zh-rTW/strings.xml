@@ -3380,7 +3380,7 @@
     <string name="settings_disable_live_preview_title">關閉即時預覽</string>
     <string name="settings_disable_live_preview_desc">關閉任務頁、全螢幕與子母畫面的背景虛擬螢幕即時預覽（停止預覽算繪與觸控點疊加），降低 CPU/GPU 佔用與影格延遲；背景任務與 AI 辨識不受影響，可隨時恢復</string>
     <string name="search_keywords_disable_live_preview">實驗 預覽 即時預覽 關閉 省電 效能 低延遲 影格率 preview live headless</string>
-    <string name="preview_disabled_banner_title">即時預覽已關閉（實驗性）</string>
+    <string name="preview_disabled_banner_title">即時預覽已關閉</string>
     <string name="preview_disabled_banner_desc">低佔用模式 · 背景任務與 AI 辨識正常執行</string>
     <string name="preview_disabled_banner_enable">恢復預覽</string>
     <string name="settings_fish_det_lut_dark_luma_title">暗度觸發閾值</string>

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
@@ -352,6 +353,14 @@ internal fun TasksQuickOptionsPanel(
                                 label = stringResource(R.string.quick_setting_close_app_after_task),
                                 checked = state.closeAppAfterTask,
                                 onCheckedChange = { onIntent(SessionIntent.SetCloseAppAfterTask(it)) },
+                            )
+                        }
+                        SettingSearchTarget(SettingAnchors.DISABLE_LIVE_PREVIEW) {
+                            SettingToggleRow(
+                                icon = Icons.Outlined.VisibilityOff,
+                                label = stringResource(R.string.settings_disable_live_preview_title),
+                                checked = state.disableLivePreview,
+                                onCheckedChange = { onIntent(SessionIntent.SetDisableLivePreview(it)) },
                             )
                         }
                         if (state.shutdownLabEnabled) {
