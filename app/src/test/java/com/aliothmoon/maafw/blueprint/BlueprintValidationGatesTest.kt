@@ -1,7 +1,9 @@
 package com.aliothmoon.maafw.blueprint
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class BlueprintValidationGatesTest {
@@ -147,5 +149,79 @@ class BlueprintValidationGatesTest {
                     it.targetId == "o_bad_object"
             },
         )
+    }
+
+    @Test
+    fun `gridRect 32-bit signed overflow is rejected by validator and never wraps negative`() {
+        val overflowRect = GridRect(gx = 2_147_483_640, gz = 0, width = 20, height = 10)
+        assertFalse(overflowRect.hasValidBounds())
+        assertEquals(2_147_483_660L, overflowRect.gxMaxExclusiveLong)
+        // 64 位 contains 不因 32 位绕回漏判 KEEP 保护区
+        assertTrue(overflowRect.contains(WorldCell(2_147_483_645, 5)))
+        assertFalse(overflowRect.contains(WorldCell(2_147_483_639, 5)))
+        try {
+            overflowRect.cells()
+            fail("Overflowing GridRect.cells() must throw instead of silently returning empty")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        val bpWithOverflowProtected = makeBlueprint(emptyList()).copy(
+            protectedZones = listOf(overflowRect),
+        )
+        val protRes = BlueprintValidator.validate(bpWithOverflowProtected, gridSpec = null)
+        assertFalse(protRes.valid)
+        assertTrue(protRes.issues.any { it.code == BlueprintValidationErrorCode.COORDINATE_OUT_OF_BOUNDS })
+
+        val bpWithOverflowTarget = makeBlueprint(
+            listOf(
+                BlueprintTarget(
+                    id = "t_overflow",
+                    kind = BlueprintContractConstants.TARGET_KIND_TERRAIN,
+                    gx = 2_147_483_640,
+                    gz = 0,
+                    width = 20,
+                    height = 2,
+                    set = BlueprintTargetSet(buildLevel = 1),
+                ),
+            ),
+        )
+        val targetRes = BlueprintValidator.validate(bpWithOverflowTarget, gridSpec = null)
+        assertFalse(targetRes.valid)
+        assertTrue(
+            targetRes.issues.any {
+                it.code == BlueprintValidationErrorCode.COORDINATE_OUT_OF_BOUNDS && it.targetId == "t_overflow"
+            },
+        )
+    }
+
+    @Test
+    fun `protected zones union area caps oversized zones without OOM while permitting island-scale zones`() {
+        // 精确去重重叠保护区面积：100 + 100 - 25 = 175
+        assertEquals(
+            175L,
+            GridRect.unionAreaLong(
+                listOf(
+                    GridRect(0, 0, 10, 10),
+                    GridRect(5, 5, 10, 10),
+                ),
+            ),
+        )
+
+        // 1000 x 1000 = 1_000_000 格 > MAX_TOTAL_PROTECTED_CELLS，必须在不分配单格的前提下毫秒拦截
+        val hugeProtectedBp = makeBlueprint(emptyList()).copy(
+            protectedZones = listOf(GridRect(0, 0, 1_000, 1_000)),
+        )
+        val hugeRes = BlueprintValidator.validate(hugeProtectedBp, gridSpec = null)
+        assertFalse(hugeRes.valid)
+        assertTrue(hugeRes.issues.any { it.code == BlueprintValidationErrorCode.INVALID_RECT_DIMENSIONS })
+
+        // 合法扩图整岛规模保护区（272 x 208 = 56_576 <= 200_000）必须保持通过
+        val islandProtectedBp = makeBlueprint(emptyList()).copy(
+            scope = listOf(GridRect(0, 0, 272, 208)),
+            protectedZones = listOf(GridRect(0, 0, 272, 208)),
+        )
+        val islandRes = BlueprintValidator.validate(islandProtectedBp, gridSpec = null)
+        assertTrue("Expected island-scale protected zone to pass: ${islandRes.issues}", islandRes.valid)
     }
 }

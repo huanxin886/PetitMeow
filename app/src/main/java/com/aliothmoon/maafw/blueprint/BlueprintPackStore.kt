@@ -496,16 +496,27 @@ class BlueprintPackStore(
         }
 
         val protectedZones = ArrayList<GridRect>(spec.keepRects)
+        for (rect in spec.scopeRects) {
+            require(rect.hasValidBounds()) {
+                "Scope rect bounds invalid or overflow 32-bit Int: (${rect.gx},${rect.gz},${rect.width}x${rect.height})."
+            }
+        }
+        for (rect in spec.keepRects) {
+            require(rect.hasValidBounds()) {
+                "Keep rect bounds invalid or overflow 32-bit Int: (${rect.gx},${rect.gz},${rect.width}x${rect.height})."
+            }
+        }
         val targets = ArrayList<BlueprintTarget>()
         var autoSeq = 1
 
         for (rect in spec.rects) {
-            require(rect.width > 0 && rect.height > 0) {
-                "Rect width/height must be positive: (${rect.width}x${rect.height})."
+            val gridRect = GridRect(rect.gx, rect.gz, rect.width, rect.height)
+            require(gridRect.hasValidBounds()) {
+                "Rect bounds invalid or overflow 32-bit Int: (${rect.gx},${rect.gz},${rect.width}x${rect.height})."
             }
             val op = normalizeOperation(rect.operation)
             if (op == OP_KEEP) {
-                protectedZones += GridRect(rect.gx, rect.gz, rect.width, rect.height)
+                protectedZones += gridRect
                 continue
             }
             val tid = rect.id?.trim()?.takeIf { it.isNotEmpty() } ?: "rect_${autoSeq++}"
@@ -546,6 +557,11 @@ class BlueprintPackStore(
             val maxGx = lineCells.maxOf { it.gx }
             val minGz = lineCells.minOf { it.gz }
             val maxGz = lineCells.maxOf { it.gz }
+            val lineW = maxGx.toLong() - minGx.toLong() + 1L
+            val lineH = maxGz.toLong() - minGz.toLong() + 1L
+            require(lineW in 1L..Int.MAX_VALUE.toLong() && lineH in 1L..Int.MAX_VALUE.toLong()) {
+                "Line bounding box dimensions overflow 32-bit Int."
+            }
             val tid = line.id?.trim()?.takeIf { it.isNotEmpty() } ?: "line_${autoSeq++}"
             val (kind, targetSet) = buildTargetSet(
                 explicitKind = line.kind,
@@ -562,8 +578,8 @@ class BlueprintPackStore(
                 kind = kind,
                 gx = minGx,
                 gz = minGz,
-                width = maxGx - minGx + 1,
-                height = maxGz - minGz + 1,
+                width = lineW.toInt(),
+                height = lineH.toInt(),
                 set = targetSet,
                 dependsOn = line.dependsOn,
                 footprintOffsets = lineCells.map { WorldCell(it.gx - minGx, it.gz - minGz) },
@@ -606,11 +622,16 @@ class BlueprintPackStore(
             require(allBoxes.isNotEmpty()) {
                 "Declarative blueprint must specify at least one rect, line, cell, keep_rect, or scope_rect."
             }
-            val minGx = allBoxes.minOf { it.gx }
-            val minGz = allBoxes.minOf { it.gz }
-            val maxGxExcl = allBoxes.maxOf { it.gxMaxExclusive }
-            val maxGzExcl = allBoxes.maxOf { it.gzMaxExclusive }
-            listOf(GridRect(minGx, minGz, maxGxExcl - minGx, maxGzExcl - minGz))
+            val minGx = allBoxes.minOf { it.gx.toLong() }
+            val minGz = allBoxes.minOf { it.gz.toLong() }
+            val maxGxExcl = allBoxes.maxOf { it.gxMaxExclusiveLong }
+            val maxGzExcl = allBoxes.maxOf { it.gzMaxExclusiveLong }
+            val scopeW = maxGxExcl - minGx
+            val scopeH = maxGzExcl - minGz
+            require(scopeW in 1L..Int.MAX_VALUE.toLong() && scopeH in 1L..Int.MAX_VALUE.toLong()) {
+                "Derived blueprint scope dimensions overflow 32-bit Int."
+            }
+            listOf(GridRect(minGx.toInt(), minGz.toInt(), scopeW.toInt(), scopeH.toInt()))
         }
 
         BlueprintDocument(
@@ -664,10 +685,10 @@ class BlueprintPackStore(
         for (target in document.targets) {
             uniqueTargetCells.addAll(target.footprintCells())
         }
-        val uniqueProtectedCells = LinkedHashSet<WorldCell>()
-        for (zone in document.protectedZones) {
-            uniqueProtectedCells.addAll(zone.cells())
-        }
+        // 使用纯 64 位扫描线求保护区去重并集面积，避免大保护区展开 WorldCell 集合触发 OOM。
+        val protectedCellCount = GridRect.unionAreaLong(document.protectedZones)
+            .coerceAtMost(MAX_TOTAL_PROTECTED_CELLS)
+            .toInt()
 
         val now = clockMs()
         val index = loadIndexLocked()
@@ -688,7 +709,7 @@ class BlueprintPackStore(
             coordinateVersion = document.coordinateVersion,
             targetCount = document.targets.size,
             cellCount = uniqueTargetCells.size,
-            protectedCellCount = uniqueProtectedCells.size,
+            protectedCellCount = protectedCellCount,
             sha256 = digestHex,
             createdAtMs = existing?.createdAtMs ?: now,
             updatedAtMs = now,
@@ -731,7 +752,22 @@ class BlueprintPackStore(
                 message = "Shareable blueprint must not contain raw player UID patterns.",
             )
         }
-        var totalCells = 0
+        for (zone in doc.protectedZones) {
+            if (!zone.hasValidBounds()) {
+                return BlueprintPackImportResult.Failure(
+                    code = "invalid_coordinates",
+                    message = "Protected zone bounds overflow 32-bit Int or have non-positive dimensions.",
+                )
+            }
+        }
+        val protectedUnionArea = GridRect.unionAreaLong(doc.protectedZones)
+        if (protectedUnionArea > MAX_TOTAL_PROTECTED_CELLS) {
+            return BlueprintPackImportResult.Failure(
+                code = "blueprint_too_large",
+                message = "Blueprint total protected cells ($protectedUnionArea) exceed limit ($MAX_TOTAL_PROTECTED_CELLS).",
+            )
+        }
+        var totalCells = 0L
         for (target in doc.targets) {
             val op = target.set.extraAttributes?.get("operation")
             if (op != null && op.trim().uppercase(Locale.ROOT) !in ALLOWED_OPERATIONS) {
@@ -740,8 +776,23 @@ class BlueprintPackStore(
                     message = "Unsupported target operation '$op' on target '${target.id}'.",
                 )
             }
-            totalCells += target.footprintCells().size
-            if (totalCells > MAX_TOTAL_BLUEPRINT_CELLS) {
+            if (!target.hasValidFootprintCoords()) {
+                return BlueprintPackImportResult.Failure(
+                    code = "invalid_coordinates",
+                    message = "Target '${target.id}' has out-of-range or overflowing coordinates.",
+                )
+            }
+            val estCells = target.estimatedCellCountLong()
+            if (estCells > MAX_TOTAL_BLUEPRINT_CELLS.toLong() ||
+                totalCells + estCells > MAX_TOTAL_BLUEPRINT_CELLS.toLong()
+            ) {
+                return BlueprintPackImportResult.Failure(
+                    code = "blueprint_too_large",
+                    message = "Blueprint total target cells exceed limit ($MAX_TOTAL_BLUEPRINT_CELLS).",
+                )
+            }
+            totalCells += target.footprintCells().size.toLong()
+            if (totalCells > MAX_TOTAL_BLUEPRINT_CELLS.toLong()) {
                 return BlueprintPackImportResult.Failure(
                     code = "blueprint_too_large",
                     message = "Blueprint total target cells exceed limit ($MAX_TOTAL_BLUEPRINT_CELLS).",
@@ -896,7 +947,8 @@ class BlueprintPackStore(
         const val MAX_JSON_CHARS = MAX_JSON_BYTES
         const val MAX_ZIP_ENTRIES = 64
         const val MAX_ZIP_TOTAL_BYTES = 8L * 1024L * 1024L
-        const val MAX_TOTAL_BLUEPRINT_CELLS = 50_000
+        const val MAX_TOTAL_BLUEPRINT_CELLS = BlueprintContractConstants.MAX_TOTAL_BLUEPRINT_CELLS
+        const val MAX_TOTAL_PROTECTED_CELLS = BlueprintContractConstants.MAX_TOTAL_PROTECTED_CELLS
         private const val IO_BUFFER_SIZE = 32 * 1024
 
         const val OP_KEEP = "KEEP"
@@ -1040,26 +1092,34 @@ class BlueprintPackStore(
             toGz: Int,
             lineWidth: Int = 1,
         ): List<WorldCell> {
+            val dx = abs(toGx.toLong() - fromGx.toLong())
+            val dz = abs(toGz.toLong() - fromGz.toLong())
+            require(max(dx, dz) <= MAX_TOTAL_BLUEPRINT_CELLS.toLong()) {
+                "Line span exceeds maximum allowed length ($MAX_TOTAL_BLUEPRINT_CELLS)."
+            }
             val cells = LinkedHashSet<WorldCell>()
-            var x0 = fromGx
-            var z0 = fromGz
-            val dx = abs(toGx - x0)
-            val dz = abs(toGz - z0)
-            val sx = if (x0 < toGx) 1 else -1
-            val sz = if (z0 < toGz) 1 else -1
+            var x0 = fromGx.toLong()
+            var z0 = fromGz.toLong()
+            val sx = if (x0 < toGx.toLong()) 1L else -1L
+            val sz = if (z0 < toGz.toLong()) 1L else -1L
             var err = dx - dz
             val halfLow = (lineWidth - 1) / 2
             val halfHigh = lineWidth - 1 - halfLow
-            var guard = 0
-            val maxSteps = max(dx, dz) + 4
+            var guard = 0L
+            val maxSteps = max(dx, dz) + 4L
             while (guard++ <= maxSteps) {
                 for (oz in -halfLow..halfHigh) {
                     for (ox in -halfLow..halfHigh) {
-                        cells += WorldCell(gx = x0 + ox, gz = z0 + oz)
+                        val cx = x0 + ox.toLong()
+                        val cz = z0 + oz.toLong()
+                        require(cx in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && cz in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+                            "Rasterized line cell overflows 32-bit Int."
+                        }
+                        cells += WorldCell(gx = cx.toInt(), gz = cz.toInt())
                     }
                 }
-                if (x0 == toGx && z0 == toGz) break
-                val e2 = 2 * err
+                if (x0 == toGx.toLong() && z0 == toGz.toLong()) break
+                val e2 = 2L * err
                 if (e2 > -dz) {
                     err -= dz
                     x0 += sx

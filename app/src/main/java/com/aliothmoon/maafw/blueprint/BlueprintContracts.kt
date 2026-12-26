@@ -14,6 +14,10 @@ object BlueprintContractConstants {
     const val DEFAULT_METERS_PER_CELL = 0.6
     const val TARGET_KIND_TERRAIN = "terrain"
     const val TARGET_KIND_OBJECT = "object"
+    /** 单份蓝图施工目标总格数安全上限（与 C++ `kMaxTotalBlueprintCells` 及 `BlueprintPackStore` 对齐）。 */
+    const val MAX_TOTAL_BLUEPRINT_CELLS = 50_000
+    /** 单份蓝图保护区并集总面积安全上限（覆盖扩图整岛同时阻断巨型保护区 OOM/DoS）。 */
+    const val MAX_TOTAL_PROTECTED_CELLS = 200_000L
 }
 
 // ============================================================================
@@ -63,6 +67,12 @@ data class GridSpec(
     init {
         require(width > 0) { "GridSpec.width must be positive, got $width" }
         require(height > 0) { "GridSpec.height must be positive, got $height" }
+        require(gxMin.toLong() + width.toLong() <= Int.MAX_VALUE.toLong()) {
+            "GridSpec gx range overflows 32-bit Int: gxMin=$gxMin, width=$width"
+        }
+        require(gzMin.toLong() + height.toLong() <= Int.MAX_VALUE.toLong()) {
+            "GridSpec gz range overflows 32-bit Int: gzMin=$gzMin, height=$height"
+        }
         require(metersPerCell.isFinite() && metersPerCell > 0.0) {
             "GridSpec.metersPerCell must be finite and positive, got $metersPerCell"
         }
@@ -71,11 +81,17 @@ data class GridSpec(
         }
     }
 
-    val gxMaxExclusive: Int get() = gxMin + width
-    val gzMaxExclusive: Int get() = gzMin + height
+    val gxMaxExclusiveLong: Long get() = gxMin.toLong() + width.toLong()
+    val gzMaxExclusiveLong: Long get() = gzMin.toLong() + height.toLong()
+    val gxMaxExclusive: Int get() = gxMaxExclusiveLong.toInt()
+    val gzMaxExclusive: Int get() = gzMaxExclusiveLong.toInt()
 
-    fun containsWorldCell(cell: WorldCell): Boolean =
-        cell.gx in gxMin until gxMaxExclusive && cell.gz in gzMin until gzMaxExclusive
+    fun containsWorldCell(cell: WorldCell): Boolean {
+        val x = cell.gx.toLong()
+        val z = cell.gz.toLong()
+        return x >= gxMin.toLong() && x < gxMaxExclusiveLong &&
+            z >= gzMin.toLong() && z < gzMaxExclusiveLong
+    }
 
     fun containsCanvasCell(canvas: CanvasCell): Boolean =
         canvas.col in 0 until width && canvas.row in 0 until height
@@ -332,32 +348,116 @@ data class GridRect(
     val width: Int,
     val height: Int,
 ) {
-    val gxMaxExclusive: Int get() = gx + width
-    val gzMaxExclusive: Int get() = gz + height
+    /** 64 位右开边界，杜绝 `gx + width` / `gz + height` 32 位有符号加法回绕为负值。 */
+    val gxMaxExclusiveLong: Long get() = gx.toLong() + width.toLong()
+    val gzMaxExclusiveLong: Long get() = gz.toLong() + height.toLong()
+
+    val gxMaxExclusive: Int
+        get() = gxMaxExclusiveLong.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+    val gzMaxExclusive: Int
+        get() = gzMaxExclusiveLong.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
 
     fun hasPositiveSize(): Boolean = width > 0 && height > 0
 
-    fun contains(cell: WorldCell): Boolean =
-        hasPositiveSize() && cell.gx in gx until gxMaxExclusive && cell.gz in gz until gzMaxExclusive
+    /** 宽高为正且左右/上下右开边界均未超出 32 位 Int 上界。 */
+    fun hasValidBounds(): Boolean =
+        hasPositiveSize() &&
+            gxMaxExclusiveLong <= Int.MAX_VALUE.toLong() &&
+            gzMaxExclusiveLong <= Int.MAX_VALUE.toLong()
+
+    /** 64 位精确面积（非法尺寸返回 0L，杜绝 32 位乘法溢出）。 */
+    fun areaLong(): Long = if (hasPositiveSize()) width.toLong() * height.toLong() else 0L
+
+    fun contains(cell: WorldCell): Boolean {
+        if (!hasPositiveSize()) return false
+        val x = cell.gx.toLong()
+        val z = cell.gz.toLong()
+        return x >= gx.toLong() && x < gxMaxExclusiveLong &&
+            z >= gz.toLong() && z < gzMaxExclusiveLong
+    }
 
     fun intersects(other: GridRect): Boolean {
         if (!hasPositiveSize() || !other.hasPositiveSize()) return false
-        return gx < other.gxMaxExclusive &&
-            gxMaxExclusive > other.gx &&
-            gz < other.gzMaxExclusive &&
-            gzMaxExclusive > other.gz
+        return gx.toLong() < other.gxMaxExclusiveLong &&
+            gxMaxExclusiveLong > other.gx.toLong() &&
+            gz.toLong() < other.gzMaxExclusiveLong &&
+            gzMaxExclusiveLong > other.gz.toLong()
     }
 
-    /** 按确定性顺序（先 gz 后 gx）枚举覆盖的全部世界格。 */
-    fun cells(): List<WorldCell> {
+    /**
+     * 按确定性顺序（先 gz 后 gx）枚举覆盖的全部世界格。
+     * 拒绝 32 位边界溢出或面积超过 [maxCells] 的矩形，防止静默返回空集或 OOM。
+     */
+    fun cells(maxCells: Int = BlueprintContractConstants.MAX_TOTAL_BLUEPRINT_CELLS): List<WorldCell> {
         if (!hasPositiveSize()) return emptyList()
-        val result = ArrayList<WorldCell>(width * height)
-        for (z in gz until gzMaxExclusive) {
-            for (x in gx until gxMaxExclusive) {
-                result += WorldCell(gx = x, gz = z)
+        require(hasValidBounds()) {
+            "GridRect bounds overflow 32-bit Int: gx=$gx, width=$width, gz=$gz, height=$height"
+        }
+        val area = areaLong()
+        require(area <= maxCells.toLong()) {
+            "GridRect area $area exceeds safe enumeration limit ($maxCells)"
+        }
+        val result = ArrayList<WorldCell>(area.toInt())
+        val maxX = gxMaxExclusiveLong
+        val maxZ = gzMaxExclusiveLong
+        var z = gz.toLong()
+        while (z < maxZ) {
+            var x = gx.toLong()
+            while (x < maxX) {
+                result += WorldCell(gx = x.toInt(), gz = z.toInt())
+                x++
             }
+            z++
         }
         return result
+    }
+
+    companion object {
+        /**
+         * 以纯 64 位坐标扫描线计算一组轴对齐左闭右开矩形的精确去重并集面积（零逐格分配，O(K^2 log K)），
+         * 避免对大面积保护区展开 `Set<WorldCell>` 造成 OOM/DoS。
+         */
+        fun unionAreaLong(rects: List<GridRect>): Long {
+            val valid = rects.filter { it.hasPositiveSize() }
+            if (valid.isEmpty()) return 0L
+            val xs = valid.flatMap { listOf(it.gx.toLong(), it.gxMaxExclusiveLong) }.distinct().sorted()
+            if (xs.size < 2) return 0L
+            var total = 0L
+            val zIntervals = ArrayList<Pair<Long, Long>>(valid.size)
+            for (i in 0 until xs.lastIndex) {
+                val x0 = xs[i]
+                val x1 = xs[i + 1]
+                val dx = x1 - x0
+                if (dx <= 0L) continue
+                zIntervals.clear()
+                for (r in valid) {
+                    if (r.gx.toLong() <= x0 && r.gxMaxExclusiveLong >= x1) {
+                        zIntervals += r.gz.toLong() to r.gzMaxExclusiveLong
+                    }
+                }
+                if (zIntervals.isEmpty()) continue
+                zIntervals.sortWith(compareBy<Pair<Long, Long>> { it.first }.thenBy { it.second })
+                var curStart = zIntervals[0].first
+                var curEnd = zIntervals[0].second
+                var coveredZ = 0L
+                for (j in 1 until zIntervals.size) {
+                    val (s, e) = zIntervals[j]
+                    if (s <= curEnd) {
+                        if (e > curEnd) curEnd = e
+                    } else {
+                        coveredZ += (curEnd - curStart)
+                        curStart = s
+                        curEnd = e
+                    }
+                }
+                coveredZ += (curEnd - curStart)
+                if (coveredZ > 0L) {
+                    val strip = if (dx > Long.MAX_VALUE / coveredZ) Long.MAX_VALUE else dx * coveredZ
+                    total = if (strip >= Long.MAX_VALUE - total) Long.MAX_VALUE else total + strip
+                }
+            }
+            return total
+        }
     }
 }
 
@@ -427,13 +527,49 @@ data class BlueprintTarget(
 ) {
     fun boundingRect(): GridRect = GridRect(gx = gx, gz = gz, width = width, height = height)
 
+    /** 检查包围盒以及（如有）支点加占地偏移坐标均未发生 32 位有符号整数溢出。 */
+    fun hasValidFootprintCoords(): Boolean {
+        if (!boundingRect().hasValidBounds()) return false
+        val offsets = footprintOffsets
+        if (!offsets.isNullOrEmpty()) {
+            val pivotX = gx.toLong() + (pivotOffsetGx ?: 0).toLong()
+            val pivotZ = gz.toLong() + (pivotOffsetGz ?: 0).toLong()
+            if (pivotX !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() ||
+                pivotZ !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+            ) {
+                return false
+            }
+            for (off in offsets) {
+                val cx = pivotX + off.gx.toLong()
+                val cz = pivotZ + off.gz.toLong()
+                if (cx !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() ||
+                    cz !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+                ) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    /** 展开前估算目标占格数（64 位无溢出），供校验器在分配单元格列表前先截断超限输入。 */
+    fun estimatedCellCountLong(): Long {
+        val offsets = footprintOffsets
+        return if (!offsets.isNullOrEmpty()) offsets.size.toLong() else boundingRect().areaLong()
+    }
+
     /** 计算该目标实际占用的世界格集合（左闭右开或显式占地偏移）。 */
     fun footprintCells(): List<WorldCell> {
         val offsets = footprintOffsets
         if (!offsets.isNullOrEmpty()) {
-            val pivotX = gx + (pivotOffsetGx ?: 0)
-            val pivotZ = gz + (pivotOffsetGz ?: 0)
-            return offsets.map { WorldCell(gx = pivotX + it.gx, gz = pivotZ + it.gz) }.distinct()
+            require(hasValidFootprintCoords()) {
+                "BlueprintTarget $id footprint coordinates overflow 32-bit Int"
+            }
+            val pivotX = gx.toLong() + (pivotOffsetGx ?: 0).toLong()
+            val pivotZ = gz.toLong() + (pivotOffsetGz ?: 0).toLong()
+            return offsets.map {
+                WorldCell(gx = (pivotX + it.gx.toLong()).toInt(), gz = (pivotZ + it.gz.toLong()).toInt())
+            }.distinct()
         }
         return boundingRect().cells()
     }

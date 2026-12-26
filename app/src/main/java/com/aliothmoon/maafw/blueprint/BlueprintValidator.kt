@@ -79,10 +79,19 @@ object BlueprintValidator {
         blueprint.protectedZones.forEachIndexed { idx, rect ->
             validateRect(rect, "protected[$idx]", gridSpec, issues, targetId = null)
         }
+        // 使用纯 64 位扫描线统计保护区并集总面积（零逐格分配），阻断巨型保护区引发 OOM/DoS。
+        val protectedUnionArea = GridRect.unionAreaLong(blueprint.protectedZones)
+        if (protectedUnionArea > BlueprintContractConstants.MAX_TOTAL_PROTECTED_CELLS) {
+            issues += BlueprintValidationIssue(
+                code = BlueprintValidationErrorCode.INVALID_RECT_DIMENSIONS,
+                message = "Protected zones union area $protectedUnionArea exceeds limit (${BlueprintContractConstants.MAX_TOTAL_PROTECTED_CELLS})",
+            )
+        }
 
         val targetsById = LinkedHashMap<String, BlueprintTarget>()
         val terrainClaimTracker = BlueprintValidationGates.TerrainCellClaimTracker()
         val claimedObjectCells = HashMap<WorldCell, String>()
+        var totalTargetCells = 0L
 
         for (target in blueprint.targets) {
             if (target.id.isBlank()) {
@@ -124,8 +133,28 @@ object BlueprintValidator {
                 )
                 continue
             }
+            if (!target.hasValidFootprintCoords()) {
+                issues += BlueprintValidationIssue(
+                    code = BlueprintValidationErrorCode.COORDINATE_OUT_OF_BOUNDS,
+                    message = "Target ${target.id} coordinates overflow 32-bit Int: gx=${target.gx}, gz=${target.gz}, width=${target.width}, height=${target.height}",
+                    targetId = target.id,
+                )
+                continue
+            }
+            val estCells = target.estimatedCellCountLong()
+            if (estCells > BlueprintContractConstants.MAX_TOTAL_BLUEPRINT_CELLS.toLong() ||
+                totalTargetCells + estCells > BlueprintContractConstants.MAX_TOTAL_BLUEPRINT_CELLS.toLong()
+            ) {
+                issues += BlueprintValidationIssue(
+                    code = BlueprintValidationErrorCode.INVALID_RECT_DIMENSIONS,
+                    message = "Target ${target.id} expands total blueprint cells beyond limit (${BlueprintContractConstants.MAX_TOTAL_BLUEPRINT_CELLS})",
+                    targetId = target.id,
+                )
+                continue
+            }
 
             val cells = target.footprintCells()
+            totalTargetCells += cells.size.toLong()
             var outOfBoundsReported = false
             var outsideScopeReported = false
             var protectedConflictReported = false
@@ -238,15 +267,23 @@ object BlueprintValidator {
             )
             return
         }
+        if (!rect.hasValidBounds()) {
+            issues += BlueprintValidationIssue(
+                code = BlueprintValidationErrorCode.COORDINATE_OUT_OF_BOUNDS,
+                message = "$label bounds overflow 32-bit Int: [${rect.gx}, ${rect.gxMaxExclusiveLong})x[${rect.gz}, ${rect.gzMaxExclusiveLong})",
+                targetId = targetId,
+            )
+            return
+        }
         if (gridSpec != null) {
-            val outOfBounds = rect.gx < gridSpec.gxMin ||
-                rect.gz < gridSpec.gzMin ||
-                rect.gxMaxExclusive > gridSpec.gxMaxExclusive ||
-                rect.gzMaxExclusive > gridSpec.gzMaxExclusive
+            val outOfBounds = rect.gx.toLong() < gridSpec.gxMin.toLong() ||
+                rect.gz.toLong() < gridSpec.gzMin.toLong() ||
+                rect.gxMaxExclusiveLong > gridSpec.gxMaxExclusiveLong ||
+                rect.gzMaxExclusiveLong > gridSpec.gzMaxExclusiveLong
             if (outOfBounds) {
                 issues += BlueprintValidationIssue(
                     code = BlueprintValidationErrorCode.COORDINATE_OUT_OF_BOUNDS,
-                    message = "$label range [${rect.gx}, ${rect.gxMaxExclusive})x[${rect.gz}, ${rect.gzMaxExclusive}) exceeds snapshot grid",
+                    message = "$label range [${rect.gx}, ${rect.gxMaxExclusiveLong})x[${rect.gz}, ${rect.gzMaxExclusiveLong}) exceeds snapshot grid",
                     targetId = targetId,
                 )
             }

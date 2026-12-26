@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 import org.koin.core.qualifier.named
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 执行期间把 app 进程钉成前台
@@ -102,7 +103,7 @@ class RunForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        serviceActive = true
+        handleCreateInstance(this)
         notificationFactory.ensureChannels()
         // 必须先 startForeground 再判终态：慢一步就是 ForegroundServiceDidNotStartInTimeException
         val initial = runnerPort.state.value
@@ -145,15 +146,16 @@ class RunForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        // 先停协程再撤通知与还闸门，免得撤完又发一条
-        serviceActive = false
+        // 先停本实例自有协程与闸门引用计数，免得撤完又发一条
         observeJob?.cancel()
         observeJob = null
-        detachSafetyGuards()
-        isMediaProjectionActive = false
         serviceScope.cancel()
-        clearProgressNotification()
         releaseIslandGate()
+        // 重绑交错时旧实例的延迟 onDestroy 绝不可清除新实例的全局活跃态、急停监听与共享通知栏 ID
+        handleDestroyInstance(this) {
+            detachSafetyGuards()
+            clearProgressNotification()
+        }
         super.onDestroy()
     }
 
@@ -175,6 +177,7 @@ class RunForegroundService : Service() {
     }
 
     private fun syncEmergencyStopGuard(enabled: Boolean) {
+        if (activeInstance.get() !== this) return
         if (enabled) {
             attachSafetyGuards()
         } else {
@@ -311,9 +314,11 @@ class RunForegroundService : Service() {
     private fun stopNow() {
         observeJob?.cancel()
         observeJob = null
-        detachSafetyGuards()
-        isMediaProjectionActive = false
-        clearProgressNotification()
+        if (activeInstance.get() === this) {
+            detachSafetyGuards()
+            isMediaProjectionActive = false
+            clearProgressNotification()
+        }
         releaseIslandGate()
         if (lastStartId > 0) stopSelfResult(lastStartId) else stopSelf()
     }
@@ -373,14 +378,14 @@ class RunForegroundService : Service() {
                 notification = notification,
                 includeMediaProjection = wantMediaProjection,
             )
-            isMediaProjectionActive = wantMediaProjection
+            handleMediaProjectionState(this, wantMediaProjection)
             return true
         } catch (e: RuntimeException) {
             // 预检放行但系统仍拒：appop 为 FOREGROUND 抛 SecurityException，12+ 后台重建抛
             // ForegroundServiceStartNotAllowedException（IllegalStateException）。AOSP 抛出前已清 fgRequired，
             // stopSelf 不会触发 ForegroundServiceDidNotStartInTimeException
             Timber.w(e, "RunForegroundService: startForeground denied, run without FGS")
-            isMediaProjectionActive = false
+            handleMediaProjectionState(this, false)
             foregroundDenied = true
             stopSelf()
             return false
@@ -445,8 +450,32 @@ class RunForegroundService : Service() {
         var isMediaProjectionActive: Boolean = false
             private set
 
-        @Volatile
-        private var serviceActive = false
+        private val activeInstance = AtomicReference<RunForegroundService?>(null)
+
+        internal val serviceActive: Boolean
+            get() = activeInstance.get() != null
+
+        internal fun handleCreateInstance(service: RunForegroundService) {
+            activeInstance.set(service)
+        }
+
+        internal fun handleMediaProjectionState(service: RunForegroundService, active: Boolean) {
+            if (activeInstance.get() === service) {
+                isMediaProjectionActive = active
+            }
+        }
+
+        internal fun handleDestroyInstance(
+            service: RunForegroundService,
+            onCurrentCleanup: () -> Unit,
+        ): Boolean {
+            val isCurrent = activeInstance.compareAndSet(service, null)
+            if (isCurrent) {
+                isMediaProjectionActive = false
+                onCurrentCleanup()
+            }
+            return isCurrent
+        }
 
         /** 与 [NOTIFICATION_ID] 隔开一段，循环取用；一轮里堆几十条通知本身就是 PI 配错了 */
         private const val FOCUS_NOTIFICATION_ID_BASE = 1100

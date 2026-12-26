@@ -1140,7 +1140,8 @@ class IslandMapRepository(
         dir.listFiles { f ->
             f.isFile && (
                 f.name.startsWith("$FILE_USER_OVERRIDES.corrupt.") ||
-                    f.name.startsWith("$FILE_USER_OVERRIDES.bak.corrupt.")
+                    f.name.startsWith("$FILE_USER_OVERRIDES.bak.corrupt.") ||
+                    f.name == "$FILE_USER_OVERRIDES.dual_corrupt"
                 )
         }.orEmpty().sortedBy { it.name }
 

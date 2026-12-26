@@ -80,10 +80,12 @@ sealed interface AtomicReadResult<out T> {
         val backupError: Throwable?,
         val errorCode: String = StorageErrorCode.DUAL_CORRUPTION,
         val message: String,
+        /** 改名隔离前主文件与 `.bak` 是否同时存在（或存在未解除的双损坏哨兵），作为权威双损坏判据。 */
+        val hadBothFilesCorrupted: Boolean = primaryQuarantineFile != null && backupQuarantineFile != null,
     ) : AtomicReadResult<Nothing> {
         /** 是否为主文件与 `.bak` 均存在且双双损坏（区别于无 `.bak` 的历史单文件损坏）。 */
         val isDualCorruption: Boolean
-            get() = primaryQuarantineFile != null && backupQuarantineFile != null
+            get() = hadBothFilesCorrupted
 
         fun toErrorInfo(timestampMs: Long = System.currentTimeMillis()): StorageErrorInfo =
             StorageErrorInfo(
@@ -110,6 +112,15 @@ object AtomicFileStore {
     private val tempSeq = AtomicLong(0L)
 
     fun backupFileFor(primaryFile: File): File = PiBackupMirror.backupFileFor(primaryFile)
+
+    /** 双损坏持久化哨兵路径：跨重启 / `reload()` / `switchDir()` 保留双损坏写保护直至显式清零或外部恢复合法主文件。 */
+    fun dualCorruptionSentinelFileFor(primaryFile: File): File =
+        File(primaryFile.parentFile, "${primaryFile.name}.dual_corrupt")
+
+    /** 显式清除双损坏哨兵（仅在 `clearAndUnblockResult` 落盘成功或显式清理时调用）。 */
+    fun clearDualCorruptionSentinel(primaryFile: File): Boolean = withFileLock(primaryFile) {
+        clearDualCorruptionSentinelLocked(primaryFile)
+    }
 
     /** 比较两个路径是否指向同一规范磁盘位置（全项目统一复用，消除重复实现）。 */
     fun sameCanonicalPath(a: File, b: File): Boolean =
@@ -427,7 +438,26 @@ object AtomicFileStore {
         decoder: (String) -> T,
     ): AtomicReadResult<T> = withFileLock(primaryFile) {
         val backupFile = backupFileFor(primaryFile)
-        if (!primaryFile.exists() && !backupFile.exists()) {
+        val sentinelFile = dualCorruptionSentinelFileFor(primaryFile)
+        // 必须在隔离改名之前采样存在性，避免 quarantineByRename 失败时把真双损坏误判为单文件损坏
+        val primaryExisted = primaryFile.exists()
+        val backupExisted = backupFile.exists()
+        val sentinelExisted = sentinelFile.exists()
+        if (!primaryExisted && !backupExisted) {
+            if (sentinelExisted) {
+                val sentinelInfo = readDualCorruptionSentinelLocked(primaryFile, sentinelFile)
+                val sentinelErr = IOException(sentinelInfo.message)
+                return@withFileLock AtomicReadResult.Corrupted(
+                    primaryFile = primaryFile,
+                    backupFile = backupFile,
+                    primaryQuarantineFile = sentinelInfo.primaryQuarantineFile,
+                    backupQuarantineFile = sentinelInfo.backupQuarantineFile,
+                    primaryError = sentinelErr,
+                    backupError = sentinelErr,
+                    message = sentinelInfo.message,
+                    hadBothFilesCorrupted = true,
+                )
+            }
             return@withFileLock AtomicReadResult.NotFound
         }
 
@@ -436,7 +466,12 @@ object AtomicFileStore {
             try {
                 val raw = primaryFile.readText(StandardCharsets.UTF_8)
                 if (raw.isNotBlank()) {
-                    return@withFileLock AtomicReadResult.Loaded(value = decoder(raw), sourceFile = primaryFile)
+                    val value = decoder(raw)
+                    // 外部放回合法主文件并干净解码后自动清除旧双损坏哨兵
+                    if (sentinelExisted) {
+                        clearDualCorruptionSentinelLocked(primaryFile)
+                    }
+                    return@withFileLock AtomicReadResult.Loaded(value = value, sourceFile = primaryFile)
                 }
                 primaryError = IOException("Primary file is blank: ${primaryFile.path}")
             } catch (e: Exception) {
@@ -499,7 +534,9 @@ object AtomicFileStore {
             backupError = IOException("Backup file missing or empty: ${backupFile.path}")
         }
 
-        // 主备双损坏：自动改名隔离留证，绝不向原路径写入空账本/默认配置
+        // 主备双损坏（或既往未解除的双损坏哨兵仍在）：改名隔离留证并持久化哨兵，绝不静默归零覆写
+        val isDual = (primaryExisted && backupExisted) || sentinelExisted
+        val priorSentinelInfo = if (sentinelExisted) readDualCorruptionSentinelLocked(primaryFile, sentinelFile) else null
         val primaryQuarantine = if (primaryFile.isFile) {
             quarantineByRename(primaryFile, "${primaryFile.name}.corrupt.$nowEpochMs")
         } else {
@@ -510,36 +547,48 @@ object AtomicFileStore {
         } else {
             null
         }
+        val effectivePrimaryQuarantine = primaryQuarantine ?: priorSentinelInfo?.primaryQuarantineFile
+        val effectiveBackupQuarantine = backupQuarantine ?: priorSentinelInfo?.backupQuarantineFile
         val reason = buildString {
             append("Both primary (${primaryFile.name}) and backup (${backupFile.name}) are unreadable; ")
             append("quarantined without silent reset. ")
             append("primary=${primaryError.message ?: primaryError::class.simpleName}; ")
             append("backup=${backupError.message ?: backupError::class.simpleName}")
         }
+        if (isDual) {
+            writeDualCorruptionSentinelLocked(
+                primaryFile = primaryFile,
+                primaryQuarantine = effectivePrimaryQuarantine,
+                backupQuarantine = effectiveBackupQuarantine,
+                message = reason,
+            )
+        }
         AtomicReadResult.Corrupted(
             primaryFile = primaryFile,
             backupFile = backupFile,
-            primaryQuarantineFile = primaryQuarantine,
-            backupQuarantineFile = backupQuarantine,
+            primaryQuarantineFile = effectivePrimaryQuarantine,
+            backupQuarantineFile = effectiveBackupQuarantine,
             primaryError = primaryError,
             backupError = backupError,
             message = reason,
+            hadBothFilesCorrupted = isDual,
         )
     }
 
-    /** 显式删除主文件及配套 `.bak` / 残留 `.tmp`，避免已删除条目下次从 `.bak` 复活。 */
+    /** 显式删除主文件及配套 `.bak` / `.dual_corrupt` / 残留 `.tmp`，避免已删除条目下次从 `.bak` 复活或残留旧哨兵。 */
     fun deleteWithBackup(primaryFile: File): Boolean = withFileLock(primaryFile) {
         val parent = primaryFile.parentFile
         val backupFile = backupFileFor(primaryFile)
         val primaryGone = !primaryFile.exists() || primaryFile.delete()
         val backupGone = !backupFile.exists() || backupFile.delete()
+        val sentinelGone = clearDualCorruptionSentinelLocked(primaryFile)
         if (parent != null && parent.isDirectory) {
             val tmpPrefix = "${primaryFile.name}."
             parent.listFiles { f -> f.isFile && f.name.startsWith(tmpPrefix) && f.name.endsWith(".tmp") }
                 .orEmpty()
                 .forEach { runCatching { it.delete() } }
         }
-        primaryGone && backupGone
+        primaryGone && backupGone && sentinelGone
     }
 
     /** 将损坏文件通过改名移至隔离文件名，保证不覆盖历史证物并校验原件移除。 */
@@ -716,6 +765,77 @@ object AtomicFileStore {
     private inline fun <T> withFileLock(file: File, block: () -> T): T {
         val lockObj = pathLocks.computeIfAbsent(canonicalKey(file)) { Any() }
         return synchronized(lockObj, block)
+    }
+
+    private data class DualCorruptionSentinelInfo(
+        val primaryQuarantineFile: File?,
+        val backupQuarantineFile: File?,
+        val message: String,
+    )
+
+    private fun writeDualCorruptionSentinelLocked(
+        primaryFile: File,
+        primaryQuarantine: File?,
+        backupQuarantine: File?,
+        message: String,
+    ) {
+        val sentinelFile = dualCorruptionSentinelFileFor(primaryFile)
+        val singleLineMessage = message.replace('\r', ' ').replace('\n', ' ').trim()
+        val payload = buildString {
+            append("primaryQuarantine=").append(primaryQuarantine?.absolutePath.orEmpty()).append('\n')
+            append("backupQuarantine=").append(backupQuarantine?.absolutePath.orEmpty()).append('\n')
+            append("message=").append(singleLineMessage).append('\n')
+        }
+        // 哨兵落盘失败不可掩盖既有 Corrupted 返回（例如目录只读时仍须返回 hadBothFilesCorrupted=true）
+        runCatching {
+            writeTextAtomicLocked(
+                target = sentinelFile,
+                content = payload,
+                maintainBackup = false,
+            )
+        }
+    }
+
+    private fun readDualCorruptionSentinelLocked(
+        primaryFile: File,
+        sentinelFile: File,
+    ): DualCorruptionSentinelInfo {
+        val fallbackMessage = "Unresolved dual corruption for ${primaryFile.name} (sentinel present: ${sentinelFile.name})"
+        val lines = try {
+            if (sentinelFile.isFile) sentinelFile.readLines(StandardCharsets.UTF_8) else emptyList()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            emptyList()
+        }
+        var primaryQuarantine: File? = null
+        var backupQuarantine: File? = null
+        var message: String? = null
+        for (line in lines) {
+            when {
+                line.startsWith("primaryQuarantine=") -> {
+                    val path = line.removePrefix("primaryQuarantine=").trim()
+                    if (path.isNotEmpty()) primaryQuarantine = File(path)
+                }
+                line.startsWith("backupQuarantine=") -> {
+                    val path = line.removePrefix("backupQuarantine=").trim()
+                    if (path.isNotEmpty()) backupQuarantine = File(path)
+                }
+                line.startsWith("message=") -> {
+                    val msg = line.removePrefix("message=").trim()
+                    if (msg.isNotEmpty()) message = msg
+                }
+            }
+        }
+        return DualCorruptionSentinelInfo(
+            primaryQuarantineFile = primaryQuarantine,
+            backupQuarantineFile = backupQuarantine,
+            message = message ?: fallbackMessage,
+        )
+    }
+
+    private fun clearDualCorruptionSentinelLocked(primaryFile: File): Boolean {
+        val sentinelFile = dualCorruptionSentinelFileFor(primaryFile)
+        return !sentinelFile.exists() || runCatching { sentinelFile.delete() }.getOrDefault(false)
     }
 
     private fun isSymlink(file: File): Boolean =

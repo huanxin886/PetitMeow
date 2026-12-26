@@ -10,6 +10,7 @@ import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.project.ZipSafety
+import com.aliothmoon.maafw.runner.BlockSource
 import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.RunLaunchResult
 import com.aliothmoon.maafw.runner.RunPlan
@@ -104,25 +105,38 @@ internal suspend fun executeRunTaskEntry(platform: CapabilityPlatform, args: Jso
     val startMs = System.currentTimeMillis()
     val previousLatest = platform.runnerPort.state.value.latestResult
     platform.executionTracker.recordStarted(executionId, taskName, listOf(taskName), startMs)
-    when (val cmd = platform.runnerPort.start(plan, executionId)) {
-        RunnerCommandResult.Accepted -> Unit
-        is RunnerCommandResult.Rejected -> {
-            val reason = TelemetryScrubber.scrubText(platform.renderUiText(cmd.reason))
-            platform.executionTracker.recordFinished(executionId, "rejected", reason)
-            return CapabilityResult.Failure("start_rejected", reason)
+    val startFailure = try {
+        dispatchAdHocPlan(platform, plan, executionId)
+    } catch (ce: CancellationException) {
+        withContext(NonCancellable) {
+            platform.executionTracker.recordFinished(executionId, "cancelled")
         }
+        throw ce
+    }
+    if (startFailure != null) {
+        platform.executionTracker.recordFinished(executionId, "rejected", startFailure.message)
+        return startFailure
     }
 
-    val finished = withTimeoutOrNull(timeoutS * 1000L) {
-        awaitExecutionFinished(platform, executionId, previousLatest, pollMs = 150L)
-        true
-    } ?: false
-
-    if (!finished) {
-        platform.runnerPort.stop()
-        withTimeoutOrNull(5_000L) {
-            while (platform.runnerPort.state.value.phase.isBusy) delay(150L)
+    val finished = try {
+        val completed = withTimeoutOrNull(timeoutS * 1000L) {
+            awaitExecutionFinished(platform, executionId, previousLatest, pollMs = 150L)
+            true
+        } ?: false
+        if (!completed) {
+            platform.runnerPort.stop()
+            withTimeoutOrNull(5_000L) {
+                while (platform.runnerPort.state.value.phase.isBusy) delay(150L)
+            }
         }
+        completed
+    } catch (ce: CancellationException) {
+        // 调用协程被取消（如 MCP 客户端断连）时须在 NonCancellable 中发停机并记 cancelled，杜绝孤儿运行
+        withContext(NonCancellable) {
+            runCatching { platform.runnerPort.stop() }
+            platform.executionTracker.recordFinished(executionId, "cancelled")
+        }
+        throw ce
     }
 
     val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
@@ -131,7 +145,13 @@ internal suspend fun executeRunTaskEntry(platform: CapabilityPlatform, args: Jso
     val status = if (!finished) "timeout" else (latest?.let(::executionResultName) ?: "completed")
     platform.executionTracker.recordFinished(executionId, status)
 
-    val cfg = runCatching { platform.configurationStore.data.first() }.getOrDefault(UserConfiguration())
+    val cfg = try {
+        platform.configurationStore.data.first()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+        UserConfiguration()
+    }
     val secrets = cfg.passwordPlaintexts()
     val logs = platform.recentRunLogLines(30).map {
         TelemetryScrubber.scrubText("[${it.kind.name.uppercase(Locale.ROOT)}] ${it.text}", secrets)
@@ -168,13 +188,9 @@ internal suspend fun executeStartTask(platform: CapabilityPlatform, args: JsonOb
     val executionId = UUID.randomUUID().toString()
     val previousLatest = platform.runnerPort.state.value.latestResult
     platform.executionTracker.recordStarted(executionId, taskName, listOf(taskName))
-    when (val cmd = platform.runnerPort.start(plan, executionId)) {
-        RunnerCommandResult.Accepted -> Unit
-        is RunnerCommandResult.Rejected -> {
-            val reason = TelemetryScrubber.scrubText(platform.renderUiText(cmd.reason))
-            platform.executionTracker.recordFinished(executionId, "rejected", reason)
-            return CapabilityResult.Failure("start_rejected", reason)
-        }
+    dispatchAdHocPlan(platform, plan, executionId)?.let { failure ->
+        platform.executionTracker.recordFinished(executionId, "rejected", failure.message)
+        return failure
     }
 
     val watchJob = platform.backgroundScope.launch {
@@ -190,8 +206,9 @@ internal suspend fun executeStartTask(platform: CapabilityPlatform, args: JsonOb
                 val resName = platform.runnerPort.state.value.latestResult?.let(::executionResultName) ?: "completed"
                 platform.executionTracker.recordFinished(executionId, resName)
             }
-        } catch (_: CancellationException) {
+        } catch (ce: CancellationException) {
             platform.executionTracker.recordFinished(executionId, "cancelled")
+            throw ce
         }
     }
     platform.executionTracker.setQueueJob(watchJob)
@@ -251,7 +268,7 @@ internal suspend fun executeStartTaskQueue(platform: CapabilityPlatform, args: J
                     }
                     val stepId = "${queueExecId}_r${round}_${item.taskName}"
                     val previousLatest = platform.runnerPort.state.value.latestResult
-                    if (platform.runnerPort.start(plan, stepId) !is RunnerCommandResult.Accepted) {
+                    if (dispatchAdHocPlan(platform, plan, stepId) != null) {
                         roundFailed = true
                         if (stopOnError) break else continue
                     }
@@ -475,9 +492,75 @@ private suspend fun buildAdHocPlan(
             addAll(sessionPatches)
             if (extra != null && extra.isNotEmpty()) add(extra)
         }
-        rt.copy(pipelineOverrides = patches)
+        // 多条 patch 必须先深合并，避免 SharedTaskQueueExecutor 按数组直传给 MaaTaskerPostTask 时
+        // 触发 custom_action_param 整对象覆盖而抹掉基础选项字段（对齐 RunPlanBuilder 与 applySessionAndRedeemOverrides）。
+        val merged = if (patches.size > 1) {
+            PiPipelineDeepMerger.mergeWithBaseParams(emptyMap(), patches)
+        } else {
+            patches
+        }
+        rt.copy(pipelineOverrides = merged)
     }
     plan.copy(tasks = enrichedTasks)
+}
+
+/**
+ * 生产环境优先经 [RunLauncher.launchPlan] 投递（共享 gate 互斥、全部 RunEnvHook、PiConfigAckBus 注戳与 settling 收尾）；
+ * 单测未注入 [CapabilityPlatform.runLauncher] 时回落直连 [RunnerPort.start]。
+ */
+private suspend fun dispatchAdHocPlan(
+    platform: CapabilityPlatform,
+    plan: RunPlan,
+    executionId: String,
+): CapabilityResult.Failure? {
+    val launcher = platform.runLauncher
+    if (launcher != null) {
+        return when (
+            val outcome = launcher.launchPlan(
+                plan = plan,
+                trigger = RunTrigger.Overlay,
+                executionId = executionId,
+                whenBusy = WhenBusy.Reject,
+            )
+        ) {
+            RunLaunchResult.Started -> null
+            is RunLaunchResult.Rejected -> {
+                val reason = TelemetryScrubber.scrubText(platform.renderUiText(outcome.reason))
+                CapabilityResult.Failure("start_rejected", reason)
+            }
+            is RunLaunchResult.Blocked -> {
+                val reason = TelemetryScrubber.scrubText(platform.renderUiText(outcome.reason))
+                if (outcome.source == BlockSource.Busy) {
+                    CapabilityResult.Failure("runner_busy", reason, retryable = true)
+                } else {
+                    CapabilityResult.Failure("start_blocked", reason)
+                }
+            }
+            is RunLaunchResult.NeedsConfirmation -> {
+                val reason = TelemetryScrubber.scrubText(platform.renderUiText(outcome.prompt))
+                CapabilityResult.Failure("needs_confirmation", reason)
+            }
+            RunLaunchResult.ProjectNotReady ->
+                CapabilityResult.Failure("project_not_ready", "PI project definition is not loaded")
+            RunLaunchResult.NoExecutableTasks ->
+                CapabilityResult.Failure("no_executable_tasks", "No executable tasks in request")
+            RunLaunchResult.ConfigurationMissing ->
+                CapabilityResult.Failure("configuration_missing", "Target configuration does not exist")
+            is RunLaunchResult.Invalid ->
+                CapabilityResult.Failure("invalid_plan", "RunPlan validation failed (${outcome.diagnostics.size} diagnostic(s))")
+            RunLaunchResult.DuplicateRequest ->
+                CapabilityResult.Failure("duplicate_request", "Duplicate run request")
+            RunLaunchResult.QueueTimedOut ->
+                CapabilityResult.Failure("queue_timed_out", "Timed out waiting for runner queue", retryable = true)
+        }
+    }
+    return when (val cmd = platform.runnerPort.start(plan, executionId)) {
+        RunnerCommandResult.Accepted -> null
+        is RunnerCommandResult.Rejected -> {
+            val reason = TelemetryScrubber.scrubText(platform.renderUiText(cmd.reason))
+            CapabilityResult.Failure("start_rejected", reason)
+        }
+    }
 }
 
 private fun applySessionAndRedeemOverrides(

@@ -12,7 +12,8 @@ import kotlin.coroutines.cancellation.CancellationException
  *
  * - 正常读取 / 首次空盘：解除写保护，按 [clearErrorOnHealthyLoad] 决定是否清零 [lastStorageError]；
  * - 主坏 `.bak` 完好：自动恢复主文件并记录告警，不阻断后续写盘；
- * - 主备双损坏（`isDualCorruption == true`）：改名隔离留证并置位 [isPersistBlocked]，阻断自动写盘覆写原路径；
+ * - 主备双损坏（`isDualCorruption == true`）：改名隔离留证、写入 `.dual_corrupt` 持久化哨兵并置位 [isPersistBlocked]，
+ *   跨重启 / `reload()` / `switchDir()` 保持写保护直至 [clearAndUnblockResult] 落盘成功或外部放回合法主文件 `Loaded`；
  * - 无 `.bak` 单文件损坏（`isDualCorruption == false`）：隔离留证并上报错误，但不永久锁死后续写盘。
  *
  * 线程安全契约：外部调用方须在各自 Store 的互斥锁内串行调用 [load]、[save]、[clearAndUnblock]，
@@ -77,6 +78,7 @@ class GuardedJsonStore<T : Any>(
     fun clearAndUnblockResult(emptyValue: T, targetFile: File = fileProvider(), nowMs: Long = clock()): Result<Unit> {
         val res = saveInternal(value = emptyValue, targetFile = targetFile, nowMs = nowMs, ignorePersistBlock = true)
         if (res.isSuccess) {
+            AtomicFileStore.clearDualCorruptionSentinel(targetFile)
             persistBlocked = false
             if (clearErrorOnUnblockSuccess) sharedErrorFlow.value = null
         }

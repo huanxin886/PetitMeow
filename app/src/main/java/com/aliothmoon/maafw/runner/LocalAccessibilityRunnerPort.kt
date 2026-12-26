@@ -23,6 +23,7 @@ import com.aliothmoon.maafw.project.HotfixOverlayManager
 import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.remote.AgentLaunchException
 import com.aliothmoon.maafw.remote.AgentLaunchRequest
+import com.aliothmoon.maafw.remote.AgentOutputBatcher
 import com.aliothmoon.maafw.remote.AgentRuntimeDescriptor
 import com.aliothmoon.maafw.remote.AgentRuntimeEntry
 import com.aliothmoon.maafw.remote.AgentSession
@@ -36,7 +37,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -96,14 +96,47 @@ class LocalAccessibilityRunnerPort(
     private val _state = MutableStateFlow(RunnerState())
     override val state: StateFlow<RunnerState> = _state.asStateFlow()
 
-    private val _events = MutableSharedFlow<RunnerEventEnvelope>(
-        extraBufferCapacity = 256,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
-    )
+    // 后台节流或高频 Agent 输出期间回调只能 tryEmit，有限缓冲 + DROP_OLDEST 会丢失 CONFIG_ACK / METRIC / ExecutionFinished；
+    // 对齐 MaaFrameworkRunnerPort 使用无界按需增长缓冲。
+    private val _events = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = Int.MAX_VALUE)
     override val events: Flow<RunnerEventEnvelope> = _events.asSharedFlow()
+
+    /**
+     * 进程内无障碍 Agent 输出批聚合中继：
+     * - stdout 结构化回执先直通 [onImmediateLine]（绝不等待批窗口延迟）；
+     * - 普通日志行经 [AgentOutputBatcher] 攒批后再投递到 [_events]，缓解无障碍后台节流时的背压风暴。
+     */
+    internal class InProcOutputRelay(
+        private val onImmediateLine: (line: String, fromStderr: Boolean) -> Unit,
+        private val onBatchedOutput: (batch: String, fromStderr: Boolean) -> Unit,
+    ) : AutoCloseable {
+        private val flusher = Executors.newSingleThreadScheduledExecutor { target ->
+            Thread(target, "local-inproc-agent-out-flush").apply { isDaemon = true }
+        }
+        private val stdoutBatcher = AgentOutputBatcher(false, flusher, onBatchedOutput)
+        private val stderrBatcher = AgentOutputBatcher(true, flusher, onBatchedOutput)
+
+        fun accept(line: String, fromStderr: Boolean) {
+            runCatching { onImmediateLine(line, fromStderr) }
+                .onFailure { Timber.w(it, "LocalAccessibilityRunnerPort: immediate agent output handler failed") }
+            if (fromStderr) stderrBatcher.add(line) else stdoutBatcher.add(line)
+        }
+
+        fun flush() {
+            stdoutBatcher.flush()
+            stderrBatcher.flush()
+        }
+
+        override fun close() {
+            flush()
+            flusher.shutdownNow()
+        }
+    }
 
     internal class RunState(val executionId: String) {
         val lock = Any()
+        /** 串行保护 stop_signal.json 的写/清与 failureStopRequested 判断，避免并发停机竞态覆写首因信号。 */
+        val stopSignalLock = Any()
         private val nativeBarrierLock = ReentrantLock()
         private val nativeCallsDrained = nativeBarrierLock.newCondition()
         private var nativeHandlesSealed = false
@@ -410,6 +443,17 @@ class LocalAccessibilityRunnerPort(
             onCancelGestures()
         }
         withContext(MaaDispatchers.IO) {
+            // 首因已锁定 BUSINESS_FAILURE 时，迟到的用户 stop() 绝不覆写 stop_signal.json，防止 C++ Agent 误报为用户取消
+            synchronized(run.stopSignalLock) {
+                if (!run.failureStopRequested.get()) {
+                    run.resultChannel.get()?.writeStopSignal(
+                        executionId = run.executionId,
+                        stopOrigin = StopOrigin.USER_CANCEL.name,
+                        errorCode = "TASK_CANCELLED",
+                        reason = "",
+                    )
+                }
+            }
             run.inProcAgents.forEach { it.requestStop() }
             val lib = libraryProvider()
             if (lib != null && activeRun.get() === run) {
@@ -487,7 +531,18 @@ class LocalAccessibilityRunnerPort(
         if (activeRun.get() === run) {
             onCancelGestures()
         }
+        val effectiveCode = run.failureStopCode.get() ?: normalizedCode
+        val effectiveReason = run.failureStopReason.get().orEmpty()
         withContext(MaaDispatchers.IO) {
+            // 在 requestStop / MaaTaskerPostStop 之前落盘停止归因信号，避免 C++ Agent 将业务熔断误写为 TASK_CANCELLED
+            synchronized(run.stopSignalLock) {
+                run.resultChannel.get()?.writeStopSignal(
+                    executionId = run.executionId,
+                    stopOrigin = normalizedOrigin.name,
+                    errorCode = effectiveCode,
+                    reason = effectiveReason,
+                )
+            }
             run.inProcAgents.forEach { it.requestStop() }
             val lib = libraryProvider()
             if (lib != null && activeRun.get() === run) {
@@ -526,11 +581,31 @@ class LocalAccessibilityRunnerPort(
         var tasker: Pointer? = null
         val activeAgents = mutableListOf<Pair<Pointer, AgentSession>>()
         val inProcAgents = mutableListOf<PetitInProcAgentSession>()
+        val inProcOutputRelays = mutableListOf<InProcOutputRelay>()
         val taskResults = mutableListOf<TaskResult>()
         val resultChannel = AgentResultChannel(File(appContext.cacheDir, "petit-run-results")).also {
             it.ensureReadyAndPrune()
+            it.clearStopSignal()
         }
-        run.resultChannel.set(resultChannel)
+        synchronized(run.stopSignalLock) {
+            run.resultChannel.set(resultChannel)
+            // 若在 worker 建好 resultChannel 之前已收到停机请求，立即补写对应的 stop_signal.json
+            if (run.failureStopRequested.get()) {
+                resultChannel.writeStopSignal(
+                    executionId = executionId,
+                    stopOrigin = run.failureStopOrigin.get().name,
+                    errorCode = run.failureStopCode.get().orEmpty().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED },
+                    reason = run.failureStopReason.get().orEmpty(),
+                )
+            } else if (run.stopRequested.get()) {
+                resultChannel.writeStopSignal(
+                    executionId = executionId,
+                    stopOrigin = StopOrigin.USER_CANCEL.name,
+                    errorCode = "TASK_CANCELLED",
+                    reason = "",
+                )
+            }
+        }
         val coordinator = RunDispatchCoordinator(
             executionId = executionId,
             frozenDisplayGeneration = 0L,
@@ -681,17 +756,28 @@ class LocalAccessibilityRunnerPort(
                     if (inProcLib != null &&
                         PetitInProcAgentSession.isPetitAgentExecutable(agent.childExec, agent.childArgs)
                     ) {
+                        val outputRelay = InProcOutputRelay(
+                            onImmediateLine = { line, fromStderr ->
+                                if (!fromStderr) {
+                                    resultChannel.onDirectAgentOutput(line)
+                                }
+                            },
+                            onBatchedOutput = { batch, fromStderr ->
+                                emit(executionId, run.currentTaskLabel.get(), RunnerEvent.AgentOutput(batch, fromStderr))
+                            },
+                        )
                         val inProc = PetitInProcAgentSession.register(
                             lib = inProcLib,
                             resource = resource,
                             workingDir = piRoot.absolutePath,
                             piEnv = mergedEnv,
-                            onOutputLine = onAgentOutput,
+                            onOutputLine = outputRelay::accept,
                             context = appContext,
                             targetPackage = com.aliothmoon.maafw.remote.internal.AppWatchdog.targetPackage,
                         )
                         if (inProc != null) {
                             inProcAgents += inProc
+                            inProcOutputRelays += outputRelay
                             run.inProcAgents = inProcAgents.toList()
                             Timber.i("LocalAccessibilityRunnerPort: agent[%d] registered in-process (zero TCP loopback)", index)
                             emit(
@@ -701,6 +787,7 @@ class LocalAccessibilityRunnerPort(
                             )
                             continue
                         }
+                        outputRelay.close()
                         Timber.w("LocalAccessibilityRunnerPort: agent[%d] in-process register failed, falling back to TCP", index)
                     }
                     val rpcLib = agentLib
@@ -836,7 +923,10 @@ class LocalAccessibilityRunnerPort(
                 coordinator = coordinator,
                 resultChannel = resultChannel,
                 hasAgents = activeAgents.isNotEmpty() || inProcAgents.isNotEmpty(),
-                flushAgents = { activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } } },
+                flushAgents = {
+                    activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } }
+                    inProcOutputRelays.forEach { relay -> runCatching { relay.flush() } }
+                },
                 releaseTouches = { if (activeRun.get() === run) onCancelGestures() },
                 taskResultsOut = taskResults,
                 runState = run,
@@ -852,6 +942,7 @@ class LocalAccessibilityRunnerPort(
                 val lib = MaaFrameworkLoader.library
                 val agentLib = MaaAgentClientLoader.library
                 activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } }
+                inProcOutputRelays.forEach { relay -> runCatching { relay.flush() } }
                 // 必须先断开并销毁 agent（它们会对已登记的 resource/controller/tasker 执行 remove_sink）
                 activeAgents.forEach { (client, session) ->
                     if (agentLib != null) {
@@ -866,6 +957,9 @@ class LocalAccessibilityRunnerPort(
                 // 进程内自定义 Action 必须在 MaaTaskerDestroy 之后、MaaResourceDestroy 之前注销
                 inProcAgents.forEach { runCatching { it.close() } }
                 run.inProcAgents = emptyList()
+                // 在 finishRun 发送 ExecutionFinished 之前刷空并释放批聚合中继线程，确保尾部日志不丢失且不漏线程
+                inProcOutputRelays.forEach { relay -> runCatching { relay.close() } }
+                inProcOutputRelays.clear()
                 if (lib != null && controller != null) {
                     runCatching { lib.MaaControllerDestroy(controller) }
                 }
@@ -888,7 +982,6 @@ class LocalAccessibilityRunnerPort(
         if (activeRun.get() === run) {
             onCancelGestures()
         }
-        run.resultChannel.set(null)
         run.watchdogJob?.cancel()
         run.watchdogJob = null
         // 置空对外句柄并等待全部在途 native 调用（saveCurrentFrame / stop / stopForFailure / watchdog）归零后再销毁
@@ -896,6 +989,10 @@ class LocalAccessibilityRunnerPort(
         try {
             destroyNativeResources()
         } finally {
+            // 无论正常结束还是异常中止，在释放 nativeLeaseHolder 前清理 stop_signal.json 防止污染下一轮
+            synchronized(run.stopSignalLock) {
+                run.resultChannel.getAndSet(null)?.clearStopSignal()
+            }
             // Stop ScreenCaptureSession only if this run is still active: a late worker waking up after
             // watchdog abort must never tear down a newer run's capture session.
             if (activeRun.get() === run) {

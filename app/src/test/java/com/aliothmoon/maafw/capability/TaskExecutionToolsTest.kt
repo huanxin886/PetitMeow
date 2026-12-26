@@ -14,7 +14,14 @@ import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.ActiveExecution
+import com.aliothmoon.maafw.runner.Anchor
+import com.aliothmoon.maafw.runner.DiscardingRunJournal
+import com.aliothmoon.maafw.runner.EngageResult
 import com.aliothmoon.maafw.runner.ExecutionResult
+import com.aliothmoon.maafw.runner.Release
+import com.aliothmoon.maafw.runner.RunContext
+import com.aliothmoon.maafw.runner.RunEnvHook
+import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunPlanBuilder
 import com.aliothmoon.maafw.runner.RunnerCommandResult
@@ -23,16 +30,20 @@ import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.RunnerState
 import com.aliothmoon.maafw.runner.TaskResult
+import com.aliothmoon.maafw.domain.RunMode
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -41,6 +52,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -408,5 +420,248 @@ class TaskExecutionToolsTest {
         assertEquals("ONLINE01", cap["online_codes"]!!.jsonPrimitive.content)
         assertEquals("SKIP01", cap["skip_codes"]!!.jsonPrimitive.content)
         assertEquals("OPT01,STORE01", cap["custom_codes"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `buildAdHocPlan deep merges base sessionOverride and param_override without clobbering custom_action_param`() = runTest {
+        val runner = DelayedStateRunnerPort(scope = this, busyLagMs = 20L, runDurationMs = 50L)
+        val filesRoot = tempFolder.newFolder()
+        val piRoot = File(filesRoot, "pi").apply { mkdirs() }
+        val baseOverride = buildJsonObject {
+            put(
+                "PetitBlueprintBuild",
+                buildJsonObject {
+                    put(
+                        "custom_action_param",
+                        buildJsonObject {
+                            put("use_cached_map", true)
+                            put("keep_base", 1)
+                            put("mode", "base")
+                        },
+                    )
+                },
+            )
+        }
+        val def = ProjectDefinition(
+            name = "PetitMeow",
+            version = "0.2.0",
+            resources = listOf(ResourceDefinition("Default", listOf("resource"))),
+            groups = listOf(TaskGroupDefinition("routine", "Routine")),
+            tasks = listOf(
+                TaskDefinition(
+                    name = "PetitBlueprintBuild",
+                    entry = "PetitBlueprintBuild",
+                    label = "Blueprint",
+                    description = null,
+                    groups = listOf("routine"),
+                    optionNames = emptyList(),
+                    pipelineOverride = baseOverride,
+                    controllers = emptyList(),
+                    resources = emptyList(),
+                    defaultCheck = true,
+                ),
+            ),
+            options = emptyMap(),
+            templates = emptyList(),
+        )
+        val cfgFlow = MutableStateFlow(
+            UserConfiguration(
+                initialized = true,
+                activeConfigurationId = RunConfigurationId("p1"),
+                configurations = listOf(RunConfiguration(RunConfigurationId("p1"), "Daily", emptyList())),
+            ),
+        )
+        val cfgStore = object : UserConfigurationStore {
+            override val data: Flow<UserConfiguration> = cfgFlow
+            override suspend fun update(transform: (UserConfiguration) -> UserConfiguration): UserConfiguration {
+                val next = transform(cfgFlow.value)
+                cfgFlow.value = next
+                return next
+            }
+        }
+        val projRepo = object : ProjectRepository {
+            override val state: StateFlow<ProjectState> = MutableStateFlow(ProjectState.Ready(def, emptyList()))
+            override suspend fun reload() = Unit
+            override suspend fun ensureLoaded() = Unit
+        }
+        val sessionOverrides = SessionOverrideStore().apply {
+            set(
+                "PetitBlueprintBuild",
+                buildJsonObject {
+                    put(
+                        "custom_action_param",
+                        buildJsonObject {
+                            put("mode", "session")
+                            put("keep_session", 2)
+                        },
+                    )
+                },
+            )
+        }
+        val platform = mockk<CapabilityPlatform>(relaxed = true)
+        every { platform.projectRepository } returns projRepo
+        every { platform.configurationStore } returns cfgStore
+        every { platform.runnerPort } returns runner
+        every { platform.runLauncher } returns null
+        every { platform.sessionLogStore } returns null
+        every { platform.backupManager } returns ConfigBackupManager(File(filesRoot, "backups"))
+        every { platform.anchorStore } returns AnchorOverrideStore { piRoot }
+        every { platform.redeemCodeStore } returns RedeemCodeStore(File(filesRoot, "redeem.json")) { piRoot }
+        every { platform.pageLoopStore } returns PageLoopStore(File(filesRoot, "loops.json"))
+        every { platform.sessionOverrideStore } returns sessionOverrides
+        every { platform.executionTracker } returns CapabilityExecutionTracker()
+        every { platform.backgroundScope } returns backgroundScope
+        every { platform.appFilesRoot() } returns filesRoot
+        every { platform.piRootOrNull() } returns piRoot
+        every { platform.appVersion() } returns "0.2.0-test"
+        every { platform.currentBackend() } returns RemoteBackend.SHIZUKU
+        every { platform.recentRunLogLines(any()) } returns emptyList()
+
+        val registry = CapabilityFactory.createRegistry(platform)
+        val tiers = PermissionTier.entries.toSet()
+        val ctx = DefaultCapabilityContext(platform, permissionChecker = { it in tiers })
+
+        val res = registry.invokeTool(
+            name = "run_task_entry",
+            args = buildJsonObject {
+                put("task", "PetitBlueprintBuild")
+                put("timeout_seconds", 10)
+                put(
+                    "param_override",
+                    buildJsonObject {
+                        put(
+                            "PetitBlueprintBuild",
+                            buildJsonObject {
+                                put(
+                                    "custom_action_param",
+                                    buildJsonObject {
+                                        put("execution_mode", "dry_run")
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            },
+            allowedTiers = tiers,
+            ctx = ctx,
+        ) as CapabilityResult.Success
+        assertTrue(res.data["success"]!!.jsonPrimitive.boolean)
+
+        val dispatched = runner.startedPlans.single().tasks.single()
+        assertEquals("Multiple patches must be deep-merged into 1 patch", 1, dispatched.pipelineOverrides.size)
+        val cap = dispatched.pipelineOverrides.single()["PetitBlueprintBuild"]!!
+            .jsonObject["custom_action_param"]!!.jsonObject
+        assertTrue(cap["use_cached_map"]!!.jsonPrimitive.boolean)
+        assertEquals(1, cap["keep_base"]!!.jsonPrimitive.int)
+        assertEquals("session", cap["mode"]!!.jsonPrimitive.content)
+        assertEquals(2, cap["keep_session"]!!.jsonPrimitive.int)
+        assertEquals("dry_run", cap["execution_mode"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `run_task_entry routes through RunLauncher launchPlan engaging hooks and respecting whenIdle gate`() = runTest(UnconfinedTestDispatcher()) {
+        val runner = DelayedStateRunnerPort(scope = this, busyLagMs = 0L, runDurationMs = 100L)
+        val (baseRegistry, platform) = buildFixture(runner, backgroundScope)
+        val hookLog = mutableListOf<String>()
+        val hook = object : RunEnvHook {
+            override val id = "record-hook"
+            override val anchor = Anchor.BeforeDispatch
+            override val order = 10
+            override val gating = false
+            override suspend fun engage(ctx: RunContext): EngageResult {
+                hookLog += "engage:${ctx.executionId}"
+                return EngageResult.Engaged(Release { hookLog += "release:${ctx.executionId}" })
+            }
+        }
+        val launcher = RunLauncher(
+            projectRepository = platform.projectRepository,
+            configurationStore = platform.configurationStore,
+            runnerPort = runner,
+            prechecks = emptyList(),
+            hooks = listOf(hook),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { it.toString() },
+            releaseDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        every { platform.runLauncher } returns launcher
+        every { platform.renderUiText(any()) } returns "launch_in_progress"
+
+        val tiers = PermissionTier.entries.toSet()
+        val ctx = DefaultCapabilityContext(platform, permissionChecker = { it in tiers })
+
+        // 1. whenIdle 持有 gate 期间，run_task_entry 必须被拒返回 runner_busy，严禁穿透起跑
+        val gateEntered = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        val idleHolder = launch {
+            launcher.whenIdle {
+                gateEntered.complete(Unit)
+                releaseGate.await()
+            }
+        }
+        gateEntered.await()
+
+        val blocked = baseRegistry.invokeTool(
+            name = "run_task_entry",
+            args = buildJsonObject {
+                put("task", "PetitFixedFishing")
+                put("timeout_seconds", 10)
+            },
+            allowedTiers = tiers,
+            ctx = ctx,
+        ) as CapabilityResult.Failure
+        assertEquals("runner_busy", blocked.code)
+        assertTrue(blocked.retryable)
+        assertTrue("Runner must not start while whenIdle holds gate", runner.startedTasks.isEmpty())
+
+        releaseGate.complete(Unit)
+        idleHolder.join()
+
+        // 2. 放开 gate 后正常通过 RunLauncher.launchPlan 起跑并完整执行 hook engage + release
+        val ok = baseRegistry.invokeTool(
+            name = "run_task_entry",
+            args = buildJsonObject {
+                put("task", "PetitFixedFishing")
+                put("timeout_seconds", 10)
+            },
+            allowedTiers = tiers,
+            ctx = ctx,
+        ) as CapabilityResult.Success
+        assertTrue(ok.data["success"]!!.jsonPrimitive.boolean)
+        val execId = ok.data["execution_id"]!!.jsonPrimitive.content
+        advanceUntilIdle()
+        assertEquals(listOf("engage:$execId", "release:$execId"), hookLog)
+    }
+
+    @Test
+    fun `run_task_entry stops runner and records cancelled when caller coroutine is cancelled`() = runTest {
+        val runner = DelayedStateRunnerPort(scope = this, busyLagMs = 40L, finishAutomatically = false)
+        val (registry, platform) = buildFixture(runner, backgroundScope)
+        val tiers = PermissionTier.entries.toSet()
+        val ctx = DefaultCapabilityContext(platform, permissionChecker = { it in tiers })
+
+        val callerJob = launch {
+            registry.invokeTool(
+                name = "run_task_entry",
+                args = buildJsonObject {
+                    put("task", "PetitFixedFishing")
+                    put("timeout_seconds", 30)
+                },
+                allowedTiers = tiers,
+                ctx = ctx,
+            )
+        }
+
+        // 等待任务进入 Running 状态
+        advanceTimeBy(120L)
+        assertEquals(RunnerPhase.Running, runner.state.value.phase)
+
+        // 外部取消调用协程 -> NonCancellable 收尾必须发 stop() 并记 cancelled
+        callerJob.cancelAndJoin()
+        assertEquals(1, runner.stopCount)
+        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+        assertEquals("cancelled", platform.executionTracker.snapshotHistory(1).first().status)
     }
 }

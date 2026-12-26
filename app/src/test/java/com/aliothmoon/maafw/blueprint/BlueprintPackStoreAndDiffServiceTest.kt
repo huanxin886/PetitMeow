@@ -510,4 +510,66 @@ class BlueprintPackStoreAndDiffServiceTest {
         assertEquals("io_error", (blockedImport as BlueprintPackImportResult.Failure).code)
         assertFalse("Index must not be silently rewritten while dual-corrupted", indexFile.exists())
     }
+
+    @Test
+    fun `importJson blocks overflowing or oversized protected zones without writing and deduplicates overlapping protected area`() {
+        val dir = File(piRoot, "overrides/blueprints")
+
+        // 1. 32 位溢出的 protected 矩形必须在导入阶段硬拒绝且绝不落盘
+        val overflowJson = """
+            {
+              "schemaVersion": 1,
+              "blueprintId": "overflow_prot",
+              "revision": 1,
+              "templateMapKey": "island_a",
+              "coordinateVersion": "world-cell-v1",
+              "metersPerCell": 0.6,
+              "scope": [{"gx": 0, "gz": 0, "width": 10, "height": 10}],
+              "protected": [{"gx": 2147483640, "gz": 0, "width": 20, "height": 5}],
+              "targets": []
+            }
+        """.trimIndent()
+        assertTrue(store.importJson(overflowJson) is BlueprintPackImportResult.Failure)
+
+        // 2. 超大面积保护区（1000 x 1000）必须在零逐格分配下硬拒绝且绝不落盘
+        val hugeProtJson = """
+            {
+              "schemaVersion": 1,
+              "blueprintId": "huge_prot",
+              "revision": 1,
+              "templateMapKey": "island_a",
+              "coordinateVersion": "world-cell-v1",
+              "metersPerCell": 0.6,
+              "scope": [{"gx": 0, "gz": 0, "width": 10, "height": 10}],
+              "protected": [{"gx": 0, "gz": 0, "width": 1000, "height": 1000}],
+              "targets": []
+            }
+        """.trimIndent()
+        assertTrue(store.importJson(hugeProtJson) is BlueprintPackImportResult.Failure)
+        assertEquals(0, store.listPacks().size)
+        assertEquals(0, dir.listFiles().orEmpty().count { it.name.endsWith(".json") })
+
+        // 3. 合法重叠保护区精确去重计数：4x4 + 4x4 - 2x2 = 28 格
+        val overlapDoc = sampleValidDocument("overlap_prot").copy(
+            scope = listOf(GridRect(400, 200, 20, 20)),
+            protectedZones = listOf(
+                GridRect(400, 200, 4, 4),
+                GridRect(402, 202, 4, 4),
+            ),
+            targets = listOf(
+                BlueprintTarget(
+                    id = "t_safe",
+                    kind = BlueprintContractConstants.TARGET_KIND_TERRAIN,
+                    gx = 410,
+                    gz = 210,
+                    width = 2,
+                    height = 2,
+                    set = BlueprintTargetSet(buildLevel = 1),
+                ),
+            ),
+        )
+        val okRes = store.importJson(BlueprintJsonCodec.encodeBlueprint(overlapDoc))
+        assertTrue("Expected overlapping valid protected zones to succeed: $okRes", okRes is BlueprintPackImportResult.Success)
+        assertEquals(28, (okRes as BlueprintPackImportResult.Success).meta.protectedCellCount)
+    }
 }

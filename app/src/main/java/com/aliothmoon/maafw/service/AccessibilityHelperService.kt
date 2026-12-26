@@ -30,17 +30,18 @@ class AccessibilityHelperService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        instance = this
+        markConnected(this)
         // 连上之前就可能已经装了监听，按当前状态补一次
         applyKeyFiltering()
-        _isConnected.value = true
         Timber.d("Accessibility service connected")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() {
-        gestureInjector.cancelActiveStrokes()
+        if (activeInstance.get() === this) {
+            gestureInjector.cancelActiveStrokes()
+        }
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -112,11 +113,18 @@ class AccessibilityHelperService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        gestureInjector.cancelActiveStrokes()
-        super.onDestroy()
-        instance = null
-        _isConnected.value = false
-        Timber.d("Accessibility service disconnected")
+        // Android 异步重绑时新实例的 onServiceConnected 可早于旧实例的 onDestroy 到达：
+        // 仅当本实例仍是当前活跃实例时，才释放活跃笔画、清 instance 并置 isConnected=false。
+        val cleared = handleDestroyLifecycle(
+            service = this,
+            onBeforeSuperDestroy = { gestureInjector.cancelActiveStrokes() },
+            superDestroy = { super.onDestroy() },
+        )
+        if (cleared) {
+            Timber.d("Accessibility service disconnected")
+        } else {
+            Timber.d("Ignoring stale AccessibilityHelperService.onDestroy (superseded by newer instance)")
+        }
     }
 
     companion object {
@@ -126,9 +134,31 @@ class AccessibilityHelperService : AccessibilityService() {
         val SERVICE_ID: String =
             BuildConfig.APPLICATION_ID + "/" + AccessibilityHelperService::class.java.name
 
-        @Volatile
-        var instance: AccessibilityHelperService? = null
-            private set
+        private val activeInstance = AtomicReference<AccessibilityHelperService?>(null)
+
+        val instance: AccessibilityHelperService?
+            get() = activeInstance.get()
+
+        internal fun markConnected(service: AccessibilityHelperService) {
+            activeInstance.set(service)
+            _isConnected.value = true
+        }
+
+        internal fun handleDestroyLifecycle(
+            service: AccessibilityHelperService,
+            onBeforeSuperDestroy: () -> Unit,
+            superDestroy: () -> Unit = {},
+        ): Boolean {
+            val isCurrent = activeInstance.compareAndSet(service, null)
+            if (isCurrent) {
+                onBeforeSuperDestroy()
+            }
+            superDestroy()
+            if (isCurrent) {
+                _isConnected.value = false
+            }
+            return isCurrent
+        }
 
         private val onVolumeUpDownPressed = AtomicReference<(() -> Unit)?>()
         private val emergencyStopListener = AtomicReference<(() -> Unit)?>()
