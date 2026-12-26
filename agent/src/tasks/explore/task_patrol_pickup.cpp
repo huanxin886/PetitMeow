@@ -9,14 +9,18 @@
 #include <utility>
 #include <vector>
 
+#include "coastal_pickup_pd_adapter.hpp"
 #include "petit/beach_vision.hpp"
+#include "petit/coastal_contour.hpp"
 #include "petit/common/runtime/timing.hpp"
+#include "petit/explore/coastal_shoal_planner.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/frame_motion_gate.hpp"
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/start_point_navigator.hpp"
+#include "petit/nav/terrain_zones.hpp"
 #include "petit/nav/white_line_navigator.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/perception/frame_perception.hpp"
@@ -57,23 +61,64 @@ OceanSide infer_ocean_side_from_nav(const nav::NavSession& nav) {
     return (rel < 0.0) ? OceanSide::Left : OceanSide::Right;
 }
 
-// 将位于水线内陆侧 >=60px 的沙滩目标（ONNX 或 LAB 显著度）温和叠加进巡海偏航。
-bool try_blend_beach_target_steer(double target_x,
-                                  const ImageView& fv,
-                                  double mapper_scale,
-                                  const CoastlineAnalysis& coast,
-                                  OceanSide side,
-                                  double& steer_dx) {
-    const double cx_720 = target_x * (1280.0 / std::max(1, fv.width()));
-    if (coast.ahead_edge_x_720.has_value()) {
-        if (side == OceanSide::Left && cx_720 < *coast.ahead_edge_x_720 + 60.0) return false;
-        if (side == OceanSide::Right && cx_720 > *coast.ahead_edge_x_720 - 60.0) return false;
+// 从真浅滩列表中筛选允许区域内的候选浅滩，并汇总全部待扫真浅滩格供草地归岸优先对准。
+std::vector<nav::ShoalRegion> filter_allowed_shoals(const nav::NavSession& nav,
+                                                    const nav::ShoalExtractionResult& ext) {
+    std::vector<nav::ShoalRegion> out;
+    if (ext.regions.empty()) return out;
+    const bool has_zones = nav.has_zone_constraints("coastal_pickup");
+    for (const auto& reg : ext.regions) {
+        if (reg.safe_cells.empty()) continue;
+        if (!has_zones) {
+            out.push_back(reg);
+            continue;
+        }
+        nav::ShoalRegion filtered = reg;
+        filtered.safe_cells.clear();
+        for (const Point& p : reg.safe_cells) {
+            if (nav.is_point_allowed(static_cast<float>(p.x) + 0.5f,
+                                     static_cast<float>(p.y) + 0.5f,
+                                     "coastal_pickup")) {
+                filtered.safe_cells.push_back(p);
+            }
+        }
+        filtered.safe_area_cells = static_cast<int>(filtered.safe_cells.size());
+        if (!filtered.safe_cells.empty()) {
+            out.push_back(std::move(filtered));
+        }
     }
-    const double cand_dx = std::clamp((target_x - fv.width() * 0.5) / mapper_scale * 0.22, -75.0, 75.0);
-    steer_dx = (std::abs(steer_dx) > 1.0)
-                   ? std::clamp(0.55 * steer_dx + 0.45 * cand_dx, -120.0, 120.0)
-                   : cand_dx;
-    return true;
+    return out;
+}
+
+std::vector<Point> collect_pending_shoal_cells(const std::vector<nav::ShoalRegion>& regions,
+                                               const std::set<int>& swept_ids) {
+    std::vector<Point> cells;
+    for (const auto& reg : regions) {
+        if (swept_ids.count(reg.id) > 0) continue;
+        cells.insert(cells.end(), reg.safe_cells.begin(), reg.safe_cells.end());
+    }
+    return cells;
+}
+
+std::optional<std::size_t> find_nearby_unswept_shoal_index(
+    const std::vector<nav::ShoalRegion>& regions,
+    const std::set<int>& swept_ids,
+    nav::Vec2d pose_xy,
+    double enter_radius_cells) {
+    std::optional<std::size_t> best_idx;
+    double best_d = enter_radius_cells;
+    for (std::size_t i = 0; i < regions.size(); ++i) {
+        if (swept_ids.count(regions[i].id) > 0) continue;
+        for (const Point& p : regions[i].safe_cells) {
+            const double d = std::hypot(pose_xy.x - (static_cast<double>(p.x) + 0.5),
+                                        pose_xy.y - (static_cast<double>(p.y) + 0.5));
+            if (d <= best_d) {
+                best_d = d;
+                best_idx = i;
+            }
+        }
+    }
+    return best_idx;
 }
 
 // 合并 beach_seg 净化浅滩掩膜与连通潮间带掩膜，确保 Tight-ROI 不漏掉浅滩龙虾/螃蟹/虾。
@@ -620,6 +665,29 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     } else if (cfg.nav_mode == "hybrid_pd_map") {
         detail::emit_info(ctx, "未检测到可用缓存岛屿地图，混合赶海模式已静默降级为视觉 P/PD 巡航");
     }
+
+    // 构造赶海专属内存临时沙滩加权网格与跨岛真浅滩提取结果（零修改磁盘 soft_cost.bin）。
+    nav::ShoalExtractConfig shoal_ext_cfg{};
+    nav::ShoalExtractionResult shoal_extraction{};
+    std::vector<nav::ShoalRegion> shoal_regions;
+    nav::WeightedTraversableGrid coastal_grid{};
+    if (nav.active() && nav.terrain_zones() != nullptr) {
+        shoal_extraction = nav::extract_true_shoals(*nav.terrain_zones(), shoal_ext_cfg);
+        shoal_regions = filter_allowed_shoals(nav, shoal_extraction);
+        explore::CoastalBeachWeightConfig bw_cfg{};
+        bw_cfg.shell_coral_pickup_enabled = shell_coral_pickup_on;
+        coastal_grid = explore::build_coastal_beach_weighted_grid(
+            nav.grid(), *nav.terrain_zones(), bw_cfg);
+        detail::emit_info(
+            ctx, "赶海地形分区已就绪：真浅滩 " + std::to_string(shoal_regions.size()) +
+                     " 片，沙滩车道偏向=" + std::string(shell_coral_pickup_on ? "靠内陆（捡贝壳/珊瑚枝）" : "靠海（纯钳子/不捡贝壳）"));
+    }
+
+    explore::CoastalPickupPdConfig pd_cfg{};
+    pd_cfg.shell_coral_pickup_enabled = shell_coral_pickup_on;
+    pd_cfg.deg_per_camera_px_720 =
+        nav.active() ? nav.effective_deg_per_camera_px(ctx.mapper->frame_height()) : 0.24;
+    explore::CoastalPickupPdAdapter pd_adapter(pd_cfg);
     (void)lock_top_down_pitch(ctx, stick);
 
     const bool one_way = (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass");
@@ -629,23 +697,58 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     double last_dlg_check_t = -1e9;
     double last_pitch_t = ctx.clock->now_s();
     NetworkReconnectGuard net_guard{};
-    detail::emit_info(ctx, "开始海岸巡海赶海：模式=" + std::string(one_way ? "单程" : "往返") +
+    detail::emit_info(ctx, "开始海岸巡海赶海：模式=" + cfg.nav_mode +
+                               "，巡逻=" + std::string(one_way ? "单程" : "往返") +
+                               "，捡贝壳/珊瑚=" + std::string(shell_coral_pickup_on ? "开" : "关") +
                                "，计划轮次=" + (target_cycles > 0 ? std::to_string(target_cycles) : std::string("持续")) +
                                "，每轮 " + std::to_string(static_cast<int>(std::lround(cfg.patrol_minutes))) +
                                " 分钟，屏蔽雪球=" + std::string(cfg.block_snowball ? "开" : "关"));
 
     for (int cycle = 0; (target_cycles == 0 || cycle < target_cycles) && !ctx.should_stop(); ++cycle) {
-        // 双道沙滩交替（±35px, clamp 到 [140, 310]），提高贝壳与珊瑚枝覆盖率。
-        const double lane_delta = (cycle % 2 == 0) ? -35.0 : 35.0;
-        const double lane_offset = std::clamp(cfg.beach_offset_px_720 + lane_delta, 140.0, 310.0);
+        // 沙滩巡航偏移按是否启用贝壳/珊瑚枝动态锁定靠海侧 (50px) 或靠内陆侧 (135px)，每轮仅微调 ±10px 防单一轨迹。
+        const double base_offset = explore::resolve_pickup_beach_offset_px_720(pd_cfg);
+        const double lane_delta = (cycle % 2 == 0) ? 0.0 : (shell_coral_pickup_on ? -10.0 : 10.0);
+        const double lane_offset = std::clamp(base_offset + lane_delta, 36.0, 220.0);
+        pd_adapter.reset();
         const double cycle_start = ctx.clock->now_s();
         const double cycle_end = cycle_start + std::max(0.5, cfg.patrol_minutes * 60.0);
         double last_hb_t = cycle_start;
         double last_water_log_t = -1e9;
+        double last_tick_t = cycle_start;
         bool cycle_interrupted = false;
         detail::emit_info(ctx, "开始第 " + std::to_string(cycle + 1) +
                                    (target_cycles > 0 ? ("/" + std::to_string(target_cycles)) : "") +
                                    " 轮海岸赶海（车道偏移 " + std::to_string(static_cast<int>(lane_offset)) + "px）");
+
+        // 本轮真浅滩弓字形扫滩调度状态（map_patrol 与 hybrid_pd_map 共用）。
+        std::set<int> swept_shoal_ids;
+        explore::HybridShoalTourResult shoal_tour{};
+        std::size_t shoal_tour_cursor = 0;
+        std::optional<explore::ShoalSweepTracker> active_shoal_tracker;
+        int active_shoal_id = 0;
+        std::optional<nav::Vec2d> last_shoal_pose_xy;
+        std::vector<nav::TileCoord> map_patrol_ring;
+        std::size_t map_patrol_cursor = 0;
+        int visual_shoal_streak = 0;
+        bool visual_shoal_sweeping = false;
+        int visual_shoal_legs = 0;
+        double visual_shoal_leg_start_t = cycle_start;
+        double visual_shoal_cooldown_until_t = -1e9;
+        if (nav.active() && !shoal_regions.empty() && !coastal_grid.empty()) {
+            const nav::Pose2D p0 = nav.pose();
+            if (cfg.auto_generate_hybrid_route) {
+                shoal_tour = explore::plan_hybrid_shoal_tour(
+                    coastal_grid, *nav.terrain_zones(), nav::Vec2d{p0.x, p0.y}, shoal_regions);
+                if (!shoal_tour.stops.empty()) {
+                    detail::emit_info(
+                        ctx, "启动自动生成混合路线：已排序 " + std::to_string(shoal_tour.stops.size()) +
+                                 " 片真浅滩依次执行多趟弓字形往返扫滩");
+                }
+            }
+            if (cfg.nav_mode == "map_patrol" && shoal_tour.stops.empty()) {
+                map_patrol_ring = nav.build_optimized_patrol_tour("coastal_pickup", 6, 32, !one_way);
+            }
+        }
 
         OceanSide side = OceanSide::None;
         double last_bg_ocr_t = -1e9, skip_pickup_until = -1e9, last_tongs_t = -1e9, last_sal_t = -1e9, last_sal_log_t = -1e9;
@@ -742,6 +845,13 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     nav_recovery_cooldown_until = -1e9;
                     nav_recovery_stalls = 0;
                     seg_cache.invalidate();
+                    if (nav.terrain_zones() != nullptr) {
+                        shoal_regions = filter_allowed_shoals(nav, shoal_extraction);
+                        explore::CoastalBeachWeightConfig bw_cfg{};
+                        bw_cfg.shell_coral_pickup_enabled = shell_coral_pickup_on;
+                        coastal_grid = explore::build_coastal_beach_weighted_grid(
+                            nav.grid(), *nav.terrain_zones(), bw_cfg);
+                    }
                 }
             }
             if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5)) {
@@ -919,16 +1029,75 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     }
                 }
             }
+            const double tick_dt_s = std::clamp(now - last_tick_t, 0.04, 0.75);
+            last_tick_t = now;
+            // 纯深海掩膜（剔除浅滩与白浪）：用于浅滩涉水解禁与纯深海硬拦截；无 raw_deep 时回退 ocean 掩膜。
+            const ImageView pure_deep_mask =
+                (!scene.raw_deep_mask_small.empty() && scene.raw_deep_mask_small.channels() == 1)
+                    ? scene.raw_deep_mask_small.view()
+                    : ocean.mask_small.view();
+            const auto deep_coast = analyze_coastline(pure_deep_mask, side, lane_offset);
             const auto coast = analyze_coastline(ocean.mask_small.view(), side, lane_offset);
 
-            // 1. 严禁涉水：前方水 >= 0.22 或脚下水 >= 0.20 立即向内陆急转 ±190。
-            if (coast.ahead_water_ratio >= 0.22 || coast.feet_water_ratio >= 0.20) {
+            bool map_in_true_shoal = false;
+            bool map_in_safe_wade = true;
+            nav::Vec2d cur_pose_xy{};
+            if (nav.active() && nav.terrain_zones() != nullptr) {
+                const nav::Pose2D np = nav.pose();
+                cur_pose_xy = nav::Vec2d{np.x, np.y};
+                const int pgx = static_cast<int>(std::floor(np.x));
+                const int pgy = static_cast<int>(std::floor(np.y));
+                map_in_true_shoal = shoal_extraction.is_true_shoal(pgx, pgy);
+                if (nav.terrain_zones()->is_deep_sea_ext(pgx, pgy) ||
+                    (map_in_true_shoal && !shoal_extraction.is_safe_wade(pgx, pgy))) {
+                    map_in_safe_wade = false;
+                }
+            }
+            const bool in_shallow_wade = (map_in_true_shoal || scene.on_tidal_flat);
+
+            // 1. 浅滩涉水解禁 + 纯深海硬拦截（仅地图越出 S_safe 或纯深海前水 >= 0.36 连续 2 帧 / 极端全深海触发）。
+            explore::CoastalPickupTickInput safety_probe{};
+            safety_probe.now_s = now;
+            safety_probe.dt_s = tick_dt_s;
+            safety_probe.ocean_side = side;
+            safety_probe.deep_ahead_water_ratio = deep_coast.ahead_water_ratio;
+            safety_probe.deep_feet_water_ratio = deep_coast.feet_water_ratio;
+            safety_probe.raw_deep_ocean_ratio =
+                (scene.raw_deep_ocean_ratio > 0.0) ? scene.raw_deep_ocean_ratio : deep_coast.ocean_ratio;
+            safety_probe.tidal_ratio = scene.tidal_ratio;
+            safety_probe.on_tidal_flat = scene.on_tidal_flat;
+            safety_probe.inland_grass_ratio = scene.inland_grass_ratio;
+            safety_probe.inland_snow_ratio = scene.inland_snow_ratio;
+            safety_probe.beach_sand_ratio = scene.beach_sand_ratio;
+            safety_probe.has_map_pose = nav.active();
+            safety_probe.map_pose_xy = cur_pose_xy;
+            safety_probe.map_pose_yaw_deg = nav.active() ? nav.pose().yaw_deg : 0.0;
+            safety_probe.map_pose_yaw_known = nav.active() && nav.pose().yaw_known;
+            safety_probe.map_in_true_shoal = map_in_true_shoal;
+            safety_probe.map_in_safe_wade = map_in_safe_wade;
+            safety_probe.coastal_grid = (!coastal_grid.empty()) ? &coastal_grid : nullptr;
+            safety_probe.terrain_zones = nav.active() ? nav.terrain_zones() : nullptr;
+
+            const bool deep_sea_triggered =
+                (nav.active() && !map_in_safe_wade) ||
+                (!in_shallow_wade &&
+                 deep_coast.ahead_water_ratio >= pd_cfg.deep_sea_emergency_feet_ratio &&
+                 deep_coast.feet_water_ratio >= pd_cfg.deep_sea_emergency_feet_ratio) ||
+                (deep_coast.ahead_water_ratio >= pd_cfg.deep_sea_hard_evade_ratio &&
+                 pd_adapter.deep_sea_streak() + 1 >= pd_cfg.deep_sea_hard_evade_frames);
+            if (deep_sea_triggered) {
+                (void)pd_adapter.step(safety_probe);
                 invalidate_all_motion_gates();
                 ++res.water_evades;
-                PETIT_DBG_LOG(ctx, "[PICKUP] water_evade ahead=" + std::to_string(static_cast<int>(std::lround(coast.ahead_water_ratio * 100.0))) + "% feet=" + std::to_string(static_cast<int>(std::lround(coast.feet_water_ratio * 100.0))) + "%");
+                PETIT_DBG_LOG(ctx, "[PICKUP] deep_sea_evade deep_ahead=" +
+                                       std::to_string(static_cast<int>(std::lround(deep_coast.ahead_water_ratio * 100.0))) +
+                                       "% deep_feet=" +
+                                       std::to_string(static_cast<int>(std::lround(deep_coast.feet_water_ratio * 100.0))) +
+                                       "% safe_wade=" + std::to_string(map_in_safe_wade ? 1 : 0));
                 if (now - last_water_log_t >= 5.0) {
                     last_water_log_t = now;
-                    detail::emit_info(ctx, "防涉水急转内陆（累计避水 " + std::to_string(res.water_evades) + " 次）");
+                    detail::emit_info(ctx, "触发纯深海硬拦截向内陆转出（累计避水 " +
+                                               std::to_string(res.water_evades) + " 次）");
                 }
                 const double away_dx = (side == OceanSide::Left) ? 190.0 : -190.0;
                 (void)stick.drag_camera(away_dx, 0.0, 3, 0.014, true);
@@ -998,6 +1167,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 (now - last_tongs_t) >= 0.75) {
                 if (auto th = tool_svc.detect_yellow_catch(sctx, tick_fp, services::ToolKind::Tongs);
                     th.has_value()) {
+                    pd_adapter.force_state(explore::CoastalPickupState::CaptureInteract, now);
                     invalidate_all_motion_gates();
                     stick.release_move();
                     const Point act_pt = ctx.mapper->point("cast_button");
@@ -1005,6 +1175,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     ++res.tongs_caught;
                     if (nav.active()) {
                         nav.notify_event_completed();
+                        if (active_shoal_tracker.has_value()) {
+                            const nav::Pose2D cp = nav.pose();
+                            active_shoal_tracker->mark_visited(nav::Vec2d{cp.x, cp.y});
+                        }
                         nav_track.reset(ctx.clock->now_s());
                     }
                     detail::emit_ok(ctx, "赶海钳长按捕获 +1（图标 " + std::to_string(th->center.x) + "," +
@@ -1052,6 +1226,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
 
                 if (saw_pier_npc) {
                     // 码头 NPC 硬避让：后退 0.9s + 向内陆绕离 1.4s，绝不按交互键误出海。
+                    pd_adapter.force_state(explore::CoastalPickupState::CaptureInteract, now);
                     invalidate_all_motion_gates();
                     ++res.pier_npc_avoided;
                     detail::emit_warn(ctx, "检测到码头 NPC，后退绕离避免误出海（累计 " +
@@ -1073,6 +1248,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     detail::emit_info(ctx, "已拦截跳过雪球（累计 " + std::to_string(res.snowballs_blocked) + " 次）");
                     skip_pickup_until = ctx.clock->now_s() + 1.8;
                 } else if (!out_of_zone && target_tag.has_value() && now >= skip_pickup_until) {
+                    pd_adapter.force_state(explore::CoastalPickupState::CaptureInteract, now);
                     invalidate_all_motion_gates();
                     const double s = std::max(0.25, ctx.mapper->scale());
                     const double dist_px = std::hypot(target_tag->box.center().x - fv.width() * 0.5,
@@ -1120,30 +1296,270 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 (void)stick.tap_slot("jump_button", 0.04);
             }
 
-            // 5. 沿安全沙滩车道循迹（安全离水且无即时拾取/钳子命中时，接入 ONNX/LAB 显著度候选温和偏航趋近）。
-            if (coast.steer_err_x_720.has_value()) {
+            // 5. 五态互斥导航闭环：真浅滩 PCA 往返扫滩 / 草地地图对准回岸 / 海钓 P/PD 沙滩车道巡航。
+            bool want_shoal_sweep = false;
+            if (nav.active() && !shoal_regions.empty() && !coastal_grid.empty()) {
+                const nav::Pose2D np = nav.pose();
+                const nav::Vec2d cur_xy{np.x, np.y};
+                if (active_shoal_tracker.has_value()) {
+                    if (last_shoal_pose_xy.has_value()) {
+                        active_shoal_tracker->mark_segment_visited(*last_shoal_pose_xy, cur_xy);
+                    } else {
+                        active_shoal_tracker->mark_visited(cur_xy);
+                    }
+                    last_shoal_pose_xy = cur_xy;
+                    if (active_shoal_tracker->is_complete(0.92)) {
+                        const int cov_pct = static_cast<int>(std::lround(active_shoal_tracker->coverage_ratio() * 100.0));
+                        detail::emit_ok(ctx, "完成真浅滩 #" + std::to_string(active_shoal_id) +
+                                                 " 弓字形多趟扫滩（覆盖率 " + std::to_string(cov_pct) + "%）");
+                        swept_shoal_ids.insert(active_shoal_id);
+                        active_shoal_tracker.reset();
+                        active_shoal_id = 0;
+                        last_shoal_pose_xy.reset();
+                    }
+                }
+                if (!active_shoal_tracker.has_value()) {
+                    // 遇滩即扫：不论是否开启启动自动生成混合路线，到达任意未扫真浅滩 3.5 格内均切入多趟弓字形扫滩。
+                    if (const auto near_idx = find_nearby_unswept_shoal_index(
+                            shoal_regions, swept_shoal_ids, cur_xy, 3.5);
+                        near_idx.has_value()) {
+                        const auto& reg = shoal_regions[*near_idx];
+                        explore::ShoalSweepPlanConfig sw_cfg{};
+                        auto sw_plan = explore::plan_shoal_serpentine_sweep(
+                            reg, shoal_extraction, sw_cfg, cur_xy, &coastal_grid);
+                        if (!sw_plan.empty()) {
+                            active_shoal_id = reg.id;
+                            const int lanes = sw_plan.lane_count;
+                            active_shoal_tracker.emplace(std::move(sw_plan));
+                            active_shoal_tracker->mark_visited(cur_xy);
+                            last_shoal_pose_xy = cur_xy;
+                            detail::emit_info(
+                                ctx, "进入真浅滩 #" + std::to_string(active_shoal_id) +
+                                         "，切入 PCA 弓字形往返扫滩（共 " + std::to_string(lanes) + " 趟）");
+                        } else {
+                            swept_shoal_ids.insert(reg.id);
+                        }
+                    }
+                }
+                want_shoal_sweep = active_shoal_tracker.has_value();
+            } else {
+                // 纯视觉模式（coastal_visual 或无缓存降级）：识别宽浅滩连续 2 帧后触发有限视觉往返扫滩。
+                if (!visual_shoal_sweeping && now >= visual_shoal_cooldown_until_t) {
+                    if (scene.on_tidal_flat && scene.tidal_ratio >= 0.25) {
+                        if (++visual_shoal_streak >= 2) {
+                            visual_shoal_sweeping = true;
+                            visual_shoal_legs = 0;
+                            visual_shoal_leg_start_t = now;
+                            visual_shoal_streak = 0;
+                        }
+                    } else {
+                        visual_shoal_streak = 0;
+                    }
+                } else if (visual_shoal_sweeping) {
+                    if ((!scene.on_tidal_flat && scene.tidal_ratio < 0.12) || visual_shoal_legs >= 3) {
+                        visual_shoal_sweeping = false;
+                        visual_shoal_cooldown_until_t = now + 8.0;
+                    }
+                }
+                want_shoal_sweep = visual_shoal_sweeping;
+            }
+
+            const std::vector<Point> pending_shoals =
+                (!shoal_regions.empty()) ? collect_pending_shoal_cells(shoal_regions, swept_shoal_ids)
+                                         : std::vector<Point>{};
+            const ImageView contour_mask = in_shallow_wade ? pure_deep_mask : ocean.mask_small.view();
+            const auto contour_plan =
+                (side != OceanSide::None)
+                    ? plan_coastal_contour_2d(contour_mask, side, scene.pier_mask_small.view(), lane_offset)
+                    : std::nullopt;
+
+            safety_probe.contour_plan = contour_plan;
+            safety_probe.has_fallback_steer = coast.steer_err_x_720.has_value();
+            safety_probe.fallback_steer_err_x_720 =
+                coast.steer_err_x_720.has_value() ? *coast.steer_err_x_720 : 0.0;
+            safety_probe.pending_shoal_cells = pending_shoals.empty() ? nullptr : &pending_shoals;
+            safety_probe.shoal_sweep_requested = want_shoal_sweep;
+
+            const explore::CoastalPickupTickOutput pd_out = pd_adapter.step(safety_probe);
+            if (pd_out.should_invalidate_frame_caches) {
+                invalidate_all_motion_gates();
+            }
+
+            // 5a. 草地归岸态（GrassReturn）：按缓存地图 Dijkstra 对准沙滩/待扫真浅滩平滑回岸，无地图走视觉回岸。
+            if (pd_out.state == explore::CoastalPickupState::GrassReturn) {
+                tick_had_turn_or_interact = true;
+                if (pd_out.state_changed) {
+                    detail::emit_info(
+                        ctx, pd_out.grass_return_used_map
+                                 ? "检测到站在草地上，按缓存地图 Dijkstra 对准最近沙滩/真浅滩平滑回岸"
+                                 : "检测到站在草地上，按视觉方向平滑回岸");
+                }
+                if (nav.active()) nav.publish_state("grass_return", std::nullopt, {}, false);
+                if (std::abs(pd_out.yaw_dx_px_720) >= 6.0) {
+                    if (pd_out.need_pivot) stick.release_move();
+                    (void)stick.drag_camera(pd_out.yaw_dx_px_720, 0.0, 3, 0.014, !pd_out.need_pivot);
+                    nav_track.add_cam_dx(pd_out.yaw_dx_px_720);
+                }
+                if (pd_out.walk_forward && stick.push(pd_out.walk_angle_rad, 0.95)) {
+                    commanded_walk = true;
+                    walk_angle = pd_out.walk_angle_rad;
+                    walk_mag = 0.95;
+                }
+            } else if (pd_out.state == explore::CoastalPickupState::ShoalSweep &&
+                       active_shoal_tracker.has_value() && nav.active() && !coastal_grid.empty()) {
+                // 5b. 缓存地图真浅滩 PCA 弓字形多趟往返扫滩（支持捕捉中断后断点续扫）。
+                lost_streak = 0;
+                const nav::Pose2D np = nav.pose();
+                const nav::Vec2d cur_xy{np.x, np.y};
+                if (const auto wp_idx = active_shoal_tracker->select_next_waypoint_index(cur_xy);
+                    wp_idx.has_value()) {
+                    const auto& wp = active_shoal_tracker->plan().waypoints[*wp_idx];
+                    const double wp_dist = std::hypot(
+                        cur_xy.x - (static_cast<double>(wp.cell.x) + 0.5),
+                        cur_xy.y - (static_cast<double>(wp.cell.y) + 0.5));
+                    if (wp_dist <= 1.45) {
+                        active_shoal_tracker->mark_waypoint_reached(*wp_idx);
+                    } else {
+                        const Point cur_cell{
+                            static_cast<int>(std::floor(np.x)),
+                            static_cast<int>(std::floor(np.y))};
+                        const auto astar = explore::plan_coastal_path(
+                            coastal_grid, cur_cell, wp.cell, /*allow_cliff_jump=*/false, 8);
+                        if (astar.found && !astar.waypoints.empty()) {
+                            std::vector<nav::TileCoord> path;
+                            path.reserve(astar.waypoints.size());
+                            for (const auto& wpt : astar.waypoints) {
+                                path.push_back(nav::TileCoord{wpt.gx, wpt.gy});
+                            }
+                            Image post_frame;
+                            const bool reached = nav.step_along_path(
+                                ctx, stick, cap.value, post_frame, path, /*max_steps=*/3,
+                                "shoal_sweep", /*keep_holding=*/false, cycle_end);
+                            nav_did_discrete_step = true;
+                            tick_had_turn_or_interact = true;
+                            if (reached) {
+                                active_shoal_tracker->mark_waypoint_reached(*wp_idx);
+                            }
+                            const nav::Pose2D after_p = nav.pose();
+                            active_shoal_tracker->mark_segment_visited(cur_xy, nav::Vec2d{after_p.x, after_p.y});
+                            last_shoal_pose_xy = nav::Vec2d{after_p.x, after_p.y};
+                        } else {
+                            // 单点偶发不可达时跳过该点避免浅滩卡死。
+                            active_shoal_tracker->mark_waypoint_reached(*wp_idx);
+                        }
+                    }
+                }
+            } else if (pd_out.state == explore::CoastalPickupState::ShoalSweep && visual_shoal_sweeping) {
+                // 5c. 纯视觉宽浅滩往返扫滩：沿浅滩直行并叠加 15 类生物趋近，近深水缘或单趟超时折返。
+                lost_streak = 0;
+                double steer_dx = 0.0;
+                const double s = std::max(0.25, ctx.mapper->scale());
+                if (beach_plan.used_onnx_detector && !out_of_zone && now >= skip_pickup_until) {
+                    for (const auto& det : beach_plan.targets) {
+                        if (det.has_warning()) continue;
+                        if (explore::try_blend_pickup_target_steer(
+                                det.cx(), fv, s, deep_coast, side, /*in_shallow_wade=*/true, steer_dx)) {
+                            break;
+                        }
+                    }
+                }
+                const bool leg_turn_due =
+                    (deep_coast.ahead_water_ratio >= 0.24) || ((now - visual_shoal_leg_start_t) >= 2.4);
+                if (leg_turn_due) {
+                    const double turn_sign = ((visual_shoal_legs % 2) == 0) ? 1.0 : -1.0;
+                    const double turn_dx = turn_sign * 180.0;
+                    (void)stick.drag_camera(turn_dx, 0.0, 4, 0.014, false);
+                    visual_shoal_leg_start_t = now;
+                    ++visual_shoal_legs;
+                    tick_had_turn_or_interact = true;
+                } else {
+                    if (stick.walk_forward(1.0)) {
+                        commanded_walk = true;
+                        walk_angle = -VirtualJoystick::kPi * 0.5;
+                        walk_mag = 1.0;
+                    }
+                    if (std::abs(steer_dx) >= 8.0) {
+                        (void)stick.drag_camera(steer_dx, 0.0, 3, 0.014, true);
+                        tick_had_turn_or_interact = true;
+                    }
+                }
+            } else if (cfg.nav_mode == "map_patrol" && nav.active() && !coastal_grid.empty() &&
+                       (!shoal_tour.stops.empty() || !map_patrol_ring.empty())) {
+                // 5d. 缓存地图巡滩模式：沿沙滩车道加权路径前往下一片未扫真浅滩或环岛海岸路点。
+                lost_streak = 0;
+                std::optional<Point> map_goal;
+                while (shoal_tour_cursor < shoal_tour.stops.size() &&
+                       swept_shoal_ids.count(shoal_tour.stops[shoal_tour_cursor].shoal_id) > 0) {
+                    ++shoal_tour_cursor;
+                }
+                if (shoal_tour_cursor < shoal_tour.stops.size()) {
+                    map_goal = shoal_tour.stops[shoal_tour_cursor].entry_cell;
+                } else if (!map_patrol_ring.empty()) {
+                    if (map_patrol_cursor >= map_patrol_ring.size()) {
+                        if (one_way) break;
+                        map_patrol_cursor = 0;
+                    }
+                    const auto& tc = map_patrol_ring[map_patrol_cursor];
+                    map_goal = Point{tc.gx, tc.gy};
+                }
+                if (map_goal.has_value()) {
+                    const nav::Pose2D np = nav.pose();
+                    const Point cur_cell{
+                        static_cast<int>(std::floor(np.x)),
+                        static_cast<int>(std::floor(np.y))};
+                    const auto astar = explore::plan_coastal_path(
+                        coastal_grid, cur_cell, *map_goal, /*allow_cliff_jump=*/true, 14);
+                    if (astar.found && !astar.waypoints.empty()) {
+                        std::vector<nav::TileCoord> path;
+                        path.reserve(astar.waypoints.size());
+                        for (const auto& wpt : astar.waypoints) {
+                            path.push_back(nav::TileCoord{wpt.gx, wpt.gy});
+                        }
+                        Image post_frame;
+                        const bool arrived = nav.step_along_path(
+                            ctx, stick, cap.value, post_frame, path, /*max_steps=*/4,
+                            "coastal_pickup", /*keep_holding=*/false, cycle_end);
+                        nav_did_discrete_step = true;
+                        tick_had_turn_or_interact = true;
+                        if (arrived && shoal_tour_cursor >= shoal_tour.stops.size() && !map_patrol_ring.empty()) {
+                            ++map_patrol_cursor;
+                        }
+                    } else if (shoal_tour_cursor < shoal_tour.stops.size()) {
+                        swept_shoal_ids.insert(shoal_tour.stops[shoal_tour_cursor].shoal_id);
+                        ++shoal_tour_cursor;
+                    } else if (!map_patrol_ring.empty()) {
+                        ++map_patrol_cursor;
+                    }
+                }
+            } else if (contour_plan.has_value() || coast.steer_err_x_720.has_value()) {
+                // 5e. 沿安全沙滩车道 P/PD 循迹（支持 hybrid_pd_map 视觉沿海 + 缓存地图自动衔接真浅滩 + 15 类生物趋近）。
                 lost_streak = 0;
                 if (!out_of_zone && stall_ticks < 5) {
                     nav_recovery_stalls = 0;
                     nav_recovery_cooldown_until = -1e9;
                 }
                 if (nav.active()) nav.publish_state("coastal_pickup", std::nullopt, {}, false);
-                const double err = *coast.steer_err_x_720;
-                if (stick.walk_forward(1.0)) {
+                if (pd_out.walk_forward && stick.walk_forward(1.0)) {
                     commanded_walk = true;
                     walk_angle = -VirtualJoystick::kPi * 0.5;
                     walk_mag = 1.0;
+                } else if (pd_out.need_pivot) {
+                    stick.release_move();
                 }
-                double steer_dx = (std::abs(err) > 40.0) ? std::clamp(err * 0.28, -150.0, 150.0) : 0.0;
-                const bool safe_from_water = (coast.ahead_water_ratio < 0.14 && coast.feet_water_ratio < 0.12);
-                if (!out_of_zone && safe_from_water && now >= skip_pickup_until && std::abs(err) <= 95.0 &&
+                double steer_dx = pd_out.yaw_dx_px_720;
+                const bool safe_from_deep = (deep_coast.ahead_water_ratio < 0.20 &&
+                                             (in_shallow_wade || deep_coast.feet_water_ratio < 0.16));
+                if (!out_of_zone && safe_from_deep && now >= skip_pickup_until &&
                     (now - last_sal_t) >= 0.35) {
                     last_sal_t = now;
                     const double s = std::max(0.25, ctx.mapper->scale());
                     if (beach_plan.used_onnx_detector) {
                         for (const auto& det : beach_plan.targets) {
                             if (det.has_warning()) continue;
-                            if (!try_blend_beach_target_steer(det.cx(), fv, s, coast, side, steer_dx)) continue;
+                            if (!explore::try_blend_pickup_target_steer(
+                                    det.cx(), fv, s, deep_coast, side, in_shallow_wade, steer_dx)) {
+                                continue;
+                            }
                             if (now - last_sal_log_t >= 4.0) {
                                 last_sal_log_t = now;
                                 detail::emit_info(
@@ -1160,8 +1576,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         // 无赶海检测器时仅在启用贝壳/珊瑚枝拾取时回退 LAB 显著度 detect_beach_collectibles。
                         for (const auto& cand : detect_beach_collectibles(fv, ocean.mask_small.view())) {
                             if (cand.saliency < 28.0 || cand.area_px_720 < 80 || cand.area_px_720 > 8500) continue;
-                            if (!try_blend_beach_target_steer(
-                                    static_cast<double>(cand.center.x), fv, s, coast, side, steer_dx)) {
+                            if (!explore::try_blend_pickup_target_steer(
+                                    static_cast<double>(cand.center.x), fv, s, deep_coast, side, in_shallow_wade, steer_dx)) {
                                 continue;
                             }
                             if (now - last_sal_log_t >= 4.0) {
@@ -1175,13 +1591,14 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         }
                     }
                 }
-                if (std::abs(steer_dx) >= 8.0) {
-                    (void)stick.drag_camera(steer_dx, 0.0, 3, 0.014, true);
+                if (std::abs(steer_dx) >= 4.0) {
+                    (void)stick.drag_camera(steer_dx, 0.0, 3, 0.014, !pd_out.need_pivot);
                     nav_track.add_cam_dx(steer_dx);
                     invalidate_all_motion_gates();
                     tick_had_turn_or_interact = true;
                 }
             } else {
+                // 视觉失海岸时：hybrid_pd_map 优先用沿海 A* 跨障碍前往下一片待扫真浅滩，否则回退标准丢海恢复。
                 invalidate_all_motion_gates();
                 tick_had_turn_or_interact = true;
                 ++lost_streak;
@@ -1189,6 +1606,36 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     const int net_rc = handle_net_check(fv, /*throttled=*/false, /*require_visual_hint=*/false);
                     if (net_rc < 0) break;
                     if (net_rc > 0) continue;
+                }
+                if (nav.active() && !coastal_grid.empty() && cfg.auto_generate_hybrid_route &&
+                    lost_streak >= 3 && now >= nav_recovery_cooldown_until) {
+                    while (shoal_tour_cursor < shoal_tour.stops.size() &&
+                           swept_shoal_ids.count(shoal_tour.stops[shoal_tour_cursor].shoal_id) > 0) {
+                        ++shoal_tour_cursor;
+                    }
+                    if (shoal_tour_cursor < shoal_tour.stops.size()) {
+                        const nav::Pose2D np = nav.pose();
+                        const auto astar = explore::plan_coastal_path(
+                            coastal_grid,
+                            Point{static_cast<int>(std::floor(np.x)), static_cast<int>(std::floor(np.y))},
+                            shoal_tour.stops[shoal_tour_cursor].entry_cell,
+                            /*allow_cliff_jump=*/true,
+                            14);
+                        if (astar.found && !astar.waypoints.empty()) {
+                            std::vector<nav::TileCoord> path;
+                            path.reserve(astar.waypoints.size());
+                            for (const auto& wpt : astar.waypoints) {
+                                path.push_back(nav::TileCoord{wpt.gx, wpt.gy});
+                            }
+                            Image post_frame;
+                            (void)nav.step_along_path(
+                                ctx, stick, cap.value, post_frame, path, /*max_steps=*/4,
+                                "coastal_pickup", /*keep_holding=*/false, cycle_end);
+                            nav_did_discrete_step = true;
+                            lost_streak = 0;
+                            continue;
+                        }
+                    }
                 }
                 if (nav.active() && !did_nav_recovery && lost_streak >= 4 && now >= nav_recovery_cooldown_until) {
                     did_nav_recovery = true;
@@ -1201,6 +1648,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 }
                 if (lost_streak >= 14) {
                     if (one_way) break;
+                    pd_adapter.force_state(explore::CoastalPickupState::HazardRecover, now);
                     nav_track.flush_pending_yaw();
                     (void)stick.step_move(VirtualJoystick::kPi * 0.5, 1.0, 0.75);
                     nav::record_kinematic_step(nav, VirtualJoystick::kPi * 0.5, 1.0, 0.75);
