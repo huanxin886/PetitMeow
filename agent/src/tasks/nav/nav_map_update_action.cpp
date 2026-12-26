@@ -250,6 +250,8 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     if (cfg.save_debug_tiles) {
         save_scanned_debug_tiles(ctx, island_dir, sweep_res.value,
                                  use_pr54_update ? "flat_grid_update" : eff_update_mode);
+    } else {
+        cleanup_stale_debug_tiles(island_dir, &ctx);
     }
 
     auto prev_meta_res = load_island_meta(island_dir / "pano_meta.json");

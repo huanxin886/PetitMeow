@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +9,7 @@
 #include <system_error>
 #include <vector>
 
+#include "petit/common/io/dir_quota.hpp"
 #include "petit/common/runtime/runtime_env.hpp"
 #include "petit/perception/onnx/model_probe.hpp"
 
@@ -66,16 +66,6 @@ std::uint64_t fnv1a_update_field(std::uint64_t hash, std::string_view field) noe
         hash = fnv1a_update(hash, field.data(), field.size());
     }
     return hash;
-}
-
-bool ends_with(std::string_view text, std::string_view suffix) noexcept {
-    return text.size() >= suffix.size() &&
-           text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
-std::string path_filename_utf8(const std::filesystem::path& p) {
-    const auto u8 = p.filename().u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
 void append_isa_part(std::string& out, std::string_view part) {
@@ -471,107 +461,24 @@ bool is_valid_ort_cache_file(const std::filesystem::path& cache_file) {
 OrtCachePruneStats prune_ort_cache_dir(const std::filesystem::path& cache_dir,
                                        const std::filesystem::path& protected_file,
                                        const OrtCachePruneLimits& limits) {
+    common::DirQuotaOptions opts{};
+    opts.max_files = limits.max_files;
+    opts.max_total_bytes = limits.max_total_bytes;
+    opts.max_age_sec = 0;
+    opts.stale_tmp_max_age_sec = limits.stale_tmp_max_age_sec;
+    opts.tmp_marker = std::string(kOptOnnxTmpMarker);
+    opts.allowed_suffixes = {std::string(kOptOnnxSuffix)};
+    if (!protected_file.empty()) {
+        opts.protected_paths.push_back(protected_file);
+    }
+
+    const common::DirQuotaStats q = common::prune_directory_quota(cache_dir, opts);
     OrtCachePruneStats stats{};
-    std::error_code ec;
-    if (cache_dir.empty() || !std::filesystem::is_directory(cache_dir, ec) || ec) {
-        return stats;
-    }
-
-    struct CacheEntry {
-        std::filesystem::path path;
-        std::string filename;
-        std::uint64_t size_bytes = 0;
-        std::filesystem::file_time_type mtime{};
-        bool is_protected = false;
-    };
-
-    const std::string protected_name = protected_file.empty() ? std::string() : path_filename_utf8(protected_file);
-    const auto now_file_time = std::filesystem::file_time_type::clock::now();
-    const auto stale_age = std::chrono::seconds(std::max<std::int64_t>(0, limits.stale_tmp_max_age_sec));
-
-    std::vector<CacheEntry> entries;
-    std::uint64_t total_bytes = 0;
-
-    for (const auto& dirent :
-         std::filesystem::directory_iterator(cache_dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
-        if (ec) {
-            break;
-        }
-        std::error_code item_ec;
-        if (!dirent.is_regular_file(item_ec) || item_ec) {
-            continue;
-        }
-        const std::filesystem::path p = dirent.path();
-        const std::string fname = path_filename_utf8(p);
-
-        if (fname.find(kOptOnnxTmpMarker) != std::string::npos) {
-            const auto mtime = dirent.last_write_time(item_ec);
-            if (!item_ec && (now_file_time - mtime) >= stale_age) {
-                std::error_code rm_ec;
-                if (std::filesystem::remove(p, rm_ec) && !rm_ec) {
-                    ++stats.removed_stale_tmp_files;
-                }
-            }
-            continue;
-        }
-        if (!ends_with(fname, kOptOnnxSuffix)) {
-            continue;
-        }
-
-        const auto fsize = static_cast<std::uint64_t>(dirent.file_size(item_ec));
-        if (item_ec) {
-            continue;
-        }
-        const auto mtime = dirent.last_write_time(item_ec);
-        if (item_ec) {
-            continue;
-        }
-        bool is_prot = (!protected_name.empty() && fname == protected_name);
-        if (!is_prot && !protected_file.empty()) {
-            std::error_code eq_ec;
-            is_prot = std::filesystem::equivalent(p, protected_file, eq_ec) && !eq_ec;
-        }
-
-        total_bytes += fsize;
-        entries.push_back(CacheEntry{p, fname, fsize, mtime, is_prot});
-    }
-
-    stats.remaining_cache_files = entries.size();
-    stats.remaining_bytes = total_bytes;
-
-    const bool over_files = (limits.max_files > 0u) && (stats.remaining_cache_files > limits.max_files);
-    const bool over_bytes = (limits.max_total_bytes > 0u) && (stats.remaining_bytes > limits.max_total_bytes);
-    if (!over_files && !over_bytes) {
-        return stats;
-    }
-
-    std::sort(entries.begin(), entries.end(), [](const CacheEntry& a, const CacheEntry& b) {
-        if (a.mtime != b.mtime) {
-            return a.mtime < b.mtime;
-        }
-        return a.filename < b.filename;
-    });
-
-    for (const auto& entry : entries) {
-        const bool still_over_files = (limits.max_files > 0u) && (stats.remaining_cache_files > limits.max_files);
-        const bool still_over_bytes = (limits.max_total_bytes > 0u) && (stats.remaining_bytes > limits.max_total_bytes);
-        if (!still_over_files && !still_over_bytes) {
-            break;
-        }
-        if (entry.is_protected) {
-            continue;
-        }
-        std::error_code rm_ec;
-        if (std::filesystem::remove(entry.path, rm_ec) && !rm_ec) {
-            ++stats.removed_cache_files;
-            stats.removed_bytes += entry.size_bytes;
-            --stats.remaining_cache_files;
-            stats.remaining_bytes = (stats.remaining_bytes >= entry.size_bytes)
-                                        ? (stats.remaining_bytes - entry.size_bytes)
-                                        : 0u;
-        }
-    }
-
+    stats.removed_cache_files = q.removed_files;
+    stats.removed_stale_tmp_files = q.removed_tmp_files;
+    stats.removed_bytes = q.removed_bytes;
+    stats.remaining_cache_files = q.remaining_files;
+    stats.remaining_bytes = q.remaining_bytes;
     return stats;
 }
 

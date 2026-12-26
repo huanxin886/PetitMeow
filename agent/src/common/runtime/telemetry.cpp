@@ -221,7 +221,7 @@ std::string ProtocolEmitter::format_metric_json(const JsonValue& payload) {
 }
 
 std::string ProtocolEmitter::format_shot(std::string_view payload) {
-    return format_prefixed(kPrefixShot, payload);
+    return format_prefixed(kPrefixShot, detail::sanitize_json_payload_text(payload));
 }
 
 std::string ProtocolEmitter::format_gallery(std::string_view payload) {

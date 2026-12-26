@@ -15,6 +15,7 @@
 // 物理验证 L0 独立静态库 petit_common 零向上依赖（本目标仅链接 PRIVATE petit_common）。
 #include "petit/common/io/atomic_file.hpp"
 #include "petit/common/io/binary_le.hpp"
+#include "petit/common/io/dir_quota.hpp"
 #include "petit/common/io/npy_reader.hpp"
 #include "petit/common/math/angle.hpp"
 #include "petit/common/math/stats.hpp"
@@ -476,6 +477,141 @@ void test_math_text_binary_primitives() {
                 "median_small even");
 }
 
+void test_dir_quota() {
+    using namespace petit::common;
+
+    // 1. 空路径与不存在目录安全返回且零异常、零错误。
+    {
+        const DirQuotaStats empty_st = prune_directory_quota(fs::path{}, DirQuotaOptions{});
+        expect_true(empty_st.removed_files == 0u && empty_st.errors == 0u, "dir_quota empty path");
+        const DirQuotaStats missing_st =
+            prune_directory_quota(fs::temp_directory_path() / "petit_nonexistent_dir_quota_xyz", DirQuotaOptions{});
+        expect_true(missing_st.removed_files == 0u && missing_st.errors == 0u, "dir_quota missing dir");
+    }
+
+    TempDirGuard root("petit_test_dir_quota");
+    const auto now_ft = fs::file_time_type::clock::now();
+    auto write_file_sized = [&](const fs::path& p, std::size_t bytes, std::chrono::seconds age) {
+        std::error_code ec;
+        fs::create_directories(p.parent_path(), ec);
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        std::string buf(bytes, 'Q');
+        ofs.write(buf.data(), static_cast<std::streamsize>(buf.size()));
+        ofs.close();
+        fs::last_write_time(p, now_ft - age, ec);
+    };
+
+    // 2. max_files + (mtime ASC, filename ASC) + 大小写不敏感 allowed_suffixes + 不递归子目录 + 不删目录本身。
+    {
+        const fs::path d = root.path / "case_files";
+        fs::create_directories(d);
+        const fs::path f_a = d / "a_same.png";
+        const fs::path f_b = d / "b_same.PNG";
+        const fs::path f_c = d / "c_new.json";
+        const fs::path f_d = d / "d_newest.png";
+        const fs::path unrelated = d / "keep.txt";
+        const fs::path sub_file = d / "nested" / "old_nested.png";
+
+        write_file_sized(f_a, 100u, std::chrono::seconds(500));
+        write_file_sized(f_b, 100u, std::chrono::seconds(500)); // 与 f_a 同 mtime，按 filename ASC 应先删 f_a
+        write_file_sized(f_c, 100u, std::chrono::seconds(200));
+        write_file_sized(f_d, 100u, std::chrono::seconds(50));
+        write_file_sized(unrelated, 4096u, std::chrono::seconds(9999));
+        write_file_sized(sub_file, 2048u, std::chrono::seconds(9999));
+
+        // 若宿主机允许创建符号链接，校验严格跳过 symlink 且不删外部目标。
+        const fs::path outside_target = root.path / "outside_target.png";
+        write_file_sized(outside_target, 500u, std::chrono::seconds(9999));
+        const fs::path sym_path = d / "aaa_link.png";
+        std::error_code sym_ec;
+        fs::create_symlink(outside_target, sym_path, sym_ec);
+        const bool symlink_created = !sym_ec;
+
+        DirQuotaOptions opts{};
+        opts.max_files = 3u;
+        opts.allowed_suffixes = {".png", ".json"};
+        const DirQuotaStats st = prune_directory_quota(d, opts);
+
+        expect_true(fs::is_directory(d), "dir_quota never removes dir itself");
+        expect_true(st.removed_files == 1u, "dir_quota max_files removed count");
+        expect_true(st.removed_bytes == 100u, "dir_quota max_files removed bytes");
+        expect_true(st.remaining_files == 3u, "dir_quota max_files remaining count");
+        expect_true(st.remaining_bytes == 300u, "dir_quota max_files remaining bytes");
+        expect_true(st.errors == 0u, "dir_quota max_files zero errors");
+        expect_true(!fs::exists(f_a), "dir_quota tie-breaks same mtime by filename ASC (removes a_same.png)");
+        expect_true(fs::exists(f_b), "dir_quota keeps b_same.PNG with case-insensitive suffix match");
+        expect_true(fs::exists(f_c) && fs::exists(f_d), "dir_quota keeps newer files");
+        expect_true(fs::exists(unrelated), "dir_quota skips non-whitelisted suffix");
+        expect_true(fs::exists(sub_file), "dir_quota does not recurse into subdirectories");
+        if (symlink_created) {
+            expect_true(fs::is_symlink(sym_path), "dir_quota skips symlink itself");
+            expect_true(fs::exists(outside_target), "dir_quota never removes symlink target");
+        }
+    }
+
+    // 3. max_total_bytes + protected_paths（支持完整路径与纯文件名）。
+    {
+        const fs::path d = root.path / "case_bytes";
+        fs::create_directories(d);
+        const fs::path p0 = d / "0_oldest_protected.png";
+        const fs::path p1 = d / "1_protected_by_name.png";
+        const fs::path p2 = d / "2_evict_me.png";
+        const fs::path p3 = d / "3_newest.png";
+        write_file_sized(p0, 1000u, std::chrono::seconds(400));
+        write_file_sized(p1, 1000u, std::chrono::seconds(300));
+        write_file_sized(p2, 1000u, std::chrono::seconds(200));
+        write_file_sized(p3, 1000u, std::chrono::seconds(100));
+
+        DirQuotaOptions opts{};
+        opts.max_total_bytes = 3200u;
+        opts.allowed_suffixes = {".png"};
+        opts.protected_paths = {p0, fs::path("1_protected_by_name.png")};
+        const DirQuotaStats st = prune_directory_quota(d, opts);
+
+        expect_true(st.removed_files == 1u && st.removed_bytes == 1000u, "dir_quota bytes eviction count");
+        expect_true(st.remaining_files == 3u && st.remaining_bytes == 3000u, "dir_quota bytes remaining");
+        expect_true(fs::exists(p0), "dir_quota protects full path");
+        expect_true(fs::exists(p1), "dir_quota protects filename-only entry");
+        expect_true(!fs::exists(p2), "dir_quota evicts oldest unprotected file");
+        expect_true(fs::exists(p3), "dir_quota keeps newest file");
+    }
+
+    // 4. max_age_sec + stale_tmp（过期 tmp 清理，新鲜 tmp 保留，超龄受保护文件豁免）。
+    {
+        const fs::path d = root.path / "case_age_tmp";
+        fs::create_directories(d);
+        const fs::path old_evict = d / "old_evict.opt.onnx";
+        const fs::path old_prot = d / "old_protected.opt.onnx";
+        const fs::path fresh_keep = d / "fresh_keep.opt.onnx";
+        const fs::path stale_tmp = d / "crash.opt.onnx.tmp.101.1";
+        const fs::path fresh_tmp = d / "inflight.opt.onnx.tmp.102.2";
+
+        write_file_sized(old_evict, 600u, std::chrono::seconds(7200));
+        write_file_sized(old_prot, 600u, std::chrono::seconds(7200));
+        write_file_sized(fresh_keep, 600u, std::chrono::seconds(60));
+        write_file_sized(stale_tmp, 256u, std::chrono::seconds(600));
+        write_file_sized(fresh_tmp, 256u, std::chrono::seconds(15));
+
+        DirQuotaOptions opts{};
+        opts.max_age_sec = 3600;
+        opts.stale_tmp_max_age_sec = 300;
+        opts.tmp_marker = ".opt.onnx.tmp.";
+        opts.allowed_suffixes = {".opt.onnx"};
+        opts.protected_paths = {old_prot};
+
+        const DirQuotaStats st = prune_directory_quota(d, opts);
+        expect_true(st.removed_files == 1u && st.removed_bytes == 600u, "dir_quota max_age removed");
+        expect_true(st.removed_tmp_files == 1u, "dir_quota stale_tmp removed");
+        expect_true(st.remaining_files == 2u && st.remaining_bytes == 1200u, "dir_quota remaining excludes tmp");
+        expect_true(st.errors == 0u, "dir_quota age+tmp zero errors");
+        expect_true(!fs::exists(old_evict), "dir_quota removes expired file");
+        expect_true(fs::exists(old_prot), "dir_quota preserves protected expired file");
+        expect_true(fs::exists(fresh_keep), "dir_quota preserves fresh file");
+        expect_true(!fs::exists(stale_tmp), "dir_quota removes stale tmp");
+        expect_true(fs::exists(fresh_tmp), "dir_quota preserves fresh tmp");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -484,6 +620,7 @@ int main() {
     test_npy_reader();
     test_mask_ops_and_absdiff();
     test_math_text_binary_primitives();
+    test_dir_quota();
 
     if (g_failures > 0) {
         std::cerr << "[test_common_io_dedup] FAILED: " << g_failures << " assertion(s)\n";

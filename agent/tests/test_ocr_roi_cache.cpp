@@ -504,6 +504,96 @@ PETIT_TEST(OpsLetterboxDilateTlsMatchesReferenceBitExact) {
     }
 }
 
+PETIT_TEST(MaaOcrProviderStatsCountersAcrossAllPaths) {
+    using namespace petit;
+    using namespace petit::agent_rt;
+    using namespace petit::perception;
+    using namespace petit::perception::onnx;
+
+    ScopedEnvGuard env_cache("PETIT_OCR_CACHE", "1");
+    ScopedEnvGuard env_only_rec("PETIT_OCR_ONLY_REC", "1");
+    g_mock_ocr = MockMaaOcrState{};
+
+    const MaaApiTable api = make_mock_ocr_api();
+    auto* fake_ctx = reinterpret_cast<MaaContext*>(0x110);
+    auto* fake_tasker = reinterpret_cast<MaaTasker*>(0x220);
+    double fake_now = 50.0;
+
+    MaaOcrProvider ocr(api, fake_ctx, fake_tasker);
+    ocr.set_clock_for_test(read_fake_clock, &fake_now);
+
+    // 1. 初始全零，越界/空 ROI 不计入统计
+    {
+        const OcrProviderStats s0 = ocr.stats();
+        EXPECT_EQ(s0.calls, std::uint64_t{0});
+        EXPECT_EQ(s0.l1_hits, std::uint64_t{0});
+        EXPECT_EQ(s0.l2_hits, std::uint64_t{0});
+        EXPECT_EQ(s0.blank_skips, std::uint64_t{0});
+        EXPECT_EQ(s0.l3_calls, std::uint64_t{0});
+        EXPECT_EQ(s0.non_empty, std::uint64_t{0});
+        EXPECT_EQ(s0.failures, std::uint64_t{0});
+    }
+
+    Image frame1 = make_textured_bgr(640, 360, 70);
+    const Rect roi_text{80, 60, 180, 48};
+    draw_solid_patch(frame1, Rect{100, 72, 64, 20}, 240, 240, 240);
+    draw_solid_patch(frame1, Rect{110, 76, 12, 12}, 20, 20, 20);
+    const Rect roi_blank{360, 60, 120, 48};
+    draw_solid_patch(frame1, roi_blank, 128, 128, 128);
+    Image frame2_same = Image::from_view(frame1.view());
+
+    EXPECT_TRUE(ocr.recognize(frame1.view(), Rect{900, 900, 40, 40}).empty());
+    EXPECT_EQ(ocr.stats().calls, std::uint64_t{0});
+
+    // 2. L3 命中非空 + L1 同帧命中非空 + L2 跨帧命中非空
+    g_mock_ocr.response_json = R"({"filtered":[{"text":"收获","score":0.96,"box":[8,6,48,20]}]})";
+    FramePerception fp;
+    fp.reset_for_frame(frame1.view(), 1u);
+    {
+        ScopedFramePerception scope(fp);
+        EXPECT_EQ(ocr.recognize(frame1.view(), roi_text).size(), std::size_t{1}); // L3 + non_empty
+        EXPECT_EQ(ocr.recognize(frame1.view(), roi_text).size(), std::size_t{1}); // L1 + non_empty
+    }
+    fake_now = 50.5;
+    fp.reset_for_frame(frame2_same.view(), 2u);
+    {
+        ScopedFramePerception scope(fp);
+        EXPECT_EQ(ocr.recognize(frame2_same.view(), roi_text).size(), std::size_t{1}); // L2 + non_empty
+    }
+
+    // 3. only_rec 纯色空白 ROI 短路 -> blank_skips=1
+    EXPECT_TRUE(ocr.recognize(frame1.view(), roi_blank, OcrOptions{.only_rec = true}).empty());
+
+    // 4. L3 返回合法空结果 + L2 命中该空结果 -> non_empty 不增加，failures=0
+    const Rect roi_empty_valid{80, 160, 160, 48};
+    g_mock_ocr.response_json = R"({"filtered":[]})";
+    EXPECT_TRUE(ocr.recognize(frame1.view(), roi_empty_valid).empty()); // L3 empty
+    fake_now = 51.0;
+    EXPECT_TRUE(ocr.recognize(frame2_same.view(), roi_empty_valid).empty()); // L2 empty
+
+    // 5. L3 调用失败（MaaInvalidId）与损坏 JSON -> 各计 1 次 l3_calls + failures
+    const Rect roi_fail_id{80, 240, 160, 48};
+    g_mock_ocr.fail_direct = true;
+    g_mock_ocr.fail_fallback = true;
+    EXPECT_TRUE(ocr.recognize(frame1.view(), roi_fail_id).empty());
+    g_mock_ocr.fail_direct = false;
+    g_mock_ocr.fail_fallback = false;
+
+    const Rect roi_fail_json{280, 240, 160, 48};
+    g_mock_ocr.response_json = "{malformed_json";
+    EXPECT_TRUE(ocr.recognize(frame1.view(), roi_fail_json).empty());
+
+    const OcrProviderStats s = ocr.stats();
+    EXPECT_EQ(s.calls, std::uint64_t{8});
+    EXPECT_EQ(s.l1_hits, std::uint64_t{1});
+    EXPECT_EQ(s.l2_hits, std::uint64_t{2});
+    EXPECT_EQ(s.blank_skips, std::uint64_t{1});
+    EXPECT_EQ(s.l3_calls, std::uint64_t{4});
+    EXPECT_EQ(s.non_empty, std::uint64_t{3});
+    EXPECT_EQ(s.failures, std::uint64_t{2});
+    EXPECT_EQ(s.calls, s.l1_hits + s.l2_hits + s.blank_skips + s.l3_calls);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

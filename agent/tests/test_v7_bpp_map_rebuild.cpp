@@ -13,11 +13,15 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/text/sha256.hpp"
+#include "petit/common/vision/uid_mask.hpp"
 #include "petit/image.hpp"
 #include "petit/nav/bpp_map_rebuild.hpp"
 #include "petit/nav/island_cache.hpp"
 #include "petit/nav/nav_types.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/png_loader.hpp"
+#include "../src/tasks/nav/nav_action_internal.hpp"
 
 namespace fs = std::filesystem;
 namespace bpp = petit::nav::bpp;
@@ -655,4 +659,137 @@ PETIT_TEST(BppPrivilegedCommandsNoXmlCopyNoPermWideningAndSaltedUidHash) {
     EXPECT_TRUE(saved2 != saved1);
     EXPECT_TRUE(saved2.find("102863335") == std::string::npos);
     EXPECT_EQ(bpp::resolve_active_account_uid(snap, {}, {}), std::string("102863335"));
+}
+
+PETIT_TEST(BppUidHashSummaryMaskedCenterThumbAndDebugTilesCleanup) {
+    using namespace petit::nav::action_detail;
+
+    // 1. bpp_source_summary 必须输出 uid_hash=<8位小写sha256("bpp:"+uid)>，严禁暴露明文 UID 或 "UID=" 键名。
+    BppTerrainProbe probe{};
+    probe.requested = true;
+    probe.available = true;
+    probe.fusion.snapshot.uid = "102863335";
+    probe.fusion.snapshot.root = "/game/root";
+    probe.fusion.snapshot.source_root = "/game/root";
+    probe.fusion.snapshot.navmesh_path = "/game/root/Navmesh/Uid_102863335/navmesh_2_10000031_1.nav";
+    probe.fusion.snapshot.missing_layers = {"Farmland"};
+    probe.fusion.model.cols = 4;
+    probe.fusion.model.rows = 4;
+    probe.fusion.model.cell_px = 16;
+    probe.fusion.model.terrain.assign(16, static_cast<int>(bpp::TerrainClass::Grass));
+    probe.fusion.model.elevation.assign(16, 1);
+    probe.fusion.model.cliff_mask.assign(16, 0);
+    probe.fusion.model.walkable.assign(16, 1);
+
+    const std::string expected_hash = petit::common::sha256_hex_lower("bpp:102863335").substr(0, 8u);
+    const std::string summary = bpp_source_summary(probe);
+    EXPECT_TRUE(summary.find("uid_hash=" + expected_hash) != std::string::npos);
+    EXPECT_TRUE(summary.find("102863335") == std::string::npos);
+    EXPECT_TRUE(summary.find("UID=") == std::string::npos);
+
+    BppTerrainProbe empty_uid_probe = probe;
+    empty_uid_probe.fusion.snapshot.uid.clear();
+    const std::string empty_summary = bpp_source_summary(empty_uid_probe);
+    EXPECT_TRUE(empty_summary.find("uid_hash=none") != std::string::npos);
+    EXPECT_TRUE(empty_summary.find("UID=") == std::string::npos);
+
+    // 2. commit_visual_island_generation 写出的 center_thumb.png 右下角 UID 区域涂黑且不污染原帧，
+    //    同时 pano_meta.json 中 bpp_uid 保持原 schema 兼容。
+    BppTempDir tmp("uid_mask_thumb");
+    const fs::path island_dir = tmp.path / "island_01";
+    fs::create_directories(island_dir);
+
+    petit::Image pano(64, 64, petit::PixelFormat::BGR24, 0);
+    pano.fill_bgr(70, 150, 80);
+    petit::Image center_thumb(1280, 720, petit::PixelFormat::BGR24, 0);
+    center_thumb.fill_bgr(180, 190, 200);
+
+    petit::nav::IslandMeta meta{};
+    meta.island_id = "island_01";
+    meta.display_name = "测试岛";
+    meta.pano_w = 64;
+    meta.pano_h = 64;
+    meta.grid_w = 4;
+    meta.grid_h = 4;
+    meta.tile_size_px = 16.0;
+    fill_bpp_meta(meta, probe, bpp::RebuildTier::APlusB);
+
+    petit::nav::GridData grid{};
+    grid.width = 4;
+    grid.height = 4;
+    grid.tile_size_px = 16.0;
+    grid.cells.assign(16, static_cast<std::uint8_t>(petit::nav::GridCellKind::Walkable));
+
+    const auto committed = commit_visual_island_generation(
+        island_dir, pano.view(), center_thumb.view(), meta, grid, {}, probe);
+    EXPECT_TRUE(committed.ok());
+
+    // 原 center_thumb 不得被原地涂黑。
+    EXPECT_EQ(static_cast<int>(center_thumb.ptr(1200, 700)[0]), 180);
+    EXPECT_EQ(static_cast<int>(center_thumb.ptr(1200, 700)[1]), 190);
+    EXPECT_EQ(static_cast<int>(center_thumb.ptr(1200, 700)[2]), 200);
+
+    const auto loaded_thumb = petit::load_png_file(island_dir / "center_thumb.png");
+    EXPECT_TRUE(loaded_thumb.ok());
+    const petit::Rect uid_r = petit::common::compute_uid_mask_rect(1280, 720);
+    for (int y = uid_r.y; y < uid_r.y + uid_r.h; y += 5) {
+        for (int x = uid_r.x; x < uid_r.x + uid_r.w; x += 9) {
+            const std::uint8_t* p = loaded_thumb.value.ptr(x, y);
+            EXPECT_EQ(static_cast<int>(p[0]), 0);
+            EXPECT_EQ(static_cast<int>(p[1]), 0);
+            EXPECT_EQ(static_cast<int>(p[2]), 0);
+        }
+    }
+    EXPECT_EQ(static_cast<int>(loaded_thumb.value.ptr(100, 100)[0]), 180);
+    EXPECT_EQ(static_cast<int>(loaded_thumb.value.ptr(100, 100)[1]), 190);
+    EXPECT_EQ(static_cast<int>(loaded_thumb.value.ptr(100, 100)[2]), 200);
+
+    const auto loaded_meta = petit::nav::load_island_meta(island_dir / "pano_meta.json");
+    EXPECT_TRUE(loaded_meta.ok());
+    EXPECT_EQ(loaded_meta.value.bpp_uid, std::string("102863335"));
+
+    // 3. save_scanned_debug_tiles 克隆涂黑 center_frame 与 tile_*.png；
+    //    cleanup_stale_debug_tiles 仅清理 debug_tiles/*.{png,json}，绝不删目录与 overrides/。
+    petit::TaskContext ctx{};
+    petit::nav::detail::SweepCaptureResult sweep{};
+    sweep.center_frame = petit::Image::from_view(center_thumb.view());
+    petit::nav::StitchTileInput tile0{};
+    tile0.bgr = petit::Image::from_view(center_thumb.view());
+    tile0.grid_row = 0;
+    tile0.grid_col = 0;
+    sweep.tiles.push_back(std::move(tile0));
+
+    save_scanned_debug_tiles(ctx, island_dir, sweep, "flat_grid");
+    const fs::path dbg_dir = island_dir / "debug_tiles";
+    EXPECT_TRUE(fs::is_regular_file(dbg_dir / "center_frame.png"));
+    EXPECT_TRUE(fs::is_regular_file(dbg_dir / "tile_000_r00_c00.png"));
+    EXPECT_TRUE(fs::is_regular_file(dbg_dir / "tiles_manifest.json"));
+
+    // 原帧保留未涂黑，落盘图右下角已涂黑。
+    EXPECT_EQ(static_cast<int>(sweep.center_frame.ptr(1200, 700)[0]), 180);
+    EXPECT_EQ(static_cast<int>(sweep.tiles[0].bgr.ptr(1200, 700)[0]), 180);
+    for (const char* fn : {"center_frame.png", "tile_000_r00_c00.png"}) {
+        const auto dec = petit::load_png_file(dbg_dir / fn);
+        EXPECT_TRUE(dec.ok());
+        EXPECT_EQ(static_cast<int>(dec.value.ptr(1200, 700)[0]), 0);
+        EXPECT_EQ(static_cast<int>(dec.value.ptr(1200, 700)[1]), 0);
+        EXPECT_EQ(static_cast<int>(dec.value.ptr(1200, 700)[2]), 0);
+        EXPECT_EQ(static_cast<int>(dec.value.ptr(100, 100)[0]), 180);
+    }
+
+    // 放入非白名单文件、子目录与 overrides/ 目录文件，校验 cleanup_stale_debug_tiles 精准清理边界。
+    write_bytes(dbg_dir / "keep.txt", {'o', 'k'});
+    write_bytes(dbg_dir / "nested" / "keep.png", {'p', 'n', 'g'});
+    write_bytes(island_dir / "overrides" / "user_mask.png", {'u', 's', 'r'});
+    write_bytes(island_dir / "overrides" / "user_note.json", {'{', '}'});
+
+    cleanup_stale_debug_tiles(island_dir);
+    EXPECT_TRUE(fs::is_directory(dbg_dir));
+    EXPECT_FALSE(fs::exists(dbg_dir / "center_frame.png"));
+    EXPECT_FALSE(fs::exists(dbg_dir / "tile_000_r00_c00.png"));
+    EXPECT_FALSE(fs::exists(dbg_dir / "tiles_manifest.json"));
+    EXPECT_TRUE(fs::exists(dbg_dir / "keep.txt"));
+    EXPECT_TRUE(fs::exists(dbg_dir / "nested" / "keep.png"));
+    EXPECT_TRUE(fs::exists(island_dir / "overrides" / "user_mask.png"));
+    EXPECT_TRUE(fs::exists(island_dir / "overrides" / "user_note.json"));
 }

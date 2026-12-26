@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/runtime/log_context.hpp"
+#include "petit/common/runtime/telemetry.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/runtime_shot.hpp"
 
@@ -214,6 +216,122 @@ PETIT_TEST(runtime_shot_supports_five_new_categories_and_structured_tags) {
     EXPECT_EQ(parse_shot_payload(lines[3]).find("tag")->as_string(),
               std::string("model:beachcombing_det_crop|reason:uniform"));
     EXPECT_EQ(parse_shot_payload(lines[4]).find("event")->as_string(), std::string("woodcut"));
+}
+
+PETIT_TEST(runtime_shot_throttle_evicts_oldest_entry_when_exceeding_max_entries) {
+    using petit::RuntimeShotKind;
+    using petit::RuntimeShotThrottle;
+
+    // 默认上限为 kDefaultMaxEntries (256)；max_entries == 0 回退为 kDefaultMaxEntries 防无界增长。
+    RuntimeShotThrottle default_throttle;
+    EXPECT_EQ(default_throttle.max_entries(), RuntimeShotThrottle::kDefaultMaxEntries);
+    EXPECT_EQ(default_throttle.max_entries(), std::size_t{256});
+
+    RuntimeShotThrottle zero_cap_throttle(5.0, 0u);
+    EXPECT_EQ(zero_cap_throttle.max_entries(), RuntimeShotThrottle::kDefaultMaxEntries);
+    for (int i = 0; i < 300; ++i) {
+        EXPECT_TRUE(zero_cap_throttle.allow(RuntimeShotKind::Stuck, "tag_" + std::to_string(i),
+                                            static_cast<double>(i)));
+    }
+    EXPECT_EQ(zero_cap_throttle.size(), RuntimeShotThrottle::kDefaultMaxEntries);
+
+    // 超出 max_entries 时精准淘汰最旧时间戳键，保留较新键的节流状态。
+    RuntimeShotThrottle bounded(5.0, 2u);
+    EXPECT_EQ(bounded.max_entries(), std::size_t{2});
+    EXPECT_TRUE(bounded.allow(RuntimeShotKind::Stuck, "tag_a", 10.0));
+    EXPECT_TRUE(bounded.allow(RuntimeShotKind::Stuck, "tag_b", 11.0));
+    EXPECT_EQ(bounded.size(), std::size_t{2});
+
+    // 窗口内被拒绝不刷新时间戳，随后插入 tag_c 应淘汰最旧的 tag_a(10.0) 而保留 tag_b(11.0)。
+    EXPECT_FALSE(bounded.allow(RuntimeShotKind::Stuck, "tag_a", 12.0));
+    EXPECT_TRUE(bounded.allow(RuntimeShotKind::Stuck, "tag_c", 12.5));
+    EXPECT_EQ(bounded.size(), std::size_t{2});
+
+    EXPECT_FALSE(bounded.allow(RuntimeShotKind::Stuck, "tag_b", 13.0));
+    EXPECT_TRUE(bounded.allow(RuntimeShotKind::Stuck, "tag_a", 13.0)); // tag_a 已被淘汰，立即放行
+    EXPECT_EQ(bounded.size(), std::size_t{2});
+
+    // 更新已有键时间戳后，下次超限应淘汰另一条相对更旧的键（不误删刚刷新的键）。
+    RuntimeShotThrottle refresh_order(5.0, 2u);
+    EXPECT_TRUE(refresh_order.allow(RuntimeShotKind::Fishing, "k1", 10.0));
+    EXPECT_TRUE(refresh_order.allow(RuntimeShotKind::Fishing, "k2", 11.0));
+    EXPECT_TRUE(refresh_order.allow(RuntimeShotKind::Fishing, "k1", 16.0)); // k1 刷新至 16.0，k2 仍为 11.0
+    EXPECT_EQ(refresh_order.size(), std::size_t{2});
+    EXPECT_TRUE(refresh_order.allow(RuntimeShotKind::Fishing, "k3", 17.0)); // 淘汰 k2(11.0)
+    EXPECT_FALSE(refresh_order.allow(RuntimeShotKind::Fishing, "k1", 18.0));
+    EXPECT_TRUE(refresh_order.allow(RuntimeShotKind::Fishing, "k2", 18.0));
+
+    // window_s == 0.0 同样严格遵守 max_entries 上限。
+    RuntimeShotThrottle no_window(0.0, 3u);
+    for (int i = 0; i < 10; ++i) {
+        EXPECT_TRUE(no_window.allow(RuntimeShotKind::Cast, "nw_" + std::to_string(i), static_cast<double>(i)));
+    }
+    EXPECT_EQ(no_window.size(), std::size_t{3});
+
+    // 字符串事件名重载：规范别名与枚举共享桶，未知事件名独立节流。
+    RuntimeShotThrottle by_event(5.0, 2u);
+    EXPECT_TRUE(by_event.allow("bite", "t1", 10.0));
+    EXPECT_FALSE(by_event.allow(RuntimeShotKind::Fishing, "t1", 12.0));
+    EXPECT_TRUE(by_event.allow("custom_evt", "t1", 12.0));
+    EXPECT_FALSE(by_event.allow("custom_evt", "t1", 14.0));
+    EXPECT_EQ(by_event.size(), std::size_t{2});
+}
+
+PETIT_TEST(runtime_shot_attaches_active_trace_context_and_redacts_identity_meta) {
+    petit::JsonValue meta = petit::JsonValue::object();
+    meta.set("uid", std::string("123456789"));
+    meta.set("playerUid", std::string("987654321"));
+    meta.set("account_id", std::string("acc_plain"));
+    meta.set("userId", std::string("usr_plain"));
+    meta.set("uid_hash", std::string("deadbeef"));
+    meta.set("bpp_uid", std::string("island_01"));
+    meta.set("guide_modal", true);
+
+    // 无活跃 trace 时不新增 trace_id / span_id，且 7 精确身份键被脱敏、safe 键放行。
+    const std::string line_no_trace = petit::format_runtime_shot_line(
+        petit::RuntimeShotKind::Stuck, "stall", "stall_tag", &meta);
+    EXPECT_TRUE(line_no_trace.find("123456789") == std::string::npos);
+    EXPECT_TRUE(line_no_trace.find("987654321") == std::string::npos);
+    EXPECT_TRUE(line_no_trace.find("acc_plain") == std::string::npos);
+    EXPECT_TRUE(line_no_trace.find("usr_plain") == std::string::npos);
+    const auto p_no_trace = parse_shot_payload(line_no_trace);
+    EXPECT_TRUE(p_no_trace.find("trace_id") == nullptr);
+    EXPECT_TRUE(p_no_trace.find("span_id") == nullptr);
+    const auto* safe_meta = p_no_trace.find("meta");
+    EXPECT_TRUE(safe_meta != nullptr && safe_meta->is_object());
+    EXPECT_EQ(safe_meta->find("uid")->as_string(), std::string(petit::common::kRedactedSecret));
+    EXPECT_EQ(safe_meta->find("uid_hash")->as_string(), std::string("deadbeef"));
+    EXPECT_EQ(safe_meta->find("bpp_uid")->as_string(), std::string("island_01"));
+    EXPECT_TRUE(safe_meta->find("guide_modal")->as_bool(false));
+
+    // 活跃 trace 存在合法 hex trace_id / span_id 时自动挂载并归一小写。
+    {
+        const petit::common::ScopedLogContext trace_ctx(
+            "exec-rs", "PetitPatrol", "inst-rs", 1, -1, {},
+            "0123456789ABCDEF0123456789abcdef", "FEDCBA9876543210");
+        const std::string line_with_trace = petit::format_runtime_shot_line(
+            petit::RuntimeShotKind::WhiteLine, "route_lost", "wl_tag");
+        const auto p_trace = parse_shot_payload(line_with_trace);
+        EXPECT_TRUE(p_trace.find("trace_id") != nullptr);
+        EXPECT_TRUE(p_trace.find("span_id") != nullptr);
+        EXPECT_EQ(p_trace.find("trace_id")->as_string(), std::string("0123456789abcdef0123456789abcdef"));
+        EXPECT_EQ(p_trace.find("span_id")->as_string(), std::string("fedcba9876543210"));
+    }
+
+    // 非法非 hex trace/span 不挂载；退出作用域后恢复不挂载。
+    {
+        const petit::common::ScopedLogContext bad_trace(
+            "exec-rs", "PetitPatrol", "inst-rs", 1, -1, {},
+            "not-valid-hex!", "bad_span");
+        const auto p_bad = parse_shot_payload(petit::format_runtime_shot_line(
+            petit::RuntimeShotKind::Cast, "released", "cast_tag"));
+        EXPECT_TRUE(p_bad.find("trace_id") == nullptr);
+        EXPECT_TRUE(p_bad.find("span_id") == nullptr);
+    }
+    const auto p_after = parse_shot_payload(petit::format_runtime_shot_line(
+        petit::RuntimeShotKind::Cast, "released", "cast_tag"));
+    EXPECT_TRUE(p_after.find("trace_id") == nullptr);
+    EXPECT_TRUE(p_after.find("span_id") == nullptr);
 }
 
 } // namespace

@@ -23,7 +23,7 @@ enum class VisionSampleReason : std::uint8_t {
 
 [[nodiscard]] const char* vision_sample_reason_to_string(VisionSampleReason reason) noexcept;
 
-// 将全部 9 个现役逻辑模型映射至客户端/服务端对齐的遥测图像分类白名单。
+// 将全部 10 个现役逻辑模型映射至客户端/服务端对齐的遥测图像分类白名单。
 [[nodiscard]] const char* vision_telemetry_category(ModelId id) noexcept;
 
 // 构造纯安全 ASCII 的脱敏结构化标签：`model:<model_id>|reason:<hard|uniform|route_lost>`。
@@ -97,7 +97,7 @@ struct VisionModelTelemetryStats {
     std::uint64_t throttled_count = 0;
 };
 
-// 后端无关的全模型统一视觉遥测观测层（挂接于 ModelRegistry，统一接管 ORT / BuiltinTiny / 未来 NCNN 全 9 模型）：
+// 后端无关的全模型统一视觉遥测观测层（挂接于 ModelRegistry，统一接管 ORT / BuiltinTiny / 未来 NCNN 全 10 模型）：
 // - 默认严格关闭；关闭态仅执行一次 relaxed atomic 读取即返回，零计算、零锁、零日志；
 // - 开启态热路径采用按 ModelId 隔离的 try-acquire atomic_flag，绝不自旋或阻塞推理线程；
 // - 仅在命中难例或低频均匀抽样窗口时，在释放槽位标志后通过 @@PETIT:SHOT@@ 发出脱敏采图事件。

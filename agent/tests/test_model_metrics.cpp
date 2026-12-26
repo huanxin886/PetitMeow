@@ -1,3 +1,4 @@
+#include "petit/common/runtime/log_context.hpp"
 #include "petit/model_metrics.hpp"
 #include "petit/json_lite.hpp"
 
@@ -95,6 +96,82 @@ void test_bounded_ring_and_concurrency() {
            "quantile ordering violated");
 }
 
+void test_trace_context_attachment() {
+    auto& reg = petit::ModelMetricsRegistry::instance();
+    reg.reset_for_tests();
+
+    petit::ModelTimingSummary summary{};
+    summary.task = "PetitFixedFishing";
+    summary.action = "PetitFixedFishing";
+    summary.model = "fish_det";
+    summary.calls = 3;
+    summary.avg_ms = 6.25;
+
+    constexpr std::string_view kPrefix = "@@PETIT:METRIC@@ ";
+
+    // 1. 无活跃 trace 时不新增 trace_id / span_id 字段。
+    {
+        const std::string line = petit::ModelMetricsRegistry::format_metric_line(summary);
+        expect(line.rfind(kPrefix, 0) == 0, "no-trace metric missing prefix");
+        const auto parsed = petit::parse_json(line.substr(kPrefix.size()));
+        expect(parsed.ok() && parsed.value.is_object(), "no-trace metric JSON invalid");
+        expect(parsed.value.find("trace_id") == nullptr, "unexpected trace_id without active trace");
+        expect(parsed.value.find("span_id") == nullptr, "unexpected span_id without active trace");
+    }
+
+    // 2. 活跃 trace 存在合法 hex trace_id / span_id 时自动挂载（经 format_metric_line 与 ModelMetricsScope）。
+    {
+        const petit::common::ScopedLogContext trace_ctx(
+            "exec-mm", "PetitFixedFishing", "inst-mm", 1, -1, {},
+            "AABBCCDDEEFF00112233445566778899", "1122334455667788");
+
+        const std::string direct_line = petit::ModelMetricsRegistry::format_metric_line(summary);
+        const auto direct_parsed = petit::parse_json(direct_line.substr(kPrefix.size()));
+        expect(direct_parsed.ok() && direct_parsed.value.is_object(), "trace direct metric JSON invalid");
+        expect(direct_parsed.value.find("trace_id") != nullptr &&
+                   direct_parsed.value.find("trace_id")->as_string_or("") == "aabbccddeeff00112233445566778899",
+               "trace_id mismatch in format_metric_line");
+        expect(direct_parsed.value.find("span_id") != nullptr &&
+                   direct_parsed.value.find("span_id")->as_string_or("") == "1122334455667788",
+               "span_id mismatch in format_metric_line");
+
+        std::vector<std::string> emitted;
+        {
+            petit::ModelMetricsScope scope("PetitFixedFishing", "PetitFixedFishing",
+                                           [&](const std::string& line) { emitted.push_back(line); });
+            reg.record("fish_det", 4.5, true);
+        }
+        expect(emitted.size() == 1u, "expected 1 scoped trace metric line");
+        const auto scoped_parsed = petit::parse_json(emitted[0].substr(kPrefix.size()));
+        expect(scoped_parsed.ok() && scoped_parsed.value.is_object(), "scoped trace metric JSON invalid");
+        expect(scoped_parsed.value.find("trace_id") != nullptr &&
+                   scoped_parsed.value.find("trace_id")->as_string_or("") == "aabbccddeeff00112233445566778899",
+               "scoped trace_id mismatch");
+        expect(scoped_parsed.value.find("span_id") != nullptr &&
+                   scoped_parsed.value.find("span_id")->as_string_or("") == "1122334455667788",
+               "scoped span_id mismatch");
+    }
+
+    // 3. 非法非 hex trace/span 静默丢弃；退出作用域后恢复不挂载。
+    {
+        const petit::common::ScopedLogContext bad_trace(
+            "exec-mm", "PetitFixedFishing", "inst-mm", 1, -1, {},
+            "invalid-trace!", "invalid-span!");
+        const std::string line = petit::ModelMetricsRegistry::format_metric_line(summary);
+        const auto parsed = petit::parse_json(line.substr(kPrefix.size()));
+        expect(parsed.ok() && parsed.value.is_object(), "bad-trace metric JSON invalid");
+        expect(parsed.value.find("trace_id") == nullptr, "invalid trace_id should be omitted");
+        expect(parsed.value.find("span_id") == nullptr, "invalid span_id should be omitted");
+    }
+    {
+        const std::string line = petit::ModelMetricsRegistry::format_metric_line(summary);
+        const auto parsed = petit::parse_json(line.substr(kPrefix.size()));
+        expect(parsed.ok() && parsed.value.is_object(), "post-trace metric JSON invalid");
+        expect(parsed.value.find("trace_id") == nullptr, "trace_id leaked after scope exit");
+        expect(parsed.value.find("span_id") == nullptr, "span_id leaked after scope exit");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -102,7 +179,8 @@ int main() {
         test_bucketing_and_percentiles();
         test_scope_emit_and_json_format();
         test_bounded_ring_and_concurrency();
-        std::cout << "[PASS] test_model_metrics (3/3)\n";
+        test_trace_context_attachment();
+        std::cout << "[PASS] test_model_metrics (4/4)\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "[FAIL] test_model_metrics: " << e.what() << "\n";

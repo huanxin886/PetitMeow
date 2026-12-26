@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
@@ -338,6 +339,7 @@ void VisionTelemetryObserver::emit_shot_payload(ModelId id,
     payload.set("stage", stage);
     payload.set("tag", tag);
     payload.set("meta", common::sanitize_telemetry_json(meta));
+    common::attach_trace_context_fields(payload);
     emitter.emit_shot(payload.dump());
 }
 

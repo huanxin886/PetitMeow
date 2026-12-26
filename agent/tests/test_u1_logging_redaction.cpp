@@ -29,6 +29,7 @@
 #include "petit/touch_guard.hpp"
 #include "tasks/lifecycle/recovery_in_place.hpp"
 #include "tasks/routine/album_sync_internal.hpp"
+#include "tasks/task_internal.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -754,6 +755,226 @@ PETIT_TEST(AgentRuntimeLogUserAndGuardedActionScopedLogContext) {
     (void)agent_rt::run_start_game_action(fake_ctx, R"({"probe_only":true})", &rt);
     rt.stop_requested.store(false);
     EXPECT_EQ(current_log_context_depth(), std::size_t{0});
+}
+
+// ---- 7. 7 键身份精确脱敏与含 uid 非敏感键白名单放行（与 Kotlin UnifiedRedactor 1:1 锁步） ----
+
+PETIT_TEST(IdentityKeysExactRedactionAndSafeUidKeysAllowlist) {
+    // 新增 7 个精确身份键（含大小写与 camelCase 变体）全部识别为敏感键。
+    const std::vector<std::string_view> exact_sensitive = {
+        "uid",
+        "UID",
+        "player_uid",
+        "PLAYER_UID",
+        "playeruid",
+        "playerUid",
+        "account_id",
+        "ACCOUNT_ID",
+        "accountid",
+        "accountId",
+        "user_id",
+        "USER_ID",
+        "userid",
+        "userId",
+    };
+    for (const std::string_view k : exact_sensitive) {
+        EXPECT_TRUE(is_sensitive_telemetry_key(k));
+    }
+
+    // 含 uid/account 子串但非敏感的键严禁误杀。
+    const std::vector<std::string_view> safe_keys = {
+        "radiant_screenshot_mask_uid",
+        "miracle_feast_screenshot_mask_uid",
+        "water_watch_during_guide_back",
+        "max_guide_back_steps",
+        "guide_modal",
+        "bpp_uid",
+        "uuid",
+        "uid_hash",
+        "account_hash",
+    };
+    for (const std::string_view k : safe_keys) {
+        EXPECT_FALSE(is_sensitive_telemetry_key(k));
+    }
+
+    // 结构化 JSON 与 CONFIG_ACK v2 脱敏验证：7 键全脱敏，非敏感含 uid 键全放行。
+    const std::string param = R"({
+        "_petit_stamp": {
+            "schemaVersion": 2,
+            "sessionId": "sess-uid",
+            "taskInstanceId": "inst-uid",
+            "taskName": "PetitDaily",
+            "action": "PetitDaily",
+            "sequence": 1,
+            "configHash": "cfg-uid"
+        },
+        "uid": "100200300",
+        "player_uid": "200300400",
+        "playerUid": 300400500,
+        "account_id": "acc_secret_01",
+        "accountId": "acc_secret_02",
+        "user_id": "usr_secret_01",
+        "userId": "usr_secret_02",
+        "radiant_screenshot_mask_uid": true,
+        "miracle_feast_screenshot_mask_uid": false,
+        "guide_modal": "dismissed",
+        "bpp_uid": "island_bpp_01",
+        "uuid": "550e8400-e29b-41d4-a716-446655440000",
+        "uid_hash": "a1b2c3d4",
+        "account_hash": "deadbeef"
+    })";
+    const auto ack = evaluate_generic_config_ack_v2("PetitDaily", param);
+    EXPECT_TRUE(ack.has_stamp);
+    EXPECT_TRUE(ack.accepted);
+
+    const std::vector<std::string> forbidden = {
+        "100200300",
+        "200300400",
+        "300400500",
+        "acc_secret_01",
+        "acc_secret_02",
+        "usr_secret_01",
+        "usr_secret_02",
+    };
+    for (const auto& s : forbidden) {
+        EXPECT_TRUE(ack.ack_line.find(s) == std::string::npos);
+    }
+
+    const auto parsed = parse_json(ack.ack_line.substr(kPrefixConfigAck.size()));
+    EXPECT_TRUE(parsed.ok() && parsed.value.is_object());
+    const JsonValue* actual = parsed.value.find("actualValues");
+    EXPECT_TRUE(actual != nullptr && actual->is_object());
+    EXPECT_EQ(actual->find("uid")->as_string(), std::string(kRedactedSecret));
+    EXPECT_EQ(actual->find("player_uid")->as_string(), std::string(kRedactedSecret));
+    EXPECT_EQ(actual->find("playerUid")->as_string(), std::string(kRedactedSecret));
+    EXPECT_EQ(actual->find("account_id")->as_string(), std::string(kRedactedSecret));
+    EXPECT_EQ(actual->find("accountId")->as_string(), std::string(kRedactedSecret));
+    EXPECT_EQ(actual->find("user_id")->as_string(), std::string(kRedactedSecret));
+    EXPECT_EQ(actual->find("userId")->as_string(), std::string(kRedactedSecret));
+
+    EXPECT_TRUE(actual->find("radiant_screenshot_mask_uid")->as_bool(false));
+    EXPECT_FALSE(actual->find("miracle_feast_screenshot_mask_uid")->as_bool(true));
+    EXPECT_EQ(actual->find("guide_modal")->as_string(), "dismissed");
+    EXPECT_EQ(actual->find("bpp_uid")->as_string(), "island_bpp_01");
+    EXPECT_EQ(actual->find("uuid")->as_string(), "550e8400-e29b-41d4-a716-446655440000");
+    EXPECT_EQ(actual->find("uid_hash")->as_string(), "a1b2c3d4");
+    EXPECT_EQ(actual->find("account_hash")->as_string(), "deadbeef");
+
+    // 自由文本日志脱敏：7 精确键抹除，safe 键（uid_hash / bpp_uid / uuid / account_hash / guide_modal）原样保留。
+    const std::string raw_text =
+        "UID=12345678 player_uid=p111 playerUid=\"p222\" account_id:333333 accountId=a444 "
+        "user_id=555555 userId=\"u666\" uid_hash=a1b2c3d4 account_hash=cafebabe bpp_uid=raw_bpp "
+        "uuid=550e8400 guide_modal=ok radiant_screenshot_mask_uid=true";
+    const std::string scrubbed = ProtocolEmitter::sanitize_text(raw_text);
+    EXPECT_TRUE(scrubbed.find("12345678") == std::string::npos);
+    EXPECT_TRUE(scrubbed.find("p111") == std::string::npos);
+    EXPECT_TRUE(scrubbed.find("p222") == std::string::npos);
+    EXPECT_TRUE(scrubbed.find("333333") == std::string::npos);
+    EXPECT_TRUE(scrubbed.find("a444") == std::string::npos);
+    EXPECT_TRUE(scrubbed.find("555555") == std::string::npos);
+    EXPECT_TRUE(scrubbed.find("u666") == std::string::npos);
+    EXPECT_TRUE(scrubbed.find("uid_hash=a1b2c3d4") != std::string::npos);
+    EXPECT_TRUE(scrubbed.find("account_hash=cafebabe") != std::string::npos);
+    EXPECT_TRUE(scrubbed.find("bpp_uid=raw_bpp") != std::string::npos);
+    EXPECT_TRUE(scrubbed.find("uuid=550e8400") != std::string::npos);
+    EXPECT_TRUE(scrubbed.find("guide_modal=ok") != std::string::npos);
+    EXPECT_TRUE(scrubbed.find("radiant_screenshot_mask_uid=true") != std::string::npos);
+    EXPECT_EQ(ProtocolEmitter::sanitize_text(scrubbed), scrubbed);
+}
+
+// ---- 8. ProtocolEmitter::format_shot 与 detail::emit_shot 脱敏、可选节流与 trace_id/span_id ----
+
+PETIT_TEST(FormatShotAndDetailEmitShotRedactionThrottleAndTrace) {
+    // 1. ProtocolEmitter::format_shot 对 JSON 与自由文本均执行敏感清洗并保留非敏感含 uid 键。
+    const std::string shot_json_line = ProtocolEmitter::format_shot(
+        R"({"event":"stuck","uid":"99887766","playerUid":"554433","account_id":"acc_1","userId":"u_1","token":"tok_1","uid_hash":"0f1e2d3c","bpp_uid":"bpp_ok"})");
+    EXPECT_TRUE(starts_with(shot_json_line, kPrefixShot));
+    EXPECT_TRUE(shot_json_line.find("99887766") == std::string::npos);
+    EXPECT_TRUE(shot_json_line.find("554433") == std::string::npos);
+    EXPECT_TRUE(shot_json_line.find("acc_1") == std::string::npos);
+    EXPECT_TRUE(shot_json_line.find("u_1") == std::string::npos);
+    EXPECT_TRUE(shot_json_line.find("tok_1") == std::string::npos);
+    const auto shot_parsed = parse_json(shot_json_line.substr(kPrefixShot.size()));
+    EXPECT_TRUE(shot_parsed.ok() && shot_parsed.value.is_object());
+    EXPECT_EQ(shot_parsed.value.find("uid")->as_string(), std::string(kRedactedSecret));
+    EXPECT_EQ(shot_parsed.value.find("uid_hash")->as_string(), "0f1e2d3c");
+    EXPECT_EQ(shot_parsed.value.find("bpp_uid")->as_string(), "bpp_ok");
+
+    const std::string shot_text_line =
+        ProtocolEmitter::format_shot("raw_shot uid=77665544 token=raw_tok uid_hash=1234abcd");
+    EXPECT_TRUE(shot_text_line.find("77665544") == std::string::npos);
+    EXPECT_TRUE(shot_text_line.find("raw_tok") == std::string::npos);
+    EXPECT_TRUE(shot_text_line.find("uid_hash=1234abcd") != std::string::npos);
+
+    // 2. detail::emit_shot：清洗 event/stage/tag/meta + 无隐藏全局节流 + 可选 throttle + trace_id/span_id。
+    class U1ShotFakeClock final : public IClock {
+    public:
+        double now_val = 10.0;
+        double now_s() const override { return now_val; }
+        void sleep_s(double seconds) override { now_val += seconds; }
+    };
+
+    U1ShotFakeClock clock;
+    std::vector<std::string> lines;
+    TaskContext ctx{};
+    ctx.clock = &clock;
+    ctx.log = [&](std::string_view line) { lines.emplace_back(line); };
+
+    JsonValue meta = JsonValue::object();
+    meta.set("uid", "secret_uid_001");
+    meta.set("accountId", "secret_acc_002");
+    meta.set("uid_hash", "abcd1234");
+    meta.set("guide_modal", true);
+
+    // 未传 throttle 时同时间戳重复调用均放行（严禁隐藏 static 节流器），且无活跃 trace 时不新增 trace_id/span_id。
+    petit::detail::emit_shot(ctx, "stuck", "stage uid=111222", "tag token=raw_tag_tok", &meta);
+    petit::detail::emit_shot(ctx, "stuck", "stage uid=111222", "tag token=raw_tag_tok", &meta);
+    EXPECT_EQ(lines.size(), std::size_t{2});
+    EXPECT_TRUE(lines[0].find("secret_uid_001") == std::string::npos);
+    EXPECT_TRUE(lines[0].find("secret_acc_002") == std::string::npos);
+    EXPECT_TRUE(lines[0].find("111222") == std::string::npos);
+    EXPECT_TRUE(lines[0].find("raw_tag_tok") == std::string::npos);
+
+    const auto no_trace_p = parse_json(lines[0].substr(kPrefixShot.size()));
+    EXPECT_TRUE(no_trace_p.ok() && no_trace_p.value.is_object());
+    EXPECT_TRUE(no_trace_p.value.find("trace_id") == nullptr);
+    EXPECT_TRUE(no_trace_p.value.find("span_id") == nullptr);
+    EXPECT_EQ(no_trace_p.value.find("meta")->find("uid")->as_string(), std::string(kRedactedSecret));
+    EXPECT_EQ(no_trace_p.value.find("meta")->find("accountId")->as_string(), std::string(kRedactedSecret));
+    EXPECT_EQ(no_trace_p.value.find("meta")->find("uid_hash")->as_string(), "abcd1234");
+    EXPECT_TRUE(no_trace_p.value.find("meta")->find("guide_modal")->as_bool(false));
+
+    // 显式传入 RuntimeShotThrottle 时按窗口限频，且支持别名为规范 kind 桶与自定义事件名。
+    lines.clear();
+    RuntimeShotThrottle throttle(5.0);
+    petit::detail::emit_shot(ctx, "bite", "icon", "bite_tag", &meta, &throttle);
+    clock.now_val = 12.0;
+    petit::detail::emit_shot(ctx, "fishing", "ring", "bite_tag", &meta, &throttle); // 同桶限流
+    petit::detail::emit_shot(ctx, "bite", "icon", "other_tag", &meta, &throttle);   // 不同 tag 放行
+    clock.now_val = 15.5;
+    petit::detail::emit_shot(ctx, "bite", "icon", "bite_tag", &meta, &throttle);    // 窗外放行
+    EXPECT_EQ(lines.size(), std::size_t{3});
+
+    // 活跃 ScopedLogContext 存在有效 hex trace_id/span_id 时自动挂载，退出后恢复不挂载。
+    lines.clear();
+    {
+        const ScopedLogContext trace_guard(
+            "exec-shot", "PetitFishing", "inst-shot", 1, -1, {},
+            "0123456789ABCDEF0123456789abcdef", "89ABCDEF01234567");
+        petit::detail::emit_shot(ctx, "cast", "released", "cast_released");
+    }
+    petit::detail::emit_shot(ctx, "cast", "released", "cast_released");
+    EXPECT_EQ(lines.size(), std::size_t{2});
+
+    const auto with_trace_p = parse_json(lines[0].substr(kPrefixShot.size()));
+    EXPECT_TRUE(with_trace_p.ok() && with_trace_p.value.is_object());
+    EXPECT_EQ(with_trace_p.value.find("trace_id")->as_string(), "0123456789abcdef0123456789abcdef");
+    EXPECT_EQ(with_trace_p.value.find("span_id")->as_string(), "89abcdef01234567");
+
+    const auto after_trace_p = parse_json(lines[1].substr(kPrefixShot.size()));
+    EXPECT_TRUE(after_trace_p.ok() && after_trace_p.value.is_object());
+    EXPECT_TRUE(after_trace_p.value.find("trace_id") == nullptr);
+    EXPECT_TRUE(after_trace_p.value.find("span_id") == nullptr);
 }
 
 } // namespace

@@ -27,7 +27,7 @@ bool contains_ascii_icase(std::string_view haystack, std::string_view needle) no
 }
 
 bool contains_sensitive_hint(std::string_view text) noexcept {
-    static constexpr std::array<std::string_view, 20> kHints = {
+    static constexpr std::array<std::string_view, 25> kHints = {
         "token",
         "secret",
         "cookie",
@@ -45,6 +45,11 @@ bool contains_sensitive_hint(std::string_view text) noexcept {
         "onlinecodes",
         "skip_codes",
         "skipcodes",
+        "uid",
+        "account_id",
+        "accountid",
+        "user_id",
+        "userid",
         "bearer ",
         "bearer\t",
         "sk-",
@@ -454,7 +459,9 @@ bool is_sensitive_telemetry_key(std::string_view key) noexcept {
             return false;
         }
     }
-    static constexpr std::array<std::string_view, 10> kExactSensitiveKeys = {
+    // 与 Kotlin UnifiedRedactor.SEMANTIC_EXACT_SENSITIVE_KEYS 保持 1:1 锁步，
+    // 仅精确匹配账号/玩家身份键（严禁放入 kSensitiveSubstrings，防止误伤 uid_hash/bpp_uid/uuid/*_mask_uid）。
+    static constexpr std::array<std::string_view, 17> kExactSensitiveKeys = {
         "star_code",
         "visit_star_code",
         "custom_codes",
@@ -465,6 +472,13 @@ bool is_sensitive_telemetry_key(std::string_view key) noexcept {
         "customcodes",
         "onlinecodes",
         "skipcodes",
+        "uid",
+        "player_uid",
+        "playeruid",
+        "account_id",
+        "accountid",
+        "user_id",
+        "userid",
     };
     for (const std::string_view exact : kExactSensitiveKeys) {
         if (lower == exact) {

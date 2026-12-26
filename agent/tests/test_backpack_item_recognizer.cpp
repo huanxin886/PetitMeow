@@ -31,6 +31,7 @@ using petit::BackpackItemRarity;
 using petit::BackpackItemRecognizer;
 using petit::BackpackMatchConfidence;
 using petit::BackpackPrototypeBank;
+using petit::BackpackRecognizerStats;
 using petit::BackpackScanOptions;
 using petit::BackpackSlotEmbedding;
 using petit::BackpackSlotPrediction;
@@ -655,6 +656,174 @@ PETIT_TEST(test_circuit_breaker_tripping_reset_and_scan_slots_empty_skip) {
     EXPECT_FALSE(emitted.empty());
     EXPECT_TRUE(emitted.back().find("model:backpack_item|reason:") != std::string::npos);
     rec.set_telemetry_observer(nullptr);
+}
+
+PETIT_TEST(test_stats_counters_mean_margin_move_and_reset) {
+    BackpackPrototypeBank bank;
+    std::vector<std::array<float, 128>> rows = {make_unit_basis(0), make_unit_basis(1)};
+    EXPECT_TRUE(bank.load_bank_bytes(build_synthetic_bpbk(rows, R"({"template_ids":["a","b"],"item_ids":[1,2]})")).ok());
+    EXPECT_TRUE(bank.load_catalog_json(
+                    R"({"version":1,"items":[{"id":1,"n":"苹果","t":"Planting","c":0},{"id":2,"n":"鲈鱼","t":"Creatures","c":0}]})")
+                    .ok());
+
+    BackpackItemRecognizer rec;
+    rec.set_bank(std::move(bank));
+
+    // 1. 初始零值校验
+    {
+        const BackpackRecognizerStats init_s = rec.stats();
+        EXPECT_EQ(init_s.empty_count, std::uint64_t{0});
+        EXPECT_EQ(init_s.high_count, std::uint64_t{0});
+        EXPECT_EQ(init_s.uncertain_count, std::uint64_t{0});
+        EXPECT_EQ(init_s.failure_count, std::uint64_t{0});
+        EXPECT_EQ(init_s.circuit_open_trips, std::uint64_t{0});
+        EXPECT_NEAR(init_s.margin_sum, 0.0, 1e-9);
+        EXPECT_EQ(init_s.margin_samples, std::uint64_t{0});
+        EXPECT_FALSE(init_s.circuit_open);
+    }
+
+    const Image frame = make_textured_slot_frame(200, 100, /*draw_icon_in_first_slot=*/true);
+    const Rect filled_roi{10, 10, 80, 80};
+    const Rect empty_roi{110, 10, 80, 80};
+
+    // mode: 0=High (basis 0, margin=1.0), 1=Uncertain (basis 0 + 0.92*basis 1), 2=fail(false), 3=fail(NaN)
+    int mode = 0;
+    const auto ambiguous_vec = make_unit_basis(0, /*secondary_axis_weight=*/0.92f, /*secondary_axis=*/1);
+    const double expected_ambiguous_margin = static_cast<double>(ambiguous_vec[0] - ambiguous_vec[1]);
+
+    rec.set_infer_hook_for_test([&](const float* /*in*/,
+                                    std::vector<float>& emb,
+                                    std::vector<float>& quality,
+                                    std::vector<float>& state,
+                                    std::string& err) -> bool {
+        if (mode == 2) {
+            err = "backend_fail";
+            return false;
+        }
+        emb.assign(128u, 0.0f);
+        if (mode == 0) {
+            emb[0] = 1.0f;
+        } else if (mode == 1) {
+            for (std::size_t i = 0; i < 128u; ++i) emb[i] = ambiguous_vec[i];
+        } else {
+            emb[0] = std::numeric_limits<float>::quiet_NaN();
+        }
+        quality = {3.0f, -1.0f, -1.0f, -1.0f, -1.0f};
+        state = {-2.0f, -2.0f, -2.0f, -2.0f};
+        return true;
+    });
+
+    // 2. 分类统计：1 Empty + 1 High (margin=1.0) + 1 Uncertain (margin≈0.0589)
+    const auto p_empty = rec.classify_crop(frame.view(), empty_roi);
+    EXPECT_TRUE(p_empty.has_value() && p_empty->is_empty());
+
+    mode = 0;
+    const auto p_high = rec.classify_crop(frame.view(), filled_roi);
+    EXPECT_TRUE(p_high.has_value() && p_high->is_high_confidence());
+
+    mode = 1;
+    const auto p_uncertain = rec.classify_crop(frame.view(), filled_roi);
+    EXPECT_TRUE(p_uncertain.has_value() && p_uncertain->confidence == BackpackMatchConfidence::Uncertain);
+
+    {
+        const BackpackRecognizerStats s = rec.stats();
+        EXPECT_EQ(s.empty_count, std::uint64_t{1});
+        EXPECT_EQ(s.high_count, std::uint64_t{1});
+        EXPECT_EQ(s.uncertain_count, std::uint64_t{1});
+        EXPECT_EQ(s.failure_count, std::uint64_t{0});
+        EXPECT_EQ(s.circuit_open_trips, std::uint64_t{0});
+        EXPECT_EQ(s.margin_samples, std::uint64_t{2});
+        EXPECT_NEAR(s.margin_sum, 1.0 + expected_ambiguous_margin, 1e-4);
+        EXPECT_NEAR(s.margin_sum / static_cast<double>(s.margin_samples),
+                    (1.0 + expected_ambiguous_margin) * 0.5, 1e-4);
+        EXPECT_FALSE(s.circuit_open);
+    }
+
+    // 3. 3 连败触发熔断：failure_count=3, circuit_open_trips=1, circuit_open=true；熔断后短路不再递增失败计数
+    mode = 2;
+    EXPECT_FALSE(rec.classify_crop(frame.view(), filled_roi).has_value());
+    mode = 3;
+    EXPECT_FALSE(rec.classify_crop(frame.view(), filled_roi).has_value());
+    mode = 2;
+    EXPECT_FALSE(rec.classify_crop(frame.view(), filled_roi).has_value());
+    EXPECT_FALSE(rec.classify_crop(frame.view(), filled_roi).has_value()); // 已开路短路
+    {
+        const BackpackRecognizerStats s = rec.stats();
+        EXPECT_EQ(s.failure_count, std::uint64_t{3});
+        EXPECT_EQ(s.circuit_open_trips, std::uint64_t{1});
+        EXPECT_TRUE(s.circuit_open);
+    }
+
+    // reset_circuit_breaker 保留历史统计，再次 3 连败跳闸计数递增到 2
+    rec.reset_circuit_breaker();
+    EXPECT_FALSE(rec.stats().circuit_open);
+    EXPECT_EQ(rec.stats().failure_count, std::uint64_t{3});
+    EXPECT_EQ(rec.stats().circuit_open_trips, std::uint64_t{1});
+    EXPECT_FALSE(rec.classify_crop(frame.view(), filled_roi).has_value());
+    EXPECT_FALSE(rec.classify_crop(frame.view(), filled_roi).has_value());
+    EXPECT_FALSE(rec.classify_crop(frame.view(), filled_roi).has_value());
+    EXPECT_EQ(rec.stats().failure_count, std::uint64_t{6});
+    EXPECT_EQ(rec.stats().circuit_open_trips, std::uint64_t{2});
+    EXPECT_TRUE(rec.stats().circuit_open);
+
+    // 4. 移动构造必须完整保留全部原子统计并清零源对象
+    BackpackItemRecognizer moved_ctor(std::move(rec));
+    {
+        const BackpackRecognizerStats dst_s = moved_ctor.stats();
+        EXPECT_EQ(dst_s.empty_count, std::uint64_t{1});
+        EXPECT_EQ(dst_s.high_count, std::uint64_t{1});
+        EXPECT_EQ(dst_s.uncertain_count, std::uint64_t{1});
+        EXPECT_EQ(dst_s.failure_count, std::uint64_t{6});
+        EXPECT_EQ(dst_s.circuit_open_trips, std::uint64_t{2});
+        EXPECT_EQ(dst_s.margin_samples, std::uint64_t{2});
+        EXPECT_NEAR(dst_s.margin_sum, 1.0 + expected_ambiguous_margin, 1e-4);
+        EXPECT_TRUE(dst_s.circuit_open);
+
+        const BackpackRecognizerStats src_s = rec.stats();
+        EXPECT_EQ(src_s.empty_count, std::uint64_t{0});
+        EXPECT_EQ(src_s.high_count, std::uint64_t{0});
+        EXPECT_EQ(src_s.uncertain_count, std::uint64_t{0});
+        EXPECT_EQ(src_s.failure_count, std::uint64_t{0});
+        EXPECT_EQ(src_s.circuit_open_trips, std::uint64_t{0});
+        EXPECT_EQ(src_s.margin_samples, std::uint64_t{0});
+        EXPECT_NEAR(src_s.margin_sum, 0.0, 1e-9);
+        EXPECT_FALSE(src_s.circuit_open);
+    }
+
+    // 5. 移动赋值必须完整保留全部原子统计并清零源对象
+    BackpackItemRecognizer moved_assign;
+    moved_assign = std::move(moved_ctor);
+    {
+        const BackpackRecognizerStats dst_s = moved_assign.stats();
+        EXPECT_EQ(dst_s.empty_count, std::uint64_t{1});
+        EXPECT_EQ(dst_s.high_count, std::uint64_t{1});
+        EXPECT_EQ(dst_s.uncertain_count, std::uint64_t{1});
+        EXPECT_EQ(dst_s.failure_count, std::uint64_t{6});
+        EXPECT_EQ(dst_s.circuit_open_trips, std::uint64_t{2});
+        EXPECT_EQ(dst_s.margin_samples, std::uint64_t{2});
+        EXPECT_NEAR(dst_s.margin_sum, 1.0 + expected_ambiguous_margin, 1e-4);
+        EXPECT_TRUE(dst_s.circuit_open);
+
+        const BackpackRecognizerStats src_s = moved_ctor.stats();
+        EXPECT_EQ(src_s.high_count, std::uint64_t{0});
+        EXPECT_EQ(src_s.failure_count, std::uint64_t{0});
+        EXPECT_EQ(src_s.margin_samples, std::uint64_t{0});
+        EXPECT_FALSE(src_s.circuit_open);
+    }
+
+    // 6. reset() 完整清零全部统计与熔断状态
+    moved_assign.reset();
+    {
+        const BackpackRecognizerStats reset_s = moved_assign.stats();
+        EXPECT_EQ(reset_s.empty_count, std::uint64_t{0});
+        EXPECT_EQ(reset_s.high_count, std::uint64_t{0});
+        EXPECT_EQ(reset_s.uncertain_count, std::uint64_t{0});
+        EXPECT_EQ(reset_s.failure_count, std::uint64_t{0});
+        EXPECT_EQ(reset_s.circuit_open_trips, std::uint64_t{0});
+        EXPECT_NEAR(reset_s.margin_sum, 0.0, 1e-9);
+        EXPECT_EQ(reset_s.margin_samples, std::uint64_t{0});
+        EXPECT_FALSE(reset_s.circuit_open);
+    }
 }
 
 PETIT_TEST(test_model_registry_and_coastal_ai_bundle_backpack_slot) {

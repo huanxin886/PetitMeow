@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/log_context.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/coastal_models.hpp"
@@ -406,6 +407,62 @@ PETIT_TEST(ModelRegistryHookCoversBuiltinReticleAndParallelWorkerFrameContext) {
     EXPECT_TRUE(p_fish.find("meta")->find("frame_bound")->as_bool(false));
     EXPECT_EQ(p_fish.find("meta")->find("frame_w")->as_int(), 640);
     EXPECT_EQ(p_fish.find("meta")->find("frame_h")->as_int(), 360);
+}
+
+PETIT_TEST(VisionTelemetryAttachesActiveTraceContextAndOmitsWhenAbsent) {
+    VisionTelemetryObserver observer;
+    VisionTelemetryConfig cfg{};
+    cfg.hard_cooldown_s = 10.0;
+    cfg.min_emit_gap_s = 1.0;
+    observer.set_config(cfg);
+
+    double now_s = 20.0;
+    std::vector<std::string> lines;
+    observer.set_clock(&read_fake_clock, &now_s);
+    observer.set_emitter(ProtocolEmitter([&](std::string_view line) { lines.emplace_back(line); }));
+    observer.set_enabled(true);
+
+    // 1. 无活跃 trace 时发射 SHOT 不携带 trace_id / span_id。
+    EXPECT_TRUE(observer.observe_detection(ModelId::FishDet, DetectionObservation{2, 1, 0.30, 0.42, 4.0}));
+    EXPECT_EQ(lines.size(), std::size_t{1});
+    const auto p_no_trace = parse_shot_line(lines[0]);
+    EXPECT_TRUE(p_no_trace.find("trace_id") == nullptr);
+    EXPECT_TRUE(p_no_trace.find("span_id") == nullptr);
+
+    // 2. 活跃 trace 存在合法 hex trace_id / span_id 时，发射 SHOT 自动挂载并归一小写。
+    now_s += 15.0;
+    {
+        const petit::common::ScopedLogContext trace_ctx(
+            "exec-vto", "PetitCoastalFishing", "inst-vto", 1, -1, {},
+            "FEDCBA9876543210fedcba9876543210", "0011223344556677");
+        EXPECT_TRUE(observer.observe_segmentation(ModelId::CoastalSeg, SegObservation{0.20, 0.80, 0.70, 5.0}));
+    }
+    EXPECT_EQ(lines.size(), std::size_t{2});
+    const auto p_with_trace = parse_shot_line(lines[1]);
+    EXPECT_TRUE(p_with_trace.find("trace_id") != nullptr);
+    EXPECT_TRUE(p_with_trace.find("span_id") != nullptr);
+    EXPECT_EQ(p_with_trace.find("trace_id")->as_string(), std::string("fedcba9876543210fedcba9876543210"));
+    EXPECT_EQ(p_with_trace.find("span_id")->as_string(), std::string("0011223344556677"));
+
+    // 3. 非法非 hex trace/span 静默丢弃；退出 trace 作用域后不再携带。
+    now_s += 15.0;
+    {
+        const petit::common::ScopedLogContext bad_trace(
+            "exec-vto", "PetitCoastalFishing", "inst-vto", 1, -1, {},
+            "non_hex_trace", "non_hex_span");
+        EXPECT_TRUE(observer.observe_classification(ModelId::ReticleCls, ClassificationObservation{1, 0.40, 0.5}));
+    }
+    now_s += 15.0;
+    EXPECT_TRUE(observer.observe_detection(ModelId::BeachcombingDet, DetectionObservation{1, 1, 0.25, 0.25, 6.0}));
+    EXPECT_EQ(lines.size(), std::size_t{4});
+
+    const auto p_bad = parse_shot_line(lines[2]);
+    EXPECT_TRUE(p_bad.find("trace_id") == nullptr);
+    EXPECT_TRUE(p_bad.find("span_id") == nullptr);
+
+    const auto p_after = parse_shot_line(lines[3]);
+    EXPECT_TRUE(p_after.find("trace_id") == nullptr);
+    EXPECT_TRUE(p_after.find("span_id") == nullptr);
 }
 
 } // namespace

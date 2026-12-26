@@ -264,6 +264,13 @@ object UnifiedRedactor {
         "customcodes",
         "onlinecodes",
         "skipcodes",
+        "uid",
+        "player_uid",
+        "playeruid",
+        "account_id",
+        "accountid",
+        "user_id",
+        "userid",
     )
 
     /** 双端 `CONFIG_ACK` 语义脱敏契约：排除的 LLM token 计数字段（ASCII 小写）。 */

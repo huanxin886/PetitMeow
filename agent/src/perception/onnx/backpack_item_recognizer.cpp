@@ -799,7 +799,14 @@ BackpackItemRecognizer::BackpackItemRecognizer(BackpackItemRecognizer&& other) n
       test_infer_hook_(std::move(other.test_infer_hook_)),
       consecutive_failures_(other.consecutive_failures_.exchange(0, std::memory_order_acq_rel)),
       circuit_open_(other.circuit_open_.exchange(false, std::memory_order_acq_rel)),
-      circuit_logged_(other.circuit_logged_.exchange(false, std::memory_order_acq_rel)) {
+      circuit_logged_(other.circuit_logged_.exchange(false, std::memory_order_acq_rel)),
+      empty_count_(other.empty_count_.exchange(0u, std::memory_order_relaxed)),
+      high_count_(other.high_count_.exchange(0u, std::memory_order_relaxed)),
+      uncertain_count_(other.uncertain_count_.exchange(0u, std::memory_order_relaxed)),
+      failure_count_(other.failure_count_.exchange(0u, std::memory_order_relaxed)),
+      circuit_open_trips_(other.circuit_open_trips_.exchange(0u, std::memory_order_relaxed)),
+      margin_micro_sum_(other.margin_micro_sum_.exchange(0u, std::memory_order_relaxed)),
+      margin_samples_(other.margin_samples_.exchange(0u, std::memory_order_relaxed)) {
     other.telemetry_observer_ = nullptr;
 }
 
@@ -821,7 +828,29 @@ BackpackItemRecognizer& BackpackItemRecognizer::operator=(BackpackItemRecognizer
                         std::memory_order_release);
     circuit_logged_.store(other.circuit_logged_.exchange(false, std::memory_order_acq_rel),
                           std::memory_order_release);
+    empty_count_.store(other.empty_count_.exchange(0u, std::memory_order_relaxed), std::memory_order_relaxed);
+    high_count_.store(other.high_count_.exchange(0u, std::memory_order_relaxed), std::memory_order_relaxed);
+    uncertain_count_.store(other.uncertain_count_.exchange(0u, std::memory_order_relaxed), std::memory_order_relaxed);
+    failure_count_.store(other.failure_count_.exchange(0u, std::memory_order_relaxed), std::memory_order_relaxed);
+    circuit_open_trips_.store(other.circuit_open_trips_.exchange(0u, std::memory_order_relaxed),
+                              std::memory_order_relaxed);
+    margin_micro_sum_.store(other.margin_micro_sum_.exchange(0u, std::memory_order_relaxed),
+                            std::memory_order_relaxed);
+    margin_samples_.store(other.margin_samples_.exchange(0u, std::memory_order_relaxed), std::memory_order_relaxed);
     return *this;
+}
+
+BackpackRecognizerStats BackpackItemRecognizer::stats() const noexcept {
+    BackpackRecognizerStats out{};
+    out.empty_count = empty_count_.load(std::memory_order_relaxed);
+    out.high_count = high_count_.load(std::memory_order_relaxed);
+    out.uncertain_count = uncertain_count_.load(std::memory_order_relaxed);
+    out.failure_count = failure_count_.load(std::memory_order_relaxed);
+    out.circuit_open_trips = circuit_open_trips_.load(std::memory_order_relaxed);
+    out.margin_sum = static_cast<double>(margin_micro_sum_.load(std::memory_order_relaxed)) / 1e6;
+    out.margin_samples = margin_samples_.load(std::memory_order_relaxed);
+    out.circuit_open = circuit_open_.load(std::memory_order_acquire);
+    return out;
 }
 
 void BackpackItemRecognizer::reset_circuit_breaker() noexcept {
@@ -838,6 +867,13 @@ void BackpackItemRecognizer::reset() noexcept {
     input_tensor_name_ = "input";
     output_tensor_names_ = {"emb", "quality", "state"};
     reset_circuit_breaker();
+    empty_count_.store(0u, std::memory_order_relaxed);
+    high_count_.store(0u, std::memory_order_relaxed);
+    uncertain_count_.store(0u, std::memory_order_relaxed);
+    failure_count_.store(0u, std::memory_order_relaxed);
+    circuit_open_trips_.store(0u, std::memory_order_relaxed);
+    margin_micro_sum_.store(0u, std::memory_order_relaxed);
+    margin_samples_.store(0u, std::memory_order_relaxed);
 }
 
 void BackpackItemRecognizer::set_infer_hook_for_test(TestInferHook hook) {
@@ -936,9 +972,12 @@ void BackpackItemRecognizer::set_bank(BackpackPrototypeBank bank) {
 }
 
 void BackpackItemRecognizer::record_inference_failure(std::string_view reason) const noexcept {
+    failure_count_.fetch_add(1u, std::memory_order_relaxed);
     const int streak = consecutive_failures_.fetch_add(1, std::memory_order_acq_rel) + 1;
     if (streak >= kCircuitBreakerThreshold) {
-        circuit_open_.store(true, std::memory_order_release);
+        if (!circuit_open_.exchange(true, std::memory_order_acq_rel)) {
+            circuit_open_trips_.fetch_add(1u, std::memory_order_relaxed);
+        }
         if (!circuit_logged_.exchange(true, std::memory_order_acq_rel)) {
             const std::string msg =
                 "backpack_item 连续 " + std::to_string(streak) +
@@ -1225,6 +1264,7 @@ std::optional<BackpackSlotPrediction> BackpackItemRecognizer::classify_crop(cons
 
     if (!opts.skip_empty_check &&
         is_slot_likely_empty(bgr_frame, clamped, opts.empty_luma_range_thr, opts.empty_chroma_std_thr)) {
+        empty_count_.fetch_add(1u, std::memory_order_relaxed);
         BackpackSlotPrediction empty_pred{};
         empty_pred.roi = clamped;
         empty_pred.confidence = BackpackMatchConfidence::Empty;
@@ -1239,6 +1279,19 @@ std::optional<BackpackSlotPrediction> BackpackItemRecognizer::classify_crop(cons
     }
 
     const BackpackBankMatch m = bank_.match(emb->emb.data(), opts);
+    if (m.confidence == BackpackMatchConfidence::High) {
+        high_count_.fetch_add(1u, std::memory_order_relaxed);
+    } else if (m.confidence == BackpackMatchConfidence::Uncertain) {
+        uncertain_count_.fetch_add(1u, std::memory_order_relaxed);
+    } else {
+        empty_count_.fetch_add(1u, std::memory_order_relaxed);
+    }
+    if (m.top1_index >= 0 && std::isfinite(m.margin)) {
+        const double clamped_margin = std::clamp(static_cast<double>(m.margin), 0.0, 2.0);
+        const auto micro = static_cast<std::uint64_t>(std::llround(clamped_margin * 1e6));
+        margin_micro_sum_.fetch_add(micro, std::memory_order_relaxed);
+        margin_samples_.fetch_add(1u, std::memory_order_relaxed);
+    }
     BackpackSlotPrediction pred{};
     pred.roi = clamped;
     pred.confidence = m.confidence;
@@ -1286,6 +1339,7 @@ std::optional<std::vector<BackpackSlotPrediction>> BackpackItemRecognizer::scan_
     for (const Rect& roi : slot_rois) {
         const Rect clamped = roi.clamped(bgr_frame.width(), bgr_frame.height());
         if (clamped.empty()) {
+            empty_count_.fetch_add(1u, std::memory_order_relaxed);
             BackpackSlotPrediction empty_pred{};
             empty_pred.roi = clamped;
             empty_pred.confidence = BackpackMatchConfidence::Empty;

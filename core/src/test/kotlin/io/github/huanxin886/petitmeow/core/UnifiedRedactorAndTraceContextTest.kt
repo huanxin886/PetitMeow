@@ -279,4 +279,82 @@ class UnifiedRedactorAndTraceContextTest {
         assertTrue(UnifiedRedactor.isSensitiveKey("redeem_secret", RedactionProfile.AI_REDEEM_EXTRACT))
         assertTrue(UnifiedRedactor.isSensitiveKey("gift_code_token", RedactionProfile.AI_REDEEM_EXTRACT))
     }
+
+    @Test
+    fun `semantic redaction locks 7 exact uid and account keys while allowing non-sensitive uid-like config keys`() {
+        val sensitiveKeys = listOf(
+            "uid",
+            "player_uid",
+            "playeruid",
+            "account_id",
+            "accountid",
+            "user_id",
+            "userid",
+        )
+        for (key in sensitiveKeys) {
+            assertTrue("Expected sensitive semantic key: $key", UnifiedRedactor.isSensitiveSemanticKey(key))
+            assertTrue(
+                "Expected case-insensitive ASCII-trimmed sensitive semantic key: $key",
+                UnifiedRedactor.isSensitiveSemanticKey("  ${key.uppercase()}\t"),
+            )
+        }
+
+        val safeConfigKeys = listOf(
+            "radiant_screenshot_mask_uid",
+            "miracle_feast_screenshot_mask_uid",
+            "bpp_uid",
+            "uuid",
+            "guide_modal",
+            "water_watch_during_guide_back",
+            "account_hash",
+            "uid_hash",
+        )
+        for (key in safeConfigKeys) {
+            assertFalse("Non-sensitive key MUST NOT be semantically redacted: $key", UnifiedRedactor.isSensitiveSemanticKey(key))
+        }
+
+        val payload = Json.parseToJsonElement(
+            """
+            {
+              "uid": "102863335",
+              "player_uid": 102863336,
+              "playeruid": "102863337",
+              "account_id": "acc_998877",
+              "accountid": "acc_998878",
+              "user_id": "usr_554433",
+              "userid": "",
+              "radiant_screenshot_mask_uid": true,
+              "miracle_feast_screenshot_mask_uid": false,
+              "bpp_uid": "tile_01",
+              "uuid": "550e8400-e29b-41d4-a716-446655440000",
+              "guide_modal": true,
+              "water_watch_during_guide_back": true,
+              "account_hash": "a1b2c3d4",
+              "uid_hash": "e5f60718"
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val sanitized = UnifiedRedactor.sanitizeSemanticJsonObject(payload)
+
+        for (key in listOf("uid", "player_uid", "playeruid", "account_id", "accountid", "user_id")) {
+            assertEquals(
+                "Key $key must be redacted",
+                UnifiedRedactor.REDACTED_SECRET,
+                sanitized[key]!!.jsonPrimitive.content,
+            )
+        }
+        // 空字符串按跨端契约原样保留
+        assertEquals("", sanitized["userid"]!!.jsonPrimitive.content)
+
+        // 8 个安全配置键与值必须 100% 原样放行
+        assertEquals("true", sanitized["radiant_screenshot_mask_uid"]!!.jsonPrimitive.content)
+        assertEquals("false", sanitized["miracle_feast_screenshot_mask_uid"]!!.jsonPrimitive.content)
+        assertEquals("tile_01", sanitized["bpp_uid"]!!.jsonPrimitive.content)
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", sanitized["uuid"]!!.jsonPrimitive.content)
+        assertEquals("true", sanitized["guide_modal"]!!.jsonPrimitive.content)
+        assertEquals("true", sanitized["water_watch_during_guide_back"]!!.jsonPrimitive.content)
+        assertEquals("a1b2c3d4", sanitized["account_hash"]!!.jsonPrimitive.content)
+        assertEquals("e5f60718", sanitized["uid_hash"]!!.jsonPrimitive.content)
+    }
 }

@@ -18,7 +18,9 @@
 #include <vector>
 
 #include "petit/common/io/atomic_file.hpp"
+#include "petit/common/io/dir_quota.hpp"
 #include "petit/common/runtime/timing.hpp"
+#include "petit/common/vision/uid_mask.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/nav/voxel_detector.hpp"
@@ -94,16 +96,28 @@ void save_scanned_debug_tiles(TaskContext& ctx,
             petit::detail::emit_warn(ctx, "Debug 分段图目录创建失败：" + dbg_dir.string());
             return;
         }
-        for (const auto& entry : std::filesystem::directory_iterator(dbg_dir, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
-            const std::string fn = entry.path().filename().string();
+        for (std::filesystem::directory_iterator it(
+                 dbg_dir, std::filesystem::directory_options::skip_permission_denied, ec),
+             end;
+             !ec && it != end; it.increment(ec)) {
+            std::error_code item_ec;
+            const auto st = it->symlink_status(item_ec);
+            if (item_ec || std::filesystem::is_symlink(st) ||
+                !std::filesystem::is_regular_file(st)) {
+                continue;
+            }
+            const auto u8 = it->path().filename().u8string();
+            const std::string fn(reinterpret_cast<const char*>(u8.data()), u8.size());
             if (fn.rfind("tile_", 0) == 0 && fn.size() > 4 && fn.substr(fn.size() - 4) == ".png") {
-                std::filesystem::remove(entry.path(), ec);
+                std::error_code rm_ec;
+                std::filesystem::remove(it->path(), rm_ec);
             }
         }
         if (!sweep.center_frame.empty()) {
-            (void)save_png_file(dbg_dir / "center_frame.png", sweep.center_frame.view());
+            // 仅克隆副本涂黑右下角 UID 落盘，保留下游拼接/定位所需原帧不变。
+            Image masked_center = Image::from_view(sweep.center_frame.view());
+            petit::common::mask_bottom_right_uid(masked_center);
+            (void)save_png_file(dbg_dir / "center_frame.png", masked_center.view());
         }
         JsonValue manifest = JsonValue::object();
         manifest.set("sweep_mode", std::string(sweep_mode));
@@ -118,8 +132,12 @@ void save_scanned_debug_tiles(TaskContext& ctx,
             const auto& t = sweep.tiles[i];
             char fn[64];
             std::snprintf(fn, sizeof(fn), "tile_%03zu_r%02d_c%02d.png", i, t.grid_row, t.grid_col);
-            if (!t.bgr.empty() && save_png_file(dbg_dir / fn, t.bgr.view()).ok()) {
-                ++saved_cnt;
+            if (!t.bgr.empty()) {
+                Image masked_tile = Image::from_view(t.bgr.view());
+                petit::common::mask_bottom_right_uid(masked_tile);
+                if (save_png_file(dbg_dir / fn, masked_tile.view()).ok()) {
+                    ++saved_cnt;
+                }
             }
             JsonValue item = JsonValue::object();
             item.set("index", static_cast<int>(i));
@@ -136,12 +154,85 @@ void save_scanned_debug_tiles(TaskContext& ctx,
         }
         manifest.set("tiles", std::move(arr));
         (void)petit::common::write_file_atomic(dbg_dir / "tiles_manifest.json", manifest.dump());
+        petit::common::DirQuotaOptions quota{};
+        quota.max_total_bytes = 64ull * 1024ull * 1024ull;
+        quota.allowed_suffixes = {".png", ".json"};
+        (void)petit::common::prune_directory_quota(dbg_dir, quota);
         petit::detail::emit_info(ctx, "Debug 已保存原始扫描分段图 " + std::to_string(saved_cnt) +
                                           " 张至 debug_tiles/");
     } catch (const std::exception& e) {
         petit::detail::emit_warn(ctx, std::string("保存 Debug 分段图异常：") + e.what());
     } catch (...) {
         petit::detail::emit_warn(ctx, "保存 Debug 分段图未知异常");
+    }
+}
+
+void cleanup_stale_debug_tiles(const std::filesystem::path& island_dir, TaskContext* ctx) {
+    if (island_dir.empty()) {
+        return;
+    }
+    try {
+        const std::filesystem::path dbg_dir = island_dir / "debug_tiles";
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dbg_dir, ec) || ec) {
+            if (ec && ctx != nullptr) {
+                petit::detail::emit_warn(*ctx, "检查 debug_tiles 目录失败：" + ec.message());
+            }
+            return;
+        }
+        auto ends_with_icase = [](std::string_view text, std::string_view suffix) noexcept {
+            if (text.size() < suffix.size()) {
+                return false;
+            }
+            const std::size_t off = text.size() - suffix.size();
+            for (std::size_t i = 0; i < suffix.size(); ++i) {
+                const auto a = static_cast<unsigned char>(text[off + i]);
+                const auto b = static_cast<unsigned char>(suffix[i]);
+                if (std::tolower(a) != std::tolower(b)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        std::size_t failed_removals = 0;
+        for (std::filesystem::directory_iterator it(
+                 dbg_dir, std::filesystem::directory_options::skip_permission_denied, ec),
+             end;
+             !ec && it != end; it.increment(ec)) {
+            std::error_code item_ec;
+            const auto st = it->symlink_status(item_ec);
+            if (item_ec) {
+                ++failed_removals;
+                continue;
+            }
+            if (std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(st)) {
+                continue;
+            }
+            const auto u8 = it->path().filename().u8string();
+            const std::string fname(reinterpret_cast<const char*>(u8.data()), u8.size());
+            if (!ends_with_icase(fname, ".png") && !ends_with_icase(fname, ".json")) {
+                continue;
+            }
+            std::error_code rm_ec;
+            (void)std::filesystem::remove(it->path(), rm_ec);
+            if (rm_ec) {
+                ++failed_removals;
+            }
+        }
+        if ((ec || failed_removals > 0) && ctx != nullptr) {
+            petit::detail::emit_warn(
+                *ctx, "清理残留 debug_tiles 存在失败项（failed=" +
+                          std::to_string(failed_removals) +
+                          (ec ? ", iter_err=" + ec.message() : "") + "）");
+        }
+    } catch (const std::exception& e) {
+        if (ctx != nullptr) {
+            petit::detail::emit_warn(*ctx, std::string("清理残留 debug_tiles 异常：") + e.what());
+        }
+    } catch (...) {
+        if (ctx != nullptr) {
+            petit::detail::emit_warn(*ctx, "清理残留 debug_tiles 未知异常");
+        }
     }
 }
 

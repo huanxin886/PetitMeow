@@ -133,6 +133,18 @@ struct BackpackSlotPrediction {
     [[nodiscard]] bool is_high_confidence() const noexcept { return confidence == BackpackMatchConfidence::High; }
 };
 
+// 背包识别器零锁累计运行统计快照（用于动作退出级诊断汇总，跨动作由上层做饱和差分）。
+struct BackpackRecognizerStats {
+    std::uint64_t empty_count = 0;
+    std::uint64_t high_count = 0;
+    std::uint64_t uncertain_count = 0;
+    std::uint64_t failure_count = 0;
+    std::uint64_t circuit_open_trips = 0;
+    double margin_sum = 0.0;
+    std::uint64_t margin_samples = 0;
+    bool circuit_open = false;
+};
+
 // 通用 BPBK v1 原型向量库与紧凑目录索引（同时服务 4,043+ 类背包物品与 186 类花朵建筑栏）：
 // - 加载期完成 IEEE-754 FP16 -> L2 归一化连续 FP32 矩阵解包与 tab/card 整数预索引；
 // - 查询期纯连续 FP32 点积循环（零堆分配、SIMD 友好），支持 tab 过滤、卡片过滤、别名归一化与食材词元反查。
@@ -251,6 +263,7 @@ public:
     [[nodiscard]] int consecutive_failures() const noexcept {
         return consecutive_failures_.load(std::memory_order_acquire);
     }
+    [[nodiscard]] BackpackRecognizerStats stats() const noexcept;
     [[nodiscard]] int intra_threads() const noexcept {
         return ncnn_session_.loaded() ? ncnn_session_.intra_threads() : ort_session_.intra_threads();
     }
@@ -315,6 +328,14 @@ private:
     mutable std::atomic<int> consecutive_failures_{0};
     mutable std::atomic<bool> circuit_open_{false};
     mutable std::atomic<bool> circuit_logged_{false};
+    mutable std::atomic<std::uint64_t> empty_count_{0};
+    mutable std::atomic<std::uint64_t> high_count_{0};
+    mutable std::atomic<std::uint64_t> uncertain_count_{0};
+    mutable std::atomic<std::uint64_t> failure_count_{0};
+    mutable std::atomic<std::uint64_t> circuit_open_trips_{0};
+    // 以定点数微单位（clamp(margin, 0.0, 2.0) * 1e6）累加，避免 32 位 ARM 上 std::atomic<double> 非 lock-free 问题。
+    mutable std::atomic<std::uint64_t> margin_micro_sum_{0};
+    mutable std::atomic<std::uint64_t> margin_samples_{0};
 };
 
 } // namespace petit

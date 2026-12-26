@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -77,6 +78,21 @@ bool is_global_signal_stop();
 void set_global_signal_stop(bool value);
 
 std::string_view safe_sv(const char* s);
+
+/**
+ * Pure parser for Linux `/proc/self/statm`: extracts the 2nd field (resident pages)
+ * and converts it to KiB using `page_size_bytes`. Returns `std::nullopt` on malformed
+ * text, zero page size, or integer overflow.
+ */
+[[nodiscard]] std::optional<std::uint64_t> parse_proc_statm_rss_kib(
+    std::string_view statm_text,
+    std::uint64_t page_size_bytes) noexcept;
+
+/**
+ * Samples current process VmRSS in KiB from `/proc/self/statm` on Linux/Android.
+ * Returns `std::nullopt` on non-Linux platforms or read failures.
+ */
+[[nodiscard]] std::optional<std::uint64_t> read_process_rss_kib() noexcept;
 
 /**
  * Executes a custom action callback inside a fully configured ActionSession with

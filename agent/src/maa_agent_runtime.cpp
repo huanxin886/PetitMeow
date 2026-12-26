@@ -1,14 +1,22 @@
 #include "petit/maa_agent_runtime.hpp"
 
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
+
+#if defined(__linux__) || defined(__ANDROID__)
+#include <unistd.h>
+#endif
 
 #include "petit/account_uid_reader.hpp"
 #include "petit/bite_detector.hpp"
@@ -21,6 +29,7 @@
 #include "petit/common/runtime/task_profile.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/number_parse.hpp"
+#include "petit/cpu_affinity.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/fishing_audio.hpp"
@@ -33,6 +42,7 @@
 #include "petit/perception/onnx/ep_policy.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/perception/onnx/ops.hpp"
+#include "petit/perception/onnx/vision_telemetry_observer.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/rhythm_audio.hpp"
 #include "petit/services/overlay_guard.hpp"
@@ -153,6 +163,134 @@ double steady_now_s() noexcept {
     return std::chrono::duration<double>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+constexpr bool is_ascii_space(char ch) noexcept {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+constexpr std::uint64_t saturating_sub_u64(std::uint64_t end_val, std::uint64_t start_val) noexcept {
+    return (end_val >= start_val) ? (end_val - start_val) : 0u;
+}
+
+double round4(double v) noexcept {
+    return std::isfinite(v) ? (std::round(v * 10000.0) / 10000.0) : 0.0;
+}
+
+int cached_real_cpu_cores() noexcept {
+    static const int kCores = petit::probe_real_cpu_cores();
+    return kCores;
+}
+
+// 构造动作边界零开销诊断汇总 JSON：
+// 顶层严格仅保留字符串字段（event/schema/task/action/trace_id/span_id）与嵌套子对象（cpu/memory/ocr/backpack/vision_telemetry），
+// 严禁在顶层放任何数值或布尔字段，避免 Kotlin LiveRunMetrics.kt 将其误收入业务计数器。
+petit::JsonValue build_action_diag_summary_json(
+    const std::string& task_name,
+    const std::string& action_name,
+    const std::optional<std::uint64_t>& rss_start_kib,
+    const std::optional<std::uint64_t>& rss_end_kib,
+    const std::optional<OcrProviderStats>& ocr_stats,
+    const petit::BackpackRecognizerStats& backpack_start,
+    const petit::BackpackRecognizerStats& backpack_end,
+    const std::array<petit::perception::onnx::VisionModelTelemetryStats,
+                     petit::perception::onnx::kActiveModelCount>& vision_start,
+    const petit::perception::onnx::VisionTelemetryObserver& vision_observer) {
+    petit::JsonValue obj = petit::JsonValue::object();
+    obj.set("event", "action_diag_summary");
+    obj.set("schema", "action_diag_v1");
+    obj.set("task", task_name);
+    obj.set("action", action_name);
+    petit::common::attach_trace_context_fields(obj);
+
+    const petit::CpuClusterPlan& cpu_plan = petit::cached_device_cpu_cluster_plan();
+    petit::JsonValue cpu_obj = petit::JsonValue::object();
+    cpu_obj.set("strategy", petit::cpu_cluster_strategy_name(cpu_plan.strategy));
+    cpu_obj.set("cores", static_cast<std::int64_t>(cached_real_cpu_cores()));
+    cpu_obj.set("big_cores", static_cast<std::int64_t>(cpu_plan.preferred_cpus.size()));
+    obj.set("cpu", std::move(cpu_obj));
+
+    if (rss_start_kib.has_value() || rss_end_kib.has_value()) {
+        petit::JsonValue mem_obj = petit::JsonValue::object();
+        if (rss_start_kib.has_value()) {
+            mem_obj.set("rss_start_kib", static_cast<std::int64_t>(*rss_start_kib));
+        }
+        if (rss_end_kib.has_value()) {
+            mem_obj.set("rss_end_kib", static_cast<std::int64_t>(*rss_end_kib));
+        }
+        if (rss_start_kib.has_value() && rss_end_kib.has_value()) {
+            const std::int64_t delta_kib = (*rss_end_kib >= *rss_start_kib)
+                                               ? static_cast<std::int64_t>(*rss_end_kib - *rss_start_kib)
+                                               : -static_cast<std::int64_t>(*rss_start_kib - *rss_end_kib);
+            mem_obj.set("rss_delta_kib", delta_kib);
+        }
+        obj.set("memory", std::move(mem_obj));
+    }
+
+    if (ocr_stats.has_value() && ocr_stats->calls > 0u) {
+        petit::JsonValue ocr_obj = petit::JsonValue::object();
+        ocr_obj.set("calls", static_cast<std::int64_t>(ocr_stats->calls));
+        ocr_obj.set("l1_hits", static_cast<std::int64_t>(ocr_stats->l1_hits));
+        ocr_obj.set("l2_hits", static_cast<std::int64_t>(ocr_stats->l2_hits));
+        ocr_obj.set("blank_skips", static_cast<std::int64_t>(ocr_stats->blank_skips));
+        ocr_obj.set("l3_calls", static_cast<std::int64_t>(ocr_stats->l3_calls));
+        ocr_obj.set("non_empty", static_cast<std::int64_t>(ocr_stats->non_empty));
+        ocr_obj.set("failures", static_cast<std::int64_t>(ocr_stats->failures));
+        obj.set("ocr", std::move(ocr_obj));
+    }
+
+    const std::uint64_t bp_empty = saturating_sub_u64(backpack_end.empty_count, backpack_start.empty_count);
+    const std::uint64_t bp_high = saturating_sub_u64(backpack_end.high_count, backpack_start.high_count);
+    const std::uint64_t bp_uncertain =
+        saturating_sub_u64(backpack_end.uncertain_count, backpack_start.uncertain_count);
+    const std::uint64_t bp_failures = saturating_sub_u64(backpack_end.failure_count, backpack_start.failure_count);
+    const std::uint64_t bp_trips =
+        saturating_sub_u64(backpack_end.circuit_open_trips, backpack_start.circuit_open_trips);
+    const std::uint64_t bp_margin_samples =
+        saturating_sub_u64(backpack_end.margin_samples, backpack_start.margin_samples);
+    const double bp_margin_sum = (backpack_end.margin_sum >= backpack_start.margin_sum)
+                                     ? (backpack_end.margin_sum - backpack_start.margin_sum)
+                                     : 0.0;
+    if (bp_empty > 0u || bp_high > 0u || bp_uncertain > 0u || bp_failures > 0u || bp_trips > 0u ||
+        bp_margin_samples > 0u) {
+        petit::JsonValue bp_obj = petit::JsonValue::object();
+        bp_obj.set("empty", static_cast<std::int64_t>(bp_empty));
+        bp_obj.set("high", static_cast<std::int64_t>(bp_high));
+        bp_obj.set("uncertain", static_cast<std::int64_t>(bp_uncertain));
+        bp_obj.set("failures", static_cast<std::int64_t>(bp_failures));
+        bp_obj.set("circuit_open_trips", static_cast<std::int64_t>(bp_trips));
+        const double mean_margin = (bp_margin_samples > 0u)
+                                       ? round4(bp_margin_sum / static_cast<double>(bp_margin_samples))
+                                       : 0.0;
+        bp_obj.set("mean_margin", mean_margin);
+        bp_obj.set("circuit_open", backpack_end.circuit_open);
+        obj.set("backpack", std::move(bp_obj));
+    }
+
+    petit::JsonValue vt_obj = petit::JsonValue::object();
+    for (std::size_t i = 0; i < petit::perception::onnx::kActiveModelCount; ++i) {
+        const auto id = static_cast<petit::perception::onnx::ModelId>(i);
+        const auto end_s = vision_observer.stats(id);
+        const auto& start_s = vision_start[i];
+        const std::uint64_t d_obs = saturating_sub_u64(end_s.observed_count, start_s.observed_count);
+        const std::uint64_t d_hard = saturating_sub_u64(end_s.hard_emitted_count, start_s.hard_emitted_count);
+        const std::uint64_t d_uni = saturating_sub_u64(end_s.uniform_emitted_count, start_s.uniform_emitted_count);
+        const std::uint64_t d_thr = saturating_sub_u64(end_s.throttled_count, start_s.throttled_count);
+        if (d_obs == 0u && d_hard == 0u && d_uni == 0u && d_thr == 0u) {
+            continue;
+        }
+        petit::JsonValue m_obj = petit::JsonValue::object();
+        m_obj.set("observed", static_cast<std::int64_t>(d_obs));
+        m_obj.set("hard_emitted", static_cast<std::int64_t>(d_hard));
+        m_obj.set("uniform_emitted", static_cast<std::int64_t>(d_uni));
+        m_obj.set("throttled", static_cast<std::int64_t>(d_thr));
+        vt_obj.set(petit::perception::onnx::model_id_to_string(id), std::move(m_obj));
+    }
+    if (!vt_obj.as_object().empty()) {
+        obj.set("vision_telemetry", std::move(vt_obj));
+    }
+
+    return obj;
 }
 
 void persist_and_emit_task_result(const std::filesystem::path& result_dir,
@@ -422,6 +560,106 @@ void set_global_signal_stop(bool value) {
 
 std::string_view safe_sv(const char* s) {
     return s ? std::string_view(s) : std::string_view{};
+}
+
+std::optional<std::uint64_t> parse_proc_statm_rss_kib(std::string_view statm_text,
+                                                      std::uint64_t page_size_bytes) noexcept {
+    if (page_size_bytes == 0u || statm_text.empty()) {
+        return std::nullopt;
+    }
+
+    std::size_t pos = 0u;
+    const std::size_t len = statm_text.size();
+    constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+
+    auto parse_u64_token = [&]() -> std::optional<std::uint64_t> {
+        while (pos < len && is_ascii_space(statm_text[pos])) {
+            ++pos;
+        }
+        if (pos >= len) {
+            return std::nullopt;
+        }
+        const std::size_t start = pos;
+        std::uint64_t val = 0u;
+        while (pos < len && !is_ascii_space(statm_text[pos])) {
+            const char ch = statm_text[pos];
+            if (ch < '0' || ch > '9') {
+                return std::nullopt;
+            }
+            const auto digit = static_cast<std::uint64_t>(ch - '0');
+            if (val > (kMaxU64 - digit) / 10u) {
+                return std::nullopt;
+            }
+            val = val * 10u + digit;
+            ++pos;
+        }
+        if (pos == start) {
+            return std::nullopt;
+        }
+        return val;
+    };
+
+    // 第 1 字段：size（虚拟内存总页数），先验证合法性再读第 2 字段 resident。
+    if (!parse_u64_token().has_value()) {
+        return std::nullopt;
+    }
+    const auto resident_pages_opt = parse_u64_token();
+    if (!resident_pages_opt.has_value()) {
+        return std::nullopt;
+    }
+
+    const std::uint64_t resident_pages = *resident_pages_opt;
+    const std::uint64_t full_k = resident_pages / 1024u;
+    const std::uint64_t rem = resident_pages % 1024u;
+    if (full_k > kMaxU64 / page_size_bytes) {
+        return std::nullopt;
+    }
+    const std::uint64_t high = full_k * page_size_bytes;
+
+    std::uint64_t low = 0u;
+    if (rem > 0u) {
+        if (page_size_bytes <= kMaxU64 / rem) {
+            low = (rem * page_size_bytes) / 1024u;
+        } else {
+            const std::uint64_t pq = page_size_bytes / 1024u;
+            const std::uint64_t pr = page_size_bytes % 1024u;
+            if (pq > kMaxU64 / rem) {
+                return std::nullopt;
+            }
+            const std::uint64_t low_hi = rem * pq;
+            const std::uint64_t low_lo = (rem * pr) / 1024u;
+            if (low_hi > kMaxU64 - low_lo) {
+                return std::nullopt;
+            }
+            low = low_hi + low_lo;
+        }
+    }
+    if (high > kMaxU64 - low) {
+        return std::nullopt;
+    }
+    return high + low;
+}
+
+std::optional<std::uint64_t> read_process_rss_kib() noexcept {
+#if defined(__linux__) || defined(__ANDROID__)
+    const long page_sz = ::sysconf(_SC_PAGESIZE);
+    if (page_sz <= 0) {
+        return std::nullopt;
+    }
+    std::FILE* fp = std::fopen("/proc/self/statm", "rb");
+    if (fp == nullptr) {
+        return std::nullopt;
+    }
+    char buf[256] = {};
+    const std::size_t n = std::fread(buf, 1u, sizeof(buf) - 1u, fp);
+    std::fclose(fp);
+    if (n == 0u) {
+        return std::nullopt;
+    }
+    return parse_proc_statm_rss_kib(std::string_view(buf, n), static_cast<std::uint64_t>(page_sz));
+#else
+    return std::nullopt;
+#endif
 }
 
 bool AgentRuntime::is_stop_requested() const {
@@ -741,6 +979,25 @@ MaaBool run_guarded_action(MaaContext* context,
         ctx_task_name, action_name, std::string{}, petit::common::ProtocolEmitter{});
     const petit::common::ScopedOpTracerBinding op_tracer_binding(op_tracer.get());
     petit::ModelMetricsScope model_metrics_scope(ctx_task_name, action_name);
+
+    // 动作入口一次性采样跨动作常驻组件基线与进程 RSS（零后台线程、零轮询）。
+    petit::BackpackRecognizerStats backpack_start = rt->coastal_ai.backpack_item_ai.stats();
+    std::array<petit::perception::onnx::VisionModelTelemetryStats,
+               petit::perception::onnx::kActiveModelCount>
+        vision_telemetry_start{};
+    {
+        const auto& obs = rt->coastal_ai.registry().telemetry_observer();
+        for (std::size_t i = 0; i < petit::perception::onnx::kActiveModelCount; ++i) {
+            vision_telemetry_start[i] = obs.stats(static_cast<petit::perception::onnx::ModelId>(i));
+        }
+    }
+    const std::optional<std::uint64_t> rss_start_kib = read_process_rss_kib();
+    std::optional<OcrProviderStats> captured_ocr_stats;
+    const MaaOcrProvider* live_ocr_ptr = nullptr;
+    std::optional<petit::BackpackRecognizerStats> captured_backpack_end;
+    std::function<void(std::string_view)> diag_metric_sink;
+    bool action_diag_flushed = false;
+
     auto flush_all_metrics = [&]() {
         // 薄叶子动作耗时由 MaaFramework Node.Action.* 节点级回调统计，禁止刷出 task_timing 截断原生遥测。
         if (is_leaf_action) {
@@ -748,9 +1005,52 @@ MaaBool run_guarded_action(MaaContext* context,
         }
         (void)op_tracer->flush_task_timing();
         model_metrics_scope.flush();
+        if (!action_diag_flushed) {
+            action_diag_flushed = true;
+            if (diag_metric_sink) {
+                const std::optional<OcrProviderStats> ocr_stats =
+                    (live_ocr_ptr != nullptr) ? std::optional<OcrProviderStats>(live_ocr_ptr->stats())
+                                               : captured_ocr_stats;
+                const petit::BackpackRecognizerStats backpack_end =
+                    captured_backpack_end.has_value() ? *captured_backpack_end
+                                                      : rt->coastal_ai.backpack_item_ai.stats();
+                const std::optional<std::uint64_t> rss_end_kib = read_process_rss_kib();
+                const petit::JsonValue diag_obj = build_action_diag_summary_json(
+                    ctx_task_name,
+                    action_name,
+                    rss_start_kib,
+                    rss_end_kib,
+                    ocr_stats,
+                    backpack_start,
+                    backpack_end,
+                    vision_telemetry_start,
+                    rt->coastal_ai.registry().telemetry_observer());
+                diag_metric_sink(petit::common::ProtocolEmitter::format_metric_json(diag_obj));
+            }
+        }
     };
     try {
         ActionSession session(context, *rt, load_v2_vision);
+        // 紧跟 ActionSession 声明 RAII 守卫（按 C++ 逆序规则必然早于 session 析构），
+        // 在异常栈展开离开 try 前快照 session.ocr.stats()，彻底杜绝 catch 路径访问已析构 session 的 UAF。
+        struct ScopedOcrStatsCapture {
+            const MaaOcrProvider*& live_ptr;
+            std::optional<OcrProviderStats>& captured;
+            ScopedOcrStatsCapture(const MaaOcrProvider*& ptr,
+                                  const MaaOcrProvider* ocr_inst,
+                                  std::optional<OcrProviderStats>& dst) noexcept
+                : live_ptr(ptr), captured(dst) {
+                live_ptr = ocr_inst;
+            }
+            ~ScopedOcrStatsCapture() noexcept {
+                if (live_ptr != nullptr) {
+                    captured = live_ptr->stats();
+                    live_ptr = nullptr;
+                }
+            }
+            ScopedOcrStatsCapture(const ScopedOcrStatsCapture&) = delete;
+            ScopedOcrStatsCapture& operator=(const ScopedOcrStatsCapture&) = delete;
+        } ocr_stats_guard(live_ocr_ptr, &session.ocr, captured_ocr_stats);
         if (!session.ctrl) {
             const std::string msg = action_name + ": 无法获取 MaaController";
             rt->log_stderr(msg);
@@ -759,8 +1059,9 @@ MaaBool run_guarded_action(MaaContext* context,
             return 0;
         }
         // 统一绑定经 bind_task_metrics 包装的 task_ctx.log（按值拷贝，零悬空引用），
-        // 确保 round_metrics / task_timing / model_inference_summary 自动携带四元归属字段。
+        // 确保 round_metrics / task_timing / model_inference_summary / action_diag_summary 自动携带四元归属字段。
         auto metric_log = session.task_ctx.log;
+        diag_metric_sink = metric_log;
         op_tracer->set_emitter(petit::common::ProtocolEmitter(metric_log));
         model_metrics_scope.set_emitter([metric_log](const std::string& line) {
             if (!line.empty() && metric_log) metric_log(line);
@@ -806,10 +1107,14 @@ MaaBool run_guarded_action(MaaContext* context,
                 rt->log_diag("AI模型回退提示: " + w);
             }
         }
+        // 若 prepare_for_action 卸载了上个动作遗留的 backpack_item（触发 reset()），同步刷新基线避免吃掉本动作增量。
+        backpack_start = rt->coastal_ai.backpack_item_ai.stats();
         ActionAudioDemandScope audio_demand_scope(action_name, param_sv);
         const bool ok = fn(session.task_ctx, param_sv);
+        // 在 release_idle 可能触发 BackpackItemRecognizer::reset() 之前快照本次动作背包累计计数。
+        captured_backpack_end = rt->coastal_ai.backpack_item_ai.stats();
         (void)rt->coastal_ai.release_idle(steady_now_s());
-        // 在 TASK_RESULT 发射前显式刷出 task_timing 与 model_inference_summary，保证 Kotlin 归档前已收齐全部指标。
+        // 在 TASK_RESULT 发射前显式刷出 task_timing / model_inference_summary / action_diag_summary，保证 Kotlin 归档前已收齐全部指标。
         flush_all_metrics();
         if (inner_task_result_emitted.load(std::memory_order_relaxed)) {
             return ok ? 1 : 0;

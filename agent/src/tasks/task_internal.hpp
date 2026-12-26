@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "petit/common/input/touch_actions.hpp"
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/text/ascii_str.hpp"
@@ -24,6 +25,7 @@
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/runtime_shot.hpp"
 #include "petit/services/dialogue_service.hpp"
 #include "petit/services/guard_policy.hpp"
 #include "petit/services/overlay_guard.hpp"
@@ -74,24 +76,33 @@ inline void emit_err(TaskContext& ctx, std::string_view msg) {
 #endif
 
 /**
- * 训练数据采集请求：agent 只发事件与判决依据，截帧与落盘在 Kotlin 侧
+ * 训练数据采集请求：agent 只发脱敏事件与判决依据，截帧、右下角 UID 遮黑与容量配额由 Kotlin 侧统一处理。
  *
- * 不在 C++ 里存图：本仓库只有 PNG 解码没有编码器；而且右下角 UID 遮黑、
- * 同事件节流、容量配额都在 Kotlin 侧统一做。同 event+tag 有节流窗口，
- * 重复发不会堆图，所以调用点不必自己判重。
+ * 高频调用点应显式传入自有 RuntimeShotThrottle；严禁在此引入隐藏全局 static 节流器，
+ * 避免多任务或离线 FakeClock 单测在同时间戳下跨用例误吞事件。
  */
 inline void emit_shot(TaskContext& ctx,
                       std::string_view event,
                       std::string_view stage,
                       std::string_view tag,
-                      const JsonValue* meta = nullptr) {
+                      const JsonValue* meta = nullptr,
+                      RuntimeShotThrottle* throttle = nullptr) {
     if (!ctx.log) return;
+    if (throttle != nullptr) {
+        const double now_s = (ctx.clock != nullptr) ? ctx.clock->now_s() : 0.0;
+        const std::string_view throttle_tag = tag.empty() ? stage : tag;
+        if (!throttle->allow(event, throttle_tag, now_s)) {
+            return;
+        }
+    }
     JsonValue obj = JsonValue::object();
     obj.set("event", std::string(event));
     obj.set("stage", std::string(stage));
     obj.set("tag", std::string(tag));
     if (meta != nullptr) obj.set("meta", *meta);
-    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_shot(obj.dump());
+    JsonValue sanitized = common::sanitize_telemetry_json(obj);
+    common::attach_trace_context_fields(sanitized);
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_shot(sanitized.dump());
 }
 
 // L3 TaskContext -> L2 ServiceContext 统一轻量桥接（供全部业务任务与兼容薄壳共享）。

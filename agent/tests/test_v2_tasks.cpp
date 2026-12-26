@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,7 @@
 #include "petit/coastal/coastal_contour_tracker.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/coastal_contour.hpp"
+#include "petit/common/vision/uid_mask.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
@@ -1124,19 +1126,46 @@ PETIT_TEST(ExplorationAssistPriorityAndInspectUiExport) {
     EXPECT_TRUE(er.pickups >= 1);
     EXPECT_TRUE(er.jumps >= 1);
 
-    // PetitInspectUI：验证写出 BMP + JSON 报告。
+    // PetitInspectUI：验证写出脱敏 PNG（右下角 UID 涂黑）+ JSON 报告。
     TempDir tmp("inspect");
     ctx.debug_root = tmp.p;
     const auto ir = petit::run_inspect_ui(ctx, petit::InspectUiConfig{"smoke_v2"});
     EXPECT_TRUE(ir.ok);
     EXPECT_TRUE(fs::exists(ir.image_path));
     EXPECT_TRUE(fs::exists(ir.report_path));
+    EXPECT_EQ(ir.image_path.extension().string(), std::string(".png"));
     {
-        std::ifstream bifs(ir.image_path, std::ios::binary);
-        char sig[2] = {};
-        bifs.read(sig, 2);
-        EXPECT_EQ(sig[0], 'B');
-        EXPECT_EQ(sig[1], 'M');
+        std::ifstream pifs(ir.image_path, std::ios::binary);
+        unsigned char sig[8] = {};
+        pifs.read(reinterpret_cast<char*>(sig), 8);
+        EXPECT_EQ(sig[0], static_cast<unsigned char>(0x89));
+        EXPECT_EQ(sig[1], static_cast<unsigned char>('P'));
+        EXPECT_EQ(sig[2], static_cast<unsigned char>('N'));
+        EXPECT_EQ(sig[3], static_cast<unsigned char>('G'));
+        EXPECT_EQ(sig[4], static_cast<unsigned char>(0x0D));
+        EXPECT_EQ(sig[5], static_cast<unsigned char>(0x0A));
+        EXPECT_EQ(sig[6], static_cast<unsigned char>(0x1A));
+        EXPECT_EQ(sig[7], static_cast<unsigned char>(0x0A));
+    }
+    {
+        const auto decoded = petit::load_png_file(ir.image_path);
+        EXPECT_TRUE(decoded.ok());
+        EXPECT_EQ(decoded.value.width(), 1280);
+        EXPECT_EQ(decoded.value.height(), 720);
+        const petit::Rect uid_r = petit::common::compute_uid_mask_rect(1280, 720);
+        EXPECT_FALSE(uid_r.empty());
+        for (int y = uid_r.y; y < uid_r.y + uid_r.h; y += 5) {
+            for (int x = uid_r.x; x < uid_r.x + uid_r.w; x += 9) {
+                const std::uint8_t* px = decoded.value.ptr(x, y);
+                EXPECT_EQ(static_cast<int>(px[0]), 0);
+                EXPECT_EQ(static_cast<int>(px[1]), 0);
+                EXPECT_EQ(static_cast<int>(px[2]), 0);
+            }
+        }
+        const std::uint8_t* corner = decoded.value.ptr(10, 10);
+        EXPECT_EQ(static_cast<int>(corner[0]), 30);
+        EXPECT_EQ(static_cast<int>(corner[1]), 30);
+        EXPECT_EQ(static_cast<int>(corner[2]), 30);
     }
     {
         std::ifstream jifs(ir.report_path, std::ios::binary);
@@ -1145,6 +1174,7 @@ PETIT_TEST(ExplorationAssistPriorityAndInspectUiExport) {
         const auto parsed = petit::parse_json(oss.str());
         EXPECT_TRUE(parsed.ok());
         EXPECT_EQ(parsed.value.find("tag")->as_string(), std::string("smoke_v2"));
+        EXPECT_EQ(parsed.value.find("image_file")->as_string(), ir.image_path.filename().string());
     }
 }
 
@@ -6843,4 +6873,114 @@ PETIT_TEST(PreEatBrightSandCreamAndAimRedStaminaPriority) {
         EXPECT_TRUE(ar.stamina_exhausted);
         EXPECT_FALSE(ar.cast_rejected);
     }
+}
+
+PETIT_TEST(InspectUiPngUidMaskAndDirQuotaPrune) {
+    FakeClock clock;
+    clock.t = 100.0;
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrameSource frames([](int) { return blank_frame(200, 180, 160); });
+
+    // 验证送入 OCR 的原帧未被涂黑（仅写盘副本克隆打码）。
+    struct VerifyRawFrameOcr final : public petit::IOcrProvider {
+        bool saw_unmasked_uid_corner = false;
+        std::vector<petit::OcrHit> recognize(const petit::ImageView& frame, const petit::Rect&) override {
+            if (!frame.empty() && frame.width() == 1280 && frame.height() == 720) {
+                const std::uint8_t* p = frame.ptr(1200, 700);
+                if (p[0] == 200 && p[1] == 180 && p[2] == 160) {
+                    saw_unmasked_uid_corner = true;
+                }
+            }
+            return {};
+        }
+    } ocr;
+
+    TempDir tmp("inspect_quota");
+    const fs::path inspect_dir = tmp.p / "debug" / "inspect";
+    fs::create_directories(inspect_dir);
+    const auto now_ft = fs::file_time_type::clock::now();
+    auto write_dummy = [&](const fs::path& p, std::size_t nbytes, std::chrono::seconds age) {
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        std::string payload(nbytes, 'X');
+        ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        ofs.close();
+        std::error_code ec;
+        fs::last_write_time(p, now_ft - age, ec);
+    };
+
+    // 预放 1 个超 7 天历史 .bmp、65 个未过期旧 .png/.json 文件，以及 1 个非白名单 .txt。
+    const fs::path expired_bmp = inspect_dir / "inspect_legacy_old.bmp";
+    const fs::path keep_txt = inspect_dir / "notes.txt";
+    write_dummy(expired_bmp, 1024u, std::chrono::seconds(9ll * 86400ll));
+    write_dummy(keep_txt, 128u, std::chrono::seconds(20ll * 86400ll));
+    for (int i = 0; i < 65; ++i) {
+        const std::string ext = (i % 2 == 0) ? ".png" : ".json";
+        char name[64];
+        std::snprintf(name, sizeof(name), "inspect_old_%03d%s", i, ext.c_str());
+        write_dummy(inspect_dir / name, 512u, std::chrono::seconds(3600 + (65 - i) * 10));
+    }
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.debug_root = tmp.p;
+
+    const auto ir = petit::run_inspect_ui(ctx, petit::InspectUiConfig{"quota_mask"});
+    EXPECT_TRUE(ir.ok);
+    EXPECT_TRUE(ocr.saw_unmasked_uid_corner);
+    EXPECT_EQ(ir.image_path.extension().string(), std::string(".png"));
+    EXPECT_TRUE(fs::exists(ir.image_path));
+    EXPECT_TRUE(fs::exists(ir.report_path));
+    EXPECT_FALSE(fs::exists(expired_bmp));
+    EXPECT_TRUE(fs::exists(keep_txt));
+
+    // 解码 PNG 验证右下角 UID 矩形全黑，矩形外紧邻像素保留原亮色。
+    const auto decoded = petit::load_png_file(ir.image_path);
+    EXPECT_TRUE(decoded.ok());
+    const petit::Rect uid_r = petit::common::compute_uid_mask_rect(1280, 720);
+    for (int y = uid_r.y; y < uid_r.y + uid_r.h; y += 3) {
+        for (int x = uid_r.x; x < uid_r.x + uid_r.w; x += 7) {
+            const std::uint8_t* p = decoded.value.ptr(x, y);
+            EXPECT_EQ(static_cast<int>(p[0]), 0);
+            EXPECT_EQ(static_cast<int>(p[1]), 0);
+            EXPECT_EQ(static_cast<int>(p[2]), 0);
+        }
+    }
+    const std::uint8_t* left_of_uid = decoded.value.ptr(uid_r.x - 1, uid_r.y);
+    const std::uint8_t* above_uid = decoded.value.ptr(uid_r.x, uid_r.y - 1);
+    EXPECT_EQ(static_cast<int>(left_of_uid[0]), 200);
+    EXPECT_EQ(static_cast<int>(above_uid[1]), 180);
+
+    // 验证受管文件数被裁剪至 <= 60。
+    std::size_t managed_cnt = 0;
+    for (const auto& ent : fs::directory_iterator(inspect_dir)) {
+        const std::string ext = ent.path().extension().string();
+        if (ext == ".png" || ext == ".bmp" || ext == ".json") {
+            ++managed_cnt;
+        }
+    }
+    EXPECT_TRUE(managed_cnt <= 60u);
+
+    // 验证 32 MiB 总字节上限裁剪（放入 5 个 7 MiB 旧 .bmp 后再运行一次）。
+    for (int i = 0; i < 5; ++i) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "inspect_big_%02d.bmp", i);
+        write_dummy(inspect_dir / name, 7u * 1024u * 1024u, std::chrono::seconds(1800 + (5 - i) * 30));
+    }
+    clock.t += 1.0;
+    const auto ir2 = petit::run_inspect_ui(ctx, petit::InspectUiConfig{"quota_bytes"});
+    EXPECT_TRUE(ir2.ok);
+    EXPECT_TRUE(fs::exists(ir2.image_path));
+    EXPECT_TRUE(fs::exists(ir2.report_path));
+    std::uint64_t total_managed_bytes = 0;
+    for (const auto& ent : fs::directory_iterator(inspect_dir)) {
+        const std::string ext = ent.path().extension().string();
+        if (ext == ".png" || ext == ".bmp" || ext == ".json") {
+            total_managed_bytes += static_cast<std::uint64_t>(ent.file_size());
+        }
+    }
+    EXPECT_TRUE(total_managed_bytes <= 32ull * 1024ull * 1024ull);
+    EXPECT_TRUE(fs::is_directory(inspect_dir));
 }

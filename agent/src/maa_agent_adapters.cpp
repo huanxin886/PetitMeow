@@ -310,6 +310,18 @@ double MaaOcrProvider::now_s() const noexcept {
     return std::chrono::duration<double>(now).count();
 }
 
+OcrProviderStats MaaOcrProvider::stats() const noexcept {
+    OcrProviderStats s{};
+    s.calls = stat_calls_.load(std::memory_order_relaxed);
+    s.l1_hits = stat_l1_hits_.load(std::memory_order_relaxed);
+    s.l2_hits = stat_l2_hits_.load(std::memory_order_relaxed);
+    s.blank_skips = stat_blank_skips_.load(std::memory_order_relaxed);
+    s.l3_calls = stat_l3_calls_.load(std::memory_order_relaxed);
+    s.non_empty = stat_non_empty_.load(std::memory_order_relaxed);
+    s.failures = stat_failures_.load(std::memory_order_relaxed);
+    return s;
+}
+
 std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& frame, const petit::Rect& roi) {
     return recognize(frame, roi, petit::OcrOptions{});
 }
@@ -321,6 +333,7 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
     if (!ctx_ || !tasker_ || frame.empty() || roi.empty()) return out;
     const petit::Rect region = roi.clamped(frame.width(), frame.height());
     if (region.empty()) return out;
+    stat_calls_.fetch_add(1u, std::memory_order_relaxed);
 
     petit::OcrOptions eff_opts = options;
     if (eff_opts.only_rec && !petit::perception::is_ocr_only_rec_enabled_by_env()) {
@@ -334,6 +347,10 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
     if (fp_matches) {
         if (const auto* cached = active_fp->try_hit_ocr_roi_cache(region, /*tolerance_px=*/0, eff_opts);
             cached != nullptr) {
+            stat_l1_hits_.fetch_add(1u, std::memory_order_relaxed);
+            if (!cached->empty()) {
+                stat_non_empty_.fetch_add(1u, std::memory_order_relaxed);
+            }
             return *cached;
         }
     }
@@ -350,6 +367,10 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
         ts_s = now_s();
         if (roi_fp.valid &&
             cross_frame_cache_.lookup(region, frame.width(), frame.height(), roi_fp, ts_s, out, eff_opts)) {
+            stat_l2_hits_.fetch_add(1u, std::memory_order_relaxed);
+            if (!out.empty()) {
+                stat_non_empty_.fetch_add(1u, std::memory_order_relaxed);
+            }
             if (fp_matches) {
                 active_fp->record_external_ocr_roi_result(region, out, eff_opts);
             }
@@ -362,6 +383,7 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
     static constexpr std::uint8_t kOnlyRecMinContrastSpan = 18u;
     if (eff_opts.only_rec && roi_fp.valid &&
         petit::perception::ocr_roi_fingerprint_max_span(roi_fp) < kOnlyRecMinContrastSpan) {
+        stat_blank_skips_.fetch_add(1u, std::memory_order_relaxed);
         if (cross_cache_on) {
             cross_frame_cache_.store(region, frame.width(), frame.height(), roi_fp, out, ts_s, eff_opts);
         }
@@ -372,6 +394,7 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
     }
 
     // 3. L3 穿透调用 MaaFramework PP-OCRv6（严格仅记录静态 tag "ocr"，严禁携带识别文本防 PII 泄漏）。
+    stat_l3_calls_.fetch_add(1u, std::memory_order_relaxed);
     PETIT_OP_SPAN(petit::common::OpCategory::Ocr, "ocr");
     const bool crop_to_roi =
         (region.x > 0 || region.y > 0 || region.w < frame.width() || region.h < frame.height());
@@ -380,14 +403,20 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
     if (crop_to_roi) {
         // 先在 C++ 侧裁出紧凑 BGR24 小图送入 MaaFramework，避免整帧传输与后端重复拷贝/转换。
         const petit::ImageView sub = frame.subview(region);
-        if (sub.empty()) return out;
+        if (sub.empty()) {
+            stat_failures_.fetch_add(1u, std::memory_order_relaxed);
+            return out;
+        }
         bgr_guard = petit::Bgr24View(sub, /*require_contiguous=*/true);
         send_roi = {0, 0, region.w, region.h};
     } else {
         bgr_guard = petit::Bgr24View(frame, /*require_contiguous=*/true);
     }
     MaaImageBuffer* img_buf = make_cv8uc3_buffer(api_, bgr_guard.view());
-    if (!img_buf) return out;
+    if (!img_buf) {
+        stat_failures_.fetch_add(1u, std::memory_order_relaxed);
+        return out;
+    }
 
     petit::JsonValue roi_arr = petit::JsonValue::array();
     roi_arr.push_back(send_roi.x);
@@ -422,11 +451,20 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
     api_.ImageBufferDestroy(img_buf);
 
     // 调用失败或响应 JSON 损坏时严禁写入缓存，避免偶发错误在 TTL 窗口内被错误固化。
-    if (rid == MaaInvalidId) return out;
+    if (rid == MaaInvalidId) {
+        stat_failures_.fetch_add(1u, std::memory_order_relaxed);
+        return out;
+    }
     const std::string detail_json = fetch_reco_detail_json(api_, tasker_, rid);
-    if (detail_json.empty()) return out;
+    if (detail_json.empty()) {
+        stat_failures_.fetch_add(1u, std::memory_order_relaxed);
+        return out;
+    }
     auto parsed = petit::parse_json(detail_json);
-    if (!parsed.ok() || !parsed.value.is_object()) return out;
+    if (!parsed.ok() || !parsed.value.is_object()) {
+        stat_failures_.fetch_add(1u, std::memory_order_relaxed);
+        return out;
+    }
     const auto* arr = parsed.value.find("filtered");
     bool from_all = false;
     if (!arr || !arr->is_array() || arr->as_array().empty()) {
@@ -459,6 +497,10 @@ std::vector<petit::OcrHit> MaaOcrProvider::recognize(const petit::ImageView& fra
     }
     std::stable_sort(out.begin(), out.end(),
                      [](const petit::OcrHit& a, const petit::OcrHit& b) { return a.score > b.score; });
+
+    if (!out.empty()) {
+        stat_non_empty_.fetch_add(1u, std::memory_order_relaxed);
+    }
 
     // 有效识别结果（含合法空结果，用于挂机期无弹窗静默帧短路）统一回填 L2 与 L1 缓存。
     if (cross_cache_on && roi_fp.valid) {

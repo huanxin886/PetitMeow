@@ -176,6 +176,8 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     if (cfg.save_debug_tiles) {
         save_scanned_debug_tiles(ctx, island_dir, sweep_res.value,
                                  use_pr54_flat_grid ? "flat_grid" : sweep_mode);
+    } else {
+        cleanup_stale_debug_tiles(island_dir, &ctx);
     }
 
     std::optional<PlayerArrowHit> center_arrow;

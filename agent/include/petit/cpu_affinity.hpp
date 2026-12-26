@@ -20,6 +20,16 @@ enum class CpuClusterStrategy : std::uint8_t {
     BigTierExcludeLittle = 2,         // 2 档频异构（如 4+4 / 2+6 大+小）：避开最低频小核，选高频性能核
 };
 
+// 将异构分簇策略映射为稳定 ASCII 策略名，供诊断汇总与日志复用。
+[[nodiscard]] constexpr const char* cpu_cluster_strategy_name(CpuClusterStrategy strategy) noexcept {
+    switch (strategy) {
+    case CpuClusterStrategy::None: return "none";
+    case CpuClusterStrategy::MidTierExcludePrimeAndLittle: return "mid_tier";
+    case CpuClusterStrategy::BigTierExcludeLittle: return "big_tier";
+    }
+    return "none";
+}
+
 // 分簇决策结果。
 struct CpuClusterPlan {
     CpuClusterStrategy strategy = CpuClusterStrategy::None;

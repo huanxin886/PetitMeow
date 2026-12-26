@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "petit/common/io/atomic_file.hpp"
+#include "petit/common/text/sha256.hpp"
+#include "petit/common/vision/uid_mask.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/bpp_map_tuning_profile.hpp"
 #include "petit/png_loader.hpp"
@@ -31,6 +33,18 @@ std::string join_layers(const std::vector<std::string>& layers) {
         out += layers[i];
     }
     return out;
+}
+
+// 对 BPP 快照 UID 做带域前缀单向短哈希，严禁在日志中输出明文 UID 或沿用会被脱敏器整段抹除的 "UID=" 键名。
+std::string format_bpp_uid_hash(std::string_view uid) {
+    if (uid.empty()) {
+        return "none";
+    }
+    std::string salted;
+    salted.reserve(4u + uid.size());
+    salted.append("bpp:");
+    salted.append(uid);
+    return petit::common::sha256_hex_lower(salted).substr(0, 8u);
 }
 
 void append_bpp_sidecar_staged(const BppTerrainProbe& bpp,
@@ -78,7 +92,8 @@ bool has_nonempty_user_edits(const UserMapOverrides& ov) noexcept {
 std::string bpp_source_summary(const BppTerrainProbe& probe) {
     if (!probe.available) return "-";
     const auto& snap = probe.fusion.snapshot;
-    return "UID=" + snap.uid + " navmesh=" + snap.navmesh_path.filename().string() +
+    return "uid_hash=" + format_bpp_uid_hash(snap.uid) +
+           " navmesh=" + snap.navmesh_path.filename().string() +
            " source=" +
            (snap.source_root.empty() ? snap.root : snap.source_root).string() +
            " missing=" + join_layers(snap.missing_layers);
@@ -177,13 +192,14 @@ BppTerrainProbe probe_bpp_terrain(TaskContext& ctx,
         }
 
         probe.available = true;
+        const std::string uid_hash = format_bpp_uid_hash(probe.fusion.snapshot.uid);
         char buf[420];
         std::snprintf(buf, sizeof(buf),
-                      "BPP 缓存地形就绪（pkg=%s 候选=%d）：UID=%s map=%s poly=%d grid=%dx%d (gx>=%d,gz>=%d) "
+                      "BPP 缓存地形就绪（pkg=%s 候选=%d）：uid_hash=%s map=%s poly=%d grid=%dx%d (gx>=%d,gz>=%d) "
                       "beach=%d fishing=%d cliff=%d grass=%d missing=%s",
                       matched_pkg.c_str(),
                       std::max(1, static_cast<int>(probe.candidates.size())),
-                      probe.fusion.snapshot.uid.c_str(),
+                      uid_hash.c_str(),
                       matched_key.prefix().c_str(),
                       static_cast<int>(probe.fusion.polygons.size()),
                       probe.fusion.model.cols, probe.fusion.model.rows,
@@ -547,12 +563,13 @@ bool try_align_and_rectify_flat_pano_to_bpp(TaskContext& ctx,
     io_chunk_rect.grid_line_mask = build_chunk_grid_line_mask(
         io_pano.view(), io_chunk_rect.chunk_px, 0.0, 0.0);
 
+    const std::string uid_hash = format_bpp_uid_hash(probe.fusion.snapshot.uid);
     char mbuf[280];
     std::snprintf(mbuf, sizeof(mbuf),
-                  "BPP 16x16 区块晶格逐格锁定完成：map=%s UID=%s score=%.4f IslandIoU=%.3f "
+                  "BPP 16x16 区块晶格逐格锁定完成：map=%s uid_hash=%s score=%.4f IslandIoU=%.3f "
                   "residual=(%d,%d)格 chunks=%dx%d cell_px=%.0f pano=%dx%d",
                   chosen_map.c_str(),
-                  probe.fusion.snapshot.uid.c_str(),
+                  uid_hash.c_str(),
                   best_aligned.alignment_score,
                   best_aligned.iou_island,
                   best_aligned.residual_col_cells,
@@ -613,7 +630,10 @@ Result<bool> commit_visual_island_generation(const std::filesystem::path& island
     std::vector<std::string> stale = {"bpp_terrain_only.json"};
     batch.push_back({"pano_rect.png", std::move(pano_bytes.value), true});
     if (!center_thumb.empty()) {
-        auto thumb_bytes = encode_png_bytes(center_thumb);
+        // 克隆缩略图并涂黑右下角 UID（y>=93.75%，与 NCC 中央 10% 裁边严格不相交），保留调用方原帧不变。
+        Image masked_thumb = Image::from_view(center_thumb);
+        petit::common::mask_bottom_right_uid(masked_thumb);
+        auto thumb_bytes = encode_png_bytes(masked_thumb.view());
         if (!thumb_bytes.ok()) {
             return Result<bool>::failure("编码 center_thumb.png 失败: " + thumb_bytes.error);
         }

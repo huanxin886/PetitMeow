@@ -1,5 +1,6 @@
 #include "petit/model_metrics.hpp"
 
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/json_lite.hpp"
@@ -220,6 +221,7 @@ std::string ModelMetricsRegistry::format_metric_line(const ModelTimingSummary& s
     obj.set("min_ms", round2(s.min_ms));
     obj.set("max_ms", round2(s.max_ms));
     obj.set("total_ms", round2(s.total_ms));
+    common::attach_trace_context_fields(obj);
     return common::ProtocolEmitter::format_metric_json(obj);
 }
 

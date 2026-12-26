@@ -1,6 +1,10 @@
+#include <array>
 #include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -8,13 +12,20 @@
 #include "petit/common/runtime/log.hpp"
 #include "petit/common/runtime/log_context.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/vision/uid_mask.hpp"
+#include "petit/cpu_affinity.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/maa_agent_runtime.hpp"
 #include "petit/maa_api_dispatch.hpp"
+#include "petit/perception/frame_perception.hpp"
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
+#include "petit/perception/onnx/ep_policy.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
+#include "petit/perception/onnx/vision_telemetry_observer.hpp"
 #include "petit/radiant_screenshot.hpp"
 #include "petit/tasks.hpp"
 #include "tasks/task_internal.hpp"
@@ -324,6 +335,7 @@ struct U6MockMaa {
     int ctrl = 2;
     int ctx = 3;
     std::vector<std::uint8_t> img;
+    std::string ocr_json;
 } g_u6_maa;
 
 MaaCtrlId MAA_CALL u6_c4(MaaController*, int32_t, int32_t, int32_t, int32_t) { return 1; }
@@ -348,15 +360,19 @@ void* MAA_CALL u6_ir(const MaaImageBuffer*) { return g_u6_maa.img.empty() ? null
 MaaBool MAA_CALL u6_is(MaaImageBuffer*, void*, int32_t, int32_t, int32_t) { return 1; }
 MaaStringBuffer* MAA_CALL u6_sc2(void) { return reinterpret_cast<MaaStringBuffer*>(&g_u6_maa.ctx); }
 void MAA_CALL u6_sd(MaaStringBuffer*) {}
-MaaBool MAA_CALL u6_se(const MaaStringBuffer*) { return 1; }
-const char* MAA_CALL u6_sg(const MaaStringBuffer*) { return ""; }
-MaaSize MAA_CALL u6_ss(const MaaStringBuffer*) { return 0; }
+MaaBool MAA_CALL u6_se(const MaaStringBuffer*) { return g_u6_maa.ocr_json.empty() ? 1 : 0; }
+const char* MAA_CALL u6_sg(const MaaStringBuffer*) { return g_u6_maa.ocr_json.c_str(); }
+MaaSize MAA_CALL u6_ss(const MaaStringBuffer*) { return g_u6_maa.ocr_json.size(); }
 MaaTasker* MAA_CALL u6_gt(const MaaContext*) { return reinterpret_cast<MaaTasker*>(&g_u6_maa.tasker); }
-MaaRecoId MAA_CALL u6_rc(MaaContext*, const char*, const char*, const MaaImageBuffer*) { return 0; }
+MaaRecoId MAA_CALL u6_rc(MaaContext*, const char*, const char*, const MaaImageBuffer*) {
+    return g_u6_maa.ocr_json.empty() ? 0 : 101;
+}
 MaaController* MAA_CALL u6_gc(const MaaTasker*) { return reinterpret_cast<MaaController*>(&g_u6_maa.ctrl); }
 MaaResource* MAA_CALL u6_gr(const MaaTasker*) { return nullptr; }
 MaaBool MAA_CALL u6_gd(const MaaTasker*, MaaRecoId, MaaStringBuffer*, MaaStringBuffer*,
-                       MaaBool*, MaaRect*, MaaStringBuffer*, MaaImageBuffer*, MaaImageListBuffer*) { return 0; }
+                       MaaBool*, MaaRect*, MaaStringBuffer*, MaaImageBuffer*, MaaImageListBuffer*) {
+    return g_u6_maa.ocr_json.empty() ? 0 : 1;
+}
 MaaTaskId MAA_CALL u6_st(MaaTasker*) { return 1; }
 MaaBool MAA_CALL u6_sp(const MaaTasker*) { return 0; }
 MaaBool MAA_CALL u6_ro(MaaResource*, MaaResOption, MaaOptionValue, MaaOptionValueSize) { return 1; }
@@ -466,7 +482,11 @@ PETIT_TEST(GuardedActionSyncsEnvLogLevelAndTraceIdsEndToEnd) {
 
     // 验证 AgentRuntime::init_from_config 绑定的 Logger sink 对敏感凭据同样脱敏。
     lines.clear();
-    auto restore_logger = make_scope_guard([]() { Logger::instance().clear_sink(); });
+    auto restore_logger = make_scope_guard([]() {
+        Logger::instance().clear_sink();
+        perception::onnx::ModelDiagnostics::instance().clear_emitter();
+        common::clear_managed_runtime_env();
+    });
     rt.init_from_config({}, R"({"PETIT_LOG_LEVEL":"debug"})");
     Logger::instance().log(LogLevel::Debug, "blueprint-snap", "snap_err token=secret_snap_tok_888", true);
     bool saw_redacted_logger = false;
@@ -555,6 +575,300 @@ PETIT_TEST(UidMaskSpecGeometryMultiResolutionAndAlphaChannel) {
         EXPECT_EQ(gray.ptr(1010, 675)[0], 0u);
         EXPECT_EQ(gray.ptr(1009, 675)[0], 77u);
     }
+}
+
+// ---- 6. parse_proc_statm_rss_kib、cpu_cluster_strategy_name 与 action_diag_summary 契约验证 ----
+
+std::vector<std::uint8_t> build_u6_two_class_bpbk() {
+    auto push_le32 = [](std::vector<std::uint8_t>& buf, std::uint32_t v) {
+        buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+    };
+    auto push_le16 = [](std::vector<std::uint8_t>& buf, std::uint16_t v) {
+        buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    };
+    std::vector<std::uint8_t> out;
+    out.insert(out.end(), {'B', 'P', 'B', 'K'});
+    const std::string meta = R"({"template_ids":["t0","t1"],"item_ids":[1,2]})";
+    push_le32(out, 1u);
+    push_le32(out, 2u);
+    push_le32(out, 128u);
+    push_le32(out, static_cast<std::uint32_t>(meta.size()));
+    out.insert(out.end(), meta.begin(), meta.end());
+    for (int cls = 0; cls < 2; ++cls) {
+        for (int d = 0; d < 128; ++d) {
+            push_le16(out, BackpackPrototypeBank::fp32_to_fp16(d == cls ? 1.0f : 0.0f));
+        }
+    }
+    return out;
+}
+
+Image make_u6_backpack_test_frame() {
+    Image img(200, 100, PixelFormat::BGR24);
+    img.fill_bgr(215, 224, 232);
+    for (int y = 26; y < 74; ++y) {
+        for (int x = 26; x < 74; ++x) {
+            img.set_bgr(x, y,
+                        static_cast<std::uint8_t>((x * 7) & 0xFF),
+                        static_cast<std::uint8_t>(30 + (y * 5) % 190),
+                        static_cast<std::uint8_t>(220 - ((x - 26) * 3)));
+        }
+    }
+    return img;
+}
+
+PETIT_TEST(ProcStatmRssParserAndCpuClusterStrategyName) {
+    // 1. cpu_cluster_strategy_name：覆盖全部枚举值及非法值回退，并验证 constexpr 可编译期求值。
+    static_assert(std::string_view(cpu_cluster_strategy_name(CpuClusterStrategy::None)) == "none");
+    static_assert(std::string_view(cpu_cluster_strategy_name(CpuClusterStrategy::MidTierExcludePrimeAndLittle)) ==
+                  "mid_tier");
+    static_assert(std::string_view(cpu_cluster_strategy_name(CpuClusterStrategy::BigTierExcludeLittle)) == "big_tier");
+    EXPECT_EQ(std::string(cpu_cluster_strategy_name(CpuClusterStrategy::None)), "none");
+    EXPECT_EQ(std::string(cpu_cluster_strategy_name(CpuClusterStrategy::MidTierExcludePrimeAndLittle)), "mid_tier");
+    EXPECT_EQ(std::string(cpu_cluster_strategy_name(CpuClusterStrategy::BigTierExcludeLittle)), "big_tier");
+    EXPECT_EQ(std::string(cpu_cluster_strategy_name(static_cast<CpuClusterStrategy>(99))), "none");
+
+    // 2. parse_proc_statm_rss_kib：合法 4KiB/16KiB/512B/0 页与零页大小/畸形/溢出输入。
+    {
+        const auto rss_4k = agent_rt::parse_proc_statm_rss_kib("123456 2500 1000 10 0 800 0\n", 4096u);
+        EXPECT_TRUE(rss_4k.has_value());
+        EXPECT_EQ(*rss_4k, std::uint64_t{10000});
+
+        const auto rss_16k = agent_rt::parse_proc_statm_rss_kib("5000 250 100 0 0 0 0", 16384u);
+        EXPECT_TRUE(rss_16k.has_value());
+        EXPECT_EQ(*rss_16k, std::uint64_t{4000});
+
+        const auto rss_zero = agent_rt::parse_proc_statm_rss_kib("100 0 0 0 0 0 0", 4096u);
+        EXPECT_TRUE(rss_zero.has_value());
+        EXPECT_EQ(*rss_zero, std::uint64_t{0});
+
+        const auto rss_ws = agent_rt::parse_proc_statm_rss_kib("  100\t10 ", 512u);
+        EXPECT_TRUE(rss_ws.has_value());
+        EXPECT_EQ(*rss_ws, std::uint64_t{5});
+    }
+    // 零页大小、畸形格式与整型溢出均返回 std::nullopt。
+    EXPECT_FALSE(agent_rt::parse_proc_statm_rss_kib("100 250 0", 0u).has_value());
+    EXPECT_FALSE(agent_rt::parse_proc_statm_rss_kib("", 4096u).has_value());
+    EXPECT_FALSE(agent_rt::parse_proc_statm_rss_kib("   \t\n ", 4096u).has_value());
+    EXPECT_FALSE(agent_rt::parse_proc_statm_rss_kib("100", 4096u).has_value());
+    EXPECT_FALSE(agent_rt::parse_proc_statm_rss_kib("abc 200", 4096u).has_value());
+    EXPECT_FALSE(agent_rt::parse_proc_statm_rss_kib("100 -5", 4096u).has_value());
+    EXPECT_FALSE(agent_rt::parse_proc_statm_rss_kib("100 200abc", 4096u).has_value());
+    EXPECT_FALSE(agent_rt::parse_proc_statm_rss_kib("100 99999999999999999999999999999", 4096u).has_value());
+    EXPECT_FALSE(agent_rt::parse_proc_statm_rss_kib("100 18446744073709551615", 4096u).has_value());
+
+    // 3. read_process_rss_kib 跨平台行为校验。
+    const auto sampled = agent_rt::read_process_rss_kib();
+#if defined(__linux__) || defined(__ANDROID__)
+    EXPECT_TRUE(sampled.has_value() && *sampled > 0u);
+#else
+    EXPECT_FALSE(sampled.has_value());
+#endif
+}
+
+PETIT_TEST(ActionDiagSummaryTopLevelZeroNumbersNestedDeltasExceptionSafetyAndLeafSkip) {
+    ScopedEnvRestore g_tr("PETIT_TRACE_ID");
+    ScopedEnvRestore g_sp("PETIT_SPAN_ID");
+    ScopedEnvRestore g_ocr_cache("PETIT_OCR_CACHE");
+    set_test_env("PETIT_TRACE_ID", "00112233445566778899aabbccddeeff");
+    set_test_env("PETIT_SPAN_ID", "1122334455667788");
+    set_test_env("PETIT_OCR_CACHE", "1");
+
+    const MaaApiTable api = make_u6_mock_api();
+    g_u6_maa.img.assign(16u * 16u * 3u, 96u);
+    g_u6_maa.ocr_json = R"({"filtered":[{"text":"背包","score":0.98,"box":[1,1,10,10]}]})";
+    auto restore_mock_ocr = make_scope_guard([]() { g_u6_maa.ocr_json.clear(); });
+
+    std::vector<std::string> lines;
+    auto cb = [](const char* line, int, void* ud) {
+        if (line && ud) static_cast<std::vector<std::string>*>(ud)->emplace_back(line);
+    };
+
+    agent_rt::AgentRuntime rt{};
+    rt.api = &api;
+    rt.log_sink = {cb, &lines};
+    auto* fake_ctx = reinterpret_cast<MaaContext*>(&g_u6_maa.ctx);
+
+    // 配置合成背包模型与开启 VisionTelemetryObserver，并预先跑一轮预热计数以验证跨动作饱和差分不串数。
+    BackpackPrototypeBank bp_bank;
+    EXPECT_TRUE(bp_bank.load_bank_bytes(build_u6_two_class_bpbk()).ok());
+    rt.coastal_ai.backpack_item_ai.set_bank(std::move(bp_bank));
+    rt.coastal_ai.backpack_item_ai.set_infer_hook_for_test(
+        [](const float*, std::vector<float>& emb, std::vector<float>& q, std::vector<float>& st, std::string&) -> bool {
+            emb.assign(128u, 0.0f);
+            emb[0] = 1.0f;
+            q = {4.0f, -1.0f, -1.0f, -1.0f, -1.0f};
+            st = {-2.0f, -2.0f, -2.0f, -2.0f};
+            return true;
+        });
+    rt.coastal_ai.registry().telemetry_observer().set_emitter(
+        ProtocolEmitter([](std::string_view) {}));
+    rt.coastal_ai.registry().telemetry_observer().set_enabled(true);
+    auto restore_obs = make_scope_guard([&]() {
+        rt.coastal_ai.registry().telemetry_observer().set_enabled(false);
+        rt.coastal_ai.registry().telemetry_observer().clear_emitter();
+    });
+
+    const Image bp_frame = make_u6_backpack_test_frame();
+    const Rect filled_roi{10, 10, 80, 80};
+    const Rect empty_roi{110, 10, 80, 80};
+    // 动作前预热基线（必须被 run_guarded_action 入口差分扣掉，不得泄漏到本次动作汇报）。
+    EXPECT_TRUE(rt.coastal_ai.backpack_item_ai.classify_crop(bp_frame.view(), filled_roi).has_value());
+    EXPECT_TRUE(rt.coastal_ai.backpack_item_ai.classify_crop(bp_frame.view(), empty_roi).has_value());
+    EXPECT_EQ(rt.coastal_ai.backpack_item_ai.stats().high_count, std::uint64_t{1});
+    EXPECT_EQ(rt.coastal_ai.registry().telemetry_observer().stats(perception::onnx::ModelId::BackpackItem).observed_count,
+              std::uint64_t{1});
+
+    auto extract_diag_and_result = [&](std::vector<JsonValue>& diags_out, int& first_diag_idx, int& first_tr_idx) {
+        diags_out.clear();
+        first_diag_idx = -1;
+        first_tr_idx = -1;
+        for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+            const std::string& l = lines[static_cast<std::size_t>(i)];
+            if (starts_with(l, kPrefixMetric)) {
+                auto p = parse_json(std::string_view(l).substr(kPrefixMetric.size()));
+                if (p.ok() && p.value.is_object()) {
+                    const auto* ev = p.value.find("event");
+                    if (ev && ev->is_string() && ev->as_string() == "action_diag_summary") {
+                        if (first_diag_idx < 0) first_diag_idx = i;
+                        diags_out.push_back(std::move(p.value));
+                    }
+                }
+            } else if (starts_with(l, kPrefixTaskResult) && first_tr_idx < 0) {
+                first_tr_idx = i;
+            }
+        }
+    };
+
+    auto assert_no_top_level_numbers_or_bools = [](const JsonValue& diag) {
+        EXPECT_TRUE(diag.is_object());
+        for (const auto& [k, v] : diag.as_object()) {
+            (void)k;
+            // 生死红线：顶层严禁出现任何数值或布尔字段（仅允许字符串与嵌套子对象），防止污染 Kotlin LiveRunMetrics 计数器。
+            EXPECT_FALSE(v.is_number());
+            EXPECT_FALSE(v.is_bool());
+            EXPECT_TRUE(v.is_string() || v.is_object());
+        }
+    };
+
+    // 场景 1：正常动作（含 OCR L3+L1、背包增量、视觉遥测增量与 trace_id/span_id）。
+    lines.clear();
+    const MaaBool ok1 = agent_rt::run_guarded_action(
+        fake_ctx, "{}", &rt, "PetitAutoCraft", false,
+        [&](TaskContext& ctx, std::string_view) {
+            Image ocr_img(16, 16, PixelFormat::BGR24, 120);
+            perception::FramePerception fp;
+            fp.reset_for_frame(ocr_img.view(), 1u);
+            {
+                perception::onnx::ScopedFramePerception scope(fp);
+                (void)ctx.ocr->recognize(ocr_img.view(), Rect{0, 0, 16, 16}); // L3 + non_empty
+                (void)ctx.ocr->recognize(ocr_img.view(), Rect{0, 0, 16, 16}); // L1 + non_empty
+            }
+            (void)rt.coastal_ai.backpack_item_ai.classify_crop(bp_frame.view(), empty_roi);
+            (void)rt.coastal_ai.backpack_item_ai.classify_crop(bp_frame.view(), filled_roi);
+            return true;
+        },
+        true);
+    EXPECT_EQ(ok1, 1);
+
+    std::vector<JsonValue> diags;
+    int diag_idx = -1, tr_idx = -1;
+    extract_diag_and_result(diags, diag_idx, tr_idx);
+    EXPECT_EQ(diags.size(), std::size_t{1});
+    EXPECT_TRUE(diag_idx >= 0 && tr_idx >= 0 && diag_idx < tr_idx);
+
+    const JsonValue& d1 = diags[0];
+    assert_no_top_level_numbers_or_bools(d1);
+    EXPECT_EQ(d1.find("event")->as_string(), "action_diag_summary");
+    EXPECT_EQ(d1.find("schema")->as_string(), "action_diag_v1");
+    EXPECT_EQ(d1.find("task")->as_string(), "PetitAutoCraft");
+    EXPECT_EQ(d1.find("action")->as_string(), "PetitAutoCraft");
+    EXPECT_EQ(d1.find("trace_id")->as_string(), "00112233445566778899aabbccddeeff");
+    EXPECT_EQ(d1.find("span_id")->as_string(), "1122334455667788");
+
+    const auto* cpu_obj = d1.find("cpu");
+    EXPECT_TRUE(cpu_obj != nullptr && cpu_obj->is_object());
+    EXPECT_TRUE(cpu_obj->find("strategy") != nullptr && cpu_obj->find("strategy")->is_string());
+    EXPECT_TRUE(cpu_obj->find("cores") != nullptr && cpu_obj->find("cores")->as_int() >= 1);
+    EXPECT_TRUE(cpu_obj->find("big_cores") != nullptr && cpu_obj->find("big_cores")->as_int() >= 0);
+
+    const auto* ocr_obj = d1.find("ocr");
+    EXPECT_TRUE(ocr_obj != nullptr && ocr_obj->is_object());
+    EXPECT_EQ(ocr_obj->find("calls")->as_int(), 2);
+    EXPECT_EQ(ocr_obj->find("l1_hits")->as_int(), 1);
+    EXPECT_EQ(ocr_obj->find("l2_hits")->as_int(), 0);
+    EXPECT_EQ(ocr_obj->find("blank_skips")->as_int(), 0);
+    EXPECT_EQ(ocr_obj->find("l3_calls")->as_int(), 1);
+    EXPECT_EQ(ocr_obj->find("non_empty")->as_int(), 2);
+    EXPECT_EQ(ocr_obj->find("failures")->as_int(), 0);
+
+    // 背包统计必须仅反映本动作增量（empty=1, high=1，扣除了动作前基线）。
+    const auto* bp_obj = d1.find("backpack");
+    EXPECT_TRUE(bp_obj != nullptr && bp_obj->is_object());
+    EXPECT_EQ(bp_obj->find("empty")->as_int(), 1);
+    EXPECT_EQ(bp_obj->find("high")->as_int(), 1);
+    EXPECT_EQ(bp_obj->find("uncertain")->as_int(), 0);
+    EXPECT_EQ(bp_obj->find("failures")->as_int(), 0);
+    EXPECT_EQ(bp_obj->find("circuit_open_trips")->as_int(), 0);
+    EXPECT_NEAR(bp_obj->find("mean_margin")->as_double(), 1.0, 1e-3);
+    EXPECT_FALSE(bp_obj->find("circuit_open")->as_bool(true));
+
+    // vision_telemetry 仅列有非零增量的模型（backpack_item observed=1），无跨动作串数。
+    const auto* vt_obj = d1.find("vision_telemetry");
+    EXPECT_TRUE(vt_obj != nullptr && vt_obj->is_object());
+    EXPECT_EQ(vt_obj->as_object().size(), std::size_t{1});
+    const auto* vt_bp = vt_obj->find("backpack_item");
+    EXPECT_TRUE(vt_bp != nullptr && vt_bp->is_object());
+    EXPECT_EQ(vt_bp->find("observed")->as_int(), 1);
+
+    // 场景 2：内层业务主动发射 TASK_RESULT -> 幂等守卫确保至多发射 1 次且严格先于 TASK_RESULT，且无增量时省略 ocr/backpack/vision_telemetry。
+    lines.clear();
+    const MaaBool ok2 = agent_rt::run_guarded_action(
+        fake_ctx, "{}", &rt, "PetitClaimMail", false,
+        [](TaskContext& ctx, std::string_view) {
+            ctx.emit_task_result(R"({"action":"PetitClaimMail","ok":true,"outcome":"SUCCEEDED"})");
+            return true;
+        },
+        true);
+    EXPECT_EQ(ok2, 1);
+    extract_diag_and_result(diags, diag_idx, tr_idx);
+    EXPECT_EQ(diags.size(), std::size_t{1});
+    EXPECT_TRUE(diag_idx >= 0 && tr_idx >= 0 && diag_idx < tr_idx);
+    assert_no_top_level_numbers_or_bools(diags[0]);
+    EXPECT_TRUE(diags[0].find("ocr") == nullptr);
+    EXPECT_TRUE(diags[0].find("backpack") == nullptr);
+    EXPECT_TRUE(diags[0].find("vision_telemetry") == nullptr);
+
+    // 场景 3：异常栈展开防 UAF 验证——先执行 1 次 OCR 再 throw，catch 路径必须安全读取 RAII 快照且先于 TASK_RESULT 发射。
+    lines.clear();
+    const MaaBool ok3 = agent_rt::run_guarded_action(
+        fake_ctx, "{}", &rt, "PetitAutoCraft", false,
+        [](TaskContext& ctx, std::string_view) -> bool {
+            Image ocr_img(16, 16, PixelFormat::BGR24, 150);
+            (void)ctx.ocr->recognize(ocr_img.view(), Rect{0, 0, 16, 16});
+            throw std::runtime_error("action_diag_exception_probe");
+        },
+        true);
+    EXPECT_EQ(ok3, 0);
+    extract_diag_and_result(diags, diag_idx, tr_idx);
+    EXPECT_EQ(diags.size(), std::size_t{1});
+    EXPECT_TRUE(diag_idx >= 0 && tr_idx >= 0 && diag_idx < tr_idx);
+    assert_no_top_level_numbers_or_bools(diags[0]);
+    EXPECT_TRUE(diags[0].find("ocr") != nullptr && diags[0].find("ocr")->find("calls")->as_int() == 1);
+
+    // 场景 4：is_leaf_action == true 时必须跳过 action_diag_summary。
+    lines.clear();
+    const MaaBool ok4 = agent_rt::run_guarded_action(
+        fake_ctx, "{}", &rt, "PetitAutoCraft", false,
+        [](TaskContext&, std::string_view) { return true; },
+        /*emit_generic_ack=*/true,
+        /*is_leaf_action=*/true);
+    EXPECT_EQ(ok4, 1);
+    extract_diag_and_result(diags, diag_idx, tr_idx);
+    EXPECT_TRUE(diags.empty());
 }
 
 } // namespace

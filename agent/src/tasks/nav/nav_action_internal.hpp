@@ -50,6 +50,11 @@ void save_scanned_debug_tiles(TaskContext& ctx,
                               const detail::SweepCaptureResult& sweep,
                               std::string_view sweep_mode);
 
+// 当 save_debug_tiles=false 时安全清理 <island_dir>/debug_tiles/ 下残留的 .png/.json 普通文件
+// （永不删除父目录、跳过符号链接与子目录、绝不触碰 overrides/）。
+void cleanup_stale_debug_tiles(const std::filesystem::path& island_dir,
+                               TaskContext* ctx = nullptr);
+
 BppTerrainProbe probe_bpp_terrain(TaskContext& ctx,
                                   const std::filesystem::path& pi_root,
                                   const std::filesystem::path& game_cache_root,

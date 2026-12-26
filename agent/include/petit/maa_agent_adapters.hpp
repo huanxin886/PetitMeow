@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <functional>
 #include <string_view>
 #include <vector>
@@ -90,6 +92,17 @@ private:
     double last_stale_now_s_ = 0.0;
 };
 
+// 单次 ActionSession 周期内 MaaOcrProvider 零锁命中与穿透统计。
+struct OcrProviderStats {
+    std::uint64_t calls = 0;
+    std::uint64_t l1_hits = 0;
+    std::uint64_t l2_hits = 0;
+    std::uint64_t blank_skips = 0;
+    std::uint64_t l3_calls = 0;
+    std::uint64_t non_empty = 0;
+    std::uint64_t failures = 0;
+};
+
 class MaaOcrProvider final : public petit::IOcrProvider {
 public:
     using ClockFn = double (*)(void*) noexcept;
@@ -112,6 +125,7 @@ public:
     [[nodiscard]] petit::perception::OcrRoiCacheStats cross_frame_cache_stats() const noexcept {
         return cross_frame_cache_.stats();
     }
+    [[nodiscard]] OcrProviderStats stats() const noexcept;
 
 private:
     [[nodiscard]] double now_s() const noexcept;
@@ -122,6 +136,13 @@ private:
     petit::perception::OcrRoiFingerprintCache cross_frame_cache_;
     ClockFn clock_fn_ = nullptr;
     void* clock_ctx_ = nullptr;
+    mutable std::atomic<std::uint64_t> stat_calls_{0};
+    mutable std::atomic<std::uint64_t> stat_l1_hits_{0};
+    mutable std::atomic<std::uint64_t> stat_l2_hits_{0};
+    mutable std::atomic<std::uint64_t> stat_blank_skips_{0};
+    mutable std::atomic<std::uint64_t> stat_l3_calls_{0};
+    mutable std::atomic<std::uint64_t> stat_non_empty_{0};
+    mutable std::atomic<std::uint64_t> stat_failures_{0};
 };
 
 } // namespace petit::agent_rt

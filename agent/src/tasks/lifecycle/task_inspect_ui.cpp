@@ -9,9 +9,12 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/common/io/atomic_file.hpp"
+#include "petit/common/io/dir_quota.hpp"
+#include "petit/common/vision/uid_mask.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/island_cache.hpp"
 #include "petit/water_vision.hpp"
 
 namespace petit {
@@ -32,7 +35,7 @@ std::string sanitize_tag(std::string_view tag) {
 
 } // namespace
 
-// ---- PetitInspectUI（导出 BMP 诊断图 + OCR JSON 报告至 debug/inspect/，归位至 lifecycle 域） ----
+// ---- PetitInspectUI（导出脱敏 PNG 诊断图 + OCR JSON 报告至 debug/inspect/，归位至 lifecycle 域） ----
 
 InspectUiConfig InspectUiConfig::from_json(std::string_view json_text) {
     InspectUiConfig cfg{};
@@ -71,10 +74,13 @@ InspectUiResult run_inspect_ui(TaskContext& ctx, const InspectUiConfig& cfg) {
     std::filesystem::create_directories(dir, ec);
 
     const std::string stem = "inspect_" + tag + "_" + std::to_string(stamp);
-    res.image_path = dir / (stem + ".bmp");
+    res.image_path = dir / (stem + ".png");
     res.report_path = dir / (stem + ".json");
 
-    auto saved = save_bmp_file(res.image_path, fv);
+    // 仅克隆副本涂黑右下角 UID 写盘，保留原 fv 供后续光照/分割/OCR 无回归分析。
+    Image masked = Image::from_view(fv);
+    common::mask_bottom_right_uid(masked);
+    auto saved = nav::save_png_file(res.image_path, masked.view());
     if (!saved.ok()) {
         res.message = saved.error;
         return res;
@@ -132,6 +138,15 @@ InspectUiResult run_inspect_ui(TaskContext& ctx, const InspectUiConfig& cfg) {
                       (write_err.empty() ? "" : (" (" + write_err + ")"));
         return res;
     }
+
+    // 写盘后执行单层目录配额裁剪（顺带回收历史升级遗留 .bmp），保护本次落盘的图与报告。
+    common::DirQuotaOptions quota{};
+    quota.max_files = 60u;
+    quota.max_total_bytes = 32ull * 1024ull * 1024ull;
+    quota.max_age_sec = 7ll * 86400ll;
+    quota.allowed_suffixes = {".png", ".bmp", ".json"};
+    quota.protected_paths = {res.image_path, res.report_path};
+    (void)common::prune_directory_quota(dir, quota);
 
     res.ok = true;
     res.message = "已保存 UI 诊断图与 OCR 报告: " + res.report_path.string();

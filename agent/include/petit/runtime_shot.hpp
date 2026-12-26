@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -39,19 +40,30 @@ std::string format_structured_shot_tag(std::string_view model_id, std::string_vi
 class RuntimeShotThrottle {
 public:
     static constexpr double kDefaultWindowS = 5.0;
+    static constexpr std::size_t kDefaultMaxEntries = 256;
 
-    explicit RuntimeShotThrottle(double window_s = kDefaultWindowS) noexcept;
+    /// max_entries == 0 时回退至 kDefaultMaxEntries，保证运行期节流表始终有界。
+    explicit RuntimeShotThrottle(double window_s = kDefaultWindowS,
+                                 std::size_t max_entries = kDefaultMaxEntries) noexcept;
 
     /// 判断 (kind, tag) 在当前时刻 now_s 是否放行；放行时记录本次时间戳。
     bool allow(RuntimeShotKind kind, std::string_view tag, double now_s);
+
+    /// 按原始事件名 + tag 判断是否放行；已知 11 类事件与别名自动归一至对应 RuntimeShotKind 桶。
+    bool allow(std::string_view event, std::string_view tag, double now_s);
 
     /// 清空全部节流记录（用于新一轮任务启动或测试复位）。
     void reset();
 
     double window_s() const noexcept { return window_s_; }
+    std::size_t max_entries() const noexcept { return max_entries_; }
+    std::size_t size() const noexcept { return last_emit_s_.size(); }
 
 private:
+    bool allow_key(const std::string& key, double now_s);
+
     double window_s_;
+    std::size_t max_entries_;
     std::unordered_map<std::string, double> last_emit_s_;
 };
 

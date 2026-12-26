@@ -110,6 +110,7 @@ petit_apply_android_release_lto(petit_json_lite)
 # L0 通用基础设施静态库：仅依赖 petit_json_lite 与标准库，严禁依赖 petit_perception / petit_services / petit_tasks 或上层业务头。
 add_library(petit_common STATIC
     src/common/io/atomic_file.cpp
+    src/common/io/dir_quota.cpp
     src/common/io/npy_reader.cpp
     src/common/text/sha256.cpp
     src/common/text/zh_text.cpp

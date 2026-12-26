@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <iterator>
 #include <string>
 
+#include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/common/text/ascii_str.hpp"
 
@@ -120,29 +122,53 @@ std::string format_structured_shot_tag(std::string_view model_id, std::string_vi
     return sanitize_tag_token("model:" + clean_model + "|reason:" + clean_reason, "model:unknown|reason:hard");
 }
 
-RuntimeShotThrottle::RuntimeShotThrottle(double window_s) noexcept
-    : window_s_(window_s > 0.0 ? window_s : 0.0) {}
+RuntimeShotThrottle::RuntimeShotThrottle(double window_s, std::size_t max_entries) noexcept
+    : window_s_(window_s > 0.0 ? window_s : 0.0),
+      max_entries_(max_entries == 0u ? kDefaultMaxEntries : max_entries) {}
+
+bool RuntimeShotThrottle::allow_key(const std::string& key, double now_s) {
+    const auto it = last_emit_s_.find(key);
+    if (it != last_emit_s_.end()) {
+        if (window_s_ > 0.0) {
+            const double delta = now_s - it->second;
+            // 时钟回拨（delta < 0）时不误卡死节流器，按新基线放行并更新时间戳
+            if (delta >= 0.0 && delta < window_s_) {
+                return false;
+            }
+        }
+        it->second = now_s;
+        return true;
+    }
+    // 仅在新键插入即将突破上限时淘汰最旧时间戳条目（同时间戳按 key 字典序破平，确保跨 STL 实现行为确定）。
+    while (last_emit_s_.size() >= max_entries_) {
+        auto oldest = last_emit_s_.begin();
+        for (auto cur = std::next(oldest); cur != last_emit_s_.end(); ++cur) {
+            if (cur->second < oldest->second ||
+                (cur->second == oldest->second && cur->first < oldest->first)) {
+                oldest = cur;
+            }
+        }
+        last_emit_s_.erase(oldest);
+    }
+    last_emit_s_.emplace(key, now_s);
+    return true;
+}
 
 bool RuntimeShotThrottle::allow(RuntimeShotKind kind, std::string_view tag, double now_s) {
     if (!std::isfinite(now_s)) return false;
     const std::string kind_name = runtime_shot_kind_name(kind);
     const std::string clean_tag = sanitize_tag_token(tag, kind_name);
-    const std::string key = kind_name + "|" + clean_tag;
+    return allow_key(kind_name + "|" + clean_tag, now_s);
+}
 
-    if (window_s_ <= 0.0) {
-        last_emit_s_[key] = now_s;
-        return true;
+bool RuntimeShotThrottle::allow(std::string_view event, std::string_view tag, double now_s) {
+    if (!std::isfinite(now_s)) return false;
+    if (const auto parsed = parse_runtime_shot_kind(event); parsed.has_value()) {
+        return allow(*parsed, tag, now_s);
     }
-    const auto it = last_emit_s_.find(key);
-    if (it != last_emit_s_.end()) {
-        const double delta = now_s - it->second;
-        // 时钟回拨（delta < 0）时不误卡死节流器，按新基线放行并更新时间戳
-        if (delta >= 0.0 && delta < window_s_) {
-            return false;
-        }
-    }
-    last_emit_s_[key] = now_s;
-    return true;
+    const std::string clean_event = sanitize_token(normalize_ascii_lower(event), "event");
+    const std::string clean_tag = sanitize_tag_token(tag, clean_event);
+    return allow_key(clean_event + "|" + clean_tag, now_s);
 }
 
 void RuntimeShotThrottle::reset() {
@@ -164,6 +190,7 @@ std::string format_runtime_shot_line(RuntimeShotKind kind,
     if (meta != nullptr && meta->is_object()) {
         obj.set("meta", common::sanitize_telemetry_json(*meta));
     }
+    common::attach_trace_context_fields(obj);
     return std::string(common::kPrefixShot) + obj.dump();
 }
 
