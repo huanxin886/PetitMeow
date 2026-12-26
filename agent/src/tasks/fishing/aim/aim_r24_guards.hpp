@@ -951,16 +951,16 @@ inline constexpr double kAimTransientTouchDownBackoffS = 0.12;
     return !reticle_ever_seen && !has_v037_origin && !has_prev_bobber;
 }
 
-// 起手红球拉杆挽救失败后抬指前归心守卫（Shift Left 纯函数，Run 138 r=67 / Run 139 r=169 / Run 141 r=87,184 实证）：
-// already_invalid && skip_drag_to_cancel 时若摇杆已被挽救斜坡拉偏至水面方向（had_stick_displaced=true），
-// 直接在偏心处 touchUp 会被游戏按有效水面抛竿落水白烧 3.07s 轮询+收竿；
-// 抬指前先 2 步 (24ms) 平滑归回 cast_pt 中心红球态再松手，零落水直接压缩至 ~580ms。
-[[nodiscard]] inline bool should_recenter_stick_before_red_knob_up(
-    bool already_invalid,
-    bool skip_drag_to_cancel,
-    bool had_stick_displaced,
-    bool should_stop) noexcept {
-    return already_invalid && skip_drag_to_cancel && had_stick_displaced && !should_stop;
+// 干岸取消包络扫红右缘去重守卫（Shift Left 纯函数，Run 141/142 实证）：
+// 保水左侧时右缘仅剩 +131px 行程，若前序主拖与备选拖已连续 >=2 次顶在右缘 (drag_x1) 仍未变红，
+// 包络扫红 (0.65x/1.35x) 再次被截断到同一右缘毫无收益，直接跳过避免白烧 600ms+ 额外失败轮询。
+[[nodiscard]] inline bool should_skip_redundant_right_edge_cancel_bracket(
+    int bracket_x,
+    int drag_x1,
+    double scale,
+    int right_edge_fail_count) noexcept {
+    const int margin = static_cast<int>(std::lround(12.0 * std::max(0.25, scale)));
+    return right_edge_fail_count >= 2 && bracket_x >= drag_x1 - margin;
 }
 
 } // namespace petit

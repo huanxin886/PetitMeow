@@ -145,11 +145,13 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         const int ty = std::clamp(static_cast<int>(std::lround(raw_ty)), drag_y0, drag_y1);
                         const double ach_delta_720 = ((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s;
                         if (ach_delta_720 < 60.0) continue;
+                        const bool bridge_clipped =
+                            (std::hypot(raw_tx - static_cast<double>(tx), raw_ty - static_cast<double>(ty)) / s) > 35.0;
                         const double bridge_pen =
-                            (ach_delta_720 * k_est < dry_dist + 20.0) ? 180.0 : 35.0;
+                            (ach_delta_720 * k_est < dry_dist + 20.0) ? 180.0 : (bridge_clipped ? 95.0 : 35.0);
                         cands.push_back(CancelRayCand{dry_dist + bridge_pen + (i == 0 ? -10.0 : 15.0),
                                                       cand_ang, Point{tx, ty}, i,
-                                                      ach_delta_720 * k_est >= dry_dist + 20.0});
+                                                      !bridge_clipped && (ach_delta_720 * k_est >= dry_dist + 20.0)});
                         continue;
                     }
                     const double req_abs_r = std::clamp((dry_dist + 160.0) / k_est, 285.0, 390.0);
@@ -308,14 +310,20 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         appended_verified_reachable_extra = true;
                     }
                 }
-                for (std::size_t idx = 1; idx < cands.size(); ++idx) {
-                    const double ang_diff =
-                        std::abs(std::remainder(cands[idx].ang - cands.front().ang, 2.0 * kPi));
-                    if (ang_diff >= 0.75) {
-                        const std::size_t before_sz = extra_cancel_pts.size();
-                        try_append_extra(cands[idx].pt, 70.0);
-                        if (extra_cancel_pts.size() > before_sz && cands[idx].reaches_dry) {
-                            appended_verified_reachable_extra = true;
+                // Run 142 实证：两遍筛选优先排入未截断可达干岸 (reaches_dry=true)，
+                // 严防两条右缘截断不可达近岸射线凭低 dry_dist 占满 2 个槽位，把真实可达的对岸/上岸干地挤出队列。
+                for (int pass = 0; pass < 2; ++pass) {
+                    const bool want_reachable = (pass == 0);
+                    for (std::size_t idx = 1; idx < cands.size(); ++idx) {
+                        if (cands[idx].reaches_dry != want_reachable) continue;
+                        const double ang_diff =
+                            std::abs(std::remainder(cands[idx].ang - cands.front().ang, 2.0 * kPi));
+                        if (ang_diff >= 0.75) {
+                            const std::size_t before_sz = extra_cancel_pts.size();
+                            try_append_extra(cands[idx].pt, 70.0);
+                            if (extra_cancel_pts.size() > before_sz && cands[idx].reaches_dry) {
+                                appended_verified_reachable_extra = true;
+                            }
                         }
                     }
                 }
@@ -490,13 +498,22 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
     };
 
     if (!skip_drag_to_cancel) {
+        int right_edge_fail_count = 0;
+        const int right_edge_margin = static_cast<int>(std::lround(12.0 * s));
+        auto track_edge_fail = [&](const Point& pt) {
+            if (!cancel_red_confirmed && pt.x >= drag_x1 - right_edge_margin) {
+                ++right_edge_fail_count;
+            }
+        };
         drag_ok = drag_and_confirm_red(cancel_pt);
+        track_edge_fail(cancel_pt);
         for (const Point& alt_pt : extra_cancel_pts) {
             if (!dynamic_dry_shore_cancel || !drag_ok || cancel_red_confirmed || ctx.should_stop()) {
                 break;
             }
             ++fallback_drag_count;
             drag_ok = drag_and_confirm_red(alt_pt);
+            track_edge_fail(alt_pt);
         }
         // Run 127/128/132 实机验证终极防落水收竿：保持 {0.65, 1.35} 双向短距包络扫红（Run 128 将 red_ok=0 从 6 次压至 1 次）；
         // 严禁收紧 poll>=2 或砍掉 1.35x / 抬高至 320px（Run 129/131/132 证实会导致 red_ok=0 反弹至 3–6 次、每次烧 3.6s）。
@@ -518,38 +535,18 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                                static_cast<double>(bracket_pt.y - cur_ay)) < 28.0 * s) {
                     continue;
                 }
+                if (should_skip_redundant_right_edge_cancel_bracket(
+                        bracket_pt.x, drag_x1, s, right_edge_fail_count)) {
+                    continue;
+                }
                 ++fallback_drag_count;
                 drag_ok = drag_and_confirm_red(bracket_pt);
+                track_edge_fail(bracket_pt);
             }
         }
     }
 
     const bool had_stick_displaced = std::hypot(stick_x, stick_y) >= 1.0;
-    if (should_recenter_stick_before_red_knob_up(
-            already_invalid, skip_drag_to_cancel, had_stick_displaced, ctx.should_stop())) {
-        const int sx = cur_ax;
-        const int sy = cur_ay;
-        for (int step = 1; step <= 2 && !ctx.should_stop(); ++step) {
-            const double frac = static_cast<double>(step) / 2.0;
-            const int mx = static_cast<int>(
-                std::lround(static_cast<double>(sx) + static_cast<double>(cast_pt.x - sx) * frac));
-            const int my = static_cast<int>(
-                std::lround(static_cast<double>(sy) + static_cast<double>(cast_pt.y - sy) * frac));
-            if (!ctx.touch->move(0, mx, my)) {
-                break;
-            }
-            cur_ax = mx;
-            cur_ay = my;
-            stick_x = static_cast<double>(cur_ax - cast_pt.x) / s;
-            stick_y = static_cast<double>(cur_ay - cast_pt.y) / s;
-            if (step < 2) {
-                ctx.clock->sleep_s(0.012);
-            }
-        }
-        if (!ctx.should_stop()) {
-            ctx.clock->sleep_s(0.012);
-        }
-    }
 
     const double up_ts = ctx.clock->now_s();
     if (!ctx.touch->up(0)) {
