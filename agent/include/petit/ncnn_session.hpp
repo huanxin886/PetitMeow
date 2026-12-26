@@ -73,6 +73,7 @@ public:
 
     void reset() noexcept;
     [[nodiscard]] bool loaded() const noexcept;
+    [[nodiscard]] bool fp16_enabled() const noexcept;
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept { return ActiveExecutionProvider::Ncnn; }
     [[nodiscard]] int intra_threads() const noexcept;
     [[nodiscard]] std::string model_name() const;

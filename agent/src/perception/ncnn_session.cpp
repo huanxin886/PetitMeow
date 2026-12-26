@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/cpu_affinity.hpp"
 #include "petit/model_metrics.hpp"
 
 #ifndef _WIN32
@@ -628,6 +629,7 @@ struct NcnnSession::Impl {
     const NcnnCApiTable* api = nullptr;
     ncnn_net_t net = nullptr;
     int intra_threads = 1;
+    bool fp16_active = false;
     std::string model_name;
     std::vector<std::string> input_names;
     std::vector<std::string> output_names;
@@ -648,6 +650,7 @@ struct NcnnSession::Impl {
         net = nullptr;
         api = nullptr;
         intra_threads = 1;
+        fp16_active = false;
         model_name.clear();
         input_names.clear();
         output_names.clear();
@@ -715,6 +718,11 @@ bool NcnnSession::loaded() const noexcept {
     return loaded_flag_.load(std::memory_order_acquire);
 }
 
+bool NcnnSession::fp16_enabled() const noexcept {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return impl_ && impl_->net != nullptr && impl_->fp16_active;
+}
+
 int NcnnSession::intra_threads() const noexcept {
     std::lock_guard<std::mutex> lk(mutex_);
     return (impl_ && impl_->net != nullptr) ? impl_->intra_threads : 0;
@@ -780,87 +788,7 @@ Result<void> NcnnSession::load_result(const std::filesystem::path& param_path,
     const NcnnCApiTable& api = rt.impl_->api;
     const int safe_threads = std::max(1, intra_threads);
 
-    OptionGuard opt(&api, api.option_create());
-    if (opt.get() == nullptr) {
-        return Result<void>::failure(ErrorCode::ModelLoadFailed, "ncnn_option_create failed");
-    }
-
-    // 纯 CPU 配置：禁用 Vulkan 杜绝移动端 GPU 驱动兼容风险；启用 packing 与局部内存池降碎片。
-    api.option_set_num_threads(opt.get(), safe_threads);
-    api.option_set_use_vulkan_compute(opt.get(), 0);
-    api.option_set_use_packing_layout(opt.get(), 1);
-    api.option_set_use_local_pool_allocator(opt.get(), 1);
-
-#if defined(__aarch64__) || defined(_M_ARM64)
-    api.option_set_use_fp16_packed(opt.get(), 1);
-    api.option_set_use_fp16_storage(opt.get(), 1);
-    api.option_set_use_fp16_arithmetic(opt.get(), 1);
-    api.option_set_use_int8_packed(opt.get(), 1);
-    api.option_set_use_int8_storage(opt.get(), 1);
-    api.option_set_use_int8_arithmetic(opt.get(), 1);
-#else
-    // x86_64 等模拟器/非 ARM64 架构关闭激进 fp16/int8 路径，防止老模拟器指令集饱和与精度异常。
-    api.option_set_use_fp16_packed(opt.get(), 0);
-    api.option_set_use_fp16_storage(opt.get(), 0);
-    api.option_set_use_fp16_arithmetic(opt.get(), 0);
-    api.option_set_use_int8_packed(opt.get(), 0);
-    api.option_set_use_int8_storage(opt.get(), 0);
-    api.option_set_use_int8_arithmetic(opt.get(), 0);
-#endif
-
-    NetGuard net(&api, api.net_create());
-    if (net.get() == nullptr) {
-        return Result<void>::failure(ErrorCode::ModelLoadFailed, "ncnn_net_create failed");
-    }
-    // 必须在 load_param / load_model 之前设置 Option，否则权重打包与量化内核选项不生效。
-    api.net_set_option(net.get(), opt.get());
-
-    const std::string param_u8 = path_to_utf8_string(param_path);
-    const std::string bin_u8 = path_to_utf8_string(bin_path);
-    if (const int rc = api.net_load_param(net.get(), param_u8.c_str()); rc != 0) {
-        return Result<void>::failure(ErrorCode::ModelLoadFailed,
-                                     "ncnn_net_load_param failed (rc=" + std::to_string(rc) + ")");
-    }
-    if (const int rc = api.net_load_model(net.get(), bin_u8.c_str()); rc != 0) {
-        return Result<void>::failure(ErrorCode::ModelLoadFailed,
-                                     "ncnn_net_load_model failed (rc=" + std::to_string(rc) + ")");
-    }
-
-    const int in_cnt = api.net_get_input_count(net.get());
-    const int out_cnt = api.net_get_output_count(net.get());
-    if (in_cnt <= 0 || out_cnt <= 0) {
-        return Result<void>::failure(ErrorCode::ModelLoadFailed,
-                                     "ncnn model has empty input/output blobs (in=" + std::to_string(in_cnt) +
-                                         ", out=" + std::to_string(out_cnt) + ")");
-    }
-
-    std::vector<std::string> in_names;
-    std::vector<int> in_indexes;
-    in_names.reserve(static_cast<std::size_t>(in_cnt));
-    for (int i = 0; i < in_cnt; ++i) {
-        const char* nm = api.net_get_input_name(net.get(), i);
-        in_names.emplace_back(nm != nullptr ? nm : "");
-        if (api.net_get_input_index != nullptr) {
-            in_indexes.push_back(api.net_get_input_index(net.get(), i));
-        }
-    }
-
-    std::vector<std::string> out_names;
-    std::vector<int> out_indexes;
-    out_names.reserve(static_cast<std::size_t>(out_cnt));
-    for (int i = 0; i < out_cnt; ++i) {
-        const char* nm = api.net_get_output_name(net.get(), i);
-        out_names.emplace_back(nm != nullptr ? nm : "");
-        if (api.net_get_output_index != nullptr) {
-            out_indexes.push_back(api.net_get_output_index(net.get(), i));
-        }
-    }
-
-    if (in_names[0].empty() || out_names[0].empty()) {
-        return Result<void>::failure(ErrorCode::ModelLoadFailed, "ncnn model primary input/output name is empty");
-    }
-
-    // 加载后轻量自检探针：优先尊重 .param 真实静态 Input 尺寸，仅在 .param 未声明时回退调用方期望尺寸或 32x32x3。
+    // 预计算轻量自检探针尺寸：优先尊重 .param 真实静态 Input 尺寸，未声明时使用调用方期望尺寸或 32x32x3。
     int eff_w = 0;
     int eff_h = 0;
     int eff_c = (probe_c > 0 && probe_c <= 16) ? probe_c : 3;
@@ -888,27 +816,148 @@ Result<void> NcnnSession::load_result(const std::filesystem::path& param_path,
         return Result<void>::failure(ErrorCode::ModelShapeMismatch, "ncnn probe input dims invalid");
     }
 
+    const std::string param_u8 = path_to_utf8_string(param_path);
+    const std::string bin_u8 = path_to_utf8_string(bin_path);
     std::vector<float> probe_in(probe_total, 0.5f);
-    std::vector<float> probe_out;
-    std::vector<int64_t> probe_out_shape;
-    const int in_idx0 = in_indexes.empty() ? -1 : in_indexes[0];
-    const int out_idx0 = out_indexes.empty() ? -1 : out_indexes[0];
-    auto probe_res = run_ncnn_net_once(api, net.get(), in_names[0], in_idx0, out_names[0], out_idx0,
-                                       probe_in.data(), eff_w, eff_h, eff_c,
-                                       probe_out, probe_out_shape, kMaxProbeOutputElements);
-    if (!probe_res.ok()) {
-        return Result<void>::failure(ErrorCode::ModelLoadFailed,
-                                     "ncnn self-probe inference failed: " + probe_res.error);
-    }
-    if (probe_out.empty() || probe_out_shape.empty()) {
-        return Result<void>::failure(ErrorCode::ModelShapeMismatch, "ncnn self-probe produced empty output");
-    }
-    for (float v : probe_out) {
-        if (!std::isfinite(v)) {
-            return Result<void>::failure(ErrorCode::ModelInferFailed,
-                                         "ncnn self-probe output contains NaN/Inf");
+
+    NetGuard built_net(&api, nullptr);
+    bool built_fp16_active = false;
+    std::vector<std::string> built_in_names;
+    std::vector<std::string> built_out_names;
+    std::vector<int> built_in_indexes;
+    std::vector<int> built_out_indexes;
+    std::vector<int64_t> built_out_shape;
+
+    auto try_build_and_probe = [&](bool enable_fp16) -> Result<void> {
+        OptionGuard opt(&api, api.option_create());
+        if (opt.get() == nullptr) {
+            return Result<void>::failure(ErrorCode::ModelLoadFailed, "ncnn_option_create failed");
+        }
+
+        // 纯 CPU 配置：禁用 Vulkan 杜绝移动端 GPU 驱动兼容风险；启用 packing 与局部内存池降碎片。
+        api.option_set_num_threads(opt.get(), safe_threads);
+        api.option_set_use_vulkan_compute(opt.get(), 0);
+        api.option_set_use_packing_layout(opt.get(), 1);
+        api.option_set_use_local_pool_allocator(opt.get(), 1);
+
+        const int fp16_flag = enable_fp16 ? 1 : 0;
+        api.option_set_use_fp16_packed(opt.get(), fp16_flag);
+        api.option_set_use_fp16_storage(opt.get(), fp16_flag);
+        api.option_set_use_fp16_arithmetic(opt.get(), fp16_flag);
+#if defined(__aarch64__) || defined(_M_ARM64)
+        api.option_set_use_int8_packed(opt.get(), 1);
+        api.option_set_use_int8_storage(opt.get(), 1);
+        api.option_set_use_int8_arithmetic(opt.get(), 1);
+#else
+        api.option_set_use_int8_packed(opt.get(), 0);
+        api.option_set_use_int8_storage(opt.get(), 0);
+        api.option_set_use_int8_arithmetic(opt.get(), 0);
+#endif
+
+        NetGuard net(&api, api.net_create());
+        if (net.get() == nullptr) {
+            return Result<void>::failure(ErrorCode::ModelLoadFailed, "ncnn_net_create failed");
+        }
+        // 必须在 load_param / load_model 之前设置 Option，否则权重打包与量化内核选项不生效。
+        api.net_set_option(net.get(), opt.get());
+
+        if (const int rc = api.net_load_param(net.get(), param_u8.c_str()); rc != 0) {
+            return Result<void>::failure(ErrorCode::ModelLoadFailed,
+                                         "ncnn_net_load_param failed (rc=" + std::to_string(rc) + ")");
+        }
+        if (const int rc = api.net_load_model(net.get(), bin_u8.c_str()); rc != 0) {
+            return Result<void>::failure(ErrorCode::ModelLoadFailed,
+                                         "ncnn_net_load_model failed (rc=" + std::to_string(rc) + ")");
+        }
+
+        const int in_cnt = api.net_get_input_count(net.get());
+        const int out_cnt = api.net_get_output_count(net.get());
+        if (in_cnt <= 0 || out_cnt <= 0) {
+            return Result<void>::failure(
+                ErrorCode::ModelLoadFailed,
+                "ncnn model has empty input/output blobs (in=" + std::to_string(in_cnt) +
+                    ", out=" + std::to_string(out_cnt) + ")");
+        }
+
+        std::vector<std::string> in_names;
+        std::vector<int> in_indexes;
+        in_names.reserve(static_cast<std::size_t>(in_cnt));
+        for (int i = 0; i < in_cnt; ++i) {
+            const char* nm = api.net_get_input_name(net.get(), i);
+            in_names.emplace_back(nm != nullptr ? nm : "");
+            if (api.net_get_input_index != nullptr) {
+                in_indexes.push_back(api.net_get_input_index(net.get(), i));
+            }
+        }
+
+        std::vector<std::string> out_names;
+        std::vector<int> out_indexes;
+        out_names.reserve(static_cast<std::size_t>(out_cnt));
+        for (int i = 0; i < out_cnt; ++i) {
+            const char* nm = api.net_get_output_name(net.get(), i);
+            out_names.emplace_back(nm != nullptr ? nm : "");
+            if (api.net_get_output_index != nullptr) {
+                out_indexes.push_back(api.net_get_output_index(net.get(), i));
+            }
+        }
+
+        if (in_names[0].empty() || out_names[0].empty()) {
+            return Result<void>::failure(ErrorCode::ModelLoadFailed,
+                                         "ncnn model primary input/output name is empty");
+        }
+
+        std::vector<float> probe_out;
+        std::vector<int64_t> probe_out_shape;
+        const int in_idx0 = in_indexes.empty() ? -1 : in_indexes[0];
+        const int out_idx0 = out_indexes.empty() ? -1 : out_indexes[0];
+        const ScopedCpuAffinity probe_affinity;
+        auto probe_res = run_ncnn_net_once(api, net.get(), in_names[0], in_idx0, out_names[0], out_idx0,
+                                           probe_in.data(), eff_w, eff_h, eff_c,
+                                           probe_out, probe_out_shape, kMaxProbeOutputElements);
+        if (!probe_res.ok()) {
+            return Result<void>::failure(ErrorCode::ModelLoadFailed,
+                                         "ncnn self-probe inference failed: " + probe_res.error);
+        }
+        if (probe_out.empty() || probe_out_shape.empty()) {
+            return Result<void>::failure(ErrorCode::ModelShapeMismatch,
+                                         "ncnn self-probe produced empty output");
+        }
+        for (float v : probe_out) {
+            if (!std::isfinite(v)) {
+                return Result<void>::failure(ErrorCode::ModelInferFailed,
+                                             "ncnn self-probe output contains NaN/Inf");
+            }
+        }
+
+        built_net.reset(net.release());
+        built_fp16_active = enable_fp16;
+        built_in_names = std::move(in_names);
+        built_out_names = std::move(out_names);
+        built_in_indexes = std::move(in_indexes);
+        built_out_indexes = std::move(out_indexes);
+        built_out_shape = std::move(probe_out_shape);
+        return Result<void>::success();
+    };
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+    // ARM64 两级无感自检：先走原生 FP16 NEON；若老旧 ARMv8.0-A 无 asimdhp 或偶发溢出导致探针失败，自动降级 NCNN FP32-safe 重试。
+    auto built = try_build_and_probe(/*enable_fp16=*/true);
+    if (!built.ok()) {
+        const std::string fp16_err = built.error;
+        built = try_build_and_probe(/*enable_fp16=*/false);
+        if (!built.ok()) {
+            return Result<void>::failure(built.code,
+                                         "ncnn fp16 failed (" + fp16_err + "); fp32-safe fallback failed (" +
+                                             built.error + ")");
         }
     }
+#else
+    // x86_64 等模拟器/非 ARM64 架构直接走 FP32-safe，防止老模拟器指令集饱和与精度异常。
+    auto built = try_build_and_probe(/*enable_fp16=*/false);
+    if (!built.ok()) {
+        return Result<void>::failure(built.code, std::move(built.error));
+    }
+#endif
 
     {
         std::lock_guard<std::mutex> lk(mutex_);
@@ -917,15 +966,16 @@ Result<void> NcnnSession::load_result(const std::filesystem::path& param_path,
         }
         impl_->destroy_net();
         impl_->api = &api;
-        impl_->net = net.release();
+        impl_->net = built_net.release();
         impl_->intra_threads = safe_threads;
+        impl_->fp16_active = built_fp16_active;
         impl_->model_name = param_path.filename().string();
-        impl_->input_names = std::move(in_names);
-        impl_->output_names = std::move(out_names);
-        impl_->input_indexes = std::move(in_indexes);
-        impl_->output_indexes = std::move(out_indexes);
+        impl_->input_names = std::move(built_in_names);
+        impl_->output_names = std::move(built_out_names);
+        impl_->input_indexes = std::move(built_in_indexes);
+        impl_->output_indexes = std::move(built_out_indexes);
         impl_->input_shape = {1, static_cast<int64_t>(eff_c), static_cast<int64_t>(eff_h), static_cast<int64_t>(eff_w)};
-        impl_->output_shape = std::move(probe_out_shape);
+        impl_->output_shape = std::move(built_out_shape);
         loaded_flag_.store(true, std::memory_order_release);
     }
     return Result<void>::success();
@@ -1007,11 +1057,15 @@ Result<void> NcnnSession::run_float_into_result(const char* input_name,
         op_span.set_inference_meta("NCNN", /*cold=*/false);
 
         const auto t0 = std::chrono::steady_clock::now();
-        run_res = run_ncnn_net_once(*impl_->api, impl_->net,
-                                    resolved_in_name, resolved_in_idx,
-                                    resolved_out_name, resolved_out_idx,
-                                    input_data, in_w, in_h, in_c,
-                                    out_buf, out_shape, /*max_out_elements=*/0u);
+        {
+            // 推理期临时将线程绑定至手机中核簇（避开 Prime 超大核发热与小核 411ms 长尾），与 OrtSession 对齐。
+            const ScopedCpuAffinity infer_affinity;
+            run_res = run_ncnn_net_once(*impl_->api, impl_->net,
+                                        resolved_in_name, resolved_in_idx,
+                                        resolved_out_name, resolved_out_idx,
+                                        input_data, in_w, in_h, in_c,
+                                        out_buf, out_shape, /*max_out_elements=*/0u);
+        }
         elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (!run_res.ok()) {
             op_span.mark_error();

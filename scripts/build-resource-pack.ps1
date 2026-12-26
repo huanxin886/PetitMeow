@@ -677,7 +677,12 @@ function Invoke-ResourceOrHotfixPack {
             if ($withModels -and $script:Fp32VisualModels.Contains($relPath)) {
                 continue
             }
-            if ((-not $withModels) -and ($relPath -like "resource/model/*.onnx" -or $relPath -like "resource/model/*/*.onnx" -or ($relPath.StartsWith("resource/model/") -and $relPath.EndsWith(".onnx", [StringComparison]::OrdinalIgnoreCase)))) {
+            $isModelWeightFile = $relPath.StartsWith("resource/model/", [StringComparison]::OrdinalIgnoreCase) -and (
+                $relPath.EndsWith(".onnx", [StringComparison]::OrdinalIgnoreCase) -or
+                $relPath.EndsWith(".param", [StringComparison]::OrdinalIgnoreCase) -or
+                $relPath.EndsWith(".bin", [StringComparison]::OrdinalIgnoreCase)
+            )
+            if ((-not $withModels) -and $isModelWeightFile) {
                 continue
             }
 
@@ -752,7 +757,7 @@ function Invoke-ResourceOrHotfixPack {
         $minAbiRev = Get-AgentAbiLayoutRev
         $resolvedHotfixVer = if ([string]::IsNullOrWhiteSpace($OverrideHotfixVersion)) { $script:Version } else { $OverrideHotfixVersion.Trim() }
 
-        $forbiddenHotfixExts = @(".onnx", ".so", ".dex", ".jar", ".apk", ".exe", ".sh", ".bat", ".cmd", ".ps1")
+        $forbiddenHotfixExts = @(".onnx", ".param", ".bin", ".so", ".dex", ".jar", ".apk", ".exe", ".sh", ".bat", ".cmd", ".ps1")
         $hotfixFiles = [System.Collections.Generic.List[object]]::new()
         foreach ($item in $sortedEntries) {
             $entryName = $item.EntryName.Replace('\', '/')
