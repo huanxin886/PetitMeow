@@ -867,16 +867,18 @@ inline void record_last_aim_diag_snapshot(const LastAimDiagSnapshot& snap) {
     return 68.0;
 }
 
-// 超高置信（>=0.95）实线零微调放行守卫：实线已稳亮在鱼身核心（<=max_dist_720）且纵向偏差 <=42px 时直接进入 2 帧确认，
-// 避免因 dy=33..42px 被强制微调推离鱼心而消耗 1.3s 复核并超时取消（Run 127 r=151）。
+// 超高置信（>=0.95）实线零微调放行守卫：实线已稳亮在鱼身核心（<=max_dist_720）且纵向偏差在安全窗内时直接进入 2 帧确认；
+// 严守 3/4 俯视下偏红线（Run 88 / Run 137 r=152）：浮漂在鱼上方（signed_dy<=0）可放宽至 42px，浮漂在鱼下方（signed_dy>0）不得越过 max_below_dy_720。
 [[nodiscard]] inline bool should_fast_release_ultra_solid_zero_nudge(
     double ai_confidence,
     double check_dist_720,
-    double abs_dy_720,
-    double max_dist_720) noexcept {
+    double signed_dy_720,
+    double max_dist_720,
+    double max_below_dy_720) noexcept {
     return ai_confidence >= 0.95 &&
            check_dist_720 <= max_dist_720 &&
-           abs_dy_720 <= 42.0;
+           std::abs(signed_dy_720) <= 42.0 &&
+           signed_dy_720 <= max_below_dy_720;
 }
 
 // 取消抛竿抬指后的空闲 HUD 快检预算（Shift Left 纯函数）：
@@ -911,6 +913,16 @@ inline constexpr double kAimTransientTouchDownBackoffS = 0.12;
     bool should_stop,
     int max_retries = kAimTransientTouchDownMaxRetries) noexcept {
     return !should_stop && failed_attempts > 0 && failed_attempts <= max_retries;
+}
+
+// 2 次微调后宽距实线放行的下偏红线守卫（Shift Left 纯函数，Run 137 r=152 实证）：
+// 非顶边饱和且余时充裕（>=0.65s）时，仍须遵守 3/4 透视下偏门禁 below_dy_ok（<=32px），
+// 防止 v037_nudges>=2 绕过 below_dy_ok 在鱼身下方 +35px 放空竿白烧 9.5s。
+[[nodiscard]] inline bool should_allow_full_wide_solid_below_dy(
+    bool below_dy_ok,
+    bool nudge_edge_saturated,
+    double remain_s) noexcept {
+    return below_dy_ok || nudge_edge_saturated || (remain_s < 0.65);
 }
 
 } // namespace petit

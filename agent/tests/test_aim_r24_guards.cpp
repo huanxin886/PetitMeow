@@ -540,11 +540,13 @@ PETIT_TEST(Run127_KnobRedRescueRadius_AndUltraSolidZeroNudgeRelease) {
     EXPECT_NEAR(compute_knob_red_rescue_radius_720(240.0), 68.0, 1e-6);
     EXPECT_NEAR(compute_knob_red_rescue_radius_720(360.0), 68.0, 1e-6);
 
-    EXPECT_TRUE(should_fast_release_ultra_solid_zero_nudge(0.98, 47.0, 39.0, 50.0));
-    EXPECT_TRUE(should_fast_release_ultra_solid_zero_nudge(0.95, 50.0, 42.0, 50.0));
-    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.94, 47.0, 39.0, 50.0));
-    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.99, 51.0, 30.0, 50.0));
-    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.99, 45.0, 43.0, 50.0));
+    // 浮漂在鱼上方（signed_dy<0）<=42px 可超高置信直放；浮漂在鱼下方（signed_dy>0）必须严守 max_below_dy_720（Run 88 / Run 137 r=152）
+    EXPECT_TRUE(should_fast_release_ultra_solid_zero_nudge(0.98, 47.0, -39.0, 50.0, 32.0));
+    EXPECT_TRUE(should_fast_release_ultra_solid_zero_nudge(0.95, 50.0, 32.0, 50.0, 32.0));
+    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.96, 36.0, 36.0, 46.0, 24.0));
+    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.94, 47.0, -39.0, 50.0, 32.0));
+    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.99, 51.0, 20.0, 50.0, 32.0));
+    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.99, 45.0, -43.0, 50.0, 32.0));
 }
 
 PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
@@ -564,6 +566,11 @@ PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
     EXPECT_TRUE(should_retry_transient_aim_touch_down(2, false));
     EXPECT_FALSE(should_retry_transient_aim_touch_down(3, false));
     EXPECT_FALSE(should_retry_transient_aim_touch_down(1, true));
+
+    EXPECT_FALSE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/false, /*nudge_edge_saturated=*/false, /*remain_s=*/1.15));
+    EXPECT_TRUE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/true, /*nudge_edge_saturated=*/false, /*remain_s=*/1.15));
+    EXPECT_TRUE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/false, /*nudge_edge_saturated=*/true, /*remain_s=*/1.15));
+    EXPECT_TRUE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/false, /*nudge_edge_saturated=*/false, /*remain_s=*/0.50));
 }
 
 } // namespace

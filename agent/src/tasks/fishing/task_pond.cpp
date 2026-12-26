@@ -410,6 +410,12 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
     if (use_wl_v040_runtime) {
         apply_white_line_v040_runtime_defaults(next_hot, use_v7_fast);
         next.fast_bite = true;
+        // Run 137 实证：0.18s 巡航步长叠加 nn_fast=1 与切片中点 ONNX 预刹，将 FIND 压至历史最低 74.58s（908 次 fish_det、0 失线、0 绕障）；
+        // 仅在仍等于默认值 0.16s 时平滑升至 0.18s，严守外部 pond_tuning.json / 显式覆写优先。
+        const PondTuningConfig def_pond{};
+        if (std::abs(next.cruise_step_s - def_pond.cruise_step_s) <= 1e-6) {
+            next.cruise_step_s = 0.18;
+        }
     }
 
     bool loaded_file = false;
