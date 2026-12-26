@@ -164,9 +164,14 @@ void detect_cross_lighting_connected_tidal_flat(const ImageView& small,
             const int h = hr[x * 3 + 0];
             const int s = hr[x * 3 + 1];
             const int v = hr[x * 3 + 2];
-            const bool is_shoal_green =
+            const bool is_dark_shoal_green =
                 (h >= 28 && h <= 96 && s >= 46 && v >= 42 && v <= 152 && g >= r - 2 &&
                  ((g >= b + 12) || (h >= 68 && b >= r + 10 && g >= r + 10)));
+            // 黄昏/金光浅水折射区中位亮度可达 V=153..192，以严格绿通道优势 (g>=r+10, g>=b+14) 与暖干沙/亮黄星标硬隔离。
+            const bool is_sunset_golden_shallow =
+                (h >= 34 && h <= 86 && s >= 60 && v > 152 && v <= 192 &&
+                 (g - r) >= 10 && (g - b) >= 14);
+            const bool is_shoal_green = is_dark_shoal_green || is_sunset_golden_shallow;
             if (is_shoal_green) {
                 grow[x] = 255;
                 crow[x] = 255;

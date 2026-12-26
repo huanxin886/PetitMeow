@@ -3923,6 +3923,27 @@ PETIT_TEST(Wave6_CoastalMovingConfirmPitchSkipAndOpenCoastMapSkip) {
     EXPECT_FALSE(should_trigger_startup_coast_visit_reset(true, true, 0.30, 0.0, 0.0, 0.32, 0.0, 0.45));
     EXPECT_FALSE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.08, 0.0, 0.32, 0.0, 0.45));
     EXPECT_FALSE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.0, 0.04, 0.32, 0.0, 0.45));
+
+    // 10. 低频 32x18 宏观场景锚点防卡死：仅角色中心/底角变化时 MAD 极低 (<2.0)，宏观场景推进时 MAD 剧增 (>=20.0)。
+    {
+        petit::Image f1(1280, 720, petit::PixelFormat::BGR24, 0);
+        f1.fill_bgr(60, 110, 150);
+        f1.fill_rect_bgr({0, 0, 1280, 320}, 130, 140, 80);
+        petit::Image f2 = f1.clone();
+        // 仅改居中角色区与右下动作键（应被掩膜屏蔽 -> MAD == 0）
+        f2.fill_rect_bgr({560, 300, 140, 140}, 240, 240, 240);
+        f2.fill_rect_bgr({960, 560, 280, 140}, 20, 230, 240);
+        const auto lr1 = sample_lowres_scene_32x18(f1.view());
+        const auto lr2 = sample_lowres_scene_32x18(f2.view());
+        EXPECT_TRUE(compute_lowres_scene_mad(lr1, lr2) < 2.0);
+
+        // 宏观场景变化（海岸线大幅移动）-> MAD 显著抬高
+        petit::Image f3(1280, 720, petit::PixelFormat::BGR24, 0);
+        f3.fill_bgr(190, 200, 210);
+        f3.fill_rect_bgr({0, 400, 1280, 320}, 40, 60, 80);
+        const auto lr3 = sample_lowres_scene_32x18(f3.view());
+        EXPECT_TRUE(compute_lowres_scene_mad(lr1, lr3) >= 20.0);
+    }
 }
 
 int main() {

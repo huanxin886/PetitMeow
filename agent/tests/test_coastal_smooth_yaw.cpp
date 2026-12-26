@@ -792,6 +792,18 @@ PETIT_TEST(pure_yaw_edge_pd_outer_convex_preview_soft_deadzone_and_slow_frame_me
     EXPECT_FALSE(ctrl_slow.step(w).need_pivot);
     w.dt_s = 0.45;
     EXPECT_TRUE(ctrl_slow.step(w).need_pivot);
+
+    // 4) 窄湾低深海凹角防顶墙（deep=0.18, aw=0.30, b=-55°, side=R）：必须触发平滑向陆滑边排斥 (< -12px)。
+    PureYawEdgePDController ctrl_cove;
+    PureYawEdgePDInput cove{};
+    cove.ocean_side = OceanSide::Right;
+    cove.contour_bearing_deg = -55.0;
+    cove.dist_to_lane_px = 45.0;
+    cove.ctrl_ocean_dist_px = 45.0;
+    cove.raw_deep_ocean_ratio = 0.18;
+    cove.raw_ahead_water_ratio = 0.30;
+    cove.dt_s = 0.10;
+    EXPECT_TRUE(ctrl_cove.step(cove).yaw_dx_px < -12.0);
 }
 
 PETIT_TEST(pier_phase1_truly_clear_allows_tail_behind_feet_and_blocks_front_or_side) {

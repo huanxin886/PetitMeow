@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -144,6 +145,66 @@ double compute_surf_aware_shore_dist_px(const ImageView& frame_bgr, const ImageV
                                         const ImageView& pier_mask, const CoordMapper* mapper,
                                         double fallback_dist_px);
 double compute_corridor_water_ratio(const ImageView& mask_small, int x0_720, int x1_720, int y0_720, int y1_720);
+
+// 32x18 极低频宏观场景灰度锚点：天然滤除近岸翻涌白浪与角色迈步高频噪点，
+// 专用于平滑湿沙滩/海角空气墙等 ORB 稀疏且局部 MAD 被浪花抬高场景的防卡死兜底。
+inline constexpr int kLowresAnchorW = 32;
+inline constexpr int kLowresAnchorH = 18;
+struct LowresSceneAnchor {
+    double wall_t = 0.0;
+    std::array<std::uint8_t, static_cast<std::size_t>(kLowresAnchorW * kLowresAnchorH)> gray{};
+};
+
+[[nodiscard]] inline std::array<std::uint8_t, static_cast<std::size_t>(kLowresAnchorW * kLowresAnchorH)>
+sample_lowres_scene_32x18(const ImageView& fv) noexcept {
+    std::array<std::uint8_t, static_cast<std::size_t>(kLowresAnchorW * kLowresAnchorH)> out{};
+    if (fv.empty() || fv.width() < kLowresAnchorW || fv.height() < kLowresAnchorH || fv.channels() < 3) {
+        return out;
+    }
+    const int w = fv.width();
+    const int h = fv.height();
+    const int ch = fv.channels();
+    for (int gy = 0; gy < kLowresAnchorH; ++gy) {
+        const int y0 = (gy * h) / kLowresAnchorH;
+        const int y1 = std::max(y0 + 1, ((gy + 1) * h) / kLowresAnchorH);
+        const int y_step = std::max(1, (y1 - y0) / 4);
+        for (int gx = 0; gx < kLowresAnchorW; ++gx) {
+            const int x0 = (gx * w) / kLowresAnchorW;
+            const int x1 = std::max(x0 + 1, ((gx + 1) * w) / kLowresAnchorW);
+            const int x_step = std::max(1, (x1 - x0) / 4);
+            int sum = 0;
+            int cnt = 0;
+            for (int y = y0; y < y1; y += y_step) {
+                const std::uint8_t* row = fv.row(y);
+                for (int x = x0; x < x1; x += x_step) {
+                    const std::uint8_t* p = row + x * ch;
+                    sum += (29 * static_cast<int>(p[0]) + 150 * static_cast<int>(p[1]) + 77 * static_cast<int>(p[2])) >> 8;
+                    ++cnt;
+                }
+            }
+            out[static_cast<std::size_t>(gy * kLowresAnchorW + gx)] =
+                static_cast<std::uint8_t>(cnt > 0 ? (sum / cnt) : 0);
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] inline double compute_lowres_scene_mad(
+    const std::array<std::uint8_t, static_cast<std::size_t>(kLowresAnchorW * kLowresAnchorH)>& a,
+    const std::array<std::uint8_t, static_cast<std::size_t>(kLowresAnchorW * kLowresAnchorH)>& b) noexcept {
+    int sum = 0;
+    int cnt = 0;
+    for (int y = 3; y < kLowresAnchorH; ++y) {
+        for (int x = 0; x < kLowresAnchorW; ++x) {
+            if (y >= 13 && (x < 10 || x >= 22)) continue;     // 屏蔽底角左摇杆与右侧动作键 HUD
+            if (y >= 7 && y <= 12 && x >= 13 && x <= 18) continue; // 屏蔽居中角色与冲刺动作抖动
+            const std::size_t idx = static_cast<std::size_t>(y * kLowresAnchorW + x);
+            sum += std::abs(static_cast<int>(a[idx]) - static_cast<int>(b[idx]));
+            ++cnt;
+        }
+    }
+    return cnt > 0 ? (static_cast<double>(sum) / static_cast<double>(cnt)) : 99.0;
+}
 
 // 视觉位移与运动估计
 std::pair<double, double> estimate_inland_shift_720(const ImageView& prev_bgr, const ImageView& cur_bgr, OceanSide side);

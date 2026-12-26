@@ -205,6 +205,9 @@ struct CoastalPatrolSession {
     double walk_time_s = 0.0, last_inland_nudge_walk_s = -1e9, last_stall_walk_s = -1e9, prev_tick_t = 0.0;
     double last_place_sample_walk = -1e9, stall_grace_until = 0.0;
     std::vector<PlaceHistorySample> place_history;
+    std::vector<LowresSceneAnchor> lowres_anchors;
+    int lowres_stall_streak = 0;
+    double last_lowres_sample_t = -1e9;
     std::vector<BeachGuardEvent> beach_guard_history;
     Image prev_frame, last_tick_frame;
     NavMotionTracker nav_trk;

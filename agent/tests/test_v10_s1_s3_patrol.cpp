@@ -3695,6 +3695,38 @@ PETIT_TEST(v10_r10_night_cool_sand_vs_true_inland_star_grass_and_snow) {
         EXPECT_TRUE(sc_day.inland_grass_ratio < 0.10);
     }
 
+    // 1c) 通用连通海域核心门控回归：ONNX 海面掩膜中与真实蓝/青深海无缝连通的黄昏金绿浅海 (H≈42, BGR=75,160,123)
+    //     必须完整保留不挖空且不计入 inland_grass_ratio；被沙滩隔离的孤立纯绿草坪误检块仍必须剔除。
+    {
+        Image sunset_bay(1280, 720, PixelFormat::BGR24, 0);
+        sunset_bay.fill_bgr(48, 86, 146); // 下半屏黄昏暖橙湿沙滩
+        sunset_bay.fill_rect_bgr({0, 0, 640, 360}, 75, 160, 123);   // 左上黄昏金绿浅海 (H=42)
+        sunset_bay.fill_rect_bgr({640, 0, 640, 360}, 125, 118, 68); // 右上真实青蓝深海
+        sunset_bay.fill_rect_bgr({80, 500, 260, 140}, 44, 152, 68); // 沙滩下方孤立纯绿草坪
+
+        petit::CoastalSegResult cseg{};
+        cseg.ocean_mask = Image(320, 180, 1, 0);
+        cseg.pier_mask = Image(320, 180, 1, 0);
+        // 连续海面分量（覆盖整个上半屏：左上金绿浅海 + 右上深海）
+        for (int y = 0; y < 90; ++y) {
+            std::uint8_t* r = cseg.ocean_mask.row(y);
+            std::fill_n(r, 320, std::uint8_t{255});
+        }
+        // 孤立假绿草误检分量（被沙滩隔开的底部纯绿块）
+        for (int y = 125; y < 160; ++y) {
+            std::uint8_t* r = cseg.ocean_mask.row(y);
+            std::fill_n(r + 20, 65, std::uint8_t{255});
+        }
+        const CoastalSceneSegment sc_sun =
+            petit::build_coastal_scene_from_onnx_seg(sunset_bay.view(), cseg, &mapper, nullptr);
+        EXPECT_TRUE(sc_sun.ocean.ocean_ratio >= 0.42);
+        EXPECT_TRUE(sc_sun.inland_grass_ratio < 0.15);
+        // 孤立草坪误检分量必须已被剔除（不再留在 ocean_mask 中）
+        EXPECT_EQ(sc_sun.ocean.mask_small.row(140)[45], std::uint8_t{0});
+        // 连通黄昏金绿浅海必须保留在 ocean_mask 中（避开左上备忘录 HUD 屏蔽区 x<100,y<92）
+        EXPECT_EQ(sc_sun.ocean.mask_small.row(60)[120], std::uint8_t{255});
+    }
+
     // 2) 夜间星草谷、晴天绿草、雪地内陆：全部可靠判 InlandNoWater，且夜间星草谷不误标 tidal_flat
     for (const OceanSide side : {OceanSide::Left, OceanSide::Right}) {
         const Image star_grass = make_night_star_grass_valley();

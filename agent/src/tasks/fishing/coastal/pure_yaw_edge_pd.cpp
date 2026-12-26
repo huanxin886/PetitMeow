@@ -106,10 +106,10 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
     const double u_heading_soft = kp_b * b_prop_soft + d_heading;
 
     // 3. 深海边缘碰撞排斥 PD 项：正前方深海超过安全阈值 aw_safe (0.18) 即产生连续光滑向陆排斥，
-    //    逼近速率越快 D 项越强，直接沿深海碰撞体切线滑出 90° 直角。
+    //    逼近速率越快 D 项越强，直接沿深海碰撞体切线滑出 90° 直角；窄湾低深海 (>=16%) 或前水 >=26% 同样放行。
     double u_collide = 0.0;
     double d_collide = 0.0;
-    const bool has_sea_wall_risk = (raw_deep >= 0.22) || (raw_aw >= 0.45);
+    const bool has_sea_wall_risk = (raw_deep >= 0.16) || (raw_aw >= 0.26);
     if (has_sea_wall_risk && raw_aw > cfg_.aw_safe) {
         const double pen = raw_aw - cfg_.aw_safe;
         const double aw_rate = fresh_window ? 0.0 : std::clamp((raw_aw - prev_aw_) / dt_s, 0.0, 2.0);
@@ -129,7 +129,7 @@ PureYawEdgePDOutput PureYawEdgePDController::step(const PureYawEdgePDInput& in) 
         on_dry_sand ? std::max(0.0, in.ctrl_ocean_dist_px - cfg_.target_dist_px - cfg_.dist_deadband_px) : 0.0;
     const double u_dist = sea_sign * w_safe * std::clamp(cfg_.kp_dist * d_excess, 0.0, 32.0);
 
-    const double oc_short = std::max(0.0, 0.24 - raw_deep);
+    const double oc_short = std::max(0.0, 0.28 - raw_deep);
     const double u_ocean = sea_sign * w_safe * std::clamp(oc_short * 165.0, 0.0, 34.0);
 
     const double grass_ex = std::max(0.0, in.inland_grass_ratio - 0.05);

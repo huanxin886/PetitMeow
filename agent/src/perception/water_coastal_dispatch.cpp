@@ -260,27 +260,67 @@ CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr
             out.tidal_ratio = 0.0;
             out.on_tidal_flat = false;
         } else if (out.raw_deep_ocean_ratio > 0.0) {
-            // R126: 即使画面仍包含真海，也逐像素剔除被 ONNX 误分割进海面掩膜的纯绿草像素
-            // （H∈[36,78], S>=80, V>=45, G-R>=12, G-B>=14），防止岸边草坪拉偏海岸线引导角色钻进草地。
+            // 连通海域核心门控（替代 R126 逐像素盲挖）：
+            // 对 ONNX 海洋掩膜做 8-连通分量分析——仅剔除「纯绿占比 >=55% 且缺乏真实非绿深海核心」的孤立草坪误检块；
+            // 与真实深海无缝连通的日出/黄昏金绿浅海或翠绿近岸水带属于同一片连续海域，完整保留不挖洞，
+            // 杜绝将黄昏浅海从海面掩膜挖空并反手归为 31% 假草地把 P/PD 按死在海墙上。
+            std::vector<std::uint8_t> vis(static_cast<std::size_t>(kWorkW * kWorkH), 0u);
+            std::vector<int> queue;
+            queue.reserve(4096);
             int kept_ocean_px = 0;
-            for (int y = 0; y < kWorkH; ++y) {
-                const std::uint8_t* br = small.row(y);
-                const std::uint8_t* hr = hsv.row(y);
-                std::uint8_t* orow = out.ocean.mask_small.row(y);
-                std::uint8_t* drow = out.raw_deep_mask_small.row(y);
-                for (int x = 0; x < kWorkW; ++x) {
-                    if (orow[x] == 0) continue;
-                    const int b = br[x * 3 + 0];
-                    const int g = br[x * 3 + 1];
-                    const int r = br[x * 3 + 2];
-                    const int h = hr[x * 3 + 0];
-                    const int s = hr[x * 3 + 1];
-                    const int v = hr[x * 3 + 2];
-                    if (h >= 36 && h <= 78 && s >= 80 && v >= 45 && (g - r) >= 12 && (g - b) >= 14) {
-                        orow[x] = 0;
-                        drow[x] = 0;
+            const int min_core_px = area_from_720(3500);
+            for (int sy = 0; sy < kWorkH; ++sy) {
+                const std::uint8_t* srow = out.ocean.mask_small.row(sy);
+                for (int sx = 0; sx < kWorkW; ++sx) {
+                    const int sidx = sy * kWorkW + sx;
+                    if (srow[sx] == 0u || vis[static_cast<std::size_t>(sidx)] != 0u) continue;
+                    queue.clear();
+                    queue.push_back(sidx);
+                    vis[static_cast<std::size_t>(sidx)] = 1u;
+                    int green_px = 0;
+                    for (std::size_t head = 0; head < queue.size(); ++head) {
+                        const int idx = queue[head];
+                        const int cx = idx % kWorkW;
+                        const int cy = idx / kWorkW;
+                        const std::uint8_t* bp = small.row(cy) + cx * 3;
+                        const std::uint8_t* hp = hsv.row(cy) + cx * 3;
+                        const int b = bp[0], g = bp[1], r = bp[2];
+                        const int h = hp[0], s = hp[1], v = hp[2];
+                        if (h >= 36 && h <= 78 && s >= 80 && v >= 45 && (g - r) >= 12 && (g - b) >= 14) {
+                            ++green_px;
+                        }
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            const int ny = cy + dy;
+                            if (ny < 0 || ny >= kWorkH) continue;
+                            const std::uint8_t* nrow = out.ocean.mask_small.row(ny);
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                if (dx == 0 && dy == 0) continue;
+                                const int nx = cx + dx;
+                                if (nx < 0 || nx >= kWorkW) continue;
+                                const int nidx = ny * kWorkW + nx;
+                                if (nrow[nx] != 0u && vis[static_cast<std::size_t>(nidx)] == 0u) {
+                                    vis[static_cast<std::size_t>(nidx)] = 1u;
+                                    queue.push_back(nidx);
+                                }
+                            }
+                        }
+                    }
+                    const int comp_px = static_cast<int>(queue.size());
+                    const int true_sea_px = comp_px - green_px;
+                    const double green_ratio =
+                        static_cast<double>(green_px) / static_cast<double>(std::max(1, comp_px));
+                    const bool is_isolated_green_fp =
+                        (green_px > 0) && (green_ratio >= 0.55) &&
+                        (true_sea_px < std::max(comp_px / 3, min_core_px));
+                    if (is_isolated_green_fp) {
+                        for (const int idx : queue) {
+                            const int cx = idx % kWorkW;
+                            const int cy = idx / kWorkW;
+                            out.ocean.mask_small.row(cy)[cx] = 0u;
+                            out.raw_deep_mask_small.row(cy)[cx] = 0u;
+                        }
                     } else {
-                        ++kept_ocean_px;
+                        kept_ocean_px += comp_px;
                     }
                 }
             }

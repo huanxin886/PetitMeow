@@ -162,6 +162,9 @@ void CoastalPatrolSession::reset_stall_motion_counters(double now_s) {
     place_reseated_since_progress = false;
     place_reseat_wall_t = -1e9;
     post_reseat_fwd_count = 0;
+    lowres_anchors.clear();
+    lowres_stall_streak = 0;
+    last_lowres_sample_t = -1e9;
 }
 
 bool CoastalPatrolSession::refresh_frame_sprint_state(CoastalTickState& ts,
