@@ -690,10 +690,15 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
                 if (pirow[px] != 0) is_water_or_pier = true;
             }
 
-            // 同步以青绿浅海/蓝青深海及近岸白浪泡沫判不可通行水体，严防白浪带与焦散浅水被误计入 right_walkable 阻断礁石掉头！
-            // 夜间石板蓝灰真礁石实测 H∈[105,110], S∈[130,152], B-R∈[40,68], G-R∈[16,32]，
-            // 与真蓝青深海 (S>=162 或 B-R>=78 且 G-R>=42) 存在清晰色度间隔，严防将夜间真礁主体误判为水体切空。
+            // 同步以青绿浅海/蓝青深海、暮色青绿碎浪带及近岸白浪泡沫判不可通行水体，
+            // 严防白浪带与暮色近岸浅水既被误计入 walkable 又被 neutral_rock 吞成 48k 假巨石！
+            // 夜间石板蓝灰真礁石实测 H∈[105,110], S∈[130,152], B-R∈[40,68], G-R∈[16,32] (B>>G)，
+            // 与青绿浅水 (H∈[72,98], G≈B>>R) 及深蓝海存在清晰色度间隔，绝不切空夜间真礁。
+            const bool dusk_cyan_shallow_water =
+                (h >= 72 && h <= 98 && sat >= 38 && v >= 48 && v <= 165 &&
+                 (g - r) >= 12 && (b - r) >= 10 && g >= b - 8);
             const bool hsv_water =
+                dusk_cyan_shallow_water ||
                 (h >= 70 && h <= 98 && sat >= 105 && v >= 48 && (g - r) >= 36) ||
                 (h > 98 && h <= 130 && v >= 48 &&
                  ((sat >= 162 && (b - r) >= 65) ||
@@ -722,8 +727,12 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
                 }
             } else {
                 // 海岸礁石尽头旁侧常紧邻陡峭绿草岩坡（如海岸两端草崖），不可当作平坦干沙滩绕行走廊；
-                // 仅将真实暖色干沙滩或平坦高明度干滩计为可通行旁路，防止草坡稀释礁石死角阻挡率导致卡在巨石与草崖夹角。
-                const bool walkable_sand = (h >= 8 && h <= 34 && r >= b + 8 && v >= 65);
+                // 同时覆盖白天暖黄沙滩 (H∈[8,34]) 与暮色暖粉红沙滩（H 跨红轴 ∈[0,7]∪[145,179], R>=B+16, R>=G+8），
+                // 防止暮色开阔沙滩被误判为 lw=0%/rw=0% 无绕行走廊。
+                const bool walkable_dusk_pink_sand =
+                    ((h <= 7 || h >= 145) && sat >= 35 && v >= 58 && (r - b) >= 16 && (r - g) >= 8);
+                const bool walkable_sand =
+                    (h >= 8 && h <= 34 && r >= b + 8 && v >= 65) || walkable_dusk_pink_sand;
                 const bool walkable_dry = (sat < 42 && v > 186 && r >= b - 8);
                 if (walkable_sand || walkable_dry) {
                     wrow[x] = 255;

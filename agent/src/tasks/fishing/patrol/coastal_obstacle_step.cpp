@@ -631,7 +631,9 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
             (last_land_mad >= 3.0 && last_scene_motion >= 6.0);
         const bool clean_fwd_flow =
             !recent_bg_ping_pong && !place_warned && (turn_in_place_ticks == 0) &&
-            last_step_had_fwd_scroll && (last_scene_motion >= 4.5) && (last_land_shift >= 10.0);
+            last_step_had_fwd_scroll &&
+            ((last_scene_motion >= 4.5 && last_land_shift >= 10.0) ||
+             (last_scene_motion >= 2.8 && last_land_shift >= 24.0));
         const bool confirmed_real_coast_cruise =
             !recent_bg_ping_pong && !place_warned && (turn_in_place_ticks == 0) &&
             ((now - last_orb_real_progress_t) <= 2.8) &&
@@ -657,7 +659,8 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
              (b3d.center_rock >= 0.18) &&
              (b3d.v_span >= 24.0));
         if (boulder_wall_hit && boulder_pinned) {
-            close_boulder_sec += std::max(0.45, dt_boulder);
+            // 按真实帧间隔累进（限幅 [0.05, 0.45]s），严禁把 10fps 下 3 帧 (0.22s) 虚增 4.5 倍成 1.35s 瞬间误掉头。
+            close_boulder_sec += std::clamp(dt_boulder, 0.05, 0.45);
             boulder_miss_grace = 0;
         } else if (close_boulder_sec > 0.0 && boulder_active_tick && !confirmed_real_coast_cruise &&
                    ((boulder_near_shadow && boulder_miss_grace < 3) ||

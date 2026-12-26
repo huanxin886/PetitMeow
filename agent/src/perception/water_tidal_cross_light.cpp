@@ -372,7 +372,15 @@ bool is_night_star_grass_inland_raw(const ImageView& small,
             if (h >= 94 && h <= 116 && s >= 215 && v >= 115 && (b - g) >= 10 && (b - r) >= 40) {
                 ++deep_blue_cnt;
             }
-            if (h >= 92 && h <= 135 && s >= 20 && v >= 40 && (b - r) >= 10) {
+            // 同步覆盖晴天蓝海 (H∈[92,135], B-R>=10) 与暮色/阴暗低饱和冷青灰深海
+            // (H∈[66,135], S∈[16,72], V∈[35,145], B-R>=2, G-R>=2；与高饱和绿草 S>=85 / 夜星草 S>=130 严格隔离)，
+            // 杜绝暮色绿苔浅滩跨越 45% 门限时整片真深海被误判为内陆草地清零导致 53%<->0% 闪灭。
+            const bool is_day_blue_sea =
+                (h >= 92 && h <= 135 && s >= 20 && v >= 40 && (b - r) >= 10);
+            const bool is_dusk_cool_sea =
+                (h >= 66 && h <= 135 && s >= 16 && s <= 72 && v >= 35 && v <= 145 &&
+                 (b - r) >= 2 && (g - r) >= 2);
+            if (is_day_blue_sea || is_dusk_cool_sea) {
                 ++true_blue_sea_cnt;
             }
             if (h >= 72 && h <= 95 && s >= 78 && v >= 45 && v <= 155 && (g - r) >= 18 && (b - r) >= 18) {

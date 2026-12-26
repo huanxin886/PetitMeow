@@ -125,7 +125,9 @@ void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
 
     // Step 1：木码头硬擦除 + HUD/左右底摇杆盲区擦除（beach_seg 无木码头类别，必须由 coastal_seg 裁决）。
     int valid_b_px = 0;
+    int raw_deep_b_px = 0;
     int raw_shoal_b_px = 0;
+    int raw_sand_b_px = 0;
     int raw_other_b_px = 0;
     int raw_shoal_vivid_grass_px = 0;
     for (int y = 0; y < kBeachH; ++y) {
@@ -142,6 +144,10 @@ void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
             ++valid_b_px;
             if (cr[x] == kBeachSegOther) {
                 ++raw_other_b_px;
+            } else if (cr[x] == kBeachSegDeepOcean) {
+                ++raw_deep_b_px;
+            } else if (cr[x] == kBeachSegBeachSand) {
+                ++raw_sand_b_px;
             } else if (cr[x] == kBeachSegShallowShoal) {
                 ++raw_shoal_b_px;
                 const int b = br[x * 3 + 0];
@@ -158,6 +164,10 @@ void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
     }
     const double raw_shoal_ratio =
         (valid_b_px > 0) ? (static_cast<double>(raw_shoal_b_px) / static_cast<double>(valid_b_px)) : 0.0;
+    const double raw_coastal_ratio =
+        (valid_b_px > 0)
+            ? (static_cast<double>(raw_deep_b_px + raw_shoal_b_px + raw_sand_b_px) / static_cast<double>(valid_b_px))
+            : 0.0;
     const double raw_other_ratio =
         (valid_b_px > 0) ? (static_cast<double>(raw_other_b_px) / static_cast<double>(valid_b_px)) : 1.0;
     const double raw_shoal_vivid_grass_ratio =
@@ -229,14 +239,29 @@ void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
             int other_cnt = 0;
             int deep_cnt = 0;
             int shoal_cnt = 0;
+            int cool_dusk_water_cnt = 0;
+            int true_grass_cnt = 0;
             for (int idx : pts) {
-                const std::uint8_t c = beach_cls.row(idx / kBeachW)[idx % kBeachW];
+                const int cy = idx / kBeachW;
+                const int cx = idx % kBeachW;
+                const std::uint8_t c = beach_cls.row(cy)[cx];
                 if (c == kBeachSegOther) {
                     ++other_cnt;
                 } else if (c == kBeachSegDeepOcean) {
                     ++deep_cnt;
                 } else if (c == kBeachSegShallowShoal) {
                     ++shoal_cnt;
+                }
+                const std::uint8_t* bp = bgr_b.row(cy) + cx * 3;
+                const std::uint8_t* hp = hsv_b.row(cy) + cx * 3;
+                const int b = bp[0], g = bp[1], r = bp[2];
+                const int h = hp[0], s = hp[1], v = hp[2];
+                if (is_beach_true_green_grass_pixel(b, g, r, h, s, v, night_star_grass)) {
+                    ++true_grass_cnt;
+                } else if (v >= 28 && v <= 148 && s <= 130 &&
+                           b >= r - 4 && g >= r + 2 &&
+                           ((b - r) >= 4 || (g - r) >= 6)) {
+                    ++cool_dusk_water_cnt;
                 }
             }
             const bool low_other = (static_cast<double>(other_cnt) < 0.25 * static_cast<double>(st.area));
@@ -245,7 +270,15 @@ void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
                 (deep_cnt >= 300 &&
                  static_cast<double>(deep_cnt) >= 0.10 * static_cast<double>(st.area) &&
                  static_cast<double>(deep_cnt + shoal_cnt) >= 0.30 * static_cast<double>(st.area));
-            return low_other || confirmed_deep;
+            // 暮色/阴暗光照冷灰青真深海互证：beach_seg 在暗光深海上易标为 OTHER，但 coastal_seg 已准确分割；
+            // 仅在非夜星草内陆、画面存在真实海岸上下文（浅滩/沙滩/深海 >=20%）且连通域主体为冷暗水色而非暖棕陆地/绿草/灰石时保留。
+            const bool dusk_cool_ocean_keep =
+                !night_star_grass &&
+                (st.area >= 300) &&
+                (raw_coastal_ratio >= 0.20 || raw_shoal_ratio >= 0.08) &&
+                (static_cast<double>(cool_dusk_water_cnt) >= 0.55 * static_cast<double>(st.area)) &&
+                (static_cast<double>(true_grass_cnt) < 0.25 * static_cast<double>(st.area));
+            return low_other || confirmed_deep || dusk_cool_ocean_keep;
         });
 
     Image deep_safe_b(kBeachW, kBeachH, 1, 0);
