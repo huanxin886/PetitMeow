@@ -28,6 +28,24 @@ inline constexpr double kReelOrdinarySilenceProbeDurationS = 1.6;
 inline constexpr double kReelOrdinarySilenceProbeCooldownS = 4.0;
 inline constexpr int kReelOrdinarySilenceProbeResumeYellowFrames = 2;
 inline constexpr int kReelOrdinarySilenceProbeTensionFrames = 2;
+// 拉线鱼结算庆祝期防误复抛护栏：
+// 确认拉线鱼且当前已抬指后，若未按压态下白色渔轮连续消失 >=0.14s 且 >=2 帧（排除按压变暗与单帧抖动）
+// 且画面已无任何张力鱼线证据，则说明拉线战斗已结束、正等待空闲 HUD 淡入，严禁再向 cast_button 发起新按压/点按，
+// 杜绝庆祝动画结束瞬间 1 帧空窗触发短点反向快抛入水（同时兼容 26Hz 常规拍与 ~0.28s 脉冲点放节拍）。
+inline constexpr double kReelPostFightUnheldNoSpoolMinS = 0.14;
+inline constexpr int kReelPostFightUnheldNoSpoolFrames = 2;
+
+[[nodiscard]] inline bool should_suppress_post_fight_rehold(bool line_pull_confirmed,
+                                                            bool currently_holding,
+                                                            double unheld_no_spool_duration_s,
+                                                            int pull_unheld_no_spool_streak,
+                                                            bool has_line_evidence) noexcept {
+    return line_pull_confirmed &&
+           !currently_holding &&
+           unheld_no_spool_duration_s >= kReelPostFightUnheldNoSpoolMinS &&
+           pull_unheld_no_spool_streak >= kReelPostFightUnheldNoSpoolFrames &&
+           !has_line_evidence;
+}
 
 // 收线确认窗与普通鱼连点拍频有效参数（热调参作用域优先，兼顾 fishing.json 覆写兼容）。
 struct EffectiveReelHotParams {

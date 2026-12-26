@@ -1683,6 +1683,75 @@ PETIT_TEST(Wave5_OrdinaryRippleWatchdogBreaksDeadLoopAndSwitchesPullTension) {
     EXPECT_TRUE(fishing_core::resolve_ordinary_tap_hold_s(0.040, 2.0, 42.0) >= 0.052);
 }
 
+PETIT_TEST(Wave13_PullFishPostFightSuppressesAccidentalRecastRehold) {
+    // 1. 纯护栏分支核验：仅当确认拉线鱼 + 已抬指 + 未按压无渔轮 >=0.14s 且 >=2 帧 + 无张力鱼线证据时才抑制新按压。
+    EXPECT_TRUE(fishing_core::should_suppress_post_fight_rehold(true, false, 0.15, 2, false));
+    EXPECT_FALSE(fishing_core::should_suppress_post_fight_rehold(false, false, 0.30, 4, false));
+    EXPECT_FALSE(fishing_core::should_suppress_post_fight_rehold(true, true, 0.30, 4, false));
+    EXPECT_FALSE(fishing_core::should_suppress_post_fight_rehold(true, false, 0.10, 2, false));
+    EXPECT_FALSE(fishing_core::should_suppress_post_fight_rehold(true, false, 0.20, 1, false));
+    EXPECT_FALSE(fishing_core::should_suppress_post_fight_rehold(true, false, 0.30, 4, true));
+
+    // 2. 端到端复现 Run 14 t=224.34s：拉线鱼红线控线结束后进入 2.2s 庆祝动画（无渔轮、无鱼线、未回空闲 HUD），
+    //    严禁在庆祝后段（尤其空闲 HUD 淡入前 1 帧）再次向 cast_button 下发 touch_down 导致 35ms 误复抛入水。
+    CoordMapper mapper(1280, 720);
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(110, 95, 75);
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    IlluminantCache illum;
+    BiteDetector bite;
+    VisionBundle vb;
+
+    const double t0 = clock.now_s();
+    LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 4.20; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.035);
+        Image img = calm.clone();
+        const double elapsed = clock.now_s() - t0;
+        if (elapsed < 2.00) {
+            draw_white_reel_spool(img);
+            if (elapsed >= 1.40 && elapsed <= 1.85) {
+                draw_red_line_tension_for_reel(img, mapper);
+            }
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.vision = &vb;
+
+    FixedFishingConfig cfg{};
+    cfg.cast_strategy = CastStrategy::V040Adaptive;
+    cfg.gentle_redline = true;
+    cfg.reel_timeout_s = 12.0;
+    cfg.idle_confirm_min_s = 0.80;
+    cfg.ocr_catch_name = false;
+
+    const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+    EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+    EXPECT_TRUE(rr.red_events >= 1);
+    EXPECT_FALSE(guard.is_pressed(0));
+
+    int post_fight_downs = 0;
+    for (const auto& ev : touch.events) {
+        const double rel = ev.ts - t0;
+        if (ev.contact == 0 && ev.op == "down" && rel >= 2.35) {
+            ++post_fight_downs;
+        }
+    }
+    EXPECT_EQ(post_fight_downs, 0);
+}
+
 } // namespace
 
 int main() {

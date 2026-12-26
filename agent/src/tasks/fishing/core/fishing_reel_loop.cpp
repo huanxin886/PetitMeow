@@ -159,8 +159,11 @@ ReelResult run_reel_loop(TaskContext& ctx,
     Image baseline_toast_crop;
     bool saw_toast_visual_pop_in = false;
     double last_red_tension_t = -1e9;
-    // 拉线鱼确认后连续未见渔轮帧数：1 帧闪烁不丢真实红线，连续 >=2 帧无渔轮（~2.6s 庆祝动画期）不更新 last_red_tension_t。
+    // 拉线鱼确认后连续未见渔轮帧数：1 帧闪烁不丢真实红线，连续 >=2 帧无渔轮（~2.6s 庆祝动画期）不更新 last_red_tension_t；
+    // 同时记录未按压态连续无渔轮帧数与起始时间，用于结算庆祝期禁止向 cast_button 发起新按压/点按，防止误复抛入水。
     int pull_no_spool_streak = 0;
+    int pull_unheld_no_spool_streak = 0;
+    double pull_unheld_no_spool_since_s = -1.0;
     Image last_pre_idle_snap_crop;
     Image first_idle_snap_crop;
     const Rect snap_roi_full = detail::line_snap_roi(*ctx.mapper);
@@ -357,6 +360,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
                     idle_streak = 0;
                     pull_no_spool_streak = 0;
+                    pull_unheld_no_spool_streak = 0;
+                    pull_unheld_no_spool_since_s = -1.0;
                     toast_pause_state = {};
                     ordinary_watchdog = {};
                     reset_tension_trackers();
@@ -423,8 +428,19 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
         if (btn_vis.has_reel_spool) {
             pull_no_spool_streak = 0;
+            pull_unheld_no_spool_streak = 0;
+            pull_unheld_no_spool_since_s = -1.0;
         } else if (mode_state.line_pull_confirmed) {
             ++pull_no_spool_streak;
+            if (!holding) {
+                ++pull_unheld_no_spool_streak;
+                if (pull_unheld_no_spool_since_s < 0.0) {
+                    pull_unheld_no_spool_since_s = post_cap_s;
+                }
+            } else {
+                pull_unheld_no_spool_streak = 0;
+                pull_unheld_no_spool_since_s = -1.0;
+            }
         }
 
         // 仅允许空闲确认过渡帧（idle_streak > 0）或经多帧确认且可逆的普通鱼吐司暂止松手；
@@ -594,9 +610,21 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 const int active_px = pre_lock.has_value() ? pre_lock->area() : full_red_roi_px;
                 fishing_core::emit_reel_metric(ctx, line_lock.region().has_value(), active_px, has_red_danger, fps);
             }
+            const double unheld_no_spool_dur_s =
+                (pull_unheld_no_spool_since_s >= 0.0) ? std::max(0.0, post_cap_s - pull_unheld_no_spool_since_s) : 0.0;
+            const bool suppress_post_fight_rehold =
+                fishing_core::should_suppress_post_fight_rehold(
+                    mode_state.line_pull_confirmed, holding,
+                    unheld_no_spool_dur_s, pull_unheld_no_spool_streak,
+                    tension_hit.has_line_evidence());
             if (act == PulseAction::HoldContinuous) {
-                ++reel_hold_frames;
-                ensure_hold();
+                if (suppress_post_fight_rehold) {
+                    ++reel_release_frames;
+                    ensure_release();
+                } else {
+                    ++reel_hold_frames;
+                    ensure_hold();
+                }
             } else if (act == PulseAction::RedGraceHold) {
                 ++reel_release_frames;
                 // 保持红线抓帧期零按压不变量：仅在当前已按住时于单帧内走完当轮剩余宽限前冲，
@@ -630,17 +658,22 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     }
                 }
             } else if (act == PulseAction::PulseTapNow) {
-                ++reel_hold_frames;
-                const double steady_pull_s = pulser.pulse_duration_s();
-                ensure_hold();
-                ctx.clock->sleep_s(steady_pull_s);
-                ensure_release();
-                const double finish_t = ctx.clock->now_s();
-                pulser.mark_pulse_finished(finish_t);
-                ++res.pulse_taps;
-                const double pre_release_wait_s = std::max(0.0, pulser.release_duration_s() - cap_cost_s);
-                if (pre_release_wait_s > 0.0) ctx.clock->sleep_s(pre_release_wait_s);
-                continue;
+                if (suppress_post_fight_rehold) {
+                    ++reel_release_frames;
+                    ensure_release();
+                } else {
+                    ++reel_hold_frames;
+                    const double steady_pull_s = pulser.pulse_duration_s();
+                    ensure_hold();
+                    ctx.clock->sleep_s(steady_pull_s);
+                    ensure_release();
+                    const double finish_t = ctx.clock->now_s();
+                    pulser.mark_pulse_finished(finish_t);
+                    ++res.pulse_taps;
+                    const double pre_release_wait_s = std::max(0.0, pulser.release_duration_s() - cap_cost_s);
+                    if (pre_release_wait_s > 0.0) ctx.clock->sleep_s(pre_release_wait_s);
+                    continue;
+                }
             }
         } else {
             ensure_hold();
