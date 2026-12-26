@@ -598,6 +598,15 @@ PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
     EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(false, true, false, true, false));
     EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(true, false, false, true, false));
     EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(true, true, false, true, /*stop=*/true));
+
+    // Run 145 实证：核心区实线（<=36px 且满足下偏红线）必须绕过 verify2 冷却防重新拖偏；远距或低置信/超下偏仍遵守冷却。
+    EXPECT_TRUE(should_bypass_v037_verify_cooldown(true, true, 0.77, 22.0, 22.0, 32.0));
+    EXPECT_TRUE(should_bypass_v037_verify_cooldown(true, true, 0.72, 16.0, -4.0, 32.0));
+    EXPECT_FALSE(should_bypass_v037_verify_cooldown(true, true, 0.71, 16.0, -4.0, 32.0));
+    EXPECT_FALSE(should_bypass_v037_verify_cooldown(true, true, 0.90, 41.0, 2.0, 32.0));
+    EXPECT_FALSE(should_bypass_v037_verify_cooldown(true, true, 0.90, 28.0, 35.0, 32.0));
+    EXPECT_FALSE(should_bypass_v037_verify_cooldown(true, false, 0.95, 16.0, 0.0, 32.0));
+    EXPECT_NEAR(kVerifyRelocFastJumpMinDist720, 115.0, 1e-6);
 }
 
 } // namespace

@@ -976,4 +976,23 @@ inline constexpr double kAimTransientTouchDownBackoffS = 0.12;
     return already_invalid && skip_drag_to_cancel && !reticle_ever_seen && had_stick_displaced && !should_stop;
 }
 
+// 复核冷却绕过守卫（Shift Left 纯函数，Run 145 L21476/L25754/L29555/L25472 实证）：
+// v037_verify_cooldown_frames 仅用于阻断远距实线反复重入复核；若外层已观测到核心区实线（<=36px 且满足下偏红线），
+// 继续跳过复核会把已套牢的鱼重新拖偏诱发二次重跳甚至 6.5s 超时取消。
+inline constexpr double kVerifyRelocFastJumpMinDist720 = 115.0;
+
+[[nodiscard]] inline bool should_bypass_v037_verify_cooldown(
+    bool ai_used,
+    bool is_solid,
+    double ai_conf,
+    double d_body_720,
+    double signed_dy_720,
+    double max_dy_720) noexcept {
+    if (ai_used && (!is_solid || !std::isfinite(ai_conf) || ai_conf < 0.72)) {
+        return false;
+    }
+    return std::isfinite(d_body_720) && d_body_720 <= 36.0 &&
+           std::isfinite(signed_dy_720) && signed_dy_720 <= max_dy_720;
+}
+
 } // namespace petit

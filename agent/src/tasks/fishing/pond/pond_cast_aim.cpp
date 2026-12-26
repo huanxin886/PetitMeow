@@ -594,8 +594,11 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
             }
         }
     }
-    if (!aligned_pushed && cfg.route_material == "white_line" &&
-        pond_scene_water_valid(confirmed_scene) && hot_tuning.shore_approach_trigger_px_720 > 0.0) {
+    if (should_run_pre_cast_shore_approach(
+            aligned_pushed, cfg.route_material == "white_line",
+            pond_scene_water_valid(confirmed_scene),
+            hot_tuning.shore_approach_trigger_px_720,
+            last_cast_released_here)) {
         const std::optional<double> water_norm =
             (locked_water_side != 0)
                 ? std::optional<double>(heading + static_cast<double>(locked_water_side) * (std::numbers::pi * 0.5))

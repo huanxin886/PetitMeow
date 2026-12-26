@@ -31,7 +31,14 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
 
     if (use_classic_verify2 || use_v037_verify2) {
         if (use_v037_verify2 && v037_verify_cooldown_frames > 0) {
-            return AimFlow::NextStep;
+            const double outer_signed_dy_720 =
+                static_cast<double>(bh.center.y - res.final_fish.y) / s;
+            if (!should_bypass_v037_verify_cooldown(
+                    bh.ai_used, bh.ai_label == ReticleClass::Solid, bh.ai_confidence,
+                    d_body_720, outer_signed_dy_720, hot.solid_zero_nudge_max_dy_720)) {
+                return AimFlow::NextStep;
+            }
+            v037_verify_cooldown_frames = 0;
         }
         const double v2_t0 = ctx.clock->now_s();
         const int verify_max_passes = use_v037_verify2 ? std::clamp(hot.verify_max_passes, 4, 10) : 2;
@@ -50,7 +57,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
         const bool seed_outer_solid_frame1 =
             use_v037_verify2 && hot.allow_outer_solid_frame1_seed && outer_inflight_settled &&
             (bh.state == BobberState::Hit) && is_verified_solid_reticle(bh, d_body_720) &&
-            (!bh.ai_used || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.85)) &&
+            (!bh.ai_used || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.80)) &&
             (outer_d_body_720 <= hot.solid_zero_nudge_max_dist_720);
         int v037_solid_confirm_streak = seed_outer_solid_frame1 ? 1 : 0;
         const double solid_confirm_sleep_s = std::clamp(hot.solid_confirm_sleep_ms * 0.001, 0.034, 0.080);
@@ -109,7 +116,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                         static_cast<double>(scan.relocated->cy - res.final_fish.y)) / s;
                     if (!use_v037_verify2 || d_reloc_prev_720 <= 85.0 || v037_jump_resets < 1) {
                         apply_relocated_fish(ts, *scan.relocated, rnow, use_v037_verify2, use_v037_verify2);
-                        if (use_v037_verify2 && scan.relocated_d_720 > 55.0 && v037_jump_resets < 1) {
+                        if (use_v037_verify2 && scan.relocated_d_720 > kVerifyRelocFastJumpMinDist720 && v037_jump_resets < 1) {
                             ++v037_jump_resets;
                             fast_jump_done = false;
                             fast_jump_ts = -1.0;
@@ -568,7 +575,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     ((rnow - now) < solid_confirm_sleep_s ||
                      v037_nudges > 0 || drift_720 > 12.0 ||
                      nearby_d_720 > hot.solid_zero_nudge_max_dist_720 ||
-                     (rbh.ai_used && (rbh.ai_label != ReticleClass::Solid || rbh.ai_confidence < 0.85)))) {
+                     (rbh.ai_used && (rbh.ai_label != ReticleClass::Solid || rbh.ai_confidence < 0.80)))) {
                     v037_solid_confirm_streak = 0;
                 }
                 ++v037_solid_confirm_streak;

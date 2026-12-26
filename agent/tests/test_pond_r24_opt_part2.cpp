@@ -498,8 +498,8 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     check(std::abs(hot_v7.solid_one_nudge_max_dist_720 - 56.0) < 1e-6, "v040 runtime one_nudge dist must upgrade to 56");
     check(std::abs(hot_v7.solid_wide_max_dist_720 - 56.0) < 1e-6, "v040 runtime solid_wide must upgrade to 56");
     check(std::abs(hot_v7.solid_edge_saturated_max_dist_720 - 58.0) < 1e-6, "v040 runtime edge_sat must upgrade to 58");
-    check(std::abs(hot_v7.upper_bank_min_cy_720 - 225.0) < 1e-6, "v040 runtime upper_bank_min_cy must tighten to 225");
-    check(std::abs(hot_v7.lower_bank_max_cy_720 - 545.0) < 1e-6, "v040 runtime lower_bank_max_cy must tighten to 545");
+    check(std::abs(hot_v7.upper_bank_min_cy_720 - 205.0) < 1e-6, "v040 runtime upper_bank_min_cy must align to 205");
+    check(std::abs(hot_v7.lower_bank_max_cy_720 - 570.0) < 1e-6, "v040 runtime lower_bank_max_cy must align to 570");
     check(std::abs(hot_v7.shore_approach_trigger_px_720 - 95.0) < 1e-6, "v040 runtime shore trigger must preserve 95");
     check(std::abs(hot_v7.shore_approach_target_px_720 - 28.0) < 1e-6, "v040 runtime shore target must preserve verified 28");
     check(std::abs(hot_v7.pre_cast_turn_large_dur_s - 0.160) < 1e-6 &&
@@ -591,6 +591,14 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
           "prior shore_step_pushed must block second wall-ram shore retry");
     check(!should_allow_post_red_shore_retry(/*is_corner_red=*/true, /*shore_step_pushed=*/false),
           "corner red must block shore retry");
+
+    // 9. Run 145 L32982->L33003：同站位刚出竿成功连钓跳过多余垂直贴岸步进。
+    check(should_run_pre_cast_shore_approach(false, true, true, 95.0, /*last_cast_released_here=*/false),
+          "fresh spot must allow pre-cast shore approach");
+    check(!should_run_pre_cast_shore_approach(false, true, true, 95.0, /*last_cast_released_here=*/true),
+          "same-spot chain catch must skip redundant pre-cast shore approach");
+    check(!should_run_pre_cast_shore_approach(true, true, true, 95.0, false),
+          "already aligned must skip shore approach");
 }
 
 }  // namespace

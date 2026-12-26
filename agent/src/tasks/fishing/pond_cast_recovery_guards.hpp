@@ -605,8 +605,8 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     upgrade_d(&PondHotTuningProfile::solid_one_nudge_max_dist_720, 56.0);
     upgrade_d(&PondHotTuningProfile::solid_wide_max_dist_720, 56.0);
     upgrade_d(&PondHotTuningProfile::solid_edge_saturated_max_dist_720, 58.0);
-    upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 225.0);
-    upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 545.0);
+    upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 205.0);
+    upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 570.0);
     // 保留 Run 129 (BEST 247.3/h) 95px 贴岸阈值；Run 140 实证 64px 会导致贴岸步暴涨至 23 次并频繁顶入凸起白墩触发绕障。
     upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 95.0);
     upgrade_d(&PondHotTuningProfile::reel_confirm_min_s, 0.08);
@@ -674,6 +674,19 @@ inline constexpr double kPondHeavyClampCancelSkipRetryS = 3.2;
     bool is_corner_red,
     bool shore_step_pushed) noexcept {
     return !is_corner_red && !shore_step_pushed;
+}
+
+// 抛竿前垂直贴岸步进守卫（Shift Left 纯函数，Run 145 L32982->L33003 实证）：
+// 若刚刚在同一站位成功出竿连钓（last_cast_released_here==true），说明当前站位已证实可直接顺畅入水，
+// 跳过多余 470-570ms 贴岸步进避免重复浪费耗时或顶进石坎触发起手红球。
+[[nodiscard]] inline bool should_run_pre_cast_shore_approach(
+    bool aligned_pushed,
+    bool is_white_line,
+    bool water_valid,
+    double trigger_px_720,
+    bool last_cast_released_here) noexcept {
+    return !aligned_pushed && is_white_line && water_valid &&
+           (trigger_px_720 > 0.0) && !last_cast_released_here;
 }
 
 // 窄堤双侧邻水撤离候选角排序（Shift Left 纯函数）：
