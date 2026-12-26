@@ -916,6 +916,13 @@ class IslandMapRepository(
             }
         }
 
+        if (FILE_TERRAIN_ZONES_BIN in stagedNames) {
+            val tzBytes = File(sourceDir, FILE_TERRAIN_ZONES_BIN).readBytes()
+            if (!isValidTerrainZonesHeader(tzBytes, parsedMeta?.gridW, parsedMeta?.gridH)) {
+                throw IOException("Corrupt or mismatched $FILE_TERRAIN_ZONES_BIN in archive")
+            }
+        }
+
         if (FILE_GENERATION in stagedNames || FILE_ELEVATION_BIN in stagedNames) {
             val check = IslandGenerationValidator.verifyIslandDirectory(
                 dir = sourceDir,
@@ -1190,12 +1197,14 @@ class IslandMapRepository(
         const val FILE_MINIMAP_STATE = "minimap_state.json"
         const val FILE_GENERATION = "generation.json"
         const val FILE_ELEVATION_BIN = "elevation.bin"
+        const val FILE_TERRAIN_ZONES_BIN = "terrain_zones.bin"
 
         val ALLOWED_ISLAND_FILES: Set<String> = setOf(
             FILE_PANO_RECT,
             FILE_PANO_META,
             FILE_GRID_BIN,
             FILE_ELEVATION_BIN,
+            FILE_TERRAIN_ZONES_BIN,
             FILE_GENERATION,
             FILE_OBJECTS,
             FILE_USER_OVERRIDES,
@@ -1208,6 +1217,7 @@ class IslandMapRepository(
             FILE_PANO_RECT,
             FILE_GRID_BIN,
             FILE_ELEVATION_BIN,
+            FILE_TERRAIN_ZONES_BIN,
             FILE_GENERATION,
             FILE_OBJECTS,
             FILE_CALIBRATION,
@@ -1234,6 +1244,36 @@ class IslandMapRepository(
             val width = buf.int
             val height = buf.int
             return width > 0 && height > 0
+        }
+
+        internal fun isValidTerrainZonesHeader(
+            raw: ByteArray,
+            expectedWidth: Int? = null,
+            expectedHeight: Int? = null,
+        ): Boolean {
+            // 24B PMTZ v1 头：magic(4) + ver(2) + flags(2) + w(4) + h(4) + gx_min(2) + gz_min(2) + payload_sz(4)
+            if (raw.size < GRID_HEADER_BYTES) return false
+            if (raw[0] != 'P'.code.toByte() ||
+                raw[1] != 'M'.code.toByte() ||
+                raw[2] != 'T'.code.toByte() ||
+                raw[3] != 'Z'.code.toByte()
+            ) {
+                return false
+            }
+            val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+            buf.position(4)
+            val version = buf.short.toInt() and 0xFFFF
+            val flags = buf.short.toInt() and 0xFFFF
+            val width = buf.int
+            val height = buf.int
+            buf.short // grid_gx_min
+            buf.short // grid_gz_min
+            val payloadSize = buf.int.toLong() and 0xFFFF_FFFFL
+            if (version != 1 || (flags and 0x01.inv()) != 0) return false
+            if (width <= 0 || height <= 0 || width.toLong() * height.toLong() > GRID_MAX_CELLS) return false
+            if (expectedWidth != null && expectedWidth > 0 && width != expectedWidth) return false
+            if (expectedHeight != null && expectedHeight > 0 && height != expectedHeight) return false
+            return GRID_HEADER_BYTES.toLong() + payloadSize == raw.size.toLong()
         }
 
         @OptIn(ExperimentalSerializationApi::class)

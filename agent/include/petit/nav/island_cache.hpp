@@ -8,6 +8,7 @@
 
 #include "petit/image.hpp"
 #include "petit/nav/nav_types.hpp"
+#include "petit/nav/terrain_zones.hpp"
 #include "petit/types.hpp"
 
 namespace petit::nav {
@@ -71,6 +72,20 @@ Result<bool> save_grid_soft_cost_bin(const std::filesystem::path& path,
 Result<std::vector<float>> load_grid_soft_cost_bin(const std::filesystem::path& path,
                                                    int expected_width = 0,
                                                    int expected_height = 0);
+
+// terrain_zones.bin 编解码（magic "PMTZ", version 1；24B 头内嵌 w/h/grid_gx_min/grid_gz_min + zlib 压缩）。
+Result<std::vector<std::uint8_t>> encode_terrain_zones_bin(const TerrainZonesData& zones,
+                                                           bool compress = true);
+Result<TerrainZonesData> decode_terrain_zones_bin(const std::uint8_t* data,
+                                                  std::size_t size,
+                                                  int expected_width = 0,
+                                                  int expected_height = 0);
+Result<bool> save_terrain_zones_bin(const std::filesystem::path& path,
+                                    const TerrainZonesData& zones,
+                                    bool compress = true);
+Result<TerrainZonesData> load_terrain_zones_bin(const std::filesystem::path& path,
+                                                int expected_width = 0,
+                                                int expected_height = 0);
 
 // JSON 文件读写（schema 与 Android Kotlin IslandMapModels.kt 严格保持一致）。
 std::string encode_island_meta_json(const IslandMeta& meta);

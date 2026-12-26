@@ -508,6 +508,7 @@ add_library(petit_tasks STATIC
     src/tasks/nav/flat_grid_blend.cpp
     src/tasks/nav/flat_grid_stitch.cpp
     src/tasks/nav/island_cache.cpp
+    src/tasks/nav/terrain_zones.cpp
     src/tasks/nav/bpp_map_tuning_profile.cpp
     src/tasks/nav/bpp_map_io_parse.cpp
     src/tasks/nav/bpp_map_snapshot_discovery.cpp
@@ -1081,4 +1082,6 @@ if (PETIT_BUILD_TESTS)
     )
     # P0 L1 共享背包物品识别器（BPBK v1 原型库、FP16 解包、三头解析、3 连败熔断与 ModelRegistry 集成，仅链 petit_perception）
     petit_add_host_test(test_backpack_item_recognizer LIBS petit_perception COST 40)
+    # 赶海全面升级 Commit 1：terrain_zones.bin 只读侧车（PMTZ v1）、双轨真浅滩几何分类器、单侧外海内缩与 208x192 热回退单测
+    petit_add_host_test(test_terrain_zones COST 25)
 endif()

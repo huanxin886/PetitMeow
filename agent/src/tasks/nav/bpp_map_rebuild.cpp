@@ -603,6 +603,17 @@ Result<bool> save_terrain_only_island(const fs::path& island_dir,
     } else {
         stale.emplace_back("soft_cost.bin");
     }
+    const TerrainZonesData zones = build_terrain_zones_from_fusion(fusion);
+    if (!zones.empty() && zones.width == terrain_grid.width && zones.height == terrain_grid.height) {
+        auto tz_bytes = encode_terrain_zones_bin(zones, true);
+        if (tz_bytes.ok()) {
+            batch.push_back({"terrain_zones.bin", std::move(tz_bytes.value), false});
+        } else {
+            stale.emplace_back("terrain_zones.bin");
+        }
+    } else {
+        stale.emplace_back("terrain_zones.bin");
+    }
     batch.push_back({"pano_meta.json", text_to_bytes(encode_island_meta_json(meta)), true});
     PanoGridMapping sidecar_map{};
     sidecar_map.tile_size_px = meta.tile_size_px;

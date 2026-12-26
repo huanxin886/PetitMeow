@@ -190,4 +190,93 @@ class IslandMapIntegrityAuditRegressionTest {
         assertEquals(1L, rebuilt.revision)
         assertTrue(target2.isFile)
     }
+
+    private fun buildTerrainZonesBin(w: Int, h: Int, gxMin: Int = 320, gzMin: Int = 128): ByteArray {
+        val payload = ByteArray(w * h * 3)
+        val buf = ByteBuffer.allocate(24 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("PMTZ".toByteArray(Charsets.US_ASCII))
+        buf.putShort(1)
+        buf.putShort(0) // uncompressed
+        buf.putInt(w)
+        buf.putInt(h)
+        buf.putShort(gxMin.toShort())
+        buf.putShort(gzMin.toShort())
+        buf.putInt(payload.size)
+        buf.put(payload)
+        return buf.array()
+    }
+
+    @Test
+    fun terrainZonesBinWhitelistCleanupAndOptionalGenerationManifestCompat() {
+        val piRoot = tempFolder.newFolder("pi_terrain_zones")
+        val repo = IslandMapRepository(piRoot)
+        val id = "isle_tz_01"
+        val dir = File(IslandMapRepository.islandsRoot(piRoot), id).apply { mkdirs() }
+
+        assertTrue(IslandMapRepository.FILE_TERRAIN_ZONES_BIN in IslandMapRepository.ALLOWED_ISLAND_FILES)
+
+        // 1. 导入带 terrain_zones.bin 与 generation.json(required=false) 的完整岛屿包
+        val metaBytes =
+            """{"island_id":"$id","tile_size_px":32,"grid_w":8,"grid_h":6,"pano_w":256,"pano_h":192}""".toByteArray(Charsets.UTF_8)
+        val gridBytes = buildGridBin("PMGD", 1, 8, 6)
+        val tzBytes = buildTerrainZonesBin(8, 6, gxMin = 304, gzMin = 112)
+        val metaHash = IslandGenerationValidator.computeFnv1a64Hex(metaBytes)
+        val gridHash = IslandGenerationValidator.computeFnv1a64Hex(gridBytes)
+        val tzHash = IslandGenerationValidator.computeFnv1a64Hex(tzBytes)
+        val genBytes =
+            """
+            {
+              "schema_version": 1,
+              "island_id": "$id",
+              "generation_id": "gen_tz_1",
+              "terrain_only": true,
+              "files": [
+                {"name": "pano_meta.json", "size": ${metaBytes.size}, "fnv1a64": "$metaHash", "required": true},
+                {"name": "grid.bin", "size": ${gridBytes.size}, "fnv1a64": "$gridHash", "required": true},
+                {"name": "terrain_zones.bin", "size": ${tzBytes.size}, "fnv1a64": "$tzHash", "required": false}
+              ]
+            }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val zipWithTz = buildZip(
+            mapOf(
+                "$id/${IslandMapRepository.FILE_PANO_META}" to metaBytes,
+                "$id/${IslandMapRepository.FILE_GRID_BIN}" to gridBytes,
+                "$id/${IslandMapRepository.FILE_TERRAIN_ZONES_BIN}" to tzBytes,
+                "$id/${IslandMapRepository.FILE_GENERATION}" to genBytes,
+            ),
+        )
+        val imported = repo.importIslandZip(ByteArrayInputStream(zipWithTz), targetIslandIdOverride = id)
+        assertTrue(IslandMapRepository.FILE_TERRAIN_ZONES_BIN in imported.importedFiles)
+        val tzFile = File(dir, IslandMapRepository.FILE_TERRAIN_ZONES_BIN)
+        assertTrue(tzFile.isFile)
+        assertTrue(repo.verifyIslandCache(id).valid)
+
+        // 2. 删除 optional (required=false) terrain_zones.bin 后 generation.json 仍保持校验通过
+        assertTrue(tzFile.delete())
+        assertTrue(repo.verifyIslandCache(id).valid)
+
+        // 3. 恢复 terrain_zones.bin 后再全量换图（不含 terrain_zones.bin），旧侧车必须自动清理
+        tzFile.writeBytes(tzBytes)
+        val replaceZip = buildZip(
+            mapOf(
+                "$id/${IslandMapRepository.FILE_PANO_META}" to
+                    """{"island_id":"$id","tile_size_px":32,"grid_w":10,"grid_h":8,"pano_w":320,"pano_h":256}""".toByteArray(Charsets.UTF_8),
+                "$id/${IslandMapRepository.FILE_GRID_BIN}" to buildGridBin("PMGD", 1, 10, 8),
+            ),
+        )
+        repo.importIslandZip(ByteArrayInputStream(replaceZip), targetIslandIdOverride = id)
+        assertFalse("Stale terrain_zones.bin must be removed on full map replace", tzFile.exists())
+
+        // 4. 脱离 pano_meta.json 单独导入 terrain_zones.bin 必须被拒绝
+        val orphanTzZip = buildZip(
+            mapOf("$id/${IslandMapRepository.FILE_TERRAIN_ZONES_BIN}" to tzBytes),
+        )
+        try {
+            repo.importIslandZip(ByteArrayInputStream(orphanTzZip), targetIslandIdOverride = id)
+            fail("Expected IOException when importing terrain_zones.bin without pano_meta.json")
+        } catch (e: IOException) {
+            assertTrue(e.message.orEmpty().contains(IslandMapRepository.FILE_PANO_META))
+        }
+    }
 }

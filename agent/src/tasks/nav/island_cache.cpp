@@ -32,6 +32,7 @@ constexpr std::uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
 constexpr std::uint8_t kGridMagic[4] = {'P', 'M', 'G', 'D'};
 constexpr std::uint8_t kElevMagic[4] = {'P', 'M', 'E', 'L'};
 constexpr std::uint8_t kSoftCostMagic[4] = {'P', 'M', 'S', 'C'};
+constexpr std::uint8_t kTerrainZonesMagic[4] = {'P', 'M', 'T', 'Z'};
 constexpr std::size_t kGridHeaderBytes = 24;
 constexpr std::uint32_t kMaxGridDim = 8192;
 constexpr std::size_t kMaxGridCells = 16u * 1024u * 1024u;
@@ -857,6 +858,159 @@ Result<std::vector<float>> load_grid_soft_cost_bin(const fs::path& path,
         return Result<std::vector<float>>::failure(raw.error);
     }
     return decode_grid_soft_cost_bin(raw.value.data(), raw.value.size(), expected_width, expected_height);
+}
+
+Result<std::vector<std::uint8_t>> encode_terrain_zones_bin(const TerrainZonesData& zones,
+                                                           bool compress) {
+    if (zones.empty()) {
+        return Result<std::vector<std::uint8_t>>::failure("encode_terrain_zones_bin: 地形分区数据为空");
+    }
+    if (static_cast<std::uint32_t>(zones.width) > kMaxGridDim ||
+        static_cast<std::uint32_t>(zones.height) > kMaxGridDim) {
+        return Result<std::vector<std::uint8_t>>::failure("encode_terrain_zones_bin: 栅格宽高超出安全上限");
+    }
+    const std::size_t cells =
+        static_cast<std::size_t>(zones.width) * static_cast<std::size_t>(zones.height);
+    if (cells > kMaxGridCells) {
+        return Result<std::vector<std::uint8_t>>::failure("encode_terrain_zones_bin: 总单元数超出安全上限");
+    }
+    if (zones.grid_gx_min < std::numeric_limits<std::int16_t>::min() ||
+        zones.grid_gx_min > std::numeric_limits<std::int16_t>::max() ||
+        zones.grid_gz_min < std::numeric_limits<std::int16_t>::min() ||
+        zones.grid_gz_min > std::numeric_limits<std::int16_t>::max()) {
+        return Result<std::vector<std::uint8_t>>::failure("encode_terrain_zones_bin: grid_gx_min/grid_gz_min 超出 int16 范围");
+    }
+
+    // 载荷布局：前 cells 字节为 TerrainZoneBits，紧接 cells * 2 字节为小端 int16 nav_y_mm。
+    std::vector<std::uint8_t> raw;
+    raw.reserve(cells * 3u);
+    raw.insert(raw.end(), zones.bits.begin(), zones.bits.end());
+    for (std::int16_t mm : zones.nav_y_mm) {
+        append_le16(raw, static_cast<std::uint16_t>(mm));
+    }
+
+    std::uint16_t flags = 0;
+    std::vector<std::uint8_t> payload;
+    if (compress) {
+        auto zres = zlib_compress_buf(raw.data(), raw.size());
+        if (!zres.ok()) {
+            return Result<std::vector<std::uint8_t>>::failure(zres.error);
+        }
+        flags |= kGridBinFlagZlib;
+        payload = std::move(zres.value);
+    } else {
+        payload = std::move(raw);
+    }
+
+    // 24B 文件头：magic(4) + ver(2) + flags(2) + w(4) + h(4) + gx_min(2) + gz_min(2) + payload_sz(4)。
+    std::vector<std::uint8_t> out;
+    out.reserve(kGridHeaderBytes + payload.size());
+    out.insert(out.end(), kTerrainZonesMagic, kTerrainZonesMagic + 4);
+    append_le16(out, kTerrainZonesBinVersion);
+    append_le16(out, flags);
+    append_le32(out, static_cast<std::uint32_t>(zones.width));
+    append_le32(out, static_cast<std::uint32_t>(zones.height));
+    append_le16(out, static_cast<std::uint16_t>(static_cast<std::int16_t>(zones.grid_gx_min)));
+    append_le16(out, static_cast<std::uint16_t>(static_cast<std::int16_t>(zones.grid_gz_min)));
+    append_le32(out, static_cast<std::uint32_t>(payload.size()));
+    out.insert(out.end(), payload.begin(), payload.end());
+    return Result<std::vector<std::uint8_t>>::success(std::move(out));
+}
+
+Result<TerrainZonesData> decode_terrain_zones_bin(const std::uint8_t* data,
+                                                  std::size_t size,
+                                                  int expected_width,
+                                                  int expected_height) {
+    if (data == nullptr || size < kGridHeaderBytes) {
+        return Result<TerrainZonesData>::failure("decode_terrain_zones_bin: 文件头不足 24 字节");
+    }
+    if (std::memcmp(data, kTerrainZonesMagic, 4) != 0) {
+        return Result<TerrainZonesData>::failure("decode_terrain_zones_bin: magic 不是 PMTZ");
+    }
+    const std::uint16_t ver = read_le16(data + 4);
+    if (ver != kTerrainZonesBinVersion) {
+        return Result<TerrainZonesData>::failure(
+            "decode_terrain_zones_bin: 不支持的版本 " + std::to_string(ver));
+    }
+    const std::uint16_t flags = read_le16(data + 6);
+    if ((flags & static_cast<std::uint16_t>(~kGridBinFlagZlib)) != 0u) {
+        return Result<TerrainZonesData>::failure("decode_terrain_zones_bin: 含未知标志位");
+    }
+    const std::uint32_t w = read_le32(data + 8);
+    const std::uint32_t h = read_le32(data + 12);
+    const auto gx_min = static_cast<std::int16_t>(read_le16(data + 16));
+    const auto gz_min = static_cast<std::int16_t>(read_le16(data + 18));
+    const std::uint32_t payload_sz = read_le32(data + 20);
+    if (w == 0 || h == 0 || w > kMaxGridDim || h > kMaxGridDim) {
+        return Result<TerrainZonesData>::failure("decode_terrain_zones_bin: 栅格宽高非法");
+    }
+    if ((expected_width > 0 && static_cast<int>(w) != expected_width) ||
+        (expected_height > 0 && static_cast<int>(h) != expected_height)) {
+        return Result<TerrainZonesData>::failure("decode_terrain_zones_bin: 地形分区尺寸与栅格不匹配");
+    }
+    const std::size_t expected_cells = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    if (expected_cells > kMaxGridCells) {
+        return Result<TerrainZonesData>::failure("decode_terrain_zones_bin: 总单元数超限");
+    }
+    const std::size_t expected_bytes = expected_cells * 3u;
+    if (kGridHeaderBytes + static_cast<std::size_t>(payload_sz) != size) {
+        return Result<TerrainZonesData>::failure("decode_terrain_zones_bin: payload 长度与文件大小不符");
+    }
+
+    std::vector<std::uint8_t> raw;
+    if ((flags & kGridBinFlagZlib) != 0u) {
+        auto dec = zlib_decompress_buf(data + kGridHeaderBytes, payload_sz, expected_bytes);
+        if (!dec.ok()) {
+            return Result<TerrainZonesData>::failure(dec.error);
+        }
+        if (dec.value.size() != expected_bytes) {
+            return Result<TerrainZonesData>::failure("decode_terrain_zones_bin: 解压 payload 长度不匹配");
+        }
+        raw = std::move(dec.value);
+    } else {
+        if (payload_sz != expected_bytes) {
+            return Result<TerrainZonesData>::failure("decode_terrain_zones_bin: 未压缩 payload 长度不匹配");
+        }
+        raw.assign(data + kGridHeaderBytes, data + kGridHeaderBytes + payload_sz);
+    }
+
+    TerrainZonesData out{};
+    out.width = static_cast<int>(w);
+    out.height = static_cast<int>(h);
+    out.grid_gx_min = static_cast<int>(gx_min);
+    out.grid_gz_min = static_cast<int>(gz_min);
+    out.bits.assign(raw.begin(), raw.begin() + static_cast<std::ptrdiff_t>(expected_cells));
+    out.nav_y_mm.resize(expected_cells, kNavYMissingMm);
+    const std::uint8_t* y_ptr = raw.data() + expected_cells;
+    for (std::size_t i = 0; i < expected_cells; ++i) {
+        out.nav_y_mm[i] = static_cast<std::int16_t>(read_le16(y_ptr + i * 2u));
+    }
+    return Result<TerrainZonesData>::success(std::move(out));
+}
+
+Result<bool> save_terrain_zones_bin(const fs::path& path,
+                                    const TerrainZonesData& zones,
+                                    bool compress) {
+    auto encoded = encode_terrain_zones_bin(zones, compress);
+    if (!encoded.ok()) {
+        return Result<bool>::failure(encoded.error);
+    }
+    std::string err;
+    if (!petit::common::write_file_atomic(
+            path, encoded.value.data(), encoded.value.size(), petit::common::AtomicWriteMode::Fast, &err)) {
+        return Result<bool>::failure(err);
+    }
+    return Result<bool>::success(true);
+}
+
+Result<TerrainZonesData> load_terrain_zones_bin(const fs::path& path,
+                                                int expected_width,
+                                                int expected_height) {
+    auto raw = read_binary_file(path);
+    if (!raw.ok()) {
+        return Result<TerrainZonesData>::failure(raw.error);
+    }
+    return decode_terrain_zones_bin(raw.value.data(), raw.value.size(), expected_width, expected_height);
 }
 
 std::string encode_island_meta_json(const IslandMeta& meta) {

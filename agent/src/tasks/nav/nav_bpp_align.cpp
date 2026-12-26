@@ -49,11 +49,13 @@ std::string format_bpp_uid_hash(std::string_view uid) {
 
 void append_bpp_sidecar_staged(const BppTerrainProbe& bpp,
                                const IslandMeta& meta,
+                               const GridData& grid,
                                std::vector<StagedIslandFile>& batch,
                                std::vector<std::string>& stale,
                                TaskContext* ctx = nullptr) {
     if (!bpp.available) {
         stale.emplace_back("bpp_terrain.json");
+        stale.emplace_back("terrain_zones.bin");
         return;
     }
     try {
@@ -74,6 +76,31 @@ void append_bpp_sidecar_staged(const BppTerrainProbe& bpp,
         }
     } catch (...) {
         if (ctx != nullptr) petit::detail::emit_warn(*ctx, "BPP sidecar 序列化未知异常");
+    }
+
+    try {
+        const TerrainZonesData zones = build_terrain_zones_from_fusion(bpp.fusion);
+        if (!zones.empty() && zones.width == grid.width && zones.height == grid.height) {
+            auto tz_bytes = encode_terrain_zones_bin(zones, true);
+            if (tz_bytes.ok()) {
+                batch.push_back({"terrain_zones.bin", std::move(tz_bytes.value), /*required=*/false});
+            } else {
+                stale.emplace_back("terrain_zones.bin");
+                if (ctx != nullptr) {
+                    petit::detail::emit_warn(*ctx, "编码 terrain_zones.bin 失败：" + tz_bytes.error);
+                }
+            }
+        } else {
+            stale.emplace_back("terrain_zones.bin");
+        }
+    } catch (const std::exception& e) {
+        stale.emplace_back("terrain_zones.bin");
+        if (ctx != nullptr) {
+            petit::detail::emit_warn(*ctx, std::string("构建 terrain_zones.bin 异常：") + e.what());
+        }
+    } catch (...) {
+        stale.emplace_back("terrain_zones.bin");
+        if (ctx != nullptr) petit::detail::emit_warn(*ctx, "构建 terrain_zones.bin 未知异常");
     }
 }
 
@@ -656,7 +683,7 @@ Result<bool> commit_visual_island_generation(const std::filesystem::path& island
         stale.emplace_back("soft_cost.bin");
     }
     batch.push_back({"objects.json", str_bytes(encode_map_objects_json(objects)), true});
-    append_bpp_sidecar_staged(bpp_probe, meta, batch, stale, ctx);
+    append_bpp_sidecar_staged(bpp_probe, meta, grid, batch, stale, ctx);
 
     auto committed = commit_island_generation(
         island_dir, meta.island_id, meta.rebuild_tier, /*terrain_only=*/false, batch, stale);

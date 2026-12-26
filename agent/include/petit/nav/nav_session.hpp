@@ -282,6 +282,16 @@ public:
     double effective_deg_per_camera_px(int frame_height = 0) const noexcept;
     const WeightedTraversableGrid& grid() const noexcept { return grid_; }
     WeightedTraversableGrid& grid_mut() noexcept { return grid_; }
+    // 只读地形分区侧车（terrain_zones.bin 或旧缓存内存热回退）；缺失或尺寸失配时返回 nullptr。
+    bool has_terrain_zones() const noexcept {
+        return !terrain_zones_.empty() &&
+               terrain_zones_.width == grid_.width() &&
+               terrain_zones_.height == grid_.height();
+    }
+    const TerrainZonesData* terrain_zones() const noexcept {
+        return has_terrain_zones() ? &terrain_zones_ : nullptr;
+    }
+    void set_terrain_zones(TerrainZonesData zones) { terrain_zones_ = std::move(zones); }
     const UserMapOverrides& overrides() const noexcept { return overrides_; }
     UserMapOverrides& overrides_mut() noexcept { return overrides_; }
     std::int64_t override_revision() const noexcept { return override_rev_; }
@@ -470,6 +480,7 @@ private:
     Image pano_bgr_{};
     GridData base_grid_{};
     WeightedTraversableGrid grid_{};
+    TerrainZonesData terrain_zones_{};
     std::unique_ptr<SessionObstacleOverlay> obstacle_overlay_;
     std::vector<std::uint8_t> dock_mask_;
     std::vector<std::uint8_t> beach_mask_;

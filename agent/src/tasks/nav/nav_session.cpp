@@ -502,6 +502,19 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
         soft_res.ok()) {
         grid_res.value.soft_cost = std::move(soft_res.value);
     }
+    TerrainZonesData loaded_zones{};
+    if (auto tz_res = load_terrain_zones_bin(
+            island_dir / "terrain_zones.bin", grid_res.value.width, grid_res.value.height);
+        tz_res.ok()) {
+        loaded_zones = std::move(tz_res.value);
+    } else if (meta_res.value.bpp_used) {
+        if (auto rebuilt = try_rebuild_terrain_zones_from_snapshot(
+                island_dir, pi_root / "cache" / "bpp_snapshot", meta_res.value,
+                grid_res.value.width, grid_res.value.height);
+            rebuilt.ok()) {
+            loaded_zones = std::move(rebuilt.value);
+        }
+    }
 
     // 若本地无 calibration.json 且已知画幅高度，优先使用全域在线标定或 DPI 补偿默认斜率；
     // 若已加载 calibration.json 或无 mapper（离线单测），保留原样清洗逻辑确保完全向后兼容。
@@ -525,6 +538,7 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
         pano_bgr_ = std::move(pano_res.value);
     }
     base_grid_ = std::move(grid_res.value);
+    terrain_zones_ = std::move(loaded_zones);
     if (auto objs_res = load_map_objects(island_dir / "objects.json"); objs_res.ok()) {
         objects_ = std::move(objs_res.value);
     }
