@@ -27,7 +27,7 @@ PetitMeow（星布喵）是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFr
 - **应用包名**：`io.github.huanxin886.petitmeow`
 - **系统要求**：Android 9+（后台虚拟屏需 Android 10+ 及 Shizuku / Root）
 - **支持渠道**：默认官服（`com.miHoYo.Planet`），全局支持切换 B 服（`com.miHoYo.Planet.bilibili`）、国际服（`com.HoYoverse.Planet`）或自定义包名
-- **推荐基准**：`1280×720`（240 DPI）或 `1920×1080`（280 DPI），游戏内 `UI缩进 = 0`，简体中文界面
+- **分辨率基准**：默认后台虚拟屏锁定 `1280×720`（240 DPI），游戏内 `UI缩进 = 0`，简体中文界面。**除「探索常驻辅助」外，其余所有自动化任务均只支持 `1280×720` 分辨率**，不建议随意关闭后台模式。
 - **四档硬件配置**：内置「性能最好的配置 / 推荐的配置 / 可能存在问题的配置 / 完全不可使用的配置」实时检测（设置页「检查本机配置」可查看本机实测明细与四档门槛；低配或兼容性问题在启动前提醒，支持「永不提示」与随时恢复），详情见 [硬件配置分级](docs/zh/user/manual.md#硬件配置分级与检查本机配置)
 
 ### 配置要求与分级说明
@@ -139,7 +139,7 @@ PetitMeow（星布喵）是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFr
 
 - **官方交流群（QQ）**：`152598498`（日常使用交流、答疑与经验分享，免费开放）
 - **官方开发群（QQ）**：`1139544355`（参与开发、提交 PR 与实机样本协作，入群需通过 GitHub 验证）
-- **问题反馈与 PR**：请提交 [GitHub Issue](https://github.com/huanxin886/PetitMeow/issues)（上传截图前请确认已遮盖右下角 UID 且不含敏感信息）；本地构建环境与测试命令见 [构建指南](BUILDING.md)。
+- **问题反馈与 PR**：请提交 [GitHub Issue](https://github.com/huanxin886/PetitMeow/issues)。排查故障时，请在「任务页 → 日志」点 **导出** 打包当前轮次诊断包（`petit_diag_*.zip`），发送前核对文件名时间是否为刚刚那次失败（避免误发旧包），并顺手附上**手机型号与系统版本**（上传截图前请确认已遮盖右下角 UID 且不含敏感信息）；本地构建环境与测试命令见 [构建指南](BUILDING.md)。
 
 ---
 
