@@ -577,6 +577,11 @@ PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
     EXPECT_FALSE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/true, /*stick_displaced=*/false));
     EXPECT_TRUE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/true, /*stick_displaced=*/true));
     EXPECT_TRUE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/false, /*stick_displaced=*/false));
+    // 原地红球取消（stick_displaced=false）：仅当末帧明确确认活跃垂钓态特征时放行兜底收竿，
+    // 未确认时仍严守 Run 112 零误点不变量，且已恢复空闲时绝不收竿。
+    EXPECT_FALSE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/true, /*stick_displaced=*/false, /*confirmed_active_fishing_hud=*/false));
+    EXPECT_TRUE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/true, /*stick_displaced=*/false, /*confirmed_active_fishing_hud=*/true));
+    EXPECT_FALSE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/true, /*red_knob_no_cast=*/true, /*stick_displaced=*/false, /*confirmed_active_fishing_hud=*/true));
 
     // Run 139 r=92：已见过浮漂（如起手红球挽救后）严禁进入零检出盲抬手路径。
     EXPECT_TRUE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/false, /*has_v037_origin=*/false, /*has_prev_bobber=*/false));

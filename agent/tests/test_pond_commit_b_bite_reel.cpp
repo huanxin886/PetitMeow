@@ -739,6 +739,73 @@ PETIT_TEST(CommitB_ReelHotTuningPulseAndRetractFastPoll) {
     }
 }
 
+// 回归：retract_cast_and_wait 首拍点击后即使 hud_probe 因钓竿换皮/弱帧漏检仍返回 false，
+// 只要画面右侧米白工具轮圆钮已恢复即刻早退返回 true 且严格仅点击 1 次，杜绝第 2/3 次连点反甩空竿。
+PETIT_TEST(RetractCastAndWaitStopsOnToolWheelCreamBadgeWithoutDoubleCast) {
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+
+    Image active_fishing(1280, 720, 3);
+    active_fishing.fill_bgr(55, 168, 72);
+    active_fishing.fill_rect_bgr(Rect{48, 24, 30, 40}, 80, 180, 220);
+    active_fishing.fill_rect_bgr(Rect{1192, 28, 44, 38}, 60, 150, 210);
+
+    Image recovered_with_wheel = active_fishing.clone();
+    const Point wheel = mapper.point("tool_wheel");
+    for (int dy = -36; dy <= 36; ++dy) {
+        for (int dx = -36; dx <= 36; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > 34 * 34) continue;
+            const int px = wheel.x + dx;
+            const int py = wheel.y + dy;
+            if (px < 0 || py < 0 || px >= 1280 || py >= 720) continue;
+            std::uint8_t* p = recovered_with_wheel.row(py) + px * 3;
+            if (d2 <= 12 * 12) {
+                p[0] = 60;
+                p[1] = 70;
+                p[2] = 90;
+            } else {
+                p[0] = 220;
+                p[1] = 235;
+                p[2] = 240;
+            }
+        }
+    }
+    EXPECT_FALSE(TemplateHudProbe::has_tool_wheel_cream_badge(active_fishing.view(), mapper));
+    EXPECT_TRUE(TemplateHudProbe::has_tool_wheel_cream_badge(recovered_with_wheel.view(), mapper));
+
+    const double t0 = clock.now_s();
+    LambdaHudProbe hud([]() { return false; });
+    LambdaFrames frames([&](int call_idx) {
+        // 首次 pre 抓帧与点击后前 2 轮处于收竿动画（无工具轮），第 3 轮（t0+0.26s）工具轮圆钮恢复。
+        if (call_idx >= 4) {
+            return recovered_with_wheel.clone();
+        }
+        return active_fishing.clone();
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+
+    EXPECT_TRUE(fishing_core::retract_cast_and_wait(ctx));
+    int down_count = 0;
+    int up_count = 0;
+    for (const auto& ev : touch.events) {
+        if (ev.op == "down") ++down_count;
+        if (ev.op == "up") ++up_count;
+    }
+    EXPECT_EQ(down_count, 1);
+    EXPECT_EQ(up_count, 1);
+    EXPECT_TRUE((clock.now_s() - t0) < 0.50);
+}
+
 PETIT_TEST(Run85_ZeroKnockRetract_WaitsForIdleHudNoPhantomCast) {
     FakeClock clock;
     RecordingTouch touch;

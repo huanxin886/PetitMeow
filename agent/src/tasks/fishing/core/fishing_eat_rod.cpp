@@ -192,16 +192,29 @@ bool retract_cast_and_wait(TaskContext& ctx) {
         return true;
     }
     const Point cast_pt = ctx.mapper->point("cast_button");
+    Image last_cap;
     for (int attempt = 0; attempt < 3; ++attempt) {
         if (ctx.should_stop()) {
             return false;
+        }
+        if (attempt > 0) {
+            const bool tool_wheel =
+                !last_cap.empty() &&
+                TemplateHudProbe::has_tool_wheel_cream_badge(last_cap.view(), *ctx.mapper);
+            const bool active_fish_sig =
+                !last_cap.empty() &&
+                TemplateHudProbe::is_active_fishing_hud_signature(last_cap.view(), *ctx.mapper);
+            PETIT_DBG_LOG(ctx, "[FISH] retract_cast_and_wait retry attempt=" + std::to_string(attempt) +
+                                   " tool_wheel=" + std::to_string(tool_wheel ? 1 : 0) +
+                                   " active_fish_sig=" + std::to_string(active_fish_sig ? 1 : 0));
         }
         (void)ctx.touch->down(0, cast_pt.x, cast_pt.y);
         ctx.clock->sleep_s(0.08);
         (void)ctx.touch->up(0);
 
         // 实测单次收竿动画需 ~1.70-1.85s 才恢复右侧工具轮空闲徽章；保持 2.25s 安全首拍窗口
-        // （配合 0.06s 早退轮询降低尾延迟），确保一拍收竿稳定命中空闲态，杜绝提前超时触发第 2 次误复抛入水。
+        // （配合 0.06s 早退轮询降低尾延迟），同时识别右侧米白工具轮圆钮即刻早退，
+        // 避免自定义钓竿皮肤/弱帧漏检 is_idle_hud 时误触发第 2/3 次连点把刚收起的竿反甩入水。
         const double deadline = ctx.clock->now_s() + 2.25;
         while (ctx.clock->now_s() < deadline) {
             if (ctx.should_stop()) {
@@ -209,8 +222,15 @@ bool retract_cast_and_wait(TaskContext& ctx) {
             }
             ctx.clock->sleep_s(0.06);
             auto cap = ctx.frames->capture();
-            if (cap.ok() && is_idle_hud(ctx, cap.value.view())) {
-                return true;
+            if (cap.ok()) {
+                const ImageView view = cap.value.view();
+                if (is_idle_hud(ctx, view) ||
+                    TemplateHudProbe::has_tool_wheel_cream_badge(view, *ctx.mapper)) {
+                    return true;
+                }
+                if (!cap.value.empty()) {
+                    last_cap = std::move(cap.value);
+                }
             }
         }
     }

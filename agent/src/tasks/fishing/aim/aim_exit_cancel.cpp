@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 
+#include "petit/bite_detector.hpp"
+
 namespace petit::aim_internal {
 
 void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hint) {
@@ -607,8 +609,18 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 break;
             }
         }
-        if (should_retract_after_cancel_idle_timeout(idle_restored, red_knob_no_cast, stick_displaced) &&
+        const bool confirmed_active_fishing_hud =
+            !idle_restored && !last_after_cap.empty() &&
+            (TemplateHudProbe::is_active_fishing_hud_signature(last_after_cap.view(), *ctx.mapper) ||
+             (ctx.bite != nullptr && ctx.bite->ready() &&
+              ctx.bite->detect(last_after_cap.view(), *ctx.mapper).has_value()));
+        if (should_retract_after_cancel_idle_timeout(
+                idle_restored, red_knob_no_cast, stick_displaced, confirmed_active_fishing_hud) &&
             !ctx.should_stop()) {
+            if (red_knob_no_cast && !stick_displaced && confirmed_active_fishing_hud) {
+                PETIT_DBG_LOG(
+                    ctx, "[AIM] cancel_cast red_knob_no_cast active_fishing_fallback: confirmed active fishing HUD after idle timeout, retracting");
+            }
             const double elapsed_since_up = ctx.clock->now_s() - up_ts;
             if (elapsed_since_up < 0.90) {
                 ctx.clock->sleep_s(0.90 - elapsed_since_up);
@@ -639,6 +651,7 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                      " red_polls=" + std::to_string(red_confirm_polls) +
                      " polls=" + std::to_string(polls_used) +
                      " idle=" + std::to_string(idle_restored ? 1 : 0) +
+                     " act_fish=" + std::to_string(confirmed_active_fishing_hud ? 1 : 0) +
                      " dt_ms=" + std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - cancel_t0) * 1000.0))));
     }
 
