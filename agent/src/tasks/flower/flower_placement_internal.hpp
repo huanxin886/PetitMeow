@@ -46,12 +46,14 @@ public:
 
     FlowerPlacementResult run(const JsonValue& params);
 
-    // 仅供离线单测校验页签切换等待与重试逻辑（不暴露到公共头文件）。
+    // 仅供离线单测校验页签切换等待、重试逻辑与神经原型挂载（不暴露到公共头文件）。
     bool load_vision_from_resolver(const ResourceResolver& resolver, double sy = 1.0, double sx = 1.0);
     Image open_flowers_for_test(Image frame, bool do_reset_heading = false);
+    [[nodiscard]] const FlowerVision& vision_for_test() const noexcept { return vision_; }
 
 private:
     // --- 基础设备原语、菜单导航与主控编排（flower_placement_runner.cpp） ---
+    void attach_neural_flower_vision(const ResourceResolver& resolver);
     void log(std::string_view msg) const;
     void check_stop(const char* msg = "已停止摆阵。") const;
     void sleep_s(double sec) const;

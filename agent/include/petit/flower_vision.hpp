@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "petit/image.hpp"
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/types.hpp"
 
@@ -61,11 +62,40 @@ bool flower_drop_visible(const ImageView& before, const ImageView& after, Point 
 
 class FlowerVision {
 public:
+    // 与 flower_dock_bank.bin（7-view 原型）严格对齐的 80x80 花卡中心正方形裁剪框。
+    static constexpr Rect kFlowerTileIconCrop{5, 5, 69, 69};
+    // 经 930 压力卡实测标定的两档开放集门限：NCNN/FP32 达 96.02% 召回 @ 100% 精度；
+    // 非 NCNN（ORT INT8）量化噪声略高，收紧至 0.88/0.030（99.85% 精度），不确定项无感回退 1656-D。
+    static constexpr float kFlowerBankMinCosNcnn = 0.85f;
+    static constexpr float kFlowerBankMinMarginNcnn = 0.025f;
+    static constexpr float kFlowerBankMinCosOrt = 0.88f;
+    static constexpr float kFlowerBankMinMarginOrt = 0.030f;
+
+    static constexpr std::string_view kFlowerDockBankRelPath = "mobile_exp/flower_dock_bank.bin";
+    static constexpr std::string_view kFlowerDockCatalogRelPath = "mobile_exp/flower_dock_catalog.json";
+
     FlowerVision(double vertical_scale = 1.0, double horizontal_scale = 1.0);
 
     bool load_from_resolver(const ResourceResolver& resolver);
     bool load_from_dirs(const std::filesystem::path& inventory_dir,
                         const std::filesystem::path& ui_dir);
+
+    // 借用共享 BackpackItemRecognizer 主干（非拥有指针，遵循 set_reticle_classifier 约定）。
+    void set_item_recognizer(const BackpackItemRecognizer* rec) noexcept;
+    [[nodiscard]] const BackpackItemRecognizer* item_recognizer() const noexcept { return item_recognizer_; }
+
+    // 加载 186 类花朵建筑栏原型库（mobile_exp/flower_dock_bank.bin + 可选 catalog）；
+    // 缺失、损坏或类别/花名对齐校验未通过时自动清空并回退 icons.npy 1656-D 匹配。
+    [[nodiscard]] bool load_flower_bank(const ResourceResolver& resolver);
+    [[nodiscard]] bool load_flower_bank_files(const std::filesystem::path& bank_path,
+                                              const std::filesystem::path& catalog_path = {});
+    [[nodiscard]] bool set_flower_bank(BackpackPrototypeBank bank);
+    void clear_flower_bank() noexcept { flower_bank_.reset(); }
+    [[nodiscard]] bool flower_bank_loaded() const noexcept { return flower_bank_.loaded(); }
+    [[nodiscard]] const BackpackPrototypeBank& flower_bank() const noexcept { return flower_bank_; }
+
+    [[nodiscard]] static BackpackScanOptions make_flower_bank_match_options(
+        ActiveExecutionProvider active_ep) noexcept;
 
     bool loaded() const { return loaded_; }
     double sy() const { return sy_; }
@@ -92,6 +122,9 @@ public:
     // 识别底栏完整花卡框（highlighted=true 仅识别高亮悬浮卡）
     std::vector<Rect> card_boxes(const ImageView& frame, bool highlighted = false) const;
 
+    // 识别单张 80x80 花卡对应的索引（2*i=花苞, 2*i+1=花株）：优先神经网络原型快路径，不确定时回退 1656-D。
+    [[nodiscard]] std::optional<int> identify_tile(const Image& tile) const;
+
     // 识别当前页所有可辨识花卡（名称、花苞/花株、数量、位置）
     std::vector<FlowerStack> stacks(const ImageView& frame);
 
@@ -113,7 +146,6 @@ private:
     std::optional<Point> match_ui(const ImageView& image, std::string_view name) const;
     std::vector<Rect> split_card_blob(const Image& mask, int x, int y, int w, int h) const;
     static Image card_tile(const ImageView& frame, const Rect& box);
-    std::optional<int> identify_tile(const Image& tile) const;
     std::optional<int> read_count(const Image& tile) const;
 
     double sy_ = 1.0;
@@ -128,6 +160,9 @@ private:
     std::vector<float> icon_features_;
     std::vector<float> icon_energy_;
     int icon_count_ = 0;
+
+    const BackpackItemRecognizer* item_recognizer_ = nullptr;
+    BackpackPrototypeBank flower_bank_{};
 };
 
 } // namespace petit

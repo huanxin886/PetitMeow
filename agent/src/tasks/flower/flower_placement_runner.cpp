@@ -189,11 +189,35 @@ void FlowerPlacementRunner::reset_heading() {
     click_pt(moon);
 }
 
+void FlowerPlacementRunner::attach_neural_flower_vision(const ResourceResolver& resolver) {
+    if (ctx_.coastal_ai == nullptr) {
+        return;
+    }
+    const BackpackItemRecognizer* rec = ctx_.coastal_ai->resolve_backpack_item_recognizer(&resolver);
+    if (rec == nullptr || !rec->ready()) {
+        return;
+    }
+    // 仅当 experimental_mobile_models 开启且 flower_dock_bank.bin 通过 2*N 对齐校验时启用快路径；
+    // 其余情形保持 item_recognizer_=nullptr，零开销运行原版 icons.npy 匹配。
+    if (vision_.load_flower_bank(resolver)) {
+        vision_.set_item_recognizer(rec);
+        PETIT_DBG_LOG(ctx_, "[FLOWER_PLACE] neural flower_dock_bank enabled ep=" +
+                                std::string(active_ep_to_string(rec->active_ep())) +
+                                " classes=" + std::to_string(vision_.flower_bank().num_classes()));
+    } else {
+        vision_.set_item_recognizer(nullptr);
+    }
+}
+
 bool FlowerPlacementRunner::load_vision_from_resolver(const ResourceResolver& resolver,
                                                       double sy,
                                                       double sx) {
     vision_ = FlowerVision(sy, sx);
-    return vision_.load_from_resolver(resolver);
+    if (!vision_.load_from_resolver(resolver)) {
+        return false;
+    }
+    attach_neural_flower_vision(resolver);
+    return true;
 }
 
 Image FlowerPlacementRunner::open_flowers_for_test(Image frame, bool do_reset_heading) {
@@ -507,7 +531,7 @@ void FlowerPlacementRunner::run_impl(const JsonValue& params, FlowerPlacementRes
         }
     }
 
-    if (ctx_.resolver == nullptr || !vision_.load_from_resolver(*ctx_.resolver)) {
+    if (ctx_.resolver == nullptr || !load_vision_from_resolver(*ctx_.resolver)) {
         throw PlacementFailure("未能加载花朵识别资源（flower_inventory / flower_ui）。");
     }
 

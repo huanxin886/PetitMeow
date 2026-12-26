@@ -11,10 +11,12 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 #include "petit/json_lite.hpp"
+#include "petit/perception/onnx/ep_policy.hpp"
 
 namespace petit {
 
@@ -96,6 +98,8 @@ bool FlowerVision::load_from_dirs(const std::filesystem::path& inventory_dir,
     icon_features_.clear();
     icon_energy_.clear();
     icon_count_ = 0;
+    // 重载花名目录时同步清空旧原型库，防止与新 names_ 索引错位。
+    flower_bank_.reset();
 
     // 1. 读取花名清单 names.json
     {
@@ -174,6 +178,99 @@ bool FlowerVision::load_from_dirs(const std::filesystem::path& inventory_dir,
 
     loaded_ = true;
     return true;
+}
+
+void FlowerVision::set_item_recognizer(const BackpackItemRecognizer* rec) noexcept {
+    item_recognizer_ = rec;
+}
+
+BackpackScanOptions FlowerVision::make_flower_bank_match_options(
+    ActiveExecutionProvider active_ep) noexcept {
+    BackpackScanOptions opts{};
+    if (active_ep == ActiveExecutionProvider::Ncnn) {
+        opts.min_top1_cos = kFlowerBankMinCosNcnn;
+        opts.min_margin = kFlowerBankMinMarginNcnn;
+    } else {
+        opts.min_top1_cos = kFlowerBankMinCosOrt;
+        opts.min_margin = kFlowerBankMinMarginOrt;
+    }
+    opts.skip_empty_check = true;
+    return opts;
+}
+
+bool FlowerVision::set_flower_bank(BackpackPrototypeBank bank) {
+    if (!loaded_ || names_.empty() || !bank.loaded()) {
+        flower_bank_.reset();
+        return false;
+    }
+    if (names_.size() > static_cast<std::size_t>(std::numeric_limits<int>::max() / 2)) {
+        flower_bank_.reset();
+        return false;
+    }
+    const int expected_classes = static_cast<int>(names_.size() * 2u);
+    if (bank.num_classes() != expected_classes) {
+        flower_bank_.reset();
+        perception::onnx::ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Info,
+            "flower_dock_bank 类别数(" + std::to_string(bank.num_classes()) +
+                ")与 2*names(" + std::to_string(expected_classes) + ")不一致，回退 icons.npy");
+        return false;
+    }
+    if (bank.has_catalog()) {
+        // 校验 2*i(花苞) / 2*i+1(花株) 目录名与 names_ 严格对齐，拦截资产版本错位导致的静默错识别。
+        for (int k = 0; k < expected_classes; ++k) {
+            const BackpackCatalogEntry* e = bank.entry(k);
+            const std::string& expected_name = names_[static_cast<std::size_t>(k / 2)];
+            if (e != nullptr && !e->canonical_name.empty() && e->canonical_name != expected_name) {
+                flower_bank_.reset();
+                perception::onnx::ModelDiagnostics::instance().emit_log(
+                    common::LogLevel::Info,
+                    "flower_dock_catalog 索引 " + std::to_string(k) + " 花名不匹配（期望 " +
+                        expected_name + "，实际 " + e->canonical_name + "），回退 icons.npy");
+                return false;
+            }
+        }
+    }
+    flower_bank_ = std::move(bank);
+    return true;
+}
+
+bool FlowerVision::load_flower_bank_files(const std::filesystem::path& bank_path,
+                                          const std::filesystem::path& catalog_path) {
+    if (!loaded_ || names_.empty() || bank_path.empty()) {
+        flower_bank_.reset();
+        return false;
+    }
+    BackpackPrototypeBank next;
+    const auto res = next.load(bank_path, catalog_path);
+    if (!res.ok()) {
+        flower_bank_.reset();
+        perception::onnx::ModelDiagnostics::instance().emit_log(
+            common::LogLevel::Info,
+            "flower_dock_bank 加载失败，回退 icons.npy: " + res.error);
+        return false;
+    }
+    return set_flower_bank(std::move(next));
+}
+
+bool FlowerVision::load_flower_bank(const ResourceResolver& resolver) {
+    if (!loaded_ || names_.empty()) {
+        flower_bank_.reset();
+        return false;
+    }
+    const auto bank_path = resolver.resolve_model(kFlowerDockBankRelPath);
+    if (!bank_path.has_value()) {
+        flower_bank_.reset();
+        return false;
+    }
+    std::filesystem::path catalog_path;
+    if (const auto cat_opt = resolver.resolve_model(kFlowerDockCatalogRelPath); cat_opt.has_value()) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(*cat_opt, ec) && !ec) {
+            catalog_path = *cat_opt;
+        }
+    }
+    return load_flower_bank_files(*bank_path, catalog_path);
 }
 
 std::optional<Point> FlowerVision::match_ui(const ImageView& image, std::string_view name) const {
@@ -534,6 +631,27 @@ std::optional<int> FlowerVision::identify_tile(const Image& tile) const {
     if (!loaded_ || icon_count_ < 2 || tile.width() != 80 || tile.height() != 80 || tile.channels() < 3) {
         return std::nullopt;
     }
+
+    // 神经网络快路径：复用共享 BackpackItemRecognizer 主干 + 186 类 flower_dock_bank.bin，
+    // 单次前向替代 10x8=80 次滑窗搜索。此处仅要求 model_ready()（匹配走自有 flower_bank_，
+    // 不强依赖 4,043 类主背包库）；若 Uncertain、推理异常或熔断则无感回退下方 1656-D 匹配。
+    if (item_recognizer_ != nullptr &&
+        item_recognizer_->model_ready() &&
+        !item_recognizer_->circuit_open() &&
+        flower_bank_.loaded() &&
+        flower_bank_.num_classes() == icon_count_) {
+        if (const auto emb = item_recognizer_->extract_embedding(tile.view(), kFlowerTileIconCrop);
+            emb.has_value()) {
+            const BackpackScanOptions opts = make_flower_bank_match_options(emb->active_ep);
+            const BackpackBankMatch match = flower_bank_.match(emb->emb.data(), opts);
+            if (match.confidence == BackpackMatchConfidence::High &&
+                match.top1_index >= 0 &&
+                match.top1_index < icon_count_) {
+                return match.top1_index;
+            }
+        }
+    }
+
     std::vector<float> best_scores(static_cast<std::size_t>(icon_count_), -std::numeric_limits<float>::infinity());
     std::array<float, kFeatureDim> cand{};
 

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -6,15 +7,20 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <string>
+#include <system_error>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/flower_placement.hpp"
 #include "petit/flower_vision.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/ort_session.hpp"
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
@@ -34,6 +40,12 @@ int g_failed = 0;
     } while (0)
 
 std::filesystem::path find_repo_resource_root() {
+    if (const char* env_dir = std::getenv("PETIT_REPO_RESOURCE_DIR"); env_dir != nullptr && *env_dir != '\0') {
+        std::filesystem::path env_path(env_dir);
+        if (std::filesystem::exists(env_path / "data" / "flower_inventory" / "names.json")) {
+            return env_path;
+        }
+    }
     std::filesystem::path p = std::filesystem::current_path();
     for (int i = 0; i < 6; ++i) {
         auto cand = p / "resource" / "resource";
@@ -730,6 +742,460 @@ void test_slow_tab_transitions_and_fresh_retry_coordinates_pr1508() {
     }
 }
 
+void append_le16(std::vector<std::uint8_t>& buf, std::uint16_t v) {
+    buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+}
+
+void append_le32(std::vector<std::uint8_t>& buf, std::uint32_t v) {
+    buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+}
+
+std::vector<std::uint8_t> build_synthetic_flower_bpbk(const std::vector<std::array<float, 128>>& rows) {
+    std::vector<std::uint8_t> out;
+    out.push_back('B');
+    out.push_back('P');
+    out.push_back('B');
+    out.push_back('K');
+    append_le32(out, petit::BackpackPrototypeBank::kFormatVersion);
+    append_le32(out, static_cast<std::uint32_t>(rows.size()));
+    append_le32(out, static_cast<std::uint32_t>(petit::BackpackPrototypeBank::kEmbedDim));
+    append_le32(out, 0u);
+    for (const auto& row : rows) {
+        for (float f : row) {
+            append_le16(out, petit::BackpackPrototypeBank::fp32_to_fp16(f));
+        }
+    }
+    return out;
+}
+
+std::array<float, 128> make_flower_test_proto(int class_idx) {
+    std::array<float, 128> v{};
+    if (class_idx == 5) {
+        // 故意令 class 5 与 class 4 余弦 = 0.95，用于精准覆测相似花苞的 margin 不足回退路径。
+        v[4] = 0.95f;
+        v[5] = std::sqrt(1.0f - 0.95f * 0.95f);
+        return v;
+    }
+    const int axis = class_idx % 128;
+    v[static_cast<std::size_t>(axis)] = (class_idx < 128) ? 1.0f : -1.0f;
+    return v;
+}
+
+petit::Image render_flower_card80_from_icon(const petit::flower_detail::NpyArray& icons,
+                                            int icon_idx,
+                                            int dx = 0,
+                                            int dy = 0,
+                                            double brightness = 1.0) {
+    petit::Image tile(80, 80, petit::PixelFormat::BGR24);
+    tile.fill_bgr(75, 84, 92); // 正常暖灰褐花卡底色（通过 card_boxes 过滤条件）
+    const std::size_t tile_bytes = 32u * 32u * 3u;
+    petit::ImageView src(icons.raw.data() + static_cast<std::size_t>(icon_idx) * tile_bytes,
+                         32, 32, 3, 32 * 3);
+    const petit::Image scaled = petit::resize(src, 69, 69, petit::InterpMode::Bilinear);
+    const int x0 = 5 + dx;
+    const int y0 = 5 + dy;
+    for (int y = 0; y < 69; ++y) {
+        const int ty = y0 + y;
+        if (ty < 0 || ty >= 80) continue;
+        const std::uint8_t* srow = scaled.row(y);
+        for (int x = 0; x < 69; ++x) {
+            const int tx = x0 + x;
+            if (tx < 0 || tx >= 80) continue;
+            const auto b = static_cast<std::uint8_t>(std::clamp(
+                static_cast<int>(std::lround(static_cast<double>(srow[x * 3 + 0]) * brightness)), 0, 255));
+            const auto g = static_cast<std::uint8_t>(std::clamp(
+                static_cast<int>(std::lround(static_cast<double>(srow[x * 3 + 1]) * brightness)), 0, 255));
+            const auto r = static_cast<std::uint8_t>(std::clamp(
+                static_cast<int>(std::lround(static_cast<double>(srow[x * 3 + 2]) * brightness)), 0, 255));
+            tile.set_bgr(tx, ty, b, g, r);
+        }
+    }
+    return tile;
+}
+
+void blit_card80_to_dock(petit::Image& frame, const petit::Image& card80, int x0, int y0) {
+    for (int y = 0; y < 80; ++y) {
+        for (int x = 0; x < 80; ++x) {
+            const auto* p = card80.ptr(x, y);
+            frame.set_bgr(x0 + x, y0 + y, p[0], p[1], p[2]);
+        }
+    }
+}
+
+void test_flower_vision_legacy_parity_without_recognizer() {
+    const auto res_root = find_repo_resource_root();
+    CHECK(!res_root.empty());
+    if (res_root.empty()) return;
+
+    const auto icons = petit::flower_detail::load_npy_file(res_root / "data" / "flower_inventory" / "icons.npy");
+    CHECK(icons.has_value());
+    if (!icons) return;
+
+    petit::ResourceResolver resolver(res_root, res_root.parent_path());
+    petit::FlowerVision vision(1.0, 1.0);
+    CHECK(vision.load_from_resolver(resolver));
+    CHECK(vision.item_recognizer() == nullptr);
+    CHECK(!vision.flower_bank_loaded());
+
+    const std::array<int, 6> sample_indices = {0, 1, 14, 15, 184, 185};
+    for (int idx : sample_indices) {
+        const petit::Image tile = render_flower_card80_from_icon(*icons, idx);
+        const auto hit = vision.identify_tile(tile);
+        CHECK(hit.has_value() && *hit == idx);
+    }
+
+    // 同步验证 stacks() 在无识别器时的 2*i=花苞 / 2*i+1=花株 原生映射。
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24);
+    frame.fill_bgr(40, 60, 50);
+    blit_card80_to_dock(frame, render_flower_card80_from_icon(*icons, 14), 120, 604);
+    blit_card80_to_dock(frame, render_flower_card80_from_icon(*icons, 15), 220, 604);
+    const auto st = vision.stacks(frame.view());
+    CHECK(st.size() == 2u);
+    if (st.size() == 2u) {
+        CHECK(st[0].name == vision.names()[7] && st[0].bud);
+        CHECK(st[1].name == vision.names()[7] && !st[1].bud);
+    }
+}
+
+void test_flower_vision_neural_fast_path_parity_and_fallback() {
+    const auto res_root = find_repo_resource_root();
+    CHECK(!res_root.empty());
+    if (res_root.empty()) return;
+
+    const auto icons = petit::flower_detail::load_npy_file(res_root / "data" / "flower_inventory" / "icons.npy");
+    CHECK(icons.has_value());
+    if (!icons) return;
+
+    // 1. 门限选择校验：NCNN (0.85, 0.025) vs 非 NCNN/ORT (0.88, 0.030)
+    const auto ncnn_opts =
+        petit::FlowerVision::make_flower_bank_match_options(petit::ActiveExecutionProvider::Ncnn);
+    const auto cpu_opts =
+        petit::FlowerVision::make_flower_bank_match_options(petit::ActiveExecutionProvider::Cpu);
+    const auto xnn_opts =
+        petit::FlowerVision::make_flower_bank_match_options(petit::ActiveExecutionProvider::Xnnpack);
+    CHECK(std::abs(ncnn_opts.min_top1_cos - 0.85f) < 1e-6f);
+    CHECK(std::abs(ncnn_opts.min_margin - 0.025f) < 1e-6f);
+    CHECK(std::abs(cpu_opts.min_top1_cos - 0.88f) < 1e-6f);
+    CHECK(std::abs(cpu_opts.min_margin - 0.030f) < 1e-6f);
+    CHECK(std::abs(xnn_opts.min_top1_cos - 0.88f) < 1e-6f);
+    CHECK(std::abs(xnn_opts.min_margin - 0.030f) < 1e-6f);
+
+    petit::ResourceResolver resolver(res_root, res_root.parent_path());
+    petit::FlowerVision vision(1.0, 1.0);
+    CHECK(vision.load_from_resolver(resolver));
+    const int num_classes = static_cast<int>(vision.names().size() * 2u);
+    CHECK(num_classes == 186);
+
+    // 2. 类别数不匹配必须拒收并保持 flower_bank_ 为空
+    {
+        std::vector<std::array<float, 128>> bad_rows(10u);
+        for (int i = 0; i < 10; ++i) bad_rows[static_cast<std::size_t>(i)] = make_flower_test_proto(i);
+        petit::BackpackPrototypeBank bad_bank;
+        CHECK(bad_bank.load_bank_bytes(build_synthetic_flower_bpbk(bad_rows)).ok());
+        CHECK(!vision.set_flower_bank(std::move(bad_bank)));
+        CHECK(!vision.flower_bank_loaded());
+    }
+
+    // 构造合法 186 类原型矩阵与对齐 catalog
+    std::vector<std::array<float, 128>> rows(static_cast<std::size_t>(num_classes));
+    for (int i = 0; i < num_classes; ++i) {
+        rows[static_cast<std::size_t>(i)] = make_flower_test_proto(i);
+    }
+    const auto bpbk_bytes = build_synthetic_flower_bpbk(rows);
+
+    // 3. catalog 花名错位必须拒收并保持 flower_bank_ 为空
+    {
+        petit::JsonValue bad_cat = petit::JsonValue::array();
+        for (int k = 0; k < num_classes; ++k) {
+            petit::JsonValue item = petit::JsonValue::object();
+            item.set("idx", k);
+            // 故意调换 idx=0 的花名
+            const std::size_t name_i = (k == 0) ? 1u : static_cast<std::size_t>(k / 2);
+            item.set("n", vision.names()[name_i]);
+            item.set("bud", (k % 2 == 0) ? 1 : 0);
+            bad_cat.push_back(std::move(item));
+        }
+        petit::BackpackPrototypeBank bad_cat_bank;
+        CHECK(bad_cat_bank.load_bank_bytes(bpbk_bytes).ok());
+        CHECK(bad_cat_bank.load_catalog_json(bad_cat.dump()).ok());
+        CHECK(!vision.set_flower_bank(std::move(bad_cat_bank)));
+        CHECK(!vision.flower_bank_loaded());
+    }
+
+    // 4. 合法 186 类原型库 + 2*i=bud / 2*i+1=bloom 对齐 catalog 加载成功
+    petit::JsonValue ok_cat = petit::JsonValue::array();
+    for (int k = 0; k < num_classes; ++k) {
+        petit::JsonValue item = petit::JsonValue::object();
+        item.set("idx", k);
+        item.set("n", vision.names()[static_cast<std::size_t>(k / 2)]);
+        item.set("bud", (k % 2 == 0) ? 1 : 0);
+        ok_cat.push_back(std::move(item));
+    }
+    petit::BackpackPrototypeBank flower_bank;
+    CHECK(flower_bank.load_bank_bytes(bpbk_bytes).ok());
+    CHECK(flower_bank.load_catalog_json(ok_cat.dump()).ok());
+    CHECK(vision.set_flower_bank(std::move(flower_bank)));
+    CHECK(vision.flower_bank_loaded());
+
+    // 5. 挂载伪推理桩：验证快路径命中、奇偶花苞/花株一致性、Uncertain 与熔断无缝回退 icons.npy
+    petit::BackpackItemRecognizer rec;
+    std::array<float, 128> hook_emb = make_flower_test_proto(14);
+    bool hook_ok = true;
+    int hook_calls = 0;
+    rec.set_infer_hook_for_test([&](const float* /*in*/,
+                                    std::vector<float>& emb_out,
+                                    std::vector<float>& quality_out,
+                                    std::vector<float>& state_out,
+                                    std::string& err_out) -> bool {
+        ++hook_calls;
+        if (!hook_ok) {
+            err_out = "simulated_flower_infer_error";
+            return false;
+        }
+        emb_out.assign(hook_emb.begin(), hook_emb.end());
+        quality_out = {4.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        state_out = {0.0f, 0.0f, 0.0f, 0.0f};
+        return true;
+    });
+    vision.set_item_recognizer(&rec);
+
+    // 5a. 纯灰底卡无法被 1656-D 匹配，但神经网络快路径应直接命中并严格映射 2*i=bud / 2*i+1=bloom
+    petit::Image blank_card(80, 80, petit::PixelFormat::BGR24);
+    blank_card.fill_bgr(75, 84, 92);
+    petit::Image dock_frame(1280, 720, petit::PixelFormat::BGR24);
+    dock_frame.fill_bgr(40, 60, 50);
+    blit_card80_to_dock(dock_frame, blank_card, 120, 604);
+
+    hook_emb = make_flower_test_proto(14); // 2*7 + 0 -> bud
+    CHECK(vision.identify_tile(blank_card) == std::optional<int>(14));
+    {
+        const auto st = vision.stacks(dock_frame.view());
+        CHECK(st.size() == 1u);
+        if (st.size() == 1u) {
+            CHECK(st[0].name == vision.names()[7] && st[0].bud);
+        }
+    }
+
+    hook_emb = make_flower_test_proto(185); // 2*92 + 1 -> bloom
+    CHECK(vision.identify_tile(blank_card) == std::optional<int>(185));
+    {
+        const auto st = vision.stacks(dock_frame.view());
+        CHECK(st.size() == 1u);
+        if (st.size() == 1u) {
+            CHECK(st[0].name == vision.names()[92] && !st[0].bud);
+        }
+    }
+
+    // 5b. 低余弦 Uncertain -> 无缝回退 icons.npy 识别真实花卡（idx=0）
+    const petit::Image real_tile_0 = render_flower_card80_from_icon(*icons, 0);
+    hook_emb.fill(0.0f);
+    hook_emb[100] = 0.70f;
+    hook_emb[101] = std::sqrt(1.0f - 0.70f * 0.70f); // 对所有正交基最大余弦 0.714 < 0.88 -> Uncertain
+    const int calls_before_low_cos = hook_calls;
+    CHECK(vision.identify_tile(real_tile_0) == std::optional<int>(0));
+    CHECK(hook_calls == calls_before_low_cos + 1);
+
+    // 5c. 高余弦但 margin 不足 Uncertain（落在 class 4 与 class 5 之间，margin < 0.030）-> 回退 icons.npy 返回 0
+    hook_emb.fill(0.0f);
+    const auto p4 = make_flower_test_proto(4);
+    const auto p5 = make_flower_test_proto(5);
+    double norm_sq = 0.0;
+    for (std::size_t d = 0; d < 128u; ++d) {
+        hook_emb[d] = 0.52f * p4[d] + 0.48f * p5[d];
+        norm_sq += static_cast<double>(hook_emb[d]) * static_cast<double>(hook_emb[d]);
+    }
+    const float inv_norm = static_cast<float>(1.0 / std::sqrt(norm_sq));
+    for (float& x : hook_emb) x *= inv_norm;
+    const auto m_tight = vision.flower_bank().match(hook_emb.data(), cpu_opts);
+    CHECK(m_tight.top1_cos >= 0.90f && m_tight.margin < 0.030f);
+    CHECK(m_tight.confidence == petit::BackpackMatchConfidence::Uncertain);
+    CHECK(vision.identify_tile(real_tile_0) == std::optional<int>(0));
+
+    // 5d. 连续 3 次推理失败 -> 每次回退 icons.npy 返回 idx=1，并触发会话熔断；第 4 次零推理调用仍走 icons.npy
+    const petit::Image real_tile_1 = render_flower_card80_from_icon(*icons, 1);
+    hook_ok = false;
+    const int calls_before_cb = hook_calls;
+    for (int t = 0; t < 3; ++t) {
+        CHECK(vision.identify_tile(real_tile_1) == std::optional<int>(1));
+    }
+    CHECK(rec.circuit_open());
+    CHECK(hook_calls == calls_before_cb + 3);
+    CHECK(vision.identify_tile(real_tile_1) == std::optional<int>(1));
+    CHECK(hook_calls == calls_before_cb + 3); // 熔断后不再调用推理
+
+    // 5e. 清空 flower_bank_ 后直接走传统路径，不调用神经网络
+    rec.reset_circuit_breaker();
+    hook_ok = true;
+    vision.clear_flower_bank();
+    CHECK(!vision.flower_bank_loaded());
+    const int calls_before_cleared = hook_calls;
+    CHECK(vision.identify_tile(real_tile_0) == std::optional<int>(0));
+    CHECK(hook_calls == calls_before_cleared);
+}
+
+void test_flower_placement_runner_neural_wiring() {
+    const auto res_root = find_repo_resource_root();
+    CHECK(!res_root.empty());
+    if (res_root.empty()) return;
+
+    petit::ResourceResolver resolver(res_root, res_root.parent_path());
+
+    // 1. coastal_ai 为空 -> 保持纯传统 icons.npy 路径
+    {
+        petit::TaskContext ctx{};
+        ctx.resolver = &resolver;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        CHECK(runner.vision_for_test().item_recognizer() == nullptr);
+        CHECK(!runner.vision_for_test().flower_bank_loaded());
+    }
+
+    // 2. experimental_mobile_models=false -> 零开销跳过神经路径与 flower_dock_bank 加载
+    {
+        petit::CoastalAiBundle ai;
+        petit::CoastalAiLoadOptions opts{};
+        opts.inference = petit::InferenceConfig::from_cores(4, 2);
+        opts.experimental_mobile_models = false;
+        opts.lazy_load = true;
+        ai.configure_lazy(resolver, opts);
+
+        petit::TaskContext ctx{};
+        ctx.resolver = &resolver;
+        ctx.coastal_ai = &ai;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        CHECK(runner.vision_for_test().item_recognizer() == nullptr);
+        CHECK(!runner.vision_for_test().flower_bank_loaded());
+    }
+
+    // 3. 资源目录缺少 flower_dock_bank.bin 时安全回退 icons.npy
+    {
+        const auto tmp_dir = std::filesystem::temp_directory_path() / "petit_test_flower_nobank";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_dir, ec);
+        std::filesystem::create_directories(tmp_dir / "data", ec);
+        // 仅提供 flower_inventory / flower_ui，不含 model/mobile_exp/flower_dock_bank.bin
+        std::filesystem::copy(res_root / "data" / "flower_inventory",
+                              tmp_dir / "data" / "flower_inventory",
+                              std::filesystem::copy_options::recursive,
+                              ec);
+        std::filesystem::copy(res_root / "data" / "flower_ui",
+                              tmp_dir / "data" / "flower_ui",
+                              std::filesystem::copy_options::recursive,
+                              ec);
+        petit::ResourceResolver isolated_resolver(tmp_dir, tmp_dir);
+        petit::FlowerVision v(1.0, 1.0);
+        CHECK(v.load_from_resolver(isolated_resolver));
+        CHECK(!v.load_flower_bank(isolated_resolver));
+        CHECK(!v.flower_bank_loaded());
+        std::filesystem::remove_all(tmp_dir, ec);
+    }
+}
+
+void test_real_flower_dock_bank_smoke_if_present() {
+    const auto res_root = find_repo_resource_root();
+    if (res_root.empty()) return;
+
+    const std::filesystem::path repo_mobile_exp = res_root / "model" / "mobile_exp";
+    const std::filesystem::path scratch_pack(
+        R"(D:\Work\PetitMeow_Exported_Models\backpack_v31_polish\runtime_pack)");
+
+    std::filesystem::path pack_dir;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(repo_mobile_exp / "flower_dock_bank.bin", ec) && !ec) {
+        pack_dir = repo_mobile_exp;
+    } else if (std::filesystem::is_regular_file(scratch_pack / "flower_dock_bank.bin", ec) && !ec) {
+        pack_dir = scratch_pack;
+    } else {
+        std::cout << "[test_flower_placement] skipping real flower_dock_bank smoke (file absent)\n";
+        return;
+    }
+
+    const auto bank_path = pack_dir / "flower_dock_bank.bin";
+    const auto cat_path = pack_dir / "flower_dock_catalog.json";
+    const auto onnx_path = pack_dir / "backpack_item_int8.onnx";
+
+    petit::ResourceResolver resolver(res_root, res_root.parent_path());
+    petit::FlowerVision vision(1.0, 1.0);
+    CHECK(vision.load_from_resolver(resolver));
+    CHECK(vision.load_flower_bank_files(
+        bank_path,
+        std::filesystem::is_regular_file(cat_path, ec) ? cat_path : std::filesystem::path{}));
+    CHECK(vision.flower_bank_loaded());
+    CHECK(vision.flower_bank().num_classes() == 186);
+
+    if (!std::filesystem::is_regular_file(onnx_path, ec) || !petit::OrtRuntime::instance().available()) {
+        std::cout << "[test_flower_placement] real bank verified; skipping ORT inference smoke\n";
+        return;
+    }
+
+    const auto icons = petit::flower_detail::load_npy_file(res_root / "data" / "flower_inventory" / "icons.npy");
+    CHECK(icons.has_value());
+    if (!icons) return;
+
+    petit::BackpackItemRecognizer rec;
+    std::string err;
+    const bool loaded_onnx = rec.load_onnx(onnx_path, 2, &err, petit::InferenceEp::Cpu);
+    if (!loaded_onnx) {
+        std::cerr << "[diag] flower real smoke load_onnx failed: " << err << "\n";
+    }
+    CHECK(loaded_onnx);
+    if (!loaded_onnx) return;
+    vision.set_item_recognizer(&rec);
+
+    // 验证真实 INT8 模型 + 186 类 flower_dock_bank.bin 在原图与偏移+暗化扰动卡上的精确 species/bud 识别。
+    const std::array<int, 10> probe_indices = {0, 1, 14, 15, 60, 61, 130, 131, 184, 185};
+    int neural_direct_hits = 0;
+    const auto ort_opts =
+        petit::FlowerVision::make_flower_bank_match_options(rec.active_ep());
+    for (int idx : probe_indices) {
+        const petit::Image clean_tile = render_flower_card80_from_icon(*icons, idx);
+        const auto emb = rec.extract_embedding(clean_tile.view(), petit::FlowerVision::kFlowerTileIconCrop);
+        CHECK(emb.has_value());
+        if (emb) {
+            const auto bm = vision.flower_bank().match(emb->emb.data(), ort_opts);
+            if (bm.confidence == petit::BackpackMatchConfidence::High && bm.top1_index == idx) {
+                ++neural_direct_hits;
+            }
+        }
+        CHECK(vision.identify_tile(clean_tile) == std::optional<int>(idx));
+
+        // 含 +3px/-2px 平移与 0.90 亮度衰减的扰动卡（检验 7-view 原型鲁棒性 + 回退兜底）
+        const petit::Image shifted_tile = render_flower_card80_from_icon(*icons, idx, 3, -2, 0.90);
+        CHECK(vision.identify_tile(shifted_tile) == std::optional<int>(idx));
+    }
+    CHECK(neural_direct_hits >= 9);
+
+    // 若仓库 resource/resource/model/mobile_exp 齐备，再验证 FlowerPlacementRunner + CoastalAiBundle 端到端自动装配。
+    if (std::filesystem::is_regular_file(repo_mobile_exp / "backpack_item_bank.bin", ec) &&
+        std::filesystem::is_regular_file(repo_mobile_exp / "backpack_item_int8.onnx", ec) &&
+        std::filesystem::is_regular_file(repo_mobile_exp / "flower_dock_bank.bin", ec)) {
+        petit::CoastalAiBundle ai;
+        petit::CoastalAiLoadOptions opts{};
+        opts.inference = petit::InferenceConfig::from_cores(4, 2);
+        opts.inference_ep = petit::InferenceEp::Cpu;
+        opts.experimental_mobile_models = true;
+        opts.lazy_load = true;
+        ai.configure_lazy(resolver, opts);
+
+        petit::TaskContext ctx{};
+        ctx.resolver = &resolver;
+        ctx.coastal_ai = &ai;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        CHECK(runner.vision_for_test().item_recognizer() != nullptr);
+        CHECK(runner.vision_for_test().flower_bank_loaded());
+        CHECK(runner.vision_for_test().flower_bank().num_classes() == 186);
+
+        const petit::Image shifted_bloom = render_flower_card80_from_icon(*icons, 15, 2, -2, 0.92);
+        CHECK(runner.vision_for_test().identify_tile(shifted_bloom) == std::optional<int>(15));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -742,6 +1208,10 @@ int main() {
     test_checkpoint_resume_and_guardrails();
     test_snow_menu_contrast_and_yellow_dark_flower_pr1508();
     test_slow_tab_transitions_and_fresh_retry_coordinates_pr1508();
+    test_flower_vision_legacy_parity_without_recognizer();
+    test_flower_vision_neural_fast_path_parity_and_fallback();
+    test_flower_placement_runner_neural_wiring();
+    test_real_flower_dock_bank_smoke_if_present();
     if (g_failed == 0) {
         std::cout << "[PASS] test_flower_placement\n";
         return 0;
