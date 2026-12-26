@@ -389,6 +389,38 @@ PETIT_TEST(AutoSprintConfigAndSafetyGateGuardsTurnsHazardsAndCaptures) {
     }
 }
 
+PETIT_TEST(ReturnShoreGoalLockPreventsMidlineOscillationAndEscapesStall) {
+    ex::ReturnShoreGoalLockState st{};
+    // 1. 首次锁存西南岸 (74, 162)
+    const auto d1 = ex::update_locked_return_shore_goal(
+        st, 10.0, petit::nav::Vec2d{94.0, 147.0}, /*on_coast_cell=*/false, petit::Point{74, 162});
+    EXPECT_TRUE(d1.active_goal.has_value());
+    EXPECT_EQ(d1.active_goal->x, 74);
+    EXPECT_EQ(d1.active_goal->y, 162);
+    EXPECT_TRUE(d1.switched);
+
+    // 2. 往西南绕障走 4 格后出现反方向东南候选 (105, 161)（距离差距极小）-> 严禁切标折返！
+    const auto d2 = ex::update_locked_return_shore_goal(
+        st, 12.0, petit::nav::Vec2d{90.0, 148.0}, /*on_coast_cell=*/false, petit::Point{105, 161});
+    EXPECT_TRUE(d2.active_goal.has_value());
+    EXPECT_EQ(d2.active_goal->x, 74);
+    EXPECT_EQ(d2.active_goal->y, 162);
+    EXPECT_FALSE(d2.switched);
+
+    // 3. 原地卡阻 >= 8s 无进展 -> 触发死胡同拉黑并释放旧目标，下拍平滑切往新候选 (105, 161)
+    const auto d3 = ex::update_locked_return_shore_goal(
+        st, 21.0, petit::nav::Vec2d{90.0, 148.0}, /*on_coast_cell=*/false, petit::Point{105, 161});
+    EXPECT_TRUE(d3.stalled_blocked);
+    EXPECT_TRUE(d3.active_goal.has_value());
+    EXPECT_EQ(d3.active_goal->x, 105);
+    EXPECT_EQ(d3.active_goal->y, 161);
+
+    // 4. 抵达海滩且进入 3 格内 -> 自动释放回岸锁
+    const auto d4 = ex::update_locked_return_shore_goal(
+        st, 26.0, petit::nav::Vec2d{104.5, 160.0}, /*on_coast_cell=*/true, std::nullopt);
+    EXPECT_FALSE(d4.active_goal.has_value());
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

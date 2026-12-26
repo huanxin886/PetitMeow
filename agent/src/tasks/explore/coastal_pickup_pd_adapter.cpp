@@ -353,4 +353,94 @@ bool should_engage_coastal_pickup_sprint(const CoastalPickupSprintGateInput& in)
     return true;
 }
 
+ReturnShoreGoalDecision update_locked_return_shore_goal(
+    ReturnShoreGoalLockState& st,
+    double now_s,
+    nav::Vec2d cur_pos_xy,
+    bool on_coast_cell,
+    std::optional<Point> candidate_goal) noexcept {
+    ReturnShoreGoalDecision out{};
+    auto dist_to_cell = [&](Point cell) noexcept -> double {
+        return std::hypot((static_cast<double>(cell.x) + 0.5) - cur_pos_xy.x,
+                          (static_cast<double>(cell.y) + 0.5) - cur_pos_xy.y);
+    };
+    auto is_blocked = [&](Point cell) noexcept -> bool {
+        for (const Point& b : st.blocked_goals) {
+            if (std::hypot(static_cast<double>(cell.x - b.x), static_cast<double>(cell.y - b.y)) <= 6.0) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (st.last_pose_xy.has_value() &&
+        std::hypot(cur_pos_xy.x - st.last_pose_xy->x, cur_pos_xy.y - st.last_pose_xy->y) > 12.0) {
+        st.locked_goal.reset();
+        st.blocked_goals.clear();
+    }
+    st.last_pose_xy = cur_pos_xy;
+
+    if (on_coast_cell && (!st.locked_goal.has_value() || dist_to_cell(*st.locked_goal) <= 3.0)) {
+        st.locked_goal.reset();
+        st.best_dist = 1e9;
+        return out;
+    }
+
+    if (st.locked_goal.has_value()) {
+        const Point cur_g = *st.locked_goal;
+        const double d_cur = dist_to_cell(cur_g);
+        if (d_cur <= 2.2) {
+            st.locked_goal.reset();
+            st.best_dist = 1e9;
+            return out;
+        }
+        if (d_cur < st.best_dist - 0.8) {
+            st.best_dist = d_cur;
+            st.progress_t = now_s;
+        }
+        if ((now_s - st.progress_t) >= 8.0) {
+            st.blocked_goals.push_back(cur_g);
+            if (st.blocked_goals.size() > 6u) {
+                st.blocked_goals.erase(st.blocked_goals.begin());
+            }
+            st.locked_goal.reset();
+            st.best_dist = 1e9;
+            out.stalled_blocked = true;
+        } else {
+            if (candidate_goal.has_value() && !is_blocked(*candidate_goal)) {
+                const double sep = std::hypot(static_cast<double>(candidate_goal->x - cur_g.x),
+                                              static_cast<double>(candidate_goal->y - cur_g.y));
+                const double d_cand = dist_to_cell(*candidate_goal);
+                if (sep > 6.0 && (d_cand + 12.0) <= d_cur && d_cand <= d_cur * 0.55) {
+                    st.locked_goal = *candidate_goal;
+                    st.lock_set_t = now_s;
+                    st.progress_t = now_s;
+                    st.best_dist = d_cand;
+                    out.active_goal = st.locked_goal;
+                    out.switched = true;
+                    return out;
+                }
+            }
+            out.active_goal = cur_g;
+            return out;
+        }
+    }
+
+    if (candidate_goal.has_value()) {
+        if (is_blocked(*candidate_goal)) {
+            if (out.stalled_blocked) {
+                return out;
+            }
+            st.blocked_goals.clear();
+        }
+        st.locked_goal = *candidate_goal;
+        st.lock_set_t = now_s;
+        st.progress_t = now_s;
+        st.best_dist = dist_to_cell(*candidate_goal);
+        out.active_goal = st.locked_goal;
+        out.switched = true;
+    }
+    return out;
+}
+
 } // namespace petit::explore

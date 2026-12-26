@@ -180,4 +180,28 @@ struct CoastalPickupSprintGateInput {
 
 bool should_engage_coastal_pickup_sprint(const CoastalPickupSprintGateInput& in) noexcept;
 
+// 统一地图回岸目标锁存状态：消除 GrassReturn 与 hybrid_return_shore_goal 互抢方向盘及跨中垂线来回折返。
+struct ReturnShoreGoalLockState {
+    std::optional<Point> locked_goal;
+    double lock_set_t = -1e9;
+    double progress_t = -1e9;
+    double best_dist = 1e9;
+    double last_cand_eval_t = -1e9;
+    std::optional<nav::Vec2d> last_pose_xy;
+    std::vector<Point> blocked_goals;
+};
+
+struct ReturnShoreGoalDecision {
+    std::optional<Point> active_goal;
+    bool switched = false;
+    bool stalled_blocked = false;
+};
+
+ReturnShoreGoalDecision update_locked_return_shore_goal(
+    ReturnShoreGoalLockState& st,
+    double now_s,
+    nav::Vec2d cur_pos_xy,
+    bool on_coast_cell,
+    std::optional<Point> candidate_goal) noexcept;
+
 } // namespace petit::explore
