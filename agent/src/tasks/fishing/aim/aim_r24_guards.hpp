@@ -925,4 +925,19 @@ inline constexpr double kAimTransientTouchDownBackoffS = 0.12;
     return below_dy_ok || nudge_edge_saturated || (remain_s < 0.65);
 }
 
+// 取消抛竿抬指后完整空闲轮询超时且仍非空闲态时的安全收竿守卫（Shift Left 纯函数，Run 138 r=67 实证）：
+// - 普通取消（!red_knob_no_cast）：按既有逻辑走 0.90s 后兜底收竿；
+// - 红球原地取消（red_knob_no_cast）：0..1.15s/24 轮仍严格纯空闲轮询（严守 Run 112 零误点不变量），
+//   仅当起手红球挽救曾把摇杆拉离圆心（stick_displaced=true）且完整 1.15s 后仍未恢复空闲 HUD 时，
+//   说明松手时已意外落水抛竿，必须允许执行一次安全收竿，防止滞留垂钓态在 12 帧后触发「未知界面遮挡」早停。
+[[nodiscard]] inline bool should_retract_after_cancel_idle_timeout(
+    bool idle_restored,
+    bool red_knob_no_cast,
+    bool stick_displaced) noexcept {
+    if (idle_restored) {
+        return false;
+    }
+    return !red_knob_no_cast || stick_displaced;
+}
+
 } // namespace petit

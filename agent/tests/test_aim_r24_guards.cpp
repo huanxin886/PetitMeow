@@ -571,6 +571,12 @@ PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
     EXPECT_TRUE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/true, /*nudge_edge_saturated=*/false, /*remain_s=*/1.15));
     EXPECT_TRUE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/false, /*nudge_edge_saturated=*/true, /*remain_s=*/1.15));
     EXPECT_TRUE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/false, /*nudge_edge_saturated=*/false, /*remain_s=*/0.50));
+
+    // Run 138 r=67：起手红球挽救拉偏摇杆后若 1.15s 仍非空闲态，必须允许兜底安全收竿；原地未拉偏或已恢复空闲仍严禁收竿。
+    EXPECT_FALSE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/true, /*red_knob_no_cast=*/true, /*stick_displaced=*/true));
+    EXPECT_FALSE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/true, /*stick_displaced=*/false));
+    EXPECT_TRUE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/true, /*stick_displaced=*/true));
+    EXPECT_TRUE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/false, /*stick_displaced=*/false));
 }
 
 } // namespace

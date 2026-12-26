@@ -763,6 +763,29 @@ AimCastOutcome AimSession::run() {
     }
 
     if (authorize_release && ctx.should_stop()) return make_cancelled(AimCastStatus::Stopped);
+    auto frame_is_non_solid_live = [](const ImageView& fv) noexcept -> bool {
+        if (fv.empty() || fv.width() < 16 || fv.height() < 16 || fv.channels() < 3) {
+            return false;
+        }
+        const std::uint8_t* p0 = fv.row(fv.height() / 5) + (fv.width() / 5) * fv.channels();
+        const int b0 = p0[0];
+        const int g0 = p0[1];
+        const int r0 = p0[2];
+        for (int gy = 1; gy <= 4; ++gy) {
+            const int y = (fv.height() * gy) / 5;
+            const std::uint8_t* row = fv.row(y);
+            for (int gx = 1; gx <= 4; ++gx) {
+                const int x = (fv.width() * gx) / 5;
+                const std::uint8_t* px = row + x * fv.channels();
+                if (std::abs(static_cast<int>(px[0]) - b0) +
+                        std::abs(static_cast<int>(px[1]) - g0) +
+                        std::abs(static_cast<int>(px[2]) - r0) >= 18) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
     bool cast_down_ok = false;
     for (int attempt = 1; ; ++attempt) {
         down_ts = ctx.clock->now_s();
@@ -770,14 +793,19 @@ AimCastOutcome AimSession::run() {
             cast_down_ok = true;
             break;
         }
-        if (!should_retry_transient_aim_touch_down(attempt, ctx.should_stop())) {
+        if (!should_retry_transient_aim_touch_down(attempt, ctx.should_stop()) || ctx.frames == nullptr) {
             break;
         }
         // 单帧短暂黑屏容忍窗（SINGLE_SOLID_TOLERATED）会短暂拒绝 touchDown；
-        // 先补抓 1 帧刷新 StaleFrameGuard 健康态并短暂退避 120ms 再重试，避免 0ms 瞬败误拉黑好鱼。
+        // 先退避 120ms 并补抓 1 帧刷新 StaleFrameGuard 健康态，仅在确认画面已恢复非纯色活帧时才重试，
+        // 若仍为纯色冻帧或后端硬拒触控则立刻止损（严守 B2 单次 down 契约）。
         ctx.clock->sleep_s(kAimTransientTouchDownBackoffS);
-        if (!ctx.should_stop() && ctx.frames) {
-            (void)ctx.frames->capture();
+        if (ctx.should_stop()) {
+            break;
+        }
+        const auto refresh_cap = ctx.frames->capture();
+        if (!refresh_cap.ok() || !frame_is_non_solid_live(refresh_cap.value.view())) {
+            break;
         }
     }
     if (!cast_down_ok) {

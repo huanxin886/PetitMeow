@@ -2171,6 +2171,73 @@ PETIT_TEST(Run127_NarrowDikeCancel_LandsOnPlayerFeetWithoutOvershoot) {
     EXPECT_TRUE(saw_narrow_dike_red);
 }
 
+// Run 138 r=67 回归：起手红球拉杆挽救移动摇杆后砖角早停并跳过干岸拖拽，若抬指后意外落水导致完整 1.15s 轮询后
+// 仍未恢复空闲 HUD，必须触发单次安全收竿而非把鱼线遗留水中触发 12 帧「未知界面遮挡」熔断。
+PETIT_TEST(Run138_KnobRedRescueAccidentalCast_RetractsAfterFullIdlePollTimeout) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            BobberHit bh{};
+            bh.state = BobberState::None;
+            return bh;
+        });
+
+    double up_ts = -1.0;
+    LambdaHudProbe hud([&]() {
+        bool retracted = false;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up" && up_ts < 0.0) up_ts = ev.ts;
+            if (up_ts >= 0.0 && ev.ts > up_ts && (ev.op == "click" || ev.op == "down")) {
+                retracted = true;
+            }
+        }
+        return retracted;
+    });
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.005);
+        Image img(1280, 720, 3);
+        img.fill_bgr(165, 195, 210);
+        draw_filled_circle(img, cast_pt.x, cast_pt.y, 28, 25, 30, 235);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{440, 389}, 0.20, 2.0, true, true, OceanSide::None, false, {}, {},
+        std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{640, 389});
+    EXPECT_EQ(ar.status, AimCastStatus::CastRejected);
+    EXPECT_TRUE(up_ts > 0.0);
+
+    int post_up_taps = 0;
+    double first_retract_ts = -1.0;
+    for (const auto& ev : touch.events) {
+        if (ev.ts > up_ts && (ev.op == "click" || ev.op == "down")) {
+            ++post_up_taps;
+            if (first_retract_ts < 0.0) first_retract_ts = ev.ts;
+        }
+    }
+    EXPECT_TRUE(post_up_taps >= 1);
+    EXPECT_TRUE(first_retract_ts - up_ts >= 1.15);
+}
+
 } // namespace
 
 int main() {
