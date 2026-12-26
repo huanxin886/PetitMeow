@@ -66,6 +66,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -390,7 +391,10 @@ class SessionViewModelForegroundTest {
     @Test
     fun `SetRunMode to foreground clears idle empty VD silently and asks confirmation when game is alive`() =
         runTest(mainDispatcher) {
-            val settings = FakeAppSettingsGateway().apply { runMode.value = RunMode.BACKGROUND }
+            val settings = FakeAppSettingsGateway().apply {
+                runMode.value = RunMode.BACKGROUND
+                suppressForegroundModeWarning.value = true
+            }
             val permissions = FakePermissionGateway().apply {
                 state.value = RemoteAccessState(configuredBackend = RemoteBackend.SHIZUKU)
                 serviceState.value = PrivilegedServiceState.Connected
@@ -538,5 +542,73 @@ class SessionViewModelForegroundTest {
             val result = launcher.launch(RunTrigger.Schedule(strategyId = "s1"))
             assertTrue(result is RunLaunchResult.Blocked)
             assertTrue((result as RunLaunchResult.Blocked).reason.isResource(R.string.runner_foreground_schedule_blocked))
+        }
+
+    @Test
+    fun `disabling background mode shows warning until suppressed and never suppresses on dismiss`() =
+        runTest(mainDispatcher) {
+            val settings = FakeAppSettingsGateway().apply { runMode.value = RunMode.BACKGROUND }
+            val permissions = FakePermissionGateway().apply {
+                state.value = RemoteAccessState(configuredBackend = RemoteBackend.SHIZUKU)
+                serviceState.value = PrivilegedServiceState.Connected
+            }
+            val preview = RecordingPreviewPort().apply { targetAliveOnVirtualDisplay = false }
+            val (vm, _) = buildFixture(settings = settings, permissions = permissions, preview = preview)
+            backgroundScope.launch { vm.uiState.collect {} }
+            advanceUntilIdle()
+
+            // 未抑制时关闭后台模式：先弹出警告，不立即切换、不动虚拟屏
+            vm.onIntent(SessionIntent.SetRunMode(RunMode.FOREGROUND))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pendingForegroundModeWarning)
+            assertEquals(RunMode.BACKGROUND, settings.runMode.value)
+            assertEquals(0, preview.setPrimaryModeCount)
+            assertFalse(settings.suppressForegroundModeWarning.value)
+
+            // 取消弹窗：维持后台模式，绝不落盘抑制标记
+            vm.onIntent(SessionIntent.DismissForegroundModeWarning)
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.pendingForegroundModeWarning)
+            assertEquals(RunMode.BACKGROUND, settings.runMode.value)
+            assertFalse(settings.suppressForegroundModeWarning.value)
+
+            // 再次关闭并确认（不勾选永不提示）：切换到前台模式且不落盘抑制标记
+            vm.onIntent(SessionIntent.SetRunMode(RunMode.FOREGROUND))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pendingForegroundModeWarning)
+            vm.onIntent(SessionIntent.ConfirmForegroundModeWarning(suppressFutureWarnings = false))
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.pendingForegroundModeWarning)
+            assertEquals(RunMode.FOREGROUND, settings.runMode.value)
+            assertEquals(1, preview.setPrimaryModeCount)
+            assertFalse(settings.suppressForegroundModeWarning.value)
+
+            // 前台切回后台：永不弹窗，直接切回
+            vm.onIntent(SessionIntent.SetRunMode(RunMode.BACKGROUND))
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.pendingForegroundModeWarning)
+            assertEquals(RunMode.BACKGROUND, settings.runMode.value)
+
+            // 再次关闭并勾选永不提示：先落盘抑制标记再走既有存活游戏迁移弹窗
+            preview.targetAliveOnVirtualDisplay = true
+            vm.onIntent(SessionIntent.SetRunMode(RunMode.FOREGROUND))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pendingForegroundModeWarning)
+            vm.onIntent(SessionIntent.ConfirmForegroundModeWarning(suppressFutureWarnings = true))
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.pendingForegroundModeWarning)
+            assertTrue(settings.suppressForegroundModeWarning.value)
+            assertNotNull(vm.uiState.value.pendingForegroundSwitchDialog)
+            vm.onIntent(SessionIntent.ConfirmForegroundSwitchKeepOnly)
+            advanceUntilIdle()
+            assertEquals(RunMode.FOREGROUND, settings.runMode.value)
+
+            // 后续从后台再切前台：已抑制，不再弹出分辨率警告，直接进入迁移检测
+            vm.onIntent(SessionIntent.SetRunMode(RunMode.BACKGROUND))
+            advanceUntilIdle()
+            vm.onIntent(SessionIntent.SetRunMode(RunMode.FOREGROUND))
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.pendingForegroundModeWarning)
+            assertNotNull(vm.uiState.value.pendingForegroundSwitchDialog)
         }
 }

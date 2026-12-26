@@ -217,6 +217,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW
     suspend fun setSuppressDeviceConfigWarning(suppress: Boolean) = Unit
 
+    /** 关闭后台模式分辨率风险弹窗「永不提示」开关；仅本机生效，绝不跨机导入导出 */
+    val suppressForegroundModeWarning: StateFlow<Boolean>
+        get() = DEFAULT_SUPPRESS_FOREGROUND_MODE_WARNING_FLOW
+    suspend fun setSuppressForegroundModeWarning(suppress: Boolean) = Unit
+
     /** 运行兑换码任务前是否自动按需同步在线码；默认关闭（零静默联网），绝不跨机导入导出 */
     val redeemAutoSyncBeforeRun: StateFlow<Boolean>
         get() = DEFAULT_REDEEM_AUTO_SYNC_FLOW
@@ -339,6 +344,7 @@ interface AppSettingsGateway {
         private val DEFAULT_EXPERIMENTAL_MOBILE_MODELS_FLOW = MutableStateFlow(false)
         private val DEFAULT_AI_PRECISION_FLOW = MutableStateFlow(ModelPrecision.AUTO)
         private val DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW = MutableStateFlow(false)
+        private val DEFAULT_SUPPRESS_FOREGROUND_MODE_WARNING_FLOW = MutableStateFlow(false)
         private val DEFAULT_REDEEM_AUTO_SYNC_FLOW = MutableStateFlow(false)
         private val DEFAULT_REDEEM_ACCOUNT_HASH_FLOW = MutableStateFlow("default")
         private val DEFAULT_PRESERVE_ROOT_PRIVILEGE_FLOW = MutableStateFlow(false)

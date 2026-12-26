@@ -117,6 +117,8 @@ data class SessionUiState(
     val shizukuReadiness: ShizukuReadiness = ShizukuReadiness(),
     val privilegedService: PrivilegedServiceState = PrivilegedServiceState.Disconnected,
     val systemPermissions: SystemPermissionState = SystemPermissionState(),
+    /** 从后台模式切换至前台模式时的分辨率风险警告弹窗（true 即展示） */
+    val pendingForegroundModeWarning: Boolean = false,
     /** 关后台开关时若虚拟屏仍有游戏存活，弹出二选一确认对话框（非空即展示） */
     val pendingForegroundSwitchDialog: ForegroundSwitchDialogState? = null,
     /** 无障碍前台起跑缺 MediaProjection 时通知任务页拉起录屏授权弹窗并在授权后自动续跑 */
@@ -329,8 +331,14 @@ sealed interface SessionIntent {
 
     data class SetSaveOnError(val enabled: Boolean) : SessionIntent
 
-    /** 主屏 / 后台虚拟屏；运行中不允许改，空闲关闭后台时会检测虚拟屏存活游戏避免误杀 */
+    /** 主屏 / 后台虚拟屏；运行中不允许改，空闲关闭后台时会先弹分辨率风险警告（可永不提示），再检测存活游戏避免误杀 */
     data class SetRunMode(val mode: RunMode) : SessionIntent
+
+    /** 关闭后台模式分辨率警告弹窗：按需持久化「永不提示」并继续前台切换流程 */
+    data class ConfirmForegroundModeWarning(val suppressFutureWarnings: Boolean) : SessionIntent
+
+    /** 关闭后台模式分辨率警告弹窗：保持后台模式，绝不持久化勾选状态 */
+    data object DismissForegroundModeWarning : SessionIntent
 
     /** 关后台开关二选一弹窗：迁回主屏并关闭虚拟屏，同时切换为前台模式 */
     data object ConfirmForegroundSwitchMigrate : SessionIntent

@@ -85,6 +85,11 @@ internal class SessionStartPrecheckHelper(
     private val _shizukuGuideForced = MutableStateFlow(false)
     val shizukuGuideForced: StateFlow<Boolean> = _shizukuGuideForced.asStateFlow()
 
+    /** 从后台切换为前台时的分辨率风险警告弹窗状态 */
+    private val _pendingForegroundModeWarning = MutableStateFlow(false)
+    val pendingForegroundModeWarning: StateFlow<Boolean> =
+        _pendingForegroundModeWarning.asStateFlow()
+
     /** 关后台开关检测到虚拟屏游戏存活时的二选一确认框状态 */
     private val _pendingForegroundSwitchDialog = MutableStateFlow<ForegroundSwitchDialogState?>(null)
     val pendingForegroundSwitchDialog: StateFlow<ForegroundSwitchDialogState?> =
@@ -107,6 +112,10 @@ internal class SessionStartPrecheckHelper(
 
     val isStartInProgress: Boolean
         get() = startJob?.isActive == true
+
+    fun dismissForegroundModeWarning() {
+        _pendingForegroundModeWarning.value = false
+    }
 
     fun dismissForegroundSwitchDialog() {
         _pendingForegroundSwitchDialog.value = null
@@ -237,25 +246,49 @@ internal class SessionStartPrecheckHelper(
     }
 
     /**
-     * 切换运行模式（零误杀约束）：
-     * - 切回 BACKGROUND 仅落盘，不触碰主屏；
+     * 切换运行模式（零误杀 + 分辨率风险守卫）：
+     * - 切回 BACKGROUND 仅落盘并关闭相关弹窗，不触碰主屏、绝不弹窗；
      * - 无障碍后端恒为 FOREGROUND，忽略无效切后台请求；
-     * - 切回 FOREGROUND 时若特权侧虚拟屏有存活游戏，弹出二选一确认框，绝不静默杀屏；
-     * - 若无存活游戏，静默保存 FOREGROUND 并通知远端切 DisplayMode.PRIMARY 释放空屏。
+     * - 从当前有效 BACKGROUND 切为 FOREGROUND 且未抑制提醒时，先弹出分辨率风险警告；
+     * - 确认警告（或已抑制）后继续 [proceedSwitchToForeground]：若虚拟屏有存活游戏再弹二选一迁移框。
      */
     suspend fun handleSetRunMode(requestedMode: RunMode) {
         val backend = permissionGateway.state.value.configuredBackend
         val resolvedMode = effectiveRunMode(requestedMode, backend)
         if (requestedMode == RunMode.BACKGROUND && resolvedMode == RunMode.FOREGROUND) {
+            _pendingForegroundModeWarning.value = false
             _pendingForegroundSwitchDialog.value = null
             appSettings.setRunMode(RunMode.FOREGROUND)
             return
         }
         if (resolvedMode == RunMode.BACKGROUND) {
+            _pendingForegroundModeWarning.value = false
             _pendingForegroundSwitchDialog.value = null
             appSettings.setRunMode(RunMode.BACKGROUND)
             return
         }
+        if (currentEffectiveRunMode() == RunMode.BACKGROUND && !appSettings.suppressForegroundModeWarning.value) {
+            _pendingForegroundSwitchDialog.value = null
+            _pendingForegroundModeWarning.value = true
+            return
+        }
+        _pendingForegroundModeWarning.value = false
+        proceedSwitchToForeground(backend)
+    }
+
+    /**
+     * 确认关闭后台模式分辨率警告弹窗：若勾选「永不提示」先落盘抑制标记，再继续既有切前台与存活游戏检测流程。
+     */
+    suspend fun confirmForegroundModeWarning(suppressFutureWarnings: Boolean) {
+        if (!_pendingForegroundModeWarning.value) return
+        _pendingForegroundModeWarning.value = false
+        if (suppressFutureWarnings) {
+            appSettings.setSuppressForegroundModeWarning(true)
+        }
+        proceedSwitchToForeground(permissionGateway.state.value.configuredBackend)
+    }
+
+    private suspend fun proceedSwitchToForeground(backend: RemoteBackend) {
         if (!backend.isPrivileged || servicePort.serviceOrNull() == null) {
             _pendingForegroundSwitchDialog.value = null
             appSettings.setRunMode(RunMode.FOREGROUND)

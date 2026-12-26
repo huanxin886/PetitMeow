@@ -943,6 +943,11 @@
     <string name="foreground_service_required">请先连接 Shizuku 或 Root 后端</string>
     <string name="foreground_overlay_permission_required">请先授予悬浮窗权限，确保切到游戏前台后随时可以停止任务</string>
     <string name="foreground_screen_capture_required">请先授予屏幕录制权限以开始前台运行</string>
+    <string name="foreground_mode_warning_title">不建议关闭后台模式</string>
+    <string name="foreground_mode_warning_message">除非您知道自己在做什么，否则不建议关闭后台模式。除常驻辅助以外，其他任务均不支持 1280×720 以外的分辨率；切换为前台模式后，手机原生分辨率若不是 1280×720，识别与触控极易失效。</string>
+    <string name="foreground_mode_warning_never_prompt">永不提示</string>
+    <string name="foreground_mode_warning_keep_background">保持后台模式</string>
+    <string name="foreground_mode_warning_confirm_switch">仍要关闭</string>
     <string name="foreground_switch_dialog_title">检测到后台虚拟屏中有游戏正在运行</string>
     <string name="foreground_switch_dialog_message">直接关闭虚拟屏会导致当前游戏进程退出。你可以把游戏无损迁回主屏并关闭虚拟屏，或仅切换为前台模式暂保留虚拟屏内的游戏。</string>
     <string name="foreground_switch_action_migrate">迁回主屏并关闭虚拟屏</string>

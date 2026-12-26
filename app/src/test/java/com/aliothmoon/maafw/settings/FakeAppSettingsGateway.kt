@@ -304,6 +304,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         suppressDeviceConfigWarning.value = suppress
     }
 
+    override val suppressForegroundModeWarning = MutableStateFlow(false)
+
+    override suspend fun setSuppressForegroundModeWarning(suppress: Boolean) {
+        suppressForegroundModeWarning.value = suppress
+    }
+
     override val redeemAutoSyncBeforeRun = MutableStateFlow(false)
 
     override suspend fun setRedeemAutoSyncBeforeRun(enabled: Boolean) {

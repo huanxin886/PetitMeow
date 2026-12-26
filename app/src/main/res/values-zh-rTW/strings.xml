@@ -926,6 +926,11 @@
     <string name="foreground_service_required">請先連線 Shizuku 或 Root 后端</string>
     <string name="foreground_overlay_permission_required">請先授予懸浮視窗權限，確保切到游戲前台后隨時可以停止任務</string>
     <string name="foreground_screen_capture_required">請先授予螢幕錄制權限以開始前台運行</string>
+    <string name="foreground_mode_warning_title">不建議關閉背景模式</string>
+    <string name="foreground_mode_warning_message">除非您知道自己在做什麼，否則不建議關閉背景模式。除常駐輔助以外，其他任務均不支援 1280×720 以外的解析度；切換為前台模式後，手機原生解析度若不是 1280×720，辨識與觸控極易失效。</string>
+    <string name="foreground_mode_warning_never_prompt">永不提示</string>
+    <string name="foreground_mode_warning_keep_background">保持背景模式</string>
+    <string name="foreground_mode_warning_confirm_switch">仍要關閉</string>
     <string name="foreground_switch_dialog_title">偵測到背景虛擬屏中有游戲正在運行</string>
     <string name="foreground_switch_dialog_message">直接關閉虛擬屏會導致目前游戲進程退出。你可以把游戲無損遷回主屏并關閉虛擬屏，或僅切換为前台模式暫保留虛擬屏內的游戲。</string>
     <string name="foreground_switch_action_migrate">遷回主屏并關閉虛擬屏</string>

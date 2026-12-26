@@ -429,4 +429,11 @@ data class AppSettings(
     /** 实验性设置：关闭实时预览（任务页/全屏/画中画不挂接预览 Surface 与触点叠加，降低 CPU/GPU 与帧延迟；默认关闭，严禁加入 PORTABLE_SETTINGS）。 */
     @PrefKey(default = "false")
     val disableLivePreview: String = "false",
+
+    /**
+     * 关闭后台模式（切换至前台模式）分辨率风险警告「永不提示」标记；默认关闭。
+     * 属于本机交互偏好，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "false")
+    val suppressForegroundModeWarning: String = "false",
 )

@@ -947,6 +947,11 @@
     <string name="foreground_service_required">Connect the Shizuku or Root backend first</string>
     <string name="foreground_overlay_permission_required">Grant overlay permission first so you always have a stop control while the game is in foreground</string>
     <string name="foreground_screen_capture_required">Grant screen capture permission first to start foreground execution</string>
+    <string name="foreground_mode_warning_title">Keep background mode on</string>
+    <string name="foreground_mode_warning_message">Unless you know what you are doing, keep background mode on. Other than the resident assistant, tasks only support 1280×720; after switching to foreground mode, recognition and touch will likely fail if your phone\'s native resolution is not 1280×720.</string>
+    <string name="foreground_mode_warning_never_prompt">Never show again</string>
+    <string name="foreground_mode_warning_keep_background">Keep background mode</string>
+    <string name="foreground_mode_warning_confirm_switch">Turn off anyway</string>
     <string name="foreground_switch_dialog_title">Game is currently running on the virtual display</string>
     <string name="foreground_switch_dialog_message">Closing the virtual display directly will terminate the active game. You can move the game back to the main screen before closing the virtual display, or switch to foreground mode only and keep it running for now.</string>
     <string name="foreground_switch_action_migrate">Move to main screen &amp; close VD</string>

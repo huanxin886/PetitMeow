@@ -33,7 +33,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -251,22 +250,6 @@ fun HomeScreen(
             ServiceActionButtons(state, onIntent, onOpenFlowerWorkbench)
             ProjectDiagnosticsCard(state)
         }
-    }
-
-    // 关后台开关检测到后台虚拟屏仍有存活游戏时弹出轻量二选一确认，绝不静默杀屏
-    state.pendingForegroundSwitchDialog?.let {
-        MaaPromptDialog(
-            title = stringResource(R.string.foreground_switch_dialog_title),
-            message = stringResource(R.string.foreground_switch_dialog_message),
-            icon = Icons.Outlined.WarningAmber,
-            confirmText = stringResource(R.string.foreground_switch_action_migrate),
-            onConfirm = { onIntent(SessionIntent.ConfirmForegroundSwitchMigrate) },
-            neutralText = stringResource(R.string.foreground_switch_action_keep_only),
-            onNeutralClick = { onIntent(SessionIntent.ConfirmForegroundSwitchKeepOnly) },
-            dismissText = stringResource(R.string.dialog_cancel),
-            onDismissRequest = { onIntent(SessionIntent.DismissForegroundSwitchDialog) },
-            dismissOnOutsideClick = true,
-        )
     }
 }
 

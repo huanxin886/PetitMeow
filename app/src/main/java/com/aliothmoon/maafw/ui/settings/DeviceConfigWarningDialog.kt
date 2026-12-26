@@ -420,9 +420,10 @@ internal fun DeviceConfigWarningOverlayCard(
 }
 
 @Composable
-private fun NeverPromptCheckboxRow(
+internal fun NeverPromptCheckboxRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    label: String = stringResource(R.string.device_warning_never_prompt),
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val rowShape = RoundedCornerShape(8.dp)
@@ -466,7 +467,7 @@ private fun NeverPromptCheckboxRow(
             }
         }
         Text(
-            text = stringResource(R.string.device_warning_never_prompt),
+            text = label,
             style = MaterialTheme.typography.bodySmall,
             color = colorScheme.onSurface,
             modifier = Modifier.weight(1f),

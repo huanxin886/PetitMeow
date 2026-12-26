@@ -28,6 +28,7 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("auto", defaults.aiPrecisionChopTileSeg)
         assertEquals("auto", defaults.aiPrecisionChopViewgenSeg)
         assertEquals("false", defaults.suppressDeviceConfigWarning)
+        assertEquals("false", defaults.suppressForegroundModeWarning)
         assertEquals("false", defaults.redeemAutoSyncBeforeRun)
         assertEquals("default", defaults.redeemSelectedAccountHash)
         assertEquals("false", defaults.fishDetLutEnabled)
@@ -70,6 +71,10 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(
             "suppressDeviceConfigWarning is device-specific and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.suppressDeviceConfigWarning.name in portableKeys,
+        )
+        assertFalse(
+            "suppressForegroundModeWarning is a local prompt preference and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.suppressForegroundModeWarning.name in portableKeys,
         )
         assertFalse(
             "redeemAutoSyncBeforeRun is a privacy/network toggle and must NEVER be exported in PORTABLE_SETTINGS",

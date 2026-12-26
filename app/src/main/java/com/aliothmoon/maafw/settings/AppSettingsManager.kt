@@ -396,6 +396,9 @@ class AppSettingsManager internal constructor(
     private val _suppressDeviceConfigWarning = MutableStateFlow(defaults.suppressDeviceConfigWarning.toBoolean())
     override val suppressDeviceConfigWarning: StateFlow<Boolean> = _suppressDeviceConfigWarning.asStateFlow()
 
+    private val _suppressForegroundModeWarning = MutableStateFlow(defaults.suppressForegroundModeWarning.toBoolean())
+    override val suppressForegroundModeWarning: StateFlow<Boolean> = _suppressForegroundModeWarning.asStateFlow()
+
     private val _redeemAutoSyncBeforeRun = MutableStateFlow(defaults.redeemAutoSyncBeforeRun.toBoolean())
     override val redeemAutoSyncBeforeRun: StateFlow<Boolean> = _redeemAutoSyncBeforeRun.asStateFlow()
 
@@ -759,6 +762,9 @@ class AppSettingsManager internal constructor(
             }
             if (prev == null || prev.suppressDeviceConfigWarning != s.suppressDeviceConfigWarning) {
                 _suppressDeviceConfigWarning.value = s.suppressDeviceConfigWarning.toBoolean()
+            }
+            if (prev == null || prev.suppressForegroundModeWarning != s.suppressForegroundModeWarning) {
+                _suppressForegroundModeWarning.value = s.suppressForegroundModeWarning.toBoolean()
             }
             if (prev == null || prev.redeemAutoSyncBeforeRun != s.redeemAutoSyncBeforeRun) {
                 _redeemAutoSyncBeforeRun.value = s.redeemAutoSyncBeforeRun.toBoolean()
@@ -1200,6 +1206,12 @@ class AppSettingsManager internal constructor(
         context.dataStore.edit { it[suppressDeviceConfigWarning] = suppress.toString() }
         // 落盘后立即同步内存快照，避免确认启动并勾选「永不提示」后紧接着重跑读到旧状态
         _suppressDeviceConfigWarning.value = suppress
+    }
+
+    override suspend fun setSuppressForegroundModeWarning(suppress: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[suppressForegroundModeWarning] = suppress.toString() }
+        // 落盘后立即同步内存快照，避免勾选「永不提示」确认后再次切换仍读到旧状态
+        _suppressForegroundModeWarning.value = suppress
     }
 
     override suspend fun setRedeemAutoSyncBeforeRun(enabled: Boolean): Unit = with(AppSettingsSchema) {

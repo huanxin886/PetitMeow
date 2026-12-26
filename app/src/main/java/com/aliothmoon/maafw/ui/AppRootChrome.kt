@@ -92,6 +92,7 @@ import com.aliothmoon.maafw.ui.components.ShizukuReadinessDialog
 import com.aliothmoon.maafw.ui.components.UpdatePromptDialog
 import com.aliothmoon.maafw.ui.components.maaPressScale
 import com.aliothmoon.maafw.ui.settings.DeviceConfigWarningDialog
+import com.aliothmoon.maafw.ui.settings.ForegroundModeWarningDialog
 import com.aliothmoon.maafw.ui.tasks.ExperimentalTaskConfirmDialog
 import com.aliothmoon.maafw.util.AbiCompatibility
 import timber.log.Timber
@@ -434,6 +435,33 @@ internal fun AppRootDialogs(
                 confirmStartDialog = null
                 viewModel.consumeConfirm()
             },
+            dismissOnOutsideClick = true,
+        )
+    }
+
+    if (state.pendingForegroundModeWarning) {
+        ForegroundModeWarningDialog(
+            onConfirm = { suppress ->
+                viewModel.onIntent(SessionIntent.ConfirmForegroundModeWarning(suppress))
+            },
+            onDismiss = {
+                viewModel.onIntent(SessionIntent.DismissForegroundModeWarning)
+            },
+        )
+    }
+
+    // 统一在根层渲染，确保首页开关与任务页降档兼容屏横幅两种入口在确认后都能弹出二选一迁移框
+    state.pendingForegroundSwitchDialog?.let {
+        MaaPromptDialog(
+            title = stringResource(R.string.foreground_switch_dialog_title),
+            message = stringResource(R.string.foreground_switch_dialog_message),
+            icon = Icons.Outlined.WarningAmber,
+            confirmText = stringResource(R.string.foreground_switch_action_migrate),
+            onConfirm = { viewModel.onIntent(SessionIntent.ConfirmForegroundSwitchMigrate) },
+            neutralText = stringResource(R.string.foreground_switch_action_keep_only),
+            onNeutralClick = { viewModel.onIntent(SessionIntent.ConfirmForegroundSwitchKeepOnly) },
+            dismissText = stringResource(R.string.dialog_cancel),
+            onDismissRequest = { viewModel.onIntent(SessionIntent.DismissForegroundSwitchDialog) },
             dismissOnOutsideClick = true,
         )
     }

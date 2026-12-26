@@ -175,6 +175,9 @@ class SessionViewModel(
                 base.copy(sessionDiagnostics = listOf(notice) + base.sessionDiagnostics)
             }
         }
+        .combine(startPrecheckHelper.pendingForegroundModeWarning) { base, showWarning ->
+            base.copy(pendingForegroundModeWarning = showWarning)
+        }
         .combine(startPrecheckHelper.pendingForegroundSwitchDialog) { base, dialog ->
             base.copy(pendingForegroundSwitchDialog = dialog)
         }
@@ -561,6 +564,13 @@ class SessionViewModel(
             is SessionIntent.SetRunMode -> guarded {
                 startPrecheckHelper.handleSetRunMode(intent.mode)
             }
+
+            is SessionIntent.ConfirmForegroundModeWarning -> guarded {
+                startPrecheckHelper.confirmForegroundModeWarning(intent.suppressFutureWarnings)
+            }
+
+            SessionIntent.DismissForegroundModeWarning ->
+                startPrecheckHelper.dismissForegroundModeWarning()
 
             SessionIntent.ConfirmForegroundSwitchMigrate -> guarded {
                 startPrecheckHelper.confirmForegroundSwitchMigrate()
