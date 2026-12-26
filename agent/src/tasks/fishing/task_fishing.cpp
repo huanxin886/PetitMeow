@@ -823,6 +823,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             }
             ++res.reel_timeouts;
             funnel.record_hooked_lost();
+            // Wave5 / Wave14 提前退环时若浮漂仍留在水中（非空闲 HUD），必须主动收线恢复空闲态避免下竿卡死。
+            const bool need_retract =
+                !rr.end_frame.empty() && !fishing_core::is_idle_hud(ctx, rr.end_frame.view());
             finish_timeout_cycle(
                 "reel_timeout", cast_cycle_t0, session_aim_cam_dx,
                 " wait_ms=" + std::to_string(static_cast<int>(std::lround(bite_wait_ms))) +
@@ -830,7 +833,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 "第 " + std::to_string(res.casts_attempted) +
                     " 竿收线拉鱼超时，鱼已脱钩（累计收线超时 " + std::to_string(res.reel_timeouts) +
                     " 次，成功 " + std::to_string(res.total_catches) + " 条）",
-                /*retract=*/false);
+                /*retract=*/need_retract);
             continue;
         }
 

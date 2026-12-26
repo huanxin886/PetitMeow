@@ -198,8 +198,9 @@ try {
 
                 $arm64Exports = @($arm64Dyn | Select-String ' petit_agent_').Count
                 $x64Exports = @($x64Dyn | Select-String ' petit_agent_').Count
-                if ($arm64Exports -ne 8 -or $x64Exports -ne 8) {
-                    throw "C API 导出数异常：arm64-v8a=$arm64Exports, x86_64=$x64Exports (期望均为 8)"
+                # inproc_agent_api.h 导出 10 个 PETIT_INPROC_API（含 dc3ed4e5 新增的 3 个音频按需控制符号）+ petit_agent_cli_main 共 11 个
+                if ($arm64Exports -ne 11 -or $x64Exports -ne 11) {
+                    throw "C API 导出数异常：arm64-v8a=$arm64Exports, x86_64=$x64Exports (期望均为 11)"
                 }
 
                 # 五大底层静态库（双 ABI 共 10 项）四层单向依赖守门：严禁出现指向禁止上层命名空间的未定义符号

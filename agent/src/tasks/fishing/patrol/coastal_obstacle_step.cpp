@@ -119,12 +119,17 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
         (s3_dec.pier_in_no_go_zone || pier_state.detected || pier_sprint_urgent || pier_cooldown_penetrate) &&
         side != OceanSide::None;
     bool pier_vetoed_by_boulder = false;
+    // ONNX 已确认大型木码头主体（total>=32k 且 ahead>=12k）时，禁止被单帧巨石/1D 启发式误否决触发原地 180° 掉头。
+    const bool onnx_confirmed_large_pier =
+        scene.used_coastal_seg_onnx && pier_state.total_px >= 32000 && pier_state.ahead_px >= 12000;
     if (pier_candidate_raw && !feet_on_real_pier && pier_state.under_feet_px < 4000 &&
-        pier_state.ahead_px < 38000) {
+        pier_state.ahead_px < 38000 && !onnx_confirmed_large_pier) {
         // R72：传入真实 pier_mask_small，避免夜晚冷蓝灰小码头木板被 b3d 误判成 171k 巨石反杀木桥绕行；
         // 真巨石外围未被 pier_mask 覆盖的岩体及 has_ahead_boulder_wall 仍可正常否决假木桥。
         const Close3DBoulderHit b3d_veto = detect_close_3d_boulder_block(fv, steer_mask_view, scene.pier_mask_small.view());
-        const bool wall_veto = has_ahead_boulder_wall(fv, steer_mask_view);
+        const bool wall_veto =
+            !(scene.used_coastal_seg_onnx && pier_state.total_px >= 20000) &&
+            has_ahead_boulder_wall(fv, steer_mask_view);
         if (b3d_veto.detected || wall_veto) {
             pier_vetoed_by_boulder = true;
             pier_seen_ticks = 0;

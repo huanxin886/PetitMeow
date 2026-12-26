@@ -243,6 +243,9 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
         if (elapsed >= cfg.reel_timeout_s) {
             ensure_release();
+            if (auto end_cap = ctx.frames->capture(); end_cap.ok() && !end_cap.value.empty()) {
+                res.end_frame = std::move(end_cap.value);
+            }
             res.outcome = ReelOutcome::Timeout;
             res.red_events = pulser.red_event_count();
             return res;
@@ -492,6 +495,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
             detail::emit_info(ctx, "静默探针检出活跃张力鱼线，自动由普通鱼连点切入持续拉线控线");
         } else if (watchdog_ev == fishing_core::ReelOrdinaryWatchdogEvent::AbortedDeadLoop) {
             ensure_release();
+            res.end_frame = std::move(cap.value);
             res.outcome = ReelOutcome::Timeout;
             res.red_events = pulser.red_event_count();
             detail::emit_warn(ctx, "普通鱼连点长时间无黄波且静默探查无战斗/空闲信号，提前结束收线避免 60s 空转死锁");
@@ -652,6 +656,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
             if (fishing_core::should_abort_pull_unheld_dead_loop(
                     mode_state.line_pull_confirmed, holding, unheld_silent_dur_s, post_elapsed)) {
                 ensure_release();
+                res.end_frame = std::move(cap.value);
                 res.outcome = ReelOutcome::Timeout;
                 res.red_events = pulser.red_event_count();
                 detail::emit_warn(ctx, "拉线抬指后连续 4.2s 无渔轮、无张力鱼线且未回空闲 HUD，提前退环收线避免 60s 死锁");

@@ -1566,6 +1566,7 @@ PETIT_TEST(Wave5_OrdinaryRippleWatchdogBreaksDeadLoopAndSwitchesPullTension) {
         const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
         const double total_s = clock.now_s() - t0;
         EXPECT_EQ(rr.outcome, ReelOutcome::Timeout);
+        EXPECT_FALSE(rr.end_frame.empty());
         EXPECT_TRUE(saw_dead_loop_log);
         EXPECT_TRUE(total_s >= 10.5 && total_s <= 13.5);
         EXPECT_FALSE(guard.is_pressed(0));
@@ -1858,6 +1859,7 @@ PETIT_TEST(Wave14_PullDeadHoldProbesReleaseAndAbortsDeadLoop) {
         const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
         const double total_s = clock.now_s() - t0;
         EXPECT_EQ(rr.outcome, ReelOutcome::Timeout);
+        EXPECT_FALSE(rr.end_frame.empty());
         EXPECT_TRUE(total_s >= 9.0 && total_s <= 11.5);
         EXPECT_FALSE(guard.is_pressed(0));
     }
