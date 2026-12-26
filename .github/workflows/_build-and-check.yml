@@ -231,7 +231,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache-host-asan
       CCACHE_MAXSIZE: 1G
       CCACHE_COMPRESS: '1'
     steps:
@@ -254,7 +253,7 @@ jobs:
       - name: 缓存 Host ASan/UBSan ccache
         uses: actions/cache@v5
         with:
-          path: ${{ env.CCACHE_DIR }}
+          path: ${{ runner.temp }}/ccache-host-asan
           key: ccache-host-asan-${{ runner.os }}-${{ hashFiles('agent/CMakeLists.txt') }}-${{ github.sha }}
           restore-keys: |
             ccache-host-asan-${{ runner.os }}-${{ hashFiles('agent/CMakeLists.txt') }}-
@@ -276,6 +275,8 @@ jobs:
 
       - name: 运行 Host C++20 ASan + UBSan 全量 ctest
         shell: pwsh
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache-host-asan
         run: |
           ccache -z
           & ./scripts/build-agent.ps1 -HostOnly -Sanitizers -BuildType RelWithDebInfo

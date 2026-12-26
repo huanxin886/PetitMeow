@@ -11,6 +11,7 @@ YAML 能解析不代表 shell 能跑：run 块里 `[[ ]]`、`< <(...)` 这类 ba
 """
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,70 @@ import yaml
 # CI 里 run: 的默认 shell 是 bash；Windows runner 上 pwsh 的步骤用 shell: pwsh 显式声明，
 # 这里只检查 bash 那部分
 BASH_ALIKE = {None, "bash"}
+
+EXPR_RE = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+CTX_RE = re.compile(r"\b(github|env|vars|job|jobs|steps|runner|secrets|strategy|matrix|needs|inputs)\.")
+
+# 对齐 GitHub Actions 官方上下文可用域，提前拦截诸如在 job.env 中误用 runner.temp 导致的 0 秒工作流解析失败
+ALLOWED_CONTEXTS = {
+    "workflow.env": frozenset({"github", "vars", "secrets", "inputs"}),
+    "job.name": frozenset({"github", "needs", "strategy", "matrix", "vars", "inputs"}),
+    "job.if": frozenset({"github", "needs", "vars", "inputs"}),
+    "job.env": frozenset({"github", "needs", "strategy", "matrix", "vars", "secrets", "inputs"}),
+    "job.with": frozenset({"github", "needs", "strategy", "matrix", "vars", "inputs"}),
+    "job.outputs": frozenset({"github", "needs", "strategy", "matrix", "vars", "steps", "runner", "env", "job", "inputs"}),
+    "step.if": frozenset({"github", "needs", "strategy", "matrix", "vars", "job", "runner", "env", "steps", "inputs"}),
+    "step.env": frozenset({"github", "needs", "strategy", "matrix", "vars", "job", "runner", "env", "steps", "secrets", "inputs"}),
+    "step.with": frozenset({"github", "needs", "strategy", "matrix", "vars", "job", "runner", "env", "steps", "secrets", "inputs"}),
+}
+
+
+def check_context_scopes(doc: dict, filename: str) -> list[str]:
+    """校验 workflow / job / step 各域内 ${{ ... }} 表达式引用的上下文是否合法。"""
+    errors: list[str] = []
+
+    def inspect_node(val, scope: str, where: str) -> None:
+        if isinstance(val, str):
+            for match in EXPR_RE.finditer(val):
+                expr = match.group(1)
+                for ctx_match in CTX_RE.finditer(expr):
+                    ctx = ctx_match.group(1)
+                    if ctx not in ALLOWED_CONTEXTS[scope]:
+                        errors.append(
+                            f"{filename} {where} ({scope}): 不允许引用上下文 '{ctx}' -> {{{{{expr.strip()}}}}}"
+                        )
+        elif isinstance(val, dict):
+            for k, v in val.items():
+                inspect_node(v, scope, f"{where}.{k}")
+        elif isinstance(val, list):
+            for idx, v in enumerate(val):
+                inspect_node(v, scope, f"{where}[{idx}]")
+
+    if isinstance(doc, dict):
+        if "env" in doc:
+            inspect_node(doc["env"], "workflow.env", "env")
+        jobs = doc.get("jobs") or {}
+        if isinstance(jobs, dict):
+            for jid, job in jobs.items():
+                if not isinstance(job, dict):
+                    continue
+                for fld, sc in (
+                    ("name", "job.name"),
+                    ("if", "job.if"),
+                    ("env", "job.env"),
+                    ("with", "job.with"),
+                    ("outputs", "job.outputs"),
+                ):
+                    if fld in job:
+                        inspect_node(job[fld], sc, f"jobs.{jid}.{fld}")
+                for idx, step in enumerate(job.get("steps") or []):
+                    if not isinstance(step, dict):
+                        continue
+                    sname = step.get("name") or f"step[{idx}]"
+                    for fld, sc in (("if", "step.if"), ("env", "step.env"), ("with", "step.with")):
+                        if fld in step:
+                            inspect_node(step[fld], sc, f"jobs.{jid}.{sname}.{fld}")
+    return errors
 
 
 def walk_run_blocks(node, path=""):
@@ -76,10 +141,14 @@ def main(argv: list[str]) -> int:
     targets = [Path(a) for a in argv[1:]] or sorted((root / ".github" / "workflows").glob("*.yml"))
     total = 0
     failures = 0
+    ctx_failures = 0
     for path in targets:
         if not path.is_absolute():
             path = root / path
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for err in check_context_scopes(doc, path.name):
+            ctx_failures += 1
+            print(f"[FAIL] {err}")
         for location, script in walk_run_blocks(doc):
             total += 1
             problem = check(script)
@@ -88,10 +157,10 @@ def main(argv: list[str]) -> int:
                 print(f"[FAIL] {path.name} {location}")
                 for line in problem.splitlines():
                     print(f"       {line}")
-    if failures:
-        print(f"\n{failures} 个 run 块 shell 语法不通过（共 {total} 个）")
+    if failures or ctx_failures:
+        print(f"\n{failures} 个 run 块 shell 语法不通过（共 {total} 个），{ctx_failures} 处上下文作用域错误")
         return 1
-    print(f"[OK] {total} 个 run 块 bash 语法校验通过（{len(targets)} 个 workflow）")
+    print(f"[OK] {total} 个 run 块 bash 语法及全部上下文作用域校验通过（{len(targets)} 个 workflow）")
     return 0
 
 
