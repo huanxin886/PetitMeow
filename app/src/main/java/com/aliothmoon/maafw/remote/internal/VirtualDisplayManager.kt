@@ -177,6 +177,7 @@ object VirtualDisplayManager {
     private val flagTier = AtomicInteger(FLAG_TIER_NONE)
     private val displayGroupId = AtomicInteger(DISPLAY_GROUP_UNKNOWN)
     private val ownFocus = AtomicBoolean(false)
+    private val trusted = AtomicBoolean(false)
     private val lastRequestedFlags = AtomicInteger(0)
     private val virtualDisplay = AtomicReference<VirtualDisplay?>()
     private val captureSurface = AtomicReference<Surface?>()
@@ -510,8 +511,14 @@ object VirtualDisplayManager {
     /** 当前活跃屏是否实际获得独立焦点位（Display.FLAG_OWN_FOCUS） */
     fun hasOwnFocus(): Boolean = ownFocus.get()
 
+    /** 当前活跃屏是否实际具备受信任显示位（Display.FLAG_TRUSTED） */
+    fun isTrusted(): Boolean = trusted.get()
+
     internal fun hasOwnFocusFlag(displayFlags: Int): Boolean =
         displayFlags and DISPLAY_FLAG_OWN_FOCUS != 0
+
+    internal fun hasTrustedFlag(displayFlags: Int): Boolean =
+        displayFlags and DISPLAY_FLAG_TRUSTED != 0
 
     /**
      * 汇总虚拟屏实测信息、目标窗口核验与原生帧健康，构造标准 `display.json` 快照。
@@ -777,6 +784,7 @@ object VirtualDisplayManager {
         flagTier.set(FLAG_TIER_NONE)
         displayGroupId.set(DISPLAY_GROUP_UNKNOWN)
         ownFocus.set(false)
+        trusted.set(false)
         lastRequestedFlags.set(0)
         lastRuntimeDiagnostics.set(null)
         InputControlUtils.onVirtualDisplayReset(releasedDisplayId)
@@ -875,6 +883,7 @@ object VirtualDisplayManager {
         val groupId = runCatching { dm.getDisplayGroupId(vdId) }.getOrDefault(DISPLAY_GROUP_UNKNOWN)
         displayGroupId.set(groupId)
         ownFocus.set(hasOwnFocusFlag(effectiveFlags))
+        trusted.set(hasTrustedFlag(effectiveFlags))
         val renderFrameRate = resolveRenderFrameRate(
             displayInfoRate = runCatching { dm.getDisplayRenderFrameRate(vdId) }.getOrDefault(-1f),
             displayRefreshRate = runCatching { d.refreshRate }.getOrDefault(-1f),
@@ -923,6 +932,7 @@ object VirtualDisplayManager {
         val finalRot = postInfo?.rotation() ?: vd.display.rotation
         val finalFlags = postInfo?.flags() ?: effectiveFlags
         ownFocus.set(hasOwnFocusFlag(finalFlags))
+        trusted.set(hasTrustedFlag(finalFlags))
 
         return evaluateConfirmation(
             requested = cfg,

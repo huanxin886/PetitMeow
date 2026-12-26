@@ -486,4 +486,93 @@ class VirtualDisplayInputRecoveryTest {
         assertTrue(vdRes.steps.contains(VirtualDisplayInputRecoverer.STEP_L1_CLEAR_VERIFIER_STUCK))
         assertTrue(vdRes.toJson().contains("\"l1VerifierStuckClearedCount\":2"))
     }
+
+    @Test
+    fun `降档非受信任或组 0 屏按敏锐阈值触发受控对比探针且受冷却约束，可信独立屏零影响`() {
+        // 1. SilentTouchLossDetector：兼容屏 2 次触控 + 2.5s 无画面变化触发，可信屏同条件下绝不误触发
+        val compatDetector = SilentTouchLossDetector()
+        assertNull(compatDetector.onSample(10_000L, 4, false, 20L, false, 0x3333L, 10L, untrustedOrSharedGroup = true))
+        assertNull(compatDetector.onSample(10_500L, 4, false, 22L, false, 0x3333L, 11L, untrustedOrSharedGroup = true))
+        assertNull(compatDetector.onSample(12_999L, 4, false, 24L, false, 0x3333L, 12L, untrustedOrSharedGroup = true))
+        val compatSignal = compatDetector.onSample(13_000L, 4, false, 26L, false, 0x3333L, 12L, untrustedOrSharedGroup = true)
+        assertNotNull(compatSignal)
+        assertEquals(2L, compatSignal!!.unresponsiveTouchCount)
+        assertEquals(2_500L, compatSignal.staticDurationMs)
+
+        val trustedDetector = SilentTouchLossDetector()
+        assertNull(trustedDetector.onSample(10_000L, 4, false, 20L, false, 0x3333L, 10L, untrustedOrSharedGroup = false))
+        assertNull(trustedDetector.onSample(10_500L, 4, false, 22L, false, 0x3333L, 11L, untrustedOrSharedGroup = false))
+        assertNull(trustedDetector.onSample(15_999L, 4, false, 30L, false, 0x3333L, 13L, untrustedOrSharedGroup = false))
+
+        // 2. VirtualDisplayInputRecoverer：普通异常且 L2 表面成功时，仅兼容屏补发单次非粘性探针且遵守冷却
+        var nowMs = 50_000L
+        var compatProbes = 0
+        val compatRecoverer = VirtualDisplayInputRecoverer(
+            nowElapsedMs = { nowMs },
+            abortPendingAutomationAttempts = {},
+            cancelVirtualDisplayTouches = { true },
+            releaseAutomationLease = { emptySet() },
+            sendUserActivity = { true },
+            focusTargetTaskOrRepin = { true },
+            setWindowFocusedDisplay = { true },
+            setInputFocusedDisplay = { true },
+            syncInputTransactions = { true },
+            shouldProtectPrimaryFocus = { true },
+            isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+            clearStickyDisplayIfMatches = ShellTouchFallback::clearStickyDisplayIfMatches,
+            dispatchNonStickyProbe = {
+                compatProbes++
+                true
+            },
+            markVirtualDisplayNeedsRecreate = {},
+            isUntrustedOrSharedGroupDisplay = { true },
+            logInfo = {},
+            logWarn = {},
+        )
+        val compatRes = compatRecoverer.recoverVirtualDisplayInputInPlace(6, "direct_touch_down_dropped_c0_n2")
+        assertTrue(compatRes.executed)
+        assertTrue(compatRes.compatUntrustedDisplay)
+        assertTrue(compatRes.l3ProbeAttempted)
+        assertTrue(compatRes.l3ProbeSucceeded)
+        assertFalse(compatRes.stickyFallbackPolluted)
+        assertEquals(1, compatProbes)
+        assertTrue(compatRes.toJson().contains("\"compatUntrustedDisplay\":true"))
+
+        // 冷却期内再次请求被节流，绝不无限重试探针
+        nowMs += 3_000L
+        val throttled = compatRecoverer.recoverVirtualDisplayInputInPlace(6, "compat_untrusted_unresponsive:touches=2,staticMs=2500")
+        assertFalse(throttled.executed)
+        assertTrue(throttled.throttled)
+        assertEquals(1, compatProbes)
+
+        // 3. 可信独立屏（isUntrustedOrSharedGroupDisplay = false）在普通异常且 L2 成功时绝不触发额外 L3 探针
+        var trustedProbes = 0
+        val trustedRecoverer = VirtualDisplayInputRecoverer(
+            nowElapsedMs = { 80_000L },
+            abortPendingAutomationAttempts = {},
+            cancelVirtualDisplayTouches = { true },
+            releaseAutomationLease = { emptySet() },
+            sendUserActivity = { true },
+            focusTargetTaskOrRepin = { true },
+            setWindowFocusedDisplay = { true },
+            setInputFocusedDisplay = { true },
+            syncInputTransactions = { true },
+            shouldProtectPrimaryFocus = { true },
+            isStickyDisplay = ShellTouchFallback::isStickyForDisplay,
+            clearStickyDisplayIfMatches = ShellTouchFallback::clearStickyDisplayIfMatches,
+            dispatchNonStickyProbe = {
+                trustedProbes++
+                true
+            },
+            markVirtualDisplayNeedsRecreate = {},
+            isUntrustedOrSharedGroupDisplay = { false },
+            logInfo = {},
+            logWarn = {},
+        )
+        val trustedRes = trustedRecoverer.recoverVirtualDisplayInputInPlace(7, "direct_touch_down_dropped_c0_n2")
+        assertTrue(trustedRes.executed)
+        assertFalse(trustedRes.compatUntrustedDisplay)
+        assertFalse(trustedRes.l3ProbeAttempted)
+        assertEquals(0, trustedProbes)
+    }
 }

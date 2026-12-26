@@ -59,6 +59,19 @@ public:
         perception::FramePerception& fp,
         double timeout_s = 3.0);
 
+    // 按尝试轮次解析手机按钮阶梯按压时长（ms）：
+    // 第 1 次保持 75ms 轻快点击不拖慢正常设备；第 2/3 次阶梯延长至 130/190ms（远低于系统长按 400-500ms 阈值），
+    // 缓解非受信任降档虚拟屏（!effTrusted / group=0）与主屏争抢焦点导致的短按 0 响应。
+    [[nodiscard]] static constexpr int resolve_open_phone_tap_hold_ms(int attempt) noexcept {
+        if (attempt <= 0) {
+            return 75;
+        }
+        if (attempt == 1) {
+            return 130;
+        }
+        return 190;
+    }
+
     // 安全打开手机菜单（最多 3 次尝试，遵守 GuardPolicy 高危禁触与先松摇杆契约）。
     [[nodiscard]] static PhoneMenuResult open_phone_menu(
         ServiceContext& ctx,

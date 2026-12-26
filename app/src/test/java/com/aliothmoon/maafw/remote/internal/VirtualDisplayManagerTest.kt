@@ -4,6 +4,8 @@ import android.hardware.display.VirtualDisplay
 import android.view.Display
 import android.view.Surface
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
+import com.aliothmoon.maafw.constant.VirtualDisplayStatus
+import com.aliothmoon.maafw.runner.RemotePreviewPort
 import com.aliothmoon.maafw.third.DisplayInfo
 import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.Size
@@ -467,5 +469,32 @@ class VirtualDisplayManagerTest {
             VirtualDisplayManager.windowManagerProvider = { ServiceManager.getWindowManager() }
             VirtualDisplayManager.displayManagerProvider = { ServiceManager.getDisplayManager() }
         }
+    }
+
+    @Test
+    fun `untrusted or group0 display classification isolates downgraded Huawei VD from trusted own-group VD`() {
+        assertTrue(VirtualDisplayManager.hasTrustedFlag(1 shl 7))
+        assertFalse(VirtualDisplayManager.hasTrustedFlag(0))
+
+        // 华为 API 31 降档 tier=1, !effTrusted, group=0 -> 命中
+        val huaweiInfo = """{"displayId":2,"width":1280,"height":720,"actualWidth":1280,"actualHeight":720,"displayGeneration":1,"flagTier":1,"displayGroupId":0,"effTrusted":false,"effectiveFlags":"[PUBLIC, OWN_CONTENT_ONLY, SUPPORTS_TOUCH]"}"""
+        val huaweiCoord = RemotePreviewPort.parseCoordinateSource(huaweiInfo)!!
+        assertTrue(huaweiCoord.isUntrustedOrSharedGroup)
+        assertEquals(1, huaweiCoord.flagTier)
+        assertEquals(0, huaweiCoord.displayGroupId)
+        assertEquals(false, huaweiCoord.effTrusted)
+
+        // 仅 effectiveFlags 缺失 TRUSTED 时也能兜底识别为不可信
+        val flagsOnlyUntrusted = """{"displayId":3,"width":1280,"height":720,"displayGeneration":1,"effectiveFlags":"[PUBLIC, SUPPORTS_TOUCH]"}"""
+        assertTrue(RemotePreviewPort.parseCoordinateSource(flagsOnlyUntrusted)!!.isUntrustedOrSharedGroup)
+
+        // 小米/真我/MuMu 高版本可信独立显示组（tier=0, effTrusted=true, group>0）严格返回 false
+        val trustedInfo = """{"displayId":5,"width":1280,"height":720,"actualWidth":1280,"actualHeight":720,"displayGeneration":2,"flagTier":0,"displayGroupId":2,"effTrusted":true,"effectiveFlags":"[PUBLIC, TRUSTED, OWN_DISPLAY_GROUP, ALWAYS_UNLOCKED, OWN_FOCUS]"}"""
+        val trustedCoord = RemotePreviewPort.parseCoordinateSource(trustedInfo)!!
+        assertFalse(trustedCoord.isUntrustedOrSharedGroup)
+        assertEquals(true, trustedCoord.effTrusted)
+
+        // 未建屏（displayId <= 0）绝不误报
+        assertFalse(VirtualDisplayStatus(displayId = -1, flagTier = 1, displayGroupId = 0, effTrusted = false).isUntrustedOrSharedGroup)
     }
 }

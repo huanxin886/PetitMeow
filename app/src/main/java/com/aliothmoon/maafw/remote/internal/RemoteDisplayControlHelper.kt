@@ -284,6 +284,9 @@ internal object RemoteDisplayControlHelper {
             put("height", cfg.height)
             put("dpi", cfg.dpi)
             put("flagTier", tier)
+            if (displayId > 0) {
+                put("effTrusted", BackgroundDisplay.isTrusted())
+            }
             if (displayId > 0 && confirm?.displayId == displayId) {
                 confirm.effectiveFlagsDesc.let { put("effectiveFlags", it) }
             }

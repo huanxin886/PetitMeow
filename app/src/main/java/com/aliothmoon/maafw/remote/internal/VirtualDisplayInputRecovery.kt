@@ -34,6 +34,7 @@ data class VirtualDisplayInputRecoveryResult(
     val l3ProbeAttempted: Boolean = false,
     val l3ProbeSucceeded: Boolean = false,
     val stickyFallbackPolluted: Boolean = false,
+    val compatUntrustedDisplay: Boolean = false,
     val steps: List<String> = emptyList(),
 ) {
     fun toJson(): String = buildString {
@@ -62,6 +63,7 @@ data class VirtualDisplayInputRecoveryResult(
         append(",\"l3ProbeAttempted\":").append(l3ProbeAttempted)
         append(",\"l3ProbeSucceeded\":").append(l3ProbeSucceeded)
         append(",\"stickyFallbackPolluted\":").append(stickyFallbackPolluted)
+        append(",\"compatUntrustedDisplay\":").append(compatUntrustedDisplay)
         append(",\"steps\":[")
         steps.forEachIndexed { idx, step ->
             if (idx > 0) append(',')
@@ -122,6 +124,7 @@ internal class VirtualDisplayInputRecoverer(
     private val clearStickyDisplayIfMatches: (displayId: Int) -> Unit,
     private val dispatchNonStickyProbe: (displayId: Int) -> Boolean,
     private val markVirtualDisplayNeedsRecreate: () -> Unit,
+    private val isUntrustedOrSharedGroupDisplay: (displayId: Int) -> Boolean = { false },
     private val logInfo: (String) -> Unit = Ln::i,
     private val logWarn: (String) -> Unit = Ln::w,
 ) {
@@ -308,8 +311,14 @@ internal class VirtualDisplayInputRecoverer(
             }
 
             // L3: 非粘性单指探针验证（绝不污染 stickyDisplayId，保留云手机 SecurityException 秒切逻辑）
+            // 仅在 !effTrusted || displayGroupId == 0 降档兼容屏下，即使 L2 表面返回成功，
+            // 仍按同一套有界冷却与窗口熔断预算执行单次非粘性 ShellTouchFallback 对比探针，绝不污染可信屏路径。
+            val compatUntrustedDisplay = runCatching { isUntrustedOrSharedGroupDisplay(displayId) }.getOrDefault(false)
             val needL3Probe = runProbeIfNeeded && (
-                shouldRunProbe(cleanReason) || !l2SyncOk || (!l2TaskFocused && !l2WmFocused && !l2ImFocused)
+                compatUntrustedDisplay ||
+                    shouldRunProbe(cleanReason) ||
+                    !l2SyncOk ||
+                    (!l2TaskFocused && !l2WmFocused && !l2ImFocused)
             )
             var l3Attempted = false
             var l3Succeeded = false
@@ -351,13 +360,14 @@ internal class VirtualDisplayInputRecoverer(
                 l3ProbeAttempted = l3Attempted,
                 l3ProbeSucceeded = l3Succeeded,
                 stickyFallbackPolluted = stickyPolluted,
+                compatUntrustedDisplay = compatUntrustedDisplay,
                 steps = steps.toList(),
             )
             logInfo(
                 "$TAG: executed displayId=$displayId reason=$cleanReason recovered=$recovered " +
-                    "window=${result.windowRecoveryCount}/$effectiveLimit l1Cancel=$l1CancelOk " +
-                    "l1VerifierCleared=$l1VerifierCleared l1LeaseReleased=${releasedContacts.size} " +
-                    "l2=(ua=$l2UserActivityOk,task=$l2TaskFocused," +
+                    "compatUntrusted=$compatUntrustedDisplay window=${result.windowRecoveryCount}/$effectiveLimit " +
+                    "l1Cancel=$l1CancelOk l1VerifierCleared=$l1VerifierCleared " +
+                    "l1LeaseReleased=${releasedContacts.size} l2=(ua=$l2UserActivityOk,task=$l2TaskFocused," +
                     "wm=$l2WmFocused,im=$l2ImFocused,sync=$l2SyncOk,primaryProtected=$primaryProtected) " +
                     "l3=(attempted=$l3Attempted,ok=$l3Succeeded,stickyPolluted=$stickyPolluted)",
             )
@@ -408,6 +418,7 @@ internal class VirtualDisplayInputRecoverer(
 
     private fun shouldRunProbe(reason: String): Boolean =
         reason.startsWith("silent_touch_unresponsive") ||
+            reason.startsWith("compat_untrusted_unresponsive") ||
             reason.startsWith("stale_frame_controlled_recover") ||
             reason.startsWith("manual_probe")
 
@@ -479,6 +490,7 @@ internal class SilentTouchLossDetector(
         isBlankSeeded: Boolean,
         contentHash: Long,
         deliveredAutomationTouchCount: Long,
+        untrustedOrSharedGroup: Boolean = false,
     ): SilentTouchLossSignal? {
         if (displayId <= Display.DEFAULT_DISPLAY ||
             inColdStartWindow ||
@@ -504,8 +516,9 @@ internal class SilentTouchLossDetector(
             firstTouchOnStaticMs = nowElapsedMs
             return null
         }
+        val (effectiveMinTouches, effectiveMinStaticMs) = resolveEffectiveThresholds(untrustedOrSharedGroup)
         val staticDurationMs = (nowElapsedMs - firstTouchOnStaticMs).coerceAtLeast(0L)
-        if (deltaTouches >= minUnresponsiveTouches && staticDurationMs >= minStaticDurationMs) {
+        if (deltaTouches >= effectiveMinTouches && staticDurationMs >= effectiveMinStaticMs) {
             // 触发后推进基线，避免下个 500ms tick 连续重复触发
             baselineTouchCount = deliveredAutomationTouchCount
             firstTouchOnStaticMs = -1L
@@ -519,8 +532,19 @@ internal class SilentTouchLossDetector(
         return null
     }
 
+    private fun resolveEffectiveThresholds(untrustedOrSharedGroup: Boolean): Pair<Long, Long> =
+        if (untrustedOrSharedGroup) {
+            minOf(minUnresponsiveTouches, COMPAT_UNTRUSTED_MIN_UNRESPONSIVE_TOUCHES) to
+                minOf(minStaticDurationMs, COMPAT_UNTRUSTED_MIN_STATIC_DURATION_MS)
+        } else {
+            minUnresponsiveTouches to minStaticDurationMs
+        }
+
     companion object {
         const val DEFAULT_MIN_UNRESPONSIVE_TOUCHES = 4L
         const val DEFAULT_MIN_STATIC_DURATION_MS = 6_000L
+        /** 仅 !effTrusted || displayGroupId == 0 降档兼容屏使用更敏锐阈值，覆盖 open_phone 2-3 次重试无响应场景。 */
+        const val COMPAT_UNTRUSTED_MIN_UNRESPONSIVE_TOUCHES = 2L
+        const val COMPAT_UNTRUSTED_MIN_STATIC_DURATION_MS = 2_500L
     }
 }

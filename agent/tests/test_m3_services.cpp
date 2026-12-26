@@ -652,6 +652,90 @@ void test_phone_menu_and_reward_owned_recovery() {
         expect_true(exited.ok && exited.closed_subapp && exited.closed_phone && screen == Screen::MainWorld,
                     "close_subapp_and_phone_to_world cleans subapp and phone back to main world");
     }
+    // 7b-2. 手机打开阶梯按压：首击轻快零回归（75ms 走 click()），第 2/3 次重试阶梯增至 130ms / 190ms。
+    {
+        expect_true(PhoneMenuService::resolve_open_phone_tap_hold_ms(-1) == 75 &&
+                        PhoneMenuService::resolve_open_phone_tap_hold_ms(0) == 75 &&
+                        PhoneMenuService::resolve_open_phone_tap_hold_ms(1) == 130 &&
+                        PhoneMenuService::resolve_open_phone_tap_hold_ms(2) == 190 &&
+                        PhoneMenuService::resolve_open_phone_tap_hold_ms(5) == 190,
+                    "resolve_open_phone_tap_hold_ms returns stepped 75/130/190ms schedule");
+
+        struct SteppedTapBackend final : public ITouchBackend {
+            int click_calls = 0;
+            std::vector<int> short_hold_ms;
+            int open_on_attempt = 1;
+            bool& opened_flag;
+            SteppedTapBackend(int target_attempt, bool& flag)
+                : open_on_attempt(target_attempt), opened_flag(flag) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool click(int, int, int, int) override {
+                ++click_calls;
+                if (click_calls + static_cast<int>(short_hold_ms.size()) >= open_on_attempt) {
+                    opened_flag = true;
+                }
+                return true;
+            }
+            bool click_short(int, int, int hold_ms, int, int) override {
+                short_hold_ms.push_back(hold_ms);
+                if (click_calls + static_cast<int>(short_hold_ms.size()) >= open_on_attempt) {
+                    opened_flag = true;
+                }
+                return true;
+            }
+        };
+
+        const Rect apps_roi = mapper.roi("phone_apps");
+        const Rect tr_roi = mapper.roi("top_right_hud");
+
+        // 正常首击即打开：仅 1 次 click()，不触发 click_short 加长按压。
+        {
+            bool is_open = false;
+            SteppedTapBackend fast_backend(1, is_open);
+            TouchGuard fast_touch(fast_backend, capability_for_backend(BackendMode::Shizuku));
+            ServiceContext ctx{};
+            ctx.mapper = &mapper;
+            ctx.touch = &fast_touch;
+            ctx.clock = clk.make_clock();
+            ctx.capture_frame = [&]() { return Result<Image>::success(make_blank_frame()); };
+            ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
+                if (is_open && roi == apps_roi) return {make_hit("奇物商城", 220, 240, 110, 32)};
+                if (!is_open && roi == tr_roi) return {make_hit("星海唤舟", 920, 40, 100, 32)};
+                return {};
+            };
+            perception::FramePerception fp;
+            const auto res = PhoneMenuService::open_phone_menu(ctx, fp);
+            expect_true(res.ok && res.phone_open && res.clicks == 1 &&
+                            fast_backend.click_calls == 1 && fast_backend.short_hold_ms.empty(),
+                        "open_phone_menu first attempt stays fast via click() without short-hold retry");
+        }
+
+        // 前 2 次短按无响应、第 3 次（190ms）成功打开：校验第 1/2/3 次依次为 click() -> 130ms -> 190ms。
+        {
+            bool is_open = false;
+            SteppedTapBackend retry_backend(3, is_open);
+            TouchGuard retry_touch(retry_backend, capability_for_backend(BackendMode::Shizuku));
+            ServiceContext ctx{};
+            ctx.mapper = &mapper;
+            ctx.touch = &retry_touch;
+            ctx.clock = clk.make_clock();
+            ctx.capture_frame = [&]() { return Result<Image>::success(make_blank_frame()); };
+            ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
+                if (is_open && roi == apps_roi) return {make_hit("奇物商城", 220, 240, 110, 32)};
+                if (!is_open && roi == tr_roi) return {make_hit("星海唤舟", 920, 40, 100, 32)};
+                return {};
+            };
+            perception::FramePerception fp;
+            const auto res = PhoneMenuService::open_phone_menu(ctx, fp);
+            expect_true(res.ok && res.phone_open && res.clicks == 3 &&
+                            retry_backend.click_calls == 1 &&
+                            retry_backend.short_hold_ms == std::vector<int>({130, 190}),
+                        "open_phone_menu retries escalate hold_ms from click(75ms) to 130ms and 190ms");
+        }
+    }
     // 7d. 子页主桌右上角出现误导 HUD 词时，只要 still_in_subapp 为真，初始判停与 after_guard 均不得误短路退出。
     {
         enum class Screen { MainWorld, SubApp, PhoneMenu };

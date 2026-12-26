@@ -37,6 +37,7 @@ object BackgroundDisplay {
         fun legacyFlagTier(): Int
         fun legacyDisplayGroupId(): Int
         fun legacyHasOwnFocus(): Boolean
+        fun legacyIsTrusted(): Boolean = true
 
         fun isVdmSupported(): Boolean
         fun startVdm(): Int
@@ -47,6 +48,7 @@ object BackgroundDisplay {
         fun vdmFlagTier(): Int
         fun vdmDisplayGroupId(): Int
         fun vdmHasOwnFocus(): Boolean
+        fun vdmIsTrusted(): Boolean = true
     }
 
     private object SystemBackendOps : BackendOps {
@@ -59,6 +61,7 @@ object BackgroundDisplay {
         override fun legacyFlagTier(): Int = VirtualDisplayManager.getFlagTier()
         override fun legacyDisplayGroupId(): Int = VirtualDisplayManager.getDisplayGroupId()
         override fun legacyHasOwnFocus(): Boolean = VirtualDisplayManager.hasOwnFocus()
+        override fun legacyIsTrusted(): Boolean = VirtualDisplayManager.isTrusted()
 
         override fun isVdmSupported(): Boolean =
             Build.VERSION.SDK_INT >= AndroidVersions.API_34_ANDROID_14 && VdmDisplayController.isSupported()
@@ -97,6 +100,9 @@ object BackgroundDisplay {
 
         override fun vdmHasOwnFocus(): Boolean =
             Build.VERSION.SDK_INT >= AndroidVersions.API_34_ANDROID_14 && VdmDisplayController.hasOwnFocus()
+
+        override fun vdmIsTrusted(): Boolean =
+            Build.VERSION.SDK_INT >= AndroidVersions.API_34_ANDROID_14 && VdmDisplayController.isTrusted()
     }
 
     @VisibleForTesting
@@ -273,6 +279,7 @@ object BackgroundDisplay {
             flagTier = ops.vdmFlagTier(),
             displayGroupId = ops.vdmDisplayGroupId(),
             hasOwnFocus = ops.vdmHasOwnFocus(),
+            effTrusted = ops.vdmIsTrusted(),
         )
 
         ActiveBackend.LEGACY -> VirtualDisplayStatus(
@@ -281,6 +288,7 @@ object BackgroundDisplay {
             flagTier = ops.legacyFlagTier(),
             displayGroupId = ops.legacyDisplayGroupId(),
             hasOwnFocus = ops.legacyHasOwnFocus(),
+            effTrusted = ops.legacyIsTrusted(),
         )
 
         ActiveBackend.NONE -> VirtualDisplayStatus(
@@ -289,7 +297,20 @@ object BackgroundDisplay {
             flagTier = VirtualDisplayManager.FLAG_TIER_NONE,
             displayGroupId = VirtualDisplayManager.DISPLAY_GROUP_UNKNOWN,
             hasOwnFocus = false,
+            effTrusted = null,
         )
+    }
+
+    fun isTrusted(): Boolean = status().effTrusted == true
+
+    /**
+     * 判断指定虚拟屏是否正处于无独立焦点/降档兼容态（!effTrusted || displayGroupId == 0），
+     * 用于严格隔离华为等 API 30-32 降档兼容自愈路径，绝不影响高版本可信独立显示组虚拟屏。
+     */
+    fun isUntrustedOrSharedGroupActive(expectedDisplayId: Int = displayId()): Boolean {
+        if (expectedDisplayId <= Display.DEFAULT_DISPLAY) return false
+        val current = status()
+        return current.displayId == expectedDisplayId && current.isUntrustedOrSharedGroup
     }
 
     @VisibleForTesting

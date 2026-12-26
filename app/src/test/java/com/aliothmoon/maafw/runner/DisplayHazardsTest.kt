@@ -316,4 +316,57 @@ class DisplayHazardsTest {
         val idleInfo = """{"displayId":-1,"width":1280,"height":720,"dpi":240,"flagTier":-1,"mode":1,"displayGeneration":0}"""
         assertEquals(null, parseDisplaySnapshotSummary(virtualDisplayInfoJson = idleInfo))
     }
+
+    @Test
+    fun `untrusted downgraded tier1 group0 emits gentle focus hint while trusted own-group stays silent`() = runTest {
+        val huaweiDowngraded = VirtualDisplayStatus(
+            displayId = 2,
+            usingVdm = false,
+            flagTier = 1,
+            displayGroupId = 0,
+            hasOwnFocus = false,
+            effTrusted = false,
+        )
+        assertTrue(huaweiDowngraded.isUntrustedOrSharedGroup)
+        assertTrue(isUntrustedVirtualDisplayFocusRisk(huaweiDowngraded, summary = null))
+
+        val journal = RecordingRunJournal()
+        val hookDowngraded = DisplayHazardNoticeHook(
+            probe = { DisplayHazards(virtualDisplayCompat = true) },
+            journal = journal,
+            virtualDisplayStatus = { huaweiDowngraded },
+            sdkInt = { AndroidVersions.API_31_ANDROID_12 },
+        )
+        assertTrue(hookDowngraded.engage(context(RunMode.BACKGROUND, journal = journal)) is EngageResult.Engaged)
+        assertTrue(
+            "expected gentle untrusted focus hint in run log",
+            journal.notes.any { it.second.isResource(R.string.run_log_virtual_display_untrusted_focus_hint) },
+        )
+
+        // 前台模式不提示
+        journal.notes.clear()
+        assertTrue(hookDowngraded.engage(context(RunMode.FOREGROUND, journal = journal)) is EngageResult.Skipped)
+        assertTrue(journal.notes.isEmpty())
+
+        // 高版本可信独立显示组（tier=0, effTrusted=true, group>0）严格不触发
+        val trustedOwnGroup = VirtualDisplayStatus(
+            displayId = 5,
+            usingVdm = false,
+            flagTier = 0,
+            displayGroupId = 2,
+            hasOwnFocus = true,
+            effTrusted = true,
+        )
+        assertFalse(trustedOwnGroup.isUntrustedOrSharedGroup)
+        assertFalse(isUntrustedVirtualDisplayFocusRisk(trustedOwnGroup, summary = null))
+
+        val hookTrusted = DisplayHazardNoticeHook(
+            probe = { DisplayHazards(virtualDisplayCompat = false) },
+            journal = journal,
+            virtualDisplayStatus = { trustedOwnGroup },
+            sdkInt = { AndroidVersions.API_34_ANDROID_14 },
+        )
+        assertTrue(hookTrusted.engage(context(RunMode.BACKGROUND, journal = journal)) is EngageResult.Skipped)
+        assertTrue(journal.notes.isEmpty())
+    }
 }

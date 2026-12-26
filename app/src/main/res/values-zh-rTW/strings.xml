@@ -701,6 +701,10 @@
     <string name="run_log_task_skipped">已略過任務「%1$s」：%2$s</string>
     <string name="run_log_adb_input_restricted">未開啟「USB 除錯（安全設定）」，系統會攔截觸控輸入，請在開发者選項中開啟（未生效可重启手機）</string>
     <string name="run_log_virtual_display_compat">兼容檔：不支持系統鎖屏，請用內置純黑屏保（目前背景虛擬屏缺少獨立顯示組或常亮免鎖權限，熄屏或鎖屏時任務會暫停，運行期間主屏可能失去輸入焦點）</string>
+    <string name="run_log_virtual_display_untrusted_focus_hint">提示：系統拒絕了獨立焦點虛擬螢幕，背景執行可能與主螢幕爭搶焦點導致觸控偶發失效；如遇按鈕偶發無回應，建議切換為「前台模式」</string>
+    <string name="vd_compat_focus_banner_title">背景虛擬螢幕已降檔（無獨立焦點）</string>
+    <string name="vd_compat_focus_banner_desc">系統拒絕了獨立焦點虛擬螢幕，背景可能與主螢幕爭搶焦點導致觸控偶發失效，建議切「前台模式」</string>
+    <string name="vd_compat_focus_banner_switch_foreground">切前台模式</string>
     <string name="run_log_smart_resolution_enabled">系統已開啟「智能分辨率」，背景模式下會導致辨識出錯，請在系統顯示設定中手動關閉</string>
     <string name="run_log_eye_protection_enabled">設備目前處于護眼/夜光模式 (%1$s)，可能影響正常圖像辨識，請手動關閉</string>
 

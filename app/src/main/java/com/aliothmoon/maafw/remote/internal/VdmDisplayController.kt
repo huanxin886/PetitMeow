@@ -83,6 +83,7 @@ object VdmDisplayController {
     private val flagTier = AtomicInteger(VirtualDisplayManager.FLAG_TIER_NONE)
     private val displayGroupId = AtomicInteger(VirtualDisplayManager.DISPLAY_GROUP_UNKNOWN)
     private val ownFocus = AtomicBoolean(false)
+    private val trusted = AtomicBoolean(false)
     private val lastConfirmation = AtomicReference<DisplayConfirmationResult?>()
     private val lastRuntimeDiagnostics = AtomicReference<VirtualDisplayRuntimeDiagnostics?>()
     private val imeUntrustedWarnedOnce = AtomicBoolean(false)
@@ -113,6 +114,8 @@ object VdmDisplayController {
     fun getDisplayGroupId(): Int = displayGroupId.get()
 
     fun hasOwnFocus(): Boolean = ownFocus.get()
+
+    fun isTrusted(): Boolean = trusted.get()
 
     fun getLastConfirmation(): DisplayConfirmationResult? = lastConfirmation.get()
 
@@ -396,6 +399,7 @@ object VdmDisplayController {
         flagTier.set(tier)
         displayGroupId.set(groupId)
         ownFocus.set(VirtualDisplayManager.hasOwnFocusFlag(effectiveFlags))
+        trusted.set(VirtualDisplayManager.hasTrustedFlag(effectiveFlags))
         VirtualDisplayManager.commitActiveGeneration(reservedGen, vdId)
         lastRuntimeDiagnostics.set(
             VirtualDisplayRuntimeDiagnostics(
@@ -430,6 +434,7 @@ object VdmDisplayController {
         val finalRot = postInfo?.rotation() ?: display.rotation
         val finalFlags = postInfo?.flags() ?: effectiveFlags
         ownFocus.set(VirtualDisplayManager.hasOwnFocusFlag(finalFlags))
+        trusted.set(VirtualDisplayManager.hasTrustedFlag(finalFlags))
 
         return VirtualDisplayManager.evaluateConfirmation(
             requested = cfg,
@@ -511,6 +516,7 @@ object VdmDisplayController {
         flagTier.set(VirtualDisplayManager.FLAG_TIER_NONE)
         displayGroupId.set(VirtualDisplayManager.DISPLAY_GROUP_UNKNOWN)
         ownFocus.set(false)
+        trusted.set(false)
         lastRuntimeDiagnostics.set(null)
         runCatching { releaseDisplay(active.display) }
             .onFailure { Ln.w("$TAG: release displayId=$id failed: ${it.message}") }

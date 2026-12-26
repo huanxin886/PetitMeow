@@ -105,6 +105,8 @@ data class SessionUiState(
     val previewResolution: DisplayResolution? = null,
     /** 与 [previewResolution] 原子绑定的后台虚拟屏 displayGeneration；未就绪或前台模式为 -1L */
     val previewDisplayGeneration: Long = -1L,
+    /** 后台虚拟屏处于无独立焦点/降档兼容态（!effTrusted || displayGroupId == 0），供任务页展示温和切换前台提醒 */
+    val virtualDisplayUntrustedOrGroup0: Boolean = false,
     /** 目标 app 在虚拟屏上的看门狗状态；预览小窗右上角徽标用它（AppWatchdog） */
     val watchdogState: WatchdogState = WatchdogState.IDLE,
     val remoteAccess: RemoteAccessState = RemoteAccessState(),

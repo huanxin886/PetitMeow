@@ -148,6 +148,7 @@ object StaleFrameGuard {
         onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
         deliveredTouchCountProvider: () -> Long = DriverClass::getVirtualDisplayDeliveredTouchCount,
         onSilentTouchUnresponsive: ((displayId: Int, reason: String) -> Unit)? = null,
+        isUntrustedOrSharedGroupDisplay: (displayId: Int) -> Boolean = BackgroundDisplay::isUntrustedOrSharedGroupActive,
     ) {
         val sessionToken = activeSessionSeq.incrementAndGet()
         job?.cancel()
@@ -175,6 +176,7 @@ object StaleFrameGuard {
                             onVerdict = onVerdict,
                             deliveredTouchCountProvider = deliveredTouchCountProvider,
                             onSilentTouchUnresponsive = onSilentTouchUnresponsive,
+                            isUntrustedOrSharedGroupDisplay = isUntrustedOrSharedGroupDisplay,
                         )
                     }
                 }
@@ -247,6 +249,7 @@ object StaleFrameGuard {
         onVerdict: ((FrameHealthVerdict) -> Unit)?,
         deliveredTouchCountProvider: () -> Long,
         onSilentTouchUnresponsive: ((displayId: Int, reason: String) -> Unit)?,
+        isUntrustedOrSharedGroupDisplay: (displayId: Int) -> Boolean,
     ) {
         val displayId = BackgroundDisplay.displayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return
@@ -325,6 +328,7 @@ object StaleFrameGuard {
 
         // 3. 运行期静默失焦检测：仅在允许业务输入且画面已有正常生产帧时统计“持续触控但画面零变化”
         if (onSilentTouchUnresponsive != null && verdict.allowBusinessInput) {
+            val compatUntrusted = runCatching { isUntrustedOrSharedGroupDisplay(displayId) }.getOrDefault(false)
             val signal = silentTouchDetector.onSample(
                 nowElapsedMs = nowMs,
                 displayId = displayId,
@@ -333,9 +337,11 @@ object StaleFrameGuard {
                 isBlankSeeded = metrics.isBlankSeeded,
                 contentHash = metrics.contentHash,
                 deliveredAutomationTouchCount = runCatching { deliveredTouchCountProvider() }.getOrDefault(0L),
+                untrustedOrSharedGroup = compatUntrusted,
             )
             if (signal != null && activeSessionSeq.get() == sessionToken) {
-                val reason = "silent_touch_unresponsive:touches=${signal.unresponsiveTouchCount},staticMs=${signal.staticDurationMs}"
+                val prefix = if (compatUntrusted) "compat_untrusted_unresponsive" else "silent_touch_unresponsive"
+                val reason = "$prefix:touches=${signal.unresponsiveTouchCount},staticMs=${signal.staticDurationMs}"
                 Ln.w("StaleFrameGuard: silent touch loss detected on display=${signal.displayId} ($reason)")
                 runCatching { onSilentTouchUnresponsive(signal.displayId, reason) }
                     .onFailure { Ln.w("StaleFrameGuard: onSilentTouchUnresponsive callback failed: ${it.message}") }

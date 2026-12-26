@@ -74,6 +74,25 @@ internal fun containsEffectiveDisplayFlag(effectiveFlags: String, flagName: Stri
     return trimmed.split(',').any { it.trim().equals(flagName, ignoreCase = true) }
 }
 
+/**
+ * 判定后台虚拟屏是否被系统拒绝受信任/独立焦点权限（!effTrusted 或降档 tier>0 且落入主屏组 0）：
+ * 仅对明确的非受信任降档兼容屏输出温和切换前台提示，零影响高版本可信独立显示组虚拟屏。
+ */
+internal fun isUntrustedVirtualDisplayFocusRisk(
+    vdStatus: VirtualDisplayStatus?,
+    summary: DisplaySnapshotSummary?,
+): Boolean {
+    if (vdStatus != null && vdStatus.displayId > 0) {
+        if (vdStatus.effTrusted == false) return true
+        if (vdStatus.flagTier > 0 && vdStatus.displayGroupId == 0) return true
+    }
+    val flags = summary?.effectiveFlags
+    if (summary != null && (summary.displayId ?: 0) > 0 && !flags.isNullOrBlank()) {
+        if (!containsEffectiveDisplayFlag(flags, "TRUSTED")) return true
+    }
+    return false
+}
+
 /** 从 `getVirtualDisplayInfo()` 或 `getDisplayDiagnosticsJson()` 解析结构化显示摘要。 */
 internal fun parseDisplaySnapshotSummary(
     virtualDisplayInfoJson: String? = null,
@@ -292,6 +311,8 @@ class DisplayHazardNoticeHook(
         }
         val smartResolution = hazards.smartResolution && ctx.runMode == RunMode.BACKGROUND
         val vdStatus = if (ctx.runMode == RunMode.BACKGROUND) virtualDisplayStatus() else null
+        val untrustedFocusRisk = ctx.runMode == RunMode.BACKGROUND &&
+            isUntrustedVirtualDisplayFocusRisk(vdStatus, hazards.virtualDisplaySummary)
         val compatDisplay = ctx.runMode == RunMode.BACKGROUND &&
             (hazards.virtualDisplayCompat || (vdStatus?.flagTier ?: -1) > 0)
         val group0Display = !compatDisplay &&
@@ -300,10 +321,15 @@ class DisplayHazardNoticeHook(
             vdStatus != null &&
             vdStatus.displayId >= 0 &&
             vdStatus.displayGroupId == 0
-        if (!hazards.adbInputRestricted && !smartResolution && hazards.eyeProtectionSource == null && !compatDisplay && !group0Display) {
+        if (!hazards.adbInputRestricted && !smartResolution && hazards.eyeProtectionSource == null &&
+            !compatDisplay && !group0Display && !untrustedFocusRisk
+        ) {
             return EngageResult.Skipped()
         }
 
+        if (untrustedFocusRisk) {
+            journal.warn(ctx.executionId, uiTextOf(R.string.run_log_virtual_display_untrusted_focus_hint))
+        }
         if (compatDisplay) {
             journal.warn(ctx.executionId, uiTextOf(R.string.run_log_virtual_display_compat))
         } else if (group0Display) {

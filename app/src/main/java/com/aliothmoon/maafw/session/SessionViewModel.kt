@@ -205,11 +205,13 @@ class SessionViewModel(
                 base.copy(
                     previewResolution = coordSource.resolution ?: base.previewResolution,
                     previewDisplayGeneration = coordSource.displayGeneration,
+                    virtualDisplayUntrustedOrGroup0 = coordSource.isUntrustedOrSharedGroup,
                 )
             } else {
                 base.copy(
                     previewResolution = null,
                     previewDisplayGeneration = -1L,
+                    virtualDisplayUntrustedOrGroup0 = false,
                 )
             }
         }

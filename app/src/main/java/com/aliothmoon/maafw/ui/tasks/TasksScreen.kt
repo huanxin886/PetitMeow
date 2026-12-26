@@ -314,6 +314,14 @@ private fun TasksContent(
                         )
                     }
 
+                    if (state.runMode == RunMode.BACKGROUND && state.virtualDisplayUntrustedOrGroup0) {
+                        VirtualDisplayCompatFocusHintBanner(
+                            running = state.runner.phase.isBusy,
+                            onSwitchToForeground = { onIntent(SessionIntent.SetRunMode(RunMode.FOREGROUND)) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
                     TasksSubTabBar(
                         selectedTab = activeSubTab,
                         enabledTaskCount = enabledTaskCount,

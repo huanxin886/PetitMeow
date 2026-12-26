@@ -49,6 +49,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.OndemandVideo
 import androidx.compose.material.icons.outlined.Smartphone
@@ -546,6 +547,77 @@ internal fun LivePreviewDisabledBanner(
                         vertical = MaaDesignTokens.Spacing.xs,
                     ),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * 后台虚拟屏处于无独立焦点/降档兼容态（!effTrusted || displayGroupId == 0）时的温和提示横幅：
+ * 说明与主屏争抢焦点可能导致触控偶发失效，并在非运行态提供一键切「前台模式」入口。
+ */
+@Composable
+internal fun VirtualDisplayCompatFocusHintBanner(
+    running: Boolean,
+    onSwitchToForeground: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = MaaDesignTokens.Spacing.md,
+                    vertical = MaaDesignTokens.Spacing.sm,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Info,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.vd_compat_focus_banner_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                    text = stringResource(R.string.vd_compat_focus_banner_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f),
+                )
+            }
+            if (!running) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.maaClickable(
+                        shape = RoundedCornerShape(999.dp),
+                        onClick = onSwitchToForeground,
+                    ),
+                ) {
+                    Text(
+                        text = stringResource(R.string.vd_compat_focus_banner_switch_foreground),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(
+                            horizontal = MaaDesignTokens.Spacing.md,
+                            vertical = MaaDesignTokens.Spacing.xs,
+                        ),
+                    )
+                }
             }
         }
     }

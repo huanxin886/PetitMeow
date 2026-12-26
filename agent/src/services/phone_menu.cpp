@@ -275,7 +275,14 @@ PhoneMenuResult PhoneMenuService::open_phone_menu(
             policy.prepare_touch_safely(ctx.touch);
             released_joystick = true;
         }
-        if (!ctx.touch->click(btn.x, btn.y)) {
+        // 第 1 次尝试保留常规 click() 轻快路径（零延迟回归，且兼容既有仅覆写 click() 的单测 Mock）；
+        // 第 2/3 次重试阶梯延长按压至 130ms / 190ms（经 click_short 下发，远低于系统长按阈值，
+        // ITouchBackend::click_short 默认转发至 click() 亦保持旧 Mock 100% 兼容）。
+        const int hold_ms = resolve_open_phone_tap_hold_ms(attempt);
+        const bool click_ok = (attempt <= 0)
+            ? ctx.touch->click(btn.x, btn.y)
+            : ctx.touch->click_short(btn.x, btn.y, hold_ms);
+        if (!click_ok) {
             res.error_code = ErrorCode::TaskInternalError;
             res.message = "phone_menu: click phone_button failed";
             return res;

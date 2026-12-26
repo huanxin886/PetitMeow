@@ -112,6 +112,7 @@ internal class RemotePreviewSessionCoordinator(
             RemoteDisplayControlHelper.dispatchNonStickyInputProbe(vdId, activeVirtualDisplayId(), destroyed.get())
         },
         markVirtualDisplayNeedsRecreate = { pendingVirtualDisplayRecreate.set(true) },
+        isUntrustedOrSharedGroupDisplay = BackgroundDisplay::isUntrustedOrSharedGroupActive,
     )
 
     fun activeVirtualDisplayId(): Int {

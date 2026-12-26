@@ -8,6 +8,7 @@ import com.aliothmoon.maafw.ITouchEventCallback
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.constant.DisplayMode
+import com.aliothmoon.maafw.constant.VirtualDisplayStatus
 import com.aliothmoon.maafw.privileged.DISPLAY_CALL_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -45,7 +47,18 @@ data class PreviewCoordinateSource(
     val resolution: DisplayResolution? = null,
     val displayGeneration: Long = -1L,
     val displayId: Int = -1,
-)
+    val flagTier: Int = -1,
+    val displayGroupId: Int = -1,
+    val effTrusted: Boolean? = null,
+) {
+    /** 后台虚拟屏处于非受信任或落入主屏组 0 降档兼容态时为 true；高版本可信独立显示组严格为 false。 */
+    val isUntrustedOrSharedGroup: Boolean
+        get() = VirtualDisplayStatus.isUntrustedOrSharedGroup(
+            displayId = displayId,
+            effTrusted = effTrusted,
+            displayGroupId = displayGroupId,
+        )
+}
 
 /**
  * 预览上的一次触点，坐标在虚拟屏坐标系
@@ -673,10 +686,20 @@ class RemotePreviewPort(
             val width = actualW ?: cfgW
             val height = actualH ?: cfgH
             val resolution = if (width != null && height != null) DisplayResolution(width, height) else null
+            val flagTier = obj["flagTier"]?.jsonPrimitive?.intOrNull ?: -1
+            val displayGroupId = obj["displayGroupId"]?.jsonPrimitive?.intOrNull ?: -1
+            val explicitTrusted = obj["effTrusted"]?.jsonPrimitive?.booleanOrNull
+            val effectiveFlags = obj["effectiveFlags"]?.jsonPrimitive?.takeIf { it.isString }?.content
+            val effTrusted = explicitTrusted ?: effectiveFlags
+                ?.takeIf { displayId > 0 && it.isNotBlank() }
+                ?.let { containsEffectiveDisplayFlag(it, "TRUSTED") }
             return PreviewCoordinateSource(
                 resolution = resolution,
                 displayGeneration = generation,
                 displayId = displayId,
+                flagTier = flagTier,
+                displayGroupId = displayGroupId,
+                effTrusted = effTrusted,
             )
         }
     }

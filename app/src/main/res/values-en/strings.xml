@@ -729,6 +729,10 @@
     <string name="run_log_task_skipped">Skipped task "%1$s": %2$s</string>
     <string name="run_log_adb_input_restricted">“USB debugging (Security settings)” is off, so the system blocks touch input. Turn it on in Developer options (restart the phone if it does not take effect)</string>
     <string name="run_log_virtual_display_compat">Compatibility mode: system lock screen is not supported, please use the built-in pure-black screen saver (this background virtual display lacks an independent display group or always-unlocked privilege; tasks pause when locked or screen is off, and the main screen may lose input focus)</string>
+    <string name="run_log_virtual_display_untrusted_focus_hint">Note: the system denied an independent-focus virtual display. Running in background mode may compete with the main screen for focus and cause occasional unresponsive taps; switching to Foreground mode is recommended</string>
+    <string name="vd_compat_focus_banner_title">Background display downgraded (no independent focus)</string>
+    <string name="vd_compat_focus_banner_desc">System denied an independent-focus virtual display; background taps may occasionally fail under focus contention. Foreground mode is recommended</string>
+    <string name="vd_compat_focus_banner_switch_foreground">Foreground</string>
     <string name="run_log_smart_resolution_enabled">System “Smart resolution” is enabled, which breaks recognition in background mode. Please turn it off manually in the system display settings</string>
     <string name="run_log_eye_protection_enabled">Eye comfort / night mode is active (%1$s), which may affect normal image recognition. Please turn it off manually</string>
 

@@ -718,6 +718,10 @@
     <string name="run_log_task_skipped">已跳过任务「%1$s」：%2$s</string>
     <string name="run_log_adb_input_restricted">未开启「USB 调试（安全设置）」，系统会拦截触控输入，请在开发者选项中开启（未生效可重启手机）</string>
     <string name="run_log_virtual_display_compat">兼容档：不支持系统锁屏，请用内置纯黑屏保（当前后台虚拟屏缺少独立显示组或常亮免锁权限，熄屏或锁屏时任务会暂停，运行期间主屏可能失去输入焦点）</string>
+    <string name="run_log_virtual_display_untrusted_focus_hint">提示：系统拒绝了独立焦点虚拟屏，后台运行可能与主屏争抢焦点导致触控偶发失效；如遇按钮偶发无响应，建议切换为「前台模式」</string>
+    <string name="vd_compat_focus_banner_title">后台虚拟屏已降档（无独立焦点）</string>
+    <string name="vd_compat_focus_banner_desc">系统拒绝了独立焦点虚拟屏，后台可能与主屏争抢焦点导致触控偶发失效，建议切「前台模式」</string>
+    <string name="vd_compat_focus_banner_switch_foreground">切前台模式</string>
     <string name="run_log_smart_resolution_enabled">系统已开启「智能分辨率」，后台模式下会导致识别出错，请在系统显示设置中手动关闭</string>
     <string name="run_log_eye_protection_enabled">设备当前处于护眼/夜光模式 (%1$s)，可能影响正常图像识别，请手动关闭</string>
 
