@@ -633,6 +633,7 @@ CookPlanOutcome classify_cook_stop_reason(std::string_view stop_reason) {
         stop_reason == "purple_slot" ||
         stop_reason == "gold_slot" ||
         stop_reason == "radiant_slot" ||
+        stop_reason == "crab_slot" ||
         stop_reason == "no_slots" ||
         stop_reason == "unknown_slot" ||
         stop_reason == "ingredient_choice_failed" ||

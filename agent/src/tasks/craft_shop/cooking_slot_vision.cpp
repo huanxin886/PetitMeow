@@ -5,8 +5,11 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
+
+#include "petit/cooking_plan_runner.hpp"
 
 namespace petit {
 
@@ -26,6 +29,31 @@ int hue_sector_5(int h) {
     if (h <= 75) return 2;              // 黄绿/翠绿
     if (h <= 114) return 3;             // 青/蓝
     return 4;                           // 靛/紫
+}
+
+bool is_crab_bank_match(const BackpackPrototypeBank& bank, const BackpackBankMatch& m) {
+    if (m.confidence != BackpackMatchConfidence::High) {
+        return false;
+    }
+    if (m.item_id > 0 && is_crab_material_token(std::to_string(m.item_id))) {
+        return true;
+    }
+    if (!m.canonical_name.empty()) {
+        if (is_crab_material_token(m.canonical_name)) {
+            return true;
+        }
+        const std::string resolved = bank.resolve_alias(m.canonical_name);
+        if (!resolved.empty() && is_crab_material_token(resolved)) {
+            return true;
+        }
+        const std::string& token_query = resolved.empty() ? m.canonical_name : resolved;
+        for (const auto& tok : bank.resolve_ingredient_tokens(token_query)) {
+            if (is_crab_material_token(tok)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -448,11 +476,84 @@ MobileIngredientSlot MobileCookingVision::classify_slot_bg_pixels(
     return out;
 }
 
+MobileCookSlotRarity MobileCookingVision::fuse_slot_rarity_fail_closed(
+    MobileCookSlotRarity pixel_rarity,
+    const BackpackSlotEmbedding& neural,
+    bool* neural_vetoed_out) noexcept {
+    if (neural_vetoed_out != nullptr) {
+        *neural_vetoed_out = false;
+    }
+    for (float p : neural.rarity_probs) {
+        if (!std::isfinite(p)) {
+            return pixel_rarity;
+        }
+    }
+
+    // 1) Radiant 绝对硬拦截：像素炫彩、神经判炫彩或 P(Radiant) >= 0.15 一律阻断。
+    if (pixel_rarity == MobileCookSlotRarity::Radiant) {
+        return MobileCookSlotRarity::Radiant;
+    }
+    if (neural.rarity == BackpackItemRarity::Radiant || neural.rarity_probs[4] >= 0.15f) {
+        if (neural_vetoed_out != nullptr) {
+            *neural_vetoed_out = true;
+        }
+        return MobileCookSlotRarity::Radiant;
+    }
+
+    auto index_to_rarity = [](int idx) noexcept -> MobileCookSlotRarity {
+        switch (idx) {
+        case 0: return MobileCookSlotRarity::Normal;
+        case 1: return MobileCookSlotRarity::Blue;
+        case 2: return MobileCookSlotRarity::Purple;
+        case 3: return MobileCookSlotRarity::Gold;
+        default: return MobileCookSlotRarity::Unknown;
+        }
+    };
+    auto rarity_to_index = [](MobileCookSlotRarity r) noexcept -> int {
+        switch (r) {
+        case MobileCookSlotRarity::Normal: return 0;
+        case MobileCookSlotRarity::Blue: return 1;
+        case MobileCookSlotRarity::Purple: return 2;
+        case MobileCookSlotRarity::Gold: return 3;
+        default: return -1;
+        }
+    };
+
+    int best_idx = 0;
+    float best_prob = neural.rarity_probs[0];
+    for (int i = 1; i < 4; ++i) {
+        if (neural.rarity_probs[static_cast<std::size_t>(i)] > best_prob) {
+            best_prob = neural.rarity_probs[static_cast<std::size_t>(i)];
+            best_idx = i;
+        }
+    }
+
+    // 3) 像素 Unknown 救援（外圈遮挡或重色偏）：仅在 P >= 0.90 且 P(Radiant) < 0.05 时放行救援。
+    if (pixel_rarity == MobileCookSlotRarity::Unknown) {
+        if (best_prob >= 0.90f && neural.rarity_probs[4] < 0.05f) {
+            return index_to_rarity(best_idx);
+        }
+        return MobileCookSlotRarity::Unknown;
+    }
+
+    // 2) 双方已知（Normal/Blue/Purple/Gold）：仅允许神经以 P >= 0.75 上调至更严格品质，绝不放宽像素拦截。
+    const int pixel_idx = rarity_to_index(pixel_rarity);
+    if (pixel_idx >= 0 && best_prob >= 0.75f && best_idx > pixel_idx) {
+        if (neural_vetoed_out != nullptr) {
+            *neural_vetoed_out = true;
+        }
+        return index_to_rarity(best_idx);
+    }
+    return pixel_rarity;
+}
+
 MobileSlotSafetyReport MobileCookingVision::inspect_slots(
     const ImageView& frame_bgr,
     const CoordMapper& mapper,
     CookMaxQuality max_quality,
-    const std::optional<CookStartButtonHit>& cook_btn) {
+    const std::optional<CookStartButtonHit>& cook_btn,
+    const BackpackItemRecognizer* recognizer,
+    bool crab_guard_enabled) {
     MobileSlotSafetyReport rep{};
     rep.max_quality = max_quality;
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
@@ -623,6 +724,11 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(
         return a.cy < b.cy;
     });
 
+    const bool use_neural =
+        (recognizer != nullptr) && recognizer->ready() && !recognizer->circuit_open();
+    // 720P 标定 64x64（半径 32 < r_rim=38），完整覆盖食材图标与内背景底盘且避开白色外圈。
+    const int neural_crop_side = std::max(8, static_cast<int>(std::lround(64.0 * s)));
+
     std::vector<std::array<double, 3>> bg_px;
     bg_px.reserve(bg_offs.size());
     for (const auto& c : picked) {
@@ -634,6 +740,32 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(
         MobileIngredientSlot ins = classify_slot_bg_pixels(bg_px);
         ins.center = {c.cx, c.cy};
         ins.rim_score = c.score;
+
+        if (use_neural) {
+            const Rect slot_crop = Rect{
+                c.cx - neural_crop_side / 2,
+                c.cy - neural_crop_side / 2,
+                neural_crop_side,
+                neural_crop_side,
+            }.clamped(frame_bgr.width(), frame_bgr.height());
+            if (!slot_crop.empty()) {
+                if (const auto emb = recognizer->extract_embedding(frame_bgr, slot_crop); emb.has_value()) {
+                    bool neural_vetoed = false;
+                    ins.rarity = fuse_slot_rarity_fail_closed(ins.rarity, *emb, &neural_vetoed);
+                    ins.neural_vetoed = neural_vetoed;
+
+                    if (crab_guard_enabled && recognizer->bank_ready()) {
+                        BackpackScanOptions crab_opts{};
+                        crab_opts.tabs = {"Creatures", "Consumables", "Planting"};
+                        crab_opts.exclude_cards = true;
+                        const BackpackBankMatch m = recognizer->bank().match(emb->emb.data(), crab_opts);
+                        if (is_crab_bank_match(recognizer->bank(), m)) {
+                            ins.crab_blocked = true;
+                        }
+                    }
+                }
+            }
+        }
         rep.slots.push_back(ins);
     }
 
@@ -675,6 +807,14 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(
         if (!is_slot_rarity_allowed(sl.rarity, max_quality)) {
             rep.blocked_reason = "unknown_slot";
             return rep;
+        }
+    }
+    if (crab_guard_enabled) {
+        for (const auto& sl : rep.slots) {
+            if (sl.crab_blocked) {
+                rep.blocked_reason = "crab_slot";
+                return rep;
+            }
         }
     }
     rep.allowed = true;

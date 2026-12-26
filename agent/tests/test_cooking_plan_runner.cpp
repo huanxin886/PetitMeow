@@ -1,3 +1,4 @@
+#include "petit/coastal_ai.hpp"
 #include "petit/cooking_plan_runner.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
@@ -707,6 +708,908 @@ PETIT_TEST(Wave4B_FishReservesGroupsCrabGuardAndStarredWriteback) {
     EXPECT_EQ(deducted.at("41002"), 2); // 仅扣减已核实的 1★，未读的 3★ 不扣减
     EXPECT_EQ(rec.items.at("41002")[0], 3);
     EXPECT_EQ(rec.items.at("41002")[2], 0);
+}
+
+namespace {
+
+void append_le16_plan(std::vector<std::uint8_t>& buf, std::uint16_t v) {
+    buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+}
+
+void append_le32_plan(std::vector<std::uint8_t>& buf, std::uint32_t v) {
+    buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+}
+
+std::vector<std::uint8_t> build_plan_test_bpbk(const std::vector<std::array<float, 128>>& rows) {
+    std::vector<std::uint8_t> out;
+    out.push_back('B');
+    out.push_back('P');
+    out.push_back('B');
+    out.push_back('K');
+    append_le32_plan(out, 1u);
+    append_le32_plan(out, static_cast<std::uint32_t>(rows.size()));
+    append_le32_plan(out, 128u);
+    append_le32_plan(out, 0u);
+    for (const auto& r : rows) {
+        for (float f : r) {
+            append_le16_plan(out, petit::BackpackPrototypeBank::fp32_to_fp16(f));
+        }
+    }
+    return out;
+}
+
+std::array<float, 128> plan_basis_128(int axis) {
+    std::array<float, 128> v{};
+    v[static_cast<std::size_t>(axis)] = 1.0f;
+    return v;
+}
+
+void draw_plan_textured_patch(petit::Image& img,
+                              int cx,
+                              int cy,
+                              int half_w,
+                              std::uint8_t b0,
+                              std::uint8_t g0,
+                              std::uint8_t r0) {
+    for (int dy = -half_w; dy <= half_w; ++dy) {
+        const int y = cy + dy;
+        if (y < 0 || y >= img.height()) continue;
+        for (int dx = -half_w; dx <= half_w; ++dx) {
+            const int x = cx + dx;
+            if (x < 0 || x >= img.width()) continue;
+            const bool hi = (((dx / 4) + (dy / 4)) & 1) == 0;
+            img.set_bgr(x, y,
+                        hi ? b0 : static_cast<std::uint8_t>(b0 / 3),
+                        hi ? g0 : static_cast<std::uint8_t>(g0 / 3),
+                        hi ? r0 : static_cast<std::uint8_t>(r0 / 3));
+        }
+    }
+}
+
+petit::JsonValue parse_emitted_metric_line(std::string_view line) {
+    constexpr std::string_view kPrefix = "@@PETIT:METRIC@@ ";
+    EXPECT_TRUE(line.rfind(kPrefix, 0) == 0);
+    const auto parsed = petit::parse_json(line.substr(kPrefix.size()));
+    EXPECT_TRUE(parsed.ok());
+    EXPECT_TRUE(parsed.value.is_object());
+    return parsed.value;
+}
+
+} // namespace
+
+PETIT_TEST(P2_WorkbenchMetricJsonContractExact474) {
+    std::vector<std::string> logs;
+    petit::TaskContext ctx{};
+    ctx.log = [&](std::string_view msg) { logs.emplace_back(msg); };
+
+    // 1. cooking_inventory_sync (mode="replace") 严格对齐 #474 协议字段与类型
+    {
+        petit::CookingInventorySyncPayload p{};
+        p.mode = petit::CookingInventorySyncMode::Replace;
+        p.complete = true;
+        p.items["41002"] = {10, 4, 2};
+        p.items["30161"] = {8};
+        p.items["bad_len"] = {1, 2};       // 非法长度 2 必须过滤
+        p.items["bad_neg"] = {-1};         // 非法负数必须过滤
+        p.unresolved.push_back({"41002", 1, 0, 2, "uncertain"});
+
+        EXPECT_TRUE(petit::emit_cooking_inventory_sync_metric(ctx, p));
+        EXPECT_EQ(logs.size(), std::size_t{1});
+        const auto obj = parse_emitted_metric_line(logs.back());
+        EXPECT_EQ(obj.find("phase")->as_string(), std::string("cooking_inventory_sync"));
+        EXPECT_EQ(obj.find("mode")->as_string(), std::string("replace"));
+        EXPECT_TRUE(obj.find("complete")->as_bool(false));
+
+        const auto* items = obj.find("items");
+        EXPECT_TRUE(items != nullptr && items->is_object());
+        EXPECT_EQ(items->as_object().size(), std::size_t{2});
+        const auto* fish = items->find("41002");
+        EXPECT_TRUE(fish != nullptr && fish->is_array() && fish->as_array().size() == 3u);
+        EXPECT_EQ(fish->as_array()[0].as_int(-1), 10);
+        EXPECT_EQ(fish->as_array()[1].as_int(-1), 4);
+        EXPECT_EQ(fish->as_array()[2].as_int(-1), 2);
+        const auto* apple = items->find("30161");
+        EXPECT_TRUE(apple != nullptr && apple->is_array() && apple->as_array().size() == 1u);
+        EXPECT_EQ(apple->as_array()[0].as_int(-1), 8);
+
+        const auto* unres = obj.find("unresolved");
+        EXPECT_TRUE(unres != nullptr && unres->is_array() && unres->as_array().size() == 1u);
+        const auto& u0 = unres->as_array()[0];
+        EXPECT_EQ(u0.find("material_id")->as_string(), std::string("41002"));
+        EXPECT_EQ(u0.find("stars")->as_int(-1), 1);
+        EXPECT_EQ(u0.find("row")->as_int(-1), 0);
+        EXPECT_EQ(u0.find("col")->as_int(-1), 2);
+        EXPECT_EQ(u0.find("reason")->as_string(), std::string("uncertain"));
+    }
+
+    // 2. replace 模式无有效条目 -> fail-closed 拒发，绝不误清空背包存储
+    {
+        petit::CookingInventorySyncPayload empty_replace{};
+        empty_replace.mode = petit::CookingInventorySyncMode::Replace;
+        empty_replace.complete = true;
+        EXPECT_FALSE(petit::emit_cooking_inventory_sync_metric(ctx, empty_replace));
+        EXPECT_EQ(logs.size(), std::size_t{1});
+    }
+
+    // 3. cooking_inventory_sync (mode="merge")：合法星级合并 + 混用 "0" 与 "1..3" 严格丢弃该项
+    {
+        petit::CookingInventorySyncPayload m{};
+        m.mode = petit::CookingInventorySyncMode::Merge;
+        m.readings["41002"] = {{1, 5}, {2, 2}};
+        m.readings["30161"] = {{0, 10}};
+        m.readings["mixed_bad"] = {{0, 3}, {1, 2}}; // 禁止混用 "0" 与 "1..3"
+
+        EXPECT_TRUE(petit::emit_cooking_inventory_sync_metric(ctx, m));
+        EXPECT_EQ(logs.size(), std::size_t{2});
+        const auto obj = parse_emitted_metric_line(logs.back());
+        EXPECT_EQ(obj.find("phase")->as_string(), std::string("cooking_inventory_sync"));
+        EXPECT_EQ(obj.find("mode")->as_string(), std::string("merge"));
+        const auto* readings = obj.find("readings");
+        EXPECT_TRUE(readings != nullptr && readings->is_object());
+        EXPECT_EQ(readings->as_object().size(), std::size_t{2});
+        EXPECT_TRUE(readings->find("mixed_bad") == nullptr);
+        EXPECT_EQ(readings->find("41002")->find("1")->as_int(-1), 5);
+        EXPECT_EQ(readings->find("41002")->find("2")->as_int(-1), 2);
+        EXPECT_EQ(readings->find("30161")->find("0")->as_int(-1), 10);
+    }
+
+    // 4. cooking_consumed：严格对齐 #474，零成菜/空消耗/混星 fail-closed 拒发
+    {
+        EXPECT_FALSE(petit::emit_cooking_consumed_metric(ctx, "tomato_egg", 0, {{"30161", {{0, 5}}}}));
+        EXPECT_FALSE(petit::emit_cooking_consumed_metric(ctx, "tomato_egg", 3, {{"bad", {{0, 1}, {1, 2}}}}));
+        EXPECT_EQ(logs.size(), std::size_t{2});
+
+        EXPECT_TRUE(petit::emit_cooking_consumed_metric(
+            ctx, "tomato_egg", 5, {{"41002", {{1, 5}}}, {"30161", {{0, 5}}}}));
+        EXPECT_EQ(logs.size(), std::size_t{3});
+        const auto obj = parse_emitted_metric_line(logs.back());
+        EXPECT_EQ(obj.find("phase")->as_string(), std::string("cooking_consumed"));
+        EXPECT_EQ(obj.find("recipe_id")->as_string(), std::string("tomato_egg"));
+        EXPECT_EQ(obj.find("dishes")->as_int(-1), 5);
+        const auto* used = obj.find("used");
+        EXPECT_TRUE(used != nullptr && used->is_object());
+        EXPECT_EQ(used->find("41002")->find("1")->as_int(-1), 5);
+        EXPECT_EQ(used->find("30161")->find("0")->as_int(-1), 5);
+    }
+}
+
+PETIT_TEST(P2_ReservesCrabGuardGridScanAndPlanSyncEndToEnd) {
+    // 1. select_next_planned_recipe 复用 reserves / ingredient_groups / crab_guard_enabled 规则
+    {
+        const std::string plan_json = R"({
+            "max_stars": 2,
+            "crab_guard_enabled": true,
+            "reserves": {
+                "all_fish": {"keep": {"1": 2, "2": -1, "3": -1}},
+                "30161": {"keep": {"0": 3}}
+            },
+            "ingredient_groups": [
+                {"id": "u-crab-only", "name": "纯蟹组", "items": [{"id": "43065"}]}
+            ],
+            "entries": [
+                {
+                    "recipe_id": "crab_generic",
+                    "recipe_name": "泛用蟹菜",
+                    "appliance": "pot",
+                    "target_count": 3,
+                    "mastered": true,
+                    "slot_materials": [["group:u-crab-only"]]
+                },
+                {
+                    "recipe_id": "fish_apple",
+                    "recipe_name": "鱼果炖",
+                    "appliance": "pot",
+                    "target_count": 10,
+                    "mastered": true,
+                    "ingredients": [
+                        {"name": "41002", "count": 1},
+                        {"name": "30161", "count": 2}
+                    ]
+                }
+            ]
+        })";
+        const auto parsed = petit::parse_cooking_plan_json(plan_json);
+        EXPECT_TRUE(parsed.ok());
+
+        petit::CookingInventorySnapshot inv{};
+        inv.recognized = true;
+        EXPECT_TRUE(petit::merge_inventory_levels(inv.starred_inventory, {
+            {"41002", {{1, 5}, {2, 20}}}, // 1★留2 -> 可用3，2★全部保留 -> 0
+            {"30161", {{0, 7}}},          // 0★留3 -> 可用4 -> 除以2份=2批
+        }));
+
+        // crab_guard_enabled=true 时跳过泛用蟹槽，命中 fish_apple 且批次受 reserves 精算限制为 min(3, 2) = 2
+        const auto c1 = petit::select_next_planned_recipe(parsed.value, inv, {});
+        EXPECT_TRUE(c1.has_value());
+        EXPECT_EQ(c1->recipe_id, std::string("fish_apple"));
+        EXPECT_EQ(c1->batch_count, 2);
+
+        // 关闭 crab_guard_enabled 时泛用蟹槽允许放行
+        auto spec_no_guard = parsed.value;
+        spec_no_guard.crab_guard_enabled = false;
+        const auto c2 = petit::select_next_planned_recipe(spec_no_guard, inv, {});
+        EXPECT_TRUE(c2.has_value());
+        EXPECT_EQ(c2->recipe_id, std::string("crab_generic"));
+    }
+
+    // 2. scan_cooking_inventory_grid 神经网格识别 + only_rec 数字 OCR + 食材词元展开 + unresolved 留痕
+    petit::BackpackPrototypeBank bank;
+    const auto bpbk = build_plan_test_bpbk({plan_basis_128(0), plan_basis_128(1)});
+    EXPECT_TRUE(bank.load_bank_bytes(bpbk).ok());
+    const std::string cat_json = R"({
+        "version": 1,
+        "items": [
+            {"id": 30161, "n": "苹果", "t": "Consumables", "c": 0},
+            {"id": 2010024, "n": "和煦花果茶_可以喝", "t": "Consumables", "c": 0}
+        ],
+        "aliases": {"和煦花果茶_可以喝": "和煦花果茶"},
+        "ingredient_tokens": {"apple": ["苹果"], "any_fruit": ["苹果"]}
+    })";
+    EXPECT_TRUE(bank.load_catalog_json(cat_json).ok());
+
+    petit::BackpackItemRecognizer rec;
+    rec.set_bank(std::move(bank));
+    rec.set_infer_hook_for_test([](const float* nchw,
+                                   std::vector<float>& emb,
+                                   std::vector<float>& quality,
+                                   std::vector<float>& state,
+                                   std::string&) {
+        constexpr int kPix = 96 * 96;
+        double sum_r = 0.0;
+        double sum_g = 0.0;
+        double sum_b = 0.0;
+        for (int i = 0; i < kPix; ++i) {
+            sum_r += static_cast<double>(nchw[i]);
+            sum_g += static_cast<double>(nchw[kPix + i]);
+            sum_b += static_cast<double>(nchw[2 * kPix + i]);
+        }
+        emb.assign(128, 0.0f);
+        if (sum_g > sum_r && sum_g > sum_b) {
+            emb[0] = 1.0f; // 绿色 -> 苹果 (30161)
+        } else if (sum_r > sum_b) {
+            emb[1] = 1.0f; // 红色 -> 和煦花果茶_可以喝
+        } else {
+            // 蓝色 -> 未知轴 (Uncertain)
+            emb[2] = 1.0f;
+        }
+        quality = {3.0f, 0.0f, 0.0f, 0.0f, -5.0f};
+        state = {-5.0f, -5.0f, -5.0f, -5.0f};
+        return true;
+    });
+
+    {
+        petit::ResourceResolver resolver(locate_resource_dir(), {});
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image grid_frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        grid_frame.fill_bgr(215, 224, 232);
+        // stock_roi = {820, 140, 420, 460}, 4x4 格：cell(0,0) 中心约 (872, 190)，cell(0,1) 中心约 (977, 190)
+        draw_plan_textured_patch(grid_frame, 872, 190, 28, 30, 220, 30); // 苹果 (High)
+        draw_plan_textured_patch(grid_frame, 977, 190, 28, 220, 30, 30); // 未知 (Uncertain)
+
+        struct GridCountOcr final : petit::IOcrProvider {
+            int only_rec_calls = 0;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect&) override {
+                return {};
+            }
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&,
+                                                 const petit::Rect& roi,
+                                                 const petit::OcrOptions& opts) override {
+                if (opts.only_rec) ++only_rec_calls;
+                if (roi.x < 925 && roi.y < 260) {
+                    return {{"x12", roi, 0.96}};
+                }
+                return {};
+            }
+        } grid_ocr;
+
+        petit::TaskContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.ocr = &grid_ocr;
+        ctx.resolver = &resolver;
+
+        const auto snap = petit::recognize_inventory_and_proficiency(ctx, grid_frame.view(), &rec);
+        EXPECT_TRUE(snap.recognized);
+        EXPECT_TRUE(snap.grid_scanned);
+        EXPECT_TRUE(grid_ocr.only_rec_calls >= 1);
+        EXPECT_EQ(snap.ingredient_counts.at("苹果"), 12);
+        EXPECT_EQ(snap.ingredient_counts.at("apple"), 12);
+        EXPECT_EQ(snap.ingredient_counts.at("any_fruit"), 12);
+        EXPECT_EQ(snap.name_to_material_id.at("苹果"), std::string("30161"));
+        // 30161 在真实目录中为无星级(0)，因此自动进入已核实 starred_inventory
+        EXPECT_TRUE(petit::is_inventory_level_verified(snap.starred_inventory, "30161", 0));
+        EXPECT_EQ(snap.starred_inventory.items.at("30161")[0], 12);
+        EXPECT_EQ(snap.unresolved_slots.size(), std::size_t{1});
+        EXPECT_EQ(snap.unresolved_slots[0].reason, std::string("uncertain"));
+    }
+
+    // 3. 端到端 run_cooking_plan：多页委托 select_cooking_recipe（快路径与 nullptr 回退）、库存缓存免重复全屏 OCR、
+    //    且实发 cooking_inventory_sync（仅无星级 30161，跳过未核实星级的鱼 41002）与 cooking_consumed！
+    petit::ResourceResolver resolver(locate_resource_dir(), {});
+    petit::MobileCookingVision real_vision{};
+    EXPECT_TRUE(real_vision.load_from_resolver(resolver).ok());
+    const auto start_path = resolver.resolve_image("exploration/cook_start_btn.png");
+    EXPECT_TRUE(start_path.has_value());
+    const auto start_img = petit::load_png_file(*start_path);
+    EXPECT_TRUE(start_img.ok());
+
+    auto run_e2e_plan = [&](const petit::BackpackItemRecognizer* override_rec,
+                            int& stock_ocr_calls_out,
+                            int& catalog_clicks_out,
+                            std::vector<std::string>& metric_lines_out) {
+        PlanFakeClock clock;
+        PlanFakeTouch touch_backend;
+        petit::TouchGuard touch_guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        petit::Image menu(1280, 720, petit::PixelFormat::BGR24, 28);
+        const int btn_x = 1052;
+        const int btn_y = 632;
+        blit_bgr_image(menu, start_img.value, btn_x, btn_y);
+        draw_white_cook_slot(menu, 1194.5, 316.5);
+        draw_white_cook_slot(menu, 1194.5, 423.5);
+        // 在菜谱网格第 7 格 (229, 470) 绘制红色图标（和煦花果茶_可以喝）
+        draw_plan_textured_patch(menu, 229, 470, 28, 30, 60, 220);
+
+        PlanFakeScreen screen;
+        screen.menu_frame = menu;
+        screen.cooking_frame = petit::Image(1280, 720, petit::PixelFormat::BGR24, 18);
+
+        bool recipe_card_clicked = false;
+        touch_backend.start_btn_box = petit::Rect{btn_x, btn_y, start_img.value.width(), start_img.value.height()};
+        touch_backend.on_start_click = [&]() { screen.cooking_frames_left = 2; };
+
+        struct E2EOcr final : petit::IOcrProvider {
+            bool* selected_flag = nullptr;
+            int stock_calls = 0;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                // 仅对整块库存面板 ROI (w>=300) 返回文本库存；小格 count_roi 不返回以模拟非网格界面回退。
+                if (roi.x > 600 && roi.w >= 300) {
+                    ++stock_calls;
+                    // 返回一个无星级材料（苹果=30161）和一个有星级材料（草鱼=41002），检验 fail-closed 仅发 30161！
+                    return {{"苹果 x6", roi, 0.96}, {"草鱼 x4", roi, 0.96}};
+                }
+                // 详情标题框 (x>=440) 仅在点中 (229,470) 后返回「和煦花果茶」；列表框故意不命中以触发 select_cooking_recipe 委托
+                if (roi.x >= 440 && roi.y < 220 && selected_flag != nullptr && *selected_flag) {
+                    return {{"和煦花果茶", roi, 0.98}};
+                }
+                return {};
+            }
+        } ocr;
+        ocr.selected_flag = &recipe_card_clicked;
+
+        struct TrackingTouch final : petit::ITouchBackend {
+            PlanFakeTouch* inner = nullptr;
+            bool* selected_flag = nullptr;
+            int catalog_clicks = 0;
+            bool touch_down(int x, int y, int id, int p) override { return inner->touch_down(x, y, id, p); }
+            bool touch_move(int x, int y, int id, int p) override { return inner->touch_move(x, y, id, p); }
+            bool touch_up(int id) override { return inner->touch_up(id); }
+            bool click(int x, int y, int dur, int id) override {
+                if (x < 430) {
+                    ++catalog_clicks;
+                    if (std::abs(x - 229) <= 20 && std::abs(y - 470) <= 20) {
+                        *selected_flag = true;
+                    }
+                }
+                return inner->click(x, y, dur, id);
+            }
+            bool swipe(int x1, int y1, int x2, int y2, int d, int s, int id) override {
+                return inner->swipe(x1, y1, x2, y2, d, s, id);
+            }
+        } wrap_touch;
+        wrap_touch.inner = &touch_backend;
+        wrap_touch.selected_flag = &recipe_card_clicked;
+        petit::TouchGuard wrap_guard(wrap_touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        petit::TaskContext ctx{};
+        ctx.frames = &screen;
+        ctx.touch = &wrap_guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        ctx.resolver = &resolver;
+        ctx.log = [&](std::string_view line) {
+            if (line.rfind("@@PETIT:METRIC@@ ", 0) == 0) {
+                metric_lines_out.emplace_back(line);
+            }
+        };
+
+        petit::AutoCookTaskConfig cfg{};
+        cfg.auto_max_batch = false;
+        cfg.settle_s = 0.0;
+        cfg.double_check_s = 0.0;
+        cfg.poll_s = 0.01;
+        cfg.stage2_poll_s = 0.01;
+        cfg.start_wait_s = 0.5;
+        cfg.post_click_timeout_s = 2.0;
+        cfg.round_clear_timeout_s = 5.0;
+
+        petit::CookingPlanSpec spec{};
+        spec.fallback_to_selected = false;
+        spec.entries.push_back(petit::CookingPlanEntry{
+            "warm_fruit_tea", "和煦花果茶", "pot", "simple", 2, false, true, false,
+            {{"苹果", 2}, {"草鱼", 1}}, {}, {}
+        });
+
+        const auto res = petit::run_cooking_plan(ctx, spec, cfg, &real_vision, override_rec);
+        stock_ocr_calls_out = ocr.stock_calls;
+        catalog_clicks_out = wrap_touch.catalog_clicks;
+        return res;
+    };
+
+    int fast_stock_ocr = 0;
+    int fast_cat_clicks = 0;
+    std::vector<std::string> fast_metrics;
+    const auto fast_plan = run_e2e_plan(&rec, fast_stock_ocr, fast_cat_clicks, fast_metrics);
+    EXPECT_TRUE(fast_plan.ok);
+    EXPECT_EQ(fast_plan.stop_reason, std::string("plan_completed"));
+    EXPECT_EQ(fast_plan.dishes_completed, 2);
+    EXPECT_EQ(fast_stock_ocr, 1);    // 仅首轮扫一次库存，后续复用缓存不重复全屏 OCR
+    EXPECT_EQ(fast_cat_clicks, 1);   // 委托 select_cooking_recipe 快路径 1 次点击命中第 7 格
+    EXPECT_EQ(fast_metrics.size(), std::size_t{2});
+
+    // 验证发射的 cooking_inventory_sync 仅含已确认无星级的 30161，不含未读清星级的 41002
+    const auto sync_obj = parse_emitted_metric_line(fast_metrics[0]);
+    EXPECT_EQ(sync_obj.find("phase")->as_string(), std::string("cooking_inventory_sync"));
+    EXPECT_EQ(sync_obj.find("mode")->as_string(), std::string("merge"));
+    const auto* sync_readings = sync_obj.find("readings");
+    EXPECT_TRUE(sync_readings != nullptr && sync_readings->find("30161") != nullptr);
+    EXPECT_EQ(sync_readings->find("30161")->find("0")->as_int(-1), 6);
+    EXPECT_TRUE(sync_readings->find("41002") == nullptr);
+
+    // 验证发射的 cooking_consumed 同样严格 fail-closed（仅扣减 30161 无星级 4 个，不误扣 41002）
+    const auto cons_obj = parse_emitted_metric_line(fast_metrics[1]);
+    EXPECT_EQ(cons_obj.find("phase")->as_string(), std::string("cooking_consumed"));
+    EXPECT_EQ(cons_obj.find("recipe_id")->as_string(), std::string("warm_fruit_tea"));
+    EXPECT_EQ(cons_obj.find("dishes")->as_int(-1), 2);
+    const auto* cons_used = cons_obj.find("used");
+    EXPECT_TRUE(cons_used != nullptr && cons_used->find("30161") != nullptr);
+    EXPECT_EQ(cons_used->find("30161")->find("0")->as_int(-1), 4);
+    EXPECT_TRUE(cons_used->find("41002") == nullptr);
+
+    // recognizer == nullptr 回退路径同样经 select_cooking_recipe 翻查成功，产出与指标完全一致
+    int fb_stock_ocr = 0;
+    int fb_cat_clicks = 0;
+    std::vector<std::string> fb_metrics;
+    const auto fb_plan = run_e2e_plan(nullptr, fb_stock_ocr, fb_cat_clicks, fb_metrics);
+    EXPECT_TRUE(fb_plan.ok);
+    EXPECT_EQ(fb_plan.stop_reason, std::string("plan_completed"));
+    EXPECT_EQ(fb_plan.dishes_completed, 2);
+    EXPECT_EQ(fb_stock_ocr, 1);
+    EXPECT_EQ(fb_cat_clicks, 8);
+    EXPECT_EQ(fb_metrics.size(), std::size_t{2});
+}
+
+PETIT_TEST(New01_OfflineRecipeHydrationAndExplicitCrabAllowance) {
+    petit::ResourceResolver resolver(locate_resource_dir(), {});
+
+    // 1. 全部 6 道显式蟹类菜谱放行，非蟹类菜谱与 nullptr 保持失败闭合 (false)
+    for (const char* crab_recipe : {
+             "炒蟹贝",
+             "刺锅海胆蒸蛋",
+             "珍蟹腌笃鲜",
+             "梦幻蒜辣蟹肉煲",
+             "梦幻海贝海鲜烩",
+             "梦幻蒜蓉海鲜咖",
+         }) {
+        EXPECT_TRUE(petit::recipe_explicitly_uses_crab(crab_recipe, &resolver));
+        EXPECT_FALSE(petit::recipe_explicitly_uses_crab(crab_recipe, nullptr));
+    }
+    EXPECT_FALSE(petit::recipe_explicitly_uses_crab("时鱼汤", &resolver));
+    EXPECT_FALSE(petit::recipe_explicitly_uses_crab("肉饼蒸蛋", &resolver));
+    EXPECT_FALSE(petit::recipe_explicitly_uses_crab("和煦花果茶", &resolver));
+
+    // 2. 离线回填：具体单品槽位落入 ingredients（按中文规范名聚合数量），多品/大类槽位落入 slot_materials
+    {
+        petit::CookingPlanEntry crab_soup{};
+        crab_soup.recipe_id = "珍蟹腌笃鲜";
+        crab_soup.recipe_name = "珍蟹腌笃鲜";
+        petit::hydrate_cooking_plan_entry(crab_soup, &resolver);
+        EXPECT_EQ(crab_soup.appliance, std::string("pot"));
+        EXPECT_EQ(crab_soup.ingredients.size(), std::size_t{1});
+        EXPECT_EQ(crab_soup.ingredients[0].name, std::string("竹笋"));
+        EXPECT_EQ(crab_soup.ingredients[0].count, 2);
+        EXPECT_EQ(crab_soup.slot_materials.size(), std::size_t{1});
+        EXPECT_EQ(crab_soup.slot_materials[0], std::vector<std::string>({"crab"}));
+
+        petit::CookingPlanEntry steamed_egg{};
+        steamed_egg.recipe_id = "肉饼蒸蛋";
+        steamed_egg.recipe_name = "肉饼蒸蛋";
+        petit::hydrate_cooking_plan_entry(steamed_egg, &resolver);
+        EXPECT_EQ(steamed_egg.ingredients.size(), std::size_t{2});
+        EXPECT_EQ(steamed_egg.ingredients[0].name, std::string("肉"));
+        EXPECT_EQ(steamed_egg.ingredients[1].name, std::string("蛋"));
+        EXPECT_TRUE(steamed_egg.slot_materials.empty());
+
+        // 绝不覆写已有的 ingredients；resolver == nullptr 时优雅空操作
+        petit::CookingPlanEntry preset{};
+        preset.recipe_id = "肉饼蒸蛋";
+        preset.recipe_name = "肉饼蒸蛋";
+        preset.ingredients = {{"自定义肉", 3}};
+        petit::hydrate_cooking_plan_entry(preset, &resolver);
+        EXPECT_EQ(preset.ingredients.size(), std::size_t{1});
+        EXPECT_EQ(preset.ingredients[0].name, std::string("自定义肉"));
+
+        petit::CookingPlanEntry no_res{};
+        no_res.recipe_id = "珍蟹腌笃鲜";
+        no_res.recipe_name = "珍蟹腌笃鲜";
+        petit::hydrate_cooking_plan_entry(no_res, nullptr);
+        EXPECT_TRUE(no_res.ingredients.empty());
+        EXPECT_TRUE(no_res.slot_materials.empty());
+    }
+
+    // 3. 端到端 run_cooking_plan：crab_guard_enabled=true 时，珍蟹腌笃鲜放行蟹槽且仅对具体单品「竹笋(30268)」发 cooking_consumed，
+    //    而非蟹类菜谱「时鱼汤」遇到蟹槽仍被拦截为 crab_slot。
+    petit::MobileCookingVision real_vision{};
+    EXPECT_TRUE(real_vision.load_from_resolver(resolver).ok());
+    const auto start_path = resolver.resolve_image("exploration/cook_start_btn.png");
+    EXPECT_TRUE(start_path.has_value());
+    const auto start_img = petit::load_png_file(*start_path);
+    EXPECT_TRUE(start_img.ok());
+
+    petit::Image menu(1280, 720, petit::PixelFormat::BGR24, 28);
+    blit_bgr_image(menu, start_img.value, 1052, 632);
+    draw_white_cook_slot(menu, 1194.5, 316.5);
+    draw_white_cook_slot(menu, 1194.5, 423.5);
+
+    auto make_crab_bundle = []() {
+        auto bundle = std::make_unique<petit::CoastalAiBundle>();
+        petit::BackpackPrototypeBank bank;
+        EXPECT_TRUE(bank.load_bank_bytes(build_plan_test_bpbk({plan_basis_128(0)})).ok());
+        EXPECT_TRUE(bank.load_catalog_json(R"({
+            "version": 1,
+            "items": [{"id": 43065, "n": "梭子蟹", "t": "Creatures", "c": 0}],
+            "ingredient_tokens": {"crab": ["梭子蟹"]}
+        })").ok());
+        bundle->backpack_item_ai.set_bank(std::move(bank));
+        bundle->backpack_item_ai.set_infer_hook_for_test(
+            [](const float*, std::vector<float>& emb, std::vector<float>& q,
+               std::vector<float>& st, std::string&) {
+                emb.assign(128, 0.0f);
+                emb[0] = 1.0f; // 梭子蟹
+                q = {3.0f, 0.0f, 0.0f, 0.0f, -5.0f};
+                st = {-5.0f, -5.0f, -5.0f, -5.0f};
+                return true;
+            });
+        return bundle;
+    };
+
+    auto run_crab_plan = [&](const std::string& recipe_name, std::vector<std::string>& metrics_out) {
+        PlanFakeClock clock;
+        PlanFakeTouch touch_backend;
+        petit::TouchGuard touch_guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        PlanFakeScreen screen;
+        screen.menu_frame = menu;
+        screen.cooking_frame = petit::Image(1280, 720, petit::PixelFormat::BGR24, 18);
+        touch_backend.start_btn_box = petit::Rect{1052, 632, start_img.value.width(), start_img.value.height()};
+        touch_backend.on_start_click = [&]() { screen.cooking_frames_left = 2; };
+
+        PlanFakeOcr ocr;
+        ocr.list_boxes = {{recipe_name, petit::Rect{100, 180, 140, 30}, 0.98}};
+        ocr.stock_boxes = {};
+
+        auto bundle = make_crab_bundle();
+        petit::TaskContext ctx{};
+        ctx.frames = &screen;
+        ctx.touch = &touch_guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        ctx.resolver = &resolver;
+        ctx.coastal_ai = bundle.get();
+        ctx.log = [&](std::string_view line) {
+            if (line.rfind("@@PETIT:METRIC@@ ", 0) == 0) metrics_out.emplace_back(line);
+        };
+
+        petit::AutoCookTaskConfig cfg{};
+        cfg.auto_max_batch = false;
+        cfg.settle_s = 0.0;
+        cfg.double_check_s = 0.0;
+        cfg.poll_s = 0.01;
+        cfg.stage2_poll_s = 0.01;
+        cfg.start_wait_s = 0.5;
+        cfg.post_click_timeout_s = 2.0;
+        cfg.round_clear_timeout_s = 5.0;
+
+        petit::CookingPlanSpec spec{};
+        spec.crab_guard_enabled = true;
+        spec.fallback_to_selected = false;
+        petit::CookingPlanEntry entry{};
+        entry.recipe_id = recipe_name;
+        entry.recipe_name = recipe_name;
+        entry.target_count = 1;
+        spec.entries.push_back(std::move(entry));
+        return petit::run_cooking_plan(ctx, spec, cfg, &real_vision);
+    };
+
+    std::vector<std::string> crab_metrics;
+    const auto crab_res = run_crab_plan("珍蟹腌笃鲜", crab_metrics);
+    EXPECT_TRUE(crab_res.ok);
+    EXPECT_EQ(crab_res.rounds_completed, 1);
+    EXPECT_EQ(crab_res.dishes_completed, 1);
+    EXPECT_EQ(crab_metrics.size(), std::size_t{1});
+    const auto cons = parse_emitted_metric_line(crab_metrics[0]);
+    EXPECT_EQ(cons.find("phase")->as_string(), std::string("cooking_consumed"));
+    EXPECT_EQ(cons.find("dishes")->as_int(-1), 1);
+    const auto* used = cons.find("used");
+    EXPECT_TRUE(used != nullptr && used->as_object().size() == 1u);
+    EXPECT_EQ(used->find("30268")->find("0")->as_int(-1), 2); // 竹笋 x2，不猜蟹 ID
+
+    std::vector<std::string> fish_metrics;
+    const auto fish_res = run_crab_plan("时鱼汤", fish_metrics);
+    EXPECT_TRUE(fish_res.ok);
+    EXPECT_EQ(fish_res.dishes_completed, 0); // 命中 crab_slot 跳过未做
+    EXPECT_TRUE(fish_metrics.empty());
+}
+
+PETIT_TEST(New02_New03_New05_BatchUnitsReserveSafeNoGridScanAndTriStateCrabGuard) {
+    petit::ResourceResolver resolver(locate_resource_dir(), {});
+    petit::MobileCookingVision real_vision{};
+    EXPECT_TRUE(real_vision.load_from_resolver(resolver).ok());
+    const auto start_path = resolver.resolve_image("exploration/cook_start_btn.png");
+    EXPECT_TRUE(start_path.has_value());
+    const auto start_img = petit::load_png_file(*start_path);
+    EXPECT_TRUE(start_img.ok());
+
+    // 1. NEW-05 三态解析：JSON 显式含 crab_guard_enabled 置 has_crab_guard_enabled=true，省略则为 false
+    {
+        const auto p_explicit_true = petit::parse_cooking_plan_json(
+            R"({"crab_guard_enabled": true, "entries": [{"recipe_id": "时鱼汤", "rounds": 1}]})");
+        EXPECT_TRUE(p_explicit_true.ok());
+        EXPECT_TRUE(p_explicit_true.value.has_crab_guard_enabled);
+        EXPECT_TRUE(p_explicit_true.value.crab_guard_enabled);
+        EXPECT_TRUE(p_explicit_true.value.entries[0].target_is_rounds);
+
+        const auto p_omitted = petit::parse_cooking_plan_json(
+            R"({"entries": [{"recipe_id": "时鱼汤", "portions": 7}]})");
+        EXPECT_TRUE(p_omitted.ok());
+        EXPECT_FALSE(p_omitted.value.has_crab_guard_enabled);
+        EXPECT_TRUE(p_omitted.value.crab_guard_enabled);
+        EXPECT_FALSE(p_omitted.value.entries[0].target_is_rounds);
+    }
+
+    // 2. NEW-02 + NEW-03 端到端：
+    //    - 计划为 Kotlin 轮数格式（rounds: 3, target_count: 3，无 ingredients -> 自动离线回填「树果一号派对」）；
+    //    - 苹果(30161) 库存 11、保留 4 -> 可用 7 份，auto_max_batch=true 必须拆成 1 轮×5 份 + 1 轮×2 份（零击穿保留线！）；
+    //    - stock_roi 故意绘满 3D 干扰贴图，验证 run_cooking_plan 禁用 4x4 网格扫槽 (0 次网格推理，不发伪造库存同步)。
+    {
+        PlanFakeClock clock;
+        petit::CoordMapper mapper(1280, 720);
+
+        petit::Image menu_base(1280, 720, petit::PixelFormat::BGR24, 28);
+        blit_bgr_image(menu_base, start_img.value, 1052, 632);
+        draw_white_cook_slot(menu_base, 1194.5, 316.5);
+        draw_white_cook_slot(menu_base, 1194.5, 423.5);
+        // 黄色份数气泡（x=812..846, y=616..640）供 set_batch_quantity 读数闭环调节 5 份与 2 份尾数
+        menu_base.fill_rect_bgr(petit::Rect{812, 616, 34, 24}, 40, 225, 250);
+        // 在 stock_roi 区域放置高纹理 3D 背景块：若误开网格扫描将触发大量神经前向
+        draw_plan_textured_patch(menu_base, 872, 190, 28, 30, 220, 30);
+        draw_plan_textured_patch(menu_base, 977, 190, 28, 220, 30, 30);
+
+        int current_qty = 1;
+        int cooking_frames_left = 0;
+        std::vector<int> cooked_batch_sizes;
+        const petit::Image cooking_frame(1280, 720, petit::PixelFormat::BGR24, 18);
+
+        struct BatchScreen final : petit::IFrameSource {
+            petit::Image menu;
+            petit::Image cooking;
+            int* left = nullptr;
+            petit::Result<petit::Image> capture() override {
+                if (*left > 0) {
+                    --(*left);
+                    return petit::Result<petit::Image>::success(cooking.clone());
+                }
+                return petit::Result<petit::Image>::success(menu.clone());
+            }
+        } screen;
+        screen.menu = menu_base;
+        screen.cooking = cooking_frame;
+        screen.left = &cooking_frames_left;
+
+        struct BatchTouch final : petit::ITouchBackend {
+            int* qty = nullptr;
+            int* left = nullptr;
+            std::vector<int>* batches = nullptr;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (std::abs(x - 941) <= 30 && std::abs(y - 662) <= 30) {
+                    if (*qty < 5) ++(*qty);
+                } else if (std::abs(x - 674) <= 30 && std::abs(y - 662) <= 30) {
+                    if (*qty > 1) --(*qty);
+                } else if (x >= 1052 && x <= 1232 && y >= 632 && y <= 674) {
+                    batches->push_back(*qty);
+                    *left = 2;
+                    *qty = 1;
+                }
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        } touch_backend;
+        touch_backend.qty = &current_qty;
+        touch_backend.left = &cooking_frames_left;
+        touch_backend.batches = &cooked_batch_sizes;
+        petit::TouchGuard touch_guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        struct BatchOcr final : petit::IOcrProvider {
+            int* qty = nullptr;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (roi.y >= 600) {
+                    return {{std::to_string(*qty), roi, 0.99}};
+                }
+                if (roi.x > 600 && roi.w >= 300) {
+                    return {
+                        {"苹果 x11", roi, 0.96},
+                        {"芒果 x20", roi, 0.96},
+                        {"李子 x20", roi, 0.96},
+                        {"牛油果 x20", roi, 0.96},
+                    };
+                }
+                return {{"树果一号派对", petit::Rect{100, 180, 150, 30}, 0.98}};
+            }
+        } ocr;
+        ocr.qty = &current_qty;
+
+        int grid_infer_calls = 0;
+        petit::BackpackPrototypeBank bank;
+        EXPECT_TRUE(bank.load_bank_bytes(build_plan_test_bpbk({plan_basis_128(0)})).ok());
+        EXPECT_TRUE(bank.load_catalog_json(R"({
+            "version": 1,
+            "items": [{"id": 30161, "n": "苹果", "t": "Consumables", "c": 0}]
+        })").ok());
+        petit::BackpackItemRecognizer grid_probe_rec;
+        grid_probe_rec.set_bank(std::move(bank));
+        grid_probe_rec.set_infer_hook_for_test(
+            [&](const float*, std::vector<float>& emb, std::vector<float>& q,
+                std::vector<float>& st, std::string&) {
+                ++grid_infer_calls;
+                emb.assign(128, 0.0f);
+                emb[0] = 1.0f;
+                q = {3.0f, 0.0f, 0.0f, 0.0f, -5.0f};
+                st = {-5.0f, -5.0f, -5.0f, -5.0f};
+                return true;
+            });
+
+        std::vector<std::string> metric_lines;
+        petit::TaskContext ctx{};
+        ctx.frames = &screen;
+        ctx.touch = &touch_guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        ctx.resolver = &resolver;
+        ctx.log = [&](std::string_view line) {
+            if (line.rfind("@@PETIT:METRIC@@ ", 0) == 0) metric_lines.emplace_back(line);
+        };
+
+        const std::string action_json = R"({
+            "auto_max_batch": true,
+            "cooking_plan": {
+                "version": 1,
+                "fallback_to_selected": false,
+                "reserves": {"30161": {"keep": {"0": 4}}},
+                "entries": [
+                    {
+                        "recipe_id": "树果一号派对",
+                        "recipe_name": "树果一号派对",
+                        "appliance": "juicer",
+                        "target_count": 3,
+                        "rounds": 3
+                    }
+                ]
+            }
+        })";
+
+        const auto action_res = petit::run_auto_cooking_action(
+            ctx, action_json, &real_vision, &grid_probe_rec);
+        EXPECT_TRUE(action_res.ok);
+        EXPECT_TRUE(action_res.used_plan_runner);
+        EXPECT_EQ(action_res.stop_reason, std::string("plan_completed"));
+        EXPECT_EQ(action_res.rounds_completed, 2);
+        EXPECT_EQ(action_res.dishes_completed, 7);
+        EXPECT_EQ(cooked_batch_sizes, std::vector<int>({5, 2}));
+        EXPECT_EQ(action_res.consumed_ingredients.at("苹果"), 7);
+        // NEW-03：run_cooking_plan 在烹饪主界面禁用 4x4 网格扫描，0 次网格推理
+        EXPECT_EQ(grid_infer_calls, 0);
+
+        // 统计 cooking_consumed 累计扣减 30161 精确为 5 + 2 = 7 份
+        int consumed_dishes_sum = 0;
+        int consumed_apple_sum = 0;
+        for (const auto& line : metric_lines) {
+            const auto obj = parse_emitted_metric_line(line);
+            if (obj.find("phase")->as_string() == "cooking_consumed") {
+                consumed_dishes_sum += obj.find("dishes")->as_int(0);
+                consumed_apple_sum += obj.find("used")->find("30161")->find("0")->as_int(0);
+            }
+        }
+        EXPECT_EQ(consumed_dishes_sum, 7);
+        EXPECT_EQ(consumed_apple_sum, 7);
+    }
+
+    // 3. NEW-05 端到端：plan 显式写 crab_guard_enabled=true 时不被外层 crab_guard_enabled=false 覆写；
+    //    plan 省略该键时正确继承外层 crab_guard_enabled=false。
+    {
+        auto run_crab_precedence = [&](const std::string& action_param) {
+            PlanFakeClock clock;
+            PlanFakeTouch touch_backend;
+            petit::TouchGuard touch_guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            petit::CoordMapper mapper(1280, 720);
+            petit::Image menu(1280, 720, petit::PixelFormat::BGR24, 28);
+            blit_bgr_image(menu, start_img.value, 1052, 632);
+            draw_white_cook_slot(menu, 1194.5, 316.5);
+            draw_white_cook_slot(menu, 1194.5, 423.5);
+            PlanFakeScreen screen;
+            screen.menu_frame = menu;
+            screen.cooking_frame = petit::Image(1280, 720, petit::PixelFormat::BGR24, 18);
+            touch_backend.start_btn_box = petit::Rect{1052, 632, start_img.value.width(), start_img.value.height()};
+            touch_backend.on_start_click = [&]() { screen.cooking_frames_left = 2; };
+
+            PlanFakeOcr ocr;
+            ocr.list_boxes = {{"时鱼汤", petit::Rect{100, 180, 120, 30}, 0.98}};
+
+            petit::CoastalAiBundle bundle{};
+            petit::BackpackPrototypeBank bank;
+            EXPECT_TRUE(bank.load_bank_bytes(build_plan_test_bpbk({plan_basis_128(0)})).ok());
+            EXPECT_TRUE(bank.load_catalog_json(R"({
+                "version": 1,
+                "items": [{"id": 43065, "n": "梭子蟹", "t": "Creatures", "c": 0}],
+                "ingredient_tokens": {"crab": ["梭子蟹"]}
+            })").ok());
+            bundle.backpack_item_ai.set_bank(std::move(bank));
+            bundle.backpack_item_ai.set_infer_hook_for_test(
+                [](const float*, std::vector<float>& emb, std::vector<float>& q,
+                   std::vector<float>& st, std::string&) {
+                    emb.assign(128, 0.0f);
+                    emb[0] = 1.0f;
+                    q = {3.0f, 0.0f, 0.0f, 0.0f, -5.0f};
+                    st = {-5.0f, -5.0f, -5.0f, -5.0f};
+                    return true;
+                });
+
+            petit::TaskContext ctx{};
+            ctx.frames = &screen;
+            ctx.touch = &touch_guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.ocr = &ocr;
+            ctx.resolver = &resolver;
+            ctx.coastal_ai = &bundle;
+            return petit::run_auto_cooking_action(ctx, action_param, &real_vision);
+        };
+
+        // plan 显式开启 crab_guard_enabled=true，外层传 false -> 必须保持开启并拦截螃蟹（0 产出）
+        const auto keep_guard = run_crab_precedence(R"({
+            "auto_max_batch": false,
+            "crab_guard_enabled": false,
+            "cooking_plan": {
+                "crab_guard_enabled": true,
+                "fallback_to_selected": false,
+                "entries": [{"recipe_id": "时鱼汤", "recipe_name": "时鱼汤", "rounds": 1}]
+            }
+        })");
+        EXPECT_TRUE(keep_guard.ok);
+        EXPECT_EQ(keep_guard.dishes_completed, 0);
+
+        // plan 省略 crab_guard_enabled，外层传 false -> 继承关闭并放行完成 1 份
+        const auto inherit_off = run_crab_precedence(R"({
+            "auto_max_batch": false,
+            "crab_guard_enabled": false,
+            "cooking_plan": {
+                "fallback_to_selected": false,
+                "entries": [{"recipe_id": "时鱼汤", "recipe_name": "时鱼汤", "rounds": 1}]
+            }
+        })");
+        EXPECT_TRUE(inherit_off.ok);
+        EXPECT_EQ(inherit_off.rounds_completed, 1);
+        EXPECT_EQ(inherit_off.dishes_completed, 1);
+    }
 }
 
 } // namespace

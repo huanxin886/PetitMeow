@@ -10,6 +10,7 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
+#include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/types.hpp"
@@ -69,6 +70,8 @@ struct AutoCookTaskConfig {
     bool auto_miracle_feast_screenshot = false;
     std::string miracle_feast_screenshot_dir;
     bool miracle_feast_screenshot_mask_uid = true;
+    // #1601 螃蟹防误烧护栏：单菜模式下由顶层参数或计划步进透传，开启时结合神经网络拒绝消耗蟹类食材。
+    bool crab_guard_enabled = false;
 
     // 状态机节拍与超时参数（#968 放慢展示/结算节拍，确保完整获得物品渲染后再关闭；单测可按需缩短）。
     double start_wait_s = 3.0;
@@ -168,6 +171,8 @@ struct MobileIngredientSlot {
     double gold_ratio = 0.0;
     double chromatic_other_ratio = 0.0;
     int distinct_hue_buckets = 0;
+    bool neural_vetoed = false; // 神经品质头触发更严格拦截（如炫彩或品质上调）
+    bool crab_blocked = false;  // 开启螃蟹护栏时由神经识别拦截蟹类食材
 };
 
 struct MobileSlotSafetyReport {
@@ -385,10 +390,21 @@ public:
 
     static MobileIngredientSlot classify_slot_bg_pixels(
         const std::vector<std::array<double, 3>>& bgr_pixels);
-    static MobileSlotSafetyReport inspect_slots(const ImageView& frame_bgr,
-                                                const CoordMapper& mapper,
-                                                CookMaxQuality max_quality = CookMaxQuality::Blue,
-                                                const std::optional<CookStartButtonHit>& cook_btn = std::nullopt);
+    // Fail-closed 像素+神经网络品质融合真值表（纯函数）：
+    // 1) Radiant 绝对硬拦截（像素 Radiant / 神经 Radiant / P(Radiant) >= 0.15）；
+    // 2) 双方已知时仅允许神经以 P >= 0.75 上调至更严格品质，绝不放宽像素拦截；
+    // 3) 像素 Unknown 仅在神经非炫彩类 P >= 0.90 且 P(Radiant) < 0.05 时救援，否则保持 Unknown。
+    [[nodiscard]] static MobileCookSlotRarity fuse_slot_rarity_fail_closed(
+        MobileCookSlotRarity pixel_rarity,
+        const BackpackSlotEmbedding& neural,
+        bool* neural_vetoed_out = nullptr) noexcept;
+    static MobileSlotSafetyReport inspect_slots(
+        const ImageView& frame_bgr,
+        const CoordMapper& mapper,
+        CookMaxQuality max_quality = CookMaxQuality::Blue,
+        const std::optional<CookStartButtonHit>& cook_btn = std::nullopt,
+        const BackpackItemRecognizer* recognizer = nullptr,
+        bool crab_guard_enabled = false);
     static bool match_hq_modal_structure(const ImageView& frame_bgr, const CoordMapper& mapper);
 
     // #812/#822 菜谱目录三列等级锁中心与亮卡/灰暗已掌握卡检测（排除等级锁与背景杂色）。
@@ -445,9 +461,11 @@ std::string format_recipe_quality_skip_reason(MobileCookSlotRarity detected,
                                               bool hq_toggle_enabled);
 
 // #933 在已打开的烹饪界面自动选中指定已掌握菜谱（遇「待掌握/未掌握/未解锁」立即 fail-closed）。
+// recognizer_override 仅供离线单测注入；生产路径传 nullptr 自动经 ctx.coastal_ai 按需解析。
 RecipeSelectionResult select_cooking_recipe(TaskContext& ctx,
                                             std::string_view recipe_name,
-                                            int max_scroll_pages = 3);
+                                            int max_scroll_pages = 3,
+                                            const BackpackItemRecognizer* recognizer_override = nullptr);
 
 // 执行 PetitAutoCooking（支持 auto_cook 主动 5 连做菜与 assist_only 兼容模式）。
 // vision_override 仅供离线单测直接注入自定义模板；生产路径传 nullptr 自动从 ctx.resolver 加载。

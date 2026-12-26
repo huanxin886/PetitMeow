@@ -10,6 +10,7 @@
 
 #include "petit/common/json/json_extract.hpp"
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/cooking_plan_runner.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/network_recovery.hpp"
 #include "cooking_skip_controller.hpp"
@@ -180,6 +181,11 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
     if (const auto* v = o.find("miracle_feast_screenshot_mask_uid"); v && v->is_bool()) {
         cfg.miracle_feast_screenshot_mask_uid = v->as_bool();
     }
+    if (const auto* v = o.find("crab_guard_enabled"); v && v->is_bool()) {
+        cfg.crab_guard_enabled = v->as_bool();
+    } else if (const auto* v2 = o.find("crabGuardEnabled"); v2 && v2->is_bool()) {
+        cfg.crab_guard_enabled = v2->as_bool();
+    }
     return cfg;
 }
 
@@ -248,10 +254,17 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         return res;
     }
 
+    const BackpackItemRecognizer* bp =
+        ctx.coastal_ai ? ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver) : nullptr;
+
     const int max_rounds = cfg.effective_max_rounds();
     const bool allow_hq_modal =
         (cfg.max_quality == CookMaxQuality::Purple || cfg.max_quality == CookMaxQuality::Gold);
     const std::string resolved_recipe = resolve_cooking_recipe_name(cfg.recipe);
+    // 单菜模式若显式指定了蟹类菜谱（cuisine_recipes.json 任意槽位 accepts 含 "crab"），放行螃蟹护栏避免误拦截。
+    const bool effective_crab_guard =
+        cfg.crab_guard_enabled &&
+        (resolved_recipe.empty() || !recipe_explicitly_uses_crab(resolved_recipe, ctx.resolver));
     const std::string recipe_desc = resolved_recipe.empty() ? std::string() : ("菜谱：" + resolved_recipe + "；");
     const std::string limit_desc =
         (max_rounds > 0) ? ("上限 " + std::to_string(max_rounds) + " 轮") : std::string("不限轮数");
@@ -260,7 +273,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                                quality_short_label_cn(cfg.max_quality) + "，严禁消耗炫彩/焕彩食材）。");
 
     if (!resolved_recipe.empty()) {
-        const auto sel = select_cooking_recipe(ctx, resolved_recipe);
+        const auto sel = select_cooking_recipe(ctx, resolved_recipe, 3, bp);
         if (!sel.ok) {
             res.ok = false;
             res.stop_reason = sel.stop_reason;
@@ -393,10 +406,14 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         int retries = 0;
         int clear_frames = 0;
         bool adjust_batch = (cfg.auto_max_batch || cfg.target_batch > 0);
-        const int desired_batch = (cfg.target_batch > 0) ? cfg.target_batch : MobileCookingVision::kCookMaxBatch;
+        const int desired_batch = (cfg.target_batch > 0)
+                                      ? std::clamp(cfg.target_batch, 1, MobileCookingVision::kCookMaxBatch)
+                                      : MobileCookingVision::kCookMaxBatch;
+        int round_portions = 1;
 
         while (!ctx.should_stop()) {
-            const auto report = MobileCookingVision::inspect_slots(frame1.view(), *ctx.mapper, cfg.max_quality, btn1);
+            const auto report = MobileCookingVision::inspect_slots(
+                frame1.view(), *ctx.mapper, cfg.max_quality, btn1, bp, effective_crab_guard);
             for (const auto& sl : report.slots) {
                 const bool seen = std::any_of(expected_rows.begin(), expected_rows.end(), [&](int prev_y) {
                     return std::abs(sl.center.y - prev_y) <= row_tol;
@@ -421,6 +438,9 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                         PETIT_DBG_LOG(ctx, "[COOK] no_slots_abort " + diag);
                         res.message = slot_block_message_cn(reason, cfg.max_quality) +
                                       "（已完成 " + std::to_string(res.rounds_completed) + " 轮；" + diag + "）";
+                    } else if (reason == "crab_slot") {
+                        res.message = "检测到螃蟹食材进入右侧槽位（已开启螃蟹防误烧护栏），已立即拒做并安全停机。（已完成 " +
+                                      std::to_string(res.rounds_completed) + " 轮）";
                     } else {
                         res.message = slot_block_message_cn(reason, cfg.max_quality) +
                                       "（已完成 " + std::to_string(res.rounds_completed) + " 轮）";
@@ -439,6 +459,13 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                     auto batch = maximize_batch_quantity(
                         ctx, vision, std::move(frame1), *btn1, cfg.quantity_click_delay_s, desired_batch);
                     res.quantity_clicks += batch.clicks;
+                    if (batch.count.has_value()) {
+                        round_portions = std::clamp(*batch.count, 1, MobileCookingVision::kCookMaxBatch);
+                    } else if (batch.state == BatchQuantityState::None) {
+                        round_portions = 1;
+                    } else {
+                        round_portions = std::clamp(1 + batch.clicks, 1, desired_batch);
+                    }
                     if (ctx.should_stop()) break;
                     if (batch.capture_failed) {
                         res.ok = false;
@@ -633,7 +660,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 const int need_return_frames = skip_ctrl.in_stage2() ? 2 : 1;
                 if (++return_menu_streak >= need_return_frames) {
                     ++res.rounds_completed;
-                    ++res.dishes_completed;
+                    res.dishes_completed += round_portions;
                     if (res.rounds_completed == 1 || (res.rounds_completed % 5 == 0)) {
                         detail::emit_ok(ctx, "已完成第 " + std::to_string(res.rounds_completed) + " 轮自动烹饪。");
                     }
@@ -714,7 +741,8 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 disabled_since = std::nullopt;
                 if ((now - click_started) >= cfg.retry_after_s) {
                     if (click_retries < 1) {
-                        const auto recheck = MobileCookingVision::inspect_slots(fv, *ctx.mapper, cfg.max_quality, btn);
+                        const auto recheck = MobileCookingVision::inspect_slots(
+                            fv, *ctx.mapper, cfg.max_quality, btn, bp, effective_crab_guard);
                         if (!recheck.allowed) {
                             res.stop_reason = recheck.blocked_reason;
                             if (recheck.blocked_reason == "no_slots") {
@@ -723,6 +751,9 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                                 PETIT_DBG_LOG(ctx, "[COOK] recheck_no_slots_abort " + diag);
                                 res.message = slot_block_message_cn(recheck.blocked_reason, cfg.max_quality) +
                                               "（已完成 " + std::to_string(res.rounds_completed) + " 轮；" + diag + "）";
+                            } else if (recheck.blocked_reason == "crab_slot") {
+                                res.message = "检测到螃蟹食材进入右侧槽位（已开启螃蟹防误烧护栏），已立即拒做并安全停机。（已完成 " +
+                                              std::to_string(res.rounds_completed) + " 轮）";
                             } else {
                                 res.message = slot_block_message_cn(recheck.blocked_reason, cfg.max_quality) +
                                               "（已完成 " + std::to_string(res.rounds_completed) + " 轮）";

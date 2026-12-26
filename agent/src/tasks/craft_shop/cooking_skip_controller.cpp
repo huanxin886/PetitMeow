@@ -199,12 +199,18 @@ bool MiracleFeastRoundTracker::try_capture(TaskContext& ctx,
         }
     }
     if (!matched && ctx.ocr != nullptr) {
-        const Rect full_roi{0, 0, frame.width(), frame.height()};
-        const auto hits = ctx.ocr->recognize(frame, full_roi);
-        for (const auto& h : hits) {
-            if (is_miracle_feast_text(h.text)) {
-                matched = true;
-                break;
+        // 仅裁剪左上结果标题横幅（与 detect_result_title 共用 kResultTitleRoi720），消除逐帧全屏 OCR 抖动。
+        const Rect title_roi = (ctx.mapper != nullptr)
+                                   ? ctx.mapper->map_roi(MobileCookingVision::kResultTitleRoi720)
+                                         .clamped(frame.width(), frame.height())
+                                   : Rect{20, 12, 330, 80}.clamped(frame.width(), frame.height());
+        if (!title_roi.empty()) {
+            const auto hits = ctx.ocr->recognize(frame, title_roi);
+            for (const auto& h : hits) {
+                if (is_miracle_feast_text(h.text)) {
+                    matched = true;
+                    break;
+                }
             }
         }
     }
@@ -629,6 +635,8 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
     double last_seen = ctx.clock->now_s();
     int reward_miss_streak = 0;
     bool saw_reward_in_dish = false;
+    const BackpackItemRecognizer* bp =
+        ctx.coastal_ai ? ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver) : nullptr;
     NetworkReconnectGuard net_guard{};
     MiracleFeastRoundTracker miracle_tracker{
         cfg.auto_miracle_feast_screenshot,
@@ -678,13 +686,17 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
                 detail::emit_warn(ctx, res.message);
                 break;
             }
-            const auto slot_rep = MobileCookingVision::inspect_slots(fv, *ctx.mapper, cfg.max_quality);
+            const auto slot_rep = MobileCookingVision::inspect_slots(
+                fv, *ctx.mapper, cfg.max_quality, std::nullopt, bp, cfg.crab_guard_enabled);
             if (slot_rep.blocked_reason == "radiant_slot" ||
                 slot_rep.blocked_reason == "gold_slot" ||
                 slot_rep.blocked_reason == "purple_slot" ||
-                slot_rep.blocked_reason == "blue_slot") {
+                slot_rep.blocked_reason == "blue_slot" ||
+                slot_rep.blocked_reason == "crab_slot") {
                 res.stop_reason = slot_rep.blocked_reason;
-                res.message = slot_block_message_cn(slot_rep.blocked_reason, cfg.max_quality);
+                res.message = (slot_rep.blocked_reason == "crab_slot")
+                                  ? std::string("检测到螃蟹食材进入右侧槽位（已开启螃蟹防误烧护栏），已安全停机。")
+                                  : slot_block_message_cn(slot_rep.blocked_reason, cfg.max_quality);
                 detail::emit_warn(ctx, res.message);
                 break;
             }

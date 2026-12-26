@@ -12,6 +12,7 @@
 #include "petit/cooking_task.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
+#include "petit/json_lite.hpp"
 
 namespace petit {
 
@@ -272,6 +273,8 @@ struct CookingPlanEntry {
     std::vector<PlanIngredientReq> ingredients;
     std::vector<std::vector<std::string>> slot_materials; // #1408/#1446 每槽位候选食材 ID 或 group:<id>
     std::vector<int> follow_previous; // #1494 持续跟随前一相同候选槽位的槽位索引
+    // 区分轮数语义（JSON 显式含 "rounds" 或旧紧凑串 pot:id:rounds）与份数语义（"portions" 或仅 "target_count"）。
+    bool target_is_rounds = false;
 };
 
 struct CookingPlanSpec {
@@ -285,6 +288,7 @@ struct CookingPlanSpec {
     bool crab_guard_enabled = true; // #1601: 螃蟹防误烧护栏（默认开启）
     bool has_fallback_to_selected = false;
     bool has_explore_unmastered = false;
+    bool has_crab_guard_enabled = false;
 };
 
 // ---- #1264 / #1233 自由烹饪混合菜与批量食谱自动探索 ----
@@ -336,11 +340,41 @@ ExploreCandidateCheck evaluate_explore_candidate(const CookingPlanEntry& entry,
                                                  bool already_learned_or_collected,
                                                  const CookingInventorySnapshot& inventory);
 
+// ---- Wave 2 菜谱工作台双向实时同步指标契约（@@PETIT:METRIC@@） ----
+
+enum class CookingInventorySyncMode {
+    Merge,
+    Replace,
+};
+
+struct CookingInventoryUnresolvedSlot {
+    std::string material_id;
+    int stars = 0; // 0..3
+    int row = 0;   // >= 0
+    int col = 0;   // >= 0
+    std::string reason;
+};
+
+struct CookingInventorySyncPayload {
+    CookingInventorySyncMode mode = CookingInventorySyncMode::Merge;
+    bool complete = false;
+    // mode == Replace: material_id -> [c0]（无星级）或 [c1, c2, c3]（1★..3★）
+    std::map<std::string, std::vector<int>> items;
+    // mode == Merge: material_id -> {star(0 或 1..3) -> count(>=0)}
+    std::map<std::string, std::map<int, int>> readings;
+    std::vector<CookingInventoryUnresolvedSlot> unresolved;
+};
+
 struct CookingInventorySnapshot {
     std::map<std::string, int> ingredient_counts;
     std::map<std::string, int> proficiency_levels;
     std::vector<std::string> unmastered_recipes;
     bool recognized = false;
+    // P2 网格识别扩展：已核实分星级库存、规范名到 material_id 映射与未解析格位（保留旧聚合初始化兼容）。
+    StarredInventoryRecord starred_inventory{};
+    std::map<std::string, std::string> name_to_material_id;
+    std::vector<CookingInventoryUnresolvedSlot> unresolved_slots;
+    bool grid_scanned = false;
 };
 
 struct CookingPlanStepChoice {
@@ -354,6 +388,7 @@ struct CookingPlanRunResult {
     bool ok = true;
     bool used_fallback = false;
     int recipes_attempted = 0;
+    int rounds_completed = 0;
     int dishes_completed = 0;
     std::map<std::string, int> cooked_counts;
     std::map<std::string, int> consumed_ingredients;
@@ -388,9 +423,50 @@ void parse_proficiency_from_texts(const std::vector<std::string>& lines,
                                   std::map<std::string, int>& proficiency_out,
                                   std::vector<std::string>& unmastered_out);
 
-// 通过当前画面 OCR 识别食材库存与菜谱熟练度（无 OCR 或非烹饪界面时优雅降级返回 recognized=false）。
-CookingInventorySnapshot recognize_inventory_and_proficiency(TaskContext& ctx,
-                                                           const ImageView& frame_bgr);
+// 构造并校验 phase="cooking_inventory_sync" 协议 JSON（无有效条目时 fail-closed 返回 std::nullopt）。
+[[nodiscard]] std::optional<JsonValue> build_cooking_inventory_sync_metric_json(
+    const CookingInventorySyncPayload& payload);
+
+// 发射 @@PETIT:METRIC@@ phase="cooking_inventory_sync"（与 Android CookingBackpackStore 契约对齐）。
+bool emit_cooking_inventory_sync_metric(TaskContext& ctx,
+                                        const CookingInventorySyncPayload& payload);
+
+// 构造并校验 phase="cooking_consumed" 协议 JSON（actual_dishes<=0 或无有效正数消耗时返回 std::nullopt）。
+[[nodiscard]] std::optional<JsonValue> build_cooking_consumed_metric_json(
+    std::string_view recipe_id,
+    int actual_dishes,
+    const std::map<std::string, std::map<int, int>>& used_by_mat_star);
+
+// 发射 @@PETIT:METRIC@@ phase="cooking_consumed"（仅在真实成菜且具备已核实 material_id 与星级桶时发射）。
+bool emit_cooking_consumed_metric(TaskContext& ctx,
+                                  std::string_view recipe_id,
+                                  int actual_dishes,
+                                  const std::map<std::string, std::map<int, int>>& used_by_mat_star);
+
+// 使用 BackpackItemRecognizer + only_rec 数字 OCR 扫描右侧食材网格；至少识别出一格时返回 true。
+bool scan_cooking_inventory_grid(TaskContext& ctx,
+                                 const ImageView& frame_bgr,
+                                 const BackpackItemRecognizer& recognizer,
+                                 CookingInventorySnapshot& snapshot_out,
+                                 int cols = 4,
+                                 int rows = 4);
+
+// 查询离线菜谱目录（data/cuisine_recipes.json）判断指定菜谱是否显式要求蟹类食材（任意槽位 accepts 含 "crab"）。
+// resolver 为空或数据文件缺失时优雅返回 false（失败闭合，不放宽螃蟹护栏）。
+[[nodiscard]] bool recipe_explicitly_uses_crab(std::string_view id_or_name,
+                                               const ResourceResolver* resolver);
+
+// 当计划条目同时缺少 ingredients 与 slot_materials 时，从离线 cuisine_recipes.json 回填：
+// 单一具体食材槽位（如苹果/蛋/奶/肉等 9 项）写入 ingredients 以支持精确扣减，多候选/大类槽位写入 slot_materials。
+void hydrate_cooking_plan_entry(CookingPlanEntry& entry, const ResourceResolver* resolver);
+
+// 通过当前画面（优先神经网络食材网格 + 优雅降级 OCR）识别食材库存与菜谱熟练度。
+// allow_grid_scan=false 用于烹饪主界面（右侧为 3D 场景与单列圆弧，非 4x4 选料抽屉），仅保留扁平 OCR 与熟练度识别。
+CookingInventorySnapshot recognize_inventory_and_proficiency(
+    TaskContext& ctx,
+    const ImageView& frame_bgr,
+    const BackpackItemRecognizer* recognizer_override = nullptr,
+    bool allow_grid_scan = true);
 
 // 根据计划、库存、已完成计数与已跳过菜谱集合，挑选下一道可执行菜谱。
 std::optional<CookingPlanStepChoice> select_next_planned_recipe(
@@ -403,11 +479,13 @@ std::optional<CookingPlanStepChoice> select_next_planned_recipe(
 CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
                                       const CookingPlanSpec& spec,
                                       const AutoCookTaskConfig& base_cfg,
-                                      const MobileCookingVision* vision_override = nullptr);
+                                      const MobileCookingVision* vision_override = nullptr,
+                                      const BackpackItemRecognizer* recognizer_override = nullptr);
 
 // PetitAutoCooking 统一路由入口（P1-01）：检测到非空 cooking_plan 时路由至 run_cooking_plan，否则直调 run_auto_cook_task。
 AutoCookingActionResult run_auto_cooking_action(TaskContext& ctx,
                                                 std::string_view action_param_json,
-                                                const MobileCookingVision* vision_override = nullptr);
+                                                const MobileCookingVision* vision_override = nullptr,
+                                                const BackpackItemRecognizer* recognizer_override = nullptr);
 
 } // namespace petit

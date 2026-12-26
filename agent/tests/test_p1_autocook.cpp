@@ -7,11 +7,14 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
+#include "petit/cooking_plan_runner.hpp"
 #include "petit/cooking_task.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
@@ -2264,6 +2267,587 @@ PETIT_TEST(AutoCookFoldableRightHudShiftAlignsSlotsAndSlider) {
         EXPECT_TRUE(res.ok);
         EXPECT_EQ(res.rounds_completed, 1);
     }
+}
+
+namespace {
+
+void append_le16_test(std::vector<std::uint8_t>& buf, std::uint16_t v) {
+    buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+}
+
+void append_le32_test(std::vector<std::uint8_t>& buf, std::uint32_t v) {
+    buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+}
+
+std::vector<std::uint8_t> build_p2_test_bpbk(const std::vector<std::array<float, 128>>& rows) {
+    std::vector<std::uint8_t> out;
+    out.push_back('B');
+    out.push_back('P');
+    out.push_back('B');
+    out.push_back('K');
+    append_le32_test(out, 1u);
+    append_le32_test(out, static_cast<std::uint32_t>(rows.size()));
+    append_le32_test(out, 128u);
+    append_le32_test(out, 0u);
+    for (const auto& r : rows) {
+        for (float f : r) {
+            append_le16_test(out, petit::BackpackPrototypeBank::fp32_to_fp16(f));
+        }
+    }
+    return out;
+}
+
+std::array<float, 128> make_basis_128(int axis) {
+    std::array<float, 128> v{};
+    v[static_cast<std::size_t>(axis)] = 1.0f;
+    return v;
+}
+
+std::vector<float> probs_to_logits_5(const std::array<float, 5>& probs) {
+    std::vector<float> logits(5, 0.0f);
+    for (std::size_t i = 0; i < 5u; ++i) {
+        logits[i] = std::log(std::max(1e-6f, probs[i]));
+    }
+    return logits;
+}
+
+void draw_textured_icon_patch(petit::Image& img,
+                              int cx,
+                              int cy,
+                              int half_w,
+                              std::uint8_t b0,
+                              std::uint8_t g0,
+                              std::uint8_t r0) {
+    for (int dy = -half_w; dy <= half_w; ++dy) {
+        const int y = cy + dy;
+        if (y < 0 || y >= img.height()) continue;
+        for (int dx = -half_w; dx <= half_w; ++dx) {
+            const int x = cx + dx;
+            if (x < 0 || x >= img.width()) continue;
+            const bool hi = (((dx / 4) + (dy / 4)) & 1) == 0;
+            const std::uint8_t b = hi ? b0 : static_cast<std::uint8_t>(b0 / 3);
+            const std::uint8_t g = hi ? g0 : static_cast<std::uint8_t>(g0 / 3);
+            const std::uint8_t r = hi ? r0 : static_cast<std::uint8_t>(r0 / 3);
+            img.set_bgr(x, y, b, g, r);
+        }
+    }
+}
+
+} // namespace
+
+// ---- P2-1: fuse_slot_rarity_fail_closed 全真值表分支验证 ----
+PETIT_TEST(P2_FuseSlotRarityFailClosedTruthTable) {
+    auto make_neural = [](petit::BackpackItemRarity rarity, std::array<float, 5> probs) {
+        petit::BackpackSlotEmbedding emb{};
+        emb.rarity = rarity;
+        emb.rarity_probs = probs;
+        return emb;
+    };
+
+    // 1. Radiant 绝对硬拦截：像素 Radiant 即使神经判 Normal 0.99 仍必须返回 Radiant
+    {
+        bool vetoed = false;
+        const auto n = make_neural(petit::BackpackItemRarity::Normal, {0.99f, 0.005f, 0.002f, 0.002f, 0.001f});
+        const auto fused = petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+            petit::MobileCookSlotRarity::Radiant, n, &vetoed);
+        EXPECT_TRUE(fused == petit::MobileCookSlotRarity::Radiant);
+        EXPECT_FALSE(vetoed);
+    }
+    // 2. Radiant 绝对硬拦截：神经 P(Radiant) >= 0.15（含边界 0.15）即使像素判 Normal 也必须返回 Radiant
+    {
+        bool vetoed = false;
+        const auto n = make_neural(petit::BackpackItemRarity::Normal, {0.80f, 0.02f, 0.02f, 0.01f, 0.15f});
+        const auto fused = petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+            petit::MobileCookSlotRarity::Normal, n, &vetoed);
+        EXPECT_TRUE(fused == petit::MobileCookSlotRarity::Radiant);
+        EXPECT_TRUE(vetoed);
+    }
+    // 3. Radiant 绝对硬拦截：神经标签直接为 Radiant
+    {
+        bool vetoed = false;
+        const auto n = make_neural(petit::BackpackItemRarity::Radiant, {0.10f, 0.10f, 0.10f, 0.10f, 0.60f});
+        const auto fused = petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+            petit::MobileCookSlotRarity::Blue, n, &vetoed);
+        EXPECT_TRUE(fused == petit::MobileCookSlotRarity::Radiant);
+        EXPECT_TRUE(vetoed);
+    }
+    // 4. 双方已知时仅取更严格档位（神经 >= 0.75 上调，绝不放宽像素拦截）
+    {
+        bool vetoed = false;
+        const auto n_purple = make_neural(petit::BackpackItemRarity::Purple, {0.05f, 0.10f, 0.78f, 0.05f, 0.02f});
+        const auto up = petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+            petit::MobileCookSlotRarity::Normal, n_purple, &vetoed);
+        EXPECT_TRUE(up == petit::MobileCookSlotRarity::Purple);
+        EXPECT_TRUE(vetoed);
+
+        // 神经判低品质 Normal 0.99 绝不能把像素 Gold 降级
+        const auto n_norm = make_neural(petit::BackpackItemRarity::Normal, {0.99f, 0.005f, 0.002f, 0.002f, 0.001f});
+        const auto keep = petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+            petit::MobileCookSlotRarity::Gold, n_norm, &vetoed);
+        EXPECT_TRUE(keep == petit::MobileCookSlotRarity::Gold);
+        EXPECT_FALSE(vetoed);
+
+        // 神经高档概率 < 0.75 不触发误上调
+        const auto n_low_conf = make_neural(petit::BackpackItemRarity::Purple, {0.20f, 0.05f, 0.70f, 0.03f, 0.02f});
+        const auto stay = petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+            petit::MobileCookSlotRarity::Normal, n_low_conf, &vetoed);
+        EXPECT_TRUE(stay == petit::MobileCookSlotRarity::Normal);
+        EXPECT_FALSE(vetoed);
+    }
+    // 5. 像素 Unknown 救援：仅在 P(r) >= 0.90 且 P(Radiant) < 0.05 时放行救援
+    {
+        bool vetoed = false;
+        const auto n_rescue = make_neural(petit::BackpackItemRarity::Blue, {0.03f, 0.91f, 0.02f, 0.01f, 0.03f});
+        const auto rescued = petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+            petit::MobileCookSlotRarity::Unknown, n_rescue, &vetoed);
+        EXPECT_TRUE(rescued == petit::MobileCookSlotRarity::Blue);
+        EXPECT_FALSE(vetoed);
+    }
+    // 6. 像素 Unknown 保持拦截（fail-closed）：P=0.80 不足 0.90 或 P(Radiant)=0.08 >= 0.05
+    {
+        const auto n_p80 = make_neural(petit::BackpackItemRarity::Normal, {0.80f, 0.10f, 0.05f, 0.04f, 0.01f});
+        EXPECT_TRUE(petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+                        petit::MobileCookSlotRarity::Unknown, n_p80) == petit::MobileCookSlotRarity::Unknown);
+
+        const auto n_rad08 = make_neural(petit::BackpackItemRarity::Normal, {0.90f, 0.01f, 0.005f, 0.005f, 0.08f});
+        EXPECT_TRUE(petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+                        petit::MobileCookSlotRarity::Unknown, n_rad08) == petit::MobileCookSlotRarity::Unknown);
+
+        const auto n_rad05 = make_neural(petit::BackpackItemRarity::Normal, {0.92f, 0.01f, 0.01f, 0.01f, 0.05f});
+        EXPECT_TRUE(petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+                        petit::MobileCookSlotRarity::Unknown, n_rad05) == petit::MobileCookSlotRarity::Unknown);
+    }
+    // 7. 非有限概率（NaN）fail-closed 保持像素原判
+    {
+        auto n_nan = make_neural(petit::BackpackItemRarity::Normal, {0.95f, 0.01f, 0.01f, 0.01f, 0.02f});
+        n_nan.rarity_probs[0] = std::numeric_limits<float>::quiet_NaN();
+        EXPECT_TRUE(petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
+                        petit::MobileCookSlotRarity::Unknown, n_nan) == petit::MobileCookSlotRarity::Unknown);
+    }
+}
+
+// ---- P2-2: inspect_slots 神经双检融合（炫彩拦截 / Unknown 救援 / 螃蟹防误烧 / nullptr 无感回退） ----
+PETIT_TEST(P2_InspectSlotsNeuralFusionAndCrabGuard) {
+    const auto assets = load_assets(false);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::BackpackPrototypeBank bank;
+    const auto bpbk = build_p2_test_bpbk({make_basis_128(0), make_basis_128(1)});
+    EXPECT_TRUE(bank.load_bank_bytes(bpbk).ok());
+    const std::string cat_json = R"({
+        "version": 1,
+        "items": [
+            {"id": 43065, "n": "梭子蟹", "t": "Creatures", "c": 0},
+            {"id": 30161, "n": "苹果", "t": "Consumables", "c": 0}
+        ],
+        "ingredient_tokens": {"crab": ["梭子蟹"], "apple": ["苹果"]}
+    })";
+    EXPECT_TRUE(bank.load_catalog_json(cat_json).ok());
+
+    int return_class = 1;
+    std::array<float, 5> return_probs = {0.95f, 0.02f, 0.01f, 0.01f, 0.01f};
+    petit::BackpackItemRecognizer rec;
+    rec.set_bank(std::move(bank));
+    rec.set_infer_hook_for_test([&](const float*,
+                                    std::vector<float>& emb,
+                                    std::vector<float>& quality,
+                                    std::vector<float>& state,
+                                    std::string&) {
+        emb.assign(128, 0.0f);
+        emb[static_cast<std::size_t>(return_class)] = 1.0f;
+        quality = probs_to_logits_5(return_probs);
+        state = {-5.0f, -5.0f, -5.0f, -5.0f};
+        return true;
+    });
+
+    const auto f_normal = make_main_cook_frame(
+        assets, petit::CookingDetector::kSlotSwatchNormalBgr, petit::CookingDetector::kSlotSwatchNormalBgr, false);
+    const auto f_unknown = make_main_cook_frame(
+        assets, {85.0, 90.0, 92.0}, petit::CookingDetector::kSlotSwatchNormalBgr, false);
+
+    // a) recognizer=nullptr 保持既有行为（Normal 放行，Unknown 拦截）
+    EXPECT_TRUE(petit::MobileCookingVision::inspect_slots(
+                    f_normal.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, nullptr, true)
+                    .allowed);
+    EXPECT_EQ(petit::MobileCookingVision::inspect_slots(
+                  f_unknown.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, nullptr, false)
+                  .blocked_reason,
+              std::string("unknown_slot"));
+
+    // b) 像素 Normal 但神经 P(Radiant)=0.20 -> 立即触发 radiant_slot 且标记 neural_vetoed
+    return_class = 1;
+    return_probs = {0.74f, 0.02f, 0.02f, 0.02f, 0.20f};
+    {
+        const auto rep = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Gold, std::nullopt, &rec, false);
+        EXPECT_FALSE(rep.allowed);
+        EXPECT_EQ(rep.blocked_reason, std::string("radiant_slot"));
+        EXPECT_TRUE(!rep.slots.empty() && rep.slots[0].neural_vetoed);
+    }
+
+    // c) 像素 Unknown 但神经 Normal P=0.95 且 P(Radiant)=0.01 -> 救援为 Normal 并放行
+    return_class = 1;
+    return_probs = {0.95f, 0.02f, 0.01f, 0.01f, 0.01f};
+    {
+        const auto rep = petit::MobileCookingVision::inspect_slots(
+            f_unknown.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, &rec, false);
+        EXPECT_TRUE(rep.allowed);
+        EXPECT_TRUE(rep.blocked_reason.empty());
+        EXPECT_TRUE(rep.slots[0].rarity == petit::MobileCookSlotRarity::Normal);
+    }
+
+    // d) 螃蟹防误烧护栏：识别到梭子蟹且 crab_guard_enabled=true -> 拦截 crab_slot；关闭护栏时放行
+    return_class = 0; // 43065 梭子蟹
+    return_probs = {0.96f, 0.01f, 0.01f, 0.01f, 0.01f};
+    {
+        const auto blocked = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, &rec, true);
+        EXPECT_FALSE(blocked.allowed);
+        EXPECT_EQ(blocked.blocked_reason, std::string("crab_slot"));
+        EXPECT_TRUE(!blocked.slots.empty() && blocked.slots[0].crab_blocked);
+
+        const auto allowed = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, &rec, false);
+        EXPECT_TRUE(allowed.allowed);
+    }
+}
+
+// ---- P2-3: MiracleFeastRoundTracker::try_capture 使用标题横幅 ROI 而非全屏 OCR ----
+PETIT_TEST(P2_MiracleFeastTryCaptureUsesTitleRoiNotFullFrame) {
+    auto verify_for_resolution = [](int width, int height) {
+        FakeClock clock;
+        petit::CoordMapper mapper(width, height);
+        petit::Image frame(width, height, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(40, 120, 200);
+
+        int ocr_calls = 0;
+        petit::Rect observed_roi{};
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) {
+            ++ocr_calls;
+            observed_roi = roi;
+            return std::vector<petit::OcrHit>{{"奇迹的盛宴", {roi.x + 10, roi.y + 10, 140, 32}, 0.97}};
+        });
+        LambdaFrameSource frames([&]() { return frame.clone(); });
+
+        const fs::path tmp_dir =
+            fs::temp_directory_path() / ("petit_test_p2_miracle_roi_" + std::to_string(width));
+        std::error_code ec;
+        fs::remove_all(tmp_dir, ec);
+
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        ctx.frames = &frames;
+        ctx.debug_root = tmp_dir;
+
+        petit::AutoCookTaskResult res{};
+        petit::detail::cook::MiracleFeastRoundTracker tracker{};
+        tracker.enabled = true;
+        tracker.pause_s = 0.0;
+
+        const bool hit = tracker.try_capture(ctx, frame.view(), res, nullptr);
+        EXPECT_TRUE(hit);
+        EXPECT_EQ(ocr_calls, 1);
+        EXPECT_EQ(res.miracle_feast_detected, 1);
+
+        const petit::Rect expected_roi =
+            mapper.map_roi(petit::MobileCookingVision::kResultTitleRoi720).clamped(width, height);
+        EXPECT_EQ(observed_roi.x, expected_roi.x);
+        EXPECT_EQ(observed_roi.y, expected_roi.y);
+        EXPECT_EQ(observed_roi.w, expected_roi.w);
+        EXPECT_EQ(observed_roi.h, expected_roi.h);
+        EXPECT_TRUE(observed_roi.w < width && observed_roi.h < height);
+
+        fs::remove_all(tmp_dir, ec);
+    };
+
+    verify_for_resolution(1280, 720);
+    verify_for_resolution(1920, 1080);
+}
+
+// ---- P2-4: select_cooking_recipe 3x4 网格神经秒定位（含别名与待掌握拦截）+ nullptr 回退等价 ----
+PETIT_TEST(P2_SelectCookingRecipeFastPathAliasAndFallbackParity) {
+    petit::BackpackPrototypeBank bank;
+    const auto bpbk = build_p2_test_bpbk({make_basis_128(0), make_basis_128(1)});
+    EXPECT_TRUE(bank.load_bank_bytes(bpbk).ok());
+    const std::string cat_json = R"({
+        "version": 1,
+        "items": [
+            {"id": 2010024, "n": "和煦花果茶_可以喝", "t": "Consumables", "c": 0},
+            {"id": 2010027, "n": "时鱼汤", "t": "Consumables", "c": 0}
+        ],
+        "aliases": {"和煦花果茶_可以喝": "和煦花果茶"}
+    })";
+    EXPECT_TRUE(bank.load_catalog_json(cat_json).ok());
+
+    petit::BackpackItemRecognizer rec;
+    rec.set_bank(std::move(bank));
+    rec.set_infer_hook_for_test([](const float* nchw,
+                                   std::vector<float>& emb,
+                                   std::vector<float>& quality,
+                                   std::vector<float>& state,
+                                   std::string&) {
+        constexpr int kPix = 96 * 96;
+        double sum_r = 0.0;
+        double sum_b = 0.0;
+        for (int i = 0; i < kPix; ++i) {
+            sum_r += static_cast<double>(nchw[i]);
+            sum_b += static_cast<double>(nchw[2 * kPix + i]);
+        }
+        emb.assign(128, 0.0f);
+        // 红色主导图标 -> class 0 (和煦花果茶_可以喝)；蓝色主导图标 -> class 1 (时鱼汤)
+        emb[(sum_r > sum_b) ? 0u : 1u] = 1.0f;
+        quality = probs_to_logits_5({0.95f, 0.02f, 0.01f, 0.01f, 0.01f});
+        state = {-5.0f, -5.0f, -5.0f, -5.0f};
+        return true;
+    });
+
+    // 在第 0 格 (97, 163) 绘制蓝色图标（时鱼汤），在第 7 格 (229, 470) 绘制红色图标（目标：和煦花果茶）
+    petit::Image catalog_frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    catalog_frame.fill_bgr(40, 44, 48);
+    draw_textured_icon_patch(catalog_frame, 97, 163, 30, 220, 60, 30);
+    draw_textured_icon_patch(catalog_frame, 229, 470, 30, 30, 60, 220);
+
+    auto run_select = [&](const petit::BackpackItemRecognizer* override_rec, bool mark_unmastered, int& click_count) {
+        FakeClock clock;
+        MockTouch touch;
+        petit::TouchGuard guard(touch, petit::BackendCapability{});
+        petit::CoordMapper mapper(1280, 720);
+        bool target_selected = false;
+        touch.on_click = [&](int x, int y) {
+            target_selected = near_pt({x, y}, 229, 470, 20);
+        };
+        LambdaFrameSource frames([&]() { return catalog_frame.clone(); });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) {
+            std::vector<petit::OcrHit> hits;
+            if (!target_selected) {
+                hits.push_back({"肉饼蒸蛋", roi, 0.95});
+                return hits;
+            }
+            if (roi.y >= 220 && mark_unmastered) {
+                hits.push_back({"待掌握", roi, 0.96});
+            } else if (roi.y < 220) {
+                hits.push_back({"和煦花果茶", roi, 0.97});
+            }
+            return hits;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        const auto res = petit::select_cooking_recipe(ctx, "和煦花果茶", 1, override_rec);
+        click_count = static_cast<int>(touch.clicks.size());
+        return res;
+    };
+
+    // 1) 快路径命中：跳过前 7 格盲点，仅 1 次点击直达目标卡并通过 OCR 确认
+    int fast_clicks = 0;
+    const auto fast_res = run_select(&rec, /*mark_unmastered=*/false, fast_clicks);
+    EXPECT_TRUE(fast_res.ok);
+    EXPECT_EQ(fast_res.stop_reason, std::string("selected"));
+    EXPECT_EQ(fast_clicks, 1);
+
+    // 2) 快路径命中但该菜谱「待掌握」-> 仍必须 fail-closed 拒做，且仅 1 次点击
+    int unmastered_clicks = 0;
+    const auto unmastered_res = run_select(&rec, /*mark_unmastered=*/true, unmastered_clicks);
+    EXPECT_FALSE(unmastered_res.ok);
+    EXPECT_EQ(unmastered_res.stop_reason, std::string("recipe_unmastered"));
+    EXPECT_EQ(unmastered_clicks, 1);
+
+    // 3) recognizer == nullptr 回退路径与快路径结果完全一致（逐格点击至第 8 格命中）
+    int fallback_clicks = 0;
+    const auto fb_res = run_select(nullptr, /*mark_unmastered=*/false, fallback_clicks);
+    EXPECT_TRUE(fb_res.ok);
+    EXPECT_EQ(fb_res.stop_reason, std::string("selected"));
+    EXPECT_EQ(fallback_clicks, 8);
+}
+
+// ---- NEW-01 + NEW-02: 单菜模式蟹类菜谱自动放行护栏 + 真实份数 dishes_completed 累计 ----
+PETIT_TEST(New01_New02_SingleRecipeCrabAllowanceAndActualDishesCompleted) {
+    const auto assets = load_assets(false);
+    const auto resolver = make_repo_resolver(false);
+
+    // 1. NEW-02：2 轮 × 5 份拉满时 rounds_completed==2 且 dishes_completed==10（而非 2）
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        enum class Scene { Main, Reward };
+        Scene scene = Scene::Main;
+        int qty = 1;
+        touch_backend.on_click = [&](int x, int y) {
+            if (scene == Scene::Main) {
+                if (near_pt({x, y}, 941, 662, 30)) {
+                    if (qty < 5) ++qty;
+                } else if (near_pt({x, y}, 1142, 653, 80)) {
+                    scene = Scene::Reward;
+                }
+            } else if (scene == Scene::Reward) {
+                scene = Scene::Main;
+                qty = 1;
+            }
+        };
+        LambdaFrameSource frames([&]() {
+            if (scene == Scene::Reward) return make_reward_frame(assets);
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        petit::CookingDetector::kSlotSwatchBlueBgr,
+                                        /*plus_enabled=*/qty < 5);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.auto_max_batch = true;
+        cfg.max_rounds = 2;
+        cfg.has_explicit_max_rounds = true;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 2);
+        EXPECT_EQ(res.dishes_completed, 10);
+    }
+
+    // 2. NEW-02：气泡 OCR 精确读数（target_batch=3）累计 dishes_completed==3、rounds_completed==1
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        petit::Image main_frame = make_main_cook_frame(
+            assets,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            /*plus_enabled=*/true);
+        main_frame.fill_rect_bgr(petit::Rect{812, 616, 34, 24}, 40, 225, 250);
+        const petit::Image reward_frame = make_reward_frame(assets);
+
+        enum class Scene { Main, Reward };
+        Scene scene = Scene::Main;
+        int qty = 1;
+        touch_backend.on_click = [&](int x, int y) {
+            if (scene == Scene::Main) {
+                if (near_pt({x, y}, 941, 662, 30)) {
+                    if (qty < 5) ++qty;
+                } else if (near_pt({x, y}, 1142, 653, 80)) {
+                    scene = Scene::Reward;
+                }
+            } else if (scene == Scene::Reward) {
+                scene = Scene::Main;
+            }
+        };
+        LambdaFrameSource frames([&]() { return (scene == Scene::Main) ? main_frame.clone() : reward_frame.clone(); });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) {
+            return std::vector<petit::OcrHit>{{std::to_string(qty), roi, 0.99}};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        auto cfg = fast_cfg();
+        cfg.auto_max_batch = true;
+        cfg.target_batch = 3;
+        cfg.max_rounds = 1;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+        EXPECT_EQ(res.dishes_completed, 3);
+    }
+
+    // 3. NEW-01：单菜模式 crab_guard_enabled=true 时，「炒蟹贝」自动放行蟹槽，非蟹菜「时鱼汤」仍被拦截为 crab_slot
+    auto run_single_crab = [&](const std::string& recipe_name) {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        const petit::Image main_frame = make_main_cook_frame(
+            assets,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            petit::CookingDetector::kSlotSwatchNormalBgr,
+            /*plus_enabled=*/false);
+        const petit::Image reward_frame = make_reward_frame(assets);
+
+        enum class Scene { Main, Reward };
+        Scene scene = Scene::Main;
+        touch_backend.on_click = [&](int x, int y) {
+            if (scene == Scene::Main && near_pt({x, y}, 1142, 653, 80)) {
+                scene = Scene::Reward;
+            } else if (scene == Scene::Reward) {
+                scene = Scene::Main;
+            }
+        };
+        LambdaFrameSource frames([&]() { return (scene == Scene::Main) ? main_frame.clone() : reward_frame.clone(); });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) {
+            if (roi.y < 220) {
+                return std::vector<petit::OcrHit>{{recipe_name, roi, 0.98}};
+            }
+            return std::vector<petit::OcrHit>{};
+        });
+
+        petit::CoastalAiBundle bundle{};
+        petit::BackpackPrototypeBank bank;
+        EXPECT_TRUE(bank.load_bank_bytes(build_p2_test_bpbk({make_basis_128(0)})).ok());
+        EXPECT_TRUE(bank.load_catalog_json(R"({
+            "version": 1,
+            "items": [{"id": 43065, "n": "梭子蟹", "t": "Creatures", "c": 0}],
+            "ingredient_tokens": {"crab": ["梭子蟹"]}
+        })").ok());
+        bundle.backpack_item_ai.set_bank(std::move(bank));
+        bundle.backpack_item_ai.set_infer_hook_for_test(
+            [](const float*, std::vector<float>& emb, std::vector<float>& q,
+               std::vector<float>& st, std::string&) {
+                emb.assign(128, 0.0f);
+                emb[0] = 1.0f; // 梭子蟹
+                q = probs_to_logits_5({0.95f, 0.02f, 0.01f, 0.01f, 0.01f});
+                st = {-5.0f, -5.0f, -5.0f, -5.0f};
+                return true;
+            });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        ctx.resolver = &resolver;
+        ctx.coastal_ai = &bundle;
+
+        auto cfg = fast_cfg();
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        cfg.crab_guard_enabled = true;
+        cfg.recipe = recipe_name;
+        return petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+    };
+
+    const auto crab_ok = run_single_crab("炒蟹贝");
+    EXPECT_TRUE(crab_ok.ok);
+    EXPECT_EQ(crab_ok.rounds_completed, 1);
+    EXPECT_EQ(crab_ok.dishes_completed, 1);
+
+    const auto fish_blocked = run_single_crab("时鱼汤");
+    EXPECT_TRUE(fish_blocked.ok);
+    EXPECT_EQ(fish_blocked.rounds_completed, 0);
+    EXPECT_EQ(fish_blocked.stop_reason, std::string("crab_slot"));
 }
 
 } // namespace
