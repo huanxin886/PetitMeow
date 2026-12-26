@@ -723,32 +723,8 @@ TickFlow CoastalPatrolSession::run_contour_cruise_step(CoastalTickState& ts, con
                 corner_slide_streak = 0;
             }
             if (at_deep_water_corner && corner_slide_streak < 3 && scene.inland_grass_ratio < 0.35) {
-                ++corner_slide_streak;
-                last_corner_slide_t = now;
-                detail::emit_info(
-                    ctx, "深海直角防卡死：顺向转角 80° 滑出（第 " +
-                             std::to_string(corner_slide_streak) + "/3 次，保持原巡海方向、严禁错误掉头）");
-                stick.release_camera(TouchReleaseReason::SharpTurn);
-                stick.release_move(TouchReleaseReason::SharpTurn);
-                sync_sprint_rearm_on_stick_drop();
-                const double turn_seg = (side == OceanSide::Left) ? 175.0 : -175.0;
-                for (int ts_i = 0; ts_i < 2 && !ctx.should_stop(); ++ts_i) {
-                    if (stick.drag_camera(turn_seg, 0.0, 4, 0.015, false)) {
-                        if (nav.active()) nav_trk.pending_cam_dx += turn_seg;
-                    }
-                    if (ts_i == 0) ctx.clock->sleep_s(0.03);
-                }
-                if (!ctx.should_stop()) {
-                    const double slide_ang = (side == OceanSide::Left)
-                                                 ? (-VirtualJoystick::kPi * 0.5 + 0.28)
-                                                 : (-VirtualJoystick::kPi * 0.5 - 0.28);
-                    (void)walk_coastal_guarded(
-                        ctx, stick, nav, slide_ang, 0.75, side, coast_track_offset,
-                        /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/false,
-                        /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
-                        0.02, 0.14, 3, nullptr, /*stop_on_pier=*/true, seg_ai, false, 0.90, true, true);
-                }
-                stall_ticks = 0;
+                (void)execute_closed_loop_corner_slide("深海直角防卡死");
+                reset_stall_motion_counters(ctx.clock->now_s());
                 prev_frame = {};
                 return TickFlow::ContinueTick;
             }

@@ -216,51 +216,11 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
         (coast.ocean_ratio >= 0.05 || scene.tidal_ratio >= 0.25) &&
         scene.inland_grass_ratio < 0.35 && !ctx.should_stop();
     if (can_corner_slide_escape) {
-        ++corner_slide_streak;
-        last_corner_slide_t = ctx.clock->now_s();
-        const bool deep_right_angle =
-            (deep_ahead_water_ratio >= 0.28 || coast.feet_water_ratio >= 0.16);
-        const int turn_segs = deep_right_angle ? 2 : 1;
-        const double turn_seg_px =
-            (side == OceanSide::Left)
-                ? (deep_right_angle ? 175.0 : 210.0)
-                : (deep_right_angle ? -175.0 : -210.0);
-        stick.release_camera(TouchReleaseReason::SharpTurn);
-        stick.release_move(TouchReleaseReason::SharpTurn);
-        nav::SegmentedYawConfig yaw_cfg{};
-        yaw_cfg.max_seg_px = std::abs(turn_seg_px);
-        yaw_cfg.steps = 4;
-        yaw_cfg.step_dt_s = 0.015;
-        yaw_cfg.inter_seg_wait_s = 0.03;
-        yaw_cfg.wait_after_last = false;
-        yaw_cfg.release_before = false;
-        yaw_cfg.resume_move = false;
-        yaw_cfg.stop_on_drag_fail = false;
-        yaw_cfg.even_split = true;
-        yaw_cfg.min_segments = turn_segs;
-        yaw_cfg.max_segments = turn_segs;
-        (void)nav::drag_yaw_segmented(
-            stick, turn_seg_px * static_cast<double>(turn_segs), yaw_cfg,
-            [&]() { return ctx.should_stop(); },
-            [&](double w) { ctx.clock->sleep_s(w); },
-            [&](double seg_dx, bool ok) {
-                if (ok && nav.active()) nav_trk.pending_cam_dx += seg_dx;
-            });
-        if (!ctx.should_stop()) {
-            const double slide_ang = (side == OceanSide::Left)
-                                         ? (-VirtualJoystick::kPi * 0.5 + 0.30)
-                                         : (-VirtualJoystick::kPi * 0.5 - 0.30);
-            const auto sr = walk_coastal_guarded(
-                ctx, stick, nav, slide_ang, 0.80, side, coast_track_offset,
-                /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/false,
-                /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
-                0.02, 0.14, 3, nullptr, /*stop_on_pier=*/true, seg_ai, false, 0.90, true, true);
-            if (sr != GuardWalkStatus::Stopped && sr != GuardWalkStatus::Stalled) {
-                cleared = 1;
-                detail::emit_info(ctx, "深海转角一级滑出脱困完成（第 " +
-                                           std::to_string(corner_slide_streak) +
-                                           "/3 次，保持原方向继续巡海）");
-            }
+        if (execute_closed_loop_corner_slide("深海转角闭环滑出")) {
+            cleared = 1;
+            detail::emit_info(ctx, "深海转角一级滑出脱困完成（第 " +
+                                       std::to_string(corner_slide_streak) +
+                                       "/3 次，保持原方向继续巡海）");
         }
     }
     if (cleared == 0 && !force_turn_quick_stall && budget.max_stages > 0 && side != OceanSide::None) {

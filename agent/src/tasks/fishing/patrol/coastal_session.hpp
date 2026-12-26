@@ -250,6 +250,9 @@ struct CoastalPatrolSession {
     void apply_locked_side(OceanSide new_side);
     void reset_after_turnaround_common(double now_s);
     void reset_stall_motion_counters(double now_s);
+    // 视觉闭环海角滑出（3 处海角防卡死共用）：按 110px (~24°) 步进向陆转角，前方水墙清开或海面降至 18% 即停转，
+    // 随后正前轻迈 0.55s（开启 stop_if_ocean_lost=true），杜绝盲转 75°+斜走 17° 把角色推进内陆雪崖/草地丢海。
+    bool execute_closed_loop_corner_slide(const char* log_prefix);
     void reset_after_pitch_relock(int pitch_passes, double grace_s = 0.0,
                                   bool clear_place = false, bool reset_joy = false);
     bool refresh_frame_sprint_state(CoastalTickState& ts, bool allow_tap, bool* out_tapped_sprint = nullptr);

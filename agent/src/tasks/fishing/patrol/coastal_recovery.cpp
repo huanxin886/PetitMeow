@@ -167,6 +167,58 @@ void CoastalPatrolSession::reset_stall_motion_counters(double now_s) {
     last_lowres_sample_t = -1e9;
 }
 
+bool CoastalPatrolSession::execute_closed_loop_corner_slide(const char* log_prefix) {
+    if (side == OceanSide::None || ctx.should_stop()) {
+        return false;
+    }
+    ++corner_slide_streak;
+    last_corner_slide_t = ctx.clock->now_s();
+    detail::emit_info(
+        ctx, std::string(log_prefix) + "（第 " + std::to_string(corner_slide_streak) +
+                 "/3 次，视觉闭环微转滑出，保持原巡海方向且严禁丢海）");
+    stick.release_camera(TouchReleaseReason::SharpTurn);
+    stick.release_move(TouchReleaseReason::SharpTurn);
+    sync_sprint_rearm_on_stick_drop();
+
+    const double step_turn_px = (side == OceanSide::Left) ? 115.0 : -115.0;
+    constexpr int kMaxCornerTurnSteps = 3;
+    for (int t_i = 0; t_i < kMaxCornerTurnSteps && !ctx.should_stop(); ++t_i) {
+        if (stick.drag_camera(step_turn_px, 0.0, 4, 0.015, false)) {
+            if (nav.active()) nav_trk.pending_cam_dx += step_turn_px;
+        }
+        ctx.clock->sleep_s(0.05);
+        if (ctx.should_stop()) return false;
+        auto sc_cap = ctx.frames->capture();
+        if (!sc_cap.ok() || sc_cap.value.empty()) break;
+        const CoastalSceneSegment sc = seg_frame(sc_cap.value.view());
+        const Image surf = (sc.ocean.ocean_ratio >= 0.02)
+                               ? extend_ocean_with_surf(sc_cap.value.view(), sc.ocean.mask_small.view(),
+                                                        sc.pier_mask_small.view())
+                               : Image{};
+        const ImageView mv = surf.empty() ? sc.ocean.mask_small.view() : surf.view();
+        const CoastlineAnalysis ca = analyze_coastline(mv, side, coast_track_offset);
+        const double deep_aw =
+            sc.raw_deep_mask_small.empty()
+                ? ca.ahead_corridor_water_ratio
+                : analyze_coastline(sc.raw_deep_mask_small.view(), side, coast_track_offset).ahead_corridor_water_ratio;
+        // 前方深水/走廊水墙清开 (<24%) 或海面视野逼近下限 (oc<20%) 立即停转，绝不把海面甩出视野！
+        if ((ca.ahead_corridor_water_ratio < 0.24 && deep_aw < 0.24) ||
+            sc.ocean.ocean_ratio < 0.20 ||
+            sc.inland_grass_ratio >= 0.22 || sc.inland_snow_ratio >= 0.26) {
+            break;
+        }
+    }
+    if (ctx.should_stop()) return false;
+
+    // 沿转正后的正前方 (-PI/2) 轻迈 0.55s，开启 stop_if_ocean_lost (min=0.08) 防止走深进内陆。
+    const auto sr = walk_coastal_guarded(
+        ctx, stick, nav, -VirtualJoystick::kPi * 0.5, 0.55, side, coast_track_offset,
+        /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/false,
+        /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/true,
+        0.08, 0.14, 3, nullptr, /*stop_on_pier=*/true, seg_ai, false, 0.90, true, false);
+    return sr != GuardWalkStatus::Stopped && sr != GuardWalkStatus::Stalled;
+}
+
 bool CoastalPatrolSession::refresh_frame_sprint_state(CoastalTickState& ts,
                                                       bool allow_tap,
                                                       bool* out_tapped_sprint) {

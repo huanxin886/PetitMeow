@@ -524,9 +524,11 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
         const bool on_open_dry_sand =
             !scene.on_tidal_flat && scene.beach_sand_ratio >= 0.30 &&
             scene.inland_grass_ratio < 0.08 && scene.inland_snow_ratio < 0.12;
+        // 宽浅滩内缘抬头扫海时远海带常呈 4%~9%（黄昏/宽浅滩场景），过高的 0.10 门限会反复拒锁真海导致 40s 空扫；
+        // 统一放宽至 0.045，锁海后若深海仍偏薄 (<12%) 则主动向海侧轻迈贴回大海洋视野。
         const double scan_deep_min =
             (scene.on_tidal_flat || scene.tidal_ratio >= 0.35)
-                ? 0.10
+                ? 0.045
                 : (on_open_dry_sand ? 0.025 : 0.045);
         const OceanSide pre_scan_side = (side != OceanSide::None) ? side : last_known_side;
         bool locked = false;
@@ -550,9 +552,14 @@ TickFlow CoastalPatrolSession::handle_lost_coast_escape(CoastalTickState& ts) {
             // 立即经海面回正 180° 恢复原巡逻方向，防止在同一段海岸线来回折返。
             flip_back_to_side_180(pre_scan_side, "平视扫海方向与原巡逻侧相反，经海面回正 180° 保持原方向：海面在");
             coastal_tracker.reset(side);
-            if (!scene.on_tidal_flat && side != OceanSide::None && !ctx.should_stop()) {
-                (void)return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 3.8, seg_ai,
-                                                  /*target_max_ocean_dist_px=*/70.0);
+            if (side != OceanSide::None && !ctx.should_stop()) {
+                if (!scene.on_tidal_flat) {
+                    (void)return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 3.8, seg_ai,
+                                                      /*target_max_ocean_dist_px=*/70.0);
+                } else if (scene.raw_deep_ocean_ratio < 0.12) {
+                    (void)return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 2.0, seg_ai,
+                                                      /*target_max_ocean_dist_px=*/85.0);
+                }
             }
             lost_coast_streak = 0;
             low_raw_ocean_ticks = 0;
