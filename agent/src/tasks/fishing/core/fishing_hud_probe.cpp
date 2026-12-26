@@ -49,80 +49,6 @@ int hud_sat_at(const ImageView& frame, int x, int y) {
     return std::max({p[0], p[1], p[2]}) - std::min({p[0], p[1], p[2]});
 }
 
-// 校验右侧 tool_wheel 是否呈现空闲态实心米白圆钮（内亮低饱和、外圈明显更暗），抛竿/收线/弹窗/白屏下均不成立。
-bool has_tool_wheel_cream_badge(const ImageView& frame, const CoordMapper& mapper) {
-    const double scale = mapper.scale();
-    const Point base = mapper.point("tool_wheel");
-    const double r_in = 18.0 * scale;
-    const double r_out = 54.0 * scale;
-    constexpr int kRays = 16;
-    const int dy_step = static_cast<int>(std::lround(16.0 * scale));
-    for (int dy : {0, dy_step, -dy_step}) {
-        const Point wheel{base.x, base.y + dy};
-        if (wheel.x < static_cast<int>(r_out) || wheel.x >= frame.width() - static_cast<int>(r_out) ||
-            wheel.y < static_cast<int>(r_out) || wheel.y >= frame.height() - static_cast<int>(r_out)) {
-            continue;
-        }
-        std::array<int, kRays> win_vals{};
-        std::array<int, kRays> wout_vals{};
-        std::array<int, kRays> wsat_vals{};
-        for (int i = 0; i < kRays; ++i) {
-            const double ang = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(kRays);
-            const double cx = std::cos(ang);
-            const double cy = std::sin(ang);
-            const int ix = wheel.x + static_cast<int>(std::lround(cx * r_in));
-            const int iy = wheel.y + static_cast<int>(std::lround(cy * r_in));
-            const int ox = wheel.x + static_cast<int>(std::lround(cx * r_out));
-            const int oy = wheel.y + static_cast<int>(std::lround(cy * r_out));
-            win_vals[static_cast<std::size_t>(i)] = hud_luma_at(frame, ix, iy);
-            wsat_vals[static_cast<std::size_t>(i)] = hud_sat_at(frame, ix, iy);
-            wout_vals[static_cast<std::size_t>(i)] = hud_luma_at(frame, ox, oy);
-        }
-        std::ranges::sort(win_vals);
-        std::ranges::sort(wout_vals);
-        std::ranges::sort(wsat_vals);
-        const int win_med = win_vals[kRays / 2];
-        const int wout_med = wout_vals[kRays / 2];
-        const int wsat_med = wsat_vals[kRays / 2];
-        if (win_med >= 175 && win_med >= wout_med + 25 && wsat_med <= 55) {
-            // 防止庭院米白波点地砖及自然界浅黄石边误判为空闲态 tool_wheel 圆钮：
-            // 真实 tool_wheel 内部必有深色工具图标笔画（r<=18 内至少 10% 像素比底色暗 >=40 且 luma<=175），
-            // 且外缘米白圆环（r=30）16 射线呈均匀高亮低饱和圆环；波点地砖内部平滑无图标，石边单侧亮且饱和高。
-            const double r_rim = 30.0 * scale;
-            std::array<int, kRays> rim_vals{};
-            std::array<int, kRays> rim_sats{};
-            for (int i = 0; i < kRays; ++i) {
-                const double ang = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(kRays);
-                const int rx = wheel.x + static_cast<int>(std::lround(std::cos(ang) * r_rim));
-                const int ry = wheel.y + static_cast<int>(std::lround(std::sin(ang) * r_rim));
-                rim_vals[static_cast<std::size_t>(i)] = hud_luma_at(frame, rx, ry);
-                rim_sats[static_cast<std::size_t>(i)] = hud_sat_at(frame, rx, ry);
-            }
-            if (!TemplateHudProbe::is_tool_wheel_cream_rim_uniform(rim_vals, rim_sats)) {
-                continue;
-            }
-            const int core_rad = std::max(6, static_cast<int>(std::lround(18.0 * scale)));
-            const int core_step = std::max(1, static_cast<int>(std::lround(2.0 * scale)));
-            int core_total = 0;
-            int core_dark = 0;
-            for (int py = -core_rad; py <= core_rad; py += core_step) {
-                for (int px = -core_rad; px <= core_rad; px += core_step) {
-                    if (px * px + py * py > core_rad * core_rad) continue;
-                    const int lv = hud_luma_at(frame, wheel.x + px, wheel.y + py);
-                    ++core_total;
-                    if (lv <= win_med - 40 && lv <= 175) {
-                        ++core_dark;
-                    }
-                }
-            }
-            if (core_total > 0 && core_dark * 10 >= core_total) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 // 移动端抛竿主按钮（cast_button）几何兜底：识别「斜向 / 分节弯竿 + 顶部宽幅细鱼线 + 右下角空缺」轮廓，
 // 免疫钓竿皮肤/配色差异、暗绿水面/树荫背景及轻微偏移，同时严格排斥斧头（\ 方向+2连通域）与空手/弹窗。
 bool has_mobile_rod_cast_glyph(const ImageView& frame, const CoordMapper& mapper) {
@@ -257,7 +183,8 @@ bool has_mobile_rod_hud_fallback(const ImageView& frame, const CoordMapper& mapp
         frame.width() < 320 || frame.height() < 240) {
         return false;
     }
-    return has_tool_wheel_cream_badge(frame, mapper) && has_mobile_rod_cast_glyph(frame, mapper);
+    return TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper) &&
+           has_mobile_rod_cast_glyph(frame, mapper);
 }
 
 bool is_hud_corner_bag_warm_bgr(int b, int g, int r) noexcept {
@@ -319,6 +246,88 @@ bool TemplateHudProbe::is_tool_wheel_cream_rim_uniform(const std::array<int, 16>
     return cream_rays >= 12;
 }
 
+bool TemplateHudProbe::has_tool_wheel_cream_badge(const ImageView& frame, const CoordMapper& mapper) {
+    if (frame.empty() || frame.channels() < 3) {
+        return false;
+    }
+    const double scale = mapper.scale();
+    const Point base = mapper.point("tool_wheel");
+    const double r_in = 18.0 * scale;
+    const double r_out = 54.0 * scale;
+    constexpr int kRays = 16;
+    const int dy_step = static_cast<int>(std::lround(16.0 * scale));
+    for (int dy : {0, dy_step, -dy_step}) {
+        const Point wheel{base.x, base.y + dy};
+        if (wheel.x < static_cast<int>(r_out) || wheel.x >= frame.width() - static_cast<int>(r_out) ||
+            wheel.y < static_cast<int>(r_out) || wheel.y >= frame.height() - static_cast<int>(r_out)) {
+            continue;
+        }
+        std::array<int, kRays> win_vals{};
+        std::array<int, kRays> wout_vals{};
+        std::array<int, kRays> wsat_vals{};
+        for (int i = 0; i < kRays; ++i) {
+            const double ang = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(kRays);
+            const double cx = std::cos(ang);
+            const double cy = std::sin(ang);
+            const int ix = wheel.x + static_cast<int>(std::lround(cx * r_in));
+            const int iy = wheel.y + static_cast<int>(std::lround(cy * r_in));
+            const int ox = wheel.x + static_cast<int>(std::lround(cx * r_out));
+            const int oy = wheel.y + static_cast<int>(std::lround(cy * r_out));
+            win_vals[static_cast<std::size_t>(i)] = hud_luma_at(frame, ix, iy);
+            wsat_vals[static_cast<std::size_t>(i)] = hud_sat_at(frame, ix, iy);
+            wout_vals[static_cast<std::size_t>(i)] = hud_luma_at(frame, ox, oy);
+        }
+        std::ranges::sort(win_vals);
+        std::ranges::sort(wout_vals);
+        std::ranges::sort(wsat_vals);
+        const int win_med = win_vals[kRays / 2];
+        const int wout_med = wout_vals[kRays / 2];
+        const int wsat_med = wsat_vals[kRays / 2];
+        if (win_med >= 175 && win_med >= wout_med + 25 && wsat_med <= 55) {
+            // 防止庭院米白波点地砖及自然界浅黄石边误判为空闲态 tool_wheel 圆钮：
+            // 真实 tool_wheel 内部必有深色工具图标笔画（r<=18 内至少 10% 像素比底色暗 >=40 且 luma<=175），
+            // 且外缘米白圆环（r=30）16 射线呈均匀高亮低饱和圆环；波点地砖内部平滑无图标，石边单侧亮且饱和高。
+            const double r_rim = 30.0 * scale;
+            std::array<int, kRays> rim_vals{};
+            std::array<int, kRays> rim_sats{};
+            for (int i = 0; i < kRays; ++i) {
+                const double ang = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(kRays);
+                const int rx = wheel.x + static_cast<int>(std::lround(std::cos(ang) * r_rim));
+                const int ry = wheel.y + static_cast<int>(std::lround(std::sin(ang) * r_rim));
+                rim_vals[static_cast<std::size_t>(i)] = hud_luma_at(frame, rx, ry);
+                rim_sats[static_cast<std::size_t>(i)] = hud_sat_at(frame, rx, ry);
+            }
+            if (!TemplateHudProbe::is_tool_wheel_cream_rim_uniform(rim_vals, rim_sats)) {
+                continue;
+            }
+            const int core_rad = std::max(6, static_cast<int>(std::lround(18.0 * scale)));
+            const int core_step = std::max(1, static_cast<int>(std::lround(2.0 * scale)));
+            int core_total = 0;
+            int core_dark = 0;
+            for (int py = -core_rad; py <= core_rad; py += core_step) {
+                for (int px = -core_rad; px <= core_rad; px += core_step) {
+                    if (px * px + py * py > core_rad * core_rad) continue;
+                    const int lv = hud_luma_at(frame, wheel.x + px, wheel.y + py);
+                    ++core_total;
+                    if (lv <= win_med - 40 && lv <= 175) {
+                        ++core_dark;
+                    }
+                }
+            }
+            if (core_total > 0 && core_dark * 10 >= core_total) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool TemplateHudProbe::is_active_fishing_hud_signature(const ImageView& frame,
+                                                       const CoordMapper& mapper) noexcept {
+    return has_main_world_corner_hud_visual(frame, mapper) &&
+           !TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
+}
+
 bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& mapper) {
     if (!rod_gray_.empty() && rod_match_score(frame, mapper) >= kRodCcThreshold) {
         return true;
@@ -329,7 +338,7 @@ bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& ma
     // 钓鱼抛竿入水/等咬/咬钩期间左上手机与右上背包仍常驻显示，唯有右侧工具轮圆钮会隐藏；
     // 必须同时确认工具轮圆钮可见，避免钓鱼态被误判为空闲 HUD 锁死浮漂确认与安全收竿。
     return has_main_world_corner_hud_visual(frame, mapper) &&
-           has_tool_wheel_cream_badge(frame, mapper);
+           TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
 }
 
 bool TemplateHudProbe::is_rod_equipped(const ImageView& frame, const CoordMapper& mapper) {

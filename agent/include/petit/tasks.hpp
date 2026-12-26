@@ -149,6 +149,10 @@ public:
     // 校验右侧工具轮外缘 16 射线是否呈均匀米白圆环，防止自然界浅黄石边/草地单侧擦亮误判为空闲 HUD。
     static bool is_tool_wheel_cream_rim_uniform(const std::array<int, 16>& rim_luma,
                                                 const std::array<int, 16>& rim_sat) noexcept;
+    // 校验右侧 tool_wheel 是否呈现空闲态实心米白圆钮（内亮低饱和、外圈明显更暗且中心含深色图标笔画）。
+    static bool has_tool_wheel_cream_badge(const ImageView& frame, const CoordMapper& mapper);
+    // 活跃垂钓态特征：主世界顶角双图标（左上手机 + 右上背包）仍常驻可见但右侧工具轮圆钮隐藏。
+    static bool is_active_fishing_hud_signature(const ImageView& frame, const CoordMapper& mapper) noexcept;
 
 private:
     Image rod_gray_;

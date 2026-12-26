@@ -2119,6 +2119,72 @@ PETIT_TEST(PondOverlayGuardAllowsVisibleMainWorldToolbarWhenRodIconMisses) {
     EXPECT_EQ(final_oc, detail::PondPopupGuardOutcome::OverlayBlocked);
 }
 
+// 回归：活跃垂钓态（鱼线仍在水中，顶角双图标常驻但右侧工具轮圆钮隐藏）即使右上 OCR 命中「络米足迹/背包」
+// 也必须拒绝放行；而同时存在右侧完整米白工具轮圆钮（含深色内核笔画）的真实主世界空闲帧仍应放行 Ok。
+PETIT_TEST(PondOverlayGuardRejectsActiveFishingHudAndAllowsToolWheelBadge) {
+    PondFixture f;
+    VirtualJoystick stick(f.touch, f.mapper, f.clock);
+    f.hud.idle = false;
+    f.hud.rod = false;
+    f.ocr.fn = [](const Rect& roi) -> std::vector<OcrHit> {
+        if (roi.x >= 1000 && roi.y <= 30) {
+            return {
+                OcrHit{"络米足迹", {1115, 73, 72, 19}, 0.998},
+                OcrHit{"背包", {1203, 73, 40, 19}, 0.999},
+            };
+        }
+        return {};
+    };
+
+    // 1. 活跃垂钓帧：左上手机 + 右上背包暖色像素可见，无右侧工具轮米白圆钮 -> 严禁返回 Ok，须计入非空闲并收敛。
+    Image active_fishing(1280, 720, 3);
+    active_fishing.fill_bgr(55, 168, 72);
+    active_fishing.fill_rect_bgr(Rect{48, 24, 30, 40}, 80, 180, 220);
+    active_fishing.fill_rect_bgr(Rect{1192, 28, 44, 38}, 60, 150, 210);
+    EXPECT_FALSE(TemplateHudProbe::has_tool_wheel_cream_badge(active_fishing.view(), f.mapper));
+    EXPECT_TRUE(TemplateHudProbe::is_active_fishing_hud_signature(active_fishing.view(), f.mapper));
+
+    detail::PondPopupGuardState st_active{};
+    const auto first_oc = detail::guard_pond_patrol_overlay(f.ctx, stick, active_fishing.view(), st_active);
+    EXPECT_TRUE(first_oc != detail::PondPopupGuardOutcome::Ok);
+    EXPECT_TRUE(st_active.hidden_hud_miss_streak > 0);
+    detail::PondPopupGuardOutcome final_oc = first_oc;
+    for (int i = 0; i < 14 && final_oc != detail::PondPopupGuardOutcome::OverlayBlocked; ++i) {
+        final_oc = detail::guard_pond_patrol_overlay(f.ctx, stick, active_fishing.view(), st_active);
+    }
+    EXPECT_EQ(final_oc, detail::PondPopupGuardOutcome::OverlayBlocked);
+
+    // 2. 真实空闲主世界帧：顶角双图标 + 右侧完整米白工具轮圆钮（含深色内核笔画），即使 f.hud.idle=false 仍正常放行 Ok。
+    Image idle_with_wheel = active_fishing.clone();
+    const Point wheel = f.mapper.point("tool_wheel");
+    for (int dy = -36; dy <= 36; ++dy) {
+        for (int dx = -36; dx <= 36; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > 34 * 34) continue;
+            const int px = wheel.x + dx;
+            const int py = wheel.y + dy;
+            if (px < 0 || py < 0 || px >= 1280 || py >= 720) continue;
+            std::uint8_t* p = idle_with_wheel.row(py) + px * 3;
+            if (d2 <= 12 * 12) {
+                p[0] = 60;
+                p[1] = 70;
+                p[2] = 90;
+            } else {
+                p[0] = 220;
+                p[1] = 235;
+                p[2] = 240;
+            }
+        }
+    }
+    EXPECT_TRUE(TemplateHudProbe::has_tool_wheel_cream_badge(idle_with_wheel.view(), f.mapper));
+    EXPECT_FALSE(TemplateHudProbe::is_active_fishing_hud_signature(idle_with_wheel.view(), f.mapper));
+
+    detail::PondPopupGuardState st_idle{};
+    const auto ok_oc = detail::guard_pond_patrol_overlay(f.ctx, stick, idle_with_wheel.view(), st_idle);
+    EXPECT_EQ(ok_oc, detail::PondPopupGuardOutcome::Ok);
+    EXPECT_EQ(st_idle.hidden_hud_miss_streak, 0);
+}
+
 // 回归：guard_pond_patrol_overlay 必须复用跨帧会话级 DialogueService/OverlayGuard，
 // 连续 2 帧 Choice 对话在第 1 帧 ChoiceSettling 时不累加失败计数、第 2 帧稳定收敛点击选项，不得误报 OverlayBlocked。
 PETIT_TEST(PondOverlayGuardChoiceDialogueConvergesWithoutOverlayBlocked) {

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/bite_detector.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -266,6 +267,15 @@ bool has_pond_main_world_toolbar_ocr(TaskContext& ctx,
         return false;
     }
     if (is_map_overlay_frame(frame) || DialogueDetector::has_cream_bubble_body(frame, *ctx.mapper)) {
+        return false;
+    }
+    // 活跃垂钓态（鱼线仍在水中）左上手机与右上工具栏仍常驻可见、仅右侧工具轮隐藏；
+    // 必须禁止借右上角 OCR 放行，防止残留鱼线被误判为空闲主世界继续巡逻。
+    if (TemplateHudProbe::is_active_fishing_hud_signature(frame, *ctx.mapper)) {
+        return false;
+    }
+    if (ctx.bite != nullptr && ctx.bite->ready() &&
+        ctx.bite->detect(frame, *ctx.mapper).has_value()) {
         return false;
     }
     const Rect roi = detail::map_720(*ctx.mapper, 1040.0, 10.0, 235.0, 95.0).clamped(frame.width(), frame.height());
