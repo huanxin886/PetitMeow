@@ -485,26 +485,34 @@ internal class SessionStartPrecheckHelper(
                 val canQuickGrantOverlay = backend.isPrivileged &&
                     permissionGateway.serviceState.value == PrivilegedServiceState.Connected
                 if (!ensureOverlayPermission(canQuickGrant = canQuickGrantOverlay)) return
+            } else if (backend == RemoteBackend.ACCESSIBILITY) {
+                permissionGateway.refresh()
+            }
 
-                if (backend == RemoteBackend.ACCESSIBILITY) {
-                    val access = permissionGateway.state.value
-                    if (!access.accessibilityAvailable) {
-                        emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.msg_backend_accessibility_not_enabled)))
+            if (backend == RemoteBackend.ACCESSIBILITY) {
+                val access = permissionGateway.state.value
+                if (!access.accessibilityAvailable) {
+                    emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.msg_backend_accessibility_not_enabled)))
+                    if (surface == TaskSurface.InApp) {
                         emitEffect(SessionEffect.RequestSystemPermission(SystemPermission.Accessibility))
-                        return
                     }
-                    if (!access.accessibilityGranted) {
+                    return
+                }
+                if (!access.accessibilityGranted) {
+                    if (surface == TaskSurface.InApp) {
                         _pendingScreenCaptureStart.value = PendingScreenCaptureStart(
                             requestId = screenCaptureRequestSeq.incrementAndGet(),
                             acknowledged = acknowledged,
                             range = range,
                             bypassDeviceConfigWarning = true,
                         )
-                        emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.foreground_screen_capture_required)))
-                        return
                     }
+                    emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.foreground_screen_capture_required)))
+                    return
                 }
+            }
 
+            if (surface == TaskSurface.InApp) {
                 emitEffect(SessionEffect.ShowOverlay)
             }
 

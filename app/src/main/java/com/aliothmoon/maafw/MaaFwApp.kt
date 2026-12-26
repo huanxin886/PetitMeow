@@ -6,6 +6,7 @@ import android.app.Application
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
 import com.aliothmoon.maafw.ai.aiModule
 import com.aliothmoon.maafw.capability.OfflineOcrEngine
 import com.aliothmoon.maafw.capability.capabilityModule
@@ -538,6 +539,8 @@ class MaaFwApp : Application() {
                     }
                 },
                 stopForegroundServices = {
+                    // 应用退出时彻底释放待机保活的 MediaProjection，避免残留系统录屏图标与句柄
+                    runCatching { ScreenCaptureSession.stopCapture(clearConsent = true) }
                     McpControlBridgeService.stop(this)
                     BotForegroundHost.stop(this)
                     QqBotGatewayService.stop(this)

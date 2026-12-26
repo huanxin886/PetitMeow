@@ -107,9 +107,22 @@ class RunForegroundService : Service() {
         notificationFactory.ensureChannels()
         // 必须先 startForeground 再判终态：慢一步就是 ForegroundServiceDidNotStartInTimeException
         val initial = runnerPort.state.value
-        val terminal = AppShutdownCoordinator.isShuttingDown || !initial.phase.isBusy
-        if (!startAsForeground(buildNotification(initial, recorder.liveUpdateStatus.value, recorder.authoritativeSnapshot.value, forcePlain = terminal))) return
-        if (terminal) {
+        val handshake = hasPendingMediaProjectionHandshake()
+        val keepAlive = shouldKeepForegroundServiceAlive(
+            isShuttingDown = AppShutdownCoordinator.isShuttingDown,
+            runnerBusy = initial.phase.isBusy,
+            startupBackend = appSettings.startupBackend.value,
+            hasActiveMediaProjection = ScreenCaptureSession.hasActiveProjection(),
+            mediaProjectionHandshakeActive = handshake,
+            needsMediaProjectionFgs = ScreenCaptureSession.needsMediaProjectionFgs(),
+        )
+        val forcePlain = AppShutdownCoordinator.isShuttingDown || !initial.phase.isBusy
+        if (!startAsForeground(
+                buildNotification(initial, recorder.liveUpdateStatus.value, recorder.authoritativeSnapshot.value, forcePlain = forcePlain),
+                explicitMediaProjectionRequest = handshake,
+            )
+        ) return
+        if (!keepAlive) {
             stopNow()
             return
         }
@@ -119,13 +132,31 @@ class RunForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
         if (foregroundDenied) return START_NOT_STICKY
+        val explicitMp = intent?.getBooleanExtra(EXTRA_REQUIRE_MEDIA_PROJECTION, false) == true
+        if (explicitMp && ScreenCaptureSession.needsMediaProjectionFgs()) {
+            pendingMediaProjectionStartUntilMs =
+                SystemClock.elapsedRealtime() + MEDIA_PROJECTION_HANDSHAKE_GRACE_MS
+        }
         // 系统可能只走 onStartCommand；FGS 提升要在这里再保一次，哪怕是终态/残余认领也不能省掉 startForeground
         val snapshot = runnerPort.state.value
-        val terminal = AppShutdownCoordinator.isShuttingDown || !snapshot.phase.isBusy
-        if (!startAsForeground(buildNotification(snapshot, recorder.liveUpdateStatus.value, recorder.authoritativeSnapshot.value, forcePlain = terminal))) {
+        val handshake = explicitMp || hasPendingMediaProjectionHandshake()
+        val keepAlive = shouldKeepForegroundServiceAlive(
+            isShuttingDown = AppShutdownCoordinator.isShuttingDown,
+            runnerBusy = snapshot.phase.isBusy,
+            startupBackend = appSettings.startupBackend.value,
+            hasActiveMediaProjection = ScreenCaptureSession.hasActiveProjection(),
+            mediaProjectionHandshakeActive = handshake,
+            needsMediaProjectionFgs = ScreenCaptureSession.needsMediaProjectionFgs(),
+        )
+        val forcePlain = AppShutdownCoordinator.isShuttingDown || !snapshot.phase.isBusy
+        if (!startAsForeground(
+                buildNotification(snapshot, recorder.liveUpdateStatus.value, recorder.authoritativeSnapshot.value, forcePlain = forcePlain),
+                explicitMediaProjectionRequest = handshake,
+            )
+        ) {
             return START_NOT_STICKY
         }
-        if (terminal) {
+        if (!keepAlive) {
             stopNow()
         } else {
             observe()
@@ -232,7 +263,7 @@ class RunForegroundService : Service() {
 
     private suspend fun observeProgress() {
         var lastPostedPhase: RunnerPhase? = null
-        // 展示方式、样式、权威快照 revision 与闸门也算输入：设置变化或快照推进都立刻重发一帧
+        // 展示方式、样式、权威快照 revision、闸门以及无障碍投影存活态均作为输入：投影回收或切后端立刻退出待机 FGS
         combine(
             combine(
                 runnerPort.state,
@@ -242,24 +273,73 @@ class RunForegroundService : Service() {
             appSettings.liveBackend,
             islandReady,
             notificationFactory.styleChanges,
-        ) { runTriple, _, _, _ -> runTriple }.collectLatest { (state, status, authSnapshot) ->
-            if (!state.phase.isBusy) {
-                lastPostedPhase = null
-                stopNow()
-                return@collectLatest
+            combine(
+                appSettings.startupBackend,
+                ScreenCaptureSession.hasActiveProjection,
+            ) { backend, hasActiveProjection -> backend to hasActiveProjection },
+        ) { runTriple, _, _, _, backendProjection -> runTriple to backendProjection }
+            .collectLatest { (runTriple, backendProjection) ->
+                val (state, status, authSnapshot) = runTriple
+                val (backend, hasActiveProjection) = backendProjection
+                if (state.phase.isBusy || hasActiveProjection) {
+                    clearPendingMediaProjectionHandshake()
+                }
+                if (!state.phase.isBusy) {
+                    lastPostedPhase = null
+                    val remainingHandshakeMs =
+                        (pendingMediaProjectionStartUntilMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                    if (remainingHandshakeMs > 0L && ScreenCaptureSession.needsMediaProjectionFgs()) {
+                        // 无障碍启动握手窗内等待 RoutingRunnerPort 状态流异步同步，避免抢先 stopNow 导致 2000ms 超时
+                        delay(remainingHandshakeMs)
+                        val keepAfterHandshake = shouldKeepForegroundServiceAlive(
+                            isShuttingDown = AppShutdownCoordinator.isShuttingDown,
+                            runnerBusy = runnerPort.state.value.phase.isBusy,
+                            startupBackend = appSettings.startupBackend.value,
+                            hasActiveMediaProjection = ScreenCaptureSession.hasActiveProjection(),
+                        )
+                        if (!keepAfterHandshake) {
+                            stopNow()
+                        }
+                        return@collectLatest
+                    }
+                    if (shouldKeepForegroundServiceAlive(
+                            isShuttingDown = AppShutdownCoordinator.isShuttingDown,
+                            runnerBusy = false,
+                            startupBackend = backend,
+                            hasActiveMediaProjection = hasActiveProjection,
+                        )
+                    ) {
+                        // Android 14+ 停止 mediaProjection FGS 会被系统立即吊销投影令牌：
+                        // 无障碍持有活跃投影期间维持低噪标准通知待机保活（卸载急停与超级岛闸门），系统回收/切后端即刻退出。
+                        detachSafetyGuards()
+                        releaseIslandGate()
+                        notify(buildNotification(state, status, authSnapshot, forcePlain = true))
+                        return@collectLatest
+                    }
+                    stopNow()
+                    return@collectLatest
+                }
+                syncEmergencyStopGuard(appSettings.volumeKeyEmergencyStop.value)
+                val now = SystemClock.elapsedRealtime()
+                val wait = MIN_UPDATE_INTERVAL_MS - (now - lastUpdateAt)
+                if (wait > 0 && state.phase == lastPostedPhase) delay(wait)
+                if (!runnerPort.state.value.phase.isBusy) {
+                    lastPostedPhase = null
+                    if (!shouldKeepForegroundServiceAlive(
+                            isShuttingDown = AppShutdownCoordinator.isShuttingDown,
+                            runnerBusy = false,
+                            startupBackend = appSettings.startupBackend.value,
+                            hasActiveMediaProjection = ScreenCaptureSession.hasActiveProjection(),
+                        )
+                    ) {
+                        stopNow()
+                    }
+                    return@collectLatest
+                }
+                lastUpdateAt = SystemClock.elapsedRealtime()
+                lastPostedPhase = state.phase
+                notify(buildNotification(state, status, authSnapshot))
             }
-            val now = SystemClock.elapsedRealtime()
-            val wait = MIN_UPDATE_INTERVAL_MS - (now - lastUpdateAt)
-            if (wait > 0 && state.phase == lastPostedPhase) delay(wait)
-            if (!runnerPort.state.value.phase.isBusy) {
-                lastPostedPhase = null
-                stopNow()
-                return@collectLatest
-            }
-            lastUpdateAt = SystemClock.elapsedRealtime()
-            lastPostedPhase = state.phase
-            notify(buildNotification(state, status, authSnapshot))
-        }
     }
 
     /**
@@ -315,6 +395,7 @@ class RunForegroundService : Service() {
         observeJob?.cancel()
         observeJob = null
         if (activeInstance.get() === this) {
+            clearPendingMediaProjectionHandshake()
             detachSafetyGuards()
             isMediaProjectionActive = false
             clearProgressNotification()
@@ -367,10 +448,15 @@ class RunForegroundService : Service() {
     }
 
     /** 被拒时停服务，onDestroy 撤掉已发出的进度通知；任务本身仍在提权进程继续 */
-    private fun startAsForeground(notification: Notification): Boolean {
-        val wantMediaProjection =
-            appSettings.startupBackend.value == RemoteBackend.ACCESSIBILITY &&
-                ScreenCaptureSession.needsMediaProjectionFgs()
+    private fun startAsForeground(
+        notification: Notification,
+        explicitMediaProjectionRequest: Boolean = false,
+    ): Boolean {
+        val wantMediaProjection = shouldIncludeMediaProjectionFgs(
+            startupBackend = appSettings.startupBackend.value,
+            needsMediaProjectionFgs = ScreenCaptureSession.needsMediaProjectionFgs(),
+            explicitMediaProjectionRequest = explicitMediaProjectionRequest,
+        )
         try {
             SpecialUseFgsGate.startForeground(
                 service = this,
@@ -444,11 +530,24 @@ class RunForegroundService : Service() {
 
         private const val FOCUS_CHANNEL_ID = "run_focus"
         private const val SAFETY_CHANNEL_ID = "run_safety"
+        private const val EXTRA_REQUIRE_MEDIA_PROJECTION = "extra_require_media_projection"
+        internal const val MEDIA_PROJECTION_HANDSHAKE_GRACE_MS = 3_000L
 
         /** 当前 FGS 是否已按 FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION 激活（兼容 Android 14–16） */
         @Volatile
         var isMediaProjectionActive: Boolean = false
             private set
+
+        @Volatile
+        private var pendingMediaProjectionStartUntilMs: Long = 0L
+
+        internal fun clearPendingMediaProjectionHandshake() {
+            pendingMediaProjectionStartUntilMs = 0L
+        }
+
+        internal fun hasPendingMediaProjectionHandshake(
+            nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+        ): Boolean = pendingMediaProjectionStartUntilMs > nowElapsedMs
 
         private val activeInstance = AtomicReference<RunForegroundService?>(null)
 
@@ -505,7 +604,7 @@ class RunForegroundService : Service() {
                 .onFailure { Timber.w(it, "RunForegroundService: orphan FGS reclaim start failed") }
         }
 
-        fun start(context: Context) {
+        fun start(context: Context, requireMediaProjection: Boolean = false) {
             if (AppShutdownCoordinator.isShuttingDown) {
                 Timber.i("RunForegroundService: skipping FGS start during app shutdown")
                 return
@@ -514,9 +613,23 @@ class RunForegroundService : Service() {
                 Timber.w("RunForegroundService: specialUse appop denied, skip FGS start")
                 return
             }
+            if (requireMediaProjection) {
+                pendingMediaProjectionStartUntilMs =
+                    SystemClock.elapsedRealtime() + MEDIA_PROJECTION_HANDSHAKE_GRACE_MS
+            }
+            val intent = Intent(context, RunForegroundService::class.java).apply {
+                if (requireMediaProjection) {
+                    putExtra(EXTRA_REQUIRE_MEDIA_PROJECTION, true)
+                }
+            }
             runCatching {
-                context.startForegroundService(Intent(context, RunForegroundService::class.java))
-            }.onFailure { Timber.w(it, "Failed to start foreground service") }
+                context.startForegroundService(intent)
+            }.onFailure {
+                if (requireMediaProjection) {
+                    clearPendingMediaProjectionHandshake()
+                }
+                Timber.w(it, "Failed to start foreground service")
+            }
         }
 
         /** 仅由 [AppShutdownCoordinator] 在进程退出前兜底撤除运行前台服务。 */
@@ -526,6 +639,39 @@ class RunForegroundService : Service() {
             }.onFailure { Timber.w(it, "Failed to stop foreground service") }
         }
     }
+}
+
+/**
+ * 判定 [RunForegroundService] 启动/刷新时是否应声明 `FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION`：
+ * 只要 [ScreenCaptureSession.needsMediaProjectionFgs] 为真，且当前配置为无障碍后端或由无障碍执行器显式发起启动握手，
+ * 即必须包含 `mediaProjection` 类型，防止 `startupBackend` 瞬时差异导致 2000ms 就绪超时。
+ */
+internal fun shouldIncludeMediaProjectionFgs(
+    startupBackend: RemoteBackend,
+    needsMediaProjectionFgs: Boolean,
+    explicitMediaProjectionRequest: Boolean,
+): Boolean = needsMediaProjectionFgs &&
+    (startupBackend == RemoteBackend.ACCESSIBILITY || explicitMediaProjectionRequest)
+
+/**
+ * 判定 [RunForegroundService] 是否应继续保持前台存活：
+ * - 应用停机时一律退出；
+ * - 任务运行中保持存活；
+ * - 无障碍启动握手窗内且已具备录屏授权时短暂保活，防止状态流异步同步前误杀 FGS；
+ * - 无障碍模式且持有活跃 `MediaProjection` 实例时保持低噪待机，防止 Android 14+ 因撤除 FGS 立即吊销单次投影令牌。
+ */
+internal fun shouldKeepForegroundServiceAlive(
+    isShuttingDown: Boolean,
+    runnerBusy: Boolean,
+    startupBackend: RemoteBackend,
+    hasActiveMediaProjection: Boolean,
+    mediaProjectionHandshakeActive: Boolean = false,
+    needsMediaProjectionFgs: Boolean = hasActiveMediaProjection,
+): Boolean {
+    if (isShuttingDown) return false
+    if (runnerBusy) return true
+    if (mediaProjectionHandshakeActive && needsMediaProjectionFgs) return true
+    return startupBackend == RemoteBackend.ACCESSIBILITY && hasActiveMediaProjection
 }
 
 /**

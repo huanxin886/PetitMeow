@@ -33,7 +33,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.runner.RunLogSnapshot
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.isBusy
@@ -125,6 +127,44 @@ fun OverlayPanel(
                                     onClear = { onIntent(SessionIntent.ClearRunLog) },
                                 )
                             }
+                        }
+                    }
+                }
+                // 无障碍模式下若系统回收了 MediaProjection 导致授权失效，直接给出可一键回应用重授的清晰提示，避免点击开始无声受阻
+                if (state.remoteAccess.configuredBackend == RemoteBackend.ACCESSIBILITY &&
+                    !state.remoteAccess.accessibilityGranted &&
+                    !phase.isBusy
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .maaClickable(onClick = onBackToApp),
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    horizontal = MaaDesignTokens.Spacing.sm,
+                                    vertical = MaaDesignTokens.Spacing.xs,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.foreground_screen_capture_required),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = stringResource(R.string.overlay_back_to_app),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }

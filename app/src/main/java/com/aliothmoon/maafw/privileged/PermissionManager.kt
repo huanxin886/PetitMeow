@@ -6,6 +6,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
 import com.aliothmoon.maafw.constant.PrivilegedGrant
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.i18n.uiTextFromFramework
@@ -191,7 +192,11 @@ class PermissionManager internal constructor(
         }
         // drop(1)：首值是启动时的当前后端，不该被当成"用户切了后端"而去解绑
         scope.launch {
-            appSettings.startupBackend.drop(1).distinctUntilChanged().collect {
+            appSettings.startupBackend.drop(1).distinctUntilChanged().collect { backend ->
+                if (backend != RemoteBackend.ACCESSIBILITY) {
+                    // 离开无障碍后端时彻底释放待机保活的 MediaProjection，使 RunForegroundService 同步退出
+                    ScreenCaptureSession.stopCapture(clearConsent = true)
+                }
                 resetBindDispatchGuard()
                 // 绑定是按后端建的，换了后端不断开会连着错的特权进程
                 servicePort.unbind()

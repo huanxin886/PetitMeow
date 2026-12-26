@@ -8,12 +8,16 @@ import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.maa.MaaFrameworkLibrary
 import com.aliothmoon.maafw.maa.MaaStatus
+import com.aliothmoon.maafw.maa.PetitInProcAgentLibrary
+import com.aliothmoon.maafw.maa.PetitInProcAgentSession
 import com.aliothmoon.maafw.project.PiInstaller
 import com.sun.jna.Pointer
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -289,4 +293,96 @@ class LocalAccessibilityRunnerPortWatchdogTest {
         assertTrue(taskResultsOut.isEmpty())
         assertTrue(postStopCount.get() >= 1)
     }
+
+    @Test
+    fun `abortUnresponsive wakes stuck worker with requestStop and PostStop and awaits lease drain or stale reclaim`() =
+        runBlocking {
+            val port = newPort()
+            val postStopCalls = AtomicInteger(0)
+            val requestStopCalls = AtomicInteger(0)
+            val dummyTasker = Pointer(0x4004L)
+            val lib = mockk<MaaFrameworkLibrary>(relaxed = true) {
+                every { MaaTaskerPostStop(dummyTasker) } answers {
+                    postStopCalls.incrementAndGet().toLong()
+                }
+            }
+            port.libraryProvider = { lib }
+
+            val fakeInProcLib = object : PetitInProcAgentLibrary {
+                override fun petit_agent_inproc_register(
+                    maaResource: Pointer,
+                    workingDir: String,
+                    envJson: String?,
+                    logCb: PetitInProcAgentLibrary.PetitAgentLogCallback?,
+                    userData: Pointer?,
+                ): Pointer = Pointer(0x4444L)
+                override fun petit_agent_inproc_unregister(handle: Pointer) = Unit
+                override fun petit_agent_inproc_request_stop(handle: Pointer) {
+                    requestStopCalls.incrementAndGet()
+                }
+                override fun petit_agent_inproc_reset_stop(handle: Pointer) = Unit
+                override fun petit_agent_inproc_update_run_env(handle: Pointer, envJson: String?) = Unit
+                override fun petit_agent_inproc_action_count(): Int = 50
+                override fun petit_agent_inproc_set_audio_active(active: Int) = Unit
+                override fun petit_agent_inproc_feed_audio_pcm16(samples: ShortArray, sampleCount: Int, sampleRateHz: Int) = Unit
+                override fun petit_agent_inproc_set_audio_demand_callback(
+                    cb: PetitInProcAgentLibrary.PetitAgentAudioDemandCallback?,
+                    userData: Pointer?,
+                ) = Unit
+                override fun petit_agent_inproc_disarm_knock_audio() = Unit
+                override fun petit_agent_inproc_is_knock_audio_armed(): Int = 0
+            }
+            val inProc = PetitInProcAgentSession.register(
+                lib = fakeInProcLib,
+                resource = Pointer(0x4005L),
+                workingDir = "/tmp/pi",
+                piEnv = emptyMap(),
+                onOutputLine = { _, _ -> },
+                audioCaptureFactory = { null },
+                runAudioToggleAsync = { it() },
+            )!!
+
+            // 场景 1：abortUnresponsive 主动唤醒旧 worker，下一轮等待旧 worker 在有限时间内释放租约后顺利放行
+            var nowMs = 1_000L
+            port.clockMs = { nowMs }
+            port.nativeLeaseDrainTimeoutMs = 1_500L
+            port.staleLeaseReclaimTimeoutMs = 5_000L
+
+            val runA = port.tryAcquireRun(samplePlan(), "exec-drain-A")!!
+            runA.attachTasker(dummyTasker)
+            runA.inProcAgents = listOf(inProc)
+            assertTrue(port.abortUnresponsive(runA))
+            assertEquals("abortUnresponsive 必须主动发送 inProc requestStop", 1, requestStopCalls.get())
+            assertEquals("abortUnresponsive 必须主动发送 MaaTaskerPostStop", 1, postStopCalls.get())
+            assertSame(runA, port.nativeLeaseHolderForTest())
+
+            val releaser = launch(Dispatchers.Default) {
+                delay(60L)
+                port.finalizeWorkerRun(runA, ExecutionResult.Completed(emptyList())) {
+                    inProc.close()
+                }
+            }
+            assertTrue(
+                "下一轮 start 等待旧 worker 释放租约后应放行而非瞬间拒单",
+                port.awaitLingeringNativeLeaseIfNeeded("exec-drain-B"),
+            )
+            releaser.join()
+            assertNull(port.nativeLeaseHolderForTest())
+
+            // 场景 2：旧 worker 彻底卡死不退出 -> 超过 staleLeaseReclaimTimeoutMs 后自动回收陈旧租约，避免永久拒单
+            port.nativeLeaseDrainTimeoutMs = 200L
+            port.staleLeaseReclaimTimeoutMs = 100L
+            val runC = port.tryAcquireRun(samplePlan(), "exec-wedged-C")!!
+            assertTrue(port.abortUnresponsive(runC))
+            assertSame(runC, port.nativeLeaseHolderForTest())
+            nowMs += 150L
+            assertTrue(
+                "超过陈旧租约回收阈值后必须自动放行下一轮",
+                port.awaitLingeringNativeLeaseIfNeeded("exec-recovered-D"),
+            )
+            assertNull(port.nativeLeaseHolderForTest())
+            val runD = port.tryAcquireRun(samplePlan(), "exec-recovered-D")
+            assertNotNull(runD)
+            port.finalizeWorkerRun(runD!!, ExecutionResult.Completed(emptyList())) {}
+        }
 }

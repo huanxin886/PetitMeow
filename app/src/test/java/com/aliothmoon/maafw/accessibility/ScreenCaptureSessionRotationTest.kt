@@ -292,4 +292,194 @@ class ScreenCaptureSessionRotationTest {
         assertTrue("thread.quitSafely() must be invoked", threadQuit >= 1)
         assertTrue("newReader.close() must be invoked", newReaderClosed >= 1)
     }
+
+    @Test
+    fun `stopCapture clearConsent=false 保留活跃 MediaProjection 与唯一 VirtualDisplay，下轮免二次令牌原地恢复采集`() {
+        var createVdCalls = 0
+        var projectionStopped = 0
+        var displayReleased = 0
+        var threadQuit = 0
+        val resizeCalls = mutableListOf<Triple<Int, Int, Int>>()
+        var setSurfaceTotalCalls = 0
+        var detachSurfaceCalls = 0
+        var closedReaders = 0
+
+        val projection = object : ScreenCaptureSession.CaptureProjectionHandle {
+            override val rawProjection: MediaProjection? = null
+            override fun createVirtualDisplay(
+                width: Int,
+                height: Int,
+                densityDpi: Int,
+                surface: Surface?,
+                handler: Handler?,
+            ): ScreenCaptureSession.CaptureDisplayHandle? {
+                createVdCalls++
+                return null
+            }
+
+            override fun unregisterAndStop(callback: MediaProjection.Callback) {
+                projectionStopped++
+            }
+        }
+        val display = object : ScreenCaptureSession.CaptureDisplayHandle {
+            override fun release() {
+                displayReleased++
+            }
+
+            override fun resize(width: Int, height: Int, densityDpi: Int): Boolean {
+                resizeCalls += Triple(width, height, densityDpi)
+                return true
+            }
+
+            override fun setSurface(surface: Surface?): Boolean {
+                setSurfaceTotalCalls++
+                if (surface == null) detachSurfaceCalls++
+                return true
+            }
+        }
+        fun fakeReader(): ScreenCaptureSession.CaptureReaderHandle = object : ScreenCaptureSession.CaptureReaderHandle {
+            override val surface: Surface? = null
+            override fun clearListener() = Unit
+            override fun setListener(handler: Handler?, onAvailable: () -> Unit) = Unit
+            override fun close() {
+                closedReaders++
+            }
+        }
+        val thread = object : ScreenCaptureSession.CaptureThreadHandle {
+            override fun quitSafely() {
+                threadQuit++
+            }
+        }
+        val appContext = ContextWrapper(null)
+
+        ScreenCaptureSession.captureReaderFactory = { _, _, _, _ -> fakeReader() }
+        ScreenCaptureSession.installActiveHandlesForTest(
+            projection = projection,
+            display = display,
+            reader = fakeReader(),
+            thread = thread,
+            width = 1080,
+            height = 2400,
+        )
+
+        // 1. 单轮任务结束调用 stopCapture(clearConsent = false)：仅解绑 Surface 与关闭旧 ImageReader，保留投影与权限
+        ScreenCaptureSession.stopCapture(clearConsent = false)
+        assertFalse(ScreenCaptureSession.capturing.value)
+        assertTrue("stopCapture(clearConsent=false) 必须保持 hasPermission=true", ScreenCaptureSession.hasPermission())
+        assertTrue("stopCapture(clearConsent=false) 必须保持 hasConsent=true", ScreenCaptureSession.hasConsent.value)
+        assertTrue("stopCapture(clearConsent=false) 必须保持 hasActiveProjection=true", ScreenCaptureSession.hasActiveProjection.value)
+        assertEquals(0, projectionStopped)
+        assertEquals(0, displayReleased)
+        assertEquals(0, threadQuit)
+        assertEquals(1, closedReaders)
+        assertTrue("暂停时应通过 setSurface(null) 解绑输出", detachSurfaceCalls >= 1)
+
+        // 2. 下轮免二次授权直接恢复同尺寸采集：绝不二次调用 createVirtualDisplay（Android 14+ 铁律）
+        val surfaceCallsBeforeResume = setSurfaceTotalCalls
+        assertTrue(ScreenCaptureSession.startCaptureWithMetrics(appContext, 1080, 2400, 420))
+        assertTrue(ScreenCaptureSession.capturing.value)
+        assertTrue(ScreenCaptureSession.hasPermission())
+        assertEquals(0, createVdCalls)
+        assertTrue("恢复采集必须调用 setSurface 绑定新 reader", setSurfaceTotalCalls > surfaceCallsBeforeResume)
+        assertTrue("同尺寸原地恢复不应无谓 resize", resizeCalls.isEmpty())
+
+        // 3. 再次暂停后以横屏尺寸恢复：原地 resize + setSurface，依旧零次二次 createVirtualDisplay
+        ScreenCaptureSession.stopCapture(clearConsent = false)
+        assertTrue(ScreenCaptureSession.startCaptureWithMetrics(appContext, 2400, 1080, 420))
+        assertTrue(ScreenCaptureSession.capturing.value)
+        assertEquals(0, createVdCalls)
+        assertEquals(listOf(Triple(2400, 1080, 420)), resizeCalls)
+
+        // 4. 显式 clearConsent = true 才真正停止 MediaProjection 并释放 VirtualDisplay 与线程
+        ScreenCaptureSession.stopCapture(clearConsent = true)
+        assertFalse(ScreenCaptureSession.capturing.value)
+        assertFalse(ScreenCaptureSession.hasPermission())
+        assertFalse(ScreenCaptureSession.hasConsent.value)
+        assertFalse(ScreenCaptureSession.hasActiveProjection.value)
+        assertEquals(1, projectionStopped)
+        assertEquals(1, displayReleased)
+        assertEquals(1, threadQuit)
+    }
+
+    @Test
+    fun `系统 MediaProjection onStop 与恢复时 SecurityException 均彻底释放投影并清空授权`() {
+        var projectionStopped = 0
+        var displayReleased = 0
+        var threadQuit = 0
+        val projection = object : ScreenCaptureSession.CaptureProjectionHandle {
+            override val rawProjection: MediaProjection? = null
+            override fun createVirtualDisplay(
+                width: Int,
+                height: Int,
+                densityDpi: Int,
+                surface: Surface?,
+                handler: Handler?,
+            ): ScreenCaptureSession.CaptureDisplayHandle? = null
+
+            override fun unregisterAndStop(callback: MediaProjection.Callback) {
+                projectionStopped++
+            }
+        }
+        var failNextSetSurface = false
+        val display = object : ScreenCaptureSession.CaptureDisplayHandle {
+            override fun release() {
+                displayReleased++
+            }
+
+            override fun resize(width: Int, height: Int, densityDpi: Int): Boolean = true
+
+            override fun setSurface(surface: Surface?): Boolean {
+                if (failNextSetSurface) throw SecurityException("MediaProjection revoked by system")
+                return true
+            }
+        }
+        fun fakeReader(): ScreenCaptureSession.CaptureReaderHandle = object : ScreenCaptureSession.CaptureReaderHandle {
+            override val surface: Surface? = null
+            override fun clearListener() = Unit
+            override fun setListener(handler: Handler?, onAvailable: () -> Unit) = Unit
+            override fun close() = Unit
+        }
+        val thread = object : ScreenCaptureSession.CaptureThreadHandle {
+            override fun quitSafely() {
+                threadQuit++
+            }
+        }
+        val appContext = ContextWrapper(null)
+        ScreenCaptureSession.captureReaderFactory = { _, _, _, _ -> fakeReader() }
+
+        // 场景 A：系统回调 MediaProjection.Callback.onStop()
+        ScreenCaptureSession.installActiveHandlesForTest(
+            projection = projection,
+            display = display,
+            reader = fakeReader(),
+            thread = thread,
+            width = 1080,
+            height = 2400,
+        )
+        ScreenCaptureSession.simulateSystemProjectionStopForTest()
+        assertFalse(ScreenCaptureSession.hasPermission())
+        assertFalse(ScreenCaptureSession.hasConsent.value)
+        assertFalse(ScreenCaptureSession.hasActiveProjection.value)
+        assertEquals(1, projectionStopped)
+        assertEquals(1, displayReleased)
+        assertEquals(1, threadQuit)
+
+        // 场景 B：暂停后系统回收导致恢复时 setSurface 抛 SecurityException -> 必须完整清理并清除授权态
+        ScreenCaptureSession.installActiveHandlesForTest(
+            projection = projection,
+            display = display,
+            reader = fakeReader(),
+            thread = thread,
+            width = 1080,
+            height = 2400,
+        )
+        ScreenCaptureSession.stopCapture(clearConsent = false)
+        assertTrue(ScreenCaptureSession.hasPermission())
+        failNextSetSurface = true
+        assertFalse(ScreenCaptureSession.startCaptureWithMetrics(appContext, 1080, 2400, 420))
+        assertFalse(ScreenCaptureSession.hasPermission())
+        assertFalse(ScreenCaptureSession.hasConsent.value)
+        assertFalse(ScreenCaptureSession.hasActiveProjection.value)
+        assertEquals(2, projectionStopped)
+    }
 }

@@ -78,6 +78,15 @@ object ScreenCaptureSession {
 
     internal interface CaptureDisplayHandle {
         fun release()
+
+        /**
+         * Android 14+ 禁止对同一 MediaProjection 二次调用 createVirtualDisplay：
+         * 真实 VirtualDisplay 通过 resize + setSurface 原地复用唯一实例；
+         * 返回 false 仅表示测试桩未实现原地能力，走旧释放重建分支。
+         */
+        fun resize(width: Int, height: Int, densityDpi: Int): Boolean = false
+
+        fun setSurface(surface: Surface?): Boolean = false
     }
 
     internal interface CaptureReaderHandle {
@@ -152,11 +161,15 @@ object ScreenCaptureSession {
     private var captureHandler: Handler? = null
     private var captureWidth: Int = 0
     private var captureHeight: Int = 0
+    private var captureDensityDpi: Int = 0
     private var rotationWatcher: DisplayRotationWatcher? = null
     private var hasCaptureRunner: Boolean = false
 
     private val _hasConsent = MutableStateFlow(false)
     val hasConsent: StateFlow<Boolean> = _hasConsent.asStateFlow()
+
+    private val _hasActiveProjection = MutableStateFlow(false)
+    val hasActiveProjection: StateFlow<Boolean> = _hasActiveProjection.asStateFlow()
 
     private val _capturing = MutableStateFlow(false)
     val capturing: StateFlow<Boolean> = _capturing.asStateFlow()
@@ -191,6 +204,9 @@ object ScreenCaptureSession {
         mediaProjection != null || pendingConsent.get() != null
     }
 
+    /** 当前是否已持有活跃的 MediaProjection 实例（供 FGS 待机保活，防止 Android 14+ 停 FGS 吊销令牌） */
+    fun hasActiveProjection(): Boolean = synchronized(lock) { mediaProjection != null }
+
     /** 是否需要在 RunForegroundService 启动时声明 FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION */
     fun needsMediaProjectionFgs(): Boolean = hasPermission()
 
@@ -218,8 +234,16 @@ object ScreenCaptureSession {
         densityDpi: Int,
     ): Boolean {
         synchronized(lock) {
-            if (mediaProjection != null && virtualDisplay != null && imageReader != null) {
-                if (captureWidth == width && captureHeight == height) {
+            if (mediaProjection != null) {
+                if (virtualDisplay != null &&
+                    imageReader != null &&
+                    captureWidth == width &&
+                    captureHeight == height &&
+                    (captureDensityDpi == 0 || captureDensityDpi == densityDpi)
+                ) {
+                    _capturing.value = true
+                    _hasConsent.value = true
+                    _hasActiveProjection.value = true
                     captureHandler?.let { handler ->
                         if (rotationWatcher == null) {
                             attachRotationWatcherLocked(appContext, handler)
@@ -227,15 +251,18 @@ object ScreenCaptureSession {
                     }
                     return true
                 }
+                // 复用已授权的活跃 MediaProjection（含单轮停采后恢复与屏幕旋转尺寸变更），免 Android 14+ 二次令牌
                 rebuildVirtualDisplayLocked(width, height, densityDpi)
-                val ok = virtualDisplay != null
+                val ok = virtualDisplay != null && imageReader != null
                 if (ok) {
                     _capturing.value = true
+                    _hasConsent.value = true
+                    _hasActiveProjection.value = true
                     if (rotationWatcher == null) {
                         captureHandler?.let { attachRotationWatcherLocked(appContext, it) }
                     }
                 } else {
-                    // 重建失败与首启失败走同一套完整清理，释放 MediaProjection、旋转监听与旧帧状态
+                    // 恢复/重建失败与首启失败走同一套完整清理，释放 MediaProjection、旋转监听与旧帧状态
                     releaseLocked(clearConsent = true)
                 }
                 return ok
@@ -244,6 +271,7 @@ object ScreenCaptureSession {
             val token = pendingConsent.getAndSet(null)
             if (token == null) {
                 _hasConsent.value = false
+                _hasActiveProjection.value = false
                 Timber.w("startCapture called without MediaProjection consent token")
                 return false
             }
@@ -255,6 +283,7 @@ object ScreenCaptureSession {
                 Timber.e(it, "getMediaProjection failed (ensure mediaProjection FGS is active)")
             }.getOrNull() ?: run {
                 _hasConsent.value = false
+                _hasActiveProjection.value = false
                 return false
             }
 
@@ -267,9 +296,10 @@ object ScreenCaptureSession {
             projection.registerCallback(projectionCallback, handler)
 
             rebuildVirtualDisplayLocked(width, height, densityDpi)
-            val ok = virtualDisplay != null
+            val ok = virtualDisplay != null && imageReader != null
             _capturing.value = ok
             _hasConsent.value = ok
+            _hasActiveProjection.value = ok
             if (ok) {
                 attachRotationWatcherLocked(appContext, handler)
             } else {
@@ -285,12 +315,14 @@ object ScreenCaptureSession {
             lastFrameAtMs = NO_FRAME_TIMESTAMP
             captureGeneration.incrementAndGet()
         }
-        // 必须先清 native 惰性指针并关闭已持有的 Image，再关闭旧 ImageReader，防止 UAF 与缓冲池句柄泄漏
+        // 必须先清 native 惰性指针并关闭已持有的 Image，再切换/关闭旧 ImageReader，防止 UAF 与缓冲池句柄泄漏
         clearHeldNativeImage()
-        virtualDisplay?.release()
-        virtualDisplay = null
+        val existingDisplay = virtualDisplay
+        if (existingDisplay != null && imageReader != null) {
+            runCatching { existingDisplay.setSurface(null) }
+        }
         runCatching { imageReader?.clearListener() }
-        imageReader?.close()
+        runCatching { imageReader?.close() }
         imageReader = null
 
         val projection = mediaProjection ?: return
@@ -306,6 +338,51 @@ object ScreenCaptureSession {
             Timber.e(it, "ImageReader.newInstance failed (%dx%d)", width, height)
         }.getOrNull() ?: return
         reader.setListener(handler) {}
+
+        if (existingDisplay != null) {
+            val needsResize = captureWidth != width ||
+                captureHeight != height ||
+                (captureDensityDpi != 0 && captureDensityDpi != densityDpi)
+            var inPlaceSupported = true
+            val inPlaceOk = try {
+                val resized = if (needsResize) existingDisplay.resize(width, height, densityDpi) else true
+                if (!resized) {
+                    inPlaceSupported = false
+                    false
+                } else {
+                    val attached = existingDisplay.setSurface(reader.surface)
+                    if (!attached) {
+                        inPlaceSupported = false
+                        false
+                    } else {
+                        true
+                    }
+                }
+            } catch (t: Throwable) {
+                Timber.e(t, "VirtualDisplay in-place resize/setSurface failed (%dx%d)", width, height)
+                false
+            }
+            if (inPlaceOk) {
+                imageReader = reader
+                captureWidth = width
+                captureHeight = height
+                captureDensityDpi = densityDpi
+                Timber.i("ScreenCaptureSession resumed/resized in-place: %dx%d dpi=%d", width, height, densityDpi)
+                return
+            }
+            if (inPlaceSupported) {
+                // 真机 VirtualDisplay 抛异常（如投影已被系统回收）：严禁对同一投影二次 createVirtualDisplay，交由外层完整清理
+                runCatching { reader.clearListener() }
+                runCatching { reader.close() }
+                runCatching { existingDisplay.release() }
+                virtualDisplay = null
+                return
+            }
+            // 测试桩未实现 resize/setSurface（返回 false）时回退释放重建路径
+            runCatching { existingDisplay.release() }
+            virtualDisplay = null
+        }
+
         val display = runCatching {
             projection.createVirtualDisplay(width, height, densityDpi, reader.surface, handler)
         }.onFailure {
@@ -317,6 +394,7 @@ object ScreenCaptureSession {
             virtualDisplay = display
             captureWidth = width
             captureHeight = height
+            captureDensityDpi = densityDpi
             Timber.i("ScreenCaptureSession started: %dx%d dpi=%d", width, height, densityDpi)
         } else {
             runCatching { reader.clearListener() }
@@ -369,7 +447,7 @@ object ScreenCaptureSession {
                 densityDpi,
             )
             rebuildVirtualDisplayLocked(width, height, densityDpi)
-            if (virtualDisplay == null) {
+            if (virtualDisplay == null || imageReader == null) {
                 // 旋转重建失败必须彻底释放旧会话并停止旋转监听，避免残留有效权限假象或悬空监听
                 releaseLocked(clearConsent = true)
             }
@@ -472,7 +550,12 @@ object ScreenCaptureSession {
         }
     }
 
-    /** 释放 VirtualDisplay、ImageReader 与 MediaProjection；严格避免句柄泄漏 */
+    /**
+     * 暂停或彻底释放截屏会话：
+     * - `clearConsent = false`（单轮任务结束/用户点击停止）：仅解绑输出 Surface、关闭 ImageReader 并暂停推帧，
+     *   保留活跃的 [MediaProjection]（及 Android 14+ 唯一 [VirtualDisplay]）与授权态，下轮启动免二次授权；
+     * - `clearConsent = true`（系统 `onStop()` 回收、切换非无障碍后端或 App 退出）：彻底 `mediaProjection.stop()` 并清空授权。
+     */
     fun stopCapture(clearConsent: Boolean = false) {
         synchronized(lock) {
             releaseLocked(clearConsent)
@@ -491,6 +574,38 @@ object ScreenCaptureSession {
         // 再注销 DisplayListener 并取消防抖回调，杜绝 stopCapture 后迟到旋转重建与监听器泄漏
         runCatching { rotationWatcher?.stop() }
         rotationWatcher = null
+
+        val keepProjection = !clearConsent && mediaProjection != null
+        if (keepProjection) {
+            var pauseFailed = false
+            val currentDisplay = virtualDisplay
+            if (currentDisplay != null) {
+                val detached = try {
+                    currentDisplay.setSurface(null)
+                } catch (t: Throwable) {
+                    Timber.w(t, "ScreenCaptureSession: setSurface(null) failed on pause; tearing down projection")
+                    pauseFailed = true
+                    false
+                }
+                if (!detached && !pauseFailed) {
+                    runCatching { currentDisplay.release() }
+                    virtualDisplay = null
+                    captureWidth = 0
+                    captureHeight = 0
+                    captureDensityDpi = 0
+                }
+            }
+            runCatching { imageReader?.clearListener() }
+            runCatching { imageReader?.close() }
+            imageReader = null
+            if (!pauseFailed) {
+                _capturing.value = false
+                _hasActiveProjection.value = true
+                _hasConsent.value = true
+                return
+            }
+        }
+
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { imageReader?.clearListener() }
@@ -504,10 +619,12 @@ object ScreenCaptureSession {
         hasCaptureRunner = false
         captureWidth = 0
         captureHeight = 0
+        captureDensityDpi = 0
         if (clearConsent) {
             pendingConsent.set(null)
         }
         _capturing.value = false
+        _hasActiveProjection.value = false
         _hasConsent.value = pendingConsent.get() != null
     }
 
@@ -578,13 +695,28 @@ object ScreenCaptureSession {
             rotationWatcher = watcher
             captureWidth = width
             captureHeight = height
+            captureDensityDpi = 0
             _capturing.value = true
+            _hasActiveProjection.value = true
             _hasConsent.value = true
         }
     }
 
+    internal fun simulateSystemProjectionStopForTest() {
+        projectionCallback.onStop()
+    }
+
     private fun wrapDisplay(display: VirtualDisplay): CaptureDisplayHandle = object : CaptureDisplayHandle {
         override fun release() = display.release()
+        override fun resize(width: Int, height: Int, densityDpi: Int): Boolean {
+            display.resize(width, height, densityDpi)
+            return true
+        }
+
+        override fun setSurface(surface: Surface?): Boolean {
+            display.setSurface(surface)
+            return true
+        }
     }
 
     private fun wrapImageReader(reader: ImageReader, sessionGen: Long): CaptureReaderHandle =

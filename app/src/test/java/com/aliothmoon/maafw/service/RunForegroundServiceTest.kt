@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.service
 import android.app.Notification
 import android.content.Context
 import android.service.notification.StatusBarNotification
+import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.runner.RunnerPhase
 import io.mockk.every
 import io.mockk.mockk
@@ -94,5 +95,88 @@ class RunForegroundServiceTest {
             RunForegroundService.handleDestroyInstance(oldService) {}
             RunForegroundService.handleDestroyInstance(newService) {}
         }
+    }
+
+    @Test
+    fun `shouldIncludeMediaProjectionFgs honors accessibility backend or explicit request when capture permission is held`() {
+        assertTrue(
+            shouldIncludeMediaProjectionFgs(
+                startupBackend = RemoteBackend.ACCESSIBILITY,
+                needsMediaProjectionFgs = true,
+                explicitMediaProjectionRequest = false,
+            ),
+        )
+        // 即使 startupBackend 存在瞬时差异，只要无障碍执行器显式发起请求且持有授权/活跃投影，仍必须声明 mediaProjection FGS
+        assertTrue(
+            shouldIncludeMediaProjectionFgs(
+                startupBackend = RemoteBackend.SHIZUKU,
+                needsMediaProjectionFgs = true,
+                explicitMediaProjectionRequest = true,
+            ),
+        )
+        // 无录屏授权/无活跃投影时绝不声明 mediaProjection FGS（避免 Android 14+ 抛 SecurityException）
+        assertFalse(
+            shouldIncludeMediaProjectionFgs(
+                startupBackend = RemoteBackend.ACCESSIBILITY,
+                needsMediaProjectionFgs = false,
+                explicitMediaProjectionRequest = true,
+            ),
+        )
+        assertFalse(
+            shouldIncludeMediaProjectionFgs(
+                startupBackend = RemoteBackend.SHIZUKU,
+                needsMediaProjectionFgs = true,
+                explicitMediaProjectionRequest = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `shouldKeepForegroundServiceAlive sustains standby projection FGS and exits immediately on revoke backend switch or shutdown`() {
+        // 无障碍任务结束后仍持有活跃 MediaProjection：维持待机 FGS 防止 Android 14+ 系统吊销投影
+        assertTrue(
+            shouldKeepForegroundServiceAlive(
+                isShuttingDown = false,
+                runnerBusy = false,
+                startupBackend = RemoteBackend.ACCESSIBILITY,
+                hasActiveMediaProjection = true,
+            ),
+        )
+        // 无障碍首启握手窗内（RoutingRunnerPort 状态流尚未传播 Preparing）：短暂保活不误杀刚拉起的 FGS
+        assertTrue(
+            shouldKeepForegroundServiceAlive(
+                isShuttingDown = false,
+                runnerBusy = false,
+                startupBackend = RemoteBackend.ACCESSIBILITY,
+                hasActiveMediaProjection = false,
+                mediaProjectionHandshakeActive = true,
+                needsMediaProjectionFgs = true,
+            ),
+        )
+        // 系统回收投影、切换至非无障碍后端或应用停机时，空闲 FGS 必须立即退出
+        assertFalse(
+            shouldKeepForegroundServiceAlive(
+                isShuttingDown = false,
+                runnerBusy = false,
+                startupBackend = RemoteBackend.ACCESSIBILITY,
+                hasActiveMediaProjection = false,
+            ),
+        )
+        assertFalse(
+            shouldKeepForegroundServiceAlive(
+                isShuttingDown = false,
+                runnerBusy = false,
+                startupBackend = RemoteBackend.SHIZUKU,
+                hasActiveMediaProjection = true,
+            ),
+        )
+        assertFalse(
+            shouldKeepForegroundServiceAlive(
+                isShuttingDown = true,
+                runnerBusy = true,
+                startupBackend = RemoteBackend.ACCESSIBILITY,
+                hasActiveMediaProjection = true,
+            ),
+        )
     }
 }

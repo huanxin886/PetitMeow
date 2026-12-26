@@ -34,6 +34,7 @@ import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import com.sun.jna.Pointer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -172,6 +173,16 @@ class LocalAccessibilityRunnerPort(
         @Volatile
         var watchdogJob: kotlinx.coroutines.Job? = null
 
+        /** 租约释放完成信号：供紧邻新一轮 start() 有限等待旧 worker 完成收尾，避免瞬间拒单。 */
+        val leaseReleased = CompletableDeferred<Unit>()
+
+        /** 看门狗判定无响应中止时的单调时钟（ms）；用于极端卡死线程的超时租约兜底回收。 */
+        @Volatile
+        var abortedAtElapsedMs: Long = 0L
+
+        @Volatile
+        var leaseReclaimJob: kotlinx.coroutines.Job? = null
+
         fun isAnyStopRequested(): Boolean = stopRequested.get() || failureStopRequested.get()
 
         fun isTerminalOrStopped(): Boolean = terminalCommitted.get() || isAnyStopRequested()
@@ -308,6 +319,9 @@ class LocalAccessibilityRunnerPort(
     internal var onCancelGestures: () -> Unit = { AccessibilityHelperService.cancelActiveGestures() }
     internal var onStopCapture: () -> Unit = { ScreenCaptureSession.stopCapture(clearConsent = false) }
     internal var libraryProvider: () -> MaaFrameworkLibrary? = { MaaFrameworkLoader.library }
+    internal var clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    internal var nativeLeaseDrainTimeoutMs: Long = NATIVE_LEASE_DRAIN_TIMEOUT_MS
+    internal var staleLeaseReclaimTimeoutMs: Long = STALE_LEASE_RECLAIM_TIMEOUT_MS
     internal var saveCachedImageOp: (MaaFrameworkLibrary, Pointer, String) -> Boolean = { lib, ctrl, path ->
         MaaNativeHelpers.saveCachedImage(lib, ctrl, path) { e ->
             Timber.w(e, "LocalAccessibilityRunnerPort: saveCurrentFrame failed")
@@ -350,11 +364,43 @@ class LocalAccessibilityRunnerPort(
         run
     }
 
+    internal suspend fun awaitLingeringNativeLeaseIfNeeded(executionId: String): Boolean {
+        val lingering = nativeLeaseHolder.get() ?: return true
+        if (_state.value.phase.isBusy || activeRun.get() != null) return false
+        if (lingering.terminalCommitted.get() || lingering.workerFinalizing.get()) {
+            if (lingering.abortedAtElapsedMs > 0L &&
+                staleLeaseReclaimTimeoutMs > 0L &&
+                (clockMs() - lingering.abortedAtElapsedMs) >= staleLeaseReclaimTimeoutMs
+            ) {
+                Timber.w(
+                    "LocalAccessibilityRunnerPort: reclaiming expired native lease before start(%s) (prev=%s)",
+                    executionId,
+                    lingering.executionId,
+                )
+                releaseNativeLease(lingering)
+                return nativeLeaseHolder.get() == null
+            }
+            withTimeoutOrNull(nativeLeaseDrainTimeoutMs) {
+                lingering.leaseReleased.await()
+            }
+        }
+        return nativeLeaseHolder.get() == null
+    }
+
+    private fun releaseNativeLease(run: RunState) {
+        run.leaseReclaimJob?.cancel()
+        run.leaseReclaimJob = null
+        synchronized(lifecycleLock) {
+            nativeLeaseHolder.compareAndSet(run, null)
+        }
+        run.leaseReleased.complete(Unit)
+    }
+
     override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult {
         if (_state.value.phase.isBusy || activeRun.get() != null) {
             return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_reject_already_running))
         }
-        if (nativeLeaseHolder.get() != null) {
+        if (!awaitLingeringNativeLeaseIfNeeded(executionId)) {
             Timber.w("LocalAccessibilityRunnerPort: rejecting start(%s) while previous worker still holds native lease", executionId)
             return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_reject_already_running))
         }
@@ -383,7 +429,7 @@ class LocalAccessibilityRunnerPort(
 
         return try {
             // Android 14-16 要求在 getMediaProjection() 前激活带 mediaProjection 类型的 FGS
-            RunForegroundService.start(appContext)
+            RunForegroundService.start(appContext, requireMediaProjection = true)
             // 只等不判的话，FGS 被拒/还没起来时 startCapture 会在 Android 14 上报
             // SecurityException，被 runCatching 吞成 false，整轮只剩一个笼统的 CONTROLLER_CONNECT
             if (!waitForMediaProjectionFgs()) {
@@ -400,12 +446,14 @@ class LocalAccessibilityRunnerPort(
             }
             RunnerCommandResult.Accepted
         } catch (cancel: CancellationException) {
-            nativeLeaseHolder.compareAndSet(run, null)
+            RunForegroundService.clearPendingMediaProjectionHandshake()
+            releaseNativeLease(run)
             finishRun(run, ExecutionResult.Cancelled(emptyList()))
             throw cancel
         } catch (t: Throwable) {
+            RunForegroundService.clearPendingMediaProjectionHandshake()
             val reason = uiTextFromFramework(t.message ?: t.javaClass.simpleName)
-            nativeLeaseHolder.compareAndSet(run, null)
+            releaseNativeLease(run)
             finishRun(run, ExecutionResult.Failed(reason))
             RunnerCommandResult.Rejected(reason, t)
         }
@@ -1006,8 +1054,9 @@ class LocalAccessibilityRunnerPort(
             if (activeRun.get() === run) {
                 onStopCapture()
             }
-            // Release native lease before committing Idle so an immediate next start() is never spuriously rejected.
-            nativeLeaseHolder.compareAndSet(run, null)
+            // Release native lease under lifecycleLock and notify waiters before committing Idle
+            // so an immediate next start() is never spuriously rejected.
+            releaseNativeLease(run)
             finishRun(run, finalResult)
         }
     }
@@ -1066,7 +1115,9 @@ class LocalAccessibilityRunnerPort(
         cancelActivePlatformHandles: Boolean = false,
     ): Boolean {
         if (!run.terminalCommitted.compareAndSet(false, true)) return false
-        val wasActive = activeRun.compareAndSet(run, null)
+        val wasActive = synchronized(lifecycleLock) {
+            activeRun.compareAndSet(run, null)
+        }
         // AR-068：逻辑终结提交后立即封口 runState 停止位与 coordinator，防止被看门狗中止的旧 worker 醒来后继续派发后续任务。
         when (result) {
             is ExecutionResult.Cancelled -> run.stopRequested.set(true)
@@ -1320,15 +1371,51 @@ class LocalAccessibilityRunnerPort(
      */
     internal fun abortUnresponsive(run: RunState): Boolean {
         if (run.workerFinalizing.get()) return false
+        // 先经读屏障与读写锁安全唤醒可能阻塞在 C++ 睡眠或 MaaTaskerWait 的旧 worker，促使其尽快退出并释放租约
+        run.inProcAgents.forEach { runCatching { it.requestStop() } }
+        libraryProvider()?.let { lib ->
+            run.withTaskerHandle { tsk ->
+                runCatching { lib.MaaTaskerPostStop(tsk) }
+                    .onFailure { Timber.w(it, "LocalAccessibilityRunnerPort: abortUnresponsive MaaTaskerPostStop failed") }
+            }
+        }
         val committed = finishRun(
             run = run,
             result = ExecutionResult.Failed(uiTextOf(R.string.msg_fail_runner_unresponsive)),
             cancelActivePlatformHandles = true,
         )
         if (committed) {
+            run.abortedAtElapsedMs = clockMs()
+            synchronized(run.stopSignalLock) {
+                run.resultChannel.get()?.writeStopSignal(
+                    executionId = run.executionId,
+                    stopOrigin = StopOrigin.BUSINESS_FAILURE.name,
+                    errorCode = RunErrorCode.FRAMEWORK_TASK_FAILED,
+                    reason = "runner_unresponsive",
+                )
+            }
+            scheduleStaleLeaseReclaim(run)
             recycleWorker()
         }
         return committed
+    }
+
+    /** 极端情况下被中止旧 worker 永久卡死于不可中断原生调用时，超过保底窗口后回收陈旧租约防止 App 永久拒单。 */
+    private fun scheduleStaleLeaseReclaim(run: RunState) {
+        val timeoutMs = staleLeaseReclaimTimeoutMs
+        if (timeoutMs <= 0L) return
+        run.leaseReclaimJob?.cancel()
+        run.leaseReclaimJob = watchdogScope.launch {
+            delay(timeoutMs)
+            if (nativeLeaseHolder.get() === run && !run.workerFinalizing.get()) {
+                Timber.w(
+                    "LocalAccessibilityRunnerPort: reclaiming stale native lease after %dms from wedged worker (%s)",
+                    timeoutMs,
+                    run.executionId,
+                )
+                releaseNativeLease(run)
+            }
+        }
     }
 
     private fun newWorker(): ExecutorService = Executors.newSingleThreadExecutor { r ->
@@ -1361,6 +1448,8 @@ class LocalAccessibilityRunnerPort(
     companion object {
         private const val INVALID_ID = 0L
         private const val FGS_READY_TIMEOUT_MS = 2_000L
+        private const val NATIVE_LEASE_DRAIN_TIMEOUT_MS = 3_000L
+        private const val STALE_LEASE_RECLAIM_TIMEOUT_MS = 15_000L
         private const val AGENT_CONNECT_TIMEOUT_MS = 30_000L
         private const val AGENT_REQUEST_TIMEOUT_MS = -1L
 
