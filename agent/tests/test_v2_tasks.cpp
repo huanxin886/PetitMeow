@@ -913,19 +913,19 @@ PETIT_TEST(CoastalPickupAvoidsPierNpcBlocksSnowballAndEvadesWater) {
     MockTouch touch_be;
     petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
     petit::CoordMapper mapper(1280, 720);
-    int frame_no = 0;
+    bool deep_sea_fed = false;
 
     ScriptFrameSource frames{[&](int) {
         petit::Image img(1280, 720, 3);
         img.fill_bgr(120, 175, 200);
-        if (frame_no == 0) {
-            // 脚下和前方全是深海 -> 触发防涉水急转。
+        // 启动自动切赶海钳与 lock_top_down_pitch(5 次镜头下拉) 完成后，向首帧巡逻喂入纯深海触发防涉水急转。
+        if (!deep_sea_fed && touch_be.downs.size() >= 5u) {
+            deep_sea_fed = true;
             img.fill_bgr(210, 120, 18);
         } else {
             // 左侧深海，右侧安全沙滩。
             img.fill_rect_bgr({0, 100, 420, 560}, 210, 120, 18);
         }
-        ++frame_no;
         return img;
     }};
     int ocr_round = 0;

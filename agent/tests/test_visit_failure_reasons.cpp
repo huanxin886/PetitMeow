@@ -262,6 +262,7 @@ void test_delayed_version_mismatch_retries_next_friend() {
             switch (st_.page) {
                 case Page::PhoneMenu:
                     add("友呼", 300, 300);
+                    add("奇物商城", 200, 300);
                     add("设置", 200, 653);
                     break;
                 case Page::Youhu:
@@ -453,6 +454,7 @@ void test_host_offline_falls_back_to_online_friend_at_home() {
             switch (st_.page) {
                 case Page::PhoneMenu:
                     add("友呼", 300, 300);
+                    add("奇物商城", 200, 300);
                     add("设置", 200, 653);
                     break;
                 case Page::Youhu:
@@ -636,6 +638,7 @@ void test_delayed_interact_popup_and_top_to_bottom_friend_order() {
             switch (st_.page) {
                 case Page::PhoneMenu:
                     add("友呼", 300, 300);
+                    add("奇物商城", 200, 300);
                     add("设置", 200, 653);
                     break;
                 case Page::Youhu:
