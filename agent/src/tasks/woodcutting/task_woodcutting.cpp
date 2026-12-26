@@ -90,8 +90,14 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
 
     const double approach =
         std::atan2(check.station.y - check.feet.y, check.station.x - check.feet.x);
+    const double station_dist_720 =
+        std::hypot(static_cast<double>(check.station.x - check.feet.x),
+                   static_cast<double>(check.station.y - check.feet.y)) /
+        std::max(0.25, scale_);
     const double approach_dur =
-        ai_station_mode ? 0.26 : (joy.is_multitouch() ? 0.125 : 0.18);
+        ai_station_mode
+            ? std::clamp(0.26 + std::max(0.0, station_dist_720 - 110.0) / 420.0, 0.26, 0.40)
+            : (joy.is_multitouch() ? 0.125 : 0.18);
     const bool ok = !stopped() && joy.step_move(approach, 0.80, approach_dur, /*release_after=*/true);
     joy.release_all(TouchReleaseReason::Interact);
     if (!ok || !capture_settled(frame, 0.14, /*require_change=*/!ai_station_mode)) {
@@ -186,26 +192,112 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
         }
     }
 
+    // 抽离采收后对称退回 + 闭环视觉回中逻辑，确保无论正常砍倒还是冷却空砖都能干净回到白线中心（|lat| <= 20px）。
+    auto retreat_and_recenter_to_white_line = [&]() {
+        // 进站撞到树干常提前停步，无遮挡反向退回缩短至 0.18s 防止反穿白线，再由闭环视觉精确拉中。
+        if (ai_station_mode && !stopped()) {
+            const double retreat = common::wrap_rad_pi(approach + common::kPi);
+            (void)joy.step_move(retreat, 0.78, 0.18, /*release_after=*/true);
+            joy.release_all(TouchReleaseReason::Interact);
+            wait(0.08);
+        }
+        if (stopped() || inland_ai_ == nullptr || !inland_ai_->ready()) {
+            return;
+        }
+        const int line_side_hint = (check.station_side < 0) ? 1 : (check.station_side > 0 ? -1 : 0);
+        for (int rc = 0; rc < 3 && !stopped(); ++rc) {
+            if (!capture_settled(frame, 0.06, /*require_change=*/false)) {
+                break;
+            }
+            std::shared_ptr<const InlandSegResult> seg;
+            {
+                frame_perception_.reset_for_frame(frame.view(), ops_.next_frame_seq());
+                perception::onnx::ScopedFramePerception rc_fp_scope(frame_perception_, /*detach_on_exit=*/true);
+                seg = scene_cache_.get_or_compute_line(
+                    frame.view(), frame.width(), frame.height(),
+                    [&]() -> std::shared_ptr<const InlandSegResult> {
+                        if (auto s = inland_ai_->segment(frame.view(), frame.width(), frame.height());
+                            s.has_value() && !s->white_line_mask.empty()) {
+                            return std::make_shared<InlandSegResult>(std::move(*s));
+                        }
+                        return nullptr;
+                    });
+            }
+            if (seg == nullptr || seg->white_line_mask.empty()) {
+                break;
+            }
+            const Image wl_mask = fuse_inland_white_line_mask(
+                frame.view(), seg->white_line_mask.view(), seg->water_mask_small.view(),
+                ctx_.mapper, /*include_soil_sandwich=*/(seg->white_line_px < 120), seg->soil_mask.view());
+            if (wl_mask.empty()) {
+                break;
+            }
+            const Point feet = route_feet(*ctx_.mapper);
+            const WhiteLineGeometryMetrics geom = analyze_white_line_geometry(wl_mask.view(), feet, scale_);
+            if (geom.rail_x_720.has_value() && geom.leg_rows_720 >= 25) {
+                const double lat = geom.lateral_offset_720;
+                PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_recenter iter=" + std::to_string(rc) +
+                                        " lat=" + std::to_string(static_cast<int>(std::lround(lat))) +
+                                        " rows=" + std::to_string(geom.leg_rows_720));
+                if (std::abs(lat) <= 18.0) {
+                    break;
+                }
+                if (std::abs(lat) <= 185.0) {
+                    // 计入角色原地转向启动耗时（~0.14s）与实步速度（~480px/s），避免原地不动或单步反穿白线。
+                    const double move_ang = (lat > 0.0) ? 0.0 : common::kPi;
+                    const double dur = std::clamp(0.14 + std::max(0.0, std::abs(lat) - 8.0) / 480.0, 0.16, 0.34);
+                    if (!joy.step_move(move_ang, 0.78, dur, /*release_after=*/true)) {
+                        break;
+                    }
+                    joy.release_all(TouchReleaseReason::Interact);
+                    wait(0.08);
+                    continue;
+                }
+                break;
+            }
+            if (const auto re = check_offtrack_reacquire(
+                    wl_mask.view(), feet, scale_, cur_heading, line_side_hint, ctx_.mapper);
+                re.has_value() && re->found) {
+                PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_reacquire iter=" + std::to_string(rc) +
+                                        " side=" + std::to_string(re->side_sign));
+                if (!joy.step_move(re->angle, 0.78, 0.22, /*release_after=*/true)) {
+                    break;
+                }
+                joy.release_all(TouchReleaseReason::Interact);
+                wait(0.08);
+                continue;
+            }
+            break;
+        }
+    };
+
     if (stopped()) {
         return fatal("到达时限或显示区域改变");
     }
     if (!hit) {
+        if (ai_station_mode) {
+            petit::detail::emit_info(
+                ctx_, "白线砍树：该沙土站点未确认命中（可能已砍过/冷却中或无树），退回白线并跳过继续巡走");
+            retreat_and_recenter_to_white_line();
+            return HarvestOutcome::EmptyOrCooldown;
+        }
         return fatal("未能确认命中");
     }
 
     if (cfg_.auto_pickup) {
-        if (!ops_.interact_pill(frame, joy, false)) {
+        int picked_count = 0;
+        if (!ops_.interact_pill(frame, joy, false, /*quiet_if_missing=*/false, &picked_count)) {
             return fatal("拾取未确认");
         }
-        // 树干已倒下时向前轻迈一小步拾取散落前方的木头/果实，拾取后反向退回一小步贴近白线，避免单宽土路连续外移脱线。
-        if (!stopped() && ctx_.ocr && route.status != RouteStatus::End &&
+        // 若原地长按未能吸完（如掉落物滚落到树干外侧较远处），仅在树干已倒下时向前轻迈一小步补吸一次并退回。
+        if (!stopped() && ctx_.ocr && picked_count == 0 &&
             !detect_trunk(frame.view(), check, true)) {
             const double pickup_step_s = joy.is_multitouch() ? 0.09 : 0.12;
             const bool step_ok = joy.step_move(approach, 0.55, pickup_step_s, /*release_after=*/true);
             joy.release_all(TouchReleaseReason::Interact);
             if (step_ok) {
-                const bool settled = capture_settled(frame, 0.12, /*require_change=*/false);
-                if (settled && !ops_.interact_pill(frame, joy, false)) {
+                const bool settled = capture_settled(frame, 0.14, /*require_change=*/false);
+                if (settled && !ops_.interact_pill(frame, joy, false, /*quiet_if_missing=*/true)) {
                     return fatal("前移拾取未确认");
                 }
                 if (!stopped()) {
@@ -217,13 +309,7 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
             }
         }
     }
-    // AI 模式下侧步进站踩砖挥斧后，主动反向退回白线中心，防止连续外移脱线。
-    if (ai_station_mode && !stopped()) {
-        const double retreat = common::wrap_rad_pi(approach + common::kPi);
-        (void)joy.step_move(retreat, 0.78, std::clamp(approach_dur * 0.90, 0.16, 0.28), /*release_after=*/true);
-        joy.release_all(TouchReleaseReason::Interact);
-        wait(0.10);
-    }
+    retreat_and_recenter_to_white_line();
     return HarvestOutcome::Done;
 }
 
@@ -363,6 +449,16 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
     nav_cfg.max_steps = 0; // 由 WoodcutHooks 统一按 trip_steps（含脱线/回线步）执行步数与无树预算保护
     nav_cfg.straight_steer_clamp_deg = 0.0;
     nav_cfg.hot_reload_path.clear();
+    // 砍树显式清空 profile_rel_path，防止 WhiteLineNavigator 静默加载钓鱼白线配置
+    // （把 continuous_cruise=false / straight_steer_clamp_deg=0.0 覆写为持续持杆与 ±22° 裁角）。
+    nav_cfg.profile_rel_path.clear();
+    nav_cfg.profile_section.clear();
+    // 砍树全程开启严格视角垂直回正（起步 / 拐角或掉头后 / 巡线中持续倾斜 >= 7° 时闭环拉直在 ±3.5° 内），
+    // 确保左右砍树点投影与回中横移方向严格正交。
+    nav_cfg.strict_vertical_align = live_runtime;
+    nav_cfg.align_trigger_deg = 7.0;
+    nav_cfg.align_tol_deg = 3.5;
+    nav_cfg.align_cooldown_s = 2.5;
 
     nav::WhiteLineNavigator navigator(ctx, nav_cfg, &hooks);
     const nav::WhiteLineRunStats stats = navigator.run();

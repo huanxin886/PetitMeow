@@ -213,14 +213,20 @@ public:
         return has_woodcut_pickup_pill(ctx_, frame, [this]() { return stopped(); });
     }
 
-    [[nodiscard]] bool interact_pill(Image& frame, VirtualJoystick& joy, bool shake) {
+    [[nodiscard]] bool interact_pill(Image& frame,
+                                     VirtualJoystick& joy,
+                                     bool shake,
+                                     bool quiet_if_missing = false,
+                                     int* out_actions = nullptr) {
         return interact_woodcut_pill(
             ctx_,
             joy,
             frame,
             shake,
             [this]() { return stopped(); },
-            [this](Image& f, double d, bool req) { return capture_settled(f, d, req); });
+            [this](Image& f, double d, bool req) { return capture_settled(f, d, req); },
+            quiet_if_missing,
+            out_actions);
     }
 
     [[nodiscard]] Rect default_feedback_roi() const noexcept {

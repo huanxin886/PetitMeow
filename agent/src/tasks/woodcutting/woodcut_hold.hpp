@@ -18,6 +18,8 @@ inline constexpr double kDefaultHoldChopSeconds = 3.5;
 inline constexpr double kDefaultHoldChopPollIntervalS = 0.25;
 // #1113：砍树收刀后掉落物可能延迟出现，首次未见「拾取」胶囊时最多复查一次的等待时长（秒）。
 inline constexpr double kWoodcutPickupRetryWaitS = 0.12;
+inline constexpr int kWoodcutPickupMaxRetries = 5;
+inline constexpr double kWoodcutPickupHoldSeconds = 0.85;
 // #1063/#1052：移动停步瞬间可能出现工具图标瞬时未稳定，切换斧头前最多复查次数与间隔（秒）。
 inline constexpr int kWoodcutAxeConfirmRechecks = 2;
 inline constexpr double kWoodcutAxeConfirmDelayS = 0.15;
@@ -108,6 +110,8 @@ bool interact_woodcut_pill(TaskContext& ctx,
                            Image& frame,
                            bool shake,
                            const std::function<bool()>& is_stopped,
-                           const std::function<bool(Image&, double, bool)>& capture_settled_fn);
+                           const std::function<bool(Image&, double, bool)>& capture_settled_fn,
+                           bool quiet_if_missing = false,
+                           int* out_actions = nullptr);
 
 } // namespace petit::nav

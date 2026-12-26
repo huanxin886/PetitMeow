@@ -403,6 +403,70 @@ void test_pickup_pill_guard_excludes_neighbor_dialogue() {
     EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed(mk("好友 拾取"), false));
     EXPECT_TRUE(!petit::nav::is_woodcut_interact_pill_allowed(mk("对话 拾取"), false));
     EXPECT_TRUE(std::abs(petit::nav::kWoodcutPickupRetryWaitS - 0.12) < 1e-6);
+    EXPECT_TRUE(petit::nav::kWoodcutPickupMaxRetries >= 4);
+    EXPECT_TRUE(petit::nav::kWoodcutPickupHoldSeconds >= 0.75);
+
+    // 验证砍树后掉落物延迟 2 帧才弹出「拾取」胶囊时：interact_woodcut_pill 会等待落地并执行 >= 0.80s 长按范围吸取。
+    {
+        struct DelayedPillOcr final : public petit::IOcrProvider {
+            int calls = 0;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect&) override {
+                ++calls;
+                std::vector<petit::OcrHit> out;
+                if (calls == 1) {
+                    out.push_back(petit::OcrHit{"拾取", {10, 10, 50, 24}, 0.96});
+                }
+                return out;
+            }
+        };
+        auto make_pill_frame = [](bool show_pill) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(200, 180, 150);
+            if (show_pill) {
+                img.fill_rect_bgr({679, 390, 240, 62}, 43, 47, 54);
+                img.fill_rect_bgr({700, 408, 42, 24}, 235, 232, 226);
+            }
+            return img;
+        };
+
+        FakeClock clock;
+        MockTouchBackend touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick joy(guard, mapper, clock);
+        DelayedPillOcr ocr;
+
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        petit::Image frame = make_pill_frame(/*show_pill=*/false);
+        int capture_calls = 0;
+        int actions = 0;
+        const double t0 = clock.now_sec;
+        const bool ok = petit::nav::interact_woodcut_pill(
+            ctx,
+            joy,
+            frame,
+            /*shake=*/false,
+            []() { return false; },
+            [&](petit::Image& f, double wait_s, bool) {
+                clock.sleep_s(wait_s);
+                ++capture_calls;
+                // 第 1 次重试仍未落地，第 2 次重试（0.24s）掉落物落地弹出「拾取」胶囊，长按后消失。
+                f = make_pill_frame(capture_calls == 2);
+                return true;
+            },
+            /*quiet_if_missing=*/false,
+            &actions);
+        EXPECT_TRUE(ok);
+        EXPECT_EQ(actions, 1);
+        EXPECT_TRUE((clock.now_sec - t0) >= 0.85 + 0.24 - 1e-6);
+        EXPECT_TRUE(touch_be.count("down") >= 1 && touch_be.count("up") >= 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
 }
 
 void test_low_angle_woodcutting_config_parsing() {
@@ -753,6 +817,90 @@ void test_post_eat_axe_double_check_and_stop_interrupt() {
     }
 }
 
+void test_woodcut_straight_tilted_no_false_loop_and_cool_snow_vo() {
+    FakeClock clock;
+    MockTouchBackend touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::VirtualJoystick joy(guard, mapper, clock);
+
+    petit::TaskContext ctx{};
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    petit::nav::AutoWoodcuttingConfig cfg{};
+    cfg.line_detector = "cv";
+    cfg.auto_eat = false;
+    cfg.custom_stop = true;
+    cfg.custom_max_steps = 50;
+    cfg.max_steps_without_tree = 50;
+
+    // 1. 沿倾斜 15° 直线连续走 20 步，严禁因 heading 偏差重复叠加误报「路线疑似成环」；
+    //    而真实连续 4 次同向 90° 转角仍必须正常检出成环中止。
+    {
+        petit::nav::WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+        petit::nav::WhiteLineSnapshot snap{};
+        snap.route.status = petit::RouteStatus::Follow;
+        snap.route.feet = {640, 457};
+        snap.route.nearest = {640, 457};
+        snap.route.heading = -3.14159265358979323846 * 0.5 + 0.26;
+        snap.ahead_px_720 = 240.0;
+        for (int step = 1; step <= 20; ++step) {
+            const auto r = hooks.on_step_progress(step, snap);
+            EXPECT_EQ(r.decision, petit::nav::HookDecision::Continue);
+        }
+        for (int c = 0; c < 4; ++c) {
+            hooks.on_corner_turned(1);
+        }
+        const auto loop_r = hooks.on_step_progress(21, snap);
+        EXPECT_EQ(loop_r.decision, petit::nav::HookDecision::Abort);
+    }
+
+    // 2. 冷蓝雪地（BGR=(210,175,130)，在原始 BGR 下会被动态水面 HSV 掩膜挖空）笔直前行 12 步，
+    //    先断言原始 route_motion_detail 确实触发 low_texture_vo，再断言归一化灰度 VO 兜底可识别出真实背景滚动，
+    //    绝不触发「低纹理路段连续移动未确认进展」误中止；同时静止雪地帧仍须正常识别 NoProgress。
+    {
+        auto make_cool_snow_scene = [](int dy_shift) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(210, 175, 130); // 冷蓝雪地（H≈105, S≈97, V≈210）
+            // 多列冷蓝色雪坑/树影地标（全部保持冷蓝色域，让原始 BGR 动态水面掩膜整片挖空）
+            constexpr int kCols[] = {180, 330, 470, 790, 930, 1080};
+            for (int ci = 0; ci < 6; ++ci) {
+                for (int k = 0; k < 5; ++k) {
+                    const int sy = ((50 + k * 130 + ci * 27 + dy_shift) % 620) + 40;
+                    img.fill_rect_bgr({kCols[ci], sy, 62, 42}, 182, 142, 98);
+                }
+            }
+            img.fill_rect_bgr({636, 100, 8, 520}, 244, 244, 244);
+            return img;
+        };
+
+        const auto raw_sample = petit::route_motion_detail(
+            make_cool_snow_scene(0).view(), make_cool_snow_scene(28).view());
+        EXPECT_TRUE(raw_sample.low_texture_vo);
+
+        petit::nav::WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+        petit::nav::WhiteLineSnapshot snap{};
+        snap.route.status = petit::RouteStatus::Follow;
+        snap.route.feet = {640, 457};
+        snap.route.nearest = {640, 457};
+        snap.route.heading = -3.14159265358979323846 * 0.5;
+        snap.ahead_px_720 = 260.0;
+
+        for (int step = 0; step < 12; ++step) {
+            petit::Image prev = make_cool_snow_scene(step * 28);
+            petit::Image cur = make_cool_snow_scene((step + 1) * 28);
+            const auto mr = hooks.on_frame_motion(prev.view(), cur.view(), /*frame_changed=*/true, joy);
+            EXPECT_EQ(mr.decision, petit::nav::HookDecision::Continue);
+            const auto obs_r = hooks.on_frame_observed(cur, step + 1, snap, joy);
+            EXPECT_EQ(obs_r.decision, petit::nav::HookDecision::Continue);
+            const auto pr = hooks.on_step_progress(step + 1, snap);
+            EXPECT_EQ(pr.decision, petit::nav::HookDecision::Continue);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -769,6 +917,7 @@ int main() {
     test_woodcut_wl_hooks_custom_max_steps_and_clean_release();
     test_woodcut_two_same_dir_corners_and_lost_clears_still();
     test_post_eat_axe_double_check_and_stop_interrupt();
+    test_woodcut_straight_tilted_no_false_loop_and_cool_snow_vo();
     if (g_failed == 0) {
         std::printf("[PASS] test_woodcut_hold: all tests passed.\n");
         return 0;

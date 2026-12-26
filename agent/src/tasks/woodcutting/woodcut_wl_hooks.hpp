@@ -83,6 +83,7 @@ public:
 private:
     enum class HarvestOutcome {
         Done,
+        EmptyOrCooldown,
         SkippedStation,
         Fatal,
     };
@@ -145,6 +146,7 @@ private:
     int step_budget_no_tree_ = 0;
 
     int done_ = 0;
+    int consecutive_empty_chops_ = 0;
     int trip_steps_ = 0;
     int last_tree_step_ = 0;
     int still_ = 0;
@@ -169,6 +171,7 @@ private:
     bool has_prev_route_ = false;
     Point prev_nearest_{};
     double prev_heading_ = -3.14159265358979323846 * 0.5;
+    double prev_ahead_px_720_ = 0.0;
     double observed_heading_ = -3.14159265358979323846 * 0.5;
 
     int chopped_row_side_mask_ = 0;
@@ -180,6 +183,7 @@ private:
     bool tile_ahead_ = false;
     bool has_opposite_pair_ = false;
     bool pending_harvest_blind_canopy_ = false;
+    bool pending_harvest_has_continuation_ = false;
     LineObservation pending_harvest_route_{};
     std::string last_fatal_reason_;
 

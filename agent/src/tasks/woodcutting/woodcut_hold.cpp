@@ -384,14 +384,19 @@ bool interact_woodcut_pill(TaskContext& ctx,
                            Image& frame,
                            bool shake,
                            const std::function<bool()>& is_stopped,
-                           const std::function<bool(Image&, double, bool)>& capture_settled_fn) {
+                           const std::function<bool(Image&, double, bool)>& capture_settled_fn,
+                           bool quiet_if_missing,
+                           int* out_actions) {
+    if (out_actions != nullptr) *out_actions = 0;
     auto stopped = [&]() { return is_stopped ? is_stopped() : ctx.should_stop(); };
     if (!ctx.ocr) return !stopped();
-    bool retried_first_pickup = false;
+    int empty_retries = 0;
     int holds = 0;
-    const int max_taps = shake ? 1 : 4;
-    for (int i = 0; i < max_taps && !stopped(); ++i) {
-        bool clicked = false;
+    // 拾取采用 0.85s 长按范围吸取（最多 2 拍，1 拍即可吸尽周围木头与果实）；摇树保持单次短点按。
+    const int max_actions = shake ? 1 : 2;
+    const int max_empty_retries = shake ? 0 : (quiet_if_missing ? 1 : kWoodcutPickupMaxRetries);
+    for (int i = 0; i < max_actions && !stopped(); ++i) {
+        bool acted = false;
         for (const Rect& box :
              PickupDetector::detect_dark_interact_pills(frame.view(), *ctx.mapper)) {
             if (stopped()) return false;
@@ -399,32 +404,51 @@ bool interact_woodcut_pill(TaskContext& ctx,
             if (!is_woodcut_interact_pill_allowed(hits, shake)) {
                 continue;
             }
-            // 小胶囊消失可能不触发全屏大面积差异，点击后按定时结算重新抓帧继续校验，防止假报错中断。
-            if (stopped() || !joy.tap_action(box.center(), 0.05, false) ||
-                !capture_settled_fn(frame, 0.30, /*require_change=*/false)) {
+            bool press_ok = false;
+            if (shake) {
+                press_ok = joy.tap_action(box.center(), 0.05, false);
+            } else {
+                joy.release_all(TouchReleaseReason::Interact);
+                press_ok = petit::common::hold_click_action(
+                    ctx.touch,
+                    ctx.clock,
+                    box.center().x,
+                    box.center().y,
+                    kWoodcutPickupHoldSeconds,
+                    stopped);
+            }
+            // 小胶囊消失可能不触发全屏大面积差异，长按/点击后按定时结算重新抓帧继续校验，防止假报错中断。
+            if (stopped() || !press_ok ||
+                !capture_settled_fn(frame, 0.28, /*require_change=*/false)) {
                 return false;
             }
             ++holds;
-            clicked = true;
+            if (!shake) {
+                PETIT_DBG_LOG(ctx, "[WOODCUT] pickup_hold count=" + std::to_string(holds) +
+                                       " pt=(" + std::to_string(box.center().x) + "," +
+                                       std::to_string(box.center().y) + ")");
+            }
+            acted = true;
             break;
         }
-        if (!clicked) {
-            // #1113：砍树收刀后掉落物可能延迟出现，首次未见「拾取」胶囊时等待 0.12s 复抓一次再判；
-            // 若仍未确认「拾取」提示（如附近存在友邻导致交互为对话或无掉落），不按交互直接跳过。
-            if (!shake && holds == 0 && !retried_first_pickup) {
-                retried_first_pickup = true;
+        if (!acted) {
+            // #1113：砍树收刀后掉落木头/果实落地并弹出「拾取」胶囊约需 0.4~0.6s，
+            // 短轮询等待（最多 5 x 0.12s = 0.60s，见胶囊即刻长按吸取）；若仍未确认拾取提示则安全跳过。
+            if (!shake && holds == 0 && empty_retries < max_empty_retries) {
+                ++empty_retries;
                 if (!capture_settled_fn(frame, kWoodcutPickupRetryWaitS, /*require_change=*/false)) {
                     return false;
                 }
                 --i;
                 continue;
             }
-            if (!shake && holds == 0) {
+            if (!shake && holds == 0 && !quiet_if_missing) {
                 petit::detail::emit_info(ctx, "砍树后未确认拾取提示（可能附近存在友邻或无掉落），跳过交互继续巡逻");
             }
             break;
         }
     }
+    if (out_actions != nullptr) *out_actions = holds;
     return !stopped();
 }
 

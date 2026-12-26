@@ -106,13 +106,14 @@ std::optional<bool> WoodcutHooks::on_startup_align(const ImageView& frame,
         joy, yaw_deg, deg_per_px, make_woodcut_startup_yaw_config(),
         [this]() { return stopped(); },
         [this](double s) { wait(s); });
+    heading = kUpHeadingRad;
+    wait(0.18);
+
     petit::detail::emit_info(
         ctx_,
         "白线砍树：起步检测到主白线偏角 " +
             std::to_string(static_cast<int>(std::lround(yaw_deg))) +
             "°，已转镜将白线对齐至屏幕上方");
-    heading = kUpHeadingRad;
-    wait(0.18);
     return true;
 }
 

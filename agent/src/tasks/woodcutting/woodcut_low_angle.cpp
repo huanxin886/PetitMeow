@@ -225,7 +225,8 @@ public:
                 LowAngleObs ro{};
                 if (probe_frame(nullptr, nullptr, &ro) && (ro.valid_rail || ro.has_stub)) {
                     if (ro.valid_rail && std::abs(ro.rail_angle_deg) > 6.0) {
-                        const double trim = std::clamp(ro.rail_angle_deg, -25.0, 25.0);
+                        // 屏幕 +y 向下，rail_angle_deg > 0 表示白线向右下斜（SE），需逆时针左转（负 dx）使正后方回正。
+                        const double trim = std::clamp(-ro.rail_angle_deg, -25.0, 25.0);
                         drag_yaw_deg(trim);
                         wait(0.10);
                     }
@@ -391,7 +392,8 @@ public:
                 if (obs.valid_rail && std::abs(lat_err) <= 60.0 &&
                     std::abs(obs.rail_angle_deg) > 5.5 && consec_yaw_trims < 2) {
                     const double raw_dx = std::clamp(std::abs(obs.rail_angle_deg) * 3.5, 12.0, 90.0);
-                    const double signed_dx = (obs.rail_angle_deg > 0.0) ? raw_dx : -raw_dx;
+                    // rail_angle_deg > 0 为向右下斜，须逆时针左转（负 dx）收拢偏航。
+                    const double signed_dx = (obs.rail_angle_deg > 0.0) ? -raw_dx : raw_dx;
                     SegmentedYawConfig trim_cfg{};
                     trim_cfg.max_seg_px = 130.0;
                     trim_cfg.min_rem_px = 1e-3;

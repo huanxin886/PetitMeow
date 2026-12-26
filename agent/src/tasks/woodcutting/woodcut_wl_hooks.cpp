@@ -6,7 +6,9 @@
 
 #include "../task_internal.hpp"
 #include "petit/common/math/angle.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/nav/camera_control.hpp"
+#include "petit/nav/pose_estimator.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
 
 namespace petit::nav {
@@ -17,6 +19,38 @@ namespace {
 constexpr int kMaxLowTextureFallbackSteps = 8;
 constexpr int kTurnHintDecayFrames = 10;
 constexpr double kPivotExitDeg = 18.0;
+
+// 计算剔除 HUD 边距与角色中心动画框后的背景归一化灰度帧差 MAD（用于纯白雪地/极低纹理直道进展复核）。
+double normalized_background_mad_excluding_char(const ImageView& prev_norm,
+                                                const ImageView& cur_norm) noexcept {
+    if (prev_norm.empty() || cur_norm.empty() || prev_norm.channels() != 1 || cur_norm.channels() != 1 ||
+        prev_norm.width() != cur_norm.width() || prev_norm.height() != cur_norm.height()) {
+        return 0.0;
+    }
+    const int w = prev_norm.width();
+    const int h = prev_norm.height();
+    const int x0 = w * 16 / 100;
+    const int x1 = w * 84 / 100;
+    const int y0 = h * 16 / 100;
+    const int y1 = h * 84 / 100;
+    const int cx0 = w * 38 / 100;
+    const int cx1 = w * 62 / 100;
+    const int cy0 = h * 32 / 100;
+    const int cy1 = h * 70 / 100;
+    double sum = 0.0;
+    int cnt = 0;
+    for (int y = y0; y < y1; y += 4) {
+        const std::uint8_t* pr = prev_norm.row(y);
+        const std::uint8_t* cr = cur_norm.row(y);
+        const bool in_cy = (y >= cy0 && y < cy1);
+        for (int x = x0; x < x1; x += 4) {
+            if (in_cy && x >= cx0 && x < cx1) continue;
+            sum += std::abs(static_cast<int>(pr[x]) - static_cast<int>(cr[x]));
+            ++cnt;
+        }
+    }
+    return (cnt > 0) ? (sum / static_cast<double>(cnt)) : 0.0;
+}
 
 } // namespace
 
@@ -107,7 +141,33 @@ WhiteLineHookResult WoodcutHooks::on_frame_motion(const ImageView& prev,
         pending_low_texture_verify_ = false;
         return {};
     }
-    const auto motion = route_motion_detail(prev, cur);
+    auto motion = route_motion_detail(prev, cur);
+    if (motion.status == RouteMotionStatus::Unknown && motion.low_texture_vo) {
+        // 冷蓝雪地/低对比夜景在原始 BGR 通道下易被动态水面 HSV 掩膜挖空导致 VO 报低纹理；
+        // 复用与 SlidingWindowStallGuard 一致的单通道局部对比度归一化灰度 VO 复核真实背景位移，
+        // 彻底避免白线拉直笔直前行时因 nearest/heading 零抖动而触发低纹理误中止。
+        const Image norm_prev = normalize_luma_for_motion(prev);
+        const Image norm_cur = normalize_luma_for_motion(cur);
+        if (!norm_prev.empty() && !norm_cur.empty()) {
+            const auto norm_vo = VisualOdometry2D{}.estimate(norm_prev.view(), norm_cur.view());
+            if (norm_vo.valid && !norm_vo.match_failed &&
+                norm_vo.inlier_cells >= std::max(1, norm_vo.required_inlier_cells)) {
+                const double min_disp = std::max(
+                    0.6, static_cast<double>(cur.height()) / active_line_route_profile().vo_min_disp_divisor);
+                motion.vo_dx_px = norm_vo.dx_px;
+                motion.vo_dy_px = norm_vo.dy_px;
+                motion.low_texture_vo = false;
+                motion.status = (std::hypot(norm_vo.dx_px, norm_vo.dy_px) < min_disp)
+                                    ? RouteMotionStatus::NoProgress
+                                    : RouteMotionStatus::Progress;
+            } else if (normalized_background_mad_excluding_char(norm_prev.view(), norm_cur.view()) >= 2.5) {
+                motion.vo_dx_px = 0.0;
+                motion.vo_dy_px = 0.0;
+                motion.low_texture_vo = false;
+                motion.status = RouteMotionStatus::Progress;
+            }
+        }
+    }
     if (motion.status == RouteMotionStatus::Unknown && motion.low_texture_vo) {
         // 画面已变但低纹理土路 VO 不可信：先观察白线连续性，再决定是否按白线兜底续走 ([H-05])。
         still_ = 0;
@@ -174,7 +234,7 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
     const int minute = server_minute();
     // 第一层白线分割缓存（#1584 + #777）：同帧 line_only -> full 升级与起步四向探测共享结果，零重复推理。
     std::shared_ptr<const InlandSegResult> inland_seg;
-    if (inland_ai_ != nullptr) {
+    if (inland_ai_ != nullptr && inland_ai_->ready()) {
         inland_seg = scene_cache_.get_or_compute_line(
             frame, frame.width(), frame.height(), [&]() -> std::shared_ptr<const InlandSegResult> {
                 if (auto seg = inland_ai_->segment(frame, frame.width(), frame.height());
@@ -231,6 +291,7 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
                             inland_seg->water_mask_small.view(),
                             inland_seg->soil_mask.view(),
                             /*prefer_neural_white_line=*/true);
+        bool used_cv_fallback = false;
         if (obs.status == RouteStatus::Lost) {
             const auto fallback_obs = observe_route(frame,
                                                     *ctx_.mapper,
@@ -248,15 +309,19 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
                                                     /*prefer_neural_white_line=*/false);
             if (fallback_obs.status == RouteStatus::Follow || fallback_obs.status == RouteStatus::End) {
                 obs = fallback_obs;
+                used_cv_fallback = true;
             }
         }
-        if (out_recovery_wl != nullptr &&
-            (obs.status == RouteStatus::Lost || obs.status == RouteStatus::End)) {
+        // 所有状态均向 snap.fused_mask 填入真实白线掩膜（严禁 Follow/Ambiguous 留空退回整片 soil_mask 污染臂长与横向偏移）。
+        if (out_recovery_wl != nullptr) {
+            const bool need_cv_sandwich =
+                (obs.status == RouteStatus::Lost || obs.status == RouteStatus::End ||
+                 used_cv_fallback || inland_seg->white_line_px < 120);
             *out_recovery_wl = fuse_inland_white_line_mask(frame,
                                                            inland_seg->white_line_mask.view(),
                                                            inland_seg->water_mask_small.view(),
                                                            ctx_.mapper,
-                                                           /*include_soil_sandwich=*/true,
+                                                           /*include_soil_sandwich=*/need_cv_sandwich,
                                                            inland_seg->soil_mask.view());
         }
         observed = true;
@@ -313,12 +378,19 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
         }
         auto trusted = tile_tracker_.update_and_filter(
             fresh, 0.0, 0.0, chop_cfg.task_ai_trust_area_px_720);
+        // 正常直道保持紧凑停步容差（默认 42px）防止提前斜跨；仅当已达白线断尾端头（RouteStatus::End）
+        // 无法继续沿白线前迈时，放宽至 78px 收割紧邻端头的最后一对末站树木。
+        const double ready_along_tol_720 =
+            (obs.status == RouteStatus::End)
+                ? std::max(chop_cfg.ready_along_tol_720, 78.0)
+                : chop_cfg.ready_along_tol_720;
+        const double row_mask_tol_720 = std::max(62.0, ready_along_tol_720 + 20.0);
         auto filter_masked = [&](std::vector<ChopTileCandidate>& list) {
             if (chopped_row_side_mask_ == 0) return;
             list.erase(std::remove_if(list.begin(),
                                       list.end(),
                                       [&](const ChopTileCandidate& t) {
-                                          if (std::abs(t.along_720) > 62.0) return false;
+                                          if (std::abs(t.along_720) > row_mask_tol_720) return false;
                                           const int bit = (t.side < 0) ? 1 : (t.side > 0 ? 2 : 0);
                                           return (chopped_row_side_mask_ & bit) != 0;
                                       }),
@@ -326,7 +398,7 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
         };
         if (chopped_row_side_mask_ != 0 && out_has_unmasked_row_cand != nullptr) {
             for (const auto& t : fresh) {
-                if (std::abs(t.along_720) <= 62.0) {
+                if (std::abs(t.along_720) <= row_mask_tol_720) {
                     const int bit = (t.side < 0) ? 1 : (t.side > 0 ? 2 : 0);
                     if (bit != 0 && (chopped_row_side_mask_ & bit) == 0) {
                         *out_has_unmasked_row_cand = true;
@@ -336,7 +408,6 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
             }
         }
         filter_masked(trusted);
-        const double ready_along_tol_720 = chop_cfg.ready_along_tol_720;
         const auto pick = pick_trusted_chop_station(
             trusted, ready_along_tol_720, /*allow_opposite_pair=*/true);
         if (pick.ambiguous) {
@@ -490,8 +561,11 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
     }
 
     if (pending_low_texture_verify_) {
+        const bool ahead_progressed =
+            has_prev_route_ && prev_ahead_px_720_ > 0.0 && snap.ahead_px_720 > 0.0 &&
+            std::abs(snap.ahead_px_720 - prev_ahead_px_720_) >= 8.0;
         const bool route_progressed =
-            route.station_side != 0 ||
+            route.station_side != 0 || ahead_progressed ||
             (has_prev_route_ &&
              (std::hypot(route.nearest.x - prev_nearest_.x, route.nearest.y - prev_nearest_.y) >= 2.0 * scale_ ||
               std::abs(common::wrap_rad_pi(route.heading - prev_heading_)) >= 0.03));
@@ -536,6 +610,9 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
         local_wc_scope.emplace(fallback_profile_.get());
     }
 
+    const bool has_route_continuation =
+        snap.has_near_branch || snap.up_px >= 24 || snap.left_px >= 24 || snap.right_px >= 24;
+
     // 1. 首见未信任露角砖（如 280 <= area < 650）：原地等 0.06s 重抓一帧复核，严禁修改 tile_tracker_ misses。
     if (!route.station_side && !leaving_ && untrusted_ready_.has_value() &&
         chop_tile_ai_ != nullptr && chop_tile_ai_->ready() && !stopped()) {
@@ -566,10 +643,26 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
                     seg->tile_mask.view(), route.feet, route.heading, scale_, /*using_ai=*/true);
                 if (const auto confirmed = confirm_untrusted_ready_tile(cand, confirm_fresh, chop_memory_);
                     confirmed.has_value()) {
+                    const auto& chop_cfg = chop_tile_profile();
+                    // 已通过双帧复核的半露砖直接晋升追踪并允许停步盲进站兜底，防止树冠晃动或末站单帧波动导致误跳过。
+                    tile_tracker_.promote_twin(confirmed->side, confirmed->across_720, confirmed->along_720);
+                    bool pair_found = false;
+                    for (const auto& t : confirm_fresh) {
+                        if (t.side == -confirmed->side &&
+                            std::abs(t.along_720) <= chop_cfg.ready_along_tol_720 &&
+                            std::abs(t.along_720 - confirmed->along_720) <= chop_cfg.opposite_pair_tol_720 &&
+                            !chop_memory_.is_chopped_candidate(t)) {
+                            tile_tracker_.promote_twin(t.side, t.across_720, t.along_720);
+                            pair_found = true;
+                            break;
+                        }
+                    }
                     frame = std::move(confirm_frame);
                     still_ = 0;
                     low_texture_steps_ = 0;
-                    pending_harvest_blind_canopy_ = false;
+                    has_opposite_pair_ = has_opposite_pair_ || pair_found;
+                    pending_harvest_blind_canopy_ = true;
+                    pending_harvest_has_continuation_ = has_route_continuation;
                     pending_harvest_route_ = route;
                     pending_harvest_route_.station_side = confirmed->side;
                     pending_harvest_route_.station = confirmed->center;
@@ -588,6 +681,7 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
             still_ = 0;
             low_texture_steps_ = 0;
             pending_harvest_blind_canopy_ = true;
+            pending_harvest_has_continuation_ = has_route_continuation;
             pending_harvest_route_ = route;
             pending_harvest_route_.station_side = hidden->side;
             pending_harvest_route_.station = hidden->center;
@@ -606,11 +700,14 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
             0.16, max_back_s);
         const double expect_back_px = kWalkSpeedPxS * std::max(0.0, back_s - kBackwardTurnS);
         const int s_idx = (behind_reveal_.side < 0) ? 0 : 1;
-        behind_cleared_720_[s_idx] = std::max(
-            behind_cleared_720_[s_idx],
-            (leg_pos_px_720_ - behind_reveal_.back_dist_720) + chop_cfg.behind_reveal_clear_margin_720);
         const double back_angle = common::wrap_rad_pi(observed_heading_ + common::kPi);
+        PETIT_DBG_LOG(ctx_, "[WOODCUT] behind_reveal side=" + std::to_string(behind_reveal_.side) +
+                                " dist=" + std::to_string(static_cast<int>(std::lround(behind_reveal_.back_dist_720))) +
+                                " back_s=" + std::to_string(static_cast<int>(std::lround(back_s * 1000.0))) + "ms");
         if (!stopped() && joy.step_move(back_angle, 0.72, back_s, /*release_after=*/true)) {
+            behind_cleared_720_[s_idx] = std::max(
+                behind_cleared_720_[s_idx],
+                (leg_pos_px_720_ - behind_reveal_.back_dist_720) + chop_cfg.behind_reveal_clear_margin_720);
             joy.release_all();
             wait(0.08);
             if (stopped()) {
@@ -683,12 +780,15 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
                     /*out_tile_ahead=*/nullptr,
                     &reobs_has_opposite_pair);
                 if (reobs.status == RouteStatus::Follow || reobs.status == RouteStatus::End) {
-                    if (reobs.station_side != 0) {
+                    // 仅接受与本次回退目标同侧（或本次刚晋升的未砍同排对侧）的站点，防止回退里程漂移误重砍对侧已砍树。
+                    if (reobs.station_side != 0 &&
+                        (reobs.station_side == behind_reveal_.side || promoted_behind_twin)) {
                         frame = std::move(settled);
                         still_ = 0;
                         low_texture_steps_ = 0;
                         has_opposite_pair_ = reobs_has_opposite_pair || promoted_behind_twin;
                         pending_harvest_blind_canopy_ = false;
+                        pending_harvest_has_continuation_ = has_route_continuation;
                         pending_harvest_route_ = reobs;
                         return {HookDecision::PauseAndAct, ""};
                     }
@@ -704,6 +804,7 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
                     low_texture_steps_ = 0;
                     has_opposite_pair_ = promoted_behind_twin;
                     pending_harvest_blind_canopy_ = true;
+                    pending_harvest_has_continuation_ = has_route_continuation;
                     pending_harvest_route_ = reobs;
                     pending_harvest_route_.station_side = behind_reveal_.side;
                     pending_harvest_route_.station = {
@@ -725,6 +826,7 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
         still_ = 0;
         low_texture_steps_ = 0;
         pending_harvest_blind_canopy_ = false;
+        pending_harvest_has_continuation_ = has_route_continuation;
         pending_harvest_route_ = route;
         return {HookDecision::PauseAndAct, ""};
     }
@@ -746,14 +848,13 @@ WhiteLineHookResult WoodcutHooks::on_pause_act(Image& frame,
         }
         return {HookDecision::Abort, last_fatal_reason_};
     }
-    if (outcome == HarvestOutcome::Done) {
+    const bool station_settled = (outcome == HarvestOutcome::Done || outcome == HarvestOutcome::EmptyOrCooldown);
+    if (station_settled) {
         std::optional<ScopedWoodcuttingProfile> local_wc_scope;
         if (!has_active_woodcutting_profile() && fallback_profile_ != nullptr) {
             local_wc_scope.emplace(fallback_profile_.get());
         }
-        ++done_;
         chopped_row_side_mask_ |= side_bit;
-        last_tree_step_ = trip_steps_;
         const double ux = std::cos(route.heading);
         const double uy = std::sin(route.heading);
         const double inv_s = 1.0 / std::max(0.25, scale_);
@@ -768,23 +869,37 @@ WhiteLineHookResult WoodcutHooks::on_pause_act(Image& frame,
         behind_cleared_720_[side_idx] = std::max(
             behind_cleared_720_[side_idx],
             (leg_pos_px_720_ - mem_dy) + chop_tile_profile().behind_reveal_clear_margin_720);
-        petit::detail::emit_woodcutting_progress(ctx_, done_, "confirmed");
-        petit::detail::emit_info(ctx_, "站点命中已确认，本次完成 " + std::to_string(done_) + " 棵");
-        if (eff_max_trees_ > 0 && done_ >= eff_max_trees_) {
-            return {HookDecision::Complete,
-                    cfg_.custom_stop ? "已达到自定义砍树上限" : "已达到采集上限"};
+
+        if (outcome == HarvestOutcome::Done) {
+            ++done_;
+            consecutive_empty_chops_ = 0;
+            last_tree_step_ = trip_steps_;
+            petit::detail::emit_woodcutting_progress(ctx_, done_, "confirmed");
+            petit::detail::emit_info(ctx_, "站点命中已确认，本次完成 " + std::to_string(done_) + " 棵");
+            if (eff_max_trees_ > 0 && done_ >= eff_max_trees_) {
+                return {HookDecision::Complete,
+                        cfg_.custom_stop ? "已达到自定义砍树上限" : "已达到采集上限"};
+            }
+        } else {
+            if (++consecutive_empty_chops_ >= 4) {
+                return {HookDecision::Abort, "连续 4 处砍树站点均未确认命中，请检查斧头工具或站位后重试"};
+            }
         }
-        if (route.status == RouteStatus::End && (!has_opposite_pair_ || chopped_row_side_mask_ == 3)) {
-            return {HookDecision::Complete, "已完成开放路线末站"};
+        // 仅在无任何前向/侧向续臂（非拐角顶点树）时按末站完成，避免砍完 90° 拐角旁树木后跳过拐弯提前退出。
+        if (route.status == RouteStatus::End && !pending_harvest_has_continuation_ &&
+            (!has_opposite_pair_ || chopped_row_side_mask_ == 3)) {
+            return (done_ > 0)
+                       ? WhiteLineHookResult{HookDecision::Complete, "已完成开放路线末站"}
+                       : WhiteLineHookResult{HookDecision::Abort, "已到尽头，未确认任何砍树站点"};
         }
-    } else if (route.status == RouteStatus::End) {
+    } else if (route.status == RouteStatus::End && !pending_harvest_has_continuation_) {
         return (done_ > 0)
                    ? WhiteLineHookResult{HookDecision::Complete, "已到开放路线尽头"}
                    : WhiteLineHookResult{HookDecision::Abort, "已到尽头，未确认任何砍树站点"};
     }
     station_deadline_ = now() + cfg_.nav_timeout_per_tree_s;
-    // 双侧对称沙土站点（左右同行两棵树）：砍完一侧后留在同行并屏蔽已砍侧，直接砍对侧树，不再跳过对侧。
-    if (outcome == HarvestOutcome::Done && has_opposite_pair_ && chopped_row_side_mask_ != 3) {
+    // 双侧对称沙土站点（左右同行两棵树）：砍完或跳过一侧后留在同行并屏蔽该侧，直接砍对侧树，不再跳过对侧。
+    if (station_settled && has_opposite_pair_ && chopped_row_side_mask_ != 3) {
         leaving_ = false;
         chopped_row_mask_step_ = trip_steps_;
     } else {
@@ -803,12 +918,13 @@ WhiteLineHookResult WoodcutHooks::on_pause_act(Image& frame,
 
 WhiteLineHookResult WoodcutHooks::on_step_progress(int /*forward_steps*/,
                                                    const WhiteLineSnapshot& snap) {
-    // 仅在真正向前跨步推进后累加有效航向变化（避开 State 1 两帧转角确认重算导致连转两个 90° 弯误报成环）。
-    if (snap.route.status == RouteStatus::Follow) {
-        total_turn_ += common::wrap_rad_pi(snap.route.heading - observed_heading_);
-        if (std::abs(total_turn_) > 1.96 * common::kPi) {
-            return {HookDecision::Abort, "路线疑似成环，防止重复采集"};
-        }
+    // 仅按相邻有效步的真实航向增量累加（配合 on_corner_turned 的 90° 转角累加），
+    // 避免导航器在出角步/大偏角将 heading_ 重置为正上方时，每步重复叠加同一偏角导致直走数步误报成环。
+    if (snap.route.status == RouteStatus::Follow && has_prev_route_) {
+        total_turn_ += common::wrap_rad_pi(snap.route.heading - prev_heading_);
+    }
+    if (std::abs(total_turn_) > 1.96 * common::kPi) {
+        return {HookDecision::Abort, "路线疑似成环，防止重复采集"};
     }
     if (const auto stop_kind = advance_and_check_steps(); stop_kind != StepStopKind::None) {
         return make_step_stop_result(stop_kind);
@@ -825,6 +941,7 @@ WhiteLineHookResult WoodcutHooks::on_step_progress(int /*forward_steps*/,
     }
     prev_nearest_ = snap.route.nearest;
     prev_heading_ = snap.route.heading;
+    prev_ahead_px_720_ = snap.ahead_px_720;
     has_prev_route_ = true;
     return {};
 }
@@ -864,6 +981,9 @@ void WoodcutHooks::on_corner_turned(int quarter_turns) {
     if (!has_active_woodcutting_profile() && fallback_profile_ != nullptr) {
         local_wc_scope.emplace(fallback_profile_.get());
     }
+    if (std::abs(quarter_turns) == 1) {
+        total_turn_ += static_cast<double>(quarter_turns) * (common::kPi * 0.5);
+    }
     chop_memory_.rotate_quarter_turns(quarter_turns);
     tile_tracker_.rotate_quarter_turns(quarter_turns);
     leg_pos_px_720_ = 0.0;
@@ -871,6 +991,9 @@ void WoodcutHooks::on_corner_turned(int quarter_turns) {
     behind_cleared_720_[1] = -1e9;
     pending_odometry_step_ = false;
     last_motion_progress_720_ = 0.0;
+    leaving_ = false;
+    clear_steps_ = 0;
+    steps_since_harvest_ = 0;
     chopped_row_side_mask_ = 0;
     chopped_row_mask_step_ = -1;
     untrusted_ready_.reset();
