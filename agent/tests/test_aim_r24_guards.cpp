@@ -589,6 +589,15 @@ PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
     EXPECT_TRUE(should_skip_redundant_right_edge_cancel_bracket(/*bracket_x=*/1260, /*drag_x1=*/1267, /*scale=*/1.0, /*fails=*/3));
     EXPECT_FALSE(should_skip_redundant_right_edge_cancel_bracket(/*bracket_x=*/1267, /*drag_x1=*/1267, /*scale=*/1.0, /*fails=*/1));
     EXPECT_FALSE(should_skip_redundant_right_edge_cancel_bracket(/*bracket_x=*/920, /*drag_x1=*/1267, /*scale=*/1.0, /*fails=*/3));
+
+    // Run 142 r=186 + Run 144 r=178 实证：仅 !reticle_ever_seen 起手红球拉偏挽救失败允许抬指前归心；
+    // dragged_into_red (reticle_ever_seen=true) 圆心本为有效水面，严禁归心。
+    EXPECT_TRUE(should_recenter_initial_red_rescue_before_up(true, true, /*reticle_ever_seen=*/false, true, false));
+    EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(true, true, /*reticle_ever_seen=*/true, true, false));
+    EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(true, true, false, /*displaced=*/false, false));
+    EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(false, true, false, true, false));
+    EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(true, false, false, true, false));
+    EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(true, true, false, true, /*stop=*/true));
 }
 
 } // namespace

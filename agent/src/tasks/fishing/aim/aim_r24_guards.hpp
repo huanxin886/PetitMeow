@@ -963,4 +963,17 @@ inline constexpr double kAimTransientTouchDownBackoffS = 0.12;
     return right_edge_fail_count >= 2 && bracket_x >= drag_x1 - margin;
 }
 
+// 起手红球挽救失败后抬指前归心守卫（Shift Left 纯函数，Run 141 r=87,184 + Run 142 r=186 + Run 144 r=178 实证）：
+// - 仅当全程从未见到过合法抛竿圈（!reticle_ever_seen，即起手圆心本为红球无效态）且挽救斜坡把摇杆拉偏至水面方向时，
+//   抬指前 2 步 (24ms) 归回 cast_pt 圆心红球态再松手，消除 r=87/184/178 误抛落水（3.05s -> 0.58s）；
+// - 若 reticle_ever_seen==true（如 r=186 dragged_into_red，圆心本为有效水面、拉偏处才是红球），严格禁止归心防拖回水面误抛！
+[[nodiscard]] inline bool should_recenter_initial_red_rescue_before_up(
+    bool already_invalid,
+    bool skip_drag_to_cancel,
+    bool reticle_ever_seen,
+    bool had_stick_displaced,
+    bool should_stop) noexcept {
+    return already_invalid && skip_drag_to_cancel && !reticle_ever_seen && had_stick_displaced && !should_stop;
+}
+
 } // namespace petit

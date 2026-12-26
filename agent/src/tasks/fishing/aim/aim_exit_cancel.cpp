@@ -547,6 +547,31 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
     }
 
     const bool had_stick_displaced = std::hypot(stick_x, stick_y) >= 1.0;
+    if (should_recenter_initial_red_rescue_before_up(
+            already_invalid, skip_drag_to_cancel, reticle_ever_seen, had_stick_displaced, ctx.should_stop())) {
+        const int sx = cur_ax;
+        const int sy = cur_ay;
+        for (int step = 1; step <= 2 && !ctx.should_stop(); ++step) {
+            const double frac = static_cast<double>(step) / 2.0;
+            const int mx = static_cast<int>(
+                std::lround(static_cast<double>(sx) + static_cast<double>(cast_pt.x - sx) * frac));
+            const int my = static_cast<int>(
+                std::lround(static_cast<double>(sy) + static_cast<double>(cast_pt.y - sy) * frac));
+            if (!ctx.touch->move(0, mx, my)) {
+                break;
+            }
+            cur_ax = mx;
+            cur_ay = my;
+            stick_x = static_cast<double>(cur_ax - cast_pt.x) / s;
+            stick_y = static_cast<double>(cur_ay - cast_pt.y) / s;
+            if (step < 2) {
+                ctx.clock->sleep_s(0.012);
+            }
+        }
+        if (!ctx.should_stop()) {
+            ctx.clock->sleep_s(0.012);
+        }
+    }
 
     const double up_ts = ctx.clock->now_s();
     if (!ctx.touch->up(0)) {
