@@ -53,6 +53,7 @@ import com.aliothmoon.maafw.privileged.PermissionManager
 import com.aliothmoon.maafw.privileged.PrimaryScreenKeepOnSync
 import com.aliothmoon.maafw.privileged.RemoteServiceManager
 import com.aliothmoon.maafw.privileged.VirtualDisplayIdTracker
+import com.aliothmoon.maafw.runner.CookingBackpackSyncBus
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunSessionLogStore
@@ -329,6 +330,8 @@ class MaaFwApp : Application() {
                 )
                 AccountScopedStatsBus.setMultiAccountEnabled(settings.multiAccountStatsEnabled.value)
             }.onFailure { Timber.w(it, "account scoped stats init failed") }
+            runCatching { CookingBackpackSyncBus.initialize(::getOrCreateCookingBackpackStore) }
+                .onFailure { Timber.w(it, "cooking backpack sync bus init failed") }
             runCatching { RedeemCodeSyncBus.initialize(koin.get()) }
                 .onFailure { Timber.w(it, "redeem code sync bus init failed") }
         }

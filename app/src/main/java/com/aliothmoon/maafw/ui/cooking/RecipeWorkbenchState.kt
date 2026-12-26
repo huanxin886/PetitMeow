@@ -12,6 +12,7 @@ import com.aliothmoon.maafw.cooking.CookingQuality
 import com.aliothmoon.maafw.cooking.CookingRecipe
 import com.aliothmoon.maafw.cooking.CookingRecipeDetail
 import com.aliothmoon.maafw.cooking.IngredientSlot
+import com.aliothmoon.maafw.cooking.MAX_COOKING_PLAN_PORTIONS
 import com.aliothmoon.maafw.cooking.RecipeValueMetrics
 import java.util.Locale
 
@@ -183,31 +184,49 @@ private fun evaluateCraftableFromCandidates(
     crabGuardEnabled: Boolean,
 ): Int {
     val stock = usableInventory.mapValues { it.value.coerceAtLeast(0) }.toMutableMap()
+    return consumeCraftableDishesFromStock(
+        recipe = recipe,
+        slotCandidates = slotCandidates,
+        remainingStock = stock,
+        crabGuardEnabled = crabGuardEnabled,
+        maxDishes = MAX_COOKING_PLAN_PORTIONS,
+    )
+}
+
+/**
+ * 尝试按单道菜谱的槽位候选与可用库存扣减最多 [maxDishes] 份食材，返回实际可制作的份数并就地扣减 [remainingStock]。
+ *
+ * 与 `usableStockMap` 双键（ID + 中文名）契约配套：命中具体 [CookingItemSpec] 时取双键最大值并成对同步扣减，
+ * 避免 `item.id` 耗尽后落入 `item.name` 再次扣减造成可做份数 2× 膨胀。
+ */
+internal fun consumeCraftableDishesFromStock(
+    recipe: CookingRecipe,
+    slotCandidates: List<List<CookingItemSpec>>,
+    remainingStock: MutableMap<String, Int>,
+    crabGuardEnabled: Boolean,
+    maxDishes: Int = MAX_COOKING_PLAN_PORTIONS,
+): Int {
+    if (recipe.ingredients.isEmpty() || maxDishes <= 0) return 0
     var made = 0
-    while (made < 999) {
-        val snapshot = stock.toMutableMap()
+    while (made < maxDishes) {
+        val snapshot = remainingStock.toMutableMap()
         var ok = true
         for (idx in recipe.ingredients.indices) {
             val slot = recipe.ingredients[idx]
-            val cands = slotCandidates.getOrNull(idx).orEmpty().filter { item ->
+            val allowedCands = slotCandidates.getOrNull(idx).orEmpty().filter { item ->
                 CookingIngredientPolicy.isCandidateAllowedForSlot(item, slot, recipe.appliance, crabGuardEnabled)
             }
-            var bestKey: String? = null
+            var bestItem: CookingItemSpec? = null
+            var bestTokenKey: String? = null
             var bestQty = 0
-            for (item in cands) {
-                val qId = snapshot[item.id] ?: 0
-                if (qId > bestQty) {
-                    bestQty = qId
-                    bestKey = item.id
-                } else {
-                    val qName = snapshot[item.name] ?: 0
-                    if (qName > bestQty) {
-                        bestQty = qName
-                        bestKey = item.name
-                    }
+            for (item in allowedCands) {
+                val qty = maxOf(snapshot[item.id] ?: 0, snapshot[item.name] ?: 0)
+                if (qty > bestQty) {
+                    bestQty = qty
+                    bestItem = item
                 }
             }
-            if (bestKey == null) {
+            if (bestItem == null) {
                 for (tok in slot.accepts) {
                     if (!CookingPlanner.isIngredientAllowedForAppliance(tok, recipe.appliance)) continue
                     if (crabGuardEnabled && slot.isCategory && CookingIngredientPolicy.isCrabToken(tok) &&
@@ -215,22 +234,33 @@ private fun evaluateCraftableFromCandidates(
                     ) {
                         continue
                     }
-                    val q = snapshot[tok] ?: 0
-                    if (q > bestQty) {
-                        bestQty = q
-                        bestKey = tok
+                    val qty = snapshot[tok] ?: 0
+                    if (qty > bestQty) {
+                        bestQty = qty
+                        bestTokenKey = tok
                     }
                 }
             }
-            if (bestKey == null) {
+            if (bestItem != null) {
+                snapshot[bestItem.id]?.let { snapshot[bestItem.id] = (it - 1).coerceAtLeast(0) }
+                if (bestItem.name.isNotBlank() && bestItem.name != bestItem.id) {
+                    snapshot[bestItem.name]?.let { snapshot[bestItem.name] = (it - 1).coerceAtLeast(0) }
+                }
+            } else if (bestTokenKey != null) {
+                snapshot[bestTokenKey] = ((snapshot[bestTokenKey] ?: 0) - 1).coerceAtLeast(0)
+                if (slot.accepts.size == 1 &&
+                    slot.label.isNotBlank() && slot.label != bestTokenKey
+                ) {
+                    snapshot[slot.label]?.let { snapshot[slot.label] = (it - 1).coerceAtLeast(0) }
+                }
+            } else {
                 ok = false
                 break
             }
-            snapshot[bestKey] = (snapshot[bestKey] ?: 0) - 1
         }
         if (!ok) break
-        stock.clear()
-        stock.putAll(snapshot)
+        remainingStock.clear()
+        remainingStock.putAll(snapshot)
         made++
     }
     return made

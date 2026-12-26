@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.config.ConfigurationResolver
 import com.aliothmoon.maafw.config.UserConfigurationStore
+import com.aliothmoon.maafw.cooking.CookingBackpackState
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.OptionValue
@@ -24,6 +25,7 @@ import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -151,6 +153,8 @@ class RunLauncher(
     private val extraRedeemCodes: (suspend () -> String)? = null,
     /** 可选按需兑换码同步/过期过滤/哈希分账号跳过注入器，仅当本轮含启用的 PetitRedeemCodes 时按需触发 */
     private val redeemCodeInjection: (suspend () -> RedeemCodeRunInjection?)? = null,
+    /** 可选做菜背包策略提供者，仅当本轮含启用的 PetitAutoCooking 时按需读取并注入螃蟹护栏、保留规则与食材组 */
+    private val cookingBackpackState: (suspend () -> CookingBackpackState?)? = null,
 
     /** 二级优化采集开关（主遥测 + 「帮助我们优化……」均同意时为 true）：关闭时绝不开启采集会话，`@@PETIT:SHOT@@` 直接吞掉 */
     private val datasetCaptureEnabled: () -> Boolean = { false },
@@ -249,6 +253,135 @@ class RunLauncher(
         return result.also { logOutcome(trigger, configurationId, it) }
     }
 
+    /**
+     * 启动外部已编排好的 [RunPlan]（如 MCP / AI 调试层临时任务与队列），
+     * 完整经过投递闸门 [gate]、S1 首触前配置守卫、[prechecks]、全部 [RunEnvHook]、
+     * [PiConfigAckBus] 注戳与熔断、以及 [awaitSettledThenFinalize] 收尾，防止绕过闸门穿透 [whenIdle]。
+     */
+    suspend fun launchPlan(
+        plan: RunPlan,
+        trigger: RunTrigger = RunTrigger.Overlay,
+        executionId: String? = null,
+        acknowledged: Set<ConfirmToken> = emptySet(),
+        requestId: RunRequestId? = null,
+        whenBusy: WhenBusy = WhenBusy.Reject,
+        steps: RunStepSink? = null,
+        signals: RunSignals = RunSignals(),
+        progress: RunProgress = RunProgress { _, _ -> },
+    ): RunLaunchResult {
+        enterWaiting()
+        val result = try {
+            dispatchPrebuiltPlan(
+                plan = plan,
+                trigger = trigger,
+                executionId = executionId,
+                acknowledged = acknowledged,
+                requestId = requestId,
+                whenBusy = whenBusy,
+                steps = steps,
+                signals = signals,
+                progress = progress,
+            )
+        } finally {
+            leaveWaiting()
+        }
+        return result.also { logOutcome(trigger, plan.runConfigurationId, it) }
+    }
+
+    private suspend fun acquireGateForDispatch(
+        whenBusy: WhenBusy,
+        progress: RunProgress,
+    ): RunLaunchResult? {
+        if (whenBusy is WhenBusy.Queue) {
+            var held = false
+            withTimeoutOrNull(whenBusy.maxWaitMs) { awaitTurn(progress); held = true }
+            // 超时可能紧贴着拿到闸门触发，块里拿到了 withTimeoutOrNull 照样回 null：按拿到算，否则这把锁永远没人放
+            if (!held) return RunLaunchResult.QueueTimedOut
+        } else if (!gate.tryLock()) {
+            return RunLaunchResult.Blocked(uiTextOf(R.string.msg_launch_in_progress), BlockSource.Busy)
+        }
+        return null
+    }
+
+    private fun loadBasePipelineNodes(
+        resourcePaths: List<String>,
+        attachResourcePaths: List<String>,
+    ): Map<String, JsonObject> = runCatching {
+        val piRoot = piRootProvider?.invoke()
+        if (piRoot != null && piRoot.isDirectory) {
+            val relPaths = resourcePaths + attachResourcePaths
+            val dirs = relPaths.map { File(piRoot, it) }
+            PiPipelineDeepMerger.loadBasePipelineNodes(dirs)
+        } else {
+            emptyMap()
+        }
+    }.getOrDefault(emptyMap())
+
+    private suspend fun dispatchPrebuiltPlan(
+        plan: RunPlan,
+        trigger: RunTrigger,
+        executionId: String?,
+        acknowledged: Set<ConfirmToken>,
+        requestId: RunRequestId?,
+        whenBusy: WhenBusy,
+        steps: RunStepSink?,
+        signals: RunSignals,
+        progress: RunProgress,
+    ): RunLaunchResult {
+        acquireGateForDispatch(whenBusy, progress)?.let { return it }
+        return try {
+            if (requestId != null && requestId in handled) {
+                Timber.i("duplicate run request, skipping: %s", requestId.value)
+                return RunLaunchResult.DuplicateRequest
+            }
+            if (plan.tasks.isEmpty()) {
+                return RunLaunchResult.NoExecutableTasks
+            }
+            val basePipelineNodes = loadBasePipelineNodes(
+                resourcePaths = plan.resource.paths,
+                attachResourcePaths = plan.controller.attachResourcePaths,
+            )
+            val normalizedTasks = if (basePipelineNodes.isNotEmpty()) {
+                plan.tasks.map { task ->
+                    if (task.pipelineOverrides.isEmpty()) {
+                        task
+                    } else {
+                        task.copy(
+                            pipelineOverrides = PiPipelineDeepMerger.mergeWithBaseParams(
+                                baseNodes = basePipelineNodes,
+                                optionPatches = task.pipelineOverrides,
+                            ),
+                        )
+                    }
+                }
+            } else {
+                plan.tasks
+            }
+            val preparedPlan = plan.copy(
+                tasks = normalizedTasks,
+                traceId = TraceContext.sanitizeTraceId(plan.traceId) ?: TraceContext.generateTraceId(),
+                spanId = TraceContext.sanitizeSpanId(plan.spanId) ?: TraceContext.generateSpanId(),
+            )
+            dispatchPreparedPlanLocked(
+                plan = preparedPlan,
+                trigger = trigger,
+                configurationId = preparedPlan.runConfigurationId,
+                targetId = null,
+                targetRunConfig = null,
+                basePipelineNodes = basePipelineNodes,
+                executionId = executionId,
+                acknowledged = acknowledged,
+                requestId = requestId,
+                whenBusy = whenBusy,
+                steps = steps,
+                signals = signals,
+                progress = progress,
+            )
+        } finally {
+            gate.unlock()
+        }
+    }
+
     private suspend fun dispatch(
         trigger: RunTrigger,
         acknowledged: Set<ConfirmToken>,
@@ -260,18 +393,7 @@ class RunLauncher(
         progress: RunProgress,
         range: TaskRange?,
     ): RunLaunchResult {
-        if (whenBusy is WhenBusy.Queue) {
-            var held = false
-            withTimeoutOrNull(whenBusy.maxWaitMs) { awaitTurn(progress); held = true }
-            // 超时可能紧贴着拿到闸门触发，块里拿到了 withTimeoutOrNull 照样回 null：按拿到算，否则这把锁永远没人放
-            if (!held) return RunLaunchResult.QueueTimedOut
-        } else if (!gate.tryLock()) {
-            return RunLaunchResult.Blocked(uiTextOf(R.string.msg_launch_in_progress), BlockSource.Busy)
-        }
-        val engaged = ArrayDeque<Release>()
-        // Accepted 之后远端就开始跑了：取消路径要靠它判断该撤栈还是该交棒收尾
-        var accepted = false
-        var datasetCaptureStarted = false
+        acquireGateForDispatch(whenBusy, progress)?.let { return it }
         try {
             if (requestId != null && requestId in handled) {
                 Timber.i("duplicate run request, skipping: %s", requestId.value)
@@ -327,21 +449,33 @@ class RunLauncher(
             } else {
                 rawConfig
             }
-            val basePipelineNodes = runCatching {
-                val piRoot = piRootProvider?.invoke()
-                if (piRoot != null && piRoot.isDirectory) {
-                    val controller = project.definition.controller(config.activeControllerName)
-                    val availableResources = project.definition.resourcesFor(controller)
-                    val resource = availableResources.firstOrNull { it.name == config.activeResourceName }
-                        ?: availableResources.firstOrNull()
-                    val relPaths = resource?.paths.orEmpty() + controller.attachResourcePaths
-                    val dirs = relPaths.map { File(piRoot, it) }
-                    PiPipelineDeepMerger.loadBasePipelineNodes(dirs)
-                } else {
-                    emptyMap()
-                }
-            }.getOrDefault(emptyMap())
+            val controller = project.definition.controller(config.activeControllerName)
+            val availableResources = project.definition.resourcesFor(controller)
+            val resource = availableResources.firstOrNull { it.name == config.activeResourceName }
+                ?: availableResources.firstOrNull()
+            val basePipelineNodes = loadBasePipelineNodes(
+                resourcePaths = resource?.paths.orEmpty(),
+                attachResourcePaths = controller.attachResourcePaths,
+            )
 
+            val hasEnabledAutoCookingTask = targetTasks.any { configured ->
+                (range is TaskRange.Only || configured.enabled) &&
+                    (configured.taskName == RunPlanBuilder.AUTO_COOKING_TASK_ENTRY ||
+                        project.definition.task(configured.taskName)?.entry == RunPlanBuilder.AUTO_COOKING_TASK_ENTRY)
+            }
+            val cookingBackpackProvider = cookingBackpackState
+            val resolvedCookingBackpackState = if (hasEnabledAutoCookingTask && cookingBackpackProvider != null) {
+                try {
+                    cookingBackpackProvider()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Timber.w(t, "cooking backpack state provider failed; falling back to task config")
+                    null
+                }
+            } else {
+                null
+            }
             val resilienceCfg = queueResilience()
             val runTraceId = TraceContext.generateTraceId()
             val runSpanId = TraceContext.generateSpanId()
@@ -355,6 +489,7 @@ class RunLauncher(
                 basePipelineNodes = basePipelineNodes,
                 redeemInjection = redeemInjection,
                 albumSyncCheckpoint = AlbumProgressBus.state.value.checkpoint,
+                cookingBackpackState = resolvedCookingBackpackState,
                 continueOnFailure = resilienceCfg.continueOnFailure,
                 maxConsecutiveFailures = resilienceCfg.effectiveMaxConsecutiveFailures,
                 traceId = runTraceId,
@@ -366,8 +501,47 @@ class RunLauncher(
                 is RunPlanResult.Success -> built.plan
             }
 
+            return dispatchPreparedPlanLocked(
+                plan = plan,
+                trigger = trigger,
+                configurationId = configurationId,
+                targetId = targetId,
+                targetRunConfig = config.configuration(targetId),
+                basePipelineNodes = basePipelineNodes,
+                executionId = null,
+                acknowledged = acknowledged,
+                requestId = requestId,
+                whenBusy = whenBusy,
+                steps = steps,
+                signals = signals,
+                progress = progress,
+            )
+        } finally {
+            gate.unlock()
+        }
+    }
+
+    private suspend fun dispatchPreparedPlanLocked(
+        plan: RunPlan,
+        trigger: RunTrigger,
+        configurationId: RunConfigurationId?,
+        targetId: RunConfigurationId?,
+        targetRunConfig: RunConfiguration?,
+        basePipelineNodes: Map<String, JsonObject>,
+        executionId: String?,
+        acknowledged: Set<ConfirmToken>,
+        requestId: RunRequestId?,
+        whenBusy: WhenBusy,
+        steps: RunStepSink?,
+        signals: RunSignals,
+        progress: RunProgress,
+    ): RunLaunchResult {
+        val engaged = ArrayDeque<Release>()
+        // Accepted 之后远端就开始跑了：取消路径要靠它判断该撤栈还是该交棒收尾
+        var accepted = false
+        var datasetCaptureStarted = false
+        try {
             // S1 L1 首触前硬校验：校验纯巡逻锁、无地图一致、类型范围与实例唯一，违约在 runnerPort.start 之前硬拒绝（0 触控）
-            val targetRunConfig = config.configuration(targetId)
             val preflightFailure = verifyPreDispatchConfigGuard(
                 plan = plan,
                 runConfig = targetRunConfig,
@@ -381,7 +555,17 @@ class RunLauncher(
                 )
             }
 
-            val ctx = RunContext(trigger, runMode(), plan, acknowledged, signals, progress, journal)
+            val resolvedExecutionId = executionId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val ctx = RunContext(
+                trigger = trigger,
+                runMode = runMode(),
+                plan = plan,
+                acknowledged = acknowledged,
+                signals = signals,
+                progress = progress,
+                journal = journal,
+                executionId = resolvedExecutionId,
+            )
             runPrechecks(ctx)?.let { return it }
 
             // 上一轮已落回 Idle、收尾还在关应用、断特权进程时就 engage，会被它的收尾掐掉。排在检查之后：
@@ -533,8 +717,6 @@ class RunLauncher(
                 finalize(engaged, RunEndReason.NotRun(NotRunCause.Cancelled), endDatasetCapture = false)
             }
             throw cancellation
-        } finally {
-            gate.unlock()
         }
     }
 

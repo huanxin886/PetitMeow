@@ -9,7 +9,9 @@ import java.io.FileInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -160,6 +162,22 @@ class CookingDetailsCatalogTest {
         assertEquals(1, unpackedCatalog.size)
         assertEquals("测试热更菜", unpackedCatalog.first().name)
         assertEquals("烹饪等级 9", unpackedCatalog.first().unlockCondition)
+
+        // 3. 同一未变更已解包文件重复调用应命中内存缓存（返回同一实例引用）
+        val cachedSecond = CookingPlanner.loadCatalogFromAssets(context)
+        assertSame(unpackedCatalog, cachedSecond)
+
+        // 4. 热更新覆写文件后缓存立即失效并重新解析
+        val recipesFile = File(unpackedDataDir, "cuisine_recipes.json")
+        recipesFile.writeText(
+            """[{"id":"测试热更菜V2","name":"测试热更菜V2","category":"signature","appliance":"oven","quality":"gold","stamina":25,"ingredients":[]}]""",
+            Charsets.UTF_8,
+        )
+        recipesFile.setLastModified(recipesFile.lastModified() + 5_000L)
+        val reloadedCatalog = CookingPlanner.loadCatalogFromAssets(context)
+        assertNotSame(unpackedCatalog, reloadedCatalog)
+        assertEquals(1, reloadedCatalog.size)
+        assertEquals("测试热更菜V2", reloadedCatalog.first().name)
         CookingPlanner.clearAssetCacheForTest()
     }
 }

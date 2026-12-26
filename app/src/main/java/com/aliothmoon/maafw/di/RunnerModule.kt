@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import com.aliothmoon.maafw.AppTaskCollapseHelper
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.MaaFwApp
 import com.aliothmoon.maafw.capability.RedeemCodeStore
 import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.config.passwordPlaintexts
@@ -492,6 +493,15 @@ val runnerModule = module {
                         extraCustomCsv = extraCustom,
                         selectedAccountHash = settings.redeemSelectedAccountHash.value,
                     )
+                }
+            },
+            // 按需读取当前账号做菜背包策略（IO 线程兜底首次加载），自动注入 PetitAutoCooking 的螃蟹护栏、保留规则与食材组
+            cookingBackpackState = {
+                withContext(MaaDispatchers.IO) {
+                    (androidContext().applicationContext as? MaaFwApp)
+                        ?.getOrCreateCookingBackpackStore()
+                        ?.state
+                        ?.value
                 }
             },
         )

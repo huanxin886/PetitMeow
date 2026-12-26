@@ -35,6 +35,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +43,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -53,6 +56,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,20 +69,29 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.aliothmoon.maafw.MaaFwApp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.cooking.ALL_FISH_RESERVE_KEY
+import com.aliothmoon.maafw.cooking.COOKING_UNLIMITED_PORTIONS
 import com.aliothmoon.maafw.cooking.CookingAppliance
 import com.aliothmoon.maafw.cooking.CookingBackpackStore
 import com.aliothmoon.maafw.cooking.CookingCategory
 import com.aliothmoon.maafw.cooking.CookingDetailsCatalog
+import com.aliothmoon.maafw.cooking.CookingIngredientPolicy
+import com.aliothmoon.maafw.cooking.CookingPlanDocument
+import com.aliothmoon.maafw.cooking.CookingPlanEntry
 import com.aliothmoon.maafw.cooking.CookingPlanner
 import com.aliothmoon.maafw.cooking.CookingQuality
 import com.aliothmoon.maafw.cooking.CookingRecipe
+import com.aliothmoon.maafw.cooking.MAX_COOKING_PLAN_ENTRIES
+import com.aliothmoon.maafw.cooking.MAX_COOKING_PLAN_ROUNDS
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 import java.io.File
 import java.util.Locale
+import kotlin.math.ceil
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class RecipeWorkbenchTab {
@@ -97,10 +110,16 @@ fun RecipeWorkbenchScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     backpackStore: CookingBackpackStore? = null,
+    onAddToCookingPlan: ((CookingRecipe, Int) -> Unit)? = null,
+    onApplyCookingPlan: ((CookingPlanDocument) -> Unit)? = null,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val context = LocalContext.current
+    val uiScope = rememberCoroutineScope()
     val effectiveBackpackStore = remember(context, backpackStore) {
-        backpackStore ?: CookingBackpackStore(File(context.applicationContext.filesDir, "stats/backpack_default"))
+        backpackStore
+            ?: (context.applicationContext as? MaaFwApp)?.getOrCreateCookingBackpackStore()
+            ?: CookingBackpackStore(File(context.applicationContext.filesDir, "account_stats/backpack_default"))
     }
     val backpackState by effectiveBackpackStore.state.collectAsState()
 
@@ -133,10 +152,15 @@ fun RecipeWorkbenchScreen(
         )
     }
     val filteredEntries = remember(entries, filter) { filterAndSortRecipes(entries, filter) }
+    val craftableCandidates = remember(filteredEntries, entries) {
+        filteredEntries.filter { (it.craftableDishes ?: 0) > 0 }
+            .ifEmpty { entries.filter { (it.craftableDishes ?: 0) > 0 } }
+    }
     val gridColumns = if (LocalConfiguration.current.screenWidthDp >= 700) 3 else 2
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -226,6 +250,32 @@ fun RecipeWorkbenchScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                if (!loading && usableInventory.isNotEmpty() && onApplyCookingPlan != null) {
+                    InventoryPlanActionBanner(
+                        craftableCount = craftableCandidates.size,
+                        onGeneratePlan = {
+                            val generated = buildInventoryCookingPlanDocument(
+                                entries = craftableCandidates,
+                                usableInventory = usableInventory,
+                                crabGuardEnabled = backpackState.crabGuardEnabled,
+                            )
+                            if (generated == null) {
+                                uiScope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(R.string.recipe_workbench_plan_no_craftable),
+                                    )
+                                }
+                            } else {
+                                onApplyCookingPlan(generated)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+
                 when {
                     loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(
@@ -291,7 +341,59 @@ fun RecipeWorkbenchScreen(
     }
 
     selectedEntry?.let { activeEntry ->
-        RecipeDetailDialog(entry = activeEntry, onDismiss = { selectedEntry = null })
+        RecipeDetailDialog(
+            entry = activeEntry,
+            onDismiss = { selectedEntry = null },
+            onAddToCookingPlan = onAddToCookingPlan,
+        )
+    }
+}
+
+@Composable
+private fun InventoryPlanActionBanner(
+    craftableCount: Int,
+    onGeneratePlan: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = scheme.secondaryContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, scheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.AutoAwesome,
+                contentDescription = null,
+                tint = scheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = stringResource(R.string.recipe_workbench_generate_plan_banner_fmt, craftableCount),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSecondaryContainer,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            FilledTonalButton(
+                onClick = onGeneratePlan,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.recipe_workbench_generate_plan_from_stock),
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -691,4 +793,145 @@ internal fun recipeQualityAccentColor(quality: CookingQuality): Color {
         CookingQuality.PURPLE -> if (isDark) Color(0xFFC084FC) else Color(0xFF7E22CE)
         CookingQuality.GOLD -> if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
     }
+}
+
+/** 菜谱工作台向当前激活方案的 `Cooking_Plan` 写入单道菜谱的纯函数结果。 */
+internal sealed interface CookingPlanMutationResult {
+    data class Updated(
+        val serialized: String,
+        val document: CookingPlanDocument,
+        val entry: CookingPlanEntry,
+        val addedNew: Boolean,
+    ) : CookingPlanMutationResult
+
+    data class LimitReached(val maxEntries: Int) : CookingPlanMutationResult
+}
+
+/** 根据当前背包可做份数推导一键加入规划的默认轮数（无库存信息时回退 1 轮，有库存时按每轮 5 份上限 3 轮）。 */
+internal fun computeDefaultAddRounds(craftableDishes: Int?, batchSize: Int = 5): Int {
+    val craftable = craftableDishes ?: return 1
+    if (craftable <= 0) return 1
+    val safeBatch = batchSize.coerceAtLeast(1)
+    val desiredDishes = minOf(craftable, safeBatch * 3)
+    return ceil(desiredDishes.toDouble() / safeBatch.toDouble()).toInt().coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
+}
+
+/**
+ * 将单道 [recipe] 加入或累加至既有 `Cooking_Plan` 字符串，复用 [CookingPlanner] 解析/序列化真源，
+ * 保留文档内原有策略字段（`maxStars` / `reserves` / `ingredientGroups` / `exploreUnmastered` 等）。
+ */
+internal fun addRecipeToCookingPlanDocument(
+    rawPlan: String?,
+    recipe: CookingRecipe,
+    roundsToAdd: Int = 1,
+): CookingPlanMutationResult {
+    val safeDelta = roundsToAdd.coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
+    val existingDoc = CookingPlanner.parsePlanDocument(rawPlan)
+    val entries = existingDoc.entries.toMutableList()
+    val idx = entries.indexOfFirst { it.recipeId == recipe.id || it.recipeName == recipe.name }
+    if (idx >= 0) {
+        val current = entries[idx]
+        val isUnlimited = current.unlimited || current.rounds == COOKING_UNLIMITED_PORTIONS
+        val updatedEntry = if (isUnlimited) {
+            current
+        } else {
+            current.copy(rounds = (current.rounds + safeDelta).coerceAtMost(MAX_COOKING_PLAN_ROUNDS))
+        }
+        entries[idx] = updatedEntry
+        val updatedDoc = existingDoc.copy(entries = entries)
+        return CookingPlanMutationResult.Updated(
+            serialized = CookingPlanner.serializePlanDocument(updatedDoc),
+            document = updatedDoc,
+            entry = updatedEntry,
+            addedNew = false,
+        )
+    }
+    if (entries.size >= MAX_COOKING_PLAN_ENTRIES) {
+        return CookingPlanMutationResult.LimitReached(MAX_COOKING_PLAN_ENTRIES)
+    }
+    val addedEntry = CookingPlanEntry(
+        recipeId = recipe.id,
+        appliance = recipe.appliance,
+        rounds = safeDelta,
+        recipeName = recipe.name,
+        category = recipe.category.id,
+    )
+    entries.add(addedEntry)
+    val updatedDoc = existingDoc.copy(entries = entries)
+    return CookingPlanMutationResult.Updated(
+        serialized = CookingPlanner.serializePlanDocument(updatedDoc),
+        document = updatedDoc,
+        entry = addedEntry,
+        addedNew = true,
+    )
+}
+
+/**
+ * 基于工作台已计算的库存可做条目与可用库存映射，模拟逐槽扣减生成多菜谱做菜规划。
+ * 复用 [CookingIngredientPolicy]（含螃蟹防误烧护栏与榨汁机禁鱼/禁蟹规则），
+ * 并在同时含 ID 与中文名键的 [usableInventory] 中成对扣减避免同一食材被双计。
+ */
+internal fun buildInventoryCookingPlanDocument(
+    entries: List<RecipeCatalogEntry>,
+    usableInventory: Map<String, Int>,
+    crabGuardEnabled: Boolean,
+    existingPlanRaw: String? = null,
+    maxEntries: Int = 6,
+    batchSize: Int = 5,
+): CookingPlanDocument? {
+    val safeMaxEntries = maxEntries.coerceIn(1, MAX_COOKING_PLAN_ENTRIES)
+    val safeBatch = batchSize.coerceAtLeast(1)
+    val remainingStock = usableInventory.mapValues { it.value.coerceAtLeast(0) }.toMutableMap()
+    if (remainingStock.values.none { it > 0 }) return null
+
+    val candidates = entries.filter { it.recipe.ingredients.isNotEmpty() && (it.craftableDishes ?: 0) > 0 }
+    if (candidates.isEmpty()) return null
+
+    val chosen = ArrayList<CookingPlanEntry>()
+    val chosenIds = HashSet<String>()
+    for (entry in candidates) {
+        if (chosen.size >= safeMaxEntries) break
+        val recipe = entry.recipe
+        if (!chosenIds.add(recipe.id)) continue
+
+        val dishesToMake = consumeCraftableDishesFromStock(
+            recipe = recipe,
+            slotCandidates = entry.slotCandidates,
+            remainingStock = remainingStock,
+            crabGuardEnabled = crabGuardEnabled,
+            maxDishes = safeBatch * 3,
+        )
+
+        if (dishesToMake > 0) {
+            val rounds = ceil(dishesToMake.toDouble() / safeBatch.toDouble()).toInt()
+                .coerceIn(1, MAX_COOKING_PLAN_ROUNDS)
+            chosen.add(
+                CookingPlanEntry(
+                    recipeId = recipe.id,
+                    appliance = recipe.appliance,
+                    rounds = rounds,
+                    recipeName = recipe.name,
+                    category = recipe.category.id,
+                ),
+            )
+        }
+    }
+    if (chosen.isEmpty()) return null
+    val base = CookingPlanner.parsePlanDocument(existingPlanRaw)
+    return base.copy(entries = chosen)
+}
+
+/** 将新生成的 [applied] 文档合并写回既有 `Cooking_Plan`（保留原计划级选项），统一走 [CookingPlanner.serializePlanDocument]。 */
+internal fun mergeAppliedCookingPlanDocument(
+    existingPlanRaw: String?,
+    applied: CookingPlanDocument,
+): String {
+    if (applied.entries.isEmpty()) return ""
+    val existing = CookingPlanner.parsePlanDocument(existingPlanRaw)
+    val merged = existing.copy(
+        entries = applied.entries.take(MAX_COOKING_PLAN_ENTRIES),
+        reserves = applied.reserves.ifEmpty { existing.reserves },
+        ingredientGroups = applied.ingredientGroups.ifEmpty { existing.ingredientGroups },
+    )
+    return CookingPlanner.serializePlanDocument(merged)
 }

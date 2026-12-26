@@ -33,8 +33,25 @@ object CookingPlanner {
 
     private val lenientJson = AppJson.Lenient
 
+    private data class UnpackedCatalogCacheKey(
+        val recipesPath: String,
+        val recipesLastModified: Long,
+        val recipesLength: Long,
+        val unlocksExists: Boolean,
+        val unlocksLastModified: Long,
+        val unlocksLength: Long,
+    )
+
+    private data class UnpackedCatalogCacheEntry(
+        val key: UnpackedCatalogCacheKey,
+        val recipes: List<CookingRecipe>,
+    )
+
     @Volatile
     private var cachedAssetCatalog: List<CookingRecipe>? = null
+
+    @Volatile
+    private var cachedUnpackedCatalog: UnpackedCatalogCacheEntry? = null
 
     /** PR #1277 / #1317：榨汁机不可放入的食材标签（鱼类、肉与非贝类海鲜；贝类、蛋、奶及其他厨具不受限）。 */
     val JUICER_BANNED_TAGS: Set<String> = setOf(
@@ -142,8 +159,7 @@ object CookingPlanner {
             )
             val next = candidates.firstOrNull { it.id !in usedIds } ?: break
             for (slot in next.ingredients) {
-                val key = pickBestIngredientKey(slot, remainingStock, next.appliance) ?: break
-                remainingStock[key] = max(0, (remainingStock[key] ?: 0) - 1)
+                if (!consumeIngredientSlot(slot, remainingStock, next.appliance)) break
             }
             usedIds.add(next.id)
             chosen.add(
@@ -242,15 +258,31 @@ object CookingPlanner {
         val unpackedRecipes = File(unpackedDir, "cuisine_recipes.json")
         val unpackedUnlocks = File(unpackedDir, "cuisine_unlocks.json")
         if (unpackedRecipes.isFile) {
+            val unlocksExists = unpackedUnlocks.isFile
+            // 以路径 + mtime + 文件字节数作为缓存键：避免热更新覆写后返回陈旧目录，同时消除重复读盘解析。
+            val cacheKey = UnpackedCatalogCacheKey(
+                recipesPath = unpackedRecipes.absolutePath,
+                recipesLastModified = unpackedRecipes.lastModified(),
+                recipesLength = unpackedRecipes.length(),
+                unlocksExists = unlocksExists,
+                unlocksLastModified = if (unlocksExists) unpackedUnlocks.lastModified() else -1L,
+                unlocksLength = if (unlocksExists) unpackedUnlocks.length() else -1L,
+            )
+            cachedUnpackedCatalog?.takeIf { it.key == cacheKey }?.let { return it.recipes }
             val recipesText = runCatching { unpackedRecipes.readText(Charsets.UTF_8) }
                 .onFailure { Timber.w(it, "Failed to read unpacked cuisine_recipes.json") }
                 .getOrNull()
             if (!recipesText.isNullOrBlank()) {
-                val unlocksText = unpackedUnlocks.takeIf { it.isFile }?.let { file ->
-                    runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+                val unlocksText = if (unlocksExists) {
+                    runCatching { unpackedUnlocks.readText(Charsets.UTF_8) }.getOrNull()
+                } else {
+                    null
                 } ?: readAssetTextOrNull(appContext, CUISINE_UNLOCKS_ASSET_PATH)
                 val parsed = parseCatalog(recipesText, unlocksText)
-                if (parsed.isNotEmpty()) return parsed
+                if (parsed.isNotEmpty()) {
+                    cachedUnpackedCatalog = UnpackedCatalogCacheEntry(cacheKey, parsed)
+                    return parsed
+                }
             }
         }
 
@@ -266,6 +298,7 @@ object CookingPlanner {
 
     internal fun clearAssetCacheForTest() {
         cachedAssetCatalog = null
+        cachedUnpackedCatalog = null
     }
 
     private fun readAssetTextOrNull(context: Context, assetPath: String): String? = runCatching {
@@ -336,6 +369,27 @@ object CookingPlanner {
                 if (entry.unlockFirst) {
                     fields["unlock_first"] = JsonPrimitive(true)
                 }
+                entry.mastered?.let { fields["mastered"] = JsonPrimitive(it) }
+                val cleanIngredients = entry.ingredients.mapNotNull { ing ->
+                    val cleanIngName = ing.name.trim()
+                    if (cleanIngName.isNotEmpty() && ing.count > 0) {
+                        CookingPlanIngredient(name = cleanIngName, count = ing.count)
+                    } else {
+                        null
+                    }
+                }
+                if (cleanIngredients.isNotEmpty()) {
+                    fields["ingredients"] = JsonArray(
+                        cleanIngredients.map { ing ->
+                            JsonObject(
+                                mapOf(
+                                    "name" to JsonPrimitive(ing.name),
+                                    "count" to JsonPrimitive(ing.count),
+                                ),
+                            )
+                        },
+                    )
+                }
                 if (entry.slotMaterials.isNotEmpty()) {
                     fields["slot_materials"] = JsonArray(
                         entry.slotMaterials.map { slot ->
@@ -356,8 +410,9 @@ object CookingPlanner {
         if (document.maxStars != 3) {
             root["max_stars"] = JsonPrimitive(document.maxStars.coerceIn(1, 3))
         }
-        if (!document.crabGuardEnabled) {
-            root["crab_guard_enabled"] = JsonPrimitive(false)
+        // 显式声明（包括显式 true）或关闭状态都必须写出，防止 RunPlanBuilder/C++ 用账号默认值静默覆盖计划意图。
+        if (!document.crabGuardEnabled || document.hasExplicitCrabGuard) {
+            root["crab_guard_enabled"] = JsonPrimitive(document.crabGuardEnabled)
         }
         document.fallbackToSelected?.let { root["fallback_to_selected"] = JsonPrimitive(it) }
         document.exploreUnmastered?.let { root["explore_unmastered"] = JsonPrimitive(it) }
@@ -485,7 +540,9 @@ object CookingPlanner {
     private fun parseJsonPlanObject(root: JsonObject): CookingPlanDocument {
         val version = (root["version"] as? JsonPrimitive)?.intOrNull ?: COOKING_PLAN_SCHEMA_VERSION
         val maxStars = ((root["max_stars"] ?: root["maxStars"]) as? JsonPrimitive)?.intOrNull?.coerceIn(1, 3) ?: 3
-        val crabGuard = ((root["crab_guard_enabled"] ?: root["crabGuardEnabled"]) as? JsonPrimitive)?.booleanOrNull ?: true
+        val explicitCrabGuard = ((root["crab_guard_enabled"] ?: root["crabGuardEnabled"]) as? JsonPrimitive)?.booleanOrNull
+        val hasExplicitCrabGuard = explicitCrabGuard != null
+        val crabGuard = explicitCrabGuard ?: true
         val fallback = ((root["fallback_to_selected"] ?: root["fallbackToSelected"]) as? JsonPrimitive)?.booleanOrNull
         val exploreUnmastered = ((root["explore_unmastered"] ?: root["exploreUnmastered"]) as? JsonPrimitive)?.booleanOrNull
         val explore = (root["explore"] as? JsonPrimitive)?.booleanOrNull ?: false
@@ -568,6 +625,7 @@ object CookingPlanner {
             fallbackToSelected = fallback,
             exploreUnmastered = exploreUnmastered,
             explore = explore,
+            hasExplicitCrabGuard = hasExplicitCrabGuard,
         )
     }
 
@@ -610,6 +668,20 @@ object CookingPlanner {
             .orEmpty()
             .mapNotNull { (it as? JsonPrimitive)?.intOrNull?.takeIf { idx -> idx >= 0 } }
         val unlockFirst = ((obj["unlock_first"] ?: obj["unlockFirst"] ?: obj["unlock"]) as? JsonPrimitive)?.booleanOrNull ?: false
+        val mastered = (obj["mastered"] as? JsonPrimitive)?.booleanOrNull
+        val ingredients = (obj["ingredients"] as? JsonArray).orEmpty().mapNotNull { ingEl ->
+            val ingObj = ingEl as? JsonObject ?: return@mapNotNull null
+            val ingName = ingObj.stringField("name")
+            if (ingName.isEmpty()) return@mapNotNull null
+            val countEl = ingObj["count"]
+            val ingCount = if (countEl == null) {
+                1
+            } else {
+                (countEl as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null
+            }
+            if (ingCount <= 0) return@mapNotNull null
+            CookingPlanIngredient(name = ingName, count = ingCount)
+        }
         return CookingPlanEntry(
             recipeId = id,
             appliance = appliance,
@@ -620,6 +692,8 @@ object CookingPlanner {
             followPrevious = followPrevious,
             unlockFirst = unlockFirst,
             unlimited = unlimited,
+            ingredients = ingredients,
+            mastered = mastered,
         )
     }
 
@@ -674,12 +748,9 @@ object CookingPlanner {
         val probe = stock.toMutableMap()
         var canMakeFirst = true
         for (slot in recipe.ingredients) {
-            val chosen = pickBestIngredientKey(slot, probe, recipe.appliance)
-            if (chosen == null) {
+            if (!consumeIngredientSlot(slot, probe, recipe.appliance)) {
                 canMakeFirst = false
                 firstMissing.add(slot.label)
-            } else {
-                probe[chosen] = (probe[chosen] ?: 0) - 1
             }
         }
         if (!canMakeFirst) return 0 to firstMissing
@@ -690,12 +761,10 @@ object CookingPlanner {
             var ok = true
             val snapshot = stock.toMutableMap()
             for (slot in recipe.ingredients) {
-                val chosen = pickBestIngredientKey(slot, snapshot, recipe.appliance)
-                if (chosen == null) {
+                if (!consumeIngredientSlot(slot, snapshot, recipe.appliance)) {
                     ok = false
                     break
                 }
-                snapshot[chosen] = (snapshot[chosen] ?: 0) - 1
             }
             if (!ok) break
             stock.clear()
@@ -785,8 +854,7 @@ object CookingPlanner {
             // 模拟扣减库存
             repeat(dishesToMake) {
                 for (slot in next.recipe.ingredients) {
-                    val key = pickBestIngredientKey(slot, remainingStock, next.recipe.appliance) ?: break
-                    remainingStock[key] = max(0, (remainingStock[key] ?: 0) - 1)
+                    if (!consumeIngredientSlot(slot, remainingStock, next.recipe.appliance)) break
                 }
             }
 
@@ -837,6 +905,34 @@ object CookingPlanner {
         )
     }
 
+    /**
+     * 扣减单个食材槽 1 份库存；对单 token 槽位（`accepts.size == 1`）同步扣减 `accepts[0]` 与 `label` 这对别名键，
+     * 防御调用方传入双键（英文/ID + 中文标签）映射时发生 2× 重复计数。
+     */
+    private fun consumeIngredientSlot(
+        slot: IngredientSlot,
+        stock: MutableMap<String, Int>,
+        appliance: CookingAppliance = CookingAppliance.ANY,
+    ): Boolean {
+        val chosen = pickBestIngredientKey(slot, stock, appliance) ?: return false
+        stock[chosen] = max(0, (stock[chosen] ?: 0) - 1)
+        if (slot.accepts.size == 1) {
+            val soleToken = slot.accepts[0]
+            val label = slot.label.trim()
+            if (label.isNotEmpty() && label != soleToken) {
+                val pairedAlias = when (chosen) {
+                    soleToken -> label
+                    label -> soleToken
+                    else -> null
+                }
+                if (pairedAlias != null && pairedAlias in stock) {
+                    stock[pairedAlias] = max(0, (stock[pairedAlias] ?: 0) - 1)
+                }
+            }
+        }
+        return true
+    }
+
     /** 在可用库存中为食材槽挑选存量最充足的匹配键（PR #1277：榨汁机自动排除鱼类食材）。 */
     private fun pickBestIngredientKey(
         slot: IngredientSlot,
@@ -853,11 +949,11 @@ object CookingPlanner {
                 bestKey = token
             }
         }
-        if (bestKey == null && slot.label.isNotBlank() &&
-            isIngredientAllowedForAppliance(slot.label, appliance)
-        ) {
+        if (slot.label.isNotBlank() && isIngredientAllowedForAppliance(slot.label, appliance)) {
             val labelQty = stock[slot.label] ?: 0
-            if (labelQty > 0) bestKey = slot.label
+            if (labelQty > bestQty) {
+                bestKey = slot.label
+            }
         }
         return bestKey
     }

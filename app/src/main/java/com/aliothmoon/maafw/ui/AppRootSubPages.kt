@@ -11,10 +11,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -35,11 +37,19 @@ import com.aliothmoon.maafw.MaaFwApp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.ai.AiAssistantScreen
 import com.aliothmoon.maafw.ai.AiSettingsScreen
+import com.aliothmoon.maafw.cooking.COOKING_PLAN_FIELD_NAME
+import com.aliothmoon.maafw.cooking.COOKING_PLAN_OPTION
+import com.aliothmoon.maafw.cooking.COOKING_UNLIMITED_PORTIONS
+import com.aliothmoon.maafw.domain.OptionEditorState
+import com.aliothmoon.maafw.domain.OptionValue
+import com.aliothmoon.maafw.domain.ResolvedRunConfiguration
+import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.map.IslandMapEditorScreen
 import com.aliothmoon.maafw.map.IslandMapViewModel
 import com.aliothmoon.maafw.mcp.McpSettingsScreen
 import com.aliothmoon.maafw.privileged.SystemPermission
 import com.aliothmoon.maafw.privileged.SystemPermissionRequester
+import com.aliothmoon.maafw.runner.RunPlanBuilder
 import com.aliothmoon.maafw.schedule.AutoStartHelper
 import com.aliothmoon.maafw.schedule.ScheduleFixAction
 import com.aliothmoon.maafw.schedule.ScheduleIntent
@@ -53,7 +63,10 @@ import com.aliothmoon.maafw.ui.announcement.AnnouncementCenterScreen
 import com.aliothmoon.maafw.ui.bazaar.GalacticBazaarScreen
 import com.aliothmoon.maafw.ui.components.clearFocusOnBlankTap
 import com.aliothmoon.maafw.ui.compost.CompostTimerScreen
+import com.aliothmoon.maafw.ui.cooking.CookingPlanMutationResult
 import com.aliothmoon.maafw.ui.cooking.RecipeWorkbenchScreen
+import com.aliothmoon.maafw.ui.cooking.addRecipeToCookingPlanDocument
+import com.aliothmoon.maafw.ui.cooking.mergeAppliedCookingPlanDocument
 import com.aliothmoon.maafw.ui.flower.FlowerWorkbenchScreen
 import com.aliothmoon.maafw.ui.gallery.LocalGalleryScreen
 import com.aliothmoon.maafw.ui.logs.AppLogDetailScreen
@@ -274,10 +287,97 @@ internal fun NavGraphBuilder.registerAppSubPages(
         FlowerWorkbenchScreen(onBack = { navController.popBackStack() })
     }
     subPage(Routes.RECIPE_WORKBENCH) {
-        val app = LocalContext.current.applicationContext as? MaaFwApp
+        val context = LocalContext.current
+        val app = context.applicationContext as? MaaFwApp
+        val snackbarHostState = remember { SnackbarHostState() }
+        fun showWorkbenchMessage(message: String) {
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(message)
+            }
+        }
         RecipeWorkbenchScreen(
             onBack = { navController.popBackStack() },
             backpackStore = app?.getOrCreateCookingBackpackStore(),
+            snackbarHostState = snackbarHostState,
+            onAddToCookingPlan = { recipe, rounds ->
+                val uiState = viewModel.uiState.value
+                if (uiState.configurationLocked) {
+                    showWorkbenchMessage(context.getString(R.string.recipe_workbench_plan_locked_hint))
+                    return@RecipeWorkbenchScreen
+                }
+                val target = findActiveAutoCookingTarget(uiState.activeConfiguration)
+                if (target == null) {
+                    showWorkbenchMessage(context.getString(R.string.recipe_workbench_plan_no_task_hint))
+                    return@RecipeWorkbenchScreen
+                }
+                when (val result = addRecipeToCookingPlanDocument(target.rawPlan, recipe, rounds)) {
+                    is CookingPlanMutationResult.LimitReached -> {
+                        showWorkbenchMessage(
+                            context.getString(R.string.recipe_workbench_plan_limit_fmt, result.maxEntries),
+                        )
+                    }
+                    is CookingPlanMutationResult.Updated -> {
+                        viewModel.onIntent(
+                            SessionIntent.SetTaskOption(
+                                configurationId = target.configurationId,
+                                taskInstanceId = target.taskInstanceId,
+                                optionName = COOKING_PLAN_OPTION,
+                                value = OptionValue.Inputs(target.buildUpdatedInputs(result.serialized)),
+                            ),
+                        )
+                        val isUnlimited = result.entry.unlimited || result.entry.rounds == COOKING_UNLIMITED_PORTIONS
+                        val feedback = if (isUnlimited) {
+                            context.getString(
+                                R.string.recipe_workbench_plan_added_unlimited_fmt,
+                                result.entry.recipeName,
+                            )
+                        } else {
+                            context.getString(
+                                R.string.recipe_workbench_plan_added_fmt,
+                                result.entry.recipeName,
+                                result.entry.rounds,
+                            )
+                        }
+                        showWorkbenchMessage(feedback)
+                    }
+                }
+            },
+            onApplyCookingPlan = { generatedDoc ->
+                val uiState = viewModel.uiState.value
+                if (uiState.configurationLocked) {
+                    showWorkbenchMessage(context.getString(R.string.recipe_workbench_plan_locked_hint))
+                    return@RecipeWorkbenchScreen
+                }
+                val target = findActiveAutoCookingTarget(uiState.activeConfiguration)
+                if (target == null) {
+                    showWorkbenchMessage(context.getString(R.string.recipe_workbench_plan_no_task_hint))
+                    return@RecipeWorkbenchScreen
+                }
+                if (generatedDoc.entries.isEmpty()) {
+                    showWorkbenchMessage(context.getString(R.string.recipe_workbench_plan_no_craftable))
+                    return@RecipeWorkbenchScreen
+                }
+                val serialized = mergeAppliedCookingPlanDocument(target.rawPlan, generatedDoc)
+                viewModel.onIntent(
+                    SessionIntent.SetTaskOption(
+                        configurationId = target.configurationId,
+                        taskInstanceId = target.taskInstanceId,
+                        optionName = COOKING_PLAN_OPTION,
+                        value = OptionValue.Inputs(target.buildUpdatedInputs(serialized)),
+                    ),
+                )
+                val totalRounds = generatedDoc.entries.sumOf { entry ->
+                    if (entry.unlimited || entry.rounds == COOKING_UNLIMITED_PORTIONS) 1 else entry.rounds.coerceAtLeast(1)
+                }
+                showWorkbenchMessage(
+                    context.getString(
+                        R.string.recipe_workbench_plan_generated_fmt,
+                        generatedDoc.entries.size,
+                        totalRounds,
+                    ),
+                )
+            },
         )
     }
     subPage(Routes.COMPOST_TIMER) {
@@ -411,4 +511,58 @@ internal fun NavGraphBuilder.registerAppSubPages(
             onBack = { navController.popBackStack() },
         )
     }
+}
+
+/** 当前激活配置中可写回 `Cooking_Plan` 的自动烹饪任务目标投影。 */
+internal data class ActiveAutoCookingTarget(
+    val configurationId: RunConfigurationId,
+    val taskInstanceId: String,
+    val fieldName: String,
+    val rawPlan: String,
+    val existingInputs: Map<String, String>,
+) {
+    fun buildUpdatedInputs(serializedPlan: String): Map<String, String> =
+        if (existingInputs.isEmpty()) {
+            mapOf(fieldName to serializedPlan)
+        } else {
+            existingInputs + (fieldName to serializedPlan)
+        }
+}
+
+/** 定位当前激活方案中的 `PetitAutoCooking` 实例（优先已启用项）及其现有 `Cooking_Plan` 原文。 */
+internal fun findActiveAutoCookingTarget(
+    activeConfiguration: ResolvedRunConfiguration?,
+): ActiveAutoCookingTarget? {
+    val config = activeConfiguration ?: return null
+    val task = config.tasks.firstOrNull {
+        it.taskName == RunPlanBuilder.AUTO_COOKING_TASK_ENTRY && it.enabled && !it.missingDefinition
+    } ?: config.tasks.firstOrNull {
+        it.taskName == RunPlanBuilder.AUTO_COOKING_TASK_ENTRY && !it.missingDefinition
+    } ?: return null
+
+    val option = findOptionByNameRecursive(task.options, COOKING_PLAN_OPTION)
+    val field = option?.inputs?.firstOrNull { it.name == COOKING_PLAN_FIELD_NAME }
+        ?: option?.inputs?.firstOrNull()
+    val fieldName = field?.name ?: COOKING_PLAN_FIELD_NAME
+    val existingInputs = option?.inputs?.associate { it.name to it.value }.orEmpty()
+    return ActiveAutoCookingTarget(
+        configurationId = config.id,
+        taskInstanceId = task.instanceId,
+        fieldName = fieldName,
+        rawPlan = field?.value.orEmpty(),
+        existingInputs = existingInputs,
+    )
+}
+
+private fun findOptionByNameRecursive(
+    options: List<OptionEditorState>,
+    optionName: String,
+): OptionEditorState? {
+    for (opt in options) {
+        if (opt.name == optionName) return opt
+        for (case in opt.activeCases) {
+            findOptionByNameRecursive(case.children, optionName)?.let { return it }
+        }
+    }
+    return null
 }

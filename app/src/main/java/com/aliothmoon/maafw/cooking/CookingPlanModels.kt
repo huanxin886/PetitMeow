@@ -102,6 +102,13 @@ data class CookingRecipe(
     val unlockCondition: String = "",
 )
 
+/** 烹饪计划条目的显式食材消耗声明（对齐 C++ `PlanIngredientReq`：`{name, count}`）。 */
+@kotlinx.serialization.Serializable
+data class CookingPlanIngredient(
+    val name: String,
+    val count: Int = 1,
+)
+
 /** 烹饪计划中的单条执行项（P1-01 JSON 真源 + #1408/#1446/#1494 槽位食材组、跟随与 ∞ 份数）。 */
 data class CookingPlanEntry(
     val recipeId: String,
@@ -113,6 +120,8 @@ data class CookingPlanEntry(
     val followPrevious: List<Int> = emptyList(),
     val unlockFirst: Boolean = false,
     val unlimited: Boolean = rounds == COOKING_UNLIMITED_PORTIONS,
+    val ingredients: List<CookingPlanIngredient> = emptyList(),
+    val mastered: Boolean? = null,
 )
 
 /** PR #1446：食材组中的单个食材成员与可选星级上限（1..3）。 */
@@ -179,6 +188,8 @@ data class CookingPlanDocument(
     val fallbackToSelected: Boolean? = null,
     val exploreUnmastered: Boolean? = null,
     val explore: Boolean = false,
+    /** 区分 JSON 中是否显式声明了 `crab_guard_enabled`：未声明时才允许继承账号背包开关。 */
+    val hasExplicitCrabGuard: Boolean = false,
 )
 
 /** 菜谱筛选条件。 */

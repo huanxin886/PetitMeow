@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.RestaurantMenu
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -28,6 +29,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,10 +43,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.aliothmoon.maafw.MaaFwApp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.cooking.COOKING_PLAN_FIELD_NAME
 import com.aliothmoon.maafw.cooking.COOKING_UNLIMITED_PORTIONS
 import com.aliothmoon.maafw.cooking.CookingAppliance
+import com.aliothmoon.maafw.cooking.CookingBackpackState
+import com.aliothmoon.maafw.cooking.CookingBackpackStore
 import com.aliothmoon.maafw.cooking.CookingPlanEntry
 import com.aliothmoon.maafw.cooking.CookingPlanFilter
 import com.aliothmoon.maafw.cooking.CookingPlanner
@@ -54,6 +60,8 @@ import com.aliothmoon.maafw.domain.OptionEditorState
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 烹饪食谱计划编辑器（渲染于 `OptionEditor` 的 `Cooking_Plan` 分派分支）。
@@ -70,10 +78,19 @@ fun CookingPlanEditor(
     locked: Boolean,
     onSetOption: (String, OptionValue) -> Unit,
     modifier: Modifier = Modifier,
+    backpackStore: CookingBackpackStore? = null,
+    onOpenRecipeWorkbench: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val catalog: List<CookingRecipe> = remember(context) {
-        CookingPlanner.loadCatalogFromAssets(context)
+    val effectiveBackpackStore = remember(context, backpackStore) {
+        backpackStore ?: (context.applicationContext as? MaaFwApp)?.getOrCreateCookingBackpackStore()
+    }
+    // 将已解包食谱目录读取移出同步组合路径，避免主线程卡顿（与 RecipeWorkbenchScreen 对齐）。
+    var catalog by remember { mutableStateOf<List<CookingRecipe>>(emptyList()) }
+    LaunchedEffect(context) {
+        catalog = withContext(Dispatchers.IO) {
+            CookingPlanner.loadCatalogFromAssets(context)
+        }
     }
 
     val field = option.inputs.firstOrNull()
@@ -143,6 +160,18 @@ fun CookingPlanEditor(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
     ) {
+        // ---- 0. 背包联动策略实时摘要（跟随当前账号 CookingBackpackStore 自动更新） ----
+        if (effectiveBackpackStore != null) {
+            val backpackState by effectiveBackpackStore.state.collectAsState()
+            val backpackSummary = remember(backpackState) {
+                summarizeCookingBackpackStatus(backpackState)
+            }
+            CookingBackpackLiveStatusBanner(
+                summary = backpackSummary,
+                onOpenRecipeWorkbench = onOpenRecipeWorkbench,
+            )
+        }
+
         // ---- 1. 计划总览与清空操作 ----
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -451,5 +480,134 @@ private fun applianceLabel(appliance: CookingAppliance): String {
         CookingAppliance.OVEN -> stringResource(R.string.cook_plan_appliance_oven)
         CookingAppliance.JUICER -> stringResource(R.string.cook_plan_appliance_juicer)
         CookingAppliance.ANY -> stringResource(R.string.cook_plan_appliance_any)
+    }
+}
+
+/** 烹饪计划编辑器顶部展示的背包策略实时摘要。 */
+internal data class CookingBackpackEditorSummary(
+    val stockedIngredientCount: Int,
+    val reserveRuleCount: Int,
+    val ingredientGroupCount: Int,
+    val crabGuardEnabled: Boolean,
+    val hasSyncedInventory: Boolean,
+)
+
+internal fun summarizeCookingBackpackStatus(state: CookingBackpackState): CookingBackpackEditorSummary {
+    val stockedCount = state.ingredients.count { (_, counts) -> counts.any { it > 0 } }
+    val reserveCount = state.reserves.count { (_, rule) -> !rule.isEmpty }
+    return CookingBackpackEditorSummary(
+        stockedIngredientCount = stockedCount,
+        reserveRuleCount = reserveCount,
+        ingredientGroupCount = state.ingredientGroups.size,
+        crabGuardEnabled = state.crabGuardEnabled,
+        hasSyncedInventory = stockedCount > 0 || state.updatedAtMs > 0L,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CookingBackpackLiveStatusBanner(
+    summary: CookingBackpackEditorSummary,
+    onOpenRecipeWorkbench: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, scheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MaaDesignTokens.Spacing.sm, vertical = MaaDesignTokens.Spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.RestaurantMenu,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.cook_plan_backpack_banner_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                    )
+                }
+                if (onOpenRecipeWorkbench != null) {
+                    TextButton(onClick = onOpenRecipeWorkbench) {
+                        Text(stringResource(R.string.cook_plan_open_workbench))
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (summary.hasSyncedInventory) {
+                        stringResource(
+                            R.string.cook_plan_backpack_synced_fmt,
+                            summary.stockedIngredientCount,
+                            summary.reserveRuleCount,
+                            summary.ingredientGroupCount,
+                        )
+                    } else {
+                        stringResource(
+                            R.string.cook_plan_backpack_unsynced_fmt,
+                            summary.reserveRuleCount,
+                            summary.ingredientGroupCount,
+                        )
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (summary.crabGuardEnabled) {
+                        scheme.primaryContainer
+                    } else {
+                        scheme.surfaceContainerHigh
+                    },
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (summary.crabGuardEnabled) {
+                                R.string.cook_plan_crab_guard_on
+                            } else {
+                                R.string.cook_plan_crab_guard_off
+                            },
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (summary.crabGuardEnabled) {
+                            scheme.onPrimaryContainer
+                        } else {
+                            scheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.cook_plan_backpack_auto_inject_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
     }
 }

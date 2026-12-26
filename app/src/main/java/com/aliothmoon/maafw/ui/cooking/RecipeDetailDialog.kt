@@ -30,8 +30,10 @@ import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.RestaurantMenu
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,6 +65,7 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.cooking.CookingGiftReaction
 import com.aliothmoon.maafw.cooking.CookingItemSpec
 import com.aliothmoon.maafw.cooking.CookingQuality
+import com.aliothmoon.maafw.cooking.CookingRecipe
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 import java.util.Locale
@@ -74,6 +77,7 @@ private const val MAX_PREVIEW_CANDIDATES = 6
 internal fun RecipeDetailDialog(
     entry: RecipeCatalogEntry,
     onDismiss: () -> Unit,
+    onAddToCookingPlan: ((CookingRecipe, Int) -> Unit)? = null,
 ) {
     val configuration = LocalConfiguration.current
     val languageTag = remember(configuration) {
@@ -131,8 +135,28 @@ internal fun RecipeDetailDialog(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (onAddToCookingPlan != null) {
+                        val defaultRounds = remember(entry.craftableDishes) {
+                            computeDefaultAddRounds(entry.craftableDishes)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                onAddToCookingPlan(entry.recipe, defaultRounds)
+                                onDismiss()
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.size(4.dp))
+                            Text(stringResource(R.string.recipe_workbench_add_to_plan))
+                        }
+                    }
                     MaaOutlinedButton(onClick = onDismiss) {
                         Text(stringResource(R.string.recipe_workbench_detail_close))
                     }

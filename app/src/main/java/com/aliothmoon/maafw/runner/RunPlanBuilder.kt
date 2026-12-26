@@ -1,6 +1,11 @@
 package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.config.ConfigurationResolver
+import com.aliothmoon.maafw.cooking.COOKING_PLAN_FIELD_NAME
+import com.aliothmoon.maafw.cooking.CookingBackpackState
+import com.aliothmoon.maafw.cooking.CookingIngredientPolicy
+import com.aliothmoon.maafw.cooking.CookingPlanner
+import com.aliothmoon.maafw.cooking.IngredientReserveRule
 import com.aliothmoon.maafw.domain.ConfiguredTask
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.DiagnosticMessages
@@ -22,6 +27,7 @@ import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import com.aliothmoon.maafw.stats.AlbumProgressStore
 import com.aliothmoon.maafw.stats.AlbumSyncCheckpoint
 import com.aliothmoon.maafw.telemetry.TelemetrySummary
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
@@ -33,6 +39,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import timber.log.Timber
@@ -122,6 +129,7 @@ object RunPlanBuilder {
 
     private const val REDEEM_TASK_ENTRY = "PetitRedeemCodes"
     const val REDEEM_ACTION_NODE = "PetitRedeemCodes_RunLoop"
+    internal const val AUTO_COOKING_TASK_ENTRY = "PetitAutoCooking"
     internal const val PORTABLE_APPLIANCE_DEPLOY_NODE = "PetitPortableApplianceDeploy_PlaceLoop"
     internal const val PORTABLE_APPLIANCE_STOW_NODE = "PetitPortableApplianceStow_RunLoop"
     private val REDEEM_TOKEN_SPLIT = Regex("[,\uFF0C\uFF1B;\\s]+")
@@ -173,6 +181,67 @@ object RunPlanBuilder {
         )
     }
 
+    private fun buildCookingBackpackInjectionPatch(
+        existingPatches: List<JsonObject>,
+        backpackState: CookingBackpackState,
+    ): JsonObject {
+        val actionParams = LinkedHashMap<String, JsonElement>()
+        actionParams["crab_guard_enabled"] = JsonPrimitive(backpackState.crabGuardEnabled)
+
+        val existingPlanRaw = existingPatches.asReversed().firstNotNullOfOrNull { patch ->
+            val node = patch[AUTO_COOKING_TASK_ENTRY] as? JsonObject ?: return@firstNotNullOfOrNull null
+            val cap = node["custom_action_param"] as? JsonObject ?: return@firstNotNullOfOrNull null
+            when (val planEl = cap[COOKING_PLAN_FIELD_NAME]) {
+                is JsonPrimitive -> planEl.contentOrNull?.trim()
+                is JsonObject, is JsonArray -> planEl.toString()
+                else -> null
+            }
+        }.orEmpty()
+
+        if (existingPlanRaw.isNotEmpty()) {
+            // 若用户填写了畸形 JSON 文本，保持原样交由 C++ fail-closed 拦截，绝不静默洗白为空计划。
+            val looksJson = existingPlanRaw.startsWith('{') || existingPlanRaw.startsWith('[')
+            val jsonSyntaxOk = !looksJson ||
+                runCatching { AppJson.Lenient.parseToJsonElement(existingPlanRaw) }.isSuccess
+            if (jsonSyntaxOk) {
+                val doc = CookingPlanner.parsePlanDocument(existingPlanRaw)
+                val mergedReserves = LinkedHashMap<String, IngredientReserveRule>()
+                for ((matId, rule) in backpackState.reserves) {
+                    if (matId.isNotBlank() && !rule.isEmpty) mergedReserves[matId] = rule
+                }
+                for ((matId, rule) in doc.reserves) {
+                    if (matId.isNotBlank() && !rule.isEmpty) mergedReserves[matId] = rule
+                }
+                val existingGroupIds = doc.ingredientGroups.mapTo(HashSet()) { it.id }
+                val mergedGroups = CookingIngredientPolicy.sanitizeCustomGroups(
+                    doc.ingredientGroups + backpackState.ingredientGroups.filter { it.id !in existingGroupIds },
+                )
+                val effectiveCrabGuard = if (doc.hasExplicitCrabGuard) {
+                    doc.crabGuardEnabled
+                } else {
+                    backpackState.crabGuardEnabled
+                }
+                val mergedDoc = doc.copy(
+                    reserves = mergedReserves,
+                    ingredientGroups = mergedGroups,
+                    crabGuardEnabled = effectiveCrabGuard,
+                    hasExplicitCrabGuard = doc.hasExplicitCrabGuard || !backpackState.crabGuardEnabled,
+                )
+                actionParams[COOKING_PLAN_FIELD_NAME] = JsonPrimitive(
+                    CookingPlanner.serializePlanDocument(mergedDoc),
+                )
+            }
+        }
+
+        return JsonObject(
+            mapOf(
+                AUTO_COOKING_TASK_ENTRY to JsonObject(
+                    mapOf("custom_action_param" to JsonObject(actionParams)),
+                ),
+            ),
+        )
+    }
+
     internal fun mergeRedeemCsvTokens(firstCsv: String, secondCsv: String): String {
         val seen = LinkedHashSet<String>()
         val merged = ArrayList<String>()
@@ -206,6 +275,7 @@ object RunPlanBuilder {
         basePipelineNodes: Map<String, JsonObject> = emptyMap(),
         redeemInjection: RedeemCodeRunInjection? = null,
         albumSyncCheckpoint: AlbumSyncCheckpoint? = null,
+        cookingBackpackState: CookingBackpackState? = null,
         continueOnFailure: Boolean = false,
         maxConsecutiveFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
         traceId: String? = null,
@@ -345,6 +415,9 @@ object RunPlanBuilder {
             }
             if (task.entry == AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY && albumSyncCheckpoint != null) {
                 AlbumProgressStore.buildResumePatch(patches, albumSyncCheckpoint)?.let { patches += it }
+            }
+            if (task.entry == AUTO_COOKING_TASK_ENTRY && cookingBackpackState != null) {
+                patches += buildCookingBackpackInjectionPatch(patches, cookingBackpackState)
             }
             val mergedPatches = buildMergedPatches(basePipelineNodes, task.entry, patches)
             val summaryExtras = validateAndBuildTaskSummaryExtras(

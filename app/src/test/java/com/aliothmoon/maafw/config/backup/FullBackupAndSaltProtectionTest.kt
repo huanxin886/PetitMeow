@@ -5,6 +5,12 @@ import android.content.Context
 import android.net.Uri
 import com.aliothmoon.maafw.config.InMemoryUserConfigurationStore
 import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.cooking.ALL_FISH_RESERVE_KEY
+import com.aliothmoon.maafw.cooking.COOKING_KEEP_ALL
+import com.aliothmoon.maafw.cooking.CookingBackpackStore
+import com.aliothmoon.maafw.cooking.IngredientGroup
+import com.aliothmoon.maafw.cooking.IngredientGroupItem
+import com.aliothmoon.maafw.cooking.IngredientReserveRule
 import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.UserConfiguration
@@ -293,6 +299,71 @@ class FullBackupAndSaltProtectionTest {
                 }
             """.trimIndent()
             assertEquals(null, ConfigBackupCodec.decode(legacyBackupJson).fullData)
+        } finally {
+            srcRoot.deleteRecursively()
+            dstRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fullBackupZip_includesDefaultAndAccountCookingBackpack_andReloadRefreshesStore() {
+        val srcRoot = tempDir("backpack-backup-src-")
+        val dstRoot = tempDir("backpack-backup-dst-")
+        try {
+            val srcLayout = StorageLayout(externalRoot = srcRoot)
+            val dstLayout = StorageLayout(externalRoot = dstRoot)
+            val acctKey = "acct_0123456789abcdef"
+
+            val defaultSrcDir = File(srcLayout.accountStatsDir, "backpack_default")
+            val acctSrcDir = File(File(srcLayout.accountsDir, acctKey), "backpack")
+            val defaultSrcStore = CookingBackpackStore(defaultSrcDir, clock = { 1_000L })
+            assertTrue(defaultSrcStore.replaceInventory(mapOf("30161" to listOf(9)), complete = true).isSuccess)
+            assertTrue(
+                defaultSrcStore.updateReserve(
+                    ALL_FISH_RESERVE_KEY,
+                    IngredientReserveRule(keep = mapOf(3 to COOKING_KEEP_ALL)),
+                ).isSuccess,
+            )
+            assertTrue(defaultSrcStore.setCrabGuardEnabled(false).isSuccess)
+
+            val acctSrcStore = CookingBackpackStore(acctSrcDir, clock = { 2_000L })
+            assertTrue(acctSrcStore.replaceInventory(mapOf("41002" to listOf(4, 2, 1)), complete = true).isSuccess)
+            assertTrue(
+                acctSrcStore.upsertIngredientGroup(
+                    IngredientGroup("u-fish", "Cheap", listOf(IngredientGroupItem("41002", 2))),
+                ).isSuccess,
+            )
+
+            // 采集并打成便携 ZIP，再完整还原到目标存储根
+            val collected = FullDataBackupHelper.collect(srcLayout)
+            assertTrue("account_stats/backpack_default/cooking_backpack.json" in collected.statsFiles)
+            assertTrue("account_stats/accounts/$acctKey/backpack/cooking_backpack.json" in collected.statsFiles)
+
+            val zipBytes = FullDataBackupHelper.exportZipBytes(srcLayout)
+
+            // 模拟目标端默认背包此前已打开（含旧内存状态）并在全量恢复后执行 reload()
+            val defaultDstDir = File(dstLayout.accountStatsDir, "backpack_default")
+            val liveDstStore = CookingBackpackStore(defaultDstDir, clock = { 3_000L })
+            assertTrue(liveDstStore.state.value.ingredients.isEmpty())
+
+            FullDataBackupHelper.restoreZipWithRollback(dstLayout, zipBytes)
+
+            val reloadedDefault = liveDstStore.reload()
+            assertEquals(listOf(9), reloadedDefault.ingredients["30161"])
+            assertEquals(COOKING_KEEP_ALL, reloadedDefault.reserves[ALL_FISH_RESERVE_KEY]?.keepAt(3))
+            assertFalse(reloadedDefault.crabGuardEnabled)
+
+            val acctDstStore = CookingBackpackStore(File(File(dstLayout.accountsDir, acctKey), "backpack"))
+            assertEquals(listOf(4, 2, 1), acctDstStore.state.value.ingredients["41002"])
+            assertEquals(listOf("u-fish"), acctDstStore.state.value.ingredientGroups.map { it.id })
+
+            // 非法账号目录名的 backpack 路径必须仍被白名单拦截
+            try {
+                FullDataBackupHelper.validateStatsRelPath("account_stats/accounts/invalid_acct/backpack/cooking_backpack.json")
+                fail("Should reject non-whitelisted account key for cooking_backpack.json")
+            } catch (e: IOException) {
+                assertTrue(e.message!!.contains(StorageErrorCode.PATH_UNSAFE))
+            }
         } finally {
             srcRoot.deleteRecursively()
             dstRoot.deleteRecursively()

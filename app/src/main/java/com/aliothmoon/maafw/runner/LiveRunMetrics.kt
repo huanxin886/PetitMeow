@@ -1,5 +1,8 @@
 package com.aliothmoon.maafw.runner
 
+import com.aliothmoon.maafw.cooking.CookingBackpackStore
+import com.aliothmoon.maafw.cooking.NO_STAR_LEVEL
+import com.aliothmoon.maafw.cooking.UnresolvedIngredientStack
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
 import com.aliothmoon.maafw.notification.NotificationRuntimeEvent
@@ -17,9 +20,11 @@ import io.github.huanxin886.petitmeow.core.logging.OpTimingAggregator
 import io.github.huanxin886.petitmeow.core.logging.OpTimingEntry
 import io.github.huanxin886.petitmeow.core.logging.RoundTimingSnapshot
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -27,6 +32,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import timber.log.Timber
 import java.util.Locale
 import kotlin.math.floor
 
@@ -663,6 +669,8 @@ class LiveRunMetricsAccumulator(
             "account_uid_detected",
             "harvest_session_reset",
             "redeem_account",
+            CookingBackpackSyncBus.PHASE_INVENTORY_SYNC,
+            CookingBackpackSyncBus.PHASE_CONSUMED,
         )
     }
 }
@@ -684,6 +692,7 @@ object LiveRunMetricsBus {
         com.aliothmoon.maafw.stats.PickupStatsBus.onMetric(payload)
         AlbumProgressBus.onMetric(payload)
         RedeemCodeSyncBus.onMetric(payload)
+        CookingBackpackSyncBus.onMetric(payload)
         dispatchNotificationRuntimeEvent(payload)
     }
 
@@ -742,6 +751,218 @@ object LiveRunMetricsBus {
                 )
             }
         }
+    }
+}
+
+/**
+ * 进程级做菜背包实时同步总线：消费 C++ 侧发出的 `cooking_inventory_sync` 与 `cooking_consumed` 指标，
+ * 从 `rawJson` 解析嵌套对象并写回当前活跃账号的 [CookingBackpackStore]（跟随账号分账目录自动切换）。
+ */
+object CookingBackpackSyncBus {
+    const val PHASE_INVENTORY_SYNC = "cooking_inventory_sync"
+    const val PHASE_CONSUMED = "cooking_consumed"
+    const val MODE_REPLACE = "replace"
+    const val MODE_MERGE = "merge"
+
+    private val lock = Any()
+
+    @Volatile
+    private var storeProvider: (() -> CookingBackpackStore?)? = null
+
+    fun initialize(provider: () -> CookingBackpackStore?) {
+        synchronized(lock) {
+            storeProvider = provider
+        }
+    }
+
+    /** 仅供单元测试隔离复位，严禁生产代码调用。 */
+    internal fun resetForTest() {
+        synchronized(lock) {
+            storeProvider = null
+        }
+    }
+
+    fun onMetric(payload: ParsedMetricPayload) {
+        val phase = payload.phase?.trim()?.lowercase(Locale.ROOT) ?: return
+        if (phase != PHASE_INVENTORY_SYNC && phase != PHASE_CONSUMED) return
+        val store = storeProvider?.invoke() ?: return
+        val raw = payload.rawJson?.takeIf(String::isNotBlank) ?: return
+        val obj = try {
+            METRIC_JSON.parseToJsonElement(raw) as? JsonObject
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "CookingBackpackSyncBus: invalid JSON for phase=%s", phase)
+            return
+        } ?: return
+
+        try {
+            when (phase) {
+                PHASE_INVENTORY_SYNC -> handleInventorySync(store, obj)
+                PHASE_CONSUMED -> handleConsumed(store, obj)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "CookingBackpackSyncBus: failed to apply phase=%s", phase)
+        }
+    }
+
+    private fun handleInventorySync(store: CookingBackpackStore, obj: JsonObject) {
+        when (val mode = obj.nonBlankString("mode")?.lowercase(Locale.ROOT)) {
+            MODE_REPLACE -> {
+                val itemsObj = obj["items"] as? JsonObject
+                if (itemsObj == null) {
+                    Timber.w("CookingBackpackSyncBus: replace event missing items object")
+                    return
+                }
+                val complete = (obj["complete"] as? JsonPrimitive)
+                    ?.takeIf { !it.isString }
+                    ?.booleanOrNull
+                    ?: true
+                val items = LinkedHashMap<String, List<Int>>()
+                for ((rawId, value) in itemsObj) {
+                    val id = rawId.trim()
+                    if (id.isEmpty()) continue
+                    val arr = value as? JsonArray
+                    if (arr == null || arr.size !in 1..3) {
+                        Timber.w("CookingBackpackSyncBus: skipping invalid items array for material=%s", id)
+                        continue
+                    }
+                    val counts = ArrayList<Int>(arr.size)
+                    var valid = true
+                    for (el in arr) {
+                        val count = (el as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                        if (count == null || count < 0) {
+                            valid = false
+                            break
+                        }
+                        counts.add(count)
+                    }
+                    if (!valid) {
+                        Timber.w("CookingBackpackSyncBus: skipping negative/non-int counts for material=%s", id)
+                        continue
+                    }
+                    items[id] = counts
+                }
+                val unresolved = (obj["unresolved"] as? JsonArray).orEmpty().mapNotNull { el ->
+                    val uObj = el as? JsonObject ?: return@mapNotNull null
+                    UnresolvedIngredientStack(
+                        materialId = uObj.nonBlankString("material_id").orEmpty(),
+                        stars = (uObj.intValue("stars") ?: 0).coerceIn(0, 3),
+                        row = (uObj.intValue("row") ?: 0).coerceAtLeast(0),
+                        col = (uObj.intValue("col") ?: 0).coerceAtLeast(0),
+                        reason = uObj.nonBlankString("reason").orEmpty(),
+                    )
+                }
+                store.replaceInventory(items = items, unresolved = unresolved, complete = complete)
+                    .onFailure { err -> Timber.w(err, "CookingBackpackSyncBus: replaceInventory failed") }
+            }
+
+            MODE_MERGE -> {
+                val readingsObj = obj["readings"] as? JsonObject
+                if (readingsObj == null) {
+                    Timber.w("CookingBackpackSyncBus: merge event missing readings object")
+                    return
+                }
+                if (readingsObj.isEmpty()) return
+                val existingIngredients = store.state.value.ingredients
+                val readings = LinkedHashMap<String, Map<Int, Int>>()
+                for ((rawId, value) in readingsObj) {
+                    val id = rawId.trim()
+                    if (id.isEmpty()) continue
+                    val lvlObj = value as? JsonObject
+                    if (lvlObj == null || lvlObj.isEmpty()) {
+                        Timber.w("CookingBackpackSyncBus: skipping invalid readings map for material=%s", id)
+                        continue
+                    }
+                    val parsedLevels = parseStarLevelMap(
+                        materialId = id,
+                        lvlObj = lvlObj,
+                        requirePositive = false,
+                        rejectMixedStarSchema = true,
+                    ) ?: continue
+                    val expectedSize = if (NO_STAR_LEVEL in parsedLevels) 1 else 3
+                    val existing = existingIngredients[id]
+                    if (existing != null && existing.size != expectedSize) {
+                        Timber.w(
+                            "CookingBackpackSyncBus: skipping star schema mismatch for material=%s (existing=%d, incoming=%d)",
+                            id,
+                            existing.size,
+                            expectedSize,
+                        )
+                        continue
+                    }
+                    readings[id] = parsedLevels
+                }
+                if (readings.isEmpty()) return
+                store.mergeInventoryLevels(readings)
+                    .onFailure { err -> Timber.w(err, "CookingBackpackSyncBus: mergeInventoryLevels failed") }
+            }
+
+            else -> Timber.w("CookingBackpackSyncBus: ignored unknown inventory sync mode=%s", mode)
+        }
+    }
+
+    private fun handleConsumed(store: CookingBackpackStore, obj: JsonObject) {
+        val usedObj = obj["used"] as? JsonObject
+        if (usedObj == null) {
+            Timber.w("CookingBackpackSyncBus: cooking_consumed missing used object")
+            return
+        }
+        if (usedObj.isEmpty()) return
+        val used = LinkedHashMap<String, Map<Int, Int>>()
+        for ((rawId, value) in usedObj) {
+            val id = rawId.trim()
+            if (id.isEmpty()) continue
+            val lvlObj = value as? JsonObject
+            if (lvlObj == null || lvlObj.isEmpty()) {
+                Timber.w("CookingBackpackSyncBus: skipping invalid used map for material=%s", id)
+                continue
+            }
+            val parsedLevels = parseStarLevelMap(
+                materialId = id,
+                lvlObj = lvlObj,
+                requirePositive = true,
+                rejectMixedStarSchema = false,
+            ) ?: continue
+            if (parsedLevels.isNotEmpty()) {
+                used[id] = parsedLevels
+            }
+        }
+        if (used.isEmpty()) return
+        store.consumeIngredients(used)
+            .onFailure { err -> Timber.w(err, "CookingBackpackSyncBus: consumeIngredients failed") }
+    }
+
+    private fun parseStarLevelMap(
+        materialId: String,
+        lvlObj: JsonObject,
+        requirePositive: Boolean,
+        rejectMixedStarSchema: Boolean,
+    ): Map<Int, Int>? {
+        val out = LinkedHashMap<Int, Int>()
+        for ((rawStar, rawCount) in lvlObj) {
+            val star = rawStar.trim().toIntOrNull()
+            val count = (rawCount as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            if (star == null || star !in 0..3 || count == null || count < 0) {
+                Timber.w(
+                    "CookingBackpackSyncBus: skipping invalid star/count (%s=%s) for material=%s",
+                    rawStar,
+                    rawCount,
+                    materialId,
+                )
+                return null
+            }
+            if (!requirePositive || count > 0) {
+                out[star] = count
+            }
+        }
+        if (rejectMixedStarSchema && NO_STAR_LEVEL in out && out.keys.any { it in 1..3 }) {
+            Timber.w("CookingBackpackSyncBus: skipping mixed unstarred/starred reading for material=%s", materialId)
+            return null
+        }
+        return out
     }
 }
 

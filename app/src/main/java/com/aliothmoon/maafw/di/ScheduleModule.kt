@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.di
 
+import com.aliothmoon.maafw.MaaFwApp
 import com.aliothmoon.maafw.blueprint.BlueprintPackStore
 import com.aliothmoon.maafw.config.backup.ConfigBackupService
 import com.aliothmoon.maafw.constant.AppPaths
@@ -17,6 +18,7 @@ import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestStatsBus
 import com.aliothmoon.maafw.stats.NeighborHandbookBus
 import com.aliothmoon.maafw.stats.PickupStatsBus
+import kotlin.coroutines.cancellation.CancellationException
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 import timber.log.Timber
@@ -52,6 +54,16 @@ val scheduleModule = module {
             storageLayoutProvider = { AppPaths.storageLayoutOrNull() },
             onFullDataRestored = {
                 AccountScopedStatsBus.reload()
+                // 做菜背包仓库由 MaaFwApp 持有（未注册进 Koin，严禁 get<CookingBackpackStore>()），
+                // 全量恢复后即使账号目录未切换也必须强制 reload 刷新内存态并解除双损坏写保护。
+                try {
+                    (androidContext().applicationContext as? MaaFwApp)
+                        ?.getOrCreateCookingBackpackStore()
+                        ?.reload()
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Timber.w(e, "Failed to reload CookingBackpackStore after full backup restore")
+                }
                 FishingStatsBus.reload()
                 HarvestStatsBus.reload()
                 AlbumProgressBus.reload()

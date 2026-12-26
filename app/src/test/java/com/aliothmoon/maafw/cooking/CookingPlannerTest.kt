@@ -346,4 +346,90 @@ class CookingPlannerTest {
         )
         assertEquals(listOf("菌菇汤"), collectedPlan.entries.map { it.recipeId })
     }
+
+    @Test
+    fun `round-trip preserves entry ingredients and mastered alongside target_count and rounds`() {
+        val raw = """
+            {
+              "version": 1,
+              "entries": [
+                {
+                  "recipe_id": "苹果派",
+                  "recipe_name": "苹果派",
+                  "appliance": "oven",
+                  "rounds": 2,
+                  "mastered": true,
+                  "ingredients": [
+                    {"name": "苹果", "count": 2},
+                    {"name": "小麦", "count": 1},
+                    {"name": "", "count": 3},
+                    {"name": "坏项", "count": 0}
+                  ]
+                },
+                {
+                  "recipe_id": "菌菇汤",
+                  "appliance": "pot",
+                  "rounds": 1,
+                  "mastered": false
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = CookingPlanner.parsePlanDocument(raw)
+        assertEquals(2, parsed.entries.size)
+        assertEquals(true, parsed.entries[0].mastered)
+        assertEquals(
+            listOf(CookingPlanIngredient("苹果", 2), CookingPlanIngredient("小麦", 1)),
+            parsed.entries[0].ingredients,
+        )
+        assertEquals(false, parsed.entries[1].mastered)
+        assertTrue(parsed.entries[1].ingredients.isEmpty())
+
+        val reserialized = CookingPlanner.serializePlanDocument(parsed)
+        assertTrue(reserialized.contains("\"target_count\":2"))
+        assertTrue(reserialized.contains("\"rounds\":2"))
+        assertTrue(reserialized.contains("\"mastered\":true"))
+        assertTrue(reserialized.contains("\"mastered\":false"))
+        assertTrue(reserialized.contains("\"ingredients\""))
+
+        val reparsed = CookingPlanner.parsePlanDocument(reserialized)
+        assertEquals(parsed.entries[0].ingredients, reparsed.entries[0].ingredients)
+        assertEquals(true, reparsed.entries[0].mastered)
+        assertEquals(false, reparsed.entries[1].mastered)
+    }
+
+    @Test
+    fun `hasExplicitCrabGuard distinguishes omitted from explicit true and false`() {
+        val omittedRaw = """{"version":1,"entries":[{"recipe_id":"时鱼汤","rounds":1}]}"""
+        val omitted = CookingPlanner.parsePlanDocument(omittedRaw)
+        assertFalse(omitted.hasExplicitCrabGuard)
+        assertTrue(omitted.crabGuardEnabled)
+        assertFalse(CookingPlanner.serializePlanDocument(omitted).contains("crab_guard_enabled"))
+
+        val explicitTrueRaw = """{"version":1,"crab_guard_enabled":true,"entries":[{"recipe_id":"时鱼汤","rounds":1}]}"""
+        val explicitTrue = CookingPlanner.parsePlanDocument(explicitTrueRaw)
+        assertTrue(explicitTrue.hasExplicitCrabGuard)
+        assertTrue(explicitTrue.crabGuardEnabled)
+        val serializedTrue = CookingPlanner.serializePlanDocument(explicitTrue)
+        assertTrue(serializedTrue.contains("\"crab_guard_enabled\":true"))
+
+        val explicitFalseRaw = """{"version":1,"crabGuardEnabled":false,"entries":[{"recipe_id":"时鱼汤","rounds":1}]}"""
+        val explicitFalse = CookingPlanner.parsePlanDocument(explicitFalseRaw)
+        assertTrue(explicitFalse.hasExplicitCrabGuard)
+        assertFalse(explicitFalse.crabGuardEnabled)
+        assertTrue(CookingPlanner.serializePlanDocument(explicitFalse).contains("\"crab_guard_enabled\":false"))
+    }
+
+    @Test
+    fun `evaluateRecipeAgainstInventory avoids double-counting paired token and label aliases`() {
+        val catalog = loadRepoCatalog()
+        val soup = catalog.first { it.name == "菌菇汤" }
+        // 同一种食材同时以英文 token（mushroom）与中文标签（蘑菇）入表时，不得把 2 个蘑菇误算为 4 个
+        val (craftable, missing) = CookingPlanner.evaluateRecipeAgainstInventory(
+            soup,
+            mapOf("mushroom" to 2, "蘑菇" to 2),
+        )
+        assertEquals(1, craftable)
+        assertTrue(missing.isEmpty())
+    }
 }

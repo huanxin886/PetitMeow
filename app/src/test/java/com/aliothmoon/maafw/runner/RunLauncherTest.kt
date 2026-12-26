@@ -1196,6 +1196,68 @@ class RunLauncherTest {
             assertTrue("Cancelled launch must not dispatch to runner", runnerCancel.startedExecutionIds.isEmpty())
         }
 
+    @Test
+    fun `launchPlan acquires gate, runs hooks and PiConfigAckBus, settles cleanly, and blocks during whenIdle`() =
+        runTest(testDispatcher) {
+            val runner = ControlledBusyRunnerPort()
+            val journal = RecordingRunJournal()
+            val hook = RecordingHook("env", Anchor.BeforeDispatch)
+            val launcher = launcher(
+                scope = backgroundScope,
+                runner = runner,
+                hooks = listOf(SessionLogHook(journal), hook),
+                journal = journal,
+            )
+            val plan = RunPlan(
+                projectName = "demo",
+                projectVersion = "1",
+                controller = ControllerDefinition(),
+                resource = ResourceDefinition("官服", listOf("./base")),
+                runConfigurationId = RunConfigurationId("mcp_adhoc"),
+                tasks = listOf(
+                    RuntimeTask(
+                        taskName = "启动游戏",
+                        entry = "Start",
+                        pipelineOverrides = emptyList(),
+                        label = "启动游戏",
+                        taskInstanceId = "adhoc-1",
+                    ),
+                ),
+            )
+
+            // 1. whenIdle 持有 gate 期间，launchPlan(WhenBusy.Reject) 必须报 Blocked(Busy)
+            val inIdle = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseIdle = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val idleJob = launch {
+                launcher.whenIdle {
+                    inIdle.complete(Unit)
+                    releaseIdle.await()
+                }
+            }
+            inIdle.await()
+            val busyResult = launcher.launchPlan(plan, executionId = "exec-blocked", whenBusy = WhenBusy.Reject)
+            assertTrue(busyResult is RunLaunchResult.Blocked)
+            assertEquals(BlockSource.Busy, (busyResult as RunLaunchResult.Blocked).source)
+            assertTrue(runner.startedExecutionIds.isEmpty())
+
+            releaseIdle.complete(Unit)
+            idleJob.join()
+
+            // 2. 正常经 launchPlan 起跑：固定 executionId 透传至 journal / runner / PiConfigAckBus，且收尾逆序释放
+            val started = launcher.launchPlan(plan, executionId = "exec-adhoc-1")
+            assertEquals(RunLaunchResult.Started, started)
+            assertEquals(listOf("exec-adhoc-1"), runner.startedExecutionIds)
+            assertEquals(listOf("exec-adhoc-1"), journal.begins.map { it.second })
+            assertEquals(listOf("engage:env"), hook.log)
+            assertTrue("PiConfigAckBus session must be active while running", PiConfigAckBus.hasSession("exec-adhoc-1"))
+
+            runner.finish("exec-adhoc-1", ExecutionResult.Completed(listOf(TaskResult("启动游戏", true))))
+            advanceUntilIdle()
+            assertEquals(listOf("engage:env", "release:env"), hook.log)
+            assertTrue(hook.releaseReason is RunEndReason.Ran)
+            assertTrue("PiConfigAckBus session must unregister after settle", !PiConfigAckBus.hasSession("exec-adhoc-1"))
+        }
+
     /** 只记 stop 次数；start 立即受理但永不自己回落，逼出「取消后必须显式停」这条路径 */
     private class StopRecordingPort : RunnerPort {        val stopCalls = AtomicInteger(0)
         private val stateFlow = MutableStateFlow(RunnerState())
