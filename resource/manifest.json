@@ -130,24 +130,6 @@
       "source": "static QDQ INT8 quantization of upstream fish_det.onnx PR #1339 (640x384 2-class, clean opset 13)"
     },
     {
-      "path": "resource/model/coastal/reticle_cls.onnx",
-      "role": "reticle_classifier",
-      "required": false,
-      "size": 224536,
-      "sha256": "e7160369df2fa05b7ab35d74a36c7e89321011c8842ce7de990cca0caf87911a",
-      "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@a326d64 resource/model/coastal/reticle_cls.onnx (original ONNX)"
-    },
-    {
-      "path": "resource/model/coastal/reticle_cls_int8.onnx",
-      "role": "reticle_classifier_int8",
-      "required": false,
-      "size": 71311,
-      "sha256": "fe87187e63b103fc291afaf756a7e427f3baa2a361f24ac1925e6afe043648b2",
-      "license": "AGPL-3.0-only",
-      "source": "static QDQ U8S8 INT8 quantization of reticle_cls.onnx (opset 13, CPU/MLAS verified on RMX3888 & MuMu no-VNNI, PASS 0.9990)"
-    },
-    {
       "path": "resource/model/coastal/coastal_seg.onnx",
       "role": "coastal_pier_segmenter",
       "required": false,

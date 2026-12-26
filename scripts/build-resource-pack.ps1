@@ -68,13 +68,12 @@ if ($exclusiveModes.Count -gt 1) {
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-# 与 petitmeow.pi-profile.yaml exclude 保持严格一致：标准主力包仅内置 9 份现役 INT8 视觉（内陆分割已收口为 v7 + 砍树点分割 + 低视角五类分割）+ 2 份 FP16-B OCR，
-# 下列 9 份可选高精度 FP32/FP16 视觉模型移至独立扩展包 PetitMeow-models-fp32-v<ver>.zip（手动解压合并至 pi/ 下生成 overrides/model/，勿经应用内「导入资源包」选择）
+# 与 petitmeow.pi-profile.yaml exclude 保持严格一致：标准主力包仅内置 8 份现役 INT8 视觉（准星分类已内置纯 C++ 静态 INT8 权重，无需磁盘 ONNX；内陆分割已收口为 v7 + 砍树点分割 + 低视角五类分割）+ 2 份 FP16-B OCR，
+# 下列 8 份可选高精度 FP32/FP16 视觉模型移至独立扩展包 PetitMeow-models-fp32-v<ver>.zip（手动解压合并至 pi/ 下生成 overrides/model/，勿经应用内「导入资源包」选择）
 $script:Fp32VisualModels = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($m in @(
     "resource/model/coastal/coastal_seg.onnx",
     "resource/model/coastal/beach_seg.onnx",
-    "resource/model/coastal/reticle_cls.onnx",
     "resource/model/inland/inland_seg_v7.onnx",
     "resource/model/tree/chop_tile_seg.onnx",
     "resource/model/tree/chop_viewgen_seg.onnx",

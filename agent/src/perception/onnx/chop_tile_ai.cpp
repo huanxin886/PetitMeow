@@ -181,7 +181,8 @@ Result<ChopTileSegResult> ChopTileSegmenterAI::segment_from_resized_result(
         const double fg_ratio = std::clamp(static_cast<double>(res->tile_px + res->soil_px) / total, 0.0, 1.0);
         telemetry_observer_->observe_segmentation(
             perception::onnx::ModelId::ChopTileSeg,
-            perception::onnx::SegObservation{fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms});
+            perception::onnx::SegObservation{
+                fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms, "classic", nullptr, active_ep()});
     }
     return Result<ChopTileSegResult>::success(std::move(*res));
 }

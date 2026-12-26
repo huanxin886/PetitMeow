@@ -240,7 +240,8 @@ Result<ChopViewGenSegResult> ChopViewGenSegmenterAI::segment_from_resized_result
             0.0, 1.0);
         telemetry_observer_->observe_segmentation(
             perception::onnx::ModelId::ChopViewgenSeg,
-            perception::onnx::SegObservation{fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms});
+            perception::onnx::SegObservation{
+                fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms, "classic", nullptr, active_ep()});
     }
     return Result<ChopViewGenSegResult>::success(std::move(*res));
 }
@@ -314,7 +315,8 @@ bool ChopViewgenAI::load_from_resolver(const ResourceResolver& resolver,
     using namespace perception::onnx;
     const int safe_threads = std::max(1, intra_threads);
     if (!registry_->configured()) {
-        ModelRegistryConfig cfg{};
+        // 先经由 from_env() 继承 PETIT_VISION_TELEMETRY_CAPTURE 等环境变量，再覆写显式入参。
+        ModelRegistryConfig cfg = ModelRegistryConfig::from_env();
         cfg.inference = InferenceConfig::from_cores(std::max(probe_real_cpu_cores(), safe_threads * 2), safe_threads);
         cfg.inference_ep = ep;
         cfg.precision_prefs[model_id_index(ModelId::ChopViewgenSeg)] = std::string(precision_pref);

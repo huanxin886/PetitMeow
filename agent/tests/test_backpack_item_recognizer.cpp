@@ -654,7 +654,64 @@ PETIT_TEST(test_circuit_breaker_tripping_reset_and_scan_slots_empty_skip) {
     EXPECT_TRUE(rec.classify_crop(frame.view(), filled_roi).has_value());
     EXPECT_EQ(obs.stats(ModelId::BackpackItem).observed_count, std::uint64_t{2});
     EXPECT_FALSE(emitted.empty());
-    EXPECT_TRUE(emitted.back().find("model:backpack_item|reason:") != std::string::npos);
+    {
+        const std::string& last_line = emitted.back();
+        EXPECT_TRUE(last_line.find("model:backpack_item|var:mobile_exp|reason:uniform") != std::string::npos);
+        const auto parsed = petit::parse_json(std::string_view(last_line).substr(std::string_view("@@PETIT:SHOT@@ ").size()));
+        EXPECT_TRUE(parsed.ok());
+        EXPECT_EQ(parsed.value.find("event")->as_string(), std::string("backpack"));
+        const auto* meta = parsed.value.find("meta");
+        EXPECT_TRUE(meta != nullptr && meta->is_object());
+        EXPECT_EQ(meta->find("sub_source")->as_string(), std::string("backpack_bank"));
+        EXPECT_EQ(meta->find("variant")->as_string(), std::string("mobile_exp"));
+        EXPECT_EQ(meta->find("model_stem")->as_string(), std::string("backpack_item"));
+        EXPECT_TRUE(meta->find("margin") != nullptr && meta->find("margin")->is_number());
+    }
+
+    // 6. 多格交替扫描（High）绝不误报 cls_oscillation；外部 flower_dock_bank Uncertain 触发 flower_uncertain
+    emitted.clear();
+    obs.reset_state();
+    now_s = 300.0;
+    for (int i = 0; i < 6; ++i) {
+        now_s += 0.05;
+        BackpackSlotEmbedding emb_hi{};
+        emb_hi.active_ep = ActiveExecutionProvider::Cpu;
+        emb_hi.infer_ms = 0.8;
+        BackpackBankMatch m_hi{};
+        m_hi.top1_index = (i % 2 == 0) ? 0 : 1;
+        m_hi.top1_cos = 0.95f;
+        m_hi.margin = 0.40f;
+        m_hi.confidence = BackpackMatchConfidence::High;
+        rec.observe_external_bank_match(emb_hi, m_hi, "flower_dock_bank");
+    }
+    EXPECT_TRUE(emitted.empty());
+
+    now_s += 0.1;
+    BackpackSlotEmbedding emb_unc{};
+    emb_unc.active_ep = ActiveExecutionProvider::Cpu;
+    emb_unc.infer_ms = 1.2;
+    BackpackBankMatch m_unc{};
+    m_unc.top1_index = 14;
+    m_unc.top1_cos = 0.85f;
+    m_unc.margin = 0.02f;
+    m_unc.confidence = BackpackMatchConfidence::Uncertain;
+    rec.observe_external_bank_match(emb_unc, m_unc, "flower_dock_bank");
+    EXPECT_EQ(emitted.size(), std::size_t{1});
+    {
+        const auto parsed = petit::parse_json(
+            std::string_view(emitted[0]).substr(std::string_view("@@PETIT:SHOT@@ ").size()));
+        EXPECT_TRUE(parsed.ok());
+        EXPECT_EQ(parsed.value.find("event")->as_string(), std::string("backpack"));
+        EXPECT_EQ(parsed.value.find("stage")->as_string(), std::string("flower_uncertain"));
+        EXPECT_EQ(parsed.value.find("tag")->as_string(),
+                  std::string("model:flower_dock_bank|var:mobile_exp|reason:hard"));
+        const auto* meta = parsed.value.find("meta");
+        EXPECT_TRUE(meta != nullptr && meta->is_object());
+        EXPECT_EQ(meta->find("sub_source")->as_string(), std::string("flower_dock_bank"));
+        EXPECT_EQ(meta->find("model_stem")->as_string(), std::string("flower_dock_bank"));
+        EXPECT_EQ(meta->find("variant")->as_string(), std::string("mobile_exp"));
+        EXPECT_NEAR(meta->find("margin")->as_double(), 0.02, 1e-4);
+    }
     rec.set_telemetry_observer(nullptr);
 }
 

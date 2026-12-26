@@ -38,23 +38,6 @@ ReticleClassifierAI::Backend resolve_default_reticle_backend() noexcept {
     return ReticleClassifierAI::Backend::BuiltinTiny;
 }
 
-// 零 ORT 轻量校验模型文件基本完整性：过滤空文件与测试用残缺 protobuf stub（< 4 KB），
-// 确保 ModelRegistry 在变体损坏时保持与原 ORT 路径一致的自动回退语义，同时免去 26 MB ORT Session 建毁。
-bool validate_reticle_model_file_for_builtin(const std::filesystem::path& model_path,
-                                             std::string* err_out) {
-    if (model_path.empty()) {
-        if (err_out != nullptr) *err_out = "reticle_cls model path is empty";
-        return false;
-    }
-    const OnnxModelDescriptor desc = inspect_onnx_model_descriptor(model_path);
-    // 真实 reticle_cls.onnx (~224 KB) 与 reticle_cls_int8.onnx (~71 KB) 均远大于 4 KB。
-    if (!desc.exists || !desc.has_magic_ok || desc.size_bytes < 4096u) {
-        if (err_out != nullptr) *err_out = "reticle_cls model missing, truncated, or invalid ONNX header";
-        return false;
-    }
-    return true;
-}
-
 } // namespace
 
 // ============================================================================
@@ -89,14 +72,11 @@ bool ReticleClassifierAI::load(const std::filesystem::path& model_path,
         builtin_threads_ = 0;
         return session_.load(model_path, intra_threads, err_out, ep);
     }
-    session_.reset();
-    builtin_loaded_ = false;
-    builtin_threads_ = 0;
-    if (!validate_reticle_model_file_for_builtin(model_path, err_out)) {
-        return false;
+    // 默认 BuiltinTiny 纯 C++ 静态内核不再依赖磁盘 .onnx 文件，直接初始化并返回成功。
+    if (err_out != nullptr) {
+        err_out->clear();
     }
-    builtin_loaded_ = true;
-    builtin_threads_ = std::max(1, intra_threads);
+    load_builtin(intra_threads);
     return true;
 }
 
@@ -201,10 +181,14 @@ Result<ReticleClassification> ReticleClassifierAI::classify_result(const ImageVi
             outcome_hook_(outcome_ctx_, res.ok(), elapsed_ms);
         }
         if (need_telem && res.ok()) {
-            telemetry_observer_->observe_classification(
-                perception::onnx::ModelId::ReticleCls,
-                perception::onnx::ClassificationObservation{
-                    static_cast<int>(res.value.label), res.value.confidence, elapsed_ms});
+            perception::onnx::ClassificationObservation obs{};
+            obs.label = static_cast<int>(res.value.label);
+            obs.confidence = res.value.confidence;
+            obs.elapsed_ms = elapsed_ms;
+            obs.variant = "builtin_tiny";
+            obs.model_stem = "reticle_tiny";
+            obs.active_ep = active_ep();
+            telemetry_observer_->observe_classification(perception::onnx::ModelId::ReticleCls, obs);
         }
         return res;
     }
@@ -229,10 +213,14 @@ Result<ReticleClassification> ReticleClassifierAI::classify_result(const ImageVi
         return Result<ReticleClassification>::failure(ErrorCode::ModelShapeMismatch, "invalid reticle logits");
     }
     if (telemetry_observer_ != nullptr && telemetry_observer_->is_enabled()) {
-        telemetry_observer_->observe_classification(
-            perception::onnx::ModelId::ReticleCls,
-            perception::onnx::ClassificationObservation{
-                static_cast<int>(decoded->label), decoded->confidence, ort_ms});
+        perception::onnx::ClassificationObservation obs{};
+        obs.label = static_cast<int>(decoded->label);
+        obs.confidence = decoded->confidence;
+        obs.elapsed_ms = ort_ms;
+        obs.variant = "classic";
+        obs.model_stem = "reticle_cls";
+        obs.active_ep = active_ep();
+        telemetry_observer_->observe_classification(perception::onnx::ModelId::ReticleCls, obs);
     }
     return Result<ReticleClassification>::success(std::move(*decoded));
 }
@@ -439,7 +427,8 @@ Result<CoastalSegResult> CoastalSegmenterAI::segment_result(const ImageView& bgr
         const double fg_ratio = std::clamp(res->ocean_ratio + res->pier_ratio, 0.0, 1.0);
         telemetry_observer_->observe_segmentation(
             perception::onnx::ModelId::CoastalSeg,
-            perception::onnx::SegObservation{fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms});
+            perception::onnx::SegObservation{
+                fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms, "classic", nullptr, active_ep()});
     }
     return Result<CoastalSegResult>::success(std::move(*res));
 }
@@ -471,6 +460,7 @@ bool InlandSegmenterAI::load(const std::filesystem::path& model_path,
                              std::string* err_out,
                              InferenceEp ep) {
     ncnn_session_.reset();
+    mobile_exp_loaded_ = false;
     if (!session_.load(model_path, intra_threads, err_out, ep)) {
         input_w_ = default_input_w_;
         input_h_ = default_input_h_;
@@ -494,6 +484,7 @@ bool InlandSegmenterAI::load_ncnn(const std::filesystem::path& param_path,
                                   int intra_threads,
                                   std::string* err_out) {
     session_.reset();
+    mobile_exp_loaded_ = false;
     if (!ncnn_session_.load(param_path, bin_path, intra_threads, err_out, default_input_w_, default_input_h_, 3)) {
         input_w_ = default_input_w_;
         input_h_ = default_input_h_;
@@ -509,6 +500,7 @@ bool InlandSegmenterAI::load_ncnn(const std::filesystem::path& param_path,
     }
     const std::string probed = ncnn_session_.input_name(0);
     input_tensor_name_ = probed.empty() ? std::string("input") : probed;
+    mobile_exp_loaded_ = true;
     return true;
 }
 
@@ -685,7 +677,15 @@ Result<InlandSegResult> InlandSegmenterAI::segment_result(const ImageView& bgr_f
         const double fg_ratio = std::clamp(res->white_line_ratio + res->water_ratio + res->soil_ratio, 0.0, 1.0);
         telemetry_observer_->observe_segmentation(
             perception::onnx::ModelId::InlandSeg,
-            perception::onnx::SegObservation{fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms});
+            perception::onnx::SegObservation{
+                fg_ratio,
+                unc.mean_norm_entropy,
+                unc.low_conf_ratio,
+                ort_ms,
+                mobile_exp_loaded_ ? "mobile_exp" : "classic",
+                mobile_exp_loaded_ ? "inland_seg_lite" : nullptr,
+                active_ep(),
+            });
     }
     return Result<InlandSegResult>::success(std::move(*res));
 }
@@ -845,7 +845,8 @@ Result<BeachSegResult> BeachSegmenterAI::segment_result(const ImageView& bgr_fra
             std::clamp(res->deep_ocean_ratio + res->shallow_shoal_ratio + res->beach_sand_ratio, 0.0, 1.0);
         telemetry_observer_->observe_segmentation(
             perception::onnx::ModelId::BeachSeg,
-            perception::onnx::SegObservation{fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms});
+            perception::onnx::SegObservation{
+                fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, ort_ms, "classic", nullptr, active_ep()});
     }
     return Result<BeachSegResult>::success(std::move(*res));
 }

@@ -12,7 +12,7 @@
 
 namespace petit {
 
-/// 运行期脱敏截图采集的 11 类规范事件（与 Kotlin 侧 PetitShot / RuntimeShotCategory 严格对齐）。
+/// 运行期脱敏截图采集的 12 类规范事件（与 Kotlin 侧 PetitShot / RuntimeShotCategory 严格对齐）。
 enum class RuntimeShotKind {
     Stuck,        // 任务卡住 / 障碍受阻（stuck / boulder / stall）
     Fishing,      // 钓鱼 / 咬钩（fishing / bite）
@@ -25,12 +25,13 @@ enum class RuntimeShotKind {
     CoastalSeg,   // 海岸分割（coastal_seg）
     Beachcombing, // 赶海识别（beachcombing）
     Woodcut,      // 砍树识别（woodcut）
+    Backpack,     // 背包与花朵建筑栏物品识别（backpack / backpack_item / flower_dock）
 };
 
-/// 将枚举转换为规范线协议事件名（11 类白名单之一）。
+/// 将枚举转换为规范线协议事件名（12 类白名单之一）。
 const char* runtime_shot_kind_name(RuntimeShotKind kind) noexcept;
 
-/// 将原始或历史别名事件名规范化为 11 类枚举；未知事件返回 std::nullopt。
+/// 将原始或历史别名事件名规范化为 12 类枚举；未知事件返回 std::nullopt。
 std::optional<RuntimeShotKind> parse_runtime_shot_kind(std::string_view raw_event);
 
 /// 构造脱敏结构化采图标签：`model:<model_id>|reason:<hard|uniform|route_lost>`（安全 ASCII，<= 64 字符）。
@@ -49,7 +50,7 @@ public:
     /// 判断 (kind, tag) 在当前时刻 now_s 是否放行；放行时记录本次时间戳。
     bool allow(RuntimeShotKind kind, std::string_view tag, double now_s);
 
-    /// 按原始事件名 + tag 判断是否放行；已知 11 类事件与别名自动归一至对应 RuntimeShotKind 桶。
+    /// 按原始事件名 + tag 判断是否放行；已知 12 类事件与别名自动归一至对应 RuntimeShotKind 桶。
     bool allow(std::string_view event, std::string_view tag, double now_s);
 
     /// 清空全部节流记录（用于新一轮任务启动或测试复位）。

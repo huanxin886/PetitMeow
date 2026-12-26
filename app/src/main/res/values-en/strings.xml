@@ -499,7 +499,7 @@
     <string name="dialog_cannot_start">Cannot start</string>
     <string name="dialog_ok">OK</string>
     <string name="settings_dataset_usage">%1$d cached frames \u00b7 %2$s (128 MiB quota); uploaded or exported copies are cleared before the next run</string>
-    <string name="settings_dataset_empty">No cached runtime samples yet (max 32 frames/run, 128 MiB local quota)</string>
+    <string name="settings_dataset_empty">No cached runtime samples yet (max 48 frames/run, 128 MiB local quota)</string>
     <string name="settings_dataset_export">Export local UID-masked ZIP</string>
     <string name="settings_dataset_exported">Exported %1$d UID-masked frames (%2$s). The local copy is cleared before the next run starts.</string>
     <string name="settings_dataset_export_failed">Export failed; the samples are still on this device.</string>
@@ -1686,15 +1686,15 @@
 
     <!-- ui-telemetry (Wave 1 / Batch 2 unified secondary capture pack) -->
     <string name="settings_telemetry_attach_screenshots">Help us improve vision &amp; routing (UID-masked capture pack)</string>
-    <string name="settings_telemetry_attach_screenshots_desc">Off by default; captures frames for 6 runtime events (stuck, fishing/bite, fish shadow, cast, turnaround, pier/bridge bypass), masks bottom-right UID and compresses in memory (longest side &lt;= 960px, target &lt;= 112 KiB), and streams single images directly, plus optional same-run masked error snapshot; turning off cancels in-flight requests and clears queues immediately</string>
+    <string name="settings_telemetry_attach_screenshots_desc">Off by default; captures frames for 12 runtime events (stuck, fishing/bite, fish shadow, cast, turnaround, pier/bridge bypass, white-line, inland seg, coastal seg, beachcombing, woodcut, backpack/flower), masks bottom-right UID and compresses in memory (longest side &lt;= 960px, target &lt;= 112 KiB), and streams single images directly, plus optional same-run masked error snapshot; turning off cancels in-flight requests and clears queues immediately</string>
     <string name="settings_telemetry_attach_screenshots_requires_main">Enable anonymous diagnostic telemetry above first</string>
     <string name="telemetry_dialog_screenshot_consent_title">Enable \"Help Us Improve\" UID-masked image streaming?</string>
-    <string name="telemetry_dialog_screenshot_subtitle">This is a separate secondary opt-in toggle (off by default). Only after your explicit consent will frames for 6 runtime scenarios be UID-masked and strongly compressed in memory and streamed one by one to improve vision and routing reliability.</string>
+    <string name="telemetry_dialog_screenshot_subtitle">This is a separate secondary opt-in toggle (off by default). Only after your explicit consent will frames for 12 runtime scenarios be UID-masked and strongly compressed in memory and streamed one by one to improve vision and routing reliability.</string>
     <string name="telemetry_dialog_screenshot_agree">Agree &amp; enable capture pack</string>
     <string name="telemetry_dialog_section_metrics_title">Structured Scrubbed Run Metrics</string>
     <string name="telemetry_dialog_section_metrics_body">• Frame rate stats (avg / P50 / P95)\n• Backend, display mode (virtual / foreground), resolution, and safe insets\n• Task group, step count, duration, error code, scrubbed counters, and vision match scores</string>
-    <string name="telemetry_dialog_section_screenshot_title">Secondary Opt-In: 6-Scenario Lightweight UID-Masked Image Stream &amp; Error Snapshot</string>
-    <string name="telemetry_dialog_section_screenshot_body">• Off by default (zero capture or upload); covers strictly 6 runtime scenarios: stuck, fishing/bite, fish shadow, cast, turnaround, and pier/bridge bypass\n• Every frame is 100% masked in memory via UidMasker (permanently blacking out scaled 1280x720 bottom-right UID box 1010..1280, 675..720), scaled (longest side &lt;= 960px), and compressed (target &lt;= 112 KiB) so unmasked raw frames never persist to disk; capped at 32 frames/run and &lt;= 128 MiB FIFO local export cache\n• Streams frames smoothly from a bounded memory queue (&lt;= 16 frames / 2 MiB, SHA-256 dedup, rate throttling) without building large end-of-run ZIP packs; failure events attach at most 1 masked JPEG only when captured in the same run after consent (otherwise plain text); view local count, export ZIP, or clear cache anytime below the toggle\n• Note: other visible on-screen areas (scene, chat bubbles) may remain visible; you can revoke anytime</string>
+    <string name="telemetry_dialog_section_screenshot_title">Secondary Opt-In: 12-Scenario Lightweight UID-Masked Image Stream &amp; Error Snapshot</string>
+    <string name="telemetry_dialog_section_screenshot_body">• Off by default (zero capture or upload); covers strictly 12 runtime scenarios: stuck, fishing/bite, fish shadow, cast, turnaround, pier/bridge bypass, white-line, inland seg, coastal seg, beachcombing, woodcut, and backpack/flower recognition\n• Every frame is 100% masked in memory via UidMasker (permanently blacking out scaled 1280x720 bottom-right UID box 1010..1280, 675..720), scaled (longest side &lt;= 960px), and compressed (target &lt;= 112 KiB) so unmasked raw frames never persist to disk; capped at 48 frames/run and &lt;= 128 MiB FIFO local export cache\n• Streams frames smoothly from a bounded memory queue (&lt;= 24 frames / 2 MiB, SHA-256 dedup, rate throttling) without building large end-of-run ZIP packs; failure events attach at most 1 masked JPEG only when captured in the same run after consent (otherwise plain text); view local count, export ZIP, or clear cache anytime below the toggle\n• Note: other visible on-screen areas (scene, chat bubbles) may remain visible; you can revoke anytime</string>
     <string name="telemetry_dialog_screenshot_never_body">• Sentry auto-screenshot (unmasked UID), View Hierarchy, and default PII remain permanently disabled\n• Never retains or uploads unmasked raw frames, unbounded retry queues, full screen recordings, or any UID / Token / IP\n• Turning off this toggle or main telemetry immediately stops capture, cancels in-flight uploads, and clears the pending queue</string>
     <string name="telemetry_dialog_status_screenshots_on">Capture pack: ON</string>
     <string name="telemetry_dialog_status_screenshots_off">Capture pack: OFF</string>
@@ -2485,7 +2485,7 @@
     <!-- Local vision inference settings (real CPU <=50% cap and per-model variant precision) -->
     <string name="settings_ai_inference_desc">Dynamically shows precision options that actually exist in the installed resource pack or overrides/, falling back safely if missing</string>
     <string name="settings_ai_ep_title">Inference</string>
-    <string name="settings_ai_ep_desc">Auto uses NCNN-first for mobile fast models (auto-fallback to ORT INT8) and non-spinning ORT CPU for classic models; NCNN explicitly prioritizes NCNN; CPU forces ORT CPU everywhere</string>
+    <string name="settings_ai_ep_desc">Auto uses NCNN-first on ARM64 devices and ORT INT8-first on x86_64 emulators for mobile fast models (with automatic fallback), and non-spinning ORT CPU for classic models; NCNN explicitly prioritizes NCNN on all architectures; CPU forces ORT CPU everywhere</string>
     <string name="settings_ai_ep_auto">Auto (Recommended, Default)</string>
     <string name="settings_ai_ep_ncnn">NCNN (Fast First)</string>
     <string name="settings_ai_ep_cpu">CPU (Stable Compatibility)</string>
@@ -2530,9 +2530,13 @@
     <string name="settings_ai_mobile_exp_active_summary">Refreshed and took over %1$d models below (%2$s); turn off to restore classic precision</string>
     <string name="settings_ai_mobile_exp_no_assets_hint">Switch enabled, but no mobile_exp/ assets were found in this pack; classic models remain active</string>
     <string name="settings_ai_mobile_exp_ep_auto_label">Auto · NCNN-first</string>
+    <string name="settings_ai_mobile_exp_ep_auto_ort_label">Auto · ORT INT8-first</string>
     <string name="settings_ai_mobile_exp_ep_ncnn_label">NCNN Fast First</string>
     <string name="settings_ai_mobile_exp_ep_ncnn_fp32_label">NCNN · FP32 Safe</string>
     <string name="settings_ai_mobile_exp_ep_cpu_label">CPU · ORT INT8</string>
+    <string name="settings_ai_builtin_native_badge">Built-in · Pure C++</string>
+    <string name="settings_ai_builtin_native_detail">Embedded pure C++ classifier; no on-disk ONNX weights required, always active</string>
+    <string name="settings_ai_builtin_native_short">Built-in C++</string>
     <string name="settings_ai_mobile_exp_runtime_ncnn">NCNN</string>
     <string name="settings_ai_mobile_exp_runtime_ort_int8">ORT INT8</string>
     <string name="settings_ai_mobile_exp_runtime_ort_fp32">ORT FP32</string>

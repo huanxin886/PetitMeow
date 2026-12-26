@@ -306,7 +306,15 @@ Result<CoastalUnifiedSegResult> CoastalUnifiedSegmenterAI::segment_result(const 
             0.0, 1.0);
         telemetry_observer_->observe_segmentation(
             perception::onnx::ModelId::CoastalSeg,
-            perception::onnx::SegObservation{fg_ratio, unc.mean_norm_entropy, unc.low_conf_ratio, infer_ms});
+            perception::onnx::SegObservation{
+                fg_ratio,
+                unc.mean_norm_entropy,
+                unc.low_conf_ratio,
+                infer_ms,
+                "mobile_exp",
+                "coastal_unified_seg",
+                active_ep(),
+            });
     }
     return Result<CoastalUnifiedSegResult>::success(std::move(*res));
 }
@@ -341,6 +349,18 @@ std::string_view mobile_exp_stem_for_model(ModelId id) noexcept {
     case ModelId::BackpackItem: return kMobileExpBackpackItemStem;
     default: return {};
     }
+}
+
+bool mobile_exp_prefers_ort_first(InferenceEp ep, bool is_arm64) noexcept {
+    switch (ep) {
+    case InferenceEp::Cpu:
+        return true;
+    case InferenceEp::Ncnn:
+        return false;
+    case InferenceEp::Auto:
+        return !is_arm64;
+    }
+    return !is_arm64;
 }
 
 std::optional<MobileExpNcnnPair> resolve_mobile_exp_ncnn_pair(const ResourceResolver& resolver,
@@ -415,7 +435,8 @@ MobileExpLoadOutcome try_load_mobile_exp_slot(ModelId id,
                                               const ResourceResolver& resolver,
                                               int intra_threads,
                                               InferenceEp ep,
-                                              std::vector<std::string>* diag_warnings) {
+                                              std::vector<std::string>* diag_warnings,
+                                              bool is_arm64) {
     MobileExpLoadOutcome out{};
     const std::string_view stem = mobile_exp_stem_for_model(id);
     if (stem.empty()) {
@@ -427,9 +448,6 @@ MobileExpLoadOutcome try_load_mobile_exp_slot(ModelId id,
         if (!out.detail.empty()) out.detail += "; ";
         out.detail.append(part);
     };
-
-    bool ncnn_tried_and_failed = false;
-    std::string ncnn_fail_reason;
 
     // BackpackItem 强依赖原型库 backpack_item_bank.bin（可选伴随 backpack_item_catalog.json）；
     // 先校验并加载原型库，缺失或损坏时立刻返回，避免白白冷加载神经网络会话。
@@ -462,96 +480,44 @@ MobileExpLoadOutcome try_load_mobile_exp_slot(ModelId id,
         }
     }
 
-    // 1. InferenceEp::Auto / Ncnn 优先走 NCNN（mobile_exp/<stem>.ncnn.param+.ncnn.bin 或 .param+.bin）；
-    //    InferenceEp::Cpu 显式跳过 NCNN，直接使用同构 ONNX 走 Stock ORT CPU。
-    if (ep == InferenceEp::Auto || ep == InferenceEp::Ncnn) {
-        if (const auto pair = resolve_mobile_exp_ncnn_pair(resolver, stem); pair.has_value()) {
-            const auto t0 = std::chrono::steady_clock::now();
-            std::string err;
-            bool ok = false;
-            ActiveExecutionProvider actual_ep = ActiveExecutionProvider::Ncnn;
-            switch (id) {
-            case ModelId::CoastalSeg:
-                if (targets.coastal_seg != nullptr) {
-                    ok = targets.coastal_seg->load_unified_ncnn(pair->param_path, pair->bin_path, intra_threads, &err);
-                    actual_ep = targets.coastal_seg->active_ep();
-                }
-                break;
-            case ModelId::InlandSeg:
-                if (targets.inland_seg != nullptr) {
-                    ok = targets.inland_seg->load_ncnn(pair->param_path, pair->bin_path, intra_threads, &err);
-                    actual_ep = targets.inland_seg->active_ep();
-                }
-                break;
-            case ModelId::FishDet:
-                if (targets.fish_det != nullptr) {
-                    ok = targets.fish_det->load_ncnn(
-                        pair->param_path, pair->bin_path, intra_threads, &err, /*expected_w=*/480, /*expected_h=*/288);
-                    actual_ep = targets.fish_det->active_ep();
-                }
-                break;
-            case ModelId::BackpackItem:
-                if (targets.backpack_item != nullptr) {
-                    ok = targets.backpack_item->load_ncnn(pair->param_path, pair->bin_path, intra_threads, &err);
-                    actual_ep = targets.backpack_item->active_ep();
-                }
-                break;
-            default:
-                break;
-            }
-            const double sess_ms =
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            if (ok) {
-                out.loaded = true;
-                out.active_ep = actual_ep;
-                out.resolved = ModelPrecision::Auto;
-                out.filename = pair->filename;
-                out.rel_path = pair->rel_path;
-                out.session_ms = sess_ms;
-                return out;
-            }
-            ncnn_tried_and_failed = true;
-            ncnn_fail_reason = err.empty() ? "ncnn_load_failed" : err;
-            append_detail("ncnn(" + pair->filename + "): " + ncnn_fail_reason);
-        } else {
+    bool ncnn_tried_and_failed = false;
+    std::string ncnn_fail_reason;
+    bool ort_tried_and_failed = false;
+    std::string ort_fail_reason;
+
+    auto try_ncnn = [&]() -> bool {
+        const auto pair = resolve_mobile_exp_ncnn_pair(resolver, stem);
+        if (!pair.has_value()) {
             append_detail("ncnn_missing:" + std::string(stem));
+            return false;
         }
-    }
-
-    // 2. 无感回退 mobile_exp/<stem>_int8.onnx -> <stem>.onnx 走 OrtSession。
-    std::string corrupt_reason;
-    const auto onnx_cands = resolve_mobile_exp_onnx_candidates(resolver, stem, &corrupt_reason);
-    if (!corrupt_reason.empty()) {
-        append_detail(corrupt_reason);
-    }
-
-    for (const auto& cand : onnx_cands) {
         const auto t0 = std::chrono::steady_clock::now();
         std::string err;
         bool ok = false;
-        ActiveExecutionProvider actual_ep = ActiveExecutionProvider::Cpu;
+        ActiveExecutionProvider actual_ep = ActiveExecutionProvider::Ncnn;
         switch (id) {
         case ModelId::CoastalSeg:
             if (targets.coastal_seg != nullptr) {
-                ok = targets.coastal_seg->load_unified_onnx(cand.path, intra_threads, &err, ep);
+                ok = targets.coastal_seg->load_unified_ncnn(pair->param_path, pair->bin_path, intra_threads, &err);
                 actual_ep = targets.coastal_seg->active_ep();
             }
             break;
         case ModelId::InlandSeg:
             if (targets.inland_seg != nullptr) {
-                ok = targets.inland_seg->load(cand.path, intra_threads, &err, ep);
+                ok = targets.inland_seg->load_ncnn(pair->param_path, pair->bin_path, intra_threads, &err);
                 actual_ep = targets.inland_seg->active_ep();
             }
             break;
         case ModelId::FishDet:
             if (targets.fish_det != nullptr) {
-                ok = targets.fish_det->load(cand.path, intra_threads, &err, ep);
+                ok = targets.fish_det->load_ncnn(
+                    pair->param_path, pair->bin_path, intra_threads, &err, /*expected_w=*/480, /*expected_h=*/288);
                 actual_ep = targets.fish_det->active_ep();
             }
             break;
         case ModelId::BackpackItem:
             if (targets.backpack_item != nullptr) {
-                ok = targets.backpack_item->load_onnx(cand.path, intra_threads, &err, ep);
+                ok = targets.backpack_item->load_ncnn(pair->param_path, pair->bin_path, intra_threads, &err);
                 actual_ep = targets.backpack_item->active_ep();
             }
             break;
@@ -563,32 +529,136 @@ MobileExpLoadOutcome try_load_mobile_exp_slot(ModelId id,
         if (ok) {
             out.loaded = true;
             out.active_ep = actual_ep;
-            out.resolved = cand.resolved;
-            out.filename = cand.filename;
-            out.rel_path = cand.rel_path;
+            out.resolved = ModelPrecision::Auto;
+            out.filename = pair->filename;
+            out.rel_path = pair->rel_path;
             out.session_ms = sess_ms;
-            if (ncnn_tried_and_failed) {
+            if (ort_tried_and_failed) {
                 out.fell_back = true;
-                out.fallback_reason = "ncnn_fallback_to_ort";
+                out.fallback_reason = "ort_fallback_to_ncnn";
                 if (diag_warnings != nullptr) {
-                    diag_warnings->push_back(std::string(stem) + " NCNN 不可用(" + ncnn_fail_reason +
-                                             ")，已无感回退 " + cand.filename);
+                    diag_warnings->push_back(std::string(stem) + " ORT 不可用(" + ort_fail_reason +
+                                             ")，已无感回退 " + pair->filename);
                 }
                 ModelDiagnostics::emit_ep_fallback(
                     ModelDiagnostics::instance().emitter_copy(),
                     stem,
                     ep,
                     actual_ep,
-                    "ncnn_to_ort:" + sanitize_and_truncate_ep_error(ncnn_fail_reason, 160u));
+                    "ort_to_ncnn:" + sanitize_and_truncate_ep_error(ort_fail_reason, 160u));
             }
+            return true;
+        }
+        ncnn_tried_and_failed = true;
+        ncnn_fail_reason = err.empty() ? "ncnn_load_failed" : err;
+        append_detail("ncnn(" + pair->filename + "): " + ncnn_fail_reason);
+        return false;
+    };
+
+    auto try_ort = [&]() -> bool {
+        std::string corrupt_reason;
+        const auto onnx_cands = resolve_mobile_exp_onnx_candidates(resolver, stem, &corrupt_reason);
+        if (!corrupt_reason.empty()) {
+            append_detail(corrupt_reason);
+            ort_tried_and_failed = true;
+            if (ort_fail_reason.empty()) {
+                ort_fail_reason = corrupt_reason;
+            }
+        }
+        for (const auto& cand : onnx_cands) {
+            const auto t0 = std::chrono::steady_clock::now();
+            std::string err;
+            bool ok = false;
+            ActiveExecutionProvider actual_ep = ActiveExecutionProvider::Cpu;
+            switch (id) {
+            case ModelId::CoastalSeg:
+                if (targets.coastal_seg != nullptr) {
+                    ok = targets.coastal_seg->load_unified_onnx(cand.path, intra_threads, &err, ep);
+                    actual_ep = targets.coastal_seg->active_ep();
+                }
+                break;
+            case ModelId::InlandSeg:
+                if (targets.inland_seg != nullptr) {
+                    ok = targets.inland_seg->load(cand.path, intra_threads, &err, ep);
+                    if (ok) {
+                        targets.inland_seg->set_mobile_exp_loaded(true);
+                    }
+                    actual_ep = targets.inland_seg->active_ep();
+                }
+                break;
+            case ModelId::FishDet:
+                if (targets.fish_det != nullptr) {
+                    ok = targets.fish_det->load(cand.path, intra_threads, &err, ep);
+                    if (ok) {
+                        targets.fish_det->set_mobile_exp_loaded(true);
+                    }
+                    actual_ep = targets.fish_det->active_ep();
+                }
+                break;
+            case ModelId::BackpackItem:
+                if (targets.backpack_item != nullptr) {
+                    ok = targets.backpack_item->load_onnx(cand.path, intra_threads, &err, ep);
+                    actual_ep = targets.backpack_item->active_ep();
+                }
+                break;
+            default:
+                break;
+            }
+            const double sess_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (ok) {
+                out.loaded = true;
+                out.active_ep = actual_ep;
+                out.resolved = cand.resolved;
+                out.filename = cand.filename;
+                out.rel_path = cand.rel_path;
+                out.session_ms = sess_ms;
+                if (ncnn_tried_and_failed) {
+                    out.fell_back = true;
+                    out.fallback_reason = "ncnn_fallback_to_ort";
+                    if (diag_warnings != nullptr) {
+                        diag_warnings->push_back(std::string(stem) + " NCNN 不可用(" + ncnn_fail_reason +
+                                                 ")，已无感回退 " + cand.filename);
+                    }
+                    ModelDiagnostics::emit_ep_fallback(
+                        ModelDiagnostics::instance().emitter_copy(),
+                        stem,
+                        ep,
+                        actual_ep,
+                        "ncnn_to_ort:" + sanitize_and_truncate_ep_error(ncnn_fail_reason, 160u));
+                }
+                return true;
+            }
+            const std::string err_msg = err.empty() ? std::string("load_failed") : err;
+            ort_tried_and_failed = true;
+            if (ort_fail_reason.empty()) {
+                ort_fail_reason = err_msg;
+            }
+            append_detail("ort(" + cand.filename + "): " + err_msg);
+        }
+        if (onnx_cands.empty()) {
+            append_detail("mobile_exp_onnx_missing:" + std::string(stem));
+        }
+        return false;
+    };
+
+    const bool allow_ncnn = (ep != InferenceEp::Cpu);
+    if (mobile_exp_prefers_ort_first(ep, is_arm64)) {
+        if (try_ort()) {
             return out;
         }
-        append_detail("ort(" + cand.filename + "): " + (err.empty() ? std::string("load_failed") : err));
+        if (allow_ncnn && try_ncnn()) {
+            return out;
+        }
+    } else {
+        if (allow_ncnn && try_ncnn()) {
+            return out;
+        }
+        if (try_ort()) {
+            return out;
+        }
     }
 
-    if (onnx_cands.empty()) {
-        append_detail("mobile_exp_onnx_missing:" + std::string(stem));
-    }
     if (id == ModelId::BackpackItem && targets.backpack_item != nullptr) {
         // 模型双轨均未加载时顺带释放已预载原型库，避免常驻 ~2MB 孤立内存。
         targets.backpack_item->reset();

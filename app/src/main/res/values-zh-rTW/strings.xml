@@ -474,7 +474,7 @@
     <string name="dialog_cannot_start">無法開始</string>
     <string name="dialog_ok">知道了</string>
     <string name="settings_dataset_usage">本地已快取 %1$d 張 · %2$s（配額上限 128 MiB）；上傳或匯出后將在下輪啟動前清理</string>
-    <string name="settings_dataset_empty">目前暫無本地已採集樣本（單輪上限 32 張，配額上限 128 MiB）</string>
+    <string name="settings_dataset_empty">目前暫無本地已採集樣本（單輪上限 48 張，配額上限 128 MiB）</string>
     <string name="settings_dataset_export">一鍵匯出本地脫敏 ZIP</string>
     <string name="settings_dataset_exported">已匯出 %1$d 張脫敏截圖（%2$s），本地副本會在下次開始任務前清理</string>
     <string name="settings_dataset_export_failed">匯出失敗，樣本仍保留在本機</string>
@@ -1664,15 +1664,15 @@
 
     <!-- ui-telemetry (Wave 1 / Batch 2 unified secondary capture pack) -->
     <string name="settings_telemetry_attach_screenshots">說明我們優化辨識與巡航（運行期脫敏截圖包）</string>
-    <string name="settings_telemetry_attach_screenshots_desc">預設關閉；僅在任務卡住、釣魚/咬鉤、魚影、拋竿、掉頭、過橋/繞碼頭 6 類場景記憶體內完成右下角 UID 塗黑與強壓縮（最長邊 &lt;= 960px，目标 &lt;= 112 KiB）后逐幀連續輕量直傳，失敗時可附帶同輪單張塗黑圖；關閉立即取消在途請求并清空隊列</string>
+    <string name="settings_telemetry_attach_screenshots_desc">預設關閉；僅在任務卡住、釣魚/咬鉤、魚影、拋竿、掉頭、過橋/繞碼頭、白線巡路、內陸分割、海岸分割、趕海辨識、砍樹辨識、背包與花卉辨識 12 類場景記憶體內完成右下角 UID 塗黑與強壓縮（最長邊 &lt;= 960px，目标 &lt;= 112 KiB）后逐幀連續輕量直傳，失敗時可附帶同輪單張塗黑圖；關閉立即取消在途請求并清空隊列</string>
     <string name="settings_telemetry_attach_screenshots_requires_main">請先開啟上方匿名診斷遙測總開關后，方可啟用本優化開關</string>
     <string name="telemetry_dialog_screenshot_consent_title">開啟「說明我們優化」運行期脫敏截圖直傳？</string>
-    <string name="telemetry_dialog_screenshot_subtitle">該開關为獨立二級 opt-in 選項（預設關閉）。僅在你明確同意后，才會在運行期 6 類關鍵場景于記憶體內塗黑右下角 UID 并強壓縮后逐幀輕量直傳，用于持續改進辨識與巡航穩定性。</string>
+    <string name="telemetry_dialog_screenshot_subtitle">該開關为獨立二級 opt-in 選項（預設關閉）。僅在你明確同意后，才會在運行期 12 類關鍵場景于記憶體內塗黑右下角 UID 并強壓縮后逐幀輕量直傳，用于持續改進辨識與巡航穩定性。</string>
     <string name="telemetry_dialog_screenshot_agree">同意并開啟優化採集</string>
     <string name="telemetry_dialog_section_metrics_title">結構化脫敏運行指标</string>
     <string name="telemetry_dialog_section_metrics_body">• 幀率統計（平均 / P50 / P95）\n• 運行后端、顯示模式（虛擬屏 / 前台）、分辨率與安全區邊距\n• 任務分組、步驟計數、耗時、錯誤碼、脫敏計數器與視覺匹配分值</string>
-    <string name="telemetry_dialog_section_screenshot_title">二級可選：6 類運行期 UID 塗黑輕量單圖直傳與單張出錯圖</string>
-    <string name="telemetry_dialog_section_screenshot_body">• 預設關閉（零截圖採集與上傳）；僅覆蓋 6 類場景：任務卡住、釣魚/咬鉤、魚影、拋竿、掉頭、過橋/繞碼頭\n• 每張圖均在記憶體內 100% 經 UidMasker 將基准 1280x720 右下角 UID 區域（1010..1280, 675..720）按比例永久塗黑、縮放（最長邊 &lt;= 960px）并階梯高壓縮（目标 &lt;= 112 KiB），絕不落盤未塗黑原圖；單輪上限 32 張、本地匯出快取嚴格 &lt;= 128 MiB FIFO 淘汰\n• 採集后通過有界記憶體隊列（&lt;= 16 幀 / 2 MiB、SHA-256 去重與最小发送間隔）背景逐幀平滑直傳，不再在輪末打包上傳大 ZIP；失敗事件僅在存在同輪且同意后生成的快照時附帶最多 1 張塗黑 JPEG，否則自動降級純文本；可在開關下方隨時查看本地數量、匯出 ZIP 或清空快取\n• 注意：游戲畫面其余區域（如場景、聊天氣泡）仍可能可見，你可隨時關閉撤回</string>
+    <string name="telemetry_dialog_section_screenshot_title">二級可選：12 類運行期 UID 塗黑輕量單圖直傳與單張出錯圖</string>
+    <string name="telemetry_dialog_section_screenshot_body">• 預設關閉（零截圖採集與上傳）；僅覆蓋 12 類場景：任務卡住、釣魚/咬鉤、魚影、拋竿、掉頭、過橋/繞碼頭、白線巡路、內陸分割、海岸分割、趕海辨識、砍樹辨識、背包與花卉辨識\n• 每張圖均在記憶體內 100% 經 UidMasker 將基准 1280x720 右下角 UID 區域（1010..1280, 675..720）按比例永久塗黑、縮放（最長邊 &lt;= 960px）并階梯高壓縮（目标 &lt;= 112 KiB），絕不落盤未塗黑原圖；單輪上限 48 張、本地匯出快取嚴格 &lt;= 128 MiB FIFO 淘汰\n• 採集后通過有界記憶體隊列（&lt;= 24 幀 / 2 MiB、SHA-256 去重與最小发送間隔）背景逐幀平滑直傳，不再在輪末打包上傳大 ZIP；失敗事件僅在存在同輪且同意后生成的快照時附帶最多 1 張塗黑 JPEG，否則自動降級純文本；可在開關下方隨時查看本地數量、匯出 ZIP 或清空快取\n• 注意：游戲畫面其余區域（如場景、聊天氣泡）仍可能可見，你可隨時關閉撤回</string>
     <string name="telemetry_dialog_screenshot_never_body">• 永遠停用 Sentry 自動截屏（未塗黑 UID）、界面層級（View Hierarchy）與預設 PII\n• 嚴禁留存或上傳未塗黑原圖、超過配額的無限積壓隊列、完整錄影或任何 UID / Token / IP\n• 關閉本開關或主遙測開關都會立即停止採集、取消在途上傳并清理待傳隊列</string>
     <string name="telemetry_dialog_status_screenshots_on">優化截圖包：已開啟</string>
     <string name="telemetry_dialog_status_screenshots_off">優化截圖包：已關閉</string>
@@ -2466,9 +2466,13 @@
     <string name="settings_ai_mobile_exp_active_summary">已自動刷新並接管下方 %1$d 項模型（目前後端：%2$s），關閉開關即恢復經典精度</string>
     <string name="settings_ai_mobile_exp_no_assets_hint">已開啟開關，但目前資源包未偵測到 mobile_exp/ 模型檔案，將繼續使用經典模型</string>
     <string name="settings_ai_mobile_exp_ep_auto_label">自動 · NCNN 優先</string>
+    <string name="settings_ai_mobile_exp_ep_auto_ort_label">自動 · ORT INT8 優先</string>
     <string name="settings_ai_mobile_exp_ep_ncnn_label">NCNN 極速優先</string>
     <string name="settings_ai_mobile_exp_ep_ncnn_fp32_label">NCNN · FP32 相容</string>
     <string name="settings_ai_mobile_exp_ep_cpu_label">CPU · ORT INT8</string>
+    <string name="settings_ai_builtin_native_badge">內建 · 純 C++</string>
+    <string name="settings_ai_builtin_native_detail">內嵌純 C++ 極速分類器，無需磁碟 ONNX 權重，自動啟用</string>
+    <string name="settings_ai_builtin_native_short">純 C++ 內建</string>
     <string name="settings_ai_mobile_exp_runtime_ncnn">NCNN</string>
     <string name="settings_ai_mobile_exp_runtime_ort_int8">ORT INT8</string>
     <string name="settings_ai_mobile_exp_runtime_ort_fp32">ORT FP32</string>
@@ -3293,7 +3297,7 @@
 
     <!-- 推理計算後端 (M2) -->
     <string name="settings_ai_ep_title">推理</string>
-    <string name="settings_ai_ep_desc">自動模式對極速模型優先啟用 NCNN 加速（異常自動回退 ORT INT8），經典模型走防自旋 ORT CPU；NCNN 模式顯式優先 NCNN；CPU 模式全域強制走 ORT CPU</string>
+    <string name="settings_ai_ep_desc">自動模式下 ARM64 實機對極速模型優先啟用 NCNN 加速，x86_64 模擬器優先走 ORT INT8（異常自動回退），經典模型走防自旋 ORT CPU；NCNN 模式全架構顯式優先 NCNN；CPU 模式全域強制走 ORT CPU</string>
     <string name="settings_ai_ep_auto">自動（推薦·預設）</string>
     <string name="settings_ai_ep_ncnn">NCNN（極速優先）</string>
     <string name="settings_ai_ep_cpu">CPU（穩定相容）</string>

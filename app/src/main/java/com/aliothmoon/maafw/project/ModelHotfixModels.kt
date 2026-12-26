@@ -61,7 +61,7 @@ class ModelHotfixValidationException(
     cause: Throwable? = null,
 ) : IOException(message, cause)
 
-/** 内置标准模型目录项（对齐 `resource/manifest.json` 全部 21 项：11 标准 INT8/OCR + keys.txt + 9 可选 FP32）。 */
+/** 内置标准模型目录项（对齐 `resource/manifest.json` 全部 19 项：10 标准 INT8/OCR + keys.txt + 8 可选 FP32；`reticle_cls` 已内嵌至纯 C++，不再随磁盘分发）。 */
 data class BuiltInModelCatalogEntry(
     val id: String,
     val role: String,
@@ -160,9 +160,10 @@ data class BatchModelInstallReport(
 
 /**
  * PetitMeow 标准模型注册目录：
- * - 11 个标准 INT8 / OCR 模型 + `model/ocr/keys.txt`
- * - 9 个可选高精度 FP32 模型
- * 与 `resource/manifest.json` 及 `scripts/build-resource-pack.ps1 -ModelHotfix` 逐项对齐。
+ * - 10 个标准 INT8 / OCR 模型 + `model/ocr/keys.txt`
+ * - 8 个可选高精度 FP32 模型
+ * 与 `resource/manifest.json` 及 `scripts/build-resource-pack.ps1 -ModelHotfix` 逐项对齐
+ * （`reticle_cls` 已改由纯 C++ 内嵌推理，不再分发磁盘 ONNX 权重）。
  */
 object BuiltInModelCatalog {
     val ENTRIES: List<BuiltInModelCatalogEntry> = listOf(
@@ -172,7 +173,6 @@ object BuiltInModelCatalog {
         BuiltInModelCatalogEntry("ocr_keys", "ocr_dict", ModelHotfixGroup.OCR, "model/ocr/keys.txt", "dict"),
         // 钓鱼组（标准 INT8）
         BuiltInModelCatalogEntry("fish_det_int8", "fish_shadow_detector_int8", ModelHotfixGroup.FISHING, "model/detect/fishing/fish_det_int8.onnx", "int8"),
-        BuiltInModelCatalogEntry("reticle_cls_int8", "reticle_classifier_int8", ModelHotfixGroup.FISHING, "model/coastal/reticle_cls_int8.onnx", "int8"),
         BuiltInModelCatalogEntry("coastal_seg_int8", "coastal_pier_segmenter_int8", ModelHotfixGroup.FISHING, "model/coastal/coastal_seg_int8.onnx", "int8"),
         BuiltInModelCatalogEntry("inland_seg_v7_int8", "inland_water_line_segmenter_v7_int8", ModelHotfixGroup.FISHING, "model/inland/inland_seg_v7_int8.onnx", "int8"),
         BuiltInModelCatalogEntry("beach_seg_int8", "beach_shoal_segmenter_int8", ModelHotfixGroup.FISHING, "model/coastal/beach_seg_int8.onnx", "int8"),
@@ -182,9 +182,8 @@ object BuiltInModelCatalog {
         // 探索/赶海组（标准 INT8）
         BuiltInModelCatalogEntry("beachcombing_det_int8", "beachcombing_detector_int8", ModelHotfixGroup.EXPLORE, "model/detect/beachcombing/beachcombing_det_int8.onnx", "int8"),
         BuiltInModelCatalogEntry("beachcombing_det_crop_int8", "beachcombing_crop_detector_int8", ModelHotfixGroup.EXPLORE, "model/detect/beachcombing/beachcombing_det_crop_int8.onnx", "int8"),
-        // 可选 FP32 视觉模型（9 项）
+        // 可选 FP32 视觉模型（8 项）
         BuiltInModelCatalogEntry("fish_det", "fish_shadow_detector", ModelHotfixGroup.FISHING, "model/detect/fishing/fish_det.onnx", "fp32", isOptionalFp32 = true),
-        BuiltInModelCatalogEntry("reticle_cls", "reticle_classifier", ModelHotfixGroup.FISHING, "model/coastal/reticle_cls.onnx", "fp32", isOptionalFp32 = true),
         BuiltInModelCatalogEntry("coastal_seg", "coastal_pier_segmenter", ModelHotfixGroup.FISHING, "model/coastal/coastal_seg.onnx", "fp32", isOptionalFp32 = true),
         BuiltInModelCatalogEntry("inland_seg_v7", "inland_water_line_segmenter_v7", ModelHotfixGroup.FISHING, "model/inland/inland_seg_v7.onnx", "fp32", isOptionalFp32 = true),
         BuiltInModelCatalogEntry("beach_seg", "beach_shoal_segmenter", ModelHotfixGroup.FISHING, "model/coastal/beach_seg.onnx", "fp32", isOptionalFp32 = true),

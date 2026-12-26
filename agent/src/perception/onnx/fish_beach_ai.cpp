@@ -24,12 +24,17 @@ using perception::onnx::YoloBox;
 
 void observe_fish_det_boxes(VisionTelemetryObserver* obs,
                             const std::vector<FishDetBox>& boxes,
-                            double elapsed_ms) {
+                            double elapsed_ms,
+                            bool is_mobile_exp,
+                            ActiveExecutionProvider active_ep) {
     if (obs == nullptr || !obs->is_enabled()) return;
     const auto cfg = obs->config();
     perception::onnx::DetectionObservation det{};
     det.box_count = static_cast<int>(boxes.size());
     det.elapsed_ms = elapsed_ms;
+    det.variant = is_mobile_exp ? "mobile_exp" : "classic";
+    det.model_stem = is_mobile_exp ? "fish_det_mobile" : nullptr;
+    det.active_ep = active_ep;
     bool has_bl = false;
     for (const auto& b : boxes) {
         if (!std::isfinite(b.score)) continue;
@@ -47,11 +52,16 @@ void observe_fish_det_boxes(VisionTelemetryObserver* obs,
 
 void observe_fish_det_all(VisionTelemetryObserver* obs,
                           const FishAllClassDetections& all,
-                          double elapsed_ms) {
+                          double elapsed_ms,
+                          bool is_mobile_exp,
+                          ActiveExecutionProvider active_ep) {
     if (obs == nullptr || !obs->is_enabled()) return;
     const auto cfg = obs->config();
     perception::onnx::DetectionObservation det{};
     det.elapsed_ms = elapsed_ms;
+    det.variant = is_mobile_exp ? "mobile_exp" : "classic";
+    det.model_stem = is_mobile_exp ? "fish_det_mobile" : nullptr;
+    det.active_ep = active_ep;
     bool has_bl = false;
     auto acc = [&](const std::vector<FishDetBox>& list) {
         det.box_count += static_cast<int>(list.size());
@@ -76,12 +86,17 @@ void observe_fish_det_all(VisionTelemetryObserver* obs,
 void observe_beach_det_boxes(VisionTelemetryObserver* obs,
                              perception::onnx::ModelId model_id,
                              const std::vector<BeachDetection>& boxes,
-                             double elapsed_ms) {
+                             double elapsed_ms,
+                             ActiveExecutionProvider active_ep,
+                             std::optional<Rect> crop_rect = std::nullopt) {
     if (obs == nullptr || !obs->is_enabled()) return;
     const auto cfg = obs->config();
     perception::onnx::DetectionObservation det{};
     det.box_count = static_cast<int>(boxes.size());
     det.elapsed_ms = elapsed_ms;
+    det.crop_rect = crop_rect;
+    det.variant = "classic";
+    det.active_ep = active_ep;
     bool has_bl = false;
     for (const auto& b : boxes) {
         const double score = static_cast<double>(b.confidence);
@@ -177,6 +192,7 @@ bool FishDetectorOnnx::load(const std::filesystem::path& model_path,
     input_w_ = kInputW;
     input_h_ = kInputH;
     is_multiclass_6_ = false;
+    mobile_exp_loaded_ = false;
     if (!session_.load(model_path, intra_threads, err_out, ep)) return false;
     const std::vector<int64_t> shape = session_.input_shape(0);
     if (shape.size() == 4u && shape[2] > 0 && shape[3] > 0) {
@@ -204,6 +220,7 @@ bool FishDetectorOnnx::load_ncnn(const std::filesystem::path& param_path,
     input_w_ = eff_w;
     input_h_ = eff_h;
     is_multiclass_6_ = false;
+    mobile_exp_loaded_ = false;
     if (!ncnn_session_.load(param_path, bin_path, intra_threads, err_out, eff_w, eff_h, 3)) {
         input_w_ = kInputW;
         input_h_ = kInputH;
@@ -220,6 +237,7 @@ bool FishDetectorOnnx::load_ncnn(const std::filesystem::path& param_path,
     } else if (out_shape.size() == 2u && (out_shape[0] == 10 || out_shape[1] == 10)) {
         is_multiclass_6_ = true;
     }
+    mobile_exp_loaded_ = true;
     return true;
 }
 
@@ -491,7 +509,7 @@ Result<FishAllClassDetections> FishDetectorOnnx::detect_all_classes_result(const
     auto decoded = decode_all_classes(
         sc.output_buf.data(), sc.output_shape, to_fish_meta(geom),
         conf_fish, conf_gold, conf_bobber, conf_aim_ring, nms_iou);
-    observe_fish_det_all(telemetry_observer_, decoded, ort_ms);
+    observe_fish_det_all(telemetry_observer_, decoded, ort_ms, mobile_exp_loaded_, active_ep());
     return Result<FishAllClassDetections>::success(std::move(decoded));
 }
 
@@ -592,7 +610,7 @@ Result<std::vector<FishDetBox>> FishDetectorOnnx::detect_in_roi_result(
         return Result<std::vector<FishDetBox>>::failure(ErrorCode::ModelShapeMismatch, "invalid fish_det output");
     }
     auto decoded = decode_output(sc.output_buf.data(), sc.output_shape, to_fish_meta(geom), conf_fish, conf_gold, nms_iou);
-    observe_fish_det_boxes(telemetry_observer_, decoded, ort_ms);
+    observe_fish_det_boxes(telemetry_observer_, decoded, ort_ms, mobile_exp_loaded_, active_ep());
     return Result<std::vector<FishDetBox>>::success(std::move(decoded));
 }
 
@@ -911,7 +929,7 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_result(const ImageVi
         return Result<std::vector<BeachDetection>>::failure(ErrorCode::ModelShapeMismatch, "invalid beachcombing_det output");
     }
     auto decoded = decode_yolo15(sc.output_buf.data(), sc.output_shape, to_beach_meta(geom), conf, nms_iou);
-    observe_beach_det_boxes(telemetry_observer_, telemetry_model_id_, decoded, ort_ms);
+    observe_beach_det_boxes(telemetry_observer_, telemetry_model_id_, decoded, ort_ms, active_ep());
     return Result<std::vector<BeachDetection>>::success(std::move(decoded));
 }
 
@@ -957,7 +975,7 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_in_roi_result(
         return Result<std::vector<BeachDetection>>::failure(ErrorCode::ModelShapeMismatch, "invalid beachcombing_det output");
     }
     auto decoded = decode_yolo15(sc.output_buf.data(), sc.output_shape, to_beach_meta(geom), conf, nms_iou);
-    observe_beach_det_boxes(telemetry_observer_, telemetry_model_id_, decoded, ort_ms);
+    observe_beach_det_boxes(telemetry_observer_, telemetry_model_id_, decoded, ort_ms, active_ep());
     return Result<std::vector<BeachDetection>>::success(std::move(decoded));
 }
 
@@ -1005,7 +1023,7 @@ Result<std::vector<BeachDetection>> BeachDetectorAI::detect_crop_result(const Im
         return Result<std::vector<BeachDetection>>::failure(ErrorCode::ModelShapeMismatch, "invalid crop output");
     }
     auto decoded = decode_yolo15(sc.output_buf.data(), sc.output_shape, to_beach_meta(geom), conf, nms_iou);
-    observe_beach_det_boxes(telemetry_observer_, telemetry_model_id_, decoded, ort_ms);
+    observe_beach_det_boxes(telemetry_observer_, telemetry_model_id_, decoded, ort_ms, active_ep(), crop_rect);
     return Result<std::vector<BeachDetection>>::success(std::move(decoded));
 }
 

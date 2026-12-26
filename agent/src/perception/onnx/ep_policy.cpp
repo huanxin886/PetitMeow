@@ -65,6 +65,7 @@ const char* active_ep_to_string(ActiveExecutionProvider ep) noexcept {
     switch (ep) {
     case ActiveExecutionProvider::Xnnpack: return "xnnpack";
     case ActiveExecutionProvider::Ncnn: return "ncnn";
+    case ActiveExecutionProvider::BuiltinTiny: return "builtin_tiny";
     case ActiveExecutionProvider::Cpu:
     default: return "cpu";
     }
@@ -74,6 +75,7 @@ const char* active_ep_to_upper_string(ActiveExecutionProvider ep) noexcept {
     switch (ep) {
     case ActiveExecutionProvider::Xnnpack: return "XNNPACK";
     case ActiveExecutionProvider::Ncnn: return "NCNN";
+    case ActiveExecutionProvider::BuiltinTiny: return "BUILTIN_TINY";
     case ActiveExecutionProvider::Cpu:
     default: return "CPU";
     }
@@ -88,6 +90,7 @@ ActiveExecutionProvider parse_active_ep(std::string_view text, ActiveExecutionPr
     if (low == "cpu") return ActiveExecutionProvider::Cpu;
     if (low == "xnnpack") return ActiveExecutionProvider::Xnnpack;
     if (low == "ncnn") return ActiveExecutionProvider::Ncnn;
+    if (low == "builtin_tiny") return ActiveExecutionProvider::BuiltinTiny;
     return fallback;
 }
 

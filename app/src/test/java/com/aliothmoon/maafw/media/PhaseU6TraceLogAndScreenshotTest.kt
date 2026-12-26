@@ -573,7 +573,7 @@ class PhaseU6TraceLogAndScreenshotTest {
         assertArrayEquals(intArrayOf(82, 68, 52), diagSteps)
         assertArrayEquals(intArrayOf(40, 30), diagEmergency)
 
-        // API 30+ 走 WEBP_LOSSY [72, 60, 48, 36] + 紧急 [30, 24]
+        // API 30+ 走 WEBP_LOSSY [82, 72, 60, 48] + 紧急 [30, 24]
         val webpAttempts = mutableListOf<Triple<OutputImageFormat, Pair<Int, Int>, Int>>()
         val webpEncoded = ScreenshotPipeline.selectTelemetryOptimizeEncoded(
             width = 1920,
@@ -589,7 +589,7 @@ class PhaseU6TraceLogAndScreenshotTest {
         assertEquals("webp", webpEncoded.ext)
         assertEquals(80, webpEncoded.bytes.size)
         assertTrue(webpAttempts.all { it.first == OutputImageFormat.WEBP_LOSSY })
-        assertEquals(listOf(72, 60, 48, 36), webpAttempts.take(4).map { it.third })
+        assertEquals(listOf(82, 72, 60, 48), webpAttempts.take(4).map { it.third })
         assertEquals(listOf(30, 24), webpAttempts.takeLast(2).map { it.third })
 
         // API 28 与 API 29 走 JPEG [78, 66, 54, 42] + 紧急 [36, 30]

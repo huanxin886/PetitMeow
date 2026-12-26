@@ -1022,11 +1022,10 @@ PETIT_TEST(V3BobberShadowDimRedReticleAndZeroSunsetSandFp) {
         EXPECT_EQ(det.detect(neg->view(), m720).state, petit::BobberState::None);
     }
 
-    const fs::path repo_res(PETIT_REPO_RESOURCE_DIR);
-    const fs::path reticle_model = repo_res / "model/coastal/reticle_cls.onnx";
-    if (petit::OrtRuntime::instance().available() && fs::is_regular_file(reticle_model)) {
+    // 零磁盘 BuiltinTiny 分类器始终可用，直接验证无误报
+    {
         petit::ReticleClassifierAI reticle_ai;
-        EXPECT_TRUE(reticle_ai.load(reticle_model, 2));
+        reticle_ai.load_builtin(2);
         for (const petit::Image* neg : negatives) {
             EXPECT_FALSE(petit::BobberDetector::detect_red_land_ring(neg->view(), m720, &reticle_ai).has_value());
             EXPECT_EQ(det.detect(neg->view(), m720, std::nullopt, &reticle_ai).state, petit::BobberState::None);

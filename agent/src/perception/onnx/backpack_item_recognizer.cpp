@@ -1312,15 +1312,61 @@ std::optional<BackpackSlotPrediction> BackpackItemRecognizer::classify_crop(cons
     pred.infer_ms = emb->infer_ms;
 
     if (telemetry_observer_ != nullptr && telemetry_observer_->is_enabled()) {
-        telemetry_observer_->observe_classification(
-            perception::onnx::ModelId::BackpackItem,
-            perception::onnx::ClassificationObservation{
-                pred.class_index,
-                static_cast<double>(std::clamp(pred.top1_cos, 0.0f, 1.0f)),
-                emb->infer_ms,
-            });
+        perception::onnx::ClassificationObservation obs{};
+        obs.label = pred.class_index;
+        obs.confidence = static_cast<double>(std::clamp(pred.top1_cos, 0.0f, 1.0f));
+        obs.elapsed_ms = emb->infer_ms;
+        obs.check_oscillation = false;
+        if (m.confidence == BackpackMatchConfidence::Uncertain) {
+            obs.force_hard = true;
+            obs.hard_trigger_override = "backpack_uncertain";
+        }
+        obs.margin = std::isfinite(m.margin) ? static_cast<double>(m.margin) : -1.0;
+        obs.sub_source = "backpack_bank";
+        obs.variant = "mobile_exp";
+        obs.model_stem = "backpack_item";
+        obs.active_ep = emb->active_ep;
+        telemetry_observer_->observe_classification(perception::onnx::ModelId::BackpackItem, obs);
     }
     return pred;
+}
+
+void BackpackItemRecognizer::observe_external_bank_match(const BackpackSlotEmbedding& emb,
+                                                         const BackpackBankMatch& match,
+                                                         const char* sub_source) const noexcept {
+    if (telemetry_observer_ == nullptr || !telemetry_observer_->is_enabled()) {
+        return;
+    }
+    try {
+        perception::onnx::ClassificationObservation obs{};
+        obs.label = match.top1_index;
+        obs.confidence = static_cast<double>(std::clamp(match.top1_cos, 0.0f, 1.0f));
+        obs.elapsed_ms = emb.infer_ms;
+        obs.check_oscillation = false;
+        if (match.confidence != BackpackMatchConfidence::High) {
+            obs.force_hard = true;
+            obs.hard_trigger_override = "flower_uncertain";
+        }
+        obs.margin = std::isfinite(match.margin) ? static_cast<double>(match.margin) : -1.0;
+        obs.sub_source = (sub_source != nullptr && sub_source[0] != '\0') ? sub_source : "flower_dock_bank";
+        obs.variant = "mobile_exp";
+        obs.model_stem = "flower_dock_bank";
+        obs.active_ep = emb.active_ep;
+        telemetry_observer_->observe_classification(perception::onnx::ModelId::BackpackItem, obs);
+    } catch (const std::exception& ex) {
+        // 遥测旁路异常限流记账后吞掉，内层再兜底捕获避免 report_model_error 抛异常触发 noexcept terminate。
+        try {
+            perception::onnx::ModelDiagnostics::instance().report_model_error(
+                "flower_dock_bank", ErrorCode::TaskInternalError, ex.what());
+        } catch (...) {
+        }
+    } catch (...) {
+        try {
+            perception::onnx::ModelDiagnostics::instance().report_model_error(
+                "flower_dock_bank", ErrorCode::TaskInternalError, "telemetry_observe_exception");
+        } catch (...) {
+        }
+    }
 }
 
 std::optional<std::vector<BackpackSlotPrediction>> BackpackItemRecognizer::scan_slots(

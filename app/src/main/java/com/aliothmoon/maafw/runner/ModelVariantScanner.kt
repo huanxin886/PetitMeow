@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import android.os.Build
 import java.io.File
 import java.util.Locale
 
@@ -40,9 +41,9 @@ object AiModelIds {
 
 /** 手机极速模型（`mobile_exp/`）在不同执行后端下的实际生效运行时。 */
 enum class MobileExpRuntimeKind {
-    /** 自动模式下优先启用 NCNN 移动端极速模型（`.ncnn.param` + `.ncnn.bin` 或 `.param` + `.bin`）。 */
+    /** ARM64 自动模式或显式 NCNN 模式下优先启用 NCNN 移动端极速模型（`.ncnn.param` + `.ncnn.bin` 或 `.param` + `.bin`）。 */
     NCNN,
-    /** CPU 模式或 NCNN 缺失时走 `mobile_exp/<stem>_int8.onnx`。 */
+    /** 非 ARM64（如 x86_64 模拟器）自动模式、CPU 模式或 NCNN 缺失时走 `mobile_exp/<stem>_int8.onnx`。 */
     ORT_INT8,
     /** NCNN 与 INT8 均缺失时走 `mobile_exp/<stem>.onnx`。 */
     ORT_FP32,
@@ -60,16 +61,26 @@ data class ScannedMobileExpVariant(
     val isAvailable: Boolean
         get() = missingRequiredFiles.isEmpty() && (hasNcnnPair || onnxFiles.isNotEmpty())
 
-    /** 按 C++ `try_load_mobile_exp_slot` 优先级推导当前执行后端实际生效的极速运行时。 */
-    fun resolveRuntime(ep: InferenceEp): MobileExpRuntimeKind? {
+    /**
+     * 按 C++ `try_load_mobile_exp_slot` 优先级推导当前执行后端实际生效的极速运行时：
+     * - `InferenceEp.NCNN`：全架构优先 NCNN；
+     * - `InferenceEp.AUTO`：ARM64 真机优先 NCNN，非 ARM64（如 x86_64 模拟器）优先 ORT `U8S7` INT8；
+     * - `InferenceEp.CPU`：强制走 ORT（INT8 -> FP32）。
+     */
+    fun resolveRuntime(
+        ep: InferenceEp,
+        isArm64: Boolean = ModelVariantScanner.isDeviceArm64(),
+    ): MobileExpRuntimeKind? {
         if (!isAvailable) return null
         val normalized = ep.toSelectable()
-        if ((normalized == InferenceEp.AUTO || normalized == InferenceEp.NCNN) && hasNcnnPair) {
+        val preferNcnn = normalized == InferenceEp.NCNN || (normalized == InferenceEp.AUTO && isArm64)
+        if (preferNcnn && hasNcnnPair) {
             return MobileExpRuntimeKind.NCNN
         }
         return when {
             ModelPrecision.INT8 in onnxFiles -> MobileExpRuntimeKind.ORT_INT8
             ModelPrecision.FP32 in onnxFiles -> MobileExpRuntimeKind.ORT_FP32
+            normalized == InferenceEp.AUTO && hasNcnnPair -> MobileExpRuntimeKind.NCNN
             else -> null
         }
     }
@@ -78,6 +89,7 @@ data class ScannedMobileExpVariant(
 /**
  * 单个受管模型的目录、主干名与环境变量契约。
  * - [legacyRelativeDirs] 用于兼容历史 `overrides/model/fishing/` 目录。
+ * - [builtInNative] 标记已完全内嵌至 C++ 二进制的模型（如 `reticle_cls`），零磁盘 `.onnx` 依赖，恒就绪且不可切换精度。
  * - [mobileExpOnly] 标记仅存在于 `mobile_exp/` 的专属模型（如 `backpack_item`），不暴露经典精度开关。
  * - [mobileExpSupersededByModelId] 标记开启极速模型且对应合并模型就绪时会被一并接管的槽位（如 `beach_seg` -> `coastal_seg`）。
  */
@@ -90,6 +102,7 @@ data class ManagedModelSpec(
     val legacyRelativeDirs: List<String> = emptyList(),
     val defaultVersionTag: String? = null,
     val fallbackStems: List<Pair<String, String>> = emptyList(),
+    val builtInNative: Boolean = false,
     val mobileExpOnly: Boolean = false,
     val mobileExpStem: String? = null,
     val mobileExpRequiredFiles: List<String> = emptyList(),
@@ -111,15 +124,15 @@ data class ScannedModelVariants(
         get() = ModelPrecision.CONCRETE_ORDER.filter { it in availableFiles }
 
     val isInstalled: Boolean
-        get() = if (spec.mobileExpOnly) {
-            mobileExp?.isAvailable == true
-        } else {
-            availableFiles.isNotEmpty()
+        get() = when {
+            spec.builtInNative -> true
+            spec.mobileExpOnly -> mobileExp?.isAvailable == true
+            else -> availableFiles.isNotEmpty()
         }
 
-    /** 硬前提：仅当当前资源环境真实存在 >= 2 种经典精度变体时，UI 才允许展示精度切换选项。 */
+    /** 硬前提：仅当当前资源环境真实存在 >= 2 种经典精度变体且非内嵌/极速专属模型时，UI 才允许展示精度切换选项。 */
     val isSwitchable: Boolean
-        get() = !spec.mobileExpOnly && availableFiles.size >= 2
+        get() = !spec.builtInNative && !spec.mobileExpOnly && availableFiles.size >= 2
 }
 
 /**
@@ -167,6 +180,7 @@ object ModelVariantScanner {
             relativeDir = "coastal",
             stem = "reticle_cls",
             envKey = PetitAgentEnv.KEY_MODEL_PRECISION_RETICLE_CLS,
+            builtInNative = true,
         ),
         ManagedModelSpec(
             modelId = AiModelIds.INLAND_SEG,
@@ -229,12 +243,40 @@ object ModelVariantScanner {
 
     fun specFor(modelId: String): ManagedModelSpec? = SPEC_BY_ID[modelId]
 
+    /**
+     * 判断设备主 ABI 是否为 ARM64：
+     * - 以首选主 ABI 为准，避免带 ARM 转译层的 x86_64 模拟器（`["x86_64", "arm64-v8a"]`）被误判为 ARM64；
+     * - 纯 JVM 单测环境无 `Build.SUPPORTED_ABIS` 时默认回退 `true`（移动端 ARM64 基准）。
+     */
+    internal fun isArm64Abi(supportedAbis: Collection<String>): Boolean {
+        val primary = supportedAbis
+            .asSequence()
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .firstOrNull { it.isNotEmpty() }
+            ?: return true
+        return primary == "arm64-v8a" || primary == "arm64" || primary == "aarch64"
+    }
+
+    fun isDeviceArm64(): Boolean {
+        val abis = runCatching { Build.SUPPORTED_ABIS?.toList().orEmpty() }.getOrDefault(emptyList())
+        return isArm64Abi(abis)
+    }
+
     /** 扫描所有受管模型在 [piRoot] 下的实存变体清单。 */
     fun scanAll(piRoot: File): List<ScannedModelVariants> =
         MANAGED_MODELS.map { scanModel(piRoot, it) }
 
     /** 扫描单个受管模型在 [piRoot] 各层目录中的经典精度变体与 `mobile_exp/` 极速模型变体。 */
     fun scanModel(piRoot: File, spec: ManagedModelSpec): ScannedModelVariants {
+        if (spec.builtInNative) {
+            return ScannedModelVariants(
+                spec = spec,
+                availableFiles = emptyMap(),
+                activeVersionTag = null,
+                versionFellBack = false,
+                mobileExp = null,
+            )
+        }
         val mobileExp = scanMobileExp(piRoot, spec)
         if (spec.mobileExpOnly) {
             return ScannedModelVariants(
@@ -384,7 +426,7 @@ object ModelVariantScanner {
         val scanned = scanAll(piRoot)
         return buildMap {
             for (item in scanned) {
-                if (item.spec.mobileExpOnly || item.spec.envKey.isBlank()) continue
+                if (item.spec.builtInNative || item.spec.mobileExpOnly || item.spec.envKey.isBlank()) continue
                 val stored = storedByModelId[item.spec.modelId] ?: ModelPrecision.AUTO
                 val effective = resolveEffectivePrecision(stored, item.availablePrecisions)
                 if (effective != null) {

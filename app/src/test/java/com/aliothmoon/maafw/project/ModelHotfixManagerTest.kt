@@ -95,9 +95,9 @@ class ModelHotfixManagerTest {
             parentFile!!.mkdirs()
             writeBytes(validOnnxBytes("bundled-coastal-v1"))
         }
-        File(piRoot, "resource/model/coastal/reticle_cls_int8.onnx").apply {
+        File(piRoot, "resource/model/coastal/beach_seg_int8.onnx").apply {
             parentFile!!.mkdirs()
-            writeBytes(validOnnxBytes("bundled-reticle-v1"))
+            writeBytes(validOnnxBytes("bundled-beach-v1"))
         }
         File(piRoot, "hotfix/resource/pipeline/fix.json").apply {
             parentFile!!.mkdirs()
@@ -111,13 +111,15 @@ class ModelHotfixManagerTest {
     }
 
     @Test
-    fun `built-in model catalog matches 4 groups with 12 standard and 9 optional fp32 entries`() {
-        assertEquals(21, BuiltInModelCatalog.ENTRIES.size)
-        assertEquals(12, BuiltInModelCatalog.STANDARD_ENTRIES.size)
-        assertEquals(9, BuiltInModelCatalog.ENTRIES.count { it.isOptionalFp32 })
+    fun `built-in model catalog matches 4 groups with 11 standard and 8 optional fp32 entries without retired reticle_cls`() {
+        assertEquals(19, BuiltInModelCatalog.ENTRIES.size)
+        assertEquals(11, BuiltInModelCatalog.STANDARD_ENTRIES.size)
+        assertEquals(8, BuiltInModelCatalog.ENTRIES.count { it.isOptionalFp32 })
         assertEquals(setOf("fishing", "woodcutting", "explore", "ocr"), BuiltInModelCatalog.ENTRIES.map { it.group.wire }.toSet())
-        assertEquals("reticle_cls_int8", BuiltInModelCatalog.findByFileName("petitmeow-model-reticle_cls_int8-v0.3.12.onnx")?.id)
+        assertEquals("beach_seg_int8", BuiltInModelCatalog.findByFileName("petitmeow-model-beach_seg_int8-v0.3.12.onnx")?.id)
         assertEquals("ocr_keys", BuiltInModelCatalog.findByFileName("keys.txt")?.id)
+        assertNull(BuiltInModelCatalog.findById("reticle_cls_int8"))
+        assertNull(BuiltInModelCatalog.findById("reticle_cls"))
     }
 
     @Test
@@ -126,7 +128,7 @@ class ModelHotfixManagerTest {
         val piRoot = setupBasePi(base)
 
         val coastalV2 = File(base, "coastal_v2.onnx").apply { writeBytes(validOnnxBytes("hotfix-coastal-v2")) }
-        val reticleV2 = File(base, "reticle_v2.onnx").apply { writeBytes(validOnnxBytes("hotfix-reticle-v2")) }
+        val beachV2 = File(base, "beach_v2.onnx").apply { writeBytes(validOnnxBytes("hotfix-beach-v2")) }
 
         val e1 = ModelHotfixManager.installSingleModelFile(
             sourceFile = coastalV2,
@@ -137,26 +139,26 @@ class ModelHotfixManagerTest {
             baseDir = base,
         )
         val e2 = ModelHotfixManager.installSingleModelFile(
-            sourceFile = reticleV2,
-            relativePath = "model/coastal/reticle_cls_int8.onnx",
+            sourceFile = beachV2,
+            relativePath = "model/coastal/beach_seg_int8.onnx",
             version = "0.3.12",
-            expectedSha256 = sha256Hex(reticleV2.readBytes()),
+            expectedSha256 = sha256Hex(beachV2.readBytes()),
             source = HotfixSource.GITHUB,
             baseDir = base,
         )
 
         assertEquals("coastal_seg_int8", e1.id)
         assertEquals("fishing", e1.group)
-        assertEquals("reticle_cls_int8", e2.id)
+        assertEquals("beach_seg_int8", e2.id)
         assertTrue(File(piRoot, "model-hotfix/model/coastal/coastal_seg_int8.onnx").isFile)
-        assertTrue(File(piRoot, "model-hotfix/model/coastal/reticle_cls_int8.onnx").isFile)
+        assertTrue(File(piRoot, "model-hotfix/model/coastal/beach_seg_int8.onnx").isFile)
         val fpBoth = ModelHotfixManager.currentFingerprint(piRoot)
         assertNotNull(fpBoth)
 
-        // 仅回滚 coastal_seg_int8：reticle_cls_int8、配置热更、overrides 与内置模型全部不受影响
+        // 仅回滚 coastal_seg_int8：beach_seg_int8、配置热更、overrides 与内置模型全部不受影响
         assertTrue(ModelHotfixManager.rollbackSingleModel("coastal_seg_int8", base))
         assertFalse(File(piRoot, "model-hotfix/model/coastal/coastal_seg_int8.onnx").exists())
-        assertTrue(File(piRoot, "model-hotfix/model/coastal/reticle_cls_int8.onnx").isFile)
+        assertTrue(File(piRoot, "model-hotfix/model/coastal/beach_seg_int8.onnx").isFile)
         assertTrue(File(piRoot, "hotfix/resource/pipeline/fix.json").isFile)
         assertTrue(File(piRoot, "overrides/profiles/1280x720.json").isFile)
         assertTrue(File(piRoot, "resource/model/coastal/coastal_seg_int8.onnx").isFile)
@@ -165,10 +167,10 @@ class ModelHotfixManagerTest {
         assertNotEquals(fpBoth, fpOne)
 
         // 回滚最后一个模型：自动清理空 pi/model-hotfix/ 且指纹回到 null
-        assertTrue(ModelHotfixManager.rollbackSingleModel("reticle_cls_int8", base))
+        assertTrue(ModelHotfixManager.rollbackSingleModel("beach_seg_int8", base))
         assertFalse(File(piRoot, "model-hotfix").exists())
         assertNull(ModelHotfixManager.currentFingerprint(piRoot))
-        assertFalse(ModelHotfixManager.rollbackSingleModel("reticle_cls_int8", base))
+        assertFalse(ModelHotfixManager.rollbackSingleModel("beach_seg_int8", base))
     }
 
     @Test

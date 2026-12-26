@@ -1,6 +1,7 @@
 #include "petit/perception/onnx/vision_telemetry_observer.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 
@@ -43,6 +44,21 @@ double round3(double v) noexcept {
     return std::round(v * 1000.0) / 1000.0;
 }
 
+constexpr std::size_t kMaxTelemetryTagLen = 64u;
+
+std::string sanitize_tag_segment(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if (std::isalnum(ch) || ch == '_' || ch == '-' || ch == '.') {
+            out.push_back(static_cast<char>(ch));
+        } else if (ch == ' ' || ch == '/' || ch == '\\' || ch == ':') {
+            out.push_back('_');
+        }
+    }
+    return out;
+}
+
 bool window_elapsed(bool has_prev, double prev_s, double now_s, double window_s) noexcept {
     if (!has_prev || window_s <= 0.0) {
         return true;
@@ -74,13 +90,51 @@ const char* vision_telemetry_category(ModelId id) noexcept {
     case ModelId::BeachcombingDetCrop: return "beachcombing";
     case ModelId::ChopTileSeg: return "woodcut";
     case ModelId::ChopViewgenSeg: return "woodcut";
-    case ModelId::BackpackItem: return "stuck";
+    case ModelId::BackpackItem: return "backpack";
     }
     return "stuck";
 }
 
+bool is_priority_telemetry_model(ModelId id) noexcept {
+    switch (id) {
+    case ModelId::BeachcombingDet:
+    case ModelId::BeachcombingDetCrop:
+    case ModelId::ChopTileSeg:
+    case ModelId::ChopViewgenSeg:
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::string format_vision_telemetry_tag(ModelId id, VisionSampleReason reason) {
     return std::string("model:") + model_id_to_string(id) + "|reason:" + vision_sample_reason_to_string(reason);
+}
+
+std::string format_vision_telemetry_tag(ModelId id,
+                                        VisionSampleReason reason,
+                                        std::string_view variant,
+                                        std::string_view model_stem) {
+    if (variant != "mobile_exp") {
+        return format_vision_telemetry_tag(id, reason);
+    }
+    std::string effective_stem = sanitize_tag_segment(model_stem);
+    if (effective_stem.empty()) {
+        effective_stem = sanitize_tag_segment(model_id_to_string(id));
+    }
+    if (effective_stem.empty()) {
+        effective_stem = "unknown";
+    }
+    constexpr std::string_view kPrefix = "model:";
+    const std::string suffix = std::string("|var:mobile_exp|reason:") + vision_sample_reason_to_string(reason);
+    const std::size_t max_stem_len =
+        (kMaxTelemetryTagLen > kPrefix.size() + suffix.size())
+            ? (kMaxTelemetryTagLen - kPrefix.size() - suffix.size())
+            : 0u;
+    if (effective_stem.size() > max_stem_len) {
+        effective_stem.resize(max_stem_len);
+    }
+    return std::string(kPrefix) + effective_stem + suffix;
 }
 
 bool read_vision_telemetry_capture_from_env() noexcept {
@@ -257,6 +311,7 @@ DetectionObservation VisionTelemetryObserver::summarize_detection_scores(std::sp
 }
 
 VisionTelemetryObserver::PendingEmission VisionTelemetryObserver::decide_emission_locked(
+    ModelId id,
     ModelSlotState& slot,
     double now_s,
     const char* hard_trigger) noexcept {
@@ -266,10 +321,20 @@ VisionTelemetryObserver::PendingEmission VisionTelemetryObserver::decide_emissio
         slot.first_seen_s = now_s;
     }
 
+    const bool priority_model = cfg_.enable_priority_window && is_priority_telemetry_model(id);
+    const double eff_hard_cooldown_s =
+        priority_model ? std::min(cfg_.hard_cooldown_s, cfg_.priority_hard_cooldown_s) : cfg_.hard_cooldown_s;
+    const double eff_uniform_interval_s =
+        priority_model
+            ? (slot.has_last_uniform
+                   ? std::min(cfg_.uniform_interval_s, cfg_.priority_uniform_interval_s)
+                   : std::min(cfg_.uniform_interval_s, cfg_.priority_first_uniform_delay_s))
+            : cfg_.uniform_interval_s;
+
     const bool gap_ok = window_elapsed(slot.has_last_any, slot.last_any_s, now_s, cfg_.min_emit_gap_s);
     if (hard_trigger != nullptr && hard_trigger[0] != '\0') {
         const bool hard_ok =
-            gap_ok && window_elapsed(slot.has_last_hard, slot.last_hard_s, now_s, cfg_.hard_cooldown_s);
+            gap_ok && window_elapsed(slot.has_last_hard, slot.last_hard_s, now_s, eff_hard_cooldown_s);
         if (hard_ok) {
             slot.has_last_hard = true;
             slot.last_hard_s = now_s;
@@ -287,7 +352,7 @@ VisionTelemetryObserver::PendingEmission VisionTelemetryObserver::decide_emissio
 
     // 低频均匀保底抽样：按活跃 ModelId 独立节流，确保训练分布包含正常正负样本，避免仅采难例造成分布漂移。
     const double uniform_base_s = slot.has_last_uniform ? slot.last_uniform_s : slot.first_seen_s;
-    const bool uniform_ok = gap_ok && window_elapsed(true, uniform_base_s, now_s, cfg_.uniform_interval_s);
+    const bool uniform_ok = gap_ok && window_elapsed(true, uniform_base_s, now_s, eff_uniform_interval_s);
     if (uniform_ok) {
         slot.has_last_uniform = true;
         slot.last_uniform_s = now_s;
@@ -304,7 +369,8 @@ VisionTelemetryObserver::PendingEmission VisionTelemetryObserver::decide_emissio
 void VisionTelemetryObserver::emit_shot_payload(ModelId id,
                                                 VisionSampleReason reason,
                                                 const char* trigger,
-                                                const JsonValue& extra_meta) const {
+                                                const JsonValue& extra_meta,
+                                                const ShotMetaOverrides& overrides) const {
     common::ProtocolEmitter emitter;
     {
         std::lock_guard<std::mutex> lock(meta_mu_);
@@ -319,13 +385,35 @@ void VisionTelemetryObserver::emit_shot_payload(ModelId id,
         return;
     }
 
+    const std::string_view variant_sv =
+        (overrides.variant != nullptr && overrides.variant[0] != '\0')
+            ? std::string_view(overrides.variant)
+            : std::string_view("classic");
+    const std::string_view stem_sv =
+        (overrides.model_stem != nullptr && overrides.model_stem[0] != '\0')
+            ? std::string_view(overrides.model_stem)
+            : std::string_view{};
+
     const FrameContextSnapshot frame_ctx = ScopedFramePerception::current_frame_context();
     const char* category = vision_telemetry_category(id);
-    const std::string tag = format_vision_telemetry_tag(id, reason);
+    const std::string tag = format_vision_telemetry_tag(id, reason, variant_sv, stem_sv);
     const std::string stage = (trigger != nullptr && trigger[0] != '\0') ? std::string(trigger) : std::string(category);
 
     JsonValue meta = extra_meta.is_object() ? extra_meta : JsonValue::object();
     meta.set("model", std::string(model_id_to_string(id)));
+    meta.set("variant", std::string(variant_sv));
+    if (!stem_sv.empty()) {
+        meta.set("model_stem", std::string(stem_sv));
+    }
+    if (overrides.active_ep.has_value()) {
+        meta.set("ep", std::string(active_ep_to_string(*overrides.active_ep)));
+    }
+    if (overrides.crop_rect.has_value() && !overrides.crop_rect->empty()) {
+        meta.set("crop_x", overrides.crop_rect->x);
+        meta.set("crop_y", overrides.crop_rect->y);
+        meta.set("crop_w", overrides.crop_rect->w);
+        meta.set("crop_h", overrides.crop_rect->h);
+    }
     meta.set("reason", std::string(vision_sample_reason_to_string(reason)));
     meta.set("trigger", stage);
     meta.set("frame_bound", frame_ctx.bound && !frame_ctx.frame.empty());
@@ -390,7 +478,7 @@ bool VisionTelemetryObserver::observe_segmentation(ModelId id, const SegObservat
         }
         ++slot.fg_samples;
 
-        pending = decide_emission_locked(slot, now_s, hard_trigger);
+        pending = decide_emission_locked(id, slot, now_s, hard_trigger);
     }
 
     if (!pending.should_emit) {
@@ -405,7 +493,8 @@ bool VisionTelemetryObserver::observe_segmentation(ModelId id, const SegObservat
     if (std::isfinite(obs.elapsed_ms) && obs.elapsed_ms > 0.0) {
         meta.set("ms", round3(obs.elapsed_ms));
     }
-    emit_shot_payload(id, pending.reason, pending.trigger, meta);
+    const ShotMetaOverrides overrides{obs.variant, obs.model_stem, obs.active_ep, std::nullopt};
+    emit_shot_payload(id, pending.reason, pending.trigger, meta, overrides);
     return true;
 }
 
@@ -465,7 +554,7 @@ bool VisionTelemetryObserver::observe_detection(ModelId id, const DetectionObser
         slot.det_prev_count = box_count;
         ++slot.det_samples;
 
-        pending = decide_emission_locked(slot, now_s, hard_trigger);
+        pending = decide_emission_locked(id, slot, now_s, hard_trigger);
     }
 
     if (!pending.should_emit) {
@@ -483,7 +572,8 @@ bool VisionTelemetryObserver::observe_detection(ModelId id, const DetectionObser
     if (std::isfinite(obs.elapsed_ms) && obs.elapsed_ms > 0.0) {
         meta.set("ms", round3(obs.elapsed_ms));
     }
-    emit_shot_payload(id, pending.reason, pending.trigger, meta);
+    const ShotMetaOverrides overrides{obs.variant, obs.model_stem, obs.active_ep, obs.crop_rect};
+    emit_shot_payload(id, pending.reason, pending.trigger, meta, overrides);
     return true;
 }
 
@@ -511,27 +601,33 @@ bool VisionTelemetryObserver::observe_classification(ModelId id, const Classific
         }
         ++slot.stats.observed_count;
 
-        // 维护固定 4 帧滑窗检测 A->B->A 乒乓或连续 3 次类别跳变震荡；时钟回拨时自动重置滑窗。
-        if (slot.cls_count > 0u && now_s < slot.cls_ts[slot.cls_count - 1u]) {
-            slot.cls_count = 0u;
-        }
-        if (slot.cls_count < slot.cls_labels.size()) {
-            slot.cls_labels[slot.cls_count] = obs.label;
-            slot.cls_ts[slot.cls_count] = now_s;
-            ++slot.cls_count;
-        } else {
-            for (std::size_t i = 1u; i < slot.cls_labels.size(); ++i) {
-                slot.cls_labels[i - 1u] = slot.cls_labels[i];
-                slot.cls_ts[i - 1u] = slot.cls_ts[i];
+        // 仅在启用震荡检测时维护 4 帧滑窗（reticle_cls 适用；多格独立扫描的背包/花朵栏置 false 杜绝假震荡）。
+        if (obs.check_oscillation) {
+            if (slot.cls_count > 0u && now_s < slot.cls_ts[slot.cls_count - 1u]) {
+                slot.cls_count = 0u;
             }
-            slot.cls_labels[3] = obs.label;
-            slot.cls_ts[3] = now_s;
+            if (slot.cls_count < slot.cls_labels.size()) {
+                slot.cls_labels[slot.cls_count] = obs.label;
+                slot.cls_ts[slot.cls_count] = now_s;
+                ++slot.cls_count;
+            } else {
+                for (std::size_t i = 1u; i < slot.cls_labels.size(); ++i) {
+                    slot.cls_labels[i - 1u] = slot.cls_labels[i];
+                    slot.cls_ts[i - 1u] = slot.cls_ts[i];
+                }
+                slot.cls_labels[3] = obs.label;
+                slot.cls_ts[3] = now_s;
+            }
         }
 
+        const bool has_override =
+            (obs.hard_trigger_override != nullptr && obs.hard_trigger_override[0] != '\0');
         const char* hard_trigger = nullptr;
-        if (conf < cfg_.cls_low_conf_thr) {
-            hard_trigger = "cls_low_conf";
-        } else if (slot.cls_count >= 3u) {
+        if (obs.force_hard) {
+            hard_trigger = has_override ? obs.hard_trigger_override : "cls_low_conf";
+        } else if (conf < cfg_.cls_low_conf_thr) {
+            hard_trigger = has_override ? obs.hard_trigger_override : "cls_low_conf";
+        } else if (obs.check_oscillation && slot.cls_count >= 3u) {
             const std::size_t n = slot.cls_count;
             const bool ping_pong_3 =
                 (slot.cls_ts[n - 1u] - slot.cls_ts[n - 3u]) <= cfg_.cls_oscillation_window_s &&
@@ -549,7 +645,7 @@ bool VisionTelemetryObserver::observe_classification(ModelId id, const Classific
             }
         }
 
-        pending = decide_emission_locked(slot, now_s, hard_trigger);
+        pending = decide_emission_locked(id, slot, now_s, hard_trigger);
     }
 
     if (!pending.should_emit) {
@@ -559,10 +655,17 @@ bool VisionTelemetryObserver::observe_classification(ModelId id, const Classific
     JsonValue meta = JsonValue::object();
     meta.set("label", obs.label);
     meta.set("conf", round3(conf));
+    if (std::isfinite(obs.margin) && obs.margin >= 0.0) {
+        meta.set("margin", round3(obs.margin));
+    }
+    if (obs.sub_source != nullptr && obs.sub_source[0] != '\0') {
+        meta.set("sub_source", std::string(obs.sub_source));
+    }
     if (std::isfinite(obs.elapsed_ms) && obs.elapsed_ms > 0.0) {
         meta.set("ms", round3(obs.elapsed_ms));
     }
-    emit_shot_payload(id, pending.reason, pending.trigger, meta);
+    const ShotMetaOverrides overrides{obs.variant, obs.model_stem, obs.active_ep, std::nullopt};
+    emit_shot_payload(id, pending.reason, pending.trigger, meta, overrides);
     return true;
 }
 

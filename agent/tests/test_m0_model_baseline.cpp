@@ -540,43 +540,46 @@ void run_all_models_for_precision(const petit::ResourceResolver& resolver, const
             });
     }
 
-    // 3. reticle_cls
+    // 3. reticle_cls（默认零磁盘 BuiltinTiny 始终验证；仅当本地存在历史 reticle_cls*.onnx 时追加 ORT A/B 基线对照）
     {
-        const auto v = resolve_req("coastal", "reticle_cls");
-        std::optional<petit::ReticleClassification> last_res;
-        run_staged_model_bench(
-            "reticle_cls", v, cfg, "input", "logits",
-            {1, 3, petit::ReticleClassifierAI::kInputSize, petit::ReticleClassifierAI::kInputSize},
-            [&]() { return petit::ReticleClassifierAI::preprocess_crop(coastal_img.view(), 820, 400, 1.0, 1.0); },
-            [&](const std::vector<float>& out, const std::vector<int64_t>&) {
-                last_res = petit::ReticleClassifierAI::decode_logits(out.data(), out.size());
-                EXPECT_TRUE(last_res.has_value());
-            },
-            [&](const std::vector<float>&, const std::vector<int64_t>&) {
-                // 先按显式 ORT 后端保持 1e-6 逐 bit 黄金一致性验证，同时验证默认零 ORT BuiltinTiny 后端与老师模型高精度对齐。
-                petit::ReticleClassifierAI api_ort;
-                api_ort.set_backend(petit::ReticleClassifierAI::Backend::Ort);
-                EXPECT_TRUE(api_ort.load(v.path, cfg.threads));
-                const auto r = api_ort.classify(coastal_img.view(), 820, 400, 1.0, 1.0);
-                EXPECT_TRUE(r.has_value());
-                EXPECT_EQ(r->label, last_res->label);
-                EXPECT_NEAR(r->confidence, last_res->confidence, 1e-6);
+        petit::ReticleClassifierAI api_builtin;
+        api_builtin.load_builtin(cfg.threads);
+        const auto rb_only = api_builtin.classify(coastal_img.view(), 820, 400, 1.0, 1.0);
+        EXPECT_TRUE(rb_only.has_value());
+        EXPECT_EQ(rb_only->label, petit::ReticleClass::None);
 
-                petit::ReticleClassifierAI api_builtin;
-                EXPECT_TRUE(api_builtin.load(v.path, cfg.threads));
-                const auto rb = api_builtin.classify(coastal_img.view(), 820, 400, 1.0, 1.0);
-                EXPECT_TRUE(rb.has_value());
-                EXPECT_EQ(rb->label, last_res->label);
-                EXPECT_NEAR(rb->confidence, last_res->confidence, 0.02);
-                std::ostringstream s;
-                s << std::fixed << std::setprecision(5)
-                  << "cls=" << petit::reticle_class_to_string(last_res->label)
-                  << ",conf=" << last_res->confidence
-                  << ",builtin_conf=" << rb->confidence
-                  << ",p=[" << last_res->probs[0] << "," << last_res->probs[1]
-                  << "," << last_res->probs[2] << "," << last_res->probs[3] << "]";
-                return s.str();
-            });
+        const auto v = petit::resolve_model_variant(resolver, "coastal", {}, "reticle_cls", precision_pref);
+        if (!v.path.empty() && !v.fell_back) {
+            std::optional<petit::ReticleClassification> last_res;
+            run_staged_model_bench(
+                "reticle_cls", v, cfg, "input", "logits",
+                {1, 3, petit::ReticleClassifierAI::kInputSize, petit::ReticleClassifierAI::kInputSize},
+                [&]() { return petit::ReticleClassifierAI::preprocess_crop(coastal_img.view(), 820, 400, 1.0, 1.0); },
+                [&](const std::vector<float>& out, const std::vector<int64_t>&) {
+                    last_res = petit::ReticleClassifierAI::decode_logits(out.data(), out.size());
+                    EXPECT_TRUE(last_res.has_value());
+                },
+                [&](const std::vector<float>&, const std::vector<int64_t>&) {
+                    petit::ReticleClassifierAI api_ort;
+                    api_ort.set_backend(petit::ReticleClassifierAI::Backend::Ort);
+                    EXPECT_TRUE(api_ort.load(v.path, cfg.threads));
+                    const auto r = api_ort.classify(coastal_img.view(), 820, 400, 1.0, 1.0);
+                    EXPECT_TRUE(r.has_value());
+                    EXPECT_EQ(r->label, last_res->label);
+                    EXPECT_NEAR(r->confidence, last_res->confidence, 1e-6);
+
+                    EXPECT_EQ(rb_only->label, last_res->label);
+                    EXPECT_NEAR(rb_only->confidence, last_res->confidence, 0.02);
+                    std::ostringstream s;
+                    s << std::fixed << std::setprecision(5)
+                      << "cls=" << petit::reticle_class_to_string(last_res->label)
+                      << ",conf=" << last_res->confidence
+                      << ",builtin_conf=" << rb_only->confidence
+                      << ",p=[" << last_res->probs[0] << "," << last_res->probs[1]
+                      << "," << last_res->probs[2] << "," << last_res->probs[3] << "]";
+                    return s.str();
+                });
+        }
     }
 
     auto eq_box = [](double a, double b, double eps) { EXPECT_NEAR(a, b, eps); };

@@ -75,7 +75,7 @@ public:
         return builtin_loaded_ ? builtin_threads_ : session_.intra_threads();
     }
     [[nodiscard]] ActiveExecutionProvider active_ep() const noexcept {
-        return builtin_loaded_ ? ActiveExecutionProvider::Cpu : session_.active_ep();
+        return builtin_loaded_ ? ActiveExecutionProvider::BuiltinTiny : session_.active_ep();
     }
     void set_outcome_hook(OrtSession::OutcomeHook hook, void* ctx) noexcept {
         outcome_hook_ = hook;
@@ -242,8 +242,11 @@ public:
         ncnn_session_.reset();
         input_w_ = default_input_w_;
         input_h_ = default_input_h_;
+        mobile_exp_loaded_ = false;
     }
     [[nodiscard]] bool ready() const noexcept { return ncnn_session_.loaded() || session_.loaded(); }
+    [[nodiscard]] bool is_mobile_exp_loaded() const noexcept { return mobile_exp_loaded_; }
+    void set_mobile_exp_loaded(bool loaded) noexcept { mobile_exp_loaded_ = loaded; }
     [[nodiscard]] int intra_threads() const noexcept {
         return ncnn_session_.loaded() ? ncnn_session_.intra_threads() : session_.intra_threads();
     }
@@ -289,6 +292,7 @@ private:
     int input_w_ = kInputW;
     int input_h_ = kInputH;
     std::string input_tensor_name_ = "input";
+    bool mobile_exp_loaded_ = false;
     perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
 };
 
@@ -436,8 +440,11 @@ public:
         input_w_ = kInputW;
         input_h_ = kInputH;
         is_multiclass_6_ = false;
+        mobile_exp_loaded_ = false;
     }
     [[nodiscard]] bool ready() const noexcept { return ncnn_session_.loaded() || session_.loaded(); }
+    [[nodiscard]] bool is_mobile_exp_loaded() const noexcept { return mobile_exp_loaded_; }
+    void set_mobile_exp_loaded(bool loaded) noexcept { mobile_exp_loaded_ = loaded; }
     [[nodiscard]] int input_w() const noexcept { return input_w_; }
     [[nodiscard]] int input_h() const noexcept { return input_h_; }
     [[nodiscard]] bool is_multiclass_6() const noexcept { return is_multiclass_6_; }
@@ -524,6 +531,7 @@ private:
     int input_w_ = kInputW;
     int input_h_ = kInputH;
     bool is_multiclass_6_ = false;
+    bool mobile_exp_loaded_ = false;
     perception::onnx::VisionTelemetryObserver* telemetry_observer_ = nullptr;
 };
 

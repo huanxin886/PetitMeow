@@ -279,6 +279,11 @@ public:
         telemetry_observer_ = observer;
     }
 
+    // 供花朵建筑栏等外部原型库上报匹配结果至统一视觉遥测（关闭态仅一次原子读取即返回，不抛出异常）。
+    void observe_external_bank_match(const BackpackSlotEmbedding& emb,
+                                     const BackpackBankMatch& match,
+                                     const char* sub_source) const noexcept;
+
     // 仅供离线单测注入伪推理桩以端到端覆盖熔断与后处理分支（生产路径永不设置，零运行时开销）。
     void set_infer_hook_for_test(TestInferHook hook);
 

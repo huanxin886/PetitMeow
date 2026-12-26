@@ -150,11 +150,24 @@ struct MobileExpLoadOutcome {
     double session_ms = 0.0;
 };
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+inline constexpr bool kMobileExpHostIsArm64 = true;
+#else
+inline constexpr bool kMobileExpHostIsArm64 = false;
+#endif
+
 // 判断指定槽位是否参与 experimental_mobile_models（coastal_seg / inland_seg / fish_det / backpack_item）。
 [[nodiscard]] bool is_mobile_exp_eligible_model(ModelId id) noexcept;
 // 判断指定槽位是否仅存在 mobile_exp/ 产物、无现网经典重模型回退（如 backpack_item）。
 [[nodiscard]] bool is_mobile_exp_only_model(ModelId id) noexcept;
 [[nodiscard]] std::string_view mobile_exp_stem_for_model(ModelId id) noexcept;
+
+// 移动端极速模型路由纯函数策略判定（支持任意宿主机单测全覆盖）：
+// - InferenceEp::Cpu：始终仅走 ORT（不尝试 NCNN）；
+// - InferenceEp::Ncnn：全架构优先 NCNN，失败回退 ORT；
+// - InferenceEp::Auto：ARM64 优先 NCNN（失败回退 ORT），x86_64/非 ARM64 优先 ORT（缺失或失败回退 NCNN）。
+[[nodiscard]] bool mobile_exp_prefers_ort_first(InferenceEp ep,
+                                                bool is_arm64 = kMobileExpHostIsArm64) noexcept;
 
 // 解析 mobile_exp/<stem>.ncnn.param+.ncnn.bin（优先）或 mobile_exp/<stem>.param+.bin。
 [[nodiscard]] std::optional<MobileExpNcnnPair> resolve_mobile_exp_ncnn_pair(
@@ -167,9 +180,10 @@ struct MobileExpLoadOutcome {
     std::string_view stem,
     std::string* corrupt_reason_out = nullptr);
 
-// 对开启 experimental_mobile_models 的三大手游极速模型槽位执行双轨加载：
-// - InferenceEp::Auto：NCNN (mobile_exp/<stem>.ncnn.param+.ncnn.bin 或 .param+.bin) -> ORT (mobile_exp/<stem>_int8.onnx -> <stem>.onnx)；
+// 对开启 experimental_mobile_models 的手游极速模型槽位执行双轨加载：
 // - InferenceEp::Cpu：直接跳过 NCNN，尝试 mobile_exp/ 同构 ONNX 走 Stock ORT CPU；
+// - InferenceEp::Ncnn：全架构优先 NCNN，失败回退 ORT；
+// - InferenceEp::Auto：ARM64 优先 NCNN->ORT，非 ARM64/x86_64 优先 ORT(U8S7/INT8)->NCNN；
 // - 全部不可用时返回 loaded=false 与详细原因，由上层 ModelRegistry 无感回退现网经典模型。
 struct MobileExpSlotTargets {
     CoastalSegmenterAI* coastal_seg = nullptr;
@@ -183,7 +197,8 @@ struct MobileExpSlotTargets {
                                                             const ResourceResolver& resolver,
                                                             int intra_threads,
                                                             InferenceEp ep,
-                                                            std::vector<std::string>* diag_warnings = nullptr);
+                                                            std::vector<std::string>* diag_warnings = nullptr,
+                                                            bool is_arm64 = kMobileExpHostIsArm64);
 
 } // namespace perception::onnx
 

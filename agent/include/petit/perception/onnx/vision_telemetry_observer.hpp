@@ -5,12 +5,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
+#include "petit/types.hpp"
 
 namespace petit::perception::onnx {
 
@@ -26,8 +28,19 @@ enum class VisionSampleReason : std::uint8_t {
 // 将全部 10 个现役逻辑模型映射至客户端/服务端对齐的遥测图像分类白名单。
 [[nodiscard]] const char* vision_telemetry_category(ModelId id) noexcept;
 
-// 构造纯安全 ASCII 的脱敏结构化标签：`model:<model_id>|reason:<hard|uniform|route_lost>`。
+// 判定指定模型是否属于稀缺重训优先类（赶海检测与砍树分割，启用更紧凑的冷却与首帧均匀保底窗）。
+[[nodiscard]] bool is_priority_telemetry_model(ModelId id) noexcept;
+
+// 构造纯安全 ASCII 的脱敏结构化标签：`model:<model_id>|reason:<hard|uniform|route_lost>`（<= 64 字符）。
 [[nodiscard]] std::string format_vision_telemetry_tag(ModelId id, VisionSampleReason reason);
+
+// 带变体与产物 stem 的结构化标签重载（<= 64 字符）：
+// - variant == "mobile_exp" 时产出 `model:<effective_stem>|var:mobile_exp|reason:<reason>`；
+// - 其他变体（classic / builtin_tiny / 空）保持 `model:<model_id>|reason:<reason>` 向后兼容。
+[[nodiscard]] std::string format_vision_telemetry_tag(ModelId id,
+                                                      VisionSampleReason reason,
+                                                      std::string_view variant,
+                                                      std::string_view model_stem = {});
 
 // 读取进程环境变量 PETIT_VISION_TELEMETRY_CAPTURE：严格默认关闭，仅显式 "1"/"true"/"on"/"yes" 开启。
 [[nodiscard]] bool read_vision_telemetry_capture_from_env() noexcept;
@@ -37,6 +50,13 @@ struct VisionTelemetryConfig {
     double hard_cooldown_s = 20.0;
     double uniform_interval_s = 75.0;
     double min_emit_gap_s = 3.0;
+
+    // 稀缺重训类优先观测窗（beachcombing_det / beachcombing_det_crop / chop_tile_seg / chop_viewgen_seg）：
+    // 常规钓鱼/巡路模型保持默认 20s/75s；优先类缩短冷却与首次均匀等待，解决短跑 0 均匀帧问题。
+    bool enable_priority_window = true;
+    double priority_hard_cooldown_s = 10.0;
+    double priority_uniform_interval_s = 30.0;
+    double priority_first_uniform_delay_s = 8.0;
 
     // 分割类模型（coastal_seg / beach_seg / inland_seg_v7 / chop_tile_seg / chop_viewgen_seg）难例阈值
     double seg_entropy_hard_thr = 0.45;
@@ -74,6 +94,9 @@ struct SegObservation {
     double mean_norm_entropy = 0.0;
     double low_conf_ratio = 0.0;
     double elapsed_ms = 0.0;
+    const char* variant = nullptr;
+    const char* model_stem = nullptr;
+    std::optional<ActiveExecutionProvider> active_ep = std::nullopt;
 };
 
 struct DetectionObservation {
@@ -82,12 +105,25 @@ struct DetectionObservation {
     double min_borderline_conf = 0.0;
     double max_conf = 0.0;
     double elapsed_ms = 0.0;
+    std::optional<Rect> crop_rect = std::nullopt;
+    const char* variant = nullptr;
+    const char* model_stem = nullptr;
+    std::optional<ActiveExecutionProvider> active_ep = std::nullopt;
 };
 
 struct ClassificationObservation {
     int label = 0;
     double confidence = 0.0;
     double elapsed_ms = 0.0;
+    // true 时启用 4 帧连续跳变/乒乓震荡检测（如 reticle_cls）；多格独立扫描（背包/花朵栏）应置 false 杜绝假震荡。
+    bool check_oscillation = true;
+    bool force_hard = false;
+    const char* hard_trigger_override = nullptr;
+    double margin = -1.0;
+    const char* sub_source = nullptr;
+    const char* variant = nullptr;
+    const char* model_stem = nullptr;
+    std::optional<ActiveExecutionProvider> active_ep = std::nullopt;
 };
 
 struct VisionModelTelemetryStats {
@@ -190,14 +226,23 @@ private:
         const char* trigger = "";
     };
 
+    struct ShotMetaOverrides {
+        const char* variant = nullptr;
+        const char* model_stem = nullptr;
+        std::optional<ActiveExecutionProvider> active_ep = std::nullopt;
+        std::optional<Rect> crop_rect = std::nullopt;
+    };
+
     [[nodiscard]] double current_now_s() const noexcept;
-    [[nodiscard]] PendingEmission decide_emission_locked(ModelSlotState& slot,
+    [[nodiscard]] PendingEmission decide_emission_locked(ModelId id,
+                                                         ModelSlotState& slot,
                                                          double now_s,
                                                          const char* hard_trigger) noexcept;
     void emit_shot_payload(ModelId id,
                            VisionSampleReason reason,
                            const char* trigger,
-                           const JsonValue& extra_meta) const;
+                           const JsonValue& extra_meta,
+                           const ShotMetaOverrides& overrides) const;
 
     std::atomic<bool> enabled_{false};
     std::atomic<bool> has_custom_clock_{false};

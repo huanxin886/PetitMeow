@@ -1,9 +1,12 @@
 package com.aliothmoon.maafw.telemetry
 
 import com.aliothmoon.maafw.dataset.DatasetCaptureStore
+import com.aliothmoon.maafw.media.EncodedScreenshot
+import com.aliothmoon.maafw.runner.PetitShot
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArrayList
@@ -13,16 +16,25 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -359,7 +371,7 @@ class OptimizeImageUploaderTest {
     }
 
     @Test
-    fun `accepts all 5 new categories and preserves structured model-reason X-Sample-Tag header`() =
+    fun `accepts all 12 categories including backpack and preserves structured model-reason X-Sample-Tag header`() =
         runBlocking {
             val expectedCategories = setOf(
                 "stuck",
@@ -373,8 +385,10 @@ class OptimizeImageUploaderTest {
                 "coastal_seg",
                 "beachcombing",
                 "woodcut",
+                "backpack",
             )
             assertEquals(expectedCategories, OptimizeImageUploader.VALID_CATEGORIES)
+            assertEquals(24, OptimizeImageUploader.MAX_QUEUE_FRAMES)
 
             val server = LoopbackImageServer { _, req ->
                 val cat = req.headers["x-sample-category"].orEmpty()
@@ -399,6 +413,7 @@ class OptimizeImageUploaderTest {
                     Triple("coastal_seg", "seg_uncertainty", "model:coastal_seg|reason:hard"),
                     Triple("beachcombing", "det_borderline", "model:beachcombing_det_crop|reason:uniform"),
                     Triple("woodcut", "uniform_sample", "model:chop_viewgen_seg|reason:uniform"),
+                    Triple("backpack", "slot_uncertain", "model:backpack_item|reason:hard"),
                 )
                 newItems.forEachIndexed { idx, (cat, stage, tag) ->
                     assertTrue(
@@ -609,6 +624,170 @@ class OptimizeImageUploaderTest {
                 assertTrue("Revoked queue must remain empty after gate recovery", sentTags.isEmpty())
             } finally {
                 scope.cancel()
+            }
+        }
+
+    @Test
+    fun `sanitizes X-Sample-Meta header with scrubbing, ASCII escaping, priority-key fallback, and end-to-end CapturedFrame passthrough`() =
+        runBlocking {
+            // 1) 非 JSON / 非对象 / 空对象必须返回 null
+            assertNull(OptimizeImageUploader.sanitizeMetaJsonHeader(null))
+            assertNull(OptimizeImageUploader.sanitizeMetaJsonHeader("   "))
+            assertNull(OptimizeImageUploader.sanitizeMetaJsonHeader("not-json"))
+            assertNull(OptimizeImageUploader.sanitizeMetaJsonHeader("[1,2,3]"))
+            assertNull(OptimizeImageUploader.sanitizeMetaJsonHeader("\"hello\""))
+            assertNull(OptimizeImageUploader.sanitizeMetaJsonHeader("{}"))
+
+            // 2) 敏感字段脱敏 + 非 ASCII 安全转义为 \uXXXX + 控制字符清理
+            val dirtyUnicodeJson = buildJsonObject {
+                put("model", "backpack_item")
+                put("ep", "ort_int8")
+                put("label", "星布谷地\u007F花卉")
+                put("uid", "12345678")
+                put("client_ip", "10.0.0.42")
+                put("note", "peer=192.168.0.5 secret=DynSecretX88")
+                put("conf", 0.58)
+            }.toString()
+            val cleanHeader = OptimizeImageUploader.sanitizeMetaJsonHeader(
+                raw = dirtyUnicodeJson,
+                dynamicSecrets = listOf("DynSecretX88"),
+            )
+            assertNotNull(cleanHeader)
+            assertTrue("X-Sample-Meta must be strict printable ASCII", cleanHeader!!.all { it in ' '..'~' })
+            assertTrue("Non-ASCII characters must be \\uXXXX escaped", cleanHeader.contains("\\u"))
+            listOf("12345678", "10.0.0.42", "192.168.0.5", "DynSecretX88").forEach { leaked ->
+                assertFalse("Secret leaked into X-Sample-Meta: $leaked -> $cleanHeader", cleanHeader.contains(leaked))
+            }
+            val parsedClean = Json.parseToJsonElement(cleanHeader).jsonObject
+            assertEquals("backpack_item", parsedClean["model"]!!.jsonPrimitive.content)
+            assertEquals("星布谷地\u007F花卉", parsedClean["label"]!!.jsonPrimitive.content)
+            assertEquals(DatasetCaptureStore.REDACTED_IP, parsedClean["client_ip"]!!.jsonPrimitive.content)
+
+            // 3) 超出 1024 字节时保留高价值核心键，产出合法紧凑 JSON
+            val oversizedWithPriority = buildJsonObject {
+                put("model", "beachcombing_det")
+                put("variant", "int8")
+                put("ep", "ort_cpu")
+                put("reason", "hard")
+                put("conf", 0.44)
+                put("ms", 18)
+                put("debug_blob", "x".repeat(1500))
+            }.toString()
+            val trimmedPriority = OptimizeImageUploader.sanitizeMetaJsonHeader(oversizedWithPriority)
+            assertNotNull(trimmedPriority)
+            assertTrue(trimmedPriority!!.length <= OptimizeImageUploader.MAX_META_HEADER_BYTES)
+            val parsedTrimmed = Json.parseToJsonElement(trimmedPriority).jsonObject
+            assertEquals("beachcombing_det", parsedTrimmed["model"]!!.jsonPrimitive.content)
+            assertEquals("hard", parsedTrimmed["reason"]!!.jsonPrimitive.content)
+            assertEquals(18, parsedTrimmed["ms"]!!.jsonPrimitive.int)
+            assertFalse("Non-priority oversized key must be dropped", "debug_blob" in parsedTrimmed)
+
+            // 4) 核心键含单个超长字段时跳过该超长键并保住其他核心键；完全放不下时返回 null 绝不发畸形 JSON
+            val oversizedPriorityField = buildJsonObject {
+                put("model", "woodcut")
+                put("label", "z".repeat(1200))
+                put("ms", 12)
+            }.toString()
+            val greedyKept = OptimizeImageUploader.sanitizeMetaJsonHeader(oversizedPriorityField)
+            assertNotNull(greedyKept)
+            assertTrue(greedyKept!!.length <= OptimizeImageUploader.MAX_META_HEADER_BYTES)
+            val parsedGreedy = Json.parseToJsonElement(greedyKept).jsonObject
+            assertEquals("woodcut", parsedGreedy["model"]!!.jsonPrimitive.content)
+            assertEquals(12, parsedGreedy["ms"]!!.jsonPrimitive.int)
+            assertFalse("Oversized label must be skipped cleanly", "label" in parsedGreedy)
+
+            val oversizedNoPriority = buildJsonObject {
+                put("noise_blob", "y".repeat(1500))
+            }.toString()
+            assertNull("Oversized payload without priority keys must be skipped", OptimizeImageUploader.sanitizeMetaJsonHeader(oversizedNoPriority))
+            assertNull("Impossible maxLen must return null instead of malformed JSON", OptimizeImageUploader.sanitizeMetaJsonHeader("""{"model":"a"}""", maxLen = 5))
+
+            // 5) 端到端链路：DatasetCaptureStore.captureFrame -> CapturedFrame.meta -> OptimizeImageUploader -> HTTP X-Sample-Meta + 默认 24 帧队列上限
+            val tempRoot = createTempDirectory("meta-e2e-store").toFile()
+            val tempEphemeral = createTempDirectory("meta-e2e-eph").toFile()
+            val server = LoopbackImageServer { _, req ->
+                202 to """{"ok":true,"category":"${req.headers["x-sample-category"]}"}"""
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val store = DatasetCaptureStore(
+                    rootDir = tempRoot,
+                    throttleWindowMs = 0L,
+                    encodeFrame = { raw ->
+                        EncodedScreenshot(raw.copyOf(), DatasetCaptureStore.CONTENT_TYPE_JPEG, "jpg")
+                    },
+                    ephemeralDirProvider = { tempEphemeral },
+                )
+                val frame = store.captureFromBytes(
+                    runId = "run-meta-e2e",
+                    shot = PetitShot(
+                        event = "backpack",
+                        stage = "slot_uncertain",
+                        tag = "model:backpack_item|reason:hard",
+                        meta = buildJsonObject {
+                            put("model", "backpack_item")
+                            put("ep", "ncnn")
+                            put("conf", 0.51)
+                            put("label", "向日葵")
+                            put("uid", "55667788")
+                            put("client_ip", "172.16.0.9")
+                        },
+                    ),
+                    rawBytes = jpegPayload(999),
+                    dynamicSecrets = listOf("EndToEndSecret7"),
+                )
+                assertNotNull(frame)
+
+                val uploader = OptimizeImageUploader(
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    transport = OptimizeImageUploader.defaultHttpTransport(newHttpClient()),
+                    anonIdProvider = { fakeAnonId },
+                    secretsProvider = { listOf("EndToEndSecret7") },
+                    baseUrlOverride = server.baseUrl,
+                    minSendIntervalMs = 0L,
+                    retryDelayMs = 10L,
+                )
+                uploader.activate(dualOptInActive(attachScreenshots = true))
+                assertTrue(uploader.enqueue(frame!!))
+                assertTrue(server.awaitRequests(1))
+
+                val req = server.requests.single()
+                assertEquals("backpack", req.headers["x-sample-category"])
+                val sentMeta = req.headers["x-sample-meta"]
+                assertNotNull("X-Sample-Meta must arrive on server", sentMeta)
+                assertTrue(sentMeta!!.all { it in ' '..'~' })
+                assertFalse(sentMeta.contains("55667788"))
+                assertFalse(sentMeta.contains("172.16.0.9"))
+                val decoded = Json.parseToJsonElement(sentMeta).jsonObject
+                assertEquals("backpack_item", decoded["model"]!!.jsonPrimitive.content)
+                assertEquals("ncnn", decoded["ep"]!!.jsonPrimitive.content)
+                assertEquals(0.51, decoded["conf"]!!.jsonPrimitive.double, 1e-6)
+                assertEquals("向日葵", decoded["label"]!!.jsonPrimitive.content)
+
+                // 默认 MAX_QUEUE_FRAMES = 24：压入 28 帧保留最新 24 帧
+                uploader.deactivateAndClear()
+                uploader.activate(dualOptInActive(attachScreenshots = true))
+                repeat(28) { idx ->
+                    assertTrue(
+                        uploader.enqueue(
+                            OptimizeImageItem(
+                                runId = "run-q24",
+                                category = "woodcut",
+                                tag = "q$idx",
+                                imageBytes = jpegPayload(1200 + idx, size = 512),
+                            ),
+                            triggerFlush = false,
+                        ),
+                    )
+                }
+                assertEquals(24, uploader.pendingCount())
+                uploader.deactivateAndClear()
+            } finally {
+                scope.cancel()
+                server.close()
+                tempRoot.deleteRecursively()
+                tempEphemeral.deleteRecursively()
             }
         }
 }

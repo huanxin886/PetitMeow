@@ -140,7 +140,7 @@ PETIT_TEST(VisionTelemetryMapsAllNineModelsToCategoriesAndStructuredTags) {
         {ModelId::BeachcombingDetCrop, "beachcombing", "model:beachcombing_det_crop|reason:hard", "model:beachcombing_det_crop|reason:uniform"},
         {ModelId::ChopTileSeg, "woodcut", "model:chop_tile_seg|reason:hard", "model:chop_tile_seg|reason:uniform"},
         {ModelId::ChopViewgenSeg, "woodcut", "model:chop_viewgen_seg|reason:hard", "model:chop_viewgen_seg|reason:uniform"},
-        {ModelId::BackpackItem, "stuck", "model:backpack_item|reason:hard", "model:backpack_item|reason:uniform"},
+        {ModelId::BackpackItem, "backpack", "model:backpack_item|reason:hard", "model:backpack_item|reason:uniform"},
     }};
 
     for (const auto& item : kExpected) {
@@ -307,39 +307,242 @@ PETIT_TEST(VisionTelemetryIndependentPerModelUniformBaselineSampling) {
     observer.set_emitter(ProtocolEmitter([&](std::string_view line) { lines.emplace_back(line); }));
     observer.set_enabled(true);
 
+    // 常规模型（inland_seg_v7 / coastal_seg）严格保持 75s 均匀窗口不变。
     // t=100: 两模型首帧仅建立基线与起始时间，不立刻发均匀样本
-    EXPECT_FALSE(observer.observe_segmentation(ModelId::ChopTileSeg, SegObservation{0.15, 0.05, 0.01, 6.0}));
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::InlandSeg, SegObservation{0.15, 0.05, 0.01, 6.0}));
     EXPECT_FALSE(observer.observe_segmentation(ModelId::CoastalSeg, SegObservation{0.40, 0.05, 0.01, 4.0}));
     EXPECT_TRUE(lines.empty());
 
     // t=140 (+40s < 75s): 未到均匀窗口，不发
     now_s = 140.0;
-    EXPECT_FALSE(observer.observe_segmentation(ModelId::ChopTileSeg, SegObservation{0.15, 0.05, 0.01, 6.0}));
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::InlandSeg, SegObservation{0.15, 0.05, 0.01, 6.0}));
     EXPECT_FALSE(observer.observe_segmentation(ModelId::CoastalSeg, SegObservation{0.40, 0.05, 0.01, 4.0}));
     EXPECT_TRUE(lines.empty());
 
     // t=176 (+76s >= 75s): 两个活跃 ModelId 各自独立产出 1 张均匀保底样本
     now_s = 176.0;
-    EXPECT_TRUE(observer.observe_segmentation(ModelId::ChopTileSeg, SegObservation{0.15, 0.05, 0.01, 6.0}));
+    EXPECT_TRUE(observer.observe_segmentation(ModelId::InlandSeg, SegObservation{0.15, 0.05, 0.01, 6.0}));
     EXPECT_TRUE(observer.observe_segmentation(ModelId::CoastalSeg, SegObservation{0.40, 0.05, 0.01, 4.0}));
     EXPECT_EQ(lines.size(), std::size_t{2});
-    EXPECT_EQ(parse_shot_line(lines[0]).find("event")->as_string(), std::string("woodcut"));
-    EXPECT_EQ(parse_shot_line(lines[0]).find("tag")->as_string(), std::string("model:chop_tile_seg|reason:uniform"));
+    EXPECT_EQ(parse_shot_line(lines[0]).find("event")->as_string(), std::string("inland_seg"));
+    EXPECT_EQ(parse_shot_line(lines[0]).find("tag")->as_string(), std::string("model:inland_seg_v7|reason:uniform"));
     EXPECT_EQ(parse_shot_line(lines[1]).find("event")->as_string(), std::string("coastal_seg"));
     EXPECT_EQ(parse_shot_line(lines[1]).find("tag")->as_string(), std::string("model:coastal_seg|reason:uniform"));
 
     // t=220 (+44s < 75s): 再次观测均被各自均匀窗口限流
     now_s = 220.0;
-    EXPECT_FALSE(observer.observe_segmentation(ModelId::ChopTileSeg, SegObservation{0.15, 0.05, 0.01, 6.0}));
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::InlandSeg, SegObservation{0.15, 0.05, 0.01, 6.0}));
     EXPECT_FALSE(observer.observe_segmentation(ModelId::CoastalSeg, SegObservation{0.40, 0.05, 0.01, 4.0}));
     EXPECT_EQ(lines.size(), std::size_t{2});
 
     // t=252 (+76s >= 75s): 下一均匀周期放行
     now_s = 252.0;
-    EXPECT_TRUE(observer.observe_segmentation(ModelId::ChopTileSeg, SegObservation{0.15, 0.05, 0.01, 6.0}));
+    EXPECT_TRUE(observer.observe_segmentation(ModelId::InlandSeg, SegObservation{0.15, 0.05, 0.01, 6.0}));
     EXPECT_EQ(lines.size(), std::size_t{3});
-    EXPECT_EQ(observer.stats(ModelId::ChopTileSeg).uniform_emitted_count, std::uint64_t{2});
+    EXPECT_EQ(observer.stats(ModelId::InlandSeg).uniform_emitted_count, std::uint64_t{2});
     EXPECT_EQ(observer.stats(ModelId::CoastalSeg).uniform_emitted_count, std::uint64_t{1});
+}
+
+PETIT_TEST(VisionTelemetryPriorityWindowAcceleratesScarceModelsWhileKeepingRegularUnchanged) {
+    using petit::perception::onnx::is_priority_telemetry_model;
+
+    // 精确核对 4 个稀缺重训优先类与其他 6 个常规模型
+    EXPECT_TRUE(is_priority_telemetry_model(ModelId::BeachcombingDet));
+    EXPECT_TRUE(is_priority_telemetry_model(ModelId::BeachcombingDetCrop));
+    EXPECT_TRUE(is_priority_telemetry_model(ModelId::ChopTileSeg));
+    EXPECT_TRUE(is_priority_telemetry_model(ModelId::ChopViewgenSeg));
+    EXPECT_FALSE(is_priority_telemetry_model(ModelId::ReticleCls));
+    EXPECT_FALSE(is_priority_telemetry_model(ModelId::CoastalSeg));
+    EXPECT_FALSE(is_priority_telemetry_model(ModelId::FishDet));
+    EXPECT_FALSE(is_priority_telemetry_model(ModelId::InlandSeg));
+    EXPECT_FALSE(is_priority_telemetry_model(ModelId::BeachSeg));
+    EXPECT_FALSE(is_priority_telemetry_model(ModelId::BackpackItem));
+
+    VisionTelemetryObserver observer;
+    const auto cfg = observer.config();
+    EXPECT_TRUE(cfg.enable_priority_window);
+    EXPECT_NEAR(cfg.priority_hard_cooldown_s, 10.0, 1e-6);
+    EXPECT_NEAR(cfg.priority_uniform_interval_s, 30.0, 1e-6);
+    EXPECT_NEAR(cfg.priority_first_uniform_delay_s, 8.0, 1e-6);
+
+    double now_s = 100.0;
+    std::vector<std::string> lines;
+    observer.set_clock(&read_fake_clock, &now_s);
+    observer.set_emitter(ProtocolEmitter([&](std::string_view line) { lines.emplace_back(line); }));
+    observer.set_enabled(true);
+
+    // 1. 首帧（t=100）：优先类与常规类均不立即发均匀帧
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::ChopTileSeg, SegObservation{0.20, 0.05, 0.01, 5.0}));
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::CoastalSeg, SegObservation{0.40, 0.05, 0.01, 4.0}));
+    EXPECT_TRUE(lines.empty());
+
+    // 2. t=107 (+7s < 8s)：未满首帧延迟，均不发
+    now_s = 107.0;
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::ChopTileSeg, SegObservation{0.20, 0.05, 0.01, 5.0}));
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::CoastalSeg, SegObservation{0.40, 0.05, 0.01, 4.0}));
+    EXPECT_TRUE(lines.empty());
+
+    // 3. t=108.5 (+8.5s >= 8s)：优先类立刻产出首张均匀帧，常规类仍被 75s 窗口抑制
+    now_s = 108.5;
+    EXPECT_TRUE(observer.observe_segmentation(ModelId::ChopTileSeg, SegObservation{0.20, 0.05, 0.01, 5.0}));
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::CoastalSeg, SegObservation{0.40, 0.05, 0.01, 4.0}));
+    EXPECT_EQ(lines.size(), std::size_t{1});
+    EXPECT_EQ(parse_shot_line(lines[0]).find("tag")->as_string(), std::string("model:chop_tile_seg|reason:uniform"));
+
+    // 4. t=130 (+21.5s < 30s)：优先类后续均匀间隔为 30s，不发
+    now_s = 130.0;
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::ChopTileSeg, SegObservation{0.20, 0.05, 0.01, 5.0}));
+    EXPECT_EQ(lines.size(), std::size_t{1});
+
+    // 5. t=139 (+30.5s >= 30s)：优先类产出第 2 张均匀帧（60s 短跑可稳定产出多帧），常规类仍未满 75s
+    now_s = 139.0;
+    EXPECT_TRUE(observer.observe_segmentation(ModelId::ChopTileSeg, SegObservation{0.20, 0.05, 0.01, 5.0}));
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::CoastalSeg, SegObservation{0.40, 0.05, 0.01, 4.0}));
+    EXPECT_EQ(lines.size(), std::size_t{2});
+
+    // 6. 难例冷却对比：优先类（BeachcombingDetCrop）10s 冷却 vs 常规类（FishDet）20s 冷却
+    now_s = 200.0;
+    EXPECT_TRUE(observer.observe_detection(ModelId::BeachcombingDetCrop, DetectionObservation{2, 1, 0.30, 0.40, 5.0}));
+    EXPECT_TRUE(observer.observe_detection(ModelId::FishDet, DetectionObservation{2, 1, 0.30, 0.40, 5.0}));
+    now_s = 211.0; // +11s: >= 10s (priority) 但 < 20s (regular)
+    EXPECT_TRUE(observer.observe_detection(ModelId::BeachcombingDetCrop, DetectionObservation{2, 1, 0.30, 0.40, 5.0}));
+    EXPECT_FALSE(observer.observe_detection(ModelId::FishDet, DetectionObservation{2, 1, 0.30, 0.40, 5.0}));
+    now_s = 221.0; // +21s: >= 20s (regular)
+    EXPECT_TRUE(observer.observe_detection(ModelId::FishDet, DetectionObservation{2, 1, 0.30, 0.40, 5.0}));
+
+    // 7. 关闭 enable_priority_window 后，4 个优先类严格回退常规 20s/75s 窗口
+    VisionTelemetryConfig off_cfg = cfg;
+    off_cfg.enable_priority_window = false;
+    observer.set_config(off_cfg);
+    observer.reset_state();
+    lines.clear();
+    now_s = 300.0;
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::ChopViewgenSeg, SegObservation{0.25, 0.05, 0.01, 5.0}));
+    now_s = 320.0; // +20s < 75s
+    EXPECT_FALSE(observer.observe_segmentation(ModelId::ChopViewgenSeg, SegObservation{0.25, 0.05, 0.01, 5.0}));
+    now_s = 376.0; // +76s >= 75s
+    EXPECT_TRUE(observer.observe_segmentation(ModelId::ChopViewgenSeg, SegObservation{0.25, 0.05, 0.01, 5.0}));
+    EXPECT_EQ(lines.size(), std::size_t{1});
+}
+
+PETIT_TEST(VisionTelemetryVariantTagsCropRectAndNoOscillationClassification) {
+    using petit::ActiveExecutionProvider;
+    using petit::Rect;
+    using petit::perception::onnx::format_vision_telemetry_tag;
+
+    // 1. format_vision_telemetry_tag 重载：mobile_exp 携带 var:mobile_exp 且严格 <= 64 字符；classic/builtin_tiny 兼容旧格式
+    EXPECT_EQ(format_vision_telemetry_tag(ModelId::CoastalSeg, VisionSampleReason::Hard, "mobile_exp", "coastal_unified_seg"),
+              std::string("model:coastal_unified_seg|var:mobile_exp|reason:hard"));
+    EXPECT_EQ(format_vision_telemetry_tag(ModelId::InlandSeg, VisionSampleReason::Uniform, "mobile_exp", "inland_seg_lite"),
+              std::string("model:inland_seg_lite|var:mobile_exp|reason:uniform"));
+    EXPECT_EQ(format_vision_telemetry_tag(ModelId::FishDet, VisionSampleReason::Hard, "classic", "fish_det"),
+              std::string("model:fish_det|reason:hard"));
+    EXPECT_EQ(format_vision_telemetry_tag(ModelId::ReticleCls, VisionSampleReason::Hard, "builtin_tiny", "reticle_tiny"),
+              std::string("model:reticle_cls|reason:hard"));
+    const std::string long_tag = format_vision_telemetry_tag(
+        ModelId::BackpackItem, VisionSampleReason::RouteLost, "mobile_exp",
+        "super_extremely_long_mobile_exp_model_stem_name_exceeding_sixty_four_chars");
+    EXPECT_TRUE(long_tag.size() <= 64u);
+    EXPECT_TRUE(long_tag.find("|var:mobile_exp|reason:route_lost") != std::string::npos);
+
+    VisionTelemetryObserver observer;
+    double now_s = 10.0;
+    std::vector<std::string> lines;
+    observer.set_clock(&read_fake_clock, &now_s);
+    observer.set_emitter(ProtocolEmitter([&](std::string_view line) { lines.emplace_back(line); }));
+    observer.set_enabled(true);
+
+    // 2. DetectionObservation 携带 crop_rect 与 classic/ep -> 写入 meta.crop_x/y/w/h, variant, ep
+    DetectionObservation crop_obs{};
+    crop_obs.box_count = 2;
+    crop_obs.borderline_count = 1;
+    crop_obs.min_borderline_conf = 0.31;
+    crop_obs.max_conf = 0.78;
+    crop_obs.elapsed_ms = 6.5;
+    crop_obs.crop_rect = Rect{120, 80, 512, 512};
+    crop_obs.variant = "classic";
+    crop_obs.active_ep = ActiveExecutionProvider::Cpu;
+    EXPECT_TRUE(observer.observe_detection(ModelId::BeachcombingDetCrop, crop_obs));
+    EXPECT_EQ(lines.size(), std::size_t{1});
+    {
+        const auto p = parse_shot_line(lines[0]);
+        const auto* meta = p.find("meta");
+        EXPECT_TRUE(meta != nullptr && meta->is_object());
+        EXPECT_EQ(meta->find("variant")->as_string(), std::string("classic"));
+        EXPECT_EQ(meta->find("ep")->as_string(), std::string("cpu"));
+        EXPECT_EQ(meta->find("crop_x")->as_int(), 120);
+        EXPECT_EQ(meta->find("crop_y")->as_int(), 80);
+        EXPECT_EQ(meta->find("crop_w")->as_int(), 512);
+        EXPECT_EQ(meta->find("crop_h")->as_int(), 512);
+    }
+
+    // 3. mobile_exp 分割上报 -> tag 含 var:mobile_exp，meta 含 variant/model_stem/ep
+    SegObservation mob_seg{};
+    mob_seg.foreground_ratio = 0.30;
+    mob_seg.mean_norm_entropy = 0.80;
+    mob_seg.low_conf_ratio = 0.60;
+    mob_seg.elapsed_ms = 3.2;
+    mob_seg.variant = "mobile_exp";
+    mob_seg.model_stem = "coastal_unified_seg";
+    mob_seg.active_ep = ActiveExecutionProvider::Ncnn;
+    EXPECT_TRUE(observer.observe_segmentation(ModelId::CoastalSeg, mob_seg));
+    EXPECT_EQ(lines.size(), std::size_t{2});
+    {
+        const auto p = parse_shot_line(lines[1]);
+        EXPECT_EQ(p.find("tag")->as_string(), std::string("model:coastal_unified_seg|var:mobile_exp|reason:hard"));
+        const auto* meta = p.find("meta");
+        EXPECT_EQ(meta->find("variant")->as_string(), std::string("mobile_exp"));
+        EXPECT_EQ(meta->find("model_stem")->as_string(), std::string("coastal_unified_seg"));
+        EXPECT_EQ(meta->find("ep")->as_string(), std::string("ncnn"));
+    }
+
+    // 4. ClassificationObservation check_oscillation=false 彻底阻断多格扫描假震荡；force_hard 精准触发自定义 stage 与 margin/sub_source
+    lines.clear();
+    now_s = 100.0;
+    for (int i = 0; i < 6; ++i) {
+        now_s += 0.05;
+        ClassificationObservation slot_obs{};
+        slot_obs.label = (i % 2 == 0) ? 10 : 20; // 连续 A->B->A->B 交替格位
+        slot_obs.confidence = 0.94;
+        slot_obs.elapsed_ms = 0.9;
+        slot_obs.check_oscillation = false;
+        slot_obs.margin = 0.35;
+        slot_obs.sub_source = "backpack_bank";
+        slot_obs.variant = "mobile_exp";
+        slot_obs.model_stem = "backpack_item";
+        slot_obs.active_ep = ActiveExecutionProvider::Cpu;
+        EXPECT_FALSE(observer.observe_classification(ModelId::BackpackItem, slot_obs));
+    }
+    EXPECT_TRUE(lines.empty());
+
+    // 高 top1_cos(0.84 >= 0.65) 但 margin 不足触发 force_hard -> 精准走 hard_trigger_override="backpack_uncertain"
+    now_s += 0.1;
+    ClassificationObservation unc_obs{};
+    unc_obs.label = 42;
+    unc_obs.confidence = 0.84;
+    unc_obs.elapsed_ms = 1.1;
+    unc_obs.check_oscillation = false;
+    unc_obs.force_hard = true;
+    unc_obs.hard_trigger_override = "backpack_uncertain";
+    unc_obs.margin = 0.032;
+    unc_obs.sub_source = "backpack_bank";
+    unc_obs.variant = "mobile_exp";
+    unc_obs.model_stem = "backpack_item";
+    unc_obs.active_ep = ActiveExecutionProvider::Cpu;
+    EXPECT_TRUE(observer.observe_classification(ModelId::BackpackItem, unc_obs));
+    EXPECT_EQ(lines.size(), std::size_t{1});
+    {
+        const auto p = parse_shot_line(lines[0]);
+        EXPECT_EQ(p.find("event")->as_string(), std::string("backpack"));
+        EXPECT_EQ(p.find("stage")->as_string(), std::string("backpack_uncertain"));
+        EXPECT_EQ(p.find("tag")->as_string(), std::string("model:backpack_item|var:mobile_exp|reason:hard"));
+        const auto* meta = p.find("meta");
+        EXPECT_NEAR(meta->find("margin")->as_double(), 0.032, 1e-4);
+        EXPECT_EQ(meta->find("sub_source")->as_string(), std::string("backpack_bank"));
+        EXPECT_EQ(meta->find("variant")->as_string(), std::string("mobile_exp"));
+        EXPECT_EQ(meta->find("model_stem")->as_string(), std::string("backpack_item"));
+        EXPECT_EQ(meta->find("ep")->as_string(), std::string("cpu"));
+    }
 }
 
 PETIT_TEST(ModelRegistryHookCoversBuiltinReticleAndParallelWorkerFrameContext) {
@@ -382,6 +585,9 @@ PETIT_TEST(ModelRegistryHookCoversBuiltinReticleAndParallelWorkerFrameContext) {
     EXPECT_TRUE(p_ret.find("tag")->as_string().rfind("model:reticle_cls|reason:", 0) == 0);
     const auto* meta = p_ret.find("meta");
     EXPECT_TRUE(meta != nullptr && meta->is_object());
+    EXPECT_EQ(meta->find("variant")->as_string(), std::string("builtin_tiny"));
+    EXPECT_EQ(meta->find("model_stem")->as_string(), std::string("reticle_tiny"));
+    EXPECT_EQ(meta->find("ep")->as_string(), std::string("builtin_tiny"));
     EXPECT_TRUE(meta->find("frame_bound")->as_bool(false));
     EXPECT_EQ(meta->find("frame_w")->as_int(), 640);
     EXPECT_EQ(meta->find("frame_h")->as_int(), 360);

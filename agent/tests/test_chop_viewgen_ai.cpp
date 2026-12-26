@@ -11,6 +11,7 @@
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
+#include "petit/perception/onnx/vision_telemetry_observer.hpp"
 #include "petit/resource_resolver.hpp"
 
 namespace {
@@ -449,6 +450,52 @@ void test_model_registry_and_live_onnx() {
                 EXPECT_TRUE(shared_reg.status(ModelId::CoastalSeg).load_attempted);
             }
         }
+    }
+
+    // 6. 验证独立兜底 ChopViewgenAI::load_from_resolver（未预配置 owned_registry_）通过 from_env() 继承
+    //    PETIT_VISION_TELEMETRY_CAPTURE 等环境变量，同时正确覆写显式传入的 ep 与 precision_pref。
+    {
+        struct ScopedTelemetryEnv {
+            bool had_prev = false;
+            std::string prev;
+            explicit ScopedTelemetryEnv(const char* val) {
+                if (const char* cur = std::getenv("PETIT_VISION_TELEMETRY_CAPTURE"); cur != nullptr) {
+                    had_prev = true;
+                    prev = cur;
+                }
+#ifdef _WIN32
+                (void)_putenv_s("PETIT_VISION_TELEMETRY_CAPTURE", val != nullptr ? val : "");
+#else
+                if (val == nullptr || val[0] == '\0') {
+                    (void)unsetenv("PETIT_VISION_TELEMETRY_CAPTURE");
+                } else {
+                    (void)setenv("PETIT_VISION_TELEMETRY_CAPTURE", val, 1);
+                }
+#endif
+            }
+            ~ScopedTelemetryEnv() {
+#ifdef _WIN32
+                (void)_putenv_s("PETIT_VISION_TELEMETRY_CAPTURE", had_prev ? prev.c_str() : "");
+#else
+                if (had_prev) {
+                    (void)setenv("PETIT_VISION_TELEMETRY_CAPTURE", prev.c_str(), 1);
+                } else {
+                    (void)unsetenv("PETIT_VISION_TELEMETRY_CAPTURE");
+                }
+#endif
+            }
+        } env_guard("1");
+
+        ChopViewgenAI vg_standalone;
+        std::vector<std::string> warns;
+        std::string fname;
+        EXPECT_TRUE(vg_standalone.load_from_resolver(
+            resolver, "fp32", 2, &warns, &fname, InferenceEp::Cpu, 30.0));
+        EXPECT_TRUE(vg_standalone.ready());
+        EXPECT_EQ(fname, std::string("chop_viewgen_seg.onnx"));
+        EXPECT_TRUE(vg_standalone.registry().config().vision_telemetry_capture);
+        EXPECT_TRUE(vg_standalone.registry().telemetry_observer().is_enabled());
+        EXPECT_TRUE(vg_standalone.registry().config().inference_ep == InferenceEp::Cpu);
     }
 }
 

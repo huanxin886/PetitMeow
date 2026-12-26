@@ -89,7 +89,7 @@ class ModelHotfixUpdateServiceTest {
             val piRoot = File(baseDir, "pi").apply { mkdirs() }
 
             val bundledFish = validOnnxBytes("fish-bundled-v1")
-            val hotfixReticle = validOnnxBytes("reticle-hotfix-v2")
+            val hotfixBeach = validOnnxBytes("beach-hotfix-v2")
             val remoteChopV2 = validOnnxBytes("chop-remote-v2")
             val remoteOcrFuture = validOnnxBytes("ocr-future-abi")
 
@@ -101,10 +101,10 @@ class ModelHotfixUpdateServiceTest {
                 parentFile!!.mkdirs()
                 writeBytes(validOnnxBytes("chop-bundled-old"))
             }
-            val reticleTmp = File(baseDir, "reticle.onnx").apply { writeBytes(hotfixReticle) }
+            val beachTmp = File(baseDir, "beach.onnx").apply { writeBytes(hotfixBeach) }
             ModelHotfixManager.installSingleModelFile(
-                sourceFile = reticleTmp,
-                relativePath = "model/coastal/reticle_cls_int8.onnx",
+                sourceFile = beachTmp,
+                relativePath = "model/coastal/beach_seg_int8.onnx",
                 baseDir = baseDir,
             )
 
@@ -126,14 +126,14 @@ class ModelHotfixUpdateServiceTest {
                         minAgentAbiRev = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV,
                     ),
                     ModelPackManifestEntry(
-                        id = "reticle_cls_int8",
-                        role = "reticle_classifier_int8",
+                        id = "beach_seg_int8",
+                        role = "beach_shoal_segmenter_int8",
                         group = "fishing",
-                        path = "model/coastal/reticle_cls_int8.onnx",
+                        path = "model/coastal/beach_seg_int8.onnx",
                         precision = "int8",
                         version = "0.3.12",
-                        size = hotfixReticle.size.toLong(),
-                        sha256 = sha256Hex(hotfixReticle),
+                        size = hotfixBeach.size.toLong(),
+                        sha256 = sha256Hex(hotfixBeach),
                         minAgentAbiRev = BuildConfig.PETIT_AGENT_ABI_LAYOUT_REV,
                     ),
                     ModelPackManifestEntry(
@@ -207,8 +207,8 @@ class ModelHotfixUpdateServiceTest {
             assertEquals(ModelUpdateStatus.UP_TO_DATE, byId.getValue("fish_det_int8").status)
             assertEquals(ModelLocalSource.BUNDLED, byId.getValue("fish_det_int8").localSource)
 
-            assertEquals(ModelUpdateStatus.UP_TO_DATE, byId.getValue("reticle_cls_int8").status)
-            assertEquals(ModelLocalSource.MODEL_HOTFIX, byId.getValue("reticle_cls_int8").localSource)
+            assertEquals(ModelUpdateStatus.UP_TO_DATE, byId.getValue("beach_seg_int8").status)
+            assertEquals(ModelLocalSource.MODEL_HOTFIX, byId.getValue("beach_seg_int8").localSource)
 
             val chop = byId.getValue("chop_tile_seg_int8")
             assertEquals(ModelUpdateStatus.UPDATE_AVAILABLE, chop.status)
@@ -277,7 +277,7 @@ class ModelHotfixUpdateServiceTest {
             val groupZipSha = sha256Hex(groupZipBytes)
             val groupUrl = "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-model-pack-woodcutting-v0.3.12.zip"
             val directGoodUrl = "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-model-fish_det_int8-v0.3.12.onnx"
-            val directBadUrl = "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-model-reticle_cls_int8-v0.3.12.onnx"
+            val directBadUrl = "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-model-beach_seg_int8-v0.3.12.onnx"
 
             val groupDownloadCount = AtomicInteger(0)
             val okHttp = OkHttpClient.Builder()
@@ -376,10 +376,10 @@ class ModelHotfixUpdateServiceTest {
                     groupPackSha256 = groupZipSha,
                 ),
                 RemoteModelUpdateItem(
-                    id = "reticle_cls_int8",
-                    role = "reticle_classifier_int8",
+                    id = "beach_seg_int8",
+                    role = "beach_shoal_segmenter_int8",
                     group = ModelHotfixGroup.FISHING,
-                    relativePath = "model/coastal/reticle_cls_int8.onnx",
+                    relativePath = "model/coastal/beach_seg_int8.onnx",
                     precision = "int8",
                     version = "0.3.12",
                     sizeBytes = directBadBytes.size.toLong(),
@@ -407,7 +407,7 @@ class ModelHotfixUpdateServiceTest {
             assertEquals(1, batchRefreshCount.get())
             assertEquals(setOf("chop_tile_seg_int8", "chop_viewgen_seg_int8"), batchReport.succeeded.map { it.id }.toSet())
             assertEquals(1, batchReport.failed.size)
-            assertEquals("reticle_cls_int8", batchReport.failed.single().modelId)
+            assertEquals("beach_seg_int8", batchReport.failed.single().modelId)
             assertEquals(ModelHotfixRejectionCode.INVALID_ONNX_HEADER, batchReport.failed.single().code)
 
             assertEquals(
@@ -416,14 +416,14 @@ class ModelHotfixUpdateServiceTest {
                     ModelBatchProgress(0, 3, "chop_tile_seg_int8", ModelBatchPhase.INSTALLING),
                     ModelBatchProgress(1, 3, "chop_tile_seg_int8", ModelBatchPhase.DONE),
                     ModelBatchProgress(2, 3, "chop_viewgen_seg_int8", ModelBatchPhase.DONE),
-                    ModelBatchProgress(2, 3, "reticle_cls_int8", ModelBatchPhase.DOWNLOADING),
-                    ModelBatchProgress(3, 3, "reticle_cls_int8", ModelBatchPhase.FAILED),
+                    ModelBatchProgress(2, 3, "beach_seg_int8", ModelBatchPhase.DOWNLOADING),
+                    ModelBatchProgress(3, 3, "beach_seg_int8", ModelBatchPhase.FAILED),
                 ),
                 progressLog,
             )
             assertTrue(File(baseDir, "pi/model-hotfix/model/tree/chop_tile_seg_int8.onnx").isFile)
             assertTrue(File(baseDir, "pi/model-hotfix/model/tree/chop_viewgen_seg_int8.onnx").isFile)
-            assertFalse(File(baseDir, "pi/model-hotfix/model/coastal/reticle_cls_int8.onnx").exists())
+            assertFalse(File(baseDir, "pi/model-hotfix/model/coastal/beach_seg_int8.onnx").exists())
             assertTrue("Temporary downloaded files must be cleaned up", cacheDir.listFiles().orEmpty().isEmpty())
         }
 
@@ -438,7 +438,7 @@ class ModelHotfixUpdateServiceTest {
             val tileDirectUrl = "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-model-chop_tile_seg_int8-v0.3.12.onnx"
             val fishDirectUrl = "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-model-fish_det_int8-v0.3.12.onnx"
             val sharedGroupZipUrl = "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-model-pack-woodcutting-v0.3.12.zip"
-            val cancelUrl = "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-model-reticle_cls_int8-v0.3.12.onnx"
+            val cancelUrl = "https://github.com/huanxin886/PetitMeow/releases/download/v0.3.12/petitmeow-model-beach_seg_int8-v0.3.12.onnx"
 
             // 1. 验证 INCOMPATIBLE_ABI 不污染 packUrlCounts：同组 1 个兼容（有直链）+ 1 个不兼容共享同组 zip -> 走直链不下载整组 zip
             val groupDownloads = AtomicInteger(0)
@@ -573,10 +573,10 @@ class ModelHotfixUpdateServiceTest {
                                 directDownloadUrl = fishDirectUrl,
                             ),
                             RemoteModelUpdateItem(
-                                id = "reticle_cls_int8",
-                                role = "reticle_classifier_int8",
+                                id = "beach_seg_int8",
+                                role = "beach_shoal_segmenter_int8",
                                 group = ModelHotfixGroup.FISHING,
-                                relativePath = "model/coastal/reticle_cls_int8.onnx",
+                                relativePath = "model/coastal/beach_seg_int8.onnx",
                                 precision = "int8",
                                 version = "0.3.12",
                                 sizeBytes = fishBytes.size.toLong(),
@@ -593,7 +593,7 @@ class ModelHotfixUpdateServiceTest {
                         downloadCacheDir = cacheDir,
                         onItemProgress = { prog ->
                             cancelProgress += prog
-                            if (prog.modelId == "reticle_cls_int8" && prog.phase == ModelBatchPhase.DOWNLOADING) {
+                            if (prog.modelId == "beach_seg_int8" && prog.phase == ModelBatchPhase.DOWNLOADING) {
                                 batchJob?.cancel(CancellationException("user cancelled second model"))
                             }
                         },
@@ -617,7 +617,7 @@ class ModelHotfixUpdateServiceTest {
                 listOf(
                     ModelBatchProgress(0, 2, "fish_det_int8", ModelBatchPhase.DOWNLOADING),
                     ModelBatchProgress(1, 2, "fish_det_int8", ModelBatchPhase.DONE),
-                    ModelBatchProgress(1, 2, "reticle_cls_int8", ModelBatchPhase.DOWNLOADING),
+                    ModelBatchProgress(1, 2, "beach_seg_int8", ModelBatchPhase.DOWNLOADING),
                 ),
                 cancelProgress,
             )

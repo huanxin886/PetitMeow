@@ -83,6 +83,7 @@ class SettingsViewModelInferenceTest {
             ProjectState.Ready(projectDef(), emptyList()),
         ),
         locked: () -> Boolean = { false },
+        isArm64: () -> Boolean = { true },
     ): SettingsViewModel {
         val cap = CpuTopologyProbe.maxAllowedThreads(realCores)
         settings.maxAllowedInferenceThreads = cap
@@ -103,6 +104,7 @@ class SettingsViewModelInferenceTest {
             modelVariantsScanner = { ModelVariantScanner.scanAll(piRoot) },
             isConfigurationLocked = locked,
             ioDispatcher = dispatcher,
+            isArm64Device = isArm64,
         )
     }
 
@@ -244,12 +246,11 @@ class SettingsViewModelInferenceTest {
     }
 
     @Test
-    fun `all 9 models with fp32 and int8 variants expose switches and persist precision changes`() = runTest {
-        val piRoot = temp.newFolder("pi_all_9_vm")
+    fun `all 8 disk models with fp32 and int8 variants expose switches while built-in reticle_cls stays ready without disk onnx`() = runTest {
+        val piRoot = temp.newFolder("pi_all_8_vm")
         val pairs = listOf(
             "resource/model/coastal/coastal_seg",
             "resource/model/detect/fishing/fish_det",
-            "resource/model/coastal/reticle_cls",
             "resource/model/inland/inland_seg",
             "resource/model/coastal/beach_seg",
             "resource/model/detect/beachcombing/beachcombing_det",
@@ -269,38 +270,48 @@ class SettingsViewModelInferenceTest {
 
         val initial = vm.uiState.value.inferenceSettings.models
         assertEquals(10, initial.size)
-        val classic = initial.filter { !it.mobileExpOnly }
-        assertEquals(9, classic.size)
+        val classic = initial.filter { !it.mobileExpOnly && !it.builtInNative }
+        assertEquals(8, classic.size)
         assertTrue(classic.all { it.isInstalled && it.isSwitchable && it.shouldDisplay })
         assertTrue(classic.all { it.availablePrecisions == listOf(ModelPrecision.FP32, ModelPrecision.INT8) })
 
-        for (modelId in listOf(
+        val reticle = initial.first { it.modelId == AiModelIds.RETICLE_CLS }
+        assertTrue(reticle.builtInNative)
+        assertTrue("Built-in reticle_cls must be installed with zero disk files", reticle.isInstalled)
+        assertFalse("Built-in reticle_cls must not be switchable", reticle.isSwitchable)
+        assertTrue(reticle.shouldDisplay)
+
+        // Built-in reticle_cls rejects classic precision writes
+        vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.RETICLE_CLS, ModelPrecision.INT8))
+
+        val diskClassicIds = listOf(
             AiModelIds.COASTAL_SEG,
             AiModelIds.FISH_DET,
-            AiModelIds.RETICLE_CLS,
             AiModelIds.INLAND_SEG,
             AiModelIds.BEACH_SEG,
             AiModelIds.BEACHCOMBING_DET,
             AiModelIds.BEACHCOMBING_DET_CROP,
             AiModelIds.CHOP_TILE_SEG,
             AiModelIds.CHOP_VIEWGEN_SEG,
-        )) {
+        )
+        for (modelId in diskClassicIds) {
             vm.onIntent(SettingsIntent.SetModelPrecision(modelId, ModelPrecision.INT8))
         }
         advanceUntilIdle()
 
         val updated = vm.uiState.value.inferenceSettings.models.associateBy { it.modelId }
         val snap = settings.aiModelPrecisionsSnapshot()
-        assertEquals(9, snap.size)
-        for ((modelId, pref) in snap) {
-            assertEquals("$modelId persisted precision", ModelPrecision.INT8, pref)
+        assertEquals(ModelPrecision.AUTO, settings.aiPrecisionReticleCls.value)
+        for (modelId in diskClassicIds) {
+            assertEquals("$modelId persisted precision", ModelPrecision.INT8, snap.getValue(modelId))
             assertEquals("$modelId effective precision", ModelPrecision.INT8, updated.getValue(modelId).effectivePrecision)
         }
         assertEquals(ModelPrecision.INT8, settings.aiPrecisionChopTileSeg.value)
         assertEquals(ModelPrecision.INT8, settings.aiPrecisionChopViewgenSeg.value)
 
         val envMap = ModelVariantScanner.resolveEffectiveEnvMap(piRoot, snap)
-        assertEquals(9, envMap.size)
+        assertEquals(8, envMap.size)
+        assertFalse(AiModelIds.RETICLE_CLS in envMap)
         assertTrue(envMap.values.all { it == "int8" })
 
         collectJob.cancel()
@@ -400,9 +411,14 @@ class SettingsViewModelInferenceTest {
         assertEquals(MobileExpOverrideMode.ALWAYS_ACTIVE, backpack.mobileExpOverrideMode)
         assertEquals(MobileExpRuntimeKind.NCNN, backpack.mobileExpRuntime)
 
-        // 未被极速接管的经典模型保持可切换
-        assertTrue(onById.getValue(AiModelIds.RETICLE_CLS).isSwitchable)
-        assertEquals(MobileExpOverrideMode.NONE, onById.getValue(AiModelIds.RETICLE_CLS).mobileExpOverrideMode)
+        // 未被极速接管的经典模型保持可切换；纯 C++ 内嵌 reticle_cls 恒就绪且不可切换
+        assertTrue(onById.getValue(AiModelIds.CHOP_TILE_SEG).isSwitchable)
+        assertEquals(MobileExpOverrideMode.NONE, onById.getValue(AiModelIds.CHOP_TILE_SEG).mobileExpOverrideMode)
+        val reticleOn = onById.getValue(AiModelIds.RETICLE_CLS)
+        assertTrue(reticleOn.builtInNative)
+        assertTrue(reticleOn.isInstalled)
+        assertFalse(reticleOn.isSwitchable)
+        assertEquals(MobileExpOverrideMode.NONE, reticleOn.mobileExpOverrideMode)
 
         // 被极速接管的模型及 backpack_item 拒绝经典精度写入
         vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.COASTAL_SEG, ModelPrecision.FP32))
@@ -457,6 +473,41 @@ class SettingsViewModelInferenceTest {
         val backpackOffAuto = vm.uiState.value.inferenceSettings.models.first { it.modelId == AiModelIds.BACKPACK_ITEM }
         assertEquals(MobileExpOverrideMode.ALWAYS_ACTIVE, backpackOffAuto.mobileExpOverrideMode)
         assertEquals(MobileExpRuntimeKind.NCNN, backpackOffAuto.mobileExpRuntime)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `x86_64 emulator exposes ORT_INT8 under AUTO and NCNN under explicit NCNN mode`() = runTest {
+        val piRoot = temp.newFolder("pi_mobile_exp_x86_64")
+        for (stem in listOf("coastal_unified_seg", "fish_det_mobile", "inland_seg_lite", "backpack_item")) {
+            writeModel(File(piRoot, "resource/model/mobile_exp/$stem.ncnn.param"))
+            writeModel(File(piRoot, "resource/model/mobile_exp/$stem.ncnn.bin"))
+            writeModel(File(piRoot, "resource/model/mobile_exp/${stem}_int8.onnx"))
+        }
+        writeModel(File(piRoot, "resource/model/mobile_exp/backpack_item_bank.bin"))
+
+        val settings = FakeAppSettingsGateway()
+        val vm = buildVm(piRoot = piRoot, realCores = 8, settings = settings, isArm64 = { false })
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.onIntent(SettingsIntent.SetExperimentalMobileModels(true))
+        advanceUntilIdle()
+
+        val autoInf = vm.uiState.value.inferenceSettings
+        assertFalse(autoInf.isArm64)
+        val autoById = autoInf.models.associateBy { it.modelId }
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, autoById.getValue(AiModelIds.COASTAL_SEG).mobileExpRuntime)
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, autoById.getValue(AiModelIds.BEACH_SEG).mobileExpRuntime)
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, autoById.getValue(AiModelIds.BACKPACK_ITEM).mobileExpRuntime)
+
+        // 显式切至 NCNN 后，x86_64 模拟器同样如实展示 NCNN
+        vm.onIntent(SettingsIntent.SetInferenceEp(InferenceEp.NCNN))
+        advanceUntilIdle()
+        val ncnnById = vm.uiState.value.inferenceSettings.models.associateBy { it.modelId }
+        assertEquals(MobileExpRuntimeKind.NCNN, ncnnById.getValue(AiModelIds.COASTAL_SEG).mobileExpRuntime)
+        assertEquals(MobileExpRuntimeKind.NCNN, ncnnById.getValue(AiModelIds.BACKPACK_ITEM).mobileExpRuntime)
 
         collectJob.cancel()
     }

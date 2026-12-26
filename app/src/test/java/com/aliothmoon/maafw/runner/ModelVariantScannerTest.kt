@@ -23,7 +23,6 @@ class ModelVariantScannerTest {
     fun `default single-precision resource pack exposes only fp32 without fake switches`() {
         val piRoot = temp.newFolder("pi_default")
         writeModel(File(piRoot, "resource/model/coastal/coastal_seg.onnx"))
-        writeModel(File(piRoot, "resource/model/coastal/reticle_cls.onnx"))
         writeModel(File(piRoot, "resource/model/detect/fishing/fish_det.onnx"))
         writeModel(File(piRoot, "resource/model/inland/inland_seg.onnx"))
         writeModel(File(piRoot, "resource/model/coastal/beach_seg.onnx"))
@@ -37,7 +36,6 @@ class ModelVariantScannerTest {
         for (id in listOf(
             AiModelIds.COASTAL_SEG,
             AiModelIds.FISH_DET,
-            AiModelIds.RETICLE_CLS,
             AiModelIds.INLAND_SEG,
             AiModelIds.BEACH_SEG,
             AiModelIds.BEACHCOMBING_DET,
@@ -50,6 +48,12 @@ class ModelVariantScannerTest {
             assertFalse("$id must not expose switch with single precision", item.isSwitchable)
             assertEquals(listOf(ModelPrecision.FP32), item.availablePrecisions)
         }
+        val reticle = scanned.getValue(AiModelIds.RETICLE_CLS)
+        assertTrue("reticle_cls must be built-in pure C++", reticle.spec.builtInNative)
+        assertTrue("reticle_cls must stay installed with zero on-disk onnx files", reticle.isInstalled)
+        assertFalse("reticle_cls must not expose precision switch", reticle.isSwitchable)
+        assertTrue(reticle.availablePrecisions.isEmpty())
+
         val backpack = scanned.getValue(AiModelIds.BACKPACK_ITEM)
         assertTrue(backpack.spec.mobileExpOnly)
         assertFalse("backpack_item without mobile_exp assets must be absent", backpack.isInstalled)
@@ -57,12 +61,11 @@ class ModelVariantScannerTest {
     }
 
     @Test
-    fun `bundled all 9 models with fp32 and int8 variants are discoverable and switchable`() {
-        val piRoot = temp.newFolder("pi_all_9_dual")
+    fun `bundled all 8 disk models with fp32 and int8 variants are discoverable and switchable while reticle_cls stays built-in`() {
+        val piRoot = temp.newFolder("pi_all_8_dual")
         val pairs = listOf(
             "resource/model/coastal/coastal_seg",
             "resource/model/detect/fishing/fish_det",
-            "resource/model/coastal/reticle_cls",
             "resource/model/inland/inland_seg_v7",
             "resource/model/coastal/beach_seg",
             "resource/model/detect/beachcombing/beachcombing_det",
@@ -77,8 +80,8 @@ class ModelVariantScannerTest {
 
         val scanned = ModelVariantScanner.scanAll(piRoot)
         assertEquals(10, scanned.size)
-        val classic = scanned.filter { !it.spec.mobileExpOnly }
-        assertEquals(9, classic.size)
+        val classic = scanned.filter { !it.spec.mobileExpOnly && !it.spec.builtInNative }
+        assertEquals(8, classic.size)
         for (item in classic) {
             assertTrue("${item.spec.modelId} should be installed", item.isInstalled)
             assertTrue("${item.spec.modelId} should be switchable", item.isSwitchable)
@@ -86,6 +89,10 @@ class ModelVariantScannerTest {
             assertEquals("${item.spec.stem}.onnx", item.availableFiles[ModelPrecision.FP32])
             assertEquals("${item.spec.stem}_int8.onnx", item.availableFiles[ModelPrecision.INT8])
         }
+        val reticle = scanned.first { it.spec.modelId == AiModelIds.RETICLE_CLS }
+        assertTrue(reticle.spec.builtInNative)
+        assertTrue(reticle.isInstalled)
+        assertFalse(reticle.isSwitchable)
 
         // 同时验证兼容旧 beachcombing 目录扫描
         val legacyRoot = temp.newFolder("pi_legacy_beachcombing")
@@ -182,7 +189,7 @@ class ModelVariantScannerTest {
         val scanned = ModelVariantScanner.scanAll(repoResourceDir)
         assertEquals(10, scanned.size)
         val byId = scanned.associateBy { it.spec.modelId }
-        for (item in scanned.filter { !it.spec.mobileExpOnly }) {
+        for (item in scanned.filter { !it.spec.mobileExpOnly && !it.spec.builtInNative }) {
             assertTrue("${item.spec.modelId} should be installed in repo resource", item.isInstalled)
             assertTrue("${item.spec.modelId} should be switchable in repo resource", item.isSwitchable)
             assertEquals(
@@ -191,6 +198,10 @@ class ModelVariantScannerTest {
                 item.availablePrecisions,
             )
         }
+        val reticle = byId.getValue(AiModelIds.RETICLE_CLS)
+        assertTrue(reticle.spec.builtInNative)
+        assertTrue(reticle.isInstalled)
+        assertFalse(reticle.isSwitchable)
         for (id in listOf(
             AiModelIds.COASTAL_SEG,
             AiModelIds.FISH_DET,
@@ -199,8 +210,10 @@ class ModelVariantScannerTest {
         )) {
             val mobileExp = byId.getValue(id).mobileExp
             assertTrue("$id mobile_exp should be available in repo resource", mobileExp?.isAvailable == true)
-            assertEquals(MobileExpRuntimeKind.NCNN, mobileExp?.resolveRuntime(InferenceEp.AUTO))
-            assertEquals(MobileExpRuntimeKind.ORT_INT8, mobileExp?.resolveRuntime(InferenceEp.CPU))
+            assertEquals(MobileExpRuntimeKind.NCNN, mobileExp?.resolveRuntime(InferenceEp.AUTO, isArm64 = true))
+            assertEquals(MobileExpRuntimeKind.ORT_INT8, mobileExp?.resolveRuntime(InferenceEp.AUTO, isArm64 = false))
+            assertEquals(MobileExpRuntimeKind.NCNN, mobileExp?.resolveRuntime(InferenceEp.NCNN, isArm64 = false))
+            assertEquals(MobileExpRuntimeKind.ORT_INT8, mobileExp?.resolveRuntime(InferenceEp.CPU, isArm64 = true))
         }
         val backpack = byId.getValue(AiModelIds.BACKPACK_ITEM)
         assertTrue(backpack.isInstalled)
@@ -212,7 +225,6 @@ class ModelVariantScannerTest {
         val piRoot = temp.newFolder("pi_int8_only")
         val int8RelPaths = listOf(
             "resource/model/coastal/coastal_seg_int8.onnx",
-            "resource/model/coastal/reticle_cls_int8.onnx",
             "resource/model/detect/fishing/fish_det_int8.onnx",
             "resource/model/inland/inland_seg_int8.onnx",
             "resource/model/coastal/beach_seg_int8.onnx",
@@ -227,7 +239,7 @@ class ModelVariantScannerTest {
 
         val scanned = ModelVariantScanner.scanAll(piRoot)
         assertEquals(10, scanned.size)
-        for (item in scanned.filter { !it.spec.mobileExpOnly }) {
+        for (item in scanned.filter { !it.spec.mobileExpOnly && !it.spec.builtInNative }) {
             assertTrue("${item.spec.modelId} should be installed", item.isInstalled)
             assertFalse("${item.spec.modelId} must not expose switch with single int8 precision", item.isSwitchable)
             assertEquals(listOf(ModelPrecision.INT8), item.availablePrecisions)
@@ -243,7 +255,8 @@ class ModelVariantScannerTest {
         }
 
         val envAuto = ModelVariantScanner.resolveEffectiveEnvMap(piRoot, emptyMap())
-        assertEquals(9, envAuto.size)
+        assertEquals(8, envAuto.size)
+        assertFalse("Built-in reticle_cls must stay out of env precision map", AiModelIds.RETICLE_CLS in envAuto)
         assertTrue(envAuto.values.all { it == "int8" })
 
         // 用户按需导入高精度 FP32 扩展包至 overrides/model/ 后：变为可切换，AUTO 默认仍优先 INT8，显式 FP32 则生效 FP32
@@ -353,5 +366,39 @@ class ModelVariantScannerTest {
         val inlandNcnnOnly = ModelVariantScanner.scanModel(piRoot, ModelVariantScanner.specFor(AiModelIds.INLAND_SEG)!!)
         assertEquals(MobileExpRuntimeKind.NCNN, inlandNcnnOnly.mobileExp?.resolveRuntime(InferenceEp.AUTO))
         assertNull(inlandNcnnOnly.mobileExp?.resolveRuntime(InferenceEp.CPU))
+    }
+
+    @Test
+    fun `resolveRuntime aligns x86_64 AUTO to ORT_INT8, ARM64 AUTO to NCNN, and explicit NCNN across all ABIs`() {
+        assertTrue(ModelVariantScanner.isArm64Abi(listOf("arm64-v8a", "armeabi-v7a")))
+        assertTrue(ModelVariantScanner.isArm64Abi(emptyList()))
+        assertFalse(ModelVariantScanner.isArm64Abi(listOf("x86_64", "x86")))
+        assertFalse(
+            "x86_64 emulator with ARM translation layer must still be classified as non-ARM64",
+            ModelVariantScanner.isArm64Abi(listOf("x86_64", "arm64-v8a", "x86")),
+        )
+
+        val dualVariant = ScannedMobileExpVariant(
+            stem = "coastal_unified_seg",
+            ncnnParamFile = "coastal_unified_seg.ncnn.param",
+            onnxFiles = mapOf(
+                ModelPrecision.INT8 to "coastal_unified_seg_int8.onnx",
+                ModelPrecision.FP32 to "coastal_unified_seg.onnx",
+            ),
+        )
+        // ARM64 真机：AUTO 优先 NCNN，NCNN 走 NCNN，CPU 走 ORT_INT8
+        assertEquals(MobileExpRuntimeKind.NCNN, dualVariant.resolveRuntime(InferenceEp.AUTO, isArm64 = true))
+        assertEquals(MobileExpRuntimeKind.NCNN, dualVariant.resolveRuntime(InferenceEp.NCNN, isArm64 = true))
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, dualVariant.resolveRuntime(InferenceEp.CPU, isArm64 = true))
+
+        // x86_64 模拟器：AUTO 优先 ORT_INT8，显式 NCNN 仍走 NCNN，CPU 走 ORT_INT8
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, dualVariant.resolveRuntime(InferenceEp.AUTO, isArm64 = false))
+        assertEquals(MobileExpRuntimeKind.NCNN, dualVariant.resolveRuntime(InferenceEp.NCNN, isArm64 = false))
+        assertEquals(MobileExpRuntimeKind.ORT_INT8, dualVariant.resolveRuntime(InferenceEp.CPU, isArm64 = false))
+
+        // x86_64 仅有 FP32 ONNX + NCNN 时，AUTO 优先 ORT_FP32，显式 NCNN 仍走 NCNN
+        val fp32OnlyOnnx = dualVariant.copy(onnxFiles = mapOf(ModelPrecision.FP32 to "coastal_unified_seg.onnx"))
+        assertEquals(MobileExpRuntimeKind.ORT_FP32, fp32OnlyOnnx.resolveRuntime(InferenceEp.AUTO, isArm64 = false))
+        assertEquals(MobileExpRuntimeKind.NCNN, fp32OnlyOnnx.resolveRuntime(InferenceEp.NCNN, isArm64 = false))
     }
 }

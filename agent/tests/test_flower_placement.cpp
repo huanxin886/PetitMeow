@@ -21,6 +21,7 @@
 #include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/perception/onnx/backpack_item_recognizer.hpp"
+#include "petit/perception/onnx/vision_telemetry_observer.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
@@ -999,7 +1000,19 @@ void test_flower_vision_neural_fast_path_parity_and_fallback() {
     CHECK(vision.identify_tile(real_tile_0) == std::optional<int>(0));
     CHECK(hook_calls == calls_before_low_cos + 1);
 
-    // 5c. 高余弦但 margin 不足 Uncertain（落在 class 4 与 class 5 之间，margin < 0.030）-> 回退 icons.npy 返回 0
+    // 5c. 高余弦但 margin 不足 Uncertain（落在 class 4 与 class 5 之间，margin < 0.030）-> 回退 icons.npy 返回 0，
+    //     并在开启视觉遥测时经 observe_external_bank_match 上报 flower_uncertain。
+    petit::perception::onnx::VisionTelemetryObserver flower_telem;
+    double flower_now_s = 50.0;
+    std::vector<std::string> flower_shots;
+    flower_telem.set_clock(
+        [](void* ctx) noexcept -> double { return *static_cast<const double*>(ctx); },
+        &flower_now_s);
+    flower_telem.set_emitter(
+        petit::common::ProtocolEmitter([&](std::string_view line) { flower_shots.emplace_back(line); }));
+    flower_telem.set_enabled(true);
+    rec.set_telemetry_observer(&flower_telem);
+
     hook_emb.fill(0.0f);
     const auto p4 = make_flower_test_proto(4);
     const auto p5 = make_flower_test_proto(5);
@@ -1014,6 +1027,14 @@ void test_flower_vision_neural_fast_path_parity_and_fallback() {
     CHECK(m_tight.top1_cos >= 0.90f && m_tight.margin < 0.030f);
     CHECK(m_tight.confidence == petit::BackpackMatchConfidence::Uncertain);
     CHECK(vision.identify_tile(real_tile_0) == std::optional<int>(0));
+    CHECK(flower_shots.size() == 1u);
+    if (flower_shots.size() == 1u) {
+        CHECK(flower_shots[0].find("\"event\":\"backpack\"") != std::string::npos);
+        CHECK(flower_shots[0].find("\"stage\":\"flower_uncertain\"") != std::string::npos);
+        CHECK(flower_shots[0].find("model:flower_dock_bank|var:mobile_exp|reason:hard") != std::string::npos);
+        CHECK(flower_shots[0].find("\"sub_source\":\"flower_dock_bank\"") != std::string::npos);
+    }
+    rec.set_telemetry_observer(nullptr);
 
     // 5d. 连续 3 次推理失败 -> 每次回退 icons.npy 返回 idx=1，并触发会话熔断；第 4 次零推理调用仍走 icons.npy
     const petit::Image real_tile_1 = render_flower_card80_from_icon(*icons, 1);

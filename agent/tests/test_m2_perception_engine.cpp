@@ -384,24 +384,24 @@ PETIT_TEST(M2ModelRegistryLazyLoadIdleEvictionAndFramePerceptionSharing) {
     EXPECT_TRUE(reg.is_loaded(ModelId::InlandSeg));
     EXPECT_TRUE(reg.is_loaded(ModelId::ChopTileSeg));
 
-    // 验证重载失败不破坏既有会话，以及 run_float_into_result 零拷贝预分配缓冲地址复用。
-    const fs::path reticle_path = repo_res / "model/coastal/reticle_cls.onnx";
+    // 验证重载失败不破坏既有会话，以及 run_float_into_result 零拷贝预分配缓冲地址复用（以真实读盘模型 coastal_seg 验证）。
+    const fs::path coastal_path = repo_res / "model/coastal/coastal_seg.onnx";
     OrtSession s;
-    EXPECT_TRUE(s.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+    EXPECT_TRUE(s.load_result(coastal_path, 2, InferenceEp::Auto).ok());
     const auto bad_reload = s.load_result(repo_res / "model/coastal/does_not_exist_m2.onnx", 2, InferenceEp::Auto);
     EXPECT_FALSE(bad_reload.ok());
     EXPECT_TRUE(s.loaded());
 
-    const std::vector<float> inp(3u * 96u * 96u, 0.5f);
+    const std::vector<float> inp(3u * 192u * 320u, 0.5f);
     std::vector<float> out_buf;
     std::vector<int64_t> out_shape;
-    EXPECT_TRUE(s.run_float_into_result("input", inp.data(), {1, 3, 96, 96}, "logits", out_buf, out_shape).ok());
-    EXPECT_EQ(out_buf.size(), std::size_t{4});
+    EXPECT_TRUE(s.run_float_into_result("images", inp.data(), {1, 3, 192, 320}, "logits", out_buf, out_shape).ok());
+    EXPECT_EQ(out_buf.size(), std::size_t{3u * 192u * 320u});
     const std::vector<float> first_vals = out_buf;
     const float* stable_ptr = out_buf.data();
-    EXPECT_TRUE(s.run_float_into_result("input", inp.data(), {1, 3, 96, 96}, "logits", out_buf, out_shape).ok());
+    EXPECT_TRUE(s.run_float_into_result("images", inp.data(), {1, 3, 192, 320}, "logits", out_buf, out_shape).ok());
     EXPECT_EQ(out_buf.data(), stable_ptr);
-    for (std::size_t i = 0; i < 4u; ++i) {
+    for (std::size_t i = 0; i < 64u; ++i) {
         EXPECT_NEAR(out_buf[i], first_vals[i], 1e-6);
     }
 }
@@ -431,6 +431,9 @@ PETIT_TEST(M2ReticleClsLazyThreadCap) {
         cfg_8c.inference_ep = InferenceEp::Auto;
         reg_8c.configure(empty_res, cfg_8c);
         reg_8c.prepare_for_action("PetitFixedFishing", 10.0);
+        EXPECT_TRUE(reg_8c.is_loaded(ModelId::ReticleCls));
+        EXPECT_EQ(reg_8c.status(ModelId::ReticleCls).active_ep, ActiveExecutionProvider::BuiltinTiny);
+        EXPECT_EQ(reg_8c.status(ModelId::ReticleCls).filename, std::string("builtin_reticle_tiny"));
         EXPECT_EQ(reg_8c.status(ModelId::ReticleCls).intra_threads, 2);
         EXPECT_EQ(reg_8c.status(ModelId::FishDet).intra_threads, 4);
 
@@ -638,9 +641,9 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
         }
     } env_restore;
 
-    const fs::path reticle_path = repo_res / "model/coastal/reticle_cls.onnx";
+    const fs::path coastal_path = repo_res / "model/coastal/coastal_seg.onnx";
     OrtSession s1;
-    EXPECT_TRUE(s1.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+    EXPECT_TRUE(s1.load_result(coastal_path, 2, InferenceEp::Auto).ok());
     EXPECT_EQ(s1.active_ep(), ActiveExecutionProvider::Cpu);
     EXPECT_FALSE(s1.using_xnnpack());
     EXPECT_FALSE(s1.loaded_from_opt_cache());
@@ -661,24 +664,24 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     const auto mtime_after_s1 = fs::last_write_time(created_cache);
 
     OrtSession s2;
-    EXPECT_TRUE(s2.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+    EXPECT_TRUE(s2.load_result(coastal_path, 2, InferenceEp::Auto).ok());
     // 第二次加载必须直接命中现有缓存（不重建覆写），并严格以 ORT_DISABLE_ALL 跳过重复图优化。
     EXPECT_TRUE(s2.loaded_from_opt_cache());
     EXPECT_EQ(s2.graph_optimization_level(), ort_graph_opt_level_for_mode(OrtCacheLoadMode::LoadPreOptimizedCache));
     EXPECT_EQ(fs::last_write_time(created_cache), mtime_after_s1);
-    const std::vector<float> inp(3u * 96u * 96u, 0.25f);
+    const std::vector<float> inp(3u * 192u * 320u, 0.25f);
     std::vector<float> out1, out2;
     std::vector<int64_t> sh1, sh2;
-    EXPECT_TRUE(s1.run_float_into_result("input", inp.data(), {1, 3, 96, 96}, "logits", out1, sh1).ok());
-    EXPECT_TRUE(s2.run_float_into_result("input", inp.data(), {1, 3, 96, 96}, "logits", out2, sh2).ok());
+    EXPECT_TRUE(s1.run_float_into_result("images", inp.data(), {1, 3, 192, 320}, "logits", out1, sh1).ok());
+    EXPECT_TRUE(s2.run_float_into_result("images", inp.data(), {1, 3, 192, 320}, "logits", out2, sh2).ok());
     EXPECT_EQ(out1.size(), out2.size());
-    for (std::size_t i = 0; i < out1.size(); ++i) {
+    for (std::size_t i = 0; i < std::min<std::size_t>(out1.size(), 1024u); ++i) {
         EXPECT_NEAR(out1[i], out2[i], 1e-5);
     }
 
     // 同大小模型仅修改中间字节（落在首尾 64KiB 之外）：全文件指纹必须失效并生成新缓存文件。
-    const fs::path mid_model = tmp_dir / "reticle_mid_mutated.onnx";
-    fs::copy_file(reticle_path, mid_model, fs::copy_options::overwrite_existing);
+    const fs::path mid_model = tmp_dir / "coastal_mid_mutated.onnx";
+    fs::copy_file(coastal_path, mid_model, fs::copy_options::overwrite_existing);
     {
         OrtSession sm1;
         EXPECT_TRUE(sm1.load_result(mid_model, 2, InferenceEp::Auto).ok());
@@ -702,7 +705,7 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     std::size_t mid_cache_files = 0;
     for (const auto& entry : fs::directory_iterator(cache_dir)) {
         const std::string fname = entry.path().filename().string();
-        if (fname.rfind("reticle_mid_mutated_", 0) == 0 &&
+        if (fname.rfind("coastal_mid_mutated_", 0) == 0 &&
             fname.size() >= 9u && fname.compare(fname.size() - 9u, 9u, ".opt.onnx") == 0) {
             ++mid_cache_files;
         }
@@ -716,12 +719,12 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
         corrupt.write(junk, sizeof(junk));
     }
     OrtSession s3;
-    EXPECT_TRUE(s3.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+    EXPECT_TRUE(s3.load_result(coastal_path, 2, InferenceEp::Auto).ok());
     EXPECT_FALSE(s3.loaded_from_opt_cache());
     EXPECT_EQ(s3.graph_optimization_level(), ort_graph_opt_level_for_mode(OrtCacheLoadMode::GenerateFromRawModel));
 
     OrtSession s4;
-    EXPECT_TRUE(s4.load_result(reticle_path, 2, InferenceEp::Auto).ok());
+    EXPECT_TRUE(s4.load_result(coastal_path, 2, InferenceEp::Auto).ok());
     EXPECT_TRUE(s4.loaded_from_opt_cache());
     EXPECT_EQ(s4.graph_optimization_level(), ort_graph_opt_level_for_mode(OrtCacheLoadMode::LoadPreOptimizedCache));
 
@@ -742,7 +745,6 @@ PETIT_TEST(M2XnnpackSafeRoutingAndOrtOptimizedCache) {
     }
     const std::vector<fs::path> all_u8s8 = {
         repo_res / "model/coastal/beach_seg_int8.onnx",
-        repo_res / "model/coastal/reticle_cls_int8.onnx",
         repo_res / "model/detect/beachcombing/beachcombing_det_crop_int8.onnx",
         repo_res / "model/inland/inland_seg_v7_int8.onnx",
         repo_res / "model/tree/chop_tile_seg_int8.onnx",

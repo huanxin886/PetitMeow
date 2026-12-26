@@ -330,7 +330,7 @@ class DatasetCaptureStoreTest {
     @Test
     fun `enforces strict FIFO disk quota eviction well below old 2 GiB ceiling`() = runTest {
         assertEquals(128L * 1024 * 1024, DatasetCaptureStore.MAX_TOTAL_BYTES)
-        assertEquals(32, DatasetCaptureStore.MAX_PER_RUN)
+        assertEquals(48, DatasetCaptureStore.MAX_PER_RUN)
 
         var now = 1_000L
         val quotaBytes = 1_800L
@@ -491,8 +491,20 @@ class DatasetCaptureStoreTest {
                 RuntimeShotCategory.WOODCUT,
                 "model:chop_viewgen_seg|reason:uniform",
             ),
+            Triple(
+                """@@PETIT:SHOT@@ {"event":"backpack","stage":"slot_uncertain","tag":"model:backpack_item|reason:hard"}""",
+                RuntimeShotCategory.BACKPACK,
+                "model:backpack_item|reason:hard",
+            ),
         )
-        assertEquals(11, RuntimeShotCategory.entries.size)
+        assertEquals(12, RuntimeShotCategory.entries.size)
+        assertEquals(RuntimeShotCategory.BACKPACK, RuntimeShotCategory.fromRawEvent("backpack"))
+        assertEquals(RuntimeShotCategory.BACKPACK, RuntimeShotCategory.fromRawEvent("backpack_item"))
+        assertEquals(RuntimeShotCategory.BACKPACK, RuntimeShotCategory.fromRawEvent("flower_dock"))
+        assertEquals(
+            RuntimeShotCategory.BACKPACK,
+            parsePetitShotLine("""@@PETIT:SHOT@@ {"event":"flower_dock","stage":"dock_scan","tag":"model:backpack_item|reason:uniform"}""")?.category,
+        )
 
         val s = store(windowMs = 10_000L, now = { 10_000L })
         for ((line, expectedCat, expectedTag) in cases) {
@@ -648,5 +660,105 @@ class DatasetCaptureStoreTest {
                 val badDir = File(root, "${DatasetCaptureStore.PENDING_DIR}/$runId")
                 assertTrue(badDir.walkTopDown().none { it.isFile })
             }
+        }
+
+    @Test
+    fun `priority categories beachcombing and woodcut get 16-frame cap and 6s throttle by default while custom overrides are respected`() =
+        runTest {
+            assertEquals(setOf("beachcombing", "woodcut"), DatasetCaptureStore.PRIORITY_CATEGORIES)
+            assertEquals(16, DatasetCaptureStore.MAX_PRIORITY_CATEGORY_PER_RUN)
+            assertEquals(6_000L, DatasetCaptureStore.PRIORITY_THROTTLE_WINDOW_MS)
+            assertEquals(8, DatasetCaptureStore.MAX_PER_CATEGORY_PER_RUN)
+            assertEquals(10_000L, DatasetCaptureStore.THROTTLE_WINDOW_MS)
+
+            var now = 10_000L
+            val defaultStore = store(now = { now })
+
+            // 1) 优先类 beachcombing：5s 内节流，满 6s 放行；常规类 backpack：6s 仍节流，满 10s 放行
+            assertNotNull(defaultStore.capture("run_prio", shot(event = "beachcombing", tag = "same"), writeBytesFrame()))
+            assertNotNull(defaultStore.capture("run_prio", shot(event = "backpack", tag = "same"), writeBytesFrame()))
+
+            now += 5_000L
+            assertNull(defaultStore.capture("run_prio", shot(event = "beachcombing", tag = "same"), writeBytesFrame()))
+            assertNull(defaultStore.capture("run_prio", shot(event = "backpack", tag = "same"), writeBytesFrame()))
+
+            now += 1_000L // +6s
+            assertNotNull("Priority category must pass at 6s window", defaultStore.capture("run_prio", shot(event = "beachcombing", tag = "same"), writeBytesFrame()))
+            assertNull("Regular category must stay throttled at 6s", defaultStore.capture("run_prio", shot(event = "backpack", tag = "same"), writeBytesFrame()))
+
+            now += 4_000L // +10s
+            assertNotNull("Regular category must pass at 10s window", defaultStore.capture("run_prio", shot(event = "backpack", tag = "same"), writeBytesFrame()))
+
+            // 2) 单轮配额隔离：beachcombing=16, woodcut=16, backpack=8, fish=8 -> 合计 48 满额
+            for (i in 2 until 16) {
+                assertNotNull("beachcombing slot #$i", defaultStore.capture("run_prio", shot(event = "beachcombing", tag = "b_$i"), writeBytesFrame()))
+            }
+            assertNull("beachcombing must cap at 16", defaultStore.capture("run_prio", shot(event = "beachcombing", tag = "b_overflow"), writeBytesFrame()))
+
+            for (i in 0 until 16) {
+                assertNotNull("woodcut slot #$i", defaultStore.capture("run_prio", shot(event = "woodcut", tag = "w_$i"), writeBytesFrame()))
+            }
+            assertNull("woodcut must cap at 16", defaultStore.capture("run_prio", shot(event = "woodcut", tag = "w_overflow"), writeBytesFrame()))
+
+            for (i in 2 until 8) {
+                assertNotNull("backpack slot #$i", defaultStore.capture("run_prio", shot(event = "backpack", tag = "bp_$i"), writeBytesFrame()))
+            }
+            assertNull("Regular category backpack must cap at 8", defaultStore.capture("run_prio", shot(event = "backpack", tag = "bp_overflow"), writeBytesFrame()))
+
+            for (i in 0 until 8) {
+                assertNotNull("fish slot #$i", defaultStore.capture("run_prio", shot(event = "fish", tag = "f_$i"), writeBytesFrame()))
+            }
+            assertEquals(48, defaultStore.stats("run_prio").saved)
+            assertNull("Per-run cap 48 must block additional categories", defaultStore.capture("run_prio", shot(event = "stuck", tag = "s_over"), writeBytesFrame()))
+
+            // 3) 显式自定义 maxPerCategory / throttleWindowMs 必须严格尊重调用方传参
+            var customNow = 50_000L
+            val customStore = store(windowMs = 15_000L, maxPerCategory = 2, now = { customNow })
+            assertNotNull(customStore.capture("run_custom", shot(event = "beachcombing", tag = "t"), writeBytesFrame()))
+            customNow += 6_000L
+            assertNull("Custom 15s window must override priority 6s window", customStore.capture("run_custom", shot(event = "beachcombing", tag = "t"), writeBytesFrame()))
+            customNow += 9_000L
+            assertNotNull(customStore.capture("run_custom", shot(event = "beachcombing", tag = "t"), writeBytesFrame()))
+            assertNull("Custom cap=2 must override priority cap=16", customStore.capture("run_custom", shot(event = "beachcombing", tag = "t2"), writeBytesFrame()))
+        }
+
+    @Test
+    fun `propagates scrubbed shot meta onto CapturedFrame without leaking secrets and honors equals-hashCode`() =
+        runTest {
+            val s = store(windowMs = 0L, now = { 8_000L })
+            val dirtyMeta = buildJsonObject {
+                put("model", "backpack_item")
+                put("ep", "ncnn")
+                put("conf", 0.62)
+                put("uid", "88776655")
+                put("client_ip", "192.168.1.99")
+                put("note", "token=tok_abc_123 TopSecretPwd99")
+            }
+            val frame = s.captureFrame(
+                runId = "run_meta",
+                shot = shot(event = "backpack", stage = "slot_uncertain", tag = "model:backpack_item|reason:hard", meta = dirtyMeta),
+                saveCurrentFrame = writeBytesFrame(96),
+                dynamicSecrets = listOf("TopSecretPwd99"),
+            )
+            assertNotNull(frame)
+            val meta = frame!!.meta
+            assertNotNull("Scrubbed meta must be attached to CapturedFrame", meta)
+            assertEquals("backpack_item", meta!!["model"]!!.jsonPrimitive.content)
+            assertEquals("ncnn", meta["ep"]!!.jsonPrimitive.content)
+            assertEquals(DatasetCaptureStore.REDACTED_IP, meta["client_ip"]!!.jsonPrimitive.content)
+            val metaStr = meta.toString()
+            listOf("88776655", "192.168.1.99", "tok_abc_123", "TopSecretPwd99").forEach { secret ->
+                assertFalse("CapturedFrame.meta must not leak $secret: $metaStr", metaStr.contains(secret))
+            }
+
+            // equals / hashCode 必须把 meta 纳入比较
+            val sameCopy = frame.copy(meta = buildJsonObject {
+                meta.forEach { (k, v) -> put(k, v) }
+            })
+            val diffMetaCopy = frame.copy(meta = buildJsonObject { put("model", "other") })
+            assertEquals(frame, sameCopy)
+            assertEquals(frame.hashCode(), sameCopy.hashCode())
+            assertFalse(frame == diffMetaCopy)
+            assertFalse(frame == frame.copy(meta = null))
         }
 }

@@ -30,17 +30,17 @@ import kotlinx.serialization.json.put
 import timber.log.Timber
 
 /**
- * 运行期 11 类脱敏截图的内存内涂黑强压缩与本地导出缓存存储：`files/datasets/pending/<runId>/<event>/<seq>_<tag>.<ext>`
+ * 运行期 12 类脱敏截图的内存内涂黑强压缩与本地导出缓存存储：`files/datasets/pending/<runId>/<event>/<seq>_<tag>.<ext>`
  *
  * 硬约束（统一在存储层闭环，调用方不需要各自判重或脱敏）：
  * 1. **内存内涂黑强压缩、绝不在 `.staging/` 落盘未涂黑原图**：原始截帧直接进内存（跨进程 IPC
  *    需要文件路径中转时仅在持久化目录外的瞬时文件停留，读入内存后 `finally` 立即销毁），在内存内完成
  *    `UidMasker.maskBottomRightUid` 100% 涂黑 → 等比缩放（最长边 `<= 960px`）→ 阶梯高压缩编码
- *    （API 30+ 优先 `WEBP_LOSSY` `72->60->48->36`，API 28-29 回退 JPEG `78->66->54->42`，目标 `<= 112 KiB`，
+ *    （API 30+ 优先 `WEBP_LOSSY` `82->72->60->48`，API 28-29 回退 JPEG `78->66->54->42`，目标 `<= 112 KiB`，
  *    严格小于后端 `512 KiB` 上限）；对 `mimeType`/`ext` 一致性做 fail-closed 校验后，仅把已涂黑压缩字节
  *    交付给单图连续直传队列与用户显式本地导出缓存。
- * 2. **分级限频与单轮上限**：同一 `event+tag` 在 [throttleWindowMs] 内只留 1 帧；单类上限 [maxPerCategoryPerRun]
- *    防止高频鱼影挤占掉头/过桥/卡住名额；单轮总上限 [maxPerRun]（默认 32 张）。
+ * 2. **分级限频与单轮上限**：同一 `event+tag` 在窗口内只留 1 帧（常规 10s，稀缺重训类 `beachcombing` / `woodcut`
+ *    默认 6s）；单类上限防高频鱼影挤占名额（常规默认 8 帧，稀缺重训类默认 16 帧）；单轮总上限 [maxPerRun]（默认 48 张）。
  * 3. **防爆盘 FIFO 配额**：全局严格 `<= maxTotalBytes`（默认 128 MiB），每次落盘与轮末均执行
  *    FIFO 淘汰（优先回收已导出/已结算目录，仍超限时按修改时间淘汰最旧轮次），杜绝无限积压。
  * 4. **元信息零敏感泄露**：写入 `run_meta.jsonl`、`index.jsonl` 与请求头元信息前均剥离 UID / Token / IP / 路径。
@@ -51,6 +51,16 @@ class DatasetCaptureStore(
     private val throttleWindowMs: Long = THROTTLE_WINDOW_MS,
     private val maxPerRun: Int = MAX_PER_RUN,
     private val maxPerCategoryPerRun: Int = MAX_PER_CATEGORY_PER_RUN,
+    private val priorityThrottleWindowMs: Long = if (throttleWindowMs == THROTTLE_WINDOW_MS) {
+        PRIORITY_THROTTLE_WINDOW_MS
+    } else {
+        throttleWindowMs
+    },
+    private val priorityMaxPerCategoryPerRun: Int = if (maxPerCategoryPerRun == MAX_PER_CATEGORY_PER_RUN) {
+        MAX_PRIORITY_CATEGORY_PER_RUN
+    } else {
+        maxPerCategoryPerRun
+    },
     private val maxTotalBytes: Long = MAX_TOTAL_BYTES,
     private val maxFrameBytes: Int = MAX_FRAME_BYTES,
     private val maxLongSidePx: Int = MAX_LONG_SIDE_PX,
@@ -145,14 +155,17 @@ class DatasetCaptureStore(
         val throttleKey = "$safeRun|$canonicalEvent|$safeTag"
         val categoryKey = "$safeRun|$canonicalEvent"
         val effectiveFrameLimit = maxFrameBytes.coerceIn(1, BACKEND_MAX_FRAME_BYTES)
+        val isPriorityCategory = canonicalEvent in PRIORITY_CATEGORIES
+        val effectiveThrottleWindowMs = if (isPriorityCategory) priorityThrottleWindowMs else throttleWindowMs
+        val effectiveCategoryCap = if (isPriorityCategory) priorityMaxPerCategoryPerRun else maxPerCategoryPerRun
 
         val seq = lock.withLock {
             val prev = lastCaptureAt[throttleKey]
-            if (prev != null && now - prev < throttleWindowMs) return null
+            if (prev != null && now - prev < effectiveThrottleWindowMs) return null
             val saved = perRunCount[safeRun] ?: 0
             if (saved >= maxPerRun) return null
             val catSaved = perCategoryCount[categoryKey] ?: 0
-            if (catSaved >= maxPerCategoryPerRun) return null
+            if (catSaved >= effectiveCategoryCap) return null
 
             lastCaptureAt[throttleKey] = now
             perRunCount[safeRun] = saved + 1
@@ -212,16 +225,16 @@ class DatasetCaptureStore(
         val finalFormat = validatedFormat
         val scrubbedStage = scrubCaptureText(shot.stage, dynamicSecrets)
         val scrubbedTag = scrubCaptureText(shot.tag, dynamicSecrets)
+        val scrubbedMeta = shot.meta?.let { scrubJsonElement(it, dynamicSecrets) as? JsonObject }
         appendMetadata(
             safeRun = safeRun,
             canonicalEvent = canonicalEvent,
             file = finalTarget,
-            shot = shot,
             scrubbedStage = scrubbedStage,
             scrubbedTag = scrubbedTag,
+            scrubbedMeta = scrubbedMeta,
             contentType = finalFormat.mimeType,
             at = now,
-            dynamicSecrets = dynamicSecrets,
         )
         sweepQuota(protectRunId = safeRun)
         if (!finalTarget.isFile) return null
@@ -235,6 +248,7 @@ class DatasetCaptureStore(
             sha256 = sha256Hex(finalBytes),
             capturedAtMs = now,
             file = finalTarget,
+            meta = scrubbedMeta,
         )
     }
 
@@ -396,17 +410,15 @@ class DatasetCaptureStore(
         safeRun: String,
         canonicalEvent: String,
         file: File,
-        shot: PetitShot,
         scrubbedStage: String,
         scrubbedTag: String,
+        scrubbedMeta: JsonObject?,
         contentType: String,
         at: Long,
-        dynamicSecrets: Collection<String>,
     ) {
         val runDirFile = File(pendingDir, safeRun)
         val relUnderRoot = file.relativeTo(rootDir).invariantSeparatorsPath
         val relUnderRun = file.relativeTo(runDirFile).invariantSeparatorsPath
-        val scrubbedMeta = shot.meta?.let { scrubJsonElement(it, dynamicSecrets) as? JsonObject }
 
         val entryJson = buildJsonObject {
             put("file", relUnderRoot)
@@ -482,6 +494,7 @@ class DatasetCaptureStore(
         val sha256: String,
         val capturedAtMs: Long,
         val file: File,
+        val meta: JsonObject? = null,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -494,7 +507,8 @@ class DatasetCaptureStore(
                 imageBytes.contentEquals(other.imageBytes) &&
                 sha256 == other.sha256 &&
                 capturedAtMs == other.capturedAtMs &&
-                file == other.file
+                file == other.file &&
+                meta == other.meta
         }
 
         override fun hashCode(): Int {
@@ -507,6 +521,7 @@ class DatasetCaptureStore(
             result = 31 * result + sha256.hashCode()
             result = 31 * result + capturedAtMs.hashCode()
             result = 31 * result + file.hashCode()
+            result = 31 * result + (meta?.hashCode() ?: 0)
             return result
         }
     }
@@ -532,11 +547,20 @@ class DatasetCaptureStore(
         /** 同 event+tag 采样限频窗口（10s）：避免卡住/鱼影连续刷屏 */
         const val THROTTLE_WINDOW_MS = 10_000L
 
-        /** 单轮最大保留帧数（收紧到 32 张，兼顾 11 类场景覆盖与流量/磁盘边界） */
-        const val MAX_PER_RUN = 32
+        /** 单轮最大保留帧数（48 张，兼顾 12 类场景覆盖与稀缺重训类吞吐） */
+        const val MAX_PER_RUN = 48
 
         /** 单类事件单轮最大帧数：防止高频鱼影挤占卡住/掉头/过桥名额 */
         const val MAX_PER_CATEGORY_PER_RUN = 8
+
+        /** 稀缺重训高优先分类：赶海与砍树自然出现频次较低，在默认配额构造下赋予更高单轮名额与更短节流窗口 */
+        val PRIORITY_CATEGORIES: Set<String> = setOf("beachcombing", "woodcut")
+
+        /** 稀缺重训高优先分类单轮最大帧数（仅默认构造时生效） */
+        const val MAX_PRIORITY_CATEGORY_PER_RUN = 16
+
+        /** 稀缺重训高优先分类限频窗口（6s，仅默认构造时生效） */
+        const val PRIORITY_THROTTLE_WINDOW_MS = 6_000L
 
         /** 全局严格磁盘配额（128 MiB FIFO 淘汰，杜绝无限积压） */
         const val MAX_TOTAL_BYTES = 128L * 1024 * 1024

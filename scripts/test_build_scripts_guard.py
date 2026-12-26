@@ -500,24 +500,24 @@ class ScriptHygieneStaticTests(unittest.TestCase):
         import zipfile
 
         with tempfile.TemporaryDirectory() as td:
-            # 1) 单模型热更打包（仅 reticle_cls_int8）
+            # 1) 单模型热更打包（仅 coastal_seg_int8）
             single_dir = Path(td) / "single"
             p1 = subprocess.run(
                 [
                     PWSH_BIN, "-NoProfile", "-File", str(SCRIPTS_DIR / "build-resource-pack.ps1"),
-                    "-ModelHotfix", "-ModelIds", "reticle_cls_int8",
+                    "-ModelHotfix", "-ModelIds", "coastal_seg_int8",
                     "-HotfixVersion", "0.3.11-beta.1+m1", "-OutDir", str(single_dir),
                 ],
                 cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
             )
             self.assertEqual(p1.returncode, 0, msg=p1.stderr + p1.stdout)
-            z1 = list(single_dir.glob("petitmeow-model-pack-single-reticle_cls_int8-*.zip"))
+            z1 = list(single_dir.glob("petitmeow-model-pack-single-coastal_seg_int8-*.zip"))
             self.assertEqual(len(z1), 1)
             with zipfile.ZipFile(z1[0]) as zf:
                 meta = json.loads(zf.read("model-pack.json").decode("utf-8"))
                 self.assertEqual(len(meta["models"]), 1)
                 m = meta["models"][0]
-                self.assertEqual(m["id"], "reticle_cls_int8")
+                self.assertEqual(m["id"], "coastal_seg_int8")
                 self.assertEqual(m["group"], "fishing")
                 self.assertEqual(hashlib.sha256(zf.read(m["path"])).hexdigest(), m["sha256"])
 

@@ -45,6 +45,7 @@ enum class ActiveExecutionProvider : std::uint8_t {
     Cpu = 0,
     Xnnpack = 1,
     Ncnn = 2,
+    BuiltinTiny = 3,
 };
 
 [[nodiscard]] const char* active_ep_to_string(ActiveExecutionProvider ep) noexcept;

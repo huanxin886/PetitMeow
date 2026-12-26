@@ -73,6 +73,7 @@ const char* runtime_shot_kind_name(RuntimeShotKind kind) noexcept {
     case RuntimeShotKind::CoastalSeg: return "coastal_seg";
     case RuntimeShotKind::Beachcombing: return "beachcombing";
     case RuntimeShotKind::Woodcut: return "woodcut";
+    case RuntimeShotKind::Backpack: return "backpack";
     }
     return "stuck";
 }
@@ -112,6 +113,9 @@ std::optional<RuntimeShotKind> parse_runtime_shot_kind(std::string_view raw_even
     }
     if (key == "woodcut" || key == "chop_tile_seg" || key == "chop_viewgen_seg") {
         return RuntimeShotKind::Woodcut;
+    }
+    if (key == "backpack" || key == "backpack_item" || key == "flower_dock") {
+        return RuntimeShotKind::Backpack;
     }
     return std::nullopt;
 }

@@ -127,8 +127,8 @@ object ScreenshotPipeline {
     private const val MAX_DOWNSCALE_ROUNDS = 5
     private const val MAX_DECODE_CAP_PX = 2560
 
-    /** API 30+ 二级优化图使用有损 WebP 时的阶梯画质档位（保住 TELEMETRY_OPTIMIZE 原 JPEG 枚举档位不动）。 */
-    private val WEBP_OPTIMIZE_QUALITY_STEPS = intArrayOf(72, 60, 48, 36)
+    /** API 30+ 二级优化图使用有损 WebP 时的阶梯画质档位（在 112 KiB 预算内尽量保留最高有效清晰度，保住 TELEMETRY_OPTIMIZE 原 JPEG 枚举档位不动）。 */
+    private val WEBP_OPTIMIZE_QUALITY_STEPS = intArrayOf(82, 72, 60, 48)
     private val WEBP_OPTIMIZE_EMERGENCY_QUALITY_STEPS = intArrayOf(30, 24)
 
     /**
@@ -543,7 +543,7 @@ object ScreenshotPipeline {
 
     /**
      * 遥测二级优化采样图编码入口：纯内存强制 UID 涂黑（含缩放后二次涂黑防双线性渗漏）、`<= 960px`、`<= 112 KiB`；
-     * API 30+ 走 `WEBP_LOSSY`（`72->60->48->36` + 紧急 `30->24`），API 28-29 自动回退 JPEG（`78->66->54->42` + 紧急 `36->30`），
+     * API 30+ 走 `WEBP_LOSSY`（`82->72->60->48` + 紧急 `30->24`），API 28-29 自动回退 JPEG（`78->66->54->42` + 紧急 `36->30`），
      * 返回严格自洽的 [EncodedScreenshot]（字节流、MIME、扩展名一致）。
      */
     fun processForTelemetryOptimizeEncoded(

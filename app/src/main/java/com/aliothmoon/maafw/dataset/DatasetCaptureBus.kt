@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 
 /**
- * 运行期 11 类脱敏截图采集与单帧轻量连续直传的进程级协调总线。
+ * 运行期 12 类脱敏截图采集与单帧轻量连续直传的进程级协调总线。
  *
  * 与遥测二级优化开关严格联动：
  * - 默认关闭（[consentProvider] 返回 `false`），未同时同意主遥测与二级开关时绝不截帧、不落盘、不上传；

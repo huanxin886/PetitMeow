@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.dataset.DatasetCaptureStore
 import com.aliothmoon.maafw.runner.RuntimeShotCategory
 import com.aliothmoon.maafw.util.HttpClientHelper
 import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.logging.UnifiedRedactor
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -13,6 +14,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import timber.log.Timber
 
@@ -28,6 +32,7 @@ internal data class OptimizeImageItem(
     val imageBytes: ByteArray,
     val sha256: String = sha256Hex(imageBytes),
     val uidMasked: Boolean = true,
+    val metaJson: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -39,7 +44,8 @@ internal data class OptimizeImageItem(
             contentType == other.contentType &&
             imageBytes.contentEquals(other.imageBytes) &&
             sha256 == other.sha256 &&
-            uidMasked == other.uidMasked
+            uidMasked == other.uidMasked &&
+            metaJson == other.metaJson
     }
 
     override fun hashCode(): Int {
@@ -51,6 +57,7 @@ internal data class OptimizeImageItem(
         result = 31 * result + imageBytes.contentHashCode()
         result = 31 * result + sha256.hashCode()
         result = 31 * result + uidMasked.hashCode()
+        result = 31 * result + (metaJson?.hashCode() ?: 0)
         return result
     }
 }
@@ -62,16 +69,17 @@ internal data class OptimizeImageItem(
  * 1. **严格双重门控**：仅在 `activate(active)` 且 `active.attachMaskedScreenshot && active.endpoint != null`
  *    时接收与发送；任一开关关闭调用 [deactivateAndClear] 后，立即递增同意代次、取消在途 OkHttp `Call`
  *    与发送协程并清空内存队列及去重表；
- * 2. **有界内存预算**：队列硬上限 [maxQueueFrames]（默认 `<= 16` 帧）与总字节上限 [maxQueueBytes]
+ * 2. **有界内存预算**：队列硬上限 [maxQueueFrames]（默认 `<= 24` 帧）与总字节上限 [maxQueueBytes]
  *    （默认 `<= 2 MiB`），超限自动丢弃最旧帧；单张图严格 `<= maxImageBytes`（默认 `<= 512 KiB`）；
- * 3. **白名单与脱敏头校验**：仅放行 11 类白名单（与 [RuntimeShotCategory] 单一真源严格对齐：
- *    `stuck|fishing|fish|cast|turnaround|pier_bypass|white_line|inland_seg|coastal_seg|beachcombing|woodcut`）
- *    与 `uidMasked == true`；所有可选文本头先经 [TelemetryScrubber.scrubText] 脱敏并清洗为安全 ASCII；
+ * 3. **白名单与脱敏头校验**：仅放行 12 类白名单（与 [RuntimeShotCategory] 单一真源严格对齐：
+ *    `stuck|fishing|fish|cast|turnaround|pier_bypass|white_line|inland_seg|coastal_seg|beachcombing|woodcut|backpack`）
+ *    与 `uidMasked == true`；所有可选文本头先经 [TelemetryScrubber.scrubText] 脱敏并清洗为安全 ASCII，
+ *    可选结构化采样元信息 `X-Sample-Meta` 经 [sanitizeMetaJsonHeader] 脱敏并转义为紧凑纯 ASCII JSON（`<= 1024 B`）；
  * 4. **平滑节流与有界容错**：按 `sha256` 客户端近期去重，最小发送间隔 [minSendIntervalMs]（默认 1.5s，
  *    避开后端 `0.8 req/s` 令牌桶）；短超时派生客户端复用系统 HTTP 代理；`202/2xx` 成功，`400/401/403/413`
  *    不重试，`429/5xx`/网络异常最多重试 1 次（`429/503` 遵守受钳位的 `Retry-After` 整数秒）后退避丢弃；
  * 5. **零轮询网络与电源门禁**：每次发送前评估 [uploadGate]，在蜂窝/计量/低电未充/高温下零空转暂停，
- *    等待后续 `enqueue()`/`flushAsync()` 自动恢复，队列仍受 16 帧 / 2 MiB FIFO 封顶且撤回秒清。
+ *    等待后续 `enqueue()`/`flushAsync()` 自动恢复，队列仍受 24 帧 / 2 MiB FIFO 封顶且撤回秒清。
  */
 internal class OptimizeImageUploader(
     private val scope: CoroutineScope,
@@ -142,6 +150,7 @@ internal class OptimizeImageUploader(
                 imageBytes = frame.imageBytes,
                 sha256 = frame.sha256,
                 uidMasked = true,
+                metaJson = frame.meta?.toString(),
             ),
             triggerFlush = triggerFlush,
         )
@@ -402,15 +411,16 @@ internal class OptimizeImageUploader(
 
     companion object {
         const val OPTIMIZE_IMAGE_PATH = "/ingest/v1/optimize-images"
-        const val MAX_QUEUE_FRAMES = 16
+        const val MAX_QUEUE_FRAMES = 24
         const val MAX_QUEUE_BYTES = 2 * 1024 * 1024
         const val MAX_IMAGE_BYTES = DatasetCaptureStore.BACKEND_MAX_FRAME_BYTES
+        const val MAX_META_HEADER_BYTES = 1024
         const val MAX_RECENT_HASHES = 128
         const val MAX_RETRIES = 1
         const val DEFAULT_MIN_SEND_INTERVAL_MS = 1_500L
         const val DEFAULT_RETRY_DELAY_MS = 2_000L
 
-        /** 与 [RuntimeShotCategory] 保持单一真源对齐的 11 类运行期图像采集白名单。 */
+        /** 与 [RuntimeShotCategory] 保持单一真源对齐的 12 类运行期图像采集白名单。 */
         val VALID_CATEGORIES: Set<String> = RuntimeShotCategory.entries
             .mapTo(LinkedHashSet(RuntimeShotCategory.entries.size)) { it.wireName }
 
@@ -421,6 +431,33 @@ internal class OptimizeImageUploader(
         )
 
         private val NON_RETRYABLE_STATUSES = setOf(400, 401, 403, 413)
+        private val META_JSON = AppJson.Lenient
+
+        /** 超长元信息安全裁剪时优先保留的高价值训练/诊断字段（按重要度排序）。 */
+        private val PRIORITY_META_KEYS: List<String> = listOf(
+            "model",
+            "variant",
+            "model_stem",
+            "ep",
+            "reason",
+            "trigger",
+            "sub_source",
+            "entropy",
+            "low_conf_ratio",
+            "fg_ratio",
+            "box_count",
+            "borderline_count",
+            "max_conf",
+            "min_borderline_conf",
+            "conf",
+            "margin",
+            "label",
+            "ms",
+            "crop_x",
+            "crop_y",
+            "crop_w",
+            "crop_h",
+        )
 
         fun defaultHttpTransport(
             httpClient: HttpClientHelper,
@@ -454,6 +491,73 @@ internal class OptimizeImageUploader(
             return ascii.takeIf(String::isNotEmpty)?.take(maxLen)
         }
 
+        /**
+         * 净化并序列化 `X-Sample-Meta` 请求头：
+         * 1. 仅接受顶层合法 JSON 对象（非 JSON 对象、空串或空对象均返回 `null`）；
+         * 2. 经 [DatasetCaptureStore.scrubJsonElement] 递归剥离敏感键、IP 与动态密钥；
+         * 3. 序列化为紧凑纯 ASCII JSON（将非可打印 ASCII 字符按 `\uXXXX` 转义，避免破坏 JSON 结构与触发 OkHttp 非 ASCII 校验异常）；
+         * 4. 若超过 [maxLen] 字节，按高价值核心键顺序安全收敛；仍无法在 [maxLen] 内构成合法 JSON 对象时直接跳过该头，绝不截断发出畸形 JSON。
+         */
+        internal fun sanitizeMetaJsonHeader(
+            raw: String?,
+            maxLen: Int = MAX_META_HEADER_BYTES,
+            dynamicSecrets: Collection<String> = emptyList(),
+        ): String? {
+            if (maxLen <= 0) return null
+            val trimmed = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            val parsed = runCatching { META_JSON.parseToJsonElement(trimmed) }.getOrNull() as? JsonObject
+                ?: return null
+            val scrubbed = DatasetCaptureStore.scrubJsonElement(parsed, dynamicSecrets) as? JsonObject
+                ?: return null
+            if (scrubbed.isEmpty()) return null
+
+            val fullAscii = encodeCompactAsciiJson(scrubbed)
+            if (fullAscii.length <= maxLen) return fullAscii
+
+            val presentPriorityKeys = PRIORITY_META_KEYS.filter { it in scrubbed }
+            if (presentPriorityKeys.isEmpty()) return null
+
+            val priorityObj = buildJsonObject {
+                for (key in presentPriorityKeys) {
+                    scrubbed[key]?.let { put(key, it) }
+                }
+            }
+            val priorityAscii = encodeCompactAsciiJson(priorityObj)
+            if (priorityAscii.length <= maxLen) return priorityAscii
+
+            // 核心键全集仍超限时，按优先序贪心保留能放进 maxLen 内的核心键，绝不发出截断畸形 JSON
+            val kept = LinkedHashMap<String, JsonElement>(presentPriorityKeys.size)
+            var bestAscii: String? = null
+            for (key in presentPriorityKeys) {
+                val value = scrubbed[key] ?: continue
+                kept[key] = value
+                val candidate = encodeCompactAsciiJson(JsonObject(kept))
+                if (candidate.length <= maxLen) {
+                    bestAscii = candidate
+                } else {
+                    kept.remove(key)
+                }
+            }
+            return bestAscii
+        }
+
+        private fun encodeCompactAsciiJson(obj: JsonObject): String {
+            val compact = obj.toString()
+            return buildString(compact.length) {
+                for (ch in compact) {
+                    val code = ch.code
+                    if (code in 0x20..0x7E) {
+                        append(ch)
+                    } else {
+                        append("\\u")
+                        val hex = code.toString(16)
+                        repeat(4 - hex.length) { append('0') }
+                        append(hex)
+                    }
+                }
+            }
+        }
+
         internal fun buildHeaders(
             ingestKey: String,
             appVersion: String,
@@ -469,6 +573,9 @@ internal class OptimizeImageUploader(
             sanitizeHeaderValue(anonId, 128, dynamicSecrets)?.let { put("X-Client-Anon-Id", it) }
             sanitizeHeaderValue(item.stage, 64, dynamicSecrets)?.let { put("X-Sample-Stage", it) }
             sanitizeHeaderValue(item.tag, 64, dynamicSecrets)?.let { put("X-Sample-Tag", it) }
+            sanitizeMetaJsonHeader(item.metaJson, MAX_META_HEADER_BYTES, dynamicSecrets)?.let {
+                put("X-Sample-Meta", it)
+            }
         }
     }
 }

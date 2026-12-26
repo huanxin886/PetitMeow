@@ -41,7 +41,7 @@ private fun formatBytes(bytes: Long): String = when {
 /**
  * 遥测二级优化开关（「帮助我们优化……」）展开区域内的透明缓存管理入口：
  * 不再设立独立采集开关，仅提供「本地已采集样本数 / 一键导出 ZIP / 清空本地缓存」可见可控管理。
- * 所有截帧先在私有 `.staging/` 完成 UID 涂黑与压缩后再原子移入 `pending/`。
+ * 所有截帧均在内存内完成 UID 涂黑与强压缩后再原子写入 `pending/`，绝不落盘未涂黑原图。
  */
 @Composable
 fun RuntimeCaptureCacheControls(

@@ -477,15 +477,20 @@ PETIT_TEST(V7OrtSessionGracefulDegradation) {
     moved_assign.reset();
     EXPECT_FALSE(moved_assign.loaded());
 
-    // 未加载 AI 封装优雅返回空
+    // 未加载 AI 封装优雅返回空；空目录解析时仅零磁盘 BuiltinTiny(reticle_cls) 自动就绪，其余磁盘 ONNX 模型优雅降级。
     petit::Image frame(128, 128, petit::PixelFormat::BGR24, 100);
+    petit::ReticleClassifierAI uninit_reticle;
+    EXPECT_FALSE(uninit_reticle.ready());
+    EXPECT_FALSE(uninit_reticle.classify(frame.view(), 64, 64).has_value());
+
     petit::CoastalAiBundle bundle;
     const petit::ResourceResolver empty_res(fs::path("nonexistent_petit_res_root"), fs::path{});
-    EXPECT_FALSE(bundle.load_from_resolver(empty_res));
-    EXPECT_FALSE(bundle.reticle.ready());
+    EXPECT_TRUE(bundle.load_from_resolver(empty_res));
+    EXPECT_TRUE(bundle.reticle.ready());
+    EXPECT_EQ(bundle.reticle.active_ep(), petit::ActiveExecutionProvider::BuiltinTiny);
+    EXPECT_TRUE(bundle.reticle.classify(frame.view(), 64, 64).has_value());
     EXPECT_FALSE(bundle.segmenter.ready());
     EXPECT_FALSE(bundle.fish.ready());
-    EXPECT_FALSE(bundle.reticle.classify(frame.view(), 64, 64).has_value());
     EXPECT_FALSE(bundle.segmenter.segment(frame.view()).has_value());
     EXPECT_TRUE(bundle.fish.detect(frame.view()).empty());
 }
@@ -496,8 +501,7 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
     const fs::path seg_path = repo_res / "model/coastal/coastal_seg.onnx";
     const fs::path fish_path = repo_res / "model/detect/fishing/fish_det.onnx";
 
-    const bool models_exist = fs::is_regular_file(reticle_path) &&
-                              fs::is_regular_file(seg_path) &&
+    const bool models_exist = fs::is_regular_file(seg_path) &&
                               fs::is_regular_file(fish_path);
 
     const char* env_ort = std::getenv("PETIT_ORT_LIB");
@@ -562,7 +566,7 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
 
     // 原始张量形状、有限性、语义排序、同帧确定性与高分屏 ui_scale 路径校验
     double ret_rep_err = 0.0;
-    {
+    if (fs::is_regular_file(reticle_path)) {
         petit::OrtSession raw_ret;
         EXPECT_TRUE(raw_ret.load(reticle_path, 2));
         const auto ret_in = petit::ReticleClassifierAI::preprocess_crop(frame.view(), 820, 400, 1.0, 1.0);
@@ -585,7 +589,8 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
         EXPECT_TRUE(ret_rep_err <= 1e-5);
         maybe_dump_floats(dump_dir, "cpp_reticle_in.bin", ret_in);
         maybe_dump_floats(dump_dir, "cpp_reticle_logits.bin", out_data);
-
+    }
+    {
         petit::Image mobile = petit::resize(frame.view(), 2780, 1264, petit::InterpMode::Bilinear);
         const auto mob_res = bundle.reticle.classify(mobile.view(), 1780, 702, 1264.0 / 720.0, 1.0);
         EXPECT_TRUE(mob_res.has_value());

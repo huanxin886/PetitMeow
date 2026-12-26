@@ -644,6 +644,7 @@ std::optional<int> FlowerVision::identify_tile(const Image& tile) const {
             emb.has_value()) {
             const BackpackScanOptions opts = make_flower_bank_match_options(emb->active_ep);
             const BackpackBankMatch match = flower_bank_.match(emb->emb.data(), opts);
+            item_recognizer_->observe_external_bank_match(*emb, match, "flower_dock_bank");
             if (match.confidence == BackpackMatchConfidence::High &&
                 match.top1_index >= 0 &&
                 match.top1_index < icon_count_) {

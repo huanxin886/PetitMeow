@@ -308,27 +308,29 @@ PETIT_TEST(ModelVariantResolutionAndFallback) {
         EXPECT_FALSE(v.fell_back);
     }
 
-    // 7) ORT 运行期会话构建失败时，自动回退同模型默认合法 ONNX 并产出诊断警告
+    // 7) ORT 运行期会话构建失败时，自动回退同模型默认合法 ONNX 并产出诊断警告（以真实读盘模型 coastal_seg 验证）
     const fs::path repo_res = resolve_repo_resource_dir_ai_cfg();
-    const fs::path real_reticle = repo_res / "model/coastal/reticle_cls.onnx";
-    if (petit::OrtRuntime::instance().available() && fs::is_regular_file(real_reticle)) {
+    const fs::path real_coastal = repo_res / "model/coastal/coastal_seg.onnx";
+    if (petit::OrtRuntime::instance().available() && fs::is_regular_file(real_coastal)) {
         ScopedTempDir ort_tmp("ort_corrupt_fb");
         const fs::path ov_dir = ort_tmp.path / "overrides";
         // 带合法 protobuf 头但内部残缺，能通过魔数初筛但会被 OrtSession::load 拒收
-        write_valid_onnx_stub(ov_dir / "model/coastal/reticle_cls_int8.onnx");
+        write_valid_onnx_stub(ov_dir / "model/coastal/coastal_seg_int8.onnx");
 
         petit::ResourceResolver ort_res(repo_res, ov_dir);
         petit::CoastalAiBundle bundle;
         petit::CoastalAiLoadOptions opts{};
         opts.inference = petit::InferenceConfig::from_cores(8, 0);
-        opts.reticle_cls_precision = "int8";
+        opts.coastal_seg_precision = "int8";
+        opts.enable_beach_seg = false;
+        opts.load_beachcombing_detectors = false;
         std::vector<std::string> warnings;
         EXPECT_TRUE(bundle.load_from_resolver_with_options(ort_res, opts, &warnings));
-        EXPECT_TRUE(bundle.reticle.ready());
-        EXPECT_EQ(bundle.load_report().reticle.filename, std::string("reticle_cls.onnx"));
-        EXPECT_EQ(bundle.load_report().reticle.resolved, petit::ModelPrecision::Fp32);
-        EXPECT_TRUE(bundle.load_report().reticle.fell_back);
-        EXPECT_EQ(bundle.load_report().reticle.fallback_reason, std::string("ort_load_failed"));
+        EXPECT_TRUE(bundle.segmenter.ready());
+        EXPECT_EQ(bundle.load_report().coastal_seg.filename, std::string("coastal_seg.onnx"));
+        EXPECT_EQ(bundle.load_report().coastal_seg.resolved, petit::ModelPrecision::Fp32);
+        EXPECT_TRUE(bundle.load_report().coastal_seg.fell_back);
+        EXPECT_EQ(bundle.load_report().coastal_seg.fallback_reason, std::string("ort_load_failed"));
         EXPECT_TRUE(!warnings.empty());
     }
 }
@@ -355,7 +357,7 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
     EXPECT_TRUE(opts.enable_beach_seg);
     EXPECT_TRUE(opts.load_beachcombing_detectors);
 
-    // 验证仓库内置的全部 9 组 FP32 + INT8 变体都能正确解析（含 beachcombing 兼容目录回退）
+    // 验证仓库内置的全部 8 组磁盘 FP32 + INT8 变体都能正确解析（reticle_cls 已内置零磁盘 BuiltinTiny）
     const fs::path repo_res = resolve_repo_resource_dir_ai_cfg();
     if (fs::is_directory(repo_res / "model")) {
         petit::ResourceResolver resolver(repo_res, fs::path{});
@@ -366,7 +368,6 @@ PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
         const Entry kEntries[] = {
             {"coastal", "coastal_seg"},
             {"detect/fishing", "fish_det"},
-            {"coastal", "reticle_cls"},
             {"inland", "inland_seg_v7"},
             {"coastal", "beach_seg"},
             {"detect/beachcombing", "beachcombing_det"},

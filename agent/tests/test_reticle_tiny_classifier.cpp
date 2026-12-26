@@ -127,7 +127,7 @@ PETIT_TEST(ReticleTinyClassifierBoundariesAndZeroOrtLifecycle) {
     EXPECT_TRUE(ai.ready());
     EXPECT_EQ(ai.active_backend(), petit::ReticleClassifierAI::Backend::BuiltinTiny);
     EXPECT_EQ(ai.intra_threads(), 2);
-    EXPECT_EQ(ai.active_ep(), petit::ActiveExecutionProvider::Cpu);
+    EXPECT_EQ(ai.active_ep(), petit::ActiveExecutionProvider::BuiltinTiny);
 
     const auto res = ai.classify_result(frame.view(), 820, 400, 1.0, 1.0);
     EXPECT_TRUE(res.ok());
@@ -165,6 +165,49 @@ PETIT_TEST(ReticleTinyClassifierBoundariesAndZeroOrtLifecycle) {
         ScopedEnvVarReticle env("PETIT_RETICLE_CLS_BACKEND", std::string("ort"));
         petit::ReticleClassifierAI ai_ort;
         EXPECT_EQ(ai_ort.configured_backend(), petit::ReticleClassifierAI::Backend::Ort);
+    }
+
+    // 7. 零磁盘 .onnx 场景：默认 BuiltinTiny 通过 ReticleClassifierAI::load 与 ModelRegistry::ensure_loaded 直接就绪
+    {
+        petit::ReticleClassifierAI ai_nodisk;
+        std::string err = "stale";
+        EXPECT_TRUE(ai_nodisk.load(fs::path("nonexistent_reticle_cls.onnx"), 2, &err));
+        EXPECT_TRUE(ai_nodisk.ready());
+        EXPECT_TRUE(err.empty());
+        EXPECT_EQ(ai_nodisk.active_backend(), petit::ReticleClassifierAI::Backend::BuiltinTiny);
+        EXPECT_EQ(ai_nodisk.active_ep(), petit::ActiveExecutionProvider::BuiltinTiny);
+        EXPECT_EQ(ai_nodisk.intra_threads(), 2);
+
+        const fs::path empty_dir = fs::temp_directory_path() / "petit_reticle_zero_disk_registry_test";
+        std::error_code ec;
+        fs::remove_all(empty_dir, ec);
+        fs::create_directories(empty_dir, ec);
+        petit::ResourceResolver empty_res(empty_dir, fs::path{});
+
+        petit::perception::onnx::ModelRegistry reg;
+        petit::perception::onnx::ModelRegistryConfig cfg{};
+        cfg.inference = petit::InferenceConfig::from_cores(8, 4);
+        cfg.inference_ep = petit::InferenceEp::Auto;
+        reg.configure(empty_res, cfg);
+
+        const auto load_res = reg.ensure_loaded(petit::perception::onnx::ModelId::ReticleCls, 10.0);
+        EXPECT_TRUE(load_res.ok());
+        EXPECT_TRUE(reg.is_loaded(petit::perception::onnx::ModelId::ReticleCls));
+        const auto st = reg.status(petit::perception::onnx::ModelId::ReticleCls);
+        EXPECT_TRUE(st.ready);
+        EXPECT_EQ(st.active_ep, petit::ActiveExecutionProvider::BuiltinTiny);
+        EXPECT_EQ(st.resolved, petit::ModelPrecision::Int8);
+        EXPECT_EQ(st.filename, std::string("builtin_reticle_tiny"));
+        EXPECT_EQ(st.rel_path, std::string("builtin://reticle_tiny"));
+        EXPECT_EQ(st.intra_threads, 2);
+        EXPECT_EQ(st.load_count, std::uint64_t{1});
+
+        const auto* ret = reg.get_reticle(12.0);
+        EXPECT_TRUE(ret != nullptr && ret->ready());
+        const auto cls_res = ret->classify_result(frame.view(), 820, 400, 1.0, 1.0);
+        EXPECT_TRUE(cls_res.ok());
+        EXPECT_EQ(cls_res.value.label, petit::ReticleClass::None);
+        fs::remove_all(empty_dir, ec);
     }
 }
 
@@ -260,37 +303,31 @@ PETIT_TEST(ReticleTinyClassifierLazyUnpackThreadSafetyAndDeterminism) {
 }
 
 PETIT_TEST(ReticleTinyClassifierRealEvalParityAndOrtAbBenchmark) {
-    const fs::path repo_res = resolve_repo_resource_dir_reticle();
-    const fs::path fp32_path = repo_res / "model/coastal/reticle_cls.onnx";
-    if (!fs::is_regular_file(fp32_path)) {
-        std::cout << "  [SKIP] reticle_cls.onnx missing\n";
-        return;
-    }
-
-    // 1. 验证 ReticleClassifierAI::load 默认走 BuiltinTiny（零 ORT Session）且能正确拒收残缺 stub
+    // 1. 显式 ORT 后端仍严格拒收残缺 protobuf stub（默认 BuiltinTiny 不再依赖磁盘文件）。
     {
-        petit::ReticleClassifierAI ai;
-        std::string err;
-        EXPECT_TRUE(ai.load(fp32_path, 2, &err));
-        EXPECT_TRUE(ai.ready());
-        EXPECT_EQ(ai.active_backend(), petit::ReticleClassifierAI::Backend::BuiltinTiny);
-        EXPECT_EQ(ai.intra_threads(), 2);
-
         const fs::path bad_stub = fs::temp_directory_path() / "petit_reticle_tiny_bad_stub.onnx";
         {
             std::ofstream ofs(bad_stub, std::ios::binary | std::ios::trunc);
             const std::uint8_t stub[] = {0x08u, 0x07u, 0x12u, 0x04u, 't', 'e', 's', 't'};
             ofs.write(reinterpret_cast<const char*>(stub), sizeof(stub));
         }
-        petit::ReticleClassifierAI ai_bad;
+        petit::ReticleClassifierAI ai_ort_bad;
+        ai_ort_bad.set_backend(petit::ReticleClassifierAI::Backend::Ort);
         std::string bad_err;
-        EXPECT_FALSE(ai_bad.load(bad_stub, 2, &bad_err));
-        EXPECT_FALSE(ai_bad.ready());
+        EXPECT_FALSE(ai_ort_bad.load(bad_stub, 2, &bad_err));
+        EXPECT_FALSE(ai_ort_bad.ready());
         std::error_code ec;
         fs::remove(bad_stub, ec);
     }
 
-    // 2. 若 ORT 可用，先做轻量级内置场景 BuiltinTiny vs ORT 端到端一致性验证（不依赖外部夹具）
+    const fs::path repo_res = resolve_repo_resource_dir_reticle();
+    const fs::path fp32_path = repo_res / "model/coastal/reticle_cls.onnx";
+    if (!fs::is_regular_file(fp32_path)) {
+        std::cout << "  [INFO] reticle_cls.onnx retired; skipping optional ORT A/B parity.\n";
+        return;
+    }
+
+    // 2. 若 ORT 可用且本地保留历史 reticle_cls.onnx，做 BuiltinTiny vs ORT 端到端一致性验证
     if (!petit::OrtRuntime::instance().available()) {
         std::cout << "  [INFO] ORT DLL not present; skipping ORT A/B parity.\n";
         return;

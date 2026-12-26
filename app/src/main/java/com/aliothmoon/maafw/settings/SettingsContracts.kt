@@ -80,6 +80,7 @@ data class ModelPrecisionItemUiState(
     val showOnlyWhenMultiple: Boolean = false,
     val activeVersionTag: String? = null,
     val versionFellBack: Boolean = false,
+    val builtInNative: Boolean = false,
     val mobileExpOnly: Boolean = false,
     val mobileExpStem: String? = null,
     val mobileExpAvailable: Boolean = false,
@@ -96,10 +97,15 @@ data class ModelPrecisionItemUiState(
         get() = mobileExpOverrideMode == MobileExpOverrideMode.ALWAYS_ACTIVE
 
     val isInstalled: Boolean
-        get() = if (mobileExpOnly) mobileExpAvailable else availablePrecisions.isNotEmpty()
+        get() = when {
+            builtInNative -> true
+            mobileExpOnly -> mobileExpAvailable
+            else -> availablePrecisions.isNotEmpty()
+        }
 
-    /** 硬前提：仅当当前包内真实存在 >= 2 种经典精度文件且未被极速模型接管时，UI 才允许渲染精度切换选项。 */
-    val isSwitchable: Boolean get() = !mobileExpOnly && !mobileExpActive && availablePrecisions.size >= 2
+    /** 硬前提：仅当当前包内真实存在 >= 2 种经典精度文件且非内嵌/极速模型接管时，UI 才允许渲染精度切换选项。 */
+    val isSwitchable: Boolean
+        get() = !builtInNative && !mobileExpOnly && !mobileExpActive && availablePrecisions.size >= 2
 
     val shouldDisplay: Boolean get() = !showOnlyWhenMultiple || isSwitchable
 }
@@ -116,6 +122,7 @@ data class InferenceSettingsUiState(
     val experimentalMobileModels: Boolean = false,
     val models: List<ModelPrecisionItemUiState> = emptyList(),
     val scanned: Boolean = false,
+    val isArm64: Boolean = true,
 ) {
     val supportsParallelDualModel: Boolean get() = maxAllowedThreads >= 2
 

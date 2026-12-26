@@ -164,6 +164,7 @@ PETIT_TEST(runtime_shot_supports_five_new_categories_and_structured_tags) {
     EXPECT_EQ(std::string(runtime_shot_kind_name(RuntimeShotKind::CoastalSeg)), std::string("coastal_seg"));
     EXPECT_EQ(std::string(runtime_shot_kind_name(RuntimeShotKind::Beachcombing)), std::string("beachcombing"));
     EXPECT_EQ(std::string(runtime_shot_kind_name(RuntimeShotKind::Woodcut)), std::string("woodcut"));
+    EXPECT_EQ(std::string(runtime_shot_kind_name(RuntimeShotKind::Backpack)), std::string("backpack"));
 
     EXPECT_TRUE(parse_runtime_shot_kind("white_line") == RuntimeShotKind::WhiteLine);
     EXPECT_TRUE(parse_runtime_shot_kind("whiteline") == RuntimeShotKind::WhiteLine);
@@ -177,6 +178,9 @@ PETIT_TEST(runtime_shot_supports_five_new_categories_and_structured_tags) {
     EXPECT_TRUE(parse_runtime_shot_kind("woodcut") == RuntimeShotKind::Woodcut);
     EXPECT_TRUE(parse_runtime_shot_kind("chop_tile_seg") == RuntimeShotKind::Woodcut);
     EXPECT_TRUE(parse_runtime_shot_kind("chop_viewgen_seg") == RuntimeShotKind::Woodcut);
+    EXPECT_TRUE(parse_runtime_shot_kind("backpack") == RuntimeShotKind::Backpack);
+    EXPECT_TRUE(parse_runtime_shot_kind("backpack_item") == RuntimeShotKind::Backpack);
+    EXPECT_TRUE(parse_runtime_shot_kind("flower_dock") == RuntimeShotKind::Backpack);
 
     const std::string tag_wl = format_structured_shot_tag("inland_seg_v7", "route_lost");
     EXPECT_EQ(tag_wl, std::string("model:inland_seg_v7|reason:route_lost"));
@@ -202,7 +206,9 @@ PETIT_TEST(runtime_shot_supports_five_new_categories_and_structured_tags) {
     EXPECT_TRUE(petit::emit_runtime_shot(ctx, RuntimeShotKind::Beachcombing, "det_borderline", tag_crop));
     EXPECT_TRUE(petit::emit_runtime_shot(ctx, RuntimeShotKind::Woodcut, "uniform_sample",
                                          format_structured_shot_tag("chop_viewgen_seg", "uniform")));
-    EXPECT_EQ(lines.size(), std::size_t{5});
+    EXPECT_TRUE(petit::emit_runtime_shot(ctx, RuntimeShotKind::Backpack, "backpack_uncertain",
+                                         "model:backpack_item|var:mobile_exp|reason:hard"));
+    EXPECT_EQ(lines.size(), std::size_t{6});
 
     const auto p0 = parse_shot_payload(lines[0]);
     EXPECT_EQ(p0.find("event")->as_string(), std::string("white_line"));
@@ -216,6 +222,9 @@ PETIT_TEST(runtime_shot_supports_five_new_categories_and_structured_tags) {
     EXPECT_EQ(parse_shot_payload(lines[3]).find("tag")->as_string(),
               std::string("model:beachcombing_det_crop|reason:uniform"));
     EXPECT_EQ(parse_shot_payload(lines[4]).find("event")->as_string(), std::string("woodcut"));
+    EXPECT_EQ(parse_shot_payload(lines[5]).find("event")->as_string(), std::string("backpack"));
+    EXPECT_EQ(parse_shot_payload(lines[5]).find("tag")->as_string(),
+              std::string("model:backpack_item|var:mobile_exp|reason:hard"));
 }
 
 PETIT_TEST(runtime_shot_throttle_evicts_oldest_entry_when_exceeding_max_entries) {

@@ -715,6 +715,7 @@ private fun LocalVisionInferenceRows(
                             activeCount = mobileExpActiveCount,
                             inferenceEp = selectedEp,
                             aiNcnnFp16 = inference.aiNcnnFp16,
+                            isArm64 = inference.isArm64,
                             locked = locked,
                             onCheckedChange = { enabled ->
                                 onSettingsIntent(
@@ -782,6 +783,7 @@ private fun MobileExpToggleCard(
     activeCount: Int,
     inferenceEp: InferenceEp,
     aiNcnnFp16: Boolean,
+    isArm64: Boolean,
     locked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -791,10 +793,10 @@ private fun MobileExpToggleCard(
     val textAlpha = if (locked) MaaDesignTokens.Alpha.disabledContent else 1f
     val cardShape = RoundedCornerShape(style.radii.inner)
     val epLabel = when (inferenceEp.toSelectable()) {
-        InferenceEp.AUTO -> if (aiNcnnFp16) {
-            stringResource(R.string.settings_ai_mobile_exp_ep_auto_label)
-        } else {
-            stringResource(R.string.settings_ai_mobile_exp_ep_ncnn_fp32_label)
+        InferenceEp.AUTO -> when {
+            !isArm64 -> stringResource(R.string.settings_ai_mobile_exp_ep_auto_ort_label)
+            aiNcnnFp16 -> stringResource(R.string.settings_ai_mobile_exp_ep_auto_label)
+            else -> stringResource(R.string.settings_ai_mobile_exp_ep_ncnn_fp32_label)
         }
         InferenceEp.NCNN -> if (aiNcnnFp16) {
             stringResource(R.string.settings_ai_mobile_exp_ep_ncnn_label)
@@ -948,6 +950,7 @@ private fun ModelPrecisionEntryCard(
     val soleOrEffective = item.effectivePrecision ?: item.availablePrecisions.firstOrNull()
     val runtimeLabel = item.mobileExpRuntime?.let { mobileExpRuntimeLabel(it) }
     val statusBadgeText = when {
+        item.builtInNative -> stringResource(R.string.settings_ai_builtin_native_badge)
         item.mobileExpOverrideMode == MobileExpOverrideMode.REPLACED && runtimeLabel != null ->
             stringResource(R.string.settings_ai_mobile_exp_replaced_badge, runtimeLabel)
         item.mobileExpOverrideMode == MobileExpOverrideMode.MERGED_INTO_UNIFIED && runtimeLabel != null ->
@@ -963,7 +966,7 @@ private fun ModelPrecisionEntryCard(
         else -> stringResource(R.string.settings_ai_precision_absent_badge)
     }
     val statusBadgeTone = when {
-        item.mobileExpActive || item.mobileExpAlwaysActive -> MaaTheme.palette.success
+        item.builtInNative || item.mobileExpActive || item.mobileExpAlwaysActive -> MaaTheme.palette.success
         item.mobileExpOnly -> MaaTheme.palette.neutral
         !item.isInstalled -> MaaTheme.palette.neutral
         item.isSwitchable -> MaaTheme.palette.info
@@ -1039,29 +1042,35 @@ private fun ModelPrecisionEntryCard(
                             color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
                         )
                         MobileExpOverrideMode.NONE -> {
-                            if (item.mobileExpOnly) {
-                                Text(
+                            when {
+                                item.builtInNative -> Text(
+                                    text = stringResource(R.string.settings_ai_builtin_native_detail),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                                )
+                                item.mobileExpOnly -> Text(
                                     text = stringResource(R.string.settings_ai_mobile_exp_only_absent),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
                                 )
-                            } else {
-                                if (item.versionFellBack && item.activeVersionTag != null) {
-                                    Text(
-                                        text = stringResource(
-                                            R.string.pond_edge_model_version_fallback_notice,
-                                            item.activeVersionTag,
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colorScheme.tertiary.copy(alpha = textAlpha),
-                                    )
-                                }
-                                if (item.fallbackNotice) {
-                                    Text(
-                                        text = stringResource(R.string.settings_ai_precision_fallback_notice),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colorScheme.tertiary.copy(alpha = textAlpha),
-                                    )
+                                else -> {
+                                    if (item.versionFellBack && item.activeVersionTag != null) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.pond_edge_model_version_fallback_notice,
+                                                item.activeVersionTag,
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.tertiary.copy(alpha = textAlpha),
+                                        )
+                                    }
+                                    if (item.fallbackNotice) {
+                                        Text(
+                                            text = stringResource(R.string.settings_ai_precision_fallback_notice),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.tertiary.copy(alpha = textAlpha),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1072,6 +1081,12 @@ private fun ModelPrecisionEntryCard(
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     when {
+                        item.builtInNative -> Text(
+                            text = stringResource(R.string.settings_ai_builtin_native_short),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                            textAlign = TextAlign.End,
+                        )
                         item.mobileExpOverrideMode == MobileExpOverrideMode.REPLACED -> Text(
                             text = stringResource(R.string.settings_ai_mobile_exp_replaced_short, mobileExpTargetStem),
                             style = MaterialTheme.typography.bodySmall,
@@ -1184,6 +1199,11 @@ private fun ModelPrecisionEntryCard(
                 }
 
                 when {
+                    item.builtInNative -> Text(
+                        text = stringResource(R.string.settings_ai_builtin_native_detail),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                    )
                     item.mobileExpOverrideMode == MobileExpOverrideMode.REPLACED -> Text(
                         text = stringResource(R.string.settings_ai_mobile_exp_replaced_detail, mobileExpTargetStem),
                         style = MaterialTheme.typography.bodySmall,

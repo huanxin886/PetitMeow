@@ -91,6 +91,7 @@ class SettingsViewModel(
     private val ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO,
     private val hotfixUpdateService: HotfixUpdateService? = null,
     private val resetAllDefaultsUseCase: ResetAllDefaultsUseCase? = null,
+    private val isArm64Device: () -> Boolean = { ModelVariantScanner.isDeviceArm64() },
 ) : ViewModel() {
 
     private val updateOperation = MutableStateFlow(UpdatePanelState())
@@ -211,6 +212,7 @@ class SettingsViewModel(
     ) { storedThreads, inferenceEp, experimentalMobileModels, precisions, scanned ->
         val bounds = cpuBounds
         val clampedThreads = CpuTopologyProbe.clampConfiguredThreads(storedThreads, bounds.maxAllowedThreads)
+        val isArm64 = isArm64Device()
         val scannedById = scanned.orEmpty().associateBy { it.spec.modelId }
         val models = ModelVariantScanner.MANAGED_MODELS.map { spec ->
             val variant = scannedById[spec.modelId]
@@ -225,7 +227,7 @@ class SettingsViewModel(
                 else -> null
             }
             val mobileExpAvailable = mobileExpSource?.isAvailable == true
-            val resolvedMobileExpRuntime = mobileExpSource?.resolveRuntime(inferenceEp)
+            val resolvedMobileExpRuntime = mobileExpSource?.resolveRuntime(inferenceEp, isArm64)
             val mobileExpOverrideMode = when {
                 resolvedMobileExpRuntime == null -> MobileExpOverrideMode.NONE
                 spec.mobileExpOnly -> MobileExpOverrideMode.ALWAYS_ACTIVE
@@ -243,12 +245,17 @@ class SettingsViewModel(
                 modelId = spec.modelId,
                 availablePrecisions = available,
                 selectedPrecision = stored,
-                effectivePrecision = ModelVariantScanner.resolveEffectivePrecision(stored, available),
+                effectivePrecision = if (spec.builtInNative) {
+                    null
+                } else {
+                    ModelVariantScanner.resolveEffectivePrecision(stored, available)
+                },
                 availableFiles = variant?.availableFiles.orEmpty(),
-                fallbackNotice = ModelVariantScanner.didFallback(stored, available),
+                fallbackNotice = !spec.builtInNative && ModelVariantScanner.didFallback(stored, available),
                 showOnlyWhenMultiple = spec.showOnlyWhenMultiple,
                 activeVersionTag = variant?.activeVersionTag,
                 versionFellBack = variant?.versionFellBack == true,
+                builtInNative = spec.builtInNative,
                 mobileExpOnly = spec.mobileExpOnly,
                 mobileExpStem = mobileExpSource?.stem ?: spec.mobileExpStem,
                 mobileExpAvailable = mobileExpAvailable,
@@ -264,6 +271,7 @@ class SettingsViewModel(
             experimentalMobileModels = experimentalMobileModels,
             models = models,
             scanned = scanned != null,
+            isArm64 = isArm64,
         )
     }.combine(appSettings.aiCpuAffinity) { base, affinity ->
         base.copy(aiCpuAffinity = affinity)
@@ -814,10 +822,11 @@ class SettingsViewModel(
         allScanned: List<ScannedModelVariants>,
     ): Boolean {
         val ep = appSettings.aiInferenceEp.value
-        if (target.mobileExp?.resolveRuntime(ep) != null) return true
+        val isArm64 = isArm64Device()
+        if (target.mobileExp?.resolveRuntime(ep, isArm64) != null) return true
         val supersedingId = target.spec.mobileExpSupersededByModelId ?: return false
         return allScanned.firstOrNull { it.spec.modelId == supersedingId }
-            ?.mobileExp?.resolveRuntime(ep) != null
+            ?.mobileExp?.resolveRuntime(ep, isArm64) != null
     }
 
     private fun versionsMatch(expected: String, actual: String): Boolean {

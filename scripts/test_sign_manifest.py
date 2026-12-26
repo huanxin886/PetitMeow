@@ -339,7 +339,7 @@ class SignManifestAndWorkflowGuardTests(unittest.TestCase):
             p_mdl = subprocess.run(
                 [
                     PWSH_BIN, "-NoProfile", "-File", str(SCRIPTS_DIR / "build-resource-pack.ps1"),
-                    "-ModelHotfix", "-ModelIds", "reticle_cls_int8",
+                    "-ModelHotfix", "-ModelIds", "coastal_seg_int8",
                     "-HotfixVersion", "0.3.11-beta.1+sigm1", "-OutDir", str(mdl_out),
                 ],
                 cwd=str(REPO_ROOT), env=env_mdl, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,

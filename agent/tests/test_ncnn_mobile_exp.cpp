@@ -117,13 +117,16 @@ PETIT_TEST(test_active_ep_ncnn_strings_and_env_flag) {
     EXPECT_EQ(std::string(petit::active_ep_to_string(ActiveExecutionProvider::Cpu)), "cpu");
     EXPECT_EQ(std::string(petit::active_ep_to_string(ActiveExecutionProvider::Xnnpack)), "xnnpack");
     EXPECT_EQ(std::string(petit::active_ep_to_string(ActiveExecutionProvider::Ncnn)), "ncnn");
+    EXPECT_EQ(std::string(petit::active_ep_to_string(ActiveExecutionProvider::BuiltinTiny)), "builtin_tiny");
 
     EXPECT_EQ(std::string(petit::active_ep_to_upper_string(ActiveExecutionProvider::Cpu)), "CPU");
     EXPECT_EQ(std::string(petit::active_ep_to_upper_string(ActiveExecutionProvider::Xnnpack)), "XNNPACK");
     EXPECT_EQ(std::string(petit::active_ep_to_upper_string(ActiveExecutionProvider::Ncnn)), "NCNN");
+    EXPECT_EQ(std::string(petit::active_ep_to_upper_string(ActiveExecutionProvider::BuiltinTiny)), "BUILTIN_TINY");
 
     EXPECT_EQ(petit::parse_active_ep("ncnn"), ActiveExecutionProvider::Ncnn);
     EXPECT_EQ(petit::parse_active_ep("  NCNN  "), ActiveExecutionProvider::Ncnn);
+    EXPECT_EQ(petit::parse_active_ep("builtin_tiny"), ActiveExecutionProvider::BuiltinTiny);
     EXPECT_EQ(petit::parse_active_ep("unknown", ActiveExecutionProvider::Cpu), ActiveExecutionProvider::Cpu);
 
     // 灰度开关文本解析：仅 1 / true / on（大小写不敏感）开启，其余严格默认 false。
@@ -497,7 +500,8 @@ PETIT_TEST(test_real_ort_classic_unchanged_and_mobile_exp_safe_fallback_to_class
     }
 
     // 2. 开启（experimental_mobile_models=true）且仓内已有 mobile_exp/coastal_unified_seg_int8.onnx：
-    //    在 Windows 无 libncnn.so 环境下应无感回退 ORT 加载 5 类合并轻分割模型，并跑通真实前向推理。
+    //    - x86_64/非 ARM64 下 InferenceEp::Auto 优先直走 ORT（零 NCNN 试探、不报 ncnn_fallback_to_ort）；
+    //    - 显式 InferenceEp::Ncnn 时全架构先试 NCNN，在无 libncnn 的宿主机无感回退 ORT 并记 ncnn_fallback_to_ort。
     if (std::filesystem::is_regular_file(repo_res / "model/mobile_exp/coastal_unified_seg_int8.onnx")) {
         CoastalAiBundle bundle;
         CoastalAiLoadOptions opts{};
@@ -515,11 +519,31 @@ PETIT_TEST(test_real_ort_classic_unchanged_and_mobile_exp_safe_fallback_to_class
         EXPECT_TRUE(st.ready);
         EXPECT_TRUE(st.used_mobile_exp);
         EXPECT_EQ(st.filename, "coastal_unified_seg_int8.onnx");
-        EXPECT_TRUE(st.fell_back);
-        EXPECT_EQ(st.fallback_reason, "ncnn_fallback_to_ort");
+        if constexpr (!petit::perception::onnx::kMobileExpHostIsArm64) {
+            EXPECT_FALSE(st.fell_back);
+            EXPECT_TRUE(st.fallback_reason.empty());
+        }
         Image dummy(320, 180, 3);
         const auto out = seg->segment(dummy.view());
         EXPECT_TRUE(out.has_value());
+
+        // 显式 InferenceEp::Ncnn 路径：先试 NCNN，在无 libncnn 宿主机无感回退 ORT 并报 ncnn_fallback_to_ort。
+        if (std::filesystem::is_regular_file(repo_res / "model/mobile_exp/coastal_unified_seg.ncnn.param") &&
+            std::filesystem::is_regular_file(repo_res / "model/mobile_exp/coastal_unified_seg.ncnn.bin") &&
+            !NcnnRuntime::instance().available()) {
+            CoastalAiBundle ncnn_bundle;
+            CoastalAiLoadOptions ncnn_opts = opts;
+            ncnn_opts.inference_ep = InferenceEp::Ncnn;
+            ncnn_bundle.configure_lazy(resolver, ncnn_opts);
+            std::vector<std::string> ncnn_warnings;
+            const auto* ncnn_seg = ncnn_bundle.resolve_coastal_segmenter(nullptr, &ncnn_warnings);
+            EXPECT_TRUE(ncnn_seg != nullptr && ncnn_seg->ready());
+            const auto ncnn_st = ncnn_bundle.registry().status(ModelId::CoastalSeg);
+            EXPECT_TRUE(ncnn_st.used_mobile_exp);
+            EXPECT_EQ(ncnn_st.filename, "coastal_unified_seg_int8.onnx");
+            EXPECT_TRUE(ncnn_st.fell_back);
+            EXPECT_EQ(ncnn_st.fallback_reason, "ncnn_fallback_to_ort");
+        }
     }
 
     // 3. 开启（experimental_mobile_models=true）但目录中无 mobile_exp/（模拟 -NoModels / 精简包）：
@@ -561,6 +585,126 @@ PETIT_TEST(test_real_ort_classic_unchanged_and_mobile_exp_safe_fallback_to_class
             }
         }
         EXPECT_TRUE(has_warn);
+    }
+}
+
+PETIT_TEST(test_mobile_exp_arch_routing_policy_and_bidirectional_fallback) {
+    using petit::perception::onnx::MobileExpSlotTargets;
+    using petit::perception::onnx::mobile_exp_prefers_ort_first;
+    using petit::perception::onnx::try_load_mobile_exp_slot;
+
+    // 1. 纯函数路由矩阵覆盖全部 6 种 (InferenceEp x is_arm64) 组合
+    EXPECT_TRUE(mobile_exp_prefers_ort_first(InferenceEp::Cpu, /*is_arm64=*/true));
+    EXPECT_TRUE(mobile_exp_prefers_ort_first(InferenceEp::Cpu, /*is_arm64=*/false));
+    EXPECT_FALSE(mobile_exp_prefers_ort_first(InferenceEp::Ncnn, /*is_arm64=*/true));
+    EXPECT_FALSE(mobile_exp_prefers_ort_first(InferenceEp::Ncnn, /*is_arm64=*/false));
+    EXPECT_FALSE(mobile_exp_prefers_ort_first(InferenceEp::Auto, /*is_arm64=*/true));
+    EXPECT_TRUE(mobile_exp_prefers_ort_first(InferenceEp::Auto, /*is_arm64=*/false));
+
+    // 2. 双产物均失败夹具：校验 detail 中 ORT 与 NCNN 的真实尝试顺序
+    {
+        ScopedTempDir tmp("arch_order");
+        const auto res_root = tmp.path() / "resource";
+        write_bytes(res_root / "model/mobile_exp/coastal_unified_seg.ncnn.param", "7767517\n1 1\n");
+        write_bytes(res_root / "model/mobile_exp/coastal_unified_seg.ncnn.bin", "BIN");
+        const std::string bad_onnx("\x08\x07\x12\x04test\x1a\x04unit", 14);
+        write_bytes(res_root / "model/mobile_exp/coastal_unified_seg_int8.onnx", bad_onnx);
+        ResourceResolver resolver(res_root, {});
+
+        CoastalSegmenterAI seg;
+        MobileExpSlotTargets targets{};
+        targets.coastal_seg = &seg;
+
+        // x86_64 + Auto：先尝试 ORT，再回退尝试 NCNN
+        const auto x86_auto = try_load_mobile_exp_slot(
+            ModelId::CoastalSeg, targets, resolver, 2, InferenceEp::Auto, nullptr, /*is_arm64=*/false);
+        EXPECT_FALSE(x86_auto.loaded);
+        const auto pos_ort_x86 = x86_auto.detail.find("ort(");
+        const auto pos_ncnn_x86 = x86_auto.detail.find("ncnn(");
+        EXPECT_TRUE(pos_ort_x86 != std::string::npos);
+        EXPECT_TRUE(pos_ncnn_x86 != std::string::npos);
+        EXPECT_TRUE(pos_ort_x86 < pos_ncnn_x86);
+
+        // ARM64 + Auto：先尝试 NCNN，再回退尝试 ORT
+        const auto arm_auto = try_load_mobile_exp_slot(
+            ModelId::CoastalSeg, targets, resolver, 2, InferenceEp::Auto, nullptr, /*is_arm64=*/true);
+        EXPECT_FALSE(arm_auto.loaded);
+        const auto pos_ort_arm = arm_auto.detail.find("ort(");
+        const auto pos_ncnn_arm = arm_auto.detail.find("ncnn(");
+        EXPECT_TRUE(pos_ort_arm != std::string::npos);
+        EXPECT_TRUE(pos_ncnn_arm != std::string::npos);
+        EXPECT_TRUE(pos_ncnn_arm < pos_ort_arm);
+
+        // x86_64 + Ncnn：显式 Ncnn 仍优先 NCNN -> ORT
+        const auto x86_ncnn = try_load_mobile_exp_slot(
+            ModelId::CoastalSeg, targets, resolver, 2, InferenceEp::Ncnn, nullptr, /*is_arm64=*/false);
+        EXPECT_FALSE(x86_ncnn.loaded);
+        EXPECT_TRUE(x86_ncnn.detail.find("ncnn(") < x86_ncnn.detail.find("ort("));
+
+        // ARM64 + Cpu：始终仅尝试 ORT，绝不尝试 NCNN
+        const auto arm_cpu = try_load_mobile_exp_slot(
+            ModelId::CoastalSeg, targets, resolver, 2, InferenceEp::Cpu, nullptr, /*is_arm64=*/true);
+        EXPECT_FALSE(arm_cpu.loaded);
+        EXPECT_TRUE(arm_cpu.detail.find("ort(") != std::string::npos);
+        EXPECT_EQ(arm_cpu.detail.find("ncnn("), std::string::npos);
+        EXPECT_EQ(arm_cpu.detail.find("ncnn_missing"), std::string::npos);
+    }
+
+    // 3. 真实 ORT 环境：验证同一目录下 ARM64(Auto) 走 NCNN->ORT 回退，x86_64(Auto) 直走 ORT 零回退，
+    //    以及 InlandSegmenterAI / FishDetectorOnnx 的 mobile_exp_loaded_ 标记准确性。
+    const std::filesystem::path repo_res(PETIT_REPO_RESOURCE_DIR);
+    if (petit::OrtRuntime::instance().available() &&
+        std::filesystem::is_regular_file(repo_res / "model/mobile_exp/coastal_unified_seg_int8.onnx") &&
+        !NcnnRuntime::instance().available()) {
+        ScopedTempDir stage("arch_ort_stage");
+        const auto mob_dir = stage.path() / "resource/model/mobile_exp";
+        std::filesystem::create_directories(mob_dir);
+        std::filesystem::copy_file(
+            repo_res / "model/mobile_exp/coastal_unified_seg_int8.onnx",
+            mob_dir / "coastal_unified_seg_int8.onnx",
+            std::filesystem::copy_options::overwrite_existing);
+        write_bytes(mob_dir / "coastal_unified_seg.ncnn.param", "7767517\n1 1\n");
+        write_bytes(mob_dir / "coastal_unified_seg.ncnn.bin", "BIN");
+        ResourceResolver stage_res(stage.path() / "resource", {});
+
+        CoastalSegmenterAI seg_x86;
+        MobileExpSlotTargets t_x86{};
+        t_x86.coastal_seg = &seg_x86;
+        std::vector<std::string> w_x86;
+        const auto r_x86 = try_load_mobile_exp_slot(
+            ModelId::CoastalSeg, t_x86, stage_res, 2, InferenceEp::Auto, &w_x86, /*is_arm64=*/false);
+        EXPECT_TRUE(r_x86.loaded);
+        EXPECT_FALSE(r_x86.fell_back);
+        EXPECT_TRUE(r_x86.fallback_reason.empty());
+        EXPECT_TRUE(w_x86.empty());
+
+        CoastalSegmenterAI seg_arm;
+        MobileExpSlotTargets t_arm{};
+        t_arm.coastal_seg = &seg_arm;
+        std::vector<std::string> w_arm;
+        const auto r_arm = try_load_mobile_exp_slot(
+            ModelId::CoastalSeg, t_arm, stage_res, 2, InferenceEp::Auto, &w_arm, /*is_arm64=*/true);
+        EXPECT_TRUE(r_arm.loaded);
+        EXPECT_TRUE(r_arm.fell_back);
+        EXPECT_EQ(r_arm.fallback_reason, "ncnn_fallback_to_ort");
+        EXPECT_FALSE(w_arm.empty());
+    }
+
+    if (petit::OrtRuntime::instance().available() &&
+        std::filesystem::is_regular_file(repo_res / "model/mobile_exp/inland_seg_lite_int8.onnx")) {
+        ResourceResolver res(repo_res, {});
+        petit::InlandSegmenterAI inland;
+        MobileExpSlotTargets t{};
+        t.inland_seg = &inland;
+        const auto r = try_load_mobile_exp_slot(
+            ModelId::InlandSeg, t, res, 2, InferenceEp::Cpu, nullptr, /*is_arm64=*/false);
+        EXPECT_TRUE(r.loaded);
+        EXPECT_TRUE(inland.is_mobile_exp_loaded());
+
+        if (std::filesystem::is_regular_file(repo_res / "model/inland/inland_seg_v7.onnx")) {
+            EXPECT_TRUE(inland.load(repo_res / "model/inland/inland_seg_v7.onnx", 2));
+            EXPECT_FALSE(inland.is_mobile_exp_loaded());
+        }
     }
 }
 

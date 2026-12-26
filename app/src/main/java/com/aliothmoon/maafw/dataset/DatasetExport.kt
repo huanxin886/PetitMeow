@@ -17,7 +17,8 @@ import timber.log.Timber
  * 把本机已涂黑的运行期样本目录打成 ZIP 交给 SAF（用户手动导出，透明可控）。
  *
  * 仅打包 `pending/<runId>/` 下在内存内完成 UID 涂黑与强压缩的图片及脱敏 `index.jsonl` / `run_meta.jsonl`，
- * 跳过一切隐藏标记与临时文件。导出成功后对完整导出的轮次打 `.exported` 标记，
+ * 跳过一切隐藏标记与临时文件。本路径仅面向本地 SAF 导出（受 [MAX_ZIP_BYTES] = 8 MiB 体积上限保护，
+ * 不走后端 `/ingest/v1/optimize-images/pack` 32 帧整包上传接口）；导出成功后对完整导出的轮次打 `.exported` 标记，
  * 下次启动运行或触发配额回收时优先释放空间。
  */
 object DatasetExport {

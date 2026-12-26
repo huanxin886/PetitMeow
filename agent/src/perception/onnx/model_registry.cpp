@@ -410,6 +410,49 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
     st.reuse_count = prev_reuse_count;
     st.evict_count = prev_evict_count;
 
+    // 默认纯 C++ 静态 INT8 内核（BuiltinTiny）不依赖任何磁盘 .onnx 文件，直接就绪并跳过磁盘解析；
+    // 仅当显式指定 PETIT_RETICLE_CLS_BACKEND=ort 时才走原磁盘 .onnx 变体解析路径。
+    if (id == ModelId::ReticleCls && slots_.reticle != nullptr &&
+        slots_.reticle->configured_backend() == ReticleClassifierAI::Backend::BuiltinTiny) {
+        const auto session_t0 = std::chrono::steady_clock::now();
+        slots_.reticle->load_builtin(target_threads);
+        const auto now_tp = std::chrono::steady_clock::now();
+        const double session_ms = std::chrono::duration<double, std::milli>(now_tp - session_t0).count();
+        const double total_load_ms = std::chrono::duration<double, std::milli>(now_tp - load_t0).count();
+        st.resolved = ModelPrecision::Int8;
+        st.active_ep = ActiveExecutionProvider::BuiltinTiny;
+        st.filename = "builtin_reticle_tiny";
+        st.rel_path = "builtin://reticle_tiny";
+        st.ready = true;
+        st.used_mobile_exp = false;
+        st.fell_back = false;
+        st.fallback_reason.clear();
+        st.load_error.clear();
+        st.last_load_ms = total_load_ms;
+        st.load_count = prev_load_count + 1u;
+        {
+            std::lock_guard<std::mutex> meta_lock(mutex_);
+            statuses_[idx] = st;
+        }
+        load_span.set_inference_meta(upper_ep_tag(ActiveExecutionProvider::BuiltinTiny), /*cold=*/true);
+        ModelLoadTelemetry telem{};
+        telem.load_ms = total_load_ms;
+        telem.session_ms = session_ms;
+        telem.reused = false;
+        ModelDiagnostics::instance().emit_ep_summary(desc.name, cfg_snap.inference_ep,
+                                                     ActiveExecutionProvider::BuiltinTiny,
+                                                     target_threads, st.filename, &telem);
+        if (common::is_log_enabled(common::LogLevel::Info)) {
+            const std::string log_msg =
+                "模型加载完成: " + std::string(desc.name) + " (" + st.filename + ") prec=" +
+                model_precision_to_string(st.resolved) + " ep=" + active_ep_to_string(st.active_ep) +
+                " threads=" + std::to_string(target_threads) +
+                " load=" + format_ms_1(total_load_ms) + "ms session=" + format_ms_1(session_ms) + "ms";
+            ModelDiagnostics::instance().emit_log(common::LogLevel::Info, log_msg);
+        }
+        return Result<void>::success();
+    }
+
     const auto fb_dirs = make_fallback_dirs(desc);
 
     // 1) 常驻专属轻模型（如 backpack_item）不依赖极速灰度开关，只要模型与原型库齐全即启用；
