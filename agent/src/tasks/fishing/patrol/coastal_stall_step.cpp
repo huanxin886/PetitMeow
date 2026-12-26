@@ -622,18 +622,16 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
                         (scene.raw_deep_ocean_ratio >= 0.14 || coast.ocean_ratio >= 0.14 ||
                          coast.feet_water_ratio >= 0.10) &&
                         (scene.inland_grass_ratio < 0.35);
-                    if ((now - last_corner_slide_t) > 15.0) {
-                        corner_slide_streak = 0;
-                    }
-                    if (at_sea_corner && !one_way && corner_slide_streak < 3 && !ctx.should_stop()) {
+                    if (at_sea_corner && !one_way && can_try_corner_slide(now) && !ctx.should_stop()) {
                         const std::string tag =
                             "低频宏观锚点检出海角零推进（MAD=" +
                             std::to_string(static_cast<int>(std::lround(min_lr_mad * 10.0)) / 10) + "." +
                             std::to_string(static_cast<int>(std::lround(min_lr_mad * 10.0)) % 10) + "）";
-                        (void)execute_closed_loop_corner_slide(tag.c_str());
-                        reset_stall_motion_counters(ctx.clock->now_s());
-                        prev_frame = {};
-                        return TickFlow::ContinueTick;
+                        if (execute_closed_loop_corner_slide(tag.c_str())) {
+                            reset_stall_motion_counters(ctx.clock->now_s());
+                            prev_frame = {};
+                            return TickFlow::ContinueTick;
+                        }
                     }
                     detail::emit_warn(
                         ctx, "低频宏观锚点连续 5.5s 未见位移（MAD=" +

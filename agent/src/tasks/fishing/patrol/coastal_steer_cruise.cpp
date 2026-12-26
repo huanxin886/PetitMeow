@@ -719,14 +719,12 @@ TickFlow CoastalPatrolSession::run_contour_cruise_step(CoastalTickState& ts, con
                 side != OceanSide::None &&
                 (deep_ahead_water_ratio >= 0.22 || coast.feet_water_ratio >= 0.14 ||
                  scene.raw_deep_ocean_ratio >= 0.10);
-            if ((now - last_corner_slide_t) > 15.0) {
-                corner_slide_streak = 0;
-            }
-            if (at_deep_water_corner && corner_slide_streak < 3 && scene.inland_grass_ratio < 0.35) {
-                (void)execute_closed_loop_corner_slide("深海直角防卡死");
-                reset_stall_motion_counters(ctx.clock->now_s());
-                prev_frame = {};
-                return TickFlow::ContinueTick;
+            if (at_deep_water_corner && can_try_corner_slide(now) && scene.inland_grass_ratio < 0.35) {
+                if (execute_closed_loop_corner_slide("深海直角防卡死")) {
+                    reset_stall_motion_counters(ctx.clock->now_s());
+                    prev_frame = {};
+                    return TickFlow::ContinueTick;
+                }
             }
             PETIT_DBG_LOG(
                 ctx, "[PATROL_EVT] wall_escape side=" + std::string(side == OceanSide::Left ? "L" : "R") +

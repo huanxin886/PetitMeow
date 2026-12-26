@@ -182,6 +182,7 @@ bool CoastalPatrolSession::execute_closed_loop_corner_slide(const char* log_pref
 
     const double step_turn_px = (side == OceanSide::Left) ? 115.0 : -115.0;
     constexpr int kMaxCornerTurnSteps = 3;
+    bool on_tidal_after_turn = false;
     for (int t_i = 0; t_i < kMaxCornerTurnSteps && !ctx.should_stop(); ++t_i) {
         if (stick.drag_camera(step_turn_px, 0.0, 4, 0.015, false)) {
             if (nav.active()) nav_trk.pending_cam_dx += step_turn_px;
@@ -191,6 +192,7 @@ bool CoastalPatrolSession::execute_closed_loop_corner_slide(const char* log_pref
         auto sc_cap = ctx.frames->capture();
         if (!sc_cap.ok() || sc_cap.value.empty()) break;
         const CoastalSceneSegment sc = seg_frame(sc_cap.value.view());
+        on_tidal_after_turn = (sc.tidal_ratio >= 0.25 || sc.on_tidal_flat);
         const Image surf = (sc.ocean.ocean_ratio >= 0.02)
                                ? extend_ocean_with_surf(sc_cap.value.view(), sc.ocean.mask_small.view(),
                                                         sc.pier_mask_small.view())
@@ -201,22 +203,35 @@ bool CoastalPatrolSession::execute_closed_loop_corner_slide(const char* log_pref
             sc.raw_deep_mask_small.empty()
                 ? ca.ahead_corridor_water_ratio
                 : analyze_coastline(sc.raw_deep_mask_small.view(), side, coast_track_offset).ahead_corridor_water_ratio;
-        // 前方深水/走廊水墙清开 (<24%) 或海面视野逼近下限 (oc<20%) 立即停转，绝不把海面甩出视野！
-        if ((ca.ahead_corridor_water_ratio < 0.24 && deep_aw < 0.24) ||
-            sc.ocean.ocean_ratio < 0.20 ||
-            sc.inland_grass_ratio >= 0.22 || sc.inland_snow_ratio >= 0.26) {
+        const double min_turn_oc = on_tidal_after_turn ? 0.08 : 0.14;
+        // 前方深水/走廊水墙清开 (<22%)、海面视野逼近安全下限（宽浅滩 8%/干沙 14%）或临近草/雪边界即停转，防甩丢海面。
+        if ((ca.ahead_corridor_water_ratio < 0.22 && deep_aw < 0.22) ||
+            sc.ocean.ocean_ratio < min_turn_oc ||
+            sc.inland_grass_ratio >= 0.24 || sc.inland_snow_ratio >= 0.28) {
             break;
         }
     }
     if (ctx.should_stop()) return false;
 
-    // 沿转正后的正前方 (-PI/2) 轻迈 0.55s，开启 stop_if_ocean_lost (min=0.08) 防止走深进内陆。
+    // 沿转正后的正前方 (-PI/2) 稳步滑出 1.05s（扣除每拍分割耗时后实迈 ~3-4 步越过海角顶点），
+    // 全程开启 stop_if_ocean_lost + stop_on_inland_terrain + stop_on_pier，仅实迈 >=0.40s 且未遇阻/失海方判成功。
+    double walked_s = 0.0;
+    const double min_walk_oc = on_tidal_after_turn ? 0.05 : 0.08;
     const auto sr = walk_coastal_guarded(
-        ctx, stick, nav, -VirtualJoystick::kPi * 0.5, 0.55, side, coast_track_offset,
+        ctx, stick, nav, -VirtualJoystick::kPi * 0.5, 1.05, side, coast_track_offset,
         /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/false,
         /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/true,
-        0.08, 0.14, 3, nullptr, /*stop_on_pier=*/true, seg_ai, false, 0.90, true, false);
-    return sr != GuardWalkStatus::Stopped && sr != GuardWalkStatus::Stalled;
+        min_walk_oc, 0.18, 3, &walked_s, /*stop_on_pier=*/true, seg_ai, false, 0.92, true, false);
+    const bool ok =
+        sr != GuardWalkStatus::Stopped && sr != GuardWalkStatus::Stalled &&
+        sr != GuardWalkStatus::Pier && walked_s >= 0.40;
+    if (ok) {
+        // 滑出后清空 P/PD 残余墙滞并注入 2.0s 防回弹迟滞，防止下一帧立刻被向海势场拽回原凸角。
+        pure_yaw_pd.reset();
+        pure_yaw_pd.notify_wall_escape(2.0);
+        last_pure_yaw_t = ctx.clock->now_s();
+    }
+    return ok;
 }
 
 bool CoastalPatrolSession::refresh_frame_sprint_state(CoastalTickState& ts,

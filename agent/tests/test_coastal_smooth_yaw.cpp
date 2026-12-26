@@ -806,6 +806,98 @@ PETIT_TEST(pure_yaw_edge_pd_outer_convex_preview_soft_deadzone_and_slow_frame_me
     EXPECT_TRUE(ctrl_cove.step(cove).yaw_dx_px < -12.0);
 }
 
+PETIT_TEST(pure_yaw_edge_pd_convex_cape_hysteresis_and_tidal_flat_no_pingpong) {
+    // 1) 宽浅滩凸角 Point A -> Point B 复现（side=L/R 严格镜像）：
+    //    Point A 顶深海墙 (deep=0.38, tidal=0.53, aw=0.55) 排斥转出后，下一帧落到 Point B
+    //    (deep=0.186, tidal=0.58, aw=0.06, grass=0.148, b=+8°/-8°)：绝不得被 u_ocean+u_grass 反拉回原海墙！
+    PureYawEdgePDController ctrl_l;
+    PureYawEdgePDController ctrl_r;
+    PureYawEdgePDInput wall_l{};
+    wall_l.ocean_side = OceanSide::Left;
+    wall_l.contour_bearing_deg = 65.0;
+    wall_l.raw_deep_ocean_ratio = 0.38;
+    wall_l.tidal_ratio = 0.53;
+    wall_l.raw_ahead_water_ratio = 0.55;
+    wall_l.ctrl_ocean_dist_px = 40.0;
+    wall_l.dist_to_lane_px = 20.0;
+    wall_l.dt_s = 0.10;
+
+    PureYawEdgePDInput wall_r = wall_l;
+    wall_r.ocean_side = OceanSide::Right;
+    wall_r.contour_bearing_deg = -65.0;
+
+    const auto a_l = ctrl_l.step(wall_l);
+    const auto a_r = ctrl_r.step(wall_r);
+    EXPECT_TRUE(a_l.yaw_dx_px > 20.0);
+    EXPECT_TRUE(a_r.yaw_dx_px < -20.0);
+    EXPECT_TRUE(std::abs(a_l.yaw_dx_px + a_r.yaw_dx_px) < 1e-6);
+
+    PureYawEdgePDInput ptb_l{};
+    ptb_l.ocean_side = OceanSide::Left;
+    ptb_l.contour_bearing_deg = 8.0;
+    ptb_l.raw_deep_ocean_ratio = 0.186;
+    ptb_l.tidal_ratio = 0.58;
+    ptb_l.raw_ahead_water_ratio = 0.06;
+    ptb_l.inland_grass_ratio = 0.148;
+    ptb_l.ctrl_ocean_dist_px = 50.0;
+    ptb_l.dist_to_lane_px = 25.0;
+    ptb_l.dt_s = 0.10;
+
+    PureYawEdgePDInput ptb_r = ptb_l;
+    ptb_r.ocean_side = OceanSide::Right;
+    ptb_r.contour_bearing_deg = -8.0;
+
+    const auto b_l = ctrl_l.step(ptb_l);
+    const auto b_r = ctrl_r.step(ptb_r);
+    EXPECT_TRUE(b_l.yaw_dx_px >= 0.0);
+    EXPECT_TRUE(b_r.yaw_dx_px <= 0.0);
+    EXPECT_TRUE(std::abs(b_l.yaw_dx_px + b_r.yaw_dx_px) < 1e-6);
+
+    // 2) 干沙滩凸角（tidal=0）过墙防回弹迟滞：排斥海墙后刚转清 (deep=0.20, grass=0.14, aw=0.06)
+    //    首段向海反拉必须温和限幅 (<= 8px)，避免 0.4s 内猛拉回原墙；迟滞窗过期后恢复全额贴海 (> 12px)。
+    PureYawEdgePDController ctrl_dry;
+    PureYawEdgePDInput dry_wall = wall_l;
+    dry_wall.tidal_ratio = 0.0;
+    EXPECT_TRUE(ctrl_dry.step(dry_wall).yaw_dx_px > 20.0);
+
+    PureYawEdgePDInput dry_post{};
+    dry_post.ocean_side = OceanSide::Left;
+    dry_post.contour_bearing_deg = 0.0;
+    dry_post.raw_deep_ocean_ratio = 0.20;
+    dry_post.tidal_ratio = 0.0;
+    dry_post.raw_ahead_water_ratio = 0.06;
+    dry_post.inland_grass_ratio = 0.14;
+    dry_post.ctrl_ocean_dist_px = 50.0;
+    dry_post.dist_to_lane_px = 30.0;
+    dry_post.dt_s = 0.10;
+    const auto dry_hold_out = ctrl_dry.step(dry_post);
+    EXPECT_TRUE(dry_hold_out.yaw_dx_px >= -8.0 - 1e-6);
+
+    // 迟滞窗口（1.6s）自然衰减结束后，恢复完整贴海回归拉力防漂上内陆。
+    PureYawEdgePDOutput dry_after{};
+    for (int k = 0; k < 20; ++k) {
+        dry_after = ctrl_dry.step(dry_post);
+    }
+    EXPECT_TRUE(dry_after.yaw_dx_px < -12.0);
+
+    // 3) reset() + notify_wall_escape(2.0) 在首次绑定海侧时必须保留迟滞窗，
+    //    但一旦真逼近失海 (deep=0.10) 或高草 (grass=0.26) 必须立即解除迟滞、强力回海。
+    PureYawEdgePDController ctrl_post_slide;
+    ctrl_post_slide.reset();
+    ctrl_post_slide.notify_wall_escape(2.0);
+    const auto post_slide_out = ctrl_post_slide.step(dry_post);
+    EXPECT_TRUE(post_slide_out.yaw_dx_px >= -8.0 - 1e-6);
+
+    PureYawEdgePDController ctrl_safe;
+    ctrl_safe.reset();
+    ctrl_safe.notify_wall_escape(2.0);
+    PureYawEdgePDInput danger = dry_post;
+    danger.raw_deep_ocean_ratio = 0.10;
+    danger.inland_grass_ratio = 0.26;
+    const auto danger_out = ctrl_safe.step(danger);
+    EXPECT_TRUE(danger_out.yaw_dx_px < -18.0);
+}
+
 PETIT_TEST(pier_phase1_truly_clear_allows_tail_behind_feet_and_blocks_front_or_side) {
     petit::PierObstacleState tail_behind{};
     tail_behind.total_px = 9500;

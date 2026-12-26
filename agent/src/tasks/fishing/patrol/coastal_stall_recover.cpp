@@ -193,16 +193,8 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
         (void)stick.tap_slot("jump_button", 0.04, stick.is_multitouch());
     }
     int cleared = 0;
-    // R119 一级脱困（深海直角单向转角滑出，不改变海侧方向、严禁中途错误掉头）：
-    // 当角色顶在 90° 深海空气墙转角停滞时，分段向陆侧转镜头约 80°（2×175px，而非旧版 47°），
-    // 并关闭 stop_on_front_ocean 避免刚转身即被拐角残余前水秒中断，沿带陆侧偏移方向滑步 0.80s 彻底脱离直角；
-    // 仅当 15s 内连续 3 次滑出仍卡死才降级进入后续绕障/掉头。
-    if ((ctx.clock->now_s() - last_corner_slide_t) > 15.0) {
-        corner_slide_streak = 0;
-    }
-    // 仅在真正贴近深海/前水转角时才走深海转角一级滑出；
-    // 若在宽浅滩/沙滩中部顶到珊瑚礁石（aw<16% 且 fw<8% 且离海>95px），直接交由下方阶梯内陆绕障绕过礁石，
-    // 避免连触发 3 次无效滑出耗尽 quick_stall_streak 后被迫中途错误掉头。
+    // R119 一级脱困（深海直角单向视觉闭环滑出，不改变海侧方向、严禁中途错误掉头）：
+    // 仅当 35s 内连续 3 次滑出仍卡滞才降级进入后续绕障/掉头。
     const double deep_ahead_water_ratio = ts.deep_ahead_water_ratio;
     const bool at_water_corner =
         (deep_ahead_water_ratio >= 0.16 ||
@@ -212,7 +204,7 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
     const bool can_corner_slide_escape =
         !boulder_deadend_stall && side != OceanSide::None &&
         at_water_corner &&
-        corner_slide_streak < 3 &&
+        can_try_corner_slide(ctx.clock->now_s()) &&
         (coast.ocean_ratio >= 0.05 || scene.tidal_ratio >= 0.25) &&
         scene.inland_grass_ratio < 0.35 && !ctx.should_stop();
     if (can_corner_slide_escape) {

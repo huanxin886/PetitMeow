@@ -539,6 +539,7 @@ struct PureYawEdgePDConfig {
     double deriv_filter_tau_s = 0.09;     // 微分项一阶低通时间常数（秒，按 dt_s 归一化）
     double env_filter_tau_s = 0.12;       // 深海/前水占比 EMA 时间常数（秒）
     double fresh_window_s = 0.65;         // 超时重置滤波记忆的帧间阈值（秒，覆盖偶发慢帧）
+    double wall_escape_hold_s = 1.60;     // 刚排斥开前方深海墙后的向海回弹阻尼窗（秒），防凸角往复极限环
 };
 
 struct PureYawEdgePDInput {
@@ -572,6 +573,9 @@ public:
     explicit PureYawEdgePDController(PureYawEdgePDConfig cfg = {}) noexcept : cfg_(cfg) {}
 
     void reset() noexcept;
+    void notify_wall_escape(double hold_s = 1.60) noexcept {
+        wall_escape_hold_s_ = std::max(wall_escape_hold_s_, std::max(0.0, hold_s));
+    }
     const PureYawEdgePDConfig& config() const noexcept { return cfg_; }
     PureYawEdgePDOutput step(const PureYawEdgePDInput& in) noexcept;
 
@@ -587,6 +591,7 @@ private:
     double prev_db_dt_ = 0.0;
     double prev_yaw_dx_ = 0.0;
     int wall_pivot_streak_ = 0;
+    double wall_escape_hold_s_ = 0.0;
 };
 
 } // namespace petit::coastal
