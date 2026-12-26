@@ -3913,6 +3913,16 @@ PETIT_TEST(Wave6_CoastalMovingConfirmPitchSkipAndOpenCoastMapSkip) {
     EXPECT_FALSE(should_try_stall_line_retract(false, false, 104.0, 101.5, -1e9));
     EXPECT_FALSE(should_try_stall_line_retract(false, false, 110.0, 101.5, 102.0));
     EXPECT_TRUE(should_try_stall_line_retract(false, false, 115.0, 101.5, 102.0));
+
+    // 9. 复现 MuMu 主号内陆池塘石板/泥岸 (oc=0%, deep=0%, sand=45%, grass=32%) 360° 零海面扫海后漏触 VisitUnstuck：
+    //    开启拜访复位且零海面非潮滩时，草/雪 >=20% 或伪沙地 >=25% 放行自动回自家大码头；潮滩/见海/关闭开关一律拒绝。
+    EXPECT_TRUE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.0, 0.0, 0.32, 0.0, 0.45));
+    EXPECT_TRUE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.0, 0.0, 0.05, 0.0, 0.60));
+    EXPECT_TRUE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.0, 0.0, 0.80, 0.0, 0.0));
+    EXPECT_FALSE(should_trigger_startup_coast_visit_reset(false, false, 0.0, 0.0, 0.0, 0.32, 0.0, 0.45));
+    EXPECT_FALSE(should_trigger_startup_coast_visit_reset(true, true, 0.30, 0.0, 0.0, 0.32, 0.0, 0.45));
+    EXPECT_FALSE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.08, 0.0, 0.32, 0.0, 0.45));
+    EXPECT_FALSE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.0, 0.04, 0.32, 0.0, 0.45));
 }
 
 int main() {

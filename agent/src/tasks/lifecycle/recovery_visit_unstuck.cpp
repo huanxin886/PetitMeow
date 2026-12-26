@@ -155,16 +155,26 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
         const Rect interact_roi = detail::map_720(*ctx.mapper, 940.0, 600.0, 320.0, 115.0);
         std::vector<Point> friend_candidates;
         std::size_t next_friend_idx = 0;
+        std::vector<std::pair<Point, std::string>> online_friend_candidates;
+        std::size_t next_online_idx = 0;
         std::vector<FriendListRow> current_friend_rows;
         std::vector<std::string> seen_friend_labels;
         int total_friend_attempts = 0;
         int friend_scroll_count = 0;
         bool switched_friends_tab = false;
+        bool saw_host_offline = false;
         VisitFailureMatch last_visit_failure{};
 
         auto has_seen_friend = [&](const std::string& label) -> bool {
             return std::find(seen_friend_labels.begin(), seen_friend_labels.end(), label) !=
                    seen_friend_labels.end();
+        };
+        auto is_friend_offline_status = [](std::string_view text) -> bool {
+            return common::contains_any(text, {"离线", "天前", "小时前", "分钟前", "分前", "周前", "月前"});
+        };
+        auto is_friend_online_status = [&](std::string_view text) -> bool {
+            return !is_friend_offline_status(text) &&
+                   common::contains_any(text, {"在线", "正在家", "在好友家", "在星海", "在大街", "在自己星球", "在星球"});
         };
         auto append_friend_candidates_from_frame = [&](const ImageView& fv, bool allow_fallback) {
             const Rect list_roi = detail::map_720(*ctx.mapper, 30.0, 96.0, 540.0, 548.0);
@@ -172,31 +182,77 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
             bool found_online_only = false;
             bool saw_pinned_banner = false;
             const double scale = std::max(0.25, ctx.mapper->scale());
+            auto to_cy_720 = [&](const OcrHit& hit) -> int {
+                return static_cast<int>(
+                    std::lround(static_cast<double>(hit.box.center().y - ctx.mapper->safe_rect().y) / scale));
+            };
+            auto build_card_dedup_key = [&](const std::string& status_text, int status_cy) {
+                std::string nearest_name;
+                int best_dy = 999;
+                for (const auto& other : hits) {
+                    const std::string oc = compact_ws(other.text);
+                    if (oc.empty() || oc == status_text || oc.find("好友申请") != std::string::npos) {
+                        continue;
+                    }
+                    const int other_cy = to_cy_720(other);
+                    if (is_friend_pinned_banner(oc, other_cy) ||
+                        is_friend_offline_status(oc) ||
+                        is_friend_online_status(oc)) {
+                        continue;
+                    }
+                    const int dy = status_cy - other_cy;
+                    // 同一好友卡片上昵称通常位于状态文字正上方 0~58px（720P），同时兼容同行微偏。
+                    if (dy >= -20 && dy <= 58 && std::abs(dy) < best_dy) {
+                        best_dy = std::abs(dy);
+                        nearest_name = oc;
+                    }
+                }
+                return nearest_name.empty() ? status_text : (nearest_name + "|" + status_text);
+            };
+            std::vector<int> frame_card_cys_720;
+            auto is_same_frame_card_taken = [&](int cy_720) -> bool {
+                return std::any_of(frame_card_cys_720.begin(), frame_card_cys_720.end(),
+                                   [&](int existing_cy) { return std::abs(existing_cy - cy_720) < 48; });
+            };
             for (const auto& h : hits) {
                 const std::string c = compact_ws(h.text);
                 if (c.empty() || c.find("好友申请") != std::string::npos) {
                     continue;
                 }
-                const int cy_720 = static_cast<int>(
-                    std::lround(static_cast<double>(h.box.center().y - ctx.mapper->safe_rect().y) / scale));
+                const int cy_720 = to_cy_720(h);
                 if (is_friend_pinned_banner(c, cy_720)) {
                     saw_pinned_banner = true;
                     continue;
                 }
-                const bool looks_offline =
-                    common::contains_any(c, {"离线", "天前", "小时前", "分钟前", "分前", "周前", "月前"});
-                const bool looks_online =
-                    !looks_offline && (c.find("在线") != std::string::npos);
+                const bool looks_offline = is_friend_offline_status(c);
+                const bool looks_online = is_friend_online_status(c);
                 if (looks_offline && !looks_online) {
-                    if (!has_seen_friend(c) &&
+                    if (is_same_frame_card_taken(cy_720)) {
+                        continue;
+                    }
+                    const std::string dedup_key = build_card_dedup_key(c, cy_720);
+                    if (!has_seen_friend(dedup_key) &&
                         static_cast<int>(friend_candidates.size()) < kMaxFriendVisitAttempts) {
-                        seen_friend_labels.push_back(c);
+                        frame_card_cys_720.push_back(cy_720);
+                        seen_friend_labels.push_back(dedup_key);
                         friend_candidates.push_back(h.box.center());
                     }
                     continue;
                 }
                 if (looks_online) {
                     found_online_only = true;
+                    if (is_same_frame_card_taken(cy_720)) {
+                        continue;
+                    }
+                    const std::string dedup_key = build_card_dedup_key(c, cy_720);
+                    const bool already_queued = std::any_of(
+                        online_friend_candidates.begin(), online_friend_candidates.end(),
+                        [&](const auto& item) { return item.second == dedup_key; });
+                    if (!has_seen_friend(dedup_key) && !already_queued &&
+                        static_cast<int>(online_friend_candidates.size()) < kMaxFriendVisitAttempts) {
+                        frame_card_cys_720.push_back(cy_720);
+                        online_friend_candidates.emplace_back(h.box.center(), dedup_key);
+                    }
                 }
             }
             if (allow_fallback && friend_candidates.empty() && !found_online_only) {
@@ -236,7 +292,18 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
         };
         auto try_next_friend_candidate = [&]() -> bool {
             while (total_friend_attempts < kMaxFriendVisitAttempts && !ctx.should_stop()) {
-                if (next_friend_idx >= friend_candidates.size()) {
+                Point selected_friend{};
+                if (next_friend_idx < friend_candidates.size()) {
+                    selected_friend = friend_candidates[next_friend_idx++];
+                } else if (saw_host_offline && next_online_idx < online_friend_candidates.size()) {
+                    const auto online_item = online_friend_candidates[next_online_idx++];
+                    if (has_seen_friend(online_item.second)) {
+                        continue;
+                    }
+                    seen_friend_labels.push_back(online_item.second);
+                    selected_friend = online_item.first;
+                    detail::emit_info(ctx, "离线好友触发「主人不在线」限制，尝试当前页在线好友……");
+                } else {
                     if (friend_scroll_count >= kMaxFriendScrolls || current_friend_rows.empty()) {
                         break;
                     }
@@ -249,14 +316,15 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                         break;
                     }
                     current_friend_rows = std::move(next_rows);
+                    friend_candidates.clear();
+                    next_friend_idx = 0;
+                    online_friend_candidates.clear();
+                    next_online_idx = 0;
                     if (!scrolled_frame.empty()) {
                         append_friend_candidates_from_frame(scrolled_frame.view(), /*allow_fallback=*/false);
                     }
-                    if (next_friend_idx >= friend_candidates.size()) {
-                        continue;
-                    }
+                    continue;
                 }
-                const Point selected_friend = friend_candidates[next_friend_idx++];
                 ++total_friend_attempts;
                 if (!ctx.touch->click(selected_friend.x, selected_friend.y)) {
                     continue;
@@ -313,6 +381,9 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                 // 无明确失败提示时绝不重复发拜访请求，交由后续超时保护处理。
                 if (auto fm = probe_immediate_visit_failure(); fm.matched()) {
                     last_visit_failure = fm;
+                    if (fm.reason == VisitFailureReason::HostOffline) {
+                        saw_host_offline = true;
+                    }
                     detail::emit_warn(
                         ctx, "好友拜访失败（" + fm.label + "），等待提示消失后尝试下一位可见好友");
                     emit_visit_failure_metric("friend_list", fm);
@@ -344,7 +415,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                             youhu_frame = std::move(yc.value);
                             if (is_youhu_page(youhu_frame.view()) ||
                                 detail::find_ocr_roi(ctx, youhu_frame.view(), full_roi,
-                                                     {"星空码", "输入星空码", "离线", "小时前", "分钟前", "分前", "天前", "前在线"})
+                                                     {"星空码", "输入星空码", "离线", "小时前", "分钟前", "分前", "天前", "前在线", "正在家"})
                                     .has_value()) {
                                 break;
                             }
@@ -461,6 +532,9 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                         if (in_youhu || !hud_ready) {
                             if (auto fm = detect_visit_failure_toast(ctx, fv); fm.matched()) {
                                 last_visit_failure = fm;
+                                if (fm.reason == VisitFailureReason::HostOffline) {
+                                    saw_host_offline = true;
+                                }
                                 emit_visit_failure_metric(
                                     cfg.visit_star_code.empty() ? "friend_list" : "star_code", fm);
                                 if (cfg.visit_star_code.empty() &&

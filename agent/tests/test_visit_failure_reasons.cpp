@@ -96,6 +96,13 @@ void test_classify_other_reasons_and_benign_text() {
               petit::VisitFailureReason::PermissionClosed);
     EXPECT_EQ(petit::classify_visit_failure_text("主人未回应你的拜访请求").reason,
               petit::VisitFailureReason::HostNoResponse);
+    {
+        const auto m = petit::classify_visit_failure_text("目标星球主人不在线，暂时无法请求拜访");
+        EXPECT_TRUE(m.matched());
+        EXPECT_EQ(m.reason, petit::VisitFailureReason::HostOffline);
+        EXPECT_EQ(m.code, "host_offline");
+        EXPECT_EQ(m.label, "目标星球主人不在线");
+    }
     EXPECT_EQ(petit::classify_visit_failure_text("该星空码不存在").reason,
               petit::VisitFailureReason::StarCodeNotFound);
 
@@ -328,6 +335,197 @@ void test_delayed_version_mismatch_retries_next_friend() {
     EXPECT_TRUE(saw_mismatch_metric);
 }
 
+void test_host_offline_falls_back_to_online_friend_at_home() {
+    enum class Page {
+        WorldA,
+        PhoneMenu,
+        Youhu,
+        FriendPlanet,
+        HomeConfirm,
+        WorldB,
+    };
+
+    struct OfflineFallbackState {
+        Page page = Page::WorldA;
+        int selected_friend = 0;
+        bool popup_open = false;
+        int offline_clicks = 0;
+        int online_clicks = 0;
+        int visit_clicks = 0;
+        bool show_host_offline_toast = false;
+    } st;
+
+    class FallbackFrames final : public petit::IFrameSource {
+    public:
+        explicit FallbackFrames(OfflineFallbackState& s) : st_(s) {
+            world_a_ = petit::Image(1280, 720, 3);
+            std::memset(world_a_.data(), 45,
+                        static_cast<std::size_t>(world_a_.stride()) *
+                            static_cast<std::size_t>(world_a_.height()));
+            world_b_ = petit::Image(1280, 720, 3);
+            std::memset(world_b_.data(), 205,
+                        static_cast<std::size_t>(world_b_.stride()) *
+                            static_cast<std::size_t>(world_b_.height()));
+        }
+        petit::Result<petit::Image> capture() override {
+            if (st_.page == Page::WorldB) {
+                return petit::Result<petit::Image>::success(world_b_.clone());
+            }
+            return petit::Result<petit::Image>::success(world_a_.clone());
+        }
+
+    private:
+        OfflineFallbackState& st_;
+        petit::Image world_a_;
+        petit::Image world_b_;
+    };
+
+    class FallbackTouch final : public petit::ITouchBackend {
+    public:
+        explicit FallbackTouch(OfflineFallbackState& s) : st_(s) {}
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            if (st_.page == Page::WorldA && std::abs(x - 62) <= 25 && std::abs(y - 34) <= 25) {
+                st_.page = Page::PhoneMenu;
+                return true;
+            }
+            if (st_.page == Page::PhoneMenu && std::abs(x - 300) <= 30 && std::abs(y - 300) <= 30) {
+                st_.page = Page::Youhu;
+                return true;
+            }
+            if (st_.page == Page::Youhu) {
+                if (std::abs(x - 234) <= 30 && std::abs(y - 208) <= 30) {
+                    st_.selected_friend = 1;
+                    st_.popup_open = false;
+                    ++st_.offline_clicks;
+                    return true;
+                }
+                if (std::abs(x - 234) <= 30 && std::abs(y - 305) <= 30) {
+                    st_.selected_friend = 2;
+                    st_.popup_open = false;
+                    ++st_.online_clicks;
+                    return true;
+                }
+                if (std::abs(x - 1126) <= 30 && std::abs(y - 658) <= 30) {
+                    st_.popup_open = true;
+                    return true;
+                }
+                if (st_.popup_open && std::abs(x - 1122) <= 30 && std::abs(y - 434) <= 30) {
+                    st_.popup_open = false;
+                    ++st_.visit_clicks;
+                    if (st_.selected_friend == 1) {
+                        st_.show_host_offline_toast = true;
+                    } else if (st_.selected_friend == 2) {
+                        st_.page = Page::FriendPlanet;
+                    }
+                    return true;
+                }
+            }
+            if (st_.page == Page::FriendPlanet && std::abs(x - 728) <= 25 && std::abs(y - 48) <= 25) {
+                st_.page = Page::HomeConfirm;
+                return true;
+            }
+            if (st_.page == Page::HomeConfirm && std::abs(x - 640) <= 30 && std::abs(y - 430) <= 30) {
+                st_.page = Page::WorldB;
+                return true;
+            }
+            return true;
+        }
+
+    private:
+        OfflineFallbackState& st_;
+    };
+
+    class FallbackOcr final : public petit::IOcrProvider {
+    public:
+        explicit FallbackOcr(OfflineFallbackState& s) : st_(s) {}
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&,
+                                             const petit::Rect& roi) override {
+            std::vector<petit::OcrHit> out;
+            auto add = [&](const char* txt, int cx, int cy) {
+                if (cx >= roi.x && cx < roi.right() && cy >= roi.y && cy < roi.bottom()) {
+                    out.push_back({txt, {cx - 20, cy - 10, 40, 20}, 0.96f});
+                }
+            };
+            switch (st_.page) {
+                case Page::PhoneMenu:
+                    add("友呼", 300, 300);
+                    add("设置", 200, 653);
+                    break;
+                case Page::Youhu:
+                    add("星空好友", 384, 46);
+                    add("离线好友甲", 234, 180);
+                    add("4小时前在线", 234, 208);
+                    add("在线好友乙", 234, 278);
+                    add("正在家", 234, 305);
+                    if (st_.selected_friend > 0) {
+                        add("互动", 1126, 658);
+                    }
+                    if (st_.popup_open) {
+                        add("拜访星球", 1122, 434);
+                    }
+                    if (st_.show_host_offline_toast && roi.y <= 210 && roi.bottom() >= 210) {
+                        st_.show_host_offline_toast = false;
+                        add("目标星球主人不在线，暂时无法请求拜访", 640, 210);
+                    }
+                    break;
+                case Page::FriendPlanet:
+                    add("回家", 728, 48);
+                    break;
+                case Page::HomeConfirm:
+                    add("确认", 640, 430);
+                    break;
+                case Page::WorldB:
+                case Page::WorldA:
+                    add("活动中心", 880, 48);
+                    break;
+            }
+            return out;
+        }
+
+    private:
+        OfflineFallbackState& st_;
+    };
+
+    FakeClock clock;
+    FallbackFrames frames(st);
+    FallbackTouch backend(st);
+    petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    FallbackOcr ocr(st);
+    petit::CoordMapper mapper(1280, 720);
+    std::vector<std::string> logs;
+
+    petit::TaskContext ctx{};
+    ctx.clock = &clock;
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+    petit::nav::UnstuckConfig cfg{};
+    cfg.enable_visit_unstuck = true;
+    cfg.cooldown_s = 0.0;
+    petit::nav::UnstuckState state{};
+    const auto res = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, state);
+
+    EXPECT_TRUE(res.recovered);
+    EXPECT_EQ(st.offline_clicks, 1);
+    EXPECT_EQ(st.online_clicks, 1);
+    EXPECT_EQ(st.visit_clicks, 2);
+
+    bool saw_host_offline_metric = false;
+    for (const auto& l : logs) {
+        if (l.find("host_offline") != std::string::npos) {
+            saw_host_offline_metric = true;
+        }
+    }
+    EXPECT_TRUE(saw_host_offline_metric);
+}
+
 } // namespace
 
 int main() {
@@ -335,6 +533,7 @@ int main() {
     test_classify_other_reasons_and_benign_text();
     test_wait_toast_dismissed();
     test_delayed_version_mismatch_retries_next_friend();
+    test_host_offline_falls_back_to_online_friend_at_home();
     if (g_failed == 0) {
         std::printf("[PASS] test_visit_failure_reasons: all tests passed.\n");
         return 0;

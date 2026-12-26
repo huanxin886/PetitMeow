@@ -374,6 +374,8 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
                 double cur_snow = scene.inland_snow_ratio;
                 double cur_tidal = scene.tidal_ratio;
                 double cur_sand = scene.beach_sand_ratio;
+                double cur_ocean = scene.ocean.ocean_ratio;
+                double cur_deep = scene.raw_deep_ocean_ratio;
                 bool cur_on_tidal = scene.on_tidal_flat;
                 if (auto fresh_cap = ctx.frames->capture(); fresh_cap.ok() && !fresh_cap.value.empty()) {
                     const CoastalSceneSegment fresh_sc = seg_frame(fresh_cap.value.view());
@@ -381,11 +383,13 @@ TickFlow CoastalPatrolSession::run_startup_and_side_lock(CoastalTickState& ts) {
                     cur_snow = fresh_sc.inland_snow_ratio;
                     cur_tidal = fresh_sc.tidal_ratio;
                     cur_sand = fresh_sc.beach_sand_ratio;
+                    cur_ocean = fresh_sc.ocean.ocean_ratio;
+                    cur_deep = fresh_sc.raw_deep_ocean_ratio;
                     cur_on_tidal = fresh_sc.on_tidal_flat;
                 }
-                const bool cur_inland_confirmed =
-                    (cur_grass >= 0.24 || cur_snow >= 0.24) &&
-                    !cur_on_tidal && cur_tidal < 0.12 && cur_sand < 0.18;
+                const bool cur_inland_confirmed = should_trigger_startup_coast_visit_reset(
+                    cfg.enable_visit_unstuck, cur_on_tidal, cur_tidal, cur_ocean, cur_deep,
+                    cur_grass, cur_snow, cur_sand);
                 if (cur_inland_confirmed) {
                     const auto vr = try_coastal_visit_reset("开局未检测到海岸", /*reset_no_catch_after=*/false);
                     if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {

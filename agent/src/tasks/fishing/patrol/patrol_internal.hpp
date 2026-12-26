@@ -211,6 +211,26 @@ void record_patrol_fish_cycle_metrics(TaskContext& ctx, FishingFunnel& funnel, c
     return !arrived_via_nav && !startup_skipped_map_attach && use_map_enabled && map_nav_to_start;
 }
 
+// 开局 360° 常规/抬头扫海与后退重扫均未锁定海面后，判定当前是否确认身处内陆从而放行 VisitUnstuck 自动回自家大码头复位：
+// 只要非潮滩且零海面（oc<5%, deep<3%），无论纯草/雪地 (>=20%) 还是被 beach_seg 误判为沙地的池塘石板/泥岸 (>=25%) 均应复位。
+[[nodiscard]] inline bool should_trigger_startup_coast_visit_reset(
+    bool enable_visit_unstuck,
+    bool on_tidal_flat,
+    double tidal_ratio,
+    double ocean_ratio,
+    double raw_deep_ocean_ratio,
+    double inland_grass_ratio,
+    double inland_snow_ratio,
+    double beach_sand_ratio) noexcept {
+    if (!enable_visit_unstuck || on_tidal_flat || tidal_ratio >= 0.12) {
+        return false;
+    }
+    if (ocean_ratio >= 0.05 || raw_deep_ocean_ratio >= 0.03) {
+        return false;
+    }
+    return inland_grass_ratio >= 0.20 || inland_snow_ratio >= 0.20 || beach_sand_ratio >= 0.25;
+}
+
 // 瞄准态按需重分割门控（对齐鱼塘 pond_cast_aim.cpp:106）：
 // 进瞄镜头缩放/平移 40–80px 或 face_step/pre_align 移步后，若静态预分割掩膜首次漏鱼，允许至多 2 次（间隔 >=0.25s）
 // 对实时瞄准帧重跑 coastal_seg.onnx，彻底消除 Run 10 静态灰幕涂黑误杀 7 条近岸真鱼的问题。

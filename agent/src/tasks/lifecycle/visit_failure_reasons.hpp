@@ -16,6 +16,7 @@ enum class VisitFailureReason {
     PlanetUnderConstruction,
     PermissionClosed,
     HostNoResponse,
+    HostOffline,
     StarCodeNotFound,
 };
 
