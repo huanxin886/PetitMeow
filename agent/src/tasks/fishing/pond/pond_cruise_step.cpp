@@ -593,7 +593,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 const double slice_now_s = ctx.clock->now_s();
                 bool watch_ahead_warn = false;
                 if (use_onnx_slice_watch) {
-                    if ((slice_now_s - last_onnx_slice_watch_s) < 0.075) {
+                    if ((slice_now_s - last_onnx_slice_watch_s) < 0.115) {
                         continue;
                     }
                     last_onnx_slice_watch_s = slice_now_s;

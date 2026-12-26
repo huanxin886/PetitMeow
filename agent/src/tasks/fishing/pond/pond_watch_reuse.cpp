@@ -186,10 +186,12 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
                                                        bool chain_relaxed,
                                                        std::vector<FishShadow>* out_candidates,
                                                        std::vector<FishDetBox>* out_raw_boxes,
-                                                       bool* out_ahead_warn) {
+                                                       bool* out_ahead_warn,
+                                                       bool* out_raw_inferred) {
     if (out_candidates != nullptr) out_candidates->clear();
     if (out_raw_boxes != nullptr) out_raw_boxes->clear();
     if (out_ahead_warn != nullptr) *out_ahead_warn = false;
+    if (out_raw_inferred != nullptr) *out_raw_inferred = false;
     if (tuning.running_mode || !pond_scene_water_valid(watch_scene) || fv.empty()) return false;
     const double now_s = ctx.clock->now_s();
     if (!chain_relaxed && now_s < water_watch_false_brake_until_s) return false;
@@ -216,6 +218,10 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
         bool infer_ok = false;
         raw_full_boxes = fish_ai->detect(fv, conf_fish, conf_gold, 0.45, &infer_ok);
         have_raw_full = infer_ok;
+        if (have_raw_full) {
+            if (out_raw_inferred != nullptr) *out_raw_inferred = true;
+            if (out_raw_boxes != nullptr) *out_raw_boxes = raw_full_boxes;
+        }
         if (infer_ok) {
             det_cands = filter_pond_raw_fish_boxes(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m, raw_full_boxes);
         }
@@ -283,9 +289,6 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
     if (found_reachable && out_candidates != nullptr) {
         *out_candidates = std::move(det_cands);
     }
-    if (found_reachable && have_raw_full && out_raw_boxes != nullptr) {
-        *out_raw_boxes = std::move(raw_full_boxes);
-    }
     return found_reachable;
 }
 
@@ -305,14 +308,17 @@ void PondPatrolSession::prepare_frame_scene_and_watch(PondTickState& ts) {
         bool pre_seg_hit = false;
         if (use_onnx_pre_seg_check) {
             std::vector<FishDetBox> raw_boxes;
+            bool pre_seg_inferred = false;
             if (onnx_watch_sees_reachable_fish(
                     frame, *last_valid_water_scene, last_valid_route_mask.view(),
-                    route_feet(*ctx.mapper), /*chain_relaxed=*/false, nullptr, &raw_boxes)) {
+                    route_feet(*ctx.mapper), /*chain_relaxed=*/false, nullptr, &raw_boxes, nullptr,
+                    &pre_seg_inferred)) {
                 pre_seg_hit = true;
-                // 保留未经旧掩膜预过滤的同帧全图原始 fish_det 框，确认步按新鲜 scene/route 过滤复用，既不漏新露鱼影又免双跑。
-                if (!raw_boxes.empty()) {
-                    ts.pre_seg_raw_fish_boxes = std::move(raw_boxes);
-                }
+            }
+            // 只要同帧全图 fish_det 已成功推理（无论命中可达鱼、仅见远鱼或空水），均透传给确认步按新鲜 scene/route 过滤复用，
+            // 彻底消除每拍对同一 frame 跑 2 次 ONNX fish_det 的冗余开销。
+            if (pre_seg_inferred) {
+                ts.pre_seg_raw_fish_boxes = std::move(raw_boxes);
             }
         } else {
             pre_seg_hit = water_watch_sees_fish(

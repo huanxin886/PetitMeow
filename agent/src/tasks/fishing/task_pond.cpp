@@ -403,9 +403,11 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
         has_profile_fp = true;
     }
 
-    if (cfg.route_material == "white_line" && is_v037_or_newer(cfg.fishing.cast_strategy)) {
-        const bool use_v7_fast =
-            (inland_ai != nullptr && !using_v4_line_model && active_line_model == "v7");
+    const bool use_wl_v040_runtime =
+        (cfg.route_material == "white_line" && is_v037_or_newer(cfg.fishing.cast_strategy));
+    const bool use_v7_fast =
+        (inland_ai != nullptr && !using_v4_line_model && active_line_model == "v7");
+    if (use_wl_v040_runtime) {
         apply_white_line_v040_runtime_defaults(next_hot, use_v7_fast);
         next.fast_bite = true;
     }
@@ -428,6 +430,11 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
     }
     if (cfg.tuning.has_inline_override && !cfg.tuning.inline_override_json.empty()) {
         (void)apply_pond_tuning_inline_json_text(cfg.tuning.inline_override_json, next, &next_hot, &parse_report);
+    }
+    // pipeline/fishing.json 默认透传 "nn_white_line_fast_path": false 导致直道每拍白跑全图 CV 融合；
+    // v7 多光照四类模型在白线 4.0 无外部 pond_tuning.json 覆写时直道启用纯神经直通（弯道/失锁仍自动补跑 CV+NN 融合）。
+    if (use_wl_v040_runtime && use_v7_fast && !loaded_file) {
+        next_hot.nn_white_line_fast_path = true;
     }
     next.tuning_file = tuning_file_path;
     next.has_inline_override = cfg.tuning.has_inline_override;

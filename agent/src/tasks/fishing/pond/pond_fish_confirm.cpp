@@ -62,12 +62,17 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
             return std::move(*ts.post_catch_pre_candidates);
         }
         if (ts.pre_seg_raw_fish_boxes.has_value()) {
-            // 持杆刹停阶段已用相同 confirming=false 阈值在同帧全图跑出原始 fish_det 框（无旧掩膜偏置）；
-            // 此处按新鲜 ts.scene / ts.route 完整过滤，非空直接复用免除二次推理，否则回退 pond_fish（支持夕阳/暗夜二次通道）。
+            // 分割前已在同帧全图跑出原始 fish_det 框（无旧掩膜偏置）；此处按新鲜 ts.scene / ts.route 完整过滤复用：
+            // - 非空直接返回；
+            // - 4.0 运行态已内建暗夜/暮光 LUT（v040_lut_guard.active），空结果同样直接复用免对同一帧二次推理；
+            // - 非 4.0 路径若为空仍回退 pond_fish 以保留经典夕阳/暗夜二次通道。
             std::vector<FishDetBox> raw_boxes = std::move(*ts.pre_seg_raw_fish_boxes);
             ts.pre_seg_raw_fish_boxes.reset();
             auto reused = filter_pond_raw_fish_boxes(ctx, cfg, frame, scene, route.feet, route.mask.view(), raw_boxes);
-            if (!reused.empty()) {
+            const bool lut_enabled =
+                v040_lut_guard.active ||
+                (ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.lut_config().enabled);
+            if (!reused.empty() || lut_enabled) {
                 pond_fish_gate.mark_full_detect_ran(ctx.clock->now_s());
                 return reused;
             }
@@ -262,12 +267,12 @@ PondFlow PondPatrolSession::run_fish_search_and_confirm_step(PondTickState& ts) 
                 return da < db;
             });
         }
-        if (ahead_near_bank_fish && nearest_too_far_dist_720 <= 420.0) {
-            recent_too_far_no_sprint_until_s = std::max(recent_too_far_no_sprint_until_s, gate_now_s + 0.8);
+        if (ahead_near_bank_fish && nearest_too_far_dist_720 <= 290.0) {
+            recent_too_far_no_sprint_until_s = std::max(recent_too_far_no_sprint_until_s, gate_now_s + 0.6);
         }
         if (candidates.empty() && ahead_near_bank_fish) {
-            ahead_fish_slowdown_ticks = 3;
-            if (stick.last_visual_sprinting()) {
+            ahead_fish_slowdown_ticks = (nearest_too_far_dist_720 <= 290.0) ? 2 : 1;
+            if (nearest_too_far_dist_720 <= 290.0 && stick.last_visual_sprinting()) {
                 release_sprint_hold(TouchReleaseReason::NormalHold);
             }
             if (gate_now_s - last_ahead_slowdown_log_s >= 2.5) {
