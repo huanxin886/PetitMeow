@@ -298,7 +298,7 @@ internal fun NavGraphBuilder.registerAppSubPages(
         }
         RecipeWorkbenchScreen(
             onBack = { navController.popBackStack() },
-            backpackStore = app?.getOrCreateCookingBackpackStore(),
+            backpackStore = app?.getOrCreateCookingBackpackStore(deferInitialLoad = true),
             snackbarHostState = snackbarHostState,
             onAddToCookingPlan = { recipe, rounds ->
                 val uiState = viewModel.uiState.value

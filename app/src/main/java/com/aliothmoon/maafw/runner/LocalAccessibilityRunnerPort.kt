@@ -695,7 +695,8 @@ class LocalAccessibilityRunnerPort(
             loadedHotfixFingerprint = currentHotfixFingerprint
 
             if (plan.agents.isNotEmpty()) {
-                val inProcLib = PetitInProcAgentLoader.library
+                val resolvedInProc = PetitInProcAgentLoader.resolveForRun()
+                val inProcLib = resolvedInProc?.lib
                 val agentLib = MaaAgentClientLoader.library
                 val allCanUseInProc = inProcLib != null && plan.agents.all {
                     PetitInProcAgentSession.isPetitAgentExecutable(it.childExec, it.childArgs)
@@ -780,6 +781,7 @@ class LocalAccessibilityRunnerPort(
                             onOutputLine = outputRelay::accept,
                             context = appContext,
                             targetPackage = com.aliothmoon.maafw.remote.internal.AppWatchdog.targetPackage,
+                            executableLabel = resolvedInProc.executableLabel,
                         )
                         if (inProc != null) {
                             inProcAgents += inProc

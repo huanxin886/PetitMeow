@@ -26,10 +26,15 @@ bool DockTrapFailureWindow::record_failed_bypass(const PierObstacleState* post_f
 }
 
 bool has_classic_startup_inland_evidence(const CoastalSceneSegment& classic_scene) {
-    // 只否决强草地、低沙滩且经典路径完全没有近海依据的情况。单独缺水、
-    // 缺 beach_seg 模型或暗光低置信度都不能否决海岸；未验证的雪地路径保持不变。
+    // 否决强草地或强冬季高亮冷白雪地、低沙滩且经典路径完全没有近海依据的内陆场景
+    // （修复冬季浅蓝雪地广场被 ONNX 误判为 19%~31% 海洋而跳过地图寻路的问题）。
+    // 单独缺水、缺 beach_seg 模型或暗光低置信度仍绝不否决海岸。
+    const bool strong_inland_cover =
+        classic_scene.inland_grass_ratio >= 0.55 ||
+        classic_scene.inland_snow_ratio >= 0.45 ||
+        (classic_scene.inland_grass_ratio + classic_scene.inland_snow_ratio) >= 0.55;
     return !classic_scene.used_coastal_seg_onnx &&
-           classic_scene.inland_grass_ratio >= 0.55 &&
+           strong_inland_cover &&
            classic_scene.beach_sand_ratio < 0.12 &&
            classic_scene.ocean.ocean_ratio < 0.015 &&
            classic_scene.raw_deep_ocean_ratio < 0.015 &&

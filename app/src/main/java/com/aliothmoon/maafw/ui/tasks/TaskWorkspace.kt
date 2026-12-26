@@ -40,7 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -387,7 +387,7 @@ internal fun TaskWorkspace(
     }
 
     if (showDiagnosticsSheet) {
-        val currentMetrics by liveMetricsState.collectAsState()
+        val currentMetrics by liveMetricsState.collectAsStateWithLifecycle()
         RunDiagnosticsSheet(
             liveMetrics = currentMetrics,
             runLog = runLog(),
@@ -415,7 +415,7 @@ internal fun LiveProgressStrip(
     onOpenDiagnostics: (openErrorsTab: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val metrics by metricsFlow.collectAsState()
+    val metrics by metricsFlow.collectAsStateWithLifecycle()
     if (!running && !metrics.hasMetrics) return
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }

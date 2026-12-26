@@ -55,14 +55,15 @@ class BridgeForegroundServiceDelegate<S>(
     private var channelReady = false
     private var foregroundDenied = false
 
-    private val notificationManager: NotificationManager
-        get() = service.getSystemService(Service.NOTIFICATION_SERVICE) as NotificationManager
+    private val notificationManager: NotificationManager?
+        get() = service.getSystemService(Service.NOTIFICATION_SERVICE) as? NotificationManager
 
     fun onCreate() {
         ensureChannel()
         val initial = stateFlow.value
+        val notification = buildNotificationSafely(initial) ?: return
         // 先调用 startForeground 再判终态，规避 ForegroundServiceDidNotStartInTimeException
-        if (!startAsForeground(buildNotification(initial))) return
+        if (!startAsForeground(notification)) return
         if (!shouldStayAlive(initial)) {
             stopNow()
             return
@@ -78,8 +79,10 @@ class BridgeForegroundServiceDelegate<S>(
             return Service.START_NOT_STICKY
         }
         if (foregroundDenied) return Service.START_NOT_STICKY
+        ensureChannel()
         val snapshot = stateFlow.value
-        if (!startAsForeground(buildNotification(snapshot))) return Service.START_NOT_STICKY
+        val notification = buildNotificationSafely(snapshot) ?: return Service.START_NOT_STICKY
+        if (!startAsForeground(notification)) return Service.START_NOT_STICKY
         if (!shouldStayAlive(snapshot)) stopNow() else observeState()
         return Service.START_NOT_STICKY
     }
@@ -109,7 +112,7 @@ class BridgeForegroundServiceDelegate<S>(
                     return@collectLatest
                 }
                 try {
-                    notificationManager.notify(config.notificationId, buildNotification(state))
+                    notificationManager?.notify(config.notificationId, buildNotification(state))
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
@@ -142,12 +145,27 @@ class BridgeForegroundServiceDelegate<S>(
 
     private fun ensureChannel() {
         if (channelReady) return
-        val channel = NotificationChannel(config.channelId, channelName(), NotificationManager.IMPORTANCE_LOW).apply {
-            description = channelDescription()
-            setShowBadge(false)
+        val manager = notificationManager ?: return
+        try {
+            val channel = NotificationChannel(config.channelId, channelName(), NotificationManager.IMPORTANCE_LOW).apply {
+                description = channelDescription()
+                setShowBadge(false)
+            }
+            manager.createNotificationChannel(channel)
+            channelReady = true
+        } catch (e: RuntimeException) {
+            Timber.w(e, "%s: createNotificationChannel failed", config.serviceTag)
         }
-        notificationManager.createNotificationChannel(channel)
-        channelReady = true
+    }
+
+    private fun buildNotificationSafely(state: S): Notification? = try {
+        buildNotification(state)
+    } catch (e: RuntimeException) {
+        Timber.w(e, "%s: buildNotification failed, degrading to foreground-only", config.serviceTag)
+        foregroundDenied = true
+        onForegroundStateChanged(false, true)
+        service.stopSelf()
+        null
     }
 
     private fun buildNotification(state: S): Notification {

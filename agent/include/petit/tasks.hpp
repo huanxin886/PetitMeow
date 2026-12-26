@@ -123,6 +123,7 @@ public:
 };
 
 class FishDetector;
+class AsyncCatchSettler;
 struct VisionBundle;
 
 // 可选 HUD 状态探针：移动端严禁使用 PC `tool_tab.png`，
@@ -180,6 +181,7 @@ struct TaskContext {
     VisionBundle* vision = nullptr;
     const CoastalAiBundle* coastal_ai = nullptr;
     IKnockGate* knock_gate = nullptr;
+    AsyncCatchSettler* async_catch_settler = nullptr;
     common::OperationTracer* tracer = nullptr;
     std::filesystem::path debug_root;
     std::function<void()> request_task_stop;

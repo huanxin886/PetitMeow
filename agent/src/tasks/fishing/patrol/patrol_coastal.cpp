@@ -4,6 +4,7 @@
 #include <cmath>
 #include <string>
 
+#include "petit/async_catch_settler.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/start_point_navigator.hpp"
 #include "petit/pond.hpp"
@@ -151,13 +152,28 @@ CoastalPatrolSession::CoastalPatrolSession(TaskContext& ctx_in,
     nav_opt.auto_jump_on_prompt = cfg.auto_jump;
     nav_opt.unstuck.enable_visit_unstuck = cfg.enable_visit_unstuck;
     nav_opt.unstuck.visit_star_code = cfg.visit_star_code;
-    // 纯海岸视觉模式（use_map=false）严禁接入大地图/缓存定位，保证全过程零开图。
-    if (use_map_enabled) {
+    // 开局先锁定俯视角（5 遍稳定压至顶俯视），随后若非强制 map_patrol 且单帧 ONNX 探针已明确置身开阔海岸，
+    // 直接跳过 27s 手机大地图缩放挂载直入纯视觉极速巡海；若位于码头/内陆或未就绪 ONNX，仍完整挂载大地图保底。
+    (void)lock_top_down_pitch(ctx, stick, 5);
+    startup_skipped_map_attach = false;
+    if (use_map_enabled && cfg.nav_mode != "map_patrol" && ctx.frames != nullptr && seg_ai != nullptr &&
+        !ctx.should_stop()) {
+        if (auto pcap = ctx.frames->capture(); pcap.ok() && !pcap.value.empty()) {
+            const CoastalSceneSegment pscene = seg_frame(pcap.value.view());
+            const PierObstacleState ppier = analyze_pier_obstacle(pscene.pier_mask_small.view());
+            const bool land_conflict =
+                startup_onnx_coast_conflicts_with_land(pcap.value.view(), pscene, ctx.mapper);
+            if (is_startup_already_open_coast(pscene, ppier, land_conflict)) {
+                startup_skipped_map_attach = true;
+                detail::emit_info(ctx, "开局视觉探针已确认置身开阔海岸，跳过手机大地图挂载直入纯视觉极速巡海");
+            }
+        }
+    }
+    // 纯海岸视觉模式（use_map=false）或已置身开阔海岸时严禁开图，保证零 27s 开局白耗。
+    if (use_map_enabled && !startup_skipped_map_attach) {
         (void)nav.try_attach(ctx, "coastal_fishing", nav_opt);
     }
     nav.set_auto_jump_on_prompt(cfg.auto_jump);
-    // 开局俯视角锁定（保持 6 遍稳定压至顶俯视，避免后续轻抬头导致俯视角偏平；摇杆圆心校准复用主循环首帧 fv）。
-    (void)lock_top_down_pitch(ctx, stick, 6);
     // 重新读取锁俯视后的起始时刻，与原 run_coastal_fishing 计时口径保持一致。
     start_t = ctx.clock->now_s();
     fp_state.configure_scheduler(cfg.footprints_schedule, start_t);
@@ -616,13 +632,14 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
         }
     }
     // 俯视角净抬升保护：若有轻抬头遗留净抬升且稳态巡航满 18s（且未按住右手镜头），自动补压回俯视；
-    // 另外沿用 12s 周期在空闲镜头间隙补压俯角（+110px），彻底杜绝长期巡航视角漂平影响鱼影识别。
+    // 常规巡海周期补压放宽至 60s 空闲间隙（兜底 90s），消除巡航期无谓压镜卡顿并保持连续疾跑不断触。
     const double guard_press_px = pitch_guard.poll_periodic_relock_px(
         now, stick.is_camera_held(), side != OceanSide::None && lost_coast_streak == 0);
     if (guard_press_px > 0.5) {
         (void)stick.drag_camera(0.0, guard_press_px, 4, 0.014, /*resume_move=*/true);
         last_pitch_t = ctx.clock->now_s();
-    } else if ((now - last_pitch_t) >= 12.0) {
+    } else if ((((now - last_pitch_t) >= 60.0) && !stick.is_camera_held()) ||
+               ((now - last_pitch_t) >= 90.0)) {
         (void)stick.drag_camera(0.0, 110.0, 3, 0.012, /*resume_move=*/true);
         last_pitch_t = now;
         pitch_guard.reset();
@@ -905,6 +922,7 @@ namespace petit {
 
 PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingConfig& cfg) {
     PatrolFishingResult res{};
+    AsyncCatchSettler::ScopedDrain async_drain(ctx.async_catch_settler);
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         res.ok = false;
         res.message = "缺少必要依赖";

@@ -50,12 +50,21 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         }
         stamina_healthy = !fst.food_bag_open;
     }
+    // 抛竿圈已可见（Hit/Miss）或首 2 帧淡入且体力健康时，海面浪花/白线白圈易在 center_toast (y=110..360) 误报白胶囊；
+    // 经统一门控仅在体力异常、红圈、见圈后骤失或连续 >=2 帧无圈时放行 pill 触发同步 OCR，消除起手 ~45ms 误 OCR。
+    const bool toast_pill_for_aim = should_trigger_aim_toast_pill_ocr(
+        has_toast_pill,
+        /*reticle_visible=*/(bh.state == BobberState::Hit || bh.state == BobberState::Miss),
+        /*reticle_is_red=*/(bh.state == BobberState::Red),
+        stamina_healthy,
+        reticle_ever_seen,
+        none_streak);
     const bool allow_ocr = should_run_aim_stamina_ocr(
         prof.strategy,
         reticle_ever_seen,
         /*food_vision_ready=*/ctx.food != nullptr,
         /*toast_ready=*/(ctx.food != nullptr) && ctx.food->has_no_stamina_template(),
-        has_toast_pill,
+        toast_pill_for_aim,
         stamina_healthy,
         (bh.state == BobberState::None) ? none_streak : 0,
         (bh.state == BobberState::Red) ? red_streak : 0,
@@ -333,7 +342,10 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
             /*d_bob_to_origin_720=*/d_bob_to_origin_clamp_720,
             /*origin_fresh=*/clamp_origin_fresh,
         });
+        // Run 110/118 回归：距鱼 <=45px 的近鱼微扫/遮挡期严禁被中环停滞误判为 Clamped 撤竿（严格对齐 pinned_edge >45px 与 dist_stall >46px，
+        // 避免如 Run 118 r=68 在 d_body=34px 实线边缘被 mot=4 误撤白烧 4.76s）。
         const bool motion_stalled_mid =
+            approx_d_720 > 45.0 &&
             (sent >= prof.motion_clamp_min_sent_720 || pending_meaningful_move) && (moved < 6.0);
         const bool first_jump_glide_guard = should_guard_first_jump_glide(FirstJumpGlideGuardInput{
             /*fast_jump_done=*/fast_jump_done,
@@ -642,13 +654,13 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
                        static_cast<double>(bh.center.y) - pred_now_y) / s;
         const int empty_abort_ticks =
             (d_abort_720 > 120.0) ? 3
-            : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 7
-            : 5;
+            : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 5
+            : 4;
         const double empty_abort_min_s =
             (d_abort_720 > 120.0) ? 0.40
-            : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 1.25
-            : (v037_occluded_sweep_steps >= 4) ? 0.90
-            : 0.95;
+            : (d_abort_720 <= 36.0 && v037_occluded_sweep_steps < 4) ? 0.90
+            : (v037_occluded_sweep_steps >= 4) ? 0.75
+            : 0.70;
         const double empty_abort_base_t = (first_reticle_seen_t >= 0.0) ? first_reticle_seen_t : started;
         const bool first_jump_glide_active_now = should_guard_first_jump_glide(FirstJumpGlideGuardInput{
             /*fast_jump_done=*/fast_jump_done,

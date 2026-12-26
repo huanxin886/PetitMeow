@@ -31,6 +31,14 @@ internal object MaafwLogRetention {
 
     private const val AGENT_MAX_TOTAL_BYTES = 64L * 1024 * 1024
 
+    /** `log/on_error/` 截图目录有界保留阈值，防止 `SaveOnError` 长期运行膨胀至百兆。 */
+    internal const val ON_ERROR_DIR_NAME = "on_error"
+    internal const val ON_ERROR_MIN_KEEP = 5
+    internal const val ON_ERROR_MAX_COUNT = 200
+    internal const val ON_ERROR_MAX_TOTAL_BYTES = 32L * 1024 * 1024
+    internal const val ON_ERROR_KEEP_DAYS = 3L
+    private val ON_ERROR_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+
     /** 框架的命名 `maafw.bak.{yyyy.MM.dd-HH.mm.ss.SSS}.log(.gz)`，比导出时认的更严；自动排除 `.tmp` 半成品 */
     private val BACKUP_NAME = Regex("""maafw\.bak\.\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.\d{3}\.log(?:\.gz)?""")
 
@@ -52,6 +60,132 @@ internal object MaafwLogRetention {
             total -= entry.size
         }
         return doomed
+    }
+
+    /**
+     * 筛选 `on_error/` 目录下应裁剪的旧截图：
+     * - 始终保留最新 [minKeep] 张（受 [maxCount] 上限约束），避免偶发排障现场被全部清空；
+     * - 其余条目按时间从旧到新淘汰，直到同时满足「不超过 [keepDays] 天」「总张数 <= [maxCount]」「总大小 <= [maxTotalBytes]」。
+     */
+    fun selectExpiredOnErrorScreenshots(
+        entries: List<Entry>,
+        now: Long,
+        minKeep: Int = ON_ERROR_MIN_KEEP,
+        maxCount: Int = ON_ERROR_MAX_COUNT,
+        maxTotalBytes: Long = ON_ERROR_MAX_TOTAL_BYTES,
+        keepDays: Long = ON_ERROR_KEEP_DAYS,
+    ): List<File> {
+        val safeMaxCount = maxCount.coerceAtLeast(0)
+        val protectedCount = minKeep.coerceIn(0, safeMaxCount)
+        if (entries.size <= protectedCount) return emptyList()
+
+        val cutoff = now - TimeUnit.DAYS.toMillis(keepDays)
+        val sorted = entries.sortedWith(compareBy<Entry> { it.lastModified }.thenBy { it.file.name })
+        var remainingCount = sorted.size
+        var remainingBytes = sorted.sumOf { it.size }
+        val doomed = ArrayList<File>()
+        for (entry in sorted.dropLast(protectedCount)) {
+            if (entry.lastModified >= cutoff && remainingCount <= safeMaxCount && remainingBytes <= maxTotalBytes) {
+                break
+            }
+            doomed += entry.file
+            remainingCount -= 1
+            remainingBytes -= entry.size
+        }
+        return doomed
+    }
+
+    /**
+     * 有界裁剪壳侧与 agent 侧 `on_error/` 截图目录。
+     * 仅删除真实路径严格位于对应 `on_error/` 内的非软链图片文件，绝不碰 `.log` 或跨目录软链。
+     */
+    fun pruneOnErrorScreenshots(
+        shellLogDir: File?,
+        piLogs: LogExportCollector.PiLogs? = null,
+        now: Long = System.currentTimeMillis(),
+        minKeep: Int = ON_ERROR_MIN_KEEP,
+        maxCount: Int = ON_ERROR_MAX_COUNT,
+        maxTotalBytes: Long = ON_ERROR_MAX_TOTAL_BYTES,
+        keepDays: Long = ON_ERROR_KEEP_DAYS,
+    ): Int {
+        val shellRoot = shellLogDir?.takeIf { it.isDirectory }?.let { runCatching { it.canonicalFile }.getOrNull() }
+        val piRoot = piLogs?.root?.takeIf { it.isDirectory }?.let { runCatching { it.canonicalFile }.getOrNull() }
+        val agentEntries = piLogs?.let { LogExportCollector.piLogFiles(it) }.orEmpty().toList()
+
+        val onErrorDirs = LinkedHashSet<File>()
+        if (shellRoot != null) {
+            resolveSafeChildDir(shellRoot, ON_ERROR_DIR_NAME)?.let(onErrorDirs::add)
+        }
+        if (piRoot != null) {
+            resolveSafeChildDir(piRoot, "debug")?.let { debugDir ->
+                resolveSafeChildDir(debugDir, ON_ERROR_DIR_NAME)?.let(onErrorDirs::add)
+            }
+            agentEntries
+                .filter { it.name == CURRENT_LOG && !Files.isSymbolicLink(it.toPath()) }
+                .mapNotNull { runCatching { it.canonicalFile.parentFile }.getOrNull() }
+                .filter { isWithinRoot(it, piRoot) }
+                .forEach { dir ->
+                    resolveSafeChildDir(dir, ON_ERROR_DIR_NAME)?.let(onErrorDirs::add)
+                }
+        }
+
+        return onErrorDirs.sumOf { onErrorDir ->
+            pruneSingleOnErrorDir(
+                onErrorDir = onErrorDir,
+                now = now,
+                minKeep = minKeep,
+                maxCount = maxCount,
+                maxTotalBytes = maxTotalBytes,
+                keepDays = keepDays,
+            )
+        }
+    }
+
+    private fun pruneSingleOnErrorDir(
+        onErrorDir: File,
+        now: Long,
+        minKeep: Int,
+        maxCount: Int,
+        maxTotalBytes: Long,
+        keepDays: Long,
+    ): Int {
+        if (!onErrorDir.isDirectory || Files.isSymbolicLink(onErrorDir.toPath())) return 0
+        val canonicalRoot = runCatching { onErrorDir.canonicalFile }.getOrNull() ?: return 0
+        val entries = canonicalRoot.walkTopDown()
+            .onFail { _, _ -> }
+            .onEnter { dir -> dir == canonicalRoot || !Files.isSymbolicLink(dir.toPath()) }
+            .filter { file ->
+                file.isFile &&
+                    !Files.isSymbolicLink(file.toPath()) &&
+                    file.extension.lowercase() in ON_ERROR_IMAGE_EXTENSIONS
+            }
+            .mapNotNull { file ->
+                runCatching { file.canonicalFile }.getOrNull()?.takeIf { isWithinRoot(it, canonicalRoot) }
+            }
+            .distinct()
+            .map { file -> Entry(file, file.lastModified(), file.length()) }
+            .toList()
+        return selectExpiredOnErrorScreenshots(
+            entries = entries,
+            now = now,
+            minKeep = minKeep,
+            maxCount = maxCount,
+            maxTotalBytes = maxTotalBytes,
+            keepDays = keepDays,
+        ).count { it.delete() }
+    }
+
+    private fun resolveSafeChildDir(parent: File, childName: String): File? {
+        val child = File(parent, childName)
+        if (!child.isDirectory || Files.isSymbolicLink(child.toPath())) return null
+        val canonical = runCatching { child.canonicalFile }.getOrNull() ?: return null
+        return canonical.takeIf { isWithinRoot(it, parent) }
+    }
+
+    private fun isWithinRoot(target: File, root: File): Boolean {
+        if (target == root) return true
+        val prefix = root.path.trimEnd(File.separatorChar) + File.separatorChar
+        return target.path.startsWith(prefix)
     }
 
     /**

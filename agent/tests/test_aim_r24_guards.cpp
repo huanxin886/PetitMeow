@@ -526,6 +526,89 @@ PETIT_TEST(PR1534_RiverPatrolStallGuard_RepeatedFailuresAndIdleEscape) {
     EXPECT_TRUE(g_dis.force_direct_cast());
 }
 
+PETIT_TEST(Run122_ZeroNudgeLeadCheck_IgnoresPseudoSpeedYoloJitter) {
+    EXPECT_FALSE(should_apply_zero_nudge_lead_check(true, 30.0));
+    EXPECT_TRUE(should_apply_zero_nudge_lead_check(true, 55.0));
+    EXPECT_TRUE(should_apply_zero_nudge_lead_check(true, 110.0));
+    EXPECT_TRUE(should_apply_zero_nudge_lead_check(true, 145.0));
+    EXPECT_FALSE(should_apply_zero_nudge_lead_check(true, 179.0));
+    EXPECT_FALSE(should_apply_zero_nudge_lead_check(false, 90.0));
+}
+
+PETIT_TEST(Run127_KnobRedRescueRadius_AndUltraSolidZeroNudgeRelease) {
+    EXPECT_NEAR(compute_knob_red_rescue_radius_720(0.0), 68.0, 1e-6);
+    EXPECT_NEAR(compute_knob_red_rescue_radius_720(240.0), 68.0, 1e-6);
+    EXPECT_NEAR(compute_knob_red_rescue_radius_720(360.0), 68.0, 1e-6);
+
+    // 浮漂在鱼上方（signed_dy<0）<=42px 可超高置信直放；浮漂在鱼下方（signed_dy>0）必须严守 max_below_dy_720（Run 88 / Run 137 r=152）
+    EXPECT_TRUE(should_fast_release_ultra_solid_zero_nudge(0.98, 47.0, -39.0, 50.0, 32.0));
+    EXPECT_TRUE(should_fast_release_ultra_solid_zero_nudge(0.95, 50.0, 32.0, 50.0, 32.0));
+    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.96, 36.0, 36.0, 46.0, 24.0));
+    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.94, 47.0, -39.0, 50.0, 32.0));
+    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.99, 51.0, 20.0, 50.0, 32.0));
+    EXPECT_FALSE(should_fast_release_ultra_solid_zero_nudge(0.99, 45.0, -43.0, 50.0, 32.0));
+}
+
+PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
+    const auto b_nocast = resolve_cancel_idle_poll_budget(/*red_knob_no_cast=*/true, /*cancel_red_confirmed=*/false);
+    EXPECT_EQ(b_nocast.max_polls, 24);
+    EXPECT_NEAR(b_nocast.budget_s, 1.15, 1e-6);
+
+    const auto b_red = resolve_cancel_idle_poll_budget(/*red_knob_no_cast=*/false, /*cancel_red_confirmed=*/true);
+    EXPECT_EQ(b_red.max_polls, 22);
+    EXPECT_NEAR(b_red.budget_s, 1.05, 1e-6);
+
+    const auto b_unconf = resolve_cancel_idle_poll_budget(/*red_knob_no_cast=*/false, /*cancel_red_confirmed=*/false);
+    EXPECT_EQ(b_unconf.max_polls, 14);
+    EXPECT_NEAR(b_unconf.budget_s, 0.70, 1e-6);
+
+    EXPECT_TRUE(should_retry_transient_aim_touch_down(1, false));
+    EXPECT_TRUE(should_retry_transient_aim_touch_down(2, false));
+    EXPECT_FALSE(should_retry_transient_aim_touch_down(3, false));
+    EXPECT_FALSE(should_retry_transient_aim_touch_down(1, true));
+
+    EXPECT_FALSE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/false, /*nudge_edge_saturated=*/false, /*remain_s=*/1.15));
+    EXPECT_TRUE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/true, /*nudge_edge_saturated=*/false, /*remain_s=*/1.15));
+    EXPECT_TRUE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/false, /*nudge_edge_saturated=*/true, /*remain_s=*/1.15));
+    EXPECT_TRUE(should_allow_full_wide_solid_below_dy(/*below_dy_ok=*/false, /*nudge_edge_saturated=*/false, /*remain_s=*/0.50));
+
+    // Run 138 r=67：起手红球挽救拉偏摇杆后若 1.15s 仍非空闲态，必须允许兜底安全收竿；原地未拉偏或已恢复空闲仍严禁收竿。
+    EXPECT_FALSE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/true, /*red_knob_no_cast=*/true, /*stick_displaced=*/true));
+    EXPECT_FALSE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/true, /*stick_displaced=*/false));
+    EXPECT_TRUE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/true, /*stick_displaced=*/true));
+    EXPECT_TRUE(should_retract_after_cancel_idle_timeout(/*idle_restored=*/false, /*red_knob_no_cast=*/false, /*stick_displaced=*/false));
+
+    // Run 139 r=92：已见过浮漂（如起手红球挽救后）严禁进入零检出盲抬手路径。
+    EXPECT_TRUE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/false, /*has_v037_origin=*/false, /*has_prev_bobber=*/false));
+    EXPECT_FALSE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/true, /*has_v037_origin=*/false, /*has_prev_bobber=*/false));
+    EXPECT_FALSE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/false, /*has_v037_origin=*/true, /*has_prev_bobber=*/false));
+    EXPECT_FALSE(should_allow_zero_detect_recovery(/*reticle_ever_seen=*/false, /*has_v037_origin=*/false, /*has_prev_bobber=*/true));
+
+    // Run 142 实证：前序右缘截断连续 >=2 次未变红时，跳过同样顶死右缘的包络扫红；未顶右缘或失败次数不足时保留。
+    EXPECT_TRUE(should_skip_redundant_right_edge_cancel_bracket(/*bracket_x=*/1267, /*drag_x1=*/1267, /*scale=*/1.0, /*fails=*/2));
+    EXPECT_TRUE(should_skip_redundant_right_edge_cancel_bracket(/*bracket_x=*/1260, /*drag_x1=*/1267, /*scale=*/1.0, /*fails=*/3));
+    EXPECT_FALSE(should_skip_redundant_right_edge_cancel_bracket(/*bracket_x=*/1267, /*drag_x1=*/1267, /*scale=*/1.0, /*fails=*/1));
+    EXPECT_FALSE(should_skip_redundant_right_edge_cancel_bracket(/*bracket_x=*/920, /*drag_x1=*/1267, /*scale=*/1.0, /*fails=*/3));
+
+    // Run 142 r=186 + Run 144 r=178 实证：仅 !reticle_ever_seen 起手红球拉偏挽救失败允许抬指前归心；
+    // dragged_into_red (reticle_ever_seen=true) 圆心本为有效水面，严禁归心。
+    EXPECT_TRUE(should_recenter_initial_red_rescue_before_up(true, true, /*reticle_ever_seen=*/false, true, false));
+    EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(true, true, /*reticle_ever_seen=*/true, true, false));
+    EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(true, true, false, /*displaced=*/false, false));
+    EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(false, true, false, true, false));
+    EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(true, false, false, true, false));
+    EXPECT_FALSE(should_recenter_initial_red_rescue_before_up(true, true, false, true, /*stop=*/true));
+
+    // Run 145 实证：核心区实线（<=36px 且满足下偏红线）必须绕过 verify2 冷却防重新拖偏；远距或低置信/超下偏仍遵守冷却。
+    EXPECT_TRUE(should_bypass_v037_verify_cooldown(true, true, 0.77, 22.0, 22.0, 32.0));
+    EXPECT_TRUE(should_bypass_v037_verify_cooldown(true, true, 0.72, 16.0, -4.0, 32.0));
+    EXPECT_FALSE(should_bypass_v037_verify_cooldown(true, true, 0.71, 16.0, -4.0, 32.0));
+    EXPECT_FALSE(should_bypass_v037_verify_cooldown(true, true, 0.90, 41.0, 2.0, 32.0));
+    EXPECT_FALSE(should_bypass_v037_verify_cooldown(true, true, 0.90, 28.0, 35.0, 32.0));
+    EXPECT_FALSE(should_bypass_v037_verify_cooldown(true, false, 0.95, 16.0, 0.0, 32.0));
+    EXPECT_NEAR(kVerifyRelocFastJumpMinDist720, 115.0, 1e-6);
+}
+
 } // namespace
 
 int main() {

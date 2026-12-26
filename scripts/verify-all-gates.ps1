@@ -8,7 +8,7 @@ PetitMeow 全栈一键架构与构建总门禁脚本（PowerShell 7，兼容 Win
      - scripts/check_pipeline_graph.py（Pipeline 图谱、JumpBack 约束、Tarjan 有向环 max_hit、模板资产、跨端自定义能力契约）
      - interface.json 零漂移校验、三语 0 错 0 警校验、资源包 -VerifyOnly、构建脚本安全回归单测
   2. Host C++ 0-warning 构建与全量 CTest
-  3. Android 双 ABI NDK 构建 + 变体一致校验 + 16KB 对齐 + 8/8 C API 导出 + 五大底层静态库（双 ABI 共 10 项）0 向上引用硬守门
+  3. Android 双 ABI NDK 构建 + 变体一致校验 + 16KB 对齐 + 11/11 C API 导出 + 五大底层静态库（双 ABI 共 10 项）0 向上引用硬守门
   4. Gradle build-logic / :core / :app 全量单测 + 可选 arm64-v8a 单 ABI 瘦身包 + 新鲜通用 Debug APK 打包 + agent-dist vs APK 4/4 .so SHA-256 校验
 
 用法：
@@ -198,8 +198,9 @@ try {
 
                 $arm64Exports = @($arm64Dyn | Select-String ' petit_agent_').Count
                 $x64Exports = @($x64Dyn | Select-String ' petit_agent_').Count
-                if ($arm64Exports -ne 8 -or $x64Exports -ne 8) {
-                    throw "C API 导出数异常：arm64-v8a=$arm64Exports, x86_64=$x64Exports (期望均为 8)"
+                # inproc_agent_api.h 导出 10 个 PETIT_INPROC_API（含 dc3ed4e5 新增的 3 个音频按需控制符号）+ petit_agent_cli_main 共 11 个
+                if ($arm64Exports -ne 11 -or $x64Exports -ne 11) {
+                    throw "C API 导出数异常：arm64-v8a=$arm64Exports, x86_64=$x64Exports (期望均为 11)"
                 }
 
                 # 五大底层静态库（双 ABI 共 10 项）四层单向依赖守门：严禁出现指向禁止上层命名空间的未定义符号
@@ -233,7 +234,7 @@ try {
                         $checkedCount++
                     }
                 }
-                return "variant=$AgentVariant, arm64/x86_64=8/8 C API, 16KB aligned, static_libs=${checkedCount}/${checkedCount} upward_refs=0"
+                return "variant=$AgentVariant, arm64/x86_64=11/11 C API, 16KB aligned, static_libs=${checkedCount}/${checkedCount} upward_refs=0"
             }
         }
 

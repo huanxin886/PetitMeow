@@ -58,13 +58,29 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     prev_main_frame = ts.frame_img.clone();
     ts.thumb = FrameMotionGate::extract_thumb_64x36(frame);
     ts.jump_prompt_ready = false;
-    if (const int rc = handle_net_boundary(frame, /*require_visual_hint=*/true); rc < 0) {
+    const double net_now_s = ctx.clock->now_s();
+    if (had_prev_main_frame && !ts.main_frame_fresh) {
+        if (frozen_main_frame_since_s < 0.0) frozen_main_frame_since_s = net_now_s;
+        ++frozen_main_frame_streak;
+    } else {
+        frozen_main_frame_streak = 0;
+        frozen_main_frame_since_s = -1.0;
+    }
+    const bool frozen_net_trigger =
+        (frozen_main_frame_streak >= 3) && (frozen_main_frame_since_s >= 0.0) &&
+        ((net_now_s - frozen_main_frame_since_s) >= 2.5) &&
+        ((net_now_s - last_frozen_net_ocr_s) >= 4.0);
+    if (frozen_net_trigger) {
+        last_frozen_net_ocr_s = net_now_s;
+    }
+    if (const int rc = handle_net_boundary(frame, /*require_visual_hint=*/!frozen_net_trigger); rc < 0) {
         return PondFlow::BreakLoop;
     } else if (rc > 0) {
         return PondFlow::ContinueTick;
     }
 
     ts.pending_low_texture_verify = false;
+    ts.low_texture_dry_ground_mad = -1.0;
     bool& pending_low_texture_verify = ts.pending_low_texture_verify;
     double tick_motion_px = 0.0;
     if (before_step.empty()) {
@@ -91,11 +107,13 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         const double anchor_elapsed_s =
             (before_step_s > -1e8) ? std::max(0.0, observed_s - before_step_s) : 0.35;
         if (motion.status == RouteMotionStatus::Unknown && motion.low_texture_vo) {
-            // 画面已刷新但低纹理场景 VO 不可信：先观察路线连续性，避免 3 帧直接误熔断 ([H-05])；
+            // 画面已刷新但低纹理场景 VO 不可信：先观察路线连续性与纯陆地帧差 MAD，避免 3 帧直接误熔断 ([H-05])；
             // 同时清零旧步位移，防止低纹理卡死期间旧位移反复刷新 85s 看门狗。
             last_motion_sample = {};
             reliable_still = 0;
             pending_low_texture_verify = true;
+            ts.low_texture_dry_ground_mad =
+                compute_pond_dry_ground_motion_mad(before_step.view(), frame, before_step_water_mask.view());
             if (++before_step_ticks >= 2 || anchor_elapsed_s >= 0.55) {
                 clear_motion_anchor();
             }
@@ -162,6 +180,16 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
                         reliable_still_since = observed_s;
                         release_sprint_hold(TouchReleaseReason::Risk);
                         detail::emit_warn(ctx, "正交绕障侧仍受阻（疑卡石/崖角），反向退离并换向脱困");
+                    } else if (stall_bypass_remaining > 0 && !stall_bypass_narrow_rim) {
+                        // 背水撤离首步仍受阻且尚有剩余步数时，先切纯 180° 反向窄堤撤离用完剩余 1 步，避免 1 步即误停。
+                        stall_bypass_narrow_rim = true;
+                        stall_bypass_wrap_after_backout = false;
+                        stall_bypass_base_angle =
+                            std::remainder(last_move_angle + std::numbers::pi, 2.0 * std::numbers::pi);
+                        reliable_still = 0;
+                        reliable_still_since = observed_s;
+                        release_sprint_hold(TouchReleaseReason::Risk);
+                        detail::emit_warn(ctx, "背水撤离首步仍受阻，切换纯 180° 反向窄堤撤离完成剩余脱困步");
                     } else {
                         stall_bypass_remaining = 0;
                         stall_heal_stage = StallHealStage::Exhausted;

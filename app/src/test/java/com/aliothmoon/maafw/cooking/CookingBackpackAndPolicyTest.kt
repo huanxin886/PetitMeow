@@ -192,4 +192,27 @@ class CookingBackpackAndPolicyTest {
         assertEquals(2, metrics.cookingProfit)
         assertEquals(40.0 / 12.0, metrics.staminaPerCoin!!, 1e-6)
     }
+
+    @Test
+    fun `deferInitialLoad skips constructor disk read until ensureLoaded and preserves disk data on early write`() {
+        val dir = tempFolder.newFolder("acct_deferred")
+        val seed = CookingBackpackStore(dir)
+        assertTrue(seed.replaceInventory(mapOf("41002" to listOf(7, 3, 1)), complete = true).isSuccess)
+
+        val deferred = CookingBackpackStore(dir, deferInitialLoad = true)
+        assertFalse(deferred.isLoaded)
+        assertTrue(deferred.state.value.ingredients.isEmpty())
+
+        val loaded = deferred.ensureLoaded()
+        assertTrue(deferred.isLoaded)
+        assertEquals(listOf(7, 3, 1), loaded.ingredients["41002"])
+
+        // 异步首载未完成前触发写操作，必须先补读磁盘再应用修改，绝不将既有库存清空覆写
+        val earlyWriter = CookingBackpackStore(dir, deferInitialLoad = true)
+        assertFalse(earlyWriter.isLoaded)
+        assertTrue(earlyWriter.setCrabGuardEnabled(false).isSuccess)
+        assertTrue(earlyWriter.isLoaded)
+        assertFalse(earlyWriter.state.value.crabGuardEnabled)
+        assertEquals(listOf(7, 3, 1), earlyWriter.state.value.ingredients["41002"])
+    }
 }

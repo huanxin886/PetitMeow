@@ -536,6 +536,29 @@ PETIT_TEST(BeachSegFourStepFusionSunsetCrossVerifyShoalRescueAndHeal) {
         EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 30, 55, 95, 115), 0);
     }
 
+    // ---- Step 3b: 暮色暗灰青真深海保护（beach_seg 误标 OTHER 时绝不抹除 coastal_seg 真实深海） ----
+    {
+        petit::Image dusk_coast(1280, 720, petit::PixelFormat::BGR24, 0);
+        dusk_coast.fill_bgr(62, 90, 61); // 暮色绿苔浅滩
+        dusk_coast.fill_rect_bgr({0, 0, 1280, 320}, 73, 78, 68); // 暮色暗灰青深海 (f_04 实测 BGR=[73,78,68])
+
+        petit::Image c_ocean(320, 180, 1, 0);
+        petit::Image c_pier(320, 180, 1, 0);
+        fill_gray_rect(c_ocean, 10, 26, 310, 82, 255); // coastal_seg 准确分割暮色深海
+        const auto cseg = make_synthetic_coastal_seg(c_ocean, c_pier);
+
+        petit::Image b_cls(320, 192, 1, petit::kBeachSegOther);
+        // beach_seg 将暗灰青深海误标为 SEG_OTHER，仅将下半屏标为 SHALLOW_SHOAL
+        fill_gray_rect(b_cls, 10, 88, 310, 175, petit::kBeachSegShallowShoal);
+        const auto bseg = make_synthetic_beach_seg(b_cls);
+
+        const petit::CoastalSceneSegment sc =
+            petit::build_coastal_scene_from_onnx_seg(dusk_coast.view(), cseg, &mapper, &bseg);
+        EXPECT_TRUE(sc.used_beach_seg_onnx);
+        EXPECT_TRUE(sc.raw_deep_ocean_ratio >= 0.20);
+        EXPECT_TRUE(count_nonzero_in_rect(sc.raw_deep_mask_small.view(), 20, 30, 300, 78) >= 10000);
+    }
+
     // ---- Step 4a: t0263s 型满屏阳光海葵浅滩补强（严守导航深海墙零污染，浅滩进 beach_shoal_mask_small + tidal_mask_small） ----
     {
         const petit::Image shoal_frame = make_anemone_shoal_frame_1280x720();

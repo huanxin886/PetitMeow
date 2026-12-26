@@ -50,6 +50,8 @@ const char* visit_failure_reason_code(VisitFailureReason reason) noexcept {
             return "permission_closed";
         case VisitFailureReason::HostNoResponse:
             return "host_no_response";
+        case VisitFailureReason::HostOffline:
+            return "host_offline";
         case VisitFailureReason::StarCodeNotFound:
             return "star_code_not_found";
         case VisitFailureReason::None:
@@ -68,6 +70,8 @@ const char* visit_failure_reason_label(VisitFailureReason reason) noexcept {
             return "对方未开放拜访权限";
         case VisitFailureReason::HostNoResponse:
             return "对方未回应或已拒绝拜访";
+        case VisitFailureReason::HostOffline:
+            return "目标星球主人不在线";
         case VisitFailureReason::StarCodeNotFound:
             return "星空码不存在或不可拜访";
         case VisitFailureReason::None:
@@ -137,7 +141,20 @@ VisitFailureMatch classify_visit_failure_text(std::string_view raw_text) {
         return make_match(VisitFailureReason::HostNoResponse, raw_text);
     }
 
-    // 5. 星空码无效或不存在
+    // 5. 主人不在线（实机常见于离线且未开放离线拜访的好友：「目标星球主人不在线，暂时无法请求拜访」）
+    if (common::contains_any(norm,
+                             {"目标星球主人不在线",
+                              "星球主人不在线",
+                              "主人不在线",
+                              "对方不在线",
+                              "房主不在线",
+                              "房主已离线",
+                              "暂时无法请求拜访",
+                              "不在线暂时无法"})) {
+        return make_match(VisitFailureReason::HostOffline, raw_text);
+    }
+
+    // 6. 星空码无效或不存在
     if (common::contains_any(norm,
                              {"星空码不存在", "无效的星空码", "未找到该星球",
                               "星球不存在", "找不到该星空码", "星空码错误"})) {

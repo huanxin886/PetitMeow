@@ -698,8 +698,6 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                 }
                 break;
             }
-            if (try_confirm_miracle_modal(ctx, after_fp)) { hud_fb = true; any_progress = true; continue; }
-            if (dismiss_overeat_confirm(ctx, after_fp)) return overeat_ok();
             const perception::FoodPerception after_st = perceive_food(ctx, after_fp);
             if (st.hunger_zero && !after_st.hunger_zero) { hunger_cleared = true; any_progress = true; }
             if (!hud_fb) {
@@ -714,6 +712,17 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                     }
                 }
                 if (chg || (after_st.food_slot_visible && !after_st.food_configured)) { hud_fb = true; any_progress = true; }
+            }
+            // Run 141 实测：单次常规补食期间若每 150ms 轮询都前置跑 4 次弹窗全屏 PP-OCR，会白耗 1.5-2.0s 阻塞主线程；
+            // 已从确认 0 体力成功恢复且无低体力吐司时直接快退（免弹窗 OCR）；进食动画期仅在偶数拍或 HUD 非空闲时按需复核弹窗。
+            if (st.hunger_zero && hunger_cleared && !after_st.hunger_zero && !after_st.low_stamina_toast) {
+                return restored_ok();
+            }
+            const bool need_modal_ocr = !st.hunger_zero || (iter % 2 == 1) ||
+                (ctx.is_idle_hud && !ctx.is_idle_hud(after.value.view(), *ctx.mapper));
+            if (need_modal_ocr) {
+                if (try_confirm_miracle_modal(ctx, after_fp)) { hud_fb = true; any_progress = true; continue; }
+                if (dismiss_overeat_confirm(ctx, after_fp)) return overeat_ok();
             }
             if (!after_st.hunger_zero && !after_st.low_stamina_toast && (hunger_cleared || hud_fb)) return restored_ok();
         }

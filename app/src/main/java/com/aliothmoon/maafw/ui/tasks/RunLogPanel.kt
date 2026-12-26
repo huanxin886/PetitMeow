@@ -133,14 +133,22 @@ internal fun RunLogPanel(
     val policy = currentRunLogVisibility()
     val visible = remember(snapshot, essentialOnly, policy) { snapshot.visibleLines(policy, essentialOnly) }
     val taskByEntryId = remember(snapshot) { inferEntryTaskNames(snapshot.all) }
-    val resolvedTexts = remember(visible, configuration) {
-        val map = HashMap<Long, String>(visible.size)
-        for (entry in visible) {
-            map[entry.id] = entry.text.resolve(context)
+    // 增量解析并缓存单行展示文案：按 (entry.id, configuration) 复用，将每 75ms 的 O(N) 文本资源解析降为均摊 O(1)
+    val resolvedTextCache = remember(configuration) { HashMap<Long, String>(512) }
+    val resolvedTexts = remember(visible, resolvedTextCache) {
+        if (resolvedTextCache.size > maxOf(visible.size * 2, 1024)) {
+            val activeIds = HashSet<Long>(visible.size * 2)
+            for (entry in visible) activeIds.add(entry.id)
+            resolvedTextCache.keys.retainAll(activeIds)
         }
-        map
+        for (entry in visible) {
+            if (!resolvedTextCache.containsKey(entry.id)) {
+                resolvedTextCache[entry.id] = entry.text.resolve(context)
+            }
+        }
+        resolvedTextCache
     }
-    val filterResult = remember(visible, resolvedTexts, filterState) {
+    val filterResult = remember(visible, resolvedTextCache, filterState) {
         filterRunLogEntries(
             entries = visible,
             state = filterState,

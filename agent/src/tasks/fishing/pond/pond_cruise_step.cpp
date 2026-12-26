@@ -289,8 +289,12 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                                 "°，dx=" + std::to_string(static_cast<int>(std::lround(yaw_dx))) +
                                 "，第 " + std::to_string(gate.burst_steps) +
                                 "/2 拍，保水" + (locked_water_side < 0 ? "左侧" : "右侧") + "）");
-                        nav::drag_camera_yaw_calibrated(
-                            stick, turn_deg, 105.0, 1.89,
+                        nav::CalibratedYawConfig pond_yaw_cfg{};
+                        pond_yaw_cfg.deadzone_px = 105.0;
+                        pond_yaw_cfg.px_per_deg = 1.89;
+                        pond_yaw_cfg.inter_seg_wait_s = 0.04;
+                        (void)nav::drag_yaw_calibrated_ex(
+                            stick, turn_deg, pond_yaw_cfg,
                             [&]() { return ctx.should_stop() || elapsed(ctx, deadline); },
                             [&](double s_wait) { ctx.clock->sleep_s(s_wait); });
                         apply_camera_yaw_rotation(turn_deg);
@@ -308,7 +312,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                         need_water_cam_realign = false;
                         water_cam_tracker.reset();
                         early_water_fish_braked = false;
-                        ctx.clock->sleep_s(0.04);
+                        // drag_camera_yaw_calibrated 末尾已等待 inter_seg_wait_s=0.08s（wait_after_last=true），免重复 40ms 睡眠。
                         return PondFlow::ContinueTick;
                     } else if (bounce_locked) {
                         const char* block_cn =
@@ -447,10 +451,21 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         if (!route_cruise(ctx, stick, move_step, gentle_mode, want_sprint)) {
             release_sprint_hold(TouchReleaseReason::Risk);
             if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                ++consecutive_touch_failures;
+                if (should_retry_pond_cruise_touch_failure(consecutive_touch_failures)) {
+                    detail::emit_warn(ctx, "[沿线触控重试] 连续巡航短暂触控未确认（第 " +
+                                            std::to_string(consecutive_touch_failures) + "/" +
+                                            std::to_string(kPondMaxTransientTouchRetries) +
+                                            " 次），等待 220ms 后重检重试");
+                    clear_motion_anchor();
+                    ctx.clock->sleep_s(kPondTransientTouchRetryBackoffS);
+                    return PondFlow::ContinueTick;
+                }
                 fail("pond_touch_unconfirmed", "沿线触控未成功，已松开摇杆");
             }
             return PondFlow::BreakLoop;
         }
+        consecutive_touch_failures = 0;
         SprintHoldConfig sprint_cfg{};
         sprint_cfg.mode = SprintControlMode::VisualTap;
         sprint_cfg.full_hold_settle_s = kPondSprintFullHoldSettleS;
@@ -543,13 +558,10 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 : ((cfg.route_material == "white_line" && tuning.water_watch_enabled)
                        ? std::max(bend_dur_s, 0.28)
                        : bend_dur_s);
-        const double step_slice_s =
-            guiding_back
-                ? guide_back_slice_s
-                : (sharp_steering
-                       ? sharp_bend_dur_s
-                       : (gentle_mode ? gentle_slice_s
-                                      : (tuning.cruise_step_s > 0.0 ? tuning.cruise_step_s : sprint_dur_s)));
+        const double step_slice_s = resolve_pond_cruise_step_slice_s(
+            guiding_back, bypass_step_active, sharp_steering, gentle_mode,
+            guide_back_slice_s, sharp_bend_dur_s, gentle_slice_s,
+            tuning.cruise_step_s, sprint_dur_s);
         const double rem_slice_s = std::max(0.0, step_slice_s - slew_spent_s);
         if (rem_slice_s > 0.005 && !ctx.should_stop() && !elapsed(ctx, deadline)) {
             const double slice_end_s = ctx.clock->now_s() + rem_slice_s;
@@ -558,6 +570,14 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 !tuning.running_mode && tuning.water_watch_enabled &&
                 (tuning.water_watch_during_guide_back || !guiding_back) &&
                 !bypass_step_active && !skip_search_once && pond_scene_water_valid(active_scene);
+            // 多核白线巡航切片内每隔 ~115ms 穿插一次 ~20ms 轻量 ONNX fish_det 预刹；
+            // 拍首 pre_seg 刚完成同帧全图推理，起始锚定 now-40ms 让切片内仅在中点 ~75ms 触发 1 次（免 t=30ms 紧贴重跑）。
+            const bool use_onnx_slice_watch = should_use_onnx_pre_seg_fish_check(
+                cfg.route_material == "white_line",
+                cfg.fishing.use_onnx,
+                ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready(),
+                ctx.coastal_ai != nullptr && ctx.coastal_ai->allow_parallel());
+            double last_onnx_slice_watch_s = ctx.clock->now_s() - 0.040;
             while (!ctx.should_stop() && !elapsed(ctx, deadline)) {
                 const double left_s = slice_end_s - ctx.clock->now_s();
                 if (left_s <= 0.005) break;
@@ -570,9 +590,24 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 if (!route_frame_changed(step_frame, watch_cap.value.view())) {
                     continue;
                 }
+                const double slice_now_s = ctx.clock->now_s();
                 bool watch_ahead_warn = false;
-                if (water_watch_sees_fish(watch_cap.value.view(), active_scene, move_step.mask.view(),
-                                          move_step.feet, &watch_ahead_warn)) {
+                if (use_onnx_slice_watch) {
+                    if ((slice_now_s - last_onnx_slice_watch_s) < 0.115) {
+                        continue;
+                    }
+                    last_onnx_slice_watch_s = slice_now_s;
+                    if (onnx_watch_sees_reachable_fish(
+                            watch_cap.value.view(), active_scene, move_step.mask.view(),
+                            move_step.feet, /*chain_relaxed=*/false, nullptr, nullptr, &watch_ahead_warn)) {
+                        release_sprint_hold(TouchReleaseReason::Interact);
+                        clear_motion_anchor();
+                        early_water_fish_braked = true;
+                        PETIT_DBG_LOG(ctx, "[水体连续找鱼] 巡航切片 ONNX 命中可达鱼影，立即松杆刹停");
+                        break;
+                    }
+                } else if (water_watch_sees_fish(watch_cap.value.view(), active_scene, move_step.mask.view(),
+                                                 move_step.feet, &watch_ahead_warn)) {
                     release_sprint_hold(TouchReleaseReason::Interact);
                     clear_motion_anchor();
                     early_water_fish_braked = true;
@@ -603,10 +638,21 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         release_sprint_hold(TouchReleaseReason::NormalHold);
         if (!route_step(ctx, stick, move_step)) {
             if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                ++consecutive_touch_failures;
+                if (should_retry_pond_cruise_touch_failure(consecutive_touch_failures)) {
+                    detail::emit_warn(ctx, "[沿线触控重试] 步进巡航短暂触控未确认（第 " +
+                                            std::to_string(consecutive_touch_failures) + "/" +
+                                            std::to_string(kPondMaxTransientTouchRetries) +
+                                            " 次），等待 220ms 后重检重试");
+                    clear_motion_anchor();
+                    ctx.clock->sleep_s(kPondTransientTouchRetryBackoffS);
+                    return PondFlow::ContinueTick;
+                }
                 fail("pond_touch_unconfirmed", "沿线触控未成功，已松开摇杆");
             }
             return PondFlow::BreakLoop;
         }
+        consecutive_touch_failures = 0;
     }
     if (!slewed_camera_this_tick) {
         prev_nearest = move_step.nearest;

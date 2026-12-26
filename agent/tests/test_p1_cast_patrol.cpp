@@ -27,6 +27,7 @@
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
+#include "../src/tasks/fishing/patrol/patrol_internal.hpp"
 
 namespace petit::detail {
 using BobberDetectHookFn =
@@ -35,31 +36,8 @@ void set_bobber_detect_test_hook(BobberDetectHookFn hook);
 void reset_reticle_aim_calib_for_test(double kx = 2.5, double ky = 2.5, int n = 0);
 std::tuple<double, double, int> get_reticle_aim_calib_for_test();
 int get_flick_overshoots_for_test();
+bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame);
 
-struct PatrolGroundMotionEval {
-    bool had_cam_yaw = false;
-    double curved_prog_px = 0.0;
-    bool genuine_fwd_scroll = false;
-    bool curved_moving = false;
-    bool confirmed_fwd_this_step = false;
-    bool land_stationary = false;
-    bool pure_horiz_yaw_stall = false;
-};
-PatrolGroundMotionEval evaluate_patrol_ground_motion(bool commanded_walk,
-                                                     bool land_ok,
-                                                     double land_mad,
-                                                     double land_shift,
-                                                     double mot,
-                                                     double sdx,
-                                                     double sdy,
-                                                     double window_yaw_dx,
-                                                     double deg_per_px) noexcept;
-std::uint64_t compute_frame_scene_cache_hash(const ImageView& rf) noexcept;
-std::optional<FishShadow> update_river_fish_confirm_streak(int& streak,
-                                                           std::optional<Point>& last_pt,
-                                                           const std::vector<FishShadow>& fishes,
-                                                           double scale,
-                                                           double max_dist_720 = 160.0);
 std::pair<double, double> estimate_inland_shift_720_for_test(const ImageView& prev_bgr,
                                                              const ImageView& cur_bgr,
                                                              OceanSide side);
@@ -802,6 +780,99 @@ PETIT_TEST(astra_02_02_smooth_turn_servo_revert_and_drag_failure_zero_yaw) {
     }
     EXPECT_TRUE(locked);
     EXPECT_TRUE(std::abs(servo.net_yaw_dx()) >= cfg.min_turn_dx);
+}
+
+PETIT_TEST(wave2_smooth_turn_servo_mobile_overshoot_prefers_near_180_rollback) {
+    // 移动端多指标定 (half_turn_px=760 -> max_total_dx=874, min_turn_dx=550)：
+    // 180° 附近候选 (720px) 与 205° 过冲候选 (860px) 拥有相同海面/误差指标时，
+    // 比例化的 soft_overshoot_dx (88% * 874 ≈ 769px) 必须对过冲候选施加惩罚，回拉锁定在接近 180° 处。
+    petit::SmoothTurnConfig cfg{};
+    cfg.ramp_end_dx = 220;
+    cfg.ramp_min_dx = 110;
+    cfg.ramp_max_dx = 150;
+    cfg.cruise_end_dx = 550;
+    cfg.cruise_dx = 195;
+    cfg.late_search_dx = 140;
+    cfg.converge_start_dx = 490;
+    cfg.min_turn_dx = 550;
+    cfg.max_total_dx = 874;
+    cfg.edge_err_px = 90.0;
+    cfg.tight_err_px = 45.0;
+    petit::SmoothTurnServo servo(petit::OceanSide::Right, cfg, /*close_to_rock=*/false);
+
+    int near_180_yaw = 0;
+    bool saw_rollback = false;
+    bool locked = false;
+    double now = 10.0;
+    for (int i = 0; i < 32; ++i) {
+        now += 0.15;
+        const int yaw = servo.net_yaw_dx();
+        petit::SmoothTurnStep st{};
+        if (yaw >= 600 && yaw <= 765 && near_180_yaw == 0) {
+            near_180_yaw = yaw;
+            // 在 180° 附近（< soft_overshoot_dx=769px）给出可接受但偏误差的候选（150px > edge_err），记入 best_target
+            st = servo.step(now, petit::OceanSide::Left, 0.22, true, 150.0, 0.05);
+        } else if (yaw >= 800 && !saw_rollback) {
+            // 过冲 190°+ 后即使海面占比更高，也应因 overshoot_pen 劣于 near-180 候选
+            st = servo.step(now, petit::OceanSide::Left, 0.25, true, 150.0, 0.05);
+        } else {
+            st = servo.step(now, petit::OceanSide::Right, 0.20, false, std::nullopt, 0.05);
+        }
+        if (st.action == petit::SmoothTurnAction::Rollback) {
+            saw_rollback = true;
+            EXPECT_TRUE(st.yaw_dx < 0); // old=Right, turn_sign=+1，回拉必须反号减角
+        }
+        if (st.action == petit::SmoothTurnAction::Locked) {
+            locked = true;
+            EXPECT_EQ(st.target_side, petit::OceanSide::Left);
+            break;
+        }
+    }
+    EXPECT_TRUE(near_180_yaw >= 600 && near_180_yaw <= 765);
+    EXPECT_TRUE(saw_rollback);
+    EXPECT_TRUE(locked);
+    EXPECT_EQ(servo.net_yaw_dx(), near_180_yaw);
+}
+
+PETIT_TEST(wave3_empty_left_memo_winter_label_skips_phone_roundtrip) {
+    // 验证冬季新版本空备忘录文案「暂无功能追踪 / 查看可追踪功能」被立即识别跳过，零点击、零误开手机耗时 7s。
+    struct MemoClock final : public petit::IClock {
+        double t = 10.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += s; }
+    } clk;
+    struct MemoTouch final : public petit::ITouchBackend {
+        int clicks = 0;
+        bool click(int, int, int, int) override { ++clicks; return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+    } tb;
+    struct MemoFrames final : public petit::IFrameSource {
+        petit::Image img{1280, 720, 3};
+        petit::Result<petit::Image> capture() override {
+            return petit::Result<petit::Image>::success(img.clone());
+        }
+    } frames;
+    struct MemoOcr final : public petit::IOcrProvider {
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect&) override {
+            return {{"暂无功能追踪", {20, 180, 140, 24}, 0.99},
+                    {"查看可追踪功能", {20, 220, 160, 24}, 0.98}};
+        }
+    } ocr;
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    EXPECT_FALSE(petit::detail::maybe_untrack_left_memo(ctx, frames.img.view()));
+    EXPECT_EQ(tb.clicks, 0);
 }
 
 PETIT_TEST(astra_02_01_09h_09k_ground_motion_land_ok_signed_sdy_and_yaw_phase) {
@@ -3770,6 +3841,108 @@ PETIT_TEST(L0_3_FixedPeriodAimCapAndNoUnconditionalPatrolOcr) {
         const auto res = petit::run_coastal_fishing(ctx, cfg);
         EXPECT_TRUE(res.ok);
         EXPECT_EQ(ocr.modal_roi_calls, 0);
+    }
+}
+
+PETIT_TEST(Wave6_CoastalMovingConfirmPitchSkipAndOpenCoastMapSkip) {
+    using namespace petit::patrol_internal;
+
+    // 1. 远缘（>285px）或大偏角（>58°）ONNX 单帧候选走移动 2 帧确认；近距正前鱼及越界补抛保持零延迟瞬锁。
+    EXPECT_TRUE(should_require_moving_2frame_fish_confirm(true, false, 310.0, 20.0));
+    EXPECT_TRUE(should_require_moving_2frame_fish_confirm(true, false, 220.0, 72.0));
+    EXPECT_FALSE(should_require_moving_2frame_fish_confirm(true, false, 240.0, 35.0));
+    EXPECT_FALSE(should_require_moving_2frame_fish_confirm(true, true, 330.0, 75.0));
+    EXPECT_FALSE(should_require_moving_2frame_fish_confirm(false, false, 330.0, 75.0));
+
+    // 2. 正常钓获/取消回空闲 HUD 在 120s 内免冗余压俯视；非空闲、异常拒抛或超 120s 仍执行保底压俯视。
+    EXPECT_TRUE(should_skip_post_attempt_pitch_relock(FishAttemptResult::Caught, true, 150.0, 50.0));
+    EXPECT_TRUE(should_skip_post_attempt_pitch_relock(FishAttemptResult::Missed, true, 150.0, 50.0));
+    EXPECT_TRUE(should_skip_post_attempt_pitch_relock(FishAttemptResult::OutOfRange, true, 150.0, 50.0));
+    EXPECT_FALSE(should_skip_post_attempt_pitch_relock(FishAttemptResult::Caught, false, 150.0, 50.0));
+    EXPECT_FALSE(should_skip_post_attempt_pitch_relock(FishAttemptResult::CastRejected, true, 150.0, 50.0));
+    EXPECT_FALSE(should_skip_post_attempt_pitch_relock(FishAttemptResult::Caught, true, 180.0, 50.0));
+
+    // 3. 开局已置身开阔海岸时直跳过手机大地图；码头木板/内陆低海/冬雪误海冲突一律保留大地图挂载。
+    petit::CoastalSceneSegment open_coast{};
+    open_coast.ocean.ocean_ratio = 0.35;
+    open_coast.raw_deep_ocean_ratio = 0.30;
+    open_coast.beach_sand_ratio = 0.28;
+    open_coast.pier_ratio = 0.0;
+    petit::PierObstacleState clean_pier{};
+    EXPECT_TRUE(is_startup_already_open_coast(open_coast, clean_pier, /*land_conflict=*/false));
+    EXPECT_FALSE(is_startup_already_open_coast(open_coast, clean_pier, /*land_conflict=*/true));
+
+    petit::PierObstacleState on_dock{};
+    on_dock.under_feet_px = 3500;
+    on_dock.near_feet_px = 9000;
+    EXPECT_FALSE(is_startup_already_open_coast(open_coast, on_dock, /*land_conflict=*/false));
+
+    petit::CoastalSceneSegment inland = open_coast;
+    inland.beach_sand_ratio = 0.02;
+    EXPECT_FALSE(is_startup_already_open_coast(inland, clean_pier, /*land_conflict=*/false));
+
+    // 4. 复现 Run 8 首拍二次开图回归：构造函数已跳过开局大地图时，首拍必须同样跳过 ensure_island_map_ready。
+    EXPECT_FALSE(should_run_startup_map_nav_block(false, /*startup_skipped_map_attach=*/true, true, true));
+    EXPECT_TRUE(should_run_startup_map_nav_block(false, /*startup_skipped_map_attach=*/false, true, true));
+    EXPECT_FALSE(should_run_startup_map_nav_block(true, false, true, true));
+
+    // 5. 复现 Run 9 全部 4 次 cy=118~136 / dist=289~302px 顶边取消：正前顶边鱼缓停 0.4s 疾跑入甜蜜区，近中距/侧边鱼不延迟。
+    EXPECT_TRUE(should_defer_top_edge_ahead_fish(false, true, 296.0, 84.0, 136.0));
+    EXPECT_TRUE(should_defer_top_edge_ahead_fish(false, true, 289.0, 0.0, 131.0));
+    EXPECT_FALSE(should_defer_top_edge_ahead_fish(false, true, 245.0, 40.0, 175.0));
+    EXPECT_FALSE(should_defer_top_edge_ahead_fish(false, true, 300.0, 320.0, 140.0));
+    EXPECT_FALSE(should_defer_top_edge_ahead_fish(true, true, 296.0, 84.0, 136.0));
+
+    // 6. 复现 Run 10 进瞄静态掩膜漏鱼：首空触发重分割，同帧节流 <0.25s 与超 2 次上限禁止刷推理，有鱼不重分割。
+    EXPECT_TRUE(should_trigger_coastal_live_aim_resegment(true, 0, 10.0, -1e9));
+    EXPECT_FALSE(should_trigger_coastal_live_aim_resegment(false, 0, 10.0, -1e9));
+    EXPECT_FALSE(should_trigger_coastal_live_aim_resegment(true, 1, 10.10, 10.0));
+    EXPECT_TRUE(should_trigger_coastal_live_aim_resegment(true, 1, 10.30, 10.0));
+    EXPECT_FALSE(should_trigger_coastal_live_aim_resegment(true, 2, 11.0, 10.30));
+
+    // 7. 复现 Run 11 t=61s 浅滩卡滞平视扫海原向复卡：已知海侧卡死时必须强制转向脱困，未知海侧允许原地先锁岸。
+    EXPECT_TRUE(should_require_turn_on_shallow_stall_scan(petit::OceanSide::Left));
+    EXPECT_TRUE(should_require_turn_on_shallow_stall_scan(petit::OceanSide::Right));
+    EXPECT_FALSE(should_require_turn_on_shallow_stall_scan(petit::OceanSide::None));
+
+    // 8. 复现 Run 14 t=224..361s 误抛鱼线在水中致左摇杆消失卡滞：仅非纯巡逻且空闲 HUD 消失 >=3s + 12s 节流放行安全收线。
+    EXPECT_TRUE(should_try_stall_line_retract(false, false, 105.0, 101.5, -1e9));
+    EXPECT_FALSE(should_try_stall_line_retract(true, false, 105.0, 101.5, -1e9));
+    EXPECT_FALSE(should_try_stall_line_retract(false, true, 105.0, 101.5, -1e9));
+    EXPECT_FALSE(should_try_stall_line_retract(false, false, 105.0, -1.0, -1e9));
+    EXPECT_FALSE(should_try_stall_line_retract(false, false, 104.0, 101.5, -1e9));
+    EXPECT_FALSE(should_try_stall_line_retract(false, false, 110.0, 101.5, 102.0));
+    EXPECT_TRUE(should_try_stall_line_retract(false, false, 115.0, 101.5, 102.0));
+
+    // 9. 复现 MuMu 主号内陆池塘石板/泥岸 (oc=0%, deep=0%, sand=45%, grass=32%) 360° 零海面扫海后漏触 VisitUnstuck：
+    //    开启拜访复位且零海面非潮滩时，草/雪 >=20% 或伪沙地 >=25% 放行自动回自家大码头；潮滩/见海/关闭开关一律拒绝。
+    EXPECT_TRUE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.0, 0.0, 0.32, 0.0, 0.45));
+    EXPECT_TRUE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.0, 0.0, 0.05, 0.0, 0.60));
+    EXPECT_TRUE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.0, 0.0, 0.80, 0.0, 0.0));
+    EXPECT_FALSE(should_trigger_startup_coast_visit_reset(false, false, 0.0, 0.0, 0.0, 0.32, 0.0, 0.45));
+    EXPECT_FALSE(should_trigger_startup_coast_visit_reset(true, true, 0.30, 0.0, 0.0, 0.32, 0.0, 0.45));
+    EXPECT_FALSE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.08, 0.0, 0.32, 0.0, 0.45));
+    EXPECT_FALSE(should_trigger_startup_coast_visit_reset(true, false, 0.0, 0.0, 0.04, 0.32, 0.0, 0.45));
+
+    // 10. 低频 32x18 宏观场景锚点防卡死：仅角色中心/底角变化时 MAD 极低 (<2.0)，宏观场景推进时 MAD 剧增 (>=20.0)。
+    {
+        petit::Image f1(1280, 720, petit::PixelFormat::BGR24, 0);
+        f1.fill_bgr(60, 110, 150);
+        f1.fill_rect_bgr({0, 0, 1280, 320}, 130, 140, 80);
+        petit::Image f2 = f1.clone();
+        // 仅改居中角色区与右下动作键（应被掩膜屏蔽 -> MAD == 0）
+        f2.fill_rect_bgr({560, 300, 140, 140}, 240, 240, 240);
+        f2.fill_rect_bgr({960, 560, 280, 140}, 20, 230, 240);
+        const auto lr1 = sample_lowres_scene_32x18(f1.view());
+        const auto lr2 = sample_lowres_scene_32x18(f2.view());
+        EXPECT_TRUE(compute_lowres_scene_mad(lr1, lr2) < 2.0);
+
+        // 宏观场景变化（海岸线大幅移动）-> MAD 显著抬高
+        petit::Image f3(1280, 720, petit::PixelFormat::BGR24, 0);
+        f3.fill_bgr(190, 200, 210);
+        f3.fill_rect_bgr({0, 400, 1280, 320}, 40, 60, 80);
+        const auto lr3 = sample_lowres_scene_32x18(f3.view());
+        EXPECT_TRUE(compute_lowres_scene_mad(lr1, lr3) >= 20.0);
     }
 }
 

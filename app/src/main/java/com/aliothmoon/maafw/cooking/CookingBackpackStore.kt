@@ -51,12 +51,17 @@ data class CookingBackpackState(
 class CookingBackpackStore(
     initialDir: File,
     private val clock: () -> Long = System::currentTimeMillis,
+    deferInitialLoad: Boolean = false,
 ) {
     private val lock = Any()
     private val json = AppJson.DefaultEncoded
 
     @Volatile
     private var currentDir: File = initialDir
+
+    @Volatile
+    private var loadedFromDisk: Boolean = false
+    val isLoaded: Boolean get() = loadedFromDisk
 
     private val _state = MutableStateFlow(CookingBackpackState())
     val state: StateFlow<CookingBackpackState> = _state.asStateFlow()
@@ -77,10 +82,20 @@ class CookingBackpackStore(
     val isPersistBlocked: Boolean get() = guard.isPersistBlocked
 
     init {
-        reload()
+        if (!deferInitialLoad) {
+            reload()
+        }
     }
 
     fun activeDir(): File = synchronized(lock) { currentDir }
+
+    /** 仅在尚未从磁盘加载过时执行一次重载（供 Compose 页面在 `Dispatchers.IO` 异步首载）。 */
+    fun ensureLoaded(): CookingBackpackState {
+        if (loadedFromDisk) return _state.value
+        return synchronized(lock) {
+            if (loadedFromDisk) _state.value else reloadLocked()
+        }
+    }
 
     /** 切换至新账号的背包目录并立即重载状态（供协调者在 `AccountScopedStats` 分账回调中一行接线）。 */
     fun switchDir(newDir: File): CookingBackpackState = synchronized(lock) {
@@ -177,6 +192,7 @@ class CookingBackpackStore(
         usedByMaterialAndStar: Map<String, Map<Int, Int>>,
     ): Result<Map<String, Int>> = synchronized(lock) {
         if (usedByMaterialAndStar.isEmpty()) return@synchronized Result.success(emptyMap())
+        if (!loadedFromDisk) reloadLocked()
         val cur = _state.value
         val nextItems = cur.ingredients.mapValues { it.value.toMutableList() }.toMutableMap()
         val deducted = LinkedHashMap<String, Int>()
@@ -263,6 +279,7 @@ class CookingBackpackStore(
     fun clearAll(): Result<CookingBackpackState> = synchronized(lock) {
         val empty = CookingBackpackState(updatedAtMs = clock())
         guard.clearAndUnblockResult(empty).map {
+            loadedFromDisk = true
             _state.value = empty
             empty
         }
@@ -303,6 +320,7 @@ class CookingBackpackStore(
 
     private fun updateState(transform: (CookingBackpackState) -> CookingBackpackState): Result<CookingBackpackState> =
         synchronized(lock) {
+            if (!loadedFromDisk) reloadLocked()
             val next = runCatching { transform(_state.value) }.getOrElse { return@synchronized Result.failure(it) }
             guard.saveResult(next).map {
                 _state.value = next
@@ -312,6 +330,7 @@ class CookingBackpackStore(
 
     private fun reloadLocked(): CookingBackpackState {
         val loaded = guard.load(nowMs = clock()) ?: CookingBackpackState()
+        loadedFromDisk = true
         _state.value = loaded
         return loaded
     }

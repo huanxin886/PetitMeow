@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.maa
 
 import android.content.Context
+import com.aliothmoon.maafw.BuildConfig
 import com.sun.jna.Callback
 import com.sun.jna.Library
 import com.sun.jna.Native
@@ -10,6 +11,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -60,10 +62,27 @@ internal interface PetitInProcAgentLibrary : Library {
     fun petit_agent_inproc_is_knock_audio_armed(): Int
 }
 
+internal data class ResolvedInProcLibrary(
+    val lib: PetitInProcAgentLibrary,
+    val sourceTag: String,
+    val executableLabel: String,
+)
+
 internal object PetitInProcAgentLoader {
+    private const val HOT_DIR_PATH = "/data/local/tmp/petit_hot"
+    private const val HOT_MANIFEST_NAME = "manifest.txt"
+    private val HOT_SO_FILENAME_REGEX = Regex("^[A-Za-z0-9._-]+\\.so$")
+    private const val MIN_HOT_SO_BYTES = 64L * 1024L
+
     @Volatile
     var loadError: Throwable? = null
         private set
+
+    private val lock = Any()
+    @Volatile
+    private var cachedHotTag: String? = null
+    @Volatile
+    private var cachedHotLib: PetitInProcAgentLibrary? = null
 
     val library: PetitInProcAgentLibrary? by lazy {
         runCatching {
@@ -71,6 +90,56 @@ internal object PetitInProcAgentLoader {
         }.onFailure { err ->
             loadError = err
         }.getOrNull()
+    }
+
+    /**
+     * 解析本轮运行使用的进程内 Agent 库：
+     * - Release 变体（`BuildConfig.DEBUG == false`）严格仅返回 APK 内置库，零磁盘访问、零热载暴露面；
+     * - Debug 变体若检测到 `/data/local/tmp/petit_hot/manifest.txt` 指向有效无 SONAME 版本化 `.so`，
+     *   自动按文件指纹热加载新版 `.so`，免重打 APK 与免重启游戏；加载失败时无缝回退内置库。
+     */
+    fun resolveForRun(): ResolvedInProcLibrary? {
+        if (BuildConfig.DEBUG) {
+            tryResolveDebugHotLibrary()?.let { return it }
+        }
+        val builtIn = library ?: return null
+        return ResolvedInProcLibrary(
+            lib = builtIn,
+            sourceTag = "builtin",
+            executableLabel = PetitInProcAgentSession.INPROC_EXECUTABLE_TAG,
+        )
+    }
+
+    private fun tryResolveDebugHotLibrary(): ResolvedInProcLibrary? {
+        val manifest = File(HOT_DIR_PATH, HOT_MANIFEST_NAME)
+        if (!manifest.isFile || !manifest.canRead()) return null
+        val entryName = runCatching {
+            manifest.readLines()
+                .asSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+        }.getOrNull() ?: return null
+        if (!HOT_SO_FILENAME_REGEX.matches(entryName)) return null
+        val soFile = File(HOT_DIR_PATH, entryName)
+        if (!soFile.isFile || !soFile.canRead() || soFile.length() < MIN_HOT_SO_BYTES) return null
+
+        val tag = "hot:${soFile.name}:${soFile.length()}:${soFile.lastModified()}"
+        val label = "inproc:hot:${soFile.name}"
+        synchronized(lock) {
+            if (cachedHotTag == tag && cachedHotLib != null) {
+                return ResolvedInProcLibrary(cachedHotLib!!, tag, label)
+            }
+            // 确保 C++ 运行时共享库已在进程命名空间就绪，避免首次先载入热补丁 .so 时找不到 libc++_shared.so
+            runCatching { System.loadLibrary("c++_shared") }
+            val loaded = runCatching {
+                Native.load(soFile.absolutePath, PetitInProcAgentLibrary::class.java)
+            }.onFailure { err ->
+                loadError = err
+            }.getOrNull() ?: return null
+            cachedHotTag = tag
+            cachedHotLib = loaded
+            return ResolvedInProcLibrary(loaded, tag, label)
+        }
     }
 }
 
@@ -323,6 +392,7 @@ internal class PetitInProcAgentSession private constructor(
             targetPackage: String? = null,
             audioCaptureFactory: (() -> AudioCaptureController?)? = null,
             runAudioToggleAsync: ((() -> Unit) -> Unit)? = null,
+            executableLabel: String = INPROC_EXECUTABLE_TAG,
         ): PetitInProcAgentSession? {
             val callback = PetitInProcAgentLibrary.PetitAgentLogCallback { line, fromStderr, _ ->
                 if (!line.isNullOrEmpty()) {
@@ -343,7 +413,7 @@ internal class PetitInProcAgentSession private constructor(
                 )
             }
             return PetitInProcAgentSession(
-                executable = INPROC_EXECUTABLE_TAG,
+                executable = executableLabel,
                 lib = lib,
                 handle = handle,
                 logCallbackRef = callback,

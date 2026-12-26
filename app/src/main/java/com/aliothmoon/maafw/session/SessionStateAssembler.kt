@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.config.ConfigurationResolver
 import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.OverlayControlMode
+import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.ResolvedProjectSession
 import com.aliothmoon.maafw.domain.RunMode
@@ -62,9 +63,14 @@ internal data class PrivilegedSnapshot(
  * 负责将项目定义、用户配置、运行器状态、提权状态与设置快照投影为只读 [SessionUiState]。
  * 对 `(project, config)` 做引用级缓存，避免高频 runner tick 重复触发重计算 `ConfigurationResolver.resolve`。
  */
-internal class SessionStateAssembler {
+internal class SessionStateAssembler(
+    private val buildRunPlan: (ProjectDefinition, UserConfiguration, Boolean) -> RunPlanResult =
+        { definition, config, emitDebugLog -> RunPlanBuilder.build(definition, config, emitDebugLog = emitDebugLog) },
+) {
     private var resolveCacheKey: Pair<ProjectState, UserConfiguration>? = null
     private var resolveCacheValue: ResolvedProjectSession? = null
+    private var patrolSummaryCacheKey: Triple<ProjectState, UserConfiguration, String>? = null
+    private var patrolSummaryCacheValue: List<com.aliothmoon.maafw.runner.PatrolRunSummary>? = null
 
     fun effectiveRunMode(requested: RunMode, backend: RemoteBackend): RunMode =
         EffectiveRunModeResolver.resolve(
@@ -155,14 +161,7 @@ internal class SessionStateAssembler {
             RemoteBackend.ROOT -> "root"
             RemoteBackend.SHIZUKU -> "shizuku"
         }
-        val patrolSummaries = when (val built = RunPlanBuilder.build(project.definition, config)) {
-            is RunPlanResult.Success -> RunPlanBuilder.summarizePatrolRun(
-                plan = built.plan,
-                touchBackendOverride = touchBackendTag,
-            )
-
-            else -> emptyList()
-        }
+        val patrolSummaries = resolvePatrolSummariesCached(project, config, touchBackendTag)
         return base.copy(
             projectMetadata = metadata,
             telemetryDeclared = telemetryDeclared,
@@ -195,5 +194,32 @@ internal class SessionStateAssembler {
             resolveCacheKey = project to config
             resolveCacheValue = it
         }
+    }
+
+    private fun resolvePatrolSummariesCached(
+        project: ProjectState.Ready,
+        config: UserConfiguration,
+        touchBackendTag: String,
+    ): List<com.aliothmoon.maafw.runner.PatrolRunSummary> {
+        val cached = patrolSummaryCacheValue
+        val key = patrolSummaryCacheKey
+        if (cached != null && key != null &&
+            key.first === project && key.second === config && key.third == touchBackendTag
+        ) {
+            return cached
+        }
+        val builtSummary = when (
+            val built = buildRunPlan(project.definition, config, false)
+        ) {
+            is RunPlanResult.Success -> RunPlanBuilder.summarizePatrolRun(
+                plan = built.plan,
+                touchBackendOverride = touchBackendTag,
+            )
+
+            else -> emptyList()
+        }
+        patrolSummaryCacheKey = Triple(project, config, touchBackendTag)
+        patrolSummaryCacheValue = builtSummary
+        return builtSummary
     }
 }

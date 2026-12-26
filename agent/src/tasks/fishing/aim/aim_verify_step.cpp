@@ -31,7 +31,14 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
 
     if (use_classic_verify2 || use_v037_verify2) {
         if (use_v037_verify2 && v037_verify_cooldown_frames > 0) {
-            return AimFlow::NextStep;
+            const double outer_signed_dy_720 =
+                static_cast<double>(bh.center.y - res.final_fish.y) / s;
+            if (!should_bypass_v037_verify_cooldown(
+                    bh.ai_used, bh.ai_label == ReticleClass::Solid, bh.ai_confidence,
+                    d_body_720, outer_signed_dy_720, hot.solid_zero_nudge_max_dy_720)) {
+                return AimFlow::NextStep;
+            }
+            v037_verify_cooldown_frames = 0;
         }
         const double v2_t0 = ctx.clock->now_s();
         const int verify_max_passes = use_v037_verify2 ? std::clamp(hot.verify_max_passes, 4, 10) : 2;
@@ -50,7 +57,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
         const bool seed_outer_solid_frame1 =
             use_v037_verify2 && hot.allow_outer_solid_frame1_seed && outer_inflight_settled &&
             (bh.state == BobberState::Hit) && is_verified_solid_reticle(bh, d_body_720) &&
-            (!bh.ai_used || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.85)) &&
+            (!bh.ai_used || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.80)) &&
             (outer_d_body_720 <= hot.solid_zero_nudge_max_dist_720);
         int v037_solid_confirm_streak = seed_outer_solid_frame1 ? 1 : 0;
         const double solid_confirm_sleep_s = std::clamp(hot.solid_confirm_sleep_ms * 0.001, 0.034, 0.080);
@@ -60,6 +67,17 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
 
         for (int verify_pass = 0; verify_pass < verify_max_passes && !ctx.should_stop(); ++verify_pass) {
             ++telem.verify2_passes;
+            // 外层已稳停高置信实线直接计第 1 帧时，仅补齐距外层帧剩余的渲染帧间隔（~8-14ms），
+            // 确保第 2 帧实测为独立 30 FPS 渲染帧而非同帧被清零重跑整轮检测。
+            if (verify_pass == 0 && seed_outer_solid_frame1 && !ctx.should_stop()) {
+                const double elapsed_since_outer = ctx.clock->now_s() - now;
+                if (elapsed_since_outer < solid_confirm_sleep_s) {
+                    ctx.clock->sleep_s(solid_confirm_sleep_s - elapsed_since_outer);
+                }
+                if (ctx.should_stop()) {
+                    break;
+                }
+            }
             auto rcap = capture_aim_frame();
             if (!rcap.ok()) {
                 capture_aborted = true;
@@ -98,7 +116,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                         static_cast<double>(scan.relocated->cy - res.final_fish.y)) / s;
                     if (!use_v037_verify2 || d_reloc_prev_720 <= 85.0 || v037_jump_resets < 1) {
                         apply_relocated_fish(ts, *scan.relocated, rnow, use_v037_verify2, use_v037_verify2);
-                        if (use_v037_verify2 && scan.relocated_d_720 > 55.0 && v037_jump_resets < 1) {
+                        if (use_v037_verify2 && scan.relocated_d_720 > kVerifyRelocFastJumpMinDist720 && v037_jump_resets < 1) {
                             ++v037_jump_resets;
                             fast_jump_done = false;
                             fast_jump_ts = -1.0;
@@ -370,10 +388,18 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 const bool visible_origin_geom_ok =
                     (nearby_d_720 <= hot.solid_wide_max_dist_720) && (nearby_dy_720 <= 36.0);
                 const bool zero_nudge_dy_ok = (nearby_dy_720 <= hot.solid_zero_nudge_max_dy_720);
+                // 真实高速游动鱼（55..145px/s，避开静态鱼单帧 YOLO 框微抖 >145px/s 伪速度）在零微调直放前同时校验预测落点距，
+                // 避免在游离鱼尾后方放空钩浪费 9.7s 等咬超时，同时防止伪速度误阻放竿拖红。
+                const double zero_nudge_check_d =
+                    should_apply_zero_nudge_lead_check(valid_lead_speed, v_sp_720)
+                        ? std::max(nearby_d_720, pred_d_720)
+                        : nearby_d_720;
                 const bool full_wide_lock_ready = (v037_nudges >= 2 || nudge_edge_saturated || remain_s < 0.65);
                 const bool stick_pegged_or_sat =
                     nudge_edge_saturated || is_stick_pinned_at_drag_edge() ||
                     (std::hypot(stick_x, stick_y) >= max_stick_radius_720 * 0.85);
+                const bool full_wide_below_dy_ok =
+                    should_allow_full_wide_solid_below_dy(below_dy_ok, nudge_edge_saturated, remain_s);
                 const bool v040_ai_solid_lock =
                     (prof.strategy == CastStrategy::V040Adaptive ||
                      prof.strategy == CastStrategy::V037FastPrecise ||
@@ -382,28 +408,34 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     (rbh.ai_label == ReticleClass::Solid) &&
                     (drift_720 <= eff_v037_release_max_drift_720) &&
                     (full_wide_lock_ready
-                         ? ((!nudge_edge_saturated && rbh.ai_confidence >= 0.82 && nearby_d_720 <= hot.solid_wide_max_dist_720) ||
-                            (!nudge_edge_saturated && rbh.ai_confidence >= 0.72 && nearby_d_720 <= hot.solid_one_nudge_max_dist_720) ||
-                            (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
-                            (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
-                            (!nudge_edge_saturated && !nudge_unmoved_guard && visible_origin_geom_ok && solid_protected_on_origin) ||
+                         ? ((full_wide_below_dy_ok &&
+                             ((!nudge_edge_saturated && rbh.ai_confidence >= 0.82 && nearby_d_720 <= hot.solid_wide_max_dist_720) ||
+                              (!nudge_edge_saturated && rbh.ai_confidence >= 0.72 && nearby_d_720 <= hot.solid_one_nudge_max_dist_720) ||
+                              (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
+                              (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
+                              (!nudge_edge_saturated && !nudge_unmoved_guard && visible_origin_geom_ok && solid_protected_on_origin))) ||
                             inner_shore_edge_solid ||
                             (stick_pegged_or_sat && edge_sat_solid_geom_ok))
                          : (v037_nudges >= 1
                                 ? (below_dy_ok && ((!nudge_edge_saturated && rbh.ai_confidence >= 0.82 && nearby_d_720 <= hot.solid_one_nudge_max_dist_720) ||
-                                    (rbh.ai_confidence >= 0.72 && nearby_d_720 <= 44.0) ||
-                                    (rbh.ai_confidence >= 0.60 && nearby_d_720 <= 35.0) ||
+                                    (rbh.ai_confidence >= 0.72 && nearby_d_720 <= std::min(44.0, hot.solid_one_nudge_max_dist_720)) ||
+                                    (rbh.ai_confidence >= 0.60 && nearby_d_720 <= std::min(35.0, hot.solid_one_nudge_max_dist_720)) ||
                                     (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0) ||
                                     (!nudge_edge_saturated && !nudge_unmoved_guard && visible_origin_geom_ok && solid_protected_on_origin)))
-                                : ((rbh.ai_confidence >= 0.80 && nearby_d_720 <= hot.solid_zero_nudge_max_dist_720 && zero_nudge_dy_ok) ||
-                                   (rbh.ai_confidence >= 0.65 && nearby_d_720 <= hot.solid_zero_nudge_low_conf_dist_720 && zero_nudge_dy_ok) ||
+                                : ((rbh.ai_confidence >= 0.80 && zero_nudge_check_d <= hot.solid_zero_nudge_max_dist_720 && zero_nudge_dy_ok) ||
+                                   should_fast_release_ultra_solid_zero_nudge(
+                                       rbh.ai_confidence, zero_nudge_check_d,
+                                       static_cast<double>(rbh.center.y - nearby->cy) / s,
+                                       hot.solid_zero_nudge_max_dist_720, hot.solid_zero_nudge_max_dy_720) ||
+                                   (rbh.ai_confidence >= 0.65 && zero_nudge_check_d <= hot.solid_zero_nudge_low_conf_dist_720 && zero_nudge_dy_ok) ||
                                    (rbh.ai_confidence >= hot.solid_dead_center_min_conf && nearby_d_720 <= 18.0))));
                 const bool solid_core_ready =
                     high_conf_solid_fast_release ||
                     v040_ai_solid_lock ||
                     (rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
                      rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= 0.85 &&
-                     nearby_d_720 <= 32.0 && ((v037_nudges >= 1 && below_dy_ok) || zero_nudge_dy_ok)) ||
+                     nearby_d_720 <= std::min(32.0, hot.solid_zero_nudge_max_dist_720) &&
+                     ((v037_nudges >= 1 && below_dy_ok) || zero_nudge_dy_ok)) ||
                     ((nearby_d_720 <= core_release_r_720) &&
                      (nudge_edge_saturated || remain_s < 0.65 || (v037_nudges >= 1 ? below_dy_ok : zero_nudge_dy_ok)) &&
                      (!valid_lead_speed || v_sp_720 < 18.0 || dynamic_or_reloc) && (!rbh.ai_used || rbh.ai_confidence >= 0.65));
@@ -465,8 +497,9 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                         const double step_frac = (edge_dist_720 > 1e-3)
                             ? std::min(nudge_gain, max_step_720 / edge_dist_720)
                             : nudge_gain;
-                        const double kx = std::clamp(active_kx(), 0.75, 1.35);
-                        const double ky = std::clamp(active_ky(), 0.60, 1.35);
+                        // 放宽实测 kx/ky 钳制区间 [0.65,2.40]/[0.55,2.40]，避免 kx=1.75–1.93 被硬压至 1.35 致收心微调过冲反复横跳。
+                        const double kx = std::clamp(active_kx(), 0.65, 2.40);
+                        const double ky = std::clamp(active_ky(), 0.55, 2.40);
                         const AntiWindupStickStep aw = compute_reticle_anti_windup_step(
                             stick_x, stick_y, edge_dx_720 * step_frac, edge_dy_720 * step_frac,
                             1.0 / kx, 1.0 / ky, max_step_720, max_stick_radius_720);
@@ -543,7 +576,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     ((rnow - now) < solid_confirm_sleep_s ||
                      v037_nudges > 0 || drift_720 > 12.0 ||
                      nearby_d_720 > hot.solid_zero_nudge_max_dist_720 ||
-                     (rbh.ai_used && (rbh.ai_label != ReticleClass::Solid || rbh.ai_confidence < 0.85)))) {
+                     (rbh.ai_used && (rbh.ai_label != ReticleClass::Solid || rbh.ai_confidence < 0.80)))) {
                     v037_solid_confirm_streak = 0;
                 }
                 ++v037_solid_confirm_streak;
@@ -648,9 +681,12 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
             const bool strong_ai_solid =
                 rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
                 (rbh.ai_label == ReticleClass::Solid && rbh.ai_confidence >= strong_ai_solid_conf);
+            const bool occluded_origin_in_range =
+                solid_protected_on_origin &&
+                (d_solid_anchor_720 <= std::min(kAimR24SolidOriginMaxDist720, hot.solid_wide_max_dist_720));
             const bool allow_occluded_release =
                 (relocated == nullptr)
-                    ? (stable_occluded || (inflight_done && !nudge_edge_saturated && solid_protected_on_origin))
+                    ? (stable_occluded || (inflight_done && !nudge_edge_saturated && occluded_origin_in_range))
                     : (inflight_done && locked_real_fish_occluded &&
                        (drift_720 <= eff_v037_release_max_drift_720) && strong_ai_solid);
             if (allow_occluded_release) {
@@ -768,7 +804,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 break;
             }
             if (v037_occluded_reject_streak >= 2) {
-                v037_verify_cooldown_frames = 3;
+                v037_verify_cooldown_frames = 1;
             }
             last_sent_dx = 0.0;
             last_sent_dy = 0.0;

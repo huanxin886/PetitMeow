@@ -394,6 +394,25 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
                 nav_trk.reset(ctx.clock->now_s());
                 return TickFlow::ContinueTick;
             }
+            const bool pier_blocking_before_seaward =
+                (pier_state.ahead_px >= 10000 || pier_state.in_no_go_zone ||
+                 pier_state.under_feet_px >= 3000 ||
+                 (pier_state.side_front_px >= 8000 && scene.inland_grass_ratio < 0.10));
+            if (pier_blocking_before_seaward) {
+                // 木码头本身遮挡海面导致的短暂丢海：严禁向海横切直撞引桥靠海侧护栏，
+                // 改为轻向陆侧微离护栏并清零丢海计数，立即由绕码头状态机从陆侧平顺绕过（L/R 对称）。
+                detail::emit_info(ctx, "前方木码头遮挡海面视野，禁止向海横切撞护栏，改向陆侧平顺交接绕桥……");
+                const double inland_step_ang = (side == OceanSide::Left) ? 0.0 : VirtualJoystick::kPi;
+                (void)stick.step_move(inland_step_ang, 0.85, 0.35, /*release_after=*/true);
+                nav::record_kinematic_step(nav, inland_step_ang, 0.85, 0.35);
+                lost_coast_streak = 0;
+                smoothed_bearing_deg.reset();
+                cruise_yaw_ctrl.reset();
+                prev_raw_bearing_deg.reset();
+                prev_frame = {};
+                nav_trk.reset(ctx.clock->now_s());
+                return TickFlow::ContinueTick;
+            }
             // 若角色本就踩在宽浅滩上 (scene.on_tidal_flat) 且前方无深水阻挡，向深水侧横移贴近并微回正。
             detail::emit_info(ctx, scene.on_tidal_flat
                                        ? "宽浅滩外侧深水线暂出视野，向深水侧轻切重锁水线……"

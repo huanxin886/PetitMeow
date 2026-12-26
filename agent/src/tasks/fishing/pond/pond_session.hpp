@@ -50,11 +50,11 @@ constexpr double kGuideBackMaxReversalRad = 2.35;
 constexpr int kMaxCanopyInertiaTicks = 6;
 constexpr int kMaxPondObstacleBypassSteps = 3;
 constexpr int kMaxLowTextureFallbackSteps = 8;
-constexpr double kFloatPreSettleS = 0.08;
-constexpr double kFloatDetectStartS = 0.25;
+constexpr double kFloatPreSettleS = 0.06;
+constexpr double kFloatDetectStartS = 0.16;
 constexpr double kFloatConfirmWindowS = 1.75;
-constexpr int kFloatConfirmPolls = 10;
-constexpr double kFloatConfirmPollIntervalS = 0.14;
+constexpr int kFloatConfirmPolls = 24;
+constexpr double kFloatConfirmPollIntervalS = 0.07;
 constexpr int kMaxConsecutiveFloatUnverified = 3;
 constexpr double kCastDistance720 = 360.0;
 constexpr double kLockRadius720 = 42.0;
@@ -146,7 +146,8 @@ bool pond_has_single_shore_from_dry_bank(const ImageView& water,
                                          double scale);
 bool is_safe_target(const detail::PondSceneSegment& scene, const CoordMapper& mapper, Point feet, Point target,
                     const ImageView& route = {}, double cast_dist_hyst_720 = 0.0,
-                    const PondNavProfile* nav_profile = nullptr);
+                    const PondNavProfile* nav_profile = nullptr,
+                    double min_cast_dist_floor_720 = 0.0);
 std::vector<FishShadow> filter_pond_raw_fish_boxes(TaskContext& ctx, const PondFishingConfig& cfg,
                                                    const ImageView& frame, const detail::PondSceneSegment& scene,
                                                    Point feet, const ImageView& route,
@@ -207,6 +208,7 @@ struct PondTickState {
     bool reused_seg_this_tick = false;
     bool main_frame_fresh = false;
     bool pending_low_texture_verify = false;
+    double low_texture_dry_ground_mad = -1.0;
     std::optional<bool> frame_rod_equipped;
     detail::PondSceneSegment scene{};
     Image frame_cv_wl_cache;
@@ -247,9 +249,16 @@ struct PondAimAttemptCtx {
     FishShadow tracked{};
     Point initial_locked_pt{};
     double initial_locked_t = 0.0;
+    bool shore_step_pushed = false;
+    Image prev_live_frame;
     Image last_live_frame;
     Image pre_aim_frame;
     detail::PondSceneSegment live_aim_scene{};
+
+    void reset_live_attempt() noexcept {
+        aim_live.reset_for_new_attempt();
+        prev_live_frame = Image{};
+    }
 
     explicit PondAimAttemptCtx(PondConfirmedCastCtx& confirmed_ctx, double now_s)
         : cc(confirmed_ctx),
@@ -309,11 +318,14 @@ struct PondPatrolSession {
     IlluminantCache illuminant{};
     NetworkReconnectGuard net_guard{};
     double last_call_check_s = 0.0, heading = kHeadingForward;
+    int frozen_main_frame_streak = 0;
+    double frozen_main_frame_since_s = -1.0;
+    double last_frozen_net_ocr_s = -1e9;
 
     int ui_blocked_frames = 0, non_idle_hud_ticks = 0, route_lost_frames = 0, post_move_lost_recoveries = 0;
     bool retried_line_loss_popup = false;
     int dead_end_ticks = 0, unchanged_moves = 0, low_texture_steps = 0, reliable_still = 0;
-    int consecutive_float_unverified = 0, before_step_ticks = 0;
+    int consecutive_float_unverified = 0, before_step_ticks = 0, consecutive_touch_failures = 0;
     double reliable_still_since = 0.0, prev_heading = kHeadingForward, before_step_s = -1e9;
     double before_step_move_angle = kHeadingForward;
     nav::SlidingWindowStallGuard pond_all_day_stall_guard{};
@@ -340,6 +352,7 @@ struct PondPatrolSession {
     std::string tuning_file_path;
     std::filesystem::file_time_type tuning_last_mtime{};
     bool has_tuning_mtime = false, early_water_fish_braked = false, last_cast_released_here = false;
+    bool recovery_walked_this_tick = false;
     double next_tuning_reload_s = -1e9, water_watch_false_brake_until_s = -1e9;
     std::optional<detail::PondSceneSegment> last_valid_water_scene;
     Image last_valid_route_mask;
@@ -430,7 +443,9 @@ struct PondPatrolSession {
                                         Point watch_feet,
                                         bool chain_relaxed,
                                         std::vector<FishShadow>* out_candidates = nullptr,
-                                        std::vector<FishDetBox>* out_raw_boxes = nullptr);
+                                        std::vector<FishDetBox>* out_raw_boxes = nullptr,
+                                        bool* out_ahead_warn = nullptr,
+                                        bool* out_raw_inferred = nullptr);
     void prepare_frame_scene_and_watch(PondTickState& ts);
     PondFlow try_resolve_wl_corner_vertex(PondTickState& ts, const ImageView& reacquire_mask);
     std::vector<FishShadow> detect_live_aim_fish(PondAimAttemptCtx& ac, const ImageView& fv);
@@ -470,7 +485,8 @@ struct PondPatrolSession {
     PondFlow run_confirmed_fish_cast(PondTickState& ts, PondConfirmedCastCtx& cc);
     PondFlow run_pond_reel_and_post(PondTickState& ts, PondConfirmedCastCtx& cc,
                                     const AimCastOutcome& aim, bool release_verified,
-                                    const FishShadow& tracked, double aim_elapsed_s);
+                                    const FishShadow& tracked, Point initial_locked_pt,
+                                    double aim_elapsed_s);
     PondFlow run_cruise_step(PondTickState& ts);
     void run();
 };

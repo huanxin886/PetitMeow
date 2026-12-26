@@ -162,9 +162,9 @@ void center_camera_on_fish(TaskContext& ctx,
                 (face_angle + VirtualJoystick::kPi * 0.5) * kRadToDeg;
         }
         ctx.clock->sleep_s(prof.face_settle_s);
-        // 0.3.7 极速精准在转镜后已执行一次鲜帧检测，原地微转向（75~95ms）位移极小且紧接着瞄准首帧即会重新检测，
-        // 跳过此处冗余全帧 ONNX 推理可直省 250~450ms [ALIGN] 定位延迟。
-        const bool skip_post_face_detect = (prof.fast_damped_first_jump && rotated_any);
+        // 0.3.7 极速精准原地微转向（75~95ms）位移极小且紧接着靠岸/瞄准首帧即会重新检测，
+        // 无论是否转镜均跳过此处冗余全帧 ONNX 推理，直省 250~450ms [ALIGN] 定位延迟。
+        const bool skip_post_face_detect = prof.fast_damped_first_jump;
         if (!skip_post_face_detect && detect_fn && ctx.frames && !ctx.should_stop()) {
             if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
                 const auto fresh = detect_fn(fc.value.view());
@@ -207,7 +207,8 @@ ApproachFishResult approach_fish_in_topdown_view(
     double trigger_dist_720,
     double ideal_dist_720,
     int max_steps,
-    double* io_cam_dx) {
+    double* io_cam_dx,
+    const ImageView* initial_frame) {
     ApproachFishResult out{};
     if (!ctx.mapper || !ctx.clock || !ctx.frames || !detect_fn || ctx.should_stop()) return out;
     auto nav_timing = RouteMetrics::measure_active(ctx, RoutePhase::Navigation);
@@ -340,14 +341,18 @@ ApproachFishResult approach_fish_in_topdown_view(
     int no_progress_streak = 0;
     int tiny_move_streak = 0;
 
-    Image last_frame;
+    Image last_frame = (initial_frame != nullptr && !initial_frame->empty())
+                           ? Image::from_view(*initial_frame)
+                           : Image{};
     Image last_raw_wmask;
     for (int step = 0; step < max_steps && !ctx.should_stop(); ++step) {
         if (fish_visible) {
             const double dx_720 = (static_cast<double>(target.cx) - center_x) / s;
             const double dy_720 = (static_cast<double>(target.cy) - player_y) / s;
             const double dist_720 = std::hypot(dx_720, dy_720);
-            const double stop_dist = (step == 0) ? trigger_dist_720 : ideal_dist_720;
+            // 第 1 步后留 +28px 滞回舒适带（受 trigger_dist_720 上界钳制），避免仅差十余像素又拆第 2 步碎挪。
+            const double stop_dist =
+                (step == 0) ? trigger_dist_720 : std::min(trigger_dist_720, ideal_dist_720 + 28.0);
             out.final_dist_720 = dist_720;
             if (dist_720 <= stop_dist || dist_720 < 1.0) {
                 break;
@@ -397,7 +402,7 @@ ApproachFishResult approach_fish_in_topdown_view(
                         break;
                     }
                     const double shore_limit_px = std::max(0.0, shore_dist_720 - 18.0);
-                    if (shore_limit_px < 32.0 || (shore_limit_px / 285.0) < 0.14) {
+                    if (shore_limit_px < 32.0 || (shore_limit_px / 310.0) < 0.12) {
                         out.hit_waterline = true;
                         break;
                     }
@@ -406,11 +411,13 @@ ApproachFishResult approach_fish_in_topdown_view(
             }
         }
 
+        // 外圈满推（0.98 >= 0.90 跳过 VirtualJoystick::push 中点慢走）+ 放宽单步上限至 165/185px，
+        // 在水岸射线 shore_limit_px 硬保护下实现贴岸一步到位，消除 2~3 步反复碎挪。
         const bool gentle_approach = (trigger_dist_720 >= 270.0) || (max_steps <= 2 && trigger_dist_720 >= 200.0);
-        const double max_move_px = gentle_approach ? 120.0 : 130.0;
-        const double max_step_dur = gentle_approach ? 0.32 : 0.36;
+        const double max_move_px = gentle_approach ? 165.0 : 185.0;
+        const double max_step_dur = gentle_approach ? 0.48 : 0.54;
         const double move_px = std::clamp(safe_walk_px, 32.0, max_move_px);
-        const double step_dur = std::clamp(move_px / 285.0, 0.14, max_step_dur);
+        const double step_dur = std::clamp(move_px / 310.0, 0.12, max_step_dur);
         const double move_angle = std::atan2(commit_uy, commit_ux);
         if (step == 0) {
             detail::emit_info(ctx, "俯视角估算鱼影距离 " + std::to_string(static_cast<int>(std::lround(cur_est_dist))) +
@@ -424,12 +431,12 @@ ApproachFishResult approach_fish_in_topdown_view(
         }
 
         Image prev_step_frame = last_frame;
-        if (!stick.step_move(move_angle, 0.88, step_dur, /*release_after=*/true)) {
+        if (!stick.step_move(move_angle, 0.98, step_dur, /*release_after=*/true)) {
             out.stalled = true;
             break;
         }
         ++out.steps_taken;
-        ctx.clock->sleep_s(gentle_approach ? 0.04 : 0.06);
+        ctx.clock->sleep_s(gentle_approach ? 0.03 : 0.045);
         if (ctx.should_stop()) break;
 
         auto cap = ctx.frames->capture();
@@ -503,7 +510,7 @@ ApproachFishResult approach_fish_in_topdown_view(
 
     // 若追近结束时鱼影仍隐匿，先原地静候一拍复检；若估算已进入 <=305px 舒适射程则直接交给抛竿瞄准镜复核，仅在仍偏远时微扫寻鱼。
     if (!fish_visible && !ctx.should_stop() && out.steps_taken > 0) {
-        ctx.clock->sleep_s(0.06);
+        ctx.clock->sleep_s(0.04);
         auto try_pick = [&](const ImageView& view) -> bool {
             const auto fresh = detect_fn(view);
             if (fresh.empty()) return false;
@@ -567,7 +574,7 @@ ApproachFishResult approach_fish_in_topdown_view(
                             }
                             const double shore_limit_px = std::max(0.0, shore_dist_720 - 18.0);
                             if (ahead_water >= 0.55 || shore_dist_720 <= 24.0 ||
-                                shore_limit_px < 32.0 || (shore_limit_px / 285.0) < 0.14) {
+                                shore_limit_px < 32.0 || (shore_limit_px / 310.0) < 0.12) {
                                 out.hit_waterline = true;
                             } else {
                                 safe_extra_px = std::min(safe_extra_px, shore_limit_px);
@@ -575,12 +582,12 @@ ApproachFishResult approach_fish_in_topdown_view(
                         }
                     }
                 }
-                if (!out.hit_waterline && safe_extra_px >= 32.0 && (safe_extra_px / 285.0) >= 0.14) {
-                    const double dur_f = std::clamp(safe_extra_px / 285.0, 0.14, 0.34);
-                    if (stick.step_move(std::atan2(uy_f, ux_f), 0.88, dur_f, /*release_after=*/true)) {
+                if (!out.hit_waterline && safe_extra_px >= 32.0 && (safe_extra_px / 310.0) >= 0.12) {
+                    const double dur_f = std::clamp(safe_extra_px / 310.0, 0.12, 0.42);
+                    if (stick.step_move(std::atan2(uy_f, ux_f), 0.98, dur_f, /*release_after=*/true)) {
                         ++out.steps_taken;
                         fish_visible = false;
-                        ctx.clock->sleep_s(0.06);
+                        ctx.clock->sleep_s(0.04);
                         if (auto cf = ctx.frames->capture(); cf.ok() && !cf.value.empty()) {
                             (void)try_pick(cf.value.view());
                         }

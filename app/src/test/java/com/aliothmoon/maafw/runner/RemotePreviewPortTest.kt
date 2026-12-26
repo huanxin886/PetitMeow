@@ -24,9 +24,14 @@ class RemotePreviewPortTest {
 
     private class SurfaceRecordingService : FakePrivilegedService() {
         val surfaces = mutableListOf<Surface?>()
+        var lastTouchCallback: com.aliothmoon.maafw.ITouchEventCallback? = null
 
         override fun setMonitorSurface(surface: Surface?) {
             surfaces += surface
+        }
+
+        override fun setTouchCallback(callback: com.aliothmoon.maafw.ITouchEventCallback?) {
+            lastTouchCallback = callback
         }
     }
 
@@ -326,5 +331,57 @@ class RemotePreviewPortTest {
             listOf(PreviewPort.PIP_MIN_INTERVAL_MS, PreviewPort.DEFAULT_MIN_INTERVAL_MS),
             service.previewMinIntervals,
         )
+    }
+
+    @Test
+    fun `disabling live preview detaches active surface, drops touch callback, and blocks attach until re-enabled`() = runTest {
+        val service = SurfaceRecordingService()
+        val servicePort = FakePrivilegedServicePort(service = service)
+        val livePreviewDisabled = MutableStateFlow(false)
+        val activeEvents = mutableListOf<Boolean>()
+        val port = RemotePreviewPort(
+            scope = backgroundScope,
+            servicePort = servicePort,
+            touchPreviewEnabled = MutableStateFlow(true),
+            onPreviewActiveChanged = { activeEvents += it },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            livePreviewDisabled = livePreviewDisabled,
+        ).also { runCurrent() }
+        val surface = mockk<Surface>()
+
+        port.attachSurface(surface)
+        runCurrent()
+        assertEquals(surface, service.surfaces.last())
+        assertTrue(service.lastTouchCallback != null)
+        assertTrue(activeEvents.last())
+
+        // 开启实验性关闭实时预览：立即脱钩 Surface、注销触点回调并通知非活跃
+        livePreviewDisabled.value = true
+        runCurrent()
+        assertEquals(null, service.surfaces.last())
+        assertEquals(null, service.lastTouchCallback)
+        assertFalse(activeEvents.last())
+
+        // 关闭期间即便收到残留 attachSurface 也不得重新挂载
+        val countBeforeBlocked = service.surfaces.size
+        port.attachSurface(surface)
+        runCurrent()
+        assertEquals(countBeforeBlocked, service.surfaces.size)
+        assertEquals(null, service.lastTouchCallback)
+
+        // 重连新服务在关闭态下也必须保持 null Surface 与 null 回调
+        val reconnected = SurfaceRecordingService()
+        reconnect(servicePort, reconnected)
+        assertEquals(listOf<Surface?>(null), reconnected.surfaces)
+        assertEquals(null, reconnected.lastTouchCallback)
+
+        // 重新开启实时预览后恢复挂载与触点回调
+        livePreviewDisabled.value = false
+        runCurrent()
+        port.attachSurface(surface)
+        runCurrent()
+        assertEquals(surface, reconnected.surfaces.last())
+        assertTrue(reconnected.lastTouchCallback != null)
+        assertTrue(activeEvents.last())
     }
 }

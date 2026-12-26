@@ -74,6 +74,9 @@ fun TasksScreen(
     state: SessionUiState,
     previewSurfaceReady: Boolean,
     previewContent: (@Composable () -> Unit)?,
+    /** 实验性关闭实时预览：不挂载 SurfaceView，预览区折叠为低占用状态条并释放空间给任务区 */
+    livePreviewDisabled: Boolean = false,
+    onReenableLivePreview: () -> Unit = {},
     /** 用户停留的页是否是本页；画中画只在该页武装（pager 会预组合相邻页，组合≠可见） */
     isActivePage: Boolean,
     /** 软件屏保盖着时禁用画中画，免得误弹小窗 */
@@ -135,6 +138,8 @@ fun TasksScreen(
                 state = state,
                 previewSurfaceReady = previewSurfaceReady,
                 previewContent = previewContent,
+                livePreviewDisabled = livePreviewDisabled,
+                onReenableLivePreview = onReenableLivePreview,
                 isActivePage = isActivePage,
                 screenSaverShowing = screenSaverShowing,
                 backEnabled = backEnabled,
@@ -167,6 +172,8 @@ private fun TasksContent(
     state: SessionUiState,
     previewSurfaceReady: Boolean,
     previewContent: (@Composable () -> Unit)?,
+    livePreviewDisabled: Boolean,
+    onReenableLivePreview: () -> Unit,
     isActivePage: Boolean,
     screenSaverShowing: Boolean,
     backEnabled: Boolean,
@@ -282,19 +289,30 @@ private fun TasksContent(
                         .padding(top = MaaDesignTokens.Spacing.md),
                     verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
                 ) {
-                    LivePreview(
-                        resolution = state.previewResolution,
-                        running = state.runner.phase.isBusy,
-                        watchdogState = state.watchdogState,
-                        content = previewContent.takeUnless { pipActive },
-                        onEnterFullscreen = onEnterFullscreen,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(3f)
-                            .tourAnchor(TourAnchor.TASKS_PREVIEW),
-                        // 小窗里这张卡缩成了巴掌大，别拿它的坐标覆盖 sourceRectHint
-                        onBoundsChanged = { if (!pipActive) previewBounds.value = it },
-                    )
+                    if (livePreviewDisabled) {
+                        LivePreviewDisabledBanner(
+                            running = state.runner.phase.isBusy,
+                            watchdogState = state.watchdogState,
+                            onReenable = onReenableLivePreview,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tourAnchor(TourAnchor.TASKS_PREVIEW),
+                        )
+                    } else {
+                        LivePreview(
+                            resolution = state.previewResolution,
+                            running = state.runner.phase.isBusy,
+                            watchdogState = state.watchdogState,
+                            content = previewContent.takeUnless { pipActive },
+                            onEnterFullscreen = onEnterFullscreen,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(3f)
+                                .tourAnchor(TourAnchor.TASKS_PREVIEW),
+                            // 小窗里这张卡缩成了巴掌大，别拿它的坐标覆盖 sourceRectHint
+                            onBoundsChanged = { if (!pipActive) previewBounds.value = it },
+                        )
+                    }
 
                     TasksSubTabBar(
                         selectedTab = activeSubTab,
@@ -306,7 +324,7 @@ private fun TasksContent(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(7f)
+                            .weight(if (livePreviewDisabled) 1f else 7f)
                             .tourAnchor(TourAnchor.TASKS_WORKSPACE),
                     ) {
                         // 用 SaveableStateProvider 保活三页签内部 saveable 状态（日志筛选/暂停、队列滚动与成熟度筛选、快捷工具滚动）

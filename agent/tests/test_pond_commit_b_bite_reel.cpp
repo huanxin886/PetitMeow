@@ -685,20 +685,29 @@ PETIT_TEST(CommitB_ReelHotTuningPulseAndRetractFastPoll) {
         EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
         EXPECT_TRUE(rr.pulse_taps >= 4);
 
-        // 检查连点阶段按压时长精确匹配 52ms（非旧默认 48ms 或 34ms）
+        // 检查连点阶段按压时长精确匹配 52ms（非旧默认 48ms 或 34ms），且指离间隔把 20ms 抓帧计入后精确贴合 40ms（不串行叠加至 60ms）
         double cur_down = -1.0;
+        double prev_up = -1.0;
         int matched_52ms_taps = 0;
+        int matched_40ms_gaps = 0;
         for (const auto& ev : touch.events) {
             if (ev.contact == 0 && ev.op == "down") {
                 cur_down = ev.ts;
+                if (prev_up >= 0.0 && (cur_down - t0) >= 0.16) {
+                    const double gap_s = cur_down - prev_up;
+                    EXPECT_TRUE(gap_s >= 0.040 - 1e-4);
+                    if (gap_s <= 0.045) ++matched_40ms_gaps;
+                }
             } else if (ev.contact == 0 && ev.op == "up" && cur_down >= 0.0) {
                 if ((cur_down - t0) >= 0.12 && std::abs((ev.ts - cur_down) - 0.052) < 1e-4) {
                     ++matched_52ms_taps;
                 }
+                prev_up = ev.ts;
                 cur_down = -1.0;
             }
         }
         EXPECT_TRUE(matched_52ms_taps >= 4);
+        EXPECT_TRUE(matched_40ms_gaps >= 3);
     }
 
     // 2. 验证 retract_cast_and_wait 早退轮询间隔已收紧至 0.06s（仍保持 2.25s 总窗）
@@ -820,6 +829,49 @@ PETIT_TEST(Run92_ZeroKnockRetract_DetectsYellowHookRaceAndReturnsBite) {
     double last_call = 0.0;
     const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
     EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::Bite);
+}
+
+PETIT_TEST(Run112_CustomKnockSilenceTimeoutAbortsEarlyAndWaitsFullRetract) {
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    BiteDetector bite;
+    ScriptedKnockGate knock;
+    knock.clock = &clock;
+    knock.knock_offsets_s = {};
+
+    const double t0 = clock.now_s();
+    // 0.9s 落水静音 + 5.9s 静默 = 6.80s 触发单拍收竿；模拟真实 1.20s 收竿动画在 t0+8.00s 恢复空闲 HUD。
+    LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 8.00; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(110, 95, 75);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.knock_gate = &knock;
+
+    fishing_core::WaitBiteOptions wopts{};
+    wopts.timeout_s = 10.5;
+    wopts.use_knock_audio = true;
+    wopts.knock_silence_timeout_s = 5.9;
+    wopts.retract_with_wait_on_knock_silence = false;
+    double last_call = 0.0;
+    const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
+    EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::CastCancelled);
+    const double elapsed = clock.now_s() - t0;
+    EXPECT_TRUE(elapsed >= 8.00);
+    EXPECT_TRUE(elapsed < 8.35);
 }
 
 namespace {
@@ -1459,6 +1511,358 @@ PETIT_TEST(Pr1518WaitForBitePollsPassiveVisitWatcherAndContinuesFresh) {
     EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::Bite);
     EXPECT_EQ(watcher_calls, 1);
     EXPECT_EQ(frames.count(), 2);
+}
+
+PETIT_TEST(Wave5_OrdinaryRippleWatchdogBreaksDeadLoopAndSwitchesPullTension) {
+    CoordMapper mapper(1280, 720);
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(110, 95, 75);
+
+    // Subcase A: 复现 RMX3888 Run 6 第 7 竿 60s 空转死锁——开局黄波锁入 ordinary_ripple_mode 后彻底无黄波/无渔轮/无空闲 HUD，
+    // 看门狗必须在 ~11.1s 提前退环止损（< 13.5s），绝不白烧 60s。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        const double t0 = clock.now_s();
+        LambdaHudProbe hud([]() { return false; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.030);
+            Image img = calm.clone();
+            const double elapsed = clock.now_s() - t0;
+            if (elapsed >= 0.16 && elapsed <= 0.36) {
+                draw_yellow_ripple_button(img);
+            }
+            return img;
+        });
+
+        bool saw_dead_loop_log = false;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.vision = &vb;
+        ctx.log = [&](std::string_view msg) {
+            if (msg.find("提前结束收线避免 60s 空转死锁") != std::string_view::npos) {
+                saw_dead_loop_log = true;
+            }
+        };
+
+        FixedFishingConfig cfg{};
+        cfg.cast_strategy = CastStrategy::V040Adaptive;
+        cfg.gentle_redline = true;
+        cfg.reel_timeout_s = 60.0;
+        cfg.idle_confirm_min_s = 0.80;
+        cfg.ocr_catch_name = false;
+
+        const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+        const double total_s = clock.now_s() - t0;
+        EXPECT_EQ(rr.outcome, ReelOutcome::Timeout);
+        EXPECT_FALSE(rr.end_frame.empty());
+        EXPECT_TRUE(saw_dead_loop_log);
+        EXPECT_TRUE(total_s >= 10.5 && total_s <= 13.5);
+        EXPECT_FALSE(guard.is_pressed(0));
+    }
+
+    // Subcase B: 模拟吐司漏检导致连点穿入「抛竿↔收竿」自循环——只要持续连点 is_idle_hud 就被压为 false，
+    // 看门狗停点静默探查 >= 0.45s 后 is_idle_hud 立刻恢复，整竿按 Caught 正常结算。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        const double t0 = clock.now_s();
+        LambdaHudProbe hud([&]() {
+            const double now = clock.now_s();
+            if ((now - t0) < 5.0) return false;
+            double last_tap_s = t0;
+            for (const auto& ev : touch.events) {
+                if (ev.contact == 0 && ev.op == "down") last_tap_s = ev.ts;
+            }
+            return (now - last_tap_s) >= 0.45;
+        });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.030);
+            Image img = calm.clone();
+            const double elapsed = clock.now_s() - t0;
+            if (elapsed >= 0.16 && elapsed <= 0.36) {
+                draw_yellow_ripple_button(img);
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.vision = &vb;
+
+        FixedFishingConfig cfg{};
+        cfg.cast_strategy = CastStrategy::V040Adaptive;
+        cfg.gentle_redline = true;
+        cfg.reel_timeout_s = 60.0;
+        cfg.idle_confirm_min_s = 0.80;
+        cfg.ocr_catch_name = false;
+
+        const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+        const double total_s = clock.now_s() - t0;
+        EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+        EXPECT_TRUE(total_s >= 9.8 && total_s <= 12.0);
+        EXPECT_FALSE(guard.is_pressed(0));
+    }
+
+    // Subcase C: 拉线鱼被早期黄波残影误锁且渔轮漏检，进入静默探针后检出连续 2 帧红线张力 -> 自动切回拉线控线并正常上鱼。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        const double t0 = clock.now_s();
+        LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 12.50; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.035);
+            Image img = calm.clone();
+            const double elapsed = clock.now_s() - t0;
+            if (elapsed >= 0.16 && elapsed <= 0.36) {
+                draw_yellow_ripple_button(img);
+            } else if (elapsed >= 9.40 && elapsed <= 10.60) {
+                draw_red_line_tension_for_reel(img, mapper);
+            }
+            return img;
+        });
+
+        bool saw_switch_pull_log = false;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.vision = &vb;
+        ctx.log = [&](std::string_view msg) {
+            if (msg.find("静默探针检出活跃张力鱼线") != std::string_view::npos) {
+                saw_switch_pull_log = true;
+            }
+        };
+
+        FixedFishingConfig cfg{};
+        cfg.cast_strategy = CastStrategy::V040Adaptive;
+        cfg.gentle_redline = true;
+        cfg.reel_timeout_s = 60.0;
+        cfg.idle_confirm_min_s = 0.80;
+        cfg.ocr_catch_name = false;
+
+        const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+        EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+        EXPECT_TRUE(saw_switch_pull_log);
+        EXPECT_FALSE(guard.is_pressed(0));
+    }
+
+    // Subcase D: 低帧率或 6.5s 长拉普通鱼按压护栏不干扰 30 FPS 常规普通鱼，且在卡顿/长拉时自动抬高至 >= 52ms。
+    EXPECT_TRUE(std::abs(fishing_core::resolve_ordinary_tap_hold_s(0.040, 3.0, 15.0) - 0.040) < 1e-9);
+    EXPECT_TRUE(fishing_core::resolve_ordinary_tap_hold_s(0.040, 6.6, 15.0) >= 0.052);
+    EXPECT_TRUE(fishing_core::resolve_ordinary_tap_hold_s(0.040, 2.0, 42.0) >= 0.052);
+}
+
+PETIT_TEST(Wave13_PullFishPostFightSuppressesAccidentalRecastRehold) {
+    // 1. 纯护栏分支核验：仅当确认拉线鱼 + 已抬指 + 未按压无渔轮 >=0.14s 且 >=2 帧 + 无张力鱼线证据时才抑制新按压。
+    EXPECT_TRUE(fishing_core::should_suppress_post_fight_rehold(true, false, 0.15, 2, false));
+    EXPECT_FALSE(fishing_core::should_suppress_post_fight_rehold(false, false, 0.30, 4, false));
+    EXPECT_FALSE(fishing_core::should_suppress_post_fight_rehold(true, true, 0.30, 4, false));
+    EXPECT_FALSE(fishing_core::should_suppress_post_fight_rehold(true, false, 0.10, 2, false));
+    EXPECT_FALSE(fishing_core::should_suppress_post_fight_rehold(true, false, 0.20, 1, false));
+    EXPECT_FALSE(fishing_core::should_suppress_post_fight_rehold(true, false, 0.30, 4, true));
+
+    // 2. 端到端复现 Run 14 t=224.34s：拉线鱼红线控线结束后进入 2.2s 庆祝动画（无渔轮、无鱼线、未回空闲 HUD），
+    //    严禁在庆祝后段（尤其空闲 HUD 淡入前 1 帧）再次向 cast_button 下发 touch_down 导致 35ms 误复抛入水。
+    CoordMapper mapper(1280, 720);
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(110, 95, 75);
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    IlluminantCache illum;
+    BiteDetector bite;
+    VisionBundle vb;
+
+    const double t0 = clock.now_s();
+    LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 4.20; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.035);
+        Image img = calm.clone();
+        const double elapsed = clock.now_s() - t0;
+        if (elapsed < 2.00) {
+            draw_white_reel_spool(img);
+            if (elapsed >= 1.40 && elapsed <= 1.85) {
+                draw_red_line_tension_for_reel(img, mapper);
+            }
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.vision = &vb;
+
+    FixedFishingConfig cfg{};
+    cfg.cast_strategy = CastStrategy::V040Adaptive;
+    cfg.gentle_redline = true;
+    cfg.reel_timeout_s = 12.0;
+    cfg.idle_confirm_min_s = 0.80;
+    cfg.ocr_catch_name = false;
+
+    const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+    EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+    EXPECT_TRUE(rr.red_events >= 1);
+    EXPECT_FALSE(guard.is_pressed(0));
+
+    int post_fight_downs = 0;
+    for (const auto& ev : touch.events) {
+        const double rel = ev.ts - t0;
+        if (ev.contact == 0 && ev.op == "down" && rel >= 2.35) {
+            ++post_fight_downs;
+        }
+    }
+    EXPECT_EQ(post_fight_downs, 0);
+}
+
+PETIT_TEST(Wave14_PullDeadHoldProbesReleaseAndAbortsDeadLoop) {
+    // 1. 纯护栏分支核验
+    EXPECT_TRUE(fishing_core::should_probe_release_pull_dead_hold(true, true, 3.5, 110.0, 100.0));
+    EXPECT_FALSE(fishing_core::should_probe_release_pull_dead_hold(false, true, 5.0, 110.0, 100.0));
+    EXPECT_FALSE(fishing_core::should_probe_release_pull_dead_hold(true, false, 5.0, 110.0, 100.0));
+    EXPECT_FALSE(fishing_core::should_probe_release_pull_dead_hold(true, true, 3.4, 110.0, 100.0));
+    EXPECT_FALSE(fishing_core::should_probe_release_pull_dead_hold(true, true, 4.0, 110.0, 112.0));
+
+    EXPECT_TRUE(fishing_core::should_abort_pull_unheld_dead_loop(true, false, 4.2, 6.0));
+    EXPECT_FALSE(fishing_core::should_abort_pull_unheld_dead_loop(false, false, 5.0, 6.0));
+    EXPECT_FALSE(fishing_core::should_abort_pull_unheld_dead_loop(true, true, 5.0, 6.0));
+    EXPECT_FALSE(fishing_core::should_abort_pull_unheld_dead_loop(true, false, 4.1, 6.0));
+    EXPECT_FALSE(fishing_core::should_abort_pull_unheld_dead_loop(true, false, 5.0, 3.5));
+
+    CoordMapper mapper(1280, 720);
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(110, 95, 75);
+
+    // 2. Subcase A: 复现 Run 16 10:44:40 死按抛竿瞄准态：死按 3.5s 后触发松指自检，
+    //    松指后若空闲 HUD 恢复则立即按 Caught 结算（<7s，不再死烧 60s！）。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        const double t0 = clock.now_s();
+        // 模拟按住 cast_button 期间处于瞄准态（is_idle_hud 永远 false），一旦抬指（t>=2.0 且 !pressed）立刻恢复空闲 HUD。
+        LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 2.00 && !guard.is_pressed(0); });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.035);
+            Image img = calm.clone();
+            const double elapsed = clock.now_s() - t0;
+            if (elapsed < 1.80) {
+                draw_white_reel_spool(img);
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.vision = &vb;
+
+        FixedFishingConfig cfg{};
+        cfg.cast_strategy = CastStrategy::V040Adaptive;
+        cfg.gentle_redline = true;
+        cfg.reel_timeout_s = 60.0;
+        cfg.idle_confirm_min_s = 0.80;
+        cfg.ocr_catch_name = false;
+
+        const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+        const double total_s = clock.now_s() - t0;
+        EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+        EXPECT_TRUE(total_s >= 5.0 && total_s <= 7.0);
+        EXPECT_FALSE(guard.is_pressed(0));
+    }
+
+    // 3. Subcase B: 松指自检后若浮漂甩入水面（is_idle_hud 仍 false、无渔轮无鱼线），
+    //    在 ~9.8s（1.8+3.5+4.2）提前 Timeout 退环交由外层收线，而非死烧 60s！
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        IlluminantCache illum;
+        BiteDetector bite;
+        VisionBundle vb;
+
+        const double t0 = clock.now_s();
+        LambdaHudProbe hud([]() { return false; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.035);
+            Image img = calm.clone();
+            if ((clock.now_s() - t0) < 1.80) {
+                draw_white_reel_spool(img);
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.vision = &vb;
+
+        FixedFishingConfig cfg{};
+        cfg.cast_strategy = CastStrategy::V040Adaptive;
+        cfg.gentle_redline = true;
+        cfg.reel_timeout_s = 60.0;
+        cfg.idle_confirm_min_s = 0.80;
+        cfg.ocr_catch_name = false;
+
+        const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+        const double total_s = clock.now_s() - t0;
+        EXPECT_EQ(rr.outcome, ReelOutcome::Timeout);
+        EXPECT_FALSE(rr.end_frame.empty());
+        EXPECT_TRUE(total_s >= 9.0 && total_s <= 11.5);
+        EXPECT_FALSE(guard.is_pressed(0));
+    }
 }
 
 } // namespace

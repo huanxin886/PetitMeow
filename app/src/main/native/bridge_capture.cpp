@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -71,7 +72,10 @@ struct NativeCapturer {
     std::atomic<int> callbacks_in_flight{0};
 };
 
+static std::mutex g_capturer_mutex;
 static NativeCapturer *g_capturer = nullptr;
+
+static void ReleaseNativeCapturerLocked();
 
 enum ReleaseStage : int {
     RELEASE_IDLE = 0,
@@ -222,7 +226,8 @@ int64_t GetCaptureDisplayGeneration() {
 }
 
 jobject SetupNativeCapturer(JNIEnv *env, int width, int height) {
-    ReleaseNativeCapturer();
+    std::lock_guard<std::mutex> lock(g_capturer_mutex);
+    ReleaseNativeCapturerLocked();
     if (!IsValidFrameDimensions(width, height)) {
         LOGE("SetupNativeCapturer: invalid dimensions %dx%d", width, height);
         return nullptr;
@@ -297,6 +302,11 @@ jobject SetupNativeCapturer(JNIEnv *env, int width, int height) {
 }
 
 void ReleaseNativeCapturer() {
+    std::lock_guard<std::mutex> lock(g_capturer_mutex);
+    ReleaseNativeCapturerLocked();
+}
+
+static void ReleaseNativeCapturerLocked() {
     bool callbacksIdle = true;
     if (g_capturer && g_capturer->reader) {
         g_capturer->closing.store(true, std::memory_order_seq_cst);

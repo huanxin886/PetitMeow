@@ -488,6 +488,69 @@ internal fun LivePreview(
     }
 }
 
+/**
+ * 实验性「关闭实时预览」开启后替代 [LivePreview] 的紧凑状态条：
+ * 保留后台虚拟屏运行态徽章与一键恢复入口，不创建任何 SurfaceView 与预览叠加层。
+ */
+@Composable
+internal fun LivePreviewDisabledBanner(
+    running: Boolean,
+    watchdogState: WatchdogState,
+    onReenable: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val badgeStatus = resolvePreviewBadgeStatus(watchdogState, running)
+    MaaCardSurface(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = MaaDesignTokens.Spacing.md,
+                    vertical = MaaDesignTokens.Spacing.sm,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            WatchdogStatusBadge(status = badgeStatus)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.preview_disabled_banner_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+                Text(
+                    text = stringResource(R.string.preview_disabled_banner_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.maaClickable(
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = onReenable,
+                ),
+            ) {
+                Text(
+                    text = stringResource(R.string.preview_disabled_banner_enable),
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(
+                        horizontal = MaaDesignTokens.Spacing.md,
+                        vertical = MaaDesignTokens.Spacing.xs,
+                    ),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun rememberOptionalSessionViewModel(): SessionViewModel? = remember {
     runCatching { GlobalContext.getOrNull()?.getOrNull<SessionViewModel>() }.getOrNull()

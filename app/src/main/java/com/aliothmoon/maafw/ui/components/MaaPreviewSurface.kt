@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -111,6 +112,16 @@ fun MaaPreviewSurface(
             key(surfaceEpoch) {
                 // 组合体内读状态，避开 movableContent 进出画中画后 AndroidViewHolder 快照订阅被清空
                 val hidden = currentHidePreview()
+                // 缓存上次成功提交的 Surface 引用与帧率，避免每次重组触发重复主线程 Surface.setFrameRate Binder IPC
+                val appliedHintState = remember { arrayOfNulls<Any>(2) }
+                val applyFrameRateIfChanged: (Surface?, Float) -> Unit = { surface, hz ->
+                    if (surface != null && (appliedHintState[0] !== surface || appliedHintState[1] != hz)) {
+                        if (applyPreviewFrameRateHint(surface, hz)) {
+                            appliedHintState[0] = surface
+                            appliedHintState[1] = hz
+                        }
+                    }
+                }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
@@ -118,7 +129,7 @@ fun MaaPreviewSurface(
                             holder.setFormat(PixelFormat.RGBA_8888)
                             holder.addCallback(object : SurfaceHolder.Callback {
                                 override fun surfaceCreated(holder: SurfaceHolder) {
-                                    applyPreviewFrameRateHint(holder.surface, currentTargetFrameRateHz)
+                                    applyFrameRateIfChanged(holder.surface, currentTargetFrameRateHz)
                                     currentCreated()
                                     scope.launch {
                                         delay(FIXED_SIZE_DELAY_MS)
@@ -135,20 +146,26 @@ fun MaaPreviewSurface(
                                 ) {
                                     val res = currentResolution
                                     if (width == res.width && height == res.height) {
-                                        applyPreviewFrameRateHint(holder.surface, currentTargetFrameRateHz)
+                                        applyFrameRateIfChanged(holder.surface, currentTargetFrameRateHz)
                                         currentAvailable(holder.surface)
                                     }
                                 }
 
                                 override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                    appliedHintState[0] = null
+                                    appliedHintState[1] = null
                                     currentDestroyed()
                                 }
                             })
                         }
                     },
                     update = { surfaceView ->
-                        surfaceView.isInvisible = hidden
-                        applyPreviewFrameRateHint(surfaceView.holder.surface, currentTargetFrameRateHz)
+                        if (surfaceView.isInvisible != hidden) {
+                            surfaceView.isInvisible = hidden
+                        }
+                        if (!hidden) {
+                            applyFrameRateIfChanged(surfaceView.holder.surface, currentTargetFrameRateHz)
+                        }
                     },
                 )
             }

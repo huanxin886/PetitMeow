@@ -273,12 +273,15 @@ private:
     bool yellow_preempt_active_ = false;
     bool saw_line_evidence_ = false;
     bool missed_prev_ = false;
+    LineTensionLevel last_evidence_level_ = LineTensionLevel::None;
     int clear_streak_ = 0;
     int safe_streak_ = 0;
     int round_count_ = 1;
     std::optional<double> red_since_s_;
     std::optional<double> yellow_since_s_;
     std::optional<double> last_evidence_s_;
+    std::optional<double> lost_since_s_;
+    double lost_next_tap_at_ = 0.0;
     double next_tap_at_ = 0.0;
     double last_event_s_ = -1e9;
     int red_event_count_ = 0;

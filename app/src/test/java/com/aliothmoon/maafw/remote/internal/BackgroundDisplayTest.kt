@@ -188,6 +188,31 @@ class BackgroundDisplayTest {
         assertEquals(DisplayConfig(1920, 1080, 280), BackgroundDisplay.config())
     }
 
+    @Test
+    fun lifecycleOperationsExecuteUnderDisplayLifecycleLock() {
+        val fake = FakeOps(
+            legacyId = 5,
+            vdmSupported = true,
+            vdmId = 12,
+            assertHoldsLifecycleLock = true,
+        )
+        install(fake, sdk = AndroidVersions.API_34_ANDROID_14, mode = VirtualDisplayBackendMode.LEGACY)
+
+        assertEquals(5, BackgroundDisplay.start())
+        BackgroundDisplay.setResolution(1280, 720, 240)
+        BackgroundDisplay.stop()
+        assertTrue(BackgroundDisplay.setBackendMode(VirtualDisplayBackendMode.VDM))
+        assertEquals(12, BackgroundDisplay.start())
+        BackgroundDisplay.setResolution(1600, 900, 240)
+        BackgroundDisplay.stop()
+
+        assertTrue(fake.allLifecycleOpsHeldLock)
+        assertEquals(1, fake.legacyStartCalls)
+        assertEquals(1, fake.vdmStartCalls)
+        assertTrue(fake.legacyStopCalls >= 2)
+        assertTrue(fake.vdmStopCalls >= 2)
+    }
+
     private fun install(fake: FakeOps, sdk: Int, mode: Int) {
         BackgroundDisplay.ops = fake
         BackgroundDisplay.sdkInt = { sdk }
@@ -207,6 +232,7 @@ class BackgroundDisplayTest {
         var vdmGroupId: Int = 3,
         var vdmOwnFocus: Boolean = true,
         var vdmError: Throwable? = null,
+        var assertHoldsLifecycleLock: Boolean = false,
     ) : BackgroundDisplay.BackendOps {
         var legacyActive = false
         var vdmActive = false
@@ -214,19 +240,29 @@ class BackgroundDisplayTest {
         var legacyStopCalls = 0
         var vdmStartCalls = 0
         var vdmStopCalls = 0
+        var allLifecycleOpsHeldLock = true
+
+        private fun recordLockState() {
+            if (assertHoldsLifecycleLock && !Thread.holdsLock(DisplayLifecycle.lock)) {
+                allLifecycleOpsHeldLock = false
+            }
+        }
 
         override fun startLegacy(): Int {
+            recordLockState()
             legacyStartCalls++
             legacyActive = legacyId != DefaultDisplayConfig.DISPLAY_NONE
             return legacyId
         }
 
         override fun stopLegacy() {
+            recordLockState()
             legacyStopCalls++
             legacyActive = false
         }
 
         override fun setLegacyResolution(width: Int, height: Int, dpi: Int) {
+            recordLockState()
             legacyConfig = DisplayConfig(width, height, dpi)
         }
 
@@ -240,6 +276,7 @@ class BackgroundDisplayTest {
         override fun isVdmSupported(): Boolean = vdmSupported
 
         override fun startVdm(): Int {
+            recordLockState()
             vdmStartCalls++
             vdmError?.let { throw it }
             vdmActive = vdmId != DefaultDisplayConfig.DISPLAY_NONE
@@ -247,11 +284,13 @@ class BackgroundDisplayTest {
         }
 
         override fun stopVdm() {
+            recordLockState()
             vdmStopCalls++
             vdmActive = false
         }
 
         override fun setVdmResolution(width: Int, height: Int, dpi: Int) {
+            recordLockState()
             vdmConfig = DisplayConfig(width, height, dpi)
         }
 

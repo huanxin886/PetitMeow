@@ -185,9 +185,13 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
                                                        Point watch_feet,
                                                        bool chain_relaxed,
                                                        std::vector<FishShadow>* out_candidates,
-                                                       std::vector<FishDetBox>* out_raw_boxes) {
+                                                       std::vector<FishDetBox>* out_raw_boxes,
+                                                       bool* out_ahead_warn,
+                                                       bool* out_raw_inferred) {
     if (out_candidates != nullptr) out_candidates->clear();
     if (out_raw_boxes != nullptr) out_raw_boxes->clear();
+    if (out_ahead_warn != nullptr) *out_ahead_warn = false;
+    if (out_raw_inferred != nullptr) *out_raw_inferred = false;
     if (tuning.running_mode || !pond_scene_water_valid(watch_scene) || fv.empty()) return false;
     const double now_s = ctx.clock->now_s();
     if (!chain_relaxed && now_s < water_watch_false_brake_until_s) return false;
@@ -206,14 +210,23 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
         (cfg.fishing.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
             ? &ctx.coastal_ai->fish
             : nullptr;
-    if (out_raw_boxes != nullptr && fish_ai != nullptr) {
+    // 巡航/分割前轻量 ONNX 预检一律走单遍 fish_ai->detect，杜绝夜间/黄昏空水帧触发双遍 720p 归一化；
+    // 静止钓后连钓（chain_relaxed=true）若首遍无鱼，补跑一次 pond_fish 保住夜间暗鱼 200ms 极速连钓召回率。
+    if (fish_ai != nullptr) {
         const double conf_fish = (cfg.route_material == "white_line") ? 0.24 : 0.18;
         const double conf_gold = (cfg.route_material == "white_line") ? 0.25 : 0.24;
         bool infer_ok = false;
         raw_full_boxes = fish_ai->detect(fv, conf_fish, conf_gold, 0.45, &infer_ok);
         have_raw_full = infer_ok;
+        if (have_raw_full) {
+            if (out_raw_inferred != nullptr) *out_raw_inferred = true;
+            if (out_raw_boxes != nullptr) *out_raw_boxes = raw_full_boxes;
+        }
         if (infer_ok) {
             det_cands = filter_pond_raw_fish_boxes(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m, raw_full_boxes);
+        }
+        if (chain_relaxed && det_cands.empty()) {
+            det_cands = pond_fish(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m, /*confirming=*/false);
         }
     } else {
         det_cands = pond_fish(ctx, cfg, fv, watch_scene, watch_feet, watch_route_m, /*confirming=*/false);
@@ -246,14 +259,27 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
             chain_relaxed &&
             (locked_water_side == 0 ||
              static_cast<double>(fpt.x - watch_feet.x) * static_cast<double>(locked_water_side) >= -45.0 * s_safe) &&
-            (fcy_720 >= 210.0 && fcy_720 <= 625.0) &&
+            (fcy_720 >= 210.0 && fcy_720 <= std::min(625.0, tuning.wl_max_fish_cy_720)) &&
             (fdist_720 <= tuning.wl_max_fish_dist_720 + 25.0) &&
             pond_has_single_shore_from_dry_bank(watch_water, watch_wl_m, watch_scene.size, watch_feet, fpt, w_scale);
         const bool reachable_ok =
             wl_fish_reachable_effective(fish, watch_feet, w_scale, watch_scene, watch_wl_m) ||
             (chain_relaxed && cy_in_bounds && (fdist_720 <= tuning.wl_max_fish_dist_720 + 20.0)) ||
             chain_same_side_ok;
-        if (!reachable_ok) continue;
+        if (!reachable_ok) {
+            if (out_ahead_warn != nullptr && !(*out_ahead_warn) &&
+                cfg.route_material == "white_line" && fcy_720 >= 140.0 && fcy_720 <= 340.0) {
+                const bool single_shore_ok = pond_has_single_shore_from_dry_bank(
+                    watch_water, watch_wl_m, watch_scene.size, watch_feet, fpt, w_scale);
+                if (is_ahead_near_bank_fish_720(
+                        fpt, watch_feet, w_scale, tuning.wl_min_fish_cy_720,
+                        locked_water_side, single_shore_ok, watch_wl_m,
+                        watch_scene.size, tuning.wl_max_fish_dist_720)) {
+                    *out_ahead_warn = true;
+                }
+            }
+            continue;
+        }
         if (fail_skip_zone.remaining_s(fpt, fish.is_gold, now_s, w_scale) > 0.0) continue;
         if (evaluate_pond_cast_gate_dry(fish, watch_feet, watch_scene, watch_wl_m, w_scale).allowed) {
             found_reachable = true;
@@ -262,9 +288,6 @@ bool PondPatrolSession::onnx_watch_sees_reachable_fish(const ImageView& fv,
     }
     if (found_reachable && out_candidates != nullptr) {
         *out_candidates = std::move(det_cands);
-    }
-    if (found_reachable && have_raw_full && out_raw_boxes != nullptr) {
-        *out_raw_boxes = std::move(raw_full_boxes);
     }
     return found_reachable;
 }
@@ -285,14 +308,17 @@ void PondPatrolSession::prepare_frame_scene_and_watch(PondTickState& ts) {
         bool pre_seg_hit = false;
         if (use_onnx_pre_seg_check) {
             std::vector<FishDetBox> raw_boxes;
+            bool pre_seg_inferred = false;
             if (onnx_watch_sees_reachable_fish(
                     frame, *last_valid_water_scene, last_valid_route_mask.view(),
-                    route_feet(*ctx.mapper), /*chain_relaxed=*/false, nullptr, &raw_boxes)) {
+                    route_feet(*ctx.mapper), /*chain_relaxed=*/false, nullptr, &raw_boxes, nullptr,
+                    &pre_seg_inferred)) {
                 pre_seg_hit = true;
-                // 保留未经旧掩膜预过滤的同帧全图原始 fish_det 框，确认步按新鲜 scene/route 过滤复用，既不漏新露鱼影又免双跑。
-                if (!raw_boxes.empty()) {
-                    ts.pre_seg_raw_fish_boxes = std::move(raw_boxes);
-                }
+            }
+            // 只要同帧全图 fish_det 已成功推理（无论命中可达鱼、仅见远鱼或空水），均透传给确认步按新鲜 scene/route 过滤复用，
+            // 彻底消除每拍对同一 frame 跑 2 次 ONNX fish_det 的冗余开销。
+            if (pre_seg_inferred) {
+                ts.pre_seg_raw_fish_boxes = std::move(raw_boxes);
             }
         } else {
             pre_seg_hit = water_watch_sees_fish(
@@ -582,6 +608,7 @@ PondFlow PondPatrolSession::try_resolve_wl_corner_vertex(PondTickState& ts,
                 " 左=" + std::to_string(left_arm_px) +
                 " 右=" + std::to_string(right_arm_px) +
                 "，dx=" + std::to_string(static_cast<int>(std::lround(yaw_dx))) + "）");
+        // 拐角顶点 90° 大转镜后必须保留完整 80ms+40ms 渲染稳定窗（Run 132 实证：压至 40ms 会致镜头未停稳误取旧线，180° 翻转与失线翻三倍）。
         nav::drag_camera_yaw_calibrated(
             stick, turn_deg, 105.0, 1.89,
             [&]() { return ctx.should_stop() || elapsed(ctx, deadline); },

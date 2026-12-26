@@ -406,6 +406,24 @@ bool should_skip_confirm_stamina_ocr(bool food_vision_ready,
     return stamina_healthy || rod_active;
 }
 
+bool should_trigger_aim_toast_pill_ocr(bool has_toast_pill,
+                                       bool reticle_visible,
+                                       bool reticle_is_red,
+                                       bool stamina_healthy,
+                                       bool reticle_ever_seen,
+                                       int none_streak) noexcept {
+    if (!has_toast_pill) {
+        return false;
+    }
+    if (!stamina_healthy || reticle_is_red) {
+        return true;
+    }
+    if (reticle_visible) {
+        return false;
+    }
+    return reticle_ever_seen || none_streak >= 2;
+}
+
 bool should_run_aim_stamina_ocr(CastStrategy strategy,
                                 bool reticle_ever_seen,
                                 bool food_vision_ready,
@@ -421,11 +439,32 @@ bool should_run_aim_stamina_ocr(CastStrategy strategy,
     if (has_center_toast_pill) {
         return true;
     }
-    if (strategy == CastStrategy::FlickCast && reticle_ever_seen &&
-        food_vision_ready && toast_ready && stamina_healthy) {
-        return false;
+    const bool modern_fast_strategy =
+        (strategy == CastStrategy::FlickCast) ||
+        (strategy == CastStrategy::AdaptiveFlick) ||
+        (strategy == CastStrategy::IndependentReticle) ||
+        (strategy == CastStrategy::V037FastPrecise) ||
+        (strategy == CastStrategy::V040Adaptive);
+    if (modern_fast_strategy && food_vision_ready && toast_ready && stamina_healthy) {
+        if (reticle_ever_seen) {
+            return false;
+        }
+        // 首帧/第 2 帧抛竿圈尚未显形时无需同步跑 PP-OCRv6（food->inspect 与 has_center_toast_pill 已同帧守门）；
+        // 仅在连续 >=3 帧仍未见圈时补一次 OCR 兜底，避免每竿起手白耗 40~85ms。
+        return (none_streak >= 3) || (red_streak >= 4);
     }
     return (none_streak >= 1) || (red_streak >= 4);
+}
+
+bool should_trigger_aim_toast_pill_ocr(bool has_center_toast_pill,
+                                       bool is_none_state,
+                                       bool is_red_state,
+                                       int none_streak,
+                                       bool stamina_healthy) noexcept {
+    if (!has_center_toast_pill) {
+        return false;
+    }
+    return (is_none_state && none_streak >= 1) || is_red_state || !stamina_healthy;
 }
 
 double resolve_recenter_min_offset_720(CastStrategy strategy, int recenter_attempt) noexcept {

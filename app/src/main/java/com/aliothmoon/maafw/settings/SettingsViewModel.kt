@@ -370,6 +370,8 @@ class SettingsViewModel(
         base.copy(experimentalTasksEnabled = expTasks)
     }.combine(appSettings.shutdownAfterTaskEnabled) { base, shutdownEnabled ->
         base.copy(shutdownAfterTaskEnabled = shutdownEnabled)
+    }.combine(appSettings.disableLivePreview) { base, disableLivePreview ->
+        base.copy(disableLivePreview = disableLivePreview)
     }.combine(appSettings.volumeKeyEmergencyStop) { base, volumeEstop ->
         base.copy(volumeKeyEmergencyStop = volumeEstop)
     }.combine(appSettings.autoFetchAnnouncements) { base, autoFetchAnnouncements ->
@@ -625,6 +627,10 @@ class SettingsViewModel(
 
             is SettingsIntent.SetShutdownAfterTaskEnabled -> viewModelScope.launch {
                 appSettings.setShutdownAfterTaskEnabled(intent.enabled)
+            }
+
+            is SettingsIntent.SetDisableLivePreview -> viewModelScope.launch {
+                appSettings.setDisableLivePreview(intent.disabled)
             }
 
             is SettingsIntent.SetVolumeKeyEmergencyStop -> viewModelScope.launch {

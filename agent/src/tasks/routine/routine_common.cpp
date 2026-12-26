@@ -29,7 +29,8 @@ struct RoutineCommonProfile {
     common::Point720 left_memo_app_fallback_pt{408.0, 413.0};
     common::Point720 left_memo_close_fallback_pt{1212.0, 52.0};
     std::vector<std::string> left_memo_no_track_kws = {
-        "暂无追踪", "查看备忘录", "未追踪", "获得", "钓获", "上鱼", "体力", "背包", "鱼线",
+        "暂无追踪", "暂无功能追踪", "查看可追踪功能", "可追踪功能",
+        "查看备忘录", "未追踪", "获得", "钓获", "上鱼", "体力", "背包", "鱼线",
     };
     std::vector<std::string> left_memo_pinned_footprint_kws = {
         "每日当季足迹", "当季足迹", "每日足迹", "每日當季足跡", "當季足跡",
@@ -393,7 +394,13 @@ bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame) {
     }
     if (texts.empty()) return false;
 
-    if (routine::contains_any_keyword_vec(texts, rc->left_memo_no_track_kws) || !is_main_world_hud(ctx, frame)) {
+    // 兼容冬季新版本左侧空备忘录文案「暂无功能追踪 / 查看可追踪功能」，即使旧 routine.json 未含新词也不误开手机空跑 7s。
+    static const std::vector<std::string> kBuiltinNoTrackKws = {
+        "暂无功能追踪", "查看可追踪功能", "可追踪功能",
+    };
+    if (routine::contains_any_keyword_vec(texts, rc->left_memo_no_track_kws) ||
+        routine::contains_any_keyword_vec(texts, kBuiltinNoTrackKws) ||
+        !is_main_world_hud(ctx, frame)) {
         return false;
     }
 

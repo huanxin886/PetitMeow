@@ -280,6 +280,7 @@ object RunPlanBuilder {
         maxConsecutiveFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
         traceId: String? = null,
         spanId: String? = null,
+        emitDebugLog: Boolean = true,
     ): RunPlanResult {
         val diagnostics = mutableListOf<Diagnostic>()
 
@@ -430,15 +431,18 @@ object RunPlanBuilder {
                 diagnostics = diagnostics,
             )
 
-            // 配置到 agent 的中间态只有这里能看到：MaaFramework 侧的日志在 release 包里读不到
-            Timber.tag("RunPlan").d(
-                "task=%s instanceId=%s optionKeys=%s patchCount=%d patches=%s",
-                task.name,
-                configured.instanceId,
-                configured.optionValues.keys.joinToString(","),
-                mergedPatches.size,
-                mergedPatches.joinToString(" | "),
-            )
+            // 配置到 agent 的中间态只有这里能看到：MaaFramework 侧的日志在 release 包里读不到；
+            // UI 侧高频派生摘要（emitDebugLog=false）不重复刷屏落盘，避免 app.log 膨胀与主线程 I/O 抖动
+            if (emitDebugLog) {
+                Timber.tag("RunPlan").d(
+                    "task=%s instanceId=%s optionKeys=%s patchCount=%d patches=%s",
+                    task.name,
+                    configured.instanceId,
+                    configured.optionValues.keys.joinToString(","),
+                    mergedPatches.size,
+                    mergedPatches.joinToString(" | "),
+                )
+            }
             val dependency = PetitTaskDependencyRegistry.resolve(task.name, task.entry)
             val baseTelemetry = TelemetrySummary.summarize(definition, task.optionNames, configured.optionValues)
             runtimeTasks += RuntimeTask(

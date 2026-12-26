@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -601,11 +602,13 @@ private:
                                      int* out_trans,
                                      Point* out_ring_center = nullptr);
 
+    struct ScaledTplCache;
     Image hit_hp_;
     Image miss_hp_;
     double hit_tpl_scale_ = 1.0;
     double miss_tpl_scale_ = 1.0;
     const ReticleClassifierAI* reticle_ai_ = nullptr;
+    std::shared_ptr<ScaledTplCache> tpl_cache_;
 };
 
 } // namespace petit

@@ -110,6 +110,16 @@ internal fun ExperimentalSettingsSection(
                 },
             )
         }
+        SettingSearchTarget(SettingAnchors.DISABLE_LIVE_PREVIEW) {
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_disable_live_preview_title),
+                description = stringResource(R.string.settings_disable_live_preview_desc),
+                checked = settingsState.disableLivePreview,
+                onCheckedChange = { disabled ->
+                    onSettingsIntent(SettingsIntent.SetDisableLivePreview(disabled))
+                },
+            )
+        }
         SettingSearchTarget(SettingAnchors.FISH_DET_LUT) {
             MaaExpandableSettingRow(
                 title = stringResource(R.string.settings_fish_det_lut_title),

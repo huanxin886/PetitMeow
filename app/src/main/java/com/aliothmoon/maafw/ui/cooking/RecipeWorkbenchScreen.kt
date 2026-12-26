@@ -118,8 +118,11 @@ fun RecipeWorkbenchScreen(
     val uiScope = rememberCoroutineScope()
     val effectiveBackpackStore = remember(context, backpackStore) {
         backpackStore
-            ?: (context.applicationContext as? MaaFwApp)?.getOrCreateCookingBackpackStore()
-            ?: CookingBackpackStore(File(context.applicationContext.filesDir, "account_stats/backpack_default"))
+            ?: (context.applicationContext as? MaaFwApp)?.getOrCreateCookingBackpackStore(deferInitialLoad = true)
+            ?: CookingBackpackStore(
+                initialDir = File(context.applicationContext.filesDir, "account_stats/backpack_default"),
+                deferInitialLoad = true,
+            )
     }
     val backpackState by effectiveBackpackStore.state.collectAsState()
 
@@ -130,9 +133,10 @@ fun RecipeWorkbenchScreen(
     var filter by remember { mutableStateOf(RecipeWorkbenchFilter()) }
     var selectedEntry by remember { mutableStateOf<RecipeCatalogEntry?>(null) }
 
-    LaunchedEffect(context) {
+    LaunchedEffect(context, effectiveBackpackStore) {
         loading = true
         val (recipes, details) = withContext(Dispatchers.IO) {
+            effectiveBackpackStore.ensureLoaded()
             CookingPlanner.loadCatalogFromAssets(context) to CookingDetailsCatalog.fromAssets(context)
         }
         rawRecipes = recipes
