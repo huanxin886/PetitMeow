@@ -851,6 +851,30 @@ PETIT_TEST(PierPhase1MaxBlindInlandBudgetNoCliffCollapseAndGiantDock) {
                 2.2, 1e-6);
 }
 
+PETIT_TEST(PierPhase1MovedPastUnlocksGrassEdgeWideDockWithoutInlandDeadlock) {
+    // 复现幻歆岛 v2 Round 2 t=95.85s 现场：hug_grass_edge 将 inland_moved_s 冻结在 0.40s (<0.60s)，
+    // 但已前推 >=1.60s 且码头像素清零 (pier=0k) -> 必须立即放行转入 Phase 2 归岸，绝不死锁冲进草坪！
+    EXPECT_TRUE(petit::has_pier_phase1_moved_past(
+        /*saw_wide_pier=*/true, /*forward_s=*/2.0, /*inland_moved_s=*/0.40,
+        /*phase1_step_count=*/6, /*pier_total_px=*/0, /*pier_visibly_behind=*/false));
+    // 桥体已完整甩在脚后且 <3500px 时同样解锁。
+    EXPECT_TRUE(petit::has_pier_phase1_moved_past(
+        /*saw_wide_pier=*/true, /*forward_s=*/1.8, /*inland_moved_s=*/0.35,
+        /*phase1_step_count=*/5, /*pier_total_px=*/2400, /*pier_visibly_behind=*/true));
+    // 码头仍大量残留且未甩在脚后时，绝不因前推提前放行。
+    EXPECT_FALSE(petit::has_pier_phase1_moved_past(
+        /*saw_wide_pier=*/true, /*forward_s=*/2.5, /*inland_moved_s=*/0.40,
+        /*phase1_step_count=*/8, /*pier_total_px=*/6000, /*pier_visibly_behind=*/false));
+    // 前推不足 1.60s 且陆移不足 0.60s 时仍继续绕行，防单帧漏检闪清。
+    EXPECT_FALSE(petit::has_pier_phase1_moved_past(
+        /*saw_wide_pier=*/true, /*forward_s=*/1.2, /*inland_moved_s=*/0.40,
+        /*phase1_step_count=*/4, /*pier_total_px=*/0, /*pier_visibly_behind=*/false));
+    // 经典宽码头路径（前推 >=1.10s 且陆移 >=0.60s）保持放行。
+    EXPECT_TRUE(petit::has_pier_phase1_moved_past(
+        /*saw_wide_pier=*/true, /*forward_s=*/1.15, /*inland_moved_s=*/0.65,
+        /*phase1_step_count=*/4, /*pier_total_px=*/4000, /*pier_visibly_behind=*/false));
+}
+
 } // namespace
 
 int main() {

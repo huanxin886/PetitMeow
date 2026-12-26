@@ -338,6 +338,18 @@ double compute_pier_phase1_max_blind_inland_s(
     double inland_grass_ratio,
     double inland_snow_ratio) noexcept;
 
+// 绕木码头 Phase 1 已充分越过码头判定：
+// 宽大码头正常要求前推 >=1.10s 且陆移 >=0.60s；但若沿草/雪边缘（hug_grass_edge）直线前推绕过大码头，
+// inland_moved_s 会冻结在 <0.60s（实测 0.40s）导致已彻底清桥（pier<1500px）仍死锁在 Phase 1 直冲草坪。
+// 此时只要持续有效前推 >=1.60s（>=4 拍）且码头已彻底清空（<1500px）或完整落于脚后（<3500px），立即放行进入 Phase 2 归岸。
+bool has_pier_phase1_moved_past(
+    bool saw_wide_pier,
+    double forward_s,
+    double inland_moved_s,
+    int phase1_step_count,
+    int pier_total_px,
+    bool pier_visibly_behind) noexcept;
+
 // 丢海连续 >=6 拍时判断是否确属真内陆（草地/雪地或纯非滩无水地面）以直接触发 180° 折返；
 // 站在 0 草/0 雪的浅滩、浪花水线或湿暗沙滩上时返回 false，转交平视扫海重锁原海岸线。
 bool should_trigger_completely_inland_uturn(

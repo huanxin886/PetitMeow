@@ -1768,6 +1768,24 @@ double compute_pier_phase1_max_blind_inland_s(
     return std::min(safe_base, 2.2);
 }
 
+bool has_pier_phase1_moved_past(
+    bool saw_wide_pier,
+    double forward_s,
+    double inland_moved_s,
+    int phase1_step_count,
+    int pier_total_px,
+    bool pier_visibly_behind) noexcept {
+    if (!saw_wide_pier) {
+        return (forward_s >= 0.55) || (inland_moved_s >= 0.50 && phase1_step_count >= 3);
+    }
+    if (forward_s >= 1.10 && inland_moved_s >= 0.60) {
+        return true;
+    }
+    const bool pier_gone_or_far_behind =
+        (pier_total_px < 1500) || (pier_visibly_behind && pier_total_px < 3500);
+    return (forward_s >= 1.60) && pier_gone_or_far_behind && (phase1_step_count >= 4);
+}
+
 bool should_trigger_completely_inland_uturn(
     bool s3_inland_no_water,
     double raw_deep_ocean_ratio,

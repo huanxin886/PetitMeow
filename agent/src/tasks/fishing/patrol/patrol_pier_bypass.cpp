@@ -303,6 +303,16 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             }
         }
 
+        // 提前评估清桥状态：若码头已彻底清零（<1500px）且已越过码头，即使此时弯道擦及深草边也应直接转入 Phase 2 向海归岸，
+        // 禁止在已绕过大码头后因先触发 deep_inland_wall 而作废本次绕行并 180° 掉头撞回码头。
+        const PierPhase1MoveDecision p1 = evaluate_pier_phase1_step(
+            side, p_st, shifting_inland, seen_pier_beside, forward_s, stall_cnt);
+        const bool truly_clear_of_pier = is_pier_phase1_truly_clear(
+            p1, p_st, tuning.phase1_clear_side_max_px, tuning.phase1_clear_total_max_px);
+        const bool moved_past_pier = has_pier_phase1_moved_past(
+            saw_wide_pier, forward_s, inland_moved_s, phase1_step_count,
+            p_st.total_px, p1.pier_visibly_behind);
+
         // R56/R60/r117：实时草地/雪地内陆边界守护。
         // 深度内陆 (>=40%) 立即早停；仅擦边 (<40%) 时禁止继续向内陆偏移，改沿沙滩-草地交界线纯前推绕过木码头，
         // 连续 4 拍受阻或草/雪 >=32% 才安全早停，避免绕桥刚擦草边就 180° 掉头折返。
@@ -319,6 +329,11 @@ bool bypass_pier_obstacle(TaskContext& ctx,
              detail::should_abort_inland_bypass_for_terrain(fv, sc, oc.ocean_ratio, /*blind_bridge_mode=*/true));
         bool hug_grass_edge = false;
         if (deep_inland_wall) {
+            if (truly_clear_of_pier && moved_past_pier && p_st.total_px < 1500) {
+                cleared_pier = true;
+                handoff_seed_frame = std::move(cap.value);
+                break;
+            }
             return abort_backoff(/*hit_inland_boundary=*/true, "deep_inland", 0.0, oc.ocean_ratio, p_st.total_px, sc.inland_grass_ratio);
         }
         if (terrain_edge_hit) {
@@ -406,17 +421,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             continue;
         }
 
-        const PierPhase1MoveDecision p1 = evaluate_pier_phase1_step(
-            side, p_st, shifting_inland, seen_pier_beside, forward_s, stall_cnt);
-        // R69b + 一次性绕桥：前方/侧前/脚下彻底清桥时放行；若桥体已完整甩至脚后屏底，放宽脚后桥尾残余像素，
-        // 避免已越过木桥却被迫继续向内陆推进触草边中止并倒车重绕。
-        const bool truly_clear_of_pier = is_pier_phase1_truly_clear(
-            p1, p_st, tuning.phase1_clear_side_max_px, tuning.phase1_clear_total_max_px);
-        // R80：宽大码头必须确认有效前推与陆移，但在桥已完全落于脚后且残余极低 (<3.5k) 时 2 帧即可转入斜前归岸。
-        const bool moved_past_pier =
-            saw_wide_pier
-                ? (forward_s >= 1.10 && inland_moved_s >= 0.60)
-                : ((forward_s >= 0.55) || (inland_moved_s >= 0.50 && phase1_step_count >= 3));
+        // R69b + 一次性绕桥 + Wave 12：前方/侧前/脚下彻底清桥且已有效越过码头时放行进入 Phase 2 归岸。
         if (truly_clear_of_pier && moved_past_pier) {
             ++clear_pier_streak;
             const int need_clear_streak =
@@ -587,11 +592,17 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             // R62/R64：前 2 拍（宽大码头若桥尾尚未完全落于脚后则前 4 拍）沿 fwd_seaward_angle 斜前向海推进，
             // 同时拉离坡道口并平滑贴回水线；桥尾已彻底甩在脚后 (top_y>=420) 或清桥满拍且无桥时允许纯向海快归岸。
             const bool ocean_barely_visible = (eff_ocean_ratio < 0.035 && ca.ocean_ratio < 0.035);
+            const bool on_grass_or_snow_edge = (sc.inland_grass_ratio >= 0.28 || sc.inland_snow_ratio >= 0.28);
             const bool pier_tail_far_behind = (p_st.pier_top_y_720.value_or(999.0) >= 420.0);
-            const int min_pure_seaward_steps = (saw_wide_pier && !pier_tail_far_behind) ? 4 : 2;
-            const int max_pure_seaward_px = saw_wide_pier ? 1000 : 2000;
+            const int min_pure_seaward_steps =
+                (on_grass_or_snow_edge && p_st.total_px < 1500)
+                    ? 2
+                    : ((saw_wide_pier && !pier_tail_far_behind) ? 4 : 2);
+            const int max_pure_seaward_px =
+                (on_grass_or_snow_edge ? 1500 : (saw_wide_pier ? 1000 : 2000));
             const bool allow_pure_seaward = phase2_seaward_steps >= min_pure_seaward_steps &&
-                                            ocean_barely_visible && p_st.total_px < max_pure_seaward_px;
+                                            (ocean_barely_visible || on_grass_or_snow_edge) &&
+                                            p_st.total_px < max_pure_seaward_px;
             move_angle = allow_pure_seaward ? seaward_angle : fwd_seaward_angle;
             cam_nudge = (eff_ocean_ratio < 0.025) ? (-inland_cam_sign * 6.0) : 0.0;
         }
