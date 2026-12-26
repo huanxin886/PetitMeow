@@ -30,8 +30,12 @@ bool is_non_footprints_hud_text(std::string_view text) {
     if (text.find("导览") != std::string_view::npos || text.find("活动") != std::string_view::npos) {
         return true;
     }
-    for (const auto& kw : perception::default_ui_lexicon().keywords(perception::LexiconCategory::TopRightHud)) {
+    const auto& lex = perception::default_ui_lexicon();
+    for (const auto& kw : lex.keywords(perception::LexiconCategory::TopRightHud)) {
         if (kw == "络米足迹" || kw == "足迹") continue;
+        if (!kw.empty() && text.find(kw) != std::string_view::npos) return true;
+    }
+    for (const auto& kw : lex.keywords(perception::LexiconCategory::TopRightHudSeasonal)) {
         if (!kw.empty() && text.find(kw) != std::string_view::npos) return true;
     }
     return false;

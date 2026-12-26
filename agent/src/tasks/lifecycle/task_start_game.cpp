@@ -2,6 +2,7 @@
 #include "../task_internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -12,73 +13,248 @@
 
 #include "petit/common/input/touch_actions.hpp"
 #include "petit/common/io/atomic_file.hpp"
+#include "petit/common/vision/color.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/touch_guard.hpp"
+#include "petit/zh_text.hpp"
+#include "recovery_hud_cues.hpp"
+#include "recovery_modal_safety.hpp"
 
 namespace petit {
 namespace {
 
-std::optional<std::string> detect_ocr_main_hud(TaskContext& ctx, const ImageView& fv) {
-    if (ctx.should_stop()) {
-        return std::nullopt;
+std::vector<OcrHit> cached_ocr_roi(TaskContext& ctx,
+                                   const services::ServiceContext& sctx,
+                                   perception::FramePerception& fp,
+                                   const ImageView& fv,
+                                   const Rect& roi) {
+    if (ctx.should_stop() || !sctx.ocr.valid() || fv.empty() || roi.empty()) {
+        return {};
     }
-    // 手机菜单展开态不是干净的主世界 HUD，先排除防探针误放行。
-    if (detail::is_phone_menu_open(ctx, fv) || ctx.should_stop()) {
-        return std::nullopt;
+    auto res = fp.get_ocr_roi(sctx.ocr, roi);
+    if (res.ok()) {
+        return std::move(res.value);
     }
-    const auto tr = detail::ocr_roi(ctx, fv, ctx.mapper->roi("top_right_hud"));
-    if (ctx.should_stop()) {
+    const Rect clamped = roi.clamped(fv.width(), fv.height());
+    return (clamped.empty() && ctx.ocr != nullptr) ? ctx.ocr->recognize(fv, clamped) : std::vector<OcrHit>{};
+}
+
+// 复用单帧 FramePerception 检测左侧常驻备忘/追踪栏正例（优先消费 phone_apps 缓存实现零额外 OCR）。
+std::optional<std::string> find_left_tracker_hud_label(TaskContext& ctx,
+                                                       const services::ServiceContext& sctx,
+                                                       perception::FramePerception& fp,
+                                                       const ImageView& fv,
+                                                       bool allow_edge_fallback) {
+    if (!ctx.mapper || !sctx.ocr.valid() || fv.empty() || ctx.should_stop()) {
         return std::nullopt;
     }
     const auto& lexicon = perception::default_ui_lexicon();
-    const auto tr_texts = perception::extract_ocr_texts(tr);
-    if (lexicon.is_top_right_hud(tr_texts, /*reject_blocking=*/true)) {
-        const auto label = lexicon.find_first_match(tr_texts, perception::LexiconCategory::TopRightHud);
-        return "右上角主界面(" + (label.has_value() ? std::string(*label) : tr_texts.front()) + ")";
-    }
+    const double sc = std::max(0.25, ctx.mapper->scale());
 
-    // 主世界展开右侧工具栏抽屉时会遮挡 top_right_hud 与右下角鱼竿图标，
-    // 补扫右侧工具栏专属条目（至少命中 2 个不同工具词防背包/商店/图鉴单字误判）。
-    const Rect tool_drawer_roi = ctx.mapper->map_roi({Anchor::TopRight, -380.0, 20.0, 380.0, 680.0});
-    const auto tool_hits = detail::ocr_roi(ctx, fv, tool_drawer_roi);
+    auto match_hits = [&](const std::vector<OcrHit>& hits, int left_clip_max_x) -> std::optional<std::string> {
+        if (hits.empty()) {
+            return std::nullopt;
+        }
+        const auto texts = perception::extract_ocr_texts(hits);
+        if (lexicon.has_top_right_hud_blocking_in_any_box(texts)) {
+            return std::nullopt;
+        }
+        if (const auto m = lexicon.find_first_match(texts, perception::LexiconCategory::PhoneMenuTrackerExclude);
+            m.has_value()) {
+            return std::string(*m);
+        }
+        for (const auto& h : hits) {
+            if (h.text.empty()) continue;
+            if ((h.box.empty() || h.box.x <= left_clip_max_x) &&
+                normalize_zh_ocr(h.text).find("备忘录") != std::string::npos) {
+                return std::string("备忘录");
+            }
+        }
+        return std::nullopt;
+    };
+
+    const Rect apps_roi = ctx.mapper->roi("phone_apps");
+    const int left_clip_max_x = apps_roi.x + std::max(8, static_cast<int>(std::lround(18.0 * sc)));
+    const auto apps_hits = cached_ocr_roi(ctx, sctx, fp, fv, apps_roi);
     if (ctx.should_stop()) {
         return std::nullopt;
     }
-    static constexpr std::array<std::pair<std::string_view, std::string_view>, 8> kToolDrawerPairs = {{
-        {"洒水桶", "灑水桶"},
-        {"捕虫网", "捕蟲網"},
-        {"铲子", "鏟子"},
-        {"钓竿", "釣竿"},
-        {"赶海钳", "趕海鉗"},
-        {"镐斧", "鎬斧"},
-        {"滚筒刷", "滾筒刷"},
-        {"工具焕新", "工具煥新"},
-    }};
-    int matched_tools = 0;
-    std::string first_label;
-    for (const auto& [simp, trad] : kToolDrawerPairs) {
-        if (const auto h = detail::find_ocr_any(tool_hits, {simp, trad}); h.has_value()) {
-            if (first_label.empty()) first_label = h->text;
-            if (++matched_tools >= 2) {
-                return "右侧工具栏(" + first_label + "等" + std::to_string(matched_tools) + "项)";
-            }
+    if (auto hit = match_hits(apps_hits, left_clip_max_x); hit.has_value()) {
+        return hit;
+    }
+    if (!allow_edge_fallback) {
+        return std::nullopt;
+    }
+    const Rect left_tracker_roi = ctx.mapper->map_roi({Anchor::TopLeft, 8.0, 130.0, 220.0, 180.0});
+    const auto edge_hits = cached_ocr_roi(ctx, sctx, fp, fv, left_tracker_roi);
+    if (ctx.should_stop()) {
+        return std::nullopt;
+    }
+    return match_hits(edge_hits, left_tracker_roi.right());
+}
+
+// 检测好友星球顶中「回家」OCR 正例（TopCenter 锚定适配超宽与窄屏，排除覆盖阻挡词）。
+bool has_top_center_home_ocr(TaskContext& ctx,
+                             const services::ServiceContext& sctx,
+                             perception::FramePerception& fp,
+                             const ImageView& fv) {
+    if (!ctx.mapper || !sctx.ocr.valid() || fv.empty() || ctx.should_stop()) {
+        return false;
+    }
+    const Rect home_roi = ctx.mapper->map_roi({Anchor::TopCenter, -90.0, 10.0, 240.0, 95.0});
+    const auto home_hits = cached_ocr_roi(ctx, sctx, fp, fv, home_roi);
+    if (home_hits.empty() || ctx.should_stop()) {
+        return false;
+    }
+    const auto& lexicon = perception::default_ui_lexicon();
+    const auto texts = perception::extract_ocr_texts(home_hits);
+    if (lexicon.has_top_right_hud_blocking_in_any_box(texts)) {
+        return false;
+    }
+    for (const auto& t : texts) {
+        if (normalize_zh_ocr(t).find("回家") != std::string::npos) {
+            return true;
         }
+    }
+    return false;
+}
+
+std::optional<std::string> detect_ocr_main_hud(TaskContext& ctx,
+                                               const services::ServiceContext& sctx,
+                                               perception::FramePerception& fp,
+                                               const ImageView& fv,
+                                               const common::SplashFrameStats& stats,
+                                               bool phone_already_verified_closed = false) {
+    if (ctx.should_stop() || !ctx.mapper || fv.empty()) {
+        return std::nullopt;
+    }
+    // 手机菜单展开态不是干净的主世界 HUD，先排除防探针误放行。
+    if (!phone_already_verified_closed &&
+        (services::PhoneMenuService::is_phone_menu_open(sctx, fp) || ctx.should_stop())) {
+        return std::nullopt;
+    }
+    const auto& lexicon = perception::default_ui_lexicon();
+    const auto tr = cached_ocr_roi(ctx, sctx, fp, fv, ctx.mapper->roi("top_right_hud"));
+    if (ctx.should_stop()) {
+        return std::nullopt;
+    }
+    const auto tr_texts = perception::extract_ocr_texts(tr);
+    if (lexicon.has_top_right_hud_blocking_in_any_box(tr_texts)) {
+        return std::nullopt;
+    }
+    if (const auto label = lexicon.find_first_top_right_hud_match(tr_texts); label.has_value()) {
+        return "右上角主界面(" + std::string(*label) + ")";
+    }
+
+    // 主世界展开右侧工具栏抽屉时会遮挡 top_right_hud 与右下角鱼竿图标，
+    // 复用 ui_lexicon 工具抽屉词表至少命中 2 个不同工具词防背包/商店/图鉴单字误判。
+    const Rect tool_drawer_roi = ctx.mapper->map_roi({Anchor::TopRight, -380.0, 20.0, 380.0, 680.0});
+    const auto tool_hits = cached_ocr_roi(ctx, sctx, fp, fv, tool_drawer_roi);
+    if (ctx.should_stop()) {
+        return std::nullopt;
+    }
+    const auto tool_texts = perception::extract_ocr_texts(tool_hits);
+    if (!lexicon.has_top_right_hud_blocking_in_any_box(tool_texts)) {
+        std::string first_label;
+        const std::size_t matched_tools = lexicon.count_distinct_matches(
+            tool_texts, perception::LexiconCategory::ToolDrawerItems, &first_label);
+        if (matched_tools >= 2u) {
+            return "右侧工具栏(" + first_label + "等" + std::to_string(matched_tools) + "项)";
+        }
+    }
+
+    const bool has_corner_visual = detail::recovery::has_main_world_corner_icons_visual(fv, *ctx.mapper);
+    const bool has_home_visual = has_top_home_return_visual_cue(fv, *ctx.mapper);
+    const bool has_action_wheel = TemplateHudProbe::has_tool_wheel_cream_badge(fv, *ctx.mapper);
+    const bool has_textured_scene = stats.center_std >= 14.0;
+    // 无景物纹理且无任何主世界视觉锚点的纯色/空白底帧直接短路，避免在标题/加载前空耗额外兜底 OCR。
+    if (!has_textured_scene && !has_corner_visual && !has_home_visual && !has_action_wheel) {
+        return std::nullopt;
+    }
+
+    // 好友星球场景顶中「回家」正例：不依赖季节词，配合非空白纹理/顶角图标/左侧追踪栏稳定确认主世界。
+    if (has_top_center_home_ocr(ctx, sctx, fp, fv)) {
+        return std::string("顶中回家(回家)");
+    }
+    if (ctx.should_stop()) {
+        return std::nullopt;
+    }
+
+    // 左侧常驻备忘/追踪栏正例（适配屋内、好友星球及无季节词首轮兜底），配合多锚点或非空白纹理确认。
+    if (const auto tracker_label =
+            find_left_tracker_hud_label(ctx, sctx, fp, fv, /*allow_edge_fallback=*/true);
+        tracker_label.has_value()) {
+        return "左侧追踪栏(" + *tracker_label + ")";
     }
     return std::nullopt;
 }
 
 struct StartBroadcastGuard {
     static constexpr int kMaxDialogueRecoveryRounds = 4;
+    static constexpr int kFpW = 16;
+    static constexpr int kFpH = 9;
+    static constexpr double kRewardResetMadThreshold = 14.0;
 
     services::DialogueService dlg_svc{};
     std::uint64_t frame_seq = 0;
     bool tripped = false;
     bool reward_guard_tripped = false;
+    bool has_reward_trip_fp = false;
+    std::array<std::uint8_t, kFpW * kFpH> reward_trip_fp{};
     int dialogue_recovery_rounds = 0;
     bool dialogue_guard_tripped = false;
+
+    static std::array<std::uint8_t, kFpW * kFpH> compute_frame_fingerprint(const ImageView& fv) noexcept {
+        std::array<std::uint8_t, kFpW * kFpH> out{};
+        if (fv.empty() || fv.width() <= 0 || fv.height() <= 0) {
+            return out;
+        }
+        const int w = fv.width();
+        const int h = fv.height();
+        const int ch = fv.channels();
+        for (int gy = 0; gy < kFpH; ++gy) {
+            const int y = std::clamp((gy * 2 + 1) * h / (kFpH * 2), 0, h - 1);
+            const std::uint8_t* row = fv.row(y);
+            for (int gx = 0; gx < kFpW; ++gx) {
+                const int x = std::clamp((gx * 2 + 1) * w / (kFpW * 2), 0, w - 1);
+                const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+                const std::uint8_t luma =
+                    (ch >= 3) ? common::luma_rec601_u8(p[0], p[1], p[2]) : p[0];
+                out[static_cast<std::size_t>(gy * kFpW + gx)] = luma;
+            }
+        }
+        return out;
+    }
+
+    void trip_reward_guard(const ImageView& fv) noexcept {
+        reward_guard_tripped = true;
+        if (!fv.empty()) {
+            reward_trip_fp = compute_frame_fingerprint(fv);
+            has_reward_trip_fp = true;
+        }
+    }
+
+    // 当画面指纹相对触发时发生显著变化（如弹窗已关闭或场景已切换）时自动复位，避免偶发误扫永久锁死。
+    bool maybe_reset_reward_guard_on_scene_change(const ImageView& fv) noexcept {
+        if (!reward_guard_tripped || !has_reward_trip_fp || fv.empty()) {
+            return false;
+        }
+        const auto cur = compute_frame_fingerprint(fv);
+        int abs_sum = 0;
+        for (std::size_t i = 0; i < cur.size(); ++i) {
+            abs_sum += std::abs(static_cast<int>(cur[i]) - static_cast<int>(reward_trip_fp[i]));
+        }
+        const double mad = static_cast<double>(abs_sum) / static_cast<double>(cur.size());
+        if (mad >= kRewardResetMadThreshold) {
+            reward_guard_tripped = false;
+            has_reward_trip_fp = false;
+            return true;
+        }
+        return false;
+    }
 };
 
 // 进服完成前的遮挡/播报/对话守卫：
@@ -86,6 +262,8 @@ struct StartBroadcastGuard {
 // 立刻点击推进/关闭并返回 true，阻止 Step 1/3 带着弹窗提前误判 ReadyHud；
 // 若命中风控/付费/退出禁词或安全熔断，显式通过 out_unsafe_blocked 透传，严禁调用方累加 hud_streak。
 bool try_dismiss_start_world_blocker(TaskContext& ctx,
+                                     services::ServiceContext& sctx,
+                                     perception::FramePerception& fp,
                                      const ImageView& fv,
                                      StartGameResult& res,
                                      double& last_action_at,
@@ -144,11 +322,7 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
     if (ctx.should_stop()) return false;
 
     // 2. 纯视觉底部暗色半透明「每日星光播报」框 & 3. 常规对话气泡：
-    //    复用会话级 DialogueService 与 FramePerception，跨帧保持防回弹与 3 次/无变化熔断状态。
-    perception::FramePerception fp;
-    if (++bcast_guard.frame_seq == 0u) bcast_guard.frame_seq = 1u;
-    fp.reset_for_frame(fv, bcast_guard.frame_seq);
-    services::ServiceContext sctx = detail::make_service_context(ctx);
+    //    复用会话级 DialogueService 与本帧共享 FramePerception，跨帧保持防回弹与 3 次/无变化熔断状态。
     const auto& dp = bcast_guard.dlg_svc.perceive(fp, sctx);
     const bool has_dialogue =
         dp.has_cream_bubble || dp.has_dialogue_hit || (dp.choice_pills.size() >= 2u);
@@ -204,7 +378,7 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
                 const auto rec =
                     recover_from_accidental_dialogue(ctx, nullptr, 15.0, /*relock_pitch_after=*/false, &fv);
                 if (rec.unsafe_blocked) {
-                    bcast_guard.reward_guard_tripped = true;
+                    bcast_guard.trip_reward_guard(fv);
                     if (out_unsafe_blocked != nullptr) {
                         *out_unsafe_blocked = true;
                     }
@@ -246,6 +420,7 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
             return true;
         }
         if (bcast_guard.reward_guard_tripped) {
+            bcast_guard.trip_reward_guard(fv);
             if (out_unsafe_blocked != nullptr) {
                 *out_unsafe_blocked = true;
             }
@@ -262,18 +437,18 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
         const services::OverlayVerdict uv =
             unsafe_ovl.evaluate_overlay(fp, sctx, unsafe_policy, ctx.clock->now_s(), unsafe_opts);
         if (uv.detected() && !uv.safe_to_act) {
-            bcast_guard.reward_guard_tripped = true;
+            bcast_guard.trip_reward_guard(fv);
             if (out_unsafe_blocked != nullptr) {
                 *out_unsafe_blocked = true;
             }
             return false;
         }
         const auto& lexicon = perception::default_ui_lexicon();
-        const auto center_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("center_dialog"));
+        const auto center_hits = cached_ocr_roi(ctx, sctx, fp, fv, ctx.mapper->roi("center_dialog"));
         const auto center_texts = perception::extract_ocr_texts(center_hits);
         if (!center_texts.empty() &&
             (lexicon.has_exit_forbid(center_texts) || lexicon.has_payment_or_forbid_risk(center_texts))) {
-            bcast_guard.reward_guard_tripped = true;
+            bcast_guard.trip_reward_guard(fv);
             if (out_unsafe_blocked != nullptr) {
                 *out_unsafe_blocked = true;
             }
@@ -329,6 +504,8 @@ bool is_age_rating_splash_blocking(const ImageView& fv, const std::vector<OcrHit
 }
 
 bool is_start_loading_screen(TaskContext& ctx,
+                             const services::ServiceContext& sctx,
+                             perception::FramePerception& fp,
                              const ImageView& fv,
                              const std::vector<OcrHit>& dlg_hits) {
     static constexpr std::initializer_list<std::string_view> kLoadingKeywords = {
@@ -346,7 +523,7 @@ bool is_start_loading_screen(TaskContext& ctx,
         return false;
     }
     const Rect loading_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -340.0, -160.0, 680.0, 140.0});
-    const auto loading_hits = detail::ocr_roi(ctx, fv, loading_roi);
+    const auto loading_hits = cached_ocr_roi(ctx, sctx, fp, fv, loading_roi);
     if (ctx.should_stop()) {
         return false;
     }
@@ -355,8 +532,10 @@ bool is_start_loading_screen(TaskContext& ctx,
 }
 
 // 严格只读的主世界遮挡识别（绝不调用 ctx.touch）：供 probe_world_ready 过滤手机菜单、登录/协议、更新弹窗、
-// 引导跳过遮罩、播报/对话气泡及奖励/月卡/好友总结/教学弹窗；复用 FramePerception + DialogueService + ui_lexicon。
+// 引导跳过遮罩、播报/对话气泡及奖励/月卡/好友总结/教学弹窗；复用单帧共享 FramePerception + DialogueService + ui_lexicon。
 std::optional<std::string> detect_readonly_world_blocker(TaskContext& ctx,
+                                                         const services::ServiceContext& sctx,
+                                                         perception::FramePerception& fp,
                                                          const ImageView& fv,
                                                          const std::vector<OcrHit>& dlg_hits,
                                                          StartGameStage& out_stage,
@@ -364,19 +543,14 @@ std::optional<std::string> detect_readonly_world_blocker(TaskContext& ctx,
     if (!ctx.mapper || fv.empty()) {
         return std::nullopt;
     }
-    if (detail::is_phone_menu_open(ctx, fv)) {
+    if (services::PhoneMenuService::is_phone_menu_open(sctx, fp)) {
         return std::string("phone_menu");
     }
 
-    perception::FramePerception fp;
-    fp.reset_for_frame(fv, 1);
-    const services::ServiceContext sctx = detail::make_service_context(ctx);
     const auto& lexicon = perception::default_ui_lexicon();
 
     auto cached_ocr = [&](const Rect& roi) -> std::vector<OcrHit> {
-        if (!sctx.ocr.valid() || roi.empty()) return {};
-        auto r = fp.get_ocr_roi(sctx.ocr, roi);
-        return r.ok() ? std::move(r.value) : std::vector<OcrHit>{};
+        return cached_ocr_roi(ctx, sctx, fp, fv, roi);
     };
 
     const Rect login_toast_roi = ctx.mapper->map_roi({Anchor::TopCenter, -260.0, 70.0, 520.0, 140.0});
@@ -409,15 +583,111 @@ std::optional<std::string> detect_readonly_world_blocker(TaskContext& ctx,
         return std::string("broadcast_ocr");
     }
 
+    // 对齐 task_recovery.cpp 的对话遮挡判定：
+    // - 高置信对话模板（has_dialogue_hit）直接拦截；
+    // - 纯色彩暖奶油气泡（has_cream_bubble）与裸 choice_pills 须先核对主世界强正例，
+    //   避免雪地/浅色广场/地砖在主世界强正例成立时被误判为 dialogue_overlay；
+    // - 裸 choice_pills 剔除 HUD/动作/吐司区并排除大世界交互词后才视为阻塞对话。
+    const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+    bool strong_world_checked = idle_hud;
+    bool strong_world_hud = idle_hud;
+    auto ensure_strong_main_world_hud = [&]() -> bool {
+        if (!strong_world_checked) {
+            strong_world_checked = true;
+            if (sctx.ocr.valid()) {
+                const auto tr_hits = cached_ocr(ctx.mapper->roi("top_right_hud"));
+                const auto tr_texts = perception::extract_ocr_texts(tr_hits);
+                if (!lexicon.has_top_right_hud_blocking_in_any_box(tr_texts)) {
+                    // 排除单独「背包」避免与背包面板标题混淆，其余主世界常驻/季节词均为强正例。
+                    for (const auto& kw : lexicon.keywords(perception::LexiconCategory::TopRightHud)) {
+                        if (kw.empty() || kw == "背包") continue;
+                        for (const auto& h : tr_hits) {
+                            if (normalize_zh_ocr(h.text).find(kw) != std::string::npos) {
+                                strong_world_hud = true;
+                                break;
+                            }
+                        }
+                        if (strong_world_hud) break;
+                    }
+                    if (!strong_world_hud &&
+                        lexicon.find_first_top_right_hud_match(tr_texts).has_value()) {
+                        for (const auto& kw : lexicon.keywords(perception::LexiconCategory::TopRightHudSeasonal)) {
+                            if (kw.empty()) continue;
+                            for (const auto& h : tr_hits) {
+                                if (normalize_zh_ocr(h.text).find(kw) != std::string::npos) {
+                                    strong_world_hud = true;
+                                    break;
+                                }
+                            }
+                            if (strong_world_hud) break;
+                        }
+                    }
+                }
+            }
+            if (!strong_world_hud &&
+                detail::recovery::has_main_world_corner_icons_visual(fv, *ctx.mapper)) {
+                if (has_top_home_return_visual_cue(fv, *ctx.mapper) ||
+                    find_left_tracker_hud_label(ctx, sctx, fp, fv, /*allow_edge_fallback=*/false).has_value()) {
+                    strong_world_hud = true;
+                }
+            }
+        }
+        return strong_world_hud;
+    };
+
     services::DialogueService dlg_svc{};
     const auto& dp = dlg_svc.perceive(fp, sctx);
-    if (dp.has_cream_bubble || dp.has_dialogue_hit || (dp.choice_pills.size() >= 2u)) {
+    if (dp.has_dialogue_hit) {
         out_stage = StartGameStage::PostEntryPopup;
         return std::string("dialogue_overlay");
     }
+    const bool effective_cream = dp.has_cream_bubble && !ensure_strong_main_world_hud();
+    if (effective_cream) {
+        out_stage = StartGameStage::PostEntryPopup;
+        return std::string("dialogue_overlay");
+    }
+    if (!dp.choice_pills.empty() && !ensure_strong_main_world_hud()) {
+        std::vector<Rect> safe_pills;
+        safe_pills.reserve(dp.choice_pills.size());
+        for (const Rect& pill : dp.choice_pills) {
+            if (!detail::recovery::is_rect_in_excluded_hud_action_or_toast(pill, *ctx.mapper)) {
+                safe_pills.push_back(pill);
+            }
+        }
+        if (!safe_pills.empty()) {
+            if (ctx.ocr != nullptr) {
+                const auto pill_hits = detail::recovery::collect_pill_only_ocr_hits(ctx, fv, safe_pills);
+                bool saw_world_interact = false;
+                bool saw_explicit_exit = false;
+                int valid_dialogue_options = 0;
+                for (const auto& h : pill_hits) {
+                    if (detail::recovery::is_world_interact_text(h.text)) {
+                        saw_world_interact = true;
+                        break;
+                    }
+                    if (detail::recovery::is_system_toast_text(h.text) ||
+                        detail::recovery::is_choice_noise_text(h.text) ||
+                        detail::recovery::is_game_exit_button_text(h.text)) {
+                        continue;
+                    }
+                    if (!detail::recovery::is_danger_choice_text(h.text) &&
+                        detail::recovery::is_explicit_exit_text(h.text)) {
+                        saw_explicit_exit = true;
+                    }
+                    ++valid_dialogue_options;
+                }
+                if (!saw_world_interact && (saw_explicit_exit || (safe_pills.size() >= 2u && valid_dialogue_options >= 2))) {
+                    out_stage = StartGameStage::PostEntryPopup;
+                    return std::string("dialogue_overlay");
+                }
+            } else if (safe_pills.size() >= 2u) {
+                out_stage = StartGameStage::PostEntryPopup;
+                return std::string("dialogue_overlay");
+            }
+        }
+    }
 
-    const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
-    if (!idle_hud && dp.has_dark_broadcast) {
+    if (dp.has_dark_broadcast && !ensure_strong_main_world_hud()) {
         out_stage = StartGameStage::PostEntryPopup;
         return std::string("dark_broadcast_box");
     }
@@ -497,26 +767,33 @@ struct WorldProbeClassification {
     std::string detail;
 };
 
-// 严格只读的实景就绪帧分类：按 黑/白屏 -> 加载页关键词 -> 弹窗/对话/菜单遮挡 -> OCR HUD -> 图标 HUD 排序。
+// 严格只读的实景就绪帧分类：按 黑/白屏 -> 加载页关键词 -> 弹窗/对话/菜单遮挡 -> OCR/多锚点 HUD -> 图标 HUD 排序，
+// 全程共享单个 FramePerception（并挂载 ScopedFramePerception）彻底消除单帧重复 OCR。
 WorldProbeClassification classify_world_ready_probe_frame(TaskContext& ctx, const ImageView& fv) {
     WorldProbeClassification out{};
     if (!ctx.mapper || fv.empty()) {
+        out.detail = "empty_frame";
         return out;
     }
     const common::SplashFrameStats stats = common::sample_splash_frame_stats(fv);
-    const bool is_blank_splash = stats.is_black_or_white(0.72);
+    const bool is_blank_splash = stats.is_black_or_white(0.84, 10.0);
     if (is_blank_splash) {
         out.verdict = WorldProbeVerdict::BlankSplash;
-        out.detail = (stats.black_ratio >= 0.72) ? "black_splash" : "white_splash";
+        out.detail = (stats.black_ratio >= stats.white_ratio) ? "black_splash" : "white_splash";
         return out;
     }
 
+    perception::FramePerception fp;
+    fp.reset_for_frame(fv, 1u);
+    perception::onnx::ScopedFramePerception scoped_fp(fp);
+    const services::ServiceContext sctx = detail::make_service_context(ctx);
+
     const Rect dlg_roi = ctx.mapper->roi("center_dialog");
-    const auto dlg_hits = detail::ocr_roi(ctx, fv, dlg_roi);
+    const auto dlg_hits = cached_ocr_roi(ctx, sctx, fp, fv, dlg_roi);
     if (ctx.should_stop()) {
         return out;
     }
-    if (is_start_loading_screen(ctx, fv, dlg_hits)) {
+    if (is_start_loading_screen(ctx, sctx, fp, fv, dlg_hits)) {
         out.verdict = WorldProbeVerdict::LoadingScreen;
         out.detail = "loading_keywords";
         return out;
@@ -527,7 +804,8 @@ WorldProbeClassification classify_world_ready_probe_frame(TaskContext& ctx, cons
 
     StartGameStage blocker_stage = StartGameStage::WaitingLaunch;
     bool login_guard = false;
-    if (const auto blocker = detect_readonly_world_blocker(ctx, fv, dlg_hits, blocker_stage, login_guard);
+    if (const auto blocker =
+            detect_readonly_world_blocker(ctx, sctx, fp, fv, dlg_hits, blocker_stage, login_guard);
         blocker.has_value()) {
         out.verdict = WorldProbeVerdict::BlockingOverlay;
         out.observed_stage = blocker_stage;
@@ -536,21 +814,50 @@ WorldProbeClassification classify_world_ready_probe_frame(TaskContext& ctx, cons
         return out;
     }
 
-    if (const auto hud_reason = detect_ocr_main_hud(ctx, fv); hud_reason.has_value()) {
+    if (const auto hud_reason =
+            detect_ocr_main_hud(ctx, sctx, fp, fv, stats, /*phone_already_verified_closed=*/true);
+        hud_reason.has_value()) {
         out.verdict = WorldProbeVerdict::ReadyOcrHud;
         out.observed_stage = StartGameStage::ReadyHud;
         out.detail = *hud_reason;
         return out;
     }
 
-    if (stats.center_std >= 18.0 &&
-        ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
-        out.verdict = WorldProbeVerdict::ReadyIconHud;
-        out.observed_stage = StartGameStage::ReadyHud;
-        out.detail = "mobile_icon_hud";
-        return out;
+    // 右上角存在明确覆盖阻挡词时，严禁纯视觉图标兜底放行。
+    bool tr_blocked = false;
+    if (sctx.ocr.valid()) {
+        const auto tr_hits = cached_ocr_roi(ctx, sctx, fp, fv, ctx.mapper->roi("top_right_hud"));
+        tr_blocked = perception::default_ui_lexicon().has_top_right_hud_blocking_in_any_box(
+            perception::extract_ocr_texts(tr_hits));
     }
 
+    if (!tr_blocked && stats.center_std >= 14.0) {
+        if (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
+            out.verdict = WorldProbeVerdict::ReadyIconHud;
+            out.observed_stage = StartGameStage::ReadyHud;
+            out.detail = "mobile_icon_hud";
+            return out;
+        }
+        if (has_top_home_return_visual_cue(fv, *ctx.mapper)) {
+            out.verdict = WorldProbeVerdict::ReadyIconHud;
+            out.observed_stage = StartGameStage::ReadyHud;
+            out.detail = "friend_home_visual_hud";
+            return out;
+        }
+        if (detail::recovery::has_main_world_corner_icons_visual(fv, *ctx.mapper) &&
+            TemplateHudProbe::has_tool_wheel_cream_badge(fv, *ctx.mapper)) {
+            out.verdict = WorldProbeVerdict::ReadyIconHud;
+            out.observed_stage = StartGameStage::ReadyHud;
+            out.detail = "corner_and_tool_wheel_hud";
+            return out;
+        }
+    }
+
+    out.detail = tr_blocked
+                     ? std::string("top_right_hud_blocked")
+                     : ("no_hud_signal(std=" + std::to_string(static_cast<int>(std::lround(stats.center_std))) +
+                        ",w=" + std::to_string(static_cast<int>(std::lround(stats.white_ratio * 100.0))) +
+                        "%,b=" + std::to_string(static_cast<int>(std::lround(stats.black_ratio * 100.0))) + "%)");
     return out;
 }
 
@@ -627,6 +934,7 @@ StartGameResult probe_world_ready(TaskContext& ctx, const StartGameConfig& cfg) 
     int hud_streak = 0;
     int consecutive_cap_err = 0;
     int attempts = 0;
+    std::string last_probe_detail;
 
     // 实景就绪检查严禁点击、拖拽或重拉起应用，仅基于当前帧判断主世界 HUD。
     while (attempts == 0 || ctx.clock->now_s() < deadline) {
@@ -700,6 +1008,22 @@ StartGameResult probe_world_ready(TaskContext& ctx, const StartGameConfig& cfg) 
         if (probe.login_guard) {
             res.login_guard_triggered = true;
         }
+        if (!probe.detail.empty()) {
+            switch (probe.verdict) {
+            case detail::WorldProbeVerdict::BlankSplash:
+                last_probe_detail = "blank:" + probe.detail;
+                break;
+            case detail::WorldProbeVerdict::LoadingScreen:
+                last_probe_detail = "loading:" + probe.detail;
+                break;
+            case detail::WorldProbeVerdict::BlockingOverlay:
+                last_probe_detail = "blocker:" + probe.detail;
+                break;
+            default:
+                last_probe_detail = probe.detail;
+                break;
+            }
+        }
 
         hud_streak = 0;
         if (ctx.clock->now_s() >= deadline) break;
@@ -713,7 +1037,10 @@ StartGameResult probe_world_ready(TaskContext& ctx, const StartGameConfig& cfg) 
     res.last_stage = StartGameStage::TimedOut;
     res.elapsed_s = ctx.clock->now_s() - started;
     res.error_code = "WORLD_NOT_READY";
-    res.message = "当前画面未确认处于游戏主世界 HUD，禁止执行依赖主世界的任务";
+    res.last_probe_detail = last_probe_detail;
+    res.message = last_probe_detail.empty()
+                      ? std::string("当前画面未确认处于游戏主世界 HUD，禁止执行依赖主世界的任务")
+                      : ("当前画面未确认处于游戏主世界 HUD（" + last_probe_detail + "），禁止执行依赖主世界的任务");
     return res;
 }
 
@@ -829,16 +1156,27 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         const ImageView fv = cap.value.view();
         const double now = ctx.clock->now_s();
 
+        // 若奖励/风险护栏此前已锁存，当画面指纹发生显著切换时自动复位，避免偶发误扫永久锁死本次启动。
+        if (bcast_guard.maybe_reset_reward_guard_on_scene_change(fv)) {
+            detail::emit_info(ctx, "检测到画面场景显著切换，自动复位奖励/风控守卫锁存状态");
+        }
+
+        perception::FramePerception fp;
+        if (++bcast_guard.frame_seq == 0u) bcast_guard.frame_seq = 1u;
+        fp.reset_for_frame(fv, bcast_guard.frame_seq);
+        perception::onnx::ScopedFramePerception scoped_fp(fp);
+        services::ServiceContext sctx = detail::make_service_context(ctx);
+
         const common::SplashFrameStats stats = common::sample_splash_frame_stats(fv);
-        const bool is_blank_splash = stats.is_black_or_white(0.72);
+        const bool is_blank_splash = stats.is_black_or_white(0.84, 10.0);
         const Rect dlg_roi = ctx.mapper->roi("center_dialog");
-        const auto dlg_hits = detail::ocr_roi(ctx, fv, dlg_roi);
+        const auto dlg_hits = cached_ocr_roi(ctx, sctx, fp, fv, dlg_roi);
         if (abort_if_stopped()) {
             return res;
         }
 
         // 0. 开屏健康忠告 / 加载过场明确拦截：绝不在加载过程中误判已进服。
-        const bool is_loading_text = is_start_loading_screen(ctx, fv, dlg_hits);
+        const bool is_loading_text = is_start_loading_screen(ctx, sctx, fp, fv, dlg_hits);
         if (abort_if_stopped()) {
             return res;
         }
@@ -852,16 +1190,16 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 1. 优先用 OCR 确认真实主世界 HUD（连续 2 帧才算进服成功；
+        // 1. 优先用 OCR/多锚点确认真实主世界 HUD（连续 2 帧才算进服成功；
         //    返回 ReadyHud 前必先拦截底部「每日星光播报」暗色框、对话气泡、选项胶囊与安全奖励弹窗）。
-        const auto hud_reason = detect_ocr_main_hud(ctx, fv);
+        const auto hud_reason = detect_ocr_main_hud(ctx, sctx, fp, fv, stats);
         if (abort_if_stopped()) {
             return res;
         }
         if (hud_reason.has_value()) {
             bool unsafe_blocked = false;
             const bool dismissed = try_dismiss_start_world_blocker(
-                ctx, fv, res, last_action_at, bcast_guard, std::nullopt, &unsafe_blocked);
+                ctx, sctx, fp, fv, res, last_action_at, bcast_guard, std::nullopt, &unsafe_blocked);
             if (abort_if_stopped()) {
                 return res;
             }
@@ -1015,18 +1353,23 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 3. 移动端纯图标 HUD 兜底：仅在非白屏/黑屏、非加载、画面细节丰富（std>=18）且已点进入（或等待>=8s）时才认可；
+        // 3. 移动端纯图标 HUD 兜底：仅在非白屏/黑屏、非加载、画面细节丰富（std>=14）且已点进入（或等待>=8s）时才认可；
         //    确认前同样拦截「每日星光播报」暗色框、对话气泡、选项胶囊与奖励弹窗。
-        const bool allow_icon_hud = !is_blank_splash && stats.center_std >= 18.0 &&
+        const bool allow_icon_hud = !is_blank_splash && stats.center_std >= 14.0 &&
                                     (clicked_enter || (now - started) >= 8.0);
-        if (allow_icon_hud && !detail::is_phone_menu_open(ctx, fv) &&
-            ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
+        const bool visual_icon_hud =
+            allow_icon_hud && !services::PhoneMenuService::is_phone_menu_open(sctx, fp) &&
+            ((ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) ||
+             has_top_home_return_visual_cue(fv, *ctx.mapper) ||
+             (detail::recovery::has_main_world_corner_icons_visual(fv, *ctx.mapper) &&
+              TemplateHudProbe::has_tool_wheel_cream_badge(fv, *ctx.mapper)));
+        if (visual_icon_hud) {
             if (abort_if_stopped()) {
                 return res;
             }
             bool unsafe_blocked = false;
             const bool dismissed = try_dismiss_start_world_blocker(
-                ctx, fv, res, last_action_at, bcast_guard, /*known_idle_hud=*/true, &unsafe_blocked);
+                ctx, sctx, fp, fv, res, last_action_at, bcast_guard, /*known_idle_hud=*/true, &unsafe_blocked);
             if (abort_if_stopped()) {
                 return res;
             }
@@ -1143,7 +1486,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         if (!is_blank_splash && now - last_action_at >= 0.35) {
             bool unsafe_blocked = false;
             const bool dismissed = try_dismiss_start_world_blocker(
-                ctx, fv, res, last_action_at, bcast_guard, std::nullopt, &unsafe_blocked);
+                ctx, sctx, fp, fv, res, last_action_at, bcast_guard, std::nullopt, &unsafe_blocked);
             if (abort_if_stopped()) {
                 return res;
             }
@@ -1250,7 +1593,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                             const auto follow = guard_post_reward_click(ctx, /*max_taps=*/3, /*allow_back_fallback=*/true);
                             res.popups_dismissed += follow.dismissed_clicks + follow.back_fallbacks;
                             if (follow.blocked_unsafe || follow.limit_exceeded) {
-                                bcast_guard.reward_guard_tripped = true;
+                                bcast_guard.trip_reward_guard(fv);
                                 detail::emit_warn(ctx, "进游领奖弹窗守卫触发止损（" + follow.stop_reason +
                                                            "），已停止对该弹窗继续自动点击");
                             } else if (!follow.cleared && !follow.stop_reason.empty() && !abort_if_stopped()) {
@@ -1283,6 +1626,9 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                         ctx.clock->sleep_s(0.35);
                         last_action_at = ctx.clock->now_s();
                         continue;
+                    }
+                    if (bcast_guard.reward_guard_tripped) {
+                        bcast_guard.trip_reward_guard(fv);
                     }
                     if (abort_if_stopped()) {
                         return res;
@@ -1631,6 +1977,9 @@ std::string format_start_game_result_json(const StartGameResult& r,
     obj.set("startClicks", r.start_clicks);
     obj.set("enterClicks", r.enter_clicks);
     obj.set("popupsDismissed", r.popups_dismissed);
+    if (!r.last_probe_detail.empty()) {
+        obj.set("lastProbeDetail", r.last_probe_detail);
+    }
     obj.set("detail", r.message);
     obj.set("message", r.message);
     return obj.dump();

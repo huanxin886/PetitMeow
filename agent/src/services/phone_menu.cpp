@@ -10,8 +10,11 @@
 
 #include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/task_profile.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/utf8.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/runtime_file_utils.hpp"
+#include "petit/zh_text.hpp"
 
 namespace petit::services {
 
@@ -54,6 +57,36 @@ std::shared_ptr<const PhoneMenuProfile> load_phone_menu_profile(const ResourceRe
     });
 }
 
+// 剥离空白、常见中英文标点与红点数字，返回用于手机 App 短标签比对的归一串。
+std::string normalize_phone_app_label(std::string_view raw) {
+    const std::string norm = common::to_lower_ascii(normalize_zh_ocr(common::trim_ascii_view(raw)));
+    std::string out;
+    out.reserve(norm.size());
+    for (std::size_t i = 0; i < norm.size();) {
+        const auto ch = static_cast<unsigned char>(norm[i]);
+        if (ch < 0x80u) {
+            if ((ch >= 'a' && ch <= 'z')) {
+                out.push_back(static_cast<char>(ch));
+            }
+            ++i;
+            continue;
+        }
+        std::size_t step = 1u;
+        if ((ch & 0xE0u) == 0xC0u) step = 2u;
+        else if ((ch & 0xF0u) == 0xE0u) step = 3u;
+        else if ((ch & 0xF8u) == 0xF0u) step = 4u;
+        step = std::min(step, norm.size() - i);
+        const std::string_view glyph = std::string_view(norm).substr(i, step);
+        if (glyph != "·" && glyph != "。" && glyph != "，" && glyph != "！" && glyph != "？" &&
+            glyph != "：" && glyph != "；" && glyph != "、" && glyph != "（" && glyph != "）" &&
+            glyph != "【" && glyph != "】" && glyph != "「" && glyph != "」") {
+            out.append(glyph);
+        }
+        i += step;
+    }
+    return out;
+}
+
 bool detect_phone_open_uncached(const ServiceContext& ctx, perception::FramePerception& fp) {
     if (!fp.has_frame() || ctx.mapper == nullptr) {
         return false;
@@ -89,7 +122,7 @@ bool detect_phone_open_uncached(const ServiceContext& ctx, perception::FramePerc
 
     const perception::UiLexicon& lexicon = ctx.active_lexicon();
     const std::vector<std::string> all_texts = perception::extract_ocr_texts(apps_res.value);
-    // 主世界左侧常驻追踪栏（"暂无追踪" / "查看备忘" / "备忘录暂无"）在手机打开时会被遮挡；
+    // 主世界左侧常驻追踪栏（"暂无追踪" / "查看备忘" / "备忘录暂无" 等）在手机打开时会被遮挡；
     // 检出追踪栏说明处于 3D 主世界，严禁误判手机打开导致点击 (83,71) 反向打开手机形成死循环。
     if (lexicon.contains_any(all_texts, perception::LexiconCategory::PhoneMenuTrackerExclude)) {
         return false;
@@ -99,21 +132,51 @@ bool detect_phone_open_uncached(const ServiceContext& ctx, perception::FramePerc
     const int left_clip_max_x = apps_roi.x + std::max(8, static_cast<int>(std::lround(18.0 * sc)));
     const int min_app_icon_x = apps_roi.x + std::max(12, static_cast<int>(std::lround(28.0 * sc)));
 
-    std::vector<std::string> inner_texts;
-    inner_texts.reserve(apps_res.value.size());
+    // 2. 无高置信视觉模板时，严禁仅凭单个 App 词（如任务追踪里的「星订单」「穿搭」「活动中心」）否决主世界：
+    //    要求至少命中 >=2 个不同的独立短 App 标签（允许红点数字/标点，但拒绝长任务描述句）。
+    const auto& app_words = lexicon.keywords(perception::LexiconCategory::PhoneMenuApps);
+    std::vector<std::string> app_norm_words;
+    std::vector<std::size_t> app_word_cps;
+    app_norm_words.reserve(app_words.size());
+    app_word_cps.reserve(app_words.size());
+    for (const auto& w : app_words) {
+        std::string nw = normalize_phone_app_label(w);
+        app_word_cps.push_back(common::utf8_codepoint_count(nw));
+        app_norm_words.push_back(std::move(nw));
+    }
+
+    std::vector<std::uint8_t> matched_apps(app_norm_words.size(), 0u);
+    int distinct_app_hits = 0;
     for (const auto& h : apps_res.value) {
         if (h.text.empty()) {
             continue;
         }
         if (!h.box.empty() && h.box.x <= left_clip_max_x &&
-            h.text.find("备忘录") != std::string::npos) {
+            normalize_zh_ocr(h.text).find("备忘录") != std::string::npos) {
             return false;
         }
-        if (h.box.empty() || h.box.x >= min_app_icon_x) {
-            inner_texts.push_back(h.text);
+        if (!h.box.empty() && h.box.x < min_app_icon_x) {
+            continue;
+        }
+        const std::string label = normalize_phone_app_label(h.text);
+        if (label.empty()) {
+            continue;
+        }
+        const std::size_t label_cp = common::utf8_codepoint_count(label);
+        for (std::size_t i = 0; i < app_norm_words.size(); ++i) {
+            if (matched_apps[i] || app_norm_words[i].empty()) continue;
+            // 仅认可独立短 App 名称（允许最多 1 个 OCR 误识多余字），拦截「完成1次星订单」「前往活动中心」等长句。
+            if (label_cp > app_word_cps[i] + 1u) continue;
+            if (label.find(app_norm_words[i]) != std::string::npos) {
+                matched_apps[i] = 1u;
+                if (++distinct_app_hits >= 2) {
+                    return true;
+                }
+                break;
+            }
         }
     }
-    return lexicon.contains_any(inner_texts, perception::LexiconCategory::PhoneMenuApps);
+    return false;
 }
 
 } // namespace
@@ -146,8 +209,7 @@ const perception::HudPerception& PhoneMenuService::inspect_hud(
                 const perception::UiLexicon& lexicon = ctx.active_lexicon();
                 if (lexicon.is_top_right_hud(texts, /*reject_blocking=*/true)) {
                     hud.is_main_world_hud = true;
-                    if (const auto m = lexicon.find_first_match(texts, perception::LexiconCategory::TopRightHud);
-                        m.has_value()) {
+                    if (const auto m = lexicon.find_first_top_right_hud_match(texts); m.has_value()) {
                         hud.matched_hud_label = std::string(*m);
                     }
                 }

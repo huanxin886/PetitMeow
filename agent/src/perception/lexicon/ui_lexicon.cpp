@@ -69,15 +69,23 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
         "¥", "￥", "$", "rmb", "cny", "usd",
     };
 
-    // 合并原 task_internal.hpp / task_recovery.cpp / task_pond.cpp / task_start_game.cpp 全部右上 HUD 词。
-    static constexpr std::array<std::string_view, 10> kTopRightHud = {
+    // 常驻核心主世界右上 HUD 词表（跨季节长期稳定，不依赖单一赛季活动名）。
+    static constexpr std::array<std::string_view, 9> kTopRightHud = {
         "活动中心", "星海唤舟", "星球建设", "星湾", "络米足迹",
-        "足迹", "背包", "街市导览", "沐雪季", "回家",
+        "足迹", "背包", "街市导览", "回家",
+    };
+    // 季节限定右上活动词独立分层，便于换季热更且不污染常驻核心词表。
+    static constexpr std::array<std::string_view, 1> kTopRightHudSeasonal = {
+        "沐雪季",
     };
     // 包含万象图鉴赛季筛选按钮「XX季生物」及子页标题，防止「沐雪季生物」与右上 HUD「沐雪季」子串误命中。
     static constexpr std::array<std::string_view, 8> kTopRightHudBlocking = {
         "关闭", "退出", "返回", "跳过", "跳過",
         "季生物", "万象收藏", "萬象收藏",
+    };
+    // 主世界右侧工具栏抽屉专属条目（经 normalize_zh_ocr 自动覆盖繁简体）。
+    static constexpr std::array<std::string_view, 8> kToolDrawerItems = {
+        "洒水桶", "捕虫网", "铲子", "钓竿", "赶海钳", "镐斧", "滚筒刷", "工具焕新",
     };
 
     static constexpr std::array<std::string_view, 4> kBagFull = {
@@ -176,12 +184,13 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
         "没什么事", "没事", "再见", "下次再聊", "退出", "离开",
         "取消", "返回", "删除", "丢弃", "重置", "解散",
     };
-    static constexpr std::array<std::string_view, 9> kPhoneMenuApps = {
+    static constexpr std::array<std::string_view, 13> kPhoneMenuApps = {
         "奇物商城", "星海唤舟", "络米足迹", "万象收藏", "星订单",
-        "小栖地", "活动中心", "穿搭", "友呼",
+        "小栖地", "活动中心", "穿搭", "友呼", "地图",
+        "图鉴", "街市导览", "星图",
     };
-    static constexpr std::array<std::string_view, 3> kPhoneMenuTrackerExclude = {
-        "暂无追踪", "查看备忘", "备忘录暂无",
+    static constexpr std::array<std::string_view, 6> kPhoneMenuTrackerExclude = {
+        "暂无追踪", "查看备忘", "备忘录暂无", "正在追踪", "当前追踪", "任务追踪",
     };
 
     switch (cat) {
@@ -191,7 +200,9 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
     case LexiconCategory::BattlePassFreeClaim: return kBattlePassFreeClaim;
     case LexiconCategory::BattlePassPayForbid: return kBattlePassPayForbid;
     case LexiconCategory::TopRightHud: return kTopRightHud;
+    case LexiconCategory::TopRightHudSeasonal: return kTopRightHudSeasonal;
     case LexiconCategory::TopRightHudBlocking: return kTopRightHudBlocking;
+    case LexiconCategory::ToolDrawerItems: return kToolDrawerItems;
     case LexiconCategory::BagFull: return kBagFull;
     case LexiconCategory::ToolBroken: return kToolBroken;
     case LexiconCategory::NoBait: return kNoBait;
@@ -307,7 +318,9 @@ std::optional<LexiconCategory> UiLexicon::parse_category_key(std::string_view ke
         return LexiconCategory::BattlePassPayForbid;
     }
     if (key == "top_right_hud") return LexiconCategory::TopRightHud;
+    if (key == "top_right_hud_seasonal") return LexiconCategory::TopRightHudSeasonal;
     if (key == "top_right_hud_blocking") return LexiconCategory::TopRightHudBlocking;
+    if (key == "tool_drawer_items" || key == "tool_drawer") return LexiconCategory::ToolDrawerItems;
     if (key == "bag_full") return LexiconCategory::BagFull;
     if (key == "tool_broken") return LexiconCategory::ToolBroken;
     if (key == "no_bait") return LexiconCategory::NoBait;
@@ -569,11 +582,83 @@ bool UiLexicon::is_battle_pass_button_safe(std::string_view button_text) const {
     return contains_any(trimmed, LexiconCategory::BattlePassFreeClaim);
 }
 
-bool UiLexicon::is_top_right_hud(const std::vector<std::string>& texts, bool reject_blocking) const {
-    if (reject_blocking && contains_any(texts, LexiconCategory::TopRightHudBlocking)) {
+bool UiLexicon::has_top_right_hud_blocking_in_any_box(const std::vector<std::string>& texts) const {
+    const auto st = load_state();
+    const auto& blocking = st->tables[to_index(LexiconCategory::TopRightHudBlocking)].lower;
+    if (blocking.empty()) {
         return false;
     }
-    return contains_any(texts, LexiconCategory::TopRightHud);
+    // 严格逐框匹配，禁止无分隔符整区拼接产生跨框伪词（如「活动开关」+「闭幕」拼出「关闭」）。
+    for (const auto& t : texts) {
+        const std::string_view trimmed = common::trim_ascii_view(t);
+        if (trimmed.empty()) continue;
+        const std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
+        if (common::contains_any(lower, blocking)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<std::string_view> UiLexicon::find_first_top_right_hud_match(
+    const std::vector<std::string>& texts) const {
+    const LexiconState& st = pin_state_for_thread();
+    auto find_in_category = [&](LexiconCategory cat) -> std::optional<std::string_view> {
+        const CategoryTable& tbl = st.tables[to_index(cat)];
+        for (const auto& t : texts) {
+            const std::string_view trimmed = common::trim_ascii_view(t);
+            if (trimmed.empty()) continue;
+            const std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
+            for (std::size_t i = 0; i < tbl.lower.size(); ++i) {
+                if (!tbl.lower[i].empty() && lower.find(tbl.lower[i]) != std::string::npos) {
+                    return std::string_view(tbl.raw[i]);
+                }
+            }
+        }
+        return std::nullopt;
+    };
+    if (auto core = find_in_category(LexiconCategory::TopRightHud); core.has_value()) {
+        return core;
+    }
+    return find_in_category(LexiconCategory::TopRightHudSeasonal);
+}
+
+std::size_t UiLexicon::count_distinct_matches(const std::vector<std::string>& texts,
+                                              LexiconCategory category,
+                                              std::string* out_first_match) const {
+    if (out_first_match != nullptr) {
+        out_first_match->clear();
+    }
+    const auto st = load_state();
+    const CategoryTable& tbl = st->tables[to_index(category)];
+    if (tbl.lower.empty() || texts.empty()) {
+        return 0u;
+    }
+    std::vector<std::uint8_t> seen(tbl.lower.size(), 0u);
+    std::size_t distinct = 0u;
+    for (const auto& t : texts) {
+        const std::string_view trimmed = common::trim_ascii_view(t);
+        if (trimmed.empty()) continue;
+        const std::string lower = common::to_lower_ascii(normalize_zh_ocr(trimmed));
+        for (std::size_t i = 0; i < tbl.lower.size(); ++i) {
+            if (seen[i] || tbl.lower[i].empty()) continue;
+            if (lower.find(tbl.lower[i]) != std::string::npos) {
+                seen[i] = 1u;
+                ++distinct;
+                if (out_first_match != nullptr && out_first_match->empty()) {
+                    *out_first_match = tbl.raw[i];
+                }
+            }
+        }
+    }
+    return distinct;
+}
+
+bool UiLexicon::is_top_right_hud(const std::vector<std::string>& texts, bool reject_blocking) const {
+    if (reject_blocking && has_top_right_hud_blocking_in_any_box(texts)) {
+        return false;
+    }
+    return find_first_top_right_hud_match(texts).has_value();
 }
 
 bool UiLexicon::is_bag_full(const std::vector<std::string>& texts) const {

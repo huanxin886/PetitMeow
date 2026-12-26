@@ -13,6 +13,7 @@
 #include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
+#include "petit/zh_text.hpp"
 #include "../task_internal.hpp"
 #include "../task_service_bundle.hpp"
 #include "recovery_hud_cues.hpp"
@@ -118,16 +119,21 @@ FrameBlockState inspect_blocking_state(detail::TaskServiceBundle& bundle, const 
                 const auto tr_res = fp.get_ocr_roi(sctx.ocr, ctx.mapper->roi("top_right_hud"));
                 if (tr_res.ok()) {
                     const auto tr_texts = perception::extract_ocr_texts(tr_res.value);
-                    if (!lexicon.contains_any(tr_texts, perception::LexiconCategory::TopRightHudBlocking)) {
-                        for (const auto& kw : lexicon.keywords(perception::LexiconCategory::TopRightHud)) {
-                            if (kw.empty() || kw == "背包") continue;
-                            for (const auto& h : tr_res.value) {
-                                if (h.text.find(kw) != std::string::npos) {
-                                    main_world_hud = true;
-                                    break;
+                    if (!lexicon.has_top_right_hud_blocking_in_any_box(tr_texts)) {
+                        auto matches_any = [&](perception::LexiconCategory cat, bool skip_bag) -> bool {
+                            for (const auto& kw : lexicon.keywords(cat)) {
+                                if (kw.empty() || (skip_bag && kw == "背包")) continue;
+                                for (const auto& h : tr_res.value) {
+                                    if (normalize_zh_ocr(h.text).find(kw) != std::string::npos) {
+                                        return true;
+                                    }
                                 }
                             }
-                            if (main_world_hud) break;
+                            return false;
+                        };
+                        if (matches_any(perception::LexiconCategory::TopRightHud, /*skip_bag=*/true) ||
+                            matches_any(perception::LexiconCategory::TopRightHudSeasonal, /*skip_bag=*/false)) {
+                            main_world_hud = true;
                         }
                     }
                 }

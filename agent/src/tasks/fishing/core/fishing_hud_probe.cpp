@@ -217,10 +217,11 @@ double hud_corner_pixel_ratio(const ImageView& frame_bgr,
 
 // 主世界顶角双图标（左上手机 + 右上背包）视觉判据：用于解耦 is_idle_hud 与 is_rod_equipped，
 // 使主世界 HUD 可见但未装备钓竿（或钓竿被半透明遮罩遮挡）时 is_idle_hud && !is_rod_equipped 可为真。
+// 统一使用 TopLeft / TopRight 锚点适配 16:9、16:10、20:9、21:9 等全分辨率比例。
 bool has_main_world_corner_hud_visual(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
-    const Rect phone_roi = detail::map_720(mapper, 42.0, 18.0, 44.0, 58.0);
-    const Rect bag_roi = detail::map_720(mapper, 1186.0, 22.0, 60.0, 54.0);
+    const Rect phone_roi = mapper.map_roi({Anchor::TopLeft, 42.0, 18.0, 44.0, 58.0});
+    const Rect bag_roi = mapper.map_roi({Anchor::TopRight, -94.0, 22.0, 60.0, 54.0});
     const double phone_warm = hud_corner_pixel_ratio(frame_bgr, phone_roi, &is_hud_corner_phone_warm_bgr);
     const double bag_warm = hud_corner_pixel_ratio(frame_bgr, bag_roi, &is_hud_corner_bag_warm_bgr);
     return phone_warm >= 0.07 && bag_warm >= 0.16;
@@ -251,7 +252,8 @@ bool TemplateHudProbe::has_tool_wheel_cream_badge(const ImageView& frame, const 
         return false;
     }
     const double scale = mapper.scale();
-    const Point base = mapper.point("tool_wheel");
+    // 使用 bottom_anchored_point 统一适配 16:10 / 4:3 等非 16:9 竖向缩放（16:9 及超宽屏保持原值）。
+    const Point base = mapper.bottom_anchored_point("tool_wheel");
     const double r_in = 18.0 * scale;
     const double r_out = 54.0 * scale;
     constexpr int kRays = 16;
@@ -283,38 +285,80 @@ bool TemplateHudProbe::has_tool_wheel_cream_badge(const ImageView& frame, const 
         const int win_med = win_vals[kRays / 2];
         const int wout_med = wout_vals[kRays / 2];
         const int wsat_med = wsat_vals[kRays / 2];
-        if (win_med >= 175 && win_med >= wout_med + 25 && wsat_med <= 55) {
-            // 防止庭院米白波点地砖及自然界浅黄石边误判为空闲态 tool_wheel 圆钮：
-            // 真实 tool_wheel 内部必有深色工具图标笔画（r<=18 内至少 10% 像素比底色暗 >=40 且 luma<=175），
-            // 且外缘米白圆环（r=30）16 射线呈均匀高亮低饱和圆环；波点地砖内部平滑无图标，石边单侧亮且饱和高。
-            const double r_rim = 30.0 * scale;
-            std::array<int, kRays> rim_vals{};
-            std::array<int, kRays> rim_sats{};
+        // 亮雪地/亮沙滩背景本身亮度 > 190 时，圆钮外侧对比差必然小于 +25：
+        // 改由更严格的低饱和奶油圆环均匀度 + 内部深色工具笔画与锐利梯度共同判定。
+        const bool bright_bg_candidate = (wout_med > 190 && win_med >= 200 && wsat_med <= 42);
+        const bool contrast_candidate = (win_med >= 175 && win_med >= wout_med + 25 && wsat_med <= 55);
+        if (!contrast_candidate && !bright_bg_candidate) {
+            continue;
+        }
+
+        // 防止庭院米白波点地砖及自然界浅黄石边误判为空闲态 tool_wheel 圆钮：
+        // 真实 tool_wheel 内部必有深色工具图标笔画，且外缘米白圆环（r=30）16 射线呈均匀高亮低饱和圆环。
+        const double r_rim = 30.0 * scale;
+        std::array<int, kRays> rim_vals{};
+        std::array<int, kRays> rim_sats{};
+        for (int i = 0; i < kRays; ++i) {
+            const double ang = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(kRays);
+            const int rx = wheel.x + static_cast<int>(std::lround(std::cos(ang) * r_rim));
+            const int ry = wheel.y + static_cast<int>(std::lround(std::sin(ang) * r_rim));
+            rim_vals[static_cast<std::size_t>(i)] = hud_luma_at(frame, rx, ry);
+            rim_sats[static_cast<std::size_t>(i)] = hud_sat_at(frame, rx, ry);
+        }
+        if (!TemplateHudProbe::is_tool_wheel_cream_rim_uniform(rim_vals, rim_sats)) {
+            continue;
+        }
+        if (!contrast_candidate) {
+            std::array<int, kRays> sorted_rim = rim_vals;
+            std::ranges::sort(sorted_rim);
+            int strict_cream_rays = 0;
             for (int i = 0; i < kRays; ++i) {
-                const double ang = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(kRays);
-                const int rx = wheel.x + static_cast<int>(std::lround(std::cos(ang) * r_rim));
-                const int ry = wheel.y + static_cast<int>(std::lround(std::sin(ang) * r_rim));
-                rim_vals[static_cast<std::size_t>(i)] = hud_luma_at(frame, rx, ry);
-                rim_sats[static_cast<std::size_t>(i)] = hud_sat_at(frame, rx, ry);
+                if (rim_vals[static_cast<std::size_t>(i)] >= 198 &&
+                    rim_sats[static_cast<std::size_t>(i)] <= 42) {
+                    ++strict_cream_rays;
+                }
             }
-            if (!TemplateHudProbe::is_tool_wheel_cream_rim_uniform(rim_vals, rim_sats)) {
+            // 亮背景分支要求圆环更致密均匀（>=14/16 且亮度跨度紧凑），排斥雪地亮暗杂纹。
+            if (strict_cream_rays < 14 || (sorted_rim[14] - sorted_rim[1]) > 38) {
                 continue;
             }
-            const int core_rad = std::max(6, static_cast<int>(std::lround(18.0 * scale)));
-            const int core_step = std::max(1, static_cast<int>(std::lround(2.0 * scale)));
-            int core_total = 0;
-            int core_dark = 0;
-            for (int py = -core_rad; py <= core_rad; py += core_step) {
-                for (int px = -core_rad; px <= core_rad; px += core_step) {
-                    if (px * px + py * py > core_rad * core_rad) continue;
-                    const int lv = hud_luma_at(frame, wheel.x + px, wheel.y + py);
-                    ++core_total;
-                    if (lv <= win_med - 40 && lv <= 175) {
-                        ++core_dark;
+        }
+
+        const int core_rad = std::max(6, static_cast<int>(std::lround(18.0 * scale)));
+        const int core_step = std::max(1, static_cast<int>(std::lround(2.0 * scale)));
+        const int dark_drop = contrast_candidate ? 40 : 45;
+        const int dark_ceil = contrast_candidate ? 175 : 170;
+        int core_total = 0;
+        int core_dark = 0;
+        int core_edges = 0;
+        for (int py = -core_rad; py <= core_rad; py += core_step) {
+            for (int px = -core_rad; px <= core_rad; px += core_step) {
+                if (px * px + py * py > core_rad * core_rad) continue;
+                const int lv = hud_luma_at(frame, wheel.x + px, wheel.y + py);
+                ++core_total;
+                if (lv <= win_med - dark_drop && lv <= dark_ceil) {
+                    ++core_dark;
+                }
+                if (!contrast_candidate) {
+                    const int lv_r = hud_luma_at(frame, wheel.x + px + core_step, wheel.y + py);
+                    const int lv_d = hud_luma_at(frame, wheel.x + px, wheel.y + py + core_step);
+                    if (std::abs(lv - lv_r) >= 35 || std::abs(lv - lv_d) >= 35) {
+                        ++core_edges;
                     }
                 }
             }
-            if (core_total > 0 && core_dark * 10 >= core_total) {
+        }
+        if (core_total <= 0) {
+            continue;
+        }
+        if (contrast_candidate) {
+            if (core_dark * 10 >= core_total) {
+                return true;
+            }
+        } else {
+            // 亮背景分支：深色图标笔画占比在 [10%, 65%] 且存在明显笔画边界梯度（>=6%），排斥纯白雪地或渐变阴影。
+            if (core_dark * 10 >= core_total && core_dark * 100 <= core_total * 65 &&
+                core_edges * 100 >= core_total * 6) {
                 return true;
             }
         }

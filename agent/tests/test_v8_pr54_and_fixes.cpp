@@ -1867,6 +1867,7 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
             switch (*page) {
                 case UiPage::PhoneMenu:
                     add("友呼", 300, 300);
+                    add("奇物商城", 200, 300);
                     add("设置", 200, 653);
                     if (offer_home) add("回家", 600, 300);
                     break;

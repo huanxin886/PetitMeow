@@ -59,8 +59,16 @@ struct SplashFrameStats {
     double center_std = 0.0;  // 中心 [20%, 80%) 区域 Rec.601 亮度标准差
     int sampled_pixels = 0;   // 实际采样像素数（空帧为 0）
 
-    [[nodiscard]] bool is_black_or_white(double ratio_threshold = 0.72) const noexcept {
-        return sampled_pixels <= 0 || white_ratio >= ratio_threshold || black_ratio >= ratio_threshold;
+    [[nodiscard]] bool is_black_or_white(double ratio_threshold = 0.84,
+                                         double max_center_std = 10.0) const noexcept {
+        if (sampled_pixels <= 0) {
+            return true;
+        }
+        // 雪地/亮沙滩高曝场景亮像素占比可达 75%~85% 但中心仍具明显景物纹理方差，
+        // 必须同时满足极高纯色占比与低纹理方差才判定为黑/白过场屏。
+        const bool uniform_white = (white_ratio >= ratio_threshold && center_std < max_center_std);
+        const bool uniform_black = (black_ratio >= ratio_threshold && center_std < max_center_std);
+        return uniform_white || uniform_black;
     }
 };
 

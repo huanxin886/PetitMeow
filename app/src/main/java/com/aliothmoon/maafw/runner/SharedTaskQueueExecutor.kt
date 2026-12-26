@@ -80,7 +80,7 @@ object SharedTaskQueueExecutor {
     const val INVALID_ID: Long = 0L
     const val WORLD_PROBE_ENTRY: String = "PetitStartGame"
     const val WORLD_PROBE_OVERRIDE_JSON: String =
-        """[{"PetitStartGame":{"custom_action_param":{"probe_only":true,"timeout_s":3.0,"hud_confirm_frames":1}}}]"""
+        """[{"PetitStartGame":{"custom_action_param":{"probe_only":true,"timeout_s":5.5,"hud_confirm_frames":1}}}]"""
 
     fun execute(
         lib: MaaFrameworkLibrary,

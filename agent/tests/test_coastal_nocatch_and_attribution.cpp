@@ -557,7 +557,7 @@ PETIT_TEST(CoastalStartupCoastSearchFailedVisitUnstuckSharedQuotaAndPrecedence) 
             const petit::Rect phone_apps = mapper.roi("phone_apps");
             if (ui_state == VisitUiState::PhoneMenu) {
                 if (rects_overlap(roi, phone_apps) || roi.w >= 400) {
-                    return {{"友呼", {200, 250, 80, 40}, 0.99}};
+                    return {{"友呼", {200, 250, 80, 40}, 0.99}, {"奇物商城", {320, 250, 96, 40}, 0.99}};
                 }
             } else if (ui_state == VisitUiState::FriendList) {
                 if (roi.w >= 400) {
@@ -569,7 +569,9 @@ PETIT_TEST(CoastalStartupCoastSearchFailedVisitUnstuckSharedQuotaAndPrecedence) 
                 }
             } else if (ui_state == VisitUiState::PhoneHome) {
                 if (rects_overlap(roi, phone_apps)) {
-                    return {{"奇物商城", {160, 200, 90, 36}, 0.99}, {"回家", {300, 480, 90, 40}, 0.99}};
+                    return {{"奇物商城", {160, 200, 90, 36}, 0.99},
+                            {"友呼", {280, 200, 70, 36}, 0.99},
+                            {"回家", {300, 480, 90, 40}, 0.99}};
                 }
                 if (roi.w >= 400) {
                     return {{"回家", {300, 480, 90, 40}, 0.99}};

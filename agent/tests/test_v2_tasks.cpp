@@ -765,7 +765,7 @@ PETIT_TEST(RedeemCodesMobileFullNavigationAndUnityBar) {
 
     ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
         if (screen == Screen::PhoneOpen && roi == mapper.roi("phone_apps")) {
-            return {{"络米足迹", {485, 236, 66, 20}, 0.98}};
+            return {{"络米足迹", {485, 236, 66, 20}, 0.98}, {"奇物商城", {220, 236, 96, 24}, 0.98}};
         }
         if (screen == Screen::SettingsCtrl && roi.x == 40 && roi.y == 15) {
             return {{"设置", {97, 20, 36, 18}, 0.98}, {"控制", {97, 45, 47, 22}, 0.98}};
@@ -6195,7 +6195,7 @@ PETIT_TEST(RedeemCodesPhoneBlankLoadingGuardPR367) {
             }
             if (phone_btn_clicks == 1 && !entered_settings && (clock.now_s() - phone_clicked_at) >= 2.2) {
                 if (roi == mapper.roi("phone_apps")) {
-                    return {{"奇物商城", {160, 200, 100, 28}, 0.99}};
+                    return {{"奇物商城", {160, 200, 100, 28}, 0.99}, {"友呼", {300, 200, 72, 28}, 0.99}};
                 }
             }
             return {};
@@ -6249,7 +6249,7 @@ PETIT_TEST(RedeemCodesPhoneBlankLoadingGuardPR367) {
                 ++phone_apps_checks;
                 if (phone_apps_checks == 1 && !open_once_passed) {
                     open_once_passed = true;
-                    return {{"奇物商城", {160, 200, 100, 28}, 0.99}};
+                    return {{"奇物商城", {160, 200, 100, 28}, 0.99}, {"友呼", {300, 200, 72, 28}, 0.99}};
                 }
             }
             return {};

@@ -431,6 +431,30 @@ void test_ui_lexicon_builtin_and_battle_pass() {
                 "HUD rejects frame when traditional '跳過' is present");
     expect_true(lex.is_top_right_hud({"背包", "关闭"}, /*reject_blocking=*/false),
                 "HUD allows bypass of blocking rejection when explicitly disabled");
+    // 3b. 逐框匹配防跨框无分隔符拼接产生伪阻挡词（如「活动开关」+「闭幕」拼出「关闭」或「返」+「回家」拼出「返回」）。
+    expect_true(lex.is_top_right_hud({"活动开关", "闭幕倒计时", "星湾"}, /*reject_blocking=*/true),
+                "HUD blocks per-box only: cross-box '开关'+'闭幕' must not form false blocking '关闭'");
+    expect_true(lex.is_top_right_hud({"返", "回家"}, /*reject_blocking=*/true),
+                "HUD blocks per-box only: cross-box '返'+'回家' must not form false blocking '返回'");
+    // 3c. 季节词与常驻核心词清晰分层：热更清空季节词后常驻核心主世界词依然全量生效。
+    {
+        UiLexicon no_season;
+        const auto rep = no_season.load_overrides_json(R"({"replace":true,"top_right_hud_seasonal":[]})");
+        expect_true(rep.ok(), "clearing seasonal HUD words succeeds");
+        expect_true(!no_season.is_top_right_hud({"沐雪季"}), "cleared seasonal word no longer matches");
+        expect_true(no_season.is_top_right_hud({"活动中心"}) &&
+                        no_season.is_top_right_hud({"络米足迹"}) &&
+                        no_season.is_top_right_hud({"星球建设"}) &&
+                        no_season.is_top_right_hud({"星海唤舟"}) &&
+                        no_season.is_top_right_hud({"街市导览"}) &&
+                        no_season.is_top_right_hud({"回家"}),
+                    "permanent core HUD words stay valid across season rotation");
+    }
+    // 3d. 工具抽屉词组收敛至 UiLexicon，繁简体自动去重计数。
+    std::string first_tool;
+    expect_true(lex.count_distinct_matches({"灑水桶", "捕蟲網", "洒水桶"}, LexiconCategory::ToolDrawerItems, &first_tool) == 2u &&
+                    !first_tool.empty(),
+                "ToolDrawerItems counts distinct normalized traditional/simplified tools");
 
     // 4. 背包满 / 工具耐久损坏 / 无鱼饵（含砍树独有词 "行囊已满"）。
     expect_true(lex.is_bag_full({"背包已满"}), "bag full matches 背包已满");

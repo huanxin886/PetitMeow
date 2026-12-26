@@ -11,6 +11,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/image.hpp"
+#include "petit/json_lite.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
@@ -1696,7 +1697,7 @@ PETIT_TEST(LiveDiagSubappExitClosesPhoneAcrossTransition) {
                 return {{"飞件箱", {40, 30, 80, 30}, 0.99}};
             }
             if (screen == Screen::PhoneOpen && roi == mapper.roi("phone_apps")) {
-                return {{"络米足迹", {485, 236, 66, 20}, 0.98}};
+                return {{"络米足迹", {485, 236, 66, 20}, 0.98}, {"奇物商城", {220, 236, 96, 24}, 0.98}};
             }
             if (screen == Screen::WorldHud && roi == mapper.roi("top_right_hud")) {
                 return {{"活动中心", {1120, 24, 90, 26}, 0.99}};
@@ -1762,7 +1763,7 @@ PETIT_TEST(LiveDiagSubappExitClosesPhoneAcrossTransition) {
                 return {{"背包", {1160, 24, 60, 26}, 0.99}};
             }
             if ((screen == Screen::PhoneOpen || screen == Screen::PhoneAfter) && roi == mapper.roi("phone_apps")) {
-                return {{"活动中心", {320, 260, 90, 26}, 0.99}};
+                return {{"活动中心", {320, 260, 90, 26}, 0.99}, {"奇物商城", {180, 260, 96, 26}, 0.99}};
             }
             if (screen == Screen::Events && roi.x < 100 && roi.y < 100) {
                 return {{"活动中心", {40, 30, 100, 30}, 0.99}};
@@ -1814,7 +1815,7 @@ PETIT_TEST(LiveDiagSubappExitClosesPhoneAcrossTransition) {
                 return {{"万象收藏", {40, 25, 110, 30}, 0.99}};
             }
             if (screen == Screen::PhoneOpen && roi == mapper.roi("phone_apps")) {
-                return {{"万象收藏", {320, 260, 90, 26}, 0.99}};
+                return {{"万象收藏", {320, 260, 90, 26}, 0.99}, {"奇物商城", {180, 260, 96, 26}, 0.99}};
             }
             if (screen == Screen::WorldHud && roi == mapper.roi("top_right_hud")) {
                 return {{"活动中心", {1120, 24, 90, 26}, 0.99}};
@@ -1880,7 +1881,7 @@ PETIT_TEST(LiveDiagSubappExitClosesPhoneAcrossTransition) {
         });
         LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             if ((screen == Screen::PhoneOpen || screen == Screen::PhoneAfter) && roi == mapper.roi("phone_apps")) {
-                return {{"络米足迹", {485, 236, 66, 20}, 0.98}};
+                return {{"络米足迹", {485, 236, 66, 20}, 0.98}, {"奇物商城", {220, 236, 96, 24}, 0.98}};
             }
             if (screen == Screen::SettingsAccount) {
                 if (roi.x == 40 && roi.y == 15) return {{"设置", {97, 20, 36, 18}, 0.98}, {"账号", {97, 45, 47, 22}, 0.98}};
@@ -2003,7 +2004,9 @@ PETIT_TEST(LiveDiagEncyclopediaWaitsDeskAfterSubpageAndTransition) {
             } else if (screen == Screen::BioPage) {
                 if (roi.x == 70 && roi.y == 15 && roi.w == 220) return {{"生物", {90, 25, 60, 30}, 0.99}};
             } else if (screen == Screen::PhoneOpen) {
-                if (roi == mapper.roi("phone_apps")) return {{"万象收藏", {320, 260, 90, 26}, 0.99}};
+                if (roi == mapper.roi("phone_apps")) {
+                    return {{"万象收藏", {320, 260, 90, 26}, 0.99}, {"奇物商城", {180, 260, 96, 26}, 0.99}};
+                }
             } else if (screen == Screen::WorldHud) {
                 if (roi == mapper.roi("top_right_hud")) return {{"活动中心", {1120, 24, 90, 26}, 0.99}};
             }
@@ -2076,7 +2079,7 @@ PETIT_TEST(LiveDiagEncyclopediaWaitsDeskAfterSubpageAndTransition) {
         });
         LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             if (screen == Screen::PhoneOpen && roi == mapper.roi("phone_apps")) {
-                return {{"万象收藏", {320, 260, 90, 26}, 0.99}};
+                return {{"万象收藏", {320, 260, 90, 26}, 0.99}, {"奇物商城", {180, 260, 96, 26}, 0.99}};
             }
             if (screen == Screen::MainDesk && roi.x == 20 && roi.y == 15 && roi.w == 220) {
                 return {{"万象收藏", {40, 25, 110, 30}, 0.99}};
@@ -2512,6 +2515,324 @@ PETIT_TEST(LiveDiagAutoDialogueBroadcastAndTransientQuoteGuard) {
         const auto res = petit::run_auto_dialogue(ctx, cfg);
         EXPECT_EQ(res.reason, petit::DialogueStopReason::Completed);
         EXPECT_EQ(res.taps, 3);
+    }
+}
+
+// ============================================================================
+// 提交 1 Shift-Left 全场景回归：主世界 HUD 多信号检测与跨机型适配
+// 覆盖：雪地高曝+亮背景工具轮、浅色地面暖奶油不误拦、单帧共享 FramePerception 消重、
+//       WORLD_NOT_READY 诊断透传、好友星球顶中「回家」与屋内左侧追踪栏、单 App 词不误判手机、
+//       20:9/16:10 跨机型锚点、reward_guard_tripped 随场景切换自动复位、全负例 100% 拦截。
+// ============================================================================
+PETIT_TEST(FixHudMultiSignalSnowLightGroundAndFriendWorld) {
+    auto make_probe_cfg = []() {
+        petit::StartGameConfig cfg{};
+        cfg.probe_only = true;
+        cfg.timeout_s = 0.6;
+        cfg.poll_interval_s = 0.1;
+        cfg.hud_confirm_frames = 1;
+        return cfg;
+    };
+
+    auto paint_corner_icons = [](petit::Image& img, const petit::CoordMapper& mapper) {
+        const petit::Rect phone_roi = mapper.map_roi({petit::Anchor::TopLeft, 42.0, 18.0, 44.0, 58.0});
+        const petit::Rect bag_roi = mapper.map_roi({petit::Anchor::TopRight, -94.0, 22.0, 60.0, 54.0});
+        img.fill_rect_bgr(phone_roi, 80, 180, 220);
+        img.fill_rect_bgr(bag_roi, 60, 150, 210);
+    };
+
+    auto paint_tool_wheel_badge = [](petit::Image& img, const petit::CoordMapper& mapper) {
+        const petit::Point wheel = mapper.bottom_anchored_point("tool_wheel");
+        const double s = mapper.scale();
+        const int r_out = static_cast<int>(std::lround(34.0 * s));
+        const int r_core = static_cast<int>(std::lround(12.0 * s));
+        for (int dy = -r_out - 2; dy <= r_out + 2; ++dy) {
+            for (int dx = -r_out - 2; dx <= r_out + 2; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 > r_out * r_out) continue;
+                const int px = wheel.x + dx;
+                const int py = wheel.y + dy;
+                if (px < 0 || py < 0 || px >= img.width() || py >= img.height()) continue;
+                if (d2 <= r_core * r_core) {
+                    img.set_bgr(px, py, 58, 68, 86);
+                } else {
+                    img.set_bgr(px, py, 222, 236, 240);
+                }
+            }
+        }
+    };
+
+    auto make_textured_snow_world = [&](int w, int h, const petit::CoordMapper& mapper, bool with_wheel) {
+        petit::Image img(w, h, 3);
+        img.fill_bgr(244, 246, 248); // >78% 高曝雪白背景
+        // 中心树影/角色轮廓形成真实纹理方差，绝非空白过场
+        for (int y = h / 4; y < (h * 3) / 4; ++y) {
+            for (int x = w / 4; x < (w * 3) / 4; ++x) {
+                if (((x / 24) + (y / 24)) % 4 == 0) {
+                    img.set_bgr(x, y, 72, 108, 92);
+                }
+            }
+        }
+        paint_corner_icons(img, mapper);
+        if (with_wheel) {
+            paint_tool_wheel_badge(img, mapper);
+        }
+        return img;
+    };
+
+    // 1. 雪地高曝有纹理 + 亮背景工具轮：既不被误判 BlankSplash，又能在 16:9 / 20:9 / 16:10 下通过工具轮与主世界探针。
+    for (const auto [w, h] : std::vector<std::pair<int, int>>{{1280, 720}, {1600, 720}, {1152, 720}}) {
+        petit::CoordMapper mapper(w, h);
+        const petit::Image snow_with_wheel = make_textured_snow_world(w, h, mapper, /*with_wheel=*/true);
+        const petit::Image snow_no_wheel = make_textured_snow_world(w, h, mapper, /*with_wheel=*/false);
+        EXPECT_TRUE(petit::TemplateHudProbe::has_tool_wheel_cream_badge(snow_with_wheel.view(), mapper));
+        EXPECT_FALSE(petit::TemplateHudProbe::has_tool_wheel_cream_badge(snow_no_wheel.view(), mapper));
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([&](int) { return petit::Result<petit::Image>::success(snow_with_wheel); });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto cls = petit::detail::classify_world_ready_probe_frame(ctx, snow_with_wheel.view());
+        EXPECT_EQ(cls.verdict, petit::detail::WorldProbeVerdict::ReadyIconHud);
+        const auto res = petit::probe_world_ready(ctx, make_probe_cfg());
+        EXPECT_TRUE(res.success && res.world_ready);
+        EXPECT_EQ(touch_be.click_calls, 0);
+    }
+
+    // 2. 浅色地面暖奶油（无高置信对话模板）+ 主世界强正例（活动中心）绝不误判 dialogue_overlay；
+    //    同时验证单帧共享 FramePerception：top_right_hud 与 phone_apps 同帧各自至多 OCR 1 次！
+    {
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image light_ground = make_solid_frame(110, 145, 120);
+        // 底部铺暖奶油模拟浅色地砖/沙滩触发 raw has_cream_bubble
+        light_ground.fill_rect_bgr({350, 528, 580, 168}, 212, 234, 236);
+        light_ground.fill_rect_bgr({420, 575, 160, 14}, 60, 75, 95);
+
+        int phone_apps_ocr_calls = 0;
+        int top_right_ocr_calls = 0;
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("phone_apps")) {
+                ++phone_apps_ocr_calls;
+                // 任务追踪单 App 词绝不误判为手机菜单
+                return {{"完成1次星订单", {130, 180, 150, 28}, 0.98}};
+            }
+            if (roi == mapper.roi("top_right_hud")) {
+                ++top_right_ocr_calls;
+                return {{"活动中心", {1020, 20, 88, 28}, 0.99}};
+            }
+            return {};
+        });
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto cls = petit::detail::classify_world_ready_probe_frame(ctx, light_ground.view());
+        EXPECT_EQ(cls.verdict, petit::detail::WorldProbeVerdict::ReadyOcrHud);
+        EXPECT_EQ(phone_apps_ocr_calls, 1);
+        EXPECT_EQ(top_right_ocr_calls, 1);
+    }
+
+    // 3. 好友星球顶中「回家」正例 + 屋内左侧追踪栏正例（无任何季节词、top_right_hud 为空时均稳定放行）。
+    {
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image indoor_world = make_textured_snow_world(1280, 720, mapper, /*with_wheel=*/false);
+        const petit::Rect top_home_roi = mapper.map_roi({petit::Anchor::TopCenter, -90.0, 10.0, 240.0, 95.0});
+
+        // 3a. 好友星球顶中「回家」
+        {
+            LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi == top_home_roi) return {{"回家", {705, 68, 48, 24}, 0.99}};
+                return {};
+            });
+            HookClock clock;
+            petit::TaskContext ctx{};
+            ctx.ocr = &ocr;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            const auto cls = petit::detail::classify_world_ready_probe_frame(ctx, indoor_world.view());
+            EXPECT_EQ(cls.verdict, petit::detail::WorldProbeVerdict::ReadyOcrHud);
+            EXPECT_TRUE(cls.detail.find("回家") != std::string::npos);
+        }
+
+        // 3b. 屋内左侧常驻备忘/追踪栏（「暂无追踪」/「查看备忘」）+ 顶角双图标
+        {
+            LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi == mapper.roi("phone_apps")) {
+                    return {{"暂无追踪", {102, 168, 96, 28}, 0.99}, {"查看备忘", {102, 208, 96, 28}, 0.99}};
+                }
+                return {};
+            });
+            HookClock clock;
+            petit::TaskContext ctx{};
+            ctx.ocr = &ocr;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            const auto cls = petit::detail::classify_world_ready_probe_frame(ctx, indoor_world.view());
+            EXPECT_EQ(cls.verdict, petit::detail::WorldProbeVerdict::ReadyOcrHud);
+            EXPECT_TRUE(cls.detail.find("左侧追踪栏") != std::string::npos);
+        }
+    }
+
+    // 4. WORLD_NOT_READY 诊断透传（含 JSON lastProbeDetail）+ 负例 100% 拦截（手机双词 / 纯白屏 / 右上覆盖词）。
+    {
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image world = make_textured_snow_world(1280, 720, mapper, /*with_wheel=*/true);
+
+        // 4a. 手机双词阻断并透传 blocker:phone_menu
+        {
+            HookClock clock;
+            HookTouch touch_be(&clock);
+            petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            ScriptResultFrames frames([&](int) { return petit::Result<petit::Image>::success(world); });
+            LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi == mapper.roi("phone_apps")) {
+                    return {{"奇物商城", {200, 220, 96, 28}, 0.99}, {"万象收藏", {340, 220, 96, 28}, 0.99}};
+                }
+                if (roi == mapper.roi("top_right_hud")) {
+                    return {{"活动中心", {1020, 20, 88, 28}, 0.99}};
+                }
+                return {};
+            });
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.ocr = &ocr;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+
+            const auto res = petit::probe_world_ready(ctx, make_probe_cfg());
+            EXPECT_FALSE(res.success);
+            EXPECT_EQ(res.error_code, std::string("WORLD_NOT_READY"));
+            EXPECT_EQ(res.last_probe_detail, std::string("blocker:phone_menu"));
+            EXPECT_TRUE(res.message.find("blocker:phone_menu") != std::string::npos);
+            EXPECT_EQ(touch_be.click_calls, 0);
+
+            petit::ActiveTaskContext atc{};
+            atc.execution_id = "e1";
+            atc.task_instance_id = "t1";
+            const std::string json_str = petit::format_start_game_result_json(res, atc, "PetitStartGame");
+            const auto parsed = petit::parse_json(json_str);
+            EXPECT_TRUE(parsed.ok());
+            const auto* lp = parsed.value.find("lastProbeDetail");
+            EXPECT_TRUE(lp != nullptr && lp->is_string() && lp->as_string() == "blocker:phone_menu");
+        }
+
+        // 4b. 纯白均匀过场屏（center_std < 10）严格拦截并透传 blank:white_splash
+        {
+            HookClock clock;
+            HookTouch touch_be(&clock);
+            petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            const petit::Image pure_white = make_solid_frame(248, 248, 248);
+            ScriptResultFrames frames([&](int) { return petit::Result<petit::Image>::success(pure_white); });
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+
+            const auto res = petit::probe_world_ready(ctx, make_probe_cfg());
+            EXPECT_FALSE(res.success);
+            EXPECT_EQ(res.last_probe_detail, std::string("blank:white_splash"));
+            EXPECT_EQ(touch_be.click_calls, 0);
+        }
+
+        // 4c. 右上角含覆盖阻挡词「关闭」时，即使有工具轮与顶角图标也绝不误放行
+        {
+            HookClock clock;
+            petit::TaskContext ctx{};
+            LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi == mapper.roi("top_right_hud")) {
+                    return {{"背包", {1110, 20, 60, 26}, 0.99}, {"关闭", {1190, 20, 56, 26}, 0.99}};
+                }
+                return {};
+            });
+            ctx.ocr = &ocr;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            const auto cls = petit::detail::classify_world_ready_probe_frame(ctx, world.view());
+            EXPECT_EQ(cls.verdict, petit::detail::WorldProbeVerdict::NotReady);
+            EXPECT_EQ(cls.detail, std::string("top_right_hud_blocked"));
+        }
+    }
+
+    // 5. run_start_game 的 bcast_guard.reward_guard_tripped 随画面指纹显著切换自动复位：
+    //    阶段 0 付费禁词触发锁存零点击 -> 阶段 1 画面显著切换为安全领奖弹窗 -> 自动复位并点击关闭 -> 阶段 2 进入主世界。
+    {
+        petit::CoordMapper mapper(1280, 720);
+        const petit::Image paid_frame = make_solid_frame(25, 30, 45);
+        const petit::Image safe_reward_frame = make_solid_frame(195, 185, 165);
+        const petit::Image ready_world_frame = make_textured_snow_world(1280, 720, mapper, /*with_wheel=*/true);
+
+        int phase = 0; // 0: 付费风险弹窗(2帧) -> 1: 安全领奖弹窗 -> 2: 主世界 HUD
+        int phase0_captures = 0;
+        int safe_reward_clicks = 0;
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int, int) {
+            if (phase == 1) {
+                ++safe_reward_clicks;
+                phase = 2;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([&](int) {
+            if (phase == 0) {
+                if (++phase0_captures >= 3) phase = 1;
+                return petit::Result<petit::Image>::success(paid_frame.clone());
+            }
+            if (phase == 1) {
+                return petit::Result<petit::Image>::success(safe_reward_frame.clone());
+            }
+            return petit::Result<petit::Image>::success(ready_world_frame.clone());
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (phase == 0) {
+                if (roi == mapper.roi("center_dialog")) {
+                    return {{"购买礼包 ¥68", {480, 300, 180, 34}, 0.99}};
+                }
+                if (roi == mapper.roi("top_right_hud")) {
+                    return {{"活动中心", {1020, 20, 88, 28}, 0.99}};
+                }
+            } else if (phase == 1) {
+                if (roi == mapper.roi("blocking_prompt") || roi == mapper.roi("reward_prompt")) {
+                    return {{"点击空白处继续", {500, 620, 200, 32}, 0.99}};
+                }
+                if (roi == mapper.roi("top_right_hud")) {
+                    return {{"活动中心", {1020, 20, 88, 28}, 0.99}};
+                }
+            } else if (phase == 2) {
+                if (roi == mapper.roi("top_right_hud")) {
+                    return {{"活动中心", {1020, 20, 88, 28}, 0.99}};
+                }
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 20.0;
+        cfg.poll_interval_s = 0.2;
+        cfg.hud_confirm_frames = 2;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_TRUE(res.success && res.world_ready);
+        EXPECT_EQ(safe_reward_clicks, 1);
+        EXPECT_TRUE(res.popups_dismissed >= 1);
     }
 }
 

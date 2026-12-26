@@ -129,6 +129,7 @@ bool is_danger_choice_text(std::string_view raw) {
     }
     const auto& lexicon = perception::default_ui_lexicon();
     if (lexicon.contains_any(c, perception::LexiconCategory::TopRightHud) ||
+        lexicon.contains_any(c, perception::LexiconCategory::TopRightHudSeasonal) ||
         lexicon.contains_any(c, perception::LexiconCategory::BlockingOverlayForbid) ||
         lexicon.contains_any(c, perception::LexiconCategory::BlockingExitForbid)) {
         return true;
@@ -428,9 +429,10 @@ std::optional<Point> find_corner_skip_button(TaskContext& ctx, const ImageView& 
     if (!ctx.ocr || !ctx.mapper || fv.empty() || ctx.should_stop()) {
         return std::nullopt;
     }
+    // 使用 BottomRight / TopRight 锚定兼容非 16:9 超宽与窄屏设备（1280x720 下与原坐标完全一致）。
     const std::array<Rect, 2> rois = {{
-        detail::map_720(*ctx.mapper, 1060.0, 610.0, 210.0, 95.0).clamped(fv.width(), fv.height()),
-        detail::map_720(*ctx.mapper, 1080.0, 15.0, 190.0, 85.0).clamped(fv.width(), fv.height()),
+        ctx.mapper->map_roi({Anchor::BottomRight, -220.0, -110.0, 210.0, 95.0}).clamped(fv.width(), fv.height()),
+        ctx.mapper->map_roi({Anchor::TopRight, -200.0, 15.0, 190.0, 85.0}).clamped(fv.width(), fv.height()),
     }};
     for (const Rect& roi : rois) {
         if (roi.empty()) continue;

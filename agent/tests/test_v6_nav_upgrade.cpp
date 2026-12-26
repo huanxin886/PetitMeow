@@ -1103,7 +1103,10 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
                 return {};
             }
             if (clicked_phone && roi == mapper.roi("phone_apps")) {
-                std::vector<petit::OcrHit> hits = {{"友呼", {180, 180, 60, 40}, 0.99}};
+                std::vector<petit::OcrHit> hits = {
+                    {"友呼", {180, 180, 60, 40}, 0.99},
+                    {"奇物商城", {280, 180, 96, 40}, 0.99},
+                };
                 if (tb.scroll_drags == 2) {
                     hits.push_back({"地图", {276, 385, 60, 40}, 0.99});
                 }

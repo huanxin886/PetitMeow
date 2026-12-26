@@ -1,8 +1,11 @@
 package com.aliothmoon.maafw.runner
 
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Surface
 import android.view.WindowInsets
 import android.view.WindowManager
 import com.aliothmoon.maafw.domain.RemoteBackend
@@ -354,8 +357,9 @@ object PetitAgentEnv {
     /**
      * 将当前窗口的挖孔安全区规范化到横屏游戏坐标系：
      * - 窗口已为横屏（`boundsWidth >= boundsHeight`）：保留原始四边；
-     * - 竖屏 App 启动横屏游戏（`boundsWidth < boundsHeight`）：按标准横屏（逆时针 90°）映射四边，
-     *   避免将竖屏顶部挖孔误作横屏 `top` 压缩 `safe_rect.h` 与 `scale`。
+     * - 竖屏 App 启动横屏游戏（`boundsWidth < boundsHeight`）：按 [displayRotation] 区分方向，
+     *   标准横屏（`ROTATION_90` / 默认）将竖屏顶部挖孔映射到横屏 `left`，
+     *   反向横屏（`ROTATION_270`）将竖屏顶部挖孔映射到横屏 `right`，避免左右挖孔颠倒。
      */
     internal fun normalizeCutoutForLandscape(
         rawLeft: Int,
@@ -364,6 +368,7 @@ object PetitAgentEnv {
         rawBottom: Int,
         boundsWidth: Int,
         boundsHeight: Int,
+        displayRotation: Int = Surface.ROTATION_90,
     ): SafeInsets {
         val l = rawLeft.coerceAtLeast(0)
         val t = rawTop.coerceAtLeast(0)
@@ -371,13 +376,23 @@ object PetitAgentEnv {
         val b = rawBottom.coerceAtLeast(0)
         val shortSide = minOf(boundsWidth, boundsHeight).coerceAtLeast(0)
         return if (boundsWidth in 1..<boundsHeight) {
-            SafeInsets(
-                left = t,
-                top = r,
-                right = b,
-                bottom = l,
-                refShortSide = shortSide,
-            )
+            if (displayRotation == Surface.ROTATION_270) {
+                SafeInsets(
+                    left = b,
+                    top = l,
+                    right = t,
+                    bottom = r,
+                    refShortSide = shortSide,
+                )
+            } else {
+                SafeInsets(
+                    left = t,
+                    top = r,
+                    right = b,
+                    bottom = l,
+                    refShortSide = shortSide,
+                )
+            }
         } else {
             SafeInsets(
                 left = l,
@@ -387,6 +402,22 @@ object PetitAgentEnv {
                 refShortSide = shortSide,
             )
         }
+    }
+
+    /**
+     * 读取默认主屏当前旋转角；优先通过 DisplayManager（避免 ApplicationContext 在 API 30+ 调 context.display 抛异常），
+     * 不可用时回退 WindowManager.defaultDisplay 与 `Surface.ROTATION_90`。
+     */
+    private fun readDisplayRotation(context: Context, wm: WindowManager): Int {
+        val fromDm = runCatching {
+            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+        }.getOrNull()
+        if (fromDm != null) return fromDm
+        return runCatching {
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay?.rotation
+        }.getOrNull() ?: Surface.ROTATION_90
     }
 
     /**
@@ -401,10 +432,12 @@ object PetitAgentEnv {
         return runCatching {
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val metrics = wm.currentWindowMetrics
+            val displayRotation = readDisplayRotation(context, wm)
             extractForegroundCutoutInsets(
                 windowInsets = metrics.windowInsets,
                 boundsWidth = metrics.bounds.width(),
                 boundsHeight = metrics.bounds.height(),
+                displayRotation = displayRotation,
             )
         }.getOrDefault(SafeInsets.ZERO)
     }
@@ -413,6 +446,7 @@ object PetitAgentEnv {
         windowInsets: WindowInsets,
         boundsWidth: Int,
         boundsHeight: Int,
+        displayRotation: Int = Surface.ROTATION_90,
     ): SafeInsets {
         val cutoutInsets = windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout())
         val cutout = windowInsets.displayCutout
@@ -427,6 +461,7 @@ object PetitAgentEnv {
             rawBottom = bottom,
             boundsWidth = boundsWidth,
             boundsHeight = boundsHeight,
+            displayRotation = displayRotation,
         )
     }
 

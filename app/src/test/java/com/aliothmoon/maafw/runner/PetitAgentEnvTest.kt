@@ -5,6 +5,7 @@ import android.content.res.Resources
 import android.graphics.Insets
 import android.util.DisplayMetrics
 import android.view.DisplayCutout
+import android.view.Surface
 import android.view.WindowInsets
 import com.aliothmoon.maafw.domain.AgentDefinition
 import com.aliothmoon.maafw.domain.ControllerDefinition
@@ -382,6 +383,46 @@ class PetitAgentEnvTest {
         assertEquals("cpu", cpuEnv[PetitAgentEnv.KEY_INFERENCE_EP])
         assertEquals("1", cpuEnv[PetitAgentEnv.KEY_CPU_AFFINITY])
         assertEquals("1", cpuEnv[PetitAgentEnv.KEY_NCNN_FP16])
+    }
+
+    @Test
+    fun `竖屏读取顶部挖孔时区分ROTATION_90左侧与ROTATION_270反转横屏右侧安全区`() {
+        val rot90 = PetitAgentEnv.normalizeCutoutForLandscape(
+            rawLeft = 12,
+            rawTop = 110,
+            rawRight = 0,
+            rawBottom = 24,
+            boundsWidth = 1264,
+            boundsHeight = 2780,
+            displayRotation = Surface.ROTATION_90,
+        )
+        assertEquals(
+            PetitAgentEnv.SafeInsets(left = 110, top = 0, right = 24, bottom = 12, refShortSide = 1264),
+            rot90,
+        )
+
+        val rot270 = PetitAgentEnv.normalizeCutoutForLandscape(
+            rawLeft = 12,
+            rawTop = 110,
+            rawRight = 0,
+            rawBottom = 24,
+            boundsWidth = 1264,
+            boundsHeight = 2780,
+            displayRotation = Surface.ROTATION_270,
+        )
+        assertEquals(
+            PetitAgentEnv.SafeInsets(left = 24, top = 12, right = 110, bottom = 0, refShortSide = 1264),
+            rot270,
+        )
+        assertEquals("24,12,110,0", rot270.format())
+    }
+
+    @Test
+    fun `实景主世界探针超时已放宽至5_5秒以兼容低端机冷启OCR`() {
+        assertEquals(
+            """[{"PetitStartGame":{"custom_action_param":{"probe_only":true,"timeout_s":5.5,"hud_confirm_frames":1}}}]""",
+            SharedTaskQueueExecutor.WORLD_PROBE_OVERRIDE_JSON,
+        )
     }
 
     @Test

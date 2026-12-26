@@ -25,6 +25,7 @@
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 #include "petit/runtime_shot.hpp"
 #include "petit/services/dialogue_service.hpp"
 #include "petit/services/guard_policy.hpp"
@@ -156,8 +157,24 @@ inline std::vector<OcrHit> ocr_roi(TaskContext& ctx,
                                    const Rect& roi,
                                    const OcrOptions& options) {
     if (ctx.ocr == nullptr || frame.empty() || roi.empty() || ctx.should_stop()) return {};
+    // 若当前调用链已挂载同帧 ScopedFramePerception，优先复用单帧 ROI OCR 缓存避免重复识别。
+    perception::FramePerception* scoped_fp =
+        perception::onnx::ScopedFramePerception::matches_frame(frame)
+            ? perception::onnx::ScopedFramePerception::current()
+            : nullptr;
+    if (scoped_fp != nullptr) {
+        if (const auto* cached = scoped_fp->try_hit_ocr_roi_cache(roi, /*tolerance_px=*/0, options);
+            cached != nullptr) {
+            return *cached;
+        }
+    }
     const auto res = perception::ocr_roi(ctx.ocr, frame, roi, options);
-    if (res.ok()) return res.value;
+    if (res.ok()) {
+        if (scoped_fp != nullptr) {
+            scoped_fp->record_external_ocr_roi_result(roi, res.value, options);
+        }
+        return res.value;
+    }
     // 兼容既有离线小图单测（如 320x224 切片配合 1280x720 mapper）：钳位越界时沿用原 L3 透传契约。
     const Rect clamped = roi.clamped(frame.width(), frame.height());
     return clamped.empty() ? ctx.ocr->recognize(frame, clamped, options) : std::vector<OcrHit>{};

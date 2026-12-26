@@ -26,8 +26,10 @@ enum class LexiconCategory : std::uint8_t {
     BattlePassPayForbid,        // 严格的付费/开通/解锁/进阶/充值禁点黑名单
 
     // 主世界右上角 HUD 与覆盖排除词
-    TopRightHud,                // 主世界右上角 HUD 词表（合并原 3 份分散定义）
-    TopRightHudBlocking,        // 右上角覆盖态排除词（关闭/退出/返回/跳过）
+    TopRightHud,                // 主世界右上角常驻核心 HUD 词表（跨季节稳定）
+    TopRightHudSeasonal,        // 主世界右上角季节限定活动词表（换季热更独立隔离）
+    TopRightHudBlocking,        // 右上角覆盖态排除词（关闭/退出/返回/跳过/图鉴筛选）
+    ToolDrawerItems,            // 主世界右侧工具栏抽屉专属条目词表
 
     // 停机/状态提示词表（背包满、工具耐久损坏、无鱼饵、体力、抛竿/断线、过食）
     BagFull,                    // 背包满（含砍树独有词 "行囊已满"）
@@ -123,9 +125,19 @@ public:
     [[nodiscard]] BattlePassVerdict evaluate_battle_pass(const std::vector<std::string>& texts) const;
     [[nodiscard]] bool is_battle_pass_button_safe(std::string_view button_text) const;
 
-    // 主世界右上角 HUD 判定（reject_blocking=true 时命中「关闭/退出/返回/跳过」直接否决）。
+    // 主世界右上角 HUD 判定（reject_blocking=true 时按单框逐框拦截覆盖排除词，避免跨框无分隔符拼出伪词）。
     [[nodiscard]] bool is_top_right_hud(const std::vector<std::string>& texts,
                                         bool reject_blocking = true) const;
+    // 返回主世界右上角 HUD 首个命中词（优先常驻核心词，其次季节限定词；逐框匹配）。
+    [[nodiscard]] std::optional<std::string_view> find_first_top_right_hud_match(
+        const std::vector<std::string>& texts) const;
+    // 统计 texts 中命中的不同词条数量（逐框按词条去重，可选返回首个命中词条）。
+    [[nodiscard]] std::size_t count_distinct_matches(const std::vector<std::string>& texts,
+                                                     LexiconCategory category,
+                                                     std::string* out_first_match = nullptr) const;
+    // 判断单个 OCR 框文本是否包含主世界右上角覆盖排除词。
+    [[nodiscard]] bool has_top_right_hud_blocking_in_any_box(
+        const std::vector<std::string>& texts) const;
 
     // 背包满 / 工具耐久损坏 / 无鱼饵停机判定。
     [[nodiscard]] bool is_bag_full(const std::vector<std::string>& texts) const;

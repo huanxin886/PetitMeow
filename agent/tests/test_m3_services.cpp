@@ -608,6 +608,36 @@ void test_phone_menu_and_reward_owned_recovery() {
         expect_true(apps_ocr_calls == 1 && hud_ocr_calls == 1, "HUD and phone_apps OCR each called once per frame");
     }
 
+    // 7a-2. 无高置信模板时禁止仅凭 1 个 App 词（含追踪长句或同词重复）误判手机菜单；>=2 个不同短标签 App 词才确认展开。
+    {
+        ServiceContext ctx{};
+        ctx.mapper = &mapper;
+        const Rect apps_roi = mapper.roi("phone_apps");
+        std::vector<OcrHit> scripted_hits;
+        ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
+            return (roi == apps_roi) ? scripted_hits : std::vector<OcrHit>{};
+        };
+
+        auto check_open = [&](std::uint64_t fid, std::vector<OcrHit> hits) {
+            scripted_hits = std::move(hits);
+            perception::FramePerception fp;
+            fp.reset_for_frame(frame.view(), fid);
+            return PhoneMenuService::is_phone_menu_open(ctx, fp);
+        };
+        expect_true(!check_open(81, {make_hit("星订单", 220, 220, 90, 30)}),
+                    "single app keyword '星订单' must not trigger phone menu");
+        expect_true(!check_open(82, {make_hit("穿搭", 220, 220, 70, 30)}),
+                    "single app keyword '穿搭' must not trigger phone menu");
+        expect_true(!check_open(83, {make_hit("活动中心", 220, 220, 100, 30)}),
+                    "single app keyword '活动中心' must not trigger phone menu");
+        expect_true(!check_open(84, {make_hit("星订单", 200, 200, 90, 30), make_hit("星订单", 320, 200, 90, 30)}),
+                    "duplicate identical app word counts as 1 distinct app and stays false");
+        expect_true(!check_open(85, {make_hit("完成1次星订单并前往活动中心", 180, 200, 280, 30)}),
+                    "long quest sentence containing multiple app names is rejected");
+        expect_true(check_open(86, {make_hit("星订单", 200, 220, 90, 30), make_hit("穿搭", 340, 220, 70, 30)}),
+                    "two distinct short app labels confirm phone menu open");
+    }
+
     // 7b. 手机打开 -> 关闭 -> 子 App 退回主世界完整链路。
     {
         enum class Screen { MainWorld, SubApp, PhoneMenu };
@@ -620,7 +650,9 @@ void test_phone_menu_and_reward_owned_recovery() {
         const Rect apps_roi = mapper.roi("phone_apps");
         const Rect tr_roi = mapper.roi("top_right_hud");
         ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
-            if (screen == Screen::PhoneMenu && roi == apps_roi) return {make_hit("奇物商城", 220, 240, 110, 32)};
+            if (screen == Screen::PhoneMenu && roi == apps_roi) {
+                return {make_hit("奇物商城", 220, 240, 110, 32), make_hit("友呼", 360, 240, 80, 32)};
+            }
             if (screen == Screen::MainWorld && roi == tr_roi) return {make_hit("星海唤舟", 920, 40, 100, 32)};
             return {};
         };
@@ -702,7 +734,9 @@ void test_phone_menu_and_reward_owned_recovery() {
             ctx.clock = clk.make_clock();
             ctx.capture_frame = [&]() { return Result<Image>::success(make_blank_frame()); };
             ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
-                if (is_open && roi == apps_roi) return {make_hit("奇物商城", 220, 240, 110, 32)};
+                if (is_open && roi == apps_roi) {
+                    return {make_hit("奇物商城", 220, 240, 110, 32), make_hit("友呼", 360, 240, 80, 32)};
+                }
                 if (!is_open && roi == tr_roi) return {make_hit("星海唤舟", 920, 40, 100, 32)};
                 return {};
             };
@@ -724,7 +758,9 @@ void test_phone_menu_and_reward_owned_recovery() {
             ctx.clock = clk.make_clock();
             ctx.capture_frame = [&]() { return Result<Image>::success(make_blank_frame()); };
             ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
-                if (is_open && roi == apps_roi) return {make_hit("奇物商城", 220, 240, 110, 32)};
+                if (is_open && roi == apps_roi) {
+                    return {make_hit("奇物商城", 220, 240, 110, 32), make_hit("友呼", 360, 240, 80, 32)};
+                }
                 if (!is_open && roi == tr_roi) return {make_hit("星海唤舟", 920, 40, 100, 32)};
                 return {};
             };
@@ -748,7 +784,9 @@ void test_phone_menu_and_reward_owned_recovery() {
         const Rect apps_roi = mapper.roi("phone_apps");
         const Rect tr_roi = mapper.roi("top_right_hud");
         ctx.ocr.recognize_fn = [&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
-            if (screen == Screen::PhoneMenu && roi == apps_roi) return {make_hit("奇物商城", 220, 240, 110, 32)};
+            if (screen == Screen::PhoneMenu && roi == apps_roi) {
+                return {make_hit("奇物商城", 220, 240, 110, 32), make_hit("友呼", 360, 240, 80, 32)};
+            }
             // 故意在 SubApp 态也给 top_right_hud 返回白名单 HUD 词，验证 still_in_subapp 优先级高于右上角误命中。
             if ((screen == Screen::MainWorld || screen == Screen::SubApp) && roi == tr_roi) {
                 return {make_hit("星海唤舟", 920, 40, 100, 32)};
@@ -798,7 +836,7 @@ void test_phone_menu_and_reward_owned_recovery() {
                 return {make_hit("获得物品", 560, 140, 140, 36)};
             }
             if (gscreen == GuardScreen::PhoneMenu && roi == apps_roi) {
-                return {make_hit("奇物商城", 220, 240, 110, 32)};
+                return {make_hit("奇物商城", 220, 240, 110, 32), make_hit("友呼", 360, 240, 80, 32)};
             }
             if ((gscreen == GuardScreen::SubApp || gscreen == GuardScreen::MainWorld) && roi == tr_roi) {
                 return {make_hit("星海唤舟", 920, 40, 100, 32)};

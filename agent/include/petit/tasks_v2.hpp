@@ -68,6 +68,7 @@ struct StartGameResult {
     bool stop_requested = false;
     double elapsed_s = 0.0;
     std::string error_code;
+    std::string last_probe_detail;
     std::string message;
 };
 

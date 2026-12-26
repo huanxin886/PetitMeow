@@ -807,7 +807,7 @@ PETIT_TEST(TaskRecoveryAccidentalDialogueRescueBroadcastAndLockTopDownPitch) {
         });
         LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             if (roi == mapper.roi("phone_apps")) {
-                return {{"友呼", {180, 180, 60, 40}, 0.99}};
+                return {{"友呼", {180, 180, 60, 40}, 0.99}, {"奇物商城", {280, 180, 96, 40}, 0.99}};
             }
             return {};
         });
@@ -864,7 +864,7 @@ PETIT_TEST(TaskRecoveryAccidentalDialogueRescueBroadcastAndLockTopDownPitch) {
         });
         LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             if (phone_open && roi == mapper.roi("phone_apps")) {
-                return {{"星海唤舟", {180, 180, 90, 40}, 0.99}};
+                return {{"星海唤舟", {180, 180, 90, 40}, 0.99}, {"奇物商城", {290, 180, 96, 40}, 0.99}};
             }
             return {};
         });

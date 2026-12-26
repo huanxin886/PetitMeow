@@ -23,6 +23,7 @@
 #include "petit/png_loader.hpp"
 #include "petit/runtime_file_utils.hpp"
 #include "petit/services/overlay_guard.hpp"
+#include "petit/zh_text.hpp"
 #include "tasks/routine/open_meteors_internal.hpp"
 #include "tasks/routine/routine_common.hpp"
 
@@ -431,7 +432,8 @@ RecoEvalResult eval_safe_claim_button_reco(const ImageView& frame_bgr,
         Rect hit_box = hud_roi;
         std::string matched;
         for (const auto& h : hits) {
-            if (lexicon.contains_any(h.text, perception::LexiconCategory::TopRightHud)) {
+            if (lexicon.contains_any(h.text, perception::LexiconCategory::TopRightHud) ||
+                lexicon.contains_any(h.text, perception::LexiconCategory::TopRightHudSeasonal)) {
                 matched = h.text;
                 if (!h.box.empty()) hit_box = h.box.clamped(fw, fh);
                 break;
@@ -463,23 +465,37 @@ RecoEvalResult eval_safe_claim_button_reco(const ImageView& frame_bgr,
                                  perception::LexiconCategory::PhoneMenuTrackerExclude)) {
             return {};
         }
+        // 与 L2 PhoneMenuService 一致：无高置信模板时要求命中 >=2 个不同独立 App 短标签。
         const int left_clip_max_x = apps_roi.x + std::max(8, static_cast<int>(std::lround(18.0 * s)));
         const int min_app_icon_x = apps_roi.x + std::max(12, static_cast<int>(std::lround(28.0 * s)));
-        std::vector<std::string> inner_texts;
+        const auto& app_words = lexicon.keywords(perception::LexiconCategory::PhoneMenuApps);
+        std::vector<std::uint8_t> seen(app_words.size(), 0u);
+        int distinct_hits = 0;
         const OcrHit* matched_hit = nullptr;
         for (const auto& h : hits) {
             if (h.text.empty()) continue;
-            if (!h.box.empty() && h.box.x <= left_clip_max_x && h.text.find("备忘录") != std::string::npos) {
+            if (!h.box.empty() && h.box.x <= left_clip_max_x &&
+                normalize_zh_ocr(h.text).find("备忘录") != std::string::npos) {
                 return {};
             }
-            if (h.box.empty() || h.box.x >= min_app_icon_x) {
-                inner_texts.push_back(h.text);
-                if (matched_hit == nullptr && lexicon.contains_any(h.text, perception::LexiconCategory::PhoneMenuApps)) {
-                    matched_hit = &h;
+            if (!h.box.empty() && h.box.x < min_app_icon_x) {
+                continue;
+            }
+            const std::string norm = common::to_lower_ascii(normalize_zh_ocr(common::trim_ascii_view(h.text)));
+            const std::size_t h_cp = common::utf8_codepoint_count(norm);
+            for (std::size_t i = 0; i < app_words.size(); ++i) {
+                if (seen[i] || app_words[i].empty()) continue;
+                const std::string kw = common::to_lower_ascii(normalize_zh_ocr(app_words[i]));
+                if (h_cp > common::utf8_codepoint_count(kw) + 2u) continue;
+                if (norm.find(kw) != std::string::npos) {
+                    seen[i] = 1u;
+                    ++distinct_hits;
+                    if (matched_hit == nullptr) matched_hit = &h;
+                    break;
                 }
             }
         }
-        if (!lexicon.contains_any(inner_texts, perception::LexiconCategory::PhoneMenuApps)) return {};
+        if (distinct_hits < 2) return {};
         JsonValue d = JsonValue::object();
         d.set("mode", "phone_open");
         d.set("source", "ocr_phone_apps");

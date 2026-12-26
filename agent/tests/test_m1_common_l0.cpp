@@ -139,6 +139,22 @@ void test_vision_l0() {
     expect_true(ds.sampled_pixels > 0 && ds.black_ratio >= 0.99 && ds.is_black_or_white(),
                 "sample_splash_frame_stats dark splash");
 
+    // 雪地高曝有纹理不误判为白屏（亮像素占比 ~80% 但中心纹理方差显著 >= 10）。
+    petit::Image snowy_world(160, 90, petit::PixelFormat::BGR24, 245);
+    for (int y = 24; y < 66; ++y) {
+        std::uint8_t* row = snowy_world.row(y);
+        for (int x = 44; x < 116; ++x) {
+            if (((x / 8) + (y / 8)) % 3 == 0) {
+                row[x * 3 + 0] = 75;
+                row[x * 3 + 1] = 115;
+                row[x * 3 + 2] = 95;
+            }
+        }
+    }
+    const SplashFrameStats snow = sample_splash_frame_stats(snowy_world.view(), 90);
+    expect_true(snow.white_ratio >= 0.72 && snow.center_std >= 20.0 && !snow.is_black_or_white(),
+                "textured bright snow frame is never misclassified as blank white splash");
+
     GrayBuffer img(9, 9, 0);
     img.row(4)[4] = 255;
     const GrayBuffer dil = dilate_rect(img.view(), 1, 1);

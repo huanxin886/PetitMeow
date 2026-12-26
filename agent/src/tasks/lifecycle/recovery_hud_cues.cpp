@@ -380,8 +380,9 @@ RightPanelCue scan_right_panel_cue(const ImageView& frame_bgr, const CoordMapper
 }
 
 bool has_main_world_corner_icons_visual(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
-    const Rect phone_roi = detail::map_720(mapper, 42.0, 18.0, 44.0, 58.0);
-    const Rect bag_roi = detail::map_720(mapper, 1186.0, 22.0, 60.0, 54.0);
+    // 统一采用 TopLeft / TopRight 锚点，兼容非 16:9（16:10 / 20:9 / 21:9）跨机型缩放。
+    const Rect phone_roi = mapper.map_roi({Anchor::TopLeft, 42.0, 18.0, 44.0, 58.0});
+    const Rect bag_roi = mapper.map_roi({Anchor::TopRight, -94.0, 22.0, 60.0, 54.0});
     const double phone_warm = region_pixel_ratio(frame_bgr, phone_roi, &is_top_phone_warm_bgr);
     const double bag_warm = region_pixel_ratio(frame_bgr, bag_roi, &is_top_bag_warm_bgr);
     return phone_warm >= 0.07 && bag_warm >= 0.16;
@@ -683,8 +684,9 @@ bool is_text_input_modal_open(const ImageView& frame_bgr, const CoordMapper& map
 bool has_top_home_return_visual_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
     if (!detail::recovery::has_main_world_corner_icons_visual(frame_bgr, mapper)) return false;
-    const Rect door_roi = detail::map_720(mapper, 700.0, 18.0, 56.0, 54.0);
-    const Rect txt_roi = detail::map_720(mapper, 705.0, 72.0, 45.0, 20.0);
+    // 顶中「回家」门图标改用 TopCenter 锚定（720p 下等价于 x=700..756），兼容超宽屏与窄屏居中偏移。
+    const Rect door_roi = mapper.map_roi({Anchor::TopCenter, 60.0, 18.0, 56.0, 54.0});
+    const Rect txt_roi = mapper.map_roi({Anchor::TopCenter, 65.0, 72.0, 45.0, 20.0});
     const double door_warm = region_pixel_ratio(frame_bgr, door_roi, &is_home_door_warm_bgr);
     const double door_gold = region_pixel_ratio(frame_bgr, door_roi, &is_home_door_gold_bgr);
     const double txt_white = region_pixel_ratio(frame_bgr, txt_roi, &is_bright_label_bgr);
