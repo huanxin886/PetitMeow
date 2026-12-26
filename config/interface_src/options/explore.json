@@ -31,15 +31,11 @@
   },
   "CoastalPickup_BlockSnowball": {
     "$use": "block_snowball",
-    "$vars": {
-      "node": "PetitCoastalPickup"
-    }
+    "$vars": {"node": "PetitCoastalPickup"}
   },
   "CoastalPickup_PatrolMode": {
     "$use": "patrol_mode",
-    "$vars": {
-      "node": "PetitCoastalPickup"
-    },
+    "$vars": {"node": "PetitCoastalPickup"},
     "description": "往返循环在海岸双道间交替巡逻；单程模式扫完一趟即结束本轮。"
   },
   "CoastalPickup_NavMode": {
@@ -88,10 +84,7 @@
     "node": "PetitCoastalPickup",
     "param": "auto_generate_hybrid_route",
     "default": "on",
-    "labels": [
-      "开启（推荐）",
-      "关闭（遇滩再扫）"
-    ]
+    "labels": ["开启（推荐）", "关闭（遇滩再扫）"]
   },
   "CoastalPickup_MapNavToStart": {
     "$use": "map_nav_to_start",
@@ -194,10 +187,16 @@
   },
   "CoastalPickup_AutoEat": {
     "$use": "auto_eat",
-    "$vars": {
-      "node": "PetitCoastalPickup"
-    },
+    "$vars": {"node": "PetitCoastalPickup"},
     "description": "赶海钳子耗体力前检测零饥饿并自动补食。"
+  },
+  "CoastalPickup_AutoSprint": {
+    "$kind": "switch",
+    "label": "巡逻自动疾跑",
+    "description": "沿海岸或浅滩直线巡航稳态时自动开启疾跑提速；遇深海避让、大转弯、追捕生物、拾取或礁石滑绕时自动减速避免冲过头（需 Shizuku 或 Root 多指触控）。",
+    "node": "PetitCoastalPickup",
+    "param": "auto_sprint",
+    "labels": ["开启（推荐）", "关闭"]
   },
   "Explore_EnableRhythm": {
     "$kind": "switch",
@@ -775,16 +774,12 @@
   },
   "CoastalPickup_VisitUnstuck": {
     "$use": "visit_unstuck",
-    "$vars": {
-      "node": "PetitCoastalPickup"
-    },
+    "$vars": {"node": "PetitCoastalPickup"},
     "description": "持续卡死时，拜访指定星空码或好友星球后返航本岛码头，并自动走出码头留足缓冲朝海返回海岸线（默认关闭）。"
   },
   "CoastalPickup_VisitStarCode": {
     "$use": "visit_star_code",
-    "$vars": {
-      "node": "PetitCoastalPickup"
-    }
+    "$vars": {"node": "PetitCoastalPickup"}
   },
   "CustomSeq_StepsJson": {
     "$kind": "input",

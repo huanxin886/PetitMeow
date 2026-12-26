@@ -18,7 +18,8 @@
       "interval_minutes": 30,
       "max_cycles": 1,
       "enable_tongs": true,
-      "auto_eat": true
+      "auto_eat": true,
+      "auto_sprint": true
     },
     "timeout": 86400000
   },

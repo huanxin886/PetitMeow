@@ -22,6 +22,7 @@
       "CoastalPickup_MaxCycles",
       "CoastalPickup_EnableTongs",
       "CoastalPickup_AutoEat",
+      "CoastalPickup_AutoSprint",
       "CoastalPickup_VisitUnstuck",
       "CoastalPickup_VisitStarCode"
     ]

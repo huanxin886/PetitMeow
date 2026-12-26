@@ -332,4 +332,22 @@ bool try_blend_pickup_target_steer(double target_x,
     return true;
 }
 
+bool should_engage_coastal_pickup_sprint(const CoastalPickupSprintGateInput& in) noexcept {
+    if (!in.auto_sprint_enabled || !in.multitouch_available) return false;
+    if (!in.commanded_walk || in.walk_mag < 0.85) return false;
+    if (in.now_s < in.suppress_until_s) return false;
+    if (in.state != CoastalPickupState::CoastCruise && in.state != CoastalPickupState::ShoalSweep) {
+        return false;
+    }
+    if (in.chase_or_pickup_active || in.reef_avoid_blocked || in.out_of_zone || in.lobster_warning_active) {
+        return false;
+    }
+    if (in.need_pivot || in.abs_yaw_dx_720 > 42.0) return false;
+    if (in.deep_ahead_water_ratio >= 0.22 || in.deep_feet_water_ratio >= 0.12 || in.pier_ahead_ratio >= 0.10) {
+        return false;
+    }
+    if (in.stall_ticks > 0 || in.lost_streak > 0) return false;
+    return true;
+}
+
 } // namespace petit::explore

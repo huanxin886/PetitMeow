@@ -298,6 +298,7 @@ EXPECTED_ADDED_OPTIONS = {
     "PondFish_MapNavTimeoutS",
     "CoastalPickup_CheckpointDensity",
     "CoastalPickup_MapNavTimeoutS",
+    "CoastalPickup_AutoSprint",
     "Wood_CheckpointDensity",
     "Wood_MapNavTimeoutS",
     "Flower_CheckpointDensity",
@@ -477,7 +478,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 52, "groups": 8, "presets": 8, "options": 369})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 52, "groups": 8, "presets": 8, "options": 370})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -525,7 +526,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 369)
+        self.assertEqual(len(disk_opts), 370)
 
         # 赶海三模式 + 兼容白线条件显隐契约：默认 hybrid_pd_map，纯 P/PD 隐藏混合路线与贝壳拾取过滤，FilterMode 含 none
         cp_nav = disk_opts["CoastalPickup_NavMode"]
@@ -1145,6 +1146,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "CoastalPickup_MaxCycles",
                     "CoastalPickup_EnableTongs",
                     "CoastalPickup_AutoEat",
+                    "CoastalPickup_AutoSprint",
                     "CoastalPickup_VisitUnstuck",
                     "CoastalPickup_VisitStarCode",
                 ],

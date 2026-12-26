@@ -657,6 +657,7 @@
         "CoastalPickup_MaxCycles",
         "CoastalPickup_EnableTongs",
         "CoastalPickup_AutoEat",
+        "CoastalPickup_AutoSprint",
         "CoastalPickup_VisitUnstuck",
         "CoastalPickup_VisitStarCode"
       ]
@@ -11393,6 +11394,36 @@
         }
       ]
     },
+    "CoastalPickup_AutoSprint": {
+      "type": "switch",
+      "label": "巡逻自动疾跑",
+      "description": "沿海岸或浅滩直线巡航稳态时自动开启疾跑提速；遇深海避让、大转弯、追捕生物、拾取或礁石滑绕时自动减速避免冲过头（需 Shizuku 或 Root 多指触控）。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "auto_sprint": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "auto_sprint": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Explore_EnableRhythm": {
       "type": "switch",
       "label": "自动节拍演奏（最高优先级）",
@@ -14802,7 +14833,8 @@
               "max_cycles": "1"
             },
             "CoastalPickup_EnableTongs": "on",
-            "CoastalPickup_AutoEat": "on"
+            "CoastalPickup_AutoEat": "on",
+            "CoastalPickup_AutoSprint": "on"
           }
         },
         {

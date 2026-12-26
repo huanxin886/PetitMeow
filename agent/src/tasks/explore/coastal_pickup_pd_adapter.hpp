@@ -153,4 +153,28 @@ bool try_blend_pickup_target_steer(double target_x,
                                    bool in_shallow_wade,
                                    double& steer_dx) noexcept;
 
+// 赶海自动疾跑纯安全门控输入：确保仅在多指直行巡航/浅滩直线段放行，远离深海、木栈桥、大转弯、礁石、追捕与拾取。
+struct CoastalPickupSprintGateInput {
+    bool auto_sprint_enabled = false;
+    bool multitouch_available = false;
+    bool commanded_walk = false;
+    double walk_mag = 0.0;
+    CoastalPickupState state = CoastalPickupState::CoastCruise;
+    bool reef_avoid_blocked = false;
+    bool out_of_zone = false;
+    bool lobster_warning_active = false;
+    bool need_pivot = false;
+    double abs_yaw_dx_720 = 0.0;
+    double deep_ahead_water_ratio = 0.0;
+    double deep_feet_water_ratio = 0.0;
+    double pier_ahead_ratio = 0.0;
+    int stall_ticks = 0;
+    int lost_streak = 0;
+    bool chase_or_pickup_active = false;
+    double now_s = 0.0;
+    double suppress_until_s = -1e9;
+};
+
+bool should_engage_coastal_pickup_sprint(const CoastalPickupSprintGateInput& in) noexcept;
+
 } // namespace petit::explore

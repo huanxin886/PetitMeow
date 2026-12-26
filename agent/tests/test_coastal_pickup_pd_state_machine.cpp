@@ -293,6 +293,89 @@ PETIT_TEST(FishingDefaultPureYawEdgePdGoldenOutputUnchanged) {
     EXPECT_FALSE(out.need_pivot);
 }
 
+// 6) 赶海自动疾跑配置解析与安全门控回归（直行放行，转弯/深海/栈桥/礁石/警戒/单指/冷却全拦截）
+PETIT_TEST(AutoSprintConfigAndSafetyGateGuardsTurnsHazardsAndCaptures) {
+    const auto cfg_def = petit::CoastalPickupConfig::from_json("{}");
+    EXPECT_TRUE(cfg_def.auto_sprint);
+
+    const auto cfg_off = petit::CoastalPickupConfig::from_json(R"({"auto_sprint":false})");
+    EXPECT_FALSE(cfg_off.auto_sprint);
+
+    const auto cfg_alias = petit::CoastalPickupConfig::from_json(R"({"enable_sprint":false})");
+    EXPECT_FALSE(cfg_alias.auto_sprint);
+
+    ex::CoastalPickupSprintGateInput base{};
+    base.auto_sprint_enabled = true;
+    base.multitouch_available = true;
+    base.commanded_walk = true;
+    base.walk_mag = 1.0;
+    base.state = ex::CoastalPickupState::CoastCruise;
+    base.now_s = 10.0;
+    base.suppress_until_s = 5.0;
+
+    // 正常直线巡航与浅滩直线扫滩放行
+    EXPECT_TRUE(ex::should_engage_coastal_pickup_sprint(base));
+    {
+        auto in = base;
+        in.state = ex::CoastalPickupState::ShoalSweep;
+        EXPECT_TRUE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+
+    // 开关关闭 / 无障碍单指 / 非满推 -> 拦截
+    {
+        auto in = base; in.auto_sprint_enabled = false;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.multitouch_available = false;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.walk_mag = 0.6;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+
+    // 捕获交互态 / 草地回岸 / 危险恢复 / 冷却期内 -> 拦截
+    {
+        auto in = base; in.state = ex::CoastalPickupState::CaptureInteract;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.state = ex::CoastalPickupState::GrassReturn;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.suppress_until_s = 10.5;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+
+    // 大转弯 / 礁石避让 / 龙虾警戒 / 深海 / 木栈桥 / 卡滞丢海 -> 全拦截
+    {
+        auto in = base; in.abs_yaw_dx_720 = 55.0;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.reef_avoid_blocked = true;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.lobster_warning_active = true;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.deep_ahead_water_ratio = 0.25;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.pier_ahead_ratio = 0.12;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+    {
+        auto in = base; in.stall_ticks = 1;
+        EXPECT_FALSE(ex::should_engage_coastal_pickup_sprint(in));
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

@@ -490,6 +490,11 @@ CoastalPickupConfig CoastalPickupConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("enable_tongs"); v && v->is_bool()) cfg.enable_tongs = v->as_bool();
     if (const auto* v = obj.find("auto_eat"); v && v->is_bool()) cfg.auto_eat = v->as_bool();
+    if (const auto* v = obj.find("auto_sprint"); v && v->is_bool()) {
+        cfg.auto_sprint = v->as_bool();
+    } else if (const auto* v2 = obj.find("enable_sprint"); v2 && v2->is_bool()) {
+        cfg.auto_sprint = v2->as_bool();
+    }
     if (const auto* v = obj.find("beach_offset_px"); v && v->is_number()) {
         cfg.beach_offset_px_720 = std::clamp(v->as_double(225.0), 120.0, 340.0);
     }
@@ -773,7 +778,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                "，捡贝壳/珊瑚=" + std::string(shell_coral_pickup_on ? "开" : "关") +
                                "，计划轮次=" + (target_cycles > 0 ? std::to_string(target_cycles) : std::string("持续")) +
                                "，每轮 " + std::to_string(static_cast<int>(std::lround(cfg.patrol_minutes))) +
-                               " 分钟，屏蔽雪球=" + std::string(cfg.block_snowball ? "开" : "关"));
+                               " 分钟，自动疾跑=" + std::string(cfg.auto_sprint ? "开" : "关") +
+                               "，屏蔽雪球=" + std::string(cfg.block_snowball ? "开" : "关"));
 
     for (int cycle = 0; (target_cycles == 0 || cycle < target_cycles) && !ctx.should_stop(); ++cycle) {
         // 沙滩巡航偏移按是否启用贝壳/珊瑚枝动态锁定靠海侧 (50px) 或靠内陆侧 (135px)，每轮仅微调 ±10px 防单一轨迹。
@@ -826,6 +832,13 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         double last_chase_log_t = -1e9;
         double last_det_log_t = -1e9;
         double last_applied_cam_dx_720 = 0.0;
+        double sprint_suppress_until_t = -1e9;
+        auto suppress_sprint = [&](double now_t, double cooldown_s) {
+            sprint_suppress_until_t = std::max(sprint_suppress_until_t, now_t + cooldown_s);
+            if (stick.is_sprint_held() || stick.sprinting_state()) {
+                stick.release_sprint_hold(TouchReleaseReason::Interact, /*clear_sprinting=*/true);
+            }
+        };
         double shoal_sweep_start_t = -1e9;
         std::optional<std::size_t> shoal_wp_idx_cur;
         double shoal_wp_progress_t = -1e9;
@@ -1247,6 +1260,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                  pd_adapter.deep_sea_streak() + 1 >= pd_cfg.deep_sea_hard_evade_frames);
             if (deep_sea_triggered) {
                 (void)pd_adapter.step(safety_probe);
+                suppress_sprint(now, 1.4);
                 invalidate_all_motion_gates();
                 ++res.water_evades;
                 PETIT_DBG_LOG(ctx, "[PICKUP] deep_sea_evade deep_ahead=" +
@@ -1304,6 +1318,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 beach_plan.active_warning.has_value();
             bool warn_timed_out = false;
             if (lobster_warn_guard.should_pause(now, has_near_warning, &warn_timed_out)) {
+                suppress_sprint(now, 1.2);
                 invalidate_all_motion_gates();
                 stick.release_move();
                 if (now - last_sal_log_t >= 2.0) {
@@ -1331,6 +1346,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     th.has_value()) {
                     pd_adapter.force_state(explore::CoastalPickupState::CaptureInteract, now);
                     target_tracker.notify_strike_executed(now);
+                    suppress_sprint(now, 1.2);
                     invalidate_all_motion_gates();
                     stick.release_move(TouchReleaseReason::Interact);
                     stick.release_camera(TouchReleaseReason::Interact);
@@ -1375,6 +1391,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 if (chase.should_predictive_strike) {
                     pd_adapter.force_state(explore::CoastalPickupState::CaptureInteract, now);
                     target_tracker.notify_strike_executed(now);
+                    suppress_sprint(now, 1.2);
                     invalidate_all_motion_gates();
                     stick.release_move(TouchReleaseReason::Interact);
                     stick.release_camera(TouchReleaseReason::Interact);
@@ -1441,6 +1458,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 }
                 if (chase.active) {
                     pd_adapter.force_state(explore::CoastalPickupState::CaptureInteract, now);
+                    suppress_sprint(now, 1.0);
                     invalidate_all_motion_gates();
                     tick_had_turn_or_interact = true;
                     if (now - last_chase_log_t >= 2.0) {
@@ -1460,7 +1478,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         walk_mag = chase.walk_mag;
                     }
                     nav_track.update_after_tick(stick, false, commanded_walk, walk_angle, walk_mag,
-                                                std::move(cap.value), ctx.clock->now_s());
+                                                std::move(cap.value), ctx.clock->now_s(),
+                                                stick.sprinting_state());
                     detail::sleep_until_deadline(ctx.clock, iter_start_t + 0.11);
                     continue;
                 }
@@ -1502,6 +1521,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 if (saw_pier_npc) {
                     // 码头 NPC 硬避让：后退 0.9s + 向内陆绕离 1.4s，绝不按交互键误出海。
                     pd_adapter.force_state(explore::CoastalPickupState::CaptureInteract, now);
+                    suppress_sprint(now, 1.5);
                     invalidate_all_motion_gates();
                     ++res.pier_npc_avoided;
                     detail::emit_warn(ctx, "检测到码头 NPC，后退绕离避免误出海（累计 " +
@@ -1524,6 +1544,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     skip_pickup_until = ctx.clock->now_s() + 1.8;
                 } else if (!out_of_zone && target_tag.has_value() && now >= skip_pickup_until) {
                     pd_adapter.force_state(explore::CoastalPickupState::CaptureInteract, now);
+                    suppress_sprint(now, 1.2);
                     invalidate_all_motion_gates();
                     const double s = std::max(0.25, ctx.mapper->scale());
                     const double dist_px = std::hypot(target_tag->box.center().x - fv.width() * 0.5,
@@ -1557,7 +1578,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         nav.publish_state("coastal_pickup", std::nullopt, {}, false);
                         nav_track.update_after_tick(
                             stick, false, pushed, -VirtualJoystick::kPi * 0.5, 0.95,
-                            std::move(cap.value), ctx.clock->now_s());
+                            std::move(cap.value), ctx.clock->now_s(), stick.sprinting_state());
                     }
                     detail::sleep_until_deadline(ctx.clock, iter_start_t + 0.22);
                     continue;
@@ -2047,8 +2068,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                             nav_track.reset(last_dlg_check_t);
                             continue;
                         }
+                        const bool was_sprinting = stick.sprinting_state();
                         nav_track.flush_accessibility_pulse(
-                            stick.is_multitouch(), commanded_walk, walk_angle, walk_mag);
+                            stick.is_multitouch(), commanded_walk, walk_angle, walk_mag, was_sprinting);
+                        suppress_sprint(now, 1.4);
                         commanded_walk = false;
                         // 优先执行 1.0s 快速本地斜后绕障（前 2 次停滞不弹 15s M 大地图！），扫滩内同步跳过被礁石顶死的航点。
                         if (local_unstuck_streak < 2) {
@@ -2143,13 +2166,60 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             }
             (void)reused_seg_this_tick;
 
+            // 7. 赶海自动疾跑维护（VisualTap 视觉光环闭环，仅在直线安全巡航/浅滩放行，遇转弯/深海/栈桥/礁石/追捕拾取立即抑制）
+            //    并同步精确疾跑态给 NavMotionTracker 里程计，保证缓存地图航位推算不漂移。
+            bool tick_sprinting_for_odometry = false;
+            if (cfg.auto_sprint && stick.is_multitouch()) {
+                explore::CoastalPickupSprintGateInput sp_in{};
+                sp_in.auto_sprint_enabled = cfg.auto_sprint;
+                sp_in.multitouch_available = stick.is_multitouch();
+                sp_in.commanded_walk = commanded_walk;
+                sp_in.walk_mag = walk_mag;
+                sp_in.state = pd_out.state;
+                sp_in.reef_avoid_blocked = reef_avoid.blocked;
+                sp_in.out_of_zone = out_of_zone;
+                sp_in.lobster_warning_active = lobster_warn_guard.waiting || has_near_warning;
+                sp_in.need_pivot = pd_out.need_pivot;
+                sp_in.abs_yaw_dx_720 = std::abs(last_applied_cam_dx_720);
+                sp_in.deep_ahead_water_ratio = deep_coast.ahead_water_ratio;
+                sp_in.deep_feet_water_ratio = deep_coast.feet_water_ratio;
+                sp_in.pier_ahead_ratio = pier_ahead_ratio;
+                sp_in.stall_ticks = stall_ticks;
+                sp_in.lost_streak = lost_streak;
+                sp_in.chase_or_pickup_active = false;
+                sp_in.now_s = now;
+                sp_in.suppress_until_s = sprint_suppress_until_t;
+
+                const bool want_sprint = explore::should_engage_coastal_pickup_sprint(sp_in);
+                const bool vis_sprinting = detect_is_sprinting(fv, *ctx.mapper);
+                SprintHoldConfig sprint_cfg{};
+                sprint_cfg.mode = SprintControlMode::VisualTap;
+                sprint_cfg.full_hold_settle_s = 0.08;
+                sprint_cfg.tap_debounce_s = 1.5;
+                sprint_cfg.tap_hold_s = 0.055;
+                sprint_cfg.max_dark_taps_per_gen = 2;
+                sprint_cfg.resume_move_on_tap = true;
+                if (want_sprint) {
+                    (void)stick.maintain_sprint_hold(true, vis_sprinting, sprint_cfg);
+                } else {
+                    (void)stick.maintain_sprint_hold(false, vis_sprinting, sprint_cfg);
+                    if (vis_sprinting) {
+                        (void)stick.cancel_sprint_if_active(0.65, "sprint_button", /*resume_move=*/commanded_walk);
+                    }
+                }
+                tick_sprinting_for_odometry = commanded_walk && (vis_sprinting || stick.sprinting_state());
+            } else if (stick.is_sprint_held() || stick.sprinting_state()) {
+                stick.release_sprint_hold(TouchReleaseReason::NormalHold, /*clear_sprinting=*/true);
+            }
+
             nav_track.update_after_tick(stick, nav_did_discrete_step, commanded_walk, walk_angle, walk_mag,
-                                        std::move(cap.value), ctx.clock->now_s());
+                                        std::move(cap.value), ctx.clock->now_s(), tick_sprinting_for_odometry);
             // 9Hz 控频（0.11s）：兼顾丝滑连续 P/PD、零盲跑扫滩与高速移动生物预判捕捉。
             detail::sleep_until_deadline(ctx.clock, iter_start_t + 0.11);
         }
 
         nav_track.flush_pending_motion(ctx.clock->now_s());
+        stick.release_sprint_hold(TouchReleaseReason::NormalHold, /*clear_sprinting=*/true);
         stick.release_move();
         if (ctx.should_stop()) cycle_interrupted = true;
         if (!cycle_interrupted) {

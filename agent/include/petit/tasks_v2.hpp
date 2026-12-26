@@ -936,6 +936,7 @@ struct CoastalPickupConfig {
     int max_cycles = 1;                      // [0, 50], 0=循环直至停止
     bool enable_tongs = true;
     bool auto_eat = true;
+    bool auto_sprint = true;
     double beach_offset_px_720 = 225.0;
     bool map_nav_to_start = true;
     bool init_start_point = false;

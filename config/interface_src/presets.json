@@ -261,7 +261,8 @@
             "max_cycles": "1"
           },
           "CoastalPickup_EnableTongs": "on",
-          "CoastalPickup_AutoEat": "on"
+          "CoastalPickup_AutoEat": "on",
+          "CoastalPickup_AutoSprint": "on"
         }
       },
       {
