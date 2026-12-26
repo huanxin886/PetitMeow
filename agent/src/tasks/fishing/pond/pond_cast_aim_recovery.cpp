@@ -470,7 +470,8 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 // Run 88：白线首遇起手红球且非砖角时，先测脚底距水缘距离；若仍偏内陆（>42px），
                 // 垂直朝水缘石坎贴步并立即补抛 1 次，避免平行白线空走继续连红。
                 bool stepped_to_shore_retry = false;
-                if (!is_corner_red && pond_scene_water_valid(confirmed_scene)) {
+                if (should_allow_post_red_shore_retry(is_corner_red, ac.shore_step_pushed) &&
+                    pond_scene_water_valid(confirmed_scene)) {
                     const std::optional<double> water_norm =
                         (locked_water_side != 0)
                             ? std::optional<double>(heading + static_cast<double>(locked_water_side) * (std::numbers::pi * 0.5))
@@ -478,7 +479,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     const auto shore_plan = detail::plan_pond_pre_cast_shore_approach(
                         confirmed_route.feet, center(ac.tracked), confirmed_scene.water.mask_small.view(),
                         confirmed_scene.size, ctx.mapper->scale(), water_norm,
-                        /*trigger_px_720=*/50.0, /*target_px_720=*/24.0);
+                        /*trigger_px_720=*/85.0, /*target_px_720=*/24.0);
                     if (shore_plan.needs_step) {
                         const double step_dur = std::clamp(shore_plan.step_dur_s, 0.22, 0.44);
                         if (stick.step_move(shore_plan.step_angle, 0.74, step_dur, /*release_after=*/true)) {

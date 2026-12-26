@@ -609,6 +609,7 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
                             /*release_after=*/true)) {
             aligned_pushed = true;
             shore_step_pushed = true;
+            ac.shore_step_pushed = true;
             last_move_angle = shore_plan.step_angle;
             if (!ctx.should_stop()) ctx.clock->sleep_s(0.05);
             detail::emit_info(

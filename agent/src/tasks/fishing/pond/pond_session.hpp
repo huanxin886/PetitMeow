@@ -249,6 +249,7 @@ struct PondAimAttemptCtx {
     FishShadow tracked{};
     Point initial_locked_pt{};
     double initial_locked_t = 0.0;
+    bool shore_step_pushed = false;
     Image prev_live_frame;
     Image last_live_frame;
     Image pre_aim_frame;

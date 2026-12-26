@@ -991,7 +991,10 @@ BobberDetector::CastKnobRedCheck BobberDetector::detect_cast_knob_red_invalid(
             }
             std::uint8_t hh = 0, ss = 0, vv = 0;
             bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
-            if ((hh <= 10 || hh >= 170) && ss >= 120 && vv >= 140) {
+            // 实机白天亮石地砖上拖至外圈上沿的半透明实心红球实测为 BGR(117,119,212) (H=0, S=114, V=212)；
+            // 在严格 RGB 门控 (r>=165, r-g>=65, r-b>=65) 与色相/明度保护下，将饱和度下限放宽至 100
+            // 可将边缘红球像素由 466 提升至 736 (+58% SNR) 消除 red_ok=0，且暖沙/蓝圈/待机仍保持 0 误报。
+            if ((hh <= 10 || hh >= 170) && ss >= 100 && vv >= 140) {
                 ++red_px;
             }
         }

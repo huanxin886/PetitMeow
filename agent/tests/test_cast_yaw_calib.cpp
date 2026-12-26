@@ -699,6 +699,17 @@ PETIT_TEST(cast_knob_red_ball_early_abort_and_260ms_hold_gate) {
         EXPECT_TRUE(pos_chk.is_red_invalid);
         EXPECT_TRUE(pos_chk.red_pixels_720 >= 1500.0);
 
+        // 正例 B（Run 140 r=217 实拍像素）：白天亮石地砖上拖至外圈上沿 (dx=+19, dy=-127) 的半透明红球 BGR(117,119,212) (S=114)。
+        petit::Image dragged_red(w, h, 3);
+        dragged_red.fill_bgr(175, 190, 175); // 亮石地砖
+        draw_filled_circle_bgr(dragged_red,
+                               c.x + static_cast<int>(std::lround(19.0 * s)),
+                               c.y - static_cast<int>(std::lround(127.0 * s)),
+                               static_cast<int>(std::lround(24.0 * s)), 117, 119, 212);
+        const auto dragged_chk = petit::BobberDetector::detect_cast_knob_red_invalid(dragged_red.view(), mapper);
+        EXPECT_TRUE(dragged_chk.is_red_invalid);
+        EXPECT_TRUE(dragged_chk.red_pixels_720 >= 1200.0);
+
         // 反例 A：暖沙滩 + 灰白摇杆底盘 + 金黄咬钩环。
         petit::Image neg_sand(w, h, 3);
         neg_sand.fill_bgr(155, 190, 215); // 暖沙滩

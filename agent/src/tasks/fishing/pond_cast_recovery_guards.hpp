@@ -598,18 +598,17 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     upgrade_d(&PondHotTuningProfile::first_jump_frac_override, 0.96);
     upgrade_d(&PondHotTuningProfile::v040_inflight_fresh_s, 0.09);
     upgrade_d(&PondHotTuningProfile::max_stick_radius_720, 430.0);
-    // Run 129/137/139 跨 121 竿实证：vn=0 且 dist<36px 命中 47/47 (100%)，而 [36,44) 空竿率高达 25% (3/12，每竿失血 9.4s)；
-    // 收紧零微调直放半径至 36px，仅对 37..50px 补 1 次 ~150ms 居心微调即可消除空竿。
-    upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dist_720, 36.0);
+    // 严格保留 Run 128 (42/42 零空竿, HIT AIM=995ms) 与 Run 129 (247.3/h) 实证最优零微调直放半径 50px；
+    // Run 140 A/B 证实压窄至 36px 会使 HIT AIM 恶化 +230ms/竿、vn 翻倍并诱发 r=149/217 虚线取消。
+    upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dist_720, 50.0);
     upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dy_720, 32.0);
     upgrade_d(&PondHotTuningProfile::solid_one_nudge_max_dist_720, 56.0);
     upgrade_d(&PondHotTuningProfile::solid_wide_max_dist_720, 56.0);
     upgrade_d(&PondHotTuningProfile::solid_edge_saturated_max_dist_720, 58.0);
     upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 225.0);
     upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 545.0);
-    // Run 137/139 A/B 实证：95px 阈值在保水左侧形成 65–94px 棕条死区，pre_turn 起手红球率由 5.6% 暴涨至 23.8%；
-    // 降至 64px 可在保留 52–64px 近岸零冗余的同时，提前一步踩上白石水缘消除连环红球早停。
-    upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 64.0);
+    // 保留 Run 129 (BEST 247.3/h) 95px 贴岸阈值；Run 140 实证 64px 会导致贴岸步暴涨至 23 次并频繁顶入凸起白墩触发绕障。
+    upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 95.0);
     upgrade_d(&PondHotTuningProfile::reel_confirm_min_s, 0.08);
     upgrade_d(&PondHotTuningProfile::reel_confirm_fallback_s, 0.10);
     upgrade_d(&PondHotTuningProfile::reel_pulse_hold_ms, 38.0);
@@ -666,6 +665,15 @@ inline constexpr double kPondHeavyClampCancelSkipRetryS = 3.2;
     double first_aim_elapsed_s,
     double threshold_s = kPondHeavyClampCancelSkipRetryS) noexcept {
     return std::isfinite(first_aim_elapsed_s) && first_aim_elapsed_s >= threshold_s;
+}
+
+// 红球早停后是否允许执行垂直贴岸补钓（Shift Left 纯函数，Run 140 r=56/117/137/224/246 实证）：
+// 若首竿前已执行过 shore_step_pushed 贴岸步进却仍触发红球，说明前方存在凸起石墩/堰坝转角/NPC 物理阻挡，
+// 再次贴岸只会在原地二次撞墙（5/5 失败并诱发绕障停滞），必须直接跳过贴岸补钓改为沿巡逻方向绕离。
+[[nodiscard]] inline bool should_allow_post_red_shore_retry(
+    bool is_corner_red,
+    bool shore_step_pushed) noexcept {
+    return !is_corner_red && !shore_step_pushed;
 }
 
 // 窄堤双侧邻水撤离候选角排序（Shift Left 纯函数）：
