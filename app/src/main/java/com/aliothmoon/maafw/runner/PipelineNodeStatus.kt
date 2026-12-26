@@ -22,6 +22,18 @@ object PipelineNodeStatus {
         return details.obj("node_details")?.string("name") ?: details.string("name")
     }
 
+    /** 解析 PipelineNode 或 Action 启动/完成回调承载的节点名，用于判定混合声明式任务是否已进入实际动作节点。 */
+    fun startingNodeNameOf(message: String, detailsJson: String): String? {
+        if (message != MaaMsg.NODE_PIPELINE_NODE_STARTING &&
+            message != MaaMsg.NODE_PIPELINE_NODE_SUCCEEDED &&
+            message != MaaMsg.NODE_ACTION_STARTING
+        ) {
+            return null
+        }
+        val details = parse(detailsJson) ?: return null
+        return details.obj("node_details")?.string("name") ?: details.string("name")
+    }
+
     private fun parse(raw: String): JsonObject? =
         runCatching { JSON.parseToJsonElement(raw) }.getOrNull() as? JsonObject
 

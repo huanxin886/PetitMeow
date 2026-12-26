@@ -105,6 +105,16 @@ object StaleFrameGuard {
 
     fun latestMetrics(): NativeFrameHealthMetrics? = lastMetrics
 
+    fun isGuardActive(): Boolean = guardActive
+
+    /** 新一轮运行开始前清理上一轮可能残留的陈旧分诊裁决（如 FRAME_WHITE_PERSISTENT），防止跨轮污染 display.json。 */
+    @Synchronized
+    fun clearStaleVerdictForNewRun() {
+        if (!guardActive) {
+            lastVerdict = null
+        }
+    }
+
     /** 记录目标应用刚触发拉起，进入冷启动开屏宽限窗口。 */
     @JvmOverloads
     fun markAppLaunchStarted(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {

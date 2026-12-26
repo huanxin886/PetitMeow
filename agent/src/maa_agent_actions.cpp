@@ -627,6 +627,7 @@ bool run_guard_interrupt_action(TaskContext& ctx, std::string_view param_json) {
     petit::routine::sync_claim_vision_from_resolver(ctx.resolver);
 
     std::string mode = "guard_all";
+    std::string custom_reason;
     if (!petit::common::is_whitespace_only(param_json)) {
         const auto parsed = petit::parse_json(param_json);
         if (parsed.ok() && parsed.value.is_object()) {
@@ -636,6 +637,9 @@ bool run_guard_interrupt_action(TaskContext& ctx, std::string_view param_json) {
                 if (!trimmed.empty()) {
                     mode = trimmed;
                 }
+            }
+            if (const auto* rv = parsed.value.find("reason"); rv != nullptr && rv->is_string()) {
+                custom_reason = petit::common::trim_ascii(rv->as_string());
             }
         }
     }
@@ -828,7 +832,11 @@ bool run_guard_interrupt_action(TaskContext& ctx, std::string_view param_json) {
                 ctx.post_stop();
             }
         }
-        petit::detail::emit_warn(ctx, "[PIPELINE_ABORT_AFTER_GUARD] 声明式节点关键路径未命中，已终止并上报失败");
+        if (!custom_reason.empty()) {
+            petit::detail::emit_warn(ctx, "[PIPELINE_ABORT_AFTER_GUARD] " + custom_reason);
+        } else {
+            petit::detail::emit_warn(ctx, "[PIPELINE_ABORT_AFTER_GUARD] 声明式节点关键路径未命中，已终止并上报失败");
+        }
         return false;
     }
 

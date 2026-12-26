@@ -138,7 +138,11 @@ internal fun parseDisplaySnapshotSummary(
     val frameId = (infoObj?.longField("producedFrameSeq") ?: diagCapture?.longField("frameId"))?.takeIf { it >= 0L }
     val frameAgeMs = (infoObj?.longField("frameAgeMs") ?: diagCapture?.longField("ageMs"))?.takeIf { it >= 0L }
     val readyForInput = infoObj?.booleanField("readyForBusinessInput") ?: diagObj?.booleanField("readyForBusinessInput")
-    val errorCode = infoObj?.stringField("failureReason") ?: diagFrameHealth?.stringField("errorCode")
+    val diagHealthStatus = diagFrameHealth?.stringField("status")
+    val diagHealthOk = diagHealthStatus.equals("OK", ignoreCase = true) ||
+        diagHealthStatus.equals("HEALTHY", ignoreCase = true)
+    val errorCode = infoObj?.stringField("failureReason")
+        ?: if (diagHealthOk) null else diagFrameHealth?.stringField("errorCode")
     val unknownReason = diagObj?.stringField("unknownReason")
 
     if (displayId == null && displayGen == null && flagTier == null && displayGroupId == null &&

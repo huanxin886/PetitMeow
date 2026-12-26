@@ -996,4 +996,64 @@ class RunObservabilityCoreTest {
             assertEquals(2_000L, latestAny.updatedAtEpochMs)
         }
     }
+
+    @Test
+    fun `new run_id and healthy frame recovery clear stale FRAME_WHITE_PERSISTENT in displaySummary`() {
+        val agg = RunProgressAggregator(appSessionId = "app-stale-white", clock = { 10_000L })
+        agg.beginRun(
+            executionId = "run-1",
+            plannedTasks = listOf(PlannedTaskSpec("t1", "PetitClaimMail", "Mail")),
+        )
+        agg.updateDisplaySummary(
+            DisplaySnapshotSummary(
+                displayId = 2,
+                displayGeneration = 1L,
+                frameId = 15L,
+                frameAgeMs = 120L,
+                readyForBusinessInput = false,
+                errorCode = "FRAME_WHITE_PERSISTENT",
+                unknownReason = "white_frame",
+                flagTier = 1,
+                displayGroupId = 0,
+                effectiveFlags = "[PUBLIC, SUPPORTS_TOUCH]",
+            ),
+        )
+        assertEquals("FRAME_WHITE_PERSISTENT", agg.currentSnapshot().displaySummary?.errorCode)
+
+        // 1. 同轮帧健康恢复（readyForBusinessInput=true, errorCode=null）必须立即清零陈旧白屏码并保留屏元数据
+        val recovered = agg.updateDisplaySummary(
+            DisplaySnapshotSummary(
+                displayId = 2,
+                displayGeneration = 1L,
+                frameId = 48L,
+                frameAgeMs = 16L,
+                readyForBusinessInput = true,
+                errorCode = null,
+            ),
+        )
+        assertEquals(null, recovered.displaySummary?.errorCode)
+        assertEquals(true, recovered.displaySummary?.readyForBusinessInput)
+        assertEquals(1, recovered.displaySummary?.flagTier)
+        assertEquals(0, recovered.displaySummary?.displayGroupId)
+        assertEquals("[PUBLIC, SUPPORTS_TOUCH]", recovered.displaySummary?.effectiveFlags)
+
+        // 2. 再次写入白屏故障并结束 run-1，开启新 run-2 后上一轮陈旧 FRAME_WHITE_PERSISTENT 必须清零
+        agg.updateDisplaySummary(
+            DisplaySnapshotSummary(
+                displayId = 2,
+                displayGeneration = 1L,
+                readyForBusinessInput = false,
+                errorCode = "FRAME_WHITE_PERSISTENT",
+            ),
+        )
+        agg.endRun("run-1", SessionOutcome.FAILED, errorCode = "FRAME_WHITE_PERSISTENT")
+        val run2 = agg.beginRun(
+            executionId = "run-2",
+            plannedTasks = listOf(PlannedTaskSpec("t2", "PetitClaimFootprints", "Footprints")),
+        )
+        assertEquals("run-2", run2.executionId)
+        assertEquals(null, run2.displaySummary?.errorCode)
+        assertEquals(null, run2.displaySummary?.readyForBusinessInput)
+        assertEquals(1, run2.displaySummary?.flagTier)
+    }
 }

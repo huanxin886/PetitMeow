@@ -574,7 +574,18 @@ object VirtualDisplayManager {
         runtimeDiag: VirtualDisplayRuntimeDiagnostics?,
     ): DisplayDiagnosticsSnapshot {
         val metrics = StaleFrameGuard.readNativeHealthMetrics()
-        val verdict = StaleFrameGuard.latestVerdict()
+        val rawVerdict = StaleFrameGuard.latestVerdict()
+        // 非活跃守卫期若实时帧已恢复正常非纯色出帧，不再复用上一轮残留的陈旧 FRAME_WHITE_PERSISTENT 裁决
+        val verdict = if (rawVerdict?.status == FrameHealthStatus.FRAME_WHITE_PERSISTENT &&
+            !StaleFrameGuard.isGuardActive() &&
+            metrics.producedFrameSeq > 0L &&
+            !metrics.isBlankSeeded &&
+            !metrics.isSolidWhite
+        ) {
+            null
+        } else {
+            rawVerdict
+        }
 
         val displayActual = if (activeId > 0 && confirm != null && confirm.actualWidth > 0 && confirm.actualHeight > 0) {
             DisplayActualInfo(
@@ -709,6 +720,8 @@ object VirtualDisplayManager {
             touchLastRejectionReason = touchDiag.lastRejectionReason,
             touchShellFallbackCount = touchDiag.shellFallbackAttemptCount,
             touchShellFallbackSuccessCount = touchDiag.shellFallbackSuccessCount,
+            runTouchShellFallbackCount = touchDiag.runShellFallbackAttemptCount,
+            runTouchShellFallbackSuccessCount = touchDiag.runShellFallbackSuccessCount,
             previewTouchRejectedByLeaseCount = previewTouchRejectedByLeaseCount,
             previewTouchLastRejectionReason = previewTouchLastRejectionReason,
             remoteUid = remoteUid,

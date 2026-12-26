@@ -2,6 +2,8 @@ package com.aliothmoon.maafw.log
 
 import android.content.Context
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.bridge.InputControlUtils
+import com.aliothmoon.maafw.bridge.ShellTouchFallback
 import com.aliothmoon.maafw.constant.AndroidVersions
 import com.aliothmoon.maafw.remote.internal.PowerController
 import com.aliothmoon.maafw.runner.DisplayActualInfo
@@ -317,6 +319,61 @@ class DisplayTelemetryAndDiagZipTest {
                 "Must not contaminate exec-fail-1 ZIP with exec-ok-2 report.json",
                 archive.getEntry("runs/report.json"),
             )
+        }
+    }
+
+    @Test
+    fun `display diagnostics distinguish process-level touchShellFallbackCount from per-run runTouchShellFallbackCount`() {
+        ShellTouchFallback.resetForTest()
+        try {
+            ShellTouchFallback.setExecutorForTest { _, _ ->
+                ShellTouchFallback.ExecResult(true, false, 0, "")
+            }
+            // 轮次 1：发生 2 次 shell fallback
+            assertTrue(ShellTouchFallback.dispatchTap(5, 100, 100, 20L, 1280, 720, false))
+            assertTrue(ShellTouchFallback.dispatchTap(5, 120, 120, 20L, 1280, 720, false))
+            val run1Diag = InputControlUtils.getDiagnostics()
+            assertEquals(2L, run1Diag.shellFallbackAttemptCount)
+            assertEquals(2L, run1Diag.runShellFallbackAttemptCount)
+            assertEquals(2L, run1Diag.runShellFallbackSuccessCount)
+
+            // 轮次 2 启动：仅清零当轮计数，进程级累计继续保留
+            ShellTouchFallback.resetRunCounters()
+            val run2StartDiag = InputControlUtils.getDiagnostics()
+            assertEquals(2L, run2StartDiag.shellFallbackAttemptCount)
+            assertEquals(0L, run2StartDiag.runShellFallbackAttemptCount)
+            assertEquals(0L, run2StartDiag.runShellFallbackSuccessCount)
+
+            // 轮次 2 发生 1 次 fallback：进程级=3，当轮=1
+            assertTrue(ShellTouchFallback.dispatchTap(5, 140, 140, 20L, 1280, 720, false))
+            val run2EndDiag = InputControlUtils.getDiagnostics()
+            assertEquals(3L, run2EndDiag.shellFallbackAttemptCount)
+            assertEquals(1L, run2EndDiag.runShellFallbackAttemptCount)
+            assertEquals(1L, run2EndDiag.runShellFallbackSuccessCount)
+
+            val snap = DisplayDiagnosticsBuilder.build(
+                executionId = "exec-run-2",
+                mode = "background",
+                requested = DisplayRequestedSpec(1280, 720, 240, "follow_resource"),
+                displayGeneration = 1L,
+                display = DisplayActualInfo(5, 1280, 720, 240, 0, 0, "[TRUSTED]"),
+                window = DisplayWindowInfo(5, "com.miHoYo.Planet", true, listOf(0, 0, 1280, 720)),
+                capture = DisplayCaptureInfo(1280, 720, frameId = 10L, ageMs = 16L),
+                controllerRaw = DisplaySizeInfo(1280, 720),
+                cachedImage = DisplaySizeInfo(1280, 720),
+                frameHealth = DisplayFrameHealthInfo(status = "OK"),
+                touchShellFallbackCount = run2EndDiag.shellFallbackAttemptCount,
+                touchShellFallbackSuccessCount = run2EndDiag.shellFallbackSuccessCount,
+                runTouchShellFallbackCount = run2EndDiag.runShellFallbackAttemptCount,
+                runTouchShellFallbackSuccessCount = run2EndDiag.runShellFallbackSuccessCount,
+            )
+            val encoded = Json.parseToJsonElement(DisplayDiagnosticsBuilder.encodeToJson(snap)).jsonObject
+            assertEquals(3L, encoded["touchShellFallbackCount"]!!.jsonPrimitive.long)
+            assertEquals(3L, encoded["touchShellFallbackSuccessCount"]!!.jsonPrimitive.long)
+            assertEquals(1L, encoded["runTouchShellFallbackCount"]!!.jsonPrimitive.long)
+            assertEquals(1L, encoded["runTouchShellFallbackSuccessCount"]!!.jsonPrimitive.long)
+        } finally {
+            ShellTouchFallback.resetForTest()
         }
     }
 }

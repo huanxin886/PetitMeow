@@ -127,6 +127,9 @@ object PiConfigAckBus {
             private set
         val settledAcks = LinkedHashMap<AckCorrelationKey, PiConfigAck>()
         val settledLegacyTasks = LinkedHashMap<String, PiConfigAck>()
+        /** 声明式前置节点已失败/中止且从未进入 C++ 自定义动作的戳记：免除回执超时并推进期望序号，防连带误杀后续任务。 */
+        val preActionTerminatedKeys = LinkedHashSet<AckCorrelationKey>()
+        val preActionTerminatedLegacyTasks = LinkedHashSet<String>()
         val hardRejectHandlers = mutableListOf<(PiConfigAckEvent) -> Unit>()
         var nextExpectedSequence: Int = 1
 
@@ -155,7 +158,12 @@ object PiConfigAckBus {
             // 仅追踪 expectsAck==true（真正注戳的自定义动作）的顺序，避免前置非自定义任务永不发 ACK 导致后续合法任务误判乱序
             nextExpectedSequence = stampsByKey.entries
                 .asSequence()
-                .filter { (key, stamp) -> stamp.expectsAck && key.sequence > 0 && key !in settledAcks }
+                .filter { (key, stamp) ->
+                    stamp.expectsAck &&
+                        key.sequence > 0 &&
+                        key !in settledAcks &&
+                        key !in preActionTerminatedKeys
+                }
                 .map { it.key.sequence }
                 .minOrNull()
                 ?: ((stampsByKey.keys.maxOfOrNull { it.sequence } ?: 0) + 1)
@@ -268,9 +276,39 @@ object PiConfigAckBus {
                     action = stamp.action.ifBlank { stamp.entryNode },
                     sequence = stamp.sequence,
                 )
-                return key in state.settledAcks
+                return key in state.settledAcks || key in state.preActionTerminatedKeys
             }
-            return stamp.taskName in state.settledLegacyTasks
+            return stamp.taskName in state.settledLegacyTasks || stamp.taskName in state.preActionTerminatedLegacyTasks
+        }
+    }
+
+    /**
+     * 标记任务在进入 C++ 自定义动作前就已在声明式前置节点失败/中止结束（如手机菜单未打开），
+     * 避免异步超时守护干等 30s 误报 `CONFIG_ACK_TIMEOUT`，同时推进期望序号防止后续任务误判 `CONFIG_ACK_OUT_OF_ORDER`。
+     */
+    fun markTaskEndedBeforeAction(
+        sessionId: String,
+        stamp: PiRunConfigStamp,
+    ): Boolean {
+        val state = sessions[sessionId] ?: return false
+        synchronized(state.lock) {
+            if (stamp.taskInstanceId.isNotBlank()) {
+                val key = AckCorrelationKey(
+                    sessionId = stamp.sessionId,
+                    taskInstanceId = stamp.taskInstanceId,
+                    action = stamp.action.ifBlank { stamp.entryNode },
+                    sequence = stamp.sequence,
+                )
+                if (key in state.settledAcks || key in state.preActionTerminatedKeys) return false
+                state.preActionTerminatedKeys += key
+                advanceExpectedSequenceLocked(state)
+                return true
+            }
+            if (stamp.taskName in state.settledLegacyTasks || stamp.taskName in state.preActionTerminatedLegacyTasks) {
+                return false
+            }
+            state.preActionTerminatedLegacyTasks += stamp.taskName
+            return true
         }
     }
 
@@ -291,9 +329,9 @@ object PiConfigAckBus {
                     action = stamp.action.ifBlank { stamp.entryNode },
                     sequence = stamp.sequence,
                 )
-                key in state.settledAcks
+                key in state.settledAcks || key in state.preActionTerminatedKeys
             } else {
-                stamp.taskName in state.settledLegacyTasks
+                stamp.taskName in state.settledLegacyTasks || stamp.taskName in state.preActionTerminatedLegacyTasks
             }
             if (settled) return false
             event = PiConfigAckEvent.Timeout(
@@ -440,10 +478,13 @@ object PiConfigAckBus {
             )
         }
 
-        // 3. 顺序校验：仅检查前置 `expectsAck == true` 且尚未结算的任务，跳过永不发 ACK 的普通非自定义任务
+        // 3. 顺序校验：仅检查前置 `expectsAck == true` 且尚未结算的任务，跳过永不发 ACK 的普通非自定义任务与声明式前置失败任务
         if (stamp.expectsAck && ack.sequence > state.nextExpectedSequence) {
             val hasUnsettledEarlier = state.stampsByKey.entries.any { (earlierKey, earlierStamp) ->
-                earlierStamp.expectsAck && earlierKey.sequence < ack.sequence && earlierKey !in state.settledAcks
+                earlierStamp.expectsAck &&
+                    earlierKey.sequence < ack.sequence &&
+                    earlierKey !in state.settledAcks &&
+                    earlierKey !in state.preActionTerminatedKeys
             }
             if (hasUnsettledEarlier) {
                 return PiConfigAckEvent.OutOfOrder(
@@ -526,7 +567,9 @@ object PiConfigAckBus {
     private fun advanceExpectedSequenceLocked(state: SessionState) {
         val next = state.stampsByKey.entries
             .asSequence()
-            .filter { (key, stamp) -> stamp.expectsAck && key !in state.settledAcks }
+            .filter { (key, stamp) ->
+                stamp.expectsAck && key !in state.settledAcks && key !in state.preActionTerminatedKeys
+            }
             .map { it.key.sequence }
             .minOrNull()
         if (next != null) {

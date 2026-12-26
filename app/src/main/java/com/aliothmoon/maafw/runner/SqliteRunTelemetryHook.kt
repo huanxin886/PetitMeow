@@ -75,15 +75,68 @@ class SqliteRunTelemetryHook(
         if (timeout != null && timeout > 0L) {
             val port = runnerPort
             if (port != null) {
-                // 生产路径监听任务实际启动事件，在每个 expectsAck 任务真正起跑时才开始计时
+                // 生产路径按真实事件生命周期管理 ACK 超时：
+                // 1. 直连自定义动作任务在 Progress 到达时立即武装超时；
+                // 2. 混合声明式前置入口任务（如 PetitRedeemCodes -> PetitRedeemCodes_RunLoop）仅在真正进入下游
+                //    动作节点时武装超时，避免前置节点耗时或失败被抢先误报 CONFIG_ACK_TIMEOUT；
+                // 3. 收到前置守卫中止、TaskFinished 或 ExecutionFinished 立即撤掉待触发超时并收口前置失败。
                 eventCollectorJobs.remove(ctx.executionId)?.cancel()
                 eventCollectorJobs[ctx.executionId] = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    var activeHybridStamp: PiRunConfigStamp? = null
                     port.events.collect { envelope ->
                         if (envelope.executionId != ctx.executionId) return@collect
-                        val progress = envelope.event as? RunnerEvent.Progress ?: return@collect
-                        val stamp = resolveStampForProgress(ctx.executionId, progress) ?: return@collect
-                        if (stamp.expectsAck && !PiConfigAckBus.isAckSettled(ctx.executionId, stamp)) {
-                            armTimeoutFor(ctx.executionId, stamp, timeout)
+                        when (val ev = envelope.event) {
+                            is RunnerEvent.Progress -> {
+                                val stamp = resolveStampForProgress(ctx.executionId, ev) ?: return@collect
+                                if (!stamp.expectsAck || PiConfigAckBus.isAckSettled(ctx.executionId, stamp)) {
+                                    activeHybridStamp = null
+                                    return@collect
+                                }
+                                val actionNode = RunPlanBuilder.actionParamNodeForEntry(stamp.entryNode)
+                                if (actionNode != stamp.entryNode) {
+                                    activeHybridStamp = stamp
+                                } else {
+                                    activeHybridStamp = null
+                                    armTimeoutFor(ctx.executionId, stamp, timeout)
+                                }
+                            }
+
+                            is RunnerEvent.Callback -> {
+                                val hybrid = activeHybridStamp ?: return@collect
+                                val nodeName = PipelineNodeStatus.startingNodeNameOf(ev.message, ev.details) ?: return@collect
+                                val expectedActionNode = RunPlanBuilder.actionParamNodeForEntry(hybrid.entryNode)
+                                if (nodeName == expectedActionNode) {
+                                    if (!PiConfigAckBus.isAckSettled(ctx.executionId, hybrid)) {
+                                        armTimeoutFor(ctx.executionId, hybrid, timeout)
+                                    }
+                                } else if (isDeclarativePreconditionAbortNode(nodeName) &&
+                                    !timeoutJobs.containsKey(timeoutKey(ctx.executionId, hybrid))
+                                ) {
+                                    PiConfigAckBus.markTaskEndedBeforeAction(ctx.executionId, hybrid)
+                                    cancelTimeoutFor(ctx.executionId, hybrid)
+                                    activeHybridStamp = null
+                                }
+                            }
+
+                            is RunnerEvent.TaskFinished -> {
+                                val stamp = resolveStampForTaskFinished(ctx.executionId, ev) ?: return@collect
+                                cancelTimeoutFor(ctx.executionId, stamp)
+                                if ((!ev.success || ev.cancelled) && !PiConfigAckBus.isAckSettled(ctx.executionId, stamp)) {
+                                    PiConfigAckBus.markTaskEndedBeforeAction(ctx.executionId, stamp)
+                                }
+                                if (activeHybridStamp?.taskInstanceId == stamp.taskInstanceId &&
+                                    activeHybridStamp?.sequence == stamp.sequence
+                                ) {
+                                    activeHybridStamp = null
+                                }
+                            }
+
+                            is RunnerEvent.ExecutionFinished -> {
+                                activeHybridStamp = null
+                                cancelAllTimeouts(ctx.executionId)
+                            }
+
+                            else -> Unit
                         }
                     }
                 }
@@ -134,6 +187,18 @@ class SqliteRunTelemetryHook(
         }
         return current.firstOrNull { it.sequence == progress.completed + 1 }
     }
+
+    private fun resolveStampForTaskFinished(sessionId: String, finished: RunnerEvent.TaskFinished): PiRunConfigStamp? {
+        val current = PiConfigAckBus.currentStamps(sessionId)
+        val inst = finished.taskInstanceId.trim()
+        if (inst.isNotEmpty()) {
+            current.firstOrNull { it.taskInstanceId == inst }?.let { return it }
+        }
+        return current.firstOrNull { it.sequence == finished.index + 1 }
+    }
+
+    private fun isDeclarativePreconditionAbortNode(nodeName: String): Boolean =
+        nodeName == "PetitUi_AbortAfterGuard" || nodeName.endsWith("_NotInBazaar")
 
     private fun handleAckEvent(
         sessionId: String,

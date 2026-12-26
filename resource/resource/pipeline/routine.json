@@ -199,6 +199,7 @@
     "recognition": "OCR",
     "expected": ["络米足迹", "足迹"],
     "roi": [780, 0, 500, 160],
+    "target_offset": [0, -32, 0, 0],
     "action": "Click",
     "max_hit": 2,
     "post_delay": 750,
@@ -375,9 +376,21 @@
   "PetitClaimBazaarDaily": {
     "recognition": "DirectHit",
     "action": "DoNothing",
-    "timeout": 12000,
+    "timeout": 5000,
     "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_InGuide", "PetitClaimBazaarDaily_TapHudEntry"],
-    "on_error": ["PetitUi_AbortAfterGuard"]
+    "on_error": ["PetitClaimBazaarDaily_NotInBazaar"]
+  },
+  "PetitClaimBazaarDaily_NotInBazaar": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitGuardInterruptAction",
+    "custom_action_param": {
+      "mode": "abort_after_guard",
+      "reason": "未在右上角检出「街市导览」，当前不在星空街市，无法领取街市日常，请先传送至星空街市后再试"
+    },
+    "max_hit": 1,
+    "post_delay": 300,
+    "timeout": 5000
   },
   "PetitClaimBazaarDaily_TapHudEntry": {
     "recognition": "OCR",

@@ -397,6 +397,11 @@ class RunProgressAggregator(
                 (prev.displayId == summary.displayId &&
                     (summary.displayGeneration == null || prev.displayGeneration == summary.displayGeneration))
             )
+        // 帧健康恢复为可业务输入且无错误码时，显式清空历史残留 errorCode（如上一轮/恢复前的 FRAME_WHITE_PERSISTENT），
+        // 绝不用 `?: prev.errorCode` 把陈旧白屏故障永久黏留在 displaySummary / progress.json。
+        val frameRecoveredHealthy = summary.displayId != null &&
+            summary.errorCode == null &&
+            summary.readyForBusinessInput == true
         val merged = if (preservePrevMeta) {
             DisplaySnapshotSummary(
                 displayId = summary.displayId ?: prev.displayId,
@@ -406,8 +411,8 @@ class RunProgressAggregator(
                 requestedSize = summary.requestedSize ?: prev.requestedSize,
                 actualSize = summary.actualSize ?: prev.actualSize,
                 readyForBusinessInput = summary.readyForBusinessInput ?: prev.readyForBusinessInput,
-                errorCode = summary.errorCode ?: prev.errorCode,
-                unknownReason = summary.unknownReason ?: prev.unknownReason,
+                errorCode = if (frameRecoveredHealthy) null else (summary.errorCode ?: prev.errorCode),
+                unknownReason = if (frameRecoveredHealthy) summary.unknownReason else (summary.unknownReason ?: prev.unknownReason),
                 flagTier = summary.flagTier ?: prev.flagTier,
                 displayGroupId = summary.displayGroupId ?: prev.displayGroupId,
                 creationPath = summary.creationPath ?: prev.creationPath,
@@ -477,6 +482,20 @@ class RunProgressAggregator(
         }
 
         val cur = _snapshot.value
+        // 切换至新 executionId 时清除上一轮残留的故障态与过期帧信息（如 FRAME_WHITE_PERSISTENT），
+        // 仅在首次无 executionId -> 首个 run 时保留刚采集的建屏前摘要，兼顾首轮准备诊断与跨轮零污染。
+        val isNewRunTransition = previous.executionId != null && previous.executionId != executionId
+        val nextDisplaySummary = if (isNewRunTransition) {
+            cur.displaySummary?.copy(
+                frameId = null,
+                frameAgeMs = null,
+                readyForBusinessInput = null,
+                errorCode = null,
+                unknownReason = null,
+            )
+        } else {
+            cur.displaySummary
+        }
         publishLocked(
             AuthoritativeRunSnapshot(
                 schemaVersion = OBSERVABILITY_SCHEMA_VERSION,
@@ -492,7 +511,7 @@ class RunProgressAggregator(
                 tasks = activeTasks.values.toList(),
                 currentTaskProgress = null,
                 diagnosticsHealth = cur.diagnosticsHealth,
-                displaySummary = cur.displaySummary,
+                displaySummary = nextDisplaySummary,
                 authSummary = cur.authSummary,
                 startedAtEpochMs = startedAtEpochMs,
                 endedAtEpochMs = null,

@@ -7,8 +7,8 @@
     },
     "inverse": true,
     "action": "DoNothing",
-    "max_hit": 4,
-    "timeout": 10000,
+    "max_hit": 3,
+    "timeout": 3000,
     "next": [
       "[JumpBack]PetitUi_DismissRewardPopup",
       "[JumpBack]PetitUi_GuardOverlay",
@@ -38,7 +38,7 @@
     "target": [46, 18, 36, 36],
     "max_hit": 3,
     "post_delay": 800,
-    "timeout": 6000,
+    "timeout": 4000,
     "next": [
       "[JumpBack]PetitUi_DismissRewardPopup",
       "[JumpBack]PetitUi_GuardOverlay",
@@ -55,9 +55,9 @@
     "custom_action_param": {
       "mode": "open_phone"
     },
-    "max_hit": 3,
+    "max_hit": 4,
     "post_delay": 600,
-    "timeout": 10000,
+    "timeout": 4000,
     "next": [
       "PetitUi_PhoneAlreadyOpen"
     ],
@@ -110,7 +110,7 @@
     "custom_action_param": {
       "mode": "guard_all"
     },
-    "max_hit": 3,
+    "max_hit": 6,
     "post_delay": 600,
     "timeout": 10000
   },

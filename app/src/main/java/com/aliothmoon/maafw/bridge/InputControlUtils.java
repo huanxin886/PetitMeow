@@ -70,6 +70,8 @@ public final class InputControlUtils {
         public final long shellFallbackAttemptCount;
         public final long shellFallbackSuccessCount;
         public final long shellFallbackFailureCount;
+        public final long runShellFallbackAttemptCount;
+        public final long runShellFallbackSuccessCount;
         public final String lastShellFallbackOutcome;
         public final String lastShellFallbackError;
         public final boolean stickyShellFallbackActive;
@@ -86,6 +88,36 @@ public final class InputControlUtils {
                 String lastShellFallbackOutcome,
                 String lastShellFallbackError,
                 boolean stickyShellFallbackActive) {
+            this(
+                    backend,
+                    injectDropCount,
+                    securityExceptionCount,
+                    consecutiveFailureCount,
+                    lastRejectionReason,
+                    shellFallbackAttemptCount,
+                    shellFallbackSuccessCount,
+                    shellFallbackFailureCount,
+                    shellFallbackAttemptCount,
+                    shellFallbackSuccessCount,
+                    lastShellFallbackOutcome,
+                    lastShellFallbackError,
+                    stickyShellFallbackActive);
+        }
+
+        public TouchDiagnostics(
+                String backend,
+                long injectDropCount,
+                long securityExceptionCount,
+                int consecutiveFailureCount,
+                String lastRejectionReason,
+                long shellFallbackAttemptCount,
+                long shellFallbackSuccessCount,
+                long shellFallbackFailureCount,
+                long runShellFallbackAttemptCount,
+                long runShellFallbackSuccessCount,
+                String lastShellFallbackOutcome,
+                String lastShellFallbackError,
+                boolean stickyShellFallbackActive) {
             this.backend = backend;
             this.injectDropCount = injectDropCount;
             this.securityExceptionCount = securityExceptionCount;
@@ -94,6 +126,8 @@ public final class InputControlUtils {
             this.shellFallbackAttemptCount = shellFallbackAttemptCount;
             this.shellFallbackSuccessCount = shellFallbackSuccessCount;
             this.shellFallbackFailureCount = shellFallbackFailureCount;
+            this.runShellFallbackAttemptCount = runShellFallbackAttemptCount;
+            this.runShellFallbackSuccessCount = runShellFallbackSuccessCount;
             this.lastShellFallbackOutcome = lastShellFallbackOutcome;
             this.lastShellFallbackError = lastShellFallbackError;
             this.stickyShellFallbackActive = stickyShellFallbackActive;
@@ -604,6 +638,8 @@ public final class InputControlUtils {
                 ShellTouchFallback.getAttemptCount(),
                 ShellTouchFallback.getSuccessCount(),
                 ShellTouchFallback.getFailureCount(),
+                ShellTouchFallback.getRunAttemptCount(),
+                ShellTouchFallback.getRunSuccessCount(),
                 ShellTouchFallback.getLastOutcome(),
                 ShellTouchFallback.getLastError(),
                 ShellTouchFallback.hasStickyDisplay()

@@ -15,6 +15,7 @@ import com.aliothmoon.maafw.domain.TaskDefinition
 import com.aliothmoon.maafw.domain.TaskGroupDefinition
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.maa.MaaMsg
 import com.aliothmoon.maafw.project.FakeProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import io.github.huanxin886.petitmeow.core.logging.LogEvent
@@ -1507,5 +1508,229 @@ class S1ConfigAckAndPreTouchGateTest {
         assertEquals(1, runner.failureStops.size)
         assertEquals(PiConfigErrorCode.CONFIG_ACK_TIMEOUT, runner.failureStops.single().first)
         assertTrue(runner.failureStops.single().second.contains("inst-next-2"))
+    }
+
+    @Test
+    fun redeemCodesDeclarativePreconditionAbortNeverTriggersConfigAckTimeoutOrBlocksNextTask() = runTest(testDispatcher) {
+        val baseDef = coastalDefinition()
+        val redeemTaskDef = TaskDefinition(
+            name = "PetitRedeemCodes",
+            entry = "PetitRedeemCodes",
+            label = "礼包码兑换",
+            description = null,
+            groups = emptyList(),
+            optionNames = emptyList(),
+            pipelineOverride = Json.parseToJsonElement(
+                """{"PetitRedeemCodes_RunLoop":{"action":"Custom","custom_action":"PetitRedeemCodes","custom_action_param":{"use_builtin":true}}}""",
+            ).jsonObject,
+            controllers = listOf("petit_android"),
+            resources = emptyList(),
+            defaultCheck = true,
+        )
+        val def = baseDef.copy(tasks = listOf(redeemTaskDef) + baseDef.tasks)
+        val cfgId = RunConfigurationId("redeem-precondition-cfg")
+        val store = InMemoryUserConfigurationStore(
+            UserConfiguration(
+                initialized = true,
+                configurations = listOf(
+                    RunConfiguration(
+                        id = cfgId,
+                        name = "礼包码前置失败与后续任务",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = "PetitRedeemCodes",
+                                enabled = true,
+                                instanceId = "inst-redeem-1",
+                            ),
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf(
+                                    "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                    "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                ),
+                                instanceId = "inst-coastal-2",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = cfgId,
+            ),
+        )
+        val runner = CapturingRunnerPort()
+        val (logStore, _) = fakeLogStore(testScheduler)
+        val hook = SqliteRunTelemetryHook(
+            logStore = logStore,
+            scope = backgroundScope,
+            clock = { 1_700_000_000_000L },
+            ackTimeoutMs = 100L,
+            runnerPort = runner,
+        )
+        val launcher = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(def, emptyList())),
+            configurationStore = store,
+            runnerPort = runner,
+            prechecks = emptyList(),
+            hooks = listOf(hook),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+            requirePatrolOnlyLock = { true },
+        )
+
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+        val (execId, _) = runner.startedPlans.single()
+        val stamps = PiConfigAckBus.currentStamps(execId)
+        assertEquals(2, stamps.size)
+        assertTrue(stamps[0].expectsAck)
+        assertTrue(stamps[1].expectsAck)
+
+        // 1. PetitRedeemCodes 启动，但停留在前置声明式节点（如 PetitUi_OpenPhoneMenu）超过 ackTimeoutMs
+        runner.emitEvent(
+            RunnerEventEnvelope(
+                executionId = execId,
+                taskLabel = "礼包码兑换",
+                event = RunnerEvent.Progress(
+                    taskName = "PetitRedeemCodes",
+                    completed = 0,
+                    total = 2,
+                    taskInstanceId = "inst-redeem-1",
+                ),
+            ),
+        )
+        runner.emitEvent(
+            RunnerEventEnvelope(
+                executionId = execId,
+                taskLabel = "礼包码兑换",
+                event = RunnerEvent.Callback(
+                    message = MaaMsg.NODE_PIPELINE_NODE_STARTING,
+                    details = """{"name":"PetitUi_OpenPhoneMenu"}""",
+                ),
+            ),
+        )
+        advanceTimeBy(150L)
+        runCurrent()
+        assertEquals("未进入 PetitRedeemCodes_RunLoop 时绝不可误报 CONFIG_ACK_TIMEOUT", 0, runner.failureStops.size)
+
+        // 2. 声明式前置守卫中止并上报真实任务失败（未进入 C++ RunLoop）
+        runner.emitEvent(
+            RunnerEventEnvelope(
+                executionId = execId,
+                taskLabel = "礼包码兑换",
+                event = RunnerEvent.Callback(
+                    message = MaaMsg.NODE_PIPELINE_NODE_STARTING,
+                    details = """{"name":"PetitUi_AbortAfterGuard"}""",
+                ),
+            ),
+        )
+        runner.emitEvent(
+            RunnerEventEnvelope(
+                executionId = execId,
+                taskLabel = "礼包码兑换",
+                event = RunnerEvent.TaskFinished(
+                    index = 0,
+                    success = false,
+                    taskInstanceId = "inst-redeem-1",
+                ),
+            ),
+        )
+        advanceTimeBy(200L)
+        runCurrent()
+        assertEquals("声明式前置失败收口后绝不触发 CONFIG_ACK_TIMEOUT", 0, runner.failureStops.size)
+
+        // 3. 后续任务 seq=2 正常回执必须判 Verified，绝不因前置失败未发 ACK 而误报 CONFIG_ACK_OUT_OF_ORDER
+        runner.emitEvent(
+            RunnerEventEnvelope(
+                executionId = execId,
+                taskLabel = "海岸巡逻",
+                event = RunnerEvent.Progress(
+                    taskName = "PetitCoastalFishing",
+                    completed = 1,
+                    total = 2,
+                    taskInstanceId = "inst-coastal-2",
+                ),
+            ),
+        )
+        runCurrent()
+        val stamp2 = stamps[1]
+        assertTrue(
+            PiConfigAckBus.onAckLine(
+                buildAckLine(
+                    PiConfigAck(
+                        schemaVersion = 2,
+                        sessionId = execId,
+                        taskInstanceId = stamp2.taskInstanceId,
+                        taskName = stamp2.taskName,
+                        action = stamp2.action,
+                        sequence = stamp2.sequence,
+                        appliedConfigHash = stamp2.configHash,
+                        semanticHash = stamp2.semanticHash,
+                        accepted = true,
+                        actualValues = Json.parseToJsonElement(stamp2.expectedSemanticJson) as JsonObject,
+                        appliedSummary = "ok",
+                    ),
+                ),
+                sourceExecutionId = execId,
+            ),
+        )
+        advanceTimeBy(200L)
+        runCurrent()
+        assertEquals(0, runner.failureStops.size)
+        runner.finishNormally()
+        runCurrent()
+
+        // 4. 反向检验：一旦真正进入 PetitRedeemCodes_RunLoop 却未在超时内回执，仍必须准确触发 CONFIG_ACK_TIMEOUT
+        val runner2 = CapturingRunnerPort()
+        val (logStore2, _) = fakeLogStore(testScheduler)
+        val hook2 = SqliteRunTelemetryHook(
+            logStore = logStore2,
+            scope = backgroundScope,
+            clock = { 1_700_000_000_000L },
+            ackTimeoutMs = 100L,
+            runnerPort = runner2,
+        )
+        val launcher2 = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(def, emptyList())),
+            configurationStore = store,
+            runnerPort = runner2,
+            prechecks = emptyList(),
+            hooks = listOf(hook2),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+            requirePatrolOnlyLock = { true },
+        )
+        assertEquals(RunLaunchResult.Started, launcher2.launch(RunTrigger.Manual))
+        val (execId2, _) = runner2.startedPlans.single()
+        runner2.emitEvent(
+            RunnerEventEnvelope(
+                executionId = execId2,
+                taskLabel = "礼包码兑换",
+                event = RunnerEvent.Progress(
+                    taskName = "PetitRedeemCodes",
+                    completed = 0,
+                    total = 2,
+                    taskInstanceId = "inst-redeem-1",
+                ),
+            ),
+        )
+        runner2.emitEvent(
+            RunnerEventEnvelope(
+                executionId = execId2,
+                taskLabel = "礼包码兑换",
+                event = RunnerEvent.Callback(
+                    message = MaaMsg.NODE_PIPELINE_NODE_STARTING,
+                    details = """{"name":"PetitRedeemCodes_RunLoop"}""",
+                ),
+            ),
+        )
+        advanceTimeBy(120L)
+        runCurrent()
+        assertEquals(1, runner2.failureStops.size)
+        assertEquals(PiConfigErrorCode.CONFIG_ACK_TIMEOUT, runner2.failureStops.single().first)
     }
 }

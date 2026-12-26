@@ -132,6 +132,9 @@ public final class ShellTouchFallback {
     private static final AtomicLong attemptCount = new AtomicLong(0L);
     private static final AtomicLong successCount = new AtomicLong(0L);
     private static final AtomicLong failureCount = new AtomicLong(0L);
+    /** 当轮独立统计（每次新 run 启动前通过 resetRunCounters 清零，与进程级累计严格区分）。 */
+    private static final AtomicLong runAttemptCount = new AtomicLong(0L);
+    private static final AtomicLong runSuccessCount = new AtomicLong(0L);
     private static final AtomicReference<String> lastOutcome = new AtomicReference<>("none");
     private static final AtomicReference<String> lastError = new AtomicReference<>(null);
 
@@ -148,8 +151,16 @@ public final class ShellTouchFallback {
         attemptCount.set(0L);
         successCount.set(0L);
         failureCount.set(0L);
+        runAttemptCount.set(0L);
+        runSuccessCount.set(0L);
         lastOutcome.set("none");
         lastError.set(null);
+    }
+
+    /** 新一轮任务启动时仅清空当轮计数，保留进程级累计计数兼容既有诊断字段。 */
+    public static void resetRunCounters() {
+        runAttemptCount.set(0L);
+        runSuccessCount.set(0L);
     }
 
     public static void clearStickyDisplay() {
@@ -339,9 +350,11 @@ public final class ShellTouchFallback {
 
     private static boolean runCommand(int displayId, List<String> argv, boolean allowSticky) {
         attemptCount.incrementAndGet();
+        runAttemptCount.incrementAndGet();
         ExecResult res = executor.execute(argv, DEFAULT_EXEC_TIMEOUT_MS);
         if (res != null && res.succeeded) {
             successCount.incrementAndGet();
+            runSuccessCount.incrementAndGet();
             lastOutcome.set("ok");
             lastError.set(null);
             // 仅确定性 INJECT_EVENTS 权限拒绝允许锁定粘性兜底；普通 DROPPED 绝不焊死虚拟屏模式
@@ -385,6 +398,14 @@ public final class ShellTouchFallback {
 
     public static long getSuccessCount() {
         return successCount.get();
+    }
+
+    public static long getRunAttemptCount() {
+        return runAttemptCount.get();
+    }
+
+    public static long getRunSuccessCount() {
+        return runSuccessCount.get();
     }
 
     public static long getFailureCount() {

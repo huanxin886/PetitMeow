@@ -15,6 +15,7 @@ import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.bridge.DriverClass
 import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
+import com.aliothmoon.maafw.bridge.ShellTouchFallback
 import com.aliothmoon.maafw.bridge.TextInputDispatcher
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
@@ -587,6 +588,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
             blankIfVacant = StaleFrameGuard::blankIfVacant,
             startRunner = {
                 automationStopRequested.set(false)
+                ShellTouchFallback.resetRunCounters()
+                StaleFrameGuard.clearStaleVerdictForNewRun()
                 previewSession.previewShellTracker.invalidateAll()
                 if (previewSession.inputLease.hasActiveNonAutomationLeases()) runCatching { cancelTouches() }
                 runner.start(runPlanJson)

@@ -722,6 +722,33 @@ void test_guard_interrupt_action_safety() {
             EXPECT_TRUE(saw_payment_warn);
             EXPECT_TRUE(saw_abort_warn);
         }
+
+        // 6c) 端到端：abort_after_guard 支持自定义可读 reason（如星空街市未检出「街市导览」提示）。
+        {
+            ScriptedClock clock;
+            ScriptedFrames frames;
+            frames.frames.push_back(make_blank_frame(1280, 720));
+            RecordingTouch tb;
+            TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku), &clock);
+            MockOcr ocr;
+            CoordMapper mapper(1280, 720);
+            std::vector<std::string> logs;
+            bool stop_posted = false;
+            TaskContext ctx = make_ctx(frames, tb, tg, clock, ocr, mapper, logs, stop_posted);
+
+            const std::string param =
+                R"({"mode":"abort_after_guard","reason":"未在右上角检出「街市导览」，当前不在星空街市，无法领取街市日常，请先传送至星空街市后再试"})";
+            EXPECT_TRUE(!run_guard_interrupt_action(ctx, param));
+            EXPECT_TRUE(tb.clicks.empty());
+            bool saw_bazaar_reason = false;
+            for (const auto& l : logs) {
+                if (l.find("PIPELINE_ABORT_AFTER_GUARD") != std::string::npos &&
+                    l.find("星空街市") != std::string::npos) {
+                    saw_bazaar_reason = true;
+                }
+            }
+            EXPECT_TRUE(saw_bazaar_reason);
+        }
     }
 }
 

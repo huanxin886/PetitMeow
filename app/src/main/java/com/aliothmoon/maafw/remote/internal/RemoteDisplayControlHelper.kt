@@ -321,6 +321,8 @@ internal object RemoteDisplayControlHelper {
             snapshot.touchLastRejectionReason?.let { put("touchLastRejectionReason", it) }
             snapshot.touchShellFallbackCount?.let { put("touchShellFallbackCount", it) }
             snapshot.touchShellFallbackSuccessCount?.let { put("touchShellFallbackSuccessCount", it) }
+            snapshot.runTouchShellFallbackCount?.let { put("runTouchShellFallbackCount", it) }
+            snapshot.runTouchShellFallbackSuccessCount?.let { put("runTouchShellFallbackSuccessCount", it) }
             snapshot.previewTouchRejectedByLeaseCount?.let { put("previewTouchRejectedByLeaseCount", it) }
             snapshot.previewTouchLastRejectionReason?.let { put("previewTouchLastRejectionReason", it) }
             snapshot.remoteUid?.let { put("remoteUid", it) }
