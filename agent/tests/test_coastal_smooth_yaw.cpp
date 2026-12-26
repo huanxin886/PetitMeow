@@ -931,7 +931,11 @@ PETIT_TEST(pier_phase1_truly_clear_allows_tail_behind_feet_and_blocks_front_or_s
 }
 
 PETIT_TEST(PierPhase1MaxBlindInlandBudgetNoCliffCollapseAndGiantDock) {
-    // 1. 幻歆岛 103k 超大型大码头且草/雪安全时放宽至 8.0s，防止 6.4s 腰斩二次重绕。
+    // 1. 幻歆岛 180k 超大码头仍在主体且开阔零草/零雪沙滩时给足 12.0s 防止贴护栏横移后在 8.2s 被腰斩；
+    //    常规 25k/8k 大码头仍保持 8.0s，防止 6.4s 断崖跌落。
+    EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
+                    /*saw_wide_pier=*/true, /*saw_giant_dock=*/true, 2.4, 5.5, 180000, 0.40, 0.0, 0.0),
+                12.0, 1e-6);
     EXPECT_NEAR(petit::compute_pier_phase1_max_blind_inland_s(
                     /*saw_wide_pier=*/true, /*saw_giant_dock=*/true, 2.4, 5.5, 25000, 0.15, 0.05, 0.0),
                 8.0, 1e-6);

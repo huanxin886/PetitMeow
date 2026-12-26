@@ -1755,6 +1755,12 @@ double compute_pier_phase1_max_blind_inland_s(
     const double safe_base = std::isfinite(base_blind_inland_s) ? std::max(0.5, base_blind_inland_s) : 2.4;
     const double safe_wide = std::isfinite(configured_wide_blind_s) ? std::clamp(configured_wide_blind_s, 1.0, 15.0) : 5.5;
     const bool terrain_safe = (inland_grass_ratio < 0.25 && inland_snow_ratio < 0.25);
+    const bool open_sand_giant_active =
+        saw_giant_dock && (pier_total_px >= 60000) &&
+        (inland_grass_ratio < 0.12 && inland_snow_ratio < 0.16);
+    if (open_sand_giant_active) {
+        return std::max(safe_wide, 12.0);
+    }
     if (saw_giant_dock && terrain_safe && (beach_sand_ratio >= 0.08 || pier_total_px >= 3500)) {
         return std::max(safe_wide, 8.0);
     }
