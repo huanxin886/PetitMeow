@@ -160,10 +160,14 @@ ReelResult run_reel_loop(TaskContext& ctx,
     bool saw_toast_visual_pop_in = false;
     double last_red_tension_t = -1e9;
     // 拉线鱼确认后连续未见渔轮帧数：1 帧闪烁不丢真实红线，连续 >=2 帧无渔轮（~2.6s 庆祝动画期）不更新 last_red_tension_t；
-    // 同时记录未按压态连续无渔轮帧数与起始时间，用于结算庆祝期禁止向 cast_button 发起新按压/点按，防止误复抛入水。
+    // 同时记录未按压态连续无渔轮帧数/起始时间，以及按压态/抬指态无渔轮+无张力鱼线静默起始时间（防死按瞄准态 60s 超时）。
     int pull_no_spool_streak = 0;
     int pull_unheld_no_spool_streak = 0;
     double pull_unheld_no_spool_since_s = -1.0;
+    double pull_held_silent_since_s = -1.0;
+    double pull_unheld_silent_since_s = -1.0;
+    double pull_dead_hold_probe_until_s = -1e9;
+    double pull_dead_hold_probe_cooldown_until_s = -1e9;
     Image last_pre_idle_snap_crop;
     Image first_idle_snap_crop;
     const Rect snap_roi_full = detail::line_snap_roi(*ctx.mapper);
@@ -362,6 +366,9 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     pull_no_spool_streak = 0;
                     pull_unheld_no_spool_streak = 0;
                     pull_unheld_no_spool_since_s = -1.0;
+                    pull_held_silent_since_s = -1.0;
+                    pull_unheld_silent_since_s = -1.0;
+                    pull_dead_hold_probe_until_s = -1e9;
                     toast_pause_state = {};
                     ordinary_watchdog = {};
                     reset_tension_trackers();
@@ -610,9 +617,50 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 const int active_px = pre_lock.has_value() ? pre_lock->area() : full_red_roi_px;
                 fishing_core::emit_reel_metric(ctx, line_lock.region().has_value(), active_px, has_red_danger, fps);
             }
+            if (!mode_state.line_pull_confirmed || btn_vis.has_reel_spool || tension_hit.has_line_evidence()) {
+                pull_held_silent_since_s = -1.0;
+                pull_unheld_silent_since_s = -1.0;
+                pull_dead_hold_probe_until_s = -1e9;
+            } else if (holding) {
+                pull_unheld_silent_since_s = -1.0;
+                if (pull_held_silent_since_s < 0.0) {
+                    pull_held_silent_since_s = post_cap_s;
+                }
+            } else {
+                pull_held_silent_since_s = -1.0;
+                if (pull_unheld_silent_since_s < 0.0) {
+                    pull_unheld_silent_since_s = post_cap_s;
+                }
+            }
+            const double held_silent_dur_s =
+                (pull_held_silent_since_s >= 0.0) ? std::max(0.0, post_cap_s - pull_held_silent_since_s) : 0.0;
+            if (fishing_core::should_probe_release_pull_dead_hold(
+                    mode_state.line_pull_confirmed, holding, held_silent_dur_s,
+                    post_cap_s, pull_dead_hold_probe_cooldown_until_s)) {
+                ++reel_release_frames;
+                ensure_release();
+                pull_held_silent_since_s = -1.0;
+                pull_dead_hold_probe_until_s = post_cap_s + 0.30;
+                pull_dead_hold_probe_cooldown_until_s =
+                    post_cap_s + fishing_core::kReelPullDeadHoldProbeCooldownS;
+                detail::emit_info(ctx, "拉线持续按压 3.5s 无渔轮且无鱼线证据，短暂松指自检（防误按抛竿瞄准态死锁 60s）……");
+                ctx.clock->sleep_s(0.06);
+                continue;
+            }
+            const double unheld_silent_dur_s =
+                (pull_unheld_silent_since_s >= 0.0) ? std::max(0.0, post_cap_s - pull_unheld_silent_since_s) : 0.0;
+            if (fishing_core::should_abort_pull_unheld_dead_loop(
+                    mode_state.line_pull_confirmed, holding, unheld_silent_dur_s, post_elapsed)) {
+                ensure_release();
+                res.outcome = ReelOutcome::Timeout;
+                res.red_events = pulser.red_event_count();
+                detail::emit_warn(ctx, "拉线抬指后连续 4.2s 无渔轮、无张力鱼线且未回空闲 HUD，提前退环收线避免 60s 死锁");
+                return res;
+            }
             const double unheld_no_spool_dur_s =
                 (pull_unheld_no_spool_since_s >= 0.0) ? std::max(0.0, post_cap_s - pull_unheld_no_spool_since_s) : 0.0;
             const bool suppress_post_fight_rehold =
+                (post_cap_s < pull_dead_hold_probe_until_s) ||
                 fishing_core::should_suppress_post_fight_rehold(
                     mode_state.line_pull_confirmed, holding,
                     unheld_no_spool_dur_s, pull_unheld_no_spool_streak,

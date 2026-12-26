@@ -47,6 +47,37 @@ inline constexpr int kReelPostFightUnheldNoSpoolFrames = 2;
            !has_line_evidence;
 }
 
+// 拉线鱼死按瞄准态 / 结算空窗双看门狗（Run 16 10:44:40 23.4s 死按 60s 超时根因修复）：
+// 1) holding==true 下若连续 >=3.5s 既无白色渔轮又无任何张力鱼线证据，短暂抬指自检（4.0s 冷却）：
+//    真鱼仅按压变暗时 60ms 内复现渔轮无缝续拉；误入抛竿瞄准态死锁时立即破除 60s 死按；
+// 2) holding==false 下若连续 >=4.2s（高于 ~2.6s 庆祝动画 +1.6s 裕度）仍无渔轮/无鱼线/未回空闲 HUD，
+//    提前退环交由外层立刻 retract_if_line_still_active 收线返场，将 60s 死锁压缩至 ~7.7s 止损。
+inline constexpr double kReelPullDeadHoldProbeMinS = 3.5;
+inline constexpr double kReelPullDeadHoldProbeCooldownS = 4.0;
+inline constexpr double kReelPullUnheldDeadLoopMinElapsedS = 4.0;
+inline constexpr double kReelPullUnheldDeadLoopAbortS = 4.2;
+
+[[nodiscard]] inline bool should_probe_release_pull_dead_hold(bool line_pull_confirmed,
+                                                              bool currently_holding,
+                                                              double held_silent_dur_s,
+                                                              double now_s,
+                                                              double cooldown_until_s) noexcept {
+    return line_pull_confirmed &&
+           currently_holding &&
+           held_silent_dur_s >= kReelPullDeadHoldProbeMinS &&
+           now_s >= cooldown_until_s;
+}
+
+[[nodiscard]] inline bool should_abort_pull_unheld_dead_loop(bool line_pull_confirmed,
+                                                             bool currently_holding,
+                                                             double unheld_silent_dur_s,
+                                                             double post_elapsed) noexcept {
+    return line_pull_confirmed &&
+           !currently_holding &&
+           post_elapsed >= kReelPullUnheldDeadLoopMinElapsedS &&
+           unheld_silent_dur_s >= kReelPullUnheldDeadLoopAbortS;
+}
+
 // 收线确认窗与普通鱼连点拍频有效参数（热调参作用域优先，兼顾 fishing.json 覆写兼容）。
 struct EffectiveReelHotParams {
     double confirm_min_s = 0.09;
