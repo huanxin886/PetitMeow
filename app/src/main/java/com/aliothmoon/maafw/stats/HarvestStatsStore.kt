@@ -6,6 +6,7 @@ import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.math.roundToLong
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -139,6 +140,20 @@ class HarvestStatsStore(
         val match = catalog.match(trimmed, kindHint)
         val prevAtUs = lastAcceptedAtUs
         if (!match.matched || match.species == null) {
+            // 赶海贝壳/珊瑚枝归入赶海拾取分项计数，严禁污染「未识别 OCR 原文」列表。
+            if (kindHint == null || kindHint == HarvestKind.SHORE) {
+                val collectible = HarvestCatalog.classifyShoreCollectible(trimmed)
+                if (collectible != null) {
+                    return recordShoreCollectibleLocked(
+                        collectibleType = collectible,
+                        sessionId = sessionId,
+                        timestampMs = timestampMs,
+                        runId = runId,
+                        pendingAtUs = pendingAtUs,
+                        emitted = emitted,
+                    )
+                }
+            }
             val prevUnrec = unrecognizedByRaw[trimmed]
             unrecognizedByRaw[trimmed] = UnrecognizedHarvestEntry(
                 rawText = trimmed,
@@ -163,7 +178,11 @@ class HarvestStatsStore(
         val sp = match.species
         val dayKey = serverGameDayKey(timestampMs, zoneId)
         val hour = Instant.ofEpochMilli(timestampMs).atZone(zoneId).hour.coerceIn(0, 23)
-        val rawSid = sessionId?.takeIf { it.isNotBlank() } ?: "harvest_${sp.kind}_$dayKey"
+        val rawSid = resolveTargetSessionIdLocked(
+            kindWire = sp.kind,
+            explicitSessionId = sessionId,
+            dayKey = dayKey,
+        )
         val normRunId = runId?.takeIf { it.isNotBlank() }
 
         // #1114 跨 06:00 游戏日自动切分：若同名 sessionId 仍挂在旧游戏日，先封口旧切片再开启新日切片
@@ -245,6 +264,14 @@ class HarvestStatsStore(
             radiantSpeciesCounts = nextRadiant,
             hourlyCounts = hourly.toList(),
             radiantHourlyCounts = radiantHourly.toList(),
+            durationSecs = prev?.durationSecs ?: 0L,
+            navMode = prev?.navMode,
+            tongsCaught = prev?.tongsCaught ?: 0,
+            shellsPicked = prev?.shellsPicked ?: 0,
+            coralsPicked = prev?.coralsPicked ?: 0,
+            snowballsBlocked = prev?.snowballsBlocked ?: 0,
+            shoalsSwept = prev?.shoalsSwept ?: 0,
+            cyclesCompleted = prev?.cyclesCompleted ?: 0,
         )
         sessionsById[targetSid] = updated
         if (pendingAtUs != null && pendingAtUs > lastAcceptedAtUs) {
@@ -463,6 +490,21 @@ class HarvestStatsStore(
                 return
             }
             when (payload.phase) {
+                PHASE_HARVEST_SESSION_START -> {
+                    handleSessionStartLocked(
+                        payload = payload,
+                        nowMs = nowMs,
+                        pendingAtUs = atUs,
+                        emitted = emitted,
+                    )
+                }
+                PHASE_HARVEST_SESSION_PROGRESS -> {
+                    handleSessionProgressLocked(
+                        payload = payload,
+                        nowMs = nowMs,
+                        pendingAtUs = atUs,
+                    )
+                }
                 PHASE_HARVEST_SESSION_RESET -> {
                     val kind = HarvestKind.fromWire(payload.extras["kind"]) ?: return
                     val sid = payload.extras["session_id"]?.trim().orEmpty()
@@ -484,75 +526,61 @@ class HarvestStatsStore(
                             ?: payload.extras["raw_text"]
                             ?: return
                         val kindHint = HarvestKind.fromWire(payload.extras["kind"])
-                        val rarity = payload.extras["rarity"]
-                        val isRadiant = payload.extras["is_radiant"] == "true" || payload.extras["radiant"] == "1"
-                        val isNew = payload.extras["is_new"] == "true" || payload.extras["new"] == "1"
+                        val itemTypeHint = payload.extras["item_type"]?.trim()?.lowercase()
                         val runId = payload.extras["run_id"]?.trim()?.takeIf { it.isNotEmpty() }
-                        val mode = payload.extras["mode"]?.trim()?.lowercase().orEmpty()
-                        if (mode == MODE_UPGRADE) {
-                            upgradeHarvestItemLocked(
-                                rawText = raw,
-                                kindHint = kindHint,
-                                isRadiant = isRadiant,
-                                isNew = isNew,
-                                sessionId = sid,
-                                timestampMs = nowMs,
-                                pendingAtUs = atUs,
-                                emitted = emitted,
-                            )
+                        val collectible = if (kindHint == null || kindHint == HarvestKind.SHORE) {
+                            HarvestCatalog.classifyShoreCollectible(raw, itemTypeHint)
                         } else {
-                            recordHarvestItemLocked(
-                                rawText = raw,
-                                kindHint = kindHint,
-                                rarityOverride = rarity,
-                                isRadiant = isRadiant,
-                                isNew = isNew,
+                            null
+                        }
+                        if (collectible != null) {
+                            recordShoreCollectibleLocked(
+                                collectibleType = collectible,
                                 sessionId = sid,
                                 timestampMs = nowMs,
                                 runId = runId,
                                 pendingAtUs = atUs,
                                 emitted = emitted,
                             )
+                        } else {
+                            val rarity = payload.extras["rarity"]
+                            val isRadiant = payload.extras["is_radiant"] == "true" || payload.extras["radiant"] == "1"
+                            val isNew = payload.extras["is_new"] == "true" || payload.extras["new"] == "1"
+                            val mode = payload.extras["mode"]?.trim()?.lowercase().orEmpty()
+                            if (mode == MODE_UPGRADE) {
+                                upgradeHarvestItemLocked(
+                                    rawText = raw,
+                                    kindHint = kindHint,
+                                    isRadiant = isRadiant,
+                                    isNew = isNew,
+                                    sessionId = sid,
+                                    timestampMs = nowMs,
+                                    pendingAtUs = atUs,
+                                    emitted = emitted,
+                                )
+                            } else {
+                                recordHarvestItemLocked(
+                                    rawText = raw,
+                                    kindHint = kindHint,
+                                    rarityOverride = rarity,
+                                    isRadiant = isRadiant,
+                                    isNew = isNew,
+                                    sessionId = sid,
+                                    timestampMs = nowMs,
+                                    runId = runId,
+                                    pendingAtUs = atUs,
+                                    emitted = emitted,
+                                )
+                            }
                         }
                     }
                 }
                 PHASE_HARVEST_SESSION_END -> {
-                    val sid = payload.extras["session_id"]?.takeIf { it.isNotBlank() } ?: return
-                    val endStatus = payload.extras["status"]?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: FishingSessionRecord.STATUS_COMPLETED
-                    val prev = sessionsById[sid] ?: return
-                    val nextRev = nextRevisionLocked(sid, prev.revision)
-                    val ended = prev.copy(
-                        updatedAtMs = nowMs,
-                        endedAtMs = nowMs,
-                        status = endStatus,
-                        revision = nextRev,
-                    )
-                    val prevAtUs = lastAcceptedAtUs
-                    sessionsById[sid] = ended
-                    if (atUs != null && atUs > lastAcceptedAtUs) {
-                        lastAcceptedAtUs = atUs
-                    }
-                    if (!persistLocked(nowMs)) {
-                        _persistFailureCount += 1
-                        sessionsById[sid] = prev
-                        lastAcceptedAtUs = prevAtUs
-                        return
-                    }
-                    revisionFloorBySession[sid] = ended.revision
-                    publishLocked(nowMs)
-                    emitted.add(
-                        HarvestSessionCommitEvent(
-                            runId = ended.runId,
-                            dayKey = ended.dayKey,
-                            sessionId = ended.sessionId,
-                            revision = ended.revision,
-                            scene = ended.kind,
-                            reason = "finish",
-                            status = ended.status,
-                            catches = ended.totalCount,
-                            occurredAtMs = nowMs,
-                        ),
+                    handleSessionEndLocked(
+                        payload = payload,
+                        nowMs = nowMs,
+                        pendingAtUs = atUs,
+                        emitted = emitted,
                     )
                 }
             }
@@ -560,6 +588,301 @@ class HarvestStatsStore(
         for (ev in emitted) {
             _commitEvents.tryEmit(ev)
         }
+    }
+
+    private fun resolveTargetSessionIdLocked(
+        kindWire: String,
+        explicitSessionId: String?,
+        dayKey: String,
+    ): String {
+        val clean = explicitSessionId?.trim()?.takeIf { it.isNotEmpty() && it != LEGACY_COASTAL_PICKUP_SID }
+        if (clean != null) return clean
+        val activeRunning = sessionsById.values
+            .filter {
+                it.kind == kindWire &&
+                    it.dayKey == dayKey &&
+                    it.status == FishingSessionRecord.STATUS_RUNNING
+            }
+            .maxByOrNull { it.updatedAtMs }
+        if (activeRunning != null) return activeRunning.sessionId
+        return "harvest_${kindWire}_$dayKey"
+    }
+
+    private fun recordShoreCollectibleLocked(
+        collectibleType: String,
+        sessionId: String?,
+        timestampMs: Long,
+        runId: String?,
+        pendingAtUs: Long?,
+        emitted: MutableList<HarvestSessionCommitEvent>,
+    ): Boolean {
+        val dayKey = serverGameDayKey(timestampMs, zoneId)
+        val targetSid = resolveTargetSessionIdLocked(
+            kindWire = HarvestKind.SHORE.wire,
+            explicitSessionId = sessionId,
+            dayKey = dayKey,
+        )
+        val prev = sessionsById[targetSid]
+        val prevAtUs = lastAcceptedAtUs
+        val nextRev = nextRevisionLocked(targetSid, prev?.revision ?: 0L)
+        val addShell = if (collectibleType == HarvestCatalog.COLLECTIBLE_SHELL) 1 else 0
+        val addCoral = if (collectibleType == HarvestCatalog.COLLECTIBLE_CORAL) 1 else 0
+        val updated = if (prev != null) {
+            prev.copy(
+                updatedAtMs = maxOf(prev.updatedAtMs, timestampMs),
+                revision = nextRev,
+                runId = runId?.takeIf { it.isNotBlank() } ?: prev.runId,
+                shellsPicked = prev.shellsPicked + addShell,
+                coralsPicked = prev.coralsPicked + addCoral,
+            )
+        } else {
+            HarvestSessionRecord(
+                sessionId = targetSid,
+                dayKey = dayKey,
+                kind = HarvestKind.SHORE.wire,
+                startedAtMs = timestampMs,
+                updatedAtMs = timestampMs,
+                status = FishingSessionRecord.STATUS_RUNNING,
+                revision = nextRev,
+                runId = runId?.takeIf { it.isNotBlank() },
+                shellsPicked = addShell,
+                coralsPicked = addCoral,
+            )
+        }
+        sessionsById[targetSid] = updated
+        if (pendingAtUs != null && pendingAtUs > lastAcceptedAtUs) {
+            lastAcceptedAtUs = pendingAtUs
+        }
+        if (!persistLocked(timestampMs)) {
+            _persistFailureCount += 1
+            if (prev != null) sessionsById[targetSid] = prev else sessionsById.remove(targetSid)
+            lastAcceptedAtUs = prevAtUs
+            return false
+        }
+        revisionFloorBySession[targetSid] = updated.revision
+        publishLocked(timestampMs)
+        emitted.add(
+            HarvestSessionCommitEvent(
+                runId = updated.runId,
+                dayKey = updated.dayKey,
+                sessionId = updated.sessionId,
+                revision = updated.revision,
+                scene = updated.kind,
+                reason = "catch",
+                status = updated.status,
+                catches = updated.totalYieldCount,
+                occurredAtMs = timestampMs,
+            ),
+        )
+        return true
+    }
+
+    private fun handleSessionStartLocked(
+        payload: ParsedMetricPayload,
+        nowMs: Long,
+        pendingAtUs: Long?,
+        emitted: MutableList<HarvestSessionCommitEvent>,
+    ) {
+        val kind = HarvestKind.fromWire(payload.extras["kind"]) ?: HarvestKind.SHORE
+        val sid = payload.extras["session_id"]?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val dayKey = serverGameDayKey(nowMs, zoneId)
+        val navMode = payload.extras["nav_mode"]?.trim()?.takeIf { it.isNotEmpty() }
+        val runId = payload.extras["run_id"]?.trim()?.takeIf { it.isNotEmpty() }
+
+        val prevSnapshot = LinkedHashMap(sessionsById)
+        val prevAtUs = lastAcceptedAtUs
+
+        // 封口同分类残留的旧 running 场次，保证同一时刻仅有一场活跃
+        for ((oldId, oldRec) in sessionsById.entries.toList()) {
+            if (oldId != sid && oldRec.harvestKind == kind && oldRec.status == FishingSessionRecord.STATUS_RUNNING) {
+                val closedRev = nextRevisionLocked(oldId, oldRec.revision)
+                sessionsById[oldId] = oldRec.copy(
+                    status = FishingSessionRecord.STATUS_STOPPED,
+                    endedAtMs = oldRec.endedAtMs ?: nowMs,
+                    updatedAtMs = maxOf(oldRec.updatedAtMs, nowMs),
+                    durationSecs = maxOf(oldRec.durationSecs, ((nowMs - oldRec.startedAtMs) / 1000L).coerceAtLeast(0L)),
+                    revision = closedRev,
+                )
+            }
+        }
+
+        val existing = sessionsById[sid]
+        val nextRev = nextRevisionLocked(sid, existing?.revision ?: 0L)
+        val started = if (existing != null) {
+            existing.copy(
+                updatedAtMs = maxOf(existing.updatedAtMs, nowMs),
+                status = FishingSessionRecord.STATUS_RUNNING,
+                navMode = navMode ?: existing.navMode,
+                runId = runId ?: existing.runId,
+                revision = nextRev,
+            )
+        } else {
+            HarvestSessionRecord(
+                sessionId = sid,
+                dayKey = dayKey,
+                kind = kind.wire,
+                startedAtMs = nowMs,
+                updatedAtMs = nowMs,
+                status = FishingSessionRecord.STATUS_RUNNING,
+                revision = nextRev,
+                runId = runId,
+                navMode = navMode,
+            )
+        }
+        sessionsById[sid] = started
+        if (pendingAtUs != null && pendingAtUs > lastAcceptedAtUs) {
+            lastAcceptedAtUs = pendingAtUs
+        }
+        if (!persistLocked(nowMs)) {
+            _persistFailureCount += 1
+            sessionsById.clear()
+            sessionsById.putAll(prevSnapshot)
+            lastAcceptedAtUs = prevAtUs
+            return
+        }
+        revisionFloorBySession[sid] = started.revision
+        publishLocked(nowMs)
+        emitted.add(
+            HarvestSessionCommitEvent(
+                runId = started.runId,
+                dayKey = started.dayKey,
+                sessionId = started.sessionId,
+                revision = started.revision,
+                scene = started.kind,
+                reason = "start",
+                status = started.status,
+                catches = started.totalYieldCount,
+                occurredAtMs = nowMs,
+            ),
+        )
+    }
+
+    private fun handleSessionProgressLocked(
+        payload: ParsedMetricPayload,
+        nowMs: Long,
+        pendingAtUs: Long?,
+    ) {
+        val kind = HarvestKind.fromWire(payload.extras["kind"]) ?: HarvestKind.SHORE
+        val sid = payload.extras["session_id"]?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val prev = sessionsById[sid] ?: HarvestSessionRecord(
+            sessionId = sid,
+            dayKey = serverGameDayKey(nowMs, zoneId),
+            kind = kind.wire,
+            startedAtMs = nowMs,
+            updatedAtMs = nowMs,
+            status = FishingSessionRecord.STATUS_RUNNING,
+            navMode = payload.extras["nav_mode"]?.trim()?.takeIf { it.isNotEmpty() },
+            runId = payload.extras["run_id"]?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        val merged = mergeSessionCounters(prev, payload, nowMs, endStatus = null)
+        val prevAtUs = lastAcceptedAtUs
+        val hadPrev = sessionsById.containsKey(sid)
+        sessionsById[sid] = merged
+        if (pendingAtUs != null && pendingAtUs > lastAcceptedAtUs) {
+            lastAcceptedAtUs = pendingAtUs
+        }
+        if (!persistLocked(nowMs)) {
+            _persistFailureCount += 1
+            if (hadPrev) sessionsById[sid] = prev else sessionsById.remove(sid)
+            lastAcceptedAtUs = prevAtUs
+            return
+        }
+        revisionFloorBySession[sid] = merged.revision
+        publishLocked(nowMs)
+    }
+
+    private fun handleSessionEndLocked(
+        payload: ParsedMetricPayload,
+        nowMs: Long,
+        pendingAtUs: Long?,
+        emitted: MutableList<HarvestSessionCommitEvent>,
+    ) {
+        val sid = payload.extras["session_id"]?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val endStatus = payload.extras["status"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: FishingSessionRecord.STATUS_COMPLETED
+        val kind = HarvestKind.fromWire(payload.extras["kind"]) ?: HarvestKind.SHORE
+        val existing = sessionsById[sid]
+        val base = existing ?: run {
+            val hasPayloadCounters = payload.counters.containsKey("duration_s") ||
+                payload.counters.containsKey("tongs_caught") ||
+                payload.counters.containsKey("shells_picked") ||
+                payload.counters.containsKey("corals_picked")
+            if (!hasPayloadCounters) return
+            HarvestSessionRecord(
+                sessionId = sid,
+                dayKey = serverGameDayKey(nowMs, zoneId),
+                kind = kind.wire,
+                startedAtMs = nowMs,
+                updatedAtMs = nowMs,
+                status = endStatus,
+                navMode = payload.extras["nav_mode"]?.trim()?.takeIf { it.isNotEmpty() },
+                runId = payload.extras["run_id"]?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        }
+        val ended = mergeSessionCounters(base, payload, nowMs, endStatus = endStatus)
+        val prevAtUs = lastAcceptedAtUs
+        sessionsById[sid] = ended
+        if (pendingAtUs != null && pendingAtUs > lastAcceptedAtUs) {
+            lastAcceptedAtUs = pendingAtUs
+        }
+        if (!persistLocked(nowMs)) {
+            _persistFailureCount += 1
+            if (existing != null) sessionsById[sid] = existing else sessionsById.remove(sid)
+            lastAcceptedAtUs = prevAtUs
+            return
+        }
+        revisionFloorBySession[sid] = ended.revision
+        publishLocked(nowMs)
+        emitted.add(
+            HarvestSessionCommitEvent(
+                runId = ended.runId,
+                dayKey = ended.dayKey,
+                sessionId = ended.sessionId,
+                revision = ended.revision,
+                scene = ended.kind,
+                reason = "finish",
+                status = ended.status,
+                catches = ended.totalYieldCount,
+                occurredAtMs = nowMs,
+            ),
+        )
+    }
+
+    private fun mergeSessionCounters(
+        base: HarvestSessionRecord,
+        payload: ParsedMetricPayload,
+        nowMs: Long,
+        endStatus: String?,
+    ): HarvestSessionRecord {
+        fun counterInt(key: String): Int? =
+            payload.counters[key]?.takeIf(Double::isFinite)?.roundToLong()?.toInt()?.coerceAtLeast(0)
+                ?: payload.extras[key]?.toIntOrNull()?.coerceAtLeast(0)
+
+        fun counterLong(key: String): Long? =
+            payload.counters[key]?.takeIf(Double::isFinite)?.roundToLong()?.coerceAtLeast(0L)
+                ?: payload.extras[key]?.toDoubleOrNull()?.takeIf(Double::isFinite)?.roundToLong()?.coerceAtLeast(0L)
+
+        val nextRev = nextRevisionLocked(base.sessionId, base.revision)
+        val navMode = payload.extras["nav_mode"]?.trim()?.takeIf { it.isNotEmpty() } ?: base.navMode
+        val runId = payload.extras["run_id"]?.trim()?.takeIf { it.isNotEmpty() } ?: base.runId
+        val reportedDuration = counterLong("duration_s")
+        val elapsedFallback = ((nowMs - base.startedAtMs) / 1000L).coerceAtLeast(0L)
+        val nextDuration = maxOf(base.durationSecs, reportedDuration ?: elapsedFallback)
+        return base.copy(
+            updatedAtMs = maxOf(base.updatedAtMs, nowMs),
+            endedAtMs = if (endStatus != null) nowMs else base.endedAtMs,
+            status = endStatus ?: base.status,
+            revision = nextRev,
+            runId = runId,
+            navMode = navMode,
+            durationSecs = nextDuration,
+            tongsCaught = maxOf(base.tongsCaught, counterInt("tongs_caught") ?: 0),
+            shellsPicked = maxOf(base.shellsPicked, counterInt("shells_picked") ?: 0),
+            coralsPicked = maxOf(base.coralsPicked, counterInt("corals_picked") ?: 0),
+            snowballsBlocked = maxOf(base.snowballsBlocked, counterInt("snowballs_blocked") ?: 0),
+            shoalsSwept = maxOf(base.shoalsSwept, counterInt("shoals_swept") ?: 0),
+            cyclesCompleted = maxOf(base.cyclesCompleted, counterInt("cycles_completed") ?: 0),
+        )
     }
 
     private fun extractAtUs(payload: ParsedMetricPayload): Long? {
@@ -659,14 +982,17 @@ class HarvestStatsStore(
         const val LEDGER_FILE_NAME = "harvest_ledger.json"
         const val MAX_UNRECOGNIZED_ENTRIES = 200
         const val PHASE_HARVEST_SESSION_START = "harvest_session_start"
+        const val PHASE_HARVEST_SESSION_PROGRESS = "harvest_session_progress"
         const val PHASE_HARVEST_ITEM = "harvest_item"
         const val PHASE_HARVEST_SESSION_END = "harvest_session_end"
         const val PHASE_HARVEST_SESSION_RESET = "harvest_session_reset"
         const val EMPTY_SESSION_ID = "empty"
+        const val LEGACY_COASTAL_PICKUP_SID = "coastal_pickup"
         const val MODE_UPGRADE = "upgrade"
 
         val HARVEST_METRIC_PHASES: Set<String> = setOf(
             PHASE_HARVEST_SESSION_START,
+            PHASE_HARVEST_SESSION_PROGRESS,
             PHASE_HARVEST_ITEM,
             PHASE_HARVEST_SESSION_END,
             PHASE_HARVEST_SESSION_RESET,

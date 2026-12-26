@@ -106,6 +106,36 @@ public:
                                    std::string_view source = "pickup",
                                    int quantity = 1);
 
+    // 赶海/采集场次生命周期快照（独立于 fish_session_*，严禁污染钓鱼统计）
+    struct HarvestSessionMetric {
+        std::string kind = "shore";          // "shore" | "insect"
+        std::string session_id;
+        std::string task = "coastal_pickup";
+        std::string nav_mode;
+        std::string status = "running";      // "running" | "completed" | "stopped" | "interrupted"
+        double duration_s = 0.0;
+        int tongs_caught = 0;
+        int items_picked = 0;
+        int shells_picked = 0;
+        int corals_picked = 0;
+        int snowballs_blocked = 0;
+        int shoals_swept = 0;
+        int water_evades = 0;
+        int pier_npc_avoided = 0;
+        int turnarounds = 0;
+        int cycles_completed = 0;
+    };
+
+    static void emit_harvest_session_metric(TaskContext& ctx,
+                                            std::string_view phase,
+                                            const HarvestSessionMetric& metric);
+
+    // 赶海贝壳/珊瑚枝结构化拾取上报：直入 HarvestStatsStore 贝壳/珊瑚分项计数，不落入未识别 OCR 列表。
+    static void emit_shore_collectible_metric(TaskContext& ctx,
+                                              std::string_view item_type,
+                                              std::string_view raw_text,
+                                              std::string_view session_id = {});
+
     void reset_dedup() { recent_seen_s_.clear(); }
 
 private:

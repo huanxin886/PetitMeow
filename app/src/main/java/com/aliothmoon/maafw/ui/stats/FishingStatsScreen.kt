@@ -48,6 +48,7 @@ import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsAggregator
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestKind
+import com.aliothmoon.maafw.stats.HarvestSessionRecord
 import com.aliothmoon.maafw.stats.HarvestStatsBus
 import com.aliothmoon.maafw.stats.RadiantPolicy
 import com.aliothmoon.maafw.stats.RadiantSplitFilter
@@ -99,6 +100,13 @@ fun FishingStatsScreen(
     var showClearPickupDialog by remember { mutableStateOf(false) }
     var todoNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var harvestScopeName by rememberSaveable { mutableStateOf(HarvestViewScope.TODAY.name) }
+    var shoreScopeName by rememberSaveable { mutableStateOf(HarvestViewScope.ALL.name) }
+    var selectedShoreSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedShoreNavMode by rememberSaveable { mutableStateOf<String?>(null) }
+    var shoreSpeciesTabName by rememberSaveable { mutableStateOf(ShoreSpeciesFilterTab.ALL.name) }
+    var shoreSpeciesExpanded by rememberSaveable { mutableStateOf(false) }
+    var shoreSessionsExpanded by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteShoreSession by remember { mutableStateOf<HarvestSessionRecord?>(null) }
     var harvestRadiantFilterName by rememberSaveable { mutableStateOf(RadiantSplitFilter.ALL.name) }
     var radiantSplitGroupModeName by rememberSaveable { mutableStateOf(RadiantSplitGroupMode.BY_DAY.name) }
     var albumKindFilterName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -110,6 +118,12 @@ fun FishingStatsScreen(
     }
     val harvestScope = remember(harvestScopeName) {
         runCatching { HarvestViewScope.valueOf(harvestScopeName) }.getOrDefault(HarvestViewScope.TODAY)
+    }
+    val shoreScope = remember(shoreScopeName) {
+        runCatching { HarvestViewScope.valueOf(shoreScopeName) }.getOrDefault(HarvestViewScope.ALL)
+    }
+    val shoreSpeciesTab = remember(shoreSpeciesTabName) {
+        runCatching { ShoreSpeciesFilterTab.valueOf(shoreSpeciesTabName) }.getOrDefault(ShoreSpeciesFilterTab.ALL)
     }
     val harvestRadiantFilter = remember(harvestRadiantFilterName) {
         runCatching { RadiantSplitFilter.valueOf(harvestRadiantFilterName) }.getOrDefault(RadiantSplitFilter.ALL)
@@ -397,6 +411,22 @@ fun FishingStatsScreen(
         },
     )
 
+    ShoreDeleteSessionDialog(
+        session = pendingDeleteShoreSession,
+        onDismiss = { pendingDeleteShoreSession = null },
+        onConfirm = { targetShore ->
+            pendingDeleteShoreSession = null
+            if (HarvestStatsBus.deleteSession(targetShore.sessionId)) {
+                if (selectedShoreSessionId == targetShore.sessionId) {
+                    selectedShoreSessionId = null
+                }
+                Toast.makeText(context, R.string.shore_stats_cleared_session, Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, R.string.fishing_stats_save_failed, Toast.LENGTH_SHORT).show()
+            }
+        },
+    )
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -407,6 +437,7 @@ fun FishingStatsScreen(
                 onBack = onBack,
                 onRefresh = {
                     FishingStatsBus.reload()
+                    HarvestStatsBus.reload()
                     Toast.makeText(context, R.string.fishing_stats_refreshed, Toast.LENGTH_SHORT).show()
                 },
                 onRequestClearAll = { showClearAllDialog = true },
@@ -482,15 +513,49 @@ fun FishingStatsScreen(
                     verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
                 ) {
                     if (currentTab == StatsSectionTab.SHORE) {
-                        harvestStatsSection(
-                            kind = HarvestKind.SHORE,
-                            scope = harvestScope,
+                        val shoreCandidates = harvestSnapshot.sessions.filter { rec ->
+                            rec.harvestKind == HarvestKind.SHORE &&
+                                (selectedShoreNavMode == null || rec.navMode.equals(selectedShoreNavMode, ignoreCase = true))
+                        }
+                        val shoreCurIdx = if (selectedShoreSessionId != null) {
+                            shoreCandidates.indexOfFirst { it.sessionId == selectedShoreSessionId }.takeIf { it >= 0 } ?: 0
+                        } else {
+                            0
+                        }
+                        shoreStatsSection(
+                            scope = shoreScope,
                             todayKey = todayKey,
                             snapshot = harvestSnapshot,
-                            onSelectScope = { harvestScopeName = it.name },
+                            selectedSessionId = selectedShoreSessionId,
+                            selectedNavMode = selectedShoreNavMode,
+                            speciesTab = shoreSpeciesTab,
+                            speciesExpanded = shoreSpeciesExpanded,
+                            sessionsExpanded = shoreSessionsExpanded,
+                            onSelectScope = { target ->
+                                shoreScopeName = target.name
+                                if (target == HarvestViewScope.SESSION && selectedShoreSessionId == null) {
+                                    selectedShoreSessionId = shoreCandidates.firstOrNull()?.sessionId
+                                }
+                            },
+                            onSelectNavMode = { mode ->
+                                selectedShoreNavMode = mode
+                                selectedShoreSessionId = null
+                            },
+                            onSelectSession = { rec ->
+                                selectedShoreSessionId = rec.sessionId
+                                shoreScopeName = HarvestViewScope.SESSION.name
+                            },
+                            onShiftSession = { delta ->
+                                if (shoreCandidates.isNotEmpty()) {
+                                    val nextIdx = (shoreCurIdx - delta).coerceIn(0, shoreCandidates.lastIndex)
+                                    selectedShoreSessionId = shoreCandidates.getOrNull(nextIdx)?.sessionId
+                                }
+                            },
+                            onRequestDeleteSession = { pendingDeleteShoreSession = it },
+                            onSelectSpeciesTab = { shoreSpeciesTabName = it.name },
+                            onToggleSpeciesExpanded = { shoreSpeciesExpanded = !shoreSpeciesExpanded },
+                            onToggleSessionsExpanded = { shoreSessionsExpanded = !shoreSessionsExpanded },
                             onInspectSpecies = { inspectedHarvestSpeciesName = it },
-                            radiantFilter = harvestRadiantFilter,
-                            onSelectRadiantFilter = { harvestRadiantFilterName = it.name },
                         )
                         return@LazyColumn
                     }

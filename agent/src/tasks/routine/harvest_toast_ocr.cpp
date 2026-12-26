@@ -531,4 +531,65 @@ void HarvestToastOcr::emit_pickup_metric(TaskContext& ctx,
     common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
 }
 
+void HarvestToastOcr::emit_harvest_session_metric(TaskContext& ctx,
+                                                  std::string_view phase,
+                                                  const HarvestSessionMetric& metric) {
+    if (!ctx.log || phase.empty() || metric.session_id.empty()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("phase", std::string(phase));
+    obj.set("at_us", static_cast<double>(next_monotonic_harvest_us()));
+    obj.set("kind", metric.kind.empty() ? std::string("shore") : metric.kind);
+    obj.set("session_id", metric.session_id);
+    if (!metric.task.empty()) {
+        obj.set("task", metric.task);
+    }
+    if (!metric.nav_mode.empty()) {
+        obj.set("nav_mode", metric.nav_mode);
+    }
+    if (!metric.status.empty()) {
+        obj.set("status", metric.status);
+    }
+    obj.set("duration_s", std::max(0.0, metric.duration_s));
+    obj.set("tongs_caught", std::max(0, metric.tongs_caught));
+    obj.set("items_picked", std::max(0, metric.items_picked));
+    obj.set("shells_picked", std::max(0, metric.shells_picked));
+    obj.set("corals_picked", std::max(0, metric.corals_picked));
+    obj.set("snowballs_blocked", std::max(0, metric.snowballs_blocked));
+    obj.set("shoals_swept", std::max(0, metric.shoals_swept));
+    obj.set("water_evades", std::max(0, metric.water_evades));
+    obj.set("pier_npc_avoided", std::max(0, metric.pier_npc_avoided));
+    obj.set("turnarounds", std::max(0, metric.turnarounds));
+    obj.set("cycles_completed", std::max(0, metric.cycles_completed));
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
+}
+
+void HarvestToastOcr::emit_shore_collectible_metric(TaskContext& ctx,
+                                                    std::string_view item_type,
+                                                    std::string_view raw_text,
+                                                    std::string_view session_id) {
+    if (!ctx.log) return;
+    const bool is_coral = (item_type == "coral");
+    const std::string canonical = is_coral ? std::string("珊瑚枝") : std::string("贝壳");
+    const std::string trimmed = common::trim_ascii(raw_text);
+    const std::string effective_raw = trimmed.empty() ? canonical : trimmed;
+
+    JsonValue obj = JsonValue::object();
+    obj.set("phase", std::string("harvest_item"));
+    obj.set("at_us", static_cast<double>(next_monotonic_harvest_us()));
+    obj.set("mode", std::string("record"));
+    obj.set("kind", std::string("shore"));
+    obj.set("item_type", is_coral ? std::string("coral") : std::string("shell"));
+    obj.set("species", canonical);
+    obj.set("raw_text", effective_raw);
+    obj.set("rarity", std::string("normal"));
+    obj.set("is_radiant", false);
+    obj.set("is_new", false);
+    obj.set("source", std::string("pickup_tag"));
+    if (!session_id.empty()) {
+        obj.set("session_id", std::string(session_id));
+    }
+    common::ProtocolEmitter([&ctx](std::string_view line) { ctx.emit_log(line); }).emit_metric_json(obj);
+    emit_pickup_metric(ctx, canonical, "shore", 1);
+}
+
 } // namespace petit

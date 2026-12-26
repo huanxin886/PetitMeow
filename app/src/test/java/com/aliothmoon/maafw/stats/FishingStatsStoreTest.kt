@@ -537,4 +537,30 @@ class FishingStatsStoreTest {
         val reloaded = FishingStatsStore(dir, clock = { nowMs }, zoneId = shanghai)
         assertEquals(0, reloaded.snapshot().totalSessions)
     }
+
+    @Test
+    fun shoreAndCoastalPickupMetricsNeverPolluteFishingLedger() {
+        val dir = java.nio.file.Files.createTempDirectory("fishing_store_shore_isolation").toFile()
+        try {
+            val nowMs = epoch(2026, 12, 26, 18, 0)
+            val store = FishingStatsStore(dir, clock = { nowMs }, zoneId = shanghai)
+
+            // 1. 赶海正常指标（harvest_session_start / progress / end / harvest_item）绝不入钓鱼账本
+            emit(store, """{"task":"coastal_pickup","phase":"harvest_session_start","kind":"shore","nav_mode":"hybrid_pd_map","session_id":"shore_1"}""")
+            emit(store, """{"task":"coastal_pickup","phase":"harvest_item","kind":"shore","item_type":"shell","species":"贝壳","session_id":"shore_1"}""")
+            emit(store, """{"task":"coastal_pickup","phase":"harvest_session_progress","kind":"shore","session_id":"shore_1","duration_s":120.0,"tongs_caught":4,"shells_picked":6}""")
+            emit(store, """{"task":"coastal_pickup","phase":"harvest_session_end","kind":"shore","session_id":"shore_1","status":"completed","duration_s":300.0,"tongs_caught":10}""")
+
+            // 2. 纵深防误标守卫：即便误发 fish_session_start 但标注 task=coastal_pickup 或 kind=shore，也必须被钓鱼账本拦截
+            emit(store, """{"task":"coastal_pickup","phase":"fish_session_start","mode":"coastal","session_id":"bad_shore_2"}""")
+            emit(store, """{"task":"PetitCoastalPickup","phase":"fish_session_start","mode":"coastal","session_id":"bad_shore_3"}""")
+            emit(store, """{"task":"patrol","phase":"fish_session_start","kind":"shore","mode":"coastal","session_id":"bad_shore_4"}""")
+
+            val snap = store.snapshot()
+            assertEquals(0, snap.totalSessions)
+            assertEquals(0, snap.totalCatches)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

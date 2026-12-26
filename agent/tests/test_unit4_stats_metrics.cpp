@@ -172,11 +172,70 @@ void test_harvest_monotonic_upgrade_empty_and_pickup() {
     REQUIRE(at4 > at3);
 }
 
+void test_shore_session_and_collectible_metrics_isolated_from_fishing() {
+    std::vector<std::string> logs;
+    TaskContext ctx{};
+    ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+    HarvestToastOcr::HarvestSessionMetric m{};
+    m.kind = "shore";
+    m.session_id = "shore_unit_1";
+    m.task = "coastal_pickup";
+    m.nav_mode = "hybrid_pd_map";
+    m.status = "running";
+    HarvestToastOcr::emit_harvest_session_metric(ctx, "harvest_session_start", m);
+    JsonValue j_start = parse_last_metric(logs);
+    REQUIRE(str_field(j_start, "phase") == "harvest_session_start");
+    REQUIRE(str_field(j_start, "kind") == "shore");
+    REQUIRE(str_field(j_start, "session_id") == "shore_unit_1");
+    REQUIRE(str_field(j_start, "nav_mode") == "hybrid_pd_map");
+
+    HarvestToastOcr::emit_shore_collectible_metric(ctx, "shell", "碎贝壳", "shore_unit_1");
+    // 倒数第二条是 harvest_item（item_type="shell"），最后一条是 pickup_item
+    REQUIRE(logs.size() >= 3);
+    JsonValue j_pickup = parse_last_metric(logs);
+    REQUIRE(str_field(j_pickup, "phase") == "pickup_item");
+    REQUIRE(str_field(j_pickup, "raw_text") == "贝壳");
+    std::vector<std::string> before_pickup(logs.begin(), logs.end() - 1);
+    JsonValue j_shell = parse_last_metric(before_pickup);
+    REQUIRE(str_field(j_shell, "phase") == "harvest_item");
+    REQUIRE(str_field(j_shell, "item_type") == "shell");
+    REQUIRE(str_field(j_shell, "species") == "贝壳");
+    REQUIRE(str_field(j_shell, "session_id") == "shore_unit_1");
+
+    HarvestToastOcr::emit_shore_collectible_metric(ctx, "coral", "珊瑚枝", "shore_unit_1");
+    std::vector<std::string> before_coral_pickup(logs.begin(), logs.end() - 1);
+    JsonValue j_coral = parse_last_metric(before_coral_pickup);
+    REQUIRE(str_field(j_coral, "item_type") == "coral");
+    REQUIRE(str_field(j_coral, "species") == "珊瑚枝");
+
+    m.status = "completed";
+    m.duration_s = 300.0;
+    m.tongs_caught = 12;
+    m.shells_picked = 9;
+    m.corals_picked = 4;
+    m.shoals_swept = 3;
+    HarvestToastOcr::emit_harvest_session_metric(ctx, "harvest_session_end", m);
+    JsonValue j_end = parse_last_metric(logs);
+    REQUIRE(str_field(j_end, "phase") == "harvest_session_end");
+    REQUIRE(int_field(j_end, "tongs_caught") == 12);
+    REQUIRE(int_field(j_end, "shells_picked") == 9);
+    REQUIRE(int_field(j_end, "corals_picked") == 4);
+    REQUIRE(int_field(j_end, "shoals_swept") == 3);
+
+    // 严格隔离守卫：全流程绝不得发出任何 fish_session_* 阶段日志
+    for (const auto& line : logs) {
+        REQUIRE(line.find("fish_session_") == std::string::npos);
+        REQUIRE(line.find("fish_catch") == std::string::npos);
+    }
+}
+
 } // namespace
 
 int main() {
     test_strategy_meta_and_model_fallback();
     test_harvest_monotonic_upgrade_empty_and_pickup();
+    test_shore_session_and_collectible_metrics_isolated_from_fishing();
     std::cout << "test_unit4_stats_metrics: ALL PASSED\n";
     return 0;
 }

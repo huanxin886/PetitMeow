@@ -357,10 +357,18 @@ class FishingStatsStore(
         }
     }
 
-    /** 消费一条 `@@PETIT:METRIC@@` 载荷；非鱼获阶段直接忽略。 */
+    /** 消费一条 `@@PETIT:METRIC@@` 载荷；非鱼获阶段及赶海/捕虫任务指标直接忽略。 */
     fun onMetric(payload: ParsedMetricPayload) {
         val phase = payload.phase ?: return
         if (phase !in FISHING_METRIC_PHASES) return
+        val taskTag = (payload.task ?: payload.extras["task"]).orEmpty().trim().lowercase()
+        val modeTag = payload.extras["mode"].orEmpty().trim().lowercase()
+        val kindTag = payload.extras["kind"].orEmpty().trim().lowercase()
+        if (taskTag == "coastal_pickup" || taskTag == "petitcoastalpickup" ||
+            modeTag == "coastal_pickup" || kindTag == "shore" || kindTag == "insect"
+        ) {
+            return
+        }
         val eventsToEmit = ArrayList<HarvestSessionCommitEvent>(2)
         synchronized(lock) {
             val nowMs = clock()

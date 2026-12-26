@@ -1,6 +1,8 @@
 #include "explore_common.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -529,6 +531,72 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     perception::FramePerception tick_fp{};
     std::uint64_t frame_seq = 0;
 
+    // 独立赶海场次指标守卫：全程仅发 harvest_session_*（kind="shore"），严禁与钓鱼 fish_session_* 串线。
+    static std::atomic<std::uint64_t> s_shore_seq{0};
+    const auto epoch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::system_clock::now().time_since_epoch())
+                              .count();
+    const std::string shore_session_id =
+        "shore_" + std::to_string(epoch_ms) + "_" +
+        std::to_string(++s_shore_seq);
+    const double run_start_s = ctx.clock->now_s();
+
+    class ShoreSessionMetricGuard {
+    public:
+        ShoreSessionMetricGuard(TaskContext& c,
+                                const CoastalPickupConfig& cf,
+                                const CoastalPickupResult& r,
+                                std::string sid,
+                                double start_s)
+            : ctx_(c), cfg_(cf), res_(r), session_id_(std::move(sid)), start_s_(start_s) {
+            emit("harvest_session_start", "running");
+        }
+        ~ShoreSessionMetricGuard() { finish(); }
+
+        void sync_progress() {
+            if (finished_) return;
+            emit("harvest_session_progress", "running");
+        }
+
+        void finish() {
+            if (finished_) return;
+            finished_ = true;
+            const char* st = ctx_.should_stop() ? "stopped" : (res_.ok ? "completed" : "interrupted");
+            emit("harvest_session_end", st);
+        }
+
+        const std::string& session_id() const noexcept { return session_id_; }
+
+    private:
+        void emit(std::string_view phase, const char* status) {
+            HarvestToastOcr::HarvestSessionMetric m{};
+            m.kind = "shore";
+            m.session_id = session_id_;
+            m.task = "coastal_pickup";
+            m.nav_mode = cfg_.nav_mode;
+            m.status = status;
+            m.duration_s = ctx_.clock ? std::max(0.0, ctx_.clock->now_s() - start_s_) : 0.0;
+            m.tongs_caught = res_.tongs_caught;
+            m.items_picked = res_.items_picked;
+            m.shells_picked = res_.shells_picked;
+            m.corals_picked = res_.corals_picked;
+            m.snowballs_blocked = res_.snowballs_blocked;
+            m.shoals_swept = res_.shoals_swept;
+            m.water_evades = res_.water_evades;
+            m.pier_npc_avoided = res_.pier_npc_avoided;
+            m.turnarounds = res_.turnarounds;
+            m.cycles_completed = res_.cycles_completed;
+            HarvestToastOcr::emit_harvest_session_metric(ctx_, phase, m);
+        }
+
+        TaskContext& ctx_;
+        const CoastalPickupConfig& cfg_;
+        const CoastalPickupResult& res_;
+        std::string session_id_;
+        double start_s_ = 0.0;
+        bool finished_ = false;
+    } shore_session_guard(ctx, cfg, res, shore_session_id, run_start_s);
+
     // 统一起步：白线模式或显式初始化开始点先执行起点标定/寻路；
     // hybrid_pd_map / map_patrol 直接挂载长生命周期 NavSession 避免开局重复开两次 M 图。
     bool handled_start_nav = false;
@@ -566,8 +634,9 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                  const services::ServiceContext& sc,
                                  services::ToolService& ts,
                                  perception::FramePerception& fp,
-                                 std::uint64_t& seq)
-                : ctx(c), cfg(cf), res(r), sctx(sc), tool_svc(ts), tick_fp(fp), frame_seq(seq) {}
+                                 std::uint64_t& seq,
+                                 const std::string& sid)
+                : ctx(c), cfg(cf), res(r), sctx(sc), tool_svc(ts), tick_fp(fp), frame_seq(seq), shore_session_id(sid) {}
             nav::WhiteLineHookResult on_step_progress(int forward_steps,
                                                       const nav::WhiteLineSnapshot&) override {
                 if ((forward_steps % 2) == 0) {
@@ -636,6 +705,19 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                             if (click_pt.has_value() && ctx.touch &&
                                 ctx.touch->click(click_pt->x, click_pt->y)) {
                                 ++res.items_picked;
+                                const auto picked_kind = classify_coastal_item(target_tag->text, cfg.block_snowball);
+                                if (picked_kind == CoastalItemKind::Shell) {
+                                    ++res.shells_picked;
+                                    HarvestToastOcr::emit_shore_collectible_metric(
+                                        ctx, "shell", target_tag->text, shore_session_id);
+                                } else if (picked_kind == CoastalItemKind::Coral) {
+                                    ++res.corals_picked;
+                                    HarvestToastOcr::emit_shore_collectible_metric(
+                                        ctx, "coral", target_tag->text, shore_session_id);
+                                } else {
+                                    HarvestToastOcr::observe_pickup_event(
+                                        ctx, target_tag->text, "shore", shore_session_id);
+                                }
                                 ctx.clock->sleep_s(0.30);
                             }
                         }
@@ -650,8 +732,9 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             services::ToolService& tool_svc;
             perception::FramePerception& tick_fp;
             std::uint64_t& frame_seq;
+            const std::string& shore_session_id;
         };
-        PickupWhiteLineHooks hooks(ctx, cfg, res, sctx, tool_svc, tick_fp, frame_seq);
+        PickupWhiteLineHooks hooks(ctx, cfg, res, sctx, tool_svc, tick_fp, frame_seq, shore_session_id);
         nav::WhiteLineNavConfig nav_cfg{};
         nav_cfg.task_label = "赶海白线/地砖巡逻";
         nav_cfg.line_detector = "ai";
@@ -1002,6 +1085,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             }
             if (now - last_hb_t >= 15.0) {
                 last_hb_t = now;
+                shore_session_guard.sync_progress();
                 detail::emit_info(ctx, "巡海赶海中（第 " + std::to_string(cycle + 1) + " 轮 " +
                                            std::to_string(static_cast<int>(std::lround(now - cycle_start))) +
                                            "s）：拾取 " + std::to_string(res.items_picked) +
@@ -1352,8 +1436,11 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     stick.release_camera(TouchReleaseReason::Interact);
                     const auto outcome = explore::execute_yellow_catch_hold(
                         ctx, tool_svc, sctx, frame_seq, /*is_bug=*/false, th->center,
-                        "赶海钳", "coastal_pickup", res.tongs_caught, last_tongs_t,
+                        "赶海钳", shore_session_id, res.tongs_caught, last_tongs_t,
                         /*warn_on_unconfirmed=*/true);
+                    if (outcome.confirmed) {
+                        shore_session_guard.sync_progress();
+                    }
                     if (nav.active() && outcome.confirmed) {
                         nav.notify_event_completed();
                         if (active_shoal_tracker.has_value() && map_pose_anchored) {
@@ -1430,12 +1517,13 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                 }
                             }
                             if (strike_confirmed) {
-                                HarvestToastOcr::observe_pickup_event(ctx, "", "shore", "coastal_pickup");
+                                HarvestToastOcr::observe_pickup_event(ctx, "", "shore", shore_session_id);
                             }
                         }
                     }
                     if (strike_confirmed) {
                         ++res.tongs_caught;
+                        shore_session_guard.sync_progress();
                         if (nav.active()) {
                             nav.notify_event_completed();
                             if (active_shoal_tracker.has_value() && map_pose_anchored) {
@@ -1554,14 +1642,29 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         ctx.clock->sleep_s(0.10);
                         (void)stick.tap_slot("interact_button", 0.05, false);
                         ++res.items_picked;
+                        const auto picked_kind = classify_coastal_item(target_tag->text, cfg.block_snowball);
+                        if (picked_kind == CoastalItemKind::Shell) {
+                            ++res.shells_picked;
+                        } else if (picked_kind == CoastalItemKind::Coral) {
+                            ++res.corals_picked;
+                        }
                         if (nav.active()) nav.notify_event_completed();
                         detail::emit_ok(ctx, "拾取：" + target_tag->text + "（累计 " +
                                                  std::to_string(res.items_picked) + "）");
                         ctx.clock->sleep_s(0.38);
                         if (!ctx.should_stop()) {
-                            static thread_local HarvestToastOcr s_pickup_harvest_ocr;
-                            (void)s_pickup_harvest_ocr.observe_pickup_result_lazy(
-                                ctx, target_tag->text, "shore", "coastal_pickup");
+                            if (picked_kind == CoastalItemKind::Shell) {
+                                HarvestToastOcr::emit_shore_collectible_metric(
+                                    ctx, "shell", target_tag->text, shore_session_id);
+                            } else if (picked_kind == CoastalItemKind::Coral) {
+                                HarvestToastOcr::emit_shore_collectible_metric(
+                                    ctx, "coral", target_tag->text, shore_session_id);
+                            } else {
+                                static thread_local HarvestToastOcr s_pickup_harvest_ocr;
+                                (void)s_pickup_harvest_ocr.observe_pickup_result_lazy(
+                                    ctx, target_tag->text, "shore", shore_session_id);
+                            }
+                            shore_session_guard.sync_progress();
                             const auto rec = recover_from_accidental_dialogue(ctx, &stick, 8.0, true);
                             if (rec.was_blocked) last_pitch_t = ctx.clock->now_s();
                         }
@@ -1614,6 +1717,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         detail::emit_ok(ctx, "完成真浅滩 #" + std::to_string(active_shoal_id) +
                                                  " 单遍扫滩（覆盖率 " + std::to_string(cov_pct) + "%" +
                                                  (shoal_timed_out ? "，单滩限时收尾" : "") + "）");
+                        ++res.shoals_swept;
+                        shore_session_guard.sync_progress();
                         swept_shoal_ids.insert(active_shoal_id);
                         active_shoal_tracker.reset();
                         active_shoal_id = 0;
@@ -1680,6 +1785,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         visual_shoal_sweeping = false;
                         visual_shoal_cooldown_until_t = now + 18.0;
                         shoal_sweep_start_t = -1e9;
+                        if (visual_shoal_legs > 0) {
+                            ++res.shoals_swept;
+                            shore_session_guard.sync_progress();
+                        }
                         detail::emit_info(ctx, "视觉宽浅滩单遍扫滩结束（完成 " +
                                                    std::to_string(visual_shoal_legs) + " 趟），恢复沿海巡航");
                     }

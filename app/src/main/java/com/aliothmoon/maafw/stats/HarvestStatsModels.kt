@@ -105,10 +105,55 @@ data class HarvestSessionRecord(
     val hourlyCounts: List<Int> = List(24) { 0 },
     /** G-19 向后兼容可选字段：旧记录缺省为空列表，代表历史各小时收获全部归普通（非焕彩）。 */
     val radiantHourlyCounts: List<Int> = emptyList(),
+    /** 赶海场次扩展指标（全量缺省默认值，严格向后兼容旧版 harvest_ledger.json）。 */
+    val durationSecs: Long = 0L,
+    val navMode: String? = null,
+    val tongsCaught: Int = 0,
+    val shellsPicked: Int = 0,
+    val coralsPicked: Int = 0,
+    val snowballsBlocked: Int = 0,
+    val shoalsSwept: Int = 0,
+    val cyclesCompleted: Int = 0,
 ) {
     val harvestKind: HarvestKind get() = HarvestKind.fromWire(kind) ?: HarvestKind.SHORE
     val regularCount: Int get() = (totalCount.coerceAtLeast(0) - radiantCount.coerceIn(0, totalCount.coerceAtLeast(0))).coerceAtLeast(0)
     val radiantSplit: RadiantNormalSplit get() = RadiantNormalSplit.of(totalCount, radiantCount)
+
+    /** 有效运行秒数：优先取代理上报的 durationSecs，旧场次缺失时回退起止时间戳差值。 */
+    val effectiveDurationSecs: Long
+        get() = if (durationSecs > 0L) {
+            durationSecs
+        } else {
+            val end = endedAtMs ?: updatedAtMs
+            ((end - startedAtMs) / 1000L).coerceAtLeast(0L)
+        }
+
+    /** 海洋生物/昆虫收获估算数：取已识别目录生物数与赶海钳实测捕获数的较大值，避免 Toast 漏识别低估产能。 */
+    val creatureCount: Int
+        get() = maxOf(totalCount.coerceAtLeast(0), tongsCaught.coerceAtLeast(0))
+
+    /** 赶海拾取物总数（贝壳 + 珊瑚枝）。 */
+    val collectibleCount: Int
+        get() = shellsPicked.coerceAtLeast(0) + coralsPicked.coerceAtLeast(0)
+
+    /** 综合赶海总收获（海洋生物 + 贝壳 + 珊瑚枝）。 */
+    val totalYieldCount: Int
+        get() = creatureCount + collectibleCount
+
+    val yieldPerMinute: Double
+        get() = calcCatchesPerMinute(totalYieldCount, effectiveDurationSecs)
+
+    val estimatedYieldPerHour: Double
+        get() = calcEstimatedCatchesPerHour(totalYieldCount, effectiveDurationSecs)
+
+    val estimatedCreaturesPerHour: Double
+        get() = calcEstimatedCatchesPerHour(creatureCount, effectiveDurationSecs)
+
+    val estimatedShellsPerHour: Double
+        get() = calcEstimatedCatchesPerHour(shellsPicked.coerceAtLeast(0), effectiveDurationSecs)
+
+    val estimatedCoralsPerHour: Double
+        get() = calcEstimatedCatchesPerHour(coralsPicked.coerceAtLeast(0), effectiveDurationSecs)
 }
 
 @Serializable
@@ -135,9 +180,45 @@ data class HarvestKindSummary(
     val hourlyCounts: List<Int> = List(24) { 0 },
     val estimatedCoins: Long = 0L,
     val radiantHourlyCounts: List<Int> = List(24) { 0 },
+    val durationSecs: Long = 0L,
+    val tongsCaught: Int = 0,
+    val creatureCount: Int = totalCount,
+    val shellsPicked: Int = 0,
+    val coralsPicked: Int = 0,
+    val snowballsBlocked: Int = 0,
+    val shoalsSwept: Int = 0,
+    val cyclesCompleted: Int = 0,
+    val activeDays: Int = 0,
+    val bestYieldPerHour: Double = 0.0,
 ) {
     val radiantSplit: RadiantNormalSplit
         get() = RadiantNormalSplit.of(totalCount = totalCount, radiantCount = radiantCount)
+
+    /** 赶海拾取物总数（贝壳 + 珊瑚枝）。 */
+    val collectibleCount: Int
+        get() = shellsPicked.coerceAtLeast(0) + coralsPicked.coerceAtLeast(0)
+
+    /** 综合总收获（海洋生物 + 贝壳 + 珊瑚枝）。 */
+    val totalYieldCount: Int
+        get() = creatureCount.coerceAtLeast(0) + collectibleCount
+
+    val yieldPerMinute: Double
+        get() = calcCatchesPerMinute(totalYieldCount, durationSecs)
+
+    val estimatedYieldPerHour: Double
+        get() = calcEstimatedCatchesPerHour(totalYieldCount, durationSecs)
+
+    val estimatedCreaturesPerHour: Double
+        get() = calcEstimatedCatchesPerHour(creatureCount.coerceAtLeast(0), durationSecs)
+
+    val estimatedShellsPerHour: Double
+        get() = calcEstimatedCatchesPerHour(shellsPicked.coerceAtLeast(0), durationSecs)
+
+    val estimatedCoralsPerHour: Double
+        get() = calcEstimatedCatchesPerHour(coralsPicked.coerceAtLeast(0), durationSecs)
+
+    val topSpeciesName: String?
+        get() = speciesSplits.firstOrNull()?.name
 
     /** 非焕彩普通收获数（区别于稀有度维度的 [normalCount]）。 */
     val regularCount: Int get() = radiantSplit.regularCount
@@ -228,18 +309,41 @@ data class HarvestLedgerSnapshot(
         var normal = 0
         var radiant = 0
         var newCnt = 0
+        var duration = 0L
+        var tongs = 0
+        var creatures = 0
+        var shells = 0
+        var corals = 0
+        var snowballs = 0
+        var shoals = 0
+        var cycles = 0
+        var bestHourly = 0.0
+        val dayKeys = LinkedHashSet<String>()
         val speciesMap = LinkedHashMap<String, Int>()
         val radiantMap = LinkedHashMap<String, Int>()
         val hourly = IntArray(24)
         val radiantHourly = IntArray(24)
 
         for (s in filtered) {
+            dayKeys.add(s.dayKey)
             total += s.totalCount
             gold += s.goldCount
             purple += s.purpleCount
             normal += s.normalCount
             radiant += s.radiantCount
             newCnt += s.newCount
+            val effDur = s.effectiveDurationSecs
+            duration += effDur
+            tongs += s.tongsCaught.coerceAtLeast(0)
+            creatures += s.creatureCount
+            shells += s.shellsPicked.coerceAtLeast(0)
+            corals += s.coralsPicked.coerceAtLeast(0)
+            snowballs += s.snowballsBlocked.coerceAtLeast(0)
+            shoals += s.shoalsSwept.coerceAtLeast(0)
+            cycles += s.cyclesCompleted.coerceAtLeast(0)
+            if (effDur >= 30L && s.totalYieldCount > 0) {
+                bestHourly = maxOf(bestHourly, s.estimatedYieldPerHour)
+            }
             for ((k, v) in s.speciesCounts) {
                 speciesMap[k] = (speciesMap[k] ?: 0) + v
             }
@@ -276,6 +380,16 @@ data class HarvestLedgerSnapshot(
             hourlyCounts = hourly.toList(),
             estimatedCoins = coins,
             radiantHourlyCounts = radiantHourly.toList(),
+            durationSecs = duration,
+            tongsCaught = tongs,
+            creatureCount = creatures,
+            shellsPicked = shells,
+            coralsPicked = corals,
+            snowballsBlocked = snowballs,
+            shoalsSwept = shoals,
+            cyclesCompleted = cycles,
+            activeDays = dayKeys.size,
+            bestYieldPerHour = bestHourly,
         )
     }
 

@@ -4131,6 +4131,47 @@
     <string name="harvest_species_filter_empty">No species match this radiant filter</string>
     <string name="harvest_species_split_badge_fmt">Radiant %1$d · Regular %2$d</string>
 
+    <!-- Sea-fishing-style beachcombing (shore) stats UI -->
+    <string name="shore_stats_scope_all">All</string>
+    <string name="shore_stats_scope_today">Today</string>
+    <string name="shore_stats_scope_session">Session</string>
+    <string name="shore_stats_nav_all">All Modes</string>
+    <string name="shore_stats_nav_hybrid">Hybrid Shoal</string>
+    <string name="shore_stats_nav_visual">Visual P/PD</string>
+    <string name="shore_stats_nav_map">Cached Map</string>
+    <string name="shore_stats_nav_whiteline">White Line</string>
+    <string name="shore_stats_nav_default">Shore Patrol</string>
+    <string name="shore_stats_kpi_yield_title">Est. Total Yield</string>
+    <string name="shore_stats_unit_item">items</string>
+    <string name="shore_stats_pill_creature">Bio</string>
+    <string name="shore_stats_pill_shell">Shell</string>
+    <string name="shore_stats_pill_coral">Coral</string>
+    <string name="shore_stats_kpi_rate_title">Live Harvest Rate</string>
+    <string name="shore_stats_rate_per_min_unit">/min</string>
+    <string name="shore_stats_est_per_hour">Est. %1$s /hr</string>
+    <string name="shore_stats_est_creatures_per_hour">Creatures Est. %1$s /hr</string>
+    <string name="shore_stats_kpi_collectibles_title">Shells / Coral Est.</string>
+    <string name="shore_stats_item_shell">Shell</string>
+    <string name="shore_stats_item_coral">Coral Branch</string>
+    <string name="shore_stats_item_tongs">Tongs</string>
+    <string name="shore_stats_collectible_rate_fmt">%1$d · %2$s/hr</string>
+    <string name="shore_stats_tongs_shoals_fmt">Tongs %1$d · Shoals %2$d</string>
+    <string name="shore_stats_est_coins_fmt">Est. %1$s</string>
+    <string name="shore_stats_composition_title">Yield &amp; Rarity Distribution</string>
+    <string name="shore_stats_species_title">Marine Species &amp; Collectibles</string>
+    <string name="shore_stats_species_tap_hint">Tap any marine creature to view handbook price and conditions</string>
+    <string name="shore_stats_tab_collectibles">Shells &amp; Coral</string>
+    <string name="shore_stats_collectible_subtitle_fmt">Est. %1$s /hr · Share %2$s%%</string>
+    <string name="shore_stats_sessions_switch_title">Sessions (%1$d total)</string>
+    <string name="shore_stats_sessions_title">Shore Sessions</string>
+    <string name="shore_stats_sessions_tap_hint">Tap any session to inspect its creatures, shells, and coral estimates</string>
+    <string name="shore_stats_session_nav_summary">%1$s · %2$d items · %3$s</string>
+    <string name="shore_stats_session_rate_line">%1$s /min · Est. %2$s /hr · Shoals %3$d</string>
+    <string name="shore_stats_session_inspect">Inspect</string>
+    <string name="shore_stats_delete_session_title">Delete this shore session?</string>
+    <string name="shore_stats_delete_session_message">Permanently removes this shore session without affecting other sessions or the fishing ledger.</string>
+    <string name="shore_stats_cleared_session">Shore session deleted</string>
+
     <!-- Wave 4B/4C: Cooking & Flower Workbench -->
     <string name="recipe_workbench_tab_catalog">Recipes</string>
     <string name="recipe_workbench_tab_inventory">Pantry &amp; Rules</string>

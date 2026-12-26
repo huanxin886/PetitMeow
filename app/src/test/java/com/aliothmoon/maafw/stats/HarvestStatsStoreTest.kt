@@ -347,4 +347,178 @@ class HarvestStatsStoreTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun shoreSessionLifecycleTracksYieldShellCoralShoalsAndHourlyEstimates() {
+        val catalog = loadRepoCatalog()
+        val tempDir = Files.createTempDirectory("harvest_shore_session_test").toFile()
+        try {
+            val zone = ZoneId.of("UTC")
+            var nowMs = 1_766_700_000_000L
+            val store = HarvestStatsStore(
+                storageDir = tempDir,
+                catalogProvider = { catalog },
+                clock = { nowMs },
+                zoneId = zone,
+            )
+
+            // 1. 启动赶海场次
+            store.onMetric(
+                ParsedMetricPayload(
+                    phase = HarvestStatsStore.PHASE_HARVEST_SESSION_START,
+                    task = "coastal_pickup",
+                    extras = mapOf(
+                        "kind" to "shore",
+                        "session_id" to "shore_run_1",
+                        "nav_mode" to "hybrid_pd_map",
+                    ),
+                    counters = mapOf("at_us" to 1000.0),
+                ),
+            )
+
+            // 2. 贝壳与珊瑚枝（无论带 item_type 还是仅传 OCR 原文）直入对应计数，绝不进入未识别列表
+            store.onMetric(
+                ParsedMetricPayload(
+                    phase = HarvestStatsStore.PHASE_HARVEST_ITEM,
+                    extras = mapOf(
+                        "kind" to "shore",
+                        "item_type" to "shell",
+                        "species" to "贝壳",
+                        "raw_text" to "碎贝壳",
+                        "session_id" to "shore_run_1",
+                    ),
+                    counters = mapOf("at_us" to 2000.0),
+                ),
+            )
+            assertTrue(store.recordHarvestItem("贝壳", kindHint = HarvestKind.SHORE, sessionId = "shore_run_1", timestampMs = nowMs + 5_000L))
+            assertTrue(store.recordHarvestItem("珊瑚枝", kindHint = HarvestKind.SHORE, sessionId = "shore_run_1", timestampMs = nowMs + 10_000L))
+
+            // 3. 真实海洋生物（含「深海珊瑚蟹」不得被误归类为珊瑚枝！）
+            assertTrue(store.recordHarvestItem("盘鲍", kindHint = HarvestKind.SHORE, isRadiant = true, sessionId = "shore_run_1", timestampMs = nowMs + 20_000L))
+            assertTrue(store.recordHarvestItem("深海珊瑚蟹", kindHint = HarvestKind.SHORE, sessionId = "shore_run_1", timestampMs = nowMs + 30_000L))
+
+            // 4. 场次结束（300 秒 = 5 分钟，钳获 5 只、贝壳 6 个、珊瑚枝 3 个、扫滩 2 片）
+            nowMs += 300_000L
+            store.onMetric(
+                ParsedMetricPayload(
+                    phase = HarvestStatsStore.PHASE_HARVEST_SESSION_END,
+                    task = "coastal_pickup",
+                    extras = mapOf(
+                        "kind" to "shore",
+                        "session_id" to "shore_run_1",
+                        "nav_mode" to "hybrid_pd_map",
+                        "status" to FishingSessionRecord.STATUS_COMPLETED,
+                    ),
+                    counters = mapOf(
+                        "at_us" to 9000.0,
+                        "duration_s" to 300.0,
+                        "tongs_caught" to 5.0,
+                        "shells_picked" to 6.0,
+                        "corals_picked" to 3.0,
+                        "shoals_swept" to 2.0,
+                        "cycles_completed" to 1.0,
+                    ),
+                ),
+            )
+
+            // 验证目录对非生物的原有契约未破坏
+            assertFalse(catalog.match("贝壳").matched)
+            assertTrue(catalog.match("深海珊瑚蟹").matched)
+
+            val snap = store.snapshot()
+            // 关键断言：贝壳与珊瑚枝绝不得落入未识别 OCR 列表！
+            assertTrue("Shell/coral must never pollute unrecognized list", snap.unrecognized.isEmpty())
+
+            val summary = snap.summarize(HarvestKind.SHORE, sessionId = "shore_run_1", catalog = catalog)
+            assertEquals(1, summary.sessionCount)
+            assertEquals(300L, summary.durationSecs)
+            assertEquals(2, summary.totalCount)      // 目录识别 2 只生物（盘鲍 + 深海珊瑚蟹）
+            assertEquals(5, summary.tongsCaught)     // 钳子实测捕获 5 只
+            assertEquals(5, summary.creatureCount)   // max(2, 5) = 5 只生物
+            assertEquals(6, summary.shellsPicked)
+            assertEquals(3, summary.coralsPicked)
+            assertEquals(14, summary.totalYieldCount) // 5 + 6 + 3 = 14
+            assertEquals(2, summary.shoalsSwept)
+            assertTrue("Estimated coins should use catalog prices", summary.estimatedCoins > 0L)
+
+            // 5 分钟（1/12 小时）换算每小时预估：总 168/时，生物 60/时，贝壳 72/时，珊瑚枝 36/时
+            assertEquals(168.0, summary.estimatedYieldPerHour, 0.1)
+            assertEquals(60.0, summary.estimatedCreaturesPerHour, 0.1)
+            assertEquals(72.0, summary.estimatedShellsPerHour, 0.1)
+            assertEquals(36.0, summary.estimatedCoralsPerHour, 0.1)
+            assertEquals(2.8, summary.yieldPerMinute, 0.01)
+
+            // 验证磁盘持久化与重启后字段无损恢复
+            val reloaded = HarvestStatsStore(storageDir = tempDir, catalogProvider = { catalog }, clock = { nowMs }, zoneId = zone)
+            val reRec = reloaded.snapshot().sessions.single()
+            assertEquals("hybrid_pd_map", reRec.navMode)
+            assertEquals(300L, reRec.durationSecs)
+            assertEquals(6, reRec.shellsPicked)
+            assertEquals(3, reRec.coralsPicked)
+            assertEquals(2, reRec.shoalsSwept)
+            assertTrue(reloaded.deleteSession("shore_run_1"))
+            assertTrue(reloaded.snapshot().sessions.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyHarvestLedgerWithoutShoreFieldsDeserializesCleanly() {
+        val raw = """
+            {
+              "schemaVersion": 1,
+              "updatedAtMs": 1766700000000,
+              "sessions": [
+                {
+                  "sessionId": "legacy_shore_1",
+                  "dayKey": "2026-12-26",
+                  "kind": "shore",
+                  "startedAtMs": 1766700000000,
+                  "updatedAtMs": 1766700120000,
+                  "totalCount": 3,
+                  "speciesCounts": {"盘鲍": 3}
+                }
+              ],
+              "unrecognized": []
+            }
+        """.trimIndent()
+        val parsed = HarvestStatsJson.decodeFromString<HarvestLedgerFile>(raw)
+        val rec = parsed.sessions.single()
+        assertEquals(0L, rec.durationSecs)
+        assertEquals(120L, rec.effectiveDurationSecs)
+        assertEquals(0, rec.shellsPicked)
+        assertEquals(0, rec.coralsPicked)
+        assertEquals(3, rec.creatureCount)
+        assertEquals(3, rec.totalYieldCount)
+        assertEquals(90.0, rec.estimatedYieldPerHour, 0.1)
+    }
+
+    @Test
+    fun wikiIconsCoversAll82ShoreSpeciesPlusShellCoralTongsAndCoralAlias() {
+        val catalog = loadRepoCatalog()
+        val candidates = listOf(
+            File("src/main/assets/data/wiki_icons.json"),
+            File("app/src/main/assets/data/wiki_icons.json"),
+            File("../app/src/main/assets/data/wiki_icons.json"),
+        )
+        val iconFile = candidates.firstOrNull { it.exists() }
+            ?: error("wiki_icons.json not found in test working directory")
+        val iconCatalog = com.aliothmoon.maafw.ui.handbook.HandbookIconCatalog.fromJson(iconFile.readText(Charsets.UTF_8))
+
+        assertNotNull("Shell icon missing", iconCatalog.resolveIconSpec(HarvestCatalog.ICON_KEY_SHELL))
+        assertNotNull("Coral branch icon missing", iconCatalog.resolveIconSpec(HarvestCatalog.ICON_KEY_CORAL))
+        assertNotNull("Tongs icon missing", iconCatalog.resolveIconSpec(HarvestCatalog.ICON_KEY_TONGS))
+        assertNotNull("Coral alias missing", iconCatalog.resolveIconSpec("珊瑚"))
+        assertEquals(
+            iconCatalog.resolveIconSpec(HarvestCatalog.ICON_KEY_CORAL)?.url,
+            iconCatalog.resolveIconSpec("珊瑚")?.url,
+        )
+
+        val missingShore = catalog.species
+            .filter { it.harvestKind == HarvestKind.SHORE }
+            .filter { iconCatalog.resolveIconSpec(it.name) == null }
+            .map { it.name }
+        assertTrue("Missing shore species icons: $missingShore", missingShore.isEmpty())
+    }
 }

@@ -964,7 +964,10 @@ struct CoastalPickupResult {
     bool ok = true;
     int cycles_completed = 0;
     int items_picked = 0;
+    int shells_picked = 0;
+    int corals_picked = 0;
     int tongs_caught = 0;
+    int shoals_swept = 0;
     int snowballs_blocked = 0;
     int pier_npc_avoided = 0;
     int water_evades = 0;

@@ -265,6 +265,37 @@ class HarvestCatalog(
 
         val EMPTY = HarvestCatalog(emptyList(), emptyList())
 
+        const val COLLECTIBLE_SHELL = "shell"
+        const val COLLECTIBLE_CORAL = "coral"
+        const val ICON_KEY_SHELL = "贝壳"
+        const val ICON_KEY_CORAL = "珊瑚枝"
+        const val ICON_KEY_TONGS = "赶海钳"
+
+        private val SHELL_COLLECTIBLE_NAMES = setOf(
+            "贝壳", "碎贝壳", "贝壳碎片", "海贝", "shell",
+        )
+
+        private val CORAL_COLLECTIBLE_NAMES = setOf(
+            "珊瑚", "珊瑚枝", "海珊瑚", "红珊瑚", "白珊瑚", "粉珊瑚", "蓝珊瑚", "紫珊瑚", "金珊瑚",
+            "红珊瑚枝", "白珊瑚枝", "粉珊瑚枝", "coral",
+        )
+
+        /**
+         * 识别赶海可拾取材料（贝壳 / 珊瑚枝），与 317 种生物目录解耦：
+         * - 保留 [match] 对非生物的严格拦截语义；
+         * - 经 [normalizeLookupText] 剥离动词前缀/数量后缀/繁简后精确比对词表，避免误吞未知生物或带「蟹」的真物种。
+         */
+        fun classifyShoreCollectible(rawText: String, itemTypeHint: String? = null): String? {
+            val hint = itemTypeHint?.trim()?.lowercase()
+            if (hint == COLLECTIBLE_SHELL) return COLLECTIBLE_SHELL
+            if (hint == COLLECTIBLE_CORAL) return COLLECTIBLE_CORAL
+            val norm = normalizeLookupText(rawText)
+            if (norm.isEmpty()) return null
+            if (norm in CORAL_COLLECTIBLE_NAMES) return COLLECTIBLE_CORAL
+            if (norm in SHELL_COLLECTIBLE_NAMES) return COLLECTIBLE_SHELL
+            return null
+        }
+
         @Volatile
         private var cachedAssetCatalog: HarvestCatalog? = null
 

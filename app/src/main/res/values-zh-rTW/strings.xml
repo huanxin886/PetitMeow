@@ -4096,6 +4096,47 @@
     <string name="harvest_species_filter_empty">目前篩選維度下暫無符合條件的物種</string>
     <string name="harvest_species_split_badge_fmt">煥彩 %1$d · 普通 %2$d</string>
 
+    <!-- Sea-fishing-style beachcombing (shore) stats UI -->
+    <string name="shore_stats_scope_all">全部</string>
+    <string name="shore_stats_scope_today">今日</string>
+    <string name="shore_stats_scope_session">分次</string>
+    <string name="shore_stats_nav_all">全部模式</string>
+    <string name="shore_stats_nav_hybrid">混合巡灘</string>
+    <string name="shore_stats_nav_visual">純視覺 P/PD</string>
+    <string name="shore_stats_nav_map">快取地圖</string>
+    <string name="shore_stats_nav_whiteline">白線巡邏</string>
+    <string name="shore_stats_nav_default">海岸趕海</string>
+    <string name="shore_stats_kpi_yield_title">預估總收穫</string>
+    <string name="shore_stats_unit_item">個</string>
+    <string name="shore_stats_pill_creature">生物</string>
+    <string name="shore_stats_pill_shell">貝殼</string>
+    <string name="shore_stats_pill_coral">珊瑚</string>
+    <string name="shore_stats_kpi_rate_title">即時趕海效率</string>
+    <string name="shore_stats_rate_per_min_unit">個/分</string>
+    <string name="shore_stats_est_per_hour">預計 %1$s 個/時</string>
+    <string name="shore_stats_est_creatures_per_hour">海洋生物 預計 %1$s 隻/時</string>
+    <string name="shore_stats_kpi_collectibles_title">貝殼 / 珊瑚枝預估</string>
+    <string name="shore_stats_item_shell">貝殼</string>
+    <string name="shore_stats_item_coral">珊瑚枝</string>
+    <string name="shore_stats_item_tongs">趕海鉗</string>
+    <string name="shore_stats_collectible_rate_fmt">%1$d 個 · %2$s/時</string>
+    <string name="shore_stats_tongs_shoals_fmt">鉗獲 %1$d · 掃灘 %2$d 片</string>
+    <string name="shore_stats_est_coins_fmt">預估 %1$s</string>
+    <string name="shore_stats_composition_title">收穫構成與品質分佈</string>
+    <string name="shore_stats_species_title">趕海生物與拾取物明細</string>
+    <string name="shore_stats_species_tap_hint">點擊任意海洋生物查看圖鑑、價格與出沒條件</string>
+    <string name="shore_stats_tab_collectibles">貝殼與珊瑚</string>
+    <string name="shore_stats_collectible_subtitle_fmt">預計 %1$s 個/時 · 佔比 %2$s%%</string>
+    <string name="shore_stats_sessions_switch_title">按次切換（共 %1$d 次）</string>
+    <string name="shore_stats_sessions_title">趕海場次紀錄</string>
+    <string name="shore_stats_sessions_tap_hint">點擊任意場次查看該次獨立生物、貝殼與珊瑚預估</string>
+    <string name="shore_stats_session_nav_summary">%1$s · %2$d 個 · %3$s</string>
+    <string name="shore_stats_session_rate_line">%1$s 個/分 · 預計 %2$s 個/時 · 掃灘 %3$d</string>
+    <string name="shore_stats_session_inspect">查看本次</string>
+    <string name="shore_stats_delete_session_title">刪除此場趕海紀錄？</string>
+    <string name="shore_stats_delete_session_message">將永久刪除此場趕海統計紀錄（不影響其他場次與釣魚帳本）。</string>
+    <string name="shore_stats_cleared_session">已刪除該次趕海紀錄</string>
+
     <!-- Wave 4B/4C: Cooking & Flower Workbench -->
     <string name="recipe_workbench_tab_catalog">菜譜圖鑑</string>
     <string name="recipe_workbench_tab_inventory">背包與策略</string>
