@@ -211,7 +211,7 @@ struct CoastalPatrolSession {
     std::optional<Point> exclude_xy;
     RouteRecastTracker route_recast;
     double last_map_nav_coast_t = -1e9, hud_missing_since = -1.0, hud_no_ocean_since = -1.0;
-    double last_hud_net_check_t = -1e9, last_visit_reset_t = -1e9, dbg_total_fish_s = 0.0;
+    double last_hud_net_check_t = -1e9, last_visit_reset_t = -1e9, last_stall_retract_t = -1e9, dbg_total_fish_s = 0.0;
     // 连续停帧检测（复用 FrameMotionGate 64x36 缩略图，零堆分配）：供 net_guard 在正常挂机零无条件 OCR 时捕获暗色停帧弹窗。
     FrameThumb64x36 net_freeze_prev_thumb_{};
     int frozen_frame_streak = 0;

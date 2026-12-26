@@ -54,6 +54,30 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
         if (nav.active()) nav_trk.reset(last_dlg_check_t);
         return TickFlow::ContinueTick;
     }
+    if (ctx.hud_probe != nullptr && ctx.mapper != nullptr &&
+        should_try_stall_line_retract(
+            cfg.patrol_only,
+            ctx.hud_probe->is_idle_hud(fv, *ctx.mapper),
+            now, hud_missing_since, last_stall_retract_t)) {
+        stick.release_move();
+        sync_sprint_rearm_on_stick_drop();
+        last_stall_retract_t = ctx.clock->now_s();
+        detail::emit_warn(ctx, "卡滞自检发现空闲 HUD 持续消失（疑似误抛鱼线在水中导致左摇杆隐藏），执行安全收线脱困……");
+        if (retract_if_line_still_active(ctx, fv, 0.12)) {
+            const double after_t = ctx.clock->now_s();
+            hud_missing_since = -1.0;
+            hud_no_ocean_since = -1.0;
+            stall_ticks = 0;
+            quick_stall_streak = 0;
+            place_history.clear();
+            place_warned = false;
+            place_reseated_since_progress = false;
+            stall_grace_until = after_t + 2.0;
+            prev_frame = {};
+            if (nav.active()) nav_trk.reset(after_t);
+            return TickFlow::ContinueTick;
+        }
+    }
     if (coast_patrol_use_map_nav && nav.active()) {
         nav_trk.flush_yaw();
         if (!stick.is_multitouch() && commanded_walk) {

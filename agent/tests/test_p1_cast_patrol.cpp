@@ -3904,6 +3904,15 @@ PETIT_TEST(Wave6_CoastalMovingConfirmPitchSkipAndOpenCoastMapSkip) {
     EXPECT_TRUE(should_require_turn_on_shallow_stall_scan(petit::OceanSide::Left));
     EXPECT_TRUE(should_require_turn_on_shallow_stall_scan(petit::OceanSide::Right));
     EXPECT_FALSE(should_require_turn_on_shallow_stall_scan(petit::OceanSide::None));
+
+    // 8. 复现 Run 14 t=224..361s 误抛鱼线在水中致左摇杆消失卡滞：仅非纯巡逻且空闲 HUD 消失 >=3s + 12s 节流放行安全收线。
+    EXPECT_TRUE(should_try_stall_line_retract(false, false, 105.0, 101.5, -1e9));
+    EXPECT_FALSE(should_try_stall_line_retract(true, false, 105.0, 101.5, -1e9));
+    EXPECT_FALSE(should_try_stall_line_retract(false, true, 105.0, 101.5, -1e9));
+    EXPECT_FALSE(should_try_stall_line_retract(false, false, 105.0, -1.0, -1e9));
+    EXPECT_FALSE(should_try_stall_line_retract(false, false, 104.0, 101.5, -1e9));
+    EXPECT_FALSE(should_try_stall_line_retract(false, false, 110.0, 101.5, 102.0));
+    EXPECT_TRUE(should_try_stall_line_retract(false, false, 115.0, 101.5, 102.0));
 }
 
 int main() {

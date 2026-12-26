@@ -273,10 +273,13 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
                         (!place_warned ||
                          (!beach_guard_history.empty() &&
                           (now - beach_guard_history.back().wall_time) < 6.2 && stag_dt < 4.5));
+                    const bool hud_missing_for_retract =
+                        !cfg.patrol_only && hud_missing_since >= 0.0 && (now - hud_missing_since) >= 3.0;
                     if (defer_sprint_confirm_or_bg) {
                         place_warned = true;
                     } else if (!place_reseated_since_progress && !boulder_blocking_front &&
-                               !sprint_proves_stick_alive && !a4_hard_floor && stick.is_multitouch()) {
+                               !sprint_proves_stick_alive && !a4_hard_floor &&
+                               !hud_missing_for_retract && stick.is_multitouch()) {
                         // 首次检出开阔滩面原地零推进（且非黄圈疾跑态、前方无巨石阻挡）时优先抬镜头指+校准重按左摇杆自愈。
                         detail::emit_warn(ctx, "视觉地标检出原地零推进，先松开校准并重按左摇杆尝试恢复移动……");
                         stick.release_camera(TouchReleaseReason::Interact);

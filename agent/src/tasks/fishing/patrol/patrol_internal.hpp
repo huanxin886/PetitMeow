@@ -262,6 +262,21 @@ inline bool should_require_turn_on_shallow_stall_scan(OceanSide current_side) no
     return current_side != OceanSide::None;
 }
 
+// Run 14 实机自愈护栏（t=224..361s 误抛鱼线在水中导致左摇杆消失并无限原地 180° 空转）：
+// 非纯巡逻模式下，若主世界空闲 HUD 连续消失 >=3.0s（排除单帧抖动）且当前仍非空闲 HUD，
+// 在完成断网与误触对话排查后按 12s 节流执行安全收线脱困，避免数分钟空转。
+[[nodiscard]] inline bool should_try_stall_line_retract(bool patrol_only,
+                                                        bool is_idle_hud_now,
+                                                        double now_s,
+                                                        double hud_missing_since_s,
+                                                        double last_retract_s) noexcept {
+    return !patrol_only &&
+           !is_idle_hud_now &&
+           hud_missing_since_s >= 0.0 &&
+           (now_s - hud_missing_since_s) >= 3.0 &&
+           (now_s - last_retract_s) >= 12.0;
+}
+
 bool scan_360_in_place(TaskContext& ctx, VirtualJoystick& stick, nav::NavSession& nav, double deadline,
                        bool raised, OceanSide& out_side, double desired_offset_px = 165.0,
                        const CoastalSegmenterAI* seg_ai = nullptr, bool require_turn = false,
