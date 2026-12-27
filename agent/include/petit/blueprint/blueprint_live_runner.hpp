@@ -24,7 +24,9 @@ struct MobileRoadUiSpec {
     Point world_planet_build_btn{1139, 46};
     Point top_road_tab_btn{202, 53};
     Point top_exit_btn{1212, 46};
+    Rect top_build_items_label_roi{56, 84, 92, 34};
     Rect top_road_label_roi{165, 88, 72, 28};
+    Rect bottom_build_subtab_roi{20, 434, 240, 42};
 
     // 2. 底部子页签与当前选中材质名 OCR 框
     Point subtab_road_btn{67, 454};

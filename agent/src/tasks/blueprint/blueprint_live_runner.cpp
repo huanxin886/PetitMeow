@@ -585,6 +585,24 @@ private:
         return false;
     }
 
+    bool is_in_planet_build_hub(const ImageView& frame) const {
+        if (is_in_road_mode(frame)) {
+            return true;
+        }
+        const std::string items_text = ocr_roi_concat(frame, ui_.top_build_items_label_roi);
+        if (items_text.find("物品") != std::string::npos) {
+            return true;
+        }
+        const std::string subtab_text = ocr_roi_concat(frame, ui_.bottom_build_subtab_roi);
+        if (subtab_text.find("全部") != std::string::npos ||
+            subtab_text.find("基础家具") != std::string::npos ||
+            subtab_text.find("路面") != std::string::npos ||
+            subtab_text.find("印花") != std::string::npos) {
+            return true;
+        }
+        return false;
+    }
+
     bool ensure_road_mode_ready(BlueprintLiveRunResult& res) {
         auto frame = capture_norm();
         if (!frame) {
@@ -596,37 +614,72 @@ private:
             return true;
         }
 
-        // 若当前在主世界，优先通过 HudIconTinyClassifier::scan_top_bar_icon 动态扫描「星球建设」入口（适配不同账号顶栏图标数量）
-        std::optional<Point> world_build_pt;
-        if (ctx_.ocr != nullptr) {
-            const std::string txt = ocr_roi_concat(frame->view(), Rect{1090, 62, 100, 32});
-            if (txt.find("星球建设") != std::string::npos) {
-                world_build_pt = ui_.world_planet_build_btn;
+        // 若尚未进入星球建设主界面，尝试识别主世界顶栏「星球建设」入口（兼容不同账号顶栏图标数量）
+        if (!is_in_planet_build_hub(frame->view())) {
+            std::optional<Point> world_build_pt;
+            if (ctx_.ocr != nullptr) {
+                const std::string txt = ocr_roi_concat(frame->view(), Rect{1090, 62, 100, 32});
+                if (txt.find("星球建设") != std::string::npos) {
+                    world_build_pt = ui_.world_planet_build_btn;
+                }
+            }
+            if (!world_build_pt.has_value()) {
+                CoordMapper norm_mapper(1280, 720);
+                world_build_pt = HudIconTinyClassifier::scan_top_bar_icon(
+                    frame->view(), norm_mapper, HudIconClass::TopPlanetBuild, 0.72f);
+            }
+
+            if (world_build_pt.has_value()) {
+                ctx_.emit_log("【蓝图实机建设】检测到主世界「星球建设」入口，自动进入建设模式并等待 3D 镜头拉远…");
+                (void)tap_ref(*world_build_pt, 0.50);
+                res.zero_touch_guaranteed = false;
+
+                // 实测主世界切入星球建设存在约 2.2~3.5s 的 3D 镜头拉远动画，轮询最长 ~6.3s 等待界面稳定
+                for (int poll = 0; poll < 14; ++poll) {
+                    if (ctx_.should_stop()) {
+                        res.stop_code = "cancelled";
+                        res.message = "等待进入星球建设模式期间收到停止信号";
+                        return false;
+                    }
+                    frame = capture_norm();
+                    if (!frame) {
+                        res.stop_code = "capture_failed";
+                        res.message = "进入星球建设后截屏失败";
+                        return false;
+                    }
+                    if (is_in_road_mode(frame->view())) {
+                        return true;
+                    }
+                    if (is_in_planet_build_hub(frame->view())) {
+                        sleep_s(0.25);
+                        break;
+                    }
+                    sleep_s(0.45);
+                }
             }
         }
-        if (!world_build_pt.has_value()) {
-            CoordMapper norm_mapper(1280, 720);
-            world_build_pt = HudIconTinyClassifier::scan_top_bar_icon(
-                frame->view(), norm_mapper, HudIconClass::TopPlanetBuild, 0.72f);
-        }
 
-        if (world_build_pt.has_value()) {
-            ctx_.emit_log("【蓝图实机建设】检测到主世界「星球建设」入口，自动进入建设模式…");
-            (void)tap_ref(*world_build_pt, 0.90);
+        // 尝试点击星球建设顶栏第 2 项「路面」滚筒刷入口，并轮询确认切入（最多重试点击 1 次）
+        if (!frame || !is_in_road_mode(frame->view())) {
+            (void)tap_ref(ui_.top_road_tab_btn, 0.50);
             res.zero_touch_guaranteed = false;
-            frame = capture_norm();
-            if (!frame) {
-                res.stop_code = "capture_failed";
-                res.message = "进入星球建设后截屏失败";
-                return false;
+            for (int poll = 0; poll < 6; ++poll) {
+                if (ctx_.should_stop()) {
+                    res.stop_code = "cancelled";
+                    res.message = "等待切入路面子页期间收到停止信号";
+                    return false;
+                }
+                frame = capture_norm();
+                if (frame && is_in_road_mode(frame->view())) {
+                    return true;
+                }
+                if (poll == 2) {
+                    // 兜底补点一次，防止首次点击落在镜头收尾帧被吞
+                    (void)tap_ref(ui_.top_road_tab_btn, 0.45);
+                } else {
+                    sleep_s(0.45);
+                }
             }
-        }
-
-        // 尝试点击星球建设顶栏第 2 项「路面」滚筒刷入口
-        if (!is_in_road_mode(frame->view())) {
-            (void)tap_ref(ui_.top_road_tab_btn, 0.55);
-            res.zero_touch_guaranteed = false;
-            frame = capture_norm();
         }
         if (!frame || !is_in_road_mode(frame->view())) {
             res.stop_code = "road_mode_not_ready";
@@ -807,54 +860,66 @@ private:
     }
 
     bool calibrate_viewport(WorldCell anchor_cell, BlueprintLiveRunResult& res) {
-        const Point probe_pt{
-            ui_.safe_viewport.x + ui_.safe_viewport.w / 2 - 80,
-            ui_.safe_viewport.y + ui_.safe_viewport.h / 2,
+        const int mid_x = ui_.safe_viewport.x + ui_.safe_viewport.w / 2;
+        const int mid_y = ui_.safe_viewport.y + ui_.safe_viewport.h / 2;
+        // 优先使用默认主探针点；若恰好落在树冠/障碍上（红框或未检出），自动换点重探，避免误报标定失败
+        const std::vector<Point> probe_candidates = {
+            Point{mid_x - 80, mid_y},
+            Point{mid_x - 160, mid_y - 10},
+            Point{mid_x + 40, mid_y + 10},
+            Point{mid_x - 60, mid_y + 55},
         };
-        // 单击地面仅移动绿色预览光标，不落砖（实机已证实！）
-        if (!tap_ref(probe_pt, 0.30)) return false;
-        res.zero_touch_guaranteed = false;
-        auto frame = capture_norm();
-        if (!frame) return false;
 
-        const PreviewProbeResult box = probe_road_preview_box(frame->view(), probe_pt);
-        const auto fg = flower_grid_near(frame->view(), probe_pt);
+        for (const Point& probe_pt : probe_candidates) {
+            if (!rect_contains(ui_.safe_viewport, probe_pt)) continue;
+            // 单击地面仅移动绿色预览光标，不落砖（实机已证实！）
+            if (!tap_ref(probe_pt, 0.30)) return false;
+            res.zero_touch_guaranteed = false;
+            auto frame = capture_norm();
+            if (!frame) return false;
 
-        double cw = 0.0;
-        double ch = 0.0;
-        Point center = probe_pt;
+            const PreviewProbeResult box = probe_road_preview_box(frame->view(), probe_pt);
+            const auto fg = flower_grid_near(frame->view(), probe_pt);
 
-        if (box.found && box.bbox.w >= 32 && box.bbox.w <= 150 && box.bbox.h >= 24 && box.bbox.h <= 125) {
-            cw = static_cast<double>(box.bbox.w);
-            ch = static_cast<double>(box.bbox.h);
-            center = box.center;
-        }
-        if (fg.has_value()) {
-            const double gw = std::abs(fg->right.first);
-            const double gh = std::abs(fg->down.second);
-            if (gw >= 32.0 && gw <= 150.0 && gh >= 24.0 && gh <= 125.0) {
-                if (cw <= 0.0) {
-                    cw = gw;
-                    ch = gh;
-                    center = fg->center;
-                } else {
-                    // 双通道加权融合（绿框主锚定 + 地面网格稳态平滑）
-                    cw = 0.65 * cw + 0.35 * gw;
-                    ch = 0.65 * ch + 0.35 * gh;
+            if (box.blocked && !box.found) {
+                continue;
+            }
+
+            double cw = 0.0;
+            double ch = 0.0;
+            Point center = probe_pt;
+
+            if (box.found && box.bbox.w >= 32 && box.bbox.w <= 150 && box.bbox.h >= 24 && box.bbox.h <= 125) {
+                cw = static_cast<double>(box.bbox.w);
+                ch = static_cast<double>(box.bbox.h);
+                center = box.center;
+            }
+            if (fg.has_value()) {
+                const double gw = std::abs(fg->right.first);
+                const double gh = std::abs(fg->down.second);
+                if (gw >= 32.0 && gw <= 150.0 && gh >= 24.0 && gh <= 125.0) {
+                    if (cw <= 0.0) {
+                        cw = gw;
+                        ch = gh;
+                        center = fg->center;
+                    } else {
+                        // 双通道加权融合（绿框主锚定 + 地面网格稳态平滑）
+                        cw = 0.65 * cw + 0.35 * gw;
+                        ch = 0.65 * ch + 0.35 * gh;
+                    }
                 }
             }
+            if (cw >= 32.0 && ch >= 24.0) {
+                calib_.calibrated = true;
+                calib_.anchor_cell = anchor_cell;
+                calib_.anchor_px_x = static_cast<double>(center.x);
+                calib_.anchor_px_y = static_cast<double>(center.y);
+                calib_.cell_w_px = cw;
+                calib_.cell_h_px = ch;
+                return true;
+            }
         }
-        if (cw < 32.0 || ch < 24.0) {
-            return false;
-        }
-
-        calib_.calibrated = true;
-        calib_.anchor_cell = anchor_cell;
-        calib_.anchor_px_x = static_cast<double>(center.x);
-        calib_.anchor_px_y = static_cast<double>(center.y);
-        calib_.cell_w_px = cw;
-        calib_.cell_h_px = ch;
-        return true;
+        return false;
     }
 
     bool ensure_cell_in_safe_viewport(WorldCell cell, int brush_size, BlueprintLiveRunResult& res) {

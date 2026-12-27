@@ -374,7 +374,27 @@ class BlueprintToolsTest {
         assertTrue(dispatchData["dispatched"]!!.jsonPrimitive.boolean)
         assertEquals("PetitPlanetBlueprintBuild", dispatchData["task"]!!.jsonPrimitive.content)
         assertEquals("dry_run", dispatchData["execution_mode"]!!.jsonPrimitive.content)
+        assertEquals(false, dispatchData["live_visual_calibration_handoff"]!!.jsonPrimitive.boolean)
         assertEquals(1, startedPlans.size)
+
+        // 7b. Explicit relative-viewport live opt-in (verify_island_match=false + skip_unknown_safe_only) delegates to native L3 visual gate
+        val liveOptIn = registry.invokeTool(
+            "blueprint_dispatch_build",
+            buildJsonObject {
+                put("execution_mode", "verified_batch")
+                put("batch_limit", 5)
+                put("verify_island_match", false)
+                put("conflict_policy", "skip_unknown_safe_only")
+            },
+            allTiers(),
+            ctx,
+        )
+        assertTrue(liveOptIn is CapabilityResult.Success)
+        val liveData = (liveOptIn as CapabilityResult.Success).data
+        assertTrue(liveData["dispatched"]!!.jsonPrimitive.boolean)
+        assertEquals("verified_batch", liveData["execution_mode"]!!.jsonPrimitive.content)
+        assertEquals(true, liveData["live_visual_calibration_handoff"]!!.jsonPrimitive.boolean)
+        assertEquals(2, startedPlans.size)
 
         // 8. blueprint_set_active_pack + blueprint_delete_pack
         val switched = registry.invokeTool(

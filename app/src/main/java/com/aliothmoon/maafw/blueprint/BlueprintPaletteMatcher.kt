@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -576,36 +577,94 @@ object BlueprintPaletteMatcher {
         pack3x3: Boolean,
     ): PaletteMatchResult {
         val lines = rawCsv.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        require(lines.size >= 2) { "tileArt CSV must contain header and at least one cell row." }
+        require(lines.isNotEmpty()) { "tileArt CSV must not be empty." }
+
         val parsed = ArrayList<MatchedGridCell>()
         var maxCol = 0
         var maxRow = 0
-        for (line in lines.drop(1)) {
-            val cols = line.split(',').map { it.trim().trim('"') }
-            if (cols.size < 4) continue
-            val row1 = cols[0].toIntOrNull() ?: continue
-            val col1 = cols[1].toIntOrNull() ?: continue
-            if (row1 <= 0 || col1 <= 0) continue
-            val r = row1 - 1
-            val c = col1 - 1
-            val code = cols[2]
-            val name = cols[3]
-            val stampRaw = cols.getOrNull(4).orEmpty()
-            val resolvedMat = BlueprintMaterialCatalog.resolve(code) ?: BlueprintMaterialCatalog.resolve(name)
-            val resolvedStamp = BlueprintMaterialCatalog.findStampById(stampRaw)?.id
-            if (resolvedMat != null) {
-                maxCol = max(maxCol, c)
-                maxRow = max(maxRow, r)
-                parsed += MatchedGridCell(
-                    col = c,
-                    row = r,
-                    gx = anchorGx + c,
-                    gz = anchorGz - r,
-                    materialId = resolvedMat.id,
-                    stampId = resolvedStamp,
-                )
+
+        // 优先尝试 5 列明细表格式（含非材质文本表头：行,列,地砖编号,地砖名称[,印花]）
+        val headerCols = lines.first().split(',').map { it.trim().trim('"') }
+        val looksLikeRowListHeader = lines.size >= 2 &&
+            headerCols.size >= 4 &&
+            headerCols[0].toIntOrNull() == null &&
+            headerCols[1].toIntOrNull() == null &&
+            BlueprintMaterialCatalog.resolve(headerCols[0]) == null &&
+            BlueprintMaterialCatalog.resolve(headerCols[1]) == null
+
+        if (looksLikeRowListHeader) {
+            for (line in lines.drop(1)) {
+                val cols = line.split(',').map { it.trim().trim('"') }
+                if (cols.size < 4) continue
+                val row1 = cols[0].toIntOrNull() ?: continue
+                val col1 = cols[1].toIntOrNull() ?: continue
+                if (row1 <= 0 || col1 <= 0) continue
+                val r = row1 - 1
+                val c = col1 - 1
+                val code = cols[2]
+                val name = cols[3]
+                val stampRaw = cols.getOrNull(4).orEmpty()
+                val resolvedMat = BlueprintMaterialCatalog.resolve(code) ?: BlueprintMaterialCatalog.resolve(name)
+                val resolvedStamp = BlueprintMaterialCatalog.findStampById(stampRaw)?.id
+                if (resolvedMat != null) {
+                    maxCol = max(maxCol, c)
+                    maxRow = max(maxRow, r)
+                    parsed += MatchedGridCell(
+                        col = c,
+                        row = r,
+                        gx = anchorGx + c,
+                        gz = anchorGz - r,
+                        materialId = resolvedMat.id,
+                        stampId = resolvedStamp,
+                    )
+                }
             }
         }
+
+        // 回退至紧凑二维矩阵 CSV（如 `B,B,B,V\nB,B,B,V\nB,B,B,V`，支持空位 `.`/`-`/`KEEP` 与可选 `材质:印花`）
+        if (parsed.isEmpty()) {
+            val emptyMarkers = setOf("", ".", "-", "_", "empty", "none", "null", "keep", "skip")
+            val matrixRows = lines.map { line -> line.split(',').map { it.trim().trim('"') } }
+            val skipFirstAsHeader = matrixRows.size >= 2 &&
+                matrixRows.first().none { tok ->
+                    tok.lowercase(Locale.ROOT) !in emptyMarkers && BlueprintMaterialCatalog.resolve(tok) != null
+                }
+            val effectiveRows = if (skipFirstAsHeader) matrixRows.drop(1) else matrixRows
+            for ((r, rowCols) in effectiveRows.withIndex()) {
+                for ((c, rawTok) in rowCols.withIndex()) {
+                    val tok = rawTok.trim()
+                    if (tok.lowercase(Locale.ROOT) in emptyMarkers) continue
+                    var mat = BlueprintMaterialCatalog.resolve(tok)
+                    var stampId: String? = null
+                    if (mat == null) {
+                        val sepIdx = tok.indexOf(':').takeIf { it > 0 } ?: tok.indexOf('|').takeIf { it > 0 }
+                        if (sepIdx != null) {
+                            val left = tok.substring(0, sepIdx).trim()
+                            val right = tok.substring(sepIdx + 1).trim()
+                            val candMat = BlueprintMaterialCatalog.resolve(left)
+                            val candStamp = BlueprintMaterialCatalog.findStampById(right)
+                            if (candMat != null && candStamp != null) {
+                                mat = candMat
+                                stampId = candStamp.id
+                            }
+                        }
+                    }
+                    if (mat != null) {
+                        maxCol = max(maxCol, c)
+                        maxRow = max(maxRow, r)
+                        parsed += MatchedGridCell(
+                            col = c,
+                            row = r,
+                            gx = anchorGx + c,
+                            gz = anchorGz - r,
+                            materialId = mat.id,
+                            stampId = stampId,
+                        )
+                    }
+                }
+            }
+        }
+
         require(parsed.isNotEmpty()) { "No valid road tiles found in tileArt CSV." }
         return compileMatchedGrid(
             width = maxCol + 1,

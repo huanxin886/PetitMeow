@@ -105,7 +105,11 @@ class FakeMobileRoadEnv final : public petit::IFrameSource,
                                 public petit::IOcrProvider {
 public:
     bp::MobileRoadUiSpec ui{};
+    bool in_world_hud = false;
+    bool in_planet_build_hub = false;
     bool in_road_mode = true;
+    int build_entry_frames_remaining = 0;
+    int road_tab_frames_remaining = 0;
     int brush_size = 1;
     int selected_slot = 0;
     bool dirty_unsaved = false;
@@ -141,6 +145,18 @@ public:
     }
 
     petit::Result<petit::Image> capture() override {
+        if (build_entry_frames_remaining > 0) {
+            --build_entry_frames_remaining;
+            if (build_entry_frames_remaining == 0) {
+                in_planet_build_hub = true;
+            }
+        }
+        if (road_tab_frames_remaining > 0) {
+            --road_tab_frames_remaining;
+            if (road_tab_frames_remaining == 0) {
+                in_road_mode = true;
+            }
+        }
         petit::Image frame = base_ground_;
         // 叠加随镜头平移的非周期哈希自然地貌锚点（树影/石块/花丛，供抗云朵互相关精准测量移镜位移）
         for (int r = -4; r < 20; ++r) {
@@ -208,11 +224,26 @@ public:
 
     std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
         std::vector<petit::OcrHit> hits;
-        if (!in_road_mode) return hits;
         auto intersects = [&](const petit::Rect& target) {
             return !(roi.x + roi.w <= target.x || target.x + target.w <= roi.x ||
                      roi.y + roi.h <= target.y || target.y + target.h <= roi.y);
         };
+        if (!in_road_mode) {
+            if (in_world_hud && !in_planet_build_hub) {
+                const petit::Rect world_lbl{1090, 62, 100, 32};
+                if (intersects(world_lbl)) {
+                    hits.push_back(petit::OcrHit{"星球建设", world_lbl, 0.99});
+                }
+            } else if (in_planet_build_hub) {
+                if (intersects(ui.top_build_items_label_roi)) {
+                    hits.push_back(petit::OcrHit{"物品", ui.top_build_items_label_roi, 0.99});
+                }
+                if (intersects(ui.bottom_build_subtab_roi)) {
+                    hits.push_back(petit::OcrHit{"全部基础家具", ui.bottom_build_subtab_roi, 0.99});
+                }
+            }
+            return hits;
+        }
         if (intersects(ui.top_road_label_roi)) {
             hits.push_back(petit::OcrHit{"路面", ui.top_road_label_roi, 0.99});
         }
@@ -235,7 +266,20 @@ public:
     bool touch_up(int) override { return true; }
 
     bool click(int x, int y, int, int) override {
-        if (!in_road_mode) return true;
+        if (!in_road_mode) {
+            if (in_world_hud && !in_planet_build_hub &&
+                std::hypot(x - ui.world_planet_build_btn.x, y - ui.world_planet_build_btn.y) <= 36.0) {
+                in_world_hud = false;
+                build_entry_frames_remaining = 5; // 模拟 ~2.7s 3D 镜头拉远入场动画
+                return true;
+            }
+            if (in_planet_build_hub &&
+                std::hypot(x - ui.top_road_tab_btn.x, y - ui.top_road_tab_btn.y) <= 36.0) {
+                road_tab_frames_remaining = 2; // 模拟路面页签切换过渡
+                return true;
+            }
+            return true;
+        }
         // 保存按钮
         if (std::hypot(x - ui.save_btn.x, y - ui.save_btn.y) <= 32.0) {
             if (dirty_unsaved) {
@@ -514,12 +558,51 @@ void test_unready_screen_blocks_zero_pave() {
     CHECK(env.pave_commits == 0);
 }
 
+void test_delayed_world_entry_animation_and_pave() {
+    ScopedTempDir tmp("delayed_entry");
+    FakeMobileRoadEnv env;
+    env.in_road_mode = false;
+    env.in_world_hud = true; // 模拟主世界起步 + 5 帧 3D 镜头拉远动画 + 2 帧路面切换延迟
+    DummyClock clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "delayed_entry_pack";
+    b0.blueprint_id = "delayed_entry_bp";
+    b0.revision = 1;
+    b0.road_plan = bp::compile_road_build_plan({
+        {{400, 200}, 1, "tile-01-raw-sand", "sand", "", "t1"},
+        {{401, 200}, 1, "tile-21-retro-street", "terracotta", "", "t2"},
+    });
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 5;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    CHECK(r.ok);
+    CHECK(r.calibration_passed);
+    CHECK(r.verified_cells == 2u);
+    CHECK(r.saved_in_game);
+    CHECK(env.in_road_mode);
+}
+
 } // namespace
 
 int main() {
     test_catalog_and_vision_primitives();
     test_full_live_construction_and_idempotent_resume();
     test_unready_screen_blocks_zero_pave();
+    test_delayed_world_entry_animation_and_pave();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;

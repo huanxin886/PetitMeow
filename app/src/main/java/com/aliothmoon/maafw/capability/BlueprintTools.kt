@@ -202,7 +202,7 @@ internal fun buildBlueprintTools(platform: CapabilityPlatform): List<CapabilityT
             properties = mapOf(
                 "pack_id" to propString("Optional pack_id (defaults to currently active blueprint pack)."),
                 "execution_mode" to propString(
-                    "Execution mode (default dry_run). verified_batch requires passing B1/B3 calibration gate.",
+                    "Execution mode (default dry_run). verified_batch requires passing B1/B3 calibration gate, or explicit verify_island_match=false with conflict_policy='skip_unknown_safe_only' to delegate real-time visual calibration to the native L3 runner.",
                     enumValues = listOf("dry_run", "verified_batch"),
                 ),
                 "batch_limit" to propInt("Max cells per batch (1..10, default 3).", min = 1, max = 10),
@@ -677,12 +677,24 @@ private suspend fun executeBlueprintDispatchBuild(platform: CapabilityPlatform, 
         )
     }
 
-    if (executionMode == BlueprintExecutionMode.VERIFIED_BATCH && !diffReport.calibrationGate.liveWriteAllowed) {
+    val allowLiveVisualCalibrationHandoff =
+        executionMode == BlueprintExecutionMode.VERIFIED_BATCH &&
+            !verifyIslandMatch &&
+            conflictPolicy == BlueprintConflictPolicy.SKIP_UNKNOWN_SAFE_ONLY &&
+            diffReport.conflicts.isEmpty() &&
+            diffReport.protectedZonesIntact &&
+            !diffReport.hasUnconfirmedJournalEntries
+
+    if (executionMode == BlueprintExecutionMode.VERIFIED_BATCH &&
+        !diffReport.calibrationGate.liveWriteAllowed &&
+        !allowLiveVisualCalibrationHandoff
+    ) {
         return CapabilityResult.Failure(
             code = "calibration_gate_blocked",
             message = "verified_batch live placement is blocked by safety/calibration gate (${diffReport.calibrationGate.status}). " +
                 "Requirements: ${diffReport.calibrationGate.requirements.joinToString(" ")} " +
-                "Use execution_mode='dry_run' for safe read-only diff and planning.",
+                "Use execution_mode='dry_run' for safe read-only diff and planning, or explicitly pass " +
+                "verify_island_match=false with conflict_policy='skip_unknown_safe_only' to delegate real-time visual calibration to the native L3 runner.",
         )
     }
 
@@ -732,8 +744,14 @@ private suspend fun executeBlueprintDispatchBuild(platform: CapabilityPlatform, 
                 put("snapshot_status", diffReport.snapshotStatus)
                 put("progress", progressCountersJson(diffReport.combinedProgress))
                 put("calibration_gate", calibrationGateJson(diffReport))
+                put("live_visual_calibration_handoff", allowLiveVisualCalibrationHandoff)
                 if (executionMode == BlueprintExecutionMode.DRY_RUN) {
                     put("safety_notice", "Dispatched in read-only dry_run mode; no live placement taps will be performed.")
+                } else if (allowLiveVisualCalibrationHandoff && !diffReport.calibrationGate.liveWriteAllowed) {
+                    put(
+                        "safety_notice",
+                        "Delegated to native L3 real-time visual calibration & road placement gate (verify_island_match=false, conflict_policy=skip_unknown_safe_only).",
+                    )
                 }
             },
         )

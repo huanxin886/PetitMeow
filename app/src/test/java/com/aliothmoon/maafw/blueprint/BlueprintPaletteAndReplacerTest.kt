@@ -234,5 +234,25 @@ class BlueprintPaletteAndReplacerTest {
         val roadSummary = BlueprintMaterialReplacer.summarizeMaterials(loadedRoad.document)
         assertEquals(9, roadSummary.first { it.materialId == "tile-01-raw-sand" }.cellCount)
         assertEquals(1, roadSummary.first { it.materialId == "tile-09-green-checker" }.cellCount)
+
+        // 3. 紧凑 2D 矩阵 CSV 导入（3x3 自动合并 + 1x1 + 空位跳过 + 可选材质:印花）
+        val matrixCsv = """
+            B,B,B,V
+            B,B,B,V:line_h
+            B,B,B,.
+        """.trimIndent()
+        val matrixRes = store.importStream(
+            input = matrixCsv.toByteArray(Charsets.UTF_8).inputStream(),
+            fileName = "matrix_2d.csv",
+            name = "Compact 2D Matrix",
+            activate = true,
+        )
+        assertTrue(matrixRes is BlueprintPackImportResult.Success)
+        val loadedMatrix = store.getActivePack()!!
+        val matrixSummary = BlueprintMaterialReplacer.summarizeMaterials(loadedMatrix.document)
+        assertEquals(9, matrixSummary.first { it.materialId == "tile-01-raw-sand" }.cellCount)
+        assertEquals(2, matrixSummary.first { it.materialId == "tile-21-retro-street" }.cellCount)
+        assertEquals(1, loadedMatrix.document.targets.count { it.width == 3 && it.height == 3 })
+        assertTrue(loadedMatrix.document.targets.any { it.set.materialId == "tile-21-retro-street" && it.set.stampId == "line_h" })
     }
 }
