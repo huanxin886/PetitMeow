@@ -243,6 +243,69 @@ PETIT_TEST(ReefRockAvoidanceSteersAroundBlockingRockTowardSafeSide) {
     EXPECT_FALSE(av3.blocked);
 }
 
+// 5) 跳过区转镜补偿：超时跳过旧目标后大幅转镜，原屏幕坐标出现的新目标不得被旧跳过区误屏蔽
+PETIT_TEST(SkipZoneCompensatesCameraTurnAndDoesNotBlockFreshTarget) {
+    ex::BeachCaptureTrackerConfig cfg{};
+    cfg.max_chase_duration_s = 1.2;
+    cfg.chase_stall_abort_s = 0.0; // 本用例只测超时跳过区移位
+    cfg.skip_cooldown_s = 5.0;
+    cfg.skip_zone_radius_px_720 = 100.0;
+    ex::BeachTargetTracker tr(cfg);
+    const petit::CoastlineAnalysis no_coast{};
+
+    const auto target = make_det(petit::kBeachClassCrab, 640.0, 260.0, 0.80f);
+    (void)tr.update(1.0, 0.15, 1280, 720, {target}, no_coast, petit::OceanSide::None, true, true, true, true);
+    const auto timed_out = tr.update(2.4, 0.15, 1280, 720, {target}, no_coast, petit::OceanSide::None, true, true, true, true);
+    EXPECT_TRUE(timed_out.timed_out_skipped);
+    EXPECT_FALSE(timed_out.active);
+
+    // 相机大幅向右转 260px -> 旧跳过区向左平移 ~299px 至 x≈341，屏幕正中 (640, 260) 的新目标立即起锁
+    const auto fresh = tr.update(2.6, 0.15, 1280, 720, {target}, no_coast, petit::OceanSide::None, true, true, true, true,
+                                 /*applied_cam_dx_720=*/260.0);
+    EXPECT_TRUE(fresh.active);
+    EXPECT_NEAR(fresh.raw_x_720, 640.0, 1.0);
+}
+
+// 6) 自运动光流剔除：角色满速向前走近静止海胆时，海胆屏幕 y 下移应被自运动抵消，不产生虚假高速
+PETIT_TEST(SelfMotionSubtractionKeepsStationaryCreatureVelocityNearZero) {
+    ex::BeachCaptureTrackerConfig cfg{};
+    cfg.self_walk_speed_px_s = 140.0;
+    ex::BeachTargetTracker tr(cfg);
+    const petit::CoastlineAnalysis no_coast{};
+
+    // 正前推 (-pi/2, mag=1.0) dt=0.20s -> 静止物体屏幕上移量 = -sin(-pi/2)*140*0.20 = +28px (向下)
+    const double walk_fwd = -1.5707963267948966;
+    const auto d0 = make_det(petit::kBeachClassSeaUrchin, 640.0, 200.0, 0.85f);
+    const auto d1 = make_det(petit::kBeachClassSeaUrchin, 640.0, 228.0, 0.85f);
+    const auto d2 = make_det(petit::kBeachClassSeaUrchin, 640.0, 256.0, 0.85f);
+    (void)tr.update(1.0, 0.20, 1280, 720, {d0}, no_coast, petit::OceanSide::None, true, true, true, true, 0.0, walk_fwd, 1.0);
+    (void)tr.update(1.2, 0.20, 1280, 720, {d1}, no_coast, petit::OceanSide::None, true, true, true, true, 0.0, walk_fwd, 1.0);
+    const auto c2 = tr.update(1.4, 0.20, 1280, 720, {d2}, no_coast, petit::OceanSide::None, true, true, true, true, 0.0, walk_fwd, 1.0);
+    EXPECT_TRUE(c2.active);
+    EXPECT_TRUE(std::abs(c2.vx_720_s) < 5.0);
+    EXPECT_TRUE(std::abs(c2.vy_720_s) < 5.0);
+}
+
+// 7) 追击卡障无进展早退：远距目标连续 2.2s 未拉近距离应提前跳过，不等满 4.5s
+PETIT_TEST(ChaseStallEarlyAbortsBeforeMaxChaseDuration) {
+    ex::BeachCaptureTrackerConfig cfg{};
+    cfg.max_chase_duration_s = 4.5;
+    cfg.chase_stall_abort_s = 2.2;
+    cfg.chase_stall_min_progress_px_720 = 22.0;
+    ex::BeachTargetTracker tr(cfg);
+    const petit::CoastlineAnalysis no_coast{};
+
+    // 目标被礁石挡在 (640, 180)，距玩家 (640, 418) 恒为 238px
+    const auto blocked = make_det(petit::kBeachClassShrimp, 640.0, 180.0, 0.82f);
+    const auto c0 = tr.update(1.0, 0.20, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
+    EXPECT_TRUE(c0.active);
+    const auto c1 = tr.update(2.2, 0.20, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
+    EXPECT_TRUE(c1.active);
+    const auto c2 = tr.update(3.3, 0.20, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
+    EXPECT_TRUE(c2.timed_out_skipped);
+    EXPECT_FALSE(c2.active);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

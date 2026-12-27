@@ -923,6 +923,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         double last_chase_log_t = -1e9;
         double last_det_log_t = -1e9;
         double last_applied_cam_dx_720 = 0.0;
+        double last_applied_walk_angle_rad = -VirtualJoystick::kPi * 0.5;
+        double last_applied_walk_mag = 0.0;
         double sprint_suppress_until_t = -1e9;
         auto suppress_sprint = [&](double now_t, double cooldown_s) {
             sprint_suppress_until_t = std::max(sprint_suppress_until_t, now_t + cooldown_s);
@@ -1168,8 +1170,11 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     // 标记已走 ONNX 路径，避免下游在静态无目标帧退回全图 LAB 显著度扫描。
                     beach_plan.used_onnx_detector = true;
                 } else {
-                    // P1-5a Tight-ROI / 无滩区短路 + P1-5b Top-2 裁窗复核（严格串行，保持避险零削弱与礁岩 4px 擦除）。
-                    beach_plan = evaluate_beachcombing_frame_throttled(fv, scene, beach_det_ai, beach_crop_ai, ctx.mapper);
+                    // P1-5a Tight-ROI / 无滩区短路 + P1-5b Top-2 裁窗复核（追击期自动开启 rechase 降阈 0.38 稳锁惊逃小海鲜）。
+                    BeachFilterOptions det_filter_opts{};
+                    det_filter_opts.rechase = target_tracker.active_track().has_value();
+                    beach_plan = evaluate_beachcombing_frame_throttled(
+                        fv, scene, beach_det_ai, beach_crop_ai, ctx.mapper, det_filter_opts);
                     beach_det_gate.record_ran(cur_seg_thumb, now, beach_plan);
                 }
             }
@@ -1464,7 +1469,9 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         }
                         nav_track.reset(ctx.clock->now_s());
                     }
+                    last_tongs_t = ctx.clock->now_s();
                     last_applied_cam_dx_720 = 0.0;
+                    last_applied_walk_mag = 0.0;
                     continue;
                 }
             }
@@ -1489,7 +1496,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 const explore::BeachChaseCommand chase = target_tracker.update(
                     now, tick_dt_s, fv.width(), fv.height(), beach_plan.targets, deep_coast, side,
                     in_shallow_wade, shell_coral_pickup_on, cfg.enable_tongs, tongs_equipped_ready,
-                    last_applied_cam_dx_720);
+                    last_applied_cam_dx_720, last_applied_walk_angle_rad, last_applied_walk_mag);
                 if (chase.should_predictive_strike) {
                     pd_adapter.force_state(explore::CoastalPickupState::CaptureInteract, now);
                     target_tracker.notify_strike_executed(now);
@@ -1557,6 +1564,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     }
                     last_tongs_t = ctx.clock->now_s();
                     last_applied_cam_dx_720 = 0.0;
+                    last_applied_walk_mag = 0.0;
                     continue;
                 }
                 if (chase.active) {
@@ -1580,6 +1588,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         walk_angle = chase.walk_angle_rad;
                         walk_mag = chase.walk_mag;
                     }
+                    last_applied_walk_angle_rad = walk_angle;
+                    last_applied_walk_mag = commanded_walk ? walk_mag : 0.0;
+                    prev_frame = cap.value.clone();
+                    last_motion_t = now;
                     nav_track.update_after_tick(stick, false, commanded_walk, walk_angle, walk_mag,
                                                 std::move(cap.value), ctx.clock->now_s(),
                                                 stick.sprinting_state());
@@ -2382,6 +2394,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 stick.release_sprint_hold(TouchReleaseReason::NormalHold, /*clear_sprinting=*/true);
             }
 
+            last_applied_walk_angle_rad = walk_angle;
+            last_applied_walk_mag = commanded_walk ? walk_mag : 0.0;
             nav_track.update_after_tick(stick, nav_did_discrete_step, commanded_walk, walk_angle, walk_mag,
                                         std::move(cap.value), ctx.clock->now_s(), tick_sprinting_for_odometry);
             // 9Hz 控频（0.11s）：兼顾丝滑连续 P/PD、零盲跑扫滩与高速移动生物预判捕捉。

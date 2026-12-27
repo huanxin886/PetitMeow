@@ -15,6 +15,7 @@ struct BeachCaptureTrackerConfig {
     double match_base_radius_px_720 = 96.0;    // 帧间同目标关联基础门限
     double match_speed_pad_px_s = 260.0;       // 随帧间隔 dt 扩展的关联半径裕量
     double cam_yaw_pixel_gain = 1.15;          // 相机横向转镜 dx_720 到目标屏幕反向平移的补偿增益
+    double self_walk_speed_px_s = 135.0;       // 满推摇杆时静止地面目标在 720p 屏幕上的自运动反向光流速度
     double velocity_ema_alpha = 0.45;          // 速度 EMA 滤波系数
     double max_valid_speed_px_s = 420.0;       // 速度异常上限（剔除跳框噪声）
     int max_miss_frames = 2;                   // 容忍水花/反光导致的短暂丢检帧数
@@ -33,6 +34,8 @@ struct BeachCaptureTrackerConfig {
     double player_y_720 = 418.0;               // 720p 角色脚底中心 Y
     double max_chase_dist_px_720 = 440.0;      // 超过此像素距离的远景目标暂不打断主巡航
     double max_chase_duration_s = 4.5;         // 单目标最长追击时限（防跨深海/卡障死追）
+    double chase_stall_abort_s = 2.2;          // 追击卡障无进展早退时限（距离未明显缩短则提前放手，减少空耗）
+    double chase_stall_min_progress_px_720 = 22.0; // 重置追击卡障计时所需的最小距离缩短量
     double skip_cooldown_s = 4.0;              // 追击超时后的跳过冷却时长
     double skip_zone_radius_px_720 = 110.0;    // 跳过区半径
     double min_strike_cooldown_s = 0.85;       // 两次预判出钳最小冷却
@@ -72,6 +75,8 @@ struct BeachTrackedTarget {
     int miss_frames = 0;
     double first_seen_s = 0.0;
     double last_seen_s = 0.0;
+    double best_dist_px_720 = 1e9;
+    double last_progress_s = 0.0;
 };
 
 // 按生物类别返回追击预判提前量（秒）：逃逸小海鲜 > 龙虾/海螯虾 > 静止海胆/贝壳。
@@ -106,7 +111,7 @@ public:
 
     const std::optional<BeachTrackedTarget>& active_track() const noexcept { return active_; }
 
-    // 喂入本帧 15 类过滤排序结果与相机横向转镜量，输出 360° 截击追捕与预判出钳指令。
+    // 喂入本帧 15 类过滤排序结果、相机横向转镜量与上拍步行指令，输出 360° 截击追捕与预判出钳指令。
     BeachChaseCommand update(double now_s,
                              double dt_s,
                              int frame_w,
@@ -118,7 +123,9 @@ public:
                              bool shell_coral_pickup_enabled,
                              bool enable_tongs,
                              bool tongs_equipped,
-                             double applied_cam_dx_720 = 0.0);
+                             double applied_cam_dx_720 = 0.0,
+                             double applied_walk_angle_rad = 0.0,
+                             double applied_walk_mag = 0.0);
 
 private:
     struct SkipZone {

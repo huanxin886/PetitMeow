@@ -155,27 +155,47 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
                                              bool shell_coral_pickup_enabled,
                                              bool enable_tongs,
                                              bool tongs_equipped,
-                                             double applied_cam_dx_720) {
+                                             double applied_cam_dx_720,
+                                             double applied_walk_angle_rad,
+                                             double applied_walk_mag) {
     BeachChaseCommand out{};
     if (frame_w <= 0 || frame_h <= 0) {
         return out;
     }
 
-    // 清理过期跳过区。
+    const double safe_dt = std::clamp(dt_s, 0.03, 0.75);
+    // 相机向右拖 (+dx) 会导致静止地面物体向左平移 (-dx * gain)；
+    // 角色沿 (cos(angle), sin(angle)) 步行时，静止地面物体沿反方向产生屏幕光流，一并补偿以还原生物真实速度。
+    const double cam_comp_x = -applied_cam_dx_720 * cfg_.cam_yaw_pixel_gain;
+    const double walk_mag_clamped = std::clamp(applied_walk_mag, 0.0, 1.0);
+    const double walk_comp_x = (walk_mag_clamped > 1e-3)
+                                   ? (-std::cos(applied_walk_angle_rad) * walk_mag_clamped * cfg_.self_walk_speed_px_s * safe_dt)
+                                   : 0.0;
+    const double walk_comp_y = (walk_mag_clamped > 1e-3)
+                                   ? (-std::sin(applied_walk_angle_rad) * walk_mag_clamped * cfg_.self_walk_speed_px_s * safe_dt)
+                                   : 0.0;
+    const double ego_comp_x = cam_comp_x + walk_comp_x;
+    const double ego_comp_y = walk_comp_y;
+
+    // 对跳过区同步施加转镜与步行运动补偿，并清理过期或移出屏外的旧跳过区，杜绝转向后误屏蔽新目标。
+    for (auto& z : skip_zones_) {
+        z.x_720 += ego_comp_x;
+        z.y_720 += ego_comp_y;
+    }
     skip_zones_.erase(
         std::remove_if(skip_zones_.begin(), skip_zones_.end(),
-                       [now_s](const SkipZone& z) { return now_s >= z.until_s; }),
+                       [now_s](const SkipZone& z) {
+                           return now_s >= z.until_s ||
+                                  z.x_720 < -160.0 || z.x_720 > 1440.0 ||
+                                  z.y_720 < -160.0 || z.y_720 > 880.0;
+                       }),
         skip_zones_.end());
-
-    const double safe_dt = std::clamp(dt_s, 0.03, 0.75);
-    // 相机向右拖 (+dx) 会导致静止地面物体在屏幕上向左平移 (-dx * gain)，先做相机运动补偿再算生物速度。
-    const double cam_comp_x = -applied_cam_dx_720 * cfg_.cam_yaw_pixel_gain;
 
     // 1. 尝试与既有活跃轨迹关联（优先同层/同类且落于门限半径内的最近候选）。
     const BeachDetection* matched = nullptr;
     if (active_.has_value()) {
-        const double pred_x = active_->x_720 + cam_comp_x + active_->vx_720_s * safe_dt;
-        const double pred_y = active_->y_720 + active_->vy_720_s * safe_dt;
+        const double pred_x = active_->x_720 + ego_comp_x + active_->vx_720_s * safe_dt;
+        const double pred_y = active_->y_720 + ego_comp_y + active_->vy_720_s * safe_dt;
         const double gate = cfg_.match_base_radius_px_720 + cfg_.match_speed_pad_px_s * safe_dt;
         double best_d = gate;
         const BeachTargetTier active_tier = beach_target_tier(active_->class_id);
@@ -200,8 +220,8 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
     if (matched != nullptr && active_.has_value()) {
         const double nx = to_720_x(matched->cx(), frame_w);
         const double ny = to_720_y(matched->cy(), frame_h);
-        const double inst_vx = (nx - (active_->x_720 + cam_comp_x)) / safe_dt;
-        const double inst_vy = (ny - active_->y_720) / safe_dt;
+        const double inst_vx = (nx - (active_->x_720 + ego_comp_x)) / safe_dt;
+        const double inst_vy = (ny - (active_->y_720 + ego_comp_y)) / safe_dt;
         const double speed = std::hypot(inst_vx, inst_vy);
         if (speed <= cfg_.max_valid_speed_px_s) {
             const double alpha = std::clamp(cfg_.velocity_ema_alpha, 0.1, 0.9);
@@ -220,14 +240,19 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
         active_->age_frames += 1;
         active_->miss_frames = 0;
         active_->last_seen_s = now_s;
+        const double cur_dist = std::hypot(nx - cfg_.player_x_720, ny - cfg_.player_y_720);
+        if (cur_dist + std::max(4.0, cfg_.chase_stall_min_progress_px_720) <= active_->best_dist_px_720) {
+            active_->best_dist_px_720 = cur_dist;
+            active_->last_progress_s = now_s;
+        }
     } else if (active_.has_value()) {
         // 短暂水花/波纹遮挡容忍 <= max_miss_frames 拍外推，避免刚追到面前就放弃目标。
         active_->miss_frames += 1;
         if (active_->miss_frames > std::max(0, cfg_.max_miss_frames)) {
             active_.reset();
         } else {
-            active_->x_720 = std::clamp(active_->x_720 + cam_comp_x + active_->vx_720_s * safe_dt, 0.0, 1280.0);
-            active_->y_720 = std::clamp(active_->y_720 + active_->vy_720_s * safe_dt, 0.0, 720.0);
+            active_->x_720 = std::clamp(active_->x_720 + ego_comp_x + active_->vx_720_s * safe_dt, 0.0, 1280.0);
+            active_->y_720 = std::clamp(active_->y_720 + ego_comp_y + active_->vy_720_s * safe_dt, 0.0, 720.0);
             active_->vx_720_s *= 0.7;
             active_->vy_720_s *= 0.7;
         }
@@ -249,6 +274,8 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
             tr.miss_frames = 0;
             tr.first_seen_s = now_s;
             tr.last_seen_s = now_s;
+            tr.best_dist_px_720 = std::hypot(tr.x_720 - cfg_.player_x_720, tr.y_720 - cfg_.player_y_720);
+            tr.last_progress_s = now_s;
             active_ = tr;
             break;
         }
@@ -258,8 +285,15 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
         return out;
     }
 
-    // 3. 单目标追击超时保护：防止跨礁石/跨深海死追同一只生物。
-    if ((now_s - active_->first_seen_s) >= std::max(1.0, cfg_.max_chase_duration_s)) {
+    // 3. 单目标追击超时 + 卡障无进展早退保护：防止跨礁石/跨深海死追同一只不可达生物。
+    const double raw_player_dist =
+        std::hypot(active_->x_720 - cfg_.player_x_720, active_->y_720 - cfg_.player_y_720);
+    const bool chase_timed_out = (now_s - active_->first_seen_s) >= std::max(1.0, cfg_.max_chase_duration_s);
+    const bool chase_stalled =
+        cfg_.chase_stall_abort_s > 0.0 &&
+        (now_s - active_->last_progress_s) >= cfg_.chase_stall_abort_s &&
+        raw_player_dist > std::max(60.0, cfg_.close_instant_strike_px_720);
+    if (chase_timed_out || chase_stalled) {
         skip_zones_.push_back(SkipZone{active_->x_720, active_->y_720, now_s + std::max(1.0, cfg_.skip_cooldown_s)});
         active_.reset();
         out.timed_out_skipped = true;
