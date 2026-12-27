@@ -41,6 +41,24 @@ enum class HudIconClass : std::uint8_t {
     UiCloseBtn = 24,
 };
 
+// 工具轮盘合法图标白名单：仅认可钓竿轮盘徽章、7 类工具与空手交互按钮，
+// 拒收 RodAimRed / RodAimCharge / UiCloseBtn / Top* 等非工具轮杂类，防止石台/木桩背景误判为空闲工具轮。
+[[nodiscard]] constexpr bool is_hud_tool_wheel_icon(HudIconClass c) noexcept {
+    switch (c) {
+    case HudIconClass::WheelRodBadge:
+    case HudIconClass::TongsBtn:
+    case HudIconClass::AxeBtn:
+    case HudIconClass::NetBtn:
+    case HudIconClass::ShovelBtn:
+    case HudIconClass::WateringBtn:
+    case HudIconClass::TerrainBtn:
+    case HudIconClass::HandInteract:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // 标准 HUD 采样槽位枚举（统一封装 720p 参考锚点与采样半径，避免调用方手写坐标）。
 enum class HudIconSlot : std::uint8_t {
     CastButton = 0,     // 右下主动作圆钮 (cast_button, r=90)
@@ -99,22 +117,22 @@ struct HudFishingSnapshot {
         return is_active_bite_or_reel(min_conf) || is_active_cast_waiting(min_conf);
     }
 
-    // 空闲持竿态：主按钮弯竿或轮盘钓竿徽章可见，且至少一个辅助键（工具轮/冲刺键）仍存在。
+    // 空闲持竿态：主按钮弯竿或轮盘钓竿徽章可见，且至少一个辅助键（合法工具轮图标/冲刺键）仍存在。
     [[nodiscard]] bool is_idle_rod_equipped(float min_conf = 0.72f) const noexcept {
         if (!valid) return false;
         const bool rod_present = cast.is(HudIconClass::RodCastNormal, min_conf) ||
                                  wheel.is(HudIconClass::WheelRodBadge, min_conf);
         if (!rod_present) return false;
         const bool aux_present =
-            (wheel.label != HudIconClass::BgEmpty && wheel.confidence >= 0.65f) ||
+            (is_hud_tool_wheel_icon(wheel.label) && wheel.confidence >= 0.65f) ||
             sprint.is(HudIconClass::SprintBtn, 0.65f);
         return aux_present;
     }
 
-    // 主世界空闲态：工具轮盘非空或冲刺键明确存在，且未处于活跃咬钩/收线态。
+    // 主世界空闲态：合法工具轮盘图标或冲刺键明确存在，且未处于活跃咬钩/收线态。
     [[nodiscard]] bool is_idle_world_hud(float min_conf = 0.72f) const noexcept {
         if (!valid || is_active_bite_or_reel(min_conf)) return false;
-        return (wheel.label != HudIconClass::BgEmpty && wheel.confidence >= min_conf) ||
+        return (is_hud_tool_wheel_icon(wheel.label) && wheel.confidence >= min_conf) ||
                sprint.is(HudIconClass::SprintBtn, min_conf);
     }
 

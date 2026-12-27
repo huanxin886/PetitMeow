@@ -242,6 +242,66 @@ bool has_main_world_corner_hud_visual(const ImageView& frame_bgr, const CoordMap
     return phone_warm >= 0.07 && bag_warm >= 0.16;
 }
 
+bool is_top_right_close_btn(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
+        frame_bgr.width() < 320 || frame_bgr.height() < 240) {
+        return false;
+    }
+    const auto bag_pred = HudIconTinyClassifier::classify_slot(frame_bgr, mapper, HudIconSlot::TopBackpack);
+    return bag_pred.has_value() && bag_pred->is(HudIconClass::UiCloseBtn, 0.78f);
+}
+
+bool is_jump_button_empty(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
+        frame_bgr.width() < 320 || frame_bgr.height() < 240) {
+        return false;
+    }
+    const auto jump_pred = HudIconTinyClassifier::classify_slot(frame_bgr, mapper, HudIconSlot::JumpButton);
+    return jump_pred.has_value() && jump_pred->is(HudIconClass::BgEmpty, 0.65f);
+}
+
+// 物理圆环 + 多槽位交叉确认「已抛竿待咬态」：
+// 实机在浅色石台与木桩边界下 tool_wheel 的 BgEmpty 置信度会被背景纹理压低至 ~0.33（甚至反转成杂类），
+// 但已抛竿等咬时主按钮仍显示白弯竿、无工具轮米白圆环且冲刺/跳跃辅助键均已隐藏。
+// 通过传入懒求值回调共享 cream_badge / TopBackpack close 缓存，避免同帧重复扫描或推理。
+template <typename HasCreamFn, typename HasCloseFn>
+bool is_confirmed_active_cast_waiting(const ImageView& frame,
+                                      const CoordMapper& mapper,
+                                      const HudFishingSnapshot& snap,
+                                      HasCreamFn&& has_cream,
+                                      HasCloseFn&& has_close) noexcept {
+    if (!snap.valid ||
+        !snap.cast.is(HudIconClass::RodCastNormal, 0.75f) ||
+        !snap.sprint.is(HudIconClass::BgEmpty, 0.65f)) {
+        return false;
+    }
+    if (has_cream()) {
+        return false;
+    }
+    if (has_close()) {
+        return false;
+    }
+    if (snap.wheel.is(HudIconClass::BgEmpty, 0.65f)) {
+        return true;
+    }
+    if (snap.wheel.is(HudIconClass::WheelRodBadge, 0.75f)) {
+        return false;
+    }
+    return is_jump_button_empty(frame, mapper);
+}
+
+template <typename HasCreamFn, typename HasCloseFn>
+bool is_positive_active_fishing_hud_from_snap(const ImageView& frame,
+                                              const CoordMapper& mapper,
+                                              const HudFishingSnapshot& snap,
+                                              HasCreamFn&& has_cream,
+                                              HasCloseFn&& has_close) noexcept {
+    if (snap.is_active_bite_or_reel(0.65f)) {
+        return true;
+    }
+    return is_confirmed_active_cast_waiting(frame, mapper, snap, has_cream, has_close);
+}
+
 } // namespace
 
 bool TemplateHudProbe::is_tool_wheel_cream_rim_uniform(const std::array<int, 16>& rim_luma,
@@ -391,14 +451,56 @@ bool TemplateHudProbe::has_tool_wheel_cream_badge(const ImageView& frame, const 
     return false;
 }
 
+bool TemplateHudProbe::is_positive_active_fishing_hud(const ImageView& frame,
+                                                      const CoordMapper& mapper) noexcept {
+    const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(frame, mapper);
+    bool cream_checked = false;
+    bool cream_badge = false;
+    auto has_cream = [&]() noexcept -> bool {
+        if (!cream_checked) {
+            cream_badge = TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
+            cream_checked = true;
+        }
+        return cream_badge;
+    };
+    bool close_checked = false;
+    bool close_btn = false;
+    auto has_close = [&]() noexcept -> bool {
+        if (!close_checked) {
+            close_btn = is_top_right_close_btn(frame, mapper);
+            close_checked = true;
+        }
+        return close_btn;
+    };
+    return is_positive_active_fishing_hud_from_snap(frame, mapper, snap, has_cream, has_close);
+}
+
 bool TemplateHudProbe::is_active_fishing_hud_signature(const ImageView& frame,
                                                        const CoordMapper& mapper) noexcept {
     // 统一 25 类极轻量模型联合判定（cast + tool_wheel + sprint，<0.45ms）：
-    // - 咬钩粗黄环 / 长线收线轮盘直接正向确认活跃垂钓；
-    // - 抛竿等咬期间 cast_button 仍显示白色弯竿，但 tool_wheel 与 sprint_button 均隐藏，
-    //   避免仅靠白色弯竿轮廓误将抛竿等咬判为空闲态。
+    // - 咬钩粗黄环 / 长线收线轮盘 / 物理+多槽位交叉确认的抛竿待咬态优先正向确认；
+    // - 必须在 is_idle_world_hud 之前检查，防止木桩背景把 tool_wheel 误分类成 ShovelBtn 等抢先否决；
+    // - 末尾保留顶角双图标+无工具轮兼容兜底以支持遮挡守卫与合成单测。
     const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(frame, mapper);
-    if (snap.is_active_bite_or_reel(0.65f)) {
+    bool cream_checked = false;
+    bool cream_badge = false;
+    auto has_cream = [&]() noexcept -> bool {
+        if (!cream_checked) {
+            cream_badge = TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
+            cream_checked = true;
+        }
+        return cream_badge;
+    };
+    bool close_checked = false;
+    bool close_btn = false;
+    auto has_close = [&]() noexcept -> bool {
+        if (!close_checked) {
+            close_btn = is_top_right_close_btn(frame, mapper);
+            close_checked = true;
+        }
+        return close_btn;
+    };
+    if (is_positive_active_fishing_hud_from_snap(frame, mapper, snap, has_cream, has_close)) {
         return true;
     }
     if (snap.is_idle_world_hud(0.78f)) {
@@ -407,8 +509,7 @@ bool TemplateHudProbe::is_active_fishing_hud_signature(const ImageView& frame,
     if (snap.is_active_cast_waiting(0.75f) && has_main_world_corner_hud_visual(frame, mapper)) {
         return true;
     }
-    return has_main_world_corner_hud_visual(frame, mapper) &&
-           !TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
+    return has_main_world_corner_hud_visual(frame, mapper) && !has_cream();
 }
 
 bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& mapper) {
@@ -416,53 +517,116 @@ bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& ma
     if (snap.is_active_bite_or_reel(0.65f)) {
         return false;
     }
+    bool cream_checked = false;
+    bool cream_badge = false;
+    auto has_cream = [&]() noexcept -> bool {
+        if (!cream_checked) {
+            cream_badge = TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
+            cream_checked = true;
+        }
+        return cream_badge;
+    };
+    bool close_checked = false;
+    bool close_btn = false;
+    auto has_close = [&]() noexcept -> bool {
+        if (!close_checked) {
+            close_btn = is_top_right_close_btn(frame, mapper);
+            close_checked = true;
+        }
+        return close_btn;
+    };
+    // 右上角明确命中关闭 X 弹窗时直接判定非空闲主世界，绝不跳过负门坠落至 rod_match_score。
+    if (has_close()) {
+        return false;
+    }
+    if (is_confirmed_active_cast_waiting(frame, mapper, snap, has_cream, has_close)) {
+        return false;
+    }
     if (snap.is_active_cast_waiting(0.75f) && has_main_world_corner_hud_visual(frame, mapper)) {
         return false;
     }
-    // 若常驻 HUD 模型已加载且明确观测到工具轮与冲刺键均已隐藏、同时无工具轮米白圆环，
-    // 说明正处于抛竿挥杆/浮漂在水的活跃垂钓态，严禁回退到仅认弯竿图标的 rod_match_score 误判为空闲态。
+    // 若常驻 HUD 模型观测到工具轮与冲刺键均已隐藏且无工具轮米白圆环，
+    // 说明正处于抛竿挥杆/浮漂在水的活跃垂钓态（哪怕顶角被通知遮挡），
+    // 严禁坠落到仅认弯竿图标的 rod_match_score 误判为空闲态。
     if (snap.valid &&
         snap.wheel.is(HudIconClass::BgEmpty, 0.55f) &&
         snap.sprint.is(HudIconClass::BgEmpty, 0.55f) &&
-        !TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper) &&
-        has_main_world_corner_hud_visual(frame, mapper)) {
+        !has_cream()) {
         return false;
     }
-    if (snap.is_idle_rod_equipped(0.75f)) {
+    // 当冲刺与跳跃辅助键均已隐藏且无工具轮米白圆环时，绝不允许仅靠 tool_wheel 槽位单点误判杂类放行空闲。
+    const bool aux_buttons_hidden =
+        snap.valid &&
+        snap.sprint.is(HudIconClass::BgEmpty, 0.65f) &&
+        !has_cream() &&
+        is_jump_button_empty(frame, mapper);
+    if (!aux_buttons_hidden && snap.is_idle_rod_equipped(0.75f)) {
         return true;
     }
-    if (snap.is_idle_world_hud(0.78f) && has_main_world_corner_hud_visual(frame, mapper)) {
+    if (!aux_buttons_hidden &&
+        snap.is_idle_world_hud(0.78f) && has_main_world_corner_hud_visual(frame, mapper)) {
         return true;
     }
-    if (!rod_gray_.empty() && rod_match_score(frame, mapper) >= kRodCcThreshold) {
+    if (!aux_buttons_hidden && !rod_gray_.empty() && rod_match_score(frame, mapper) >= kRodCcThreshold) {
         return true;
     }
     if (has_mobile_rod_hud_fallback(frame, mapper)) {
         return true;
     }
     if (has_main_world_corner_hud_visual(frame, mapper)) {
-        return TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
+        return has_cream();
     }
     return false;
 }
 
 bool TemplateHudProbe::is_rod_equipped(const ImageView& frame, const CoordMapper& mapper) {
-    // 契约说明：is_rod_equipped 判定的是「空闲持竿态」（活跃抛竿/咬钩/收线态由 is_active_fishing_hud_signature 接管并返回 false）。
+    // 契约说明：is_rod_equipped 判定的是「空闲持竿态」（活跃抛竿/咬钩/收线态由 is_positive_active_fishing_hud 接管并返回 false）。
     const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(frame, mapper);
     if (snap.is_active_bite_or_reel(0.65f) || snap.is_active_cast_waiting(0.75f)) {
+        return false;
+    }
+    bool cream_checked = false;
+    bool cream_badge = false;
+    auto has_cream = [&]() noexcept -> bool {
+        if (!cream_checked) {
+            cream_badge = TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
+            cream_checked = true;
+        }
+        return cream_badge;
+    };
+    bool close_checked = false;
+    bool close_btn = false;
+    auto has_close = [&]() noexcept -> bool {
+        if (!close_checked) {
+            close_btn = is_top_right_close_btn(frame, mapper);
+            close_checked = true;
+        }
+        return close_btn;
+    };
+    if (has_close()) {
+        return false;
+    }
+    if (is_confirmed_active_cast_waiting(frame, mapper, snap, has_cream, has_close)) {
         return false;
     }
     if (snap.valid &&
         snap.wheel.is(HudIconClass::BgEmpty, 0.55f) &&
         snap.sprint.is(HudIconClass::BgEmpty, 0.55f) &&
-        !TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper) &&
-        has_main_world_corner_hud_visual(frame, mapper)) {
+        !has_cream()) {
         return false;
     }
-    if (snap.is_idle_rod_equipped(0.75f)) {
+    const bool aux_buttons_hidden =
+        snap.valid &&
+        snap.sprint.is(HudIconClass::BgEmpty, 0.65f) &&
+        !has_cream() &&
+        is_jump_button_empty(frame, mapper);
+    if (!aux_buttons_hidden && snap.is_idle_rod_equipped(0.75f)) {
         return true;
     }
     if (snap.confident_non_rod_tool(0.85f).has_value()) {
+        return false;
+    }
+    if (aux_buttons_hidden) {
         return false;
     }
     if (rod_gray_.empty()) {

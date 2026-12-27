@@ -149,6 +149,41 @@ int main() {
         HudFishingSnapshot idle_snap = wait_snap;
         idle_snap.sprint.label = HudIconClass::SprintBtn; idle_snap.sprint.confidence = 0.94f;
         check(!idle_snap.is_active_cast_waiting() && idle_snap.is_idle_rod_equipped(), "idle rod with sprint visible");
+
+        // 4b. 工具轮白名单 0..24 全 25 类枚举穷举回归（Shift-Left 门禁）：
+        // 仅 8 个合法工具轮图标可放行空闲，其余 17 类在 wheel 槽位以 conf=0.90 出现时一律不得判为空闲持竿或空闲主世界。
+        int allowed_count = 0;
+        int rejected_count = 0;
+        for (std::uint8_t cls_i = 0; cls_i < static_cast<std::uint8_t>(HudIconPrediction::kNumClasses); ++cls_i) {
+            const auto cls = static_cast<HudIconClass>(cls_i);
+            const bool expected_allowed =
+                (cls == HudIconClass::WheelRodBadge || cls == HudIconClass::TongsBtn ||
+                 cls == HudIconClass::AxeBtn || cls == HudIconClass::NetBtn ||
+                 cls == HudIconClass::ShovelBtn || cls == HudIconClass::WateringBtn ||
+                 cls == HudIconClass::TerrainBtn || cls == HudIconClass::HandInteract);
+            const std::string cname(HudIconTinyClassifier::class_name(cls));
+            check(is_hud_tool_wheel_icon(cls) == expected_allowed,
+                  "exhaustive is_hud_tool_wheel_icon mismatch for " + cname);
+
+            HudFishingSnapshot probe_snap{};
+            probe_snap.valid = true;
+            probe_snap.cast.label = HudIconClass::RodCastNormal;
+            probe_snap.cast.confidence = 0.95f;
+            probe_snap.wheel.label = cls;
+            probe_snap.wheel.confidence = 0.90f;
+            probe_snap.sprint.label = HudIconClass::BgEmpty;
+            probe_snap.sprint.confidence = 0.98f;
+            if (expected_allowed) {
+                ++allowed_count;
+                check(probe_snap.is_idle_rod_equipped(), "allowed wheel class must pass is_idle_rod_equipped: " + cname);
+                check(probe_snap.is_idle_world_hud(), "allowed wheel class must pass is_idle_world_hud: " + cname);
+            } else {
+                ++rejected_count;
+                check(!probe_snap.is_idle_rod_equipped(), "non-wheel class must NOT pass is_idle_rod_equipped: " + cname);
+                check(!probe_snap.is_idle_world_hud(), "non-wheel class must NOT pass is_idle_world_hud: " + cname);
+            }
+        }
+        check(allowed_count == 8 && rejected_count == 17, "exhaustive 25-class partition == 8 allowed + 17 rejected");
     }
 
     // 5. ModelRegistry & CoastalAiBundle 常驻生命周期防驱逐校验

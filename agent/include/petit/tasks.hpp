@@ -151,7 +151,10 @@ public:
                                                 const std::array<int, 16>& rim_sat) noexcept;
     // 校验右侧 tool_wheel 是否呈现空闲态实心米白圆钮（内亮低饱和、外圈明显更暗且中心含深色图标笔画）。
     static bool has_tool_wheel_cream_badge(const ImageView& frame, const CoordMapper& mapper);
-    // 活跃垂钓态特征：主世界顶角双图标（左上手机 + 右上背包）仍常驻可见但右侧工具轮圆钮隐藏。
+    // 强正向活跃垂钓特征：仅采信咬钩黄环 / 长线收线轮盘，或「主钮弯竿 + 无工具轮米白圆环 + 冲刺/跳跃隐藏且非关闭X弹窗」，
+    // 绝不回退无钓竿的顶角暖色弱兜底，供取消抛竿收尾与鱼塘巡航抢跑守门防反甩空竿。
+    static bool is_positive_active_fishing_hud(const ImageView& frame, const CoordMapper& mapper) noexcept;
+    // 活跃垂钓态特征：优先命中强正向特征，保留「顶角双图标可见但工具轮隐藏」兼容兜底供遮挡守卫/旧单测使用。
     static bool is_active_fishing_hud_signature(const ImageView& frame, const CoordMapper& mapper) noexcept;
 
 private:
