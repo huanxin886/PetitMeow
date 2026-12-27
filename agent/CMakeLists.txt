@@ -190,6 +190,7 @@ add_library(petit_perception STATIC
     src/perception/onnx/coastal_ai.cpp
     src/perception/onnx/coastal_seg_ai.cpp
     src/perception/reticle_tiny_classifier.cpp
+    src/perception/hud_icon_tiny_classifier.cpp
     src/perception/onnx/fish_beach_ai.cpp
     src/perception/onnx/chop_tile_ai.cpp
     src/perception/onnx/chop_viewgen_ai.cpp
@@ -1074,6 +1075,8 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_cpu_affinity LIBS petit_common COST 15)
     # L1-4 零 ORT 纯 C++ 极速两级准星分类器（独立 Eval 一致性、红叉不误判、微基准与 ORT 回退 A/B）单测（仅链接 petit_perception）
     petit_add_host_test(test_reticle_tiny_classifier LIBS petit_perception COST 30)
+    # 25 类统一 HUD 与全工具极轻量 INT8 分类器（PyTorch QAT INT8 数值逐类对齐、状态机快照、顶部栏扫描与微基准）单测
+    petit_add_host_test(test_hud_icon_tiny_classifier LIBS petit_perception COST 30)
     # L1-2/L1-3 FrameMotionGate 帧间运动门控、静态/直行分割复用与真实 140 帧鱼影初筛召回率验证单测
     petit_add_host_test(test_frame_motion_gate COST 35)
     # Phase 3 全模型统一视觉遥测观测层纯 L1 隔离离线单测（仅链接 petit_perception，物理验证零向上依赖）
