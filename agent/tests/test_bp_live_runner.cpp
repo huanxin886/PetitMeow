@@ -1309,6 +1309,25 @@ void test_slam_large_jump_rejects_low_margin_bypass() {
     CHECK(!bp::is_valid_mosaic_slam_match(0.30, 0.72, 0.68, false));
 }
 
+void test_probe_road_preview_box_ignores_nearby_green_foliage() {
+    // 复现花田场景：76x60 绿框右侧 16px 处有一丛明亮绿花茎（30x42），连通域过滤必须隔离花丛，
+    // 绝不可把 76x60 预览框拉胖成 100+ px 污染单应标定！
+    petit::Image img(1280, 720, 3);
+    fill_rect_bgr(img, {0, 0, 1280, 720}, 235, 222, 210);
+    // 目标 76x60 绿色预览框，中心 (640, 270) -> x=[602..677], y=[240..299]
+    draw_border_bgr(img, {602, 240, 76, 60}, 6, 85, 238, 120);
+    // 右侧紧邻但不连通的绿花丛，x=[694..723], y=[248..289]（若不做连通域会拉宽至 122px！）
+    fill_rect_bgr(img, {694, 248, 30, 42}, 70, 210, 115);
+
+    const auto probe = bp::probe_road_preview_box(img.view(), petit::Point{640, 270}, 120, 95);
+    CHECK(probe.found);
+    CHECK(!probe.blocked);
+    CHECK(std::abs(probe.bbox.w - 76) <= 2);
+    CHECK(std::abs(probe.bbox.h - 60) <= 2);
+    CHECK(std::abs(probe.center.x - 640) <= 2);
+    CHECK(std::abs(probe.center.y - 270) <= 2);
+}
+
 } // namespace
 
 int main() {
@@ -1324,6 +1343,7 @@ int main() {
     test_ortho_mosaic_slam_recovers_from_severe_pan_speed_error();
     test_dropped_pan_touch_zero_motion_never_hallucinates_drift();
     test_slam_large_jump_rejects_low_margin_bypass();
+    test_probe_road_preview_box_ignores_nearby_green_foliage();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;

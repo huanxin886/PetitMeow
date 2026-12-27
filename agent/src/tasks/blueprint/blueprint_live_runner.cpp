@@ -2139,7 +2139,7 @@ private:
                 const OrthoPatch o0 = warp_frame_to_ortho(f0->view(), calib_);
                 const OrthoPatch o1 = warp_frame_to_ortho(f1->view(), calib_);
                 const OrthoShiftResult om = correlate_ortho_patches(o0, o1, 32, 24);
-                if (om.valid && std::hypot(om.d_cam_gx, om.d_cam_gz) <= 0.14 &&
+                if (g_mad < 6.5 && om.valid && std::hypot(om.d_cam_gx, om.d_cam_gz) <= 0.14 &&
                     (om.r1 >= 0.80 || ortho_peak_distinct(om.r1, om.r2, 0.50, 0.06))) {
                     leg_zero_motion[k] = true;
                     continue;
@@ -2417,9 +2417,11 @@ private:
 
             const OrthoShiftResult ortho_m = correlate_ortho_patches(before_ortho, after_ortho, 32, 24);
             const double ortho_mag = std::hypot(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
+            // 物理像素差底线：真静止/摇杆漏触时 ground_mad 必 < 6.5（实测 ~2.7）；
+            // 当 ground_mad >= 6.5（画面已显著位移）时绝不可因周期纹理或花丛在 (0,0) 的局部峰误判 ZERO_MOTION 导致连环多推！
             const bool zero_motion_confirmed =
                 (ground_mad < 2.8) ||
-                (ortho_m.valid && ortho_mag <= 0.14 &&
+                (ground_mad < 6.5 && ortho_m.valid && ortho_mag <= 0.14 &&
                  (ortho_m.r1 >= 0.80 || ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.50, 0.06)));
             if (zero_motion_confirmed) {
                 ctx_.emit_level_log(common::LogLevel::Debug,
@@ -2445,7 +2447,8 @@ private:
                 ((step_exp_err > 0.65)
                      ? (ortho_m.r1 >= 0.78 && (ortho_m.r1 - ortho_m.r2) >= 0.08)
                      : (ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.75, 0.03) ||
-                        ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.56, 0.07)));
+                        ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.56, 0.07) ||
+                        (step_exp_err <= 0.42 && ortho_m.r1 >= 0.40 && (ortho_m.r1 - ortho_m.r2) >= 0.18)));
             if (ortho_peak_ok) {
                 const double dot_c = ortho_m.d_cam_gx * exp_d_gx + ortho_m.d_cam_gz * exp_d_gz;
                 if (dot_c > 0.0 && ortho_mag >= 0.15 * exp_cells_mag && ortho_mag <= 3.2 * std::max(0.6, exp_cells_mag)) {
@@ -3203,7 +3206,9 @@ PreviewProbeResult probe_road_preview_box(const ImageView& frame,
     if (x1 <= x0 || y1 <= y0) return out;
 
     const int ch = frame.channels();
-    int gmin_x = x1, gmax_x = x0, gmin_y = y1, gmax_y = y0;
+    const int win_w = x1 - x0 + 1;
+    const int win_h = y1 - y0 + 1;
+    std::vector<std::uint8_t> green_mask(static_cast<std::size_t>(win_w) * static_cast<std::size_t>(win_h), 0u);
     int rmin_x = x1, rmax_x = x0, rmin_y = y1, rmax_y = y0;
 
     // 仅在紧贴目标格中心的局部核区统计红色阻挡像素，避免大搜索窗纳入邻格已铺红砖造成假阻挡。
@@ -3217,15 +3222,13 @@ PreviewProbeResult probe_road_preview_box(const ImageView& frame,
     for (int y = y0; y <= y1; ++y) {
         const std::uint8_t* row = frame.row(y);
         const bool in_core_y = (y >= cy0 && y <= cy1);
+        const std::size_t row_off = static_cast<std::size_t>(y - y0) * static_cast<std::size_t>(win_w);
         for (int x = x0; x <= x1; ++x) {
             const std::uint8_t* px = row + x * ch;
             const HsvPixel hsv = bgr_to_hsv(px[0], px[1], px[2]);
             if (is_green_preview_hsv(hsv)) {
                 ++out.green_pixels;
-                if (x < gmin_x) gmin_x = x;
-                if (x > gmax_x) gmax_x = x;
-                if (y < gmin_y) gmin_y = y;
-                if (y > gmax_y) gmax_y = y;
+                green_mask[row_off + static_cast<std::size_t>(x - x0)] = 1u;
             } else if (in_core_y && x >= cx0 && x <= cx1 && is_red_blocked_hsv(hsv)) {
                 ++out.red_pixels;
                 if (x < rmin_x) rmin_x = x;
@@ -3249,11 +3252,81 @@ PreviewProbeResult probe_road_preview_box(const ImageView& frame,
         out.center = Point{(rmin_x + rmax_x) / 2, (rmin_y + rmax_y) / 2};
         return out;
     }
-    if (out.green_pixels >= 180 && gmax_x > gmin_x && gmax_y > gmin_y) {
-        out.found = true;
-        out.blocked = false;
-        out.bbox = Rect{gmin_x, gmin_y, gmax_x - gmin_x + 1, gmax_y - gmin_y + 1};
-        out.center = Point{(gmin_x + gmax_x) / 2, (gmin_y + gmax_y) / 2};
+    if (out.green_pixels >= 180) {
+        // 8-邻域连通域提取：剔除搜索窗边角散落的绿花茎/草叶/树丛，防止把 74x60 预览框撑大成 100x69 污染单应标定。
+        struct GreenComp {
+            int area = 0;
+            int min_x = 0, max_x = 0, min_y = 0, max_y = 0;
+        };
+        std::vector<std::uint8_t> visited(green_mask.size(), 0u);
+        std::vector<int> q;
+        q.reserve(1024);
+        std::vector<GreenComp> comps;
+        int max_area = 0;
+        for (int ly = 0; ly < win_h; ++ly) {
+            for (int lx = 0; lx < win_w; ++lx) {
+                const int start = ly * win_w + lx;
+                if (!green_mask[static_cast<std::size_t>(start)] || visited[static_cast<std::size_t>(start)]) continue;
+                visited[static_cast<std::size_t>(start)] = 1u;
+                q.clear();
+                q.push_back(start);
+                GreenComp comp{0, lx, lx, ly, ly};
+                for (std::size_t qi = 0; qi < q.size(); ++qi) {
+                    const int cur = q[qi];
+                    const int cy = cur / win_w;
+                    const int cx = cur - cy * win_w;
+                    ++comp.area;
+                    if (cx < comp.min_x) comp.min_x = cx;
+                    if (cx > comp.max_x) comp.max_x = cx;
+                    if (cy < comp.min_y) comp.min_y = cy;
+                    if (cy > comp.max_y) comp.max_y = cy;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        const int ny = cy + dy;
+                        if (ny < 0 || ny >= win_h) continue;
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int nx = cx + dx;
+                            if (nx < 0 || nx >= win_w) continue;
+                            const int ni = ny * win_w + nx;
+                            if (green_mask[static_cast<std::size_t>(ni)] && !visited[static_cast<std::size_t>(ni)]) {
+                                visited[static_cast<std::size_t>(ni)] = 1u;
+                                q.push_back(ni);
+                            }
+                        }
+                    }
+                }
+                if (comp.area >= 90) {
+                    if (comp.area > max_area) max_area = comp.area;
+                    comps.push_back(comp);
+                }
+            }
+        }
+        const GreenComp* best_comp = nullptr;
+        double best_dist = 1e9;
+        const int min_accept_area = std::max(160, static_cast<int>(std::lround(max_area * 0.35)));
+        for (const GreenComp& c : comps) {
+            if (c.area < min_accept_area) continue;
+            const double c_x = static_cast<double>(x0 + (c.min_x + c.max_x) * 0.5);
+            const double c_y = static_cast<double>(y0 + (c.min_y + c.max_y) * 0.5);
+            const double d = std::hypot(c_x - static_cast<double>(expected_center.x),
+                                        c_y - static_cast<double>(expected_center.y));
+            if (best_comp == nullptr || d < best_dist - 1e-6 ||
+                (std::abs(d - best_dist) <= 1e-6 && c.area > best_comp->area)) {
+                best_comp = &c;
+                best_dist = d;
+            }
+        }
+        if (best_comp != nullptr && best_comp->max_x > best_comp->min_x && best_comp->max_y > best_comp->min_y) {
+            const int gx0 = x0 + best_comp->min_x;
+            const int gx1 = x0 + best_comp->max_x;
+            const int gy0 = y0 + best_comp->min_y;
+            const int gy1 = y0 + best_comp->max_y;
+            out.found = true;
+            out.blocked = false;
+            out.green_pixels = best_comp->area;
+            out.bbox = Rect{gx0, gy0, gx1 - gx0 + 1, gy1 - gy0 + 1};
+            out.center = Point{(gx0 + gx1) / 2, (gy0 + gy1) / 2};
+        }
     }
     return out;
 }
