@@ -2183,6 +2183,39 @@ PETIT_TEST(PondOverlayGuardRejectsActiveFishingHudAndAllowsToolWheelBadge) {
     const auto ok_oc = detail::guard_pond_patrol_overlay(f.ctx, stick, idle_with_wheel.view(), st_idle);
     EXPECT_EQ(ok_oc, detail::PondPopupGuardOutcome::Ok);
     EXPECT_EQ(st_idle.hidden_hud_miss_streak, 0);
+
+    // 3. 中亮水面/雪地反光背景（wout_med ≈ 172，落于原 151..190 盲区）：
+    //    工具轮圆钮必须稳定检出且 is_active_fishing_hud_signature=false，不触发工具栏 OCR 拦截与急刹停步。
+    Image mid_bright_idle(1280, 720, 3);
+    mid_bright_idle.fill_bgr(172, 174, 170);
+    mid_bright_idle.fill_rect_bgr(Rect{48, 24, 30, 40}, 80, 180, 220);
+    mid_bright_idle.fill_rect_bgr(Rect{1192, 28, 44, 38}, 60, 150, 210);
+    for (int dy = -36; dy <= 36; ++dy) {
+        for (int dx = -36; dx <= 36; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > 34 * 34) continue;
+            const int px = wheel.x + dx;
+            const int py = wheel.y + dy;
+            if (px < 0 || py < 0 || px >= 1280 || py >= 720) continue;
+            std::uint8_t* p = mid_bright_idle.row(py) + px * 3;
+            if (d2 <= 12 * 12) {
+                p[0] = 60;
+                p[1] = 70;
+                p[2] = 90;
+            } else {
+                p[0] = 212;
+                p[1] = 218;
+                p[2] = 222;
+            }
+        }
+    }
+    EXPECT_TRUE(TemplateHudProbe::has_tool_wheel_cream_badge(mid_bright_idle.view(), f.mapper));
+    EXPECT_FALSE(TemplateHudProbe::is_active_fishing_hud_signature(mid_bright_idle.view(), f.mapper));
+
+    detail::PondPopupGuardState st_mid{};
+    const auto mid_oc = detail::guard_pond_patrol_overlay(f.ctx, stick, mid_bright_idle.view(), st_mid);
+    EXPECT_EQ(mid_oc, detail::PondPopupGuardOutcome::Ok);
+    EXPECT_EQ(st_mid.hidden_hud_miss_streak, 0);
 }
 
 // 回归：guard_pond_patrol_overlay 必须复用跨帧会话级 DialogueService/OverlayGuard，

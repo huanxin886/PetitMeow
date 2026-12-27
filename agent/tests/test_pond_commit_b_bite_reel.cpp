@@ -1997,6 +1997,19 @@ PETIT_TEST(ConfirmWaitBiteHitGuardRequiresTwoFramesForAudioRelaxedOnly) {
         EXPECT_FALSE(d2.pending_audio_relax);
         EXPECT_EQ(streak, 2);
     }
+
+    // 4. 音频咬钩叠加中高置信放宽分（cc=0.76, sq=0.68 >= 0.75/0.67）：单帧零延迟即刻确认，避免夜间/反光下白增 1 帧提竿延迟。
+    {
+        BiteHit mid_high_hit{};
+        mid_high_hit.cc_score = 0.76;
+        mid_high_hit.sq_score = 0.68;
+        streak = 0;
+        const auto d_fast = fishing_core::confirm_wait_bite_hit(mid_high_hit, strict_thr, true, streak);
+        EXPECT_TRUE(d_fast.confirmed);
+        EXPECT_TRUE(d_fast.by_audio);
+        EXPECT_FALSE(d_fast.pending_audio_relax);
+        EXPECT_EQ(streak, 0);
+    }
 }
 
 // 回归：wait_for_bite_30hz 端到端验证——降质黄钩仅靠音频放宽阈值命中时单帧不抢拉、连续 2 帧稳定返回 Bite(by_audio=true)，

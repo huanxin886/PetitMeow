@@ -514,10 +514,13 @@ WhiteLineRunStats WhiteLineNavigator::run() {
                 step_route.heading = kUpHeadingRad;
             }
 
-            // 接近拐角/分支/尽头或业务钩子请求慢步（如接近砍树站点）时自动切换为慢速点步减速，防冲过直角顶点
+            // 接近拐角/分支/尽头或业务钩子请求慢步（如接近砍树站点）时自动切换为慢速点步减速，防冲过直角顶点；
+            // 非 strict_vertical_align 巡航（如白线跑步模式）在前臂充足 (>=240px) 时不因远处分支噪点提前减速点步。
             const bool hook_gentle = (hooks_ != nullptr && hooks_->request_gentle_step());
+            const bool near_branch_slowdown =
+                snap.has_near_branch && (cfg_.strict_vertical_align || snap.up_px < 240);
             const bool approaching_corner =
-                snap.has_near_branch ||
+                near_branch_slowdown ||
                 (snap.up_px < 160 &&
                  (snap.left_px >= cfg_.corner_arm_min_px || snap.right_px >= cfg_.corner_arm_min_px)) ||
                 (cfg_.continuous_cruise && snap.up_px < 240) ||
@@ -651,10 +654,13 @@ WhiteLineRunStats WhiteLineNavigator::run() {
         // 状态 3：Recover —— 起步吸线 / 脱线拉回（砍树末端站点存在 station_side 时避让，防止将角色拖离末端站点）
         const bool allow_startup_reacquire = (!moved && live_runtime);
         const bool block_station_reacquire = (cfg_.wood_stations && route.station_side != 0);
+        // 严格垂直对齐模式（如白线砍树对准站点）保持 26px 精细居中；常规白线巡航（如跑步模式）放宽至 48px 防直道频繁停步横移。
+        const double lat_recenter_min_px = cfg_.strict_vertical_align ? 26.0 : 48.0;
         if ((moved || allow_startup_reacquire) && !block_station_reacquire &&
             offtrack_steps < kMaxOfftrackReacquireSteps &&
             snap.rail_x_720.has_value() && snap.leg_rows >= 30 &&
-            std::abs(snap.lateral_offset_720) > 26.0 && std::abs(snap.lateral_offset_720) <= 185.0) {
+            std::abs(snap.lateral_offset_720) > lat_recenter_min_px &&
+            std::abs(snap.lateral_offset_720) <= 185.0) {
             state_ = WhiteLineNavState::Recover;
             ++offtrack_steps;
             lost = 0;

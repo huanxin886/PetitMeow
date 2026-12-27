@@ -231,7 +231,8 @@ bool is_pre_eat_hud_ready(TaskContext& ctx, const ImageView& frame, bool require
 bool retract_if_line_still_active(TaskContext& ctx,
                                   const ImageView& ref_frame,
                                   double settle_s = 0.18,
-                                  Image* out_live_frame = nullptr);
+                                  Image* out_live_frame = nullptr,
+                                  int max_attempts = 3);
 
 // 带空闲预检与 0.12s 稳定复查的防吞食补食入口（#52）。
 AutoEatResult run_safe_eat_guarded(TaskContext& ctx,

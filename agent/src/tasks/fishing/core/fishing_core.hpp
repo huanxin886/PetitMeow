@@ -70,8 +70,9 @@ struct WaitBiteHitDecision {
 
 // 音频放宽咬钩阈值双帧确认守卫（Shift Left 纯函数）：
 // - 满足严格视觉阈值（cc>=strict.cc && sq>=strict.sq）时单帧零延迟即刻命中并清零放宽连击；
-// - 仅靠音频放宽阈值（audio_relax_margin）边缘命中时，须连续 2 帧（~33ms）均命中才确认提竿，
-//   过滤鱼轻啄碰钩声伴随 1 帧水面反光/边缘误匹配导致的抢拉空竿。
+// - 音频咬钩叠加中高置信放宽分（默认 cc>=0.75 && sq>=0.67，即距离严格阈值 <= min(0.03, relax/2)）
+//   也保持单帧零延迟即刻确认，避免夜间/水面反光下强黄钩白白增加 1 帧提竿延迟；
+// - 仅靠音频深放宽低边缘分（如 0.72..0.749）命中时，须连续 2 帧确认防轻啄误提竿。
 [[nodiscard]] inline WaitBiteHitDecision confirm_wait_bite_hit(
     const std::optional<BiteHit>& hit,
     const BiteDetectThresholds& strict_thr,
@@ -92,6 +93,15 @@ struct WaitBiteHitDecision {
         return dec;
     }
     if (bite_by_audio_raw) {
+        const double fast_margin = std::min(0.03, std::max(0.0, strict_thr.audio_relax_margin * 0.5));
+        const double audio_fast_cc = std::max(0.50, strict_thr.cc_threshold - fast_margin);
+        const double audio_fast_sq = std::max(0.45, strict_thr.sq_threshold - fast_margin);
+        if (hit->cc_score >= audio_fast_cc && hit->sq_score >= audio_fast_sq) {
+            audio_relaxed_streak = 0;
+            dec.confirmed = true;
+            dec.by_audio = true;
+            return dec;
+        }
         ++audio_relaxed_streak;
         if (audio_relaxed_streak >= 2) {
             dec.confirmed = true;
@@ -142,7 +152,7 @@ double resolve_patrol_effective_minutes(const PatrolFishingConfig& cfg) noexcept
 // ---- 通用 HUD / OCR / 断网 / 体力 / 背包 / 收竿辅助 ----
 std::vector<std::string> ocr_texts(TaskContext& ctx, const ImageView& frame, const Rect& roi);
 bool is_idle_hud(TaskContext& ctx, const ImageView& frame);
-bool retract_cast_and_wait(TaskContext& ctx);
+bool retract_cast_and_wait(TaskContext& ctx, int max_attempts = 3);
 bool is_non_choice_dialogue(const DialogueDetector* dlg, const ImageView& frame, const CoordMapper& mapper);
 
 double score_catch_toast_frame(const ImageView& fv,

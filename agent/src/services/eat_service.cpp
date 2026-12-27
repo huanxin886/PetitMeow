@@ -685,8 +685,13 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
             step_fp.reset_for_frame(step_img.view(), ctx.frame_seq);
             cur_fp = &step_fp;
         }
+        // 常规亮屏空闲 HUD 首轮预检走单小 ROI（overeat_choice 同帧缓存共享），
+        // 避免无弹窗时连续执行 4 次大半屏 PP-OCR 白耗 1.5–2.0s；非空闲/重试仍跑全量 4 ROI。
+        const bool pre_hud_occluded =
+            ctx.is_idle_hud && !ctx.is_idle_hud(cur_fp->frame(), *ctx.mapper);
+        const bool pre_fast_small_roi = (attempt == 0 && !pre_hud_occluded);
         {
-            const auto pre_overeat = dismiss_overeat_confirm_checked(ctx, *cur_fp, policy);
+            const auto pre_overeat = dismiss_overeat_confirm_checked(ctx, *cur_fp, policy, pre_fast_small_roi);
             if (ctx.should_stop()) return stopped(true);
             if (pre_overeat == EatModalActionStatus::DismissedVerified) {
                 return overeat_ok();
@@ -697,7 +702,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
             }
         }
         {
-            const auto pre_miracle = try_confirm_miracle_modal_checked(ctx, *cur_fp, policy);
+            const auto pre_miracle = try_confirm_miracle_modal_checked(ctx, *cur_fp, policy, pre_fast_small_roi);
             if (ctx.should_stop()) return stopped(true);
             if (pre_miracle == EatModalActionStatus::StillOpenFailed) {
                 return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked,
@@ -892,16 +897,18 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                 if (chg || (after_st.food_slot_visible && !after_st.food_configured)) { hud_fb = true; any_progress = true; }
             }
 
-            // 任何即将返回 AteRestored 的路径必须先执行至少一次弹窗核查，彻底封堵弹窗盖住「0」时跳过 OCR 快退的漏洞；
-            // 常规动画期维持隔拍/暗幕/非空闲按需扫描以兼顾性能。
+            // 任何即将返回 AteRestored 的路径必须先执行至少一次弹窗核查，彻底封堵弹窗盖住「0」时跳过 OCR 的漏洞；
+            // 亮屏且 HUD 未被遮挡时复用同帧单小 ROI（overeat_choice）快退（省回 ~1.5–2.0s 全屏 OCR 阻塞），
+            // 暗幕或非空闲 HUD 仍跑完整 4 ROI 严防奇异弹窗位置。
             const bool zero_vanished = st.hunger_zero && !after_st.hunger_zero;
             const bool ready_to_restore =
                 !after_st.hunger_zero && !after_st.low_stamina_toast && (hunger_cleared || hud_fb);
             const bool hud_occluded = ctx.is_idle_hud && !ctx.is_idle_hud(after.value.view(), *ctx.mapper);
             const bool need_modal_ocr =
                 ready_to_restore || zero_vanished || modal_dimmed || hud_occluded || !st.hunger_zero || (iter % 2 == 1);
+            const bool post_fast_small_roi = !modal_dimmed && !hud_occluded;
             if (need_modal_ocr) {
-                const auto mir = try_confirm_miracle_modal_checked(ctx, after_fp, policy);
+                const auto mir = try_confirm_miracle_modal_checked(ctx, after_fp, policy, post_fast_small_roi);
                 if (ctx.should_stop()) return stopped(true);
                 if (mir == EatModalActionStatus::DismissedVerified) {
                     saw_confirm_modal = true;
@@ -914,7 +921,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                                     EatStopReason::StateBlocked, "奇迹料理确认弹窗未能关闭，触发熔断", true, true);
                 }
 
-                const auto ov = dismiss_overeat_confirm_checked(ctx, after_fp, policy);
+                const auto ov = dismiss_overeat_confirm_checked(ctx, after_fp, policy, post_fast_small_roi);
                 if (ctx.should_stop()) return stopped(true);
                 if (ov == EatModalActionStatus::DismissedVerified) {
                     saw_confirm_modal = true;
@@ -957,7 +964,11 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                         }
                         break;
                     }
-                    const auto fmir = try_confirm_miracle_modal_checked(ctx, fade_fp, policy);
+                    const bool fade_dimmed = is_luma_grid_modal_dimmed(pre_luma, sample_luma_grid(after2.value.view()));
+                    const bool fade_hud_occluded =
+                        ctx.is_idle_hud && !ctx.is_idle_hud(after2.value.view(), *ctx.mapper);
+                    const bool fade_fast_small_roi = !fade_dimmed && !fade_hud_occluded;
+                    const auto fmir = try_confirm_miracle_modal_checked(ctx, fade_fp, policy, fade_fast_small_roi);
                     if (ctx.should_stop()) return stopped(true);
                     if (fmir == EatModalActionStatus::DismissedVerified) {
                         saw_confirm_modal = true;
@@ -968,7 +979,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                         return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked,
                                         EatStopReason::StateBlocked, "进食后迟到奇迹料理弹窗未能关闭，触发熔断", true, true);
                     }
-                    const auto fov = dismiss_overeat_confirm_checked(ctx, fade_fp, policy);
+                    const auto fov = dismiss_overeat_confirm_checked(ctx, fade_fp, policy, fade_fast_small_roi);
                     if (ctx.should_stop()) return stopped(true);
                     if (fov == EatModalActionStatus::DismissedVerified) {
                         saw_confirm_modal = true;
@@ -978,7 +989,6 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                         return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked,
                                         EatStopReason::StateBlocked, "进食后迟到过饱弹窗未能关闭，触发熔断", true, true);
                     }
-                    const bool fade_dimmed = is_luma_grid_modal_dimmed(pre_luma, sample_luma_grid(after2.value.view()));
                     const perception::FoodPerception st2 = perceive_food(ctx, fade_fp);
                     hunger_still_zero = st2.hunger_zero;
                     fade_verified_clean = !fade_dimmed;

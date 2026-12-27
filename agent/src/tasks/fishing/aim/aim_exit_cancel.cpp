@@ -609,17 +609,23 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 break;
             }
         }
+        // 仅当真正出现水中咬钩图标，或松手前未能确认红球依然存在（存在切绿落水可能）且确认活跃垂钓 HUD 特征时，
+        // 才对红球原地未拉偏取消放行兜底收竿，且限制最多单轮尝试，严防工具轮偶发漏检导致反甩空竿白烧 7s。
+        const bool bite_visible_after_cancel =
+            !idle_restored && !last_after_cap.empty() && ctx.bite != nullptr && ctx.bite->ready() &&
+            ctx.bite->detect(last_after_cap.view(), *ctx.mapper).has_value();
         const bool confirmed_active_fishing_hud =
             !idle_restored && !last_after_cap.empty() &&
-            (TemplateHudProbe::is_active_fishing_hud_signature(last_after_cap.view(), *ctx.mapper) ||
-             (ctx.bite != nullptr && ctx.bite->ready() &&
-              ctx.bite->detect(last_after_cap.view(), *ctx.mapper).has_value()));
+            (bite_visible_after_cancel ||
+             (!cancel_red_confirmed &&
+              TemplateHudProbe::is_active_fishing_hud_signature(last_after_cap.view(), *ctx.mapper)));
         if (should_retract_after_cancel_idle_timeout(
                 idle_restored, red_knob_no_cast, stick_displaced, confirmed_active_fishing_hud) &&
             !ctx.should_stop()) {
+            const int retract_max_attempts = (red_knob_no_cast && !stick_displaced) ? 1 : 3;
             if (red_knob_no_cast && !stick_displaced && confirmed_active_fishing_hud) {
                 PETIT_DBG_LOG(
-                    ctx, "[AIM] cancel_cast red_knob_no_cast active_fishing_fallback: confirmed active fishing HUD after idle timeout, retracting");
+                    ctx, "[AIM] cancel_cast red_knob_no_cast active_fishing_fallback: confirmed active fishing HUD after idle timeout, retracting (max_attempts=1)");
             }
             const double elapsed_since_up = ctx.clock->now_s() - up_ts;
             if (elapsed_since_up < 0.90) {
@@ -631,10 +637,12 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                     if (ctx.hud_probe->is_idle_hud(final_cap.value.view(), *ctx.mapper)) {
                         idle_restored = true;
                     } else {
-                        idle_restored = retract_if_line_still_active(ctx, final_cap.value.view(), 0.0);
+                        idle_restored =
+                            retract_if_line_still_active(ctx, final_cap.value.view(), 0.0, nullptr, retract_max_attempts);
                     }
                 } else if (!last_after_cap.empty()) {
-                    idle_restored = retract_if_line_still_active(ctx, last_after_cap.view(), 0.0);
+                    idle_restored =
+                        retract_if_line_still_active(ctx, last_after_cap.view(), 0.0, nullptr, retract_max_attempts);
                 }
             }
         }

@@ -184,7 +184,7 @@ bool is_idle_hud(TaskContext& ctx, const ImageView& frame) {
     return ctx.hud_probe->is_idle_hud(frame, *ctx.mapper);
 }
 
-bool retract_cast_and_wait(TaskContext& ctx) {
+bool retract_cast_and_wait(TaskContext& ctx, int max_attempts) {
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr || ctx.mapper == nullptr) {
         return false;
     }
@@ -192,8 +192,9 @@ bool retract_cast_and_wait(TaskContext& ctx) {
         return true;
     }
     const Point cast_pt = ctx.mapper->point("cast_button");
+    const int capped_attempts = std::clamp(max_attempts, 1, 3);
     Image last_cap;
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    for (int attempt = 0; attempt < capped_attempts; ++attempt) {
         if (ctx.should_stop()) {
             return false;
         }
@@ -424,7 +425,8 @@ bool is_pre_eat_hud_ready(TaskContext& ctx, const ImageView& frame, bool require
 bool retract_if_line_still_active(TaskContext& ctx,
                                   const ImageView& ref_frame,
                                   double settle_s,
-                                  Image* out_live_frame) {
+                                  Image* out_live_frame,
+                                  int max_attempts) {
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr ||
         ctx.mapper == nullptr || ctx.hud_probe == nullptr || ref_frame.empty()) {
         return false;
@@ -446,7 +448,7 @@ bool retract_if_line_still_active(TaskContext& ctx,
         *out_live_frame = live.value.clone();
     }
     if (!ctx.hud_probe->is_idle_hud(live.value.view(), *ctx.mapper)) {
-        (void)fishing_core::retract_cast_and_wait(ctx);
+        (void)fishing_core::retract_cast_and_wait(ctx, max_attempts);
         if (out_live_frame != nullptr && !ctx.should_stop()) {
             if (auto after = ctx.frames->capture(); after.ok()) {
                 *out_live_frame = std::move(after.value);

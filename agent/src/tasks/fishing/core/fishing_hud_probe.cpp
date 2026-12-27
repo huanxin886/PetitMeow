@@ -252,14 +252,24 @@ bool TemplateHudProbe::has_tool_wheel_cream_badge(const ImageView& frame, const 
         return false;
     }
     const double scale = mapper.scale();
-    // 使用 bottom_anchored_point 统一适配 16:10 / 4:3 等非 16:9 竖向缩放（16:9 及超宽屏保持原值）。
+    // 使用 bottom_anchored_point 统一适配 16:10 / 4:3 等非 16:9 竖向缩放（16:9 及超宽屏保持原值）；
+    // 非 16:9 下同步补查原始 point("tool_wheel")，防止不同机型/比例锚点微小漂移导致漏检。
     const Point base = mapper.bottom_anchored_point("tool_wheel");
+    const Point raw_pt = mapper.point("tool_wheel");
     const double r_in = 18.0 * scale;
     const double r_out = 54.0 * scale;
     constexpr int kRays = 16;
     const int dy_step = static_cast<int>(std::lround(16.0 * scale));
-    for (int dy : {0, dy_step, -dy_step}) {
-        const Point wheel{base.x, base.y + dy};
+    std::array<Point, 4> candidates{
+        Point{base.x, base.y},
+        Point{base.x, base.y + dy_step},
+        Point{base.x, base.y - dy_step},
+        raw_pt,
+    };
+    const std::size_t cand_count =
+        (std::abs(raw_pt.y - base.y) >= 4 || std::abs(raw_pt.x - base.x) >= 4) ? 4u : 3u;
+    for (std::size_t ci = 0; ci < cand_count; ++ci) {
+        const Point wheel = candidates[ci];
         if (wheel.x < static_cast<int>(r_out) || wheel.x >= frame.width() - static_cast<int>(r_out) ||
             wheel.y < static_cast<int>(r_out) || wheel.y >= frame.height() - static_cast<int>(r_out)) {
             continue;
@@ -285,9 +295,9 @@ bool TemplateHudProbe::has_tool_wheel_cream_badge(const ImageView& frame, const 
         const int win_med = win_vals[kRays / 2];
         const int wout_med = wout_vals[kRays / 2];
         const int wsat_med = wsat_vals[kRays / 2];
-        // 亮雪地/亮沙滩背景本身亮度 > 190 时，圆钮外侧对比差必然小于 +25：
-        // 改由更严格的低饱和奶油圆环均匀度 + 内部深色工具笔画与锐利梯度共同判定。
-        const bool bright_bg_candidate = (wout_med > 190 && win_med >= 200 && wsat_med <= 42);
+        // 中亮水面/雪地/亮沙滩背景亮度 > 150 时，圆钮外侧对比差可能小于 +25（填平原 151..190 空窗）：
+        // 改由更严格的 14/16 低饱和奶油圆环均匀度 + 内部深色工具笔画与锐利梯度共同判定，严防纯白雪地误判。
+        const bool bright_bg_candidate = (wout_med > 150 && win_med >= 198 && wsat_med <= 44);
         const bool contrast_candidate = (win_med >= 175 && win_med >= wout_med + 25 && wsat_med <= 55);
         if (!contrast_candidate && !bright_bg_candidate) {
             continue;
@@ -368,6 +378,11 @@ bool TemplateHudProbe::has_tool_wheel_cream_badge(const ImageView& frame, const 
 
 bool TemplateHudProbe::is_active_fishing_hud_signature(const ImageView& frame,
                                                        const CoordMapper& mapper) noexcept {
+    // 若右下角抛竿主按钮上清晰呈现空闲态弯竿轮廓，说明处于空闲持竿态而非水中垂钓态，
+    // 即使右上小工具轮圆钮偶发被气泡/红点/特效遮挡也绝不可误判为活跃垂钓而截断 OCR 快放行或误触发兜底收竿。
+    if (has_mobile_rod_cast_glyph(frame, mapper)) {
+        return false;
+    }
     return has_main_world_corner_hud_visual(frame, mapper) &&
            !TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
 }
@@ -379,10 +394,13 @@ bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& ma
     if (has_mobile_rod_hud_fallback(frame, mapper)) {
         return true;
     }
-    // 钓鱼抛竿入水/等咬/咬钩期间左上手机与右上背包仍常驻显示，唯有右侧工具轮圆钮会隐藏；
-    // 必须同时确认工具轮圆钮可见，避免钓鱼态被误判为空闲 HUD 锁死浮漂确认与安全收竿。
-    return has_main_world_corner_hud_visual(frame, mapper) &&
-           TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
+    if (has_main_world_corner_hud_visual(frame, mapper)) {
+        // 钓鱼抛竿入水/等咬/咬钩期间左上手机与右上背包仍常驻显示，唯有右侧工具轮圆钮与空闲弯竿图标均隐藏；
+        // 只要右侧工具轮圆钮或右下角空闲弯竿轮廓任一清晰命中，即确认处于空闲主世界 HUD。
+        return TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper) ||
+               has_mobile_rod_cast_glyph(frame, mapper);
+    }
+    return false;
 }
 
 bool TemplateHudProbe::is_rod_equipped(const ImageView& frame, const CoordMapper& mapper) {

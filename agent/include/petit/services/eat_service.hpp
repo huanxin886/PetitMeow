@@ -299,7 +299,8 @@ public:
     [[nodiscard]] EatModalActionStatus try_confirm_miracle_modal_checked(
         ServiceContext& ctx,
         perception::FramePerception& fp,
-        const GuardPolicy& policy) const;
+        const GuardPolicy& policy,
+        bool fast_small_roi_only = false) const;
 
     // 识别并安全取消「过饱/重复食用」确认弹窗（走 FramePerception 单帧 ROI OCR 缓存，带闭环核验与有界升级）。
     [[nodiscard]] bool dismiss_overeat_confirm(ServiceContext& ctx,
@@ -307,7 +308,8 @@ public:
     [[nodiscard]] EatModalActionStatus dismiss_overeat_confirm_checked(
         ServiceContext& ctx,
         perception::FramePerception& fp,
-        const GuardPolicy& policy) const;
+        const GuardPolicy& policy,
+        bool fast_small_roi_only = false) const;
 
     // 全屏模态暗幕覆盖检测：比较点击前后全屏亮度分布，防止暗幕压暗食槽区域被误判为真实吃食反馈。
     [[nodiscard]] static bool is_fullscreen_modal_dimmed(const ImageView& before,

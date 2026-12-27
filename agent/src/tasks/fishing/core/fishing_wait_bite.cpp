@@ -250,15 +250,20 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
         if (ctx.bite != nullptr && ctx.bite->ready()) {
             const double det_t0 = ctx.clock->now_s();
             if (opts.fast_bite && opts.bobber_hint.has_value()) {
-                const bool need_full =
-                    bite_by_audio_raw || ((now_t - last_full_bite_scan_t) >= fast_bite_full_scan_interval_s);
-                const Rect local_roi = need_full
+                const bool due_full = ((now_t - last_full_bite_scan_t) >= fast_bite_full_scan_interval_s);
+                const Rect local_roi = due_full
                                            ? Rect{}
                                            : BiteDetector::fast_bite_local_roi(
                                                  *opts.bobber_hint, *ctx.mapper, fv.width(), fv.height());
-                if (!need_full && !local_roi.empty()) {
+                if (!due_full && !local_roi.empty()) {
                     ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper, nullptr, &local_roi, &eff_thr, opts.bobber_hint);
                     ++fast_local_scans;
+                    // 音频咬钩初报但浮漂局部 ROI 未命中时（如鱼漂漂出局部框），再回退全屏兜底，平时避免每帧全屏扫拖慢 30Hz。
+                    if (!ev.bite_hit.has_value() && bite_by_audio_raw) {
+                        ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper, nullptr, nullptr, &eff_thr, opts.bobber_hint);
+                        last_full_bite_scan_t = now_t;
+                        ++fast_full_scans;
+                    }
                 } else {
                     ev.bite_hit = ctx.bite->detect(fv, *ctx.mapper, nullptr, nullptr, &eff_thr, opts.bobber_hint);
                     last_full_bite_scan_t = now_t;
@@ -522,7 +527,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                        f.height() == ctx.mapper->frame_height();
             };
             int last_chance_audio_relaxed_streak = 0;
-            auto check_last_chance_bite = [&](Image& frame) -> bool {
+            auto check_last_chance_bite = [&](Image& frame, bool* out_pending_relax = nullptr) -> bool {
+                if (out_pending_relax != nullptr) *out_pending_relax = false;
                 const ImageView fv_chk = frame.view();
                 const double now_chk = ctx.clock->now_s();
                 if (is_non_choice_dialogue(ctx.dialogue, fv_chk, *ctx.mapper)) {
@@ -552,6 +558,9 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                     strict_chk_thr,
                     bite_by_audio_chk,
                     last_chance_audio_relaxed_streak);
+                if (out_pending_relax != nullptr) {
+                    *out_pending_relax = hit_dec.pending_audio_relax;
+                }
                 if (hit_dec.confirmed) {
                     got_bite = true;
                     bite_by_audio = hit_dec.by_audio;
@@ -571,9 +580,22 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                         if (!can_start_pond()) return CastReelOutcome::Stopped;
                         auto second = ctx.frames->capture();
                         if (second.ok() && frame_ok(second.value)) {
-                            if (!check_last_chance_bite(second.value)) {
-                                pond_timeout_non_idle_hud =
-                                    !ctx.hud_probe->is_idle_hud(second.value.view(), *ctx.mapper);
+                            bool second_pending_relax = false;
+                            if (!check_last_chance_bite(second.value, &second_pending_relax)) {
+                                bool third_confirmed = false;
+                                // 若第 2 帧恰好出现音频放宽边缘首帧，立即 35ms 快补采 1 帧复核，避免末帧延迟黄钩被 2 帧确认硬丢弃。
+                                if (second_pending_relax && ctx.clock->now_s() + 0.08 < deadline_s) {
+                                    ctx.clock->sleep_s(0.035);
+                                    if (!can_start_pond()) return CastReelOutcome::Stopped;
+                                    auto third = ctx.frames->capture();
+                                    if (third.ok() && frame_ok(third.value)) {
+                                        third_confirmed = check_last_chance_bite(third.value);
+                                    }
+                                }
+                                if (!third_confirmed) {
+                                    pond_timeout_non_idle_hud =
+                                        !ctx.hud_probe->is_idle_hud(second.value.view(), *ctx.mapper);
+                                }
                             }
                         }
                     }

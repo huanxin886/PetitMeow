@@ -26,7 +26,9 @@ struct DetectedMiracleModal {
     std::optional<Point> confirm_pt;
 };
 
-DetectedOvereatModal detect_overeat_modal(const ServiceContext& ctx, perception::FramePerception& fp) {
+DetectedOvereatModal detect_overeat_modal(const ServiceContext& ctx,
+                                          perception::FramePerception& fp,
+                                          bool fast_small_roi_only = false) {
     DetectedOvereatModal out{};
     if (!ctx.ocr.valid() || ctx.mapper == nullptr || !fp.has_frame()) {
         return out;
@@ -48,11 +50,11 @@ DetectedOvereatModal detect_overeat_modal(const ServiceContext& ctx, perception:
     // 首扫直接用 is_overeat_confirm 覆盖全部过饱/重复食用提示词，不局限于 is_overeat_continue。
     scan(ctx.mapper->roi("overeat_choice"));
     bool confirmed = lex.is_overeat_confirm(texts);
-    if (!confirmed) {
+    if (!confirmed && !fast_small_roi_only) {
         scan(ctx.mapper->bottom_anchored_roi("bubble_interior", 0));
         confirmed = lex.is_overeat_confirm(texts);
     }
-    if (!confirmed) {
+    if (!confirmed && !fast_small_roi_only) {
         const double sx = static_cast<double>(fp.frame().width()) / 1280.0;
         const double sy = static_cast<double>(fp.frame().height()) / 720.0;
         scan({static_cast<int>(std::lround(220.0 * sx)), static_cast<int>(std::lround(140.0 * sy)),
@@ -63,7 +65,9 @@ DetectedOvereatModal detect_overeat_modal(const ServiceContext& ctx, perception:
     return out;
 }
 
-DetectedMiracleModal detect_miracle_modal(const ServiceContext& ctx, perception::FramePerception& fp) {
+DetectedMiracleModal detect_miracle_modal(const ServiceContext& ctx,
+                                          perception::FramePerception& fp,
+                                          bool fast_small_roi_only = false) {
     DetectedMiracleModal out{};
     if (!ctx.ocr.valid() || ctx.mapper == nullptr || !fp.has_frame()) {
         return out;
@@ -84,7 +88,9 @@ DetectedMiracleModal detect_miracle_modal(const ServiceContext& ctx, perception:
         }
     };
     collect(ctx.mapper->roi("overeat_choice"));
-    collect(mroi);
+    if (!fast_small_roi_only) {
+        collect(mroi);
+    }
     out.detected = is_miracle_food_confirm_texts(texts);
     return out;
 }
@@ -318,11 +324,12 @@ AutoEatExecutionResult AutoEatService::execute_eat_guarded(ServiceContext& ctx,
 EatModalActionStatus AutoEatService::try_confirm_miracle_modal_checked(
     ServiceContext& ctx,
     perception::FramePerception& fp,
-    const GuardPolicy& policy) const {
+    const GuardPolicy& policy,
+    bool fast_small_roi_only) const {
     if (!ctx.ocr.valid() || ctx.mapper == nullptr || ctx.touch == nullptr || !fp.has_frame()) {
         return EatModalActionStatus::NotDetected;
     }
-    const DetectedMiracleModal initial = detect_miracle_modal(ctx, fp);
+    const DetectedMiracleModal initial = detect_miracle_modal(ctx, fp, fast_small_roi_only);
     if (!initial.detected) {
         return EatModalActionStatus::NotDetected;
     }
@@ -394,11 +401,12 @@ bool AutoEatService::try_confirm_miracle_modal(ServiceContext& ctx, perception::
 EatModalActionStatus AutoEatService::dismiss_overeat_confirm_checked(
     ServiceContext& ctx,
     perception::FramePerception& fp,
-    const GuardPolicy& policy) const {
+    const GuardPolicy& policy,
+    bool fast_small_roi_only) const {
     if (!ctx.ocr.valid() || ctx.mapper == nullptr || ctx.touch == nullptr || !fp.has_frame()) {
         return EatModalActionStatus::NotDetected;
     }
-    const DetectedOvereatModal initial = detect_overeat_modal(ctx, fp);
+    const DetectedOvereatModal initial = detect_overeat_modal(ctx, fp, fast_small_roi_only);
     if (!initial.detected) {
         return EatModalActionStatus::NotDetected;
     }
