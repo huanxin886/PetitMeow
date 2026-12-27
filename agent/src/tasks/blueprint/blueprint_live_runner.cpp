@@ -2126,6 +2126,7 @@ private:
 
         auto measure_axis_at_ms = [&](double ux, double uy, int hold_ms) -> std::optional<double> {
             std::array<std::optional<std::pair<double, double>>, 2> leg_world_deltas{};
+            std::array<bool, 2> leg_zero_motion{false, false};
             const std::array<double, 2> signs = {1.0, -1.0};
             const double scale_px = (std::abs(ux) >= std::abs(uy)) ? calib_.cell_w_px : calib_.cell_h_px;
             for (std::size_t k = 0; k < 2u; ++k) {
@@ -2138,9 +2139,19 @@ private:
                 auto f1 = capture_norm();
                 if (!f1) return std::nullopt;
 
+                const double g_mad = compute_patch_mad(f0->view(), f1->view(), Rect{300, 145, 680, 250});
+                if (g_mad < 2.8) {
+                    leg_zero_motion[k] = true;
+                    continue;
+                }
                 const OrthoPatch o0 = warp_frame_to_ortho(f0->view(), calib_);
                 const OrthoPatch o1 = warp_frame_to_ortho(f1->view(), calib_);
                 const OrthoShiftResult om = correlate_ortho_patches(o0, o1, 32, 24);
+                if (om.valid && std::hypot(om.d_cam_gx, om.d_cam_gz) <= 0.14 &&
+                    (om.r1 >= 0.80 || ortho_peak_distinct(om.r1, om.r2, 0.50, 0.06))) {
+                    leg_zero_motion[k] = true;
+                    continue;
+                }
                 if (om.valid && om.r1 >= 0.58 && (om.r1 - om.r2 >= 0.08 || om.r1 >= 0.80)) {
                     // 摇杆推向 (ux*sgn, uy*sgn)：+ux => +gx，-uy(向上推北) => +gz
                     const double proj_cells = om.d_cam_gx * (ux * sgn) - om.d_cam_gz * (uy * sgn);
@@ -2159,7 +2170,7 @@ private:
                     }
                 }
             }
-            // 对称守卫：双向往返推杆位移必然近似抵消；双程均有测值才累加净残差，绝不留下单边漂移！
+            // 对称与丢触控双守卫：双程均有测值累加净残差；若单程确认为零位移（摇杆漏触），则如实累加另一程位移绝不留下整格偏移！
             if (leg_world_deltas[0].has_value() && leg_world_deltas[1].has_value()) {
                 apply_world_camera_delta(leg_world_deltas[0]->first + leg_world_deltas[1]->first,
                                          leg_world_deltas[0]->second + leg_world_deltas[1]->second);
@@ -2168,9 +2179,15 @@ private:
                 return 0.5 * (p0 + p1);
             }
             if (leg_world_deltas[0].has_value()) {
+                if (leg_zero_motion[1]) {
+                    apply_world_camera_delta(leg_world_deltas[0]->first, leg_world_deltas[0]->second);
+                }
                 return (leg_world_deltas[0]->first * ux - leg_world_deltas[0]->second * uy) * scale_px;
             }
             if (leg_world_deltas[1].has_value()) {
+                if (leg_zero_motion[0]) {
+                    apply_world_camera_delta(leg_world_deltas[1]->first, leg_world_deltas[1]->second);
+                }
                 return -(leg_world_deltas[1]->first * ux - leg_world_deltas[1]->second * uy) * scale_px;
             }
             return std::nullopt;
@@ -2662,6 +2679,14 @@ private:
             }
         }
         if (items.empty()) return;
+
+        // Shift-Left 防错：切入「印花」前必须先将笔刷切回 1 格，杜绝游戏沿用 3 格笔刷在拐角落点一次印出 3x3 九宫格印花！
+        if (active_brush_size_ != 1) {
+            if (!switch_brush_size(1, res)) {
+                res.warnings.push_back("印花前切回 1 格笔刷失败，已跳过白线覆印以防 3x3 九宫格错印");
+                return;
+            }
+        }
 
         ctx_.emit_log("【蓝图实机建设】开始切换「印花 -> 绿茵场」单击覆印 " +
                       std::to_string(items.size()) + " 格有向白线印花…");

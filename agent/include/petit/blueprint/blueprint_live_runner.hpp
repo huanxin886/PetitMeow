@@ -67,8 +67,9 @@ struct MobileRoadUiSpec {
     // 6. 左侧镜头平移摇杆（MuMu 1280x720 最小二乘圆拟合实测圆心 (144, 372)，亮环半径 32px，满推恒速半径 54px）
     Point pan_joystick_center{144, 372};
     int pan_joystick_radius = 54;
-    // 对称安全铺装视口（中心 x=635）：左侧距摇杆留足 >70px，右侧距「2层(1133) / Undo/Save(1212)」留足 >90px，单视口可完整容纳 ~9.5 列
-    Rect safe_viewport{220, 125, 830, 290};
+    // 安全铺装视口（中心 x=575）：MuMu 1280x720 裸雪地逐点实测证实 x<=860 100% 落砖 (MAD 12+)，x>=905 游戏静默拒铺 (MAD 0.47)；
+    // 限定视口 x∈[215, 935] 使 1x1 安全区严格落在 x∈[269, 881]，彻底消除最东列拒铺假阻挡，并避开左侧摇杆与右侧 HUD。
+    Rect safe_viewport{215, 125, 720, 290};
     Point neutral_park_pt{1060, 145};
     Point neutral_park_alt_pt{270, 145};
 

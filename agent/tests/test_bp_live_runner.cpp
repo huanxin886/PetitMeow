@@ -136,6 +136,7 @@ public:
     bool in_stamp_greenfield = false;
     int stamp_slot = 0;
     int stamp_rot = 0;
+    int stamp_wrong_brush_count = 0;
     std::map<std::pair<int, int>, std::pair<int, int>> stamped_cells;
     std::vector<std::string> slot_names = {"原始沙土路", "复古街区路", "城市柏油路"};
     std::set<std::pair<int, int>> blocked_screen_cells;
@@ -389,6 +390,9 @@ public:
                 return true;
             }
             if (rect_contains(ui.safe_viewport, petit::Point{x, y})) {
+                if (brush_size != 1) {
+                    ++stamp_wrong_brush_count;
+                }
                 const auto cr = snap_grid({x, y});
                 stamped_cells[cr] = {stamp_slot, stamp_rot};
                 cursor = cell_center_px(cr);
@@ -1032,6 +1036,8 @@ void test_large_perler_bead_multi_pan_zero_drift_and_stamps() {
     CHECK(env.paved_cells == expected_mat); // 80/80 每一格坐标与材质 100% 精确一致，零错格零残砖！
     CHECK(env.stamped_cells.size() == 32u);
     CHECK(env.stamped_cells == expected_stamps); // 32/32 每一格有向白线槽位与旋转角 100% 精确一致，零空地误印！
+    CHECK(env.stamp_wrong_brush_count == 0);     // Shift-Left：切入印花前必已切回 1 格笔刷，严禁 3x3 九宫格错印！
+    CHECK(env.brush_size == 1);
 }
 
 void test_bare_snow_dropped_commit_never_false_verified() {
@@ -1186,6 +1192,8 @@ void test_ortho_mosaic_slam_recovers_from_severe_pan_speed_error() {
     CHECK(r.stamped_cells == 32u);
     CHECK(env.paved_cells == expected_mat);
     CHECK(env.stamped_cells == expected_stamps);
+    CHECK(env.stamp_wrong_brush_count == 0);
+    CHECK(env.brush_size == 1);
 }
 
 void test_dropped_pan_touch_zero_motion_never_hallucinates_drift() {
@@ -1257,6 +1265,23 @@ void test_dropped_pan_touch_zero_motion_never_hallucinates_drift() {
     cfg.overrides_dir = tmp.path / "overrides";
 
     const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    if (env.stamped_cells != expected_stamps) {
+        std::cerr << "[DIAG zm] ver=" << r.verified_cells << " st=" << r.stamped_cells
+                  << " env_st=" << env.stamped_cells.size() << " pans=" << r.camera_pans
+                  << " closures=" << r.mosaic_loop_closures << "\n";
+        for (const auto& [k, v] : expected_stamps) {
+            auto it = env.stamped_cells.find(k);
+            if (it == env.stamped_cells.end() || it->second != v) {
+                std::cerr << "  ST_MISS (" << k.first << "," << k.second << ") exp=(" << v.first << "," << v.second
+                          << ") got=" << (it == env.stamped_cells.end() ? "<none>" : (std::to_string(it->second.first)+","+std::to_string(it->second.second))) << "\n";
+            }
+        }
+        for (const auto& [k, v] : env.stamped_cells) {
+            if (expected_stamps.find(k) == expected_stamps.end()) {
+                std::cerr << "  ST_EXTRA (" << k.first << "," << k.second << ")\n";
+            }
+        }
+    }
     CHECK(r.ok);
     CHECK(r.verified_cells == 80u);
     CHECK(r.blocked_cells == 0u);
@@ -1264,6 +1289,8 @@ void test_dropped_pan_touch_zero_motion_never_hallucinates_drift() {
     CHECK(r.saved_in_game);
     CHECK(env.paved_cells == expected_mat);
     CHECK(env.stamped_cells == expected_stamps);
+    CHECK(env.stamp_wrong_brush_count == 0);
+    CHECK(env.brush_size == 1);
 }
 
 } // namespace
