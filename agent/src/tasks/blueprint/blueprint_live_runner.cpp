@@ -71,7 +71,9 @@ bool is_gold_hsv(const HsvPixel& p) noexcept {
 }
 
 bool is_green_preview_hsv(const HsvPixel& p) noexcept {
-    return p.h >= 32 && p.h <= 85 && p.s >= 85 && p.v >= 155;
+    // MuMu 晴天绿草地实测 H≈34..55, S≈70..165, V≈165..185（旧阈值 V>=155 会在草地产生 10745px 假绿框误检）；
+    // 实机绿色预览光标为高亮荧光绿（p5 V=193, p50 V=217, S≈95..208），收紧至 H∈[38,85], S>=95, V>=192 可将草地误检压降 39 倍同时保留 93% 真光标面积。
+    return p.h >= 38 && p.h <= 85 && p.s >= 95 && p.v >= 192;
 }
 
 bool is_red_blocked_hsv(const HsvPixel& p) noexcept {
@@ -1795,7 +1797,11 @@ private:
             auto frame = capture_norm();
             if (!frame) return false;
             PreviewProbeResult box = probe_road_preview_box(frame->view(), probe_pt, 55, 45);
-            if (!box.found && !box.blocked) {
+            const bool valid_existing_box =
+                box.found && !box.blocked &&
+                box.bbox.w >= 40 && box.bbox.w <= 125 &&
+                box.bbox.h >= 32 && box.bbox.h <= 105;
+            if (!valid_existing_box && !box.blocked) {
                 if (!tap_ref(probe_pt, 0.30)) return false;
                 ++probe_ground_taps;
                 res.zero_touch_guaranteed = false;

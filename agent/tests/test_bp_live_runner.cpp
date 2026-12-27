@@ -1532,6 +1532,14 @@ void test_probe_road_preview_box_ignores_nearby_green_foliage() {
     CHECK(std::abs(probe.bbox.h - 60) <= 2);
     CHECK(std::abs(probe.center.x - 640) <= 2);
     CHECK(std::abs(probe.center.y - 270) <= 2);
+
+    // 晴天绿草地回归（复现 MuMu 06:00 跨日切晴天后 rev2 1 秒标定失败）：
+    // 纯绿草地 BGR=(105, 180, 128) [HSV=(42, 106, 180)] 在无绿框时绝不可触发 probe_road_preview_box 假阳性！
+    petit::Image grass_img(1280, 720, 3);
+    fill_rect_bgr(grass_img, {0, 0, 1280, 720}, 105, 180, 128);
+    const auto grass_probe = bp::probe_road_preview_box(grass_img.view(), petit::Point{640, 270}, 55, 45);
+    CHECK(!grass_probe.found);
+    CHECK(!grass_probe.blocked);
 }
 
 } // namespace
