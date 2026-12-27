@@ -559,9 +559,16 @@ public:
             }
         }
 
-        // 7.5 若包含有向白线印花（stamp_id 非空），切入「印花 -> 绿茵场」按 5 基础线型 + 旋转次数精准覆印。
+        std::set<std::pair<int, int>> blocked_world_cells;
+        for (const auto& entry : journal) {
+            if (entry.blueprint_id == b0_.blueprint_id && entry.revision == b0_.revision &&
+                entry.state == "BLOCKED") {
+                blocked_world_cells.insert({entry.gx, entry.gz});
+            }
+        }
+        // 7.5 若包含有向白线印花（stamp_id 非空），切入「印花 -> 绿茵场」按 5 基础线型 + 旋转次数精准覆印（跳过底砖阻挡格）。
         if (!pending_stamp_runs.empty() && !ctx_.should_stop()) {
-            execute_white_line_stamp_runs(pending_stamp_runs, res, dirty_since_save);
+            execute_white_line_stamp_runs(pending_stamp_runs, blocked_world_cells, res, dirty_since_save);
         }
 
         // 收尾：若有未保存落砖则点击右侧软盘保存按钮，并原子持久化 execution_journal.json
@@ -1287,8 +1294,7 @@ private:
     }
 
     bool calibrate_viewport(WorldCell anchor_cell, bool center_camera_probe, BlueprintLiveRunResult& res) {
-        const int mid_x = ui_.safe_viewport.x + ui_.safe_viewport.w / 2;
-        const int mid_y = ui_.safe_viewport.y + ui_.safe_viewport.h / 2;
+        const int mid_y = 270;
         const std::vector<Point> probe_candidates = center_camera_probe
             ? std::vector<Point>{
                   Point{640, mid_y},
@@ -1297,10 +1303,10 @@ private:
                   Point{640, mid_y - 45},
               }
             : std::vector<Point>{
-                  Point{mid_x - 80, mid_y},
-                  Point{mid_x - 160, mid_y - 10},
-                  Point{mid_x + 40, mid_y + 10},
-                  Point{mid_x - 60, mid_y + 55},
+                  Point{590, mid_y},
+                  Point{510, mid_y - 10},
+                  Point{710, mid_y + 10},
+                  Point{610, mid_y + 55},
               };
 
         Point center0{};
@@ -1836,11 +1842,11 @@ private:
             const double uy = want_cam_dy / dist;
             const double speed = std::max(60.0, std::hypot(ux * calib_.pan_px_per_sec_x, uy * calib_.pan_px_per_sec_y));
             const double bias = std::abs(ux) * calib_.pan_bias_px_x + std::abs(uy) * calib_.pan_bias_px_y;
-            // 单步严格限幅 <= 82px (X) / <= 68px (Y)，确保永不冲出中心地面匹配搜索窗 (±180x±95px)
-            const double max_step = (std::abs(uy) > std::abs(ux)) ? 68.0 : 82.0;
+            // 单步严格限幅 <= 1.0 格 (74px X / 60px Y)，配合每步立即格相清零，确保单步残差恒 << 0.5 格永不跨格跳变！
+            const double max_step = (std::abs(uy) > std::abs(ux)) ? 60.0 : 74.0;
             const double step_px = std::min(dist, max_step);
             const double raw_hold_s = (step_px - bias) / speed;
-            const int hold_ms = std::clamp(static_cast<int>(std::lround(raw_hold_s * 1000.0)), 90, 520);
+            const int hold_ms = std::clamp(static_cast<int>(std::lround(raw_hold_s * 1000.0)), 90, 480);
 
             auto before = capture_norm();
             if (!before) return false;
@@ -1878,10 +1884,12 @@ private:
             } else {
                 apply_measured_pan_shift(expected_dx, expected_dy);
             }
+            // 每步移镜后立刻做一次中心格相清零，绝不让连续多步的微小误差叠加超过 0.5 格导致邻格吸附！
+            if (allow_ground_resnap) {
+                resnap_grid_phase_after_pan(res);
+            }
         }
-        if (did_pan && allow_ground_resnap) {
-            resnap_grid_phase_after_pan(res);
-        }
+        (void)did_pan;
         return rect_contains(safe, calib_.world_to_screen(cell));
     }
 
@@ -1996,6 +2004,7 @@ private:
     // 「印花 -> 绿茵场」实机已证实为单击即刻落印（并在落印格同步显示绿框），绝不可二次点击或点击任何空地停泊点！
     // 按视口内优先 + 最近邻调度执行全部白线格（将印花阶段移镜次数压至最低），并顺手借落印绿框实现零额外触控亚像素格相闭环。
     void execute_white_line_stamp_runs(const std::vector<const RoadBuildRun*>& stamp_runs,
+                                       const std::set<std::pair<int, int>>& blocked_world_cells,
                                        BlueprintLiveRunResult& res,
                                        std::size_t& dirty_since_save) {
         if (stamp_runs.empty() || ctx_.should_stop()) return;
@@ -2012,6 +2021,9 @@ private:
                 continue;
             }
             for (const auto& st : run->stamps) {
+                if (blocked_world_cells.count({st.center.gx, st.center.gz}) > 0u) {
+                    continue; // 底砖阻挡未铺的格绝不悬空印白线！
+                }
                 items.push_back(PendingWhiteStamp{st.center, *mapping, false});
             }
         }
@@ -2075,40 +2087,53 @@ private:
             // 印花模式下禁止地面回锚点击（allow_ground_resnap=false），防止在空地误印白线！
             if (!ensure_cell_in_safe_viewport(item.center, 1, res, /*allow_ground_resnap=*/false)) continue;
             const Point pt = calib_.world_to_screen(item.center);
-            if (!tap_ref(pt, 0.26)) break;
+            if (!tap_ref(pt, 0.28)) break;
             res.zero_touch_guaranteed = false;
 
-            // 借本次落印显示的绿框实现零额外点击的亚像素格相微调
-            if (auto after = capture_norm(); after.has_value()) {
-                const PreviewProbeResult box = probe_road_preview_box(
+            // 校验本次落印是否产生绿框回执；若偶发丢点则立刻补点 1 次（杜绝白线断口），并借绿框实现零额外触控亚像素回锚
+            auto after = capture_norm();
+            PreviewProbeResult box{};
+            if (after.has_value()) {
+                box = probe_road_preview_box(
                     after->view(), pt,
                     static_cast<int>(std::lround(calib_.cell_w_px * 0.85)),
                     static_cast<int>(std::lround(calib_.cell_h_px * 0.85)));
-                if (box.found && !box.blocked) {
-                    if (calib_.has_homography) {
-                        if (const auto obs_rel = calib_.screen_to_world_rel(box.center.x, box.center.y);
-                            obs_rel.has_value()) {
-                            const double exp_rel_gx = static_cast<double>(item.center.gx) - calib_.cam_anchor_gx;
-                            const double exp_rel_gz = static_cast<double>(item.center.gz) - calib_.cam_anchor_gz;
-                            const double err_gx = obs_rel->first - exp_rel_gx;
-                            const double err_gz = obs_rel->second - exp_rel_gz;
-                            if (std::abs(err_gx) <= 0.42 && std::abs(err_gz) <= 0.42) {
-                                calib_.cam_anchor_gx -= err_gx;
-                                calib_.cam_anchor_gz -= err_gz;
-                                const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
-                                calib_.anchor_px_x = static_cast<double>(a_pt.x);
-                                calib_.anchor_px_y = static_cast<double>(a_pt.y);
-                                ++res.grid_phase_resnaps;
-                            }
-                        }
-                    } else {
-                        const double rx = static_cast<double>(box.center.x - pt.x);
-                        const double ry = static_cast<double>(box.center.y - pt.y);
-                        if (std::abs(rx) <= 0.42 * calib_.cell_w_px && std::abs(ry) <= 0.42 * calib_.cell_h_px) {
-                            calib_.anchor_px_x += rx;
-                            calib_.anchor_px_y += ry;
+            }
+            if (!box.found && !box.blocked && !ctx_.should_stop()) {
+                if (tap_ref(pt, 0.30)) {
+                    after = capture_norm();
+                    if (after.has_value()) {
+                        box = probe_road_preview_box(
+                            after->view(), pt,
+                            static_cast<int>(std::lround(calib_.cell_w_px * 0.85)),
+                            static_cast<int>(std::lround(calib_.cell_h_px * 0.85)));
+                    }
+                }
+            }
+            if (box.found && !box.blocked) {
+                if (calib_.has_homography) {
+                    if (const auto obs_rel = calib_.screen_to_world_rel(box.center.x, box.center.y);
+                        obs_rel.has_value()) {
+                        const double exp_rel_gx = static_cast<double>(item.center.gx) - calib_.cam_anchor_gx;
+                        const double exp_rel_gz = static_cast<double>(item.center.gz) - calib_.cam_anchor_gz;
+                        const double err_gx = obs_rel->first - exp_rel_gx;
+                        const double err_gz = obs_rel->second - exp_rel_gz;
+                        if (std::abs(err_gx) <= 0.42 && std::abs(err_gz) <= 0.42) {
+                            calib_.cam_anchor_gx -= err_gx;
+                            calib_.cam_anchor_gz -= err_gz;
+                            const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
+                            calib_.anchor_px_x = static_cast<double>(a_pt.x);
+                            calib_.anchor_px_y = static_cast<double>(a_pt.y);
                             ++res.grid_phase_resnaps;
                         }
+                    }
+                } else {
+                    const double rx = static_cast<double>(box.center.x - pt.x);
+                    const double ry = static_cast<double>(box.center.y - pt.y);
+                    if (std::abs(rx) <= 0.42 * calib_.cell_w_px && std::abs(ry) <= 0.42 * calib_.cell_h_px) {
+                        calib_.anchor_px_x += rx;
+                        calib_.anchor_px_y += ry;
+                        ++res.grid_phase_resnaps;
                     }
                 }
             }
