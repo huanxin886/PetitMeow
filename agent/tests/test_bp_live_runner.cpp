@@ -671,6 +671,58 @@ void test_material_replace_keeps_identical_anchor_and_same_material_noop() {
     CHECK(rev1_coords == rev2_coords);
 }
 
+void test_world_tile_bijection_and_require_nav_fail_closed() {
+    // 1. world-cell-v1 <-> 缓存岛屿栅格 (208x192, gx_min=320, gz_min=128) 精确双向换算
+    const petit::Point ne_tile = bp::world_cell_to_nav_grid_tile({468, 279}, 320, 128, 192);
+    CHECK(ne_tile.x == 148 && ne_tile.y == 40);
+    const bp::WorldCell roundtrip = bp::nav_grid_pos_to_world_cell(148.4, 40.7, 320, 128, 192);
+    CHECK(roundtrip.gx == 468 && roundtrip.gz == 279);
+
+    // 2. 配置解析 navigate_to_target / require_map_navigation / nav_timeout_s / map_checkpoint_density / auto_jump
+    const auto parsed_cfg = bp::BlueprintBuildConfig::from_json(
+        R"({"execution_mode":"verified_batch","navigate_to_target":true,"require_map_navigation":true,"nav_timeout_s":180,"map_checkpoint_density":"low","auto_jump":false})");
+    CHECK(parsed_cfg.parse_ok);
+    CHECK(parsed_cfg.navigate_to_target);
+    CHECK(parsed_cfg.require_map_navigation);
+    CHECK(std::abs(parsed_cfg.nav_timeout_s - 180.0) < 1e-6);
+    CHECK(parsed_cfg.map_checkpoint_density == "low");
+    CHECK(!parsed_cfg.auto_jump);
+
+    // 3. require_map_navigation=true 且无缓存地图时必须零触控安全拦截，绝不在错误位置盲铺
+    ScopedTempDir tmp("require_nav_fail_closed");
+    FakeMobileRoadEnv env;
+    env.in_road_mode = true;
+    DummyClock clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "ne_target_pack";
+    b0.blueprint_id = "ne_target_pack";
+    b0.revision = 1;
+    b0.road_plan = bp::compile_road_build_plan({{{468, 279}, 1, "tile-01-raw-sand", "sand", "", "t1"}});
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.navigate_to_target = true;
+    cfg.require_map_navigation = true;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    CHECK(!r.ok);
+    CHECK(r.stop_code == "map_navigation_unavailable");
+    CHECK(r.zero_touch_guaranteed);
+    CHECK(r.verified_cells == 0u);
+    CHECK(env.pave_commits == 0);
+}
+
 } // namespace
 
 int main() {
@@ -679,6 +731,7 @@ int main() {
     test_unready_screen_blocks_zero_pave();
     test_delayed_world_entry_animation_and_pave();
     test_material_replace_keeps_identical_anchor_and_same_material_noop();
+    test_world_tile_bijection_and_require_nav_fail_closed();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;

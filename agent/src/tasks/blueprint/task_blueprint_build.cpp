@@ -1252,6 +1252,23 @@ BlueprintBuildConfig BlueprintBuildConfig::from_json(std::string_view json_text)
     cfg.target_package = trim_ascii(get_string_any(obj, "target_package", "package"));
     cfg.island_id = trim_ascii(get_string_any(obj, "island_id", "islandId"));
 
+    if (const auto* v = find_any(obj, "navigate_to_target", "navigateToTarget"); v != nullptr && v->is_bool()) {
+        cfg.navigate_to_target = v->as_bool();
+    }
+    if (const auto* v = find_any(obj, "require_map_navigation", "requireMapNavigation"); v != nullptr && v->is_bool()) {
+        cfg.require_map_navigation = v->as_bool();
+    }
+    if (const auto* v = find_any(obj, "nav_timeout_s", "navTimeoutS"); v != nullptr && v->is_number()) {
+        cfg.nav_timeout_s = std::clamp(v->as_double(150.0), 15.0, 600.0);
+    }
+    if (const auto density = to_lower_ascii(trim_ascii(get_string_any(obj, "map_checkpoint_density", "mapCheckpointDensity")));
+        density == "low" || density == "medium" || density == "high") {
+        cfg.map_checkpoint_density = density;
+    }
+    if (const auto* v = find_any(obj, "auto_jump", "autoJump"); v != nullptr && v->is_bool()) {
+        cfg.auto_jump = v->as_bool();
+    }
+
     const std::string ov = trim_ascii(get_string_any(obj, "overrides_dir", "overridesDir"));
     if (!ov.empty()) cfg.overrides_dir = fs::path(ov);
     const std::string sd = trim_ascii(get_string_any(obj, "snapshot_dir", "snapshotDir"));

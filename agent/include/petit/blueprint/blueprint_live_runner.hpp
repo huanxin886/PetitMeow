@@ -134,8 +134,13 @@ struct BlueprintLiveRunResult {
     bool calibration_passed = false;
     bool zero_touch_guaranteed = true;
     bool saved_in_game = false;
+    bool navigated_to_target = false;
     std::string stop_code;
     std::string message;
+
+    WorldCell target_anchor_cell{};
+    WorldCell arrived_world_cell{};
+    double arrival_error_tiles = 0.0;
 
     std::size_t planned_runs = 0;
     std::size_t planned_cells = 0;
@@ -154,6 +159,17 @@ struct BlueprintLiveRunResult {
 };
 
 // --------------------------- 可独立单测的纯视觉与目录原语 ---------------------------
+
+// world-cell-v1 (gx, gz) <-> 缓存岛屿栅格 TileCoord (col, row) 精确双向换算（与 WorldGrid::grid_position 严格同构）。
+[[nodiscard]] Point world_cell_to_nav_grid_tile(WorldCell cell,
+                                                int grid_gx_min,
+                                                int grid_gz_min,
+                                                int grid_height) noexcept;
+[[nodiscard]] WorldCell nav_grid_pos_to_world_cell(double tile_x,
+                                                   double tile_y,
+                                                   int grid_gx_min,
+                                                   int grid_gz_min,
+                                                   int grid_height) noexcept;
 
 // 从 ResourceResolver（优先 overrides/resource 的 blueprint/road_materials.json）加载 29 材质表；
 // 缺失或不可读时自动回退内置完整 29 材质表。

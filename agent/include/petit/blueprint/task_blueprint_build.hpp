@@ -75,6 +75,13 @@ struct BlueprintBuildConfig {
     std::string pack_id;
     std::string target_package;
     std::string island_id;
+    // 指定地图位置自动寻路控制：存在本地缓存岛屿地图时先走 NavSession 寻路至蓝图几何中心后再切入建设模式；
+    // require_map_navigation=true 时无缓存地图直接零触控安全拦截，绝不在错误位置盲铺。
+    bool navigate_to_target = true;
+    bool require_map_navigation = false;
+    double nav_timeout_s = 150.0;
+    std::string map_checkpoint_density = "medium";
+    bool auto_jump = true;
     // 仅供离线单测或显式只读调用覆写目录，生产环境优先由 ActionSession 传入 resolver.overrides_root()。
     std::filesystem::path overrides_dir;
     std::filesystem::path snapshot_dir;

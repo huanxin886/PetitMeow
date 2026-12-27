@@ -18,7 +18,12 @@
 #include "petit/flower_vision.hpp"
 #include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/bpp_map_rebuild.hpp"
+#include "petit/nav/island_cache.hpp"
+#include "petit/nav/nav_session.hpp"
+#include "petit/nav/start_point_navigator.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
+#include "petit/virtual_joystick.hpp"
 
 namespace petit::blueprint {
 
@@ -310,6 +315,33 @@ public:
             }
         }
 
+        // 2.5 计算全蓝图包围盒几何中心（材质无关、版本不变的确定性目标坐标），
+        // 并在存在本地缓存岛屿地图时自动执行定点寻路前往该指定世界位置后再进入星球建设。
+        int min_gx = std::numeric_limits<int>::max();
+        int max_gx = std::numeric_limits<int>::min();
+        int min_gz = std::numeric_limits<int>::max();
+        int max_gz = std::numeric_limits<int>::min();
+        for (const auto& run_item : plan.runs) {
+            for (const auto& st : run_item.stamps) {
+                for (const auto& wc : st.covered_cells) {
+                    min_gx = std::min(min_gx, wc.gx);
+                    max_gx = std::max(max_gx, wc.gx);
+                    min_gz = std::min(min_gz, wc.gz);
+                    max_gz = std::max(max_gz, wc.gz);
+                }
+            }
+        }
+        const WorldCell blueprint_center{
+            static_cast<int>(std::floor((static_cast<double>(min_gx) + static_cast<double>(max_gx)) * 0.5)),
+            static_cast<int>(std::floor((static_cast<double>(min_gz) + static_cast<double>(max_gz)) * 0.5)),
+        };
+        res.target_anchor_cell = blueprint_center;
+        WorldCell anchor_cell = blueprint_center;
+        bool navigated_to_world = false;
+        if (!navigate_to_world_anchor_if_needed(blueprint_center, anchor_cell, navigated_to_world, res)) {
+            return res;
+        }
+
         // 3. 移动端实机视觉门禁：确认处于或能进入「星球建设 -> 路面」模式。
         ctx_.emit_log("【蓝图实机建设】开始 B1/B3 移动端视觉校验与路面模式准备…");
         if (!ensure_road_mode_ready(res)) {
@@ -334,27 +366,9 @@ public:
         }
 
         // 6. 视口单格步距与原点标定（绿框包围盒 + flower_grid_near 交叉核验）。
-        // 严禁锚定到 plan.runs.front()（该首段会随材质字典序与 3x3 合并结果跳变，导致替换材质重铺时整图错位！）；
-        // 统一锚定到全部计划格网包围盒的几何中心，保证跨材质/跨版本 100% 原点不变且最大化初始视口覆盖率。
-        int min_gx = std::numeric_limits<int>::max();
-        int max_gx = std::numeric_limits<int>::min();
-        int min_gz = std::numeric_limits<int>::max();
-        int max_gz = std::numeric_limits<int>::min();
-        for (const auto& run_item : plan.runs) {
-            for (const auto& st : run_item.stamps) {
-                for (const auto& wc : st.covered_cells) {
-                    min_gx = std::min(min_gx, wc.gx);
-                    max_gx = std::max(max_gx, wc.gx);
-                    min_gz = std::min(min_gz, wc.gz);
-                    max_gz = std::max(max_gz, wc.gz);
-                }
-            }
-        }
-        const WorldCell anchor_cell{
-            static_cast<int>(std::floor((static_cast<double>(min_gx) + static_cast<double>(max_gx)) * 0.5)),
-            static_cast<int>(std::floor((static_cast<double>(min_gz) + static_cast<double>(max_gz)) * 0.5)),
-        };
-        if (!calibrate_viewport(anchor_cell, res)) {
+        // 定点寻路到达后进入建设模式时，镜头默认居中于玩家脚下格子 anchor_cell，故主探针取屏幕正中 (640, 270)；
+        // 离线单测/未寻路回退时保留历史主探针偏移确保 100% 向后兼容。
+        if (!calibrate_viewport(anchor_cell, navigated_to_world, res)) {
             res.stop_code = "viewport_calibration_failed";
             res.message = "未能标定移动端地面网格尺寸（请确保处于开阔可铺地面上方），已安全拦截落砖";
             return res;
@@ -529,6 +543,237 @@ private:
             return ctx_.resolver->overrides_root();
         }
         return {};
+    }
+
+    fs::path resolve_pi_root_for_nav() const {
+        if (!cfg_.overrides_dir.empty()) {
+            return cfg_.overrides_dir.parent_path();
+        }
+        return nav::resolve_pi_root(ctx_);
+    }
+
+    void load_island_world_grid_bounds(const nav::NavSession& nav,
+                                       int& out_gx_min,
+                                       int& out_gz_min,
+                                       int& out_w,
+                                       int& out_h) const {
+        out_gx_min = nav::bpp::kWorldGridGxMin;
+        out_gz_min = nav::bpp::kWorldGridGzMin;
+        out_w = nav.grid().width();
+        out_h = nav.grid().height();
+        if (const auto* tz = nav.terrain_zones(); tz != nullptr) {
+            out_gx_min = tz->grid_gx_min;
+            out_gz_min = tz->grid_gz_min;
+            out_w = tz->width;
+            out_h = tz->height;
+            return;
+        }
+        const fs::path bpp_path = nav.island_dir() / "bpp_terrain.json";
+        std::error_code ec;
+        if (!fs::is_regular_file(bpp_path, ec) || ec) return;
+        std::ifstream ifs(bpp_path, std::ios::binary);
+        if (!ifs.is_open()) return;
+        std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        const auto parsed = parse_json(raw);
+        if (!parsed.ok() || !parsed.value.is_object()) return;
+        const auto& obj = parsed.value;
+        if (const auto* v = obj.find("grid_gx_min"); v && v->is_number()) out_gx_min = v->as_int(out_gx_min);
+        if (const auto* v = obj.find("grid_gz_min"); v && v->is_number()) out_gz_min = v->as_int(out_gz_min);
+        if (const auto* v = obj.find("cols"); v && v->is_number() && v->as_int() > 0) out_w = v->as_int(out_w);
+        if (const auto* v = obj.find("rows"); v && v->is_number() && v->as_int() > 0) out_h = v->as_int(out_h);
+    }
+
+    std::optional<nav::TileCoord> find_nearest_walkable_tile(const nav::WeightedTraversableGrid& grid,
+                                                             nav::TileCoord goal,
+                                                             int max_radius = 6) const {
+        if (grid.is_walkable(goal.gx, goal.gy)) {
+            return goal;
+        }
+        const std::uint8_t goal_elev = grid.has_elevation() ? grid.elevation_at(goal.gx, goal.gy) : 0u;
+        std::optional<nav::TileCoord> best;
+        double best_score = 1e18;
+        for (int rad = 1; rad <= max_radius; ++rad) {
+            for (int dy = -rad; dy <= rad; ++dy) {
+                for (int dx = -rad; dx <= rad; ++dx) {
+                    if (std::max(std::abs(dx), std::abs(dy)) != rad) continue;
+                    const int cx = goal.gx + dx;
+                    const int cy = goal.gy + dy;
+                    if (!grid.is_walkable(cx, cy)) continue;
+                    const double elev_pen = (grid.has_elevation() && grid.elevation_at(cx, cy) != goal_elev) ? 3.0 : 0.0;
+                    const double score = std::hypot(static_cast<double>(dx), static_cast<double>(dy)) + elev_pen;
+                    if (score < best_score) {
+                        best_score = score;
+                        best = nav::TileCoord{cx, cy};
+                    }
+                }
+            }
+            if (best.has_value()) return best;
+        }
+        return std::nullopt;
+    }
+
+    void ensure_main_world_for_navigation(BlueprintLiveRunResult& res) {
+        auto frame = capture_norm();
+        if (!frame) return;
+        if (!is_in_road_mode(frame->view()) && !is_in_planet_build_hub(frame->view())) {
+            return;
+        }
+        ctx_.emit_log("【蓝图实机建设】当前处于星球建设模式，先保存并退回主世界以执行地图定点寻路…");
+        if (is_right_action_button_lit(frame->view(), ui_.save_btn, ui_.right_btn_radius)) {
+            (void)commit_in_game_save(res);
+            sleep_s(0.45);
+        }
+        (void)tap_ref(ui_.top_exit_btn, 0.55);
+        res.zero_touch_guaranteed = false;
+        for (int poll = 0; poll < 10 && !ctx_.should_stop(); ++poll) {
+            auto f = capture_norm();
+            if (f && !is_in_road_mode(f->view()) && !is_in_planet_build_hub(f->view())) {
+                sleep_s(0.35);
+                return;
+            }
+            sleep_s(0.45);
+        }
+    }
+
+    bool navigate_to_world_anchor_if_needed(WorldCell target_center,
+                                            WorldCell& out_anchor_cell,
+                                            bool& out_navigated,
+                                            BlueprintLiveRunResult& res) {
+        out_anchor_cell = target_center;
+        out_navigated = false;
+        if (!cfg_.navigate_to_target) {
+            return true;
+        }
+
+        const fs::path pi_root = resolve_pi_root_for_nav();
+        const auto cached_islands = nav::list_cached_island_ids(pi_root);
+        if (cached_islands.empty()) {
+            if (cfg_.require_map_navigation) {
+                res.stop_code = "map_navigation_unavailable";
+                res.message = "未检测到本地缓存岛屿地图，无法执行指定位置寻路建造，已零触控安全拦截";
+                return false;
+            }
+            res.warnings.push_back("未检测到本地缓存岛屿地图，回退为当前视口相对施工");
+            return true;
+        }
+
+        if (ctx_.mapper == nullptr || ctx_.clock == nullptr) {
+            if (cfg_.require_map_navigation) {
+                res.stop_code = "map_navigation_unavailable";
+                res.message = "地图寻路依赖的坐标映射或时钟未就绪，已安全拦截";
+                return false;
+            }
+            return true;
+        }
+
+        ensure_main_world_for_navigation(res);
+        if (ctx_.should_stop()) {
+            res.stop_code = "stopped";
+            res.message = "退回主世界准备寻路期间收到停止信号";
+            return false;
+        }
+
+        nav::NavSession nav;
+        nav::NavSessionOptions nav_opt{};
+        nav::apply_checkpoint_density(nav::parse_map_checkpoint_density(cfg_.map_checkpoint_density), nav_opt);
+        nav_opt.use_cached_map = true;
+        nav_opt.island_id = cfg_.island_id;
+        nav_opt.pi_root = pi_root;
+        nav_opt.allow_initial_map_open = true;
+        nav_opt.auto_jump_on_prompt = cfg_.auto_jump;
+
+        const bool attached = nav.try_attach(ctx_, "auto_navigate", nav_opt);
+        nav::NavIdleGuard idle_guard{&nav, &ctx_};
+        res.zero_touch_guaranteed = false;
+        if (!attached) {
+            res.stop_code = "map_navigation_attach_failed";
+            res.message = "未能挂载本地缓存岛屿地图执行定点寻路，为避免在错误位置盲目施工已安全拦截";
+            return false;
+        }
+
+        int gx_min = nav::bpp::kWorldGridGxMin;
+        int gz_min = nav::bpp::kWorldGridGzMin;
+        int grid_w = nav.grid().width();
+        int grid_h = nav.grid().height();
+        load_island_world_grid_bounds(nav, gx_min, gz_min, grid_w, grid_h);
+
+        const Point goal_pt = world_cell_to_nav_grid_tile(target_center, gx_min, gz_min, grid_h);
+        if (goal_pt.x < 0 || goal_pt.y < 0 || goal_pt.x >= grid_w || goal_pt.y >= grid_h) {
+            res.stop_code = "target_out_of_island_bounds";
+            res.message = "蓝图指定坐标 world=(" + std::to_string(target_center.gx) + "," +
+                          std::to_string(target_center.gz) + ") 超出当前岛屿缓存地图范围，已安全拦截";
+            return false;
+        }
+
+        const auto walk_goal_opt = find_nearest_walkable_tile(nav.grid(), nav::TileCoord{goal_pt.x, goal_pt.y}, 6);
+        if (!walk_goal_opt.has_value()) {
+            res.stop_code = "target_not_walkable";
+            res.message = "蓝图指定坐标 world=(" + std::to_string(target_center.gx) + "," +
+                          std::to_string(target_center.gz) + ") 周边 6 格无可行走落脚点，已安全拦截";
+            return false;
+        }
+
+        const nav::TileCoord walk_goal = *walk_goal_opt;
+        ctx_.emit_log("【蓝图实机建设】已挂载岛屿地图，开始自动寻路前往指定建造点 world=(" +
+                      std::to_string(target_center.gx) + "," + std::to_string(target_center.gz) +
+                      ") / tile=(" + std::to_string(walk_goal.gx) + "," + std::to_string(walk_goal.gy) + ")…");
+
+        VirtualJoystick joy(*ctx_.touch, *ctx_.mapper, *ctx_.clock);
+        bool arrived = nav::navigate_session_to_tile(
+            nav, ctx_, joy, walk_goal, cfg_.nav_timeout_s, /*arrival_radius_tiles=*/2.0);
+        if (!arrived) {
+            res.stop_code = "navigation_to_target_failed";
+            res.message = "地图寻路未能在限时内抵达蓝图指定坐标 world=(" +
+                          std::to_string(target_center.gx) + "," + std::to_string(target_center.gz) +
+                          ")，已安全拦截，绝不在错误位置盲铺";
+            return false;
+        }
+
+        // 到点后执行 1 次 M 图硬闭环确认真实站位；若存在明显位移漂移则自动补走 1 段并二次确认。
+        if (!ctx_.should_stop()) {
+            (void)nav.maybe_reprobe(ctx_, /*stalled=*/false, /*target_missing=*/false, /*force=*/true);
+        }
+        auto eval_arrival = [&]() {
+            const nav::Pose2D p = nav.pose();
+            const WorldCell wc = nav_grid_pos_to_world_cell(p.x, p.y, gx_min, gz_min, grid_h);
+            const double err = std::hypot(static_cast<double>(wc.gx - target_center.gx),
+                                          static_cast<double>(wc.gz - target_center.gz));
+            return std::pair<WorldCell, double>{wc, err};
+        };
+        auto [arrived_wc, err] = eval_arrival();
+        if (err > 6.0 && !ctx_.should_stop()) {
+            ctx_.emit_log("【蓝图实机建设】首次闭环复核距目标仍偏 " +
+                          std::to_string(static_cast<int>(std::lround(err))) + " 格，自动补走收口…");
+            arrived = nav::navigate_session_to_tile(
+                nav, ctx_, joy, walk_goal, std::min(45.0, cfg_.nav_timeout_s * 0.4), /*arrival_radius_tiles=*/1.8);
+            if (!arrived) {
+                res.stop_code = "navigation_to_target_failed";
+                res.message = "补走收口未能抵达蓝图指定坐标，已安全拦截";
+                return false;
+            }
+            if (!ctx_.should_stop()) {
+                (void)nav.maybe_reprobe(ctx_, /*stalled=*/false, /*target_missing=*/false, /*force=*/true);
+            }
+            std::tie(arrived_wc, err) = eval_arrival();
+        }
+        if (err > 8.0) {
+            res.stop_code = "navigation_to_target_failed";
+            res.message = "到点闭环复核距指定目标偏差过大（" +
+                          std::to_string(static_cast<int>(std::lround(err))) + " 格），已安全拦截";
+            return false;
+        }
+
+        out_anchor_cell = arrived_wc;
+        out_navigated = true;
+        res.navigated_to_target = true;
+        res.arrived_world_cell = arrived_wc;
+        res.arrival_error_tiles = err;
+        ctx_.emit_log("【蓝图实机建设】已精准抵达指定建造区：实测站位 world=(" +
+                      std::to_string(arrived_wc.gx) + "," + std::to_string(arrived_wc.gz) +
+                      ")，目标中心=(" + std::to_string(target_center.gx) + "," +
+                      std::to_string(target_center.gz) + ")，准备进入星球建设定点铺装！");
+        sleep_s(0.40);
+        return true;
     }
 
     void sleep_s(double sec) const {
@@ -878,16 +1123,24 @@ private:
         return false;
     }
 
-    bool calibrate_viewport(WorldCell anchor_cell, BlueprintLiveRunResult& res) {
+    bool calibrate_viewport(WorldCell anchor_cell, bool center_camera_probe, BlueprintLiveRunResult& res) {
         const int mid_x = ui_.safe_viewport.x + ui_.safe_viewport.w / 2;
         const int mid_y = ui_.safe_viewport.y + ui_.safe_viewport.h / 2;
-        // 优先使用默认主探针点；若恰好落在树冠/障碍上（红框或未检出），自动换点重探，避免误报标定失败
-        const std::vector<Point> probe_candidates = {
-            Point{mid_x - 80, mid_y},
-            Point{mid_x - 160, mid_y - 10},
-            Point{mid_x + 40, mid_y + 10},
-            Point{mid_x - 60, mid_y + 55},
-        };
+        // 定点寻路进建设模式时，3D 俯视镜头以玩家站位格为画面正中 (640, 270)；
+        // 离线单测或相对模式保持历史 (mid_x - 80, mid_y) = (590, 270) 以完全兼容既有夹具。
+        const std::vector<Point> probe_candidates = center_camera_probe
+            ? std::vector<Point>{
+                  Point{640, mid_y},
+                  Point{560, mid_y},
+                  Point{720, mid_y},
+                  Point{640, mid_y - 45},
+              }
+            : std::vector<Point>{
+                  Point{mid_x - 80, mid_y},
+                  Point{mid_x - 160, mid_y - 10},
+                  Point{mid_x + 40, mid_y + 10},
+                  Point{mid_x - 60, mid_y + 55},
+              };
 
         for (const Point& probe_pt : probe_candidates) {
             if (!rect_contains(ui_.safe_viewport, probe_pt)) continue;
@@ -1200,6 +1453,29 @@ private:
 } // namespace
 
 // --------------------------- 公共几何与视觉函数实现 ---------------------------
+
+Point world_cell_to_nav_grid_tile(WorldCell cell,
+                                  int grid_gx_min,
+                                  int grid_gz_min,
+                                  int grid_height) noexcept {
+    return Point{
+        cell.gx - grid_gx_min,
+        grid_gz_min + grid_height - 1 - cell.gz,
+    };
+}
+
+WorldCell nav_grid_pos_to_world_cell(double tile_x,
+                                     double tile_y,
+                                     int grid_gx_min,
+                                     int grid_gz_min,
+                                     int grid_height) noexcept {
+    const int col = static_cast<int>(std::floor(tile_x));
+    const int row = static_cast<int>(std::floor(tile_y));
+    return WorldCell{
+        grid_gx_min + col,
+        grid_gz_min + grid_height - 1 - row,
+    };
+}
 
 Point RoadViewportCalibration::world_to_screen(WorldCell cell) const noexcept {
     // world-cell-v1：gx 向东递增 (+x)，gz 向北递增 (屏幕向上即 -y)。
@@ -1611,6 +1887,13 @@ BlueprintLiveRunResult run_blueprint_live_construction(TaskContext& ctx,
 }
 
 std::string format_blueprint_live_summary_cn(const BlueprintLiveRunResult& r) {
+    std::string nav_part;
+    if (r.navigated_to_target) {
+        nav_part = "，定点导航至(" + std::to_string(r.target_anchor_cell.gx) + "," +
+                   std::to_string(r.target_anchor_cell.gz) + ")->实抵(" +
+                   std::to_string(r.arrived_world_cell.gx) + "," +
+                   std::to_string(r.arrived_world_cell.gz) + ")";
+    }
     return "星球蓝图实机自动建设[" + r.stop_code + "]：" + r.message +
            "（计划 " + std::to_string(r.planned_cells) + " 格 / " + std::to_string(r.planned_runs) +
            " 段，已铺 " + std::to_string(r.verified_cells) +
@@ -1618,7 +1901,7 @@ std::string format_blueprint_live_summary_cn(const BlueprintLiveRunResult& r) {
            "，阻挡 " + std::to_string(r.blocked_cells) +
            "，缺失材质 " + std::to_string(r.missing_material_cells) +
            "，切材 " + std::to_string(r.material_switches) +
-           "，保存 " + std::to_string(r.save_commits) + " 次）";
+           "，保存 " + std::to_string(r.save_commits) + " 次" + nav_part + "）";
 }
 
 } // namespace petit::blueprint
