@@ -419,6 +419,15 @@ bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& ma
     if (snap.is_active_cast_waiting(0.75f) && has_main_world_corner_hud_visual(frame, mapper)) {
         return false;
     }
+    // 若常驻 HUD 模型已加载且明确观测到工具轮与冲刺键均已隐藏、同时无工具轮米白圆环，
+    // 说明正处于抛竿挥杆/浮漂在水的活跃垂钓态，严禁回退到仅认弯竿图标的 rod_match_score 误判为空闲态。
+    if (snap.valid &&
+        snap.wheel.is(HudIconClass::BgEmpty, 0.55f) &&
+        snap.sprint.is(HudIconClass::BgEmpty, 0.55f) &&
+        !TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper) &&
+        has_main_world_corner_hud_visual(frame, mapper)) {
+        return false;
+    }
     if (snap.is_idle_rod_equipped(0.75f)) {
         return true;
     }
@@ -441,6 +450,13 @@ bool TemplateHudProbe::is_rod_equipped(const ImageView& frame, const CoordMapper
     // 契约说明：is_rod_equipped 判定的是「空闲持竿态」（活跃抛竿/咬钩/收线态由 is_active_fishing_hud_signature 接管并返回 false）。
     const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(frame, mapper);
     if (snap.is_active_bite_or_reel(0.65f) || snap.is_active_cast_waiting(0.75f)) {
+        return false;
+    }
+    if (snap.valid &&
+        snap.wheel.is(HudIconClass::BgEmpty, 0.55f) &&
+        snap.sprint.is(HudIconClass::BgEmpty, 0.55f) &&
+        !TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper) &&
+        has_main_world_corner_hud_visual(frame, mapper)) {
         return false;
     }
     if (snap.is_idle_rod_equipped(0.75f)) {

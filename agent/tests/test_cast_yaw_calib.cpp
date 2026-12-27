@@ -710,11 +710,27 @@ PETIT_TEST(cast_knob_red_ball_early_abort_and_260ms_hold_gate) {
         EXPECT_TRUE(dragged_chk.is_red_invalid);
         EXPECT_TRUE(dragged_chk.red_pixels_720 >= 1200.0);
 
-        // 反例 A：暖沙滩 + 灰白摇杆底盘 + 金黄咬钩环。
+        // 正例 C（R21 夜间暗水面实拍像素）：深蓝夜水背景上的半透明红球内部 BGR(57,58,106) (H=0, S=118, V=106)，
+        // 必须由全天光照不变纯红门控稳定检出（杜绝夜间 red_ok=0 诱发 fb_drag=5 落水）。
+        petit::Image night_red(w, h, 3);
+        night_red.fill_bgr(115, 88, 45); // 深蓝夜水背景
+        draw_filled_circle_bgr(night_red,
+                               c.x - static_cast<int>(std::lround(124.0 * s)),
+                               c.y,
+                               static_cast<int>(std::lround(24.0 * s)), 57, 58, 106);
+        const auto night_chk = petit::BobberDetector::detect_cast_knob_red_invalid(night_red.view(), mapper);
+        EXPECT_TRUE(night_chk.is_red_invalid);
+        EXPECT_TRUE(night_chk.red_pixels_720 >= 1200.0);
+
+        // 反例 A：暖沙滩 + 灰白摇杆底盘 + 金黄咬钩环 + 橙褐木头（g-b>12 必须 0 误报）。
         petit::Image neg_sand(w, h, 3);
         neg_sand.fill_bgr(155, 190, 215); // 暖沙滩
         draw_filled_circle_bgr(neg_sand, c.x, c.y, static_cast<int>(std::lround(60.0 * s)), 210, 215, 220);
         draw_filled_circle_bgr(neg_sand, c.x, c.y, static_cast<int>(std::lround(30.0 * s)), 70, 200, 245); // 金黄
+        draw_filled_circle_bgr(neg_sand,
+                               c.x - static_cast<int>(std::lround(80.0 * s)),
+                               c.y,
+                               static_cast<int>(std::lround(24.0 * s)), 48, 75, 140); // 橙褐木头
         const auto neg_chk = petit::BobberDetector::detect_cast_knob_red_invalid(neg_sand.view(), mapper);
         EXPECT_FALSE(neg_chk.is_red_invalid);
         EXPECT_EQ(neg_chk.red_pixels, 0);

@@ -1008,18 +1008,30 @@ BobberDetector::CastKnobRedCheck BobberDetector::detect_cast_knob_red_invalid(
             const int b = p[0];
             const int g = p[1];
             const int r = p[2];
-            // 快速 RGB 门控：有效剔除灰白摇杆底盘、金色咬钩光环、暖沙滩与浅海蓝背景，
-            // 精准锁定右下抛竿盘无效态鲜红指示小球（实测 ~2175 px@720 vs 有效水面 0.0 px）。
-            if (r < 165 || (r - g) < 65 || (r - b) < 65) {
+            // 快速 RGB 门控（全天光照不变）：
+            // - 亮背景通道：覆盖白天亮石砖/草地高亮度半透明红球（r>=165, r-g>=65, r-b>=65）；
+            // - 暗背景纯红通道：半透明红球叠加在暗蓝夜水/阴影上时实测为 BGR(57,58,106)（占球体 74% 面积），
+            //   绝对 R 随背景等比衰减但红度比 R/max(G,B)>=1.60 且纯正红 g-b<=12（排除橙褐木头/暖沙/金环）全天不变。
+            const bool bright_red_rgb = (r >= 165 && (r - g) >= 65 && (r - b) >= 65);
+            const int max_gb = std::max(g, b);
+            const bool dark_crimson_rgb =
+                (r >= 95 && (r - g) >= 40 && (r - b) >= 40 &&
+                 r * 100 >= max_gb * 160 && (g - b) <= 12);
+            if (!bright_red_rgb && !dark_crimson_rgb) {
                 continue;
             }
             std::uint8_t hh = 0, ss = 0, vv = 0;
             bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
             // 实机白天亮石地砖上拖至外圈上沿的半透明实心红球实测为 BGR(117,119,212) (H=0, S=114, V=212)；
-            // 在严格 RGB 门控 (r>=165, r-g>=65, r-b>=65) 与色相/明度保护下，将饱和度下限放宽至 100
-            // 可将边缘红球像素由 466 提升至 736 (+58% SNR) 消除 red_ok=0，且暖沙/蓝圈/待机仍保持 0 误报。
-            if ((hh <= 10 || hh >= 170) && ss >= 100 && vv >= 140) {
-                ++red_px;
+            // 夜间暗水面半透明实心红球内部实测为 BGR(57,58,106) (H=0, S=118, V=106)，收紧纯红色相 (H<=5||H>=173) 防橙褐误报。
+            if (bright_red_rgb) {
+                if ((hh <= 10 || hh >= 170) && ss >= 100 && vv >= 140) {
+                    ++red_px;
+                }
+            } else {
+                if ((hh <= 5 || hh >= 173) && ss >= 100 && vv >= 95) {
+                    ++red_px;
+                }
             }
         }
     }

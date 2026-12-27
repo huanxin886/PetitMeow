@@ -2327,6 +2327,166 @@ PETIT_TEST(Run142_PondRightEdgeClippedCancel_PrioritizesUnclippedNearDryOverClip
     EXPECT_TRUE(pulled_to_unclipped_north);
 }
 
+// R20 回归 1：直达首跳将摇杆拉入圆盘物理饱和区（r>=180px）但未触及屏幕四边时，
+// 取消抛竿必须切回 cast_pt + (player_feet - initial_bobber)/k 绝对不变量精准落回脚底干堤，
+// 杜绝以饱和 orig_ax/orig_ay 为锚点导致所有取消点滞留北水区（R16 L21197 / R19 L12086）。
+PETIT_TEST(R20_SaturatedMidScreenStickCancel_UsesCastPtInvariantToReachDryFeet) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    // 窄白线隔堤在 x=612..668，两侧均为水池（复现多塘环境）；首跳拉高至北水饱和（r>300 但不顶 drag_y0）。
+    Image water_mask(320, 180, 1, 255);
+    for (int y = 0; y < 180; ++y) {
+        for (int x = 153; x <= 167; ++x) water_mask.ptr(x, y)[0] = 0;
+    }
+
+    int detect_calls = 0;
+    petit::detail::set_bobber_detect_test_hook(
+        [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            ++detect_calls;
+            // 首帧浮漂在 (880, 420)，首跳大幅上拉后浮漂仅饱和移至 (700, 220)
+            return make_miss_ai_bobber(detect_calls <= 1 ? Point{880, 420} : Point{700, 220});
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 640;
+        f.cy = 180;
+        f.score = 84.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    LambdaHudProbe hud([&]() {
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up") return true;
+        }
+        return false;
+    });
+
+    // 仅当触点落回以 cast_pt 为基准的脚底干堤区间 (cast_pt.x - 240 ± 70, cast_pt.y ± 70) 时亮红球，
+    // 滞留北水区 (y < cast_pt.y - 110) 绝不亮红。
+    bool hit_cast_pt_invariant_feet = false;
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.02);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40);
+        int last_x = cast_pt.x;
+        int last_y = cast_pt.y;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "move") {
+                last_x = ev.x;
+                last_y = ev.y;
+            }
+        }
+        const int pull_left = cast_pt.x - last_x;
+        const int pull_dy = std::abs(last_y - cast_pt.y);
+        if (pull_left >= 170 && pull_left <= 330 && pull_dy <= 70) {
+            hit_cast_pt_invariant_feet = true;
+            draw_filled_circle(img, cast_pt.x, cast_pt.y, 28, 25, 30, 235);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{640, 180}, 0.20, 0.35, true, true, OceanSide::None, false, water_mask.view(),
+        live_fish, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{640, 420});
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_TRUE(hit_cast_pt_invariant_feet);
+}
+
+// R20 回归 2：干岸取消未能确认红球 (red_ok=0) 抬指后，若抛竿挥杆过渡窗 (<0.35s) 偶发单帧假 is_idle_hud()，
+// 严禁误判取消成功遗留鱼线入水（复现 R20 L7075），必须等待完整窗口并触发兜底收竿。
+PETIT_TEST(R20_RedNotConfirmedTransientIdleAt150ms_DoesNotAbortRetract) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    Image water_mask(320, 180, 1, 255);
+    for (int y = 0; y < 180; ++y) {
+        for (int x = 0; x < 120; ++x) water_mask.ptr(x, y)[0] = 0;
+    }
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            return make_miss_ai_bobber(Point{760, 360});
+        });
+
+    auto live_fish = [&](const ImageView&) {
+        FishShadow f{};
+        f.cx = 760;
+        f.cy = 360;
+        f.score = 84.0;
+        return std::vector<FishShadow>{f};
+    };
+
+    double up_ts = -1.0;
+    LambdaHudProbe hud([&]() {
+        bool retracted = false;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up" && up_ts < 0.0) up_ts = ev.ts;
+            if (up_ts >= 0.0 && ev.ts > up_ts && (ev.op == "click" || ev.op == "down")) {
+                retracted = true;
+            }
+        }
+        if (retracted) return true;
+        // 复现 R20 L7075：抬指后 0.06..0.22s 挥杆过渡帧瞬时误报空闲，随后进入真实抛竿等咬态（非空闲）。
+        return up_ts >= 0.0 && (clock.now_s() - up_ts) < 0.22;
+    });
+
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.01);
+        Image img(1280, 720, 3);
+        img.fill_bgr(155, 110, 40); // 全程无红球 -> red_ok=0
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{760, 360}, 0.20, 0.35, true, true, OceanSide::None, false, water_mask.view(),
+        live_fish, std::nullopt, CastStrategy::V040Adaptive, {}, {}, true, Point{640, 360});
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_TRUE(up_ts > 0.0);
+
+    int post_up_taps = 0;
+    for (const auto& ev : touch.events) {
+        if (ev.ts > up_ts && (ev.op == "click" || ev.op == "down")) {
+            ++post_up_taps;
+        }
+    }
+    EXPECT_TRUE(post_up_taps >= 1);
+}
+
 } // namespace
 
 int main() {

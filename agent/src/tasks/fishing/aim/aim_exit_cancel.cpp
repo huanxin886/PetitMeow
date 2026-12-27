@@ -69,6 +69,21 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                                      ? (0.5 * (raw_kx + raw_ky))
                                      : 1.0;
             const double k_est = std::clamp(k_avg, 0.70, 1.35);
+            const int pin_tol = static_cast<int>(std::lround(12.0 * s));
+            const bool stick_pinned_at_edge =
+                (orig_ax >= drag_x1 - pin_tol || orig_ax <= drag_x0 + pin_tol ||
+                 orig_ay >= drag_y1 - pin_tol || orig_ay <= drag_y0 + pin_tol);
+            const bool has_valid_init_bob =
+                res.initial_bobber.has_value() && res.initial_bobber->x > 0 && res.initial_bobber->y > 0;
+            const double orig_stick_r_720 =
+                std::hypot(static_cast<double>(orig_ax - cast_pt.x),
+                           static_cast<double>(orig_ay - cast_pt.y)) / s;
+            const double actual_bob_move_720 = has_valid_init_bob
+                ? (std::hypot(static_cast<double>(res.final_bobber.x - res.initial_bobber->x),
+                              static_cast<double>(res.final_bobber.y - res.initial_bobber->y)) / s)
+                : 0.0;
+            const bool stick_saturated_from_origin = is_aim_cancel_stick_saturated_from_origin(
+                stick_pinned_at_edge, has_valid_init_bob, orig_stick_r_720, actual_bob_move_720, k_est);
             auto make_clamped_pt = [&](double ux, double uy, double abs_stick_r_720,
                                        bool& out_clipped, double& out_abs_proj_720) -> Point {
                 // 基于 cast_pt 沿目标岸向给足全行程绝对拉杆半径（而非从深水端仅退小步），
@@ -143,12 +158,25 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                     }
                     if (water_again_dist > 0.0) {
                         const double bridge_mid_720 = 0.5 * (dry_dist + water_again_dist);
-                        const double delta_r = std::clamp(bridge_mid_720 / k_est, 90.0, 260.0);
-                        const double raw_tx = static_cast<double>(cur_ax) + ux * delta_r * s;
-                        const double raw_ty = static_cast<double>(cur_ay) + uy * delta_r * s;
+                        double raw_tx = 0.0;
+                        double raw_ty = 0.0;
+                        if (stick_saturated_from_origin && has_valid_init_bob) {
+                            // 摇杆已进圆盘饱和区时改以 cast_pt + (桥面目标 - initial_bobber)/k_est 定位窄堤中点，消除饱和漂移。
+                            const double bx = res.final_bobber.x + ux * bridge_mid_720 * s;
+                            const double by = res.final_bobber.y + uy * bridge_mid_720 * s;
+                            raw_tx = static_cast<double>(cast_pt.x) + (bx - static_cast<double>(res.initial_bobber->x)) / k_est;
+                            raw_ty = static_cast<double>(cast_pt.y) + (by - static_cast<double>(res.initial_bobber->y)) / k_est;
+                        } else {
+                            const double delta_r = std::clamp(bridge_mid_720 / k_est, 90.0, 260.0);
+                            raw_tx = static_cast<double>(cur_ax) + ux * delta_r * s;
+                            raw_ty = static_cast<double>(cur_ay) + uy * delta_r * s;
+                        }
                         const int tx = std::clamp(static_cast<int>(std::lround(raw_tx)), drag_x0, drag_x1);
                         const int ty = std::clamp(static_cast<int>(std::lround(raw_ty)), drag_y0, drag_y1);
-                        const double ach_delta_720 = ((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s;
+                        const double ach_delta_720 =
+                            (stick_saturated_from_origin && has_valid_init_bob)
+                                ? (bridge_mid_720 / k_est)
+                                : (((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s);
                         if (ach_delta_720 < 60.0) continue;
                         const bool bridge_clipped =
                             (std::hypot(raw_tx - static_cast<double>(tx), raw_ty - static_cast<double>(ty)) / s) > 35.0;
@@ -233,12 +261,24 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         }
                         if (far_water_again_dist > 0.0) {
                             const double bridge_mid_720 = 0.5 * (far_dry_dist + far_water_again_dist);
-                            const double delta_r = std::clamp(bridge_mid_720 / k_est, 120.0, max_stick_radius_720);
-                            const double raw_tx = static_cast<double>(cur_ax) + ux * delta_r * s;
-                            const double raw_ty = static_cast<double>(cur_ay) + uy * delta_r * s;
+                            double raw_tx = 0.0;
+                            double raw_ty = 0.0;
+                            if (stick_saturated_from_origin && has_valid_init_bob) {
+                                const double bx = res.final_bobber.x + ux * bridge_mid_720 * s;
+                                const double by = res.final_bobber.y + uy * bridge_mid_720 * s;
+                                raw_tx = static_cast<double>(cast_pt.x) + (bx - static_cast<double>(res.initial_bobber->x)) / k_est;
+                                raw_ty = static_cast<double>(cast_pt.y) + (by - static_cast<double>(res.initial_bobber->y)) / k_est;
+                            } else {
+                                const double delta_r = std::clamp(bridge_mid_720 / k_est, 120.0, max_stick_radius_720);
+                                raw_tx = static_cast<double>(cur_ax) + ux * delta_r * s;
+                                raw_ty = static_cast<double>(cur_ay) + uy * delta_r * s;
+                            }
                             const int tx = std::clamp(static_cast<int>(std::lround(raw_tx)), drag_x0, drag_x1);
                             const int ty = std::clamp(static_cast<int>(std::lround(raw_ty)), drag_y0, drag_y1);
-                            const double ach_delta_720 = ((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s;
+                            const double ach_delta_720 =
+                                (stick_saturated_from_origin && has_valid_init_bob)
+                                    ? (bridge_mid_720 / k_est)
+                                    : (((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s);
                             if (ach_delta_720 * k_est >= far_dry_dist + 15.0) {
                                 const double fscore = far_dry_dist + 25.0;
                                 if (!best_far_dry.has_value() || fscore < best_far_dry->score) {
@@ -274,19 +314,15 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             double base_ach = 0.0;
             const Point base_feet_pt = make_clamped_pt(
                 std::cos(base_ang), std::sin(base_ang), 360.0, base_clipped, base_ach);
-            // Run 127 + 顶边限幅抗饱和不变量：
-            // 当摇杆已顶死屏边限幅（如右墙 orig_ax≈drag_x1）时，浮漂早已提前饱和停驻，按 orig_ax 反推会严重偏右回落池水；
-            // 此时改用绝对不变量 cast_pt + (player_feet - initial_bobber) / k_est 精准落回脚底干堤，消除窄隔堤 fb_drag=5。
-            const int pin_tol = static_cast<int>(std::lround(12.0 * s));
-            const bool stick_pinned_at_edge =
-                (orig_ax >= drag_x1 - pin_tol || orig_ax <= drag_x0 + pin_tol ||
-                 orig_ay >= drag_y1 - pin_tol || orig_ay <= drag_y0 + pin_tol);
+            // Run 127 + 顶边/圆盘饱和抗漂移不变量：
+            // 当摇杆顶死屏边或已超出游戏蓄力圆盘物理饱和半径（r>=180px 或摇杆位移明显超出浮漂实移 >=60px）时，
+            // 按饱和 orig_ax/orig_ay 反推会把脚底点与 {0.65,1.35} 包络全部漂在深水区（R16/R17/R19 fb_drag=5）；
+            // 此时统一改用绝对不变量 cast_pt + (player_feet - initial_bobber) / k_est 精准落回脚底干堤。
             feet_anchor_x = orig_ax;
             feet_anchor_y = orig_ay;
             feet_base_ang = base_ang;
             feet_delta_r_720 = std::clamp((raw_len / s) / k_est, 45.0, max_stick_radius_720);
-            if (stick_pinned_at_edge && res.initial_bobber.has_value() &&
-                res.initial_bobber->x > 0 && res.initial_bobber->y > 0) {
+            if (stick_saturated_from_origin && has_valid_init_bob) {
                 const double init_dx = static_cast<double>(player_feet->x - res.initial_bobber->x);
                 const double init_dy = static_cast<double>(player_feet->y - res.initial_bobber->y);
                 const double init_len = std::hypot(init_dx, init_dy);
@@ -588,6 +624,32 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 drag_ok = drag_and_confirm_red(bracket_pt);
                 track_edge_fail(bracket_pt);
             }
+            // R20 L7075 / R17 L529 兜底：若 {0.65, 1.35} 仍因底缘 drag_y1 截断或进瞄缩镜左移角色脚位而偏短未触红，
+            // 仅在干岸方向具有明确横向分量（|cos_b|>=0.45）时沿纯干岸横向深拉一次（r=320px, dy=0），直达角色站立干岸。
+            if (drag_ok && !cancel_red_confirmed && !ctx.should_stop() && std::abs(cos_b) >= 0.45) {
+                const double r_135 = std::clamp(feet_delta_r_720 * 1.35, 35.0, max_stick_radius_720);
+                const double raw_135_y = static_cast<double>(feet_anchor_y) + sin_b * r_135 * s;
+                const bool vertical_clipped =
+                    raw_135_y > static_cast<double>(drag_y1) + 12.0 * s ||
+                    raw_135_y < static_cast<double>(drag_y0) - 12.0 * s;
+                if (vertical_clipped || r_135 < 290.0) {
+                    const double lateral_sign = (cos_b >= 0.0) ? 1.0 : -1.0;
+                    const double deep_r = std::min(320.0, max_stick_radius_720);
+                    const Point deep_dry_pt{
+                        std::clamp(static_cast<int>(std::lround(static_cast<double>(cast_pt.x) + lateral_sign * deep_r * s)),
+                                   drag_x0, drag_x1),
+                        std::clamp(cast_pt.y, drag_y0, drag_y1),
+                    };
+                    if (std::hypot(static_cast<double>(deep_dry_pt.x - cur_ax),
+                                   static_cast<double>(deep_dry_pt.y - cur_ay)) >= 28.0 * s &&
+                        !should_skip_redundant_right_edge_cancel_bracket(
+                            deep_dry_pt.x, drag_x1, s, right_edge_fail_count)) {
+                        ++fallback_drag_count;
+                        drag_ok = drag_and_confirm_red(deep_dry_pt);
+                        track_edge_fail(deep_dry_pt);
+                    }
+                }
+            }
         }
     }
 
@@ -640,12 +702,26 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
         const double idle_fast_poll_budget_s = idle_budget.budget_s;
         ctx.clock->sleep_s(0.06);
         Image last_after_cap;
+        int idle_after_window_streak = 0;
         for (int poll = 0; poll < idle_fast_poll_max && !ctx.should_stop(); ++poll) {
             ++polls_used;
             if (auto after_cap = ctx.frames->capture(); after_cap.ok() && !after_cap.value.empty()) {
+                const double since_up_s = ctx.clock->now_s() - up_ts;
                 if (ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
-                    idle_restored = true;
-                    break;
+                    const bool past_guard =
+                        !dynamic_dry_shore_cancel || red_knob_no_cast || cancel_red_confirmed ||
+                        since_up_s >= kAimCancelUnconfirmedRedIdleMinS;
+                    if (past_guard) {
+                        ++idle_after_window_streak;
+                    }
+                    if (should_accept_cancel_idle_frame(
+                            dynamic_dry_shore_cancel, red_knob_no_cast, cancel_red_confirmed,
+                            since_up_s, idle_after_window_streak)) {
+                        idle_restored = true;
+                        break;
+                    }
+                } else {
+                    idle_after_window_streak = 0;
                 }
                 last_after_cap = std::move(after_cap.value);
             }

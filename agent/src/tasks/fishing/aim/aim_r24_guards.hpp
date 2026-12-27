@@ -997,4 +997,52 @@ inline constexpr double kVerifyRelocFastJumpMinDist720 = 115.0;
            std::isfinite(signed_dy_720) && signed_dy_720 <= max_dy_720;
 }
 
+// 干岸取消摇杆饱和判定（Shift Left 纯函数，R16 L21197 / R17 L550 / R19 L12086 实证）：
+// 游戏蓄力摇杆圆盘物理半径约 156px@720p；直达首跳常把触点推到 270–395px 且未顶死屏幕四边，
+// 此时 orig_ax/orig_ay 已累积 140–220px 饱和死区误差，若仍以 orig_ax/orig_ay 反推脚底或窄堤落点，
+// 所有取消点与 {0.65, 1.35} 包络都会滞留在深水区引发 fb_drag=5 red_ok=0 意外抛竿；
+// 触发任一饱和判据时必须切换为以 cast_pt 与 initial_bobber 为原点的绝对不变量。
+inline constexpr double kAimCancelStickSaturatedRadius720 = 180.0;
+inline constexpr double kAimCancelStickBobberDrift720 = 60.0;
+
+[[nodiscard]] inline bool is_aim_cancel_stick_saturated_from_origin(
+    bool stick_pinned_at_edge,
+    bool has_valid_init_bob,
+    double orig_stick_r_720,
+    double actual_bob_move_720,
+    double k_est) noexcept {
+    if (stick_pinned_at_edge) {
+        return true;
+    }
+    if (!has_valid_init_bob) {
+        return false;
+    }
+    if (!std::isfinite(orig_stick_r_720) || !std::isfinite(actual_bob_move_720) || !std::isfinite(k_est)) {
+        return false;
+    }
+    return orig_stick_r_720 >= kAimCancelStickSaturatedRadius720 ||
+           (orig_stick_r_720 * k_est - actual_bob_move_720) >= kAimCancelStickBobberDrift720;
+}
+
+// 干岸取消抬指后空闲帧采信门控（Shift Left 纯函数，R20 L7075 实证）：
+// - 已确认红球取消（cancel_red_confirmed）或起手红球原地取消（red_knob_no_cast）或非动态干岸取消：
+//   首帧 is_idle_hud() 即刻采信（零额外延迟）；
+// - 未确认红球就抬指（!cancel_red_confirmed，极高概率意外抛竿入水）：
+//   在抬指后 0.35s 抛竿挥杆过渡窗内严禁采信单帧瞬时 is_idle_hud()，须在 >=0.35s 后连续 2 帧确认空闲，
+//   杜绝把刚抛入水中的鱼线误判为 idle=1 遗留在水中锁死后续巡逻。
+inline constexpr double kAimCancelUnconfirmedRedIdleMinS = 0.35;
+
+[[nodiscard]] inline bool should_accept_cancel_idle_frame(
+    bool dynamic_dry_shore_cancel,
+    bool red_knob_no_cast,
+    bool cancel_red_confirmed,
+    double elapsed_since_up_s,
+    int consecutive_idle_after_window) noexcept {
+    if (!dynamic_dry_shore_cancel || red_knob_no_cast || cancel_red_confirmed) {
+        return consecutive_idle_after_window >= 1;
+    }
+    return elapsed_since_up_s >= kAimCancelUnconfirmedRedIdleMinS &&
+           consecutive_idle_after_window >= 2;
+}
+
 } // namespace petit
