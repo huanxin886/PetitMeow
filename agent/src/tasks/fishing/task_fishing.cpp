@@ -187,6 +187,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             fishing_core::AsyncCatchJob job{};
             job.rr = std::move(rr);
             job.settle_opts = sopts;
+            job.harvest_catalog = detail::resolve_fishing_harvest_catalog(ctx.resolver);
             job.mapper = *ctx.mapper;
             job.ocr_catch_name = cfg.ocr_catch_name;
             job.radiant_cfg = cfg.radiant_screenshot;

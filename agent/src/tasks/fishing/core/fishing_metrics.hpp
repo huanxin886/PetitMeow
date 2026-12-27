@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,6 +16,7 @@
 #include "../../task_internal.hpp"
 
 namespace petit {
+class HarvestCatalog;
 struct PierObstacleState;
 struct CoastalSceneSegment;
 } // namespace petit
@@ -120,7 +122,12 @@ struct SettleReelOptions {
     double post_wait_poll_s = 0.15;
     double deadline_s = 1e18;
     std::function<bool()> can_continue;
+    // 可选只读物种目录（nullptr 时按需从 ctx.resolver 懒加载进程缓存，用于拒绝非水生/昆虫误采）。
+    const HarvestCatalog* harvest_catalog = nullptr;
 };
+
+// 按 ResourceResolver 解析并缓存进程级只读 HarvestCatalog（首次加载后 O(1) 复用，线程安全）。
+std::shared_ptr<const HarvestCatalog> resolve_fishing_harvest_catalog(const ResourceResolver* resolver);
 
 struct SettleReelResult {
     SettledReelOutcome outcome = SettledReelOutcome::Escaped;

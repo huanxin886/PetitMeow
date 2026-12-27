@@ -120,6 +120,9 @@ private:
             wctx.mapper = &job.mapper;
             wctx.log = log_copy;
             wctx.debug_root = debug_root;
+            if (job.settle_opts.harvest_catalog == nullptr && job.harvest_catalog != nullptr) {
+                job.settle_opts.harvest_catalog = job.harvest_catalog.get();
+            }
 
             const detail::SettleReelResult settled =
                 detail::settle_reel_outcome_offline_ocr(wctx, job.rr, job.settle_opts);

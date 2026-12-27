@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -12,6 +13,7 @@ namespace petit::fishing_core {
 struct AsyncCatchJob {
     ReelResult rr{};
     detail::SettleReelOptions settle_opts{};
+    std::shared_ptr<const HarvestCatalog> harvest_catalog;
     CoordMapper mapper{1280, 720};
     bool ocr_catch_name = true;
     RadiantScreenshotConfig radiant_cfg{};

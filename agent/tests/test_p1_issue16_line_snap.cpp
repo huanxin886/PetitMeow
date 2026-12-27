@@ -12,12 +12,14 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/food_vision.hpp"
+#include "petit/harvest_catalog.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/pond.hpp"
+#include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
@@ -1933,6 +1935,282 @@ PETIT_TEST(RadiantScreenshotNormalFishEarlyExitsAndAsyncCatchSettlerDrainsCleanl
         EXPECT_EQ(res.harvest_counts.count("罗非鱼"), 1u);
         EXPECT_EQ(res.harvest_counts.at("罗非鱼"), 1);
         EXPECT_EQ(settler.pending_count(), 0u);
+    }
+}
+
+// 15. 左下角同岛联机玩家捕获播报与非水生物种防护回归：
+//     - wide_roi 底边严格不向下越过 catch_toast.bottom()，避免侵入左下角联机播报区；
+//     - 无“好友/钓到”前缀的联机双行（六星步甲 + 昵称 / 双带狐狸鱼 + 低置信度灰色昵称）均拦截且不触发视觉吐司兜底；
+//     - 孤立非水生/昆虫（六星步甲、盘鲍）由图鉴物种类别直接拒收；
+//     - 混合叠层救回本人鱼获；正常单行/双行（尺寸/重量/星级/新图鉴/焕彩）与新图鉴对话 100% 正常放行。
+PETIT_TEST(MultiplayerBroadcastAndNonFishCatalogGuard) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Rect primary = mapper.roi("catch_toast"); // (55, 380, 220, 68) -> bottom = 448
+
+    petit::HarvestCatalog cat;
+    const auto load_res = cat.load_from_json(R"({
+        "species": [
+            {"id":"41288","kind":"fish","name":"双带狐狸鱼","rarity":"purple"},
+            {"id":"41002","kind":"fish","name":"虹鳟鱼","rarity":"normal"},
+            {"id":"41099","kind":"fish","name":"红月雷龙","rarity":"gold"},
+            {"id":"41299","kind":"fish","name":"巨型黄貂鱼","name_tw":"巨型黃貂魚","rarity":"gold"},
+            {"id":"44084","kind":"insect","name":"六星步甲","rarity":"normal"},
+            {"id":"42010","kind":"shore","name":"盘鲍","rarity":"normal"}
+        ]
+    })");
+    EXPECT_TRUE(load_res.ok());
+
+    auto make_toast_rr = [&]() {
+        petit::ReelResult rr{};
+        rr.outcome = petit::ReelOutcome::Caught;
+        rr.saw_toast_visual_pop_in = true;
+        rr.end_frame = make_base_frame(1280, 720, true);
+        const petit::Rect tcrop = petit::catch_toast_capture_roi(primary, 1280, 720);
+        rr.catch_toast_frames.push_back({rr.end_frame.crop(tcrop), tcrop});
+        return rr;
+    };
+
+    // 15a. wide_roi 底边严格对齐 primary_roi.bottom()，位于其下方的联机播报（y=452..474）绝不被扫到。
+    {
+        Issue16Clock clk;
+        int max_scanned_bottom = 0;
+        Issue16Ocr ocr([&](const petit::ImageView& view, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            // 若在 full frame 上扫，直接检验全帧 roi.bottom()；若在 tcrop 上扫，换算回全帧坐标。
+            const petit::Rect tcrop = petit::catch_toast_capture_roi(primary, 1280, 720);
+            const int full_bottom = (view.width() == 1280) ? roi.bottom() : (tcrop.y + roi.bottom());
+            if (roi.w < 500) {
+                max_scanned_bottom = std::max(max_scanned_bottom, full_bottom);
+            }
+            if (full_bottom >= 460) {
+                return {{"双带狐狸鱼", {roi.x + 16, roi.bottom() - 22, 110, 20}, 0.96}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        const petit::ReelResult rr = make_toast_rr();
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = true;
+        sopts.max_post_wait_s = 0.0;
+        sopts.harvest_catalog = &cat;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
+        EXPECT_TRUE(max_scanned_bottom <= primary.bottom());
+    }
+
+    // 15b. 同岛联机双行播报（六星步甲 + 玩家昵称、双带狐狸鱼 + 含“星”字灰色低分玩家昵称）在 strict 与非 strict 下均拦截。
+    for (bool strict_pond : {true, false}) {
+        struct Case {
+            const char* main_text;
+            const char* nick_text;
+            double nick_score;
+        };
+        const Case cases[] = {
+            {"六星步甲", "小熊饼干", 0.86},
+            {"双带狐狸鱼", "星海小橘", 0.42},
+            {"双带狐狸鱼 x1", "Alice", 0.48},
+        };
+        for (const auto& c : cases) {
+            Issue16Clock clk;
+            Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi.w >= 600) return {};
+                return {
+                    {c.main_text, {roi.x + 18, roi.y + 10, 118, 22}, 0.96},
+                    {c.nick_text, {roi.x + 20, roi.y + 35, 78, 15}, c.nick_score},
+                };
+            });
+            petit::TaskContext ctx{};
+            ctx.clock = &clk;
+            ctx.mapper = &mapper;
+            ctx.ocr = &ocr;
+
+            const petit::ReelResult rr = make_toast_rr();
+            petit::detail::SettleReelOptions sopts{};
+            sopts.ocr_catch_name = true;
+            sopts.strict_pond_result = strict_pond;
+            sopts.allow_visual_toast_fallback = true;
+            sopts.max_post_wait_s = 0.0;
+            sopts.harvest_catalog = &cat;
+            const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+            EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
+            EXPECT_FALSE(settled.fish_name.has_value());
+            EXPECT_FALSE(settled.confirmed_by_visual_toast);
+        }
+    }
+
+    // 15c. 孤立昆虫/赶海物种（无昵称检出，如仅扫出「六星步甲」或「盘鲍」）由图鉴物种分类直接拒收。
+    for (bool strict_pond : {true, false}) {
+        for (const char* non_fish : {"六星步甲", "盘鲍"}) {
+            Issue16Clock clk;
+            Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi.w >= 600) return {};
+                return {{non_fish, {roi.x + 18, roi.y + 12, 100, 22}, 0.97}};
+            });
+            petit::TaskContext ctx{};
+            ctx.clock = &clk;
+            ctx.mapper = &mapper;
+            ctx.ocr = &ocr;
+
+            const petit::ReelResult rr = make_toast_rr();
+            petit::detail::SettleReelOptions sopts{};
+            sopts.ocr_catch_name = true;
+            sopts.strict_pond_result = strict_pond;
+            sopts.allow_visual_toast_fallback = true;
+            sopts.max_post_wait_s = 0.0;
+            sopts.harvest_catalog = &cat;
+            const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+            EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
+            EXPECT_FALSE(settled.fish_name.has_value());
+        }
+    }
+
+    // 15d. 混合叠层：下槽联机播报（双带狐狸鱼 + 昵称）与上槽玩家真实鱼获（虹鳟鱼）同现时，剔除联机槽并救回本人鱼获。
+    {
+        Issue16Clock clk;
+        Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.w >= 600) return {};
+            if (roi.h < 100) {
+                // primary_roi 内只有联机播报
+                return {
+                    {"双带狐狸鱼", {roi.x + 18, roi.y + 10, 110, 22}, 0.96},
+                    {"星海小橘", {roi.x + 20, roi.y + 35, 76, 15}, 0.45},
+                };
+            }
+            // wide_roi 同时覆盖上槽本人鱼获与下槽联机播报
+            return {
+                {"虹鳟鱼", {roi.x + 18, roi.y + 18, 86, 22}, 0.97},
+                {"双带狐狸鱼", {roi.x + 18, roi.y + 78, 110, 22}, 0.96},
+                {"星海小橘", {roi.x + 20, roi.y + 103, 76, 15}, 0.45},
+            };
+        });
+        petit::TaskContext ctx{};
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        const petit::ReelResult rr = make_toast_rr();
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = true;
+        sopts.max_post_wait_s = 0.0;
+        sopts.harvest_catalog = &cat;
+        const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+        EXPECT_EQ(settled.fish_name.value_or(""), std::string("虹鳟鱼"));
+    }
+
+    // 15e. 合法玩家鱼获吐司 100% 放行：单行真鱼、未入库新鱼种、双行（尺寸/重量/星级/新图鉴/焕彩，正序与逆序）。
+    for (bool strict_pond : {true, false}) {
+        struct ValidCase {
+            const char* line1;
+            const char* line2; // nullptr 表示单行
+            const char* expect_name;
+            bool expect_radiant;
+        };
+        const ValidCase valid_cases[] = {
+            {"双带狐狸鱼", nullptr, "双带狐狸鱼", false},
+            {"星海新斑鱼", nullptr, "星海新斑鱼", false},
+            {"双带狐狸鱼", "32.5cm", "双带狐狸鱼", false},
+            {"双带狐狸鱼", "1.8kg", "双带狐狸鱼", false},
+            {"双带狐狸鱼", "3星", "双带狐狸鱼", false},
+            {"双带狐狸鱼", "新图鉴", "双带狐狸鱼", false},
+            {"红月雷龙", "【焕彩】", "红月雷龙", true},
+            {"【焕彩】", "红月雷龙", "红月雷龙", true},
+            {"【焕彩】红月雷龙", nullptr, "红月雷龙", true},
+            {"巨型黃貂魚", nullptr, "巨型黄貂鱼", false},
+        };
+        for (const auto& vc : valid_cases) {
+            Issue16Clock clk;
+            Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi.w >= 600) return {};
+                std::vector<petit::OcrHit> out;
+                out.push_back({vc.line1, {roi.x + 18, roi.y + 10, 118, 22}, 0.96});
+                if (vc.line2 != nullptr) {
+                    out.push_back({vc.line2, {roi.x + 20, roi.y + 35, 86, 16}, 0.92});
+                }
+                return out;
+            });
+            petit::TaskContext ctx{};
+            ctx.clock = &clk;
+            ctx.mapper = &mapper;
+            ctx.ocr = &ocr;
+
+            const petit::ReelResult rr = make_toast_rr();
+            petit::detail::SettleReelOptions sopts{};
+            sopts.ocr_catch_name = true;
+            sopts.radiant_screenshot = vc.expect_radiant;
+            sopts.strict_pond_result = strict_pond;
+            sopts.max_post_wait_s = 0.0;
+            sopts.harvest_catalog = &cat;
+            const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+            EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Caught);
+            EXPECT_EQ(settled.fish_name.value_or(""), std::string(vc.expect_name));
+            EXPECT_EQ(settled.is_radiant, vc.expect_radiant);
+        }
+    }
+
+    // 15f. 复合主行联机播报（【焕彩】红月雷龙 / 巨型黃貂魚 + 昵称）与混合叠层复合焕彩防误判回归。
+    for (bool strict_pond : {true, false}) {
+        const std::pair<const char*, const char*> composite_friend_cases[] = {
+            {"【焕彩】红月雷龙", "星海小橘"},
+            {"新图鉴 虹鳟鱼", "路人甲"},
+            {"巨型黃貂魚", "路人甲"},
+            {"【焕彩】六星步甲", "路人甲"},
+        };
+        for (const auto& fc : composite_friend_cases) {
+            Issue16Clock clk;
+            Issue16Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi.w >= 600) return {};
+                return {
+                    {fc.first, {roi.x + 18, roi.y + 10, 128, 22}, 0.96},
+                    {fc.second, {roi.x + 20, roi.y + 35, 76, 15}, 0.45},
+                };
+            });
+            petit::TaskContext ctx{};
+            ctx.clock = &clk;
+            ctx.mapper = &mapper;
+            ctx.ocr = &ocr;
+
+            const petit::ReelResult rr = make_toast_rr();
+            petit::detail::SettleReelOptions sopts{};
+            sopts.ocr_catch_name = true;
+            sopts.radiant_screenshot = true;
+            sopts.strict_pond_result = strict_pond;
+            sopts.max_post_wait_s = 0.0;
+            sopts.harvest_catalog = &cat;
+            const auto settled = petit::detail::settle_reel_outcome(ctx, rr, sopts);
+            EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
+            EXPECT_FALSE(settled.fish_name.has_value());
+            EXPECT_FALSE(settled.is_radiant);
+        }
+    }
+
+    // 15g. 离线结算路径（AsyncCatchSettler / settle_reel_outcome_offline_ocr）同步校验图鉴拒收昆虫、放行真鱼。
+    {
+        Issue16Ocr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.w >= 600) return {};
+            return {
+                {"六星步甲", {roi.x + 18, roi.y + 10, 92, 22}, 0.97},
+                {"路人甲", {roi.x + 20, roi.y + 35, 62, 15}, 0.55},
+            };
+        });
+        petit::TaskContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        const petit::ReelResult rr = make_toast_rr();
+        petit::detail::SettleReelOptions sopts{};
+        sopts.ocr_catch_name = true;
+        sopts.strict_pond_result = true;
+        sopts.allow_visual_toast_fallback = true;
+        sopts.harvest_catalog = &cat;
+        const auto settled = petit::detail::settle_reel_outcome_offline_ocr(ctx, rr, sopts);
+        EXPECT_EQ(settled.outcome, petit::detail::SettledReelOutcome::Escaped);
+        EXPECT_FALSE(settled.fish_name.has_value());
     }
 }
 
