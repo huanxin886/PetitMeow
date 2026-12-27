@@ -397,7 +397,10 @@ FishAttemptResult attempt_fish_with_stamina_retry(
                 (ar.final_bobber.x > 0 || ar.final_bobber.y > 0) ? std::optional<Point>(ar.final_bobber) : std::nullopt;
             const fishing_core::CastReelOutcome co =
                 fishing_core::run_one_bite_and_reel(ctx, cfg, illum, res, last_call_check_t, &stamina_frame, deadline_s,
-                                      b_hint, session_stats, target.is_gold);
+                                      b_hint, session_stats, target.is_gold,
+                                      /*strict_pond_result=*/false, /*already_bitten=*/false,
+                                      /*allow_visual_toast_fallback=*/false, /*max_post_wait_s=*/1.20,
+                                      /*fast_bite=*/true);
             if (co == fishing_core::CastReelOutcome::Caught) {
                 fishing_timing.finish(RouteResult::Ok);
                 return FishAttemptResult::Caught;

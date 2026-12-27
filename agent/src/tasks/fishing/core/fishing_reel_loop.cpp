@@ -123,9 +123,11 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     ? static_cast<int>(std::lround(100.0 * reel_hold_frames /
                                                    static_cast<double>(reel_hold_frames + reel_release_frames)))
                     : 100;
-            PETIT_DBG_LOG(
-                ctx,
-                "[TELEM][REEL] algo=" + std::string(active_fishing_algo()) +
+            const std::string_view algo_tag = active_fishing_algo();
+            const bool emit_coastal_summary = (algo_tag == "coastal");
+            if (emit_coastal_summary || ::petit::common::is_debug_log_enabled()) {
+                const std::string telem_line =
+                    "[TELEM][REEL] algo=" + std::string(algo_tag) +
                     " outcome=" + std::string(reel_outcome_str(res.outcome)) +
                     " total_ms=" + std::to_string(static_cast<int>(std::lround(total_ms))) +
                     " cap_ms=" + std::to_string(static_cast<int>(std::lround(reel_cap_ms_sum))) +
@@ -141,7 +143,16 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     " taps=" + std::to_string(res.pulse_taps) +
                     " mode_ms=" + std::to_string(mode_switch_ms) +
                     " w_max=" + std::to_string(static_cast<int>(std::lround(max_ml_wheel_prob * 100.0f))) +
-                    " y_max=" + std::to_string(static_cast<int>(std::lround(max_ml_yellow_prob * 100.0f))));
+                    " y_max=" + std::to_string(static_cast<int>(std::lround(max_ml_yellow_prob * 100.0f))) +
+                    " pop_in=" + std::to_string(res.saw_toast_visual_pop_in ? 1 : 0) +
+                    " near_red=" + std::to_string(res.ended_near_red_tension ? 1 : 0) +
+                    " toast_n=" + std::to_string(res.catch_toast_frames.size());
+                if (emit_coastal_summary) {
+                    detail::emit_info(ctx, telem_line);
+                } else {
+                    detail::emit_debug(ctx, telem_line);
+                }
+            }
         },
         [&ctx](std::string_view err) {
             ctx.emit_log(std::string("[warn] ReelTelemGuard 退出日志异常: ") + std::string(err));

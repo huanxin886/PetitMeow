@@ -266,16 +266,16 @@ bool has_center_toast_pill(const ImageView& fv, const CoordMapper& mapper) noexc
     if (r.w < 24 || r.h < 12) return false;
 
     const double s = std::max(0.25, mapper.scale());
-    // 720p 下 2px 采样步长（<0.05ms），避免 4px 跳采漏掉细笔画中英文提示。
+    // 720p 下 2px 采样步长（<0.04ms），按“连续深炭+内部白字胶囊段 + 左右深炭收边 + 连续多行对齐”几何约束，
+    // 精准放行中心提示胶囊（含 2px 细笔画）并彻底屏蔽海边暗礁/松树影+浪花/雪地导致的每秒误 OCR。
     const int step = std::max(1, static_cast<int>(std::lround(2.0 * s)));
     const int ch = fv.channels();
-    const int min_span_px = std::max(24, static_cast<int>(std::lround(80.0 * s)));
-    const int row_total = (r.w + step - 1) / step;
-    const int min_row_dark = std::max(12, row_total / 10);
+    const int min_span_px = std::max(24, static_cast<int>(std::lround(100.0 * s)));
+    const int edge_align_tol_px = std::max(8, static_cast<int>(std::lround(28.0 * s)));
 
     auto is_dark_pill_px = [](int b, int g, int rv) noexcept {
-        return b < 135 && g < 135 && rv < 135 &&
-               std::abs(rv - b) <= 40 && std::abs(rv - g) <= 34;
+        return b < 115 && g < 115 && rv < 115 &&
+               std::abs(rv - b) <= 26 && std::abs(rv - g) <= 22 && std::abs(g - b) <= 26;
     };
     auto is_white_text_px = [](int b, int g, int rv) noexcept {
         const int mx = std::max({b, g, rv});
@@ -283,43 +283,104 @@ bool has_center_toast_pill(const ImageView& fv, const CoordMapper& mapper) noexc
         return mx >= 190 && (mx - mn) * 255 <= mx * 75;
     };
 
-    int pill_rows = 0;
-    int total_white_in_dark = 0;
+    int streak_rows = 0;
+    int gap_rows = 0;
+    int prev_x0 = -1;
+    int prev_x1 = -1;
+
     for (int y = r.y; y < r.bottom(); y += step) {
         const std::uint8_t* row = fv.row(y);
-        int row_dark = 0;
-        int row_white = 0;
-        int min_dark_x = r.right();
-        int max_dark_x = r.x - 1;
+        bool row_hit = false;
+        int best_x0 = -1;
+        int best_x1 = -1;
+        int best_span = 0;
+
+        int seg_x0 = -1;
+        int seg_last_valid_x = -1;
+        int seg_dark = 0;
+        int seg_white = 0;
+        int seg_lead_dark = 0;
+        int seg_tail_dark = 0;
+        bool seg_saw_white = false;
+        int other_gap = 0;
+
+        auto flush_seg = [&]() {
+            if (seg_x0 >= 0 && seg_last_valid_x >= seg_x0) {
+                const int span_px = seg_last_valid_x - seg_x0;
+                const int seg_total = seg_dark + seg_white;
+                if (span_px >= min_span_px &&
+                    seg_lead_dark >= 2 && seg_tail_dark >= 2 &&
+                    seg_dark >= 20 && seg_white >= 2 &&
+                    seg_dark * 100 >= seg_total * 42 &&
+                    seg_white * 100 <= seg_total * 58 &&
+                    span_px > best_span) {
+                    row_hit = true;
+                    best_span = span_px;
+                    best_x0 = seg_x0;
+                    best_x1 = seg_last_valid_x;
+                }
+            }
+            seg_x0 = -1;
+            seg_last_valid_x = -1;
+            seg_dark = 0;
+            seg_white = 0;
+            seg_lead_dark = 0;
+            seg_tail_dark = 0;
+            seg_saw_white = false;
+            other_gap = 0;
+        };
+
         for (int x = r.x; x < r.right(); x += step) {
             const std::uint8_t* p = row + x * ch;
             const int b = p[0], g = p[1], rv = p[2];
-            if (is_dark_pill_px(b, g, rv)) {
-                ++row_dark;
-                if (x < min_dark_x) min_dark_x = x;
-                if (x > max_dark_x) max_dark_x = x;
-            } else if (is_white_text_px(b, g, rv)) {
-                ++row_white;
+            const bool dk = is_dark_pill_px(b, g, rv);
+            const bool wh = !dk && is_white_text_px(b, g, rv);
+            if (dk || wh) {
+                if (seg_x0 < 0) {
+                    if (!dk) continue; // 胶囊左边缘必须以深炭像素起笔。
+                    seg_x0 = x;
+                }
+                seg_last_valid_x = x;
+                other_gap = 0;
+                if (dk) {
+                    ++seg_dark;
+                    if (!seg_saw_white) ++seg_lead_dark;
+                    ++seg_tail_dark;
+                } else {
+                    ++seg_white;
+                    seg_saw_white = true;
+                    seg_tail_dark = 0;
+                }
+            } else if (seg_x0 >= 0) {
+                if (++other_gap > 1) {
+                    flush_seg();
+                }
             }
         }
-        if (row_dark < min_row_dark || row_white < 2 || (max_dark_x - min_dark_x) < min_span_px) {
-            continue;
-        }
-        // 只要求亮白文字像素落在同一行深色横条左右边界之内，过滤“左暗树右亮天”伪命中。
-        int white_in_dark = 0;
-        for (int x = min_dark_x + step; x < max_dark_x; x += step) {
-            const std::uint8_t* p = row + x * ch;
-            if (is_white_text_px(p[0], p[1], p[2])) {
-                ++white_in_dark;
+        flush_seg();
+
+        if (row_hit) {
+            if (streak_rows == 0 ||
+                (std::abs(best_x0 - prev_x0) <= edge_align_tol_px &&
+                 std::abs(best_x1 - prev_x1) <= edge_align_tol_px)) {
+                ++streak_rows;
+            } else {
+                streak_rows = 1;
             }
-        }
-        if (white_in_dark >= 2) {
-            ++pill_rows;
-            total_white_in_dark += white_in_dark;
-            if (pill_rows >= 2) return true;
+            prev_x0 = best_x0;
+            prev_x1 = best_x1;
+            gap_rows = 0;
+            if (streak_rows >= 4) return true;
+        } else if (streak_rows > 0) {
+            if (++gap_rows > 1) {
+                streak_rows = 0;
+                gap_rows = 0;
+                prev_x0 = -1;
+                prev_x1 = -1;
+            }
         }
     }
-    return total_white_in_dark >= 6;
+    return false;
 }
 
 std::vector<std::string> ocr_center_toast_cached(TaskContext& ctx, const ImageView& fv) {
