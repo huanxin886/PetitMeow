@@ -464,9 +464,9 @@ void test_full_live_construction_and_idempotent_resume() {
     CHECK(plan.stamp_3x3_count == 2u);
     CHECK(plan.stamp_1x1_count == 3u);
 
-    // 锚点对齐首个 stamp 中心 (401, 201) -> 屏幕 (590, 270) = 格 (0, 0)；
-    // 因此 (402, 199) 相对锚点偏移 (+1, -2) -> 屏幕列 +1, 行 +2（gz 越小屏幕越靠下）
-    env.blocked_screen_cells.insert({1, 2});
+    // 锚点统一为全蓝图包围盒几何中心：gx in [400..405] -> 402, gz in [199..202] -> 200 -> 屏幕 (590, 270) = 格 (0, 0)；
+    // 因此 (402, 199) 相对锚点偏移 (0, -1) -> 屏幕列 0, 行 +1（gz 越小屏幕越靠下）
+    env.blocked_screen_cells.insert({0, 1});
 
     bp::BlueprintBuildResult b0{};
     b0.pack_id = "test_road_art";
@@ -596,6 +596,81 @@ void test_delayed_world_entry_animation_and_pave() {
     CHECK(env.in_road_mode);
 }
 
+void test_material_replace_keeps_identical_anchor_and_same_material_noop() {
+    ScopedTempDir tmp("replace_anchor");
+    FakeMobileRoadEnv env;
+    DummyClock clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    // Revision 1: 3x3 复古街区路 (400..402, 198..200) + 3x1 原始沙土路 (403, 198..200)
+    // 注意：tile-01-raw-sand 字典序早于 tile-21-retro-street，因此首段是右侧 3x1；
+    // 修复后包围盒几何中心锚点应恒为 (401, 199)，不随材质排序漂移！
+    std::vector<bp::RoadCellPlanItem> rev1_items;
+    for (int gx = 400; gx <= 402; ++gx) {
+        for (int gz = 198; gz <= 200; ++gz) {
+            rev1_items.push_back({{gx, gz}, 1, "tile-21-retro-street", "terracotta", "", "r3"});
+        }
+    }
+    for (int gz = 198; gz <= 200; ++gz) {
+        rev1_items.push_back({{403, gz}, 1, "tile-01-raw-sand", "sand", "", "r1"});
+    }
+
+    bp::BlueprintBuildResult b1{};
+    b1.pack_id = "replace_invariance";
+    b1.blueprint_id = "replace_invariance";
+    b1.revision = 1;
+    b1.road_plan = bp::compile_road_build_plan(rev1_items);
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 5;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r1 = bp::run_blueprint_live_construction(ctx, cfg, b1);
+    CHECK(r1.ok);
+    CHECK(r1.verified_cells == 12u);
+    CHECK(r1.blocked_cells == 0u);
+    CHECK(env.paved_cells.size() == 12u);
+    CHECK(r1.calibration.anchor_cell.gx == 401 && r1.calibration.anchor_cell.gz == 199);
+
+    std::set<std::pair<int, int>> rev1_coords;
+    for (const auto& kv : env.paved_cells) rev1_coords.insert(kv.first);
+
+    // Revision 2: 一键将 复古街区路 -> 原始沙土路（现在 12 格全为原始沙土路，3x3 变为首段；
+    // 右侧 3x1 原先已是原始沙土路，同时验证「原点零漂移」与「同材质幂等覆铺不误报 BLOCKED」）
+    std::vector<bp::RoadCellPlanItem> rev2_items = rev1_items;
+    for (auto& it : rev2_items) {
+        it.material_id = "tile-01-raw-sand";
+        it.color_id = "sand";
+    }
+    bp::BlueprintBuildResult b2 = b1;
+    b2.revision = 2;
+    b2.road_plan = bp::compile_road_build_plan(rev2_items);
+    env.cursor = {-1, -1};
+
+    const auto r2 = bp::run_blueprint_live_construction(ctx, cfg, b2);
+    CHECK(r2.ok);
+    CHECK(r2.verified_cells == 12u);
+    CHECK(r2.blocked_cells == 0u);
+    CHECK(r2.calibration.anchor_cell.gx == 401 && r2.calibration.anchor_cell.gz == 199);
+    CHECK(env.paved_cells.size() == 12u); // 严禁多出任何 1 格偏移残砖！
+
+    std::set<std::pair<int, int>> rev2_coords;
+    for (const auto& kv : env.paved_cells) {
+        rev2_coords.insert(kv.first);
+        CHECK(kv.second == "原始沙土路"); // 12 格全部完整切换为原始沙土路
+    }
+    CHECK(rev1_coords == rev2_coords);
+}
+
 } // namespace
 
 int main() {
@@ -603,6 +678,7 @@ int main() {
     test_full_live_construction_and_idempotent_resume();
     test_unready_screen_blocks_zero_pave();
     test_delayed_world_entry_animation_and_pave();
+    test_material_replace_keeps_identical_anchor_and_same_material_noop();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;

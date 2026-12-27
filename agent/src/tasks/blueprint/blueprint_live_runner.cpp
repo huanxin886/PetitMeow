@@ -334,8 +334,27 @@ public:
         }
 
         // 6. 视口单格步距与原点标定（绿框包围盒 + flower_grid_near 交叉核验）。
-        WorldCell first_cell = plan.runs.front().stamps.front().center;
-        if (!calibrate_viewport(first_cell, res)) {
+        // 严禁锚定到 plan.runs.front()（该首段会随材质字典序与 3x3 合并结果跳变，导致替换材质重铺时整图错位！）；
+        // 统一锚定到全部计划格网包围盒的几何中心，保证跨材质/跨版本 100% 原点不变且最大化初始视口覆盖率。
+        int min_gx = std::numeric_limits<int>::max();
+        int max_gx = std::numeric_limits<int>::min();
+        int min_gz = std::numeric_limits<int>::max();
+        int max_gz = std::numeric_limits<int>::min();
+        for (const auto& run_item : plan.runs) {
+            for (const auto& st : run_item.stamps) {
+                for (const auto& wc : st.covered_cells) {
+                    min_gx = std::min(min_gx, wc.gx);
+                    max_gx = std::max(max_gx, wc.gx);
+                    min_gz = std::min(min_gz, wc.gz);
+                    max_gz = std::max(max_gz, wc.gz);
+                }
+            }
+        }
+        const WorldCell anchor_cell{
+            static_cast<int>(std::floor((static_cast<double>(min_gx) + static_cast<double>(max_gx)) * 0.5)),
+            static_cast<int>(std::floor((static_cast<double>(min_gz) + static_cast<double>(max_gz)) * 0.5)),
+        };
+        if (!calibrate_viewport(anchor_cell, res)) {
             res.stop_code = "viewport_calibration_failed";
             res.message = "未能标定移动端地面网格尺寸（请确保处于开阔可铺地面上方），已安全拦截落砖";
             return res;
@@ -1028,11 +1047,33 @@ private:
         const int half_w = std::max(12, static_cast<int>(std::lround(calib_.cell_w_px * 0.45 * brush_size)));
         const int half_h = std::max(10, static_cast<int>(std::lround(calib_.cell_h_px * 0.45 * brush_size)));
         const Rect footprint{commit_pt.x - half_w, commit_pt.y - half_h, half_w * 2, half_h * 2};
-        const double mad = compute_patch_mad(before->view(), after->view(), footprint);
-        const bool save_now_lit = is_right_action_button_lit(after->view(), ui_.save_btn, ui_.right_btn_radius);
-        const bool undo_now_lit = is_right_action_button_lit(after->view(), ui_.undo_btn, ui_.right_btn_radius);
+        double mad = compute_patch_mad(before->view(), after->view(), footprint);
+        bool save_now_lit = is_right_action_button_lit(after->view(), ui_.save_btn, ui_.right_btn_radius);
+        bool undo_now_lit = is_right_action_button_lit(after->view(), ui_.undo_btn, ui_.right_btn_radius);
 
-        return mad >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit));
+        if (mad >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit))) {
+            return true;
+        }
+        // 无障碍绿框确认但像素未变：先补点 1 次防吞触控；若补点后仍无地面变化但绿框移开有显著帧差（输入链路正常），
+        // 说明该格原本已是完全相同的目标材质（同材质幂等覆铺），避免误判为 BLOCKED。
+        if (probe.found) {
+            if (!tap_ref(commit_pt, 0.25)) return false;
+            if (!tap_ref(commit_pt, 0.28)) return false;
+            (void)tap_ref(ui_.neutral_park_pt, 0.22);
+            auto retry_after = capture_norm();
+            if (!retry_after) return false;
+            mad = compute_patch_mad(before->view(), retry_after->view(), footprint);
+            save_now_lit = is_right_action_button_lit(retry_after->view(), ui_.save_btn, ui_.right_btn_radius);
+            undo_now_lit = is_right_action_button_lit(retry_after->view(), ui_.undo_btn, ui_.right_btn_radius);
+            if (mad >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit))) {
+                return true;
+            }
+            const double cursor_cleared_mad = compute_patch_mad(probe_frame->view(), retry_after->view(), footprint);
+            if (cursor_cleared_mad >= 5.0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     bool execute_collinear_drag(Point start_pt, Point end_pt, int brush_size, BlueprintLiveRunResult& res) {
@@ -1065,16 +1106,35 @@ private:
 
         const int half_w = std::max(14, static_cast<int>(std::lround(calib_.cell_w_px * 0.45 * brush_size)));
         const int half_h = std::max(12, static_cast<int>(std::lround(calib_.cell_h_px * 0.45 * brush_size)));
-        const double mad_start = compute_patch_mad(
-            before->view(), after->view(),
-            Rect{drag_start.x - half_w, drag_start.y - half_h, half_w * 2, half_h * 2});
-        const double mad_end = compute_patch_mad(
-            before->view(), after->view(),
-            Rect{end_pt.x - half_w, end_pt.y - half_h, half_w * 2, half_h * 2});
-        const bool save_now_lit = is_right_action_button_lit(after->view(), ui_.save_btn, ui_.right_btn_radius);
-        const bool undo_now_lit = is_right_action_button_lit(after->view(), ui_.undo_btn, ui_.right_btn_radius);
+        const Rect start_fp{drag_start.x - half_w, drag_start.y - half_h, half_w * 2, half_h * 2};
+        const Rect end_fp{end_pt.x - half_w, end_pt.y - half_h, half_w * 2, half_h * 2};
+        double mad_start = compute_patch_mad(before->view(), after->view(), start_fp);
+        double mad_end = compute_patch_mad(before->view(), after->view(), end_fp);
+        bool save_now_lit = is_right_action_button_lit(after->view(), ui_.save_btn, ui_.right_btn_radius);
+        bool undo_now_lit = is_right_action_button_lit(after->view(), ui_.undo_btn, ui_.right_btn_radius);
 
-        return std::max(mad_start, mad_end) >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit));
+        if (std::max(mad_start, mad_end) >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit))) {
+            return true;
+        }
+        // 同材质整段幂等覆铺保护：先重试 1 次拖拽；若起止像素未变但绿框移开帧差显著，确认地面已匹配目标材质
+        if (probe.found) {
+            if (!swipe_ref(drag_start, end_pt, duration_ms, 0.32)) return false;
+            (void)tap_ref(ui_.neutral_park_pt, 0.22);
+            auto retry_after = capture_norm();
+            if (!retry_after) return false;
+            mad_start = compute_patch_mad(before->view(), retry_after->view(), start_fp);
+            mad_end = compute_patch_mad(before->view(), retry_after->view(), end_fp);
+            save_now_lit = is_right_action_button_lit(retry_after->view(), ui_.save_btn, ui_.right_btn_radius);
+            undo_now_lit = is_right_action_button_lit(retry_after->view(), ui_.undo_btn, ui_.right_btn_radius);
+            if (std::max(mad_start, mad_end) >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit))) {
+                return true;
+            }
+            const double cursor_cleared_mad = compute_patch_mad(probe_frame->view(), retry_after->view(), start_fp);
+            if (cursor_cleared_mad >= 5.0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     bool commit_in_game_save(BlueprintLiveRunResult& res) {
