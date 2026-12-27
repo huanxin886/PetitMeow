@@ -1762,6 +1762,12 @@ private:
     }
 
     bool calibrate_viewport(WorldCell anchor_cell, bool center_camera_probe, BlueprintLiveRunResult& res) {
+        bool had_unsaved_before = false;
+        if (auto init_f = capture_norm(); init_f.has_value()) {
+            had_unsaved_before = is_right_action_button_lit(init_f->view(), ui_.undo_btn, ui_.right_btn_radius);
+        }
+        int probe_ground_taps = 0;
+
         const int mid_y = 270;
         const std::vector<Point> probe_candidates = center_camera_probe
             ? std::vector<Point>{
@@ -1791,6 +1797,7 @@ private:
             PreviewProbeResult box = probe_road_preview_box(frame->view(), probe_pt, 55, 45);
             if (!box.found && !box.blocked) {
                 if (!tap_ref(probe_pt, 0.30)) return false;
+                ++probe_ground_taps;
                 res.zero_touch_guaranteed = false;
                 frame = capture_norm();
                 if (!frame) return false;
@@ -1867,6 +1874,7 @@ private:
                 }
             }
             if (!tap_ref(pred, 0.24)) return std::nullopt;
+            ++probe_ground_taps;
             res.zero_touch_guaranteed = false;
             auto f = capture_norm();
             if (!f) return std::nullopt;
@@ -1948,10 +1956,10 @@ private:
                 calib_.has_homography = true;
             }
         }
-        // 把最后一个探针绿框安全泊离，防止后续任何操作误双击探针格
-        if (!visited_centers.empty()) {
-            safe_park_cursor(visited_centers.back());
-        }
+        // 实机「路面 -> 铺设道路」在选中材质时单击即落砖：标定完毕后立刻点右侧撤销清空全部探针试铺砖，
+        // 再通过「移动物品 -> 铺设道路」零地面触控清除绿框，保证标定阶段 0 杂砖残留！
+        undo_calibration_probes(probe_ground_taps, had_unsaved_before);
+        clear_road_preview_cursor();
         return true;
     }
 
@@ -2133,10 +2141,10 @@ private:
 
     // 首次真正移镜前（画面中心已有已铺高对比度地标砖时），用双时长 (130ms & 310ms) 双向往返 + 单应正射配准标定
     // 左摇杆两参数线性运动学模型 shift_px = v * hold_s + bias_px，彻底规避透视缩放失真与 145px 截断。
-    void calibrate_pan_joystick(BlueprintLiveRunResult& res, bool allow_ground_resnap = true) {
+    void calibrate_pan_joystick(BlueprintLiveRunResult& res, bool in_road_mode = true) {
         if (ctx_.should_stop()) return;
-        if (allow_ground_resnap) {
-            safe_park_cursor(Point{640, 270});
+        if (in_road_mode) {
+            clear_road_preview_cursor();
         }
         constexpr int kShortMs = 130;
         constexpr int kLongMs = 310;
@@ -2265,114 +2273,37 @@ private:
             if (auto f_post = capture_norm(); f_post.has_value()) {
                 (void)try_mosaic_loop_closure(warp_frame_to_ortho(f_post->view(), calib_), res);
             }
-            if (allow_ground_resnap) {
-                resnap_grid_phase_after_pan(res);
-            }
         }
     }
 
-    // 移镜后零误差核心：仅在 1x1 笔刷下选取最贴近屏幕正中 (640, 270) 的整数世界格（3x3 透视 H 误差 < 1px），
-    // 单击移绿框后用 H^-1 反投影得到真实格相残差；严格收紧至 <=0.32 格才清零，杜绝 3x3 绿框裁切偏置与半格邻格误吸！
-    void resnap_grid_phase_after_pan(BlueprintLiveRunResult& res) {
-        if (!calib_.calibrated || active_brush_size_ != 1 || ctx_.should_stop()) return;
-        const double target_x = static_cast<double>(ui_.safe_viewport.x) + ui_.safe_viewport.w * 0.5;
-        const double target_y = static_cast<double>(ui_.safe_viewport.y) + ui_.safe_viewport.h * 0.5;
-        WorldCell ref_cell{};
-        if (calib_.has_homography) {
-            const auto rel = calib_.screen_to_world_rel(target_x, target_y);
-            if (!rel.has_value()) return;
-            ref_cell = WorldCell{
-                static_cast<int>(std::lround(calib_.cam_anchor_gx + rel->first)),
-                static_cast<int>(std::lround(calib_.cam_anchor_gz + rel->second)),
-            };
-        } else {
-            const int dx_cells = static_cast<int>(std::lround((target_x - calib_.anchor_px_x) /
-                                                              std::max(10.0, calib_.cell_w_px)));
-            const int dy_cells = static_cast<int>(std::lround((target_y - calib_.anchor_px_y) /
-                                                              std::max(10.0, calib_.cell_h_px)));
-            ref_cell = WorldCell{calib_.anchor_cell.gx + dx_cells, calib_.anchor_cell.gz - dy_cells};
-        }
-        const Point pred_pt = calib_.world_to_screen(ref_cell);
-        if (!rect_contains(ui_.safe_viewport, pred_pt)) return;
-
-        auto frame = capture_norm();
-        if (!frame) return;
-        PreviewProbeResult box = probe_road_preview_box(frame->view(), pred_pt, 46, 38);
-        if (!box.found && !box.blocked) {
-            if (!tap_ref(pred_pt, 0.22)) return;
-            res.zero_touch_guaranteed = false;
-            frame = capture_norm();
-            if (!frame) return;
-            box = probe_road_preview_box(frame->view(), pred_pt, 56, 46);
-        }
-        if (!box.found || box.blocked) return;
-
-        if (calib_.has_homography) {
-            if (const auto obs_rel = calib_.screen_to_world_rel(box.center.x, box.center.y); obs_rel.has_value()) {
-                const double exp_rel_gx = static_cast<double>(ref_cell.gx) - calib_.cam_anchor_gx;
-                const double exp_rel_gz = static_cast<double>(ref_cell.gz) - calib_.cam_anchor_gz;
-                const double err_gx = obs_rel->first - exp_rel_gx;
-                const double err_gz = obs_rel->second - exp_rel_gz;
-                if (std::abs(err_gx) <= 0.32 && std::abs(err_gz) <= 0.32) {
-                    calib_.cam_anchor_gx -= err_gx;
-                    calib_.cam_anchor_gz -= err_gz;
-                    const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
-                    calib_.anchor_px_x = static_cast<double>(a_pt.x);
-                    calib_.anchor_px_y = static_cast<double>(a_pt.y);
-                    ++res.grid_phase_resnaps;
-                }
+    // 标定后撤回全部试铺探针砖：实机单击即落砖，按实际地面探针次数点击右侧撤销圆钮直至恢复标定前状态。
+    void undo_calibration_probes(int probe_taps, bool had_unsaved_before) {
+        if (probe_taps <= 0 || ctx_.should_stop()) return;
+        const int max_undos = had_unsaved_before ? probe_taps : (probe_taps + 2);
+        for (int i = 0; i < max_undos && !ctx_.should_stop(); ++i) {
+            auto f = capture_norm();
+            if (!f) break;
+            if (!is_right_action_button_lit(f->view(), ui_.undo_btn, ui_.right_btn_radius)) {
+                break;
             }
-        } else {
-            const double rx = static_cast<double>(box.center.x - pred_pt.x);
-            const double ry = static_cast<double>(box.center.y - pred_pt.y);
-            if (std::abs(rx) <= 0.32 * calib_.cell_w_px && std::abs(ry) <= 0.32 * calib_.cell_h_px) {
-                calib_.anchor_px_x += rx;
-                calib_.anchor_px_y += ry;
-                ++res.grid_phase_resnaps;
-            }
+            if (!tap_ref(ui_.undo_btn, 0.24)) break;
         }
-        safe_park_cursor(pred_pt);
     }
 
-    // 绝对防双击杂砖的停泊移光标：选择远离目标的停泊点，且若该停泊点上已存在绿框则自动换至备用停泊点。
-    void safe_park_cursor(Point avoid_pt) {
-        Point chosen = choose_safe_park_point(avoid_pt);
-        if (auto f = capture_norm(); f.has_value()) {
-            const PreviewProbeResult p = probe_road_preview_box(f->view(), chosen, 48, 40);
-            if (p.found || p.blocked) {
-                const Point alt = (chosen.x == ui_.neutral_park_pt.x && chosen.y == ui_.neutral_park_pt.y)
-                                      ? ui_.neutral_park_alt_pt
-                                      : ui_.neutral_park_pt;
-                const PreviewProbeResult pa = probe_road_preview_box(f->view(), alt, 48, 40);
-                if (!pa.found && !pa.blocked) {
-                    chosen = alt;
-                    last_park_pt_ = chosen;
-                } else {
-                    return; // 两停泊点都有绿框时绝不误点
-                }
-            }
-        }
-        (void)tap_ref(chosen, 0.20);
+    // 零地面触控隐藏绿色预览光标：切至底部「移动物品 (343,659)」瞬间移除地面绿框（同时完整保留材质金框），
+    // 截清无遮挡裸砖帧后再切回「铺设道路 (79,659)」，从物理上彻底杜绝任何框外停泊杂砖或异色覆盖！
+    std::optional<Image> capture_without_road_cursor() {
+        if (ctx_.should_stop()) return std::nullopt;
+        if (!tap_ref(ui_.tool_move_btn, 0.16)) return std::nullopt;
+        auto clean = capture_norm();
+        (void)tap_ref(ui_.tool_pave_btn, 0.16);
+        return clean;
     }
 
-    Point choose_safe_park_point(Point avoid_pt) {
-        const double d1 = std::hypot(static_cast<double>(ui_.neutral_park_pt.x - avoid_pt.x),
-                                     static_cast<double>(ui_.neutral_park_pt.y - avoid_pt.y));
-        const double d2 = std::hypot(static_cast<double>(ui_.neutral_park_alt_pt.x - avoid_pt.x),
-                                     static_cast<double>(ui_.neutral_park_alt_pt.y - avoid_pt.y));
-        Point chosen = (d1 >= d2) ? ui_.neutral_park_pt : ui_.neutral_park_alt_pt;
-        if (last_park_pt_.has_value() && chosen.x == last_park_pt_->x && chosen.y == last_park_pt_->y) {
-            const Point other = (chosen.x == ui_.neutral_park_pt.x && chosen.y == ui_.neutral_park_pt.y)
-                                    ? ui_.neutral_park_alt_pt
-                                    : ui_.neutral_park_pt;
-            const double d_other = std::hypot(static_cast<double>(other.x - avoid_pt.x),
-                                              static_cast<double>(other.y - avoid_pt.y));
-            if (d_other >= std::max(calib_.cell_w_px * 1.8, 120.0)) {
-                chosen = other;
-            }
-        }
-        last_park_pt_ = chosen;
-        return chosen;
+    void clear_road_preview_cursor() {
+        if (ctx_.should_stop()) return;
+        (void)tap_ref(ui_.tool_move_btn, 0.14);
+        (void)tap_ref(ui_.tool_pave_btn, 0.14);
     }
 
     bool ensure_cell_in_safe_viewport(WorldCell cell,
@@ -2393,7 +2324,6 @@ private:
 
         const double target_cx = static_cast<double>(safe.x) + safe.w * 0.5;
         const double target_cy = static_cast<double>(safe.y) + safe.h * 0.5;
-        bool did_pan = false;
         int consecutive_zero_motion = 0;
 
         for (int iter = 0; iter < 18 && !ctx_.should_stop(); ++iter) {
@@ -2419,7 +2349,6 @@ private:
             if (!before) return false;
             if (!hold_pan_joystick(ux, uy, hold_ms)) return false;
             ++res.camera_pans;
-            did_pan = true;
             auto after = capture_norm();
             if (!after) return false;
 
@@ -2588,9 +2517,6 @@ private:
                 mosaic_.stamp(after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz);
             }
         }
-        if (did_pan && allow_ground_resnap) {
-            resnap_grid_phase_after_pan(res);
-        }
         return rect_contains(safe, calib_.world_to_screen(cell));
     }
 
@@ -2656,18 +2582,46 @@ private:
         if (probe.blocked) {
             return false;
         }
+        // 零额外地面触控亚像素格相闭环（与印花模式同源）：在 1x1 笔刷探测到目标格自身绿框时顺手消除 <=0.30 格相位残差，
+        // 彻底替代移镜后随机点击屏幕中心 (620,270) 的地面回锚，绝不再误覆盖异色心形砖！
+        if (brush_size == 1 && probe.found) {
+            if (calib_.has_homography) {
+                if (const auto obs_rel = calib_.screen_to_world_rel(probe.center.x, probe.center.y);
+                    obs_rel.has_value()) {
+                    const double exp_rel_gx = static_cast<double>(target_cell.gx) - calib_.cam_anchor_gx;
+                    const double exp_rel_gz = static_cast<double>(target_cell.gz) - calib_.cam_anchor_gz;
+                    const double err_gx = obs_rel->first - exp_rel_gx;
+                    const double err_gz = obs_rel->second - exp_rel_gz;
+                    if (std::abs(err_gx) <= 0.30 && std::abs(err_gz) <= 0.30) {
+                        calib_.cam_anchor_gx -= err_gx;
+                        calib_.cam_anchor_gz -= err_gz;
+                        const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
+                        calib_.anchor_px_x = static_cast<double>(a_pt.x);
+                        calib_.anchor_px_y = static_cast<double>(a_pt.y);
+                        ++res.grid_phase_resnaps;
+                    }
+                }
+            } else {
+                const double rx = static_cast<double>(probe.center.x - pt.x);
+                const double ry = static_cast<double>(probe.center.y - pt.y);
+                if (std::abs(rx) <= 0.30 * calib_.cell_w_px && std::abs(ry) <= 0.30 * calib_.cell_h_px) {
+                    calib_.anchor_px_x += rx;
+                    calib_.anchor_px_y += ry;
+                    ++res.grid_phase_resnaps;
+                }
+            }
+        }
         const bool snapped_on_target =
             probe.found &&
             std::abs(probe.center.x - pt.x) <= static_cast<int>(std::lround(calib_.cell_w_px * 0.45)) &&
             std::abs(probe.center.y - pt.y) <= static_cast<int>(std::lround(calib_.cell_h_px * 0.45));
         const Point commit_pt = snapped_on_target ? probe.center : pt;
 
-        // 第 2 步：二次点击绿框中心（已通过 MuMu 实机证实 1x1 与 3x3 均为 100% 实心落砖，MAD 22-33）
-        if (!tap_ref(commit_pt, 0.30)) return false;
+        // 第 2 步：二次点击绿框中心（实机单击已落砖时对同格同材完全幂等；对偶发漏点或需双击环境保底 100% 实心落砖）
+        if (!tap_ref(commit_pt, 0.28)) return false;
 
-        // 第 3 步：移开绿色画笔光标至动态远离位再对比足迹 MAD 与右侧撤销/保存点亮回执（绝不连点同一停泊格）
-        safe_park_cursor(commit_pt);
-        auto after = capture_norm();
+        // 第 3 步：零地面触控切换「移动物品 -> 铺设道路」清掉绿色光标，抓取完全无遮挡裸砖帧做 MAD/裸雪地/马赛克校验
+        auto after = capture_without_road_cursor();
         if (!after) return false;
 
         const double stamp_half = (brush_size == 3) ? 1.85 : 0.85;
@@ -2693,8 +2647,7 @@ private:
         if (probe.found) {
             if (!tap_ref(commit_pt, 0.25)) return false;
             if (!tap_ref(commit_pt, 0.28)) return false;
-            safe_park_cursor(commit_pt);
-            auto retry_after = capture_norm();
+            auto retry_after = capture_without_road_cursor();
             if (!retry_after) return false;
             mad = compute_patch_mad(before->view(), retry_after->view(), footprint);
             save_now_lit = is_right_action_button_lit(retry_after->view(), ui_.save_btn, ui_.right_btn_radius);
@@ -2934,7 +2887,6 @@ private:
     int current_material_page_ = 0;
     bool reused_viewport_anchor_ = false;
     std::string active_island_id_;
-    std::optional<Point> last_park_pt_;
     OrthoWorldMosaic mosaic_{};
 };
 

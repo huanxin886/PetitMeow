@@ -115,8 +115,10 @@ public:
     int selected_slot = 0;
     bool dirty_unsaved = false;
     int save_clicks = 0;
+    int undo_clicks = 0;
     int pave_commits = 0;
     bool drop_pave_commits = false;
+    bool single_tap_paves_immediately = false;
     int pan_swipes = 0;
     int drop_every_nth_pan = 0;
     int pan_attempts = 0;
@@ -142,6 +144,7 @@ public:
     std::vector<std::string> slot_names = {"原始沙土路", "复古街区路", "城市柏油路"};
     std::set<std::pair<int, int>> blocked_screen_cells;
     std::map<std::pair<int, int>, std::string> paved_cells;
+    std::vector<std::map<std::pair<int, int>, std::string>> undo_stack;
 
     FakeMobileRoadEnv() : base_ground_(1280, 720, petit::PixelFormat::BGR24, 215) {
         // 构造含高对比度特征点的雪地背景，确保移镜后互相关可精确测出 (cam_shift_x, cam_shift_y)
@@ -346,11 +349,21 @@ public:
             }
             return true;
         }
-        // 保存按钮
+        // 保存按钮与撤销按钮
         if (std::hypot(x - ui.save_btn.x, y - ui.save_btn.y) <= 32.0) {
             if (dirty_unsaved) {
                 dirty_unsaved = false;
+                undo_stack.clear();
                 ++save_clicks;
+            }
+            return true;
+        }
+        if (std::hypot(x - ui.undo_btn.x, y - ui.undo_btn.y) <= 32.0) {
+            if (!undo_stack.empty()) {
+                paved_cells = std::move(undo_stack.back());
+                undo_stack.pop_back();
+                dirty_unsaved = !undo_stack.empty();
+                ++undo_clicks;
             }
             return true;
         }
@@ -404,6 +417,11 @@ public:
             }
             return true;
         }
+        // 底部工具切换（移动物品清掉地面绿框，保留材质选中态；铺设道路切回铺装）
+        if (std::abs(y - ui.tool_move_btn.y) <= 28) {
+            if (std::abs(x - ui.tool_move_btn.x) <= 32) { cursor = {-1, -1}; return true; }
+            if (std::abs(x - ui.tool_pave_btn.x) <= 32) { return true; }
+        }
         // 笔刷滑块三档
         if (std::abs(y - ui.brush_1_pt.y) <= 28) {
             if (std::abs(x - ui.brush_1_pt.x) <= 32) { brush_size = 1; return true; }
@@ -437,11 +455,13 @@ public:
         }
         if (rect_contains(ui.safe_viewport, pt)) {
             const auto cr = snap_grid(pt);
-            if (rect_contains(ui.safe_viewport, cursor) && snap_grid(cursor) == cr &&
+            const bool already_same = rect_contains(ui.safe_viewport, cursor) && snap_grid(cursor) == cr;
+            if ((single_tap_paves_immediately || already_same) &&
                 blocked_screen_cells.count(cr) == 0u) {
                 if (!drop_pave_commits) {
                     commit_stamp_at(cr);
                 }
+                cursor = cell_center_px(cr);
             } else {
                 cursor = cell_center_px(cr);
             }
@@ -491,12 +511,22 @@ private:
         if (selected_slot < 0 || selected_slot >= static_cast<int>(slot_names.size())) return;
         const std::string& mat = slot_names[static_cast<std::size_t>(selected_slot)];
         const int half = (brush_size == 3) ? 1 : 0;
+        bool changed = false;
+        std::map<std::pair<int, int>, std::string> prev_state = paved_cells;
         for (int dx = -half; dx <= half; ++dx) {
             for (int dy = -half; dy <= half; ++dy) {
-                paved_cells[{center_cr.first + dx, center_cr.second + dy}] = mat;
+                const auto key = std::make_pair(center_cr.first + dx, center_cr.second + dy);
+                auto it = paved_cells.find(key);
+                if (it == paved_cells.end() || it->second != mat) {
+                    paved_cells[key] = mat;
+                    changed = true;
+                }
             }
         }
-        dirty_unsaved = true;
+        if (changed) {
+            undo_stack.push_back(std::move(prev_state));
+            dirty_unsaved = true;
+        }
         ++pave_commits;
     }
 
@@ -1345,6 +1375,81 @@ void test_left_joystick_exclusion_and_ortho_zero_motion_dominant() {
     CHECK(!bp::is_ortho_zero_motion_dominant(1.20, 0.00, 0.90, 0.45));
     CHECK(!bp::is_ortho_zero_motion_dominant(0.00, 0.00, 0.75, 0.71));
     CHECK(!bp::is_ortho_zero_motion_dominant(0.00, 0.00, 0.52, 0.30));
+
+    // 3. Shift-Left 端到端回归：复现 MuMu 实机「路面单击即落砖」物理特性，
+    // 验证标定撤回 + 零地面触控清绿框 + 零中心回锚在 10x8 双色拼豆心形 + 32 格白线中做到 0 框外杂砖、0 异色覆盖！
+    ScopedTempDir tmp("single_tap_pave_exact");
+    FakeMobileRoadEnv env;
+    env.single_tap_paves_immediately = true;
+    DummyClock clock;
+    env.sim_clock = &clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    const std::array<std::string_view, 8> art = {
+        "BBBBBBBBBB",
+        "BBVVBBVVBB",
+        "BVVVVVVVVB",
+        "BVVVVVVVVB",
+        "BBVVVVVVBB",
+        "BBBVVVVBBB",
+        "BBBBVVBBBB",
+        "BBBBBBBBBB",
+    };
+    std::vector<bp::RoadCellPlanItem> items;
+    std::map<std::pair<int, int>, std::string> expected_mat;
+    std::map<std::pair<int, int>, std::pair<int, int>> expected_stamps;
+    for (int row = 0; row < 8; ++row) {
+        for (int col = 0; col < 10; ++col) {
+            const bool is_v = art[static_cast<std::size_t>(row)][static_cast<std::size_t>(col)] == 'V';
+            const std::string mat_id = is_v ? "tile-21-retro-street" : "tile-01-raw-sand";
+            const std::string mat_zh = is_v ? "复古街区路" : "原始沙土路";
+            std::string stamp_id;
+            if (row == 0 && col == 0) stamp_id = "corner_se";
+            else if (row == 0 && col == 9) stamp_id = "corner_sw";
+            else if (row == 7 && col == 0) stamp_id = "corner_ne";
+            else if (row == 7 && col == 9) stamp_id = "corner_nw";
+            else if (row == 0 || row == 7) stamp_id = "line_h";
+            else if (col == 0 || col == 9) stamp_id = "line_v";
+            const int gx = 444 + col;
+            const int gz = 242 - row;
+            items.push_back({{gx, gz}, 1, mat_id, "", stamp_id, "st"});
+            expected_mat[{gx - 448, -(gz - 238)}] = mat_zh;
+            if (!stamp_id.empty()) {
+                const auto m = bp::resolve_white_line_stamp_slot(stamp_id);
+                expected_stamps[{gx - 448, -(gz - 238)}] = {m->slot_index, m->rotations};
+            }
+        }
+    }
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "single_tap_p448";
+    b0.blueprint_id = "single_tap_p448";
+    b0.revision = 1;
+    b0.road_plan = bp::compile_road_build_plan(items);
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 10;
+    cfg.max_cells_per_session = 200;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    CHECK(r.ok);
+    CHECK(r.verified_cells == 80u);
+    CHECK(r.blocked_cells == 0u);
+    CHECK(r.stamped_cells == 32u);
+    CHECK(env.undo_clicks >= 1); // 标定试铺砖必被撤回
+    CHECK(env.left_joystick_hijack_clicks == 0);
+    CHECK(env.paved_cells.size() == 80u);      // 0 框外杂砖！
+    CHECK(env.paved_cells == expected_mat);    // 0 异色覆盖（80/80 100% 精确）！
+    CHECK(env.stamped_cells == expected_stamps); // 32/32 闭环白线 100% 精确！
 }
 
 void test_slam_large_jump_rejects_low_margin_bypass() {
