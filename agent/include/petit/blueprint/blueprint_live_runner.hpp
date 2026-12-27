@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -8,6 +9,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "petit/blueprint/blueprint_plan_compiler.hpp"
@@ -100,16 +102,28 @@ struct PreviewProbeResult {
     double red_overlap_ratio = 0.0;
 };
 
-// 视口网格几何标定结果（世界格 <-> 1280x720 屏幕像素）。
+// 视口网格几何标定结果（世界格 <-> 1280x720 屏幕像素，支持 3x3 3D 透视单应性矩阵 H）。
 struct RoadViewportCalibration {
     bool calibrated = false;
     WorldCell anchor_cell{};
     double anchor_px_x = 560.0;
     double anchor_px_y = 260.0;
     double cell_w_px = 76.0;
-    double cell_h_px = 60.0;
-    double pan_px_per_sec_x = 185.0;
-    double pan_px_per_sec_y = 155.0;
+    double cell_h_px = 67.0;
+    // 3x3 透视单应性 H：将相对当前镜头世界中心 (gx - cam_anchor_gx, gz - cam_anchor_gz) 精确映射到 1280x720 像素，
+    // 彻底消除 3D 俯视梯形透视缩放与 ~2.5° 偏航倾斜引起的画面四角错格误差。
+    bool has_homography = false;
+    std::array<double, 9> homography = {76.0, 0.0, 560.0, 0.0, -67.0, 260.0, 0.0, 0.0, 1.0};
+    std::array<double, 9> inv_homography = {1.0 / 76.0, 0.0, -560.0 / 76.0, 0.0, -1.0 / 67.0, 260.0 / 67.0, 0.0, 0.0, 1.0};
+    double cam_anchor_gx = 0.0;
+    double cam_anchor_gz = 0.0;
+    double homography_rms_px = 0.0;
+
+    // 左摇杆两参数线性模型：shift_px = pan_px_per_sec * hold_s + pan_bias_px（含启动延迟或松手滑行惯性）
+    double pan_px_per_sec_x = 278.0;
+    double pan_px_per_sec_y = 248.0;
+    double pan_bias_px_x = 0.0;
+    double pan_bias_px_y = 0.0;
     double pan_deadtime_s = 0.06;
     bool pan_joystick_calibrated = false;
 
@@ -120,8 +134,16 @@ struct RoadViewportCalibration {
         return cell_h_px > 1.0 ? (pan_px_per_sec_y / cell_h_px) : 0.0;
     }
     [[nodiscard]] Point world_to_screen(WorldCell cell) const noexcept;
-    [[nodiscard]] Rect safe_rect_for_brush(const Rect& viewport, int brush_size, int margin_px = 12) const noexcept;
+    [[nodiscard]] std::optional<std::pair<double, double>> screen_to_world_rel(double sx, double sy) const noexcept;
+    [[nodiscard]] Rect safe_rect_for_brush(const Rect& viewport, int brush_size, int margin_px = 16) const noexcept;
 };
+
+// 从 >=4 组 (rel_gx, rel_gz) -> (screen_x, screen_y) 对应点通过归一化 DLT 拟合 3x3 透视单应性矩阵与逆矩阵。
+bool fit_road_viewport_homography(
+    const std::vector<std::pair<std::pair<double, double>, std::pair<double, double>>>& world_rel_to_px,
+    std::array<double, 9>& out_h,
+    std::array<double, 9>& out_inv_h,
+    double& out_rms_px) noexcept;
 
 // 动态发现的底部材质槽位记录（按页码与槽位索引定位，绝不写死固定序号）。
 struct DiscoveredMaterialSlot {

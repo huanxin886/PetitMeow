@@ -365,44 +365,69 @@ public:
             return res;
         }
 
-        // 6. 视口单格步距与原点标定（绿框包围盒 + flower_grid_near 交叉核验）。
-        // 定点寻路到达后进入建设模式时，镜头默认居中于玩家脚下格子 anchor_cell，故主探针取屏幕正中 (640, 270)；
-        // 离线单测/未寻路回退时保留历史主探针偏移确保 100% 向后兼容。
+        // 6. 视口单格步距与 3x3 透视单应性标定（中心零落砖读取 + 近邻/四角单点探针拟合 H，彻底消除 3D 透视与偏航倾角错格）。
         if (!calibrate_viewport(anchor_cell, navigated_to_world, res)) {
             res.stop_code = "viewport_calibration_failed";
             res.message = "未能标定移动端地面网格尺寸（请确保处于开阔可铺地面上方），已安全拦截落砖";
             return res;
         }
         res.calibration_passed = true;
-        // 若需要跨视口施工（任一计划格落于当前安全视口外），优先加载或执行左摇杆双向速度/格数标定并落盘复用。
+        // 优先加载已落盘的 schemaVersion>=2 左摇杆两参数线性标定；若未标定则延迟到首次真正移镜前（已在画面中央铺出高对比度路砖作地标后）再执行双向标定！
         load_pan_joystick_calib_if_present();
-        bool needs_pan_any = false;
-        for (const auto& run_item : plan.runs) {
-            const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, (run_item.brush_size == 3) ? 3 : 1, 14);
-            for (const auto& st : run_item.stamps) {
-                if (!rect_contains(sr, calib_.world_to_screen(st.center))) {
-                    needs_pan_any = true;
-                    break;
-                }
-            }
-            if (needs_pan_any) break;
-        }
-        if (needs_pan_any && !calib_.pan_joystick_calibrated) {
-            calibrate_pan_joystick(res);
-        }
         res.calibration = calib_;
         ctx_.emit_log("【蓝图实机建设】移动端 B1/B3 标定通过：单格 " +
                       std::to_string(static_cast<int>(std::lround(calib_.cell_w_px))) + "x" +
                       std::to_string(static_cast<int>(std::lround(calib_.cell_h_px))) + "px，已发现材质 " +
                       std::to_string(slot_cache_.size()) + " 种" +
+                      (calib_.has_homography
+                           ? ("，3x3 透视 H 已拟合(RMS=" +
+                              std::to_string(calib_.homography_rms_px).substr(0, 4) + "px)")
+                           : "，线性近似模式") +
                       (calib_.pan_joystick_calibrated
                            ? ("，左摇杆 X=" + std::to_string(static_cast<int>(std::lround(calib_.pan_px_per_sec_x))) +
                               "px/s (" + std::to_string(calib_.pan_cells_per_sec_x()).substr(0, 4) + "格/s) Y=" +
                               std::to_string(static_cast<int>(std::lround(calib_.pan_px_per_sec_y))) + "px/s (" +
                               std::to_string(calib_.pan_cells_per_sec_y()).substr(0, 4) + "格/s)")
-                           : ""));
+                           : "，左摇杆待首移前就地标定"));
 
-        // 7. 逐段执行 RoadBuildPlan（按材质分组、3x3 优先、共线拖拽 + 单格双击，严格遵守会话上限与分批保存）。
+        // 7. 中心向外材质优先排序：优先铺设当前视口内占比最高的材质与段，确保首次移镜前画面正中已有高对比度地标路砖（纯雪地绝不盲测移镜），且零额外切材。
+        std::vector<const RoadBuildRun*> ordered_runs;
+        ordered_runs.reserve(plan.runs.size());
+        {
+            std::map<std::string, std::vector<const RoadBuildRun*>> by_mat;
+            std::vector<std::string> mat_order;
+            std::map<std::string, std::size_t> in_view_cells;
+            const Rect init_safe = calib_.safe_rect_for_brush(ui_.safe_viewport, 1, 16);
+            for (const auto& r_item : plan.runs) {
+                if (by_mat.find(r_item.material_id) == by_mat.end()) {
+                    mat_order.push_back(r_item.material_id);
+                }
+                by_mat[r_item.material_id].push_back(&r_item);
+                for (const auto& st : r_item.stamps) {
+                    if (rect_contains(init_safe, calib_.world_to_screen(st.center))) {
+                        in_view_cells[r_item.material_id] += st.covered_cells.size();
+                    }
+                }
+            }
+            std::stable_sort(mat_order.begin(), mat_order.end(), [&](const std::string& a, const std::string& b) {
+                return in_view_cells[a] > in_view_cells[b];
+            });
+            for (const auto& mid : mat_order) {
+                auto& vec = by_mat[mid];
+                // 同材质内先执行已有落点处于当前安全视口内的段，其余保持原蛇形顺序
+                std::stable_partition(vec.begin(), vec.end(), [&](const RoadBuildRun* rp) {
+                    const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, (rp->brush_size == 3) ? 3 : 1, 16);
+                    for (const auto& st : rp->stamps) {
+                        if (rect_contains(sr, calib_.world_to_screen(st.center))) return true;
+                    }
+                    return false;
+                });
+                for (const RoadBuildRun* rp : vec) {
+                    ordered_runs.push_back(rp);
+                }
+            }
+        }
+
         const std::size_t max_cells_this_session =
             (cfg_.max_cells_per_session > 0)
                 ? static_cast<std::size_t>(cfg_.max_cells_per_session)
@@ -411,7 +436,8 @@ public:
         bool journal_dirty = false;
         std::vector<const RoadBuildRun*> pending_stamp_runs;
 
-        for (const auto& run : plan.runs) {
+        for (const RoadBuildRun* run_ptr : ordered_runs) {
+            const RoadBuildRun& run = *run_ptr;
             if (ctx_.should_stop()) {
                 res.stop_code = "stopped";
                 res.message = "收到停止指令，已保存当前已完成批次";
@@ -497,10 +523,10 @@ public:
                     continue;
                 }
 
-                // 尽量把同连续段中全部未核实且落于当前安全视口的相邻 stamp 合并为一次流畅拖拽连铺
-                const Rect safe_rect = calib_.safe_rect_for_brush(ui_.safe_viewport, brush, 14);
+                // 尽量把同连续段中全部未核实且落于当前安全视口的相邻 stamp 合并为一次流畅拖拽连铺（单次拖拽上限 4 格，防止长距透视弯曲）
+                const Rect safe_rect = calib_.safe_rect_for_brush(ui_.safe_viewport, brush, 16);
                 std::size_t end_idx = idx;
-                while (end_idx + 1u < run.stamps.size()) {
+                while (end_idx + 1u < run.stamps.size() && (end_idx - idx) < 4u) {
                     if (stamp_already_verified(run.stamps[end_idx + 1u])) break;
                     const Point next_pt = calib_.world_to_screen(run.stamps[end_idx + 1u].center);
                     if (!rect_contains(safe_rect, next_pt)) break;
@@ -570,12 +596,27 @@ public:
             // 若本次经定点导航或已复用定点锚点完成铺装且仍停留在建设视口内，记录当前屏幕中心 (640, 270)
             // 对应的精确世界格，供紧随其后的同地一键换材重铺/断点续铺零抖动复用（目标移远或离场则自动失效重走 M 图寻路）。
             if (res.ok && (navigated_to_world || reused_viewport_anchor_) && calib_.calibrated) {
-                const double dx_cells = (640.0 - calib_.anchor_px_x) / std::max(10.0, calib_.cell_w_px);
-                const double dy_cells = (270.0 - calib_.anchor_px_y) / std::max(10.0, calib_.cell_h_px);
-                const WorldCell final_center_wc{
-                    calib_.anchor_cell.gx + static_cast<int>(std::lround(dx_cells)),
-                    calib_.anchor_cell.gz - static_cast<int>(std::lround(dy_cells)),
-                };
+                WorldCell final_center_wc{};
+                if (calib_.has_homography) {
+                    if (const auto rel = calib_.screen_to_world_rel(640.0, 270.0); rel.has_value()) {
+                        final_center_wc = WorldCell{
+                            static_cast<int>(std::lround(calib_.cam_anchor_gx + rel->first)),
+                            static_cast<int>(std::lround(calib_.cam_anchor_gz + rel->second)),
+                        };
+                    } else {
+                        final_center_wc = WorldCell{
+                            static_cast<int>(std::lround(calib_.cam_anchor_gx)),
+                            static_cast<int>(std::lround(calib_.cam_anchor_gz)),
+                        };
+                    }
+                } else {
+                    const double dx_cells = (640.0 - calib_.anchor_px_x) / std::max(10.0, calib_.cell_w_px);
+                    const double dy_cells = (270.0 - calib_.anchor_px_y) / std::max(10.0, calib_.cell_h_px);
+                    final_center_wc = WorldCell{
+                        calib_.anchor_cell.gx + static_cast<int>(std::lround(dx_cells)),
+                        calib_.anchor_cell.gz - static_cast<int>(std::lround(dy_cells)),
+                    };
+                }
                 save_viewport_anchor_cache(anchor_cache_path, active_island_id_, final_center_wc);
             }
         }
@@ -1259,8 +1300,6 @@ private:
     bool calibrate_viewport(WorldCell anchor_cell, bool center_camera_probe, BlueprintLiveRunResult& res) {
         const int mid_x = ui_.safe_viewport.x + ui_.safe_viewport.w / 2;
         const int mid_y = ui_.safe_viewport.y + ui_.safe_viewport.h / 2;
-        // 定点寻路进建设模式时，3D 俯视镜头以玩家站位格为画面正中 (640, 270)；
-        // 离线单测或相对模式保持历史 (mid_x - 80, mid_y) = (590, 270) 以完全兼容既有夹具。
         const std::vector<Point> probe_candidates = center_camera_probe
             ? std::vector<Point>{
                   Point{640, mid_y},
@@ -1275,16 +1314,19 @@ private:
                   Point{mid_x - 60, mid_y + 55},
               };
 
+        Point center0{};
+        double cw0 = 0.0;
+        double ch0 = 0.0;
+        bool center_ok = false;
+
         for (const Point& probe_pt : probe_candidates) {
             if (!rect_contains(ui_.safe_viewport, probe_pt)) continue;
 
-            // 防误落砖守卫：进入「路面」时游戏默认已在屏幕中心 (640, 270) 显示 1x1 绿色预览框；
-            // 若该探针点上已存在绿框，严禁再次单击（否则等同二次点击落砖，会误铺 1 格杂砖！），直接零触控读取包围盒标定。
+            // 防误落砖守卫：若该探针点上已存在绿框，直接零触控读取包围盒，绝不二次点击落砖！
             auto frame = capture_norm();
             if (!frame) return false;
             PreviewProbeResult box = probe_road_preview_box(frame->view(), probe_pt, 55, 45);
             if (!box.found && !box.blocked) {
-                // 该点当前无预览框 -> 单击仅移动绿色预览光标，绝不落砖
                 if (!tap_ref(probe_pt, 0.30)) return false;
                 res.zero_touch_guaranteed = false;
                 frame = capture_norm();
@@ -1315,23 +1357,139 @@ private:
                         ch = gh;
                         center = fg->center;
                     } else {
-                        // 双通道加权融合（绿框主锚定 + 地面网格稳态平滑）
                         cw = 0.65 * cw + 0.35 * gw;
                         ch = 0.65 * ch + 0.35 * gh;
                     }
                 }
             }
             if (cw >= 32.0 && ch >= 24.0) {
-                calib_.calibrated = true;
-                calib_.anchor_cell = anchor_cell;
-                calib_.anchor_px_x = static_cast<double>(center.x);
-                calib_.anchor_px_y = static_cast<double>(center.y);
-                calib_.cell_w_px = cw;
-                calib_.cell_h_px = ch;
-                return true;
+                center0 = center;
+                cw0 = cw;
+                ch0 = ch;
+                center_ok = true;
+                break;
             }
         }
-        return false;
+        if (!center_ok) return false;
+
+        calib_.calibrated = true;
+        calib_.anchor_cell = anchor_cell;
+        calib_.anchor_px_x = static_cast<double>(center0.x);
+        calib_.anchor_px_y = static_cast<double>(center0.y);
+        calib_.cam_anchor_gx = static_cast<double>(anchor_cell.gx);
+        calib_.cam_anchor_gz = static_cast<double>(anchor_cell.gz);
+        calib_.cell_w_px = cw0;
+        calib_.cell_h_px = ch0;
+        calib_.has_homography = false;
+        calib_.homography_rms_px = 0.0;
+
+        // 第 2 步：零落砖多点单推拟合 3x3 透视单应性 H（先测紧邻 +1E/+1N/-1N 精确局域基与偏航角，再测视口四角捕捉 3D 透视梯形）。
+        // 每个探针点均为不同世界格且先检查距已探格 >= 36px，严禁对任何格双击（保证零杂砖）。
+        std::vector<std::pair<std::pair<double, double>, std::pair<double, double>>> corr;
+        std::vector<Point> visited_centers;
+        corr.push_back({{0.0, 0.0}, {static_cast<double>(center0.x), static_cast<double>(center0.y)}});
+        visited_centers.push_back(center0);
+
+        const Rect inner_probe_bounds{
+            ui_.safe_viewport.x + 38,
+            ui_.safe_viewport.y + 24,
+            std::max(1, ui_.safe_viewport.w - 76),
+            std::max(1, ui_.safe_viewport.h - 48),
+        };
+        auto probe_distinct_cell = [&](int dgx, int dgz, Point pred) -> std::optional<Point> {
+            if (ctx_.should_stop() || !rect_contains(inner_probe_bounds, pred)) return std::nullopt;
+            for (const Point& vc : visited_centers) {
+                if (std::hypot(static_cast<double>(pred.x - vc.x), static_cast<double>(pred.y - vc.y)) < 36.0) {
+                    return std::nullopt;
+                }
+            }
+            if (!tap_ref(pred, 0.24)) return std::nullopt;
+            res.zero_touch_guaranteed = false;
+            auto f = capture_norm();
+            if (!f) return std::nullopt;
+            const PreviewProbeResult b = probe_road_preview_box(
+                f->view(), pred,
+                static_cast<int>(std::lround(cw0 * 0.72)),
+                static_cast<int>(std::lround(ch0 * 0.72)));
+            if (!b.found || b.blocked) return std::nullopt;
+            for (const Point& vc : visited_centers) {
+                if (std::hypot(static_cast<double>(b.center.x - vc.x), static_cast<double>(b.center.y - vc.y)) < 32.0) {
+                    return std::nullopt;
+                }
+            }
+            if (std::abs(b.center.x - pred.x) > static_cast<int>(std::lround(cw0 * 0.48)) ||
+                std::abs(b.center.y - pred.y) > static_cast<int>(std::lround(ch0 * 0.48))) {
+                return std::nullopt;
+            }
+            visited_centers.push_back(b.center);
+            corr.push_back({{static_cast<double>(dgx), static_cast<double>(dgz)},
+                            {static_cast<double>(b.center.x), static_cast<double>(b.center.y)}});
+            return b.center;
+        };
+
+        // 先探紧邻基向量：+1 东, +1 北, -1 南
+        double ex_x = cw0, ex_y = 0.0;
+        double en_x = 0.0, en_y = -ch0;
+        if (const auto pe = probe_distinct_cell(1, 0, Point{center0.x + static_cast<int>(std::lround(cw0)), center0.y});
+            pe.has_value()) {
+            ex_x = static_cast<double>(pe->x - center0.x);
+            ex_y = static_cast<double>(pe->y - center0.y);
+            calib_.cell_w_px = std::clamp(std::hypot(ex_x, ex_y), 36.0, 145.0);
+        }
+        std::optional<Point> pn = probe_distinct_cell(
+            0, 1, Point{center0.x, center0.y - static_cast<int>(std::lround(ch0))});
+        std::optional<Point> ps = probe_distinct_cell(
+            0, -1, Point{center0.x, center0.y + static_cast<int>(std::lround(ch0))});
+        if (pn.has_value() && ps.has_value()) {
+            en_x = 0.5 * static_cast<double>(pn->x - ps->x);
+            en_y = 0.5 * static_cast<double>(pn->y - ps->y);
+            calib_.cell_h_px = std::clamp(std::hypot(en_x, en_y), 28.0, 125.0);
+        } else if (pn.has_value()) {
+            en_x = static_cast<double>(pn->x - center0.x);
+            en_y = static_cast<double>(pn->y - center0.y);
+            calib_.cell_h_px = std::clamp(std::hypot(en_x, en_y), 28.0, 125.0);
+        } else if (ps.has_value()) {
+            en_x = static_cast<double>(center0.x - ps->x);
+            en_y = static_cast<double>(center0.y - ps->y);
+            calib_.cell_h_px = std::clamp(std::hypot(en_x, en_y), 28.0, 125.0);
+        }
+
+        // 再利用实测局域基向量探测 4 个视口远角 (±3E, ±2N 或 ±2E, ±2N)，精准捕捉 3D 透视梯形
+        const std::array<std::pair<int, int>, 4> corners = {{{-3, 2}, {3, 2}, {-3, -2}, {3, -2}}};
+        for (const auto& [dgx, dgz] : corners) {
+            Point pred{
+                static_cast<int>(std::lround(static_cast<double>(center0.x) + dgx * ex_x + dgz * en_x)),
+                static_cast<int>(std::lround(static_cast<double>(center0.y) + dgx * ex_y + dgz * en_y)),
+            };
+            if (!rect_contains(inner_probe_bounds, pred)) {
+                const int dgx2 = (dgx > 0) ? 2 : -2;
+                const int dgz2 = (dgz > 0) ? 1 : -1;
+                pred = Point{
+                    static_cast<int>(std::lround(static_cast<double>(center0.x) + dgx2 * ex_x + dgz2 * en_x)),
+                    static_cast<int>(std::lround(static_cast<double>(center0.y) + dgx2 * ex_y + dgz2 * en_y)),
+                };
+                (void)probe_distinct_cell(dgx2, dgz2, pred);
+            } else {
+                (void)probe_distinct_cell(dgx, dgz, pred);
+            }
+        }
+
+        if (corr.size() >= 4u) {
+            std::array<double, 9> h_mat{};
+            std::array<double, 9> inv_h{};
+            double rms = 0.0;
+            if (fit_road_viewport_homography(corr, h_mat, inv_h, rms) && rms <= 8.5) {
+                calib_.homography = h_mat;
+                calib_.inv_homography = inv_h;
+                calib_.homography_rms_px = rms;
+                calib_.has_homography = true;
+            }
+        }
+        // 把最后一个探针绿框安全泊离，防止后续任何操作误双击探针格
+        if (!visited_centers.empty()) {
+            safe_park_cursor(visited_centers.back());
+        }
+        return true;
     }
 
     // 真恒速左摇杆持杆移镜（touch_down 圆心 -> 35ms 推满至 r=54 -> 恒速持杆 hold_ms -> touch_up）；
@@ -1377,18 +1535,25 @@ private:
         const auto parsed = parse_json(raw);
         if (!parsed.ok() || !parsed.value.is_object()) return;
         const auto& obj = parsed.value;
-        if (const auto* vx = obj.find("panPxPerSecX"); vx && vx->is_number() && vx->as_double() >= 45.0) {
-            calib_.pan_px_per_sec_x = std::clamp(vx->as_double(), 45.0, 900.0);
+        // 仅加载 schemaVersion >= 2 的双时长线性标定文件，自动作废旧版单时长死区估算文件。
+        if (const auto* sv = obj.find("schemaVersion"); !sv || !sv->is_number() || sv->as_int() < 2) {
+            return;
+        }
+        if (const auto* vx = obj.find("panPxPerSecX"); vx && vx->is_number() && vx->as_double() >= 60.0) {
+            calib_.pan_px_per_sec_x = std::clamp(vx->as_double(), 60.0, 700.0);
         } else {
             return;
         }
-        if (const auto* vy = obj.find("panPxPerSecY"); vy && vy->is_number() && vy->as_double() >= 40.0) {
-            calib_.pan_px_per_sec_y = std::clamp(vy->as_double(), 40.0, 900.0);
+        if (const auto* vy = obj.find("panPxPerSecY"); vy && vy->is_number() && vy->as_double() >= 55.0) {
+            calib_.pan_px_per_sec_y = std::clamp(vy->as_double(), 55.0, 700.0);
         } else {
             return;
         }
-        if (const auto* dt = obj.find("panDeadtimeS"); dt && dt->is_number()) {
-            calib_.pan_deadtime_s = std::clamp(dt->as_double(), 0.0, 0.25);
+        if (const auto* bx = obj.find("panBiasPxX"); bx && bx->is_number()) {
+            calib_.pan_bias_px_x = std::clamp(bx->as_double(), -60.0, 90.0);
+        }
+        if (const auto* by = obj.find("panBiasPxY"); by && by->is_number()) {
+            calib_.pan_bias_px_y = std::clamp(by->as_double(), -60.0, 90.0);
         }
         calib_.pan_joystick_calibrated = true;
     }
@@ -1400,12 +1565,13 @@ private:
         fs::create_directories(p.parent_path(), ec);
         if (ec) return;
         JsonValue obj = JsonValue::object();
-        obj.set("schemaVersion", 1);
+        obj.set("schemaVersion", 2);
         obj.set("panPxPerSecX", calib_.pan_px_per_sec_x);
         obj.set("panPxPerSecY", calib_.pan_px_per_sec_y);
+        obj.set("panBiasPxX", calib_.pan_bias_px_x);
+        obj.set("panBiasPxY", calib_.pan_bias_px_y);
         obj.set("panCellsPerSecX", calib_.pan_cells_per_sec_x());
         obj.set("panCellsPerSecY", calib_.pan_cells_per_sec_y());
-        obj.set("panDeadtimeS", calib_.pan_deadtime_s);
         obj.set("cellWPx", calib_.cell_w_px);
         obj.set("cellHPx", calib_.cell_h_px);
         obj.set("updatedAtMs", now_epoch_ms());
@@ -1425,66 +1591,146 @@ private:
         }
     }
 
-    // 开局双向微推标定左摇杆精确速度 (px/s 与 格/s) 并回正镜头，避免纯靠硬编码速度估算导致多视口漂移。
-    void calibrate_pan_joystick(BlueprintLiveRunResult& res) {
-        if (ctx_.should_stop()) return;
-        // 标定前先把绿色预览框移到视口边缘停泊，彻底避免高亮度绿框污染中央地面位移匹配
-        (void)tap_ref(ui_.neutral_park_pt, 0.20);
-        constexpr int kProbeMs = 300;
-        const double eff_s = std::max(0.10, (static_cast<double>(kProbeMs) / 1000.0) - calib_.pan_deadtime_s);
+    void apply_measured_pan_shift(double dx_px, double dy_px) noexcept {
+        if (calib_.has_homography) {
+            const double cx = static_cast<double>(ui_.safe_viewport.x) + ui_.safe_viewport.w * 0.5;
+            const double cy = static_cast<double>(ui_.safe_viewport.y) + ui_.safe_viewport.h * 0.5;
+            const auto r0 = calib_.screen_to_world_rel(cx, cy);
+            const auto r1 = calib_.screen_to_world_rel(cx + dx_px, cy + dy_px);
+            if (r0.has_value() && r1.has_value()) {
+                // 画面景物向右移 (+dx_px) <=> 镜头世界坐标向左移 (r0 - r1)
+                calib_.cam_anchor_gx += (r0->first - r1->first);
+                calib_.cam_anchor_gz += (r0->second - r1->second);
+                const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
+                calib_.anchor_px_x = static_cast<double>(a_pt.x);
+                calib_.anchor_px_y = static_cast<double>(a_pt.y);
+                return;
+            }
+        }
+        calib_.anchor_px_x += dx_px;
+        calib_.anchor_px_y += dy_px;
+    }
 
-        auto measure_axis = [&](double ux, double uy) -> std::optional<double> {
-            double total_dist = 0.0;
-            int valid_cnt = 0;
+    // 首次真正移镜前（画面中心已有已铺高对比度地标砖时），用双时长 (120ms & 240ms) 双向往返标定
+    // 左摇杆两参数线性运动学模型 shift_px = v * hold_s + bias_px，避免单时长估算叠加滑行惯性失真。
+    void calibrate_pan_joystick(BlueprintLiveRunResult& res, bool allow_ground_resnap = true) {
+        if (ctx_.should_stop()) return;
+        if (allow_ground_resnap) {
+            safe_park_cursor(Point{640, 270});
+        }
+        constexpr int kShortMs = 150;
+        constexpr int kLongMs = 270;
+
+        auto measure_axis_at_ms = [&](double ux, double uy, int hold_ms) -> std::optional<double> {
+            std::array<std::optional<std::pair<double, double>>, 2> leg_shifts{};
             const std::array<double, 2> signs = {1.0, -1.0};
-            for (double sgn : signs) {
+            for (std::size_t k = 0; k < 2u; ++k) {
+                const double sgn = signs[k];
                 auto f0 = capture_norm();
                 if (!f0) return std::nullopt;
-                if (!hold_pan_joystick(ux * sgn, uy * sgn, kProbeMs)) return std::nullopt;
+                if (!hold_pan_joystick(ux * sgn, uy * sgn, hold_ms)) return std::nullopt;
                 ++res.camera_pans;
                 res.zero_touch_guaranteed = false;
                 auto f1 = capture_norm();
                 if (!f1) return std::nullopt;
                 if (const auto m = measure_camera_shift_px(f0->view(), f1->view()); m.has_value()) {
                     const double proj = -(m->first * ux * sgn + m->second * uy * sgn);
-                    if (proj >= 10.0 && proj <= 260.0) {
-                        calib_.anchor_px_x += m->first;
-                        calib_.anchor_px_y += m->second;
-                        total_dist += proj;
-                        ++valid_cnt;
+                    if (proj >= 8.0 && proj <= 145.0) {
+                        leg_shifts[k] = *m;
                     }
                 }
             }
-            if (valid_cnt == 0) return std::nullopt;
-            return (total_dist / static_cast<double>(valid_cnt)) / eff_s;
+            // 对称守卫：双向往返推杆位移必然近似抵消；若单向漏测则用对称相反量补偿，绝不留下单边净漂移！
+            if (leg_shifts[0].has_value() && leg_shifts[1].has_value()) {
+                apply_measured_pan_shift(leg_shifts[0]->first + leg_shifts[1]->first,
+                                         leg_shifts[0]->second + leg_shifts[1]->second);
+                const double p0 = -(leg_shifts[0]->first * ux + leg_shifts[0]->second * uy);
+                const double p1 = (leg_shifts[1]->first * ux + leg_shifts[1]->second * uy);
+                return 0.5 * (p0 + p1);
+            }
+            if (leg_shifts[0].has_value()) {
+                return -(leg_shifts[0]->first * ux + leg_shifts[0]->second * uy);
+            }
+            if (leg_shifts[1].has_value()) {
+                return (leg_shifts[1]->first * ux + leg_shifts[1]->second * uy);
+            }
+            return std::nullopt;
         };
 
-        const auto vx = measure_axis(1.0, 0.0);
-        const auto vy = measure_axis(0.0, 1.0);
-        if (vx.has_value()) {
-            calib_.pan_px_per_sec_x = std::clamp(*vx, 45.0, 900.0);
+        auto fit_axis = [&](double ux, double uy, double& out_v, double& out_b) -> bool {
+            const auto d1 = measure_axis_at_ms(ux, uy, kShortMs);
+            const auto d2 = measure_axis_at_ms(ux, uy, kLongMs);
+            const double t1 = static_cast<double>(kShortMs) / 1000.0;
+            const double t2 = static_cast<double>(kLongMs) / 1000.0;
+            if (d1.has_value() && d2.has_value() && (*d2 - *d1) >= 8.0) {
+                const double slope = (*d2 - *d1) / (t2 - t1);
+                const double bias = *d1 - slope * t1;
+                out_v = std::clamp(slope, 60.0, 680.0);
+                out_b = std::clamp(bias, -55.0, 85.0);
+                return true;
+            }
+            if (d2.has_value()) {
+                out_v = std::clamp(*d2 / std::max(0.10, t2 - 0.04), 60.0, 680.0);
+                out_b = -out_v * 0.04;
+                return true;
+            }
+            if (d1.has_value()) {
+                out_v = std::clamp(*d1 / std::max(0.06, t1 - 0.04), 60.0, 680.0);
+                out_b = -out_v * 0.04;
+                return true;
+            }
+            return false;
+        };
+
+        double vx = calib_.pan_px_per_sec_x, bx = calib_.pan_bias_px_x;
+        double vy = calib_.pan_px_per_sec_y, by = calib_.pan_bias_px_y;
+        const bool ok_x = fit_axis(1.0, 0.0, vx, bx);
+        const bool ok_y = fit_axis(0.0, 1.0, vy, by);
+        if (ok_x) {
+            calib_.pan_px_per_sec_x = vx;
+            calib_.pan_bias_px_x = bx;
         }
-        if (vy.has_value()) {
-            calib_.pan_px_per_sec_y = std::clamp(*vy, 40.0, 900.0);
+        if (ok_y) {
+            calib_.pan_px_per_sec_y = vy;
+            calib_.pan_bias_px_y = by;
         }
-        if (vx.has_value() || vy.has_value()) {
+        if (ok_x || ok_y) {
             calib_.pan_joystick_calibrated = true;
             save_pan_joystick_calib();
-            resnap_grid_phase_after_pan(res);
+            ctx_.emit_log("【蓝图实机建设】左摇杆双时长标定完成：X=" +
+                          std::to_string(static_cast<int>(std::lround(calib_.pan_px_per_sec_x))) + "px/s (" +
+                          std::to_string(calib_.pan_cells_per_sec_x()).substr(0, 4) + "格/s, bias=" +
+                          std::to_string(static_cast<int>(std::lround(calib_.pan_bias_px_x))) + "px) | Y=" +
+                          std::to_string(static_cast<int>(std::lround(calib_.pan_px_per_sec_y))) + "px/s (" +
+                          std::to_string(calib_.pan_cells_per_sec_y()).substr(0, 4) + "格/s, bias=" +
+                          std::to_string(static_cast<int>(std::lround(calib_.pan_bias_px_y))) + "px)");
+            if (allow_ground_resnap) {
+                resnap_grid_phase_after_pan(res);
+            }
         }
     }
 
-    // 移镜后零误差核心：任选当前安全视口中心附近一格世界坐标，单击移动绿框读取游戏真实对齐格心，
-    // 若残差在半格内（<=0.42 格）直接把亚像素累计误差清零至 0.00 px，保证连移数十次镜头零错格！
+    // 移镜后零误差核心：选取最贴近屏幕正中 (640, 270) 的整数世界格（3x3 透视 H 误差 < 1px），
+    // 单击移绿框后用 H^-1 反投影得到真实格相残差 (d_gx, d_gz)；若在半格内 (<=0.43 格) 直接清零累计误差！
     void resnap_grid_phase_after_pan(BlueprintLiveRunResult& res) {
         if (!calib_.calibrated || ctx_.should_stop()) return;
-        const int target_x = ui_.safe_viewport.x + ui_.safe_viewport.w / 2;
-        const int target_y = ui_.safe_viewport.y + ui_.safe_viewport.h / 2;
-        const int dx_cells = static_cast<int>(std::lround((static_cast<double>(target_x) - calib_.anchor_px_x) /
-                                                          std::max(10.0, calib_.cell_w_px)));
-        const int dy_cells = static_cast<int>(std::lround((static_cast<double>(target_y) - calib_.anchor_px_y) /
-                                                          std::max(10.0, calib_.cell_h_px)));
-        const WorldCell ref_cell{calib_.anchor_cell.gx + dx_cells, calib_.anchor_cell.gz - dy_cells};
+        const double target_x = static_cast<double>(ui_.safe_viewport.x) + ui_.safe_viewport.w * 0.5;
+        const double target_y = static_cast<double>(ui_.safe_viewport.y) + ui_.safe_viewport.h * 0.5;
+        WorldCell ref_cell{};
+        if (calib_.has_homography) {
+            const auto rel = calib_.screen_to_world_rel(target_x, target_y);
+            if (!rel.has_value()) return;
+            ref_cell = WorldCell{
+                static_cast<int>(std::lround(calib_.cam_anchor_gx + rel->first)),
+                static_cast<int>(std::lround(calib_.cam_anchor_gz + rel->second)),
+            };
+        } else {
+            const int dx_cells = static_cast<int>(std::lround((target_x - calib_.anchor_px_x) /
+                                                              std::max(10.0, calib_.cell_w_px)));
+            const int dy_cells = static_cast<int>(std::lround((target_y - calib_.anchor_px_y) /
+                                                              std::max(10.0, calib_.cell_h_px)));
+            ref_cell = WorldCell{calib_.anchor_cell.gx + dx_cells, calib_.anchor_cell.gz - dy_cells};
+        }
         const Point pred_pt = calib_.world_to_screen(ref_cell);
         if (!rect_contains(ui_.safe_viewport, pred_pt)) return;
 
@@ -1499,14 +1745,53 @@ private:
             box = probe_road_preview_box(frame->view(), pred_pt, 56, 46);
         }
         if (!box.found || box.blocked) return;
-        const double rx = static_cast<double>(box.center.x - pred_pt.x);
-        const double ry = static_cast<double>(box.center.y - pred_pt.y);
-        if (std::abs(rx) <= 0.42 * calib_.cell_w_px && std::abs(ry) <= 0.42 * calib_.cell_h_px) {
-            calib_.anchor_px_x += rx;
-            calib_.anchor_px_y += ry;
-            ++res.grid_phase_resnaps;
+
+        if (calib_.has_homography) {
+            if (const auto obs_rel = calib_.screen_to_world_rel(box.center.x, box.center.y); obs_rel.has_value()) {
+                const double exp_rel_gx = static_cast<double>(ref_cell.gx) - calib_.cam_anchor_gx;
+                const double exp_rel_gz = static_cast<double>(ref_cell.gz) - calib_.cam_anchor_gz;
+                const double err_gx = obs_rel->first - exp_rel_gx;
+                const double err_gz = obs_rel->second - exp_rel_gz;
+                if (std::abs(err_gx) <= 0.43 && std::abs(err_gz) <= 0.43) {
+                    calib_.cam_anchor_gx -= err_gx;
+                    calib_.cam_anchor_gz -= err_gz;
+                    const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
+                    calib_.anchor_px_x = static_cast<double>(a_pt.x);
+                    calib_.anchor_px_y = static_cast<double>(a_pt.y);
+                    ++res.grid_phase_resnaps;
+                }
+            }
+        } else {
+            const double rx = static_cast<double>(box.center.x - pred_pt.x);
+            const double ry = static_cast<double>(box.center.y - pred_pt.y);
+            if (std::abs(rx) <= 0.42 * calib_.cell_w_px && std::abs(ry) <= 0.42 * calib_.cell_h_px) {
+                calib_.anchor_px_x += rx;
+                calib_.anchor_px_y += ry;
+                ++res.grid_phase_resnaps;
+            }
         }
-        (void)tap_ref(choose_safe_park_point(pred_pt), 0.18);
+        safe_park_cursor(pred_pt);
+    }
+
+    // 绝对防双击杂砖的停泊移光标：选择远离目标的停泊点，且若该停泊点上已存在绿框则自动换至备用停泊点。
+    void safe_park_cursor(Point avoid_pt) {
+        Point chosen = choose_safe_park_point(avoid_pt);
+        if (auto f = capture_norm(); f.has_value()) {
+            const PreviewProbeResult p = probe_road_preview_box(f->view(), chosen, 48, 40);
+            if (p.found || p.blocked) {
+                const Point alt = (chosen.x == ui_.neutral_park_pt.x && chosen.y == ui_.neutral_park_pt.y)
+                                      ? ui_.neutral_park_alt_pt
+                                      : ui_.neutral_park_pt;
+                const PreviewProbeResult pa = probe_road_preview_box(f->view(), alt, 48, 40);
+                if (!pa.found && !pa.blocked) {
+                    chosen = alt;
+                    last_park_pt_ = chosen;
+                } else {
+                    return; // 两停泊点都有绿框时绝不误点
+                }
+            }
+        }
+        (void)tap_ref(chosen, 0.20);
     }
 
     Point choose_safe_park_point(Point avoid_pt) {
@@ -1529,16 +1814,27 @@ private:
         return chosen;
     }
 
-    bool ensure_cell_in_safe_viewport(WorldCell cell, int brush_size, BlueprintLiveRunResult& res) {
-        const Rect safe = calib_.safe_rect_for_brush(ui_.safe_viewport, brush_size, 14);
+    bool ensure_cell_in_safe_viewport(WorldCell cell,
+                                      int brush_size,
+                                      BlueprintLiveRunResult& res,
+                                      bool allow_ground_resnap = true) {
+        const Rect safe = calib_.safe_rect_for_brush(ui_.safe_viewport, brush_size, 16);
         if (rect_contains(safe, calib_.world_to_screen(cell))) {
             return true;
         }
+        // 首次真正需要移镜时才执行左摇杆双时长标定（此时中心区已铺出高对比度路砖作为稳定地标！）
+        if (!calib_.pan_joystick_calibrated) {
+            calibrate_pan_joystick(res, allow_ground_resnap);
+            if (rect_contains(safe, calib_.world_to_screen(cell))) {
+                return true;
+            }
+        }
+
         const double target_cx = static_cast<double>(safe.x) + safe.w * 0.5;
         const double target_cy = static_cast<double>(safe.y) + safe.h * 0.5;
         bool did_pan = false;
 
-        for (int iter = 0; iter < 16 && !ctx_.should_stop(); ++iter) {
+        for (int iter = 0; iter < 18 && !ctx_.should_stop(); ++iter) {
             const Point cur_pt = calib_.world_to_screen(cell);
             if (rect_contains(safe, cur_pt)) break;
 
@@ -1549,11 +1845,13 @@ private:
 
             const double ux = want_cam_dx / dist;
             const double uy = want_cam_dy / dist;
-            const double speed = std::max(45.0, std::hypot(ux * calib_.pan_px_per_sec_x, uy * calib_.pan_px_per_sec_y));
-            // 单步控制 <=84px（严格小于子块匹配 ±104px 上限，杜绝大跨度丢锁）
-            const double step_px = std::min(dist, 84.0);
-            const int hold_ms = std::clamp(
-                static_cast<int>(std::lround(((step_px / speed) + calib_.pan_deadtime_s) * 1000.0)), 110, 720);
+            const double speed = std::max(60.0, std::hypot(ux * calib_.pan_px_per_sec_x, uy * calib_.pan_px_per_sec_y));
+            const double bias = std::abs(ux) * calib_.pan_bias_px_x + std::abs(uy) * calib_.pan_bias_px_y;
+            // 单步严格限幅 <= 82px (X) / <= 68px (Y)，确保永不冲出中心地面匹配搜索窗 (±180x±95px)
+            const double max_step = (std::abs(uy) > std::abs(ux)) ? 68.0 : 82.0;
+            const double step_px = std::min(dist, max_step);
+            const double raw_hold_s = (step_px - bias) / speed;
+            const int hold_ms = std::clamp(static_cast<int>(std::lround(raw_hold_s * 1000.0)), 90, 520);
 
             auto before = capture_norm();
             if (!before) return false;
@@ -1564,23 +1862,21 @@ private:
             if (!after) return false;
 
             const auto measured = measure_camera_shift_px(before->view(), after->view());
-            const double eff_sec = std::max(0.06, (static_cast<double>(hold_ms) / 1000.0) - calib_.pan_deadtime_s);
-            const double expected_dx = -ux * calib_.pan_px_per_sec_x * eff_sec;
-            const double expected_dy = -uy * calib_.pan_px_per_sec_y * eff_sec;
+            const double hold_s = static_cast<double>(hold_ms) / 1000.0;
+            const double expected_dx = -ux * std::max(10.0, calib_.pan_px_per_sec_x * hold_s + calib_.pan_bias_px_x);
+            const double expected_dy = -uy * std::max(10.0, calib_.pan_px_per_sec_y * hold_s + calib_.pan_bias_px_y);
             const double expected_mag = std::hypot(expected_dx, expected_dy);
             bool accept_measured = false;
             if (measured.has_value()) {
                 const double dot = measured->first * expected_dx + measured->second * expected_dy;
                 const double meas_mag = std::hypot(measured->first, measured->second);
                 const bool basic_ok =
-                    (dot > 0.0 && meas_mag >= 0.25 * expected_mag && meas_mag <= 2.8 * std::max(36.0, expected_mag));
+                    (dot > 0.0 && meas_mag >= 0.25 * expected_mag && meas_mag <= 2.4 * std::max(36.0, expected_mag));
                 if (basic_ok) {
                     if (calib_.pan_joystick_calibrated) {
-                        // 反周期混叠门控：左摇杆速度已标定时，拒绝偏离预测值超过 0.38 格的互相关峰，
-                        // 从数学上杜绝拼豆/棋盘格等周期性已铺地砖引发 ±1 格跳周期漂移！
                         const double err_x = std::abs(measured->first - expected_dx);
                         const double err_y = std::abs(measured->second - expected_dy);
-                        if (err_x <= 0.38 * calib_.cell_w_px && err_y <= 0.38 * calib_.cell_h_px) {
+                        if (err_x <= 0.42 * calib_.cell_w_px && err_y <= 0.42 * calib_.cell_h_px) {
                             accept_measured = true;
                         }
                     } else {
@@ -1589,31 +1885,12 @@ private:
                 }
             }
             if (accept_measured) {
-                calib_.anchor_px_x += measured->first;
-                calib_.anchor_px_y += measured->second;
-                if (eff_sec > 0.10) {
-                    bool updated_v = false;
-                    if (std::abs(ux) > 0.45 && std::abs(measured->first) > 12.0) {
-                        const double obs_vx = std::abs(measured->first) / (eff_sec * std::abs(ux));
-                        calib_.pan_px_per_sec_x = std::clamp(0.55 * calib_.pan_px_per_sec_x + 0.45 * obs_vx, 45.0, 900.0);
-                        updated_v = true;
-                    }
-                    if (std::abs(uy) > 0.45 && std::abs(measured->second) > 12.0) {
-                        const double obs_vy = std::abs(measured->second) / (eff_sec * std::abs(uy));
-                        calib_.pan_px_per_sec_y = std::clamp(0.55 * calib_.pan_px_per_sec_y + 0.45 * obs_vy, 40.0, 900.0);
-                        updated_v = true;
-                    }
-                    if (updated_v) {
-                        calib_.pan_joystick_calibrated = true;
-                        save_pan_joystick_calib();
-                    }
-                }
+                apply_measured_pan_shift(measured->first, measured->second);
             } else {
-                calib_.anchor_px_x += expected_dx;
-                calib_.anchor_px_y += expected_dy;
+                apply_measured_pan_shift(expected_dx, expected_dy);
             }
         }
-        if (did_pan) {
+        if (did_pan && allow_ground_resnap) {
             resnap_grid_phase_after_pan(res);
         }
         return rect_contains(safe, calib_.world_to_screen(cell));
@@ -1659,8 +1936,7 @@ private:
         if (!tap_ref(commit_pt, 0.30)) return false;
 
         // 第 3 步：移开绿色画笔光标至动态远离位再对比足迹 MAD 与右侧撤销/保存点亮回执（绝不连点同一停泊格）
-        const Point park_pt = choose_safe_park_point(commit_pt);
-        (void)tap_ref(park_pt, 0.22);
+        safe_park_cursor(commit_pt);
         auto after = capture_norm();
         if (!after) return false;
 
@@ -1677,7 +1953,7 @@ private:
         if (probe.found) {
             if (!tap_ref(commit_pt, 0.25)) return false;
             if (!tap_ref(commit_pt, 0.28)) return false;
-            (void)tap_ref(choose_safe_park_point(commit_pt), 0.22);
+            safe_park_cursor(commit_pt);
             auto retry_after = capture_norm();
             if (!retry_after) return false;
             mad = compute_patch_mad(before->view(), retry_after->view(), footprint);
@@ -1694,15 +1970,17 @@ private:
         return false;
     }
 
+    // 「印花 -> 绿茵场」实机已证实为单击即刻落印（并在落印格同步显示绿框），绝不可二次点击或点击任何空地停泊点！
+    // 同时顺手读取每次落印后的绿框格心，实现零额外触控的实时亚像素格相闭环锁定。
     void execute_white_line_stamp_runs(const std::vector<const RoadBuildRun*>& stamp_runs,
                                        BlueprintLiveRunResult& res,
                                        std::size_t& dirty_since_save) {
         if (stamp_runs.empty() || ctx_.should_stop()) return;
-        ctx_.emit_log("【蓝图实机建设】开始切换「印花 -> 绿茵场」覆印 " +
+        ctx_.emit_log("【蓝图实机建设】开始切换「印花 -> 绿茵场」单击覆印 " +
                       std::to_string(stamp_runs.size()) + " 段有向白线印花…");
         if (!tap_ref(ui_.subtab_stamp_btn, 0.45)) return;
         if (!tap_ref(ui_.stamp_greenfield_card_btn, 0.45)) {
-            (void)tap_ref(ui_.subtab_road_btn, 0.30);
+            (void)tap_ref(ui_.subtab_road_btn, 0.35);
             return;
         }
         int active_slot = -1;
@@ -1720,32 +1998,65 @@ private:
                     static_cast<int>(std::lround(ui_.stamp_slot_first_x + mapping->slot_index * ui_.stamp_slot_step_x)),
                     ui_.stamp_slot_y,
                 };
-                if (!tap_ref(slot_pt, 0.30)) break;
+                if (!tap_ref(slot_pt, 0.32)) break;
                 active_slot = mapping->slot_index;
-                active_rot = 0;
+                active_rot = 0; // MuMu 实测切换槽位自动重置旋转角为 0°
             }
             const int delta_rot = (mapping->rotations - active_rot + 4) % 4;
             for (int r = 0; r < delta_rot && !ctx_.should_stop(); ++r) {
-                (void)tap_ref(ui_.stamp_rotate_btn, 0.25);
+                (void)tap_ref(ui_.stamp_rotate_btn, 0.28); // MuMu 实测顺时针 90°
             }
             active_rot = mapping->rotations;
 
             for (const auto& st : run->stamps) {
                 if (ctx_.should_stop()) break;
-                if (!ensure_cell_in_safe_viewport(st.center, 1, res)) continue;
+                // 印花模式下禁止地面回锚点击（allow_ground_resnap=false），防止在空地误印白线！
+                if (!ensure_cell_in_safe_viewport(st.center, 1, res, /*allow_ground_resnap=*/false)) continue;
                 const Point pt = calib_.world_to_screen(st.center);
-                if (execute_single_stamp(pt, 1, res)) {
-                    ++res.stamped_cells;
-                    ++dirty_since_save;
-                }
-                if (dirty_since_save >= static_cast<std::size_t>(std::max(1, cfg_.batch_limit))) {
-                    if (commit_in_game_save(res)) {
-                        dirty_since_save = 0u;
+                if (!tap_ref(pt, 0.26)) break;
+                res.zero_touch_guaranteed = false;
+
+                // 借本次落印显示的绿框实现零额外点击的亚像素格相微调
+                if (auto after = capture_norm(); after.has_value()) {
+                    const PreviewProbeResult box = probe_road_preview_box(
+                        after->view(), pt,
+                        static_cast<int>(std::lround(calib_.cell_w_px * 0.85)),
+                        static_cast<int>(std::lround(calib_.cell_h_px * 0.85)));
+                    if (box.found && !box.blocked) {
+                        if (calib_.has_homography) {
+                            if (const auto obs_rel = calib_.screen_to_world_rel(box.center.x, box.center.y);
+                                obs_rel.has_value()) {
+                                const double exp_rel_gx = static_cast<double>(st.center.gx) - calib_.cam_anchor_gx;
+                                const double exp_rel_gz = static_cast<double>(st.center.gz) - calib_.cam_anchor_gz;
+                                const double err_gx = obs_rel->first - exp_rel_gx;
+                                const double err_gz = obs_rel->second - exp_rel_gz;
+                                if (std::abs(err_gx) <= 0.42 && std::abs(err_gz) <= 0.42) {
+                                    calib_.cam_anchor_gx -= err_gx;
+                                    calib_.cam_anchor_gz -= err_gz;
+                                    const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
+                                    calib_.anchor_px_x = static_cast<double>(a_pt.x);
+                                    calib_.anchor_px_y = static_cast<double>(a_pt.y);
+                                    ++res.grid_phase_resnaps;
+                                }
+                            }
+                        } else {
+                            const double rx = static_cast<double>(box.center.x - pt.x);
+                            const double ry = static_cast<double>(box.center.y - pt.y);
+                            if (std::abs(rx) <= 0.42 * calib_.cell_w_px && std::abs(ry) <= 0.42 * calib_.cell_h_px) {
+                                calib_.anchor_px_x += rx;
+                                calib_.anchor_px_y += ry;
+                                ++res.grid_phase_resnaps;
+                            }
+                        }
                     }
                 }
+                ++res.stamped_cells;
+                ++dirty_since_save;
             }
         }
-        (void)tap_ref(ui_.subtab_road_btn, 0.35);
+        // MuMu 实测退回「路面」须先点合集返回圆钮 (62, 580)，再切回「路面」子页签 (67, 454)
+        (void)tap_ref(ui_.stamp_back_btn, 0.38);
+        (void)tap_ref(ui_.subtab_road_btn, 0.38);
     }
 
     bool execute_collinear_drag(Point start_pt, Point end_pt, int brush_size, BlueprintLiveRunResult& res) {
@@ -1771,8 +2082,8 @@ private:
         const int duration_ms = std::clamp(static_cast<int>(std::lround(dist_px * 3.8 + 260.0)), 420, 1800);
         if (!swipe_ref(drag_start, end_pt, duration_ms, 0.32)) return false;
 
-        // 移开绿色画笔光标校验起止区足迹 MAD + 保存钮点亮回执
-        (void)tap_ref(ui_.neutral_park_pt, 0.22);
+        // 安全泊离绿框（绝不连点同一停泊格，彻底消除右上角杂砖）
+        safe_park_cursor(end_pt);
         auto after = capture_norm();
         if (!after) return false;
 
@@ -1791,7 +2102,7 @@ private:
         // 同材质整段幂等覆铺保护：先重试 1 次拖拽；若起止像素未变但绿框移开帧差显著，确认地面已匹配目标材质
         if (probe.found) {
             if (!swipe_ref(drag_start, end_pt, duration_ms, 0.32)) return false;
-            (void)tap_ref(ui_.neutral_park_pt, 0.22);
+            safe_park_cursor(end_pt);
             auto retry_after = capture_norm();
             if (!retry_after) return false;
             mad_start = compute_patch_mad(before->view(), retry_after->view(), start_fp);
@@ -1919,7 +2230,112 @@ std::optional<WhiteLineStampSlotMapping> resolve_white_line_stamp_slot(
     return std::nullopt;
 }
 
+bool fit_road_viewport_homography(
+    const std::vector<std::pair<std::pair<double, double>, std::pair<double, double>>>& world_rel_to_px,
+    std::array<double, 9>& out_h,
+    std::array<double, 9>& out_inv_h,
+    double& out_rms_px) noexcept {
+    if (world_rel_to_px.size() < 4u) return false;
+
+    // 规范方程 (A^T A) * h = A^T b，8 未知数 (h0..h7, h8=1) 最小二乘解
+    double ata[8][8] = {};
+    double atb[8] = {};
+    for (const auto& [wpt, spt] : world_rel_to_px) {
+        const double x = wpt.first;
+        const double y = wpt.second;
+        const double u = spt.first;
+        const double v = spt.second;
+        const double r1[8] = {x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y};
+        const double r2[8] = {0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y};
+        for (int i = 0; i < 8; ++i) {
+            atb[i] += r1[i] * u + r2[i] * v;
+            for (int j = 0; j < 8; ++j) {
+                ata[i][j] += r1[i] * r1[j] + r2[i] * r2[j];
+            }
+        }
+    }
+    // 极微 Tikhonov 稳定项防止近线性共面奇异
+    for (int i = 0; i < 8; ++i) ata[i][i] += 1e-10;
+
+    double aug[8][9] = {};
+    for (int i = 0; i < 8; ++i) {
+        for (int j = 0; j < 8; ++j) aug[i][j] = ata[i][j];
+        aug[i][8] = atb[i];
+    }
+    for (int col = 0; col < 8; ++col) {
+        int piv = col;
+        double best = std::abs(aug[col][col]);
+        for (int r = col + 1; r < 8; ++r) {
+            if (std::abs(aug[r][col]) > best) {
+                best = std::abs(aug[r][col]);
+                piv = r;
+            }
+        }
+        if (best < 1e-12) return false;
+        if (piv != col) {
+            for (int j = col; j < 9; ++j) std::swap(aug[col][j], aug[piv][j]);
+        }
+        const double diag = aug[col][col];
+        for (int j = col; j < 9; ++j) aug[col][j] /= diag;
+        for (int r = 0; r < 8; ++r) {
+            if (r == col) continue;
+            const double f = aug[r][col];
+            for (int j = col; j < 9; ++j) aug[r][j] -= f * aug[col][j];
+        }
+    }
+
+    std::array<double, 9> h{};
+    for (int i = 0; i < 8; ++i) {
+        if (!std::isfinite(aug[i][8])) return false;
+        h[static_cast<std::size_t>(i)] = aug[i][8];
+    }
+    h[8] = 1.0;
+
+    // 计算 3x3 逆矩阵 H^-1
+    const double det = h[0] * (h[4] * h[8] - h[5] * h[7]) -
+                       h[1] * (h[3] * h[8] - h[5] * h[6]) +
+                       h[2] * (h[3] * h[7] - h[4] * h[6]);
+    if (!std::isfinite(det) || std::abs(det) < 1e-9) return false;
+    const double inv_det = 1.0 / det;
+    std::array<double, 9> inv{
+        (h[4] * h[8] - h[5] * h[7]) * inv_det,
+        (h[2] * h[7] - h[1] * h[8]) * inv_det,
+        (h[1] * h[5] - h[2] * h[4]) * inv_det,
+        (h[5] * h[6] - h[3] * h[8]) * inv_det,
+        (h[0] * h[8] - h[2] * h[6]) * inv_det,
+        (h[2] * h[3] - h[0] * h[5]) * inv_det,
+        (h[3] * h[7] - h[4] * h[6]) * inv_det,
+        (h[1] * h[6] - h[0] * h[7]) * inv_det,
+        (h[0] * h[4] - h[1] * h[3]) * inv_det,
+    };
+
+    double sum_sq = 0.0;
+    for (const auto& [wpt, spt] : world_rel_to_px) {
+        const double denom = h[6] * wpt.first + h[7] * wpt.second + h[8];
+        if (std::abs(denom) < 1e-6) return false;
+        const double pu = (h[0] * wpt.first + h[1] * wpt.second + h[2]) / denom;
+        const double pv = (h[3] * wpt.first + h[4] * wpt.second + h[5]) / denom;
+        const double du = pu - spt.first;
+        const double dv = pv - spt.second;
+        sum_sq += du * du + dv * dv;
+    }
+    out_h = h;
+    out_inv_h = inv;
+    out_rms_px = std::sqrt(sum_sq / static_cast<double>(world_rel_to_px.size()));
+    return std::isfinite(out_rms_px);
+}
+
 Point RoadViewportCalibration::world_to_screen(WorldCell cell) const noexcept {
+    if (has_homography) {
+        const double rx = static_cast<double>(cell.gx) - cam_anchor_gx;
+        const double rz = static_cast<double>(cell.gz) - cam_anchor_gz;
+        const double denom = homography[6] * rx + homography[7] * rz + homography[8];
+        if (std::abs(denom) > 1e-6) {
+            const double sx = (homography[0] * rx + homography[1] * rz + homography[2]) / denom;
+            const double sy = (homography[3] * rx + homography[4] * rz + homography[5]) / denom;
+            return Point{static_cast<int>(std::lround(sx)), static_cast<int>(std::lround(sy))};
+        }
+    }
     // world-cell-v1：gx 向东递增 (+x)，gz 向北递增 (屏幕向上即 -y)。
     const double dx = static_cast<double>(cell.gx - anchor_cell.gx) * cell_w_px;
     const double dy = -static_cast<double>(cell.gz - anchor_cell.gz) * cell_h_px;
@@ -1927,6 +2343,20 @@ Point RoadViewportCalibration::world_to_screen(WorldCell cell) const noexcept {
         static_cast<int>(std::lround(anchor_px_x + dx)),
         static_cast<int>(std::lround(anchor_px_y + dy)),
     };
+}
+
+std::optional<std::pair<double, double>> RoadViewportCalibration::screen_to_world_rel(
+    double sx, double sy) const noexcept {
+    if (!has_homography) {
+        if (cell_w_px < 1.0 || cell_h_px < 1.0) return std::nullopt;
+        return std::make_pair((sx - anchor_px_x) / cell_w_px, -(sy - anchor_px_y) / cell_h_px);
+    }
+    const double denom = inv_homography[6] * sx + inv_homography[7] * sy + inv_homography[8];
+    if (std::abs(denom) < 1e-9) return std::nullopt;
+    const double rx = (inv_homography[0] * sx + inv_homography[1] * sy + inv_homography[2]) / denom;
+    const double rz = (inv_homography[3] * sx + inv_homography[4] * sy + inv_homography[5]) / denom;
+    if (!std::isfinite(rx) || !std::isfinite(rz)) return std::nullopt;
+    return std::make_pair(rx, rz);
 }
 
 Rect RoadViewportCalibration::safe_rect_for_brush(const Rect& viewport,
@@ -2179,7 +2609,71 @@ std::optional<std::pair<double, double>> measure_camera_shift_px(const ImageView
         return std::nullopt;
     }
 
-    // 避开顶栏 (y<115)、底栏材质条 (y>435)、左摇杆 (x<215)、右侧按钮列 (x>1120)
+    const int cb = before.channels();
+    const int ca = after.channels();
+
+    // 双通道共识配准：通道 A（中心 260x130 大块，避开左摇杆区 x<240，搜索 X ±180 / Y ±90）
+    // 与通道 B（6 空间独立子块内点中位数，每块屏蔽绿/红光标）交叉核验，兼顾拼豆周期抗混叠与纯雪/弱纹理稳健性。
+    std::optional<std::pair<double, double>> wide_cand;
+    double wide_score = 0.0;
+    {
+        constexpr int kScale = 2;
+        constexpr int kTplX0 = 510;
+        constexpr int kTplY0 = 205;
+        constexpr int kTplW = 260;
+        constexpr int kTplH = 130;
+        const int ax0 = 330;
+        const int ay0 = 115;
+        const int ax1 = std::min(after.width(), 950);
+        const int ay1 = std::min(after.height(), 425);
+        const int tw = kTplW / kScale;
+        const int th = kTplH / kScale;
+        const int aw = (ax1 - ax0) / kScale;
+        const int ah = (ay1 - ay0) / kScale;
+        if (tw >= 16 && th >= 12 && aw > tw && ah > th &&
+            kTplX0 + kTplW <= before.width() && kTplY0 + kTplH <= before.height()) {
+            Image tpl(tw, th, PixelFormat::Gray8);
+            double tsum = 0.0, tsq = 0.0;
+            int cursor_px = 0;
+            for (int y = 0; y < th; ++y) {
+                const std::uint8_t* src = before.row(kTplY0 + y * kScale);
+                std::uint8_t* dst = tpl.row(y);
+                for (int x = 0; x < tw; ++x) {
+                    const std::uint8_t* p = src + (kTplX0 + x * kScale) * cb;
+                    const HsvPixel hsv = bgr_to_hsv(p[0], p[1], p[2]);
+                    if (is_green_preview_hsv(hsv) || is_red_blocked_hsv(hsv)) {
+                        ++cursor_px;
+                    }
+                    const std::uint8_t v = static_cast<std::uint8_t>((p[0] + 2 * p[1] + p[2]) >> 2);
+                    dst[x] = v;
+                    tsum += v;
+                    tsq += static_cast<double>(v) * static_cast<double>(v);
+                }
+            }
+            const double tn = static_cast<double>(tw * th);
+            const double tstd = std::sqrt(std::max(0.0, tsq / tn - (tsum / tn) * (tsum / tn)));
+            if (tstd >= 3.0 && cursor_px < (tw * th) / 8) {
+                Image wide(aw, ah, PixelFormat::Gray8);
+                for (int y = 0; y < ah; ++y) {
+                    const std::uint8_t* src = after.row(ay0 + y * kScale);
+                    std::uint8_t* dst = wide.row(y);
+                    for (int x = 0; x < aw; ++x) {
+                        const std::uint8_t* p = src + (ax0 + x * kScale) * ca;
+                        dst[x] = static_cast<std::uint8_t>((p[0] + 2 * p[1] + p[2]) >> 2);
+                    }
+                }
+                const MatchResult wm = match_template_best(wide.view(), tpl.view(), MatchMethod::CCoeffNormed);
+                if (wm.valid && wm.score >= 0.72) {
+                    const double dx = static_cast<double>(ax0 + wm.location.x * kScale - kTplX0);
+                    const double dy = static_cast<double>(ay0 + wm.location.y * kScale - kTplY0);
+                    wide_cand = std::make_pair(dx, dy);
+                    wide_score = wm.score;
+                }
+            }
+        }
+    }
+
+    // 通道 B：6 子块中位数抗遮挡配准（逐块屏蔽绿/红光标并要求 >=2 空间独立内点一致）
     static constexpr std::array<int, 3> kCentersX = {400, 630, 860};
     static constexpr std::array<int, 2> kCentersY = {245, 310};
     constexpr int kPatchHalf = 36;   // 36x36 降采样模板（步长 2 -> 覆盖 72x72 原图）
@@ -2187,8 +2681,6 @@ std::optional<std::pair<double, double>> measure_camera_shift_px(const ImageView
 
     std::vector<double> dxs;
     std::vector<double> dys;
-    const int cb = before.channels();
-    const int ca = after.channels();
 
     for (int cy : kCentersY) {
         for (int cx : kCentersX) {
@@ -2242,6 +2734,8 @@ std::optional<std::pair<double, double>> measure_camera_shift_px(const ImageView
         }
     }
 
+    std::optional<std::pair<double, double>> sub_cand;
+    std::size_t sub_inliers = 0u;
     if (dxs.size() >= 2u) {
         const double med_x = common::median_small(dxs);
         const double med_y = common::median_small(dys);
@@ -2252,61 +2746,24 @@ std::optional<std::pair<double, double>> measure_camera_shift_px(const ImageView
             }
         }
         if (inliers >= 2u) {
-            return std::make_pair(med_x, med_y);
+            sub_cand = std::make_pair(med_x, med_y);
+            sub_inliers = inliers;
         }
     }
 
-    // 宽幅全视口粗配准兜底（降采样 4x，支持 ±160px 大跨度移镜且在纯白淡花影雪地上依然稳健锁定）
-    constexpr int kScale = 4;
-    constexpr int kTplX0 = 380;
-    constexpr int kTplY0 = 190;
-    constexpr int kTplW = 480;
-    constexpr int kTplH = 140;
-    constexpr int kMargin = 160;
-    const int ax0 = std::max(0, kTplX0 - kMargin);
-    const int ay0 = std::max(0, kTplY0 - kMargin);
-    const int ax1 = std::min(after.width(), kTplX0 + kTplW + kMargin);
-    const int ay1 = std::min(after.height(), kTplY0 + kTplH + kMargin);
-    const int tw = kTplW / kScale;
-    const int th = kTplH / kScale;
-    const int aw = (ax1 - ax0) / kScale;
-    const int ah = (ay1 - ay0) / kScale;
-    if (tw < 16 || th < 12 || aw <= tw || ah <= th ||
-        kTplX0 + kTplW > before.width() || kTplY0 + kTplH > before.height()) {
-        return std::nullopt;
-    }
-    Image tpl(tw, th, PixelFormat::Gray8);
-    double tsum = 0.0, tsq = 0.0;
-    for (int y = 0; y < th; ++y) {
-        const std::uint8_t* src = before.row(kTplY0 + y * kScale);
-        std::uint8_t* dst = tpl.row(y);
-        for (int x = 0; x < tw; ++x) {
-            const std::uint8_t* p = src + (kTplX0 + x * kScale) * cb;
-            const std::uint8_t v = static_cast<std::uint8_t>((p[0] + 2 * p[1] + p[2]) >> 2);
-            dst[x] = v;
-            tsum += v;
-            tsq += static_cast<double>(v) * static_cast<double>(v);
+    // 双通道决策：两者一致优先取均值；否则优先高共识子块（>=3 内点）或极高置信大块（>=0.86）
+    if (wide_cand.has_value() && sub_cand.has_value()) {
+        if (std::abs(wide_cand->first - sub_cand->first) <= 10.0 &&
+            std::abs(wide_cand->second - sub_cand->second) <= 10.0) {
+            return std::make_pair(0.5 * (wide_cand->first + sub_cand->first),
+                                  0.5 * (wide_cand->second + sub_cand->second));
         }
+        if (sub_inliers >= 3u) return sub_cand;
+        if (wide_score >= 0.86) return wide_cand;
+        return sub_cand;
     }
-    const double tn = static_cast<double>(tw * th);
-    if (std::sqrt(std::max(0.0, tsq / tn - (tsum / tn) * (tsum / tn))) < 1.2) {
-        return std::nullopt;
-    }
-    Image wide(aw, ah, PixelFormat::Gray8);
-    for (int y = 0; y < ah; ++y) {
-        const std::uint8_t* src = after.row(ay0 + y * kScale);
-        std::uint8_t* dst = wide.row(y);
-        for (int x = 0; x < aw; ++x) {
-            const std::uint8_t* p = src + (ax0 + x * kScale) * ca;
-            dst[x] = static_cast<std::uint8_t>((p[0] + 2 * p[1] + p[2]) >> 2);
-        }
-    }
-    const MatchResult wm = match_template_best(wide.view(), tpl.view(), MatchMethod::CCoeffNormed);
-    if (wm.valid && wm.score >= 0.65) {
-        const double dx = static_cast<double>(ax0 + wm.location.x * kScale - kTplX0);
-        const double dy = static_cast<double>(ay0 + wm.location.y * kScale - kTplY0);
-        return std::make_pair(dx, dy);
-    }
+    if (sub_cand.has_value()) return sub_cand;
+    if (wide_cand.has_value() && wide_score >= 0.78) return wide_cand;
     return std::nullopt;
 }
 
@@ -2401,10 +2858,13 @@ std::string format_blueprint_live_summary_cn(const BlueprintLiveRunResult& r) {
     return "星球蓝图实机自动建设[" + r.stop_code + "]：" + r.message +
            "（计划 " + std::to_string(r.planned_cells) + " 格 / " + std::to_string(r.planned_runs) +
            " 段，已铺 " + std::to_string(r.verified_cells) +
+           "，白线印花 " + std::to_string(r.stamped_cells) +
            "，断点跳过 " + std::to_string(r.skipped_journal_cells) +
            "，阻挡 " + std::to_string(r.blocked_cells) +
            "，缺失材质 " + std::to_string(r.missing_material_cells) +
            "，切材 " + std::to_string(r.material_switches) +
+           "，移镜 " + std::to_string(r.camera_pans) +
+           "，回锚 " + std::to_string(r.grid_phase_resnaps) +
            "，保存 " + std::to_string(r.save_commits) + " 次" + nav_part + "）";
 }
 

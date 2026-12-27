@@ -126,6 +126,11 @@ public:
     int joy_cur_y = 0;
     double joy_move_t = 0.0;
     petit::Point cursor{-1, -1};
+    bool in_stamp_subtab = false;
+    bool in_stamp_greenfield = false;
+    int stamp_slot = 0;
+    int stamp_rot = 0;
+    std::map<std::pair<int, int>, std::pair<int, int>> stamped_cells;
     std::vector<std::string> slot_names = {"原始沙土路", "复古街区路", "城市柏油路"};
     std::set<std::pair<int, int>> blocked_screen_cells;
     std::map<std::pair<int, int>, std::string> paved_cells;
@@ -334,6 +339,49 @@ public:
             }
             return true;
         }
+        // 印花子页签与绿茵场交互（真实模拟 MuMu：单击即落印、切槽重置旋转、返回按钮退回合集）
+        if (std::hypot(x - ui.subtab_stamp_btn.x, y - ui.subtab_stamp_btn.y) <= 28.0) {
+            in_stamp_subtab = true;
+            in_stamp_greenfield = false;
+            return true;
+        }
+        if (std::hypot(x - ui.subtab_road_btn.x, y - ui.subtab_road_btn.y) <= 28.0 && !in_stamp_greenfield) {
+            in_stamp_subtab = false;
+            return true;
+        }
+        if (in_stamp_subtab && !in_stamp_greenfield &&
+            std::hypot(x - ui.stamp_greenfield_card_btn.x, y - ui.stamp_greenfield_card_btn.y) <= 45.0) {
+            in_stamp_greenfield = true;
+            stamp_slot = 0;
+            stamp_rot = 0;
+            return true;
+        }
+        if (in_stamp_greenfield) {
+            if (std::hypot(x - ui.stamp_back_btn.x, y - ui.stamp_back_btn.y) <= 28.0) {
+                in_stamp_greenfield = false;
+                return true;
+            }
+            if (std::hypot(x - ui.stamp_rotate_btn.x, y - ui.stamp_rotate_btn.y) <= 45.0) {
+                stamp_rot = (stamp_rot + 1) % 4;
+                cursor = {-1, -1};
+                return true;
+            }
+            if (std::abs(y - ui.stamp_slot_y) <= 52) {
+                const int idx = static_cast<int>(std::lround((x - ui.stamp_slot_first_x) / ui.stamp_slot_step_x));
+                if (idx >= 0 && idx <= 4) {
+                    stamp_slot = idx;
+                    stamp_rot = 0;
+                }
+                return true;
+            }
+            if (rect_contains(ui.safe_viewport, petit::Point{x, y})) {
+                const auto cr = snap_grid({x, y});
+                stamped_cells[cr] = {stamp_slot, stamp_rot};
+                cursor = cell_center_px(cr);
+                dirty_unsaved = true;
+            }
+            return true;
+        }
         // 笔刷滑块三档
         if (std::abs(y - ui.brush_1_pt.y) <= 28) {
             if (std::abs(x - ui.brush_1_pt.x) <= 32) { brush_size = 1; return true; }
@@ -535,7 +583,14 @@ void test_full_live_construction_and_idempotent_resume() {
         std::cerr << "[DIAG r1] ok=" << r1.ok << " code=" << r1.stop_code
                   << " verified=" << r1.verified_cells << " blocked=" << r1.blocked_cells
                   << " missing=" << r1.missing_material_cells << " pans=" << r1.camera_pans
-                  << " cam_shift=(" << env.cam_shift_x << "," << env.cam_shift_y << ")\n";
+                  << " cam_shift=(" << env.cam_shift_x << "," << env.cam_shift_y << ")"
+                  << " H=" << r1.calibration.has_homography << " rms=" << r1.calibration.homography_rms_px
+                  << " cam_anchor=(" << r1.calibration.cam_anchor_gx << "," << r1.calibration.cam_anchor_gz << ")"
+                  << " vx=" << r1.calibration.pan_px_per_sec_x << " vy=" << r1.calibration.pan_px_per_sec_y
+                  << " bx=" << r1.calibration.pan_bias_px_x << " by=" << r1.calibration.pan_bias_px_y << "\n";
+        for (const auto& kv : env.paved_cells) {
+            std::cerr << "  paved (" << kv.first.first << "," << kv.first.second << ")=" << kv.second << "\n";
+        }
     }
     CHECK(r1.ok);
     CHECK(r1.calibration_passed);
@@ -830,7 +885,36 @@ void test_large_perler_bead_multi_pan_zero_drift_and_stamps() {
         }
     }
 
-    // 2. 复杂 10x8 = 80 格拼豆多色像素画（含外框红陶砖、内心形沙土砖、角标柏油砖），横跨多视口强制多次 X/Y 左摇杆平移
+        // 2. 复杂 10x8 = 80 格拼豆多色像素画 + 32 格闭环有向白线围栏印花，横跨多视口强制多次 X/Y 左摇杆平移
+    // 同时验证 3x3 透视单应性矩阵在 MuMu 12 点实测数据上 RMS < 3.0px！
+    {
+        const std::vector<std::pair<std::pair<double, double>, std::pair<double, double>>> mumu_pts = {
+            {{-3, 2}, {445.72, 139.11}},  {{0, 2}, {650.78, 141.89}},  {{3, 2}, {868.57, 149.81}},
+            {{-3, 0}, {428.72, 264.17}},  {{0, 0}, {647.12, 271.09}},  {{3, 0}, {874.97, 277.92}},
+            {{-3, -2}, {412.36, 402.29}}, {{0, -2}, {644.83, 409.96}}, {{3, -2}, {877.55, 412.00}},
+            {{1, 0}, {723.75, 274.79}},   {{0, 1}, {651.67, 204.81}},  {{0, -1}, {646.20, 339.28}},
+        };
+        std::array<double, 9> hm{}, inv_hm{};
+        double rms = 999.0;
+        CHECK(bp::fit_road_viewport_homography(mumu_pts, hm, inv_hm, rms));
+        CHECK(rms < 3.0);
+        bp::RoadViewportCalibration hc{};
+        hc.has_homography = true;
+        hc.homography = hm;
+        hc.inv_homography = inv_hm;
+        hc.cam_anchor_gx = 450.0;
+        hc.cam_anchor_gz = 280.0;
+        const petit::Point p_ne = hc.world_to_screen({453, 282});
+        CHECK(std::abs(p_ne.x - 869) <= 4);
+        CHECK(std::abs(p_ne.y - 150) <= 4);
+        const auto back = hc.screen_to_world_rel(868.57, 149.81);
+        CHECK(back.has_value());
+        if (back) {
+            CHECK(std::abs(back->first - 3.0) < 0.08);
+            CHECK(std::abs(back->second - 2.0) < 0.08);
+        }
+    }
+
     ScopedTempDir tmp("perler_bead_80");
     FakeMobileRoadEnv env;
     DummyClock clock;
@@ -845,7 +929,7 @@ void test_large_perler_bead_multi_pan_zero_drift_and_stamps() {
     ctx.clock = &clock;
     ctx.mapper = &mapper;
 
-    // 10 列 x 8 行拼豆图（R=复古街区路, S=原始沙土路, A=城市柏油路）
+    // 10 列 x 8 行拼豆图（R=复古街区路, S=原始沙土路, A=城市柏油路 + 32 格闭环有向白线围栏）
     const std::array<std::string_view, 8> art = {
         "ARRRRRRRRA",
         "RSSRRRRSSR",
@@ -858,6 +942,7 @@ void test_large_perler_bead_multi_pan_zero_drift_and_stamps() {
     };
     std::vector<bp::RoadCellPlanItem> items;
     std::map<std::pair<int, int>, std::string> expected_mat;
+    std::map<std::pair<int, int>, std::pair<int, int>> expected_stamps;
     for (int row = 0; row < 8; ++row) {
         for (int col = 0; col < 10; ++col) {
             const char ch = art[static_cast<std::size_t>(row)][static_cast<std::size_t>(col)];
@@ -865,11 +950,23 @@ void test_large_perler_bead_multi_pan_zero_drift_and_stamps() {
                                                    : (ch == 'A' ? "tile-26-urban-asphalt" : "tile-21-retro-street");
             const std::string mat_zh = (ch == 'S') ? "原始沙土路"
                                                    : (ch == 'A' ? "城市柏油路" : "复古街区路");
+            std::string stamp_id;
+            if (row == 0 && col == 0) stamp_id = "corner_se";
+            else if (row == 0 && col == 9) stamp_id = "corner_sw";
+            else if (row == 7 && col == 0) stamp_id = "corner_ne";
+            else if (row == 7 && col == 9) stamp_id = "corner_nw";
+            else if (row == 0 || row == 7) stamp_id = "line_h";
+            else if (col == 0 || col == 9) stamp_id = "line_v";
+
             const int gx = 450 + col;
             const int gz = 285 - row;
-            items.push_back({{gx, gz}, 1, mat_id, "", "", "pb"});
+            items.push_back({{gx, gz}, 1, mat_id, "", stamp_id, "pb"});
             // 包围盒中心: gx in [450..459]->454, gz in [278..285]->281
             expected_mat[{gx - 454, -(gz - 281)}] = mat_zh;
+            if (!stamp_id.empty()) {
+                const auto m = bp::resolve_white_line_stamp_slot(stamp_id);
+                expected_stamps[{gx - 454, -(gz - 281)}] = {m->slot_index, m->rotations};
+            }
         }
     }
 
@@ -906,13 +1003,19 @@ void test_large_perler_bead_multi_pan_zero_drift_and_stamps() {
         }
     }
     CHECK(r.ok);
+    CHECK(r.calibration.has_homography);
     CHECK(r.calibration.pan_joystick_calibrated);
     CHECK(r.camera_pans >= 4u);
     CHECK(r.grid_phase_resnaps >= 1u);
     CHECK(r.verified_cells == 80u);
     CHECK(r.blocked_cells == 0u);
+    CHECK(r.stamped_cells == 32u);
+    CHECK(!env.in_stamp_subtab);
+    CHECK(!env.in_stamp_greenfield);
     CHECK(env.paved_cells.size() == 80u);
     CHECK(env.paved_cells == expected_mat); // 80/80 每一格坐标与材质 100% 精确一致，零错格零残砖！
+    CHECK(env.stamped_cells.size() == 32u);
+    CHECK(env.stamped_cells == expected_stamps); // 32/32 每一格有向白线槽位与旋转角 100% 精确一致，零空地误印！
 }
 
 } // namespace
