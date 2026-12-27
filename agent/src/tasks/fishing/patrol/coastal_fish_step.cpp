@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/stamina_resupply.hpp"
 
 namespace petit::patrol_internal {
@@ -252,13 +253,16 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                 stick.release_camera(TouchReleaseReason::Interact);
                 stick.release_move(TouchReleaseReason::Interact);
                 if (ctx.hud_probe && !ctx.hud_probe->is_rod_equipped(fv, *ctx.mapper)) {
-                    // 二次短确认：避免上鱼动画或按钮淡入单帧抖动误开工具选择轮盘。
-                    bool rod_confirmed_missing = true;
-                    if (ctx.frames && ctx.clock && !ctx.should_stop()) {
-                        ctx.clock->sleep_s(0.22);
-                        if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
-                            if (ctx.hud_probe->is_rod_equipped(rc.value.view(), *ctx.mapper)) {
-                                rod_confirmed_missing = false;
+                    // 二次短确认：优先用常驻 HUD 分类器核验是否已持竿（<0.3ms 免 0.22s 睡眠），否则改 2×0.08s 轮询早退。
+                    bool rod_confirmed_missing =
+                        !HudIconTinyClassifier::probe_fishing_hud(fv, *ctx.mapper).is_idle_rod_equipped(0.85f);
+                    if (rod_confirmed_missing && ctx.frames && ctx.clock && !ctx.should_stop()) {
+                        for (int rchk = 0; rchk < 2 && rod_confirmed_missing && !ctx.should_stop(); ++rchk) {
+                            ctx.clock->sleep_s(0.08);
+                            if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
+                                if (ctx.hud_probe->is_rod_equipped(rc.value.view(), *ctx.mapper)) {
+                                    rod_confirmed_missing = false;
+                                }
                             }
                         }
                     }
@@ -400,7 +404,9 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                      final_dx_720 <= 165.0 && final_dy_up_720 >= -10.0);
                 auto restore_and_skip_fish = [&]() -> TickFlow {
                     if (!ctx.should_stop() && std::abs(pre_aim_cam_dx) >= 15.0) {
-                        (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, 5, 0.018, /*resume_move=*/false);
+                        const int restore_steps = cast_prof.fast_damped_first_jump ? 3 : 5;
+                        const double restore_step_s = cast_prof.fast_damped_first_jump ? 0.011 : 0.018;
+                        (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, restore_steps, restore_step_s, /*resume_move=*/false);
                         if (coast_patrol_use_map_nav) nav::record_cam_drag_yaw(nav, -pre_aim_cam_dx);
                     }
                     last_hb_t = ctx.clock->now_s();
@@ -544,7 +550,8 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                 const double cam_before_attempt = pre_aim_cam_dx;
                 PatrolFishingConfig eff_fish_cfg = cfg;
                 if (cast_prof.cap_coastal_onnx_bite_timeout && scene.from_onnx) {
-                    eff_fish_cfg.bite_timeout_s = std::min(cfg.bite_timeout_s, 9.8);
+                    // R1-R4 实机 32/32 条真实海鱼最慢在 8.47s 咬钩；设 9.0s 保留安全裕度并压低空竿白等耗时。
+                    eff_fish_cfg.bite_timeout_s = std::min(cfg.bite_timeout_s, 9.0);
                 }
                 const double coastal_cycle_t0 = ctx.clock->now_s();
                 const int casts_before = res.casts_attempted;
@@ -706,9 +713,9 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                                 Image latest_post = std::move(post.value);
                                 post_idle_ok = ctx.hud_probe->is_idle_hud(latest_post.view(), *ctx.mapper);
                                 if (!post_idle_ok) {
-                                    // 仅取消瞄准（delta_casts==0）时给足 4×0.10s 等待 HUD 淡入，避免未抛竿误触发 retract 单击反向快抛进水。
-                                    const int wait_iters = (delta_casts == 0) ? 4 : ((f_res == FishAttemptResult::Caught) ? 3 : 2);
-                                    const double wait_step_s = (delta_casts == 0) ? 0.10 : 0.14;
+                                    // 高频短步长轮询（0.05s）保持同样总等待预算，HUD 淡入完成立即早退不白睡至 0.14s。
+                                    const int wait_iters = (delta_casts == 0) ? 8 : ((f_res == FishAttemptResult::Caught) ? 8 : 6);
+                                    const double wait_step_s = 0.05;
                                     for (int w = 0; w < wait_iters && !post_idle_ok && !ctx.should_stop(); ++w) {
                                         ctx.clock->sleep_s(wait_step_s);
                                         if (auto wcap = ctx.frames->capture(); wcap.ok() && !wcap.value.empty()) {
@@ -832,18 +839,22 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                         // 复用已验证为主世界空闲 HUD 的钓后末帧直接校准圆心，省去 1 次冗余抓帧。
                         (void)stick.calibrate_from_frame(reusable_post_frame.view());
                     } else {
-                        for (int h_try = 0; h_try < 3 && !ctx.should_stop(); ++h_try) {
+                        const int max_h_tries = post_idle_ok ? 1 : 3;
+                        for (int h_try = 0; h_try < max_h_tries && !ctx.should_stop(); ++h_try) {
                             auto hc = ctx.frames->capture();
                             if (hc.ok() && !hc.value.empty()) {
                                 const bool idle_ok =
-                                    (ctx.hud_probe == nullptr) || ctx.hud_probe->is_idle_hud(hc.value.view(), *ctx.mapper);
+                                    post_idle_ok || (ctx.hud_probe == nullptr) ||
+                                    ctx.hud_probe->is_idle_hud(hc.value.view(), *ctx.mapper);
                                 if (idle_ok) {
                                     (void)stick.calibrate_from_frame(hc.value.view());
                                     reusable_post_frame = std::move(hc.value);
                                     break;
                                 }
                             }
-                            ctx.clock->sleep_s(0.10);
+                            if (h_try + 1 < max_h_tries) {
+                                ctx.clock->sleep_s(0.06);
+                            }
                         }
                     }
                     // R35：钓完方向快速锁定复位——严格以钓鱼前锁定的 pre_fish_locked_side 为准，

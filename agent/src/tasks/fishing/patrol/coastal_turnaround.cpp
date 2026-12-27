@@ -251,45 +251,56 @@ bool CoastalPatrolSession::do_turn_around(bool force_inland_180) {
         // 前方已执行守卫倒退，close_to_rock=false 避免重复二次盲退。
         SmoothTurnServo servo(side, tcfg, /*close_to_rock=*/false);
         int consecutive_drag_fails = 0;
+        const int blind_turn_skip_dx = std::min(tcfg.min_turn_dx, tcfg.converge_start_dx);
         for (int iter = 0; iter < 28 && !ctx.should_stop(); ++iter) {
             // 09-H: 包括首轮 iter==0 在内每轮先采新鲜帧，采帧失败/空帧直接退出，禁止以空观测盲驱伺服。
             auto c = ctx.frames->capture();
             if (!c.ok() || c.value.empty()) {
                 break;
             }
-            const ImageView cfv = c.value.view();
-            const CoastalSceneSegment sc_t = seg_frame(cfv);
-            const OceanSegmentResult& oc = sc_t.ocean;
-            const Image surf_oc = (oc.ocean_ratio >= 0.02)
-                ? extend_ocean_with_surf(cfv, oc.mask_small.view(), sc_t.pier_mask_small.view())
-                : Image{};
-            const ImageView turn_mask = surf_oc.empty() ? oc.mask_small.view() : surf_oc.view();
-            const OceanSide obs_side = detect_ocean_side(turn_mask);
-            const auto ca = analyze_coastline(turn_mask, servo.target_side(), coast_track_offset);
-            const double oc_ratio = ca.ocean_ratio;
-            // 计算目标内陆半区海面占比，>=0.18 时禁止提前假锁，确保转足 180°。
-            double inland_ocean_ratio = 0.0;
-            if (!turn_mask.empty() && turn_mask.width() > 4 && turn_mask.height() > 4) {
-                const int tw = turn_mask.width();
-                const int th = turn_mask.height();
-                const int y0 = th / 5;
-                const int y1 = (th * 4) / 5;
-                const int x0 = (servo.target_side() == OceanSide::Left) ? (tw / 2) : 0;
-                const int x1 = (servo.target_side() == OceanSide::Left) ? tw : (tw / 2);
-                int hits = 0;
-                int tot = 0;
-                for (int yy = y0; yy < y1; ++yy) {
-                    const std::uint8_t* r = turn_mask.ptr(0, yy);
-                    for (int xx = x0; xx < x1; ++xx) {
-                        ++tot;
-                        if (r[xx] > 127) ++hits;
+            // SmoothTurnServo 在未进入收敛起点（prog < min(min_turn_dx, converge_start_dx)）前仅按 S-curve 盲推，
+            // 完全不消费岸线观测；iter > 0 且处于盲推段时跳过冗余 ONNX 分割与水线解析，省 0.4–1.0s/次掉头。
+            const bool skip_blind_seg = (iter > 0) && (std::abs(sent_yaw_dx) < blind_turn_skip_dx);
+            OceanSide obs_side = OceanSide::None;
+            double oc_ratio = 0.0;
+            bool has_ahead = false;
+            std::optional<double> steer_err;
+            double ahead_w = 0.0;
+            if (!skip_blind_seg) {
+                const ImageView cfv = c.value.view();
+                const CoastalSceneSegment sc_t = seg_frame(cfv);
+                const OceanSegmentResult& oc = sc_t.ocean;
+                const Image surf_oc = (oc.ocean_ratio >= 0.02)
+                    ? extend_ocean_with_surf(cfv, oc.mask_small.view(), sc_t.pier_mask_small.view())
+                    : Image{};
+                const ImageView turn_mask = surf_oc.empty() ? oc.mask_small.view() : surf_oc.view();
+                obs_side = detect_ocean_side(turn_mask);
+                const auto ca = analyze_coastline(turn_mask, servo.target_side(), coast_track_offset);
+                oc_ratio = ca.ocean_ratio;
+                // 计算目标内陆半区海面占比，>=0.18 时禁止提前假锁，确保转足 180°。
+                double inland_ocean_ratio = 0.0;
+                if (!turn_mask.empty() && turn_mask.width() > 4 && turn_mask.height() > 4) {
+                    const int tw = turn_mask.width();
+                    const int th = turn_mask.height();
+                    const int y0 = th / 5;
+                    const int y1 = (th * 4) / 5;
+                    const int x0 = (servo.target_side() == OceanSide::Left) ? (tw / 2) : 0;
+                    const int x1 = (servo.target_side() == OceanSide::Left) ? tw : (tw / 2);
+                    int hits = 0;
+                    int tot = 0;
+                    for (int yy = y0; yy < y1; ++yy) {
+                        const std::uint8_t* r = turn_mask.ptr(0, yy);
+                        for (int xx = x0; xx < x1; ++xx) {
+                            ++tot;
+                            if (r[xx] > 127) ++hits;
+                        }
                     }
+                    if (tot > 0) inland_ocean_ratio = static_cast<double>(hits) / static_cast<double>(tot);
                 }
-                if (tot > 0) inland_ocean_ratio = static_cast<double>(hits) / static_cast<double>(tot);
+                has_ahead = ca.has_ahead_coast && (inland_ocean_ratio < 0.18);
+                steer_err = ca.steer_err_x_720;
+                ahead_w = ca.ahead_corridor_water_ratio;
             }
-            const bool has_ahead = ca.has_ahead_coast && (inland_ocean_ratio < 0.18);
-            const std::optional<double> steer_err = ca.steer_err_x_720;
-            const double ahead_w = ca.ahead_corridor_water_ratio;
             const auto step = servo.step(ctx.clock->now_s(), obs_side, oc_ratio, has_ahead, steer_err, ahead_w);
             if (step.action == SmoothTurnAction::Backoff) {
                 (void)stick.step_move(VirtualJoystick::kPi * 0.5, 1.0, step.backoff_s);

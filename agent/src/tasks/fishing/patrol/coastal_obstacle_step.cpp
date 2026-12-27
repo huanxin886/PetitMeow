@@ -704,7 +704,7 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
             (now - last_tidal_coral_dodge_t) >= 8.0) {
             tidal_coral_dodge_streak = 0;
         }
-        const double required_boulder_sec = clean_fwd_flow ? 2.20 : 1.25;
+        const double required_boulder_sec = clean_fwd_flow ? 2.20 : 0.85;
         if (boulder_wall_hit && boulder_pinned && close_boulder_sec >= required_boulder_sec) {
             close_boulder_sec = 0.0;
             boulder_miss_grace = 0;
@@ -773,9 +773,9 @@ TickFlow CoastalPatrolSession::run_obstacle_step(CoastalTickState& ts) {
                                                false, true, stop_lane, false, 0.0, 0.10, 3, nullptr,
                                                stop_pier, seg_ai, false, mag, false, false);
                 };
-                coral_step(coral_back_sea, 0.40, false, false, 0.90);
-                if (!ctx.should_stop()) coral_step(coral_seaward, 0.85, true, false, 0.95);
-                if (!ctx.should_stop()) coral_step(coral_fwd_sea, 0.80, false, true, 0.95);
+                coral_step(coral_back_sea, 0.28, false, false, 0.90);
+                if (!ctx.should_stop()) coral_step(coral_seaward, 0.72, true, false, 0.95);
+                if (!ctx.should_stop()) coral_step(coral_fwd_sea, 0.55, false, true, 0.95);
                 prev_frame = {};
                 return TickFlow::ContinueTick;
             }

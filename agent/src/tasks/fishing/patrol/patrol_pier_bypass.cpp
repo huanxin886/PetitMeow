@@ -62,7 +62,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
                                           : (VirtualJoystick::kPi * 0.25);
 
     constexpr double kA11yStepS = 0.14;
-    constexpr double kMultiHoldS = 0.18;
+    constexpr double kMultiHoldS = 0.13;
     const double inland_cam_sign = (side == OceanSide::Left) ? 1.0 : -1.0;
     double cam_bias_dx = 0.0;
 
