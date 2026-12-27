@@ -11,6 +11,37 @@
 
 namespace petit::pond_internal {
 
+namespace {
+
+// 仅在即将触发 pond_frame_unverified 熔断时做一次轻量 16x9 网格采样帧差，辅助区分截屏冻结与微弱画面变化。
+double compute_frame_grid_sample_mad(const ImageView& a, const ImageView& b) noexcept {
+    if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height() ||
+        a.channels() <= 0 || a.channels() != b.channels()) {
+        return -1.0;
+    }
+    constexpr int kCols = 16;
+    constexpr int kRows = 9;
+    const int ch = std::min(3, a.channels());
+    double diff_sum = 0.0;
+    int samples = 0;
+    for (int ry = 0; ry < kRows; ++ry) {
+        const int y = (ry * 2 + 1) * a.height() / (kRows * 2);
+        const std::uint8_t* ra = a.row(y);
+        const std::uint8_t* rb = b.row(y);
+        for (int rx = 0; rx < kCols; ++rx) {
+            const int x = (rx * 2 + 1) * a.width() / (kCols * 2);
+            const int base = x * a.channels();
+            for (int c = 0; c < ch; ++c) {
+                diff_sum += std::abs(static_cast<int>(ra[base + c]) - static_cast<int>(rb[base + c]));
+                ++samples;
+            }
+        }
+    }
+    return samples > 0 ? (diff_sum / static_cast<double>(samples)) : -1.0;
+}
+
+} // namespace
+
 PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     if (!tuning.running_mode) {
         pond_no_catch_alert.sync_paused_total(route_metrics.paused_s());
@@ -84,7 +115,10 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     bool& pending_low_texture_verify = ts.pending_low_texture_verify;
     double tick_motion_px = 0.0;
     if (before_step.empty()) {
-        // 无运动锚帧时清零旧步位移，防止看门狗复用上一拍位移导致 85s 卡死检测永不触发。
+        // 无运动锚帧时同步复位未变化帧计数与起始时钟，防止跨段残留计时污染下一次移动校验；
+        // 同时清零旧步位移，防止看门狗复用上一拍位移导致 85s 卡死检测永不触发。
+        unchanged_moves = 0;
+        unchanged_moves_since_s = -1.0;
         last_motion_sample = {};
     } else {
         const auto motion = route_motion_detail(before_step.view(), frame, before_step_water_mask.view());
@@ -92,17 +126,51 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
             last_motion_sample = {};
             release_sprint_hold(TouchReleaseReason::StaleFrame);
             reliable_still = 0;
-            if (++unchanged_moves >= nav_profile.max_lost_frames) {
+            const double unverified_now_s = ctx.clock->now_s();
+            if (unchanged_moves == 0 || unchanged_moves_since_s < 0.0 ||
+                unverified_now_s < unchanged_moves_since_s) {
+                unchanged_moves_since_s = unverified_now_s;
+            }
+            ++unchanged_moves;
+            const double unchanged_elapsed_s = std::max(0.0, unverified_now_s - unchanged_moves_since_s);
+            const int min_lost_frames = std::max(1, nav_profile.max_lost_frames);
+            const int hard_lost_cap = std::max(min_lost_frames * 4, 12);
+            // 双门限防瞬断：须同时满足连续未变化拍数与最小墙钟时长（1.5s），并设硬上限防静止测试时钟死循环。
+            const bool reached_dual_gate =
+                (unchanged_moves >= min_lost_frames) &&
+                ((unchanged_elapsed_s + 1e-6) >= kPondFrameUnverifiedMinElapsedS);
+            const bool reached_hard_cap = (unchanged_moves >= hard_lost_cap);
+            if (reached_dual_gate || reached_hard_cap) {
                 const int rc = handle_net_boundary(frame, /*require_visual_hint=*/false);
                 if (rc < 0) return PondFlow::BreakLoop;
                 if (rc > 0) return PondFlow::ContinueTick;
+                const int unchanged_elapsed_ms =
+                    static_cast<int>(std::lround(unchanged_elapsed_s * 1000.0));
+                const int anchor_elapsed_ms =
+                    (before_step_s > -1e8)
+                        ? static_cast<int>(std::lround(std::max(0.0, unverified_now_s - before_step_s) * 1000.0))
+                        : -1;
+                const double sample_mad = compute_frame_grid_sample_mad(before_step.view(), frame);
+                detail::emit_warn(
+                    ctx,
+                    "[pond_frame_unverified] 移动后画面未变化触发熔断：unchanged_moves=" +
+                        std::to_string(unchanged_moves) + "/" + std::to_string(min_lost_frames) +
+                        " (hard_cap=" + std::to_string(hard_lost_cap) + ")" +
+                        ", unchanged_elapsed_ms=" + std::to_string(unchanged_elapsed_ms) +
+                        ", anchor_elapsed_ms=" + std::to_string(anchor_elapsed_ms) +
+                        ", frame=" + std::to_string(frame.width()) + "x" + std::to_string(frame.height()) +
+                        ", sample_mad_x10=" +
+                        std::to_string(sample_mad >= 0.0 ? static_cast<int>(std::lround(sample_mad * 10.0)) : -1) +
+                        ", main_frame_fresh=" + std::to_string(ts.main_frame_fresh ? 1 : 0));
                 fail("pond_frame_unverified", "移动后未能确认画面更新，已松开摇杆");
                 return PondFlow::BreakLoop;
             }
-            detail::sleep_until_deadline(ctx.clock, ts.iter_start_s + 0.12);
+            // 以当前时刻为基准实打实等待 150ms（覆盖 4-5 帧 30fps），禁止复用已过期 iter_start_s 导致 0ms 连抓同帧。
+            detail::sleep_until_deadline(ctx.clock, unverified_now_s + kPondFrameUnverifiedRetryWaitS);
             return PondFlow::ContinueTick;
         }
         unchanged_moves = 0;
+        unchanged_moves_since_s = -1.0;
         const double observed_s = ctx.clock->now_s();
         const double anchor_elapsed_s =
             (before_step_s > -1e8) ? std::max(0.0, observed_s - before_step_s) : 0.35;

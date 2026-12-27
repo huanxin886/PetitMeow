@@ -281,12 +281,124 @@ PETIT_TEST(PondEntryDoesNotRepeatMoveAgainstStaticFrameAcrossViewportSizes) {
         const int paint_width = static_cast<int>(4 * scale);
         f.frames.frame.fill_rect_bgr({feet.x - road_width, 32, 2 * road_width, size.height - 65}, 43, 85, 132);
         f.frames.frame.fill_rect_bgr({feet.x - paint_width, 42, 2 * paint_width, size.height - 80}, 235, 235, 235);
+        std::vector<std::string> logs;
+        f.ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
         const auto result = run_pond_fishing(f.ctx, PondFishingConfig::from_json(R"({"auto_lock_pitch":false})"));
         EXPECT_FALSE(result.ok);
         EXPECT_EQ(result.error_code, "pond_frame_unverified");
         EXPECT_EQ(f.backend.operations, 1);
-        EXPECT_EQ(f.frames.calls, 4);
+        // 双门限（>=3 拍且持续 >=1.5s，每拍重试实等 150ms）：1 初始移动帧 + 1 首未变帧 + 10 次 150ms 复验帧 = 12 帧。
+        EXPECT_EQ(f.frames.calls, 12);
+        EXPECT_TRUE(f.clock.time >= 1.5);
         EXPECT_EQ(f.touch.active_count(), 0);
+        bool has_diag = false;
+        for (const auto& l : logs) {
+            if (l.find("[pond_frame_unverified]") != std::string::npos &&
+                l.find("unchanged_moves=") != std::string::npos &&
+                l.find("unchanged_elapsed_ms=") != std::string::npos &&
+                l.find("anchor_elapsed_ms=") != std::string::npos) {
+                has_diag = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(has_diag);
+    }
+}
+
+PETIT_TEST(PondFrameUnverifiedDualGateSlowTickResetAndDiag) {
+    auto make_road_frame = [&](int width, int height, int marker_y) {
+        CoordMapper m(width, height);
+        Image img(width, height, 3);
+        img.fill_bgr(55, 168, 72);
+        const auto feet = route_feet(m);
+        const double scale = m.scale();
+        const int road_w = static_cast<int>(38 * scale);
+        const int paint_w = static_cast<int>(4 * scale);
+        img.fill_rect_bgr({feet.x - road_w, 32, 2 * road_w, height - 65}, 43, 85, 132);
+        img.fill_rect_bgr({feet.x - paint_w, 42, 2 * paint_w, height - 80}, 235, 235, 235);
+        if (marker_y >= 0) {
+            img.fill_rect_bgr({280, marker_y, 80, 80}, 220, 60, 40);
+        }
+        return img;
+    };
+
+    // (a)+(b)+(c): 单拍前半段耗时 >=120ms (模拟 140ms 截帧) 时：
+    //   1) 重试等待不再复用已过期 iter_start_s + 0.12 导致 0ms 连抓，两拍间隔实打实 >= 150ms + 140ms；
+    //   2) 连续 3 拍未变化但时长 < 1.5s 时绝不瞬断；
+    //   3) 第 5 拍画面恢复变化立即复位 unchanged_moves 与计时器；
+    //   4) 之后重新持续静止达到 拍数 + 1.5s 双门限时正常触发 pond_frame_unverified 并打出诊断摘要。
+    {
+        PondFixture f;
+        std::vector<std::string> logs;
+        f.ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+        const Image base_a = make_road_frame(1280, 720, 120);
+        const Image base_b = make_road_frame(1280, 720, 320);
+        std::vector<double> capture_times;
+        double second_stall_first_cap_t = -1.0;
+
+        f.frames.hook = [&](int call_idx) -> Result<Image> {
+            // 模拟本拍前半段截屏/处理已耗去 140ms（> 旧 120ms 预算）。
+            f.clock.time += 0.14;
+            capture_times.push_back(f.clock.time);
+            // call 1: 初始帧（触发第 1 次移动）；
+            // call 2..4: 连续 3 拍静止（unchanged_moves = 1,2,3，耗时 ~0.58s < 1.5s，严禁 3 拍瞬断）；
+            // call 5: 画面恢复明显变化（base_b），复位未变化计数与计时器，随后触发第 2 次移动；
+            // call >=6: 持续静止在 base_b，必须从 call 6 起重新计满 >=1.5s 才熔断。
+            if (call_idx <= 4) {
+                return Result<Image>::success(base_a.clone());
+            }
+            if (call_idx == 6) {
+                second_stall_first_cap_t = f.clock.time;
+            }
+            return Result<Image>::success(base_b.clone());
+        };
+
+        const auto cfg = PondFishingConfig::from_json(R"({"auto_lock_pitch":false,"use_onnx":false})");
+        const auto res = run_pond_fishing(f.ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.error_code, "pond_frame_unverified");
+        // 确认第 5 拍复位后执行了第 2 次移动（若 3 拍瞬断或未复位则 operations == 1）。
+        EXPECT_EQ(f.backend.operations, 2);
+        EXPECT_TRUE(capture_times.size() >= 10u);
+        // 验证 call 2->3、3->4 之间每次都实打实等待了 >=150ms（叠加上 140ms 截帧耗时，间隔 >= 0.28s）。
+        EXPECT_TRUE((capture_times[2] - capture_times[1]) >= 0.28);
+        EXPECT_TRUE((capture_times[3] - capture_times[2]) >= 0.28);
+        // 验证第二段静止从 call 6 重新计时，持续 >=1.5s 才触发熔断。
+        EXPECT_TRUE(second_stall_first_cap_t > 0.0);
+        EXPECT_TRUE((capture_times.back() - second_stall_first_cap_t) >= 1.49);
+
+        bool has_full_diag = false;
+        for (const auto& l : logs) {
+            if (l.find("[pond_frame_unverified]") != std::string::npos &&
+                l.find("unchanged_moves=") != std::string::npos &&
+                l.find("unchanged_elapsed_ms=") != std::string::npos &&
+                l.find("anchor_elapsed_ms=") != std::string::npos &&
+                l.find("frame=1280x720") != std::string::npos &&
+                l.find("sample_mad_x10=0") != std::string::npos) {
+                has_full_diag = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(has_full_diag);
+    }
+
+    // (d) 兜底守卫：若测试时钟完全静止不前进，达到硬上限（12 拍）仍能安全熔断不死循环。
+    {
+        struct FrozenClock final : IClock {
+            double now_s() const override { return 10.0; }
+            void sleep_s(double) override {}
+        } frozen_clock;
+
+        PondFixture f;
+        f.ctx.clock = &frozen_clock;
+        f.frames.frame = make_road_frame(1280, 720, -1);
+        const auto cfg = PondFishingConfig::from_json(R"({"auto_lock_pitch":false,"use_onnx":false})");
+        const auto res = run_pond_fishing(f.ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.error_code, "pond_frame_unverified");
+        EXPECT_EQ(f.backend.operations, 1);
+        EXPECT_EQ(f.frames.calls, 13); // 1 初始帧 + 12 拍未变化硬上限
     }
 }
 
