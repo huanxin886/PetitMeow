@@ -1,0 +1,204 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "petit/blueprint/blueprint_plan_compiler.hpp"
+#include "petit/blueprint/task_blueprint_build.hpp"
+#include "petit/image.hpp"
+#include "petit/tasks.hpp"
+#include "petit/types.hpp"
+
+namespace petit::blueprint {
+
+// 移动端 1280x720「星球建设 -> 路面」实机标定 UI 常量（基于 MuMu 720p 实测校验）。
+struct MobileRoadUiSpec {
+    // 1. 主世界与星球建设顶栏入口
+    Point world_planet_build_btn{1139, 46};
+    Point top_road_tab_btn{202, 53};
+    Point top_exit_btn{1212, 46};
+    Rect top_road_label_roi{165, 88, 72, 28};
+
+    // 2. 底部子页签与当前选中材质名 OCR 框
+    Point subtab_road_btn{67, 454};
+    Point subtab_stamp_btn{166, 452};
+    Rect selected_material_name_roi{1020, 438, 250, 34};
+
+    // 3. 底部材质槽位条（横向步进 101.5px，单页最多可见 11 槽，支持左右翻页）
+    int slot_first_x = 85;
+    double slot_step_x = 101.5;
+    int slot_center_y = 548;
+    int slot_box_w = 104;
+    int slot_box_h = 108;
+    int slots_per_page = 11;
+    int max_material_pages = 4;
+    Point slot_swipe_right{1080, 548};
+    Point slot_swipe_left{260, 548};
+
+    // 4. 底部深色工具栏（铺设 / 清除 / 修边 / 移动物品 + 三档笔刷滑块）
+    Point tool_pave_btn{79, 659};
+    Point tool_clear_btn{167, 659};
+    Point tool_trim_btn{255, 659};
+    Point tool_move_btn{343, 659};
+    Rect tool_label_roi{405, 642, 120, 32};
+
+    Rect brush_label_roi{932, 644, 68, 30};
+    Point brush_1_pt{1027, 659};
+    Point brush_2_pt{1121, 659};
+    Point brush_3_pt{1215, 659};
+
+    // 5. 右侧编辑操作圆钮（有未保存修改时点亮为高亮度低饱和米白实心圆钮）
+    Point undo_btn{1212, 247};
+    Point redo_btn{1212, 326};
+    Point save_btn{1212, 402};
+    int right_btn_radius = 26;
+
+    // 6. 左侧镜头平移摇杆与安全落笔视口（严格避开顶栏、摇杆、右侧按钮列与底栏材质条）
+    Point pan_joystick_center{143, 371};
+    int pan_joystick_radius = 62;
+    Rect safe_viewport{220, 120, 900, 300};
+    Point neutral_park_pt{1060, 145};
+};
+
+// 单种铺装路砖目录条目（与 resource/resource/data/blueprint/road_materials.json 保持一致）。
+struct RoadMaterialEntry {
+    std::string id;
+    int index = 0;
+    std::string csv_code;
+    std::string name_zh;
+    std::string name_en;
+    std::vector<std::string> aliases;
+    std::string color_group;
+};
+
+// 预览光标视觉探针结果（绿色可铺 / 红色障碍阻挡）。
+struct PreviewProbeResult {
+    bool found = false;
+    bool blocked = false;
+    Point center{};
+    Rect bbox{};
+    int green_pixels = 0;
+    int red_pixels = 0;
+    double red_overlap_ratio = 0.0;
+};
+
+// 视口网格几何标定结果（世界格 <-> 1280x720 屏幕像素）。
+struct RoadViewportCalibration {
+    bool calibrated = false;
+    WorldCell anchor_cell{};
+    double anchor_px_x = 560.0;
+    double anchor_px_y = 260.0;
+    double cell_w_px = 76.0;
+    double cell_h_px = 60.0;
+    double pan_px_per_sec_x = 115.0;
+    double pan_px_per_sec_y = 105.0;
+
+    [[nodiscard]] Point world_to_screen(WorldCell cell) const noexcept;
+    [[nodiscard]] Rect safe_rect_for_brush(const Rect& viewport, int brush_size, int margin_px = 12) const noexcept;
+};
+
+// 动态发现的底部材质槽位记录（按页码与槽位索引定位，绝不写死固定序号）。
+struct DiscoveredMaterialSlot {
+    std::string material_id;
+    std::string observed_name;
+    int page_index = 0;
+    int slot_index = 0;
+    Point tap_point{};
+    bool gold_frame_confirmed = false;
+};
+
+// 单格本机执行流水记录（与 Kotlin BlueprintExecutionJournal 5 元组幂等键对齐）。
+struct LiveJournalEntry {
+    std::string blueprint_id;
+    int revision = 1;
+    std::string target_id;
+    int gx = 0;
+    int gz = 0;
+    std::string state; // "VERIFIED" | "BLOCKED" | "WAITING_SYNC"
+    std::string material_id;
+    std::int64_t updated_at_ms = 0;
+};
+
+// L3 实机自动建设执行结果。
+struct BlueprintLiveRunResult {
+    bool ok = false;
+    bool calibration_passed = false;
+    bool zero_touch_guaranteed = true;
+    bool saved_in_game = false;
+    std::string stop_code;
+    std::string message;
+
+    std::size_t planned_runs = 0;
+    std::size_t planned_cells = 0;
+    std::size_t verified_cells = 0;
+    std::size_t skipped_journal_cells = 0;
+    std::size_t blocked_cells = 0;
+    std::size_t missing_material_cells = 0;
+    std::size_t material_switches = 0;
+    std::size_t brush_switches = 0;
+    std::size_t camera_pans = 0;
+    std::size_t save_commits = 0;
+
+    RoadViewportCalibration calibration{};
+    std::vector<std::string> missing_materials;
+    std::vector<std::string> warnings;
+};
+
+// --------------------------- 可独立单测的纯视觉与目录原语 ---------------------------
+
+// 从 ResourceResolver（优先 overrides/resource 的 blueprint/road_materials.json）加载 29 材质表；
+// 缺失或不可读时自动回退内置完整 29 材质表。
+[[nodiscard]] std::vector<RoadMaterialEntry> load_road_material_catalog(const ResourceResolver* resolver);
+
+// 按 ID、中文名、英文名、别名或 CSV 码解析材质（兼容 OCR 轻度空白/标点噪声）。
+[[nodiscard]] std::optional<RoadMaterialEntry> resolve_road_material_text(
+    std::string_view raw_text,
+    const std::vector<RoadMaterialEntry>& catalog);
+
+// 检测指定材质卡片外框是否呈现游戏选中态金色高亮边框（HSV 16..38, S>=95, V>=185）。
+[[nodiscard]] bool has_gold_selection_frame(const ImageView& frame, Point slot_center, int box_w = 104, int box_h = 108);
+
+// 检测右侧撤销/重做/保存圆形按钮是否已点亮为高亮度低饱和米白实心圆钮。
+[[nodiscard]] bool is_right_action_button_lit(const ImageView& frame, Point center, int radius = 26);
+
+// 在预期像素点附近探测绿色可铺预览框与红色阻挡重叠占比（overlap >= 0.08 强制判 blocked）。
+[[nodiscard]] PreviewProbeResult probe_road_preview_box(const ImageView& frame,
+                                                        Point expected_center,
+                                                        int search_radius_x = 120,
+                                                        int search_radius_y = 95);
+
+// 对比落砖前后同一区域裸露足迹的平均绝对像素差（MAD），用于中性停泊回执。
+[[nodiscard]] double compute_patch_mad(const ImageView& before, const ImageView& after, const Rect& roi);
+
+// 抗云朵 3x3 高方差子块中位数互相关位移测量：返回景物相对位移 (dx, dy) 像素（镜头向右移则景物向左移 dx<0）。
+[[nodiscard]] std::optional<std::pair<double, double>> measure_camera_shift_px(const ImageView& before,
+                                                                               const ImageView& after);
+
+// 读写 `<overrides>/blueprints/execution_journal.json`（5 元组幂等去重 + 原子替换）。
+[[nodiscard]] std::vector<LiveJournalEntry> load_live_execution_journal(const std::filesystem::path& journal_path);
+[[nodiscard]] bool save_live_execution_journal_atomic(const std::filesystem::path& journal_path,
+                                                      const std::vector<LiveJournalEntry>& entries);
+
+// --------------------------- L3 主入口 ---------------------------
+
+// 在已通过 B0 契约校验的蓝图基础上，执行移动端 1280x720 实机视觉标定与分批核验自动建设：
+// 1. 实机视觉门禁：确认已进入「星球建设 -> 路面」模式、校验工具栏与地面单格像素步距，未通过即零落砖拦截；
+// 2. 动态材质发现：仅扫描当前蓝图所需的材质，零硬编码槽位顺序，未解锁材质诚实标 Blocked 并提示一键替换；
+// 3. 按 RoadBuildPlan 执行：优先 3x3 共线连铺与 1x1 精准二次点落砖，每步均做红框防障碍与移开光标回执；
+// 4. 批尾点击右侧软盘保存并原子写入 execution_journal.json，确保断点续铺幂等安全。
+BlueprintLiveRunResult run_blueprint_live_construction(TaskContext& ctx,
+                                                       const BlueprintBuildConfig& cfg,
+                                                       const BlueprintBuildResult& b0_result,
+                                                       const MobileRoadUiSpec& ui = {});
+
+// 面向用户「进度」页签的简洁中文结果摘要。
+[[nodiscard]] std::string format_blueprint_live_summary_cn(const BlueprintLiveRunResult& result);
+
+} // namespace petit::blueprint

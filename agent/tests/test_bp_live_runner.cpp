@@ -1,0 +1,529 @@
+#include "petit/blueprint/blueprint_live_runner.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace bp = petit::blueprint;
+
+int g_failures = 0;
+
+#define CHECK(expr)                                                                            \
+    do {                                                                                       \
+        if (!(expr)) {                                                                         \
+            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " CHECK(" #expr ")\n";   \
+            ++g_failures;                                                                      \
+        }                                                                                      \
+    } while (0)
+
+struct ScopedTempDir {
+    fs::path path;
+    explicit ScopedTempDir(const std::string& tag) {
+        path = fs::temp_directory_path() / ("petit_bp_live_" + tag + "_" + std::to_string(std::rand()));
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path, ec);
+    }
+    ~ScopedTempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+bool rect_contains(const petit::Rect& r, petit::Point pt) noexcept {
+    return pt.x >= r.x && pt.x < (r.x + r.w) && pt.y >= r.y && pt.y < (r.y + r.h);
+}
+
+void fill_rect_bgr(petit::Image& img, const petit::Rect& r, std::uint8_t b, std::uint8_t g, std::uint8_t red) {
+    const petit::Rect c = r.clamped(img.width(), img.height());
+    for (int y = c.y; y < c.y + c.h; ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = c.x; x < c.x + c.w; ++x) {
+            row[x * 3 + 0] = b;
+            row[x * 3 + 1] = g;
+            row[x * 3 + 2] = red;
+        }
+    }
+}
+
+void draw_border_bgr(petit::Image& img,
+                     const petit::Rect& r,
+                     int thickness,
+                     std::uint8_t b,
+                     std::uint8_t g,
+                     std::uint8_t red) {
+    fill_rect_bgr(img, {r.x, r.y, r.w, thickness}, b, g, red);
+    fill_rect_bgr(img, {r.x, r.y + r.h - thickness, r.w, thickness}, b, g, red);
+    fill_rect_bgr(img, {r.x, r.y, thickness, r.h}, b, g, red);
+    fill_rect_bgr(img, {r.x + r.w - thickness, r.y, thickness, r.h}, b, g, red);
+}
+
+void fill_circle_bgr(petit::Image& img,
+                     petit::Point center,
+                     int radius,
+                     std::uint8_t b,
+                     std::uint8_t g,
+                     std::uint8_t red) {
+    const int r2 = radius * radius;
+    for (int y = std::max(0, center.y - radius); y <= std::min(img.height() - 1, center.y + radius); ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = std::max(0, center.x - radius); x <= std::min(img.width() - 1, center.x + radius); ++x) {
+            const int dx = x - center.x;
+            const int dy = y - center.y;
+            if (dx * dx + dy * dy <= r2) {
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = red;
+            }
+        }
+    }
+}
+
+class DummyClock final : public petit::IClock {
+public:
+    double now_s() const override { return now_; }
+    void sleep_s(double seconds) override { now_ += seconds; }
+
+private:
+    double now_ = 0.0;
+};
+
+// 模拟移动端 1280x720「星球建设 -> 路面」完整物理交互的确定性环境：
+// - 槽位乱序解锁（0: 原始沙土路, 1: 复古街区路, 2: 城市柏油路）；
+// - 单击地面仅移动绿/红预览框，二次点击绿框中心落单块砖，拖拽跨格连铺；
+// - 落砖后底图像素变砖色并点亮右侧 Undo/Save，点 Save 后重置 dirty 并熄灭 Save。
+class FakeMobileRoadEnv final : public petit::IFrameSource,
+                                public petit::ITouchBackend,
+                                public petit::IOcrProvider {
+public:
+    bp::MobileRoadUiSpec ui{};
+    bool in_road_mode = true;
+    int brush_size = 1;
+    int selected_slot = 0;
+    bool dirty_unsaved = false;
+    int save_clicks = 0;
+    int pave_commits = 0;
+    int pan_swipes = 0;
+    int cam_shift_x = 0; // 景物相对初始帧的像素偏移（镜头向右移则景物向左移 cam_shift_x < 0）
+    int cam_shift_y = 0;
+    petit::Point cursor{-1, -1};
+    std::vector<std::string> slot_names = {"原始沙土路", "复古街区路", "城市柏油路"};
+    std::set<std::pair<int, int>> blocked_screen_cells;
+    std::map<std::pair<int, int>, std::string> paved_cells;
+
+    FakeMobileRoadEnv() : base_ground_(1280, 720, petit::PixelFormat::BGR24, 215) {
+        // 构造含高对比度特征点的雪地背景，确保移镜后互相关可精确测出 (cam_shift_x, cam_shift_y)
+        for (int y = 0; y < 720; y += 8) {
+            for (int x = 0; x < 1280; x += 8) {
+                const std::uint8_t v = static_cast<std::uint8_t>(205 + ((x / 8 + y / 8) % 3) * 8);
+                fill_rect_bgr(base_ground_, {x, y, 8, 8}, v, static_cast<std::uint8_t>(v - 5), static_cast<std::uint8_t>(v - 10));
+            }
+        }
+    }
+
+    std::pair<int, int> snap_grid(petit::Point pt) const {
+        // 步距 76x60，初始锚点对齐 (590, 270) 并随镜头平移同步偏移
+        const int col = static_cast<int>(std::lround((pt.x - (590.0 + cam_shift_x)) / 76.0));
+        const int row = static_cast<int>(std::lround((pt.y - (270.0 + cam_shift_y)) / 60.0));
+        return {col, row};
+    }
+
+    petit::Point cell_center_px(std::pair<int, int> cr) const {
+        return {590 + cam_shift_x + cr.first * 76, 270 + cam_shift_y + cr.second * 60};
+    }
+
+    petit::Result<petit::Image> capture() override {
+        petit::Image frame = base_ground_;
+        // 叠加随镜头平移的非周期哈希自然地貌锚点（树影/石块/花丛，供抗云朵互相关精准测量移镜位移）
+        for (int r = -4; r < 20; ++r) {
+            for (int c = -4; c < 30; ++c) {
+                const std::uint32_t h = static_cast<std::uint32_t>(r * 73856093) ^
+                                        static_cast<std::uint32_t>(c * 19349663) ^ 0x9E3779B9u;
+                if ((h % 5u) == 0u) {
+                    const int ox = static_cast<int>((h >> 4) % 21u);
+                    const int oy = static_cast<int>((h >> 9) % 19u);
+                    const int w = 10 + static_cast<int>((h >> 14) % 14u);
+                    const int bh = 10 + static_cast<int>((h >> 18) % 12u);
+                    const std::uint8_t shade = static_cast<std::uint8_t>(110 + ((h >> 22) % 70u));
+                    fill_rect_bgr(frame, {c * 48 + ox + cam_shift_x, r * 42 + oy + cam_shift_y, w, bh},
+                                  shade, static_cast<std::uint8_t>(shade + 12), static_cast<std::uint8_t>(shade + 4));
+                }
+            }
+        }
+        if (!in_road_mode) {
+            return petit::Result<petit::Image>::success(std::move(frame));
+        }
+
+        // 1. 绘制已铺路面（棕色/红陶色，确保前后帧 MAD 显著 > 20）
+        for (const auto& [cr, mat] : paved_cells) {
+            const petit::Point c = cell_center_px(cr);
+            if (mat == "原始沙土路") {
+                fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 78, 163, 241);
+            } else if (mat == "复古街区路") {
+                fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 78, 133, 218);
+            } else {
+                fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 70, 70, 81);
+            }
+        }
+
+        // 2. 绘制底部深色材质条 + 当前选中槽位的金色高亮边框
+        fill_rect_bgr(frame, {0, 480, 1280, 240}, 45, 50, 58);
+        if (selected_slot >= 0 && selected_slot < static_cast<int>(slot_names.size())) {
+            const int sx = static_cast<int>(std::lround(ui.slot_first_x + selected_slot * ui.slot_step_x));
+            draw_border_bgr(frame,
+                            {sx - ui.slot_box_w / 2, ui.slot_center_y - ui.slot_box_h / 2, ui.slot_box_w, ui.slot_box_h},
+                            6, 40, 210, 250); // BGR 金色 -> HSV H~25, S~214, V~250
+        }
+
+        // 3. 绘制右侧撤销与保存按钮（有未保存改动时点亮为米白实心圆钮）
+        if (dirty_unsaved) {
+            fill_circle_bgr(frame, ui.undo_btn, ui.right_btn_radius, 232, 238, 244);
+            fill_circle_bgr(frame, ui.save_btn, ui.right_btn_radius, 232, 238, 244);
+        }
+
+        // 4. 若光标在地面安全视口内，绘制 1x1 或 3x3 绿色/红色预览框
+        if (rect_contains(ui.safe_viewport, cursor)) {
+            const auto cr = snap_grid(cursor);
+            const petit::Point c = cell_center_px(cr);
+            const int w = 76 * brush_size;
+            const int h = 60 * brush_size;
+            const bool is_blk = blocked_screen_cells.count(cr) > 0u;
+            if (is_blk) {
+                fill_rect_bgr(frame, {c.x - w / 2, c.y - h / 2, w, h}, 40, 50, 235); // BGR 红 -> HSV H~3
+            } else {
+                fill_rect_bgr(frame, {c.x - w / 2, c.y - h / 2, w, h}, 60, 225, 95); // BGR 绿 -> HSV H~66
+            }
+        }
+
+        return petit::Result<petit::Image>::success(std::move(frame));
+    }
+
+    std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+        std::vector<petit::OcrHit> hits;
+        if (!in_road_mode) return hits;
+        auto intersects = [&](const petit::Rect& target) {
+            return !(roi.x + roi.w <= target.x || target.x + target.w <= roi.x ||
+                     roi.y + roi.h <= target.y || target.y + target.h <= roi.y);
+        };
+        if (intersects(ui.top_road_label_roi)) {
+            hits.push_back(petit::OcrHit{"路面", ui.top_road_label_roi, 0.99});
+        }
+        if (intersects(ui.tool_label_roi)) {
+            hits.push_back(petit::OcrHit{"铺设道路", ui.tool_label_roi, 0.99});
+        }
+        if (intersects(ui.brush_label_roi)) {
+            hits.push_back(petit::OcrHit{std::to_string(brush_size) + "格", ui.brush_label_roi, 0.99});
+        }
+        if (intersects(ui.selected_material_name_roi) &&
+            selected_slot >= 0 && selected_slot < static_cast<int>(slot_names.size())) {
+            hits.push_back(petit::OcrHit{slot_names[static_cast<std::size_t>(selected_slot)],
+                                         ui.selected_material_name_roi, 0.99});
+        }
+        return hits;
+    }
+
+    bool touch_down(int, int, int, int) override { return true; }
+    bool touch_move(int, int, int, int) override { return true; }
+    bool touch_up(int) override { return true; }
+
+    bool click(int x, int y, int, int) override {
+        if (!in_road_mode) return true;
+        // 保存按钮
+        if (std::hypot(x - ui.save_btn.x, y - ui.save_btn.y) <= 32.0) {
+            if (dirty_unsaved) {
+                dirty_unsaved = false;
+                ++save_clicks;
+            }
+            return true;
+        }
+        // 笔刷滑块三档
+        if (std::abs(y - ui.brush_1_pt.y) <= 28) {
+            if (std::abs(x - ui.brush_1_pt.x) <= 32) { brush_size = 1; return true; }
+            if (std::abs(x - ui.brush_2_pt.x) <= 32) { brush_size = 2; return true; }
+            if (std::abs(x - ui.brush_3_pt.x) <= 32) { brush_size = 3; return true; }
+        }
+        // 底部材质槽位
+        if (std::abs(y - ui.slot_center_y) <= 56) {
+            const int idx = static_cast<int>(std::lround((x - ui.slot_first_x) / ui.slot_step_x));
+            if (idx >= 0 && idx < static_cast<int>(slot_names.size())) {
+                selected_slot = idx;
+            } else {
+                selected_slot = -1;
+            }
+            return true;
+        }
+        // 中性停泊或地面预览/二次点击落砖
+        const petit::Point pt{x, y};
+        if (std::hypot(x - ui.neutral_park_pt.x, y - ui.neutral_park_pt.y) <= 25.0) {
+            cursor = {-1, -1};
+            return true;
+        }
+        if (rect_contains(ui.safe_viewport, pt)) {
+            const auto cr = snap_grid(pt);
+            if (rect_contains(ui.safe_viewport, cursor) && snap_grid(cursor) == cr &&
+                blocked_screen_cells.count(cr) == 0u) {
+                commit_stamp_at(cr);
+            } else {
+                cursor = cell_center_px(cr);
+            }
+        }
+        return true;
+    }
+
+    bool swipe(int x1, int y1, int x2, int y2, int duration_ms, int, int) override {
+        if (!in_road_mode) return true;
+        // 左侧镜头平移摇杆（与实测物理一致：摇杆向右推 -> 镜头向右 -> 景物向左 shift < 0）
+        if (std::hypot(x1 - ui.pan_joystick_center.x, y1 - ui.pan_joystick_center.y) <= 45.0) {
+            const double dx = static_cast<double>(x2 - x1);
+            const double dy = static_cast<double>(y2 - y1);
+            const double norm = std::hypot(dx, dy);
+            if (norm > 4.0) {
+                const double sec = std::max(0.1, static_cast<double>(duration_ms) / 1000.0);
+                cam_shift_x -= static_cast<int>(std::lround((dx / norm) * 115.0 * sec));
+                cam_shift_y -= static_cast<int>(std::lround((dy / norm) * 105.0 * sec));
+                ++pan_swipes;
+            }
+            return true;
+        }
+        // 笔刷滑块拖动
+        if (std::abs(y1 - ui.brush_1_pt.y) <= 30 && std::abs(y2 - ui.brush_1_pt.y) <= 30) {
+            if (std::abs(x2 - ui.brush_3_pt.x) <= 36) brush_size = 3;
+            else if (std::abs(x2 - ui.brush_2_pt.x) <= 36) brush_size = 2;
+            else if (std::abs(x2 - ui.brush_1_pt.x) <= 36) brush_size = 1;
+            return true;
+        }
+        // 地面连铺拖拽
+        if (rect_contains(ui.safe_viewport, {x1, y1}) && rect_contains(ui.safe_viewport, {x2, y2})) {
+            const auto c1 = snap_grid({x1, y1});
+            const auto c2 = snap_grid({x2, y2});
+            const int steps = std::max(1, std::max(std::abs(c2.first - c1.first), std::abs(c2.second - c1.second)));
+            for (int s = 0; s <= steps; ++s) {
+                const int cx = c1.first + (c2.first - c1.first) * s / steps;
+                const int cy = c1.second + (c2.second - c1.second) * s / steps;
+                commit_stamp_at({cx, cy});
+            }
+            cursor = cell_center_px(c2);
+        }
+        return true;
+    }
+
+private:
+    void commit_stamp_at(std::pair<int, int> center_cr) {
+        if (selected_slot < 0 || selected_slot >= static_cast<int>(slot_names.size())) return;
+        const std::string& mat = slot_names[static_cast<std::size_t>(selected_slot)];
+        const int half = (brush_size == 3) ? 1 : 0;
+        for (int dx = -half; dx <= half; ++dx) {
+            for (int dy = -half; dy <= half; ++dy) {
+                paved_cells[{center_cr.first + dx, center_cr.second + dy}] = mat;
+            }
+        }
+        dirty_unsaved = true;
+        ++pave_commits;
+    }
+
+    petit::Image base_ground_;
+};
+
+void test_catalog_and_vision_primitives() {
+    // 1. 29 材质表与 OCR 文本匹配
+    const auto catalog = bp::load_road_material_catalog(nullptr);
+    CHECK(catalog.size() == 29u);
+    const auto retro = bp::resolve_road_material_text(" 复古街区路 ", catalog);
+    CHECK(retro.has_value() && retro->id == "tile-21-retro-street");
+    const auto raw_sand = bp::resolve_road_material_text("原始沙土路", catalog);
+    CHECK(raw_sand.has_value() && raw_sand->id == "tile-01-raw-sand");
+    const auto asphalt = bp::resolve_road_material_text("AA", catalog);
+    CHECK(asphalt.has_value() && asphalt->id == "tile-26-urban-asphalt");
+
+    // 2. 金色高亮选中框与右侧保存钮点亮检测
+    petit::Image img(1280, 720, petit::PixelFormat::BGR24, 50);
+    CHECK(!bp::has_gold_selection_frame(img.view(), {186, 548}));
+    draw_border_bgr(img, {186 - 52, 548 - 54, 104, 108}, 6, 35, 210, 250);
+    CHECK(bp::has_gold_selection_frame(img.view(), {186, 548}));
+
+    CHECK(!bp::is_right_action_button_lit(img.view(), {1212, 402}));
+    fill_circle_bgr(img, {1212, 402}, 26, 232, 238, 244);
+    CHECK(bp::is_right_action_button_lit(img.view(), {1212, 402}));
+
+    // 3. 绿色预览框与红框阻挡重叠 >= 0.08 强制判 blocked
+    fill_rect_bgr(img, {440, 228, 76, 60}, 60, 220, 90);
+    const auto gprobe = bp::probe_road_preview_box(img.view(), {478, 258});
+    CHECK(gprobe.found && !gprobe.blocked);
+    CHECK(std::abs(gprobe.bbox.w - 76) <= 2 && std::abs(gprobe.bbox.h - 60) <= 2);
+
+    // 覆盖 20% 红色障碍像素 -> 强制判 blocked
+    fill_rect_bgr(img, {440, 228, 30, 35}, 30, 40, 235);
+    const auto rprobe = bp::probe_road_preview_box(img.view(), {478, 258});
+    CHECK(rprobe.found && rprobe.blocked && rprobe.red_overlap_ratio >= 0.08);
+
+    // 4. 抗云朵 3x3 子块互相关移镜位移测量
+    petit::Image f1(1280, 720, petit::PixelFormat::BGR24, 110);
+    petit::Image f2(1280, 720, petit::PixelFormat::BGR24, 110);
+    auto stamp_pattern = [](petit::Image& dst, int ox, int oy) {
+        for (int r = 0; r < 14; ++r) {
+            for (int c = 0; c < 24; ++c) {
+                if ((r * 7 + c * 13) % 5 == 0) {
+                    fill_rect_bgr(dst, {c * 50 + ox, r * 45 + oy, 22, 18}, 40, 90, 200);
+                } else if ((r + c) % 3 == 0) {
+                    fill_rect_bgr(dst, {c * 50 + ox + 12, r * 45 + oy + 8, 14, 14}, 210, 180, 60);
+                }
+            }
+        }
+    };
+    stamp_pattern(f1, 0, 0);
+    stamp_pattern(f2, 32, -16);
+    const auto shift = bp::measure_camera_shift_px(f1.view(), f2.view());
+    CHECK(shift.has_value());
+    if (shift.has_value()) {
+        CHECK(std::abs(shift->first - 32.0) <= 4.0);
+        CHECK(std::abs(shift->second - (-16.0)) <= 4.0);
+    }
+}
+
+void test_full_live_construction_and_idempotent_resume() {
+    ScopedTempDir tmp("live_run");
+    FakeMobileRoadEnv env;
+    DummyClock clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    // 构造复合铺路计划：
+    // - 6x3 = 18 格「原始沙土路」(将自动打包为 2 个相邻 3x3 笔刷并合并为 1 段共线水平拖拽！)
+    // - 2 格「复古街区路」(1x1，其中第 2 格设为红框障碍阻挡)
+    // - 1 格「度假海浪路」(账号未解锁材质 -> 诚实标 missing_material，绝不瞎铺)
+    std::vector<bp::RoadCellPlanItem> items;
+    for (int dx = 0; dx < 6; ++dx) {
+        for (int dz = 0; dz < 3; ++dz) {
+            items.push_back({{400 + dx, 200 + dz}, 1, "tile-01-raw-sand", "sand", "", "t_sand"});
+        }
+    }
+    items.push_back({{400, 199}, 1, "tile-21-retro-street", "terracotta", "", "t_retro_ok"});
+    items.push_back({{402, 199}, 1, "tile-21-retro-street", "terracotta", "", "t_retro_blocked"});
+    items.push_back({{404, 199}, 1, "tile-22-resort-wave", "cyan", "", "t_locked"});
+
+    bp::RoadBuildPlan plan = bp::compile_road_build_plan(items);
+    CHECK(plan.stamp_3x3_count == 2u);
+    CHECK(plan.stamp_1x1_count == 3u);
+
+    // 锚点对齐首个 stamp 中心 (401, 201) -> 屏幕 (590, 270) = 格 (0, 0)；
+    // 因此 (402, 199) 相对锚点偏移 (+1, -2) -> 屏幕列 +1, 行 +2（gz 越小屏幕越靠下）
+    env.blocked_screen_cells.insert({1, 2});
+
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "test_road_art";
+    b0.pack_name = "测试路砖画";
+    b0.blueprint_id = "test_road_art";
+    b0.revision = 1;
+    b0.calibration_gate_blocked = true;
+    b0.road_plan = plan;
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 5; // 5 * 9 = 45 格上限，足以一轮跑完 21 格
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    // 第 1 轮：实机自动建设
+    const auto r1 = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    if (r1.verified_cells != 19u || r1.blocked_cells != 1u) {
+        std::cerr << "[DIAG r1] ok=" << r1.ok << " code=" << r1.stop_code
+                  << " verified=" << r1.verified_cells << " blocked=" << r1.blocked_cells
+                  << " missing=" << r1.missing_material_cells << " pans=" << r1.camera_pans
+                  << " cam_shift=(" << env.cam_shift_x << "," << env.cam_shift_y << ")\n";
+    }
+    CHECK(r1.ok);
+    CHECK(r1.calibration_passed);
+    CHECK(r1.verified_cells == 19u);        // 18 格沙土 + 1 格复古街区（含自动左摇杆移镜拉入视口！）
+    CHECK(r1.blocked_cells == 1u);          // 1 格红框障碍诚实跳过
+    CHECK(r1.camera_pans >= 1u);            // 确认跨视口时自动调用了左摇杆平滑移镜
+    CHECK(env.pan_swipes >= 1);
+    CHECK(r1.missing_material_cells == 1u); // 1 格未解锁度假海浪路诚实上报
+    CHECK(r1.missing_materials.size() == 1u && r1.missing_materials[0] == "tile-22-resort-wave");
+    CHECK(r1.save_commits >= 1u);
+    CHECK(env.save_clicks >= 1);
+    CHECK(r1.saved_in_game);
+    CHECK(!env.dirty_unsaved);
+
+    // 核验 execution_journal.json 落盘
+    const auto journal = bp::load_live_execution_journal(cfg.overrides_dir / "blueprints" / "execution_journal.json");
+    CHECK(journal.size() == 20u); // 19 VERIFIED + 1 BLOCKED
+
+    // 第 2 轮：回到同一初始视口续跑同一蓝图 -> 19 个已核实格必须 100% 幂等跳过，原障碍格仍诚实阻断，零重复落砖！
+    env.cam_shift_x = 0;
+    env.cam_shift_y = 0;
+    env.cursor = {-1, -1};
+    const int commits_before = env.pave_commits;
+    const auto r2 = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    if (r2.verified_cells != 0u || r2.blocked_cells != 1u) {
+        std::cerr << "[DIAG r2] ok=" << r2.ok << " code=" << r2.stop_code
+                  << " verified=" << r2.verified_cells << " blocked=" << r2.blocked_cells
+                  << " skipped=" << r2.skipped_journal_cells << " pans=" << r2.camera_pans
+                  << " cam_shift=(" << env.cam_shift_x << "," << env.cam_shift_y << ")"
+                  << " anchor_px=(" << r2.calibration.anchor_px_x << "," << r2.calibration.anchor_px_y << ")\n";
+    }
+    CHECK(r2.calibration_passed);
+    CHECK(r2.skipped_journal_cells == 19u);
+    CHECK(r2.blocked_cells == 1u);
+    CHECK(r2.verified_cells == 0u);
+    CHECK(env.pave_commits == commits_before);
+}
+
+void test_unready_screen_blocks_zero_pave() {
+    ScopedTempDir tmp("unready");
+    FakeMobileRoadEnv env;
+    env.in_road_mode = false; // 画面未处于星球建设路面模式
+    DummyClock clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    bp::BlueprintBuildResult b0{};
+    b0.blueprint_id = "safe_guard";
+    b0.revision = 1;
+    b0.road_plan = bp::compile_road_build_plan({{{400, 200}, 1, "tile-01-raw-sand", "sand", "", "t1"}});
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    CHECK(!r.ok);
+    CHECK(!r.calibration_passed);
+    CHECK(r.stop_code == "road_mode_not_ready");
+    CHECK(r.verified_cells == 0u);
+    CHECK(env.pave_commits == 0);
+}
+
+} // namespace
+
+int main() {
+    test_catalog_and_vision_primitives();
+    test_full_live_construction_and_idempotent_resume();
+    test_unready_screen_blocks_zero_pave();
+    if (g_failures > 0) {
+        std::cerr << "Total failures: " << g_failures << "\n";
+        return 1;
+    }
+    std::cout << "test_bp_live_runner: ALL PASS\n";
+    return 0;
+}

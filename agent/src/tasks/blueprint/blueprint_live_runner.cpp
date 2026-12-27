@@ -1,0 +1,1499 @@
+#include "petit/blueprint/blueprint_live_runner.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <limits>
+#include <set>
+#include <sstream>
+#include <system_error>
+#include <tuple>
+#include <utility>
+
+#include "petit/common/math/stats.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/flower_vision.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
+#include "petit/json_lite.hpp"
+#include "petit/perception/ocr/ocr_utils.hpp"
+
+namespace petit::blueprint {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+bool rect_contains(const Rect& r, Point pt) noexcept {
+    return pt.x >= r.x && pt.x < (r.x + r.w) && pt.y >= r.y && pt.y < (r.y + r.h);
+}
+
+struct HsvPixel {
+    int h = 0; // 0..179 (OpenCV scale)
+    int s = 0; // 0..255
+    int v = 0; // 0..255
+};
+
+HsvPixel bgr_to_hsv(std::uint8_t b, std::uint8_t g, std::uint8_t r) noexcept {
+    const int mx = std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
+    const int mn = std::min({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
+    const int delta = mx - mn;
+    HsvPixel out{};
+    out.v = mx;
+    if (mx == 0 || delta == 0) {
+        out.s = 0;
+        out.h = 0;
+        return out;
+    }
+    out.s = (delta * 255) / mx;
+    double hue_deg = 0.0;
+    if (mx == r) {
+        hue_deg = 60.0 * (static_cast<double>(static_cast<int>(g) - static_cast<int>(b)) / static_cast<double>(delta));
+        if (hue_deg < 0.0) hue_deg += 360.0;
+    } else if (mx == g) {
+        hue_deg = 60.0 * (static_cast<double>(static_cast<int>(b) - static_cast<int>(r)) / static_cast<double>(delta) + 2.0);
+    } else {
+        hue_deg = 60.0 * (static_cast<double>(static_cast<int>(r) - static_cast<int>(g)) / static_cast<double>(delta) + 4.0);
+    }
+    out.h = std::clamp(static_cast<int>(std::lround(hue_deg * 0.5)), 0, 179);
+    return out;
+}
+
+bool is_gold_hsv(const HsvPixel& p) noexcept {
+    return p.h >= 16 && p.h <= 38 && p.s >= 95 && p.v >= 185;
+}
+
+bool is_green_preview_hsv(const HsvPixel& p) noexcept {
+    return p.h >= 32 && p.h <= 85 && p.s >= 85 && p.v >= 155;
+}
+
+bool is_red_blocked_hsv(const HsvPixel& p) noexcept {
+    // 严格限定高饱和纯红/洋红预览框色相，避开游戏内 29 种路砖中沙土(H~16)/陶红(H~10..15)地砖的误干扰。
+    return (p.h <= 8 || p.h >= 170) && p.s >= 135 && p.v >= 165;
+}
+
+bool is_cream_lit_hsv(const HsvPixel& p) noexcept {
+    return p.v >= 208 && p.s <= 48;
+}
+
+std::string strip_spaces_and_punct(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (c <= 0x20 || c == ':' || c == ';' || c == '.' || c == ',' || c == '|' ||
+            c == '[' || c == ']' || c == '(' || c == ')') {
+            continue;
+        }
+        out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
+std::int64_t now_epoch_ms() noexcept {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+std::vector<RoadMaterialEntry> built_in_road_materials() {
+    return {
+        {"tile-00-wild-sand", 0, "A", "野趣沙土路", "Wild Sand Path", {"野趣沙土"}, "sand"},
+        {"tile-01-raw-sand", 1, "B", "原始沙土路", "Raw Sand Path", {"原始沙土", "沙土路", "local-sand"}, "sand"},
+        {"tile-02-farm-soil", 2, "C", "耕种土路", "Farm Soil Path", {"耕种土", "农田土路", "local-farm"}, "earth"},
+        {"tile-03-blue-checker", 3, "D", "蓝色棋格路", "Blue Checker Path", {"蓝色棋格", "蓝棋格路"}, "blue"},
+        {"tile-04-classic-wood", 4, "E", "经典木纹砖路", "Classic Wood Brick", {"经典木纹砖", "木纹砖路"}, "wood"},
+        {"tile-05-classic-mosaic", 5, "F", "经典拼花砖路", "Classic Mosaic Brick", {"经典拼花砖", "拼花砖路"}, "cream"},
+        {"tile-06-plaza-stone", 6, "G", "广场石砖路", "Plaza Stone Brick", {"广场石砖"}, "stone"},
+        {"tile-07-diamond-mosaic", 7, "H", "菱形拼花砖路", "Diamond Mosaic Brick", {"菱形拼花砖"}, "cream"},
+        {"tile-08-fan-brick", 8, "I", "扇形拼砖路", "Fan Stone Brick", {"扇形拼砖", "fan_stone"}, "green"},
+        {"tile-09-green-checker", 9, "J", "绿色棋格路", "Green Checker Path", {"绿色棋格", "绿棋格路", "local-checker"}, "green"},
+        {"tile-10-ripple-terracotta", 10, "K", "波纹陶土砖路", "Ripple Terracotta", {"波纹陶土砖"}, "terracotta"},
+        {"tile-11-park-stone", 11, "L", "公园石板路", "Park Stone Slab", {"公园石板", "path-park-stone"}, "stone"},
+        {"tile-12-pink-checker", 12, "M", "粉色棋格路", "Pink Checker Path", {"粉色棋格", "粉棋格路"}, "pink"},
+        {"tile-13-yellow-checker", 13, "N", "黄色棋格路", "Yellow Checker Path", {"黄色棋格", "黄棋格路"}, "yellow"},
+        {"tile-14-flower-path", 14, "O", "花径砖路", "Flower Brick Path", {"花径砖"}, "earth"},
+        {"tile-15-courtyard-gravel", 15, "P", "庭院碎石路", "Courtyard Gravel", {"庭院碎石", "path-garden-stone"}, "sand"},
+        {"tile-16-rhombus-flower", 16, "Q", "菱花砖路", "Rhombus Flower Brick", {"菱花砖"}, "red"},
+        {"tile-17-grid-red-brick", 17, "R", "井格红砖路", "Grid Red Brick", {"井格红砖"}, "red"},
+        {"tile-18-warm-yellow-brick", 18, "S", "暖黄石砖路", "Warm Yellow Stone", {"暖黄石砖", "local-brick"}, "yellow"},
+        {"tile-19-brocade-brick", 19, "T", "锦花砖路", "Brocade Brick Path", {"锦花砖"}, "pink"},
+        {"tile-20-starlight-stone", 20, "U", "灿烂星石路", "Starlight Stone Path", {"灿烂星石"}, "green"},
+        {"tile-21-retro-street", 21, "V", "复古街区路", "Retro Street Path", {"复古街区", "retro_street"}, "terracotta"},
+        {"tile-22-resort-wave", 22, "W", "度假海浪路", "Resort Wave Path", {"度假海浪"}, "cyan"},
+        {"tile-23-simple-brick", 23, "X", "朴素砖路", "Simple Brick Path", {"朴素砖", "path-simple-brick"}, "earth"},
+        {"tile-24-flowerbed-path", 24, "Y", "简易花坛路", "Simple Flowerbed Path", {"简易花坛"}, "red"},
+        {"tile-25-square-brick", 25, "Z", "四方砖路", "Square Brick Path", {"四方砖", "square_stone"}, "stone"},
+        {"tile-26-urban-asphalt", 26, "AA", "城市柏油路", "Urban Asphalt Road", {"城市柏油", "柏油路", "urban_asphalt"}, "dark"},
+        {"tile-27-ripple-red-brick", 27, "AB", "波纹红砖路", "Ripple Red Brick", {"波纹红砖"}, "terracotta"},
+        {"tile-28-meadow-flower", 28, "AC", "花野栖居花径路", "Meadow Flower Path", {"花野栖居花径", "花野花径"}, "green"},
+    };
+}
+
+std::optional<std::string> read_small_text_file(const fs::path& path, std::size_t max_bytes = 4u * 1024u * 1024u) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || ec) return std::nullopt;
+    const auto sz = fs::file_size(path, ec);
+    if (ec || sz > max_bytes) return std::nullopt;
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) return std::nullopt;
+    std::string text(static_cast<std::size_t>(sz), '\0');
+    if (sz > 0 && !ifs.read(text.data(), static_cast<std::streamsize>(sz))) return std::nullopt;
+    if (text.size() >= 3u &&
+        static_cast<unsigned char>(text[0]) == 0xEFu &&
+        static_cast<unsigned char>(text[1]) == 0xBBu &&
+        static_cast<unsigned char>(text[2]) == 0xBFu) {
+        text.erase(0, 3);
+    }
+    return text;
+}
+
+// 从持久化蓝图包中编译纯铺装 RoadBuildPlan（仅在无快照且用户显式关闭 verify_island_match 并开启 skip_unknown 时启用，仍严守 KEEP 保护区）。
+std::optional<RoadBuildPlan> compile_direct_road_plan_from_pack(const fs::path& overrides_dir,
+                                                                std::string_view pack_id) {
+    if (overrides_dir.empty() || !is_safe_blueprint_pack_id(pack_id)) {
+        return std::nullopt;
+    }
+    const fs::path pack_file = overrides_dir / "blueprints" / (std::string(pack_id) + ".json");
+    const auto raw = read_small_text_file(pack_file);
+    if (!raw.has_value()) return std::nullopt;
+    const auto parsed = parse_json(*raw);
+    if (!parsed.ok() || !parsed.value.is_object()) return std::nullopt;
+    const auto& root = parsed.value;
+
+    RoadBuildCompileOptions opts{};
+    auto collect_rects = [&](const JsonValue* arr) {
+        if (arr == nullptr || !arr->is_array()) return;
+        for (const auto& item : arr->as_array()) {
+            if (!item.is_object()) continue;
+            const auto* gx = item.find("gx");
+            const auto* gz = item.find("gz");
+            const auto* w = item.find("width");
+            const auto* h = item.find("height");
+            if (!gx || !gz || !w || !h || !gx->is_number() || !gz->is_number() || !w->is_number() || !h->is_number()) {
+                continue;
+            }
+            const int x0 = gx->as_int();
+            const int z0 = gz->as_int();
+            const int rw = std::clamp(w->as_int(), 0, 512);
+            const int rh = std::clamp(h->as_int(), 0, 512);
+            for (int dx = 0; dx < rw; ++dx) {
+                for (int dz = 0; dz < rh; ++dz) {
+                    opts.protected_cells.insert(WorldCell{x0 + dx, z0 + dz});
+                }
+            }
+        }
+    };
+    collect_rects(root.find("protected"));
+    collect_rects(root.find("protectedZones"));
+    collect_rects(root.find("protected_zones"));
+
+    const auto* targets = root.find("targets");
+    if (targets == nullptr || !targets->is_array()) return std::nullopt;
+
+    std::vector<RoadCellPlanItem> items;
+    for (const auto& t : targets->as_array()) {
+        if (!t.is_object()) continue;
+        const auto* kind_v = t.find("kind");
+        if (kind_v != nullptr && kind_v->is_string() && kind_v->as_string() != "terrain") {
+            continue;
+        }
+        const auto* set_v = t.find("set");
+        if (set_v == nullptr || !set_v->is_object()) continue;
+        const auto* mat_v = set_v->find("materialId");
+        if (mat_v == nullptr) mat_v = set_v->find("material_id");
+        if (mat_v == nullptr || !mat_v->is_string() || mat_v->as_string().empty()) continue;
+
+        const auto* gx_v = t.find("gx");
+        const auto* gz_v = t.find("gz");
+        const auto* w_v = t.find("width");
+        const auto* h_v = t.find("height");
+        if (!gx_v || !gz_v || !w_v || !h_v) continue;
+        const int gx0 = gx_v->as_int();
+        const int gz0 = gz_v->as_int();
+        const int tw = std::clamp(w_v->as_int(), 1, 256);
+        const int th = std::clamp(h_v->as_int(), 1, 256);
+        const std::string tid = t.find("id") && t.find("id")->is_string() ? t.find("id")->as_string() : "road";
+        const int level = (set_v->find("buildLevel") && set_v->find("buildLevel")->is_number())
+                              ? set_v->find("buildLevel")->as_int()
+                              : 1;
+        std::string color_id;
+        if (const auto* cv = set_v->find("colorId"); cv && cv->is_string()) color_id = cv->as_string();
+        else if (const auto* cv2 = set_v->find("color_id"); cv2 && cv2->is_string()) color_id = cv2->as_string();
+        std::string stamp_id;
+        if (const auto* sv = set_v->find("stampId"); sv && sv->is_string()) stamp_id = sv->as_string();
+        else if (const auto* sv2 = set_v->find("stamp_id"); sv2 && sv2->is_string()) stamp_id = sv2->as_string();
+
+        for (int dx = 0; dx < tw; ++dx) {
+            for (int dz = 0; dz < th; ++dz) {
+                RoadCellPlanItem item{};
+                item.cell = WorldCell{gx0 + dx, gz0 + dz};
+                item.build_level = level;
+                item.material_id = mat_v->as_string();
+                item.color_id = color_id;
+                item.stamp_id = stamp_id;
+                item.target_id = tid;
+                items.push_back(std::move(item));
+            }
+        }
+    }
+    if (items.empty()) return std::nullopt;
+    return compile_road_build_plan(items, opts);
+}
+
+using JournalKey = std::tuple<std::string, int, std::string, int, int>;
+
+JournalKey make_journal_key(const LiveJournalEntry& e) {
+    return {e.blueprint_id, e.revision, e.target_id, e.gx, e.gz};
+}
+
+class BlueprintLiveSession {
+public:
+    BlueprintLiveSession(TaskContext& ctx,
+                         const BlueprintBuildConfig& cfg,
+                         const BlueprintBuildResult& b0_result,
+                         const MobileRoadUiSpec& ui)
+        : ctx_(ctx), cfg_(cfg), b0_(b0_result), ui_(ui) {}
+
+    BlueprintLiveRunResult run() {
+        BlueprintLiveRunResult res{};
+        if (ctx_.frames == nullptr || ctx_.touch == nullptr) {
+            res.stop_code = "missing_live_io";
+            res.message = "实时画面采集或触控后端未就绪，已零触控停止";
+            return res;
+        }
+        if (ctx_.should_stop()) {
+            res.stop_code = "stopped";
+            res.message = "任务在启动前已收到停止指令";
+            return res;
+        }
+
+        // 1. 准备待施工 RoadBuildPlan（优先消费 B0 快照差分计划；无快照时仅在显式允许直铺下编译）。
+        RoadBuildPlan plan = b0_.road_plan;
+        if (plan.runs.empty() &&
+            b0_.snapshot_status == "MISSING_WORLD_SNAPSHOT" &&
+            !cfg_.verify_island_match &&
+            cfg_.conflict_policy == BlueprintConflictPolicy::SkipUnknownSafeOnly) {
+            const fs::path ov_dir = resolve_overrides();
+            if (auto direct = compile_direct_road_plan_from_pack(ov_dir, b0_.pack_id); direct.has_value()) {
+                plan = std::move(*direct);
+                res.warnings.push_back("使用无快照相对视口直铺模式（已严格剔除 KEEP 保护区）");
+            }
+        }
+
+        if (plan.runs.empty()) {
+            res.ok = true;
+            res.stop_code = "nothing_to_build";
+            res.message = "当前蓝图无可执行的待铺装路面段（可能已全部完成或被安全策略过滤）";
+            return res;
+        }
+
+        res.planned_runs = plan.runs.size();
+        res.planned_cells = plan.planned_cell_count;
+
+        // 2. 加载本机执行流水（5 元组幂等去重，跳过已核实格）。
+        const fs::path journal_path = resolve_overrides() / "blueprints" / "execution_journal.json";
+        std::vector<LiveJournalEntry> journal = load_live_execution_journal(journal_path);
+        std::set<JournalKey> verified_keys;
+        for (const auto& entry : journal) {
+            if (entry.state == "VERIFIED") {
+                verified_keys.insert(make_journal_key(entry));
+            }
+        }
+
+        catalog_ = load_road_material_catalog(ctx_.resolver);
+        std::set<std::string> needed_materials;
+        for (const auto& run : plan.runs) {
+            if (!run.material_id.empty()) {
+                needed_materials.insert(run.material_id);
+            }
+        }
+
+        // 3. 移动端实机视觉门禁：确认处于或能进入「星球建设 -> 路面」模式。
+        ctx_.emit_log("【蓝图实机建设】开始 B1/B3 移动端视觉校验与路面模式准备…");
+        if (!ensure_road_mode_ready(res)) {
+            return res;
+        }
+
+        // 4. 确保切到「路面」子页签与「铺设道路」工具，且先置 1 格做网格步距标定。
+        if (!ensure_pave_tool_ready(res)) {
+            return res;
+        }
+        if (!switch_brush_size(1, res)) {
+            res.stop_code = "brush_calib_failed";
+            res.message = "无法切换到 1 格笔刷完成网格标定，已停止施工";
+            return res;
+        }
+
+        // 5. 动态材质发现（只扫所需材质，零硬编码槽位）。
+        if (!discover_required_materials(needed_materials, res)) {
+            res.stop_code = "no_unlocked_materials_matched";
+            res.message = "底部材质栏未识别到蓝图所需的任何已解锁路砖，请先在蓝图编辑器执行「未解锁自动映射」";
+            return res;
+        }
+
+        // 6. 视口单格步距与原点标定（绿框包围盒 + flower_grid_near 交叉核验）。
+        WorldCell first_cell = plan.runs.front().stamps.front().center;
+        if (!calibrate_viewport(first_cell, res)) {
+            res.stop_code = "viewport_calibration_failed";
+            res.message = "未能标定移动端地面网格尺寸（请确保处于开阔可铺地面上方），已安全拦截落砖";
+            return res;
+        }
+        res.calibration_passed = true;
+        res.calibration = calib_;
+        ctx_.emit_log("【蓝图实机建设】移动端 B1/B3 标定通过：单格 " +
+                      std::to_string(static_cast<int>(std::lround(calib_.cell_w_px))) + "x" +
+                      std::to_string(static_cast<int>(std::lround(calib_.cell_h_px))) + "px，已发现材质 " +
+                      std::to_string(slot_cache_.size()) + " 种");
+
+        // 7. 逐段执行 RoadBuildPlan（按材质分组、3x3 优先、共线拖拽 + 单格双击，严格遵守 batch_limit）。
+        const std::size_t max_cells_this_session =
+            static_cast<std::size_t>(std::max(1, cfg_.batch_limit)) * 9u;
+        std::size_t dirty_since_save = 0u;
+        bool journal_dirty = false;
+
+        for (const auto& run : plan.runs) {
+            if (ctx_.should_stop()) {
+                res.stop_code = "stopped";
+                res.message = "收到停止指令，已保存当前已完成批次";
+                break;
+            }
+            if (res.verified_cells >= max_cells_this_session) {
+                res.warnings.push_back("已达到本批核验上限（" + std::to_string(max_cells_this_session) + " 格），暂停待下一轮核验");
+                break;
+            }
+
+            // 检查是否全部已核实于流水
+            bool any_pending_in_run = false;
+            for (const auto& st : run.stamps) {
+                for (const auto& wc : st.covered_cells) {
+                    const std::string tid = st.source_target_ids.empty() ? "road" : st.source_target_ids.front();
+                    if (verified_keys.count(JournalKey{b0_.blueprint_id, b0_.revision, tid, wc.gx, wc.gz}) == 0u) {
+                        any_pending_in_run = true;
+                        break;
+                    }
+                }
+                if (any_pending_in_run) break;
+            }
+            if (!any_pending_in_run) {
+                res.skipped_journal_cells += run.cell_count();
+                continue;
+            }
+
+            // 检查材质是否在该账号解锁并命中缓存
+            const auto slot_it = slot_cache_.find(run.material_id);
+            if (slot_it == slot_cache_.end()) {
+                res.missing_material_cells += run.cell_count();
+                if (std::find(res.missing_materials.begin(), res.missing_materials.end(), run.material_id) ==
+                    res.missing_materials.end()) {
+                    res.missing_materials.push_back(run.material_id);
+                }
+                continue;
+            }
+
+            // 切换目标材质（最小化切材）
+            if (active_material_id_ != run.material_id) {
+                if (!select_material(slot_it->second, res)) {
+                    res.warnings.push_back("切换材质失败，跳过该材质段: " + run.material_id);
+                    res.blocked_cells += run.cell_count();
+                    continue;
+                }
+            }
+
+            // 切换目标笔刷尺寸（1 或 3）
+            const int brush = (run.brush_size == 3) ? 3 : 1;
+            if (active_brush_size_ != brush) {
+                if (!switch_brush_size(brush, res)) {
+                    res.warnings.push_back("切换笔刷 " + std::to_string(brush) + " 格失败，跳过段 #" +
+                                           std::to_string(run.run_index));
+                    res.blocked_cells += run.cell_count();
+                    continue;
+                }
+            }
+
+            // 分片执行该连续段（跳过段内已核实的单个落点，并自动将超出安全视口的格平移拉入视口）
+            auto stamp_already_verified = [&](const RoadBrushStamp& st) {
+                const std::string tid = st.source_target_ids.empty() ? "road" : st.source_target_ids.front();
+                for (const auto& wc : st.covered_cells) {
+                    if (verified_keys.count(JournalKey{b0_.blueprint_id, b0_.revision, tid, wc.gx, wc.gz}) == 0u) {
+                        return false;
+                    }
+                }
+                return !st.covered_cells.empty();
+            };
+
+            std::size_t idx = 0u;
+            while (idx < run.stamps.size() && !ctx_.should_stop() &&
+                   res.verified_cells < max_cells_this_session) {
+                if (stamp_already_verified(run.stamps[idx])) {
+                    res.skipped_journal_cells += run.stamps[idx].covered_cells.size();
+                    ++idx;
+                    continue;
+                }
+                const auto& first_stamp = run.stamps[idx];
+                if (!ensure_cell_in_safe_viewport(first_stamp.center, brush, res)) {
+                    record_stamp_state(first_stamp, "BLOCKED", journal, verified_keys, journal_dirty);
+                    res.blocked_cells += first_stamp.covered_cells.size();
+                    ++idx;
+                    continue;
+                }
+
+                // 尽量把同连续段中全部未核实且落于当前安全视口的相邻 stamp 合并为一次流畅拖拽连铺
+                const Rect safe_rect = calib_.safe_rect_for_brush(ui_.safe_viewport, brush, 14);
+                std::size_t end_idx = idx;
+                while (end_idx + 1u < run.stamps.size()) {
+                    if (stamp_already_verified(run.stamps[end_idx + 1u])) break;
+                    const Point next_pt = calib_.world_to_screen(run.stamps[end_idx + 1u].center);
+                    if (!rect_contains(safe_rect, next_pt)) break;
+                    ++end_idx;
+                }
+
+                const bool is_multi = (end_idx > idx);
+                const Point start_pt = calib_.world_to_screen(run.stamps[idx].center);
+                const Point end_pt = calib_.world_to_screen(run.stamps[end_idx].center);
+
+                const bool built = is_multi
+                                       ? execute_collinear_drag(start_pt, end_pt, brush, res)
+                                       : execute_single_stamp(start_pt, brush, res);
+
+                for (std::size_t k = idx; k <= end_idx; ++k) {
+                    const auto& st = run.stamps[k];
+                    if (built) {
+                        record_stamp_state(st, "VERIFIED", journal, verified_keys, journal_dirty);
+                        res.verified_cells += st.covered_cells.size();
+                        dirty_since_save += st.covered_cells.size();
+                    } else {
+                        record_stamp_state(st, "BLOCKED", journal, verified_keys, journal_dirty);
+                        res.blocked_cells += st.covered_cells.size();
+                    }
+                }
+                idx = end_idx + 1u;
+
+                // 达到单批上限后立刻点击游戏右侧软盘保存按钮并落盘流水
+                if (dirty_since_save >= static_cast<std::size_t>(std::max(1, cfg_.batch_limit))) {
+                    if (commit_in_game_save(res)) {
+                        dirty_since_save = 0u;
+                    }
+                    if (journal_dirty) {
+                        (void)save_live_execution_journal_atomic(journal_path, journal);
+                        journal_dirty = false;
+                    }
+                }
+            }
+        }
+
+        // 收尾：若有未保存落砖则点击右侧软盘保存按钮，并原子持久化 execution_journal.json
+        if (dirty_since_save > 0u) {
+            (void)commit_in_game_save(res);
+        }
+        if (journal_dirty) {
+            (void)save_live_execution_journal_atomic(journal_path, journal);
+        }
+
+        if (res.stop_code.empty()) {
+            res.ok = (res.verified_cells > 0u || res.skipped_journal_cells == res.planned_cells);
+            res.stop_code = res.ok ? "live_batch_completed" : "live_batch_no_progress";
+            res.message = res.ok
+                              ? ("移动端自动建设本批完成：已铺设核验 " + std::to_string(res.verified_cells) +
+                                 " 格，断点跳过 " + std::to_string(res.skipped_journal_cells) +
+                                 " 格，障碍/阻挡 " + std::to_string(res.blocked_cells) + " 格")
+                              : "未产生任何有效落砖（目标均被障碍阻挡或材质未解锁）";
+        }
+        return res;
+    }
+
+private:
+    fs::path resolve_overrides() const {
+        if (!cfg_.overrides_dir.empty()) return cfg_.overrides_dir;
+        if (ctx_.resolver != nullptr && !ctx_.resolver->overrides_root().empty()) {
+            return ctx_.resolver->overrides_root();
+        }
+        return {};
+    }
+
+    void sleep_s(double sec) const {
+        if (sec <= 0.0 || ctx_.should_stop()) return;
+        if (ctx_.clock != nullptr) {
+            ctx_.clock->sleep_s(sec);
+        }
+    }
+
+    Point to_phys(Point ref_pt) const {
+        if (ctx_.mapper != nullptr && ctx_.mapper->frame_width() > 0 && ctx_.mapper->frame_height() > 0) {
+            const int w = ctx_.mapper->frame_width();
+            const int h = ctx_.mapper->frame_height();
+            return Point{
+                std::clamp(static_cast<int>(std::lround(static_cast<double>(ref_pt.x) * w / 1280.0)), 0, w - 1),
+                std::clamp(static_cast<int>(std::lround(static_cast<double>(ref_pt.y) * h / 720.0)), 0, h - 1),
+            };
+        }
+        return Point{std::clamp(ref_pt.x, 0, 1279), std::clamp(ref_pt.y, 0, 719)};
+    }
+
+    std::optional<Image> capture_norm() {
+        if (ctx_.should_stop() || ctx_.frames == nullptr) return std::nullopt;
+        auto raw = ctx_.frames->capture();
+        if (!raw.ok() || raw.value.empty()) return std::nullopt;
+        Image bgr = (raw.value.channels() == 3) ? std::move(raw.value) : to_bgr24(raw.value.view());
+        if (bgr.width() != 1280 || bgr.height() != 720) {
+            return resize(bgr.view(), 1280, 720, InterpMode::Bilinear);
+        }
+        return bgr;
+    }
+
+    bool tap_ref(Point ref_pt, double post_delay_s = 0.25) {
+        if (ctx_.should_stop() || ctx_.touch == nullptr) return false;
+        const Point p = to_phys(ref_pt);
+        if (!ctx_.touch->click(p.x, p.y)) return false;
+        sleep_s(post_delay_s);
+        return true;
+    }
+
+    bool swipe_ref(Point from_ref, Point to_ref, int duration_ms, double post_delay_s = 0.30) {
+        if (ctx_.should_stop() || ctx_.touch == nullptr) return false;
+        const Point p1 = to_phys(from_ref);
+        const Point p2 = to_phys(to_ref);
+        if (!ctx_.touch->swipe(p1.x, p1.y, p2.x, p2.y, duration_ms, 0)) return false;
+        sleep_s(post_delay_s);
+        return true;
+    }
+
+    std::string ocr_roi_concat(const ImageView& frame, const Rect& roi) const {
+        if (ctx_.ocr == nullptr || frame.empty()) return {};
+        const auto hits = ctx_.ocr->recognize(frame, roi.clamped(frame.width(), frame.height()));
+        std::string merged;
+        for (const auto& h : hits) {
+            if (!h.text.empty()) {
+                merged += h.text;
+            }
+        }
+        return merged;
+    }
+
+    bool is_in_road_mode(const ImageView& frame) const {
+        const std::string tool_text = ocr_roi_concat(frame, ui_.tool_label_roi);
+        if (tool_text.find("铺设道路") != std::string::npos ||
+            tool_text.find("清除道路") != std::string::npos ||
+            tool_text.find("移动物品") != std::string::npos) {
+            return true;
+        }
+        const std::string top_text = ocr_roi_concat(frame, ui_.top_road_label_roi);
+        if (top_text.find("路面") != std::string::npos) {
+            return true;
+        }
+        return false;
+    }
+
+    bool ensure_road_mode_ready(BlueprintLiveRunResult& res) {
+        auto frame = capture_norm();
+        if (!frame) {
+            res.stop_code = "capture_failed";
+            res.message = "无法截取游戏画面，已零触控停止";
+            return false;
+        }
+        if (is_in_road_mode(frame->view())) {
+            return true;
+        }
+
+        // 若当前在主世界，优先通过 HudIconTinyClassifier::scan_top_bar_icon 动态扫描「星球建设」入口（适配不同账号顶栏图标数量）
+        std::optional<Point> world_build_pt;
+        if (ctx_.ocr != nullptr) {
+            const std::string txt = ocr_roi_concat(frame->view(), Rect{1090, 62, 100, 32});
+            if (txt.find("星球建设") != std::string::npos) {
+                world_build_pt = ui_.world_planet_build_btn;
+            }
+        }
+        if (!world_build_pt.has_value()) {
+            CoordMapper norm_mapper(1280, 720);
+            world_build_pt = HudIconTinyClassifier::scan_top_bar_icon(
+                frame->view(), norm_mapper, HudIconClass::TopPlanetBuild, 0.72f);
+        }
+
+        if (world_build_pt.has_value()) {
+            ctx_.emit_log("【蓝图实机建设】检测到主世界「星球建设」入口，自动进入建设模式…");
+            (void)tap_ref(*world_build_pt, 0.90);
+            res.zero_touch_guaranteed = false;
+            frame = capture_norm();
+            if (!frame) {
+                res.stop_code = "capture_failed";
+                res.message = "进入星球建设后截屏失败";
+                return false;
+            }
+        }
+
+        // 尝试点击星球建设顶栏第 2 项「路面」滚筒刷入口
+        if (!is_in_road_mode(frame->view())) {
+            (void)tap_ref(ui_.top_road_tab_btn, 0.55);
+            res.zero_touch_guaranteed = false;
+            frame = capture_norm();
+        }
+        if (!frame || !is_in_road_mode(frame->view())) {
+            res.stop_code = "road_mode_not_ready";
+            res.message = "未能确认进入「星球建设 -> 路面」界面，B1/B3 实机视觉门禁拦截，未执行任何铺路";
+            return false;
+        }
+        return true;
+    }
+
+    bool ensure_pave_tool_ready(BlueprintLiveRunResult& res) {
+        // 先确保底部子页签为「路面」（而非「印花」）
+        (void)tap_ref(ui_.subtab_road_btn, 0.25);
+        auto frame = capture_norm();
+        if (!frame) return false;
+        const std::string tool_text = ocr_roi_concat(frame->view(), ui_.tool_label_roi);
+        if (tool_text.find("铺设道路") == std::string::npos) {
+            (void)tap_ref(ui_.tool_pave_btn, 0.30);
+            res.zero_touch_guaranteed = false;
+            frame = capture_norm();
+            if (!frame) return false;
+            const std::string verify_text = ocr_roi_concat(frame->view(), ui_.tool_label_roi);
+            if (!verify_text.empty() && verify_text.find("铺设道路") == std::string::npos) {
+                res.stop_code = "pave_tool_unavailable";
+                res.message = "未能切换到底部「铺设道路」工具，已停止";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::optional<int> read_active_brush_size(const ImageView& frame) const {
+        const std::string text = ocr_roi_concat(frame, ui_.brush_label_roi);
+        if (text.find('3') != std::string::npos) return 3;
+        if (text.find('2') != std::string::npos) return 2;
+        if (text.find('1') != std::string::npos) return 1;
+        return std::nullopt;
+    }
+
+    Point brush_anchor_for(int brush_size) const noexcept {
+        if (brush_size >= 3) return ui_.brush_3_pt;
+        if (brush_size == 2) return ui_.brush_2_pt;
+        return ui_.brush_1_pt;
+    }
+
+    bool switch_brush_size(int target_brush, BlueprintLiveRunResult& res) {
+        const int clamped = (target_brush >= 3) ? 3 : ((target_brush == 2) ? 2 : 1);
+        auto frame = capture_norm();
+        if (!frame) return false;
+        const auto cur = read_active_brush_size(frame->view());
+        if (cur.has_value() && *cur == clamped) {
+            active_brush_size_ = clamped;
+            return true;
+        }
+        const Point from_pt = brush_anchor_for(cur.value_or(active_brush_size_ > 0 ? active_brush_size_ : 1));
+        const Point to_pt = brush_anchor_for(clamped);
+
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (attempt == 0 && from_pt.x != to_pt.x) {
+                (void)swipe_ref(from_pt, to_pt, 260, 0.25);
+            } else {
+                (void)tap_ref(to_pt, 0.25);
+            }
+            res.zero_touch_guaranteed = false;
+            frame = capture_norm();
+            if (!frame) return false;
+            const auto after = read_active_brush_size(frame->view());
+            if (after.has_value() && *after == clamped) {
+                active_brush_size_ = clamped;
+                ++res.brush_switches;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool discover_required_materials(const std::set<std::string>& needed_materials,
+                                     BlueprintLiveRunResult& res) {
+        slot_cache_.clear();
+        current_material_page_ = 0;
+
+        auto all_found = [&]() {
+            for (const auto& id : needed_materials) {
+                if (slot_cache_.find(id) == slot_cache_.end()) return false;
+            }
+            return true;
+        };
+
+        for (int page = 0; page < ui_.max_material_pages; ++page) {
+            if (ctx_.should_stop()) break;
+            if (page > 0) {
+                (void)swipe_ref(ui_.slot_swipe_right, ui_.slot_swipe_left, 360, 0.35);
+                current_material_page_ = page;
+            }
+
+            std::size_t new_on_page = 0u;
+            std::string prev_name;
+            int duplicate_tail = 0;
+
+            for (int slot = 0; slot < ui_.slots_per_page; ++slot) {
+                if (ctx_.should_stop()) break;
+                const int cx = static_cast<int>(std::lround(ui_.slot_first_x + slot * ui_.slot_step_x));
+                if (cx + ui_.slot_box_w / 2 > 1270) break;
+                const Point tap_pt{cx, ui_.slot_center_y};
+
+                (void)tap_ref(tap_pt, 0.22);
+                res.zero_touch_guaranteed = false;
+                auto frame = capture_norm();
+                if (!frame) return false;
+
+                const bool gold = has_gold_selection_frame(frame->view(), tap_pt, ui_.slot_box_w, ui_.slot_box_h);
+                const std::string raw_name = ocr_roi_concat(frame->view(), ui_.selected_material_name_roi);
+                if (!gold && raw_name.empty()) {
+                    // 到达已解锁材质列表末尾（空槽位无金框且无名称变化）
+                    break;
+                }
+                if (!raw_name.empty() && raw_name == prev_name && !gold) {
+                    ++duplicate_tail;
+                    if (duplicate_tail >= 2) break;
+                    continue;
+                }
+                duplicate_tail = 0;
+                prev_name = raw_name;
+
+                if (const auto mat = resolve_road_material_text(raw_name, catalog_); mat.has_value()) {
+                    active_material_id_ = mat->id;
+                    if (slot_cache_.find(mat->id) == slot_cache_.end()) {
+                        slot_cache_[mat->id] = DiscoveredMaterialSlot{
+                            mat->id, raw_name, page, slot, tap_pt, gold,
+                        };
+                        ++new_on_page;
+                    }
+                    if (all_found()) {
+                        return true;
+                    }
+                }
+            }
+            if (new_on_page == 0u && page > 0) {
+                break;
+            }
+        }
+        return !slot_cache_.empty();
+    }
+
+    bool navigate_material_page(int target_page) {
+        while (current_material_page_ < target_page && !ctx_.should_stop()) {
+            if (!swipe_ref(ui_.slot_swipe_right, ui_.slot_swipe_left, 360, 0.35)) return false;
+            ++current_material_page_;
+        }
+        while (current_material_page_ > target_page && !ctx_.should_stop()) {
+            if (!swipe_ref(ui_.slot_swipe_left, ui_.slot_swipe_right, 360, 0.35)) return false;
+            --current_material_page_;
+        }
+        return current_material_page_ == target_page;
+    }
+
+    bool select_material(const DiscoveredMaterialSlot& slot, BlueprintLiveRunResult& res) {
+        if (active_material_id_ == slot.material_id) return true;
+        if (!navigate_material_page(slot.page_index)) return false;
+        if (!tap_ref(slot.tap_point, 0.25)) return false;
+        res.zero_touch_guaranteed = false;
+        auto frame = capture_norm();
+        if (!frame) return false;
+        const std::string raw_name = ocr_roi_concat(frame->view(), ui_.selected_material_name_roi);
+        const auto resolved = resolve_road_material_text(raw_name, catalog_);
+        if (resolved.has_value() && resolved->id == slot.material_id) {
+            active_material_id_ = slot.material_id;
+            ++res.material_switches;
+            return true;
+        }
+        // 若金框命中且无 OCR 冲突，亦认可槽位切换成功
+        if (raw_name.empty() &&
+            has_gold_selection_frame(frame->view(), slot.tap_point, ui_.slot_box_w, ui_.slot_box_h)) {
+            active_material_id_ = slot.material_id;
+            ++res.material_switches;
+            return true;
+        }
+        return false;
+    }
+
+    bool calibrate_viewport(WorldCell anchor_cell, BlueprintLiveRunResult& res) {
+        const Point probe_pt{
+            ui_.safe_viewport.x + ui_.safe_viewport.w / 2 - 80,
+            ui_.safe_viewport.y + ui_.safe_viewport.h / 2,
+        };
+        // 单击地面仅移动绿色预览光标，不落砖（实机已证实！）
+        if (!tap_ref(probe_pt, 0.30)) return false;
+        res.zero_touch_guaranteed = false;
+        auto frame = capture_norm();
+        if (!frame) return false;
+
+        const PreviewProbeResult box = probe_road_preview_box(frame->view(), probe_pt);
+        const auto fg = flower_grid_near(frame->view(), probe_pt);
+
+        double cw = 0.0;
+        double ch = 0.0;
+        Point center = probe_pt;
+
+        if (box.found && box.bbox.w >= 32 && box.bbox.w <= 150 && box.bbox.h >= 24 && box.bbox.h <= 125) {
+            cw = static_cast<double>(box.bbox.w);
+            ch = static_cast<double>(box.bbox.h);
+            center = box.center;
+        }
+        if (fg.has_value()) {
+            const double gw = std::abs(fg->right.first);
+            const double gh = std::abs(fg->down.second);
+            if (gw >= 32.0 && gw <= 150.0 && gh >= 24.0 && gh <= 125.0) {
+                if (cw <= 0.0) {
+                    cw = gw;
+                    ch = gh;
+                    center = fg->center;
+                } else {
+                    // 双通道加权融合（绿框主锚定 + 地面网格稳态平滑）
+                    cw = 0.65 * cw + 0.35 * gw;
+                    ch = 0.65 * ch + 0.35 * gh;
+                }
+            }
+        }
+        if (cw < 32.0 || ch < 24.0) {
+            return false;
+        }
+
+        calib_.calibrated = true;
+        calib_.anchor_cell = anchor_cell;
+        calib_.anchor_px_x = static_cast<double>(center.x);
+        calib_.anchor_px_y = static_cast<double>(center.y);
+        calib_.cell_w_px = cw;
+        calib_.cell_h_px = ch;
+        return true;
+    }
+
+    bool ensure_cell_in_safe_viewport(WorldCell cell, int brush_size, BlueprintLiveRunResult& res) {
+        const Rect safe = calib_.safe_rect_for_brush(ui_.safe_viewport, brush_size, 14);
+        if (rect_contains(safe, calib_.world_to_screen(cell))) {
+            return true;
+        }
+        const double target_cx = static_cast<double>(safe.x) + safe.w * 0.5;
+        const double target_cy = static_cast<double>(safe.y) + safe.h * 0.5;
+
+        for (int iter = 0; iter < 8 && !ctx_.should_stop(); ++iter) {
+            const Point cur_pt = calib_.world_to_screen(cell);
+            if (rect_contains(safe, cur_pt)) return true;
+
+            // 希望把屏幕上的 cur_pt 拉向视口中心 (target_cx, target_cy)：
+            // 若 cur_pt 在视口右侧 (cur_pt.x > target_cx)，镜头需向右移（左摇杆向右推），景物会向左移 dx < 0。
+            const double want_cam_dx = static_cast<double>(cur_pt.x) - target_cx;
+            const double want_cam_dy = static_cast<double>(cur_pt.y) - target_cy;
+            const double dist = std::hypot(want_cam_dx, want_cam_dy);
+            if (dist < 10.0) return true;
+
+            const double ux = want_cam_dx / dist;
+            const double uy = want_cam_dy / dist;
+            const double speed = std::max(50.0, std::hypot(ux * calib_.pan_px_per_sec_x, uy * calib_.pan_px_per_sec_y));
+            // 数学约束：单步移镜位移严格控制在 <=52px（远小于 measure_camera_shift_px 的 ±76px 搜索窗），
+            // 大距离平滑拆为多步闭环微移，杜绝模板匹配搜索窗溢出导致的锚点错格。
+            const double step_px = std::min(dist, 52.0);
+            const int dur_ms = std::clamp(static_cast<int>(std::lround((step_px / speed) * 1000.0)), 140, 480);
+
+            const Point stick_end{
+                ui_.pan_joystick_center.x + static_cast<int>(std::lround(ux * ui_.pan_joystick_radius)),
+                ui_.pan_joystick_center.y + static_cast<int>(std::lround(uy * ui_.pan_joystick_radius)),
+            };
+
+            auto before = capture_norm();
+            if (!before) return false;
+            if (!swipe_ref(ui_.pan_joystick_center, stick_end, dur_ms, 0.30)) return false;
+            ++res.camera_pans;
+            auto after = capture_norm();
+            if (!after) return false;
+
+            const auto measured = measure_camera_shift_px(before->view(), after->view());
+            const double sec = static_cast<double>(dur_ms) / 1000.0;
+            const double expected_dx = -ux * calib_.pan_px_per_sec_x * sec;
+            const double expected_dy = -uy * calib_.pan_px_per_sec_y * sec;
+            const double expected_mag = std::hypot(expected_dx, expected_dy);
+            bool accept_measured = false;
+            if (measured.has_value()) {
+                // 方向一致性与幅值门控：防止棋盘格路面等周期性纹理导致互相关跳周期破坏世界格锚点
+                const double dot = measured->first * expected_dx + measured->second * expected_dy;
+                const double meas_mag = std::hypot(measured->first, measured->second);
+                if (dot > 0.0 && meas_mag >= 0.25 * expected_mag && meas_mag <= 2.5 * std::max(30.0, expected_mag)) {
+                    accept_measured = true;
+                }
+            }
+            if (accept_measured) {
+                // measured 是景物位移；所以 anchor_px 直接加上景物位移即可精确追踪世界格坐标！
+                calib_.anchor_px_x += measured->first;
+                calib_.anchor_px_y += measured->second;
+                if (sec > 0.15) {
+                    if (std::abs(ux) > 0.45 && std::abs(measured->first) > 12.0) {
+                        const double obs_vx = std::abs(measured->first) / (sec * std::abs(ux));
+                        calib_.pan_px_per_sec_x = std::clamp(0.5 * calib_.pan_px_per_sec_x + 0.5 * obs_vx, 45.0, 420.0);
+                    }
+                    if (std::abs(uy) > 0.45 && std::abs(measured->second) > 12.0) {
+                        const double obs_vy = std::abs(measured->second) / (sec * std::abs(uy));
+                        calib_.pan_px_per_sec_y = std::clamp(0.5 * calib_.pan_px_per_sec_y + 0.5 * obs_vy, 45.0, 420.0);
+                    }
+                }
+            } else {
+                // 视觉位移测量受低纹理/周期纹理干扰时，按已标定速度做保守估算
+                calib_.anchor_px_x += expected_dx;
+                calib_.anchor_px_y += expected_dy;
+            }
+        }
+        return rect_contains(safe, calib_.world_to_screen(cell));
+    }
+
+    bool execute_single_stamp(Point pt, int brush_size, BlueprintLiveRunResult& res) {
+        auto before = capture_norm();
+        if (!before) return false;
+        const bool save_was_lit = is_right_action_button_lit(before->view(), ui_.save_btn, ui_.right_btn_radius);
+
+        // 第 1 步：单击安全探测（仅移动预览绿框，不落砖），检查是否被障碍物红框阻挡
+        if (!tap_ref(pt, 0.25)) return false;
+        res.zero_touch_guaranteed = false;
+        auto probe_frame = capture_norm();
+        if (!probe_frame) return false;
+        const PreviewProbeResult probe = probe_road_preview_box(
+            probe_frame->view(), pt,
+            static_cast<int>(std::lround(calib_.cell_w_px * (brush_size == 3 ? 2.0 : 1.3))),
+            static_cast<int>(std::lround(calib_.cell_h_px * (brush_size == 3 ? 2.0 : 1.3))));
+        if (probe.blocked) {
+            return false;
+        }
+        const Point commit_pt = probe.found ? probe.center : pt;
+
+        // 第 2 步：二次点击绿框中心（已通过 MuMu 实机证实可精准落单格 / 3x3 块）
+        if (!tap_ref(commit_pt, 0.30)) return false;
+
+        // 第 3 步：移开绿色画笔光标至中性停泊位再对比足迹 MAD 与右侧撤销/保存点亮回执
+        (void)tap_ref(ui_.neutral_park_pt, 0.22);
+        auto after = capture_norm();
+        if (!after) return false;
+
+        const int half_w = std::max(12, static_cast<int>(std::lround(calib_.cell_w_px * 0.45 * brush_size)));
+        const int half_h = std::max(10, static_cast<int>(std::lround(calib_.cell_h_px * 0.45 * brush_size)));
+        const Rect footprint{commit_pt.x - half_w, commit_pt.y - half_h, half_w * 2, half_h * 2};
+        const double mad = compute_patch_mad(before->view(), after->view(), footprint);
+        const bool save_now_lit = is_right_action_button_lit(after->view(), ui_.save_btn, ui_.right_btn_radius);
+        const bool undo_now_lit = is_right_action_button_lit(after->view(), ui_.undo_btn, ui_.right_btn_radius);
+
+        return mad >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit));
+    }
+
+    bool execute_collinear_drag(Point start_pt, Point end_pt, int brush_size, BlueprintLiveRunResult& res) {
+        auto before = capture_norm();
+        if (!before) return false;
+        const bool save_was_lit = is_right_action_button_lit(before->view(), ui_.save_btn, ui_.right_btn_radius);
+
+        // 先单击起点探测非阻挡（零落砖风险）
+        if (!tap_ref(start_pt, 0.22)) return false;
+        res.zero_touch_guaranteed = false;
+        auto probe_frame = capture_norm();
+        if (!probe_frame) return false;
+        const PreviewProbeResult probe = probe_road_preview_box(
+            probe_frame->view(), start_pt,
+            static_cast<int>(std::lround(calib_.cell_w_px * (brush_size == 3 ? 2.0 : 1.3))),
+            static_cast<int>(std::lround(calib_.cell_h_px * (brush_size == 3 ? 2.0 : 1.3))));
+        if (probe.blocked) {
+            return false;
+        }
+        const Point drag_start = probe.found ? probe.center : start_pt;
+        const double dist_px = std::hypot(static_cast<double>(end_pt.x - drag_start.x),
+                                          static_cast<double>(end_pt.y - drag_start.y));
+        const int duration_ms = std::clamp(static_cast<int>(std::lround(dist_px * 3.8 + 260.0)), 420, 1800);
+        if (!swipe_ref(drag_start, end_pt, duration_ms, 0.32)) return false;
+
+        // 移开绿色画笔光标校验起止区足迹 MAD + 保存钮点亮回执
+        (void)tap_ref(ui_.neutral_park_pt, 0.22);
+        auto after = capture_norm();
+        if (!after) return false;
+
+        const int half_w = std::max(14, static_cast<int>(std::lround(calib_.cell_w_px * 0.45 * brush_size)));
+        const int half_h = std::max(12, static_cast<int>(std::lround(calib_.cell_h_px * 0.45 * brush_size)));
+        const double mad_start = compute_patch_mad(
+            before->view(), after->view(),
+            Rect{drag_start.x - half_w, drag_start.y - half_h, half_w * 2, half_h * 2});
+        const double mad_end = compute_patch_mad(
+            before->view(), after->view(),
+            Rect{end_pt.x - half_w, end_pt.y - half_h, half_w * 2, half_h * 2});
+        const bool save_now_lit = is_right_action_button_lit(after->view(), ui_.save_btn, ui_.right_btn_radius);
+        const bool undo_now_lit = is_right_action_button_lit(after->view(), ui_.undo_btn, ui_.right_btn_radius);
+
+        return std::max(mad_start, mad_end) >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit));
+    }
+
+    bool commit_in_game_save(BlueprintLiveRunResult& res) {
+        auto frame = capture_norm();
+        if (!frame) return false;
+        if (!is_right_action_button_lit(frame->view(), ui_.save_btn, ui_.right_btn_radius)) {
+            return false;
+        }
+        if (!tap_ref(ui_.save_btn, 0.45)) return false;
+        ++res.save_commits;
+        res.saved_in_game = true;
+        return true;
+    }
+
+    void record_stamp_state(const RoadBrushStamp& st,
+                            std::string_view state,
+                            std::vector<LiveJournalEntry>& journal,
+                            std::set<JournalKey>& verified_keys,
+                            bool& journal_dirty) {
+        const std::string tid = st.source_target_ids.empty() ? "road" : st.source_target_ids.front();
+        const std::int64_t ts = now_epoch_ms();
+        for (const auto& wc : st.covered_cells) {
+            LiveJournalEntry entry{};
+            entry.blueprint_id = b0_.blueprint_id;
+            entry.revision = b0_.revision;
+            entry.target_id = tid;
+            entry.gx = wc.gx;
+            entry.gz = wc.gz;
+            entry.state = std::string(state);
+            entry.material_id = st.material_id;
+            entry.updated_at_ms = ts;
+            const JournalKey key = make_journal_key(entry);
+            bool replaced = false;
+            for (auto& existing : journal) {
+                if (make_journal_key(existing) == key) {
+                    existing = entry;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                journal.push_back(std::move(entry));
+            }
+            if (state == "VERIFIED") {
+                verified_keys.insert(key);
+            }
+            journal_dirty = true;
+        }
+    }
+
+    TaskContext& ctx_;
+    const BlueprintBuildConfig& cfg_;
+    const BlueprintBuildResult& b0_;
+    MobileRoadUiSpec ui_{};
+    std::vector<RoadMaterialEntry> catalog_;
+    std::map<std::string, DiscoveredMaterialSlot> slot_cache_;
+    RoadViewportCalibration calib_{};
+    std::string active_material_id_;
+    int active_brush_size_ = 0;
+    int current_material_page_ = 0;
+};
+
+} // namespace
+
+// --------------------------- 公共几何与视觉函数实现 ---------------------------
+
+Point RoadViewportCalibration::world_to_screen(WorldCell cell) const noexcept {
+    // world-cell-v1：gx 向东递增 (+x)，gz 向北递增 (屏幕向上即 -y)。
+    const double dx = static_cast<double>(cell.gx - anchor_cell.gx) * cell_w_px;
+    const double dy = -static_cast<double>(cell.gz - anchor_cell.gz) * cell_h_px;
+    return Point{
+        static_cast<int>(std::lround(anchor_px_x + dx)),
+        static_cast<int>(std::lround(anchor_px_y + dy)),
+    };
+}
+
+Rect RoadViewportCalibration::safe_rect_for_brush(const Rect& viewport,
+                                                  int brush_size,
+                                                  int margin_px) const noexcept {
+    const double half_b = 0.5 * static_cast<double>(std::max(1, brush_size));
+    const int inset_x = static_cast<int>(std::ceil(half_b * cell_w_px)) + margin_px;
+    const int inset_y = static_cast<int>(std::ceil(half_b * cell_h_px)) + margin_px;
+    const int x0 = viewport.x + inset_x;
+    const int y0 = viewport.y + inset_y;
+    const int w = std::max(1, viewport.w - inset_x * 2);
+    const int h = std::max(1, viewport.h - inset_y * 2);
+    return Rect{x0, y0, w, h};
+}
+
+std::vector<RoadMaterialEntry> load_road_material_catalog(const ResourceResolver* resolver) {
+    if (resolver != nullptr) {
+        if (const auto path = resolver->resolve_data("blueprint/road_materials.json"); path.has_value()) {
+            if (const auto raw = read_small_text_file(*path, 512u * 1024u); raw.has_value()) {
+                const auto parsed = parse_json(*raw);
+                if (parsed.ok() && parsed.value.is_object()) {
+                    if (const auto* arr = parsed.value.find("materials"); arr != nullptr && arr->is_array()) {
+                        std::vector<RoadMaterialEntry> out;
+                        for (const auto& m : arr->as_array()) {
+                            if (!m.is_object()) continue;
+                            RoadMaterialEntry entry{};
+                            if (const auto* v = m.find("id"); v && v->is_string()) entry.id = v->as_string();
+                            if (entry.id.empty()) continue;
+                            if (const auto* v = m.find("index"); v && v->is_number()) entry.index = v->as_int();
+                            if (const auto* v = m.find("csv_code"); v && v->is_string()) entry.csv_code = v->as_string();
+                            if (const auto* v = m.find("name_zh"); v && v->is_string()) entry.name_zh = v->as_string();
+                            if (const auto* v = m.find("name_en"); v && v->is_string()) entry.name_en = v->as_string();
+                            if (const auto* v = m.find("color_group"); v && v->is_string()) entry.color_group = v->as_string();
+                            if (const auto* a = m.find("aliases"); a && a->is_array()) {
+                                for (const auto& al : a->as_array()) {
+                                    if (al.is_string() && !al.as_string().empty()) {
+                                        entry.aliases.push_back(al.as_string());
+                                    }
+                                }
+                            }
+                            if (const auto* lk = m.find("local_road_key"); lk && lk->is_string() && !lk->as_string().empty()) {
+                                entry.aliases.push_back(lk->as_string());
+                            }
+                            out.push_back(std::move(entry));
+                        }
+                        if (!out.empty()) {
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return built_in_road_materials();
+}
+
+std::optional<RoadMaterialEntry> resolve_road_material_text(
+    std::string_view raw_text,
+    const std::vector<RoadMaterialEntry>& catalog) {
+    const std::string cleaned = strip_spaces_and_punct(raw_text);
+    if (cleaned.empty()) return std::nullopt;
+    const std::string lower = common::to_lower_ascii(cleaned);
+
+    // 第 1 轮：精确匹配（ID / 中文名 / 英文名 / 别名 / CSV 码）
+    for (const auto& m : catalog) {
+        if (cleaned == m.name_zh || lower == common::to_lower_ascii(m.id) ||
+            lower == common::to_lower_ascii(strip_spaces_and_punct(m.name_en)) ||
+            lower == common::to_lower_ascii(m.csv_code)) {
+            return m;
+        }
+        for (const auto& al : m.aliases) {
+            if (cleaned == strip_spaces_and_punct(al) || lower == common::to_lower_ascii(al)) {
+                return m;
+            }
+        }
+    }
+
+    // 第 2 轮：包含匹配（容忍 OCR 框带入前后杂字，例如 "复古街区路" 匹配含其子串的长文本）
+    const RoadMaterialEntry* best = nullptr;
+    std::size_t best_len = 0u;
+    for (const auto& m : catalog) {
+        if (!m.name_zh.empty() && cleaned.find(m.name_zh) != std::string::npos && m.name_zh.size() > best_len) {
+            best = &m;
+            best_len = m.name_zh.size();
+        }
+        for (const auto& al : m.aliases) {
+            const std::string al_clean = strip_spaces_and_punct(al);
+            if (al_clean.size() >= 6u && cleaned.find(al_clean) != std::string::npos && al_clean.size() > best_len) {
+                best = &m;
+                best_len = al_clean.size();
+            }
+        }
+    }
+    if (best != nullptr) return *best;
+    return std::nullopt;
+}
+
+bool has_gold_selection_frame(const ImageView& frame, Point slot_center, int box_w, int box_h) {
+    if (frame.empty() || frame.channels() < 3 || box_w < 20 || box_h < 20) return false;
+    const int x0 = std::max(0, slot_center.x - box_w / 2);
+    const int y0 = std::max(0, slot_center.y - box_h / 2);
+    const int x1 = std::min(frame.width() - 1, slot_center.x + box_w / 2);
+    const int y1 = std::min(frame.height() - 1, slot_center.y + box_h / 2);
+    if (x1 - x0 < 16 || y1 - y0 < 16) return false;
+
+    constexpr int kBorderBand = 8;
+    int total_border = 0;
+    int gold_hits = 0;
+    const int ch = frame.channels();
+    for (int y = y0; y <= y1; ++y) {
+        const bool on_tb = (y - y0 < kBorderBand) || (y1 - y < kBorderBand);
+        const std::uint8_t* row = frame.row(y);
+        for (int x = x0; x <= x1; ++x) {
+            const bool on_lr = (x - x0 < kBorderBand) || (x1 - x < kBorderBand);
+            if (!on_tb && !on_lr) continue;
+            ++total_border;
+            const std::uint8_t* px = row + x * ch;
+            if (is_gold_hsv(bgr_to_hsv(px[0], px[1], px[2]))) {
+                ++gold_hits;
+            }
+        }
+    }
+    return total_border > 0 && (static_cast<double>(gold_hits) / static_cast<double>(total_border)) >= 0.14;
+}
+
+bool is_right_action_button_lit(const ImageView& frame, Point center, int radius) {
+    if (frame.empty() || frame.channels() < 3 || radius < 6) return false;
+    const int x0 = std::max(0, center.x - radius);
+    const int y0 = std::max(0, center.y - radius);
+    const int x1 = std::min(frame.width() - 1, center.x + radius);
+    const int y1 = std::min(frame.height() - 1, center.y + radius);
+    const int r2 = radius * radius;
+    int disk_px = 0;
+    int cream_px = 0;
+    const int ch = frame.channels();
+    for (int y = y0; y <= y1; ++y) {
+        const int dy = y - center.y;
+        const std::uint8_t* row = frame.row(y);
+        for (int x = x0; x <= x1; ++x) {
+            const int dx = x - center.x;
+            if (dx * dx + dy * dy > r2) continue;
+            ++disk_px;
+            const std::uint8_t* px = row + x * ch;
+            if (is_cream_lit_hsv(bgr_to_hsv(px[0], px[1], px[2]))) {
+                ++cream_px;
+            }
+        }
+    }
+    // 实测 MuMu 点亮圆钮约 1834~2104 像素（占比 > 72%），未点亮为 0（< 15%）；阈值取 48% 兼顾高鲁棒。
+    return disk_px > 0 && (static_cast<double>(cream_px) / static_cast<double>(disk_px)) >= 0.48;
+}
+
+PreviewProbeResult probe_road_preview_box(const ImageView& frame,
+                                          Point expected_center,
+                                          int search_radius_x,
+                                          int search_radius_y) {
+    PreviewProbeResult out{};
+    if (frame.empty() || frame.channels() < 3) return out;
+    const int x0 = std::max(0, expected_center.x - search_radius_x);
+    const int y0 = std::max(0, expected_center.y - search_radius_y);
+    const int x1 = std::min(frame.width() - 1, expected_center.x + search_radius_x);
+    const int y1 = std::min(frame.height() - 1, expected_center.y + search_radius_y);
+    if (x1 <= x0 || y1 <= y0) return out;
+
+    const int ch = frame.channels();
+    int gmin_x = x1, gmax_x = x0, gmin_y = y1, gmax_y = y0;
+    int rmin_x = x1, rmax_x = x0, rmin_y = y1, rmax_y = y0;
+
+    // 仅在紧贴目标格中心的局部核区统计红色阻挡像素，避免大搜索窗纳入邻格已铺红砖造成假阻挡。
+    const int core_rx = std::min(search_radius_x, std::max(44, search_radius_x * 2 / 3));
+    const int core_ry = std::min(search_radius_y, std::max(36, search_radius_y * 2 / 3));
+    const int cx0 = std::max(x0, expected_center.x - core_rx);
+    const int cx1 = std::min(x1, expected_center.x + core_rx);
+    const int cy0 = std::max(y0, expected_center.y - core_ry);
+    const int cy1 = std::min(y1, expected_center.y + core_ry);
+
+    for (int y = y0; y <= y1; ++y) {
+        const std::uint8_t* row = frame.row(y);
+        const bool in_core_y = (y >= cy0 && y <= cy1);
+        for (int x = x0; x <= x1; ++x) {
+            const std::uint8_t* px = row + x * ch;
+            const HsvPixel hsv = bgr_to_hsv(px[0], px[1], px[2]);
+            if (is_green_preview_hsv(hsv)) {
+                ++out.green_pixels;
+                if (x < gmin_x) gmin_x = x;
+                if (x > gmax_x) gmax_x = x;
+                if (y < gmin_y) gmin_y = y;
+                if (y > gmax_y) gmax_y = y;
+            } else if (in_core_y && x >= cx0 && x <= cx1 && is_red_blocked_hsv(hsv)) {
+                ++out.red_pixels;
+                if (x < rmin_x) rmin_x = x;
+                if (x > rmax_x) rmax_x = x;
+                if (y < rmin_y) rmin_y = y;
+                if (y > rmax_y) rmax_y = y;
+            }
+        }
+    }
+
+    const int total_colored = out.green_pixels + out.red_pixels;
+    if (total_colored < 180) {
+        return out;
+    }
+    out.red_overlap_ratio = static_cast<double>(out.red_pixels) / static_cast<double>(total_colored);
+    // 与电脑端 road_topdown_vision.py 一致：红/橙阻挡像素占比 >= 0.08 强制判 blocked（零强铺障碍）。
+    if (out.red_overlap_ratio >= 0.08 && out.red_pixels >= 120) {
+        out.found = true;
+        out.blocked = true;
+        out.bbox = Rect{rmin_x, rmin_y, rmax_x - rmin_x + 1, rmax_y - rmin_y + 1};
+        out.center = Point{(rmin_x + rmax_x) / 2, (rmin_y + rmax_y) / 2};
+        return out;
+    }
+    if (out.green_pixels >= 180 && gmax_x > gmin_x && gmax_y > gmin_y) {
+        out.found = true;
+        out.blocked = false;
+        out.bbox = Rect{gmin_x, gmin_y, gmax_x - gmin_x + 1, gmax_y - gmin_y + 1};
+        out.center = Point{(gmin_x + gmax_x) / 2, (gmin_y + gmax_y) / 2};
+    }
+    return out;
+}
+
+double compute_patch_mad(const ImageView& before, const ImageView& after, const Rect& roi) {
+    if (before.empty() || after.empty() || before.channels() < 3 || after.channels() < 3) return 0.0;
+    const int w = std::min(before.width(), after.width());
+    const int h = std::min(before.height(), after.height());
+    const Rect r = roi.clamped(w, h);
+    if (r.empty()) return 0.0;
+
+    double sum_abs = 0.0;
+    const std::size_t count = static_cast<std::size_t>(r.w) * static_cast<std::size_t>(r.h) * 3u;
+    const int cb = before.channels();
+    const int ca = after.channels();
+    for (int y = r.y; y < r.y + r.h; ++y) {
+        const std::uint8_t* rb = before.row(y);
+        const std::uint8_t* ra = after.row(y);
+        for (int x = r.x; x < r.x + r.w; ++x) {
+            const std::uint8_t* pb = rb + x * cb;
+            const std::uint8_t* pa = ra + x * ca;
+            sum_abs += std::abs(static_cast<int>(pb[0]) - static_cast<int>(pa[0])) +
+                       std::abs(static_cast<int>(pb[1]) - static_cast<int>(pa[1])) +
+                       std::abs(static_cast<int>(pb[2]) - static_cast<int>(pa[2]));
+        }
+    }
+    return count > 0u ? (sum_abs / static_cast<double>(count)) : 0.0;
+}
+
+std::optional<std::pair<double, double>> measure_camera_shift_px(const ImageView& before,
+                                                                 const ImageView& after) {
+    if (before.empty() || after.empty() || before.channels() < 3 || after.channels() < 3) return std::nullopt;
+    if (before.width() < 800 || before.height() < 500 || after.width() < 800 || after.height() < 500) {
+        return std::nullopt;
+    }
+
+    // 避开顶栏 (y<115)、底栏材质条 (y>435)、左摇杆 (x<215)、右侧按钮列 (x>1120)
+    static constexpr std::array<int, 3> kCentersX = {380, 620, 860};
+    static constexpr std::array<int, 2> kCentersY = {235, 315};
+    constexpr int kPatchHalf = 40;   // 40x40 降采样模板（步长 2 -> 覆盖 80x80 原图）
+    constexpr int kSearchHalf = 116; // 搜索半径 116px（降采样后 116x116，最大无溢出追踪位移 ±76px）
+
+    std::vector<double> dxs;
+    std::vector<double> dys;
+    const int cb = before.channels();
+    const int ca = after.channels();
+
+    for (int cy : kCentersY) {
+        for (int cx : kCentersX) {
+            if (cx - kSearchHalf < 0 || cx + kSearchHalf >= after.width() ||
+                cy - kSearchHalf < 0 || cy + kSearchHalf >= after.height() ||
+                cx - kPatchHalf < 0 || cx + kPatchHalf >= before.width() ||
+                cy - kPatchHalf < 0 || cy + kPatchHalf >= before.height()) {
+                continue;
+            }
+            Image patch(kPatchHalf, kPatchHalf, PixelFormat::Gray8);
+            double sum = 0.0;
+            double sq = 0.0;
+            for (int py = 0; py < kPatchHalf; ++py) {
+                const std::uint8_t* brow = before.row(cy - kPatchHalf + py * 2);
+                std::uint8_t* prow = patch.row(py);
+                for (int px = 0; px < kPatchHalf; ++px) {
+                    const std::uint8_t* p = brow + (cx - kPatchHalf + px * 2) * cb;
+                    const std::uint8_t luma = static_cast<std::uint8_t>((p[0] + 2 * p[1] + p[2]) >> 2);
+                    prow[px] = luma;
+                    sum += static_cast<double>(luma);
+                    sq += static_cast<double>(luma) * static_cast<double>(luma);
+                }
+            }
+            const double n = static_cast<double>(kPatchHalf * kPatchHalf);
+            const double mean = sum / n;
+            const double stddev = std::sqrt(std::max(0.0, sq / n - mean * mean));
+            if (stddev < 3.5) continue;
+
+            Image area(kSearchHalf, kSearchHalf, PixelFormat::Gray8);
+            for (int ay = 0; ay < kSearchHalf; ++ay) {
+                const std::uint8_t* arow_src = after.row(cy - kSearchHalf + ay * 2);
+                std::uint8_t* arow = area.row(ay);
+                for (int ax = 0; ax < kSearchHalf; ++ax) {
+                    const std::uint8_t* p = arow_src + (cx - kSearchHalf + ax * 2) * ca;
+                    arow[ax] = static_cast<std::uint8_t>((p[0] + 2 * p[1] + p[2]) >> 2);
+                }
+            }
+            const MatchResult m = match_template_best(area.view(), patch.view(), MatchMethod::CCoeffNormed);
+            if (m.valid && m.score >= 0.72) {
+                const int zero_loc = (kSearchHalf - kPatchHalf) / 2;
+                dxs.push_back(static_cast<double>((m.location.x - zero_loc) * 2));
+                dys.push_back(static_cast<double>((m.location.y - zero_loc) * 2));
+            }
+        }
+    }
+
+    if (dxs.size() < 2u) return std::nullopt;
+    const double med_x = common::median_small(dxs);
+    const double med_y = common::median_small(dys);
+    std::size_t inliers = 0u;
+    for (std::size_t i = 0; i < dxs.size(); ++i) {
+        if (std::abs(dxs[i] - med_x) <= 6.0 && std::abs(dys[i] - med_y) <= 6.0) {
+            ++inliers;
+        }
+    }
+    if (inliers < 2u) return std::nullopt;
+    return std::make_pair(med_x, med_y);
+}
+
+std::vector<LiveJournalEntry> load_live_execution_journal(const fs::path& journal_path) {
+    std::vector<LiveJournalEntry> out;
+    const auto raw = read_small_text_file(journal_path);
+    if (!raw.has_value()) return out;
+    const auto parsed = parse_json(*raw);
+    if (!parsed.ok() || !parsed.value.is_object()) return out;
+    const auto* entries = parsed.value.find("entries");
+    if (entries == nullptr || !entries->is_array()) return out;
+
+    for (const auto& item : entries->as_array()) {
+        if (!item.is_object()) continue;
+        LiveJournalEntry e{};
+        if (const auto* v = item.find("blueprintId"); v && v->is_string()) e.blueprint_id = v->as_string();
+        else if (const auto* v2 = item.find("blueprint_id"); v2 && v2->is_string()) e.blueprint_id = v2->as_string();
+        if (const auto* v = item.find("revision"); v && v->is_number()) e.revision = v->as_int();
+        if (const auto* v = item.find("targetId"); v && v->is_string()) e.target_id = v->as_string();
+        else if (const auto* v2 = item.find("target_id"); v2 && v2->is_string()) e.target_id = v2->as_string();
+        if (const auto* v = item.find("gx"); v && v->is_number()) e.gx = v->as_int();
+        if (const auto* v = item.find("gz"); v && v->is_number()) e.gz = v->as_int();
+        if (const auto* v = item.find("state"); v && v->is_string()) e.state = v->as_string();
+        if (const auto* v = item.find("materialId"); v && v->is_string()) e.material_id = v->as_string();
+        else if (const auto* v2 = item.find("material_id"); v2 && v2->is_string()) e.material_id = v2->as_string();
+        if (const auto* v = item.find("updatedAtMs"); v && v->is_number()) e.updated_at_ms = v->as_int64();
+        else if (const auto* v2 = item.find("updated_at_ms"); v2 && v2->is_number()) e.updated_at_ms = v2->as_int64();
+        if (!e.blueprint_id.empty() && !e.state.empty()) {
+            out.push_back(std::move(e));
+        }
+    }
+    return out;
+}
+
+bool save_live_execution_journal_atomic(const fs::path& journal_path,
+                                        const std::vector<LiveJournalEntry>& entries) {
+    if (journal_path.empty()) return false;
+    std::error_code ec;
+    fs::create_directories(journal_path.parent_path(), ec);
+    if (ec) return false;
+
+    JsonValue root = JsonValue::object();
+    root.set("schemaVersion", 1);
+    JsonValue arr = JsonValue::array();
+    for (const auto& e : entries) {
+        JsonValue obj = JsonValue::object();
+        obj.set("blueprintId", e.blueprint_id);
+        obj.set("revision", e.revision);
+        obj.set("targetId", e.target_id);
+        obj.set("gx", e.gx);
+        obj.set("gz", e.gz);
+        obj.set("state", e.state);
+        if (!e.material_id.empty()) obj.set("materialId", e.material_id);
+        obj.set("updatedAtMs", e.updated_at_ms);
+        arr.push_back(std::move(obj));
+    }
+    root.set("entries", std::move(arr));
+
+    const fs::path tmp_path = journal_path.string() + ".tmp";
+    {
+        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) return false;
+        const std::string dump = root.dump() + "\n";
+        ofs.write(dump.data(), static_cast<std::streamsize>(dump.size()));
+        if (!ofs.good()) return false;
+    }
+    fs::rename(tmp_path, journal_path, ec);
+    if (ec) {
+        fs::remove(journal_path, ec);
+        ec.clear();
+        fs::rename(tmp_path, journal_path, ec);
+    }
+    return !ec;
+}
+
+BlueprintLiveRunResult run_blueprint_live_construction(TaskContext& ctx,
+                                                       const BlueprintBuildConfig& cfg,
+                                                       const BlueprintBuildResult& b0_result,
+                                                       const MobileRoadUiSpec& ui) {
+    BlueprintLiveSession session(ctx, cfg, b0_result, ui);
+    return session.run();
+}
+
+std::string format_blueprint_live_summary_cn(const BlueprintLiveRunResult& r) {
+    return "星球蓝图实机自动建设[" + r.stop_code + "]：" + r.message +
+           "（计划 " + std::to_string(r.planned_cells) + " 格 / " + std::to_string(r.planned_runs) +
+           " 段，已铺 " + std::to_string(r.verified_cells) +
+           "，断点跳过 " + std::to_string(r.skipped_journal_cells) +
+           "，阻挡 " + std::to_string(r.blocked_cells) +
+           "，缺失材质 " + std::to_string(r.missing_material_cells) +
+           "，切材 " + std::to_string(r.material_switches) +
+           "，保存 " + std::to_string(r.save_commits) + " 次）";
+}
+
+} // namespace petit::blueprint

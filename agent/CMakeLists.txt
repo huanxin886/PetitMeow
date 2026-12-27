@@ -558,6 +558,9 @@ add_library(petit_tasks STATIC
     src/tasks/flower/flower_placement_geometry.cpp
     src/tasks/flower/flower_placement_inventory.cpp
     src/tasks/flower/flower_placement_runner.cpp
+
+    # Domain 9: blueprint live（L3 移动端实机视觉标定与自动铺装引擎，严格隔离在 petit_tasks 绝不污染 L0 petit_blueprint_b0）
+    src/tasks/blueprint/blueprint_live_runner.cpp
 )
 
 target_include_directories(petit_tasks PUBLIC
@@ -824,6 +827,8 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_bp_b0_snapshot LIBS petit_blueprint_b0)
     petit_add_host_test(test_bp_b0_action LIBS petit_blueprint_b0)
     petit_add_host_test(test_bp_ublk_and_plan LIBS petit_blueprint_b0)
+    # 星球蓝图 L3 移动端实时自动建设引擎独立离线单测（动态槽位发现/红绿预览/3x3连铺/保存/断点幂等）
+    petit_add_host_test(test_bp_live_runner)
     # 运行期 6 类脱敏截图节流发射独立离线单测
     petit_add_host_test(test_runtime_shot)
     # 恒定像素速度转镜、DPI 补偿与抛竿扇区闭环独立离线单测
