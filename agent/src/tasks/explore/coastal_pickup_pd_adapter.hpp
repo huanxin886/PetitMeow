@@ -32,6 +32,8 @@ struct CoastalPickupPdConfig {
     double beach_inland_offset_px_720 = 140.0;   // 启用捡贝壳/珊瑚枝时沙滩偏内陆侧甜点偏移（精准覆盖贝壳/珊瑚生成带）
     double deep_sea_hard_evade_ratio = 0.36;     // 纯深海前方硬拦截阈值
     int deep_sea_hard_evade_frames = 2;          // 纯深海连续确认帧数
+    double deep_sea_feet_ahead_feet_ratio = 0.18;  // 脚下实踩深海联合拦截：脚下纯深海阈值
+    double deep_sea_feet_ahead_ahead_ratio = 0.48; // 脚下实踩深海联合拦截：前方纯深海阈值
     double deep_sea_emergency_feet_ratio = 0.70; // 脚下与前方全深海极端应急单帧立即拦截
     double grass_enter_visual_ratio = 0.32;      // 无地图视觉判定站草地阈值
     double grass_exit_visual_ratio = 0.16;       // 视觉退出草地迟滞阈值
@@ -124,10 +126,14 @@ public:
     void force_state(CoastalPickupState next, double now_s) noexcept;
     void reset() noexcept;
 
+    // 只读预判本帧送入 step() 是否会触发纯深海硬拦截（与 evaluate_deep_sea_hazard 共享单一判据，杜绝调用侧条件漂移）。
+    bool would_trigger_deep_sea_hazard(const CoastalPickupTickInput& in) const noexcept;
+
     CoastalPickupTickOutput step(const CoastalPickupTickInput& in);
 
 private:
     bool transition_to(CoastalPickupState next, double now_s) noexcept;
+    bool is_deep_sea_streak_sample(const CoastalPickupTickInput& in) const noexcept;
     bool evaluate_deep_sea_hazard(const CoastalPickupTickInput& in, bool shallow_unlocked) noexcept;
     bool is_standing_on_grass_now(const CoastalPickupTickInput& in) const noexcept;
     bool is_exited_grass_now(const CoastalPickupTickInput& in) const noexcept;

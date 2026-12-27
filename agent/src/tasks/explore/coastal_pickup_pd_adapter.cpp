@@ -83,6 +83,30 @@ void CoastalPickupPdAdapter::force_state(CoastalPickupState next, double now_s) 
     (void)transition_to(next, now_s);
 }
 
+bool CoastalPickupPdAdapter::is_deep_sea_streak_sample(const CoastalPickupTickInput& in) const noexcept {
+    if (in.deep_ahead_water_ratio >= cfg_.deep_sea_hard_evade_ratio) {
+        return true;
+    }
+    return (in.deep_feet_water_ratio >= cfg_.deep_sea_feet_ahead_feet_ratio &&
+            in.deep_ahead_water_ratio >= cfg_.deep_sea_feet_ahead_ahead_ratio);
+}
+
+bool CoastalPickupPdAdapter::would_trigger_deep_sea_hazard(const CoastalPickupTickInput& in) const noexcept {
+    if (in.has_map_pose && !in.map_in_safe_wade) {
+        return true;
+    }
+    const bool shallow_unlocked = (in.map_in_true_shoal || in.on_tidal_flat);
+    if (!shallow_unlocked &&
+        in.deep_ahead_water_ratio >= cfg_.deep_sea_emergency_feet_ratio &&
+        in.deep_feet_water_ratio >= cfg_.deep_sea_emergency_feet_ratio) {
+        return true;
+    }
+    if (!is_deep_sea_streak_sample(in)) {
+        return false;
+    }
+    return (deep_sea_streak_ + 1) >= std::max(1, cfg_.deep_sea_hard_evade_frames);
+}
+
 bool CoastalPickupPdAdapter::evaluate_deep_sea_hazard(const CoastalPickupTickInput& in,
                                                       bool shallow_unlocked) noexcept {
     // 地图已知且已越过外海单侧内缩安全域 S_safe -> 立即硬拦截。
@@ -99,8 +123,8 @@ bool CoastalPickupPdAdapter::evaluate_deep_sea_hazard(const CoastalPickupTickInp
         return true;
     }
 
-    // 常规纯深海门控：仅统计纯深海前水占比（不含浅滩/白浪），连续 N 帧达标才硬拦截。
-    if (in.deep_ahead_water_ratio >= cfg_.deep_sea_hard_evade_ratio) {
+    // 常规纯深海门控：仅统计纯深海前水占比（含脚下+前方联合高水，不含浅滩/白浪），连续 N 帧达标才硬拦截。
+    if (is_deep_sea_streak_sample(in)) {
         ++deep_sea_streak_;
     } else {
         deep_sea_streak_ = 0;
@@ -281,12 +305,15 @@ CoastalPickupTickOutput CoastalPickupPdAdapter::step(const CoastalPickupTickInpu
 
         const coastal::PureYawEdgePDOutput pd_out = pd_.step(pd_in);
         double yaw_cmd = pd_out.yaw_dx_px;
-        // 木码头/栈桥前置预偏（对齐海钓 R135 策略）：前方检出木栈桥时禁止向海冲坡道，轻向陆预偏绕开桥栏。
+        // 木码头/栈桥前置预偏：远距(>=3.5%)温和向陆预偏，近距(>=12%)强力向陆绕开斜向引桥与桥墩死角。
         if (in.pier_ahead_ratio >= 0.035) {
+            const bool close_pier = (in.pier_ahead_ratio >= 0.12);
+            const double min_away = close_pier ? 55.0 : 28.0;
+            const double max_away = close_pier ? 85.0 : 52.0;
             if (in.ocean_side == OceanSide::Left) {
-                yaw_cmd = std::clamp(std::max(yaw_cmd, 24.0), 0.0, 44.0);
+                yaw_cmd = std::clamp(std::max(yaw_cmd, min_away), 0.0, max_away);
             } else {
-                yaw_cmd = std::clamp(std::min(yaw_cmd, -24.0), -44.0, 0.0);
+                yaw_cmd = std::clamp(std::min(yaw_cmd, -min_away), -max_away, 0.0);
             }
         }
         out.yaw_dx_px_720 = yaw_cmd;

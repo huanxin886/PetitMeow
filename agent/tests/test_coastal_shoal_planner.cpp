@@ -426,6 +426,195 @@ PETIT_TEST(InferCameraYawFromCoastSideMatchesAllFourCoasts) {
     EXPECT_FALSE(inland.has_value());
 }
 
+// 6) 可采纳 A* 与回岸早停 Dijkstra 等价最优性回归：
+//    验证大网格绕障路径无损最优，且早停界限 cur_d > best_score + pending_bonus 不会漏掉更优的待扫真浅滩。
+PETIT_TEST(CoastalAStarAndGrassReturnEarlyExitExactOptimality) {
+    nav::GridData base{};
+    base.width = 100;
+    base.height = 100;
+    base.tile_size_px = 32.0;
+    base.cells.assign(100u * 100u, static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+    nav::TerrainZonesData zones{};
+    zones.width = 100;
+    zones.height = 100;
+    zones.bits.assign(100u * 100u, nav::TerrainZoneBits::Grass);
+    zones.nav_y_mm.assign(100u * 100u, 100);
+    // 北岸 y=10..12 为干沙滩，东侧 (58, 9) 为待扫真浅滩；在 y=20 放一段河道阻挡，仅 x=48 与 x=60 留豁口
+    for (int x = 10; x < 90; ++x) {
+        for (int y = 0; y < 8; ++y) {
+            base.set(x, y, nav::GridCellKind::WaterDeep);
+            zones.bits[zones.index(x, y)] = nav::TerrainZoneBits::DeepSeaExt;
+        }
+        for (int y = 10; y <= 12; ++y) {
+            zones.bits[zones.index(x, y)] = nav::TerrainZoneBits::Beach;
+        }
+        if (x != 48 && x != 60) {
+            base.set(x, 20, nav::GridCellKind::WaterDeep);
+        }
+    }
+    zones.bits[zones.index(58, 9)] = nav::TerrainZoneBits::TrueShoal;
+    zones.bits[zones.index(59, 9)] = nav::TerrainZoneBits::TrueShoal;
+
+    const auto coastal = ex::build_coastal_beach_weighted_grid(
+        nav::WeightedTraversableGrid(base), zones, {});
+
+    // 6a) A* 绕过河道豁口抵达目标，无穿水且总代价有限且合理
+    const auto astar = ex::plan_coastal_path(coastal, petit::Point{48, 28}, petit::Point{58, 9}, false, 4);
+    EXPECT_TRUE(astar.found);
+    EXPECT_FALSE(astar.waypoints.empty());
+    EXPECT_TRUE(astar.total_cost > 18.0 && astar.total_cost < 120.0);
+
+    // 6b) 玩家位于 (50, 26)：最近干沙滩在 (48, 12)，待扫真浅滩在 (58, 9) 稍远但在 pending_shoal_bonus=15.0 内，
+    //     早停 Dijkstra 必须仍选中待扫真浅滩 (58, 9) 而非被干沙滩过早截断！
+    const std::vector<petit::Point> pending = {petit::Point{58, 9}, petit::Point{59, 9}};
+    ex::GrassReturnConfig gr_cfg{};
+    gr_cfg.pending_shoal_bonus = 15.0;
+    const auto ret = ex::plan_grass_return_target(coastal, zones, nav::Vec2d{50.5, 26.5}, &pending, gr_cfg);
+    EXPECT_TRUE(ret.found);
+    EXPECT_TRUE(zones.is_true_shoal(ret.target_cell.x, ret.target_cell.y));
+}
+
+// 7) 纯视觉宽浅滩真折返像素换算：验证交替正反方向且覆盖约 160°（取代旧版仅 ±47° 抖动）
+PETIT_TEST(VisualShoalUturnComputesAlternatingSerpentineTurn) {
+    const double dx0 = ex::compute_visual_shoal_uturn_dx_720(/*leg_idx=*/0, /*deg_per_camera_px_720=*/0.24, 160.0);
+    const double dx1 = ex::compute_visual_shoal_uturn_dx_720(/*leg_idx=*/1, /*deg_per_camera_px_720=*/0.24, 160.0);
+    EXPECT_TRUE(dx0 > 600.0 && dx0 < 720.0);
+    EXPECT_NEAR(dx0, -dx1, 1e-6);
+    // 极端灵敏度下自动安全钳位在 [320, 960] px 内
+    const double dx_hi = ex::compute_visual_shoal_uturn_dx_720(0, 0.90, 160.0);
+    const double dx_lo = ex::compute_visual_shoal_uturn_dx_720(0, 0.05, 160.0);
+    EXPECT_TRUE(dx_hi >= 320.0 && dx_hi <= 400.0);
+    EXPECT_NEAR(dx_lo, 960.0, 1e-6);
+
+    // 视觉扫滩退出后海面侧同步：优先实时检出侧；未检出且奇数趟退出时翻转旧侧，偶数趟保持旧侧
+    EXPECT_EQ(static_cast<int>(ex::resolve_ocean_side_after_visual_shoal(
+                  petit::OceanSide::Left, petit::OceanSide::Right, 2)),
+              static_cast<int>(petit::OceanSide::Right));
+    EXPECT_EQ(static_cast<int>(ex::resolve_ocean_side_after_visual_shoal(
+                  petit::OceanSide::Left, petit::OceanSide::None, 1)),
+              static_cast<int>(petit::OceanSide::Right));
+    EXPECT_EQ(static_cast<int>(ex::resolve_ocean_side_after_visual_shoal(
+                  petit::OceanSide::Left, petit::OceanSide::None, 2)),
+              static_cast<int>(petit::OceanSide::Left));
+}
+
+// 8) 失海几何三段恢复：刚失海轻弯向海、连续失海原地无盲走 3×90° 环扫、360° 全无海背离原墙直线突围
+PETIT_TEST(LostCoastRecoveryCurvesThenScansInPlaceThenBreaksOutStraight) {
+    // 刚失海第 1 拍直行容抖，第 2..6 拍向左海面侧缓弯
+    const auto s1 = ex::plan_lost_coast_recovery_step(1, petit::OceanSide::Left, true, 0, 0.215);
+    EXPECT_EQ(static_cast<int>(s1.kind), static_cast<int>(ex::LostCoastActionKind::CurveTowardOcean));
+    EXPECT_NEAR(s1.yaw_dx_px_720, 0.0, 1e-6);
+
+    const auto s3 = ex::plan_lost_coast_recovery_step(3, petit::OceanSide::Left, true, 0, 0.215);
+    EXPECT_EQ(static_cast<int>(s3.kind), static_cast<int>(ex::LostCoastActionKind::CurveTowardOcean));
+    EXPECT_TRUE(s3.walk_forward);
+    EXPECT_TRUE(s3.yaw_dx_px_720 < -30.0);
+
+    // 连续失海第 7 拍切入原地无盲走 3×90° 环扫（覆盖 90°/180°/270°，向海面侧优先）
+    const auto scan0 = ex::plan_lost_coast_recovery_step(7, petit::OceanSide::Left, true, 0, 0.215);
+    EXPECT_EQ(static_cast<int>(scan0.kind), static_cast<int>(ex::LostCoastActionKind::ScanInPlace));
+    EXPECT_FALSE(scan0.walk_forward);
+    EXPECT_TRUE(scan0.yaw_dx_px_720 < -250.0);
+    EXPECT_TRUE(scan0.count_as_turnaround);
+
+    const auto scan2 = ex::plan_lost_coast_recovery_step(7, petit::OceanSide::Left, true, 2, 0.215);
+    EXPECT_EQ(static_cast<int>(scan2.kind), static_cast<int>(ex::LostCoastActionKind::ScanInPlace));
+    EXPECT_FALSE(scan2.walk_forward);
+    EXPECT_FALSE(scan2.count_as_turnaround);
+
+    // 3 次原地扫完 90°/180°/270° 全无海 -> 第 4 步先回拨 -90° 对准 180° 背离悬崖再直线推进 2.2s
+    const auto brk0 = ex::plan_lost_coast_recovery_step(7, petit::OceanSide::None, true, 3, 0.215);
+    EXPECT_EQ(static_cast<int>(brk0.kind), static_cast<int>(ex::LostCoastActionKind::BreakoutWalk));
+    EXPECT_TRUE(brk0.walk_forward);
+    EXPECT_TRUE(brk0.yaw_dx_px_720 < -250.0);
+    EXPECT_TRUE(brk0.walk_duration_s >= 2.0);
+    EXPECT_TRUE(brk0.reset_lost_streak);
+
+    // 下一周期突围换向 (+50°) 防重复原路
+    const auto brk1 = ex::plan_lost_coast_recovery_step(7, petit::OceanSide::None, true, 7, 0.215);
+    EXPECT_EQ(static_cast<int>(brk1.kind), static_cast<int>(ex::LostCoastActionKind::BreakoutWalk));
+    EXPECT_TRUE(brk1.yaw_dx_px_720 > 150.0);
+}
+
+// 9) 海岸推进看门狗：精准检出顶崖摆头、原地画圈、低海窄浪沫死角、顶码头桥墩与长窗静态卡角，正常巡航零误报
+PETIT_TEST(CoastalProgressWatchdogDetectsCliffYawThrashSpinAndMoatTrap) {
+    ex::CoastalProgressWatchdog wd{};
+    wd.reset(0.0);
+    // 1. 正常沿海直行带微调与动态背景（anchor_mad=18.0）：20 拍均不得误报
+    for (int i = 1; i <= 20; ++i) {
+        const double yaw = (i % 2 == 0) ? 4.0 : -3.5;
+        EXPECT_EQ(static_cast<int>(wd.update(i * 0.5, 0.5, yaw, 0.22, 0.05, 0.0, false, false, 18.0, 4.0)),
+                  static_cast<int>(ex::CoastalStuckReason::None));
+    }
+
+    // 2. 顶崖来回摆头震荡（每拍 ±35°，累计 >=240° 但净转角 <=35°）-> 立即报 YawOscillation
+    wd.reset(100.0);
+    ex::CoastalStuckReason osc_res = ex::CoastalStuckReason::None;
+    for (int i = 1; i <= 10 && osc_res == ex::CoastalStuckReason::None; ++i) {
+        const double yaw = (i % 2 == 0) ? 35.0 : -35.0;
+        osc_res = wd.update(100.0 + i * 0.5, 0.5, yaw, 0.12, 0.0, 0.0, false, false, 18.0, 4.0);
+    }
+    EXPECT_EQ(static_cast<int>(osc_res), static_cast<int>(ex::CoastalStuckReason::YawOscillation));
+
+    // 3. 单向原地画圈（每拍 +45°，累计 >400°）-> 立即报 SpinInPlace
+    wd.reset(200.0);
+    ex::CoastalStuckReason spin_res = ex::CoastalStuckReason::None;
+    for (int i = 1; i <= 12 && spin_res == ex::CoastalStuckReason::None; ++i) {
+        spin_res = wd.update(200.0 + i * 0.5, 0.5, 45.0, 0.15, 0.0, 0.0, false, false, 18.0, 4.0);
+    }
+    EXPECT_EQ(static_cast<int>(spin_res), static_cast<int>(ex::CoastalStuckReason::SpinInPlace));
+
+    // 4. 码头底窄浪沫/护城河死角（ocean=0.71%, tidal=14%, on_tidal_flat=true 非宽浅滩）超 11s -> 仍报 SustainedLowOcean
+    wd.reset(300.0);
+    ex::CoastalStuckReason moat_res = ex::CoastalStuckReason::None;
+    for (int i = 1; i <= 26 && moat_res == ex::CoastalStuckReason::None; ++i) {
+        moat_res = wd.update(300.0 + i * 0.5, 0.5, 2.0, 0.0071, 0.14, 0.02, true, false, 18.0, 4.0);
+    }
+    EXPECT_EQ(static_cast<int>(moat_res), static_cast<int>(ex::CoastalStuckReason::SustainedLowOcean));
+
+    // 4b. 地图引导 GrassReturn 返滩期（suppress_low_ocean=true）不误报 SustainedLowOcean
+    wd.reset(350.0);
+    for (int i = 1; i <= 26; ++i) {
+        EXPECT_EQ(static_cast<int>(wd.update(350.0 + i * 0.5, 0.5, 2.0, 0.0, 0.0, 0.0, false, false, 18.0, 4.0,
+                                             nullptr, ex::CoastalProgressWatchdogConfig{}, /*suppress_low_ocean=*/true)),
+                  static_cast<int>(ex::CoastalStuckReason::None));
+    }
+
+    // 5. 顶入木码头/斜坡引桥（pier_ahead_ratio=0.11 持续 >=5s）-> 立即报 PierBlocked
+    wd.reset(400.0);
+    ex::CoastalStuckReason pier_res = ex::CoastalStuckReason::None;
+    for (int i = 1; i <= 14 && pier_res == ex::CoastalStuckReason::None; ++i) {
+        pier_res = wd.update(400.0 + i * 0.5, 0.5, 3.0, 0.10, 0.05, 0.11, false, false, 18.0, 4.0);
+    }
+    EXPECT_EQ(static_cast<int>(pier_res), static_cast<int>(ex::CoastalStuckReason::PierBlocked));
+
+    // 6. 长窗静态卡角（连续 2 个 4.5s 窗口 anchor_mad=3.2, shift=0.8，即便有浪花和真海面）-> 报 VisualAnchorStall
+    wd.reset(500.0);
+    bool refresh = false;
+    EXPECT_EQ(static_cast<int>(wd.update(504.6, 0.5, 2.0, 0.12, 0.05, 0.0, false, false, 3.2, 0.8, &refresh)),
+              static_cast<int>(ex::CoastalStuckReason::None));
+    EXPECT_TRUE(refresh);
+    EXPECT_EQ(static_cast<int>(wd.update(509.2, 0.5, 2.0, 0.12, 0.05, 0.0, false, false, 3.1, 0.7, &refresh)),
+              static_cast<int>(ex::CoastalStuckReason::VisualAnchorStall));
+
+    // 7. 慢摆顶礁无纵向推进（连续 8s 纵向流 0.12 < 0.35 且伴随持续 6°/拍水平转镜拉扯）-> 报 NoForwardFlow
+    wd.reset(600.0);
+    ex::CoastalStuckReason flow_res = ex::CoastalStuckReason::None;
+    for (int i = 1; i <= 20 && flow_res == ex::CoastalStuckReason::None; ++i) {
+        flow_res = wd.update(600.0 + i * 0.5, 0.5, (i % 2 == 0) ? 6.0 : -4.0, 0.38, 0.10, 0.0, false, false,
+                             15.0, 3.5, nullptr, ex::CoastalProgressWatchdogConfig{}, false, 0.12);
+    }
+    EXPECT_EQ(static_cast<int>(flow_res), static_cast<int>(ex::CoastalStuckReason::NoForwardFlow));
+
+    // 7b. 平坦直沙滩（纵向流虽低 0.12 但几乎无转向拉扯 yaw=1.0°）-> 严禁误报 NoForwardFlow！
+    wd.reset(700.0);
+    for (int i = 1; i <= 20; ++i) {
+        EXPECT_EQ(static_cast<int>(wd.update(700.0 + i * 0.5, 0.5, 1.0, 0.25, 0.0, 0.0, false, false,
+                                             15.0, 3.5, nullptr, ex::CoastalProgressWatchdogConfig{}, false, 0.12)),
+                  static_cast<int>(ex::CoastalStuckReason::None));
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

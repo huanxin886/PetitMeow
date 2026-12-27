@@ -240,7 +240,8 @@ inline bool confirm_yellow_catch_after_hold(TaskContext& ctx,
                                             std::uint64_t& frame_seq,
                                             services::ToolKind kind,
                                             const Point& pre_center,
-                                            bool* out_capture_failed) {
+                                            bool* out_capture_failed,
+                                            Image* out_last_frame = nullptr) {
     if (out_capture_failed) *out_capture_failed = false;
     if (!ctx.frames || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
     const double s = std::max(0.25, ctx.mapper->scale());
@@ -254,6 +255,15 @@ inline bool confirm_yellow_catch_after_hold(TaskContext& ctx,
             return false;
         }
         const ImageView pfv = post_cap.value.view();
+        if (out_last_frame != nullptr) {
+            *out_last_frame = post_cap.value.clone();
+        }
+        if (ctx.dialogue != nullptr) {
+            if (const auto dhit = ctx.dialogue->detect(pfv, *ctx.mapper);
+                dhit.has_value() && dhit->kind != DialogueKind::Choice) {
+                return true;
+            }
+        }
         if (has_yellow_catch_feedback_ocr(ctx, pfv)) return true;
         perception::FramePerception post_fp;
         post_fp.reset_for_frame(pfv, ++frame_seq);
@@ -269,9 +279,10 @@ inline bool confirm_yellow_catch_after_hold(TaskContext& ctx,
 struct YellowCatchExecOutcome {
     bool confirmed = false;
     bool capture_failed = false;
+    std::optional<HarvestObservation> observation;
 };
 
-// 统一执行捕虫/赶海钳长按捕获 + 领后视觉/OCR 双重确认 + 日志与收获上报。
+// 统一执行捕虫/赶海钳长按捕获 + 领后视觉/OCR 双重确认 + 钓鱼同款生物卡片 OCR/背包模型兜底结算 + 日志与收获上报。
 inline YellowCatchExecOutcome execute_yellow_catch_hold(TaskContext& ctx,
                                                         services::ToolService& tool_svc,
                                                         const services::ServiceContext& sctx,
@@ -282,22 +293,59 @@ inline YellowCatchExecOutcome execute_yellow_catch_hold(TaskContext& ctx,
                                                         std::string_view source_tag,
                                                         int& counter,
                                                         double& out_last_t,
-                                                        bool warn_on_unconfirmed = false) {
+                                                        bool warn_on_unconfirmed = false,
+                                                        const ImageView& pre_frame = {}) {
     YellowCatchExecOutcome out{};
+    Image pre_toast_crop;
+    double pre_toast_score = 0.0;
+    if (!pre_frame.empty() && ctx.mapper != nullptr) {
+        pre_toast_score = HarvestToastOcr::score_left_toast_visual(pre_frame, *ctx.mapper, 411.0);
+        if (pre_toast_score > 0.0) {
+            const Rect droi = HarvestToastOcr::toast_diff_roi(*ctx.mapper)
+                                  .clamped(pre_frame.width(), pre_frame.height());
+            if (!droi.empty()) {
+                pre_toast_crop = Image(pre_frame.subview(droi).width(), pre_frame.subview(droi).height(),
+                                       pre_frame.channels());
+                for (int y = 0; y < droi.h; ++y) {
+                    const std::uint8_t* src = pre_frame.row(droi.y + y) +
+                                              static_cast<std::size_t>(droi.x) * static_cast<std::size_t>(pre_frame.channels());
+                    std::uint8_t* dst = pre_toast_crop.row(y);
+                    std::copy_n(src, static_cast<std::size_t>(droi.w) * static_cast<std::size_t>(pre_frame.channels()), dst);
+                }
+            }
+        }
+    }
+
     const Point act_pt = ctx.mapper->point("cast_button");
     const bool hold_ok = detail::hold_click_action(ctx, act_pt, 0.42);
     out_last_t = ctx.clock->now_s();
     if (!hold_ok || ctx.should_stop()) return out;
 
     const services::ToolKind kind = is_bug ? services::ToolKind::BugNet : services::ToolKind::Tongs;
+    Image post_frame;
     out.confirmed = confirm_yellow_catch_after_hold(
-        ctx, tool_svc, sctx, frame_seq, kind, icon_center, &out.capture_failed);
+        ctx, tool_svc, sctx, frame_seq, kind, icon_center, &out.capture_failed, &post_frame);
     if (out.capture_failed) return out;
     if (out.confirmed && !ctx.should_stop()) {
+        CatchCardSettleOptions sopts{};
+        sopts.kind_hint = is_bug ? "insect" : "shore";
+        sopts.session_id = source_tag;
+        sopts.max_wait_s = 1.35;
+        sopts.poll_interval_s = 0.15;
+        sopts.pre_toast_crop = pre_toast_crop.view();
+        sopts.pre_toast_score = pre_toast_score;
+        const CatchCardSettleResult settled = HarvestToastOcr::settle_catch_event(ctx, post_frame.view(), sopts);
+        out.observation = settled.observation;
         ++counter;
-        detail::emit_ok(ctx, std::string(label) + "长按捕获 +1（图标 " + std::to_string(icon_center.x) + "," +
-                                 std::to_string(icon_center.y) + "，累计 " + std::to_string(counter) + "）");
-        HarvestToastOcr::observe_pickup_event(ctx, "", is_bug ? "insect" : "shore", source_tag);
+        if (out.observation.has_value() && (out.observation->matched || !out.observation->raw_text.empty())) {
+            const std::string display = HarvestToastOcr::format_catch_display_name(out.observation);
+            detail::emit_ok(ctx, std::string(label) + "长按捕获 +1：" + display + "（图标 " +
+                                     std::to_string(icon_center.x) + "," + std::to_string(icon_center.y) +
+                                     "，累计 " + std::to_string(counter) + "）");
+        } else {
+            detail::emit_ok(ctx, std::string(label) + "长按捕获 +1（图标 " + std::to_string(icon_center.x) + "," +
+                                     std::to_string(icon_center.y) + "，累计 " + std::to_string(counter) + "）");
+        }
     } else if (warn_on_unconfirmed && !ctx.should_stop()) {
         detail::emit_warn(ctx, std::string(label) + "长按后未观察到黄标消失或捕获反馈，未计入成功");
     }
