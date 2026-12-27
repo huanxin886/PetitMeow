@@ -131,6 +131,7 @@ struct EffectiveReelHotParams {
 struct ReelModeState {
     bool ordinary_ripple_mode = false;
     int ordinary_ripple_streak = 0;
+    int soft_spool_streak = 0;
     bool line_pull_confirmed = false;
     bool logged_ordinary_mode = false;
     bool logged_pull_mode = false;
@@ -143,28 +144,47 @@ enum class ReelModeLogEvent {
 };
 
 // 推进「普通鱼黄色波动连点」与「拉线鱼渔轮持续拉线」模式状态机：
-// 1) 检出白色渔轮 has_reel_spool 立即单向锁定拉线模式；
-// 2) 仅在 post_elapsed >= confirm_min_s 后采信按钮黄波，并需连续 2 帧或 >= confirm_fallback_s 确认；
-// 3) 一旦确认普通鱼连点模式（logged_ordinary_mode），严禁因暗态漏检黄波超时回退死按长按，仅允许 has_reel_spool 切回。
+// 1) 检出强渔轮 has_reel_spool 立即单向锁定拉线模式；中等置信 soft_reel_spool 连续 2 帧同样锁拉线且阻断黄波累加；
+// 2) 仅在 post_elapsed >= confirm_min_s 后采信按钮黄波，并需连续 2 帧（海钓严格 2 帧）或 >= confirm_fallback_s 确认；
+// 3) 一旦确认普通鱼连点模式（logged_ordinary_mode），严禁因暗态漏检黄波超时回退死按长按，仅允许渔轮或早期张力反证切回。
 [[nodiscard]] inline ReelModeLogEvent step_reel_mode_state(ReelModeState& st,
                                                            const ReelButtonVisual& btn_vis,
                                                            double post_elapsed,
                                                            double confirm_min_s,
-                                                           double confirm_fallback_s) noexcept {
+                                                           double confirm_fallback_s,
+                                                           bool require_two_frame_ordinary = false) noexcept {
     if (btn_vis.has_reel_spool) {
         st.line_pull_confirmed = true;
         st.ordinary_ripple_mode = false;
         st.ordinary_ripple_streak = 0;
+        st.soft_spool_streak = 0;
         if (!st.logged_pull_mode) {
             st.logged_pull_mode = true;
             return ReelModeLogEvent::SwitchedToPull;
         }
         return ReelModeLogEvent::None;
     }
+    if (btn_vis.soft_reel_spool) {
+        st.ordinary_ripple_streak = 0;
+        ++st.soft_spool_streak;
+        if (st.soft_spool_streak >= 2) {
+            st.line_pull_confirmed = true;
+            st.ordinary_ripple_mode = false;
+            if (!st.logged_pull_mode) {
+                st.logged_pull_mode = true;
+                return ReelModeLogEvent::SwitchedToPull;
+            }
+        }
+        return ReelModeLogEvent::None;
+    }
+    st.soft_spool_streak = 0;
     if (!st.line_pull_confirmed && btn_vis.has_yellow_ripple) {
         if (post_elapsed >= confirm_min_s) {
             ++st.ordinary_ripple_streak;
-            if (st.ordinary_ripple_streak >= 2 || post_elapsed >= confirm_fallback_s) {
+            const bool confirmed =
+                (st.ordinary_ripple_streak >= 2) ||
+                (!require_two_frame_ordinary && post_elapsed >= confirm_fallback_s);
+            if (confirmed) {
                 st.ordinary_ripple_mode = true;
                 if (!st.logged_ordinary_mode) {
                     st.logged_ordinary_mode = true;
@@ -176,6 +196,57 @@ enum class ReelModeLogEvent {
     }
     st.ordinary_ripple_streak = 0;
     return ReelModeLogEvent::None;
+}
+
+// 普通鱼连点早期反证自愈护栏（防极端场景误锁普通鱼后傻点 9.5 秒）：
+// 进入普通鱼连点 [0.75s, 4.5s] 早期窗口且连续 >=3 帧无黄环（含模型黄环概率 <0.35）时按需触发轻量张力线探查，
+// 连续 2 帧检出活跃拉扯鱼线（黄/红张力或白线+轮盘迹象）立即抢占切回持续拉线；
+// 超过 4.5s 后零开销退让给 9.5s 普通鱼静默探针看门狗统一兜底。
+inline constexpr double kReelEarlyPullRecoveryMinOrdinaryS = 0.75;
+inline constexpr double kReelEarlyPullRecoveryMaxOrdinaryS = 4.50;
+inline constexpr int kReelEarlyPullRecoveryNoYellowFrames = 3;
+inline constexpr int kReelEarlyPullRecoveryConfirmFrames = 2;
+
+struct ReelEarlyPullRecoveryState {
+    int no_yellow_streak = 0;
+    int tension_streak = 0;
+};
+
+[[nodiscard]] inline bool should_probe_early_pull_recovery(ReelEarlyPullRecoveryState& st,
+                                                           const ReelButtonVisual& btn_vis,
+                                                           bool ordinary_ripple_mode,
+                                                           bool line_pull_confirmed,
+                                                           bool toast_paused,
+                                                           double post_cap_s,
+                                                           double ordinary_entered_s) noexcept {
+    if (!ordinary_ripple_mode || line_pull_confirmed || toast_paused || btn_vis.has_reel_spool) {
+        st.no_yellow_streak = 0;
+        st.tension_streak = 0;
+        return false;
+    }
+    const double ordinary_elapsed_s = post_cap_s - ordinary_entered_s;
+    if (ordinary_elapsed_s > kReelEarlyPullRecoveryMaxOrdinaryS) {
+        st.tension_streak = 0;
+        return false;
+    }
+    if (btn_vis.has_yellow_ripple || btn_vis.ml_yellow_prob >= 0.35f) {
+        st.no_yellow_streak = 0;
+        st.tension_streak = 0;
+        return false;
+    }
+    ++st.no_yellow_streak;
+    return ordinary_elapsed_s >= kReelEarlyPullRecoveryMinOrdinaryS &&
+           st.no_yellow_streak >= kReelEarlyPullRecoveryNoYellowFrames;
+}
+
+[[nodiscard]] inline bool observe_early_pull_recovery_tension(ReelEarlyPullRecoveryState& st,
+                                                              bool has_pull_tension_evidence) noexcept {
+    if (!has_pull_tension_evidence) {
+        st.tension_streak = 0;
+        return false;
+    }
+    ++st.tension_streak;
+    return st.tension_streak >= kReelEarlyPullRecoveryConfirmFrames;
 }
 
 struct ReelToastPauseState {

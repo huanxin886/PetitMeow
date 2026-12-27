@@ -1511,9 +1511,9 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
             return PulseAction::ReleaseAndWait;
         }
 
-        // 1c. 非红态失线：首次触发 lost_after_evidence 保留 1 拍短松手防抖（red_release_s）；
-        //     随后若失线前为安全白线且持续无红线 >=0.12s 立即恢复满拉；若失线前为黄线则脉冲点放并在 >=0.50s 恢复满拉。
-        if (!lost_after_evidence) {
+        // 1c. 非红态失线：默认保持持续满拉（Tier 2 全 ROI 严格红线安全网每帧仍在兜底，避免海浪/水花遮挡白黄线误触发点放）；
+        //     仅当显式开启 non_red_missing_line_release 时才走旧短松手/点放逻辑。
+        if (!tension_cfg_.non_red_missing_line_release || !lost_after_evidence) {
             return PulseAction::HoldContinuous;
         }
         if (lost_next_tap_at_ <= 0.0) {
@@ -1601,12 +1601,13 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
         return PulseAction::ReleaseAndWait;
     }
 
-    // 5. 黄线警告态（对照 YellowPreemptAlgorithm.cs:64-72）：
-    //    第 2 轮起若持续黄线停滞 >= yellow_preempt_s，主动提前松手进入脉冲预泄压；
-    //    若已处于恢复态，黄线不解除恢复，继续按脉冲节拍点放泄压。
+    // 5. 黄线警告态：默认保持 100% 持续拉线，仅当真正变红（RedDanger）才切入频率松断；
+    //    若显式开启 yellow_preempt_enabled，第 2 轮起持续黄线停滞 >= yellow_preempt_s 时提前松手预泄压；
+    //    若已处于红线恢复态，黄线不解除恢复，继续按脉冲节拍点放泄压。
     if (input.level == LineTensionLevel::YellowCaution) {
         if (!in_red_mode_) {
-            if (round_count_ >= 2 && input.is_fish_stalled && yellow_since_s_.has_value() &&
+            if (tension_cfg_.yellow_preempt_enabled &&
+                round_count_ >= 2 && input.is_fish_stalled && yellow_since_s_.has_value() &&
                 (now_s - *yellow_since_s_) + 1e-9 >= tension_cfg_.yellow_preempt_s) {
                 in_red_mode_ = true;
                 yellow_preempt_active_ = true;

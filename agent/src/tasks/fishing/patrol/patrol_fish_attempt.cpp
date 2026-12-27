@@ -261,11 +261,11 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         coastal_hot.solid_zero_nudge_max_dy_720 = std::min(coastal_hot.solid_zero_nudge_max_dy_720, 18.0);
         coastal_hot.solid_one_nudge_max_dist_720 = std::min(coastal_hot.solid_one_nudge_max_dist_720, 36.0);
         coastal_hot.solid_wide_max_dist_720 = std::min(coastal_hot.solid_wide_max_dist_720, 40.0);
-        // 海岸模式抬高普通鱼黄波确认窗（0.14s / 0.28s）：
-        // RMX3888 实测咬钩黄钩残影可持续 ~165ms，默认 0.13s 兜底窗会让拉线鱼单帧误锁普通鱼连点；
-        // 要求 0.14~0.28s 内连续 2 帧确认，既零拖慢真普通鱼又杜绝拉线鱼早判误锁（零影响鱼塘）。
-        coastal_hot.reel_confirm_min_s = std::max(coastal_hot.reel_confirm_min_s, 0.14);
-        coastal_hot.reel_confirm_fallback_s = std::max(coastal_hot.reel_confirm_fallback_s, 0.28);
+        // 海岸模式抬高普通鱼黄波确认窗（0.22s / 0.42s + 严格 2 帧确认）：
+        // RMX3888 实测咬钩黄钩残影可持续 ~165ms，0.14s 仍可能被 2 帧残影在渔轮切出前误锁连点；
+        // 0.22s 彻底跨过残影切换期，零影响白线鱼塘热调参（0.09s/0.13s）。
+        coastal_hot.reel_confirm_min_s = std::max(coastal_hot.reel_confirm_min_s, 0.22);
+        coastal_hot.reel_confirm_fallback_s = std::max(coastal_hot.reel_confirm_fallback_s, 0.42);
         std::optional<Point> coastal_feet;
         if (!canal_mask_small.empty() && ctx.mapper != nullptr) {
             const Rect safe_f = ctx.mapper->safe_rect();

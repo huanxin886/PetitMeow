@@ -211,7 +211,9 @@
     "yellow_preempt_s": 0.280,
     "missing_line_release_s": 0.080,
     "approach_min_vel_720": 12.0,
-    "late_pulse_tap_scale": 0.85
+    "late_pulse_tap_scale": 0.85,
+    "yellow_preempt_enabled": false,
+    "non_red_missing_line_release": false
   },
   "cast_aim": {
     "aim_verify_step": {

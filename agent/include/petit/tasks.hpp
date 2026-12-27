@@ -488,6 +488,10 @@ struct ReelButtonVisual {
     double spool_core_fill = 0.0;
     bool has_yellow_ripple = false;
     bool has_reel_spool = false;
+    bool soft_reel_spool = false;
+    bool ml_veto_yellow_ripple = false;
+    float ml_wheel_prob = 0.0f;
+    float ml_yellow_prob = 0.0f;
 };
 
 ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,

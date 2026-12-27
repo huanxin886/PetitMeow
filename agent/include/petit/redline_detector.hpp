@@ -194,7 +194,9 @@ private:
     double approach_vel_720_ = 0.0;
 };
 
-// 轮次自适应张力控线参数（由 fishing_tuning_profile 统一解析并钳制，默认值对齐 YellowPreemptAlgorithm）。
+// 轮次自适应张力控线参数（由 fishing_tuning_profile 统一解析并钳制）：
+// 默认采用纯红线驱动持续拉线（白/黄线与非红态浪花失线全程满拉，仅真红线进入频率松断）；
+// 可通过 fishing.json:reel 显式开启 yellow_preempt_enabled / non_red_missing_line_release 回切旧激进预泄压。
 struct ReelTensionConfig {
     double round1_red_min_grace_s = 0.060;
     double round1_red_max_grace_s = 0.220;
@@ -202,7 +204,10 @@ struct ReelTensionConfig {
     double late_red_max_grace_s = 0.065;
     double yellow_preempt_s = 0.280;
     double missing_line_release_s = 0.080;
+    double approach_min_vel_720 = 12.0;
     double late_pulse_tap_scale = 0.85;
+    bool yellow_preempt_enabled = false;
+    bool non_red_missing_line_release = false;
 };
 
 struct TensionStepInput {

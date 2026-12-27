@@ -170,6 +170,9 @@ void parse_reel(TaskProfileView sec, ReelTuningProfile& dst) {
     dst.missing_line_release_s = sec.read_double("missing_line_release_s", dst.missing_line_release_s, 0.02, 0.40);
     dst.approach_min_vel_720 = sec.read_double("approach_min_vel_720", dst.approach_min_vel_720, 2.0, 120.0);
     dst.late_pulse_tap_scale = sec.read_double("late_pulse_tap_scale", dst.late_pulse_tap_scale, 0.50, 1.00);
+    dst.yellow_preempt_enabled = sec.read_bool("yellow_preempt_enabled", dst.yellow_preempt_enabled);
+    dst.non_red_missing_line_release =
+        sec.read_bool("non_red_missing_line_release", dst.non_red_missing_line_release);
 }
 
 void parse_cast_strategy_entry(TaskProfileView sec, CastStrategyProfile& p) {

@@ -80,23 +80,35 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
     if (fv.empty() || fv.channels() < 3 || fv.width() < 320 || fv.height() < 240) {
         return out;
     }
-    // 优先使用 25 类极轻量 HUD 分类器（<0.31ms，零堆分配）直接识别长线渔轮 vs 普通鱼黄环，
-    // 消除 26Hz 收线循环中的 200x200 像素遍历、vector 堆分配与黄昏/暗夜光照波动；灰区自动回退原基线差分。
+    // 优先使用 25 类极轻量 HUD 分类器（<0.31ms，零堆分配）直接识别长线渔轮 vs 普通鱼黄环：
+    // - 对齐实机校准（a1cd57c2）：长线轮盘在按压变暗/旋转/亮海浪底置信度常落 0.62..0.79，
+    //   单帧 >=0.62 且领先黄环 >=0.18 直接锁拉线；中等置信 0.48..0.62 且领先 >=0.15 标为 soft_reel_spool（连 2 帧锁拉线）；
+    // - 当模型明确判出持竿常态/轮盘迹象时直接否决旧像素黄波误判，避免海面夕阳/暖反光误锁普通鱼连点。
     if (fv.width() >= 640 && fv.height() >= 360) {
         if (const auto cast_pred = HudIconTinyClassifier::classify_slot(fv, mapper, HudIconSlot::CastButton);
             cast_pred.has_value()) {
-            if (cast_pred->is(HudIconClass::RodReelWheel, 0.80f)) {
+            out.ml_wheel_prob = cast_pred->prob(HudIconClass::RodReelWheel);
+            out.ml_yellow_prob = cast_pred->prob(HudIconClass::RodBiteYellow);
+            const float wheel_margin = out.ml_wheel_prob - out.ml_yellow_prob;
+            if (cast_pred->is(HudIconClass::RodReelWheel, 0.62f) && wheel_margin >= 0.18f) {
                 out.has_reel_spool = true;
                 out.has_yellow_ripple = false;
                 out.white_ratio = 0.08;
                 out.spool_core_fill = 0.50;
                 return out;
             }
-            if (cast_pred->is(HudIconClass::RodBiteYellow, 0.80f)) {
+            if (cast_pred->is(HudIconClass::RodReelWheel, 0.48f) && wheel_margin >= 0.15f) {
+                out.soft_reel_spool = true;
+                out.ml_veto_yellow_ripple = true;
+            }
+            if (cast_pred->is(HudIconClass::RodBiteYellow, 0.80f) && out.ml_wheel_prob < 0.18f) {
                 out.has_reel_spool = false;
                 out.has_yellow_ripple = true;
                 out.bright_yellow_ratio = 0.08;
                 return out;
+            }
+            if (cast_pred->is(HudIconClass::RodCastNormal, 0.75f) || out.ml_wheel_prob >= 0.45f) {
+                out.ml_veto_yellow_ripple = true;
             }
         }
     }
@@ -110,6 +122,9 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
     const int y0 = std::clamp(static_cast<int>(std::lround(fh - 275.0 * s)), 0, fh - 1);
     const int y1 = std::clamp(static_cast<int>(std::lround(fh - 75.0 * s)), y0 + 1, fh);
     const int step = std::max(1, static_cast<int>(std::lround(2.0 * s)));
+    // 渔轮白像素仅采 cast_button 内圈（r <= 70*s），屏蔽按钮外白色海浪泡沫拽偏中位数中心导致漏检。
+    const Point cast_pt = mapper.point("cast_button");
+    const double spool_inner_r2 = (70.0 * s) * (70.0 * s);
 
     auto is_spool_white = [](int b, int g, int r) noexcept -> bool {
         if (r < 190 || g < 190 || b < 180) return false;
@@ -177,8 +192,12 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
                 ++yellow_quad_cnt[q];
             }
             if (is_spool_white(b, g, r)) {
-                wx.push_back(x);
-                wy.push_back(y);
+                const double ddx = static_cast<double>(x - cast_pt.x);
+                const double ddy = static_cast<double>(y - cast_pt.y);
+                if (ddx * ddx + ddy * ddy <= spool_inner_r2) {
+                    wx.push_back(x);
+                    wy.push_back(y);
+                }
             }
         }
     }
@@ -225,7 +244,8 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
     }
     out.has_reel_spool = (out.white_ratio >= 0.042 && out.spool_core_fill >= 0.34);
     out.has_yellow_ripple =
-        !out.has_reel_spool && (out.bright_yellow_ratio >= 0.025) && (yellow_quads >= 3);
+        !out.has_reel_spool && !out.ml_veto_yellow_ripple &&
+        (out.bright_yellow_ratio >= 0.025) && (yellow_quads >= 3);
     return out;
 }
 
