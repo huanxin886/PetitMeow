@@ -27,11 +27,11 @@ struct BeachCaptureTrackerConfig {
     double max_lead_px_720 = 110.0;            // 预判提前点最大偏移钳位（防噪声指偏出屏）
     double tongs_windup_s = 0.16;              // 赶海钳起手挥夹提前预判窗
     double strike_center_x_720 = 640.0;        // 720p 赶海钳最佳打击区中心 X
-    double strike_center_y_720 = 392.0;        // 720p 赶海钳最佳打击区中心 Y（实机钳距正前方）
-    double strike_radius_x_720 = 86.0;         // 720p 打击区水平半轴（收紧确保角色正对目标再出钳，避免侧偏空挥）
-    double strike_radius_y_720 = 84.0;         // 720p 打击区纵向半轴
-    double close_instant_strike_px_720 = 96.0; // 高置信逃逸小海鲜贴身 96px 内允许第 1 帧即时抢钳
-    float close_instant_strike_min_conf = 0.52f;
+    double strike_center_y_720 = 385.0;        // 720p 赶海钳最佳打击区中心 Y（对齐实机钳标分布）
+    double strike_radius_x_720 = 92.0;         // 720p 打击区水平半轴（贴近实机有效挥钳扇区，防侧偏空挥）
+    double strike_radius_y_720 = 92.0;         // 720p 打击区纵向半轴
+    double close_instant_strike_px_720 = 96.0; // 高置信小海鲜（含海胆）贴身 96px 内允许第 1 帧即时抢钳
+    float close_instant_strike_min_conf = 0.48f;
     double player_x_720 = 640.0;               // 720p 角色脚底中心 X
     double player_y_720 = 418.0;               // 720p 角色脚底中心 Y
     double max_chase_dist_px_720 = 440.0;      // 超过此像素距离的远景目标暂不打断主巡航
@@ -85,6 +85,17 @@ struct BeachTrackedTarget {
 
 // 按生物类别返回追击预判提前量（秒）：逃逸小海鲜 > 龙虾/海螯虾 > 静止海胆/贝壳。
 double resolve_beach_lead_time_s(int class_id, const BeachCaptureTrackerConfig& cfg) noexcept;
+
+// 追击远距生物期间的疾跑贴近门控：仅在距目标 >=175px 且无深海/栈桥/警戒/大偏航时放行疾跑快速拉近，
+// 靠近至 <175px 自动退出疾跑进入精准对准与出钳。
+bool should_sprint_during_beach_chase(const BeachChaseCommand& chase,
+                                      bool auto_sprint_enabled,
+                                      bool multitouch_available,
+                                      double deep_ahead_water_ratio,
+                                      double deep_feet_water_ratio,
+                                      double pier_ahead_ratio,
+                                      bool has_near_warning,
+                                      bool out_of_zone) noexcept;
 
 // 浅滩蓝色大礁石（class 14 reef_rock）前向碰撞通道检测与滑绕指令（纯数学零 I/O，支持宿主机单测）。
 struct ReefRockAvoidance {

@@ -1385,4 +1385,16 @@ double compute_visual_shoal_uturn_dx_720(int leg_idx,
     return sign * mag_px;
 }
 
+OceanSide resolve_ocean_side_after_visual_shoal(OceanSide prev_side,
+                                                OceanSide detected_side,
+                                                int completed_legs) noexcept {
+    if (detected_side != OceanSide::None) {
+        return detected_side;
+    }
+    if (prev_side != OceanSide::None && (completed_legs % 2) != 0) {
+        return (prev_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left;
+    }
+    return prev_side;
+}
+
 } // namespace petit::explore

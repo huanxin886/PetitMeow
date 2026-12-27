@@ -334,6 +334,39 @@ PETIT_TEST(MultiTargetCount3PrefersSameClassAndDoesNotJumpAcrossCreatures) {
     EXPECT_TRUE(std::abs(c1.vx_720_s) < 20.0);
 }
 
+// 9) 海胆贴身第 1 帧即时抢钳 + 远距追击疾跑贴近门控（回防 R2 海胆 32px 漏挥与远距虾蟹慢追逃脱）
+PETIT_TEST(SeaUrchinCloseInstantStrikeAndChaseApproachSprintGate) {
+    ex::BeachCaptureTrackerConfig cfg{};
+    ex::BeachTargetTracker tr(cfg);
+    const petit::CoastlineAnalysis no_coast{};
+
+    // R2 真实坐标：海胆 conf=0.51 出现在 (609, 424)（距打击中心 (640,385) 仅 ~50px），第 1 帧即应果断出钳
+    const auto urchin = make_det(petit::kBeachClassSeaUrchin, 609.0, 424.0, 0.51f);
+    const auto cmd_hit = tr.update(1.0, 0.30, 1280, 720, {urchin}, no_coast, petit::OceanSide::None,
+                                   true, true, true, true);
+    EXPECT_TRUE(cmd_hit.active);
+    EXPECT_TRUE(cmd_hit.should_predictive_strike);
+
+    // 远距虾 320px 且安全 -> 允许疾跑贴近；靠近至 140px 或遇贝壳/警戒/深海 -> 禁止疾跑
+    ex::BeachChaseCommand far_shrimp{};
+    far_shrimp.active = true;
+    far_shrimp.class_id = petit::kBeachClassShrimp;
+    far_shrimp.dist_px_720 = 320.0;
+    far_shrimp.walk_mag = 1.0;
+    far_shrimp.yaw_dx_px_720 = 20.0;
+    EXPECT_TRUE(ex::should_sprint_during_beach_chase(far_shrimp, true, true, 0.05, 0.02, 0.0, false, false));
+
+    ex::BeachChaseCommand near_shrimp = far_shrimp;
+    near_shrimp.dist_px_720 = 140.0;
+    EXPECT_FALSE(ex::should_sprint_during_beach_chase(near_shrimp, true, true, 0.05, 0.02, 0.0, false, false));
+
+    ex::BeachChaseCommand far_shell = far_shrimp;
+    far_shell.is_shell_ground_pickup = true;
+    EXPECT_FALSE(ex::should_sprint_during_beach_chase(far_shell, true, true, 0.05, 0.02, 0.0, false, false));
+    EXPECT_FALSE(ex::should_sprint_during_beach_chase(far_shrimp, true, true, 0.30, 0.02, 0.0, false, false));
+    EXPECT_FALSE(ex::should_sprint_during_beach_chase(far_shrimp, true, true, 0.05, 0.02, 0.0, true, false));
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

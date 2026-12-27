@@ -485,6 +485,17 @@ PETIT_TEST(VisualShoalUturnComputesAlternatingSerpentineTurn) {
     const double dx_lo = ex::compute_visual_shoal_uturn_dx_720(0, 0.05, 160.0);
     EXPECT_TRUE(dx_hi >= 320.0 && dx_hi <= 400.0);
     EXPECT_NEAR(dx_lo, 960.0, 1e-6);
+
+    // 视觉扫滩退出后海面侧同步：优先实时检出侧；未检出且奇数趟退出时翻转旧侧，偶数趟保持旧侧
+    EXPECT_EQ(static_cast<int>(ex::resolve_ocean_side_after_visual_shoal(
+                  petit::OceanSide::Left, petit::OceanSide::Right, 2)),
+              static_cast<int>(petit::OceanSide::Right));
+    EXPECT_EQ(static_cast<int>(ex::resolve_ocean_side_after_visual_shoal(
+                  petit::OceanSide::Left, petit::OceanSide::None, 1)),
+              static_cast<int>(petit::OceanSide::Right));
+    EXPECT_EQ(static_cast<int>(ex::resolve_ocean_side_after_visual_shoal(
+                  petit::OceanSide::Left, petit::OceanSide::None, 2)),
+              static_cast<int>(petit::OceanSide::Left));
 }
 
 int main() {

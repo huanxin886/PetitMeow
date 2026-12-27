@@ -199,4 +199,9 @@ double compute_visual_shoal_uturn_dx_720(int leg_idx,
                                          double deg_per_camera_px_720,
                                          double target_turn_deg = 160.0) noexcept;
 
+// 视觉宽浅滩扫滩退出后同步海面侧：优先采信实时视觉检测到的海面侧，未检出且退出于奇数趟时自动翻转旧侧防反向撞湾掉头。
+OceanSide resolve_ocean_side_after_visual_shoal(OceanSide prev_side,
+                                                OceanSide detected_side,
+                                                int completed_legs) noexcept;
+
 } // namespace petit::explore

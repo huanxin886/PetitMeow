@@ -371,12 +371,12 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
 
     // 5. 预判出钳门控：
     // - 常规：非贝壳海洋生物、连续跟踪 >= min_strike_track_age、未丢检且预测落入打击椭圆；
-    // - 贴身抢钳：高置信易惊逃小海鲜（0..2）已贴身落于内圈 <= close_instant_strike_px_720 时，允许第 1 帧即时抢钳防惊逃！
+    // - 贴身抢钳：高置信小海鲜（0..3，含海胆）已贴身落于内圈 <= close_instant_strike_px_720 时，允许第 1 帧即时抢钳防惊逃或错身！
     const bool cooldown_ok = (now_s - last_strike_s_) >= std::max(0.25, cfg_.min_strike_cooldown_s);
     const double raw_strike_dist = std::hypot(active_->x_720 - cfg_.strike_center_x_720,
                                               active_->y_720 - cfg_.strike_center_y_720);
     const bool close_instant_ok =
-        is_beach_fleeing_small(active_->class_id) &&
+        is_beach_small_seafood(active_->class_id) &&
         active_->confidence >= cfg_.close_instant_strike_min_conf &&
         raw_strike_dist <= std::max(0.0, cfg_.close_instant_strike_px_720);
     const bool age_ok = (active_->age_frames >= std::max(1, cfg_.min_strike_track_age)) || close_instant_ok;
@@ -386,6 +386,25 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
         out.should_predictive_strike = true;
     }
     return out;
+}
+
+bool should_sprint_during_beach_chase(const BeachChaseCommand& chase,
+                                      bool auto_sprint_enabled,
+                                      bool multitouch_available,
+                                      double deep_ahead_water_ratio,
+                                      double deep_feet_water_ratio,
+                                      double pier_ahead_ratio,
+                                      bool has_near_warning,
+                                      bool out_of_zone) noexcept {
+    if (!auto_sprint_enabled || !multitouch_available) return false;
+    if (!chase.active || chase.should_predictive_strike || chase.is_shell_ground_pickup) return false;
+    if (has_near_warning || out_of_zone) return false;
+    if (chase.dist_px_720 < 175.0 || chase.walk_mag < 0.85) return false;
+    if (std::abs(chase.yaw_dx_px_720) > 44.0) return false;
+    if (deep_ahead_water_ratio >= 0.25 || deep_feet_water_ratio >= 0.14 || pier_ahead_ratio >= 0.12) {
+        return false;
+    }
+    return true;
 }
 
 } // namespace petit::explore
