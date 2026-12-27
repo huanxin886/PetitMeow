@@ -96,6 +96,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
     fishing_core::ReelOrdinaryWatchdogState ordinary_watchdog{};
     double ordinary_entered_s = -1e9;
     [[maybe_unused]] double reel_cap_ms_sum = 0.0;
+    [[maybe_unused]] double reel_det_ms_sum = 0.0;
+    double reel_proc_ema_s = 0.0;
     [[maybe_unused]] int reel_frames = 0;
     [[maybe_unused]] int reel_none_frames = 0;
     [[maybe_unused]] int reel_release_frames = 0;
@@ -105,6 +107,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
     [[maybe_unused]] float max_ml_wheel_prob = 0.0f;
     [[maybe_unused]] float max_ml_yellow_prob = 0.0f;
     [[maybe_unused]] int mode_switch_ms = -1;
+    bool logged_long_pull_25s = false;
+    bool logged_long_pull_45s = false;
     [[maybe_unused]] auto reel_outcome_str = [](ReelOutcome oc) noexcept -> const char* {
         switch (oc) {
         case ReelOutcome::Caught: return "caught";
@@ -131,6 +135,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     " outcome=" + std::string(reel_outcome_str(res.outcome)) +
                     " total_ms=" + std::to_string(static_cast<int>(std::lround(total_ms))) +
                     " cap_ms=" + std::to_string(static_cast<int>(std::lround(reel_cap_ms_sum))) +
+                    " det_ms=" + std::to_string(static_cast<int>(std::lround(reel_det_ms_sum))) +
                     " frames=" + std::to_string(reel_frames) +
                     " mode=" + std::string(mode_state.line_pull_confirmed ? "pull" : (mode_state.ordinary_ripple_mode ? "tap" : "init")) +
                     " red_ev=" + std::to_string(res.red_events) +
@@ -323,7 +328,11 @@ ReelResult run_reel_loop(TaskContext& ctx,
         if (post_elapsed >= 0.35 || cfg.idle_confirm_min_s <= 0.01) {
             const double ts = fishing_core::score_catch_toast_frame(fv, *ctx.mapper, &rp);
             toast_pop_this_frame = eval_toast_visual_pop_in(cap.value, ts);
-            if (toast_pop_this_frame && !active_fight_btn_now) {
+            // 拉线鱼战斗中镜头大幅晃动易把左栏海浪白沫误判为 pop_in，导致退环时吐司尚未淡入就跳过同步补等窗被离线 OCR 误回退；
+            // 仅在普通鱼/未锁态或拉线鱼渔轮已连续消失 >=2 帧（进入真实结算庆祝期）后才置位 saw_toast_visual_pop_in。
+            const bool allow_mid_fight_pop_in =
+                !mode_state.line_pull_confirmed || (pull_no_spool_streak >= 2);
+            if (toast_pop_this_frame && !active_fight_btn_now && allow_mid_fight_pop_in) {
                 saw_toast_visual_pop_in = true;
             }
             if (track_catch_toasts) {
@@ -418,21 +427,40 @@ ReelResult run_reel_loop(TaskContext& ctx,
 
         // 优先级 2：起竿 0.80s 后恢复空闲 HUD -> 退出收线循环。
         // - 常规路径保持连续 2 帧确认防抖；
-        // - 当已进入庆祝尾段（>=3.6s 且战斗按钮消失并确认鱼获吐司暂止）且常驻 25 类 HUD 模型高置信确认持竿空闲（>=0.88），
-        //   直接单帧瞬退收线循环，省去末帧 35~60ms 冗余等待。
+        // - 普通鱼庆祝尾段（>=3.6s 且吐司暂止）与海岸拉线鱼庆祝尾段（>=3.6s、已松手且连续 >=2 帧 >=0.14s 无渔轮、
+        //   无活跃战斗按钮）下，若常驻 25 类 HUD 模型高置信确认持竿常态（RodCastNormal >= 0.88），直接单帧瞬退省 35~60ms。
         if (post_elapsed >= cfg.idle_confirm_min_s && fishing_core::is_idle_hud(ctx, fv)) {
             ++idle_streak;
-            const double ts_idle = fishing_core::score_catch_toast_frame(fv, *ctx.mapper, &rp);
-            if (eval_toast_visual_pop_in(cap.value, ts_idle)) {
-                toast_pop_this_frame = true;
-                saw_toast_visual_pop_in = true;
+            if (post_elapsed >= 0.35 || cfg.idle_confirm_min_s <= 0.01) {
+                if (toast_pop_this_frame) {
+                    saw_toast_visual_pop_in = true;
+                }
+            } else {
+                const double ts_idle = fishing_core::score_catch_toast_frame(fv, *ctx.mapper, &rp);
+                if (eval_toast_visual_pop_in(cap.value, ts_idle)) {
+                    toast_pop_this_frame = true;
+                    saw_toast_visual_pop_in = true;
+                }
             }
-            const bool fast_ml_idle_exit =
-                (idle_streak == 1) &&
-                toast_pause_state.paused &&
-                !active_fight_btn_now &&
-                post_elapsed >= std::max(cfg.idle_confirm_min_s, 3.6) &&
-                HudIconTinyClassifier::probe_fishing_hud(fv, *ctx.mapper).is_idle_rod_equipped(0.88f);
+            const bool ordinary_fast_eligible =
+                toast_pause_state.paused && !active_fight_btn_now &&
+                post_elapsed >= std::max(cfg.idle_confirm_min_s, 3.6);
+            const double unheld_no_spool_dur_s =
+                (pull_unheld_no_spool_since_s >= 0.0) ? (post_cap_s - pull_unheld_no_spool_since_s) : 0.0;
+            const bool coastal_pull_fast_eligible =
+                (active_fishing_algo() == "coastal") &&
+                mode_state.line_pull_confirmed &&
+                !holding && !any_spool_now && !active_fight_btn_now &&
+                pull_unheld_no_spool_streak >= fishing_core::kReelPostFightUnheldNoSpoolFrames &&
+                unheld_no_spool_dur_s >= fishing_core::kReelPostFightUnheldNoSpoolMinS &&
+                post_elapsed >= std::max(cfg.idle_confirm_min_s, 3.6);
+            bool fast_ml_idle_exit = false;
+            if (idle_streak == 1 && (ordinary_fast_eligible || coastal_pull_fast_eligible)) {
+                const auto hud_snap = HudIconTinyClassifier::probe_fishing_hud(fv, *ctx.mapper);
+                fast_ml_idle_exit = ordinary_fast_eligible
+                    ? hud_snap.is_idle_rod_equipped(0.88f)
+                    : hud_snap.cast.is(HudIconClass::RodCastNormal, 0.88f);
+            }
             if (idle_streak == 1 && !fast_ml_idle_exit) {
                 first_idle_snap_crop = make_snap_crop(cap.value);
             } else if (idle_streak >= 2 || fast_ml_idle_exit) {
@@ -521,9 +549,13 @@ ReelResult run_reel_loop(TaskContext& ctx,
             const auto& early_illum = illum_cache.get(fv, post_cap_s);
             const TensionLineHit early_hit = RedLineDetector::detect_tension(
                 fv, *ctx.mapper, early_illum, nullptr, &bg_model, LineTensionLevel::None);
+            // R2 实机证实普通鱼全程 w_max=1..3%、red_ev=0，仅海面暖反光可误报弱 YellowCaution；
+            // 因此早期自愈仅采信真红线（RedDanger）或伴随轮盘迹象（ml_wheel_prob >= 0.22）的黄/白张力线。
             const bool pull_ev =
-                (early_hit.level == LineTensionLevel::YellowCaution || early_hit.is_red_danger()) ||
-                (early_hit.level == LineTensionLevel::WhiteSafe && btn_vis.ml_wheel_prob >= 0.30f);
+                early_hit.is_red_danger() ||
+                ((early_hit.level == LineTensionLevel::YellowCaution ||
+                  early_hit.level == LineTensionLevel::WhiteSafe) &&
+                 btn_vis.ml_wheel_prob >= 0.22f);
             if (fishing_core::observe_early_pull_recovery_tension(early_pull_recovery, pull_ev)) {
                 mode_state.line_pull_confirmed = true;
                 mode_state.ordinary_ripple_mode = false;
@@ -640,8 +672,14 @@ ReelResult run_reel_loop(TaskContext& ctx,
         } else if (cfg.gentle_redline && post_elapsed >= eff_initial_lift_hold_s) {
             const auto& illum = illum_cache.get(fv, post_cap_s);
             const auto pre_lock = line_lock.region();
+            const double det_t0 = ctx.clock->now_s();
             TensionLineHit tension_hit = RedLineDetector::detect_tension(
                 fv, *ctx.mapper, illum, &line_lock, &bg_model, prev_tension_level);
+            const double det_t1 = ctx.clock->now_s();
+            reel_det_ms_sum += std::max(0.0, (det_t1 - det_t0) * 1000.0);
+            const double cur_proc_s = std::clamp(det_t1 - post_cap_s, 0.0, 0.08);
+            reel_proc_ema_s = (reel_proc_ema_s <= 0.0) ? cur_proc_s : (0.65 * reel_proc_ema_s + 0.35 * cur_proc_s);
+            const double frame_overhead_s = cap_cost_s + reel_proc_ema_s;
             bool bg_red_suppressed = false;
             if (tension_hit.is_red_danger() && !bg_ignore_segments.empty()) {
                 for (const auto& bg_seg : bg_ignore_segments) {
@@ -657,19 +695,42 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 ++reel_none_frames;
             }
             prev_tension_level = tension_hit.level;
-            const bool is_fish_stalled = progress_tracker.observe(post_cap_s, tension_hit, ctx.mapper->scale());
+            const bool is_fish_stalled = progress_tracker.observe(det_t1, tension_hit, ctx.mapper->scale());
             const bool was_in_red_mode = pulser.in_red_mode();
             // 静态背景红线被白名单抑制时，不可作为「真鱼线失踪」喂入 lost_after_evidence 触发松手；
             // 若当前本不在红线恢复/早红锁中，直接维持满拉。
+            // 传入 detect_tension 后的真实时刻 det_t1（FakeClock 下与 post_cap_s 完全等价），
+            // 与 PulseTapNow 扣减 frame_overhead_s 精准对齐，消除松手后首帧因时刻偏早 18ms 额外插入 ReleaseAndWait。
             const PulseAction act =
                 (bg_red_suppressed && !pulser.in_red_mode() && !pulser.red_latched())
                     ? PulseAction::HoldContinuous
                     : pulser.update_tension(TensionStepInput{
                           tension_hit.level,
-                          post_cap_s,
+                          det_t1,
                           is_fish_stalled,
                           tension_hit.has_line_evidence(),
                       });
+            if (active_fishing_algo() == "coastal" && mode_state.line_pull_confirmed &&
+                ((post_elapsed >= 25.0 && !logged_long_pull_25s) ||
+                 (post_elapsed >= 45.0 && !logged_long_pull_45s))) {
+                if (post_elapsed >= 45.0) {
+                    logged_long_pull_45s = true;
+                } else {
+                    logged_long_pull_25s = true;
+                }
+                detail::emit_info(
+                    ctx,
+                    "[REEL_LONG] t=" + std::to_string(static_cast<int>(std::lround(post_elapsed))) +
+                        "s lvl=" + std::to_string(static_cast<int>(tension_hit.level)) +
+                        " len=" + std::to_string(static_cast<int>(std::lround(tension_hit.length))) +
+                        " vel=" + std::to_string(static_cast<int>(std::lround(progress_tracker.approach_vel_720()))) +
+                        " stall=" + std::to_string(is_fish_stalled ? 1 : 0) +
+                        " spool=" + std::to_string(any_spool_now ? 1 : 0) +
+                        " w=" + std::to_string(static_cast<int>(std::lround(btn_vis.ml_wheel_prob * 100.0f))) +
+                        " red_ev=" + std::to_string(pulser.red_event_count()) +
+                        " taps=" + std::to_string(res.pulse_taps) +
+                        " red_rel=" + std::to_string(reel_red_release_frames));
+            }
             const bool has_red_danger = tension_hit.is_red_danger();
             const bool in_true_red_tension =
                 has_red_danger || pulser.red_latched() ||
@@ -752,7 +813,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 // 保持红线抓帧期零按压不变量：仅在当前已按住时于单帧内走完当轮剩余宽限前冲，
                 // 随后立刻抬指并切入红线冷却，杜绝带按压进入下一次抓帧。
                 if (holding) {
-                    const double grace_s = pulser.remaining_red_grace_s(post_cap_s, is_fish_stalled);
+                    const double grace_s = pulser.remaining_red_grace_s(det_t1, is_fish_stalled);
                     if (grace_s > 0.0) {
                         ctx.clock->sleep_s(grace_s);
                     }
@@ -761,10 +822,13 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 const double grace_end_s = ctx.clock->now_s();
                 pulser.finish_red_grace(grace_end_s);
                 const double remain_s = pulser.next_tap_at() - grace_end_s;
-                if (remain_s > 0.0) {
+                if (remain_s > frame_overhead_s + 0.002) {
                     const double wait_s = std::clamp(
-                        remain_s - cap_cost_s, 0.005, base_frame_interval_s(ActivityPhase::Reel));
+                        remain_s - frame_overhead_s, 0.002, base_frame_interval_s(ActivityPhase::Reel));
                     ctx.clock->sleep_s(wait_s);
+                    continue;
+                }
+                if (remain_s > 0.0) {
                     continue;
                 }
             } else if (act == PulseAction::ReleaseAndWait) {
@@ -777,10 +841,13 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 ensure_release();
                 if (pulser.in_red_mode() && pulser.safe_streak() == 0) {
                     const double remain_s = pulser.next_tap_at() - ctx.clock->now_s();
-                    if (remain_s > 0.0) {
+                    if (remain_s > frame_overhead_s + 0.002) {
                         const double wait_s = std::clamp(
-                            remain_s - cap_cost_s, 0.005, base_frame_interval_s(ActivityPhase::Reel));
+                            remain_s - frame_overhead_s, 0.002, base_frame_interval_s(ActivityPhase::Reel));
                         ctx.clock->sleep_s(wait_s);
+                        continue;
+                    }
+                    if (remain_s > 0.0) {
                         continue;
                     }
                 }
@@ -797,8 +864,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     const double finish_t = ctx.clock->now_s();
                     pulser.mark_pulse_finished(finish_t);
                     ++res.pulse_taps;
-                    const double pre_release_wait_s = std::max(0.0, pulser.release_duration_s() - cap_cost_s);
-                    if (pre_release_wait_s > 0.0) ctx.clock->sleep_s(pre_release_wait_s);
+                    const double pre_release_wait_s = std::max(0.0, pulser.release_duration_s() - frame_overhead_s);
+                    if (pre_release_wait_s > 0.002) ctx.clock->sleep_s(pre_release_wait_s);
                     continue;
                 }
             }

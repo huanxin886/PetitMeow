@@ -97,7 +97,7 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
                 out.spool_core_fill = 0.50;
                 return out;
             }
-            if (cast_pred->is(HudIconClass::RodReelWheel, 0.48f) && wheel_margin >= 0.15f) {
+            if (cast_pred->is(HudIconClass::RodReelWheel, 0.42f) && wheel_margin >= 0.14f) {
                 out.soft_reel_spool = true;
                 out.ml_veto_yellow_ripple = true;
             }
