@@ -930,11 +930,11 @@ PETIT_TEST(CoastalPickupAvoidsPierNpcBlocksSnowballAndEvadesWater) {
     }};
     int ocr_round = 0;
     ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-        if (roi != mapper.roi("item_tag")) return {};
+        if (roi != mapper.roi("pickup_prompt")) return {};
         ++ocr_round;
-        if (ocr_round == 1) return {{"艾莎莎尼", {640, 380, 80, 28}, 0.99}};
-        if (ocr_round == 2) return {{"雪球", {640, 380, 60, 28}, 0.99}};
-        return {{"碎贝壳", {640, 400, 70, 28}, 0.99}};
+        if (ocr_round == 1) return {{"艾莎莎尼", {680, 380, 80, 28}, 0.99}};
+        if (ocr_round == 2) return {{"雪球", {680, 380, 60, 28}, 0.99}};
+        return {{"碎贝壳", {680, 400, 70, 28}, 0.99}};
     }};
 
     petit::TaskContext ctx{};
