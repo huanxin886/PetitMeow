@@ -82,6 +82,9 @@ struct BlueprintBuildConfig {
     double nav_timeout_s = 150.0;
     std::string map_checkpoint_density = "medium";
     bool auto_jump = true;
+    // 单次会话最多铺设格数（0 表示沿用 batch_limit * 9 向后兼容；支持最大 2000 格大尺寸拼豆/钓鱼池连续施工，
+    // 仍严格按 batch_limit 频率触发游戏内软盘保存与流水落盘）。
+    int max_cells_per_session = 0;
     // 仅供离线单测或显式只读调用覆写目录，生产环境优先由 ActionSession 传入 resolver.overrides_root()。
     std::filesystem::path overrides_dir;
     std::filesystem::path snapshot_dir;

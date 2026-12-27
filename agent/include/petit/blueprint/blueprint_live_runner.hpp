@@ -62,11 +62,20 @@ struct MobileRoadUiSpec {
     Point save_btn{1212, 402};
     int right_btn_radius = 26;
 
-    // 6. 左侧镜头平移摇杆与安全落笔视口（严格避开顶栏、摇杆、右侧按钮列与底栏材质条）
-    Point pan_joystick_center{143, 371};
-    int pan_joystick_radius = 62;
+    // 6. 左侧镜头平移摇杆（MuMu 1280x720 最小二乘圆拟合实测圆心 (144, 372)，亮环半径 32px，满推恒速半径 54px）
+    Point pan_joystick_center{144, 372};
+    int pan_joystick_radius = 54;
     Rect safe_viewport{220, 120, 900, 300};
     Point neutral_park_pt{1060, 145};
+    Point neutral_park_alt_pt{270, 145};
+
+    // 7. 底部「印花 -> 绿茵场」白线印花实测 UI 坐标（5 种基础线型 + 右下角「旋转图案」按钮）
+    Point stamp_greenfield_card_btn{597, 544};
+    Point stamp_back_btn{62, 580};
+    int stamp_slot_first_x = 153;
+    double stamp_slot_step_x = 101.5;
+    int stamp_slot_y = 549;
+    Point stamp_rotate_btn{1132, 662};
 };
 
 // 单种铺装路砖目录条目（与 resource/resource/data/blueprint/road_materials.json 保持一致）。
@@ -99,9 +108,17 @@ struct RoadViewportCalibration {
     double anchor_px_y = 260.0;
     double cell_w_px = 76.0;
     double cell_h_px = 60.0;
-    double pan_px_per_sec_x = 115.0;
-    double pan_px_per_sec_y = 105.0;
+    double pan_px_per_sec_x = 185.0;
+    double pan_px_per_sec_y = 155.0;
+    double pan_deadtime_s = 0.06;
+    bool pan_joystick_calibrated = false;
 
+    [[nodiscard]] double pan_cells_per_sec_x() const noexcept {
+        return cell_w_px > 1.0 ? (pan_px_per_sec_x / cell_w_px) : 0.0;
+    }
+    [[nodiscard]] double pan_cells_per_sec_y() const noexcept {
+        return cell_h_px > 1.0 ? (pan_px_per_sec_y / cell_h_px) : 0.0;
+    }
     [[nodiscard]] Point world_to_screen(WorldCell cell) const noexcept;
     [[nodiscard]] Rect safe_rect_for_brush(const Rect& viewport, int brush_size, int margin_px = 12) const noexcept;
 };
@@ -151,6 +168,8 @@ struct BlueprintLiveRunResult {
     std::size_t material_switches = 0;
     std::size_t brush_switches = 0;
     std::size_t camera_pans = 0;
+    std::size_t grid_phase_resnaps = 0;
+    std::size_t stamped_cells = 0;
     std::size_t save_commits = 0;
 
     RoadViewportCalibration calibration{};
@@ -170,6 +189,14 @@ struct BlueprintLiveRunResult {
                                                    int grid_gx_min,
                                                    int grid_gz_min,
                                                    int grid_height) noexcept;
+
+// 将 15 种有向白线印花 ID 映射为「绿茵场」子槽位 (0..4) 与顺时针旋转次数 (0..3)。
+struct WhiteLineStampSlotMapping {
+    int slot_index = 0;  // 0: 直线, 1: T字, 2: 十字, 3: 直角弯角, 4: 弧形弯角
+    int rotations = 0;   // 0..3 次点击「旋转图案」
+};
+[[nodiscard]] std::optional<WhiteLineStampSlotMapping> resolve_white_line_stamp_slot(
+    std::string_view stamp_id) noexcept;
 
 // 从 ResourceResolver（优先 overrides/resource 的 blueprint/road_materials.json）加载 29 材质表；
 // 缺失或不可读时自动回退内置完整 29 材质表。

@@ -118,6 +118,13 @@ public:
     int pan_swipes = 0;
     int cam_shift_x = 0; // 景物相对初始帧的像素偏移（镜头向右移则景物向左移 cam_shift_x < 0）
     int cam_shift_y = 0;
+    const DummyClock* sim_clock = nullptr;
+    bool joy_holding = false;
+    int joy_start_x = 0;
+    int joy_start_y = 0;
+    int joy_cur_x = 0;
+    int joy_cur_y = 0;
+    double joy_move_t = 0.0;
     petit::Point cursor{-1, -1};
     std::vector<std::string> slot_names = {"原始沙土路", "复古街区路", "城市柏油路"};
     std::set<std::pair<int, int>> blocked_screen_cells;
@@ -261,9 +268,48 @@ public:
         return hits;
     }
 
-    bool touch_down(int, int, int, int) override { return true; }
-    bool touch_move(int, int, int, int) override { return true; }
-    bool touch_up(int) override { return true; }
+    bool touch_down(int contact, int x, int y, int) override {
+        if (in_road_mode && contact == 0 &&
+            std::hypot(x - ui.pan_joystick_center.x, y - ui.pan_joystick_center.y) <= 45.0) {
+            joy_holding = true;
+            joy_start_x = x;
+            joy_start_y = y;
+            joy_cur_x = x;
+            joy_cur_y = y;
+            joy_move_t = sim_clock ? sim_clock->now_s() : 0.0;
+        }
+        return true;
+    }
+    bool touch_move(int contact, int x, int y, int) override {
+        if (joy_holding && contact == 0) {
+            joy_cur_x = x;
+            joy_cur_y = y;
+            joy_move_t = sim_clock ? sim_clock->now_s() : 0.0;
+        }
+        return true;
+    }
+    bool touch_up(int contact) override {
+        if (joy_holding && contact == 0) {
+            joy_holding = false;
+            const double dx = static_cast<double>(joy_cur_x - joy_start_x);
+            const double dy = static_cast<double>(joy_cur_y - joy_start_y);
+            const double norm = std::hypot(dx, dy);
+            const double held_s = sim_clock ? std::max(0.0, sim_clock->now_s() - joy_move_t) : 0.30;
+            if (norm > 4.0 && held_s > 0.04) {
+                const double eff_s = std::max(0.02, held_s - 0.06);
+                const int dcx = -static_cast<int>(std::lround((dx / norm) * 210.0 * eff_s));
+                const int dcy = -static_cast<int>(std::lround((dy / norm) * 175.0 * eff_s));
+                cam_shift_x += dcx;
+                cam_shift_y += dcy;
+                if (rect_contains(ui.safe_viewport, cursor)) {
+                    cursor.x += dcx;
+                    cursor.y += dcy;
+                }
+                ++pan_swipes;
+            }
+        }
+        return true;
+    }
 
     bool click(int x, int y, int, int) override {
         if (!in_road_mode) {
@@ -306,7 +352,8 @@ public:
         }
         // 中性停泊或地面预览/二次点击落砖
         const petit::Point pt{x, y};
-        if (std::hypot(x - ui.neutral_park_pt.x, y - ui.neutral_park_pt.y) <= 25.0) {
+        if (std::hypot(x - ui.neutral_park_pt.x, y - ui.neutral_park_pt.y) <= 25.0 ||
+            std::hypot(x - ui.neutral_park_alt_pt.x, y - ui.neutral_park_alt_pt.y) <= 25.0) {
             cursor = {-1, -1};
             return true;
         }
@@ -436,6 +483,7 @@ void test_full_live_construction_and_idempotent_resume() {
     ScopedTempDir tmp("live_run");
     FakeMobileRoadEnv env;
     DummyClock clock;
+    env.sim_clock = &clock;
     petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
     petit::CoordMapper mapper(1280, 720);
 
@@ -766,6 +814,107 @@ void test_calibrate_existing_green_cursor_zero_stray_pave() {
     }
 }
 
+void test_large_perler_bead_multi_pan_zero_drift_and_stamps() {
+    // 1. 验证 15 种有向白线印花 1-to-1 映射
+    const std::array<std::string_view, 15> all_stamps = {
+        "line_v", "line_h", "tee_e", "tee_s", "tee_w", "tee_n", "cross",
+        "corner_se", "corner_sw", "corner_nw", "corner_ne",
+        "arc_se", "arc_sw", "arc_nw", "arc_ne",
+    };
+    for (auto sid : all_stamps) {
+        const auto m = bp::resolve_white_line_stamp_slot(sid);
+        CHECK(m.has_value());
+        if (m) {
+            CHECK(m->slot_index >= 0 && m->slot_index <= 4);
+            CHECK(m->rotations >= 0 && m->rotations <= 3);
+        }
+    }
+
+    // 2. 复杂 10x8 = 80 格拼豆多色像素画（含外框红陶砖、内心形沙土砖、角标柏油砖），横跨多视口强制多次 X/Y 左摇杆平移
+    ScopedTempDir tmp("perler_bead_80");
+    FakeMobileRoadEnv env;
+    DummyClock clock;
+    env.sim_clock = &clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    // 10 列 x 8 行拼豆图（R=复古街区路, S=原始沙土路, A=城市柏油路）
+    const std::array<std::string_view, 8> art = {
+        "ARRRRRRRRA",
+        "RSSRRRRSSR",
+        "RSSSRRSSSR",
+        "RSSSSSSSSR",
+        "RRSSSSSSRR",
+        "RRRSSSSRRR",
+        "RRRRSSRRRR",
+        "ARRRRRRRRA",
+    };
+    std::vector<bp::RoadCellPlanItem> items;
+    std::map<std::pair<int, int>, std::string> expected_mat;
+    for (int row = 0; row < 8; ++row) {
+        for (int col = 0; col < 10; ++col) {
+            const char ch = art[static_cast<std::size_t>(row)][static_cast<std::size_t>(col)];
+            const std::string mat_id = (ch == 'S') ? "tile-01-raw-sand"
+                                                   : (ch == 'A' ? "tile-26-urban-asphalt" : "tile-21-retro-street");
+            const std::string mat_zh = (ch == 'S') ? "原始沙土路"
+                                                   : (ch == 'A' ? "城市柏油路" : "复古街区路");
+            const int gx = 450 + col;
+            const int gz = 285 - row;
+            items.push_back({{gx, gz}, 1, mat_id, "", "", "pb"});
+            // 包围盒中心: gx in [450..459]->454, gz in [278..285]->281
+            expected_mat[{gx - 454, -(gz - 281)}] = mat_zh;
+        }
+    }
+
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "perler_heart_10x8";
+    b0.blueprint_id = "perler_heart_10x8";
+    b0.revision = 1;
+    b0.road_plan = bp::compile_road_build_plan(items);
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 10;
+    cfg.max_cells_per_session = 200;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    if (!r.ok || r.verified_cells != 80u || env.paved_cells.size() != 80u || env.paved_cells != expected_mat) {
+        std::cerr << "[DIAG perler] ok=" << r.ok << " code=" << r.stop_code
+                  << " verified=" << r.verified_cells << " blocked=" << r.blocked_cells
+                  << " paved=" << env.paved_cells.size() << " pans=" << r.camera_pans
+                  << " resnaps=" << r.grid_phase_resnaps
+                  << " vx=" << r.calibration.pan_px_per_sec_x << " vy=" << r.calibration.pan_px_per_sec_y << "\n";
+        for (const auto& [k, v] : expected_mat) {
+            auto it = env.paved_cells.find(k);
+            if (it == env.paved_cells.end() || it->second != v) {
+                std::cerr << "  MISS (" << k.first << "," << k.second << ") exp=" << v
+                          << " got=" << (it == env.paved_cells.end() ? "<none>" : it->second) << "\n";
+            }
+        }
+        for (const auto& [k, v] : env.paved_cells) {
+            if (expected_mat.find(k) == expected_mat.end()) {
+                std::cerr << "  EXTRA (" << k.first << "," << k.second << ") got=" << v << "\n";
+            }
+        }
+    }
+    CHECK(r.ok);
+    CHECK(r.calibration.pan_joystick_calibrated);
+    CHECK(r.camera_pans >= 4u);
+    CHECK(r.grid_phase_resnaps >= 1u);
+    CHECK(r.verified_cells == 80u);
+    CHECK(r.blocked_cells == 0u);
+    CHECK(env.paved_cells.size() == 80u);
+    CHECK(env.paved_cells == expected_mat); // 80/80 每一格坐标与材质 100% 精确一致，零错格零残砖！
+}
+
 } // namespace
 
 int main() {
@@ -776,6 +925,7 @@ int main() {
     test_material_replace_keeps_identical_anchor_and_same_material_noop();
     test_world_tile_bijection_and_require_nav_fail_closed();
     test_calibrate_existing_green_cursor_zero_stray_pave();
+    test_large_perler_bead_multi_pan_zero_drift_and_stamps();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;
