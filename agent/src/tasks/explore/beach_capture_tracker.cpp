@@ -191,13 +191,18 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
                        }),
         skip_zones_.end());
 
-    // 1. 尝试与既有活跃轨迹关联（优先同层/同类且落于门限半径内的最近候选）。
+    // 1. 尝试与既有活跃轨迹关联（优先精确同类 class_id，其次同价值层；门限上限钳位防低帧跨目标跳锁）。
     const BeachDetection* matched = nullptr;
     if (active_.has_value()) {
         const double pred_x = active_->x_720 + ego_comp_x + active_->vx_720_s * safe_dt;
         const double pred_y = active_->y_720 + ego_comp_y + active_->vy_720_s * safe_dt;
-        const double gate = cfg_.match_base_radius_px_720 + cfg_.match_speed_pad_px_s * safe_dt;
-        double best_d = gate;
+        const double gate = std::min(
+            std::max(cfg_.match_base_radius_px_720, cfg_.max_match_gate_px_720),
+            cfg_.match_base_radius_px_720 + cfg_.match_speed_pad_px_s * safe_dt);
+        double best_same_cls_d = gate;
+        const BeachDetection* same_cls_match = nullptr;
+        double best_tier_d = gate;
+        const BeachDetection* tier_match = nullptr;
         const BeachTargetTier active_tier = beach_target_tier(active_->class_id);
         for (const auto& det : ranked_targets) {
             if (!is_eligible_target(det, frame_w, frame_h, deep_coast, ocean_side, in_shallow_wade,
@@ -210,11 +215,17 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
             const double dx = to_720_x(det.cx(), frame_w) - pred_x;
             const double dy = to_720_y(det.cy(), frame_h) - pred_y;
             const double d = std::hypot(dx, dy);
-            if (d <= best_d) {
-                best_d = d;
-                matched = &det;
+            if (det.class_id == active_->class_id) {
+                if (d <= best_same_cls_d) {
+                    best_same_cls_d = d;
+                    same_cls_match = &det;
+                }
+            } else if (d <= best_tier_d) {
+                best_tier_d = d;
+                tier_match = &det;
             }
         }
+        matched = (same_cls_match != nullptr) ? same_cls_match : tier_match;
     }
 
     if (matched != nullptr && active_.has_value()) {
@@ -223,7 +234,10 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
         const double inst_vx = (nx - (active_->x_720 + ego_comp_x)) / safe_dt;
         const double inst_vy = (ny - (active_->y_720 + ego_comp_y)) / safe_dt;
         const double speed = std::hypot(inst_vx, inst_vy);
-        if (speed <= cfg_.max_valid_speed_px_s) {
+        const bool is_stationary_cls =
+            (matched->class_id == kBeachClassSeaUrchin || matched->class_id == kBeachClassShell);
+        const double max_spd = is_stationary_cls ? cfg_.max_stationary_speed_px_s : cfg_.max_valid_speed_px_s;
+        if (speed <= max_spd) {
             const double alpha = std::clamp(cfg_.velocity_ema_alpha, 0.1, 0.9);
             if (active_->age_frames <= 1) {
                 active_->vx_720_s = inst_vx;
@@ -232,6 +246,9 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
                 active_->vx_720_s = alpha * inst_vx + (1.0 - alpha) * active_->vx_720_s;
                 active_->vy_720_s = alpha * inst_vy + (1.0 - alpha) * active_->vy_720_s;
             }
+        } else if (is_stationary_cls) {
+            active_->vx_720_s *= 0.3;
+            active_->vy_720_s *= 0.3;
         }
         active_->class_id = matched->class_id;
         active_->confidence = matched->confidence;
@@ -244,10 +261,14 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
         if (cur_dist + std::max(4.0, cfg_.chase_stall_min_progress_px_720) <= active_->best_dist_px_720) {
             active_->best_dist_px_720 = cur_dist;
             active_->last_progress_s = now_s;
+            active_->stall_ticks_no_progress = 0;
+        } else {
+            active_->stall_ticks_no_progress += 1;
         }
     } else if (active_.has_value()) {
         // 短暂水花/波纹遮挡容忍 <= max_miss_frames 拍外推，避免刚追到面前就放弃目标。
         active_->miss_frames += 1;
+        active_->stall_ticks_no_progress += 1;
         if (active_->miss_frames > std::max(0, cfg_.max_miss_frames)) {
             active_.reset();
         } else {
@@ -276,6 +297,7 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
             tr.last_seen_s = now_s;
             tr.best_dist_px_720 = std::hypot(tr.x_720 - cfg_.player_x_720, tr.y_720 - cfg_.player_y_720);
             tr.last_progress_s = now_s;
+            tr.stall_ticks_no_progress = 0;
             active_ = tr;
             break;
         }
@@ -285,13 +307,14 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
         return out;
     }
 
-    // 3. 单目标追击超时 + 卡障无进展早退保护：防止跨礁石/跨深海死追同一只不可达生物。
+    // 3. 单目标追击超时 + 卡障无进展早退保护（需同时满足时长与最少无进展帧数，避免低帧抖动误弃目标）。
     const double raw_player_dist =
         std::hypot(active_->x_720 - cfg_.player_x_720, active_->y_720 - cfg_.player_y_720);
     const bool chase_timed_out = (now_s - active_->first_seen_s) >= std::max(1.0, cfg_.max_chase_duration_s);
     const bool chase_stalled =
         cfg_.chase_stall_abort_s > 0.0 &&
         (now_s - active_->last_progress_s) >= cfg_.chase_stall_abort_s &&
+        active_->stall_ticks_no_progress >= std::max(1, cfg_.chase_stall_min_ticks) &&
         raw_player_dist > std::max(60.0, cfg_.close_instant_strike_px_720);
     if (chase_timed_out || chase_stalled) {
         skip_zones_.push_back(SkipZone{active_->x_720, active_->y_720, now_s + std::max(1.0, cfg_.skip_cooldown_s)});

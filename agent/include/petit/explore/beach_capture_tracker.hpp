@@ -12,12 +12,14 @@ namespace petit::explore {
 
 // 赶海移动生物多帧跟踪与预判捕捉配置（单位默认 720p 基准像素与秒）。
 struct BeachCaptureTrackerConfig {
-    double match_base_radius_px_720 = 96.0;    // 帧间同目标关联基础门限
-    double match_speed_pad_px_s = 260.0;       // 随帧间隔 dt 扩展的关联半径裕量
+    double match_base_radius_px_720 = 72.0;    // 帧间同目标关联基础门限（收紧防多目标 count>=3 跨生物跳锁）
+    double match_speed_pad_px_s = 160.0;       // 随帧间隔 dt 扩展的关联半径裕量
+    double max_match_gate_px_720 = 165.0;      // 低帧率下关联门限硬上限（防 dt=0.75s 扩到 290px 误关联别的目标）
     double cam_yaw_pixel_gain = 1.15;          // 相机横向转镜 dx_720 到目标屏幕反向平移的补偿增益
     double self_walk_speed_px_s = 135.0;       // 满推摇杆时静止地面目标在 720p 屏幕上的自运动反向光流速度
     double velocity_ema_alpha = 0.45;          // 速度 EMA 滤波系数
     double max_valid_speed_px_s = 420.0;       // 速度异常上限（剔除跳框噪声）
+    double max_stationary_speed_px_s = 85.0;   // 近静止类（海胆/贝壳）速度上限（防低帧抖动捏造虚假高速提前量）
     int max_miss_frames = 2;                   // 容忍水花/反光导致的短暂丢检帧数
     double lead_fleeing_small_s = 0.36;        // 0..2 易惊逃小海鲜（虾/蟹/寄居蟹）追击提前量
     double lead_lobster_s = 0.24;              // 5,7,8 海螯虾/螯龙虾非警戒追击提前量
@@ -26,15 +28,16 @@ struct BeachCaptureTrackerConfig {
     double tongs_windup_s = 0.16;              // 赶海钳起手挥夹提前预判窗
     double strike_center_x_720 = 640.0;        // 720p 赶海钳最佳打击区中心 X
     double strike_center_y_720 = 392.0;        // 720p 赶海钳最佳打击区中心 Y（实机钳距正前方）
-    double strike_radius_x_720 = 106.0;        // 720p 打击区水平半轴（覆盖约 1.5 身位出钳半径）
-    double strike_radius_y_720 = 90.0;         // 720p 打击区纵向半轴
+    double strike_radius_x_720 = 86.0;         // 720p 打击区水平半轴（收紧确保角色正对目标再出钳，避免侧偏空挥）
+    double strike_radius_y_720 = 84.0;         // 720p 打击区纵向半轴
     double close_instant_strike_px_720 = 96.0; // 高置信逃逸小海鲜贴身 96px 内允许第 1 帧即时抢钳
     float close_instant_strike_min_conf = 0.52f;
     double player_x_720 = 640.0;               // 720p 角色脚底中心 X
     double player_y_720 = 418.0;               // 720p 角色脚底中心 Y
     double max_chase_dist_px_720 = 440.0;      // 超过此像素距离的远景目标暂不打断主巡航
     double max_chase_duration_s = 4.5;         // 单目标最长追击时限（防跨深海/卡障死追）
-    double chase_stall_abort_s = 2.2;          // 追击卡障无进展早退时限（距离未明显缩短则提前放手，减少空耗）
+    double chase_stall_abort_s = 2.8;          // 追击卡障无进展早退时限（兼顾 1-2Hz 真机帧率防误弃）
+    int chase_stall_min_ticks = 4;             // 触发追击卡障早退所需的最少无进展帧数
     double chase_stall_min_progress_px_720 = 22.0; // 重置追击卡障计时所需的最小距离缩短量
     double skip_cooldown_s = 4.0;              // 追击超时后的跳过冷却时长
     double skip_zone_radius_px_720 = 110.0;    // 跳过区半径
@@ -77,6 +80,7 @@ struct BeachTrackedTarget {
     double last_seen_s = 0.0;
     double best_dist_px_720 = 1e9;
     double last_progress_s = 0.0;
+    int stall_ticks_no_progress = 0;
 };
 
 // 按生物类别返回追击预判提前量（秒）：逃逸小海鲜 > 龙虾/海螯虾 > 静止海胆/贝壳。

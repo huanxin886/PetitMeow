@@ -286,24 +286,52 @@ PETIT_TEST(SelfMotionSubtractionKeepsStationaryCreatureVelocityNearZero) {
     EXPECT_TRUE(std::abs(c2.vy_720_s) < 5.0);
 }
 
-// 7) 追击卡障无进展早退：远距目标连续 2.2s 未拉近距离应提前跳过，不等满 4.5s
+// 7) 追击卡障无进展早退：远距目标连续 2.8s 且 >=4 拍未拉近距离应提前跳过，不等满 4.5s；仅 1-2 拍抖动不误弃
 PETIT_TEST(ChaseStallEarlyAbortsBeforeMaxChaseDuration) {
     ex::BeachCaptureTrackerConfig cfg{};
     cfg.max_chase_duration_s = 4.5;
-    cfg.chase_stall_abort_s = 2.2;
+    cfg.chase_stall_abort_s = 2.8;
+    cfg.chase_stall_min_ticks = 4;
     cfg.chase_stall_min_progress_px_720 = 22.0;
     ex::BeachTargetTracker tr(cfg);
     const petit::CoastlineAnalysis no_coast{};
 
     // 目标被礁石挡在 (640, 180)，距玩家 (640, 418) 恒为 238px
     const auto blocked = make_det(petit::kBeachClassShrimp, 640.0, 180.0, 0.82f);
-    const auto c0 = tr.update(1.0, 0.20, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
+    const auto c0 = tr.update(1.0, 0.50, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
     EXPECT_TRUE(c0.active);
-    const auto c1 = tr.update(2.2, 0.20, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
+    // 仅过 2 拍即便超 2.8s 也不误弃（低帧防抖）
+    const auto c1 = tr.update(2.5, 0.50, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
     EXPECT_TRUE(c1.active);
-    const auto c2 = tr.update(3.3, 0.20, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
-    EXPECT_TRUE(c2.timed_out_skipped);
-    EXPECT_FALSE(c2.active);
+    const auto c2 = tr.update(3.2, 0.50, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
+    EXPECT_TRUE(c2.active);
+    const auto c3 = tr.update(3.6, 0.40, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
+    EXPECT_TRUE(c3.active);
+    const auto c4 = tr.update(4.0, 0.40, 1280, 720, {blocked}, no_coast, petit::OceanSide::None, true, true, true, true);
+    EXPECT_TRUE(c4.timed_out_skipped);
+    EXPECT_FALSE(c4.active);
+}
+
+// 8) 多目标同类优先关联与门限上限：3 只小海鲜同屏低帧下不跨目标跳锁产生虚假高速
+PETIT_TEST(MultiTargetCount3PrefersSameClassAndDoesNotJumpAcrossCreatures) {
+    ex::BeachCaptureTrackerConfig cfg{};
+    ex::BeachTargetTracker tr(cfg);
+    const petit::CoastlineAnalysis no_coast{};
+
+    // 帧 1 起锁海胆 (680, 315)
+    const auto urchin1 = make_det(petit::kBeachClassSeaUrchin, 680.0, 315.0, 0.65f);
+    const auto c0 = tr.update(1.0, 0.50, 1280, 720, {urchin1}, no_coast, petit::OceanSide::None, true, true, true, true);
+    EXPECT_TRUE(c0.active);
+    EXPECT_EQ(c0.class_id, petit::kBeachClassSeaUrchin);
+
+    // 帧 2（低帧 dt=0.75s）：同屏出现较近寄居蟹 (650, 330) 与同一只海胆 (685, 318)，优先继续锁同类海胆不跳锁！
+    const auto crab_near = make_det(petit::kBeachClassHermitCrab, 650.0, 330.0, 0.70f);
+    const auto urchin2 = make_det(petit::kBeachClassSeaUrchin, 685.0, 318.0, 0.66f);
+    const auto c1 = tr.update(1.75, 0.75, 1280, 720, {crab_near, urchin2}, no_coast, petit::OceanSide::None, true, true, true, true);
+    EXPECT_TRUE(c1.active);
+    EXPECT_EQ(c1.class_id, petit::kBeachClassSeaUrchin);
+    EXPECT_NEAR(c1.raw_x_720, 685.0, 1.0);
+    EXPECT_TRUE(std::abs(c1.vx_720_s) < 20.0);
 }
 
 int main() {
