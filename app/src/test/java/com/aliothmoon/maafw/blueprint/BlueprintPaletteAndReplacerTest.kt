@@ -270,5 +270,53 @@ class BlueprintPaletteAndReplacerTest {
         val maxGz = movedCells.maxOf { it.gz }
         assertEquals(468, Math.floorDiv(minGx + maxGx, 2))
         assertEquals(279, Math.floorDiv(minGz + maxGz, 2))
+
+        // 5. BlueprintSitePlanner 自动在缓存岛屿地图右上方规划无障碍纯平地基
+        val isleDir = java.io.File(piRoot, "cache/islands/test_isle_ne").apply { mkdirs() }
+        val cols = 40
+        val rows = 40
+        val gxMin = 400
+        val gzMin = 200
+        java.io.File(isleDir, "bpp_terrain.json").writeText(
+            """{"cols":$cols,"rows":$rows,"grid_gx_min":$gxMin,"grid_gz_min":$gzMin}""",
+            Charsets.UTF_8,
+        )
+        val gridRaw = ByteArray(cols * rows) { 4 } // 默认深海不可建
+        val elevRaw = ByteArray(cols * rows) { 0 }
+        val tzRaw = ByteArray(cols * rows) { 0 }
+        // 在右上方 (c=22..37, r=2..17 -> gx=422..437, gz=222..237) 放置纯平高程 2 的无障碍空地
+        for (r in 2..17) {
+            for (c in 22..37) {
+                val i = r * cols + c
+                gridRaw[i] = 0
+                elevRaw[i] = 2
+                tzRaw[i] = 0x80.toByte()
+            }
+        }
+        fun writeBin(name: String, magic: String, payload: ByteArray) {
+            val hdr = ByteArray(24)
+            magic.toByteArray(Charsets.US_ASCII).copyInto(hdr, 0)
+            java.io.File(isleDir, name).writeBytes(hdr + payload)
+        }
+        writeBin("grid.bin", "PMGD", gridRaw)
+        writeBin("elevation.bin", "PMEL", elevRaw)
+        writeBin("terrain_zones.bin", "PMTZ", tzRaw)
+
+        val plan = BlueprintSitePlanner.planBestSites(
+            piRoot = piRoot,
+            width = 10,
+            height = 8,
+            islandId = "test_isle_ne",
+            quadrant = "top_right",
+            marginCells = 2,
+        ).getOrThrow()
+        assertTrue(plan.candidates.isNotEmpty())
+        val best = plan.candidates.first()
+        assertTrue(best.foundationReady)
+        assertEquals(0, best.obstacleCells)
+        assertEquals(0, best.levelingNeededCells)
+        assertEquals(2, best.targetElevationLayer)
+        assertTrue(best.minGx >= 422 && best.maxGx <= 437)
+        assertTrue(best.minGz >= 222 && best.maxGz <= 237)
     }
 }

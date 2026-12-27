@@ -14,6 +14,7 @@ import com.aliothmoon.maafw.blueprint.BlueprintPackMeta
 import com.aliothmoon.maafw.blueprint.BlueprintPackSource
 import com.aliothmoon.maafw.blueprint.BlueprintPackStore
 import com.aliothmoon.maafw.blueprint.BlueprintPaletteMatcher
+import com.aliothmoon.maafw.blueprint.BlueprintSitePlanner
 import com.aliothmoon.maafw.blueprint.DeclarativeBlueprintSpec
 import com.aliothmoon.maafw.blueprint.DeclarativeCellSpec
 import com.aliothmoon.maafw.blueprint.DeclarativeLineSpec
@@ -217,6 +218,7 @@ internal fun buildBlueprintTools(platform: CapabilityPlatform): List<CapabilityT
                 "nav_timeout_s" to propInt("Max seconds for cached-map navigation to target position (15..600, default 150).", min = 15, max = 600),
                 "map_checkpoint_density" to propString("Map reprobe density during cross-island walk (default medium).", enumValues = listOf("low", "medium", "high")),
                 "auto_jump" to propBool("Allow jumping 1-tier steps during navigation (default true)."),
+                "max_cells_per_session" to propInt("Optional session cell cap (0..2000; 0 defaults to batch_limit*9 for backward compatibility). Use e.g. 200 for large multi-pan Perler-bead mosaics.", min = 0, max = 2000),
                 "timeout_seconds" to propInt("Execution timeout in seconds (10..7200, default 1800).", min = 10, max = 7200),
             ),
         ),
@@ -303,6 +305,28 @@ internal fun buildBlueprintTools(platform: CapabilityPlatform): List<CapabilityT
         ),
         execute = { _, args ->
             withContext(Dispatchers.IO) { catchingArgs { executeSetBlueprintPosition(platform, args) } }
+        },
+    ),
+    CapabilityTool(
+        name = "blueprint_auto_plan_site",
+        description = "Automatically scan the cached island BPP terrain/elevation/walkability grid to find optimal flat open build sites (e.g. top_right / north_east) and foundation leveling reports for a blueprint pack, optionally moving the pack to the #1 site.",
+        category = ToolCategory.CONFIG_AND_ASSETS,
+        tier = PermissionTier.CONFIG_WRITE,
+        inputSchema = schemaObject(
+            properties = mapOf(
+                "pack_id" to propString("Target blueprint pack_id (defaults to active pack)."),
+                "island_id" to propString("Optional cached island_id (defaults to latest cached island)."),
+                "quadrant" to propString(
+                    "Preferred map region (default top_right).",
+                    enumValues = listOf("top_right", "north_east", "top_left", "north_west", "south_east", "south_west", "center", "any"),
+                ),
+                "margin_cells" to propInt("Clearance buffer around blueprint in cells (0..8, default 2).", min = 0, max = 8),
+                "top_k" to propInt("Number of non-overlapping candidate sites to return (1..10, default 3).", min = 1, max = 10),
+                "apply" to propBool("Set true to immediately move the blueprint pack to the #1 optimal site (default false)."),
+            ),
+        ),
+        execute = { _, args ->
+            withContext(Dispatchers.IO) { catchingArgs { executeAutoPlanBlueprintSite(platform, args) } }
         },
     ),
 )
@@ -682,6 +706,7 @@ private suspend fun executeBlueprintDispatchBuild(platform: CapabilityPlatform, 
     val mapCheckpointDensity = args.optString("map_checkpoint_density")?.lowercase()
         ?.takeIf { it in setOf("low", "medium", "high") } ?: "medium"
     val autoJump = args.optBool("auto_jump", true)
+    val maxCellsPerSession = (args.optInt("max_cells_per_session", 0) ?: 0).coerceIn(0, 2000)
     val timeoutSeconds = (args.optInt("timeout_seconds", 1800) ?: 1800).coerceIn(10, 7200)
 
     val diffReport = withContext(Dispatchers.IO) {
@@ -745,6 +770,9 @@ private suspend fun executeBlueprintDispatchBuild(platform: CapabilityPlatform, 
                         put("nav_timeout_s", navTimeoutS)
                         put("map_checkpoint_density", mapCheckpointDensity)
                         put("auto_jump", autoJump)
+                        if (maxCellsPerSession > 0) {
+                            put("max_cells_per_session", maxCellsPerSession)
+                        }
                         if (!islandId.isNullOrBlank()) {
                             put("island_id", islandId)
                         }
@@ -1447,6 +1475,105 @@ private fun executeSetBlueprintPosition(platform: CapabilityPlatform, args: Json
             put("center_gx", Math.floorDiv(minGx + maxGx, 2))
             put("center_gz", Math.floorDiv(minGz + maxGz, 2))
             put("cell_count", cells.size)
+        },
+    )
+}
+
+private fun executeAutoPlanBlueprintSite(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
+    val piRoot = platform.piRootOrNull()
+        ?: return CapabilityResult.Failure("not_ready", "PI root is not installed or ready.")
+    val store = BlueprintPackStore(piRoot)
+    val packId = args.optString("pack_id") ?: store.getActivePackId()
+        ?: return CapabilityResult.Failure("no_active_pack", "No active blueprint pack is set.")
+    require(BlueprintPackStore.isSafePackId(packId)) { "Unsafe pack_id rejected: $packId" }
+
+    val loaded = store.loadPack(packId)
+        ?: return CapabilityResult.Failure("not_found", "Blueprint pack not found: $packId")
+    val cells = loaded.document.targets.flatMap { it.footprintCells() }
+    if (cells.isEmpty()) {
+        return CapabilityResult.Failure("empty_blueprint", "Blueprint pack '$packId' has no target cells.")
+    }
+    val width = cells.maxOf { it.gx } - cells.minOf { it.gx } + 1
+    val height = cells.maxOf { it.gz } - cells.minOf { it.gz } + 1
+
+    val islandId = args.optString("island_id")
+    val quadrant = args.optString("quadrant") ?: "top_right"
+    val marginCells = (args.optInt("margin_cells", 2) ?: 2).coerceIn(0, 8)
+    val topK = (args.optInt("top_k", 3) ?: 3).coerceIn(1, 10)
+    val applyBest = args.optBool("apply", false)
+
+    val plan = BlueprintSitePlanner.planBestSites(
+        piRoot = piRoot,
+        width = width,
+        height = height,
+        islandId = islandId,
+        quadrant = quadrant,
+        marginCells = marginCells,
+        topK = topK,
+    ).getOrElse { err ->
+        return CapabilityResult.Failure("site_plan_failed", err.message ?: "Failed to auto-plan blueprint site.")
+    }
+
+    var appliedRevision: Int? = null
+    if (applyBest && plan.candidates.isNotEmpty()) {
+        val best = plan.candidates.first()
+        val moved = BlueprintMaterialReplacer.reanchorDocument(
+            document = loaded.document,
+            targetGx = best.topLeftGx,
+            targetGz = best.topLeftGz,
+            anchorByCenter = false,
+        )
+        val wasActive = store.getActivePackId() == packId
+        when (val saved = store.saveDocument(
+            document = moved,
+            name = loaded.meta.name,
+            source = loaded.meta.source,
+            packIdOverride = loaded.meta.packId,
+            activate = wasActive,
+            description = loaded.meta.description,
+        )) {
+            is BlueprintPackImportResult.Failure -> return CapabilityResult.Failure(saved.code, saved.message)
+            is BlueprintPackImportResult.Success -> appliedRevision = moved.revision
+        }
+    }
+
+    return CapabilityResult.Success(
+        buildJsonObject {
+            put("pack_id", packId)
+            put("island_id", plan.islandId)
+            put("quadrant", plan.quadrant)
+            put("blueprint_width", width)
+            put("blueprint_height", height)
+            put("applied", appliedRevision != null)
+            if (appliedRevision != null) put("revision", appliedRevision)
+            put(
+                "candidates",
+                buildJsonArray {
+                    for (c in plan.candidates) {
+                        add(
+                            buildJsonObject {
+                                put("rank", c.rank)
+                                put("top_left_gx", c.topLeftGx)
+                                put("top_left_gz", c.topLeftGz)
+                                put("center_gx", c.centerGx)
+                                put("center_gz", c.centerGz)
+                                put("min_gx", c.minGx)
+                                put("max_gx", c.maxGx)
+                                put("min_gz", c.minGz)
+                                put("max_gz", c.maxGz)
+                                put("target_elevation_layer", c.targetElevationLayer)
+                                put("walkable_cells", c.walkableCells)
+                                put("obstacle_cells", c.obstacleCells)
+                                put("flat_cells", c.flatCells)
+                                put("leveling_needed_cells", c.levelingNeededCells)
+                                put("margin_clear_ratio", c.marginClearRatio)
+                                put("foundation_ready", c.foundationReady)
+                                put("score", c.score)
+                            },
+                        )
+                    }
+                },
+            )
         },
     )
 }
