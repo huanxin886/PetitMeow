@@ -560,6 +560,27 @@ OrthoShiftResult correlate_ortho_patches(const OrthoPatch& ref,
     return res;
 }
 
+// 仅在前后两帧正射图均有效（已彻底掩码绿/红预览光标及其膨胀边）的纯地面重叠像素上计算零位移平均像素差，
+// 避免 3x3/1x1 绿框光标跳位把未移动画面的裸 ground_mad 撑高到 15..30 而绕过 ZERO_MOTION 守卫。
+double compute_ortho_zero_mad(const OrthoPatch& a, const OrthoPatch& b) noexcept {
+    if (a.bgr.size() != b.bgr.size() || a.mask.size() != b.mask.size() || a.mask.empty()) {
+        return 255.0;
+    }
+    double sum_abs = 0.0;
+    std::size_t valid = 0u;
+    const std::size_t n = a.mask.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!a.mask[i] || !b.mask[i]) continue;
+        const std::size_t p = i * 3u;
+        sum_abs += std::abs(static_cast<int>(a.bgr[p + 0u]) - static_cast<int>(b.bgr[p + 0u])) +
+                   std::abs(static_cast<int>(a.bgr[p + 1u]) - static_cast<int>(b.bgr[p + 1u])) +
+                   std::abs(static_cast<int>(a.bgr[p + 2u]) - static_cast<int>(b.bgr[p + 2u]));
+        ++valid;
+    }
+    if (valid < 300u) return 255.0;
+    return sum_abs / static_cast<double>(valid * 3u);
+}
+
 class OrthoWorldMosaic {
 public:
     void init(int min_gx, int max_gx, int min_gz, int max_gz) {
@@ -1947,7 +1968,7 @@ private:
                 sleep_s(0.12);
                 if (ctx_.should_stop() || !ctx_.touch->down(0, p0.x, p0.y, 1)) return false;
             }
-            sleep_s(0.035);
+            sleep_s(0.055);
             if (!ctx_.touch->move(0, p1.x, p1.y, 1)) {
                 (void)ctx_.touch->up(0);
                 return false;
@@ -2138,9 +2159,14 @@ private:
                 }
                 const OrthoPatch o0 = warp_frame_to_ortho(f0->view(), calib_);
                 const OrthoPatch o1 = warp_frame_to_ortho(f1->view(), calib_);
+                const double ortho_zmad = compute_ortho_zero_mad(o0, o1);
+                if (ortho_zmad < 3.2) {
+                    leg_zero_motion[k] = true;
+                    continue;
+                }
                 const OrthoShiftResult om = correlate_ortho_patches(o0, o1, 32, 24);
-                if (g_mad < 6.5 && om.valid && std::hypot(om.d_cam_gx, om.d_cam_gz) <= 0.14 &&
-                    (om.r1 >= 0.80 || ortho_peak_distinct(om.r1, om.r2, 0.50, 0.06))) {
+                if (ortho_zmad < 6.8 && om.valid && std::hypot(om.d_cam_gx, om.d_cam_gz) <= 0.14 &&
+                    (om.r1 >= 0.60 || ortho_peak_distinct(om.r1, om.r2, 0.50, 0.06))) {
                     leg_zero_motion[k] = true;
                     continue;
                 }
@@ -2417,23 +2443,27 @@ private:
 
             const OrthoShiftResult ortho_m = correlate_ortho_patches(before_ortho, after_ortho, 32, 24);
             const double ortho_mag = std::hypot(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
-            // 物理像素差底线：真静止/摇杆漏触时 ground_mad 必 < 6.5（实测 ~2.7）；
-            // 当 ground_mad >= 6.5（画面已显著位移）时绝不可因周期纹理或花丛在 (0,0) 的局部峰误判 ZERO_MOTION 导致连环多推！
+            const double ortho_zmad = compute_ortho_zero_mad(before_ortho, after_ortho);
+            // 去光标纯地面物理底线：用已彻底剔除绿/红预览框的正射重叠像素差 ortho_zmad 判静止——
+            // - 真静止/摇杆漏触即使 3x3 绿框跳位把裸 ground_mad 拉到 18，去光标纯地面 ortho_zmad 仍 < 3.2（严防凭空叠加 1.28 格漂移）；
+            // - 真移镜（哪怕花丛/周期砖）纯地面 ortho_zmad >= 10..30，严防误判 ZERO_MOTION 触发连环多推！
             const bool zero_motion_confirmed =
                 (ground_mad < 2.8) ||
-                (ground_mad < 6.5 && ortho_m.valid && ortho_mag <= 0.14 &&
-                 (ortho_m.r1 >= 0.80 || ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.50, 0.06)));
+                (ortho_zmad < 3.2) ||
+                (ortho_zmad < 6.8 && ortho_m.valid && ortho_mag <= 0.14 &&
+                 (ortho_m.r1 >= 0.60 || ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.50, 0.06)));
             if (zero_motion_confirmed) {
                 ctx_.emit_level_log(common::LogLevel::Debug,
                                     "[BP_PAN] ms=" + std::to_string(hold_ms) +
                                     " ZERO_MOTION mad=" + std::to_string(ground_mad).substr(0, 4) +
+                                    " zmad=" + std::to_string(ortho_zmad).substr(0, 4) +
                                     " ortho=(" + std::to_string(ortho_m.d_cam_gx).substr(0, 5) + "," +
                                     std::to_string(ortho_m.d_cam_gz).substr(0, 5) + ") r1=" +
                                     std::to_string(ortho_m.r1).substr(0, 5) + " r2=" +
                                     std::to_string(ortho_m.r2).substr(0, 5) + " retry=" +
                                     std::to_string(consecutive_zero_motion + 1));
                 if (++consecutive_zero_motion >= 3) break;
-                sleep_s(0.18);
+                sleep_s(0.24);
                 continue;
             }
             consecutive_zero_motion = 0;
@@ -2619,7 +2649,8 @@ private:
         bool save_now_lit = is_right_action_button_lit(after->view(), ui_.save_btn, ui_.right_btn_radius);
         bool undo_now_lit = is_right_action_button_lit(after->view(), ui_.undo_btn, ui_.right_btn_radius);
 
-        if (mad >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit))) {
+        const bool after_is_bare_snow = is_likely_bare_snow_patch(after->view(), footprint);
+        if (!after_is_bare_snow && (mad >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit)))) {
             update_mosaic_after_pave(after->view());
             return true;
         }
@@ -2632,14 +2663,15 @@ private:
             mad = compute_patch_mad(before->view(), retry_after->view(), footprint);
             save_now_lit = is_right_action_button_lit(retry_after->view(), ui_.save_btn, ui_.right_btn_radius);
             undo_now_lit = is_right_action_button_lit(retry_after->view(), ui_.undo_btn, ui_.right_btn_radius);
-            if (mad >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit))) {
+            const bool retry_is_bare_snow = is_likely_bare_snow_patch(retry_after->view(), footprint);
+            if (!retry_is_bare_snow && (mad >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit)))) {
                 update_mosaic_after_pave(retry_after->view());
                 return true;
             }
             // 同材质幂等覆铺守卫：仅当足迹已明确非裸雪地（已有同款路砖覆盖）且绿框移开显著时才认可幂等，
             // 严禁把未落砖的裸雪地谎报为 VERIFIED！
             const double cursor_cleared_mad = compute_patch_mad(probe_frame->view(), retry_after->view(), footprint);
-            if (cursor_cleared_mad >= 5.0 && !is_likely_bare_snow_patch(retry_after->view(), footprint)) {
+            if (cursor_cleared_mad >= 5.0 && !retry_is_bare_snow) {
                 update_mosaic_after_pave(retry_after->view());
                 return true;
             }

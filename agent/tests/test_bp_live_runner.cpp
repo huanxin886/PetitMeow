@@ -310,7 +310,10 @@ public:
             if (norm > 4.0 && held_s > 0.04) {
                 ++pan_attempts;
                 if (drop_every_nth_pan > 0 && (pan_attempts % drop_every_nth_pan) == 0) {
-                    return true; // 模拟实机摇杆偶发丢触控/未生效：画面保持 0.00 位移
+                    // 复现 MuMu p447 L50/L60/L70：摇杆漏触时画面未动，但绿框光标可能跳到地面中心把裸 ground_mad 撑过 10+；
+                    // 验证去光标正射零位移差 ortho_zero_mad 依然能 100% 穿透绿框揪出 ZERO_MOTION！
+                    cursor = petit::Point{640, 270};
+                    return true;
                 }
                 const double eff_s = std::max(0.02, held_s - 0.06);
                 const int dcx = -static_cast<int>(std::lround((dx / norm) * 210.0 * pan_speed_scale * eff_s));
