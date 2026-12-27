@@ -39,7 +39,7 @@ namespace petit::perception::onnx {
 
 class VisionTelemetryObserver;
 
-// 全部 10 个现役非 OCR 逻辑模型唯一枚举标识（含 mobile_exp 专属背包物品识别器 backpack_item）。
+// 全部 11 个现役非 OCR 逻辑模型唯一枚举标识（含 mobile_exp 专属 backpack_item 与纯 C++ 常驻 hud_icon_tiny）。
 enum class ModelId : std::uint8_t {
     ReticleCls = 0,
     CoastalSeg = 1,
@@ -51,9 +51,10 @@ enum class ModelId : std::uint8_t {
     ChopTileSeg = 7,
     ChopViewgenSeg = 8,
     BackpackItem = 9,
+    HudIconTiny = 10,
 };
 
-inline constexpr std::size_t kActiveModelCount = 10u;
+inline constexpr std::size_t kActiveModelCount = 11u;
 
 [[nodiscard]] constexpr std::size_t model_id_index(ModelId id) noexcept {
     return static_cast<std::size_t>(id);
@@ -72,6 +73,8 @@ struct ModelDescriptor {
     int mask_num_classes = 0;
     const char* default_input_name = "images";
     const char* output_tensor_name = "logits";
+    // true 表示纯 C++ 静态常驻内置模型（零磁盘 ONNX、零 ORT 会话、启动/配置即就绪、永不空闲或切任务卸载）。
+    bool resident_builtin = false;
 };
 
 [[nodiscard]] const ModelDescriptor& model_descriptor(ModelId id) noexcept;
@@ -160,7 +163,7 @@ private:
     bool detach_on_exit_ = false;
 };
 
-// 统一模型注册表配置：集中管理 10 个现役模型的精度偏好、线程预算、EP 策略与空闲卸载 TTL。
+// 统一模型注册表配置：集中管理 11 个现役模型的精度偏好、线程预算、EP 策略与空闲卸载 TTL。
 struct ModelRegistryConfig {
     InferenceConfig inference = InferenceConfig::from_cores(1, 0);
     InferenceEp inference_ep = InferenceEp::Auto;
@@ -172,7 +175,7 @@ struct ModelRegistryConfig {
     // 保守并存灰度开关（严格默认 false）：开启后对 coastal_seg / inland_seg / fish_det / backpack_item 优先尝试 mobile_exp/ 轻量模型（NCNN -> ORT -> 安全回退）。
     bool experimental_mobile_models = false;
     std::array<std::string, kActiveModelCount> precision_prefs = {
-        "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto",
+        "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "int8",
     };
 
     [[nodiscard]] static ModelRegistryConfig from_env(int real_cores_override = 0) noexcept;
@@ -268,7 +271,10 @@ public:
                             std::vector<std::string>* diag_warnings = nullptr);
 
     [[nodiscard]] bool is_loaded(ModelId id) const noexcept;
+    // 统计当前已加载的可按需托管模型数（不含零 ORT 会话的静态常驻纯 C++ 内置模型）。
     [[nodiscard]] std::size_t loaded_count() const noexcept;
+    // 统计常驻纯 C++ 内置模型就绪数（如 hud_icon_tiny）。
+    [[nodiscard]] std::size_t resident_count() const noexcept;
     [[nodiscard]] ModelSlotStatus status(ModelId id) const;
     [[nodiscard]] double last_used_s(ModelId id) const noexcept;
 
@@ -296,6 +302,7 @@ private:
 
     void bind_outcome_hooks() noexcept;
     void unbind_outcome_hooks() noexcept;
+    void init_resident_slots_locked() noexcept;
     void reset_model_slot(ModelId id) noexcept;
     void clear_slot_metadata_locked(ModelId id) noexcept;
     bool is_model_ready_slot(ModelId id) const noexcept;

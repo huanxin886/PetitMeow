@@ -938,6 +938,7 @@ private fun ModelPrecisionEntryCard(
         AiModelIds.CHOP_TILE_SEG -> R.string.settings_ai_model_chop_tile_seg
         AiModelIds.CHOP_VIEWGEN_SEG -> R.string.settings_ai_model_chop_viewgen_seg
         AiModelIds.BACKPACK_ITEM -> R.string.settings_ai_model_backpack_item
+        AiModelIds.HUD_ICON_TINY -> R.string.settings_ai_model_hud_icon_tiny
         else -> null
     }
     val rawTitle = labelRes?.let { stringResource(it) } ?: item.modelId
@@ -950,6 +951,7 @@ private fun ModelPrecisionEntryCard(
     val soleOrEffective = item.effectivePrecision ?: item.availablePrecisions.firstOrNull()
     val runtimeLabel = item.mobileExpRuntime?.let { mobileExpRuntimeLabel(it) }
     val statusBadgeText = when {
+        item.builtInNative && item.resident -> stringResource(R.string.settings_ai_builtin_resident_badge)
         item.builtInNative -> stringResource(R.string.settings_ai_builtin_native_badge)
         item.mobileExpOverrideMode == MobileExpOverrideMode.REPLACED && runtimeLabel != null ->
             stringResource(R.string.settings_ai_mobile_exp_replaced_badge, runtimeLabel)
@@ -1043,6 +1045,11 @@ private fun ModelPrecisionEntryCard(
                         )
                         MobileExpOverrideMode.NONE -> {
                             when {
+                                item.builtInNative && item.resident -> Text(
+                                    text = stringResource(R.string.settings_ai_builtin_resident_detail),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                                )
                                 item.builtInNative -> Text(
                                     text = stringResource(R.string.settings_ai_builtin_native_detail),
                                     style = MaterialTheme.typography.bodySmall,
@@ -1081,6 +1088,12 @@ private fun ModelPrecisionEntryCard(
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     when {
+                        item.builtInNative && item.resident -> Text(
+                            text = stringResource(R.string.settings_ai_builtin_resident_short),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                            textAlign = TextAlign.End,
+                        )
                         item.builtInNative -> Text(
                             text = stringResource(R.string.settings_ai_builtin_native_short),
                             style = MaterialTheme.typography.bodySmall,
@@ -1199,6 +1212,11 @@ private fun ModelPrecisionEntryCard(
                 }
 
                 when {
+                    item.builtInNative && item.resident -> Text(
+                        text = stringResource(R.string.settings_ai_builtin_resident_detail),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                    )
                     item.builtInNative -> Text(
                         text = stringResource(R.string.settings_ai_builtin_native_detail),
                         style = MaterialTheme.typography.bodySmall,

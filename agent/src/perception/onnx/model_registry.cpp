@@ -8,6 +8,7 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/common/runtime/op_tracer.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/perception/onnx/chop_tile_segmenter.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
@@ -77,6 +78,7 @@ ModelRegistry::ModelRegistry()
         statuses_[i].id = id;
         statuses_[i].model_id = model_descriptor(id).name;
     }
+    init_resident_slots_locked();
     bind_outcome_hooks();
 }
 
@@ -88,6 +90,7 @@ ModelRegistry::ModelRegistry(BoundModels bound)
         statuses_[i].id = id;
         statuses_[i].model_id = model_descriptor(id).name;
     }
+    init_resident_slots_locked();
     bind_outcome_hooks();
 }
 
@@ -197,12 +200,41 @@ void ModelRegistry::configure(const ResourceResolver& resolver, const ModelRegis
             const auto id = static_cast<ModelId>(i);
             statuses_[i].id = id;
             statuses_[i].model_id = model_descriptor(id).name;
+            if (model_descriptor(id).resident_builtin) {
+                continue;
+            }
             statuses_[i].requested = parse_model_precision(cfg_.precision_prefs[i]);
             statuses_[i].load_attempted = false;
         }
+        init_resident_slots_locked();
     }
     if (telemetry_observer_) {
         telemetry_observer_->set_enabled(telem_enabled);
+    }
+}
+
+void ModelRegistry::init_resident_slots_locked() noexcept {
+    // 纯 C++ 静态常驻模型（hud_icon_tiny）启动/配置时即完成一次性无堆反量化预热并锁定为常驻就绪态。
+    HudIconTinyClassifier::warmup();
+    const std::size_t idx = model_id_index(ModelId::HudIconTiny);
+    auto& st = statuses_[idx];
+    st.id = ModelId::HudIconTiny;
+    st.model_id = model_descriptor(ModelId::HudIconTiny).name;
+    st.requested = ModelPrecision::Int8;
+    st.resolved = ModelPrecision::Int8;
+    st.active_ep = ActiveExecutionProvider::BuiltinTiny;
+    st.filename = "builtin_hud_icon_tiny";
+    st.rel_path = "builtin://hud_icon_tiny";
+    st.intra_threads = 1;
+    st.ready = HudIconTinyClassifier::is_ready();
+    st.used_mobile_exp = false;
+    st.attempted_mobile_exp = false;
+    st.fell_back = false;
+    st.fallback_reason.clear();
+    st.load_error.clear();
+    st.load_attempted = true;
+    if (st.load_count == 0u) {
+        st.load_count = 1u;
     }
 }
 
@@ -238,6 +270,7 @@ void ModelRegistry::reset_model_slot(ModelId id) noexcept {
     case ModelId::ChopTileSeg: if (slots_.chop_tile_seg) slots_.chop_tile_seg->reset(); break;
     case ModelId::ChopViewgenSeg: if (slots_.chop_viewgen_seg) slots_.chop_viewgen_seg->reset(); break;
     case ModelId::BackpackItem: if (slots_.backpack_item) slots_.backpack_item->reset(); break;
+    case ModelId::HudIconTiny: break;
     }
 }
 
@@ -265,6 +298,7 @@ bool ModelRegistry::is_model_ready_slot(ModelId id) const noexcept {
     case ModelId::ChopTileSeg: return slots_.chop_tile_seg && slots_.chop_tile_seg->ready();
     case ModelId::ChopViewgenSeg: return slots_.chop_viewgen_seg && slots_.chop_viewgen_seg->ready();
     case ModelId::BackpackItem: return slots_.backpack_item && slots_.backpack_item->ready();
+    case ModelId::HudIconTiny: return HudIconTinyClassifier::is_ready();
     }
     return false;
 }
@@ -281,6 +315,7 @@ int ModelRegistry::model_threads_slot(ModelId id) const noexcept {
     case ModelId::ChopTileSeg: return slots_.chop_tile_seg ? slots_.chop_tile_seg->intra_threads() : 0;
     case ModelId::ChopViewgenSeg: return slots_.chop_viewgen_seg ? slots_.chop_viewgen_seg->intra_threads() : 0;
     case ModelId::BackpackItem: return slots_.backpack_item ? slots_.backpack_item->intra_threads() : 0;
+    case ModelId::HudIconTiny: return 1;
     }
     return 0;
 }
@@ -326,6 +361,9 @@ bool ModelRegistry::load_model_path_unlocked(ModelId id,
     case ModelId::BackpackItem:
         if (!slots_.backpack_item) return false;
         return finish(slots_.backpack_item->load_onnx(path, threads, err_out, ep), slots_.backpack_item->active_ep());
+    case ModelId::HudIconTiny:
+        HudIconTinyClassifier::warmup();
+        return finish(HudIconTinyClassifier::is_ready(), ActiveExecutionProvider::BuiltinTiny);
     }
     return false;
 }
@@ -341,6 +379,15 @@ Result<void> ModelRegistry::ensure_loaded(ModelId id,
     // 仅持本模型加载锁，绝不持全局 mutex_ 执行 ORT 会话创建或文件 I/O。
     std::lock_guard<std::mutex> slot_lock(load_mutexes_[idx]);
     const double effective_now_s = resolve_now_s(now_s);
+
+    // 静态常驻纯 C++ 内置模型（hud_icon_tiny）零盘依赖、恒就绪，直接命中常驻复用途径。
+    if (desc.resident_builtin) {
+        std::unique_lock<std::mutex> meta_lock(mutex_);
+        init_resident_slots_locked();
+        statuses_[idx].last_used_s = effective_now_s;
+        ++statuses_[idx].reuse_count;
+        return Result<void>::success();
+    }
 
     ModelRegistryConfig cfg_snap{};
     ResourceResolver resolver_copy{};

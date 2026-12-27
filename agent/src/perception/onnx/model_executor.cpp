@@ -15,16 +15,17 @@ namespace petit::perception::onnx {
 namespace {
 
 constexpr std::array<ModelDescriptor, kActiveModelCount> kModelDescriptors = {{
-    {ModelId::ReticleCls, "reticle_cls", "coastal", "", "reticle_cls", false, 4, "input", "logits"},
-    {ModelId::CoastalSeg, "coastal_seg", "coastal", "", "coastal_seg", false, 3, "images", "logits"},
-    {ModelId::FishDet, "fish_det", "detect/fishing", "fishing", "fish_det", false, 0, "images", "output0"},
-    {ModelId::InlandSeg, "inland_seg_v7", "inland", "", "inland_seg_v7", true, 4, "input", "logits"},
-    {ModelId::BeachSeg, "beach_seg", "coastal", "beachcombing", "beach_seg", false, 4, "images", "logits"},
-    {ModelId::BeachcombingDet, "beachcombing_det", "detect/beachcombing", "beachcombing", "beachcombing_det", false, 0, "images", "output0"},
-    {ModelId::BeachcombingDetCrop, "beachcombing_det_crop", "detect/beachcombing", "beachcombing", "beachcombing_det_crop", false, 0, "images", "output0"},
-    {ModelId::ChopTileSeg, "chop_tile_seg", "tree", "", "chop_tile_seg", true, 3, "input", "logits"},
-    {ModelId::ChopViewgenSeg, "chop_viewgen_seg", "tree", "", "chop_viewgen_seg", true, 5, "input", "logits"},
-    {ModelId::BackpackItem, "backpack_item", "mobile_exp", "", "backpack_item", false, 0, "input", "emb"},
+    {ModelId::ReticleCls, "reticle_cls", "coastal", "", "reticle_cls", false, 4, "input", "logits", false},
+    {ModelId::CoastalSeg, "coastal_seg", "coastal", "", "coastal_seg", false, 3, "images", "logits", false},
+    {ModelId::FishDet, "fish_det", "detect/fishing", "fishing", "fish_det", false, 0, "images", "output0", false},
+    {ModelId::InlandSeg, "inland_seg_v7", "inland", "", "inland_seg_v7", true, 4, "input", "logits", false},
+    {ModelId::BeachSeg, "beach_seg", "coastal", "beachcombing", "beach_seg", false, 4, "images", "logits", false},
+    {ModelId::BeachcombingDet, "beachcombing_det", "detect/beachcombing", "beachcombing", "beachcombing_det", false, 0, "images", "output0", false},
+    {ModelId::BeachcombingDetCrop, "beachcombing_det_crop", "detect/beachcombing", "beachcombing", "beachcombing_det_crop", false, 0, "images", "output0", false},
+    {ModelId::ChopTileSeg, "chop_tile_seg", "tree", "", "chop_tile_seg", true, 3, "input", "logits", false},
+    {ModelId::ChopViewgenSeg, "chop_viewgen_seg", "tree", "", "chop_viewgen_seg", true, 5, "input", "logits", false},
+    {ModelId::BackpackItem, "backpack_item", "mobile_exp", "", "backpack_item", false, 0, "input", "emb", false},
+    {ModelId::HudIconTiny, "hud_icon_tiny", "hud", "", "hud_icon_tiny", false, 25, "input", "logits", true},
 }};
 
 thread_local FramePerception* tls_active_frame_perception = nullptr;
@@ -292,6 +293,8 @@ ModelRegistryConfig ModelRegistryConfig::from_env(int real_cores_override) noexc
         read_env_str_or_default("PETIT_MODEL_PRECISION_CHOP_VIEWGEN_SEG", "auto");
     cfg.precision_prefs[model_id_index(ModelId::BackpackItem)] =
         read_env_str_or_default("PETIT_MODEL_PRECISION_BACKPACK_ITEM", "auto");
+    // 纯 C++ 常驻内嵌 INT8 分类器不读取磁盘精度环境变量，固定为 int8。
+    cfg.precision_prefs[model_id_index(ModelId::HudIconTiny)] = "int8";
     return cfg;
 }
 
@@ -326,6 +329,9 @@ int default_intra_threads_for_model(ModelId id, int budget) noexcept {
     case ModelId::BackpackItem:
         // 实测 MobileNetV4-Conv-Small 96x96 在 4T 下延迟最优（NCNN FP16/ORT INT8 均 <1.4ms），封顶 4T 防高核过订阅。
         return std::min(4, safe_budget);
+    case ModelId::HudIconTiny:
+        // 32x32 纯 C++ SIMD 静态常驻分类器单线程 ~0.31ms，零线程池需求。
+        return 1;
     default:
         return safe_budget;
     }
@@ -411,6 +417,10 @@ void ModelRegistry::touch(ModelId id, double now_s) noexcept {
 }
 
 bool ModelRegistry::release(ModelId id) noexcept {
+    // 静态常驻纯 C++ 内置模型（如 hud_icon_tiny）零 ORT 会话、零堆内存占用，禁止卸载。
+    if (model_descriptor(id).resident_builtin) {
+        return false;
+    }
     const std::size_t idx = model_id_index(id);
     std::lock_guard<std::mutex> slot_lock(load_mutexes_[idx]);
     const bool was_ready = is_model_ready_slot(id);
@@ -439,6 +449,9 @@ std::size_t ModelRegistry::release_idle(double now_s, double idle_ttl_s) noexcep
     std::string evicted_names;
     for (std::size_t i = 0; i < kActiveModelCount; ++i) {
         const ModelId id = static_cast<ModelId>(i);
+        if (model_descriptor(id).resident_builtin) {
+            continue;
+        }
         std::lock_guard<std::mutex> slot_lock(load_mutexes_[i]);
         if (!is_model_ready_slot(id)) {
             continue;
@@ -476,6 +489,9 @@ std::size_t ModelRegistry::release_except(std::span<const ModelId> keep) noexcep
     std::string evicted_names;
     for (std::size_t i = 0; i < kActiveModelCount; ++i) {
         const ModelId id = static_cast<ModelId>(i);
+        if (model_descriptor(id).resident_builtin) {
+            continue;
+        }
         if (std::find(keep.begin(), keep.end(), id) != keep.end()) {
             continue;
         }
@@ -573,7 +589,26 @@ std::size_t ModelRegistry::loaded_count() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     std::size_t count = 0u;
     for (std::size_t i = 0; i < kActiveModelCount; ++i) {
-        if (statuses_[i].ready || is_model_ready_slot(static_cast<ModelId>(i))) {
+        const auto id = static_cast<ModelId>(i);
+        if (model_descriptor(id).resident_builtin) {
+            continue;
+        }
+        if (statuses_[i].ready || is_model_ready_slot(id)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::size_t ModelRegistry::resident_count() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::size_t count = 0u;
+    for (std::size_t i = 0; i < kActiveModelCount; ++i) {
+        const auto id = static_cast<ModelId>(i);
+        if (!model_descriptor(id).resident_builtin) {
+            continue;
+        }
+        if (statuses_[i].ready || is_model_ready_slot(id)) {
             ++count;
         }
     }

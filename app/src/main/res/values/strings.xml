@@ -2509,6 +2509,7 @@
     <string name="settings_ai_model_chop_tile_seg">砍树点分割（chop_tile_seg）</string>
     <string name="settings_ai_model_chop_viewgen_seg">低视角砍树分割（chop_viewgen_seg）</string>
     <string name="settings_ai_model_backpack_item">背包与花卉物品识别（backpack_item）</string>
+    <string name="settings_ai_model_hud_icon_tiny">HUD 与全工具图标识别（hud_icon_tiny）</string>
     <string name="settings_ai_model_ocr_managed">文字识别（OCR）引擎由运行框架托管，如需替换模型可通过 overrides/model/ocr/ 覆写</string>
     <string name="settings_ai_precision_single_variant">当前精度：%1$s（资源包仅含此版本）</string>
     <string name="settings_ai_precision_absent">未安装模型（将自动退回纯视觉算法）</string>
@@ -2532,6 +2533,9 @@
     <string name="settings_ai_builtin_native_badge">内置 · 纯 C++</string>
     <string name="settings_ai_builtin_native_detail">内嵌纯 C++ 极速分类器，无需磁盘 ONNX 权重，自动启用</string>
     <string name="settings_ai_builtin_native_short">纯 C++ 内嵌</string>
+    <string name="settings_ai_builtin_resident_badge">常驻 · 纯 C++</string>
+    <string name="settings_ai_builtin_resident_detail">常驻生效：内嵌纯 C++ 25 类极速分类器（INT8），无需磁盘 ONNX 权重，全局常驻不卸载</string>
+    <string name="settings_ai_builtin_resident_short">常驻生效 · 纯 C++</string>
     <string name="settings_ai_mobile_exp_runtime_ncnn">NCNN</string>
     <string name="settings_ai_mobile_exp_runtime_ort_int8">ORT INT8</string>
     <string name="settings_ai_mobile_exp_runtime_ort_fp32">ORT FP32</string>
@@ -2553,7 +2557,7 @@
     <string name="settings_ai_precision_column_precision">精度</string>
     <string name="settings_ai_precision_absent_short">自动退回纯视觉</string>
     <string name="settings_ai_precision_fixed_short">仅含 %1$s</string>
-    <string name="search_keywords_ai_inference">本地 视觉 推理 后端 加速 XNNPACK KleidiAI EP 核数 线程 CPU 中核 亲和性 affinity 上限 模型 精度 FP32 FP16 INT8 量化 ONNX NCNN 极速模型 mobile_exp coastal_seg coastal_unified_seg fish_det fish_det_mobile reticle_cls inland_seg inland_seg_lite beach_seg beachcombing_det beachcombing_det_crop backpack_item 背包 物品 花卉 内陆 白线 耕土 沙滩 赶海</string>
+    <string name="search_keywords_ai_inference">本地 视觉 推理 后端 加速 XNNPACK KleidiAI EP 核数 线程 CPU 中核 亲和性 affinity 上限 模型 精度 FP32 FP16 INT8 量化 ONNX NCNN 极速模型 mobile_exp coastal_seg coastal_unified_seg fish_det fish_det_mobile reticle_cls inland_seg inland_seg_lite beach_seg beachcombing_det beachcombing_det_crop backpack_item hud_icon_tiny HUD 图标 工具 按钮 常驻 背包 物品 花卉 内陆 白线 耕土 沙滩 赶海</string>
 
     <!-- 本机配置四档检测与启动前风险提醒 -->
     <string name="settings_device_config_check_title">检查本机配置</string>

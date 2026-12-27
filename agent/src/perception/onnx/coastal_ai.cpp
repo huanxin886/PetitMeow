@@ -282,7 +282,8 @@ std::string CoastalAiLoadReport::format_diag_summary() const {
            " beachcombing_det_crop=" + format_model_status_tag(beachcombing_det_crop) +
            " chop_tile_seg=" + format_model_status_tag(chop_tile_seg) +
            " chop_viewgen_seg=" + format_model_status_tag(chop_viewgen_seg) +
-           " backpack_item=" + format_model_status_tag(backpack_item);
+           " backpack_item=" + format_model_status_tag(backpack_item) +
+           " hud_icon_tiny=" + format_model_status_tag(hud_icon_tiny);
 }
 
 CoastalAiBundle::CoastalAiBundle() {
@@ -290,6 +291,7 @@ CoastalAiBundle::CoastalAiBundle() {
         &reticle, &segmenter, &fish, &inland_seg, &beach_seg, &beach_det, &beach_crop_det,
         &chop_tile, &chop_viewgen, &backpack_item_ai};
     registry_ = std::make_unique<ModelRegistry>(bound);
+    sync_load_report_from_registry();
 }
 
 CoastalAiBundle::~CoastalAiBundle() = default;
@@ -309,6 +311,7 @@ void CoastalAiBundle::sync_load_report_from_registry() const {
     next.chop_tile_seg = to_legacy_status(registry_->status(ModelId::ChopTileSeg));
     next.chop_viewgen_seg = to_legacy_status(registry_->status(ModelId::ChopViewgenSeg));
     next.backpack_item = to_legacy_status(registry_->status(ModelId::BackpackItem));
+    next.hud_icon_tiny = to_legacy_status(registry_->status(ModelId::HudIconTiny));
     std::lock_guard<std::mutex> lock(report_mu_);
     load_report_ = std::move(next);
 }

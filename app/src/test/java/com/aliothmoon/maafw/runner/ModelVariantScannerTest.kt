@@ -32,7 +32,7 @@ class ModelVariantScannerTest {
         writeModel(File(piRoot, "resource/model/tree/chop_viewgen_seg.onnx"))
 
         val scanned = ModelVariantScanner.scanAll(piRoot).associateBy { it.spec.modelId }
-        assertEquals(10, scanned.size)
+        assertEquals(11, scanned.size)
         for (id in listOf(
             AiModelIds.COASTAL_SEG,
             AiModelIds.FISH_DET,
@@ -50,9 +50,17 @@ class ModelVariantScannerTest {
         }
         val reticle = scanned.getValue(AiModelIds.RETICLE_CLS)
         assertTrue("reticle_cls must be built-in pure C++", reticle.spec.builtInNative)
+        assertFalse("reticle_cls is not marked as globally resident", reticle.spec.resident)
         assertTrue("reticle_cls must stay installed with zero on-disk onnx files", reticle.isInstalled)
         assertFalse("reticle_cls must not expose precision switch", reticle.isSwitchable)
         assertTrue(reticle.availablePrecisions.isEmpty())
+
+        val hudIcon = scanned.getValue(AiModelIds.HUD_ICON_TINY)
+        assertTrue("hud_icon_tiny must be built-in pure C++", hudIcon.spec.builtInNative)
+        assertTrue("hud_icon_tiny must be marked resident", hudIcon.spec.resident)
+        assertTrue("hud_icon_tiny must stay installed with zero on-disk onnx files", hudIcon.isInstalled)
+        assertFalse("hud_icon_tiny must not expose precision switch", hudIcon.isSwitchable)
+        assertTrue(hudIcon.availablePrecisions.isEmpty())
 
         val backpack = scanned.getValue(AiModelIds.BACKPACK_ITEM)
         assertTrue(backpack.spec.mobileExpOnly)
@@ -79,7 +87,7 @@ class ModelVariantScannerTest {
         }
 
         val scanned = ModelVariantScanner.scanAll(piRoot)
-        assertEquals(10, scanned.size)
+        assertEquals(11, scanned.size)
         val classic = scanned.filter { !it.spec.mobileExpOnly && !it.spec.builtInNative }
         assertEquals(8, classic.size)
         for (item in classic) {
@@ -93,6 +101,11 @@ class ModelVariantScannerTest {
         assertTrue(reticle.spec.builtInNative)
         assertTrue(reticle.isInstalled)
         assertFalse(reticle.isSwitchable)
+        val hudIcon = scanned.first { it.spec.modelId == AiModelIds.HUD_ICON_TINY }
+        assertTrue(hudIcon.spec.builtInNative)
+        assertTrue(hudIcon.spec.resident)
+        assertTrue(hudIcon.isInstalled)
+        assertFalse(hudIcon.isSwitchable)
 
         // 同时验证兼容旧 beachcombing 目录扫描
         val legacyRoot = temp.newFolder("pi_legacy_beachcombing")
@@ -182,12 +195,12 @@ class ModelVariantScannerTest {
     }
 
     @Test
-    fun `repository bundled resource pack discovers all 10 models including mobile_exp and backpack_item`() {
+    fun `repository bundled resource pack discovers all 11 models including mobile_exp, backpack_item, and resident hud_icon_tiny`() {
         val repoResourceDir = listOf(File("../resource"), File("resource"))
             .firstOrNull { File(it, "resource/model").isDirectory }
             ?: return
         val scanned = ModelVariantScanner.scanAll(repoResourceDir)
-        assertEquals(10, scanned.size)
+        assertEquals(11, scanned.size)
         val byId = scanned.associateBy { it.spec.modelId }
         for (item in scanned.filter { !it.spec.mobileExpOnly && !it.spec.builtInNative }) {
             assertTrue("${item.spec.modelId} should be installed in repo resource", item.isInstalled)
@@ -202,6 +215,11 @@ class ModelVariantScannerTest {
         assertTrue(reticle.spec.builtInNative)
         assertTrue(reticle.isInstalled)
         assertFalse(reticle.isSwitchable)
+        val hudIcon = byId.getValue(AiModelIds.HUD_ICON_TINY)
+        assertTrue(hudIcon.spec.builtInNative)
+        assertTrue(hudIcon.spec.resident)
+        assertTrue(hudIcon.isInstalled)
+        assertFalse(hudIcon.isSwitchable)
         for (id in listOf(
             AiModelIds.COASTAL_SEG,
             AiModelIds.FISH_DET,
@@ -238,7 +256,7 @@ class ModelVariantScannerTest {
         }
 
         val scanned = ModelVariantScanner.scanAll(piRoot)
-        assertEquals(10, scanned.size)
+        assertEquals(11, scanned.size)
         for (item in scanned.filter { !it.spec.mobileExpOnly && !it.spec.builtInNative }) {
             assertTrue("${item.spec.modelId} should be installed", item.isInstalled)
             assertFalse("${item.spec.modelId} must not expose switch with single int8 precision", item.isSwitchable)
@@ -257,6 +275,7 @@ class ModelVariantScannerTest {
         val envAuto = ModelVariantScanner.resolveEffectiveEnvMap(piRoot, emptyMap())
         assertEquals(8, envAuto.size)
         assertFalse("Built-in reticle_cls must stay out of env precision map", AiModelIds.RETICLE_CLS in envAuto)
+        assertFalse("Resident hud_icon_tiny must stay out of env precision map", AiModelIds.HUD_ICON_TINY in envAuto)
         assertTrue(envAuto.values.all { it == "int8" })
 
         // 用户按需导入高精度 FP32 扩展包至 overrides/model/ 后：变为可切换，AUTO 默认仍优先 INT8，显式 FP32 则生效 FP32

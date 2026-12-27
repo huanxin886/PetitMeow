@@ -82,6 +82,7 @@ data class ModelPrecisionItemUiState(
     val activeVersionTag: String? = null,
     val versionFellBack: Boolean = false,
     val builtInNative: Boolean = false,
+    val resident: Boolean = false,
     val mobileExpOnly: Boolean = false,
     val mobileExpStem: String? = null,
     val mobileExpAvailable: Boolean = false,

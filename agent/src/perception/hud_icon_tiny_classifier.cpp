@@ -335,6 +335,10 @@ std::size_t HudIconTinyClassifier::static_weight_bytes() noexcept {
     return kHudStaticWeightBytes;
 }
 
+void HudIconTinyClassifier::warmup() noexcept {
+    (void)get_unpacked_weights();
+}
+
 std::string_view HudIconTinyClassifier::class_name(HudIconClass cls) noexcept {
     static constexpr std::array<std::string_view, kNumClasses> kNames = {
         "bg_empty",

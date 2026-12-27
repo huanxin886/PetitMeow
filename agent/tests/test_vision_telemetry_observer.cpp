@@ -141,6 +141,7 @@ PETIT_TEST(VisionTelemetryMapsAllNineModelsToCategoriesAndStructuredTags) {
         {ModelId::ChopTileSeg, "woodcut", "model:chop_tile_seg|reason:hard", "model:chop_tile_seg|reason:uniform"},
         {ModelId::ChopViewgenSeg, "woodcut", "model:chop_viewgen_seg|reason:hard", "model:chop_viewgen_seg|reason:uniform"},
         {ModelId::BackpackItem, "backpack", "model:backpack_item|reason:hard", "model:backpack_item|reason:uniform"},
+        {ModelId::HudIconTiny, "hud", "model:hud_icon_tiny|reason:hard", "model:hud_icon_tiny|reason:uniform"},
     }};
 
     for (const auto& item : kExpected) {

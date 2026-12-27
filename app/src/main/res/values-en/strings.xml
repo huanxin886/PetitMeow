@@ -2523,6 +2523,7 @@
     <string name="settings_ai_model_chop_tile_seg">Chop Tile Segmentation (chop_tile_seg)</string>
     <string name="settings_ai_model_chop_viewgen_seg">Low-Angle Chop Segmentation (chop_viewgen_seg)</string>
     <string name="settings_ai_model_backpack_item">Backpack &amp; Flower Item Recognition (backpack_item)</string>
+    <string name="settings_ai_model_hud_icon_tiny">HUD &amp; All-Tool Icon Classifier (hud_icon_tiny)</string>
     <string name="settings_ai_model_ocr_managed">Text recognition (OCR) is managed by the runtime framework; custom weights can be placed in overrides/model/ocr/</string>
     <string name="settings_ai_precision_single_variant">Current precision: %1$s (only variant in pack)</string>
     <string name="settings_ai_precision_absent">Model not installed (falls back to classical vision)</string>
@@ -2546,6 +2547,9 @@
     <string name="settings_ai_builtin_native_badge">Built-in · Pure C++</string>
     <string name="settings_ai_builtin_native_detail">Embedded pure C++ classifier; no on-disk ONNX weights required, always active</string>
     <string name="settings_ai_builtin_native_short">Built-in C++</string>
+    <string name="settings_ai_builtin_resident_badge">Resident · Pure C++</string>
+    <string name="settings_ai_builtin_resident_detail">Always resident: embedded pure C++ 25-class INT8 classifier; zero on-disk ONNX weights, never evicted</string>
+    <string name="settings_ai_builtin_resident_short">Resident · Pure C++</string>
     <string name="settings_ai_mobile_exp_runtime_ncnn">NCNN</string>
     <string name="settings_ai_mobile_exp_runtime_ort_int8">ORT INT8</string>
     <string name="settings_ai_mobile_exp_runtime_ort_fp32">ORT FP32</string>
@@ -2567,7 +2571,7 @@
     <string name="settings_ai_precision_column_precision">Precision</string>
     <string name="settings_ai_precision_absent_short">Classical CV fallback</string>
     <string name="settings_ai_precision_fixed_short">%1$s only</string>
-    <string name="search_keywords_ai_inference">local vision inference backend ep xnnpack kleidiai acceleration threads cores cpu mid-core affinity cap model precision fp32 fp16 int8 quantized onnx ncnn mobile_exp fast models coastal_seg coastal_unified_seg fish_det fish_det_mobile reticle_cls inland_seg inland_seg_lite beach_seg beachcombing_det beachcombing_det_crop backpack_item backpack item flower inland white-line tilled soil beach beachcombing</string>
+    <string name="search_keywords_ai_inference">local vision inference backend ep xnnpack kleidiai acceleration threads cores cpu mid-core affinity cap model precision fp32 fp16 int8 quantized onnx ncnn mobile_exp fast models coastal_seg coastal_unified_seg fish_det fish_det_mobile reticle_cls inland_seg inland_seg_lite beach_seg beachcombing_det beachcombing_det_crop backpack_item hud_icon_tiny hud icon tool button resident backpack item flower inland white-line tilled soil beach beachcombing</string>
 
     <!-- Four-tier device configuration check & pre-start warning -->
     <string name="settings_device_config_check_title">Check Device Config</string>

@@ -91,6 +91,7 @@ const char* vision_telemetry_category(ModelId id) noexcept {
     case ModelId::ChopTileSeg: return "woodcut";
     case ModelId::ChopViewgenSeg: return "woodcut";
     case ModelId::BackpackItem: return "backpack";
+    case ModelId::HudIconTiny: return "hud";
     }
     return "stuck";
 }

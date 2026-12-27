@@ -18,7 +18,7 @@
 
 namespace petit {
 
-// ---- 4. 模型精度变体解析与 CoastalAiBundle（底层统一委托 ModelRegistry 管理 10 模型） ----
+// ---- 4. 模型精度变体解析与 CoastalAiBundle（底层统一委托 ModelRegistry 管理 11 模型） ----
 
 struct ResolvedModelVariant {
     std::filesystem::path path;
@@ -98,6 +98,7 @@ struct CoastalAiLoadReport {
     CoastalAiModelLoadStatus chop_tile_seg{};
     CoastalAiModelLoadStatus chop_viewgen_seg{};
     CoastalAiModelLoadStatus backpack_item{};
+    CoastalAiModelLoadStatus hud_icon_tiny{};
 
     std::string format_diag_summary() const;
 };

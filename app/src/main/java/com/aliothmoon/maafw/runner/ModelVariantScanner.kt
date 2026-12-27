@@ -37,6 +37,7 @@ object AiModelIds {
     const val CHOP_TILE_SEG = "chop_tile_seg"
     const val CHOP_VIEWGEN_SEG = "chop_viewgen_seg"
     const val BACKPACK_ITEM = "backpack_item"
+    const val HUD_ICON_TINY = "hud_icon_tiny"
 }
 
 /** 手机极速模型（`mobile_exp/`）在不同执行后端下的实际生效运行时。 */
@@ -89,7 +90,8 @@ data class ScannedMobileExpVariant(
 /**
  * 单个受管模型的目录、主干名与环境变量契约。
  * - [legacyRelativeDirs] 用于兼容历史 `overrides/model/fishing/` 目录。
- * - [builtInNative] 标记已完全内嵌至 C++ 二进制的模型（如 `reticle_cls`），零磁盘 `.onnx` 依赖，恒就绪且不可切换精度。
+ * - [builtInNative] 标记已完全内嵌至 C++ 二进制的模型（如 `reticle_cls`、`hud_icon_tiny`），零磁盘 `.onnx` 依赖，恒就绪且不可切换精度。
+ * - [resident] 标记全局常驻且永不卸载的模型（如纯 C++ 25 类 HUD 与全工具图标分类器 `hud_icon_tiny`）。
  * - [mobileExpOnly] 标记仅存在于 `mobile_exp/` 的专属模型（如 `backpack_item`），不暴露经典精度开关。
  * - [mobileExpSupersededByModelId] 标记开启极速模型且对应合并模型就绪时会被一并接管的槽位（如 `beach_seg` -> `coastal_seg`）。
  */
@@ -103,6 +105,7 @@ data class ManagedModelSpec(
     val defaultVersionTag: String? = null,
     val fallbackStems: List<Pair<String, String>> = emptyList(),
     val builtInNative: Boolean = false,
+    val resident: Boolean = false,
     val mobileExpOnly: Boolean = false,
     val mobileExpStem: String? = null,
     val mobileExpRequiredFiles: List<String> = emptyList(),
@@ -236,6 +239,14 @@ object ModelVariantScanner {
             mobileExpOnly = true,
             mobileExpStem = "backpack_item",
             mobileExpRequiredFiles = listOf("backpack_item_bank.bin"),
+        ),
+        ManagedModelSpec(
+            modelId = AiModelIds.HUD_ICON_TINY,
+            relativeDir = "hud",
+            stem = "hud_icon_tiny",
+            envKey = "",
+            builtInNative = true,
+            resident = true,
         ),
     )
 

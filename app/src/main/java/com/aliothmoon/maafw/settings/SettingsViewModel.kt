@@ -256,6 +256,7 @@ class SettingsViewModel(
                 activeVersionTag = variant?.activeVersionTag,
                 versionFellBack = variant?.versionFellBack == true,
                 builtInNative = spec.builtInNative,
+                resident = spec.resident,
                 mobileExpOnly = spec.mobileExpOnly,
                 mobileExpStem = mobileExpSource?.stem ?: spec.mobileExpStem,
                 mobileExpAvailable = mobileExpAvailable,

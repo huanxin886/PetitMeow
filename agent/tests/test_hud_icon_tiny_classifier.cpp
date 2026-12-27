@@ -1,4 +1,6 @@
 #include "petit/hud_icon_tiny_classifier.hpp"
+#include "petit/coastal_ai.hpp"
+#include "petit/perception/onnx/model_registry.hpp"
 
 #include <algorithm>
 #include <array>
@@ -75,7 +77,9 @@ int main() {
         }
     };
 
-    // 1. 静态权重体积与类别名表自检
+    // 1. 静态权重体积、常驻预热与类别名表自检
+    HudIconTinyClassifier::warmup();
+    check(HudIconTinyClassifier::is_ready(), "HudIconTinyClassifier::is_ready()");
     check(HudIconTinyClassifier::static_weight_bytes() == 81360u, "static_weight_bytes == 81360");
     check(HudIconTinyClassifier::class_name(HudIconClass::BgEmpty) == "bg_empty", "class_name(BgEmpty)");
     check(HudIconTinyClassifier::class_name(HudIconClass::RodReelWheel) == "rod_reel_wheel", "class_name(RodReelWheel)");
@@ -147,7 +151,47 @@ int main() {
         check(!idle_snap.is_active_cast_waiting() && idle_snap.is_idle_rod_equipped(), "idle rod with sprint visible");
     }
 
-    // 5. 微基准校验（单槽推理延迟报告）
+    // 5. ModelRegistry & CoastalAiBundle 常驻生命周期防驱逐校验
+    {
+        using namespace petit::perception::onnx;
+        ModelRegistry reg;
+        check(reg.is_loaded(ModelId::HudIconTiny), "resident hud_icon_tiny ready on construction");
+        check(reg.resident_count() == 1u, "resident_count == 1 on construction");
+        check(reg.loaded_count() == 0u, "dynamic loaded_count == 0 on construction");
+        check(parse_model_id("hud_icon_tiny") == std::optional<ModelId>(ModelId::HudIconTiny), "parse_model_id(hud_icon_tiny)");
+        check(default_intra_threads_for_model(ModelId::HudIconTiny, 8) == 1, "hud_icon_tiny intra_threads == 1");
+
+        ResourceResolver empty_res;
+        ModelRegistryConfig cfg{};
+        cfg.inference = InferenceConfig::from_cores(8, 4);
+        cfg.idle_ttl_s = 10.0;
+        reg.configure(empty_res, cfg);
+
+        const auto st0 = reg.status(ModelId::HudIconTiny);
+        check(st0.ready && st0.resolved == ModelPrecision::Int8 &&
+                  st0.active_ep == ActiveExecutionProvider::BuiltinTiny &&
+                  st0.filename == "builtin_hud_icon_tiny" && st0.intra_threads == 1,
+              "resident hud_icon_tiny status metadata after configure");
+        check(reg.ensure_loaded(ModelId::HudIconTiny, 10.0).ok(), "ensure_loaded(HudIconTiny) succeeds without disk files");
+        check(reg.status(ModelId::HudIconTiny).reuse_count >= 1u, "ensure_loaded increments reuse_count");
+
+        // 显式释放、空闲超时淘汰、切任务释放、全量释放均不得卸载常驻内置模型。
+        check(!reg.release(ModelId::HudIconTiny), "release(HudIconTiny) refuses eviction");
+        check(reg.release_idle(9999.0, 1.0) == 0u, "release_idle never evicts hud_icon_tiny");
+        check(reg.release_except({}) == 0u, "release_except never evicts hud_icon_tiny");
+        reg.release_all();
+        reg.prepare_for_action("PetitClaimMail", 10000.0);
+        check(reg.is_loaded(ModelId::HudIconTiny), "hud_icon_tiny stays resident across all eviction paths");
+        check(reg.resident_count() == 1u && reg.loaded_count() == 0u, "resident_count==1 & loaded_count==0 after evictions");
+        check(reg.status(ModelId::HudIconTiny).evict_count == 0u, "hud_icon_tiny evict_count remains 0");
+
+        CoastalAiBundle bundle;
+        const std::string diag_summary = bundle.load_report().format_diag_summary();
+        check(diag_summary.find("hud_icon_tiny=ready:builtin_hud_icon_tiny(int8,builtin_tiny,1T)") != std::string::npos,
+              "CoastalAiLoadReport summary contains resident hud_icon_tiny: " + diag_summary);
+    }
+
+    // 6. 微基准校验（单槽推理延迟报告）
     {
         const auto rgb = decode_hex(kParityVecs[1].rgb_hex);
         constexpr int kIters = 200;

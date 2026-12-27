@@ -144,6 +144,9 @@ public:
 
     [[nodiscard]] static std::size_t static_weight_bytes() noexcept;
     [[nodiscard]] static std::string_view class_name(HudIconClass cls) noexcept;
+    // 一次性预热静态只读反量化表（std::call_once，零堆分配），供 ModelRegistry 常驻初始化调用。
+    static void warmup() noexcept;
+    [[nodiscard]] static bool is_ready() noexcept { return true; }
 
     // 从已缩放到 32x32 的 RGB24 字节缓冲区直接执行 INT8 静态权重推理（供单测与数值对齐验证）。
     [[nodiscard]] static std::optional<HudIconPrediction> classify_rgb32(

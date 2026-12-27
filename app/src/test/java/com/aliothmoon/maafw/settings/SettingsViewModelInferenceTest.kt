@@ -126,7 +126,7 @@ class SettingsViewModelInferenceTest {
         assertEquals(4, inf.maxAllowedThreads)
         assertTrue(inf.supportsParallelDualModel)
 
-        assertEquals(10, inf.models.size)
+        assertEquals(11, inf.models.size)
         val fish = inf.models.first { it.modelId == AiModelIds.FISH_DET }
         assertTrue(fish.isInstalled)
         assertFalse("Single-precision model must not expose switch", fish.isSwitchable)
@@ -269,7 +269,7 @@ class SettingsViewModelInferenceTest {
         advanceUntilIdle()
 
         val initial = vm.uiState.value.inferenceSettings.models
-        assertEquals(10, initial.size)
+        assertEquals(11, initial.size)
         val classic = initial.filter { !it.mobileExpOnly && !it.builtInNative }
         assertEquals(8, classic.size)
         assertTrue(classic.all { it.isInstalled && it.isSwitchable && it.shouldDisplay })
@@ -277,12 +277,21 @@ class SettingsViewModelInferenceTest {
 
         val reticle = initial.first { it.modelId == AiModelIds.RETICLE_CLS }
         assertTrue(reticle.builtInNative)
+        assertFalse(reticle.resident)
         assertTrue("Built-in reticle_cls must be installed with zero disk files", reticle.isInstalled)
         assertFalse("Built-in reticle_cls must not be switchable", reticle.isSwitchable)
         assertTrue(reticle.shouldDisplay)
 
-        // Built-in reticle_cls rejects classic precision writes
+        val hudIcon = initial.first { it.modelId == AiModelIds.HUD_ICON_TINY }
+        assertTrue(hudIcon.builtInNative)
+        assertTrue(hudIcon.resident)
+        assertTrue("Resident hud_icon_tiny must be installed with zero disk files", hudIcon.isInstalled)
+        assertFalse("Resident hud_icon_tiny must not be switchable", hudIcon.isSwitchable)
+        assertTrue(hudIcon.shouldDisplay)
+
+        // Built-in reticle_cls & resident hud_icon_tiny reject classic precision writes
         vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.RETICLE_CLS, ModelPrecision.INT8))
+        vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.HUD_ICON_TINY, ModelPrecision.FP32))
 
         val diskClassicIds = listOf(
             AiModelIds.COASTAL_SEG,
@@ -312,6 +321,7 @@ class SettingsViewModelInferenceTest {
         val envMap = ModelVariantScanner.resolveEffectiveEnvMap(piRoot, snap)
         assertEquals(8, envMap.size)
         assertFalse(AiModelIds.RETICLE_CLS in envMap)
+        assertFalse(AiModelIds.HUD_ICON_TINY in envMap)
         assertTrue(envMap.values.all { it == "int8" })
 
         collectJob.cancel()
@@ -419,6 +429,14 @@ class SettingsViewModelInferenceTest {
         assertTrue(reticleOn.isInstalled)
         assertFalse(reticleOn.isSwitchable)
         assertEquals(MobileExpOverrideMode.NONE, reticleOn.mobileExpOverrideMode)
+
+        val hudIconOn = onById.getValue(AiModelIds.HUD_ICON_TINY)
+        assertTrue(hudIconOn.builtInNative)
+        assertTrue(hudIconOn.resident)
+        assertTrue(hudIconOn.isInstalled)
+        assertFalse(hudIconOn.isSwitchable)
+        assertTrue(hudIconOn.shouldDisplay)
+        assertEquals(MobileExpOverrideMode.NONE, hudIconOn.mobileExpOverrideMode)
 
         // 被极速接管的模型及 backpack_item 拒绝经典精度写入
         vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.COASTAL_SEG, ModelPrecision.FP32))
