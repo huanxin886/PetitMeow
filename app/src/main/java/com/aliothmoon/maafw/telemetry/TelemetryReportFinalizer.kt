@@ -5,12 +5,14 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.log.DeviceRuntimeMetricsSnapshot
 import com.aliothmoon.maafw.log.SecretRedaction
 import com.aliothmoon.maafw.runner.ExecutionResult
+import com.aliothmoon.maafw.runner.FpsStats
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunErrorCode
 import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
+import com.aliothmoon.maafw.runner.SlidingFpsTracker
 import com.aliothmoon.maafw.runner.StopOrigin
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.stats.FishingSessionRecord
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.util.Locale
 
@@ -66,6 +69,7 @@ internal class TelemetryReportFinalizer(
     private val knownPresetsProvider: () -> Set<String> = { emptySet() },
     private val deviceMetricsSampler: () -> DeviceRuntimeMetricsSnapshot? = { null },
     private val appLogDroppedProvider: () -> Long = { 0L },
+    private val observedFpsProvider: suspend (executionId: String) -> Double? = { null },
 ) {
     private data class RunBoundaryBaseline(
         val startMetrics: DeviceRuntimeMetricsSnapshot? = null,
@@ -114,6 +118,22 @@ internal class TelemetryReportFinalizer(
 
     fun isActiveRunLocked(executionId: String): Boolean =
         localRun?.runId == executionId
+
+    /** 当轮结束时常规 FPS 样本为空才按需触发一次锁外显示帧率兜底采样，避免多余 IPC 开销。 */
+    fun needsObservedFpsFallbackLocked(executionId: String): Boolean =
+        localRun?.runId == executionId && !metricsAccumulator.snapshot().fps.hasSamples
+
+    /** 在锁外按需切 IO 线程单次查询显示观测 FPS，非法或非正值返回 null，严禁吞掉取消异常。 */
+    suspend fun sampleObservedFpsSafe(executionId: String): Double? = try {
+        withContext(ioDispatcher) {
+            observedFpsProvider(executionId)
+        }?.takeIf { it.isFinite() && it > 0.0 && it <= SlidingFpsTracker.MAX_VALID_FPS }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Timber.w(t, "[telemetry] failed to sample observed display fps for %s", executionId)
+        null
+    }
 
     /** 在锁外按需单次采样设备运行态指标，异常降级为 null，严禁吞掉取消异常。 */
     fun sampleDeviceMetricsSafe(): DeviceRuntimeMetricsSnapshot? = try {
@@ -183,6 +203,7 @@ internal class TelemetryReportFinalizer(
         envelope: RunnerEventEnvelope,
         sampledStartMetrics: DeviceRuntimeMetricsSnapshot? = null,
         sampledEndMetrics: DeviceRuntimeMetricsSnapshot? = null,
+        sampledObservedFps: Double? = null,
     ): DiagnosticsOutcome {
         val event = envelope.event
         when (event) {
@@ -282,7 +303,7 @@ internal class TelemetryReportFinalizer(
                 val finalizedDangling = run.activeTask?.let { dangling ->
                     finalizeDanglingTaskLocked(run, dangling, event.result)
                 }
-                val report = snapshotLocalReportLocked(run, event.result, sampledEndMetrics)
+                val report = snapshotLocalReportLocked(run, event.result, sampledEndMetrics, sampledObservedFps)
                 localRun = null
                 return DiagnosticsOutcome(
                     reportToPersist = report,
@@ -771,8 +792,10 @@ internal class TelemetryReportFinalizer(
         run: LocalRunState,
         result: ExecutionResult,
         sampledEndMetrics: DeviceRuntimeMetricsSnapshot?,
+        sampledObservedFps: Double?,
     ): RunDiagnosticReport {
         val snap = metricsAccumulator.snapshot()
+        val effectiveFps = resolveEffectiveFps(snap.fps, sampledObservedFps)
         val baseline = runBaselines.remove(run.runId)
         val endAppLogDropped = readAppLogDroppedSafe()
         val appLogDroppedDelta = baseline?.let {
@@ -795,9 +818,9 @@ internal class TelemetryReportFinalizer(
             displayMode = run.displayMode,
             resolution = run.resolution,
             safeInsets = run.safeInsets,
-            fpsAvg = snap.fps.avg,
-            fpsP50 = snap.fps.p50,
-            fpsP95 = snap.fps.p95,
+            fpsAvg = effectiveFps.avg,
+            fpsP50 = effectiveFps.p50,
+            fpsP95 = effectiveFps.p95,
             tasks = run.completedTasks.toList(),
             recentLogs = run.recentLogs.toList(),
             stderrTail = run.stderrTail.toList(),
@@ -837,6 +860,26 @@ internal class TelemetryReportFinalizer(
             val oldestKey = finishedLocalReports.entries.firstOrNull()?.key ?: break
             finishedLocalReports.remove(oldestKey)
             persistedSnapshotRevisions.remove(oldestKey)
+        }
+    }
+
+    internal companion object {
+        /** 常规 FPS 样本非空时原样采用；否则当显示实测 `observedFps` 有效且为正时回落为单点统计。 */
+        internal fun resolveEffectiveFps(
+            primary: FpsStats,
+            fallbackObservedFps: Double?,
+        ): FpsStats {
+            if (primary.hasSamples) return primary
+            val observed = fallbackObservedFps
+                ?.takeIf { it.isFinite() && it > 0.0 && it <= SlidingFpsTracker.MAX_VALID_FPS }
+                ?: return primary
+            return FpsStats(
+                current = observed,
+                avg = observed,
+                p50 = observed,
+                p95 = observed,
+                sampleCount = 1,
+            )
         }
     }
 }

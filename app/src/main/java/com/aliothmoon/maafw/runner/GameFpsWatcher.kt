@@ -127,6 +127,7 @@ class GameFpsWatcher(
     private val journal: RunJournal,
     private val scope: CoroutineScope,
     private val warnLowFps: Boolean = true,
+    private val onRunFpsSample: (executionId: String, fps: Float) -> Unit = { _, _ -> },
 ) {
 
     private val _fps = MutableStateFlow<Float?>(null)
@@ -271,6 +272,9 @@ class GameFpsWatcher(
         currentCoroutineContext().ensureActive()
         _fps.value = value
         refreshFpsSourceIfNeeded(value)
+        if (value != null && value.isFinite() && value > 0f) {
+            onRunFpsSample(executionId, value)
+        }
         if (!warnLowFps) return
         advisor.onSample(value ?: 0f)?.let { advice ->
             val fps = advice.medianFps.roundToInt()

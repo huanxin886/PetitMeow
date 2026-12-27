@@ -246,12 +246,19 @@ val runnerModule = module {
     single<RunJournal> { get<RunLogRecorder>() }
 
     single {
-        // 《星布谷地》手机版当前锁 30 FPS：保留预览实时帧率显示，静音低于 30/50 FPS 的运行日志告警
+        // 《星布谷地》手机版当前锁 30 FPS：保留预览实时帧率显示，静音低于 30/50 FPS 的运行日志告警，
+        // 并将运行期实测帧率写入 LiveRunMetricsBus 供常规无 Agent FPS 样本的任务回落使用
         GameFpsWatcher(
             reader = RemoteGameFpsReader(get()),
             journal = get(),
             scope = get(named<AppCoroutineScope>()),
             warnLowFps = false,
+            onRunFpsSample = { executionId, fps ->
+                com.aliothmoon.maafw.runner.LiveRunMetricsBus.default.recordObservedFps(
+                    fps = fps.toDouble(),
+                    expectedRunId = executionId,
+                )
+            },
         )
     }
 

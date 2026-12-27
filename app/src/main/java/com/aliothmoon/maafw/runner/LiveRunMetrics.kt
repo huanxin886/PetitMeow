@@ -112,7 +112,7 @@ class SlidingFpsTracker(
 
     companion object {
         const val DEFAULT_WINDOW_SIZE = 120
-        private const val MAX_VALID_FPS = 240.0
+        internal const val MAX_VALID_FPS = 240.0
 
         /** Linear-interpolated percentile over a non-empty ascending sorted array. */
         internal fun percentileLinear(sorted: DoubleArray, p: Double): Double {
@@ -320,6 +320,8 @@ class LiveRunMetricsAccumulator(
 ) {
     private val lock = Any()
     private val fpsTracker = SlidingFpsTracker(windowSize)
+    /** 来自显示监控（`GameFpsWatcher`）的真实游戏帧率采样；仅在 Agent 未主动上报自身 FPS 时作为回落源。 */
+    private val observedFpsTracker = SlidingFpsTracker(windowSize)
     private val counters = LinkedHashMap<String, Double>()
     private val matchScores = LinkedHashMap<String, Double>()
     private val opTimingAggregator = OpTimingAggregator()
@@ -338,6 +340,7 @@ class LiveRunMetricsAccumulator(
     ) {
         synchronized(lock) {
             fpsTracker.reset()
+            observedFpsTracker.reset()
             counters.clear()
             matchScores.clear()
             opTimingAggregator.reset()
@@ -438,6 +441,28 @@ class LiveRunMetricsAccumulator(
             updatedAtMs = now,
         )
         _state.value = current
+    }
+
+    /**
+     * 记录来自显示监控的真实游戏观测帧率（正有限值且不超上限）；
+     * 当常规 Agent `@@PETIT:METRIC@@` FPS 样本为空时自动作为实时快照与运行报告的 FPS 统计源，
+     * 一旦 Agent 上报自身算法 FPS 则优先保留算法 FPS，不互相混染。
+     */
+    fun recordObservedFps(fps: Double, expectedRunId: String? = null) {
+        if (!fps.isFinite() || fps <= 0.0 || fps > SlidingFpsTracker.MAX_VALID_FPS) return
+        synchronized(lock) {
+            if (expectedRunId != null && current.runId != expectedRunId) return
+            observedFpsTracker.record(fps)
+            if (!fpsTracker.snapshot().hasSamples) {
+                val now = clock()
+                current = current.copy(
+                    fps = observedFpsTracker.snapshot(),
+                    startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
+                    updatedAtMs = now,
+                )
+                _state.value = current
+            }
+        }
     }
 
     /** Consumes a single stdout line; returns true if the line was a `@@PETIT:METRIC@@` line. */
@@ -645,6 +670,7 @@ class LiveRunMetricsAccumulator(
     fun reset() {
         synchronized(lock) {
             fpsTracker.reset()
+            observedFpsTracker.reset()
             counters.clear()
             matchScores.clear()
             opTimingAggregator.reset()

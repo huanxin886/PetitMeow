@@ -25,6 +25,7 @@ import com.aliothmoon.maafw.runner.toLogText
 import com.aliothmoon.maafw.settings.AppSettings
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
 import com.aliothmoon.maafw.update.UpdateChannel
+import io.mockk.every
 import io.mockk.mockk
 import io.sentry.Attachment
 import io.sentry.Breadcrumb
@@ -1273,4 +1274,164 @@ class RunDiagnosticsAndTelemetryTest {
         assertTrue(dropOnlySummary.contains("dropped_non_critical_logs=3"))
         assertFalse(dropOnlySummary.contains("secret_health_tok"))
     }
+
+    @Test
+    fun `report json falls back to observedFps when agent metrics emit no fps samples and preserves agent fps`() =
+        runTest {
+            val tempRoot = java.nio.file.Files.createTempDirectory("petit_telemetry_observed_fps_test").toFile()
+            try {
+                val eventsFlow = MutableSharedFlow<RunnerEventEnvelope>()
+                val projectFlow = MutableStateFlow<ProjectState>(sampleProject())
+                val settings = FakeAppSettingsGateway().apply {
+                    loaded.value = true
+                    telemetryEnabled.value = false
+                }
+                val metrics = LiveRunMetricsAccumulator(clock = { 20_000L })
+                val store = RunDiagnosticsStore(File(tempRoot, "debug/runs"))
+                var observedFpsCalls = 0
+
+                val controller = TelemetryController(
+                    projectState = projectFlow,
+                    settings = settings,
+                    runnerEvents = eventsFlow,
+                    scope = backgroundScope,
+                    secrets = { emptyList() },
+                    runtime = CapturingRuntime(),
+                    logSources = { emptyList() },
+                    crashDir = { File(tempRoot, "log/crash") },
+                    collectRunTags = { emptyMap() },
+                    buildProjectVersion = "0.3.0",
+                    clientAppVersion = "0.3.0",
+                    clientBuildType = "debug",
+                    attachScreenshotsFlow = MutableStateFlow(false),
+                    metricsAccumulator = metrics,
+                    diagnosticsStoreProvider = { store },
+                    clock = { 20_000L },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                    observedFpsProvider = {
+                        observedFpsCalls++
+                        30.47
+                    },
+                )
+                controller.setup()
+                advanceUntilIdle()
+
+                // 1) 无常规 Agent FPS 样本时，收口自动回落到显示实测 observedFps（不再输出 0.0）
+                eventsFlow.emit(RunnerEventEnvelope("run-observed-fallback", "Daily", RunnerEvent.Progress("PetitDaily", 0, 1)))
+                eventsFlow.emit(RunnerEventEnvelope("run-observed-fallback", "Daily", RunnerEvent.TaskFinished(0, success = true)))
+                eventsFlow.emit(
+                    RunnerEventEnvelope(
+                        "run-observed-fallback",
+                        "Daily",
+                        RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList())),
+                    ),
+                )
+                advanceUntilIdle()
+
+                val fallbackReport = store.loadReport("run-observed-fallback")
+                assertNotNull(fallbackReport)
+                assertEquals(1, observedFpsCalls)
+                assertEquals(30.47, fallbackReport!!.fpsAvg, 1e-6)
+                assertEquals(30.47, fallbackReport.fpsP50, 1e-6)
+                assertEquals(30.47, fallbackReport.fpsP95, 1e-6)
+
+                // 2) 当存在常规 Agent FPS 样本时，优先使用 Agent 样本且不触发多余 observedFps IPC
+                eventsFlow.emit(RunnerEventEnvelope("run-agent-fps", "Woodcut", RunnerEvent.Progress("PetitAutoWoodcutting", 0, 1)))
+                eventsFlow.emit(
+                    RunnerEventEnvelope(
+                        "run-agent-fps",
+                        "Woodcut",
+                        RunnerEvent.AgentOutput("""@@PETIT:METRIC@@ {"phase":"chop","fps":24.5}""", false),
+                    ),
+                )
+                eventsFlow.emit(RunnerEventEnvelope("run-agent-fps", "Woodcut", RunnerEvent.TaskFinished(0, success = true)))
+                eventsFlow.emit(
+                    RunnerEventEnvelope(
+                        "run-agent-fps",
+                        "Woodcut",
+                        RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList())),
+                    ),
+                )
+                advanceUntilIdle()
+
+                val agentReport = store.loadReport("run-agent-fps")
+                assertNotNull(agentReport)
+                assertEquals(1, observedFpsCalls)
+                assertEquals(24.5, agentReport!!.fpsAvg, 1e-6)
+            } finally {
+                tempRoot.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `LiveRunMetricsAccumulator records observed fps as fallback and prioritizes agent fps`() {
+        val acc = LiveRunMetricsAccumulator(clock = { 10_000L })
+        acc.beginRun("run-obs-1")
+
+        // 非法值与不匹配的 runId 被忽略
+        acc.recordObservedFps(0.0, expectedRunId = "run-obs-1")
+        acc.recordObservedFps(-5.0, expectedRunId = "run-obs-1")
+        acc.recordObservedFps(Double.NaN, expectedRunId = "run-obs-1")
+        acc.recordObservedFps(30.0, expectedRunId = "run-other")
+        assertFalse(acc.snapshot().fps.hasSamples)
+
+        // 记录来自显示监控的多拍真实观测 FPS
+        acc.recordObservedFps(29.0, expectedRunId = "run-obs-1")
+        acc.recordObservedFps(31.0, expectedRunId = "run-obs-1")
+        val observedSnap = acc.snapshot().fps
+        assertTrue(observedSnap.hasSamples)
+        assertEquals(2, observedSnap.sampleCount)
+        assertEquals(30.0, observedSnap.avg, 1e-6)
+        assertEquals(30.0, observedSnap.p50, 1e-6)
+
+        // 一旦 Agent 上报自身算法 FPS，立刻切换为纯净 Agent 样本，绝不被显示帧率混染
+        acc.onAgentStdoutLine("""@@PETIT:METRIC@@ {"phase":"reel","fps":14.0}""")
+        val agentSnap = acc.snapshot().fps
+        assertEquals(1, agentSnap.sampleCount)
+        assertEquals(14.0, agentSnap.avg, 1e-6)
+
+        // 后续继续收到显示帧率不会覆盖已有的 Agent 样本
+        acc.recordObservedFps(30.5, expectedRunId = "run-obs-1")
+        assertEquals(14.0, acc.snapshot().fps.avg, 1e-6)
+    }
+
+    @Test
+    fun `buildObservedFpsProvider prefers getGameFps and falls back to display diagnostics observedFps`() =
+        runTest {
+            val fakeService = com.aliothmoon.maafw.privileged.FakePrivilegedService().apply {
+                currentGameFps = 29.75f
+            }
+            val port = mockk<com.aliothmoon.maafw.privileged.PrivilegedServicePort>(relaxed = true)
+            every { port.serviceOrNull() } returns fakeService
+            val provider = TelemetryController.buildObservedFpsProvider(port)
+
+            // 1) getGameFps 为正时直接返回
+            assertEquals(29.75, provider("run-1")!!, 1e-4)
+
+            // 2) getGameFps 不可用（-1f）时回落解析 getDisplayDiagnosticsJson 的 observedFps
+            fakeService.currentGameFps = -1f
+            val diagSnapshot = com.aliothmoon.maafw.runner.DisplayDiagnosticsBuilder.build(
+                executionId = "run-2",
+                mode = "background",
+                requested = com.aliothmoon.maafw.runner.DisplayRequestedSpec(1280, 720, 320, "auto"),
+                displayGeneration = 1L,
+                display = null,
+                window = com.aliothmoon.maafw.runner.DisplayWindowInfo(
+                    displayId = 5,
+                    targetPackage = "com.miHoYo.Planet",
+                    targetVisible = true,
+                    bounds = listOf(0, 0, 1280, 720),
+                    source = "task_info",
+                    confidence = "high",
+                ),
+                capture = null,
+                controllerRaw = null,
+                cachedImage = null,
+                frameHealth = com.aliothmoon.maafw.runner.DisplayFrameHealthInfo(status = "OK"),
+                observedFps = 30.47,
+            )
+            fakeService.displayDiagnosticsJson =
+                com.aliothmoon.maafw.runner.DisplayDiagnosticsBuilder.encodeToJson(diagSnapshot)
+            assertEquals(30.47, provider("run-2")!!, 1e-4)
+        }
 }

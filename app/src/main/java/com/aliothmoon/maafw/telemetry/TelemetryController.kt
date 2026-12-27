@@ -15,6 +15,7 @@ import com.aliothmoon.maafw.log.SecretRedaction
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.runner.DisplayDiagnosticsBuilder
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
@@ -102,6 +103,7 @@ class TelemetryController internal constructor(
     private val uploadGate: OptimizeUploadGate = OptimizeUploadGate.ALLOW_ALL,
     private val deviceMetricsSampler: () -> DeviceRuntimeMetricsSnapshot? = { null },
     private val appLogDroppedProvider: () -> Long = { 0L },
+    private val observedFpsProvider: suspend (executionId: String) -> Double? = { null },
 ) {
     /** 保持与 Koin `RunnerModule` 既有接线一致的公开构造函数，支持注入共享 [HttpClientHelper] 与权威快照源 */
     constructor(
@@ -119,6 +121,7 @@ class TelemetryController internal constructor(
             DeviceRuntimeMetricsSampler.sample(context.applicationContext ?: context)
         },
         appLogDroppedProvider: () -> Long = { 0L },
+        observedFpsProvider: suspend (executionId: String) -> Double? = buildObservedFpsProvider(servicePort),
     ) : this(
         projectState = projectRepository.state,
         settings = settings,
@@ -159,6 +162,7 @@ class TelemetryController internal constructor(
         uploadGate = uploadGate,
         deviceMetricsSampler = deviceMetricsSampler,
         appLogDroppedProvider = appLogDroppedProvider,
+        observedFpsProvider = observedFpsProvider,
     )
 
     private val lock = Any()
@@ -240,6 +244,7 @@ class TelemetryController internal constructor(
         knownPresetsProvider = ::resolveKnownPresetNames,
         deviceMetricsSampler = deviceMetricsSampler,
         appLogDroppedProvider = appLogDroppedProvider,
+        observedFpsProvider = observedFpsProvider,
     )
 
     private val tracer = RunTracer(
@@ -342,13 +347,20 @@ class TelemetryController internal constructor(
                 } else {
                     null
                 }
-                val sampledEndMetrics = if (envelope.event is RunnerEvent.ExecutionFinished) {
-                    val isActive = synchronized(lock) {
-                        reportFinalizer.isActiveRunLocked(envelope.executionId)
+                val (sampledEndMetrics, sampledObservedFps) = if (envelope.event is RunnerEvent.ExecutionFinished) {
+                    val (isActive, needsFpsFallback) = synchronized(lock) {
+                        reportFinalizer.isActiveRunLocked(envelope.executionId) to
+                            reportFinalizer.needsObservedFpsFallbackLocked(envelope.executionId)
                     }
-                    if (isActive) reportFinalizer.sampleDeviceMetricsSafe() else null
+                    val endMetrics = if (isActive) reportFinalizer.sampleDeviceMetricsSafe() else null
+                    val observedFps = if (needsFpsFallback) {
+                        reportFinalizer.sampleObservedFpsSafe(envelope.executionId)
+                    } else {
+                        null
+                    }
+                    endMetrics to observedFps
                 } else {
-                    null
+                    null to null
                 }
                 var reportToPersist: RunDiagnosticReport? = null
                 var finalizedForTelemetry: List<FinalizedTaskSnapshot> = emptyList()
@@ -357,6 +369,7 @@ class TelemetryController internal constructor(
                         envelope = envelope,
                         sampledStartMetrics = sampledStartMetrics,
                         sampledEndMetrics = sampledEndMetrics,
+                        sampledObservedFps = sampledObservedFps,
                     )
                     reportToPersist = diag.reportToPersist
 
@@ -631,6 +644,27 @@ class TelemetryController internal constructor(
 
         fun appendLogLine(buffer: ArrayDeque<String>, line: String, limit: Int) {
             TelemetryStdoutRouter.appendLogLine(buffer, line, limit)
+        }
+
+        fun buildObservedFpsProvider(
+            servicePort: PrivilegedServicePort,
+        ): suspend (executionId: String) -> Double? = { executionId ->
+            val service = servicePort.serviceOrNull()
+            if (service == null) {
+                null
+            } else {
+                val liveFps = runCatching { service.getGameFps() }
+                    .getOrNull()
+                    ?.takeIf { it.isFinite() && it > 0f }
+                    ?.toDouble()
+                liveFps ?: runCatching { service.getDisplayDiagnosticsJson(executionId, null) }
+                    .getOrNull()
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { raw ->
+                        runCatching { DisplayDiagnosticsBuilder.decodeFromJson(raw).observedFps }.getOrNull()
+                    }
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+            }
         }
 
         fun buildRunTagsCollector(

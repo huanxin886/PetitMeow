@@ -3,9 +3,11 @@ package com.aliothmoon.maafw.runner
 import com.aliothmoon.maafw.i18n.UiText
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private const val EXECUTION_ID = "e1"
@@ -300,5 +302,46 @@ class GameFpsWatcherTest {
             assertNull(watcher.fps.value)
             assertEquals(GameFpsSourceKind.UNKNOWN, watcher.fpsSource.value)
             assertEquals(false, watcher.manualLowFpsHint.value)
+        }
+
+    @Test
+    fun `watcher forwards positive run fps samples to callback without leaking preview or zero samples`() =
+        runTest {
+            var currentFps: Float? = 30.5f
+            val received = mutableListOf<Pair<String, Float>>()
+            val reader = object : GameFpsReader {
+                override suspend fun readGameFps(): Float? = currentFps
+            }
+            val watcher = GameFpsWatcher(
+                reader = reader,
+                journal = DiscardingRunJournal,
+                scope = backgroundScope,
+                warnLowFps = false,
+                onRunFpsSample = { execId, fps -> received += execId to fps },
+            )
+
+            // 纯手动预览态不向运行指标回调写入
+            watcher.setPreviewActive(true)
+            advanceTimeBy(1_000)
+            advanceTimeBy(1)
+            assertTrue(received.isEmpty())
+
+            // 自动任务运行期仅上报正有限帧率，静止画面 0f 与 null 不写入
+            watcher.start(EXECUTION_ID)
+            advanceTimeBy(1_000)
+            runCurrent()
+            currentFps = 0f
+            advanceTimeBy(1_000)
+            runCurrent()
+            currentFps = null
+            advanceTimeBy(1_000)
+            runCurrent()
+            currentFps = 29.75f
+            advanceTimeBy(1_000)
+            runCurrent()
+            watcher.stop()
+            watcher.setPreviewActive(false)
+
+            assertEquals(listOf(EXECUTION_ID to 30.5f, EXECUTION_ID to 29.75f), received)
         }
 }
