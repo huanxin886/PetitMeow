@@ -17,6 +17,44 @@ struct AlignedReelBackground {
     int min_delta_red = 28;
 };
 
+// 零拷贝移位视图：直接按 (shift_dx, shift_dy) 实时采样 locked_bg_，省去每帧 1.08 MB shift_gray8 堆分配与拷贝，
+// 语义与 AlignedReelBackground（out(x, y) = src(x - dx, y - dy)，越界零填充）100% 比特等价。
+struct AlignedReelBackgroundView {
+    ImageView bg_red;
+    ImageView bg_rg;
+    Rect bounds{};
+    int shift_dx = 0;
+    int shift_dy = 0;
+    int min_delta_red = 28;
+
+    [[nodiscard]] bool valid_for(const Rect& rc) const noexcept {
+        return !bg_red.empty() && !bg_rg.empty() &&
+               rc.x >= bounds.x && rc.y >= bounds.y &&
+               rc.right() <= bounds.right() && rc.bottom() <= bounds.bottom() &&
+               bg_red.width() == bounds.w && bg_red.height() == bounds.h &&
+               bg_rg.width() == bounds.w && bg_rg.height() == bounds.h;
+    }
+
+    [[nodiscard]] std::uint8_t sample_red(int bx, int by) const noexcept {
+        const int sx = bx - shift_dx;
+        const int sy = by - shift_dy;
+        if (sx < 0 || sx >= bounds.w || sy < 0 || sy >= bounds.h) return 0u;
+        return bg_red.row(sy)[sx];
+    }
+
+    [[nodiscard]] std::uint8_t sample_rg(int bx, int by) const noexcept {
+        const int sx = bx - shift_dx;
+        const int sy = by - shift_dy;
+        if (sx < 0 || sx >= bounds.w || sy < 0 || sy >= bounds.h) return 0u;
+        return bg_rg.row(sy)[sx];
+    }
+
+    [[nodiscard]] static AlignedReelBackgroundView from_owned(const AlignedReelBackground& owned) noexcept {
+        return AlignedReelBackgroundView{
+            owned.bg_red.view(), owned.bg_rg.view(), owned.bounds, 0, 0, owned.min_delta_red};
+    }
+};
+
 // 相机相位对齐的双时刻像素级静态红度背景差分模型（对齐上游 PR #482 ReelBackgroundModel）。
 //
 // 原理：
@@ -47,6 +85,8 @@ public:
 
     // 将锁定基线按相位相关平移对齐到当前帧；低置信、无基线或大跳变时 fail-open 返回 std::nullopt。
     std::optional<AlignedReelBackground> aligned_bg(const ImageView& frame);
+    // 零拷贝移位视图版：免去每帧 1.08 MB shift_gray8 堆分配，视图生命周期绑定至下一次 observe_safe()/reset()。
+    std::optional<AlignedReelBackgroundView> aligned_bg_view(const ImageView& frame);
 
     bool has_baseline() const noexcept { return locked_bg_.has_value(); }
     Point last_shift() const noexcept { return last_shift_; }

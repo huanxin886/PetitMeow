@@ -1068,6 +1068,66 @@ PETIT_TEST(CoastalLongLine_SeaFoamSoftSpoolStrictConfirmAndEarlyRecovery) {
     }
 }
 
+// 11. 零拷贝移位背景视图与紧致子区严格红线检测比特等价回归。
+PETIT_TEST(AlignedBgViewZeroCopyBitExactAndFastStrictRedEquivalence) {
+    CoordMapper mapper(1280, 720);
+    const Rect roi = mapper.roi("red_line").clamped(1280, 720);
+    auto make_textured_sea = [&](int shift_x, int shift_y) {
+        Image img(1280, 720, PixelFormat::BGR24);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                const int sx = x - shift_x;
+                const int sy = y - shift_y;
+                const int wave = ((sx / 24 + sy / 18) & 1) ? 18 : 0;
+                row[x * 3 + 0] = static_cast<std::uint8_t>(140 + wave);
+                row[x * 3 + 1] = static_cast<std::uint8_t>(105 + wave);
+                row[x * 3 + 2] = static_cast<std::uint8_t>(55 + wave / 2);
+            }
+        }
+        // 静态红木柱子（应被背景模型扣除）
+        const int px0 = std::clamp(300 + shift_x, 0, 1250);
+        const int py0 = std::clamp(160 + shift_y, 0, 560);
+        img.fill_rect_bgr({px0, py0, 14, 150}, 32, 36, 225);
+        return img;
+    };
+
+    ReelBackgroundModel bg(roi, 1.0);
+    const Image f0 = make_textured_sea(0, 0);
+    const Image f1 = make_textured_sea(0, 0);
+    EXPECT_TRUE(bg.observe_safe(0.0, f0.view()));
+    EXPECT_TRUE(bg.observe_safe(0.40, f1.view()));
+
+    Image shifted = make_textured_sea(12, -8);
+    const auto owned = bg.aligned_bg(shifted.view());
+    const auto view = bg.aligned_bg_view(shifted.view());
+    EXPECT_TRUE(owned.has_value());
+    EXPECT_TRUE(view.has_value());
+    EXPECT_TRUE(view->valid_for(roi));
+    for (int y = 0; y < roi.h; y += 7) {
+        for (int x = 0; x < roi.w; x += 11) {
+            EXPECT_EQ(view->sample_red(x, y), owned->bg_red.row(y)[x]);
+            EXPECT_EQ(view->sample_rg(x, y), owned->bg_rg.row(y)[x]);
+        }
+    }
+
+    // 11.2 仅静物红柱无鱼线 -> 零拷贝快路径不误报红线；叠加真实细红鱼线 -> 100% 检出 RedDanger。
+    const IlluminantEstimate illum{};
+    const TensionLineHit no_line = RedLineDetector::detect_tension(shifted.view(), mapper, illum, nullptr, &bg);
+    EXPECT_FALSE(no_line.is_red_danger());
+
+    Image with_red = shifted.clone();
+    for (int i = 0; i < 160; ++i) {
+        const int lx = 640 + i;
+        const int ly = 220 + (i * 2) / 3;
+        for (int dy = -1; dy <= 1; ++dy) {
+            with_red.set_bgr(lx, ly + dy, 28, 30, 245);
+        }
+    }
+    const TensionLineHit red_hit = RedLineDetector::detect_tension(with_red.view(), mapper, illum, nullptr, &bg);
+    EXPECT_TRUE(red_hit.is_red_danger());
+}
+
 } // namespace
 
 int main() {
