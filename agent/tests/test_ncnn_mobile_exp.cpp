@@ -1,5 +1,6 @@
 #include "test_framework.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -8,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "petit/coastal_ai.hpp"
@@ -111,6 +113,44 @@ int count_overlap(const Image& a, const Image& b) {
         }
     }
     return overlap;
+}
+
+std::atomic<int> g_omp_pin_primary_calls{0};
+std::atomic<int> g_omp_pin_secondary_calls{0};
+std::thread::id g_omp_pin_worker_tid{};
+int g_omp_pin_non_atomic_payload = 0;
+
+int mock_omp_init_primary() {
+    g_omp_pin_worker_tid = std::this_thread::get_id();
+    g_omp_pin_non_atomic_payload = 0x5A3C;
+    g_omp_pin_primary_calls.fetch_add(1, std::memory_order_relaxed);
+    return 4;
+}
+
+int mock_omp_init_secondary() {
+    g_omp_pin_secondary_calls.fetch_add(1, std::memory_order_relaxed);
+    return 8;
+}
+
+PETIT_TEST(test_pin_openmp_runtime_once_happens_before_and_idempotent) {
+    // 1. 传入空指针返回 false，且不消耗进程级一次性钉住机会。
+    EXPECT_FALSE(petit::pin_openmp_runtime_once(nullptr));
+    EXPECT_EQ(g_omp_pin_primary_calls.load(std::memory_order_relaxed), 0);
+
+    // 2. 首次传入有效初始化回调：必须在独立常驻线程上执行完毕后再返回（严格 happens-before）。
+    const std::thread::id caller_tid = std::this_thread::get_id();
+    EXPECT_TRUE(petit::pin_openmp_runtime_once(&mock_omp_init_primary));
+    EXPECT_EQ(g_omp_pin_primary_calls.load(std::memory_order_relaxed), 1);
+    EXPECT_EQ(g_omp_pin_non_atomic_payload, 0x5A3C);
+    EXPECT_TRUE(g_omp_pin_worker_tid != std::thread::id{});
+    EXPECT_TRUE(g_omp_pin_worker_tid != caller_tid);
+
+    // 3. 多次调用严格幂等：不会再次触发首次或新回调，且再次传 nullptr 仍返回 false。
+    EXPECT_TRUE(petit::pin_openmp_runtime_once(&mock_omp_init_primary));
+    EXPECT_TRUE(petit::pin_openmp_runtime_once(&mock_omp_init_secondary));
+    EXPECT_EQ(g_omp_pin_primary_calls.load(std::memory_order_relaxed), 1);
+    EXPECT_EQ(g_omp_pin_secondary_calls.load(std::memory_order_relaxed), 0);
+    EXPECT_FALSE(petit::pin_openmp_runtime_once(nullptr));
 }
 
 PETIT_TEST(test_active_ep_ncnn_strings_and_env_flag) {

@@ -4,14 +4,18 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <sstream>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #include "petit/common/runtime/op_tracer.hpp"
@@ -21,6 +25,7 @@
 
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <pthread.h>
 #endif
 
 namespace petit {
@@ -45,8 +50,23 @@ constexpr int kMaxSpatialDim = 8192;
 // 防止进程退出阶段静态存储期 NcnnSession 晚于 NcnnRuntime 析构时触碰已卸载的动态库。
 std::atomic<bool> g_ncnn_runtime_alive{false};
 
+// 进程级常驻状态：有意永不析构，避免进程退出执行静态析构时销毁正被 detached 线程等待的 mutex/cv 引发 UB 或死锁。
+struct OpenMpPinState {
+    std::mutex state_mu;
+    bool pinned = false;
+    std::mutex park_mu;
+    std::condition_variable park_cv;
+    bool park_release = false;
+};
+
+OpenMpPinState& openmp_pin_state() noexcept {
+    static OpenMpPinState* const s = new OpenMpPinState();
+    return *s;
+}
+
 struct NcnnCApiTable {
     const char* (*version)() = nullptr;
+    int (*omp_get_max_threads)() = nullptr;
 
     ncnn_option_t (*option_create)() = nullptr;
     void (*option_destroy)(ncnn_option_t) = nullptr;
@@ -231,6 +251,8 @@ bool bind_ncnn_api_table(void* handle, NcnnCApiTable& api, std::string& out_erro
     std::string missing;
     bool ok = true;
     ok &= bind_posix_symbol(handle, "ncnn_version", api.version, false, missing);
+    // 可选绑定静态 libomp 符号（兼容无 OpenMP 构建），用于在独立常驻线程提前钉住 OpenMP 根线程。
+    ok &= bind_posix_symbol(handle, "omp_get_max_threads", api.omp_get_max_threads, false, missing);
 
     ok &= bind_posix_symbol(handle, "ncnn_option_create", api.option_create, true, missing);
     ok &= bind_posix_symbol(handle, "ncnn_option_destroy", api.option_destroy, true, missing);
@@ -622,12 +644,69 @@ void resolve_blob_target(const char* requested_name,
 } // namespace
 
 // ============================================================================
+// OpenMP 根线程进程级钉住
+// ============================================================================
+
+bool pin_openmp_runtime_once(int (*omp_init_fn)()) noexcept {
+    if (omp_init_fn == nullptr) {
+        return false;
+    }
+    try {
+        auto& st = openmp_pin_state();
+        std::lock_guard<std::mutex> lk(st.state_mu);
+        if (st.pinned) {
+            return true;
+        }
+        struct InitSync {
+            std::mutex mu;
+            std::condition_variable cv;
+            bool done = false;
+        };
+        auto sync = std::make_shared<InitSync>();
+        std::thread pin_thread([omp_init_fn, sync, &st]() mutable noexcept {
+#if defined(__linux__) || defined(__ANDROID__)
+            ::pthread_setname_np(::pthread_self(), "petit_omp_pin");
+#elif defined(__APPLE__)
+            ::pthread_setname_np("petit_omp_pin");
+#endif
+            try {
+                (void)omp_init_fn();
+            } catch (...) {
+            }
+            try {
+                {
+                    std::lock_guard<std::mutex> done_lk(sync->mu);
+                    sync->done = true;
+                }
+                sync->cv.notify_one();
+                // 通知完成后立刻释放共享同步对象，常驻线程永久阻塞在永不销毁的堆上条件变量，
+                // 确保静态 libomp 根线程在进程存活期间永不退出。
+                sync.reset();
+                std::unique_lock<std::mutex> park_lk(st.park_mu);
+                st.park_cv.wait(park_lk, [&st]() noexcept { return st.park_release; });
+            } catch (...) {
+            }
+        });
+        pin_thread.detach();
+        {
+            std::unique_lock<std::mutex> wait_lk(sync->mu);
+            sync->cv.wait(wait_lk, [&sync]() noexcept { return sync->done; });
+        }
+        st.pinned = true;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+// ============================================================================
 // NcnnRuntime
 // ============================================================================
 
 struct NcnnRuntime::Impl {
     void* lib_handle = nullptr;
     bool owns_handle = false;
+    bool omp_pinned = false;
     bool available = false;
     NcnnCApiTable api{};
     std::string version;
@@ -645,6 +724,10 @@ NcnnRuntime::NcnnRuntime() : impl_(std::make_unique<Impl>()) {
     impl_->last_error = "libncnn.so unavailable on Windows host";
 #else
     if (load_ncnn_library_posix(impl_->lib_handle, impl_->owns_handle, impl_->api, impl_->last_error)) {
+        // 在任何 ncnn::Net::load_model 触发 OpenMP 前，先在常驻根线程上钉住静态 libomp。
+        if (impl_->api.omp_get_max_threads != nullptr) {
+            impl_->omp_pinned = pin_openmp_runtime_once(impl_->api.omp_get_max_threads);
+        }
         impl_->available = true;
         if (impl_->api.version != nullptr) {
             const char* ver = impl_->api.version();
@@ -664,7 +747,8 @@ NcnnRuntime::NcnnRuntime() : impl_(std::make_unique<Impl>()) {
 NcnnRuntime::~NcnnRuntime() {
     g_ncnn_runtime_alive.store(false, std::memory_order_release);
 #ifndef _WIN32
-    if (impl_ && impl_->owns_handle && impl_->lib_handle != nullptr) {
+    // 若常驻线程已钉住 libncnn.so 内的静态 libomp，严禁 dlclose 卸载仍在被占用的动态库。
+    if (impl_ && impl_->owns_handle && impl_->lib_handle != nullptr && !impl_->omp_pinned) {
         ::dlclose(impl_->lib_handle);
         impl_->lib_handle = nullptr;
     }
@@ -673,6 +757,10 @@ NcnnRuntime::~NcnnRuntime() {
 
 bool NcnnRuntime::available() const noexcept {
     return impl_ && impl_->available;
+}
+
+bool NcnnRuntime::omp_pinned() const noexcept {
+    return impl_ && impl_->omp_pinned;
 }
 
 const std::string& NcnnRuntime::version_string() const noexcept {

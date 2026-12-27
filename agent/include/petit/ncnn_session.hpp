@@ -14,6 +14,12 @@
 
 namespace petit {
 
+// 在独立常驻后台线程（petit_omp_pin）上一次性初始化静态链入的 OpenMP 运行时，
+// 防止首次触碰 libomp 的临时工作线程退出后关闭 OpenMP 运行时引发后续 SIGABRT。
+// 严格建立 happens-before：仅当常驻线程执行完 omp_init_fn() 后才返回 true；
+// 传入 nullptr 返回 false 且不消耗一次性初始化机会；后续重复调用幂等返回 true。
+[[nodiscard]] bool pin_openmp_runtime_once(int (*omp_init_fn)()) noexcept;
+
 // 跨平台 NCNN C-API 进程级纯动态加载单例：
 // - Android / POSIX 通过 dlopen("libncnn.so", RTLD_NOW | RTLD_LOCAL) 解析全部标准 C-API 符号，零编译期头文件/静态库依赖；
 // - Windows 宿主机测试环境默认安全报告不可用，供上层无感走 ORT / 经典模型回退。
@@ -25,6 +31,7 @@ public:
     NcnnRuntime& operator=(const NcnnRuntime&) = delete;
 
     [[nodiscard]] bool available() const noexcept;
+    [[nodiscard]] bool omp_pinned() const noexcept;
     [[nodiscard]] const std::string& version_string() const noexcept;
     [[nodiscard]] const std::string& last_error() const noexcept;
 
