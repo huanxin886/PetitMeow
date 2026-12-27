@@ -1001,8 +1001,12 @@ public:
                     res.blocked_cells += st.covered_cells.size();
                 }
 
-                // 达到单批上限后立刻点击游戏右侧软盘保存按钮并落盘流水
-                if (dirty_since_save >= static_cast<std::size_t>(std::max(1, cfg_.batch_limit))) {
+                // 达到单批保存步长后点击游戏右侧软盘保存按钮并落盘流水（大拼豆多视口模式适当放宽中间保存周期以减少居中横幅停顿）
+                const std::size_t mid_save_stride =
+                    (max_cells_this_session > static_cast<std::size_t>(std::max(1, cfg_.batch_limit)))
+                        ? std::max<std::size_t>(static_cast<std::size_t>(std::max(1, cfg_.batch_limit)), 30u)
+                        : static_cast<std::size_t>(std::max(1, cfg_.batch_limit));
+                if (dirty_since_save >= mid_save_stride) {
                     if (commit_in_game_save(res)) {
                         dirty_since_save = 0u;
                     }
@@ -2540,6 +2544,17 @@ private:
                 }
                 if (accept_measured) {
                     apply_measured_pan_shift(measured->first, measured->second);
+                } else if (ortho_m.valid && ortho_mag <= 0.14 && ortho_m.r1 >= 0.58) {
+                    // 双检测器零位移共识兜底：正射峰值锁定在 (0,0) 且次级光流/模板匹配亦未检出任何同向位移，
+                    // 即使因居中提示条淡出抬高了 ortho_zmad，也严禁凭空叠加开环 expected_dx/dy 制造整格错位！
+                    ctx_.emit_level_log(common::LogLevel::Debug,
+                                        "[BP_PAN] ms=" + std::to_string(hold_ms) +
+                                        " ZERO_MOTION_DUAL zmad=" + std::to_string(ortho_zmad).substr(0, 4) +
+                                        " r1=" + std::to_string(ortho_m.r1).substr(0, 5) +
+                                        " retry=" + std::to_string(consecutive_zero_motion + 1));
+                    if (++consecutive_zero_motion >= 3) break;
+                    sleep_s(0.30);
+                    continue;
                 } else {
                     apply_measured_pan_shift(expected_dx, expected_dy);
                 }
@@ -2717,8 +2732,8 @@ private:
 
         ctx_.emit_log("【蓝图实机建设】开始切换「印花 -> 绿茵场」单击覆印 " +
                       std::to_string(items.size()) + " 格有向白线印花…");
-        if (!tap_ref(ui_.subtab_stamp_btn, 0.45)) return;
-        if (!tap_ref(ui_.stamp_greenfield_card_btn, 0.45)) {
+        if (!tap_ref(ui_.subtab_stamp_btn, 0.50)) return;
+        if (!tap_ref(ui_.stamp_greenfield_card_btn, 0.90)) {
             (void)tap_ref(ui_.subtab_road_btn, 0.35);
             return;
         }
@@ -2841,7 +2856,10 @@ private:
         if (!is_right_action_button_lit(frame->view(), ui_.save_btn, ui_.right_btn_radius)) {
             return false;
         }
-        if (!tap_ref(ui_.save_btn, 0.45)) return false;
+        if (!tap_ref(ui_.save_btn, 0.50)) return false;
+        // 等待游戏内居中「保存成功」横幅彻底淡出且保存瞬时输入锁完全释放，
+        // 避免静止横幅劫持下一帧正射互相关峰值到 (0,0) 或吞掉紧随其后的摇杆移镜。
+        sleep_s(2.10);
         ++res.save_commits;
         res.saved_in_game = true;
         return true;
