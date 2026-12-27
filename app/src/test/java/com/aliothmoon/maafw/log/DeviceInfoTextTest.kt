@@ -23,7 +23,8 @@ class DeviceInfoTextTest {
         assertTrue("Version     : 1.2.3 (45) debug" in text.lines())
         assertTrue("MaaFwApp    : 0.9.2-alpha.7" in text.lines())
         assertTrue("Framework   : v5.12.3" in text.lines())
-        assertTrue("Inference   : ncnn" in text.lines())
+        assertTrue("Build Inference: ncnn" in text.lines())
+        assertFalse(text.lines().any { it.startsWith("Runtime Infer") })
         assertTrue("Device      : Google Pixel" in text.lines())
         assertTrue("Android     : 16 (API 36)" in text.lines())
         assertTrue("Screen      : 1920 x 1080 @ 120Hz (density 480dpi)" in text.lines())
@@ -49,6 +50,24 @@ class DeviceInfoTextTest {
         val text = DeviceInfoText.render(info(frameworkVersion = ""))
 
         assertTrue("Framework   : unknown" in text.lines())
+    }
+
+    @Test
+    fun `renders runtime inference configuration alongside build inference backend without breaking header alignment`() {
+        val text = DeviceInfoText.render(
+            info(
+                inferenceBackend = "onnx",
+                runtimeInferenceEp = "ncnn",
+                experimentalMobileModels = true,
+            ),
+        )
+        val lines = text.lines()
+
+        assertEquals("Export Time : 2026-08-26 10:30:00.000 (+0800)", lines[2])
+        val buildIdx = lines.indexOf("Build Inference: onnx")
+        val runtimeIdx = lines.indexOf("Runtime Infer  : inferenceEp=ncnn, mobileExp=true")
+        assertTrue("Build Inference row must exist", buildIdx > 2)
+        assertEquals(buildIdx + 1, runtimeIdx)
     }
 
     @Test
@@ -152,6 +171,8 @@ class DeviceInfoTextTest {
         selinux: String = "enforcing",
         frameworkVersion: String = "v5.12.3",
         inferenceBackend: String = "ncnn",
+        runtimeInferenceEp: String? = null,
+        experimentalMobileModels: Boolean? = null,
         battery: String? = null,
         thermal: String? = null,
         appLogDropped: Long? = null,
@@ -164,6 +185,8 @@ class DeviceInfoTextTest {
         appVersion = "0.9.2-alpha.7",
         frameworkVersion = frameworkVersion,
         inferenceBackend = inferenceBackend,
+        runtimeInferenceEp = runtimeInferenceEp,
+        experimentalMobileModels = experimentalMobileModels,
         device = "Google Pixel",
         android = "16 (API 36)",
         securityPatch = "2026-08-05",

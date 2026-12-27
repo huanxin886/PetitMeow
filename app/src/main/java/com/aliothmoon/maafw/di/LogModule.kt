@@ -113,6 +113,8 @@ val logModule = module {
                         context = context,
                         storageDir = AppPaths.ROOT,
                         appLogDropped = appLogDroppedProvider(),
+                        runtimeInferenceEp = settings.aiInferenceEp.value.wire,
+                        experimentalMobileModels = settings.experimentalMobileModels.value,
                     ),
                 )
             },

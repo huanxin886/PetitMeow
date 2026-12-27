@@ -16,6 +16,8 @@ data class DeviceInfo(
     val appVersion: String,
     val frameworkVersion: String,
     val inferenceBackend: String = "onnx",
+    val runtimeInferenceEp: String? = null,
+    val experimentalMobileModels: Boolean? = null,
     val device: String,
     val android: String,
     val securityPatch: String,
@@ -48,7 +50,15 @@ object DeviceInfoText {
             .append(info.buildType).append('\n')
         append("MaaFwApp    : ").append(info.appVersion).append('\n')
         append("Framework   : ").append(info.frameworkVersion.ifEmpty { UNKNOWN }).append('\n')
-        append("Inference   : ").append(info.inferenceBackend.ifEmpty { UNKNOWN }).append('\n')
+        // 明确区分编译期打包后端与运行期用户推理配置，防止把 onnx 构建误读为运行时未使用 ncnn/mobile_exp
+        append("Build Inference: ").append(info.inferenceBackend.ifEmpty { UNKNOWN }).append('\n')
+        val runtimeInferenceParts = buildList(2) {
+            info.runtimeInferenceEp?.trim()?.takeIf(String::isNotEmpty)?.let { add("inferenceEp=$it") }
+            info.experimentalMobileModels?.let { add("mobileExp=$it") }
+        }
+        if (runtimeInferenceParts.isNotEmpty()) {
+            append("Runtime Infer  : ").append(runtimeInferenceParts.joinToString(", ")).append('\n')
+        }
         append("Device      : ").append(info.device).append('\n')
         append("Android     : ").append(info.android).append('\n')
         append("Security    : ").append(info.securityPatch).append('\n')

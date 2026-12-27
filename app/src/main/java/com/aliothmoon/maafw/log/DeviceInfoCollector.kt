@@ -21,6 +21,8 @@ object DeviceInfoCollector {
         context: Context,
         storageDir: File,
         appLogDropped: Long? = null,
+        runtimeInferenceEp: String? = null,
+        experimentalMobileModels: Boolean? = null,
     ): DeviceInfo {
         val runtimeMetrics = DeviceRuntimeMetricsSampler.sample(context)
         return DeviceInfo(
@@ -32,6 +34,8 @@ object DeviceInfoCollector {
             appVersion = BuildConfig.MAFW_APP_VERSION,
             frameworkVersion = BuildConfig.MAFW_FRAMEWORK_VERSION,
             inferenceBackend = BuildConfig.MAFW_INFERENCE_BACKEND,
+            runtimeInferenceEp = runtimeInferenceEp,
+            experimentalMobileModels = experimentalMobileModels,
             device = "${Build.MANUFACTURER} ${Build.MODEL}",
             android = "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
             securityPatch = Build.VERSION.SECURITY_PATCH,
