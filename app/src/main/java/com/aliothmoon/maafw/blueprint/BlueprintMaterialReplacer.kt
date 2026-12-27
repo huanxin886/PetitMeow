@@ -490,6 +490,36 @@ object BlueprintMaterialReplacer {
         )
     }
 
+    /**
+     * 平移整张蓝图到指定世界格坐标（支持 `top_left` 左上角锚点或 `center` 几何中心锚点），
+     * 同步平移全部 `targets`、`scope` 与 `protectedZones` 并递增 `revision`，不改变任何材质或格网结构。
+     */
+    fun reanchorDocument(
+        document: BlueprintDocument,
+        targetGx: Int,
+        targetGz: Int,
+        anchorByCenter: Boolean = false,
+    ): BlueprintDocument {
+        val allCells = document.targets.flatMap { it.footprintCells() }
+        val minGx = allCells.minOfOrNull { it.gx } ?: document.scope.minOfOrNull { it.gx } ?: targetGx
+        val maxGx = allCells.maxOfOrNull { it.gx } ?: document.scope.maxOfOrNull { it.gx + it.width - 1 } ?: targetGx
+        val minGz = allCells.minOfOrNull { it.gz } ?: document.scope.minOfOrNull { it.gz } ?: targetGz
+        val maxGz = allCells.maxOfOrNull { it.gz } ?: document.scope.maxOfOrNull { it.gz + it.height - 1 } ?: targetGz
+
+        val refGx = if (anchorByCenter) Math.floorDiv(minGx + maxGx, 2) else minGx
+        val refGz = if (anchorByCenter) Math.floorDiv(minGz + maxGz, 2) else maxGz
+        val dx = targetGx - refGx
+        val dz = targetGz - refGz
+        if (dx == 0 && dz == 0) return document
+
+        return document.copy(
+            revision = document.revision + 1,
+            scope = document.scope.map { s -> s.copy(gx = s.gx + dx, gz = s.gz + dz) },
+            protectedZones = document.protectedZones.map { p -> p.copy(gx = p.gx + dx, gz = p.gz + dz) },
+            targets = document.targets.map { t -> t.copy(gx = t.gx + dx, gz = t.gz + dz) },
+        )
+    }
+
     private fun countBrushStamps(doc: BlueprintDocument): Pair<Int, Int> {
         var b3 = 0
         var b1 = 0

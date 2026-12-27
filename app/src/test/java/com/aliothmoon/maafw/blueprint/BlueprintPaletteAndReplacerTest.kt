@@ -254,5 +254,21 @@ class BlueprintPaletteAndReplacerTest {
         assertEquals(2, matrixSummary.first { it.materialId == "tile-21-retro-street" }.cellCount)
         assertEquals(1, loadedMatrix.document.targets.count { it.width == 3 && it.height == 3 })
         assertTrue(loadedMatrix.document.targets.any { it.set.materialId == "tile-21-retro-street" && it.set.stampId == "line_h" })
+
+        // 4. reanchorDocument 支持按 top_left 与 center 平移到地图指定位置（如地图右上方 NE#2 (468, 279)）
+        val movedCenter = BlueprintMaterialReplacer.reanchorDocument(
+            document = loadedMatrix.document,
+            targetGx = 468,
+            targetGz = 279,
+            anchorByCenter = true,
+        )
+        assertEquals(loadedMatrix.document.revision + 1, movedCenter.revision)
+        val movedCells = movedCenter.targets.flatMap { it.footprintCells() }
+        val minGx = movedCells.minOf { it.gx }
+        val maxGx = movedCells.maxOf { it.gx }
+        val minGz = movedCells.minOf { it.gz }
+        val maxGz = movedCells.maxOf { it.gz }
+        assertEquals(468, Math.floorDiv(minGx + maxGx, 2))
+        assertEquals(279, Math.floorDiv(minGz + maxGz, 2))
     }
 }

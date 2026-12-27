@@ -212,6 +212,11 @@ internal fun buildBlueprintTools(platform: CapabilityPlatform): List<CapabilityT
                 ),
                 "verify_island_match" to propBool("Enforce island/template match (default true)."),
                 "island_id" to propString("Optional cached island_id."),
+                "navigate_to_target" to propBool("Navigate player via cached island map to the blueprint's target (gx, gz) position before entering Planet Build (default true)."),
+                "require_map_navigation" to propBool("Fail closed with zero taps if cached island map navigation is unavailable instead of falling back to current viewport (default false)."),
+                "nav_timeout_s" to propInt("Max seconds for cached-map navigation to target position (15..600, default 150).", min = 15, max = 600),
+                "map_checkpoint_density" to propString("Map reprobe density during cross-island walk (default medium).", enumValues = listOf("low", "medium", "high")),
+                "auto_jump" to propBool("Allow jumping 1-tier steps during navigation (default true)."),
                 "timeout_seconds" to propInt("Execution timeout in seconds (10..7200, default 1800).", min = 10, max = 7200),
             ),
         ),
@@ -280,6 +285,24 @@ internal fun buildBlueprintTools(platform: CapabilityPlatform): List<CapabilityT
         ),
         execute = { _, args ->
             withContext(Dispatchers.IO) { catchingArgs { executeImportRoadPlan(platform, args) } }
+        },
+    ),
+    CapabilityTool(
+        name = "blueprint_set_position",
+        description = "Move/reanchor a stored blueprint pack to specified world-cell-v1 coordinates (anchor_gx, anchor_gz) using top_left or center alignment, shifting targets, scope, and protectedZones atomically.",
+        category = ToolCategory.CONFIG_AND_ASSETS,
+        tier = PermissionTier.CONFIG_WRITE,
+        inputSchema = schemaObject(
+            properties = mapOf(
+                "pack_id" to propString("Target blueprint pack_id (defaults to active pack)."),
+                "anchor_gx" to propInt("Destination world-cell X coordinate."),
+                "anchor_gz" to propInt("Destination world-cell Z coordinate."),
+                "anchor_mode" to propString("Anchor alignment mode: top_left (default) or center.", enumValues = listOf("top_left", "center")),
+            ),
+            required = listOf("anchor_gx", "anchor_gz"),
+        ),
+        execute = { _, args ->
+            withContext(Dispatchers.IO) { catchingArgs { executeSetBlueprintPosition(platform, args) } }
         },
     ),
 )
@@ -653,6 +676,12 @@ private suspend fun executeBlueprintDispatchBuild(platform: CapabilityPlatform, 
     val conflictPolicy = BlueprintConflictPolicy.parseOrThrow(args.optString("conflict_policy"))
     val verifyIslandMatch = args.optBool("verify_island_match", true)
     val islandId = args.optString("island_id")
+    val navigateToTarget = args.optBool("navigate_to_target", true)
+    val requireMapNavigation = args.optBool("require_map_navigation", false)
+    val navTimeoutS = (args.optInt("nav_timeout_s", 150) ?: 150).coerceIn(15, 600)
+    val mapCheckpointDensity = args.optString("map_checkpoint_density")?.lowercase()
+        ?.takeIf { it in setOf("low", "medium", "high") } ?: "medium"
+    val autoJump = args.optBool("auto_jump", true)
     val timeoutSeconds = (args.optInt("timeout_seconds", 1800) ?: 1800).coerceIn(10, 7200)
 
     val diffReport = withContext(Dispatchers.IO) {
@@ -711,6 +740,11 @@ private suspend fun executeBlueprintDispatchBuild(platform: CapabilityPlatform, 
                         put("batch_limit", batchLimit)
                         put("conflict_policy", conflictPolicy.wireValue)
                         put("verify_island_match", verifyIslandMatch)
+                        put("navigate_to_target", navigateToTarget)
+                        put("require_map_navigation", requireMapNavigation)
+                        put("nav_timeout_s", navTimeoutS)
+                        put("map_checkpoint_density", mapCheckpointDensity)
+                        put("auto_jump", autoJump)
                         if (!islandId.isNullOrBlank()) {
                             put("island_id", islandId)
                         }
@@ -745,6 +779,8 @@ private suspend fun executeBlueprintDispatchBuild(platform: CapabilityPlatform, 
                 put("progress", progressCountersJson(diffReport.combinedProgress))
                 put("calibration_gate", calibrationGateJson(diffReport))
                 put("live_visual_calibration_handoff", allowLiveVisualCalibrationHandoff)
+                put("navigate_to_target", navigateToTarget)
+                put("require_map_navigation", requireMapNavigation)
                 if (executionMode == BlueprintExecutionMode.DRY_RUN) {
                     put("safety_notice", "Dispatched in read-only dry_run mode; no live placement taps will be performed.")
                 } else if (allowLiveVisualCalibrationHandoff && !diffReport.calibrationGate.liveWriteAllowed) {
@@ -1354,4 +1390,63 @@ private fun executeImportRoadPlan(platform: CapabilityPlatform, args: JsonObject
             },
         )
     }
+}
+
+private fun executeSetBlueprintPosition(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
+    val piRoot = platform.piRootOrNull()
+        ?: return CapabilityResult.Failure("not_ready", "PI root is not installed or ready.")
+    val store = BlueprintPackStore(piRoot)
+    val packId = args.optString("pack_id") ?: store.getActivePackId()
+        ?: return CapabilityResult.Failure("no_active_pack", "No active blueprint pack is set.")
+    require(BlueprintPackStore.isSafePackId(packId)) { "Unsafe pack_id rejected: $packId" }
+
+    val loaded = store.loadPack(packId)
+        ?: return CapabilityResult.Failure("not_found", "Blueprint pack not found: $packId")
+    val anchorGx = args.optInt("anchor_gx")
+        ?: return CapabilityResult.Failure("invalid_arguments", "Missing required integer anchor_gx.")
+    val anchorGz = args.optInt("anchor_gz")
+        ?: return CapabilityResult.Failure("invalid_arguments", "Missing required integer anchor_gz.")
+    val anchorMode = args.optString("anchor_mode")?.lowercase() ?: "top_left"
+    require(anchorMode == "top_left" || anchorMode == "center") {
+        "anchor_mode must be 'top_left' or 'center', got '$anchorMode'."
+    }
+
+    val moved = BlueprintMaterialReplacer.reanchorDocument(
+        document = loaded.document,
+        targetGx = anchorGx,
+        targetGz = anchorGz,
+        anchorByCenter = (anchorMode == "center"),
+    )
+    val wasActive = store.getActivePackId() == packId
+    val saved = when (val res = store.saveDocument(
+        document = moved,
+        name = loaded.meta.name,
+        source = loaded.meta.source,
+        packIdOverride = loaded.meta.packId,
+        activate = wasActive,
+        description = loaded.meta.description,
+    )) {
+        is BlueprintPackImportResult.Failure -> return CapabilityResult.Failure(res.code, res.message)
+        is BlueprintPackImportResult.Success -> res.meta
+    }
+
+    val cells = moved.targets.flatMap { it.footprintCells() }
+    val minGx = cells.minOfOrNull { it.gx } ?: anchorGx
+    val maxGx = cells.maxOfOrNull { it.gx } ?: anchorGx
+    val minGz = cells.minOfOrNull { it.gz } ?: anchorGz
+    val maxGz = cells.maxOfOrNull { it.gz } ?: anchorGz
+    return CapabilityResult.Success(
+        buildJsonObject {
+            put("pack_id", saved.packId)
+            put("revision", moved.revision)
+            put("anchor_mode", anchorMode)
+            put("min_gx", minGx)
+            put("max_gx", maxGx)
+            put("min_gz", minGz)
+            put("max_gz", maxGz)
+            put("center_gx", Math.floorDiv(minGx + maxGx, 2))
+            put("center_gz", Math.floorDiv(minGz + maxGz, 2))
+            put("cell_count", cells.size)
+        },
+    )
 }

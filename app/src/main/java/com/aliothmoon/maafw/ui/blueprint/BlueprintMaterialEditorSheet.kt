@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.ColorLens
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
@@ -312,6 +313,7 @@ fun BlueprintMaterialEditorSheet(
     var showGroupSelector by remember { mutableStateOf(false) }
     var replaceGroupTarget by remember { mutableStateOf<String?>(null) }
     var showUnlockedAutoMap by remember { mutableStateOf(false) }
+    var showMapLocationPicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(packId, packStore) {
         loading = true
@@ -781,18 +783,40 @@ fun BlueprintMaterialEditorSheet(
                                     )
                                 }
                             }
-                            MaaOutlinedButton(
-                                enabled = summaryItems.isNotEmpty(),
-                                onClick = { showUnlockedAutoMap = true },
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.blueprint_editor_auto_map_unlocked),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                MaaOutlinedButton(
+                                    enabled = summaryItems.isNotEmpty(),
+                                    onClick = { showUnlockedAutoMap = true },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.blueprint_editor_auto_map_unlocked),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                MaaOutlinedButton(
+                                    enabled = summaryItems.isNotEmpty(),
+                                    onClick = { showMapLocationPicker = true },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Outlined.LocationOn, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(
+                                            R.string.blueprint_location_chip_short,
+                                            bounds.minGx,
+                                            bounds.maxGz,
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
 
                             Text(
@@ -1074,6 +1098,39 @@ fun BlueprintMaterialEditorSheet(
                 }
             },
             onDismiss = { showUnlockedAutoMap = false },
+        )
+    }
+
+    // 5. 岛屿地图点击选址 / 指定建造坐标弹窗
+    val activeBounds = bounds
+    if (showMapLocationPicker && activeBounds != null) {
+        val piRoot = remember(packStore) { packStore.blueprintsRootOrNull()?.parentFile?.parentFile }
+        BlueprintMapLocationPickerDialog(
+            piRoot = piRoot,
+            initialAnchorGx = activeBounds.minGx,
+            initialAnchorGz = activeBounds.maxGz,
+            blueprintWidth = activeBounds.gridWidth,
+            blueprintHeight = activeBounds.gridHeight,
+            onConfirm = { newGx, newGz ->
+                showMapLocationPicker = false
+                val h = history ?: return@BlueprintMapLocationPickerDialog
+                val moved = BlueprintMaterialReplacer.reanchorDocument(
+                    document = h.current,
+                    targetGx = newGx,
+                    targetGz = newGz,
+                    anchorByCenter = false,
+                )
+                if (moved != h.current) {
+                    h.push(moved)
+                    docVersion++
+                    dirty = true
+                    banner = EditorBanner(
+                        message = context.getString(R.string.blueprint_location_moved_banner, newGx, newGz),
+                        isError = false,
+                    )
+                }
+            },
+            onDismiss = { showMapLocationPicker = false },
         )
     }
 }
