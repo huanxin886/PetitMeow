@@ -971,6 +971,69 @@ void test_eat_closed_loop_overeat_dark_backdrop_and_no_blind_double_tap() {
     }
 }
 
+// 13. 动态海水背景波纹 + 持续 low_stamina_toast 绝不假报 AteRestored；
+//     右侧快捷栏偏移自适应严格零影响正常未偏移用户，仅对显著偏移（>18px）设备校准至茶杯圆心。
+void test_eat_dynamic_sea_ripple_no_false_restore_and_shifted_hud() {
+    {
+        TestEnv env;
+        int cap_seq = 0;
+        env.ctx.capture_frame = [&]() {
+            const int v = (cap_seq++ % 2 == 0) ? 95 : 113;
+            return Result<Image>::success(make_bgr_frame(1280, 720, v, v + 12, v - 10));
+        };
+        AutoEatServiceConfig cfg{};
+        cfg.max_eat_attempts = 1;
+        cfg.settle_timeout_s = 0.4;
+        cfg.poll_interval_s = 0.15;
+        AutoEatService eat(cfg);
+        eat.set_probe_hooks(FoodProbeHooks{
+            [](const ImageView&, const CoordMapper&) {
+                return FoodPerception{true, false, true, true, true, false, 0.0, 0.92};
+            }, {}, {}, {}});
+        const Image init_frame = make_bgr_frame(1280, 720, 95, 107, 85);
+        FramePerception fp;
+        fp.reset_for_frame(init_frame.view(), 701u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s, /*force_attempt=*/true);
+        expect_true(res.outcome != EatOutcome::AteRestored,
+                    "dynamic sea background ripple with persistent low_stamina_toast must NEVER fake AteRestored");
+    }
+    {
+        TestEnv env;
+        FoodVision fv;
+        auto draw_hollow_orange_zero = [](Image& img, int cx, int cy) {
+            for (int dy = -8; dy <= 8; ++dy) {
+                for (int dx = -5; dx <= 5; ++dx) {
+                    if (std::abs(dx) < 4 && std::abs(dy) < 6) continue;
+                    const int px = cx + dx, py = cy + dy;
+                    if (px >= 0 && px < img.width() && py >= 0 && py < img.height()) {
+                        auto* p = img.row(py) + px * 3;
+                        p[0] = 20; p[1] = 110; p[2] = 245;
+                    }
+                }
+            }
+        };
+        // (a) 正常未偏移用户（红字 0 在默认中心 (1101, 257)）：默认直接命中，偏移探测严格返回 found=false
+        Image normal_img = make_bgr_frame(1280, 720, 90, 120, 60);
+        draw_hollow_orange_zero(normal_img, 1101, 257);
+        expect_true(fv.match_hunger_zero(normal_img.view(), env.mapper) >= FoodVision::kZeroMaskCcThreshold,
+                    "normal unshifted hunger_zero hits default ROI");
+        expect_true(!fv.locate_shifted_hunger_zero(normal_img.view(), env.mapper, true).found,
+                    "normal unshifted layout must NOT trigger shifted override");
+
+        // (b) 贴边右移 +50px 设备（实测红字 0 在 (1151, 244)，真实茶杯在 (1223, 244)）：
+        Image shifted_img = make_bgr_frame(1280, 720, 90, 120, 60);
+        draw_hollow_orange_zero(shifted_img, 1151, 244);
+        expect_true(fv.match_hunger_zero(shifted_img.view(), env.mapper) < FoodVision::kZeroMaskCcThreshold,
+                    "shifted +50px hunger_zero misses default ROI");
+        const auto hit = fv.locate_shifted_hunger_zero(shifted_img.view(), env.mapper, true);
+        expect_true(hit.found && std::abs(hit.zero_center.x - 1151) <= 3 &&
+                        std::abs(hit.zero_center.y - 244) <= 3 &&
+                        std::abs(hit.derived_eat_point.x - 1219) <= 4 &&
+                        std::abs(hit.derived_eat_point.y - 244) <= 3,
+                    "shifted +50px layout locates red zero and derives true teacup click center inside r=37px");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -986,11 +1049,12 @@ int main() {
     test_eat_diagnostics_reasons_and_overeat_cancel();
     test_eat_shared_slots_workbench_parity_and_slot_hidden_wait();
     test_eat_closed_loop_overeat_dark_backdrop_and_no_blind_double_tap();
+    test_eat_dynamic_sea_ripple_no_false_restore_and_shifted_hud();
 
     if (g_failures > 0) {
         std::cerr << "[test_m3_tools_and_eat] FAILED count=" << g_failures << "\n";
         return 1;
     }
-    std::cout << "[test_m3_tools_and_eat] PASSED (12 test suites)\n";
+    std::cout << "[test_m3_tools_and_eat] PASSED (13 test suites)\n";
     return 0;
 }

@@ -65,6 +65,28 @@ constexpr std::array<ReasonMeta, 11> kReasonTable = {{
     {EatStopReason::MaxAttemptsReached, "eat_max_attempts", "体力恢复尝试次数已达上限"},
 }};
 
+double region_mean_diff(const ImageView& before, const ImageView& after, const Rect& roi) noexcept {
+    if (roi.w < 4 || roi.h < 4) return 0.0;
+    const int bc = before.channels(), ac = after.channels();
+    double diff_sum = 0.0;
+    int count = 0;
+    for (int y = roi.y; y < roi.bottom(); ++y) {
+        const std::uint8_t* brow = before.row(y);
+        const std::uint8_t* arow = after.row(y);
+        for (int x = roi.x; x < roi.right(); ++x) {
+            const std::uint8_t* bp = brow + static_cast<std::size_t>(x) * static_cast<std::size_t>(bc);
+            const std::uint8_t* ap = arow + static_cast<std::size_t>(x) * static_cast<std::size_t>(ac);
+            diff_sum += static_cast<double>(
+                            std::abs(static_cast<int>(bp[0]) - static_cast<int>(ap[0])) +
+                            std::abs(static_cast<int>(bp[1]) - static_cast<int>(ap[1])) +
+                            std::abs(static_cast<int>(bp[2]) - static_cast<int>(ap[2]))) /
+                        3.0;
+            ++count;
+        }
+    }
+    return (count > 0) ? (diff_sum / static_cast<double>(count)) : 0.0;
+}
+
 bool region_diff_exceeds(const ImageView& before,
                          const ImageView& after,
                          const Rect& roi,
@@ -809,27 +831,59 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
         }
 
         // 仅裁剪 food_slot 与 hunger_zero 两个小 ROI 用于反馈差分，避免 1280x720 整帧深拷贝；
-        // 同时采样 16x9 亮度网格快照，用于识破全屏模态暗幕覆盖制造的伪反馈。
+        // 同时采样 16x9 亮度网格快照与相邻背景对照块，分别用于识破全屏暗幕与动态海水/镜头微晃伪反馈。
         const ImageView pre_view = cur_fp->frame();
         const PreEatLumaGrid pre_luma = sample_luma_grid(pre_view);
         last_pre_luma = pre_luma;
-        const Rect slot_roi = ctx.mapper->bottom_anchored_roi("food_slot", 0).clamped(pre_view.width(), pre_view.height());
-        const Rect h_raw = ctx.mapper->bottom_anchored_roi("hunger_zero", 0).clamped(pre_view.width(), pre_view.height());
+
+        // 右侧快捷栏偏移自适应（仅在默认 hunger_zero 未命中且存在低体力/强制补食请求时按需探测；
+        // 正常未偏移用户完全不命中，点击点与 ROI 100% 保持原样）。
+        HungerZeroOffsetHit shifted_hud{};
+        if (!st.hunger_zero && (st.low_stamina_toast || force_attempt) &&
+            ctx.food != nullptr && !hooks_.inspect_food) {
+            shifted_hud = ctx.food->locate_shifted_hunger_zero(pre_view, *ctx.mapper, /*pre_eat=*/true);
+            if (shifted_hud.found) {
+                st.hunger_zero = true;
+                st.zero_score = shifted_hud.score;
+                had_confirmed_zero = true;
+                ctx.emit_log("[HUD] 检测到右侧快捷栏偏移 (dx=" + std::to_string(shifted_hud.dx_px) +
+                             "px, dy=" + std::to_string(shifted_hud.dy_px) +
+                             "px)，已自适应校准补食点至 (" + std::to_string(shifted_hud.derived_eat_point.x) +
+                             "," + std::to_string(shifted_hud.derived_eat_point.y) + ")");
+            }
+        }
+
+        const Rect slot_roi = shifted_hud.found
+                                  ? shifted_hud.slot_roi
+                                  : ctx.mapper->bottom_anchored_roi("food_slot", 0).clamped(pre_view.width(), pre_view.height());
+        const Rect h_raw = shifted_hud.found
+                               ? shifted_hud.zero_roi
+                               : ctx.mapper->bottom_anchored_roi("hunger_zero", 0).clamped(pre_view.width(), pre_view.height());
+        const double sc_ref = std::max(0.25, ctx.mapper->scale());
+        const Rect bg_ref_roi = Rect{
+            slot_roi.x,
+            std::max(0, slot_roi.y - static_cast<int>(std::lround(54.0 * sc_ref))),
+            slot_roi.w,
+            static_cast<int>(std::lround(40.0 * sc_ref)),
+        }.clamped(pre_view.width(), pre_view.height());
         Rect hunger_inner{};
         if (h_raw.w >= 8 && h_raw.h >= 8) {
             const int px = std::max(1, (h_raw.w * 15) / 100), py = std::max(1, (h_raw.h * 15) / 100);
             hunger_inner = {h_raw.x + px, h_raw.y + py, std::max(1, h_raw.w - 2 * px), std::max(1, h_raw.h - 2 * py)};
         }
-        Image before_slot, before_hunger;
+        Image before_slot, before_hunger, before_bg_ref;
         if (!hooks_.has_hud_feedback) {
             if (slot_roi.w >= 8 && slot_roi.h >= 8) before_slot = Image::from_view(pre_view.subview(slot_roi));
             if (hunger_inner.w >= 4 && hunger_inner.h >= 4) before_hunger = Image::from_view(pre_view.subview(hunger_inner));
+            if (bg_ref_roi.w >= 8 && bg_ref_roi.h >= 8) before_bg_ref = Image::from_view(pre_view.subview(bg_ref_roi));
         }
         policy.prepare_touch_safely(ctx.touch);
         ctx.touch->release_all();
         if (!sleep_ok(kPreEatReleaseSettleS)) return stopped(true);
 
-        const Point eat_pt = ctx.mapper->bottom_anchored_point("eat_button");
+        const Point eat_pt = shifted_hud.found
+                                 ? shifted_hud.derived_eat_point
+                                 : ctx.mapper->bottom_anchored_point("eat_button");
         ++res.attempts;
         bool click_ok = ctx.touch->click_short(eat_pt.x, eat_pt.y, kEatTapHoldMs);
         if (!click_ok) {
@@ -878,7 +932,13 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
             }
             const bool modal_dimmed = is_luma_grid_modal_dimmed(pre_luma, sample_luma_grid(after.value.view()));
             last_frame_modal_dimmed = modal_dimmed;
-            const perception::FoodPerception after_st = perceive_food(ctx, after_fp);
+            perception::FoodPerception after_st = perceive_food(ctx, after_fp);
+            if (shifted_hud.found && ctx.food != nullptr) {
+                const double z_sc = ctx.food->match_hunger_zero_in_roi(
+                    after.value.view(), *ctx.mapper, shifted_hud.zero_roi, nullptr, /*pre_eat=*/true);
+                after_st.hunger_zero = (z_sc >= FoodVision::kZeroMaskCcThreshold);
+                after_st.zero_score = z_sc;
+            }
             if (st.hunger_zero && !after_st.hunger_zero && !modal_dimmed) {
                 hunger_cleared = true;
                 any_progress = true;
@@ -887,11 +947,32 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                 bool chg = hooks_.has_hud_feedback ? hooks_.has_hud_feedback(pre_view, after.value.view(), *ctx.mapper) : false;
                 if (!hooks_.has_hud_feedback && after.value.width() == pre_view.width() && after.value.height() == pre_view.height()) {
                     const ImageView av = after.value.view();
+                    const double bg_noise =
+                        !before_bg_ref.empty()
+                            ? region_mean_diff(before_bg_ref.view(), av.subview(bg_ref_roi),
+                                               {0, 0, bg_ref_roi.w, bg_ref_roi.h})
+                            : 0.0;
                     if (!before_slot.empty()) {
-                        chg = region_diff_exceeds(before_slot.view(), av.subview(slot_roi), {0, 0, slot_roi.w, slot_roi.h}, true, 24, 6.0, 0.025, 24);
+                        if (bg_noise >= 3.5) {
+                            // 动态海水/镜头微晃背景：仅比对高不透明度食槽内核（内缩 22% 避开外圈透明海水），
+                            // 且要求核心像素变化显著超越相邻背景波动，杜绝海水波纹伪造 hud_fb=true。
+                            const int ins_x = std::max(2, slot_roi.w * 22 / 100);
+                            const int ins_y = std::max(2, slot_roi.h * 22 / 100);
+                            const Rect core{ins_x, ins_y,
+                                            std::max(4, slot_roi.w - 2 * ins_x),
+                                            std::max(4, slot_roi.h - 2 * ins_y)};
+                            chg = region_diff_exceeds(
+                                before_slot.view(), av.subview(slot_roi), core, /*circle_mask=*/true,
+                                32, std::max(10.0, bg_noise * 1.8 + 8.0), 0.12, 45);
+                        } else {
+                            chg = region_diff_exceeds(
+                                before_slot.view(), av.subview(slot_roi),
+                                {0, 0, slot_roi.w, slot_roi.h}, true, 24, 6.0, 0.025, 24);
+                        }
                     }
-                    if (!chg && !before_hunger.empty()) {
-                        chg = region_diff_exceeds(before_hunger.view(), av.subview(hunger_inner), {0, 0, hunger_inner.w, hunger_inner.h}, false, 28, 6.0, 0.020, 12);
+                    if (!chg && !before_hunger.empty() && bg_noise < 3.5) {
+                        chg = region_diff_exceeds(before_hunger.view(), av.subview(hunger_inner),
+                                                  {0, 0, hunger_inner.w, hunger_inner.h}, false, 28, 6.0, 0.020, 12);
                     }
                 }
                 if (chg || (after_st.food_slot_visible && !after_st.food_configured)) { hud_fb = true; any_progress = true; }
@@ -943,6 +1024,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
         if (hunger_cleared || hud_fb) {
             const double fade_dl = ctx.clock.now_s() + kToastFadeWaitS;
             bool hunger_still_zero = st.hunger_zero && !hunger_cleared;
+            bool toast_still_visible = st.low_stamina_toast;
             bool fade_bag_opened = false;
             bool fade_verified_clean = false;
             int fade_stalled = 0;
@@ -989,8 +1071,14 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                         return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked,
                                         EatStopReason::StateBlocked, "进食后迟到过饱弹窗未能关闭，触发熔断", true, true);
                     }
-                    const perception::FoodPerception st2 = perceive_food(ctx, fade_fp);
+                    perception::FoodPerception st2 = perceive_food(ctx, fade_fp);
+                    if (shifted_hud.found && ctx.food != nullptr) {
+                        const double z2 = ctx.food->match_hunger_zero_in_roi(
+                            after2.value.view(), *ctx.mapper, shifted_hud.zero_roi, nullptr, /*pre_eat=*/true);
+                        st2.hunger_zero = (z2 >= FoodVision::kZeroMaskCcThreshold);
+                    }
                     hunger_still_zero = st2.hunger_zero;
+                    toast_still_visible = st2.low_stamina_toast;
                     fade_verified_clean = !fade_dimmed;
                     if (!st2.hunger_zero && !st2.low_stamina_toast && !fade_dimmed) break;
                 }
@@ -999,7 +1087,9 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                 prev_unverified = (!any_progress && !saw_confirm_modal);
                 continue;
             }
-            if ((hunger_cleared || !hunger_still_zero) && !last_frame_modal_dimmed) {
+            // 严禁在未确认 hunger_cleared 且顶部「没有力气」提示仍滞留时无条件假报 AteRestored！
+            if ((hunger_cleared || (!hunger_still_zero && !toast_still_visible && (saw_confirm_modal || hud_fb))) &&
+                !last_frame_modal_dimmed) {
                 // 若 fade 环因窗口到期未采样过干净帧，补采 1 帧完成终态背包/弹窗核查再返回 AteRestored。
                 if (!fade_verified_clean) {
                     perception::FramePerception final_fp;

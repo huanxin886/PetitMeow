@@ -324,17 +324,19 @@ Image FoodVision::scaled_template(const Image& base_gray, double ui_scale) {
     return resize(base_gray.view(), tw, th, ui_scale < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
 }
 
-double FoodVision::match_hunger_zero(const ImageView& frame,
-                                     const CoordMapper& mapper,
-                                     bool* out_geometry_ok,
-                                     bool pre_eat) const {
+double FoodVision::match_hunger_zero_in_roi(const ImageView& frame,
+                                            const CoordMapper& mapper,
+                                            const Rect& raw_roi,
+                                            bool* out_geometry_ok,
+                                            bool pre_eat,
+                                            Point* out_zero_center) const {
     if (out_geometry_ok != nullptr) {
         *out_geometry_ok = false;
     }
     if (frame.empty() || frame.channels() < 3) {
         return 0.0;
     }
-    const Rect roi = mapper.bottom_anchored_roi("hunger_zero", 0).clamped(frame.width(), frame.height());
+    const Rect roi = raw_roi.clamped(frame.width(), frame.height());
     if (roi.empty()) {
         return 0.0;
     }
@@ -352,7 +354,8 @@ double FoodVision::match_hunger_zero(const ImageView& frame,
     const int min_bh = std::max(6, static_cast<int>(std::lround(11.0 * s)));
     const int max_bh = std::max(min_bh, static_cast<int>(std::lround(21.0 * s)));
 
-    auto eval_pass = [&](int max_hue, int min_sat, int min_val, int min_rg_diff, bool& geom_ok) -> double {
+    auto eval_pass = [&](int max_hue, int min_sat, int min_val, int min_rg_diff,
+                         bool& geom_ok, Point& local_center) -> double {
         geom_ok = false;
         Image mask(w, h, 1, 0);
         int px_count = 0;
@@ -404,6 +407,7 @@ double FoodVision::match_hunger_zero(const ImageView& frame,
             }
         }
         geom_ok = true;
+        local_center = Point{roi.x + (min_x + max_x) / 2, roi.y + (min_y + max_y) / 2};
         if (zero_mask_.empty()) {
             // 未提供模板文件时，仅凭橙色空心几何通过给出 0.85 兜底分（高于 0.76）。
             return 0.85;
@@ -417,7 +421,9 @@ double FoodVision::match_hunger_zero(const ImageView& frame,
     };
 
     bool best_geom_ok = false;
-    double best_score = eval_pass(/*max_hue=*/22, /*min_sat=*/135, /*min_val=*/135, /*min_rg_diff=*/0, best_geom_ok);
+    Point best_center{};
+    double best_score = eval_pass(/*max_hue=*/22, /*min_sat=*/135, /*min_val=*/135, /*min_rg_diff=*/0,
+                                  best_geom_ok, best_center);
     // PR #1025：已确认归零后的进食前复核（pre_eat=true）在默认阈值未命中时，
     // 依次以 R-G >= 58 / 50 的暗色阴影橙核阈值复核，避免鱼塘暗水面下发暗的 "0" 被误判为已恢复。
     if (pre_eat && best_score < kZeroMaskCcThreshold) {
@@ -428,10 +434,12 @@ double FoodVision::match_hunger_zero(const ImageView& frame,
         };
         for (const auto& dp : kDimPasses) {
             bool gok = false;
-            const double sc_val = eval_pass(/*max_hue=*/24, dp.min_sat, dp.min_val, dp.min_rg, gok);
+            Point lc{};
+            const double sc_val = eval_pass(/*max_hue=*/24, dp.min_sat, dp.min_val, dp.min_rg, gok, lc);
             if (sc_val > best_score) {
                 best_score = sc_val;
                 best_geom_ok = gok;
+                best_center = lc;
             }
             if (best_score >= kZeroMaskCcThreshold) {
                 break;
@@ -441,7 +449,98 @@ double FoodVision::match_hunger_zero(const ImageView& frame,
     if (out_geometry_ok != nullptr) {
         *out_geometry_ok = best_geom_ok;
     }
+    if (out_zero_center != nullptr && best_geom_ok) {
+        *out_zero_center = best_center;
+    }
     return best_score;
+}
+
+double FoodVision::match_hunger_zero(const ImageView& frame,
+                                     const CoordMapper& mapper,
+                                     bool* out_geometry_ok,
+                                     bool pre_eat) const {
+    const Rect roi = mapper.bottom_anchored_roi("hunger_zero", 0).clamped(frame.width(), frame.height());
+    return match_hunger_zero_in_roi(frame, mapper, roi, out_geometry_ok, pre_eat, nullptr);
+}
+
+HungerZeroOffsetHit FoodVision::locate_shifted_hunger_zero(const ImageView& frame,
+                                                           const CoordMapper& mapper,
+                                                           bool pre_eat) const {
+    HungerZeroOffsetHit out{};
+    if (frame.empty() || frame.channels() < 3) {
+        return out;
+    }
+    // 正常未偏移用户防护：若默认 hunger_zero ROI 已命中，绝不触发偏移重定位！
+    bool def_geom = false;
+    if (match_hunger_zero(frame, mapper, &def_geom, pre_eat) >= kZeroMaskCcThreshold) {
+        return out;
+    }
+    const double s = std::max(0.25, mapper.scale());
+    const Rect def_roi = mapper.bottom_anchored_roi("hunger_zero", 0).clamped(frame.width(), frame.height());
+    const Rect def_slot = mapper.bottom_anchored_roi("food_slot", 0).clamped(frame.width(), frame.height());
+    if (def_roi.empty() || def_slot.empty()) {
+        return out;
+    }
+    const int def_cx = def_roi.x + def_roi.w / 2;
+    const int def_cy = def_roi.y + def_roi.h / 2;
+    const int min_shift_x = std::max(10, static_cast<int>(std::lround(18.0 * s)));
+    const int step_x = std::max(4, static_cast<int>(std::lround(10.0 * s)));
+    const int step_y = std::max(4, static_cast<int>(std::lround(10.0 * s)));
+    const int dx_lo = std::max(min_shift_x, static_cast<int>(std::lround(24.0 * s)));
+    const int dx_hi = static_cast<int>(std::lround(84.0 * s));
+    const int dy_lo = -static_cast<int>(std::lround(28.0 * s));
+    const int dy_hi = static_cast<int>(std::lround(20.0 * s));
+
+    double best_score = 0.0;
+    Point best_center{};
+    for (int dy = dy_lo; dy <= dy_hi; dy += step_y) {
+        for (int dx = dx_lo; dx <= dx_hi; dx += step_x) {
+            const Rect cand{def_roi.x + dx, def_roi.y + dy, def_roi.w, def_roi.h};
+            if (cand.x < 0 || cand.y < 0 || cand.right() > frame.width() || cand.bottom() > frame.height()) {
+                continue;
+            }
+            bool gok = false;
+            Point zc{};
+            const double sc = match_hunger_zero_in_roi(frame, mapper, cand, &gok, pre_eat, &zc);
+            if (gok && sc > best_score) {
+                best_score = sc;
+                best_center = zc;
+            }
+        }
+    }
+    if (best_score < kZeroMaskCcThreshold) {
+        return out;
+    }
+    const int actual_dx = best_center.x - def_cx;
+    const int actual_dy = best_center.y - def_cy;
+    // 严格显著偏移门槛：偏移 <=18px 视为正常误差，绝不偏离默认坐标。
+    if (std::abs(actual_dx) < min_shift_x) {
+        return out;
+    }
+    const Point derived_eat{
+        best_center.x + static_cast<int>(std::lround(68.0 * s)),
+        best_center.y,
+    };
+    // 安全区护栏：推导出的茶杯圆盘中心必须严格位于右侧安全内区（远离顶栏背包与底部抛竿大圆）。
+    const int min_safe_x = static_cast<int>(std::lround(frame.width() * 0.78));
+    const int max_safe_x = frame.width() - std::max(10, static_cast<int>(std::lround(16.0 * s)));
+    const int min_safe_y = static_cast<int>(std::lround(145.0 * s));
+    const int max_safe_y = static_cast<int>(std::lround(400.0 * s));
+    if (derived_eat.x < min_safe_x || derived_eat.x > max_safe_x ||
+        derived_eat.y < min_safe_y || derived_eat.y > max_safe_y) {
+        return out;
+    }
+    out.found = true;
+    out.score = best_score;
+    out.zero_center = best_center;
+    out.derived_eat_point = derived_eat;
+    out.zero_roi = Rect{best_center.x - def_roi.w / 2, best_center.y - def_roi.h / 2, def_roi.w, def_roi.h}
+                       .clamped(frame.width(), frame.height());
+    out.slot_roi = Rect{derived_eat.x - def_slot.w / 2, derived_eat.y - def_slot.h / 2, def_slot.w, def_slot.h}
+                       .clamped(frame.width(), frame.height());
+    out.dx_px = actual_dx;
+    out.dy_px = actual_dy;
+    return out;
 }
 
 double FoodVision::match_low_stamina_toast(const ImageView& frame, const CoordMapper& mapper) const {

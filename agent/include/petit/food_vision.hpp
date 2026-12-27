@@ -215,6 +215,17 @@ private:
     bool opening_credited_ = false;
 };
 
+struct HungerZeroOffsetHit {
+    bool found = false;
+    double score = 0.0;
+    Point zero_center{};       // 实测橙红空心 "0" 物理中心
+    Point derived_eat_point{}; // 按实测固定相对间距 (+68*s, 0) 推导的真实食物圆盘中心
+    Rect zero_roi{};           // 校准后的 hunger_zero ROI
+    Rect slot_roi{};           // 校准后的 food_slot ROI
+    int dx_px = 0;
+    int dy_px = 0;
+};
+
 // 移动端零饥饿与低体力检测器。
 // 注意：严禁加载或依赖 PC 键帽模板 food_z_key.png，移动端直接结合橙色空心 "0"、
 // 低体力暗条吐司与 food_empty.png 区分已配置食物 vs 空槽，并支持便携餐食包误开识别与挥斧隐藏兼容。
@@ -253,6 +264,17 @@ public:
                              const CoordMapper& mapper,
                              bool* out_geometry_ok = nullptr,
                              bool pre_eat = false) const;
+    double match_hunger_zero_in_roi(const ImageView& frame,
+                                    const CoordMapper& mapper,
+                                    const Rect& raw_roi,
+                                    bool* out_geometry_ok = nullptr,
+                                    bool pre_eat = false,
+                                    Point* out_zero_center = nullptr) const;
+    // 仅当默认 hunger_zero 未命中且怀疑右侧快捷栏贴边右移（|dx|>=18*s）时按需探测；
+    // 正常未偏移用户（默认已命中或 |dx|<18*s）绝不启用，保证点击点 100% 原样零影响。
+    HungerZeroOffsetHit locate_shifted_hunger_zero(const ImageView& frame,
+                                                   const CoordMapper& mapper,
+                                                   bool pre_eat = false) const;
     double recheck_hunger_zero(const ImageView& frame,
                                const CoordMapper& mapper,
                                bool* out_geometry_ok = nullptr) const {
