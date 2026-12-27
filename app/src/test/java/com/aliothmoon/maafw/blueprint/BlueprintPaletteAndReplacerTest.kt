@@ -255,6 +255,26 @@ class BlueprintPaletteAndReplacerTest {
         assertEquals(1, loadedMatrix.document.targets.count { it.width == 3 && it.height == 3 })
         assertTrue(loadedMatrix.document.targets.any { it.set.materialId == "tile-21-retro-street" && it.set.stampId == "line_h" })
 
+        // 3b. 2D 矩阵 CSV 首行全为 `材质:印花` 复合令牌时不得误判为表头而丢行
+        val stampedFirstRowCsv = """
+            B:corner_se,B:line_h,B:corner_sw
+            B:line_v,V,B:line_v
+            B:corner_ne,B:line_h,B:corner_nw
+        """.trimIndent()
+        val stampedRes = store.importStream(
+            input = stampedFirstRowCsv.toByteArray(Charsets.UTF_8).inputStream(),
+            fileName = "stamped_first_row.csv",
+            name = "Stamped First Row",
+            activate = false,
+        )
+        assertTrue(stampedRes is BlueprintPackImportResult.Success)
+        val stampedDoc = store.loadPack((stampedRes as BlueprintPackImportResult.Success).meta.packId)!!.document
+        val stampedCells = stampedDoc.targets.flatMap { t -> t.footprintCells().map { it to t.set.stampId } }
+        assertEquals(9, stampedCells.size)
+        assertEquals(8, stampedCells.count { it.second != null })
+        assertTrue(stampedDoc.targets.any { it.set.stampId == "corner_se" })
+        assertTrue(stampedDoc.targets.any { it.set.stampId == "corner_nw" })
+
         // 4. reanchorDocument 支持按 top_left 与 center 平移到地图指定位置（如地图右上方 NE#2 (468, 279)）
         val movedCenter = BlueprintMaterialReplacer.reanchorDocument(
             document = loadedMatrix.document,

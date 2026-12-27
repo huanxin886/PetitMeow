@@ -624,43 +624,40 @@ object BlueprintPaletteMatcher {
         // 回退至紧凑二维矩阵 CSV（如 `B,B,B,V\nB,B,B,V\nB,B,B,V`，支持空位 `.`/`-`/`KEEP` 与可选 `材质:印花`）
         if (parsed.isEmpty()) {
             val emptyMarkers = setOf("", ".", "-", "_", "empty", "none", "null", "keep", "skip")
+            fun parseMatrixCell(rawTok: String): Pair<String, String?>? {
+                val tok = rawTok.trim()
+                if (tok.lowercase(Locale.ROOT) in emptyMarkers) return null
+                BlueprintMaterialCatalog.resolve(tok)?.let { return it.id to null }
+                val sepIdx = tok.indexOf(':').takeIf { it > 0 } ?: tok.indexOf('|').takeIf { it > 0 }
+                if (sepIdx != null) {
+                    val left = tok.substring(0, sepIdx).trim()
+                    val right = tok.substring(sepIdx + 1).trim()
+                    val candMat = BlueprintMaterialCatalog.resolve(left)
+                    val candStamp = BlueprintMaterialCatalog.findStampById(right)
+                    if (candMat != null && candStamp != null) {
+                        return candMat.id to candStamp.id
+                    }
+                }
+                return null
+            }
+
             val matrixRows = lines.map { line -> line.split(',').map { it.trim().trim('"') } }
             val skipFirstAsHeader = matrixRows.size >= 2 &&
-                matrixRows.first().none { tok ->
-                    tok.lowercase(Locale.ROOT) !in emptyMarkers && BlueprintMaterialCatalog.resolve(tok) != null
-                }
+                matrixRows.first().none { tok -> parseMatrixCell(tok) != null }
             val effectiveRows = if (skipFirstAsHeader) matrixRows.drop(1) else matrixRows
             for ((r, rowCols) in effectiveRows.withIndex()) {
                 for ((c, rawTok) in rowCols.withIndex()) {
-                    val tok = rawTok.trim()
-                    if (tok.lowercase(Locale.ROOT) in emptyMarkers) continue
-                    var mat = BlueprintMaterialCatalog.resolve(tok)
-                    var stampId: String? = null
-                    if (mat == null) {
-                        val sepIdx = tok.indexOf(':').takeIf { it > 0 } ?: tok.indexOf('|').takeIf { it > 0 }
-                        if (sepIdx != null) {
-                            val left = tok.substring(0, sepIdx).trim()
-                            val right = tok.substring(sepIdx + 1).trim()
-                            val candMat = BlueprintMaterialCatalog.resolve(left)
-                            val candStamp = BlueprintMaterialCatalog.findStampById(right)
-                            if (candMat != null && candStamp != null) {
-                                mat = candMat
-                                stampId = candStamp.id
-                            }
-                        }
-                    }
-                    if (mat != null) {
-                        maxCol = max(maxCol, c)
-                        maxRow = max(maxRow, r)
-                        parsed += MatchedGridCell(
-                            col = c,
-                            row = r,
-                            gx = anchorGx + c,
-                            gz = anchorGz - r,
-                            materialId = mat.id,
-                            stampId = stampId,
-                        )
-                    }
+                    val resolved = parseMatrixCell(rawTok) ?: continue
+                    maxCol = max(maxCol, c)
+                    maxRow = max(maxRow, r)
+                    parsed += MatchedGridCell(
+                        col = c,
+                        row = r,
+                        gx = anchorGx + c,
+                        gz = anchorGz - r,
+                        materialId = resolved.first,
+                        stampId = resolved.second,
+                    )
                 }
             }
         }
