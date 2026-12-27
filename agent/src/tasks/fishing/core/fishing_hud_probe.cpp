@@ -221,10 +221,14 @@ double hud_corner_pixel_ratio(const ImageView& frame_bgr,
 // 统一使用 TopLeft / TopRight 锚点适配 16:9、16:10、20:9、21:9 等全分辨率比例。
 bool has_main_world_corner_hud_visual(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
-    // 优先由 25 类统一 HUD 模型确认左上手机 + 右上背包（抗过白雪地、FPS/延迟字样、键位 X 与红点遮挡）。
+    // 优先由 25 类统一 HUD 模型确认左上手机 + 右上背包（抗过白雪地、FPS/延迟字样、键位 X 与红点遮挡）；
+    // 若右上角明确命中关闭 X，直接否决，防止弹窗/子页右上角穿透暖色像素回退误判为主世界顶角。
     if (frame_bgr.width() >= 320 && frame_bgr.height() >= 240) {
         const auto phone_pred = HudIconTinyClassifier::classify_slot(frame_bgr, mapper, HudIconSlot::TopPhone);
         const auto bag_pred = HudIconTinyClassifier::classify_slot(frame_bgr, mapper, HudIconSlot::TopBackpack);
+        if (bag_pred.has_value() && bag_pred->is(HudIconClass::UiCloseBtn, 0.78f)) {
+            return false;
+        }
         if (phone_pred.has_value() && bag_pred.has_value() &&
             phone_pred->is(HudIconClass::TopPhone, 0.72f) &&
             bag_pred->is(HudIconClass::TopBackpack, 0.72f)) {

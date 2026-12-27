@@ -1,5 +1,7 @@
 #include "recovery_hud_cues.hpp"
 
+#include "petit/hud_icon_tiny_classifier.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -380,6 +382,19 @@ RightPanelCue scan_right_panel_cue(const ImageView& frame_bgr, const CoordMapper
 }
 
 bool has_main_world_corner_icons_visual(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    // 优先复用 25 类统一 HUD 模型（与 fishing_hud_probe 对齐单一语义，并用 UiCloseBtn 强否决弹窗误判）。
+    if (!frame_bgr.empty() && frame_bgr.channels() >= 3 && frame_bgr.width() >= 320 && frame_bgr.height() >= 240) {
+        const auto phone_pred = HudIconTinyClassifier::classify_slot(frame_bgr, mapper, HudIconSlot::TopPhone);
+        const auto bag_pred = HudIconTinyClassifier::classify_slot(frame_bgr, mapper, HudIconSlot::TopBackpack);
+        if (bag_pred.has_value() && bag_pred->is(HudIconClass::UiCloseBtn, 0.78f)) {
+            return false;
+        }
+        if (phone_pred.has_value() && bag_pred.has_value() &&
+            phone_pred->is(HudIconClass::TopPhone, 0.72f) &&
+            bag_pred->is(HudIconClass::TopBackpack, 0.72f)) {
+            return true;
+        }
+    }
     // 统一采用 TopLeft / TopRight 锚点，兼容非 16:9（16:10 / 20:9 / 21:9）跨机型缩放。
     const Rect phone_roi = mapper.map_roi({Anchor::TopLeft, 42.0, 18.0, 44.0, 58.0});
     const Rect bag_roi = mapper.map_roi({Anchor::TopRight, -94.0, 22.0, 60.0, 54.0});

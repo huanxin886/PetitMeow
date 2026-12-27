@@ -16,6 +16,7 @@
 #include "petit/common/vision/color.hpp"
 #include "petit/common/vision/mask_ops.hpp"
 #include "petit/dialogue_detector.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/touch_guard.hpp"
@@ -39,7 +40,55 @@ std::vector<OcrHit> cached_ocr_roi(TaskContext& ctx,
         return std::move(res.value);
     }
     const Rect clamped = roi.clamped(fv.width(), fv.height());
-    return (clamped.empty() && ctx.ocr != nullptr) ? ctx.ocr->recognize(fv, clamped) : std::vector<OcrHit>{};
+    return (!clamped.empty() && ctx.ocr != nullptr) ? ctx.ocr->recognize(fv, clamped) : std::vector<OcrHit>{};
+}
+
+// 零 OCR 极速统一 25 类 HUD 模型门控（< 1.2ms）：
+// - 正向：同时命中左上手机 + 右上背包 + 右下大世界动作键且无关闭 X，可靠确认「真正进入大世界可操作状态」；
+// - 负向：右上角命中高置信 UiCloseBtn 且无背包，直接否决「假空闲 HUD」（弹窗/子页透出背景文字）。
+struct StartWorldMlGate {
+    bool has_phone = false;
+    bool has_backpack = false;
+    bool has_world_action = false;
+    std::optional<Point> close_x{};
+
+    [[nodiscard]] bool has_blocking_close_x() const noexcept {
+        return close_x.has_value() && !has_backpack;
+    }
+
+    [[nodiscard]] bool is_strong_world_hud() const noexcept {
+        return has_phone && has_backpack && has_world_action && !has_blocking_close_x();
+    }
+};
+
+StartWorldMlGate evaluate_start_world_ml_gate(const ImageView& fv, const CoordMapper& mapper) noexcept {
+    StartWorldMlGate out{};
+    if (fv.empty() || fv.channels() < 3 || fv.width() < 320 || fv.height() < 240) {
+        return out;
+    }
+    const auto phone = HudIconTinyClassifier::classify_slot(fv, mapper, HudIconSlot::TopPhone);
+    const auto bag = HudIconTinyClassifier::classify_slot(fv, mapper, HudIconSlot::TopBackpack);
+    out.has_phone = phone.has_value() && phone->is(HudIconClass::TopPhone, 0.78f);
+    out.has_backpack = bag.has_value() && bag->is(HudIconClass::TopBackpack, 0.78f);
+
+    if (!out.has_backpack) {
+        if (bag.has_value() && bag->is(HudIconClass::UiCloseBtn, 0.78f)) {
+            const Rect r = HudIconTinyClassifier::slot_roi(fv, mapper, HudIconSlot::TopBackpack);
+            out.close_x = r.center();
+        } else {
+            out.close_x = HudIconTinyClassifier::scan_top_bar_icon(fv, mapper, HudIconClass::UiCloseBtn, 0.80f);
+        }
+    }
+
+    const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(fv, mapper);
+    const bool has_tool_or_hand =
+        snap.valid && snap.cast.confidence >= 0.75f &&
+        (snap.cast.label == HudIconClass::RodCastNormal || snap.cast.label == HudIconClass::TongsBtn ||
+         snap.cast.label == HudIconClass::AxeBtn || snap.cast.label == HudIconClass::NetBtn ||
+         snap.cast.label == HudIconClass::ShovelBtn || snap.cast.label == HudIconClass::WateringBtn ||
+         snap.cast.label == HudIconClass::TerrainBtn || snap.cast.label == HudIconClass::HandInteract);
+    out.has_world_action = snap.is_idle_world_hud(0.75f) || snap.is_idle_rod_equipped(0.75f) || has_tool_or_hand;
+    return out;
 }
 
 // 复用单帧 FramePerception 检测左侧常驻备忘/追踪栏正例（优先消费 phone_apps 缓存实现零额外 OCR）。
@@ -427,9 +476,16 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
             return false;
         }
     }
+    if (bcast_guard.reward_guard_tripped) {
+        // 风险/超限锁存未复位期间绝不放行主世界就绪，避免危险弹窗被误判成已进大世界。
+        if (out_unsafe_blocked != nullptr) {
+            *out_unsafe_blocked = true;
+        }
+        return false;
+    }
     if (ctx.ocr != nullptr) {
         services::OverlayEvalOptions unsafe_opts{};
-        unsafe_opts.check_network_modal = false;
+        unsafe_opts.check_network_modal = true;
         unsafe_opts.check_incoming_call = false;
         services::GuardPolicy unsafe_policy = services::GuardPolicy::standard();
         unsafe_policy.release_joystick_before_act = false;
@@ -454,6 +510,12 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
             }
             return false;
         }
+    }
+    if (services::detect_dimmed_reward_overlay_cue_fast(fv, *ctx.mapper)) {
+        if (out_unsafe_blocked != nullptr) {
+            *out_unsafe_blocked = true;
+        }
+        return false;
     }
 
     return false;
@@ -814,6 +876,20 @@ WorldProbeClassification classify_world_ready_probe_frame(TaskContext& ctx, cons
         return out;
     }
 
+    const StartWorldMlGate ml_gate = evaluate_start_world_ml_gate(fv, *ctx.mapper);
+    if (ml_gate.has_blocking_close_x()) {
+        out.verdict = WorldProbeVerdict::BlockingOverlay;
+        out.observed_stage = StartGameStage::PostEntryPopup;
+        out.detail = "ml_ui_close_x_blocking";
+        return out;
+    }
+    if (ml_gate.is_strong_world_hud()) {
+        out.verdict = WorldProbeVerdict::ReadyIconHud;
+        out.observed_stage = StartGameStage::ReadyHud;
+        out.detail = "ml_hud_icon_tiny_world";
+        return out;
+    }
+
     if (const auto hud_reason =
             detect_ocr_main_hud(ctx, sctx, fp, fv, stats, /*phone_already_verified_closed=*/true);
         hud_reason.has_value()) {
@@ -829,6 +905,13 @@ WorldProbeClassification classify_world_ready_probe_frame(TaskContext& ctx, cons
         const auto tr_hits = cached_ocr_roi(ctx, sctx, fp, fv, ctx.mapper->roi("top_right_hud"));
         tr_blocked = perception::default_ui_lexicon().has_top_right_hud_blocking_in_any_box(
             perception::extract_ocr_texts(tr_hits));
+    }
+
+    if (!tr_blocked && ml_gate.is_strong_world_hud()) {
+        out.verdict = WorldProbeVerdict::ReadyIconHud;
+        out.observed_stage = StartGameStage::ReadyHud;
+        out.detail = "ml_hud_icon_tiny_world";
+        return out;
     }
 
     if (!tr_blocked && stats.center_std >= 14.0) {
@@ -1078,6 +1161,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
     bool loading_hint_logged = false;
     double last_action_at = -1e9;
     double first_start_click_at = -1e9;
+    double enter_clicked_at = -1e9;
     int hud_streak = 0;
     int consecutive_cap_err = 0;
     int global_escape_attempts = 0;
@@ -1190,9 +1274,55 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 1. 优先用 OCR/多锚点确认真实主世界 HUD（连续 2 帧才算进服成功；
-        //    返回 ReadyHud 前必先拦截底部「每日星光播报」暗色框、对话气泡、选项胶囊与安全奖励弹窗）。
-        const auto hud_reason = detect_ocr_main_hud(ctx, sctx, fp, fv, stats);
+        // 0b. 人工合规与登录守卫（须先于主世界 HUD 放行与任何标题/弹窗点击，防止登录页透出顶角误放行）：
+        //     - 手动登录弹窗（验证码/密码登录/扫码登录，含自带隐私勾选小字的登录页）：零点击等待人工登录；
+        //     - 隐私政策/用户协议弹窗：严禁代用户勾选或自动点「同意」。
+        const Rect login_toast_roi = ctx.mapper->map_roi({Anchor::TopCenter, -260.0, 70.0, 520.0, 140.0});
+        bool is_login_modal = false;
+        if (detail::find_ocr_any(dlg_hits, {"验证码", "密码登录", "扫码登录"}).has_value()) {
+            const bool has_welcome_toast =
+                detail::find_ocr_roi(ctx, fv, login_toast_roi, {"欢迎进入游戏"}).has_value();
+            if (abort_if_stopped()) {
+                return res;
+            }
+            is_login_modal = !has_welcome_toast;
+        }
+        if (is_login_modal) {
+            hud_streak = 0;
+            res.last_stage = StartGameStage::ManualLoginGuard;
+            res.login_guard_triggered = true;
+            if (!login_hint_logged) {
+                login_hint_logged = true;
+                ctx.emit_log("检测到账号登录弹窗，已暂停点击，请手动完成登录后程序将继续自动进服。");
+            }
+            ctx.clock->sleep_s(poll_s);
+            continue;
+        }
+        const bool is_policy_modal =
+            detail::find_ocr_any(dlg_hits, {"隐私政策", "用户协议", "隐私保护", "服务协议", "儿童隐私"}).has_value();
+        if (is_policy_modal) {
+            hud_streak = 0;
+            res.last_stage = StartGameStage::ManualPolicyGuard;
+            if (!policy_hint_logged) {
+                policy_hint_logged = true;
+                ctx.emit_log("检测到隐私政策/用户协议弹窗，已暂停自动点击，请手动阅读并确认后程序将继续进服。");
+            }
+            ctx.clock->sleep_s(poll_s);
+            continue;
+        }
+
+        // 0c. 零 OCR 极速 25 类 HUD 门控（<1.2ms）：
+        //     右上角明确存在关闭 X 且无背包图标时，直接否决「假空闲 HUD」放行，交由后续弹窗清理安全关闭。
+        const StartWorldMlGate ml_gate = evaluate_start_world_ml_gate(fv, *ctx.mapper);
+
+        // 1. 优先用 25 类常驻 HUD 模型（<1.2ms 零 OCR）或 OCR/多锚点确认真实主世界 HUD（连续 2 帧才算进服成功；
+        //    返回 ReadyHud 前必先拦截关闭 X、底部「每日星光播报」暗色框、对话气泡、选项胶囊与安全奖励弹窗）。
+        const bool ml_ready_fast = !is_blank_splash && ml_gate.is_strong_world_hud();
+        const auto hud_reason = ml_gate.has_blocking_close_x()
+                                    ? std::optional<std::string>{}
+                                    : (ml_ready_fast
+                                           ? std::optional<std::string>("主世界多槽位 HUD(hud_icon_tiny)")
+                                           : detect_ocr_main_hud(ctx, sctx, fp, fv, stats));
         if (abort_if_stopped()) {
             return res;
         }
@@ -1232,64 +1362,32 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                 ctx.emit_log(res.message);
                 return res;
             }
-            ctx.clock->sleep_s(std::min(0.80, poll_s));
+            ctx.clock->sleep_s(std::min(0.28, poll_s));
             continue;
         }
 
-        // 1b. 人工合规与登录守卫（须先于任何标题/弹窗点击）：
-        //     - 手动登录弹窗（验证码/密码登录/扫码登录，含自带隐私勾选小字的登录页）：零点击等待人工登录；
-        //     - 隐私政策/用户协议弹窗：严禁代用户勾选或自动点「同意」（亦彻底消除子串误命中「不同意」与空框盲点）。
-        const Rect login_toast_roi = ctx.mapper->map_roi({Anchor::TopCenter, -260.0, 70.0, 520.0, 140.0});
-        bool is_login_modal = false;
-        if (detail::find_ocr_any(dlg_hits, {"验证码", "密码登录", "扫码登录"}).has_value()) {
-            const bool has_welcome_toast =
-                detail::find_ocr_roi(ctx, fv, login_toast_roi, {"欢迎进入游戏"}).has_value();
+        // 2. 标题界面第 1/2 步：已点击「进入游戏」且处于前 15s 正常冷加载窗内跳过冗余标题双 ROI OCR，
+        //    超时未进服再恢复扫描以防点击漏触；全部走 FramePerception 缓存防同帧重跑 OCR。
+        const bool scan_title_buttons = !clicked_enter || (now - enter_clicked_at >= 15.0);
+        std::optional<OcrHit> sh;
+        std::optional<OcrHit> eh;
+        if (scan_title_buttons) {
+            const Rect title_roi = ctx.mapper->roi("title_btn");
+            auto title_hits = cached_ocr_roi(ctx, sctx, fp, fv, title_roi);
             if (abort_if_stopped()) {
                 return res;
             }
-            is_login_modal = !has_welcome_toast;
-        }
-        if (is_login_modal) {
-            hud_streak = 0;
-            res.last_stage = StartGameStage::ManualLoginGuard;
-            res.login_guard_triggered = true;
-            if (!login_hint_logged) {
-                login_hint_logged = true;
-                ctx.emit_log("检测到账号登录弹窗，已暂停点击，请手动完成登录后程序将继续自动进服。");
+            sh = find_title_start_button(title_hits);
+            eh = find_title_enter_button(title_hits);
+            if (!sh.has_value() && !eh.has_value() && !is_blank_splash) {
+                const Rect wide_title_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -490.0, -340.0, 980.0, 320.0});
+                const auto wide_hits = cached_ocr_roi(ctx, sctx, fp, fv, wide_title_roi);
+                if (abort_if_stopped()) {
+                    return res;
+                }
+                sh = find_title_start_button(wide_hits);
+                eh = find_title_enter_button(wide_hits);
             }
-            ctx.clock->sleep_s(poll_s);
-            continue;
-        }
-        const bool is_policy_modal =
-            detail::find_ocr_any(dlg_hits, {"隐私政策", "用户协议", "隐私保护", "服务协议", "儿童隐私"}).has_value();
-        if (is_policy_modal) {
-            hud_streak = 0;
-            res.last_stage = StartGameStage::ManualPolicyGuard;
-            if (!policy_hint_logged) {
-                policy_hint_logged = true;
-                ctx.emit_log("检测到隐私政策/用户协议弹窗，已暂停自动点击，请手动阅读并确认后程序将继续进服。");
-            }
-            ctx.clock->sleep_s(poll_s);
-            continue;
-        }
-
-        // 2. 标题界面第 1/2 步：先查精准 title_btn，未命中时再扩搜下半屏，兼容移动端按钮上下偏移；
-        //    一律采用严格短按钮标签精确匹配，杜绝配置说明或日志长句被子串命中造成前台自点。
-        const Rect title_roi = ctx.mapper->roi("title_btn");
-        auto title_hits = detail::ocr_roi(ctx, fv, title_roi);
-        if (abort_if_stopped()) {
-            return res;
-        }
-        auto sh = find_title_start_button(title_hits);
-        auto eh = find_title_enter_button(title_hits);
-        if (!sh.has_value() && !eh.has_value() && !is_blank_splash) {
-            const Rect wide_title_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -490.0, -340.0, 980.0, 320.0});
-            const auto wide_hits = detail::ocr_roi(ctx, fv, wide_title_roi);
-            if (abort_if_stopped()) {
-                return res;
-            }
-            sh = find_title_start_button(wide_hits);
-            eh = find_title_enter_button(wide_hits);
         }
 
         if (sh.has_value()) {
@@ -1336,6 +1434,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                 }
                 if (detail::click_hit_or(ctx, eh, ctx.mapper->point("title_start_button"))) {
                     clicked_enter = true;
+                    enter_clicked_at = now;
                     ++res.enter_clicks;
                     if (abort_if_stopped()) {
                         return res;
@@ -1353,13 +1452,17 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 3. 移动端纯图标 HUD 兜底：仅在非白屏/黑屏、非加载、画面细节丰富（std>=14）且已点进入（或等待>=8s）时才认可；
-        //    确认前同样拦截「每日星光播报」暗色框、对话气泡、选项胶囊与奖励弹窗。
-        const bool allow_icon_hud = !is_blank_splash && stats.center_std >= 14.0 &&
-                                    (clicked_enter || (now - started) >= 8.0);
+        // 3. 移动端纯图标 HUD 兜底：
+        //    - 当 25 类 HUD 模型同时确认左上手机 + 右上背包 + 右下大世界动作键且无关闭 X 时，直接放行免 8s 盲等；
+        //    - 旧视觉兜底仍维持非空白、纹理丰富且已点进入（或 >=8s）门控，确认前同样拦截全部播报/弹窗。
+        const bool ml_strong_world = !is_blank_splash && ml_gate.is_strong_world_hud();
+        const bool allow_icon_hud = !ml_gate.has_blocking_close_x() && !is_blank_splash &&
+                                    (ml_strong_world ||
+                                     (stats.center_std >= 14.0 && (clicked_enter || (now - started) >= 8.0)));
         const bool visual_icon_hud =
             allow_icon_hud && !services::PhoneMenuService::is_phone_menu_open(sctx, fp) &&
-            ((ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) ||
+            (ml_strong_world ||
+             (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) ||
              has_top_home_return_visual_cue(fv, *ctx.mapper) ||
              (detail::recovery::has_main_world_corner_icons_visual(fv, *ctx.mapper) &&
               TemplateHudProbe::has_tool_wheel_cream_badge(fv, *ctx.mapper)));
@@ -1395,11 +1498,13 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                 res.last_observed_stage = StartGameStage::ReadyHud;
                 res.elapsed_s = now - started;
                 res.error_code.clear();
-                res.message = "已连续确认移动端主世界 HUD 图标，进服完成";
+                res.message = ml_strong_world
+                                  ? std::string("已连续确认主世界多槽位 HUD 图标（hud_icon_tiny），进服完成")
+                                  : std::string("已连续确认移动端主世界 HUD 图标，进服完成");
                 ctx.emit_log(res.message);
                 return res;
             }
-            ctx.clock->sleep_s(std::min(0.80, poll_s));
+            ctx.clock->sleep_s(std::min(0.28, poll_s));
             continue;
         }
         if (abort_if_stopped()) {
@@ -1506,8 +1611,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             if (check_pre_enter_named) {
                 last_pre_enter_popup_check_at = now;
             }
-            const auto prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_prompt"));
-            const auto title_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_title"));
+            const auto prompt_hits = cached_ocr_roi(ctx, sctx, fp, fv, ctx.mapper->roi("reward_prompt"));
+            const auto title_hits = cached_ocr_roi(ctx, sctx, fp, fv, ctx.mapper->roi("reward_title"));
             if (abort_if_stopped()) {
                 return res;
             }
@@ -1524,7 +1629,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             }
             // PR #1062：扩展并排月卡/季卡扫描并复用统一领奖恢复，同时严防登录/协议/更新/付费与通行证误点。
             const auto modal_hits = ctx.mapper->has_roi("blocking_modal")
-                                        ? detail::ocr_roi(ctx, fv, ctx.mapper->roi("blocking_modal"))
+                                        ? cached_ocr_roi(ctx, sctx, fp, fv, ctx.mapper->roi("blocking_modal"))
                                         : std::vector<OcrHit>{};
             if (abort_if_stopped()) {
                 return res;
@@ -1689,9 +1794,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             } else if (global_escape_attempts < kMaxGlobalEscapeAttempts) {
                 const Rect subpage_header_roi =
                     ctx.mapper->map_roi({Anchor::TopLeft, 20.0, 12.0, 520.0, 110.0});
-                const auto header_hits = (ctx.ocr != nullptr)
-                                             ? detail::ocr_roi(ctx, fv, subpage_header_roi)
-                                             : std::vector<OcrHit>{};
+                const auto header_hits = cached_ocr_roi(ctx, sctx, fp, fv, subpage_header_roi);
                 if (abort_if_stopped()) {
                     return res;
                 }
@@ -1733,9 +1836,14 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                         continue;
                     }
 
-                    // 8c. 不依赖 clicked_start/clicked_enter，直接识别常见子页关闭 X 图标。
-                    if (now - last_action_at >= 1.5 && ctx.vision != nullptr) {
-                        if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.78); cx.has_value()) {
+                    // 8c. 不依赖 clicked_start/clicked_enter，优先使用 25 类 HUD 模型的精准关闭 X，其次回退模板匹配。
+                    if (now - last_action_at >= 0.7 && (ml_gate.has_blocking_close_x() || ctx.vision != nullptr)) {
+                        std::optional<Point> cx = ml_gate.has_blocking_close_x()
+                                                      ? ml_gate.close_x
+                                                      : (ctx.vision != nullptr
+                                                             ? ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.78)
+                                                             : std::nullopt);
+                        if (cx.has_value()) {
                             if (abort_if_stopped()) {
                                 return res;
                             }
@@ -1749,7 +1857,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                                 if (abort_if_stopped()) {
                                     return res;
                                 }
-                                ctx.clock->sleep_s(0.8);
+                                ctx.clock->sleep_s(0.45);
                                 last_action_at = ctx.clock->now_s();
                                 last_escape_at = last_action_at;
                                 continue;
@@ -1797,7 +1905,15 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                     }
 
                     // 8e. 未知非空画面持续停滞兜底：交替尝试 close_button 与系统返回键（严格有界）。
-                    if (stalled_s >= kGenericFallbackStallS && now - last_escape_at >= 4.0 &&
+                    //     冷启见过纯白/纯黑开屏后的前 50s 处于 Logo/动画到标题页过渡窗，以及点击「进入游戏」后
+                    //     26s 内处于大世界 3D 场景冷加载窗，均严禁 8s 盲点右上角 (1212,46)（真实关闭 X 与已知子页
+                    //     已由 8c/8d 处理）；同时背包图标已可见时同样禁止盲点 close_button。
+                    const bool in_pre_title_boot_grace =
+                        splash_hint_logged && !clicked_start && !clicked_enter && (now - started < 50.0);
+                    const bool in_post_enter_load_grace =
+                        clicked_enter && (now - enter_clicked_at < 26.0);
+                    if (!in_pre_title_boot_grace && !in_post_enter_load_grace && !ml_gate.has_backpack &&
+                        stalled_s >= kGenericFallbackStallS && now - last_escape_at >= 4.0 &&
                         stats.center_std >= 12.0) {
                         if (abort_if_stopped()) {
                             return res;
