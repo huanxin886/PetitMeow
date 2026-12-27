@@ -376,6 +376,67 @@ std::vector<double> run_grid_dijkstra(const nav::WeightedTraversableGrid& grid,
     return dist;
 }
 
+// 8-邻域八分距（Octile）启发函数：网格底边代价值严格 >= 1.0（直走）或 sqrt(2)（斜走）且 soft_cost >= 0，
+// 因此八分距严格可采纳（admissible），确保 A* 首次弹出 goal 即为全局最低加权代价路径。
+double octile_heuristic(int ax, int ay, int bx, int by) noexcept {
+    constexpr double kDiagMinusTwo = 1.4142135623730951 - 2.0;
+    const int dx = std::abs(ax - bx);
+    const int dy = std::abs(ay - by);
+    return static_cast<double>(dx + dy) + kDiagMinusTwo * static_cast<double>(std::min(dx, dy));
+}
+
+// 单对点 8-邻域 A*（弹出 goal 立即早停，避免 9Hz 巡航每拍扫遍整张 208×192 岛屿网格）。
+std::vector<double> run_grid_astar_to_goal(const nav::WeightedTraversableGrid& grid,
+                                           Point start,
+                                           Point goal,
+                                           bool allow_cliff_jump,
+                                           std::vector<int>* out_parent) {
+    const int w = grid.width();
+    const int h = grid.height();
+    const std::size_t total = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<double> g_score(total, nav::kInfCost);
+    if (out_parent != nullptr) out_parent->assign(total, -1);
+    if (grid.empty() || !grid.in_bounds(start.x, start.y) || !grid.is_walkable(start.x, start.y) ||
+        !grid.in_bounds(goal.x, goal.y) || !grid.is_walkable(goal.x, goal.y)) {
+        return g_score;
+    }
+
+    using Node = std::pair<double, int>;
+    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> pq;
+    const int start_idx = start.y * w + start.x;
+    const int goal_idx = goal.y * w + goal.x;
+    g_score[static_cast<std::size_t>(start_idx)] = 0.0;
+    pq.push({octile_heuristic(start.x, start.y, goal.x, goal.y), start_idx});
+
+    while (!pq.empty()) {
+        const auto [cur_f, cur_idx] = pq.top();
+        pq.pop();
+        const double cur_g = g_score[static_cast<std::size_t>(cur_idx)];
+        const int cx = cur_idx % w;
+        const int cy = cur_idx / w;
+        if (cur_f > cur_g + octile_heuristic(cx, cy, goal.x, goal.y) + 1e-9) continue;
+        if (cur_idx == goal_idx) break;
+
+        for (int d = 0; d < 8; ++d) {
+            const int nx = cx + kDx8[d];
+            const int ny = cy + kDy8[d];
+            if (!grid.in_bounds(nx, ny)) continue;
+            bool need_jump = false;
+            const double ec = grid.edge_cost(cx, cy, nx, ny, &need_jump);
+            if (!std::isfinite(ec)) continue;
+            if (need_jump && !allow_cliff_jump) continue;
+            const double ng = cur_g + ec;
+            const int nidx = ny * w + nx;
+            if (ng + 1e-9 < g_score[static_cast<std::size_t>(nidx)]) {
+                g_score[static_cast<std::size_t>(nidx)] = ng;
+                if (out_parent != nullptr) (*out_parent)[static_cast<std::size_t>(nidx)] = cur_idx;
+                pq.push({ng + octile_heuristic(nx, ny, goal.x, goal.y), nidx});
+            }
+        }
+    }
+    return g_score;
+}
+
 double heading_deg_from_delta(double dx, double dy) {
     if (std::hypot(dx, dy) <= 1e-9) return 0.0;
     // 0° = 正北 (-y)，+90° = 正东 (+x)
@@ -890,7 +951,7 @@ nav::AStarResult plan_coastal_path(const nav::WeightedTraversableGrid& coastal_g
 
     const int w = coastal_grid.width();
     std::vector<int> parent;
-    const std::vector<double> dist = run_grid_dijkstra(coastal_grid, s, allow_cliff_jump, &parent);
+    const std::vector<double> dist = run_grid_astar_to_goal(coastal_grid, s, g, allow_cliff_jump, &parent);
     const int gidx = g.y * w + g.x;
     if (!std::isfinite(dist[static_cast<std::size_t>(gidx)])) return res;
 
@@ -1137,39 +1198,70 @@ GrassReturnResult plan_grass_return_target(
     }
 
     // 优先禁止翻崖跨河平地归岸；若草地台地无平路下岸则允许跳下 1 级低崖兜底脱困。
-    std::vector<int> parent;
-    std::vector<double> dist =
-        run_grid_dijkstra(coastal_grid, *snapped, cfg.allow_cliff_jump, &parent);
+    // 带严格最优早停的多目标 Dijkstra：弹出代价 cur_d 单调不降，一旦 cur_d > best_score + max_bonus，
+    // 后续任意节点扣除奖励后都不可能优于当前 best_score，可安全终止而不扫全岛。
+    const double max_bonus = (pending_shoal_cells != nullptr && !pending_shoal_cells->empty())
+                                 ? std::max(0.0, cfg.pending_shoal_bonus)
+                                 : 0.0;
+    auto search_best_coast_target = [&](bool allow_jump,
+                                        std::vector<double>& out_dist,
+                                        std::vector<int>& out_parent) -> int {
+        out_dist.assign(total, nav::kInfCost);
+        out_parent.assign(total, -1);
+        using Node = std::pair<double, int>;
+        std::priority_queue<Node, std::vector<Node>, std::greater<Node>> pq;
+        const int start_idx = snapped->y * w + snapped->x;
+        out_dist[static_cast<std::size_t>(start_idx)] = 0.0;
+        pq.push({0.0, start_idx});
 
-    auto pick_best_target = [&](const std::vector<double>& d_map) -> int {
         int best_idx = -1;
         double best_score = nav::kInfCost;
-        for (int r = 0; r < h; ++r) {
-            for (int c = 0; c < w; ++c) {
-                const int idx = r * w + c;
-                const double d = d_map[static_cast<std::size_t>(idx)];
-                if (!std::isfinite(d)) continue;
-                if (zones.is_deep_sea_ext(c, r) || zones.is_fishing(c, r) || zones.is_grass(c, r)) {
-                    continue;
+        while (!pq.empty()) {
+            const auto [cur_d, cur_idx] = pq.top();
+            pq.pop();
+            if (cur_d > out_dist[static_cast<std::size_t>(cur_idx)] + 1e-9) continue;
+            if (best_idx >= 0 && cur_d > best_score + max_bonus + 1e-9) break;
+
+            const int cx = cur_idx % w;
+            const int cy = cur_idx / w;
+            if (!zones.is_deep_sea_ext(cx, cy) && !zones.is_fishing(cx, cy) && !zones.is_grass(cx, cy)) {
+                const bool is_beach = zones.is_beach(cx, cy);
+                const bool is_shoal = zones.is_true_shoal(cx, cy);
+                const bool is_pending = (pending_mask[static_cast<std::size_t>(cur_idx)] != 0u);
+                if (is_beach || is_shoal || is_pending) {
+                    const double score = cur_d - (is_pending ? max_bonus : 0.0);
+                    if (score + 1e-9 < best_score) {
+                        best_score = score;
+                        best_idx = cur_idx;
+                    }
                 }
-                const bool is_beach = zones.is_beach(c, r);
-                const bool is_shoal = zones.is_true_shoal(c, r);
-                const bool is_pending = (pending_mask[static_cast<std::size_t>(idx)] != 0u);
-                if (!is_beach && !is_shoal && !is_pending) continue;
-                const double score = d - (is_pending ? cfg.pending_shoal_bonus : 0.0);
-                if (score + 1e-9 < best_score) {
-                    best_score = score;
-                    best_idx = idx;
+            }
+
+            for (int d = 0; d < 8; ++d) {
+                const int nx = cx + kDx8[d];
+                const int ny = cy + kDy8[d];
+                if (!coastal_grid.in_bounds(nx, ny)) continue;
+                bool need_jump = false;
+                const double ec = coastal_grid.edge_cost(cx, cy, nx, ny, &need_jump);
+                if (!std::isfinite(ec)) continue;
+                if (need_jump && !allow_jump) continue;
+                const double nd = cur_d + ec;
+                const int nidx = ny * w + nx;
+                if (nd + 1e-9 < out_dist[static_cast<std::size_t>(nidx)]) {
+                    out_dist[static_cast<std::size_t>(nidx)] = nd;
+                    out_parent[static_cast<std::size_t>(nidx)] = cur_idx;
+                    pq.push({nd, nidx});
                 }
             }
         }
         return best_idx;
     };
 
-    int best_idx = pick_best_target(dist);
+    std::vector<double> dist;
+    std::vector<int> parent;
+    int best_idx = search_best_coast_target(cfg.allow_cliff_jump, dist, parent);
     if (best_idx < 0 && !cfg.allow_cliff_jump) {
-        dist = run_grid_dijkstra(coastal_grid, *snapped, /*allow_cliff_jump=*/true, &parent);
-        best_idx = pick_best_target(dist);
+        best_idx = search_best_coast_target(/*allow_jump=*/true, dist, parent);
     }
     if (best_idx < 0) return out;
 

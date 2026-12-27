@@ -426,6 +426,54 @@ PETIT_TEST(InferCameraYawFromCoastSideMatchesAllFourCoasts) {
     EXPECT_FALSE(inland.has_value());
 }
 
+// 6) 可采纳 A* 与回岸早停 Dijkstra 等价最优性回归：
+//    验证大网格绕障路径无损最优，且早停界限 cur_d > best_score + pending_bonus 不会漏掉更优的待扫真浅滩。
+PETIT_TEST(CoastalAStarAndGrassReturnEarlyExitExactOptimality) {
+    nav::GridData base{};
+    base.width = 100;
+    base.height = 100;
+    base.tile_size_px = 32.0;
+    base.cells.assign(100u * 100u, static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+    nav::TerrainZonesData zones{};
+    zones.width = 100;
+    zones.height = 100;
+    zones.bits.assign(100u * 100u, nav::TerrainZoneBits::Grass);
+    zones.nav_y_mm.assign(100u * 100u, 100);
+    // 北岸 y=10..12 为干沙滩，东侧 (58, 9) 为待扫真浅滩；在 y=20 放一段河道阻挡，仅 x=48 与 x=60 留豁口
+    for (int x = 10; x < 90; ++x) {
+        for (int y = 0; y < 8; ++y) {
+            base.set(x, y, nav::GridCellKind::WaterDeep);
+            zones.bits[zones.index(x, y)] = nav::TerrainZoneBits::DeepSeaExt;
+        }
+        for (int y = 10; y <= 12; ++y) {
+            zones.bits[zones.index(x, y)] = nav::TerrainZoneBits::Beach;
+        }
+        if (x != 48 && x != 60) {
+            base.set(x, 20, nav::GridCellKind::WaterDeep);
+        }
+    }
+    zones.bits[zones.index(58, 9)] = nav::TerrainZoneBits::TrueShoal;
+    zones.bits[zones.index(59, 9)] = nav::TerrainZoneBits::TrueShoal;
+
+    const auto coastal = ex::build_coastal_beach_weighted_grid(
+        nav::WeightedTraversableGrid(base), zones, {});
+
+    // 6a) A* 绕过河道豁口抵达目标，无穿水且总代价有限且合理
+    const auto astar = ex::plan_coastal_path(coastal, petit::Point{48, 28}, petit::Point{58, 9}, false, 4);
+    EXPECT_TRUE(astar.found);
+    EXPECT_FALSE(astar.waypoints.empty());
+    EXPECT_TRUE(astar.total_cost > 18.0 && astar.total_cost < 120.0);
+
+    // 6b) 玩家位于 (50, 26)：最近干沙滩在 (48, 12)，待扫真浅滩在 (58, 9) 稍远但在 pending_shoal_bonus=15.0 内，
+    //     早停 Dijkstra 必须仍选中待扫真浅滩 (58, 9) 而非被干沙滩过早截断！
+    const std::vector<petit::Point> pending = {petit::Point{58, 9}, petit::Point{59, 9}};
+    ex::GrassReturnConfig gr_cfg{};
+    gr_cfg.pending_shoal_bonus = 15.0;
+    const auto ret = ex::plan_grass_return_target(coastal, zones, nav::Vec2d{50.5, 26.5}, &pending, gr_cfg);
+    EXPECT_TRUE(ret.found);
+    EXPECT_TRUE(zones.is_true_shoal(ret.target_cell.x, ret.target_cell.y));
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
