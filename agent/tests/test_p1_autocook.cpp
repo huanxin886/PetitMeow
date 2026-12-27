@@ -2674,27 +2674,43 @@ PETIT_TEST(P2_SelectCookingRecipeFastPathAliasAndFallbackParity) {
     EXPECT_EQ(fb_res.stop_reason, std::string("selected"));
     EXPECT_EQ(fallback_clicks, 8);
 
-    // 4) 3×3 实测大卡（139×165，含第 3 列 x=345..483）检出与 4 类手风琴页签坐标回归
+    // 4) 3×3 实测大卡（139×165，含第 3 列 x=345..483）检出与 4 类手风琴页签实机色阈/往返坐标回归
     {
         petit::CoordMapper mapper(1280, 720);
         petit::Image grid3x3(1280, 720, petit::PixelFormat::BGR24, 0);
         grid3x3.fill_bgr(45, 50, 55);
-        // 顶栏第 0 页签浅黄展开条 [62..282, 36..86]
-        grid3x3.fill_rect_bgr({62, 36, 220, 50}, 150, 228, 248);
         // 3×3 第 1 行第 3 列亮卡 [345..483, 106..269] (139×164)
         grid3x3.fill_rect_bgr({345, 106, 139, 164}, 220, 245, 250);
         const auto cards = petit::MobileCookingVision::detect_catalog_cards(grid3x3.view(), mapper, true);
         EXPECT_EQ(cards.size(), 1u);
         EXPECT_TRUE(near_pt(cards[0].center, 414, 188, 3));
 
-        const auto active = petit::detect_active_cooking_tab(grid3x3.view(), mapper);
-        EXPECT_TRUE(active.has_value() && *active == 0);
-        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(0, 1, mapper), 323, 62, 2));
-        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(0, 2, mapper), 386, 62, 2));
-        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(0, 3, mapper), 450, 62, 2));
-        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(3, 0, mapper), 85, 62, 2));
-        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(3, 1, mapper), 149, 62, 2));
-        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(3, 2, mapper), 212, 62, 2));
+        // 4a) 无手风琴页签栏（纯暗底 / 纯金黄底 / 仅深棕底栏）均必须返回 nullopt
+        EXPECT_FALSE(petit::detect_active_cooking_tab(grid3x3.view(), mapper).has_value());
+        petit::Image all_gold(1280, 720, petit::PixelFormat::BGR24, 0);
+        all_gold.fill_bgr(93, 200, 244);
+        EXPECT_FALSE(petit::detect_active_cooking_tab(all_gold.view(), mapper).has_value());
+        grid3x3.fill_rect_bgr({0, 33, 555, 60}, 50, 126, 195);
+        EXPECT_FALSE(petit::detect_active_cooking_tab(grid3x3.view(), mapper).has_value());
+
+        // 4b) 实机金黄条纹 BGR (93, 200, 244) 覆盖全部 4 类页签（简单/招牌/宴客/秘制）均精准命中
+        for (int t = 0; t < 4; ++t) {
+            petit::Image tab_frame(1280, 720, petit::PixelFormat::BGR24, 0);
+            tab_frame.fill_bgr(45, 50, 55);
+            tab_frame.fill_rect_bgr({0, 33, 555, 60}, 50, 126, 195);
+            const int x0 = static_cast<int>(std::lround(62.0 + 63.5 * static_cast<double>(t)));
+            tab_frame.fill_rect_bgr({x0, 42, 216, 42}, 93, 200, 244);
+            const auto active = petit::detect_active_cooking_tab(tab_frame.view(), mapper);
+            EXPECT_TRUE(active.has_value() && *active == t);
+        }
+
+        // 4c) 正反往返 6 个折叠圆钮点击中心（误差 <=1px）
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(0, 1, mapper), 323, 62, 1));
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(0, 2, mapper), 386, 62, 1));
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(0, 3, mapper), 450, 62, 1));
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(3, 0, mapper), 92, 62, 1));
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(3, 1, mapper), 155, 62, 1));
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(3, 2, mapper), 219, 62, 1));
     }
 }
 

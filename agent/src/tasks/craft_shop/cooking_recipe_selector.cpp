@@ -389,43 +389,71 @@ std::optional<int> detect_active_cooking_tab(const ImageView& frame_bgr, const C
     if (frame_bgr.empty() || frame_bgr.channels() < 3 || frame_bgr.width() < 640 || frame_bgr.height() < 360) {
         return std::nullopt;
     }
-    // 实测 1280×720 顶栏 4 类手风琴页签：总跨度固定为 1 个 220px 展开浅黄条 + 3 个 46px 折叠深棕圆钮（中心距 63.5px），
-    // Tab 0..3 选中展开时浅黄燕尾条起点分别为 x = 62, 125.5, 189, 252.5（y = 40..82）。
-    static constexpr std::array<double, 4> kExpandedStartX720 = {62.0, 125.5, 189.0, 252.5};
+    // 实测 1280×720 顶栏 4 类手风琴页签（简单/招牌/宴客/秘制）：总跨度固定为 1 个 220px 金黄展开条 + 3 个 46px 折叠深棕圆钮（步长 63.5px）。
+    // Tab 0..3 选中展开时金黄条纹实测起点 x = 62.0, 125.5, 189.0, 252.5（y = 42..82），实机中位 RGB = [244, 200, 93]（B≈93）；
+    // 深棕底栏中位 RGB = [187, 121, 50]，奶白图标描边 RGB = [255, 250, 217]。
+    // 对整条 4 页签栏 [62..473, 42..82] 单遍扫描，计算每个候选展开区间「条纹内命中率 − 栏内条纹外命中率」差分，
+    // 消除相邻 220px 窗口重叠并彻底免疫纯色/户外高光画面误判。
+    const Rect bar = mapper.map_roi({Anchor::TopLeft, 62.0, 42.0, 411.0, 40.0})
+                         .clamped(frame_bgr.width(), frame_bgr.height());
+    if (bar.empty()) return std::nullopt;
+
+    std::array<int, 4> span_x0{};
+    std::array<int, 4> span_x1{};
+    for (int t = 0; t < 4; ++t) {
+        const Rect sr = mapper.map_roi({Anchor::TopLeft, 62.0 + 63.5 * static_cast<double>(t), 42.0, 220.0, 40.0})
+                            .clamped(frame_bgr.width(), frame_bgr.height());
+        span_x0[static_cast<std::size_t>(t)] = sr.x;
+        span_x1[static_cast<std::size_t>(t)] = sr.right();
+    }
+
     const int ch = frame_bgr.channels();
     const int step = std::max(1, static_cast<int>(std::lround(2.0 * std::max(0.25, mapper.scale()))));
-    auto yellow_bar_ratio = [&](double x0_720, double w_720) -> double {
-        const Rect r = mapper.map_roi({Anchor::TopLeft, x0_720, 42.0, w_720, 38.0})
-                           .clamped(frame_bgr.width(), frame_bgr.height());
-        if (r.empty()) return 0.0;
-        int total = 0;
-        int hits = 0;
-        for (int y = r.y; y < r.bottom(); y += step) {
-            const std::uint8_t* row = frame_bgr.row(y);
-            for (int x = r.x; x < r.right(); x += step) {
-                const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
-                const int b = p[0], g = p[1], rv = p[2];
-                ++total;
-                // 浅黄展开燕尾底板：暖亮黄（R>=210, G>=190, B>=110 且 R-B>=28）
-                if (rv >= 210 && g >= 190 && b >= 110 && (rv - b) >= 28) {
-                    ++hits;
+    std::array<int, 4> in_hits{0, 0, 0, 0};
+    std::array<int, 4> in_total{0, 0, 0, 0};
+    std::array<int, 4> out_hits{0, 0, 0, 0};
+    std::array<int, 4> out_total{0, 0, 0, 0};
+
+    for (int y = bar.y; y < bar.bottom(); y += step) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int x = bar.x; x < bar.right(); x += step) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            const int b = p[0], g = p[1], rv = p[2];
+            // 金黄展开燕尾底板：排除深棕木栏（R<215 或 G<170）与奶白图标（B>150 / R-B<85 / G-B<55）
+            const bool is_gold = (rv >= 215 && g >= 170 && b >= 45 && b <= 150 &&
+                                  (rv - b) >= 85 && (g - b) >= 55);
+            for (std::size_t t = 0; t < 4; ++t) {
+                if (x >= span_x0[t] && x < span_x1[t]) {
+                    ++in_total[t];
+                    if (is_gold) ++in_hits[t];
+                } else {
+                    ++out_total[t];
+                    if (is_gold) ++out_hits[t];
                 }
             }
         }
-        return (total > 0) ? (static_cast<double>(hits) / static_cast<double>(total)) : 0.0;
-    };
+    }
 
     int best_tab = -1;
-    double best_score = 0.0;
+    double best_contrast = -2.0;
+    double second_contrast = -2.0;
+    double best_inside = 0.0;
     for (int t = 0; t < 4; ++t) {
-        // 用展开条中部核心 [x0+45, x0+195] 判别浅黄主底板，避开左图标与右燕尾凹口。
-        const double score = yellow_bar_ratio(kExpandedStartX720[static_cast<std::size_t>(t)] + 45.0, 150.0);
-        if (score > best_score) {
-            best_score = score;
+        const std::size_t i = static_cast<std::size_t>(t);
+        if (in_total[i] <= 0 || out_total[i] <= 0) continue;
+        const double inside = static_cast<double>(in_hits[i]) / static_cast<double>(in_total[i]);
+        const double outside = static_cast<double>(out_hits[i]) / static_cast<double>(out_total[i]);
+        const double contrast = inside - outside;
+        if (contrast > best_contrast) {
+            second_contrast = best_contrast;
+            best_contrast = contrast;
+            best_inside = inside;
             best_tab = t;
+        } else if (contrast > second_contrast) {
+            second_contrast = contrast;
         }
     }
-    if (best_tab < 0 || best_score < 0.25) {
+    if (best_tab < 0 || best_inside < 0.45 || best_contrast < 0.35 || (best_contrast - second_contrast) < 0.15) {
         return std::nullopt;
     }
     return best_tab;
@@ -438,13 +466,13 @@ Point cooking_tab_click_point(int active_tab, int target_tab, const CoordMapper&
     if (t == a) {
         cx720 = 62.0 + 63.5 * static_cast<double>(t) + 110.0;
     } else if (t < a) {
-        // 折叠在展开条左侧的圆形页签中心（t=0: 85, t=1: 148.5, t=2: 212）
-        cx720 = 85.0 + 63.5 * static_cast<double>(t);
+        // 折叠在展开条左侧的圆形页签中心（实机四页签往返最小二乘拟合：t=0: 91.5, t=1: 155.0, t=2: 218.5，误差 <=0.1px）
+        cx720 = 91.5 + 63.5 * static_cast<double>(t);
     } else {
-        // 折叠在展开条右侧的圆形页签中心（实测 t=1: 322.5, t=2: 386, t=3: 449.5）
+        // 折叠在展开条右侧的圆形页签中心（实机拟合：t=1: 322.5, t=2: 386.0, t=3: 449.5，误差 <=0.3px）
         cx720 = 322.5 + 63.5 * static_cast<double>(t - 1);
     }
-    return mapper.map_point({Anchor::TopLeft, cx720, 62.0});
+    return mapper.map_point({Anchor::TopLeft, cx720, 61.5});
 }
 
 std::string format_recipe_quality_skip_reason(MobileCookSlotRarity detected,
