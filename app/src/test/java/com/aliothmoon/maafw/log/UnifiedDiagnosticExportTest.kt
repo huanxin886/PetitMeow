@@ -524,6 +524,82 @@ class UnifiedDiagnosticExportTest {
             }
         }
 
+    @Test
+    fun `oversized uncompressed maafw log uses bounded tail with truncation notice and redaction without OOM`() =
+        runTest {
+            val startedAtMs = 1_765_527_000_000L
+            val endedAtMs = 1_765_527_120_000L
+            val agg = RunProgressAggregator("app-oom-guard", clock = { startedAtMs })
+            agg.beginRun(
+                executionId = "run-huge-fw-1",
+                plannedTasks = listOf(PlannedTaskSpec("task-1", "PetitDaily", "Daily")),
+                startedAtEpochMs = startedAtMs,
+            )
+            agg.onTaskStarted("run-huge-fw-1", "task-1", taskAttempt = 1)
+            agg.onTaskSettled(
+                executionId = "run-huge-fw-1",
+                taskInstanceId = "task-1",
+                taskAttempt = 1,
+                status = TaskLifecycleStatus.SUCCEEDED,
+                eventId = "ev-ok-1",
+            )
+            val ended = agg.endRun("run-huge-fw-1", SessionOutcome.COMPLETED, endedAtEpochMs = endedAtMs)
+
+            val hugeLog = File(base, "log/maafw.log").apply {
+                parentFile!!.mkdirs()
+                bufferedWriter(Charsets.UTF_8).use { writer ->
+                    writer.write("OLD_HEAD_MARKER initial framework boot line\n")
+                    val fillerLine = "2026-12-27 08:00:00.000 [INF] [Px1234] routine pipeline heartbeat payload 0123456789abcdef0123456789abcdef\n"
+                    val targetBytes = LogExportService.MAX_UNIFIED_LOGCAT_BYTES + 400L * 1024L
+                    var written = 64L
+                    while (written < targetBytes) {
+                        writer.write(fillerLine)
+                        written += fillerLine.length
+                    }
+                    writer.write("2026-12-27 08:02:00.000 [ERR] TAIL_CRITICAL_ERROR_MARKER uid: 102863335 tcp:18421 secret=SuperSecretPw99\n")
+                }
+                setLastModified(endedAtMs - 1_000L)
+            }
+            assertTrue(hugeLog.length() > LogExportService.MAX_UNIFIED_LOGCAT_BYTES)
+
+            val service = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { base },
+                roots = { listOf(File(base, "log"), File(base, "debug")) },
+                debugMode = { false },
+                deviceInfo = { "Build Inference: onnx" },
+                secrets = { listOf("SuperSecretPw99") },
+                // 若仍按整文件大小估算，超过预算的文件可能被误判 OVER_BUDGET；有界估算应顺利打包
+                maxZipBytes = 3L * 1024 * 1024,
+                authoritativeSnapshotProvider = { ended },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+                nowProvider = { endedAtMs + 5_000L },
+            )
+
+            val zip = service.exportDiagnosticBundle(scope = DiagnosticExportScope.CurrentRun)
+            assertNotNull(zip)
+
+            ZipFile(zip!!).use { archive ->
+                val manifest = json.decodeFromString(
+                    DiagnosticExportManifest.serializer(),
+                    archive.readUtf8("manifest.json"),
+                )
+                assertFalse(
+                    "framework/maafw.log must not fail or be skipped as missing: ${manifest.missingFiles}",
+                    manifest.missingFiles.any { it.path == "framework/maafw.log" },
+                )
+                assertNotNull("framework/maafw.log must exist in zip", archive.getEntry("framework/maafw.log"))
+                val exported = archive.readUtf8("framework/maafw.log")
+                assertFalse("Truncated tail must drop ancient head", exported.contains("OLD_HEAD_MARKER"))
+                assertTrue("Truncated tail must keep latest critical error line", exported.contains("TAIL_CRITICAL_ERROR_MARKER"))
+                assertTrue("Truncated tail must include truncation notice", exported.contains("[truncated framework log]"))
+                assertFalse("Exported log must redact UID", exported.contains("102863335"))
+                assertFalse("Exported log must redact tcp port", exported.contains("tcp:18421"))
+                assertFalse("Exported log must redact dynamic secret", exported.contains("SuperSecretPw99"))
+            }
+        }
+
     private fun ZipFile.readUtf8(entryName: String): String =
         getInputStream(getEntry(entryName)).readBytes().decodeToString()
 }

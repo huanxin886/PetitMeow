@@ -884,11 +884,7 @@ class LogExportService(
                 for (file in frameworkFiles) {
                     val isGzip = GzipLogSupport.isGzippedLog(file)
                     val entryName = if (isGzip) "framework/${file.name.removeSuffix(".gz")}" else "framework/${file.name}"
-                    val estimated = if (isGzip) {
-                        minOf(file.length(), MAX_UNIFIED_LOGCAT_BYTES)
-                    } else {
-                        (file.length() * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
-                    }
+                    val estimated = minOf(file.length(), MAX_UNIFIED_LOGCAT_BYTES)
                     if (counter.count + estimated > maxZipBytes) {
                         overBudgetCount++
                         missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
@@ -908,7 +904,18 @@ class LogExportService(
                                 tail.text
                             }
                         } else {
-                            file.readText(Charsets.UTF_8)
+                            // 未压缩框架日志同样走有界尾部读取，避免数百 MB 的 maafw.log 全量读入 JVM 堆引发 OOM
+                            val tail = LogExportCollector.readBoundedTailWithMeta(
+                                file = file,
+                                maxLines = Int.MAX_VALUE,
+                                maxBytes = MAX_UNIFIED_LOGCAT_BYTES.toInt(),
+                            )
+                            if (tail.truncated) {
+                                val prefix = if (tail.text.endsWith("\n") || tail.text.isEmpty()) tail.text else "${tail.text}\n"
+                                "$prefix... [truncated framework log] ...\n"
+                            } else {
+                                tail.text
+                            }
                         }
                         val clean = redactLocalText(raw, dynamicSecrets)
                         putTextEntry(entryName, clean, "framework_logs")
@@ -1269,13 +1276,13 @@ class LogExportService(
         }
     }
 
-    private companion object {
+    internal companion object {
         /** GitHub issue 附件上限 25MB，按十进制 25,000,000 算才不会超；再留一点给 zip 的中央目录 */
         const val MAX_ZIP_BYTES = 24_000_000L
         const val MAX_DIAGNOSTIC_BUNDLES = 5
         private const val DIAGNOSTIC_BUNDLE_PREFIX = "petit_diag_"
         private const val DIAGNOSTIC_BUNDLE_SUFFIX = ".zip"
-        private const val MAX_UNIFIED_LOGCAT_BYTES = 2L * 1024 * 1024
+        const val MAX_UNIFIED_LOGCAT_BYTES = 2L * 1024 * 1024
         private const val MAX_PRIVILEGED_DEATH_FILES = LogExportCollector.DEFAULT_PRIVILEGED_DEATH_LIMIT
         private const val MAX_PRIVILEGED_DEATH_FILE_BYTES = LogExportCollector.DEFAULT_PRIVILEGED_DEATH_MAX_BYTES
         const val OVER_BUDGET = "over export size budget"

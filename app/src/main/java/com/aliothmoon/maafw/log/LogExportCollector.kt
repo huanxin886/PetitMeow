@@ -450,6 +450,12 @@ object LogExportCollector {
         }
     }
 
+    /** 未压缩日志有界尾部读取结果（在同一文件句柄内原子判定是否发生截断，避免 TOCTOU）。 */
+    data class BoundedTailText(
+        val text: String,
+        val truncated: Boolean,
+    )
+
     /**
      * 有界读取日志文件尾部（最多 [maxBytes] 字节与 [maxLines] 行），防止大日志文件撑爆内存或导出包体积。
      * 在打开句柄后以实测长度读取，防止并发截断引发 `EOFException`（AR-045）。
@@ -458,18 +464,41 @@ object LogExportCollector {
         file: File,
         maxLines: Int = DEFAULT_APP_LOG_TAIL_LINES,
         maxBytes: Int = DEFAULT_APP_LOG_TAIL_MAX_BYTES,
-    ): String {
+    ): String = readBoundedTailWithMeta(file, maxLines = maxLines, maxBytes = maxBytes).text
+
+    fun readBoundedTailWithMeta(
+        file: File,
+        maxLines: Int = DEFAULT_APP_LOG_TAIL_LINES,
+        maxBytes: Int = DEFAULT_APP_LOG_TAIL_MAX_BYTES,
+    ): BoundedTailText {
         val cap = maxBytes.coerceAtLeast(1)
+        val lineLimit = maxLines.coerceAtLeast(1)
         return java.io.RandomAccessFile(file, "r").use { raf ->
             val length = raf.length()
-            if (length <= 0L) return@use ""
+            if (length <= 0L) return@use BoundedTailText(text = "", truncated = false)
+            val truncatedByBytes = length > cap.toLong()
             val bytesToRead = minOf(length, cap.toLong()).toInt()
             val rawBytes = ByteArray(bytesToRead)
             val startOffset = (length - bytesToRead).coerceAtLeast(0L)
             raf.seek(startOffset)
-            val n = raf.read(rawBytes)
-            if (n <= 0) return@use ""
-            val text = String(rawBytes, 0, n, Charsets.UTF_8)
+            var offset = 0
+            while (offset < bytesToRead) {
+                val read = raf.read(rawBytes, offset, bytesToRead - offset)
+                if (read <= 0) break
+                offset += read
+            }
+            if (offset <= 0) return@use BoundedTailText(text = "", truncated = truncatedByBytes)
+            val text = String(rawBytes, 0, offset, Charsets.UTF_8)
+            // 不限制行数时走零拆行快路径：直接跳过首段半行，避免对 2 MB 日志创建数万~数百万个行 String 对象。
+            if (lineLimit == Int.MAX_VALUE) {
+                val sliced = if (startOffset > 0L) {
+                    val firstNewline = text.indexOf('\n')
+                    if (firstNewline in 0 until text.length - 1) text.substring(firstNewline + 1) else text
+                } else {
+                    text
+                }
+                return@use BoundedTailText(text = sliced, truncated = truncatedByBytes)
+            }
             val lines = text.lines()
             val trimmed = if (startOffset > 0L && lines.size > 1) {
                 // 从中间截断的首行可能不完整（含半个多字节字符），丢弃首片避免乱码
@@ -477,7 +506,11 @@ object LogExportCollector {
             } else {
                 lines
             }
-            trimmed.takeLast(maxLines.coerceAtLeast(1)).joinToString("\n")
+            val truncatedByLines = trimmed.size > lineLimit
+            BoundedTailText(
+                text = trimmed.takeLast(lineLimit).joinToString("\n"),
+                truncated = truncatedByBytes || truncatedByLines,
+            )
         }
     }
 
