@@ -1,4 +1,5 @@
 #include "fishing_core.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -78,6 +79,26 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
     ReelButtonVisual out{};
     if (fv.empty() || fv.channels() < 3 || fv.width() < 320 || fv.height() < 240) {
         return out;
+    }
+    // 优先使用 25 类极轻量 HUD 分类器（<0.31ms，零堆分配）直接识别长线渔轮 vs 普通鱼黄环，
+    // 消除 26Hz 收线循环中的 200x200 像素遍历、vector 堆分配与黄昏/暗夜光照波动；灰区自动回退原基线差分。
+    if (fv.width() >= 640 && fv.height() >= 360) {
+        if (const auto cast_pred = HudIconTinyClassifier::classify_slot(fv, mapper, HudIconSlot::CastButton);
+            cast_pred.has_value()) {
+            if (cast_pred->is(HudIconClass::RodReelWheel, 0.80f)) {
+                out.has_reel_spool = true;
+                out.has_yellow_ripple = false;
+                out.white_ratio = 0.08;
+                out.spool_core_fill = 0.50;
+                return out;
+            }
+            if (cast_pred->is(HudIconClass::RodBiteYellow, 0.80f)) {
+                out.has_reel_spool = false;
+                out.has_yellow_ripple = true;
+                out.bright_yellow_ratio = 0.08;
+                return out;
+            }
+        }
     }
     const double s = std::max(0.25, mapper.scale());
     const int fw = fv.width();

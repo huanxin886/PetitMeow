@@ -255,7 +255,9 @@ detail::PondPreCastShoreApproachPlan detail::plan_pond_pre_cast_shore_approach(
     double best_d = 1e9;
     double best_ang = fish_ang;
     auto consider_ray = [&](double cand_ang, double bias_px) {
-        if (std::cos(cand_ang - fish_ang) < -0.15) return;
+        // 严禁朝偏离目标鱼影 >60° 的侧向/拐角石坎迈步（旧 -0.15 允许偏转 98.6°，会导致贴岸后角色背向鱼影、
+        // 初始浮漂刷在反向半屏撞死右屏墙 +132px 限幅）。
+        if (std::cos(cand_ang - fish_ang) < 0.50) return;
         if (const auto d = ray_dist_720(cand_ang); d.has_value()) {
             const double eff = *d + bias_px;
             if (eff < best_d) {
@@ -268,7 +270,7 @@ detail::PondPreCastShoreApproachPlan detail::plan_pond_pre_cast_shore_approach(
     if (water_normal_ang.has_value()) {
         consider_ray(*water_normal_ang, -2.0);
     }
-    consider_ray(fish_ang, 0.0);
+    consider_ray(fish_ang, -3.0);
     constexpr double kDeg25 = 25.0 * (std::numbers::pi / 180.0);
     constexpr double kDeg50 = 50.0 * (std::numbers::pi / 180.0);
     consider_ray(fish_ang + kDeg25, 1.0);

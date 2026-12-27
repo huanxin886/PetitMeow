@@ -5,6 +5,7 @@
 #include <string>
 
 #include "petit/food_vision.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 
 namespace petit::pond_internal {
 
@@ -55,6 +56,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         }
         int float_polls = 0;
         int non_idle_confirm_polls = 0;
+        int ml_cast_wait_streak = 0;
+        int ml_idle_still_streak = 0;
         double last_float_poll_s = confirm_start_s - kFloatConfirmPollIntervalS;
         while (pond_scene_water_valid(old_scene) && float_polls < kFloatConfirmPolls &&
                !ctx.should_stop() && !elapsed(ctx, deadline) &&
@@ -88,6 +91,39 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
             early_calm_baseline = cast_frame.value.clone();
 
             const double since_cast_s = now_confirm_s - confirm_start_s;
+            // 极速 25 类 HUD 态跃迁确认（<0.45ms/帧，30Hz 节拍）：连续 2 帧确认「主钮弯竿 + 工具轮与冲刺键均隐藏」
+            // 或已进入咬钩/收线态，即可在 ~120ms 零延迟确认落水并直接切入等咬（相对旧 0.22s+0.07s 双帧节拍省 ~160ms/竿）。
+            const HudFishingSnapshot cast_hud = HudIconTinyClassifier::probe_fishing_hud(cast_view, *ctx.mapper);
+            const bool ultra_cast_waiting =
+                cast_hud.valid &&
+                cast_hud.cast.is(HudIconClass::RodCastNormal, 0.85f) &&
+                cast_hud.wheel.is(HudIconClass::BgEmpty, 0.82f) &&
+                cast_hud.sprint.is(HudIconClass::BgEmpty, 0.82f);
+            if (cast_hud.is_active_cast_waiting(0.75f) || cast_hud.is_active_bite_or_reel(0.65f)) {
+                ++ml_cast_wait_streak;
+                if ((since_cast_s >= 0.095 && ultra_cast_waiting) ||
+                    (since_cast_s >= 0.070 && ml_cast_wait_streak >= 2)) {
+                    real_float = aim.final_bobber;
+                    detail::emit_info(ctx, "抛竿后 HUD 极速确认落水（hud_icon_tiny=" +
+                                               std::to_string(ml_cast_wait_streak) +
+                                               "），直接进入等咬收线");
+                    break;
+                }
+            } else {
+                ml_cast_wait_streak = 0;
+                // 若抛竿放手 0.45s 后全程从未离开空闲态且常驻 HUD 模型连续 8 帧高置信确认持竿空闲（~0.75s），
+                // 说明本次松手未实际抛出鱼线，立即提前退出 1.75s 浮漂确认窗止损 ~1.0s。
+                if (since_cast_s >= 0.45 && non_idle_confirm_polls == 0 &&
+                    cast_hud.is_idle_rod_equipped(0.88f)) {
+                    if (++ml_idle_still_streak >= 8) {
+                        detail::emit_info(ctx, "抛竿后持续高置信持竿空闲（未入水），提前结束浮漂等待窗");
+                        break;
+                    }
+                } else {
+                    ml_idle_still_streak = 0;
+                }
+            }
+
             if (since_cast_s >= kFloatDetectStartS &&
                 (now_confirm_s - last_float_poll_s) >= kFloatConfirmPollIntervalS) {
                 last_float_poll_s = now_confirm_s;
@@ -334,8 +370,21 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                  (desc.empty() ? "补食未确认" : desc) + "，鱼塘钓鱼已停止");
             return PondFlow::BreakLoop;
         }
-        // 补食成功后角色仍在原地但进食动画可能微转朝向，清除 skip_search_once 并标记原地连钓，
-        // 同时不置 last_cast_released_here=true 以便下一鱼偏角 >12° 时先原地对正防限幅。
+        // 补食成功后角色仍在原地，但实机 30FPS 下进食动画持续约 1.3–1.6s 且右下钓竿按钮短暂隐去；
+        // 若过早返回主循环会触发 pond_route_resolve 误判脱竿并空耗 1.5–2.7s 切工具（未确认工具栏展开）。
+        // 30Hz 极速轮询至持竿 HUD 恢复（上限 2.20s，恢复即刻跳出零冗余等待），彻底消除误切工具。
+        if (ctx.hud_probe != nullptr && ctx.frames != nullptr && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+            const double eat_wait_end = std::min(deadline, ctx.clock->now_s() + 2.20);
+            while (!ctx.should_stop() && ctx.clock->now_s() < eat_wait_end) {
+                if (auto ecap = ctx.frames->capture();
+                    ecap.ok() && !ecap.value.empty() &&
+                    frame_geometry_ok(ctx, ecap.value.view(), geometry, safe) &&
+                    ctx.hud_probe->is_rod_equipped(ecap.value.view(), *ctx.mapper)) {
+                    break;
+                }
+                ctx.clock->sleep_s(0.035);
+            }
+        }
         skip_search_once = false;
         if (cfg.route_material == "white_line") {
             last_cast_released_here = false;

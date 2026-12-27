@@ -593,7 +593,7 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
             hot.*m = fast_val;
         }
     };
-    upgrade_d(&PondHotTuningProfile::cast_hold_before_drag_s, 0.12);
+    upgrade_d(&PondHotTuningProfile::cast_hold_before_drag_s, 0.11);
     upgrade_d(&PondHotTuningProfile::first_jump_glide_guard_s, 0.28);
     upgrade_d(&PondHotTuningProfile::first_jump_frac_override, 0.96);
     upgrade_d(&PondHotTuningProfile::v040_inflight_fresh_s, 0.09);
@@ -607,11 +607,13 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     upgrade_d(&PondHotTuningProfile::solid_edge_saturated_max_dist_720, 58.0);
     upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 205.0);
     upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 570.0);
+    upgrade_d(&PondHotTuningProfile::pre_cast_turn_settle_s, 0.020);
     // 保留 Run 129 (BEST 247.3/h) 95px 贴岸阈值；Run 140 实证 64px 会导致贴岸步暴涨至 23 次并频繁顶入凸起白墩触发绕障。
     upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 95.0);
-    upgrade_d(&PondHotTuningProfile::reel_confirm_min_s, 0.08);
-    upgrade_d(&PondHotTuningProfile::reel_confirm_fallback_s, 0.10);
+    upgrade_d(&PondHotTuningProfile::reel_confirm_min_s, 0.07);
+    upgrade_d(&PondHotTuningProfile::reel_confirm_fallback_s, 0.09);
     upgrade_d(&PondHotTuningProfile::reel_pulse_hold_ms, 38.0);
+    upgrade_d(&PondHotTuningProfile::reel_pulse_gap_ms, 22.0);
     if (use_v7_fast_route && hot.nn_white_line_fast_path == def.nn_white_line_fast_path) {
         hot.nn_white_line_fast_path = true;
     }

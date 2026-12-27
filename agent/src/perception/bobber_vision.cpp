@@ -10,6 +10,7 @@
 
 #include "petit/cast_strategy.hpp"
 #include "petit/common/vision/morphology.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/png_loader.hpp"
 
 namespace petit {
@@ -954,9 +955,32 @@ BobberDetector::CastKnobRedCheck BobberDetector::detect_cast_knob_red_invalid(
         return out;
     }
     const double s = std::max(0.25, mapper.scale());
-    const Point center = knob_center_hint.value_or(mapper.cast_stick_center());
+    const Point stick_center = mapper.cast_stick_center();
+    const Point center = knob_center_hint.value_or(stick_center);
     out.roi_center = center;
     out.threshold_pixels = kCastRedKnobMinPixels720 * s * s;
+
+    // 常驻轻量模型 AimDisc 快速通道：仅在检测锚点位于右下抛竿摇杆盘附近且全图尺寸正常时启用。
+    // - 高置信识别为健康蓄力盘 RodAimCharge（>=0.90 且 RodAimRed<0.03）：直接放行免除 ~9 万像素全扫；
+    // - 高置信识别为 RodAimRed（>=0.85）：记录 ml_red_invalid，仅在像素扫描亦存在真实红像素（>=80px@720）
+    //   的白天半透明漏检灰区兜底提权，严防有效瞄准帧（red_px=0）被 32x32 缩略图暖色背景误判红球。
+    const double stick_dist_sq =
+        static_cast<double>(center.x - stick_center.x) * static_cast<double>(center.x - stick_center.x) +
+        static_cast<double>(center.y - stick_center.y) * static_cast<double>(center.y - stick_center.y);
+    const bool near_stick = stick_dist_sq <= (48.0 * s) * (48.0 * s);
+    bool ml_red_invalid = false;
+    if (near_stick && frame_bgr.width() >= 640 && frame_bgr.height() >= 360) {
+        if (const auto pred = HudIconTinyClassifier::classify_slot(frame_bgr, mapper, HudIconSlot::AimDisc);
+            pred.has_value()) {
+            if (pred->is(HudIconClass::RodAimCharge, 0.90f) &&
+                pred->prob(HudIconClass::RodAimRed) < 0.03f) {
+                return out;
+            }
+            if (pred->is(HudIconClass::RodAimRed, 0.85f)) {
+                ml_red_invalid = true;
+            }
+        }
+    }
 
     // 实测全屏拖拽时右下抛竿摇杆红球钳位圆心距 cast_pt 约 112-122px，球体外缘可达 148px；
     // 170*s 扫描半径完整包络外缘红球（537-572px vs 旧 128*s 截半漏检 250-410px），白态噪声仍为 0-4px。
@@ -1002,6 +1026,14 @@ BobberDetector::CastKnobRedCheck BobberDetector::detect_cast_knob_red_invalid(
     out.red_pixels = red_px;
     out.red_pixels_720 = static_cast<double>(red_px) / (s * s);
     out.is_red_invalid = (static_cast<double>(red_px) >= out.threshold_pixels);
+    // 双证据门控：仅当 RGB+HSV 已扫出真实边缘红像素（>=80px@720）却因强光半透明未达阈值时，
+    // 才由高置信 RodAimRed 兜底提权，杜绝 red_px=0 的正常水面瞄准帧误报红球与 640->640 伪死锁。
+    if (ml_red_invalid && !out.is_red_invalid && out.red_pixels_720 >= 80.0) {
+        const double floor_720 = std::max(520.0, kCastRedKnobMinPixels720 + 120.0);
+        out.red_pixels_720 = std::max(out.red_pixels_720, floor_720);
+        out.red_pixels = std::max(out.red_pixels, static_cast<int>(std::lround(out.red_pixels_720 * s * s)));
+        out.is_red_invalid = true;
+    }
     return out;
 }
 

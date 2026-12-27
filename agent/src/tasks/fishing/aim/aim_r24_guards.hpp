@@ -971,8 +971,11 @@ inline constexpr double kAimTransientTouchDownBackoffS = 0.12;
     bool skip_drag_to_cancel,
     bool reticle_ever_seen,
     bool had_stick_displaced,
-    bool should_stop) noexcept {
-    return already_invalid && skip_drag_to_cancel && !reticle_ever_seen && had_stick_displaced && !should_stop;
+    bool should_stop,
+    bool knob_red_rescue_tried = false) noexcept {
+    return already_invalid && skip_drag_to_cancel &&
+           (!reticle_ever_seen || knob_red_rescue_tried) &&
+           had_stick_displaced && !should_stop;
 }
 
 // 复核冷却绕过守卫（Shift Left 纯函数，Run 145 L21476/L25754/L29555/L25472 实证）：

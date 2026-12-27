@@ -11,6 +11,7 @@
 
 #include "petit/common/input/input_guards.hpp"
 #include "petit/fishing_funnel.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/redline_detector.hpp"
 #include "petit/reel_background.hpp"
 
@@ -386,7 +387,10 @@ ReelResult run_reel_loop(TaskContext& ctx,
             }
         }
 
-        // 优先级 2：起竿 0.80s 后连续 2 帧恢复空闲 HUD -> 退出收线循环。
+        // 优先级 2：起竿 0.80s 后恢复空闲 HUD -> 退出收线循环。
+        // - 常规路径保持连续 2 帧确认防抖；
+        // - 当已进入庆祝尾段（>=3.6s 且战斗按钮消失并确认鱼获吐司暂止）且常驻 25 类 HUD 模型高置信确认持竿空闲（>=0.88），
+        //   直接单帧瞬退收线循环，省去末帧 35~60ms 冗余等待。
         if (post_elapsed >= cfg.idle_confirm_min_s && fishing_core::is_idle_hud(ctx, fv)) {
             ++idle_streak;
             const double ts_idle = fishing_core::score_catch_toast_frame(fv, *ctx.mapper, &rp);
@@ -394,9 +398,15 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 toast_pop_this_frame = true;
                 saw_toast_visual_pop_in = true;
             }
-            if (idle_streak == 1) {
+            const bool fast_ml_idle_exit =
+                (idle_streak == 1) &&
+                toast_pause_state.paused &&
+                !active_fight_btn_now &&
+                post_elapsed >= std::max(cfg.idle_confirm_min_s, 3.6) &&
+                HudIconTinyClassifier::probe_fishing_hud(fv, *ctx.mapper).is_idle_rod_equipped(0.88f);
+            if (idle_streak == 1 && !fast_ml_idle_exit) {
                 first_idle_snap_crop = make_snap_crop(cap.value);
-            } else if (idle_streak >= 2) {
+            } else if (idle_streak >= 2 || fast_ml_idle_exit) {
                 ensure_release();
                 finalize_toasts();
                 res.outcome = ReelOutcome::Caught;

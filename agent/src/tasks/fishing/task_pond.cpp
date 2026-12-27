@@ -384,7 +384,10 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
 
     if (!profile_changed && !file_changed) return;
 
-    // 优先级：C++ 默认值 < task_profiles/fishing.json < 外部调试文件 < 单次任务 inline 参数。
+    // 优先级：C++ 默认值 < task_profiles/fishing.json < UI inline 参数 < 白线 4.0 运行时升级 < 外部调试文件 pond_tuning.json。
+    // 注：interface.json 默认透传 "fast_bite": false / "nn_white_line_fast_path": false；
+    // 将白线 4.0 升级置于 inline 之后、外部 debug/pond_tuning.json 置于最高优先级，
+    // 既保证默认运行自动开启 fast_bite=true 消除全屏模板扫描卡顿，也保证热更新调试文件不被 UI 默认值覆写。
     PondTuningConfig next{};
     PondHotTuningProfile next_hot{};
     PondTuningParseReport parse_report{};
@@ -427,6 +430,22 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
         }
     }
 
+    overlay_non_default_pond_tuning(cfg.tuning, next);
+    if (cfg.nn_white_line_fast_path) {
+        next_hot.nn_white_line_fast_path = true;
+    }
+    if (cfg.tuning.has_inline_override && !cfg.tuning.inline_override_json.empty()) {
+        (void)apply_pond_tuning_inline_json_text(cfg.tuning.inline_override_json, next, &next_hot, &parse_report);
+    }
+    // 防止 interface.json 默认透传的 "fast_bite": false / "nn_white_line_fast_path": false 关闭白线 4.0 快速路径；
+    // 如需显式 A/B 关闭，可通过外部 debug/pond_tuning.json 覆盖。
+    if (use_wl_v040_runtime) {
+        if (use_v7_fast) {
+            next_hot.nn_white_line_fast_path = true;
+        }
+        next.fast_bite = true;
+    }
+
     bool loaded_file = false;
     if (file_exists) {
         constexpr std::size_t kMaxPondTuningFileBytes = 256u * 1024u;
@@ -437,19 +456,6 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
             has_tuning_mtime = true;
             loaded_file = true;
         }
-    }
-
-    overlay_non_default_pond_tuning(cfg.tuning, next);
-    if (cfg.nn_white_line_fast_path) {
-        next_hot.nn_white_line_fast_path = true;
-    }
-    if (cfg.tuning.has_inline_override && !cfg.tuning.inline_override_json.empty()) {
-        (void)apply_pond_tuning_inline_json_text(cfg.tuning.inline_override_json, next, &next_hot, &parse_report);
-    }
-    // pipeline/fishing.json 默认透传 "nn_white_line_fast_path": false 导致直道每拍白跑全图 CV 融合；
-    // v7 多光照四类模型在白线 4.0 无外部 pond_tuning.json 覆写时直道启用纯神经直通（弯道/失锁仍自动补跑 CV+NN 融合）。
-    if (use_wl_v040_runtime && use_v7_fast && !loaded_file) {
-        next_hot.nn_white_line_fast_path = true;
     }
     next.tuning_file = tuning_file_path;
     next.has_inline_override = cfg.tuning.has_inline_override;
@@ -478,6 +484,7 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
                 " max_d=" + std::to_string(static_cast<int>(std::lround(tuning.wl_max_fish_dist_720))) +
                 " opp_dx=" + std::to_string(static_cast<int>(std::lround(hot_tuning.opposite_side_max_dx_720))) +
                 " nn_fast=" + std::string(hot_tuning.nn_white_line_fast_path ? "1" : "0") +
+                " fast_bite=" + std::string(tuning.fast_bite ? "1" : "0") +
                 " edge_sat=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_edge_saturated_max_dist_720))) +
                 " zero_r=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_zero_nudge_max_dist_720))) +
                 " zero_dy=" + std::to_string(static_cast<int>(std::lround(hot_tuning.solid_zero_nudge_max_dy_720))) +

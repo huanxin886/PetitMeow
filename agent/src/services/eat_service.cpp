@@ -11,6 +11,7 @@
 #include "petit/common/runtime/op_tracer.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/vision/color.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/perception/ocr/ocr_utils.hpp"
 
 namespace petit::services {
@@ -709,8 +710,23 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
         }
         // 常规亮屏空闲 HUD 首轮预检走单小 ROI（overeat_choice 同帧缓存共享），
         // 避免无弹窗时连续执行 4 次大半屏 PP-OCR 白耗 1.5–2.0s；非空闲/重试仍跑全量 4 ROI。
+        // 接入常驻 25 类 HUD 轻量模型：亮屏进食动画期间右下钓竿按钮短暂隐藏导致 is_idle_hud=false，
+        // 若顶角 TopPhone + TopBackpack 同时高置信可见且无关闭 X，明确仍处大世界而非全屏弹窗，保留单小 ROI 快检。
+        auto is_bright_world_hud_only_rod_hidden = [&](const ImageView& fv) -> bool {
+            if (ctx.mapper == nullptr || fv.empty() || fv.width() < 640 || fv.height() < 360) {
+                return false;
+            }
+            const auto bag = HudIconTinyClassifier::classify_slot(fv, *ctx.mapper, HudIconSlot::TopBackpack);
+            if (!bag.has_value() || bag->is(HudIconClass::UiCloseBtn, 0.72f) ||
+                !bag->is(HudIconClass::TopBackpack, 0.78f)) {
+                return false;
+            }
+            const auto phone = HudIconTinyClassifier::classify_slot(fv, *ctx.mapper, HudIconSlot::TopPhone);
+            return phone.has_value() && phone->is(HudIconClass::TopPhone, 0.78f);
+        };
         const bool pre_hud_occluded =
-            ctx.is_idle_hud && !ctx.is_idle_hud(cur_fp->frame(), *ctx.mapper);
+            ctx.is_idle_hud && !ctx.is_idle_hud(cur_fp->frame(), *ctx.mapper) &&
+            !is_bright_world_hud_only_rod_hidden(cur_fp->frame());
         const bool pre_fast_small_roi = (attempt == 0 && !pre_hud_occluded);
         {
             const auto pre_overeat = dismiss_overeat_confirm_checked(ctx, *cur_fp, policy, pre_fast_small_roi);
@@ -984,7 +1000,9 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
             const bool zero_vanished = st.hunger_zero && !after_st.hunger_zero;
             const bool ready_to_restore =
                 !after_st.hunger_zero && !after_st.low_stamina_toast && (hunger_cleared || hud_fb);
-            const bool hud_occluded = ctx.is_idle_hud && !ctx.is_idle_hud(after.value.view(), *ctx.mapper);
+            const bool hud_occluded =
+                ctx.is_idle_hud && !ctx.is_idle_hud(after.value.view(), *ctx.mapper) &&
+                !(!modal_dimmed && is_bright_world_hud_only_rod_hidden(after.value.view()));
             const bool need_modal_ocr =
                 ready_to_restore || zero_vanished || modal_dimmed || hud_occluded || !st.hunger_zero || (iter % 2 == 1);
             const bool post_fast_small_roi = !modal_dimmed && !hud_occluded;
@@ -1048,7 +1066,8 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                     }
                     const bool fade_dimmed = is_luma_grid_modal_dimmed(pre_luma, sample_luma_grid(after2.value.view()));
                     const bool fade_hud_occluded =
-                        ctx.is_idle_hud && !ctx.is_idle_hud(after2.value.view(), *ctx.mapper);
+                        ctx.is_idle_hud && !ctx.is_idle_hud(after2.value.view(), *ctx.mapper) &&
+                        !(!fade_dimmed && is_bright_world_hud_only_rod_hidden(after2.value.view()));
                     const bool fade_fast_small_roi = !fade_dimmed && !fade_hud_occluded;
                     const auto fmir = try_confirm_miracle_modal_checked(ctx, fade_fp, policy, fade_fast_small_roi);
                     if (ctx.should_stop()) return stopped(true);

@@ -268,12 +268,21 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 }
             }
             std::vector<FishShadow> alt_eligible;
+            const double alt_s_safe = std::max(0.25, alt_scale);
+            const bool prev_right_edge_clamped =
+                aim.clamped && aim.final_bobber.x > 0 && aim.final_fish.x > 0 &&
+                ((static_cast<double>(aim.final_fish.x - aim.final_bobber.x) / alt_s_safe) >= 80.0);
             for (const auto& cand : alt_pool) {
                 if (cfg.route_material == "white_line" && !cand.is_gold &&
                     fish_score_pct(cand) < tuning.confirm_min_score) {
                     continue;
                 }
                 const Point cand_pt = center(cand);
+                // 刚因右侧物理屏墙（+132px）限幅取消时，跳过同站位仍偏右 >=240px 的远鱼，避免原地连续撞墙白耗 2.2s。
+                if (prev_right_edge_clamped &&
+                    ((static_cast<double>(cand_pt.x - confirmed_route.feet.x) / alt_s_safe) >= 240.0)) {
+                    continue;
+                }
                 if (!is_distinct_same_spot_alt_fish_720(
                         cand_pt, confirmed_route.feet, stop_cancelled_pts, alt_scale, prev_was_knob_red)) {
                     continue;

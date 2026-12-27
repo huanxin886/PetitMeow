@@ -419,7 +419,11 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         aim_loop_frames >= 3 &&
         (cur_stick_r_now >= max_stick_radius_720 * 0.85 || pinned_drag_edge_now) && cur_err_dist_now > 52.0) {
         const double clamp_reset_px = hard_edge_clamped_now ? 22.0 : 10.0;
-        const double clamp_abort_s = hard_edge_clamped_now ? 0.45 : 0.65;
+        // 摇杆已顶死物理屏边且仍差 >160px（几何必然不可达）时在 0.28s 极速止损；60..160px 仍保持 0.45s 防误杀滑行收敛。
+        const double clamp_abort_s =
+            (pinned_drag_edge_now && cur_err_dist_now > 160.0)
+                ? 0.28
+                : (hard_edge_clamped_now ? 0.45 : 0.65);
         if (persistent_clamp_since_s < 0.0) {
             persistent_clamp_since_s = now;
             persistent_clamp_best_dist_720 = cur_err_dist_now;

@@ -224,20 +224,28 @@ public:
         return PondCornerTurnBlockReason::Allowed;
     }
 
-    // 闭环普适防死锁：当唯一阻断原因为 BounceReversed（而非 BurstWindowLimit/PostFlipCooldown），
-    // 且当前处于“拐角顶点前方无白线”或“严重过转 (>=115°)”并试图回正至主凸方向 (-locked_water_side) 时，
-    // 放行单次脱困回转（计入 recent_turns_，仍受 kBurstMaxTurns 硬上限约束），根除顶墙发呆 5-8s。
+    // 闭环普适防死锁：
+    // 1) 当唯一阻断原因为 BounceReversed 且处于拐角顶点/严重过转 (>=115°) 并试图回正至主凸方向 (-locked_water_side) 时，
+    //    放行单次脱困回转（仍受 kBurstMaxTurns 硬上限约束）；
+    // 2) 当处于拐角顶点死路且 12s 内已转 0 次、仅因拐角切向噪声触发 180° 翻转冷却 (PostFlipCooldown) 导致主凸方向 90° 转镜被反复重置阻塞时，
+    //    同样放行单次主凸转镜，彻底根治 18s 拐角顶点发呆死锁（不改变 evaluate() 基础冷却契约）。
     PondCornerTurnBlockReason evaluate_with_recovery(double now_s,
                                                      int cand_sign,
                                                      int locked_water_side,
-                                                     bool dead_end_or_severe_overshoot) noexcept {
+                                                     bool dead_end_or_severe_overshoot,
+                                                     bool right_angle_corner = false) noexcept {
         const auto base = evaluate(now_s, cand_sign);
-        if (base == PondCornerTurnBlockReason::BounceReversed &&
-            dead_end_or_severe_overshoot &&
-            locked_water_side != 0 &&
-            cand_sign == -locked_water_side &&
-            recent_turns_.size() < kBurstMaxTurns) {
-            return PondCornerTurnBlockReason::Allowed;
+        if (locked_water_side != 0 && cand_sign == -locked_water_side) {
+            if (dead_end_or_severe_overshoot &&
+                base == PondCornerTurnBlockReason::BounceReversed &&
+                recent_turns_.size() < kBurstMaxTurns) {
+                return PondCornerTurnBlockReason::Allowed;
+            }
+            if ((dead_end_or_severe_overshoot || right_angle_corner) &&
+                base == PondCornerTurnBlockReason::PostFlipCooldown &&
+                recent_turns_.empty()) {
+                return PondCornerTurnBlockReason::Allowed;
+            }
         }
         return base;
     }

@@ -261,7 +261,14 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                 const double turn_deg = planned_turn_deg;
                 const double yaw_dx = nav::compute_linear_yaw_dx_720(turn_deg, 105.0, 1.89);
                 const int cand_turn_sign = (yaw_dx > 0.0) ? 1 : (yaw_dx < 0.0 ? -1 : 0);
+                const bool concave_into_open_water =
+                    locked_water_side != 0 &&
+                    cand_turn_sign == locked_water_side &&
+                    std::abs(heading_err_deg) >= 95.0 &&
+                    !safe_water.empty() &&
+                    ray_hits_water(safe_water, geometry, move_step.feet, move_step.heading, cur_scale, false);
                 const bool concave_confirmed =
+                    !concave_into_open_water &&
                     corner_turn_guard.confirm_concave_turn(now_corner_s, cand_turn_sign, locked_water_side);
                 if (!concave_confirmed) {
                     detail::emit_info(
@@ -276,8 +283,10 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                     move_step.angle = kHeadingForward + hold_err_deg * (std::numbers::pi / 180.0);
                 } else {
                     const bool severe_overshoot_recovery = (std::abs(heading_err_deg) >= 115.0);
+                    const bool right_angle_corner = (std::abs(heading_err_deg) >= 82.0);
                     const auto guard_block = corner_turn_guard.evaluate_with_recovery(
-                        now_corner_s, cand_turn_sign, locked_water_side, severe_overshoot_recovery);
+                        now_corner_s, cand_turn_sign, locked_water_side,
+                        severe_overshoot_recovery, right_angle_corner);
                     const bool bounce_locked = (guard_block != PondCornerTurnBlockReason::Allowed);
                     if (std::abs(yaw_dx) >= 20.0 && !bounce_locked) {
                         gate.record_turn(cand_turn_sign, now_corner_s, /*current_step=*/0, std::abs(turn_deg));

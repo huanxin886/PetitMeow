@@ -49,17 +49,24 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
     }
     const double cur_feet_x_720 = static_cast<double>(cur_feet.x) / std::max(0.25, cur_scale);
     const double cur_feet_y_720 = static_cast<double>(cur_feet.y) / std::max(0.25, cur_scale);
-    // 开局首次见到水体时，按水体位于视角左半屏（-1）还是右半屏（+1）永久锁定固定保水侧，
-    // 后续全程保持水体在视角同一侧，并以此唯一确定沿线巡逻方向。
+    // 开局首次见到水体时，按水体位于视角左半屏（-1）还是右半屏（+1）永久锁定固定保水侧；
+    // 白线模式下若开局 (!moved) 具备自动转镜对齐能力且初始水体在左侧，优先一次性转向右侧固定保水（+1），
+    // 使干岸位于左侧 -1132px 畅通拉杆区，普适规避移动端右下角抛竿钮距右屏边仅 +132px 的截断瓶颈。
     if (!inner_bank_enabled && locked_water_side == 0 && cfg.route_material == "white_line" &&
         !scene_water_view.empty()) {
         const int init_side = detect_initial_pond_water_side_720(
             scene_water_view, geometry, cur_scale, cur_feet_x_720, cur_feet_y_720);
         if (init_side != 0) {
-            locked_water_side = init_side;
-            detail::emit_info(ctx, locked_water_side < 0
-                                       ? "初始水体在视角左侧，锁定左侧固定保水并以此确定巡逻方向"
-                                       : "初始水体在视角右侧，锁定右侧固定保水并以此确定巡逻方向");
+            if (!moved && init_side < 0 && cfg.auto_lock_pitch && cfg.fishing.use_onnx &&
+                need_water_cam_realign) {
+                locked_water_side = 1;
+                detail::emit_info(ctx, "初始水体在视角左侧，白线模式优先转向右侧固定保水以规避右屏边摇杆截断");
+            } else {
+                locked_water_side = init_side;
+                detail::emit_info(ctx, locked_water_side < 0
+                                           ? "初始水体在视角左侧，锁定左侧固定保水并以此确定巡逻方向"
+                                           : "初始水体在视角右侧，锁定右侧固定保水并以此确定巡逻方向");
+            }
         }
     }
     // 屏幕视角固定侧边保水对齐（单镜头控制器）：
@@ -74,7 +81,7 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
         stall_bypass_remaining == 0 && stall_heal_stage == StallHealStage::None &&
         need_water_cam_realign;
     if (want_water_cam_align) {
-        const int max_passes = !moved ? 5 : 2;
+        const int max_passes = !moved ? 7 : 2;
         const double deadband_deg =
             (locked_water_side != 0)
                 ? (moved ? 18.0 : 16.0)
@@ -97,10 +104,15 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
                     const int init_side = detect_initial_pond_water_side_720(
                         align_water, geometry, cur_scale, cur_feet_x_720, cur_feet_y_720);
                     if (init_side != 0) {
-                        locked_water_side = init_side;
-                        detail::emit_info(ctx, locked_water_side < 0
-                                                   ? "寻水定位在视角左侧，锁定左侧固定保水并以此确定巡逻方向"
-                                                   : "寻水定位在视角右侧，锁定右侧固定保水并以此确定巡逻方向");
+                        if (!moved && init_side < 0) {
+                            locked_water_side = 1;
+                            detail::emit_info(ctx, "寻水定位在视角左侧，白线模式优先转向右侧固定保水以规避右屏边摇杆截断");
+                        } else {
+                            locked_water_side = init_side;
+                            detail::emit_info(ctx, locked_water_side < 0
+                                                       ? "寻水定位在视角左侧，锁定左侧固定保水并以此确定巡逻方向"
+                                                       : "寻水定位在视角右侧，锁定右侧固定保水并以此确定巡逻方向");
+                        }
                     }
                 }
                 const double target_bearing_deg =

@@ -50,9 +50,12 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
     bool dynamic_dry_shore_cancel = false;
     const int orig_ax = cur_ax;
     const int orig_ay = cur_ay;
+    int feet_anchor_x = orig_ax;
+    int feet_anchor_y = orig_ay;
     std::optional<Point> feet_exact_pt_opt;
     double feet_base_ang = 0.0;
     double feet_delta_r_720 = 0.0;
+    bool use_clamp_invariant_feet = false;
     if (player_feet.has_value() && (res.final_bobber.x != 0 || res.final_bobber.y != 0)) {
         const double raw_dx = static_cast<double>(player_feet->x - res.final_bobber.x);
         const double raw_dy = static_cast<double>(player_feet->y - res.final_bobber.y);
@@ -271,16 +274,36 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
             double base_ach = 0.0;
             const Point base_feet_pt = make_clamped_pt(
                 std::cos(base_ang), std::sin(base_ang), 360.0, base_clipped, base_ach);
-            // Run 127：多塘窄白线隔堤上 360px 满幅拉杆常跨过脚下隔堤甩入邻塘（red_ok=0 -> 3.4s 落水收竿）；
-            // 角色自身脚位 player_feet 几何上必为干地，计算精确落脚杆位作为防跨堤兜底与包络扫红基准。
+            // Run 127 + 顶边限幅抗饱和不变量：
+            // 当摇杆已顶死屏边限幅（如右墙 orig_ax≈drag_x1）时，浮漂早已提前饱和停驻，按 orig_ax 反推会严重偏右回落池水；
+            // 此时改用绝对不变量 cast_pt + (player_feet - initial_bobber) / k_est 精准落回脚底干堤，消除窄隔堤 fb_drag=5。
+            const int pin_tol = static_cast<int>(std::lround(12.0 * s));
+            const bool stick_pinned_at_edge =
+                (orig_ax >= drag_x1 - pin_tol || orig_ax <= drag_x0 + pin_tol ||
+                 orig_ay >= drag_y1 - pin_tol || orig_ay <= drag_y0 + pin_tol);
+            feet_anchor_x = orig_ax;
+            feet_anchor_y = orig_ay;
             feet_base_ang = base_ang;
             feet_delta_r_720 = std::clamp((raw_len / s) / k_est, 45.0, max_stick_radius_720);
+            if (stick_pinned_at_edge && res.initial_bobber.has_value() &&
+                res.initial_bobber->x > 0 && res.initial_bobber->y > 0) {
+                const double init_dx = static_cast<double>(player_feet->x - res.initial_bobber->x);
+                const double init_dy = static_cast<double>(player_feet->y - res.initial_bobber->y);
+                const double init_len = std::hypot(init_dx, init_dy);
+                if (init_len >= 12.0 * s) {
+                    feet_anchor_x = cast_pt.x;
+                    feet_anchor_y = cast_pt.y;
+                    feet_base_ang = std::atan2(init_dy, init_dx);
+                    feet_delta_r_720 = std::clamp((init_len / s) / k_est, 45.0, max_stick_radius_720);
+                    use_clamp_invariant_feet = true;
+                }
+            }
             const Point feet_exact_pt{
-                std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ax) +
-                                                        std::cos(base_ang) * feet_delta_r_720 * s)),
+                std::clamp(static_cast<int>(std::lround(static_cast<double>(feet_anchor_x) +
+                                                        std::cos(feet_base_ang) * feet_delta_r_720 * s)),
                            drag_x0, drag_x1),
-                std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ay) +
-                                                        std::sin(base_ang) * feet_delta_r_720 * s)),
+                std::clamp(static_cast<int>(std::lround(static_cast<double>(feet_anchor_y) +
+                                                        std::sin(feet_base_ang) * feet_delta_r_720 * s)),
                            drag_y0, drag_y1),
             };
             feet_exact_pt_opt = feet_exact_pt;
@@ -299,10 +322,21 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 extra_cancel_pts.push_back(pt);
             };
             if (!cands.empty()) {
+                // 优先将未截断可达干岸（reaches_dry=true）排入主取消槽，避免右缘 +132px 截断射线
+                // 仅凭近岸低 dry_dist 占据第一槽白耗一次完整拖拽甚至连环失手坠入 3.8s 落水收竿。
                 std::sort(cands.begin(), cands.end(),
-                          [](const CancelRayCand& a, const CancelRayCand& b) { return a.score < b.score; });
+                          [](const CancelRayCand& a, const CancelRayCand& b) {
+                              if (a.reaches_dry != b.reaches_dry) {
+                                  return a.reaches_dry;
+                              }
+                              return a.score < b.score;
+                          });
+                if (!cands.front().reaches_dry && best_far_dry.has_value()) {
+                    cands.insert(cands.begin(), *best_far_dry);
+                    best_far_dry.reset();
+                }
                 cancel_pt = cands.front().pt;
-                bool appended_verified_reachable_extra = false;
+                bool appended_verified_reachable_extra = cands.front().reaches_dry;
                 // Run 116：近岸射线全不可达时，优先把已验证远岸干岸点放入 extra_cancel_pts 首位，
                 // 防止多条不可达近岸射线占满 2 个槽位后静默丢弃 best_far_dry 退化为 3.4s 落水收竿。
                 if (best_far_dry.has_value()) {
@@ -368,8 +402,17 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                     };
                     try_append_extra(open_north_pt, 80.0);
                 }
-                // 追加精确脚位落点至第 3 备选槽位：前两槽正常命中零开销，窄堤跨塘 red_ok=0 时精准回落脚底干堤。
-                try_append_extra(feet_exact_pt, 48.0, 3u);
+                // 追加精确脚位落点：顶边限幅退出时前置至第一备选槽防窄隔堤跨塘 fb_drag=5，其余场景维持第 3 备选槽零额外开销。
+                if (use_clamp_invariant_feet &&
+                    std::hypot(static_cast<double>(feet_exact_pt.x - cancel_pt.x),
+                               static_cast<double>(feet_exact_pt.y - cancel_pt.y)) >= 48.0 * s) {
+                    extra_cancel_pts.insert(extra_cancel_pts.begin(), feet_exact_pt);
+                    if (extra_cancel_pts.size() > 3u) {
+                        extra_cancel_pts.resize(3u);
+                    }
+                } else {
+                    try_append_extra(feet_exact_pt, 48.0, 3u);
+                }
             } else {
                 cancel_pt = base_feet_pt;
                 try_append_extra(feet_exact_pt, 48.0, 2u);
@@ -528,9 +571,9 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 if (!drag_ok || cancel_red_confirmed || ctx.should_stop()) break;
                 const double r_b = std::clamp(feet_delta_r_720 * sc, 35.0, max_stick_radius_720);
                 const Point bracket_pt{
-                    std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ax) + cos_b * r_b * s)),
+                    std::clamp(static_cast<int>(std::lround(static_cast<double>(feet_anchor_x) + cos_b * r_b * s)),
                                drag_x0, drag_x1),
-                    std::clamp(static_cast<int>(std::lround(static_cast<double>(orig_ay) + sin_b * r_b * s)),
+                    std::clamp(static_cast<int>(std::lround(static_cast<double>(feet_anchor_y) + sin_b * r_b * s)),
                                drag_y0, drag_y1),
                 };
                 if (std::hypot(static_cast<double>(bracket_pt.x - cur_ax),
@@ -550,7 +593,8 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
 
     const bool had_stick_displaced = std::hypot(stick_x, stick_y) >= 1.0;
     if (should_recenter_initial_red_rescue_before_up(
-            already_invalid, skip_drag_to_cancel, reticle_ever_seen, had_stick_displaced, ctx.should_stop())) {
+            already_invalid, skip_drag_to_cancel, reticle_ever_seen, had_stick_displaced,
+            ctx.should_stop(), knob_red_rescue_tried)) {
         const int sx = cur_ax;
         const int sy = cur_ay;
         for (int step = 1; step <= 2 && !ctx.should_stop(); ++step) {
@@ -570,8 +614,10 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 ctx.clock->sleep_s(0.012);
             }
         }
+        // 归中回 cast_pt 后至少等待 75ms（>2 个 30 FPS 渲染帧）确保游戏将落点圈拉回干岸红球态，
+        // 避免 12ms 短等与 up(0) 落在同一帧导致起手红球挽救失败抬指时意外抛竿入水（act_fish=1 烧 2.5s）。
         if (!ctx.should_stop()) {
-            ctx.clock->sleep_s(0.012);
+            ctx.clock->sleep_s(0.075);
         }
     }
 

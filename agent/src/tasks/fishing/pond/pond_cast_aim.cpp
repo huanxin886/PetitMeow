@@ -621,6 +621,18 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
                          "px），先贴近水缘石坎（" +
                          std::to_string(static_cast<int>(std::lround(shore_plan.step_dur_s * 1000.0))) +
                          "ms@" + std::to_string(shore_plan.step_mag).substr(0, 4) + "）再抛竿");
+            // 贴岸迈步方向若与目标鱼影偏角 >25°，补一次 120ms 轻转身面向鱼影，
+            // 确保进瞄瞬间初始抛竿圈落在目标侧水面而非反向半屏（消除贴岸后右墙限幅）。
+            const double shore_fish_err =
+                std::abs(std::remainder(fish_turn_ang - shore_plan.step_angle, 2.0 * std::numbers::pi));
+            if (cfg.route_material == "white_line" && shore_fish_err > 0.44 &&
+                !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                if (stick.step_move(fish_turn_ang, 0.54, 0.120, /*release_after=*/true)) {
+                    last_move_angle = fish_turn_ang;
+                    if (!ctx.should_stop()) ctx.clock->sleep_s(0.025);
+                    detail::emit_info(ctx, "贴岸后补朝目标鱼影轻转身（120ms@0.54），确保起手浮漂贴近鱼位");
+                }
+            }
         }
     }
     if (!aligned_pushed && cfg.route_material == "white_line" && tuning.direct_turn_to_fish_on_sight) {
