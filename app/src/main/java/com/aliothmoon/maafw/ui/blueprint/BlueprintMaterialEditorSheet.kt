@@ -18,11 +18,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,7 +32,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -93,6 +100,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.blueprint.BlueprintDocument
@@ -678,196 +687,244 @@ fun BlueprintMaterialEditorSheet(
                         }
                     }
 
-                    // 交互式蓝图网格画布
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(240.dp)
-                            .clip(RoundedCornerShape(MaaTheme.style.radii.card))
-                            .border(
-                                width = MaaDesignTokens.Separator.thickness,
-                                color = MaterialTheme.colorScheme.outline,
-                                shape = RoundedCornerShape(MaaTheme.style.radii.card),
-                            ),
-                    ) {
-                        BlueprintRoadCanvas(
-                            bounds = bounds,
-                            materialById = materialById,
-                            stampById = stampById,
-                            daylightPreview = daylightPreview,
-                            highlightedMaterialId = highlightedMaterialId,
-                            interactiveTool = activeTool,
-                            scale = canvasScale,
-                            pan = canvasPan,
-                            onTransform = { zoomDelta, panDelta ->
-                                canvasScale = (canvasScale * zoomDelta).coerceIn(0.6f, 6f)
-                                canvasPan = Offset(canvasPan.x + panDelta.x, canvasPan.y + panDelta.y)
-                            },
-                            onPaintCell = { cell -> paintAt(cell) },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        if (canvasScale != 1f || canvasPan != Offset.Zero) {
-                            Surface(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(8.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable {
-                                        canvasScale = 1f
-                                        canvasPan = Offset.Zero
-                                    },
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    // 响应式工作区：横屏宽屏左右双栏（左画布 / 右操作与材质清单），竖屏自适应上下排布
+                    val canvasPane: @Composable (Modifier) -> Unit = { paneMod ->
+                        Box(
+                            modifier = paneMod
+                                .clip(RoundedCornerShape(MaaTheme.style.radii.card))
+                                .border(
+                                    width = MaaDesignTokens.Separator.thickness,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    shape = RoundedCornerShape(MaaTheme.style.radii.card),
+                                ),
+                        ) {
+                            BlueprintRoadCanvas(
+                                bounds = bounds,
+                                materialById = materialById,
+                                stampById = stampById,
+                                daylightPreview = daylightPreview,
+                                highlightedMaterialId = highlightedMaterialId,
+                                interactiveTool = activeTool,
+                                scale = canvasScale,
+                                pan = canvasPan,
+                                onTransform = { zoomDelta, panDelta ->
+                                    canvasScale = (canvasScale * zoomDelta).coerceIn(0.6f, 6f)
+                                    canvasPan = Offset(canvasPan.x + panDelta.x, canvasPan.y + panDelta.y)
+                                },
+                                onPaintCell = { cell -> paintAt(cell) },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (canvasScale != 1f || canvasPan != Offset.Zero) {
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(8.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            canvasScale = 1f
+                                            canvasPan = Offset.Zero
+                                        },
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 ) {
-                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Text(
-                                        text = stringResource(R.string.blueprint_editor_reset_view),
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = stringResource(R.string.blueprint_editor_reset_view),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // 一键换材质快捷动作栏
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        MaaButton(
-                            enabled = summaryItems.isNotEmpty(),
-                            onClick = {
-                                val target = summaryItems.firstOrNull { it.materialId == highlightedMaterialId }
-                                    ?: summaryItems.firstOrNull()
-                                replaceSourceItem = target
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = stringResource(R.string.blueprint_editor_one_click_replace),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        MaaOutlinedButton(
-                            enabled = summaryItems.isNotEmpty(),
-                            onClick = { showGroupSelector = true },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.blueprint_editor_group_replace),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    MaaOutlinedButton(
-                        enabled = summaryItems.isNotEmpty(),
-                        onClick = { showUnlockedAutoMap = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.blueprint_editor_auto_map_unlocked),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    Text(
-                        text = stringResource(R.string.blueprint_editor_materials_header, summaryItems.size),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    if (summaryItems.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.blueprint_editor_materials_empty),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(vertical = 8.dp),
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
+                    val controlsPane: @Composable (Modifier) -> Unit = { paneMod ->
+                        Column(
+                            modifier = paneMod,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            items(summaryItems, key = { it.materialId }) { item ->
-                                val isSelected = highlightedMaterialId == item.materialId
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            highlightedMaterialId = if (isSelected) null else item.materialId
-                                        },
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerLow
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                MaaButton(
+                                    enabled = summaryItems.isNotEmpty(),
+                                    onClick = {
+                                        val target = summaryItems.firstOrNull { it.materialId == highlightedMaterialId }
+                                            ?: summaryItems.firstOrNull()
+                                        replaceSourceItem = target
                                     },
-                                    border = BorderStroke(
-                                        width = if (isSelected) 1.5.dp else MaaDesignTokens.Separator.thickness,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                    ),
+                                    modifier = Modifier.weight(1f),
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        MaterialSwatchBox(
-                                            primaryArgb = if (daylightPreview) item.previewArgb else item.matchArgb,
-                                            secondaryArgb = item.matchArgb,
-                                            sizeDp = 24,
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = item.localizedName(),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = stringResource(
-                                                    R.string.blueprint_editor_item_meta,
-                                                    item.cellCount,
-                                                    item.brush3x3Count,
-                                                    item.brush1x1Count,
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(
-                                            onClick = { replaceSourceItem = item },
+                                    Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.blueprint_editor_one_click_replace),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                MaaOutlinedButton(
+                                    enabled = summaryItems.isNotEmpty(),
+                                    onClick = { showGroupSelector = true },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.blueprint_editor_group_replace),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            MaaOutlinedButton(
+                                enabled = summaryItems.isNotEmpty(),
+                                onClick = { showUnlockedAutoMap = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.blueprint_editor_auto_map_unlocked),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Text(
+                                text = stringResource(R.string.blueprint_editor_materials_header, summaryItems.size),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            if (summaryItems.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.blueprint_editor_materials_empty),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 8.dp),
+                                )
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    items(summaryItems, key = { it.materialId }) { item ->
+                                        val isSelected = highlightedMaterialId == item.materialId
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    highlightedMaterialId = if (isSelected) null else item.materialId
+                                                },
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerLow
+                                            },
+                                            border = BorderStroke(
+                                                width = if (isSelected) 1.5.dp else MaaDesignTokens.Separator.thickness,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                            ),
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.SwapHoriz,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(15.dp),
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(stringResource(R.string.blueprint_editor_item_replace))
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                MaterialSwatchBox(
+                                                    primaryArgb = if (daylightPreview) item.previewArgb else item.matchArgb,
+                                                    secondaryArgb = item.matchArgb,
+                                                    sizeDp = 22,
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = item.localizedName(),
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = stringResource(
+                                                            R.string.blueprint_editor_item_meta,
+                                                            item.cellCount,
+                                                            item.brush3x3Count,
+                                                            item.brush1x1Count,
+                                                        ),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                TextButton(
+                                                    onClick = { replaceSourceItem = item },
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.SwapHoriz,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(15.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(stringResource(R.string.blueprint_editor_item_replace))
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        val isWideLandscape = maxWidth >= 560.dp && maxWidth > maxHeight
+                        if (isWideLandscape) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                canvasPane(
+                                    Modifier
+                                        .weight(0.52f)
+                                        .fillMaxHeight(),
+                                )
+                                controlsPane(
+                                    Modifier
+                                        .weight(0.48f)
+                                        .fillMaxHeight(),
+                                )
+                            }
+                        } else {
+                            val portraitCanvasHeight = (maxHeight * 0.40f).coerceIn(160.dp, 220.dp)
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                canvasPane(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(portraitCanvasHeight),
+                                )
+                                controlsPane(
+                                    Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                )
                             }
                         }
                     }
@@ -1447,8 +1504,10 @@ private fun BlueprintRoadCanvas(
     onPaintCell: (WorldCell) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bgGrass = Color(0xFF96CA68).copy(alpha = 0.24f)
-    val gridLine = MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)
+    val bgGrass = Color(0xFF96CA68).copy(alpha = 0.16f)
+    val gridBg = MaterialTheme.colorScheme.surfaceContainerLowest
+    val gridLine = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    val gridOuterBorder = MaterialTheme.colorScheme.outline.copy(alpha = 0.72f)
     val keepFill = Color(0xFFE53935).copy(alpha = 0.26f)
     val keepStroke = Color(0xFFD32F2F)
     val stampInk = Color(0xFFFFFBF1)
@@ -1505,7 +1564,7 @@ private fun BlueprintRoadCanvas(
 
     Canvas(modifier = modifier.then(gestureModifier)) {
         clipRect {
-            drawRect(color = bgGrass)
+            drawRect(color = gridBg)
             val pad = 12f
             val availW = (size.width - pad * 2f).coerceAtLeast(1f)
             val availH = (size.height - pad * 2f).coerceAtLeast(1f)
@@ -1515,6 +1574,11 @@ private fun BlueprintRoadCanvas(
             val contentH = bounds.gridHeight * cellPx
             val originX = (size.width - contentW) * 0.5f + pan.x
             val originY = (size.height - contentH) * 0.5f + pan.y
+            drawRect(
+                color = bgGrass,
+                topLeft = Offset(originX, originY),
+                size = Size(contentW, contentH),
+            )
 
             // 1. 绘制铺装路砖与有向白线印花
             for ((wc, visual) in bounds.cellMap) {
@@ -1607,17 +1671,23 @@ private fun BlueprintRoadCanvas(
                 }
             }
 
-            // 3. 格线（格宽足够时绘制，避免高密度缩放糊成一团）
+            // 3. 格线与有效视口外框（暗/亮双主题下清晰分辨空白网格范围）
             if (cellPx >= 6f) {
                 for (c in 0..bounds.gridWidth) {
                     val x = originX + c * cellPx
-                    drawLine(gridLine, Offset(x, originY), Offset(x, originY + contentH), strokeWidth = 0.7f)
+                    drawLine(gridLine, Offset(x, originY), Offset(x, originY + contentH), strokeWidth = 0.9f)
                 }
                 for (r in 0..bounds.gridHeight) {
                     val y = originY + r * cellPx
-                    drawLine(gridLine, Offset(originX, y), Offset(originX + contentW, y), strokeWidth = 0.7f)
+                    drawLine(gridLine, Offset(originX, y), Offset(originX + contentW, y), strokeWidth = 0.9f)
                 }
             }
+            drawRect(
+                color = gridOuterBorder,
+                topLeft = Offset(originX, originY),
+                size = Size(contentW, contentH),
+                style = Stroke(width = 1.4f),
+            )
         }
     }
 }
@@ -1649,16 +1719,58 @@ private fun BlueprintMaterialPickerDialog(
         }
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 760.dp)
+                .heightIn(max = 520.dp),
+            shape = RoundedCornerShape(MaaTheme.style.radii.card),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            border = BorderStroke(MaaDesignTokens.Separator.thickness, MaterialTheme.colorScheme.outlineVariant),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // 标题与内联清除按钮同行，最大化纵向列表空间
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (allowClear) {
+                        TextButton(
+                            onClick = { onSelect(null) },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
+                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.blueprint_picker_clear_action),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.dialog_cancel))
+                    }
+                }
+
+                // 搜索框 + 单行可横滑色系筛选芯片
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
@@ -1666,16 +1778,18 @@ private fun BlueprintMaterialPickerDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                FlowRow(
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    MaaChoiceChip(
-                        label = stringResource(R.string.blueprint_picker_group_all),
-                        selected = selectedGroup == null,
-                        onClick = { selectedGroup = null },
-                    )
-                    for (g in BlueprintMaterialCatalog.colorGroups) {
+                    item(key = "all") {
+                        MaaChoiceChip(
+                            label = stringResource(R.string.blueprint_picker_group_all),
+                            selected = selectedGroup == null,
+                            onClick = { selectedGroup = null },
+                        )
+                    }
+                    items(BlueprintMaterialCatalog.colorGroups, key = { it }) { g ->
                         MaaChoiceChip(
                             label = colorGroupLabel(g),
                             selected = selectedGroup == g,
@@ -1683,22 +1797,18 @@ private fun BlueprintMaterialPickerDialog(
                         )
                     }
                 }
-                if (allowClear) {
-                    TextButton(
-                        onClick = { onSelect(null) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) {
-                        Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.blueprint_picker_clear_action))
-                    }
-                }
                 HorizontalDivider(thickness = MaaDesignTokens.Separator.thickness)
-                LazyColumn(
-                    modifier = Modifier.weight(1f, fill = false),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+
+                // 自适应多列网格（横屏自动排 3 列，竖屏自动排 1~2 列，彻底杜绝行腰斩）
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 185.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(filtered, key = { it.id }) { spec ->
+                    gridItems(filtered, key = { it.id }) { spec ->
                         val active = spec.id == selectedMaterialId
                         Surface(
                             modifier = Modifier
@@ -1706,10 +1816,14 @@ private fun BlueprintMaterialPickerDialog(
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { onSelect(spec.id) },
                             color = if (active) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                             } else {
-                                Color.Transparent
+                                MaterialTheme.colorScheme.surfaceContainerLow
                             },
+                            border = BorderStroke(
+                                width = if (active) 1.5.dp else MaaDesignTokens.Separator.thickness,
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            ),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1726,7 +1840,8 @@ private fun BlueprintMaterialPickerDialog(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = spec.localizedName(),
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1735,6 +1850,8 @@ private fun BlueprintMaterialPickerDialog(
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = FontFamily.Monospace,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 if (active) {
@@ -1742,7 +1859,7 @@ private fun BlueprintMaterialPickerDialog(
                                         imageVector = Icons.Outlined.Check,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
@@ -1750,14 +1867,8 @@ private fun BlueprintMaterialPickerDialog(
                     }
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.dialog_cancel))
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -1772,22 +1883,41 @@ private fun BlueprintUnlockedMaterialsDialog(
 ) {
     var selected by remember(initialSelected) { mutableStateOf(initialSelected) }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.blueprint_unlocked_dialog_title), style = MaterialTheme.typography.titleMedium) },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 760.dp)
+                .heightIn(max = 520.dp),
+            shape = RoundedCornerShape(MaaTheme.style.radii.card),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            border = BorderStroke(MaaDesignTokens.Separator.thickness, MaterialTheme.colorScheme.outlineVariant),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = stringResource(R.string.blueprint_unlocked_dialog_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = stringResource(R.string.blueprint_unlocked_dialog_title),
+                    style = MaterialTheme.typography.titleMedium,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.blueprint_unlocked_dialog_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
                     TextButton(onClick = { selected = materials.map { it.id }.toSet() }) {
                         Text(stringResource(R.string.blueprint_unlocked_select_all))
                     }
@@ -1798,11 +1928,15 @@ private fun BlueprintUnlockedMaterialsDialog(
                     }
                 }
                 HorizontalDivider(thickness = MaaDesignTokens.Separator.thickness)
-                LazyColumn(
-                    modifier = Modifier.weight(1f, fill = false),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 180.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(materials, key = { it.id }) { spec ->
+                    gridItems(materials, key = { it.id }) { spec ->
                         val checked = spec.id in selected
                         Row(
                             modifier = Modifier
@@ -1811,9 +1945,9 @@ private fun BlueprintUnlockedMaterialsDialog(
                                 .clickable {
                                     selected = if (checked) selected - spec.id else selected + spec.id
                                 }
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Checkbox(
                                 checked = checked,
@@ -1824,7 +1958,7 @@ private fun BlueprintUnlockedMaterialsDialog(
                             MaterialSwatchBox(
                                 primaryArgb = if (daylightPreview) spec.previewArgb() else spec.matchArgb(),
                                 secondaryArgb = spec.matchArgb(),
-                                sizeDp = 20,
+                                sizeDp = 18,
                             )
                             Text(
                                 text = spec.localizedName(),
@@ -1836,22 +1970,26 @@ private fun BlueprintUnlockedMaterialsDialog(
                         }
                     }
                 }
+                HorizontalDivider(thickness = MaaDesignTokens.Separator.thickness)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.dialog_cancel))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    MaaButton(
+                        enabled = selected.isNotEmpty(),
+                        onClick = { onConfirm(selected) },
+                    ) {
+                        Text(confirmLabel(selected.size))
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = selected.isNotEmpty(),
-                onClick = { onConfirm(selected) },
-            ) {
-                Text(confirmLabel(selected.size))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.dialog_cancel))
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
