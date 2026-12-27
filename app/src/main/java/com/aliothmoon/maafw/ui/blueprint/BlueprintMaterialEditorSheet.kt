@@ -1,0 +1,1938 @@
+package com.aliothmoon.maafw.ui.blueprint
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.ColorLens
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.OpenWith
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.blueprint.BlueprintDocument
+import com.aliothmoon.maafw.blueprint.BlueprintEditHistory
+import com.aliothmoon.maafw.blueprint.BlueprintMaterialCatalog
+import com.aliothmoon.maafw.blueprint.BlueprintMaterialReplacer
+import com.aliothmoon.maafw.blueprint.BlueprintMaterialSummaryItem
+import com.aliothmoon.maafw.blueprint.BlueprintPackImportResult
+import com.aliothmoon.maafw.blueprint.BlueprintPackMeta
+import com.aliothmoon.maafw.blueprint.BlueprintPackSource
+import com.aliothmoon.maafw.blueprint.BlueprintPackStore
+import com.aliothmoon.maafw.blueprint.BlueprintPaletteMatcher
+import com.aliothmoon.maafw.blueprint.MaterialReplacementOutcome
+import com.aliothmoon.maafw.blueprint.PaletteDistanceMetric
+import com.aliothmoon.maafw.blueprint.PaletteMatchConfig
+import com.aliothmoon.maafw.blueprint.PaletteMatchMode
+import com.aliothmoon.maafw.blueprint.PaletteMatchResult
+import com.aliothmoon.maafw.blueprint.RoadMaterialSpec
+import com.aliothmoon.maafw.blueprint.RoadStampSpec
+import com.aliothmoon.maafw.blueprint.WorldCell
+import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaChoiceChip
+import com.aliothmoon.maafw.ui.components.MaaModalSheet
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.components.MaaSheetHeader
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+private enum class BlueprintCanvasTool {
+    PAN_ZOOM,
+    BRUSH_1X1,
+    BRUSH_3X3,
+    ERASER,
+}
+
+private data class CanvasCellVisual(
+    val materialId: String,
+    val stampId: String?,
+)
+
+private data class BlueprintCanvasBounds(
+    val minGx: Int,
+    val maxGx: Int,
+    val minGz: Int,
+    val maxGz: Int,
+    val cellMap: Map<WorldCell, CanvasCellVisual>,
+    val protectedSet: Set<WorldCell>,
+    val brush3x3Count: Int,
+    val brush1x1Count: Int,
+) {
+    val gridWidth: Int get() = (maxGx - minGx + 1).coerceAtLeast(1)
+    val gridHeight: Int get() = (maxGz - minGz + 1).coerceAtLeast(1)
+}
+
+private data class DecodedImageBuffer(
+    val fileName: String,
+    val width: Int,
+    val height: Int,
+    val argbPixels: IntArray,
+)
+
+private data class EditorBanner(
+    val message: String,
+    val isError: Boolean,
+)
+
+private fun isChineseLocale(): Boolean =
+    Locale.getDefault().language.startsWith("zh", ignoreCase = true)
+
+private fun RoadMaterialSpec.localizedName(): String =
+    if (isChineseLocale()) nameZh else nameEn
+
+private fun BlueprintMaterialSummaryItem.localizedName(): String =
+    if (isChineseLocale()) nameZh else nameEn
+
+@Composable
+private fun colorGroupLabel(group: String): String = when (group.lowercase(Locale.ROOT)) {
+    "sand" -> stringResource(R.string.blueprint_color_group_sand)
+    "earth" -> stringResource(R.string.blueprint_color_group_earth)
+    "wood" -> stringResource(R.string.blueprint_color_group_wood)
+    "cream" -> stringResource(R.string.blueprint_color_group_cream)
+    "yellow" -> stringResource(R.string.blueprint_color_group_yellow)
+    "terracotta" -> stringResource(R.string.blueprint_color_group_terracotta)
+    "red" -> stringResource(R.string.blueprint_color_group_red)
+    "pink" -> stringResource(R.string.blueprint_color_group_pink)
+    "green" -> stringResource(R.string.blueprint_color_group_green)
+    "cyan" -> stringResource(R.string.blueprint_color_group_cyan)
+    "blue" -> stringResource(R.string.blueprint_color_group_blue)
+    "stone" -> stringResource(R.string.blueprint_color_group_stone)
+    "dark" -> stringResource(R.string.blueprint_color_group_dark)
+    else -> stringResource(R.string.blueprint_color_group_custom)
+}
+
+private fun extractCanvasBounds(document: BlueprintDocument): BlueprintCanvasBounds {
+    val cells = LinkedHashMap<WorldCell, CanvasCellVisual>()
+    val protectedSet = HashSet<WorldCell>()
+    var minGx = Int.MAX_VALUE
+    var maxGx = Int.MIN_VALUE
+    var minGz = Int.MAX_VALUE
+    var maxGz = Int.MIN_VALUE
+    var b3 = 0
+    var b1 = 0
+
+    for (t in document.targets) {
+        val mat = t.set.materialId?.takeIf { it.isNotBlank() } ?: continue
+        val footprint = t.footprintCells()
+        if (t.width == 3 && t.height == 3 && t.set.brushSize == 3) {
+            b3++
+        } else {
+            b1 += footprint.size
+        }
+        for (wc in footprint) {
+            cells[wc] = CanvasCellVisual(materialId = mat, stampId = t.set.stampId)
+            if (wc.gx < minGx) minGx = wc.gx
+            if (wc.gx > maxGx) maxGx = wc.gx
+            if (wc.gz < minGz) minGz = wc.gz
+            if (wc.gz > maxGz) maxGz = wc.gz
+        }
+    }
+    for (zone in document.protectedZones) {
+        for (dx in 0 until zone.width) {
+            for (dz in 0 until zone.height) {
+                val wc = WorldCell(zone.gx + dx, zone.gz + dz)
+                protectedSet += wc
+                if (wc.gx < minGx) minGx = wc.gx
+                if (wc.gx > maxGx) maxGx = wc.gx
+                if (wc.gz < minGz) minGz = wc.gz
+                if (wc.gz > maxGz) maxGz = wc.gz
+            }
+        }
+    }
+    if (minGx > maxGx) {
+        minGx = 400
+        maxGx = 411
+        minGz = 200
+        maxGz = 211
+    } else {
+        // 四周保留 1 格余量，方便用画笔向外扩边并至少保持 8×8 可视视口。
+        minGx -= 1
+        maxGx += 1
+        minGz -= 1
+        maxGz += 1
+        val w = maxGx - minGx + 1
+        val h = maxGz - minGz + 1
+        if (w < 8) maxGx += (8 - w)
+        if (h < 8) maxGz += (8 - h)
+    }
+
+    return BlueprintCanvasBounds(
+        minGx = minGx,
+        maxGx = maxGx,
+        minGz = minGz,
+        maxGz = maxGz,
+        cellMap = cells,
+        protectedSet = protectedSet,
+        brush3x3Count = b3,
+        brush1x1Count = b1,
+    )
+}
+
+/**
+ * 星球蓝图可视化网格画布与一键替换材质底部弹窗。
+ *
+ * 能力覆盖：
+ * - 日光渲染预览色 / 匹配原色双模式可视化画布（支持缩放平移、1×1/3×3 笔刷涂抹、橡皮擦、KEEP 保护区可视化与防误改）；
+ * - 实时材质用量统计 + 点击材质芯片高亮对应格位；
+ * - 3 种一键材质替换模式：单材质全图一键替换/清除、按色系批量替换、勾选已解锁材质后按 ΔE2000 自动映射替换；
+ * - 50 步不可变撤销/重做历史栈与原子保存回蓝图包。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BlueprintMaterialEditorSheet(
+    packId: String,
+    packStore: BlueprintPackStore,
+    onDismiss: () -> Unit,
+    onSaved: (BlueprintPackMeta) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var loading by remember { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var packMeta by remember { mutableStateOf<BlueprintPackMeta?>(null) }
+    var wasActive by remember { mutableStateOf(false) }
+    var catalog by remember { mutableStateOf(BlueprintMaterialCatalog.builtInMaterials) }
+    var stamps by remember { mutableStateOf(BlueprintMaterialCatalog.builtInStamps) }
+    var history by remember { mutableStateOf<BlueprintEditHistory?>(null) }
+    var docVersion by remember { mutableIntStateOf(0) }
+    var dirty by remember { mutableStateOf(false) }
+    var banner by remember { mutableStateOf<EditorBanner?>(null) }
+
+    var activeTool by remember { mutableStateOf(BlueprintCanvasTool.PAN_ZOOM) }
+    var daylightPreview by remember { mutableStateOf(true) }
+    var brushMaterialId by remember { mutableStateOf(BlueprintMaterialCatalog.builtInMaterials.first().id) }
+    var highlightedMaterialId by remember { mutableStateOf<String?>(null) }
+    var canvasScale by remember { mutableFloatStateOf(1f) }
+    var canvasPan by remember { mutableStateOf(Offset.Zero) }
+
+    // 弹窗状态：源材质一键替换 / 画笔材质选择 / 色系批量替换 / 已解锁材质自动映射
+    var replaceSourceItem by remember { mutableStateOf<BlueprintMaterialSummaryItem?>(null) }
+    var showBrushPicker by remember { mutableStateOf(false) }
+    var showGroupSelector by remember { mutableStateOf(false) }
+    var replaceGroupTarget by remember { mutableStateOf<String?>(null) }
+    var showUnlockedAutoMap by remember { mutableStateOf(false) }
+
+    LaunchedEffect(packId, packStore) {
+        loading = true
+        val loaded = withContext(MaaDispatchers.IO) {
+            val piRoot = packStore.blueprintsRootOrNull()?.parentFile?.parentFile
+            val catDoc = BlueprintMaterialCatalog.loadFromPiRootOrDefault(piRoot)
+            val pack = packStore.loadPack(packId)
+            val active = packStore.getActivePackId() == packId
+            Triple(catDoc, pack, active)
+        }
+        catalog = loaded.first.materials.ifEmpty { BlueprintMaterialCatalog.builtInMaterials }
+        stamps = loaded.first.stamps.ifEmpty { BlueprintMaterialCatalog.builtInStamps }
+        val pack = loaded.second
+        wasActive = loaded.third
+        if (pack != null) {
+            packMeta = pack.meta
+            history = BlueprintEditHistory(pack.document)
+            val firstUsed = BlueprintMaterialReplacer.summarizeMaterials(pack.document, catalog).firstOrNull()?.materialId
+            if (firstUsed != null) {
+                brushMaterialId = firstUsed
+            }
+        }
+        loading = false
+    }
+
+    val currentDoc = remember(history, docVersion) { history?.current }
+    val summaryItems = remember(currentDoc, catalog) {
+        currentDoc?.let { BlueprintMaterialReplacer.summarizeMaterials(it, catalog) }.orEmpty()
+    }
+    val bounds = remember(currentDoc) { currentDoc?.let { extractCanvasBounds(it) } }
+    val materialById = remember(catalog) { catalog.associateBy { it.id } }
+    val stampById = remember(stamps) { stamps.associateBy { it.id } }
+
+    fun applyOutcome(outcome: MaterialReplacementOutcome, showNotice: Boolean) {
+        val h = history ?: return
+        if (outcome.replacedCellCount > 0) {
+            h.push(outcome.document)
+            docVersion++
+            dirty = true
+            if (showNotice) {
+                banner = EditorBanner(
+                    message = context.getString(
+                        R.string.blueprint_editor_replace_result,
+                        outcome.replacedCellCount,
+                        outcome.skippedProtectedCount,
+                        outcome.packed3x3Before,
+                        outcome.packed3x3After,
+                        outcome.packed1x1Before,
+                        outcome.packed1x1After,
+                    ),
+                    isError = false,
+                )
+            }
+        } else if (showNotice) {
+            banner = EditorBanner(
+                message = context.getString(R.string.blueprint_editor_replace_noop),
+                isError = false,
+            )
+        }
+    }
+
+    fun paintAt(cell: WorldCell) {
+        val doc = history?.current ?: return
+        val cellsToPaint = when (activeTool) {
+            BlueprintCanvasTool.BRUSH_1X1, BlueprintCanvasTool.ERASER -> listOf(cell)
+            BlueprintCanvasTool.BRUSH_3X3 -> buildList(9) {
+                for (dx in -1..1) {
+                    for (dz in -1..1) {
+                        add(WorldCell(cell.gx + dx, cell.gz + dz))
+                    }
+                }
+            }
+            BlueprintCanvasTool.PAN_ZOOM -> return
+        }
+        val targetMat = if (activeTool == BlueprintCanvasTool.ERASER) null else brushMaterialId
+        val outcome = BlueprintMaterialReplacer.paintCells(
+            document = doc,
+            cellsToPaint = cellsToPaint,
+            materialId = targetMat,
+            respectProtected = true,
+            recompile3x3 = true,
+            catalog = catalog,
+        )
+        applyOutcome(outcome, showNotice = false)
+    }
+
+    MaaModalSheet(onDismiss = onDismiss) { sheetModifier ->
+        Column(
+            modifier = sheetModifier,
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            MaaSheetHeader(
+                title = stringResource(R.string.blueprint_editor_title),
+                onClose = onDismiss,
+            )
+
+            when {
+                loading -> Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+
+                currentDoc == null || packMeta == null || bounds == null -> Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.blueprint_editor_load_failed),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                else -> {
+                    val meta = packMeta!!
+                    val h = history!!
+
+                    // 标题行：名称 + 未保存状态 + 撤销/重做 + 保存按钮
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = meta.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (dirty) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaaTheme.palette.warning.container,
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.blueprint_editor_unsaved),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaaTheme.palette.warning.content,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.blueprint_editor_canvas_stats,
+                                    bounds.gridWidth,
+                                    bounds.gridHeight,
+                                    bounds.cellMap.size,
+                                    bounds.brush3x3Count,
+                                    bounds.brush1x1Count,
+                                    bounds.protectedSet.size,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            enabled = h.canUndo,
+                            onClick = {
+                                if (h.undo() != null) {
+                                    docVersion++
+                                    dirty = true
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Undo,
+                                contentDescription = stringResource(R.string.blueprint_editor_undo),
+                            )
+                        }
+                        IconButton(
+                            enabled = h.canRedo,
+                            onClick = {
+                                if (h.redo() != null) {
+                                    docVersion++
+                                    dirty = true
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Redo,
+                                contentDescription = stringResource(R.string.blueprint_editor_redo),
+                            )
+                        }
+                        MaaButton(
+                            enabled = dirty && !saving,
+                            onClick = {
+                                saving = true
+                                banner = null
+                                val docToSave = h.current
+                                scope.launch {
+                                    val result = withContext(MaaDispatchers.IO) {
+                                        packStore.saveDocument(
+                                            document = docToSave,
+                                            name = meta.name,
+                                            source = meta.source,
+                                            packIdOverride = meta.packId,
+                                            activate = wasActive,
+                                            description = meta.description,
+                                        )
+                                    }
+                                    saving = false
+                                    when (result) {
+                                        is BlueprintPackImportResult.Success -> {
+                                            packMeta = result.meta
+                                            dirty = false
+                                            banner = EditorBanner(
+                                                message = context.getString(
+                                                    R.string.blueprint_editor_saved,
+                                                    result.meta.name,
+                                                    result.meta.cellCount,
+                                                ),
+                                                isError = false,
+                                            )
+                                            onSaved(result.meta)
+                                        }
+
+                                        is BlueprintPackImportResult.Failure -> {
+                                            banner = EditorBanner(
+                                                message = context.getString(
+                                                    R.string.blueprint_editor_save_failed,
+                                                    result.message,
+                                                ),
+                                                isError = true,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            if (saving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Save,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(
+                                    if (saving) R.string.blueprint_editor_saving else R.string.blueprint_editor_save,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    banner?.let { notice ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (notice.isError) {
+                                MaterialTheme.colorScheme.errorContainer
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            },
+                        ) {
+                            Text(
+                                text = notice.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (notice.isError) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+
+                    // 工具切换行：浏览缩放 / 1×1 / 3×3 / 橡皮擦 + 日光/匹配色切换
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MaaChoiceChip(
+                            label = stringResource(R.string.blueprint_editor_tool_pan),
+                            selected = activeTool == BlueprintCanvasTool.PAN_ZOOM,
+                            onClick = { activeTool = BlueprintCanvasTool.PAN_ZOOM },
+                            leading = {
+                                Icon(Icons.Outlined.OpenWith, contentDescription = null, modifier = Modifier.size(14.dp))
+                            },
+                        )
+                        MaaChoiceChip(
+                            label = stringResource(R.string.blueprint_editor_tool_brush1),
+                            selected = activeTool == BlueprintCanvasTool.BRUSH_1X1,
+                            onClick = { activeTool = BlueprintCanvasTool.BRUSH_1X1 },
+                            leading = {
+                                Icon(Icons.Outlined.Brush, contentDescription = null, modifier = Modifier.size(14.dp))
+                            },
+                        )
+                        MaaChoiceChip(
+                            label = stringResource(R.string.blueprint_editor_tool_brush3),
+                            selected = activeTool == BlueprintCanvasTool.BRUSH_3X3,
+                            onClick = { activeTool = BlueprintCanvasTool.BRUSH_3X3 },
+                            leading = {
+                                Icon(Icons.Outlined.GridView, contentDescription = null, modifier = Modifier.size(14.dp))
+                            },
+                        )
+                        MaaChoiceChip(
+                            label = stringResource(R.string.blueprint_editor_tool_eraser),
+                            selected = activeTool == BlueprintCanvasTool.ERASER,
+                            onClick = { activeTool = BlueprintCanvasTool.ERASER },
+                            leading = {
+                                Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(14.dp))
+                            },
+                        )
+                        MaaChoiceChip(
+                            label = stringResource(
+                                if (daylightPreview) R.string.blueprint_editor_preview_daylight
+                                else R.string.blueprint_editor_preview_match,
+                            ),
+                            selected = daylightPreview,
+                            onClick = { daylightPreview = !daylightPreview },
+                            leading = {
+                                Icon(Icons.Outlined.ColorLens, contentDescription = null, modifier = Modifier.size(14.dp))
+                            },
+                        )
+                    }
+
+                    if (activeTool == BlueprintCanvasTool.BRUSH_1X1 || activeTool == BlueprintCanvasTool.BRUSH_3X3) {
+                        val activeBrushSpec = materialById[brushMaterialId] ?: catalog.first()
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showBrushPicker = true },
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(MaaDesignTokens.Separator.thickness, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MaterialSwatchBox(
+                                    primaryArgb = if (daylightPreview) activeBrushSpec.previewArgb() else activeBrushSpec.matchArgb(),
+                                    secondaryArgb = activeBrushSpec.matchArgb(),
+                                    sizeDp = 18,
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.blueprint_editor_brush_current,
+                                        activeBrushSpec.localizedName(),
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+
+                    // 交互式蓝图网格画布
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(240.dp)
+                            .clip(RoundedCornerShape(MaaTheme.style.radii.card))
+                            .border(
+                                width = MaaDesignTokens.Separator.thickness,
+                                color = MaterialTheme.colorScheme.outline,
+                                shape = RoundedCornerShape(MaaTheme.style.radii.card),
+                            ),
+                    ) {
+                        BlueprintRoadCanvas(
+                            bounds = bounds,
+                            materialById = materialById,
+                            stampById = stampById,
+                            daylightPreview = daylightPreview,
+                            highlightedMaterialId = highlightedMaterialId,
+                            interactiveTool = activeTool,
+                            scale = canvasScale,
+                            pan = canvasPan,
+                            onTransform = { zoomDelta, panDelta ->
+                                canvasScale = (canvasScale * zoomDelta).coerceIn(0.6f, 6f)
+                                canvasPan = Offset(canvasPan.x + panDelta.x, canvasPan.y + panDelta.y)
+                            },
+                            onPaintCell = { cell -> paintAt(cell) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (canvasScale != 1f || canvasPan != Offset.Zero) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        canvasScale = 1f
+                                        canvasPan = Offset.Zero
+                                    },
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = stringResource(R.string.blueprint_editor_reset_view),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 一键换材质快捷动作栏
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MaaButton(
+                            enabled = summaryItems.isNotEmpty(),
+                            onClick = {
+                                val target = summaryItems.firstOrNull { it.materialId == highlightedMaterialId }
+                                    ?: summaryItems.firstOrNull()
+                                replaceSourceItem = target
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.blueprint_editor_one_click_replace),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        MaaOutlinedButton(
+                            enabled = summaryItems.isNotEmpty(),
+                            onClick = { showGroupSelector = true },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.blueprint_editor_group_replace),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    MaaOutlinedButton(
+                        enabled = summaryItems.isNotEmpty(),
+                        onClick = { showUnlockedAutoMap = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.blueprint_editor_auto_map_unlocked),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Text(
+                        text = stringResource(R.string.blueprint_editor_materials_header, summaryItems.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    if (summaryItems.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.blueprint_editor_materials_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 8.dp),
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(summaryItems, key = { it.materialId }) { item ->
+                                val isSelected = highlightedMaterialId == item.materialId
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            highlightedMaterialId = if (isSelected) null else item.materialId
+                                        },
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    },
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else MaaDesignTokens.Separator.thickness,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        MaterialSwatchBox(
+                                            primaryArgb = if (daylightPreview) item.previewArgb else item.matchArgb,
+                                            secondaryArgb = item.matchArgb,
+                                            sizeDp = 24,
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.localizedName(),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.blueprint_editor_item_meta,
+                                                    item.cellCount,
+                                                    item.brush3x3Count,
+                                                    item.brush1x1Count,
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { replaceSourceItem = item },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.SwapHoriz,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(stringResource(R.string.blueprint_editor_item_replace))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. 单材质一键替换弹窗
+    replaceSourceItem?.let { src ->
+        BlueprintMaterialPickerDialog(
+            title = stringResource(R.string.blueprint_picker_title_replace, src.localizedName()),
+            materials = catalog,
+            daylightPreview = daylightPreview,
+            selectedMaterialId = src.materialId,
+            allowClear = true,
+            onSelect = { destId ->
+                replaceSourceItem = null
+                val doc = history?.current ?: return@BlueprintMaterialPickerDialog
+                val outcome = BlueprintMaterialReplacer.replaceMaterial(
+                    document = doc,
+                    fromMaterialId = src.materialId,
+                    toMaterialId = destId,
+                    respectProtected = true,
+                    recompile3x3 = true,
+                    catalog = catalog,
+                )
+                if (highlightedMaterialId == src.materialId) {
+                    highlightedMaterialId = destId
+                }
+                applyOutcome(outcome, showNotice = true)
+            },
+            onDismiss = { replaceSourceItem = null },
+        )
+    }
+
+    // 2. 画笔材质选择弹窗
+    if (showBrushPicker) {
+        BlueprintMaterialPickerDialog(
+            title = stringResource(R.string.blueprint_picker_title_brush),
+            materials = catalog,
+            daylightPreview = daylightPreview,
+            selectedMaterialId = brushMaterialId,
+            allowClear = false,
+            onSelect = { chosen ->
+                showBrushPicker = false
+                if (chosen != null) brushMaterialId = chosen
+            },
+            onDismiss = { showBrushPicker = false },
+        )
+    }
+
+    // 3. 按颜色组一键批量替换：先选组，再选目标材质
+    if (showGroupSelector) {
+        val usedGroups = remember(summaryItems) {
+            summaryItems.groupBy { it.colorGroup }
+                .entries
+                .sortedByDescending { entry -> entry.value.sumOf { it.cellCount } }
+        }
+        AlertDialog(
+            onDismissRequest = { showGroupSelector = false },
+            title = { Text(stringResource(R.string.blueprint_group_dialog_title)) },
+            text = {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for ((group, list) in usedGroups) {
+                        val totalCells = list.sumOf { it.cellCount }
+                        MaaChoiceChip(
+                            label = "${colorGroupLabel(group)} ($totalCells)",
+                            selected = false,
+                            onClick = {
+                                showGroupSelector = false
+                                replaceGroupTarget = group
+                            },
+                            leading = {
+                                val firstColor = list.firstOrNull()?.let {
+                                    if (daylightPreview) it.previewArgb else it.matchArgb
+                                } ?: 0xFF9E9E9E.toInt()
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(firstColor)),
+                                )
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showGroupSelector = false }) {
+                    Text(stringResource(R.string.dialog_cancel))
+                }
+            },
+        )
+    }
+
+    replaceGroupTarget?.let { group ->
+        BlueprintMaterialPickerDialog(
+            title = stringResource(R.string.blueprint_picker_title_group, colorGroupLabel(group)),
+            materials = catalog,
+            daylightPreview = daylightPreview,
+            selectedMaterialId = null,
+            allowClear = true,
+            onSelect = { destId ->
+                replaceGroupTarget = null
+                val doc = history?.current ?: return@BlueprintMaterialPickerDialog
+                val outcome = BlueprintMaterialReplacer.replaceColorGroup(
+                    document = doc,
+                    fromColorGroup = group,
+                    toMaterialId = destId,
+                    respectProtected = true,
+                    recompile3x3 = true,
+                    catalog = catalog,
+                )
+                applyOutcome(outcome, showNotice = true)
+            },
+            onDismiss = { replaceGroupTarget = null },
+        )
+    }
+
+    // 4. 未解锁材质一键自动映射弹窗
+    if (showUnlockedAutoMap) {
+        val usedIds = remember(summaryItems) { summaryItems.map { it.materialId }.toSet() }
+        BlueprintUnlockedMaterialsDialog(
+            materials = catalog,
+            initialSelected = usedIds.ifEmpty { catalog.map { it.id }.toSet() },
+            usedIds = usedIds,
+            daylightPreview = daylightPreview,
+            confirmLabel = { count -> stringResource(R.string.blueprint_unlocked_apply, count) },
+            onConfirm = { unlockedIds ->
+                showUnlockedAutoMap = false
+                val doc = history?.current ?: return@BlueprintUnlockedMaterialsDialog
+                if (unlockedIds.isNotEmpty()) {
+                    val outcome = BlueprintMaterialReplacer.replaceUnsupportedMaterials(
+                        document = doc,
+                        unlockedMaterialIds = unlockedIds,
+                        metric = PaletteDistanceMetric.CIELAB_DE2000,
+                        respectProtected = true,
+                        recompile3x3 = true,
+                        catalog = catalog,
+                    )
+                    applyOutcome(outcome, showNotice = true)
+                }
+            },
+            onDismiss = { showUnlockedAutoMap = false },
+        )
+    }
+}
+
+/**
+ * 本地图片 → 29 路砖颜色与材质匹配向导弹窗（支持 ΔE2000 / tileArt RGB、3 种印花模式、孤点降噪、已解锁筛选与实时预览）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BlueprintImageImportDialog(
+    packStore: BlueprintPackStore,
+    onDismiss: () -> Unit,
+    onImported: (BlueprintPackMeta) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var catalog by remember { mutableStateOf(BlueprintMaterialCatalog.builtInMaterials) }
+    var stamps by remember { mutableStateOf(BlueprintMaterialCatalog.builtInStamps) }
+    LaunchedEffect(packStore) {
+        val catDoc = withContext(MaaDispatchers.IO) {
+            val piRoot = packStore.blueprintsRootOrNull()?.parentFile?.parentFile
+            BlueprintMaterialCatalog.loadFromPiRootOrDefault(piRoot)
+        }
+        catalog = catDoc.materials.ifEmpty { BlueprintMaterialCatalog.builtInMaterials }
+        stamps = catDoc.stamps.ifEmpty { BlueprintMaterialCatalog.builtInStamps }
+    }
+
+    var imageBuffer by remember { mutableStateOf<DecodedImageBuffer?>(null) }
+    var blueprintName by remember { mutableStateOf("road_art") }
+    var targetSize by remember { mutableIntStateOf(20) }
+    var anchorGxText by remember { mutableStateOf("400") }
+    var anchorGzText by remember { mutableStateOf("200") }
+    var metric by remember { mutableStateOf(PaletteDistanceMetric.CIELAB_DE2000) }
+    var matchMode by remember { mutableStateOf(PaletteMatchMode.TILE_ONLY) }
+    var despeckle by remember { mutableStateOf(true) }
+    var allowedMaterialIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showMaterialFilter by remember { mutableStateOf(false) }
+
+    var matching by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var matchResult by remember { mutableStateOf<PaletteMatchResult?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        errorMessage = null
+        matching = true
+        scope.launch {
+            val decoded = withContext(MaaDispatchers.IO) {
+                decodeUriToArgbBuffer(context, uri, maxEdgePx = 512)
+            }
+            if (decoded == null) {
+                matching = false
+                errorMessage = context.getString(R.string.blueprint_img_decode_failed)
+            } else {
+                imageBuffer = decoded
+                val stem = decoded.fileName.substringBeforeLast('.').trim()
+                if (stem.isNotEmpty()) {
+                    blueprintName = stem.take(36)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(
+        imageBuffer,
+        targetSize,
+        anchorGxText,
+        anchorGzText,
+        metric,
+        matchMode,
+        despeckle,
+        allowedMaterialIds,
+        catalog,
+    ) {
+        val buf = imageBuffer ?: return@LaunchedEffect
+        matching = true
+        errorMessage = null
+        val gx = anchorGxText.trim().toIntOrNull() ?: 400
+        val gz = anchorGzText.trim().toIntOrNull() ?: 200
+        val aspect = buf.width.toDouble() / buf.height.coerceAtLeast(1).toDouble()
+        val (tw, th) = if (aspect >= 1.0) {
+            targetSize to max(4, (targetSize / aspect).toInt()).coerceIn(4, 64)
+        } else {
+            max(4, (targetSize * aspect).toInt()).coerceIn(4, 64) to targetSize
+        }
+        val computed = withContext(MaaDispatchers.Default) {
+            runCatching {
+                BlueprintPaletteMatcher.matchArgbImage(
+                    srcWidth = buf.width,
+                    srcHeight = buf.height,
+                    argbPixels = buf.argbPixels,
+                    config = PaletteMatchConfig(
+                        targetWidth = tw,
+                        targetHeight = th,
+                        anchorGx = gx,
+                        anchorGz = gz,
+                        mode = matchMode,
+                        metric = metric,
+                        allowedMaterialIds = allowedMaterialIds,
+                        despeckleIsolated = despeckle,
+                        pack3x3 = true,
+                    ),
+                    blueprintId = sanitizeBlueprintSlug(blueprintName),
+                    islandType = "default_island",
+                    catalog = catalog,
+                )
+            }
+        }
+        matching = false
+        computed.fold(
+            onSuccess = { res -> matchResult = res },
+            onFailure = { err ->
+                matchResult = null
+                errorMessage = err.message ?: err.javaClass.simpleName
+            },
+        )
+    }
+
+    val materialById = remember(catalog) { catalog.associateBy { it.id } }
+    val stampById = remember(stamps) { stamps.associateBy { it.id } }
+    val previewBounds = remember(matchResult) { matchResult?.let { extractCanvasBounds(it.document) } }
+
+    MaaModalSheet(onDismiss = onDismiss) { sheetModifier ->
+        Column(
+            modifier = sheetModifier
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            MaaSheetHeader(
+                title = stringResource(R.string.blueprint_img_title),
+                onClose = onDismiss,
+            )
+
+            MaaOutlinedButton(
+                onClick = {
+                    try {
+                        imagePicker.launch("image/*")
+                    } catch (_: ActivityNotFoundException) {
+                        errorMessage = context.getString(R.string.blueprint_mgr_picker_unavailable)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(
+                        if (imageBuffer == null) R.string.blueprint_img_pick_action
+                        else R.string.blueprint_img_repick_action,
+                    ),
+                )
+            }
+
+            errorMessage?.let { msg ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+
+            if (matching) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.blueprint_img_matching),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            } else if (previewBounds != null && matchResult != null) {
+                val res = matchResult!!
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(200.dp)
+                        .clip(RoundedCornerShape(MaaTheme.style.radii.card))
+                        .border(
+                            width = MaaDesignTokens.Separator.thickness,
+                            color = MaterialTheme.colorScheme.outline,
+                            shape = RoundedCornerShape(MaaTheme.style.radii.card),
+                        ),
+                ) {
+                    BlueprintRoadCanvas(
+                        bounds = previewBounds,
+                        materialById = materialById,
+                        stampById = stampById,
+                        daylightPreview = true,
+                        highlightedMaterialId = null,
+                        interactiveTool = BlueprintCanvasTool.PAN_ZOOM,
+                        scale = 1f,
+                        pan = Offset.Zero,
+                        onTransform = { _, _ -> },
+                        onPaintCell = {},
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Text(
+                    text = stringResource(
+                        R.string.blueprint_img_preview_stats,
+                        res.width,
+                        res.height,
+                        res.materialCounts.size,
+                        res.materialCounts.values.sum(),
+                        res.packed3x3Count,
+                        res.packed1x1Count,
+                        res.stampCount,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            OutlinedTextField(
+                value = blueprintName,
+                onValueChange = { blueprintName = it.take(48) },
+                label = { Text(stringResource(R.string.blueprint_img_name_label)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Text(
+                text = stringResource(R.string.blueprint_img_size_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (sz in listOf(12, 20, 32, 48)) {
+                    MaaChoiceChip(
+                        label = "${sz}×${sz}",
+                        selected = targetSize == sz,
+                        onClick = { targetSize = sz },
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.blueprint_img_anchor_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = anchorGxText,
+                    onValueChange = { anchorGxText = it.filter { ch -> ch.isDigit() || ch == '-' }.take(6) },
+                    label = { Text("gx") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = anchorGzText,
+                    onValueChange = { anchorGzText = it.filter { ch -> ch.isDigit() || ch == '-' }.take(6) },
+                    label = { Text("gz") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Text(
+                text = stringResource(R.string.blueprint_img_metric_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MaaChoiceChip(
+                    label = stringResource(R.string.blueprint_img_metric_de2000),
+                    selected = metric == PaletteDistanceMetric.CIELAB_DE2000,
+                    onClick = { metric = PaletteDistanceMetric.CIELAB_DE2000 },
+                )
+                MaaChoiceChip(
+                    label = stringResource(R.string.blueprint_img_metric_rgb),
+                    selected = metric == PaletteDistanceMetric.TILEART_WEIGHTED_RGB,
+                    onClick = { metric = PaletteDistanceMetric.TILEART_WEIGHTED_RGB },
+                )
+            }
+
+            Text(
+                text = stringResource(R.string.blueprint_img_mode_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MaaChoiceChip(
+                    label = stringResource(R.string.blueprint_img_mode_tile),
+                    selected = matchMode == PaletteMatchMode.TILE_ONLY,
+                    onClick = { matchMode = PaletteMatchMode.TILE_ONLY },
+                )
+                MaaChoiceChip(
+                    label = stringResource(R.string.blueprint_img_mode_both),
+                    selected = matchMode == PaletteMatchMode.TILE_AND_STAMP,
+                    onClick = { matchMode = PaletteMatchMode.TILE_AND_STAMP },
+                )
+                MaaChoiceChip(
+                    label = stringResource(R.string.blueprint_img_mode_stamp),
+                    selected = matchMode == PaletteMatchMode.STAMP_ONLY,
+                    onClick = { matchMode = PaletteMatchMode.STAMP_ONLY },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.blueprint_img_despeckle),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                )
+                Switch(checked = despeckle, onCheckedChange = { despeckle = it })
+            }
+
+            MaaOutlinedButton(
+                onClick = { showMaterialFilter = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                val activeCount = if (allowedMaterialIds.isEmpty()) catalog.size else allowedMaterialIds.size
+                Text(stringResource(R.string.blueprint_img_limit_materials, activeCount, catalog.size))
+            }
+
+            MaaButton(
+                enabled = matchResult != null && !matching && !saving,
+                onClick = {
+                    val res = matchResult ?: return@MaaButton
+                    saving = true
+                    errorMessage = null
+                    scope.launch {
+                        val finalName = blueprintName.trim().ifEmpty { res.document.blueprintId }
+                        val saved = withContext(MaaDispatchers.IO) {
+                            packStore.saveDocument(
+                                document = res.document,
+                                name = finalName,
+                                source = BlueprintPackSource.USER_UPLOAD,
+                                packIdOverride = null,
+                                activate = true,
+                            )
+                        }
+                        saving = false
+                        when (saved) {
+                            is BlueprintPackImportResult.Success -> onImported(saved.meta)
+                            is BlueprintPackImportResult.Failure -> {
+                                errorMessage = context.getString(
+                                    R.string.blueprint_editor_save_failed,
+                                    saved.message,
+                                )
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (saving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(stringResource(R.string.blueprint_img_save_action))
+            }
+        }
+    }
+
+    if (showMaterialFilter) {
+        val currentSelection = allowedMaterialIds.ifEmpty { catalog.map { it.id }.toSet() }
+        BlueprintUnlockedMaterialsDialog(
+            materials = catalog,
+            initialSelected = currentSelection,
+            usedIds = currentSelection,
+            daylightPreview = true,
+            confirmLabel = { count -> stringResource(R.string.blueprint_img_limit_materials, count, catalog.size) },
+            onConfirm = { selected ->
+                showMaterialFilter = false
+                allowedMaterialIds = if (selected.size >= catalog.size) emptySet() else selected
+            },
+            onDismiss = { showMaterialFilter = false },
+        )
+    }
+}
+
+@Composable
+private fun BlueprintRoadCanvas(
+    bounds: BlueprintCanvasBounds,
+    materialById: Map<String, RoadMaterialSpec>,
+    stampById: Map<String, RoadStampSpec>,
+    daylightPreview: Boolean,
+    highlightedMaterialId: String?,
+    interactiveTool: BlueprintCanvasTool,
+    scale: Float,
+    pan: Offset,
+    onTransform: (zoomDelta: Float, panDelta: Offset) -> Unit,
+    onPaintCell: (WorldCell) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgGrass = Color(0xFF96CA68).copy(alpha = 0.24f)
+    val gridLine = MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)
+    val keepFill = Color(0xFFE53935).copy(alpha = 0.26f)
+    val keepStroke = Color(0xFFD32F2F)
+    val stampInk = Color(0xFFFFFBF1)
+
+    fun mapOffsetToCell(pos: Offset, canvasSize: Size): WorldCell? {
+        val pad = 12f
+        val availW = (canvasSize.width - pad * 2f).coerceAtLeast(1f)
+        val availH = (canvasSize.height - pad * 2f).coerceAtLeast(1f)
+        val baseCell = min(availW / bounds.gridWidth, availH / bounds.gridHeight)
+        val cellPx = (baseCell * scale).coerceAtLeast(2f)
+        val contentW = bounds.gridWidth * cellPx
+        val contentH = bounds.gridHeight * cellPx
+        val originX = (canvasSize.width - contentW) * 0.5f + pan.x
+        val originY = (canvasSize.height - contentH) * 0.5f + pan.y
+        val col = floor((pos.x - originX) / cellPx).toInt()
+        val row = floor((pos.y - originY) / cellPx).toInt()
+        if (col !in 0 until bounds.gridWidth || row !in 0 until bounds.gridHeight) return null
+        return WorldCell(gx = bounds.minGx + col, gz = bounds.maxGz - row)
+    }
+
+    val gestureModifier = if (interactiveTool == BlueprintCanvasTool.PAN_ZOOM) {
+        Modifier.pointerInput(bounds, interactiveTool) {
+            detectTransformGestures { _, panDelta, zoomDelta, _ ->
+                onTransform(zoomDelta, panDelta)
+            }
+        }
+    } else {
+        Modifier
+            .pointerInput(bounds, interactiveTool, scale, pan) {
+                detectTapGestures { offset ->
+                    mapOffsetToCell(offset, Size(size.width.toFloat(), size.height.toFloat()))?.let(onPaintCell)
+                }
+            }
+            .pointerInput(bounds, interactiveTool, scale, pan) {
+                var lastPainted: WorldCell? = null
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        val cell = mapOffsetToCell(offset, Size(size.width.toFloat(), size.height.toFloat()))
+                        lastPainted = cell
+                        if (cell != null) onPaintCell(cell)
+                    },
+                    onDragEnd = { lastPainted = null },
+                    onDragCancel = { lastPainted = null },
+                    onDrag = { change, _ ->
+                        val cell = mapOffsetToCell(change.position, Size(size.width.toFloat(), size.height.toFloat()))
+                        if (cell != null && cell != lastPainted) {
+                            lastPainted = cell
+                            onPaintCell(cell)
+                        }
+                    },
+                )
+            }
+    }
+
+    Canvas(modifier = modifier.then(gestureModifier)) {
+        clipRect {
+            drawRect(color = bgGrass)
+            val pad = 12f
+            val availW = (size.width - pad * 2f).coerceAtLeast(1f)
+            val availH = (size.height - pad * 2f).coerceAtLeast(1f)
+            val baseCell = min(availW / bounds.gridWidth, availH / bounds.gridHeight)
+            val cellPx = (baseCell * scale).coerceAtLeast(2f)
+            val contentW = bounds.gridWidth * cellPx
+            val contentH = bounds.gridHeight * cellPx
+            val originX = (size.width - contentW) * 0.5f + pan.x
+            val originY = (size.height - contentH) * 0.5f + pan.y
+
+            // 1. 绘制铺装路砖与有向白线印花
+            for ((wc, visual) in bounds.cellMap) {
+                val col = wc.gx - bounds.minGx
+                val row = bounds.maxGz - wc.gz
+                val x = originX + col * cellPx
+                val y = originY + row * cellPx
+                if (x + cellPx < 0f || x > size.width || y + cellPx < 0f || y > size.height) continue
+
+                val spec = materialById[visual.materialId]
+                val rawColor = Color(
+                    when {
+                        spec == null -> 0xFF9E9E9E.toInt()
+                        daylightPreview -> spec.previewArgb()
+                        else -> spec.matchArgb()
+                    },
+                )
+                val isHighlighted = highlightedMaterialId != null && visual.materialId == highlightedMaterialId
+                val alpha = when {
+                    highlightedMaterialId == null -> 1f
+                    isHighlighted -> 1f
+                    else -> 0.22f
+                }
+                drawRect(
+                    color = rawColor.copy(alpha = alpha),
+                    topLeft = Offset(x, y),
+                    size = Size(cellPx, cellPx),
+                )
+
+                val stamp = visual.stampId?.let { stampById[it] }
+                if (stamp != null && cellPx >= 5f) {
+                    val strokeW = (cellPx * 0.20f).coerceIn(1f, 6f)
+                    val cx = x + cellPx * 0.5f
+                    val cy = y + cellPx * 0.5f
+                    val ink = stampInk.copy(alpha = alpha)
+                    val hasN = (stamp.mask and 1) != 0
+                    val hasE = (stamp.mask and 2) != 0
+                    val hasS = (stamp.mask and 4) != 0
+                    val hasW = (stamp.mask and 8) != 0
+                    if (stamp.type == "arc") {
+                        val p1 = when {
+                            hasN -> Offset(cx, y)
+                            hasS -> Offset(cx, y + cellPx)
+                            else -> Offset(cx, cy)
+                        }
+                        val p2 = when {
+                            hasE -> Offset(x + cellPx, cy)
+                            hasW -> Offset(x, cy)
+                            else -> Offset(cx, cy)
+                        }
+                        val path = Path().apply {
+                            moveTo(p1.x, p1.y)
+                            quadraticTo(cx, cy, p2.x, p2.y)
+                        }
+                        drawPath(path = path, color = ink, style = Stroke(width = strokeW, cap = StrokeCap.Round))
+                    } else {
+                        if (hasN) drawLine(ink, Offset(cx, cy), Offset(cx, y), strokeW, StrokeCap.Round)
+                        if (hasE) drawLine(ink, Offset(cx, cy), Offset(x + cellPx, cy), strokeW, StrokeCap.Round)
+                        if (hasS) drawLine(ink, Offset(cx, cy), Offset(cx, y + cellPx), strokeW, StrokeCap.Round)
+                        if (hasW) drawLine(ink, Offset(cx, cy), Offset(x, cy), strokeW, StrokeCap.Round)
+                    }
+                }
+
+                if (isHighlighted) {
+                    drawRect(
+                        color = Color.White,
+                        topLeft = Offset(x + 0.5f, y + 0.5f),
+                        size = Size((cellPx - 1f).coerceAtLeast(1f), (cellPx - 1f).coerceAtLeast(1f)),
+                        style = Stroke(width = (cellPx * 0.14f).coerceIn(1.2f, 3f)),
+                    )
+                }
+            }
+
+            // 2. 绘制 KEEP 保护区斜纹警示层
+            for (wc in bounds.protectedSet) {
+                val col = wc.gx - bounds.minGx
+                val row = bounds.maxGz - wc.gz
+                val x = originX + col * cellPx
+                val y = originY + row * cellPx
+                if (x + cellPx < 0f || x > size.width || y + cellPx < 0f || y > size.height) continue
+                drawRect(color = keepFill, topLeft = Offset(x, y), size = Size(cellPx, cellPx))
+                if (cellPx >= 6f) {
+                    drawLine(keepStroke, Offset(x, y + cellPx), Offset(x + cellPx, y), strokeWidth = 1.2f)
+                    drawRect(
+                        color = keepStroke.copy(alpha = 0.7f),
+                        topLeft = Offset(x, y),
+                        size = Size(cellPx, cellPx),
+                        style = Stroke(width = 1f),
+                    )
+                }
+            }
+
+            // 3. 格线（格宽足够时绘制，避免高密度缩放糊成一团）
+            if (cellPx >= 6f) {
+                for (c in 0..bounds.gridWidth) {
+                    val x = originX + c * cellPx
+                    drawLine(gridLine, Offset(x, originY), Offset(x, originY + contentH), strokeWidth = 0.7f)
+                }
+                for (r in 0..bounds.gridHeight) {
+                    val y = originY + r * cellPx
+                    drawLine(gridLine, Offset(originX, y), Offset(originX + contentW, y), strokeWidth = 0.7f)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BlueprintMaterialPickerDialog(
+    title: String,
+    materials: List<RoadMaterialSpec>,
+    daylightPreview: Boolean,
+    selectedMaterialId: String?,
+    allowClear: Boolean,
+    onSelect: (materialId: String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var search by remember { mutableStateOf("") }
+    var selectedGroup by remember { mutableStateOf<String?>(null) }
+
+    val filtered = remember(materials, search, selectedGroup) {
+        val q = search.trim().lowercase(Locale.ROOT)
+        materials.filter { m ->
+            val groupOk = selectedGroup == null || m.colorGroup.equals(selectedGroup, ignoreCase = true)
+            val queryOk = q.isEmpty() ||
+                m.nameZh.lowercase(Locale.ROOT).contains(q) ||
+                m.nameEn.lowercase(Locale.ROOT).contains(q) ||
+                m.id.lowercase(Locale.ROOT).contains(q) ||
+                m.csvCode.lowercase(Locale.ROOT) == q
+            groupOk && queryOk
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text(stringResource(R.string.blueprint_picker_search_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MaaChoiceChip(
+                        label = stringResource(R.string.blueprint_picker_group_all),
+                        selected = selectedGroup == null,
+                        onClick = { selectedGroup = null },
+                    )
+                    for (g in BlueprintMaterialCatalog.colorGroups) {
+                        MaaChoiceChip(
+                            label = colorGroupLabel(g),
+                            selected = selectedGroup == g,
+                            onClick = { selectedGroup = if (selectedGroup == g) null else g },
+                        )
+                    }
+                }
+                if (allowClear) {
+                    TextButton(
+                        onClick = { onSelect(null) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.blueprint_picker_clear_action))
+                    }
+                }
+                HorizontalDivider(thickness = MaaDesignTokens.Separator.thickness)
+                LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(filtered, key = { it.id }) { spec ->
+                        val active = spec.id == selectedMaterialId
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelect(spec.id) },
+                            color = if (active) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                            } else {
+                                Color.Transparent
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MaterialSwatchBox(
+                                    primaryArgb = if (daylightPreview) spec.previewArgb() else spec.matchArgb(),
+                                    secondaryArgb = spec.matchArgb(),
+                                    sizeDp = 24,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = spec.localizedName(),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "#${spec.index} · ${spec.csvCode} · ${colorGroupLabel(spec.colorGroup)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (active) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.dialog_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun BlueprintUnlockedMaterialsDialog(
+    materials: List<RoadMaterialSpec>,
+    initialSelected: Set<String>,
+    usedIds: Set<String>,
+    daylightPreview: Boolean,
+    confirmLabel: @Composable (Int) -> String,
+    onConfirm: (Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var selected by remember(initialSelected) { mutableStateOf(initialSelected) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.blueprint_unlocked_dialog_title), style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.blueprint_unlocked_dialog_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { selected = materials.map { it.id }.toSet() }) {
+                        Text(stringResource(R.string.blueprint_unlocked_select_all))
+                    }
+                    if (usedIds.isNotEmpty()) {
+                        TextButton(onClick = { selected = usedIds }) {
+                            Text(stringResource(R.string.blueprint_unlocked_select_used))
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = MaaDesignTokens.Separator.thickness)
+                LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(materials, key = { it.id }) { spec ->
+                        val checked = spec.id in selected
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    selected = if (checked) selected - spec.id else selected + spec.id
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selected = if (isChecked) selected + spec.id else selected - spec.id
+                                },
+                            )
+                            MaterialSwatchBox(
+                                primaryArgb = if (daylightPreview) spec.previewArgb() else spec.matchArgb(),
+                                secondaryArgb = spec.matchArgb(),
+                                sizeDp = 20,
+                            )
+                            Text(
+                                text = spec.localizedName(),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = selected.isNotEmpty(),
+                onClick = { onConfirm(selected) },
+            ) {
+                Text(confirmLabel(selected.size))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.dialog_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun MaterialSwatchBox(
+    primaryArgb: Int,
+    secondaryArgb: Int,
+    sizeDp: Int,
+) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(Color(primaryArgb))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), RoundedCornerShape(5.dp)),
+    ) {
+        if (primaryArgb != secondaryArgb) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size((sizeDp * 0.38f).dp)
+                    .background(Color(secondaryArgb)),
+            )
+        }
+    }
+}
+
+private fun decodeUriToArgbBuffer(
+    context: Context,
+    uri: Uri,
+    maxEdgePx: Int,
+): DecodedImageBuffer? {
+    val fileName = resolveImageDisplayName(context, uri)
+    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, boundsOpts)
+    } ?: return null
+    val rawW = boundsOpts.outWidth
+    val rawH = boundsOpts.outHeight
+    if (rawW <= 0 || rawH <= 0) return null
+
+    var sampleSize = 1
+    while ((rawW / sampleSize) > maxEdgePx * 2 || (rawH / sampleSize) > maxEdgePx * 2) {
+        sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, decodeOpts)
+    } ?: return null
+
+    val scaledBitmap = if (rawBitmap.width > maxEdgePx || rawBitmap.height > maxEdgePx) {
+        val ratio = min(maxEdgePx.toFloat() / rawBitmap.width, maxEdgePx.toFloat() / rawBitmap.height)
+        val w = max(1, (rawBitmap.width * ratio).toInt())
+        val h = max(1, (rawBitmap.height * ratio).toInt())
+        val scaled = Bitmap.createScaledBitmap(rawBitmap, w, h, true)
+        if (scaled !== rawBitmap) rawBitmap.recycle()
+        scaled
+    } else {
+        rawBitmap
+    }
+
+    val w = scaledBitmap.width
+    val h = scaledBitmap.height
+    val pixels = IntArray(w * h)
+    scaledBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+    scaledBitmap.recycle()
+    return DecodedImageBuffer(fileName = fileName, width = w, height = h, argbPixels = pixels)
+}
+
+private fun resolveImageDisplayName(context: Context, uri: Uri): String {
+    val queried = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+    return queried?.trim()?.takeIf { it.isNotEmpty() } ?: "road_art.png"
+}
+
+private fun sanitizeBlueprintSlug(raw: String): String {
+    val cleaned = raw.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_-]+"), "_").trim('_')
+    return cleaned.ifEmpty { "palette_matched_road" }.take(40)
+}
