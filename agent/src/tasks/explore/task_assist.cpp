@@ -682,7 +682,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 if (yr.tongs.has_value()) {
                     const auto eo = explore::execute_yellow_catch_hold(
                         ctx, bundle.tool(), bundle.sctx(), bundle.frame_seq_ref(), false, yr.tongs->center,
-                        "赶海钳", "exploration_assist", res.tongs_caught, last_tongs_t);
+                        "赶海钳", "exploration_assist", res.tongs_caught, last_tongs_t,
+                        /*warn_on_unconfirmed=*/false, fv);
                     if (eo.capture_failed) {
                         if (capture_tracker.on_failure(ctx, "赶海钳捕获确认截屏失败", cap_err) ==
                             detail::TransientCaptureAction::Retry) {
@@ -695,7 +696,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 } else if (yr.bug_net.has_value()) {
                     const auto eo = explore::execute_yellow_catch_hold(
                         ctx, bundle.tool(), bundle.sctx(), bundle.frame_seq_ref(), true, yr.bug_net->center,
-                        "捕虫网", "exploration_assist", res.bugs_caught, last_bug_t);
+                        "捕虫网", "exploration_assist", res.bugs_caught, last_bug_t,
+                        /*warn_on_unconfirmed=*/false, fv);
                     if (eo.capture_failed) {
                         if (capture_tracker.on_failure(ctx, "捕虫网捕获确认截屏失败", cap_err) ==
                             detail::TransientCaptureAction::Retry) {

@@ -567,7 +567,8 @@ ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowCatchTas
                 int& cnt_ref = is_bug ? res.bugs_caught : res.tongs_caught;
                 const auto eo = explore::execute_yellow_catch_hold(
                     ctx, bundle.tool(), bundle.sctx(), bundle.frame_seq_ref(), is_bug, hit->center, label,
-                    is_bug ? "auto_bug_catch" : "auto_tongs", cnt_ref, last_hit, /*warn_on_unconfirmed=*/true);
+                    is_bug ? "auto_bug_catch" : "auto_tongs", cnt_ref, last_hit, /*warn_on_unconfirmed=*/true,
+                    cap.value.view());
                 if (eo.capture_failed) {
                     if (capture_tracker.on_failure(ctx, label + "捕获确认截屏失败", cap_err) ==
                         detail::TransientCaptureAction::Retry) {

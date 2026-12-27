@@ -968,11 +968,14 @@ struct CoastalPickupResult {
     int shells_picked = 0;
     int corals_picked = 0;
     int tongs_caught = 0;
+    int radiant_catches = 0;
+    int new_catches = 0;
     int shoals_swept = 0;
     int snowballs_blocked = 0;
     int pier_npc_avoided = 0;
     int water_evades = 0;
     int turnarounds = 0;
+    std::map<std::string, int> harvest_counts;
     std::string error_code;
     std::string interrupt_reason;
     std::string message;

@@ -1487,8 +1487,15 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     const auto outcome = explore::execute_yellow_catch_hold(
                         ctx, tool_svc, sctx, frame_seq, /*is_bug=*/false, th->center,
                         "赶海钳", shore_session_id, res.tongs_caught, last_tongs_t,
-                        /*warn_on_unconfirmed=*/true);
+                        /*warn_on_unconfirmed=*/true, fv);
                     if (outcome.confirmed) {
+                        if (outcome.observation.has_value()) {
+                            if (outcome.observation->matched && !outcome.observation->canonical_name.empty()) {
+                                res.harvest_counts[outcome.observation->canonical_name] += 1;
+                            }
+                            if (outcome.observation->is_radiant) ++res.radiant_catches;
+                            if (outcome.observation->is_new) ++res.new_catches;
+                        }
                         shore_session_guard.sync_progress();
                     }
                     if (nav.active() && outcome.confirmed) {
@@ -1545,38 +1552,53 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                  std::to_string(static_cast<int>(std::lround(chase.strike_y_720))) + ") v=(" +
                                  std::to_string(static_cast<int>(std::lround(chase.vx_720_s))) + "," +
                                  std::to_string(static_cast<int>(std::lround(chase.vy_720_s))) + ")");
+                    Image strike_pre_toast_crop;
+                    const double strike_pre_toast_score =
+                        ctx.mapper ? HarvestToastOcr::score_left_toast_visual(fv, *ctx.mapper, 411.0) : 0.0;
+                    if (strike_pre_toast_score > 0.0 && ctx.mapper) {
+                        const Rect droi = HarvestToastOcr::toast_diff_roi(*ctx.mapper)
+                                              .clamped(fv.width(), fv.height());
+                        if (!droi.empty()) {
+                            strike_pre_toast_crop = cap.value.crop(droi);
+                        }
+                    }
                     const bool hold_ok = detail::hold_click_action(ctx, act_pt, strike_hold_s);
                     bool strike_confirmed = false;
+                    CatchCardSettleResult strike_settled{};
                     if (hold_ok && !ctx.should_stop()) {
-                        ctx.clock->sleep_s(0.32);
+                        ctx.clock->sleep_s(0.18);
                         if (!ctx.should_stop()) {
+                            Image post_init;
                             if (auto post_cap = ctx.frames->capture(); post_cap.ok() && !post_cap.value.empty()) {
-                                const ImageView pfv = post_cap.value.view();
-                                if (explore::has_yellow_catch_feedback_ocr(ctx, pfv)) {
+                                post_init = std::move(post_cap.value);
+                                if (explore::has_yellow_catch_feedback_ocr(ctx, post_init.view())) {
                                     strike_confirmed = true;
-                                } else if (ctx.ocr && ctx.mapper) {
-                                    const auto left_hits = detail::ocr_roi(ctx, pfv, HarvestToastOcr::toast_stack_roi(*ctx.mapper));
-                                    if (!left_hits.empty()) {
-                                        for (const auto& lh : left_hits) {
-                                            if (HarvestToastOcr::is_trailing_qty_text(lh.text) ||
-                                                HarvestToastOcr::is_new_catch_text(lh.text) ||
-                                                lh.text.find("x1") != std::string::npos ||
-                                                lh.text.find("+1") != std::string::npos ||
-                                                lh.text.find("×1") != std::string::npos) {
-                                                strike_confirmed = true;
-                                                break;
-                                            }
-                                        }
-                                    }
                                 }
                             }
-                            if (strike_confirmed) {
-                                HarvestToastOcr::observe_pickup_event(ctx, "", "shore", shore_session_id);
+                            CatchCardSettleOptions sopts{};
+                            sopts.kind_hint = "shore";
+                            sopts.session_id = shore_session_id;
+                            sopts.max_wait_s = 1.25;
+                            sopts.poll_interval_s = 0.15;
+                            sopts.pre_toast_crop = strike_pre_toast_crop.view();
+                            sopts.pre_toast_score = strike_pre_toast_score;
+                            strike_settled = HarvestToastOcr::settle_catch_event(ctx, post_init.view(), sopts);
+                            if (strike_settled.feedback_detected ||
+                                (strike_settled.observation.has_value() && strike_settled.observation->matched)) {
+                                strike_confirmed = true;
                             }
                         }
                     }
                     if (strike_confirmed) {
                         ++res.tongs_caught;
+                        if (strike_settled.observation.has_value()) {
+                            if (strike_settled.observation->matched &&
+                                !strike_settled.observation->canonical_name.empty()) {
+                                res.harvest_counts[strike_settled.observation->canonical_name] += 1;
+                            }
+                            if (strike_settled.observation->is_radiant) ++res.radiant_catches;
+                            if (strike_settled.observation->is_new) ++res.new_catches;
+                        }
                         shore_session_guard.sync_progress();
                         if (nav.active()) {
                             nav.notify_event_completed();
@@ -1586,7 +1608,14 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                             }
                             nav_track.reset(ctx.clock->now_s());
                         }
-                        detail::emit_ok(ctx, "预判赶海钳长按捕获 +1（" +
+                        const bool has_card_name =
+                            strike_settled.observation.has_value() &&
+                            (strike_settled.observation->matched || !strike_settled.observation->raw_text.empty());
+                        const std::string card_disp =
+                            has_card_name
+                                ? ("：" + HarvestToastOcr::format_catch_display_name(strike_settled.observation))
+                                : std::string{};
+                        detail::emit_ok(ctx, "预判赶海钳长按捕获 +1" + card_disp + "（" +
                                                  std::string(beach_class_to_string(chase.class_id)) +
                                                  "，累计 " + std::to_string(res.tongs_caught) + "）");
                     } else if (!ctx.should_stop()) {
@@ -2638,13 +2667,15 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         if (ctx.should_stop()) cycle_interrupted = true;
         if (!cycle_interrupted) {
             ++res.cycles_completed;
+            const std::string species_sum = format_harvest_summary(res.harvest_counts, res.tongs_caught);
             detail::emit_ok(ctx, "完成第 " + std::to_string(res.cycles_completed) +
                                      (target_cycles > 0 ? ("/" + std::to_string(target_cycles)) : "") +
                                      " 轮赶海｜拾取 " + std::to_string(res.items_picked) +
                                      " / 钳子 " + std::to_string(res.tongs_caught) +
                                      " / 拦雪球 " + std::to_string(res.snowballs_blocked) +
                                      " / 避NPC " + std::to_string(res.pier_npc_avoided) +
-                                     " / 避水 " + std::to_string(res.water_evades));
+                                     " / 避水 " + std::to_string(res.water_evades) +
+                                     (species_sum.empty() ? std::string{} : ("｜" + species_sum)));
         }
         if (!res.ok || ctx.should_stop() || one_way) break;
         if (target_cycles > 0 && res.cycles_completed >= target_cycles) break;
@@ -2658,13 +2689,15 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     }
 
     stick.release_all();
+    const std::string final_species_sum = format_harvest_summary(res.harvest_counts, res.tongs_caught);
     const std::string stats = "轮次 " + std::to_string(res.cycles_completed) +
                               "，拾取 " + std::to_string(res.items_picked) +
                               "，钳子 " + std::to_string(res.tongs_caught) +
                               "，拦雪球 " + std::to_string(res.snowballs_blocked) +
                               "，避NPC " + std::to_string(res.pier_npc_avoided) +
                               "，避水 " + std::to_string(res.water_evades) +
-                              "，掉头 " + std::to_string(res.turnarounds);
+                              "，掉头 " + std::to_string(res.turnarounds) +
+                              (final_species_sum.empty() ? std::string{} : ("｜" + final_species_sum));
     if (!res.ok) {
         res.message += "｜" + stats;
     } else if (ctx.should_stop()) {
