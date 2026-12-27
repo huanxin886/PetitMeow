@@ -498,6 +498,123 @@ PETIT_TEST(VisualShoalUturnComputesAlternatingSerpentineTurn) {
               static_cast<int>(petit::OceanSide::Left));
 }
 
+// 8) 失海几何三段恢复：刚失海轻弯向海、连续失海原地无盲走 3×90° 环扫、360° 全无海背离原墙直线突围
+PETIT_TEST(LostCoastRecoveryCurvesThenScansInPlaceThenBreaksOutStraight) {
+    // 刚失海第 1 拍直行容抖，第 2..6 拍向左海面侧缓弯
+    const auto s1 = ex::plan_lost_coast_recovery_step(1, petit::OceanSide::Left, true, 0, 0.215);
+    EXPECT_EQ(static_cast<int>(s1.kind), static_cast<int>(ex::LostCoastActionKind::CurveTowardOcean));
+    EXPECT_NEAR(s1.yaw_dx_px_720, 0.0, 1e-6);
+
+    const auto s3 = ex::plan_lost_coast_recovery_step(3, petit::OceanSide::Left, true, 0, 0.215);
+    EXPECT_EQ(static_cast<int>(s3.kind), static_cast<int>(ex::LostCoastActionKind::CurveTowardOcean));
+    EXPECT_TRUE(s3.walk_forward);
+    EXPECT_TRUE(s3.yaw_dx_px_720 < -30.0);
+
+    // 连续失海第 7 拍切入原地无盲走 3×90° 环扫（覆盖 90°/180°/270°，向海面侧优先）
+    const auto scan0 = ex::plan_lost_coast_recovery_step(7, petit::OceanSide::Left, true, 0, 0.215);
+    EXPECT_EQ(static_cast<int>(scan0.kind), static_cast<int>(ex::LostCoastActionKind::ScanInPlace));
+    EXPECT_FALSE(scan0.walk_forward);
+    EXPECT_TRUE(scan0.yaw_dx_px_720 < -250.0);
+    EXPECT_TRUE(scan0.count_as_turnaround);
+
+    const auto scan2 = ex::plan_lost_coast_recovery_step(7, petit::OceanSide::Left, true, 2, 0.215);
+    EXPECT_EQ(static_cast<int>(scan2.kind), static_cast<int>(ex::LostCoastActionKind::ScanInPlace));
+    EXPECT_FALSE(scan2.walk_forward);
+    EXPECT_FALSE(scan2.count_as_turnaround);
+
+    // 3 次原地扫完 90°/180°/270° 全无海 -> 第 4 步先回拨 -90° 对准 180° 背离悬崖再直线推进 2.2s
+    const auto brk0 = ex::plan_lost_coast_recovery_step(7, petit::OceanSide::None, true, 3, 0.215);
+    EXPECT_EQ(static_cast<int>(brk0.kind), static_cast<int>(ex::LostCoastActionKind::BreakoutWalk));
+    EXPECT_TRUE(brk0.walk_forward);
+    EXPECT_TRUE(brk0.yaw_dx_px_720 < -250.0);
+    EXPECT_TRUE(brk0.walk_duration_s >= 2.0);
+    EXPECT_TRUE(brk0.reset_lost_streak);
+
+    // 下一周期突围换向 (+50°) 防重复原路
+    const auto brk1 = ex::plan_lost_coast_recovery_step(7, petit::OceanSide::None, true, 7, 0.215);
+    EXPECT_EQ(static_cast<int>(brk1.kind), static_cast<int>(ex::LostCoastActionKind::BreakoutWalk));
+    EXPECT_TRUE(brk1.yaw_dx_px_720 > 150.0);
+}
+
+// 9) 海岸推进看门狗：精准检出顶崖摆头、原地画圈、低海窄浪沫死角、顶码头桥墩与长窗静态卡角，正常巡航零误报
+PETIT_TEST(CoastalProgressWatchdogDetectsCliffYawThrashSpinAndMoatTrap) {
+    ex::CoastalProgressWatchdog wd{};
+    wd.reset(0.0);
+    // 1. 正常沿海直行带微调与动态背景（anchor_mad=18.0）：20 拍均不得误报
+    for (int i = 1; i <= 20; ++i) {
+        const double yaw = (i % 2 == 0) ? 4.0 : -3.5;
+        EXPECT_EQ(static_cast<int>(wd.update(i * 0.5, 0.5, yaw, 0.22, 0.05, 0.0, false, false, 18.0, 4.0)),
+                  static_cast<int>(ex::CoastalStuckReason::None));
+    }
+
+    // 2. 顶崖来回摆头震荡（每拍 ±35°，累计 >=240° 但净转角 <=35°）-> 立即报 YawOscillation
+    wd.reset(100.0);
+    ex::CoastalStuckReason osc_res = ex::CoastalStuckReason::None;
+    for (int i = 1; i <= 10 && osc_res == ex::CoastalStuckReason::None; ++i) {
+        const double yaw = (i % 2 == 0) ? 35.0 : -35.0;
+        osc_res = wd.update(100.0 + i * 0.5, 0.5, yaw, 0.12, 0.0, 0.0, false, false, 18.0, 4.0);
+    }
+    EXPECT_EQ(static_cast<int>(osc_res), static_cast<int>(ex::CoastalStuckReason::YawOscillation));
+
+    // 3. 单向原地画圈（每拍 +45°，累计 >400°）-> 立即报 SpinInPlace
+    wd.reset(200.0);
+    ex::CoastalStuckReason spin_res = ex::CoastalStuckReason::None;
+    for (int i = 1; i <= 12 && spin_res == ex::CoastalStuckReason::None; ++i) {
+        spin_res = wd.update(200.0 + i * 0.5, 0.5, 45.0, 0.15, 0.0, 0.0, false, false, 18.0, 4.0);
+    }
+    EXPECT_EQ(static_cast<int>(spin_res), static_cast<int>(ex::CoastalStuckReason::SpinInPlace));
+
+    // 4. 码头底窄浪沫/护城河死角（ocean=0.71%, tidal=14%, on_tidal_flat=true 非宽浅滩）超 11s -> 仍报 SustainedLowOcean
+    wd.reset(300.0);
+    ex::CoastalStuckReason moat_res = ex::CoastalStuckReason::None;
+    for (int i = 1; i <= 26 && moat_res == ex::CoastalStuckReason::None; ++i) {
+        moat_res = wd.update(300.0 + i * 0.5, 0.5, 2.0, 0.0071, 0.14, 0.02, true, false, 18.0, 4.0);
+    }
+    EXPECT_EQ(static_cast<int>(moat_res), static_cast<int>(ex::CoastalStuckReason::SustainedLowOcean));
+
+    // 4b. 地图引导 GrassReturn 返滩期（suppress_low_ocean=true）不误报 SustainedLowOcean
+    wd.reset(350.0);
+    for (int i = 1; i <= 26; ++i) {
+        EXPECT_EQ(static_cast<int>(wd.update(350.0 + i * 0.5, 0.5, 2.0, 0.0, 0.0, 0.0, false, false, 18.0, 4.0,
+                                             nullptr, ex::CoastalProgressWatchdogConfig{}, /*suppress_low_ocean=*/true)),
+                  static_cast<int>(ex::CoastalStuckReason::None));
+    }
+
+    // 5. 顶入木码头/斜坡引桥（pier_ahead_ratio=0.11 持续 >=5s）-> 立即报 PierBlocked
+    wd.reset(400.0);
+    ex::CoastalStuckReason pier_res = ex::CoastalStuckReason::None;
+    for (int i = 1; i <= 14 && pier_res == ex::CoastalStuckReason::None; ++i) {
+        pier_res = wd.update(400.0 + i * 0.5, 0.5, 3.0, 0.10, 0.05, 0.11, false, false, 18.0, 4.0);
+    }
+    EXPECT_EQ(static_cast<int>(pier_res), static_cast<int>(ex::CoastalStuckReason::PierBlocked));
+
+    // 6. 长窗静态卡角（连续 2 个 4.5s 窗口 anchor_mad=3.2, shift=0.8，即便有浪花和真海面）-> 报 VisualAnchorStall
+    wd.reset(500.0);
+    bool refresh = false;
+    EXPECT_EQ(static_cast<int>(wd.update(504.6, 0.5, 2.0, 0.12, 0.05, 0.0, false, false, 3.2, 0.8, &refresh)),
+              static_cast<int>(ex::CoastalStuckReason::None));
+    EXPECT_TRUE(refresh);
+    EXPECT_EQ(static_cast<int>(wd.update(509.2, 0.5, 2.0, 0.12, 0.05, 0.0, false, false, 3.1, 0.7, &refresh)),
+              static_cast<int>(ex::CoastalStuckReason::VisualAnchorStall));
+
+    // 7. 慢摆顶礁无纵向推进（连续 8s 纵向流 0.12 < 0.35 且伴随持续 6°/拍水平转镜拉扯）-> 报 NoForwardFlow
+    wd.reset(600.0);
+    ex::CoastalStuckReason flow_res = ex::CoastalStuckReason::None;
+    for (int i = 1; i <= 20 && flow_res == ex::CoastalStuckReason::None; ++i) {
+        flow_res = wd.update(600.0 + i * 0.5, 0.5, (i % 2 == 0) ? 6.0 : -4.0, 0.38, 0.10, 0.0, false, false,
+                             15.0, 3.5, nullptr, ex::CoastalProgressWatchdogConfig{}, false, 0.12);
+    }
+    EXPECT_EQ(static_cast<int>(flow_res), static_cast<int>(ex::CoastalStuckReason::NoForwardFlow));
+
+    // 7b. 平坦直沙滩（纵向流虽低 0.12 但几乎无转向拉扯 yaw=1.0°）-> 严禁误报 NoForwardFlow！
+    wd.reset(700.0);
+    for (int i = 1; i <= 20; ++i) {
+        EXPECT_EQ(static_cast<int>(wd.update(700.0 + i * 0.5, 0.5, 1.0, 0.25, 0.0, 0.0, false, false,
+                                             15.0, 3.5, nullptr, ex::CoastalProgressWatchdogConfig{}, false, 0.12)),
+                  static_cast<int>(ex::CoastalStuckReason::None));
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

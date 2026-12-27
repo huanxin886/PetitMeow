@@ -305,12 +305,15 @@ CoastalPickupTickOutput CoastalPickupPdAdapter::step(const CoastalPickupTickInpu
 
         const coastal::PureYawEdgePDOutput pd_out = pd_.step(pd_in);
         double yaw_cmd = pd_out.yaw_dx_px;
-        // 木码头/栈桥前置预偏（对齐海钓 R135 策略）：前方检出木栈桥时禁止向海冲坡道，轻向陆预偏绕开桥栏。
+        // 木码头/栈桥前置预偏：远距(>=3.5%)温和向陆预偏，近距(>=12%)强力向陆绕开斜向引桥与桥墩死角。
         if (in.pier_ahead_ratio >= 0.035) {
+            const bool close_pier = (in.pier_ahead_ratio >= 0.12);
+            const double min_away = close_pier ? 55.0 : 28.0;
+            const double max_away = close_pier ? 85.0 : 52.0;
             if (in.ocean_side == OceanSide::Left) {
-                yaw_cmd = std::clamp(std::max(yaw_cmd, 24.0), 0.0, 44.0);
+                yaw_cmd = std::clamp(std::max(yaw_cmd, min_away), 0.0, max_away);
             } else {
-                yaw_cmd = std::clamp(std::min(yaw_cmd, -24.0), -44.0, 0.0);
+                yaw_cmd = std::clamp(std::min(yaw_cmd, -min_away), -max_away, 0.0);
             }
         }
         out.yaw_dx_px_720 = yaw_cmd;

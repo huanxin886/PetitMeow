@@ -27,11 +27,11 @@ struct BeachCaptureTrackerConfig {
     double max_lead_px_720 = 110.0;            // 预判提前点最大偏移钳位（防噪声指偏出屏）
     double tongs_windup_s = 0.16;              // 赶海钳起手挥夹提前预判窗
     double strike_center_x_720 = 640.0;        // 720p 赶海钳最佳打击区中心 X
-    double strike_center_y_720 = 385.0;        // 720p 赶海钳最佳打击区中心 Y（对齐实机钳标分布）
-    double strike_radius_x_720 = 92.0;         // 720p 打击区水平半轴（贴近实机有效挥钳扇区，防侧偏空挥）
-    double strike_radius_y_720 = 92.0;         // 720p 打击区纵向半轴
-    double close_instant_strike_px_720 = 96.0; // 高置信小海鲜（含海胆）贴身 96px 内允许第 1 帧即时抢钳
-    float close_instant_strike_min_conf = 0.48f;
+    double strike_center_y_720 = 388.0;        // 720p 赶海钳最佳打击区中心 Y（对齐实机钳标分布）
+    double strike_radius_x_720 = 80.0;         // 720p 打击区水平半轴（收紧防侧偏 77px 空挥）
+    double strike_radius_y_720 = 80.0;         // 720p 打击区纵向半轴
+    double close_instant_strike_px_720 = 96.0; // 高置信逃逸小海鲜（0..2）贴身 96px 内允许第 1 帧即时抢钳
+    float close_instant_strike_min_conf = 0.50f;
     double player_x_720 = 640.0;               // 720p 角色脚底中心 X
     double player_y_720 = 418.0;               // 720p 角色脚底中心 Y
     double max_chase_dist_px_720 = 440.0;      // 超过此像素距离的远景目标暂不打断主巡航
@@ -126,7 +126,7 @@ public:
 
     const std::optional<BeachTrackedTarget>& active_track() const noexcept { return active_; }
 
-    // 喂入本帧 15 类过滤排序结果、相机横向转镜量与上拍步行指令，输出 360° 截击追捕与预判出钳指令。
+    // 喂入本帧 15 类过滤排序结果、相机横向转镜量、上拍步行指令与可选 2D 纯深海掩膜，输出 360° 截击追捕与预判出钳指令。
     BeachChaseCommand update(double now_s,
                              double dt_s,
                              int frame_w,
@@ -140,7 +140,8 @@ public:
                              bool tongs_equipped,
                              double applied_cam_dx_720 = 0.0,
                              double applied_walk_angle_rad = 0.0,
-                             double applied_walk_mag = 0.0);
+                             double applied_walk_mag = 0.0,
+                             const ImageView& pure_deep_mask_small = {});
 
 private:
     struct SkipZone {
@@ -151,9 +152,11 @@ private:
 
     bool is_in_skip_zone(double x_720, double y_720, double now_s) const noexcept;
     bool is_target_deep_sea_safe(double x_720,
+                                 double y_720,
                                  const CoastlineAnalysis& deep_coast,
                                  OceanSide ocean_side,
-                                 bool in_shallow_wade) const noexcept;
+                                 bool in_shallow_wade,
+                                 const ImageView& pure_deep_mask_small) const noexcept;
     bool is_eligible_target(const BeachDetection& det,
                             int frame_w,
                             int frame_h,
@@ -161,7 +164,8 @@ private:
                             OceanSide ocean_side,
                             bool in_shallow_wade,
                             bool shell_coral_pickup_enabled,
-                            double now_s) const noexcept;
+                            double now_s,
+                            const ImageView& pure_deep_mask_small) const noexcept;
     bool is_in_tongs_strike_zone(double x_720, double y_720) const noexcept;
 
     BeachCaptureTrackerConfig cfg_{};

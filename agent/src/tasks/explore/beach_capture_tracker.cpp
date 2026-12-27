@@ -97,9 +97,31 @@ bool BeachTargetTracker::is_in_skip_zone(double x_720, double y_720, double now_
 }
 
 bool BeachTargetTracker::is_target_deep_sea_safe(double x_720,
+                                                 double y_720,
                                                  const CoastlineAnalysis& deep_coast,
                                                  OceanSide ocean_side,
-                                                 bool in_shallow_wade) const noexcept {
+                                                 bool in_shallow_wade,
+                                                 const ImageView& pure_deep_mask_small) const noexcept {
+    // 优先使用 2D 纯深海像素掩膜精判目标所在位置本身是否落入深海：
+    // 彻底消除 R7b 中 1D 上半屏竖线 ahead_edge_x_720 在斜向浅滩下半屏误杀 57% 真实浅滩生物的问题。
+    if (!pure_deep_mask_small.empty() && pure_deep_mask_small.channels() == 1) {
+        const int mw = pure_deep_mask_small.width();
+        const int mh = pure_deep_mask_small.height();
+        const int mx = std::clamp(static_cast<int>(std::floor(x_720 * static_cast<double>(mw) / 1280.0)), 0, mw - 1);
+        const int my = std::clamp(static_cast<int>(std::floor(y_720 * static_cast<double>(mh) / 720.0)), 0, mh - 1);
+        const int rad = in_shallow_wade ? 1 : 2;
+        int deep_cnt = 0;
+        int total_cnt = 0;
+        for (int yy = std::max(0, my - rad); yy <= std::min(mh - 1, my + rad); ++yy) {
+            const std::uint8_t* row = pure_deep_mask_small.row(yy);
+            for (int xx = std::max(0, mx - rad); xx <= std::min(mw - 1, mx + rad); ++xx) {
+                ++total_cnt;
+                if (row[xx] != 0) ++deep_cnt;
+            }
+        }
+        // 目标周围超过 60% 为纯深海才拒追；位于宽浅滩/湿沙边缘的生物全额放行。
+        return (total_cnt == 0) || (deep_cnt * 10 < total_cnt * 6);
+    }
     if (!deep_coast.ahead_edge_x_720.has_value() || ocean_side == OceanSide::None) {
         return true;
     }
@@ -117,7 +139,8 @@ bool BeachTargetTracker::is_eligible_target(const BeachDetection& det,
                                             OceanSide ocean_side,
                                             bool in_shallow_wade,
                                             bool shell_coral_pickup_enabled,
-                                            double now_s) const noexcept {
+                                            double now_s,
+                                            const ImageView& pure_deep_mask_small) const noexcept {
     if (det.has_warning() || is_beach_ignored_class(det.class_id) || det.class_id == kBeachClassReefRock) {
         return false;
     }
@@ -126,7 +149,7 @@ bool BeachTargetTracker::is_eligible_target(const BeachDetection& det,
     }
     const double x_720 = to_720_x(det.cx(), frame_w);
     const double y_720 = to_720_y(det.cy(), frame_h);
-    if (!is_target_deep_sea_safe(x_720, deep_coast, ocean_side, in_shallow_wade)) {
+    if (!is_target_deep_sea_safe(x_720, y_720, deep_coast, ocean_side, in_shallow_wade, pure_deep_mask_small)) {
         return false;
     }
     if (is_in_skip_zone(x_720, y_720, now_s)) {
@@ -157,7 +180,8 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
                                              bool tongs_equipped,
                                              double applied_cam_dx_720,
                                              double applied_walk_angle_rad,
-                                             double applied_walk_mag) {
+                                             double applied_walk_mag,
+                                             const ImageView& pure_deep_mask_small) {
     BeachChaseCommand out{};
     if (frame_w <= 0 || frame_h <= 0) {
         return out;
@@ -206,7 +230,7 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
         const BeachTargetTier active_tier = beach_target_tier(active_->class_id);
         for (const auto& det : ranked_targets) {
             if (!is_eligible_target(det, frame_w, frame_h, deep_coast, ocean_side, in_shallow_wade,
-                                    shell_coral_pickup_enabled, now_s)) {
+                                    shell_coral_pickup_enabled, now_s, pure_deep_mask_small)) {
                 continue;
             }
             if (beach_target_tier(det.class_id) != active_tier) {
@@ -283,7 +307,7 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
     if (!active_.has_value()) {
         for (const auto& det : ranked_targets) {
             if (!is_eligible_target(det, frame_w, frame_h, deep_coast, ocean_side, in_shallow_wade,
-                                    shell_coral_pickup_enabled, now_s)) {
+                                    shell_coral_pickup_enabled, now_s, pure_deep_mask_small)) {
                 continue;
             }
             BeachTrackedTarget tr{};
@@ -370,18 +394,20 @@ BeachChaseCommand BeachTargetTracker::update(double now_s,
     out.yaw_dx_px_720 = std::clamp(vec_x * 0.24, -56.0, 56.0);
 
     // 5. 预判出钳门控：
-    // - 常规：非贝壳海洋生物、连续跟踪 >= min_strike_track_age、未丢检且预测落入打击椭圆；
-    // - 贴身抢钳：高置信小海鲜（0..3，含海胆）已贴身落于内圈 <= close_instant_strike_px_720 时，允许第 1 帧即时抢钳防惊逃或错身！
+    // - 静止海胆（class 3）不惊逃，直接走近等黄标 100% 稳捕，避免预判侧偏空挥白耗 1.2s；
+    // - 常规：非贝壳/非静止海胆移动生物、连续跟踪 >= min_strike_track_age、未丢检且预测落入打击椭圆；
+    // - 贴身抢钳：高置信逃逸小海鲜（0..2）已贴身落于内圈 <= close_instant_strike_px_720 时，允许第 1 帧即时抢钳防惊逃！
     const bool cooldown_ok = (now_s - last_strike_s_) >= std::max(0.25, cfg_.min_strike_cooldown_s);
     const double raw_strike_dist = std::hypot(active_->x_720 - cfg_.strike_center_x_720,
                                               active_->y_720 - cfg_.strike_center_y_720);
     const bool close_instant_ok =
-        is_beach_small_seafood(active_->class_id) &&
+        is_beach_fleeing_small(active_->class_id) &&
         active_->confidence >= cfg_.close_instant_strike_min_conf &&
         raw_strike_dist <= std::max(0.0, cfg_.close_instant_strike_px_720);
     const bool age_ok = (active_->age_frames >= std::max(1, cfg_.min_strike_track_age)) || close_instant_ok;
-    if (enable_tongs && tongs_equipped && !out.is_shell_ground_pickup && cooldown_ok &&
-        active_->miss_frames == 0 && age_ok &&
+    const bool stationary_sea_urchin = (active_->class_id == kBeachClassSeaUrchin);
+    if (enable_tongs && tongs_equipped && !out.is_shell_ground_pickup && !stationary_sea_urchin &&
+        cooldown_ok && active_->miss_frames == 0 && age_ok &&
         is_in_tongs_strike_zone(strike_x, strike_y)) {
         out.should_predictive_strike = true;
     }
@@ -399,7 +425,9 @@ bool should_sprint_during_beach_chase(const BeachChaseCommand& chase,
     if (!auto_sprint_enabled || !multitouch_available) return false;
     if (!chase.active || chase.should_predictive_strike || chase.is_shell_ground_pickup) return false;
     if (has_near_warning || out_of_zone) return false;
-    if (chase.dist_px_720 < 175.0 || chase.walk_mag < 0.85) return false;
+    // 静止海胆近距（<245px）步行即可稳抓且避免疾跑惯性冲过头；逃逸类虾/蟹/海螯虾 >=175px 即刻疾跑贴近。
+    const double min_sprint_dist = (chase.class_id == kBeachClassSeaUrchin) ? 245.0 : 175.0;
+    if (chase.dist_px_720 < min_sprint_dist || chase.walk_mag < 0.85) return false;
     if (std::abs(chase.yaw_dx_px_720) > 44.0) return false;
     if (deep_ahead_water_ratio >= 0.25 || deep_feet_water_ratio >= 0.14 || pier_ahead_ratio >= 0.12) {
         return false;

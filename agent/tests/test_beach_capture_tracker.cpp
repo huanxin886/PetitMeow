@@ -334,18 +334,19 @@ PETIT_TEST(MultiTargetCount3PrefersSameClassAndDoesNotJumpAcrossCreatures) {
     EXPECT_TRUE(std::abs(c1.vx_720_s) < 20.0);
 }
 
-// 9) 海胆贴身第 1 帧即时抢钳 + 远距追击疾跑贴近门控（回防 R2 海胆 32px 漏挥与远距虾蟹慢追逃脱）
-PETIT_TEST(SeaUrchinCloseInstantStrikeAndChaseApproachSprintGate) {
+// 9) 静止海胆转交黄标稳捕（不盲触发预判空挥）+ 远距追击疾跑贴近门控
+PETIT_TEST(SeaUrchinDefersToYellowTongsAndChaseApproachSprintGate) {
     ex::BeachCaptureTrackerConfig cfg{};
     ex::BeachTargetTracker tr(cfg);
     const petit::CoastlineAnalysis no_coast{};
 
-    // R2 真实坐标：海胆 conf=0.51 出现在 (609, 424)（距打击中心 (640,385) 仅 ~50px），第 1 帧即应果断出钳
-    const auto urchin = make_det(petit::kBeachClassSeaUrchin, 609.0, 424.0, 0.51f);
-    const auto cmd_hit = tr.update(1.0, 0.30, 1280, 720, {urchin}, no_coast, petit::OceanSide::None,
-                                   true, true, true, true);
-    EXPECT_TRUE(cmd_hit.active);
-    EXPECT_TRUE(cmd_hit.should_predictive_strike);
+    // 静止海胆不会逃跑：即便贴身落于打击区也不盲触发预判出钳，继续贴近等待黄标 100% 稳捕
+    const auto urchin = make_det(petit::kBeachClassSeaUrchin, 640.0, 390.0, 0.65f);
+    (void)tr.update(1.0, 0.30, 1280, 720, {urchin}, no_coast, petit::OceanSide::None, true, true, true, true);
+    const auto cmd_u = tr.update(1.3, 0.30, 1280, 720, {urchin}, no_coast, petit::OceanSide::None,
+                                 true, true, true, true);
+    EXPECT_TRUE(cmd_u.active);
+    EXPECT_FALSE(cmd_u.should_predictive_strike);
 
     // 远距虾 320px 且安全 -> 允许疾跑贴近；靠近至 140px 或遇贝壳/警戒/深海 -> 禁止疾跑
     ex::BeachChaseCommand far_shrimp{};
@@ -365,6 +366,41 @@ PETIT_TEST(SeaUrchinCloseInstantStrikeAndChaseApproachSprintGate) {
     EXPECT_FALSE(ex::should_sprint_during_beach_chase(far_shell, true, true, 0.05, 0.02, 0.0, false, false));
     EXPECT_FALSE(ex::should_sprint_during_beach_chase(far_shrimp, true, true, 0.30, 0.02, 0.0, false, false));
     EXPECT_FALSE(ex::should_sprint_during_beach_chase(far_shrimp, true, true, 0.05, 0.02, 0.0, true, false));
+
+    // 静止海胆 200px 不开疾跑防惯性冲过头，>=245px 才放行疾跑
+    ex::BeachChaseCommand mid_urchin = far_shrimp;
+    mid_urchin.class_id = petit::kBeachClassSeaUrchin;
+    mid_urchin.dist_px_720 = 200.0;
+    EXPECT_FALSE(ex::should_sprint_during_beach_chase(mid_urchin, true, true, 0.05, 0.02, 0.0, false, false));
+    mid_urchin.dist_px_720 = 260.0;
+    EXPECT_TRUE(ex::should_sprint_during_beach_chase(mid_urchin, true, true, 0.05, 0.02, 0.0, false, false));
+}
+
+// 10) 2D 纯深海掩膜精准判安：斜向浅滩下半屏生物虽越过上半屏 1D ahead_edge_x 仍必须放行，真深海像素才拦截
+PETIT_TEST(DeepSeaMask2DAllowsLowerShoalCreatureAndBlocksTrueDeepSea) {
+    ex::BeachTargetTracker tr{};
+    petit::CoastlineAnalysis coast{};
+    coast.ahead_edge_x_720 = 600.0; // 上半屏 1D 水线在 x=600（海洋在右 -> 旧 1D 逻辑会误杀 x=750 下半屏浅滩生物）
+
+    petit::Image deep_mask(320, 180, 1, 0);
+    // 仅上半屏右侧 (x>=150, y<70) 是纯深海；下半屏 (y>=90) 全部是宽浅滩 (0)
+    for (int y = 0; y < 70; ++y) {
+        std::uint8_t* row = deep_mask.row(y);
+        for (int x = 150; x < 320; ++x) row[x] = 255;
+    }
+
+    // 1. 浅滩下半屏 (751, 470)（R7b 真实漏追坐标）-> 2D 掩膜非深海，必须放行追击！
+    const auto shoal_urchin = make_det(petit::kBeachClassSeaUrchin, 751.0, 470.0, 0.54f);
+    const auto c_ok = tr.update(1.0, 0.25, 1280, 720, {shoal_urchin}, coast, petit::OceanSide::Right,
+                                true, true, true, true, 0.0, 0.0, 0.0, deep_mask.view());
+    EXPECT_TRUE(c_ok.active);
+
+    // 2. 上半屏纯深海区 (900, 160) -> 2D 掩膜为深海，必须拦截！
+    tr.reset();
+    const auto deep_shrimp = make_det(petit::kBeachClassShrimp, 900.0, 160.0, 0.80f);
+    const auto c_blk = tr.update(2.0, 0.25, 1280, 720, {deep_shrimp}, coast, petit::OceanSide::Right,
+                                 true, true, true, true, 0.0, 0.0, 0.0, deep_mask.view());
+    EXPECT_FALSE(c_blk.active);
 }
 
 int main() {

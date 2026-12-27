@@ -1397,4 +1397,166 @@ OceanSide resolve_ocean_side_after_visual_shoal(OceanSide prev_side,
     return prev_side;
 }
 
+LostCoastRecoveryStep plan_lost_coast_recovery_step(int lost_streak,
+                                                    OceanSide last_known_side,
+                                                    bool ever_saw_coast,
+                                                    int scan_steps_done,
+                                                    double deg_per_camera_px_720) noexcept {
+    LostCoastRecoveryStep out{};
+    const double dpp = std::clamp(deg_per_camera_px_720, 0.10, 0.60);
+    const int scan_trigger_streak = ever_saw_coast ? 7 : 3;
+
+    // 1. 刚失海且尚未进入环扫阶段：第 1 拍容忍单帧抖动直行，第 2..6 拍向已知海面侧平滑缓弯贴回海岸。
+    if (scan_steps_done <= 0 && lost_streak < scan_trigger_streak) {
+        out.kind = LostCoastActionKind::CurveTowardOcean;
+        out.walk_forward = true;
+        if (lost_streak >= 2 && last_known_side != OceanSide::None) {
+            out.yaw_dx_px_720 = (last_known_side == OceanSide::Left) ? -54.0 : 54.0;
+        } else {
+            out.yaw_dx_px_720 = 0.0;
+        }
+        return out;
+    }
+
+    // 2. 已进入环扫或连续失海达标：每 4 步为 1 周期（0° 已在进扫前检查；前 3 步原地 90° 覆盖 90°/180°/270°，第 4 步背离原墙直线突围）。
+    const int safe_steps = std::max(0, scan_steps_done);
+    const int phase = safe_steps % 4;
+    const int cycle_idx = safe_steps / 4;
+    const double turn_90_px = std::clamp(90.0 / dpp, 260.0, 440.0);
+    if (phase < 3) {
+        out.kind = LostCoastActionKind::ScanInPlace;
+        out.walk_forward = false;
+        // 首拍优先朝上次海面侧扫视，其余保持同一旋转方向覆盖完整 360° 地平线。
+        const double scan_sign = (last_known_side == OceanSide::Left) ? -1.0 : 1.0;
+        out.yaw_dx_px_720 = scan_sign * turn_90_px;
+        out.clear_ocean_side = (phase >= 1);
+        out.reset_lost_streak = false;
+        out.count_as_turnaround = (phase == 0);
+        return out;
+    }
+
+    // 3. 360° 均未见海（深陷内陆/护城河死角）：
+    //    偶数周期从 270° 回拨 -90° 对准 180°（直接背离初始悬崖方向），奇数周期偏转 +50° 换向，随后直线推进 2.2s 破出！
+    out.kind = LostCoastActionKind::BreakoutWalk;
+    out.walk_forward = true;
+    out.walk_duration_s = 2.2;
+    const double breakout_deg = ((cycle_idx % 2) == 0) ? -90.0 : 50.0;
+    out.yaw_dx_px_720 = std::clamp(breakout_deg / dpp, -440.0, 440.0);
+    out.clear_ocean_side = true;
+    out.reset_lost_streak = true;
+    out.count_as_turnaround = false;
+    return out;
+}
+
+CoastalStuckReason CoastalProgressWatchdog::update(double now_s,
+                                                   double dt_s,
+                                                   double applied_yaw_deg,
+                                                   double ocean_ratio,
+                                                   double tidal_ratio,
+                                                   double pier_ahead_ratio,
+                                                   bool on_tidal_flat,
+                                                   bool harvesting_or_sweeping,
+                                                   double anchor_mad,
+                                                   double anchor_shift,
+                                                   bool* out_refresh_anchor,
+                                                   const CoastalProgressWatchdogConfig& cfg,
+                                                   bool suppress_low_ocean,
+                                                   double step_abs_shift_y) noexcept {
+    if (out_refresh_anchor != nullptr) {
+        *out_refresh_anchor = false;
+    }
+    if (harvesting_or_sweeping) {
+        reset(now_s);
+        if (out_refresh_anchor != nullptr) {
+            *out_refresh_anchor = true;
+        }
+        return CoastalStuckReason::None;
+    }
+    if (window_start_s < -1e8) {
+        window_start_s = now_s;
+    }
+    if (anchor_set_s < -1e8) {
+        anchor_set_s = now_s;
+        if (out_refresh_anchor != nullptr) {
+            *out_refresh_anchor = true;
+        }
+    }
+    const double safe_dt = std::clamp(dt_s, 0.0, 2.0);
+    cum_abs_yaw_deg += std::abs(applied_yaw_deg);
+    net_yaw_deg += applied_yaw_deg;
+
+    // 仅真宽浅滩（tidal_ratio >= 0.25）或有地图引导的 GrassReturn 返滩豁免低海计时；码头底窄浪沫/内陆护城河不得豁免。
+    const bool in_true_wide_shoal = (on_tidal_flat && tidal_ratio >= cfg.wide_shoal_exempt_tidal);
+    if (!suppress_low_ocean && ocean_ratio < cfg.low_ocean_threshold && !in_true_wide_shoal) {
+        low_ocean_elapsed_s += safe_dt;
+    } else {
+        low_ocean_elapsed_s = std::max(0.0, low_ocean_elapsed_s - safe_dt * 1.5);
+    }
+
+    if (pier_ahead_ratio >= cfg.pier_block_threshold) {
+        pier_blocked_elapsed_s += safe_dt;
+    } else if (pier_ahead_ratio < cfg.pier_block_threshold * 0.65) {
+        pier_blocked_elapsed_s = std::max(0.0, pier_blocked_elapsed_s - safe_dt * 1.5);
+    }
+
+    // 纵向前行地面流监控：水平转镜不产生纵向平移；仅当同时存在转向拉扯且纵向流长期近零才触发，杜绝平坦直沙滩误报。
+    if (step_abs_shift_y < cfg.no_forward_flow_min_shift_y) {
+        no_forward_flow_elapsed_s += safe_dt;
+    } else {
+        no_forward_flow_elapsed_s = std::max(0.0, no_forward_flow_elapsed_s - safe_dt * 2.0);
+    }
+
+    if (pier_blocked_elapsed_s >= cfg.pier_block_max_s) {
+        reset(now_s);
+        if (out_refresh_anchor != nullptr) *out_refresh_anchor = true;
+        return CoastalStuckReason::PierBlocked;
+    }
+    if (low_ocean_elapsed_s >= cfg.low_ocean_max_s) {
+        reset(now_s);
+        if (out_refresh_anchor != nullptr) *out_refresh_anchor = true;
+        return CoastalStuckReason::SustainedLowOcean;
+    }
+    if (std::abs(net_yaw_deg) >= cfg.spin_net_deg) {
+        reset(now_s);
+        if (out_refresh_anchor != nullptr) *out_refresh_anchor = true;
+        return CoastalStuckReason::SpinInPlace;
+    }
+    if (cum_abs_yaw_deg >= cfg.yaw_osc_cum_deg && std::abs(net_yaw_deg) <= cfg.yaw_osc_max_net_deg) {
+        reset(now_s);
+        if (out_refresh_anchor != nullptr) *out_refresh_anchor = true;
+        return CoastalStuckReason::YawOscillation;
+    }
+    if (no_forward_flow_elapsed_s >= cfg.no_forward_flow_max_s &&
+        cum_abs_yaw_deg >= cfg.no_forward_flow_min_cum_yaw_deg) {
+        reset(now_s);
+        if (out_refresh_anchor != nullptr) *out_refresh_anchor = true;
+        return CoastalStuckReason::NoForwardFlow;
+    }
+
+    if ((now_s - anchor_set_s) >= std::max(2.0, cfg.visual_anchor_interval_s)) {
+        if (anchor_mad <= cfg.visual_anchor_max_mad && anchor_shift <= cfg.visual_anchor_max_shift) {
+            ++static_anchor_windows;
+            if (static_anchor_windows >= std::max(1, cfg.visual_anchor_confirm_windows)) {
+                reset(now_s);
+                if (out_refresh_anchor != nullptr) *out_refresh_anchor = true;
+                return CoastalStuckReason::VisualAnchorStall;
+            }
+        } else {
+            static_anchor_windows = 0;
+        }
+        anchor_set_s = now_s;
+        if (out_refresh_anchor != nullptr) {
+            *out_refresh_anchor = true;
+        }
+    }
+
+    if ((now_s - window_start_s) >= std::max(4.0, cfg.window_s)) {
+        // 滑动衰减一半，保留近期历史同时防止正常长距离匀速弯道无限累积。
+        window_start_s = now_s - cfg.window_s * 0.5;
+        cum_abs_yaw_deg *= 0.5;
+        net_yaw_deg *= 0.5;
+    }
+    return CoastalStuckReason::None;
+}
+
 } // namespace petit::explore
