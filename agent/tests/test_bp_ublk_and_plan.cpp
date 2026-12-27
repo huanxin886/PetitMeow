@@ -52,7 +52,8 @@ std::vector<std::uint8_t> build_synthetic_ublk(int cx,
                                                int cz,
                                                const std::vector<std::uint8_t>& elev25,
                                                const std::vector<std::uint8_t>& water25,
-                                               const std::vector<std::uint8_t>& road16) {
+                                               const std::vector<std::uint8_t>& road16,
+                                               const std::vector<std::uint32_t>& stamp16 = {}) {
     std::vector<std::uint8_t> coord;
     append_varint(coord, (1u << 3u) | 0u);
     append_varint(coord, static_cast<std::uint32_t>(cx));
@@ -64,6 +65,13 @@ std::vector<std::uint8_t> build_synthetic_ublk(int cx,
     if (!elev25.empty()) append_len_field(chunk, 6u, elev25);
     if (!water25.empty()) append_len_field(chunk, 7u, water25);
     if (!road16.empty()) append_len_field(chunk, 8u, road16);
+    if (!stamp16.empty()) {
+        std::vector<std::uint8_t> packed_f11;
+        for (const std::uint32_t v : stamp16) {
+            append_varint(packed_f11, v);
+        }
+        append_len_field(chunk, 11u, packed_f11);
+    }
 
     std::vector<std::uint8_t> payload;
     append_len_field(payload, 1u, chunk);
@@ -122,12 +130,36 @@ void test_ublk_dual_lattice_and_freshness() {
     CHECK(!should_use_ublk(1000.0, 1005.5, 999.0));
     CHECK(!should_use_ublk(0.0, 100.0, 100.0));
 
-    // 已知 Field 8 映射（未知绝不盲猜）
+    // 已知 Field 8 映射（含实测核验的 5/13/23/27，未知绝不盲猜）
+    CHECK(ublk_known_road_material_id(5u) == "tile-01-raw-sand");
     CHECK(ublk_known_road_material_id(10u) == "tile-11-park-stone");
+    CHECK(ublk_known_road_material_id(13u) == "tile-02-farm-soil");
     CHECK(ublk_known_road_material_id(19u) == "tile-15-courtyard-gravel");
+    CHECK(ublk_known_road_material_id(23u) == "tile-21-retro-street");
+    CHECK(ublk_known_road_material_id(27u) == "tile-09-green-checker");
     CHECK(ublk_known_road_material_id(77u).empty());
+    CHECK(ublk_known_field8_id_for_material("tile-01-raw-sand") == 5u);
+    CHECK(ublk_known_field8_id_for_material("tile-02-farm-soil") == 13u);
     CHECK(ublk_known_field8_id_for_material("tile-11-park-stone") == 10u);
-    CHECK(!ublk_known_field8_id_for_material("tile-01-raw-sand").has_value());
+    CHECK(ublk_known_field8_id_for_material("tile-21-retro-street") == 23u);
+    CHECK(ublk_known_field8_id_for_material("tile-09-green-checker") == 27u);
+    CHECK(!ublk_known_field8_id_for_material("tile-00-wild-sand").has_value());
+
+    // Field 11 打包 varint 有向白线印花解析（低 14 位基础 ID + 高位旋转 0..3）
+    std::vector<std::uint32_t> stamps(16u, 0u);
+    stamps[0] = 19u;                    // (320, 128) line_v
+    stamps[1] = 19u | (1u << 14u);      // (321, 128) line_h
+    stamps[4] = 22u | (0u << 14u);      // (320, 129) corner_se
+    stamps[5] = 22u | (2u << 14u);      // (321, 129) corner_nw
+    const auto raw_st = build_synthetic_ublk(80, 32, elev, water, road, stamps);
+    const auto parsed_st = parse_ublk_bytes(raw_st, grid);
+    CHECK(parsed_st.ok);
+    CHECK(parsed_st.data.stamp_cell_count == 4u);
+    CHECK(ublk_decode_white_line_stamp(*parsed_st.data.stamp_at_world_xy(320, 128)) == "line_v");
+    CHECK(ublk_decode_white_line_stamp(*parsed_st.data.stamp_at_world_xy(321, 128)) == "line_h");
+    CHECK(ublk_decode_white_line_stamp(*parsed_st.data.stamp_at_world_xy(320, 129)) == "corner_se");
+    CHECK(ublk_decode_white_line_stamp(*parsed_st.data.stamp_at_world_xy(321, 129)) == "corner_nw");
+    CHECK(ublk_decode_white_line_stamp(*parsed_st.data.stamp_at_world_xy(322, 130)).empty());
     std::cout << "[PASS] test_ublk_dual_lattice_and_freshness\n";
 }
 
@@ -249,12 +281,75 @@ void test_road_materials_json_single_source() {
     std::cout << "[PASS] test_road_materials_json_single_source (29 materials, 15 stamps)\n";
 }
 
+void test_elevation_and_water_plan_compilers() {
+    // 1. 山体编译器：从基准 2 层同时包含降 1 层（3x3 凹坑）、升 1 层（3x3 凸台）、升 2 层（单格山峰）与 KEEP 保护格
+    std::vector<TerrainCellPlanItem> elev_items;
+    for (int gz = 200; gz <= 202; ++gz) {
+        for (int gx = 450; gx <= 452; ++gx) {
+            elev_items.push_back(TerrainCellPlanItem{WorldCell{gx, gz}, 1, std::nullopt, "pit"});
+        }
+    }
+    for (int gz = 200; gz <= 202; ++gz) {
+        for (int gx = 455; gx <= 457; ++gx) {
+            elev_items.push_back(TerrainCellPlanItem{WorldCell{gx, gz}, 3, std::nullopt, "rim"});
+        }
+    }
+    // 升 2 层 (2->3->4) 必须拆成两趟单步：2->3 与 3->4
+    elev_items.push_back(TerrainCellPlanItem{WorldCell{460, 200}, 4, std::nullopt, "peak"});
+    // 与基准同层 (2->2) 应自动跳过
+    elev_items.push_back(TerrainCellPlanItem{WorldCell{461, 200}, 2, std::nullopt, "noop"});
+
+    ElevationBuildCompileOptions eopts{};
+    eopts.default_baseline_level = 2;
+    eopts.protected_cells.insert(WorldCell{451, 201}); // 位于 3x3 凹坑正中，必须拆解 3x3 绝不误改
+    const auto eplan = compile_elevation_build_plan(elev_items, eopts);
+    CHECK(eplan.skipped_protected_count == 1u);
+    CHECK(eplan.skipped_already_matched_count == 1u);
+    // 3 趟：Pass 1 (2->1, 8格 1x1), Pass 2 (2->3, 9+1=10格: 1x 3x3 + 1x 1x1), Pass 3 (3->4, 1格 1x1)
+    CHECK(eplan.passes.size() == 3u);
+    CHECK(eplan.passes[0].step_delta == -1 && eplan.passes[0].from_level == 2 && eplan.passes[0].to_level == 1);
+    CHECK(eplan.passes[0].cell_count() == 8u);
+    CHECK(eplan.passes[1].step_delta == +1 && eplan.passes[1].from_level == 2 && eplan.passes[1].to_level == 3);
+    CHECK(eplan.passes[1].cell_count() == 10u);
+    CHECK(eplan.passes[2].step_delta == +1 && eplan.passes[2].from_level == 3 && eplan.passes[2].to_level == 4);
+    CHECK(eplan.passes[2].cell_count() == 1u);
+    CHECK(eplan.stamp_3x3_count == 1u);
+    CHECK(eplan.planned_cell_steps == 19u);
+    for (const auto& pass : eplan.passes) {
+        for (const auto& st : pass.stamps) {
+            for (const auto& wc : st.covered_cells) {
+                CHECK(!(wc.gx == 451 && wc.gz == 201));
+            }
+        }
+    }
+
+    // 2. 河流编译器：同层 3x3 挖河 + 不同高程层分别成组 + 填平 + KEEP 保护
+    std::vector<WaterCellPlanItem> water_items;
+    for (int gz = 210; gz <= 212; ++gz) {
+        for (int gx = 450; gx <= 452; ++gx) {
+            water_items.push_back(WaterCellPlanItem{WorldCell{gx, gz}, 2, true, "moat_l2"});
+        }
+    }
+    water_items.push_back(WaterCellPlanItem{WorldCell{455, 210}, 3, true, "moat_l3"});
+    water_items.push_back(WaterCellPlanItem{WorldCell{456, 210}, 2, false, "fill_l2"});
+    WaterBuildCompileOptions wopts{};
+    wopts.protected_cells.insert(WorldCell{456, 210});
+    const auto wplan = compile_water_build_plan(water_items, wopts);
+    CHECK(wplan.skipped_protected_count == 1u);
+    CHECK(wplan.dig_cell_count == 10u);
+    CHECK(wplan.fill_cell_count == 0u);
+    CHECK(wplan.stamp_3x3_count == 1u);
+    CHECK(wplan.stamp_1x1_count == 1u);
+    std::cout << "[PASS] test_elevation_and_water_plan_compilers\n";
+}
+
 } // namespace
 
 int main() {
     test_ublk_dual_lattice_and_freshness();
     test_plan_compiler_3x3_runs_protection_and_ublk_skip();
     test_road_materials_json_single_source();
+    test_elevation_and_water_plan_compilers();
     if (g_failures > 0) {
         std::cerr << "[FAIL] test_bp_ublk_and_plan failures=" << g_failures << "\n";
         return 1;

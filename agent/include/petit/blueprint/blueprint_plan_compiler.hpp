@@ -110,4 +110,112 @@ struct RoadBuildPlan {
 RoadBuildPlan compile_road_build_plan(const std::vector<RoadCellPlanItem>& items,
                                       const RoadBuildCompileOptions& options = {});
 
+// --------------------------- Tab #3「山体」多层级升降计划编译器 ---------------------------
+
+inline constexpr int kMinTerrainBuildLevel = 0;
+inline constexpr int kMaxTerrainBuildLevel = 4;
+
+// 单个待整平/升降山体格（build_level 语义对齐游戏 UI：1=1层、2=2层、3=3层、4=4层，0=最低底层）。
+struct TerrainCellPlanItem {
+    WorldCell cell{};
+    int target_build_level = 2;
+    std::optional<int> baseline_build_level;
+    std::string target_id;
+};
+
+struct TerrainBrushStamp {
+    int step_index = 0;
+    int from_level = 2;
+    int to_level = 2;
+    int step_delta = 0; // +1（山体+）或 -1（山体-）
+    int brush_size = 1; // 1 或 3
+    WorldCell center{};
+    std::vector<WorldCell> covered_cells;
+    std::vector<std::string> source_target_ids;
+};
+
+// 单趟同向等高差地形改造（每趟严格仅作 +1 或 -1 一步，按“先降后升”排程避免高崖遮挡低坑）。
+struct TerrainStepPass {
+    int pass_index = 0;
+    int from_level = 2;
+    int to_level = 2;
+    int step_delta = 0; // -1 降低 / +1 升高
+    std::vector<TerrainBrushStamp> stamps;
+
+    std::size_t cell_count() const noexcept;
+};
+
+struct ElevationBuildCompileOptions {
+    bool allow_3x3_packing = true;
+    int default_baseline_level = 2;
+    const UblkTerrainData* fresh_ublk = nullptr;
+    std::set<WorldCell, RoadCellLess> protected_cells;
+};
+
+struct ElevationBuildPlan {
+    int default_baseline_level = 2;
+    std::size_t input_cell_count = 0;
+    std::size_t skipped_protected_count = 0;
+    std::size_t skipped_already_matched_count = 0;
+    std::size_t planned_cell_steps = 0;
+    std::size_t stamp_3x3_count = 0;
+    std::size_t stamp_1x1_count = 0;
+    std::vector<TerrainStepPass> passes;
+};
+
+ElevationBuildPlan compile_elevation_build_plan(const std::vector<TerrainCellPlanItem>& items,
+                                                const ElevationBuildCompileOptions& options = {});
+
+// --------------------------- Tab #4「河流」水域挖填计划编译器 ---------------------------
+
+struct WaterCellPlanItem {
+    WorldCell cell{};
+    int build_level = 2;
+    bool water_present = true; // true=挖河(+)，false=填平(-)
+    std::string target_id;
+};
+
+struct WaterBrushStamp {
+    int step_index = 0;
+    int build_level = 2;
+    bool water_present = true;
+    int brush_size = 1; // 1 或 3
+    WorldCell center{};
+    std::vector<WorldCell> covered_cells;
+    std::vector<std::string> source_target_ids;
+};
+
+struct WaterBuildRun {
+    int run_index = 0;
+    int build_level = 2;
+    bool water_present = true;
+    int brush_size = 1;
+    RoadBuildRunAxis axis = RoadBuildRunAxis::Single;
+    std::vector<WaterBrushStamp> stamps;
+
+    std::size_t cell_count() const noexcept;
+};
+
+struct WaterBuildCompileOptions {
+    bool allow_3x3_packing = true;
+    const UblkTerrainData* fresh_ublk = nullptr;
+    std::set<WorldCell, RoadCellLess> protected_cells;
+};
+
+struct WaterBuildPlan {
+    std::size_t input_cell_count = 0;
+    std::size_t skipped_protected_count = 0;
+    std::size_t skipped_ublk_matched_count = 0;
+    std::size_t planned_cell_count = 0;
+    std::size_t dig_cell_count = 0;
+    std::size_t fill_cell_count = 0;
+    std::size_t stamp_3x3_count = 0;
+    std::size_t stamp_1x1_count = 0;
+    std::vector<WaterBrushStamp> stamps;
+    std::vector<WaterBuildRun> runs;
+};
+
+WaterBuildPlan compile_water_build_plan(const std::vector<WaterCellPlanItem>& items,
+                                        const WaterBuildCompileOptions& options = {});
+
 } // namespace petit::blueprint

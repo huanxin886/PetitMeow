@@ -46,15 +46,19 @@ struct UblkTerrainData {
 
     std::vector<std::uint8_t> cell_road;
     std::vector<std::uint8_t> cell_covered;
+    std::vector<std::uint32_t> cell_stamp;
+    std::vector<std::uint8_t> stamp_covered;
 
     std::size_t water_vertex_count = 0;
     std::size_t road_cell_count = 0;
+    std::size_t stamp_cell_count = 0;
     std::map<std::uint8_t, std::size_t> road_material_counts;
 
     bool valid() const noexcept { return grid.is_valid() && cell_road.size() == static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height); }
 
-    // 按世界格坐标 (gx, gz) 查询已覆盖格的铺装路面材质 ID；越界或未覆盖返回 std::nullopt。
+    // 按世界格坐标 (gx, gz) 查询已覆盖格的铺装路面材质 ID 或原始印花编码；越界或未覆盖返回 std::nullopt。
     std::optional<std::uint8_t> road_at_world_xy(int gx, int gz) const noexcept;
+    std::optional<std::uint32_t> stamp_at_world_xy(int gx, int gz) const noexcept;
 
     // 按世界顶点坐标 (vx, vz) 查询已覆盖顶点的高度层或水体标记；越界或未覆盖返回 std::nullopt。
     std::optional<std::uint8_t> elevation_at_vertex(int vx, int vz) const noexcept;
@@ -88,5 +92,8 @@ bool should_use_ublk(double ublk_mtime_s,
 // 已知已实测的 UBLK Field 8 铺装材质 ID -> 标准材质 ID 映射（未知返回空，绝不盲猜）。
 std::string_view ublk_known_road_material_id(std::uint8_t field8_id) noexcept;
 std::optional<std::uint8_t> ublk_known_field8_id_for_material(std::string_view material_id) noexcept;
+
+// 解码 UBLK Field 11 有向白线印花编码（低 14 位为基础图形 ID 19..23，高位移 14 位为顺时针旋转 0..3）为标准 stamp_id。
+std::string_view ublk_decode_white_line_stamp(std::uint32_t raw_field11_val) noexcept;
 
 } // namespace petit::blueprint

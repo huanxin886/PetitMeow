@@ -100,6 +100,7 @@ bool parse_chunk(std::span<const std::uint8_t> chunk, UblkTerrainData& out) noex
     std::span<const std::uint8_t> f6_elev{};
     std::span<const std::uint8_t> f7_water{};
     std::span<const std::uint8_t> f8_road{};
+    std::span<const std::uint8_t> f11_stamp{};
 
     std::size_t pos = 0;
     while (pos < chunk.size()) {
@@ -122,6 +123,8 @@ bool parse_chunk(std::span<const std::uint8_t> chunk, UblkTerrainData& out) noex
                 f7_water = part;
             } else if (fn == 8u) {
                 f8_road = part;
+            } else if (fn == 11u) {
+                f11_stamp = part;
             }
         } else {
             if (!skip_wire_field(chunk, wt, pos)) return false;
@@ -181,6 +184,38 @@ bool parse_chunk(std::span<const std::uint8_t> chunk, UblkTerrainData& out) noex
             }
         }
     }
+
+    // 4x4 格心晶格（Field 11 有向白线印花：packed repeated uint32，共 16 个 varint）
+    if (!f11_stamp.empty()) {
+        std::uint32_t decoded[16]{};
+        std::size_t sp = 0;
+        std::size_t cnt = 0;
+        bool ok_f11 = true;
+        while (sp < f11_stamp.size() && cnt < 16u) {
+            std::uint64_t val = 0;
+            if (!read_varint(f11_stamp, sp, val)) {
+                ok_f11 = false;
+                break;
+            }
+            decoded[cnt++] = static_cast<std::uint32_t>(val & 0xFFFFFFFFull);
+        }
+        if (ok_f11 && cnt == 16u && sp == f11_stamp.size()) {
+            for (int dz = 0; dz < 4; ++dz) {
+                const int gz = cz * 4 + dz;
+                const int r = gz_max_excl - 1 - gz;
+                if (r < 0 || r >= h) continue;
+                for (int dx = 0; dx < 4; ++dx) {
+                    const int gx = cx * 4 + dx;
+                    const int c = gx - out.grid.gx_min;
+                    if (c < 0 || c >= w) continue;
+                    const std::size_t dst = static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
+                                            static_cast<std::size_t>(c);
+                    out.stamp_covered[dst] = 1u;
+                    out.cell_stamp[dst] = decoded[static_cast<std::size_t>(dz * 4 + dx)];
+                }
+            }
+        }
+    }
     return true;
 }
 
@@ -195,6 +230,19 @@ std::optional<std::uint8_t> UblkTerrainData::road_at_world_xy(int gx, int gz) co
                             static_cast<std::size_t>(c);
     if (cell_covered[idx] == 0u) return std::nullopt;
     return cell_road[idx];
+}
+
+std::optional<std::uint32_t> UblkTerrainData::stamp_at_world_xy(int gx, int gz) const noexcept {
+    if (!valid() || cell_stamp.size() != cell_road.size() || stamp_covered.size() != cell_road.size()) {
+        return std::nullopt;
+    }
+    const int c = gx - grid.gx_min;
+    const int r = (grid.gz_min + grid.height) - 1 - gz;
+    if (r < 0 || r >= grid.height || c < 0 || c >= grid.width) return std::nullopt;
+    const std::size_t idx = static_cast<std::size_t>(r) * static_cast<std::size_t>(grid.width) +
+                            static_cast<std::size_t>(c);
+    if (stamp_covered[idx] == 0u) return std::nullopt;
+    return cell_stamp[idx];
 }
 
 std::optional<std::uint8_t> UblkTerrainData::elevation_at_vertex(int vx, int vz) const noexcept {
@@ -267,6 +315,8 @@ UblkParseResult parse_ublk_bytes(std::span<const std::uint8_t> bytes, const Worl
     res.data.water_covered.assign(area, 0u);
     res.data.cell_road.assign(area, 0u);
     res.data.cell_covered.assign(area, 0u);
+    res.data.cell_stamp.assign(area, 0u);
+    res.data.stamp_covered.assign(area, 0u);
 
     const auto payload = bytes.subspan(hdr->payload_offset, hdr->payload_length);
     std::size_t pos = 0;
@@ -306,6 +356,9 @@ UblkParseResult parse_ublk_bytes(std::span<const std::uint8_t> bytes, const Worl
         if (res.data.cell_covered[i] != 0u && res.data.cell_road[i] != 0u) {
             ++res.data.road_cell_count;
             ++res.data.road_material_counts[res.data.cell_road[i]];
+        }
+        if (res.data.stamp_covered[i] != 0u && res.data.cell_stamp[i] != 0u) {
+            ++res.data.stamp_cell_count;
         }
     }
     res.ok = true;
@@ -349,28 +402,83 @@ bool should_use_ublk(double ublk_mtime_s,
 
 std::string_view ublk_known_road_material_id(std::uint8_t field8_id) noexcept {
     switch (field8_id) {
+    case 5u:
+        return "tile-01-raw-sand";
     case 9u:
         return "path-cobblestone";
     case 10u:
         return "tile-11-park-stone";
+    case 13u:
+        return "tile-02-farm-soil";
     case 19u:
         return "tile-15-courtyard-gravel";
+    case 23u:
+        return "tile-21-retro-street";
+    case 27u:
+        return "tile-09-green-checker";
     default:
         return {};
     }
 }
 
 std::optional<std::uint8_t> ublk_known_field8_id_for_material(std::string_view material_id) noexcept {
+    if (material_id == "tile-01-raw-sand" || material_id == "local-sand") {
+        return static_cast<std::uint8_t>(5u);
+    }
     if (material_id == "path-cobblestone") {
         return static_cast<std::uint8_t>(9u);
     }
     if (material_id == "tile-11-park-stone" || material_id == "path-park-stone") {
         return static_cast<std::uint8_t>(10u);
     }
+    if (material_id == "tile-02-farm-soil" || material_id == "local-farm") {
+        return static_cast<std::uint8_t>(13u);
+    }
     if (material_id == "tile-15-courtyard-gravel" || material_id == "path-garden-stone") {
         return static_cast<std::uint8_t>(19u);
     }
+    if (material_id == "tile-21-retro-street" || material_id == "retro_street") {
+        return static_cast<std::uint8_t>(23u);
+    }
+    if (material_id == "tile-09-green-checker" || material_id == "local-checker") {
+        return static_cast<std::uint8_t>(27u);
+    }
     return std::nullopt;
+}
+
+std::string_view ublk_decode_white_line_stamp(std::uint32_t raw_field11_val) noexcept {
+    if (raw_field11_val == 0u) return {};
+    const std::uint32_t base_id = raw_field11_val & 0x3FFFu;
+    const std::uint32_t rot = (raw_field11_val >> 14u) & 0x3u;
+    switch (base_id) {
+    case 19u: // 绿茵场 直线（rot 0/2 竖线，rot 1/3 横线）
+        return (rot == 1u || rot == 3u) ? "line_h" : "line_v";
+    case 20u: // 绿茵场 T 字
+        switch (rot) {
+        case 0u: return "tee_e";
+        case 1u: return "tee_s";
+        case 2u: return "tee_w";
+        default: return "tee_n";
+        }
+    case 21u: // 绿茵场 十字
+        return "cross";
+    case 22u: // 绿茵场 直角弯角（已由真实钓鱼池四角核实：0=┌, 1=┐, 2=┘, 3=└）
+        switch (rot) {
+        case 0u: return "corner_se";
+        case 1u: return "corner_sw";
+        case 2u: return "corner_nw";
+        default: return "corner_ne";
+        }
+    case 23u: // 绿茵场 弧形弯角
+        switch (rot) {
+        case 0u: return "arc_se";
+        case 1u: return "arc_sw";
+        case 2u: return "arc_nw";
+        default: return "arc_ne";
+        }
+    default:
+        return {};
+    }
 }
 
 } // namespace petit::blueprint

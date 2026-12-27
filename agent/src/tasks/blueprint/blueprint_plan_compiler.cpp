@@ -411,4 +411,400 @@ RoadBuildPlan compile_road_build_plan(const std::vector<RoadCellPlanItem>& items
     return plan;
 }
 
+namespace {
+
+// 查询 UBLK 4 个角顶点一致的高程层（F6 + 1 = 游戏 UI 层数 1..4）；任一角缺失或处于崖壁过渡格返回 nullopt。
+std::optional<int> ublk_uniform_cell_build_level(const UblkTerrainData* ublk, WorldCell cell) noexcept {
+    if (ublk == nullptr || !ublk->valid()) return std::nullopt;
+    std::optional<std::uint8_t> first;
+    for (int dz = 0; dz <= 1; ++dz) {
+        for (int dx = 0; dx <= 1; ++dx) {
+            const auto e = ublk->elevation_at_vertex(cell.gx + dx, cell.gz + dz);
+            if (!e.has_value()) return std::nullopt;
+            if (!first.has_value()) {
+                first = *e;
+            } else if (*first != *e) {
+                return std::nullopt;
+            }
+        }
+    }
+    if (!first.has_value()) return std::nullopt;
+    return std::clamp(static_cast<int>(*first) + 1, kMinTerrainBuildLevel, kMaxTerrainBuildLevel);
+}
+
+// 查询 UBLK 4 个角顶点一致的内陆水体态（全为 1 -> true，全为 0 -> false，边界过渡返回 nullopt）。
+std::optional<bool> ublk_uniform_cell_water(const UblkTerrainData* ublk, WorldCell cell) noexcept {
+    if (ublk == nullptr || !ublk->valid()) return std::nullopt;
+    bool any_water = false;
+    bool all_water = true;
+    for (int dz = 0; dz <= 1; ++dz) {
+        for (int dx = 0; dx <= 1; ++dx) {
+            const auto w = ublk->water_at_vertex(cell.gx + dx, cell.gz + dz);
+            if (!w.has_value()) return std::nullopt;
+            const bool is_w = (*w == kUblkWaterInland);
+            any_water = any_water || is_w;
+            all_water = all_water && is_w;
+        }
+    }
+    if (all_water) return true;
+    if (!any_water) return false;
+    return std::nullopt;
+}
+
+template <typename StampT>
+void sort_generic_stamps_snake(std::vector<StampT>& stamps) {
+    if (stamps.size() <= 1u) return;
+    std::map<int, std::vector<StampT>, std::greater<int>> by_gz;
+    for (auto& s : stamps) {
+        by_gz[s.center.gz].push_back(std::move(s));
+    }
+    stamps.clear();
+    std::size_t row_idx = 0;
+    for (auto& [gz, row_vec] : by_gz) {
+        (void)gz;
+        const bool reverse = (row_idx % 2u) == 1u;
+        std::sort(row_vec.begin(), row_vec.end(), [&](const StampT& a, const StampT& b) {
+            return reverse ? (a.center.gx > b.center.gx) : (a.center.gx < b.center.gx);
+        });
+        for (auto& s : row_vec) {
+            stamps.push_back(std::move(s));
+        }
+        ++row_idx;
+    }
+}
+
+void merge_collinear_water_runs(const std::vector<WaterBrushStamp>& ordered,
+                                std::vector<WaterBuildRun>& out_runs) {
+    if (ordered.empty()) return;
+    auto flush = [&](std::vector<WaterBrushStamp>& cur, int dx, int dz) {
+        if (cur.empty()) return;
+        WaterBuildRun run{};
+        run.run_index = static_cast<int>(out_runs.size()) + 1;
+        run.build_level = cur.front().build_level;
+        run.water_present = cur.front().water_present;
+        run.brush_size = cur.front().brush_size;
+        if (cur.size() == 1u || (dx == 0 && dz == 0)) {
+            run.axis = RoadBuildRunAxis::Single;
+        } else if (dz == 0) {
+            run.axis = RoadBuildRunAxis::Horizontal;
+        } else {
+            run.axis = RoadBuildRunAxis::Vertical;
+        }
+        run.stamps = std::move(cur);
+        out_runs.push_back(std::move(run));
+        cur.clear();
+    };
+
+    std::vector<WaterBrushStamp> cur;
+    cur.push_back(ordered.front());
+    int cur_dx = 0;
+    int cur_dz = 0;
+    for (std::size_t i = 1u; i < ordered.size(); ++i) {
+        const auto& prev = cur.back();
+        const auto& nxt = ordered[i];
+        const int sz = prev.brush_size;
+        const int dx = nxt.center.gx - prev.center.gx;
+        const int dz = nxt.center.gz - prev.center.gz;
+        const bool collinear_step =
+            (std::abs(dx) == sz && dz == 0) || (dx == 0 && std::abs(dz) == sz);
+        const bool same_dir = (cur_dx == 0 && cur_dz == 0) || (dx == cur_dx && dz == cur_dz);
+        if (collinear_step && same_dir) {
+            cur_dx = dx;
+            cur_dz = dz;
+            cur.push_back(nxt);
+        } else {
+            flush(cur, cur_dx, cur_dz);
+            cur.push_back(nxt);
+            cur_dx = 0;
+            cur_dz = 0;
+        }
+    }
+    flush(cur, cur_dx, cur_dz);
+}
+
+} // namespace
+
+std::size_t TerrainStepPass::cell_count() const noexcept {
+    std::size_t sum = 0;
+    for (const auto& s : stamps) {
+        sum += s.covered_cells.size();
+    }
+    return sum;
+}
+
+std::size_t WaterBuildRun::cell_count() const noexcept {
+    std::size_t sum = 0;
+    for (const auto& s : stamps) {
+        sum += s.covered_cells.size();
+    }
+    return sum;
+}
+
+ElevationBuildPlan compile_elevation_build_plan(const std::vector<TerrainCellPlanItem>& items,
+                                                const ElevationBuildCompileOptions& options) {
+    ElevationBuildPlan plan{};
+    plan.default_baseline_level =
+        std::clamp(options.default_baseline_level, kMinTerrainBuildLevel, kMaxTerrainBuildLevel);
+    plan.input_cell_count = items.size();
+
+    std::unordered_map<WorldCell, TerrainCellPlanItem, CellHash> dedup;
+    dedup.reserve(items.size());
+    for (const auto& it : items) {
+        dedup[it.cell] = it;
+    }
+
+    // 拆分为逐级单步桶：(step_delta < 0 降低优先按 from_level 降序；step_delta > 0 升高随后按 from_level 升序)
+    struct PassOrderKey {
+        int phase_group = 0; // 0 = 降低(-1), 1 = 升高(+1)
+        int sort_level = 0;  // 降低时取 -from_level（先 3->2 再 2->1 再 1->0）；升高时取 +from_level（先 1->2 再 2->3 再 3->4）
+        int from_level = 0;
+        int to_level = 0;
+        int step_delta = 0;
+
+        bool operator<(const PassOrderKey& rhs) const noexcept {
+            return std::tie(phase_group, sort_level, from_level, to_level) <
+                   std::tie(rhs.phase_group, rhs.sort_level, rhs.from_level, rhs.to_level);
+        }
+    };
+
+    std::map<PassOrderKey, std::unordered_map<WorldCell, std::string, CellHash>> pass_buckets;
+
+    for (const auto& [cell, item] : dedup) {
+        if (options.protected_cells.find(cell) != options.protected_cells.end()) {
+            ++plan.skipped_protected_count;
+            continue;
+        }
+        const int target_lvl = std::clamp(item.target_build_level, kMinTerrainBuildLevel, kMaxTerrainBuildLevel);
+        int base_lvl = plan.default_baseline_level;
+        if (item.baseline_build_level.has_value()) {
+            base_lvl = std::clamp(*item.baseline_build_level, kMinTerrainBuildLevel, kMaxTerrainBuildLevel);
+        } else if (const auto ublk_lvl = ublk_uniform_cell_build_level(options.fresh_ublk, cell);
+                   ublk_lvl.has_value()) {
+            base_lvl = *ublk_lvl;
+        }
+
+        if (target_lvl == base_lvl) {
+            ++plan.skipped_already_matched_count;
+            continue;
+        }
+        if (target_lvl < base_lvl) {
+            for (int lvl = base_lvl; lvl > target_lvl; --lvl) {
+                const PassOrderKey pk{0, -lvl, lvl, lvl - 1, -1};
+                pass_buckets[pk].emplace(cell, item.target_id);
+            }
+        } else {
+            for (int lvl = base_lvl; lvl < target_lvl; ++lvl) {
+                const PassOrderKey pk{1, lvl, lvl, lvl + 1, +1};
+                pass_buckets[pk].emplace(cell, item.target_id);
+            }
+        }
+    }
+
+    int next_step_index = 1;
+    int next_pass_index = 1;
+    for (const auto& [pk, cell_tids] : pass_buckets) {
+        if (cell_tids.empty()) continue;
+
+        std::unordered_set<WorldCell, CellHash> avail;
+        avail.reserve(cell_tids.size());
+        for (const auto& [cell, _] : cell_tids) {
+            avail.insert(cell);
+        }
+
+        const bool can_3x3 = options.allow_3x3_packing && avail.size() >= 9u;
+        const std::vector<WorldCell> big_centers =
+            can_3x3 ? pack_optimal_3x3_centers(avail) : std::vector<WorldCell>{};
+
+        std::unordered_set<WorldCell, CellHash> covered_3x3;
+        covered_3x3.reserve(big_centers.size() * 9u);
+
+        std::vector<TerrainBrushStamp> stamps_3x3;
+        stamps_3x3.reserve(big_centers.size());
+        for (const WorldCell& center : big_centers) {
+            TerrainBrushStamp st{};
+            st.from_level = pk.from_level;
+            st.to_level = pk.to_level;
+            st.step_delta = pk.step_delta;
+            st.brush_size = 3;
+            st.center = center;
+            st.covered_cells.reserve(9u);
+            std::set<std::string> tids;
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const WorldCell wc{center.gx + dx, center.gz + dz};
+                    covered_3x3.insert(wc);
+                    st.covered_cells.push_back(wc);
+                    if (const auto it = cell_tids.find(wc); it != cell_tids.end() && !it->second.empty()) {
+                        tids.insert(it->second);
+                    }
+                }
+            }
+            st.source_target_ids.assign(tids.begin(), tids.end());
+            stamps_3x3.push_back(std::move(st));
+        }
+
+        std::vector<TerrainBrushStamp> stamps_1x1;
+        for (const auto& [cell, tid] : cell_tids) {
+            if (covered_3x3.find(cell) != covered_3x3.end()) continue;
+            TerrainBrushStamp st{};
+            st.from_level = pk.from_level;
+            st.to_level = pk.to_level;
+            st.step_delta = pk.step_delta;
+            st.brush_size = 1;
+            st.center = cell;
+            st.covered_cells.push_back(cell);
+            if (!tid.empty()) {
+                st.source_target_ids.push_back(tid);
+            }
+            stamps_1x1.push_back(std::move(st));
+        }
+
+        sort_generic_stamps_snake(stamps_3x3);
+        sort_generic_stamps_snake(stamps_1x1);
+
+        TerrainStepPass pass{};
+        pass.pass_index = next_pass_index++;
+        pass.from_level = pk.from_level;
+        pass.to_level = pk.to_level;
+        pass.step_delta = pk.step_delta;
+        pass.stamps.reserve(stamps_3x3.size() + stamps_1x1.size());
+        for (auto& st : stamps_3x3) {
+            st.step_index = next_step_index++;
+            plan.planned_cell_steps += st.covered_cells.size();
+            ++plan.stamp_3x3_count;
+            pass.stamps.push_back(std::move(st));
+        }
+        for (auto& st : stamps_1x1) {
+            st.step_index = next_step_index++;
+            plan.planned_cell_steps += st.covered_cells.size();
+            ++plan.stamp_1x1_count;
+            pass.stamps.push_back(std::move(st));
+        }
+        plan.passes.push_back(std::move(pass));
+    }
+    return plan;
+}
+
+WaterBuildPlan compile_water_build_plan(const std::vector<WaterCellPlanItem>& items,
+                                        const WaterBuildCompileOptions& options) {
+    WaterBuildPlan plan{};
+    plan.input_cell_count = items.size();
+
+    std::unordered_map<WorldCell, WaterCellPlanItem, CellHash> dedup;
+    dedup.reserve(items.size());
+    for (const auto& it : items) {
+        dedup[it.cell] = it;
+    }
+
+    // 按 (build_level 升序, fill 在前 / dig 在后) 分组，确保同组共享精确 3D 视差高度与同一「河流」工具按钮。
+    struct WaterGroupKey {
+        int build_level = 2;
+        bool water_present = true;
+
+        bool operator<(const WaterGroupKey& rhs) const noexcept {
+            return std::tie(build_level, water_present) < std::tie(rhs.build_level, rhs.water_present);
+        }
+    };
+
+    std::map<WaterGroupKey, std::unordered_map<WorldCell, WaterCellPlanItem, CellHash>> groups;
+    for (const auto& [cell, item] : dedup) {
+        if (options.protected_cells.find(cell) != options.protected_cells.end()) {
+            ++plan.skipped_protected_count;
+            continue;
+        }
+        if (const auto actual_w = ublk_uniform_cell_water(options.fresh_ublk, cell);
+            actual_w.has_value() && *actual_w == item.water_present) {
+            ++plan.skipped_ublk_matched_count;
+            continue;
+        }
+        const int lvl = std::clamp(item.build_level, kMinTerrainBuildLevel, kMaxTerrainBuildLevel);
+        groups[WaterGroupKey{lvl, item.water_present}].emplace(cell, item);
+    }
+
+    int next_step_index = 1;
+    for (const auto& [gk, cell_map] : groups) {
+        if (cell_map.empty()) continue;
+
+        std::unordered_set<WorldCell, CellHash> avail;
+        avail.reserve(cell_map.size());
+        for (const auto& [cell, _] : cell_map) {
+            avail.insert(cell);
+        }
+
+        const bool can_3x3 = options.allow_3x3_packing && avail.size() >= 9u;
+        const std::vector<WorldCell> big_centers =
+            can_3x3 ? pack_optimal_3x3_centers(avail) : std::vector<WorldCell>{};
+
+        std::unordered_set<WorldCell, CellHash> covered_3x3;
+        covered_3x3.reserve(big_centers.size() * 9u);
+
+        std::vector<WaterBrushStamp> stamps_3x3;
+        stamps_3x3.reserve(big_centers.size());
+        for (const WorldCell& center : big_centers) {
+            WaterBrushStamp st{};
+            st.build_level = gk.build_level;
+            st.water_present = gk.water_present;
+            st.brush_size = 3;
+            st.center = center;
+            st.covered_cells.reserve(9u);
+            std::set<std::string> tids;
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const WorldCell wc{center.gx + dx, center.gz + dz};
+                    covered_3x3.insert(wc);
+                    st.covered_cells.push_back(wc);
+                    if (const auto it = cell_map.find(wc); it != cell_map.end() && !it->second.target_id.empty()) {
+                        tids.insert(it->second.target_id);
+                    }
+                }
+            }
+            st.source_target_ids.assign(tids.begin(), tids.end());
+            stamps_3x3.push_back(std::move(st));
+        }
+
+        std::vector<WaterBrushStamp> stamps_1x1;
+        for (const auto& [cell, item] : cell_map) {
+            if (covered_3x3.find(cell) != covered_3x3.end()) continue;
+            WaterBrushStamp st{};
+            st.build_level = gk.build_level;
+            st.water_present = gk.water_present;
+            st.brush_size = 1;
+            st.center = cell;
+            st.covered_cells.push_back(cell);
+            if (!item.target_id.empty()) {
+                st.source_target_ids.push_back(item.target_id);
+            }
+            stamps_1x1.push_back(std::move(st));
+        }
+
+        sort_generic_stamps_snake(stamps_3x3);
+        sort_generic_stamps_snake(stamps_1x1);
+
+        for (auto& st : stamps_3x3) {
+            st.step_index = next_step_index++;
+            plan.planned_cell_count += st.covered_cells.size();
+            if (st.water_present) plan.dig_cell_count += st.covered_cells.size();
+            else plan.fill_cell_count += st.covered_cells.size();
+            ++plan.stamp_3x3_count;
+        }
+        merge_collinear_water_runs(stamps_3x3, plan.runs);
+        for (auto& st : stamps_3x3) {
+            plan.stamps.push_back(std::move(st));
+        }
+
+        for (auto& st : stamps_1x1) {
+            st.step_index = next_step_index++;
+            plan.planned_cell_count += st.covered_cells.size();
+            if (st.water_present) plan.dig_cell_count += st.covered_cells.size();
+            else plan.fill_cell_count += st.covered_cells.size();
+            ++plan.stamp_1x1_count;
+        }
+        merge_collinear_water_runs(stamps_1x1, plan.runs);
+        for (auto& st : stamps_1x1) {
+            plan.stamps.push_back(std::move(st));
+        }
+    }
+    return plan;
+}
+
 } // namespace petit::blueprint

@@ -175,6 +175,8 @@ struct BlueprintBuildResult {
     BlueprintProgressSummary progress{};
     std::vector<std::string> topological_order;
     std::vector<BlueprintPlannedBatch> planned_batches;
+    ElevationBuildPlan elevation_plan{};
+    WaterBuildPlan water_plan{};
     RoadBuildPlan road_plan{};
     std::vector<std::string> skipped_unknown_target_ids;
     std::vector<std::string> pause_reasons;
