@@ -194,8 +194,21 @@ object BlueprintSitePlanner {
                 val outerW = (width + margin * 2)
                 val outerH = (height + margin * 2)
                 val outerArea = (outerW * outerH - totalCells).coerceAtLeast(1)
-                val outerWalk = rectSum(walkPref, c - margin, r - margin, c + width + margin, r + height + margin) - walkCnt
-                val marginRatio = outerWalk.toDouble() / outerArea.toDouble()
+                // 外圈缓冲必须同时校验「同高程层（elevPref[bestLayer]）」，绝不把紧贴断崖低层（elev=1）的可走地面误算为安全缓冲！
+                val outerSameElev =
+                    rectSum(elevPref[bestLayer], c - margin, r - margin, c + width + margin, r + height + margin) - bestFlat
+                val cliffMargin = maxOf(margin, 4)
+                val cliffOuterArea = ((width + cliffMargin * 2) * (height + cliffMargin * 2) - totalCells).coerceAtLeast(1)
+                val cliffOuterSameElev =
+                    rectSum(
+                        elevPref[bestLayer],
+                        c - cliffMargin,
+                        r - cliffMargin,
+                        c + width + cliffMargin,
+                        r + height + cliffMargin,
+                    ) - bestFlat
+                val marginRatio = (outerSameElev.toDouble() / outerArea.toDouble()).coerceIn(0.0, 1.0)
+                val cliffClearRatio = (cliffOuterSameElev.toDouble() / cliffOuterArea.toDouble()).coerceIn(0.0, 1.0)
 
                 // 方位偏好加分（如 top_right 鼓励贴近东北开阔区中心而非紧贴最外沙滩悬崖边）
                 val quadBonus = when (normQuad) {
@@ -222,6 +235,7 @@ object BlueprintSitePlanner {
                         (hazCnt.toDouble() / totalCells.toDouble()) * 160.0 -
                         (levelingNeeded.toDouble() / totalCells.toDouble()) * 80.0 +
                         marginRatio * 35.0 +
+                        cliffClearRatio * 65.0 +
                         quadBonus
 
                 val topLeftGx = gxMin + c

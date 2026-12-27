@@ -338,5 +338,44 @@ class BlueprintPaletteAndReplacerTest {
         assertEquals(2, best.targetElevationLayer)
         assertTrue(best.minGx >= 422 && best.maxGx <= 437)
         assertTrue(best.minGz >= 222 && best.maxGz <= 237)
+
+        // 6. Shift-Left 悬崖断层退让验证：北侧紧邻可走低台（elev=1）时必须主动退离断崖 >=4 格，绝不擦边黄虚线建造界！
+        val cliffIsleDir = java.io.File(piRoot, "cache/islands/test_isle_cliff").apply { mkdirs() }
+        java.io.File(cliffIsleDir, "bpp_terrain.json").writeText(
+            """{"cols":40,"rows":40,"grid_gx_min":400,"grid_gz_min":200}""",
+            Charsets.UTF_8,
+        )
+        val cGrid = ByteArray(40 * 40) { 0 }
+        val cElev = ByteArray(40 * 40) { 1 } // 默认全图可走低台 (elev=1)
+        val cTz = ByteArray(40 * 40) { 0x80.toByte() }
+        // 高原台地 elev=2 位于 r=6..25, c=15..35 (gz=214..233, gx=415..435)，r=0..5 为可走低台断崖外侧
+        for (r in 6..25) {
+            for (c in 15..35) {
+                cElev[r * 40 + c] = 2
+            }
+        }
+        fun writeCliffBin(name: String, magic: String, payload: ByteArray) {
+            val hdr = ByteArray(24)
+            magic.toByteArray(Charsets.US_ASCII).copyInto(hdr, 0)
+            java.io.File(cliffIsleDir, name).writeBytes(hdr + payload)
+        }
+        writeCliffBin("grid.bin", "PMGD", cGrid)
+        writeCliffBin("elevation.bin", "PMEL", cElev)
+        writeCliffBin("terrain_zones.bin", "PMTZ", cTz)
+
+        val cliffPlan = BlueprintSitePlanner.planBestSites(
+            piRoot = piRoot,
+            width = 10,
+            height = 8,
+            islandId = "test_isle_cliff",
+            quadrant = "top_right",
+            marginCells = 2,
+        ).getOrThrow()
+        assertTrue(cliffPlan.candidates.isNotEmpty())
+        val cliffBest = cliffPlan.candidates.first()
+        assertTrue(cliffBest.foundationReady)
+        // 台地北缘在 gz=233 (r=6)，要求候选区北缘退让 >=4 格（maxGz <= 229）且东缘退让 >=4 格（maxGx <= 431）
+        assertTrue("Expected maxGz <= 229 (4 cells south of cliff gz=233), got ${cliffBest.maxGz}", cliffBest.maxGz <= 229)
+        assertTrue("Expected maxGx <= 431 (4 cells west of cliff gx=435), got ${cliffBest.maxGx}", cliffBest.maxGx <= 431)
     }
 }
