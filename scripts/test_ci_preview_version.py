@@ -612,11 +612,14 @@ class WorkflowHardeningGuardrailTest(unittest.TestCase):
         release_text = (self.workflows_dir / "release.yml").read_text(encoding="utf-8")
         ci_text = (self.workflows_dir / "ci.yml").read_text(encoding="utf-8")
 
+        pack_script_text = (self.workflows_dir.parents[1] / "scripts" / "build-resource-pack.ps1").read_text(encoding="utf-8")
+
         self.assertIn('"-PbundleModels=${BUNDLE_MODELS}"', reusable_text)
         self.assertIn('if [[ "${label}" != *-nomodel ]]; then', reusable_text)
         self.assertIn("PetitMeow-${RESOLVED_VERSION}-${label}.apk", reusable_text)
-        self.assertIn("-ModelsFp32 -OutDir ci-dist", reusable_text)
-        self.assertIn("-ModelsFp32 -VerifyOnly", reusable_text)
+        self.assertIn("-AllReleasePacks -OutDir ci-dist", reusable_text)
+        self.assertIn("-AllReleasePacks -VerifyOnly", reusable_text)
+        self.assertIn('Invoke-ResourceOrHotfixPack -Mode "models-fp32"', pack_script_text)
         self.assertIn("scripts/test_convert_ocr_fp16.py", reusable_text)
 
         self.assertNotIn("arm64-nomodel", release_text)
