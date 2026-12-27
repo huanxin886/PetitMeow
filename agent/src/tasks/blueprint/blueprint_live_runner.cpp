@@ -1705,10 +1705,10 @@ private:
         }
     }
 
-    // 移镜后零误差核心：选取最贴近屏幕正中 (640, 270) 的整数世界格（3x3 透视 H 误差 < 1px），
-    // 单击移绿框后用 H^-1 反投影得到真实格相残差 (d_gx, d_gz)；若在半格内 (<=0.43 格) 直接清零累计误差！
+    // 移镜后零误差核心：仅在 1x1 笔刷下选取最贴近屏幕正中 (640, 270) 的整数世界格（3x3 透视 H 误差 < 1px），
+    // 单击移绿框后用 H^-1 反投影得到真实格相残差；严格收紧至 <=0.32 格才清零，杜绝 3x3 绿框裁切偏置与半格邻格误吸！
     void resnap_grid_phase_after_pan(BlueprintLiveRunResult& res) {
-        if (!calib_.calibrated || ctx_.should_stop()) return;
+        if (!calib_.calibrated || active_brush_size_ != 1 || ctx_.should_stop()) return;
         const double target_x = static_cast<double>(ui_.safe_viewport.x) + ui_.safe_viewport.w * 0.5;
         const double target_y = static_cast<double>(ui_.safe_viewport.y) + ui_.safe_viewport.h * 0.5;
         WorldCell ref_cell{};
@@ -1747,7 +1747,7 @@ private:
                 const double exp_rel_gz = static_cast<double>(ref_cell.gz) - calib_.cam_anchor_gz;
                 const double err_gx = obs_rel->first - exp_rel_gx;
                 const double err_gz = obs_rel->second - exp_rel_gz;
-                if (std::abs(err_gx) <= 0.43 && std::abs(err_gz) <= 0.43) {
+                if (std::abs(err_gx) <= 0.32 && std::abs(err_gz) <= 0.32) {
                     calib_.cam_anchor_gx -= err_gx;
                     calib_.cam_anchor_gz -= err_gz;
                     const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
@@ -1759,7 +1759,7 @@ private:
         } else {
             const double rx = static_cast<double>(box.center.x - pred_pt.x);
             const double ry = static_cast<double>(box.center.y - pred_pt.y);
-            if (std::abs(rx) <= 0.42 * calib_.cell_w_px && std::abs(ry) <= 0.42 * calib_.cell_h_px) {
+            if (std::abs(rx) <= 0.32 * calib_.cell_w_px && std::abs(ry) <= 0.32 * calib_.cell_h_px) {
                 calib_.anchor_px_x += rx;
                 calib_.anchor_px_y += ry;
                 ++res.grid_phase_resnaps;
@@ -1842,11 +1842,11 @@ private:
             const double uy = want_cam_dy / dist;
             const double speed = std::max(60.0, std::hypot(ux * calib_.pan_px_per_sec_x, uy * calib_.pan_px_per_sec_y));
             const double bias = std::abs(ux) * calib_.pan_bias_px_x + std::abs(uy) * calib_.pan_bias_px_y;
-            // 单步严格限幅 <= 1.0 格 (74px X / 60px Y)，配合每步立即格相清零，确保单步残差恒 << 0.5 格永不跨格跳变！
-            const double max_step = (std::abs(uy) > std::abs(ux)) ? 60.0 : 74.0;
+            // 单步限幅 <= 82px (X) / <= 68px (Y)，稳定落在双通道共识配准窗口内
+            const double max_step = (std::abs(uy) > std::abs(ux)) ? 68.0 : 82.0;
             const double step_px = std::min(dist, max_step);
             const double raw_hold_s = (step_px - bias) / speed;
-            const int hold_ms = std::clamp(static_cast<int>(std::lround(raw_hold_s * 1000.0)), 90, 480);
+            const int hold_ms = std::clamp(static_cast<int>(std::lround(raw_hold_s * 1000.0)), 90, 520);
 
             auto before = capture_norm();
             if (!before) return false;
@@ -1884,12 +1884,10 @@ private:
             } else {
                 apply_measured_pan_shift(expected_dx, expected_dy);
             }
-            // 每步移镜后立刻做一次中心格相清零，绝不让连续多步的微小误差叠加超过 0.5 格导致邻格吸附！
-            if (allow_ground_resnap) {
-                resnap_grid_phase_after_pan(res);
-            }
         }
-        (void)did_pan;
+        if (did_pan && allow_ground_resnap) {
+            resnap_grid_phase_after_pan(res);
+        }
         return rect_contains(safe, calib_.world_to_screen(cell));
     }
 
@@ -2118,7 +2116,7 @@ private:
                         const double exp_rel_gz = static_cast<double>(item.center.gz) - calib_.cam_anchor_gz;
                         const double err_gx = obs_rel->first - exp_rel_gx;
                         const double err_gz = obs_rel->second - exp_rel_gz;
-                        if (std::abs(err_gx) <= 0.42 && std::abs(err_gz) <= 0.42) {
+                        if (std::abs(err_gx) <= 0.30 && std::abs(err_gz) <= 0.30) {
                             calib_.cam_anchor_gx -= err_gx;
                             calib_.cam_anchor_gz -= err_gz;
                             const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
@@ -2130,7 +2128,7 @@ private:
                 } else {
                     const double rx = static_cast<double>(box.center.x - pt.x);
                     const double ry = static_cast<double>(box.center.y - pt.y);
-                    if (std::abs(rx) <= 0.42 * calib_.cell_w_px && std::abs(ry) <= 0.42 * calib_.cell_h_px) {
+                    if (std::abs(rx) <= 0.30 * calib_.cell_w_px && std::abs(ry) <= 0.30 * calib_.cell_h_px) {
                         calib_.anchor_px_x += rx;
                         calib_.anchor_px_y += ry;
                         ++res.grid_phase_resnaps;
