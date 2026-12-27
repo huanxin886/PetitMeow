@@ -10,6 +10,7 @@
 
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/utf8.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/png_loader.hpp"
 
 namespace petit {
@@ -1232,6 +1233,15 @@ double eval_jump_icon_match(const ImageView& frame_bgr, const CoordMapper& mappe
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return -1.0;
     const Rect roi = mapper.roi("jump_prompt").clamped(frame_bgr.width(), frame_bgr.height());
     if (roi.w < 24 || roi.h < 24) return -1.0;
+
+    // 0. 优先走统一 25 类极轻量 HUD 图标分类器（<0.15ms，免疫天气/光影/金色沙滩误判）。
+    if (frame_bgr.width() >= 320 && frame_bgr.height() >= 240) {
+        if (const auto pred = HudIconTinyClassifier::classify_slot(frame_bgr, mapper, HudIconSlot::JumpButton);
+            pred.has_value() && pred->is(HudIconClass::JumpBtn, 0.82f)) {
+            if (out_matched) *out_matched = true;
+            return static_cast<double>(pred->confidence);
+        }
+    }
 
     // 1. 若已通过 ResourceResolver 加载外部真实 jump_prompt_icon.png，优先走全分辨率带掩码 BGR 模板匹配。
     Image ext_bgr;

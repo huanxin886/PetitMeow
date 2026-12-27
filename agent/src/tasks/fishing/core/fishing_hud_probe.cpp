@@ -9,6 +9,7 @@
 
 #include "petit/common/vision/color.hpp"
 #include "petit/common/vision/connected_components.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/services/tool_service.hpp"
 
@@ -220,6 +221,16 @@ double hud_corner_pixel_ratio(const ImageView& frame_bgr,
 // 统一使用 TopLeft / TopRight 锚点适配 16:9、16:10、20:9、21:9 等全分辨率比例。
 bool has_main_world_corner_hud_visual(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    // 优先由 25 类统一 HUD 模型确认左上手机 + 右上背包（抗过白雪地、FPS/延迟字样、键位 X 与红点遮挡）。
+    if (frame_bgr.width() >= 320 && frame_bgr.height() >= 240) {
+        const auto phone_pred = HudIconTinyClassifier::classify_slot(frame_bgr, mapper, HudIconSlot::TopPhone);
+        const auto bag_pred = HudIconTinyClassifier::classify_slot(frame_bgr, mapper, HudIconSlot::TopBackpack);
+        if (phone_pred.has_value() && bag_pred.has_value() &&
+            phone_pred->is(HudIconClass::TopPhone, 0.72f) &&
+            bag_pred->is(HudIconClass::TopBackpack, 0.72f)) {
+            return true;
+        }
+    }
     const Rect phone_roi = mapper.map_roi({Anchor::TopLeft, 42.0, 18.0, 44.0, 58.0});
     const Rect bag_roi = mapper.map_roi({Anchor::TopRight, -94.0, 22.0, 60.0, 54.0});
     const double phone_warm = hud_corner_pixel_ratio(frame_bgr, phone_roi, &is_hud_corner_phone_warm_bgr);
@@ -378,16 +389,38 @@ bool TemplateHudProbe::has_tool_wheel_cream_badge(const ImageView& frame, const 
 
 bool TemplateHudProbe::is_active_fishing_hud_signature(const ImageView& frame,
                                                        const CoordMapper& mapper) noexcept {
-    // 若右下角抛竿主按钮上清晰呈现空闲态弯竿轮廓，说明处于空闲持竿态而非水中垂钓态，
-    // 即使右上小工具轮圆钮偶发被气泡/红点/特效遮挡也绝不可误判为活跃垂钓而截断 OCR 快放行或误触发兜底收竿。
-    if (has_mobile_rod_cast_glyph(frame, mapper)) {
+    // 统一 25 类极轻量模型联合判定（cast + tool_wheel + sprint，<0.45ms）：
+    // - 咬钩粗黄环 / 长线收线轮盘直接正向确认活跃垂钓；
+    // - 抛竿等咬期间 cast_button 仍显示白色弯竿，但 tool_wheel 与 sprint_button 均隐藏，
+    //   避免仅靠白色弯竿轮廓误将抛竿等咬判为空闲态。
+    const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(frame, mapper);
+    if (snap.is_active_bite_or_reel(0.75f)) {
+        return true;
+    }
+    if (snap.is_idle_world_hud(0.78f)) {
         return false;
+    }
+    if (snap.is_active_cast_waiting(0.75f) && has_main_world_corner_hud_visual(frame, mapper)) {
+        return true;
     }
     return has_main_world_corner_hud_visual(frame, mapper) &&
            !TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
 }
 
 bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& mapper) {
+    const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(frame, mapper);
+    if (snap.is_active_bite_or_reel(0.75f)) {
+        return false;
+    }
+    if (snap.is_active_cast_waiting(0.75f) && has_main_world_corner_hud_visual(frame, mapper)) {
+        return false;
+    }
+    if (snap.is_idle_rod_equipped(0.75f)) {
+        return true;
+    }
+    if (snap.is_idle_world_hud(0.78f) && has_main_world_corner_hud_visual(frame, mapper)) {
+        return true;
+    }
     if (!rod_gray_.empty() && rod_match_score(frame, mapper) >= kRodCcThreshold) {
         return true;
     }
@@ -395,15 +428,23 @@ bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& ma
         return true;
     }
     if (has_main_world_corner_hud_visual(frame, mapper)) {
-        // 钓鱼抛竿入水/等咬/咬钩期间左上手机与右上背包仍常驻显示，唯有右侧工具轮圆钮与空闲弯竿图标均隐藏；
-        // 只要右侧工具轮圆钮或右下角空闲弯竿轮廓任一清晰命中，即确认处于空闲主世界 HUD。
-        return TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper) ||
-               has_mobile_rod_cast_glyph(frame, mapper);
+        return TemplateHudProbe::has_tool_wheel_cream_badge(frame, mapper);
     }
     return false;
 }
 
 bool TemplateHudProbe::is_rod_equipped(const ImageView& frame, const CoordMapper& mapper) {
+    // 契约说明：is_rod_equipped 判定的是「空闲持竿态」（活跃抛竿/咬钩/收线态由 is_active_fishing_hud_signature 接管并返回 false）。
+    const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(frame, mapper);
+    if (snap.is_active_bite_or_reel(0.75f) || snap.is_active_cast_waiting(0.75f)) {
+        return false;
+    }
+    if (snap.is_idle_rod_equipped(0.75f)) {
+        return true;
+    }
+    if (snap.confident_non_rod_tool(0.85f).has_value()) {
+        return false;
+    }
     if (rod_gray_.empty()) {
         return true;
     }

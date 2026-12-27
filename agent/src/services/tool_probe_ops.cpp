@@ -13,6 +13,7 @@
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/common/vision/connected_components.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/png_loader.hpp"
 
 namespace petit::services {
@@ -465,6 +466,20 @@ bool ToolService::probe_axe_ready(const ServiceContext& ctx, perception::FramePe
 
     const AxeCalibrationState cal = match_calibrated_axe(ctx, glyph, scale);
     if (cal != AxeCalibrationState::Absent) return finish(cal == AxeCalibrationState::Matched && !ctx.should_stop());
+    // 统一 25 类 HUD 轻量模型识别斧头（覆盖全部斧/镐皮肤及雪地/逆光场景，并对高置信非斧工具瞬时否决）。
+    if (const auto pred = HudIconTinyClassifier::classify_slot(frame, mapper, HudIconSlot::CastButton);
+        pred.has_value()) {
+        if (pred->is(HudIconClass::AxeBtn, 0.80f)) {
+            return finish(!ctx.should_stop());
+        }
+        if (pred->confidence >= 0.85f &&
+            (pred->label == HudIconClass::RodCastNormal || pred->label == HudIconClass::TongsBtn ||
+             pred->label == HudIconClass::NetBtn || pred->label == HudIconClass::ShovelBtn ||
+             pred->label == HudIconClass::WateringBtn || pred->label == HudIconClass::TerrainBtn ||
+             pred->label == HudIconClass::HandInteract)) {
+            return finish(false);
+        }
+    }
     if (!any_other_text && !tool_label) {
         const Image gray_glyph = to_gray8(glyph);
         if (patch_gray_std(gray_glyph.view()) >= 18.0 &&

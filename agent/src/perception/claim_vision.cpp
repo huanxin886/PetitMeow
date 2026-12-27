@@ -12,6 +12,7 @@
 #include "petit/common/runtime/op_span.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/text/utf8.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/png_loader.hpp"
 
 namespace petit {
@@ -918,7 +919,12 @@ std::optional<Point> ClaimVision::match_gray_center(const ImageView& frame_bgr,
 }
 
 std::optional<Point> ClaimVision::find_close_x(const ImageView& frame_bgr, const CoordMapper& mapper, double threshold) const {
-    return match_gray_center(frame_bgr, mapper.roi("close_x"), close_x_gray_, mapper.scale() * close_x_scale_, threshold);
+    if (auto hit = match_gray_center(frame_bgr, mapper.roi("close_x"), close_x_gray_, mapper.scale() * close_x_scale_, threshold);
+        hit.has_value()) {
+        return hit;
+    }
+    // 模板未命中时由统一 25 类 HUD 分类器兜底（同时覆盖浅底深棕 X、深底米黄 X 与模拟器键位 X 叠加）。
+    return HudIconTinyClassifier::scan_top_bar_icon(frame_bgr, mapper, HudIconClass::UiCloseBtn, 0.80f);
 }
 
 std::optional<Point> ClaimVision::find_phone_mail(const ImageView& frame_bgr, const CoordMapper& mapper, double thr) const {
