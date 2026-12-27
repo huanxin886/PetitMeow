@@ -288,9 +288,14 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     bool grid_aligned = false;
     Result<StitchResult> stitch_res = Result<StitchResult>::failure("未初始化增量拼接");
     if (use_pr54_update) {
+        const bool can_direct_bpp_align =
+            prev_has_bpp_frame && bpp_probe.available && prev_meta_res.value.flat_max_zoom &&
+            prev_meta_res.value.origin_px_x == 0 && prev_meta_res.value.origin_px_y == 0 &&
+            tile_px >= 4 && tile_px <= 64 && tile_px == std::round(tile_px);
         FlatGridStitchConfig fcfg{};
         fcfg.apply_safe_crop = true;
         fcfg.rectify_chunk_grid = true;
+        fcfg.skip_final_chunk_rectify = can_direct_bpp_align;
         fcfg.repair_black_holes = true;
         fcfg.default_tile_size_px = tile_px;
         fcfg.nominal_step_x_px = sweep_res.value.nominal_step_x_px;
@@ -301,13 +306,15 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
             upd_chunk_rect = std::move(flat_res.value.chunk_grid);
             // Keep legacy square caches at their original pitch (including
             // 15 px). Rebuilding at a different scale shifts saved regions.
-            if (prev_has_bpp_frame && bpp_probe.available && prev_meta_res.value.flat_max_zoom &&
-                prev_meta_res.value.origin_px_x == 0 && prev_meta_res.value.origin_px_y == 0 &&
-                tile_px >= 4 && tile_px <= 64 && tile_px == std::round(tile_px)) {
+            if (can_direct_bpp_align) {
                 updated_grid.grid_projection = flat_res.value.grid_projection;
                 grid_aligned = try_align_and_rectify_flat_pano_to_bpp(
                     ctx, flat_res.value.unrectified_pano_bgr.view(), flat_res.value.unrectified_valid_mask.view(),
                     bpp_probe, updated_grid, flat_res.value.stitch.panorama_bgr, upd_chunk_rect, static_cast<int>(tile_px));
+                if (!grid_aligned && !flat_res.value.unrectified_pano_bgr.empty()) {
+                    upd_chunk_rect = rectify_pano_by_chunk_grid(flat_res.value.unrectified_pano_bgr.view(), tile_px);
+                    flat_res.value.stitch.panorama_bgr = std::move(upd_chunk_rect.rectified_bgr);
+                }
             }
             stitch_res = Result<StitchResult>::success(std::move(flat_res.value.stitch));
         } else {
