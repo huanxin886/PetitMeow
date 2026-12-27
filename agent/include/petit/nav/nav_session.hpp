@@ -243,6 +243,8 @@ struct NavSessionOptions {
     double manual_zoom_grace_s = 0.0;
     double match_ncc_thresh = 0.78;
     bool auto_jump_on_prompt = false;      // 碰到右下角真实跳跃图标时是否自动按跳（默认关闭，由各任务开关显式启用）
+    bool lock_camera_360_steering = true;  // 多指+平面/BPP 缓存图默认启用锁镜头 360° 摇杆转向（零转镜漂移）
+    bool zero_periodic_reprobe = false;    // true 时（Low 档自动启用）单次标定后仅由真实卡滞/跳失败/目标丢失触发开图
     UnstuckConfig unstuck{};
 };
 
@@ -532,6 +534,8 @@ private:
     int wall_slide_streak_ = 0;
     bool prev_step_holding_ = false;
     double prev_move_rel_deg_ = 0.0;
+    double last_body_yaw_deg_ = 0.0;
+    bool has_last_body_yaw_ = false;
     bool reprobe_had_stall_ = false;
     double last_hold_motion_clock_s_ = -1.0;
     std::uint64_t frozen_turn_frame_hash_ = 0;
@@ -541,6 +545,13 @@ private:
     std::string last_status_ = "idle";
     std::optional<TileCoord> last_goal_;
     std::vector<TileCoord> last_path_;
+
+    // 按 grid_.geometry_version() 惰性缓存大码头禁行与安全围裙平铺掩膜，彻底消除每次 plan_path_to 的 75 万格腐蚀与整图深拷贝。
+    void ensure_dock_policy_cache() const;
+    mutable std::uint64_t cached_dock_version_ = 0;
+    mutable bool cached_dock_has_cells_ = false;
+    mutable std::vector<std::uint8_t> cached_dock_forbidden_;
+    mutable std::vector<float> cached_dock_apron_soft_;
 };
 
 // 统一独立自动寻路至海边入口（内部自动挂载 NavSession 并安装 RAII idle 守卫，无缓存时平滑走 M 图 360° 兜底）。

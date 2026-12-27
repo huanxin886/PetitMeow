@@ -233,9 +233,14 @@ struct MotionCommand {
     double move_magnitude = 1.0;     // [0, 1]
     double camera_dx_px = 0.0;       // 720p 基准水平转镜像素增量（向右滑为正）
     bool is_fresh_start = false;     // true 表示本拍自静止新落指或 >150° 急反，需扣除起步死区
-    double pivot_deg = 0.0;          // 与上一拍移动方向的夹角（>=45° 时扣除 ~0.10s 身体转身滞后）
+    double pivot_deg = 0.0;          // 与上一拍移动方向的夹角（旧路径 >=45° 扣 0.10s；解耦模式按连续 0.079*|pivot|/180 扣减）
     bool is_cliff_transition = false; // true 表示跨越 1 层悬崖上下跳（扣除 ~0.50s 动作锁）
+    bool decoupled_kinematics = false; // true: 启用实测解耦动力学（起步加速 + 实发驻留 + 连续转身成本，消除二次扣除）
+    double move_start_dwell_s = 0.0;   // fresh start 实际发出的 DOWN->MOVE 驻留时长（来自 VirtualJoystick）
 };
+
+// 统一有效移动时间计算（PoseEstimator2D 与 NavSession 在线标定共享单一真值公式，杜绝双实现漂移）。
+double compute_effective_motion_dt(const MotionCommand& cmd, const CalibrationData& calib) noexcept;
 
 // 多源融合 2D 位姿估计器：R(cam_yaw) 运动学 + 跨 min_dt 窗口累计 + 转镜防污染 + 雪地自适应 VO + 位移反推 W 航向。
 class PoseEstimator2D {
@@ -272,6 +277,19 @@ public:
     void apply_map_anchor(double x, double y, double yaw_deg,
                           double sigma_xy = 0.15, double sigma_yaw_deg = 3.0,
                           bool yaw_known = true);
+    // 仅更新位置 (x, y) 与位置不确定度，严格保留已反推/锁定的 yaw_deg 与 last_yaw_inferred_（供贴岸吸附不污染航向）。
+    void set_position_preserving_yaw(double x, double y, double sigma_xy) noexcept {
+        pose_.x = x;
+        pose_.y = y;
+        pose_.sigma_xy = std::max(0.0, sigma_xy);
+        anchor_xy_ = {x, y};
+    }
+    // 仅更新相机航向角与航向不确定度，保留既有位置与 last_yaw_inferred_ 状态（供前探无视差身体箭头精锁）。
+    void set_yaw_preserving_inferred(double yaw_deg, double sigma_yaw_deg) noexcept {
+        pose_.yaw_deg = normalize_angle_deg(yaw_deg);
+        pose_.sigma_yaw_deg = std::max(0.0, sigma_yaw_deg);
+        pose_.yaw_known = true;
+    }
 
 private:
     void reset_inference_accumulators() noexcept;

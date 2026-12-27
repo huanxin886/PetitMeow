@@ -1116,6 +1116,40 @@ MapColor map_color(const ImageView& view, int x, int y, int r) {
     return {static_cast<float>(b - g) * norm, static_cast<float>(red - g) * norm, lum, 0.0f};
 }
 
+// 连续双线性色彩采样：消除精搜阶段整像素截断导致的 ±0.5px 系统偏置，支撑 <0.03 格亚像素定位。
+MapColor map_color_bilinear(const ImageView& view, double fx, double fy, int r) {
+    const int x0_base = static_cast<int>(std::floor(fx));
+    const int y0_base = static_cast<int>(std::floor(fy));
+    const double wx = fx - static_cast<double>(x0_base);
+    const double wy = fy - static_cast<double>(y0_base);
+    const double w00 = (1.0 - wx) * (1.0 - wy);
+    const double w10 = wx * (1.0 - wy);
+    const double w01 = (1.0 - wx) * wy;
+    const double w11 = wx * wy;
+    const int ch = view.channels();
+    double b = 0.0, g = 0.0, red = 0.0;
+    for (int dy : {-r, 0, r}) {
+        const auto* row0 = view.row(y0_base + dy);
+        const auto* row1 = view.row(y0_base + dy + 1);
+        for (int dx : {-r, 0, r}) {
+            const int sx0 = (x0_base + dx) * ch;
+            const int sx1 = sx0 + ch;
+            const auto* p00 = row0 + sx0;
+            const auto* p10 = row0 + sx1;
+            const auto* p01 = row1 + sx0;
+            const auto* p11 = row1 + sx1;
+            b += w00 * p00[0] + w10 * p10[0] + w01 * p01[0] + w11 * p11[0];
+            g += w00 * p00[1] + w10 * p10[1] + w01 * p01[1] + w11 * p11[1];
+            red += w00 * p00[2] + w10 * p10[2] + w01 * p01[2] + w11 * p11[2];
+        }
+    }
+    const double sum = std::max(1.0, b + g + red);
+    const float norm = static_cast<float>(1.0 / sum);
+    const float lum =
+        static_cast<float>((0.114 * b + 0.587 * g + 0.299 * red) / (9.0 * 255.0));
+    return {static_cast<float>(b - g) * norm, static_cast<float>(red - g) * norm, lum, 0.0f};
+}
+
 // A 16-cell lattice identifies only a phase. Fold ridges into one
 // period, and require multiple distinct lines before trusting a phase.
 struct GridVotes {
@@ -1436,35 +1470,83 @@ std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
     }
 
     auto sample_pano_feat = [&](double tx, double ty) -> std::optional<MapColor> {
-        const int xx = static_cast<int>((tx + 0.5) * cell);
-        const int yy = static_cast<int>((ty + 0.5) * cell);
-        if (xx < radius || xx >= pano.width() - radius || yy < radius || yy >= pano.height() - radius)
+        const double fx = (tx + 0.5) * cell;
+        const double fy = (ty + 0.5) * cell;
+        if (fx < static_cast<double>(radius) ||
+            fx >= static_cast<double>(pano.width() - radius - 1) ||
+            fy < static_cast<double>(radius) ||
+            fy >= static_cast<double>(pano.height() - radius - 1)) {
             return std::nullopt;
-        MapColor mc = map_color(pano, xx, yy, radius);
-        const int ix = std::clamp(static_cast<int>(std::floor(tx)), 0, w - 1);
-        const int iy = std::clamp(static_cast<int>(std::floor(ty)), 0, h - 1);
-        mc.g = atlas[static_cast<std::size_t>(iy) * w + ix].g;
+        }
+        MapColor mc = map_color_bilinear(pano, fx, fy, radius);
+        // 梯度通道同样按连续双线性插值采样，避免细搜步长 <1 格时阶梯跳变。
+        const double gx_c = std::clamp(tx, 0.0, static_cast<double>(w - 1));
+        const double gy_c = std::clamp(ty, 0.0, static_cast<double>(h - 1));
+        const int ix0 = std::clamp(static_cast<int>(std::floor(gx_c)), 0, w - 1);
+        const int iy0 = std::clamp(static_cast<int>(std::floor(gy_c)), 0, h - 1);
+        const int ix1 = std::min(ix0 + 1, w - 1);
+        const int iy1 = std::min(iy0 + 1, h - 1);
+        const double wx = gx_c - static_cast<double>(ix0);
+        const double wy = gy_c - static_cast<double>(iy0);
+        const double g00 = atlas[static_cast<std::size_t>(iy0) * w + ix0].g;
+        const double g10 = atlas[static_cast<std::size_t>(iy0) * w + ix1].g;
+        const double g01 = atlas[static_cast<std::size_t>(iy1) * w + ix0].g;
+        const double g11 = atlas[static_cast<std::size_t>(iy1) * w + ix1].g;
+        mc.g = static_cast<float>((1.0 - wx) * (1.0 - wy) * g00 + wx * (1.0 - wy) * g10 +
+                                  (1.0 - wx) * wy * g01 + wx * wy * g11);
         return mc;
     };
 
+    auto eval_fine_score = [&](double ox, double oy) -> double {
+        MapCorrelation c;
+        for (const auto& s : fine) {
+            if (const auto pf = sample_pano_feat(ox + s.x, oy + s.y); pf.has_value()) {
+                c.add(s.color, *pf);
+            }
+        }
+        return c.score(static_cast<int>(fine.size() * 0.60));
+    };
+
     Vec2d origin{static_cast<double>(best.x), static_cast<double>(best.y)};
-    double best_score = -1;
-    for (double step : {0.5, 0.125}) {
+    double best_score = -1.0;
+    for (double step : {0.5, 0.125, 0.03125}) {
         const auto base = origin;
-        for (int j = -2; j <= 2; ++j)
+        for (int j = -2; j <= 2; ++j) {
             for (int i = -2; i <= 2; ++i) {
                 const Vec2d pos{base.x + i * step, base.y + j * step};
-                MapCorrelation c;
-                for (const auto& s : fine) {
-                    if (const auto pf = sample_pano_feat(pos.x + s.x, pos.y + s.y); pf.has_value())
-                        c.add(s.color, *pf);
-                }
-                const double score = c.score(static_cast<int>(fine.size() * 0.60));
+                const double score = eval_fine_score(pos.x, pos.y);
                 if (score > best_score) {
                     best_score = score;
                     origin = pos;
                 }
             }
+        }
+    }
+    // 亚格 1D 分离抛物线拟合，在 0.03125 步长基础上进一步压低量化噪声。
+    if (best_score >= 0.65) {
+        constexpr double kSubStep = 0.03125;
+        const double sx_l = eval_fine_score(origin.x - kSubStep, origin.y);
+        const double sx_r = eval_fine_score(origin.x + kSubStep, origin.y);
+        const double sy_u = eval_fine_score(origin.x, origin.y - kSubStep);
+        const double sy_d = eval_fine_score(origin.x, origin.y + kSubStep);
+        const double den_x = sx_l - 2.0 * best_score + sx_r;
+        const double den_y = sy_u - 2.0 * best_score + sy_d;
+        double dx_sub = 0.0;
+        double dy_sub = 0.0;
+        if (sx_l > 0.0 && sx_r > 0.0 && den_x < -1e-6) {
+            dx_sub = std::clamp(0.5 * (sx_l - sx_r) / den_x, -0.5, 0.5) * kSubStep;
+        }
+        if (sy_u > 0.0 && sy_d > 0.0 && den_y < -1e-6) {
+            dy_sub = std::clamp(0.5 * (sy_u - sy_d) / den_y, -0.5, 0.5) * kSubStep;
+        }
+        if (std::abs(dx_sub) > 1e-6 || std::abs(dy_sub) > 1e-6) {
+            const double refined = eval_fine_score(origin.x + dx_sub, origin.y + dy_sub);
+            if (refined >= best_score - 1e-4) {
+                origin.x += dx_sub;
+                origin.y += dy_sub;
+                best_score = std::max(best_score, refined);
+            }
+        }
     }
     if (score_out)
         *score_out = best_score;
