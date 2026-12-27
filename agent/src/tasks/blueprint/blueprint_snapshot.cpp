@@ -1362,6 +1362,53 @@ WorldSnapshot StrictSnapshotLoader::load_snapshot(const SnapshotLoadRequest& req
         }
     }
 
+    // 8.5 可选 UBLK 路面材质与地形真值加载（仅作为增量增强层，受 5 秒新鲜度门禁保护，缺失/过旧不阻断 BTID+NVDB 快照）。
+    if (snap.world_grid.is_valid()) {
+        std::error_code uec;
+        std::filesystem::path best_ublk;
+        std::int64_t best_mtime_ns = 0;
+        for (std::filesystem::recursive_directory_iterator it(request.root_dir, uec), end;
+             !uec && it != end;
+             it.increment(uec)) {
+            if (!it->is_regular_file(uec)) continue;
+            const std::string ext = it->path().extension().string();
+            const bool is_ublk_ext = (ext == ".ublk" || ext == ".UBLK" || ext == ".cache" || ext == ".CACHE");
+            if (!is_ublk_ext) continue;
+            const auto fsz = it->file_size(uec);
+            if (uec || fsz < kUblkHeaderBytes || fsz > kUblkMaxFileBytes) continue;
+            std::ifstream hfs(it->path(), std::ios::binary);
+            std::array<std::uint8_t, kUblkHeaderBytes> head{};
+            if (!hfs.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()))) continue;
+            if (!parse_ublk_header(head).has_value()) continue;
+            const auto lwt = it->last_write_time(uec);
+            const std::int64_t mns = uec ? 0 : static_cast<std::int64_t>(lwt.time_since_epoch().count());
+            if (best_ublk.empty() || mns > best_mtime_ns) {
+                best_ublk = it->path();
+                best_mtime_ns = mns;
+            }
+        }
+        if (!best_ublk.empty()) {
+            const double ublk_s = static_cast<double>(best_mtime_ns) * 1e-9;
+            const double nav_s = static_cast<double>(snap.layer(SnapshotLayerKind::Navmesh).mtime_ns) * 1e-9;
+            const double btid_s = static_cast<double>(snap.layer(SnapshotLayerKind::OpenArea).mtime_ns) * 1e-9;
+            const bool fresh = (best_mtime_ns <= 0 || (nav_s <= 0.0 && btid_s <= 0.0))
+                                   ? true
+                                   : should_use_ublk(ublk_s, nav_s, btid_s);
+            if (fresh) {
+                auto parsed = parse_ublk_file(best_ublk, snap.world_grid);
+                if (parsed.ok) {
+                    snap.parsed_ublk = std::move(parsed.data);
+                    snap.ublk_fresh = true;
+                    snap.ublk_rel_path = std::filesystem::relative(best_ublk, request.root_dir, uec).generic_string();
+                } else {
+                    snap.diagnostics.push_back("optional ublk ignored: " + parsed.error);
+                }
+            } else {
+                snap.diagnostics.push_back("optional ublk skipped by 5s freshness gate");
+            }
+        }
+    }
+
     // 9. 检查必需层完整性并判定整体有效性。
     bool any_required_missing = false;
     bool any_required_unverified_or_interp = false;

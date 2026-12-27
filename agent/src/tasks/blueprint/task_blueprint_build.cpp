@@ -319,11 +319,17 @@ struct TargetSetDoc {
     std::optional<std::string> terrain_tag;
     std::optional<std::string> catalog_id;
     std::optional<int> rotation_deg;
+    std::optional<std::string> material_id;
+    std::optional<std::string> color_id;
+    std::optional<std::string> stamp_id;
+    std::optional<int> brush_size;
     std::map<std::string, std::string> extra_attributes;
 
     bool has_declared_property() const noexcept {
         return build_level.has_value() || water_present.has_value() || terrain_tag.has_value() ||
-               catalog_id.has_value() || rotation_deg.has_value() || !extra_attributes.empty();
+               catalog_id.has_value() || rotation_deg.has_value() || material_id.has_value() ||
+               color_id.has_value() || stamp_id.has_value() || brush_size.has_value() ||
+               !extra_attributes.empty();
     }
 
     bool conflicts_with(const TargetSetDoc& other) const noexcept {
@@ -332,6 +338,10 @@ struct TargetSetDoc {
         if (terrain_tag && other.terrain_tag && *terrain_tag != *other.terrain_tag) return true;
         if (catalog_id && other.catalog_id && *catalog_id != *other.catalog_id) return true;
         if (rotation_deg && other.rotation_deg && *rotation_deg != *other.rotation_deg) return true;
+        if (material_id && other.material_id && *material_id != *other.material_id) return true;
+        if (color_id && other.color_id && *color_id != *other.color_id) return true;
+        if (stamp_id && other.stamp_id && *stamp_id != *other.stamp_id) return true;
+        if (brush_size && other.brush_size && *brush_size != *other.brush_size) return true;
         for (const auto& [k, v] : extra_attributes) {
             if (const auto it = other.extra_attributes.find(k);
                 it != other.extra_attributes.end() && it->second != v) {
@@ -347,6 +357,10 @@ struct TargetSetDoc {
         if (!terrain_tag && other.terrain_tag) terrain_tag = other.terrain_tag;
         if (!catalog_id && other.catalog_id) catalog_id = other.catalog_id;
         if (!rotation_deg && other.rotation_deg) rotation_deg = other.rotation_deg;
+        if (!material_id && other.material_id) material_id = other.material_id;
+        if (!color_id && other.color_id) color_id = other.color_id;
+        if (!stamp_id && other.stamp_id) stamp_id = other.stamp_id;
+        if (!brush_size && other.brush_size) brush_size = other.brush_size;
         for (const auto& [k, v] : other.extra_attributes) {
             extra_attributes.emplace(k, v);
         }
@@ -546,6 +560,19 @@ Result<BlueprintDoc> parse_blueprint_document(std::string_view raw_json) {
                 t.set.catalog_id = cat_v->as_string();
             }
             t.set.rotation_deg = get_opt_int_any(*set_v, "rotationDeg", "rotation_deg");
+            if (const auto* mat_v = find_any(*set_v, "materialId", "material_id");
+                mat_v != nullptr && mat_v->is_string() && !mat_v->as_string().empty()) {
+                t.set.material_id = mat_v->as_string();
+            }
+            if (const auto* col_v = find_any(*set_v, "colorId", "color_id");
+                col_v != nullptr && col_v->is_string() && !col_v->as_string().empty()) {
+                t.set.color_id = col_v->as_string();
+            }
+            if (const auto* st_v = find_any(*set_v, "stampId", "stamp_id");
+                st_v != nullptr && st_v->is_string() && !st_v->as_string().empty()) {
+                t.set.stamp_id = st_v->as_string();
+            }
+            t.set.brush_size = get_opt_int_any(*set_v, "brushSize", "brush_size");
             if (const auto* extra_v = find_any(*set_v, "extraAttributes", "extra_attributes");
                 extra_v != nullptr && extra_v->is_object()) {
                 for (const auto& [ek, ev] : extra_v->as_object()) {
@@ -786,6 +813,7 @@ struct SnapshotCellIndex {
     std::array<LayerAvailability, kSnapshotLayerCount> avail{};
     std::array<std::set<WorldCell, WorldCellLess>, kSnapshotLayerCount> btid_cells{};
     std::set<WorldCell, WorldCellLess> nav_covered_cells;
+    const UblkTerrainData* fresh_ublk = nullptr;
 
     bool is_layer_known(SnapshotLayerKind kind) const noexcept {
         const auto a = avail[static_cast<std::size_t>(kind)];
@@ -816,6 +844,9 @@ SnapshotCellIndex build_snapshot_cell_index(const WorldSnapshot& snap) {
         return idx;
     }
     idx.valid = true;
+    if (snap.ublk_fresh && snap.parsed_ublk.has_value() && snap.parsed_ublk->valid()) {
+        idx.fresh_ublk = &(*snap.parsed_ublk);
+    }
     for (const auto& [kind, btid] : snap.parsed_btids) {
         auto& dst = idx.btid_cells[static_cast<std::size_t>(kind)];
         for (const auto& c : btid.unique_cells) {
@@ -964,6 +995,30 @@ BlueprintCellState classify_terrain_cell(const SnapshotCellIndex& snap,
                 return BlueprintCellState::Blocked;
             } else {
                 any_unknown = true;
+            }
+        }
+    }
+
+    if (expected.material_id.has_value()) {
+        any_checked = true;
+        if (!in_open) {
+            if (in_cliff || in_fishing || in_sea) {
+                return BlueprintCellState::Blocked;
+            }
+            any_unknown = true;
+        } else {
+            bool ublk_same_material = false;
+            if (snap.fresh_ublk != nullptr && !expected.stamp_id.has_value()) {
+                const auto exp_f8 = ublk_known_field8_id_for_material(*expected.material_id);
+                if (exp_f8.has_value() && *exp_f8 != 0u) {
+                    const auto act_f8 = snap.fresh_ublk->road_at_world_xy(cell.gx, cell.gz);
+                    if (act_f8.has_value() && *act_f8 == *exp_f8) {
+                        ublk_same_material = true;
+                    }
+                }
+            }
+            if (!ublk_same_material) {
+                any_pending = true;
             }
         }
     }
@@ -1759,6 +1814,38 @@ BlueprintBuildResult run_planet_blueprint_build(const BlueprintBuildContext& ctx
         }
     }
 
+    // 5.5 针对带强类型 material_id 的待铺装格编译最优 3x3 打包 + 按材质分组连续拖拽段（RoadBuildPlan）。
+    if (!res.execution_paused) {
+        std::vector<RoadCellPlanItem> road_items;
+        for (const auto& tid : res.topological_order) {
+            const auto* t = targets_by_id[tid];
+            if (t == nullptr || t->kind != "terrain" || !t->set.material_id.has_value()) continue;
+            const auto pit = pending_cells_by_target.find(tid);
+            if (pit == pending_cells_by_target.end()) continue;
+            for (const WorldCell& wc : pit->second) {
+                RoadCellPlanItem item{};
+                item.cell = wc;
+                item.build_level = t->set.build_level.value_or(1);
+                item.material_id = *t->set.material_id;
+                item.color_id = t->set.color_id.value_or("");
+                item.stamp_id = t->set.stamp_id.value_or("");
+                item.target_id = tid;
+                road_items.push_back(std::move(item));
+            }
+        }
+        if (!road_items.empty()) {
+            RoadBuildCompileOptions ropts{};
+            ropts.fresh_ublk = snap_index.fresh_ublk;
+            res.road_plan = compile_road_build_plan(road_items, ropts);
+            ctx.emit_log("铺装连续段编译：待铺 " + std::to_string(res.road_plan.planned_cell_count) +
+                         " 格｜3×3 笔刷 " + std::to_string(res.road_plan.stamp_3x3_count) +
+                         " 次｜1×1 笔刷 " + std::to_string(res.road_plan.stamp_1x1_count) +
+                         " 次｜连续段 " + std::to_string(res.road_plan.runs.size()) +
+                         " 段｜切材 " + std::to_string(res.road_plan.material_switch_count) +
+                         " 次｜UBLK同材质跳过 " + std::to_string(res.road_plan.skipped_ublk_matched_count) + " 格");
+        }
+    }
+
     // 输出完整差异与分批预演摘要（供进度日志可视化审阅）。
     ctx.emit_log("星球蓝图预演：名称=" + res.pack_name +
                  "（pack_id=" + res.pack_id + "，来源=" + res.pack_source +
@@ -1832,6 +1919,16 @@ std::string BlueprintBuildResult::to_summary_json() const {
         return (u > kMaxI64) ? std::numeric_limits<std::int64_t>::max() : static_cast<std::int64_t>(u);
     };
     root.set("planned_batch_count", to_json_i64(planned_batches.size()));
+    if (road_plan.planned_cell_count > 0u || road_plan.skipped_ublk_matched_count > 0u) {
+        JsonValue rp = JsonValue::object();
+        rp.set("planned_cells", to_json_i64(road_plan.planned_cell_count));
+        rp.set("stamp_3x3_count", to_json_i64(road_plan.stamp_3x3_count));
+        rp.set("stamp_1x1_count", to_json_i64(road_plan.stamp_1x1_count));
+        rp.set("run_count", to_json_i64(road_plan.runs.size()));
+        rp.set("material_switch_count", to_json_i64(road_plan.material_switch_count));
+        rp.set("skipped_ublk_cells", to_json_i64(road_plan.skipped_ublk_matched_count));
+        root.set("road_plan", std::move(rp));
+    }
 
     JsonValue prog = JsonValue::object();
     prog.set("total_targets", to_json_i64(progress.total_targets));

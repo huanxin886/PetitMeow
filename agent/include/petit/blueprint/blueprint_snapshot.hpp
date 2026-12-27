@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/blueprint/ublk_parser.hpp"
 #include "petit/blueprint/world_grid_transform.hpp"
 #include "petit/types.hpp"
 
@@ -351,6 +352,9 @@ struct WorldSnapshot {
     std::array<LayerEvidence, kSnapshotLayerCount> layers{};
     std::optional<ParsedNvdb> parsed_navmesh;
     std::map<SnapshotLayerKind, ParsedBtid> parsed_btids;
+    std::optional<UblkTerrainData> parsed_ublk;
+    bool ublk_fresh = false;
+    std::string ublk_rel_path;
     std::vector<AcceptanceRejectReason> load_issues;
     std::vector<std::string> diagnostics;
 

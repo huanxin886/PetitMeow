@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/blueprint/blueprint_plan_compiler.hpp"
 #include "petit/blueprint/blueprint_snapshot.hpp"
 #include "petit/blueprint/world_grid_transform.hpp"
 
@@ -164,6 +165,7 @@ struct BlueprintBuildResult {
     BlueprintProgressSummary progress{};
     std::vector<std::string> topological_order;
     std::vector<BlueprintPlannedBatch> planned_batches;
+    RoadBuildPlan road_plan{};
     std::vector<std::string> skipped_unknown_target_ids;
     std::vector<std::string> pause_reasons;
     std::vector<std::string> warnings;

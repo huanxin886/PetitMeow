@@ -277,10 +277,12 @@ else()
 endif()
 petit_apply_android_release_lto(petit_services)
 
-# 星球蓝图隔离静态库（坐标、只读 BPP 快照与 PetitPlanetBlueprintBuild 动作），保持独立不依赖 petit_tasks。
+# 星球蓝图隔离静态库（坐标、只读 BPP/UBLK 快照、3x3 连铺规划与 PetitPlanetBlueprintBuild 动作），保持独立不依赖 petit_tasks。
 add_library(petit_blueprint_b0 STATIC
     src/tasks/blueprint/world_grid_transform.cpp
+    src/tasks/blueprint/ublk_parser.cpp
     src/tasks/blueprint/blueprint_snapshot.cpp
+    src/tasks/blueprint/blueprint_plan_compiler.cpp
     src/tasks/blueprint/task_blueprint_build.cpp
 )
 target_include_directories(petit_blueprint_b0 PUBLIC
@@ -821,6 +823,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_bp_b0_grid LIBS petit_blueprint_b0)
     petit_add_host_test(test_bp_b0_snapshot LIBS petit_blueprint_b0)
     petit_add_host_test(test_bp_b0_action LIBS petit_blueprint_b0)
+    petit_add_host_test(test_bp_ublk_and_plan LIBS petit_blueprint_b0)
     # 运行期 6 类脱敏截图节流发射独立离线单测
     petit_add_host_test(test_runtime_shot)
     # 恒定像素速度转镜、DPI 补偿与抛竿扇区闭环独立离线单测

@@ -1,0 +1,264 @@
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "petit/blueprint/blueprint_plan_compiler.hpp"
+#include "petit/blueprint/task_blueprint_build.hpp"
+#include "petit/blueprint/ublk_parser.hpp"
+#include "petit/json_lite.hpp"
+
+namespace {
+
+using namespace petit::blueprint;
+
+int g_failures = 0;
+
+void check_impl(bool cond, const char* expr, int line) {
+    if (!cond) {
+        std::cerr << "[FAIL] line " << line << ": " << expr << "\n";
+        ++g_failures;
+    }
+}
+
+#define CHECK(expr) check_impl(static_cast<bool>(expr), #expr, __LINE__)
+
+void append_varint(std::vector<std::uint8_t>& out, std::uint64_t val) {
+    while (val >= 0x80u) {
+        out.push_back(static_cast<std::uint8_t>((val & 0x7Fu) | 0x80u));
+        val >>= 7u;
+    }
+    out.push_back(static_cast<std::uint8_t>(val));
+}
+
+void append_len_field(std::vector<std::uint8_t>& out, std::uint32_t field_num, const std::vector<std::uint8_t>& body) {
+    append_varint(out, (static_cast<std::uint64_t>(field_num) << 3u) | 2u);
+    append_varint(out, body.size());
+    out.insert(out.end(), body.begin(), body.end());
+}
+
+void append_u32_le(std::vector<std::uint8_t>& out, std::uint32_t v) {
+    out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+}
+
+std::vector<std::uint8_t> build_synthetic_ublk(int cx,
+                                               int cz,
+                                               const std::vector<std::uint8_t>& elev25,
+                                               const std::vector<std::uint8_t>& water25,
+                                               const std::vector<std::uint8_t>& road16) {
+    std::vector<std::uint8_t> coord;
+    append_varint(coord, (1u << 3u) | 0u);
+    append_varint(coord, static_cast<std::uint32_t>(cx));
+    append_varint(coord, (2u << 3u) | 0u);
+    append_varint(coord, static_cast<std::uint32_t>(cz));
+
+    std::vector<std::uint8_t> chunk;
+    append_len_field(chunk, 1u, coord);
+    if (!elev25.empty()) append_len_field(chunk, 6u, elev25);
+    if (!water25.empty()) append_len_field(chunk, 7u, water25);
+    if (!road16.empty()) append_len_field(chunk, 8u, road16);
+
+    std::vector<std::uint8_t> payload;
+    append_len_field(payload, 1u, chunk);
+
+    std::vector<std::uint8_t> raw;
+    raw.insert(raw.end(), {'U', 'B', 'L', 'K'});
+    append_u32_le(raw, 1001u);
+    append_u32_le(raw, 2u);
+    append_u32_le(raw, 42u);
+    raw.resize(36u, 0u);
+    append_u32_le(raw, static_cast<std::uint32_t>(payload.size()));
+    raw.insert(raw.end(), payload.begin(), payload.end());
+    return raw;
+}
+
+void test_ublk_dual_lattice_and_freshness() {
+    WorldGridSpec grid{};
+    // chunk (80, 32) => gx in [320..323], gz in [128..131]
+    std::vector<std::uint8_t> elev(25u, 2u);
+    elev[0] = 3u;
+    std::vector<std::uint8_t> water(25u, kUblkWaterNone);
+    water[6] = kUblkWaterInland; // dz=1, dx=1 => vx=321, vz=129
+    std::vector<std::uint8_t> road(16u, 0u);
+    road[0] = 10u; // gx=320, gz=128 (tile-11-park-stone)
+    road[5] = 19u; // gx=321, gz=129 (tile-15-courtyard-gravel)
+
+    const auto raw = build_synthetic_ublk(80, 32, elev, water, road);
+    const auto parsed = parse_ublk_bytes(raw, grid);
+    CHECK(parsed.ok);
+    CHECK(parsed.data.chunk_count == 1);
+    CHECK(parsed.data.road_cell_count == 2u);
+    CHECK(parsed.data.water_vertex_count == 1u);
+
+    const auto r0 = parsed.data.road_at_world_xy(320, 128);
+    CHECK(r0.has_value() && *r0 == 10u);
+    const auto r1 = parsed.data.road_at_world_xy(321, 129);
+    CHECK(r1.has_value() && *r1 == 19u);
+    const auto r_empty = parsed.data.road_at_world_xy(322, 130);
+    CHECK(r_empty.has_value() && *r_empty == 0u);
+    CHECK(!parsed.data.road_at_world_xy(400, 200).has_value());
+
+    const auto w_hit = parsed.data.water_at_vertex(321, 129);
+    CHECK(w_hit.has_value() && *w_hit == kUblkWaterInland);
+    const auto e_hit = parsed.data.elevation_at_vertex(321, 129);
+    CHECK(e_hit.has_value() && *e_hit == 2u);
+
+    auto bad = raw;
+    bad[0] = 'X';
+    CHECK(!parse_ublk_bytes(bad, grid).ok);
+    auto trunc = raw;
+    trunc.resize(42u);
+    CHECK(!parse_ublk_bytes(trunc, grid).ok);
+
+    // 5 秒新鲜度门禁
+    CHECK(should_use_ublk(1000.0, 1004.5, 999.0));
+    CHECK(!should_use_ublk(1000.0, 1005.5, 999.0));
+    CHECK(!should_use_ublk(0.0, 100.0, 100.0));
+
+    // 已知 Field 8 映射（未知绝不盲猜）
+    CHECK(ublk_known_road_material_id(10u) == "tile-11-park-stone");
+    CHECK(ublk_known_road_material_id(19u) == "tile-15-courtyard-gravel");
+    CHECK(ublk_known_road_material_id(77u).empty());
+    CHECK(ublk_known_field8_id_for_material("tile-11-park-stone") == 10u);
+    CHECK(!ublk_known_field8_id_for_material("tile-01-raw-sand").has_value());
+    std::cout << "[PASS] test_ublk_dual_lattice_and_freshness\n";
+}
+
+void test_plan_compiler_3x3_runs_protection_and_ublk_skip() {
+    std::vector<RoadCellPlanItem> items;
+    for (int gz = 140; gz <= 142; ++gz) {
+        for (int gx = 350; gx <= 355; ++gx) {
+            items.push_back(RoadCellPlanItem{WorldCell{gx, gz}, 1, "tile-11-park-stone", "", "", "t_park"});
+        }
+    }
+    for (int gx = 360; gx <= 362; ++gx) {
+        items.push_back(RoadCellPlanItem{WorldCell{gx, 145}, 1, "tile-01-raw-sand", "", "", "t_sand"});
+    }
+
+    RoadBuildCompileOptions opts{};
+    opts.material_order = {"tile-01-raw-sand", "tile-11-park-stone"};
+    const auto plan = compile_road_build_plan(items, opts);
+
+    CHECK(plan.planned_cell_count == 21u);
+    CHECK(plan.stamp_3x3_count == 2u);
+    CHECK(plan.stamp_1x1_count == 3u);
+    CHECK(plan.material_switch_count == 1u);
+    CHECK(plan.runs.size() == 2u);
+    CHECK(plan.runs[0].material_id == "tile-01-raw-sand");
+    CHECK(plan.runs[0].brush_size == 1);
+    CHECK(plan.runs[0].axis == RoadBuildRunAxis::Horizontal);
+    CHECK(plan.runs[0].stamps.size() == 3u);
+    CHECK(plan.runs[1].material_id == "tile-11-park-stone");
+    CHECK(plan.runs[1].brush_size == 3);
+    CHECK(plan.runs[1].axis == RoadBuildRunAxis::Horizontal);
+    CHECK(plan.runs[1].stamps.size() == 2u);
+
+    // 保护格 (351, 141) 严禁落笔且拆解受影响 3x3
+    opts.protected_cells.insert(WorldCell{351, 141});
+    const auto prot_plan = compile_road_build_plan(items, opts);
+    CHECK(prot_plan.skipped_protected_count == 1u);
+    CHECK(prot_plan.planned_cell_count == 20u);
+    CHECK(prot_plan.stamp_3x3_count == 1u);
+    bool touched_protected = false;
+    for (const auto& st : prot_plan.stamps) {
+        for (const auto& c : st.covered_cells) {
+            if (c.gx == 351 && c.gz == 141) touched_protected = true;
+        }
+    }
+    CHECK(!touched_protected);
+
+    // 有印花 stamp_id 的 3x3 区域强制保持 1x1 不合并
+    std::vector<RoadCellPlanItem> stamped_items;
+    for (int gz = 150; gz <= 152; ++gz) {
+        for (int gx = 370; gx <= 372; ++gx) {
+            stamped_items.push_back(RoadCellPlanItem{WorldCell{gx, gz}, 1, "tile-26-urban-asphalt", "", "line_h", "t_st"});
+        }
+    }
+    const auto stamped_plan = compile_road_build_plan(stamped_items);
+    CHECK(stamped_plan.stamp_3x3_count == 0u);
+    CHECK(stamped_plan.stamp_1x1_count == 9u);
+
+    // 验证 UBLK 同材质精确跳过 vs 异材质绝不盲跳
+    WorldGridSpec grid{};
+    std::vector<std::uint8_t> road16(16u, 0u);
+    road16[0] = 10u; // (320, 128) 同材质
+    road16[1] = 19u; // (321, 128) 异材质
+    const auto ublk_res = parse_ublk_bytes(build_synthetic_ublk(80, 32, {}, {}, road16), grid);
+    CHECK(ublk_res.ok);
+
+    std::vector<RoadCellPlanItem> ublk_items = {
+        RoadCellPlanItem{WorldCell{320, 128}, 1, "tile-11-park-stone", "", "", "u1"},
+        RoadCellPlanItem{WorldCell{321, 128}, 1, "tile-11-park-stone", "", "", "u2"},
+        RoadCellPlanItem{WorldCell{322, 128}, 1, "tile-01-raw-sand", "", "", "u3"},
+    };
+    RoadBuildCompileOptions uopts{};
+    uopts.fresh_ublk = &ublk_res.data;
+    const auto uplan = compile_road_build_plan(ublk_items, uopts);
+    CHECK(uplan.skipped_ublk_matched_count == 1u);
+    CHECK(uplan.planned_cell_count == 2u);
+    std::cout << "[PASS] test_plan_compiler_3x3_runs_protection_and_ublk_skip\n";
+}
+
+void test_road_materials_json_single_source() {
+    const std::filesystem::path candidates[] = {
+        std::filesystem::path("resource/resource/data/blueprint/road_materials.json"),
+        std::filesystem::path("../resource/resource/data/blueprint/road_materials.json"),
+        std::filesystem::path("../../resource/resource/data/blueprint/road_materials.json"),
+    };
+    std::filesystem::path found;
+    for (const auto& p : candidates) {
+        if (std::filesystem::is_regular_file(p)) {
+            found = p;
+            break;
+        }
+    }
+    CHECK(!found.empty());
+    if (found.empty()) return;
+
+    std::ifstream ifs(found);
+    std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    const auto parsed = petit::parse_json(text);
+    CHECK(parsed.ok() && parsed.value.is_object());
+    const auto* mats = parsed.value.find("materials");
+    const auto* stamps = parsed.value.find("stamps");
+    CHECK(mats != nullptr && mats->is_array() && mats->as_array().size() == 29u);
+    CHECK(stamps != nullptr && stamps->is_array() && stamps->as_array().size() == 15u);
+    std::set<std::string> ids;
+    if (mats != nullptr && mats->is_array()) {
+        for (const auto& m : mats->as_array()) {
+            const auto* id = m.find("id");
+            const auto* rgb = m.find("match_rgb");
+            const auto* preview = m.find("preview_rgb");
+            const auto* name_zh = m.find("name_zh");
+            CHECK(id != nullptr && id->is_string() && !id->as_string().empty());
+            CHECK(rgb != nullptr && rgb->is_array() && rgb->as_array().size() == 3u);
+            CHECK(preview != nullptr && preview->is_array() && preview->as_array().size() == 3u);
+            CHECK(name_zh != nullptr && name_zh->is_string() && !name_zh->as_string().empty());
+            if (id != nullptr && id->is_string()) {
+                CHECK(ids.insert(id->as_string()).second);
+            }
+        }
+    }
+    std::cout << "[PASS] test_road_materials_json_single_source (29 materials, 15 stamps)\n";
+}
+
+} // namespace
+
+int main() {
+    test_ublk_dual_lattice_and_freshness();
+    test_plan_compiler_3x3_runs_protection_and_ublk_skip();
+    test_road_materials_json_single_source();
+    if (g_failures > 0) {
+        std::cerr << "[FAIL] test_bp_ublk_and_plan failures=" << g_failures << "\n";
+        return 1;
+    }
+    std::cout << "[ALL PASS] test_bp_ublk_and_plan\n";
+    return 0;
+}
