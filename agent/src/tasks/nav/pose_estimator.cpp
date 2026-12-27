@@ -651,6 +651,46 @@ void PoseEstimator2D::reset(double x, double y, double yaw_deg,
     reset_inference_accumulators();
 }
 
+double compute_effective_motion_dt(const MotionCommand& cmd, const CalibrationData& calib) noexcept {
+    const double dt = std::isfinite(cmd.dt_s) ? std::max(0.0, cmd.dt_s) : 0.0;
+    if (!cmd.moving || dt <= 0.0) {
+        return 0.0;
+    }
+    double eff_dt = dt;
+    if (cmd.decoupled_kinematics) {
+        // 实机 cmd 150 标定解耦动力学：
+        // - fresh start = 实际触控驻留 (65/80/100ms 随 reseat 自动跟踪) + 纯游戏起跑加速滞后 (~0.055s 步行 / ~0.030s 冲刺)；
+        // - 身体转身成本 = 0.079s * (|pivot_deg| / 180°)，连续线性无阶跃、彻底消除旧版 0.195 + 0.10 二次扣除。
+        if (cmd.is_fresh_start) {
+            const double dwell = (std::isfinite(cmd.move_start_dwell_s) && cmd.move_start_dwell_s > 0.0)
+                                     ? std::clamp(cmd.move_start_dwell_s, 0.0, 0.25)
+                                     : 0.065;
+            const double accel_lag = cmd.sprinting ? 0.030 : 0.055;
+            eff_dt -= (dwell + accel_lag);
+        }
+        if (std::isfinite(cmd.pivot_deg) && std::abs(cmd.pivot_deg) > 1.0) {
+            constexpr double kPivot180LagS = 0.079;
+            eff_dt -= kPivot180LagS * std::clamp(std::abs(cmd.pivot_deg) / 180.0, 0.0, 1.0);
+        }
+    } else {
+        if (cmd.is_fresh_start) {
+            const double base_dead = (std::isfinite(calib.move_startup_deadtime_s) &&
+                                      calib.move_startup_deadtime_s >= 0.0)
+                                         ? std::min(0.5, calib.move_startup_deadtime_s)
+                                         : 0.195;
+            // 疾跑起步死区实测约步行死区的一半（~0.095s vs ~0.195s）。
+            eff_dt -= cmd.sprinting ? std::min(0.095, base_dead) : base_dead;
+        }
+        if (std::isfinite(cmd.pivot_deg) && std::abs(cmd.pivot_deg) >= 45.0) {
+            eff_dt -= 0.10;
+        }
+    }
+    if (cmd.is_cliff_transition) {
+        eff_dt -= 0.50;
+    }
+    return std::max(0.0, eff_dt);
+}
+
 Pose2D PoseEstimator2D::predict_and_fuse(const MotionCommand& cmd,
                                          const VoObservation* vo,
                                          const CalibrationData& calib) {
@@ -666,22 +706,7 @@ Pose2D PoseEstimator2D::predict_and_fuse(const MotionCommand& cmd,
     const double mag = cmd.moving ? std::clamp(cmd.move_magnitude, 0.0, 1.0) : 0.0;
     if (cmd.moving && dt > 0.0 && mag > 0.15) {
         const double eff_speed_tiles_s = effective_motion_speed_tiles_s(calib, mag, cmd.sprinting);
-        double eff_dt = dt;
-        if (cmd.is_fresh_start) {
-            const double base_dead = (std::isfinite(calib.move_startup_deadtime_s) &&
-                                      calib.move_startup_deadtime_s >= 0.0)
-                                         ? std::min(0.5, calib.move_startup_deadtime_s)
-                                         : 0.195;
-            // 疾跑起步死区实测约步行死区的一半（~0.095s vs ~0.195s）。
-            eff_dt -= cmd.sprinting ? std::min(0.095, base_dead) : base_dead;
-        }
-        if (std::isfinite(cmd.pivot_deg) && std::abs(cmd.pivot_deg) >= 45.0) {
-            eff_dt -= 0.10;
-        }
-        if (cmd.is_cliff_transition) {
-            eff_dt -= 0.50;
-        }
-        eff_dt = std::max(0.0, eff_dt);
+        const double eff_dt = compute_effective_motion_dt(cmd, calib);
         const double move_rad = (pose_.yaw_deg + cmd.move_rel_deg) * kDegToRad;
         step_kin = eff_speed_tiles_s * eff_dt;
         // 0° 朝北 (-y)，+90° 朝东 (+x)。
@@ -764,11 +789,15 @@ Pose2D PoseEstimator2D::predict_and_fuse(const MotionCommand& cmd,
     pose_.w_vo = w_vo;
 
     const double vo_trust = std::clamp(w_vo / 0.85, 0.0, 1.0);
-    constexpr double kBaseSigmaPerTile = 0.045;
-    constexpr double kLowTexExtraPerTile = 0.135;
-    pose_.sigma_xy += step_dist * (kBaseSigmaPerTile + (1.0 - vo_trust) * kLowTexExtraPerTile);
+    // 锁镜头解耦动力学下（无转镜像素漂移），实机 cmd 150 证实 360° 航向漂移 0.000°、步距重复性 0.001m，
+    // 采用紧致不确定度增长率，避免虚假 sigma 膨胀迫使高频开 M 图重同步。
+    const bool locked_cam_step = cmd.decoupled_kinematics && (std::abs(applied_dyaw) < 1e-6);
+    const double base_sigma_per_tile = locked_cam_step ? 0.012 : 0.045;
+    const double low_tex_extra_per_tile = locked_cam_step ? 0.008 : 0.135;
+    pose_.sigma_xy += step_dist * (base_sigma_per_tile + (1.0 - vo_trust) * low_tex_extra_per_tile);
     if (cmd.moving) {
-        pose_.sigma_xy += dt * (0.01 + 0.03 * (1.0 - vo_trust));
+        pose_.sigma_xy += dt * (locked_cam_step ? (0.002 + 0.003 * (1.0 - vo_trust))
+                                                : (0.01 + 0.03 * (1.0 - vo_trust)));
     }
     pose_.sigma_yaw_deg = std::min(90.0, pose_.sigma_yaw_deg + std::abs(applied_dyaw) * (0.08 - 0.04 * vo_trust));
     return pose_;

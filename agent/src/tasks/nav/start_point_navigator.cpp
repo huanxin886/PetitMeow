@@ -416,6 +416,12 @@ bool navigate_session_to_tile(NavSession& nav,
                 }
             }
             nav.stall_detector_mut().reset();
+            // 脱困或开图重锚后立即刷新参考帧，杜绝下一轮 step=0 拿旧帧作差把退步/顶墙误判为穿墙推进。
+            if (!ctx.should_stop()) {
+                if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
+                    last_frame = std::move(fc.value);
+                }
+            }
             if (stall_streak >= 6) {
                 return false;
             }

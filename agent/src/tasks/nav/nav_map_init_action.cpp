@@ -212,6 +212,9 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         FlatGridStitchConfig fcfg{};
         fcfg.apply_safe_crop = true;
         fcfg.rectify_chunk_grid = true;
+        // BPP 缓存可用时跳过此处整图 rectify_pano_by_chunk_grid（保留前置梯形畸变矫正），
+        // 交由下方 try_align_and_rectify_flat_pano_to_bpp 单次无损对齐；若对齐意外失败再按需补跑。
+        fcfg.skip_final_chunk_rectify = bpp_probe.available;
         fcfg.repair_black_holes = true;
         fcfg.default_tile_size_px = cfg.tile_size_px;
         fcfg.nominal_step_x_px = sweep_res.value.nominal_step_x_px;
@@ -263,6 +266,15 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         try_align_and_rectify_flat_pano_to_bpp(ctx, unrect_flat_pano.view(), unrect_flat_valid.view(),
                                                bpp_probe, meta, stitch_res.value.panorama_bgr, chunk_rect, 16);
     if (!direct_chunk_aligned) {
+        if (use_pr54_flat_grid && bpp_probe.available && !chunk_rect.grid_detected && !unrect_flat_pano.empty()) {
+            chunk_rect = rectify_pano_by_chunk_grid(unrect_flat_pano.view(), cfg.tile_size_px);
+            stitch_res.value.panorama_bgr = std::move(chunk_rect.rectified_bgr);
+            if (chunk_rect.grid_detected && chunk_rect.tile_size_px > 2.0) {
+                meta.tile_size_px = chunk_rect.tile_size_px;
+            }
+            meta.pano_w = stitch_res.value.panorama_bgr.width();
+            meta.pano_h = stitch_res.value.panorama_bgr.height();
+        }
         if (apply_bpp_pano_mapping(ctx, stitch_res.value.panorama_bgr.view(), bpp_probe, meta,
                                    use_pr54_flat_grid ? &chunk_rect : nullptr)) {
             frame_pano_to_grid_box(stitch_res.value.panorama_bgr, meta, bpp_probe, &chunk_rect.grid_line_mask);
@@ -350,6 +362,9 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
             }
         }
     }
+    // 落盘前融合分类 EDT 房屋/树木安全势场，确保 soft_cost.bin 不再是全零占位。
+    wgrid.refresh_soft_buffer();
+    wgrid.apply_classified_obstacle_clearance(objects);
 
     if ((cfg.run_auto_calibration || (use_pr54_flat_grid && !center_arrow.has_value())) && !ctx.should_stop()) {
         if (!center_arrow.has_value()) {

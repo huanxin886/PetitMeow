@@ -14,14 +14,250 @@ namespace petit::nav {
 namespace {
 
 constexpr double kSqrt2 = 1.4142135623730950488;
+constexpr float kSqrt2F = 1.4142135623730950488f;
+constexpr float kEdtInfF = 1e12f;
 
-double octile_heuristic(Point a, Point b, bool allow_diagonal) {
-    const double dx = static_cast<double>(std::abs(a.x - b.x));
-    const double dy = static_cast<double>(std::abs(a.y - b.y));
+// 8 邻域方向表与防穿角组合位掩码（单次位与同时检验目标步进及对角两侧正交拐角）。
+constexpr int kDx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
+constexpr int kDy8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+constexpr std::uint8_t kDirCheckMask[8] = {
+    0x01u, // E  (+1,  0)
+    0x02u, // W  (-1,  0)
+    0x04u, // S  ( 0, +1)
+    0x08u, // N  ( 0, -1)
+    0x15u, // SE (+1, +1) | E | S
+    0x29u, // NE (+1, -1) | E | N
+    0x46u, // SW (-1, +1) | W | S
+    0x8Au, // NW (-1, -1) | W | N
+};
+
+inline int dir_index_from_delta(int dx, int dy) noexcept {
+    if (dx == 1 && dy == 0) return 0;
+    if (dx == -1 && dy == 0) return 1;
+    if (dx == 0 && dy == 1) return 2;
+    if (dx == 0 && dy == -1) return 3;
+    if (dx == 1 && dy == 1) return 4;
+    if (dx == 1 && dy == -1) return 5;
+    if (dx == -1 && dy == 1) return 6;
+    if (dx == -1 && dy == -1) return 7;
+    return -1;
+}
+
+inline float octile_heuristic_f(int ax, int ay, int bx, int by, bool allow_diagonal) noexcept {
+    const float dx = static_cast<float>(std::abs(ax - bx));
+    const float dy = static_cast<float>(std::abs(ay - by));
     if (!allow_diagonal) {
         return dx + dy;
     }
-    return (dx + dy) + (kSqrt2 - 2.0) * std::min(dx, dy);
+    return (dx + dy) + (kSqrt2F - 2.0f) * std::min(dx, dy);
+}
+
+// Felzenszwalb-Huttenlocher O(N) 精确一维平方欧氏距离变换（单精度浮点，0.2ms 覆盖 208x192 全岛）。
+void edt1d_sq_f32(const float* src,
+                  int n,
+                  float* dst,
+                  std::vector<int>& v,
+                  std::vector<float>& z) {
+    int k = -1;
+    for (int q = 0; q < n; ++q) {
+        if (src[q] >= kEdtInfF * 0.5f) continue;
+        if (k < 0) {
+            k = 0;
+            v[0] = q;
+            z[0] = -std::numeric_limits<float>::infinity();
+            z[1] = std::numeric_limits<float>::infinity();
+            continue;
+        }
+        float s = 0.0f;
+        while (true) {
+            const int vk = v[static_cast<std::size_t>(k)];
+            const float qf = static_cast<float>(q);
+            const float vkf = static_cast<float>(vk);
+            s = ((src[q] + qf * qf) - (src[vk] + vkf * vkf)) / (2.0f * (qf - vkf));
+            if (s > z[static_cast<std::size_t>(k)]) break;
+            --k;
+            if (k < 0) break;
+        }
+        ++k;
+        v[static_cast<std::size_t>(k)] = q;
+        z[static_cast<std::size_t>(k)] =
+            (k == 0) ? -std::numeric_limits<float>::infinity() : s;
+        z[static_cast<std::size_t>(k + 1)] = std::numeric_limits<float>::infinity();
+    }
+    if (k < 0) {
+        for (int q = 0; q < n; ++q) dst[q] = kEdtInfF;
+        return;
+    }
+    int idx = 0;
+    for (int q = 0; q < n; ++q) {
+        const float qf = static_cast<float>(q);
+        while (z[static_cast<std::size_t>(idx + 1)] < qf) {
+            ++idx;
+        }
+        const int vi = v[static_cast<std::size_t>(idx)];
+        const float d = qf - static_cast<float>(vi);
+        dst[q] = d * d + src[vi];
+    }
+}
+
+// 计算每格到 source_mask!=0 最近源格的精确欧氏格距；无源格时返回空 vector 避免无效遍历。
+std::vector<float> compute_edt_cells_f32(int w, int h, const std::vector<std::uint8_t>& source_mask) {
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    if (w <= 0 || h <= 0 || source_mask.size() != n) return {};
+    bool any = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (source_mask[i] != 0u) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) return {};
+
+    std::vector<float> tmp(n, kEdtInfF);
+    std::vector<float> out(n, kEdtInfF);
+    const int max_dim = std::max(w, h);
+    std::vector<int> v(static_cast<std::size_t>(max_dim + 2), 0);
+    std::vector<float> z(static_cast<std::size_t>(max_dim + 2), 0.0f);
+    std::vector<float> line_in(static_cast<std::size_t>(max_dim), kEdtInfF);
+    std::vector<float> line_out(static_cast<std::size_t>(max_dim), kEdtInfF);
+
+    for (int y = 0; y < h; ++y) {
+        const std::size_t row = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x) {
+            line_in[static_cast<std::size_t>(x)] = (source_mask[row + static_cast<std::size_t>(x)] != 0u) ? 0.0f : kEdtInfF;
+        }
+        edt1d_sq_f32(line_in.data(), w, tmp.data() + row, v, z);
+    }
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            line_in[static_cast<std::size_t>(y)] =
+                tmp[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)];
+        }
+        edt1d_sq_f32(line_in.data(), h, line_out.data(), v, z);
+        for (int y = 0; y < h; ++y) {
+            const float sq = line_out[static_cast<std::size_t>(y)];
+            out[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] =
+                (sq >= kEdtInfF * 0.5f) ? 1e6f : std::sqrt(std::max(0.0f, sq));
+        }
+    }
+    return out;
+}
+
+// 零堆分配可复用搜索工作区 + 4-ary 最小堆（16B 对齐节点内嵌 (x,y) 消除热路径整型除法，uint32 代次戳实现 O(1) 重置）。
+struct AStarOpenNode {
+    float f = 0.0f;
+    float g = 0.0f;
+    std::uint32_t idx = 0;
+    std::uint16_t x = 0;
+    std::uint16_t y = 0;
+};
+
+inline bool open_node_better(const AStarOpenNode& a, const AStarOpenNode& b) noexcept {
+    // 核心修复：等 f 时优先展开 g 更大（离终点更近）的节点，彻底消灭平地近似 BFS 扩散！
+    if (a.f != b.f) return a.f < b.f;
+    return a.g > b.g;
+}
+
+struct AStarWorkspace {
+    std::vector<float> g_score;
+    std::vector<std::int32_t> parent;
+    std::vector<std::uint8_t> step_jump;
+    std::vector<std::uint32_t> seen_gen;
+    std::vector<std::uint32_t> closed_gen;
+    std::vector<std::uint32_t> target_gen;
+    std::vector<AStarOpenNode> heap;
+    std::uint32_t gen = 0;
+    std::uint32_t tgen = 0;
+
+    void prepare(std::size_t n) {
+        if (g_score.size() < n) {
+            g_score.resize(n, 0.0f);
+            parent.resize(n, -1);
+            step_jump.resize(n, 0u);
+            seen_gen.assign(n, 0u);
+            closed_gen.assign(n, 0u);
+            target_gen.assign(n, 0u);
+            gen = 0;
+            tgen = 0;
+        }
+        ++gen;
+        if (gen == 0u) {
+            std::fill(seen_gen.begin(), seen_gen.end(), 0u);
+            std::fill(closed_gen.begin(), closed_gen.end(), 0u);
+            gen = 1u;
+        }
+        heap.clear();
+        if (heap.capacity() < 1024u) {
+            heap.reserve(1024u);
+        }
+    }
+
+    std::uint32_t next_target_gen(std::size_t n) {
+        if (target_gen.size() < n) {
+            target_gen.assign(n, 0u);
+            tgen = 0;
+        }
+        ++tgen;
+        if (tgen == 0u) {
+            std::fill(target_gen.begin(), target_gen.end(), 0u);
+            tgen = 1u;
+        }
+        return tgen;
+    }
+
+    void heap_push(AStarOpenNode node) {
+        std::size_t i = heap.size();
+        heap.push_back(node);
+        while (i > 0u) {
+            const std::size_t p = (i - 1u) >> 2;
+            if (!open_node_better(node, heap[p])) break;
+            heap[i] = heap[p];
+            i = p;
+        }
+        heap[i] = node;
+    }
+
+    AStarOpenNode heap_pop() {
+        const AStarOpenNode top = heap[0];
+        const AStarOpenNode last = heap.back();
+        heap.pop_back();
+        const std::size_t sz = heap.size();
+        if (sz > 0u) {
+            std::size_t i = 0;
+            while (true) {
+                const std::size_t c0 = (i << 2) + 1u;
+                if (c0 >= sz) break;
+                std::size_t best = c0;
+                const std::size_t c_end = std::min(sz, c0 + 4u);
+                for (std::size_t c = c0 + 1u; c < c_end; ++c) {
+                    if (open_node_better(heap[c], heap[best])) {
+                        best = c;
+                    }
+                }
+                if (!open_node_better(heap[best], last)) break;
+                heap[i] = heap[best];
+                i = best;
+            }
+            heap[i] = last;
+        }
+        return top;
+    }
+};
+
+AStarWorkspace& thread_astar_workspace() {
+    thread_local AStarWorkspace ws;
+    return ws;
+}
+
+bool is_bridge_or_adjacent(const GridData& grid, int gx, int gy) noexcept {
+    if (grid.get(gx, gy) == GridCellKind::Bridge) return true;
+    const int w = grid.width;
+    const int h = grid.height;
+    if (gx > 0 && grid.get(gx - 1, gy) == GridCellKind::Bridge) return true;
+    if (gx + 1 < w && grid.get(gx + 1, gy) == GridCellKind::Bridge) return true;
+    if (gy > 0 && grid.get(gx, gy - 1) == GridCellKind::Bridge) return true;
+    if (gy + 1 < h && grid.get(gx, gy + 1) == GridCellKind::Bridge) return true;
+    return false;
 }
 
 bool species_matches_mode(const MapObject& obj, std::string_view mode) {
@@ -96,15 +332,35 @@ std::optional<Point> resolve_start_cell(const WeightedTraversableGrid& grid,
     return std::nullopt;
 }
 
-bool has_flat_line_of_sight(const WeightedTraversableGrid& grid, Point a, Point b) {
+bool has_flat_line_of_sight(const WeightedTraversableGrid& grid,
+                            Point a,
+                            Point b,
+                            double max_interior_soft,
+                            bool respect_hard_avoid,
+                            Point eff_start,
+                            Point eff_goal,
+                            const AStarQueryOptions* opt) {
     if (!grid.in_bounds(a.x, a.y) || !grid.in_bounds(b.x, b.y)) return false;
     if (!grid.is_walkable(a.x, a.y) || !grid.is_walkable(b.x, b.y)) return false;
     if (grid.requires_jump(a.x, a.y) || grid.requires_jump(b.x, b.y)) return false;
     const bool has_e = grid.has_elevation();
     const std::uint8_t base_e = has_e ? grid.elevation_at(a.x, a.y) : 0u;
     if (has_e && grid.elevation_at(b.x, b.y) != base_e) return false;
-    const double max_soft = std::max(grid.total_soft_cost_at(a.x, a.y),
-                                     grid.total_soft_cost_at(b.x, b.y)) + 0.05;
+
+    const int w = grid.width();
+    const auto* forbid = (opt != nullptr && opt->forbidden_mask != nullptr &&
+                          opt->forbidden_mask->size() == static_cast<std::size_t>(w) * static_cast<std::size_t>(grid.height()))
+                             ? opt->forbidden_mask
+                             : nullptr;
+    const auto* min_soft = (opt != nullptr && opt->min_soft_mask != nullptr &&
+                            opt->min_soft_mask->size() == static_cast<std::size_t>(w) * static_cast<std::size_t>(grid.height()))
+                               ? opt->min_soft_mask
+                               : nullptr;
+    const bool has_zone_cb = (opt != nullptr && static_cast<bool>(opt->cell_allowed));
+    const bool has_blk_dirs = grid.has_blocked_dirs();
+    const bool start_in_avoid = respect_hard_avoid && grid.is_hard_avoid(eff_start.x, eff_start.y);
+    const bool goal_in_avoid = respect_hard_avoid && grid.is_hard_avoid(eff_goal.x, eff_goal.y);
+    constexpr int kEndpointExemptR2 = 9;
 
     int x0 = a.x;
     int y0 = a.y;
@@ -116,14 +372,35 @@ bool has_flat_line_of_sight(const WeightedTraversableGrid& grid, Point a, Point 
     const int sy = (y0 < y1) ? 1 : -1;
     int err = dx - dy;
 
-    auto cell_ok = [&](int gx, int gy) -> bool {
+    auto cell_ok = [&](int gx, int gy, bool is_endpoint) -> bool {
         if (!grid.in_bounds(gx, gy) || !grid.is_walkable(gx, gy) || grid.requires_jump(gx, gy)) {
             return false;
         }
+        const std::size_t idx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(w) +
+                                static_cast<std::size_t>(gx);
+        if (forbid != nullptr && (*forbid)[idx] != 0u) return false;
+        if (has_zone_cb && !opt->cell_allowed(gx, gy)) return false;
         // 保留木桥路点不被拉直跳过，防止窄桥漂移擦边落水。
         if (grid.cell_kind(gx, gy) == GridCellKind::Bridge) return false;
         if (has_e && grid.elevation_at(gx, gy) != base_e) return false;
-        if (grid.total_soft_cost_at(gx, gy) > max_soft) return false;
+        if (!is_endpoint) {
+            if (respect_hard_avoid && grid.is_hard_avoid_idx(idx)) {
+                const bool near_s = start_in_avoid &&
+                                    ((gx - eff_start.x) * (gx - eff_start.x) +
+                                         (gy - eff_start.y) * (gy - eff_start.y) <= kEndpointExemptR2);
+                const bool near_g = goal_in_avoid &&
+                                    ((gx - eff_goal.x) * (gx - eff_goal.x) +
+                                         (gy - eff_goal.y) * (gy - eff_goal.y) <= kEndpointExemptR2);
+                if (!near_s && !near_g) {
+                    return false;
+                }
+            }
+            double soft = grid.total_soft_cost_at(gx, gy);
+            if (min_soft != nullptr) {
+                soft = std::max(soft, static_cast<double>((*min_soft)[idx]));
+            }
+            if (soft > max_interior_soft) return false;
+        }
         return true;
     };
 
@@ -143,47 +420,75 @@ bool has_flat_line_of_sight(const WeightedTraversableGrid& grid, Point a, Point 
             y0 += sy;
             step_y = true;
         }
-        if (!cell_ok(x0, y0) || grid.is_edge_blacklisted({px, py, x0, y0}) ||
-            grid.is_directed_step_blacklisted({px, py, x0, y0})) {
-            return false;
-        }
-        if (step_x && step_y) {
-            if (!cell_ok(px + sx, py) || !cell_ok(px, py + sy)) return false;
-            if (grid.is_edge_blacklisted({px, py, px + sx, py}) ||
-                grid.is_edge_blacklisted({px, py, px, py + sy}) ||
-                grid.is_directed_step_blacklisted({px, py, px + sx, py}) ||
-                grid.is_directed_step_blacklisted({px, py, px, py + sy})) {
+        const bool is_end = (x0 == x1 && y0 == y1);
+        if (!cell_ok(x0, y0, is_end)) return false;
+        if (has_blk_dirs) {
+            const int d = dir_index_from_delta(x0 - px, y0 - py);
+            const std::size_t pidx = static_cast<std::size_t>(py) * static_cast<std::size_t>(w) +
+                                     static_cast<std::size_t>(px);
+            if (d >= 0 && (grid.blocked_dir_bits_idx(pidx) & kDirCheckMask[d]) != 0u) {
                 return false;
             }
+        }
+        if (step_x && step_y) {
+            if (!cell_ok(px + sx, py, false) || !cell_ok(px, py + sy, false)) return false;
         }
     }
     return true;
 }
 
-// 视线拉直（String-pulling）：消除 8 邻域 A* 锯齿折线，减少频繁转向与启停损耗，
-// 同时严格守住等高、非跳跃、软缓冲与黑名单边界，绝不切角擦崖。
+// 视线拉直（String-pulling）：前缀和 O(1) 排除跳跃/木桥段，并严格按内部路点软代价上限守住房屋/树木安全余量，
+// 绝不用高软代价起终点放宽中间直线的擦墙上限。
 std::vector<Waypoint> smooth_path_string_pull(const WeightedTraversableGrid& grid,
-                                              const std::vector<Waypoint>& raw) {
+                                              const std::vector<Waypoint>& raw,
+                                              bool respect_hard_avoid,
+                                              Point eff_start,
+                                              Point eff_goal,
+                                              const AStarQueryOptions* opt) {
     if (raw.size() < 3u) return raw;
+    const std::size_t m = raw.size();
+    std::vector<int> special_prefix(m + 1u, 0);
+    std::vector<double> raw_soft(m, 0.0);
+    const int w = grid.width();
+    const auto* min_soft = (opt != nullptr && opt->min_soft_mask != nullptr &&
+                            opt->min_soft_mask->size() == static_cast<std::size_t>(w) * static_cast<std::size_t>(grid.height()))
+                               ? opt->min_soft_mask
+                               : nullptr;
+    for (std::size_t k = 0; k < m; ++k) {
+        const bool spec = raw[k].jump || grid.cell_kind(raw[k].gx, raw[k].gy) == GridCellKind::Bridge;
+        special_prefix[k + 1u] = special_prefix[k] + (spec ? 1 : 0);
+        double s = grid.total_soft_cost_at(raw[k].gx, raw[k].gy);
+        if (min_soft != nullptr && grid.in_bounds(raw[k].gx, raw[k].gy)) {
+            const std::size_t idx = static_cast<std::size_t>(raw[k].gy) * static_cast<std::size_t>(w) +
+                                    static_cast<std::size_t>(raw[k].gx);
+            s = std::max(s, static_cast<double>((*min_soft)[idx]));
+        }
+        raw_soft[k] = s;
+    }
+
     std::vector<Waypoint> out;
-    out.reserve(raw.size());
+    out.reserve(m);
     std::size_t i = 0;
     out.push_back(raw[0]);
-    while (i + 1u < raw.size()) {
+    while (i + 1u < m) {
         std::size_t far = i + 1u;
         if (!raw[i + 1u].jump &&
             grid.cell_kind(raw[i].gx, raw[i].gy) != GridCellKind::Bridge &&
             grid.cell_kind(raw[i + 1u].gx, raw[i + 1u].gy) != GridCellKind::Bridge) {
-            for (std::size_t j = raw.size() - 1u; j > i + 1u; --j) {
-                bool any_special = false;
-                for (std::size_t k = i + 1u; k <= j; ++k) {
-                    if (raw[k].jump || grid.cell_kind(raw[k].gx, raw[k].gy) == GridCellKind::Bridge) {
-                        any_special = true;
-                        break;
-                    }
+            // 仅在无跳跃/木桥的最大连续平滑区段内查找最远安全可视点。
+            std::size_t seg_end = i + 1u;
+            while (seg_end + 1u < m &&
+                   special_prefix[seg_end + 2u] == special_prefix[i + 1u]) {
+                ++seg_end;
+            }
+            for (std::size_t j = seg_end; j > i + 1u; --j) {
+                double max_inner_soft = 0.0;
+                for (std::size_t k = i + 1u; k < j; ++k) {
+                    max_inner_soft = std::max(max_inner_soft, raw_soft[k]);
                 }
-                if (any_special) continue;
-                if (has_flat_line_of_sight(grid, {raw[i].gx, raw[i].gy}, {raw[j].gx, raw[j].gy})) {
+                if (has_flat_line_of_sight(grid, {raw[i].gx, raw[i].gy}, {raw[j].gx, raw[j].gy},
+                                           max_inner_soft + 0.05, respect_hard_avoid,
+                                           eff_start, eff_goal, opt)) {
                     far = j;
                     break;
                 }
@@ -210,21 +515,6 @@ void apply_hazard_soft_buffer(GridData& grid, double edge_cost, double corridor_
         grid.soft_cost.assign(n, 0.0f);
     }
 
-    auto hazard_at = [&](int gx, int gy) -> bool {
-        return grid.in_bounds(gx, gy) && is_hazard_kind(grid.get(gx, gy));
-    };
-
-    bool any_hazard = false;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (is_hazard_kind(static_cast<GridCellKind>(grid.cells[i]))) {
-            any_hazard = true;
-            break;
-        }
-    }
-    if (!any_hazard) {
-        return;
-    }
-
     const double ec = std::max(1.0, edge_cost);
     const double cc = std::max(ec, corridor_cost);
     const float edge_extra = static_cast<float>(ec - 1.0);
@@ -233,19 +523,40 @@ void apply_hazard_soft_buffer(GridData& grid, double edge_cost, double corridor_
         return;
     }
 
+    std::vector<std::uint8_t> bldg_src(n, 0u);
+    std::vector<std::uint8_t> trunk_src(n, 0u);
+    bool any_water_or_cliff = false;
+    bool any_bldg = false;
+    bool any_trunk = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto kind = static_cast<GridCellKind>(grid.cells[i]);
+        if (kind == GridCellKind::WaterDeep || kind == GridCellKind::CliffHigh) {
+            any_water_or_cliff = true;
+        }
+        if (kind == GridCellKind::Building || kind == GridCellKind::CliffHigh) {
+            bldg_src[i] = 1u;
+            any_bldg = true;
+        } else if (kind == GridCellKind::Trunk) {
+            trunk_src[i] = 1u;
+            any_trunk = true;
+        }
+    }
+    if (!any_water_or_cliff && !any_bldg && !any_trunk) {
+        return;
+    }
+
+    // 1. 深水/陡崖/建筑/树干 1 格紧邻与 2 格双侧夹缝经典保底缓冲（严格遵守 edge_cost/corridor_cost 数值契约，
+    //    不污染干沙滩 2 格以外巡逻车道；多格房屋/树木凸势场由 WeightedTraversableGrid::apply_classified_obstacle_clearance 叠加）。
+    auto hazard_at = [&](int gx, int gy) -> bool {
+        return grid.in_bounds(gx, gy) && is_hazard_kind(grid.get(gx, gy));
+    };
     for (int gy = 0; gy < h; ++gy) {
         const auto row_off = static_cast<std::size_t>(gy) * static_cast<std::size_t>(w);
         for (int gx = 0; gx < w; ++gx) {
-            // 仅对 Walkable 格施加软绕行缓冲，绝不抬高 Bridge 或改写任何不可通行格。
-            if (grid.get(gx, gy) != GridCellKind::Walkable) {
-                continue;
-            }
-            // 使用 4 邻域紧邻判据：陡崖/深水沿线与夹缝全覆盖，同时不误伤木桥与窄河正交登陆格。
+            if (grid.get(gx, gy) != GridCellKind::Walkable) continue;
             const bool near_h = hazard_at(gx - 1, gy) || hazard_at(gx + 1, gy) ||
                                 hazard_at(gx, gy - 1) || hazard_at(gx, gy + 1);
-            if (!near_h) {
-                continue;
-            }
+            if (!near_h) continue;
             const bool has_l = hazard_at(gx - 1, gy) || hazard_at(gx - 2, gy);
             const bool has_r = hazard_at(gx + 1, gy) || hazard_at(gx + 2, gy);
             const bool has_u = hazard_at(gx, gy - 1) || hazard_at(gx, gy - 2);
@@ -259,15 +570,338 @@ void apply_hazard_soft_buffer(GridData& grid, double edge_cost, double corridor_
 }
 
 WeightedTraversableGrid::WeightedTraversableGrid(GridData data) : data_(std::move(data)) {
-    if (!data_.empty() &&
-        data_.soft_cost.size() !=
-            static_cast<std::size_t>(data_.width) * static_cast<std::size_t>(data_.height)) {
-        refresh_soft_buffer();
+    if (!data_.empty()) {
+        const std::size_t n =
+            static_cast<std::size_t>(data_.width) * static_cast<std::size_t>(data_.height);
+        if (data_.soft_cost.size() != n) {
+            refresh_soft_buffer();
+        } else {
+            rebuild_hard_avoid_from_grid();
+            rebuild_fast_cost_and_components();
+        }
     }
 }
 
 void WeightedTraversableGrid::refresh_soft_buffer() {
     apply_hazard_soft_buffer(data_);
+    rebuild_hard_avoid_from_grid();
+    rebuild_fast_cost_and_components();
+    ++geometry_version_;
+}
+
+void WeightedTraversableGrid::rebuild_fast_cost_and_components() {
+    fast_walk_cost_.clear();
+    comp_pass2_id_.clear();
+    comp_pass1_id_.clear();
+    if (data_.empty()) return;
+    const int w = data_.width;
+    const int h = data_.height;
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    fast_walk_cost_.assign(n, 0.0f);
+    const std::uint8_t* cells = data_.cells.data();
+    const float* ssoft = (data_.soft_cost.size() == n) ? data_.soft_cost.data() : nullptr;
+    const bool has_ov_b = !overlay_blocked_mask_.empty();
+    const bool has_ov_s = !overlay_soft_dense_.empty();
+    for (std::size_t i = 0; i < n; ++i) {
+        if (has_ov_b && overlay_blocked_mask_[i] != 0u) continue;
+        const auto kind = static_cast<GridCellKind>(cells[i]);
+        const double base = cell_base_cost(kind);
+        if (!std::isfinite(base)) continue;
+        float c = static_cast<float>(base);
+        if (kind == GridCellKind::Walkable && ssoft != nullptr) {
+            const float s = ssoft[i];
+            if (std::isfinite(s) && s > 0.0f) c += s;
+        }
+        if (has_ov_s) c += overlay_soft_dense_[i];
+        fast_walk_cost_[i] = c;
+    }
+
+    // 预计算静态全通行（Pass 2）与硬安全走廊（Pass 1）连通分量 ID，使不可达查询与 Pass1->Pass2 切换 O(1) 秒判。
+    const std::uint8_t* elev = data_.has_elevation() ? data_.elevation.data() : nullptr;
+    auto build_components = [&](bool respect_hard_avoid, std::vector<std::uint16_t>& out_comp) {
+        out_comp.assign(n, 0u);
+        std::vector<std::uint32_t> stack;
+        stack.reserve(1024u);
+        std::uint16_t next_id = 0u;
+        for (int y = 0; y < h; ++y) {
+            const std::size_t row = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+            for (int x = 0; x < w; ++x) {
+                const std::size_t sidx = row + static_cast<std::size_t>(x);
+                if (out_comp[sidx] != 0u || fast_walk_cost_[sidx] <= 0.0f) continue;
+                if (respect_hard_avoid && has_hard_avoid_cells_ && hard_avoid_mask_[sidx] != 0u) continue;
+                if (next_id == 65535u) {
+                    out_comp.clear();
+                    return;
+                }
+                ++next_id;
+                out_comp[sidx] = next_id;
+                stack.clear();
+                stack.push_back(static_cast<std::uint32_t>(sidx));
+                while (!stack.empty()) {
+                    const std::size_t cidx = stack.back();
+                    stack.pop_back();
+                    const int cx = static_cast<int>(cidx) % w;
+                    const int cy = static_cast<int>(cidx) / w;
+                    const auto src_k = static_cast<GridCellKind>(cells[cidx]);
+                    const std::uint8_t src_e = (elev != nullptr) ? elev[cidx] : 0u;
+                    for (int d = 0; d < 4; ++d) {
+                        const int nx = cx + kDx8[d];
+                        const int ny = cy + kDy8[d];
+                        if (static_cast<unsigned>(nx) >= static_cast<unsigned>(w) ||
+                            static_cast<unsigned>(ny) >= static_cast<unsigned>(h)) continue;
+                        const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
+                                                 static_cast<std::size_t>(nx);
+                        if (out_comp[nidx] != 0u || fast_walk_cost_[nidx] <= 0.0f) continue;
+                        if (respect_hard_avoid && has_hard_avoid_cells_ && hard_avoid_mask_[nidx] != 0u) continue;
+                        const auto dst_k = static_cast<GridCellKind>(cells[nidx]);
+                        if (elev != nullptr && src_k != GridCellKind::Bridge && dst_k != GridCellKind::Bridge) {
+                            if (std::abs(static_cast<int>(elev[nidx]) - static_cast<int>(src_e)) >= 2) continue;
+                        }
+                        out_comp[nidx] = next_id;
+                        stack.push_back(static_cast<std::uint32_t>(nidx));
+                    }
+                }
+            }
+        }
+    };
+    build_components(/*respect_hard_avoid=*/false, comp_pass2_id_);
+    if (has_hard_avoid_cells_) {
+        build_components(/*respect_hard_avoid=*/true, comp_pass1_id_);
+    }
+}
+
+void WeightedTraversableGrid::rebuild_hard_avoid_from_grid(const ObstacleClearanceConfig& cfg) {
+    hard_avoid_mask_.clear();
+    has_hard_avoid_cells_ = false;
+    if (data_.empty()) return;
+    const int w = data_.width;
+    const int h = data_.height;
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<std::uint8_t> bldg_src(n, 0u);
+    std::vector<std::uint8_t> trunk_src(n, 0u);
+    bool any_b = false;
+    bool any_t = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto kind = static_cast<GridCellKind>(data_.cells[i]);
+        if (kind == GridCellKind::Building || kind == GridCellKind::CliffHigh) {
+            bldg_src[i] = 1u;
+            any_b = true;
+        } else if (kind == GridCellKind::Trunk) {
+            trunk_src[i] = 1u;
+            any_t = true;
+        }
+    }
+    if (!any_b && !any_t) return;
+    const std::vector<float> edt_b = any_b ? compute_edt_cells_f32(w, h, bldg_src) : std::vector<float>{};
+    const std::vector<float> edt_t = any_t ? compute_edt_cells_f32(w, h, trunk_src) : std::vector<float>{};
+    const float rhb = static_cast<float>(std::max(0.0, cfg.building_hard_radius));
+    const float rht = static_cast<float>(std::max(0.0, cfg.trunk_hard_radius));
+    hard_avoid_mask_.assign(n, 0u);
+    for (int gy = 0; gy < h; ++gy) {
+        const std::size_t row = static_cast<std::size_t>(gy) * static_cast<std::size_t>(w);
+        for (int gx = 0; gx < w; ++gx) {
+            const std::size_t idx = row + static_cast<std::size_t>(gx);
+            if (data_.get(gx, gy) != GridCellKind::Walkable) continue;
+            // 仅豁免木桥 4 邻域桥头（防封死桥口）；房屋/树干 2 格硬安全区在悬崖边同样生效，确需穿窄口时由 Pass 2 自动回退。
+            if (is_bridge_or_adjacent(data_, gx, gy)) continue;
+            const bool near_b = !edt_b.empty() && edt_b[idx] < rhb;
+            const bool near_t = !edt_t.empty() && edt_t[idx] < rht;
+            if (near_b || near_t) {
+                hard_avoid_mask_[idx] = 1u;
+                has_hard_avoid_cells_ = true;
+            }
+        }
+    }
+    if (!has_hard_avoid_cells_) {
+        hard_avoid_mask_.clear();
+    }
+}
+
+void WeightedTraversableGrid::apply_classified_obstacle_clearance(const std::vector<MapObject>& objects,
+                                                                  const ObstacleClearanceConfig& cfg) {
+    if (data_.empty()) return;
+    const int w = data_.width;
+    const int h = data_.height;
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    if (data_.soft_cost.size() != n) {
+        data_.soft_cost.assign(n, 0.0f);
+    }
+
+    std::vector<std::uint8_t> bldg_src(n, 0u);
+    std::vector<std::uint8_t> trunk_src(n, 0u);
+    bool any_b = false;
+    bool any_t = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto kind = static_cast<GridCellKind>(data_.cells[i]);
+        if (kind == GridCellKind::Building || kind == GridCellKind::CliffHigh) {
+            bldg_src[i] = 1u;
+            any_b = true;
+        } else if (kind == GridCellKind::Trunk) {
+            trunk_src[i] = 1u;
+            any_t = true;
+        }
+    }
+    for (const auto& obj : objects) {
+        if (obj.removed) continue;
+        const bool has_trunk = (obj.trunk_x > 0.0 || obj.trunk_y > 0.0);
+        const double ox = has_trunk ? obj.trunk_x : obj.x;
+        const double oy = has_trunk ? obj.trunk_y : obj.y;
+        if (!std::isfinite(ox) || !std::isfinite(oy)) continue;
+        const int gx = static_cast<int>(std::floor(ox));
+        const int gy = static_cast<int>(std::floor(oy));
+        if (gx < 0 || gx >= w || gy < 0 || gy >= h) continue;
+        const std::size_t idx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(w) +
+                                static_cast<std::size_t>(gx);
+        if (obj.species == "building") {
+            bldg_src[idx] = 1u;
+            any_b = true;
+        } else {
+            trunk_src[idx] = 1u;
+            any_t = true;
+        }
+    }
+
+    hard_avoid_mask_.clear();
+    has_hard_avoid_cells_ = false;
+    if (!any_b && !any_t) {
+        ++geometry_version_;
+        return;
+    }
+
+    const std::vector<float> edt_b = any_b ? compute_edt_cells_f32(w, h, bldg_src) : std::vector<float>{};
+    const std::vector<float> edt_t = any_t ? compute_edt_cells_f32(w, h, trunk_src) : std::vector<float>{};
+    const float rhb = static_cast<float>(std::max(0.0, cfg.building_hard_radius));
+    const float rsb = static_cast<float>(std::max(cfg.building_hard_radius, cfg.building_soft_radius));
+    const float wb = static_cast<float>(std::max(0.0, cfg.building_soft_weight));
+    const float rht = static_cast<float>(std::max(0.0, cfg.trunk_hard_radius));
+    const float rst = static_cast<float>(std::max(cfg.trunk_hard_radius, cfg.trunk_soft_radius));
+    const float wt = static_cast<float>(std::max(0.0, cfg.trunk_soft_weight));
+
+    hard_avoid_mask_.assign(n, 0u);
+    auto is_water_adjacent_bridge = [&](int gx, int gy) -> bool {
+        for (int dy = -2; dy <= 2; ++dy) {
+            const int ny = gy + dy;
+            if (ny < 0 || ny >= h) continue;
+            for (int dx = -2; dx <= 2; ++dx) {
+                const int nx = gx + dx;
+                if (nx < 0 || nx >= w) continue;
+                const GridCellKind nk = data_.get(nx, ny);
+                if (nk == GridCellKind::WaterDeep || nk == GridCellKind::NarrowRiver) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    for (int gy = 0; gy < h; ++gy) {
+        const std::size_t row = static_cast<std::size_t>(gy) * static_cast<std::size_t>(w);
+        for (int gx = 0; gx < w; ++gx) {
+            const GridCellKind kind = data_.get(gx, gy);
+            if (kind == GridCellKind::Bridge) {
+                // 仅真实跨水窄桥豁免建筑/树木硬避让；贴屋木质门廊/广场铺装虽标为 Bridge，必须施加同等 >=2 格净空，
+                // 防止门廊沦为零惩罚“磁铁”把 A* 吸进建筑墙角。
+                if (is_water_adjacent_bridge(gx, gy)) continue;
+            } else if (kind != GridCellKind::Walkable && kind != GridCellKind::Cliff1) {
+                continue;
+            }
+            const std::size_t idx = row + static_cast<std::size_t>(gx);
+
+            float pen = 0.0f;
+            bool avoid = false;
+            if (!edt_b.empty()) {
+                const float db = edt_b[idx];
+                if (db < rhb) avoid = true;
+                if (db < rsb) {
+                    const float t = (rsb - db) / rsb;
+                    // 外圈 [r_hard, r_soft) 用温和凸势场引导通道居中而不破坏 A* 启发式紧致度；
+                    // 内圈 < r_hard 叠加强斥力（+6.0）专供 Pass 2 窄门回退时仍死守中轴。
+                    pen += wb * t * t + ((db < rhb) ? 6.0f : 0.0f);
+                }
+            }
+            if (!edt_t.empty()) {
+                const float dt = edt_t[idx];
+                if (dt < rht) avoid = true;
+                if (dt < rst) {
+                    const float t = (rst - dt) / rst;
+                    pen += wt * t * t + ((dt < rht) ? 5.0f : 0.0f);
+                }
+            }
+            if (avoid) {
+                hard_avoid_mask_[idx] = 1u;
+                has_hard_avoid_cells_ = true;
+            }
+            if (pen > 0.0f) {
+                float& cur = data_.soft_cost[idx];
+                cur = std::max(std::isfinite(cur) ? cur : 0.0f, pen);
+            }
+        }
+    }
+    if (!has_hard_avoid_cells_) {
+        hard_avoid_mask_.clear();
+    }
+    rebuild_fast_cost_and_components();
+    ++geometry_version_;
+}
+
+void WeightedTraversableGrid::rebuild_blocked_dir_mask() {
+    if (data_.empty() ||
+        (blacklisted_edges_.empty() && blacklisted_directed_steps_.empty() && overlay_blocked_steps_.empty())) {
+        blocked_dir_mask_.clear();
+        return;
+    }
+    const int w = data_.width;
+    const int h = data_.height;
+    blocked_dir_mask_.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0u);
+    auto stamp_dir = [&](int x0, int y0, int x1, int y1) {
+        if (!in_bounds(x0, y0) || !in_bounds(x1, y1)) return;
+        const int d = dir_index_from_delta(x1 - x0, y1 - y0);
+        if (d < 0) return;
+        blocked_dir_mask_[static_cast<std::size_t>(y0) * static_cast<std::size_t>(w) +
+                          static_cast<std::size_t>(x0)] |= static_cast<std::uint8_t>(1u << d);
+    };
+    for (const auto& e : blacklisted_edges_) {
+        stamp_dir(e.x0, e.y0, e.x1, e.y1);
+        stamp_dir(e.x1, e.y1, e.x0, e.y0);
+    }
+    for (const auto& s : blacklisted_directed_steps_) {
+        stamp_dir(s.from_gx, s.from_gy, s.to_gx, s.to_gy);
+    }
+    for (const auto& s : overlay_blocked_steps_) {
+        stamp_dir(s.from_gx, s.from_gy, s.to_gx, s.to_gy);
+    }
+}
+
+void WeightedTraversableGrid::rebuild_overlay_dense_mirrors() {
+    if (data_.empty()) {
+        overlay_blocked_mask_.clear();
+        overlay_soft_dense_.clear();
+        return;
+    }
+    const int w = data_.width;
+    const int h = data_.height;
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    if (overlay_blocked_cells_.empty()) {
+        overlay_blocked_mask_.clear();
+    } else {
+        overlay_blocked_mask_.assign(n, 0u);
+        for (const auto& [gx, gy] : overlay_blocked_cells_) {
+            if (in_bounds(gx, gy)) {
+                overlay_blocked_mask_[static_cast<std::size_t>(gy) * static_cast<std::size_t>(w) +
+                                      static_cast<std::size_t>(gx)] = 1u;
+            }
+        }
+    }
+    if (overlay_soft_costs_.empty()) {
+        overlay_soft_dense_.clear();
+    } else {
+        overlay_soft_dense_.assign(n, 0.0f);
+        for (const auto& [cell, penalty] : overlay_soft_costs_) {
+            if (in_bounds(cell.first, cell.second) && std::isfinite(penalty) && penalty > 0.0) {
+                overlay_soft_dense_[static_cast<std::size_t>(cell.second) * static_cast<std::size_t>(w) +
+                                    static_cast<std::size_t>(cell.first)] = static_cast<float>(penalty);
+            }
+        }
+    }
 }
 
 void WeightedTraversableGrid::raise_soft_cost(int gx, int gy, double min_soft_cost) {
@@ -279,10 +913,16 @@ void WeightedTraversableGrid::raise_soft_cost(int gx, int gy, double min_soft_co
     if (data_.soft_cost.size() != n) {
         data_.soft_cost.assign(n, 0.0f);
     }
-    float& cur = data_.soft_cost[static_cast<std::size_t>(gy) * static_cast<std::size_t>(data_.width) +
-                                 static_cast<std::size_t>(gx)];
+    const std::size_t idx =
+        static_cast<std::size_t>(gy) * static_cast<std::size_t>(data_.width) +
+        static_cast<std::size_t>(gx);
+    float& cur = data_.soft_cost[idx];
     const float target = static_cast<float>(min_soft_cost);
     cur = std::max(std::isfinite(cur) ? cur : 0.0f, target);
+    if (idx < fast_walk_cost_.size() && fast_walk_cost_[idx] > 0.0f &&
+        static_cast<GridCellKind>(data_.cells[idx]) == GridCellKind::Walkable) {
+        fast_walk_cost_[idx] = 1.0f + cur + overlay_soft_idx(idx);
+    }
 }
 
 void WeightedTraversableGrid::apply_cell_overrides(const std::vector<CellOverride>& overrides) {
@@ -347,26 +987,24 @@ double WeightedTraversableGrid::edge_cost(int x0, int y0, int x1, int y1, bool* 
     }
     const int dx = x1 - x0;
     const int dy = y1 - y0;
-    if (std::abs(dx) > 1 || std::abs(dy) > 1 || (dx == 0 && dy == 0)) {
+    const int dir = dir_index_from_delta(dx, dy);
+    if (dir < 0) {
         return kInfCost;
     }
     const double dst_cost = cell_cost(x1, y1);
     if (!std::isfinite(dst_cost)) {
         return kInfCost;
     }
-    if (is_edge_blacklisted({x0, y0, x1, y1}) || is_directed_step_blacklisted({x0, y0, x1, y1})) {
+    const int w = data_.width;
+    const std::size_t idx0 = static_cast<std::size_t>(y0) * static_cast<std::size_t>(w) +
+                             static_cast<std::size_t>(x0);
+    if (!blocked_dir_mask_.empty() && (blocked_dir_mask_[idx0] & kDirCheckMask[dir]) != 0u) {
         return kInfCost;
     }
-    const bool is_diag = (dx != 0 && dy != 0);
+    const bool is_diag = (dir >= 4);
     if (is_diag) {
         // 禁止斜向穿角穿过树干/建筑/深水拐角。
         if (!is_walkable(x0 + dx, y0) || !is_walkable(x0, y0 + dy)) {
-            return kInfCost;
-        }
-        if (is_edge_blacklisted({x0, y0, x0 + dx, y0}) ||
-            is_edge_blacklisted({x0, y0, x0, y0 + dy}) ||
-            is_directed_step_blacklisted({x0, y0, x0 + dx, y0}) ||
-            is_directed_step_blacklisted({x0, y0, x0, y0 + dy})) {
             return kInfCost;
         }
     }
@@ -409,7 +1047,9 @@ bool WeightedTraversableGrid::record_jump_failure(const GridEdge& edge) {
     const GridEdge key = edge.canonical();
     const int cnt = ++jump_fail_counts_[key];
     if (cnt >= kJumpFailBlacklistThreshold) {
-        blacklisted_edges_.insert(key);
+        if (blacklisted_edges_.insert(key).second) {
+            rebuild_blocked_dir_mask();
+        }
         return true;
     }
     return false;
@@ -418,15 +1058,17 @@ bool WeightedTraversableGrid::record_jump_failure(const GridEdge& edge) {
 bool WeightedTraversableGrid::blacklist_edge(const GridEdge& edge) {
     const GridEdge key = edge.canonical();
     jump_fail_counts_[key] = std::max(jump_fail_counts_[key], kJumpFailBlacklistThreshold);
-    return blacklisted_edges_.insert(key).second;
+    const bool inserted = blacklisted_edges_.insert(key).second;
+    if (inserted) {
+        rebuild_blocked_dir_mask();
+    }
+    return inserted;
 }
 
 int WeightedTraversableGrid::block_jump_cell_edges(int gx, int gy) {
     if (!in_bounds(gx, gy)) {
         return 0;
     }
-    static constexpr int kDx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
-    static constexpr int kDy8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
     int added = 0;
     for (int d = 0; d < 8; ++d) {
         const int nx = gx + kDx8[d];
@@ -438,6 +1080,9 @@ int WeightedTraversableGrid::block_jump_cell_edges(int gx, int gy) {
         if (blacklisted_edges_.insert(key).second) {
             ++added;
         }
+    }
+    if (added > 0) {
+        rebuild_blocked_dir_mask();
     }
     return added;
 }
@@ -459,23 +1104,48 @@ void WeightedTraversableGrid::apply_obstacle_snapshot(const ObstacleSnapshot& sn
         }
     }
     overlay_blocked_steps_ = snap.blocked_steps;
+    rebuild_overlay_dense_mirrors();
+    rebuild_blocked_dir_mask();
+    rebuild_fast_cost_and_components();
 }
 
 void WeightedTraversableGrid::clear_obstacle_snapshot() {
     overlay_blocked_cells_.clear();
     overlay_soft_costs_.clear();
     overlay_blocked_steps_.clear();
+    overlay_blocked_mask_.clear();
+    overlay_soft_dense_.clear();
+    rebuild_blocked_dir_mask();
+    rebuild_fast_cost_and_components();
 }
 
 bool WeightedTraversableGrid::blacklist_directed_step(const DirectedGridStep& step) {
-    return blacklisted_directed_steps_.insert(step).second;
+    const bool inserted = blacklisted_directed_steps_.insert(step).second;
+    if (inserted) {
+        rebuild_blocked_dir_mask();
+    }
+    return inserted;
 }
 
 bool WeightedTraversableGrid::unblock_directed_step(const DirectedGridStep& step) {
-    return blacklisted_directed_steps_.erase(step) > 0u;
+    const bool erased = blacklisted_directed_steps_.erase(step) > 0u;
+    if (erased) {
+        rebuild_blocked_dir_mask();
+    }
+    return erased;
 }
 
 bool WeightedTraversableGrid::is_directed_step_blacklisted(const DirectedGridStep& step) const {
+    if (!blocked_dir_mask_.empty() && in_bounds(step.from_gx, step.from_gy) && in_bounds(step.to_gx, step.to_gy)) {
+        const int d = dir_index_from_delta(step.to_gx - step.from_gx, step.to_gy - step.from_gy);
+        if (d >= 0) {
+            const std::size_t idx = static_cast<std::size_t>(step.from_gy) * static_cast<std::size_t>(data_.width) +
+                                    static_cast<std::size_t>(step.from_gx);
+            if ((blocked_dir_mask_[idx] & static_cast<std::uint8_t>(1u << d)) == 0u) {
+                return false;
+            }
+        }
+    }
     return blacklisted_directed_steps_.count(step) > 0u ||
            overlay_blocked_steps_.count(step) > 0u;
 }
@@ -487,28 +1157,406 @@ void WeightedTraversableGrid::clear_session_blacklist() {
     overlay_blocked_cells_.clear();
     overlay_soft_costs_.clear();
     overlay_blocked_steps_.clear();
+    overlay_blocked_mask_.clear();
+    overlay_soft_dense_.clear();
+    blocked_dir_mask_.clear();
+    rebuild_fast_cost_and_components();
 }
+
+namespace {
+
+// 统一极速 0 分配 A* 单趟内核（零除法坐标 + 步长偏移 + 预计算单格代价 + 双阶段房屋/树木硬安全走廊）。
+AStarResult run_astar_pass(const WeightedTraversableGrid& grid,
+                           Point eff_start,
+                           Point eff_goal,
+                           const AStarQueryOptions& opt,
+                           bool respect_hard_avoid) {
+    AStarResult res{};
+    const int w = grid.width();
+    const int h = grid.height();
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    const std::size_t sidx = static_cast<std::size_t>(eff_start.y) * static_cast<std::size_t>(w) +
+                             static_cast<std::size_t>(eff_start.x);
+    const std::size_t gidx = static_cast<std::size_t>(eff_goal.y) * static_cast<std::size_t>(w) +
+                             static_cast<std::size_t>(eff_goal.x);
+
+    const GridData& gd = grid.data();
+    const std::uint8_t* cells = gd.cells.data();
+    const std::uint8_t* elev = gd.has_elevation() ? gd.elevation.data() : nullptr;
+    const float* fast_cost = grid.fast_walk_cost_data();
+    const float* static_soft = (gd.soft_cost.size() == n) ? gd.soft_cost.data() : nullptr;
+    const bool has_ov_blk = grid.has_overlay_blocked();
+    const bool has_blk_dirs = grid.has_blocked_dirs();
+    const bool has_forbid = (opt.forbidden_mask != nullptr && opt.forbidden_mask->size() == n);
+    const std::uint8_t* forbid = has_forbid ? opt.forbidden_mask->data() : nullptr;
+    const bool has_min_soft = (opt.min_soft_mask != nullptr && opt.min_soft_mask->size() == n);
+    const float* min_soft = has_min_soft ? opt.min_soft_mask->data() : nullptr;
+    const bool has_zone_cb = static_cast<bool>(opt.cell_allowed);
+    const bool allow_jump = opt.allow_cliff_jump;
+    const bool allow_diag = opt.allow_diagonal;
+    const int dir_count = allow_diag ? 8 : 4;
+    const bool start_in_avoid = respect_hard_avoid && grid.is_hard_avoid_idx(sidx);
+    const bool goal_in_avoid = respect_hard_avoid && grid.is_hard_avoid_idx(gidx);
+    constexpr int kEndpointExemptR2 = 9;
+    // 温和 1.03x 启发式权重：保持 97%+ 最优性的同时显著压缩绕过软代价山丘的无效扩展节点。
+    constexpr float kHeuristicScale = 1.03f;
+
+    const int d_idx[8] = {1, -1, w, -w, w + 1, -w + 1, w - 1, -w - 1};
+    const int c1_off[8] = {0, 0, 0, 0, 1, 1, -1, -1};
+    const int c2_off[8] = {0, 0, 0, 0, w, -w, w, -w};
+
+    auto& ws = thread_astar_workspace();
+    ws.prepare(n);
+    const std::uint32_t gen = ws.gen;
+
+    auto cell_traversable = [&](int gx, int gy, std::size_t idx) -> bool {
+        if (fast_cost != nullptr) {
+            if (fast_cost[idx] <= 0.0f) return false;
+        } else {
+            if (has_ov_blk && grid.is_overlay_blocked_idx(idx)) return false;
+            if (!cell_is_walkable(static_cast<GridCellKind>(cells[idx]))) return false;
+        }
+        if (has_forbid && forbid[idx] != 0u) return false;
+        if (!allow_jump && cell_requires_jump(static_cast<GridCellKind>(cells[idx]))) return false;
+        if (has_zone_cb && !opt.cell_allowed(gx, gy)) return false;
+        return true;
+    };
+
+    ws.seen_gen[sidx] = gen;
+    ws.g_score[sidx] = 0.0f;
+    ws.parent[sidx] = -1;
+    ws.step_jump[sidx] = 0u;
+    ws.heap_push({octile_heuristic_f(eff_start.x, eff_start.y, eff_goal.x, eff_goal.y, allow_diag) * kHeuristicScale,
+                  0.0f, static_cast<std::uint32_t>(sidx),
+                  static_cast<std::uint16_t>(eff_start.x), static_cast<std::uint16_t>(eff_start.y)});
+
+    while (!ws.heap.empty()) {
+        const AStarOpenNode cur = ws.heap_pop();
+        const std::size_t cidx = cur.idx;
+        if (ws.closed_gen[cidx] == gen) {
+            continue;
+        }
+        ws.closed_gen[cidx] = gen;
+        ++res.expanded_nodes;
+
+        if (cidx == gidx) {
+            res.found = true;
+            res.total_cost = static_cast<double>(ws.g_score[gidx]);
+            std::vector<Waypoint> rev;
+            rev.reserve(128u);
+            std::int32_t trace = static_cast<std::int32_t>(gidx);
+            while (trace >= 0) {
+                const int tx = trace % w;
+                const int ty = trace / w;
+                rev.push_back({tx, ty, tx + 0.5, ty + 0.5,
+                               ws.step_jump[static_cast<std::size_t>(trace)] != 0u});
+                if (static_cast<std::size_t>(trace) == sidx) {
+                    break;
+                }
+                trace = ws.parent[static_cast<std::size_t>(trace)];
+            }
+            std::reverse(rev.begin(), rev.end());
+            res.waypoints = allow_diag
+                                ? smooth_path_string_pull(grid, rev, respect_hard_avoid, eff_start, eff_goal, &opt)
+                                : std::move(rev);
+            return res;
+        }
+
+        const int cx = static_cast<int>(cur.x);
+        const int cy = static_cast<int>(cur.y);
+        const float cur_g = ws.g_score[cidx];
+        const auto src_kind = static_cast<GridCellKind>(cells[cidx]);
+        const std::uint8_t src_e = (elev != nullptr) ? elev[cidx] : 0u;
+        const std::uint8_t blk_bits = has_blk_dirs ? grid.blocked_dir_bits_idx(cidx) : 0u;
+
+        for (int d = 0; d < dir_count; ++d) {
+            if (blk_bits != 0u && (blk_bits & kDirCheckMask[d]) != 0u) {
+                continue;
+            }
+            const int nx = cx + kDx8[d];
+            const int ny = cy + kDy8[d];
+            if (static_cast<unsigned>(nx) >= static_cast<unsigned>(w) ||
+                static_cast<unsigned>(ny) >= static_cast<unsigned>(h)) {
+                continue;
+            }
+            const std::size_t nidx = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(cidx) + d_idx[d]);
+            if (ws.closed_gen[nidx] == gen) {
+                continue;
+            }
+            if (!cell_traversable(nx, ny, nidx)) {
+                continue;
+            }
+            if (respect_hard_avoid && grid.is_hard_avoid_idx(nidx)) {
+                const bool near_s = start_in_avoid &&
+                                    ((nx - eff_start.x) * (nx - eff_start.x) +
+                                         (ny - eff_start.y) * (ny - eff_start.y) <= kEndpointExemptR2);
+                const bool near_g = goal_in_avoid &&
+                                    ((nx - eff_goal.x) * (nx - eff_goal.x) +
+                                         (ny - eff_goal.y) * (ny - eff_goal.y) <= kEndpointExemptR2);
+                if (!near_s && !near_g) {
+                    continue;
+                }
+            }
+
+            const bool is_diag = (d >= 4);
+            const std::size_t c1_idx = is_diag ? static_cast<std::size_t>(static_cast<std::ptrdiff_t>(cidx) + c1_off[d]) : 0u;
+            const std::size_t c2_idx = is_diag ? static_cast<std::size_t>(static_cast<std::ptrdiff_t>(cidx) + c2_off[d]) : 0u;
+            if (is_diag) {
+                if (!cell_traversable(nx, cy, c1_idx) || !cell_traversable(cx, ny, c2_idx)) {
+                    continue;
+                }
+            }
+
+            const auto dst_kind = static_cast<GridCellKind>(cells[nidx]);
+            const bool bridge_edge = (src_kind == GridCellKind::Bridge || dst_kind == GridCellKind::Bridge);
+            float elev_extra = 0.0f;
+            bool elev_jump = false;
+            if (elev != nullptr && !bridge_edge) {
+                const std::uint8_t dst_e = elev[nidx];
+                if (is_diag) {
+                    const std::uint8_t c1_e = elev[c1_idx];
+                    const std::uint8_t c2_e = elev[c2_idx];
+                    if (std::abs(static_cast<int>(c1_e) - static_cast<int>(src_e)) >= 2 ||
+                        std::abs(static_cast<int>(c2_e) - static_cast<int>(src_e)) >= 2 ||
+                        std::abs(static_cast<int>(c1_e) - static_cast<int>(dst_e)) >= 2 ||
+                        std::abs(static_cast<int>(c2_e) - static_cast<int>(dst_e)) >= 2) {
+                        continue;
+                    }
+                }
+                if (src_e != dst_e) {
+                    const int dz = static_cast<int>(dst_e) - static_cast<int>(src_e);
+                    if (dz >= 2 || dz <= -2) continue;
+                    if (src_e == 0u || dst_e == 0u) {
+                        elev_extra = (dz > 0) ? 0.2f : 0.0f;
+                    } else {
+                        elev_jump = true;
+                        elev_extra = (dst_kind == GridCellKind::Cliff1) ? 0.0f : ((dz > 0) ? 3.0f : 2.0f);
+                    }
+                }
+            }
+
+            float dst_cost = (fast_cost != nullptr) ? fast_cost[nidx] : static_cast<float>(cell_base_cost(dst_kind));
+            if (fast_cost == nullptr) {
+                if (dst_kind == GridCellKind::Walkable && static_soft != nullptr) {
+                    const float s = static_soft[nidx];
+                    if (std::isfinite(s) && s > 0.0f) dst_cost += s;
+                }
+                dst_cost += grid.overlay_soft_idx(nidx);
+            }
+            if (has_min_soft && dst_kind == GridCellKind::Walkable) {
+                const float base_s = (static_soft != nullptr && std::isfinite(static_soft[nidx]) && static_soft[nidx] > 0.0f)
+                                         ? static_soft[nidx]
+                                         : 0.0f;
+                if (min_soft[nidx] > base_s) {
+                    dst_cost += (min_soft[nidx] - base_s);
+                }
+            }
+
+            const float step_cost = dst_cost * (is_diag ? kSqrt2F : 1.0f) + elev_extra;
+            const float ng = cur_g + step_cost;
+            if (ws.seen_gen[nidx] != gen || ng + 1e-5f < ws.g_score[nidx]) {
+                ws.seen_gen[nidx] = gen;
+                ws.g_score[nidx] = ng;
+                ws.parent[nidx] = static_cast<std::int32_t>(cidx);
+                ws.step_jump[nidx] = (cell_requires_jump(dst_kind) || elev_jump) ? 1u : 0u;
+                const float h_val = octile_heuristic_f(nx, ny, eff_goal.x, eff_goal.y, allow_diag);
+                ws.heap_push({ng + h_val * kHeuristicScale, ng, static_cast<std::uint32_t>(nidx),
+                              static_cast<std::uint16_t>(nx), static_cast<std::uint16_t>(ny)});
+            }
+        }
+    }
+    return res;
+}
+
+// 单源早停 Dijkstra：零分配 + 零除法 + 预计算单格代价，一次搜索同时求出起点到全部剩余目标最短代价。
+void dijkstra_single_source_costs(const WeightedTraversableGrid& grid,
+                                  Point src,
+                                  const std::vector<Point>& dests,
+                                  std::size_t dest_begin,
+                                  int snap_radius,
+                                  std::vector<double>& out_costs) {
+    const std::size_t total_dests = dests.size();
+    if (dest_begin >= total_dests) return;
+    for (std::size_t k = dest_begin; k < total_dests; ++k) {
+        out_costs[k] = 1e5 + std::hypot(static_cast<double>(src.x - dests[k].x),
+                                        static_cast<double>(src.y - dests[k].y));
+    }
+    if (grid.empty()) return;
+
+    const auto eff_src_opt = resolve_start_cell(grid, src, snap_radius, snap_radius <= 0);
+    if (!eff_src_opt.has_value()) return;
+    const Point eff_src = *eff_src_opt;
+
+    const int w = grid.width();
+    const int h = grid.height();
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    const std::size_t sidx = static_cast<std::size_t>(eff_src.y) * static_cast<std::size_t>(w) +
+                             static_cast<std::size_t>(eff_src.x);
+
+    auto& ws = thread_astar_workspace();
+    const std::uint32_t tgen = ws.next_target_gen(n);
+    std::vector<std::size_t> dest_idx(total_dests, n);
+    int remaining_unique = 0;
+    const bool use_comp = grid.has_component_cache();
+    const std::uint16_t src_comp = use_comp ? grid.comp_pass2_at(sidx) : 0u;
+    for (std::size_t k = dest_begin; k < total_dests; ++k) {
+        Point g = dests[k];
+        if (!grid.in_bounds(g.x, g.y) || !grid.is_walkable(g.x, g.y)) {
+            if (snap_radius <= 0) continue;
+            const auto snapped = grid.nearest_walkable_cell(g.x, g.y, snap_radius, false);
+            if (!snapped.has_value()) continue;
+            g = *snapped;
+        }
+        const std::size_t gi = static_cast<std::size_t>(g.y) * static_cast<std::size_t>(w) +
+                               static_cast<std::size_t>(g.x);
+        dest_idx[k] = gi;
+        if (gi == sidx) {
+            out_costs[k] = 0.0;
+        } else if (!use_comp || src_comp == 0u || grid.comp_pass2_at(gi) == src_comp) {
+            if (ws.target_gen[gi] != tgen) {
+                ws.target_gen[gi] = tgen;
+                ++remaining_unique;
+            }
+        }
+    }
+    if (remaining_unique == 0) return;
+
+    const GridData& gd = grid.data();
+    const std::uint8_t* cells = gd.cells.data();
+    const std::uint8_t* elev = gd.has_elevation() ? gd.elevation.data() : nullptr;
+    const float* fast_cost = grid.fast_walk_cost_data();
+    const bool has_blk_dirs = grid.has_blocked_dirs();
+    const int d_idx[8] = {1, -1, w, -w, w + 1, -w + 1, w - 1, -w - 1};
+    const int c1_off[8] = {0, 0, 0, 0, 1, 1, -1, -1};
+    const int c2_off[8] = {0, 0, 0, 0, w, -w, w, -w};
+
+    ws.prepare(n);
+    const std::uint32_t gen = ws.gen;
+    ws.seen_gen[sidx] = gen;
+    ws.g_score[sidx] = 0.0f;
+    ws.heap_push({0.0f, 0.0f, static_cast<std::uint32_t>(sidx),
+                  static_cast<std::uint16_t>(eff_src.x), static_cast<std::uint16_t>(eff_src.y)});
+
+    while (!ws.heap.empty() && remaining_unique > 0) {
+        const AStarOpenNode cur = ws.heap_pop();
+        const std::size_t cidx = cur.idx;
+        if (ws.closed_gen[cidx] == gen) continue;
+        ws.closed_gen[cidx] = gen;
+        if (ws.target_gen[cidx] == tgen) {
+            ws.target_gen[cidx] = 0u;
+            --remaining_unique;
+            if (remaining_unique == 0) break;
+        }
+
+        const int cx = static_cast<int>(cur.x);
+        const int cy = static_cast<int>(cur.y);
+        const float cur_g = ws.g_score[cidx];
+        const auto src_kind = static_cast<GridCellKind>(cells[cidx]);
+        const std::uint8_t src_e = (elev != nullptr) ? elev[cidx] : 0u;
+        const std::uint8_t blk_bits = has_blk_dirs ? grid.blocked_dir_bits_idx(cidx) : 0u;
+
+        for (int d = 0; d < 8; ++d) {
+            if (blk_bits != 0u && (blk_bits & kDirCheckMask[d]) != 0u) continue;
+            const int nx = cx + kDx8[d];
+            const int ny = cy + kDy8[d];
+            if (static_cast<unsigned>(nx) >= static_cast<unsigned>(w) ||
+                static_cast<unsigned>(ny) >= static_cast<unsigned>(h)) continue;
+            const std::size_t nidx = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(cidx) + d_idx[d]);
+            if (ws.closed_gen[nidx] == gen) continue;
+            const float dst_cost = (fast_cost != nullptr) ? fast_cost[nidx] : static_cast<float>(grid.cell_cost(nx, ny));
+            if (!(dst_cost > 0.0f) || !std::isfinite(dst_cost)) continue;
+
+            const bool is_diag = (d >= 4);
+            const std::size_t c1_idx = is_diag ? static_cast<std::size_t>(static_cast<std::ptrdiff_t>(cidx) + c1_off[d]) : 0u;
+            const std::size_t c2_idx = is_diag ? static_cast<std::size_t>(static_cast<std::ptrdiff_t>(cidx) + c2_off[d]) : 0u;
+            if (is_diag) {
+                if (fast_cost != nullptr) {
+                    if (fast_cost[c1_idx] <= 0.0f || fast_cost[c2_idx] <= 0.0f) continue;
+                } else if (!grid.is_walkable(nx, cy) || !grid.is_walkable(cx, ny)) {
+                    continue;
+                }
+            }
+
+            const auto dst_kind = static_cast<GridCellKind>(cells[nidx]);
+            const bool bridge_edge = (src_kind == GridCellKind::Bridge || dst_kind == GridCellKind::Bridge);
+            float elev_extra = 0.0f;
+            if (elev != nullptr && !bridge_edge) {
+                const std::uint8_t dst_e = elev[nidx];
+                if (is_diag) {
+                    const std::uint8_t c1_e = elev[c1_idx];
+                    const std::uint8_t c2_e = elev[c2_idx];
+                    if (std::abs(static_cast<int>(c1_e) - static_cast<int>(src_e)) >= 2 ||
+                        std::abs(static_cast<int>(c2_e) - static_cast<int>(src_e)) >= 2 ||
+                        std::abs(static_cast<int>(c1_e) - static_cast<int>(dst_e)) >= 2 ||
+                        std::abs(static_cast<int>(c2_e) - static_cast<int>(dst_e)) >= 2) {
+                        continue;
+                    }
+                }
+                if (src_e != dst_e) {
+                    const int dz = static_cast<int>(dst_e) - static_cast<int>(src_e);
+                    if (dz >= 2 || dz <= -2) continue;
+                    if (src_e == 0u || dst_e == 0u) {
+                        elev_extra = (dz > 0) ? 0.2f : 0.0f;
+                    } else {
+                        elev_extra = (dst_kind == GridCellKind::Cliff1) ? 0.0f : ((dz > 0) ? 3.0f : 2.0f);
+                    }
+                }
+            }
+
+            const float ng = cur_g + dst_cost * (is_diag ? kSqrt2F : 1.0f) + elev_extra;
+            if (ws.seen_gen[nidx] != gen || ng + 1e-5f < ws.g_score[nidx]) {
+                ws.seen_gen[nidx] = gen;
+                ws.g_score[nidx] = ng;
+                ws.heap_push({ng, ng, static_cast<std::uint32_t>(nidx),
+                              static_cast<std::uint16_t>(nx), static_cast<std::uint16_t>(ny)});
+            }
+        }
+    }
+
+    for (std::size_t k = dest_begin; k < total_dests; ++k) {
+        const std::size_t gi = dest_idx[k];
+        if (gi < n && ws.closed_gen[gi] == gen) {
+            out_costs[k] = static_cast<double>(ws.g_score[gi]);
+        }
+    }
+}
+
+} // namespace
 
 AStarResult plan_path_astar(const WeightedTraversableGrid& grid,
                             Point start,
                             Point goal,
-                            bool allow_diagonal,
-                            int snap_radius) {
+                            const AStarQueryOptions& options) {
     AStarResult res{};
     if (grid.empty()) {
         return res;
     }
-    const auto eff_start_opt = resolve_start_cell(grid, start, snap_radius, snap_radius <= 0);
+    const auto eff_start_opt = resolve_start_cell(grid, start, options.snap_radius, options.snap_radius <= 0);
     if (!eff_start_opt.has_value()) {
         return res;
     }
     Point eff_goal = goal;
-    if (!grid.in_bounds(eff_goal.x, eff_goal.y) || !grid.is_walkable(eff_goal.x, eff_goal.y)) {
-        if (snap_radius <= 0) {
+    const int w = grid.width();
+    const int h = grid.height();
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    auto goal_valid = [&](Point g) -> bool {
+        if (!grid.in_bounds(g.x, g.y) || !grid.is_walkable(g.x, g.y)) return false;
+        if (!options.allow_cliff_jump && grid.requires_jump(g.x, g.y)) return false;
+        const std::size_t idx = static_cast<std::size_t>(g.y) * static_cast<std::size_t>(w) +
+                                static_cast<std::size_t>(g.x);
+        if (options.forbidden_mask != nullptr && options.forbidden_mask->size() == n &&
+            (*options.forbidden_mask)[idx] != 0u) {
+            return false;
+        }
+        if (options.cell_allowed && !options.cell_allowed(g.x, g.y)) return false;
+        return true;
+    };
+    if (!goal_valid(eff_goal)) {
+        if (options.snap_radius <= 0) {
             return res;
         }
-        const auto snapped_goal = grid.nearest_walkable_cell(goal.x, goal.y, snap_radius, false);
-        if (!snapped_goal.has_value()) {
+        const auto snapped_goal = grid.nearest_walkable_cell(goal.x, goal.y, options.snap_radius, !options.allow_cliff_jump);
+        if (!snapped_goal.has_value() || !goal_valid(*snapped_goal)) {
             return res;
         }
         eff_goal = *snapped_goal;
@@ -522,97 +1570,59 @@ AStarResult plan_path_astar(const WeightedTraversableGrid& grid,
         return res;
     }
 
-    const int w = grid.width();
-    const int h = grid.height();
-    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-    auto idx_of = [w](int x, int y) {
-        return static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x);
-    };
-
-    std::vector<double> g_score(n, kInfCost);
-    std::vector<int> parent(n, -1);
-    std::vector<std::uint8_t> step_jump(n, 0);
-    std::vector<std::uint8_t> closed(n, 0);
-
-    struct OpenNode {
-        double f = 0.0;
-        double g = 0.0;
-        int idx = 0;
-        bool operator>(const OpenNode& rhs) const {
-            if (f != rhs.f) return f > rhs.f;
-            return g > rhs.g;
-        }
-    };
-    std::priority_queue<OpenNode, std::vector<OpenNode>, std::greater<OpenNode>> open;
-
-    const std::size_t sidx = idx_of(eff_start.x, eff_start.y);
-    const std::size_t gidx = idx_of(eff_goal.x, eff_goal.y);
-    g_score[sidx] = 0.0;
-    open.push({octile_heuristic(eff_start, eff_goal, allow_diagonal), 0.0, static_cast<int>(sidx)});
-
-    static constexpr int kDx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
-    static constexpr int kDy8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
-    const int dir_count = allow_diagonal ? 8 : 4;
-
-    while (!open.empty()) {
-        const OpenNode cur = open.top();
-        open.pop();
-        const auto cidx = static_cast<std::size_t>(cur.idx);
-        if (closed[cidx] != 0) {
-            continue;
-        }
-        closed[cidx] = 1;
-        ++res.expanded_nodes;
-
-        if (cidx == gidx) {
-            res.found = true;
-            res.total_cost = g_score[gidx];
-            std::vector<Waypoint> rev;
-            int trace = static_cast<int>(gidx);
-            while (trace >= 0) {
-                const int tx = trace % w;
-                const int ty = trace / w;
-                rev.push_back({tx, ty, tx + 0.5, ty + 0.5,
-                               step_jump[static_cast<std::size_t>(trace)] != 0});
-                if (static_cast<std::size_t>(trace) == sidx) {
-                    break;
-                }
-                trace = parent[static_cast<std::size_t>(trace)];
-            }
-            std::reverse(rev.begin(), rev.end());
-            res.waypoints = allow_diagonal ? smooth_path_string_pull(grid, rev) : std::move(rev);
+    const std::size_t sidx = static_cast<std::size_t>(eff_start.y) * static_cast<std::size_t>(w) +
+                             static_cast<std::size_t>(eff_start.x);
+    const std::size_t gidx = static_cast<std::size_t>(eff_goal.y) * static_cast<std::size_t>(w) +
+                             static_cast<std::size_t>(eff_goal.x);
+    const bool can_use_comp_gate = grid.has_component_cache() &&
+                                   options.allow_cliff_jump &&
+                                   options.forbidden_mask == nullptr &&
+                                   !options.cell_allowed;
+    if (can_use_comp_gate) {
+        const std::uint16_t cs = grid.comp_pass2_at(sidx);
+        const std::uint16_t cg = grid.comp_pass2_at(gidx);
+        // O(1) 连通分量早拒：起终点分属不同连通陆块时零节点展开直接返回不可达！
+        if (cs != 0u && cg != 0u && cs != cg) {
             return res;
-        }
-
-        const int cx = cur.idx % w;
-        const int cy = cur.idx / w;
-        for (int d = 0; d < dir_count; ++d) {
-            const int nx = cx + kDx8[d];
-            const int ny = cy + kDy8[d];
-            if (!grid.in_bounds(nx, ny)) {
-                continue;
-            }
-            const std::size_t nidx = idx_of(nx, ny);
-            if (closed[nidx] != 0) {
-                continue;
-            }
-            bool jump = false;
-            const double ec = grid.edge_cost(cx, cy, nx, ny, &jump);
-            if (!std::isfinite(ec)) {
-                continue;
-            }
-            const double ng = g_score[cidx] + ec;
-            if (ng + 1e-12 < g_score[nidx]) {
-                g_score[nidx] = ng;
-                parent[nidx] = cur.idx;
-                step_jump[nidx] = jump ? 1 : 0;
-                const double nf = ng + octile_heuristic({nx, ny}, eff_goal, allow_diagonal);
-                open.push({nf, ng, static_cast<int>(nidx)});
-            }
         }
     }
 
-    return res;
+    // Pass 1：房屋/树木硬安全走廊优先（过境全程距房/树 >= 2.0 格 = 1.2m）；
+    // 若连通分量预判 Pass 1 不连通（必须穿窄门/独木桥），直接跳过 Pass 1 零损耗直进 Pass 2！
+    if (options.enforce_clearance_pass1 && grid.has_hard_avoid()) {
+        bool try_pass1 = true;
+        if (can_use_comp_gate && !grid.is_hard_avoid_idx(sidx) && !grid.is_hard_avoid_idx(gidx)) {
+            const std::uint16_t p1s = grid.comp_pass1_at(sidx);
+            const std::uint16_t p1g = grid.comp_pass1_at(gidx);
+            if (p1s != 0u && p1g != 0u && p1s != p1g) {
+                try_pass1 = false;
+            }
+        }
+        if (try_pass1) {
+            res = run_astar_pass(grid, eff_start, eff_goal, options, /*respect_hard_avoid=*/true);
+            if (res.found) {
+                return res;
+            }
+        }
+        const int pass1_expanded = res.expanded_nodes;
+        res = run_astar_pass(grid, eff_start, eff_goal, options, /*respect_hard_avoid=*/false);
+        res.expanded_nodes += pass1_expanded;
+        return res;
+    }
+    return run_astar_pass(grid, eff_start, eff_goal, options, /*respect_hard_avoid=*/false);
+}
+
+AStarResult plan_path_astar(const WeightedTraversableGrid& grid,
+                            Point start,
+                            Point goal,
+                            bool allow_diagonal,
+                            int snap_radius) {
+    AStarQueryOptions opt{};
+    opt.allow_diagonal = allow_diagonal;
+    opt.allow_cliff_jump = true;
+    opt.snap_radius = snap_radius;
+    opt.enforce_clearance_pass1 = true;
+    return plan_path_astar(grid, start, goal, opt);
 }
 
 std::optional<ApproachSpot> select_approach_xy(const WeightedTraversableGrid& grid,
@@ -996,15 +2006,31 @@ TspPlanResult plan_partitioned_tsp(const WeightedTraversableGrid& grid,
         const std::size_t m = members.size();
         const bool use_astar_local = !grid.empty() && m <= 36u;
 
-        // 预计算聚类内对称距离矩阵与起点距离。
+        // 预计算聚类内对称距离矩阵与起点距离：采用单源早停 Dijkstra（≤m 次搜索替代 m(m+1)/2 次成对 A*，零堆分配）。
         std::vector<double> d_start(m, 0.0);
         std::vector<double> d_mat(m * m, 0.0);
-        for (std::size_t i = 0; i < m; ++i) {
-            d_start[i] = pair_cost(cur_pt, pts[members[i]], use_astar_local);
-            for (std::size_t j = i + 1; j < m; ++j) {
-                const double d = pair_cost(pts[members[i]], pts[members[j]], use_astar_local);
-                d_mat[i * m + j] = d;
-                d_mat[j * m + i] = d;
+        if (use_astar_local) {
+            std::vector<Point> member_pts(m);
+            for (std::size_t i = 0; i < m; ++i) {
+                member_pts[i] = pts[members[i]];
+            }
+            dijkstra_single_source_costs(grid, cur_pt, member_pts, 0u, snap_radius, d_start);
+            std::vector<double> row_costs(m, 0.0);
+            for (std::size_t i = 0; i + 1u < m; ++i) {
+                dijkstra_single_source_costs(grid, member_pts[i], member_pts, i + 1u, snap_radius, row_costs);
+                for (std::size_t j = i + 1u; j < m; ++j) {
+                    d_mat[i * m + j] = row_costs[j];
+                    d_mat[j * m + i] = row_costs[j];
+                }
+            }
+        } else {
+            for (std::size_t i = 0; i < m; ++i) {
+                d_start[i] = pair_cost(cur_pt, pts[members[i]], false);
+                for (std::size_t j = i + 1; j < m; ++j) {
+                    const double d = pair_cost(pts[members[i]], pts[members[j]], false);
+                    d_mat[i * m + j] = d;
+                    d_mat[j * m + i] = d;
+                }
             }
         }
 
@@ -1386,20 +2412,10 @@ AStarResult plan_flat_calibration_path(const WeightedTraversableGrid& grid,
         return static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x);
     };
 
-    struct OpenNode {
-        double f = 0.0;
-        double g = 0.0;
-        int idx = 0;
-        bool operator>(const OpenNode& rhs) const {
-            if (f != rhs.f) return f > rhs.f;
-            return g > rhs.g;
-        }
-    };
-
-    static constexpr int kDx4[4] = {1, -1, 0, 0};
-    static constexpr int kDy4[4] = {0, 0, 1, -1};
     const std::size_t gidx = idx_of(goal.x, goal.y);
     std::vector<std::uint8_t> unreachable_comp(n, 0);
+    auto& ws = thread_astar_workspace();
+    constexpr float kFlatTieBreakHScale = 1.0001f;
 
     for (const Point eff_start : candidate_starts) {
         if (eff_start == goal) {
@@ -1413,29 +2429,30 @@ AStarResult plan_flat_calibration_path(const WeightedTraversableGrid& grid,
             continue;
         }
 
-        std::vector<double> g_score(n, kInfCost);
-        std::vector<int> parent(n, -1);
-        std::vector<std::uint8_t> closed(n, 0);
-        std::priority_queue<OpenNode, std::vector<OpenNode>, std::greater<OpenNode>> open;
+        ws.prepare(n);
+        const std::uint32_t gen = ws.gen;
+        ws.seen_gen[sidx] = gen;
+        ws.g_score[sidx] = 0.0f;
+        ws.parent[sidx] = -1;
+        ws.heap_push({octile_heuristic_f(eff_start.x, eff_start.y, goal.x, goal.y, false) * kFlatTieBreakHScale,
+                      0.0f, static_cast<std::uint32_t>(sidx),
+                      static_cast<std::uint16_t>(eff_start.x), static_cast<std::uint16_t>(eff_start.y)});
 
-        g_score[sidx] = 0.0;
-        open.push({octile_heuristic(eff_start, goal, false), 0.0, static_cast<int>(sidx)});
-
-        while (!open.empty()) {
-            const OpenNode cur = open.top();
-            open.pop();
-            const auto cidx = static_cast<std::size_t>(cur.idx);
-            if (closed[cidx] != 0) {
+        while (!ws.heap.empty()) {
+            const AStarOpenNode cur = ws.heap_pop();
+            const std::size_t cidx = cur.idx;
+            if (ws.closed_gen[cidx] == gen) {
                 continue;
             }
-            closed[cidx] = 1;
+            ws.closed_gen[cidx] = gen;
             ++res.expanded_nodes;
 
             if (cidx == gidx) {
                 res.found = true;
-                res.total_cost = g_score[gidx];
+                res.total_cost = static_cast<double>(ws.g_score[gidx]);
                 std::vector<Waypoint> rev;
-                int trace = static_cast<int>(gidx);
+                rev.reserve(64u);
+                std::int32_t trace = static_cast<std::int32_t>(gidx);
                 while (trace >= 0) {
                     const int tx = trace % w;
                     const int ty = trace / w;
@@ -1443,26 +2460,26 @@ AStarResult plan_flat_calibration_path(const WeightedTraversableGrid& grid,
                     if (static_cast<std::size_t>(trace) == sidx) {
                         break;
                     }
-                    trace = parent[static_cast<std::size_t>(trace)];
+                    trace = ws.parent[static_cast<std::size_t>(trace)];
                 }
                 std::reverse(rev.begin(), rev.end());
                 res.waypoints = std::move(rev);
                 return res;
             }
 
-            const int cx = cur.idx % w;
-            const int cy = cur.idx / w;
+            const int cx = static_cast<int>(cur.x);
+            const int cy = static_cast<int>(cur.y);
+            const float cur_g = ws.g_score[cidx];
+            const std::uint8_t blk_bits = grid.has_blocked_dirs() ? grid.blocked_dir_bits_idx(cidx) : 0u;
             for (int d = 0; d < 4; ++d) {
-                const int nx = cx + kDx4[d];
-                const int ny = cy + kDy4[d];
+                if (blk_bits != 0u && (blk_bits & kDirCheckMask[d]) != 0u) continue;
+                const int nx = cx + kDx8[d];
+                const int ny = cy + kDy8[d];
                 if (!is_flat_terrain_cell(grid, nx, ny)) {
                     continue;
                 }
                 const std::size_t nidx = idx_of(nx, ny);
-                if (closed[nidx] != 0) {
-                    continue;
-                }
-                if (grid.is_edge_blacklisted({cx, cy, nx, ny})) {
+                if (ws.closed_gen[nidx] == gen) {
                     continue;
                 }
                 double step_cost = grid.cell_cost(nx, ny);
@@ -1476,19 +2493,21 @@ AStarResult plan_flat_calibration_path(const WeightedTraversableGrid& grid,
                 if (!std::isfinite(step_cost)) {
                     continue;
                 }
-                const double ng = g_score[cidx] + step_cost;
-                if (ng + 1e-12 < g_score[nidx]) {
-                    g_score[nidx] = ng;
-                    parent[nidx] = cur.idx;
-                    const double nf = ng + octile_heuristic({nx, ny}, goal, false);
-                    open.push({nf, ng, static_cast<int>(nidx)});
+                const float ng = cur_g + static_cast<float>(step_cost);
+                if (ws.seen_gen[nidx] != gen || ng + 1e-5f < ws.g_score[nidx]) {
+                    ws.seen_gen[nidx] = gen;
+                    ws.g_score[nidx] = ng;
+                    ws.parent[nidx] = static_cast<std::int32_t>(cidx);
+                    const float nf = ng + octile_heuristic_f(nx, ny, goal.x, goal.y, false) * kFlatTieBreakHScale;
+                    ws.heap_push({nf, ng, static_cast<std::uint32_t>(nidx),
+                                  static_cast<std::uint16_t>(nx), static_cast<std::uint16_t>(ny)});
                 }
             }
         }
 
         // 记录不可达连通域，避免同一连通域内其余候选起点重复搜索。
         for (std::size_t i = 0; i < n; ++i) {
-            if (closed[i] != 0) {
+            if (ws.closed_gen[i] == gen) {
                 unreachable_comp[i] = 1;
             }
         }

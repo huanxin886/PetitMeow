@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -13,8 +15,21 @@
 
 namespace petit::nav {
 
-// 对紧邻 CliffHigh / WaterDeep 的 Walkable 格施加软绕行附加代价（1 格边沿总代价 >= 2.2，
-// 2 格双侧夹缝 >= 4.5）；绝不修改 Bridge 或将格设为 +INF。
+// 分类精确欧氏距离变换（EDT）障碍安全余量参数（单位：格，BPP 网格 1 格 = 0.6m）。
+// 房屋/陡崖与树木默认要求硬排斥 >= 2.0 格（1.2m），并以凸势场将通道推向 2.4–2.7m 中轴；
+// 遇极窄门廊/独木桥时由双阶段 A* 自动回退至 Pass 2 仅保留高额软斥力保连通。
+struct ObstacleClearanceConfig {
+    double building_hard_radius = 2.0;  // 房屋/高崖硬排斥半径（格，1.2m）
+    double building_soft_radius = 4.0;  // 房屋/高崖外圈中轴引导半径（格，2.4m）
+    double building_soft_weight = 2.4;  // 外圈温和中轴斥力权重（保持 A* g*/h 紧致不扩散；内圈 <2 格叠加高额回退罚分）
+    double trunk_hard_radius = 2.0;     // 树木/树干硬排斥半径（格，1.2m）
+    double trunk_soft_radius = 3.6;     // 树木/树干外圈中轴引导半径（格，2.16m）
+    double trunk_soft_weight = 2.0;     // 外圈温和中轴斥力权重
+};
+
+// 对紧邻 CliffHigh / WaterDeep / Building / Trunk 的 Walkable 格施加软绕行附加代价
+// （房屋/树木采用 O(WH) 精确欧氏距离变换多格势场，深水保持 1 格海岸沿线与夹缝缓冲不污染干沙滩巡逻车道）；
+// 绝不修改 Bridge 或将格设为 +INF。
 void apply_hazard_soft_buffer(GridData& grid,
                               double edge_cost = 2.2,
                               double corridor_cost = 4.5);
@@ -35,42 +50,109 @@ public:
 
     const GridData& data() const { return data_; }
     GridCellKind cell_kind(int gx, int gy) const { return data_.get(gx, gy); }
-    void set_cell_kind(int gx, int gy, GridCellKind kind) { data_.set(gx, gy, kind); }
+    void set_cell_kind(int gx, int gy, GridCellKind kind) {
+        data_.set(gx, gy, kind);
+        rebuild_fast_cost_and_components();
+        ++geometry_version_;
+    }
     bool has_elevation() const { return data_.has_elevation(); }
     std::uint8_t elevation_at(int gx, int gy) const { return data_.elevation_at(gx, gy); }
     void set_elevation(int gx, int gy, std::uint8_t level) { data_.set_elevation(gx, gy, level); }
 
-    // Walkable 格附加 CliffHigh / WaterDeep 软绕行缓冲与会话动态障碍软惩罚；
-    // 会话动态硬障碍格返回 +INF，其余地形保持基础代价。
+    // Walkable 格附加分类 EDT 软绕行缓冲与会话动态障碍软惩罚；
+    // 通过平铺稠密镜像将热路径查询压至 O(1)（零红黑树查找）。
     double cell_cost(int gx, int gy) const {
-        if (!in_bounds(gx, gy) || overlay_blocked_cells_.count({gx, gy}) > 0) {
+        if (!in_bounds(gx, gy)) {
             return kInfCost;
         }
-        const GridCellKind kind = data_.get(gx, gy);
+        const std::size_t idx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(data_.width) +
+                                static_cast<std::size_t>(gx);
+        if (!overlay_blocked_mask_.empty() && overlay_blocked_mask_[idx] != 0u) {
+            return kInfCost;
+        }
+        const GridCellKind kind = static_cast<GridCellKind>(data_.cells[idx]);
         const double base = cell_base_cost(kind);
         if (!std::isfinite(base)) {
             return kInfCost;
         }
         double cost = (kind == GridCellKind::Walkable) ? (base + data_.soft_cost_at(gx, gy)) : base;
-        if (const auto it = overlay_soft_costs_.find({gx, gy}); it != overlay_soft_costs_.end()) {
-            cost += it->second;
+        if (!overlay_soft_dense_.empty()) {
+            cost += static_cast<double>(overlay_soft_dense_[idx]);
         }
         return cost;
     }
     bool is_walkable(int gx, int gy) const {
-        return in_bounds(gx, gy) &&
-               cell_is_walkable(data_.get(gx, gy)) &&
-               overlay_blocked_cells_.count({gx, gy}) == 0;
+        if (!in_bounds(gx, gy)) {
+            return false;
+        }
+        const std::size_t idx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(data_.width) +
+                                static_cast<std::size_t>(gx);
+        if (!overlay_blocked_mask_.empty() && overlay_blocked_mask_[idx] != 0u) {
+            return false;
+        }
+        return cell_is_walkable(static_cast<GridCellKind>(data_.cells[idx]));
     }
     bool requires_jump(int gx, int gy) const { return cell_requires_jump(data_.get(gx, gy)); }
 
-    // 查询单格总软绕行附加代价（静态软缓冲 + 动态会话软惩罚）。
+    // 查询单格总软绕行附加代价（静态软缓冲 + 动态会话软惩罚），O(1) 平铺访问。
     double total_soft_cost_at(int gx, int gy) const {
+        if (!in_bounds(gx, gy)) {
+            return 0.0;
+        }
+        const std::size_t idx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(data_.width) +
+                                static_cast<std::size_t>(gx);
         double soft = data_.soft_cost_at(gx, gy);
-        if (const auto it = overlay_soft_costs_.find({gx, gy}); it != overlay_soft_costs_.end()) {
-            soft += it->second;
+        if (!overlay_soft_dense_.empty()) {
+            soft += static_cast<double>(overlay_soft_dense_[idx]);
         }
         return soft;
+    }
+
+    // 融合栅格障碍（Building/CliffHigh/Trunk）与 objects.json 房屋/果树足迹，
+    // 计算 O(WH) 精确欧氏距离场与硬安全排斥掩膜（自动豁免木桥本体、桥头与 1 层起跳崖边）。
+    void apply_classified_obstacle_clearance(const std::vector<MapObject>& objects,
+                                             const ObstacleClearanceConfig& cfg = {});
+
+    bool has_hard_avoid() const noexcept { return has_hard_avoid_cells_; }
+    bool is_hard_avoid(int gx, int gy) const noexcept {
+        if (!has_hard_avoid_cells_ || !in_bounds(gx, gy)) {
+            return false;
+        }
+        const std::size_t idx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(data_.width) +
+                                static_cast<std::size_t>(gx);
+        return hard_avoid_mask_[idx] != 0u;
+    }
+    bool is_hard_avoid_idx(std::size_t idx) const noexcept {
+        return has_hard_avoid_cells_ && idx < hard_avoid_mask_.size() && hard_avoid_mask_[idx] != 0u;
+    }
+    // 返回静态几何版本号（任一栅格/覆写/安全余量变更即递增），供 NavSession 缓存码头等静态派生层。
+    std::uint64_t geometry_version() const noexcept { return geometry_version_; }
+
+    // 热路径 O(1) 平铺只读视图（仅供 A* / Dijkstra 内循环零抽象直读）。
+    bool has_overlay_blocked() const noexcept { return !overlay_blocked_mask_.empty(); }
+    bool is_overlay_blocked_idx(std::size_t idx) const noexcept {
+        return !overlay_blocked_mask_.empty() && overlay_blocked_mask_[idx] != 0u;
+    }
+    float overlay_soft_idx(std::size_t idx) const noexcept {
+        return overlay_soft_dense_.empty() ? 0.0f : overlay_soft_dense_[idx];
+    }
+    bool has_blocked_dirs() const noexcept { return !blocked_dir_mask_.empty(); }
+    std::uint8_t blocked_dir_bits_idx(std::size_t idx) const noexcept {
+        return blocked_dir_mask_.empty() ? 0u : blocked_dir_mask_[idx];
+    }
+    // 预计算平铺单格通行代价（<=0 表示不可通行，>0 表示 base + static_soft + overlay_soft），消除内循环分支。
+    const float* fast_walk_cost_data() const noexcept {
+        return fast_walk_cost_.empty() ? nullptr : fast_walk_cost_.data();
+    }
+    // 预计算 O(1) 连通分量 ID（0 表示不可达/未建立），支持不可达查询与 Pass1->Pass2 切换零展开秒判。
+    bool has_component_cache() const noexcept {
+        return !comp_pass2_id_.empty() && blocked_dir_mask_.empty() && overlay_blocked_mask_.empty();
+    }
+    std::uint16_t comp_pass2_at(std::size_t idx) const noexcept {
+        return idx < comp_pass2_id_.size() ? comp_pass2_id_[idx] : 0u;
+    }
+    std::uint16_t comp_pass1_at(std::size_t idx) const noexcept {
+        return idx < comp_pass1_id_.size() ? comp_pass1_id_[idx] : 0u;
     }
 
     // 同步会话级动态障碍快照（仅叠加运行态阻塞格、软惩罚与有向步进封禁，不破坏基础栅格）。
@@ -114,6 +196,11 @@ public:
     std::size_t blacklisted_edge_count() const { return blacklisted_edges_.size(); }
 
 private:
+    void rebuild_blocked_dir_mask();
+    void rebuild_overlay_dense_mirrors();
+    void rebuild_hard_avoid_from_grid(const ObstacleClearanceConfig& cfg = {});
+    void rebuild_fast_cost_and_components();
+
     GridData data_;
     std::map<GridEdge, int> jump_fail_counts_;
     std::set<GridEdge> blacklisted_edges_;
@@ -121,6 +208,17 @@ private:
     std::set<std::pair<int, int>> overlay_blocked_cells_;
     std::map<std::pair<int, int>, double> overlay_soft_costs_;
     std::set<DirectedGridStep> overlay_blocked_steps_;
+
+    // O(1) 平铺热路径镜像（空表示当前无动态阻塞/软罚，零内存与零分支开销）。
+    std::vector<std::uint8_t> overlay_blocked_mask_;
+    std::vector<float> overlay_soft_dense_;
+    std::vector<std::uint8_t> blocked_dir_mask_;
+    std::vector<std::uint8_t> hard_avoid_mask_;
+    std::vector<float> fast_walk_cost_;
+    std::vector<std::uint16_t> comp_pass2_id_;
+    std::vector<std::uint16_t> comp_pass1_id_;
+    bool has_hard_avoid_cells_ = false;
+    std::uint64_t geometry_version_ = 1;
 };
 
 struct AStarResult {
@@ -129,6 +227,27 @@ struct AStarResult {
     std::vector<Waypoint> waypoints;
     int expanded_nodes = 0;
 };
+
+// 零拷贝 A* 查询覆盖参数：允许在不深拷贝 WeightedTraversableGrid 的前提下按次施加
+// 禁跳、禁码头掩膜、码头围裙软惩罚、区域允许谓词与双阶段安全余量控制。
+struct AStarQueryOptions {
+    bool allow_diagonal = true;
+    bool allow_cliff_jump = true;
+    int snap_radius = 0;
+    bool enforce_clearance_pass1 = true;
+    // 可选每格禁止进入掩膜（长度 == W*H，非 0 不可进入）。
+    const std::vector<std::uint8_t>* forbidden_mask = nullptr;
+    // 可选每格额外软代价抬升（长度 == W*H，按 max(base_soft, extra) 叠加，用于码头安全围裙）。
+    const std::vector<float>* min_soft_mask = nullptr;
+    // 可选区域过滤回调（返回 false 时禁止进入该格）。
+    std::function<bool(int gx, int gy)> cell_allowed;
+};
+
+// 零拷贝扩展版加权 A*（支持双阶段房屋/树木硬安全余量优先 + 窄口自动退避）。
+AStarResult plan_path_astar(const WeightedTraversableGrid& grid,
+                            Point start,
+                            Point goal,
+                            const AStarQueryOptions& options);
 
 // 加权 A* 寻路（支持 8 邻域防穿角、jump=true 路点标记；起点越界或落入 WaterDeep/Blocked 时
 // 自动放宽至 max(snap_radius, 14) 格吸附到最近可通行岸边）。

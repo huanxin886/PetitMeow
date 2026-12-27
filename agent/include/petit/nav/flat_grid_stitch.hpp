@@ -81,6 +81,9 @@ struct FlatGridStitchConfig {
     double min_pair_ncc = 0.30;
     int max_perp_drift_px = 28;
     bool rectify_chunk_grid = true;
+    // true 时保留前置梯形畸变矫正（产出 grid_projection），但跳过尾部整图 rectify_pano_by_chunk_grid 重采样；
+    // 供 BPP 缓存可用时直接交由 try_align_and_rectify_flat_pano_to_bpp 单次对齐，消除重复 55-tap 模糊与重采样。
+    bool skip_final_chunk_rectify = false;
     bool repair_black_holes = true;
     double default_tile_size_px = 32.0;
     // 扫图器实际执行的单步拖拽像素与蛇形标记（>16 时启用普适位置先验约束，<=0 保持向后兼容）。

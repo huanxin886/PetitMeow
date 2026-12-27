@@ -460,8 +460,9 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
             const float cov = fusion.nav.coverage_at(c, r);
             const bool beach = raw_beach.at(c, r) && !(catching.at(c, r) && std::isfinite(hv) && hv < -0.22f);
             const bool coast = beach || catching.at(c, r);
-            const bool ev = open_area.at(c, r) || river_bank.at(c, r) || cliff.at(c, r) ||
-                            farmland.at(c, r) || fishing.at(c, r);
+            // Fishing 含近海可钓水面、RiverBank 部分延伸入水面，不得无条件膨胀 gt_land 外包络（仍保留在 gt_struct 参与边缘匹配）。
+            const bool river_land = river_bank.at(c, r) && std::isfinite(hv) && hv >= -0.05f;
+            const bool ev = open_area.at(c, r) || river_land || cliff.at(c, r) || farmland.at(c, r);
             const bool land = beach || (((cov >= 0.35f && std::isfinite(hv) && hv >= -0.05f) || ev) && !coast);
             gt_land[static_cast<std::size_t>(r * gw + c)] = land ? 1u : 0u;
         }
@@ -614,10 +615,10 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
     out.iou_island = best_iou;
     out.x_lines = materialize_lattice_lines(fit_x, k_ref + best_dk, k_ref + best_dk + target_cx);
     out.y_lines = materialize_lattice_lines(fit_y, m_ref + best_dm, m_ref + best_dm + target_cy);
-    // 若局部 ±3 格微移显著提升陆地轮廓+地形边缘一致性（>+0.025），将残差格自动折算并补偿进重采样晶格线，
-    // 消除偶发绿线相位偏置造成的全局 1~2 格错位（同时保留 residual_* 原值供诊断门禁审计）。
+    // 若局部 ±3 格微移确凿提升综合对齐分（>+0.008）且同步改善陆地轮廓 IoU（>+0.002），
+    // 将残差格自动折算并补偿进重采样晶格线，彻底消除偶发 1~2 格全局对齐偏差（同时保留 residual_* 供诊断审计）。
     if ((res_dc != 0 || res_dr != 0) && std::abs(res_dc) <= 3 && std::abs(res_dr) <= 3 &&
-        best_sub_score > best_score + 0.025) {
+        best_sub_score > best_score + 0.008 && best_sub_iou >= best_iou + 0.002) {
         const double shift_x_px = static_cast<double>(res_dc) * (fit_x.slope / static_cast<double>(kChunkSize));
         const double shift_y_px = static_cast<double>(res_dr) * (fit_y.slope / static_cast<double>(kChunkSize));
         for (double& x : out.x_lines) x += shift_x_px;

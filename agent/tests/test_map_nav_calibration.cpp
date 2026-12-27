@@ -2566,3 +2566,396 @@ PETIT_TEST(GridPlayerRegistrationCrossWeatherAndTimeInvariant) {
         EXPECT_NEAR(pe.pose().yaw_deg, -1.14, 1e-3);
     }
 }
+
+PETIT_TEST(Nav100xClassifiedEdtClearanceAndPass2Fallback) {
+    using namespace petit::nav;
+
+    // 1. 宽敞平地上存在房屋与树木：A* 必须绕开至少 >=2.0 格（>=1.2m）硬安全区，零贴房/贴树擦边。
+    GridData gd{};
+    gd.width = 40;
+    gd.height = 30;
+    gd.tile_size_px = 16.0;
+    gd.cells.assign(static_cast<std::size_t>(gd.width * gd.height),
+                    static_cast<std::uint8_t>(GridCellKind::Walkable));
+    // 中央放置 4x4 房屋 (x=18..21, y=13..16)
+    for (int y = 13; y <= 16; ++y) {
+        for (int x = 18; x <= 21; ++x) {
+            gd.set(x, y, GridCellKind::Building);
+        }
+    }
+    // 房屋上方放置一棵果树对象 (x=19.5, y=9.5)
+    std::vector<MapObject> objs;
+    MapObject tree{};
+    tree.id = "t1";
+    tree.species = "fruit";
+    tree.x = 19.5;
+    tree.y = 9.5;
+    tree.trunk_x = 19.5;
+    tree.trunk_y = 9.5;
+    objs.push_back(tree);
+
+    WeightedTraversableGrid wg(gd);
+    wg.refresh_soft_buffer();
+    wg.apply_classified_obstacle_clearance(objs);
+    EXPECT_TRUE(wg.has_hard_avoid());
+    EXPECT_TRUE(wg.is_hard_avoid(17, 14)); // 距房屋 1 格
+    EXPECT_TRUE(wg.is_hard_avoid(19, 8));  // 距果树 1 格
+    EXPECT_FALSE(wg.is_hard_avoid(15, 14)); // 距房屋 3 格安全
+
+    const auto res = plan_path_astar(wg, {5, 14}, {34, 14}, true, 0);
+    EXPECT_TRUE(res.found);
+    EXPECT_TRUE(!res.waypoints.empty());
+    for (const auto& wp : res.waypoints) {
+        EXPECT_FALSE(wg.is_hard_avoid(wp.gx, wp.gy));
+        for (int by = 13; by <= 16; ++by) {
+            for (int bx = 18; bx <= 21; ++bx) {
+                EXPECT_TRUE(std::hypot(wp.gx - bx, wp.gy - by) >= 1.99);
+            }
+        }
+        EXPECT_TRUE(std::hypot(wp.gx - 19, wp.gy - 9) >= 1.99);
+    }
+
+    // 2. 仅剩 1 格宽窄门：Pass 1 连通分量门控 O(1) 判定不可达并立即无缝回退 Pass 2，不返回空路径。
+    GridData narrow{};
+    narrow.width = 24;
+    narrow.height = 16;
+    narrow.tile_size_px = 16.0;
+    narrow.cells.assign(static_cast<std::size_t>(narrow.width * narrow.height),
+                        static_cast<std::uint8_t>(GridCellKind::Walkable));
+    for (int y = 0; y < narrow.height; ++y) {
+        if (y != 8) {
+            narrow.set(12, y, GridCellKind::Building);
+        }
+    }
+    WeightedTraversableGrid wnarrow(narrow);
+    wnarrow.refresh_soft_buffer();
+    wnarrow.apply_classified_obstacle_clearance({});
+    EXPECT_TRUE(wnarrow.is_hard_avoid(12, 8)); // 窄门距左右墙 1 格 -> 标为 hard_avoid
+    const auto res_narrow = plan_path_astar(wnarrow, {3, 1}, {20, 1}, true, 0);
+    EXPECT_TRUE(res_narrow.found);
+    EXPECT_TRUE(res_narrow.waypoints.size() >= 2u);
+    bool passed_gate = false;
+    for (std::size_t i = 1; i < res_narrow.waypoints.size(); ++i) {
+        const auto& a = res_narrow.waypoints[i - 1];
+        const auto& b = res_narrow.waypoints[i];
+        const int steps = std::max(1, static_cast<int>(std::ceil(std::hypot(b.x - a.x, b.y - a.y) * 4.0)));
+        for (int k = 0; k <= steps; ++k) {
+            const double t = static_cast<double>(k) / static_cast<double>(steps);
+            const int gx = static_cast<int>(std::floor(a.x + t * (b.x - a.x)));
+            const int gy = static_cast<int>(std::floor(a.y + t * (b.y - a.y)));
+            EXPECT_TRUE(wnarrow.is_walkable(gx, gy));
+            if (gx == 12 && gy == 8) passed_gate = true;
+        }
+    }
+    EXPECT_TRUE(passed_gate);
+
+    // 3. 紧贴房屋的木质门廊（标为 Bridge 但周围无水域）必须同等施加建筑硬避让，而真正跨水木桥仍保持豁免。
+    GridData porch{};
+    porch.width = 20;
+    porch.height = 14;
+    porch.tile_size_px = 16.0;
+    porch.cells.assign(static_cast<std::size_t>(porch.width * porch.height),
+                       static_cast<std::uint8_t>(GridCellKind::Walkable));
+    porch.set(5, 6, GridCellKind::Building);
+    porch.set(6, 6, GridCellKind::Bridge); // 贴屋无水门廊
+    porch.set(14, 6, GridCellKind::Building);
+    porch.set(15, 6, GridCellKind::Bridge);
+    porch.set(15, 5, GridCellKind::WaterDeep); // 真实跨水木桥
+    WeightedTraversableGrid wporch(porch);
+    wporch.refresh_soft_buffer();
+    wporch.apply_classified_obstacle_clearance({});
+    EXPECT_TRUE(wporch.is_hard_avoid(6, 6));
+    EXPECT_FALSE(wporch.is_hard_avoid(15, 6));
+}
+
+PETIT_TEST(Nav100xLockedCamera360SteeringAndDecoupledKinematicsAndZeroReprobe) {
+    using namespace petit::nav;
+    namespace fs = std::filesystem;
+
+    // 1. 精确验证解耦动力学 compute_effective_motion_dt（零二次扣除 + 跟踪 reseat 驻留 + 连续转身成本）。
+    CalibrationData calib{};
+    apply_bpp_metric_defaults(calib);
+    {
+        MotionCommand m{};
+        m.dt_s = 1.00;
+        m.moving = true;
+        m.is_fresh_start = true;
+        m.pivot_deg = 0.0;
+        m.decoupled_kinematics = true;
+        m.move_start_dwell_s = 0.065;
+        EXPECT_NEAR(compute_effective_motion_dt(m, calib), 1.00 - 0.120, 1e-6);
+
+        // 180° 急转不再像旧版扣除 0.195 + 0.10 = 0.295s，而是精确扣除 0.065 + 0.055 + 0.079 = 0.199s。
+        m.pivot_deg = 180.0;
+        EXPECT_NEAR(compute_effective_motion_dt(m, calib), 1.00 - 0.199, 1e-6);
+
+        // reseat 驻留升至 0.100s 时精确同步扣除。
+        m.pivot_deg = 0.0;
+        m.move_start_dwell_s = 0.100;
+        EXPECT_NEAR(compute_effective_motion_dt(m, calib), 1.00 - 0.155, 1e-6);
+    }
+
+    // 2. BPP 缓存岛上 L 型 90° 拐弯 + 180° 折返：多指锁镜头 360° 转向保证 0 次 contact 1 drag_camera、
+    //    摇杆中心自动校准至 (265, 520)、且 Low 检查点密度下长途零周期重定位。
+    const fs::path tmp_root = fs::temp_directory_path() / "petit_nav100x_locked360_test";
+    std::error_code ec;
+    fs::remove_all(tmp_root, ec);
+    const std::string island_id = "isle_nav100x_360";
+    const fs::path idir = island_dir_path(tmp_root, island_id).value;
+    fs::create_directories(idir, ec);
+
+    GridData gd{};
+    gd.width = 48;
+    gd.height = 48;
+    gd.tile_size_px = 16.0;
+    gd.cells.assign(static_cast<std::size_t>(gd.width * gd.height),
+                    static_cast<std::uint8_t>(GridCellKind::Walkable));
+    IslandMeta meta{};
+    meta.island_id = island_id;
+    meta.display_name = "Locked360Test";
+    meta.grid_w = gd.width;
+    meta.grid_h = gd.height;
+    meta.tile_size_px = 16.0;
+    meta.pano_w = gd.width * 16;
+    meta.pano_h = gd.height * 16;
+    meta.flat_max_zoom = true;
+    meta.bpp_used = true;
+    EXPECT_TRUE(save_island_meta(idir / "pano_meta.json", meta).ok());
+    EXPECT_TRUE(save_grid_bin(idir / "grid.bin", gd, true).ok());
+    EXPECT_TRUE(save_calibration(idir / "calibration.json", calib).ok());
+    EXPECT_TRUE(save_map_objects(idir / "objects.json", {}).ok());
+    UserMapOverrides ov{};
+    ov.island_id = island_id;
+    EXPECT_TRUE(save_user_overrides(idir / "user_overrides.json", ov).ok());
+
+    struct LocalClock final : petit::IClock {
+        double t = 100.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct LocalTouch final : petit::ITouchBackend {
+        int c1_events = 0;
+        int c0_down_x = 0;
+        int c0_down_y = 0;
+        bool has_c0_down = false;
+        bool touch_down(int contact, int x, int y, int) override {
+            if (contact == 1) ++c1_events;
+            if (contact == 0 && !has_c0_down) {
+                c0_down_x = x;
+                c0_down_y = y;
+                has_c0_down = true;
+            }
+            return true;
+        }
+        bool touch_move(int contact, int, int, int) override {
+            if (contact == 1) ++c1_events;
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+    struct LocalFrames final : petit::IFrameSource {
+        petit::Image img;
+        petit::Result<petit::Image> capture() override { return petit::Result<petit::Image>::success(img.clone()); }
+    };
+
+    LocalClock clk;
+    LocalTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    LocalFrames frames;
+    frames.img = petit::Image(640, 360, petit::PixelFormat::BGR24, 0);
+    frames.img.fill_bgr(220, 224, 226); // 纯白雪地无纹理 -> VO w_vo=0
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.debug_root = tmp_root;
+
+    NavSession ns;
+    NavSessionOptions opt{};
+    opt.pi_root = tmp_root;
+    opt.island_id = island_id;
+    opt.allow_initial_map_open = false;
+    apply_checkpoint_density(MapCheckpointDensity::Low, opt);
+    EXPECT_TRUE(opt.zero_periodic_reprobe);
+    EXPECT_TRUE(ns.try_attach(ctx, "auto_navigate", opt));
+
+    // 模拟开局完成 1 次定位与前探锁航向（相机朝正北 0°），走一条向东 (+90°) 再向南 (+180°) 的多拐角路径。
+    ns.pose_estimator_mut().reset(10.5, 10.5, 0.0, 0.15, 2.0, /*yaw_known=*/true, /*has_anchor=*/true);
+    std::vector<TileCoord> path{{10, 10}, {22, 10}, {22, 24}, {14, 24}};
+
+    petit::VirtualJoystick joy(guard, mapper, clk);
+    petit::Image cur;
+    const bool arrived = ns.step_along_path(ctx, joy, frames.img, cur, path, /*max_steps=*/40, "nav100x", false);
+    EXPECT_TRUE(arrived);
+    // 全程 0 次 contact 1 拖拽转镜，相机航向 0.000° 漂移！
+    EXPECT_EQ(tb.c1_events, 0);
+    EXPECT_NEAR(ns.pose().yaw_deg, 0.0, 1e-6);
+    // 摇杆圆心自动校准至 (265, 520)（消除 1.91° 方向偏置）。
+    EXPECT_TRUE(joy.calibrated_center().has_value());
+    EXPECT_EQ(joy.calibrated_center()->x, 265);
+    EXPECT_EQ(joy.calibrated_center()->y, 520);
+    EXPECT_TRUE(tb.has_c0_down);
+    EXPECT_EQ(tb.c0_down_x, 265);
+    EXPECT_EQ(tb.c0_down_y, 520);
+    // 锁镜头模式下走完 ~34 格（>20m）纯雪地 sigma_xy 仍远低于旧版膨胀值（<1.5 格）。
+    EXPECT_TRUE(ns.pose().sigma_xy < 1.5);
+
+    fs::remove_all(tmp_root, ec);
+}
+
+PETIT_TEST(Nav100xOmnidirectional360WallSlideDetection) {
+    using namespace petit::nav;
+    namespace fs = std::filesystem;
+
+    const fs::path tmp_root = fs::temp_directory_path() / "petit_nav100x_slide360_test";
+    std::error_code ec;
+    fs::remove_all(tmp_root, ec);
+    const std::string island_id = "isle_nav100x_slide";
+    const fs::path idir = island_dir_path(tmp_root, island_id).value;
+    fs::create_directories(idir, ec);
+
+    GridData gd{};
+    gd.width = 24;
+    gd.height = 24;
+    gd.tile_size_px = 16.0;
+    gd.cells.assign(static_cast<std::size_t>(gd.width * gd.height),
+                    static_cast<std::uint8_t>(GridCellKind::Walkable));
+    IslandMeta meta{};
+    meta.island_id = island_id;
+    meta.grid_w = gd.width;
+    meta.grid_h = gd.height;
+    meta.tile_size_px = 16.0;
+    meta.flat_max_zoom = true;
+    meta.bpp_used = true;
+    CalibrationData calib{};
+    apply_bpp_metric_defaults(calib);
+    EXPECT_TRUE(save_island_meta(idir / "pano_meta.json", meta).ok());
+    EXPECT_TRUE(save_grid_bin(idir / "grid.bin", gd, true).ok());
+    EXPECT_TRUE(save_calibration(idir / "calibration.json", calib).ok());
+    EXPECT_TRUE(save_map_objects(idir / "objects.json", {}).ok());
+    UserMapOverrides ov{};
+    ov.island_id = island_id;
+    EXPECT_TRUE(save_user_overrides(idir / "user_overrides.json", ov).ok());
+
+    auto make_textured_shifted = [](int ox, int oy) {
+        petit::Image img(640, 360, petit::PixelFormat::BGR24, 0);
+        for (int y = 0; y < 360; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < 640; ++x) {
+                const int wx = x - ox;
+                const int wy = y - oy;
+                const int cell = ((wx / 24) * 31 + (wy / 24) * 17) ^ ((wx / 11) * 13 + (wy / 13) * 29);
+                const int v = 50 + (std::abs(cell) % 160);
+                row[x * 3 + 0] = static_cast<std::uint8_t>(v);
+                row[x * 3 + 1] = static_cast<std::uint8_t>((v + 40) % 240);
+                row[x * 3 + 2] = static_cast<std::uint8_t>((v + 90) % 240);
+            }
+        }
+        return img;
+    };
+
+    petit::TaskContext ctx{};
+    ctx.debug_root = tmp_root;
+    NavSession ns;
+    NavSessionOptions opt{};
+    opt.pi_root = tmp_root;
+    opt.island_id = island_id;
+    opt.allow_initial_map_open = false;
+    EXPECT_TRUE(ns.try_attach(ctx, "auto_navigate", opt));
+
+    // 向右横移 (move_rel_deg = +90°)：预期地面光流向左 (dx=-10, dy=0)，正常移动 2 拍绝不误报滑墙！
+    const petit::Image f0 = make_textured_shifted(0, 0);
+    const petit::Image f_good = make_textured_shifted(-10, 0);
+    MotionCommand cmd_right{0.35, true, false, 90.0, 1.0, 0.0, false, 0.0, false, true, 0.0};
+    (void)ns.record_motion(f0, f_good, cmd_right);
+    (void)ns.record_motion(f0, f_good, cmd_right);
+    EXPECT_FALSE(ns.is_stalled());
+
+    // 同一侧推 (+90°) 下若实际沿墙垂直向下滑出（地面光流纯垂直 dy=+10, dx=0，偏离预期 90°）：连续 2 拍必触发滑墙告警！
+    const petit::Image f_slide = make_textured_shifted(0, 10);
+    (void)ns.record_motion(f0, f_slide, cmd_right);
+    EXPECT_FALSE(ns.is_stalled());
+    (void)ns.record_motion(f0, f_slide, cmd_right);
+    EXPECT_TRUE(ns.is_stalled());
+
+    fs::remove_all(tmp_root, ec);
+}
+
+PETIT_TEST(Nav100xMeasuredPosFastStitchSkipFinalRectify) {
+    using namespace petit::nav;
+
+    // 构造 2x2 含 16x16 绿线与地标的合成世界，注入精确实测坐标 measured_x/y，验证跳过冗余 Phase 2 与尾部重采样的正确性。
+    const petit::Image world = make_periodic_chunk_world(640, 480, 128, 128);
+    const int tw = 380;
+    const int th = 280;
+    const int dx_true = 200;
+    const int dy_true = 160;
+    std::vector<StitchTileInput> tiles;
+    for (int r = 0; r < 2; ++r) {
+        for (int c = 0; c < 2; ++c) {
+            StitchTileInput t{};
+            t.grid_row = r;
+            t.grid_col = c;
+            t.has_measured_pos = true;
+            t.measured_x_px = static_cast<double>(c * dx_true);
+            t.measured_y_px = static_cast<double>(r * dy_true);
+            t.bgr = world.crop({c * dx_true, r * dy_true, tw, th});
+            tiles.push_back(std::move(t));
+        }
+    }
+
+    FlatGridStitchConfig cfg{};
+    cfg.apply_safe_crop = false;
+    cfg.rectify_chunk_grid = true;
+    cfg.skip_final_chunk_rectify = true;
+    cfg.repair_black_holes = false;
+    cfg.nominal_step_x_px = static_cast<double>(dx_true);
+    cfg.nominal_step_y_px = static_cast<double>(dy_true);
+    const auto res = stitch_flat_grid_rows(tiles, cfg);
+    EXPECT_TRUE(res.ok());
+    EXPECT_EQ(res.value.stitch.stitched_count, 4);
+    EXPECT_TRUE(res.value.stitch.mean_pair_ncc >= 0.85);
+    EXPECT_FALSE(res.value.chunk_grid.grid_detected); // 已跳过尾部 rectify_pano_by_chunk_grid
+    EXPECT_FALSE(res.value.unrectified_pano_bgr.empty());
+    // 校验拼接画布相对真实坐标精度误差 <= 2.5px
+    const auto& origins = res.value.stitch.tile_origins_px;
+    EXPECT_EQ(origins.size(), 4u);
+    EXPECT_NEAR(origins[1].x - origins[0].x, static_cast<double>(dx_true), 2.5);
+    EXPECT_NEAR(origins[2].y - origins[0].y, static_cast<double>(dy_true), 2.5);
+    EXPECT_NEAR(origins[3].x - origins[0].x, static_cast<double>(dx_true), 2.5);
+    EXPECT_NEAR(origins[3].y - origins[0].y, static_cast<double>(dy_true), 2.5);
+}
+
+PETIT_TEST(Nav100xSnowfieldMotionNotFrozenAndShoreSnapPreservesYaw) {
+    using namespace petit::nav;
+
+    // 1. 贴岸 1 格涉水吸附（set_position_preserving_yaw）严禁破坏刚用未吸附亚像素点反推的精确 camera_yaw。
+    CalibrationData calib{};
+    apply_bpp_metric_defaults(calib);
+    PoseEstimator2D pe;
+    pe.reset(12.65, 94.42, 0.0, 0.15, 25.0, /*yaw_known=*/false, /*has_anchor=*/true);
+    // 沿 move_rel_deg=+90° 走 1.2s（~5.2 格）；真实相机朝向 -136.5°，则真实位移角 = -46.5°（向西北）。
+    MotionCommand probe{1.20, true, false, 90.0, 1.0, 0.0, true, 0.0, false, true, 0.065};
+    pe.predict_and_fuse(probe, nullptr, calib);
+    const double true_cam = -136.5;
+    const double move_rad = (true_cam + 90.0) * (3.14159265358979323846 / 180.0);
+    const double raw_x = 12.65 + 4.5 * std::sin(move_rad);
+    const double raw_y = 94.42 - 4.5 * std::cos(move_rad);
+    pe.apply_map_anchor(raw_x, raw_y, -46.5, 0.20, 35.0, /*yaw_known=*/false);
+    EXPECT_TRUE(pe.last_yaw_inferred());
+    EXPECT_TRUE(std::abs(angle_diff_deg(pe.pose().yaw_deg, true_cam)) < 0.25);
+
+    // 随后将位置吸附到整数陆地格心 (9.5, 90.5)：yaw_deg 与 last_yaw_inferred_ 必须纹丝不动！
+    const double inferred_before = pe.pose().yaw_deg;
+    pe.set_position_preserving_yaw(9.5, 90.5, 0.65);
+    EXPECT_NEAR(pe.pose().x, 9.5, 1e-6);
+    EXPECT_NEAR(pe.pose().y, 90.5, 1e-6);
+    EXPECT_NEAR(pe.pose().sigma_xy, 0.65, 1e-6);
+    EXPECT_NEAR(pe.pose().yaw_deg, inferred_before, 1e-6);
+    EXPECT_TRUE(pe.last_yaw_inferred());
+}

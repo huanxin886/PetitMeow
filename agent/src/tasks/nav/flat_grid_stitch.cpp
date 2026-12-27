@@ -121,7 +121,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         }
         out.unrectified_pano_bgr = pano.clone();
         out.unrectified_valid_mask = std::move(raw_valid);
-        if (cfg.rectify_chunk_grid) {
+        if (cfg.rectify_chunk_grid && !cfg.skip_final_chunk_rectify) {
             out.chunk_grid = rectify_pano_by_chunk_grid(pano.view(), cfg.default_tile_size_px);
             pano = std::move(out.chunk_grid.rectified_bgr);
         }
@@ -477,7 +477,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         }
     }
 
-    // 组装每一活动行的全宽特征条带 RowStrip。
+    // 组装每一活动行的索引列表；仅当缺失逐帧实测坐标时才构造昂贵的 RowStrip 图像条带并跑 Phase 2 全局条带配准。
     std::vector<RowStrip> strips;
     std::vector<std::vector<int>> active_rows;
     std::vector<bool> active_mask(prep.size(), false);
@@ -489,6 +489,14 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         for (const auto& [c, idx] : cols) {
             idxs.push_back(idx);
             active_mask[static_cast<std::size_t>(idx)] = true;
+        }
+        active_rows.push_back(idxs);
+        if (all_have_measured_pos) {
+            RowStrip lite{};
+            lite.grid_row = r;
+            lite.tile_indices = std::move(idxs);
+            strips.push_back(std::move(lite));
+            continue;
         }
         std::vector<Vec2d> lpos(idxs.size(), {0.0, 0.0});
         for (std::size_t k = 0; k + 1 < idxs.size(); ++k) {
@@ -504,41 +512,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                 lpos[k + 1].y = lpos[k].y;
             }
         }
-        active_rows.push_back(idxs);
         strips.push_back(build_row_strip(r, idxs, lpos, prep, tw, th));
-    }
-
-    // =========================================================================
-    // Phase 2：整行条带对整行条带垂直配准 + 16x16 绿色区块垂直相位一致性校验（防 ±k*tile_ty 整格跳变）。
-    // =========================================================================
-    auto compute_strip_phase_y = [&](const RowStrip& s, double& out_phi_y) -> bool {
-        if (tile_ty <= 16.0) return false;
-        constexpr double kTwoPi = 6.28318530717958647692;
-        double sum_s = 0.0;
-        double sum_c = 0.0;
-        int cnt = 0;
-        for (std::size_t k = 0; k < s.tile_indices.size(); ++k) {
-            const auto& t = prep[static_cast<std::size_t>(s.tile_indices[k])];
-            if (t.is_pure_ocean || !t.has_phi_y) continue;
-            const double sy_phi = std::fmod(s.local_pos[k].y + t.phi_y, tile_ty);
-            const double ang = kTwoPi * (sy_phi < 0.0 ? sy_phi + tile_ty : sy_phi) / tile_ty;
-            sum_s += std::sin(ang);
-            sum_c += std::cos(ang);
-            ++cnt;
-        }
-        if (cnt == 0 || (std::hypot(sum_s, sum_c) / static_cast<double>(cnt)) < 0.65) {
-            return false;
-        }
-        double phi = std::atan2(sum_s, sum_c) * (tile_ty / kTwoPi);
-        if (phi < 0.0) phi += tile_ty;
-        out_phi_y = phi;
-        return true;
-    };
-
-    std::vector<bool> strip_has_phi_y(strips.size(), false);
-    std::vector<double> strip_phi_y(strips.size(), 0.0);
-    for (std::size_t r = 0; r < strips.size(); ++r) {
-        strip_has_phi_y[r] = compute_strip_phase_y(strips[r], strip_phi_y[r]);
     }
 
     struct StripPair {
@@ -550,135 +524,191 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         bool suspect = false;
     };
     std::vector<StripPair> strip_pairs(strips.size() > 1u ? strips.size() - 1u : 0u);
-    std::vector<double> v_dys_hi, v_dys_all;
-    const int min_strip_dy = std::max(16, th / 8);
-    const int max_strip_dy =
-        has_nom_y ? std::clamp(static_cast<int>(std::lround(nom_y * 1.28)), min_strip_dy + 8, th - 16) : 0;
-    for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
-        double dx = 0.0, dy = 0.0, ncc = 0.0;
-        if (match_row_strips(strips[r], strips[r + 1], th, cfg.min_pair_ncc, dx, dy, ncc,
-                             has_nom_y ? min_strip_dy : 0, max_strip_dy)) {
+    double med_dy = has_nom_y ? (nom_y * (has_gain_x ? gain_x : 0.92)) : (th * 0.55);
+    std::vector<Vec2d> row_origin(strips.size(), {0.0, 0.0});
+
+    if (all_have_measured_pos) {
+        // 实测位置全覆盖：跳过被后续 pos_init=meas_pos 丢弃的 Phase 2 整行条带合成与滑窗搜素，
+        // 直接由 meas_pos 估计行间垂直中位步幅供 Phase 3b 跨行一致性门控消费。
+        std::vector<double> meas_row_dys;
+        for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
+            std::vector<double> pair_dys;
+            for (int ia : strips[r].tile_indices) {
+                for (int ib : strips[r + 1].tile_indices) {
+                    const double dy_m = meas_pos[static_cast<std::size_t>(ib)].y -
+                                        meas_pos[static_cast<std::size_t>(ia)].y;
+                    if (dy_m > 16.0 && dy_m < static_cast<double>(th)) {
+                        pair_dys.push_back(dy_m);
+                    }
+                }
+            }
+            if (!pair_dys.empty()) {
+                const double r_dy = median_double(pair_dys, med_dy);
+                meas_row_dys.push_back(r_dy);
+                strip_pairs[r].dy = r_dy;
+            }
+        }
+        if (!meas_row_dys.empty()) {
+            med_dy = median_double(meas_row_dys, med_dy);
+        }
+    } else {
+        // =========================================================================
+        // Phase 2：整行条带对整行条带垂直配准 + 16x16 绿色区块垂直相位一致性校验（防 ±k*tile_ty 整格跳变）。
+        // =========================================================================
+        auto compute_strip_phase_y = [&](const RowStrip& s, double& out_phi_y) -> bool {
+            if (tile_ty <= 16.0) return false;
+            constexpr double kTwoPi = 6.28318530717958647692;
+            double sum_s = 0.0;
+            double sum_c = 0.0;
+            int cnt = 0;
+            for (std::size_t k = 0; k < s.tile_indices.size(); ++k) {
+                const auto& t = prep[static_cast<std::size_t>(s.tile_indices[k])];
+                if (t.is_pure_ocean || !t.has_phi_y) continue;
+                const double sy_phi = std::fmod(s.local_pos[k].y + t.phi_y, tile_ty);
+                const double ang = kTwoPi * (sy_phi < 0.0 ? sy_phi + tile_ty : sy_phi) / tile_ty;
+                sum_s += std::sin(ang);
+                sum_c += std::cos(ang);
+                ++cnt;
+            }
+            if (cnt == 0 || (std::hypot(sum_s, sum_c) / static_cast<double>(cnt)) < 0.65) {
+                return false;
+            }
+            double phi = std::atan2(sum_s, sum_c) * (tile_ty / kTwoPi);
+            if (phi < 0.0) phi += tile_ty;
+            out_phi_y = phi;
+            return true;
+        };
+
+        std::vector<bool> strip_has_phi_y(strips.size(), false);
+        std::vector<double> strip_phi_y(strips.size(), 0.0);
+        for (std::size_t r = 0; r < strips.size(); ++r) {
+            strip_has_phi_y[r] = compute_strip_phase_y(strips[r], strip_phi_y[r]);
+        }
+
+        std::vector<double> v_dys_hi, v_dys_all;
+        const int min_strip_dy = std::max(16, th / 8);
+        const int max_strip_dy =
+            has_nom_y ? std::clamp(static_cast<int>(std::lround(nom_y * 1.28)), min_strip_dy + 8, th - 16) : 0;
+        for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
+            double dx = 0.0, dy = 0.0, ncc = 0.0;
+            if (match_row_strips(strips[r], strips[r + 1], th, cfg.min_pair_ncc, dx, dy, ncc,
+                                 has_nom_y ? min_strip_dy : 0, max_strip_dy)) {
+                const bool has_pair_y = strip_has_phi_y[r] && strip_has_phi_y[r + 1];
+                const bool phase_ok_y =
+                    !has_pair_y ||
+                    std::abs(wrap_signed_period(dy - (strip_phi_y[r] - strip_phi_y[r + 1]), tile_ty)) <= phase_tol_y;
+                strip_pairs[r] = {dx, dy, ncc, true, has_pair_y && phase_ok_y, !phase_ok_y};
+                if (dy > 16.0 && phase_ok_y) {
+                    v_dys_all.push_back(dy);
+                    const bool is_interior = (r > 0u) && (r + 2u < strips.size());
+                    if (ncc >= 0.45 && (is_interior || strips.size() <= 3u)) {
+                        v_dys_hi.push_back(dy);
+                    }
+                }
+            }
+        }
+        const bool has_v_inliers = (v_dys_hi.size() >= 2u || !v_dys_all.empty());
+        double est_med_dy = median_double(v_dys_hi.size() >= 2u ? v_dys_hi : v_dys_all,
+                                          has_nom_y ? (nom_y * (has_gain_x ? gain_x : 0.92)) : (th * 0.55));
+        if (has_nom_y) {
+            const double gain_y =
+                has_v_inliers ? std::clamp(est_med_dy / nom_y, 0.35, 1.35) : (has_gain_x ? gain_x : 0.92);
+            est_med_dy = nom_y * gain_y;
+        }
+        med_dy = est_med_dy;
+
+        // Phase 2b：对失败、违反垂直区块相位或偏离步距先验的相邻行对做受约束重锁，
+        // 严格保留最北/最南物理边界处的合法短步幅，同时杜绝中间行 ±1 区块错位或折叠。
+        for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
+            const bool is_boundary_row = (r == 0u) || (r + 2u == strips.size());
             const bool has_pair_y = strip_has_phi_y[r] && strip_has_phi_y[r + 1];
-            const bool phase_ok_y =
-                !has_pair_y ||
-                std::abs(wrap_signed_period(dy - (strip_phi_y[r] - strip_phi_y[r + 1]), tile_ty)) <= phase_tol_y;
-            strip_pairs[r] = {dx, dy, ncc, true, has_pair_y && phase_ok_y, !phase_ok_y};
-            if (dy > 16.0 && phase_ok_y) {
-                v_dys_all.push_back(dy);
-                const bool is_interior = (r > 0u) && (r + 2u < strips.size());
-                if (ncc >= 0.45 && (is_interior || strips.size() <= 3u)) {
-                    v_dys_hi.push_back(dy);
-                }
-            }
-        }
-    }
-    const bool has_v_inliers = (v_dys_hi.size() >= 2u || !v_dys_all.empty());
-    double est_med_dy = median_double(v_dys_hi.size() >= 2u ? v_dys_hi : v_dys_all,
-                                      has_nom_y ? (nom_y * (has_gain_x ? gain_x : 0.92)) : (th * 0.55));
-    if (has_nom_y) {
-        const double gain_y =
-            has_v_inliers ? std::clamp(est_med_dy / nom_y, 0.35, 1.35) : (has_gain_x ? gain_x : 0.92);
-        est_med_dy = nom_y * gain_y;
-    }
-    const double med_dy = est_med_dy;
-
-    // Phase 2b：对失败、违反垂直区块相位或偏离步距先验的相邻行对做受约束重锁，
-    // 严格保留最北/最南物理边界处的合法短步幅，同时杜绝中间行 ±1 区块错位或折叠。
-    for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
-        const bool is_boundary_row = (r == 0u) || (r + 2u == strips.size());
-        const bool has_pair_y = strip_has_phi_y[r] && strip_has_phi_y[r + 1];
-        const double target_mod_y = has_pair_y ? (strip_phi_y[r] - strip_phi_y[r + 1]) : 0.0;
-        auto& sp = strip_pairs[r];
-        const bool interior_chunk_slip =
-            sp.ok && !is_boundary_row && strips.size() >= 4u &&
-            std::abs(sp.dy - med_dy) >
-                (has_nom_y
-                     ? std::max(28.0, 0.16 * med_dy)
-                     : std::max(75.0, (tile_ty > 16.0) ? (0.48 * tile_ty) : (med_dy * 0.38)));
-        if (sp.ok && !sp.suspect && !interior_chunk_slip) {
-            continue;
-        }
-        if (!has_pair_y) {
-            if (!is_boundary_row && has_nom_y) {
-                const int lo_p = std::max(min_strip_dy, static_cast<int>(std::lround(med_dy * 0.78)));
-                const int hi_p = std::min(th - 16, static_cast<int>(std::lround(med_dy * 1.22)));
-                double rdx = 0.0, rdy = 0.0, rncc = 0.0;
-                if (hi_p > lo_p &&
-                    match_row_strips(strips[r], strips[r + 1], th, std::max(0.18, cfg.min_pair_ncc - 0.08),
-                                     rdx, rdy, rncc, lo_p, hi_p)) {
-                    sp = {rdx, rdy, rncc, true, false, false};
-                } else {
-                    sp = {sp.ok ? sp.dx : 0.0, med_dy, 0.35, true, false, true};
-                }
-            } else {
-                sp.suspect = sp.ok && (sp.suspect || interior_chunk_slip);
-            }
-            continue;
-        }
-
-        const double nom_dy = is_boundary_row ? std::min(med_dy, th * 0.55) : med_dy;
-        const double base_locked_dy = med_dy - wrap_signed_period(med_dy - target_mod_y, tile_ty);
-        const int min_allowed_dy = std::max(16, th / 8);
-        const int max_allowed_dy = std::max(min_allowed_dy + 2, th - 16);
-        const int m_lim = (!is_boundary_row && strips.size() >= 4u) ? 0 : 2;
-        const double dist_pen = is_boundary_row ? 0.04 : 0.20;
-
-        bool relocked = false;
-        double best_score = -1.0;
-        StripPair best_sp{};
-        for (int m = -m_lim; m <= m_lim; ++m) {
-            const double cdy = base_locked_dy + static_cast<double>(m) * tile_ty;
-            if (cdy < static_cast<double>(min_allowed_dy) || cdy > static_cast<double>(max_allowed_dy)) {
+            const double target_mod_y = has_pair_y ? (strip_phi_y[r] - strip_phi_y[r + 1]) : 0.0;
+            auto& sp = strip_pairs[r];
+            const bool interior_chunk_slip =
+                sp.ok && !is_boundary_row && strips.size() >= 4u &&
+                std::abs(sp.dy - med_dy) >
+                    (has_nom_y
+                         ? std::max(28.0, 0.16 * med_dy)
+                         : std::max(75.0, (tile_ty > 16.0) ? (0.48 * tile_ty) : (med_dy * 0.38)));
+            if (sp.ok && !sp.suspect && !interior_chunk_slip) {
                 continue;
             }
-            const int lo = std::max(min_allowed_dy, static_cast<int>(std::lround(cdy)) - 8);
-            const int hi = std::min(max_allowed_dy, static_cast<int>(std::lround(cdy)) + 8);
-            double rdx = 0.0, rdy = 0.0, rncc = 0.0;
-            if (match_row_strips(strips[r], strips[r + 1], th, std::max(0.18, cfg.min_pair_ncc - 0.08),
-                                 rdx, rdy, rncc, lo, hi)) {
-                const double adj = rncc - dist_pen * std::abs(rdy - nom_dy) / std::max(40.0, tile_ty);
-                if (adj > best_score) {
-                    best_score = adj;
-                    best_sp = {rdx, rdy, rncc, true, true, false};
-                    relocked = true;
+            if (!has_pair_y) {
+                if (!is_boundary_row && has_nom_y) {
+                    const int lo_p = std::max(min_strip_dy, static_cast<int>(std::lround(med_dy * 0.78)));
+                    const int hi_p = std::min(th - 16, static_cast<int>(std::lround(med_dy * 1.22)));
+                    double rdx = 0.0, rdy = 0.0, rncc = 0.0;
+                    if (hi_p > lo_p &&
+                        match_row_strips(strips[r], strips[r + 1], th, std::max(0.18, cfg.min_pair_ncc - 0.08),
+                                         rdx, rdy, rncc, lo_p, hi_p)) {
+                        sp = {rdx, rdy, rncc, true, false, false};
+                    } else {
+                        sp = {sp.ok ? sp.dx : 0.0, med_dy, 0.35, true, false, true};
+                    }
+                } else {
+                    sp.suspect = sp.ok && (sp.suspect || interior_chunk_slip);
+                }
+                continue;
+            }
+
+            const double nom_dy = is_boundary_row ? std::min(med_dy, th * 0.55) : med_dy;
+            const double base_locked_dy = med_dy - wrap_signed_period(med_dy - target_mod_y, tile_ty);
+            const int min_allowed_dy = std::max(16, th / 8);
+            const int max_allowed_dy = std::max(min_allowed_dy + 2, th - 16);
+            const int m_lim = (!is_boundary_row && strips.size() >= 4u) ? 0 : 2;
+            const double dist_pen = is_boundary_row ? 0.04 : 0.20;
+
+            bool relocked = false;
+            double best_score = -1.0;
+            StripPair best_sp{};
+            for (int m = -m_lim; m <= m_lim; ++m) {
+                const double cdy = base_locked_dy + static_cast<double>(m) * tile_ty;
+                if (cdy < static_cast<double>(min_allowed_dy) || cdy > static_cast<double>(max_allowed_dy)) {
+                    continue;
+                }
+                const int lo = std::max(min_allowed_dy, static_cast<int>(std::lround(cdy)) - 8);
+                const int hi = std::min(max_allowed_dy, static_cast<int>(std::lround(cdy)) + 8);
+                double rdx = 0.0, rdy = 0.0, rncc = 0.0;
+                if (match_row_strips(strips[r], strips[r + 1], th, std::max(0.18, cfg.min_pair_ncc - 0.08),
+                                     rdx, rdy, rncc, lo, hi)) {
+                    const double adj = rncc - dist_pen * std::abs(rdy - nom_dy) / std::max(40.0, tile_ty);
+                    if (adj > best_score) {
+                        best_score = adj;
+                        best_sp = {rdx, rdy, rncc, true, true, false};
+                        relocked = true;
+                    }
                 }
             }
-        }
-        if (relocked) {
-            // 仅在原匹配缺失、低置信或确实偏离中位步幅时才采信相位重锁结果；
-            // 若原匹配高置信且紧贴 med_dy，说明可能是单行 1D 绿线相位被横向地形边缘污染，保留原匹配。
-            const bool sp_strong_consistent =
-                sp.ok && !interior_chunk_slip && sp.ncc >= 0.55 &&
-                std::abs(sp.dy - med_dy) <= std::max(18.0, (tile_ty > 16.0) ? (0.10 * tile_ty) : (med_dy * 0.10));
-            if (!sp_strong_consistent || best_sp.ncc >= sp.ncc - 0.04) {
-                sp = best_sp;
-            } else {
+            if (relocked) {
+                const bool sp_strong_consistent =
+                    sp.ok && !interior_chunk_slip && sp.ncc >= 0.55 &&
+                    std::abs(sp.dy - med_dy) <= std::max(18.0, (tile_ty > 16.0) ? (0.10 * tile_ty) : (med_dy * 0.10));
+                if (!sp_strong_consistent || best_sp.ncc >= sp.ncc - 0.04) {
+                    sp = best_sp;
+                } else {
+                    sp.phase_locked = false;
+                    sp.suspect = false;
+                }
+            } else if (sp.ok && !interior_chunk_slip && sp.ncc >= 0.55 &&
+                       std::abs(sp.dy - med_dy) <= std::max(18.0, (tile_ty > 16.0) ? (0.10 * tile_ty) : (med_dy * 0.10))) {
                 sp.phase_locked = false;
                 sp.suspect = false;
+            } else if (!is_boundary_row && base_locked_dy >= static_cast<double>(min_allowed_dy) &&
+                       base_locked_dy <= static_cast<double>(max_allowed_dy)) {
+                sp = {sp.ok ? sp.dx : 0.0, base_locked_dy, 0.38, true, true, true};
+            } else {
+                sp.suspect = true;
             }
-        } else if (sp.ok && !interior_chunk_slip && sp.ncc >= 0.55 &&
-                   std::abs(sp.dy - med_dy) <= std::max(18.0, (tile_ty > 16.0) ? (0.10 * tile_ty) : (med_dy * 0.10))) {
-            // 相位窗口内未搜到纹理共识，但原行带匹配高置信且与全局行步幅一致（如 r04->r05 ncc=0.771），
-            // 绝不能用未经纹理验证的 base_locked_dy 强行覆盖真实匹配。
-            sp.phase_locked = false;
-            sp.suspect = false;
-        } else if (!is_boundary_row && base_locked_dy >= static_cast<double>(min_allowed_dy) &&
-                   base_locked_dy <= static_cast<double>(max_allowed_dy)) {
-            // 仅在原匹配缺失、低置信或发生整格跳变且纵向无纹理时按相位锁定 dy 并标记 suspect。
-            sp = {sp.ok ? sp.dx : 0.0, base_locked_dy, 0.38, true, true, true};
-        } else {
-            sp.suspect = true;
         }
-    }
 
-    std::vector<Vec2d> row_origin(strips.size(), {0.0, 0.0});
-    for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
-        if (strip_pairs[r].ok && !strip_pairs[r].suspect) {
-            row_origin[r + 1].x = row_origin[r].x + strip_pairs[r].dx;
-            row_origin[r + 1].y = row_origin[r].y + strip_pairs[r].dy;
-        } else {
-            row_origin[r + 1].x = row_origin[r].x;
-            row_origin[r + 1].y = row_origin[r].y + (strip_pairs[r].ok ? strip_pairs[r].dy : med_dy);
+        for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
+            if (strip_pairs[r].ok && !strip_pairs[r].suspect) {
+                row_origin[r + 1].x = row_origin[r].x + strip_pairs[r].dx;
+                row_origin[r + 1].y = row_origin[r].y + strip_pairs[r].dy;
+            } else {
+                row_origin[r + 1].x = row_origin[r].x;
+                row_origin[r + 1].y = row_origin[r].y + (strip_pairs[r].ok ? strip_pairs[r].dy : med_dy);
+            }
         }
     }
 
@@ -747,7 +777,10 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         int best_anchor_i = sa.tile_indices[0];
         int best_anchor_j = sb.tile_indices[0];
         double best_ov_area = -1.0;
-        const double expected_row_dy = strip_pairs[r].ok ? strip_pairs[r].dy : med_dy;
+        const double expected_row_dy =
+            (strip_pairs[r].ok || (all_have_measured_pos && strip_pairs[r].dy > 16.0))
+                ? strip_pairs[r].dy
+                : med_dy;
 
         for (int ia : sa.tile_indices) {
             for (int ib : sb.tile_indices) {
@@ -825,7 +858,8 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                 ++ncc_cnt;
             }
         } else if (cross_ok_cnt == 0) {
-            edges.push_back({best_anchor_i, best_anchor_j, adx, ady, 0.04, 0.0, true, false, true, false});
+            const double anchor_w = all_have_measured_pos ? 0.35 : 0.04;
+            edges.push_back({best_anchor_i, best_anchor_j, adx, ady, anchor_w, 0.0, true, false, true, false});
         }
     }
 
@@ -944,7 +978,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     out.grid_projection = projection;
     out.unrectified_pano_bgr = pano.clone();
     out.unrectified_valid_mask = std::move(raw_valid);
-    if (cfg.rectify_chunk_grid) {
+    if (cfg.rectify_chunk_grid && !cfg.skip_final_chunk_rectify) {
         out.chunk_grid = rectify_pano_by_chunk_grid(pano.view(), cfg.default_tile_size_px);
         pano = std::move(out.chunk_grid.rectified_bgr);
         if (std::abs(out.chunk_grid.scale_x - 1.0) > 1e-3 ||
