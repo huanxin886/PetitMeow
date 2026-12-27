@@ -496,4 +496,98 @@ class PermissionGrantHelperTest {
         assertFalse(ok)
         assertTrue("非法组件名不得拼入 settings shell 命令", commands.isEmpty())
     }
+
+    @Test
+    fun grantBackgroundUnrestricted_encodesCommandFailuresAsBitmaskAndDecodesFailedSteps() {
+        val capturedCmds = mutableListOf<String>()
+        val warnLogs = mutableListOf<String>()
+        every { Ln.w(any()) } answers { warnLogs += firstArg<String>() }
+
+        // API 34+ 单次 shell 应包含 3 条 bitmask 命令，exitCode=4 精确解码为 set-bg-restriction-level
+        val okBit4 = PermissionGrantHelper.grantBackgroundUnrestricted(
+            packageName = pkg,
+            uid = uid,
+            sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            allowBgOps = { _, _ -> true },
+            shellExec = { cmd ->
+                capturedCmds += cmd
+                4
+            },
+            disablePhantom = { true },
+        )
+        assertFalse(okBit4)
+        assertEquals(1, capturedCmds.size)
+        assertTrue(capturedCmds[0].contains("am set-standby-bucket $pkg active || rc=\$((rc|1))"))
+        assertTrue(capturedCmds[0].contains("am set-inactive $pkg false || rc=\$((rc|2))"))
+        assertTrue(capturedCmds[0].contains("am set-bg-restriction-level $pkg unrestricted || rc=\$((rc|4))"))
+        assertTrue(
+            "expected decoded bit 4 failedSteps, got $warnLogs",
+            warnLogs.any { it.contains("exitCode=4, failedSteps=[set-bg-restriction-level]") },
+        )
+
+        // 组合掩码 exitCode=5 -> set-standby-bucket + set-bg-restriction-level
+        warnLogs.clear()
+        assertFalse(
+            PermissionGrantHelper.grantBackgroundUnrestricted(
+                packageName = pkg,
+                uid = uid,
+                sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+                allowBgOps = { _, _ -> true },
+                shellExec = { 5 },
+                disablePhantom = { true },
+            ),
+        )
+        assertTrue(
+            "expected decoded bit 5 failedSteps, got $warnLogs",
+            warnLogs.any { it.contains("exitCode=5, failedSteps=[set-standby-bucket, set-bg-restriction-level]") },
+        )
+
+        // 非 1..7 的其他退出码（如 127）保留原始 exitCode，不附带误解码步骤
+        warnLogs.clear()
+        assertFalse(
+            PermissionGrantHelper.grantBackgroundUnrestricted(
+                packageName = pkg,
+                uid = uid,
+                sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+                allowBgOps = { _, _ -> true },
+                shellExec = { 127 },
+                disablePhantom = { true },
+            ),
+        )
+        assertTrue(warnLogs.any { it.contains("exitCode=127") && !it.contains("failedSteps=") })
+
+        // API < 34 不拼接 set-bg-restriction-level
+        capturedCmds.clear()
+        assertTrue(
+            PermissionGrantHelper.grantBackgroundUnrestricted(
+                packageName = pkg,
+                uid = uid,
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                allowBgOps = { _, _ -> true },
+                shellExec = { cmd ->
+                    capturedCmds += cmd
+                    0
+                },
+                disablePhantom = { true },
+            ),
+        )
+        assertEquals(1, capturedCmds.size)
+        assertFalse(capturedCmds[0].contains("set-bg-restriction-level"))
+
+        // 全面验证纯解码函数边界
+        assertEquals(emptyList<String>(), PermissionGrantHelper.decodeBackgroundUnrestrictedFailedSteps(0))
+        assertEquals(listOf("set-standby-bucket"), PermissionGrantHelper.decodeBackgroundUnrestrictedFailedSteps(1))
+        assertEquals(listOf("set-inactive"), PermissionGrantHelper.decodeBackgroundUnrestrictedFailedSteps(2))
+        assertEquals(
+            listOf("set-standby-bucket", "set-inactive"),
+            PermissionGrantHelper.decodeBackgroundUnrestrictedFailedSteps(3),
+        )
+        assertEquals(
+            listOf("set-standby-bucket", "set-inactive", "set-bg-restriction-level"),
+            PermissionGrantHelper.decodeBackgroundUnrestrictedFailedSteps(7),
+        )
+        assertEquals(emptyList<String>(), PermissionGrantHelper.decodeBackgroundUnrestrictedFailedSteps(8))
+        assertEquals(emptyList<String>(), PermissionGrantHelper.decodeBackgroundUnrestrictedFailedSteps(127))
+        assertEquals(emptyList<String>(), PermissionGrantHelper.decodeBackgroundUnrestrictedFailedSteps(-1))
+    }
 }

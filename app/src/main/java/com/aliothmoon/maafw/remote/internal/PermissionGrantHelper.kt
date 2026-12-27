@@ -25,6 +25,11 @@ object PermissionGrantHelper {
     private const val MANAGE_STORAGE_OP_NAME = "MANAGE_EXTERNAL_STORAGE"
     private const val RESTRICTED_SETTINGS_OP_NAME = "ACCESS_RESTRICTED_SETTINGS"
     private const val WRITE_SECURE_SETTINGS_PERMISSION = "android.permission.WRITE_SECURE_SETTINGS"
+    private const val BG_STEP_SET_STANDBY_BUCKET = 1
+    private const val BG_STEP_SET_INACTIVE = 2
+    private const val BG_STEP_SET_BG_RESTRICTION_LEVEL = 4
+    private const val BG_STEP_ALL_MASK =
+        BG_STEP_SET_STANDBY_BUCKET or BG_STEP_SET_INACTIVE or BG_STEP_SET_BG_RESTRICTION_LEVEL
     /** 已列在 ENABLED_ACCESSIBILITY_SERVICES 但服务未绑定时，先移除再写回的触发重绑间隔 */
     private const val ACCESSIBILITY_REBIND_DELAY_MS = 150L
     private val accessibilityGrantLock = Any()
@@ -348,13 +353,14 @@ object PermissionGrantHelper {
         }
         val opsAllowed = allowBgOps(packageName, uid)
         return try {
-            // 合并单次 shell 并汇总每条子命令退出码（rc 非 0 即整体非 0，不掩盖前序命令失败）
+            // 合并单次 shell 并用位掩码编码每条子命令失败状态（bit0=set-standby-bucket, bit1=set-inactive,
+            // bit2=set-bg-restriction-level），零额外 fork/exec 且可在日志中精确定位被 ROM 拒绝的步骤
             val cmds = buildString {
                 append("rc=0; ")
-                append("am set-standby-bucket ").append(packageName).append(" active || rc=1; ")
-                append("am set-inactive ").append(packageName).append(" false || rc=1")
+                append("am set-standby-bucket ").append(packageName).append(" active || rc=\$((rc|1)); ")
+                append("am set-inactive ").append(packageName).append(" false || rc=\$((rc|2))")
                 if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    append("; am set-bg-restriction-level ").append(packageName).append(" unrestricted || rc=1")
+                    append("; am set-bg-restriction-level ").append(packageName).append(" unrestricted || rc=\$((rc|4))")
                 }
                 append("; exit \$rc")
             }
@@ -365,15 +371,30 @@ object PermissionGrantHelper {
             if (granted && phantomOk) {
                 Ln.i("$TAG: Background unrestricted for $packageName")
             } else {
+                val failedSteps = decodeBackgroundUnrestrictedFailedSteps(exitCode)
+                val failedStepsSuffix = if (failedSteps.isNotEmpty()) ", failedSteps=$failedSteps" else ""
                 Ln.w(
                     "$TAG: Background unrestricted incomplete for $packageName: " +
-                        "opsAllowed=$opsAllowed, phantomOk=$phantomOk, exitCode=$exitCode",
+                        "opsAllowed=$opsAllowed, phantomOk=$phantomOk, exitCode=$exitCode$failedStepsSuffix",
                 )
             }
             granted
         } catch (e: Exception) {
             Ln.e("$TAG: Failed to grant background unrestricted: $e")
             false
+        }
+    }
+
+    /**
+     * 解码 [grantBackgroundUnrestricted] 合并 shell 的位掩码退出码（仅 1..7 有效）；
+     * 非 1..7（例如 127 命令不存在或 255/-1）返回空列表，保留原始 exitCode 避免误报步骤名。
+     */
+    internal fun decodeBackgroundUnrestrictedFailedSteps(exitCode: Int): List<String> {
+        if (exitCode !in 1..BG_STEP_ALL_MASK) return emptyList()
+        return buildList(3) {
+            if ((exitCode and BG_STEP_SET_STANDBY_BUCKET) != 0) add("set-standby-bucket")
+            if ((exitCode and BG_STEP_SET_INACTIVE) != 0) add("set-inactive")
+            if ((exitCode and BG_STEP_SET_BG_RESTRICTION_LEVEL) != 0) add("set-bg-restriction-level")
         }
     }
 
