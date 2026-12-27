@@ -1947,8 +1947,8 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
             }
             recipe_selected = true;
         } else {
-            // 第 1 页 OCR 未命中时委托 select_cooking_recipe，复用多页翻页与 BackpackItemRecognizer 秒定位快路径。
-            const auto sel = select_cooking_recipe(ctx, choice->recipe_name, /*max_scroll_pages=*/3, bp);
+            // 委托 select_cooking_recipe（覆盖已选中详情卡直通、3×3 大卡神经网络秒定位、滚动到底早停与跨 4 类页签扫描）。
+            const auto sel = select_cooking_recipe(ctx, choice->recipe_name, /*max_scroll_pages=*/10, bp);
             if (sel.ok) {
                 recipe_selected = true;
             } else if (sel.stop_reason == "stopped") {
@@ -1978,13 +1978,35 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
         if (!recipe_selected) {
             if (effective_spec.fallback_to_selected) {
                 detail::emit_warn(ctx, "未在菜谱列表中识别到「" + choice->recipe_name + "」，回退至当前选中菜谱。");
-                const AutoCookTaskResult fb = run_auto_cook_task(ctx, base_cfg, vision_override);
-                out.ok = fb.ok;
+                AutoCookTaskConfig fb_cfg = base_cfg;
+                fb_cfg.recipe.clear();
+                // 严禁回退时丢失计划轮数上限（避免 max_rounds=0 将停在光标处的任意菜谱烧光库存）。
+                if (fb_cfg.max_rounds <= 0) {
+                    int planned_cap = 1;
+                    for (const auto& entry : effective_spec.entries) {
+                        if (entry.recipe_id == choice->recipe_id && entry.target_count > 0) {
+                            planned_cap = entry.target_count;
+                            break;
+                        }
+                    }
+                    fb_cfg.use_custom_rounds = false;
+                    fb_cfg.has_explicit_max_rounds = true;
+                    fb_cfg.max_rounds = std::max(1, planned_cap);
+                }
+                const AutoCookTaskResult fb = run_auto_cook_task(ctx, fb_cfg, vision_override);
                 out.used_fallback = true;
                 out.rounds_completed += fb.rounds_completed;
                 out.dishes_completed += fb.dishes_completed;
-                out.stop_reason = fb.stop_reason;
-                out.message = fb.message;
+                // 若目标菜未找到且回退后 0 轮产出（如光标停在缺料灰卡），必须判定失败而非假成功。
+                if (fb.rounds_completed == 0 && out.rounds_completed == 0) {
+                    out.ok = false;
+                    out.stop_reason = "recipe_not_found";
+                    out.message = "未识别到目标菜谱「" + choice->recipe_name + "」，回退烹饪亦无可用产出";
+                } else {
+                    out.ok = fb.ok;
+                    out.stop_reason = fb.stop_reason;
+                    out.message = fb.message;
+                }
                 return out;
             }
             out.ok = false;

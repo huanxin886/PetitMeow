@@ -130,21 +130,24 @@ CookResultTitleKind MobileCookingVision::detect_result_title(const ImageView& fr
     return CookResultTitleKind::None;
 }
 
-// #812/#822 菜谱目录三列等级锁中心与亮卡/灰暗已掌握卡检测
+// #812/#822 菜谱目录三列等级锁中心与亮卡/灰暗已掌握卡检测（同时兼容当前 3×3 大卡 139×165 与旧版 3×4 小卡）
 std::vector<Point> MobileCookingVision::detect_locked_padlocks(const ImageView& frame_bgr,
                                                                const CoordMapper& mapper) {
     std::vector<Point> padlocks;
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return padlocks;
-    const Rect area = mapper.map_roi({Anchor::TopLeft, 0.0, 85.0, 430.0, 573.0})
+    const Rect area = mapper.map_roi({Anchor::TopLeft, 0.0, 85.0, 500.0, 575.0})
                           .clamped(frame_bgr.width(), frame_bgr.height());
     if (area.empty()) return padlocks;
     const double s = std::max(0.25, mapper.scale());
     const int min_w = std::max(6, static_cast<int>(std::lround(14.0 * s)));
-    const int max_w = std::max(min_w + 4, static_cast<int>(std::lround(23.0 * s)));
+    const int max_w = std::max(min_w + 4, static_cast<int>(std::lround(26.0 * s)));
     const int min_h = std::max(8, static_cast<int>(std::lround(17.0 * s)));
-    const int max_h = std::max(min_h + 4, static_cast<int>(std::lround(26.0 * s)));
-    const int col_tol = std::max(3, static_cast<int>(std::lround(4.0 * s)));
-    const std::array<int, 3> cols = {
+    const int max_h = std::max(min_h + 4, static_cast<int>(std::lround(30.0 * s)));
+    const int col_tol = std::max(6, static_cast<int>(std::lround(14.0 * s)));
+    const std::array<int, 6> cols = {
+        mapper.map_point({Anchor::TopLeft, 112.0, 85.0}).x,
+        mapper.map_point({Anchor::TopLeft, 263.0, 85.0}).x,
+        mapper.map_point({Anchor::TopLeft, 414.0, 85.0}).x,
         mapper.map_point({Anchor::TopLeft, 99.0, 85.0}).x,
         mapper.map_point({Anchor::TopLeft, 231.0, 85.0}).x,
         mapper.map_point({Anchor::TopLeft, 362.0, 85.0}).x,
@@ -164,7 +167,10 @@ std::vector<Point> MobileCookingVision::detect_locked_padlocks(const ImageView& 
         if (c.w < min_w || c.w > max_w || c.h < min_h || c.h > max_h) continue;
         const int cx = area.x + c.x + c.w / 2;
         const int cy = area.y + c.y + c.h / 2;
-        const int min_dx = std::min({std::abs(cx - cols[0]), std::abs(cx - cols[1]), std::abs(cx - cols[2])});
+        int min_dx = 100000;
+        for (int col_x : cols) {
+            min_dx = std::min(min_dx, std::abs(cx - col_x));
+        }
         if (min_dx <= col_tol) {
             padlocks.push_back(Point{cx, cy});
         }
@@ -180,21 +186,30 @@ std::vector<RecipeCatalogCard> MobileCookingVision::detect_catalog_cards(const I
                                                                          bool include_dimmed) {
     std::vector<RecipeCatalogCard> cards;
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return cards;
-    const Rect area = mapper.map_roi({Anchor::TopLeft, 0.0, 85.0, 430.0, 573.0})
+    // 实测 1280×720 左侧 3×3 卡片第 3 列右界在 x=483，搜索区扩至 w=500 避免截断 C3。
+    const Rect area = mapper.map_roi({Anchor::TopLeft, 0.0, 85.0, 500.0, 575.0})
                           .clamped(frame_bgr.width(), frame_bgr.height());
     if (area.empty()) return cards;
 
     const double s = std::max(0.25, mapper.scale());
-    const int min_w = std::max(40, static_cast<int>(std::lround(114.0 * s)));
-    const int max_w = std::max(min_w + 8, static_cast<int>(std::lround(127.0 * s)));
-    const int min_h = std::max(50, static_cast<int>(std::lround(136.0 * s)));
-    const int max_h = std::max(min_h + 8, static_cast<int>(std::lround(148.0 * s)));
-    const int col_tol = std::max(5, static_cast<int>(std::lround(8.0 * s)));
-    const int cy_off = static_cast<int>(std::lround(64.0 * s));
-    const std::array<int, 3> cols = {
+    const int min_w = std::max(40, static_cast<int>(std::lround(112.0 * s)));
+    const int max_w = std::max(min_w + 16, static_cast<int>(std::lround(154.0 * s)));
+    const int min_h = std::max(50, static_cast<int>(std::lround(134.0 * s)));
+    const int max_h = std::max(min_h + 16, static_cast<int>(std::lround(178.0 * s)));
+    const int col_tol = std::max(8, static_cast<int>(std::lround(16.0 * s)));
+    const std::array<int, 6> cols = {
+        mapper.map_point({Anchor::TopLeft, 112.0, 85.0}).x,
+        mapper.map_point({Anchor::TopLeft, 263.0, 85.0}).x,
+        mapper.map_point({Anchor::TopLeft, 414.0, 85.0}).x,
         mapper.map_point({Anchor::TopLeft, 97.0, 85.0}).x,
         mapper.map_point({Anchor::TopLeft, 229.0, 85.0}).x,
         mapper.map_point({Anchor::TopLeft, 360.0, 85.0}).x,
+    };
+    auto col_aligned = [&](int cx) noexcept -> bool {
+        for (int col_x : cols) {
+            if (std::abs(cx - col_x) <= col_tol) return true;
+        }
+        return false;
     };
 
     auto make_mask = [&](std::array<int, 3> lo, std::array<int, 3> hi) -> Image {
@@ -219,15 +234,14 @@ std::vector<RecipeCatalogCard> MobileCookingVision::detect_catalog_cards(const I
     for (const auto& c : connected_components(bright_mask.view())) {
         if (c.w < min_w || c.w > max_w || c.h < min_h || c.h > max_h) continue;
         const int cx = area.x + c.x + c.w / 2;
-        const int cy = area.y + c.y + cy_off;
-        const int min_dx = std::min({std::abs(cx - cols[0]), std::abs(cx - cols[1]), std::abs(cx - cols[2])});
-        if (min_dx > col_tol) continue;
+        const int cy = area.y + c.y + c.h / 2;
+        if (!col_aligned(cx)) continue;
 
         const Rect rib = Rect{
-            cx - static_cast<int>(std::lround(52.0 * s)),
-            cy + static_cast<int>(std::lround(45.0 * s)),
-            static_cast<int>(std::lround(94.0 * s)),
-            static_cast<int>(std::lround(24.0 * s)),
+            cx - static_cast<int>(std::lround(56.0 * s)),
+            area.y + c.y + c.h - static_cast<int>(std::lround(34.0 * s)),
+            static_cast<int>(std::lround(112.0 * s)),
+            static_cast<int>(std::lround(28.0 * s)),
         }.clamped(frame_bgr.width(), frame_bgr.height());
         int rib_px = 0;
         for (int y = rib.y; y < rib.y + rib.h; ++y) {
@@ -268,9 +282,8 @@ std::vector<RecipeCatalogCard> MobileCookingVision::detect_catalog_cards(const I
         for (const auto& c : connected_components(dimmed_mask.view())) {
             if (c.w < min_w || c.w > max_w || c.h < min_h || c.h > max_h) continue;
             const int cx = area.x + c.x + c.w / 2;
-            const int cy = area.y + c.y + cy_off;
-            const int min_dx = std::min({std::abs(cx - cols[0]), std::abs(cx - cols[1]), std::abs(cx - cols[2])});
-            if (min_dx > col_tol) continue;
+            const int cy = area.y + c.y + c.h / 2;
+            if (!col_aligned(cx)) continue;
 
             bool overlaps_bright = false;
             for (const auto& b : cards) {
@@ -348,7 +361,21 @@ bool is_cook_backpack_full_text(std::string_view text) {
 }
 
 std::string resolve_cooking_recipe_name(std::string_view raw) {
-    const std::string t = common::trim_ascii(raw);
+    std::string t = common::trim_ascii(raw);
+    auto strip_token = [&](std::string_view tok) {
+        std::size_t pos = 0;
+        while ((pos = t.find(tok, pos)) != std::string::npos) {
+            t.erase(pos, tok.size());
+        }
+    };
+    strip_token("\xE3\x80\x80"); // 全角空格
+    strip_token("「");
+    strip_token("」");
+    strip_token("『");
+    strip_token("』");
+    strip_token("《");
+    strip_token("》");
+    t = common::trim_ascii(t);
     if (t.empty()) return {};
     const std::string low = common::to_lower_ascii(t);
     const std::string simp = to_simplified(t);
@@ -356,6 +383,68 @@ std::string resolve_cooking_recipe_name(std::string_view raw) {
         return "时鱼汤";
     }
     return t;
+}
+
+std::optional<int> detect_active_cooking_tab(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || frame_bgr.width() < 640 || frame_bgr.height() < 360) {
+        return std::nullopt;
+    }
+    // 实测 1280×720 顶栏 4 类手风琴页签：总跨度固定为 1 个 220px 展开浅黄条 + 3 个 46px 折叠深棕圆钮（中心距 63.5px），
+    // Tab 0..3 选中展开时浅黄燕尾条起点分别为 x = 62, 125.5, 189, 252.5（y = 40..82）。
+    static constexpr std::array<double, 4> kExpandedStartX720 = {62.0, 125.5, 189.0, 252.5};
+    const int ch = frame_bgr.channels();
+    const int step = std::max(1, static_cast<int>(std::lround(2.0 * std::max(0.25, mapper.scale()))));
+    auto yellow_bar_ratio = [&](double x0_720, double w_720) -> double {
+        const Rect r = mapper.map_roi({Anchor::TopLeft, x0_720, 42.0, w_720, 38.0})
+                           .clamped(frame_bgr.width(), frame_bgr.height());
+        if (r.empty()) return 0.0;
+        int total = 0;
+        int hits = 0;
+        for (int y = r.y; y < r.bottom(); y += step) {
+            const std::uint8_t* row = frame_bgr.row(y);
+            for (int x = r.x; x < r.right(); x += step) {
+                const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+                const int b = p[0], g = p[1], rv = p[2];
+                ++total;
+                // 浅黄展开燕尾底板：暖亮黄（R>=210, G>=190, B>=110 且 R-B>=28）
+                if (rv >= 210 && g >= 190 && b >= 110 && (rv - b) >= 28) {
+                    ++hits;
+                }
+            }
+        }
+        return (total > 0) ? (static_cast<double>(hits) / static_cast<double>(total)) : 0.0;
+    };
+
+    int best_tab = -1;
+    double best_score = 0.0;
+    for (int t = 0; t < 4; ++t) {
+        // 用展开条中部核心 [x0+45, x0+195] 判别浅黄主底板，避开左图标与右燕尾凹口。
+        const double score = yellow_bar_ratio(kExpandedStartX720[static_cast<std::size_t>(t)] + 45.0, 150.0);
+        if (score > best_score) {
+            best_score = score;
+            best_tab = t;
+        }
+    }
+    if (best_tab < 0 || best_score < 0.25) {
+        return std::nullopt;
+    }
+    return best_tab;
+}
+
+Point cooking_tab_click_point(int active_tab, int target_tab, const CoordMapper& mapper) noexcept {
+    const int a = std::clamp(active_tab, 0, 3);
+    const int t = std::clamp(target_tab, 0, 3);
+    double cx720 = 172.0;
+    if (t == a) {
+        cx720 = 62.0 + 63.5 * static_cast<double>(t) + 110.0;
+    } else if (t < a) {
+        // 折叠在展开条左侧的圆形页签中心（t=0: 85, t=1: 148.5, t=2: 212）
+        cx720 = 85.0 + 63.5 * static_cast<double>(t);
+    } else {
+        // 折叠在展开条右侧的圆形页签中心（实测 t=1: 322.5, t=2: 386, t=3: 449.5）
+        cx720 = 322.5 + 63.5 * static_cast<double>(t - 1);
+    }
+    return mapper.map_point({Anchor::TopLeft, cx720, 62.0});
 }
 
 std::string format_recipe_quality_skip_reason(MobileCookSlotRarity detected,
@@ -411,8 +500,11 @@ RecipeSelectionResult select_cooking_recipe(TaskContext& ctx,
         return false;
     };
 
-    const Rect detail_title_roi = ctx.mapper->map_roi({Anchor::TopLeft, 455.0, 175.0, 225.0, 68.0});
-    const Rect detail_badge_roi = ctx.mapper->map_roi({Anchor::TopLeft, 450.0, 225.0, 235.0, 95.0});
+    // 实测 1280×720 原生烹饪界面详情卡主体 [513..783, 112..507]：
+    // 菜名标题在 [577..726, 214..241]，熟练度/待掌握徽章在 [571..703, 258..319]；
+    // 彻底修正旧版 x=455..680 左偏 ~90px 导致「时鱼汤→时鱼」「蔬山土豆泥→蔬山土」硬截断问题。
+    const Rect detail_title_roi = ctx.mapper->map_roi({Anchor::TopLeft, 520.0, 195.0, 260.0, 62.0});
+    const Rect detail_badge_roi = ctx.mapper->map_roi({Anchor::TopLeft, 530.0, 250.0, 240.0, 82.0});
     const std::string alias_target =
         (bp != nullptr && bp->bank().has_catalog()) ? bp->bank().resolve_alias(out.resolved_name) : std::string();
 
@@ -448,13 +540,39 @@ RecipeSelectionResult select_cooking_recipe(TaskContext& ctx,
         return out;
     }
 
-    // 2. 扫描左侧 3x4 菜谱网格（优先 BackpackItemRecognizer 视觉秒定位，未命中时无感回退逐格点击 + OCR）
-    static constexpr std::array<double, 3> kGridXs720 = {97.0, 229.0, 360.0};
-    static constexpr std::array<double, 4> kGridYs720 = {163.0, 316.0, 470.0, 606.0};
+    // 2. 扫描左侧 3×3 菜谱网格（优先使用 detect_catalog_cards 动态实检卡片，未检出时兜底 1280×720 实测 3×3 网格；
+    //    结合滚动到底视觉指纹早停与顶栏 4 类手风琴页签自动切换，覆盖全部分类菜品）。
+    static constexpr std::array<double, 3> kGridXs720 = {112.0, 263.0, 414.0};
+    static constexpr std::array<double, 3> kGridYs720 = {188.0, 364.0, 541.0};
     const int pages = std::max(0, max_scroll_pages);
     const double s = std::max(0.25, ctx.mapper->scale());
-    const int card_match_tol = static_cast<int>(std::lround(28.0 * s));
     Image cur_frame = std::move(cap0.value);
+
+    auto grid_region_diff = [&](const ImageView& a, const ImageView& b) -> double {
+        if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height() ||
+            a.channels() < 3 || b.channels() < 3) {
+            return 255.0;
+        }
+        const Rect r = ctx.mapper->map_roi({Anchor::TopLeft, 40.0, 105.0, 445.0, 520.0})
+                           .clamped(a.width(), a.height());
+        if (r.empty()) return 255.0;
+        const int step = std::max(4, static_cast<int>(std::lround(10.0 * s)));
+        const int ca = a.channels();
+        const int cb = b.channels();
+        double sum = 0.0;
+        int cnt = 0;
+        for (int y = r.y; y < r.bottom(); y += step) {
+            const std::uint8_t* ra = a.row(y);
+            const std::uint8_t* rb = b.row(y);
+            for (int x = r.x; x < r.right(); x += step) {
+                const std::uint8_t* pa = ra + static_cast<std::size_t>(x) * static_cast<std::size_t>(ca);
+                const std::uint8_t* pb = rb + static_cast<std::size_t>(x) * static_cast<std::size_t>(cb);
+                sum += static_cast<double>(std::abs(pa[0] - pb[0]) + std::abs(pa[1] - pb[1]) + std::abs(pa[2] - pb[2])) / 3.0;
+                ++cnt;
+            }
+        }
+        return (cnt > 0) ? (sum / static_cast<double>(cnt)) : 255.0;
+    };
 
     auto try_click_and_confirm = [&](const Point& pt) -> std::optional<RecipeSelectionResult> {
         (void)ctx.touch->click(pt.x, pt.y);
@@ -471,9 +589,9 @@ RecipeSelectionResult select_cooking_recipe(TaskContext& ctx,
             return std::nullopt;
         }
         const Rect card_badge = Rect{
-            pt.x - static_cast<int>(std::lround(64.0 * s)),
-            pt.y + static_cast<int>(std::lround(20.0 * s)),
-            static_cast<int>(std::lround(128.0 * s)),
+            pt.x - static_cast<int>(std::lround(70.0 * s)),
+            pt.y + static_cast<int>(std::lround(28.0 * s)),
+            static_cast<int>(std::lround(140.0 * s)),
             static_cast<int>(std::lround(56.0 * s)),
         };
         if (has_unmastered(cur_frame.view(), card_badge) ||
@@ -491,123 +609,183 @@ RecipeSelectionResult select_cooking_recipe(TaskContext& ctx,
         return ok_res;
     };
 
-    for (int page = 0; page <= pages && !ctx.should_stop(); ++page) {
-        const auto catalog_cards = MobileCookingVision::detect_catalog_cards(cur_frame.view(), *ctx.mapper, true);
-        const auto padlocks = MobileCookingVision::detect_locked_padlocks(cur_frame.view(), *ctx.mapper);
+    auto scan_current_tab = [&]() -> std::optional<RecipeSelectionResult> {
+        for (int page = 0; page <= pages && !ctx.should_stop(); ++page) {
+            const auto catalog_cards = MobileCookingVision::detect_catalog_cards(cur_frame.view(), *ctx.mapper, true);
+            const auto padlocks = MobileCookingVision::detect_locked_padlocks(cur_frame.view(), *ctx.mapper);
 
-        struct GridSlot {
-            Point center{};
-            Rect card_box{};
-            bool dimmed = false;
-            bool locked = false;
-            bool clicked = false;
-        };
-        std::array<GridSlot, 12> slots{};
-        std::size_t slot_n = 0;
-        for (double ry720 : kGridYs720) {
-            for (double rx720 : kGridXs720) {
-                GridSlot sl{};
-                sl.center = ctx.mapper->map_point({Anchor::TopLeft, rx720, ry720});
-                // 优先采用同位置检测到的卡片真实框；否则使用 720P 标定 120x142 卡片框（center_y 偏上 64px）。
-                sl.card_box = ctx.mapper->map_roi({Anchor::TopLeft, rx720 - 60.0, ry720 - 64.0, 120.0, 142.0})
-                                  .clamped(cur_frame.width(), cur_frame.height());
+            struct GridSlot {
+                Point center{};
+                Rect card_box{};
+                bool dimmed = false;
+                bool locked = false;
+                bool clicked = false;
+            };
+            std::vector<GridSlot> slots;
+            if (!catalog_cards.empty()) {
+                slots.reserve(catalog_cards.size());
                 for (const auto& c : catalog_cards) {
-                    if (std::abs(c.center.x - sl.center.x) <= card_match_tol &&
-                        std::abs(c.center.y - sl.center.y) <= card_match_tol) {
-                        if (c.dimmed) {
-                            sl.dimmed = true;
-                        } else if (!c.box.empty()) {
-                            sl.card_box = c.box.clamped(cur_frame.width(), cur_frame.height());
+                    GridSlot sl{};
+                    sl.center = c.center;
+                    sl.card_box = c.box.clamped(cur_frame.width(), cur_frame.height());
+                    sl.dimmed = c.dimmed;
+                    for (const auto& pl : padlocks) {
+                        if (pl.x >= sl.card_box.x && pl.x <= sl.card_box.right() &&
+                            pl.y >= sl.card_box.y && pl.y <= sl.card_box.bottom()) {
+                            sl.locked = true;
+                            break;
+                        }
+                    }
+                    slots.push_back(sl);
+                }
+            } else {
+                slots.reserve(9);
+                for (double ry720 : kGridYs720) {
+                    for (double rx720 : kGridXs720) {
+                        GridSlot sl{};
+                        sl.center = ctx.mapper->map_point({Anchor::TopLeft, rx720, ry720});
+                        sl.card_box = ctx.mapper->map_roi({Anchor::TopLeft, rx720 - 69.5, ry720 - 82.0, 139.0, 165.0})
+                                          .clamped(cur_frame.width(), cur_frame.height());
+                        for (const auto& pl : padlocks) {
+                            if (pl.x >= sl.card_box.x && pl.x <= sl.card_box.right() &&
+                                pl.y >= sl.card_box.y && pl.y <= sl.card_box.bottom()) {
+                                sl.locked = true;
+                                break;
+                            }
+                        }
+                        slots.push_back(sl);
+                    }
+                }
+            }
+
+            // 快路径：神经网络一次性扫读本页所有非灰暗/未锁卡片的菜品图标，命中后仅点目标卡并走既有 OCR+待掌握复核。
+            if (bp != nullptr && bp->ready() && !bp->circuit_open()) {
+                std::vector<std::size_t> cand_indices;
+                std::vector<Rect> card_icon_rois;
+                cand_indices.reserve(slots.size());
+                card_icon_rois.reserve(slots.size());
+                for (std::size_t i = 0; i < slots.size(); ++i) {
+                    if (slots[i].dimmed || slots[i].locked || slots[i].card_box.empty()) continue;
+                    const Rect icon_roi =
+                        BackpackItemRecognizer::make_square_icon_crop(slots[i].card_box, 0.44, 92.0 / 139.0)
+                            .clamped(cur_frame.width(), cur_frame.height());
+                    if (icon_roi.empty()) continue;
+                    cand_indices.push_back(i);
+                    card_icon_rois.push_back(icon_roi);
+                }
+
+                if (!card_icon_rois.empty()) {
+                    BackpackScanOptions scan_opts{};
+                    scan_opts.tab = "Consumables";
+                    scan_opts.exclude_cards = true;
+                    if (const auto preds = bp->scan_slots(cur_frame.view(), card_icon_rois, scan_opts);
+                        preds.has_value() && preds->size() == cand_indices.size()) {
+                        std::vector<std::pair<float, std::size_t>> matched_slots;
+                        for (std::size_t k = 0; k < preds->size(); ++k) {
+                            const auto& pred = (*preds)[k];
+                            if (!pred.is_high_confidence()) continue;
+                            if (bp->bank().names_match(pred.canonical_name, out.resolved_name)) {
+                                matched_slots.emplace_back(pred.top1_cos, cand_indices[k]);
+                            }
+                        }
+                        std::sort(matched_slots.begin(), matched_slots.end(),
+                                  [](const auto& a, const auto& b) { return a.first > b.first; });
+                        for (const auto& [score, idx] : matched_slots) {
+                            (void)score;
+                            if (ctx.should_stop()) {
+                                RecipeSelectionResult stopped = out;
+                                stopped.ok = false;
+                                stopped.stop_reason = "stopped";
+                                return stopped;
+                            }
+                            slots[idx].clicked = true;
+                            if (auto confirmed = try_click_and_confirm(slots[idx].center); confirmed.has_value()) {
+                                return confirmed;
+                            }
                         }
                     }
                 }
-                for (const auto& pl : padlocks) {
-                    if (pl.x >= sl.card_box.x && pl.x <= sl.card_box.right() &&
-                        pl.y >= sl.card_box.y && pl.y <= sl.card_box.bottom()) {
-                        sl.locked = true;
+            }
+
+            // 无感回退：若快路径未命中/不可用/OCR 复核不符，对本页剩余非灰暗/未锁卡逐格点击确认。
+            for (std::size_t i = 0; i < slots.size(); ++i) {
+                if (ctx.should_stop()) {
+                    RecipeSelectionResult stopped = out;
+                    stopped.ok = false;
+                    stopped.stop_reason = "stopped";
+                    return stopped;
+                }
+                if (slots[i].dimmed || slots[i].locked || slots[i].clicked) continue;
+                slots[i].clicked = true;
+                if (auto confirmed = try_click_and_confirm(slots[i].center); confirmed.has_value()) {
+                    return confirmed;
+                }
+            }
+            if (page < pages) {
+                const Image before_swipe = cur_frame.clone();
+                const Point p1 = ctx.mapper->map_point({Anchor::TopLeft, 263.0, 560.0});
+                const Point p2 = ctx.mapper->map_point({Anchor::TopLeft, 263.0, 150.0});
+                (void)ctx.touch->swipe(p1.x, p1.y, p2.x, p2.y, 350);
+                ctx.clock->sleep_s(0.45);
+                if (auto cap_n = ctx.frames->capture(); cap_n.ok()) {
+                    const double diff = grid_region_diff(before_swipe.view(), cap_n.value.view());
+                    cur_frame = std::move(cap_n.value);
+                    // 滚动前后左侧菜谱区画面基本无变化（<2.0）即判定已滑到本页签底部，立即早停。
+                    if (diff < 2.0) {
                         break;
                     }
-                }
-                slots[slot_n++] = sl;
-            }
-        }
-
-        // 快路径：神经网络一次性扫读本页所有非灰暗/未锁卡片的 ~82x82 菜品图标，命中后仅点目标卡并走既有 OCR+待掌握复核。
-        if (bp != nullptr && bp->ready() && !bp->circuit_open()) {
-            std::vector<std::size_t> cand_indices;
-            std::vector<Rect> card_icon_rois;
-            cand_indices.reserve(12);
-            card_icon_rois.reserve(12);
-            for (std::size_t i = 0; i < slots.size(); ++i) {
-                if (slots[i].dimmed || slots[i].locked || slots[i].card_box.empty()) continue;
-                // center_y_bias=0.45 与 82/120 比例避开卡片底部文字飘带与右上等级锁。
-                const Rect icon_roi =
-                    BackpackItemRecognizer::make_square_icon_crop(slots[i].card_box, 0.45, 82.0 / 120.0)
-                        .clamped(cur_frame.width(), cur_frame.height());
-                if (icon_roi.empty()) continue;
-                cand_indices.push_back(i);
-                card_icon_rois.push_back(icon_roi);
-            }
-
-            if (!card_icon_rois.empty()) {
-                BackpackScanOptions scan_opts{};
-                scan_opts.tab = "Consumables";
-                scan_opts.exclude_cards = true;
-                if (const auto preds = bp->scan_slots(cur_frame.view(), card_icon_rois, scan_opts);
-                    preds.has_value() && preds->size() == cand_indices.size()) {
-                    std::vector<std::pair<float, std::size_t>> matched_slots;
-                    for (std::size_t k = 0; k < preds->size(); ++k) {
-                        const auto& pred = (*preds)[k];
-                        if (!pred.is_high_confidence()) continue;
-                        if (bp->bank().names_match(pred.canonical_name, out.resolved_name)) {
-                            matched_slots.emplace_back(pred.top1_cos, cand_indices[k]);
-                        }
-                    }
-                    std::sort(matched_slots.begin(), matched_slots.end(),
-                              [](const auto& a, const auto& b) { return a.first > b.first; });
-                    for (const auto& [score, idx] : matched_slots) {
-                        (void)score;
-                        if (ctx.should_stop()) {
-                            out.ok = false;
-                            out.stop_reason = "stopped";
-                            return out;
-                        }
-                        slots[idx].clicked = true;
-                        if (auto confirmed = try_click_and_confirm(slots[idx].center); confirmed.has_value()) {
-                            return *confirmed;
-                        }
-                    }
+                } else {
+                    break;
                 }
             }
         }
+        return std::nullopt;
+    };
 
-        // 无感回退：若快路径未命中/不可用/OCR 复核不符，对本页剩余非灰暗卡逐格点击确认。
-        for (std::size_t i = 0; i < slots.size(); ++i) {
-            if (ctx.should_stop()) {
+    const std::optional<int> initial_tab = detect_active_cooking_tab(cur_frame.view(), *ctx.mapper);
+    if (auto found = scan_current_tab(); found.has_value()) {
+        return *found;
+    }
+
+    // 当前分类页签未找到且顶栏处于标准 4 类手风琴页签栏时，依次切换其余 3 个分类页签继续搜索。
+    if (initial_tab.has_value() && !ctx.should_stop()) {
+        int cur_tab = *initial_tab;
+        for (int offset = 1; offset < 4 && !ctx.should_stop(); ++offset) {
+            const int target_tab = (*initial_tab + offset) % 4;
+            const Point tab_pt = cooking_tab_click_point(cur_tab, target_tab, *ctx.mapper);
+            (void)ctx.touch->click(tab_pt.x, tab_pt.y);
+            ctx.clock->sleep_s(0.45);
+            auto cap_t = ctx.frames->capture();
+            if (!cap_t.ok()) {
                 out.ok = false;
-                out.stop_reason = "stopped";
+                out.stop_reason = "capture_failed";
                 return out;
             }
-            if (slots[i].dimmed || slots[i].clicked) continue;
-            slots[i].clicked = true;
-            if (auto confirmed = try_click_and_confirm(slots[i].center); confirmed.has_value()) {
-                return *confirmed;
-            }
-        }
-        if (page < pages) {
-            const Point p1 = ctx.mapper->map_point({Anchor::TopLeft, 229.0, 560.0});
-            const Point p2 = ctx.mapper->map_point({Anchor::TopLeft, 229.0, 170.0});
-            (void)ctx.touch->swipe(p1.x, p1.y, p2.x, p2.y, 350);
-            ctx.clock->sleep_s(0.45);
-            if (auto cap_n = ctx.frames->capture(); cap_n.ok()) {
-                cur_frame = std::move(cap_n.value);
+            cur_frame = std::move(cap_t.value);
+            if (const auto det = detect_active_cooking_tab(cur_frame.view(), *ctx.mapper); det.has_value()) {
+                cur_tab = *det;
             } else {
-                break;
+                cur_tab = target_tab;
+            }
+            if (matches_detail(cur_frame.view())) {
+                if (has_unmastered(cur_frame.view(), detail_badge_roi)) {
+                    detail::emit_warn(ctx, "菜谱「" + out.resolved_name + "」尚未掌握（待掌握），不支持自动制作，已停止。");
+                    out.ok = false;
+                    out.stop_reason = "recipe_unmastered";
+                    return out;
+                }
+                detail::emit_info(ctx, "切换分类页签后已自动选中菜谱「" + out.resolved_name + "」。");
+                out.ok = true;
+                out.stop_reason = "selected";
+                return out;
+            }
+            if (auto found = scan_current_tab(); found.has_value()) {
+                return *found;
             }
         }
     }
 
-    detail::emit_warn(ctx, "未在菜谱列表中找到「" + out.resolved_name + "」（可能未解锁或不在当前页签），自动做菜已停止。");
+    detail::emit_warn(ctx, "未在菜谱列表中找到「" + out.resolved_name + "」（已扫描全部可及页签，可能未解锁或食材不足），自动做菜已停止。");
     out.ok = false;
     out.stop_reason = "recipe_not_found";
     return out;

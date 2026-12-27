@@ -2607,11 +2607,11 @@ PETIT_TEST(P2_SelectCookingRecipeFastPathAliasAndFallbackParity) {
         return true;
     });
 
-    // 在第 0 格 (97, 163) 绘制蓝色图标（时鱼汤），在第 7 格 (229, 470) 绘制红色图标（目标：和煦花果茶）
+    // 在实测 3×3 网格第 0 格 (112, 188) 绘制蓝色图标（时鱼汤），在第 7 格 (263, 541) 绘制红色图标（目标：和煦花果茶）
     petit::Image catalog_frame(1280, 720, petit::PixelFormat::BGR24, 0);
     catalog_frame.fill_bgr(40, 44, 48);
-    draw_textured_icon_patch(catalog_frame, 97, 163, 30, 220, 60, 30);
-    draw_textured_icon_patch(catalog_frame, 229, 470, 30, 30, 60, 220);
+    draw_textured_icon_patch(catalog_frame, 112, 188, 34, 220, 60, 30);
+    draw_textured_icon_patch(catalog_frame, 263, 541, 34, 30, 60, 220);
 
     auto run_select = [&](const petit::BackpackItemRecognizer* override_rec, bool mark_unmastered, int& click_count) {
         FakeClock clock;
@@ -2620,7 +2620,7 @@ PETIT_TEST(P2_SelectCookingRecipeFastPathAliasAndFallbackParity) {
         petit::CoordMapper mapper(1280, 720);
         bool target_selected = false;
         touch.on_click = [&](int x, int y) {
-            target_selected = near_pt({x, y}, 229, 470, 20);
+            target_selected = near_pt({x, y}, 263, 541, 20);
         };
         LambdaFrameSource frames([&]() { return catalog_frame.clone(); });
         LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) {
@@ -2629,10 +2629,15 @@ PETIT_TEST(P2_SelectCookingRecipeFastPathAliasAndFallbackParity) {
                 hits.push_back({"肉饼蒸蛋", roi, 0.95});
                 return hits;
             }
-            if (roi.y >= 220 && mark_unmastered) {
+            if (roi.y >= 245 && mark_unmastered) {
                 hits.push_back({"待掌握", roi, 0.96});
-            } else if (roi.y < 220) {
-                hits.push_back({"和煦花果茶", roi, 0.97});
+            } else if (roi.y < 245) {
+                // 严格校验 detail_title_roi 完整覆盖实测菜名区 [577..726, 214..241]，防止再次左偏截断右端汉字！
+                if (roi.x <= 577 && roi.right() >= 726 && roi.y <= 214 && roi.bottom() >= 241) {
+                    hits.push_back({"和煦花果茶", roi, 0.97});
+                } else {
+                    hits.push_back({"和煦花", roi, 0.97});
+                }
             }
             return hits;
         });
@@ -2643,7 +2648,7 @@ PETIT_TEST(P2_SelectCookingRecipeFastPathAliasAndFallbackParity) {
         ctx.frames = &frames;
         ctx.mapper = &mapper;
         ctx.ocr = &ocr;
-        const auto res = petit::select_cooking_recipe(ctx, "和煦花果茶", 1, override_rec);
+        const auto res = petit::select_cooking_recipe(ctx, "「和煦花果茶」", 1, override_rec);
         click_count = static_cast<int>(touch.clicks.size());
         return res;
     };
@@ -2668,6 +2673,29 @@ PETIT_TEST(P2_SelectCookingRecipeFastPathAliasAndFallbackParity) {
     EXPECT_TRUE(fb_res.ok);
     EXPECT_EQ(fb_res.stop_reason, std::string("selected"));
     EXPECT_EQ(fallback_clicks, 8);
+
+    // 4) 3×3 实测大卡（139×165，含第 3 列 x=345..483）检出与 4 类手风琴页签坐标回归
+    {
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image grid3x3(1280, 720, petit::PixelFormat::BGR24, 0);
+        grid3x3.fill_bgr(45, 50, 55);
+        // 顶栏第 0 页签浅黄展开条 [62..282, 36..86]
+        grid3x3.fill_rect_bgr({62, 36, 220, 50}, 150, 228, 248);
+        // 3×3 第 1 行第 3 列亮卡 [345..483, 106..269] (139×164)
+        grid3x3.fill_rect_bgr({345, 106, 139, 164}, 220, 245, 250);
+        const auto cards = petit::MobileCookingVision::detect_catalog_cards(grid3x3.view(), mapper, true);
+        EXPECT_EQ(cards.size(), 1u);
+        EXPECT_TRUE(near_pt(cards[0].center, 414, 188, 3));
+
+        const auto active = petit::detect_active_cooking_tab(grid3x3.view(), mapper);
+        EXPECT_TRUE(active.has_value() && *active == 0);
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(0, 1, mapper), 323, 62, 2));
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(0, 2, mapper), 386, 62, 2));
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(0, 3, mapper), 450, 62, 2));
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(3, 0, mapper), 85, 62, 2));
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(3, 1, mapper), 149, 62, 2));
+        EXPECT_TRUE(near_pt(petit::cooking_tab_click_point(3, 2, mapper), 212, 62, 2));
+    }
 }
 
 // ---- NEW-01 + NEW-02: 单菜模式蟹类菜谱自动放行护栏 + 真实份数 dishes_completed 累计 ----

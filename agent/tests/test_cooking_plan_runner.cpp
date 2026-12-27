@@ -1051,8 +1051,8 @@ PETIT_TEST(P2_ReservesCrabGuardGridScanAndPlanSyncEndToEnd) {
         blit_bgr_image(menu, start_img.value, btn_x, btn_y);
         draw_white_cook_slot(menu, 1194.5, 316.5);
         draw_white_cook_slot(menu, 1194.5, 423.5);
-        // 在菜谱网格第 7 格 (229, 470) 绘制红色图标（和煦花果茶_可以喝）
-        draw_plan_textured_patch(menu, 229, 470, 28, 30, 60, 220);
+        // 在实测 3×3 菜谱网格第 7 格 (263, 541) 绘制红色图标（和煦花果茶_可以喝）
+        draw_plan_textured_patch(menu, 263, 541, 32, 30, 60, 220);
 
         PlanFakeScreen screen;
         screen.menu_frame = menu;
@@ -1089,9 +1089,9 @@ PETIT_TEST(P2_ReservesCrabGuardGridScanAndPlanSyncEndToEnd) {
             bool touch_move(int x, int y, int id, int p) override { return inner->touch_move(x, y, id, p); }
             bool touch_up(int id) override { return inner->touch_up(id); }
             bool click(int x, int y, int dur, int id) override {
-                if (x < 430) {
+                if (x < 495) {
                     ++catalog_clicks;
-                    if (std::abs(x - 229) <= 20 && std::abs(y - 470) <= 20) {
+                    if (std::abs(x - 263) <= 20 && std::abs(y - 541) <= 20) {
                         *selected_flag = true;
                     }
                 }

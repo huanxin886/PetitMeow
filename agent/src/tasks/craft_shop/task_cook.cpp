@@ -273,7 +273,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                                quality_short_label_cn(cfg.max_quality) + "，严禁消耗炫彩/焕彩食材）。");
 
     if (!resolved_recipe.empty()) {
-        const auto sel = select_cooking_recipe(ctx, resolved_recipe, 3, bp);
+        const auto sel = select_cooking_recipe(ctx, resolved_recipe, 10, bp);
         if (!sel.ok) {
             res.ok = false;
             res.stop_reason = sel.stop_reason;

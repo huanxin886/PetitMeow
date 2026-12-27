@@ -460,11 +460,18 @@ std::string format_recipe_quality_skip_reason(MobileCookSlotRarity detected,
                                               CookMaxQuality max_quality,
                                               bool hq_toggle_enabled);
 
+// 识别烹饪界面顶栏 4 类手风琴展开分类页签当前激活索引（0..3）；未处于 4 页签栏界面返回 std::nullopt。
+std::optional<int> detect_active_cooking_tab(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
+
+// 计算烹饪顶栏 4 类手风琴页签从 active_tab 切换到 target_tab 时的精确点击中心坐标（1280×720 实测标定）。
+Point cooking_tab_click_point(int active_tab, int target_tab, const CoordMapper& mapper) noexcept;
+
 // #933 在已打开的烹饪界面自动选中指定已掌握菜谱（遇「待掌握/未掌握/未解锁」立即 fail-closed）。
+// 支持 3×3 大卡动态检测、滚动到底指纹早停以及跨 4 类菜品页签自动搜索。
 // recognizer_override 仅供离线单测注入；生产路径传 nullptr 自动经 ctx.coastal_ai 按需解析。
 RecipeSelectionResult select_cooking_recipe(TaskContext& ctx,
                                             std::string_view recipe_name,
-                                            int max_scroll_pages = 3,
+                                            int max_scroll_pages = 10,
                                             const BackpackItemRecognizer* recognizer_override = nullptr);
 
 // 执行 PetitAutoCooking（支持 auto_cook 主动 5 连做菜与 assist_only 兼容模式）。
