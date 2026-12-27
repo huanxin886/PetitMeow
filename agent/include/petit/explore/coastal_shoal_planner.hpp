@@ -193,4 +193,10 @@ GrassReturnResult plan_grass_return_target(
     const std::vector<Point>* pending_shoal_cells = nullptr,
     const GrassReturnConfig& cfg = {});
 
+// 纯视觉宽浅滩单遍弓字形折返所需相机横移量（720p px）：按灵敏度换算约 160° 真折返并交替正反方向，
+// 替代旧版固定 ±195px（仅约 ±47° 小幅抖动）。
+double compute_visual_shoal_uturn_dx_720(int leg_idx,
+                                         double deg_per_camera_px_720,
+                                         double target_turn_deg = 160.0) noexcept;
+
 } // namespace petit::explore

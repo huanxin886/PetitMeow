@@ -474,6 +474,19 @@ PETIT_TEST(CoastalAStarAndGrassReturnEarlyExitExactOptimality) {
     EXPECT_TRUE(zones.is_true_shoal(ret.target_cell.x, ret.target_cell.y));
 }
 
+// 7) 纯视觉宽浅滩真折返像素换算：验证交替正反方向且覆盖约 160°（取代旧版仅 ±47° 抖动）
+PETIT_TEST(VisualShoalUturnComputesAlternatingSerpentineTurn) {
+    const double dx0 = ex::compute_visual_shoal_uturn_dx_720(/*leg_idx=*/0, /*deg_per_camera_px_720=*/0.24, 160.0);
+    const double dx1 = ex::compute_visual_shoal_uturn_dx_720(/*leg_idx=*/1, /*deg_per_camera_px_720=*/0.24, 160.0);
+    EXPECT_TRUE(dx0 > 600.0 && dx0 < 720.0);
+    EXPECT_NEAR(dx0, -dx1, 1e-6);
+    // 极端灵敏度下自动安全钳位在 [320, 960] px 内
+    const double dx_hi = ex::compute_visual_shoal_uturn_dx_720(0, 0.90, 160.0);
+    const double dx_lo = ex::compute_visual_shoal_uturn_dx_720(0, 0.05, 160.0);
+    EXPECT_TRUE(dx_hi >= 320.0 && dx_hi <= 400.0);
+    EXPECT_NEAR(dx_lo, 960.0, 1e-6);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

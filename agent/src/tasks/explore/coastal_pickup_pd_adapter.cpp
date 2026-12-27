@@ -83,6 +83,30 @@ void CoastalPickupPdAdapter::force_state(CoastalPickupState next, double now_s) 
     (void)transition_to(next, now_s);
 }
 
+bool CoastalPickupPdAdapter::is_deep_sea_streak_sample(const CoastalPickupTickInput& in) const noexcept {
+    if (in.deep_ahead_water_ratio >= cfg_.deep_sea_hard_evade_ratio) {
+        return true;
+    }
+    return (in.deep_feet_water_ratio >= cfg_.deep_sea_feet_ahead_feet_ratio &&
+            in.deep_ahead_water_ratio >= cfg_.deep_sea_feet_ahead_ahead_ratio);
+}
+
+bool CoastalPickupPdAdapter::would_trigger_deep_sea_hazard(const CoastalPickupTickInput& in) const noexcept {
+    if (in.has_map_pose && !in.map_in_safe_wade) {
+        return true;
+    }
+    const bool shallow_unlocked = (in.map_in_true_shoal || in.on_tidal_flat);
+    if (!shallow_unlocked &&
+        in.deep_ahead_water_ratio >= cfg_.deep_sea_emergency_feet_ratio &&
+        in.deep_feet_water_ratio >= cfg_.deep_sea_emergency_feet_ratio) {
+        return true;
+    }
+    if (!is_deep_sea_streak_sample(in)) {
+        return false;
+    }
+    return (deep_sea_streak_ + 1) >= std::max(1, cfg_.deep_sea_hard_evade_frames);
+}
+
 bool CoastalPickupPdAdapter::evaluate_deep_sea_hazard(const CoastalPickupTickInput& in,
                                                       bool shallow_unlocked) noexcept {
     // 地图已知且已越过外海单侧内缩安全域 S_safe -> 立即硬拦截。
@@ -99,8 +123,8 @@ bool CoastalPickupPdAdapter::evaluate_deep_sea_hazard(const CoastalPickupTickInp
         return true;
     }
 
-    // 常规纯深海门控：仅统计纯深海前水占比（不含浅滩/白浪），连续 N 帧达标才硬拦截。
-    if (in.deep_ahead_water_ratio >= cfg_.deep_sea_hard_evade_ratio) {
+    // 常规纯深海门控：仅统计纯深海前水占比（含脚下+前方联合高水，不含浅滩/白浪），连续 N 帧达标才硬拦截。
+    if (is_deep_sea_streak_sample(in)) {
         ++deep_sea_streak_;
     } else {
         deep_sea_streak_ = 0;

@@ -815,8 +815,16 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     pd_cfg.shell_coral_pickup_enabled = shell_coral_pickup_on;
     pd_cfg.beach_seaward_offset_px_720 = shoal_tuning.beach_seaward_offset_px_720;
     pd_cfg.beach_inland_offset_px_720 = shoal_tuning.beach_inland_offset_px_720;
+    // 若调用方通过任务参数 beach_offset_px 显式覆写（偏离旧默认值 225.0），按当前车道生效便于热调参。
+    if (std::abs(cfg.beach_offset_px_720 - 225.0) > 1e-6) {
+        if (shell_coral_pickup_on) {
+            pd_cfg.beach_inland_offset_px_720 = cfg.beach_offset_px_720;
+        } else {
+            pd_cfg.beach_seaward_offset_px_720 = cfg.beach_offset_px_720;
+        }
+    }
     // 放权给 PureYawEdgePDController 的连续 u_collide(aw_safe=0.18) 与 need_pivot(0.55) 丝滑过弯，
-    // 仅在极端高前水 (>=0.66) 或脚下踩深海时才触发暴力硬拦截，杜绝弯道每 5s 被 ±190px 弹墙。
+    // 仅在极端高前水 (>=0.66) 或脚下踩深海 (>=0.18 且前方 >=0.48) 连续 2 帧时触发硬拦截。
     pd_cfg.deep_sea_hard_evade_ratio = 0.66;
     pd_cfg.deep_sea_hard_evade_frames = 2;
     pd_cfg.deg_per_camera_px_720 =
@@ -905,7 +913,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                  " 片真浅滩依次执行多趟弓字形往返扫滩");
                 }
             }
-            if (cfg.nav_mode == "map_patrol" && shoal_tour.stops.empty()) {
+            if (cfg.nav_mode == "map_patrol") {
                 map_patrol_ring = nav.build_optimized_patrol_tour("coastal_pickup", 6, 32, !one_way);
             }
         }
@@ -928,6 +936,12 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         double shoal_wp_best_dist = 1e9;
         int shoal_wp_pivot_streak = 0;
         explore::ReturnShoreGoalLockState return_shore_lock{};
+        // 单拍地图追踪 A* 短缓存（同格同目标 0.45s 内复用路径，避免 9Hz 重复搜索）。
+        Point cached_astar_start{-1, -1};
+        Point cached_astar_goal{-1, -1};
+        bool cached_astar_allow_cliff = false;
+        double cached_astar_t = -1e9;
+        std::vector<nav::Waypoint> cached_astar_wps;
         double nav_stall_check_t = cycle_start;
         std::optional<nav::Vec2d> nav_stall_anchor_xy;
         int local_unstuck_streak = 0;
@@ -1338,16 +1352,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             safety_probe.coastal_grid = (map_pose_anchored && !coastal_grid.empty()) ? &coastal_grid : nullptr;
             safety_probe.terrain_zones = map_pose_anchored ? nav.terrain_zones() : nullptr;
 
-            const bool deep_sea_triggered =
-                (map_pose_anchored && !map_in_safe_wade) ||
-                (!in_shallow_wade &&
-                 deep_coast.ahead_water_ratio >= pd_cfg.deep_sea_emergency_feet_ratio &&
-                 deep_coast.feet_water_ratio >= pd_cfg.deep_sea_emergency_feet_ratio) ||
-                (deep_coast.feet_water_ratio >= 0.18 &&
-                 deep_coast.ahead_water_ratio >= 0.48 &&
-                 pd_adapter.deep_sea_streak() + 1 >= pd_cfg.deep_sea_hard_evade_frames) ||
-                (deep_coast.ahead_water_ratio >= pd_cfg.deep_sea_hard_evade_ratio &&
-                 pd_adapter.deep_sea_streak() + 1 >= pd_cfg.deep_sea_hard_evade_frames);
+            // 统一以 pd_adapter.would_trigger_deep_sea_hazard 为单一事实源，消除调用侧与适配器 streak 阈值错位。
+            const bool deep_sea_triggered = pd_adapter.would_trigger_deep_sea_hazard(safety_probe);
             if (deep_sea_triggered) {
                 (void)pd_adapter.step(safety_probe);
                 suppress_sprint(now, 1.4);
@@ -1367,11 +1373,14 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 const double away_dx = (side == OceanSide::Left) ? 105.0 : -105.0;
                 (void)stick.drag_camera(away_dx, 0.0, 3, 0.014, true);
                 nav::record_cam_drag_yaw(nav, away_dx);
+                last_applied_cam_dx_720 = away_dx;
                 const double inland_angle =
                     (side == OceanSide::Left) ? (-VirtualJoystick::kPi * 0.25) : (-VirtualJoystick::kPi * 0.75);
                 (void)stick.step_move(inland_angle, 0.9, 0.25, /*release_after=*/false);
                 nav::record_kinematic_step(nav, inland_angle, 0.9, 0.25);
-                nav_track.set_moving_from_stick(stick, ctx.clock->now_s());
+                prev_frame = {};
+                nav_track.update_after_tick(stick, /*nav_did_discrete_step=*/true, /*commanded_walk=*/false,
+                                            inland_angle, 0.9, std::move(cap.value), ctx.clock->now_s(), false);
                 ctx.clock->sleep_s(0.10);
                 continue;
             }
@@ -1741,7 +1750,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         near_idx.has_value()) {
                         const auto& reg = shoal_regions[*near_idx];
                         explore::ShoalSweepPlanConfig sw_cfg{};
-                        sw_cfg.lane_spacing_cells = std::max(6.5, static_cast<double>(shoal_tuning.shoal_sweep_lane_spacing_cells));
+                        sw_cfg.lane_spacing_cells = std::max(3.5, static_cast<double>(shoal_tuning.shoal_sweep_lane_spacing_cells));
                         sw_cfg.waypoint_step_cells = 4.2;
                         sw_cfg.vis_radius_cells = 4.6;
                         sw_cfg.target_coverage_ratio = 0.85;
@@ -1786,8 +1795,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         visual_shoal_streak = 0;
                     }
                 } else if (visual_shoal_sweeping) {
-                    const bool vis_timed_out = (shoal_sweep_start_t > -1e8) && ((now - shoal_sweep_start_t) >= 11.0);
-                    if ((!scene.on_tidal_flat && scene.tidal_ratio < 0.10) || visual_shoal_legs >= 2 || vis_timed_out) {
+                    const bool vis_timed_out = (shoal_sweep_start_t > -1e8) && ((now - shoal_sweep_start_t) >= 15.0);
+                    if ((!scene.on_tidal_flat && scene.tidal_ratio < 0.10) || visual_shoal_legs >= 3 || vis_timed_out) {
                         visual_shoal_sweeping = false;
                         visual_shoal_cooldown_until_t = now + 18.0;
                         shoal_sweep_start_t = -1e9;
@@ -1814,14 +1823,28 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     return true;
                 }
                 const Point cur_cell{static_cast<int>(std::floor(np.x)), static_cast<int>(std::floor(np.y))};
-                const auto astar = explore::plan_coastal_path(coastal_grid, cur_cell, goal_cell, allow_cliff, 12);
-                if (!astar.found || astar.waypoints.empty()) {
-                    // 航点不可达（如被礁石包围）立即视为到达跳过，严禁停滞！
-                    shoal_wp_pivot_streak = 0;
-                    return true;
+                const bool cache_hit =
+                    !cached_astar_wps.empty() &&
+                    cur_cell == cached_astar_start &&
+                    goal_cell == cached_astar_goal &&
+                    allow_cliff == cached_astar_allow_cliff &&
+                    (now - cached_astar_t) < 0.45;
+                if (!cache_hit) {
+                    const auto astar = explore::plan_coastal_path(coastal_grid, cur_cell, goal_cell, allow_cliff, 12);
+                    if (!astar.found || astar.waypoints.empty()) {
+                        // 航点不可达（如被礁石包围）立即视为到达跳过，严禁停滞！
+                        cached_astar_wps.clear();
+                        shoal_wp_pivot_streak = 0;
+                        return true;
+                    }
+                    cached_astar_start = cur_cell;
+                    cached_astar_goal = goal_cell;
+                    cached_astar_allow_cliff = allow_cliff;
+                    cached_astar_t = now;
+                    cached_astar_wps = astar.waypoints;
                 }
                 const Point look_cell = explore::select_coastal_lookahead_cell(
-                    astar.waypoints, cur_pos, goal_cell, /*min_lookahead_cells=*/2.2);
+                    cached_astar_wps, cur_pos, goal_cell, /*min_lookahead_cells=*/2.2);
                 const double dx = (static_cast<double>(look_cell.x) + 0.5) - np.x;
                 const double dy = (static_cast<double>(look_cell.y) + 0.5) - np.y;
                 const double des_yaw = nav::normalize_angle_deg(std::atan2(dx, -dy) * (180.0 / VirtualJoystick::kPi));
@@ -1999,18 +2022,29 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     }
                 }
             } else if (pd_out.state == explore::CoastalPickupState::ShoalSweep && visual_shoal_sweeping) {
-                // 5c. 纯视觉宽浅滩往返扫滩：沿浅滩往返 4 趟，近纯深海缘或单趟超时平滑折返。
+                // 5c. 纯视觉宽浅滩弓字形单遍往返扫滩（最多 3 趟 / 15s）：近纯深海缘或单趟超时执行横向错位 + 真 160° 两段平滑折返。
                 lost_streak = 0;
                 const bool leg_turn_due =
-                    (deep_coast.ahead_water_ratio >= 0.34) || ((now - visual_shoal_leg_start_t) >= 3.2);
+                    (deep_coast.ahead_water_ratio >= 0.34) || ((now - visual_shoal_leg_start_t) >= 3.6);
                 if (leg_turn_due) {
-                    const double turn_sign = ((visual_shoal_legs % 2) == 0) ? 1.0 : -1.0;
-                    const double turn_dx = turn_sign * 195.0;
+                    const double total_turn_dx = explore::compute_visual_shoal_uturn_dx_720(
+                        visual_shoal_legs, pd_cfg.deg_per_camera_px_720, 160.0);
+                    const double half_dx = total_turn_dx * 0.5;
+                    stick.release_move(TouchReleaseReason::SharpTurn);
                     stick.release_camera(TouchReleaseReason::SharpTurn);
-                    (void)stick.drag_camera(turn_dx, 0.0, 4, 0.014, false);
-                    last_applied_cam_dx_720 = turn_dx;
-                    visual_shoal_leg_start_t = now;
+                    // 两段平滑横拖凑足 ~160° 掉头，并夹一段 0.35s 横向错位步避免原路踩重脚印。
+                    (void)stick.drag_camera(half_dx, 0.0, 4, 0.014, false);
+                    nav::record_cam_drag_yaw(nav, half_dx);
+                    const double shift_angle = (total_turn_dx > 0.0) ? (-VirtualJoystick::kPi * 0.25)
+                                                                     : (-VirtualJoystick::kPi * 0.75);
+                    (void)stick.step_move(shift_angle, 0.9, 0.35, /*release_after=*/true);
+                    nav::record_kinematic_step(nav, shift_angle, 0.9, 0.35);
+                    (void)stick.drag_camera(half_dx, 0.0, 4, 0.014, false);
+                    nav::record_cam_drag_yaw(nav, half_dx);
+                    last_applied_cam_dx_720 = total_turn_dx;
+                    visual_shoal_leg_start_t = ctx.clock->now_s();
                     ++visual_shoal_legs;
+                    nav_did_discrete_step = true;
                     tick_had_turn_or_interact = true;
                 } else {
                     last_applied_cam_dx_720 = 0.0;

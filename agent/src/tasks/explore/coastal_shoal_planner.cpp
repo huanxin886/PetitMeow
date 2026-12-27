@@ -1375,4 +1375,14 @@ std::optional<double> infer_camera_yaw_from_coast_side(const nav::TerrainZonesDa
     return nav::normalize_angle_deg(ocean_bearing_deg + offset_deg);
 }
 
+double compute_visual_shoal_uturn_dx_720(int leg_idx,
+                                         double deg_per_camera_px_720,
+                                         double target_turn_deg) noexcept {
+    const double dpp = std::clamp(deg_per_camera_px_720, 0.10, 0.60);
+    const double turn_deg = std::clamp(target_turn_deg, 110.0, 180.0);
+    const double mag_px = std::clamp(turn_deg / dpp, 320.0, 960.0);
+    const double sign = ((leg_idx % 2) == 0) ? 1.0 : -1.0;
+    return sign * mag_px;
+}
+
 } // namespace petit::explore
