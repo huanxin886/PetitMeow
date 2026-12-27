@@ -1293,6 +1293,22 @@ void test_dropped_pan_touch_zero_motion_never_hallucinates_drift() {
     CHECK(env.brush_size == 1);
 }
 
+void test_slam_large_jump_rejects_low_margin_bypass() {
+    // 复现 MuMu f424 Pan 1 误跳案例：r1=0.914 vs r2=0.856（margin=0.058），大跳变 1.736 格严禁放行。
+    CHECK(!bp::is_valid_mosaic_slam_match(1.736, 0.914, 0.856, false));
+    CHECK(!bp::is_valid_mosaic_slam_match(1.736, 0.914, 0.856, true));
+    // 即使 r1=0.95，大跳变 margin=0.11 < 0.14 仍不得走相对残差旁路。
+    CHECK(!bp::is_valid_mosaic_slam_match(0.85, 0.95, 0.84, false));
+    CHECK(!bp::is_valid_mosaic_slam_match(0.85, 0.95, 0.81, true));
+    // 真峰大跳变（宽间隔明确分离）必须放行，确保严重速度漂移仍能被 SLAM 闭环拉回。
+    CHECK(bp::is_valid_mosaic_slam_match(1.35, 0.92, 0.65, false));
+    CHECK(bp::is_valid_mosaic_slam_match(1.35, 0.94, 0.72, true));
+    // 小残差（<=0.55 格）在高相关区仍支持精细亚格收敛。
+    CHECK(bp::is_valid_mosaic_slam_match(0.22, 0.96, 0.935, true));
+    CHECK(bp::is_valid_mosaic_slam_match(0.30, 0.72, 0.60, false));
+    CHECK(!bp::is_valid_mosaic_slam_match(0.30, 0.72, 0.68, false));
+}
+
 } // namespace
 
 int main() {
@@ -1307,6 +1323,7 @@ int main() {
     test_bare_snow_dropped_commit_never_false_verified();
     test_ortho_mosaic_slam_recovers_from_severe_pan_speed_error();
     test_dropped_pan_touch_zero_motion_never_hallucinates_drift();
+    test_slam_large_jump_rejects_low_margin_bypass();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;

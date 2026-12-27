@@ -247,6 +247,14 @@ struct WhiteLineStampSlotMapping {
 // 对比落砖前后同一区域裸露足迹的平均绝对像素差（MAD），用于中性停泊回执。
 [[nodiscard]] double compute_patch_mad(const ImageView& before, const ImageView& after, const Rect& roi);
 
+// 校验正射世界拼接图 SLAM 闭环跳变置信度：
+// 小残差（<=0.55 格）允许高相关区相对残差比判峰；大跳变（>0.55 格）禁用低 margin 旁路，
+// 强制要求高绝对峰值间隔，防止空雪地或重复砖纹触发虚假大跨度拉偏。
+[[nodiscard]] bool is_valid_mosaic_slam_match(double jump_cells,
+                                              double r1,
+                                              double r2,
+                                              bool tight_window) noexcept;
+
 // 抗云朵 3x3 高方差子块中位数互相关位移测量：返回景物相对位移 (dx, dy) 像素（镜头向右移则景物向左移 dx<0）。
 [[nodiscard]] std::optional<std::pair<double, double>> measure_camera_shift_px(const ImageView& before,
                                                                                const ImageView& after);

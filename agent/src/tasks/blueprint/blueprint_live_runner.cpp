@@ -1912,7 +1912,7 @@ private:
             }
         }
 
-        if (corr.size() >= 4u) {
+        if (corr.size() >= 5u) {
             std::array<double, 9> h_mat{};
             std::array<double, 9> inv_h{};
             double rms = 0.0;
@@ -2078,8 +2078,8 @@ private:
 
     // 尝试用当前帧在全局正射世界拼接图中执行闭环重定位：
     // - 始终保留完整 ±2.2x±1.8 格搜索域以确保 >=0.9 格竞争旁瓣 r2 评估完整且永不裁切真峰；
-    // - 步进正射追踪已高置信命中时（tight_window=true），优先仅吸收 <=0.55 格微小残差，
-    //   仅当大跨度修正（>0.55 格）具备超高独特性（r1>=0.88 & margin>=0.14）或非紧窗口且 r1>=0.80 & margin>=0.12 时才允许大幅拉回。
+    // - 小残差（<=0.55 格）支持高相关区精细拉回；大跨度跳变（>0.55 格）严禁走低 margin 旁路，
+    //   强制通过 is_valid_mosaic_slam_match 的绝对峰值间隔门限，避免空雪地/周期纹理误跳。
     bool try_mosaic_loop_closure(const OrthoPatch& after_ortho,
                                  BlueprintLiveRunResult& res,
                                  bool tight_window = false) {
@@ -2087,15 +2087,7 @@ private:
         const OrthoShiftResult snap = mosaic_.relocalize(
             after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz, 22, 18);
         const double jump = std::hypot(snap.d_cam_gx, snap.d_cam_gz);
-        bool conf_ok = false;
-        if (jump > 0.55) {
-            conf_ok = tight_window
-                          ? ortho_peak_distinct(snap.r1, snap.r2, 0.90, 0.16)
-                          : ortho_peak_distinct(snap.r1, snap.r2, 0.80, 0.08);
-        } else {
-            conf_ok = ortho_peak_distinct(snap.r1, snap.r2, 0.76, 0.04) ||
-                      ortho_peak_distinct(snap.r1, snap.r2, 0.68, 0.09);
-        }
+        const bool conf_ok = is_valid_mosaic_slam_match(jump, snap.r1, snap.r2, tight_window);
         const bool ok = snap.valid && snap.overlap_px >= 900 && conf_ok &&
                         std::abs(snap.d_cam_gx) <= 2.2 && std::abs(snap.d_cam_gz) <= 1.8;
         ctx_.emit_level_log(common::LogLevel::Debug,
@@ -3289,6 +3281,29 @@ double compute_patch_mad(const ImageView& before, const ImageView& after, const 
         }
     }
     return count > 0u ? (sum_abs / static_cast<double>(count)) : 0.0;
+}
+
+bool is_valid_mosaic_slam_match(double jump_cells,
+                                double r1,
+                                double r2,
+                                bool tight_window) noexcept {
+    const double margin = r1 - r2;
+    if (jump_cells > 0.55) {
+        return tight_window
+                   ? (r1 >= 0.90 && margin >= 0.16)
+                   : (r1 >= 0.82 && margin >= 0.14);
+    }
+    auto small_peak_ok = [&](double min_r1, double min_margin) noexcept -> bool {
+        if (r1 < min_r1) return false;
+        if (margin >= min_margin) return true;
+        if (r1 >= 0.90) {
+            const double err1 = std::max(1e-4, 1.0 - r1);
+            const double err2 = std::max(1e-4, 1.0 - r2);
+            return (err2 / err1) >= 1.35 && margin >= 0.012;
+        }
+        return false;
+    };
+    return small_peak_ok(0.76, 0.04) || small_peak_ok(0.68, 0.09);
 }
 
 std::optional<std::pair<double, double>> measure_camera_shift_px(const ImageView& before,
