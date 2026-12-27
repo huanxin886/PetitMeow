@@ -187,7 +187,8 @@ public:
         perception::FramePerception& fp,
         const GuardPolicy& policy,
         int max_taps = kMaxRewardDismissTaps,
-        bool assume_already_clicked = false);
+        bool assume_already_clicked = false,
+        int required_clean_frames = 1);
 
     void reset_frame_cache() noexcept {
         frame_cache_.valid = false;

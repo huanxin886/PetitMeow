@@ -476,13 +476,7 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
             return false;
         }
     }
-    if (bcast_guard.reward_guard_tripped) {
-        // 风险/超限锁存未复位期间绝不放行主世界就绪，避免危险弹窗被误判成已进大世界。
-        if (out_unsafe_blocked != nullptr) {
-            *out_unsafe_blocked = true;
-        }
-        return false;
-    }
+    bool blocker_still_visible = false;
     if (ctx.ocr != nullptr) {
         services::OverlayEvalOptions unsafe_opts{};
         unsafe_opts.check_network_modal = true;
@@ -492,7 +486,8 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
         services::OverlayGuard unsafe_ovl{};
         const services::OverlayVerdict uv =
             unsafe_ovl.evaluate_overlay(fp, sctx, unsafe_policy, ctx.clock->now_s(), unsafe_opts);
-        if (uv.detected() && !uv.safe_to_act) {
+        if (uv.detected() && (!uv.safe_to_act || bcast_guard.reward_guard_tripped)) {
+            blocker_still_visible = true;
             bcast_guard.trip_reward_guard(fv);
             if (out_unsafe_blocked != nullptr) {
                 *out_unsafe_blocked = true;
@@ -504,18 +499,43 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
         const auto center_texts = perception::extract_ocr_texts(center_hits);
         if (!center_texts.empty() &&
             (lexicon.has_exit_forbid(center_texts) || lexicon.has_payment_or_forbid_risk(center_texts))) {
+            blocker_still_visible = true;
             bcast_guard.trip_reward_guard(fv);
             if (out_unsafe_blocked != nullptr) {
                 *out_unsafe_blocked = true;
             }
             return false;
         }
+        if (bcast_guard.reward_guard_tripped) {
+            const Rect owned_roi = services::reward_owned_detail_roi(*ctx.mapper);
+            const auto owned_hits = cached_ocr_roi(ctx, sctx, fp, fv, owned_roi);
+            if (services::has_reward_owned_detail_hits(owned_hits, owned_roi)) {
+                blocker_still_visible = true;
+                if (out_unsafe_blocked != nullptr) {
+                    *out_unsafe_blocked = true;
+                }
+                return false;
+            }
+        }
     }
     if (services::detect_dimmed_reward_overlay_cue_fast(fv, *ctx.mapper)) {
+        blocker_still_visible = true;
         if (out_unsafe_blocked != nullptr) {
             *out_unsafe_blocked = true;
         }
         return false;
+    }
+    // 风险/超限锁存期间如用户已手动关掉弹窗且当前帧不再检出任何阻断/风险文字、持有详情或暗幕，则自动复位放行主世界。
+    if (bcast_guard.reward_guard_tripped && !blocker_still_visible) {
+        if (ctx.ocr != nullptr) {
+            bcast_guard.reward_guard_tripped = false;
+            bcast_guard.has_reward_trip_fp = false;
+        } else {
+            if (out_unsafe_blocked != nullptr) {
+                *out_unsafe_blocked = true;
+            }
+            return false;
+        }
     }
 
     return false;

@@ -497,7 +497,8 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
     perception::FramePerception& fp,
     const GuardPolicy& policy,
     int max_taps,
-    bool assume_already_clicked) {
+    bool assume_already_clicked,
+    int required_clean_frames) {
     PETIT_OP_SPAN(common::OpCategory::GuardOverlay, "dismiss_reward");
     OverlayHandleResult res{};
     res.kind = OverlayKind::RewardPopup;
@@ -536,8 +537,9 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
     bool had_prior_click = assume_already_clicked;
     int consecutive_popup_frames = 0;
     int clean_confirm_streak = 0;
+    const int need_clean_frames = std::clamp(required_clean_frames, 1, 3);
     const int max_detail_recoveries = guard_cfg->max_reward_detail_recoveries;
-    const int max_rounds = tap_limit + max_detail_recoveries + 4;
+    const int max_rounds = tap_limit + max_detail_recoveries + need_clean_frames + 2;
     perception::FramePerception local_fp;
 
     for (int round = 0; round < max_rounds; ++round) {
@@ -602,9 +604,9 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
         }
         if (!has_owned_detail && !has_reward_text && !has_reward_visual) {
             ++clean_confirm_streak;
-            // 首击后（如点掉月卡双卡）第二层「获得物品 / 恭喜获得」弹窗可能晚于 0.45s 淡入：
-            // 当 assume_already_clicked 且刚经历首帧清场时，再短等 0.35s 复核第 2 帧确认彻底清场，避免漏关第二层弹窗。
-            if (had_prior_click && clean_confirm_streak < 2 && round + 1 < max_rounds) {
+            // 月卡/季卡双卡首击后第二层「获得物品 / 恭喜获得」弹窗可能晚于 0.45s 淡入：
+            // 仅当调用方显式要求多帧清场复核（required_clean_frames >= 2）时，再短等 0.35s 复核确认彻底清场。
+            if (had_prior_click && clean_confirm_streak < need_clean_frames && round + 1 < max_rounds) {
                 ctx.clock.sleep_s(0.35);
                 continue;
             }
@@ -805,8 +807,9 @@ OverlayHandleResult OverlayGuard::handle_overlay(
 
     ctx.clock.sleep_s(guard_cfg->dismiss_sleep_s);
     if (ctx.capture_frame) {
-        const OverlayHandleResult post =
-            dismiss_reward_popup_loop(ctx, fp, policy, /*max_taps=*/3, /*assume_already_clicked=*/true);
+        const int post_clean_frames = (verdict.kind == OverlayKind::MonthlyCardReward) ? 2 : 1;
+        const OverlayHandleResult post = dismiss_reward_popup_loop(
+            ctx, fp, policy, /*max_taps=*/3, /*assume_already_clicked=*/true, post_clean_frames);
         res.clicks += post.clicks;
         res.detail_recoveries = post.detail_recoveries;
         res.back_fallbacks = post.back_fallbacks;
