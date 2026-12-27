@@ -473,6 +473,10 @@ data class BlueprintTargetSet(
     val terrainTag: String? = null,
     val catalogId: String? = null,
     val rotationDeg: Int? = null,
+    val materialId: String? = null,
+    val colorId: String? = null,
+    val stampId: String? = null,
+    val brushSize: Int? = null,
     val extraAttributes: Map<String, String>? = null,
 ) {
     fun hasDeclaredProperty(): Boolean =
@@ -481,6 +485,10 @@ data class BlueprintTargetSet(
             terrainTag != null ||
             catalogId != null ||
             rotationDeg != null ||
+            !materialId.isNullOrBlank() ||
+            !colorId.isNullOrBlank() ||
+            !stampId.isNullOrBlank() ||
+            brushSize != null ||
             !extraAttributes.isNullOrEmpty()
 
     /** 返回水体策略描述，确保缺省始终为 `KEEP` 而非填平。 */
@@ -497,6 +505,10 @@ data class BlueprintTargetSet(
         if (terrainTag != null && other.terrainTag != null && terrainTag != other.terrainTag) return true
         if (catalogId != null && other.catalogId != null && catalogId != other.catalogId) return true
         if (rotationDeg != null && other.rotationDeg != null && rotationDeg != other.rotationDeg) return true
+        if (materialId != null && other.materialId != null && materialId != other.materialId) return true
+        if (colorId != null && other.colorId != null && colorId != other.colorId) return true
+        if (stampId != null && other.stampId != null && stampId != other.stampId) return true
+        if (brushSize != null && other.brushSize != null && brushSize != other.brushSize) return true
         val leftExtra = extraAttributes.orEmpty()
         val rightExtra = other.extraAttributes.orEmpty()
         for ((k, v) in leftExtra) {

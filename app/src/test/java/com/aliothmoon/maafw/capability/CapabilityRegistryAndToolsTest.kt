@@ -338,10 +338,10 @@ class CapabilityRegistryAndToolsTest {
         DefaultCapabilityContext(platform, permissionChecker = { it in tiers })
 
     @Test
-    fun `registry exposes exact 62 tools across 3 permission tiers and 6 read-only resources`() {
+    fun `registry exposes exact 65 tools across 3 permission tiers and 6 read-only resources`() {
         val allTiers = PermissionTier.entries.toSet()
         val allTools = registry.listTools(allTiers)
-        assertEquals(62, allTools.size)
+        assertEquals(65, allTools.size)
 
         val expectedReadOnly = setOf(
             "get_setup_status",
@@ -363,6 +363,7 @@ class CapabilityRegistryAndToolsTest {
             "blueprint_list_packs",
             "blueprint_inspect_pack",
             "blueprint_diff_and_plan",
+            "blueprint_list_materials",
         )
         val expectedConfigWrite = setOf(
             "set_task_enabled",
@@ -384,6 +385,8 @@ class CapabilityRegistryAndToolsTest {
             "blueprint_import_pack_json",
             "blueprint_set_active_pack",
             "blueprint_delete_pack",
+            "blueprint_replace_material",
+            "blueprint_import_road_plan",
         )
         val expectedVdControl = setOf(
             "get_virtual_display_status",
@@ -412,8 +415,8 @@ class CapabilityRegistryAndToolsTest {
             "blueprint_dispatch_build",
         )
 
-        assertEquals(19, expectedReadOnly.size)
-        assertEquals(19, expectedConfigWrite.size)
+        assertEquals(20, expectedReadOnly.size)
+        assertEquals(21, expectedConfigWrite.size)
         assertEquals(24, expectedVdControl.size)
 
         assertEquals(expectedReadOnly, registry.listTools(setOf(PermissionTier.READ_ONLY)).map { it.name }.toSet())

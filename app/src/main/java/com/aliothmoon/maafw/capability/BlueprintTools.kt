@@ -6,15 +6,20 @@ import com.aliothmoon.maafw.blueprint.BlueprintDiffAndPlanReport
 import com.aliothmoon.maafw.blueprint.BlueprintDiffService
 import com.aliothmoon.maafw.blueprint.BlueprintExecutionMode
 import com.aliothmoon.maafw.blueprint.BlueprintJsonCodec
+import com.aliothmoon.maafw.blueprint.BlueprintMaterialCatalog
+import com.aliothmoon.maafw.blueprint.BlueprintMaterialReplacer
+import com.aliothmoon.maafw.blueprint.BlueprintMaterialSummaryItem
 import com.aliothmoon.maafw.blueprint.BlueprintPackImportResult
 import com.aliothmoon.maafw.blueprint.BlueprintPackMeta
 import com.aliothmoon.maafw.blueprint.BlueprintPackSource
 import com.aliothmoon.maafw.blueprint.BlueprintPackStore
+import com.aliothmoon.maafw.blueprint.BlueprintPaletteMatcher
 import com.aliothmoon.maafw.blueprint.DeclarativeBlueprintSpec
 import com.aliothmoon.maafw.blueprint.DeclarativeCellSpec
 import com.aliothmoon.maafw.blueprint.DeclarativeLineSpec
 import com.aliothmoon.maafw.blueprint.DeclarativeRectSpec
 import com.aliothmoon.maafw.blueprint.GridRect
+import com.aliothmoon.maafw.blueprint.PaletteDistanceMetric
 import com.aliothmoon.maafw.blueprint.ProgressCounters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -211,6 +216,71 @@ internal fun buildBlueprintTools(platform: CapabilityPlatform): List<CapabilityT
             ),
         ),
         execute = { _, args -> catchingArgs { executeBlueprintDispatchBuild(platform, args) } },
+    ),
+    CapabilityTool(
+        name = "blueprint_list_materials",
+        description = "List all 29 supported planet road paving materials and 15 white-line stamp patterns with matching RGB, daylight preview RGB, color group, CSV code, and optional color_group filter.",
+        category = ToolCategory.CONFIG_AND_ASSETS,
+        tier = PermissionTier.READ_ONLY,
+        inputSchema = schemaObject(
+            properties = mapOf(
+                "color_group" to propString("Optional color group filter (e.g. sand, earth, red, green, stone, dark)."),
+                "query" to propString("Optional substring match against Chinese/English name, ID, or alias."),
+            ),
+        ),
+        execute = { _, args ->
+            withContext(Dispatchers.IO) { catchingArgs { executeListBlueprintMaterials(platform, args) } }
+        },
+    ),
+    CapabilityTool(
+        name = "blueprint_replace_material",
+        description = "One-click replace paving materials inside a stored blueprint pack: replace a single material (from_material -> to_material), an entire color_group, or auto-map all unsupported materials to the closest unlocked materials using CIELAB DE2000 or tileArt RGB. Respects protected KEEP zones and automatically repacks 3x3 brushes.",
+        category = ToolCategory.CONFIG_AND_ASSETS,
+        tier = PermissionTier.CONFIG_WRITE,
+        inputSchema = schemaObject(
+            properties = mapOf(
+                "pack_id" to propString("Target blueprint pack_id (defaults to active pack)."),
+                "from_material" to propString("Source material ID, name, or alias to replace."),
+                "from_color_group" to propString("Optional source color group to batch-replace (alternative to from_material)."),
+                "to_material" to propString("Destination material ID, name, or alias (omit or pass clear=true to erase)."),
+                "clear" to propBool("Set true to remove matched material cells instead of replacing with to_material."),
+                "unlocked_materials" to propArray(
+                    "Optional list of unlocked material IDs/names: automatically maps every other material in the pack to the visually closest unlocked material.",
+                    propString("Material ID or name."),
+                    maxItems = 64,
+                ),
+                "metric" to propString("Color distance metric for auto-mapping (default de2000).", enumValues = listOf("de2000", "tileart_rgb")),
+                "selection_rect" to gridRectSchema(),
+                "respect_protected" to propBool("Skip KEEP protected zones (default true)."),
+                "recompile_3x3" to propBool("Automatically repack contiguous same-material cells into 3x3 brushes (default true)."),
+            ),
+        ),
+        execute = { _, args ->
+            withContext(Dispatchers.IO) { catchingArgs { executeReplaceBlueprintMaterial(platform, args) } }
+        },
+    ),
+    CapabilityTool(
+        name = "blueprint_import_road_plan",
+        description = "Import a PC island-roads-v1 JSON or tileArt CSV road pattern, compile it with optimal 3x3 brush packing to world-cell-v1 at (anchor_gx, anchor_gz), and store it as a blueprint pack.",
+        category = ToolCategory.CONFIG_AND_ASSETS,
+        tier = PermissionTier.CONFIG_WRITE,
+        inputSchema = schemaObject(
+            properties = mapOf(
+                "raw_text" to propString("Raw island-roads-v1 JSON or tileArt CSV content."),
+                "name" to propString("Human-readable pack name."),
+                "pack_id" to propString("Optional safe pack_id."),
+                "island_type" to propString("Target island templateMapKey (default default_island)."),
+                "anchor_gx" to propInt("Top-left anchor world-cell X (default 400)."),
+                "anchor_gz" to propInt("Top-left anchor world-cell Z (default 200)."),
+                "build_level" to propInt("Target build elevation layer 0..10 (default 1).", min = 0, max = 10),
+                "pack_3x3" to propBool("Pack contiguous same-material cells into 3x3 brushes (default true)."),
+                "activate" to propBool("Activate imported pack immediately (default true)."),
+            ),
+            required = listOf("raw_text", "name"),
+        ),
+        execute = { _, args ->
+            withContext(Dispatchers.IO) { catchingArgs { executeImportRoadPlan(platform, args) } }
+        },
     ),
 )
 
@@ -873,6 +943,10 @@ private fun parseDeclarativeRects(args: JsonObject): List<DeclarativeRectSpec> {
             terrainTag = obj.optString("terrain_tag"),
             catalogId = obj.optString("catalog_id"),
             rotationDeg = obj.optInt("rotation_deg"),
+            materialId = obj.optString("material_id"),
+            colorId = obj.optString("color_id"),
+            stampId = obj.optString("stamp_id"),
+            brushSize = obj.optInt("brush_size"),
             dependsOn = obj.optStringList("depends_on").orEmpty(),
             extraAttributes = parseExtraAttributes(obj),
         )
@@ -898,6 +972,9 @@ private fun parseDeclarativeLines(args: JsonObject): List<DeclarativeLineSpec> {
             buildLevel = obj.optInt("build_level"),
             waterPresent = obj.optNullableBool("water_present"),
             terrainTag = obj.optString("terrain_tag"),
+            materialId = obj.optString("material_id"),
+            colorId = obj.optString("color_id"),
+            stampId = obj.optString("stamp_id"),
             dependsOn = obj.optStringList("depends_on").orEmpty(),
             extraAttributes = parseExtraAttributes(obj),
         )
@@ -922,6 +999,10 @@ private fun parseDeclarativeCells(args: JsonObject): List<DeclarativeCellSpec> {
             terrainTag = obj.optString("terrain_tag"),
             catalogId = obj.optString("catalog_id"),
             rotationDeg = obj.optInt("rotation_deg"),
+            materialId = obj.optString("material_id"),
+            colorId = obj.optString("color_id"),
+            stampId = obj.optString("stamp_id"),
+            brushSize = obj.optInt("brush_size"),
             dependsOn = obj.optStringList("depends_on").orEmpty(),
             extraAttributes = parseExtraAttributes(obj),
         )
@@ -959,6 +1040,10 @@ private fun declarativeRectSchema(): JsonObject = schemaObject(
         "build_level" to propInt("Target build elevation level."),
         "water_present" to propBool("Explicit water state (omit for KEEP)."),
         "terrain_tag" to propString("Target terrain material/tag."),
+        "material_id" to propString("Typed road/paving material ID or name (e.g. tile-11-park-stone)."),
+        "color_id" to propString("Optional color group or color ID."),
+        "stamp_id" to propString("Optional white-line stamp pattern ID (forces 1x1 brush)."),
+        "brush_size" to propInt("Optional preferred brush size (1 or 3).", min = 1, max = 3),
         "catalog_id" to propString("Object catalog ID (for object targets)."),
         "rotation_deg" to propInt("Object rotation in degrees."),
         "depends_on" to propArray("Upstream target IDs.", propString("Target ID.")),
@@ -996,6 +1081,10 @@ private fun declarativeCellSchema(): JsonObject = schemaObject(
         "build_level" to propInt("Target build elevation level."),
         "water_present" to propBool("Explicit water state (omit for KEEP)."),
         "terrain_tag" to propString("Target terrain material/tag."),
+        "material_id" to propString("Typed road/paving material ID or name (e.g. tile-11-park-stone)."),
+        "color_id" to propString("Optional color group or color ID."),
+        "stamp_id" to propString("Optional white-line stamp pattern ID (forces 1x1 brush)."),
+        "brush_size" to propInt("Optional preferred brush size (1 or 3).", min = 1, max = 3),
         "catalog_id" to propString("Object catalog ID (for object targets)."),
         "rotation_deg" to propInt("Object rotation in degrees."),
         "depends_on" to propArray("Upstream target IDs.", propString("Target ID.")),
@@ -1003,3 +1092,248 @@ private fun declarativeCellSchema(): JsonObject = schemaObject(
     ),
     required = listOf("gx", "gz"),
 )
+
+private fun executeListBlueprintMaterials(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
+    val catalogDoc = BlueprintMaterialCatalog.loadFromPiRootOrDefault(platform.piRootOrNull())
+    val groupFilter = args.optString("color_group")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+    val query = args.optString("query")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+    val filtered = catalogDoc.materials.filter { m ->
+        val groupOk = groupFilter == null || m.colorGroup.equals(groupFilter, ignoreCase = true)
+        val queryOk = query == null ||
+            m.id.lowercase(Locale.ROOT).contains(query) ||
+            m.nameZh.lowercase(Locale.ROOT).contains(query) ||
+            m.nameEn.lowercase(Locale.ROOT).contains(query) ||
+            m.csvCode.lowercase(Locale.ROOT) == query ||
+            m.aliases.any { it.lowercase(Locale.ROOT).contains(query) }
+        groupOk && queryOk
+    }
+    return CapabilityResult.Success(
+        buildJsonObject {
+            put("count", filtered.size)
+            put("total_catalog_count", catalogDoc.materials.size)
+            put(
+                "color_groups",
+                buildJsonArray {
+                    for (g in BlueprintMaterialCatalog.colorGroups) add(JsonPrimitive(g))
+                },
+            )
+            put(
+                "materials",
+                buildJsonArray {
+                    for (m in filtered) {
+                        add(
+                            buildJsonObject {
+                                put("id", m.id)
+                                put("index", m.index)
+                                put("csv_code", m.csvCode)
+                                put("name_zh", m.nameZh)
+                                put("name_en", m.nameEn)
+                                put("color_group", m.colorGroup)
+                                put("match_hex", m.matchHex)
+                                put("match_rgb", buildJsonArray { m.matchRgb.forEach { add(JsonPrimitive(it)) } })
+                                put("preview_rgb", buildJsonArray { m.previewRgb.forEach { add(JsonPrimitive(it)) } })
+                                put("ublk_field8_id", m.ublkField8Id?.let(::JsonPrimitive) ?: JsonNull)
+                                put("local_road_key", m.localRoadKey?.let(::JsonPrimitive) ?: JsonNull)
+                            },
+                        )
+                    }
+                },
+            )
+            put(
+                "stamps",
+                buildJsonArray {
+                    for (s in catalogDoc.stamps) {
+                        add(
+                            buildJsonObject {
+                                put("id", s.id)
+                                put("type", s.type)
+                                put("symbol", s.symbol)
+                                put("mask", s.mask)
+                            },
+                        )
+                    }
+                },
+            )
+        },
+    )
+}
+
+private fun executeReplaceBlueprintMaterial(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
+    val piRoot = platform.piRootOrNull()
+        ?: return CapabilityResult.Failure("not_ready", "PI root is not installed or ready.")
+    val store = BlueprintPackStore(piRoot)
+    val packId = args.optString("pack_id") ?: store.getActivePackId()
+        ?: return CapabilityResult.Failure("no_active_pack", "No active blueprint pack; pass pack_id or activate a pack first.")
+    require(BlueprintPackStore.isSafePackId(packId)) { "Unsafe pack_id rejected: $packId" }
+    val loaded = store.loadPack(packId)
+        ?: return CapabilityResult.Failure("not_found", "Blueprint pack not found: $packId")
+
+    val catalog = BlueprintMaterialCatalog.loadFromPiRootOrDefault(piRoot).materials
+    val clear = args.optBool("clear", false)
+    val respectProtected = args.optBool("respect_protected", true)
+    val recompile3x3 = args.optBool("recompile_3x3", true)
+    val selObj = args["selection_rect"] as? JsonObject
+    val selectionRect = selObj?.let {
+        GridRect(
+            gx = it.reqInt("gx"),
+            gz = it.reqInt("gz"),
+            width = it.reqInt("width"),
+            height = it.reqInt("height"),
+        )
+    }
+
+    val unlockedRaw = args.optStringList("unlocked_materials").orEmpty()
+    val fromMaterial = args.optString("from_material")
+    val fromColorGroup = args.optString("from_color_group")
+    val toMaterial = if (clear) null else args.optString("to_material")
+
+    val outcome = when {
+        unlockedRaw.isNotEmpty() -> {
+            val resolvedUnlocked = unlockedRaw.mapNotNull { BlueprintMaterialCatalog.resolve(it, catalog)?.id }.toSet()
+            require(resolvedUnlocked.isNotEmpty()) { "None of unlocked_materials matched known materials." }
+            BlueprintMaterialReplacer.replaceUnsupportedMaterials(
+                document = loaded.document,
+                unlockedMaterialIds = resolvedUnlocked,
+                metric = PaletteDistanceMetric.fromWire(args.optString("metric")),
+                selectionRect = selectionRect,
+                respectProtected = respectProtected,
+                recompile3x3 = recompile3x3,
+                catalog = catalog,
+            )
+        }
+        !fromColorGroup.isNullOrBlank() -> {
+            if (!clear) require(!toMaterial.isNullOrBlank()) { "to_material is required unless clear=true." }
+            BlueprintMaterialReplacer.replaceColorGroup(
+                document = loaded.document,
+                fromColorGroup = fromColorGroup,
+                toMaterialId = toMaterial,
+                selectionRect = selectionRect,
+                respectProtected = respectProtected,
+                recompile3x3 = recompile3x3,
+                catalog = catalog,
+            )
+        }
+        !fromMaterial.isNullOrBlank() -> {
+            if (!clear) require(!toMaterial.isNullOrBlank()) { "to_material is required unless clear=true." }
+            BlueprintMaterialReplacer.replaceMaterial(
+                document = loaded.document,
+                fromMaterialId = fromMaterial,
+                toMaterialId = toMaterial,
+                selectionRect = selectionRect,
+                respectProtected = respectProtected,
+                recompile3x3 = recompile3x3,
+                catalog = catalog,
+            )
+        }
+        else -> throw IllegalArgumentException(
+            "Provide one of: from_material, from_color_group, or unlocked_materials.",
+        )
+    }
+
+    val saved = if (outcome.replacedCellCount > 0) {
+        when (val res = store.saveDocument(
+            document = outcome.document,
+            name = loaded.meta.name,
+            source = loaded.meta.source,
+            packIdOverride = loaded.meta.packId,
+            activate = (store.getActivePackId() == loaded.meta.packId),
+            description = loaded.meta.description,
+        )) {
+            is BlueprintPackImportResult.Success -> res.meta
+            is BlueprintPackImportResult.Failure -> return CapabilityResult.Failure(res.code, res.message)
+        }
+    } else {
+        loaded.meta
+    }
+
+    fun summaryArray(items: List<BlueprintMaterialSummaryItem>) = buildJsonArray {
+        for (it in items) {
+            add(
+                buildJsonObject {
+                    put("material_id", it.materialId)
+                    put("name_zh", it.nameZh)
+                    put("color_group", it.colorGroup)
+                    put("cell_count", it.cellCount)
+                    put("brush_3x3", it.brush3x3Count)
+                    put("brush_1x1", it.brush1x1Count)
+                },
+            )
+        }
+    }
+
+    return CapabilityResult.Success(
+        buildJsonObject {
+            put("pack_id", saved.packId)
+            put("revision", outcome.document.revision)
+            put("replaced_cell_count", outcome.replacedCellCount)
+            put("skipped_protected_count", outcome.skippedProtectedCount)
+            put("packed_3x3_before", outcome.packed3x3Before)
+            put("packed_3x3_after", outcome.packed3x3After)
+            put("packed_1x1_before", outcome.packed1x1Before)
+            put("packed_1x1_after", outcome.packed1x1After)
+            put(
+                "mapping_applied",
+                buildJsonObject {
+                    for ((k, v) in outcome.mappingApplied) {
+                        put(k, v?.let(::JsonPrimitive) ?: JsonNull)
+                    }
+                },
+            )
+            put("after_materials", summaryArray(outcome.afterSummary))
+        },
+    )
+}
+
+private fun executeImportRoadPlan(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
+    val piRoot = platform.piRootOrNull()
+        ?: return CapabilityResult.Failure("not_ready", "PI root is not installed or ready.")
+    val rawText = args.reqString("raw_text")
+    val name = args.reqString("name")
+    val packId = args.optString("pack_id")
+    val islandType = args.optString("island_type") ?: "default_island"
+    val anchorGx = args.optInt("anchor_gx", 400) ?: 400
+    val anchorGz = args.optInt("anchor_gz", 200) ?: 200
+    val buildLevel = (args.optInt("build_level", 1) ?: 1).coerceIn(0, 10)
+    val pack3x3 = args.optBool("pack_3x3", true)
+    val activate = args.optBool("activate", true)
+
+    val store = BlueprintPackStore(piRoot)
+    val resolvedId = packId?.takeIf { it.isNotBlank() } ?: BlueprintPackStore.deriveSafePackId(name)
+    val matched = BlueprintPaletteMatcher.importRoadPlanOrCsv(
+        rawText = rawText,
+        anchorGx = anchorGx,
+        anchorGz = anchorGz,
+        buildLevel = buildLevel,
+        blueprintId = resolvedId,
+        islandType = islandType,
+        pack3x3 = pack3x3,
+    ).getOrElse { err ->
+        return CapabilityResult.Failure("road_plan_import_error", err.message ?: "Failed to parse road plan.")
+    }
+
+    return when (val saved = store.saveDocument(
+        document = matched.document,
+        name = name,
+        source = BlueprintPackSource.AI_MCP,
+        packIdOverride = packId,
+        activate = activate,
+    )) {
+        is BlueprintPackImportResult.Failure -> CapabilityResult.Failure(saved.code, saved.message)
+        is BlueprintPackImportResult.Success -> CapabilityResult.Success(
+            buildJsonObject {
+                put("meta", packMetaJson(saved.meta, isActive = activate))
+                put("width", matched.width)
+                put("height", matched.height)
+                put("packed_3x3_count", matched.packed3x3Count)
+                put("packed_1x1_count", matched.packed1x1Count)
+                put("stamp_count", matched.stampCount)
+                put(
+                    "material_counts",
+                    buildJsonObject {
+                        for ((k, v) in matched.materialCounts) put(k, v)
+                    },
+                )
+            },
+        )
+    }
+}
