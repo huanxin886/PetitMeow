@@ -157,8 +157,17 @@ std::optional<std::string> read_small_text_file(const fs::path& path, std::size_
 }
 
 // 从持久化蓝图包中编译纯铺装 RoadBuildPlan（仅在无快照且用户显式关闭 verify_island_match 并开启 skip_unknown 时启用，仍严守 KEEP 保护区）。
-std::optional<RoadBuildPlan> compile_direct_road_plan_from_pack(const fs::path& overrides_dir,
-                                                                std::string_view pack_id) {
+struct DirectMultiLayerPlans {
+    bool has_terrain_shaping = false;
+    int uniform_flat_level = 2;
+    ElevationBuildPlan elevation_plan{};
+    WaterBuildPlan water_plan{};
+    RoadBuildPlan road_plan{};
+};
+
+std::optional<DirectMultiLayerPlans> compile_direct_multi_layer_plans_from_pack(const fs::path& overrides_dir,
+                                                                                std::string_view pack_id,
+                                                                                int default_baseline_level = 2) {
     if (overrides_dir.empty() || !is_safe_blueprint_pack_id(pack_id)) {
         return std::nullopt;
     }
@@ -169,7 +178,7 @@ std::optional<RoadBuildPlan> compile_direct_road_plan_from_pack(const fs::path& 
     if (!parsed.ok() || !parsed.value.is_object()) return std::nullopt;
     const auto& root = parsed.value;
 
-    RoadBuildCompileOptions opts{};
+    std::set<WorldCell, RoadCellLess> protected_cells;
     auto collect_rects = [&](const JsonValue* arr) {
         if (arr == nullptr || !arr->is_array()) return;
         for (const auto& item : arr->as_array()) {
@@ -187,7 +196,7 @@ std::optional<RoadBuildPlan> compile_direct_road_plan_from_pack(const fs::path& 
             const int rh = std::clamp(h->as_int(), 0, 512);
             for (int dx = 0; dx < rw; ++dx) {
                 for (int dz = 0; dz < rh; ++dz) {
-                    opts.protected_cells.insert(WorldCell{x0 + dx, z0 + dz});
+                    protected_cells.insert(WorldCell{x0 + dx, z0 + dz});
                 }
             }
         }
@@ -199,7 +208,13 @@ std::optional<RoadBuildPlan> compile_direct_road_plan_from_pack(const fs::path& 
     const auto* targets = root.find("targets");
     if (targets == nullptr || !targets->is_array()) return std::nullopt;
 
-    std::vector<RoadCellPlanItem> items;
+    std::vector<TerrainCellPlanItem> elev_items;
+    std::vector<WaterCellPlanItem> water_items;
+    std::vector<RoadCellPlanItem> road_items;
+    bool has_bare_terrain_target = false;
+    bool has_explicit_terrain_tag = false;
+    std::set<int> observed_levels;
+
     for (const auto& t : targets->as_array()) {
         if (!t.is_object()) continue;
         const auto* kind_v = t.find("kind");
@@ -208,9 +223,6 @@ std::optional<RoadBuildPlan> compile_direct_road_plan_from_pack(const fs::path& 
         }
         const auto* set_v = t.find("set");
         if (set_v == nullptr || !set_v->is_object()) continue;
-        const auto* mat_v = set_v->find("materialId");
-        if (mat_v == nullptr) mat_v = set_v->find("material_id");
-        if (mat_v == nullptr || !mat_v->is_string() || mat_v->as_string().empty()) continue;
 
         const auto* gx_v = t.find("gx");
         const auto* gz_v = t.find("gz");
@@ -221,10 +233,29 @@ std::optional<RoadBuildPlan> compile_direct_road_plan_from_pack(const fs::path& 
         const int gz0 = gz_v->as_int();
         const int tw = std::clamp(w_v->as_int(), 1, 256);
         const int th = std::clamp(h_v->as_int(), 1, 256);
-        const std::string tid = t.find("id") && t.find("id")->is_string() ? t.find("id")->as_string() : "road";
-        const int level = (set_v->find("buildLevel") && set_v->find("buildLevel")->is_number())
-                              ? set_v->find("buildLevel")->as_int()
-                              : 1;
+        const std::string tid = t.find("id") && t.find("id")->is_string() ? t.find("id")->as_string() : "bp";
+
+        std::optional<int> opt_level;
+        if (const auto* lv = set_v->find("buildLevel"); lv && lv->is_number()) opt_level = lv->as_int();
+        else if (const auto* lv2 = set_v->find("build_level"); lv2 && lv2->is_number()) opt_level = lv2->as_int();
+        if (opt_level.has_value()) observed_levels.insert(*opt_level);
+
+        std::optional<bool> opt_water;
+        if (const auto* wv = set_v->find("waterPresent"); wv && wv->is_bool()) opt_water = wv->as_bool();
+        else if (const auto* wv2 = set_v->find("water_present"); wv2 && wv2->is_bool()) opt_water = wv2->as_bool();
+
+        std::string terrain_tag;
+        if (const auto* tv = set_v->find("terrainTag"); tv && tv->is_string()) terrain_tag = tv->as_string();
+        else if (const auto* tv2 = set_v->find("terrain_tag"); tv2 && tv2->is_string()) terrain_tag = tv2->as_string();
+        if (terrain_tag == "terrain" || terrain_tag == "elevation" || terrain_tag == "water" ||
+            terrain_tag == "hill" || terrain_tag == "pit") {
+            has_explicit_terrain_tag = true;
+        }
+
+        std::string mat_id;
+        if (const auto* mv = set_v->find("materialId"); mv && mv->is_string()) mat_id = mv->as_string();
+        else if (const auto* mv2 = set_v->find("material_id"); mv2 && mv2->is_string()) mat_id = mv2->as_string();
+
         std::string color_id;
         if (const auto* cv = set_v->find("colorId"); cv && cv->is_string()) color_id = cv->as_string();
         else if (const auto* cv2 = set_v->find("color_id"); cv2 && cv2->is_string()) color_id = cv2->as_string();
@@ -232,21 +263,61 @@ std::optional<RoadBuildPlan> compile_direct_road_plan_from_pack(const fs::path& 
         if (const auto* sv = set_v->find("stampId"); sv && sv->is_string()) stamp_id = sv->as_string();
         else if (const auto* sv2 = set_v->find("stamp_id"); sv2 && sv2->is_string()) stamp_id = sv2->as_string();
 
+        if (mat_id.empty() && opt_level.has_value()) {
+            has_bare_terrain_target = true;
+        }
+
         for (int dx = 0; dx < tw; ++dx) {
             for (int dz = 0; dz < th; ++dz) {
-                RoadCellPlanItem item{};
-                item.cell = WorldCell{gx0 + dx, gz0 + dz};
-                item.build_level = level;
-                item.material_id = mat_v->as_string();
-                item.color_id = color_id;
-                item.stamp_id = stamp_id;
-                item.target_id = tid;
-                items.push_back(std::move(item));
+                const WorldCell wc{gx0 + dx, gz0 + dz};
+                if (opt_level.has_value()) {
+                    elev_items.push_back(TerrainCellPlanItem{wc, *opt_level, std::nullopt, tid});
+                }
+                if (opt_water.has_value()) {
+                    water_items.push_back(WaterCellPlanItem{wc, opt_level.value_or(default_baseline_level), *opt_water, tid});
+                }
+                if (!mat_id.empty()) {
+                    RoadCellPlanItem item{};
+                    item.cell = wc;
+                    item.build_level = opt_level.value_or(default_baseline_level);
+                    item.material_id = mat_id;
+                    item.color_id = color_id;
+                    item.stamp_id = stamp_id;
+                    item.target_id = tid;
+                    road_items.push_back(std::move(item));
+                }
             }
         }
     }
-    if (items.empty()) return std::nullopt;
-    return compile_road_build_plan(items, opts);
+
+    if (elev_items.empty() && water_items.empty() && road_items.empty()) {
+        return std::nullopt;
+    }
+
+    DirectMultiLayerPlans out{};
+    // 零回归识别：纯平面 2D 路砖蓝图（全部格均有路砖材质、无水域、无裸地形改造、且统一单一 buildLevel 如旧版默认值 1）
+    // 绝不触发山体升降，避免把现有平面拼豆图在 2 层高原上误挖成 1 层深坑！
+    out.has_terrain_shaping =
+        !water_items.empty() || has_bare_terrain_target || has_explicit_terrain_tag || (observed_levels.size() >= 2u);
+    out.uniform_flat_level = observed_levels.empty() ? default_baseline_level : *observed_levels.begin();
+
+    if (out.has_terrain_shaping && !elev_items.empty()) {
+        ElevationBuildCompileOptions eopts{};
+        eopts.default_baseline_level = default_baseline_level;
+        eopts.protected_cells = protected_cells;
+        out.elevation_plan = compile_elevation_build_plan(elev_items, eopts);
+    }
+    if (!water_items.empty()) {
+        WaterBuildCompileOptions wopts{};
+        wopts.protected_cells = protected_cells;
+        out.water_plan = compile_water_build_plan(water_items, wopts);
+    }
+    if (!road_items.empty()) {
+        RoadBuildCompileOptions ropts{};
+        ropts.protected_cells = protected_cells;
+        out.road_plan = compile_road_build_plan(road_items, ropts);
+    }
+    return out;
 }
 
 using JournalKey = std::tuple<std::string, int, std::string, int, int>;
@@ -731,28 +802,72 @@ public:
             return res;
         }
 
-        // 1. 准备待施工 RoadBuildPlan（优先消费 B0 快照差分计划；无快照时仅在显式允许直铺下编译）。
+        // 1. 准备多阶段实机计划：山体升降（Elevation）+ 河流挖填（Water）+ 路面铺装（Road）。
+        //    优先消费 B0 快照差分计划；无快照时仅在显式允许直铺下直接从蓝图包编译。
+        ElevationBuildPlan elev_plan = b0_.elevation_plan;
+        WaterBuildPlan water_plan = b0_.water_plan;
         RoadBuildPlan plan = b0_.road_plan;
-        if (plan.runs.empty() &&
+        bool has_terrain_shaping = (!water_plan.runs.empty());
+        int uniform_flat_level = 2;
+        bool used_direct_pack_compile = false;
+
+        // 区分纯平面路砖蓝图（如既有 2D 拼豆图：全为路砖且统一单一 buildLevel）与真正 3D 地形改造蓝图，
+        // 避免把旧版默认 buildLevel=1 的平面拼豆图在 2 层高原上误挖成 1 层坑！
+        if (!elev_plan.passes.empty() || !plan.runs.empty()) {
+            std::set<int> road_levels;
+            std::set<std::pair<int, int>> road_cell_set;
+            for (const auto& r : plan.runs) {
+                road_levels.insert(r.build_level);
+                for (const auto& st : r.stamps) {
+                    for (const auto& wc : st.covered_cells) {
+                        road_cell_set.insert({wc.gx, wc.gz});
+                    }
+                }
+            }
+            bool has_non_road_elev = false;
+            for (const auto& p : elev_plan.passes) {
+                for (const auto& st : p.stamps) {
+                    for (const auto& wc : st.covered_cells) {
+                        if (road_cell_set.count({wc.gx, wc.gz}) == 0u) {
+                            has_non_road_elev = true;
+                        }
+                    }
+                }
+            }
+            if (has_non_road_elev || road_levels.size() >= 2u) {
+                has_terrain_shaping = true;
+            } else if (!has_terrain_shaping && !plan.runs.empty()) {
+                elev_plan = ElevationBuildPlan{};
+                uniform_flat_level = *road_levels.begin();
+            }
+        }
+
+        if (elev_plan.passes.empty() && water_plan.runs.empty() && plan.runs.empty() &&
             b0_.snapshot_status == "MISSING_WORLD_SNAPSHOT" &&
             !cfg_.verify_island_match &&
             cfg_.conflict_policy == BlueprintConflictPolicy::SkipUnknownSafeOnly) {
             const fs::path ov_dir = resolve_overrides();
-            if (auto direct = compile_direct_road_plan_from_pack(ov_dir, b0_.pack_id); direct.has_value()) {
-                plan = std::move(*direct);
+            if (auto direct = compile_direct_multi_layer_plans_from_pack(ov_dir, b0_.pack_id, site_baseline_level_);
+                direct.has_value()) {
+                elev_plan = std::move(direct->elevation_plan);
+                water_plan = std::move(direct->water_plan);
+                plan = std::move(direct->road_plan);
+                has_terrain_shaping = direct->has_terrain_shaping;
+                uniform_flat_level = direct->uniform_flat_level;
+                used_direct_pack_compile = true;
                 res.warnings.push_back("使用无快照相对视口直铺模式（已严格剔除 KEEP 保护区）");
             }
         }
 
-        if (plan.runs.empty()) {
+        if (elev_plan.passes.empty() && water_plan.runs.empty() && plan.runs.empty()) {
             res.ok = true;
             res.stop_code = "nothing_to_build";
-            res.message = "当前蓝图无可执行的待铺装路面段（可能已全部完成或被安全策略过滤）";
+            res.message = "当前蓝图无可执行的地形/河流/路面施工段（可能已全部完成或被安全策略过滤）";
             return res;
         }
 
-        res.planned_runs = plan.runs.size();
-        res.planned_cells = plan.planned_cell_count;
+        res.planned_runs = elev_plan.passes.size() + water_plan.runs.size() + plan.runs.size();
+        res.planned_cells = elev_plan.planned_cell_steps + water_plan.planned_cell_count + plan.planned_cell_count;
 
         // 2. 加载本机执行流水（5 元组幂等去重，跳过已核实格）。
         const fs::path journal_path = resolve_overrides() / "blueprints" / "execution_journal.json";
@@ -772,20 +887,30 @@ public:
             }
         }
 
-        // 2.5 计算全蓝图包围盒几何中心（材质无关、版本不变的确定性目标坐标），
-        // 并在存在本地缓存岛屿地图时自动执行定点寻路前往该指定世界位置后再进入星球建设。
+        // 2.5 计算全蓝图包围盒几何中心（涵盖高程/水域/路面全部待施工格，确保纯地形或四层钓鱼池均精准寻路至几何中心）。
         int min_gx = std::numeric_limits<int>::max();
         int max_gx = std::numeric_limits<int>::min();
         int min_gz = std::numeric_limits<int>::max();
         int max_gz = std::numeric_limits<int>::min();
+        auto expand_bounds = [&](WorldCell wc) {
+            min_gx = std::min(min_gx, wc.gx);
+            max_gx = std::max(max_gx, wc.gx);
+            min_gz = std::min(min_gz, wc.gz);
+            max_gz = std::max(max_gz, wc.gz);
+        };
+        for (const auto& pass : elev_plan.passes) {
+            for (const auto& st : pass.stamps) {
+                for (const auto& wc : st.covered_cells) expand_bounds(wc);
+            }
+        }
+        for (const auto& wr : water_plan.runs) {
+            for (const auto& st : wr.stamps) {
+                for (const auto& wc : st.covered_cells) expand_bounds(wc);
+            }
+        }
         for (const auto& run_item : plan.runs) {
             for (const auto& st : run_item.stamps) {
-                for (const auto& wc : st.covered_cells) {
-                    min_gx = std::min(min_gx, wc.gx);
-                    max_gx = std::max(max_gx, wc.gx);
-                    min_gz = std::min(min_gz, wc.gz);
-                    max_gz = std::max(max_gz, wc.gz);
-                }
+                for (const auto& wc : st.covered_cells) expand_bounds(wc);
             }
         }
         const WorldCell blueprint_center{
@@ -798,12 +923,25 @@ public:
         if (!navigate_to_world_anchor_if_needed(blueprint_center, anchor_cell, navigated_to_world, res)) {
             return res;
         }
+        // 若地图导航探测出真实建造点地基基准层与默认值 2 不同，以实测地基高程重编山体升降趟次
+        if (used_direct_pack_compile && has_terrain_shaping && site_baseline_level_ != 2) {
+            if (auto recompiled = compile_direct_multi_layer_plans_from_pack(
+                    resolve_overrides(), b0_.pack_id, site_baseline_level_);
+                recompiled.has_value()) {
+                elev_plan = std::move(recompiled->elevation_plan);
+                water_plan = std::move(recompiled->water_plan);
+                plan = std::move(recompiled->road_plan);
+                res.planned_runs = elev_plan.passes.size() + water_plan.runs.size() + plan.runs.size();
+                res.planned_cells = elev_plan.planned_cell_steps + water_plan.planned_cell_count + plan.planned_cell_count;
+            }
+        }
 
-        // 3. 移动端实机视觉门禁：确认处于或能进入「星球建设 -> 路面」模式。
-        ctx_.emit_log("【蓝图实机建设】开始 B1/B3 移动端视觉校验与路面模式准备…");
+        // 3. 移动端实机视觉门禁：确认处于或能进入「星球建设 -> 路面」模式（在未改动地形的平整地面上做高精度 H 标定）。
+        ctx_.emit_log("【蓝图实机建设】开始 B1/B3 移动端视觉校验与基础标定准备…");
         if (!ensure_road_mode_ready(res)) {
             return res;
         }
+        active_top_tab_ = PlanetTopTab::Road;
 
         // 4. 确保切到「路面」子页签与「铺设道路」工具，且先置 1 格做网格步距标定。
         if (!ensure_pave_tool_ready(res)) {
@@ -815,31 +953,36 @@ public:
             return res;
         }
 
-        // 5. 动态材质发现（只扫所需材质，零硬编码槽位）。
-        if (!discover_required_materials(needed_materials, res)) {
-            res.stop_code = "no_unlocked_materials_matched";
-            res.message = "底部材质栏未识别到蓝图所需的任何已解锁路砖，请先在蓝图编辑器执行「未解锁自动映射」";
-            return res;
+        // 5. 动态材质发现（仅当蓝图包含路面铺装时扫描所需材质；纯地形/河流蓝图跳过材质扫描）。
+        if (!needed_materials.empty()) {
+            if (!discover_required_materials(needed_materials, res)) {
+                res.stop_code = "no_unlocked_materials_matched";
+                res.message = "底部材质栏未识别到蓝图所需的任何已解锁路砖，请先在蓝图编辑器执行「未解锁自动映射」";
+                return res;
+            }
         }
 
-        // 6. 视口单格步距与 3x3 透视单应性标定（中心零落砖读取 + 近邻/四角单点探针拟合 H，彻底消除 3D 透视与偏航倾角错格）。
+        // 6. 视口单格步距与 3x3 透视单应性标定（在平地基准层拟合 H，随后结合 3D 高差视差精准落笔 1..4 层）。
         if (!calibrate_viewport(anchor_cell, navigated_to_world, res)) {
             res.stop_code = "viewport_calibration_failed";
             res.message = "未能标定移动端地面网格尺寸（请确保处于开阔可铺地面上方），已安全拦截落砖";
             return res;
         }
+        calib_.reference_build_level = has_terrain_shaping ? site_baseline_level_ : uniform_flat_level;
+        calib_.elevation_parallax_y_px_per_level = ui_.elevation_parallax_y_px_per_level;
+        calib_.elevation_parallax_x_scale_per_level = ui_.elevation_parallax_x_scale_per_level;
         res.calibration_passed = true;
         // 6.5 初始化全局顶视正射拼接图（Zero-Drift SLAM 基准）：捕获标定后的首帧地标，彻底锁死世界坐标零累积漂移
         mosaic_.init(min_gx, max_gx, min_gz, max_gz);
         if (auto init_f = capture_norm(); init_f.has_value()) {
             mosaic_.stamp(warp_frame_to_ortho(init_f->view(), calib_), calib_.cam_anchor_gx, calib_.cam_anchor_gz);
         }
-        // 优先加载已落盘的 schemaVersion>=2 左摇杆两参数线性标定；若未标定则延迟到首次真正移镜前（已在画面中央铺出高对比度路砖作地标后）再执行双向标定！
         load_pan_joystick_calib_if_present();
         res.calibration = calib_;
         ctx_.emit_log("【蓝图实机建设】移动端 B1/B3 标定通过：单格 " +
                       std::to_string(static_cast<int>(std::lround(calib_.cell_w_px))) + "x" +
-                      std::to_string(static_cast<int>(std::lround(calib_.cell_h_px))) + "px，已发现材质 " +
+                      std::to_string(static_cast<int>(std::lround(calib_.cell_h_px))) + "px，基准=" +
+                      std::to_string(calib_.reference_build_level) + "层，已发现材质 " +
                       std::to_string(slot_cache_.size()) + " 种" +
                       (calib_.has_homography
                            ? ("，3x3 透视 H 已拟合(RMS=" +
@@ -852,179 +995,58 @@ public:
                               std::to_string(calib_.pan_cells_per_sec_y()).substr(0, 4) + "格/s)")
                            : "，左摇杆待首移前就地标定"));
 
-        // 7. 视口内就地优先 + 最近邻材质/落点调度：
-        //    先铺设当前视口内已可见格数最多的材质，并在同材质内始终优先铺完当前视口内所有落点再向最近未铺格移镜；
-        //    既将 10x8 全图移镜次数从 94 次压缩至 ~12-18 次，又确保首次左摇杆双时长标定前画面中心已有高对比度已铺砖块作地标！
-        struct PendingStampTask {
-            const RoadBuildRun* run = nullptr;
-            std::size_t stamp_idx = 0u;
-            bool done = false;
-        };
-        std::map<std::string, std::vector<PendingStampTask>> tasks_by_mat;
-        std::vector<std::string> mat_order;
-        std::map<std::string, std::size_t> in_view_cells;
-        const Rect init_safe_1 = calib_.safe_rect_for_brush(ui_.safe_viewport, 1, 16);
-        const Rect init_safe_3 = calib_.safe_rect_for_brush(ui_.safe_viewport, 3, 4);
-        for (const auto& r_item : plan.runs) {
-            if (tasks_by_mat.find(r_item.material_id) == tasks_by_mat.end()) {
-                mat_order.push_back(r_item.material_id);
-            }
-            const Rect& sr = (r_item.brush_size == 3) ? init_safe_3 : init_safe_1;
-            for (std::size_t si = 0; si < r_item.stamps.size(); ++si) {
-                tasks_by_mat[r_item.material_id].push_back(PendingStampTask{&r_item, si, false});
-                if (rect_contains(sr, calib_.world_to_screen(r_item.stamps[si].center))) {
-                    in_view_cells[r_item.material_id] += r_item.stamps[si].covered_cells.size();
-                }
-            }
-        }
-        std::stable_sort(mat_order.begin(), mat_order.end(), [&](const std::string& a, const std::string& b) {
-            return in_view_cells[a] > in_view_cells[b];
-        });
-
         const std::size_t max_cells_this_session =
             (cfg_.max_cells_per_session > 0)
                 ? static_cast<std::size_t>(cfg_.max_cells_per_session)
                 : (static_cast<std::size_t>(std::max(1, cfg_.batch_limit)) * 9u);
         std::size_t dirty_since_save = 0u;
         bool journal_dirty = false;
-        std::vector<const RoadBuildRun*> pending_stamp_runs;
-
-        auto stamp_already_verified = [&](const RoadBrushStamp& st) {
-            const std::string tid = st.source_target_ids.empty() ? "road" : st.source_target_ids.front();
-            for (const auto& wc : st.covered_cells) {
-                if (verified_keys.count(JournalKey{b0_.blueprint_id, b0_.revision, tid, wc.gx, wc.gz}) == 0u) {
-                    return false;
-                }
-            }
-            return !st.covered_cells.empty();
+        auto total_applied_cells = [&]() noexcept -> std::size_t {
+            return res.elevation_steps_applied + res.water_cells_applied + res.verified_cells;
         };
 
-        for (const std::string& mat_id : mat_order) {
-            if (ctx_.should_stop()) {
-                res.stop_code = "stopped";
-                res.message = "收到停止指令，已保存当前已完成批次";
-                break;
-            }
-            if (res.verified_cells >= max_cells_this_session) {
-                res.warnings.push_back("已达到本批核验上限（" + std::to_string(max_cells_this_session) + " 格），暂停待下一轮核验");
-                break;
-            }
+        // 7. 严格六阶段零遮挡物理施工序：
+        //    阶段 A（山体 `-` 下挖低层）-> 阶段 B（低层坑底路面，如 1 层 14x14 池底，抢在 3 层高墙升起前无遮挡铺完！）
+        //    -> 阶段 C（山体 `+` 抬升高台，如 3 层 18x18 围堰）-> 阶段 D（河流 `+`/`-` 挖河/填平）
+        //    -> 阶段 E（平地与高台路面，如 3 层围堰耕种土路）-> 阶段 F（印花 -> 绿茵场 有向白线印花）
+        const bool has_lower_elev = std::any_of(
+            elev_plan.passes.begin(), elev_plan.passes.end(), [](const TerrainStepPass& p) { return p.step_delta < 0; });
+        const bool has_raise_elev = std::any_of(
+            elev_plan.passes.begin(), elev_plan.passes.end(), [](const TerrainStepPass& p) { return p.step_delta > 0; });
+        const bool has_lower_roads = has_terrain_shaping && std::any_of(
+            plan.runs.begin(), plan.runs.end(),
+            [&](const RoadBuildRun& r) { return r.build_level < calib_.reference_build_level; });
+        const bool has_upper_roads = std::any_of(
+            plan.runs.begin(), plan.runs.end(),
+            [&](const RoadBuildRun& r) { return !has_terrain_shaping || r.build_level >= calib_.reference_build_level; });
 
-            auto& tasks = tasks_by_mat[mat_id];
-            std::size_t mat_pending_cells = 0u;
-            for (auto& tk : tasks) {
-                const auto& st = tk.run->stamps[tk.stamp_idx];
-                if (stamp_already_verified(st)) {
-                    res.skipped_journal_cells += st.covered_cells.size();
-                    tk.done = true;
-                } else {
-                    mat_pending_cells += st.covered_cells.size();
-                }
-            }
-            if (mat_pending_cells == 0u) {
-                continue;
-            }
-
-            // 检查材质是否在该账号解锁并命中缓存
-            const auto slot_it = slot_cache_.find(mat_id);
-            if (slot_it == slot_cache_.end()) {
-                res.missing_material_cells += mat_pending_cells;
-                if (std::find(res.missing_materials.begin(), res.missing_materials.end(), mat_id) ==
-                    res.missing_materials.end()) {
-                    res.missing_materials.push_back(mat_id);
-                }
-                continue;
-            }
-
-            // 切换目标材质（整张蓝图每种材质最多切换 1 次）
-            if (active_material_id_ != mat_id) {
-                if (!select_material(slot_it->second, res)) {
-                    res.warnings.push_back("切换材质失败，跳过该材质: " + mat_id);
-                    res.blocked_cells += mat_pending_cells;
-                    continue;
-                }
-            }
-
-            // 按「当前视口内已可见优先 -> 已有当前笔刷优先 -> 距当前屏幕中心最近」贪心逐格精准双击铺装：
-            // MuMu 实测证实 1x1 与 3x3 双击均为 100% 实心落砖（MAD 22-33），彻底规避移动端拖拽首格漏铺缺陷！
-            const double view_cx = static_cast<double>(ui_.safe_viewport.x) + ui_.safe_viewport.w * 0.5;
-            const double view_cy = static_cast<double>(ui_.safe_viewport.y) + ui_.safe_viewport.h * 0.5;
-            while (!ctx_.should_stop() && res.verified_cells < max_cells_this_session) {
-                std::size_t best_i = tasks.size();
-                int best_tier = 99;
-                double best_dist = 1e18;
-                for (std::size_t i = 0; i < tasks.size(); ++i) {
-                    if (tasks[i].done) continue;
-                    const int b = (tasks[i].run->brush_size == 3) ? 3 : 1;
-                    const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, b, (b == 3) ? 4 : 16);
-                    const Point pt = calib_.world_to_screen(tasks[i].run->stamps[tasks[i].stamp_idx].center);
-                    const bool in_v = rect_contains(sr, pt);
-                    const bool same_brush = (active_brush_size_ == b);
-                    // Tier 0: 视口内 + 当前笔刷；Tier 1: 视口内 + 需切笔刷；Tier 2: 视口外 + 当前笔刷；Tier 3: 视口外 + 需切笔刷
-                    const int tier = (in_v ? 0 : 2) + (same_brush ? 0 : 1);
-                    const double d = std::hypot(static_cast<double>(pt.x) - view_cx,
-                                                static_cast<double>(pt.y) - view_cy);
-                    if (tier < best_tier || (tier == best_tier && d < best_dist)) {
-                        best_tier = tier;
-                        best_dist = d;
-                        best_i = i;
-                    }
-                }
-                if (best_i >= tasks.size()) break;
-
-                auto& tk = tasks[best_i];
-                tk.done = true;
-                const auto& st = tk.run->stamps[tk.stamp_idx];
-                const int brush = (tk.run->brush_size == 3) ? 3 : 1;
-
-                if (active_brush_size_ != brush) {
-                    if (!switch_brush_size(brush, res)) {
-                        res.warnings.push_back("切换笔刷 " + std::to_string(brush) + " 格失败，跳过落点");
-                        record_stamp_state(st, "BLOCKED", journal, verified_keys, journal_dirty);
-                        res.blocked_cells += st.covered_cells.size();
-                        continue;
-                    }
-                }
-
-                if (!ensure_cell_in_safe_viewport(st.center, brush, res)) {
-                    record_stamp_state(st, "BLOCKED", journal, verified_keys, journal_dirty);
-                    res.blocked_cells += st.covered_cells.size();
-                    continue;
-                }
-
-                const Point pt = calib_.world_to_screen(st.center);
-                const bool built = execute_single_stamp(pt, brush, st.center, res);
-                if (built) {
-                    record_stamp_state(st, "VERIFIED", journal, verified_keys, journal_dirty);
-                    res.verified_cells += st.covered_cells.size();
-                    dirty_since_save += st.covered_cells.size();
-                } else {
-                    record_stamp_state(st, "BLOCKED", journal, verified_keys, journal_dirty);
-                    res.blocked_cells += st.covered_cells.size();
-                }
-
-                // 达到单批保存步长后点击游戏右侧软盘保存按钮并落盘流水（大拼豆多视口模式适当放宽中间保存周期以减少居中横幅停顿）
-                const std::size_t mid_save_stride =
-                    (max_cells_this_session > static_cast<std::size_t>(std::max(1, cfg_.batch_limit)))
-                        ? std::max<std::size_t>(static_cast<std::size_t>(std::max(1, cfg_.batch_limit)), 45u)
-                        : static_cast<std::size_t>(std::max(1, cfg_.batch_limit));
-                if (dirty_since_save >= mid_save_stride) {
-                    if (commit_in_game_save(res)) {
-                        dirty_since_save = 0u;
-                    }
-                    if (journal_dirty) {
-                        (void)save_live_execution_journal_atomic(journal_path, journal);
-                        journal_dirty = false;
-                    }
-                }
-            }
+        if (has_lower_elev && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
+            execute_elevation_passes(elev_plan, /*lowering_only=*/true, max_cells_this_session,
+                                     journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
         }
+        if (has_lower_roads && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
+            execute_road_runs_subset(plan, /*lowered_only=*/true, has_terrain_shaping, max_cells_this_session,
+                                     journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
+        }
+        if (has_raise_elev && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
+            execute_elevation_passes(elev_plan, /*lowering_only=*/false, max_cells_this_session,
+                                     journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
+        }
+        if (!water_plan.runs.empty() && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
+            execute_water_plan(water_plan, max_cells_this_session,
+                               journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
+        }
+        if (has_upper_roads && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
+            execute_road_runs_subset(plan, /*lowered_only=*/false, has_terrain_shaping, max_cells_this_session,
+                                     journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
+        }
+
+        std::vector<const RoadBuildRun*> pending_stamp_runs;
         for (const auto& run : plan.runs) {
             if (!run.stamp_id.empty()) {
                 pending_stamp_runs.push_back(&run);
             }
         }
-
         std::set<std::pair<int, int>> blocked_world_cells;
         for (const auto& entry : journal) {
             if (entry.blueprint_id == b0_.blueprint_id && entry.revision == b0_.revision &&
@@ -1032,14 +1054,20 @@ public:
                 blocked_world_cells.insert({entry.gx, entry.gz});
             }
         }
-        // 7.5 若包含有向白线印花（stamp_id 非空），切入「印花 -> 绿茵场」按 5 基础线型 + 旋转次数精准覆印（跳过底砖阻挡格）。
+        // 阶段 F：若包含有向白线印花（stamp_id 非空），确保位于「路面」顶栏后切入「印花 -> 绿茵场」覆印。
         if (!pending_stamp_runs.empty() && !ctx_.should_stop()) {
-            execute_white_line_stamp_runs(pending_stamp_runs, blocked_world_cells, res, dirty_since_save);
+            if (active_top_tab_ == PlanetTopTab::Road || switch_planet_top_tab(PlanetTopTab::Road, res)) {
+                execute_white_line_stamp_runs(pending_stamp_runs, blocked_world_cells, res, dirty_since_save);
+            }
         }
 
-        // 收尾：若有未保存落砖则点击右侧软盘保存按钮，并原子持久化 execution_journal.json
+        // 收尾：若曾切换至山体/河流页签，收尾前统一回到「路面」页签保持下次锚点复用语义一致，并保存与落盘流水
         if (dirty_since_save > 0u) {
             (void)commit_in_game_save(res);
+            dirty_since_save = 0u;
+        }
+        if (active_top_tab_ != PlanetTopTab::Road && !ctx_.should_stop()) {
+            (void)switch_planet_top_tab(PlanetTopTab::Road, res);
         }
         if (journal_dirty) {
             (void)save_live_execution_journal_atomic(journal_path, journal);
@@ -1048,13 +1076,17 @@ public:
 
         const fs::path anchor_cache_path = resolve_overrides() / "blueprints" / "live_viewport_anchor.json";
         if (res.stop_code.empty()) {
-            res.ok = (res.verified_cells > 0u || res.skipped_journal_cells == res.planned_cells);
+            const std::size_t applied_all = total_applied_cells();
+            res.ok = (applied_all > 0u || res.skipped_journal_cells >= res.planned_cells);
             res.stop_code = res.ok ? "live_batch_completed" : "live_batch_no_progress";
             res.message = res.ok
-                              ? ("移动端自动建设本批完成：已铺设核验 " + std::to_string(res.verified_cells) +
+                              ? ("移动端自动建设本批完成：地形 " + std::to_string(res.elevation_steps_applied) +
+                                 " 格步，河流 " + std::to_string(res.water_cells_applied) +
+                                 " 格，路面 " + std::to_string(res.verified_cells) +
+                                 " 格，白线 " + std::to_string(res.stamped_cells) +
                                  " 格，断点跳过 " + std::to_string(res.skipped_journal_cells) +
-                                 " 格，障碍/阻挡 " + std::to_string(res.blocked_cells) + " 格")
-                              : "未产生任何有效落砖（目标均被障碍阻挡或材质未解锁）";
+                                 " 格，阻挡 " + std::to_string(res.blocked_cells) + " 格")
+                              : "未产生任何有效施工落点（目标均被障碍阻挡或材质未解锁）";
             // 若本次经定点导航或已复用定点锚点完成铺装且仍停留在建设视口内，记录当前屏幕中心 (640, 270)
             // 对应的精确世界格，供紧随其后的同地一键换材重铺/断点续铺零抖动复用（目标移远或离场则自动失效重走 M 图寻路）。
             if (res.ok && (navigated_to_world || reused_viewport_anchor_) && calib_.calibrated) {
@@ -1401,6 +1433,12 @@ private:
         out_anchor_cell = arrived_wc;
         out_navigated = true;
         active_island_id_ = nav.island_id();
+        if (nav.grid().has_elevation()) {
+            const int elev_here = static_cast<int>(nav.grid().elevation_at(walk_goal.gx, walk_goal.gy));
+            if (elev_here >= 1 && elev_here <= 4) {
+                site_baseline_level_ = elev_here;
+            }
+        }
         res.navigated_to_target = true;
         res.arrived_world_cell = arrived_wc;
         res.arrival_error_tiles = err;
@@ -2296,14 +2334,71 @@ private:
         }
     }
 
-    // 零地面触控隐藏绿色预览光标：切至底部「移动物品 (343,659)」瞬间移除地面绿框（同时完整保留材质金框），
-    // 截清无遮挡裸砖帧后再切回「铺设道路 (79,659)」，从物理上彻底杜绝任何框外停泊杂砖或异色覆盖！
-    std::optional<Image> capture_without_road_cursor() {
+    bool is_in_terrain_mode(const ImageView& frame) const {
+        const std::string top_text = ocr_roi_concat(frame, ui_.top_terrain_label_roi);
+        return top_text.find("山体") != std::string::npos;
+    }
+
+    bool is_in_water_mode(const ImageView& frame) const {
+        const std::string top_text = ocr_roi_concat(frame, ui_.top_water_label_roi);
+        return top_text.find("河流") != std::string::npos;
+    }
+
+    enum class PlanetTopTab : std::uint8_t {
+        Road = 0,
+        Terrain = 1,
+        Water = 2,
+    };
+
+    bool switch_planet_top_tab(PlanetTopTab target, BlueprintLiveRunResult& res) {
+        if (active_top_tab_ == target) return true;
+        Point tab_pt = ui_.top_road_tab_btn;
+        if (target == PlanetTopTab::Terrain) tab_pt = ui_.top_terrain_tab_btn;
+        else if (target == PlanetTopTab::Water) tab_pt = ui_.top_water_tab_btn;
+
+        for (int attempt = 0; attempt < 2 && !ctx_.should_stop(); ++attempt) {
+            if (!tap_ref(tab_pt, 0.55)) return false;
+            res.zero_touch_guaranteed = false;
+            auto frame = capture_norm();
+            if (!frame) return false;
+            bool ok = false;
+            if (target == PlanetTopTab::Road) {
+                ok = is_in_road_mode(frame->view());
+            } else if (target == PlanetTopTab::Terrain) {
+                const std::string t = ocr_roi_concat(frame->view(), ui_.tool_label_roi);
+                ok = is_in_terrain_mode(frame->view()) ||
+                     t.find("改造地形") != std::string::npos || t.find("清除地形") != std::string::npos;
+            } else {
+                const std::string t = ocr_roi_concat(frame->view(), ui_.tool_label_roi);
+                ok = is_in_water_mode(frame->view()) ||
+                     t.find("改造地形") != std::string::npos || t.find("清除地形") != std::string::npos;
+            }
+            if (ok) {
+                active_top_tab_ = target;
+                active_brush_size_ = 0; // 切页签后重读笔刷滑块状态
+                if (target != PlanetTopTab::Road) {
+                    active_material_id_.clear();
+                } else {
+                    (void)ensure_pave_tool_ready(res);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::optional<Image> capture_without_active_cursor(Point restore_tool_btn) {
         if (ctx_.should_stop()) return std::nullopt;
         if (!tap_ref(ui_.tool_move_btn, 0.16)) return std::nullopt;
         auto clean = capture_norm();
-        (void)tap_ref(ui_.tool_pave_btn, 0.16);
+        (void)tap_ref(restore_tool_btn, 0.16);
         return clean;
+    }
+
+    // 零地面触控隐藏绿色预览光标：切至底部「移动物品 (343,659)」瞬间移除地面绿框（同时完整保留材质金框），
+    // 截清无遮挡裸砖帧后再切回「铺设道路 (79,659)」，从物理上彻底杜绝任何框外停泊杂砖或异色覆盖！
+    std::optional<Image> capture_without_road_cursor() {
+        return capture_without_active_cursor(ui_.tool_pave_btn);
     }
 
     void clear_road_preview_cursor() {
@@ -2315,15 +2410,18 @@ private:
     bool ensure_cell_in_safe_viewport(WorldCell cell,
                                       int brush_size,
                                       BlueprintLiveRunResult& res,
-                                      bool allow_ground_resnap = true) {
+                                      bool allow_ground_resnap = true,
+                                      int build_level = std::numeric_limits<int>::min()) {
+        const int eff_level =
+            (build_level == std::numeric_limits<int>::min()) ? calib_.reference_build_level : build_level;
         const Rect safe = calib_.safe_rect_for_brush(ui_.safe_viewport, brush_size, (brush_size == 3) ? 4 : 16);
-        if (rect_contains(safe, calib_.world_to_screen(cell))) {
+        if (rect_contains(safe, calib_.world_to_screen_at_level(cell, eff_level))) {
             return true;
         }
         // 首次真正需要移镜时才执行左摇杆双时长标定（此时中心区已铺出高对比度路砖作为稳定地标！）
         if (!calib_.pan_joystick_calibrated) {
             calibrate_pan_joystick(res, allow_ground_resnap);
-            if (rect_contains(safe, calib_.world_to_screen(cell))) {
+            if (rect_contains(safe, calib_.world_to_screen_at_level(cell, eff_level))) {
                 return true;
             }
         }
@@ -2333,7 +2431,7 @@ private:
         int consecutive_zero_motion = 0;
 
         for (int iter = 0; iter < 18 && !ctx_.should_stop(); ++iter) {
-            const Point cur_pt = calib_.world_to_screen(cell);
+            const Point cur_pt = calib_.world_to_screen_at_level(cell, eff_level);
             if (rect_contains(safe, cur_pt)) break;
 
             const double want_cam_dx = static_cast<double>(cur_pt.x) - target_cx;
@@ -2528,7 +2626,7 @@ private:
                 mosaic_.stamp(after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz);
             }
         }
-        return rect_contains(safe, calib_.world_to_screen(cell));
+        return rect_contains(safe, calib_.world_to_screen_at_level(cell, eff_level));
     }
 
     static bool is_likely_bare_snow_patch(const ImageView& frame, const Rect& roi) noexcept {
@@ -2563,7 +2661,13 @@ private:
         return mumu_snow || synth_snow;
     }
 
-    bool execute_single_stamp(Point pt, int brush_size, WorldCell target_cell, BlueprintLiveRunResult& res) {
+    bool execute_single_stamp(Point pt,
+                              int brush_size,
+                              WorldCell target_cell,
+                              BlueprintLiveRunResult& res,
+                              int build_level = std::numeric_limits<int>::min()) {
+        const int eff_level =
+            (build_level == std::numeric_limits<int>::min()) ? calib_.reference_build_level : build_level;
         auto before = capture_norm();
         if (!before) return false;
         const bool save_was_lit = is_right_action_button_lit(before->view(), ui_.save_btn, ui_.right_btn_radius);
@@ -2593,11 +2697,10 @@ private:
         if (probe.blocked) {
             return false;
         }
-        // 零额外地面触控亚像素格相闭环（与印花模式同源）：在 1x1 笔刷探测到目标格自身绿框时顺手消除 <=0.30 格相位残差，
-        // 彻底替代移镜后随机点击屏幕中心 (620,270) 的地面回锚，绝不再误覆盖异色心形砖！
+        // 零额外地面触控亚像素格相闭环（结合 3D 高差视差逆变换）：在 1x1 笔刷探测到目标格自身绿框时消除 <=0.30 格相位残差
         if (brush_size == 1 && probe.found) {
             if (calib_.has_homography) {
-                if (const auto obs_rel = calib_.screen_to_world_rel(probe.center.x, probe.center.y);
+                if (const auto obs_rel = calib_.screen_to_world_rel_at_level(probe.center.x, probe.center.y, eff_level);
                     obs_rel.has_value()) {
                     const double exp_rel_gx = static_cast<double>(target_cell.gx) - calib_.cam_anchor_gx;
                     const double exp_rel_gz = static_cast<double>(target_cell.gz) - calib_.cam_anchor_gz;
@@ -2679,6 +2782,522 @@ private:
         return false;
     }
 
+    // Tab #3「山体」与 Tab #4「河流」单次单击实机落笔执行器：
+    // MuMu 实机已证实山体 +/- 与河流 +/- 均为「单击即生效」（绝不可盲目双击，否则一次升降两层！），
+    // 点击瞄准 from_level 视差位置，落笔后按 to_level 视差位置探测绿框并零地面触控切换「移动物品」验明实变。
+    bool execute_single_terrain_or_water_tap(Point tap_pt,
+                                             int brush_size,
+                                             WorldCell target_cell,
+                                             int to_level,
+                                             Point active_tool_btn,
+                                             BlueprintLiveRunResult& res) {
+        auto before = capture_norm();
+        if (!before) return false;
+        const bool save_was_lit = is_right_action_button_lit(before->view(), ui_.save_btn, ui_.right_btn_radius);
+
+        if (!tap_ref(tap_pt, 0.32)) return false;
+        res.zero_touch_guaranteed = false;
+        auto probe_frame = capture_norm();
+        if (!probe_frame) return false;
+
+        const Point post_expected_pt = calib_.world_to_screen_at_level(target_cell, to_level);
+        const PreviewProbeResult probe = probe_road_preview_box(
+            probe_frame->view(), post_expected_pt,
+            static_cast<int>(std::lround(calib_.cell_w_px * (brush_size == 3 ? 2.0 : 1.15))),
+            static_cast<int>(std::lround(calib_.cell_h_px * (brush_size == 3 ? 2.0 : 1.15))));
+        if (probe.blocked) {
+            return false;
+        }
+
+        if (brush_size == 1 && probe.found) {
+            if (calib_.has_homography) {
+                if (const auto obs_rel = calib_.screen_to_world_rel_at_level(probe.center.x, probe.center.y, to_level);
+                    obs_rel.has_value()) {
+                    const double exp_rel_gx = static_cast<double>(target_cell.gx) - calib_.cam_anchor_gx;
+                    const double exp_rel_gz = static_cast<double>(target_cell.gz) - calib_.cam_anchor_gz;
+                    const double err_gx = obs_rel->first - exp_rel_gx;
+                    const double err_gz = obs_rel->second - exp_rel_gz;
+                    if (std::abs(err_gx) <= 0.30 && std::abs(err_gz) <= 0.30) {
+                        calib_.cam_anchor_gx -= err_gx;
+                        calib_.cam_anchor_gz -= err_gz;
+                        const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
+                        calib_.anchor_px_x = static_cast<double>(a_pt.x);
+                        calib_.anchor_px_y = static_cast<double>(a_pt.y);
+                        ++res.grid_phase_resnaps;
+                    }
+                }
+            }
+        }
+
+        auto after = capture_without_active_cursor(active_tool_btn);
+        if (!after) return false;
+        const int half_w = std::max(14, static_cast<int>(std::lround(calib_.cell_w_px * 0.45 * brush_size)));
+        const int half_h = std::max(12, static_cast<int>(std::lround(calib_.cell_h_px * 0.45 * brush_size)));
+        const Rect footprint{post_expected_pt.x - half_w, post_expected_pt.y - half_h, half_w * 2, half_h * 2};
+        const double mad = compute_patch_mad(before->view(), after->view(), footprint);
+        const bool save_now_lit = is_right_action_button_lit(after->view(), ui_.save_btn, ui_.right_btn_radius);
+        const bool undo_now_lit = is_right_action_button_lit(after->view(), ui_.undo_btn, ui_.right_btn_radius);
+        const bool changed = (mad >= 1.8) || (!save_was_lit && (save_now_lit || undo_now_lit)) || probe.found;
+        if (changed && mosaic_.ready()) {
+            const double stamp_half = (brush_size == 3) ? 1.85 : 0.85;
+            mosaic_.stamp(warp_frame_to_ortho(after->view(), calib_),
+                          calib_.cam_anchor_gx, calib_.cam_anchor_gz, target_cell, stamp_half);
+        }
+        return changed;
+    }
+
+    void record_cells_state(const std::vector<WorldCell>& cells,
+                            const std::string& target_id,
+                            const std::string& material_tag,
+                            std::string_view state,
+                            std::vector<LiveJournalEntry>& journal,
+                            std::set<JournalKey>& verified_keys,
+                            bool& journal_dirty) {
+        const std::int64_t ts = now_epoch_ms();
+        for (const auto& wc : cells) {
+            LiveJournalEntry entry{};
+            entry.blueprint_id = b0_.blueprint_id;
+            entry.revision = b0_.revision;
+            entry.target_id = target_id;
+            entry.gx = wc.gx;
+            entry.gz = wc.gz;
+            entry.state = std::string(state);
+            entry.material_id = material_tag;
+            entry.updated_at_ms = ts;
+            const JournalKey key = make_journal_key(entry);
+            bool replaced = false;
+            for (auto& existing : journal) {
+                if (make_journal_key(existing) == key) {
+                    existing = entry;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) journal.push_back(std::move(entry));
+            if (state == "VERIFIED") verified_keys.insert(key);
+            journal_dirty = true;
+        }
+    }
+
+    bool cells_already_verified(const std::vector<WorldCell>& cells,
+                                const std::string& target_id,
+                                const std::set<JournalKey>& verified_keys) const {
+        if (cells.empty()) return false;
+        for (const auto& wc : cells) {
+            if (verified_keys.count(JournalKey{b0_.blueprint_id, b0_.revision, target_id, wc.gx, wc.gz}) == 0u) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void execute_elevation_passes(const ElevationBuildPlan& elev_plan,
+                                  bool lowering_only,
+                                  std::size_t max_cells_this_session,
+                                  std::vector<LiveJournalEntry>& journal,
+                                  std::set<JournalKey>& verified_keys,
+                                  bool& journal_dirty,
+                                  const fs::path& journal_path,
+                                  std::size_t& dirty_since_save,
+                                  BlueprintLiveRunResult& res) {
+        if (!switch_planet_top_tab(PlanetTopTab::Terrain, res)) {
+            res.warnings.push_back("未能切入顶栏「山体」页签，跳过该段地形升降");
+            return;
+        }
+        const Point active_tool_btn = lowering_only ? ui_.tool_clear_btn : ui_.tool_pave_btn;
+        (void)tap_ref(active_tool_btn, 0.30);
+
+        const double view_cx = static_cast<double>(ui_.safe_viewport.x) + ui_.safe_viewport.w * 0.5;
+        const double view_cy = static_cast<double>(ui_.safe_viewport.y) + ui_.safe_viewport.h * 0.5;
+        const std::size_t mid_save_stride =
+            (max_cells_this_session > static_cast<std::size_t>(std::max(1, cfg_.batch_limit)))
+                ? std::max<std::size_t>(static_cast<std::size_t>(std::max(1, cfg_.batch_limit)), 45u)
+                : static_cast<std::size_t>(std::max(1, cfg_.batch_limit));
+
+        for (const auto& pass : elev_plan.passes) {
+            if (lowering_only ? (pass.step_delta >= 0) : (pass.step_delta <= 0)) continue;
+            if (ctx_.should_stop()) break;
+
+            ctx_.emit_log("【蓝图实机建设】开始「山体」" + std::string(lowering_only ? "下挖(-)" : "抬升(+)") +
+                          " 趟次 #" + std::to_string(pass.pass_index) + " (" +
+                          std::to_string(pass.from_level) + "层->" + std::to_string(pass.to_level) + "层，共 " +
+                          std::to_string(pass.cell_count()) + " 格)…");
+
+            struct PendingElevTask {
+                const TerrainBrushStamp* st = nullptr;
+                std::string jtid;
+                bool done = false;
+            };
+            std::vector<PendingElevTask> tasks;
+            tasks.reserve(pass.stamps.size());
+            for (const auto& st : pass.stamps) {
+                const std::string base_tid = st.source_target_ids.empty() ? "elev" : st.source_target_ids.front();
+                const std::string jtid = "elev_p" + std::to_string(pass.pass_index) + ":" + base_tid;
+                if (cells_already_verified(st.covered_cells, jtid, verified_keys)) {
+                    res.skipped_journal_cells += st.covered_cells.size();
+                    continue;
+                }
+                tasks.push_back(PendingElevTask{&st, jtid, false});
+            }
+
+            while (!ctx_.should_stop() &&
+                   (res.elevation_steps_applied + res.water_cells_applied + res.verified_cells) < max_cells_this_session) {
+                std::size_t best_i = tasks.size();
+                int best_tier = 99;
+                double best_dist = 1e18;
+                for (std::size_t i = 0; i < tasks.size(); ++i) {
+                    if (tasks[i].done) continue;
+                    const int b = (tasks[i].st->brush_size == 3) ? 3 : 1;
+                    const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, b, (b == 3) ? 4 : 16);
+                    const Point pt = calib_.world_to_screen_at_level(tasks[i].st->center, pass.from_level);
+                    const bool in_v = rect_contains(sr, pt);
+                    const bool same_brush = (active_brush_size_ == b);
+                    const int tier = (in_v ? 0 : 2) + (same_brush ? 0 : 1);
+                    const double d = std::hypot(static_cast<double>(pt.x) - view_cx,
+                                                static_cast<double>(pt.y) - view_cy);
+                    if (tier < best_tier || (tier == best_tier && d < best_dist)) {
+                        best_tier = tier;
+                        best_dist = d;
+                        best_i = i;
+                    }
+                }
+                if (best_i >= tasks.size()) break;
+
+                auto& tk = tasks[best_i];
+                tk.done = true;
+                const auto& st = *tk.st;
+                const int brush = (st.brush_size == 3) ? 3 : 1;
+                if (active_brush_size_ != brush) {
+                    if (!switch_brush_size(brush, res)) {
+                        record_cells_state(st.covered_cells, tk.jtid, "terrain", "BLOCKED", journal, verified_keys, journal_dirty);
+                        res.blocked_cells += st.covered_cells.size();
+                        continue;
+                    }
+                }
+                if (!ensure_cell_in_safe_viewport(st.center, brush, res, /*allow_ground_resnap=*/false, pass.from_level)) {
+                    record_cells_state(st.covered_cells, tk.jtid, "terrain", "BLOCKED", journal, verified_keys, journal_dirty);
+                    res.blocked_cells += st.covered_cells.size();
+                    continue;
+                }
+                const Point pt = calib_.world_to_screen_at_level(st.center, pass.from_level);
+                if (execute_single_terrain_or_water_tap(pt, brush, st.center, pass.to_level, active_tool_btn, res)) {
+                    record_cells_state(st.covered_cells, tk.jtid, "terrain", "VERIFIED", journal, verified_keys, journal_dirty);
+                    res.elevation_steps_applied += st.covered_cells.size();
+                    dirty_since_save += st.covered_cells.size();
+                } else {
+                    record_cells_state(st.covered_cells, tk.jtid, "terrain", "BLOCKED", journal, verified_keys, journal_dirty);
+                    res.blocked_cells += st.covered_cells.size();
+                }
+
+                if (dirty_since_save >= mid_save_stride) {
+                    if (commit_in_game_save(res)) dirty_since_save = 0u;
+                    if (journal_dirty) {
+                        (void)save_live_execution_journal_atomic(journal_path, journal);
+                        journal_dirty = false;
+                    }
+                }
+            }
+        }
+        if (dirty_since_save > 0u) {
+            if (commit_in_game_save(res)) dirty_since_save = 0u;
+        }
+        if (journal_dirty) {
+            (void)save_live_execution_journal_atomic(journal_path, journal);
+            journal_dirty = false;
+        }
+    }
+
+    void execute_water_plan(const WaterBuildPlan& water_plan,
+                            std::size_t max_cells_this_session,
+                            std::vector<LiveJournalEntry>& journal,
+                            std::set<JournalKey>& verified_keys,
+                            bool& journal_dirty,
+                            const fs::path& journal_path,
+                            std::size_t& dirty_since_save,
+                            BlueprintLiveRunResult& res) {
+        if (!switch_planet_top_tab(PlanetTopTab::Water, res)) {
+            res.warnings.push_back("未能切入顶栏「河流」页签，跳过水域施工");
+            return;
+        }
+        ctx_.emit_log("【蓝图实机建设】开始「河流」挖填施工：挖河 " +
+                      std::to_string(water_plan.dig_cell_count) + " 格｜填平 " +
+                      std::to_string(water_plan.fill_cell_count) + " 格…");
+
+        const double view_cx = static_cast<double>(ui_.safe_viewport.x) + ui_.safe_viewport.w * 0.5;
+        const double view_cy = static_cast<double>(ui_.safe_viewport.y) + ui_.safe_viewport.h * 0.5;
+        const std::size_t mid_save_stride =
+            (max_cells_this_session > static_cast<std::size_t>(std::max(1, cfg_.batch_limit)))
+                ? std::max<std::size_t>(static_cast<std::size_t>(std::max(1, cfg_.batch_limit)), 45u)
+                : static_cast<std::size_t>(std::max(1, cfg_.batch_limit));
+
+        for (const bool want_dig : {false, true}) {
+            struct PendingWaterTask {
+                const WaterBrushStamp* st = nullptr;
+                std::string jtid;
+                bool done = false;
+            };
+            std::vector<PendingWaterTask> tasks;
+            for (const auto& run : water_plan.runs) {
+                if (run.water_present != want_dig) continue;
+                for (const auto& st : run.stamps) {
+                    const std::string base_tid = st.source_target_ids.empty() ? "water" : st.source_target_ids.front();
+                    const std::string jtid = std::string(want_dig ? "water_dig:" : "water_fill:") + base_tid;
+                    if (cells_already_verified(st.covered_cells, jtid, verified_keys)) {
+                        res.skipped_journal_cells += st.covered_cells.size();
+                        continue;
+                    }
+                    tasks.push_back(PendingWaterTask{&st, jtid, false});
+                }
+            }
+            if (tasks.empty() || ctx_.should_stop()) continue;
+
+            const Point active_tool_btn = want_dig ? ui_.tool_pave_btn : ui_.tool_clear_btn;
+            (void)tap_ref(active_tool_btn, 0.30);
+
+            while (!ctx_.should_stop() &&
+                   (res.elevation_steps_applied + res.water_cells_applied + res.verified_cells) < max_cells_this_session) {
+                std::size_t best_i = tasks.size();
+                int best_tier = 99;
+                double best_dist = 1e18;
+                for (std::size_t i = 0; i < tasks.size(); ++i) {
+                    if (tasks[i].done) continue;
+                    const int b = (tasks[i].st->brush_size == 3) ? 3 : 1;
+                    const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, b, (b == 3) ? 4 : 16);
+                    const Point pt = calib_.world_to_screen_at_level(tasks[i].st->center, tasks[i].st->build_level);
+                    const bool in_v = rect_contains(sr, pt);
+                    const bool same_brush = (active_brush_size_ == b);
+                    const int tier = (in_v ? 0 : 2) + (same_brush ? 0 : 1);
+                    const double d = std::hypot(static_cast<double>(pt.x) - view_cx,
+                                                static_cast<double>(pt.y) - view_cy);
+                    if (tier < best_tier || (tier == best_tier && d < best_dist)) {
+                        best_tier = tier;
+                        best_dist = d;
+                        best_i = i;
+                    }
+                }
+                if (best_i >= tasks.size()) break;
+
+                auto& tk = tasks[best_i];
+                tk.done = true;
+                const auto& st = *tk.st;
+                const int brush = (st.brush_size == 3) ? 3 : 1;
+                if (active_brush_size_ != brush) {
+                    if (!switch_brush_size(brush, res)) {
+                        record_cells_state(st.covered_cells, tk.jtid, "water", "BLOCKED", journal, verified_keys, journal_dirty);
+                        res.blocked_cells += st.covered_cells.size();
+                        continue;
+                    }
+                }
+                if (!ensure_cell_in_safe_viewport(st.center, brush, res, /*allow_ground_resnap=*/false, st.build_level)) {
+                    record_cells_state(st.covered_cells, tk.jtid, "water", "BLOCKED", journal, verified_keys, journal_dirty);
+                    res.blocked_cells += st.covered_cells.size();
+                    continue;
+                }
+                const Point pt = calib_.world_to_screen_at_level(st.center, st.build_level);
+                if (execute_single_terrain_or_water_tap(pt, brush, st.center, st.build_level, active_tool_btn, res)) {
+                    record_cells_state(st.covered_cells, tk.jtid, "water", "VERIFIED", journal, verified_keys, journal_dirty);
+                    res.water_cells_applied += st.covered_cells.size();
+                    dirty_since_save += st.covered_cells.size();
+                } else {
+                    record_cells_state(st.covered_cells, tk.jtid, "water", "BLOCKED", journal, verified_keys, journal_dirty);
+                    res.blocked_cells += st.covered_cells.size();
+                }
+
+                if (dirty_since_save >= mid_save_stride) {
+                    if (commit_in_game_save(res)) dirty_since_save = 0u;
+                    if (journal_dirty) {
+                        (void)save_live_execution_journal_atomic(journal_path, journal);
+                        journal_dirty = false;
+                    }
+                }
+            }
+        }
+        if (dirty_since_save > 0u) {
+            if (commit_in_game_save(res)) dirty_since_save = 0u;
+        }
+        if (journal_dirty) {
+            (void)save_live_execution_journal_atomic(journal_path, journal);
+            journal_dirty = false;
+        }
+    }
+
+    void execute_road_runs_subset(const RoadBuildPlan& plan,
+                                  bool lowered_only,
+                                  bool has_terrain_shaping,
+                                  std::size_t max_cells_this_session,
+                                  std::vector<LiveJournalEntry>& journal,
+                                  std::set<JournalKey>& verified_keys,
+                                  bool& journal_dirty,
+                                  const fs::path& journal_path,
+                                  std::size_t& dirty_since_save,
+                                  BlueprintLiveRunResult& res) {
+        if (!switch_planet_top_tab(PlanetTopTab::Road, res)) {
+            res.warnings.push_back("未能切回顶栏「路面」页签，跳过该段路面铺装");
+            return;
+        }
+
+        struct PendingStampTask {
+            const RoadBuildRun* run = nullptr;
+            std::size_t stamp_idx = 0u;
+            bool done = false;
+        };
+        std::map<std::string, std::vector<PendingStampTask>> tasks_by_mat;
+        std::vector<std::string> mat_order;
+        std::map<std::string, std::size_t> in_view_cells;
+        const Rect init_safe_1 = calib_.safe_rect_for_brush(ui_.safe_viewport, 1, 16);
+        const Rect init_safe_3 = calib_.safe_rect_for_brush(ui_.safe_viewport, 3, 4);
+        for (const auto& r_item : plan.runs) {
+            const bool is_lower = has_terrain_shaping && (r_item.build_level < calib_.reference_build_level);
+            if (lowered_only != is_lower) continue;
+            if (tasks_by_mat.find(r_item.material_id) == tasks_by_mat.end()) {
+                mat_order.push_back(r_item.material_id);
+            }
+            const Rect& sr = (r_item.brush_size == 3) ? init_safe_3 : init_safe_1;
+            for (std::size_t si = 0; si < r_item.stamps.size(); ++si) {
+                tasks_by_mat[r_item.material_id].push_back(PendingStampTask{&r_item, si, false});
+                if (rect_contains(sr, calib_.world_to_screen_at_level(r_item.stamps[si].center, r_item.build_level))) {
+                    in_view_cells[r_item.material_id] += r_item.stamps[si].covered_cells.size();
+                }
+            }
+        }
+        if (mat_order.empty()) return;
+        std::stable_sort(mat_order.begin(), mat_order.end(), [&](const std::string& a, const std::string& b) {
+            return in_view_cells[a] > in_view_cells[b];
+        });
+
+        auto stamp_already_verified = [&](const RoadBrushStamp& st) {
+            const std::string tid = st.source_target_ids.empty() ? "road" : st.source_target_ids.front();
+            for (const auto& wc : st.covered_cells) {
+                if (verified_keys.count(JournalKey{b0_.blueprint_id, b0_.revision, tid, wc.gx, wc.gz}) == 0u) {
+                    return false;
+                }
+            }
+            return !st.covered_cells.empty();
+        };
+
+        const double view_cx = static_cast<double>(ui_.safe_viewport.x) + ui_.safe_viewport.w * 0.5;
+        const double view_cy = static_cast<double>(ui_.safe_viewport.y) + ui_.safe_viewport.h * 0.5;
+        const std::size_t mid_save_stride =
+            (max_cells_this_session > static_cast<std::size_t>(std::max(1, cfg_.batch_limit)))
+                ? std::max<std::size_t>(static_cast<std::size_t>(std::max(1, cfg_.batch_limit)), 45u)
+                : static_cast<std::size_t>(std::max(1, cfg_.batch_limit));
+
+        for (const std::string& mat_id : mat_order) {
+            if (ctx_.should_stop()) {
+                res.stop_code = "stopped";
+                res.message = "收到停止指令，已保存当前已完成批次";
+                break;
+            }
+            if ((res.elevation_steps_applied + res.water_cells_applied + res.verified_cells) >= max_cells_this_session) {
+                res.warnings.push_back("已达到本批核验上限（" + std::to_string(max_cells_this_session) + " 格），暂停待下一轮核验");
+                break;
+            }
+
+            auto& tasks = tasks_by_mat[mat_id];
+            std::size_t mat_pending_cells = 0u;
+            for (auto& tk : tasks) {
+                const auto& st = tk.run->stamps[tk.stamp_idx];
+                if (stamp_already_verified(st)) {
+                    res.skipped_journal_cells += st.covered_cells.size();
+                    tk.done = true;
+                } else {
+                    mat_pending_cells += st.covered_cells.size();
+                }
+            }
+            if (mat_pending_cells == 0u) continue;
+
+            const auto slot_it = slot_cache_.find(mat_id);
+            if (slot_it == slot_cache_.end()) {
+                res.missing_material_cells += mat_pending_cells;
+                if (std::find(res.missing_materials.begin(), res.missing_materials.end(), mat_id) ==
+                    res.missing_materials.end()) {
+                    res.missing_materials.push_back(mat_id);
+                }
+                continue;
+            }
+
+            if (active_material_id_ != mat_id) {
+                if (!select_material(slot_it->second, res)) {
+                    res.warnings.push_back("切换材质失败，跳过该材质: " + mat_id);
+                    res.blocked_cells += mat_pending_cells;
+                    continue;
+                }
+            }
+
+            while (!ctx_.should_stop() &&
+                   (res.elevation_steps_applied + res.water_cells_applied + res.verified_cells) < max_cells_this_session) {
+                std::size_t best_i = tasks.size();
+                int best_tier = 99;
+                double best_dist = 1e18;
+                for (std::size_t i = 0; i < tasks.size(); ++i) {
+                    if (tasks[i].done) continue;
+                    const int b = (tasks[i].run->brush_size == 3) ? 3 : 1;
+                    const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, b, (b == 3) ? 4 : 16);
+                    const Point pt = calib_.world_to_screen_at_level(
+                        tasks[i].run->stamps[tasks[i].stamp_idx].center, tasks[i].run->build_level);
+                    const bool in_v = rect_contains(sr, pt);
+                    const bool same_brush = (active_brush_size_ == b);
+                    const int tier = (in_v ? 0 : 2) + (same_brush ? 0 : 1);
+                    const double d = std::hypot(static_cast<double>(pt.x) - view_cx,
+                                                static_cast<double>(pt.y) - view_cy);
+                    if (tier < best_tier || (tier == best_tier && d < best_dist)) {
+                        best_tier = tier;
+                        best_dist = d;
+                        best_i = i;
+                    }
+                }
+                if (best_i >= tasks.size()) break;
+
+                auto& tk = tasks[best_i];
+                tk.done = true;
+                const auto& st = tk.run->stamps[tk.stamp_idx];
+                const int brush = (tk.run->brush_size == 3) ? 3 : 1;
+                const int lvl = tk.run->build_level;
+
+                if (active_brush_size_ != brush) {
+                    if (!switch_brush_size(brush, res)) {
+                        res.warnings.push_back("切换笔刷 " + std::to_string(brush) + " 格失败，跳过落点");
+                        record_stamp_state(st, "BLOCKED", journal, verified_keys, journal_dirty);
+                        res.blocked_cells += st.covered_cells.size();
+                        continue;
+                    }
+                }
+
+                if (!ensure_cell_in_safe_viewport(st.center, brush, res, /*allow_ground_resnap=*/true, lvl)) {
+                    record_stamp_state(st, "BLOCKED", journal, verified_keys, journal_dirty);
+                    res.blocked_cells += st.covered_cells.size();
+                    continue;
+                }
+
+                const Point pt = calib_.world_to_screen_at_level(st.center, lvl);
+                const bool built = execute_single_stamp(pt, brush, st.center, res, lvl);
+                if (built) {
+                    record_stamp_state(st, "VERIFIED", journal, verified_keys, journal_dirty);
+                    res.verified_cells += st.covered_cells.size();
+                    dirty_since_save += st.covered_cells.size();
+                } else {
+                    record_stamp_state(st, "BLOCKED", journal, verified_keys, journal_dirty);
+                    res.blocked_cells += st.covered_cells.size();
+                }
+
+                if (dirty_since_save >= mid_save_stride) {
+                    if (commit_in_game_save(res)) dirty_since_save = 0u;
+                    if (journal_dirty) {
+                        (void)save_live_execution_journal_atomic(journal_path, journal);
+                        journal_dirty = false;
+                    }
+                }
+            }
+        }
+        if (lowered_only && dirty_since_save > 0u) {
+            if (commit_in_game_save(res)) dirty_since_save = 0u;
+        }
+        if (lowered_only && journal_dirty) {
+            (void)save_live_execution_journal_atomic(journal_path, journal);
+            journal_dirty = false;
+        }
+    }
+
     // 「印花 -> 绿茵场」实机已证实为单击即刻落印（并在落印格同步显示绿框），绝不可二次点击或点击任何空地停泊点！
     // 按视口内优先 + 最近邻调度执行全部白线格（将印花阶段移镜次数压至最低），并顺手借落印绿框实现零额外触控亚像素格相闭环。
     void execute_white_line_stamp_runs(const std::vector<const RoadBuildRun*>& stamp_runs,
@@ -2688,6 +3307,7 @@ private:
         if (stamp_runs.empty() || ctx_.should_stop()) return;
         struct PendingWhiteStamp {
             WorldCell center{};
+            int build_level = 2;
             WhiteLineStampSlotMapping mapping{};
             bool done = false;
         };
@@ -2702,7 +3322,7 @@ private:
                 if (blocked_world_cells.count({st.center.gx, st.center.gz}) > 0u) {
                     continue; // 底砖阻挡未铺的格绝不悬空印白线！
                 }
-                items.push_back(PendingWhiteStamp{st.center, *mapping, false});
+                items.push_back(PendingWhiteStamp{st.center, run->build_level, *mapping, false});
             }
         }
         if (items.empty()) return;
@@ -2735,7 +3355,7 @@ private:
             double best_dist = 1e18;
             for (std::size_t i = 0; i < items.size(); ++i) {
                 if (items[i].done) continue;
-                const Point pt = calib_.world_to_screen(items[i].center);
+                const Point pt = calib_.world_to_screen_at_level(items[i].center, items[i].build_level);
                 const bool in_v = rect_contains(safe, pt);
                 const bool same_sr = (items[i].mapping.slot_index == active_slot &&
                                       items[i].mapping.rotations == active_rot);
@@ -2771,8 +3391,8 @@ private:
             active_rot = item.mapping.rotations;
 
             // 印花模式下禁止地面回锚点击（allow_ground_resnap=false），防止在空地误印白线！
-            if (!ensure_cell_in_safe_viewport(item.center, 1, res, /*allow_ground_resnap=*/false)) continue;
-            const Point pt = calib_.world_to_screen(item.center);
+            if (!ensure_cell_in_safe_viewport(item.center, 1, res, /*allow_ground_resnap=*/false, item.build_level)) continue;
+            const Point pt = calib_.world_to_screen_at_level(item.center, item.build_level);
             if (!tap_ref(pt, 0.28)) break;
             res.zero_touch_guaranteed = false;
 
@@ -2798,7 +3418,7 @@ private:
             }
             if (box.found && !box.blocked) {
                 if (calib_.has_homography) {
-                    if (const auto obs_rel = calib_.screen_to_world_rel(box.center.x, box.center.y);
+                    if (const auto obs_rel = calib_.screen_to_world_rel_at_level(box.center.x, box.center.y, item.build_level);
                         obs_rel.has_value()) {
                         const double exp_rel_gx = static_cast<double>(item.center.gx) - calib_.cam_anchor_gx;
                         const double exp_rel_gz = static_cast<double>(item.center.gz) - calib_.cam_anchor_gz;
@@ -2894,6 +3514,8 @@ private:
     std::map<std::string, DiscoveredMaterialSlot> slot_cache_;
     RoadViewportCalibration calib_{};
     std::string active_material_id_;
+    PlanetTopTab active_top_tab_ = PlanetTopTab::Road;
+    int site_baseline_level_ = 2;
     int active_brush_size_ = 0;
     int current_material_page_ = 0;
     bool reused_viewport_anchor_ = false;
@@ -3063,6 +3685,18 @@ Point RoadViewportCalibration::world_to_screen(WorldCell cell) const noexcept {
     };
 }
 
+Point RoadViewportCalibration::world_to_screen_at_level(WorldCell cell, int build_level) const noexcept {
+    const Point base = world_to_screen(cell);
+    const int dl = build_level - reference_build_level;
+    if (dl == 0) {
+        return base;
+    }
+    const double scale_x = std::clamp(1.0 + static_cast<double>(dl) * elevation_parallax_x_scale_per_level, 0.75, 1.30);
+    const double sx = 640.0 + (static_cast<double>(base.x) - 640.0) * scale_x;
+    const double sy = static_cast<double>(base.y) + static_cast<double>(dl) * elevation_parallax_y_px_per_level;
+    return Point{static_cast<int>(std::lround(sx)), static_cast<int>(std::lround(sy))};
+}
+
 std::optional<std::pair<double, double>> RoadViewportCalibration::screen_to_world_rel(
     double sx, double sy) const noexcept {
     if (!has_homography) {
@@ -3075,6 +3709,18 @@ std::optional<std::pair<double, double>> RoadViewportCalibration::screen_to_worl
     const double rz = (inv_homography[3] * sx + inv_homography[4] * sy + inv_homography[5]) / denom;
     if (!std::isfinite(rx) || !std::isfinite(rz)) return std::nullopt;
     return std::make_pair(rx, rz);
+}
+
+std::optional<std::pair<double, double>> RoadViewportCalibration::screen_to_world_rel_at_level(
+    double sx, double sy, int build_level) const noexcept {
+    const int dl = build_level - reference_build_level;
+    if (dl == 0) {
+        return screen_to_world_rel(sx, sy);
+    }
+    const double scale_x = std::clamp(1.0 + static_cast<double>(dl) * elevation_parallax_x_scale_per_level, 0.75, 1.30);
+    const double base_sx = 640.0 + (sx - 640.0) / scale_x;
+    const double base_sy = sy - static_cast<double>(dl) * elevation_parallax_y_px_per_level;
+    return screen_to_world_rel(base_sx, base_sy);
 }
 
 Rect RoadViewportCalibration::safe_rect_for_brush(const Rect& viewport,
@@ -3677,7 +4323,9 @@ std::string format_blueprint_live_summary_cn(const BlueprintLiveRunResult& r) {
     }
     return "星球蓝图实机自动建设[" + r.stop_code + "]：" + r.message +
            "（计划 " + std::to_string(r.planned_cells) + " 格 / " + std::to_string(r.planned_runs) +
-           " 段，已铺 " + std::to_string(r.verified_cells) +
+           " 段，山体 " + std::to_string(r.elevation_steps_applied) +
+           "，河流 " + std::to_string(r.water_cells_applied) +
+           "，已铺 " + std::to_string(r.verified_cells) +
            "，白线印花 " + std::to_string(r.stamped_cells) +
            "，断点跳过 " + std::to_string(r.skipped_journal_cells) +
            "，阻挡 " + std::to_string(r.blocked_cells) +

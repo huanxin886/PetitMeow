@@ -140,6 +140,13 @@ public:
     int stamp_rot = 0;
     int stamp_wrong_brush_count = 0;
     int left_joystick_hijack_clicks = 0;
+    // Tab #3 山体 / Tab #4 河流 3D 多层仿真（active_top_tab: 0=路面, 1=山体, 2=河流；tool_positive: true='+' / false='-'）
+    int active_top_tab = 0;
+    bool tool_positive = true;
+    bool simulate_elevation_parallax = false;
+    int baseline_level = 2;
+    std::map<std::pair<int, int>, int> elevation_cells;
+    std::set<std::pair<int, int>> water_cells;
     std::map<std::pair<int, int>, std::pair<int, int>> stamped_cells;
     std::vector<std::string> slot_names = {"原始沙土路", "复古街区路", "城市柏油路"};
     std::set<std::pair<int, int>> blocked_screen_cells;
@@ -156,7 +163,43 @@ public:
         }
     }
 
+    int cell_level_at(std::pair<int, int> cr) const {
+        const auto it = elevation_cells.find(cr);
+        return (it != elevation_cells.end()) ? it->second : baseline_level;
+    }
+
+    petit::Point cell_center_px_at_level(std::pair<int, int> cr, int lvl) const {
+        const double bx = 590.0 + static_cast<double>(cam_shift_x + cr.first * 76);
+        const double by = 270.0 + static_cast<double>(cam_shift_y + cr.second * 60);
+        if (!simulate_elevation_parallax || lvl == baseline_level) {
+            return {static_cast<int>(std::lround(bx)), static_cast<int>(std::lround(by))};
+        }
+        const int dl = lvl - baseline_level;
+        const double sx = 640.0 + (bx - 640.0) * (1.0 + dl * ui.elevation_parallax_x_scale_per_level);
+        const double sy = by + dl * ui.elevation_parallax_y_px_per_level;
+        return {static_cast<int>(std::lround(sx)), static_cast<int>(std::lround(sy))};
+    }
+
     std::pair<int, int> snap_grid(petit::Point pt) const {
+        if (simulate_elevation_parallax) {
+            // 按实机 3D 拾取逻辑：在邻域内寻找视差投影中心最接近点击点的真实高程格
+            std::pair<int, int> best{0, 0};
+            double best_d = 1e18;
+            const int approx_c = static_cast<int>(std::lround((pt.x - (590.0 + cam_shift_x)) / 76.0));
+            const int approx_r = static_cast<int>(std::lround((pt.y - (270.0 + cam_shift_y)) / 60.0));
+            for (int r = approx_r - 2; r <= approx_r + 2; ++r) {
+                for (int c = approx_c - 2; c <= approx_c + 2; ++c) {
+                    const auto cr = std::make_pair(c, r);
+                    const auto cp = cell_center_px_at_level(cr, cell_level_at(cr));
+                    const double d = std::hypot(static_cast<double>(cp.x - pt.x), static_cast<double>(cp.y - pt.y));
+                    if (d < best_d) {
+                        best_d = d;
+                        best = cr;
+                    }
+                }
+            }
+            return best;
+        }
         // 步距 76x60，初始锚点对齐 (590, 270) 并随镜头平移同步偏移
         const int col = static_cast<int>(std::lround((pt.x - (590.0 + cam_shift_x)) / 76.0));
         const int row = static_cast<int>(std::lround((pt.y - (270.0 + cam_shift_y)) / 60.0));
@@ -164,7 +207,7 @@ public:
     }
 
     petit::Point cell_center_px(std::pair<int, int> cr) const {
-        return {590 + cam_shift_x + cr.first * 76, 270 + cam_shift_y + cr.second * 60};
+        return cell_center_px_at_level(cr, cell_level_at(cr));
     }
 
     petit::Result<petit::Image> capture() override {
@@ -201,6 +244,21 @@ public:
             return petit::Result<petit::Image>::success(std::move(frame));
         }
 
+        // 0. 绘制升降山体与已挖河流（高对比度色块，确保 MAD 与 SLAM 可见）
+        for (const auto& [cr, lvl] : elevation_cells) {
+            if (lvl == baseline_level) continue;
+            const petit::Point c = cell_center_px_at_level(cr, lvl);
+            if (lvl > baseline_level) {
+                fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 145, 200, 165);
+            } else {
+                fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 130, 150, 120);
+            }
+        }
+        for (const auto& cr : water_cells) {
+            const petit::Point c = cell_center_px(cr);
+            fill_rect_bgr(frame, {c.x - 34, c.y - 26, 68, 52}, 150, 145, 25); // BGR 青蓝水体
+        }
+
         // 1. 绘制已铺路面（棕色/红陶色，确保前后帧 MAD 显著 > 20）
         for (const auto& [cr, mat] : paved_cells) {
             const petit::Point c = cell_center_px(cr);
@@ -208,18 +266,26 @@ public:
                 fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 78, 163, 241);
             } else if (mat == "复古街区路") {
                 fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 78, 133, 218);
+            } else if (mat == "耕种土路") {
+                fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 32, 73, 136);
+            } else if (mat == "绿色棋格路") {
+                fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 170, 193, 128);
             } else {
                 fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 70, 70, 81);
             }
         }
 
-        // 2. 绘制底部深色材质条 + 当前选中槽位的金色高亮边框
-        fill_rect_bgr(frame, {0, 480, 1280, 240}, 45, 50, 58);
-        if (selected_slot >= 0 && selected_slot < static_cast<int>(slot_names.size())) {
-            const int sx = static_cast<int>(std::lround(ui.slot_first_x + selected_slot * ui.slot_step_x));
-            draw_border_bgr(frame,
-                            {sx - ui.slot_box_w / 2, ui.slot_center_y - ui.slot_box_h / 2, ui.slot_box_w, ui.slot_box_h},
-                            6, 40, 210, 250); // BGR 金色 -> HSV H~25, S~214, V~250
+        // 2. 绘制底部深色材质条 + 当前选中槽位的金色高亮边框（仅路面页签有材质抽屉）
+        if (active_top_tab == 0) {
+            fill_rect_bgr(frame, {0, 480, 1280, 240}, 45, 50, 58);
+            if (selected_slot >= 0 && selected_slot < static_cast<int>(slot_names.size())) {
+                const int sx = static_cast<int>(std::lround(ui.slot_first_x + selected_slot * ui.slot_step_x));
+                draw_border_bgr(frame,
+                                {sx - ui.slot_box_w / 2, ui.slot_center_y - ui.slot_box_h / 2, ui.slot_box_w, ui.slot_box_h},
+                                6, 40, 210, 250); // BGR 金色 -> HSV H~25, S~214, V~250
+            }
+        } else {
+            fill_rect_bgr(frame, {0, 620, 1280, 100}, 45, 50, 58);
         }
 
         // 3. 绘制右侧撤销与保存按钮（有未保存改动时点亮为米白实心圆钮）
@@ -267,11 +333,27 @@ public:
             }
             return hits;
         }
-        if (intersects(ui.top_road_label_roi)) {
-            hits.push_back(petit::OcrHit{"路面", ui.top_road_label_roi, 0.99});
-        }
-        if (intersects(ui.tool_label_roi)) {
-            hits.push_back(petit::OcrHit{"铺设道路", ui.tool_label_roi, 0.99});
+        if (active_top_tab == 0) {
+            if (intersects(ui.top_road_label_roi)) {
+                hits.push_back(petit::OcrHit{"路面", ui.top_road_label_roi, 0.99});
+            }
+            if (intersects(ui.tool_label_roi)) {
+                hits.push_back(petit::OcrHit{"铺设道路", ui.tool_label_roi, 0.99});
+            }
+        } else if (active_top_tab == 1) {
+            if (intersects(ui.top_terrain_label_roi)) {
+                hits.push_back(petit::OcrHit{"山体", ui.top_terrain_label_roi, 0.99});
+            }
+            if (intersects(ui.tool_label_roi)) {
+                hits.push_back(petit::OcrHit{tool_positive ? "改造地形" : "清除地形", ui.tool_label_roi, 0.99});
+            }
+        } else if (active_top_tab == 2) {
+            if (intersects(ui.top_water_label_roi)) {
+                hits.push_back(petit::OcrHit{"河流", ui.top_water_label_roi, 0.99});
+            }
+            if (intersects(ui.tool_label_roi)) {
+                hits.push_back(petit::OcrHit{tool_positive ? "改造地形" : "清除地形", ui.tool_label_roi, 0.99});
+            }
         }
         if (intersects(ui.brush_label_roi)) {
             hits.push_back(petit::OcrHit{std::to_string(brush_size) + "格", ui.brush_label_roi, 0.99});
@@ -349,6 +431,31 @@ public:
             }
             return true;
         }
+        // 顶栏三大施工页签切换（路面 / 山体 / 河流）
+        if (std::hypot(x - ui.top_road_tab_btn.x, y - ui.top_road_tab_btn.y) <= 32.0) {
+            active_top_tab = 0;
+            tool_positive = true;
+            in_stamp_subtab = false;
+            in_stamp_greenfield = false;
+            cursor = {-1, -1};
+            return true;
+        }
+        if (std::hypot(x - ui.top_terrain_tab_btn.x, y - ui.top_terrain_tab_btn.y) <= 32.0) {
+            active_top_tab = 1;
+            tool_positive = true;
+            in_stamp_subtab = false;
+            in_stamp_greenfield = false;
+            cursor = {-1, -1};
+            return true;
+        }
+        if (std::hypot(x - ui.top_water_tab_btn.x, y - ui.top_water_tab_btn.y) <= 32.0) {
+            active_top_tab = 2;
+            tool_positive = true;
+            in_stamp_subtab = false;
+            in_stamp_greenfield = false;
+            cursor = {-1, -1};
+            return true;
+        }
         // 保存按钮与撤销按钮
         if (std::hypot(x - ui.save_btn.x, y - ui.save_btn.y) <= 32.0) {
             if (dirty_unsaved) {
@@ -417,10 +524,11 @@ public:
             }
             return true;
         }
-        // 底部工具切换（移动物品清掉地面绿框，保留材质选中态；铺设道路切回铺装）
+        // 底部工具切换（移动物品清掉地面绿框，保留材质选中态；+ / - 切换改造与清除）
         if (std::abs(y - ui.tool_move_btn.y) <= 28) {
             if (std::abs(x - ui.tool_move_btn.x) <= 32) { cursor = {-1, -1}; return true; }
-            if (std::abs(x - ui.tool_pave_btn.x) <= 32) { return true; }
+            if (std::abs(x - ui.tool_pave_btn.x) <= 32) { tool_positive = true; return true; }
+            if (std::abs(x - ui.tool_clear_btn.x) <= 32) { tool_positive = false; return true; }
         }
         // 笔刷滑块三档
         if (std::abs(y - ui.brush_1_pt.y) <= 28) {
@@ -428,8 +536,8 @@ public:
             if (std::abs(x - ui.brush_2_pt.x) <= 32) { brush_size = 2; return true; }
             if (std::abs(x - ui.brush_3_pt.x) <= 32) { brush_size = 3; return true; }
         }
-        // 底部材质槽位
-        if (std::abs(y - ui.slot_center_y) <= 56) {
+        // 底部材质槽位（仅路面页签有效）
+        if (active_top_tab == 0 && std::abs(y - ui.slot_center_y) <= 56) {
             const int idx = static_cast<int>(std::lround((x - ui.slot_first_x) / ui.slot_step_x));
             if (idx >= 0 && idx < static_cast<int>(slot_names.size())) {
                 selected_slot = idx;
@@ -455,6 +563,43 @@ public:
         }
         if (rect_contains(ui.safe_viewport, pt)) {
             const auto cr = snap_grid(pt);
+            if (active_top_tab == 1) {
+                // Tab #3 山体：单击立刻升降 1 层（清除格上原有路砖）
+                const int half = (brush_size == 3) ? 1 : 0;
+                const int delta = tool_positive ? 1 : -1;
+                for (int dx = -half; dx <= half; ++dx) {
+                    for (int dy = -half; dy <= half; ++dy) {
+                        const auto key = std::make_pair(cr.first + dx, cr.second + dy);
+                        const int cur = cell_level_at(key);
+                        const int nxt = std::clamp(cur + delta, 0, 4);
+                        if (nxt != cur) {
+                            elevation_cells[key] = nxt;
+                            paved_cells.erase(key);
+                            dirty_unsaved = true;
+                        }
+                    }
+                }
+                cursor = cell_center_px(cr);
+                return true;
+            }
+            if (active_top_tab == 2) {
+                // Tab #4 河流：单击立刻挖河(+)或填平(-)
+                const int half = (brush_size == 3) ? 1 : 0;
+                for (int dx = -half; dx <= half; ++dx) {
+                    for (int dy = -half; dy <= half; ++dy) {
+                        const auto key = std::make_pair(cr.first + dx, cr.second + dy);
+                        if (tool_positive) {
+                            water_cells.insert(key);
+                            paved_cells.erase(key);
+                            dirty_unsaved = true;
+                        } else {
+                            if (water_cells.erase(key) > 0u) dirty_unsaved = true;
+                        }
+                    }
+                }
+                cursor = cell_center_px(cr);
+                return true;
+            }
             const bool already_same = rect_contains(ui.safe_viewport, cursor) && snap_grid(cursor) == cr;
             if ((single_tap_paves_immediately || already_same) &&
                 blocked_screen_cells.count(cr) == 0u) {
@@ -1542,6 +1687,112 @@ void test_probe_road_preview_box_ignores_nearby_green_foliage() {
     CHECK(!grass_probe.blocked);
 }
 
+void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
+    // 四层 3D 迷你白线钓鱼池全流程 Shift-Left 回归测试（开启真实 3D 高差视差 -40px/层 + 单击即生效物理模型）：
+    // 6x6 布局（锚定在 gx=458..463, gz=248..253，2层平地）：
+    // - 外环 6x6（20格）：2层 河流护城河 (waterPresent=true, buildLevel=2)
+    // - 中环 4x4 围堰（12格，gx=459..462, gz=249..252）：3层 山体抬升 + 耕种土路 + 闭合有向白线印花 (┌ ── ┐ │ └ ── ┘)
+    // - 内芯 2x2 池底（4格，gx=460..461, gz=250..251）：1层 山体下挖 + 绿色棋格路（须在 3层围堰抬升前铺完！）
+    ScopedTempDir tmp("mini_pond_4layer");
+    FakeMobileRoadEnv env;
+    env.single_tap_paves_immediately = true;
+    env.simulate_elevation_parallax = true;
+    env.baseline_level = 2;
+    env.slot_names = {"原始沙土路", "复古街区路", "绿色棋格路", "耕种土路"};
+
+    DummyClock clk;
+    env.sim_clock = &clk;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clk);
+    petit::CoordMapper mapper(1280, 720);
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    std::vector<bp::TerrainCellPlanItem> elev_items;
+    std::vector<bp::WaterCellPlanItem> water_items;
+    std::vector<bp::RoadCellPlanItem> road_items;
+    for (int gz = 248; gz <= 253; ++gz) {
+        for (int gx = 458; gx <= 463; ++gx) {
+            const bool outer_moat = (gx == 458 || gx == 463 || gz == 248 || gz == 253);
+            const bool inner_basin = (gx >= 460 && gx <= 461 && gz >= 250 && gz <= 251);
+            if (outer_moat) {
+                water_items.push_back(bp::WaterCellPlanItem{bp::WorldCell{gx, gz}, 2, true, "moat"});
+            } else if (inner_basin) {
+                elev_items.push_back(bp::TerrainCellPlanItem{bp::WorldCell{gx, gz}, 1, 2, "basin"});
+                road_items.push_back(bp::RoadCellPlanItem{bp::WorldCell{gx, gz}, 1, "tile-09-green-checker", "green", "", "basin_road"});
+            } else {
+                elev_items.push_back(bp::TerrainCellPlanItem{bp::WorldCell{gx, gz}, 3, 2, "rim"});
+                std::string st = "line_v";
+                if (gx == 459 && gz == 252) st = "corner_se";
+                else if (gx == 462 && gz == 252) st = "corner_sw";
+                else if (gx == 462 && gz == 249) st = "corner_nw";
+                else if (gx == 459 && gz == 249) st = "corner_ne";
+                else if (gz == 252 || gz == 249) st = "line_h";
+                road_items.push_back(bp::RoadCellPlanItem{bp::WorldCell{gx, gz}, 3, "tile-02-farm-soil", "earth", st, "rim_road"});
+            }
+        }
+    }
+
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "mini_pond_4layer";
+    b0.blueprint_id = "mini_pond_4layer";
+    b0.revision = 1;
+    b0.elevation_plan = bp::compile_elevation_build_plan(elev_items);
+    b0.water_plan = bp::compile_water_build_plan(water_items);
+    b0.road_plan = bp::compile_road_build_plan(road_items);
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 10;
+    cfg.max_cells_per_session = 200;
+    cfg.navigate_to_target = false;
+    cfg.overrides_dir = tmp.path;
+
+    const auto res = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    CHECK(res.ok);
+    CHECK(res.elevation_steps_applied == 16u);
+    CHECK(res.water_cells_applied == 20u);
+    CHECK(res.verified_cells == 16u);
+    CHECK(res.stamped_cells == 12u);
+    CHECK(res.blocked_cells == 0u);
+    CHECK(env.active_top_tab == 0); // 收尾自动切回「路面」
+    CHECK(env.left_joystick_hijack_clicks == 0);
+    CHECK(env.stamp_wrong_brush_count == 0);
+
+    // 校验 6x6 每个世界格的高程、水域、路面与有向白线印花 100% 一比一精确零偏差
+    const int anchor_gx = 460;
+    const int anchor_gz = 250;
+    CHECK(env.water_cells.size() == 20u);
+    CHECK(env.paved_cells.size() == 16u);
+    CHECK(env.stamped_cells.size() == 12u);
+    for (int gz = 248; gz <= 253; ++gz) {
+        for (int gx = 458; gx <= 463; ++gx) {
+            const auto cr = std::make_pair(gx - anchor_gx, anchor_gz - gz);
+            const bool outer_moat = (gx == 458 || gx == 463 || gz == 248 || gz == 253);
+            const bool inner_basin = (gx >= 460 && gx <= 461 && gz >= 250 && gz <= 251);
+            if (outer_moat) {
+                CHECK(env.cell_level_at(cr) == 2);
+                CHECK(env.water_cells.count(cr) == 1u);
+                CHECK(env.paved_cells.count(cr) == 0u);
+            } else if (inner_basin) {
+                CHECK(env.cell_level_at(cr) == 1);
+                CHECK(env.water_cells.count(cr) == 0u);
+                CHECK(env.paved_cells.count(cr) == 1u && env.paved_cells.at(cr) == "绿色棋格路");
+                CHECK(env.stamped_cells.count(cr) == 0u);
+            } else {
+                CHECK(env.cell_level_at(cr) == 3);
+                CHECK(env.water_cells.count(cr) == 0u);
+                CHECK(env.paved_cells.count(cr) == 1u && env.paved_cells.at(cr) == "耕种土路");
+                CHECK(env.stamped_cells.count(cr) == 1u);
+            }
+        }
+    }
+    std::cout << "[PASS] test_four_layer_mini_fishing_pond_elevation_water_road_stamps\n";
+}
+
 } // namespace
 
 int main() {
@@ -1559,6 +1810,7 @@ int main() {
     test_slam_large_jump_rejects_low_margin_bypass();
     test_probe_road_preview_box_ignores_nearby_green_foliage();
     test_left_joystick_exclusion_and_ortho_zero_motion_dominant();
+    test_four_layer_mini_fishing_pond_elevation_water_road_stamps();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;

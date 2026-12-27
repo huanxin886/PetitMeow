@@ -22,12 +22,16 @@ namespace petit::blueprint {
 
 // 移动端 1280x720「星球建设 -> 路面」实机标定 UI 常量（基于 MuMu 720p 实测校验）。
 struct MobileRoadUiSpec {
-    // 1. 主世界与星球建设顶栏入口
+    // 1. 主世界与星球建设顶栏入口（Tab #1 物品 / Tab #2 路面 / Tab #3 山体 / Tab #4 河流）
     Point world_planet_build_btn{1139, 46};
     Point top_road_tab_btn{202, 53};
+    Point top_terrain_tab_btn{301, 50};
+    Point top_water_tab_btn{401, 50};
     Point top_exit_btn{1212, 46};
     Rect top_build_items_label_roi{56, 84, 92, 34};
     Rect top_road_label_roi{165, 88, 72, 28};
+    Rect top_terrain_label_roi{265, 88, 72, 28};
+    Rect top_water_label_roi{365, 88, 72, 28};
     Rect bottom_build_subtab_roi{20, 434, 240, 42};
 
     // 2. 底部子页签与当前选中材质名 OCR 框
@@ -82,6 +86,10 @@ struct MobileRoadUiSpec {
     double stamp_slot_step_x = 101.5;
     int stamp_slot_y = 549;
     Point stamp_rotate_btn{1132, 662};
+
+    // 8. 3D 俯视高差视差补偿参数（MuMu 1280x720 实测：相对基准 2 层，每升 +1 层顶面上移 -40px 且横向透视放大 5.5%，降 -1 层下移 +40px）
+    double elevation_parallax_y_px_per_level = -40.0;
+    double elevation_parallax_x_scale_per_level = 0.055;
 };
 
 // 单种铺装路砖目录条目（与 resource/resource/data/blueprint/road_materials.json 保持一致）。
@@ -131,6 +139,11 @@ struct RoadViewportCalibration {
     double pan_deadtime_s = 0.06;
     bool pan_joystick_calibrated = false;
 
+    // 标定所在平地基准层（默认 2 层）及 3D 高差视差系数（同层时 dl==0 退化为精确 world_to_screen）
+    int reference_build_level = 2;
+    double elevation_parallax_y_px_per_level = -40.0;
+    double elevation_parallax_x_scale_per_level = 0.055;
+
     [[nodiscard]] double pan_cells_per_sec_x() const noexcept {
         return cell_w_px > 1.0 ? (pan_px_per_sec_x / cell_w_px) : 0.0;
     }
@@ -138,7 +151,10 @@ struct RoadViewportCalibration {
         return cell_h_px > 1.0 ? (pan_px_per_sec_y / cell_h_px) : 0.0;
     }
     [[nodiscard]] Point world_to_screen(WorldCell cell) const noexcept;
+    [[nodiscard]] Point world_to_screen_at_level(WorldCell cell, int build_level) const noexcept;
     [[nodiscard]] std::optional<std::pair<double, double>> screen_to_world_rel(double sx, double sy) const noexcept;
+    [[nodiscard]] std::optional<std::pair<double, double>> screen_to_world_rel_at_level(
+        double sx, double sy, int build_level) const noexcept;
     [[nodiscard]] Rect safe_rect_for_brush(const Rect& viewport, int brush_size, int margin_px = 16) const noexcept;
 };
 
@@ -187,6 +203,8 @@ struct BlueprintLiveRunResult {
 
     std::size_t planned_runs = 0;
     std::size_t planned_cells = 0;
+    std::size_t elevation_steps_applied = 0;
+    std::size_t water_cells_applied = 0;
     std::size_t verified_cells = 0;
     std::size_t skipped_journal_cells = 0;
     std::size_t blocked_cells = 0;
