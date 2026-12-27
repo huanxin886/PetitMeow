@@ -227,7 +227,23 @@ CatchOcrInfo extract_catch_info(const std::vector<std::string>& texts, bool dial
 // 进食前零 OCR 空闲守卫（#52）：确认非大地图、无友邻来电、无对话气泡、非活跃抛线/收线。
 bool is_pre_eat_hud_ready(TaskContext& ctx, const ImageView& frame, bool require_idle_hud = true);
 
-// 体力中断时二次核验鱼线是否仍在水中，仅确认激活时才轻点收竿（避免零体力空挥二次误抛）。
+// 残留鱼线复核与自动收杆强类型结果：显式区分原本已空闲、收杆成功、收杆失败与中止，
+// 杜绝旧 bool 返回值将「尝试收杆但超时未恢复」与「收杆成功」混为一谈。
+enum class RetractLineOutcome {
+    AlreadyIdle,
+    RetractedToIdle,
+    RetractFailed,
+    Aborted,
+};
+
+[[nodiscard]] RetractLineOutcome retract_line_if_active_detailed(
+    TaskContext& ctx,
+    const ImageView& ref_frame,
+    double settle_s = 0.0,
+    Image* out_live_frame = nullptr,
+    int max_attempts = 3);
+
+// 体力中断时二次核验鱼线是否仍在水中，仅确认激活并成功恢复空闲时返回 true（避免零体力空挥二次误抛）。
 bool retract_if_line_still_active(TaskContext& ctx,
                                   const ImageView& ref_frame,
                                   double settle_s = 0.18,

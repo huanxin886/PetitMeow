@@ -8,6 +8,8 @@
 
 #include "aim_r24_test_support.hpp"
 #include "petit/food_vision.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
+#include "tasks/fishing/aim/aim_r24_guards.hpp"
 
 namespace {
 
@@ -2485,6 +2487,442 @@ PETIT_TEST(R20_RedNotConfirmedTransientIdleAt150ms_DoesNotAbortRetract) {
         }
     }
     EXPECT_TRUE(post_up_taps >= 1);
+}
+
+// 回归：retract_line_if_active_detailed 严格区分 AlreadyIdle / RetractedToIdle / RetractFailed / Aborted，
+// 消除旧 bool 返回值吞掉收杆失败导致谎报成功的歧义。
+PETIT_TEST(PondNonIdleRetract_DetailedOutcomeDistinguishesIdleRetractedFailedAborted) {
+    CoordMapper mapper(1280, 720);
+    Image ref(1280, 720, 3);
+    ref.fill_bgr(55, 168, 72);
+
+    // 1. 参考帧已空闲 -> AlreadyIdle，零触控
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        LambdaHudProbe hud([]() { return true; });
+        LambdaFrames frames([&](int) { return ref.clone(); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        EXPECT_EQ(retract_line_if_active_detailed(ctx, ref.view(), 0.0), RetractLineOutcome::AlreadyIdle);
+        EXPECT_EQ(touch.events.size(), std::size_t{0});
+    }
+
+    // 2. settle_s > 0 期间恢复空闲 -> AlreadyIdle（0 触控），且 out_live_frame 刷新为实时帧
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        const double start_t = clock.now_s();
+        LambdaHudProbe hud([&]() { return (clock.now_s() - start_t) >= 0.10; });
+        Image settled_img(1280, 720, 3);
+        settled_img.fill_bgr(11, 22, 33);
+        LambdaFrames frames([&](int) { return settled_img.clone(); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        Image out_live;
+        EXPECT_EQ(retract_line_if_active_detailed(ctx, ref.view(), 0.12, &out_live, 2),
+                  RetractLineOutcome::AlreadyIdle);
+        EXPECT_EQ(touch.events.size(), std::size_t{0});
+        EXPECT_FALSE(out_live.empty());
+        EXPECT_EQ(static_cast<int>(out_live.ptr(10, 10)[0]), 11);
+        EXPECT_EQ(static_cast<int>(out_live.ptr(10, 10)[1]), 22);
+        EXPECT_EQ(static_cast<int>(out_live.ptr(10, 10)[2]), 33);
+    }
+
+    // 3. 非空闲且点击 cast_button 后恢复空闲 -> RetractedToIdle，且 out_live_frame 刷新为收杆后实时帧
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        auto tapped = [&]() {
+            for (const auto& ev : touch.events) {
+                if (ev.op == "down" || ev.op == "click") return true;
+            }
+            return false;
+        };
+        LambdaHudProbe hud([&]() { return tapped(); });
+        LambdaFrames frames([&](int) {
+            Image img(1280, 720, 3);
+            if (tapped()) {
+                img.fill_bgr(44, 55, 66);
+            } else {
+                img.fill_bgr(55, 168, 72);
+            }
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        Image out_live;
+        EXPECT_EQ(retract_line_if_active_detailed(ctx, ref.view(), 0.0, &out_live, 2),
+                  RetractLineOutcome::RetractedToIdle);
+        EXPECT_TRUE(!touch.events.empty());
+        EXPECT_FALSE(out_live.empty());
+        EXPECT_EQ(static_cast<int>(out_live.ptr(10, 10)[0]), 44);
+        EXPECT_EQ(static_cast<int>(out_live.ptr(10, 10)[1]), 55);
+        EXPECT_EQ(static_cast<int>(out_live.ptr(10, 10)[2]), 66);
+    }
+
+    // 4. 非空闲且全部尝试后仍未恢复空闲 -> RetractFailed（且旧 bool 封装不再返回 true）
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        LambdaHudProbe hud([]() { return false; });
+        LambdaFrames frames([&](int) { return ref.clone(); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        EXPECT_EQ(retract_line_if_active_detailed(ctx, ref.view(), 0.0, nullptr, 2),
+                  RetractLineOutcome::RetractFailed);
+        EXPECT_FALSE(retract_if_line_still_active(ctx, ref.view(), 0.0, nullptr, 1));
+    }
+
+    // 5. 复核抓帧失败（live.ok()==false）-> Aborted，零触控
+    {
+        struct FailingFrames final : IFrameSource {
+            Result<Image> capture() override { return Result<Image>::failure("capture_err"); }
+        } failing_frames;
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        LambdaHudProbe hud([]() { return false; });
+        TaskContext ctx{};
+        ctx.frames = &failing_frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        EXPECT_EQ(retract_line_if_active_detailed(ctx, ref.view(), 0.0), RetractLineOutcome::Aborted);
+        EXPECT_EQ(touch.events.size(), std::size_t{0});
+    }
+
+    // 6. 已请求停止 -> Aborted，零触控
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        LambdaHudProbe hud([]() { return false; });
+        LambdaFrames frames([&](int) { return ref.clone(); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.is_stopping = []() { return true; };
+
+        EXPECT_EQ(retract_line_if_active_detailed(ctx, ref.view(), 0.0), RetractLineOutcome::Aborted);
+        EXPECT_EQ(touch.events.size(), std::size_t{0});
+    }
+}
+
+// 回归：饱和与非饱和摇杆窄桥取消点经过屏边 clamp 后，ach_delta_720 必须按真实 (tx, ty) 计算（含非单位 scale / k_est / 斜向）。
+PETIT_TEST(PondNonIdleRetract_ClampedBridgeAchDeltaUsesClampedPoint) {
+    const Point cast_pt{1136, 576};
+    const Point init_bob{700, 360};
+    const Point final_bob{640, 360};
+    const double ux = 1.0;
+    const double uy = 0.0;
+    const double scale = 1.0;
+    const double k_est = 1.0;
+    // 目标桥面中点在 final_bob + 280px = x=920 -> raw_tx = 1136 + (920 - 700) = 1356（超出右屏界 drag_x1=1260）
+    const double unclamped = compute_clamped_bridge_ach_delta_720(
+        true, true, cast_pt, init_bob, final_bob, cast_pt.x, cast_pt.y, 1356, cast_pt.y, ux, uy, scale, k_est);
+    EXPECT_NEAR(unclamped, 280.0, 1e-6);
+
+    const double clamped = compute_clamped_bridge_ach_delta_720(
+        true, true, cast_pt, init_bob, final_bob, cast_pt.x, cast_pt.y, 1260, cast_pt.y, ux, uy, scale, k_est);
+    // 截断至 x=1260 后，实际预期浮漂落点 est_bx = 700 + (1260 - 1136) = 824，距 final_bob(640) 仅 184px（少 96px）
+    EXPECT_NEAR(clamped, 184.0, 1e-6);
+    EXPECT_TRUE(clamped < unclamped - 90.0);
+
+    // 1080p 非单位 scale=1.5、k_est=1.25、斜向 (ux=0.6, uy=-0.8)：
+    const Point cast_1080{1704, 864};
+    const Point init_1080{1050, 540};
+    const Point fin_1080{960, 620};
+    const double ox = 0.6;
+    const double oy = -0.8;
+    const double s1080 = 1.5;
+    const double k125 = 1.25;
+    // 未截断目标：沿斜向推进 200*1.5 = 300px -> bx=960+180=1140, by=620-240=380
+    // raw_tx = 1704 + (1140-1050)/1.25 = 1776, raw_ty = 864 + (380-540)/1.25 = 736
+    const double sat_oblique_unclamped = compute_clamped_bridge_ach_delta_720(
+        true, true, cast_1080, init_1080, fin_1080, 1600, 800, 1776, 736, ox, oy, s1080, k125);
+    EXPECT_NEAR(sat_oblique_unclamped, 200.0 / k125, 1e-6);
+    // 截断 y 至 800（少拉 64px）后：est_by = 540 + (800-864)*1.25 = 460 -> 投影减少 64*0.8/1.5 = 34.1333
+    const double sat_oblique_clamped = compute_clamped_bridge_ach_delta_720(
+        true, true, cast_1080, init_1080, fin_1080, 1600, 800, 1776, 800, ox, oy, s1080, k125);
+    EXPECT_NEAR(sat_oblique_clamped, (200.0 / k125) - (64.0 * 0.8 / s1080), 1e-6);
+
+    // 非饱和分支 (!stick_saturated_from_origin)：以 (cur_ax, cur_ay) 为原点投影并除以 scale
+    const double unsat_oblique = compute_clamped_bridge_ach_delta_720(
+        false, true, cast_1080, init_1080, fin_1080, 1600, 800, 1690, 680, ox, oy, s1080, k125);
+    // ((90)*0.6 + (-120)*(-0.8)) / 1.5 = (54 + 96) / 1.5 = 100.0
+    EXPECT_NEAR(unsat_oblique, 100.0, 1e-6);
+}
+
+// 回归：即便 cancel_red_confirmed=true（强红球原地取消），抬指跑满空闲轮询预算仍非空闲且末帧呈强正向活跃垂钓 HUD 时，
+// 必须触发兜底收竿（不再被 !cancel_red_confirmed 屏蔽）；且收杆失败时日志必须诚实报告 idle=0。
+PETIT_TEST(PondNonIdleRetract_CancelRedConfirmedTimeoutStillRetractsActiveFishingHud) {
+    BobberHookResetGuard hook_guard;
+    static constexpr const char* kRodCastNormalHex =
+        "1f82811e82811d80821d7c811c7b811d73781f696e1f676e1f676e1e676f1f68711f69731f6a731f6a741f6a741f69741f69731f69731f69731f69741f68731f68731f68731e66711b6b77197382197482187382187282187281187180187180"
+        "1e7f801e7f801d7f801c7b7f1e6e731f686d1f696e1f6a701f6a711f69711f69721f69721f69731f69731f69731f69731f68731f69721f68721f68721f68721f67711f67721f67721e66711b687418728118718118718118718019717f197180"
+        "1d7c7f1d7c7f1d7d7f1f6f7220696d206b70206b70206a711f69711f68711f68711f68721f68721f68721f68721f68721f68721f67721f67711f67711f67711f67711f67711f67711f66711e656f1a697518718018718018717f18707f18707e"
+        "1d7a7e1c7a7e1e7174206a6d206b6f206a701f6a701f69701f68701f68701f67701f68701f67701f67701f67701f67711f67711e67701f67701f67701f67701e67701f66701e66701e66701e65701d636e1a6a7718707f186f7e186f7d186f7d"
+        "1c787c1c757920686c216b6e206b6e206a6e1f696f1f686f1f68701f67701f67701f67701f67701f67701f67701f67701f67701e67701f67701e66701e66701e66701e656f1e65701e646f1e646e1e636f1c616d186c7b176e7d176e7c176e7c"
+        "1c757b1e6a6e20696c206a6e206a6e1f686e1f686e20686f20676f1f676f497f815687871f666f1f666f1e666f1e666f1f67701e66701e666f1e666f1e656f1e656e1e646e1e646f1e636e1d636d1d636e1d616c1a636f196f7d196e7c176d7b"
+        "1c71771f6569206a6d20696d20686d1f676d20676d1f676e20676e317074aebfb484a49c1e656d1e656e1e656e1e656e1e656e1e656e1e656e20656d29686f26676e1e646d21656f1d636d1d636c1d636c1d626c1c5e68186876176d7b176c7a"
+        "1d6c701f656920696d20696d20676c20676c20676d20676d286a6f9dada42e6b701f646c1e656c1e646d1e646d1e646d21656e58868785a29e85a29c7b9e9a7fa19c8ca59e2d6b721d636d1d626c1d626c1d626c1c5e681b616d176c7a176c79"
+        "1e676b1f656920676c21686c21676c20676c20666c20666c3e7678769a961f646c1e646c1e646c1e646c2a686f6f95928aa39c52818321646c28686e43787b7097935e87873c74791d626c1d616c1d616b1d616b1c5e691b5d68176977176b78"
+        "1f64671f656820666a20676b20676b20676c20666b20656b21656b7f9e9a8fa9a27397947c9c9597aca391a7a144797c1f636c2e6b708ba59fdad8cb7a98933c72771d616b1d616b1d606b1d606b1d606a1d606a1c5e681b5c66186471166a77"
+        "1f636520666820666a20656920666a20656a1f656a1f64691e636a1e636929676d407679326d7221636a1e626b22646c809f9aa1b1aeaabbb23d74771d626b1d616a1d616a1d606a1d606a1d606a1d60691d60691c5e671c5b6519616c166a76"
+        "1f62642064672065692064681f64681f64681f64681e63681e62691e62681d62681d62691d61691d6269366f72bdc5b9dedecf5e87871f626a22646b1e616a1e61691d60691d60691d60681d5f691d5f681d5f681c5e671c5b641a5e68166975"
+        "1f61631f63662064681f63671f63671f63681e63681e63681e62681e61681d61681d61681d61683f7376bcc6baa5b3ab4f7e7f1d60681d60681d606825646b1d60681c5f681c5f681d5f681c5f681c5f671c5f671c5e661b5b631a5d66166874"
+        "1e60621f61651f63661f63661f62661e61661e62671e62671e61681d61671d60671d60672f696eccd2c4ebe8d8648b8a1d60681d60681c5f681d5f6823636a1c5f671c5f671d5f671c5f671c5e661c5e661c5e661c5e661b5962195d67166773"
+        "1e60621e60631f62651f61651f62651e61661e61661e61661e60661d5f661d5f661f60668ea29be0dfcd9eb0a61e5f671d5f671d5f671c5f671c5f671d60671c5f661c5f661c5f661c5e661c5e651c5e661c5e651b5c641b5961185e68166772"
+        "1e61631e5f611f61651e60641e60651d60641d60651e60651d5f651d5f651d5f65638a8ab7c1b8839d9729656a1d5f661d5f661c5f661d5f661c5f661c5e661c5e661c5e661c5e651c5e651c5d651c5d651c5d651b5b631b586017616b166671"
+        "1d63651e5e601e60631e60641e5f641e5f641d5f641d5f641d5f641d5f65246266d2d7c9ebe7d77195911c5e641c5e651c5e651c5e651c5e651c5e651c5d651c5d651c5d651c5d651c5d641c5c641c5c641c5c641b5a611a586116646e166570"
+        "1b67681d5d601d5e601e60631e60641d5f641d5f641d5f641d5f641d5e645e8886ebe7d7e2dece2964691c5d641c5d641c5d641c5d641c5d641c5d641c5d641c5d641c5c641b5c641c5c641c5b641c5b631c5b631a5860195b6415646f15646f"
+        "1a6a6c1e5d5f1d5d5e1d5d601e60631e5f631d5f631d5e631d5d631d5d64a0b3a8ebe7d7a4b5ac1d5d641c5c631c5d641c5d641c5d631c5c641c5c641c5c641c5b641c5c641c5b631c5b631b5b631c5b631b5a611a575e17606915646e15646e"
+        "196c6f1c5f621d5d5e1d5c5e1d5d601d5f621d5e621d5d621c5c621c5c62b3c0b3eae7d75f86841c5c621c5b621c5c631c5c631c5b621b5b631c5b631c5b631c5b631c5b631c5b621b5a611b5b621c5b621b575f195a6215636d15636d15636d"
+        "186a6d1866681e5e601d5f601c5b5d1d5f611d5e611d5c611c5c611c5b612e65694d78781c5b611c5b611c5b611c5b621c5b621b5b611c5c621e5c631c5b621c5b621b5b611b59601a575d1b5a601a585e1a575e15616915636c15626b15626c"
+        "18696c18686b1b62641e5e601c5b5d1d5e5f1c5d601c5c601c5b611c5b611c5b601b5b601c5b611c5b611c5b611b5b611b5b611c5b611c5b611f5c621c5b611b5a611b5a611b5a601b585f1a575d1a565c175c6415626b15626b15616b15616b"
+        "18686a18676a1766691b5b5e1c5a5c1c5b5d1c5c5f1c5b601c5b601c5a601c5a601c5b601c5b601c5a601b5a601b5a601b5a601b5a601b5a601b5a601b5a601b5a601b59601b585e1a565c1a565b19585f15616a15616b15616a15616a15606a"
+        "17666a1766691766691763661b5a5d1c585b1c5a5d1c5b5f1c5a5f1c5a5f1b5a5f1c5a601b595f1b5a5f1b595f1b59601c5a601b595f1b5a601b59601b59601b59601b585e1a555b1a565b19575d155f6815606a15616a156069156069156069"
+        "176668176568176568166468176367195c5e1b575a1c585c1b595e1b595e1b595e1b595e1b595e1b595e1b595e1b595f1b595f1b585f1b585f1b585f1b585f1b575d1a555b1a545a19585e155f68156069156069156069155f68155f68155f68"
+        "176667176467166467166467166468166367175e621a575b1b565b1b575d1b585c1b575d1b585e1b585d1b585d1b575d1b585e1b575d1b585e1b575d1a555c1a545a1a545a18585e155f67155f68155f68145f67145f68145e67145e67145f66"
+        "176666176466166366166367166367166267166266166167175b6119575c1a555a1b565b1b565b1b575c1b565c1b565c1b575b1b565b1a555a1a54591a545919565c165b62145f67155f67145f67145f67145f67145e67145e66145e66145e66"
+        "176465166365166365166266166266166266196367176167156066155f66155e64165b6018585d19575c19555a19555919555919565a18575c175960155d64145f67145f66145f66145e66145e66145e66145e66145e66145e65145d65145d65"
+        "166265166264166165166165166165166065166065166065155f65155f64155f65155e65155f65145f65145e65145e66155f66145e66145e66145e65145e66145e66145e66145e66145e65145e65145e65145d65145d65145d65145d65145d65"
+        "166163166163166164166064156064155f64155f64155f65155e65155e64155e64155e65145e64155e65145e64155e65145e64145e65145e65145e65145e65145e65145d64145e65145d65145d64145d65145d65145d64145d64145c64145d64"
+        "156063156063156063166063155f63155e63155e63155e63155e63145d63155d63155e64155e64145d64145e63145d65155e64175f65155e64145d64145d64145d64145d64145d64145d64145d64145d63145c63145c63145c63145c63145c63"
+        "155f62155f63155f63155f63155e63155e63155d63155d63145d63145d63145d63145d63145d63145d63145d63145d63145d63145d63155d63145d63145d64145d63145d63145d63145c63145c63145c63145c63145c63145c63145c63145c63";
+    auto paste_cast_rod = [&](Image& img, const CoordMapper& m) {
+        auto nib = [](char c) -> std::uint8_t {
+            if (c >= '0' && c <= '9') return static_cast<std::uint8_t>(c - '0');
+            if (c >= 'a' && c <= 'f') return static_cast<std::uint8_t>(c - 'a' + 10);
+            if (c >= 'A' && c <= 'F') return static_cast<std::uint8_t>(c - 'A' + 10);
+            return 0;
+        };
+        const Rect dst = HudIconTinyClassifier::slot_roi(img.view(), m, HudIconSlot::CastButton);
+        for (int y = 0; y < dst.h; ++y) {
+            const int sy = (y * 32) / dst.h;
+            std::uint8_t* row = img.row(dst.y + y);
+            for (int x = 0; x < dst.w; ++x) {
+                const int sx = (x * 32) / dst.w;
+                const std::size_t off = static_cast<std::size_t>((sy * 32 + sx) * 6);
+                std::uint8_t* d = row + (dst.x + x) * 3;
+                d[0] = static_cast<std::uint8_t>((nib(kRodCastNormalHex[off + 4]) << 4) | nib(kRodCastNormalHex[off + 5]));
+                d[1] = static_cast<std::uint8_t>((nib(kRodCastNormalHex[off + 2]) << 4) | nib(kRodCastNormalHex[off + 3]));
+                d[2] = static_cast<std::uint8_t>((nib(kRodCastNormalHex[off + 0]) << 4) | nib(kRodCastNormalHex[off + 1]));
+            }
+        }
+    };
+
+    for (bool retract_succeeds : {true, false}) {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        petit::detail::set_bobber_detect_test_hook(
+            [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                BobberHit bh{};
+                bh.state = BobberState::None;
+                return bh;
+            });
+
+        double up_ts = -1.0;
+        auto post_up_taps = [&]() {
+            int cnt = 0;
+            for (const auto& ev : touch.events) {
+                if (ev.op == "up" && up_ts < 0.0) up_ts = ev.ts;
+                if (up_ts >= 0.0 && ev.ts > up_ts && (ev.op == "down" || ev.op == "click")) {
+                    ++cnt;
+                }
+            }
+            return cnt;
+        };
+
+        LambdaHudProbe hud([&]() {
+            const int taps = post_up_taps();
+            return retract_succeeds && (taps >= 1);
+        });
+
+        // 抬指前在 cast_pt 亮强红球且 BobberState::None（触发 already_invalid=1 + skip_drag=1 + 0 位移原地取消）；
+        // 抬指后呈现真实强正向抛竿待咬 HUD（CastButton=RodCastNormal + 无工具轮 + 空冲刺/空跳跃）。
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.05);
+            Image img(1280, 720, 3);
+            img.fill_bgr(198, 216, 190);
+            bool lifted = false;
+            for (const auto& ev : touch.events) {
+                if (ev.op == "up") {
+                    lifted = true;
+                    break;
+                }
+            }
+            if (!lifted) {
+                draw_filled_circle(img, cast_pt.x, cast_pt.y, 28, 25, 30, 235);
+            } else {
+                paste_cast_rod(img, mapper);
+            }
+            return img;
+        });
+
+        std::vector<std::string> logs;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vb;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, Point{640, 260}, 0.26, 2.0, true, true, OceanSide::None, false, {}, {},
+            std::nullopt, CastStrategy::V040Adaptive);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_TRUE(ar.invalid_knob_early_abort);
+        int move_cnt = 0;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "move") ++move_cnt;
+        }
+        EXPECT_EQ(move_cnt, 0);
+        EXPECT_TRUE(post_up_taps() >= 1);
+
+        const std::string expected_idle_tag = retract_succeeds ? " idle=1 " : " idle=0 ";
+        bool found_cancel_diag = false;
+        for (const auto& line : logs) {
+            if (line.find("[AIM] cancel_cast ") != std::string::npos &&
+                line.find("already_invalid=1 skip_drag=1") != std::string::npos &&
+                line.find(" act_fish=1 ") != std::string::npos &&
+                line.find(expected_idle_tag) != std::string::npos) {
+                found_cancel_diag = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(found_cancel_diag);
+    }
+}
+
+// 反例回归（保住 512a3979 护栏）：强红球原地取消（red_knob_no_cast && !stick_displaced，0 位移直抬）后，
+// 若画面仅有顶角双暖色矩形 + 无工具轮（无弯竿图标、无咬钩图标，模拟工具轮偶发漏检），严禁误点 cast_button 反甩空竿！
+PETIT_TEST(PondNonIdleRetract_CancelRedConfirmedWeakCornerOnlyNeverRetracts) {
+    BobberHookResetGuard hook_guard;
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    VisionBundle vb;
+    vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+    petit::detail::set_bobber_detect_test_hook(
+        [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+            BobberHit bh{};
+            bh.state = BobberState::None;
+            return bh;
+        });
+
+    LambdaHudProbe hud([]() { return false; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        Image img(1280, 720, 3);
+        img.fill_bgr(55, 168, 72);
+        // 仅绘制顶角双暖色，无弯竿、无咬钩 -> 弱签名 is_active_fishing_hud_signature=true 但 is_positive_active_fishing_hud=false
+        img.fill_rect_bgr(Rect{48, 24, 30, 40}, 80, 180, 220);
+        img.fill_rect_bgr(Rect{1192, 28, 44, 38}, 60, 150, 210);
+        bool lifted = false;
+        for (const auto& ev : touch.events) {
+            if (ev.op == "up") {
+                lifted = true;
+                break;
+            }
+        }
+        if (!lifted) {
+            draw_filled_circle(img, cast_pt.x, cast_pt.y, 28, 25, 30, 235);
+        }
+        return img;
+    });
+
+    std::vector<std::string> logs;
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vb;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    const auto ar = aim_and_cast_reticle_guarded(
+        ctx, Point{640, 260}, 0.26, 2.0, true, true, OceanSide::None, false, {}, {},
+        std::nullopt, CastStrategy::V040Adaptive);
+    EXPECT_FALSE(ar.cast_released);
+    EXPECT_TRUE(ar.cancelled);
+    EXPECT_TRUE(ar.invalid_knob_early_abort);
+
+    double up_ts = -1.0;
+    int move_cnt = 0;
+    int post_up_taps = 0;
+    for (const auto& ev : touch.events) {
+        if (ev.op == "move") ++move_cnt;
+        if (ev.op == "up" && up_ts < 0.0) up_ts = ev.ts;
+        if (up_ts >= 0.0 && ev.ts > up_ts && (ev.op == "down" || ev.op == "click")) {
+            ++post_up_taps;
+        }
+    }
+    EXPECT_EQ(move_cnt, 0);
+    EXPECT_TRUE(up_ts > 0.0);
+    EXPECT_EQ(post_up_taps, 0);
+    bool saw_zero_act_fish = false;
+    for (const auto& line : logs) {
+        if (line.find("[AIM] cancel_cast ") != std::string::npos &&
+            line.find("already_invalid=1 skip_drag=1") != std::string::npos &&
+            line.find(" act_fish=0 ") != std::string::npos) {
+            saw_zero_act_fish = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(saw_zero_act_fish);
 }
 
 } // namespace

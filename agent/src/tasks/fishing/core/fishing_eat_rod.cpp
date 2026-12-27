@@ -422,41 +422,57 @@ bool is_pre_eat_hud_ready(TaskContext& ctx, const ImageView& frame, bool require
     return eat_svc.is_pre_eat_hud_ready(sctx, fp, services::GuardPolicy::standard());
 }
 
-bool retract_if_line_still_active(TaskContext& ctx,
-                                  const ImageView& ref_frame,
-                                  double settle_s,
-                                  Image* out_live_frame,
-                                  int max_attempts) {
+RetractLineOutcome retract_line_if_active_detailed(TaskContext& ctx,
+                                                   const ImageView& ref_frame,
+                                                   double settle_s,
+                                                   Image* out_live_frame,
+                                                   int max_attempts) {
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr ||
         ctx.mapper == nullptr || ctx.hud_probe == nullptr || ref_frame.empty()) {
-        return false;
+        return RetractLineOutcome::Aborted;
+    }
+    if (ctx.should_stop()) {
+        return RetractLineOutcome::Aborted;
     }
     if (ctx.hud_probe->is_idle_hud(ref_frame, *ctx.mapper)) {
-        return false;
+        return RetractLineOutcome::AlreadyIdle;
     }
     if (settle_s > 0.0) {
         ctx.clock->sleep_s(settle_s);
     }
     if (ctx.should_stop()) {
-        return false;
+        return RetractLineOutcome::Aborted;
     }
     auto live = ctx.frames->capture();
-    if (!live.ok()) {
-        return false;
+    if (!live.ok() || live.value.empty()) {
+        return RetractLineOutcome::Aborted;
     }
     if (out_live_frame != nullptr) {
         *out_live_frame = live.value.clone();
     }
-    if (!ctx.hud_probe->is_idle_hud(live.value.view(), *ctx.mapper)) {
-        (void)fishing_core::retract_cast_and_wait(ctx, max_attempts);
-        if (out_live_frame != nullptr && !ctx.should_stop()) {
-            if (auto after = ctx.frames->capture(); after.ok()) {
-                *out_live_frame = std::move(after.value);
-            }
-        }
-        return true;
+    if (ctx.hud_probe->is_idle_hud(live.value.view(), *ctx.mapper)) {
+        return RetractLineOutcome::AlreadyIdle;
     }
-    return false;
+    const bool retracted = fishing_core::retract_cast_and_wait(ctx, max_attempts);
+    if (out_live_frame != nullptr && !ctx.should_stop()) {
+        if (auto after = ctx.frames->capture(); after.ok()) {
+            *out_live_frame = std::move(after.value);
+        }
+    }
+    if (ctx.should_stop()) {
+        return RetractLineOutcome::Aborted;
+    }
+    return retracted ? RetractLineOutcome::RetractedToIdle
+                     : RetractLineOutcome::RetractFailed;
+}
+
+bool retract_if_line_still_active(TaskContext& ctx,
+                                  const ImageView& ref_frame,
+                                  double settle_s,
+                                  Image* out_live_frame,
+                                  int max_attempts) {
+    return retract_line_if_active_detailed(ctx, ref_frame, settle_s, out_live_frame, max_attempts) ==
+           RetractLineOutcome::RetractedToIdle;
 }
 
 AutoEatResult run_safe_eat_guarded(TaskContext& ctx,

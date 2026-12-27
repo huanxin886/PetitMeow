@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/dialogue_detector.hpp"
+#include "petit/exploration_vision.hpp"
 
 namespace petit::aim_internal {
 
@@ -173,10 +175,10 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                         }
                         const int tx = std::clamp(static_cast<int>(std::lround(raw_tx)), drag_x0, drag_x1);
                         const int ty = std::clamp(static_cast<int>(std::lround(raw_ty)), drag_y0, drag_y1);
-                        const double ach_delta_720 =
-                            (stick_saturated_from_origin && has_valid_init_bob)
-                                ? (bridge_mid_720 / k_est)
-                                : (((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s);
+                        const double ach_delta_720 = compute_clamped_bridge_ach_delta_720(
+                            stick_saturated_from_origin, has_valid_init_bob, cast_pt,
+                            has_valid_init_bob ? *res.initial_bobber : Point{}, res.final_bobber,
+                            cur_ax, cur_ay, tx, ty, ux, uy, s, k_est);
                         if (ach_delta_720 < 60.0) continue;
                         const bool bridge_clipped =
                             (std::hypot(raw_tx - static_cast<double>(tx), raw_ty - static_cast<double>(ty)) / s) > 35.0;
@@ -275,11 +277,11 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                             }
                             const int tx = std::clamp(static_cast<int>(std::lround(raw_tx)), drag_x0, drag_x1);
                             const int ty = std::clamp(static_cast<int>(std::lround(raw_ty)), drag_y0, drag_y1);
-                            const double ach_delta_720 =
-                                (stick_saturated_from_origin && has_valid_init_bob)
-                                    ? (bridge_mid_720 / k_est)
-                                    : (((tx - cur_ax) * ux + (ty - cur_ay) * uy) / s);
-                            if (ach_delta_720 * k_est >= far_dry_dist + 15.0) {
+                            const double ach_delta_720 = compute_clamped_bridge_ach_delta_720(
+                                stick_saturated_from_origin, has_valid_init_bob, cast_pt,
+                                has_valid_init_bob ? *res.initial_bobber : Point{}, res.final_bobber,
+                                cur_ax, cur_ay, tx, ty, ux, uy, s, k_est);
+                            if (ach_delta_720 >= 60.0 && ach_delta_720 * k_est >= far_dry_dist + 15.0) {
                                 const double fscore = far_dry_dist + 25.0;
                                 if (!best_far_dry.has_value() || fscore < best_far_dry->score) {
                                     best_far_dry = CancelRayCand{fscore, cand_ang, Point{tx, ty}, i, true};
@@ -731,19 +733,32 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 break;
             }
         }
-        // 仅当真正出现水中咬钩图标，或松手前未能确认红球依然存在（存在切绿落水可能）且确认活跃垂钓 HUD 特征时，
-        // 才对红球原地未拉偏取消放行兜底收竿，且限制最多单轮尝试，严防工具轮偶发漏检导致反甩空竿白烧 7s。
+        // 抬指后完整跑满空闲轮询预算仍未恢复空闲时，先排除明显弹窗（地图/来电/好友总结/对话）；
+        // - 当红球原地取消（red_knob_no_cast && !stick_displaced）或已确认红球取消（cancel_red_confirmed）时，
+        //   仅采信强正向活跃垂钓证据（咬钩图标或 is_positive_active_fishing_hud），绝不放行弱顶角暖色兜底防反甩空竿；
+        // - 未确认红球且曾拉偏摇杆分支沿用兼容检测，且弹窗态一律禁止兜底点击收竿。
+        const bool popup_visible_after_cancel =
+            !last_after_cap.empty() &&
+            (is_map_overlay_frame(last_after_cap.view()) ||
+             detect_incoming_call_popup(last_after_cap.view(), *ctx.mapper).has_value() ||
+             detect_friend_summary_popup(last_after_cap.view(), *ctx.mapper).has_value() ||
+             (ctx.dialogue != nullptr && ctx.dialogue->detect(last_after_cap.view(), *ctx.mapper).has_value()) ||
+             DialogueDetector::has_cream_bubble_body(last_after_cap.view(), *ctx.mapper));
         const bool bite_visible_after_cancel =
-            !idle_restored && !last_after_cap.empty() && ctx.bite != nullptr && ctx.bite->ready() &&
+            !idle_restored && !last_after_cap.empty() && !popup_visible_after_cancel &&
+            ctx.bite != nullptr && ctx.bite->ready() &&
             ctx.bite->detect(last_after_cap.view(), *ctx.mapper).has_value();
+        const bool strict_positive_only = (red_knob_no_cast && !stick_displaced) || cancel_red_confirmed;
+        const bool active_hud_after_cancel =
+            !idle_restored && !last_after_cap.empty() && !popup_visible_after_cancel &&
+            (strict_positive_only
+                 ? TemplateHudProbe::is_positive_active_fishing_hud(last_after_cap.view(), *ctx.mapper)
+                 : TemplateHudProbe::is_active_fishing_hud_signature(last_after_cap.view(), *ctx.mapper));
         const bool confirmed_active_fishing_hud =
-            !idle_restored && !last_after_cap.empty() &&
-            (bite_visible_after_cancel ||
-             (!cancel_red_confirmed &&
-              TemplateHudProbe::is_active_fishing_hud_signature(last_after_cap.view(), *ctx.mapper)));
+            bite_visible_after_cancel || active_hud_after_cancel;
         if (should_retract_after_cancel_idle_timeout(
                 idle_restored, red_knob_no_cast, stick_displaced, confirmed_active_fishing_hud) &&
-            !ctx.should_stop()) {
+            !popup_visible_after_cancel && !ctx.should_stop()) {
             const int retract_max_attempts = (red_knob_no_cast && !stick_displaced) ? 1 : 3;
             if (red_knob_no_cast && !stick_displaced && confirmed_active_fishing_hud) {
                 PETIT_DBG_LOG(
@@ -754,17 +769,21 @@ void AimSession::cancel_cast(bool already_invalid, double knob_red_pixels_720_hi
                 ctx.clock->sleep_s(0.90 - elapsed_since_up);
             }
             if (!ctx.should_stop()) {
+                auto apply_retract_outcome = [&](const ImageView& view) {
+                    const RetractLineOutcome rc =
+                        retract_line_if_active_detailed(ctx, view, 0.0, nullptr, retract_max_attempts);
+                    idle_restored = (rc == RetractLineOutcome::AlreadyIdle ||
+                                     rc == RetractLineOutcome::RetractedToIdle);
+                };
                 if (auto final_cap = ctx.frames->capture();
                     final_cap.ok() && !final_cap.value.empty()) {
                     if (ctx.hud_probe->is_idle_hud(final_cap.value.view(), *ctx.mapper)) {
                         idle_restored = true;
                     } else {
-                        idle_restored =
-                            retract_if_line_still_active(ctx, final_cap.value.view(), 0.0, nullptr, retract_max_attempts);
+                        apply_retract_outcome(final_cap.value.view());
                     }
                 } else if (!last_after_cap.empty()) {
-                    idle_restored =
-                        retract_if_line_still_active(ctx, last_after_cap.view(), 0.0, nullptr, retract_max_attempts);
+                    apply_retract_outcome(last_after_cap.view());
                 }
             }
         }
@@ -975,7 +994,11 @@ bool AimSession::finalize_exit_release_or_cancel() {
                     if (auto after_cap = ctx.frames->capture();
                         after_cap.ok() && !after_cap.value.empty() &&
                         !ctx.hud_probe->is_idle_hud(after_cap.value.view(), *ctx.mapper)) {
-                        (void)retract_if_line_still_active(ctx, after_cap.value.view(), 0.0);
+                        const RetractLineOutcome rc =
+                            retract_line_if_active_detailed(ctx, after_cap.value.view(), 0.0);
+                        if (rc == RetractLineOutcome::RetractFailed) {
+                            PETIT_DBG_LOG(ctx, "[AIM] zero_detect_cast_dropped retract_line_if_active_detailed failed");
+                        }
                     }
                 }
             }

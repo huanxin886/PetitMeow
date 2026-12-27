@@ -61,10 +61,11 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
             now, hud_missing_since, last_stall_retract_t)) {
         stick.release_move();
         sync_sprint_rearm_on_stick_drop();
-        last_stall_retract_t = ctx.clock->now_s();
         detail::emit_warn(ctx, "卡滞自检发现空闲 HUD 持续消失（疑似误抛鱼线在水中导致左摇杆隐藏），执行安全收线脱困……");
-        if (retract_if_line_still_active(ctx, fv, 0.12)) {
-            const double after_t = ctx.clock->now_s();
+        const RetractLineOutcome retract_rc = retract_line_if_active_detailed(ctx, fv, 0.12);
+        const double after_t = ctx.clock->now_s();
+        last_stall_retract_t = after_t;
+        if (retract_rc == RetractLineOutcome::RetractedToIdle) {
             hud_missing_since = -1.0;
             hud_no_ocean_since = -1.0;
             stall_ticks = 0;
@@ -73,6 +74,21 @@ TickFlow CoastalPatrolSession::recover_from_stall(CoastalTickState& ts) {
             place_warned = false;
             place_reseated_since_progress = false;
             stall_grace_until = after_t + 2.0;
+            prev_frame = {};
+            if (nav.active()) nav_trk.reset(after_t);
+            return TickFlow::ContinueTick;
+        }
+        if (retract_rc == RetractLineOutcome::RetractFailed) {
+            detail::emit_warn(ctx, "海岸卡滞前置自动收线未能在上限内恢复空闲HUD，跳过过期帧扫海/绕障，下一拍复核");
+            stall_grace_until = std::max(stall_grace_until, after_t + 1.5);
+            prev_frame = {};
+            if (nav.active()) nav_trk.reset(after_t);
+            return TickFlow::ContinueTick;
+        }
+        if (retract_rc == RetractLineOutcome::Aborted) {
+            if (ctx.should_stop()) {
+                return TickFlow::BreakLoop;
+            }
             prev_frame = {};
             if (nav.active()) nav_trk.reset(after_t);
             return TickFlow::ContinueTick;

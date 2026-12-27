@@ -1045,4 +1045,36 @@ inline constexpr double kAimCancelUnconfirmedRedIdleMinS = 0.35;
            consecutive_idle_after_window >= 2;
 }
 
+// 窄桥/隔堤取消点经过屏幕安全拖拽区 [drag_x0..x1, drag_y0..y1] clamp 后，计算沿射线 (ux, uy) 的真实可用 720p 摇杆行程：
+// 摇杆饱和分支使用 cast_pt + initial_bobber 绝对坐标还原真实预期浮漂位置，严禁在点位已被屏边截断时仍按理论 bridge_mid_720/k_est 虚报可达。
+[[nodiscard]] inline double compute_clamped_bridge_ach_delta_720(
+    bool stick_saturated_from_origin,
+    bool has_valid_init_bob,
+    Point cast_pt,
+    Point initial_bobber,
+    Point final_bobber,
+    int cur_ax,
+    int cur_ay,
+    int clamped_tx,
+    int clamped_ty,
+    double ux,
+    double uy,
+    double scale,
+    double k_est) noexcept {
+    const double s = std::max(0.25, scale);
+    const double k = std::max(0.25, k_est);
+    if (stick_saturated_from_origin && has_valid_init_bob) {
+        const double est_bx = static_cast<double>(initial_bobber.x) +
+                              static_cast<double>(clamped_tx - cast_pt.x) * k;
+        const double est_by = static_cast<double>(initial_bobber.y) +
+                              static_cast<double>(clamped_ty - cast_pt.y) * k;
+        return ((est_bx - static_cast<double>(final_bobber.x)) * ux +
+                (est_by - static_cast<double>(final_bobber.y)) * uy) /
+               (s * k);
+    }
+    return (static_cast<double>(clamped_tx - cur_ax) * ux +
+            static_cast<double>(clamped_ty - cur_ay) * uy) /
+           s;
+}
+
 } // namespace petit

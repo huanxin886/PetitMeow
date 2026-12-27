@@ -268,7 +268,22 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                     }
                     if (rod_confirmed_missing) {
                         // 先排查是否因上一次抛竿未收线导致右侧工具栏隐藏，再补掏钓竿。
-                        if (retract_if_line_still_active(ctx, fv, 0.12)) {
+                        const RetractLineOutcome retract_rc = retract_line_if_active_detailed(ctx, fv, 0.12);
+                        if (retract_rc == RetractLineOutcome::RetractedToIdle) {
+                            prev_frame = {};
+                            nav_trk.reset(ctx.clock->now_s());
+                            return TickFlow::ContinueTick;
+                        }
+                        if (retract_rc == RetractLineOutcome::RetractFailed) {
+                            detail::emit_warn(ctx, "海岸见鱼前置自动收杆未能在上限内恢复空闲HUD，跳过旧帧切竿并下一拍复核");
+                            prev_frame = {};
+                            nav_trk.reset(ctx.clock->now_s());
+                            return TickFlow::ContinueTick;
+                        }
+                        if (retract_rc == RetractLineOutcome::Aborted) {
+                            if (ctx.should_stop()) {
+                                return TickFlow::BreakLoop;
+                            }
                             prev_frame = {};
                             nav_trk.reset(ctx.clock->now_s());
                             return TickFlow::ContinueTick;
