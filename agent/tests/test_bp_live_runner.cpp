@@ -723,6 +723,49 @@ void test_world_tile_bijection_and_require_nav_fail_closed() {
     CHECK(env.pave_commits == 0);
 }
 
+void test_calibrate_existing_green_cursor_zero_stray_pave() {
+    ScopedTempDir tmp("zero_stray_calib");
+    FakeMobileRoadEnv env;
+    env.in_road_mode = true;
+    // 模拟刚进入「星球建设 -> 路面」时默认绿框已停在标定探针点 (590, 270) 且底栏停留在「复古街区路」；
+    // 标定阶段绝不可对其做二次点击误落 1 格杂砖！
+    env.cursor = {590, 270};
+    env.selected_slot = 1; // 复古街区路
+    DummyClock clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "single_sand_only";
+    b0.blueprint_id = "single_sand_only";
+    b0.revision = 1;
+    // 仅要求在 (400, 200) 与 (402, 200) 铺 2 格「原始沙土路」（与中心锚点 (401, 200) 不同，便于验证 (401,200) 零杂砖）
+    b0.road_plan = bp::compile_road_build_plan({
+        {{400, 200}, 1, "tile-01-raw-sand", "sand", "", "t0"},
+        {{402, 200}, 1, "tile-01-raw-sand", "sand", "", "t2"},
+    });
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 5;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    CHECK(r.ok);
+    CHECK(r.verified_cells == 2u);
+    CHECK(env.paved_cells.size() == 2u); // 严禁在中心锚点 (401,200) 误落任何「复古街区路」杂砖！
+    for (const auto& kv : env.paved_cells) {
+        CHECK(kv.second == "原始沙土路");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -732,6 +775,7 @@ int main() {
     test_delayed_world_entry_animation_and_pave();
     test_material_replace_keeps_identical_anchor_and_same_material_noop();
     test_world_tile_bijection_and_require_nav_fail_closed();
+    test_calibrate_existing_green_cursor_zero_stray_pave();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;

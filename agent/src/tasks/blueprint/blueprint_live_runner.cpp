@@ -524,6 +524,7 @@ public:
             (void)save_live_execution_journal_atomic(journal_path, journal);
         }
 
+        const fs::path anchor_cache_path = resolve_overrides() / "blueprints" / "live_viewport_anchor.json";
         if (res.stop_code.empty()) {
             res.ok = (res.verified_cells > 0u || res.skipped_journal_cells == res.planned_cells);
             res.stop_code = res.ok ? "live_batch_completed" : "live_batch_no_progress";
@@ -532,6 +533,17 @@ public:
                                  " 格，断点跳过 " + std::to_string(res.skipped_journal_cells) +
                                  " 格，障碍/阻挡 " + std::to_string(res.blocked_cells) + " 格")
                               : "未产生任何有效落砖（目标均被障碍阻挡或材质未解锁）";
+            // 若本次经定点导航或已复用定点锚点完成铺装且仍停留在建设视口内，记录当前屏幕中心 (640, 270)
+            // 对应的精确世界格，供紧随其后的同地一键换材重铺/断点续铺零抖动复用（目标移远或离场则自动失效重走 M 图寻路）。
+            if (res.ok && (navigated_to_world || reused_viewport_anchor_) && calib_.calibrated) {
+                const double dx_cells = (640.0 - calib_.anchor_px_x) / std::max(10.0, calib_.cell_w_px);
+                const double dy_cells = (270.0 - calib_.anchor_px_y) / std::max(10.0, calib_.cell_h_px);
+                const WorldCell final_center_wc{
+                    calib_.anchor_cell.gx + static_cast<int>(std::lround(dx_cells)),
+                    calib_.anchor_cell.gz - static_cast<int>(std::lround(dy_cells)),
+                };
+                save_viewport_anchor_cache(anchor_cache_path, active_island_id_, final_center_wc);
+            }
         }
         return res;
     }
@@ -635,14 +647,100 @@ private:
         }
     }
 
+    struct ViewportAnchorCache {
+        std::string island_id;
+        WorldCell center_cell{};
+        std::int64_t updated_at_ms = 0;
+    };
+
+    std::optional<ViewportAnchorCache> load_viewport_anchor_cache(const fs::path& path) const {
+        if (path.empty()) return std::nullopt;
+        std::error_code ec;
+        if (!fs::is_regular_file(path, ec) || ec) return std::nullopt;
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs.is_open()) return std::nullopt;
+        std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        const auto parsed = parse_json(raw);
+        if (!parsed.ok() || !parsed.value.is_object()) return std::nullopt;
+        const auto& obj = parsed.value;
+        ViewportAnchorCache out{};
+        if (const auto* v = obj.find("islandId"); v && v->is_string()) out.island_id = v->as_string();
+        if (const auto* v = obj.find("gx"); v && v->is_number()) out.center_cell.gx = v->as_int();
+        else return std::nullopt;
+        if (const auto* v = obj.find("gz"); v && v->is_number()) out.center_cell.gz = v->as_int();
+        else return std::nullopt;
+        if (const auto* v = obj.find("updatedAtMs"); v && v->is_number()) out.updated_at_ms = v->as_int64();
+        return out;
+    }
+
+    void save_viewport_anchor_cache(const fs::path& path,
+                                    const std::string& island_id,
+                                    WorldCell center_cell) const {
+        if (path.empty()) return;
+        std::error_code ec;
+        fs::create_directories(path.parent_path(), ec);
+        if (ec) return;
+        JsonValue obj = JsonValue::object();
+        obj.set("schemaVersion", 1);
+        obj.set("islandId", island_id);
+        obj.set("gx", center_cell.gx);
+        obj.set("gz", center_cell.gz);
+        obj.set("updatedAtMs", now_epoch_ms());
+        const fs::path tmp = path.string() + ".tmp";
+        {
+            std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+            if (!ofs.is_open()) return;
+            const std::string dump = obj.dump() + "\n";
+            ofs.write(dump.data(), static_cast<std::streamsize>(dump.size()));
+            if (!ofs.good()) return;
+        }
+        fs::rename(tmp, path, ec);
+        if (ec) {
+            fs::remove(path, ec);
+            ec.clear();
+            fs::rename(tmp, path, ec);
+        }
+    }
+
     bool navigate_to_world_anchor_if_needed(WorldCell target_center,
                                             WorldCell& out_anchor_cell,
                                             bool& out_navigated,
                                             BlueprintLiveRunResult& res) {
         out_anchor_cell = target_center;
         out_navigated = false;
+        reused_viewport_anchor_ = false;
+        active_island_id_ = cfg_.island_id;
         if (!cfg_.navigate_to_target) {
             return true;
+        }
+
+        // 若当前仍停留在「星球建设 -> 路面」界面，且最近 15 分钟内刚在本岛同一视口中心（<=3.5 格）完成定点定位，
+        // 直接复用既有亚像素镜头锚点，避免无谓退回主世界在无特征雪原重开 M 图引发 ±1 行漂移。
+        const fs::path anchor_cache_path = resolve_overrides() / "blueprints" / "live_viewport_anchor.json";
+        if (const auto cached_anchor = load_viewport_anchor_cache(anchor_cache_path); cached_anchor.has_value()) {
+            const std::int64_t age_ms = std::abs(now_epoch_ms() - cached_anchor->updated_at_ms);
+            const bool island_ok = cfg_.island_id.empty() || cached_anchor->island_id.empty() ||
+                                   cfg_.island_id == cached_anchor->island_id;
+            const double dist = std::hypot(
+                static_cast<double>(cached_anchor->center_cell.gx - target_center.gx),
+                static_cast<double>(cached_anchor->center_cell.gz - target_center.gz));
+            if (island_ok && age_ms <= 15LL * 60LL * 1000LL && dist <= 3.5) {
+                if (auto cur = capture_norm(); cur && is_in_road_mode(cur->view())) {
+                    out_anchor_cell = cached_anchor->center_cell;
+                    out_navigated = true;
+                    reused_viewport_anchor_ = true;
+                    active_island_id_ = !cached_anchor->island_id.empty() ? cached_anchor->island_id : cfg_.island_id;
+                    res.navigated_to_target = true;
+                    res.arrived_world_cell = cached_anchor->center_cell;
+                    res.arrival_error_tiles = dist;
+                    ctx_.emit_log("【蓝图实机建设】当前仍位于指定建造区路面视口内（锚点=(" +
+                                  std::to_string(cached_anchor->center_cell.gx) + "," +
+                                  std::to_string(cached_anchor->center_cell.gz) + ")，目标=(" +
+                                  std::to_string(target_center.gx) + "," +
+                                  std::to_string(target_center.gz) + ")），直接复用精准镜头基准零漂移施工！");
+                    return true;
+                }
+            }
         }
 
         const fs::path pi_root = resolve_pi_root_for_nav();
@@ -765,6 +863,7 @@ private:
 
         out_anchor_cell = arrived_wc;
         out_navigated = true;
+        active_island_id_ = nav.island_id();
         res.navigated_to_target = true;
         res.arrived_world_cell = arrived_wc;
         res.arrival_error_tiles = err;
@@ -1144,13 +1243,20 @@ private:
 
         for (const Point& probe_pt : probe_candidates) {
             if (!rect_contains(ui_.safe_viewport, probe_pt)) continue;
-            // 单击地面仅移动绿色预览光标，不落砖（实机已证实！）
-            if (!tap_ref(probe_pt, 0.30)) return false;
-            res.zero_touch_guaranteed = false;
+
+            // 防误落砖守卫：进入「路面」时游戏默认已在屏幕中心 (640, 270) 显示 1x1 绿色预览框；
+            // 若该探针点上已存在绿框，严禁再次单击（否则等同二次点击落砖，会误铺 1 格杂砖！），直接零触控读取包围盒标定。
             auto frame = capture_norm();
             if (!frame) return false;
-
-            const PreviewProbeResult box = probe_road_preview_box(frame->view(), probe_pt);
+            PreviewProbeResult box = probe_road_preview_box(frame->view(), probe_pt, 55, 45);
+            if (!box.found && !box.blocked) {
+                // 该点当前无预览框 -> 单击仅移动绿色预览光标，绝不落砖
+                if (!tap_ref(probe_pt, 0.30)) return false;
+                res.zero_touch_guaranteed = false;
+                frame = capture_norm();
+                if (!frame) return false;
+                box = probe_road_preview_box(frame->view(), probe_pt);
+            }
             const auto fg = flower_grid_near(frame->view(), probe_pt);
 
             if (box.blocked && !box.found) {
@@ -1448,6 +1554,8 @@ private:
     std::string active_material_id_;
     int active_brush_size_ = 0;
     int current_material_page_ = 0;
+    bool reused_viewport_anchor_ = false;
+    std::string active_island_id_;
 };
 
 } // namespace
