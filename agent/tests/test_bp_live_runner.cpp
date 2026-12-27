@@ -137,6 +137,7 @@ public:
     int stamp_slot = 0;
     int stamp_rot = 0;
     int stamp_wrong_brush_count = 0;
+    int left_joystick_hijack_clicks = 0;
     std::map<std::pair<int, int>, std::pair<int, int>> stamped_cells;
     std::vector<std::string> slot_names = {"原始沙土路", "复古街区路", "城市柏油路"};
     std::set<std::pair<int, int>> blocked_screen_cells;
@@ -417,6 +418,14 @@ public:
             } else {
                 selected_slot = -1;
             }
+            return true;
+        }
+        // 模拟 MuMu 实机左侧平移摇杆隐藏触控区（x<=295, y∈[210, 440]）：
+        // 任何落入该区的单击都会被游戏劫持为瞬时摇杆推杆，强行向东北移镜（景物左移 35px、下移 28px）！
+        if (x <= 295 && y >= 210 && y <= 440) {
+            ++left_joystick_hijack_clicks;
+            cam_shift_x -= 35;
+            cam_shift_y += 28;
             return true;
         }
         // 中性停泊或地面预览/二次点击落砖
@@ -1006,12 +1015,25 @@ void test_large_perler_bead_multi_pan_zero_drift_and_stamps() {
     cfg.overrides_dir = tmp.path / "overrides";
 
     const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
-    if (!r.ok || r.verified_cells != 80u || env.paved_cells.size() != 80u || env.paved_cells != expected_mat) {
+    if (!r.ok || r.verified_cells != 80u || env.paved_cells.size() != 80u || env.paved_cells != expected_mat || env.stamped_cells != expected_stamps) {
         std::cerr << "[DIAG perler] ok=" << r.ok << " code=" << r.stop_code
                   << " verified=" << r.verified_cells << " blocked=" << r.blocked_cells
-                  << " paved=" << env.paved_cells.size() << " pans=" << r.camera_pans
+                  << " paved=" << env.paved_cells.size() << " stamped=" << env.stamped_cells.size()
+                  << " pans=" << r.camera_pans << " hijack=" << env.left_joystick_hijack_clicks
                   << " resnaps=" << r.grid_phase_resnaps
                   << " vx=" << r.calibration.pan_px_per_sec_x << " vy=" << r.calibration.pan_px_per_sec_y << "\n";
+        for (const auto& [k, v] : expected_stamps) {
+            auto it = env.stamped_cells.find(k);
+            if (it == env.stamped_cells.end() || it->second != v) {
+                std::cerr << "  ST_MISS (" << k.first << "," << k.second << ") exp=(" << v.first << "," << v.second
+                          << ") got=" << (it == env.stamped_cells.end() ? "<none>" : (std::to_string(it->second.first) + "," + std::to_string(it->second.second))) << "\n";
+            }
+        }
+        for (const auto& [k, v] : env.stamped_cells) {
+            if (expected_stamps.find(k) == expected_stamps.end()) {
+                std::cerr << "  ST_EXTRA (" << k.first << "," << k.second << ") got=(" << v.first << "," << v.second << ")\n";
+            }
+        }
         for (const auto& [k, v] : expected_mat) {
             auto it = env.paved_cells.find(k);
             if (it == env.paved_cells.end() || it->second != v) {
@@ -1040,6 +1062,7 @@ void test_large_perler_bead_multi_pan_zero_drift_and_stamps() {
     CHECK(env.stamped_cells.size() == 32u);
     CHECK(env.stamped_cells == expected_stamps); // 32/32 每一格有向白线槽位与旋转角 100% 精确一致，零空地误印！
     CHECK(env.stamp_wrong_brush_count == 0);     // Shift-Left：切入印花前必已切回 1 格笔刷，严禁 3x3 九宫格错印！
+    CHECK(env.left_joystick_hijack_clicks == 0); // Shift-Left：严禁任何点击落入左摇杆隐藏触控区！
     CHECK(env.brush_size == 1);
 }
 
@@ -1196,6 +1219,7 @@ void test_ortho_mosaic_slam_recovers_from_severe_pan_speed_error() {
     CHECK(env.paved_cells == expected_mat);
     CHECK(env.stamped_cells == expected_stamps);
     CHECK(env.stamp_wrong_brush_count == 0);
+    CHECK(env.left_joystick_hijack_clicks == 0);
     CHECK(env.brush_size == 1);
 }
 
@@ -1293,7 +1317,34 @@ void test_dropped_pan_touch_zero_motion_never_hallucinates_drift() {
     CHECK(env.paved_cells == expected_mat);
     CHECK(env.stamped_cells == expected_stamps);
     CHECK(env.stamp_wrong_brush_count == 0);
+    CHECK(env.left_joystick_hijack_clicks == 0);
     CHECK(env.brush_size == 1);
+}
+
+void test_left_joystick_exclusion_and_ortho_zero_motion_dominant() {
+    // 1. 静态几何防线：安全视口、1x1/3x3 落点安全区与备用停泊点必须彻底远离 MuMu 左摇杆隐藏触控区 (x<=295, y>=210)
+    const bp::MobileRoadUiSpec ui{};
+    CHECK(ui.safe_viewport.x >= 300);
+    CHECK(ui.neutral_park_alt_pt.x >= 300 || ui.neutral_park_alt_pt.y < 200);
+    bp::RoadViewportCalibration calib{};
+    calib.cell_w_px = 73.0;
+    calib.cell_h_px = 62.0;
+    const petit::Rect safe1 = calib.safe_rect_for_brush(ui.safe_viewport, 1, 16);
+    const petit::Rect safe3 = calib.safe_rect_for_brush(ui.safe_viewport, 3, 4);
+    CHECK(safe1.x >= 350);
+    CHECK(safe1.x + safe1.w <= 885);
+    CHECK(safe3.x >= 410);
+    CHECK(safe3.x + safe3.w <= 825);
+
+    // 2. 全图正射零位移主峰拦截：复现 MuMu p473 L065 与 p447_v2 L051/L061/L071 四次漏触真例
+    CHECK(bp::is_ortho_zero_motion_dominant(-0.00, 0.007, 0.757, 0.647)); // p473 L065
+    CHECK(bp::is_ortho_zero_motion_dominant(-0.00, -0.00, 0.751, 0.526)); // p447_v2 L051
+    CHECK(bp::is_ortho_zero_motion_dominant(-0.01, 0.010, 0.725, 0.594)); // p447_v2 L061
+    CHECK(bp::is_ortho_zero_motion_dominant(-0.00, -0.01, 0.620, 0.500)); // p447_v2 L071
+    // 真移镜与周期低 margin 假零峰绝不误拦
+    CHECK(!bp::is_ortho_zero_motion_dominant(1.20, 0.00, 0.90, 0.45));
+    CHECK(!bp::is_ortho_zero_motion_dominant(0.00, 0.00, 0.75, 0.71));
+    CHECK(!bp::is_ortho_zero_motion_dominant(0.00, 0.00, 0.52, 0.30));
 }
 
 void test_slam_large_jump_rejects_low_margin_bypass() {
@@ -1347,6 +1398,7 @@ int main() {
     test_dropped_pan_touch_zero_motion_never_hallucinates_drift();
     test_slam_large_jump_rejects_low_margin_bypass();
     test_probe_road_preview_box_ignores_nearby_green_foliage();
+    test_left_joystick_exclusion_and_ortho_zero_motion_dominant();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;

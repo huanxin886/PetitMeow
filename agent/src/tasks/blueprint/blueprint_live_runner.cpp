@@ -1004,7 +1004,7 @@ public:
                 // 达到单批保存步长后点击游戏右侧软盘保存按钮并落盘流水（大拼豆多视口模式适当放宽中间保存周期以减少居中横幅停顿）
                 const std::size_t mid_save_stride =
                     (max_cells_this_session > static_cast<std::size_t>(std::max(1, cfg_.batch_limit)))
-                        ? std::max<std::size_t>(static_cast<std::size_t>(std::max(1, cfg_.batch_limit)), 30u)
+                        ? std::max<std::size_t>(static_cast<std::size_t>(std::max(1, cfg_.batch_limit)), 45u)
                         : static_cast<std::size_t>(std::max(1, cfg_.batch_limit));
                 if (dirty_since_save >= mid_save_stride) {
                     if (commit_in_game_save(res)) {
@@ -2476,15 +2476,23 @@ private:
             bool used_ortho = false;
             bool high_conf_step = false;
             const double step_exp_err = std::hypot(ortho_m.d_cam_gx - exp_d_gx, ortho_m.d_cam_gz - exp_d_gz);
+            const double dot_c = ortho_m.d_cam_gx * exp_d_gx + ortho_m.d_cam_gz * exp_d_gz;
+            const double cos_theta =
+                (ortho_mag > 1e-6 && exp_cells_mag > 1e-6) ? (dot_c / (ortho_mag * exp_cells_mag)) : 0.0;
+            // 方向锥防周期混叠守卫：摇杆推杆方向误差（含 X/Y 速度比偏差）绝不超过 30°；
+            // 当正射偏离预期 >0.65 格时，必须与推杆方向高度共线（cos>=0.86），彻底阻断周期砖列 ±1 格侧跳别名！
+            const bool dir_consistent =
+                (exp_cells_mag < 0.45) ? (dot_c > 0.0)
+                                       : (step_exp_err > 0.65 ? (cos_theta >= 0.86) : (cos_theta >= 0.70));
             const bool ortho_peak_ok =
                 ortho_m.valid &&
+                dir_consistent &&
                 ((step_exp_err > 0.65)
                      ? (ortho_m.r1 >= 0.78 && (ortho_m.r1 - ortho_m.r2) >= 0.08)
                      : (ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.75, 0.03) ||
                         ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.56, 0.07) ||
                         (step_exp_err <= 0.42 && ortho_m.r1 >= 0.40 && (ortho_m.r1 - ortho_m.r2) >= 0.18)));
             if (ortho_peak_ok) {
-                const double dot_c = ortho_m.d_cam_gx * exp_d_gx + ortho_m.d_cam_gz * exp_d_gz;
                 if (dot_c > 0.0 && ortho_mag >= 0.15 * exp_cells_mag && ortho_mag <= 3.2 * std::max(0.6, exp_cells_mag)) {
                     apply_world_camera_delta(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
                     used_ortho = true;
@@ -2522,6 +2530,19 @@ private:
                                 std::to_string(calib_.cam_anchor_gz).substr(0, 6) + ")");
 
             if (!used_ortho) {
+                // 全图正射零位移主峰优先拦截：严禁周期路砖上的次级模板匹配 measure_camera_shift_px 误吸 ±1 邻格而绕过零位移守卫！
+                if (ortho_m.valid &&
+                    is_ortho_zero_motion_dominant(ortho_m.d_cam_gx, ortho_m.d_cam_gz, ortho_m.r1, ortho_m.r2)) {
+                    ctx_.emit_level_log(common::LogLevel::Debug,
+                                        "[BP_PAN] ms=" + std::to_string(hold_ms) +
+                                        " ZERO_MOTION_ORTHO zmad=" + std::to_string(ortho_zmad).substr(0, 4) +
+                                        " r1=" + std::to_string(ortho_m.r1).substr(0, 5) +
+                                        " r2=" + std::to_string(ortho_m.r2).substr(0, 5) +
+                                        " retry=" + std::to_string(consecutive_zero_motion + 1));
+                    if (++consecutive_zero_motion >= 3) break;
+                    sleep_s(0.30);
+                    continue;
+                }
                 const auto measured = measure_camera_shift_px(before->view(), after->view());
                 const double expected_mag = std::hypot(expected_dx, expected_dy);
                 bool accept_measured = false;
@@ -2857,9 +2878,9 @@ private:
             return false;
         }
         if (!tap_ref(ui_.save_btn, 0.50)) return false;
-        // 等待游戏内居中「保存成功」横幅彻底淡出且保存瞬时输入锁完全释放，
+        // 等待游戏内居中「保存成功」横幅彻底淡出且保存瞬时输入锁完全释放（实测含偶发 2.6~2.9s 存档锁），
         // 避免静止横幅劫持下一帧正射互相关峰值到 (0,0) 或吞掉紧随其后的摇杆移镜。
-        sleep_s(2.10);
+        sleep_s(2.50);
         ++res.save_commits;
         res.saved_in_game = true;
         return true;
@@ -3427,6 +3448,15 @@ bool is_valid_mosaic_slam_match(double jump_cells,
         return false;
     };
     return small_peak_ok(0.76, 0.04) || small_peak_ok(0.68, 0.09);
+}
+
+bool is_ortho_zero_motion_dominant(double d_cam_gx,
+                                   double d_cam_gz,
+                                   double r1,
+                                   double r2) noexcept {
+    return std::hypot(d_cam_gx, d_cam_gz) <= 0.14 &&
+           r1 >= 0.58 &&
+           (r1 - r2) >= 0.08;
 }
 
 std::optional<std::pair<double, double>> measure_camera_shift_px(const ImageView& before,

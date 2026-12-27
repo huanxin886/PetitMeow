@@ -67,11 +67,13 @@ struct MobileRoadUiSpec {
     // 6. 左侧镜头平移摇杆（MuMu 1280x720 最小二乘圆拟合实测圆心 (144, 372)，亮环半径 32px，满推恒速半径 54px）
     Point pan_joystick_center{144, 372};
     int pan_joystick_radius = 54;
-    // 安全铺装视口（中心 x=575）：MuMu 1280x720 裸雪地逐点实测证实 x<=860 100% 落砖 (MAD 12+)，x>=905 游戏静默拒铺 (MAD 0.47)；
-    // 限定视口 x∈[215, 935] 使 1x1 安全区严格落在 x∈[269, 881]，彻底消除最东列拒铺假阻挡，并避开左侧摇杆与右侧 HUD。
-    Rect safe_viewport{215, 125, 720, 290};
+    // 安全铺装视口（中心 x=620）：MuMu 1280x720 实机双实验标定：
+    // - 左侧平移摇杆隐藏触控区覆盖 x<=295, y>=210（单击 (260,260)/(283,227) 会触发镜头强推 -35px X/+28px Y，x>=300 实测 0 位移）；
+    // - 右侧裸雪地逐点实测 x<=860 100% 落砖，x>=905 游戏静默拒铺；
+    // 故收紧至 x∈[305, 935]（1x1 落点 x∈[358, 882]，3x3 中心 x∈[420, 820]），彻底隔离左摇杆误触与右侧拒铺区。
+    Rect safe_viewport{305, 125, 630, 290};
     Point neutral_park_pt{1060, 145};
-    Point neutral_park_alt_pt{270, 145};
+    Point neutral_park_alt_pt{320, 145};
 
     // 7. 底部「印花 -> 绿茵场」白线印花实测 UI 坐标（5 种基础线型 + 右下角「旋转图案」按钮）
     Point stamp_greenfield_card_btn{597, 544};
@@ -254,6 +256,14 @@ struct WhiteLineStampSlotMapping {
                                               double r1,
                                               double r2,
                                               bool tight_window) noexcept;
+
+// 判定全图去光标正射配准是否明确锁定在零位移主峰 (0,0)：
+// 当摇杆漏触或保存后输入冻结导致镜头未动但残余提示条/光照把 ortho_zmad 抬高时，
+// 优先采信全图正射 (0,0) 主峰（r1>=0.58 且领先次峰 >=0.08），阻断周期砖纹上模板回退误吸邻格并凭空叠加 1.3 格漂移。
+[[nodiscard]] bool is_ortho_zero_motion_dominant(double d_cam_gx,
+                                                 double d_cam_gz,
+                                                 double r1,
+                                                 double r2) noexcept;
 
 // 抗云朵 3x3 高方差子块中位数互相关位移测量：返回景物相对位移 (dx, dy) 像素（镜头向右移则景物向左移 dx<0）。
 [[nodiscard]] std::optional<std::pair<double, double>> measure_camera_shift_px(const ImageView& before,
