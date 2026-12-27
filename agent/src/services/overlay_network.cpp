@@ -505,12 +505,16 @@ bool detect_dimmed_reward_overlay_cue_fast(const ImageView& frame_bgr, const Coo
     int total = 0;
     int white_px = 0;
     int strong_edges = 0;
+    int max_row_edges = 0;
+    int min_white_x = text_band.right();
+    int max_white_x = text_band.x - 1;
     double bg_sum = 0.0;
     int bg_cnt = 0;
     double white_sum = 0.0;
     for (int y = text_band.y; y < text_band.bottom(); y += step) {
         const std::uint8_t* row = frame_bgr.row(y);
         int prev_gray = -1;
+        int row_edges = 0;
         for (int x = text_band.x; x < text_band.right(); x += step) {
             const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
             const int b = p[0], g = p[1], rv = p[2];
@@ -522,17 +526,29 @@ bool detect_dimmed_reward_overlay_cue_fast(const ImageView& frame_bgr, const Coo
             if (gray >= 195 && sat <= 55) {
                 ++white_px;
                 white_sum += static_cast<double>(gray);
+                if (x < min_white_x) min_white_x = x;
+                if (x > max_white_x) max_white_x = x;
             } else {
                 bg_sum += static_cast<double>(gray);
                 ++bg_cnt;
             }
             if (prev_gray >= 0 && std::abs(gray - prev_gray) >= 65) {
                 ++strong_edges;
+                ++row_edges;
             }
             prev_gray = gray;
         }
+        if (row_edges > max_row_edges) {
+            max_row_edges = row_edges;
+        }
     }
     if (total <= 0 || bg_cnt <= 0 || white_px < 10 || strong_edges < 12) {
+        return false;
+    }
+    // 真实底部提示文字（「点击任意处领取奖励 / 点击屏幕继续」）呈宽水平展开且单行多笔画跳变；
+    // 排斥鱼塘暗草地/傍晚场景中脚下 8-20px 窄垂直引导白线（跨度窄且单行仅 2 次边缘跳变）。
+    const int min_text_span_px = std::max(28, static_cast<int>(std::lround(48.0 * std::max(0.25, mapper.scale()))));
+    if (max_white_x < min_white_x || (max_white_x - min_white_x) < min_text_span_px || max_row_edges < 6) {
         return false;
     }
     const double white_ratio = static_cast<double>(white_px) / static_cast<double>(total);

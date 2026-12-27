@@ -219,6 +219,14 @@ void test_monthly_card_and_battle_pass_safety() {
         black_loading.fill_bgr(0, 0, 0);
         expect_true(!services::detect_dimmed_reward_overlay_cue_fast(black_loading.view(), mapper),
                     "pure black loading frame must not trigger dimmed reward cue");
+
+        // 暗绿草地鱼塘 + 脚下 8px 垂直引导白线：虽满足顶角暗亮度与白像素数，但非横向多笔画提示文字，严禁误判暗幕领奖弹窗。
+        Image dark_grass_white_line(1280, 720, 3);
+        dark_grass_white_line.fill_bgr(55, 168, 72);
+        dark_grass_white_line.fill_rect_bgr(Rect{604, 0, 72, 720}, 43, 85, 132);
+        dark_grass_white_line.fill_rect_bgr(Rect{636, 0, 8, 720}, 235, 235, 235);
+        expect_true(!services::detect_dimmed_reward_overlay_cue_fast(dark_grass_white_line.view(), mapper),
+                    "pond vertical white route line on dark grass must not trigger dimmed reward cue");
     }
     {
         const int before = backend.click_count;
