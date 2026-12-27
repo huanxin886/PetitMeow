@@ -1003,8 +1003,14 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
             const bool hud_occluded =
                 ctx.is_idle_hud && !ctx.is_idle_hud(after.value.view(), *ctx.mapper) &&
                 !(!modal_dimmed && is_bright_world_hud_only_rod_hidden(after.value.view()));
+            // 兜底弹窗 OCR 周期按时间不变量（~0.90s）随 poll_interval_s 伸缩：
+            // 默认 0.45s 时 stride=2 与历史 (iter%2==1) 完全等价；鱼塘 0.15s 快轮询时 stride=6 保持 0.90s 周期免 3x OCR 开销。
+            const int periodic_ocr_stride =
+                std::max(2, static_cast<int>(std::lround(0.90 / std::max(0.05, config_.poll_interval_s))));
+            const bool periodic_modal_poll =
+                (iter > 0) && ((iter % periodic_ocr_stride) == (periodic_ocr_stride - 1));
             const bool need_modal_ocr =
-                ready_to_restore || zero_vanished || modal_dimmed || hud_occluded || !st.hunger_zero || (iter % 2 == 1);
+                ready_to_restore || zero_vanished || modal_dimmed || hud_occluded || !st.hunger_zero || periodic_modal_poll;
             const bool post_fast_small_roi = !modal_dimmed && !hud_occluded;
             if (need_modal_ocr) {
                 const auto mir = try_confirm_miracle_modal_checked(ctx, after_fp, policy, post_fast_small_roi);

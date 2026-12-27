@@ -540,8 +540,15 @@ PondFlow PondPatrolSession::try_resolve_wl_corner_vertex(PondTickState& ts,
         if (!tuning.running_mode && !skip_search_once && pond_scene_water_valid(scene) &&
             corner_turn_defer_ticks < 2 &&
             !feet_truly_wet_wl(scene, reacquire_mask, cur_feet, cur_scale, cfg)) {
-            auto pre_fish = pond_fish(
-                ctx, cfg, frame, scene, cur_feet, reacquire_mask, /*confirming=*/false);
+            std::vector<FishShadow> pre_fish;
+            if (ts.pre_seg_raw_fish_boxes.has_value()) {
+                pre_fish = filter_pond_raw_fish_boxes(
+                    ctx, cfg, frame, scene, cur_feet, reacquire_mask, *ts.pre_seg_raw_fish_boxes);
+                ts.pre_seg_raw_fish_boxes.reset();
+            } else {
+                pre_fish = pond_fish(
+                    ctx, cfg, frame, scene, cur_feet, reacquire_mask, /*confirming=*/false);
+            }
             if (!pre_fish.empty()) {
                 const double scan_now_s = ctx.clock->now_s();
                 fail_skip_zone.prune(scan_now_s);

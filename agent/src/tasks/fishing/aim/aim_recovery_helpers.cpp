@@ -225,9 +225,25 @@ AimFlow AimSession::handle_knob_red_invalid(AimTickState& ts,
         }
     }
 
-    const bool use_already_invalid =
+    bool use_already_invalid =
         !dragged_red_pullback_tried &&
         !(dragged_into_red && eff_knob_red.red_pixels_720 < kAimR82StrongKnobRedExemptPx720);
+    // 拖红后仅单帧见红就原地抬指（skip_drag=1）在摇杆滑行过渡期易在下一帧脱红落水（act_fish=1 烧 2.5s）；
+    // 间隔 1 渲染帧（36ms）复核红球持续有效才允许原地抬指，已脱红则回退常规干岸取消路径。
+    if (use_already_invalid && dragged_into_red && !ctx.should_stop() && ctx.frames) {
+        ctx.clock->sleep_s(0.036);
+        if (!ctx.should_stop()) {
+            if (auto rcap = ctx.frames->capture(); rcap.ok() && !rcap.value.empty()) {
+                const auto rchk = BobberDetector::detect_cast_knob_red_invalid(
+                    rcap.value.view(), *ctx.mapper, cast_pt);
+                if (!rchk.is_red_invalid || rchk.red_pixels_720 < kAimR82StrongKnobRedExemptPx720) {
+                    use_already_invalid = false;
+                } else {
+                    eff_knob_red = rchk;
+                }
+            }
+        }
+    }
     detail::emit_info(ctx, "t=" +
                                std::to_string(static_cast<int>(std::lround((now - down_ts) * 1000.0))) +
                                "ms 检测到右下抛竿摇杆红球无效态（red_px=" +
