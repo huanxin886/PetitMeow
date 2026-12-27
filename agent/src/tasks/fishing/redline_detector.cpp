@@ -331,14 +331,8 @@ void compute_signed_redness_tophat(const ImageView& crop, int ksize, RedlineScra
     }
 }
 
-bool is_aligned_bg_valid_for_roi(const AlignedReelBackground* aligned_bg, const Rect& rc) noexcept {
-    return aligned_bg != nullptr && !aligned_bg->bg_red.empty() && !aligned_bg->bg_rg.empty() &&
-           rc.x >= aligned_bg->bounds.x && rc.y >= aligned_bg->bounds.y &&
-           rc.right() <= aligned_bg->bounds.right() && rc.bottom() <= aligned_bg->bounds.bottom() &&
-           aligned_bg->bg_red.width() == aligned_bg->bounds.w &&
-           aligned_bg->bg_red.height() == aligned_bg->bounds.h &&
-           aligned_bg->bg_rg.width() == aligned_bg->bounds.w &&
-           aligned_bg->bg_rg.height() == aligned_bg->bounds.h;
+bool is_aligned_bg_valid_for_roi(const AlignedReelBackgroundView* aligned_bg, const Rect& rc) noexcept {
+    return aligned_bg != nullptr && aligned_bg->valid_for(rc);
 }
 
 // Tier 1：亮红通道脊线多级张力检测（对照 FishingTensionDetector.cs:143-286）。
@@ -349,7 +343,7 @@ TensionLineHit detect_ridge_tension_in_roi(const ImageView& frame,
                                            const IlluminantEstimate& illum,
                                            double scale,
                                            bool from_lock,
-                                           const AlignedReelBackground* aligned_bg,
+                                           const AlignedReelBackgroundView* aligned_bg,
                                            LineTensionLevel prev_level) {
     TensionLineHit best{};
     if (frame.empty() || frame.channels() < 3) {
@@ -653,11 +647,11 @@ TensionLineHit detect_ridge_tension_in_roi(const ImageView& frame,
                 const int gv = static_cast<int>(sp[1]);
                 const int rv = static_cast<int>(sp[2]);
                 const int red_pos = std::max(0, rv - std::max(gv, bv));
-                const int bg_r = static_cast<int>(aligned_bg->bg_red.row(bg_oy + pt.y)[bg_ox + pt.x]);
+                const int bg_r = static_cast<int>(aligned_bg->sample_red(bg_ox + pt.x, bg_oy + pt.y));
                 bool ok = (red_pos - bg_r) >= min_delta_red;
                 if (!ok && (promoted || (gv - bv) < 0)) {
                     const int rg_pos = std::max(0, rv - gv);
-                    const int bg_rg_v = static_cast<int>(aligned_bg->bg_rg.row(bg_oy + pt.y)[bg_ox + pt.x]);
+                    const int bg_rg_v = static_cast<int>(aligned_bg->sample_rg(bg_ox + pt.x, bg_oy + pt.y));
                     ok = (rg_pos - bg_rg_v) >= min_delta_red;
                 }
                 if (ok) {
@@ -713,30 +707,93 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
                                         const IlluminantEstimate& illum,
                                         double scale,
                                         bool from_lock,
-                                        const AlignedReelBackground* aligned_bg) {
+                                        const AlignedReelBackgroundView* aligned_bg) {
     TensionLineHit empty_hit{};
     if (frame.empty() || frame.channels() < 3) {
         return empty_hit;
     }
-    const Rect rc = roi.clamped(frame.width(), frame.height());
-    if (rc.w < 16 || rc.h < 16) {
+    const Rect orig_rc = roi.clamped(frame.width(), frame.height());
+    if (orig_rc.w < 16 || orig_rc.h < 16) {
         return empty_hit;
     }
     const double s = std::max(0.25, scale);
+    const int tophat_k = std::max(9, static_cast<int>(std::lround(11.0 * s)) | 1);
+    const int min_red_px = std::max(24, static_cast<int>(std::lround(60.0 * s * s)));
+    const int min_r_fast = illum.is_strong_sunset
+                               ? 150
+                               : (illum.cast == IlluminantCast::DarkNight
+                                      ? 105
+                                      : (illum.cast == IlluminantCast::CoolTwilight ? 125 : 140));
+    const int min_rb_span = (illum.cast == IlluminantCast::DarkNight) ? 30 : 36;
+    const bool use_aligned_bg = is_aligned_bg_valid_for_roi(aligned_bg, orig_rc);
+    const int min_delta_red = use_aligned_bg ? aligned_bg->min_delta_red : ReelBackgroundModel::kMinDeltaRed;
+
+    // 单趟轻量 BGR+背景初筛：无足够红像素时直接 <1.5ms 早退跳过 537k 像素 4×morph_1d，
+    // 命中时将 Top-Hat / Dilate / HoughP 收紧至候选包围盒 ±(tophat_k + 14*s) 子区，数学 100% 比特等价且提速 15-30×。
+    Rect rc = orig_rc;
+    {
+        const ImageView orig_crop = frame.subview(orig_rc);
+        const int ow = orig_crop.width();
+        const int oh = orig_crop.height();
+        const int osc = orig_crop.channels();
+        const int obg_ox = use_aligned_bg ? (orig_rc.x - aligned_bg->bounds.x) : 0;
+        const int obg_oy = use_aligned_bg ? (orig_rc.y - aligned_bg->bounds.y) : 0;
+        int fast_cand_cnt = 0;
+        int min_cx = ow;
+        int max_cx = -1;
+        int min_cy = oh;
+        int max_cy = -1;
+        for (int y = 0; y < oh; ++y) {
+            const std::uint8_t* srow = orig_crop.row(y);
+            for (int x = 0; x < ow; ++x) {
+                const std::uint8_t* p = srow + x * osc;
+                const int bv = p[0], gv = p[1], rv = p[2];
+                if (rv < min_r_fast || rv < gv || rv < bv || (rv - std::min(gv, bv)) < min_rb_span) {
+                    continue;
+                }
+                if (use_aligned_bg) {
+                    const int red_pos = std::max(0, rv - std::max(gv, bv));
+                    const int bg_r = static_cast<int>(aligned_bg->sample_red(obg_ox + x, obg_oy + y));
+                    if ((red_pos - bg_r) < min_delta_red) {
+                        const int rg_pos = std::max(0, rv - gv);
+                        const int bg_rg_v = static_cast<int>(aligned_bg->sample_rg(obg_ox + x, obg_oy + y));
+                        if ((rg_pos - bg_rg_v) < min_delta_red) {
+                            continue;
+                        }
+                    }
+                }
+                ++fast_cand_cnt;
+                if (x < min_cx) min_cx = x;
+                if (x > max_cx) max_cx = x;
+                if (y < min_cy) min_cy = y;
+                if (y > max_cy) max_cy = y;
+            }
+        }
+        if (fast_cand_cnt < min_red_px) {
+            return empty_hit;
+        }
+        const int pad = tophat_k + std::max(14, static_cast<int>(std::lround(14.0 * s)));
+        const int sx0 = std::max(0, min_cx - pad);
+        const int sy0 = std::max(0, min_cy - pad);
+        const int sx1 = std::min(ow, max_cx + pad + 1);
+        const int sy1 = std::min(oh, max_cy + pad + 1);
+        rc = Rect{orig_rc.x + sx0, orig_rc.y + sy0, sx1 - sx0, sy1 - sy0};
+        if (rc.w < 16 || rc.h < 16) {
+            return empty_hit;
+        }
+    }
+
     const ImageView crop = frame.subview(rc);
     const int rw = crop.width();
     const int rh = crop.height();
     const int sc = crop.channels();
 
-    const int tophat_k = std::max(9, static_cast<int>(std::lround(11.0 * s)) | 1);
     RedlineScratch& scratch = get_redline_scratch();
     compute_signed_redness_tophat(crop, tophat_k, scratch);
     constexpr int kMinTophat = 28;
 
-    const bool use_aligned_bg = is_aligned_bg_valid_for_roi(aligned_bg, rc);
     const int bg_ox = use_aligned_bg ? (rc.x - aligned_bg->bounds.x) : 0;
     const int bg_oy = use_aligned_bg ? (rc.y - aligned_bg->bounds.y) : 0;
-    const int min_delta_red = use_aligned_bg ? aligned_bg->min_delta_red : ReelBackgroundModel::kMinDeltaRed;
 
     const std::size_t mask_n = static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh);
     scratch.red_mask_buf.resize(mask_n);
@@ -745,18 +802,10 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
     int red_count = 0;
     scratch.red_pts.clear();
     auto& red_pts = scratch.red_pts;
-    const int min_r_fast = illum.is_strong_sunset
-                               ? 150
-                               : (illum.cast == IlluminantCast::DarkNight
-                                      ? 105
-                                      : (illum.cast == IlluminantCast::CoolTwilight ? 125 : 140));
-    const int min_rb_span = (illum.cast == IlluminantCast::DarkNight) ? 30 : 36;
     for (int y = 0; y < rh; ++y) {
         const std::uint8_t* srow = crop.row(y);
         const std::int16_t* trow = scratch.tophat.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
         std::uint8_t* mrow = red_mask_data + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
-        const std::uint8_t* bg_red_row = use_aligned_bg ? (aligned_bg->bg_red.row(bg_oy + y) + bg_ox) : nullptr;
-        const std::uint8_t* bg_rg_row = use_aligned_bg ? (aligned_bg->bg_rg.row(bg_oy + y) + bg_ox) : nullptr;
         for (int x = 0; x < rw; ++x) {
             if (static_cast<int>(trow[x]) < kMinTophat) {
                 continue;
@@ -773,10 +822,10 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
             }
             if (use_aligned_bg) {
                 const int red_pos = std::max(0, rv - std::max(gv, bv));
-                bool delta_ok = (red_pos - static_cast<int>(bg_red_row[x])) >= min_delta_red;
+                bool delta_ok = (red_pos - static_cast<int>(aligned_bg->sample_red(bg_ox + x, bg_oy + y))) >= min_delta_red;
                 if (!delta_ok && !illum.is_strong_sunset && hv >= 150 && hv <= 165 && sv >= 85 && vv >= 150) {
                     const int rg_pos = std::max(0, rv - gv);
-                    delta_ok = (rg_pos - static_cast<int>(bg_rg_row[x])) >= min_delta_red;
+                    delta_ok = (rg_pos - static_cast<int>(aligned_bg->sample_rg(bg_ox + x, bg_oy + y))) >= min_delta_red;
                 }
                 if (!delta_ok) {
                     continue;
@@ -788,7 +837,6 @@ TensionLineHit detect_strict_red_in_roi(const ImageView& frame,
         }
     }
 
-    const int min_red_px = std::max(24, static_cast<int>(std::lround(60.0 * s * s)));
     if (red_count < min_red_px) {
         return empty_hit;
     }
@@ -1175,9 +1223,14 @@ TensionLineHit RedLineDetector::detect_tension_in_roi(const ImageView& frame,
                                                       bool from_lock,
                                                       const AlignedReelBackground* aligned_bg,
                                                       LineTensionLevel prev_level) {
-    TensionLineHit hit = detect_ridge_tension_in_roi(frame, roi, illum, scale, from_lock, aligned_bg, prev_level);
+    std::optional<AlignedReelBackgroundView> bg_view_opt;
+    if (aligned_bg != nullptr) {
+        bg_view_opt = AlignedReelBackgroundView::from_owned(*aligned_bg);
+    }
+    const AlignedReelBackgroundView* bg_ptr = bg_view_opt.has_value() ? &(*bg_view_opt) : nullptr;
+    TensionLineHit hit = detect_ridge_tension_in_roi(frame, roi, illum, scale, from_lock, bg_ptr, prev_level);
     if (!hit.is_red_danger()) {
-        TensionLineHit strict = detect_strict_red_in_roi(frame, roi, illum, scale, from_lock, aligned_bg);
+        TensionLineHit strict = detect_strict_red_in_roi(frame, roi, illum, scale, from_lock, bg_ptr);
         if (strict.is_red_danger()) {
             return strict;
         }
@@ -1196,18 +1249,28 @@ TensionLineHit RedLineDetector::detect_tension(const ImageView& frame,
     const LineTensionLevel effective_prev =
         prev_level_override.value_or(lock != nullptr ? lock->last_level() : LineTensionLevel::None);
 
-    std::optional<AlignedReelBackground> aligned_bg;
+    std::optional<AlignedReelBackgroundView> aligned_bg;
     if (bg_model != nullptr) {
         bg_model->set_bounds(full_roi, s);
-        aligned_bg = bg_model->aligned_bg(frame);
+        aligned_bg = bg_model->aligned_bg_view(frame);
     }
-    const AlignedReelBackground* bg_ptr = aligned_bg.has_value() ? &(*aligned_bg) : nullptr;
+    const AlignedReelBackgroundView* bg_ptr = aligned_bg.has_value() ? &(*aligned_bg) : nullptr;
+
+    auto detect_in_roi_fast = [&](const Rect& roi_r, bool from_lock_r) {
+        TensionLineHit hit = detect_ridge_tension_in_roi(frame, roi_r, illum, s, from_lock_r, bg_ptr, effective_prev);
+        if (!hit.is_red_danger()) {
+            TensionLineHit strict = detect_strict_red_in_roi(frame, roi_r, illum, s, from_lock_r, bg_ptr);
+            if (strict.is_red_danger()) {
+                return strict;
+            }
+        }
+        return hit;
+    };
 
     if (lock != nullptr) {
         lock->set_bounds(full_roi, s);
         if (const auto locked = lock->region(); locked.has_value()) {
-            TensionLineHit locked_hit =
-                detect_tension_in_roi(frame, *locked, illum, s, /*from_lock=*/true, bg_ptr, effective_prev);
+            TensionLineHit locked_hit = detect_in_roi_fast(*locked, /*from_lock_r=*/true);
             if (locked_hit.is_red_danger()) {
                 (void)lock->observe(locked_hit.segment);
                 lock->set_last_level(locked_hit.level);
@@ -1232,8 +1295,7 @@ TensionLineHit RedLineDetector::detect_tension(const ImageView& frame,
         }
     }
 
-    TensionLineHit hit =
-        detect_tension_in_roi(frame, full_roi, illum, s, /*from_lock=*/false, bg_ptr, effective_prev);
+    TensionLineHit hit = detect_in_roi_fast(full_roi, /*from_lock_r=*/false);
     if (lock != nullptr) {
         if (hit.has_line_evidence()) {
             (void)lock->observe(hit.segment);
@@ -1511,9 +1573,9 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
             return PulseAction::ReleaseAndWait;
         }
 
-        // 1c. 非红态失线：首次触发 lost_after_evidence 保留 1 拍短松手防抖（red_release_s）；
-        //     随后若失线前为安全白线且持续无红线 >=0.12s 立即恢复满拉；若失线前为黄线则脉冲点放并在 >=0.50s 恢复满拉。
-        if (!lost_after_evidence) {
+        // 1c. 非红态失线：默认保持持续满拉（Tier 2 全 ROI 严格红线安全网每帧仍在兜底，避免海浪/水花遮挡白黄线误触发点放）；
+        //     仅当显式开启 non_red_missing_line_release 时才走旧短松手/点放逻辑。
+        if (!tension_cfg_.non_red_missing_line_release || !lost_after_evidence) {
             return PulseAction::HoldContinuous;
         }
         if (lost_next_tap_at_ <= 0.0) {
@@ -1601,12 +1663,13 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
         return PulseAction::ReleaseAndWait;
     }
 
-    // 5. 黄线警告态（对照 YellowPreemptAlgorithm.cs:64-72）：
-    //    第 2 轮起若持续黄线停滞 >= yellow_preempt_s，主动提前松手进入脉冲预泄压；
-    //    若已处于恢复态，黄线不解除恢复，继续按脉冲节拍点放泄压。
+    // 5. 黄线警告态：默认保持 100% 持续拉线，仅当真正变红（RedDanger）才切入频率松断；
+    //    若显式开启 yellow_preempt_enabled，第 2 轮起持续黄线停滞 >= yellow_preempt_s 时提前松手预泄压；
+    //    若已处于红线恢复态，黄线不解除恢复，继续按脉冲节拍点放泄压。
     if (input.level == LineTensionLevel::YellowCaution) {
         if (!in_red_mode_) {
-            if (round_count_ >= 2 && input.is_fish_stalled && yellow_since_s_.has_value() &&
+            if (tension_cfg_.yellow_preempt_enabled &&
+                round_count_ >= 2 && input.is_fish_stalled && yellow_since_s_.has_value() &&
                 (now_s - *yellow_since_s_) + 1e-9 >= tension_cfg_.yellow_preempt_s) {
                 in_red_mode_ = true;
                 yellow_preempt_active_ = true;

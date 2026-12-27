@@ -72,6 +72,13 @@ void center_camera_on_fish(TaskContext& ctx,
     const double kMinDyUp = prof.cam_min_dy_up;
     const bool need_face_align = (std::abs(init_dx_720) > prof.cam_face_align_dx || init_dy_up_720 < kMinDyUp);
 
+    const bool coastal_fast = (active_fishing_algo() == "coastal") && prof.fast_damped_first_jump;
+    const double eff_cam_step_sleep_s = coastal_fast ? std::min(prof.cam_step_sleep_s, 0.05) : prof.cam_step_sleep_s;
+    const double eff_face_step_dur_s = coastal_fast ? std::min(prof.face_step_dur_s, 0.09) : prof.face_step_dur_s;
+    const double eff_face_big_turn_dur_s =
+        coastal_fast ? std::min(prof.face_step_big_turn_dur_s, 0.11) : prof.face_step_big_turn_dur_s;
+    const double eff_face_settle_s = coastal_fast ? std::min(prof.face_settle_s, 0.05) : prof.face_settle_s;
+
     for (int iter = 0; iter < max_iters && !ctx.should_stop(); ++iter) {
         const double dx_720 = (static_cast<double>(target.cx) - center_x) / s;
         const double dy_up_720 = (player_y - static_cast<double>(target.cy)) / s;
@@ -92,12 +99,12 @@ void center_camera_on_fish(TaskContext& ctx,
                                        std::to_string(static_cast<int>(std::lround(bearing_deg))) +
                                        "°，drag_dx=" + std::to_string(static_cast<int>(std::lround(step_dx))) + "）");
         }
-        const int drag_steps = prof.fast_damped_first_jump ? 4 : 5;
-        const double drag_step_s = prof.fast_damped_first_jump ? 0.014 : 0.018;
+        const int drag_steps = coastal_fast ? 3 : (prof.fast_damped_first_jump ? 4 : 5);
+        const double drag_step_s = coastal_fast ? 0.012 : (prof.fast_damped_first_jump ? 0.014 : 0.018);
         (void)stick.drag_camera(step_dx, 0.0, drag_steps, drag_step_s, /*resume_move=*/false);
         out_total_cam_dx += step_dx;
         rotated_any = true;
-        ctx.clock->sleep_s(prof.cam_step_sleep_s);
+        ctx.clock->sleep_s(eff_cam_step_sleep_s);
 
         // P0 必保修复：按正号旋转角 +step_dx * kDegPerPx * kDegToRad 在抓帧前投影预期鱼位，避免大转角匹配错鱼影。
         const double rot_rad = step_dx * kDegPerPx * kDegToRad;
@@ -143,7 +150,7 @@ void center_camera_on_fish(TaskContext& ctx,
     // 转屏居中后按策略推左摇杆让角色正面朝向鱼影（v034_classic 轻推防吓鱼，mobile_refined 钳制正前 ±38° 扇区）。
     if ((rotated_any || need_face_align) && !ctx.should_stop()) {
         double face_angle = 0.0;
-        double step_dur = prof.face_step_dur_s;
+        double step_dur = eff_face_step_dur_s;
         if (prof.clamp_face_sector) {
             const double raw_dx = static_cast<double>(target.cx) - center_x;
             const double raw_dy_up = std::max(32.0 * s, player_y - static_cast<double>(target.cy));
@@ -151,7 +158,7 @@ void center_camera_on_fish(TaskContext& ctx,
             face_angle = -VirtualJoystick::kPi * 0.5 + clamped_off_rad;
             const double cur_dy_up_720 = (player_y - static_cast<double>(target.cy)) / s;
             const bool big_turn_safe = (std::abs(out_total_cam_dx) >= 85.0 && cur_dy_up_720 >= 75.0);
-            step_dur = big_turn_safe ? prof.face_step_big_turn_dur_s : prof.face_step_dur_s;
+            step_dur = big_turn_safe ? eff_face_big_turn_dur_s : eff_face_step_dur_s;
         } else {
             face_angle = std::atan2(static_cast<double>(target.cy) - player_y,
                                     static_cast<double>(target.cx) - center_x);
@@ -161,7 +168,7 @@ void center_camera_on_fish(TaskContext& ctx,
             *out_body_heading_screen_deg =
                 (face_angle + VirtualJoystick::kPi * 0.5) * kRadToDeg;
         }
-        ctx.clock->sleep_s(prof.face_settle_s);
+        ctx.clock->sleep_s(eff_face_settle_s);
         // 0.3.7 极速精准原地微转向（75~95ms）位移极小且紧接着靠岸/瞄准首帧即会重新检测，
         // 无论是否转镜均跳过此处冗余全帧 ONNX 推理，直省 250~450ms [ALIGN] 定位延迟。
         const bool skip_post_face_detect = prof.fast_damped_first_jump;

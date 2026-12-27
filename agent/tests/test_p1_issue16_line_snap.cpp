@@ -1500,6 +1500,21 @@ PETIT_TEST(CenterToastPillGateAndBagFullThrottle) {
     EXPECT_FALSE(petit::fishing_core::check_bag_full(ctx, split.view(), &last_ocr_t, 0.8));
     EXPECT_EQ(ocr_calls, 0);
 
+    // 9b-2. 海岸暗青海水+白色浪花碎沫 / 深绿松树影+亮白雪地斑点：严禁误放行 OCR（根治海岸巡逻每秒误 OCR）。
+    {
+        petit::Image surf_rocks(1280, 720, 3);
+        surf_rocks.fill_bgr(112, 92, 74); // 暗青海水背景（旧 <135/|r-b|<=40 阈值会误判为暗炭）
+        surf_rocks.fill_rect_bgr({420, 175, 220, 32}, 235, 238, 240); // 海浪白沫
+        EXPECT_FALSE(petit::fishing_core::has_center_toast_pill(surf_rocks.view(), mapper));
+
+        petit::Image pine_snow(1280, 720, 3);
+        pine_snow.fill_bgr(225, 228, 230); // 雪地背景
+        // 左侧不规则深炭松树影 + 右侧另一棵树影，中间夹着大片亮雪（非连续胶囊）
+        pine_snow.fill_rect_bgr({300, 150, 70, 60}, 45, 50, 48);
+        pine_snow.fill_rect_bgr({780, 150, 70, 60}, 45, 50, 48);
+        EXPECT_FALSE(petit::fishing_core::has_center_toast_pill(pine_snow.view(), mapper));
+    }
+
     // 9c. 真实风格深炭胶囊 + 内部白字：首帧立即放行 OCR（前序无胶囊帧不消耗节流窗），并识别背包满。
     petit::Image pill = sea.clone();
     pill.fill_rect_bgr({430, 180, 420, 52}, 42, 46, 52);

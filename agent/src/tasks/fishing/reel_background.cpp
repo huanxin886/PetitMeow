@@ -317,6 +317,19 @@ bool ReelBackgroundModel::observe_safe(double ts_s, const ImageView& frame) {
 }
 
 std::optional<AlignedReelBackground> ReelBackgroundModel::aligned_bg(const ImageView& frame) {
+    const auto view = aligned_bg_view(frame);
+    if (!view.has_value()) {
+        return std::nullopt;
+    }
+    AlignedReelBackground out{};
+    out.bg_red = shift_gray8(view->bg_red, view->shift_dx, view->shift_dy);
+    out.bg_rg = shift_gray8(view->bg_rg, view->shift_dx, view->shift_dy);
+    out.bounds = view->bounds;
+    out.min_delta_red = view->min_delta_red;
+    return out;
+}
+
+std::optional<AlignedReelBackgroundView> ReelBackgroundModel::aligned_bg_view(const ImageView& frame) {
     if (!locked_bg_.has_value() || !valid_frame(frame)) {
         return std::nullopt;
     }
@@ -330,10 +343,12 @@ std::optional<AlignedReelBackground> ReelBackgroundModel::aligned_bg(const Image
     if (!ok) {
         return std::nullopt;
     }
-    AlignedReelBackground out{};
-    out.bg_red = shift_gray8(locked_bg_->dil_red.view(), dx, dy);
-    out.bg_rg = shift_gray8(locked_bg_->dil_rg.view(), dx, dy);
+    AlignedReelBackgroundView out{};
+    out.bg_red = locked_bg_->dil_red.view();
+    out.bg_rg = locked_bg_->dil_rg.view();
     out.bounds = bounds_;
+    out.shift_dx = dx;
+    out.shift_dy = dy;
     out.min_delta_red = kMinDeltaRed;
     return out;
 }

@@ -665,11 +665,30 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             return CastReelOutcome::Stopped;
         }
     } else if (!strict_pond_result) {
-        if (duration_expired) {
-            detail::emit_info(ctx, "等待咬钩期间达到巡海/自定义时长上限，收竿安全收尾");
+        auto coastal_retract_to_idle = [&]() {
+            if (ctx.frames != nullptr && ctx.mapper != nullptr && !ctx.should_stop()) {
+                if (auto pre = ctx.frames->capture(); pre.ok() && !pre.value.empty() &&
+                    is_idle_hud(ctx, pre.value.view())) {
+                    return;
+                }
+            }
             const Point cp = ctx.mapper->point("cast_button");
             (void)ctx.touch->click(cp.x, cp.y);
-            ctx.clock->sleep_s(0.6);
+            const double t0_ret = ctx.clock->now_s();
+            ctx.clock->sleep_s(0.15);
+            while (!ctx.should_stop() && (ctx.clock->now_s() - t0_ret) < 0.60) {
+                if (ctx.frames != nullptr && ctx.mapper != nullptr) {
+                    if (auto post = ctx.frames->capture(); post.ok() && !post.value.empty() &&
+                        is_idle_hud(ctx, post.value.view())) {
+                        break;
+                    }
+                }
+                ctx.clock->sleep_s(0.06);
+            }
+        };
+        if (duration_expired) {
+            detail::emit_info(ctx, "等待咬钩期间达到巡海/自定义时长上限，收竿安全收尾");
+            coastal_retract_to_idle();
             return CastReelOutcome::Stopped;
         }
         ++out.bite_timeouts;
@@ -680,9 +699,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                format_bite_diag() +
                                bite_perf_log);
         detail::emit_warn(ctx, "抛钩等咬超时（未出现黄钩咬钩图标），收竿继续巡逻");
-        const Point cp = ctx.mapper->point("cast_button");
-        (void)ctx.touch->click(cp.x, cp.y);
-        ctx.clock->sleep_s(0.6);
+        coastal_retract_to_idle();
         return CastReelOutcome::Miss;
     } else {
         // 仅鱼塘严格模式（strict_pond_result == true）：已在上方完成双帧咬钩/对话复检与空闲 HUD 判定，

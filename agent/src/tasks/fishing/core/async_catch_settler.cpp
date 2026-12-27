@@ -154,9 +154,13 @@ private:
             } else {
                 detail::emit_warn(
                     wctx,
-                    settled.confirmed_by_line_snap_ocr
-                        ? "异步渔获复核检测到断线/脱钩提示，已自动回退本竿计数"
-                        : "异步渔获复核判定为非本人吐司或无效渔获，已自动回退本竿计数");
+                    (settled.confirmed_by_line_snap_ocr
+                        ? std::string("异步渔获复核检测到断线/脱钩提示，已自动回退本竿计数")
+                        : std::string("异步渔获复核判定为非本人吐司或无效渔获，已自动回退本竿计数")) +
+                    " [toast_n=" + std::to_string(job.rr.catch_toast_frames.size()) +
+                    " snap_n=" + std::to_string(job.rr.snap_check_crops.size()) +
+                    " pop_in=" + std::to_string(job.rr.saw_toast_visual_pop_in ? 1 : 0) +
+                    " near_red=" + std::to_string(job.rr.ended_near_red_tension ? 1 : 0) + "]");
             }
 
             {

@@ -86,6 +86,8 @@ struct ReelTuningProfile {
     double missing_line_release_s = 0.080;
     double approach_min_vel_720 = 12.0;
     double late_pulse_tap_scale = 0.85;
+    bool yellow_preempt_enabled = false;
+    bool non_red_missing_line_release = false;
 };
 
 // 瞄准实线复核与微调参数（对应 fishing.json:cast_aim.aim_verify_step）。
