@@ -118,6 +118,9 @@ public:
     int pave_commits = 0;
     bool drop_pave_commits = false;
     int pan_swipes = 0;
+    int drop_every_nth_pan = 0;
+    int pan_attempts = 0;
+    int fail_stamp_subtab_clicks_remaining = 0;
     double pan_speed_scale = 1.0;
     int cam_shift_x = 0; // 景物相对初始帧的像素偏移（镜头向右移则景物向左移 cam_shift_x < 0）
     int cam_shift_y = 0;
@@ -304,6 +307,10 @@ public:
             const double norm = std::hypot(dx, dy);
             const double held_s = sim_clock ? std::max(0.0, sim_clock->now_s() - joy_move_t) : 0.30;
             if (norm > 4.0 && held_s > 0.04) {
+                ++pan_attempts;
+                if (drop_every_nth_pan > 0 && (pan_attempts % drop_every_nth_pan) == 0) {
+                    return true; // 模拟实机摇杆偶发丢触控/未生效：画面保持 0.00 位移
+                }
                 const double eff_s = std::max(0.02, held_s - 0.06);
                 const int dcx = -static_cast<int>(std::lround((dx / norm) * 210.0 * pan_speed_scale * eff_s));
                 const int dcy = -static_cast<int>(std::lround((dy / norm) * 175.0 * pan_speed_scale * eff_s));
@@ -344,6 +351,10 @@ public:
         }
         // 印花子页签与绿茵场交互（真实模拟 MuMu：单击即落印、切槽重置旋转、返回按钮退回合集）
         if (std::hypot(x - ui.subtab_stamp_btn.x, y - ui.subtab_stamp_btn.y) <= 28.0) {
+            if (fail_stamp_subtab_clicks_remaining > 0) {
+                --fail_stamp_subtab_clicks_remaining;
+                return false; // 模拟 AndroidNativeControlUnitMgr 瞬时 DispatchInputMessage ret=-1
+            }
             in_stamp_subtab = true;
             in_stamp_greenfield = false;
             return true;
@@ -1177,6 +1188,84 @@ void test_ortho_mosaic_slam_recovers_from_severe_pan_speed_error() {
     CHECK(env.stamped_cells == expected_stamps);
 }
 
+void test_dropped_pan_touch_zero_motion_never_hallucinates_drift() {
+    // Shift-Left 回归测试：复现 MuMu 实机偶发摇杆丢触控（每第 3 次移镜画面 0 位移）
+    // 与切「印花」子页签瞬时 DispatchInputMessage ret=-1，验证零位移绝不叠加假位移且自动重试保底 80/80 + 32/32！
+    ScopedTempDir tmp("zero_motion_guard");
+    FakeMobileRoadEnv env;
+    env.drop_every_nth_pan = 3;
+    env.fail_stamp_subtab_clicks_remaining = 1;
+    DummyClock clock;
+    env.sim_clock = &clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    const std::array<std::string_view, 8> art = {
+        "BBBBBBBBBB",
+        "BBVVBBVVBB",
+        "BVVVVVVVVB",
+        "BVVVVVVVVB",
+        "BBVVVVVVBB",
+        "BBBVVVVBBB",
+        "BBBBVVBBBB",
+        "BBBBBBBBBB",
+    };
+    std::vector<bp::RoadCellPlanItem> items;
+    std::map<std::pair<int, int>, std::string> expected_mat;
+    std::map<std::pair<int, int>, std::pair<int, int>> expected_stamps;
+    for (int row = 0; row < 8; ++row) {
+        for (int col = 0; col < 10; ++col) {
+            const bool is_v = art[static_cast<std::size_t>(row)][static_cast<std::size_t>(col)] == 'V';
+            const std::string mat_id = is_v ? "tile-21-retro-street" : "tile-01-raw-sand";
+            const std::string mat_zh = is_v ? "复古街区路" : "原始沙土路";
+            std::string stamp_id;
+            if (row == 0 && col == 0) stamp_id = "corner_se";
+            else if (row == 0 && col == 9) stamp_id = "corner_sw";
+            else if (row == 7 && col == 0) stamp_id = "corner_ne";
+            else if (row == 7 && col == 9) stamp_id = "corner_nw";
+            else if (row == 0 || row == 7) stamp_id = "line_h";
+            else if (col == 0 || col == 9) stamp_id = "line_v";
+
+            const int gx = 412 + col;
+            const int gz = 271 - row;
+            items.push_back({{gx, gz}, 1, mat_id, "", stamp_id, "zm"});
+            expected_mat[{gx - 416, -(gz - 267)}] = mat_zh;
+            if (!stamp_id.empty()) {
+                const auto m = bp::resolve_white_line_stamp_slot(stamp_id);
+                expected_stamps[{gx - 416, -(gz - 267)}] = {m->slot_index, m->rotations};
+            }
+        }
+    }
+
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "perler_zero_motion";
+    b0.blueprint_id = "perler_zero_motion";
+    b0.revision = 1;
+    b0.road_plan = bp::compile_road_build_plan(items);
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 10;
+    cfg.max_cells_per_session = 200;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    CHECK(r.ok);
+    CHECK(r.verified_cells == 80u);
+    CHECK(r.blocked_cells == 0u);
+    CHECK(r.stamped_cells == 32u);
+    CHECK(r.saved_in_game);
+    CHECK(env.paved_cells == expected_mat);
+    CHECK(env.stamped_cells == expected_stamps);
+}
+
 } // namespace
 
 int main() {
@@ -1190,6 +1279,7 @@ int main() {
     test_large_perler_bead_multi_pan_zero_drift_and_stamps();
     test_bare_snow_dropped_commit_never_false_verified();
     test_ortho_mosaic_slam_recovers_from_severe_pan_speed_error();
+    test_dropped_pan_touch_zero_motion_never_hallucinates_drift();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;

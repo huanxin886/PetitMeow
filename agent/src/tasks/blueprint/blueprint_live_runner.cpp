@@ -260,8 +260,6 @@ JournalKey make_journal_key(const LiveJournalEntry& e) {
 // 3. 持续拼接全局正射世界马赛克，在每次移镜后直接对准初始地标与已铺砖块做闭环重定位，实现跨多视口零累积漂移。
 constexpr int kOrthoPpc = 10;
 constexpr double kOrthoRxMin = -5.5;
-constexpr double kOrthoRxMax = 5.5;
-constexpr double kOrthoRzMin = -2.5;
 constexpr double kOrthoRzMax = 2.5;
 constexpr int kOrthoW = 110;
 constexpr int kOrthoH = 50;
@@ -1420,7 +1418,11 @@ private:
     bool tap_ref(Point ref_pt, double post_delay_s = 0.25) {
         if (ctx_.should_stop() || ctx_.touch == nullptr) return false;
         const Point p = to_phys(ref_pt);
-        if (!ctx_.touch->click(p.x, p.y)) return false;
+        if (!ctx_.touch->click(p.x, p.y)) {
+            // 兼容 AndroidNativeControlUnitMgr 偶发瞬时 DispatchInputMessage ret=-1，退避 120ms 自动补点 1 次
+            sleep_s(0.12);
+            if (ctx_.should_stop() || !ctx_.touch->click(p.x, p.y)) return false;
+        }
         sleep_s(post_delay_s);
         return true;
     }
@@ -1941,7 +1943,10 @@ private:
         const Point p1 = to_phys(end_ref);
         const int clamped_ms = std::clamp(hold_ms, 80, 1200);
         if (ctx_.touch->capability().high_freq_touch) {
-            if (!ctx_.touch->down(0, p0.x, p0.y, 1)) return false;
+            if (!ctx_.touch->down(0, p0.x, p0.y, 1)) {
+                sleep_s(0.12);
+                if (ctx_.should_stop() || !ctx_.touch->down(0, p0.x, p0.y, 1)) return false;
+            }
             sleep_s(0.035);
             if (!ctx_.touch->move(0, p1.x, p1.y, 1)) {
                 (void)ctx_.touch->up(0);
@@ -2071,16 +2076,31 @@ private:
         return false;
     }
 
-    // 尝试用当前帧在全局正射世界拼接图中执行闭环重定位（仅在主峰显著高出旁瓣且重叠 >=900 像素时才锁定）。
-    bool try_mosaic_loop_closure(const OrthoPatch& after_ortho, BlueprintLiveRunResult& res) {
+    // 尝试用当前帧在全局正射世界拼接图中执行闭环重定位：
+    // - 始终保留完整 ±2.2x±1.8 格搜索域以确保 >=0.9 格竞争旁瓣 r2 评估完整且永不裁切真峰；
+    // - 步进正射追踪已高置信命中时（tight_window=true），优先仅吸收 <=0.55 格微小残差，
+    //   仅当大跨度修正（>0.55 格）具备超高独特性（r1>=0.88 & margin>=0.14）或非紧窗口且 r1>=0.80 & margin>=0.12 时才允许大幅拉回。
+    bool try_mosaic_loop_closure(const OrthoPatch& after_ortho,
+                                 BlueprintLiveRunResult& res,
+                                 bool tight_window = false) {
         if (!mosaic_.ready()) return false;
-        const OrthoShiftResult snap = mosaic_.relocalize(after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz);
-        const bool conf_ok = ortho_peak_distinct(snap.r1, snap.r2, 0.78, 0.04) ||
-                             ortho_peak_distinct(snap.r1, snap.r2, 0.68, 0.09);
+        const OrthoShiftResult snap = mosaic_.relocalize(
+            after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz, 22, 18);
+        const double jump = std::hypot(snap.d_cam_gx, snap.d_cam_gz);
+        bool conf_ok = false;
+        if (jump > 0.55) {
+            conf_ok = tight_window
+                          ? ortho_peak_distinct(snap.r1, snap.r2, 0.90, 0.16)
+                          : ortho_peak_distinct(snap.r1, snap.r2, 0.80, 0.08);
+        } else {
+            conf_ok = ortho_peak_distinct(snap.r1, snap.r2, 0.76, 0.04) ||
+                      ortho_peak_distinct(snap.r1, snap.r2, 0.68, 0.09);
+        }
         const bool ok = snap.valid && snap.overlap_px >= 900 && conf_ok &&
-                        std::abs(snap.d_cam_gx) <= 2.4 && std::abs(snap.d_cam_gz) <= 2.0;
+                        std::abs(snap.d_cam_gx) <= 2.2 && std::abs(snap.d_cam_gz) <= 1.8;
         ctx_.emit_level_log(common::LogLevel::Debug,
                             "[BP_SLAM] ok=" + std::to_string(ok ? 1 : 0) +
+                            " tight=" + std::to_string(tight_window ? 1 : 0) +
                             " d=(" + std::to_string(snap.d_cam_gx).substr(0, 5) + "," +
                             std::to_string(snap.d_cam_gz).substr(0, 5) + ") r1=" +
                             std::to_string(snap.r1).substr(0, 5) + " r2=" +
@@ -2335,6 +2355,7 @@ private:
         const double target_cx = static_cast<double>(safe.x) + safe.w * 0.5;
         const double target_cy = static_cast<double>(safe.y) + safe.h * 0.5;
         bool did_pan = false;
+        int consecutive_zero_motion = 0;
 
         for (int iter = 0; iter < 18 && !ctx_.should_stop(); ++iter) {
             const Point cur_pt = calib_.world_to_screen(cell);
@@ -2349,7 +2370,7 @@ private:
             const double uy = want_cam_dy / dist;
             const double speed = std::max(60.0, std::hypot(ux * calib_.pan_px_per_sec_x, uy * calib_.pan_px_per_sec_y));
             const double bias = std::abs(ux) * calib_.pan_bias_px_x + std::abs(uy) * calib_.pan_bias_px_y;
-            // 单步限幅 <= 95px (X) / <= 80px (Y)（~1.25 格），稳落单应正射 ±3.0 格与全局马赛克 ±2.4 格闭环窗口内
+            // 单步限幅 <= 95px (X) / <= 80px (Y)（~1.25 格），稳落单应正射 ±3.0 格与全局马赛克闭环窗口内
             const double max_step = (std::abs(uy) > std::abs(ux)) ? 80.0 : 95.0;
             const double step_px = std::min(dist, max_step);
             const double raw_hold_s = (step_px - bias) / speed;
@@ -2370,25 +2391,60 @@ private:
             const double exp_d_gz = +expected_dy / std::max(10.0, calib_.cell_h_px);
             const double exp_cells_mag = std::hypot(exp_d_gx, exp_d_gz);
 
-            // 主追踪：单应正射全地面 BGR 零均值归一化互相关（免疫 3D 透视缩放、2.5° 偏航及光标跳变）
+            // 零位移守卫：若摇杆漏触、瞬时触控丢包或撞到镜头边界，地面前后帧几乎未动（MAD < 2.8 或正射明确锁定在 (0,0)），
+            // 严禁盲目叠加开环 expected_dx 凭空虚构 1.3 格位移！
+            const double ground_mad = compute_patch_mad(before->view(), after->view(), Rect{300, 145, 680, 250});
             const OrthoPatch before_ortho = warp_frame_to_ortho(before->view(), calib_);
             const OrthoPatch after_ortho = warp_frame_to_ortho(after->view(), calib_);
+            if (before_ortho.valid_px < 420 || after_ortho.valid_px < 420) {
+                ctx_.emit_level_log(common::LogLevel::Debug,
+                                    "[BP_PAN] ms=" + std::to_string(hold_ms) +
+                                    " invalid_ortho_frame b_px=" + std::to_string(before_ortho.valid_px) +
+                                    " a_px=" + std::to_string(after_ortho.valid_px) + " skip_update");
+                if (++consecutive_zero_motion >= 3) break;
+                sleep_s(0.25);
+                continue;
+            }
+
             const OrthoShiftResult ortho_m = correlate_ortho_patches(before_ortho, after_ortho, 32, 24);
+            const double ortho_mag = std::hypot(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
+            const bool zero_motion_confirmed =
+                (ground_mad < 2.8) ||
+                (ortho_m.valid && ortho_mag <= 0.14 &&
+                 (ortho_m.r1 >= 0.80 || ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.50, 0.06)));
+            if (zero_motion_confirmed) {
+                ctx_.emit_level_log(common::LogLevel::Debug,
+                                    "[BP_PAN] ms=" + std::to_string(hold_ms) +
+                                    " ZERO_MOTION mad=" + std::to_string(ground_mad).substr(0, 4) +
+                                    " ortho=(" + std::to_string(ortho_m.d_cam_gx).substr(0, 5) + "," +
+                                    std::to_string(ortho_m.d_cam_gz).substr(0, 5) + ") r1=" +
+                                    std::to_string(ortho_m.r1).substr(0, 5) + " r2=" +
+                                    std::to_string(ortho_m.r2).substr(0, 5) + " retry=" +
+                                    std::to_string(consecutive_zero_motion + 1));
+                if (++consecutive_zero_motion >= 3) break;
+                sleep_s(0.18);
+                continue;
+            }
+            consecutive_zero_motion = 0;
+
+            // 主追踪：单应正射全地面 BGR 零均值归一化互相关（免疫 3D 透视缩放、2.5° 偏航及光标跳变）
             bool used_ortho = false;
             bool high_conf_step = false;
+            const double step_exp_err = std::hypot(ortho_m.d_cam_gx - exp_d_gx, ortho_m.d_cam_gz - exp_d_gz);
             const bool ortho_peak_ok =
                 ortho_m.valid &&
-                (ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.75, 0.03) ||
-                 ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.56, 0.07));
+                ((step_exp_err > 0.65)
+                     ? (ortho_m.r1 >= 0.78 && (ortho_m.r1 - ortho_m.r2) >= 0.08)
+                     : (ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.75, 0.03) ||
+                        ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.56, 0.07)));
             if (ortho_peak_ok) {
                 const double dot_c = ortho_m.d_cam_gx * exp_d_gx + ortho_m.d_cam_gz * exp_d_gz;
-                const double meas_c = std::hypot(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
-                if (dot_c > 0.0 && meas_c >= 0.15 * exp_cells_mag && meas_c <= 3.2 * std::max(0.6, exp_cells_mag)) {
+                if (dot_c > 0.0 && ortho_mag >= 0.15 * exp_cells_mag && ortho_mag <= 3.2 * std::max(0.6, exp_cells_mag)) {
                     apply_world_camera_delta(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
                     used_ortho = true;
                     high_conf_step = ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.72, 0.04);
-                    // 在线速度自适应修正：若实测高置信单轴移镜速度显著偏离旧缓存，平滑收敛避免反复过冲
-                    if (high_conf_step && ortho_m.r1 >= 0.80 && hold_ms >= 150) {
+                    // 在线速度自适应修正：仅在极高独特性（r1>=0.85 且旁瓣差距>=0.15）下平滑收敛，杜绝周期砖块混叠污染已标定速度
+                    if (high_conf_step && ortho_m.r1 >= 0.85 && (ortho_m.r1 - ortho_m.r2) >= 0.15 && hold_ms >= 150) {
                         const double eff_t = std::max(0.08, hold_s - 0.03);
                         if (std::abs(ux) >= 0.88 && std::abs(ortho_m.d_cam_gx) >= 0.35) {
                             const double obs_vx = std::clamp(
@@ -2447,8 +2503,10 @@ private:
                 }
             }
 
-            // 闭环重定位（Zero-Drift SLAM）：直接对准全局顶视正射世界马赛克，在 路面 与 印花 两种模式下均实现零触控绝对回锚！
-            if (!try_mosaic_loop_closure(after_ortho, res) && high_conf_step) {
+            // 闭环重定位（Zero-Drift SLAM）：仅当步进正射与预期高度吻合（偏差<=0.45格）且高置信时启用紧门禁阻断远处鬼影跳变；
+            // 若发生周期混叠或开环回退，则开放宽门禁让全局马赛克立刻拉回真实格位，且绝不在低置信步进后污染马赛克！
+            const bool tight_slam = used_ortho && high_conf_step && step_exp_err <= 0.45;
+            if (!try_mosaic_loop_closure(after_ortho, res, tight_slam) && tight_slam) {
                 mosaic_.stamp(after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz);
             }
         }
