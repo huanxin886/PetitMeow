@@ -67,8 +67,8 @@ struct MobileRoadUiSpec {
     // 6. 左侧镜头平移摇杆（MuMu 1280x720 最小二乘圆拟合实测圆心 (144, 372)，亮环半径 32px，满推恒速半径 54px）
     Point pan_joystick_center{144, 372};
     int pan_joystick_radius = 54;
-    // 安全铺装视口严格避开右侧「2层 / Undo / Redo / Save」按钮列 (x>990)，确保最东列自动移镜拉入中央铺满
-    Rect safe_viewport{230, 125, 760, 290};
+    // 对称安全铺装视口（中心 x=635）：左侧距摇杆留足 >70px，右侧距「2层(1133) / Undo/Save(1212)」留足 >90px，单视口可完整容纳 ~9.5 列
+    Rect safe_viewport{220, 125, 830, 290};
     Point neutral_park_pt{1060, 145};
     Point neutral_park_alt_pt{270, 145};
 
@@ -192,6 +192,7 @@ struct BlueprintLiveRunResult {
     std::size_t brush_switches = 0;
     std::size_t camera_pans = 0;
     std::size_t grid_phase_resnaps = 0;
+    std::size_t mosaic_loop_closures = 0;
     std::size_t stamped_cells = 0;
     std::size_t save_commits = 0;
 

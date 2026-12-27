@@ -253,6 +253,442 @@ JournalKey make_journal_key(const LiveJournalEntry& e) {
     return {e.blueprint_id, e.revision, e.target_id, e.gx, e.gz};
 }
 
+// --------------------------- 单应正射投影移镜追踪与全局世界拼接闭环 (Zero-Drift SLAM) ---------------------------
+// 将 3D 透视画面经标定后的 3x3 单应性矩阵 H 矫正为 10px/格 的顶视正射网格：
+// 1. 彻底消除俯视梯形缩放（顶部 68px -> 底部 78px）与 ~2.5° 偏航倾斜，令 X/Y/斜向移镜均变为纯刚体 2D 平移；
+// 2. 自动屏蔽绿/红预览光标（并膨胀 2 格像素防边缘渗漏），杜绝光标跳变污染配准；
+// 3. 持续拼接全局正射世界马赛克，在每次移镜后直接对准初始地标与已铺砖块做闭环重定位，实现跨多视口零累积漂移。
+constexpr int kOrthoPpc = 10;
+constexpr double kOrthoRxMin = -5.5;
+constexpr double kOrthoRxMax = 5.5;
+constexpr double kOrthoRzMin = -2.5;
+constexpr double kOrthoRzMax = 2.5;
+constexpr int kOrthoW = 110;
+constexpr int kOrthoH = 50;
+
+struct OrthoPatch {
+    std::vector<std::uint8_t> bgr;  // kOrthoW * kOrthoH * 3
+    std::vector<std::uint8_t> mask; // kOrthoW * kOrthoH (1 = valid non-cursor ground)
+    int valid_px = 0;
+};
+
+struct OrthoShiftResult {
+    bool valid = false;
+    double d_cam_gx = 0.0; // 镜头世界 X 增量（正值=镜头向东）
+    double d_cam_gz = 0.0; // 镜头世界 Z 增量（正值=镜头向北）
+    double r1 = 0.0;       // 全局最优三通道零均值归一化互相关 (ZNCC)
+    double r2 = 0.0;       // 距最优峰 >= 0.6 格的次优旁瓣相关系数（抗周期混叠判据）
+    int overlap_px = 0;
+};
+
+OrthoPatch warp_frame_to_ortho(const ImageView& frame, const RoadViewportCalibration& calib) {
+    OrthoPatch out{};
+    out.bgr.assign(static_cast<std::size_t>(kOrthoW * kOrthoH * 3), 0u);
+    out.mask.assign(static_cast<std::size_t>(kOrthoW * kOrthoH), 0u);
+    if (frame.empty() || frame.channels() < 3 || frame.width() < 800 || frame.height() < 500) {
+        return out;
+    }
+
+    const int fw = frame.width();
+    const int fh = frame.height();
+    const int ch = frame.channels();
+    std::vector<std::uint8_t> in_bounds(static_cast<std::size_t>(kOrthoW * kOrthoH), 0u);
+    std::vector<std::uint8_t> cursor(static_cast<std::size_t>(kOrthoW * kOrthoH), 0u);
+
+    const double lin_cx = calib.anchor_px_x +
+                          (calib.cam_anchor_gx - static_cast<double>(calib.anchor_cell.gx)) * calib.cell_w_px;
+    const double lin_cy = calib.anchor_px_y -
+                          (calib.cam_anchor_gz - static_cast<double>(calib.anchor_cell.gz)) * calib.cell_h_px;
+
+    for (int v = 0; v < kOrthoH; ++v) {
+        const double rz = kOrthoRzMax - (static_cast<double>(v) + 0.5) / static_cast<double>(kOrthoPpc);
+        for (int u = 0; u < kOrthoW; ++u) {
+            const double rx = kOrthoRxMin + (static_cast<double>(u) + 0.5) / static_cast<double>(kOrthoPpc);
+            double sx = 0.0;
+            double sy = 0.0;
+            if (calib.has_homography) {
+                const auto& h = calib.homography;
+                const double den = h[6] * rx + h[7] * rz + h[8];
+                if (std::abs(den) < 1e-9) continue;
+                sx = (h[0] * rx + h[1] * rz + h[2]) / den;
+                sy = (h[3] * rx + h[4] * rz + h[5]) / den;
+            } else {
+                sx = lin_cx + rx * calib.cell_w_px;
+                sy = lin_cy - rz * calib.cell_h_px;
+            }
+            if (sx < 225.0 || sx > 1055.0 || sy < 115.0 || sy > 425.0) continue;
+            const int x0 = static_cast<int>(std::floor(sx));
+            const int y0 = static_cast<int>(std::floor(sy));
+            if (x0 < 0 || y0 < 0 || x0 + 1 >= fw || y0 + 1 >= fh) continue;
+            const double fx = sx - static_cast<double>(x0);
+            const double fy = sy - static_cast<double>(y0);
+            const std::uint8_t* r0 = frame.row(y0);
+            const std::uint8_t* r1 = frame.row(y0 + 1);
+            const std::uint8_t* p00 = r0 + x0 * ch;
+            const std::uint8_t* p10 = r0 + (x0 + 1) * ch;
+            const std::uint8_t* p01 = r1 + x0 * ch;
+            const std::uint8_t* p11 = r1 + (x0 + 1) * ch;
+            const double w00 = (1.0 - fx) * (1.0 - fy);
+            const double w10 = fx * (1.0 - fy);
+            const double w01 = (1.0 - fx) * fy;
+            const double w11 = fx * fy;
+            const std::uint8_t b = static_cast<std::uint8_t>(std::clamp(
+                std::lround(w00 * p00[0] + w10 * p10[0] + w01 * p01[0] + w11 * p11[0]), 0l, 255l));
+            const std::uint8_t g = static_cast<std::uint8_t>(std::clamp(
+                std::lround(w00 * p00[1] + w10 * p10[1] + w01 * p01[1] + w11 * p11[1]), 0l, 255l));
+            const std::uint8_t r = static_cast<std::uint8_t>(std::clamp(
+                std::lround(w00 * p00[2] + w10 * p10[2] + w01 * p01[2] + w11 * p11[2]), 0l, 255l));
+
+            const std::size_t idx = static_cast<std::size_t>(v * kOrthoW + u);
+            out.bgr[idx * 3 + 0] = b;
+            out.bgr[idx * 3 + 1] = g;
+            out.bgr[idx * 3 + 2] = r;
+            in_bounds[idx] = 1u;
+
+            const HsvPixel hsv = bgr_to_hsv(b, g, r);
+            if (is_green_preview_hsv(hsv) || is_red_blocked_hsv(hsv)) {
+                cursor[idx] = 1u;
+            }
+        }
+    }
+
+    // 膨胀绿/红光标掩码 ±2 正射像素，彻底消除光标半透明边缘干扰
+    for (int v = 0; v < kOrthoH; ++v) {
+        for (int u = 0; u < kOrthoW; ++u) {
+            const std::size_t idx = static_cast<std::size_t>(v * kOrthoW + u);
+            if (!in_bounds[idx]) continue;
+            bool near_cursor = false;
+            const int y0 = std::max(0, v - 2);
+            const int y1 = std::min(kOrthoH - 1, v + 2);
+            const int x0 = std::max(0, u - 2);
+            const int x1 = std::min(kOrthoW - 1, u + 2);
+            for (int yy = y0; yy <= y1 && !near_cursor; ++yy) {
+                const int row_off = yy * kOrthoW;
+                for (int xx = x0; xx <= x1; ++xx) {
+                    if (cursor[static_cast<std::size_t>(row_off + xx)]) {
+                        near_cursor = true;
+                        break;
+                    }
+                }
+            }
+            if (!near_cursor) {
+                out.mask[idx] = 1u;
+                ++out.valid_px;
+            }
+        }
+    }
+    return out;
+}
+
+OrthoShiftResult correlate_ortho_patches(const OrthoPatch& ref,
+                                         const OrthoPatch& cur,
+                                         int max_du,
+                                         int max_dv,
+                                         int min_overlap_px = 420) {
+    OrthoShiftResult res{};
+    if (ref.valid_px < min_overlap_px || cur.valid_px < min_overlap_px) return res;
+
+    constexpr int kN = kOrthoW * kOrthoH;
+    std::array<double, 3> mean_a{0.0, 0.0, 0.0};
+    std::array<double, 3> mean_b{0.0, 0.0, 0.0};
+    for (int i = 0; i < kN; ++i) {
+        if (ref.mask[static_cast<std::size_t>(i)]) {
+            mean_a[0] += ref.bgr[static_cast<std::size_t>(i) * 3 + 0];
+            mean_a[1] += ref.bgr[static_cast<std::size_t>(i) * 3 + 1];
+            mean_a[2] += ref.bgr[static_cast<std::size_t>(i) * 3 + 2];
+        }
+        if (cur.mask[static_cast<std::size_t>(i)]) {
+            mean_b[0] += cur.bgr[static_cast<std::size_t>(i) * 3 + 0];
+            mean_b[1] += cur.bgr[static_cast<std::size_t>(i) * 3 + 1];
+            mean_b[2] += cur.bgr[static_cast<std::size_t>(i) * 3 + 2];
+        }
+    }
+    for (int c = 0; c < 3; ++c) {
+        mean_a[c] /= static_cast<double>(ref.valid_px);
+        mean_b[c] /= static_cast<double>(cur.valid_px);
+    }
+
+    std::vector<float> fa(static_cast<std::size_t>(kN * 3), 0.0f);
+    std::vector<float> fb(static_cast<std::size_t>(kN * 3), 0.0f);
+    for (int i = 0; i < kN; ++i) {
+        if (ref.mask[static_cast<std::size_t>(i)]) {
+            for (int c = 0; c < 3; ++c) {
+                fa[static_cast<std::size_t>(i) * 3 + c] =
+                    static_cast<float>(ref.bgr[static_cast<std::size_t>(i) * 3 + c] - mean_a[c]);
+            }
+        }
+        if (cur.mask[static_cast<std::size_t>(i)]) {
+            for (int c = 0; c < 3; ++c) {
+                fb[static_cast<std::size_t>(i) * 3 + c] =
+                    static_cast<float>(cur.bgr[static_cast<std::size_t>(i) * 3 + c] - mean_b[c]);
+            }
+        }
+    }
+
+    auto eval_shift = [&](int du, int dv, int stride, int& out_cnt) -> double {
+        const int ya0 = std::max(0, -dv);
+        const int ya1 = std::min(kOrthoH, kOrthoH - dv);
+        const int xa0 = std::max(0, -du);
+        const int xa1 = std::min(kOrthoW, kOrthoW - du);
+        double num = 0.0;
+        double daa = 0.0;
+        double dbb = 0.0;
+        int cnt = 0;
+        for (int ya = ya0; ya < ya1; ya += stride) {
+            const int yb = ya + dv;
+            const int row_a = ya * kOrthoW;
+            const int row_b = yb * kOrthoW;
+            for (int xa = xa0; xa < xa1; xa += stride) {
+                const int idx_a = row_a + xa;
+                const int idx_b = row_b + xa + du;
+                if (!ref.mask[static_cast<std::size_t>(idx_a)] || !cur.mask[static_cast<std::size_t>(idx_b)]) {
+                    continue;
+                }
+                const float* pa = fa.data() + idx_a * 3;
+                const float* pb = fb.data() + idx_b * 3;
+                num += static_cast<double>(pa[0] * pb[0] + pa[1] * pb[1] + pa[2] * pb[2]);
+                daa += static_cast<double>(pa[0] * pa[0] + pa[1] * pa[1] + pa[2] * pa[2]);
+                dbb += static_cast<double>(pb[0] * pb[0] + pb[1] * pb[1] + pb[2] * pb[2]);
+                ++cnt;
+            }
+        }
+        out_cnt = cnt;
+        const int req = std::max(60, min_overlap_px / (stride * stride));
+        if (cnt < req || daa < 1.0 || dbb < 1.0) return -2.0;
+        return num / std::sqrt(daa * dbb);
+    };
+
+    // 第 1 阶段（粗搜）：步长 2、采样跨度 2 扫遍全域，保留前 10 个空间分离峰（兼顾主峰与 >=0.9 格外的强旁瓣）
+    struct Peak {
+        double r = -2.0;
+        int du = 0;
+        int dv = 0;
+        int cnt = 0;
+    };
+    std::vector<Peak> coarse;
+    coarse.reserve(static_cast<std::size_t>((max_du + 1) * (max_dv + 1)));
+    for (int dv = -max_dv; dv <= max_dv; dv += 2) {
+        for (int du = -max_du; du <= max_du; du += 2) {
+            int cnt = 0;
+            const double r = eval_shift(du, dv, 2, cnt);
+            if (r > -1.5) {
+                coarse.push_back(Peak{r, du, dv, cnt});
+            }
+        }
+    }
+    if (coarse.empty()) return res;
+    std::sort(coarse.begin(), coarse.end(), [](const Peak& a, const Peak& b) { return a.r > b.r; });
+
+    std::vector<Peak> seeds;
+    for (const auto& p : coarse) {
+        bool near_existing = false;
+        for (const auto& s : seeds) {
+            if (std::max(std::abs(p.du - s.du), std::abs(p.dv - s.dv)) < 6) {
+                near_existing = true;
+                break;
+            }
+        }
+        if (!near_existing) {
+            seeds.push_back(p);
+            if (seeds.size() >= 10u) break;
+        }
+    }
+
+    // 第 2 阶段（精搜）：在各候选峰 ±2 正射像素内按全分辨率 stride=1 精确评估（确保 r1 与 r2 同口径，绝不出现 r2 > r1！）
+    const int gw = max_du * 2 + 1;
+    const int gh = max_dv * 2 + 1;
+    std::vector<double> fine_grid(static_cast<std::size_t>(gw * gh), -2.0);
+    std::vector<int> fine_cnt(static_cast<std::size_t>(gw * gh), 0);
+    auto eval_fine = [&](int du, int dv) -> double {
+        if (du < -max_du || du > max_du || dv < -max_dv || dv > max_dv) return -2.0;
+        const std::size_t gi = static_cast<std::size_t>((dv + max_dv) * gw + (du + max_du));
+        if (fine_grid[gi] > -1.5) return fine_grid[gi];
+        int cnt = 0;
+        const double r = eval_shift(du, dv, 1, cnt);
+        fine_grid[gi] = r;
+        fine_cnt[gi] = cnt;
+        return r;
+    };
+
+    Peak best{};
+    for (const auto& s : seeds) {
+        for (int dv = s.dv - 2; dv <= s.dv + 2; ++dv) {
+            for (int du = s.du - 2; du <= s.du + 2; ++du) {
+                const double r = eval_fine(du, dv);
+                if (r > best.r) {
+                    const std::size_t gi = static_cast<std::size_t>((dv + max_dv) * gw + (du + max_du));
+                    best = Peak{r, du, dv, fine_cnt[gi]};
+                }
+            }
+        }
+    }
+    if (best.r <= -1.5) return res;
+
+    // 仅统计距主峰 >= 0.9 格（>= 9 正射像素，避开主峰自身砖宽肩部）且同口径 stride=1 的次优竞争峰相关系数
+    double second_r = -1.0;
+    for (int dv = -max_dv; dv <= max_dv; ++dv) {
+        for (int du = -max_du; du <= max_du; ++du) {
+            if (std::max(std::abs(du - best.du), std::abs(dv - best.dv)) < 9) continue;
+            const double r = fine_grid[static_cast<std::size_t>((dv + max_dv) * gw + (du + max_du))];
+            if (r > second_r) second_r = r;
+        }
+    }
+    // 兜底：若粗搜前 6 个远离主峰 >=9px 的点尚未做全分辨率评估，则补做一次 stride=1 精评防止漏掉竞争旁瓣
+    int extra_checked = 0;
+    for (const auto& p : coarse) {
+        if (std::max(std::abs(p.du - best.du), std::abs(p.dv - best.dv)) < 9) continue;
+        const double r = eval_fine(p.du, p.dv);
+        if (r > second_r) second_r = r;
+        if (++extra_checked >= 6) break;
+    }
+
+    // 第 3 阶段：1D 抛物线亚像素峰值细化（精度 ~0.02 格 / ~1.5px）
+    auto parabolic_delta = [](double rm, double r0, double rp) -> double {
+        if (rm <= -1.5 || rp <= -1.5 || r0 < rm || r0 < rp) return 0.0;
+        const double den = 2.0 * (rm - 2.0 * r0 + rp);
+        if (std::abs(den) < 1e-6) return 0.0;
+        return std::clamp((rm - rp) / den, -0.5, 0.5);
+    };
+    const double sub_u = parabolic_delta(eval_fine(best.du - 1, best.dv), best.r, eval_fine(best.du + 1, best.dv));
+    const double sub_v = parabolic_delta(eval_fine(best.du, best.dv - 1), best.r, eval_fine(best.du, best.dv + 1));
+
+    res.valid = true;
+    // 景物向右移 (+du) <=> 镜头世界坐标向西 (-d_cam_gx)；景物向下移 (+dv) <=> 镜头世界坐标向北 (+d_cam_gz)
+    res.d_cam_gx = -(static_cast<double>(best.du) + sub_u) / static_cast<double>(kOrthoPpc);
+    res.d_cam_gz = +(static_cast<double>(best.dv) + sub_v) / static_cast<double>(kOrthoPpc);
+    res.r1 = best.r;
+    res.r2 = std::max(0.0, second_r);
+    res.overlap_px = best.cnt;
+    return res;
+}
+
+class OrthoWorldMosaic {
+public:
+    void init(int min_gx, int max_gx, int min_gz, int max_gz) {
+        const int cx = (min_gx + max_gx) / 2;
+        const int cz = (min_gz + max_gz) / 2;
+        const int cells_w = std::clamp((max_gx - min_gx + 1) + 28, 32, 96);
+        const int cells_h = std::clamp((max_gz - min_gz + 1) + 28, 32, 96);
+        origin_gx_ = static_cast<double>(cx - cells_w / 2);
+        origin_gz_top_ = static_cast<double>(cz + cells_h / 2);
+        mw_ = cells_w * kOrthoPpc;
+        mh_ = cells_h * kOrthoPpc;
+        bgr_.assign(static_cast<std::size_t>(mw_ * mh_ * 3), 0u);
+        valid_.assign(static_cast<std::size_t>(mw_ * mh_), 0u);
+        initialized_ = true;
+    }
+
+    bool ready() const noexcept { return initialized_ && mw_ > 0 && mh_ > 0; }
+
+    // 将单帧正射图写入全局世界拼接图：
+    // - 未观测过的区域（valid==0）自动补齐，实现跨超大蓝图（如 32x32 钓鱼池）的无缝扩展；
+    // - 刚落砖/落印后的足迹区按 overwrite_center 覆写最新外观，使每块新砖立刻成为高精度全局地标且不涂抹周边旧地标。
+    void stamp(const OrthoPatch& patch,
+               double cam_gx,
+               double cam_gz,
+               std::optional<WorldCell> overwrite_center = std::nullopt,
+               double overwrite_half_cells = 0.85) {
+        if (!ready() || patch.valid_px == 0) return;
+        for (int v = 0; v < kOrthoH; ++v) {
+            const double wz = cam_gz + kOrthoRzMax - (static_cast<double>(v) + 0.5) / static_cast<double>(kOrthoPpc);
+            const int mv = static_cast<int>(std::floor((origin_gz_top_ - wz) * static_cast<double>(kOrthoPpc)));
+            if (mv < 0 || mv >= mh_) continue;
+            for (int u = 0; u < kOrthoW; ++u) {
+                const std::size_t si = static_cast<std::size_t>(v * kOrthoW + u);
+                if (!patch.mask[si]) continue;
+                const double wx = cam_gx + kOrthoRxMin + (static_cast<double>(u) + 0.5) / static_cast<double>(kOrthoPpc);
+                const int mu = static_cast<int>(std::floor((wx - origin_gx_) * static_cast<double>(kOrthoPpc)));
+                if (mu < 0 || mu >= mw_) continue;
+                const std::size_t di = static_cast<std::size_t>(mv * mw_ + mu);
+                const bool in_overwrite =
+                    overwrite_center.has_value() &&
+                    std::abs(wx - static_cast<double>(overwrite_center->gx)) <= overwrite_half_cells &&
+                    std::abs(wz - static_cast<double>(overwrite_center->gz)) <= overwrite_half_cells;
+                if (!valid_[di] || in_overwrite) {
+                    bgr_[di * 3 + 0] = patch.bgr[si * 3 + 0];
+                    bgr_[di * 3 + 1] = patch.bgr[si * 3 + 1];
+                    bgr_[di * 3 + 2] = patch.bgr[si * 3 + 2];
+                    valid_[di] = 1u;
+                }
+            }
+        }
+    }
+
+    OrthoPatch extract_view(double est_cam_gx, double est_cam_gz) const {
+        OrthoPatch out{};
+        out.bgr.assign(static_cast<std::size_t>(kOrthoW * kOrthoH * 3), 0u);
+        out.mask.assign(static_cast<std::size_t>(kOrthoW * kOrthoH), 0u);
+        if (!ready()) return out;
+        for (int v = 0; v < kOrthoH; ++v) {
+            const double wz = est_cam_gz + kOrthoRzMax - (static_cast<double>(v) + 0.5) / static_cast<double>(kOrthoPpc);
+            const double fmv = (origin_gz_top_ - wz) * static_cast<double>(kOrthoPpc) - 0.5;
+            const int y0 = static_cast<int>(std::floor(fmv));
+            const int yn = static_cast<int>(std::lround(fmv));
+            if (yn < 0 || yn >= mh_) continue;
+            for (int u = 0; u < kOrthoW; ++u) {
+                const double wx = est_cam_gx + kOrthoRxMin + (static_cast<double>(u) + 0.5) / static_cast<double>(kOrthoPpc);
+                const double fmu = (wx - origin_gx_) * static_cast<double>(kOrthoPpc) - 0.5;
+                const int x0 = static_cast<int>(std::floor(fmu));
+                const int xn = static_cast<int>(std::lround(fmu));
+                if (xn < 0 || xn >= mw_) continue;
+
+                const std::size_t oi = static_cast<std::size_t>(v * kOrthoW + u);
+                if (x0 >= 0 && y0 >= 0 && x0 + 1 < mw_ && y0 + 1 < mh_) {
+                    const std::size_t i00 = static_cast<std::size_t>(y0 * mw_ + x0);
+                    const std::size_t i10 = static_cast<std::size_t>(y0 * mw_ + x0 + 1);
+                    const std::size_t i01 = static_cast<std::size_t>((y0 + 1) * mw_ + x0);
+                    const std::size_t i11 = static_cast<std::size_t>((y0 + 1) * mw_ + x0 + 1);
+                    if (valid_[i00] && valid_[i10] && valid_[i01] && valid_[i11]) {
+                        const double fx = fmu - static_cast<double>(x0);
+                        const double fy = fmv - static_cast<double>(y0);
+                        const double w00 = (1.0 - fx) * (1.0 - fy);
+                        const double w10 = fx * (1.0 - fy);
+                        const double w01 = (1.0 - fx) * fy;
+                        const double w11 = fx * fy;
+                        for (int c = 0; c < 3; ++c) {
+                            const double val = w00 * bgr_[i00 * 3 + c] + w10 * bgr_[i10 * 3 + c] +
+                                               w01 * bgr_[i01 * 3 + c] + w11 * bgr_[i11 * 3 + c];
+                            out.bgr[oi * 3 + c] = static_cast<std::uint8_t>(std::clamp(std::lround(val), 0l, 255l));
+                        }
+                        out.mask[oi] = 1u;
+                        ++out.valid_px;
+                        continue;
+                    }
+                }
+                const std::size_t ni = static_cast<std::size_t>(yn * mw_ + xn);
+                if (valid_[ni]) {
+                    out.bgr[oi * 3 + 0] = bgr_[ni * 3 + 0];
+                    out.bgr[oi * 3 + 1] = bgr_[ni * 3 + 1];
+                    out.bgr[oi * 3 + 2] = bgr_[ni * 3 + 2];
+                    out.mask[oi] = 1u;
+                    ++out.valid_px;
+                }
+            }
+        }
+        return out;
+    }
+
+    OrthoShiftResult relocalize(const OrthoPatch& cur,
+                                double est_cam_gx,
+                                double est_cam_gz,
+                                int max_search_du = 24,
+                                int max_search_dv = 20) const {
+        if (!ready() || cur.valid_px < 900) return {};
+        const OrthoPatch ref = extract_view(est_cam_gx, est_cam_gz);
+        if (ref.valid_px < 900) return {};
+        return correlate_ortho_patches(ref, cur, max_search_du, max_search_dv, 900);
+    }
+
+private:
+    bool initialized_ = false;
+    double origin_gx_ = 0.0;
+    double origin_gz_top_ = 0.0;
+    int mw_ = 0;
+    int mh_ = 0;
+    std::vector<std::uint8_t> bgr_;
+    std::vector<std::uint8_t> valid_;
+};
+
 class BlueprintLiveSession {
 public:
     BlueprintLiveSession(TaskContext& ctx,
@@ -372,6 +808,11 @@ public:
             return res;
         }
         res.calibration_passed = true;
+        // 6.5 初始化全局顶视正射拼接图（Zero-Drift SLAM 基准）：捕获标定后的首帧地标，彻底锁死世界坐标零累积漂移
+        mosaic_.init(min_gx, max_gx, min_gz, max_gz);
+        if (auto init_f = capture_norm(); init_f.has_value()) {
+            mosaic_.stamp(warp_frame_to_ortho(init_f->view(), calib_), calib_.cam_anchor_gx, calib_.cam_anchor_gz);
+        }
         // 优先加载已落盘的 schemaVersion>=2 左摇杆两参数线性标定；若未标定则延迟到首次真正移镜前（已在画面中央铺出高对比度路砖作地标后）再执行双向标定！
         load_pan_joystick_calib_if_present();
         res.calibration = calib_;
@@ -531,7 +972,7 @@ public:
                 }
 
                 const Point pt = calib_.world_to_screen(st.center);
-                const bool built = execute_single_stamp(pt, brush, res);
+                const bool built = execute_single_stamp(pt, brush, st.center, res);
                 if (built) {
                     record_stamp_state(st, "VERIFIED", journal, verified_keys, journal_dirty);
                     res.verified_cells += st.covered_cells.size();
@@ -1586,6 +2027,19 @@ private:
         }
     }
 
+    void apply_world_camera_delta(double d_cam_gx, double d_cam_gz) noexcept {
+        calib_.cam_anchor_gx += d_cam_gx;
+        calib_.cam_anchor_gz += d_cam_gz;
+        if (calib_.has_homography) {
+            const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
+            calib_.anchor_px_x = static_cast<double>(a_pt.x);
+            calib_.anchor_px_y = static_cast<double>(a_pt.y);
+        } else {
+            calib_.anchor_px_x -= d_cam_gx * calib_.cell_w_px;
+            calib_.anchor_px_y += d_cam_gz * calib_.cell_h_px;
+        }
+    }
+
     void apply_measured_pan_shift(double dx_px, double dy_px) noexcept {
         if (calib_.has_homography) {
             const double cx = static_cast<double>(ui_.safe_viewport.x) + ui_.safe_viewport.w * 0.5;
@@ -1594,31 +2048,66 @@ private:
             const auto r1 = calib_.screen_to_world_rel(cx + dx_px, cy + dy_px);
             if (r0.has_value() && r1.has_value()) {
                 // 画面景物向右移 (+dx_px) <=> 镜头世界坐标向左移 (r0 - r1)
-                calib_.cam_anchor_gx += (r0->first - r1->first);
-                calib_.cam_anchor_gz += (r0->second - r1->second);
-                const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
-                calib_.anchor_px_x = static_cast<double>(a_pt.x);
-                calib_.anchor_px_y = static_cast<double>(a_pt.y);
+                apply_world_camera_delta(r0->first - r1->first, r0->second - r1->second);
                 return;
             }
         }
+        calib_.cam_anchor_gx -= dx_px / std::max(10.0, calib_.cell_w_px);
+        calib_.cam_anchor_gz += dy_px / std::max(10.0, calib_.cell_h_px);
         calib_.anchor_px_x += dx_px;
         calib_.anchor_px_y += dy_px;
     }
 
-    // 首次真正移镜前（画面中心已有已铺高对比度地标砖时），用双时长 (120ms & 240ms) 双向往返标定
-    // 左摇杆两参数线性运动学模型 shift_px = v * hold_s + bias_px，避免单时长估算叠加滑行惯性失真。
+    static bool ortho_peak_distinct(double r1, double r2, double min_r1, double min_margin) noexcept {
+        if (r1 < min_r1) return false;
+        const double margin = r1 - r2;
+        if (margin >= min_margin) return true;
+        // 高相关区（r1 >= 0.90）残差 (1 - r1) 极小，采用相对残差比 (1 - r2) / (1 - r1) 避免误杀 r1=0.98 级超高置信峰值
+        if (r1 >= 0.90) {
+            const double err1 = std::max(1e-4, 1.0 - r1);
+            const double err2 = std::max(1e-4, 1.0 - r2);
+            return (err2 / err1) >= 1.35 && margin >= 0.012;
+        }
+        return false;
+    }
+
+    // 尝试用当前帧在全局正射世界拼接图中执行闭环重定位（仅在主峰显著高出旁瓣且重叠 >=900 像素时才锁定）。
+    bool try_mosaic_loop_closure(const OrthoPatch& after_ortho, BlueprintLiveRunResult& res) {
+        if (!mosaic_.ready()) return false;
+        const OrthoShiftResult snap = mosaic_.relocalize(after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz);
+        const bool conf_ok = ortho_peak_distinct(snap.r1, snap.r2, 0.78, 0.04) ||
+                             ortho_peak_distinct(snap.r1, snap.r2, 0.68, 0.09);
+        const bool ok = snap.valid && snap.overlap_px >= 900 && conf_ok &&
+                        std::abs(snap.d_cam_gx) <= 2.4 && std::abs(snap.d_cam_gz) <= 2.0;
+        ctx_.emit_level_log(common::LogLevel::Debug,
+                            "[BP_SLAM] ok=" + std::to_string(ok ? 1 : 0) +
+                            " d=(" + std::to_string(snap.d_cam_gx).substr(0, 5) + "," +
+                            std::to_string(snap.d_cam_gz).substr(0, 5) + ") r1=" +
+                            std::to_string(snap.r1).substr(0, 5) + " r2=" +
+                            std::to_string(snap.r2).substr(0, 5) + " ov=" + std::to_string(snap.overlap_px));
+        if (ok) {
+            apply_world_camera_delta(snap.d_cam_gx, snap.d_cam_gz);
+            mosaic_.stamp(after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz);
+            ++res.mosaic_loop_closures;
+            return true;
+        }
+        return false;
+    }
+
+    // 首次真正移镜前（画面中心已有已铺高对比度地标砖时），用双时长 (130ms & 310ms) 双向往返 + 单应正射配准标定
+    // 左摇杆两参数线性运动学模型 shift_px = v * hold_s + bias_px，彻底规避透视缩放失真与 145px 截断。
     void calibrate_pan_joystick(BlueprintLiveRunResult& res, bool allow_ground_resnap = true) {
         if (ctx_.should_stop()) return;
         if (allow_ground_resnap) {
             safe_park_cursor(Point{640, 270});
         }
-        constexpr int kShortMs = 150;
-        constexpr int kLongMs = 270;
+        constexpr int kShortMs = 130;
+        constexpr int kLongMs = 310;
 
         auto measure_axis_at_ms = [&](double ux, double uy, int hold_ms) -> std::optional<double> {
-            std::array<std::optional<std::pair<double, double>>, 2> leg_shifts{};
+            std::array<std::optional<std::pair<double, double>>, 2> leg_world_deltas{};
             const std::array<double, 2> signs = {1.0, -1.0};
+            const double scale_px = (std::abs(ux) >= std::abs(uy)) ? calib_.cell_w_px : calib_.cell_h_px;
             for (std::size_t k = 0; k < 2u; ++k) {
                 const double sgn = signs[k];
                 auto f0 = capture_norm();
@@ -1628,26 +2117,41 @@ private:
                 res.zero_touch_guaranteed = false;
                 auto f1 = capture_norm();
                 if (!f1) return std::nullopt;
+
+                const OrthoPatch o0 = warp_frame_to_ortho(f0->view(), calib_);
+                const OrthoPatch o1 = warp_frame_to_ortho(f1->view(), calib_);
+                const OrthoShiftResult om = correlate_ortho_patches(o0, o1, 32, 24);
+                if (om.valid && om.r1 >= 0.58 && (om.r1 - om.r2 >= 0.08 || om.r1 >= 0.80)) {
+                    // 摇杆推向 (ux*sgn, uy*sgn)：+ux => +gx，-uy(向上推北) => +gz
+                    const double proj_cells = om.d_cam_gx * (ux * sgn) - om.d_cam_gz * (uy * sgn);
+                    const double proj_px = proj_cells * scale_px;
+                    if (proj_px >= 8.0 && proj_px <= 260.0) {
+                        leg_world_deltas[k] = std::make_pair(om.d_cam_gx, om.d_cam_gz);
+                        continue;
+                    }
+                }
                 if (const auto m = measure_camera_shift_px(f0->view(), f1->view()); m.has_value()) {
-                    const double proj = -(m->first * ux * sgn + m->second * uy * sgn);
-                    if (proj >= 8.0 && proj <= 145.0) {
-                        leg_shifts[k] = *m;
+                    const double proj_px = -(m->first * ux * sgn + m->second * uy * sgn);
+                    if (proj_px >= 8.0 && proj_px <= 260.0) {
+                        leg_world_deltas[k] = std::make_pair(
+                            -m->first / std::max(10.0, calib_.cell_w_px),
+                            +m->second / std::max(10.0, calib_.cell_h_px));
                     }
                 }
             }
-            // 对称守卫：双向往返推杆位移必然近似抵消；若单向漏测则用对称相反量补偿，绝不留下单边净漂移！
-            if (leg_shifts[0].has_value() && leg_shifts[1].has_value()) {
-                apply_measured_pan_shift(leg_shifts[0]->first + leg_shifts[1]->first,
-                                         leg_shifts[0]->second + leg_shifts[1]->second);
-                const double p0 = -(leg_shifts[0]->first * ux + leg_shifts[0]->second * uy);
-                const double p1 = (leg_shifts[1]->first * ux + leg_shifts[1]->second * uy);
+            // 对称守卫：双向往返推杆位移必然近似抵消；双程均有测值才累加净残差，绝不留下单边漂移！
+            if (leg_world_deltas[0].has_value() && leg_world_deltas[1].has_value()) {
+                apply_world_camera_delta(leg_world_deltas[0]->first + leg_world_deltas[1]->first,
+                                         leg_world_deltas[0]->second + leg_world_deltas[1]->second);
+                const double p0 = (leg_world_deltas[0]->first * ux - leg_world_deltas[0]->second * uy) * scale_px;
+                const double p1 = -(leg_world_deltas[1]->first * ux - leg_world_deltas[1]->second * uy) * scale_px;
                 return 0.5 * (p0 + p1);
             }
-            if (leg_shifts[0].has_value()) {
-                return -(leg_shifts[0]->first * ux + leg_shifts[0]->second * uy);
+            if (leg_world_deltas[0].has_value()) {
+                return (leg_world_deltas[0]->first * ux - leg_world_deltas[0]->second * uy) * scale_px;
             }
-            if (leg_shifts[1].has_value()) {
-                return (leg_shifts[1]->first * ux + leg_shifts[1]->second * uy);
+            if (leg_world_deltas[1].has_value()) {
+                return -(leg_world_deltas[1]->first * ux - leg_world_deltas[1]->second * uy) * scale_px;
             }
             return std::nullopt;
         };
@@ -1661,7 +2165,7 @@ private:
                 const double slope = (*d2 - *d1) / (t2 - t1);
                 const double bias = *d1 - slope * t1;
                 out_v = std::clamp(slope, 60.0, 680.0);
-                out_b = std::clamp(bias, -55.0, 85.0);
+                out_b = std::clamp(bias, -55.0, 95.0);
                 return true;
             }
             if (d2.has_value()) {
@@ -1699,6 +2203,9 @@ private:
                           std::to_string(static_cast<int>(std::lround(calib_.pan_px_per_sec_y))) + "px/s (" +
                           std::to_string(calib_.pan_cells_per_sec_y()).substr(0, 4) + "格/s, bias=" +
                           std::to_string(static_cast<int>(std::lround(calib_.pan_bias_px_y))) + "px)");
+            if (auto f_post = capture_norm(); f_post.has_value()) {
+                (void)try_mosaic_loop_closure(warp_frame_to_ortho(f_post->view(), calib_), res);
+            }
             if (allow_ground_resnap) {
                 resnap_grid_phase_after_pan(res);
             }
@@ -1842,8 +2349,8 @@ private:
             const double uy = want_cam_dy / dist;
             const double speed = std::max(60.0, std::hypot(ux * calib_.pan_px_per_sec_x, uy * calib_.pan_px_per_sec_y));
             const double bias = std::abs(ux) * calib_.pan_bias_px_x + std::abs(uy) * calib_.pan_bias_px_y;
-            // 单步限幅 <= 82px (X) / <= 68px (Y)，稳定落在双通道共识配准窗口内
-            const double max_step = (std::abs(uy) > std::abs(ux)) ? 68.0 : 82.0;
+            // 单步限幅 <= 95px (X) / <= 80px (Y)（~1.25 格），稳落单应正射 ±3.0 格与全局马赛克 ±2.4 格闭环窗口内
+            const double max_step = (std::abs(uy) > std::abs(ux)) ? 80.0 : 95.0;
             const double step_px = std::min(dist, max_step);
             const double raw_hold_s = (step_px - bias) / speed;
             const int hold_ms = std::clamp(static_cast<int>(std::lround(raw_hold_s * 1000.0)), 90, 520);
@@ -1856,33 +2363,93 @@ private:
             auto after = capture_norm();
             if (!after) return false;
 
-            const auto measured = measure_camera_shift_px(before->view(), after->view());
             const double hold_s = static_cast<double>(hold_ms) / 1000.0;
             const double expected_dx = -ux * std::max(10.0, calib_.pan_px_per_sec_x * hold_s + calib_.pan_bias_px_x);
             const double expected_dy = -uy * std::max(10.0, calib_.pan_px_per_sec_y * hold_s + calib_.pan_bias_px_y);
-            const double expected_mag = std::hypot(expected_dx, expected_dy);
-            bool accept_measured = false;
-            if (measured.has_value()) {
-                const double dot = measured->first * expected_dx + measured->second * expected_dy;
-                const double meas_mag = std::hypot(measured->first, measured->second);
-                const bool basic_ok =
-                    (dot > 0.0 && meas_mag >= 0.25 * expected_mag && meas_mag <= 2.4 * std::max(36.0, expected_mag));
-                if (basic_ok) {
-                    if (calib_.pan_joystick_calibrated) {
-                        const double err_x = std::abs(measured->first - expected_dx);
-                        const double err_y = std::abs(measured->second - expected_dy);
-                        if (err_x <= 0.42 * calib_.cell_w_px && err_y <= 0.42 * calib_.cell_h_px) {
-                            accept_measured = true;
+            const double exp_d_gx = -expected_dx / std::max(10.0, calib_.cell_w_px);
+            const double exp_d_gz = +expected_dy / std::max(10.0, calib_.cell_h_px);
+            const double exp_cells_mag = std::hypot(exp_d_gx, exp_d_gz);
+
+            // 主追踪：单应正射全地面 BGR 零均值归一化互相关（免疫 3D 透视缩放、2.5° 偏航及光标跳变）
+            const OrthoPatch before_ortho = warp_frame_to_ortho(before->view(), calib_);
+            const OrthoPatch after_ortho = warp_frame_to_ortho(after->view(), calib_);
+            const OrthoShiftResult ortho_m = correlate_ortho_patches(before_ortho, after_ortho, 32, 24);
+            bool used_ortho = false;
+            bool high_conf_step = false;
+            const bool ortho_peak_ok =
+                ortho_m.valid &&
+                (ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.75, 0.03) ||
+                 ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.56, 0.07));
+            if (ortho_peak_ok) {
+                const double dot_c = ortho_m.d_cam_gx * exp_d_gx + ortho_m.d_cam_gz * exp_d_gz;
+                const double meas_c = std::hypot(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
+                if (dot_c > 0.0 && meas_c >= 0.15 * exp_cells_mag && meas_c <= 3.2 * std::max(0.6, exp_cells_mag)) {
+                    apply_world_camera_delta(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
+                    used_ortho = true;
+                    high_conf_step = ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.72, 0.04);
+                    // 在线速度自适应修正：若实测高置信单轴移镜速度显著偏离旧缓存，平滑收敛避免反复过冲
+                    if (high_conf_step && ortho_m.r1 >= 0.80 && hold_ms >= 150) {
+                        const double eff_t = std::max(0.08, hold_s - 0.03);
+                        if (std::abs(ux) >= 0.88 && std::abs(ortho_m.d_cam_gx) >= 0.35) {
+                            const double obs_vx = std::clamp(
+                                (std::abs(ortho_m.d_cam_gx) * calib_.cell_w_px - calib_.pan_bias_px_x) / eff_t,
+                                80.0, 680.0);
+                            if (std::abs(obs_vx - calib_.pan_px_per_sec_x) > 0.20 * calib_.pan_px_per_sec_x) {
+                                calib_.pan_px_per_sec_x = 0.65 * calib_.pan_px_per_sec_x + 0.35 * obs_vx;
+                            }
+                        } else if (std::abs(uy) >= 0.88 && std::abs(ortho_m.d_cam_gz) >= 0.35) {
+                            const double obs_vy = std::clamp(
+                                (std::abs(ortho_m.d_cam_gz) * calib_.cell_h_px - calib_.pan_bias_px_y) / eff_t,
+                                70.0, 680.0);
+                            if (std::abs(obs_vy - calib_.pan_px_per_sec_y) > 0.20 * calib_.pan_px_per_sec_y) {
+                                calib_.pan_px_per_sec_y = 0.65 * calib_.pan_px_per_sec_y + 0.35 * obs_vy;
+                            }
                         }
-                    } else {
-                        accept_measured = true;
                     }
                 }
             }
-            if (accept_measured) {
-                apply_measured_pan_shift(measured->first, measured->second);
-            } else {
-                apply_measured_pan_shift(expected_dx, expected_dy);
+            ctx_.emit_level_log(common::LogLevel::Debug,
+                                "[BP_PAN] ms=" + std::to_string(hold_ms) +
+                                " exp=(" + std::to_string(exp_d_gx).substr(0, 5) + "," +
+                                std::to_string(exp_d_gz).substr(0, 5) + ") ortho=(" +
+                                std::to_string(ortho_m.d_cam_gx).substr(0, 5) + "," +
+                                std::to_string(ortho_m.d_cam_gz).substr(0, 5) + ") r1=" +
+                                std::to_string(ortho_m.r1).substr(0, 5) + " r2=" +
+                                std::to_string(ortho_m.r2).substr(0, 5) + " used=" + std::to_string(used_ortho ? 1 : 0) +
+                                " cam=(" + std::to_string(calib_.cam_anchor_gx).substr(0, 6) + "," +
+                                std::to_string(calib_.cam_anchor_gz).substr(0, 6) + ")");
+
+            if (!used_ortho) {
+                const auto measured = measure_camera_shift_px(before->view(), after->view());
+                const double expected_mag = std::hypot(expected_dx, expected_dy);
+                bool accept_measured = false;
+                if (measured.has_value()) {
+                    const double dot = measured->first * expected_dx + measured->second * expected_dy;
+                    const double meas_mag = std::hypot(measured->first, measured->second);
+                    const bool basic_ok =
+                        (dot > 0.0 && meas_mag >= 0.25 * expected_mag && meas_mag <= 2.4 * std::max(36.0, expected_mag));
+                    if (basic_ok) {
+                        if (calib_.pan_joystick_calibrated) {
+                            const double err_x = std::abs(measured->first - expected_dx);
+                            const double err_y = std::abs(measured->second - expected_dy);
+                            if (err_x <= 0.48 * calib_.cell_w_px && err_y <= 0.48 * calib_.cell_h_px) {
+                                accept_measured = true;
+                            }
+                        } else {
+                            accept_measured = true;
+                        }
+                    }
+                }
+                if (accept_measured) {
+                    apply_measured_pan_shift(measured->first, measured->second);
+                } else {
+                    apply_measured_pan_shift(expected_dx, expected_dy);
+                }
+            }
+
+            // 闭环重定位（Zero-Drift SLAM）：直接对准全局顶视正射世界马赛克，在 路面 与 印花 两种模式下均实现零触控绝对回锚！
+            if (!try_mosaic_loop_closure(after_ortho, res) && high_conf_step) {
+                mosaic_.stamp(after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz);
             }
         }
         if (did_pan && allow_ground_resnap) {
@@ -1923,7 +2490,7 @@ private:
         return mumu_snow || synth_snow;
     }
 
-    bool execute_single_stamp(Point pt, int brush_size, BlueprintLiveRunResult& res) {
+    bool execute_single_stamp(Point pt, int brush_size, WorldCell target_cell, BlueprintLiveRunResult& res) {
         auto before = capture_norm();
         if (!before) return false;
         const bool save_was_lit = is_right_action_button_lit(before->view(), ui_.save_btn, ui_.right_btn_radius);
@@ -1967,6 +2534,14 @@ private:
         auto after = capture_norm();
         if (!after) return false;
 
+        const double stamp_half = (brush_size == 3) ? 1.85 : 0.85;
+        auto update_mosaic_after_pave = [&](const ImageView& verified_frame) {
+            if (mosaic_.ready()) {
+                mosaic_.stamp(warp_frame_to_ortho(verified_frame, calib_),
+                              calib_.cam_anchor_gx, calib_.cam_anchor_gz, target_cell, stamp_half);
+            }
+        };
+
         const int half_w = std::max(12, static_cast<int>(std::lround(calib_.cell_w_px * 0.45 * brush_size)));
         const int half_h = std::max(10, static_cast<int>(std::lround(calib_.cell_h_px * 0.45 * brush_size)));
         const Rect footprint{commit_pt.x - half_w, commit_pt.y - half_h, half_w * 2, half_h * 2};
@@ -1975,6 +2550,7 @@ private:
         bool undo_now_lit = is_right_action_button_lit(after->view(), ui_.undo_btn, ui_.right_btn_radius);
 
         if (mad >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit))) {
+            update_mosaic_after_pave(after->view());
             return true;
         }
         if (probe.found) {
@@ -1987,12 +2563,14 @@ private:
             save_now_lit = is_right_action_button_lit(retry_after->view(), ui_.save_btn, ui_.right_btn_radius);
             undo_now_lit = is_right_action_button_lit(retry_after->view(), ui_.undo_btn, ui_.right_btn_radius);
             if (mad >= 2.2 || (!save_was_lit && (save_now_lit || undo_now_lit))) {
+                update_mosaic_after_pave(retry_after->view());
                 return true;
             }
             // 同材质幂等覆铺守卫：仅当足迹已明确非裸雪地（已有同款路砖覆盖）且绿框移开显著时才认可幂等，
             // 严禁把未落砖的裸雪地谎报为 VERIFIED！
             const double cursor_cleared_mad = compute_patch_mad(probe_frame->view(), retry_after->view(), footprint);
             if (cursor_cleared_mad >= 5.0 && !is_likely_bare_snow_patch(retry_after->view(), footprint)) {
+                update_mosaic_after_pave(retry_after->view());
                 return true;
             }
         }
@@ -2135,6 +2713,10 @@ private:
                     }
                 }
             }
+            if (after.has_value() && mosaic_.ready()) {
+                mosaic_.stamp(warp_frame_to_ortho(after->view(), calib_),
+                              calib_.cam_anchor_gx, calib_.cam_anchor_gz, item.center, 0.85);
+            }
             ++res.stamped_cells;
             ++dirty_since_save;
         }
@@ -2204,6 +2786,7 @@ private:
     bool reused_viewport_anchor_ = false;
     std::string active_island_id_;
     std::optional<Point> last_park_pt_;
+    OrthoWorldMosaic mosaic_{};
 };
 
 } // namespace
@@ -2888,6 +3471,7 @@ std::string format_blueprint_live_summary_cn(const BlueprintLiveRunResult& r) {
            "，切材 " + std::to_string(r.material_switches) +
            "，移镜 " + std::to_string(r.camera_pans) +
            "，回锚 " + std::to_string(r.grid_phase_resnaps) +
+           "，闭环 " + std::to_string(r.mosaic_loop_closures) +
            "，保存 " + std::to_string(r.save_commits) + " 次" + nav_part + "）";
 }
 

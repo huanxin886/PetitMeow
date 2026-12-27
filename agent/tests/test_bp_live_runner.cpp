@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <set>
@@ -117,6 +118,7 @@ public:
     int pave_commits = 0;
     bool drop_pave_commits = false;
     int pan_swipes = 0;
+    double pan_speed_scale = 1.0;
     int cam_shift_x = 0; // 景物相对初始帧的像素偏移（镜头向右移则景物向左移 cam_shift_x < 0）
     int cam_shift_y = 0;
     const DummyClock* sim_clock = nullptr;
@@ -303,8 +305,8 @@ public:
             const double held_s = sim_clock ? std::max(0.0, sim_clock->now_s() - joy_move_t) : 0.30;
             if (norm > 4.0 && held_s > 0.04) {
                 const double eff_s = std::max(0.02, held_s - 0.06);
-                const int dcx = -static_cast<int>(std::lround((dx / norm) * 210.0 * eff_s));
-                const int dcy = -static_cast<int>(std::lround((dy / norm) * 175.0 * eff_s));
+                const int dcx = -static_cast<int>(std::lround((dx / norm) * 210.0 * pan_speed_scale * eff_s));
+                const int dcy = -static_cast<int>(std::lround((dy / norm) * 175.0 * pan_speed_scale * eff_s));
                 cam_shift_x += dcx;
                 cam_shift_y += dcy;
                 if (rect_contains(ui.safe_viewport, cursor)) {
@@ -1055,6 +1057,126 @@ void test_bare_snow_dropped_commit_never_false_verified() {
     CHECK(r.blocked_cells == 1u);
 }
 
+void test_ortho_mosaic_slam_recovers_from_severe_pan_speed_error() {
+    // Shift-Left 回归测试：故意注入严重错误的缓存摇杆速度（缓存 140px/s，真实 346px/s -> 偏差 +147%！）
+    // 并把初始镜头大幅偏置到东侧 3 格以外（复现 MuMu n3 跨多视口反复 X/Y 移镜场景），
+    // 验证单应正射追踪 + 全局世界马赛克闭环仍可 80/80 全拼豆 + 32/32 白线零错格零撕裂！
+    ScopedTempDir tmp("slam_speed_err");
+    const fs::path bp_dir = tmp.path / "overrides" / "blueprints";
+    std::error_code ec;
+    fs::create_directories(bp_dir, ec);
+    {
+        std::ofstream ofs(bp_dir / "pan_joystick_calib.json", std::ios::binary | std::ios::trunc);
+        ofs << R"({"schemaVersion":2,"panPxPerSecX":140.0,"panPxPerSecY":120.0,"panBiasPxX":0.0,"panBiasPxY":0.0})";
+    }
+
+    FakeMobileRoadEnv env;
+    env.pan_speed_scale = 1.65; // 真实移速比默认快 65%，比错误缓存快 2.47 倍！
+    env.cam_shift_x = -228;     // 初始画面偏东 3 格，强迫执行多次跨视口往返 X/Y 移镜
+    DummyClock clock;
+    env.sim_clock = &clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    const auto prev_log_level = petit::common::runtime_log_level();
+    petit::common::set_runtime_log_level(petit::common::LogLevel::Debug);
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    std::vector<std::string> pan_logs;
+    ctx.log = [&](std::string_view s) {
+        if (s.find("[BP_PAN]") != std::string_view::npos || s.find("[BP_SLAM]") != std::string_view::npos) {
+            pan_logs.emplace_back(s);
+        }
+    };
+
+    const std::array<std::string_view, 8> art = {
+        "ARRRRRRRRA",
+        "RSSRRRRSSR",
+        "RSSSRRSSSR",
+        "RSSSSSSSSR",
+        "RRSSSSSSRR",
+        "RRRSSSSRRR",
+        "RRRRSSRRRR",
+        "ARRRRRRRRA",
+    };
+    std::vector<bp::RoadCellPlanItem> items;
+    std::map<std::pair<int, int>, std::string> expected_mat;
+    std::map<std::pair<int, int>, std::pair<int, int>> expected_stamps;
+    for (int row = 0; row < 8; ++row) {
+        for (int col = 0; col < 10; ++col) {
+            const char ch = art[static_cast<std::size_t>(row)][static_cast<std::size_t>(col)];
+            const std::string mat_id = (ch == 'S') ? "tile-01-raw-sand"
+                                                   : (ch == 'A' ? "tile-26-urban-asphalt" : "tile-21-retro-street");
+            const std::string mat_zh = (ch == 'S') ? "原始沙土路"
+                                                   : (ch == 'A' ? "城市柏油路" : "复古街区路");
+            std::string stamp_id;
+            if (row == 0 && col == 0) stamp_id = "corner_se";
+            else if (row == 0 && col == 9) stamp_id = "corner_sw";
+            else if (row == 7 && col == 0) stamp_id = "corner_ne";
+            else if (row == 7 && col == 9) stamp_id = "corner_nw";
+            else if (row == 0 || row == 7) stamp_id = "line_h";
+            else if (col == 0 || col == 9) stamp_id = "line_v";
+
+            const int gx = 412 + col;
+            const int gz = 271 - row;
+            items.push_back({{gx, gz}, 1, mat_id, "", stamp_id, "pb_slam"});
+            // 注意初始镜头偏东 3 格（cam_shift_x=-228），calibrate_viewport 锚定 (590,270) = env 列 +3 对应中心 (416,267)
+            expected_mat[{gx - 416 + 3, -(gz - 267)}] = mat_zh;
+            if (!stamp_id.empty()) {
+                const auto m = bp::resolve_white_line_stamp_slot(stamp_id);
+                expected_stamps[{gx - 416 + 3, -(gz - 267)}] = {m->slot_index, m->rotations};
+            }
+        }
+    }
+
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "perler_slam_err";
+    b0.blueprint_id = "perler_slam_err";
+    b0.revision = 1;
+    b0.road_plan = bp::compile_road_build_plan(items);
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 10;
+    cfg.max_cells_per_session = 200;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    petit::common::set_runtime_log_level(prev_log_level);
+    if (!r.ok || r.verified_cells != 80u || env.paved_cells != expected_mat || env.stamped_cells != expected_stamps) {
+        std::cerr << "[DIAG slam_err] ok=" << r.ok << " code=" << r.stop_code
+                  << " verified=" << r.verified_cells << " blocked=" << r.blocked_cells
+                  << " paved=" << env.paved_cells.size() << " stamped=" << env.stamped_cells.size()
+                  << " pans=" << r.camera_pans << " closures=" << r.mosaic_loop_closures
+                  << " resnaps=" << r.grid_phase_resnaps << "\n";
+        for (const auto& l : pan_logs) std::cerr << "  " << l << "\n";
+        for (const auto& [k, v] : expected_mat) {
+            auto it = env.paved_cells.find(k);
+            if (it == env.paved_cells.end() || it->second != v) {
+                std::cerr << "  MISS (" << k.first << "," << k.second << ") exp=" << v
+                          << " got=" << (it == env.paved_cells.end() ? "<none>" : it->second) << "\n";
+            }
+        }
+        for (const auto& [k, v] : env.paved_cells) {
+            if (expected_mat.find(k) == expected_mat.end()) {
+                std::cerr << "  EXTRA (" << k.first << "," << k.second << ") got=" << v << "\n";
+            }
+        }
+    }
+    CHECK(r.ok);
+    CHECK(r.camera_pans >= 4u);
+    CHECK(r.mosaic_loop_closures >= 2u);
+    CHECK(r.verified_cells == 80u);
+    CHECK(r.blocked_cells == 0u);
+    CHECK(r.stamped_cells == 32u);
+    CHECK(env.paved_cells == expected_mat);
+    CHECK(env.stamped_cells == expected_stamps);
+}
+
 } // namespace
 
 int main() {
@@ -1067,6 +1189,7 @@ int main() {
     test_calibrate_existing_green_cursor_zero_stray_pave();
     test_large_perler_bead_multi_pan_zero_drift_and_stamps();
     test_bare_snow_dropped_commit_never_false_verified();
+    test_ortho_mosaic_slam_recovers_from_severe_pan_speed_error();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;
