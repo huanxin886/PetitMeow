@@ -14,6 +14,8 @@ import com.aliothmoon.maafw.blueprint.BlueprintPackMeta
 import com.aliothmoon.maafw.blueprint.BlueprintPackSource
 import com.aliothmoon.maafw.blueprint.BlueprintPackStore
 import com.aliothmoon.maafw.blueprint.BlueprintPaletteMatcher
+import com.aliothmoon.maafw.blueprint.BlueprintRegionExtractRequest
+import com.aliothmoon.maafw.blueprint.BlueprintRegionExtractor
 import com.aliothmoon.maafw.blueprint.BlueprintSitePlanner
 import com.aliothmoon.maafw.blueprint.DeclarativeBlueprintSpec
 import com.aliothmoon.maafw.blueprint.DeclarativeCellSpec
@@ -327,6 +329,44 @@ internal fun buildBlueprintTools(platform: CapabilityPlatform): List<CapabilityT
         ),
         execute = { _, args ->
             withContext(Dispatchers.IO) { catchingArgs { executeAutoPlanBlueprintSite(platform, args) } }
+        },
+    ),
+    CapabilityTool(
+        name = "blueprint_extract_region",
+        description = "Extract a 1:1 multi-layer planet blueprint (elevation, water, road material, and oriented white-line stamps) from live game UBLK cache or cached island BPP terrain inside [source_min_gx..source_max_gx, source_min_gz..source_max_gz], optionally shifting to (target_gx, target_gz) or auto-planning to an open flat plateau via BlueprintSitePlanner.",
+        category = ToolCategory.CONFIG_AND_ASSETS,
+        tier = PermissionTier.CONFIG_WRITE,
+        inputSchema = schemaObject(
+            properties = mapOf(
+                "source_min_gx" to propInt("Source bounding box minimum world-cell X (e.g. 352 for left fishing pond)."),
+                "source_max_gx" to propInt("Source bounding box maximum world-cell X (e.g. 383 for left fishing pond)."),
+                "source_min_gz" to propInt("Source bounding box minimum world-cell Z (e.g. 256 for left fishing pond)."),
+                "source_max_gz" to propInt("Source bounding box maximum world-cell Z (e.g. 287 for left fishing pond)."),
+                "name" to propString("Human-readable blueprint pack name."),
+                "pack_id" to propString("Optional safe pack_id."),
+                "island_type" to propString("Target island templateMapKey (default default_island)."),
+                "island_id" to propString("Optional cached island_id."),
+                "ublk_path" to propString("Optional explicit UBLK file path (auto-discovers latest SceneUgcCache or snapshot UBLK when omitted)."),
+                "target_gx" to propInt("Optional destination top-left world-cell X (mutually exclusive with auto_plan_quadrant)."),
+                "target_gz" to propInt("Optional destination top-left world-cell Z (mutually exclusive with auto_plan_quadrant)."),
+                "auto_plan_quadrant" to propString(
+                    "Optional quadrant for automatic flat site placement via BlueprintSitePlanner (e.g. top_right, north_east, center, any).",
+                    enumValues = listOf("top_right", "north_east", "top_left", "north_west", "south_east", "south_west", "center", "any"),
+                ),
+                "margin_cells" to propInt("Clearance margin in cells for auto_plan_quadrant (0..8, default 2).", min = 0, max = 8),
+                "baseline_elevation" to propInt("Optional baseline ground elevation layer (0..4; defaults to auto-planned site layer or 2).", min = 0, max = 4),
+                "include_elevation" to propBool("Extract terrain elevation layer (default true)."),
+                "include_water" to propBool("Extract river/water cells (default true)."),
+                "include_roads" to propBool("Extract road paving materials (default true)."),
+                "include_stamps" to propBool("Extract oriented white-line stamps (default true)."),
+                "omit_baseline_flat" to propBool("Omit plain unpaved dry cells matching baseline_elevation (default true)."),
+                "pack_3x3" to propBool("Pack contiguous identical non-stamped cells into 3x3 brushes (default true)."),
+                "activate" to propBool("Activate extracted pack immediately (default true)."),
+            ),
+            required = listOf("source_min_gx", "source_max_gx", "source_min_gz", "source_max_gz", "name"),
+        ),
+        execute = { _, args ->
+            withContext(Dispatchers.IO) { catchingArgs { executeExtractBlueprintRegion(platform, args) } }
         },
     ),
 )
@@ -1576,4 +1616,109 @@ private fun executeAutoPlanBlueprintSite(platform: CapabilityPlatform, args: Jso
             )
         },
     )
+}
+
+private fun executeExtractBlueprintRegion(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
+    val piRoot = platform.piRootOrNull()
+        ?: return CapabilityResult.Failure("not_ready", "PI root is not installed or ready.")
+    val sourceMinGx = args.reqInt("source_min_gx")
+    val sourceMaxGx = args.reqInt("source_max_gx")
+    val sourceMinGz = args.reqInt("source_min_gz")
+    val sourceMaxGz = args.reqInt("source_max_gz")
+    val name = args.reqString("name")
+    val packId = args.optString("pack_id")
+    if (packId != null) {
+        require(BlueprintPackStore.isSafePackId(packId)) { "Unsafe pack_id rejected: $packId" }
+    }
+    val islandType = args.optString("island_type") ?: "default_island"
+    val islandId = args.optString("island_id")
+    val ublkPath = args.optString("ublk_path")
+    val explicitUblk = ublkPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+    val targetGx = args.optInt("target_gx")
+    val targetGz = args.optInt("target_gz")
+    require((targetGx == null) == (targetGz == null)) {
+        "Both target_gx and target_gz must be provided together."
+    }
+    val autoQuad = args.optString("auto_plan_quadrant")
+    val marginCells = (args.optInt("margin_cells", 2) ?: 2).coerceIn(0, 8)
+    val baselineElev = args.optInt("baseline_elevation")
+    val includeElev = args.optBool("include_elevation", true)
+    val includeWater = args.optBool("include_water", true)
+    val includeRoads = args.optBool("include_roads", true)
+    val includeStamps = args.optBool("include_stamps", true)
+    val omitBaselineFlat = args.optBool("omit_baseline_flat", true)
+    val pack3x3 = args.optBool("pack_3x3", true)
+    val activate = args.optBool("activate", true)
+
+    val extracted = BlueprintRegionExtractor.extractRegion(
+        piRoot = piRoot,
+        request = BlueprintRegionExtractRequest(
+            sourceMinGx = sourceMinGx,
+            sourceMaxGx = sourceMaxGx,
+            sourceMinGz = sourceMinGz,
+            sourceMaxGz = sourceMaxGz,
+            name = name,
+            packId = packId,
+            islandType = islandType,
+            islandId = islandId,
+            ublkFile = explicitUblk,
+            targetTopLeftGx = targetGx,
+            targetTopLeftGz = targetGz,
+            autoPlanQuadrant = autoQuad,
+            marginCells = marginCells,
+            baselineElevation = baselineElev,
+            includeElevation = includeElev,
+            includeWater = includeWater,
+            includeRoads = includeRoads,
+            includeStamps = includeStamps,
+            omitBaselineFlat = omitBaselineFlat,
+            pack3x3 = pack3x3,
+        ),
+    ).getOrElse { err ->
+        return CapabilityResult.Failure("extract_region_failed", err.message ?: "Failed to extract blueprint region.")
+    }
+
+    val store = BlueprintPackStore(piRoot)
+    return when (val saved = store.saveDocument(
+        document = extracted.document,
+        name = name,
+        source = BlueprintPackSource.AI_MCP,
+        packIdOverride = packId ?: extracted.document.blueprintId,
+        activate = activate,
+        description = "1:1 extracted (${extracted.sourceKind}, ${extracted.sourceWidth}x${extracted.sourceHeight})",
+    )) {
+        is BlueprintPackImportResult.Failure -> CapabilityResult.Failure(saved.code, saved.message)
+        is BlueprintPackImportResult.Success -> CapabilityResult.Success(
+            buildJsonObject {
+                put("pack", packMetaJson(saved.meta, isActive = activate || store.getActivePackId() == saved.meta.packId))
+                put("source_kind", extracted.sourceKind)
+                put("source_width", extracted.sourceWidth)
+                put("source_height", extracted.sourceHeight)
+                put("shift_dx", extracted.shiftDx)
+                put("shift_dz", extracted.shiftDz)
+                put("baseline_elevation", extracted.baselineElevation)
+                put("elevation_cell_count", extracted.elevationCellCount)
+                put("water_cell_count", extracted.waterCellCount)
+                put("road_cell_count", extracted.roadCellCount)
+                put("stamp_cell_count", extracted.stampCellCount)
+                put("target_count", extracted.document.targets.size)
+                put("unknown_road_field8_ids", buildJsonArray { extracted.unknownRoadField8Ids.forEach { add(JsonPrimitive(it)) } })
+                extracted.autoPlannedSite?.let { site ->
+                    put(
+                        "auto_planned_site",
+                        buildJsonObject {
+                            put("island_id", site.islandId)
+                            put("top_left_gx", site.topLeftGx)
+                            put("top_left_gz", site.topLeftGz)
+                            put("center_gx", site.centerGx)
+                            put("center_gz", site.centerGz)
+                            put("target_elevation_layer", site.targetElevationLayer)
+                            put("foundation_ready", site.foundationReady)
+                            put("score", site.score)
+                        },
+                    )
+                }
+            },
+        )
+    }
 }
