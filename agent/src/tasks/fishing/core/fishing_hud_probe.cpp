@@ -394,7 +394,7 @@ bool TemplateHudProbe::is_active_fishing_hud_signature(const ImageView& frame,
     // - 抛竿等咬期间 cast_button 仍显示白色弯竿，但 tool_wheel 与 sprint_button 均隐藏，
     //   避免仅靠白色弯竿轮廓误将抛竿等咬判为空闲态。
     const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(frame, mapper);
-    if (snap.is_active_bite_or_reel(0.75f)) {
+    if (snap.is_active_bite_or_reel(0.65f)) {
         return true;
     }
     if (snap.is_idle_world_hud(0.78f)) {
@@ -409,7 +409,7 @@ bool TemplateHudProbe::is_active_fishing_hud_signature(const ImageView& frame,
 
 bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& mapper) {
     const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(frame, mapper);
-    if (snap.is_active_bite_or_reel(0.75f)) {
+    if (snap.is_active_bite_or_reel(0.65f)) {
         return false;
     }
     if (snap.is_active_cast_waiting(0.75f) && has_main_world_corner_hud_visual(frame, mapper)) {
@@ -436,7 +436,7 @@ bool TemplateHudProbe::is_idle_hud(const ImageView& frame, const CoordMapper& ma
 bool TemplateHudProbe::is_rod_equipped(const ImageView& frame, const CoordMapper& mapper) {
     // 契约说明：is_rod_equipped 判定的是「空闲持竿态」（活跃抛竿/咬钩/收线态由 is_active_fishing_hud_signature 接管并返回 false）。
     const HudFishingSnapshot snap = HudIconTinyClassifier::probe_fishing_hud(frame, mapper);
-    if (snap.is_active_bite_or_reel(0.75f) || snap.is_active_cast_waiting(0.75f)) {
+    if (snap.is_active_bite_or_reel(0.65f) || snap.is_active_cast_waiting(0.75f)) {
         return false;
     }
     if (snap.is_idle_rod_equipped(0.75f)) {

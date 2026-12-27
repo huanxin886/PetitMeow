@@ -509,15 +509,49 @@ std::optional<Point> HudIconTinyClassifier::scan_top_bar_icon(
         return std::nullopt;
     }
 
+    if (target == HudIconClass::UiCloseBtn) {
+        // 关闭按钮存在两类真实尺度：
+        // 1) 地图/种植/拍照暗底大圆白 X（约 64px，TR -68/-53, +50, r=35）；
+        // 2) 背包/好友/总结页浅底深棕小 X（约 26-28px，TR -66/-56, +49, r=23）。
+        struct CloseCand {
+            double dx720;
+            double dy720;
+            double rad720;
+        };
+        static constexpr std::array<CloseCand, 5> kCloseCands = {{
+            {-68.0, 50.0, 35.0},
+            {-53.0, 49.0, 35.0},
+            {-66.0, 34.0, 19.0},
+            {-56.0, 34.0, 19.0},
+            {-66.0, 49.0, 22.0},
+        }};
+        float best_conf = min_conf;
+        std::optional<Point> best_pt;
+        HudIconPrediction best_pred{};
+        for (const auto& c : kCloseCands) {
+            const double cx = static_cast<double>(w) + c.dx720 * ts;
+            const double cy = c.dy720 * ts;
+            const auto pred = eval_center(cx, cy, c.rad720 * ts);
+            if (pred.has_value() && pred->label == target && pred->confidence >= best_conf) {
+                best_conf = pred->confidence;
+                best_pred = *pred;
+                best_pt = Point{static_cast<int>(std::lround(cx)), static_cast<int>(std::lround(cy))};
+            }
+        }
+        if (best_pt.has_value() && out_pred != nullptr) {
+            *out_pred = best_pred;
+        }
+        return best_pt;
+    }
+
     // 顶部右侧标准 6 槽按 82.5px 步进扫描（自动兼容未解锁星球建设右移 1 格及进屋右移 2 格场景）。
     static constexpr std::array<double, 6> kTopRightDx720 = {-53.0, -136.0, -219.0, -302.0, -384.0, -467.0};
-    const double rad = (target == HudIconClass::UiCloseBtn) ? (38.0 * ts) : (35.0 * ts);
-    const std::size_t n_slots = (target == HudIconClass::UiCloseBtn) ? 2u : kTopRightDx720.size();
+    const double rad = 35.0 * ts;
     float best_conf = min_conf;
     std::optional<Point> best_pt;
     HudIconPrediction best_pred{};
 
-    for (std::size_t i = 0; i < n_slots; ++i) {
+    for (std::size_t i = 0; i < kTopRightDx720.size(); ++i) {
         const double cx = static_cast<double>(w) + kTopRightDx720[i] * ts;
         const double cy = 49.0 * ts;
         const auto pred = eval_center(cx, cy, rad);
