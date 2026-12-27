@@ -115,6 +115,7 @@ public:
     bool dirty_unsaved = false;
     int save_clicks = 0;
     int pave_commits = 0;
+    bool drop_pave_commits = false;
     int pan_swipes = 0;
     int cam_shift_x = 0; // 景物相对初始帧的像素偏移（镜头向右移则景物向左移 cam_shift_x < 0）
     int cam_shift_y = 0;
@@ -409,7 +410,9 @@ public:
             const auto cr = snap_grid(pt);
             if (rect_contains(ui.safe_viewport, cursor) && snap_grid(cursor) == cr &&
                 blocked_screen_cells.count(cr) == 0u) {
-                commit_stamp_at(cr);
+                if (!drop_pave_commits) {
+                    commit_stamp_at(cr);
+                }
             } else {
                 cursor = cell_center_px(cr);
             }
@@ -1018,6 +1021,40 @@ void test_large_perler_bead_multi_pan_zero_drift_and_stamps() {
     CHECK(env.stamped_cells == expected_stamps); // 32/32 每一格有向白线槽位与旋转角 100% 精确一致，零空地误印！
 }
 
+void test_bare_snow_dropped_commit_never_false_verified() {
+    ScopedTempDir tmp("anti_snow_fp");
+    FakeMobileRoadEnv env;
+    env.drop_pave_commits = true; // 模拟落砖失败（地面保持裸雪地），严禁被 cursor_cleared_mad 伪判 VERIFIED！
+    DummyClock clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "anti_snow_fp";
+    b0.blueprint_id = "anti_snow_fp";
+    b0.revision = 1;
+    b0.road_plan = bp::compile_road_build_plan({
+        {{400, 200}, 1, "tile-01-raw-sand", "sand", "", "t0"},
+    });
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 5;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    CHECK(!r.ok);
+    CHECK(r.verified_cells == 0u);
+    CHECK(r.blocked_cells == 1u);
+}
+
 } // namespace
 
 int main() {
@@ -1029,6 +1066,7 @@ int main() {
     test_world_tile_bijection_and_require_nav_fail_closed();
     test_calibrate_existing_green_cursor_zero_stray_pave();
     test_large_perler_bead_multi_pan_zero_drift_and_stamps();
+    test_bare_snow_dropped_commit_never_false_verified();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;
