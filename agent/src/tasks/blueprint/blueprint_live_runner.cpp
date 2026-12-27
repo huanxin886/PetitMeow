@@ -1249,8 +1249,8 @@ private:
             return true;
         }
 
-        // 若当前仍停留在「星球建设 -> 路面」界面，且最近 15 分钟内刚在本岛同一视口中心（<=3.5 格）完成定点定位，
-        // 直接复用既有亚像素镜头锚点，避免无谓退回主世界在无特征雪原重开 M 图引发 ±1 行漂移。
+        // 若当前仍停留在「星球建设 -> 路面」界面，且最近 15 分钟内刚在本岛同一作业区（<=24 格，覆盖 10x8 拼豆乃至 32x32 鱼塘完工角点）
+        // 完成定点定位，直接复用既有亚像素镜头锚点，避免同地一键换材/续铺时无谓退回主世界重开 M 图引发 ±1 格漂移。
         const fs::path anchor_cache_path = resolve_overrides() / "blueprints" / "live_viewport_anchor.json";
         if (const auto cached_anchor = load_viewport_anchor_cache(anchor_cache_path); cached_anchor.has_value()) {
             const std::int64_t age_ms = std::abs(now_epoch_ms() - cached_anchor->updated_at_ms);
@@ -1259,7 +1259,7 @@ private:
             const double dist = std::hypot(
                 static_cast<double>(cached_anchor->center_cell.gx - target_center.gx),
                 static_cast<double>(cached_anchor->center_cell.gz - target_center.gz));
-            if (island_ok && age_ms <= 15LL * 60LL * 1000LL && dist <= 3.5) {
+            if (island_ok && age_ms <= 15LL * 60LL * 1000LL && dist <= 24.0) {
                 if (auto cur = capture_norm(); cur && is_in_road_mode(cur->view())) {
                     out_anchor_cell = cached_anchor->center_cell;
                     out_navigated = true;
@@ -2422,7 +2422,12 @@ private:
                         ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.56, 0.07) ||
                         (step_exp_err <= 0.42 && ortho_m.r1 >= 0.40 && (ortho_m.r1 - ortho_m.r2) >= 0.18)));
             if (ortho_peak_ok) {
-                if (dot_c > 0.0 && ortho_mag >= 0.15 * exp_cells_mag && ortho_mag <= 3.2 * std::max(0.6, exp_cells_mag)) {
+                // 标定后同轴 -1 格周期混叠防线（常见于一键换材覆铺已有同色砖列）：
+                // 已标定摇杆在偏离预期 >0.65 格时绝不会骤降至预期的 <55%（真停滞由 ZERO_MOTION 拦截），
+                // 避免 exp=1.33 格被 -1 格周期别名拉短为 0.29 格！
+                const double min_mag_ratio = (calib_.pan_joystick_calibrated && step_exp_err > 0.65) ? 0.55 : 0.15;
+                if (dot_c > 0.0 && ortho_mag >= min_mag_ratio * exp_cells_mag &&
+                    ortho_mag <= 3.2 * std::max(0.6, exp_cells_mag)) {
                     apply_world_camera_delta(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
                     used_ortho = true;
                     high_conf_step = ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.72, 0.04);

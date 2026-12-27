@@ -1450,6 +1450,53 @@ void test_left_joystick_exclusion_and_ortho_zero_motion_dominant() {
     CHECK(env.paved_cells.size() == 80u);      // 0 框外杂砖！
     CHECK(env.paved_cells == expected_mat);    // 0 异色覆盖（80/80 100% 精确）！
     CHECK(env.stamped_cells == expected_stamps); // 32/32 闭环白线 100% 精确！
+
+    // 4. 大图完工在角点（距蓝图中心 >3.5 格）后原地一键换材重铺：
+    // 必须直接复用 live_viewport_anchor.json（不触发退回主世界 M 图寻路），精准覆写中心 4x2 格且 0 漂移！
+    {
+        // 手动写入距中心 (448,238) 为 hypot(-2, +3) = 3.61 格的完工角点锚点（复现 p460 完工态）
+        const fs::path bp_dir = tmp.path / "overrides" / "blueprints";
+        std::error_code ec;
+        fs::create_directories(bp_dir, ec);
+        {
+            const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            std::ofstream ofs(bp_dir / "live_viewport_anchor.json", std::ios::binary | std::ios::trunc);
+            ofs << R"({"schemaVersion":1,"gx":446,"gz":241,"islandId":"test_island","updatedAtMs":)" << now_ms << "}\n";
+        }
+        // 将模拟镜头移动到使 (446,241) [col=-2, row=-3] 恰好位于 (640,270)（与 save_viewport_anchor_cache 采样点一致）：
+        // 590 + cam_shift_x + (-2)*76 = 640 => cam_shift_x = 202；270 + cam_shift_y + (-3)*60 = 270 => cam_shift_y = 180
+        env.cam_shift_x = 202;
+        env.cam_shift_y = 180;
+        env.cursor = {-1, -1};
+        // 将中心 4x2 (row 2..3, col 3..6 -> gx 447..450, gz 240..239) 的 V 一键替换为 B
+        std::vector<bp::RoadCellPlanItem> rep_items = items;
+        std::map<std::pair<int, int>, std::string> rep_expected_mat = expected_mat;
+        for (auto& it : rep_items) {
+            if (it.cell.gx >= 447 && it.cell.gx <= 450 && it.cell.gz >= 239 && it.cell.gz <= 240) {
+                it.material_id = "tile-01-raw-sand";
+                rep_expected_mat[{it.cell.gx - 448, -(it.cell.gz - 238)}] = "原始沙土路";
+            }
+        }
+        bp::BlueprintBuildResult b2 = b0;
+        b2.revision = 2;
+        b2.road_plan = bp::compile_road_build_plan(rep_items);
+
+        bp::BlueprintBuildConfig cfg2 = cfg;
+        cfg2.navigate_to_target = true;
+        cfg2.require_map_navigation = true; // 若未复用锚点则会因无缓存地图立刻 fail-closed 报错！
+        cfg2.island_id = "test_island";
+
+        const auto r2 = bp::run_blueprint_live_construction(ctx, cfg2, b2);
+        CHECK(r2.ok);
+        CHECK(r2.navigated_to_target);
+        CHECK(r2.verified_cells == 80u);
+        CHECK(r2.blocked_cells == 0u);
+        CHECK(r2.stamped_cells == 32u);
+        CHECK(env.paved_cells.size() == 80u);
+        CHECK(env.paved_cells == rep_expected_mat); // 中心 4x2 精准换材且全图 0 漂移！
+        CHECK(env.stamped_cells == expected_stamps);
+    }
 }
 
 void test_slam_large_jump_rejects_low_margin_bypass() {
