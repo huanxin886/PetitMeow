@@ -40,12 +40,18 @@ std::string join_trimmed_lower(const std::vector<std::string>& texts) {
 
 // 统一内建词表真源：每条词均经 ASCII 大小写不敏感匹配；UTF-8 中文原样保留。
 std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
-    static constexpr std::array<std::string_view, 2> kMonthlyCardTitle = {
-        "种星月卡每日福利", "季卡每日赠礼",
+    // 严禁放入裸「种星月卡」/「季卡」，避免推广或续费页触发误点。
+    static constexpr std::array<std::string_view, 8> kMonthlyCardTitle = {
+        "种星月卡每日福利", "月卡每日福利", "每日月卡福利",
+        "季卡每日赠礼", "季卡每日福利", "每日季卡赠礼", "每日季卡福利",
+        "每日福利领取",
     };
-    static constexpr std::array<std::string_view, 6> kMonthlyCardClaimPrompt = {
+    static constexpr std::array<std::string_view, 12> kMonthlyCardClaimPrompt = {
         "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励",
         "点击任意处领取", "点击空白处领取", "点击屏幕领取",
+        "tap anywhere to claim reward", "tap anywhere to claim",
+        "tap to claim reward", "tap to claim",
+        "tap anywhere to continue", "tap screen to continue",
     };
 
     static constexpr std::array<std::string_view, 10> kBattlePassTitle = {
@@ -138,12 +144,15 @@ std::span<const std::string_view> builtin_words(LexiconCategory cat) noexcept {
         "跳过", "知道了", "不再提示",
     };
     // 「点击空白处关闭」必须走唯一候选护栏（#321），严禁混入本表。
-    static constexpr std::array<std::string_view, 17> kBlockingOverlayPrompt = {
+    static constexpr std::array<std::string_view, 24> kBlockingOverlayPrompt = {
         "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励", "点击屏幕领取奖励",
         "点击任意处领取", "点击任意位置领取", "点击任意区域领取",
         "点击空白处领取", "点击屏幕领取", "点击领取奖励", "领取今日奖励",
         "点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击任意处继续",
         "点击任意区域继续", "点击继续",
+        "tap anywhere to claim reward", "tap anywhere to claim",
+        "tap to claim reward", "tap to claim",
+        "tap anywhere to continue", "tap screen to continue", "claim reward",
     };
     // 严禁放入裸「种星月卡」/「季卡」，避免推广或续费页触发误点。
     static constexpr std::array<std::string_view, 14> kBlockingOverlayTitle = {
@@ -526,6 +535,7 @@ bool UiLexicon::is_monthly_card_overlay(const std::vector<std::string>& texts) c
 bool UiLexicon::is_safe_monthly_card_overlay(const std::vector<std::string>& texts) const {
     return is_monthly_card_overlay(texts) &&
            !has_payment_or_forbid_risk(texts) &&
+           !contains_any(texts, LexiconCategory::BattlePassPayForbid) &&
            !has_exit_forbid(texts);
 }
 

@@ -659,7 +659,9 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
         friend_opts.check_friend_summary = true;
         friend_opts.check_incoming_call = false;
         const bool has_friend_popup = ov_guard.evaluate_overlay(fp, sctx, policy, now, friend_opts).detected();
-        popup_cue = has_friend_popup || has_center_guide_modal_cue(frame, *ctx.mapper);
+        popup_cue = has_friend_popup ||
+                    has_center_guide_modal_cue(frame, *ctx.mapper) ||
+                    (!idle_now && services::detect_dimmed_reward_overlay_cue_fast(frame, *ctx.mapper));
     }
 
     // #1630：翻越台地起跳/滞空期间工具栏可能短暂隐藏，若无明确弹窗线索且仍在 2.5s 落地窗内，

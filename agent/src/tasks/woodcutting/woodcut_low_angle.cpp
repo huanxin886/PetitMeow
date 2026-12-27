@@ -282,6 +282,16 @@ public:
                 dead_end_hits = 0;
                 continue;
             }
+            if (ctx.mapper != nullptr && ctx.hud_probe != nullptr &&
+                !ctx.hud_probe->is_idle_hud(frame.view(), *ctx.mapper) &&
+                services::detect_dimmed_reward_overlay_cue_fast(frame.view(), *ctx.mapper)) {
+                joy.release_all();
+                if (petit::detail::dismiss_blocking_overlay_if_safe(ctx, frame.view())) {
+                    petit::detail::emit_info(ctx, "白线砍树：工具栏消失且检测到月卡/奖励弹窗，已自动领取并继续");
+                    lost_frames = 0;
+                    continue;
+                }
+            }
 
             const auto seg = segment_frame(frame.view());
             if (!seg.has_value()) {

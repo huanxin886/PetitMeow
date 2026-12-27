@@ -358,11 +358,12 @@ ReelResult run_reel_loop(TaskContext& ctx,
             return res;
         }
 
-        // 优先级 1.5：收线期间零 OCR 节流检测「好友互动总结」与「学会了/知道了」教学弹窗。
+        // 优先级 1.5：收线期间零 OCR 节流检测「好友互动总结」、「学会了/知道了」教学及月卡/季卡暗幕奖励弹窗。
         if (post_elapsed >= 0.60 && (post_cap_s - last_popup_check_t) >= 1.0) {
             last_popup_check_t = post_cap_s;
             if (detect_friend_summary_popup(fv, *ctx.mapper).has_value() ||
-                detail::has_center_guide_modal_cue(fv, *ctx.mapper)) {
+                detail::has_center_guide_modal_cue(fv, *ctx.mapper) ||
+                services::detect_dimmed_reward_overlay_cue_fast(fv, *ctx.mapper)) {
                 ensure_release();
                 if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
                     idle_streak = 0;

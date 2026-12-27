@@ -457,6 +457,93 @@ bool detect_center_modal_cue_fast(const ImageView& frame_bgr, const CoordMapper&
     return (card_mean - 0.5 * (tl_mean + tr_mean)) >= 35.0;
 }
 
+bool detect_dimmed_reward_overlay_cue_fast(const ImageView& frame_bgr, const CoordMapper& mapper) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
+        frame_bgr.width() < 640 || frame_bgr.height() < 360) {
+        return false;
+    }
+    const int ch = frame_bgr.channels();
+    const int corner_step = std::max(2, static_cast<int>(std::lround(4.0 * std::max(0.25, mapper.scale()))));
+    auto region_mean_luma = [&](const Rect& raw_r) -> double {
+        const Rect r = raw_r.clamped(frame_bgr.width(), frame_bgr.height());
+        if (r.empty()) return 255.0;
+        double sum = 0.0;
+        int cnt = 0;
+        for (int y = r.y; y < r.bottom(); y += corner_step) {
+            const std::uint8_t* row = frame_bgr.row(y);
+            for (int x = r.x; x < r.right(); x += corner_step) {
+                const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+                sum += static_cast<double>(p[0] + 2 * p[1] + p[2]) * 0.25;
+                ++cnt;
+            }
+        }
+        return (cnt > 0) ? (sum / static_cast<double>(cnt)) : 255.0;
+    };
+
+    // 1. 全屏半透明暗幕校验：左右顶角均被压暗（排斥亮雪地/晴天主世界，同时排斥纯黑加载屏）。
+    const double tl_mean = region_mean_luma(mapper.map_roi({Anchor::TopLeft, 20.0, 20.0, 100.0, 100.0}));
+    const double tr_mean = region_mean_luma(mapper.map_roi({Anchor::TopRight, -120.0, 20.0, 100.0, 100.0}));
+    if (tl_mean > 145.0 || tr_mean > 145.0 || (tl_mean < 4.0 && tr_mean < 4.0)) {
+        return false;
+    }
+
+    // 2. 底部居中「点击任意处领取奖励 / 点击屏幕继续」白字窄带校验（暗底 + 清晰低饱和白字跳变边缘）。
+    const Rect band = mapper.bottom_anchored_roi("blocking_prompt", 0)
+                          .clamped(frame_bgr.width(), frame_bgr.height());
+    // 取底部文字真实落区（约 y=605..705, x=430..850 @720p），避免卡片底缘杂入。
+    const Rect text_band = Rect{
+        band.x + band.w * 18 / 100,
+        band.y + band.h * 35 / 100,
+        band.w * 64 / 100,
+        band.h * 58 / 100,
+    }.clamped(frame_bgr.width(), frame_bgr.height());
+    if (text_band.w < 40 || text_band.h < 16) {
+        return false;
+    }
+
+    const int step = std::max(1, static_cast<int>(std::lround(2.0 * std::max(0.25, mapper.scale()))));
+    int total = 0;
+    int white_px = 0;
+    int strong_edges = 0;
+    double bg_sum = 0.0;
+    int bg_cnt = 0;
+    double white_sum = 0.0;
+    for (int y = text_band.y; y < text_band.bottom(); y += step) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        int prev_gray = -1;
+        for (int x = text_band.x; x < text_band.right(); x += step) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            const int b = p[0], g = p[1], rv = p[2];
+            const int mx = std::max({b, g, rv});
+            const int mn = std::min({b, g, rv});
+            const int sat = (mx > 0) ? ((mx - mn) * 255 / mx) : 0;
+            const int gray = (b + 2 * g + rv) / 4;
+            ++total;
+            if (gray >= 195 && sat <= 55) {
+                ++white_px;
+                white_sum += static_cast<double>(gray);
+            } else {
+                bg_sum += static_cast<double>(gray);
+                ++bg_cnt;
+            }
+            if (prev_gray >= 0 && std::abs(gray - prev_gray) >= 65) {
+                ++strong_edges;
+            }
+            prev_gray = gray;
+        }
+    }
+    if (total <= 0 || bg_cnt <= 0 || white_px < 10 || strong_edges < 12) {
+        return false;
+    }
+    const double white_ratio = static_cast<double>(white_px) / static_cast<double>(total);
+    if (white_ratio < 0.0025 || white_ratio > 0.25) {
+        return false;
+    }
+    const double bg_mean = bg_sum / static_cast<double>(bg_cnt);
+    const double white_mean = white_sum / static_cast<double>(white_px);
+    return bg_mean <= 135.0 && (white_mean - bg_mean) >= 75.0;
+}
+
 OverlayHandleResult OverlayGuard::handle_network_disconnect(
     ServiceContext& ctx,
     perception::FramePerception& fp,

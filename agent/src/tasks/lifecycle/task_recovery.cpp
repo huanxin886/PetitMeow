@@ -28,6 +28,7 @@ using namespace detail::recovery;
 struct FrameBlockState {
     std::optional<IncomingCallHit> incoming_call;
     std::optional<FriendSummaryHit> friend_summary;
+    std::optional<services::OverlayVerdict> blocking_overlay;
     std::optional<Point> skip_button;
     bool has_photo_mode = false;
     bool has_phone_menu = false;
@@ -44,9 +45,9 @@ struct FrameBlockState {
     std::vector<OcrHit> pre_choice_ocr;
 
     bool is_blocked() const noexcept {
-        return incoming_call.has_value() || friend_summary.has_value() || skip_button.has_value() ||
-               has_photo_mode || has_phone_menu || has_bag_or_panel || has_cream ||
-               dialogue_hit.has_value() || pills_confirmed_blocking || has_modal || has_broadcast;
+        return incoming_call.has_value() || friend_summary.has_value() || blocking_overlay.has_value() ||
+               skip_button.has_value() || has_photo_mode || has_phone_menu || has_bag_or_panel ||
+               has_cream || dialogue_hit.has_value() || pills_confirmed_blocking || has_modal || has_broadcast;
     }
 };
 
@@ -72,10 +73,16 @@ FrameBlockState inspect_blocking_state(detail::TaskServiceBundle& bundle, const 
     auto& ov_guard = bundle.overlay();
     const auto& lexicon = perception::default_ui_lexicon();
 
-    // 统一收口来电胶囊与好友互动总结至 L2 OverlayGuard（同帧写入 FramePerception 缓存供后续复检零重算）。
+    // 严格前置不变量：仅在确认主世界空闲工具栏已消失（!pre_idle_hud）时，才执行暗幕白字/暖白模态预检并开启 check_blocking_overlays；
+    // 工具栏清晰在屏的常规挂机帧零预检、零阻断 OCR、零干扰。
+    const bool pre_idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+    const bool dimmed_reward_cue =
+        !pre_idle_hud && services::detect_dimmed_reward_overlay_cue_fast(fv, *ctx.mapper);
+    const bool center_modal_cue =
+        !pre_idle_hud && services::detect_center_modal_cue_fast(fv, *ctx.mapper);
     services::OverlayEvalOptions social_opts{};
     social_opts.check_network_modal = false;
-    social_opts.check_blocking_overlays = false;
+    social_opts.check_blocking_overlays = (ctx.ocr != nullptr) && !pre_idle_hud && (dimmed_reward_cue || center_modal_cue);
     social_opts.check_incoming_call = true;
     social_opts.check_friend_summary = (ctx.ocr != nullptr);
     const services::GuardPolicy social_policy = services::GuardPolicy::standard();
@@ -94,6 +101,12 @@ FrameBlockState inspect_blocking_state(detail::TaskServiceBundle& bundle, const 
             fhit.score = ov->friend_summary_score;
             st.friend_summary = fhit;
         }
+    }
+    if (social_v.detected() &&
+        social_v.kind != services::OverlayKind::FriendSummary &&
+        social_v.kind != services::OverlayKind::IncomingCall &&
+        social_v.kind != services::OverlayKind::NetworkDisconnect) {
+        st.blocking_overlay = social_v;
     }
     if (has_phone_menu_visual_cue(fv, *ctx.mapper)) {
         st.has_phone_menu = detail::is_phone_menu_open(ctx, fv);
@@ -387,6 +400,33 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                                        std::to_string(st.friend_summary->close_pt.x) + "," +
                                        std::to_string(st.friend_summary->close_pt.y) + ")");
             ctx.clock->sleep_s(0.55);
+            continue;
+        }
+
+        // a2b) 月卡/季卡每日福利、免费通行证、领奖/获得物品、教学等安全阻断弹窗 -> 委托 L2 OverlayGuard 领取清场。
+        if (st.blocking_overlay.has_value()) {
+            absent_streak = 0;
+            if (!st.blocking_overlay->safe_to_act) {
+                detail::emit_warn(ctx, "检测到含风险/付费/退出词的阻断弹窗，严禁点击并安全中止恢复");
+                res.recovered = false;
+                res.unsafe_blocked = true;
+                break;
+            }
+            const auto ov_h = bundle.overlay().handle_overlay(
+                bundle.sctx(), bundle.fp(), *st.blocking_overlay, rec_policy);
+            if (ov_h.blocked_unsafe) {
+                res.recovered = false;
+                res.unsafe_blocked = true;
+                break;
+            }
+            if (ov_h.handled) {
+                ++res.actions_taken;
+                detail::emit_info(ctx, std::string("检测到遮挡奖励/月卡弹窗（") +
+                                           std::string(services::overlay_kind_to_string(st.blocking_overlay->kind)) +
+                                           "），已自动领取/关闭并恢复任务");
+                continue;
+            }
+            ctx.clock->sleep_s(0.35);
             continue;
         }
 

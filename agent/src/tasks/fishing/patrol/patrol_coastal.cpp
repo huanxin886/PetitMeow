@@ -611,6 +611,15 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
             net_flow != TickFlow::NextStep) {
             return net_flow;
         }
+        // 非断线但停帧/失 HUD 时顺手复查一次月卡/季卡每日福利与获得物品弹窗，避免卡满 5 分钟无鱼获停机。
+        if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
+            no_catch_timer.deduct(std::clamp(ctx.clock->now_s() - now, 0.0, 20.0));
+            hud_missing_since = -1.0;
+            hud_no_ocean_since = -1.0;
+            stick.release_move();
+            reset_after_pitch_relock(4);
+            return TickFlow::ContinueTick;
+        }
     } else if (const TickFlow net_flow = apply_network_check_flow(net_guard.check_throttled(
             ctx, fv, &stick, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/0.0));
         net_flow != TickFlow::NextStep) {
@@ -625,6 +634,9 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
         last_dlg_check_t = now;
         const auto rec = recover_from_accidental_dialogue(ctx, &stick, 12.0, /*relock_pitch_after=*/true, &fv);
         if (rec.was_blocked) {
+            no_catch_timer.deduct(std::clamp(ctx.clock->now_s() - now, 0.0, 20.0));
+            hud_missing_since = -1.0;
+            hud_no_ocean_since = -1.0;
             last_pitch_t = ctx.clock->now_s();
             prev_frame = {};
             nav_trk.reset(last_pitch_t);

@@ -535,8 +535,9 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
 
     bool had_prior_click = assume_already_clicked;
     int consecutive_popup_frames = 0;
+    int clean_confirm_streak = 0;
     const int max_detail_recoveries = guard_cfg->max_reward_detail_recoveries;
-    const int max_rounds = tap_limit + max_detail_recoveries + 3;
+    const int max_rounds = tap_limit + max_detail_recoveries + 4;
     perception::FramePerception local_fp;
 
     for (int round = 0; round < max_rounds; ++round) {
@@ -600,9 +601,17 @@ OverlayHandleResult OverlayGuard::dismiss_reward_popup_loop(
             return res;
         }
         if (!has_owned_detail && !has_reward_text && !has_reward_visual) {
+            ++clean_confirm_streak;
+            // 首击后（如点掉月卡双卡）第二层「获得物品 / 恭喜获得」弹窗可能晚于 0.45s 淡入：
+            // 当 assume_already_clicked 且刚经历首帧清场时，再短等 0.35s 复核第 2 帧确认彻底清场，避免漏关第二层弹窗。
+            if (had_prior_click && clean_confirm_streak < 2 && round + 1 < max_rounds) {
+                ctx.clock.sleep_s(0.35);
+                continue;
+            }
             res.cleared = true;
             return res;
         }
+        clean_confirm_streak = 0;
 
         const bool is_battle_pass_title =
             lexicon.contains_any(all_texts, perception::LexiconCategory::BattlePassTitle);

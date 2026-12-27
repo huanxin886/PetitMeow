@@ -146,6 +146,10 @@ struct OverlayDetectHooks {
 // 居中弹窗纯视觉快速门控（无 OCR 开销，零向上依赖 petit_core）。
 [[nodiscard]] bool detect_center_modal_cue_fast(const ImageView& frame_bgr, const CoordMapper& mapper);
 
+// 全屏半透明暗幕 + 底部居中白色领取/继续提示文字纯视觉快速预检（<0.2ms 零 OCR，
+// 专补 detect_center_modal_cue_fast 仅认暖白框的盲区，覆盖跨日弹出的月卡/季卡每日福利双卡与获得物品弹窗）。
+[[nodiscard]] bool detect_dimmed_reward_overlay_cue_fast(const ImageView& frame_bgr, const CoordMapper& mapper);
+
 // L2 统一弹窗与中断守卫：
 // - 消费 FramePerception（同帧 ROI OCR 与视觉预检仅跑 1 次）与 UiLexicon；
 // - 统一覆盖月卡、通行证（安全免费领 vs 严禁付费误触）、领奖、教学「知道了」、友邻来电、好友总结与会话级共享断网熔断；

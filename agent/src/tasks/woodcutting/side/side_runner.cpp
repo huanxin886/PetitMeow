@@ -227,6 +227,16 @@ SideWoodRun::StepOutcome SideWoodRun::step() {
         align_yaw(6);
         return StepOutcome::Continue;
     }
+    if (ctx.mapper != nullptr && ctx.hud_probe != nullptr &&
+        !ctx.hud_probe->is_idle_hud(frame.view(), *ctx.mapper) &&
+        services::detect_dimmed_reward_overlay_cue_fast(frame.view(), *ctx.mapper)) {
+        joy.release_all();
+        if (petit::detail::dismiss_blocking_overlay_if_safe(ctx, frame.view())) {
+            petit::detail::emit_info(ctx, "侧向平移：工具栏消失且检测到月卡/奖励弹窗，已自动领取并继续砍树");
+            break_vo();
+            return StepOutcome::Continue;
+        }
+    }
     if (ops_.is_low_stamina_now(frame.view(), joy)) {
         if (!cfg.auto_eat) {
             complete("体力不足且未开启自动补食，自动砍树停止");

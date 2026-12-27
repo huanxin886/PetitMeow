@@ -192,6 +192,35 @@ void test_monthly_card_and_battle_pass_safety() {
                     "monthly card safe reward clicks left blank once");
     }
     {
+        // 英文底部提示词「Tap anywhere to claim reward」同样安全命中月卡/领奖并点左侧空白。
+        const int before = backend.click_count;
+        const auto [v, h] = run_case(101, {make_hit("Season Pass Daily Gift", 520, 220)},
+                                     {make_hit("Tap anywhere to claim reward", 520, 650)});
+        expect_true(v.kind == OverlayKind::MonthlyCardReward && v.safe_to_act && h.handled && !h.blocked_unsafe &&
+                        backend.click_count == before + 1,
+                    "english monthly/season card daily gift prompt handled safely");
+    }
+    {
+        // 全屏半透明暗幕 + 底部居中白色领取提示文字预检：暗幕白字命中、亮屏主世界与纯黑加载屏均排斥。
+        Image dimmed_card(1280, 720, 3);
+        dimmed_card.fill_bgr(45, 55, 42);
+        for (int x = 510; x <= 770; x += 6) {
+            dimmed_card.fill_rect_bgr(Rect{x, 648, 3, 18}, 240, 240, 240);
+        }
+        expect_true(services::detect_dimmed_reward_overlay_cue_fast(dimmed_card.view(), mapper),
+                    "dimmed full-screen reward overlay with bottom white prompt hits fast cue");
+
+        Image bright_world(1280, 720, 3);
+        bright_world.fill_bgr(205, 210, 215);
+        expect_true(!services::detect_dimmed_reward_overlay_cue_fast(bright_world.view(), mapper),
+                    "bright main-world frame must not trigger dimmed reward cue");
+
+        Image black_loading(1280, 720, 3);
+        black_loading.fill_bgr(0, 0, 0);
+        expect_true(!services::detect_dimmed_reward_overlay_cue_fast(black_loading.view(), mapper),
+                    "pure black loading frame must not trigger dimmed reward cue");
+    }
+    {
         const int before = backend.click_count;
         const auto [v, h] = run_case(11, {make_hit("种星月卡", 520, 220)}, {});
         expect_true(!v.detected() && !h.handled && backend.click_count == before, "bare monthly card promo zero clicks");
