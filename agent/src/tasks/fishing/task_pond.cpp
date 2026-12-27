@@ -412,22 +412,7 @@ void PondPatrolSession::maybe_hot_reload_tuning(bool force) {
         (inland_ai != nullptr && !using_v4_line_model && active_line_model == "v7");
     if (use_wl_v040_runtime) {
         apply_white_line_v040_runtime_defaults(next_hot, use_v7_fast);
-        next.fast_bite = true;
-        // Run 137/145 实证：0.18s 巡航步长 + 适度放宽白线近岸可达带 (202..570, dist<=435) 接住眼前近岸鱼影，
-        // 仅在仍等于全局默认值时平滑升级，严守外部 pond_tuning.json / 显式覆写优先与全局契约单测不变。
-        const PondTuningConfig def_pond{};
-        if (std::abs(next.cruise_step_s - def_pond.cruise_step_s) <= 1e-6) {
-            next.cruise_step_s = 0.18;
-        }
-        if (std::abs(next.wl_min_fish_cy_720 - def_pond.wl_min_fish_cy_720) <= 1e-6) {
-            next.wl_min_fish_cy_720 = 202.0;
-        }
-        if (std::abs(next.wl_max_fish_cy_720 - def_pond.wl_max_fish_cy_720) <= 1e-6) {
-            next.wl_max_fish_cy_720 = 570.0;
-        }
-        if (std::abs(next.wl_max_fish_dist_720 - def_pond.wl_max_fish_dist_720) <= 1e-6) {
-            next.wl_max_fish_dist_720 = 435.0;
-        }
+        apply_white_line_v040_pond_tuning_defaults(next);
     }
 
     overlay_non_default_pond_tuning(cfg.tuning, next);

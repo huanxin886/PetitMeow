@@ -485,41 +485,64 @@ void test_aim_live_attempt_reset_and_alt_retry_guards() {
 }
 
 void test_white_line_v040_runtime_defaults_and_override_precedence() {
-    // 1. 纯默认配置在 v7 白线鱼塘运行态升级为实机验证高吞吐参数（对齐 Run 117/120 最优包络）。
+    // 1. 纯默认配置在 v7 白线鱼塘运行态升级为实机验证全天普适高吞吐参数（对齐 R16/R21 Champion）。
     PondHotTuningProfile hot_v7{};
     apply_white_line_v040_runtime_defaults(hot_v7, /*use_v7_fast_route=*/true);
-    check(std::abs(hot_v7.cast_hold_before_drag_s - 0.12) < 1e-6, "v040 runtime cast_hold must upgrade to 0.12");
+    check(std::abs(hot_v7.cast_hold_before_drag_s - 0.11) < 1e-6, "v040 runtime cast_hold must upgrade to 0.11");
     check(std::abs(hot_v7.first_jump_glide_guard_s - 0.28) < 1e-6, "v040 runtime glide_guard must upgrade to 0.28");
     check(std::abs(hot_v7.first_jump_frac_override - 0.96) < 1e-6, "v040 runtime first_jump must upgrade to 0.96");
-    check(std::abs(hot_v7.v040_inflight_fresh_s - 0.09) < 1e-6, "v040 runtime inflight must upgrade to 0.09");
+    check(std::abs(hot_v7.v040_inflight_fresh_s - 0.10) < 1e-6, "v040 runtime inflight must upgrade to 0.10");
     check(std::abs(hot_v7.max_stick_radius_720 - 430.0) < 1e-6, "v040 runtime max_stick_radius must upgrade to 430");
     check(std::abs(hot_v7.solid_zero_nudge_max_dist_720 - 50.0) < 1e-6, "v040 runtime zero_nudge dist must stay at 50");
     check(std::abs(hot_v7.solid_zero_nudge_max_dy_720 - 32.0) < 1e-6, "v040 runtime zero_nudge dy must upgrade to 32");
     check(std::abs(hot_v7.solid_one_nudge_max_dist_720 - 56.0) < 1e-6, "v040 runtime one_nudge dist must upgrade to 56");
     check(std::abs(hot_v7.solid_wide_max_dist_720 - 56.0) < 1e-6, "v040 runtime solid_wide must upgrade to 56");
     check(std::abs(hot_v7.solid_edge_saturated_max_dist_720 - 58.0) < 1e-6, "v040 runtime edge_sat must upgrade to 58");
-    check(std::abs(hot_v7.upper_bank_min_cy_720 - 205.0) < 1e-6, "v040 runtime upper_bank_min_cy must align to 205");
-    check(std::abs(hot_v7.lower_bank_max_cy_720 - 570.0) < 1e-6, "v040 runtime lower_bank_max_cy must align to 570");
-    check(std::abs(hot_v7.shore_approach_trigger_px_720 - 95.0) < 1e-6, "v040 runtime shore trigger must preserve 95");
+    check(std::abs(hot_v7.side_level_max_dx_wl_720 - 330.0) < 1e-6, "v040 runtime side_level_max_dx_wl must align to 330");
+    check(std::abs(hot_v7.upper_bank_min_cy_720 - 215.0) < 1e-6, "v040 runtime upper_bank_min_cy must align to 215");
+    check(std::abs(hot_v7.lower_bank_max_cy_720 - 490.0) < 1e-6, "v040 runtime lower_bank_max_cy must align to 490");
+    check(std::abs(hot_v7.opposite_side_max_dx_720 - 10.0) < 1e-6, "v040 runtime opposite_side_max_dx must align to 10");
+    check(std::abs(hot_v7.shore_approach_trigger_px_720 - 0.0) < 1e-6, "v040 runtime shore trigger must solidify to 0");
     check(std::abs(hot_v7.shore_approach_target_px_720 - 28.0) < 1e-6, "v040 runtime shore target must preserve verified 28");
     check(std::abs(hot_v7.pre_cast_turn_large_dur_s - 0.160) < 1e-6 &&
-              std::abs(hot_v7.pre_cast_turn_settle_s - 0.025) < 1e-6,
-          "v040 runtime pre-turn duration/settle must preserve verified 0.160/0.025");
-    check(std::abs(hot_v7.pre_cast_turn_skip_deg - 20.0) < 1e-6, "v040 runtime pre_cast_turn_skip_deg must stay at 20");
-    check(std::abs(hot_v7.reel_confirm_min_s - 0.08) < 1e-6 && std::abs(hot_v7.reel_confirm_fallback_s - 0.10) < 1e-6 &&
-              std::abs(hot_v7.reel_pulse_hold_ms - 38.0) < 1e-6,
-          "v040 runtime reel timings must match verified 0.08/0.10/38ms");
+              std::abs(hot_v7.pre_cast_turn_settle_s - 0.020) < 1e-6,
+          "v040 runtime pre-turn duration/settle must match verified 0.160/0.020");
+    check(std::abs(hot_v7.pre_cast_turn_skip_deg - 34.0) < 1e-6, "v040 runtime pre_cast_turn_skip_deg must solidify to 34");
+    check(std::abs(hot_v7.reel_confirm_min_s - 0.07) < 1e-6 && std::abs(hot_v7.reel_confirm_fallback_s - 0.09) < 1e-6 &&
+              std::abs(hot_v7.reel_pulse_hold_ms - 38.0) < 1e-6 && std::abs(hot_v7.reel_pulse_gap_ms - 22.0) < 1e-6,
+          "v040 runtime reel timings must match verified 0.07/0.09/38ms/22ms");
     check(hot_v7.nn_white_line_fast_path, "v7 route must enable nn_white_line_fast_path");
+
+    // 1b. PondTuningConfig 运行态固化契约与显式定制保护。
+    PondTuningConfig pond_v7{};
+    apply_white_line_v040_pond_tuning_defaults(pond_v7);
+    check(pond_v7.fast_bite, "v040 pond runtime must enable fast_bite");
+    check(std::abs(pond_v7.cruise_step_s - 0.20) < 1e-6, "v040 pond cruise_step_s must solidify to 0.20");
+    check(std::abs(pond_v7.wl_min_fish_cy_720 - 220.0) < 1e-6, "v040 pond wl_min_fish_cy must keep 220");
+    check(std::abs(pond_v7.wl_max_fish_cy_720 - 490.0) < 1e-6, "v040 pond wl_max_fish_cy must solidify to 490");
+    check(std::abs(pond_v7.wl_max_fish_dist_720 - 355.0) < 1e-6, "v040 pond wl_max_fish_dist must solidify to 355");
+    check(std::abs(pond_v7.confirm_settle_moving_s - 0.04) < 1e-6 &&
+              std::abs(pond_v7.confirm_settle_still_s - 0.02) < 1e-6,
+          "v040 pond confirm_settle must solidify to 0.04/0.02");
+    PondTuningConfig pond_custom{};
+    pond_custom.cruise_step_s = 0.24;
+    pond_custom.wl_max_fish_cy_720 = 510.0;
+    apply_white_line_v040_pond_tuning_defaults(pond_custom);
+    check(std::abs(pond_custom.cruise_step_s - 0.24) < 1e-6 &&
+              std::abs(pond_custom.wl_max_fish_cy_720 - 510.0) < 1e-6,
+          "explicit PondTuningConfig overrides must be preserved");
 
     // 2. 非 v7 模型（如 v4/v6/CV）不得启用 nn_white_line_fast_path，且显式自定义字段严禁被覆写。
     PondHotTuningProfile custom{};
     custom.cast_hold_before_drag_s = 0.25;
     custom.solid_zero_nudge_max_dist_720 = 42.0;
     custom.lower_bank_max_cy_720 = 600.0;
+    custom.shore_approach_trigger_px_720 = 80.0;
     apply_white_line_v040_runtime_defaults(custom, /*use_v7_fast_route=*/false);
     check(std::abs(custom.cast_hold_before_drag_s - 0.25) < 1e-6, "explicit cast_hold override must be preserved");
     check(std::abs(custom.solid_zero_nudge_max_dist_720 - 42.0) < 1e-6, "explicit zero_nudge override must be preserved");
     check(std::abs(custom.lower_bank_max_cy_720 - 600.0) < 1e-6, "explicit lower_bank_max_cy override must be preserved");
+    check(std::abs(custom.shore_approach_trigger_px_720 - 80.0) < 1e-6, "explicit shore_approach override must be preserved");
     check(!custom.nn_white_line_fast_path, "non-v7 route must keep nn_white_line_fast_path=false");
 
     // 3. 沿线巡航短暂触控拦截重试守卫（覆盖 StaleFrameGuard SINGLE_SOLID_TOLERATED 500ms 宽限窗，第 4 次仍失败必须停机）

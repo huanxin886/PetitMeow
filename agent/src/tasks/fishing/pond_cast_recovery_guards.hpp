@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "petit/image.hpp"
+#include "petit/pond.hpp"
 #include "aim/aim_r24_guards.hpp"
 #include "pond_cast_reach.hpp"
 
@@ -581,9 +582,9 @@ constexpr double kPondLowTextureDryGroundProgressMad = 2.8;
     return std::isfinite(dry_mad) && dry_mad >= kPondLowTextureDryGroundProgressMad;
 }
 
-// 白线鱼塘 v037/v040 高吞吐运行态默认优化（Shift Left 单一真相源，完整对齐 Run 117/120 实测最优包络）：
+// 白线鱼塘 v037/v040 全天普适高吞吐运行态默认优化（Shift Left 单一真相源，对齐 R16/R21 跨昼夜实测 Champion）：
 // 保持 PondHotTuningProfile{} 全局契约供海钓/河钓与通用单测不变，
-// 仅在白线鱼塘运行期对仍等于全局默认值的字段套用经实机验证的高吞吐参数；
+// 仅在白线鱼塘运行期对仍等于全局默认值的字段套用经跨昼夜实机验证的全天普适参数；
 // 任何在 fishing.json / pond_tuning.json / inline_override 中显式定制的字段均严格保留不被覆盖。
 inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
                                                    bool use_v7_fast_route) noexcept {
@@ -596,20 +597,23 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     upgrade_d(&PondHotTuningProfile::cast_hold_before_drag_s, 0.11);
     upgrade_d(&PondHotTuningProfile::first_jump_glide_guard_s, 0.28);
     upgrade_d(&PondHotTuningProfile::first_jump_frac_override, 0.96);
-    upgrade_d(&PondHotTuningProfile::v040_inflight_fresh_s, 0.09);
+    upgrade_d(&PondHotTuningProfile::v040_inflight_fresh_s, 0.10);
     upgrade_d(&PondHotTuningProfile::max_stick_radius_720, 430.0);
-    // 严格保留 Run 128 (42/42 零空竿, HIT AIM=995ms) 与 Run 129 (247.3/h) 实证最优零微调直放半径 50px；
-    // Run 140 A/B 证实压窄至 36px 会使 HIT AIM 恶化 +230ms/竿、vn 翻倍并诱发 r=149/217 虚线取消。
+    // 严格保留 Run 128/129/R21 实证最优零微调直放半径 50px。
     upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dist_720, 50.0);
     upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dy_720, 32.0);
     upgrade_d(&PondHotTuningProfile::solid_one_nudge_max_dist_720, 56.0);
     upgrade_d(&PondHotTuningProfile::solid_wide_max_dist_720, 56.0);
     upgrade_d(&PondHotTuningProfile::solid_edge_saturated_max_dist_720, 58.0);
-    upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 205.0);
-    upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 570.0);
+    // R11/R13/R16/R21 跨昼夜空间门禁固化：过滤反侧跨砖(opp<=10)、极高远墙(upper>=215)、极右(dx_wl<=330)与底缘未入水(lower<=490)。
+    upgrade_d(&PondHotTuningProfile::side_level_max_dx_wl_720, 330.0);
+    upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 215.0);
+    upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 490.0);
+    upgrade_d(&PondHotTuningProfile::opposite_side_max_dx_720, 10.0);
+    upgrade_d(&PondHotTuningProfile::pre_cast_turn_skip_deg, 34.0);
     upgrade_d(&PondHotTuningProfile::pre_cast_turn_settle_s, 0.020);
-    // 保留 Run 129 (BEST 247.3/h) 95px 贴岸阈值；Run 140 实证 64px 会导致贴岸步暴涨至 23 次并频繁顶入凸起白墩触发绕障。
-    upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 95.0);
+    // R8-R21 跨 14 轮实证：关闭 52.6% 低命中走离白线贴坎（shore=0），FailAIM 腰斩且全程零额外移步。
+    upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 0.0);
     upgrade_d(&PondHotTuningProfile::reel_confirm_min_s, 0.07);
     upgrade_d(&PondHotTuningProfile::reel_confirm_fallback_s, 0.09);
     upgrade_d(&PondHotTuningProfile::reel_pulse_hold_ms, 38.0);
@@ -617,6 +621,23 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     if (use_v7_fast_route && hot.nn_white_line_fast_path == def.nn_white_line_fast_path) {
         hot.nn_white_line_fast_path = true;
     }
+}
+
+// 白线鱼塘 PondTuningConfig 运行态全天普适默认值固化（与上方 PondHotTuningProfile 同源守卫，不覆盖显式定制字段）：
+// 保留全局 wl_min_fish_cy_720=220 与 wl_knock_silence_s=6.8，将巡航步长/下沿/最远距/稳态等待对齐 R13/R16/R21 Champion。
+inline void apply_white_line_v040_pond_tuning_defaults(PondTuningConfig& tuning) noexcept {
+    const PondTuningConfig def{};
+    auto upgrade_d = [&](double PondTuningConfig::*m, double fast_val) {
+        if (std::abs(tuning.*m - def.*m) <= 1e-6) {
+            tuning.*m = fast_val;
+        }
+    };
+    tuning.fast_bite = true;
+    upgrade_d(&PondTuningConfig::cruise_step_s, 0.20);
+    upgrade_d(&PondTuningConfig::wl_max_fish_cy_720, 490.0);
+    upgrade_d(&PondTuningConfig::wl_max_fish_dist_720, 355.0);
+    upgrade_d(&PondTuningConfig::confirm_settle_moving_s, 0.04);
+    upgrade_d(&PondTuningConfig::confirm_settle_still_s, 0.02);
 }
 
 // 沿线巡航短暂触控未确认（如 StaleFrameGuard 单帧黑/白屏 500ms 宽限窗内拦截 touchDown）的有界重试守卫：
