@@ -399,6 +399,21 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         fail("pond_footprints_unclosed", "钓获后足迹领奖未能确认返回主世界 HUD，停止鱼塘钓鱼");
         return PondFlow::BreakLoop;
     }
+    // 兜底守门：瞄准取消（!cast_released）或已松手但未进入收线验证（!hit_fish || !release_verified）返回主循环前，
+    // 若本拍尚未在 aim_recovery 确认空闲且抓帧确认仍处于强正向活跃垂钓态，先收净残留鱼线再恢复巡逻。
+    if ((!aim.cast_released || !aim.hit_fish || !release_verified) &&
+        !frames.failed() && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+        const bool already_verified_clean =
+            !aim.cast_released && aim_recovery_verified_idle_this_tick;
+        if (!already_verified_clean) {
+            (void)retract_residual_active_line_before_patrol("钓鱼收尾返回巡逻");
+            if (frames.failed() || ctx.should_stop()) {
+                aim_recovery_verified_idle_this_tick = false;
+                return PondFlow::BreakLoop;
+            }
+        }
+    }
+    aim_recovery_verified_idle_this_tick = false;
     if (cfg.auto_lock_pitch && !ctx.should_stop() && !elapsed(ctx, deadline) &&
         (catch_limit <= 0 || out.total_catches < catch_limit)) {
         release_sprint_hold(TouchReleaseReason::Interact);

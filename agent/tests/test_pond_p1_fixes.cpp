@@ -8,6 +8,7 @@
 
 #include "petit/coord_mapper.hpp"
 #include "petit/food_vision.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/image.hpp"
 #include "petit/pond.hpp"
 #include "petit/tasks.hpp"
@@ -15,6 +16,7 @@
 #include "petit/virtual_joystick.hpp"
 #include "tasks/fishing/pond/pond_inner_bank.hpp"
 #include "tasks/fishing/pond/pond_patrol_jump.hpp"
+#include "tasks/fishing/pond/pond_session.hpp"
 #include "tasks/fishing/pond_cast_audit.hpp"
 #include "tasks/fishing/pond_stall_watchdog.hpp"
 
@@ -565,6 +567,158 @@ void test_p1_30_watchdog_motion_clearing_and_f05_gold_priority() {
     check(ord_gf.size() == 2 && ord_gf.front().is_gold, "F05 inner_bank gold_first places gold first");
 }
 
+void test_pond_reel_post_unverified_release_auto_retracts_residual_active_line() {
+    static constexpr const char* kRodCastNormalHex =
+        "1f82811e82811d80821d7c811c7b811d73781f696e1f676e1f676e1e676f1f68711f69731f6a731f6a741f6a741f69741f69731f69731f69731f69741f68731f68731f68731e66711b6b77197382197482187382187282187281187180187180"
+        "1e7f801e7f801d7f801c7b7f1e6e731f686d1f696e1f6a701f6a711f69711f69721f69721f69731f69731f69731f69731f68731f69721f68721f68721f68721f67711f67721f67721e66711b687418728118718118718118718019717f197180"
+        "1d7c7f1d7c7f1d7d7f1f6f7220696d206b70206b70206a711f69711f68711f68711f68721f68721f68721f68721f68721f68721f67721f67711f67711f67711f67711f67711f67711f66711e656f1a697518718018718018717f18707f18707e"
+        "1d7a7e1c7a7e1e7174206a6d206b6f206a701f6a701f69701f68701f68701f67701f68701f67701f67701f67701f67711f67711e67701f67701f67701f67701e67701f66701e66701e66701e65701d636e1a6a7718707f186f7e186f7d186f7d"
+        "1c787c1c757920686c216b6e206b6e206a6e1f696f1f686f1f68701f67701f67701f67701f67701f67701f67701f67701f67701e67701f67701e66701e66701e66701e656f1e65701e646f1e646e1e636f1c616d186c7b176e7d176e7c176e7c"
+        "1c757b1e6a6e20696c206a6e206a6e1f686e1f686e20686f20676f1f676f497f815687871f666f1f666f1e666f1e666f1f67701e66701e666f1e666f1e656f1e656e1e646e1e646f1e636e1d636d1d636e1d616c1a636f196f7d196e7c176d7b"
+        "1c71771f6569206a6d20696d20686d1f676d20676d1f676e20676e317074aebfb484a49c1e656d1e656e1e656e1e656e1e656e1e656e1e656e20656d29686f26676e1e646d21656f1d636d1d636c1d636c1d626c1c5e68186876176d7b176c7a"
+        "1d6c701f656920696d20696d20676c20676c20676d20676d286a6f9dada42e6b701f646c1e656c1e646d1e646d1e646d21656e58868785a29e85a29c7b9e9a7fa19c8ca59e2d6b721d636d1d626c1d626c1d626c1c5e681b616d176c7a176c79"
+        "1e676b1f656920676c21686c21676c20676c20666c20666c3e7678769a961f646c1e646c1e646c1e646c2a686f6f95928aa39c52818321646c28686e43787b7097935e87873c74791d626c1d616c1d616b1d616b1c5e691b5d68176977176b78"
+        "1f64671f656820666a20676b20676b20676c20666b20656b21656b7f9e9a8fa9a27397947c9c9597aca391a7a144797c1f636c2e6b708ba59fdad8cb7a98933c72771d616b1d616b1d606b1d606b1d606a1d606a1c5e681b5c66186471166a77"
+        "1f636520666820666a20656920666a20656a1f656a1f64691e636a1e636929676d407679326d7221636a1e626b22646c809f9aa1b1aeaabbb23d74771d626b1d616a1d616a1d606a1d606a1d606a1d60691d60691c5e671c5b6519616c166a76"
+        "1f62642064672065692064681f64681f64681f64681e63681e62691e62681d62681d62691d61691d6269366f72bdc5b9dedecf5e87871f626a22646b1e616a1e61691d60691d60691d60681d5f691d5f681d5f681c5e671c5b641a5e68166975"
+        "1f61631f63662064681f63671f63671f63681e63681e63681e62681e61681d61681d61681d61683f7376bcc6baa5b3ab4f7e7f1d60681d60681d606825646b1d60681c5f681c5f681d5f681c5f681c5f671c5f671c5e661b5b631a5d66166874"
+        "1e60621f61651f63661f63661f62661e61661e62671e62671e61681d61671d60671d60672f696eccd2c4ebe8d8648b8a1d60681d60681c5f681d5f6823636a1c5f671c5f671d5f671c5f671c5e661c5e661c5e661c5e661b5962195d67166773"
+        "1e60621e60631f62651f61651f62651e61661e61661e61661e60661d5f661d5f661f60668ea29be0dfcd9eb0a61e5f671d5f671d5f671c5f671c5f671d60671c5f661c5f661c5f661c5e661c5e651c5e661c5e651b5c641b5961185e68166772"
+        "1e61631e5f611f61651e60641e60651d60641d60651e60651d5f651d5f651d5f65638a8ab7c1b8839d9729656a1d5f661d5f661c5f661d5f661c5f661c5e661c5e661c5e661c5e651c5e651c5d651c5d651c5d651b5b631b586017616b166671"
+        "1d63651e5e601e60631e60641e5f641e5f641d5f641d5f641d5f641d5f65246266d2d7c9ebe7d77195911c5e641c5e651c5e651c5e651c5e651c5e651c5d651c5d651c5d651c5d651c5d641c5c641c5c641c5c641b5a611a586116646e166570"
+        "1b67681d5d601d5e601e60631e60641d5f641d5f641d5f641d5f641d5e645e8886ebe7d7e2dece2964691c5d641c5d641c5d641c5d641c5d641c5d641c5d641c5d641c5c641b5c641c5c641c5b641c5b631c5b631a5860195b6415646f15646f"
+        "1a6a6c1e5d5f1d5d5e1d5d601e60631e5f631d5f631d5e631d5d631d5d64a0b3a8ebe7d7a4b5ac1d5d641c5c631c5d641c5d641c5d631c5c641c5c641c5c641c5b641c5c641c5b631c5b631b5b631c5b631b5a611a575e17606915646e15646e"
+        "196c6f1c5f621d5d5e1d5c5e1d5d601d5f621d5e621d5d621c5c621c5c62b3c0b3eae7d75f86841c5c621c5b621c5c631c5c631c5b621b5b631c5b631c5b631c5b631c5b631c5b621b5a611b5b621c5b621b575f195a6215636d15636d15636d"
+        "186a6d1866681e5e601d5f601c5b5d1d5f611d5e611d5c611c5c611c5b612e65694d78781c5b611c5b611c5b611c5b621c5b621b5b611c5c621e5c631c5b621c5b621b5b611b59601a575d1b5a601a585e1a575e15616915636c15626b15626c"
+        "18696c18686b1b62641e5e601c5b5d1d5e5f1c5d601c5c601c5b611c5b611c5b601b5b601c5b611c5b611c5b611b5b611b5b611c5b611c5b611f5c621c5b611b5a611b5a611b5a601b585f1a575d1a565c175c6415626b15626b15616b15616b"
+        "18686a18676a1766691b5b5e1c5a5c1c5b5d1c5c5f1c5b601c5b601c5a601c5a601c5b601c5b601c5a601b5a601b5a601b5a601b5a601b5a601b5a601b5a601b5a601b59601b585e1a565c1a565b19585f15616a15616b15616a15616a15606a"
+        "17666a1766691766691763661b5a5d1c585b1c5a5d1c5b5f1c5a5f1c5a5f1b5a5f1c5a601b595f1b5a5f1b595f1b59601c5a601b595f1b5a601b59601b59601b59601b585e1a555b1a565b19575d155f6815606a15616a156069156069156069"
+        "176668176568176568166468176367195c5e1b575a1c585c1b595e1b595e1b595e1b595e1b595e1b595e1b595e1b595f1b595f1b585f1b585f1b585f1b585f1b575d1a555b1a545a19585e155f68156069156069156069155f68155f68155f68"
+        "176667176467166467166467166468166367175e621a575b1b565b1b575d1b585c1b575d1b585e1b585d1b585d1b575d1b585e1b575d1b585e1b575d1a555c1a545a1a545a18585e155f67155f68155f68145f67145f68145e67145e67145f66"
+        "176666176466166366166367166367166267166266166167175b6119575c1a555a1b565b1b565b1b575c1b565c1b565c1b575b1b565b1a555a1a54591a545919565c165b62145f67155f67145f67145f67145f67145e67145e66145e66145e66"
+        "176465166365166365166266166266166266196367176167156066155f66155e64165b6018585d19575c19555a19555919555919565a18575c175960155d64145f67145f66145f66145e66145e66145e66145e66145e66145e65145d65145d65"
+        "166265166264166165166165166165166065166065166065155f65155f64155f65155e65155f65145f65145e65145e66155f66145e66145e66145e65145e66145e66145e66145e66145e65145e65145e65145d65145d65145d65145d65145d65"
+        "166163166163166164166064156064155f64155f64155f65155e65155e64155e64155e65145e64155e65145e64155e65145e64145e65145e65145e65145e65145e65145d64145e65145d65145d64145d65145d65145d64145d64145c64145d64"
+        "156063156063156063166063155f63155e63155e63155e63155e63145d63155d63155e64155e64145d64145e63145d65155e64175f65155e64145d64145d64145d64145d64145d64145d64145d64145d63145c63145c63145c63145c63145c63"
+        "155f62155f63155f63155f63155e63155e63155d63155d63145d63145d63145d63145d63145d63145d63145d63145d63145d63145d63155d63145d63145d64145d63145d63145d63145c63145c63145c63145c63145c63145c63145c63145c63";
+    struct LocalTouch final : ITouchBackend {
+        std::vector<Point> downs;
+        bool touch_down(int, int x, int y, int) override { downs.push_back({x, y}); return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int x, int y, int, int) override { downs.push_back({x, y}); return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+    struct LocalClock final : IClock {
+        double t = 100.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += s; }
+    };
+    struct LocalFrames final : IFrameSource {
+        int calls = 0;
+        std::function<Image(int)> fn;
+        Result<Image> capture() override { return Result<Image>::success(fn(++calls)); }
+    };
+
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.point("cast_button");
+    const Point wheel_pt = mapper.point("tool_wheel");
+
+    auto make_hud_frame = [&](bool with_wheel) {
+        Image img(1280, 720, 3);
+        img.fill_bgr(198, 216, 190);
+        auto nib = [](char c) -> std::uint8_t {
+            if (c >= '0' && c <= '9') return static_cast<std::uint8_t>(c - '0');
+            if (c >= 'a' && c <= 'f') return static_cast<std::uint8_t>(c - 'a' + 10);
+            if (c >= 'A' && c <= 'F') return static_cast<std::uint8_t>(c - 'A' + 10);
+            return 0;
+        };
+        const Rect dst = HudIconTinyClassifier::slot_roi(img.view(), mapper, HudIconSlot::CastButton);
+        for (int y = 0; y < dst.h; ++y) {
+            const int sy = (y * 32) / dst.h;
+            std::uint8_t* row = img.row(dst.y + y);
+            for (int x = 0; x < dst.w; ++x) {
+                const int sx = (x * 32) / dst.w;
+                const std::size_t off = static_cast<std::size_t>((sy * 32 + sx) * 6);
+                std::uint8_t* d = row + (dst.x + x) * 3;
+                d[0] = static_cast<std::uint8_t>((nib(kRodCastNormalHex[off + 4]) << 4) | nib(kRodCastNormalHex[off + 5]));
+                d[1] = static_cast<std::uint8_t>((nib(kRodCastNormalHex[off + 2]) << 4) | nib(kRodCastNormalHex[off + 3]));
+                d[2] = static_cast<std::uint8_t>((nib(kRodCastNormalHex[off + 0]) << 4) | nib(kRodCastNormalHex[off + 1]));
+            }
+        }
+        if (with_wheel) {
+            for (int dy = -36; dy <= 36; ++dy) {
+                for (int dx = -36; dx <= 36; ++dx) {
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 > 34 * 34) continue;
+                    std::uint8_t* p = img.row(wheel_pt.y + dy) + (wheel_pt.x + dx) * 3;
+                    if (d2 <= 12 * 12) { p[0] = 60; p[1] = 70; p[2] = 90; }
+                    else { p[0] = 220; p[1] = 235; p[2] = 240; }
+                }
+            }
+        }
+        return img;
+    };
+
+    LocalTouch tb;
+    TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku));
+    LocalClock clk;
+    TemplateHudProbe real_probe;
+    bool retracted = false;
+    LocalFrames frames;
+    frames.fn = [&](int) {
+        if (!retracted) {
+            for (const auto& pt : tb.downs) {
+                if (std::hypot(static_cast<double>(pt.x - cast_pt.x),
+                               static_cast<double>(pt.y - cast_pt.y)) <= 16.0) {
+                    retracted = true;
+                    break;
+                }
+            }
+        }
+        return make_hud_frame(retracted);
+    };
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &tg;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &real_probe;
+
+    PondFishingConfig cfg = PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false})");
+    PatrolFishingResult out{};
+    pond_internal::PondPatrolSession sess(ctx, cfg, out);
+    sess.geometry = Size{1280, 720};
+    sess.safe = Rect{0, 0, 1280, 720};
+
+    pond_internal::PondTickState ts{};
+    pond_internal::PondConfirmedCastCtx cc{};
+    cc.confirm = Result<Image>::success(make_hud_frame(false));
+    cc.cf = cc.confirm.value.view();
+    AimCastOutcome aim{};
+    aim.cast_released = true;
+    aim.hit_fish = true;
+    FishShadow tracked{};
+    tracked.cx = 500;
+    tracked.cy = 320;
+
+    // 1. cast_released=true && release_verified=false 遇到强正向活跃垂钓态时，必须自动点击 cast_button 收净残留鱼线。
+    const auto flow1 = sess.run_pond_reel_and_post(ts, cc, aim, /*release_verified=*/false, tracked, {500, 320}, 0.5);
+    check(flow1 == pond_internal::PondFlow::ContinueTick, "reel_post unverified release returns ContinueTick");
+    check(retracted, "reel_post unverified release auto-retracts residual active fishing line");
+
+    // 2. !aim.cast_released 且 aim_recovery 本拍已确认空闲时，reel_post 跳过冗余抓帧。
+    const int calls_before = frames.calls;
+    AimCastOutcome cancelled_aim{};
+    cancelled_aim.cast_released = false;
+    sess.aim_recovery_verified_idle_this_tick = true;
+    const auto flow2 = sess.run_pond_reel_and_post(ts, cc, cancelled_aim, /*release_verified=*/false, tracked, {500, 320}, 0.5);
+    check(flow2 == pond_internal::PondFlow::ContinueTick, "reel_post cancelled aim returns ContinueTick");
+    check(frames.calls == calls_before, "reel_post skips redundant capture when aim_recovery already verified idle");
+    check(!sess.aim_recovery_verified_idle_this_tick, "reel_post clears aim_recovery_verified_idle_this_tick flag");
+}
+
 } // namespace
 
 int main() {
@@ -577,8 +731,9 @@ int main() {
     test_pr1630_patrol_jump_state_and_touch_guard();
     test_pr1518_visit_request_detection_whitelist_and_guard();
     test_p1_30_watchdog_motion_clearing_and_f05_gold_priority();
+    test_pond_reel_post_unverified_release_auto_retracts_residual_active_line();
     if (g_failed == 0) {
-        std::cout << "[test_pond_p1_fixes] ALL PASSED (9/9)\n";
+        std::cout << "[test_pond_p1_fixes] ALL PASSED (10/10)\n";
         return 0;
     }
     std::cerr << "[test_pond_p1_fixes] FAILED count=" << g_failed << "\n";

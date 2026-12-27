@@ -544,6 +544,7 @@ void PondPatrolSession::reset_stall_heal() {
     stall_bypass_wrap_after_backout = false;
     stall_bypass_narrow_rim = false;
     stall_progress_confirm = 0;
+    stall_retract_attempts_in_episode = 0;
     need_stall_reseat = false;
     need_stall_bypass_plan = false;
 }
@@ -609,6 +610,12 @@ int PondPatrolSession::handle_net_boundary(const ImageView& frame, bool require_
             inner_bank_snow_rechecks = 0;
         }
         ui_blocked_frames = 0;
+        non_idle_hud_ticks = 0;
+        active_line_patrol_ticks = 0;
+        active_line_since_s = -1.0;
+        active_line_retract_fail_streak = 0;
+        last_active_retract_fail_s = -1e9;
+        aim_recovery_verified_idle_this_tick = false;
         route_lost_frames = 0;
         dead_end_ticks = 0;
         unchanged_moves = 0;

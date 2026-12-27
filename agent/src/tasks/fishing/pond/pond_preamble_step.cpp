@@ -7,6 +7,7 @@
 
 #include "petit/bite_detector.hpp"
 #include "petit/dialogue_detector.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/task_recovery.hpp"
 
 namespace petit::pond_internal {
@@ -41,6 +42,173 @@ double compute_frame_grid_sample_mad(const ImageView& a, const ImageView& b) noe
 }
 
 } // namespace
+
+bool PondPatrolSession::is_non_popup_frame_for_line_retract(const ImageView& frame) const {
+    if (frame.empty() || ctx.mapper == nullptr) {
+        return false;
+    }
+    if (is_map_overlay_frame(frame) || is_photo_mode_open(frame, *ctx.mapper)) {
+        return false;
+    }
+    if (cfg.auto_accept_visit && visit_whitelist_enabled &&
+        detect_visit_request(frame).has_value()) {
+        return false;
+    }
+    if (detect_incoming_call_popup(frame, *ctx.mapper).has_value()) {
+        return false;
+    }
+    if (detect_friend_summary_popup(frame, *ctx.mapper).has_value()) {
+        return false;
+    }
+    if ((ctx.dialogue != nullptr && ctx.dialogue->detect(frame, *ctx.mapper).has_value()) ||
+        DialogueDetector::has_cream_bubble_body(frame, *ctx.mapper)) {
+        return false;
+    }
+    if (detail::has_center_guide_modal_cue(frame, *ctx.mapper) ||
+        services::detect_dimmed_reward_overlay_cue_fast(frame, *ctx.mapper)) {
+        return false;
+    }
+    if (frame.width() >= 320 && frame.height() >= 240) {
+        const auto bag_pred =
+            HudIconTinyClassifier::classify_slot(frame, *ctx.mapper, HudIconSlot::TopBackpack);
+        if (bag_pred.has_value() && bag_pred->is(HudIconClass::UiCloseBtn, 0.78f)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool PondPatrolSession::has_confirmed_active_fishing_line(const ImageView& frame,
+                                                          bool* out_has_bite) const {
+    if (out_has_bite != nullptr) {
+        *out_has_bite = false;
+    }
+    if (frame.empty() || ctx.mapper == nullptr || ctx.hud_probe == nullptr) {
+        return false;
+    }
+    if (ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)) {
+        return false;
+    }
+    const bool has_bite =
+        ctx.bite != nullptr && ctx.bite->ready() &&
+        ctx.bite->detect(frame, *ctx.mapper).has_value();
+    if (out_has_bite != nullptr) {
+        *out_has_bite = has_bite;
+    }
+    // 严格仅采信强正向活跃垂钓特征（咬钩图标 / 咬钩黄环 / 收线轮盘 / 确认抛竿待咬），
+    // 绝不凭无钓竿的弱顶角暖色兜底抢跑遮挡守卫或触发误收竿。
+    return has_bite || TemplateHudProbe::is_positive_active_fishing_hud(frame, *ctx.mapper);
+}
+
+bool PondPatrolSession::try_retract_stall_active_line(const ImageView& frame,
+                                                      double now_s,
+                                                      std::string_view stage_cn) {
+    if (patrol_jump.in_hud_grace_window(now_s) || ctx.hud_probe == nullptr ||
+        ctx.mapper == nullptr || frame.empty() || ctx.should_stop()) {
+        return false;
+    }
+    if (stall_retract_attempts_in_episode >= 1) {
+        return false;
+    }
+    if ((now_s - last_stall_retract_s) < 2.0 || (now_s - last_active_retract_fail_s) < 8.0) {
+        return false;
+    }
+    if (!is_non_popup_frame_for_line_retract(frame)) {
+        return false;
+    }
+    bool has_bite = false;
+    if (!has_confirmed_active_fishing_line(frame, &has_bite)) {
+        return false;
+    }
+    release_sprint_hold(TouchReleaseReason::Interact);
+    ++stall_retract_attempts_in_episode;
+    detail::emit_warn(
+        ctx, "鱼塘" + std::string(stage_cn) +
+                 "前检测到强正向活跃垂钓态（" + std::string(has_bite ? "咬钩信号" : "已抛竿待咬") +
+                 "，疑似滞留水中导致无法移动），优先执行自动收竿恢复");
+    Image live_after;
+    const RetractLineOutcome rc = retract_line_if_active_detailed(ctx, frame, 0.12, &live_after);
+    const double done_s = ctx.clock->now_s();
+    last_stall_retract_s = done_s;
+    if (rc == RetractLineOutcome::RetractedToIdle) {
+        const bool still_active_after =
+            !live_after.empty() &&
+            TemplateHudProbe::is_positive_active_fishing_hud(live_after.view(), *ctx.mapper);
+        if (!still_active_after) {
+            reset_stall_heal();
+            clear_motion_anchor();
+            reliable_still = 0;
+            non_idle_hud_ticks = 0;
+            active_line_patrol_ticks = 0;
+            active_line_since_s = -1.0;
+            active_line_retract_fail_streak = 0;
+            popup_state.hidden_hud_miss_streak = 0;
+            detail::emit_info(ctx, "鱼塘停滞前置自动收竿已恢复空闲HUD，重置停滞状态继续沿线巡逻");
+            return true;
+        }
+        last_active_retract_fail_s = done_s;
+        detail::emit_warn(ctx, "鱼塘停滞前置自动收竿后末帧仍呈活跃垂钓态，拒绝重置停滞状态");
+        return false;
+    }
+    if (rc == RetractLineOutcome::AlreadyIdle) {
+        // 复核帧已空闲说明本轮停滞并非残留鱼线收杆解除，绝不清零停滞计数或跳过 Exhausted。
+        detail::emit_info(ctx, "鱼塘停滞前置复核已为空闲HUD（未执行收竿），保留原有停滞自愈进度");
+        return false;
+    }
+    if (rc == RetractLineOutcome::RetractFailed) {
+        last_active_retract_fail_s = done_s;
+        detail::emit_warn(ctx, "鱼塘停滞前置自动收竿未能在上限内恢复空闲HUD");
+    }
+    return false;
+}
+
+ResidualLineCheckOutcome PondPatrolSession::retract_residual_active_line_before_patrol(
+    std::string_view scene_cn) {
+    if (ctx.should_stop() || elapsed(ctx, deadline) ||
+        ctx.frames == nullptr || ctx.hud_probe == nullptr || ctx.mapper == nullptr) {
+        return ResidualLineCheckOutcome::Skipped;
+    }
+    if ((ctx.clock->now_s() - last_active_retract_fail_s) < 8.0) {
+        return ResidualLineCheckOutcome::Skipped;
+    }
+    auto cap = ctx.frames->capture();
+    if (!cap.ok() || cap.value.empty() || !frame_geometry_ok(ctx, cap.value.view(), geometry, safe)) {
+        return ResidualLineCheckOutcome::Skipped;
+    }
+    const ImageView fv = cap.value.view();
+    if (!is_non_popup_frame_for_line_retract(fv)) {
+        return ResidualLineCheckOutcome::Skipped;
+    }
+    bool has_bite = false;
+    if (!has_confirmed_active_fishing_line(fv, &has_bite)) {
+        return ResidualLineCheckOutcome::CleanIdle;
+    }
+    release_sprint_hold(TouchReleaseReason::Interact);
+    detail::emit_warn(
+        ctx, "鱼塘" + std::string(scene_cn) + "前检测到残留活跃鱼线（" +
+                 std::string(has_bite ? "咬钩信号" : "已抛竿待咬") + "），先执行自动收竿再恢复巡逻");
+    const RetractLineOutcome rc = retract_line_if_active_detailed(ctx, fv, 0.12);
+    if (rc == RetractLineOutcome::RetractedToIdle) {
+        reset_stall_heal();
+        clear_motion_anchor();
+        reliable_still = 0;
+        non_idle_hud_ticks = 0;
+        active_line_patrol_ticks = 0;
+        active_line_since_s = -1.0;
+        active_line_retract_fail_streak = 0;
+        popup_state.hidden_hud_miss_streak = 0;
+        return ResidualLineCheckOutcome::RetractedToIdle;
+    }
+    if (rc == RetractLineOutcome::AlreadyIdle) {
+        return ResidualLineCheckOutcome::CleanIdle;
+    }
+    if (rc == RetractLineOutcome::RetractFailed) {
+        last_active_retract_fail_s = ctx.clock->now_s();
+        detail::emit_warn(ctx, "鱼塘" + std::string(scene_cn) + "前置自动收竿失败，进入8s退避并交由主循环继续守护");
+        return ResidualLineCheckOutcome::RetractFailed;
+    }
+    return ResidualLineCheckOutcome::Skipped;
+}
 
 PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     if (!tuning.running_mode) {
@@ -277,6 +445,9 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
                     clear_motion_anchor();
                     return PondFlow::ContinueTick;
                 }
+                if (try_retract_stall_active_line(frame, observed_s, "停滞耗尽")) {
+                    return PondFlow::ContinueTick;
+                }
                 stall_watchdog.mark_exhausted_stop();
                 release_sprint_hold(TouchReleaseReason::Risk);
                 const int elapsed_ms = static_cast<int>(std::lround((observed_s - stall_episode_since) * 1000.0));
@@ -365,6 +536,107 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
     auto& frame_rod_equipped = ts.frame_rod_equipped;
     const double guard_now_s = ctx.clock->now_s();
     const bool jump_hud_grace = patrol_jump.in_hud_grace_window(guard_now_s);
+    // 活跃垂钓非空闲态优先拦截（置于 guard_pond_patrol_overlay 之前，不破坏其独立单测契约）：
+    // 无论 rod_seen_once 真假，一律仅对非弹窗的强正向活跃垂钓证据（咬钩或 is_positive_active_fishing_hud）放行抢跑，
+    // 绝不凭无钓竿弱顶角暖色抢跑未知弹窗/月卡/结算卡；连续收杆失败>=2次或处于失败退避期时交还遮挡守卫安全收敛。
+    if (!jump_hud_grace && ctx.hud_probe != nullptr &&
+        active_line_retract_fail_streak < 2 &&
+        (active_line_retract_fail_streak > 0 || (guard_now_s - last_active_retract_fail_s) >= 8.0)) {
+        const bool non_popup = is_non_popup_frame_for_line_retract(frame);
+        bool active_bite = false;
+        const bool confirmed_active_line =
+            non_popup && has_confirmed_active_fishing_line(frame, &active_bite);
+        if (confirmed_active_line) {
+            release_sprint_hold(TouchReleaseReason::Interact);
+            clear_motion_anchor();
+            reliable_still = 0;
+            need_stall_reseat = false;
+            need_stall_bypass_plan = false;
+            if (active_line_since_s < 0.0 || guard_now_s < active_line_since_s) {
+                active_line_since_s = guard_now_s;
+            }
+            ++active_line_patrol_ticks;
+            const double active_elapsed_s = std::max(0.0, guard_now_s - active_line_since_s);
+            const bool debounced =
+                active_bite || (active_line_patrol_ticks >= 3) || (active_elapsed_s >= 0.45);
+            if (!debounced) {
+                if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                    ctx.clock->sleep_s(0.15);
+                }
+                return PondFlow::ContinueTick;
+            }
+            auto fresh_cap = ctx.frames->capture();
+            if (ctx.should_stop()) {
+                return PondFlow::BreakLoop;
+            }
+            if (fresh_cap.ok() && !fresh_cap.value.empty() &&
+                frame_geometry_ok(ctx, fresh_cap.value.view(), geometry, safe)) {
+                const ImageView fresh_v = fresh_cap.value.view();
+                if (ctx.hud_probe->is_idle_hud(fresh_v, *ctx.mapper)) {
+                    active_line_patrol_ticks = 0;
+                    active_line_since_s = -1.0;
+                    active_line_retract_fail_streak = 0;
+                    non_idle_hud_ticks = 0;
+                    return PondFlow::ContinueTick;
+                }
+                if (is_non_popup_frame_for_line_retract(fresh_v)) {
+                    bool fresh_bite = false;
+                    if (has_confirmed_active_fishing_line(fresh_v, &fresh_bite)) {
+                        detail::emit_warn(
+                            ctx, "鱼塘巡航检测到明确活跃垂钓非空闲态（" +
+                                     std::string(fresh_bite ? "咬钩信号" : "已抛竿待咬") + "，持续 " +
+                                     std::to_string(static_cast<int>(std::lround(active_elapsed_s * 1000.0))) +
+                                     "ms/" + std::to_string(active_line_patrol_ticks) +
+                                     "拍），执行自动收竿恢复");
+                        const RetractLineOutcome rc =
+                            retract_line_if_active_detailed(ctx, fresh_v, 0.08);
+                        if (rc == RetractLineOutcome::RetractedToIdle ||
+                            rc == RetractLineOutcome::AlreadyIdle) {
+                            if (rc == RetractLineOutcome::RetractedToIdle) {
+                                reset_stall_heal();
+                            }
+                            clear_motion_anchor();
+                            reliable_still = 0;
+                            non_idle_hud_ticks = 0;
+                            active_line_patrol_ticks = 0;
+                            active_line_since_s = -1.0;
+                            active_line_retract_fail_streak = 0;
+                            popup_state.hidden_hud_miss_streak = 0;
+                            return PondFlow::ContinueTick;
+                        }
+                        if (rc == RetractLineOutcome::Aborted) {
+                            return ctx.should_stop() ? PondFlow::BreakLoop : PondFlow::ContinueTick;
+                        }
+                        ++active_line_retract_fail_streak;
+                        last_active_retract_fail_s = ctx.clock->now_s();
+                        active_line_patrol_ticks = 0;
+                        active_line_since_s = -1.0;
+                        detail::emit_warn(
+                            ctx, "鱼塘巡航活跃垂钓自动收竿未能恢复空闲HUD（连续失败 " +
+                                     std::to_string(active_line_retract_fail_streak) + "/2）");
+                        if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                            ctx.clock->sleep_s(0.15);
+                        }
+                        return PondFlow::ContinueTick;
+                    }
+                }
+                active_line_patrol_ticks = 0;
+                active_line_since_s = -1.0;
+            }
+        } else if (!non_popup || ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)) {
+            active_line_patrol_ticks = 0;
+            active_line_since_s = -1.0;
+            if (non_popup) {
+                active_line_retract_fail_streak = 0;
+            }
+        } else if (active_line_patrol_ticks > 0) {
+            // 单拍瞬抖漏检活跃特征时采用衰减而非瞬间清零，防止跨帧反复复位延误收竿。
+            --active_line_patrol_ticks;
+            if (active_line_patrol_ticks == 0) {
+                active_line_since_s = -1.0;
+            }
+        }
+    }
     const auto guard_outcome = detail::guard_pond_patrol_overlay(
         ctx, stick, frame, popup_state, /*allow_blurred_rod_hint=*/rod_seen_once, &frame_rod_equipped,
         &overlay_guard, &dialogue_service,
@@ -386,6 +658,8 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         reliable_still = 0;
         need_stall_reseat = false;
         need_stall_bypass_plan = false;
+        active_line_patrol_ticks = 0;
+        active_line_since_s = -1.0;
         route_lost_frames = 0;
         dead_end_ticks = 0;
         return PondFlow::ContinueTick;
@@ -419,7 +693,13 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
              (rod_seen_once && ctx.hud_probe != nullptr && !ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)));
         if (active_line_signal && (ui_blocked_frames == 2 || ui_blocked_frames == 6)) {
             detail::emit_warn(ctx, "鱼塘巡逻检测到活动鱼线/黄钩咬钩信号，执行自动收竿恢复");
-            (void)retract_if_line_still_active(ctx, frame, 0.08);
+            const RetractLineOutcome rc = retract_line_if_active_detailed(ctx, frame, 0.08);
+            if (rc == RetractLineOutcome::RetractedToIdle || rc == RetractLineOutcome::AlreadyIdle) {
+                reset_stall_heal();
+                clear_motion_anchor();
+                reliable_still = 0;
+                ui_blocked_frames = 0;
+            }
             ctx.clock->sleep_s(0.18);
             return PondFlow::ContinueTick;
         }
@@ -454,17 +734,38 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         reliable_still = 0;
         if (++non_idle_hud_ticks >= 5) {
             non_idle_hud_ticks = 0;
+            // 与前置活跃垂钓拦截共享 active_line_retract_fail_streak < 2 上限，避免熔断后每 5 拍无限重复收杆。
+            if (active_line_retract_fail_streak >= 2) {
+                detail::emit_warn(ctx, "鱼塘巡逻非空闲HUD连续自动收竿恢复失败已达上限，停止沿线移动");
+                fail("pond_ui_blocked", "主世界非空闲HUD连续自动收竿恢复失败，停止沿线移动");
+                return PondFlow::BreakLoop;
+            }
             // Run 34/85：单拍收竿动画最长约 1.80s；连续 5 拍（~0.9s+）仍非空闲再二次确认补收竿，
             // 避免零碰钩单拍收竿刚收尾时误点抛竿钮反甩 1.3s 空钩。
             auto fresh_cap = ctx.frames->capture();
             if (fresh_cap.ok() && !fresh_cap.value.empty() &&
                 ctx.hud_probe->is_idle_hud(fresh_cap.value.view(), *ctx.mapper)) {
+                active_line_retract_fail_streak = 0;
                 return PondFlow::ContinueTick;
             }
             const ImageView retract_view =
                 (fresh_cap.ok() && !fresh_cap.value.empty()) ? fresh_cap.value.view() : frame;
             detail::emit_warn(ctx, "鱼塘巡逻检测到非空闲HUD（疑似残留鱼线），执行自动收竿恢复");
-            (void)retract_if_line_still_active(ctx, retract_view, 0.12);
+            const RetractLineOutcome rc = retract_line_if_active_detailed(ctx, retract_view, 0.12);
+            if (rc == RetractLineOutcome::RetractedToIdle || rc == RetractLineOutcome::AlreadyIdle) {
+                if (rc == RetractLineOutcome::RetractedToIdle) {
+                    reset_stall_heal();
+                }
+                clear_motion_anchor();
+                reliable_still = 0;
+                active_line_retract_fail_streak = 0;
+            } else if (rc == RetractLineOutcome::RetractFailed) {
+                ++active_line_retract_fail_streak;
+                last_active_retract_fail_s = ctx.clock->now_s();
+                detail::emit_warn(
+                    ctx, "鱼塘巡逻非空闲HUD兜底收竿失败（连续失败 " +
+                             std::to_string(active_line_retract_fail_streak) + "/2）");
+            }
             return PondFlow::ContinueTick;
         }
         // Run 34：首拍非空闲 HUD 绝不穿透至下方 ensure_rod_equipped 长按切工具栏（弱帧下会把单次收竿放大成死循环）。

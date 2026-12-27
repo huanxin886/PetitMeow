@@ -13,6 +13,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                                                  double aim_t0,
                                                  double aim_budget_s) {
     recovery_walked_this_tick = false;
+    aim_recovery_verified_idle_this_tick = false;
     auto& confirmed_scene = ac.cc.confirmed_scene;
     auto& confirmed_route = ac.cc.confirmed_route;
     auto& confirmed_fish = ac.cc.confirmed_fish;
@@ -415,14 +416,31 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
         }
     }
 
-    // 5. 同屏换鱼未抛竿时，按最终取消原因执行一次移步脱困（轻挪/绕石埂/大步脱困）。
+    // 5. 同屏换鱼未抛竿时，先核验无残留活跃鱼线再按最终取消原因执行一次移步脱困（轻挪/绕石埂/大步脱困）。
     clamp_bob_fish_dist_720 =
         (aim.final_bobber.x > 0 && aim.final_fish.x > 0)
             ? (distance(aim.final_bobber, aim.final_fish) / std::max(0.25, ctx.mapper->scale()))
             : 1e9;
     far_unreach_clamp =
         aim.clamped && (cfg.route_material == "white_line" || clamp_bob_fish_dist_720 > 60.0);
-    if (!aim.cast_released &&
+    const bool will_step_escape =
+        !aim.cast_released && !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
+        deadline - ctx.clock->now_s() >= 1.5 &&
+        (((far_unreach_clamp || aim.status == AimCastStatus::Cancelled) &&
+          cfg.route_material == "white_line") ||
+         (!far_unreach_clamp && !aim.dashed_aborted &&
+          (aim.invalid_knob_early_abort || aim.status == AimCastStatus::CastRejected)));
+    bool step_escape_blocked_by_retract_fail = false;
+    if (will_step_escape) {
+        const auto check_rc = retract_residual_active_line_before_patrol("瞄准取消移步脱困");
+        if (check_rc == ResidualLineCheckOutcome::CleanIdle ||
+            check_rc == ResidualLineCheckOutcome::RetractedToIdle) {
+            aim_recovery_verified_idle_this_tick = true;
+        } else if (check_rc == ResidualLineCheckOutcome::RetractFailed) {
+            step_escape_blocked_by_retract_fail = true;
+        }
+    }
+    if (!step_escape_blocked_by_retract_fail && !aim.cast_released &&
         !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
         (far_unreach_clamp || aim.status == AimCastStatus::Cancelled) &&
         cfg.route_material == "white_line" &&
@@ -443,7 +461,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                             ? ("白线远距限幅取消，沿巡逻方向前推 " + step_desc + " 绕离阻挡/切换角度")
                             : ("白线瞄准超时/隔墙取消，沿巡逻方向前推 " + step_desc + " 绕离隔板并切换鱼位")));
     }
-    if (!aim.cast_released &&
+    if (!step_escape_blocked_by_retract_fail && !aim.cast_released &&
         !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
         !far_unreach_clamp && !aim.dashed_aborted &&
         (aim.invalid_knob_early_abort || aim.status == AimCastStatus::CastRejected) &&
@@ -506,6 +524,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                             ac.confirmed_fish_t = ctx.clock->now_s();
                             if (!rematched) ac.initial_locked_t = -1e9;
                             if (!frames.failed() && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 1.2) {
+                                aim_recovery_verified_idle_this_tick = false;
                                 double retry_budget_s = 0.0;
                                 aim = invoke_pond_aim_attempt(ac, 2.4, retry_budget_s, /*pass_player_feet=*/true);
                             }
@@ -514,7 +533,19 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 }
                 if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
                     (!stepped_to_shore_retry || aim.invalid_knob_early_abort)) {
-                    if (stick.step_move(heading, 0.78, 0.50, /*release_after=*/true)) {
+                    bool retry_retract_failed = false;
+                    if (stepped_to_shore_retry) {
+                        const auto rc2 = retract_residual_active_line_before_patrol("贴岸补瞄取消移步");
+                        if (rc2 == ResidualLineCheckOutcome::CleanIdle ||
+                            rc2 == ResidualLineCheckOutcome::RetractedToIdle) {
+                            aim_recovery_verified_idle_this_tick = true;
+                        } else if (rc2 == ResidualLineCheckOutcome::RetractFailed) {
+                            retry_retract_failed = true;
+                        }
+                    }
+                    if (!retry_retract_failed && !frames.failed() && !ctx.should_stop() &&
+                        (deadline - ctx.clock->now_s()) >= 1.5 &&
+                        stick.step_move(heading, 0.78, 0.50, /*release_after=*/true)) {
                         last_move_angle = heading;
                         recovery_walked_this_tick = true;
                     }
@@ -546,6 +577,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 if (!retry_rematched) {
                     ac.initial_locked_t = -1e9;
                 }
+                aim_recovery_verified_idle_this_tick = false;
                 double retry_budget_s = 0.0;
                 aim = invoke_pond_aim_attempt(ac, 3.2, retry_budget_s, /*pass_player_feet=*/false);
             }

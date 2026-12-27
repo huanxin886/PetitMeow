@@ -99,6 +99,7 @@ constexpr int kPondPostFishPitchPasses = 3;
 
 enum class StallHealStage { None, Reseated, Bypassing, Exhausted };
 enum class PondFlow { NextStep, ContinueTick, BreakLoop };
+enum class ResidualLineCheckOutcome { CleanIdle, RetractedToIdle, RetractFailed, Skipped };
 
 inline Point center(const FishShadow& fish) noexcept { return {fish.cx, fish.cy}; }
 bool mask_at(const ImageView& mask, Size frame, Point p);
@@ -325,6 +326,9 @@ struct PondPatrolSession {
     double last_frozen_net_ocr_s = -1e9;
 
     int ui_blocked_frames = 0, non_idle_hud_ticks = 0, route_lost_frames = 0, post_move_lost_recoveries = 0;
+    int active_line_patrol_ticks = 0, active_line_retract_fail_streak = 0, stall_retract_attempts_in_episode = 0;
+    double active_line_since_s = -1.0, last_stall_retract_s = -1e9, last_active_retract_fail_s = -1e9;
+    bool aim_recovery_verified_idle_this_tick = false;
     bool retried_line_loss_popup = false;
     int dead_end_ticks = 0, unchanged_moves = 0, low_texture_steps = 0, reliable_still = 0;
     double unchanged_moves_since_s = -1.0;
@@ -472,6 +476,10 @@ struct PondPatrolSession {
     void release_sprint_hold(TouchReleaseReason reason);
     void reset_guide_back_memory();
     void reset_stall_heal();
+    bool is_non_popup_frame_for_line_retract(const ImageView& frame) const;
+    bool has_confirmed_active_fishing_line(const ImageView& frame, bool* out_has_bite = nullptr) const;
+    bool try_retract_stall_active_line(const ImageView& frame, double now_s, std::string_view stage_cn);
+    ResidualLineCheckOutcome retract_residual_active_line_before_patrol(std::string_view scene_cn);
     void maybe_count_running_lap();
     void apply_camera_yaw_rotation(double yaw_deg);
     bool run_white_line_running_mode();

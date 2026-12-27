@@ -10,6 +10,7 @@
 
 #include "petit/coastal_ai.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/line_route.hpp"
 #include "petit/perception/onnx/fish_fusion.hpp"
@@ -2699,8 +2700,8 @@ PETIT_TEST(PondDiagonalShoreBrickRoadDoesNotTriggerWaterAheadStop) {
         const int max_wy = (img.height() - shift_y) / kCell + 2;
         for (int wy = min_wy; wy <= max_wy; ++wy) {
             for (int wx = -2; wx <= img.width() / kCell + 2; ++wx) {
-                std::uint32_t h = static_cast<std::uint32_t>(wx * 73856093) ^
-                                  static_cast<std::uint32_t>(wy * 19349663) ^ 0x9E3779B9u;
+                std::uint32_t h = (static_cast<std::uint32_t>(wx) * 73856093u) ^
+                                  (static_cast<std::uint32_t>(wy) * 19349663u) ^ 0x9E3779B9u;
                 h ^= h >> 16;
                 h *= 0x85EBCA6Bu;
                 h ^= h >> 13;
@@ -2847,4 +2848,778 @@ PETIT_TEST(PondTuningConfigJsonAndClamp) {
     EXPECT_NEAR(nested.tuning.wl_min_fish_cy_720, 240.0, 1e-6);
     EXPECT_NEAR(nested.tuning.wl_fast_bite_timeout_s, 9.5, 1e-6);
     EXPECT_EQ(nested.tuning.post_move_lost_recoveries, 15);
+}
+
+namespace {
+
+// 复用 hud_icon_tiny 标定样本（32x32 RGB hex）以零外部文件依赖精准合成槽位外观。
+constexpr const char* kPondTestRodCastNormalHex =
+    "1f82811e82811d80821d7c811c7b811d73781f696e1f676e1f676e1e676f1f68711f69731f6a731f6a741f6a741f69741f69731f69731f69731f69741f68731f68731f68731e66711b6b77197382197482187382187282187281187180187180"
+    "1e7f801e7f801d7f801c7b7f1e6e731f686d1f696e1f6a701f6a711f69711f69721f69721f69731f69731f69731f69731f68731f69721f68721f68721f68721f67711f67721f67721e66711b687418728118718118718118718019717f197180"
+    "1d7c7f1d7c7f1d7d7f1f6f7220696d206b70206b70206a711f69711f68711f68711f68721f68721f68721f68721f68721f68721f67721f67711f67711f67711f67711f67711f67711f66711e656f1a697518718018718018717f18707f18707e"
+    "1d7a7e1c7a7e1e7174206a6d206b6f206a701f6a701f69701f68701f68701f67701f68701f67701f67701f67701f67711f67711e67701f67701f67701f67701e67701f66701e66701e66701e65701d636e1a6a7718707f186f7e186f7d186f7d"
+    "1c787c1c757920686c216b6e206b6e206a6e1f696f1f686f1f68701f67701f67701f67701f67701f67701f67701f67701f67701e67701f67701e66701e66701e66701e656f1e65701e646f1e646e1e636f1c616d186c7b176e7d176e7c176e7c"
+    "1c757b1e6a6e20696c206a6e206a6e1f686e1f686e20686f20676f1f676f497f815687871f666f1f666f1e666f1e666f1f67701e66701e666f1e666f1e656f1e656e1e646e1e646f1e636e1d636d1d636e1d616c1a636f196f7d196e7c176d7b"
+    "1c71771f6569206a6d20696d20686d1f676d20676d1f676e20676e317074aebfb484a49c1e656d1e656e1e656e1e656e1e656e1e656e1e656e20656d29686f26676e1e646d21656f1d636d1d636c1d636c1d626c1c5e68186876176d7b176c7a"
+    "1d6c701f656920696d20696d20676c20676c20676d20676d286a6f9dada42e6b701f646c1e656c1e646d1e646d1e646d21656e58868785a29e85a29c7b9e9a7fa19c8ca59e2d6b721d636d1d626c1d626c1d626c1c5e681b616d176c7a176c79"
+    "1e676b1f656920676c21686c21676c20676c20666c20666c3e7678769a961f646c1e646c1e646c1e646c2a686f6f95928aa39c52818321646c28686e43787b7097935e87873c74791d626c1d616c1d616b1d616b1c5e691b5d68176977176b78"
+    "1f64671f656820666a20676b20676b20676c20666b20656b21656b7f9e9a8fa9a27397947c9c9597aca391a7a144797c1f636c2e6b708ba59fdad8cb7a98933c72771d616b1d616b1d606b1d606b1d606a1d606a1c5e681b5c66186471166a77"
+    "1f636520666820666a20656920666a20656a1f656a1f64691e636a1e636929676d407679326d7221636a1e626b22646c809f9aa1b1aeaabbb23d74771d626b1d616a1d616a1d606a1d606a1d606a1d60691d60691c5e671c5b6519616c166a76"
+    "1f62642064672065692064681f64681f64681f64681e63681e62691e62681d62681d62691d61691d6269366f72bdc5b9dedecf5e87871f626a22646b1e616a1e61691d60691d60691d60681d5f691d5f681d5f681c5e671c5b641a5e68166975"
+    "1f61631f63662064681f63671f63671f63681e63681e63681e62681e61681d61681d61681d61683f7376bcc6baa5b3ab4f7e7f1d60681d60681d606825646b1d60681c5f681c5f681d5f681c5f681c5f671c5f671c5e661b5b631a5d66166874"
+    "1e60621f61651f63661f63661f62661e61661e62671e62671e61681d61671d60671d60672f696eccd2c4ebe8d8648b8a1d60681d60681c5f681d5f6823636a1c5f671c5f671d5f671c5f671c5e661c5e661c5e661c5e661b5962195d67166773"
+    "1e60621e60631f62651f61651f62651e61661e61661e61661e60661d5f661d5f661f60668ea29be0dfcd9eb0a61e5f671d5f671d5f671c5f671c5f671d60671c5f661c5f661c5f661c5e661c5e651c5e661c5e651b5c641b5961185e68166772"
+    "1e61631e5f611f61651e60641e60651d60641d60651e60651d5f651d5f651d5f65638a8ab7c1b8839d9729656a1d5f661d5f661c5f661d5f661c5f661c5e661c5e661c5e661c5e651c5e651c5d651c5d651c5d651b5b631b586017616b166671"
+    "1d63651e5e601e60631e60641e5f641e5f641d5f641d5f641d5f641d5f65246266d2d7c9ebe7d77195911c5e641c5e651c5e651c5e651c5e651c5e651c5d651c5d651c5d651c5d651c5d641c5c641c5c641c5c641b5a611a586116646e166570"
+    "1b67681d5d601d5e601e60631e60641d5f641d5f641d5f641d5f641d5e645e8886ebe7d7e2dece2964691c5d641c5d641c5d641c5d641c5d641c5d641c5d641c5d641c5c641b5c641c5c641c5b641c5b631c5b631a5860195b6415646f15646f"
+    "1a6a6c1e5d5f1d5d5e1d5d601e60631e5f631d5f631d5e631d5d631d5d64a0b3a8ebe7d7a4b5ac1d5d641c5c631c5d641c5d641c5d631c5c641c5c641c5c641c5b641c5c641c5b631c5b631b5b631c5b631b5a611a575e17606915646e15646e"
+    "196c6f1c5f621d5d5e1d5c5e1d5d601d5f621d5e621d5d621c5c621c5c62b3c0b3eae7d75f86841c5c621c5b621c5c631c5c631c5b621b5b631c5b631c5b631c5b631c5b631c5b621b5a611b5b621c5b621b575f195a6215636d15636d15636d"
+    "186a6d1866681e5e601d5f601c5b5d1d5f611d5e611d5c611c5c611c5b612e65694d78781c5b611c5b611c5b611c5b621c5b621b5b611c5c621e5c631c5b621c5b621b5b611b59601a575d1b5a601a585e1a575e15616915636c15626b15626c"
+    "18696c18686b1b62641e5e601c5b5d1d5e5f1c5d601c5c601c5b611c5b611c5b601b5b601c5b611c5b611c5b611b5b611b5b611c5b611c5b611f5c621c5b611b5a611b5a611b5a601b585f1a575d1a565c175c6415626b15626b15616b15616b"
+    "18686a18676a1766691b5b5e1c5a5c1c5b5d1c5c5f1c5b601c5b601c5a601c5a601c5b601c5b601c5a601b5a601b5a601b5a601b5a601b5a601b5a601b5a601b5a601b59601b585e1a565c1a565b19585f15616a15616b15616a15616a15606a"
+    "17666a1766691766691763661b5a5d1c585b1c5a5d1c5b5f1c5a5f1c5a5f1b5a5f1c5a601b595f1b5a5f1b595f1b59601c5a601b595f1b5a601b59601b59601b59601b585e1a555b1a565b19575d155f6815606a15616a156069156069156069"
+    "176668176568176568166468176367195c5e1b575a1c585c1b595e1b595e1b595e1b595e1b595e1b595e1b595e1b595f1b595f1b585f1b585f1b585f1b585f1b575d1a555b1a545a19585e155f68156069156069156069155f68155f68155f68"
+    "176667176467166467166467166468166367175e621a575b1b565b1b575d1b585c1b575d1b585e1b585d1b585d1b575d1b585e1b575d1b585e1b575d1a555c1a545a1a545a18585e155f67155f68155f68145f67145f68145e67145e67145f66"
+    "176666176466166366166367166367166267166266166167175b6119575c1a555a1b565b1b565b1b575c1b565c1b565c1b575b1b565b1a555a1a54591a545919565c165b62145f67155f67145f67145f67145f67145e67145e66145e66145e66"
+    "176465166365166365166266166266166266196367176167156066155f66155e64165b6018585d19575c19555a19555919555919565a18575c175960155d64145f67145f66145f66145e66145e66145e66145e66145e66145e65145d65145d65"
+    "166265166264166165166165166165166065166065166065155f65155f64155f65155e65155f65145f65145e65145e66155f66145e66145e66145e65145e66145e66145e66145e66145e65145e65145e65145d65145d65145d65145d65145d65"
+    "166163166163166164166064156064155f64155f64155f65155e65155e64155e64155e65145e64155e65145e64155e65145e64145e65145e65145e65145e65145e65145d64145e65145d65145d64145d65145d65145d64145d64145c64145d64"
+    "156063156063156063166063155f63155e63155e63155e63155e63145d63155d63155e64155e64145d64145e63145d65155e64175f65155e64145d64145d64145d64145d64145d64145d64145d64145d63145c63145c63145c63145c63145c63"
+    "155f62155f63155f63155f63155e63155e63155d63155d63145d63145d63145d63145d63145d63145d63145d63145d63145d63145d63155d63145d63145d64145d63145d63145d63145c63145c63145c63145c63145c63145c63145c63145c63";
+
+constexpr const char* kPondTestShovelBtnHex =
+    "bdc3acbfc4adc0c5adbfc4adbdc3abadb29d9ca08d999e8a999d8a9a9e8b9ba08c9da28e9da28e9ea28f9ea38f9fa3909ea38f9fa3909fa3909fa3909fa3909ea3909ea28f9ba08da6ab96b6bca5b7bca5b7bca5b6bca5b6bca4b5bba4b4baa3"
+    "bec4acc1c5aec2c6b0c0c5aea9ac999da08d9da28e9fa3909fa4909fa3909da28f9da28e9da28e9da28e9ea28f9ea28f9ea28f9ea28f9da28f9da28f9da18e9da18e9da28f9ea28f9ca08da3a893b6bba4b6bba4b5bba4b5bba4b4baa3b3b9a2"
+    "bfc4acc0c5aebfc4aea9ad999fa390a1a592a0a591a0a490a0a4919fa3909fa3909fa38f9ea28f9ea38f9ea38f9fa3909ea38f9ea28f9da28f9ca18e9ba08d9ca08e9ca18d9da18e9da18e9b9f8ca5aa95b5bba4b5baa4b5baa3b4b9a3b3b9a2"
+    "bec3abbec4adadb19da1a492a3a794a2a693a1a592a1a592a0a492a1a592a0a491a0a491a0a491a0a491a0a491a0a3909fa3909ea28f9ea28f9da18e9ca08d9ba08d9b9f8c9ba08d9ca08d9ca08d999d8ba9ae99b5baa3b5baa3b4b9a3b4b9a2"
+    "bcc1aab6baa49fa290a2a693a1a592a1a592a0a492a2a593a1a592a1a592a1a491a1a592a1a492a1a592a0a491a0a3919fa3909fa2909ea18f9da18e9ca08d9b9f8c9b9f8c9b9f8c9b9f8c9b9f8c9b9f8c999c8ab2b7a1b6bba4b5baa4b4b9a3"
+    "b9bea7a2a6929fa390a1a492a0a3919fa3909fa390a0a491a1a491a1a492a1a491a1a492a0a491a1a492a0a391a0a3919fa3909fa18fc9c6b4d4cfbfb0af9c9b9f8c9b9f8c9b9f8c9b9f8c9b9e8c9b9f8c989c8aa0a390b6baa5b6baa5b5b9a3"
+    "b0b59f999d8a9fa390a0a3909fa3909fa3909ea28f9ea28f9fa391a0a391a0a391a0a391a0a391a0a3909fa3909fa3909fa390b0ae9ad9d5c2b3b19ee4dac8b0ad9b9b9f8c9b9f8c9a9e8c9a9e8b9a9e8c9a9d8b959987adb19db5b9a4b4b9a3"
+    "a5aa95999d8b9da18f9ea28f9ea28f9fa3909ea28f9ea28f9fa2909fa3909fa3909fa3909fa3909fa3909fa2909fa2909fa290acab98dedac7b3b19ce1dac7aead9a9b9f8d9b9f8c9b9f8c9b9e8c9b9e8c9b9f8c9599879fa290b3b7a2b3b7a2"
+    "9ba08d999d8a9ba08d9b9f8d9b9f8d9b9f8d9b9f8d9ca08d9ca08d9da18e9da18e9ea18f9ea18f9ea18f9ea18f9ea18f9ea08faead9bebe5d2d7d4c1c0b7a59a9e8b9b9f8c9b9f8c9b9e8c9b9e8c9a9d8c9a9d8c959887949887aeb39eb2b6a1"
+    "959988979c8a999e8b9a9e8c9a9f8b9a9e8b9a9e8b9a9e8b9a9e8c9a9e8c9b9f8c9c9f8d9ca08e9ca08e9ca08e9c9f8d9e9f8eddd9c7e5e0cd9d9f8c999d8b999c8a989c8b999d8b999c8a989c8a989c8a989b8a949887929585a5a995b0b59f"
+    "929784969a88979b89979c8a989c8a989d8a999d8a999d8a999d8a999d8b9a9e8c9b9e8c9b9f8c9b9f8c9b9f8c9b9f8ccdc8b6ebe6d3c1beab9a9d8c989c8a989c8a979b89979b89979b89979b89979b89979b899498869195839da28eadb39d"
+    "8f9582939985959b87969b88969b88979b88979b89979c89989c8a999d8a999d8b9a9d8c9a9d8cb7b5a2d0cab7bebca9ded9c6cecab7a6a693989c8a979b89979b89969b88959a88959a88959a88969b88969a889498868e9382969b88aab19a"
+    "8d9381919784939985939985939986949a87959b87979b88979b89989c89989c8a989c8a9e9f8de6e2ceebe7d3ebe7d3ece7d4b2b09e989c8a989b8a969b88959a889499879499869398869398859499869399869297858d9281939885a7af97"
+    "8d92808f9582929884939885939884939986949986959a87969b88979b88979b88979b88cfcab8ece7d3ebe7d3ebe7d3ebe7d3e6e1cea9a896979b88969b889599879398859297849297849197849297849297849196838c917f939985a6ad95"
+    "8c927f8d9380919784919784929884939884939885939986949987b1ad9bb7b4a1a8a895ece7d4ebe7d3ebe7d3ebe7d3ebe7d3eae7d3b2b29f969a889499879499869398859197849096839096839197849297849095828a907e969c88a4ac94"
+    "8c93808a917d909682919784929884939884939884939884939885aaa996aeaa96b6b4a1ebe6d3ebe7d3ebe7d3ebe7d3dddac5d8d4c09699869398869298859297859297849197849096839096829097839197838e948289907d9ca28ca4ab94"
+    "8f9682888e7b8d937f8f9682919783929784929784929784959986c0bda9cfccbaa6a693ebe5d2ebe7d3ebe7d3dcd7c4e1dfc7a2a28ea1a28f9197839096829096829095828f95828f94818f94818f94818f94818b917e8a907da1a992a3aa93"
+    "949b86878d7a898f7c8e94808f95829096828f9682909682c4c2adebe7d3cccbb8929582dcd6c4ebe6d2d8d1c0cabfadbab7a4989987ded9c79296838e94808e94808d937f8c937f8c937f8c927f8c927f8c937f888d7b909682a2a992a1a991"
+    "9aa28b868c79878c7a898f7c8d93808d94808e94808e9480c3bea8ece7d4ebe7d3d3cebbbebba7cfcbb8cac4b1bcb7a4c0beabe4decbe3decb9195828d93808b927e8b917d8a907d8a907c898f7c898f7c888e7c858a78989f8a9fa78f9fa790"
+    "9ea68f8a907d868b79868c79888e7b8b927e8b927e8b927e8d927fb3b29fd9d2beeae7d3eae7d4ebe7d3ebe6d3ece7d4e3ddcbc7c3b09a9c898c92808b917e8a907d888f7c888e7c868c7a878d7a878d7a82897789907d9ba48d9ba48d9ca48d"
+    "9ca58d959d87878e7b878e7b848a77888f7c898f7c89907c89907d8a8f7c8a8f7c929582a1a28fa4a592a4a4919c9d8b8d927e8c927f8b917e8a907e8a907c888f7c878e7b858c79818774858b78828876818875959d8798a18a99a18a99a18a"
+    "9aa38b9aa28b8e9580868d79828876868c79878e7b878e7b878e7b888f7b888e7c888f7c89907d8a907d8b917e8b917f8b917e8b907e8a8f7d898f7c888f7c878e7b878d7a858c798389778087747f86738b947e979f88969f88969f88969f88"
+    "98a18998a18a969f87838a76808774828876868c79878c79868c79868d7a868d7a878d7a878e7b888e7b888e7c898f7c898f7c898f7c888f7c888e7c878d7b868c7a858c798288767e86737e8572848b78959e87959e87949e87949d86949e86"
+    "969f8896a088969f88919a848188757f8673838977858c79858c79858b78858c79858b79858b79858c79868c7a868d7a878e7b878d7b878d7b868c7a858c79848b788189767e86737e8572808875919b85949e87939d86939d85929c85929c85"
+    "949e86949e86949e86949e87929b85858d787e8673828976858b79848b78838b78838b78838b78838b78848b78848b78858b79858b79848b78838b78838a788188767d84727c8471818a75919a83929c85929c84929c84919c84919b83909b83"
+    "939d84929d84939d84929d85929d85949d868b947f818875818875838a78828a77818976818975818976818976828976828a77828a778289778188757e85727c83707b8370838b76919b83919b83909a83909a839099828f9a828f99818f9982"
+    "959875919b82929c83919b83929c83929c84939d85939c858b937e838a777e86737e86737e86737f87737e86737e87737e86737d85727c84717b836f7a836f7f88738a937d919b83919b83909a828f99828f99828e99818e98818e98808d9880"
+    "94936b929470909980909a82909b82909b83919b83919c84929c85929c848f998289927c838c777f88737d85717b84707c84707d8571808974858e788b957e8f9a828f9a828f9a828f99828f99828e99818d98808d97808d97808c977f8b967f"
+    "92906892906991926e8f98808e99818f99818f9982909a82909a82909a83909a83909a838f99828f99828f99818e99818e99818e99818e98818d98818d98808d98808d98808d97808d98808d98808d97808c977f8b967f8b967f8b967e8b957e"
+    "8f8c63918f679190699093708d987f8d98808d98808e98818e98818e99818e99818e99818e98808e98808d97808d98808c977f8c977f8c977f8c977f8b967f8b967e8b967e8b967f8b967f8b967f8b967f8b967f8b967f8a957e8a957e8a957d"
+    "8e8c638f8d648f8e67908f688d94788b967f8c977f8c977f8c977f8d97808d977f8c96808c977f8c977f8b967e8b967e8b967e8b957e8a957d89957d89947d89947d89947c89947d89947d89947d89947c89947d89947d89947d88947c89947c"
+    "9190688e8b638f8e66908f678f906b8a957c8a957e8b967e8b967e8b967e8b967f8b967f8b957e8b957e8a957d8a957d8a947d89947d89947c89947b88937b88937b87937b87937b87927b87927b88937b87937b87937b87937b88937b87937b";
+
+constexpr const char* kPondTestWheelRodBadgeHex =
+    "1d879a1c86991d869a1d86981c86991d869a1d86991c86991d85982b8b9a39929f4398a24599a24699a24598a14598a24598a14598a14599a13c939e2d8b9a1e85971c83971c82971c83971c83971c84961c83961c83961c83961c83961c8296"
+    "1d86991d87991d869a1d86991c85971c859926899b348f9e4297a1479aa367a9ab8ebdb6abcbbdc7d9c5c8dac5c8dac5c8dac5bad3c295c0b769aaab4698a24196a02c8a9a2989992085961c83961c83961c83961c82961c82961b82961c8296"
+    "1d86991d86991c86991d869a20879937909d3e95a1499aa386b9b3dae3caf4f0d1f4f0d1f3efd0f0eccdede9cbede9cbede9cbeeeaccf1edcff3efd1d6e1c96eacab4497a04397a03e949e2788971b82951b82951b82961c82961c82961c8296"
+    "1d86991d86991d869a26899a4196a14699a280b6b2dee5cbf4f0d1f4f0d1f4f0d1eeeacce9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8ece8cbedecce89bab34597a04597a040949e2284971b82961b82961c82961b81951b8195"
+    "1d86991d8699288a994397a04699a1a6c9bcf4f0d1f4f0d1f3efd0f0ecceebe7c9e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8efebcdacccbd4697a04496a03d929e1f83961c82961c82951c82941b8193"
+    "1d8698288a994498a052a0a5c2d7c3f2eecfece8cbeae6c9e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8ece8cbc2d6c34e9ba344969f3a909b1e82941c81941c81941b81941d8698"
+    "3e959f509ea4d9e2caefebcde9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e8e4c7d9d5b9ddd9bce9e5c8e9e5c8e9e5c8ebe7caaeccbd45969e45959e3189981b80941b80941c81942c8c9a"
+    "4498a1b2cfbfefebcde9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e2dec1aca894736654726c56e6e2c5e9e5c8e9e5c8e9e5c8efebce70acab44959e45959e1f82941b7f931b80943e959f"
+    "63a7aaf3efd0e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e7e3c6d7d3b7b6b3a2acab9fa8a7a68d8b86d0cbafe9e5c8e9e5c8e9e5c8ece8cbdce3c949979f46969f2d89981b80941b80934499a0"
+    "acccbdedeacce9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8d9d4b8ada78c8d876d837d6b938869988d6addccb2d4c392c7b383d3d0b3e9e5c8e9e5c8e9e5c8f3efd0aacabc44949e398e9a1b7f921b80934698a0"
+    "e1e6cbe9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e1dcbfd7d2b6c7c1a5b1ad93776c5b756a5b877c588d7a4df3e0a1f7e2a2f6db99eecc86ac9b70e4e0c3e9e5c8e9e5c8f0eccdf2efd05ea2a542939c1c7f911b7f925ea5a7"
+    "f2eecfe9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e6e2c57e734f9b9072baab8fa39f9187837cc4ac79bd9d65998961f4d893f2d694efd499e4c388b99b6acac5a9e9e5c8e9e5c8eeeaccf4f0d19fc3b843939d2684941a7e917db4af"
+    "f1edcfe9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8ccc7aa947c50bd9861b1998797948aab976ccda56b9c6c43a48f6bddbf8eddc390d8bd8dd2b283b29166cbc5a9e9e5c8e9e5c8ebe7caf4f0d1d4dfc843939d2c86951a7e92a1c6b9"
+    "f1edcfe9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8b4ae92795e3a684b2c6847299e8656c5a56a6b5334bdb397b8a88ca86850b26d4eb36d4fa85e449a7b5fe5e1c4e9e5c8e9e5c8eae6c9f4f0d1f3efd14e99a13288971b7e92b8d1c0"
+    "f2eecfe9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8ada28787603e8f6b417359338b77506d4a2a7f7151e9e5c8e8e4c7aca0828e674d9d4b3a9b876ee3dfc2e9e5c8e9e5c8e9e5c8e9e5c8f3efd1f4f0d169a6a73489961b7e91b8d1c0"
+    "f2eecfe9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e3dfc2aca58a7060418561358f76585b432ac0b99de9e5c8e9e5c8e9e5c8d6d2b5765b3fc8c3a6e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8f2eed0f4f0d16ea9a93288951a7d90adccbd"
+    "f3efd0e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8cfcbafa897697c583453341da3987ee8e4c7e9e5c8e9e5c8e9e5c8dbd6ba7d583abab599e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8f1edcff4f0d160a1a33187941a7d908fbdb3"
+    "f4f0d1eae6c9e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8dad7bac1b38cd4b073a87648a4967ce9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e6e1c5b3a589d8d3b7e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8f3efd1edeccf44929b2983921a7c9071aeaa"
+    "f3efd0ede9cbe9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e6e2c5beb798e5c38bba814c9f8768e8e4c7e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8eae6c9f4f0d1c4d6c241909b227f901a7c8e"
+    "509ca0f3efd1f2eed0e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8bcb89cddc090c58e5896704edcd8bce9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8ece8caf3efd08bb7b03e8f991b7b8e1a7c8f"
+    "45969dd6e1c8f4f0d1f1eccee9e5c8e9e5c8e9e5c8d0ccb0caba8fd8ab72976c44c9c3a8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8f0ecceebebce4c969d378a971a7b8e1a7b8d"
+    "46969ca1c5b8f4f0d1f4f0d1f1edcfe9e5c8d6d2b6c1b58ee3bf85aa7b4abbb294e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8ebe7caf4f0d195bdb342919a2983921b7c8e1a7c8e"
+    "42939a5da1a3efeccde9e5c8f1edcfebe7caafa57ce2c98abd8550a78e6de8e4c7e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8efebcdf3efd0e9e5c8f2eed0d1ddc644919a3d8d991c7c8e1a7b8d1a7b8d"
+    "328b9446969c9fc3b5e9e5c8eeeacceee9cca49977b77f56946947d9d3b7e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8ece8caede9cbf2eecff1efd066a3a543919a2a82911a7c8d1a7b8c1a7b8d"
+    "1e819142939b4b979dcddac3f3efd0f1edcfe3dfc2bcb497cbc5a8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8f0eccef4f0d1f4f0d1aac8ba4591993c8c961b7b8c1a7b8d1a7b8c1a7a8d"
+    "1c7f8f318a9445959b559ca0c7d8c3f4f0d1eeeacce9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8f0eccef4f0d1f4f0d1c8d8c34f979c3c8c961e7c8d1a7b8d1a7b8d1a7a8d1c7b8d"
+    "1b7f8e1c7f8e3c8e9742929945949ab4cebdf4f0d1efebcde9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8eeeaccf4f0d1f4f0d1b5cebd46929a408e971d7b8c1a7b8d1a7a8d1a7a8d1c7b8c1e7c8d"
+    "1b7f8f1b7f8f1f808f3d8f9844939a44939a8bb8b0e4e7ccf2eed0ece8cae9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8e9e5c8ebe7caf1edcff4f0d1f0eed094bcb3449098438f97247f8e1a7b8c1a7b8c1a7a8b1a7a8b1a7a8b19798a"
+    "1b7f8f1b7f8f1b7f8e207f8d3a8e9642919842909849959b8db9b1d8e1c9f1edcfefebcdede8cbece8cbede8cbeeeaccf0eccdf2eed0f4f0d1f4f0d1d5dfc770a8a74391983f8d97227e8c1a7b8b1a7b8b1a7a8b1a7a8b1a7a8b1a7a8c1a798b"
+    "1b7f8e1b7e8d1b7e8d1a7d8c1b7d8c23818e29838f368a943e8f9742919860a2a280b2aca2c4b7b5cebdc4d6c2c7d7c2c1d4c1acc9ba8cb8b062a1a2459199408e962d838f1c7b8a1a7b8b1b7b8b1a7a8b1a7a8b1a7a8b1a7a8b1a798b19798b"
+    "1b7e8d1b7e8d1b7e8d1a7d8b1a7d8c1a7d8b1b7c8c1a7c8d1b7d8c2882903689933d8e95419098429198439199439199429098429097408f96398a932c838f1c7b8a1a7b8a1a7b8a1a7a8b1a7a891a798a1a798b1a798a1a798a1a79891a7989"
+    "1b7e8d1b7d8d1b7d8d1a7d8c1b7d8d1b7d8c1b7d8a1b7d8c1a7c8c1a7c8c1a7c8d1b7b8b1d7c8c24808e27818f27818e26808e227e8c1c7b8b1b7b8b1a7a8b1a7b8b1a7a8a1a7a8a1a7a8b1a7a8a1a79891a79891a79891c7a8a1b79891a7889";
+
+constexpr const char* kPondTestUiCloseBtnHex =
+    "e4e7cee6e7cfe6e8cfb0ca9a9abf84c9d6b3afc8999abe849abf85cdd9b7e7e9d1e6e8d1e6e7d0e5e6cee5e6cfd1deba76c05667bb3589c94587bf478bc14ec3d999a3cc8372bd4963b93664ba3669bc376ebf3771c23770c23770c13770c138"
+    "dfe3c9abc69779ae615aa3414c9d3166a64f549e3c46992c47992cacc597e7e7cfe9e9d2e8e9d1e7e8d1e6e7d0cadab17cbe5671bb3f71bb3c64af3865b1397dbb5965b83968bb3873c13a74c33971c13872c23878c53974c33870c1386fc138"
+    "90b1824d93404a95394b99354c9c334c9c324a9b3047962d47952d4c953190b678b6ca9fe9e9d2e9e9d2e8e8d1e7e8d1e5e6ceafd09662ae3963b03a6bb83b6bbb3b68b93a6ebe3a86cb3d7ec73b70c13875c4377cc83a7ec83b74c33a71c13b"
+    "7fa577458942468e3e49963a509d3752a035519e344a952f48922d47932d49942d76a85ddce0c6e9e9d2e9e9d2e9e9d2e7e8d1d8e0c261ac3a63b03980c33c7ec43c6cbb3c6ebc3a85cb3d82ca3c7cc83b7cc73b75c13c72bd3b8cc75794c555"
+    "d5dcbf81a47841853f458e3b4691384a95374c9935479331458f2e468f2d46902c46902cb9c9a3e8e8d1e8e9d2e8e8d1e9e9d2a5c78c60ab3b64af3986c53d8ac93e6bba3b78c13c7bc53e78c13d71b93b6cb73d7db859bad0a0c2d39dafca65"
+    "e0e3c9aabb9c4275433c61353c57313a482e383c2c36332b352f2a36332a383d2b3a4a2b556446b3b69fe1e4cbe4e6cddce2c57cb55f5fab3d60ad3a7dc03d87c73f74be3d71ba3c81bc5584bc5ea3c885ccd9b6cfdab9dae0c5c1d297a0c34d"
+    "9b9b8a68645a38312d352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352f2a666358b3b39f95bf7a5fab3e5fab3e61ad3f73ba3f7fc23e70b93c83a240ced3a7e0e3c6dce1c7dbe1c6dbe0c6d1dbba90be5892bf47"
+    "352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a362f2b464f3753853a63ac416bb04476b73e98a73fbd7b44b86d53d4c9b0dde1c6dbe0c6dae0c5dbe0c5cfdaae7ebc4668b83b"
+    "352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a35312b5f8a3e99a843c68e46d27246cb6846cb8e74dfe2c8dde2c8dde1c6dbe1c6dce1c6afce8277bd3d71bf43"
+    "352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352f2a352f2a3d3e2da1833cd96d46c96443c1664adbc8acdee2c8dce1c7dce1c6dae0c5cedab78cc1577ebd3e74bd43"
+    "352e2a423b358d8776827b6c403934352e2a352e2a352e2a362f2b3d3631746d6097917e716a5d39322d352e2a352e2a352e2a352e2a352e2a7f4737cf6342c16042bc7863dad6bddde2c7dbe0c5dbe1c6dbe0c5cad8b27bbc4875b63d6aad42"
+    "514a43e8e3c4fffad8fffad8eae4c677706337302b352e2a676055dcd7bafffad8fffad8fffad88e8776352e2a352e2a352e2a352e2a352e2a382f2bb85b3ebc5d42c2947fdee2c8dde1c7dce1c6dce1c5dae0c192c37580bf459fce54a7d35e"
+    "a39d89fffad8fffad8fffad8fffad8fdf8d7bcb79f847e6efbf6d4fffad8fffad8fffad8fffad8ddd8ba352e2a352e2a352e2a352e2a352e2a352e2a744333b96249c8aa92dee2c8dce0c5dce1c6bbd4a377c15571be4099cb4eb1d95eb4d767"
+    "a9a38dfffad8fffad8fffad8fffad8fffad8fffad8fef9d7fffad8fffad8fffad8fffad8fffad8e0dbbd352e2a352e2a352e2a352e2a352e2a352e2a3c302bb57b66e7e6c8dee2c7dde1c6d3ddbe92c57664b9337ec43f87ca4587c54db0d08c"
+    "534c44f3edcdfffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad897917e352e2a352e2a352e2a352e2a352e2a362f2b362f2b887c71cdc9b7dfe3cadee2c8dde2c7c7d8af77bb546bbb386ab636549b35b8c295"
+    "352e2a888272fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8eee9c9474039352e2a352e2a352e2a352e2a352e2a362f2b362f2b858175d5d3c0e3e5cde2e4cce1e4cacad8af83bf5676be3c68b237929f55c1ad75"
+    "352e2a352e2acdc7adfffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8756f61352e2a352e2a352e2a352e2a352e2a352e2a362f2b362f2b7c786be5e6cee5e6cfe5e6cee5e6cdc3d6a47abe4375be3a8eb253e5a37cdfae70"
+    "352e2a352e2aada792fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8eee9ca504941352e2a352e2a352e2a352e2a352e2a352e2a362f2b362f2b787468e3e5cde4e5cde4e6cddde2c6a0c88275bf4071bd38c1b26ff09a69f2b681"
+    "352e2a7d7769fbf6d5fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8ded8bc48413a352e2a352e2a352e2a352e2a352e2a352e2a352e2a817d71e4e5cde3e4cce4e4cdd2dcbb69b54671bd3a77bb3fcfa263ef905aec905f"
+    "5f594ffbf6d4fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8a39d89362f2b352e2a352e2a352e2a352e2a352e2a352e2a989686e4e6cde4e5cde6e6cca5c68175ba416dbe368ab950eb9c73ed8953e88251"
+    "a7a18cfffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fffad8fef9d7e1dcbe362f2b352e2a352e2a352e2a352e2a352e2a352e2ac2c2ade4e5cde3e5cde7e6cb97bb657abb3d73ba3b91b358ea9973ea814fe3794a"
+    "aca691fffad8fffad8fffad8fffad8fffad8eee9c9c7c2a8fffad8fffad8fffad8fffad8fef9d7e7e2c3352e2a352e2a352e2a352e2a352e2a352e2a554f47e4e6cde4e5cde4e5cde6e6cb8ebc6479b6407ab240a0a55de79570e67e4ddc7348"
+    "70695dfdf8d6fffad8fffad8fef9d7bfb9a049433b3c3530aca691fbf6d4fef9d7fef9d7fffad8b0aa94352e2a352e2a352e2a352e2a352e2a352e2a989586e5e7cfe5e6cee4e5cebac59492af4d86b53d79b93884ac4dde906bde7349cb6542"
+    "352e2a5f584ea29c889c96835c554c37302c352e2a352e2a352e2a544d45938d7baaa48f8e8877403933352e2a352e2a352e2a352e2a352e2a352e2a615b52dedcc5e2e2cae2e1cae4e3c9b0ba789cad42cacb69e9e594a7bd5ab68544d96944"
+    "c15d40352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a362f2a362f2a40362fa38361ab8966a88766a48465a48f64a3a34caea63dd3c76beee3979fa649b38856d36141"
+    "bc593f352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a362e2a362e2a7f6143ac8153a67d52a37b519f785199784f9a864ba99c3cb1a337ada33a888d2eb08564cd5a42"
+    "ba583d352f2b352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a372f2b70563bb48550b2834fad814fa87d4fa3794f9d754e98724c9b7b489c7c4797833a8779318e733f"
+    "b96e49c063453b312b352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a352e2a47392e916e43bc8a4fba884eb7864eb4844eb0814eac7d4ea5794d9f764c99724b966f4a95704b93704a"
+    "988446b79b53c79555e58c3ea8682b664529372f2a352e2a362e2a362e2a352e2a352e2a352e2a352e2a352e2a352e2a50382b8c5432c28749c18d50c08c4fbd8a4ebc894dba884db7844db2814dac7c4ba6784aa2774a9d73499d764ac0b058"
+    "d4ce60dcdc64d8d863f38f3bf58827f48623e67d23ca7024b96824ac6124a25a249d55249d50259f5024a45022b65623cc622acd713bc7904dc08c50bf8b4fbd894dbc894cbb884cba874bb7854cb3804aad7d49a97a49a47749a37749a9844d"
+    "a6844da1814d9c7f4deb883bf38326f38422f18022f07e21ef7c21ec7920e8731fe36b20dc6420d5601ecf5c20ce6026ce6937c3844ebe8a50bd894fbc894fbb884dbb884db9864bbb874cbc884cb8864bb3824baf7e4aa97a49a77949a57749"
+    "a075499b7249966f49d29241f28125f38122ef7d21ef7c21ed7820ea751fe36c1fdb6720d4601fcf5b1ed05f22ce632bc4663db98f65b68856b78650b8864fb8874fba884eb9864dba874cbc884cba874cb8864cb3814aaf7e4aaa7a49a87949";
+
+void paste_pond_test_hud_hex_to_slot(Image& img,
+                                     const CoordMapper& mapper,
+                                     HudIconSlot slot,
+                                     const char* hex) {
+    auto nib = [](char c) -> std::uint8_t {
+        if (c >= '0' && c <= '9') return static_cast<std::uint8_t>(c - '0');
+        if (c >= 'a' && c <= 'f') return static_cast<std::uint8_t>(c - 'a' + 10);
+        if (c >= 'A' && c <= 'F') return static_cast<std::uint8_t>(c - 'A' + 10);
+        return 0;
+    };
+    const Rect dst = HudIconTinyClassifier::slot_roi(img.view(), mapper, slot);
+    for (int y = 0; y < dst.h; ++y) {
+        const int sy = (y * 32) / dst.h;
+        std::uint8_t* row = img.row(dst.y + y);
+        for (int x = 0; x < dst.w; ++x) {
+            const int sx = (x * 32) / dst.w;
+            const std::size_t off = static_cast<std::size_t>((sy * 32 + sx) * 6);
+            const std::uint8_t r = static_cast<std::uint8_t>((nib(hex[off + 0]) << 4) | nib(hex[off + 1]));
+            const std::uint8_t g = static_cast<std::uint8_t>((nib(hex[off + 2]) << 4) | nib(hex[off + 3]));
+            const std::uint8_t b = static_cast<std::uint8_t>((nib(hex[off + 4]) << 4) | nib(hex[off + 5]));
+            std::uint8_t* d = row + (dst.x + x) * 3;
+            d[0] = b;
+            d[1] = g;
+            d[2] = r;
+        }
+    }
+}
+
+void clear_pond_test_sprint_jump_bg(Image& img, const CoordMapper& mapper) {
+    const Rect sprint_roi = HudIconTinyClassifier::slot_roi(img.view(), mapper, HudIconSlot::SprintButton);
+    const Rect jump_roi = HudIconTinyClassifier::slot_roi(img.view(), mapper, HudIconSlot::JumpButton);
+    img.fill_rect_bgr(sprint_roi, 198, 216, 190);
+    img.fill_rect_bgr(jump_roi, 198, 216, 190);
+}
+
+void draw_pond_test_cream_tool_wheel(Image& img, const CoordMapper& mapper) {
+    const Point wheel = mapper.point("tool_wheel");
+    for (int dy = -36; dy <= 36; ++dy) {
+        for (int dx = -36; dx <= 36; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > 34 * 34) continue;
+            const int px = wheel.x + dx;
+            const int py = wheel.y + dy;
+            if (px < 0 || py < 0 || px >= img.width() || py >= img.height()) continue;
+            std::uint8_t* p = img.row(py) + px * 3;
+            if (d2 <= 12 * 12) {
+                p[0] = 60;
+                p[1] = 70;
+                p[2] = 90;
+            } else {
+                p[0] = 220;
+                p[1] = 235;
+                p[2] = 240;
+            }
+        }
+    }
+}
+
+void draw_pond_test_stakes_on_tool_wheel(Image& img, const CoordMapper& mapper) {
+    const Rect wheel_roi = HudIconTinyClassifier::slot_roi(img.view(), mapper, HudIconSlot::ToolWheel);
+    img.fill_rect_bgr(Rect{wheel_roi.x, wheel_roi.y, wheel_roi.w, wheel_roi.h / 2}, 185, 210, 218);
+    img.fill_rect_bgr(Rect{wheel_roi.x + 12, wheel_roi.y + 8, 12, wheel_roi.h - 12}, 52, 82, 128);
+    img.fill_rect_bgr(Rect{wheel_roi.x + 42, wheel_roi.y + 8, 12, wheel_roi.h - 12}, 48, 78, 124);
+    img.fill_rect_bgr(Rect{wheel_roi.x + 72, wheel_roi.y + 8, 12, wheel_roi.h - 12}, 54, 84, 130);
+}
+
+TemplateHudProbe make_pond_test_probe_with_self_rod_tpl(const Image& src, const CoordMapper& mapper) {
+    const Rect rod_roi = mapper.roi("rod_action").clamped(src.width(), src.height());
+    const int tpl_w = std::min(56, std::max(16, rod_roi.w - 16));
+    const int tpl_h = std::min(56, std::max(16, rod_roi.h - 16));
+    const int tpl_x = rod_roi.x + (rod_roi.w - tpl_w) / 2;
+    const int tpl_y = rod_roi.y + (rod_roi.h - tpl_h) / 2;
+    Image rod_tpl(tpl_w, tpl_h, 3);
+    for (int y = 0; y < tpl_h; ++y) {
+        std::copy_n(src.row(tpl_y + y) + tpl_x * 3, tpl_w * 3, rod_tpl.row(y));
+    }
+    TemplateHudProbe p;
+    p.set_rod_action_template(rod_tpl);
+    return p;
+}
+
+Image make_pond_test_patrol_scene(const CoordMapper& mapper,
+                                  int scroll_step,
+                                  bool active_fishing_line,
+                                  int ripple_phase,
+                                  bool occlude_top_corners,
+                                  bool use_stakes_on_wheel,
+                                  bool use_wheel_rod_badge_on_idle = false) {
+    const Point feet = route_feet(mapper);
+    Image img(1280, 720, 3);
+    img.fill_bgr(55, 168, 72);
+    const int shift_y = scroll_step * 18;
+    constexpr int kCell = 20;
+    const int min_wy = (-shift_y) / kCell - 2;
+    const int max_wy = (img.height() - shift_y) / kCell + 2;
+    for (int wy = min_wy; wy <= max_wy; ++wy) {
+        for (int wx = -2; wx <= img.width() / kCell + 2; ++wx) {
+            // 使用无符号乘法防止 32 位有符号整数溢出 UB。
+            std::uint32_t h = (static_cast<std::uint32_t>(wx) * 73856093u) ^
+                              (static_cast<std::uint32_t>(wy) * 19349663u) ^ 0x9E3779B9u;
+            h ^= h >> 16;
+            h *= 0x85EBCA6Bu;
+            h ^= h >> 13;
+            const int x = wx * kCell;
+            const int y = wy * kCell + shift_y;
+            const int delta = static_cast<int>(h & 0x3Fu) - 32;
+            const std::uint8_t b = static_cast<std::uint8_t>(std::clamp(42 + delta / 2, 14, 72));
+            const std::uint8_t g = static_cast<std::uint8_t>(std::clamp(158 + delta * 2, 86, 230));
+            const std::uint8_t r = static_cast<std::uint8_t>(std::clamp(56 + delta / 2, 20, 92));
+            const Rect tile = Rect{x, y, 12, 12}.clamped(img.width(), img.height());
+            if (!tile.empty()) img.fill_rect_bgr(tile, b, g, r);
+        }
+    }
+    // 左侧池塘水域 + 微小波纹（保证静止时 frame_changed=true 但 VO 无位移）+ 脚下垂直白线。
+    img.fill_rect_bgr({180, 100, 360, 420}, 192, 164, 92);
+    if ((ripple_phase % 2) == 1) {
+        img.fill_rect_bgr({250, 220, 80, 12}, 212, 188, 118);
+    }
+    img.fill_rect_bgr({feet.x - 36, 0, 72, 720}, 43, 85, 132);
+    img.fill_rect_bgr({feet.x - 4, 0, 8, 720}, 235, 235, 235);
+    if (occlude_top_corners) {
+        // 模拟左上 30 FPS 与右上状态悬浮胶囊遮挡顶角暖色双图标。
+        img.fill_rect_bgr(Rect{20, 14, 110, 48}, 42, 44, 46);
+        img.fill_rect_bgr(Rect{1150, 14, 115, 48}, 42, 44, 46);
+    } else {
+        // 主世界顶角双暖色图标
+        img.fill_rect_bgr(Rect{48, 24, 30, 40}, 80, 180, 220);
+        img.fill_rect_bgr(Rect{1192, 28, 44, 38}, 60, 150, 210);
+    }
+    clear_pond_test_sprint_jump_bg(img, mapper);
+    paste_pond_test_hud_hex_to_slot(img, mapper, HudIconSlot::CastButton, kPondTestRodCastNormalHex);
+    if (!active_fishing_line) {
+        if (use_wheel_rod_badge_on_idle) {
+            paste_pond_test_hud_hex_to_slot(img, mapper, HudIconSlot::ToolWheel, kPondTestWheelRodBadgeHex);
+        } else {
+            draw_pond_test_cream_tool_wheel(img, mapper);
+        }
+    } else if (use_stakes_on_wheel) {
+        draw_pond_test_stakes_on_tool_wheel(img, mapper);
+    }
+    return img;
+}
+
+} // namespace
+
+// 回归：复杂岸线木桩/石台背景 + 顶角悬浮遮挡下的已抛竿待咬态，
+// 即使 tool_wheel 槽位被杂类（如 ShovelBtn 或木桩色块）污染且顶角双图标不可见、rod_match_score 高匹配，
+// 仍必须判定 is_positive_active_fishing_hud=true、is_active_fishing_hud_signature=true、is_idle_hud=false、is_rod_equipped=false；
+// 同时排斥右上关闭 X 弹窗（即使 rod_match_score 满分也不得判空闲/持竿），且弱顶角暖色无钓竿帧不得误判为强正向活跃垂钓。
+PETIT_TEST(PondActiveCastWaitingComplexBgAndCornerOccludedHudProbe) {
+    CoordMapper mapper(1280, 720);
+    Image cast_waiting(1280, 720, 3);
+    // 浅绿背景确保 SprintButton / JumpButton 识别为 BgEmpty，且顶角无暖色双图标（模拟 30 FPS 与悬浮胶囊遮挡）。
+    cast_waiting.fill_bgr(198, 216, 190);
+    paste_pond_test_hud_hex_to_slot(cast_waiting, mapper, HudIconSlot::CastButton, kPondTestRodCastNormalHex);
+
+    // 子用例 A：ToolWheel 处被木桩纹理误判为 ShovelBtn（无米白圆环），即使 rod_match_score 满分仍判强正向活跃抛竿待咬！
+    Image with_shovel_noise = cast_waiting.clone();
+    paste_pond_test_hud_hex_to_slot(with_shovel_noise, mapper, HudIconSlot::ToolWheel, kPondTestShovelBtnHex);
+    TemplateHudProbe probe_shovel = make_pond_test_probe_with_self_rod_tpl(with_shovel_noise, mapper);
+    EXPECT_TRUE(probe_shovel.rod_match_score(with_shovel_noise.view(), mapper) >= 0.85);
+    EXPECT_FALSE(TemplateHudProbe::has_tool_wheel_cream_badge(with_shovel_noise.view(), mapper));
+    EXPECT_TRUE(TemplateHudProbe::is_positive_active_fishing_hud(with_shovel_noise.view(), mapper));
+    EXPECT_TRUE(TemplateHudProbe::is_active_fishing_hud_signature(with_shovel_noise.view(), mapper));
+    EXPECT_FALSE(probe_shovel.is_idle_hud(with_shovel_noise.view(), mapper));
+    EXPECT_FALSE(probe_shovel.is_rod_equipped(with_shovel_noise.view(), mapper));
+
+    // 子用例 B：ToolWheel 处叠加浅色石台 + 三根棕木桩边界（压低 wheel.BgEmpty 置信度），同样命中强正向活跃抛竿待咬！
+    Image with_stakes = cast_waiting.clone();
+    draw_pond_test_stakes_on_tool_wheel(with_stakes, mapper);
+    TemplateHudProbe probe_stakes = make_pond_test_probe_with_self_rod_tpl(with_stakes, mapper);
+    EXPECT_TRUE(probe_stakes.rod_match_score(with_stakes.view(), mapper) >= 0.85);
+    EXPECT_FALSE(TemplateHudProbe::has_tool_wheel_cream_badge(with_stakes.view(), mapper));
+    EXPECT_TRUE(TemplateHudProbe::is_positive_active_fishing_hud(with_stakes.view(), mapper));
+    EXPECT_TRUE(TemplateHudProbe::is_active_fishing_hud_signature(with_stakes.view(), mapper));
+    EXPECT_FALSE(probe_stakes.is_idle_hud(with_stakes.view(), mapper));
+    EXPECT_FALSE(probe_stakes.is_rod_equipped(with_stakes.view(), mapper));
+
+    // 子用例 C：右上角出现 UiCloseBtn（模拟子界面弹窗），不仅不得误判为活跃抛竿态，
+    // 即使挂载满分 rod_match_score 模板也不得跳过负门坠落误判空闲/持竿！
+    Image with_close_popup = with_stakes.clone();
+    paste_pond_test_hud_hex_to_slot(with_close_popup, mapper, HudIconSlot::TopBackpack, kPondTestUiCloseBtnHex);
+    TemplateHudProbe probe_close = make_pond_test_probe_with_self_rod_tpl(with_close_popup, mapper);
+    EXPECT_TRUE(probe_close.rod_match_score(with_close_popup.view(), mapper) >= 0.85);
+    EXPECT_FALSE(TemplateHudProbe::is_positive_active_fishing_hud(with_close_popup.view(), mapper));
+    EXPECT_FALSE(TemplateHudProbe::is_active_fishing_hud_signature(with_close_popup.view(), mapper));
+    EXPECT_FALSE(probe_close.is_idle_hud(with_close_popup.view(), mapper));
+    EXPECT_FALSE(probe_close.is_rod_equipped(with_close_popup.view(), mapper));
+
+    // 子用例 D：恢复真实右侧米白工具轮圆钮（含深色图标内核），立刻解除活跃垂钓并判定空闲！
+    Image idle_restored = cast_waiting.clone();
+    draw_pond_test_cream_tool_wheel(idle_restored, mapper);
+    TemplateHudProbe probe_idle = make_pond_test_probe_with_self_rod_tpl(idle_restored, mapper);
+    EXPECT_TRUE(probe_idle.rod_match_score(idle_restored.view(), mapper) >= 0.85);
+    EXPECT_TRUE(TemplateHudProbe::has_tool_wheel_cream_badge(idle_restored.view(), mapper));
+    EXPECT_FALSE(TemplateHudProbe::is_positive_active_fishing_hud(idle_restored.view(), mapper));
+    EXPECT_FALSE(TemplateHudProbe::is_active_fishing_hud_signature(idle_restored.view(), mapper));
+    EXPECT_TRUE(probe_idle.is_idle_hud(idle_restored.view(), mapper));
+    EXPECT_TRUE(probe_idle.is_rod_equipped(idle_restored.view(), mapper));
+
+    // 子用例 E：仅顶角有暖色像素且无工具轮/无钓竿按钮的弱特征帧，
+    // is_active_fishing_hud_signature 保留合成兼容兜底，但 is_positive_active_fishing_hud 必须坚决返回 false！
+    Image weak_corner_only(1280, 720, 3);
+    weak_corner_only.fill_bgr(198, 216, 190);
+    weak_corner_only.fill_rect_bgr(Rect{48, 24, 30, 40}, 80, 180, 220);
+    weak_corner_only.fill_rect_bgr(Rect{1192, 28, 44, 38}, 60, 150, 210);
+    EXPECT_FALSE(TemplateHudProbe::is_positive_active_fishing_hud(weak_corner_only.view(), mapper));
+    EXPECT_TRUE(TemplateHudProbe::is_active_fishing_hud_signature(weak_corner_only.view(), mapper));
+}
+
+// 核心 Shift-Left 端到端回归：直接挂载真实 TemplateHudProbe（无 PondHud mock）且带满分 rod_match_score 模板，
+// 在顶角被遮挡 + ToolWheel 压在石台木桩上的实拍同构已抛竿态下，验证从 HUD 探测 -> 活跃垂钓自动收杆 -> 恢复沿线巡逻全链路闭环。
+PETIT_TEST(PondPatrolRealTemplateHudProbeComplexBgAutoRetracts) {
+    PondFixture f;
+    std::vector<std::string> logs;
+    f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    const Point cast_pt = f.mapper.point("cast_button");
+    // 先校验真实 TemplateHudProbe 在空闲/活跃抛竿双态上的真实真值（加载活跃帧自模板施加 rod_match_score==1.0 压力）。
+    const Image sample_idle = make_pond_test_patrol_scene(
+        f.mapper, 0, /*active_fishing_line=*/false, 0,
+        /*occlude_top_corners=*/true, /*use_stakes_on_wheel=*/true,
+        /*use_wheel_rod_badge_on_idle=*/true);
+    const Image sample_active = make_pond_test_patrol_scene(
+        f.mapper, 0, /*active_fishing_line=*/true, 1,
+        /*occlude_top_corners=*/true, /*use_stakes_on_wheel=*/true,
+        /*use_wheel_rod_badge_on_idle=*/true);
+    TemplateHudProbe real_probe = make_pond_test_probe_with_self_rod_tpl(sample_active, f.mapper);
+    EXPECT_TRUE(real_probe.rod_match_score(sample_active.view(), f.mapper) >= 0.85);
+    EXPECT_TRUE(real_probe.is_idle_hud(sample_idle.view(), f.mapper));
+    EXPECT_TRUE(real_probe.is_rod_equipped(sample_idle.view(), f.mapper));
+    EXPECT_TRUE(TemplateHudProbe::is_positive_active_fishing_hud(sample_active.view(), f.mapper));
+    EXPECT_FALSE(real_probe.is_idle_hud(sample_active.view(), f.mapper));
+    EXPECT_FALSE(real_probe.is_rod_equipped(sample_active.view(), f.mapper));
+
+    // 将真实 TemplateHudProbe 接入主巡逻会话，零 mock。
+    f.ctx.hud_probe = &real_probe;
+
+    bool active_line_injected = false;
+    bool retracted_by_cast_tap = false;
+    int scroll_step = 0;
+    int frame_seq = 0;
+
+    auto check_cast_retract_tap = [&]() {
+        if (!active_line_injected || retracted_by_cast_tap) return;
+        for (const auto& ev : f.backend.events) {
+            if ((ev.kind == 'D' || ev.kind == 'C') &&
+                std::hypot(static_cast<double>(ev.x - cast_pt.x),
+                           static_cast<double>(ev.y - cast_pt.y)) <= 16.0) {
+                retracted_by_cast_tap = true;
+                break;
+            }
+        }
+    };
+
+    f.frames.hook = [&](int) -> Result<Image> {
+        ++frame_seq;
+        check_cast_retract_tap();
+        if (frame_seq == 4 && !retracted_by_cast_tap) {
+            active_line_injected = true;
+        }
+        const bool active_now = active_line_injected && !retracted_by_cast_tap;
+        if (!active_now) {
+            ++scroll_step;
+        }
+        if ((retracted_by_cast_tap && scroll_step >= 8) || frame_seq >= 60) {
+            f.clock.time += 1200.0;
+        }
+        return Result<Image>::success(make_pond_test_patrol_scene(
+            f.mapper, scroll_step, active_now, frame_seq,
+            /*occlude_top_corners=*/true, /*use_stakes_on_wheel=*/true,
+            /*use_wheel_rod_badge_on_idle=*/true));
+    };
+
+    const auto res = run_pond_fishing(
+        f.ctx,
+        PondFishingConfig::from_json(
+            R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false,"route_material":"white_line"})"));
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.error_code, "");
+    EXPECT_TRUE(retracted_by_cast_tap);
+    bool saw_patrol_active_retract_log = false;
+    for (const auto& pt : f.backend.click_points) {
+        EXPECT_TRUE(std::hypot(static_cast<double>(pt.x - 80), static_cast<double>(pt.y - 360)) > 15.0);
+    }
+    for (const auto& line : logs) {
+        if (line.find("鱼塘巡航检测到明确活跃垂钓非空闲态") != std::string::npos) {
+            saw_patrol_active_retract_log = true;
+        }
+        EXPECT_TRUE(line.find("pond_movement_stalled") == std::string::npos);
+        EXPECT_TRUE(line.find("pond_overlay_blocked") == std::string::npos);
+    }
+    EXPECT_TRUE(saw_patrol_active_retract_log);
+}
+
+// 回归：鱼塘沿线巡逻途中进入强正向活跃垂钓非空闲态（已抛竿导致推摇杆无位移）时，
+// 优先在 guard_pond_patrol_overlay 之前自动收杆恢复移动，严禁误报 pond_overlay_blocked 或 pond_movement_stalled。
+PETIT_TEST(PondPatrolActiveFishingLineAutoRetractsInsteadOfOverlayBlockedOrMovementStalled) {
+    PondFixture f;
+    std::vector<std::string> logs;
+    f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    const Point cast_pt = f.mapper.point("cast_button");
+
+    bool active_line_injected = false;
+    bool retracted_by_cast_tap = false;
+    int scroll_step = 0;
+    int frame_seq = 0;
+
+    auto check_cast_retract_tap = [&]() {
+        if (!active_line_injected || retracted_by_cast_tap) return;
+        for (const auto& ev : f.backend.events) {
+            if ((ev.kind == 'D' || ev.kind == 'C') &&
+                std::hypot(static_cast<double>(ev.x - cast_pt.x),
+                           static_cast<double>(ev.y - cast_pt.y)) <= 16.0) {
+                retracted_by_cast_tap = true;
+                break;
+            }
+        }
+    };
+
+    f.hud.idle_fn = [&]() {
+        check_cast_retract_tap();
+        return !active_line_injected || retracted_by_cast_tap;
+    };
+    f.hud.rod_fn = [&]() {
+        check_cast_retract_tap();
+        return !active_line_injected || retracted_by_cast_tap;
+    };
+
+    f.frames.hook = [&](int) -> Result<Image> {
+        ++frame_seq;
+        check_cast_retract_tap();
+        if (frame_seq == 4 && !retracted_by_cast_tap) {
+            active_line_injected = true;
+        }
+        const bool active_now = active_line_injected && !retracted_by_cast_tap;
+        if (!active_now) {
+            ++scroll_step;
+        }
+        if ((retracted_by_cast_tap && scroll_step >= 10) || frame_seq >= 80) {
+            f.clock.time += 1200.0;
+        }
+        return Result<Image>::success(make_pond_test_patrol_scene(
+            f.mapper, scroll_step, active_now, frame_seq,
+            /*occlude_top_corners=*/false, /*use_stakes_on_wheel=*/true));
+    };
+
+    const auto res = run_pond_fishing(
+        f.ctx,
+        PondFishingConfig::from_json(
+            R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false,"route_material":"white_line"})"));
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.error_code, "");
+    EXPECT_TRUE(retracted_by_cast_tap);
+    // 确认走通了 guard_pond_patrol_overlay 前置活跃垂钓自动收杆分支，未走左空白暗幕点击 (80, 360) 或停滞重按。
+    bool saw_patrol_active_retract_log = false;
+    for (const auto& pt : f.backend.click_points) {
+        EXPECT_TRUE(std::hypot(static_cast<double>(pt.x - 80), static_cast<double>(pt.y - 360)) > 15.0);
+    }
+    for (const auto& line : logs) {
+        if (line.find("鱼塘巡航检测到明确活跃垂钓非空闲态") != std::string::npos) {
+            saw_patrol_active_retract_log = true;
+        }
+        EXPECT_TRUE(line.find("pond_movement_stalled") == std::string::npos);
+        EXPECT_TRUE(line.find("pond_overlay_blocked") == std::string::npos);
+    }
+    EXPECT_TRUE(saw_patrol_active_retract_log);
+}
+
+// 回归：当沿线巡航因前序停滞推进到 Exhausted 即将报 pond_movement_stalled 时，
+// 若检测到强正向活跃垂钓态，停滞前置自动收杆必须拦截强停报错、收杆并重置停滞状态恢复巡逻。
+PETIT_TEST(PondStallPrecheckAutoRetractsActiveLineBeforeReseatAndStallError) {
+    PondFixture f;
+    std::vector<std::string> logs;
+    bool bypass_started = false;
+    f.ctx.log = [&](std::string_view m) {
+        logs.emplace_back(m);
+        if (m.find("向无水侧正交绕障微步脱困") != std::string::npos ||
+            m.find("正交绕障侧仍受阻") != std::string::npos) {
+            bypass_started = true;
+        }
+    };
+
+    const Point cast_pt = f.mapper.point("cast_button");
+
+    bool retracted = false;
+    bool inject_non_idle_on_exhausted = false;
+    int bypass_frames = 0;
+    int frame_seq = 0;
+    int scroll_step = 0;
+
+    auto poll_retract = [&]() {
+        if (retracted) return;
+        for (const auto& ev : f.backend.events) {
+            if ((ev.kind == 'D' || ev.kind == 'C') &&
+                std::hypot(static_cast<double>(ev.x - cast_pt.x),
+                           static_cast<double>(ev.y - cast_pt.y)) <= 16.0) {
+                retracted = true;
+                break;
+            }
+        }
+    };
+
+    f.hud.idle_fn = [&]() {
+        poll_retract();
+        if (retracted) return true;
+        return !inject_non_idle_on_exhausted;
+    };
+    f.hud.rod_fn = [&]() {
+        poll_retract();
+        if (retracted) return true;
+        return !inject_non_idle_on_exhausted;
+    };
+
+    f.frames.hook = [&](int) -> Result<Image> {
+        ++frame_seq;
+        poll_retract();
+        if (bypass_started && !retracted) {
+            ++bypass_frames;
+            // 待绕障步即将耗尽、即将坠入 Exhausted 时切入强正向活跃垂钓态，验证 Exhausted 前置收杆自愈。
+            if (bypass_frames >= 5) {
+                inject_non_idle_on_exhausted = true;
+            }
+        }
+        const bool stuck_now = (frame_seq >= 3) && !retracted;
+        if (!stuck_now) {
+            ++scroll_step;
+        } else {
+            f.clock.time += 0.35;
+        }
+        if ((retracted && scroll_step >= 5) || frame_seq >= 45) {
+            f.clock.time += 1200.0;
+        }
+        return Result<Image>::success(make_pond_test_patrol_scene(
+            f.mapper, scroll_step, inject_non_idle_on_exhausted && !retracted, frame_seq,
+            /*occlude_top_corners=*/false, /*use_stakes_on_wheel=*/true));
+    };
+
+    const auto res = run_pond_fishing(
+        f.ctx,
+        PondFishingConfig::from_json(
+            R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false,"route_material":"white_line"})"));
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.error_code, "");
+    EXPECT_TRUE(retracted);
+    bool saw_stall_precheck_retract = false;
+    for (const auto& line : logs) {
+        if (line.find("停滞耗尽前检测到强正向活跃垂钓态") != std::string::npos ||
+            line.find("停滞前置自动收竿已恢复空闲HUD") != std::string::npos) {
+            saw_stall_precheck_retract = true;
+        }
+        EXPECT_TRUE(line.find("pond_movement_stalled") == std::string::npos);
+    }
+    EXPECT_TRUE(saw_stall_precheck_retract);
+}
+
+// 回归（Item 6b）：中心米白引导弹窗或暗幕奖励弹窗覆盖画面时，即使右下角残留 RodCastNormal 外观，
+// 前置活跃垂钓拦截也必须拒绝对弹窗误点抛竿/收杆按钮，完整交由 guard_pond_patrol_overlay 处理。
+PETIT_TEST(PondPatrolDimmedOverlayAndCenterModalNeverMisretractedBeforeOverlayGuard) {
+    auto run_popup_case = [](bool use_dimmed_reward) {
+        PondFixture f;
+        std::vector<std::string> logs;
+        f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+        const Point cast_pt = f.mapper.point("cast_button");
+        int frame_seq = 0;
+
+        f.hud.idle_fn = [&]() { return frame_seq <= 2; };
+        f.hud.rod_fn = [&]() { return frame_seq <= 2; };
+        f.frames.hook = [&](int) -> Result<Image> {
+            ++frame_seq;
+            const bool show_popup = frame_seq >= 3;
+            Image img = make_pond_test_patrol_scene(
+                f.mapper, show_popup ? 2 : frame_seq, show_popup, frame_seq,
+                /*occlude_top_corners=*/true, /*use_stakes_on_wheel=*/true);
+            if (show_popup) {
+                if (!use_dimmed_reward) {
+                    // 中心米白引导弹窗（命中 detail::has_center_guide_modal_cue）
+                    const Rect modal = f.mapper.roi("blocking_modal").clamped(img.width(), img.height());
+                    img.fill_rect_bgr(modal, 210, 232, 240);
+                } else {
+                    // 暗幕奖励覆盖层：左上/右上暗角 + 底部提示条高对比白字条纹（命中 detect_dimmed_reward_overlay_cue_fast）
+                    img.fill_rect_bgr(Rect{0, 0, 140, 140}, 30, 35, 40);
+                    img.fill_rect_bgr(Rect{1140, 0, 140, 140}, 30, 35, 40);
+                    const Rect prompt =
+                        f.mapper.bottom_anchored_roi("blocking_prompt", 0).clamped(img.width(), img.height());
+                    img.fill_rect_bgr(prompt, 32, 34, 38);
+                    const int band_y = prompt.y + prompt.h / 2 - 4;
+                    for (int x = prompt.x + 24; x + 8 < prompt.x + prompt.w - 24; x += 14) {
+                        img.fill_rect_bgr(Rect{x, band_y, 6, 10}, 248, 250, 252);
+                    }
+                }
+            }
+            if (frame_seq >= 24) {
+                f.clock.time += 1200.0;
+            }
+            return Result<Image>::success(std::move(img));
+        };
+
+        const auto res = run_pond_fishing(
+            f.ctx,
+            PondFishingConfig::from_json(
+                R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false,"route_material":"white_line"})"));
+        (void)res;
+        int cast_taps = 0;
+        for (const auto& ev : f.backend.events) {
+            if ((ev.kind == 'D' || ev.kind == 'C') &&
+                std::hypot(static_cast<double>(ev.x - cast_pt.x),
+                           static_cast<double>(ev.y - cast_pt.y)) <= 18.0) {
+                ++cast_taps;
+            }
+        }
+        EXPECT_EQ(cast_taps, 0);
+        for (const auto& line : logs) {
+            EXPECT_TRUE(line.find("鱼塘巡航检测到明确活跃垂钓非空闲态") == std::string::npos);
+        }
+    };
+
+    run_popup_case(/*use_dimmed_reward=*/false);
+    run_popup_case(/*use_dimmed_reward=*/true);
+}
+
+// 回归（Item 6c）：
+// 1) 巡航前置自动收杆连续 2 次失败后，必须停止重试并交还 guard_pond_patrol_overlay 安全收敛（不死循环）；
+// 2) 停滞推进至 Exhausted 时若前置收杆失败（RetractFailed），不得重置停滞或跳过 Exhausted，必须可靠终结为 pond_movement_stalled。
+PETIT_TEST(PondPatrolRetractFailStreakFallsBackAndExhaustedRetractFailConvergesStalled) {
+    // 子场景 1：前置收杆连续失败 2 次 -> 熔断交还遮挡守卫收敛为 pond_overlay_blocked（或 pond_ui_blocked）。
+    {
+        PondFixture f;
+        std::vector<std::string> logs;
+        f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+        const Point cast_pt = f.mapper.point("cast_button");
+        int frame_seq = 0;
+
+        f.hud.idle_fn = [&]() { return frame_seq <= 2; };
+        f.hud.rod_fn = [&]() { return frame_seq <= 2; };
+        f.frames.hook = [&](int) -> Result<Image> {
+            ++frame_seq;
+            const bool active_now = frame_seq >= 3;
+            if (frame_seq >= 450) {
+                f.clock.time += 1200.0;
+            }
+            return Result<Image>::success(make_pond_test_patrol_scene(
+                f.mapper, active_now ? 2 : frame_seq, active_now, frame_seq,
+                /*occlude_top_corners=*/true, /*use_stakes_on_wheel=*/true));
+        };
+
+        const auto res = run_pond_fishing(
+            f.ctx,
+            PondFishingConfig::from_json(
+                R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false,"route_material":"white_line"})"));
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(res.error_code == "pond_overlay_blocked" || res.error_code == "pond_ui_blocked");
+        int cast_taps = 0;
+        for (const auto& ev : f.backend.events) {
+            if ((ev.kind == 'D' || ev.kind == 'C') &&
+                std::hypot(static_cast<double>(ev.x - cast_pt.x),
+                           static_cast<double>(ev.y - cast_pt.y)) <= 18.0) {
+                ++cast_taps;
+            }
+        }
+        // 2 轮自动收杆（每轮最多 3 次尝试），绝不无限连打。
+        EXPECT_TRUE(cast_taps >= 2 && cast_taps <= 8);
+        bool saw_fail_streak_2 = false;
+        for (const auto& line : logs) {
+            if (line.find("连续失败 2/2") != std::string::npos) {
+                saw_fail_streak_2 = true;
+            }
+        }
+        EXPECT_TRUE(saw_fail_streak_2);
+    }
+
+    // 子场景 2：Exhausted 处前置收杆失败（RetractFailed）仍必须可靠终结为 pond_movement_stalled。
+    {
+        PondFixture f;
+        std::vector<std::string> logs;
+        bool bypass_started = false;
+        f.ctx.log = [&](std::string_view m) {
+            logs.emplace_back(m);
+            if (m.find("向无水侧正交绕障微步脱困") != std::string::npos ||
+                m.find("正交绕障侧仍受阻") != std::string::npos) {
+                bypass_started = true;
+            }
+        };
+
+        bool inject_non_idle_on_exhausted = false;
+        int bypass_frames = 0;
+        int frame_seq = 0;
+        int scroll_step = 0;
+
+        f.hud.idle_fn = [&]() { return !inject_non_idle_on_exhausted; };
+        f.hud.rod_fn = [&]() { return !inject_non_idle_on_exhausted; };
+        f.frames.hook = [&](int) -> Result<Image> {
+            ++frame_seq;
+            if (bypass_started) {
+                ++bypass_frames;
+                if (bypass_frames >= 5) {
+                    inject_non_idle_on_exhausted = true;
+                }
+            }
+            const bool stuck_now = (frame_seq >= 3);
+            if (!stuck_now) {
+                ++scroll_step;
+            } else {
+                f.clock.time += 0.35;
+            }
+            if (frame_seq >= 300) {
+                f.clock.time += 1200.0;
+            }
+            return Result<Image>::success(make_pond_test_patrol_scene(
+                f.mapper, scroll_step, inject_non_idle_on_exhausted, frame_seq,
+                /*occlude_top_corners=*/false, /*use_stakes_on_wheel=*/true));
+        };
+
+        const auto res = run_pond_fishing(
+            f.ctx,
+            PondFishingConfig::from_json(
+                R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false,"route_material":"white_line"})"));
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.error_code, "pond_movement_stalled");
+        bool saw_stall_retract_attempt = false;
+        bool saw_stall_retract_fail = false;
+        for (const auto& line : logs) {
+            if (line.find("停滞耗尽前检测到强正向活跃垂钓态") != std::string::npos) {
+                saw_stall_retract_attempt = true;
+            }
+            if (line.find("鱼塘停滞前置自动收竿未能在上限内恢复空闲HUD") != std::string::npos) {
+                saw_stall_retract_fail = true;
+            }
+        }
+        EXPECT_TRUE(saw_stall_retract_attempt);
+        EXPECT_TRUE(saw_stall_retract_fail);
+    }
 }

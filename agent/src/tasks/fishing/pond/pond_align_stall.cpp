@@ -336,9 +336,13 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
     ts.canopy_coasting = false;
     ts.bypass_step_active = false;
 
-    // P0-3 停滞自愈阶段 1：已通过遮挡守卫与主世界 HUD 校验，再核验持竿且原方向非临水后执行原位 reseat；
-    // 若原方向已临水则跳过盲目重按，直接升级至阶段 2 无水侧正交绕障。
+    // P0-3 停滞自愈阶段 1：先作为 preamble -> align_stall 跨调用探针抖动的二次防线，
+    // 若探针在本拍刚翻转出强正向活跃垂钓态则优先收杆（受单轮停滞上限与失败退避保护），
+    // 确认空闲后再核验持竿且原方向非临水后执行原位 reseat；若原方向已临水则升级至阶段 2 无水侧正交绕障。
     if (need_stall_reseat) {
+        if (try_retract_stall_active_line(frame, ctx.clock->now_s(), "摇杆重按自愈")) {
+            return PondFlow::ContinueTick;
+        }
         need_stall_reseat = false;
         if (cfg.auto_lock_pitch && water_edge_bridge_steps > 0 &&
             !ctx.should_stop() && !elapsed(ctx, deadline)) {
@@ -389,9 +393,12 @@ PondFlow PondPatrolSession::run_align_and_stall_step(PondTickState& ts) {
         }
     }
 
-    // P0-3 停滞自愈阶段 2：在 reseat 无效后，基于当前帧 water_mask 选择无水侧正交绕障微步；
-    // 若正交两侧均邻水（如贴弯岸/半岛石沿），优先向背水/反向干燥扇区撤离 1-2 步，而非 1.8s 立刻强停。
+    // P0-3 停滞自愈阶段 2：作为跨阶段二次防线先排除强正向活跃垂钓滞留（含同拍 wet_for_reseat 升级路径），
+    // 再基于当前帧 water_mask 选择无水侧正交绕障微步；若正交两侧均邻水则向背水干燥扇区撤离 1-2 步。
     if (need_stall_bypass_plan) {
+        if (try_retract_stall_active_line(frame, ctx.clock->now_s(), "绕障规划自愈")) {
+            return PondFlow::ContinueTick;
+        }
         need_stall_bypass_plan = false;
         reseat_guard.reset();
         const int dry_side = select_dry_orthogonal_side(
