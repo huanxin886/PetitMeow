@@ -619,4 +619,59 @@ internal object GameCachePathResolver {
             }.getOrDefault(false)
         }
     }
+
+    /**
+     * 在特权进程侧（Shizuku/Root）将游戏 `SceneCache/SceneUgcCache` 中最新的有效 UBLK 缓存
+     * 原子同步到 `<piRoot>/overrides/blueprints/snapshots/live_ugc.ublk`，供应用侧 1:1 区域蓝图提取器
+     * 在 Android 11+ Scoped Storage 下无障碍读取四层真值（高程/水域/路面/白线印花）。
+     */
+    fun syncLatestUblkSnapshot(cacheRoots: List<String>, piRoot: String): Boolean = runCatching {
+        if (cacheRoots.isEmpty() || piRoot.isBlank()) return false
+        var newest: File? = null
+        var newestMtime = -1L
+        for (root in cacheRoots) {
+            val ugcDir = File(root, "SceneCache/SceneUgcCache")
+            val files = runCatching { ugcDir.listFiles() }.getOrNull() ?: continue
+            for (f in files) {
+                if (!f.isFile || f.length() < 40L || f.length() > 64L * 1024L * 1024L) continue
+                val magic = ByteArray(4)
+                val okMagic = runCatching {
+                    f.inputStream().use { it.read(magic) == 4 } &&
+                        magic[0] == 'U'.code.toByte() && magic[1] == 'B'.code.toByte() &&
+                        magic[2] == 'L'.code.toByte() && magic[3] == 'K'.code.toByte()
+                }.getOrDefault(false)
+                if (!okMagic) continue
+                val mtime = f.lastModified()
+                if (newest == null || mtime > newestMtime) {
+                    newest = f
+                    newestMtime = mtime
+                }
+            }
+        }
+        val src = newest ?: return false
+        val dstDir = File(piRoot, "overrides/blueprints/snapshots")
+        if (!dstDir.exists()) dstDir.mkdirs()
+        dstDir.setReadable(true, false)
+        dstDir.setExecutable(true, false)
+        val dst = File(dstDir, "live_ugc.ublk")
+        if (dst.isFile && dst.length() == src.length() && dst.lastModified() >= newestMtime) {
+            dst.setReadable(true, false)
+            return true
+        }
+        val tmp = File(dstDir, "live_ugc.ublk.tmp")
+        src.inputStream().use { input ->
+            tmp.outputStream().use { output -> input.copyTo(output) }
+        }
+        tmp.setReadable(true, false)
+        tmp.setLastModified(newestMtime)
+        if (dst.exists()) dst.delete()
+        val ok = tmp.renameTo(dst)
+        if (ok) {
+            dst.setReadable(true, false)
+            dst.setLastModified(newestMtime)
+        } else {
+            tmp.delete()
+        }
+        ok
+    }.getOrDefault(false)
 }

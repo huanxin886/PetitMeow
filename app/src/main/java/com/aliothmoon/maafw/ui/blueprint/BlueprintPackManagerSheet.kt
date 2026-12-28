@@ -26,6 +26,8 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Difference
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -112,6 +114,8 @@ fun BlueprintPackManagerSheet(
     var expandedDiffReport by remember { mutableStateOf<BlueprintDiffAndPlanReport?>(null) }
     var diffLoading by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<BlueprintPackMeta?>(null) }
+    var editingPackId by remember { mutableStateOf<String?>(null) }
+    var showImageMatcher by remember { mutableStateOf(false) }
 
     suspend fun reloadPacks() {
         val loaded = withContext(MaaDispatchers.IO) {
@@ -196,45 +200,77 @@ fun BlueprintPackManagerSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            MaaButton(
-                enabled = !importing,
-                onClick = {
-                    try {
-                        importPickerLauncher.launch(
-                            arrayOf(
-                                "application/json",
-                                "text/json",
-                                "application/zip",
-                                "application/x-zip-compressed",
-                                "application/octet-stream",
-                                "text/plain",
-                            ),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+            ) {
+                MaaButton(
+                    enabled = !importing,
+                    onClick = {
+                        try {
+                            importPickerLauncher.launch(
+                                arrayOf(
+                                    "application/json",
+                                    "text/json",
+                                    "application/zip",
+                                    "application/x-zip-compressed",
+                                    "application/octet-stream",
+                                    "text/csv",
+                                    "text/comma-separated-values",
+                                    "text/plain",
+                                ),
+                            )
+                        } catch (_: ActivityNotFoundException) {
+                            notice = BlueprintBannerNotice(
+                                message = context.getString(R.string.blueprint_mgr_picker_unavailable),
+                                isError = true,
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (importing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                            strokeWidth = MaaDesignTokens.Border.spinner,
+                            color = MaterialTheme.colorScheme.onPrimary,
                         )
-                    } catch (_: ActivityNotFoundException) {
-                        notice = BlueprintBannerNotice(
-                            message = context.getString(R.string.blueprint_mgr_picker_unavailable),
-                            isError = true,
+                        Spacer(modifier = Modifier.width(MaaDesignTokens.Spacing.xs))
+                        Text(
+                            text = stringResource(R.string.blueprint_mgr_importing),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.FileUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                        )
+                        Spacer(modifier = Modifier.width(MaaDesignTokens.Spacing.xs))
+                        Text(
+                            text = stringResource(R.string.blueprint_mgr_upload_action),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (importing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-                        strokeWidth = MaaDesignTokens.Border.spinner,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(modifier = Modifier.width(MaaDesignTokens.Spacing.xs))
-                    Text(stringResource(R.string.blueprint_mgr_importing))
-                } else {
+                }
+                MaaOutlinedButton(
+                    enabled = !importing,
+                    onClick = { showImageMatcher = true },
+                    modifier = Modifier.weight(1f),
+                ) {
                     Icon(
-                        imageVector = Icons.Outlined.FileUpload,
+                        imageVector = Icons.Outlined.Image,
                         contentDescription = null,
                         modifier = Modifier.size(MaaDesignTokens.IconSize.md),
                     )
                     Spacer(modifier = Modifier.width(MaaDesignTokens.Spacing.xs))
-                    Text(stringResource(R.string.blueprint_mgr_upload_action))
+                    Text(
+                        text = stringResource(R.string.blueprint_mgr_image_action),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
@@ -351,12 +387,52 @@ fun BlueprintPackManagerSheet(
                                     }
                                 }
                             },
+                            onEditMaterials = { editingPackId = row.meta.packId },
                             onRequestDelete = { deleteCandidate = row.meta },
                         )
                     }
                 }
             }
         }
+    }
+
+    editingPackId?.let { targetPackId ->
+        BlueprintMaterialEditorSheet(
+            packId = targetPackId,
+            packStore = packStore,
+            onDismiss = { editingPackId = null },
+            onSaved = { savedMeta ->
+                notice = BlueprintBannerNotice(
+                    message = context.getString(
+                        R.string.blueprint_editor_saved,
+                        savedMeta.name,
+                        savedMeta.cellCount,
+                    ),
+                    isError = false,
+                )
+                scope.launch { reloadPacks() }
+            },
+        )
+    }
+
+    if (showImageMatcher) {
+        BlueprintImageImportDialog(
+            packStore = packStore,
+            onDismiss = { showImageMatcher = false },
+            onImported = { importedMeta ->
+                showImageMatcher = false
+                notice = BlueprintBannerNotice(
+                    message = context.getString(
+                        R.string.blueprint_mgr_import_success,
+                        importedMeta.name,
+                        importedMeta.cellCount,
+                        importedMeta.protectedCellCount,
+                    ),
+                    isError = false,
+                )
+                scope.launch { reloadPacks() }
+            },
+        )
     }
 
     deleteCandidate?.let { candidate ->
@@ -422,6 +498,7 @@ private fun BlueprintPackCard(
     diffReport: BlueprintDiffAndPlanReport?,
     onActivate: () -> Unit,
     onToggleDiff: () -> Unit,
+    onEditMaterials: () -> Unit,
     onRequestDelete: () -> Unit,
 ) {
     val palette = MaaTheme.palette
@@ -539,6 +616,23 @@ private fun BlueprintPackCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                }
+                MaaOutlinedButton(
+                    enabled = row.isValid,
+                    onClick = onEditMaterials,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Palette,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.blueprint_mgr_action_edit),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 MaaOutlinedButton(
                     onClick = onToggleDiff,

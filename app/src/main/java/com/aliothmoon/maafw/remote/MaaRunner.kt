@@ -1254,6 +1254,9 @@ class MaaRunner(
                     "MaaRunner: resolved game cache env pkg=${resolvedCache.packageName ?: "none"} " +
                         "userId=${resolvedCache.userId} roots=${resolvedCache.cacheRoots.size}",
                 )
+                if (resolvedCache.cacheRoots.isNotEmpty()) {
+                    GameCachePathResolver.syncLatestUblkSnapshot(resolvedCache.cacheRoots, workingDir)
+                }
             }
         }
         val started = mutableListOf<ActiveAgent>()

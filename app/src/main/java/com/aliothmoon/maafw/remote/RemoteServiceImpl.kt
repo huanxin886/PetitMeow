@@ -293,6 +293,22 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
         this.piRoot = piRoot
         runner.setProjectRoot(piRoot)
+        Thread({
+            runCatching {
+                val resolved = com.aliothmoon.maafw.remote.internal.GameCachePathResolver.resolve(
+                    watchdogPackage = com.aliothmoon.maafw.remote.internal.AppWatchdog.targetPackage,
+                )
+                if (resolved.cacheRoots.isNotEmpty()) {
+                    com.aliothmoon.maafw.remote.internal.GameCachePathResolver.syncLatestUblkSnapshot(
+                        resolved.cacheRoots,
+                        piRoot,
+                    )
+                }
+            }
+        }, "ublk-snapshot-sync").apply {
+            isDaemon = true
+            start()
+        }
         // Android 12 起子进程会被 phantom process killer 收割，在后台线程关闭；
         // 同步跑会拖住不限时的 setup binder 直调，命令卡住整轮就起不来
         if (!PermissionGrantHelper.isPhantomKillerDisabled) {

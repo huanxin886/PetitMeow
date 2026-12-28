@@ -101,6 +101,10 @@ data class DeclarativeRectSpec(
     val terrainTag: String? = null,
     val catalogId: String? = null,
     val rotationDeg: Int? = null,
+    val materialId: String? = null,
+    val colorId: String? = null,
+    val stampId: String? = null,
+    val brushSize: Int? = null,
     val dependsOn: List<String> = emptyList(),
     val extraAttributes: Map<String, String> = emptyMap(),
 )
@@ -118,6 +122,9 @@ data class DeclarativeLineSpec(
     val buildLevel: Int? = null,
     val waterPresent: Boolean? = null,
     val terrainTag: String? = null,
+    val materialId: String? = null,
+    val colorId: String? = null,
+    val stampId: String? = null,
     val dependsOn: List<String> = emptyList(),
     val extraAttributes: Map<String, String> = emptyMap(),
 )
@@ -134,6 +141,10 @@ data class DeclarativeCellSpec(
     val terrainTag: String? = null,
     val catalogId: String? = null,
     val rotationDeg: Int? = null,
+    val materialId: String? = null,
+    val colorId: String? = null,
+    val stampId: String? = null,
+    val brushSize: Int? = null,
     val dependsOn: List<String> = emptyList(),
     val extraAttributes: Map<String, String> = emptyMap(),
 )
@@ -412,14 +423,58 @@ class BlueprintPackStore(
                 )
             }
             val text = rawBytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+            val lowerFile = fileName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val trimmed = text.trimStart()
+            val isRoadCsv = lowerFile.endsWith(".csv") || (!trimmed.startsWith("{") && trimmed.contains(","))
+            val isIslandRoadsV1 = trimmed.startsWith("{") && trimmed.contains("\"island-roads-v1\"")
+            val resolvedName = name?.trim()?.takeIf { it.isNotEmpty() } ?: fileFallbackName
+            if (isRoadCsv || isIslandRoadsV1) {
+                val matched = BlueprintPaletteMatcher.importRoadPlanOrCsv(
+                    rawText = text,
+                    blueprintId = packIdOverride?.takeIf { it.isNotBlank() } ?: deriveSafePackId(resolvedName ?: "road_plan"),
+                    islandType = "default_island",
+                ).getOrElse { err ->
+                    return BlueprintPackImportResult.Failure(
+                        code = "road_plan_import_error",
+                        message = err.message ?: "Failed to import road plan or tileArt CSV.",
+                    )
+                }
+                return saveDocument(
+                    document = matched.document,
+                    name = resolvedName ?: matched.document.blueprintId,
+                    source = source,
+                    packIdOverride = packIdOverride,
+                    activate = activate,
+                )
+            }
             importJson(
                 rawJson = text,
-                name = name?.trim()?.takeIf { it.isNotEmpty() } ?: fileFallbackName,
+                name = resolvedName,
                 source = source,
                 packIdOverride = packIdOverride,
                 activate = activate,
             )
         }
+    }
+
+    /** 将内存中的 [BlueprintDocument] 规范化编码并原子落盘为蓝图包（供编辑器、一键替换材质与图片匹配导出复用）。 */
+    fun saveDocument(
+        document: BlueprintDocument,
+        name: String,
+        source: BlueprintPackSource = BlueprintPackSource.USER_UPLOAD,
+        packIdOverride: String? = null,
+        activate: Boolean = true,
+        description: String = "",
+    ): BlueprintPackImportResult {
+        val canonicalJson = BlueprintJsonCodec.encodeBlueprint(document, pretty = false)
+        return importJson(
+            rawJson = canonicalJson,
+            name = name,
+            source = source,
+            packIdOverride = packIdOverride ?: document.blueprintId,
+            activate = activate,
+            description = description,
+        )
     }
 
     /**
@@ -528,6 +583,10 @@ class BlueprintPackStore(
                 terrainTag = rect.terrainTag,
                 catalogId = rect.catalogId,
                 rotationDeg = rect.rotationDeg,
+                materialId = rect.materialId,
+                colorId = rect.colorId,
+                stampId = rect.stampId,
+                brushSize = rect.brushSize,
                 extraAttributes = rect.extraAttributes,
             )
             targets += BlueprintTarget(
@@ -571,6 +630,10 @@ class BlueprintPackStore(
                 terrainTag = line.terrainTag,
                 catalogId = null,
                 rotationDeg = null,
+                materialId = line.materialId,
+                colorId = line.colorId,
+                stampId = line.stampId,
+                brushSize = null,
                 extraAttributes = line.extraAttributes,
             )
             targets += BlueprintTarget(
@@ -601,6 +664,10 @@ class BlueprintPackStore(
                 terrainTag = cell.terrainTag,
                 catalogId = cell.catalogId,
                 rotationDeg = cell.rotationDeg,
+                materialId = cell.materialId,
+                colorId = cell.colorId,
+                stampId = cell.stampId,
+                brushSize = cell.brushSize,
                 extraAttributes = cell.extraAttributes,
             )
             targets += BlueprintTarget(
@@ -1015,6 +1082,10 @@ class BlueprintPackStore(
             terrainTag: String?,
             catalogId: String?,
             rotationDeg: Int?,
+            materialId: String? = null,
+            colorId: String? = null,
+            stampId: String? = null,
+            brushSize: Int? = null,
             extraAttributes: Map<String, String>,
         ): Pair<String, BlueprintTargetSet> {
             val mergedExtra = LinkedHashMap<String, String>(extraAttributes)
@@ -1022,6 +1093,14 @@ class BlueprintPackStore(
                 mergedExtra["operation"] = op
             }
             val cleanExtra = mergedExtra.takeIf { it.isNotEmpty() }
+            val resolvedMaterial = materialId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                BlueprintMaterialCatalog.resolve(it)?.id ?: it
+            }
+            val resolvedColor = colorId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: resolvedMaterial?.let { BlueprintMaterialCatalog.findById(it)?.colorGroup }
+            val resolvedStamp = stampId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                BlueprintMaterialCatalog.findStampById(it)?.id ?: it
+            }
             return when (op) {
                 OP_PLACE_OBJECT -> {
                     val cat = catalogId?.trim()?.takeIf { it.isNotEmpty() }
@@ -1057,7 +1136,11 @@ class BlueprintPackStore(
                 OP_PLACE_TILE, OP_LEVEL_TERRAIN -> BlueprintContractConstants.TARGET_KIND_TERRAIN to BlueprintTargetSet(
                     buildLevel = buildLevel,
                     waterPresent = waterPresent,
-                    terrainTag = terrainTag ?: if (buildLevel == null && waterPresent == null) "paved" else null,
+                    terrainTag = terrainTag ?: if (resolvedMaterial != null) "road" else if (buildLevel == null && waterPresent == null) "paved" else null,
+                    materialId = resolvedMaterial,
+                    colorId = resolvedColor,
+                    stampId = resolvedStamp,
+                    brushSize = brushSize,
                     extraAttributes = cleanExtra,
                 )
 
@@ -1074,10 +1157,14 @@ class BlueprintPackStore(
                         terrainTag = terrainTag,
                         catalogId = catalogId,
                         rotationDeg = rotationDeg,
+                        materialId = resolvedMaterial,
+                        colorId = resolvedColor,
+                        stampId = resolvedStamp,
+                        brushSize = brushSize,
                         extraAttributes = cleanExtra,
                     )
                     require(targetSet.hasDeclaredProperty()) {
-                        "Blueprint target must declare at least one property (build_level, water_present, terrain_tag, catalog_id, or operation)."
+                        "Blueprint target must declare at least one property (build_level, water_present, terrain_tag, material_id, catalog_id, or operation)."
                     }
                     resolvedKind to targetSet
                 }

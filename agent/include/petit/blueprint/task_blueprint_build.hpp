@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/blueprint/blueprint_plan_compiler.hpp"
 #include "petit/blueprint/blueprint_snapshot.hpp"
 #include "petit/blueprint/world_grid_transform.hpp"
 
@@ -74,6 +75,16 @@ struct BlueprintBuildConfig {
     std::string pack_id;
     std::string target_package;
     std::string island_id;
+    // 指定地图位置自动寻路控制：存在本地缓存岛屿地图时先走 NavSession 寻路至蓝图几何中心后再切入建设模式；
+    // require_map_navigation=true 时无缓存地图直接零触控安全拦截，绝不在错误位置盲铺。
+    bool navigate_to_target = true;
+    bool require_map_navigation = false;
+    double nav_timeout_s = 150.0;
+    std::string map_checkpoint_density = "medium";
+    bool auto_jump = true;
+    // 单次会话最多铺设格数（0 表示沿用 batch_limit * 9 向后兼容；支持最大 2000 格大尺寸拼豆/钓鱼池连续施工，
+    // 仍严格按 batch_limit 频率触发游戏内软盘保存与流水落盘）。
+    int max_cells_per_session = 0;
     // 仅供离线单测或显式只读调用覆写目录，生产环境优先由 ActionSession 传入 resolver.overrides_root()。
     std::filesystem::path overrides_dir;
     std::filesystem::path snapshot_dir;
@@ -164,6 +175,9 @@ struct BlueprintBuildResult {
     BlueprintProgressSummary progress{};
     std::vector<std::string> topological_order;
     std::vector<BlueprintPlannedBatch> planned_batches;
+    ElevationBuildPlan elevation_plan{};
+    WaterBuildPlan water_plan{};
+    RoadBuildPlan road_plan{};
     std::vector<std::string> skipped_unknown_target_ids;
     std::vector<std::string> pause_reasons;
     std::vector<std::string> warnings;

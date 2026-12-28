@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 
+#include "petit/blueprint/blueprint_live_runner.hpp"
 #include "petit/blueprint/task_blueprint_build.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/common/text/ascii_str.hpp"
@@ -423,8 +424,9 @@ DEFINE_ACTION(act_auto_flower_picking, "PetitAutoFlowerPicking", true, {
     return petit::run_auto_flower_picking(ctx, petit::nav::AutoFlowerPickingConfig::from_json(p));
 })
 DEFINE_ACTION(act_planet_blueprint_build, "PetitPlanetBlueprintBuild", false, {
-    // DEFINE_ACTION 已通过 run_guarded_action 自动执行 S1 通用配置回执，
-    // 此处仅执行严格只读蓝图加载、BPP 快照差分预演与 B1/B3 实机标定门禁拦截（零盲点落指）。
+    // 先执行 L0 只读蓝图加载、KEEP 保护核验、BPP/UBLK 三方差分与 RoadBuildPlan 编译；
+    // dry_run 模式严格零触控返回；verified_batch 模式仅在无 KEEP 冲突/无未确认流水且具备实机视觉触控时
+    // 移交 L3 BlueprintLiveRunner 做移动端实机 B1/B3 标定与分批核验自动建设。
     const auto cfg = petit::blueprint::BlueprintBuildConfig::from_json(p);
     petit::blueprint::BlueprintBuildContext bp_ctx{};
     if (ctx.resolver != nullptr) {
@@ -433,6 +435,24 @@ DEFINE_ACTION(act_planet_blueprint_build, "PetitPlanetBlueprintBuild", false, {
     bp_ctx.is_stopping = ctx.is_stopping;
     bp_ctx.log = ctx.log;
     const auto r = petit::blueprint::run_planet_blueprint_build(bp_ctx, cfg);
+    const bool allow_live_handoff =
+        cfg.execution_mode == petit::blueprint::BlueprintExecutionMode::VerifiedBatch &&
+        !r.has_conflicts &&
+        !r.has_unconfirmed_journal &&
+        r.progress.keep_violations == 0u &&
+        ctx.frames != nullptr &&
+        ctx.touch != nullptr &&
+        (r.calibration_gate_blocked ||
+         (r.snapshot_status == "MISSING_WORLD_SNAPSHOT" &&
+          !cfg.verify_island_match &&
+          cfg.conflict_policy == petit::blueprint::BlueprintConflictPolicy::SkipUnknownSafeOnly &&
+          !r.pack_id.empty()));
+    if (allow_live_handoff) {
+        const auto live = petit::blueprint::run_blueprint_live_construction(ctx, cfg, r);
+        const char* lvl = live.ok ? "OK" : ((ctx.should_stop() || !live.calibration_passed) ? "WARN" : "ERR");
+        rt->log_user(lvl, petit::blueprint::format_blueprint_live_summary_cn(live));
+        return live.ok;
+    }
     const char* lvl = r.ok ? "OK" : ((ctx.should_stop() || r.calibration_gate_blocked) ? "WARN" : "ERR");
     rt->log_user(lvl, petit::blueprint::format_blueprint_build_summary_cn(r));
     return r.ok;
