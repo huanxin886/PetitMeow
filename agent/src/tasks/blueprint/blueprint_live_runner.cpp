@@ -3029,6 +3029,10 @@ private:
                 tk.done = true;
                 const auto& st = *tk.st;
                 const int brush = (st.brush_size == 3) ? 3 : 1;
+                // MuMu 实机与 UBLK 逐顶点 X 光双实锤：Tab #3「山体」3 格笔刷以点击点为东北角展开 [-2..0]x[-2..0]
+                // （相对 1 格笔刷中心偏移 (-1, -1)），故欲覆盖 [cx-1..cx+1]x[cz-1..cz+1] 须点击东北角顶点 (cx+1, cz+1)。
+                const WorldCell tap_vertex =
+                    (brush == 3) ? WorldCell{st.center.gx + 1, st.center.gz + 1} : st.center;
                 if (active_brush_size_ != brush) {
                     if (!switch_brush_size(brush, res)) {
                         record_cells_state(st.covered_cells, tk.jtid, "terrain", "BLOCKED", journal, verified_keys, journal_dirty);
@@ -3037,12 +3041,12 @@ private:
                     }
                 }
                 if (!ensure_cell_in_safe_viewport(
-                        st.center, brush, res, /*allow_ground_resnap=*/false, pass.from_level, /*is_vertex_grid=*/true)) {
+                        tap_vertex, brush, res, /*allow_ground_resnap=*/false, pass.from_level, /*is_vertex_grid=*/true)) {
                     record_cells_state(st.covered_cells, tk.jtid, "terrain", "BLOCKED", journal, verified_keys, journal_dirty);
                     res.blocked_cells += st.covered_cells.size();
                     continue;
                 }
-                const Point pt = calib_.world_vertex_to_screen_at_level(st.center, pass.from_level);
+                const Point pt = calib_.world_vertex_to_screen_at_level(tap_vertex, pass.from_level);
                 if (execute_single_terrain_or_water_tap(
                         pt, brush, st.center, pass.to_level, active_tool_btn, /*is_elevation_tab=*/true, res)) {
                     record_cells_state(st.covered_cells, tk.jtid, "terrain", "VERIFIED", journal, verified_keys, journal_dirty);
@@ -3155,6 +3159,10 @@ private:
                 tk.done = true;
                 const auto& st = *tk.st;
                 const int brush = (st.brush_size == 3) ? 3 : 1;
+                // MuMu 实机实锤：Tab #4「河流」3 格笔刷与山体一致，以点击点为东北角展开 [-2..0]x[-2..0]（dx=-53px, dy=+57.5px），
+                // 欲覆盖 [cx-1..cx+1]x[cz-1..cz+1] 须点击东北角顶点 (cx+1, cz+1)。
+                const WorldCell tap_vertex =
+                    (brush == 3) ? WorldCell{st.center.gx + 1, st.center.gz + 1} : st.center;
                 if (active_brush_size_ != brush) {
                     if (!switch_brush_size(brush, res)) {
                         record_cells_state(st.covered_cells, tk.jtid, "water", "BLOCKED", journal, verified_keys, journal_dirty);
@@ -3163,12 +3171,12 @@ private:
                     }
                 }
                 if (!ensure_cell_in_safe_viewport(
-                        st.center, brush, res, /*allow_ground_resnap=*/false, st.build_level, /*is_vertex_grid=*/true)) {
+                        tap_vertex, brush, res, /*allow_ground_resnap=*/false, st.build_level, /*is_vertex_grid=*/true)) {
                     record_cells_state(st.covered_cells, tk.jtid, "water", "BLOCKED", journal, verified_keys, journal_dirty);
                     res.blocked_cells += st.covered_cells.size();
                     continue;
                 }
-                const Point pt = calib_.world_vertex_to_screen_at_level(st.center, st.build_level);
+                const Point pt = calib_.world_vertex_to_screen_at_level(tap_vertex, st.build_level);
                 if (execute_single_terrain_or_water_tap(
                         pt, brush, st.center, st.build_level, active_tool_btn, /*is_elevation_tab=*/false, res)) {
                     record_cells_state(st.covered_cells, tk.jtid, "water", "VERIFIED", journal, verified_keys, journal_dirty);

@@ -599,11 +599,15 @@ public:
         if (rect_contains(ui.safe_viewport, pt)) {
             const auto cr = snap_grid(pt);
             if (active_top_tab == 1) {
-                // Tab #3 山体：单击立刻升降 1 层（清除格上原有路砖）
-                const int half = (brush_size == 3) ? 1 : 0;
+                // Tab #3 山体：单击立刻升降 1 层（清除格上原有路砖）；
+                // 真实双格网下 3 格笔刷以点击点为东北角展开 [-2..0]x[0..2]（row 向南递增）！
+                const int dx0 = (brush_size == 3) ? (simulate_dual_vertex_cell_grid ? -2 : -1) : 0;
+                const int dx1 = (brush_size == 3) ? (simulate_dual_vertex_cell_grid ? 0 : 1) : 0;
+                const int dy0 = (brush_size == 3) ? (simulate_dual_vertex_cell_grid ? 0 : -1) : 0;
+                const int dy1 = (brush_size == 3) ? (simulate_dual_vertex_cell_grid ? 2 : 1) : 0;
                 const int delta = tool_positive ? 1 : -1;
-                for (int dx = -half; dx <= half; ++dx) {
-                    for (int dy = -half; dy <= half; ++dy) {
+                for (int dx = dx0; dx <= dx1; ++dx) {
+                    for (int dy = dy0; dy <= dy1; ++dy) {
                         const auto key = std::make_pair(cr.first + dx, cr.second + dy);
                         const int cur = cell_level_at(key);
                         const int nxt = std::clamp(cur + delta, 0, 4);
@@ -618,10 +622,13 @@ public:
                 return true;
             }
             if (active_top_tab == 2) {
-                // Tab #4 河流：单击立刻挖河(+)或填平(-)
-                const int half = (brush_size == 3) ? 1 : 0;
-                for (int dx = -half; dx <= half; ++dx) {
-                    for (int dy = -half; dy <= half; ++dy) {
+                // Tab #4 河流：单击立刻挖河(+)或填平(-)，3 格笔刷同样以点击点为东北角展开 [-2..0]x[0..2]
+                const int dx0 = (brush_size == 3) ? (simulate_dual_vertex_cell_grid ? -2 : -1) : 0;
+                const int dx1 = (brush_size == 3) ? (simulate_dual_vertex_cell_grid ? 0 : 1) : 0;
+                const int dy0 = (brush_size == 3) ? (simulate_dual_vertex_cell_grid ? 0 : -1) : 0;
+                const int dy1 = (brush_size == 3) ? (simulate_dual_vertex_cell_grid ? 2 : 1) : 0;
+                for (int dx = dx0; dx <= dx1; ++dx) {
+                    for (int dy = dy0; dy <= dy1; ++dy) {
                         const auto key = std::make_pair(cr.first + dx, cr.second + dy);
                         if (tool_positive) {
                             water_cells.insert(key);
