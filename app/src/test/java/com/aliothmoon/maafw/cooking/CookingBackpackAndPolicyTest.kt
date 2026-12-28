@@ -215,4 +215,44 @@ class CookingBackpackAndPolicyTest {
         assertFalse(earlyWriter.state.value.crabGuardEnabled)
         assertEquals(listOf(7, 3, 1), earlyWriter.state.value.ingredients["41002"])
     }
+
+    @Test
+    fun `excludedItems persists deduplicated in order isolates accounts and loads legacy json without field`() {
+        val acctA = tempFolder.newFolder("acct_ex_a")
+        val acctB = tempFolder.newFolder("acct_ex_b")
+
+        // 老版本 cooking_backpack.json（缺少 excludedItems 字段）反序列化兼容默认空列表
+        val legacyFile = File(acctA, CookingBackpackStore.BACKPACK_FILE_NAME)
+        legacyFile.writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "ingredients": {"30161": [6]},
+              "crabGuardEnabled": false,
+              "updatedAtMs": 500
+            }
+            """.trimIndent(),
+            Charsets.UTF_8,
+        )
+
+        val store = CookingBackpackStore(acctA)
+        assertTrue(store.state.value.excludedItems.isEmpty())
+        assertEquals(listOf(6), store.state.value.ingredients["30161"])
+        assertFalse(store.state.value.crabGuardEnabled)
+
+        // 写入禁用物品：自动去空白、保序去重并落盘持久化
+        assertTrue(
+            store.setExcludedItems(listOf(" 30161 ", "", "41001", "30161", "  ", "43065")).isSuccess,
+        )
+        assertEquals(listOf("30161", "41001", "43065"), store.state.value.excludedItems)
+
+        // 切账号隔离，再切回完整恢复
+        assertTrue(store.switchDir(acctB).excludedItems.isEmpty())
+        val reloadedA = store.switchDir(acctA)
+        assertEquals(listOf("30161", "41001", "43065"), reloadedA.excludedItems)
+
+        // 清空持久化正常生效
+        assertTrue(store.setExcludedItems(emptyList()).isSuccess)
+        assertTrue(CookingBackpackStore(acctA).state.value.excludedItems.isEmpty())
+    }
 }

@@ -414,6 +414,14 @@ object CookingPlanner {
         if (!document.crabGuardEnabled || document.hasExplicitCrabGuard) {
             root["crab_guard_enabled"] = JsonPrimitive(document.crabGuardEnabled)
         }
+        // 与 crab_guard_enabled 保持对称的三态语义：显式声明（含显式空数组覆盖）或非空禁用清单均写出。
+        val cleanExcluded = document.excludedItems
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (cleanExcluded.isNotEmpty() || document.hasExplicitExcludedItems) {
+            root["excluded_items"] = JsonArray(cleanExcluded.map { JsonPrimitive(it) })
+        }
         document.fallbackToSelected?.let { root["fallback_to_selected"] = JsonPrimitive(it) }
         document.exploreUnmastered?.let { root["explore_unmastered"] = JsonPrimitive(it) }
         if (document.explore) {
@@ -543,6 +551,11 @@ object CookingPlanner {
         val explicitCrabGuard = ((root["crab_guard_enabled"] ?: root["crabGuardEnabled"]) as? JsonPrimitive)?.booleanOrNull
         val hasExplicitCrabGuard = explicitCrabGuard != null
         val crabGuard = explicitCrabGuard ?: true
+        val excludedArr = (root["excluded_items"] ?: root["excludedItems"]) as? JsonArray
+        val hasExplicitExcludedItems = excludedArr != null
+        val excludedItems = excludedArr.orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .distinct()
         val fallback = ((root["fallback_to_selected"] ?: root["fallbackToSelected"]) as? JsonPrimitive)?.booleanOrNull
         val exploreUnmastered = ((root["explore_unmastered"] ?: root["exploreUnmastered"]) as? JsonPrimitive)?.booleanOrNull
         val explore = (root["explore"] as? JsonPrimitive)?.booleanOrNull ?: false
@@ -626,6 +639,8 @@ object CookingPlanner {
             exploreUnmastered = exploreUnmastered,
             explore = explore,
             hasExplicitCrabGuard = hasExplicitCrabGuard,
+            excludedItems = excludedItems,
+            hasExplicitExcludedItems = hasExplicitExcludedItems,
         )
     }
 

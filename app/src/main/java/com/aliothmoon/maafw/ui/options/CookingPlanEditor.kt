@@ -490,17 +490,20 @@ internal data class CookingBackpackEditorSummary(
     val ingredientGroupCount: Int,
     val crabGuardEnabled: Boolean,
     val hasSyncedInventory: Boolean,
+    val excludedItemCount: Int = 0,
 )
 
 internal fun summarizeCookingBackpackStatus(state: CookingBackpackState): CookingBackpackEditorSummary {
     val stockedCount = state.ingredients.count { (_, counts) -> counts.any { it > 0 } }
     val reserveCount = state.reserves.count { (_, rule) -> !rule.isEmpty }
+    val excludedCount = state.excludedItems.count { it.isNotBlank() }
     return CookingBackpackEditorSummary(
         stockedIngredientCount = stockedCount,
         reserveRuleCount = reserveCount,
         ingredientGroupCount = state.ingredientGroups.size,
         crabGuardEnabled = state.crabGuardEnabled,
         hasSyncedInventory = stockedCount > 0 || state.updatedAtMs > 0L,
+        excludedItemCount = excludedCount,
     )
 }
 
@@ -595,6 +598,28 @@ private fun CookingBackpackLiveStatusBanner(
                         style = MaterialTheme.typography.labelSmall,
                         color = if (summary.crabGuardEnabled) {
                             scheme.onPrimaryContainer
+                        } else {
+                            scheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (summary.excludedItemCount > 0) {
+                        scheme.errorContainer
+                    } else {
+                        scheme.surfaceContainerHigh
+                    },
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.cook_plan_excluded_items_fmt,
+                            summary.excludedItemCount,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (summary.excludedItemCount > 0) {
+                            scheme.onErrorContainer
                         } else {
                             scheme.onSurfaceVariant
                         },

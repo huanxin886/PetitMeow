@@ -31,6 +31,8 @@ data class CookingBackpackState(
     val reserves: Map<String, IngredientReserveRule> = emptyMap(),
     val ingredientGroups: List<IngredientGroup> = emptyList(),
     val crabGuardEnabled: Boolean = true,
+    /** 账号级「不使用的物品」清单（规范烹饪食材 item_id，自动去重保序，缺省兼容老版本 JSON）。 */
+    val excludedItems: List<String> = emptyList(),
     val updatedAtMs: Long = 0L,
 ) {
     companion object {
@@ -275,6 +277,13 @@ class CookingBackpackStore(
             if (cur.crabGuardEnabled == enabled) cur else cur.copy(crabGuardEnabled = enabled, updatedAtMs = clock())
         }
 
+    /** 设置账号维度「不使用的物品」清单（规范烹饪食材 item_id，自动去重保序）。 */
+    fun setExcludedItems(itemIds: List<String>): Result<CookingBackpackState> =
+        updateState { cur ->
+            val clean = sanitizeExcludedItems(itemIds)
+            if (cur.excludedItems == clean) cur else cur.copy(excludedItems = clean, updatedAtMs = clock())
+        }
+
     /** 显式清空当前账号背包状态并解除双损坏写保护。 */
     fun clearAll(): Result<CookingBackpackState> = synchronized(lock) {
         val empty = CookingBackpackState(updatedAtMs = clock())
@@ -357,7 +366,20 @@ class CookingBackpackStore(
             unresolved = parsed.unresolved.take(MAX_UNRESOLVED_ENTRIES),
             reserves = cleanReserves,
             ingredientGroups = CookingIngredientPolicy.sanitizeCustomGroups(parsed.ingredientGroups),
+            excludedItems = sanitizeExcludedItems(parsed.excludedItems),
         )
+    }
+
+    private fun sanitizeExcludedItems(raw: List<String>): List<String> {
+        if (raw.isEmpty()) return emptyList()
+        val seen = LinkedHashSet<String>(raw.size)
+        for (entry in raw) {
+            val cleaned = entry.trim()
+            if (cleaned.isNotEmpty() && seen.size < MAX_EXCLUDED_ITEMS) {
+                seen.add(cleaned)
+            }
+        }
+        return seen.toList()
     }
 
     private fun normalizeStarCounts(counts: List<Int>): List<Int> {
@@ -389,5 +411,6 @@ class CookingBackpackStore(
         const val BACKPACK_FILE_NAME: String = "cooking_backpack.json"
         private const val MAX_STACK_COUNT: Int = 9999
         private const val MAX_UNRESOLVED_ENTRIES: Int = 128
+        private const val MAX_EXCLUDED_ITEMS: Int = 512
     }
 }

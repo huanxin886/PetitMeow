@@ -432,4 +432,37 @@ class CookingPlannerTest {
         assertEquals(1, craftable)
         assertTrue(missing.isEmpty())
     }
+
+    @Test
+    fun `excludedItems round-trip preserves order deduplication and tri-state explicit semantics`() {
+        val omittedRaw = """{"version":1,"entries":[{"recipe_id":"时鱼汤","rounds":1}]}"""
+        val omitted = CookingPlanner.parsePlanDocument(omittedRaw)
+        assertFalse(omitted.hasExplicitExcludedItems)
+        assertTrue(omitted.excludedItems.isEmpty())
+        assertFalse(CookingPlanner.serializePlanDocument(omitted).contains("excluded_items"))
+
+        val explicitEmptyRaw = """{"version":1,"excluded_items":[],"entries":[{"recipe_id":"时鱼汤","rounds":1}]}"""
+        val explicitEmpty = CookingPlanner.parsePlanDocument(explicitEmptyRaw)
+        assertTrue(explicitEmpty.hasExplicitExcludedItems)
+        assertTrue(explicitEmpty.excludedItems.isEmpty())
+        val serializedEmpty = CookingPlanner.serializePlanDocument(explicitEmpty)
+        assertTrue(serializedEmpty.contains("\"excluded_items\":[]"))
+
+        val doc = CookingPlanDocument(
+            entries = listOf(CookingPlanEntry(recipeId = "时鱼汤", appliance = CookingAppliance.POT, rounds = 2)),
+            excludedItems = listOf(" 30161 ", "41001", "30161", ""),
+            hasExplicitExcludedItems = true,
+        )
+        val raw = CookingPlanner.serializePlanDocument(doc)
+        assertTrue(raw.contains("\"excluded_items\":[\"30161\",\"41001\"]"))
+
+        val roundTrip = CookingPlanner.parsePlanDocument(raw)
+        assertTrue(roundTrip.hasExplicitExcludedItems)
+        assertEquals(listOf("30161", "41001"), roundTrip.excludedItems)
+
+        val camelRaw = """{"version":1,"excludedItems":["43065"," 30161 ","43065"],"entries":[{"recipe_id":"时鱼汤","rounds":1}]}"""
+        val camelParsed = CookingPlanner.parsePlanDocument(camelRaw)
+        assertTrue(camelParsed.hasExplicitExcludedItems)
+        assertEquals(listOf("43065", "30161"), camelParsed.excludedItems)
+    }
 }

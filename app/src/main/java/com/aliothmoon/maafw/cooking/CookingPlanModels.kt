@@ -190,6 +190,10 @@ data class CookingPlanDocument(
     val explore: Boolean = false,
     /** 区分 JSON 中是否显式声明了 `crab_guard_enabled`：未声明时才允许继承账号背包开关。 */
     val hasExplicitCrabGuard: Boolean = false,
+    /** 禁用物品清单（规范烹饪食材 item_id，识别到即停并报告，高优先于品质上限且无菜谱豁免）。 */
+    val excludedItems: List<String> = emptyList(),
+    /** 区分 JSON 中是否显式声明了 `excluded_items`：未声明时才允许继承账号背包禁用清单。 */
+    val hasExplicitExcludedItems: Boolean = false,
 )
 
 /** 菜谱筛选条件。 */

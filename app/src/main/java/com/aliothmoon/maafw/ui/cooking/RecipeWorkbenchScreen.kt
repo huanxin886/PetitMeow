@@ -236,6 +236,11 @@ fun RecipeWorkbenchScreen(
                     backpackState = backpackState,
                     detailsCatalog = detailsCatalog,
                     onToggleCrabGuard = { enabled -> effectiveBackpackStore.setCrabGuardEnabled(enabled) },
+                    onUpdateExcludedItems = { next ->
+                        uiScope.launch(Dispatchers.IO) {
+                            effectiveBackpackStore.setExcludedItems(next)
+                        }
+                    },
                     onUpdateAllFishReserve = { rule ->
                         effectiveBackpackStore.updateReserve(ALL_FISH_RESERVE_KEY, rule)
                     },

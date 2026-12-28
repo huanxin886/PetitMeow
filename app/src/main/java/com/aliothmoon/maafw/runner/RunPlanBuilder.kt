@@ -187,6 +187,12 @@ object RunPlanBuilder {
     ): JsonObject {
         val actionParams = LinkedHashMap<String, JsonElement>()
         actionParams["crab_guard_enabled"] = JsonPrimitive(backpackState.crabGuardEnabled)
+        val accountExcluded = backpackState.excludedItems
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        // 无论是否存在非空 cooking_plan，始终透传顶层 excluded_items（对齐 crab_guard_enabled 透传机制）。
+        actionParams["excluded_items"] = JsonArray(accountExcluded.map { JsonPrimitive(it) })
 
         val existingPlanRaw = existingPatches.asReversed().firstNotNullOfOrNull { patch ->
             val node = patch[AUTO_COOKING_TASK_ENTRY] as? JsonObject ?: return@firstNotNullOfOrNull null
@@ -221,11 +227,19 @@ object RunPlanBuilder {
                 } else {
                     backpackState.crabGuardEnabled
                 }
+                // 三态合并规则：计划 JSON 显式声明（含显式空数组覆盖或显式非空清单）优先，否则继承账号背包禁用清单。
+                val effectiveExcludedItems = if (doc.hasExplicitExcludedItems) {
+                    doc.excludedItems
+                } else {
+                    accountExcluded
+                }
                 val mergedDoc = doc.copy(
                     reserves = mergedReserves,
                     ingredientGroups = mergedGroups,
                     crabGuardEnabled = effectiveCrabGuard,
                     hasExplicitCrabGuard = doc.hasExplicitCrabGuard || !backpackState.crabGuardEnabled,
+                    excludedItems = effectiveExcludedItems,
+                    hasExplicitExcludedItems = doc.hasExplicitExcludedItems || accountExcluded.isNotEmpty(),
                 )
                 actionParams[COOKING_PLAN_FIELD_NAME] = JsonPrimitive(
                     CookingPlanner.serializePlanDocument(mergedDoc),

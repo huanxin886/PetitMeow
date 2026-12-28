@@ -32,6 +32,7 @@ import java.io.File
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -483,5 +484,116 @@ class CookingBackpackSyncAndInjectionTest {
         val mergedFalseDoc = CookingPlanner.parsePlanDocument(mergedFalseRaw)
         assertTrue(mergedFalseDoc.hasExplicitCrabGuard)
         assertFalse(mergedFalseDoc.crabGuardEnabled)
+    }
+
+    @Test
+    fun `RunPlanBuilder injects excluded_items on empty plan and applies tri-state merge on cooking_plan`() {
+        val def = cookingDefinition()
+
+        // 1. 空计划：顶层必须透传 excluded_items，且不伪造空 cooking_plan JSON
+        val emptyPlanRes = RunPlanBuilder.build(
+            definition = def,
+            config = configWith(ConfiguredTask(taskName = RunPlanBuilder.AUTO_COOKING_TASK_ENTRY, enabled = true)),
+            cookingBackpackState = CookingBackpackState(excludedItems = listOf("30161", "41001")),
+        )
+        assertTrue(emptyPlanRes is RunPlanResult.Success)
+        val emptyCap = (emptyPlanRes as RunPlanResult.Success).plan.tasks.single()
+            .pipelineOverrides.single()[RunPlanBuilder.AUTO_COOKING_TASK_ENTRY]!!
+            .jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals(listOf("30161", "41001"), emptyCap["excluded_items"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("", emptyCap[COOKING_PLAN_FIELD_NAME]!!.jsonPrimitive.content)
+
+        // 2. 非空计划未声明 excluded_items -> 继承账号级 excludedItems 到计划 JSON 与顶层
+        val omittedPlan = """{"version":1,"entries":[{"recipe_id":"时鱼汤","rounds":2}]}"""
+        val inheritedRes = RunPlanBuilder.build(
+            definition = def,
+            config = configWith(
+                ConfiguredTask(
+                    taskName = RunPlanBuilder.AUTO_COOKING_TASK_ENTRY,
+                    enabled = true,
+                    optionValues = mapOf(
+                        COOKING_PLAN_OPTION to OptionValue.Inputs(mapOf(COOKING_PLAN_FIELD_NAME to omittedPlan)),
+                    ),
+                ),
+            ),
+            cookingBackpackState = CookingBackpackState(excludedItems = listOf("30161", "41001")),
+        )
+        assertTrue(inheritedRes is RunPlanResult.Success)
+        val inheritedCap = (inheritedRes as RunPlanResult.Success).plan.tasks.single()
+            .pipelineOverrides.single()[RunPlanBuilder.AUTO_COOKING_TASK_ENTRY]!!
+            .jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals(listOf("30161", "41001"), inheritedCap["excluded_items"]!!.jsonArray.map { it.jsonPrimitive.content })
+        val inheritedDoc = CookingPlanner.parsePlanDocument(inheritedCap[COOKING_PLAN_FIELD_NAME]!!.jsonPrimitive.content)
+        assertTrue(inheritedDoc.hasExplicitExcludedItems)
+        assertEquals(listOf("30161", "41001"), inheritedDoc.excludedItems)
+
+        // 3. 非空计划显式指定非空 excluded_items -> 尊重计划显式列表不被账号覆盖
+        val explicitNonEmptyPlan = """{"version":1,"excluded_items":["43065"],"entries":[{"recipe_id":"时鱼汤","rounds":1}]}"""
+        val explicitNonEmptyRes = RunPlanBuilder.build(
+            definition = def,
+            config = configWith(
+                ConfiguredTask(
+                    taskName = RunPlanBuilder.AUTO_COOKING_TASK_ENTRY,
+                    enabled = true,
+                    optionValues = mapOf(
+                        COOKING_PLAN_OPTION to OptionValue.Inputs(mapOf(COOKING_PLAN_FIELD_NAME to explicitNonEmptyPlan)),
+                    ),
+                ),
+            ),
+            cookingBackpackState = CookingBackpackState(excludedItems = listOf("30161")),
+        )
+        assertTrue(explicitNonEmptyRes is RunPlanResult.Success)
+        val explicitNonEmptyDoc = CookingPlanner.parsePlanDocument(
+            (explicitNonEmptyRes as RunPlanResult.Success).plan.tasks.single()
+                .pipelineOverrides.single()[RunPlanBuilder.AUTO_COOKING_TASK_ENTRY]!!
+                .jsonObject["custom_action_param"]!!.jsonObject[COOKING_PLAN_FIELD_NAME]!!.jsonPrimitive.content,
+        )
+        assertTrue(explicitNonEmptyDoc.hasExplicitExcludedItems)
+        assertEquals(listOf("43065"), explicitNonEmptyDoc.excludedItems)
+
+        // 4. 非空计划显式指定空数组 excluded_items=[] -> 尊重显式清空覆盖，序列化保留 "excluded_items":[]
+        val explicitEmptyPlan = """{"version":1,"excluded_items":[],"entries":[{"recipe_id":"时鱼汤","rounds":1}]}"""
+        val explicitEmptyRes = RunPlanBuilder.build(
+            definition = def,
+            config = configWith(
+                ConfiguredTask(
+                    taskName = RunPlanBuilder.AUTO_COOKING_TASK_ENTRY,
+                    enabled = true,
+                    optionValues = mapOf(
+                        COOKING_PLAN_OPTION to OptionValue.Inputs(mapOf(COOKING_PLAN_FIELD_NAME to explicitEmptyPlan)),
+                    ),
+                ),
+            ),
+            cookingBackpackState = CookingBackpackState(excludedItems = listOf("30161", "41001")),
+        )
+        assertTrue(explicitEmptyRes is RunPlanResult.Success)
+        val explicitEmptyRaw = (explicitEmptyRes as RunPlanResult.Success).plan.tasks.single()
+            .pipelineOverrides.single()[RunPlanBuilder.AUTO_COOKING_TASK_ENTRY]!!
+            .jsonObject["custom_action_param"]!!.jsonObject[COOKING_PLAN_FIELD_NAME]!!.jsonPrimitive.content
+        assertTrue(explicitEmptyRaw.contains("\"excluded_items\":[]"))
+        val explicitEmptyDoc = CookingPlanner.parsePlanDocument(explicitEmptyRaw)
+        assertTrue(explicitEmptyDoc.hasExplicitExcludedItems)
+        assertTrue(explicitEmptyDoc.excludedItems.isEmpty())
+
+        // 5. 畸形计划 JSON 保持原样交由 C++ fail-closed，但顶层 excluded_items 仍照常透传
+        val brokenPlanRes = RunPlanBuilder.build(
+            definition = def,
+            config = configWith(
+                ConfiguredTask(
+                    taskName = RunPlanBuilder.AUTO_COOKING_TASK_ENTRY,
+                    enabled = true,
+                    optionValues = mapOf(
+                        COOKING_PLAN_OPTION to OptionValue.Inputs(mapOf(COOKING_PLAN_FIELD_NAME to "{broken")),
+                    ),
+                ),
+            ),
+            cookingBackpackState = CookingBackpackState(excludedItems = listOf("30161")),
+        )
+        assertTrue(brokenPlanRes is RunPlanResult.Success)
+        val brokenCap = (brokenPlanRes as RunPlanResult.Success).plan.tasks.single()
+            .pipelineOverrides.single()[RunPlanBuilder.AUTO_COOKING_TASK_ENTRY]!!
+            .jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals("{broken", brokenCap[COOKING_PLAN_FIELD_NAME]!!.jsonPrimitive.content)
+        assertEquals(listOf("30161"), brokenCap["excluded_items"]!!.jsonArray.map { it.jsonPrimitive.content })
     }
 }
