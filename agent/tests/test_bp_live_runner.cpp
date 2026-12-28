@@ -1897,6 +1897,71 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
             }
         }
     }
+    // 实时地图缓存 OpenArea.bin 4x4 单顶点差集精确标定回归（MuMu 实测单点抬升 (421,271) 移除了 [419..422]x[269..272]）
+    std::vector<bp::WorldCell> before_oa;
+    std::vector<bp::WorldCell> after_oa;
+    for (int z = 265; z <= 276; ++z) {
+        for (int x = 415; x <= 426; ++x) {
+            before_oa.push_back(bp::WorldCell{x, z});
+            if (!(x >= 419 && x <= 422 && z >= 269 && z <= 272)) {
+                after_oa.push_back(bp::WorldCell{x, z});
+            }
+        }
+    }
+    const auto probed = bp::resolve_single_vertex_probe_from_open_area_diff(before_oa, after_oa);
+    CHECK(probed.has_value() && probed->gx == 421 && probed->gz == 271);
+    CHECK(!bp::resolve_single_vertex_probe_from_open_area_diff(before_oa, before_oa).has_value());
+
+    // 回归：并排双 3x3 抬升高台（6x3，共 18 顶点）在严格偏序 Painter's Order 下绝不互相死锁且零叠塔
+    {
+        std::vector<bp::TerrainCellPlanItem> side_by_side_elev;
+        for (int vz = 250; vz <= 252; ++vz) {
+            for (int vx = 458; vx <= 463; ++vx) {
+                side_by_side_elev.push_back(bp::TerrainCellPlanItem{bp::WorldCell{vx, vz}, 3, 2, "plateau"});
+            }
+        }
+        bp::BlueprintBuildResult b_sbs{};
+        b_sbs.pack_id = "sbs_3x3_plateau";
+        b_sbs.blueprint_id = "sbs_3x3_plateau";
+        b_sbs.revision = 1;
+        b_sbs.elevation_plan = bp::compile_elevation_build_plan(side_by_side_elev);
+        CHECK(b_sbs.elevation_plan.passes.size() == 1u);
+        CHECK(b_sbs.elevation_plan.passes[0].stamps.size() == 2u); // 2 个并排 3x3 印章
+
+        FakeMobileRoadEnv env2;
+        env2.in_road_mode = true;
+        env2.single_tap_paves_immediately = true;
+        env2.simulate_elevation_parallax = true;
+        env2.simulate_3d_raycast_occlusion = true;
+        env2.simulate_dual_vertex_cell_grid = true;
+        env2.baseline_level = 2;
+        env2.sim_clock = &clk;
+        petit::TouchGuard guard2(env2, petit::capability_for_backend(petit::BackendMode::Root), &clk);
+        petit::TaskContext ctx2{};
+        ctx2.frames = &env2;
+        ctx2.touch = &guard2;
+        ctx2.ocr = &env2;
+        ctx2.clock = &clk;
+        ctx2.mapper = &mapper;
+
+        bp::BlueprintBuildConfig cfg2{};
+        cfg2.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+        cfg2.batch_limit = 20;
+        cfg2.max_cells_per_session = 100;
+        cfg2.navigate_to_target = false;
+        cfg2.overrides_dir = tmp.path / "sbs";
+        const auto res2 = bp::run_blueprint_live_construction(ctx2, cfg2, b_sbs);
+        CHECK(res2.ok);
+        CHECK(res2.elevation_steps_applied == 18u);
+        CHECK(res2.blocked_cells == 0u);
+        for (int vz = 250; vz <= 252; ++vz) {
+            for (int vx = 458; vx <= 463; ++vx) {
+                const auto cr = std::make_pair(vx - 460, 251 - vz);
+                CHECK(env2.cell_level_at(cr) == 3);
+            }
+        }
+    }
+
     std::cout << "[PASS] test_four_layer_mini_fishing_pond_elevation_water_road_stamps\n";
 }
 

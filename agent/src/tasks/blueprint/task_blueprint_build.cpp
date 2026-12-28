@@ -1269,7 +1269,7 @@ BlueprintBuildConfig BlueprintBuildConfig::from_json(std::string_view json_text)
         cfg.auto_jump = v->as_bool();
     }
     if (const auto* v = find_any(obj, "max_cells_per_session", "maxCellsPerSession"); v != nullptr && v->is_number()) {
-        cfg.max_cells_per_session = std::clamp(v->as_int(0), 0, 2000);
+        cfg.max_cells_per_session = std::clamp(v->as_int(0), 0, 4000);
     }
 
     const std::string ov = trim_ascii(get_string_any(obj, "overrides_dir", "overridesDir"));

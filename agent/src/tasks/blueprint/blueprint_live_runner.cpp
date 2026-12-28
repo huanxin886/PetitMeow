@@ -855,7 +855,8 @@ public:
                     }
                 }
             }
-            if (has_non_road_elev || road_levels.size() >= 2u) {
+            if (has_non_road_elev || road_levels.size() >= 2u ||
+                (!road_levels.empty() && *road_levels.begin() > site_baseline_level_)) {
                 has_terrain_shaping = true;
             } else if (!has_terrain_shaping && !plan.runs.empty()) {
                 elev_plan = ElevationBuildPlan{};
@@ -993,6 +994,18 @@ public:
         calib_.elevation_parallax_y_px_per_level = ui_.elevation_parallax_y_px_per_level;
         calib_.elevation_parallax_x_scale_per_level = ui_.elevation_parallax_x_scale_per_level;
         res.calibration_passed = true;
+        // 6.2 建筑中心实时地图缓存精确标定（消除地图寻路落点 ±1..3 格固有偏差，实现 0.000 格精确对位）：
+        // 在平地基线单点抬升 1 格探针 -> 保存并退出星球建设 -> 立刻读取游戏刚刷新的 BlockTerrainInfo/*_OpenArea.bin 差集
+        // 反推出屏幕中心的绝对整数世界顶点 (vx, vz) -> 重新进入星球建设清除该探针并锁定精确中心坐标，随后以中心为基准有序搭建！
+        if (has_terrain_shaping && navigated_to_world && !reused_viewport_anchor_ && !ctx_.should_stop()) {
+            std::set<std::pair<int, int>> avoid_probe_cells;
+            for (const auto& entry : journal) {
+                if (entry.state == "VERIFIED") {
+                    avoid_probe_cells.insert({entry.gx, entry.gz});
+                }
+            }
+            (void)calibrate_world_center_via_live_btid(anchor_cell, avoid_probe_cells, res);
+        }
         // 6.5 初始化全局顶视正射拼接图（Zero-Drift SLAM 基准）：捕获标定后的首帧地标，彻底锁死世界坐标零累积漂移
         mosaic_.init(min_gx, max_gx, min_gz, max_gz);
         if (auto init_f = capture_norm(); init_f.has_value()) {
@@ -1026,12 +1039,13 @@ public:
             return res.elevation_steps_applied + res.water_cells_applied + res.verified_cells;
         };
 
-        // 7. 严格七阶段零遮挡物理施工序（结合 Painter's Order 彻底杜绝 3D 悬崖遮挡与堆高塔）：
-        //    阶段 1（山体 `-` 下挖低层，从南往北）-> 阶段 2（低/平层河流 `<=基准层`，抢在 3 层高墙升起前无遮挡挖完外围护城河！）
-        //    -> 阶段 3（凹坑低层路面 `<基准层`，如 1 层池底，抢在 3 层高墙升起前无遮挡铺完！）
-        //    -> 阶段 4（山体 `+` 抬升高台，严格从北往南 Painter's Order 逐行抬升，杜绝前景高块挡住北侧触发叠塔！）
-        //    -> 阶段 5（高层瀑布河流 `>基准层`，如 3 层瀑布水池，从北往南）
-        //    -> 阶段 6（平地与高台路面 `>=基准层`，如 3 层围堰耕种土路）-> 阶段 7（印花 -> 绿茵场 有向白线印花）
+        // 7. 中心基准七阶段零遮挡有序施工（先中心凹坑与池底，再外围护城河，再从北往南蛇形抬升围堰与高层瀑布，最后顺时针铺装围堰路砖与白线）：
+        //    阶段 1（山体 `-` 下挖低层，严格以建筑中心由内向外径向扩展）
+        //    -> 阶段 2（凹坑低层路面 `<基准层`，紧随下挖由中心向外铺完池底，抢在 3 层高墙升起前零遮挡完成核心区！）
+        //    -> 阶段 3（低/平层河流 `<=基准层`，蛇形分带挖完外围平层护城河，抢在 3 层高墙升起前无遮挡施工！）
+        //    -> 阶段 4（山体 `+` 抬升高台，严格从北往南 Painter's Order 逐带蛇形抬升，先 2->3 层再 3->4 层，杜绝叠塔与跨图乱跳！）
+        //    -> 阶段 5（高层瀑布河流 `>基准层`，蛇形分带施工）
+        //    -> 阶段 6（高台围堰路面 `>=基准层`，顺时针连续绕圈铺装）-> 阶段 7（印花 -> 绿茵场 有向白线印花）
         const bool has_lower_elev = std::any_of(
             elev_plan.passes.begin(), elev_plan.passes.end(), [](const TerrainStepPass& p) { return p.step_delta < 0; });
         const bool has_raise_elev = std::any_of(
@@ -1050,19 +1064,20 @@ public:
             [&](const RoadBuildRun& r) { return !has_terrain_shaping || r.build_level > calib_.reference_build_level; });
 
         if (has_lower_elev && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
-            execute_elevation_passes(elev_plan, /*lowering_only=*/true, max_cells_this_session,
+            execute_elevation_passes(elev_plan, /*lowering_only=*/true, blueprint_center, max_cells_this_session,
                                      journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
+        }
+        if (has_lower_roads && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
+            execute_road_runs_subset(plan, /*lowered_only=*/true, has_terrain_shaping, blueprint_center,
+                                     max_cells_this_session, journal, verified_keys, journal_dirty, journal_path,
+                                     dirty_since_save, res);
         }
         if (has_low_flat_water && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
             execute_water_plan(water_plan, /*elevated_only=*/false, max_cells_this_session,
                                journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
         }
-        if (has_lower_roads && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
-            execute_road_runs_subset(plan, /*lowered_only=*/true, has_terrain_shaping, max_cells_this_session,
-                                     journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
-        }
         if (has_raise_elev && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
-            execute_elevation_passes(elev_plan, /*lowering_only=*/false, max_cells_this_session,
+            execute_elevation_passes(elev_plan, /*lowering_only=*/false, blueprint_center, max_cells_this_session,
                                      journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
         }
         if (has_elevated_water && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
@@ -1070,8 +1085,9 @@ public:
                                journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
         }
         if (has_upper_roads && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
-            execute_road_runs_subset(plan, /*lowered_only=*/false, has_terrain_shaping, max_cells_this_session,
-                                     journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
+            execute_road_runs_subset(plan, /*lowered_only=*/false, has_terrain_shaping, blueprint_center,
+                                     max_cells_this_session, journal, verified_keys, journal_dirty, journal_path,
+                                     dirty_since_save, res);
         }
 
         std::vector<const RoadBuildRun*> pending_stamp_runs;
@@ -3003,8 +3019,169 @@ private:
         return true;
     }
 
+    // 实时地图缓存单顶点中心标定：
+    // 利用「保存并退出星球建设立即刷新 BlockTerrainInfo/*_OpenArea.bin」的实机物理特性，
+    // 在视口中心附近干净平地抬升 1 个探针顶点 -> 保存并退出 -> 读 OpenArea.bin 4x4 差集反推精确世界顶点 (vx, vz)
+    // -> 重进星球建设清除该探针并把 (delta_gx, delta_gz) 精确平移叠加到 calib_，实现 0.000 格中心锁位（零相移）。
+    bool calibrate_world_center_via_live_btid(WorldCell& anchor_cell,
+                                              const std::set<std::pair<int, int>>& avoid_cells,
+                                              BlueprintLiveRunResult& res) {
+        const fs::path ov = resolve_overrides();
+        if (ov.empty()) return false;
+        const fs::path probe_root = ov / "blueprints" / "snapshots" / "center_probe";
+
+        auto read_live_open_area = [&](std::optional<nav::bpp::MapKey>& io_key) -> std::optional<std::vector<WorldCell>> {
+            std::error_code ec;
+            fs::remove_all(probe_root, ec);
+            fs::create_directories(probe_root, ec);
+            if (!io_key.has_value()) {
+                const auto keys = nav::bpp::discover_scene_map_keys(probe_root, /*scene=*/2);
+                if (keys.empty()) return std::nullopt;
+                io_key = keys.front();
+            }
+            const auto snap = nav::bpp::sync_read_only_snapshot(probe_root, *io_key);
+            if (!snap.ok()) return std::nullopt;
+            const auto oa_it = snap.value.layer_paths.find("OpenArea");
+            if (oa_it == snap.value.layer_paths.end() || oa_it->second.empty()) return std::nullopt;
+            std::ifstream ifs(oa_it->second, std::ios::binary);
+            if (!ifs.is_open()) return std::nullopt;
+            std::vector<std::uint8_t> bytes(
+                (std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            const auto parsed = nav::bpp::parse_btid(bytes, &(*io_key));
+            if (!parsed.ok() || parsed.value.empty()) return std::nullopt;
+            std::vector<WorldCell> out;
+            out.reserve(parsed.value.size());
+            for (const auto& c : parsed.value) {
+                out.push_back(WorldCell{static_cast<int>(c.gx), static_cast<int>(c.gz)});
+            }
+            return out;
+        };
+
+        std::optional<nav::bpp::MapKey> active_key;
+        const auto before_oa = read_live_open_area(active_key);
+        if (!before_oa.has_value() || before_oa->empty()) {
+            return false;
+        }
+        std::set<std::pair<int, int>> before_set;
+        for (const auto& c : *before_oa) before_set.insert({c.gx, c.gz});
+
+        // 选择视口中心安全区内、其 4x4 邻域全部位于 OpenArea 且不触碰任何已建格的最干净探针顶点，确保差集边界清晰且零破坏。
+        const Rect safe1 = calib_.safe_rect_for_brush(ui_.safe_viewport, 1, 24);
+        WorldCell probe_v = anchor_cell;
+        int best_open_cnt = -1;
+        double best_dist = 1e18;
+        for (int dz = -2; dz <= 2; ++dz) {
+            for (int dx = -3; dx <= 3; ++dx) {
+                const WorldCell cand{anchor_cell.gx + dx, anchor_cell.gz + dz};
+                const Point pt = calib_.world_vertex_to_screen_at_level(cand, calib_.reference_build_level);
+                if (!rect_contains(safe1, pt)) continue;
+                int open_cnt = 0;
+                bool hits_avoid = false;
+                for (int oz = -2; oz <= 1; ++oz) {
+                    for (int ox = -2; ox <= 1; ++ox) {
+                        const std::pair<int, int> key{cand.gx + ox, cand.gz + oz};
+                        if (avoid_cells.count(key) > 0u) {
+                            hits_avoid = true;
+                            break;
+                        }
+                        if (before_set.count(key) > 0u) ++open_cnt;
+                    }
+                    if (hits_avoid) break;
+                }
+                if (hits_avoid) continue;
+                const double dist = std::hypot(static_cast<double>(dx), static_cast<double>(dz));
+                if (open_cnt > best_open_cnt || (open_cnt == best_open_cnt && dist < best_dist)) {
+                    best_open_cnt = open_cnt;
+                    best_dist = dist;
+                    probe_v = cand;
+                }
+            }
+        }
+        if (best_open_cnt < 10) {
+            return false;
+        }
+
+        if (!switch_planet_top_tab(PlanetTopTab::Terrain, res)) return false;
+        if (!switch_brush_size(1, res)) return false;
+        (void)tap_ref(ui_.tool_pave_btn, 0.28);
+        const Point probe_pt = calib_.world_vertex_to_screen_at_level(probe_v, calib_.reference_build_level);
+        if (!tap_ref(probe_pt, 0.35)) return false;
+        if (!commit_in_game_save(res)) return false;
+        // 退出星球建设触发游戏立即刷新 BlockTerrainInfo/*_OpenArea.bin 与 Navmesh/*.nav
+        if (!tap_ref(ui_.top_exit_btn, 0.80)) return false;
+        for (int poll = 0; poll < 10 && !ctx_.should_stop(); ++poll) {
+            auto f = capture_norm();
+            if (f && !is_in_road_mode(f->view()) && !is_in_planet_build_hub(f->view())) {
+                break;
+            }
+            sleep_s(0.40);
+        }
+        sleep_s(1.60);
+
+        auto after_oa = read_live_open_area(active_key);
+        auto true_probe_v =
+            after_oa.has_value()
+                ? resolve_single_vertex_probe_from_open_area_diff(*before_oa, *after_oa)
+                : std::nullopt;
+        if (!true_probe_v.has_value() && !ctx_.should_stop()) {
+            sleep_s(1.50);
+            after_oa = read_live_open_area(active_key);
+            true_probe_v =
+                after_oa.has_value()
+                    ? resolve_single_vertex_probe_from_open_area_diff(*before_oa, *after_oa)
+                    : std::nullopt;
+        }
+
+        // 无论识别成功与否，立刻重新进入星球建设并把该探针顶点降回原平地层，绝不留任何杂土块！
+        if (!ensure_road_mode_ready(res)) return false;
+        // 退回主世界再重进星球建设会重置底部材质页码、选中材质与笔刷滑块，必须同步清零内存缓存！
+        active_top_tab_ = PlanetTopTab::Road;
+        active_material_id_.clear();
+        current_material_page_ = 0;
+        active_brush_size_ = 0;
+        if (switch_planet_top_tab(PlanetTopTab::Terrain, res)) {
+            (void)switch_brush_size(1, res);
+            (void)tap_ref(ui_.tool_clear_btn, 0.28);
+            const Point restore_pt = calib_.world_vertex_to_screen_at_level(probe_v, calib_.reference_build_level + 1);
+            (void)tap_ref(restore_pt, 0.35);
+            (void)commit_in_game_save(res);
+        }
+
+        if (!true_probe_v.has_value()) {
+            ctx_.emit_level_log(
+                common::LogLevel::Warn,
+                "【蓝图实机建设】实时地图缓存中心探针未检出清晰 4x4 差集，保留原地图寻路锚点继续施工");
+            return false;
+        }
+        const int delta_gx = true_probe_v->gx - probe_v.gx;
+        const int delta_gz = true_probe_v->gz - probe_v.gz;
+        if (std::abs(delta_gx) > 12 || std::abs(delta_gz) > 12) {
+            ctx_.emit_level_log(
+                common::LogLevel::Warn,
+                "【蓝图实机建设】中心探针纠偏量异常 (" + std::to_string(delta_gx) + "," +
+                    std::to_string(delta_gz) + ")，已安全忽略以防错位");
+            return false;
+        }
+        anchor_cell.gx += delta_gx;
+        anchor_cell.gz += delta_gz;
+        calib_.anchor_cell.gx += delta_gx;
+        calib_.anchor_cell.gz += delta_gz;
+        calib_.cam_anchor_gx += static_cast<double>(delta_gx);
+        calib_.cam_anchor_gz += static_cast<double>(delta_gz);
+        res.center_cache_calibrated = true;
+        res.center_probe_correction = WorldCell{delta_gx, delta_gz};
+        res.arrived_world_cell = anchor_cell;
+        ctx_.emit_log("【蓝图实机建设】实时地图缓存中心标定锁定：探针实测世界顶点=(" +
+                      std::to_string(true_probe_v->gx) + "," + std::to_string(true_probe_v->gz) +
+                      ")，自动纠偏 Δ=(" + std::to_string(delta_gx) + "," + std::to_string(delta_gz) +
+                      ") 格，当前基准中心已精确锁定至 (" + std::to_string(anchor_cell.gx) + "," +
+                      std::to_string(anchor_cell.gz) + ")！");
+        return true;
+    }
+
     void execute_elevation_passes(const ElevationBuildPlan& elev_plan,
                                   bool lowering_only,
+                                  WorldCell blueprint_center,
                                   std::size_t max_cells_this_session,
                                   std::vector<LiveJournalEntry>& journal,
                                   std::set<JournalKey>& verified_keys,
@@ -3065,10 +3242,10 @@ private:
                 tasks.push_back(PendingElevTask{&st, jtid, lo_x, hi_x, lo_z, hi_z, false});
             }
 
-            // Painter's Order 3D 遮挡前置依赖：
-            // - 抬升 (+) 绝不可先抬南格再抬北格（实测 3 层前景块向北投影 -43px 会拦截射线把南格叠成 4~5 层高塔！）：
-            //   只要存在未完成目标 j 覆盖当前目标 i 北侧阻挡锥（gz_j > min_gz_i 且水平交叠/邻接 ±1 格），i 必须等待 j 先完成。
-            // - 下挖 (-) 反向优先先拆南侧前景再挖北侧后景。
+            // Painter's Order 3D 遮挡前置依赖（严格偏序，绝不对同带并排 3x3 互相死锁！）：
+            // - 抬升 (+) 绝不可先抬南格再抬北格（3 层前景块向北投影 -43px 会拦截射线叠成高塔）：
+            //   仅当 other 严格位于 cur 更北侧（other.min_gz > cur.min_gz 或同下沿但上沿更北）且水平交叠 ±1 格时阻塞。
+            // - 下挖 (-) 反向严格由南往北避免南侧未拆遮挡。
             auto is_blocked_by_painter_order = [&](std::size_t idx) -> bool {
                 const auto& cur = tasks[idx];
                 for (std::size_t j = 0; j < tasks.size(); ++j) {
@@ -3078,11 +3255,11 @@ private:
                         (other.max_gx >= cur.min_gx - 1) && (other.min_gx <= cur.max_gx + 1);
                     if (!horiz_overlap) continue;
                     if (!lowering_only) {
-                        if (other.max_gz > cur.min_gz && other.min_gz >= cur.min_gz) {
+                        if (other.min_gz > cur.min_gz || (other.min_gz == cur.min_gz && other.max_gz > cur.max_gz)) {
                             return true;
                         }
                     } else {
-                        if (other.min_gz < cur.max_gz && other.max_gz <= cur.max_gz) {
+                        if (other.max_gz < cur.max_gz || (other.max_gz == cur.max_gz && other.min_gz < cur.min_gz)) {
                             return true;
                         }
                     }
@@ -3100,15 +3277,33 @@ private:
                     if (tasks[i].done) continue;
                     if (is_blocked_by_painter_order(i)) continue;
                     const int b = (tasks[i].st->brush_size == 3) ? 3 : 1;
+                    const WorldCell tv =
+                        (b == 3) ? WorldCell{tasks[i].st->center.gx + 1, tasks[i].st->center.gz + 1} : tasks[i].st->center;
                     const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, b, (b == 3) ? 4 : 16);
-                    const Point pt = calib_.world_vertex_to_screen_at_level(tasks[i].st->center, pass.from_level);
+                    const Point pt = calib_.world_vertex_to_screen_at_level(tv, pass.from_level);
                     const bool in_v = rect_contains(sr, pt);
                     const bool same_brush = (active_brush_size_ == b);
-                    // 抬升阶段优先从北往南逐行扫（row_key = -max_gz 越小越靠北）；下挖阶段允许视口内优先（row_key = 0）
-                    const int row_key = lowering_only ? 0 : -tasks[i].max_gz;
-                    const int tier = (in_v ? 0 : 2) + (same_brush ? 0 : 1);
-                    const double d = std::hypot(static_cast<double>(pt.x) - view_cx,
-                                                static_cast<double>(pt.y) - view_cy);
+                    int row_key = 0;
+                    double order_key = 0.0;
+                    if (lowering_only) {
+                        // 下挖阶段严格以建筑中心由内向外分环扩展（3x3 优先），杜绝四面八方乱跳！
+                        const double r_center = std::hypot(
+                            static_cast<double>(tasks[i].st->center.gx - blueprint_center.gx),
+                            static_cast<double>(tasks[i].st->center.gz - blueprint_center.gz));
+                        row_key = static_cast<int>(std::floor(r_center / 3.0));
+                        order_key = r_center;
+                    } else {
+                        // 抬升阶段严格按 3 行带从北往南 Painter's Order 蛇形扫描（偶数带自西向东、奇数带自东向西）！
+                        row_key = -tasks[i].max_gz;
+                        const int band_idx = ((tasks[i].max_gz >= 0) ? tasks[i].max_gz : -tasks[i].max_gz) / 3;
+                        const bool rev_x = (band_idx % 2) != 0;
+                        order_key = rev_x ? -static_cast<double>(tasks[i].st->center.gx)
+                                          : +static_cast<double>(tasks[i].st->center.gx);
+                    }
+                    const int tier = in_v ? (same_brush ? 0 : 1) : 2;
+                    const double d = in_v ? std::hypot(static_cast<double>(pt.x) - view_cx,
+                                                       static_cast<double>(pt.y) - view_cy)
+                                          : order_key;
                     if (row_key < best_row_key ||
                         (row_key == best_row_key && (tier < best_tier || (tier == best_tier && d < best_dist)))) {
                         best_row_key = row_key;
@@ -3238,19 +3433,29 @@ private:
             while (!ctx_.should_stop() &&
                    (res.elevation_steps_applied + res.water_cells_applied + res.verified_cells) < max_cells_this_session) {
                 std::size_t best_i = tasks.size();
+                int best_band = std::numeric_limits<int>::max();
                 int best_tier = 99;
                 double best_dist = 1e18;
                 for (std::size_t i = 0; i < tasks.size(); ++i) {
                     if (tasks[i].done) continue;
                     const int b = (tasks[i].st->brush_size == 3) ? 3 : 1;
+                    const WorldCell tv =
+                        (b == 3) ? WorldCell{tasks[i].st->center.gx + 1, tasks[i].st->center.gz + 1} : tasks[i].st->center;
                     const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, b, (b == 3) ? 4 : 16);
-                    const Point pt = calib_.world_vertex_to_screen_at_level(tasks[i].st->center, tasks[i].st->build_level);
+                    const Point pt = calib_.world_vertex_to_screen_at_level(tv, tasks[i].st->build_level);
                     const bool in_v = rect_contains(sr, pt);
                     const bool same_brush = (active_brush_size_ == b);
-                    const int tier = (in_v ? 0 : 2) + (same_brush ? 0 : 1);
-                    const double d = std::hypot(static_cast<double>(pt.x) - view_cx,
-                                                static_cast<double>(pt.y) - view_cy);
-                    if (tier < best_tier || (tier == best_tier && d < best_dist)) {
+                    // 水域按 3 行条带从北往南蛇形推进（带内优先视口与同笔刷，跨带顺接），彻底杜绝四面八方乱跳！
+                    const int band = -(tasks[i].st->center.gz / 3);
+                    const bool rev_x = (std::abs(band) % 2) != 0;
+                    const int tier = in_v ? (same_brush ? 0 : 1) : 2;
+                    const double d = in_v
+                        ? std::hypot(static_cast<double>(pt.x) - view_cx, static_cast<double>(pt.y) - view_cy)
+                        : (rev_x ? -static_cast<double>(tasks[i].st->center.gx)
+                                 : +static_cast<double>(tasks[i].st->center.gx));
+                    if (band < best_band ||
+                        (band == best_band && (tier < best_tier || (tier == best_tier && d < best_dist)))) {
+                        best_band = band;
                         best_tier = tier;
                         best_dist = d;
                         best_i = i;
@@ -3311,6 +3516,7 @@ private:
     void execute_road_runs_subset(const RoadBuildPlan& plan,
                                   bool lowered_only,
                                   bool has_terrain_shaping,
+                                  WorldCell blueprint_center,
                                   std::size_t max_cells_this_session,
                                   std::vector<LiveJournalEntry>& journal,
                                   std::set<JournalKey>& verified_keys,
@@ -3424,20 +3630,34 @@ private:
             while (!ctx_.should_stop() &&
                    (res.elevation_steps_applied + res.water_cells_applied + res.verified_cells) < max_cells_this_session) {
                 std::size_t best_i = tasks.size();
+                int best_group = std::numeric_limits<int>::max();
                 int best_tier = 99;
                 double best_dist = 1e18;
                 for (std::size_t i = 0; i < tasks.size(); ++i) {
                     if (tasks[i].done) continue;
                     const int b = (tasks[i].run->brush_size == 3) ? 3 : 1;
                     const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, b, (b == 3) ? 4 : 16);
-                    const Point pt = calib_.world_to_screen_at_level(
-                        tasks[i].run->stamps[tasks[i].stamp_idx].center, tasks[i].run->build_level);
+                    const WorldCell st_c = tasks[i].run->stamps[tasks[i].stamp_idx].center;
+                    const Point pt = calib_.world_to_screen_at_level(st_c, tasks[i].run->build_level);
                     const bool in_v = rect_contains(sr, pt);
                     const bool same_brush = (active_brush_size_ == b);
-                    const int tier = (in_v ? 0 : 2) + (same_brush ? 0 : 1);
-                    const double d = std::hypot(static_cast<double>(pt.x) - view_cx,
-                                                static_cast<double>(pt.y) - view_cy);
-                    if (tier < best_tier || (tier == best_tier && d < best_dist)) {
+                    // 低层池底由中心向外扩展；高层围堰按顺时针方位角（北->东->南->西）连续铺装，零跨图乱跳！
+                    const int group = lowered_only
+                        ? static_cast<int>(std::floor(std::hypot(static_cast<double>(st_c.gx - blueprint_center.gx),
+                                                                 static_cast<double>(st_c.gz - blueprint_center.gz)) / 3.0))
+                        : 0;
+                    const int tier = in_v ? (same_brush ? 0 : 1) : 2;
+                    double d = std::hypot(static_cast<double>(pt.x) - view_cx, static_cast<double>(pt.y) - view_cy);
+                    if (!in_v && !lowered_only && has_terrain_shaping) {
+                        // 顺时针极角：正北 (0, +1) -> 0，正东 (+1, 0) -> pi/2，正南 -> pi，正西 -> 3pi/2
+                        double ang = std::atan2(static_cast<double>(st_c.gx - blueprint_center.gx),
+                                                static_cast<double>(st_c.gz - blueprint_center.gz));
+                        if (ang < 0.0) ang += 6.283185307179586;
+                        d = ang;
+                    }
+                    if (group < best_group ||
+                        (group == best_group && (tier < best_tier || (tier == best_tier && d < best_dist)))) {
+                        best_group = group;
                         best_tier = tier;
                         best_dist = d;
                         best_i = i;
@@ -3557,8 +3777,8 @@ private:
                 const bool same_sr = (items[i].mapping.slot_index == active_slot &&
                                       items[i].mapping.rotations == active_rot);
                 const bool same_slot = (items[i].mapping.slot_index == active_slot);
-                // 严格优先清光当前视口内所有白线格（同槽同角 > 同槽 > 换槽），再向最近未印白线格平滑移镜，彻底避免跨图反复横跳！
-                const int tier = (in_v ? 0 : 4) + (same_sr ? 0 : (same_slot ? 1 : 2));
+                // 视口内严格优先同槽同角 > 同槽 > 换槽；视口外直接奔向空间最近未印白线格，绝不跨过整个池塘追同方向线！
+                const int tier = in_v ? (same_sr ? 0 : (same_slot ? 1 : 2)) : 4;
                 const double d = std::hypot(static_cast<double>(pt.x) - view_cx,
                                             static_cast<double>(pt.y) - view_cy);
                 if (tier < best_tier || (tier == best_tier && d < best_dist)) {
@@ -3746,6 +3966,35 @@ WorldCell nav_grid_pos_to_world_cell(double tile_x,
         grid_gx_min + col,
         grid_gz_min + grid_height - 1 - row,
     };
+}
+
+std::optional<WorldCell> resolve_single_vertex_probe_from_open_area_diff(
+    const std::vector<WorldCell>& before_open,
+    const std::vector<WorldCell>& after_open) noexcept {
+    if (before_open.empty()) return std::nullopt;
+    std::set<std::pair<int, int>> after_set;
+    for (const auto& c : after_open) {
+        after_set.insert({c.gx, c.gz});
+    }
+    int min_gx = std::numeric_limits<int>::max();
+    int max_gx = std::numeric_limits<int>::min();
+    int min_gz = std::numeric_limits<int>::max();
+    int max_gz = std::numeric_limits<int>::min();
+    std::size_t removed_cnt = 0u;
+    for (const auto& c : before_open) {
+        if (after_set.count({c.gx, c.gz}) == 0u) {
+            min_gx = std::min(min_gx, c.gx);
+            max_gx = std::max(max_gx, c.gx);
+            min_gz = std::min(min_gz, c.gz);
+            max_gz = std::max(max_gz, c.gz);
+            ++removed_cnt;
+        }
+    }
+    if (removed_cnt < 4u || removed_cnt > 36u) return std::nullopt;
+    const int w = max_gx - min_gx + 1;
+    const int h = max_gz - min_gz + 1;
+    if (w < 3 || w > 6 || h < 3 || h > 6) return std::nullopt;
+    return WorldCell{min_gx + 2, min_gz + 2};
 }
 
 std::optional<WhiteLineStampSlotMapping> resolve_white_line_stamp_slot(

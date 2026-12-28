@@ -203,6 +203,8 @@ struct BlueprintLiveRunResult {
     WorldCell target_anchor_cell{};
     WorldCell arrived_world_cell{};
     double arrival_error_tiles = 0.0;
+    bool center_cache_calibrated = false;
+    WorldCell center_probe_correction{0, 0};
 
     std::size_t planned_runs = 0;
     std::size_t planned_cells = 0;
@@ -237,6 +239,13 @@ struct BlueprintLiveRunResult {
                                                    int grid_gx_min,
                                                    int grid_gz_min,
                                                    int grid_height) noexcept;
+
+// 从实时地图缓存 BlockTerrainInfo/*_OpenArea.bin 单顶点抬升前后的差集反推出精确世界顶点 (vx, vz)：
+// 实机已验证在平地上单点抬升 1 个顶点 (vx, vz) 会在保存并退出星球建设后于 OpenArea.bin 立刻移除
+// 严格对称的 4x4 区域 [vx-2..vx+1] x [vz-2..vz+1]，故 vx = min_gx + 2, vz = min_gz + 2（零误差锁定中心）。
+[[nodiscard]] std::optional<WorldCell> resolve_single_vertex_probe_from_open_area_diff(
+    const std::vector<WorldCell>& before_open,
+    const std::vector<WorldCell>& after_open) noexcept;
 
 // 将 15 种有向白线印花 ID 映射为「绿茵场」子槽位 (0..4) 与顺时针旋转次数 (0..3)。
 struct WhiteLineStampSlotMapping {

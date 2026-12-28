@@ -220,7 +220,7 @@ internal fun buildBlueprintTools(platform: CapabilityPlatform): List<CapabilityT
                 "nav_timeout_s" to propInt("Max seconds for cached-map navigation to target position (15..600, default 150).", min = 15, max = 600),
                 "map_checkpoint_density" to propString("Map reprobe density during cross-island walk (default medium).", enumValues = listOf("low", "medium", "high")),
                 "auto_jump" to propBool("Allow jumping 1-tier steps during navigation (default true)."),
-                "max_cells_per_session" to propInt("Optional session cell cap (0..2000; 0 defaults to batch_limit*9 for backward compatibility). Use e.g. 200 for large multi-pan Perler-bead mosaics.", min = 0, max = 2000),
+                "max_cells_per_session" to propInt("Optional session cell cap (0..4000; 0 defaults to batch_limit*9 for backward compatibility). Use e.g. 2000 for full 32x32 4-layer blueprints.", min = 0, max = 4000),
                 "timeout_seconds" to propInt("Execution timeout in seconds (10..7200, default 1800).", min = 10, max = 7200),
             ),
         ),
@@ -746,7 +746,7 @@ private suspend fun executeBlueprintDispatchBuild(platform: CapabilityPlatform, 
     val mapCheckpointDensity = args.optString("map_checkpoint_density")?.lowercase()
         ?.takeIf { it in setOf("low", "medium", "high") } ?: "medium"
     val autoJump = args.optBool("auto_jump", true)
-    val maxCellsPerSession = (args.optInt("max_cells_per_session", 0) ?: 0).coerceIn(0, 2000)
+    val maxCellsPerSession = (args.optInt("max_cells_per_session", 0) ?: 0).coerceIn(0, 4000)
     val timeoutSeconds = (args.optInt("timeout_seconds", 1800) ?: 1800).coerceIn(10, 7200)
 
     val diffReport = withContext(Dispatchers.IO) {
