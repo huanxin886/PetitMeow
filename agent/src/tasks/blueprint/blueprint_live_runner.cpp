@@ -2350,7 +2350,7 @@ private:
                     }
                 }
             }
-            if (cw >= 32.0 && ch >= 24.0) {
+            if (cw >= 48.0 && ch >= 38.0) {
                 center0 = center;
                 cw0 = cw;
                 ch0 = ch;
@@ -2478,6 +2478,10 @@ private:
         // 再通过「移动物品 -> 铺设道路」零地面触控清除绿框，保证标定阶段 0 杂砖残留！
         undo_calibration_probes(probe_ground_taps, had_unsaved_before);
         clear_road_preview_cursor();
+        if (!calib_.has_homography && (calib_.cell_w_px < 54.0 || calib_.cell_h_px < 42.0)) {
+            calib_.calibrated = false;
+            return false;
+        }
         return true;
     }
 
@@ -3585,20 +3589,39 @@ private:
         (void)tap_ref(ui_.tool_pave_btn, 0.28);
 
         // 在目标区安全视口内放置 1 个临时物理标定物（山体 +），作为中心坐标锚点！
+        // 若跨岛粗飞镜落点恰触到岛屿外围黄线/海崖导致无法落山体，自动向内陆/四向微调 1 跳补放并把微调记入 replay_hops！
+        std::vector<std::tuple<double, double, int>> replay_hops = flight_hops;
         const Rect safe1 = calib_.safe_rect_for_brush(ui_.safe_viewport, 1, 24);
         const std::array<Point, 7> probe_screen_cands = {{
             {640, 270}, {750, 270}, {530, 270}, {640, 200}, {640, 335}, {805, 210}, {475, 210}
         }};
         Point probe_pt{640, 270};
         bool probe_placed = false;
-        for (const Point& cand_pt : probe_screen_cands) {
-            if (!rect_contains(safe1, cand_pt)) continue;
-            if (!tap_ref(cand_pt, 0.35)) continue;
-            auto f = capture_norm();
-            if (f && is_right_action_button_lit(f->view(), ui_.save_btn, ui_.right_btn_radius)) {
-                probe_pt = cand_pt;
-                probe_placed = true;
-                break;
+        auto try_place_probe_here = [&]() -> bool {
+            for (const Point& cand_pt : probe_screen_cands) {
+                if (!rect_contains(safe1, cand_pt)) continue;
+                if (!tap_ref(cand_pt, 0.35)) continue;
+                auto f = capture_norm();
+                if (f && is_right_action_button_lit(f->view(), ui_.save_btn, ui_.right_btn_radius)) {
+                    probe_pt = cand_pt;
+                    return true;
+                }
+            }
+            return false;
+        };
+        probe_placed = try_place_probe_here();
+        if (!probe_placed && !replay_hops.empty() && !ctx_.should_stop()) {
+            const std::array<std::tuple<double, double, int>, 4> recover_hops = {{
+                {0.0, 1.0, 900}, {1.0, 0.0, 900}, {-1.0, 0.0, 1400}, {0.0, 1.0, 900}
+            }};
+            for (const auto& [rux, ruy, rhms] : recover_hops) {
+                if (ctx_.should_stop()) break;
+                if (!hold_pan_joystick(rux, ruy, rhms)) break;
+                replay_hops.emplace_back(rux, ruy, rhms);
+                if (try_place_probe_here()) {
+                    probe_placed = true;
+                    break;
+                }
             }
         }
         if (!probe_placed) {
@@ -3607,7 +3630,7 @@ private:
         if (!commit_in_game_save(res)) return false;
         // 保存后、退出前抓拍一帧含物理标定物的顶视正射指纹，供重进飞镜回来「看到标定物」后做亚像素锁位！
         std::optional<OrthoPatch> pre_exit_ortho;
-        if (!flight_hops.empty()) {
+        if (!replay_hops.empty()) {
             if (auto f_pre = capture_norm(); f_pre.has_value()) {
                 pre_exit_ortho = warp_frame_to_ortho(f_pre->view(), calib_);
             }
@@ -3669,8 +3692,8 @@ private:
 
         double relock_dx_cells = 0.0;
         double relock_dz_cells = 0.0;
-        bool relock_matched = flight_hops.empty();
-        if (!flight_hops.empty()) {
+        bool relock_matched = replay_hops.empty();
+        if (!replay_hops.empty()) {
             int live_reenter_cap = reenter_from_capsule;
             if (auto f_re = capture_norm(); f_re.has_value()) {
                 if (const auto obs_re = read_active_layer_capsule(f_re->view()); obs_re.has_value()) {
@@ -3680,7 +3703,7 @@ private:
             if (live_reenter_cap != reenter_to_capsule) {
                 (void)switch_layer_capsule(live_reenter_cap, reenter_to_capsule);
             }
-            for (const auto& [ux, uy, hms] : flight_hops) {
+            for (const auto& [ux, uy, hms] : replay_hops) {
                 if (ctx_.should_stop()) break;
                 (void)hold_pan_joystick(ux, uy, hms);
             }
@@ -4945,26 +4968,38 @@ WorldCell choose_clean_staging_cell_from_open_area(
         return true;
     };
 
-    if (count_5x5(preferred_center.gx, preferred_center.gz) >= 23 &&
+    auto count_7x7 = [&](int cx, int cz) -> int {
+        int cnt = 0;
+        for (int dz = -3; dz <= 3; ++dz) {
+            for (int dx = -3; dx <= 3; ++dx) {
+                if (oa_set.count({cx + dx, cz + dz}) > 0u) ++cnt;
+            }
+        }
+        return cnt;
+    };
+
+    if (count_7x7(preferred_center.gx, preferred_center.gz) >= 45 &&
         clear_of_avoid(preferred_center.gx, preferred_center.gz, 2)) {
         return preferred_center;
     }
 
-    auto search_box = [&](int bx0, int bx1, int bz0, int bz1, int min_cnt, int avoid_pad,
+    auto search_box = [&](int bx0, int bx1, int bz0, int bz1, int min_5x5, int min_7x7, int avoid_pad,
                           bool require_avoid) -> std::optional<WorldCell> {
         std::optional<WorldCell> best;
         int best_cnt = -1;
         double best_dist = 1e18;
         for (int cz = bz0; cz <= bz1; ++cz) {
             for (int cx = bx0; cx <= bx1; ++cx) {
-                const int cnt = count_5x5(cx, cz);
-                if (cnt < min_cnt) continue;
+                const int cnt5 = count_5x5(cx, cz);
+                if (cnt5 < min_5x5) continue;
+                const int cnt7 = (min_7x7 > 0) ? count_7x7(cx, cz) : cnt5;
+                if (min_7x7 > 0 && cnt7 < min_7x7) continue;
                 if (require_avoid && !clear_of_avoid(cx, cz, avoid_pad)) continue;
                 const double dist = std::hypot(static_cast<double>(cx - preferred_center.gx),
                                                static_cast<double>(cz - preferred_center.gz));
                 if (!best.has_value() || dist < best_dist - 1e-6 ||
-                    (std::abs(dist - best_dist) <= 1e-6 && cnt > best_cnt)) {
-                    best_cnt = cnt;
+                    (std::abs(dist - best_dist) <= 1e-6 && cnt7 > best_cnt)) {
+                    best_cnt = cnt7;
                     best_dist = dist;
                     best = WorldCell{cx, cz};
                 }
@@ -4974,14 +5009,15 @@ WorldCell choose_clean_staging_cell_from_open_area(
     };
 
     if (!avoid_set.empty()) {
-        // 优先在蓝图周边 6 格缓冲带内挑选离中心最近的 5x5 干净平地，并留出 ±2 / ±1 / 0 格安全间距
+        // 优先在蓝图盒内与内陆深平地（7x7>=46，确保四面均距悬崖/海岸黄线 >=3 格！）挑选避开施工格的干净标定点
         const int ex0 = min_gx - 6;
         const int ex1 = max_gx + 6;
         const int ez0 = min_gz - 6;
         const int ez1 = max_gz + 6;
-        if (auto p = search_box(ex0, ex1, ez0, ez1, 23, 2, true); p.has_value()) return *p;
-        if (auto p = search_box(ex0, ex1, ez0, ez1, 23, 1, true); p.has_value()) return *p;
-        if (auto p = search_box(ex0, ex1, ez0, ez1, 20, 0, true); p.has_value()) return *p;
+        if (auto p = search_box(min_gx, max_gx, min_gz, max_gz, 25, 46, 2, true); p.has_value()) return *p;
+        if (auto p = search_box(ex0, ex1, ez0, ez1, 25, 46, 2, true); p.has_value()) return *p;
+        if (auto p = search_box(ex0, ex1, ez0, ez1, 23, 42, 1, true); p.has_value()) return *p;
+        if (auto p = search_box(ex0, ex1, ez0, ez1, 20, 0, 0, true); p.has_value()) return *p;
     }
 
     WorldCell best = preferred_center;
