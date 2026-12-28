@@ -963,17 +963,45 @@ public:
         };
         res.target_anchor_cell = blueprint_center;
         WorldCell anchor_cell = blueprint_center;
+        WorldCell staging_target = blueprint_center;
+        std::optional<WorldCell> player_world_cell;
         bool navigated_to_world = false;
         bool use_camera_fly_mode = false;
         if (cfg_.navigate_to_target && !ctx_.should_stop()) {
-            // 优先使用星球建设「纯左摇杆自由飞镜 + 实时缓存中心标识物锁位」：
-            // 无需角色本人徒步寻路、绝不被已挖凹坑/高墙卡住、可无视地形自由飞越全岛抵达任意目标坐标！
+            // 优先采用「先看 M 图只读确定角色位置（零步行）-> 进星球建设切层高胶囊并用左摇杆直飞目标中心
+            // -> 在目标中心放 1 个物理标定物保存退出刷实时缓存 -> 重进直飞回目标中心视觉看到标定物后亚像素锁位并消掉开建」：
+            // 全程零角色走路、出生在保护区中心广场也能一步直飞可建造目标区，且标定物直接建在目标中心彻底清零跨岛飞镜漂移！
             std::optional<nav::bpp::MapKey> probe_key_check;
             const auto live_cache_check = read_live_open_area_snapshot(probe_key_check);
             if (live_cache_check.has_value() && !live_cache_check->cells.empty()) {
                 use_camera_fly_mode = true;
-                ctx_.emit_log("【蓝图实机建设】已启用星球建设纯左摇杆自由飞镜定位模式（免角色徒步、无视悬崖/护城河），目标中心=(" +
-                              std::to_string(blueprint_center.gx) + "," + std::to_string(blueprint_center.gz) + ")！");
+                staging_target = choose_clean_staging_cell_from_open_area(
+                    blueprint_center, min_gx, max_gx, min_gz, max_gz, live_cache_check->cells);
+                // 若当前不在星球建设内（或无有效同地视口缓存），先只读看一次 M 图拿到角色世界坐标（不走一步！）
+                const fs::path anchor_cache_path = resolve_overrides() / "blueprints" / "live_viewport_anchor.json";
+                bool can_reuse_in_build = false;
+                if (auto f_chk = capture_norm(); f_chk.has_value() && is_in_road_mode(f_chk->view())) {
+                    if (const auto cached_anchor = load_viewport_anchor_cache(anchor_cache_path); cached_anchor.has_value()) {
+                        const std::int64_t age_ms = std::abs(now_epoch_ms() - cached_anchor->updated_at_ms);
+                        const bool island_ok = cfg_.island_id.empty() || cached_anchor->island_id.empty() ||
+                                               cfg_.island_id == cached_anchor->island_id;
+                        if (island_ok && age_ms <= 15LL * 60LL * 1000LL) {
+                            can_reuse_in_build = true;
+                        }
+                    }
+                }
+                if (!can_reuse_in_build) {
+                    WorldCell pwc{};
+                    if (probe_player_world_position_readonly(blueprint_center, pwc, res)) {
+                        player_world_cell = pwc;
+                        ctx_.emit_log("【蓝图实机建设】已看地图确定角色位置 world=(" +
+                                      std::to_string(pwc.gx) + "," + std::to_string(pwc.gz) +
+                                      ")（免角色徒步），准备进星球建设用左摇杆直飞目标标定点 (" +
+                                      std::to_string(staging_target.gx) + "," + std::to_string(staging_target.gz) + ")！");
+                    } else if (cfg_.require_map_navigation) {
+                        return res;
+                    }
+                }
             } else {
                 if (!navigate_to_world_anchor_if_needed(blueprint_center, anchor_cell, navigated_to_world, res)) {
                     return res;
@@ -999,15 +1027,17 @@ public:
             return res;
         }
         active_top_tab_ = PlanetTopTab::Road;
+        const int target_capsule_level = has_terrain_shaping ? site_baseline_level_ : uniform_flat_level;
         int detected_capsule_level = site_baseline_level_;
         if (auto cap_f = capture_norm(); cap_f.has_value()) {
             if (const auto cap_lv = read_active_layer_capsule(cap_f->view()); cap_lv.has_value()) {
                 detected_capsule_level = *cap_lv;
                 ctx_.emit_log("【蓝图实机建设】检测到入口右侧层高胶囊=" +
                               std::to_string(detected_capsule_level) + "层（目标地基基线=" +
-                              std::to_string(site_baseline_level_) + "层）");
+                              std::to_string(target_capsule_level) + "层）");
             }
         }
+        const int entry_capsule_level = detected_capsule_level;
 
         // 4. 确保切到「路面」子页签与「铺设道路」工具，且先置 1 格做网格步距标定。
         if (!ensure_pave_tool_ready(res)) {
@@ -1028,76 +1058,114 @@ public:
             }
         }
 
-        // 6. 视口单格步距与 3x3 透视单应性标定（拟合 H，随后结合 3D 高差视差精准落笔 1..4 层）。
-        if (!calibrate_viewport(anchor_cell, navigated_to_world || use_camera_fly_mode, res)) {
+        // 5.5 零步行左摇杆直飞目标标定点（仅当已知角色位置且尚未复用建设视口锚点时）：
+        //     先切右侧层高胶囊到目标基线层，再按 (staging_target - player_world_cell) 直接用左摇杆飞离出生点（哪怕在广场/悬崖/水边），
+        //     飞抵目标区上方后再标定 3x3 透视 H 并在目标中心放置物理标定物！
+        std::vector<std::tuple<double, double, int>> coarse_flight_hops;
+        const fs::path pre_anchor_cache_path = resolve_overrides() / "blueprints" / "live_viewport_anchor.json";
+        bool reused_cached_viewport = false;
+        if (use_camera_fly_mode && !player_world_cell.has_value()) {
+            if (const auto cached_anchor = load_viewport_anchor_cache(pre_anchor_cache_path); cached_anchor.has_value()) {
+                const std::int64_t age_ms = std::abs(now_epoch_ms() - cached_anchor->updated_at_ms);
+                const bool island_ok = cfg_.island_id.empty() || cached_anchor->island_id.empty() ||
+                                       cfg_.island_id == cached_anchor->island_id;
+                if (island_ok && age_ms <= 15LL * 60LL * 1000LL) {
+                    anchor_cell = cached_anchor->center_cell;
+                    reused_cached_viewport = true;
+                    reused_viewport_anchor_ = true;
+                    navigated_to_world = true;
+                    ctx_.emit_log("【蓝图实机建设】复用当前建设视口缓存中心 (" + std::to_string(anchor_cell.gx) + "," +
+                                  std::to_string(anchor_cell.gz) + ")，免退出直接衔接施工…");
+                }
+            }
+        }
+        if (use_camera_fly_mode && !reused_cached_viewport && !ctx_.should_stop()) {
+            if (detected_capsule_level != target_capsule_level) {
+                if (switch_layer_capsule(detected_capsule_level, target_capsule_level)) {
+                    detected_capsule_level = target_capsule_level;
+                    ctx_.emit_log("【蓝图实机建设】起飞前已将右侧层高胶囊切换至 " +
+                                  std::to_string(target_capsule_level) + "层，与目标地基基线对齐！");
+                }
+            }
+            if (player_world_cell.has_value()) {
+                load_pan_joystick_calib_if_present();
+                const double fly_dist = std::hypot(
+                    static_cast<double>(staging_target.gx - player_world_cell->gx),
+                    static_cast<double>(staging_target.gz - player_world_cell->gz));
+                if (fly_dist > 1.5) {
+                    ctx_.emit_log("【蓝图实机建设】左摇杆直接飞镜前往目标区标定点 (" +
+                                  std::to_string(staging_target.gx) + "," + std::to_string(staging_target.gz) +
+                                  ")（起点=(" + std::to_string(player_world_cell->gx) + "," +
+                                  std::to_string(player_world_cell->gz) + ")，直线 " +
+                                  std::to_string(static_cast<int>(std::lround(fly_dist))) + " 格）…");
+                    fly_camera_coarse_to_target(
+                        static_cast<double>(player_world_cell->gx),
+                        static_cast<double>(player_world_cell->gz),
+                        static_cast<double>(staging_target.gx),
+                        static_cast<double>(staging_target.gz),
+                        coarse_flight_hops, res);
+                }
+                anchor_cell = staging_target;
+            }
+        }
+
+        // 6. 视口单格步距与 3x3 透视单应性标定（已在目标可建区上方拟合精确 H，若落点恰在局部水/坑上自动微调 1 跳）。
+        bool calib_ok = calibrate_viewport(anchor_cell, navigated_to_world || use_camera_fly_mode, res);
+        if (!calib_ok && use_camera_fly_mode && !ctx_.should_stop()) {
+            const std::array<std::pair<double, double>, 4> nudge_dirs = {{
+                {1.0, 0.0}, {0.0, -1.0}, {-1.0, 0.0}, {0.0, 1.0}
+            }};
+            for (const auto& [ux, uy] : nudge_dirs) {
+                if (calib_ok || ctx_.should_stop()) break;
+                for (int hop = 0; hop < 3 && !calib_ok && !ctx_.should_stop(); ++hop) {
+                    if (!hold_pan_joystick(ux, uy, 600)) break;
+                    coarse_flight_hops.emplace_back(ux, uy, 600);
+                    calib_ok = calibrate_viewport(anchor_cell, true, res);
+                }
+            }
+        }
+        if (!calib_ok) {
             res.stop_code = "viewport_calibration_failed";
-            res.message = "未能标定移动端地面网格尺寸（请确保处于开阔可铺地面上方），已安全拦截落砖";
+            res.message = "未能标定移动端地面网格尺寸（请确保目标建造区存在可铺平地），已安全拦截落砖";
             return res;
         }
         calib_.reference_build_level = has_terrain_shaping ? detected_capsule_level : uniform_flat_level;
         calib_.elevation_parallax_y_px_per_level = ui_.elevation_parallax_y_px_per_level;
         calib_.elevation_parallax_x_scale_per_level = ui_.elevation_parallax_x_scale_per_level;
         res.calibration_passed = true;
-        // 6.2 实时地图缓存全局 0.000 格物理标识物锁位 + 左摇杆自由飞镜直达目标中心：
-        //     - 在入口视口放置 1 个临时物理探针顶点 -> 保存退出 -> 事件驱动读取 OpenArea.bin + Navmesh/*.nav 双核差集
-        //       反推镜头绝对世界坐标 (cam_gx, cam_gz)（全局免走路、免 M 图、免疫 NPC）-> 重进清除探针；
-        //     - 随后直接用左摇杆飞镜直达 blueprint_center（无视悬崖/护城河）；若入口胶囊层与目标基线不同则自动切换胶囊层！
-        if (use_camera_fly_mode && !ctx_.should_stop()) {
-            const fs::path anchor_cache_path = resolve_overrides() / "blueprints" / "live_viewport_anchor.json";
-            bool entry_locked = false;
-            if (const auto cached_anchor = load_viewport_anchor_cache(anchor_cache_path); cached_anchor.has_value()) {
-                const std::int64_t age_ms = std::abs(now_epoch_ms() - cached_anchor->updated_at_ms);
-                const bool island_ok = cfg_.island_id.empty() || cached_anchor->island_id.empty() ||
-                                       cfg_.island_id == cached_anchor->island_id;
-                if (island_ok && age_ms <= 15LL * 60LL * 1000LL) {
-                    const double dx = static_cast<double>(cached_anchor->center_cell.gx) - calib_.cam_anchor_gx;
-                    const double dz = static_cast<double>(cached_anchor->center_cell.gz) - calib_.cam_anchor_gz;
-                    anchor_cell = cached_anchor->center_cell;
-                    calib_.anchor_cell = anchor_cell;
-                    calib_.cam_anchor_gx += dx;
-                    calib_.cam_anchor_gz += dz;
-                    reused_viewport_anchor_ = true;
-                    navigated_to_world = true;
-                    entry_locked = true;
-                    ctx_.emit_log("【蓝图实机建设】复用当前建设视口缓存中心 (" + std::to_string(anchor_cell.gx) + "," +
-                                  std::to_string(anchor_cell.gz) + ")，准备左摇杆直飞目标中心…");
-                }
+
+        // 6.2 在目标区放置物理标定物 -> 保存并留存正射指纹 -> 退出读取实时 OpenArea/NVDB 反推 0.000 格绝对坐标
+        //     -> 重进星球建设沿左摇杆飞回并视觉看到标定物完成亚像素锁位 -> 保留标定物直接以它为中心开始搭建，
+        //     待全部其他区域建完后才在收尾阶段清除临时标定物！
+        std::optional<WorldCell> deferred_landmark_to_clear;
+        int deferred_landmark_raised_level = calib_.reference_build_level + 1;
+        if (use_camera_fly_mode && !reused_cached_viewport && !ctx_.should_stop()) {
+            const bool locked = localize_camera_via_physical_landmark(
+                anchor_cell, /*global_mode=*/!player_world_cell.has_value(), res,
+                coarse_flight_hops, entry_capsule_level, target_capsule_level,
+                player_world_cell.has_value() ? std::optional<WorldCell>{staging_target} : std::nullopt,
+                &deferred_landmark_to_clear);
+            if (locked) {
+                navigated_to_world = true;
+                deferred_landmark_raised_level = calib_.reference_build_level + 1;
+            } else if (cfg_.require_map_navigation) {
+                res.stop_code = "center_landmark_calibration_failed";
+                res.message = "目标中心物理标定物未能视觉锁定或解析坐标，已安全拦截避免错位施工";
+                return res;
             }
-            if (!entry_locked) {
-                entry_locked = localize_camera_via_physical_landmark(anchor_cell, /*global_mode=*/true, res);
-                if (entry_locked) {
-                    navigated_to_world = true;
-                } else if (cfg_.require_map_navigation) {
-                    res.stop_code = "center_landmark_calibration_failed";
-                    res.message = "实时地图缓存中心标识物未能锁定位姿，已安全拦截避免错位施工";
-                    return res;
-                }
-            }
-            if (entry_locked && !ctx_.should_stop()) {
-                // 若角色站在 1 层凹坑中进入建设导致胶囊为 1 层，在起飞前先将右侧胶囊切回目标基线层，
-                // 使后续飞越目标高原时全程保持 dl=0 精确 1.000x 尺度！
-                const int target_capsule_level = has_terrain_shaping ? site_baseline_level_ : uniform_flat_level;
-                if (detected_capsule_level != target_capsule_level) {
-                    if (switch_layer_capsule(detected_capsule_level, target_capsule_level)) {
-                        detected_capsule_level = target_capsule_level;
-                        calib_.reference_build_level = target_capsule_level;
-                        ctx_.emit_log("【蓝图实机建设】已将右侧层高胶囊切换至 " +
-                                      std::to_string(target_capsule_level) + "层，与目标地基基线完全对齐！");
-                    }
-                }
+            if (locked && !ctx_.should_stop()) {
                 load_pan_joystick_calib_if_present();
                 const double fly_dist = std::hypot(
                     static_cast<double>(blueprint_center.gx) - calib_.cam_anchor_gx,
                     static_cast<double>(blueprint_center.gz) - calib_.cam_anchor_gz);
                 if (fly_dist > 1.5) {
-                    ctx_.emit_log("【蓝图实机建设】左摇杆自由飞镜前往蓝图中心 (" +
+                    ctx_.emit_log("【蓝图实机建设】已视觉锁定目标标定物（保留至全部完工后清除），以标定物为基准移镜至蓝图中心 (" +
                                   std::to_string(blueprint_center.gx) + "," + std::to_string(blueprint_center.gz) +
-                                  ")（当前镜头=(" + std::to_string(calib_.cam_anchor_gx).substr(0, 6) + "," +
-                                  std::to_string(calib_.cam_anchor_gz).substr(0, 6) + ")，直线 " +
-                                  std::to_string(static_cast<int>(std::lround(fly_dist))) + " 格）…");
+                                  ")（当前=(" + std::to_string(calib_.cam_anchor_gx).substr(0, 6) + "," +
+                                  std::to_string(calib_.cam_anchor_gz).substr(0, 6) + ")）…");
                     (void)ensure_cell_in_safe_viewport(
                         blueprint_center, 1, res, /*allow_ground_resnap=*/false, calib_.reference_build_level,
-                        /*is_vertex_grid=*/false, /*max_pan_iters=*/120);
+                        /*is_vertex_grid=*/false, /*max_pan_iters=*/60);
                 }
                 res.navigated_to_target = true;
                 res.arrived_world_cell = WorldCell{
@@ -1108,6 +1176,21 @@ public:
                     static_cast<double>(blueprint_center.gx) - calib_.cam_anchor_gx,
                     static_cast<double>(blueprint_center.gz) - calib_.cam_anchor_gz);
             }
+        } else if (use_camera_fly_mode && reused_cached_viewport && !ctx_.should_stop()) {
+            load_pan_joystick_calib_if_present();
+            const double fly_dist = std::hypot(
+                static_cast<double>(blueprint_center.gx) - calib_.cam_anchor_gx,
+                static_cast<double>(blueprint_center.gz) - calib_.cam_anchor_gz);
+            if (fly_dist > 1.5) {
+                (void)ensure_cell_in_safe_viewport(
+                    blueprint_center, 1, res, /*allow_ground_resnap=*/false, calib_.reference_build_level,
+                    /*is_vertex_grid=*/false, /*max_pan_iters=*/120);
+            }
+            res.navigated_to_target = true;
+            res.arrived_world_cell = WorldCell{
+                static_cast<int>(std::lround(calib_.cam_anchor_gx)),
+                static_cast<int>(std::lround(calib_.cam_anchor_gz)),
+            };
         } else if (has_terrain_shaping && navigated_to_world && !reused_viewport_anchor_ && !ctx_.should_stop()) {
             (void)localize_camera_via_physical_landmark(anchor_cell, /*global_mode=*/false, res);
         }
@@ -1212,6 +1295,25 @@ public:
         if (!pending_stamp_runs.empty() && !ctx_.should_stop()) {
             if (active_top_tab_ == PlanetTopTab::Road || switch_planet_top_tab(PlanetTopTab::Road, res)) {
                 execute_white_line_stamp_runs(pending_stamp_runs, blocked_world_cells, res, dirty_since_save);
+            }
+        }
+
+        // 收尾：全部施工完成后，最后再回到中心物理标定物处将其降回原高程（绝不在建造中途提前清除！）
+        if (deferred_landmark_to_clear.has_value() && !ctx_.should_stop()) {
+            ctx_.emit_log("【蓝图实机建设】主体施工已全部完成，正在最后清除临时物理标定物 (" +
+                          std::to_string(deferred_landmark_to_clear->gx) + "," +
+                          std::to_string(deferred_landmark_to_clear->gz) + ")…");
+            if (switch_planet_top_tab(PlanetTopTab::Terrain, res)) {
+                (void)switch_brush_size(1, res);
+                (void)tap_ref(ui_.tool_clear_btn, 0.28);
+                if (ensure_cell_in_safe_viewport(
+                        *deferred_landmark_to_clear, 1, res, /*allow_ground_resnap=*/false,
+                        deferred_landmark_raised_level, /*is_vertex_grid=*/true, /*max_pan_iters=*/40)) {
+                    const Point clear_pt = calib_.world_vertex_to_screen_at_level(
+                        *deferred_landmark_to_clear, deferred_landmark_raised_level);
+                    (void)tap_ref(clear_pt, 0.35);
+                    ++dirty_since_save;
+                }
             }
         }
 
@@ -1422,6 +1524,89 @@ private:
             fs::remove(path, ec);
             ec.clear();
             fs::rename(tmp, path, ec);
+        }
+    }
+
+    // 只读看一次 M 地图读取当前角色世界坐标 (player_gx, player_gz)，严禁走动一步！
+    bool probe_player_world_position_readonly(WorldCell target_center,
+                                              WorldCell& out_player_wc,
+                                              BlueprintLiveRunResult& res) {
+        const fs::path pi_root = resolve_pi_root_for_nav();
+        if (pi_root.empty() || ctx_.mapper == nullptr || ctx_.clock == nullptr) {
+            return false;
+        }
+        ensure_main_world_for_navigation(res);
+        if (ctx_.should_stop()) {
+            res.stop_code = "stopped";
+            res.message = "看地图定位期间收到停止信号";
+            return false;
+        }
+        nav::NavSession nav;
+        nav::NavSessionOptions nav_opt{};
+        nav_opt.use_cached_map = true;
+        nav_opt.island_id = cfg_.island_id;
+        nav_opt.pi_root = pi_root;
+        nav_opt.allow_initial_map_open = true;
+        nav_opt.auto_jump_on_prompt = false;
+        const bool attached = nav.try_attach(ctx_, "auto_navigate", nav_opt);
+        nav::NavIdleGuard idle_guard{&nav, &ctx_};
+        res.zero_touch_guaranteed = false;
+        if (!attached) {
+            if (cfg_.require_map_navigation) {
+                res.stop_code = "map_navigation_attach_failed";
+                res.message = "未能挂载本地缓存岛屿地图读取角色位置，已安全拦截";
+            }
+            return false;
+        }
+        int gx_min = nav::bpp::kWorldGridGxMin;
+        int gz_min = nav::bpp::kWorldGridGzMin;
+        int grid_w = nav.grid().width();
+        int grid_h = nav.grid().height();
+        load_island_world_grid_bounds(nav, gx_min, gz_min, grid_w, grid_h);
+        const Point goal_pt = world_cell_to_nav_grid_tile(target_center, gx_min, gz_min, grid_h);
+        if (goal_pt.x < 0 || goal_pt.y < 0 || goal_pt.x >= grid_w || goal_pt.y >= grid_h) {
+            res.stop_code = "target_out_of_island_bounds";
+            res.message = "蓝图指定坐标 world=(" + std::to_string(target_center.gx) + "," +
+                          std::to_string(target_center.gz) + ") 超出当前岛屿缓存地图范围，已安全拦截";
+            return false;
+        }
+        const nav::Pose2D p = nav.pose();
+        out_player_wc = nav_grid_pos_to_world_cell(p.x, p.y, gx_min, gz_min, grid_h);
+        active_island_id_ = nav.island_id();
+        sleep_s(0.35);
+        return true;
+    }
+
+    // 标定 H 之前的左摇杆粗飞镜：利用已持久化摇杆速度直接从角色出生点飞抵目标区上方（无视保护区广场/水域/悬崖）。
+    void fly_camera_coarse_to_target(double from_gx,
+                                     double from_gz,
+                                     double to_gx,
+                                     double to_gz,
+                                     std::vector<std::tuple<double, double, int>>& out_hops,
+                                     BlueprintLiveRunResult& res) {
+        const double cell_w = (calib_.cell_w_px >= 40.0) ? calib_.cell_w_px : 77.0;
+        const double cell_h = (calib_.cell_h_px >= 35.0) ? calib_.cell_h_px : 64.0;
+        const double speed_x = (calib_.pan_px_per_sec_x >= 120.0) ? calib_.pan_px_per_sec_x : 275.0;
+        const double speed_y = (calib_.pan_px_per_sec_y >= 100.0) ? calib_.pan_px_per_sec_y : 202.0;
+        const double bias_x = calib_.pan_joystick_calibrated ? calib_.pan_bias_px_x : 0.0;
+        const double bias_y = calib_.pan_joystick_calibrated ? calib_.pan_bias_px_y : 0.0;
+        double rem_px_x = (to_gx - from_gx) * cell_w;
+        double rem_px_y = -(to_gz - from_gz) * cell_h;
+        for (int hop = 0; hop < 30 && !ctx_.should_stop(); ++hop) {
+            const double dist_px = std::hypot(rem_px_x, rem_px_y);
+            if (dist_px < 40.0) break;
+            const double ux = rem_px_x / dist_px;
+            const double uy = rem_px_y / dist_px;
+            const double spd = std::max(80.0, std::hypot(ux * speed_x, uy * speed_y));
+            const double bias = std::abs(ux) * bias_x + std::abs(uy) * bias_y;
+            const double step_px = std::min(dist_px, 240.0);
+            const int hold_ms = std::clamp(static_cast<int>(std::lround(((step_px - bias) / spd) * 1000.0)), 140, 950);
+            if (!hold_pan_joystick(ux, uy, hold_ms)) break;
+            out_hops.emplace_back(ux, uy, hold_ms);
+            ++res.camera_pans;
+            const double moved_px = spd * (static_cast<double>(hold_ms) / 1000.0) + bias;
+            rem_px_x -= ux * moved_px;
+            rem_px_y -= uy * moved_px;
         }
     }
 
@@ -3278,9 +3463,15 @@ private:
     // - global_mode=true：纯左摇杆飞镜模式，无需任何先验角色坐标！在入口视口放置 1 个临时山体标识物 -> 保存退出
     //   -> 事件驱动等待 OpenArea.bin/Navmesh 落盘刷新 -> 全岛唯一反推精确 0.000 格世界坐标 -> 重进原机位一键清除标识物！
     // - global_mode=false：保留原地图寻路微调纠偏兼容。
-    bool localize_camera_via_physical_landmark(WorldCell& anchor_cell,
-                                               bool global_mode,
-                                               BlueprintLiveRunResult& res) {
+    bool localize_camera_via_physical_landmark(
+        WorldCell& anchor_cell,
+        bool global_mode,
+        BlueprintLiveRunResult& res,
+        const std::vector<std::tuple<double, double, int>>& flight_hops = {},
+        int reenter_from_capsule = 2,
+        int reenter_to_capsule = 2,
+        std::optional<WorldCell> expected_target_hint = std::nullopt,
+        std::optional<WorldCell>* out_deferred_landmark = nullptr) {
         std::optional<nav::bpp::MapKey> active_key;
         const auto before_snap = read_live_open_area_snapshot(active_key);
         if (!before_snap.has_value() || before_snap->cells.empty()) {
@@ -3292,7 +3483,7 @@ private:
         if (!switch_brush_size(1, res)) return false;
         (void)tap_ref(ui_.tool_pave_btn, 0.28);
 
-        // 选取入口安全区内第一个能真正抬升并点亮保存按钮的干净标识物落点（兼容坑边/崖边/草地）
+        // 在目标区安全视口内放置 1 个临时物理标定物（山体 +），作为中心坐标锚点！
         const Rect safe1 = calib_.safe_rect_for_brush(ui_.safe_viewport, 1, 24);
         const std::array<Point, 7> probe_screen_cands = {{
             {640, 270}, {750, 270}, {530, 270}, {640, 200}, {640, 335}, {805, 210}, {475, 210}
@@ -3313,11 +3504,20 @@ private:
             return false;
         }
         if (!commit_in_game_save(res)) return false;
+        // 保存后、退出前抓拍一帧含物理标定物的顶视正射指纹，供重进飞镜回来「看到标定物」后做亚像素锁位！
+        std::optional<OrthoPatch> pre_exit_ortho;
+        if (!flight_hops.empty()) {
+            if (auto f_pre = capture_norm(); f_pre.has_value()) {
+                pre_exit_ortho = warp_frame_to_ortho(f_pre->view(), calib_);
+            }
+        }
         // 退出星球建设触发游戏立即刷新 BlockTerrainInfo/*_OpenArea.bin 与 Navmesh/*.nav
         if (!tap_ref(ui_.top_exit_btn, 2.00)) return false;
 
         const std::optional<WorldCell> expected_hint =
-            global_mode ? std::nullopt : std::optional<WorldCell>{anchor_cell};
+            expected_target_hint.has_value()
+                ? expected_target_hint
+                : (global_mode ? std::nullopt : std::optional<WorldCell>{anchor_cell});
         std::optional<WorldCell> true_probe_v;
         std::string lock_source = "none";
         bool file_updated = false;
@@ -3358,28 +3558,72 @@ private:
             sleep_s(0.80);
         }
 
-        // 无论识别成功与否，立刻重新进入星球建设（像素级原机位）把该临时物理标识物降回原高程，绝不留杂土块！
+        // 立刻重进星球建设：若此前经左摇杆飞往目标区，先切回基线胶囊并按原路飞回标定物上方，
+        // 视觉看到并匹配 pre_exit_ortho 亚像素锁定 0.02 格精确坐标，再把临时物理标定物降回原高程！
         if (!ensure_road_mode_ready(res)) return false;
         active_top_tab_ = PlanetTopTab::Road;
         active_material_id_.clear();
         current_material_page_ = 0;
         active_brush_size_ = 0;
-        if (switch_planet_top_tab(PlanetTopTab::Terrain, res)) {
-            (void)switch_brush_size(1, res);
-            (void)tap_ref(ui_.tool_clear_btn, 0.28);
-            const Point restore_pt{
-                static_cast<int>(std::lround(640.0 + (static_cast<double>(probe_pt.x) - 640.0) *
-                                                     (1.0 + calib_.elevation_parallax_x_scale_per_level))),
-                static_cast<int>(std::lround(static_cast<double>(probe_pt.y) + calib_.elevation_parallax_y_px_per_level)),
-            };
-            (void)tap_ref(restore_pt, 0.35);
-            (void)commit_in_game_save(res);
+
+        double relock_dx_cells = 0.0;
+        double relock_dz_cells = 0.0;
+        bool relock_matched = flight_hops.empty();
+        if (!flight_hops.empty()) {
+            if (reenter_from_capsule != reenter_to_capsule) {
+                (void)switch_layer_capsule(reenter_from_capsule, reenter_to_capsule);
+            }
+            for (const auto& [ux, uy, hms] : flight_hops) {
+                if (ctx_.should_stop()) break;
+                (void)hold_pan_joystick(ux, uy, hms);
+            }
+            if (pre_exit_ortho.has_value()) {
+                auto try_see_landmark = [&]() -> bool {
+                    auto f_post = capture_norm();
+                    if (!f_post.has_value()) return false;
+                    const OrthoPatch post_ortho = warp_frame_to_ortho(f_post->view(), calib_);
+                    const OrthoShiftResult om = correlate_ortho_patches(*pre_exit_ortho, post_ortho, 50, 40);
+                    if (om.valid && om.r1 >= 0.50) {
+                        relock_dx_cells = om.d_cam_gx;
+                        relock_dz_cells = om.d_cam_gz;
+                        relock_matched = true;
+                        ctx_.emit_log("【蓝图实机建设】已视觉看到并锁定目标物理标定物：重进微偏=(" +
+                                      std::to_string(relock_dx_cells).substr(0, 5) + "," +
+                                      std::to_string(relock_dz_cells).substr(0, 5) + ")格 (r1=" +
+                                      std::to_string(om.r1).substr(0, 5) + ")");
+                        return true;
+                    }
+                    return false;
+                };
+                if (!try_see_landmark()) {
+                    // 若跨岛长飞存在 >4 格开环余差，在周边做 4 向短距搜寻直至视觉看到标定物
+                    const std::array<std::tuple<double, double, int>, 4> search_hops = {{
+                        {1.0, 0.0, 700}, {-1.0, 0.0, 1200}, {0.5, -0.866, 900}, {0.0, 1.0, 1100}
+                    }};
+                    for (const auto& [sux, suy, shms] : search_hops) {
+                        if (ctx_.should_stop()) break;
+                        if (!hold_pan_joystick(sux, suy, shms)) break;
+                        if (try_see_landmark()) break;
+                    }
+                }
+            }
         }
 
         if (!true_probe_v.has_value()) {
+            if (switch_planet_top_tab(PlanetTopTab::Terrain, res)) {
+                (void)switch_brush_size(1, res);
+                (void)tap_ref(ui_.tool_clear_btn, 0.28);
+                const Point restore_pt{
+                    static_cast<int>(std::lround(640.0 + (static_cast<double>(probe_pt.x) - 640.0) *
+                                                         (1.0 + calib_.elevation_parallax_x_scale_per_level))),
+                    static_cast<int>(std::lround(static_cast<double>(probe_pt.y) + calib_.elevation_parallax_y_px_per_level)),
+                };
+                (void)tap_ref(restore_pt, 0.35);
+                (void)commit_in_game_save(res);
+            }
             ctx_.emit_level_log(
                 common::LogLevel::Warn,
-                "【蓝图实机建设】实时地图缓存物理标识物未检出差集(file=" + before_snap->path_str +
+                "【蓝图实机建设】实时地图缓存物理标定物未检出差集(file=" + before_snap->path_str +
                     " updated=" + std::to_string(file_updated ? 1 : 0) + " before=" +
                     std::to_string(before_oa.size()) + " after=" + std::to_string(last_after_n) +
                     " pt=(" + std::to_string(probe_pt.x) + "," + std::to_string(probe_pt.y) + "))");
@@ -3387,11 +3631,11 @@ private:
         }
         const auto rel_opt = calib_.screen_to_world_rel(static_cast<double>(probe_pt.x), static_cast<double>(probe_pt.y));
         if (!rel_opt.has_value()) return false;
-        const double new_cam_gx = (static_cast<double>(true_probe_v->gx) - 0.5) - rel_opt->first;
-        const double new_cam_gz = (static_cast<double>(true_probe_v->gz) - 0.5) - rel_opt->second;
+        const double new_cam_gx = (static_cast<double>(true_probe_v->gx) - 0.5) - rel_opt->first + relock_dx_cells;
+        const double new_cam_gz = (static_cast<double>(true_probe_v->gz) - 0.5) - rel_opt->second + relock_dz_cells;
         const int delta_gx = static_cast<int>(std::lround(new_cam_gx - calib_.cam_anchor_gx));
         const int delta_gz = static_cast<int>(std::lround(new_cam_gz - calib_.cam_anchor_gz));
-        if (!global_mode && (std::abs(delta_gx) > 12 || std::abs(delta_gz) > 12)) {
+        if (!global_mode && !expected_target_hint.has_value() && (std::abs(delta_gx) > 12 || std::abs(delta_gz) > 12)) {
             ctx_.emit_level_log(
                 common::LogLevel::Warn,
                 "【蓝图实机建设】中心探针纠偏量异常 (" + std::to_string(delta_gx) + "," +
@@ -3408,12 +3652,39 @@ private:
         const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
         calib_.anchor_px_x = static_cast<double>(a_pt.x);
         calib_.anchor_px_y = static_cast<double>(a_pt.y);
+
+        if (!relock_matched) {
+            ctx_.emit_level_log(common::LogLevel::Warn,
+                                "【蓝图实机建设】重进飞镜后未能视觉看到目标物理标定物，已安全拦截避免错位");
+            return false;
+        }
+        // 若调用方要求保留标定物直至全部施工完成后再统一清除，则暂不清除并返回其精确世界顶点！
+        if (out_deferred_landmark != nullptr) {
+            *out_deferred_landmark = *true_probe_v;
+        } else if (switch_planet_top_tab(PlanetTopTab::Terrain, res)) {
+            (void)switch_brush_size(1, res);
+            (void)tap_ref(ui_.tool_clear_btn, 0.28);
+            if (!flight_hops.empty()) {
+                (void)ensure_cell_in_safe_viewport(
+                    *true_probe_v, 1, res, /*allow_ground_resnap=*/false, calib_.reference_build_level + 1,
+                    /*is_vertex_grid=*/true, /*max_pan_iters=*/10);
+            }
+            const Point restore_pt = flight_hops.empty()
+                ? Point{
+                      static_cast<int>(std::lround(640.0 + (static_cast<double>(probe_pt.x) - 640.0) *
+                                                           (1.0 + calib_.elevation_parallax_x_scale_per_level))),
+                      static_cast<int>(std::lround(static_cast<double>(probe_pt.y) + calib_.elevation_parallax_y_px_per_level)),
+                  }
+                : calib_.world_vertex_to_screen_at_level(*true_probe_v, calib_.reference_build_level + 1);
+            (void)tap_ref(restore_pt, 0.35);
+            (void)commit_in_game_save(res);
+        }
         res.center_cache_calibrated = true;
         res.center_probe_correction = WorldCell{delta_gx, delta_gz};
         res.arrived_world_cell = anchor_cell;
-        ctx_.emit_log("【蓝图实机建设】实时地图缓存物理标识物锁位成功(" + lock_source + ")：探针顶点=(" +
+        ctx_.emit_log("【蓝图实机建设】实时地图缓存物理标定物锁位成功(" + lock_source + ")：标定物顶点=(" +
                       std::to_string(true_probe_v->gx) + "," + std::to_string(true_probe_v->gz) +
-                      ")，当前镜头精确坐标=(" + std::to_string(calib_.cam_anchor_gx).substr(0, 6) + "," +
+                      ")，当前镜头绝对坐标=(" + std::to_string(calib_.cam_anchor_gx).substr(0, 6) + "," +
                       std::to_string(calib_.cam_anchor_gz).substr(0, 6) + ")！");
         return true;
     }
@@ -4295,7 +4566,7 @@ std::optional<WorldCell> resolve_single_vertex_probe_from_open_area_diff(
             ? std::hypot(static_cast<double>(cand.gx - expected_near->gx),
                          static_cast<double>(cand.gz - expected_near->gz))
             : 0.0;
-        if (expected_near.has_value() && dist > 14.0) continue;
+        if (expected_near.has_value() && dist > 24.0) continue;
         const int exact_4x4 = (w == 4 && h == 4 && area == 16u) ? 1 : 0;
         if (!best_v.has_value() ||
             exact_4x4 > best_exact_4x4 ||
@@ -4369,7 +4640,7 @@ std::optional<WorldCell> resolve_landmark_vertex_from_nvdb_diff(
             ? std::hypot(static_cast<double>(cand.gx - expected_near->gx),
                          static_cast<double>(cand.gz - expected_near->gz))
             : 0.0;
-        if (expected_near.has_value() && dist > 14.0) continue;
+        if (expected_near.has_value() && dist > 24.0) continue;
         if (!best_v.has_value() ||
             (expected_near.has_value() ? (dist < best_dist - 1e-6) : (area > best_area))) {
             best_v = cand;
