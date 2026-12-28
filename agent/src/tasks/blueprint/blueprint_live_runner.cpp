@@ -1655,7 +1655,8 @@ private:
             ((calib_.pan_px_per_sec_y >= 100.0) ? (calib_.pan_px_per_sec_y / cell_h) : 3.367) * kLongHoldSpeedScale;
         double rem_gx = to_gx - from_gx;
         double rem_gz = to_gz - from_gz;
-        for (int hop = 0; hop < 30 && !ctx_.should_stop(); ++hop) {
+        int consecutive_fail = 0;
+        for (int hop = 0; hop < 36 && !ctx_.should_stop(); ++hop) {
             if (std::hypot(rem_gx, rem_gz) < 0.75) break;
             const double tx = rem_gx / cps_x;
             const double tz = rem_gz / cps_y;
@@ -1665,7 +1666,12 @@ private:
             const double uy = -tz / total_t;
             const double step_t = std::min(total_t, 0.85);
             const int hold_ms = std::clamp(static_cast<int>(std::lround(step_t * 1000.0)), 140, 880);
-            if (!hold_pan_joystick(ux, uy, hold_ms)) break;
+            if (!hold_pan_joystick(ux, uy, hold_ms)) {
+                if (++consecutive_fail >= 4) break;
+                sleep_s(0.18);
+                continue;
+            }
+            consecutive_fail = 0;
             out_hops.emplace_back(ux, uy, hold_ms);
             ++res.camera_pans;
             const double used_t = static_cast<double>(hold_ms) / 1000.0;
@@ -2502,19 +2508,24 @@ private:
         const Point p1 = to_phys(end_ref);
         const int clamped_ms = std::clamp(hold_ms, 80, 1200);
         if (ctx_.touch->capability().high_freq_touch) {
-            if (!ctx_.touch->down(0, p0.x, p0.y, 1)) {
-                sleep_s(0.12);
-                if (ctx_.should_stop() || !ctx_.touch->down(0, p0.x, p0.y, 1)) return false;
-            }
-            sleep_s(0.055);
-            if (!ctx_.touch->move(0, p1.x, p1.y, 1)) {
+            for (int attempt = 0; attempt < 3 && !ctx_.should_stop(); ++attempt) {
+                if (!ctx_.touch->down(0, p0.x, p0.y, 1)) {
+                    (void)ctx_.touch->up(0);
+                    sleep_s(0.14);
+                    continue;
+                }
+                sleep_s(0.055);
+                if (!ctx_.touch->move(0, p1.x, p1.y, 1)) {
+                    (void)ctx_.touch->up(0);
+                    sleep_s(0.14);
+                    continue;
+                }
+                sleep_s(static_cast<double>(clamped_ms) / 1000.0);
                 (void)ctx_.touch->up(0);
-                return false;
+                sleep_s(0.28);
+                return true;
             }
-            sleep_s(static_cast<double>(clamped_ms) / 1000.0);
-            (void)ctx_.touch->up(0);
-            sleep_s(0.28);
-            return true;
+            return false;
         }
         return swipe_ref(start_ref, end_ref, clamped_ms, 0.28);
     }
@@ -3675,6 +3686,11 @@ private:
                     last_after_n = snap_use.cells.size();
                     true_probe_v = resolve_single_vertex_probe_from_open_area_diff(
                         before_oa, snap_use.cells, expected_hint);
+                    if (!true_probe_v.has_value() && expected_hint.has_value()) {
+                        // 若粗飞镜偏离预期 >14 格，兜底按全岛唯一 4x4 (area>=10，免疫 3x3 行走 NPC) 检索标定物！
+                        true_probe_v = resolve_single_vertex_probe_from_open_area_diff(
+                            before_oa, snap_use.cells, std::nullopt);
+                    }
                     if (true_probe_v.has_value()) {
                         lock_source = "OpenArea_4x4";
                         break;
@@ -3682,6 +3698,10 @@ private:
                     if (!before_snap->nvdb_heights.empty() && !snap_use.nvdb_heights.empty()) {
                         true_probe_v = resolve_landmark_vertex_from_nvdb_diff(
                             before_snap->nvdb_heights, snap_use.nvdb_heights, expected_hint);
+                        if (!true_probe_v.has_value() && expected_hint.has_value()) {
+                            true_probe_v = resolve_landmark_vertex_from_nvdb_diff(
+                                before_snap->nvdb_heights, snap_use.nvdb_heights, std::nullopt);
+                        }
                         if (true_probe_v.has_value()) {
                             lock_source = "NVDB_3D";
                             break;
