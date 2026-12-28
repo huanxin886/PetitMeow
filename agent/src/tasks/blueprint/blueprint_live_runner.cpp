@@ -3144,9 +3144,20 @@ private:
         std::vector<std::pair<WorldCell, float>> nvdb_heights;
         std::uint64_t mtime_ticks = 0u;
         std::uint64_t file_size = 0u;
+        std::uint64_t oa_fnv1a64 = 0u;
         std::uint64_t nav_mtime_ticks = 0u;
+        std::uint64_t nav_fnv1a64 = 0u;
         std::string path_str;
     };
+
+    static std::uint64_t fnv1a64_bytes(const std::vector<std::uint8_t>& bytes) noexcept {
+        std::uint64_t h = 14695981039346656037ULL;
+        for (const std::uint8_t b : bytes) {
+            h ^= static_cast<std::uint64_t>(b);
+            h *= 1099511628211ULL;
+        }
+        return h;
+    }
 
     std::optional<LiveOpenAreaSnapshot> read_live_open_area_snapshot(std::optional<nav::bpp::MapKey>& io_key) const {
         const fs::path ov = resolve_overrides();
@@ -3155,22 +3166,25 @@ private:
         std::error_code ec;
         fs::remove_all(probe_root, ec);
         fs::create_directories(probe_root, ec);
-        // 每次轮询均完整执行一次 discover_scene_map_keys（内部触发特权增量拉取最新 OpenArea.bin 与 Navmesh/*.nav），
-        // 严禁在清空 probe_root 后跳过同步导致第二次读出 after=0！
-        const auto keys = nav::bpp::discover_scene_map_keys(probe_root, /*scene=*/2);
-        if (!io_key.has_value()) {
-            if (keys.empty()) return std::nullopt;
-            io_key = keys.front();
-        }
-        const auto snap = nav::bpp::sync_read_only_snapshot(probe_root, *io_key);
-        if (!snap.ok()) {
+        // 每次轮询先调用 discover_scene_map_keys（内部在 Root Android 下特权同步全部 scene=2 的 .bin/.nav 至 probe_root），
+        // 随后直接扫描直读候选根 + probe_root 中最新的 OpenArea.bin 与 Navmesh/*.nav，
+        // 彻底避免保存退出星球建设后因游戏清理 Fishing/SeaCatchingArea 而被 6 层门禁拒收！
+        (void)nav::bpp::discover_scene_map_keys(probe_root, /*scene=*/2);
+        std::vector<fs::path> roots = nav::bpp::collect_candidate_cache_roots();
+        roots.push_back(probe_root);
+        const std::string eff_uid = nav::bpp::resolve_active_account_uid(probe_root);
+        const std::optional<int> pref_map_id = io_key.has_value() ? std::optional<int>(io_key->map_id) : std::nullopt;
+        const auto found = find_live_center_probe_cache_files(roots, /*scene=*/2, eff_uid, pref_map_id);
+        if (!found.has_value() || found->open_area_path.empty()) {
             ctx_.emit_level_log(common::LogLevel::Debug,
-                                "[BP_PROBE] sync_read_only_snapshot failed: " + snap.error);
+                                "[BP_PROBE] no live OpenArea.bin found across " +
+                                    std::to_string(roots.size()) + " candidate roots");
             return std::nullopt;
         }
-        const auto oa_it = snap.value.layer_paths.find("OpenArea");
-        if (oa_it == snap.value.layer_paths.end() || oa_it->second.empty()) return std::nullopt;
-        const fs::path& oa_path = oa_it->second;
+        if (!io_key.has_value()) {
+            io_key = nav::bpp::MapKey{found->scene, found->map_id};
+        }
+        const fs::path& oa_path = found->open_area_path;
         std::uint64_t mtime_ticks = 0u;
         std::uint64_t fsize = 0u;
         const auto ft = fs::last_write_time(oa_path, ec);
@@ -3188,20 +3202,22 @@ private:
         LiveOpenAreaSnapshot out{};
         out.mtime_ticks = mtime_ticks;
         out.file_size = fsize;
+        out.oa_fnv1a64 = fnv1a64_bytes(bytes);
         out.path_str = oa_path.filename().string();
         out.cells.reserve(parsed.value.size());
         for (const auto& c : parsed.value) {
             out.cells.push_back(WorldCell{static_cast<int>(c.gx), static_cast<int>(c.gz)});
         }
         // 同步解析实时刷新的 Navmesh/*.nav (NVDB) 3D 单元格高度，用于崖边/坑底等非 OpenArea 场景的 0 NPC 噪声兜底锁位！
-        if (!snap.value.navmesh_path.empty()) {
+        if (!found->navmesh_path.empty()) {
             ec.clear();
-            const auto nft = fs::last_write_time(snap.value.navmesh_path, ec);
+            const auto nft = fs::last_write_time(found->navmesh_path, ec);
             if (!ec) out.nav_mtime_ticks = static_cast<std::uint64_t>(nft.time_since_epoch().count());
-            std::ifstream nifs(snap.value.navmesh_path, std::ios::binary);
+            std::ifstream nifs(found->navmesh_path, std::ios::binary);
             if (nifs.is_open()) {
                 std::vector<std::uint8_t> nbytes(
                     (std::istreambuf_iterator<char>(nifs)), std::istreambuf_iterator<char>());
+                out.nav_fnv1a64 = fnv1a64_bytes(nbytes);
                 const auto polys = nav::bpp::parse_nvdb(nbytes, 0, &(*io_key));
                 if (polys.ok() && !polys.value.empty()) {
                     std::map<std::pair<int, int>, float> max_h;
@@ -3291,7 +3307,9 @@ private:
                 last_after_n = after_snap->cells.size();
                 const bool changed = (after_snap->mtime_ticks != before_snap->mtime_ticks) ||
                                      (after_snap->file_size != before_snap->file_size) ||
-                                     (after_snap->nav_mtime_ticks != before_snap->nav_mtime_ticks);
+                                     (after_snap->oa_fnv1a64 != before_snap->oa_fnv1a64) ||
+                                     (after_snap->nav_mtime_ticks != before_snap->nav_mtime_ticks) ||
+                                     (after_snap->nav_fnv1a64 != before_snap->nav_fnv1a64);
                 if (changed) {
                     file_updated = true;
                     sleep_s(0.45);
@@ -4301,7 +4319,7 @@ std::optional<WorldCell> resolve_landmark_vertex_from_nvdb_diff(
         const std::size_t area = q.size();
         const int w = max_gx - min_gx + 1;
         const int h = max_gz - min_gz + 1;
-        if (area < 1u || area > 16u || w > 5 || h > 5) continue;
+        if (area < 1u || area > 25u || w > 6 || h > 6) continue;
         // 单顶点 (vx, vz) 抬升使周边 [vx-1..vx] x [vz-1..vz] 可走面产生坡度孔洞/高差变化 -> max_gx/max_gz 或中点向上取整对齐 vx/vz
         const WorldCell cand{
             static_cast<int>(std::lround(0.5 * (static_cast<double>(min_gx) + static_cast<double>(max_gx)) + 0.5)),
@@ -4320,6 +4338,128 @@ std::optional<WorldCell> resolve_landmark_vertex_from_nvdb_diff(
         }
     }
     return best_v;
+}
+
+std::optional<LiveCenterProbeCacheFiles> find_live_center_probe_cache_files(
+    const std::vector<std::filesystem::path>& roots,
+    int scene,
+    std::string_view preferred_uid,
+    std::optional<int> preferred_map_id) {
+    namespace fs = std::filesystem;
+    const std::string sc_head = std::to_string(scene) + "_";
+    constexpr std::string_view kOaSuffix = "_OpenArea.bin";
+
+    auto extract_uid = [](const std::string& dir_name) -> std::string {
+        if (dir_name.size() <= 4u || dir_name.rfind("Uid_", 0) != 0) return {};
+        const std::string digits = dir_name.substr(4u);
+        for (char c : digits) {
+            if (c < '0' || c > '9') return {};
+        }
+        return digits;
+    };
+
+    auto mtime_ticks_of = [](const fs::path& p) -> std::uint64_t {
+        std::error_code ec;
+        const auto ft = fs::last_write_time(p, ec);
+        return ec ? 0u : static_cast<std::uint64_t>(ft.time_since_epoch().count());
+    };
+
+    std::optional<LiveCenterProbeCacheFiles> best;
+    bool best_uid_match = false;
+    bool best_has_nav = false;
+    std::uint64_t best_ticks = 0u;
+
+    auto scan_pair = [&](const fs::path& btid_uid_dir, const fs::path& nav_uid_dir, const std::string& uid) {
+        std::error_code it_ec;
+        if (!fs::is_directory(btid_uid_dir, it_ec)) return;
+        for (const auto& entry : fs::directory_iterator(btid_uid_dir, it_ec)) {
+            if (it_ec) break;
+            std::error_code fe;
+            if (!entry.is_regular_file(fe)) continue;
+            const std::string fname = entry.path().filename().string();
+            if (fname.size() <= sc_head.size() + kOaSuffix.size()) continue;
+            if (fname.rfind(sc_head, 0) != 0) continue;
+            if (fname.compare(fname.size() - kOaSuffix.size(), kOaSuffix.size(), kOaSuffix) != 0) continue;
+            const std::string mid_str = fname.substr(sc_head.size(), fname.size() - sc_head.size() - kOaSuffix.size());
+            if (mid_str.empty()) continue;
+            char* endp = nullptr;
+            const long mid_l = std::strtol(mid_str.c_str(), &endp, 10);
+            if (endp == nullptr || *endp != '\0' || mid_l <= 0) continue;
+            const int map_id = static_cast<int>(mid_l);
+            if (preferred_map_id.has_value() && map_id != *preferred_map_id) continue;
+
+            std::uint64_t ticks = mtime_ticks_of(entry.path());
+            fs::path nav_best;
+            std::uint64_t nav_best_ticks = 0u;
+            const std::string nav_head = "navmesh_" + sc_head + mid_str + "_";
+            std::error_code nec;
+            if (fs::is_directory(nav_uid_dir, nec)) {
+                for (const auto& nentry : fs::directory_iterator(nav_uid_dir, nec)) {
+                    if (nec) break;
+                    std::error_code nfe;
+                    if (!nentry.is_regular_file(nfe)) continue;
+                    const std::string nname = nentry.path().filename().string();
+                    if (nname.size() <= nav_head.size() + 4u) continue;
+                    if (nname.rfind(nav_head, 0) != 0) continue;
+                    if (nname.compare(nname.size() - 4u, 4u, ".nav") != 0) continue;
+                    const std::uint64_t nt = mtime_ticks_of(nentry.path());
+                    if (nav_best.empty() || nt >= nav_best_ticks) {
+                        nav_best = nentry.path();
+                        nav_best_ticks = nt;
+                    }
+                }
+            }
+            if (nav_best_ticks > ticks) ticks = nav_best_ticks;
+            const bool uid_match = (!preferred_uid.empty() && uid == preferred_uid);
+            const bool has_nav = !nav_best.empty();
+
+            const bool better =
+                !best.has_value() ||
+                (uid_match != best_uid_match ? uid_match
+                 : (ticks != best_ticks ? (ticks > best_ticks)
+                    : (has_nav && !best_has_nav)));
+            if (better) {
+                LiveCenterProbeCacheFiles cand{};
+                cand.open_area_path = entry.path();
+                cand.navmesh_path = nav_best;
+                cand.uid = uid;
+                cand.scene = scene;
+                cand.map_id = map_id;
+                cand.mtime_ticks = ticks;
+                best = std::move(cand);
+                best_uid_match = uid_match;
+                best_has_nav = has_nav;
+                best_ticks = ticks;
+            }
+        }
+    };
+
+    for (const auto& root : roots) {
+        std::error_code ec;
+        if (root.empty() || !fs::is_directory(root, ec)) continue;
+        const fs::path btid_root = root / "BlockTerrainInfo";
+        const fs::path nav_root = root / "Navmesh";
+        if (fs::is_directory(btid_root, ec)) {
+            for (const auto& uentry : fs::directory_iterator(btid_root, ec)) {
+                if (ec) break;
+                if (!uentry.is_directory(ec)) continue;
+                const std::string uname = uentry.path().filename().string();
+                const std::string uid = extract_uid(uname);
+                if (uid.empty()) continue;
+                scan_pair(uentry.path(), nav_root / uname, uid);
+            }
+        }
+        ec.clear();
+        for (const auto& uentry : fs::directory_iterator(root, ec)) {
+            if (ec) break;
+            if (!uentry.is_directory(ec)) continue;
+            const std::string uname = uentry.path().filename().string();
+            const std::string uid = extract_uid(uname);
+            if (uid.empty()) continue;
+            scan_pair(uentry.path() / "BlockTerrainInfo", uentry.path() / "Navmesh", uid);
+        }
+    }
+    return best;
 }
 
 WorldCell choose_clean_staging_cell_from_open_area(

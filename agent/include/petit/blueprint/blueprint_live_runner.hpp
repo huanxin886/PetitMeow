@@ -256,6 +256,22 @@ struct BlueprintLiveRunResult {
     const std::vector<std::pair<WorldCell, float>>& after_heights,
     std::optional<WorldCell> expected_near = std::nullopt) noexcept;
 
+// 蓝图中心标识物实时缓存发现结果：仅依赖 OpenArea.bin（及可选 Navmesh/*.nav），
+// 免疫保存退出星球建设后游戏清理 Fishing/SeaCatchingArea 导致的 6 层强门禁拒收。
+struct LiveCenterProbeCacheFiles {
+    std::filesystem::path open_area_path;
+    std::filesystem::path navmesh_path;
+    std::string uid;
+    int scene = 2;
+    int map_id = 0;
+    std::uint64_t mtime_ticks = 0;
+};
+[[nodiscard]] std::optional<LiveCenterProbeCacheFiles> find_live_center_probe_cache_files(
+    const std::vector<std::filesystem::path>& roots,
+    int scene,
+    std::string_view preferred_uid = {},
+    std::optional<int> preferred_map_id = std::nullopt);
+
 // 基于实时 OpenArea.bin 在蓝图包围盒内为半完工 3D 工程自动挑选干净 5x5 平地落脚标定点：
 // 若几何中心本身已被前序施工挖成凹坑/护城河，自动微调至包围盒内距中心最近的 5x5 满格平地，
 // 保证 H 标定与单顶点中心探针均落在平整 2 层地面上且零撞崖。

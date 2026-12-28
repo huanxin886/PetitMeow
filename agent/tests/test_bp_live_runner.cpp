@@ -2003,6 +2003,40 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
         }
     }
 
+    // 5. Shift-Left 回归：模拟保存退出星球建设后游戏清理 Fishing/SeaCatchingArea 仅保留 OpenArea + Navmesh 的实时目录，
+    // 以及多账号并存场景：find_live_center_probe_cache_files 必须跳过 6 层强门禁并优先命中活跃 UID / 最新时间戳。
+    {
+        ScopedTempDir cache_tmp("bp_live_center_cache");
+        const fs::path r_dir = cache_tmp.path / "game_files";
+        const fs::path btid_old = r_dir / "BlockTerrainInfo" / "Uid_10001";
+        const fs::path nav_old = r_dir / "Navmesh" / "Uid_10001";
+        const fs::path btid_cur = r_dir / "BlockTerrainInfo" / "Uid_20002";
+        const fs::path nav_cur = r_dir / "Navmesh" / "Uid_20002";
+        fs::create_directories(btid_old);
+        fs::create_directories(nav_old);
+        fs::create_directories(btid_cur);
+        fs::create_directories(nav_cur);
+        // 旧账号放全套（含 Fishing/SeaCatchingArea），活跃账号模拟 Save+Exit 仅剩 4 层（无 Fishing/SeaCatchingArea）
+        { std::ofstream(btid_old / "2_10000031_OpenArea.bin", std::ios::binary) << "old_oa"; }
+        { std::ofstream(btid_old / "2_10000031_Fishing.bin", std::ios::binary) << "old_f"; }
+        { std::ofstream(btid_old / "2_10000031_SeaCatchingArea.bin", std::ios::binary) << "old_s"; }
+        { std::ofstream(nav_old / "navmesh_2_10000031_111.nav", std::ios::binary) << "old_nav"; }
+        { std::ofstream(btid_cur / "2_10000040_OpenArea.bin", std::ios::binary) << "cur_oa"; }
+        { std::ofstream(nav_cur / "navmesh_2_10000040_222.nav", std::ios::binary) << "cur_nav"; }
+
+        const auto hit_uid = bp::find_live_center_probe_cache_files({r_dir}, 2, "20002", std::nullopt);
+        CHECK(hit_uid.has_value());
+        CHECK(hit_uid->uid == "20002");
+        CHECK(hit_uid->map_id == 10000040);
+        CHECK(hit_uid->open_area_path.filename() == "2_10000040_OpenArea.bin");
+        CHECK(hit_uid->navmesh_path.filename() == "navmesh_2_10000040_222.nav");
+
+        const auto hit_pinned = bp::find_live_center_probe_cache_files({r_dir}, 2, "", 10000040);
+        CHECK(hit_pinned.has_value());
+        CHECK(hit_pinned->map_id == 10000040);
+        CHECK(hit_pinned->uid == "20002");
+    }
+
     std::cout << "[PASS] test_four_layer_mini_fishing_pond_elevation_water_road_stamps\n";
 }
 
