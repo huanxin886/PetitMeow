@@ -12,6 +12,7 @@ import com.aliothmoon.maafw.IMaaRunnerCallback
 import com.aliothmoon.maafw.ITextInputSink
 import com.aliothmoon.maafw.ITouchEventCallback
 import com.aliothmoon.maafw.RemoteService
+import com.aliothmoon.maafw.bridge.DisplayInputDiagRing
 import com.aliothmoon.maafw.bridge.DriverClass
 import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
@@ -845,6 +846,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
         )
         return DisplayDiagnosticsBuilder.encodeToJson(snapshot)
     }
+
+    override fun getDisplayInputDiagEventsJsonl(): String = DisplayInputDiagRing.exportJsonl()
 
     override fun getLastRunResultJson(executionId: String?): String =
         if (runnerDelegate.isInitialized()) runner.getLastRunResultJson(executionId.orEmpty()) else ""

@@ -373,4 +373,9 @@ interface RemoteService {
 
     /** 经特权进程 PowerManager 执行设备关机（仅用户显式启用并在倒计时未被取消后调用） */
     boolean shutdown() = 130;
+
+    // ── 虚拟屏触控与帧健康运行期环形事件尾段（131，严格只增不改） ──
+
+    /** 返回特权进程内有界环形缓冲中记录的触控丢弃/帧恢复事件 JSONL（纯 ASCII、零敏感字段） */
+    String getDisplayInputDiagEventsJsonl() = 131;
 }

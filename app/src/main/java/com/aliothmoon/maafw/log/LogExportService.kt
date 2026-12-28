@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.bridge.DisplayInputDiagRing
 import com.aliothmoon.maafw.domain.SECRET_MASK
 import com.aliothmoon.maafw.media.ScreenshotPipeline
 import com.aliothmoon.maafw.privileged.BootDiagnosticEvent
@@ -130,6 +131,10 @@ class LogExportService(
     private val fallbackExportDir: () -> File = { File(context.cacheDir, LogExportCollector.EXPORT_DIR_NAME) },
     /** 应用日志队列累计丢弃条数提供器（默认 0，在 LogModule 接线至 AppLogWriter.droppedCount） */
     private val appLogDroppedProvider: () -> Long = { 0L },
+    /** 虚拟屏触控与帧恢复运行期环形事件 JSONL 提供器（默认直连进程内 [DisplayInputDiagRing]，App 侧由 LogModule 走特权服务拉取） */
+    private val displayInputDiagEventsProvider: suspend () -> String? = {
+        DisplayInputDiagRing.exportJsonl().takeIf(String::isNotEmpty)
+    },
 ) {
 
     /**
@@ -198,6 +203,13 @@ class LogExportService(
             val eventsJsonl = DiagnosticExportFormatter.encodeEventsJsonl(resolved.events, dynamicSecrets)
             val progressJson = DiagnosticExportFormatter.encodeProgressJson(resolved.snapshot)
             val configJson = DiagnosticExportFormatter.encodeConfigJson(redactedConfig)
+            val displayInputDiagEventsJsonl = try {
+                displayInputDiagEventsProvider()?.takeIf(String::isNotBlank)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
 
             val zipName = "petit_diag_${scope.label}_${STAMP.format(Date(nowMs))}.zip"
             val candidateDirs = buildList {
@@ -226,6 +238,7 @@ class LogExportService(
                             progressJson = progressJson,
                             displayJson = displayJsonText,
                             configJson = configJson,
+                            displayInputDiagEventsJsonl = displayInputDiagEventsJsonl,
                             omittedConfigKeys = redactedConfig.omittedKeyCount,
                             dynamicSecrets = dynamicSecrets,
                             includeEvidence = includeEvidence,
@@ -645,6 +658,7 @@ class LogExportService(
         progressJson: String,
         displayJson: String,
         configJson: String,
+        displayInputDiagEventsJsonl: String?,
         omittedConfigKeys: Int,
         dynamicSecrets: List<String>,
         includeEvidence: Boolean,
@@ -795,6 +809,26 @@ class LogExportService(
                         missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
                     } else {
                         putTextEntry(entryName, cleanDiagTail, "agent_diag")
+                    }
+                }
+            }
+
+            // 附带脱敏、有界（<= 64 KiB）的虚拟屏触控丢弃与帧恢复运行期环形事件尾段（非关键可观测工件）
+            if (!displayInputDiagEventsJsonl.isNullOrBlank()) {
+                val cleanRuntimeEvents = boundTailLinesUtf8(
+                    text = redactLocalText(displayInputDiagEventsJsonl, dynamicSecrets),
+                    maxBytes = MAX_DISPLAY_INPUT_EVENTS_BYTES,
+                )
+                if (cleanRuntimeEvents.isNotEmpty()) {
+                    val entryName = DISPLAY_INPUT_EVENTS_ENTRY
+                    val estimated = (cleanRuntimeEvents.toByteArray(Charsets.UTF_8).size * DEFAULT_TEXT_RATIO * RATIO_MARGIN)
+                        .toLong()
+                        .coerceAtLeast(1L)
+                    if (counter.count + estimated > maxZipBytes) {
+                        overBudgetCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                    } else {
+                        putTextEntry(entryName, cleanRuntimeEvents, "runtime_diag")
                     }
                 }
             }
@@ -1304,6 +1338,8 @@ class LogExportService(
         const val SKIPPED_ENTRY = "export_skipped.txt"
         const val DIAGNOSTICS_INDEX_ENTRY = "diagnostics_index.json"
         const val AGENT_DIAG_TAIL_ENTRY = "agent_diag_tail.log"
+        const val DISPLAY_INPUT_EVENTS_ENTRY = "runtime/display_input_events.jsonl"
+        const val MAX_DISPLAY_INPUT_EVENTS_BYTES = 64 * 1024
         const val MIME_ZIP = "application/zip"
         const val BUFFER_SIZE = 8 * 1024
         val TEXT_EXTENSIONS = setOf("log", "txt", "json", "jsonl")
@@ -1331,6 +1367,27 @@ class LogExportService(
                 dynamicSecrets = dynamicSecrets,
                 dynamicSecretMask = SECRET_MASK,
             )
+
+        /** 按 UTF-8 字节上限从尾部保留完整 JSONL 行，防止脱敏扩容或超长输入超出诊断包配额。 */
+        private fun boundTailLinesUtf8(text: String, maxBytes: Int): String {
+            if (text.isBlank() || maxBytes <= 0) return ""
+            val lines = text.lineSequence().filter { it.isNotBlank() }.toList()
+            if (lines.isEmpty()) return ""
+            val sizes = IntArray(lines.size) { i -> lines[i].toByteArray(Charsets.UTF_8).size + 1 }
+            var total = 0
+            for (sz in sizes) total += sz
+            var start = 0
+            while (start < lines.size && total > maxBytes) {
+                total -= sizes[start]
+                start++
+            }
+            if (start >= lines.size) return ""
+            val sb = StringBuilder(total.coerceAtLeast(64))
+            for (i in start until lines.size) {
+                sb.append(lines[i]).append('\n')
+            }
+            return sb.toString()
+        }
 
         /** 跨进程重启后内存环形缓冲为空时，从已落盘的 `runs/<id>/report.json` 兜底还原 `agent_diag_tail` / `stderr_tail`。 */
         private fun extractPersistedAgentDiagLines(rawReportJson: String?): List<String> {

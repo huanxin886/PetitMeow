@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.remote.internal
 import android.os.IBinder
 import android.os.RemoteException
 import android.view.Display
+import com.aliothmoon.maafw.bridge.DisplayInputDiagRing
 import com.aliothmoon.maafw.constant.DisplayMode
 import com.aliothmoon.maafw.remote.RemoteServiceImpl
 import com.aliothmoon.maafw.runner.DisplayErrorCodes
@@ -310,11 +311,29 @@ internal fun executeStaleFrameVerdict(
     if (verdict.allowBusinessInput) return null
     releaseAutomationTouches()
 
+    fun recordRecoveryEvent(displayId: Int, result: String, detail: String?) {
+        DisplayInputDiagRing.recordFrameGuardEvent(
+            source = "StaleFrameGuard",
+            event = "stale_frame_recovery",
+            displayId = displayId,
+            status = verdict.status.name,
+            errorCode = verdict.errorCode,
+            recoveryAction = verdict.recoveryAction.name,
+            recoveryResult = result,
+            frameId = verdict.producedFrameSeq,
+            recoveryAttempts = verdict.recoveryAttempts,
+            recoveryBudget = verdict.recoveryBudget,
+            reason = detail,
+        )
+    }
+
     when (verdict.recoveryAction) {
         RecoveryAction.NONE -> return null
 
         RecoveryAction.STOP_AND_DIAGNOSE -> {
             if (isRunnerRunning()) {
+                val vdId = runCatching { activeVirtualDisplayId() }.getOrDefault(-1)
+                recordRecoveryEvent(vdId, "stop_and_diagnose", verdict.detail)
                 onStopForFailure(
                     verdict.errorCode ?: DisplayErrorCodes.CAPTURE_STALE,
                     verdict.detail,
@@ -333,6 +352,7 @@ internal fun executeStaleFrameVerdict(
                     detail = "destroyed=${isDestroyed()} bg=${isBackgroundMode()} running=${isRunnerRunning()}",
                     displayGeneration = liveGen,
                 )
+                recordRecoveryEvent(runCatching { activeVirtualDisplayId() }.getOrDefault(-1), "skipped_inactive", skipped.detail)
                 logWarn("${RemoteServiceImpl.TAG}: controlled recovery not executed: ${skipped.action} (${skipped.detail})")
                 return skipped
             }
@@ -344,6 +364,7 @@ internal fun executeStaleFrameVerdict(
                     detail = "another controlled recovery is already running",
                     displayGeneration = liveGen,
                 )
+                recordRecoveryEvent(runCatching { activeVirtualDisplayId() }.getOrDefault(-1), "skipped_in_progress", busy.detail)
                 logInfo("${RemoteServiceImpl.TAG}: controlled recovery skipped: already in progress")
                 return busy
             }
@@ -363,6 +384,7 @@ internal fun executeStaleFrameVerdict(
                         scheduledRecreateForNextStart = true,
                         escalatedToStop = true,
                     )
+                    recordRecoveryEvent(vdId, "vd_lost_stop:failed", reason)
                     logWarn("${RemoteServiceImpl.TAG}: controlled recovery aborted and escalated to stop: $noVd")
                     return noVd
                 }
@@ -399,6 +421,7 @@ internal fun executeStaleFrameVerdict(
                             displayGeneration = liveGen,
                             scheduledRecreateForNextStart = inputRecovery?.needsRecreateMarked == true,
                         )
+                        recordRecoveryEvent(vdId, "$action:ok", outcome.detail)
                         logInfo("${RemoteServiceImpl.TAG}: controlled recovery executed in-place: $outcome")
                         return outcome
                     }
@@ -424,6 +447,7 @@ internal fun executeStaleFrameVerdict(
                     scheduledRecreateForNextStart = true,
                     escalatedToStop = true,
                 )
+                recordRecoveryEvent(vdId, "$failureAction:failed", failDetail)
                 logWarn("${RemoteServiceImpl.TAG}: in-place controlled recovery failed, escalated to stop: $failed")
                 failed
             } finally {

@@ -154,6 +154,8 @@ open class FakePrivilegedService : RemoteService {
         shutdownCalls++
         return shutdownResult
     }
+    var displayInputDiagEventsJsonlResult: String = ""
+    override fun getDisplayInputDiagEventsJsonl(): String = displayInputDiagEventsJsonlResult
     override fun setTouchCallback(callback: ITouchEventCallback?) = Unit
     override fun touchDown(x: Int, y: Int, contact: Int) = Unit
     override fun touchMove(x: Int, y: Int, contact: Int) = Unit

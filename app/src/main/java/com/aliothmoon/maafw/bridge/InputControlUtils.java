@@ -419,6 +419,16 @@ public final class InputControlUtils {
                     int consecutive = consecutiveDirectFailures.incrementAndGet();
                     lastDirectFailureWasSecurityException.set(false);
                     lastRejectionReason.set(InputManager.FAILURE_SET_DISPLAY_ID);
+                    recordTouchFailureToRing(
+                            "inject_set_display_failed",
+                            displayId,
+                            actionName(event.getActionMasked()),
+                            pointers,
+                            reportIndex,
+                            InputManager.InjectionFailureKind.REFLECTION_ERROR,
+                            InputManager.FAILURE_SET_DISPLAY_ID,
+                            consecutive
+                    );
                     if (!isSensitiveInput()) {
                         logTouchFailure(event, pointers, reportIndex, displayId, mode, STAGE_SET_DISPLAY_ID, -1,
                                 TouchResult.FAILED, InputManager.InjectionFailureKind.REFLECTION_ERROR,
@@ -475,6 +485,19 @@ public final class InputControlUtils {
             int consecutive = consecutiveDirectFailures.incrementAndGet();
             lastDirectFailureWasSecurityException.set(isSecurityException);
             lastRejectionReason.set(effectiveReason);
+            String diagEvent = isSecurityException
+                    ? "inject_security_exception"
+                    : (result == TouchResult.DROPPED ? "inject_dropped" : "inject_failed");
+            recordTouchFailureToRing(
+                    diagEvent,
+                    displayId,
+                    actionName(event.getActionMasked()),
+                    pointers,
+                    reportIndex,
+                    failureKind,
+                    effectiveReason,
+                    consecutive
+            );
             // 敏感输入期由 TouchInjectionSession 节流汇总日志，避免逐笔失败暴露解锁步数
             if (!isSensitiveInput()) {
                 logTouchFailure(event, pointers, reportIndex, displayId, mode, STAGE_INJECT, injectNanos, result,
@@ -501,6 +524,44 @@ public final class InputControlUtils {
 
     private static boolean isSensitiveInput() {
         return SENSITIVE_DEPTH.get() > 0;
+    }
+
+    static boolean isSensitiveInputActive() {
+        return isSensitiveInput();
+    }
+
+    private static void recordTouchFailureToRing(
+            String eventName,
+            int displayId,
+            String action,
+            List<TouchPointerSequence.Pointer> pointers,
+            int reportIndex,
+            InputManager.InjectionFailureKind failureKind,
+            String reason,
+            int consecutive) {
+        boolean sensitive = isSensitiveInput();
+        int contact = DisplayInputDiagRing.NO_CONTACT;
+        int x = DisplayInputDiagRing.NO_COORD;
+        int y = DisplayInputDiagRing.NO_COORD;
+        if (!sensitive && pointers != null && reportIndex >= 0 && reportIndex < pointers.size()) {
+            TouchPointerSequence.Pointer p = pointers.get(reportIndex);
+            contact = p.getContact();
+            x = Math.round(p.getX());
+            y = Math.round(p.getY());
+        }
+        DisplayInputDiagRing.recordTouchEvent(
+                TAG,
+                eventName,
+                displayId,
+                action,
+                contact,
+                x,
+                y,
+                failureKind == null ? "UNKNOWN" : failureKind.name(),
+                sensitive ? "redacted" : reason,
+                activeTouchBackend.get(),
+                consecutive
+        );
     }
 
     /** 主屏是否还有手指按着；各屏槽位独立，主屏与虚拟屏互不影响 */
@@ -715,6 +776,7 @@ public final class InputControlUtils {
         lastRejectionReason.set(null);
         activeTouchBackend.set(BACKEND_INJECT);
         ShellTouchFallback.resetForTest();
+        DisplayInputDiagRing.clear();
     }
 
     public static TouchResult down(int x, int y, int contact, int displayId) {
@@ -755,6 +817,19 @@ public final class InputControlUtils {
 
         if (!setDisplayId(keyEvent, displayId)) {
             LAST_INJECT_FAILURE_REASON.set(InputManager.FAILURE_SET_DISPLAY_ID);
+            DisplayInputDiagRing.recordTouchEvent(
+                    TAG,
+                    "key_set_display_failed",
+                    displayId,
+                    label,
+                    DisplayInputDiagRing.NO_CONTACT,
+                    DisplayInputDiagRing.NO_COORD,
+                    DisplayInputDiagRing.NO_COORD,
+                    InputManager.InjectionFailureKind.REFLECTION_ERROR.name(),
+                    isSensitiveInput() ? "redacted" : InputManager.FAILURE_SET_DISPLAY_ID,
+                    activeTouchBackend.get(),
+                    DisplayInputDiagRing.NO_METRIC
+            );
             logKeyFailure(keyEvent, displayId, mode, STAGE_SET_DISPLAY_ID, -1,
                     InputManager.InjectionFailureKind.REFLECTION_ERROR, InputManager.FAILURE_SET_DISPLAY_ID, label);
             return false;
@@ -765,7 +840,8 @@ public final class InputControlUtils {
         if (!injected) {
             InputManager.InjectionFailureKind failureKind = mgr.getLastFailureKind();
             String managerReason = mgr.getLastFailureReason();
-            if (failureKind == InputManager.InjectionFailureKind.SECURITY_EXCEPTION) {
+            boolean secEx = failureKind == InputManager.InjectionFailureKind.SECURITY_EXCEPTION;
+            if (secEx) {
                 directSecurityExceptionCount.incrementAndGet();
                 lastDirectFailureWasSecurityException.set(true);
             }
@@ -773,6 +849,22 @@ public final class InputControlUtils {
                 lastRejectionReason.set(managerReason);
                 LAST_INJECT_FAILURE_REASON.set(managerReason);
             }
+            String effectiveKeyReason = (managerReason != null && !managerReason.isEmpty())
+                    ? managerReason
+                    : InputManager.FAILURE_DISPATCHER_DROPPED;
+            DisplayInputDiagRing.recordTouchEvent(
+                    TAG,
+                    secEx ? "key_security_exception" : "key_inject_failed",
+                    displayId,
+                    label,
+                    DisplayInputDiagRing.NO_CONTACT,
+                    DisplayInputDiagRing.NO_COORD,
+                    DisplayInputDiagRing.NO_COORD,
+                    failureKind == null ? "UNKNOWN" : failureKind.name(),
+                    isSensitiveInput() ? "redacted" : effectiveKeyReason,
+                    activeTouchBackend.get(),
+                    DisplayInputDiagRing.NO_METRIC
+            );
             logKeyFailure(keyEvent, displayId, mode, STAGE_INJECT, SystemClock.elapsedRealtimeNanos() - start,
                     failureKind, managerReason, label);
         }

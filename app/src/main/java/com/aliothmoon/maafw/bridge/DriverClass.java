@@ -181,6 +181,19 @@ public final class DriverClass {
         FrameHealthVerdict verdict = StaleFrameGuard.INSTANCE.latestVerdict();
         String reason = verdict == null ? "stale_frame" : (verdict.getStatus() + "/" + verdict.getErrorCode());
         Ln.w(TAG + ": " + action + " blocked by StaleFrameGuard (" + reason + ") display=" + displayId);
+        DisplayInputDiagRing.recordTouchEvent(
+                TAG,
+                "touch_blocked",
+                displayId,
+                action,
+                DisplayInputDiagRing.NO_CONTACT,
+                DisplayInputDiagRing.NO_COORD,
+                DisplayInputDiagRing.NO_COORD,
+                "STALE_FRAME_GUARD",
+                reason,
+                InputControlUtils.getDiagnostics().backend,
+                DisplayInputDiagRing.NO_METRIC
+        );
         return true;
     }
 
@@ -274,9 +287,22 @@ public final class DriverClass {
             if (lease == null) {
                 attempt.acceptedDown = false;
                 attempt.failed = true;
+                String owner = String.valueOf(leaseMgr.activeOwnerOf(contact));
                 Ln.w(TAG + String.format(Locale.US,
                         ": touchDown rejected by InputLease contact=%d owner=%s display=%d",
-                        contact, String.valueOf(leaseMgr.activeOwnerOf(contact)), displayId));
+                        contact, owner, displayId));
+                recordDriverTouchDiag(
+                        "touch_down_lease_rejected",
+                        displayId,
+                        "DOWN",
+                        contact,
+                        x,
+                        y,
+                        "INPUT_LEASE",
+                        "owner=" + owner,
+                        InputControlUtils.getDiagnostics().backend,
+                        DisplayInputDiagRing.NO_METRIC
+                );
                 return false;
             }
             attempt.lease = lease;
@@ -290,6 +316,18 @@ public final class DriverClass {
                     leaseMgr.release(lease);
                     attempt.lease = null;
                 }
+                recordDriverTouchDiag(
+                        "touch_down_shell_aborted",
+                        displayId,
+                        "DOWN",
+                        contact,
+                        x,
+                        y,
+                        "SHELL_FALLBACK_ABORTED",
+                        isAutomationStopped() ? "automation_stopped" : "display_not_present",
+                        InputControlUtils.BACKEND_SHELL_FALLBACK,
+                        DisplayInputDiagRing.NO_METRIC
+                );
                 return false;
             }
             attempt.acceptedDown = true;
@@ -325,10 +363,23 @@ public final class DriverClass {
             // 仅 INJECT_EVENTS 权限拒绝允许锁定粘性，普通 DROPPED 仅做单次非粘性兜底，绝不污染预览手操
             attempt.allowStickyFallback = secEx;
             attempt.downUptimeMs = SystemClock.uptimeMillis();
+            String rejectionReason = InputControlUtils.getDiagnostics().lastRejectionReason;
             Ln.w(TAG + String.format(Locale.US,
                     ": touchDown switched to shell fallback contact=%d at=(%d,%d) display=%d reason=%s consecutive=%d stickyEligible=%b",
                     contact, x, y, displayId,
-                    InputControlUtils.getDiagnostics().lastRejectionReason, consecutive, secEx));
+                    rejectionReason, consecutive, secEx));
+            recordDriverTouchDiag(
+                    "touch_down_shell_fallback",
+                    displayId,
+                    "DOWN",
+                    contact,
+                    x,
+                    y,
+                    secEx ? "SECURITY_EXCEPTION" : result.name(),
+                    rejectionReason,
+                    InputControlUtils.BACKEND_SHELL_FALLBACK,
+                    consecutive
+            );
             return true;
         }
         attempt.acceptedDown = false;
@@ -337,10 +388,23 @@ public final class DriverClass {
             leaseMgr.release(lease);
             attempt.lease = null;
         }
+        InputControlUtils.TouchDiagnostics diag = InputControlUtils.getDiagnostics();
         Ln.w(TAG + String.format(Locale.US,
                 ": touchDown not delivered contact=%d at=(%d,%d) result=%s reason=%s consecutive=%d display=%d",
                 contact, x, y, result.name(),
-                InputControlUtils.getDiagnostics().lastRejectionReason, consecutive, displayId));
+                diag.lastRejectionReason, consecutive, displayId));
+        recordDriverTouchDiag(
+                "touch_down_failed",
+                displayId,
+                "DOWN",
+                contact,
+                x,
+                y,
+                result.name(),
+                diag.lastRejectionReason,
+                diag.backend,
+                consecutive
+        );
         return false;
     }
 
@@ -355,7 +419,23 @@ public final class DriverClass {
         if (attempt == null) {
             // Preserve legacy no-DOWN hover move compatibility when no attempt is active.
             InputControlUtils.TouchResult hover = InputControlUtils.moveResult(x, y, contact, displayId);
-            return hover == InputControlUtils.TouchResult.DELIVERED || hover == InputControlUtils.TouchResult.NOOP;
+            boolean ok = hover == InputControlUtils.TouchResult.DELIVERED || hover == InputControlUtils.TouchResult.NOOP;
+            if (!ok) {
+                InputControlUtils.TouchDiagnostics diag = InputControlUtils.getDiagnostics();
+                recordDriverTouchDiag(
+                        "touch_move_failed",
+                        displayId,
+                        "MOVE",
+                        contact,
+                        x,
+                        y,
+                        hover.name(),
+                        diag.lastRejectionReason,
+                        diag.backend,
+                        InputControlUtils.getConsecutiveDirectFailures()
+                );
+            }
+            return ok;
         }
         if (attempt.shellFallback) {
             if (attempt.failed || !attempt.acceptedDown) {
@@ -384,6 +464,19 @@ public final class DriverClass {
                 && (contact > 0 || InputControlUtils.getConsecutiveDirectFailures() >= 2)) {
             notifyInputAnomaly(displayId, "direct_touch_move_dropped_c" + contact);
         }
+        InputControlUtils.TouchDiagnostics moveDiag = InputControlUtils.getDiagnostics();
+        recordDriverTouchDiag(
+                "touch_move_failed",
+                displayId,
+                "MOVE",
+                contact,
+                x,
+                y,
+                result.name(),
+                moveDiag.lastRejectionReason,
+                moveDiag.backend,
+                InputControlUtils.getConsecutiveDirectFailures()
+        );
         attempt.failed = true;
         return false;
     }
@@ -399,7 +492,23 @@ public final class DriverClass {
             if (attempt == null) {
                 // Preserve bare UP compatibility when no prior touchDown attempt exists.
                 InputControlUtils.TouchResult bare = InputControlUtils.upResult(x, y, contact, displayId);
-                return bare == InputControlUtils.TouchResult.DELIVERED || bare == InputControlUtils.TouchResult.NOOP;
+                boolean ok = bare == InputControlUtils.TouchResult.DELIVERED || bare == InputControlUtils.TouchResult.NOOP;
+                if (!ok) {
+                    InputControlUtils.TouchDiagnostics diag = InputControlUtils.getDiagnostics();
+                    recordDriverTouchDiag(
+                            "touch_up_failed",
+                            displayId,
+                            "UP",
+                            contact,
+                            x,
+                            y,
+                            bare.name(),
+                            diag.lastRejectionReason,
+                            diag.backend,
+                            InputControlUtils.getConsecutiveDirectFailures()
+                    );
+                }
+                return ok;
             }
             if (!attempt.acceptedDown) {
                 return false;
@@ -419,6 +528,19 @@ public final class DriverClass {
                     Ln.w(TAG + String.format(Locale.US,
                             ": touchUp shell_fallback aborted contact=%d failed=%b epochRevoked=%b leaseRevoked=%b automationStopped=%b display=%d",
                             contact, attempt.failed, epochRevoked, leaseRevoked, automationStopped, displayId));
+                    recordDriverTouchDiag(
+                            "touch_up_shell_aborted",
+                            displayId,
+                            "UP",
+                            contact,
+                            upX,
+                            upY,
+                            "SHELL_FALLBACK_ABORTED",
+                            "failed=" + attempt.failed + ",epoch=" + epochRevoked
+                                    + ",lease=" + leaseRevoked + ",stopped=" + automationStopped,
+                            InputControlUtils.BACKEND_SHELL_FALLBACK,
+                            DisplayInputDiagRing.NO_METRIC
+                    );
                     return false;
                 }
                 long held = Math.max(0L, SystemClock.uptimeMillis() - attempt.downUptimeMs);
@@ -443,6 +565,19 @@ public final class DriverClass {
                     InputControlUtils.recordStreamEnded(displayId);
                     InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_DOWN, 0);
                     InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_UP, 0);
+                } else {
+                    recordDriverTouchDiag(
+                            "touch_up_shell_failed",
+                            displayId,
+                            swipe ? "SWIPE_UP" : "TAP_UP",
+                            contact,
+                            upX,
+                            upY,
+                            "SHELL_FALLBACK_FAILED",
+                            extractDiagErrorCodePrefix(InputControlUtils.getDiagnostics().lastShellFallbackError),
+                            InputControlUtils.BACKEND_SHELL_FALLBACK,
+                            DisplayInputDiagRing.NO_METRIC
+                    );
                 }
                 Ln.i(TAG + String.format(Locale.US,
                         ": touchUp %s backend=shell_fallback contact=%d at=(%d,%d) held=%dms display=%d delivered=%b moves=%d",
@@ -463,6 +598,21 @@ public final class DriverClass {
             InputControlUtils.TouchResult result = InputControlUtils.upResult(upX, upY, contact, displayId);
             boolean delivered = result == InputControlUtils.TouchResult.DELIVERED;
             boolean swipe = attempt.acceptedMoves > 0;
+            if (!delivered) {
+                InputControlUtils.TouchDiagnostics diag = InputControlUtils.getDiagnostics();
+                recordDriverTouchDiag(
+                        "touch_up_failed",
+                        displayId,
+                        swipe ? "SWIPE_UP" : "TAP_UP",
+                        contact,
+                        upX,
+                        upY,
+                        result.name(),
+                        diag.lastRejectionReason,
+                        diag.backend,
+                        InputControlUtils.getConsecutiveDirectFailures()
+                );
+            }
             Ln.i(TAG + String.format(Locale.US,
                     ": touchUp %s contact=%d at=(%d,%d) held=%dms fps=%.1f minHold=%dms pad=%dms display=%d delivered=%b moves=%d",
                     swipe ? "swipe" : "tap", contact, upX, upY, held, fps, minHold, pad, displayId, delivered, attempt.acceptedMoves));
@@ -498,5 +648,45 @@ public final class DriverClass {
         boolean result = InputControlUtils.keyUp(keyCode, displayId);
         Ln.i(TAG + ": keyUp result=" + result);
         return result;
+    }
+
+    /** 仅保留冒号前的结构化错误码前缀（如 SHELL_FALLBACK_EXIT_1），严禁将原始 stderr/路径/敏感尾段写入 AIDL 环形缓冲。 */
+    static String extractDiagErrorCodePrefix(String rawError) {
+        if (rawError == null) {
+            return null;
+        }
+        String trimmed = rawError.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        int colon = trimmed.indexOf(':');
+        return colon > 0 ? trimmed.substring(0, colon).trim() : trimmed;
+    }
+
+    private static void recordDriverTouchDiag(
+            String event,
+            int displayId,
+            String action,
+            int contact,
+            int x,
+            int y,
+            String failureKind,
+            String reason,
+            String backend,
+            int consecutive) {
+        boolean sensitive = InputControlUtils.isSensitiveInputActive();
+        DisplayInputDiagRing.recordTouchEvent(
+                TAG,
+                event,
+                displayId,
+                action,
+                sensitive ? DisplayInputDiagRing.NO_CONTACT : contact,
+                sensitive ? DisplayInputDiagRing.NO_COORD : x,
+                sensitive ? DisplayInputDiagRing.NO_COORD : y,
+                failureKind,
+                sensitive ? "redacted" : reason,
+                backend,
+                consecutive
+        );
     }
 }

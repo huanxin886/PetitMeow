@@ -24,6 +24,7 @@ import com.aliothmoon.maafw.settings.AppSettingsManager
 import io.github.huanxin886.petitmeow.core.logging.AndroidSqliteLogBackend
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -133,6 +134,15 @@ val logModule = module {
                 }.getOrNull()
                     ?.takeIf(String::isNotBlank)
                     ?.let { raw -> applyDisplayPolicySource(raw, settings.resolutionPolicy.value.wire) }
+            },
+            displayInputDiagEventsProvider = {
+                try {
+                    servicePort.serviceOrNull()?.getDisplayInputDiagEventsJsonl()?.takeIf(String::isNotBlank)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
             },
             rawConfigProvider = {
                 val policy = settings.resolutionPolicy.value

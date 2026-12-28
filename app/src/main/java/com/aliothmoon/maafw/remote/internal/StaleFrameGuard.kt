@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.remote.internal
 import android.os.Build
 import android.os.SystemClock
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.bridge.DisplayInputDiagRing
 import com.aliothmoon.maafw.bridge.DriverClass
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import com.aliothmoon.maafw.constant.AndroidVersions
@@ -222,7 +223,7 @@ object StaleFrameGuard {
         onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
     ): FrameHealthVerdict {
         guardActive = true
-        return applyVerdict(triage.evaluate(sample), onVerdict)
+        return applyVerdict(triage.evaluate(sample), onVerdict, sample.displayId)
     }
 
     /** 仅写入裁决而不改写 [guardActive]，用于回归验证会话切换后守卫态未被旧协程 finally 误清。 */
@@ -230,7 +231,7 @@ object StaleFrameGuard {
         triage: FrameHealthTriage,
         sample: FrameHealthSample,
         onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
-    ): FrameHealthVerdict = applyVerdict(triage.evaluate(sample), onVerdict)
+    ): FrameHealthVerdict = applyVerdict(triage.evaluate(sample), onVerdict, sample.displayId)
 
     internal fun isGuardActiveForTest(): Boolean = guardActive
 
@@ -246,6 +247,7 @@ object StaleFrameGuard {
         job = null
         lastVerdict = null
         lastMetrics = null
+        DisplayInputDiagRing.clear()
     }
 
     private fun tick(
@@ -275,6 +277,19 @@ object StaleFrameGuard {
         // 1. 保留既有残影清理：游戏运行出帧期间不发任何 binder 进程探测
         if (detector.onTick(frameCount) { observe(displayId) } && NativeBridgeLib.blankFrame(frameCount)) {
             Ln.w("StaleFrameGuard: nothing draws display $displayId anymore, frame buffer blanked")
+            DisplayInputDiagRing.recordFrameGuardEvent(
+                source = "StaleFrameGuard",
+                event = "stale_frame_blanked",
+                displayId = displayId,
+                status = null,
+                errorCode = null,
+                recoveryAction = null,
+                recoveryResult = "blanked",
+                frameId = frameCount,
+                recoveryAttempts = DisplayInputDiagRing.NO_METRIC,
+                recoveryBudget = DisplayInputDiagRing.NO_METRIC,
+                reason = "display_idle_blanked",
+            )
         }
 
         // 2. VD-01 帧健康分诊：用本轮绑定的 expectedDisplayGeneration 核对实时屏代次与原生帧缓冲代次
@@ -334,7 +349,7 @@ object StaleFrameGuard {
             ),
         )
         if (activeSessionSeq.get() != sessionToken) return
-        applyVerdict(verdict, onVerdict)
+        applyVerdict(verdict, onVerdict, displayId)
 
         // 3. 运行期静默失焦检测：仅在允许业务输入且画面已有正常生产帧时统计“持续触控但画面零变化”
         if (onSilentTouchUnresponsive != null && verdict.allowBusinessInput) {
@@ -353,6 +368,19 @@ object StaleFrameGuard {
                 val prefix = if (compatUntrusted) "compat_untrusted_unresponsive" else "silent_touch_unresponsive"
                 val reason = "$prefix:touches=${signal.unresponsiveTouchCount},staticMs=${signal.staticDurationMs}"
                 Ln.w("StaleFrameGuard: silent touch loss detected on display=${signal.displayId} ($reason)")
+                DisplayInputDiagRing.recordFrameGuardEvent(
+                    source = "StaleFrameGuard",
+                    event = "silent_touch_unresponsive",
+                    displayId = signal.displayId,
+                    status = verdict.status.name,
+                    errorCode = verdict.errorCode,
+                    recoveryAction = "ASYNC_INPUT_RECOVER",
+                    recoveryResult = null,
+                    frameId = metrics.producedFrameSeq,
+                    recoveryAttempts = verdict.recoveryAttempts,
+                    recoveryBudget = verdict.recoveryBudget,
+                    reason = reason,
+                )
                 runCatching { onSilentTouchUnresponsive(signal.displayId, reason) }
                     .onFailure { Ln.w("StaleFrameGuard: onSilentTouchUnresponsive callback failed: ${it.message}") }
             }
@@ -364,6 +392,7 @@ object StaleFrameGuard {
     private fun applyVerdict(
         verdict: FrameHealthVerdict,
         onVerdict: ((FrameHealthVerdict) -> Unit)?,
+        displayId: Int,
     ): FrameHealthVerdict {
         val prevStatus = lastVerdict?.status
         lastVerdict = verdict
@@ -372,6 +401,23 @@ object StaleFrameGuard {
                 "StaleFrameGuard triage: status=${verdict.status}, code=${verdict.errorCode}, " +
                     "action=${verdict.recoveryAction}, attempts=${verdict.recoveryAttempts}/${verdict.recoveryBudget}, " +
                     "detail=${verdict.detail}",
+            )
+        }
+        if ((verdict.status != prevStatus && verdict.status != FrameHealthStatus.OK) ||
+            verdict.recoveryAction != RecoveryAction.NONE
+        ) {
+            DisplayInputDiagRing.recordFrameGuardEvent(
+                source = "StaleFrameGuard",
+                event = "stale_frame_verdict",
+                displayId = displayId,
+                status = verdict.status.name,
+                errorCode = verdict.errorCode,
+                recoveryAction = verdict.recoveryAction.name,
+                recoveryResult = null,
+                frameId = verdict.producedFrameSeq,
+                recoveryAttempts = verdict.recoveryAttempts,
+                recoveryBudget = verdict.recoveryBudget,
+                reason = verdict.detail,
             )
         }
         onVerdict?.invoke(verdict)
