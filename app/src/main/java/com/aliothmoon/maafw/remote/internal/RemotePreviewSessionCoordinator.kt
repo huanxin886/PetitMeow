@@ -23,6 +23,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
+/** L4 受控目标应用重启的进程内只读遥测快照，供 AIDL #132 与 `display.json` 共用。 */
+internal data class L4RecoveryTelemetrySnapshot(
+    val triggerCount: Long = 0L,
+    val lastReason: String = "",
+    val recreatedVd: Boolean = false,
+    val prevDisplayGeneration: Long = 0L,
+    val newDisplayGeneration: Long = 0L,
+    val lastTriggerElapsedMs: Long = -1L,
+)
+
 /**
  * 特权进程预览 Surface、保活租约、手动预览触控与虚拟屏输入/僵死帧恢复协调器。
  *
@@ -68,6 +78,13 @@ internal class RemotePreviewSessionCoordinator(
     private val lastControlledRecoveryOutcome = AtomicReference<ControlledRecoveryOutcome?>(null)
     private val previewCoordGuard = PreviewCoordinateGuard()
     private val inputRecoveryScheduled = AtomicBoolean(false)
+    private val l4TelemetryLock = Any()
+    private var l4TriggerCount: Long = 0L
+    private var l4LastReason: String = ""
+    private var l4RecreatedVd: Boolean = false
+    private var l4PrevDisplayGeneration: Long = 0L
+    private var l4NewDisplayGeneration: Long = 0L
+    private var l4LastTriggerElapsedMs: Long = -1L
 
     @Volatile private var previewThermalThrottle = false
     @Volatile private var previewThermalCritical = false
@@ -133,6 +150,40 @@ internal class RemotePreviewSessionCoordinator(
     }
 
     fun isPreviewSurfaceAttached(): Boolean = synchronized(keepAliveLock) { previewSurfaceAttached }
+
+    fun snapshotInputRecovery(): InputRecoverySnapshot = vdInputRecoverer.snapshotDiagnostics()
+
+    fun snapshotL4Recovery(): L4RecoveryTelemetrySnapshot = synchronized(l4TelemetryLock) {
+        L4RecoveryTelemetrySnapshot(
+            triggerCount = l4TriggerCount,
+            lastReason = l4LastReason,
+            recreatedVd = l4RecreatedVd,
+            prevDisplayGeneration = l4PrevDisplayGeneration,
+            newDisplayGeneration = l4NewDisplayGeneration,
+            lastTriggerElapsedMs = l4LastTriggerElapsedMs,
+        )
+    }
+
+    fun recordL4Recovery(
+        reason: String,
+        recreatedVd: Boolean,
+        prevDisplayGeneration: Long,
+        newDisplayGeneration: Long,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
+    ) {
+        synchronized(l4TelemetryLock) {
+            l4TriggerCount += 1L
+            l4LastReason = reason.trim().take(96)
+            l4RecreatedVd = recreatedVd
+            l4PrevDisplayGeneration = prevDisplayGeneration
+            l4NewDisplayGeneration = newDisplayGeneration
+            l4LastTriggerElapsedMs = nowElapsedMs
+        }
+    }
+
+    fun resetInputRecoveryWindowForL4() {
+        vdInputRecoverer.resetWindowForDisplayChange()
+    }
 
     fun resetBeforeRunStart() {
         lastControlledRecoveryOutcome.set(null)

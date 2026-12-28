@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
@@ -375,5 +376,63 @@ class DisplayTelemetryAndDiagZipTest {
         } finally {
             ShellTouchFallback.resetForTest()
         }
+    }
+
+    @Test
+    fun `display_json serializes L1 to L4 recovery and firstFrameMs telemetry and stays backward compatible with legacy JSON`() {
+        val snapshot = DisplayDiagnosticsBuilder.build(
+            executionId = "exec-l4-telemetry",
+            mode = "background",
+            requested = DisplayRequestedSpec(1280, 720, 240, "follow_resource"),
+            displayGeneration = 4L,
+            display = DisplayActualInfo(66, 1280, 720, 240, 0, 0, "[TRUSTED]"),
+            window = DisplayWindowInfo(66, "com.miHoYo.Planet", true, listOf(0, 0, 1280, 720)),
+            capture = DisplayCaptureInfo(1280, 720, frameId = 18L, ageMs = 12L),
+            controllerRaw = DisplaySizeInfo(1280, 720),
+            cachedImage = DisplaySizeInfo(1280, 720),
+            frameHealth = DisplayFrameHealthInfo(status = "OK"),
+            l1ToL3LastResult = "circuit_broken",
+            l1ToL3CircuitBroken = true,
+            l4TriggerCount = 1L,
+            l4LastReason = "l1_to_l3_circuit_broken",
+            l4RecreatedVd = true,
+            l4PrevDisplayGeneration = 3L,
+            l4NewDisplayGeneration = 4L,
+            lastAppStartFirstFrameMs = 420L,
+        )
+
+        val encoded = DisplayDiagnosticsBuilder.encodeToJson(snapshot)
+        val json = Json.parseToJsonElement(encoded).jsonObject
+        assertEquals(1, json["schemaVersion"]!!.jsonPrimitive.int)
+        assertEquals("circuit_broken", json["l1ToL3LastResult"]!!.jsonPrimitive.content)
+        assertEquals(true, json["l1ToL3CircuitBroken"]!!.jsonPrimitive.boolean)
+        assertEquals(1L, json["l4TriggerCount"]!!.jsonPrimitive.long)
+        assertEquals("l1_to_l3_circuit_broken", json["l4LastReason"]!!.jsonPrimitive.content)
+        assertEquals(true, json["l4RecreatedVd"]!!.jsonPrimitive.boolean)
+        assertEquals(3L, json["l4PrevDisplayGeneration"]!!.jsonPrimitive.long)
+        assertEquals(4L, json["l4NewDisplayGeneration"]!!.jsonPrimitive.long)
+        assertEquals(420L, json["lastAppStartFirstFrameMs"]!!.jsonPrimitive.long)
+
+        // 验证旧版 display.json（不含上述 8 个新增可选字段）可无损反序列化且保持 schemaVersion=1
+        val legacyJson = """
+            {
+              "schemaVersion": 1,
+              "mode": "background",
+              "requested": {"width": 1280, "height": 720, "dpi": 240, "source": "follow_resource"},
+              "window": {"displayId": 5, "targetVisible": true},
+              "touchMapping": {"inputSpace": "cachedImage", "scaledBy": "MaaFramework", "verified": true},
+              "frameHealth": {"status": "OK"}
+            }
+        """.trimIndent()
+        val decodedLegacy = DisplayDiagnosticsBuilder.decodeFromJson(legacyJson)
+        assertEquals(1, decodedLegacy.schemaVersion)
+        assertNull(decodedLegacy.l1ToL3LastResult)
+        assertNull(decodedLegacy.l1ToL3CircuitBroken)
+        assertNull(decodedLegacy.l4TriggerCount)
+        assertNull(decodedLegacy.l4LastReason)
+        assertNull(decodedLegacy.l4RecreatedVd)
+        assertNull(decodedLegacy.l4PrevDisplayGeneration)
+        assertNull(decodedLegacy.l4NewDisplayGeneration)
+        assertNull(decodedLegacy.lastAppStartFirstFrameMs)
     }
 }

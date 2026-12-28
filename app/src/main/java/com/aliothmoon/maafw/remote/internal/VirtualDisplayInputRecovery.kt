@@ -6,6 +6,17 @@ import com.aliothmoon.maafw.third.Ln
 import java.util.ArrayDeque
 
 /**
+ * L1~L3 原地输入自愈的线程安全只读诊断快照，供 AIDL #132 与 `display.json` 遥测统一消费。
+ */
+data class InputRecoverySnapshot(
+    val lastResult: String,
+    val circuitBroken: Boolean,
+    val totalRecoveryCount: Long,
+    val totalThrottledCount: Long,
+    val totalCircuitBreakCount: Long,
+)
+
+/**
  * 虚拟屏触控原地恢复（L1~L3）的脱敏结构化诊断结果。
  * 绝不输出敏感路径、凭据或账号标识；可直接日志落盘或经 AIDL #114 回传上层诊断。
  */
@@ -137,6 +148,26 @@ internal class VirtualDisplayInputRecoverer(
     private var totalRecoveryCount: Long = 0L
     private var totalThrottledCount: Long = 0L
     private var totalCircuitBreakCount: Long = 0L
+    private var lastResultSummary: String = LAST_RESULT_NONE
+
+    fun snapshotDiagnostics(): InputRecoverySnapshot = synchronized(stateLock) {
+        val now = nowElapsedMs()
+        val effectiveCooldown = cooldownMs.coerceAtLeast(MIN_COOLDOWN_MS)
+        val effectiveWindow = slidingWindowMs.coerceAtLeast(effectiveCooldown)
+        val effectiveLimit = maxRecoveriesPerWindow.coerceAtLeast(1)
+        pruneWindowLocked(now, effectiveWindow)
+        val windowFull = recentRecoveryTimestamps.size >= effectiveLimit
+        if (!windowFull) {
+            circuitBreakerLatched = false
+        }
+        InputRecoverySnapshot(
+            lastResult = lastResultSummary,
+            circuitBroken = circuitBreakerLatched,
+            totalRecoveryCount = totalRecoveryCount,
+            totalThrottledCount = totalThrottledCount,
+            totalCircuitBreakCount = totalCircuitBreakCount,
+        )
+    }
 
     fun recoverVirtualDisplayInputInPlace(
         displayId: Int,
@@ -145,7 +176,15 @@ internal class VirtualDisplayInputRecoverer(
     ): VirtualDisplayInputRecoveryResult {
         val cleanReason = sanitizeReason(reason)
         if (displayId <= Display.DEFAULT_DISPLAY) {
-            val snapshot = snapshotCounters()
+            val snapshot = synchronized(stateLock) {
+                lastResultSummary = "rejected:$REJECT_INVALID_DISPLAY_ID"
+                CounterSnapshot(
+                    windowCount = recentRecoveryTimestamps.size,
+                    totalRecoveries = totalRecoveryCount,
+                    totalThrottled = totalThrottledCount,
+                    totalCircuitBreaks = totalCircuitBreakCount,
+                )
+            }
             val rejected = VirtualDisplayInputRecoveryResult(
                 displayId = displayId,
                 reason = cleanReason,
@@ -171,20 +210,24 @@ internal class VirtualDisplayInputRecoverer(
         val guardFailure: VirtualDisplayInputRecoveryResult? = synchronized(stateLock) {
             pruneWindowLocked(now, effectiveWindow)
             when {
-                inProgress -> VirtualDisplayInputRecoveryResult(
-                    displayId = displayId,
-                    reason = cleanReason,
-                    executed = false,
-                    recovered = false,
-                    rejectedReason = REJECT_IN_PROGRESS,
-                    windowRecoveryCount = recentRecoveryTimestamps.size,
-                    totalRecoveryCount = totalRecoveryCount,
-                    totalThrottledCount = totalThrottledCount,
-                    totalCircuitBreakCount = totalCircuitBreakCount,
-                )
+                inProgress -> {
+                    lastResultSummary = "rejected:$REJECT_IN_PROGRESS"
+                    VirtualDisplayInputRecoveryResult(
+                        displayId = displayId,
+                        reason = cleanReason,
+                        executed = false,
+                        recovered = false,
+                        rejectedReason = REJECT_IN_PROGRESS,
+                        windowRecoveryCount = recentRecoveryTimestamps.size,
+                        totalRecoveryCount = totalRecoveryCount,
+                        totalThrottledCount = totalThrottledCount,
+                        totalCircuitBreakCount = totalCircuitBreakCount,
+                    )
+                }
 
                 lastRecoveryElapsedMs != NO_TIMESTAMP && (now - lastRecoveryElapsedMs) < effectiveCooldown -> {
                     totalThrottledCount += 1L
+                    lastResultSummary = LAST_RESULT_THROTTLED
                     VirtualDisplayInputRecoveryResult(
                         displayId = displayId,
                         reason = cleanReason,
@@ -212,6 +255,7 @@ internal class VirtualDisplayInputRecoverer(
                     } else {
                         suppressSkipLog = true
                     }
+                    lastResultSummary = LAST_RESULT_CIRCUIT_BROKEN
                     VirtualDisplayInputRecoveryResult(
                         displayId = displayId,
                         reason = cleanReason,
@@ -338,7 +382,15 @@ internal class VirtualDisplayInputRecoverer(
 
             val l2AnyOk = l2TaskFocused || l2WmFocused || l2ImFocused || l2SyncOk
             val recovered = l1Cleaned && (l2AnyOk || l3Succeeded)
-            val counters = snapshotCounters()
+            val counters = synchronized(stateLock) {
+                lastResultSummary = if (recovered) LAST_RESULT_RECOVERED else LAST_RESULT_UNRECOVERED
+                CounterSnapshot(
+                    windowCount = recentRecoveryTimestamps.size,
+                    totalRecoveries = totalRecoveryCount,
+                    totalThrottled = totalThrottledCount,
+                    totalCircuitBreaks = totalCircuitBreakCount,
+                )
+            }
             val result = VirtualDisplayInputRecoveryResult(
                 displayId = displayId,
                 reason = cleanReason,
@@ -437,6 +489,12 @@ internal class VirtualDisplayInputRecoverer(
         const val REJECT_IN_PROGRESS = "recovery_in_progress"
         const val REJECT_COOLDOWN_THROTTLED = "cooldown_throttled"
         const val REJECT_CIRCUIT_BREAKER_OPEN = "circuit_breaker_open"
+
+        const val LAST_RESULT_NONE = "none"
+        const val LAST_RESULT_RECOVERED = "recovered"
+        const val LAST_RESULT_UNRECOVERED = "unrecovered"
+        const val LAST_RESULT_THROTTLED = "throttled"
+        const val LAST_RESULT_CIRCUIT_BROKEN = "circuit_broken"
 
         const val STEP_L1_ABORT_ATTEMPTS = "L1_ABORT_ATTEMPTS"
         const val STEP_L1_CANCEL_SLOTS = "L1_CANCEL_SLOTS"

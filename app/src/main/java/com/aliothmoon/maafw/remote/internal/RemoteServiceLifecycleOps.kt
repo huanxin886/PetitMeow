@@ -4,12 +4,16 @@ import android.os.IBinder
 import android.os.RemoteException
 import android.view.Display
 import com.aliothmoon.maafw.bridge.DisplayInputDiagRing
+import com.aliothmoon.maafw.bridge.DisplayInputDiagRingBuffer
+import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.constant.DisplayMode
 import com.aliothmoon.maafw.remote.RemoteServiceImpl
 import com.aliothmoon.maafw.runner.DisplayErrorCodes
 import com.aliothmoon.maafw.third.Ln
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * 客户端死亡令牌监控器：向主进程 [IBinder] 挂接 [IBinder.DeathRecipient] 实现毫秒级死亡感知。
@@ -650,5 +654,396 @@ internal class PreviewDetachDebouncer(
         attached = false
         pendingCommitAtMs = null
         seq++
+    }
+}
+
+/** 构造 AIDL #132 `getInputRecoveryDiagnosticsJson()` 的紧凑诊断 JSON（固定 17 键，永不为 null）。 */
+internal fun buildInputRecoveryDiagnosticsJson(
+    inputRecovery: InputRecoverySnapshot,
+    touchDiagnostics: InputControlUtils.TouchDiagnostics,
+    lastDirectFailureSecurityException: Boolean,
+    l4Telemetry: L4RecoveryTelemetrySnapshot,
+    lastAppStartFirstFrameMs: Long,
+    lastAppStartOutcome: String,
+    needsVirtualDisplayRecreate: Boolean,
+    inColdStartWindow: Boolean,
+): String {
+    val shellFallbackDenied = touchDiagnostics.lastShellFallbackError
+        ?.contains("INJECT_EVENTS_DENIED", ignoreCase = true) == true
+    val cleanL1Result = DisplayInputDiagRingBuffer.sanitizeAscii(inputRecovery.lastResult, 64) ?: "none"
+    val cleanL4Reason = DisplayInputDiagRingBuffer.sanitizeAscii(l4Telemetry.lastReason, 96).orEmpty()
+    val cleanStartOutcome = DisplayInputDiagRingBuffer.sanitizeAscii(lastAppStartOutcome, 64).orEmpty()
+    return buildJsonObject {
+        put("l1ToL3LastResult", cleanL1Result)
+        put("l1ToL3CircuitBroken", inputRecovery.circuitBroken)
+        put("l1ToL3RecoveryCount", inputRecovery.totalRecoveryCount)
+        put("l1ToL3ThrottledCount", inputRecovery.totalThrottledCount)
+        put("l1ToL3CircuitBreakCount", inputRecovery.totalCircuitBreakCount)
+        put("lastDirectFailureSecurityException", lastDirectFailureSecurityException)
+        put("consecutiveDirectFailures", touchDiagnostics.consecutiveFailureCount)
+        put("shellFallbackDenied", shellFallbackDenied)
+        put("l4TriggerCount", l4Telemetry.triggerCount)
+        put("l4LastReason", cleanL4Reason)
+        put("l4RecreatedVd", l4Telemetry.recreatedVd)
+        put("l4PrevDisplayGeneration", l4Telemetry.prevDisplayGeneration)
+        put("l4NewDisplayGeneration", l4Telemetry.newDisplayGeneration)
+        put("l4LastTriggerElapsedMs", l4Telemetry.lastTriggerElapsedMs)
+        put("lastAppStartFirstFrameMs", lastAppStartFirstFrameMs)
+        put("lastAppStartOutcome", cleanStartOutcome)
+        put("needsVirtualDisplayRecreate", needsVirtualDisplayRecreate)
+        put("inColdStartWindow", inColdStartWindow)
+    }.toString()
+}
+
+/** AIDL #134 `relaunchTargetAppForRecovery(...)` 的结构化执行结果。 */
+internal data class L4RelaunchResult(
+    val ok: Boolean,
+    val recreatedVd: Boolean,
+    val displayId: Int,
+    val prevDisplayGeneration: Long,
+    val newDisplayGeneration: Long,
+    val firstFrameMs: Long,
+    val errorCode: String,
+    val detail: String,
+) {
+    fun toJson(): String = buildJsonObject {
+        put("ok", ok)
+        put("recreatedVd", recreatedVd)
+        put("displayId", displayId)
+        put("prevDisplayGeneration", prevDisplayGeneration)
+        put("newDisplayGeneration", newDisplayGeneration)
+        put("firstFrameMs", firstFrameMs)
+        put("errorCode", DisplayInputDiagRingBuffer.sanitizeAscii(errorCode, 64).orEmpty())
+        put("detail", DisplayInputDiagRingBuffer.sanitizeAscii(detail, 128).orEmpty())
+    }.toString()
+}
+
+internal const val L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN = "PRIMARY_DISPLAY_FORBIDDEN"
+internal const val L4_ERROR_SERVICE_DESTROYED = "SERVICE_DESTROYED"
+internal const val L4_ERROR_IN_PROGRESS = "L4_IN_PROGRESS"
+internal const val L4_ERROR_INVALID_TARGET_PACKAGE = "INVALID_TARGET_PACKAGE"
+internal const val L4_ERROR_VD_RECREATE_FAILED = "VD_RECREATE_FAILED"
+internal const val L4_ERROR_START_APP_FAILED = "L4_START_APP_FAILED"
+
+/**
+ * AIDL #134 后台虚拟屏 L4 受控重启编排（纯逻辑可注入，供 JVM 单测完整覆盖）：
+ * 1. 硬红线拦截：非后台模式（主屏 Display #0）直接返回 `PRIMARY_DISPLAY_FORBIDDEN`；
+ * 2. 中止在途自动化触控与租约；
+ * 3. 若显式 `recreateVd` 或 `pendingVirtualDisplayRecreate` 已置位或当前虚拟屏失活，先受控重建虚拟屏并递增代次；
+ * 4. `forceStop` -> `blankAfterKill` -> `markAppLaunchStarted` -> 清理 `InputControlUtils` 连续失败状态 -> `DriverClass.startApp(pkg, vdId, false)`；
+ * 5. 更新 L4 遥测计数并写入纯 ASCII `DisplayInputDiagRing` 诊断事件。
+ */
+internal fun executeRelaunchTargetAppForRecovery(
+    requestedPackage: String?,
+    watchdogTargetPackage: String?,
+    recreateVd: Boolean,
+    reason: String?,
+    isDestroyed: () -> Boolean,
+    displayMode: () -> Int,
+    inProgressGuard: AtomicBoolean,
+    isAllowedPackage: (String?) -> Boolean,
+    extractPackageName: (String) -> String,
+    resolveLaunchTarget: (String) -> String,
+    activeVirtualDisplayId: () -> Int,
+    currentDisplayGeneration: () -> Long,
+    isVirtualDisplayHealthy: (Int) -> Boolean,
+    hasPendingVirtualDisplayRecreate: () -> Boolean,
+    recreateVirtualDisplay: () -> Int,
+    abortPendingAutomationAttempts: () -> Unit,
+    releaseAutomationLease: () -> Unit,
+    cancelVirtualDisplayTouches: (Int) -> Unit,
+    forceStopWithoutBlank: (String) -> Boolean,
+    blankAfterKill: (Int, String) -> Unit,
+    markAppLaunchStarted: () -> Unit,
+    resetInputRecoveryState: () -> Unit,
+    startAppStrict: (launchTarget: String, displayId: Int) -> Boolean,
+    lastAppStartFirstFrameMs: () -> Long,
+    lastAppStartOutcome: () -> String,
+    verifyBackgroundDisplayLocked: (expectedVdId: Int, expectedGen: Long) -> Boolean = { expectedVdId, expectedGen ->
+        !isDestroyed() &&
+            displayMode() == DisplayMode.BACKGROUND &&
+            expectedVdId > Display.DEFAULT_DISPLAY &&
+            activeVirtualDisplayId() == expectedVdId &&
+            currentDisplayGeneration() == expectedGen
+    },
+    isAppOnVirtualDisplayForPreKill: (packageName: String, displayId: Int) -> Boolean = { _, did ->
+        did > Display.DEFAULT_DISPLAY
+    },
+    onRelaunchSucceeded: (displayId: Int, recreatedVd: Boolean) -> Unit = { _, _ -> },
+    recordL4Telemetry: (reason: String, recreatedVd: Boolean, prevGen: Long, newGen: Long) -> Unit,
+    recordDiagEvent: (displayId: Int, errorCode: String?, result: String, detail: String) -> Unit = { did, err, res, det ->
+        DisplayInputDiagRing.recordFrameGuardEvent(
+            source = "L4RelaunchRecovery",
+            event = "l4_relaunch_recovery",
+            displayId = did,
+            status = if (err.isNullOrEmpty()) "OK" else "FAILED",
+            errorCode = err?.takeIf(String::isNotEmpty),
+            recoveryAction = "L4_RELAUNCH",
+            recoveryResult = res,
+            frameId = DisplayInputDiagRing.NO_FRAME_ID,
+            recoveryAttempts = DisplayInputDiagRing.NO_METRIC,
+            recoveryBudget = DisplayInputDiagRing.NO_METRIC,
+            reason = det,
+        )
+    },
+    logInfo: (String) -> Unit = Ln::i,
+    logWarn: (String) -> Unit = Ln::w,
+): L4RelaunchResult {
+    val cleanReason = DisplayInputDiagRingBuffer.sanitizeAscii(reason, 96) ?: "unspecified"
+    if (isDestroyed()) {
+        return L4RelaunchResult(
+            ok = false,
+            recreatedVd = false,
+            displayId = -1,
+            prevDisplayGeneration = 0L,
+            newDisplayGeneration = 0L,
+            firstFrameMs = -1L,
+            errorCode = L4_ERROR_SERVICE_DESTROYED,
+            detail = "service_destroyed",
+        )
+    }
+    if (displayMode() != DisplayMode.BACKGROUND) {
+        logWarn("${RemoteServiceImpl.TAG}: L4 relaunch rejected on primary display reason=$cleanReason")
+        recordDiagEvent(Display.DEFAULT_DISPLAY, L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN, "rejected", cleanReason)
+        return L4RelaunchResult(
+            ok = false,
+            recreatedVd = false,
+            displayId = Display.DEFAULT_DISPLAY,
+            prevDisplayGeneration = 0L,
+            newDisplayGeneration = 0L,
+            firstFrameMs = -1L,
+            errorCode = L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN,
+            detail = "primary_display_forbidden",
+        )
+    }
+    val rawSpec = requestedPackage?.trim()?.takeIf(String::isNotEmpty)
+        ?: watchdogTargetPackage?.trim()?.takeIf(String::isNotEmpty)
+    if (!isAllowedPackage(rawSpec)) {
+        logWarn("${RemoteServiceImpl.TAG}: L4 relaunch rejected disallowed or empty package reason=$cleanReason")
+        return L4RelaunchResult(
+            ok = false,
+            recreatedVd = false,
+            displayId = activeVirtualDisplayId(),
+            prevDisplayGeneration = currentDisplayGeneration(),
+            newDisplayGeneration = currentDisplayGeneration(),
+            firstFrameMs = -1L,
+            errorCode = L4_ERROR_INVALID_TARGET_PACKAGE,
+            detail = "disallowed_or_empty_package",
+        )
+    }
+    if (!inProgressGuard.compareAndSet(false, true)) {
+        return L4RelaunchResult(
+            ok = false,
+            recreatedVd = false,
+            displayId = activeVirtualDisplayId(),
+            prevDisplayGeneration = currentDisplayGeneration(),
+            newDisplayGeneration = currentDisplayGeneration(),
+            firstFrameMs = -1L,
+            errorCode = L4_ERROR_IN_PROGRESS,
+            detail = "l4_relaunch_already_in_progress",
+        )
+    }
+    return try {
+        val prevGen = currentDisplayGeneration()
+        var vdId = activeVirtualDisplayId()
+        val pkg = extractPackageName(rawSpec!!)
+        val launchTarget = resolveLaunchTarget(rawSpec).ifBlank { rawSpec }
+
+        // 1. 先中止在途自动化触控并清理自动化租约与活跃槽位
+        runCatching { abortPendingAutomationAttempts() }
+            .onFailure { logWarn("${RemoteServiceImpl.TAG}: L4 abortPendingAutomationAttempts failed: ${it.message}") }
+        runCatching { releaseAutomationLease() }
+            .onFailure { logWarn("${RemoteServiceImpl.TAG}: L4 releaseAutomationLease failed: ${it.message}") }
+        if (vdId > Display.DEFAULT_DISPLAY) {
+            runCatching { cancelVirtualDisplayTouches(vdId) }
+                .onFailure { logWarn("${RemoteServiceImpl.TAG}: L4 cancelVirtualDisplayTouches failed: ${it.message}") }
+        }
+
+        // 2. 按需受控重建虚拟屏（递增 displayGeneration）
+        val vdHealthy = vdId > Display.DEFAULT_DISPLAY && runCatching { isVirtualDisplayHealthy(vdId) }.getOrDefault(false)
+        val shouldRecreate = recreateVd || hasPendingVirtualDisplayRecreate() || !vdHealthy
+        var recreatedVd = false
+        var newGen = prevGen
+        var stoppedBeforeRecreate = false
+        if (shouldRecreate) {
+            // 若旧虚拟屏上已有活跃目标应用，先在短锁确认仍处后台虚拟屏后提前强停旧进程，
+            // 防止销毁旧 VD 瞬间系统将任务 reparent 闪现到物理主屏 Display #0。
+            if (vdId > Display.DEFAULT_DISPLAY && runCatching { isAppOnVirtualDisplayForPreKill(pkg, vdId) }.getOrDefault(false)) {
+                if (!verifyBackgroundDisplayLocked(vdId, prevGen)) {
+                    logWarn(
+                        "${RemoteServiceImpl.TAG}: L4 relaunch aborted before pre-recreate forceStop " +
+                            "(mode switched or VD changed vd=$vdId gen=$prevGen)",
+                    )
+                    recordDiagEvent(Display.DEFAULT_DISPLAY, L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN, "aborted_toctou", cleanReason)
+                    return L4RelaunchResult(
+                        ok = false,
+                        recreatedVd = false,
+                        displayId = Display.DEFAULT_DISPLAY,
+                        prevDisplayGeneration = prevGen,
+                        newDisplayGeneration = currentDisplayGeneration(),
+                        firstFrameMs = -1L,
+                        errorCode = L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN,
+                        detail = "background_display_changed_before_force_stop",
+                    )
+                }
+                runCatching { forceStopWithoutBlank(pkg) }
+                    .onFailure { logWarn("${RemoteServiceImpl.TAG}: L4 pre-recreate forceStop failed: ${it.message}") }
+                stoppedBeforeRecreate = true
+            }
+            if (isDestroyed() || displayMode() != DisplayMode.BACKGROUND) {
+                logWarn("${RemoteServiceImpl.TAG}: L4 relaunch aborted before VD recreate (switched away from background)")
+                recordDiagEvent(Display.DEFAULT_DISPLAY, L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN, "aborted_toctou", cleanReason)
+                return L4RelaunchResult(
+                    ok = false,
+                    recreatedVd = false,
+                    displayId = Display.DEFAULT_DISPLAY,
+                    prevDisplayGeneration = prevGen,
+                    newDisplayGeneration = currentDisplayGeneration(),
+                    firstFrameMs = -1L,
+                    errorCode = L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN,
+                    detail = "background_mode_lost_before_recreate",
+                )
+            }
+            logInfo(
+                "${RemoteServiceImpl.TAG}: L4 recreating VD before relaunch " +
+                    "reason=$cleanReason requestedRecreate=$recreateVd prevVd=$vdId prevGen=$prevGen vdHealthy=$vdHealthy",
+            )
+            vdId = runCatching { recreateVirtualDisplay() }.getOrDefault(-1)
+            newGen = currentDisplayGeneration()
+            if (isDestroyed() || displayMode() != DisplayMode.BACKGROUND) {
+                logWarn("${RemoteServiceImpl.TAG}: L4 relaunch aborted after VD recreate (switched away from background)")
+                recordDiagEvent(Display.DEFAULT_DISPLAY, L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN, "aborted_toctou", cleanReason)
+                return L4RelaunchResult(
+                    ok = false,
+                    recreatedVd = false,
+                    displayId = Display.DEFAULT_DISPLAY,
+                    prevDisplayGeneration = prevGen,
+                    newDisplayGeneration = newGen,
+                    firstFrameMs = -1L,
+                    errorCode = L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN,
+                    detail = "background_mode_lost_after_recreate",
+                )
+            }
+            recreatedVd = vdId > Display.DEFAULT_DISPLAY
+            if (!recreatedVd) {
+                recordL4Telemetry(cleanReason, false, prevGen, newGen)
+                recordDiagEvent(vdId, L4_ERROR_VD_RECREATE_FAILED, "vd_recreate_failed", "reason=$cleanReason")
+                return L4RelaunchResult(
+                    ok = false,
+                    recreatedVd = false,
+                    displayId = vdId,
+                    prevDisplayGeneration = prevGen,
+                    newDisplayGeneration = newGen,
+                    firstFrameMs = -1L,
+                    errorCode = L4_ERROR_VD_RECREATE_FAILED,
+                    detail = "virtual_display_recreate_failed",
+                )
+            }
+        }
+        if (vdId <= Display.DEFAULT_DISPLAY) {
+            recordL4Telemetry(cleanReason, recreatedVd, prevGen, newGen)
+            recordDiagEvent(vdId, L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN, "rejected", "invalid_vd_$vdId")
+            return L4RelaunchResult(
+                ok = false,
+                recreatedVd = recreatedVd,
+                displayId = vdId,
+                prevDisplayGeneration = prevGen,
+                newDisplayGeneration = newGen,
+                firstFrameMs = -1L,
+                errorCode = L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN,
+                detail = "invalid_virtual_display_id",
+            )
+        }
+
+        // 3. 强停前短锁原子校验 -> 强停旧进程 -> 清黑防残影 -> 标记冷启动窗口 -> 清理触控连续失败态
+        if (!verifyBackgroundDisplayLocked(vdId, newGen)) {
+            logWarn(
+                "${RemoteServiceImpl.TAG}: L4 relaunch aborted before forceStop " +
+                    "(mode switched or VD changed vd=$vdId gen=$newGen)",
+            )
+            recordDiagEvent(Display.DEFAULT_DISPLAY, L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN, "aborted_toctou", cleanReason)
+            return L4RelaunchResult(
+                ok = false,
+                recreatedVd = recreatedVd,
+                displayId = Display.DEFAULT_DISPLAY,
+                prevDisplayGeneration = prevGen,
+                newDisplayGeneration = currentDisplayGeneration(),
+                firstFrameMs = -1L,
+                errorCode = L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN,
+                detail = "background_display_changed_before_force_stop",
+            )
+        }
+        if (!stoppedBeforeRecreate) {
+            runCatching { forceStopWithoutBlank(pkg) }
+                .onFailure { logWarn("${RemoteServiceImpl.TAG}: L4 forceStop failed: ${it.message}") }
+        }
+        runCatching { blankAfterKill(vdId, pkg) }
+            .onFailure { logWarn("${RemoteServiceImpl.TAG}: L4 blankAfterKill failed: ${it.message}") }
+        runCatching { markAppLaunchStarted() }
+        runCatching { resetInputRecoveryState() }
+
+        // 4. 启动前再次短锁原子校验（防 blankAfterKill 窗口内并发切主屏/拆屏）-> 走严格握手拉起目标应用
+        if (!verifyBackgroundDisplayLocked(vdId, newGen)) {
+            logWarn(
+                "${RemoteServiceImpl.TAG}: L4 relaunch aborted before startApp " +
+                    "(mode switched or VD changed vd=$vdId gen=$newGen)",
+            )
+            recordDiagEvent(Display.DEFAULT_DISPLAY, L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN, "aborted_toctou", cleanReason)
+            return L4RelaunchResult(
+                ok = false,
+                recreatedVd = recreatedVd,
+                displayId = Display.DEFAULT_DISPLAY,
+                prevDisplayGeneration = prevGen,
+                newDisplayGeneration = currentDisplayGeneration(),
+                firstFrameMs = -1L,
+                errorCode = L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN,
+                detail = "background_display_changed_before_start_app",
+            )
+        }
+        val started = runCatching { startAppStrict(launchTarget, vdId) }.getOrDefault(false)
+        val firstFrameMs = runCatching { lastAppStartFirstFrameMs() }.getOrDefault(-1L)
+        val startOutcome = DisplayInputDiagRingBuffer.sanitizeAscii(
+            runCatching { lastAppStartOutcome() }.getOrNull(),
+            64,
+        ).orEmpty()
+
+        if (started) {
+            runCatching { onRelaunchSucceeded(vdId, recreatedVd) }
+        }
+        recordL4Telemetry(cleanReason, recreatedVd, prevGen, newGen)
+
+        val errCode = if (started) "" else L4_ERROR_START_APP_FAILED
+        val detail = if (started) {
+            startOutcome.ifEmpty { "ok" }
+        } else {
+            startOutcome.ifEmpty { "start_app_failed" }
+        }
+        val diagResult = if (started) {
+            if (recreatedVd) "relaunch_recreated_vd_ok" else "relaunch_same_vd_ok"
+        } else {
+            if (recreatedVd) "relaunch_recreated_vd_failed" else "relaunch_same_vd_failed"
+        }
+        recordDiagEvent(
+            vdId,
+            errCode.ifEmpty { null },
+            diagResult,
+            "reason=$cleanReason,gen=${prevGen}_to_${newGen},firstFrameMs=$firstFrameMs,outcome=$detail",
+        )
+        logInfo(
+            "${RemoteServiceImpl.TAG}: L4 relaunch finished ok=$started recreatedVd=$recreatedVd " +
+                "vd=$vdId gen=$prevGen->$newGen firstFrameMs=$firstFrameMs outcome=$detail reason=$cleanReason",
+        )
+        L4RelaunchResult(
+            ok = started,
+            recreatedVd = recreatedVd,
+            displayId = vdId,
+            prevDisplayGeneration = prevGen,
+            newDisplayGeneration = newGen,
+            firstFrameMs = firstFrameMs,
+            errorCode = errCode,
+            detail = detail,
+        )
+    } finally {
+        inProgressGuard.set(false)
     }
 }

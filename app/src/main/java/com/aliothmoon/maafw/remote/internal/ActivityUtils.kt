@@ -18,6 +18,26 @@ import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.ServiceManager
 import java.util.concurrent.ConcurrentHashMap
 
+/** 严格虚拟屏拉起入屏与存活校验结果细类。 */
+enum class LaunchPinStatus {
+    PINNED_ON_TARGET_DISPLAY,
+    REPINNED_AFTER_DRIFT,
+    DRIFT_REPIN_FAILED,
+    PROCESS_DEAD,
+    TIMEOUT_NO_TASK,
+    UNOBSERVABLE_ALIVE,
+}
+
+/** `ensureAppOnDisplayStrict` 返回的结构化入屏握手结果。 */
+data class LaunchPinOutcome(
+    val ok: Boolean,
+    val status: LaunchPinStatus,
+    val observedDisplayId: Int? = null,
+    val processLiveness: ProcessLiveness = ProcessLiveness.UNKNOWN,
+    val elapsedMs: Long = 0L,
+    val detail: String = "",
+)
+
 @SuppressLint("BlockedPrivateApi", "PrivateApi", "DiscouragedPrivateApi")
 object ActivityUtils {
 
@@ -25,11 +45,17 @@ object ActivityUtils {
     private const val WINDOWING_MODE_FULLSCREEN = 1
 
     // getAppDisplayId：包名无任何运行中任务
-    private const val DISPLAY_NO_TASK = -2
+    internal const val DISPLAY_NO_TASK = -2
 
-    // 启动后等待任务出现在目标屏的窗口
+    // 启动后等待任务出现在目标屏的窗口（兼容旧调用方）
     private const val APP_PIN_TIMEOUT_MS = 10_000L
     private const val APP_PIN_POLL_INTERVAL_MS = 500L
+
+    // 严格入屏短窗与进程存活复核阈值（6s 短窗，彻底未拉起/已死亡快速失败而非假成功）
+    internal const val STRICT_APP_PIN_TIMEOUT_MS = 6_000L
+    internal const val STRICT_APP_PIN_POLL_INTERVAL_MS = 300L
+    internal const val STRICT_DEAD_CONFIRM_GRACE_MS = 1_500L
+    internal const val STRICT_DEAD_CONFIRM_STREAK = 2
 
     // 拉回操作后等系统完成 reparent 的时间
     private const val REPIN_SETTLE_MS = 1_000L
@@ -128,13 +154,21 @@ object ActivityUtils {
             null -> lastLaunched == (targetPackage to displayId)
             else -> current == displayId
         }
+        val stopped = forceStopWithoutBlank(targetPackage)
+        if (stopped && occupiesDisplay) StaleFrameGuard.blankAfterKill(displayId, targetPackage)
+        return stopped
+    }
+
+    /** 仅强杀目标包并记录强停时间戳，不阻塞等待 `blankAfterKill`（供 L4 编排显式统筹清帧时机）。 */
+    @JvmStatic
+    fun forceStopWithoutBlank(packageName: String): Boolean {
+        val targetPackage = packageNameOf(packageName)
         val stopped = runCatching {
             ServiceManager.getActivityManager().forceStopPackage(targetPackage)
         }.onFailure {
             Ln.w("forceStop: failed to force-stop $targetPackage", it)
         }.getOrDefault(false)
         if (stopped) forceStoppedAt[targetPackage] = SystemClock.elapsedRealtime()
-        if (stopped && occupiesDisplay) StaleFrameGuard.blankAfterKill(displayId, targetPackage)
         return stopped
     }
 
@@ -322,6 +356,224 @@ object ActivityUtils {
         if (virtualDisplayId <= Display.DEFAULT_DISPLAY) return false
         val current = getRunningDisplayId(packageName)
         return current == virtualDisplayId || current == null
+    }
+
+    /**
+     * 严格入屏与进程存活握手校验（默认 6s 短窗）：
+     * - 目标任务落位指定虚拟屏 [displayId] 立即返回成功；
+     * - 发现漂移至主屏或其他屏立即尝试拉回，拉回失败即返失败；
+     * - 任务未出现或屏号不可观测时结合 [ProcessLiveness] 核验进程存活：确认死亡或短窗超时未入屏一律诚实返回失败，
+     *   不再在 10s 后宽松放行导致空屏假成功。
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun ensureAppOnDisplayStrict(
+        packageName: String,
+        displayId: Int,
+        timeoutMs: Long = STRICT_APP_PIN_TIMEOUT_MS,
+    ): LaunchPinOutcome {
+        val targetPackage = packageNameOf(packageName)
+        return executeEnsureAppOnDisplayStrict(
+            targetPackage = targetPackage,
+            displayId = displayId,
+            timeoutMs = timeoutMs,
+            queryRunningDisplayId = ::getAppDisplayId,
+            probeLiveness = ProcessLiveness::probe,
+            repin = ::repinAppToDisplay,
+            sleepMs = SystemClock::sleep,
+            nowMs = SystemClock::uptimeMillis,
+            logInfo = Ln::i,
+            logWarn = Ln::w,
+        )
+    }
+
+    internal fun executeEnsureAppOnDisplayStrict(
+        targetPackage: String,
+        displayId: Int,
+        timeoutMs: Long = STRICT_APP_PIN_TIMEOUT_MS,
+        pollIntervalMs: Long = STRICT_APP_PIN_POLL_INTERVAL_MS,
+        deadConfirmGraceMs: Long = STRICT_DEAD_CONFIRM_GRACE_MS,
+        deadConfirmStreak: Int = STRICT_DEAD_CONFIRM_STREAK,
+        queryRunningDisplayId: (String) -> Int?,
+        probeLiveness: (String) -> ProcessLiveness,
+        repin: (String, Int) -> Boolean,
+        sleepMs: (Long) -> Unit,
+        nowMs: () -> Long,
+        logInfo: (String) -> Unit = Ln::i,
+        logWarn: (String) -> Unit = Ln::w,
+    ): LaunchPinOutcome {
+        if (displayId <= Display.DEFAULT_DISPLAY || targetPackage.isBlank()) {
+            return LaunchPinOutcome(
+                ok = false,
+                status = LaunchPinStatus.DRIFT_REPIN_FAILED,
+                observedDisplayId = null,
+                processLiveness = ProcessLiveness.UNKNOWN,
+                elapsedMs = 0L,
+                detail = "invalid_display_or_package",
+            )
+        }
+        val startedMs = nowMs()
+        val effectiveTimeout = timeoutMs.coerceAtLeast(0L)
+        val deadline = startedMs + effectiveTimeout
+        val effectivePoll = pollIntervalMs.coerceAtLeast(1L)
+        val requiredDeadStreak = deadConfirmStreak.coerceAtLeast(1)
+        var consecutiveDead = 0
+        var lastLiveness = ProcessLiveness.UNKNOWN
+        var lastObservedDisplayId: Int? = null
+
+        while (true) {
+            val now = nowMs()
+            val elapsed = (now - startedMs).coerceAtLeast(0L)
+            val current = queryRunningDisplayId(targetPackage)
+            lastObservedDisplayId = current
+            when (current) {
+                displayId -> {
+                    logInfo("ensureAppOnDisplayStrict: $targetPackage pinned on display $displayId in ${elapsed}ms")
+                    return LaunchPinOutcome(
+                        ok = true,
+                        status = LaunchPinStatus.PINNED_ON_TARGET_DISPLAY,
+                        observedDisplayId = displayId,
+                        processLiveness = ProcessLiveness.ALIVE,
+                        elapsedMs = elapsed,
+                        detail = "pinned_on_display_$displayId",
+                    )
+                }
+
+                null -> {
+                    // API < Q 或 TaskInfo.displayId 不可读时，依赖 ProcessLiveness 核验进程确实已起
+                    val liveness = probeLiveness(targetPackage)
+                    lastLiveness = liveness
+                    when (liveness) {
+                        ProcessLiveness.ALIVE -> {
+                            logInfo(
+                                "ensureAppOnDisplayStrict: displayId unobservable for $targetPackage, " +
+                                    "process confirmed ALIVE in ${elapsed}ms",
+                            )
+                            return LaunchPinOutcome(
+                                ok = true,
+                                status = LaunchPinStatus.UNOBSERVABLE_ALIVE,
+                                observedDisplayId = null,
+                                processLiveness = ProcessLiveness.ALIVE,
+                                elapsedMs = elapsed,
+                                detail = "display_unobservable_process_alive",
+                            )
+                        }
+
+                        ProcessLiveness.DEAD -> {
+                            // 宽限期内不累计死亡连击，防止低端机/模拟器 zygote fork 稍慢于 1.5s 被误杀
+                            if (elapsed >= deadConfirmGraceMs) {
+                                consecutiveDead++
+                                if (consecutiveDead >= requiredDeadStreak) {
+                                    logWarn(
+                                        "ensureAppOnDisplayStrict: $targetPackage process DEAD (display unobservable, " +
+                                            "elapsed=${elapsed}ms, streak=$consecutiveDead)",
+                                    )
+                                    return LaunchPinOutcome(
+                                        ok = false,
+                                        status = LaunchPinStatus.PROCESS_DEAD,
+                                        observedDisplayId = null,
+                                        processLiveness = ProcessLiveness.DEAD,
+                                        elapsedMs = elapsed,
+                                        detail = "process_dead_display_unobservable",
+                                    )
+                                }
+                            } else {
+                                consecutiveDead = 0
+                            }
+                        }
+
+                        ProcessLiveness.UNKNOWN -> {
+                            consecutiveDead = 0
+                        }
+                    }
+                }
+
+                DISPLAY_NO_TASK -> {
+                    val liveness = probeLiveness(targetPackage)
+                    lastLiveness = liveness
+                    if (liveness == ProcessLiveness.DEAD) {
+                        // 宽限期内不累计死亡连击，宽限期过后连续确认 DEAD 才快速失败
+                        if (elapsed >= deadConfirmGraceMs) {
+                            consecutiveDead++
+                            if (consecutiveDead >= requiredDeadStreak) {
+                                logWarn(
+                                    "ensureAppOnDisplayStrict: $targetPackage not launched or died early " +
+                                        "(no task, process DEAD, elapsed=${elapsed}ms, streak=$consecutiveDead)",
+                                )
+                                return LaunchPinOutcome(
+                                    ok = false,
+                                    status = LaunchPinStatus.PROCESS_DEAD,
+                                    observedDisplayId = DISPLAY_NO_TASK,
+                                    processLiveness = ProcessLiveness.DEAD,
+                                    elapsedMs = elapsed,
+                                    detail = "process_dead_no_task",
+                                )
+                            }
+                        } else {
+                            consecutiveDead = 0
+                        }
+                    } else {
+                        consecutiveDead = 0
+                    }
+                }
+
+                else -> {
+                    logWarn(
+                        "ensureAppOnDisplayStrict: $targetPackage drifted to display $current " +
+                            "(expected $displayId), trying to repin",
+                    )
+                    val repinned = repin(targetPackage, displayId)
+                    val afterElapsed = (nowMs() - startedMs).coerceAtLeast(elapsed)
+                    return if (repinned) {
+                        LaunchPinOutcome(
+                            ok = true,
+                            status = LaunchPinStatus.REPINNED_AFTER_DRIFT,
+                            observedDisplayId = displayId,
+                            processLiveness = ProcessLiveness.ALIVE,
+                            elapsedMs = afterElapsed,
+                            detail = "repinned_from_$current",
+                        )
+                    } else {
+                        LaunchPinOutcome(
+                            ok = false,
+                            status = LaunchPinStatus.DRIFT_REPIN_FAILED,
+                            observedDisplayId = current,
+                            processLiveness = probeLiveness(targetPackage),
+                            elapsedMs = afterElapsed,
+                            detail = "drift_repin_failed_from_$current",
+                        )
+                    }
+                }
+            }
+
+            val remaining = deadline - nowMs()
+            if (remaining <= 0L) {
+                val finalElapsed = (nowMs() - startedMs).coerceAtLeast(elapsed)
+                val finalStatus = if (lastLiveness == ProcessLiveness.DEAD) {
+                    LaunchPinStatus.PROCESS_DEAD
+                } else {
+                    LaunchPinStatus.TIMEOUT_NO_TASK
+                }
+                val finalDetail = if (finalStatus == LaunchPinStatus.PROCESS_DEAD) {
+                    "timeout_process_dead"
+                } else {
+                    "timeout_no_task_within_${effectiveTimeout}ms"
+                }
+                logWarn(
+                    "ensureAppOnDisplayStrict: $targetPackage failed ($finalStatus, " +
+                        "liveness=$lastLiveness, elapsed=${finalElapsed}ms)",
+                )
+                return LaunchPinOutcome(
+                    ok = false,
+                    status = finalStatus,
+                    observedDisplayId = lastObservedDisplayId,
+                    processLiveness = lastLiveness,
+                    elapsedMs = finalElapsed,
+                    detail = finalDetail,
+                )
+            }
+            sleepMs(minOf(effectivePoll, remaining))
+        }
     }
 
     /**
@@ -758,10 +1010,19 @@ object ActivityUtils {
         val unknownReason: String?,
     )
 
-    /** 严格核验目标应用是否在指定后台虚拟屏上（不允许主屏 0，也不宽松放行缺失屏号） */
+    /**
+     * 严格核验目标应用是否运行在指定后台虚拟屏 [virtualDisplayId] 上：
+     * 仅在 `virtualDisplayId > 0` 且 `getRunningDisplayId == virtualDisplayId` 时返回 true，
+     * `null`（不可观测）与 `DISPLAY_NO_TASK` 绝不宽松放行。
+     */
     @JvmStatic
-    fun isAppStrictlyOnVirtualDisplay(packageName: String, targetDisplayId: Int): Boolean =
-        verifyTargetWindow(packageName, targetDisplayId, includeDumpsysFallback = false).matched
+    fun isAppStrictlyOnVirtualDisplay(packageName: String, virtualDisplayId: Int): Boolean {
+        if (packageName.isBlank()) return false
+        return isStrictlyOnVirtualDisplay(getRunningDisplayId(packageName), virtualDisplayId)
+    }
+
+    internal fun isStrictlyOnVirtualDisplay(runningDisplayId: Int?, virtualDisplayId: Int): Boolean =
+        virtualDisplayId > Display.DEFAULT_DISPLAY && runningDisplayId == virtualDisplayId
 
     /**
      * 核验目标包/任务/可见窗口所在的 displayId 与可得窗口 bounds。

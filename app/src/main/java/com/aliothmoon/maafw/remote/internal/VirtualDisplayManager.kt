@@ -7,6 +7,7 @@ import android.os.Process
 import android.view.Display
 import android.view.Surface
 import androidx.annotation.VisibleForTesting
+import com.aliothmoon.maafw.bridge.DriverClass
 import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import com.aliothmoon.maafw.constant.AndroidVersions
@@ -536,6 +537,14 @@ object VirtualDisplayManager {
         touchMappingVerifiedOverride: Boolean? = null,
         previewTouchRejectedByLeaseCount: Long? = null,
         previewTouchLastRejectionReason: String? = null,
+        l1ToL3LastResult: String? = null,
+        l1ToL3CircuitBroken: Boolean? = null,
+        l4TriggerCount: Long? = null,
+        l4LastReason: String? = null,
+        l4RecreatedVd: Boolean? = null,
+        l4PrevDisplayGeneration: Long? = null,
+        l4NewDisplayGeneration: Long? = null,
+        lastAppStartFirstFrameMs: Long? = null,
     ): DisplayDiagnosticsSnapshot = buildDiagnosticsSnapshotForState(
         executionId = executionId,
         targetPackage = targetPackage,
@@ -553,6 +562,14 @@ object VirtualDisplayManager {
         activeGen = getDisplayGeneration(),
         activeId = getDisplayId(),
         runtimeDiag = lastRuntimeDiagnostics.get(),
+        l1ToL3LastResult = l1ToL3LastResult,
+        l1ToL3CircuitBroken = l1ToL3CircuitBroken,
+        l4TriggerCount = l4TriggerCount,
+        l4LastReason = l4LastReason,
+        l4RecreatedVd = l4RecreatedVd,
+        l4PrevDisplayGeneration = l4PrevDisplayGeneration,
+        l4NewDisplayGeneration = l4NewDisplayGeneration,
+        lastAppStartFirstFrameMs = lastAppStartFirstFrameMs,
     )
 
     internal fun buildDiagnosticsSnapshotForState(
@@ -572,6 +589,14 @@ object VirtualDisplayManager {
         activeGen: Long,
         activeId: Int,
         runtimeDiag: VirtualDisplayRuntimeDiagnostics?,
+        l1ToL3LastResult: String? = null,
+        l1ToL3CircuitBroken: Boolean? = null,
+        l4TriggerCount: Long? = null,
+        l4LastReason: String? = null,
+        l4RecreatedVd: Boolean? = null,
+        l4PrevDisplayGeneration: Long? = null,
+        l4NewDisplayGeneration: Long? = null,
+        lastAppStartFirstFrameMs: Long? = null,
     ): DisplayDiagnosticsSnapshot {
         val metrics = StaleFrameGuard.readNativeHealthMetrics()
         val rawVerdict = StaleFrameGuard.latestVerdict()
@@ -730,6 +755,15 @@ object VirtualDisplayManager {
             focusBoostEnabled = isFocusBoostEnabled(),
             focusBoostState = getFocusBoostState(),
             telemetryUnknownReasons = unknownReasons,
+            l1ToL3LastResult = l1ToL3LastResult,
+            l1ToL3CircuitBroken = l1ToL3CircuitBroken,
+            l4TriggerCount = l4TriggerCount,
+            l4LastReason = l4LastReason,
+            l4RecreatedVd = l4RecreatedVd,
+            l4PrevDisplayGeneration = l4PrevDisplayGeneration,
+            l4NewDisplayGeneration = l4NewDisplayGeneration,
+            lastAppStartFirstFrameMs = lastAppStartFirstFrameMs
+                ?: DriverClass.getLastAppStartFirstFrameMs().takeIf { it >= 0L },
         )
     }
 

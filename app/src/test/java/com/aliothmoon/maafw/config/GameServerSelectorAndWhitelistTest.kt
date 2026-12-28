@@ -258,6 +258,46 @@ class GameServerSelectorAndWhitelistTest {
     }
 
     @Test
+    fun launchTargetResolverSupportsOptionalActivityMappingAndGracefulPackageFallback() {
+        // 默认未配置实机验证过的 Activity 时，平滑回落纯包名
+        assertEquals(
+            "com.miHoYo.Planet",
+            GameServerPackageResolver.resolveLaunchTarget("com.miHoYo.Planet"),
+        )
+        assertEquals(
+            "com.miHoYo.Planet.bilibili",
+            GameServerPackageResolver.resolveLaunchTarget(" com.miHoYo.Planet.bilibili "),
+        )
+        // 已有合法 pkg/Activity 规格必须原样保留
+        assertEquals(
+            "com.miHoYo.Planet/com.miHoYo.Planet.MainActivity",
+            GameServerPackageResolver.resolveLaunchTarget("com.miHoYo.Planet/com.miHoYo.Planet.MainActivity"),
+        )
+        // 传入渠道映射表时拼装 pkg/Activity，未命中包回落纯包名
+        val customMap = mapOf(
+            "com.miHoYo.Planet" to "com.miHoYo.Planet.VerifiedActivity",
+            "com.bad.entry" to "invalid/activity",
+        )
+        assertEquals(
+            "com.miHoYo.Planet/com.miHoYo.Planet.VerifiedActivity",
+            GameServerPackageResolver.resolveLaunchTarget("com.miHoYo.Planet", customMap),
+        )
+        assertEquals(
+            "com.miHoYo.Planet/com.miHoYo.Planet.VerifiedActivity",
+            GameServerPackageResolver.resolveLaunchTarget("com.miHoYo.Planet/", customMap),
+        )
+        assertEquals(
+            "com.HoYoverse.Planet",
+            GameServerPackageResolver.resolveLaunchTarget("com.HoYoverse.Planet", customMap),
+        )
+        assertEquals(
+            "com.bad.entry",
+            GameServerPackageResolver.resolveLaunchTarget("com.bad.entry", customMap),
+        )
+        assertEquals("", GameServerPackageResolver.resolveLaunchTarget("   ", customMap))
+    }
+
+    @Test
     fun realInterfaceCastStrategyOptionsDefaultToV034ClassicAndPreserveCoastalPatrolAcceptance() {
         val piRoot = repoPiRoot()
         val loaded = ProjectLoader(DirectoryProjectSource(piRoot)).load()

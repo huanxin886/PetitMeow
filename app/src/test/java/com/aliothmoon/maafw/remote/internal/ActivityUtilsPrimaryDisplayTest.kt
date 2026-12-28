@@ -193,4 +193,174 @@ class ActivityUtilsPrimaryDisplayTest {
             fallbackEvents,
         )
     }
+
+    @Test
+    fun `isStrictlyOnVirtualDisplay strictly rejects null, no-task, primary and wrong display`() {
+        assertTrue(ActivityUtils.isStrictlyOnVirtualDisplay(runningDisplayId = 66, virtualDisplayId = 66))
+        assertFalse(ActivityUtils.isStrictlyOnVirtualDisplay(runningDisplayId = null, virtualDisplayId = 66))
+        assertFalse(ActivityUtils.isStrictlyOnVirtualDisplay(runningDisplayId = ActivityUtils.DISPLAY_NO_TASK, virtualDisplayId = 66))
+        assertFalse(ActivityUtils.isStrictlyOnVirtualDisplay(runningDisplayId = Display.DEFAULT_DISPLAY, virtualDisplayId = 66))
+        assertFalse(ActivityUtils.isStrictlyOnVirtualDisplay(runningDisplayId = 5, virtualDisplayId = 66))
+        assertFalse(ActivityUtils.isStrictlyOnVirtualDisplay(runningDisplayId = 0, virtualDisplayId = 0))
+        assertFalse(ActivityUtils.isStrictlyOnVirtualDisplay(runningDisplayId = -1, virtualDisplayId = -1))
+    }
+
+    @Test
+    fun `executeEnsureAppOnDisplayStrict confirms pin, repins drift, and fails fast on dead process or timeout`() {
+        // 1. 短窗内任务出现在目标虚拟屏 -> PINNED_ON_TARGET_DISPLAY
+        var t1 = 0L
+        var polls1 = 0
+        val pinned = ActivityUtils.executeEnsureAppOnDisplayStrict(
+            targetPackage = "com.miHoYo.Planet",
+            displayId = 66,
+            timeoutMs = 6_000L,
+            pollIntervalMs = 300L,
+            queryRunningDisplayId = {
+                polls1++
+                if (polls1 < 3) ActivityUtils.DISPLAY_NO_TASK else 66
+            },
+            probeLiveness = { ProcessLiveness.ALIVE },
+            repin = { _, _ -> throw AssertionError("must not repin when landing on target display") },
+            sleepMs = { dt -> t1 += dt },
+            nowMs = { t1 },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertTrue(pinned.ok)
+        assertEquals(LaunchPinStatus.PINNED_ON_TARGET_DISPLAY, pinned.status)
+        assertEquals(66, pinned.observedDisplayId)
+        assertEquals(600L, pinned.elapsedMs)
+
+        // 2. 漂移到主屏 0 -> 触发 repin；成功返 REPINNED_AFTER_DRIFT，失败返 DRIFT_REPIN_FAILED
+        var repinCalled = 0
+        val repinned = ActivityUtils.executeEnsureAppOnDisplayStrict(
+            targetPackage = "com.miHoYo.Planet",
+            displayId = 66,
+            queryRunningDisplayId = { Display.DEFAULT_DISPLAY },
+            probeLiveness = { ProcessLiveness.ALIVE },
+            repin = { _, _ ->
+                repinCalled++
+                true
+            },
+            sleepMs = {},
+            nowMs = { 0L },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertTrue(repinned.ok)
+        assertEquals(LaunchPinStatus.REPINNED_AFTER_DRIFT, repinned.status)
+        assertEquals(1, repinCalled)
+
+        val repinFailed = ActivityUtils.executeEnsureAppOnDisplayStrict(
+            targetPackage = "com.miHoYo.Planet",
+            displayId = 66,
+            queryRunningDisplayId = { Display.DEFAULT_DISPLAY },
+            probeLiveness = { ProcessLiveness.ALIVE },
+            repin = { _, _ -> false },
+            sleepMs = {},
+            nowMs = { 0L },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertFalse(repinFailed.ok)
+        assertEquals(LaunchPinStatus.DRIFT_REPIN_FAILED, repinFailed.status)
+
+        // 3. 进程彻底未拉起/已死亡 -> 在 1.5s 宽限 + 连续 2 次 DEAD 后快速失败，绝不等满 10s 宽松放行
+        var tDead = 0L
+        val dead = ActivityUtils.executeEnsureAppOnDisplayStrict(
+            targetPackage = "com.miHoYo.Planet",
+            displayId = 66,
+            timeoutMs = 6_000L,
+            pollIntervalMs = 300L,
+            deadConfirmGraceMs = 1_500L,
+            deadConfirmStreak = 2,
+            queryRunningDisplayId = { ActivityUtils.DISPLAY_NO_TASK },
+            probeLiveness = { ProcessLiveness.DEAD },
+            repin = { _, _ -> false },
+            sleepMs = { dt -> tDead += dt },
+            nowMs = { tDead },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertFalse(dead.ok)
+        assertEquals(LaunchPinStatus.PROCESS_DEAD, dead.status)
+        assertEquals(ProcessLiveness.DEAD, dead.processLiveness)
+        // 宽限期内(0..1200ms)不累计死亡连击，宽限期过后(1500ms 第 1 次、1800ms 第 2 次)才快速失败
+        assertEquals(1_800L, dead.elapsedMs)
+
+        // 3b. 慢机容错：宽限期内(<1500ms)反复报 DEAD，宽限期满即刻转 ALIVE 并随后入屏 -> 绝不误杀
+        var tSlow = 0L
+        val slowPinned = ActivityUtils.executeEnsureAppOnDisplayStrict(
+            targetPackage = "com.miHoYo.Planet",
+            displayId = 66,
+            timeoutMs = 6_000L,
+            pollIntervalMs = 300L,
+            deadConfirmGraceMs = 1_500L,
+            deadConfirmStreak = 2,
+            queryRunningDisplayId = { if (tSlow >= 2_100L) 66 else ActivityUtils.DISPLAY_NO_TASK },
+            probeLiveness = { if (tSlow < 1_500L) ProcessLiveness.DEAD else ProcessLiveness.ALIVE },
+            repin = { _, _ -> throw AssertionError("must not repin slow startup") },
+            sleepMs = { dt -> tSlow += dt },
+            nowMs = { tSlow },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertTrue(slowPinned.ok)
+        assertEquals(LaunchPinStatus.PINNED_ON_TARGET_DISPLAY, slowPinned.status)
+        assertEquals(66, slowPinned.observedDisplayId)
+
+        // 4. 6s 短窗超时仍无任务（进程存活/未知）-> 诚实返回 TIMEOUT_NO_TASK 而非假成功
+        var tTimeout = 0L
+        val timedOut = ActivityUtils.executeEnsureAppOnDisplayStrict(
+            targetPackage = "com.miHoYo.Planet",
+            displayId = 66,
+            timeoutMs = 6_000L,
+            pollIntervalMs = 300L,
+            queryRunningDisplayId = { ActivityUtils.DISPLAY_NO_TASK },
+            probeLiveness = { ProcessLiveness.ALIVE },
+            repin = { _, _ -> false },
+            sleepMs = { dt -> tTimeout += dt },
+            nowMs = { tTimeout },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertFalse(timedOut.ok)
+        assertEquals(LaunchPinStatus.TIMEOUT_NO_TASK, timedOut.status)
+        assertEquals(ActivityUtils.DISPLAY_NO_TASK, timedOut.observedDisplayId)
+        assertEquals(6_000L, timedOut.elapsedMs)
+
+        // 4b. 屏号持续不可观测(null)且存活探测为 UNKNOWN 超时 -> observedDisplayId 如实返回 null（不伪造 DISPLAY_NO_TASK）
+        var tUnobsTimeout = 0L
+        val unobsTimedOut = ActivityUtils.executeEnsureAppOnDisplayStrict(
+            targetPackage = "com.miHoYo.Planet",
+            displayId = 66,
+            timeoutMs = 1_200L,
+            pollIntervalMs = 300L,
+            queryRunningDisplayId = { null },
+            probeLiveness = { ProcessLiveness.UNKNOWN },
+            repin = { _, _ -> false },
+            sleepMs = { dt -> tUnobsTimeout += dt },
+            nowMs = { tUnobsTimeout },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertFalse(unobsTimedOut.ok)
+        assertEquals(LaunchPinStatus.TIMEOUT_NO_TASK, unobsTimedOut.status)
+        assertEquals(null, unobsTimedOut.observedDisplayId)
+
+        // 5. API < Q 无法观测屏号但 ProcessLiveness 确认存活 -> UNOBSERVABLE_ALIVE
+        val legacyAlive = ActivityUtils.executeEnsureAppOnDisplayStrict(
+            targetPackage = "com.miHoYo.Planet",
+            displayId = 66,
+            queryRunningDisplayId = { null },
+            probeLiveness = { ProcessLiveness.ALIVE },
+            repin = { _, _ -> false },
+            sleepMs = {},
+            nowMs = { 0L },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertTrue(legacyAlive.ok)
+        assertEquals(LaunchPinStatus.UNOBSERVABLE_ALIVE, legacyAlive.status)
+    }
 }

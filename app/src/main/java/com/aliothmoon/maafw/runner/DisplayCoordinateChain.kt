@@ -291,6 +291,15 @@ data class DisplayDiagnosticsSnapshot(
     val focusBoostEnabled: Boolean? = null,
     val focusBoostState: String? = null,
     val telemetryUnknownReasons: Map<String, String> = emptyMap(),
+    // ── L1~L4 触控恢复与目标应用启动首帧耗时遥测（schemaVersion=1 向后兼容可选字段） ──
+    val l1ToL3LastResult: String? = null,
+    val l1ToL3CircuitBroken: Boolean? = null,
+    val l4TriggerCount: Long? = null,
+    val l4LastReason: String? = null,
+    val l4RecreatedVd: Boolean? = null,
+    val l4PrevDisplayGeneration: Long? = null,
+    val l4NewDisplayGeneration: Long? = null,
+    val lastAppStartFirstFrameMs: Long? = null,
 )
 
 /** 统一生成 display.json 与判定 readyForBusinessInput（显示放行门控，不替代 HUD 业务就绪） */
@@ -360,6 +369,14 @@ object DisplayDiagnosticsBuilder {
         focusBoostEnabled: Boolean? = null,
         focusBoostState: String? = null,
         telemetryUnknownReasons: Map<String, String> = emptyMap(),
+        l1ToL3LastResult: String? = null,
+        l1ToL3CircuitBroken: Boolean? = null,
+        l4TriggerCount: Long? = null,
+        l4LastReason: String? = null,
+        l4RecreatedVd: Boolean? = null,
+        l4PrevDisplayGeneration: Long? = null,
+        l4NewDisplayGeneration: Long? = null,
+        lastAppStartFirstFrameMs: Long? = null,
     ): DisplayDiagnosticsSnapshot {
         // 缺失或非活跃代次统一归为 null，绝不写 0 冒充有效代次
         val normalizedGen = displayGeneration?.takeIf { it > 0L }
@@ -539,6 +556,14 @@ object DisplayDiagnosticsBuilder {
             focusBoostEnabled = focusBoostEnabled,
             focusBoostState = focusBoostState?.takeIf { it.isNotBlank() },
             telemetryUnknownReasons = unknownReasons,
+            l1ToL3LastResult = l1ToL3LastResult?.takeIf { it.isNotBlank() },
+            l1ToL3CircuitBroken = l1ToL3CircuitBroken,
+            l4TriggerCount = l4TriggerCount,
+            l4LastReason = l4LastReason?.takeIf { it.isNotBlank() },
+            l4RecreatedVd = l4RecreatedVd,
+            l4PrevDisplayGeneration = l4PrevDisplayGeneration,
+            l4NewDisplayGeneration = l4NewDisplayGeneration,
+            lastAppStartFirstFrameMs = lastAppStartFirstFrameMs,
         )
     }
 }

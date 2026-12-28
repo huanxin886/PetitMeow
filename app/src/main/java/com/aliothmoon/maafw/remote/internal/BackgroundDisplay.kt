@@ -253,6 +253,14 @@ object BackgroundDisplay {
         touchMappingVerifiedOverride: Boolean? = null,
         previewTouchRejectedByLeaseCount: Long? = null,
         previewTouchLastRejectionReason: String? = null,
+        l1ToL3LastResult: String? = null,
+        l1ToL3CircuitBroken: Boolean? = null,
+        l4TriggerCount: Long? = null,
+        l4LastReason: String? = null,
+        l4RecreatedVd: Boolean? = null,
+        l4PrevDisplayGeneration: Long? = null,
+        l4NewDisplayGeneration: Long? = null,
+        lastAppStartFirstFrameMs: Long? = null,
     ): DisplayDiagnosticsSnapshot = VirtualDisplayManager.buildDiagnosticsSnapshotForState(
         executionId = executionId,
         targetPackage = targetPackage,
@@ -270,6 +278,14 @@ object BackgroundDisplay {
         activeGen = displayGeneration(),
         activeId = displayId(),
         runtimeDiag = lastRuntimeDiagnostics(),
+        l1ToL3LastResult = l1ToL3LastResult,
+        l1ToL3CircuitBroken = l1ToL3CircuitBroken,
+        l4TriggerCount = l4TriggerCount,
+        l4LastReason = l4LastReason,
+        l4RecreatedVd = l4RecreatedVd,
+        l4PrevDisplayGeneration = l4PrevDisplayGeneration,
+        l4NewDisplayGeneration = l4NewDisplayGeneration,
+        lastAppStartFirstFrameMs = lastAppStartFirstFrameMs,
     )
 
     fun status(): VirtualDisplayStatus = when (activeBackend) {

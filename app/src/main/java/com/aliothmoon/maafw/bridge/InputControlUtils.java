@@ -663,6 +663,15 @@ public final class InputControlUtils {
         return lastDirectFailureWasSecurityException.get();
     }
 
+    /**
+     * L4 受控重启目标应用后清理连续直注入失败计数与末次拒绝态，保留累计遥测计数且不触碰 Display #0。
+     */
+    public static void resetConsecutiveDirectFailures() {
+        consecutiveDirectFailures.set(0);
+        lastDirectFailureWasSecurityException.set(false);
+        lastRejectionReason.set(null);
+    }
+
     /** 虚拟屏重建/销毁时清空旧 displayId 的粘性兜底、连续失败计数与该屏本地槽位，绝不触碰 Display #0。 */
     public static void onVirtualDisplayReset() {
         onVirtualDisplayReset(Display.INVALID_DISPLAY);

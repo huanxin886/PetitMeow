@@ -26,6 +26,53 @@ object GameServerPackageResolver {
     const val CASE_GLOBAL = "global"
     const val CASE_CUSTOM = "custom"
 
+    /**
+     * 经实机核验的服务器渠道启动 Activity 映射（包名 -> 完整或相对 Activity 类名）。
+     * 当前全仓尚未对官服 / B服 / 国际服的固定入口 Activity 完成真机验证，默认留空以平滑回落纯包名
+     * （由 PackageManager.getLaunchIntentForPackage 解析），后续验证完成后可直接在此登记而无需改动调用方。
+     */
+    internal val VERIFIED_LAUNCH_ACTIVITIES: Map<String, String> = emptyMap()
+
+    /**
+     * 解析拉起目标规格：
+     * - 输入已包含合法 `pkg/Activity` 时原样保留；
+     * - 仅传纯包名时优先查询 [VERIFIED_LAUNCH_ACTIVITIES] 拼装 `pkg/Activity`，未命中则平滑回落纯包名。
+     */
+    @JvmStatic
+    fun resolveLaunchTarget(packageName: String): String =
+        resolveLaunchTarget(packageName, VERIFIED_LAUNCH_ACTIVITIES)
+
+    internal fun resolveLaunchTarget(
+        packageName: String,
+        launchActivityMap: Map<String, String>,
+    ): String {
+        val trimmed = packageName.trim()
+        if (trimmed.isEmpty()) return ""
+        val slashIndex = trimmed.indexOf('/')
+        if (slashIndex >= 0) {
+            val pkg = trimmed.substring(0, slashIndex).trim()
+            val activity = trimmed.substring(slashIndex + 1).trim()
+            if (pkg.isEmpty()) return ""
+            if (activity.isNotEmpty() && '/' !in activity && activity.none(Char::isWhitespace)) {
+                return "$pkg/$activity"
+            }
+            // 尾随孤立斜杠或异常后缀时剥离回纯包名，避免构造非法 ComponentName
+            return lookupMappedLaunchTarget(pkg, launchActivityMap)
+        }
+        return lookupMappedLaunchTarget(trimmed, launchActivityMap)
+    }
+
+    private fun lookupMappedLaunchTarget(
+        cleanPackage: String,
+        launchActivityMap: Map<String, String>,
+    ): String {
+        val mappedActivity = launchActivityMap[cleanPackage]?.trim().orEmpty()
+        if (mappedActivity.isEmpty() || '/' in mappedActivity || mappedActivity.any(Char::isWhitespace)) {
+            return cleanPackage
+        }
+        return "$cleanPackage/$mappedActivity"
+    }
+
     /** 去除首尾空白并剥离可选 `/Activity` 后缀；空白输入返回 null。 */
     fun normalizePackageName(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()

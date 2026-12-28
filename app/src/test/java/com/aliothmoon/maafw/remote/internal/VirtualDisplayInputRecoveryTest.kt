@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.remote.internal
 
+import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.bridge.ShellTouchFallback
+import com.aliothmoon.maafw.constant.DisplayMode
 import com.aliothmoon.maafw.remote.executeStaleFrameVerdict
 import com.aliothmoon.maafw.runner.DisplayErrorCodes
 import com.aliothmoon.maafw.third.Ln
@@ -9,6 +11,12 @@ import io.mockk.just
 import io.mockk.mockkStatic
 import io.mockk.runs
 import io.mockk.unmockkStatic
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -575,4 +583,424 @@ class VirtualDisplayInputRecoveryTest {
         assertFalse(trustedRes.l3ProbeAttempted)
         assertEquals(0, trustedProbes)
     }
+
+    @Test
+    fun `snapshotDiagnostics tracks lastResult and circuitBroken accurately across breaker trip and window expiry`() {
+        var nowMs = 100_000L
+        val recoverer = VirtualDisplayInputRecoverer(
+            nowElapsedMs = { nowMs },
+            abortPendingAutomationAttempts = {},
+            cancelVirtualDisplayTouches = { true },
+            releaseAutomationLease = { emptySet() },
+            sendUserActivity = { true },
+            focusTargetTaskOrRepin = { true },
+            setWindowFocusedDisplay = { true },
+            setInputFocusedDisplay = { true },
+            syncInputTransactions = { true },
+            shouldProtectPrimaryFocus = { false },
+            isStickyDisplay = { false },
+            clearStickyDisplayIfMatches = {},
+            dispatchNonStickyProbe = { true },
+            markVirtualDisplayNeedsRecreate = {},
+            logInfo = {},
+            logWarn = {},
+        )
+
+        val initial = recoverer.snapshotDiagnostics()
+        assertEquals(VirtualDisplayInputRecoverer.LAST_RESULT_NONE, initial.lastResult)
+        assertFalse(initial.circuitBroken)
+        assertEquals(0L, initial.totalRecoveryCount)
+
+        // 连续 3 次成功恢复（达到窗口上限但尚未熔断）：circuitBroken 必须保持 false
+        recoverer.recoverVirtualDisplayInputInPlace(6, "r1")
+        nowMs += 15_000L
+        recoverer.recoverVirtualDisplayInputInPlace(6, "r2")
+        nowMs += 15_000L
+        recoverer.recoverVirtualDisplayInputInPlace(6, "r3")
+        val afterThird = recoverer.snapshotDiagnostics()
+        assertEquals(VirtualDisplayInputRecoverer.LAST_RESULT_RECOVERED, afterThird.lastResult)
+        assertFalse(afterThird.circuitBroken)
+        assertEquals(3L, afterThird.totalRecoveryCount)
+        assertEquals(0L, afterThird.totalCircuitBreakCount)
+
+        // 第 4 次真正触发熔断：circuitBroken 置 true
+        nowMs += 15_000L
+        recoverer.recoverVirtualDisplayInputInPlace(6, "r4")
+        val tripped = recoverer.snapshotDiagnostics()
+        assertEquals(VirtualDisplayInputRecoverer.LAST_RESULT_CIRCUIT_BROKEN, tripped.lastResult)
+        assertTrue(tripped.circuitBroken)
+        assertEquals(1L, tripped.totalCircuitBreakCount)
+
+        // 5 分钟窗口滑出后快照自动解熔断
+        nowMs = 400_000L
+        val expired = recoverer.snapshotDiagnostics()
+        assertFalse(expired.circuitBroken)
+    }
+
+    @Test
+    fun `buildInputRecoveryDiagnosticsJson emits all 17 fixed contract keys and executeRelaunchTargetAppForRecovery enforces L4 contract`() {
+        val touchDiag = InputControlUtils.TouchDiagnostics(
+            InputControlUtils.BACKEND_SHELL_FALLBACK,
+            6L,
+            1L,
+            5,
+            "SECURITY_EXCEPTION_INJECT_EVENTS",
+            3L,
+            1L,
+            2L,
+            "exit_255",
+            "SHELL_FALLBACK_INJECT_EVENTS_DENIED",
+            false,
+        )
+        val diagJson = buildInputRecoveryDiagnosticsJson(
+            inputRecovery = InputRecoverySnapshot(
+                lastResult = "circuit_broken",
+                circuitBroken = true,
+                totalRecoveryCount = 3L,
+                totalThrottledCount = 2L,
+                totalCircuitBreakCount = 1L,
+            ),
+            touchDiagnostics = touchDiag,
+            lastDirectFailureSecurityException = true,
+            l4Telemetry = L4RecoveryTelemetrySnapshot(
+                triggerCount = 1L,
+                lastReason = "l1_to_l3_circuit_broken",
+                recreatedVd = true,
+                prevDisplayGeneration = 2L,
+                newDisplayGeneration = 3L,
+                lastTriggerElapsedMs = 98_765L,
+            ),
+            lastAppStartFirstFrameMs = 380L,
+            lastAppStartOutcome = "ok",
+            needsVirtualDisplayRecreate = true,
+            inColdStartWindow = false,
+        )
+        val diagObj = Json.parseToJsonElement(diagJson).jsonObject
+        assertEquals(18, diagObj.size)
+        assertEquals("circuit_broken", diagObj["l1ToL3LastResult"]!!.jsonPrimitive.content)
+        assertEquals(true, diagObj["l1ToL3CircuitBroken"]!!.jsonPrimitive.boolean)
+        assertEquals(3L, diagObj["l1ToL3RecoveryCount"]!!.jsonPrimitive.long)
+        assertEquals(2L, diagObj["l1ToL3ThrottledCount"]!!.jsonPrimitive.long)
+        assertEquals(1L, diagObj["l1ToL3CircuitBreakCount"]!!.jsonPrimitive.long)
+        assertEquals(true, diagObj["lastDirectFailureSecurityException"]!!.jsonPrimitive.boolean)
+        assertEquals(5, diagObj["consecutiveDirectFailures"]!!.jsonPrimitive.int)
+        assertEquals(true, diagObj["shellFallbackDenied"]!!.jsonPrimitive.boolean)
+        assertEquals(1L, diagObj["l4TriggerCount"]!!.jsonPrimitive.long)
+        assertEquals("l1_to_l3_circuit_broken", diagObj["l4LastReason"]!!.jsonPrimitive.content)
+        assertEquals(true, diagObj["l4RecreatedVd"]!!.jsonPrimitive.boolean)
+        assertEquals(2L, diagObj["l4PrevDisplayGeneration"]!!.jsonPrimitive.long)
+        assertEquals(3L, diagObj["l4NewDisplayGeneration"]!!.jsonPrimitive.long)
+        assertEquals(98_765L, diagObj["l4LastTriggerElapsedMs"]!!.jsonPrimitive.long)
+        assertEquals(380L, diagObj["lastAppStartFirstFrameMs"]!!.jsonPrimitive.long)
+        assertEquals("ok", diagObj["lastAppStartOutcome"]!!.jsonPrimitive.content)
+        assertEquals(true, diagObj["needsVirtualDisplayRecreate"]!!.jsonPrimitive.boolean)
+        assertEquals(false, diagObj["inColdStartWindow"]!!.jsonPrimitive.boolean)
+
+        // 1. 主屏硬红线拦截 -> PRIMARY_DISPLAY_FORBIDDEN 且零副作用
+        val primaryBlocked = executeRelaunchTargetAppForRecovery(
+            requestedPackage = "com.miHoYo.Planet",
+            watchdogTargetPackage = null,
+            recreateVd = false,
+            reason = "watchdog_app_died",
+            isDestroyed = { false },
+            displayMode = { DisplayMode.PRIMARY },
+            inProgressGuard = AtomicBoolean(false),
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            resolveLaunchTarget = { it },
+            activeVirtualDisplayId = { 0 },
+            currentDisplayGeneration = { 0L },
+            isVirtualDisplayHealthy = { false },
+            hasPendingVirtualDisplayRecreate = { false },
+            recreateVirtualDisplay = { throw AssertionError("must not recreate on primary") },
+            abortPendingAutomationAttempts = { throw AssertionError("must not abort on primary") },
+            releaseAutomationLease = {},
+            cancelVirtualDisplayTouches = {},
+            forceStopWithoutBlank = { throw AssertionError("must not forceStop on primary") },
+            blankAfterKill = { _, _ -> },
+            markAppLaunchStarted = {},
+            resetInputRecoveryState = {},
+            startAppStrict = { _, _ -> throw AssertionError("must not startApp on primary") },
+            lastAppStartFirstFrameMs = { -1L },
+            lastAppStartOutcome = { "" },
+            recordL4Telemetry = { _, _, _, _ -> throw AssertionError("must not count telemetry on primary reject") },
+            recordDiagEvent = { _, _, _, _ -> },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertFalse(primaryBlocked.ok)
+        assertEquals(L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN, primaryBlocked.errorCode)
+
+        // 2. 后台虚拟屏按需重建 VD 完整顺序验证 + JSON 契约校验
+        val trace = mutableListOf<String>()
+        var gen = 2L
+        var vdId = 65
+        var recordedTelemetry: Tuple4? = null
+        val recreated = executeRelaunchTargetAppForRecovery(
+            requestedPackage = "com.miHoYo.Planet",
+            watchdogTargetPackage = null,
+            recreateVd = true,
+            reason = "l1_to_l3_circuit_broken",
+            isDestroyed = { false },
+            displayMode = { DisplayMode.BACKGROUND },
+            inProgressGuard = AtomicBoolean(false),
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            resolveLaunchTarget = { it },
+            activeVirtualDisplayId = { vdId },
+            currentDisplayGeneration = { gen },
+            isVirtualDisplayHealthy = { true },
+            hasPendingVirtualDisplayRecreate = { false },
+            recreateVirtualDisplay = {
+                trace += "recreate_vd"
+                gen += 1L
+                vdId = 66
+                vdId
+            },
+            abortPendingAutomationAttempts = { trace += "abort_attempts" },
+            releaseAutomationLease = { trace += "release_lease" },
+            cancelVirtualDisplayTouches = { id -> trace += "cancel:$id" },
+            forceStopWithoutBlank = { pkg ->
+                trace += "force_stop:$pkg"
+                true
+            },
+            blankAfterKill = { id, pkg -> trace += "blank:$id:$pkg" },
+            markAppLaunchStarted = { trace += "mark_cold_start" },
+            resetInputRecoveryState = { trace += "reset_input_state" },
+            startAppStrict = { target, id ->
+                trace += "start_app:$target:$id"
+                true
+            },
+            lastAppStartFirstFrameMs = { 420L },
+            lastAppStartOutcome = { "ok" },
+            onRelaunchSucceeded = { id, didRecreate -> trace += "post_ok:$id:recreated=$didRecreate" },
+            recordL4Telemetry = { reason, didRecreate, prevG, newG ->
+                recordedTelemetry = Tuple4(reason, didRecreate, prevG, newG)
+            },
+            recordDiagEvent = { id, err, result, _ -> trace += "diag:$id:${err.orEmpty()}:$result" },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertTrue(recreated.ok)
+        assertTrue(recreated.recreatedVd)
+        assertEquals(66, recreated.displayId)
+        assertEquals(2L, recreated.prevDisplayGeneration)
+        assertEquals(3L, recreated.newDisplayGeneration)
+        assertEquals(420L, recreated.firstFrameMs)
+        assertEquals("", recreated.errorCode)
+        assertEquals(Tuple4("l1_to_l3_circuit_broken", true, 2L, 3L), recordedTelemetry)
+        assertEquals(
+            listOf(
+                "abort_attempts",
+                "release_lease",
+                "cancel:65",
+                // 旧 VD 上有活跃游戏时，必须在拆旧 VD 前先 forceStop 防止任务闪现 reparent 到主屏 Display #0
+                "force_stop:com.miHoYo.Planet",
+                "recreate_vd",
+                "blank:66:com.miHoYo.Planet",
+                "mark_cold_start",
+                "reset_input_state",
+                "start_app:com.miHoYo.Planet:66",
+                "post_ok:66:recreated=true",
+                "diag:66::relaunch_recreated_vd_ok",
+            ),
+            trace,
+        )
+        val wireObj = Json.parseToJsonElement(recreated.toJson()).jsonObject
+        assertEquals(true, wireObj["ok"]!!.jsonPrimitive.boolean)
+        assertEquals(true, wireObj["recreatedVd"]!!.jsonPrimitive.boolean)
+        assertEquals(66, wireObj["displayId"]!!.jsonPrimitive.int)
+        assertEquals(2L, wireObj["prevDisplayGeneration"]!!.jsonPrimitive.long)
+        assertEquals(3L, wireObj["newDisplayGeneration"]!!.jsonPrimitive.long)
+        assertEquals(420L, wireObj["firstFrameMs"]!!.jsonPrimitive.long)
+        assertEquals("", wireObj["errorCode"]!!.jsonPrimitive.content)
+
+        // 3. 同屏重启成功传递 recreatedVd=false；startApp 失败时绝不触发 onRelaunchSucceeded 重绑钩子
+        val sameVdHooks = mutableListOf<Pair<Int, Boolean>>()
+        val sameVdOk = executeRelaunchTargetAppForRecovery(
+            requestedPackage = "com.miHoYo.Planet",
+            watchdogTargetPackage = null,
+            recreateVd = false,
+            reason = "watchdog_app_died",
+            isDestroyed = { false },
+            displayMode = { DisplayMode.BACKGROUND },
+            inProgressGuard = AtomicBoolean(false),
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            resolveLaunchTarget = { it },
+            activeVirtualDisplayId = { 66 },
+            currentDisplayGeneration = { 3L },
+            isVirtualDisplayHealthy = { true },
+            hasPendingVirtualDisplayRecreate = { false },
+            recreateVirtualDisplay = { throw AssertionError("must not recreate on healthy same-VD relaunch") },
+            abortPendingAutomationAttempts = {},
+            releaseAutomationLease = {},
+            cancelVirtualDisplayTouches = {},
+            forceStopWithoutBlank = { true },
+            blankAfterKill = { _, _ -> },
+            markAppLaunchStarted = {},
+            resetInputRecoveryState = {},
+            startAppStrict = { _, _ -> true },
+            lastAppStartFirstFrameMs = { 210L },
+            lastAppStartOutcome = { "ok" },
+            onRelaunchSucceeded = { id, didRecreate -> sameVdHooks += id to didRecreate },
+            recordL4Telemetry = { _, _, _, _ -> },
+            recordDiagEvent = { _, _, _, _ -> },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertTrue(sameVdOk.ok)
+        assertFalse(sameVdOk.recreatedVd)
+        assertEquals(listOf(66 to false), sameVdHooks)
+
+        var failedHookCalls = 0
+        var failedVd = 66
+        var failedGen = 3L
+        val startFailed = executeRelaunchTargetAppForRecovery(
+            requestedPackage = "com.miHoYo.Planet",
+            watchdogTargetPackage = null,
+            recreateVd = true,
+            reason = "l1_to_l3_circuit_broken",
+            isDestroyed = { false },
+            displayMode = { DisplayMode.BACKGROUND },
+            inProgressGuard = AtomicBoolean(false),
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            resolveLaunchTarget = { it },
+            activeVirtualDisplayId = { failedVd },
+            currentDisplayGeneration = { failedGen },
+            isVirtualDisplayHealthy = { true },
+            hasPendingVirtualDisplayRecreate = { false },
+            recreateVirtualDisplay = {
+                failedGen += 1L
+                failedVd = 67
+                failedVd
+            },
+            abortPendingAutomationAttempts = {},
+            releaseAutomationLease = {},
+            cancelVirtualDisplayTouches = {},
+            forceStopWithoutBlank = { true },
+            blankAfterKill = { _, _ -> },
+            markAppLaunchStarted = {},
+            resetInputRecoveryState = {},
+            startAppStrict = { _, _ -> false },
+            lastAppStartFirstFrameMs = { -1L },
+            lastAppStartOutcome = { "pin_failed_process_dead" },
+            onRelaunchSucceeded = { _, _ -> failedHookCalls++ },
+            recordL4Telemetry = { _, _, _, _ -> },
+            recordDiagEvent = { _, _, _, _ -> },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertFalse(startFailed.ok)
+        assertEquals(L4_ERROR_START_APP_FAILED, startFailed.errorCode)
+        assertEquals(0, failedHookCalls)
+    }
+
+    @Test
+    fun `executeRelaunchTargetAppForRecovery aborts with PRIMARY_DISPLAY_FORBIDDEN on mid-flight switch to primary`() {
+        // 场景 A：中止触控后、forceStop 之前并发切回主屏 -> 绝不调用 forceStop、recreateVd 或 startApp
+        var modeA = DisplayMode.BACKGROUND
+        var forceStopCallsA = 0
+        var recreateCallsA = 0
+        var startAppCallsA = 0
+        val abortedBeforeForceStop = executeRelaunchTargetAppForRecovery(
+            requestedPackage = "com.miHoYo.Planet",
+            watchdogTargetPackage = null,
+            recreateVd = false,
+            reason = "watchdog_app_died",
+            isDestroyed = { false },
+            displayMode = { modeA },
+            inProgressGuard = AtomicBoolean(false),
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            resolveLaunchTarget = { it },
+            activeVirtualDisplayId = { if (modeA == DisplayMode.BACKGROUND) 66 else -1 },
+            currentDisplayGeneration = { 2L },
+            isVirtualDisplayHealthy = { true },
+            hasPendingVirtualDisplayRecreate = { false },
+            recreateVirtualDisplay = {
+                recreateCallsA++
+                67
+            },
+            abortPendingAutomationAttempts = {
+                // 模拟用户在 L4 入口后、forceStop 之前并发触发切回主屏
+                modeA = DisplayMode.PRIMARY
+            },
+            releaseAutomationLease = {},
+            cancelVirtualDisplayTouches = {},
+            forceStopWithoutBlank = {
+                forceStopCallsA++
+                true
+            },
+            blankAfterKill = { _, _ -> },
+            markAppLaunchStarted = {},
+            resetInputRecoveryState = {},
+            startAppStrict = { _, _ ->
+                startAppCallsA++
+                true
+            },
+            lastAppStartFirstFrameMs = { -1L },
+            lastAppStartOutcome = { "" },
+            recordL4Telemetry = { _, _, _, _ -> },
+            recordDiagEvent = { _, _, _, _ -> },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertFalse(abortedBeforeForceStop.ok)
+        assertEquals(L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN, abortedBeforeForceStop.errorCode)
+        assertEquals(0, forceStopCallsA)
+        assertEquals(0, recreateCallsA)
+        assertEquals(0, startAppCallsA)
+
+        // 场景 B：blankAfterKill 等待窗口内并发切回主屏 -> startApp 之前二次原子校验拦截，绝不调用 startApp
+        var modeB = DisplayMode.BACKGROUND
+        var startAppCallsB = 0
+        val abortedBeforeStartApp = executeRelaunchTargetAppForRecovery(
+            requestedPackage = "com.miHoYo.Planet",
+            watchdogTargetPackage = null,
+            recreateVd = false,
+            reason = "watchdog_app_died",
+            isDestroyed = { false },
+            displayMode = { modeB },
+            inProgressGuard = AtomicBoolean(false),
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            resolveLaunchTarget = { it },
+            activeVirtualDisplayId = { if (modeB == DisplayMode.BACKGROUND) 66 else -1 },
+            currentDisplayGeneration = { 2L },
+            isVirtualDisplayHealthy = { true },
+            hasPendingVirtualDisplayRecreate = { false },
+            recreateVirtualDisplay = { 67 },
+            abortPendingAutomationAttempts = {},
+            releaseAutomationLease = {},
+            cancelVirtualDisplayTouches = {},
+            forceStopWithoutBlank = { true },
+            blankAfterKill = { _, _ ->
+                modeB = DisplayMode.PRIMARY
+            },
+            markAppLaunchStarted = {},
+            resetInputRecoveryState = {},
+            startAppStrict = { _, _ ->
+                startAppCallsB++
+                true
+            },
+            lastAppStartFirstFrameMs = { -1L },
+            lastAppStartOutcome = { "" },
+            recordL4Telemetry = { _, _, _, _ -> },
+            recordDiagEvent = { _, _, _, _ -> },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertFalse(abortedBeforeStartApp.ok)
+        assertEquals(L4_ERROR_PRIMARY_DISPLAY_FORBIDDEN, abortedBeforeStartApp.errorCode)
+        assertEquals(0, startAppCallsB)
+    }
+
+    private data class Tuple4(
+        val reason: String,
+        val recreatedVd: Boolean,
+        val prevGen: Long,
+        val newGen: Long,
+    )
 }

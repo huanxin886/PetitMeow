@@ -5,12 +5,15 @@ import android.content.pm.PackageInfo;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 
+import com.aliothmoon.maafw.config.GameServerPackageResolver;
 import com.aliothmoon.maafw.remote.internal.ActivityUtils;
 import com.aliothmoon.maafw.remote.internal.FrameHealthVerdict;
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor;
 import com.aliothmoon.maafw.remote.internal.InputLeaseManager;
 import com.aliothmoon.maafw.remote.internal.InputLeaseToken;
+import com.aliothmoon.maafw.remote.internal.LaunchPinOutcome;
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager;
+import com.aliothmoon.maafw.remote.internal.ProcessLiveness;
 import com.aliothmoon.maafw.remote.internal.StaleFrameGuard;
 import com.aliothmoon.maafw.remote.internal.BackgroundDisplay;
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager;
@@ -51,6 +54,10 @@ public final class DriverClass {
     private static final AtomicLong automationAbortEpoch = new AtomicLong(0L);
     /** 虚拟屏（displayId > 0）自动化触控确认送达的累计计数，供静默无响应检测器观测。 */
     private static final AtomicLong virtualDisplayDeliveredTouchCount = new AtomicLong(0L);
+    /** 最近一次 startApp 观测到的首帧耗时（ms）；未启动或超时为 -1。 */
+    private static volatile long lastAppStartFirstFrameMs = -1L;
+    /** 最近一次 startApp 的结构化英文 ASCII 结果码，供 AIDL #132 诊断读取。 */
+    private static volatile String lastAppStartOutcome = "";
 
     /** Per-contact gesture attempt ledger so dropped DOWN never masquerades as a delivered swipe. */
     private static final class TouchAttempt {
@@ -84,6 +91,15 @@ public final class DriverClass {
 
     public static long getVirtualDisplayDeliveredTouchCount() {
         return virtualDisplayDeliveredTouchCount.get();
+    }
+
+    public static long getLastAppStartFirstFrameMs() {
+        return lastAppStartFirstFrameMs;
+    }
+
+    public static String getLastAppStartOutcome() {
+        String outcome = lastAppStartOutcome;
+        return outcome == null ? "" : outcome;
     }
 
     private static void notifyInputAnomaly(int displayId, String reason) {
@@ -124,6 +140,8 @@ public final class DriverClass {
         inputAnomalyListener = null;
         automationAbortEpoch.set(0L);
         virtualDisplayDeliveredTouchCount.set(0L);
+        lastAppStartFirstFrameMs = -1L;
+        lastAppStartOutcome = "";
         InputControlUtils.resetForTest();
     }
 
@@ -131,36 +149,125 @@ public final class DriverClass {
     }
 
     public static boolean startApp(String packageName, int displayId, boolean forceStop) {
-        Ln.i(TAG + String.format(Locale.US, "%s %d %b", packageName, displayId, forceStop));
-        logTargetAppInfo(packageName, displayId, forceStop);
-        targetPackage = ActivityUtils.packageNameOf(packageName);
+        String launchSpec = GameServerPackageResolver.resolveLaunchTarget(packageName == null ? "" : packageName);
+        if (launchSpec.isEmpty()) {
+            launchSpec = packageName == null ? "" : packageName.trim();
+        }
+        Ln.i(TAG + String.format(Locale.US, ": startApp spec=%s displayId=%d forceStop=%b", launchSpec, displayId, forceStop));
+        logTargetAppInfo(launchSpec, displayId, forceStop);
+        String target = ActivityUtils.packageNameOf(launchSpec);
+        targetPackage = target;
+        lastAppStartFirstFrameMs = -1L;
         if (displayId == PrimaryDisplayManager.DISPLAY_ID) {
-            return ActivityUtils.startAppOnPrimaryDisplay(
-                    packageName,
+            boolean ok = ActivityUtils.startAppOnPrimaryDisplay(
+                    launchSpec,
                     forceStop,
                     BackgroundDisplay.INSTANCE.displayId()
             );
+            lastAppStartOutcome = ok ? "primary_ok" : "primary_failed";
+            return ok;
         }
-        String target = ActivityUtils.packageNameOf(packageName);
         StaleFrameGuard.INSTANCE.markAppLaunchStarted();
-        boolean ret = ActivityUtils.startApp(packageName, displayId, forceStop, true);
-        if (ret) {
-            // 部分 ROM（如 One UI）会把游戏从虚拟屏挪回主屏，启动后校验并尝试拉回；
-            // 拉不回则快速失败，避免识别对着虚拟屏空转
-            // 这里比对的是包名，PI 给的可能是 "包名/Activity"，先拆
-            ret = ActivityUtils.ensureAppOnDisplay(target, displayId);
-            if (!ret) {
-                Ln.e(TAG + ": " + target + " could not be pinned on display " + displayId);
-            } else {
-                // 到这里任务一定在屏上了；startApp 里那次在冷启动时常常还找不到任务
-                ActivityUtils.excludeFromRecents(target, displayId);
+        boolean started = ActivityUtils.startApp(launchSpec, displayId, forceStop, true);
+        if (!started) {
+            lastAppStartOutcome = "start_activity_failed";
+            DisplayInputDiagRing.recordFrameGuardEvent(
+                    TAG,
+                    "app_start_failed",
+                    displayId,
+                    "START_FAILED",
+                    "APP_START_ACTIVITY_FAILED",
+                    null,
+                    "failed",
+                    DisplayInputDiagRing.NO_FRAME_ID,
+                    DisplayInputDiagRing.NO_METRIC,
+                    DisplayInputDiagRing.NO_METRIC,
+                    "start_activity_returned_false"
+            );
+            return false;
+        }
+        // 部分 ROM（如 One UI）会把游戏从虚拟屏挪回主屏，启动后在 6s 短窗内做严格入屏与进程存活握手；
+        // 确认未拉起/进程已死亡或拉回失败时诚实返回 false，避免对着空虚拟屏空转
+        LaunchPinOutcome pin = ActivityUtils.ensureAppOnDisplayStrict(target, displayId);
+        if (!pin.getOk()) {
+            String statusCode = pin.getStatus().name();
+            lastAppStartOutcome = "pin_failed_" + statusCode.toLowerCase(Locale.US);
+            Ln.e(TAG + ": " + target + " strict pin failed on display " + displayId
+                    + " status=" + statusCode + " liveness=" + pin.getProcessLiveness()
+                    + " detail=" + pin.getDetail());
+            DisplayInputDiagRing.recordFrameGuardEvent(
+                    TAG,
+                    "app_start_pin_failed",
+                    displayId,
+                    statusCode,
+                    "APP_START_PIN_FAILED",
+                    null,
+                    "failed",
+                    DisplayInputDiagRing.NO_FRAME_ID,
+                    DisplayInputDiagRing.NO_METRIC,
+                    DisplayInputDiagRing.NO_METRIC,
+                    pin.getDetail()
+            );
+            return false;
+        }
+        // 到这里任务已确认在目标屏（或低版本已确认进程存活）；补做排除最近任务
+        ActivityUtils.excludeFromRecents(target, displayId);
+
+        long firstFrameMs = awaitFirstFrame();
+        lastAppStartFirstFrameMs = firstFrameMs;
+        if (firstFrameMs < 0L) {
+            // 首帧等待 5s 超时后二次复核进程存活：若刚拉起即崩溃则诚实报失败，存活则交由上层 PetitStartGame 继续等待冷启开屏
+            ProcessLiveness livenessAfterTimeout = ProcessLiveness.Companion.probe(target);
+            if (livenessAfterTimeout == ProcessLiveness.DEAD) {
+                lastAppStartOutcome = "first_frame_timeout_process_dead";
+                Ln.e(TAG + ": " + target + " died before first frame on display " + displayId);
+                DisplayInputDiagRing.recordFrameGuardEvent(
+                        TAG,
+                        "app_start_failed",
+                        displayId,
+                        "PROCESS_DEAD",
+                        "APP_START_PROCESS_DEAD",
+                        null,
+                        "failed",
+                        DisplayInputDiagRing.NO_FRAME_ID,
+                        DisplayInputDiagRing.NO_METRIC,
+                        DisplayInputDiagRing.NO_METRIC,
+                        "first_frame_timeout_process_dead"
+                );
+                return false;
             }
+            lastAppStartOutcome = "ok_first_frame_timeout";
+            DisplayInputDiagRing.recordFrameGuardEvent(
+                    TAG,
+                    "app_start_first_frame_timeout",
+                    displayId,
+                    pin.getStatus().name(),
+                    null,
+                    null,
+                    "timeout_alive",
+                    DisplayInputDiagRing.NO_FRAME_ID,
+                    DisplayInputDiagRing.NO_METRIC,
+                    DisplayInputDiagRing.NO_METRIC,
+                    "first_frame_timeout_process_" + livenessAfterTimeout.name().toLowerCase(Locale.US)
+            );
+        } else {
+            lastAppStartOutcome = "ok";
+            DisplayInputDiagRing.recordFrameGuardEvent(
+                    TAG,
+                    "app_start_ok",
+                    displayId,
+                    pin.getStatus().name(),
+                    null,
+                    null,
+                    "ok",
+                    DisplayInputDiagRing.NO_FRAME_ID,
+                    DisplayInputDiagRing.NO_METRIC,
+                    DisplayInputDiagRing.NO_METRIC,
+                    "first_frame_ms=" + firstFrameMs
+            );
         }
-        if (ret) {
-            awaitFirstFrame();
-            GameFpsMonitor.start(target);
-        }
-        return ret;
+        GameFpsMonitor.start(target);
+        return true;
     }
 
     public static boolean inputText(byte[] utf8, int displayId) {
@@ -216,21 +323,26 @@ public final class DriverClass {
         }
     }
 
-    private static void awaitFirstFrame() {
+    private static long awaitFirstFrame() {
         long baseline = NativeBridgeLib.getFrameCount();
+        long startedAtMs = SystemClock.elapsedRealtime();
         int elapsed = 0;
         while (NativeBridgeLib.getFrameCount() <= baseline && elapsed < FRAME_WAIT_TIMEOUT_MS) {
             try {
                 Thread.sleep(FRAME_WAIT_INTERVAL_MS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                break;
+                return -1L;
             }
             elapsed += FRAME_WAIT_INTERVAL_MS;
         }
-        if (elapsed >= FRAME_WAIT_TIMEOUT_MS) {
-            Ln.w(TAG + ": awaitFirstFrame timed out after " + FRAME_WAIT_TIMEOUT_MS + "ms");
+        if (NativeBridgeLib.getFrameCount() > baseline) {
+            long firstFrameMs = Math.max(0L, SystemClock.elapsedRealtime() - startedAtMs);
+            Ln.i(TAG + ": awaitFirstFrame observed new frame in " + firstFrameMs + "ms");
+            return firstFrameMs;
         }
+        Ln.w(TAG + ": awaitFirstFrame timed out after " + FRAME_WAIT_TIMEOUT_MS + "ms");
+        return -1L;
     }
 
     /* 热路径：一次 Swipe / MultiSwipe 会连发几十次。坐标由框架记，这里不打日志 */
