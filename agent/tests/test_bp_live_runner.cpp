@@ -126,6 +126,12 @@ public:
     double pan_speed_scale = 1.0;
     int cam_shift_x = 0; // 景物相对初始帧的像素偏移（镜头向右移则景物向左移 cam_shift_x < 0）
     int cam_shift_y = 0;
+    // 复现 MuMu v4 #40 ZERO_MOTION 帧缓冲延迟竞态：第 N 次摇杆移镜后的首帧抓图返回移镜前旧画面，次帧才生效位移
+    int delay_every_nth_pan = 0;
+    int pending_shift_frames = 0;
+    int pending_cam_shift_x = 0;
+    int pending_cam_shift_y = 0;
+    int delayed_pans_injected = 0;
     const DummyClock* sim_clock = nullptr;
     bool joy_holding = false;
     int joy_start_x = 0;
@@ -256,6 +262,20 @@ public:
             --road_tab_frames_remaining;
             if (road_tab_frames_remaining == 0) {
                 in_road_mode = true;
+            }
+        }
+        if (pending_cam_shift_x != 0 || pending_cam_shift_y != 0) {
+            if (pending_shift_frames > 0) {
+                --pending_shift_frames;
+            } else {
+                cam_shift_x += pending_cam_shift_x;
+                cam_shift_y += pending_cam_shift_y;
+                if (rect_contains(ui.safe_viewport, cursor)) {
+                    cursor.x += pending_cam_shift_x;
+                    cursor.y += pending_cam_shift_y;
+                }
+                pending_cam_shift_x = 0;
+                pending_cam_shift_y = 0;
             }
         }
         petit::Image frame = base_ground_;
@@ -439,6 +459,15 @@ public:
                 const double eff_s = std::max(0.02, held_s - 0.06);
                 const int dcx = -static_cast<int>(std::lround((dx / norm) * 210.0 * pan_speed_scale * eff_s));
                 const int dcy = -static_cast<int>(std::lround((dy / norm) * 175.0 * pan_speed_scale * eff_s));
+                if (delay_every_nth_pan > 0 && pan_attempts >= 6 && ((pan_attempts - 5) % delay_every_nth_pan) == 0) {
+                    // 首帧 capture() 仍返回旧画面触发 ZERO_MOTION，次帧（复核等待后）才真正应用移镜位移！
+                    pending_cam_shift_x += dcx;
+                    pending_cam_shift_y += dcy;
+                    pending_shift_frames = 1;
+                    ++delayed_pans_injected;
+                    ++pan_swipes;
+                    return true;
+                }
                 cam_shift_x += dcx;
                 cam_shift_y += dcy;
                 if (rect_contains(ui.safe_viewport, cursor)) {
@@ -1743,6 +1772,7 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
     env.simulate_elevation_parallax = true;
     env.simulate_3d_raycast_occlusion = true;
     env.simulate_dual_vertex_cell_grid = true;
+    env.delay_every_nth_pan = 4; // 同时注入 MuMu v4 #40 同款帧缓冲延迟移镜，验证零丢步、零东偏！
     env.baseline_level = 2;
     env.slot_names = {"原始沙土路", "复古街区路", "绿色棋格路", "耕种土路"};
 
@@ -1817,6 +1847,7 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
 
     const auto res = bp::run_blueprint_live_construction(ctx, cfg, b0);
     CHECK(res.ok);
+    CHECK(env.delayed_pans_injected >= 1);
     CHECK(res.elevation_steps_applied == 50u); // 9 basin + 40 rim + 1 waterfall
     CHECK(res.water_cells_applied == 32u);
     CHECK(res.verified_cells == 24u);          // 4 basin green-checker + 20 rim farm-soil

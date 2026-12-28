@@ -424,29 +424,50 @@ OrthoPatch warp_frame_to_ortho(const ImageView& frame, const RoadViewportCalibra
     }
 
     // 膨胀绿/红光标掩码 ±2 正射像素，彻底消除光标半透明边缘干扰
-    for (int v = 0; v < kOrthoH; ++v) {
-        for (int u = 0; u < kOrthoW; ++u) {
-            const std::size_t idx = static_cast<std::size_t>(v * kOrthoW + u);
-            if (!in_bounds[idx]) continue;
-            bool near_cursor = false;
-            const int y0 = std::max(0, v - 2);
-            const int y1 = std::min(kOrthoH - 1, v + 2);
-            const int x0 = std::max(0, u - 2);
-            const int x1 = std::min(kOrthoW - 1, u + 2);
-            for (int yy = y0; yy <= y1 && !near_cursor; ++yy) {
-                const int row_off = yy * kOrthoW;
-                for (int xx = x0; xx <= x1; ++xx) {
-                    if (cursor[static_cast<std::size_t>(row_off + xx)]) {
-                        near_cursor = true;
-                        break;
+    auto build_mask = [&](const std::vector<std::uint8_t>& cur_flags) {
+        std::fill(out.mask.begin(), out.mask.end(), 0u);
+        out.valid_px = 0;
+        for (int v = 0; v < kOrthoH; ++v) {
+            for (int u = 0; u < kOrthoW; ++u) {
+                const std::size_t idx = static_cast<std::size_t>(v * kOrthoW + u);
+                if (!in_bounds[idx]) continue;
+                bool near_cursor = false;
+                const int y0 = std::max(0, v - 2);
+                const int y1 = std::min(kOrthoH - 1, v + 2);
+                const int x0 = std::max(0, u - 2);
+                const int x1 = std::min(kOrthoW - 1, u + 2);
+                for (int yy = y0; yy <= y1 && !near_cursor; ++yy) {
+                    const int row_off = yy * kOrthoW;
+                    for (int xx = x0; xx <= x1; ++xx) {
+                        if (cur_flags[static_cast<std::size_t>(row_off + xx)]) {
+                            near_cursor = true;
+                            break;
+                        }
                     }
                 }
-            }
-            if (!near_cursor) {
-                out.mask[idx] = 1u;
-                ++out.valid_px;
+                if (!near_cursor) {
+                    out.mask[idx] = 1u;
+                    ++out.valid_px;
+                }
             }
         }
+    };
+    build_mask(cursor);
+    // 晴天强光照 3 层草地高光保护：真实 1x1/3x3 绿框仅占 ~100..900 正射像素；
+    // 若常规绿框掩码把有效地面压缩到 <1600px，说明强日照草坪误触绿框色域，
+    // 自动切换为仅屏蔽高饱和荧光绿 (V>=215, S>=120) 与纯红阻挡框，杜绝 correlate_ortho_patches 退化为 r1=0！
+    if (out.valid_px < 1600) {
+        std::vector<std::uint8_t> strict_cursor(static_cast<std::size_t>(kOrthoW * kOrthoH), 0u);
+        for (int i = 0; i < kOrthoW * kOrthoH; ++i) {
+            const std::size_t idx = static_cast<std::size_t>(i);
+            if (!in_bounds[idx]) continue;
+            const HsvPixel hsv = bgr_to_hsv(out.bgr[idx * 3 + 0], out.bgr[idx * 3 + 1], out.bgr[idx * 3 + 2]);
+            const bool neon_green = (hsv.h >= 42 && hsv.h <= 85 && hsv.s >= 120 && hsv.v >= 215);
+            if (neon_green || is_red_blocked_hsv(hsv)) {
+                strict_cursor[idx] = 1u;
+            }
+        }
+        build_mask(strict_cursor);
     }
     return out;
 }
@@ -2043,7 +2064,7 @@ private:
             }
             sleep_s(static_cast<double>(clamped_ms) / 1000.0);
             (void)ctx_.touch->up(0);
-            sleep_s(0.24);
+            sleep_s(0.28);
             return true;
         }
         return swipe_ref(start_ref, end_ref, clamped_ms, 0.28);
@@ -2449,6 +2470,9 @@ private:
         const double target_cx = static_cast<double>(safe.x) + safe.w * 0.5;
         const double target_cy = static_cast<double>(safe.y) + safe.h * 0.5;
         int consecutive_zero_motion = 0;
+        // 跨重试保留零位移基线帧：防止偶发渲染卡顿导致上一次摇杆移镜在 sleep 后才迟到落位、
+        // 下一轮新抓 before 丢弃原始基线而凭空丢失 +1.2 格追踪（根治 MuMu v4 #40 ZERO_MOTION 整列东偏！）
+        std::optional<OrthoPatch> zero_motion_origin_ortho;
 
         for (int iter = 0; iter < 18 && !ctx_.should_stop(); ++iter) {
             const Point cur_pt = project_target();
@@ -2471,6 +2495,25 @@ private:
 
             auto before = capture_norm();
             if (!before) return false;
+            const OrthoPatch before_ortho = warp_frame_to_ortho(before->view(), calib_);
+            if (zero_motion_origin_ortho.has_value() && before_ortho.valid_px >= 420) {
+                const OrthoShiftResult pre_m = correlate_ortho_patches(*zero_motion_origin_ortho, before_ortho, 32, 24);
+                const double pre_mag = std::hypot(pre_m.d_cam_gx, pre_m.d_cam_gz);
+                if (pre_m.valid && pre_mag > 0.22 && pre_m.r1 >= 0.65 && (pre_m.r1 - pre_m.r2) >= 0.06) {
+                    apply_world_camera_delta(pre_m.d_cam_gx, pre_m.d_cam_gz);
+                    ctx_.emit_level_log(common::LogLevel::Debug,
+                                        "[BP_PAN] LATE_PRE_PAN_SYNC ortho=(" +
+                                        std::to_string(pre_m.d_cam_gx).substr(0, 5) + "," +
+                                        std::to_string(pre_m.d_cam_gz).substr(0, 5) + ") r1=" +
+                                        std::to_string(pre_m.r1).substr(0, 5) + " r2=" +
+                                        std::to_string(pre_m.r2).substr(0, 5) + " cam=(" +
+                                        std::to_string(calib_.cam_anchor_gx).substr(0, 6) + "," +
+                                        std::to_string(calib_.cam_anchor_gz).substr(0, 6) + ")");
+                    zero_motion_origin_ortho.reset();
+                    consecutive_zero_motion = 0;
+                    continue;
+                }
+            }
             if (!hold_pan_joystick(ux, uy, hold_ms)) return false;
             ++res.camera_pans;
             auto after = capture_norm();
@@ -2486,7 +2529,6 @@ private:
             // 零位移守卫：若摇杆漏触、瞬时触控丢包或撞到镜头边界，地面前后帧几乎未动（MAD < 2.8 或正射明确锁定在 (0,0)），
             // 严禁盲目叠加开环 expected_dx 凭空虚构 1.3 格位移！
             const double ground_mad = compute_patch_mad(before->view(), after->view(), Rect{300, 145, 680, 250});
-            const OrthoPatch before_ortho = warp_frame_to_ortho(before->view(), calib_);
             const OrthoPatch after_ortho = warp_frame_to_ortho(after->view(), calib_);
             if (before_ortho.valid_px < 420 || after_ortho.valid_px < 420) {
                 ctx_.emit_level_log(common::LogLevel::Debug,
@@ -2497,6 +2539,60 @@ private:
                 sleep_s(0.25);
                 continue;
             }
+
+            // 迟到移镜复核器：判定零位移后先静待 320ms 再对照零位移前原始基线帧重算正射位移；
+            // 若该次摇杆移镜仅因帧缓冲卡顿迟到，立刻吸收真实位移并跳过重复推杆，彻底杜绝丢帧偏移！
+            auto try_recover_delayed_motion = [&](const char* tag) -> bool {
+                const OrthoPatch& ref_ortho =
+                    zero_motion_origin_ortho.has_value() ? *zero_motion_origin_ortho : before_ortho;
+                sleep_s(0.32);
+                auto settled = capture_norm();
+                if (!settled) return false;
+                const OrthoPatch settled_ortho = warp_frame_to_ortho(settled->view(), calib_);
+                if (settled_ortho.valid_px < 420) return false;
+                const OrthoShiftResult sm = correlate_ortho_patches(ref_ortho, settled_ortho, 32, 24);
+                const double sm_mag = std::hypot(sm.d_cam_gx, sm.d_cam_gz);
+                const double sm_zmad = compute_ortho_zero_mad(ref_ortho, settled_ortho);
+                const double sm_err = std::hypot(sm.d_cam_gx - exp_d_gx, sm.d_cam_gz - exp_d_gz);
+                const double sm_dot = sm.d_cam_gx * exp_d_gx + sm.d_cam_gz * exp_d_gz;
+                const double sm_cos =
+                    (sm_mag > 1e-6 && exp_cells_mag > 1e-6) ? (sm_dot / (sm_mag * exp_cells_mag)) : 0.0;
+                const bool sm_dir_ok =
+                    (exp_cells_mag < 0.45) ? (sm_dot > 0.0) : (sm_err > 0.65 ? (sm_cos >= 0.86) : (sm_cos >= 0.70));
+                const bool sm_peak_ok =
+                    sm.valid && sm_dir_ok &&
+                    (sm_zmad >= 4.0 || sm_mag >= 0.25) &&
+                    ((sm_err > 0.65)
+                         ? (sm.r1 >= 0.78 && (sm.r1 - sm.r2) >= 0.08)
+                         : (ortho_peak_distinct(sm.r1, sm.r2, 0.72, 0.03) ||
+                            ortho_peak_distinct(sm.r1, sm.r2, 0.54, 0.07) ||
+                            (sm_err <= 0.42 && sm.r1 >= 0.40 && (sm.r1 - sm.r2) >= 0.16)));
+                const double sm_min_ratio = (calib_.pan_joystick_calibrated && sm_err > 0.65) ? 0.55 : 0.15;
+                if (sm_peak_ok && sm_dot > 0.0 && sm_mag >= sm_min_ratio * exp_cells_mag &&
+                    sm_mag <= 3.2 * std::max(0.6, exp_cells_mag)) {
+                    apply_world_camera_delta(sm.d_cam_gx, sm.d_cam_gz);
+                    ctx_.emit_level_log(common::LogLevel::Debug,
+                                        std::string("[BP_PAN] DELAYED_MOTION_RECOVERED(") + tag + ") ms=" +
+                                        std::to_string(hold_ms) + " ortho=(" +
+                                        std::to_string(sm.d_cam_gx).substr(0, 5) + "," +
+                                        std::to_string(sm.d_cam_gz).substr(0, 5) + ") r1=" +
+                                        std::to_string(sm.r1).substr(0, 5) + " r2=" +
+                                        std::to_string(sm.r2).substr(0, 5) + " cam=(" +
+                                        std::to_string(calib_.cam_anchor_gx).substr(0, 6) + "," +
+                                        std::to_string(calib_.cam_anchor_gz).substr(0, 6) + ")");
+                    zero_motion_origin_ortho.reset();
+                    consecutive_zero_motion = 0;
+                    const bool sm_tight = ortho_peak_distinct(sm.r1, sm.r2, 0.72, 0.04) && sm_err <= 0.45;
+                    if (!terrain_3d_modified_ && !try_mosaic_loop_closure(settled_ortho, res, sm_tight) && sm_tight) {
+                        mosaic_.stamp(settled_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz);
+                    }
+                    return true;
+                }
+                if (!zero_motion_origin_ortho.has_value()) {
+                    zero_motion_origin_ortho = before_ortho;
+                }
+                return false;
+            };
 
             const OrthoShiftResult ortho_m = correlate_ortho_patches(before_ortho, after_ortho, 32, 24);
             const double ortho_mag = std::hypot(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
@@ -2519,8 +2615,10 @@ private:
                                     std::to_string(ortho_m.r1).substr(0, 5) + " r2=" +
                                     std::to_string(ortho_m.r2).substr(0, 5) + " retry=" +
                                     std::to_string(consecutive_zero_motion + 1));
+                if (try_recover_delayed_motion("confirmed")) {
+                    continue;
+                }
                 if (++consecutive_zero_motion >= 3) break;
-                sleep_s(0.24);
                 continue;
             }
             consecutive_zero_motion = 0;
@@ -2597,8 +2695,10 @@ private:
                                         " r1=" + std::to_string(ortho_m.r1).substr(0, 5) +
                                         " r2=" + std::to_string(ortho_m.r2).substr(0, 5) +
                                         " retry=" + std::to_string(consecutive_zero_motion + 1));
+                    if (try_recover_delayed_motion("ortho")) {
+                        continue;
+                    }
                     if (++consecutive_zero_motion >= 3) break;
-                    sleep_s(0.30);
                     continue;
                 }
                 const auto measured = measure_camera_shift_px(before->view(), after->view());
@@ -2631,13 +2731,16 @@ private:
                                         " ZERO_MOTION_DUAL zmad=" + std::to_string(ortho_zmad).substr(0, 4) +
                                         " r1=" + std::to_string(ortho_m.r1).substr(0, 5) +
                                         " retry=" + std::to_string(consecutive_zero_motion + 1));
+                    if (try_recover_delayed_motion("dual")) {
+                        continue;
+                    }
                     if (++consecutive_zero_motion >= 3) break;
-                    sleep_s(0.30);
                     continue;
                 } else {
                     apply_measured_pan_shift(expected_dx, expected_dy);
                 }
             }
+            zero_motion_origin_ortho.reset();
 
             // 闭环重定位（Zero-Drift SLAM）：仅当步进正射与预期高度吻合（偏差<=0.45格）且高置信时启用紧门禁阻断远处鬼影跳变；
             // 若发生周期混叠或开环回退，则开放宽门禁让全局马赛克立刻拉回真实格位，且绝不在低置信步进后污染马赛克！
