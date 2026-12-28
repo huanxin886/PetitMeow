@@ -1980,13 +1980,14 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
             if (bc.gx == safe_st.gx && bc.gz == safe_st.gz) hit_build = true;
         }
         CHECK(!hit_build);
-        CHECK(safe_st.gz >= 280 || safe_st.gx <= 429 || safe_st.gx >= 461);
+        CHECK(safe_st.gz <= 263 || safe_st.gx <= 429);
 
-        // 回归：北侧为 2 格窄边海崖（z<=282 即断崖）时，不得把标定物放到 z=281 贴崖禁建区，必须选内陆 7x7 满平地！
-        std::vector<bp::WorldCell> cliff_edge_oa;
-        for (int z = 256; z <= 282; ++z) {
-            for (int x = 428; x <= 458; ++x) {
-                cliff_edge_oa.push_back(bp::WorldCell{x, z});
+        // 回归：东北象限蓝图北侧即便存在大片沙滩 OpenArea（z=280..292），也必须优先向岛屿中心 (416,208)
+        // 的内陆侧扩展，绝不越过 max_gz=279 飞入北侧黄虚线禁建沙滩！
+        std::vector<bp::WorldCell> beach_edge_oa;
+        for (int z = 254; z <= 292; ++z) {
+            for (int x = 420; x <= 460; ++x) {
+                beach_edge_oa.push_back(bp::WorldCell{x, z});
             }
         }
         std::vector<bp::WorldCell> nw_moat_cells;
@@ -1996,9 +1997,10 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
             }
         }
         const auto inland_st = bp::choose_clean_staging_cell_from_open_area(
-            bp::WorldCell{437, 272}, 430, 444, 265, 279, cliff_edge_oa, {}, 0, nw_moat_cells);
+            bp::WorldCell{437, 272}, 430, 444, 265, 279, beach_edge_oa, {}, 0, nw_moat_cells);
         CHECK(inland_st.gz <= 279);
-        CHECK(inland_st.gx >= 447 || inland_st.gz <= 262);
+        CHECK(inland_st.gx <= 444);
+        CHECK(inland_st.gx <= 427 || inland_st.gz <= 262);
     }
 
     // 回归：高置信唯一非周期短距移镜（MuMu 实测 r1=0.952, r2=0.625, margin=+0.327, cos=0.999, 0.41 vs 1.27 格）

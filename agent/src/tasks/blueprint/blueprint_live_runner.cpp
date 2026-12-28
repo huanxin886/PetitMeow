@@ -5009,12 +5009,21 @@ WorldCell choose_clean_staging_cell_from_open_area(
     };
 
     if (!avoid_set.empty()) {
-        // 优先在蓝图盒内与内陆深平地（7x7>=46，确保四面均距悬崖/海岸黄线 >=3 格！）挑选避开施工格的干净标定点
+        // 优先在蓝图盒内与「朝向岛屿中心 (416,208) 的内陆侧 8 格缓冲带」寻找 7x7 满平地：
+        // 蓝图本身位于可建高原内，朝岛屿中心内缩绝不会冲出北/南/东/西海岸的黄虚线禁建区（例如 z>279 沙滩）！
+        const int in_x0 = (min_gx >= nav::bpp::kWorldGridOriginGx) ? (min_gx - 8) : min_gx;
+        const int in_x1 = (max_gx <= nav::bpp::kWorldGridOriginGx) ? (max_gx + 8) : max_gx;
+        const int in_z0 = (min_gz >= nav::bpp::kWorldGridOriginGz) ? (min_gz - 8) : min_gz;
+        const int in_z1 = (max_gz <= nav::bpp::kWorldGridOriginGz) ? (max_gz + 8) : max_gz;
+        if (auto p = search_box(min_gx, max_gx, min_gz, max_gz, 25, 46, 2, true); p.has_value()) return *p;
+        if (auto p = search_box(in_x0, in_x1, in_z0, in_z1, 25, 46, 2, true); p.has_value()) return *p;
+        if (auto p = search_box(in_x0, in_x1, in_z0, in_z1, 23, 42, 1, true); p.has_value()) return *p;
+        if (auto p = search_box(in_x0, in_x1, in_z0, in_z1, 20, 0, 0, true); p.has_value()) return *p;
+        // 仅当内陆侧全被占满时，才退回四向 6 格缓冲带搜索
         const int ex0 = min_gx - 6;
         const int ex1 = max_gx + 6;
         const int ez0 = min_gz - 6;
         const int ez1 = max_gz + 6;
-        if (auto p = search_box(min_gx, max_gx, min_gz, max_gz, 25, 46, 2, true); p.has_value()) return *p;
         if (auto p = search_box(ex0, ex1, ez0, ez1, 25, 46, 2, true); p.has_value()) return *p;
         if (auto p = search_box(ex0, ex1, ez0, ez1, 23, 42, 1, true); p.has_value()) return *p;
         if (auto p = search_box(ex0, ex1, ez0, ez1, 20, 0, 0, true); p.has_value()) return *p;
