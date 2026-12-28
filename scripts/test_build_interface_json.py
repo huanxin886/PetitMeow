@@ -267,6 +267,13 @@ EXPECTED_MODIFIED_OPTIONS = {
     "PondFish_BiteTimeoutS",
     "BazaarFish_BiteTimeoutS",
     "Explore_EnableAutoReel",
+    # b0ba34eb：6 个基线钓鱼自动吃食选项的 on 分支挂载对应 *_AutoRefillFoodBag 子开关
+    "AutoReel_AutoEat",
+    "BazaarFish_AutoEat",
+    "CoastalFish_AutoEat",
+    "Fishing_AutoEat",
+    "PondFish_AutoEat",
+    "RiverFish_AutoEat",
 }
 EXPECTED_ADDED_OPTIONS = {
     "Global_FootprintsUnifiedPeriodicInterval",
@@ -385,6 +392,14 @@ EXPECTED_ADDED_OPTIONS = {
     "ExtYunguo_MaxOrders",
     "ExtCropMarket_MinRatio",
     "ExtPhoto78_BrowseCount",
+    # 7 个钓鱼任务自动从便携包补满食物槽开关（b0ba34eb）
+    "AutoReel_AutoRefillFoodBag",
+    "BazaarFish_AutoRefillFoodBag",
+    "CoastalFish_AutoRefillFoodBag",
+    "Fishing_AutoRefillFoodBag",
+    "PondFish_AutoRefillFoodBag",
+    "RiverFish_AutoRefillFoodBag",
+    "SixPond_AutoRefillFoodBag",
 }
 
 
@@ -478,7 +493,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 52, "groups": 8, "presets": 8, "options": 370})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 52, "groups": 8, "presets": 8, "options": 377})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -526,7 +541,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 370)
+        self.assertEqual(len(disk_opts), 377)
 
         # 赶海三模式 + 兼容白线条件显隐契约：默认 hybrid_pd_map，纯 P/PD 隐藏混合路线与贝壳拾取过滤，FilterMode 含 none
         cp_nav = disk_opts["CoastalPickup_NavMode"]
@@ -575,6 +590,16 @@ class TestBuildInterfaceJson(unittest.TestCase):
             reverted_opt = copy.deepcopy(disk_opts[opt_key])
             reverted_opt["description"] = base_opts[opt_key]["description"]
             self.assertEqual(reverted_opt, base_opts[opt_key], f"选项 {opt_key} 非描述字段发生意外漂移")
+
+        # 6 个基线钓鱼 *_AutoEat 选项：仅允许 on 分支新增对应 *_AutoRefillFoodBag 子开关，其余逐字段等价
+        for prefix in ("AutoReel", "BazaarFish", "CoastalFish", "Fishing", "PondFish", "RiverFish"):
+            opt_key = f"{prefix}_AutoEat"
+            sub_opt = f"{prefix}_AutoRefillFoodBag"
+            reverted_eat = copy.deepcopy(disk_opts[opt_key])
+            on_cases = [c for c in reverted_eat["cases"] if c["name"] == "on"]
+            self.assertEqual(len(on_cases), 1)
+            self.assertEqual(on_cases[0].pop("option", None), [sub_opt])
+            self.assertEqual(reverted_eat, base_opts[opt_key], f"选项 {opt_key} 非子开关字段发生意外漂移")
 
         # Phase H3/H4 声明式日常选项契约核验：不得退回旧单体自定义壳
         self.assertIn("PetitClaimEvents_ClaimLoop", disk_opts["Events_MaxRounds"]["pipeline_override"])
