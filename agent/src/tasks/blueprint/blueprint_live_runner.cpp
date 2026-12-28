@@ -993,6 +993,9 @@ public:
         if (auto cap_f = capture_norm(); cap_f.has_value()) {
             if (const auto cap_lv = read_active_layer_capsule(cap_f->view()); cap_lv.has_value()) {
                 detected_capsule_level = *cap_lv;
+                ctx_.emit_log("【蓝图实机建设】检测到入口右侧层高胶囊=" +
+                              std::to_string(detected_capsule_level) + "层（目标地基基线=" +
+                              std::to_string(site_baseline_level_) + "层）");
             }
         }
 
@@ -1061,14 +1064,15 @@ public:
                 }
             }
             if (entry_locked && !ctx_.should_stop()) {
-                // 若角色站在 1 层凹坑中进入建设导致胶囊为 1 层，在起飞前先将右侧胶囊切回 2 层基线，
-                // 使后续飞越 2 层高原时全程保持 dl=0 精确 1.000x 尺度！
-                if (has_terrain_shaping && detected_capsule_level != site_baseline_level_) {
-                    if (switch_layer_capsule(detected_capsule_level, site_baseline_level_)) {
-                        detected_capsule_level = site_baseline_level_;
-                        calib_.reference_build_level = site_baseline_level_;
+                // 若角色站在 1 层凹坑中进入建设导致胶囊为 1 层，在起飞前先将右侧胶囊切回目标基线层，
+                // 使后续飞越目标高原时全程保持 dl=0 精确 1.000x 尺度！
+                const int target_capsule_level = has_terrain_shaping ? site_baseline_level_ : uniform_flat_level;
+                if (detected_capsule_level != target_capsule_level) {
+                    if (switch_layer_capsule(detected_capsule_level, target_capsule_level)) {
+                        detected_capsule_level = target_capsule_level;
+                        calib_.reference_build_level = target_capsule_level;
                         ctx_.emit_log("【蓝图实机建设】已将右侧层高胶囊切换至 " +
-                                      std::to_string(site_baseline_level_) + "层，与目标地基基线完全对齐！");
+                                      std::to_string(target_capsule_level) + "层，与目标地基基线完全对齐！");
                     }
                 }
                 load_pan_joystick_calib_if_present();
@@ -1793,12 +1797,19 @@ private:
     }
 
     std::optional<int> read_active_layer_capsule(const ImageView& frame) const {
-        const std::string text = ocr_roi_concat(frame, Rect{1180, 126, 84, 48});
-        if (text.find('4') != std::string::npos) return 4;
-        if (text.find('3') != std::string::npos) return 3;
-        if (text.find('2') != std::string::npos) return 2;
-        if (text.find('1') != std::string::npos) return 1;
-        return std::nullopt;
+        // MuMu 1280x720 实测：右侧层高白字「1层/2层/3层/4层」位于胶囊按钮 (1200..1245) 左侧的 x=[1141..1169], y=[143..158]！
+        // 严禁把 ROI 放在 x>=1180（只会框到 ▲/▼ 图标而漏识数字）。
+        auto parse_lv = [](const std::string& t) -> std::optional<int> {
+            if (t.find('4') != std::string::npos) return 4;
+            if (t.find('3') != std::string::npos) return 3;
+            if (t.find('2') != std::string::npos) return 2;
+            if (t.find('1') != std::string::npos) return 1;
+            return std::nullopt;
+        };
+        if (const auto lv = parse_lv(ocr_roi_concat(frame, Rect{1125, 132, 62, 36})); lv.has_value()) {
+            return lv;
+        }
+        return parse_lv(ocr_roi_concat(frame, Rect{1115, 124, 82, 52}));
     }
 
     bool switch_layer_capsule(int cur_level, int target_level) {
