@@ -249,6 +249,13 @@ struct BlueprintLiveRunResult {
     const std::vector<WorldCell>& after_open,
     std::optional<WorldCell> expected_near = std::nullopt) noexcept;
 
+// 从实时地图缓存 Navmesh/*.nav (NVDB) 单顶点抬升前后的 3D 高度差/孔洞反推精确世界顶点 (vx, vz)：
+// 当探针位于坑边/崖边等非 OpenArea 区域时兜底生效，完全免疫岛上巡游 NPC 干扰。
+[[nodiscard]] std::optional<WorldCell> resolve_landmark_vertex_from_nvdb_diff(
+    const std::vector<std::pair<WorldCell, float>>& before_heights,
+    const std::vector<std::pair<WorldCell, float>>& after_heights,
+    std::optional<WorldCell> expected_near = std::nullopt) noexcept;
+
 // 基于实时 OpenArea.bin 在蓝图包围盒内为半完工 3D 工程自动挑选干净 5x5 平地落脚标定点：
 // 若几何中心本身已被前序施工挖成凹坑/护城河，自动微调至包围盒内距中心最近的 5x5 满格平地，
 // 保证 H 标定与单顶点中心探针均落在平整 2 层地面上且零撞崖。

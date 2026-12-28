@@ -1926,6 +1926,21 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
     const auto probed_npc =
         bp::resolve_single_vertex_probe_from_open_area_diff(before_oa_npc, after_oa_npc, bp::WorldCell{422, 270});
     CHECK(probed_npc.has_value() && probed_npc->gx == 421 && probed_npc->gz == 271);
+    // 回归：全局免走路模式 (expected_near=nullopt) 仍严格排除 3x3 巡游 NPC 孔洞并唯一锁位 4x4 标识物！
+    const auto probed_global = bp::resolve_single_vertex_probe_from_open_area_diff(before_oa_npc, after_oa_npc);
+    CHECK(probed_global.has_value() && probed_global->gx == 421 && probed_global->gz == 271);
+    // 回归：NVDB 3D 高度差/孔洞兜底锁位（崖边/坑底非 OpenArea 场景，0 NPC 噪声）
+    std::vector<std::pair<bp::WorldCell, float>> nav_b, nav_a;
+    for (int z = 260; z <= 270; ++z) {
+        for (int x = 440; x <= 450; ++x) {
+            nav_b.push_back({{x, z}, 0.6f});
+            if (!(x >= 444 && x <= 445 && z >= 263 && z <= 264)) {
+                nav_a.push_back({{x, z}, 0.6f});
+            }
+        }
+    }
+    const auto nvdb_v = bp::resolve_landmark_vertex_from_nvdb_diff(nav_b, nav_a);
+    CHECK(nvdb_v.has_value() && nvdb_v->gx == 445 && nvdb_v->gz == 264);
 
     // 回归：半完工 3D 蓝图几何中心紧贴凹坑/水域时，自动挑选包围盒内距中心最近的 5x5 满格平地标定点
     std::vector<bp::WorldCell> half_pond_oa;
