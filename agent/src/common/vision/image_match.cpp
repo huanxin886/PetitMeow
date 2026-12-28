@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <random>
 #include <vector>
@@ -1171,6 +1172,64 @@ MatchResult match_template_best(const ImageView& src,
     return match_unmasked_sat(src, pt, method);
 }
 
+namespace {
+
+// 线程局部持久化霍夫工作区：用世代号实现 O(1) 累加器清零，彻底消除高频拉线帧中
+// 1.4–3.4 MB/帧的堆分配与 memset，并用 Q14 定点整数查表替代内循环双精度三角与 std::lround。
+struct HoughProbScratch {
+    int cached_num_angle = 0;
+    double cached_rho = 0.0;
+    std::vector<double> trig_cos;
+    std::vector<double> trig_sin;
+    std::vector<std::int32_t> trig_cos_q14;
+    std::vector<std::int32_t> trig_sin_q14;
+    std::vector<std::uint8_t> active;
+    std::vector<std::uint8_t> voted;
+    std::vector<Point> nonzeros;
+    std::vector<int> accum;
+    std::vector<std::uint32_t> accum_epoch;
+    std::uint32_t cur_epoch = 0;
+
+    void ensure_trig(int num_angle, double rho, double theta) {
+        if (cached_num_angle == num_angle && std::abs(cached_rho - rho) <= 1e-12) {
+            return;
+        }
+        cached_num_angle = num_angle;
+        cached_rho = rho;
+        const double irho = 1.0 / rho;
+        trig_cos.resize(static_cast<std::size_t>(num_angle));
+        trig_sin.resize(static_cast<std::size_t>(num_angle));
+        trig_cos_q14.resize(static_cast<std::size_t>(num_angle));
+        trig_sin_q14.resize(static_cast<std::size_t>(num_angle));
+        for (int n = 0; n < num_angle; ++n) {
+            const double ang = n * theta;
+            const double c = std::cos(ang) * irho;
+            const double s = std::sin(ang) * irho;
+            trig_cos[static_cast<std::size_t>(n)] = c;
+            trig_sin[static_cast<std::size_t>(n)] = s;
+            trig_cos_q14[static_cast<std::size_t>(n)] = static_cast<std::int32_t>(std::lround(c * 16384.0));
+            trig_sin_q14[static_cast<std::size_t>(n)] = static_cast<std::int32_t>(std::lround(s * 16384.0));
+        }
+    }
+
+    std::uint32_t begin_accum(std::size_t total_cells) {
+        if (accum.size() < total_cells) {
+            accum.assign(total_cells, 0);
+            accum_epoch.assign(total_cells, 0u);
+            cur_epoch = 1u;
+            return cur_epoch;
+        }
+        ++cur_epoch;
+        if (cur_epoch == 0u) {
+            std::fill(accum_epoch.begin(), accum_epoch.end(), 0u);
+            cur_epoch = 1u;
+        }
+        return cur_epoch;
+    }
+};
+
+} // namespace
+
 std::vector<Segment> hough_lines_p(const ImageView& binary_mask,
                                    double rho,
                                    double theta,
@@ -1186,25 +1245,29 @@ std::vector<Segment> hough_lines_p(const ImageView& binary_mask,
     const int height = binary_mask.height();
     const int num_angle = std::max(1, static_cast<int>(std::lround(kPi / theta)));
     const int num_rho = std::max(1, static_cast<int>(std::lround(((width + height) * 2 + 1) / rho)));
-    const double irho = 1.0 / rho;
     const int rho_half = (num_rho - 1) / 2;
 
-    std::vector<double> trig_cos(static_cast<std::size_t>(num_angle));
-    std::vector<double> trig_sin(static_cast<std::size_t>(num_angle));
-    for (int n = 0; n < num_angle; ++n) {
-        const double ang = n * theta;
-        trig_cos[static_cast<std::size_t>(n)] = std::cos(ang) * irho;
-        trig_sin[static_cast<std::size_t>(n)] = std::sin(ang) * irho;
-    }
+    thread_local HoughProbScratch scratch;
+    scratch.ensure_trig(num_angle, rho, theta);
+    const double* trig_cos = scratch.trig_cos.data();
+    const double* trig_sin = scratch.trig_sin.data();
+    const std::int32_t* cos_q14 = scratch.trig_cos_q14.data();
+    const std::int32_t* sin_q14 = scratch.trig_sin_q14.data();
 
-    std::vector<std::uint8_t> active(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 0);
-    std::vector<Point> nonzeros;
+    const std::size_t img_n = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    if (scratch.active.size() < img_n) {
+        scratch.active.resize(img_n);
+    }
+    std::memset(scratch.active.data(), 0, img_n);
+    std::uint8_t* active = scratch.active.data();
+    auto& nonzeros = scratch.nonzeros;
+    nonzeros.clear();
     for (int y = 0; y < height; ++y) {
         const std::uint8_t* row = binary_mask.row(y);
+        std::uint8_t* arow = active + static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
         for (int x = 0; x < width; ++x) {
             if (row[x] != 0) {
-                active[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
-                       static_cast<std::size_t>(x)] = 1;
+                arow[x] = 1;
                 nonzeros.push_back({x, y});
             }
         }
@@ -1217,8 +1280,15 @@ std::vector<Segment> hough_lines_p(const ImageView& binary_mask,
     std::mt19937 rng(0x50455449u);
     std::shuffle(nonzeros.begin(), nonzeros.end(), rng);
 
-    std::vector<int> accum(static_cast<std::size_t>(num_angle) * static_cast<std::size_t>(num_rho), 0);
-    std::vector<std::uint8_t> voted(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 0);
+    const std::size_t accum_n = static_cast<std::size_t>(num_angle) * static_cast<std::size_t>(num_rho);
+    const std::uint32_t epoch = scratch.begin_accum(accum_n);
+    int* accum = scratch.accum.data();
+    std::uint32_t* accum_epoch = scratch.accum_epoch.data();
+    if (scratch.voted.size() < img_n) {
+        scratch.voted.resize(img_n);
+    }
+    std::memset(scratch.voted.data(), 0, img_n);
+    std::uint8_t* voted = scratch.voted.data();
     const int max_gap = std::max(0, static_cast<int>(std::lround(max_line_gap)));
     constexpr int kShift = 16;
     constexpr int kMaxLines = 512;
@@ -1233,16 +1303,23 @@ std::vector<Segment> hough_lines_p(const ImageView& binary_mask,
 
         int max_val = threshold - 1;
         int max_n = -1;
+        const std::int64_t px64 = static_cast<std::int64_t>(pt.x);
+        const std::int64_t py64 = static_cast<std::int64_t>(pt.y);
         for (int n = 0; n < num_angle; ++n) {
-            const int r = static_cast<int>(std::lround(pt.x * trig_cos[static_cast<std::size_t>(n)] +
-                                                       pt.y * trig_sin[static_cast<std::size_t>(n)])) +
-                          rho_half;
+            const std::int64_t q = px64 * cos_q14[n] + py64 * sin_q14[n];
+            const int r = static_cast<int>((q + 8192) >> 14) + rho_half;
             if (r < 0 || r >= num_rho) {
                 continue;
             }
             const auto a_idx = static_cast<std::size_t>(n) * static_cast<std::size_t>(num_rho) +
                                static_cast<std::size_t>(r);
-            const int val = ++accum[a_idx];
+            int val = 1;
+            if (accum_epoch[a_idx] == epoch) {
+                val = ++accum[a_idx];
+            } else {
+                accum_epoch[a_idx] = epoch;
+                accum[a_idx] = 1;
+            }
             if (val > max_val) {
                 max_val = val;
                 max_n = n;
@@ -1317,16 +1394,16 @@ std::vector<Segment> hough_lines_p(const ImageView& binary_mask,
                                  static_cast<std::size_t>(i1);
                 if (active[idx] != 0) {
                     if (good_line && voted[idx] != 0) {
+                        const std::int64_t ix64 = static_cast<std::int64_t>(i1);
+                        const std::int64_t jy64 = static_cast<std::int64_t>(j1);
                         for (int n = 0; n < num_angle; ++n) {
-                            const int r = static_cast<int>(std::lround(
-                                              i1 * trig_cos[static_cast<std::size_t>(n)] +
-                                              j1 * trig_sin[static_cast<std::size_t>(n)])) +
-                                          rho_half;
+                            const std::int64_t q = ix64 * cos_q14[n] + jy64 * sin_q14[n];
+                            const int r = static_cast<int>((q + 8192) >> 14) + rho_half;
                             if (r >= 0 && r < num_rho) {
-                                auto& cell = accum[static_cast<std::size_t>(n) * static_cast<std::size_t>(num_rho) +
-                                                   static_cast<std::size_t>(r)];
-                                if (cell > 0) {
-                                    --cell;
+                                const auto a_idx = static_cast<std::size_t>(n) * static_cast<std::size_t>(num_rho) +
+                                                   static_cast<std::size_t>(r);
+                                if (accum_epoch[a_idx] == epoch && accum[a_idx] > 0) {
+                                    --accum[a_idx];
                                 }
                             }
                         }

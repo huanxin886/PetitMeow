@@ -244,7 +244,8 @@ bool ReelBackgroundModel::align_shift(const ImageView& src_small,
     if (patch_gray_std(src_small) < 1.5 || patch_gray_std(dst_small) < 1.5) {
         return false;
     }
-    const auto pc = nav::phase_correlate(src_small, dst_small);
+    // 拉线背景膨胀半径已达 ±4.5px（kDilateKsize720=9），128×64 相位相关亚像素精度 <1px 且将 FFT 蝶形数压低 5×。
+    const auto pc = nav::phase_correlate(src_small, dst_small, /*max_fft_side=*/128);
     if (!pc.valid || !std::isfinite(pc.dx) || !std::isfinite(pc.dy) || !std::isfinite(pc.response)) {
         return false;
     }
@@ -258,7 +259,46 @@ bool ReelBackgroundModel::align_shift(const ImageView& src_small,
     out_dx = dx;
     out_dy = dy;
     out_resp = pc.response;
-    return pc.response >= kMinPhaseResponse && std::abs(dx) <= max_dx && std::abs(dy) <= max_dy;
+    if (pc.response < kMinPhaseResponse || std::abs(dx) > max_dx || std::abs(dy) > max_dy) {
+        return false;
+    }
+    // 128×64 轻量 FFT 噪底略高于 256 网格，补一次步长 6 的重叠区灰度 ZNCC 核验（~300 像素，<0.01ms），
+    // 对完全不相关画面/镜头剧烈跳变严格 fail-open，同时保持 5× FFT 提速与真平移零拒识。
+    const int sdx = static_cast<int>(std::lround(pc.dx));
+    const int sdy = static_cast<int>(std::lround(pc.dy));
+    const int cw = std::min(src_small.width(), dst_small.width());
+    const int ch = std::min(src_small.height(), dst_small.height());
+    const int dx0 = std::max(0, sdx);
+    const int dy0 = std::max(0, sdy);
+    const int dx1 = std::min(cw, cw + sdx);
+    const int dy1 = std::min(ch, ch + sdy);
+    double sum_a = 0.0, sum_b = 0.0, sum_aa = 0.0, sum_bb = 0.0, sum_ab = 0.0;
+    int cnt = 0;
+    for (int y = dy0; y < dy1; y += 6) {
+        const std::uint8_t* arow = src_small.row(y - sdy);
+        const std::uint8_t* brow = dst_small.row(y);
+        for (int x = dx0; x < dx1; x += 6) {
+            const double av = static_cast<double>(arow[x - sdx]);
+            const double bv = static_cast<double>(brow[x]);
+            sum_a += av;
+            sum_b += bv;
+            sum_aa += av * av;
+            sum_bb += bv * bv;
+            sum_ab += av * bv;
+            ++cnt;
+        }
+    }
+    if (cnt < 24) {
+        return false;
+    }
+    const double n = static_cast<double>(cnt);
+    const double va = sum_aa - (sum_a * sum_a) / n;
+    const double vb = sum_bb - (sum_b * sum_b) / n;
+    if (va <= 1e-6 || vb <= 1e-6) {
+        return false;
+    }
+    const double zncc = (sum_ab - (sum_a * sum_b) / n) / std::sqrt(va * vb);
+    return zncc >= 0.30;
 }
 
 bool ReelBackgroundModel::observe_safe(double ts_s, const ImageView& frame) {

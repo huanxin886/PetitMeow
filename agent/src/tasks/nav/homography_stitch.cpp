@@ -78,15 +78,53 @@ void fft_1d(std::vector<std::complex<float>>& a, bool inverse) {
     }
 }
 
-void fft_2d(std::vector<std::complex<float>>& buf, int w, int h, bool inverse) {
-    std::vector<std::complex<float>> row(static_cast<std::size_t>(w));
+struct PhaseCorrelateScratch {
+    int cached_w = 0;
+    int cached_h = 0;
+    std::vector<float> hx;
+    std::vector<float> hy;
+    std::vector<std::complex<float>> fr;
+    std::vector<std::complex<float>> fc;
+    std::vector<std::complex<float>> row;
+    std::vector<std::complex<float>> col;
+
+    void ensure_hann(int w, int h) {
+        if (cached_w == w && cached_h == h) {
+            return;
+        }
+        cached_w = w;
+        cached_h = h;
+        hx.assign(static_cast<std::size_t>(w), 1.0f);
+        hy.assign(static_cast<std::size_t>(h), 1.0f);
+        if (w > 1) {
+            for (int x = 0; x < w; ++x) {
+                hx[static_cast<std::size_t>(x)] = static_cast<float>(
+                    0.5 * (1.0 - std::cos(2.0 * kNavPi * static_cast<double>(x) / static_cast<double>(w - 1))));
+            }
+        }
+        if (h > 1) {
+            for (int y = 0; y < h; ++y) {
+                hy[static_cast<std::size_t>(y)] = static_cast<float>(
+                    0.5 * (1.0 - std::cos(2.0 * kNavPi * static_cast<double>(y) / static_cast<double>(h - 1))));
+            }
+        }
+    }
+};
+
+void fft_2d(std::vector<std::complex<float>>& buf,
+            int w,
+            int h,
+            bool inverse,
+            std::vector<std::complex<float>>& row,
+            std::vector<std::complex<float>>& col) {
+    row.resize(static_cast<std::size_t>(w));
     for (int y = 0; y < h; ++y) {
         const auto off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
         std::copy_n(buf.begin() + static_cast<std::ptrdiff_t>(off), w, row.begin());
         fft_1d(row, inverse);
         std::copy_n(row.begin(), w, buf.begin() + static_cast<std::ptrdiff_t>(off));
     }
-    std::vector<std::complex<float>> col(static_cast<std::size_t>(h));
+    col.resize(static_cast<std::size_t>(h));
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
             col[static_cast<std::size_t>(y)] =
@@ -429,7 +467,7 @@ Image warp_perspective_bgr(const ImageView& src,
     return dst;
 }
 
-PhaseCorrelateResult phase_correlate(const ImageView& ref_in, const ImageView& cur_in) {
+PhaseCorrelateResult phase_correlate(const ImageView& ref_in, const ImageView& cur_in, int max_fft_side) {
     PhaseCorrelateResult out{};
     if (ref_in.empty() || cur_in.empty()) {
         return out;
@@ -443,12 +481,12 @@ PhaseCorrelateResult phase_correlate(const ImageView& ref_in, const ImageView& c
     Image ref_g = ensure_gray8(ref_in.subview({0, 0, cw, ch}));
     Image cur_g = ensure_gray8(cur_in.subview({0, 0, cw, ch}));
 
-    // 限制 FFT 单边 <= 256，保证 ARM64 实时帧率；超限时先 INTER_AREA 缩放并按比例回算位移。
-    constexpr int kMaxSide = 256;
+    // 限制 FFT 单边 <= max_fft_side（默认 256，拉线背景对齐传入 128 将蝶形数降 5×），超限时先 INTER_AREA 缩放并按比例回算位移。
+    const int eff_max_side = std::clamp(max_fft_side, 32, 512);
     double scale_x = 1.0;
     double scale_y = 1.0;
-    if (cw > kMaxSide || ch > kMaxSide) {
-        const double ratio = static_cast<double>(kMaxSide) / static_cast<double>(std::max(cw, ch));
+    if (cw > eff_max_side || ch > eff_max_side) {
+        const double ratio = static_cast<double>(eff_max_side) / static_cast<double>(std::max(cw, ch));
         const int rw = std::max(8, static_cast<int>(std::lround(cw * ratio)));
         const int rh = std::max(8, static_cast<int>(std::lround(ch * ratio)));
         ref_g = resize(ref_g.view(), rw, rh, InterpMode::Area);
@@ -476,24 +514,16 @@ PhaseCorrelateResult phase_correlate(const ImageView& ref_in, const ImageView& c
     mean_r /= static_cast<double>(pix);
     mean_c /= static_cast<double>(pix);
 
-    std::vector<float> hx(static_cast<std::size_t>(w), 1.0f);
-    std::vector<float> hy(static_cast<std::size_t>(h), 1.0f);
-    if (w > 1) {
-        for (int x = 0; x < w; ++x) {
-            hx[static_cast<std::size_t>(x)] = static_cast<float>(
-                0.5 * (1.0 - std::cos(2.0 * kNavPi * static_cast<double>(x) / static_cast<double>(w - 1))));
-        }
-    }
-    if (h > 1) {
-        for (int y = 0; y < h; ++y) {
-            hy[static_cast<std::size_t>(y)] = static_cast<float>(
-                0.5 * (1.0 - std::cos(2.0 * kNavPi * static_cast<double>(y) / static_cast<double>(h - 1))));
-        }
-    }
+    thread_local PhaseCorrelateScratch scratch;
+    scratch.ensure_hann(w, h);
+    const auto& hx = scratch.hx;
+    const auto& hy = scratch.hy;
 
     const std::size_t fsz = static_cast<std::size_t>(fw) * static_cast<std::size_t>(fh);
-    std::vector<std::complex<float>> fr(fsz, {0.0f, 0.0f});
-    std::vector<std::complex<float>> fc(fsz, {0.0f, 0.0f});
+    auto& fr = scratch.fr;
+    auto& fc = scratch.fc;
+    fr.assign(fsz, {0.0f, 0.0f});
+    fc.assign(fsz, {0.0f, 0.0f});
     double energy_r = 0.0;
     double energy_c = 0.0;
 
@@ -517,8 +547,8 @@ PhaseCorrelateResult phase_correlate(const ImageView& ref_in, const ImageView& c
         return out;
     }
 
-    fft_2d(fr, fw, fh, false);
-    fft_2d(fc, fw, fh, false);
+    fft_2d(fr, fw, fh, false, scratch.row, scratch.col);
+    fft_2d(fc, fw, fh, false, scratch.row, scratch.col);
 
     // CPS = conj(F_ref) * F_cur / (|...| + eps)：当 cur(x,y) = ref(x-dx, y-dy) 时，
     // IFFT 峰值精确位于 (dx mod fw, dy mod fh)。
@@ -529,7 +559,7 @@ PhaseCorrelateResult phase_correlate(const ImageView& ref_in, const ImageView& c
         fr[i] = (mag > kEps) ? (cross / mag) : std::complex<float>{0.0f, 0.0f};
     }
 
-    fft_2d(fr, fw, fh, true);
+    fft_2d(fr, fw, fh, true, scratch.row, scratch.col);
 
     int peak_x = 0;
     int peak_y = 0;

@@ -577,6 +577,16 @@ else()
     endif()
 endif()
 petit_apply_android_release_lto(petit_tasks)
+if (ANDROID AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    # 像素级高频数学热路径（拉线张力形态学/背景相位对齐/2D FFT）单独启用 -O3 解锁 ARM64 NEON 自动向量化，
+    # 体积增量可忽略且将单帧红线张力检测耗时压缩数倍。
+    set_source_files_properties(
+        src/tasks/fishing/redline_detector.cpp
+        src/tasks/fishing/reel_background.cpp
+        src/tasks/nav/homography_stitch.cpp
+        PROPERTIES COMPILE_OPTIONS "-O3"
+    )
+endif()
 
 # 兼容所有既有单测与脚本的历史库名别名（L3 真实目标已收编为 petit_tasks）。
 add_library(petit_core ALIAS petit_tasks)

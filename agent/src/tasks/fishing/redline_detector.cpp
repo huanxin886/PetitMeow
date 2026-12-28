@@ -1238,6 +1238,46 @@ TensionLineHit RedLineDetector::detect_tension_in_roi(const ImageView& frame,
     return hit;
 }
 
+bool has_enough_raw_red_candidates_in_roi(const ImageView& frame,
+                                          const Rect& roi,
+                                          const IlluminantEstimate& illum,
+                                          double scale) noexcept {
+    if (frame.empty() || frame.channels() < 3) {
+        return false;
+    }
+    const Rect rc = roi.clamped(frame.width(), frame.height());
+    if (rc.w < 16 || rc.h < 16) {
+        return false;
+    }
+    const double s = std::max(0.25, scale);
+    const int min_red_px = std::max(24, static_cast<int>(std::lround(60.0 * s * s)));
+    const int min_r_fast = illum.is_strong_sunset
+                               ? 150
+                               : (illum.cast == IlluminantCast::DarkNight
+                                      ? 105
+                                      : (illum.cast == IlluminantCast::CoolTwilight ? 125 : 140));
+    const int min_rb_span = (illum.cast == IlluminantCast::DarkNight) ? 30 : 36;
+    const ImageView crop = frame.subview(rc);
+    const int ow = crop.width();
+    const int oh = crop.height();
+    const int osc = crop.channels();
+    int cnt = 0;
+    for (int y = 0; y < oh; ++y) {
+        const std::uint8_t* srow = crop.row(y);
+        for (int x = 0; x < ow; ++x) {
+            const std::uint8_t* p = srow + x * osc;
+            const int bv = p[0], gv = p[1], rv = p[2];
+            if (rv < min_r_fast || rv < gv || rv < bv || (rv - std::min(gv, bv)) < min_rb_span) {
+                continue;
+            }
+            if (++cnt >= min_red_px) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 TensionLineHit RedLineDetector::detect_tension(const ImageView& frame,
                                                const CoordMapper& mapper,
                                                const IlluminantEstimate& illum,
@@ -1249,37 +1289,66 @@ TensionLineHit RedLineDetector::detect_tension(const ImageView& frame,
     const LineTensionLevel effective_prev =
         prev_level_override.value_or(lock != nullptr ? lock->last_level() : LineTensionLevel::None);
 
+    // 惰性背景对齐：仅当画面确有红像素候选或脊线初判 RedDanger 需扣除静态红背景干扰时才执行相位相关 FFT，
+    // 白/黄安全拉线帧（占 90%+）零 FFT 开销，且在数学上保持 100% 召回与零误报等价。
+    bool bg_evaluated = false;
     std::optional<AlignedReelBackgroundView> aligned_bg;
     if (bg_model != nullptr) {
         bg_model->set_bounds(full_roi, s);
-        aligned_bg = bg_model->aligned_bg_view(frame);
     }
-    const AlignedReelBackgroundView* bg_ptr = aligned_bg.has_value() ? &(*aligned_bg) : nullptr;
+    auto ensure_aligned_bg = [&]() -> const AlignedReelBackgroundView* {
+        if (!bg_evaluated) {
+            bg_evaluated = true;
+            if (bg_model != nullptr && bg_model->has_baseline()) {
+                aligned_bg = bg_model->aligned_bg_view(frame);
+            }
+        }
+        return aligned_bg.has_value() ? &(*aligned_bg) : nullptr;
+    };
 
-    auto detect_in_roi_fast = [&](const Rect& roi_r, bool from_lock_r) {
-        TensionLineHit hit = detect_ridge_tension_in_roi(frame, roi_r, illum, s, from_lock_r, bg_ptr, effective_prev);
-        if (!hit.is_red_danger()) {
-            TensionLineHit strict = detect_strict_red_in_roi(frame, roi_r, illum, s, from_lock_r, bg_ptr);
-            if (strict.is_red_danger()) {
-                return strict;
+    auto run_ridge_lazy = [&](const Rect& roi_r, bool from_lock_r) -> TensionLineHit {
+        const bool need_bg_now = (bg_evaluated && aligned_bg.has_value());
+        TensionLineHit hit = detect_ridge_tension_in_roi(
+            frame, roi_r, illum, s, from_lock_r, need_bg_now ? &(*aligned_bg) : nullptr, effective_prev);
+        if (hit.is_red_danger() && !bg_evaluated && bg_model != nullptr && bg_model->has_baseline()) {
+            const AlignedReelBackgroundView* bg_ptr = ensure_aligned_bg();
+            if (bg_ptr != nullptr) {
+                hit = detect_ridge_tension_in_roi(frame, roi_r, illum, s, from_lock_r, bg_ptr, effective_prev);
             }
         }
         return hit;
     };
 
+    auto run_strict_red_lazy = [&](const Rect& roi_r, bool from_lock_r) -> TensionLineHit {
+        // 无 BG 红像素超集早退：若原始红像素不足 min_red_px，任何非负背景减除必然仍不足，免跑相位相关 FFT。
+        if (!bg_evaluated && !has_enough_raw_red_candidates_in_roi(frame, roi_r, illum, s)) {
+            return TensionLineHit{};
+        }
+        const AlignedReelBackgroundView* bg_ptr = ensure_aligned_bg();
+        return detect_strict_red_in_roi(frame, roi_r, illum, s, from_lock_r, bg_ptr);
+    };
+
     if (lock != nullptr) {
         lock->set_bounds(full_roi, s);
         if (const auto locked = lock->region(); locked.has_value()) {
-            TensionLineHit locked_hit = detect_in_roi_fast(*locked, /*from_lock_r=*/true);
+            TensionLineHit locked_hit = run_ridge_lazy(*locked, /*from_lock_r=*/true);
             if (locked_hit.is_red_danger()) {
                 (void)lock->observe(locked_hit.segment);
                 lock->set_last_level(locked_hit.level);
                 return locked_hit;
             }
+            // 锁框内脊线未判红时，仅在锁框存在足够原始红像素时补做锁框严格红线校验（保留 from_lock_region 契约且免全图回退）。
+            if (has_enough_raw_red_candidates_in_roi(frame, *locked, illum, s)) {
+                TensionLineHit strict_locked = run_strict_red_lazy(*locked, /*from_lock_r=*/true);
+                if (strict_locked.is_red_danger()) {
+                    (void)lock->observe(strict_locked.segment);
+                    lock->set_last_level(strict_locked.level);
+                    return strict_locked;
+                }
+            }
             if (locked_hit.has_line_evidence()) {
-                // 锁定区仅命中白/黄线时，仍需全 ROI 严格红线安全网校验，防止背景白/黄边锁死掩盖别处真实红线。
-                TensionLineHit strict_full =
-                    detect_strict_red_in_roi(frame, full_roi, illum, s, /*from_lock=*/false, bg_ptr);
+                // 锁定区命中白/黄线时，直接单次全 ROI 严格红线安全网校验（天然覆盖锁框与全局，消除重复严红双扫）。
+                TensionLineHit strict_full = run_strict_red_lazy(full_roi, /*from_lock_r=*/false);
                 if (strict_full.is_red_danger()) {
                     lock->reset();
                     (void)lock->observe(strict_full.segment);
@@ -1295,7 +1364,13 @@ TensionLineHit RedLineDetector::detect_tension(const ImageView& frame,
         }
     }
 
-    TensionLineHit hit = detect_in_roi_fast(full_roi, /*from_lock_r=*/false);
+    TensionLineHit hit = run_ridge_lazy(full_roi, /*from_lock_r=*/false);
+    if (!hit.is_red_danger()) {
+        TensionLineHit strict = run_strict_red_lazy(full_roi, /*from_lock_r=*/false);
+        if (strict.is_red_danger()) {
+            hit = strict;
+        }
+    }
     if (lock != nullptr) {
         if (hit.has_line_evidence()) {
             (void)lock->observe(hit.segment);

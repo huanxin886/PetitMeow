@@ -46,7 +46,9 @@ struct PhaseCorrelateResult {
 };
 
 // 基于 Hann 窗与 2D 可分离 radix-2 FFT 的相位相关平移估计（含 3x3 亚像素精化）。
-PhaseCorrelateResult phase_correlate(const ImageView& ref_gray, const ImageView& cur_gray);
+PhaseCorrelateResult phase_correlate(const ImageView& ref_gray,
+                                     const ImageView& cur_gray,
+                                     int max_fft_side = 256);
 
 // 可选特征匹配回调（用于在跨季节/低频/大偏移场景接入 MaaFramework FeatureMatch）。
 // 返回 cur 原点在 ref 坐标系下的平移估计 (dx, dy)。
