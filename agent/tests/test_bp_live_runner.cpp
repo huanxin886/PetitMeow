@@ -1942,6 +1942,21 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
     const auto nvdb_v = bp::resolve_landmark_vertex_from_nvdb_diff(nav_b, nav_a);
     CHECK(nvdb_v.has_value() && nvdb_v->gx == 445 && nvdb_v->gz == 264);
 
+    // 回归：当单顶点抬升在 NVDB 中改变奇数宽度 3x3 区域 [vx-1..vx+1] x [vz-1..vz+1] 时，
+    // 必须返回精确中心 (431,271)，绝不能因无条件 +0.5 偏北 +1 格误判为 (432,272)！
+    {
+        std::vector<std::pair<bp::WorldCell, float>> nb3, na3;
+        for (int z = 268; z <= 274; ++z) {
+            for (int x = 428; x <= 434; ++x) {
+                nb3.push_back({bp::WorldCell{x, z}, 0.6f});
+                const bool raised = (x >= 430 && x <= 432 && z >= 270 && z <= 272);
+                na3.push_back({bp::WorldCell{x, z}, raised ? 1.2f : 0.6f});
+            }
+        }
+        const auto v3 = bp::resolve_landmark_vertex_from_nvdb_diff(nb3, na3);
+        CHECK(v3.has_value() && v3->gx == 431 && v3->gz == 271);
+    }
+
     // 回归：半完工 3D 蓝图几何中心紧贴凹坑/水域时，自动挑选包围盒内距中心最近的 5x5 满格平地标定点
     std::vector<bp::WorldCell> half_pond_oa;
     for (int z = 264; z <= 279; ++z) {

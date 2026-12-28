@@ -1647,12 +1647,11 @@ private:
                                      BlueprintLiveRunResult& res) {
         const double cell_w = (calib_.cell_w_px >= 40.0) ? calib_.cell_w_px : 74.0;
         const double cell_h = (calib_.cell_h_px >= 35.0) ? calib_.cell_h_px : 60.0;
-        // 长按 500..900ms 稳态速度略高于 130..310ms 短标定斜率（MuMu 4 次跨岛实测恒定约 1.09x）
-        constexpr double kLongHoldSpeedScale = 1.09;
+        // 长按 500..880ms 稳态速度高于 130..310ms 短标定斜率（MuMu 5 次跨岛实测 X≈1.09x, Y≈1.22x）
         const double cps_x =
-            ((calib_.pan_px_per_sec_x >= 120.0) ? (calib_.pan_px_per_sec_x / cell_w) : 3.715) * kLongHoldSpeedScale;
+            ((calib_.pan_px_per_sec_x >= 120.0) ? (calib_.pan_px_per_sec_x / cell_w) : 3.715) * 1.09;
         const double cps_y =
-            ((calib_.pan_px_per_sec_y >= 100.0) ? (calib_.pan_px_per_sec_y / cell_h) : 3.367) * kLongHoldSpeedScale;
+            ((calib_.pan_px_per_sec_y >= 100.0) ? (calib_.pan_px_per_sec_y / cell_h) : 3.367) * 1.22;
         double rem_gx = to_gx - from_gx;
         double rem_gz = to_gz - from_gz;
         int consecutive_fail = 0;
@@ -4800,10 +4799,12 @@ std::optional<WorldCell> resolve_landmark_vertex_from_nvdb_diff(
         const int w = max_gx - min_gx + 1;
         const int h = max_gz - min_gz + 1;
         if (area < 1u || area > 25u || w > 6 || h > 6) continue;
-        // 单顶点 (vx, vz) 抬升使周边 [vx-1..vx] x [vz-1..vz] 可走面产生坡度孔洞/高差变化 -> max_gx/max_gz 或中点向上取整对齐 vx/vz
+        // 奇偶统一精确中心公式：
+        // - 奇数宽/高（如 [vx-1..vx+1]，w=3）：中点就是 (min+max)/2 == vx（绝不可再 +0.5 导致偏北 +1 格！）
+        // - 偶数宽/高（如 [vx-1..vx]，w=2 或 [vx-2..vx+1]，w=4）：(min+max+1)/2 == vx（与 OpenArea 4x4 完全一致！）
         const WorldCell cand{
-            static_cast<int>(std::lround(0.5 * (static_cast<double>(min_gx) + static_cast<double>(max_gx)) + 0.5)),
-            static_cast<int>(std::lround(0.5 * (static_cast<double>(min_gz) + static_cast<double>(max_gz)) + 0.5)),
+            (min_gx + max_gx + ((w % 2 == 0) ? 1 : 0)) / 2,
+            (min_gz + max_gz + ((h % 2 == 0) ? 1 : 0)) / 2,
         };
         const double dist = expected_near.has_value()
             ? std::hypot(static_cast<double>(cand.gx - expected_near->gx),
