@@ -1637,36 +1637,40 @@ private:
         return true;
     }
 
-    // 标定 H 之前的左摇杆粗飞镜：利用已持久化摇杆速度直接从角色出生点飞抵目标区上方（无视保护区广场/水域/悬崖）。
+    // 标定 H 之前的左摇杆粗飞镜：利用已持久化摇杆格速（cellWPx/cellHPx + 长按稳态修正）按独立轴时间 (tx, tz)
+    // 精准从角色出生点直飞目标区上方（无视保护区广场/水域/悬崖，避免 +15% 长按过冲飞出海岸黄线）。
     void fly_camera_coarse_to_target(double from_gx,
                                      double from_gz,
                                      double to_gx,
                                      double to_gz,
                                      std::vector<std::tuple<double, double, int>>& out_hops,
                                      BlueprintLiveRunResult& res) {
-        const double cell_w = (calib_.cell_w_px >= 40.0) ? calib_.cell_w_px : 77.0;
-        const double cell_h = (calib_.cell_h_px >= 35.0) ? calib_.cell_h_px : 64.0;
-        const double speed_x = (calib_.pan_px_per_sec_x >= 120.0) ? calib_.pan_px_per_sec_x : 275.0;
-        const double speed_y = (calib_.pan_px_per_sec_y >= 100.0) ? calib_.pan_px_per_sec_y : 202.0;
-        const double bias_x = calib_.pan_joystick_calibrated ? calib_.pan_bias_px_x : 0.0;
-        const double bias_y = calib_.pan_joystick_calibrated ? calib_.pan_bias_px_y : 0.0;
-        double rem_px_x = (to_gx - from_gx) * cell_w;
-        double rem_px_y = -(to_gz - from_gz) * cell_h;
+        const double cell_w = (calib_.cell_w_px >= 40.0) ? calib_.cell_w_px : 74.0;
+        const double cell_h = (calib_.cell_h_px >= 35.0) ? calib_.cell_h_px : 60.0;
+        // 长按 500..900ms 稳态速度略高于 130..310ms 短标定斜率（MuMu 4 次跨岛实测恒定约 1.09x）
+        constexpr double kLongHoldSpeedScale = 1.09;
+        const double cps_x =
+            ((calib_.pan_px_per_sec_x >= 120.0) ? (calib_.pan_px_per_sec_x / cell_w) : 3.715) * kLongHoldSpeedScale;
+        const double cps_y =
+            ((calib_.pan_px_per_sec_y >= 100.0) ? (calib_.pan_px_per_sec_y / cell_h) : 3.367) * kLongHoldSpeedScale;
+        double rem_gx = to_gx - from_gx;
+        double rem_gz = to_gz - from_gz;
         for (int hop = 0; hop < 30 && !ctx_.should_stop(); ++hop) {
-            const double dist_px = std::hypot(rem_px_x, rem_px_y);
-            if (dist_px < 40.0) break;
-            const double ux = rem_px_x / dist_px;
-            const double uy = rem_px_y / dist_px;
-            const double spd = std::max(80.0, std::hypot(ux * speed_x, uy * speed_y));
-            const double bias = std::abs(ux) * bias_x + std::abs(uy) * bias_y;
-            const double step_px = std::min(dist_px, 240.0);
-            const int hold_ms = std::clamp(static_cast<int>(std::lround(((step_px - bias) / spd) * 1000.0)), 140, 950);
+            if (std::hypot(rem_gx, rem_gz) < 0.75) break;
+            const double tx = rem_gx / cps_x;
+            const double tz = rem_gz / cps_y;
+            const double total_t = std::hypot(tx, tz);
+            if (total_t < 0.10) break;
+            const double ux = tx / total_t;
+            const double uy = -tz / total_t;
+            const double step_t = std::min(total_t, 0.85);
+            const int hold_ms = std::clamp(static_cast<int>(std::lround(step_t * 1000.0)), 140, 880);
             if (!hold_pan_joystick(ux, uy, hold_ms)) break;
             out_hops.emplace_back(ux, uy, hold_ms);
             ++res.camera_pans;
-            const double moved_px = spd * (static_cast<double>(hold_ms) / 1000.0) + bias;
-            rem_px_x -= ux * moved_px;
-            rem_px_y -= uy * moved_px;
+            const double used_t = static_cast<double>(hold_ms) / 1000.0;
+            rem_gx -= ux * cps_x * used_t;
+            rem_gz -= (-uy) * cps_y * used_t;
         }
     }
 
@@ -3611,8 +3615,14 @@ private:
         };
         probe_placed = try_place_probe_here();
         if (!probe_placed && !replay_hops.empty() && !ctx_.should_stop()) {
+            // 若粗飞镜落点触及海岸黄虚线禁建区，先朝岛屿中心 (416,208) 方向连续内拉 2 跳（约 8 格）迅速回到可建绿地！
+            const double in_dx = static_cast<double>(nav::bpp::kWorldGridOriginGx - anchor_cell.gx);
+            const double in_dz = static_cast<double>(nav::bpp::kWorldGridOriginGz - anchor_cell.gz);
+            const double in_d = std::max(1.0, std::hypot(in_dx, in_dz));
+            const double in_ux = in_dx / in_d;
+            const double in_uy = -in_dz / in_d;
             const std::array<std::tuple<double, double, int>, 4> recover_hops = {{
-                {0.0, 1.0, 900}, {1.0, 0.0, 900}, {-1.0, 0.0, 1400}, {0.0, 1.0, 900}
+                {in_ux, in_uy, 1100}, {in_ux, in_uy, 1100}, {0.0, 1.0, 950}, {1.0, 0.0, 950}
             }};
             for (const auto& [rux, ruy, rhms] : recover_hops) {
                 if (ctx_.should_stop()) break;
@@ -5015,9 +5025,9 @@ WorldCell choose_clean_staging_cell_from_open_area(
         const int in_x1 = (max_gx <= nav::bpp::kWorldGridOriginGx) ? (max_gx + 8) : max_gx;
         const int in_z0 = (min_gz >= nav::bpp::kWorldGridOriginGz) ? (min_gz - 8) : min_gz;
         const int in_z1 = (max_gz <= nav::bpp::kWorldGridOriginGz) ? (max_gz + 8) : max_gz;
-        if (auto p = search_box(min_gx, max_gx, min_gz, max_gz, 25, 46, 2, true); p.has_value()) return *p;
-        if (auto p = search_box(in_x0, in_x1, in_z0, in_z1, 25, 46, 2, true); p.has_value()) return *p;
-        if (auto p = search_box(in_x0, in_x1, in_z0, in_z1, 23, 42, 1, true); p.has_value()) return *p;
+        if (auto p = search_box(min_gx, max_gx, min_gz, max_gz, 25, 0, 2, true); p.has_value()) return *p;
+        if (auto p = search_box(in_x0, in_x1, in_z0, in_z1, 25, 0, 2, true); p.has_value()) return *p;
+        if (auto p = search_box(in_x0, in_x1, in_z0, in_z1, 23, 0, 1, true); p.has_value()) return *p;
         if (auto p = search_box(in_x0, in_x1, in_z0, in_z1, 20, 0, 0, true); p.has_value()) return *p;
         // 仅当内陆侧全被占满时，才退回四向 6 格缓冲带搜索
         const int ex0 = min_gx - 6;
