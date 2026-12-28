@@ -1104,6 +1104,11 @@ public:
                     detected_capsule_level = target_capsule_level;
                     ctx_.emit_log("【蓝图实机建设】起飞前已将右侧层高胶囊切换至 " +
                                   std::to_string(target_capsule_level) + "层，与目标地基基线对齐！");
+                } else {
+                    ctx_.emit_level_log(
+                        common::LogLevel::Warn,
+                        "【蓝图实机建设】起飞前右侧层高胶囊未能从 " + std::to_string(detected_capsule_level) +
+                            "层切换至 " + std::to_string(target_capsule_level) + "层，将在飞抵后再校验！");
                 }
             }
             if (player_world_cell.has_value()) {
@@ -1148,6 +1153,20 @@ public:
             res.message = "未能标定移动端地面网格尺寸（请确保目标建造区存在可铺平地），已安全拦截落砖";
             return res;
         }
+        // 标定 H 后立刻复核右侧真实层高胶囊（防止起飞前瞬态丢触导致基准层仍停在入口层！）
+        if (use_camera_fly_mode && !ctx_.should_stop()) {
+            if (auto cap_chk = capture_norm(); cap_chk.has_value()) {
+                if (const auto live_cap = read_active_layer_capsule(cap_chk->view()); live_cap.has_value()) {
+                    detected_capsule_level = *live_cap;
+                    if (detected_capsule_level != target_capsule_level &&
+                        switch_layer_capsule(detected_capsule_level, target_capsule_level)) {
+                        detected_capsule_level = target_capsule_level;
+                        ctx_.emit_log("【蓝图实机建设】飞抵目标区后已补切右侧层高胶囊至 " +
+                                      std::to_string(target_capsule_level) + "层！");
+                    }
+                }
+            }
+        }
         calib_.reference_build_level = has_terrain_shaping ? detected_capsule_level : uniform_flat_level;
         calib_.elevation_parallax_y_px_per_level = ui_.elevation_parallax_y_px_per_level;
         calib_.elevation_parallax_x_scale_per_level = ui_.elevation_parallax_x_scale_per_level;
@@ -1157,15 +1176,25 @@ public:
         //     -> 重进星球建设沿左摇杆飞回并视觉看到标定物完成亚像素锁位 -> 保留标定物直接以它为中心开始搭建，
         //     待全部其他区域建完后才在收尾阶段清除临时标定物！
         std::optional<WorldCell> deferred_landmark_to_clear;
+        std::optional<OrthoPatch> deferred_landmark_ortho;
+        std::pair<double, double> deferred_landmark_cam{0.0, 0.0};
         int deferred_landmark_raised_level = calib_.reference_build_level + 1;
         if (use_camera_fly_mode && !reused_cached_viewport && !ctx_.should_stop()) {
             const bool locked = localize_camera_via_physical_landmark(
                 anchor_cell, /*global_mode=*/!player_world_cell.has_value(), res,
                 coarse_flight_hops, entry_capsule_level, target_capsule_level,
                 player_world_cell.has_value() ? std::optional<WorldCell>{staging_target} : std::nullopt,
-                &deferred_landmark_to_clear);
+                &deferred_landmark_to_clear, &deferred_landmark_ortho, &deferred_landmark_cam);
             if (locked) {
                 navigated_to_world = true;
+                if (auto cap_post = capture_norm(); cap_post.has_value()) {
+                    if (const auto live_cap = read_active_layer_capsule(cap_post->view()); live_cap.has_value()) {
+                        detected_capsule_level = *live_cap;
+                        if (has_terrain_shaping) {
+                            calib_.reference_build_level = detected_capsule_level;
+                        }
+                    }
+                }
                 deferred_landmark_raised_level = calib_.reference_build_level + 1;
             } else if (cfg_.require_map_navigation) {
                 res.stop_code = "center_landmark_calibration_failed";
@@ -1317,7 +1346,7 @@ public:
             }
         }
 
-        // 收尾：全部施工完成后，最后再回到中心物理标定物处将其降回原高程（绝不在建造中途提前清除！）
+        // 收尾：全部施工完成后，最后再回到中心物理标定物处，先匹配原正射指纹亚像素重锁再降回原高程（绝不在建造中途提前清除！）
         if (deferred_landmark_to_clear.has_value() && !ctx_.should_stop()) {
             ctx_.emit_log("【蓝图实机建设】主体施工已全部完成，正在最后清除临时物理标定物 (" +
                           std::to_string(deferred_landmark_to_clear->gx) + "," +
@@ -1328,6 +1357,18 @@ public:
                 if (ensure_cell_in_safe_viewport(
                         *deferred_landmark_to_clear, 1, res, /*allow_ground_resnap=*/false,
                         deferred_landmark_raised_level, /*is_vertex_grid=*/true, /*max_pan_iters=*/40)) {
+                    if (deferred_landmark_ortho.has_value()) {
+                        if (auto f_clr = capture_norm(); f_clr.has_value()) {
+                            const OrthoPatch cur_ortho = warp_frame_to_ortho(f_clr->view(), calib_);
+                            const OrthoShiftResult om = correlate_ortho_patches(*deferred_landmark_ortho, cur_ortho, 45, 36);
+                            if (om.valid && om.r1 >= 0.50) {
+                                calib_.cam_anchor_gx = deferred_landmark_cam.first + om.d_cam_gx;
+                                calib_.cam_anchor_gz = deferred_landmark_cam.second + om.d_cam_gz;
+                                ctx_.emit_log("【蓝图实机建设】清标定物前视觉重锁成功(r1=" +
+                                              std::to_string(om.r1).substr(0, 5) + ")，精准消去临时标定物…");
+                            }
+                        }
+                    }
                     const Point clear_pt = calib_.world_vertex_to_screen_at_level(
                         *deferred_landmark_to_clear, deferred_landmark_raised_level);
                     (void)tap_ref(clear_pt, 0.35);
@@ -1854,9 +1895,46 @@ private:
         if (ctx_.should_stop() || ctx_.touch == nullptr) return false;
         const Point p1 = to_phys(from_ref);
         const Point p2 = to_phys(to_ref);
-        if (!ctx_.touch->swipe(p1.x, p1.y, p2.x, p2.y, duration_ms, 0)) return false;
-        sleep_s(post_delay_s);
-        return true;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (ctx_.touch->swipe(p1.x, p1.y, p2.x, p2.y, duration_ms, 0)) {
+                sleep_s(post_delay_s);
+                return true;
+            }
+            sleep_s(0.14);
+        }
+        return false;
+    }
+
+    // 低频 4 步慢拖（down -> 4 次间隔 >=55ms move -> up）：避免 100Hz MaaControllerPostSwipeV2
+    // 在 MuMu 虚拟屏触发 AndroidNativeControlUnitMgr DispatchInputMessage failed [ret=-1]！
+    bool drag_ref_low_rate(Point from_ref, Point to_ref, int duration_ms, double post_delay_s = 0.45) {
+        if (ctx_.should_stop() || ctx_.touch == nullptr) return false;
+        const Point p1 = to_phys(from_ref);
+        const Point p2 = to_phys(to_ref);
+        constexpr int kSteps = 4;
+        const double step_s = std::max(0.055, static_cast<double>(duration_ms) / 1000.0 / static_cast<double>(kSteps));
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool ok = ctx_.touch->down(0, p1.x, p1.y, 1);
+            if (ok) {
+                sleep_s(0.055);
+                for (int i = 1; i <= kSteps && ok && !ctx_.should_stop(); ++i) {
+                    const int mx = p1.x + ((p2.x - p1.x) * i) / kSteps;
+                    const int my = p1.y + ((p2.y - p1.y) * i) / kSteps;
+                    ok = ctx_.touch->move(0, mx, my, 1);
+                    if (ok) sleep_s(step_s);
+                }
+                const bool up_ok = ctx_.touch->up(0);
+                ok = ok && up_ok;
+            } else {
+                (void)ctx_.touch->up(0);
+            }
+            if (ok) {
+                sleep_s(post_delay_s);
+                return true;
+            }
+            sleep_s(0.16);
+        }
+        return swipe_ref(from_ref, to_ref, duration_ms, post_delay_s);
     }
 
     std::string ocr_roi_concat(const ImageView& frame, const Rect& roi) const {
@@ -2029,10 +2107,14 @@ private:
     bool switch_layer_capsule(int cur_level, int target_level) {
         if (cur_level == target_level) return true;
         int cur = cur_level;
-        for (int step = 0; step < 4 && cur != target_level && !ctx_.should_stop(); ++step) {
-            // MuMu 实测右侧层高胶囊 (1222, 150) 向下拖 +55px 升 1 层，向上拖 -55px 降 1 层
+        for (int step = 0; step < 6 && cur != target_level && !ctx_.should_stop(); ++step) {
+            // MuMu 实测右侧层高胶囊 (1222, 150) 向下拖 +55px 升 1 层，向上拖 -55px 降 1 层；
+            // 使用低频 4 步慢拖避免 100Hz swipe 触发虚拟屏 DispatchInputMessage ret=-1！
             const int dy = (target_level > cur) ? 55 : -55;
-            if (!swipe_ref(Point{1222, 150}, Point{1222, 150 + dy}, 360, 0.55)) return false;
+            if (!drag_ref_low_rate(Point{1222, 150}, Point{1222, 150 + dy}, 360, 0.55)) {
+                sleep_s(0.20);
+                continue;
+            }
             if (auto f = capture_norm(); f.has_value()) {
                 if (const auto obs = read_active_layer_capsule(f->view()); obs.has_value()) {
                     cur = *obs;
@@ -2927,9 +3009,9 @@ private:
                          : (ortho_peak_distinct(sm.r1, sm.r2, 0.72, 0.03) ||
                             ortho_peak_distinct(sm.r1, sm.r2, 0.54, 0.07) ||
                             (sm_err <= 0.42 && sm.r1 >= 0.40 && (sm.r1 - sm.r2) >= 0.16)));
-                const double sm_min_ratio = (calib_.pan_joystick_calibrated && sm_err > 0.65) ? 0.55 : 0.15;
-                if (sm_peak_ok && sm_dot > 0.0 && sm_mag >= sm_min_ratio * exp_cells_mag &&
-                    sm_mag <= 3.2 * std::max(0.6, exp_cells_mag)) {
+                if (sm_peak_ok && sm_dot > 0.0 &&
+                    is_valid_ortho_pan_step_magnitude(
+                        sm_mag, exp_cells_mag, sm_err, sm.r1, sm.r2, sm_cos, calib_.pan_joystick_calibrated)) {
                     apply_world_camera_delta(sm.d_cam_gx, sm.d_cam_gz);
                     ctx_.emit_level_log(common::LogLevel::Debug,
                                         std::string("[BP_PAN] DELAYED_MOTION_RECOVERED(") + tag + ") ms=" +
@@ -3004,12 +3086,10 @@ private:
                         ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.56, 0.07) ||
                         (step_exp_err <= 0.42 && ortho_m.r1 >= 0.40 && (ortho_m.r1 - ortho_m.r2) >= 0.18)));
             if (ortho_peak_ok) {
-                // 标定后同轴 -1 格周期混叠防线（常见于一键换材覆铺已有同色砖列）：
-                // 已标定摇杆在偏离预期 >0.65 格时绝不会骤降至预期的 <55%（真停滞由 ZERO_MOTION 拦截），
-                // 避免 exp=1.33 格被 -1 格周期别名拉短为 0.29 格！
-                const double min_mag_ratio = (calib_.pan_joystick_calibrated && step_exp_err > 0.65) ? 0.55 : 0.15;
-                if (dot_c > 0.0 && ortho_mag >= min_mag_ratio * exp_cells_mag &&
-                    ortho_mag <= 3.2 * std::max(0.6, exp_cells_mag)) {
+                if (dot_c > 0.0 &&
+                    is_valid_ortho_pan_step_magnitude(
+                        ortho_mag, exp_cells_mag, step_exp_err, ortho_m.r1, ortho_m.r2, cos_theta,
+                        calib_.pan_joystick_calibrated)) {
                     apply_world_camera_delta(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
                     used_ortho = true;
                     high_conf_step = ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.72, 0.04);
@@ -3490,7 +3570,9 @@ private:
         int reenter_from_capsule = 2,
         int reenter_to_capsule = 2,
         std::optional<WorldCell> expected_target_hint = std::nullopt,
-        std::optional<WorldCell>* out_deferred_landmark = nullptr) {
+        std::optional<WorldCell>* out_deferred_landmark = nullptr,
+        std::optional<OrthoPatch>* out_deferred_landmark_ortho = nullptr,
+        std::pair<double, double>* out_deferred_landmark_cam = nullptr) {
         std::optional<nav::bpp::MapKey> active_key;
         const auto before_snap = read_live_open_area_snapshot(active_key);
         if (!before_snap.has_value() || before_snap->cells.empty()) {
@@ -3589,8 +3671,14 @@ private:
         double relock_dz_cells = 0.0;
         bool relock_matched = flight_hops.empty();
         if (!flight_hops.empty()) {
-            if (reenter_from_capsule != reenter_to_capsule) {
-                (void)switch_layer_capsule(reenter_from_capsule, reenter_to_capsule);
+            int live_reenter_cap = reenter_from_capsule;
+            if (auto f_re = capture_norm(); f_re.has_value()) {
+                if (const auto obs_re = read_active_layer_capsule(f_re->view()); obs_re.has_value()) {
+                    live_reenter_cap = *obs_re;
+                }
+            }
+            if (live_reenter_cap != reenter_to_capsule) {
+                (void)switch_layer_capsule(live_reenter_cap, reenter_to_capsule);
             }
             for (const auto& [ux, uy, hms] : flight_hops) {
                 if (ctx_.should_stop()) break;
@@ -3677,9 +3765,18 @@ private:
                                 "【蓝图实机建设】重进飞镜后未能视觉看到目标物理标定物，已安全拦截避免错位");
             return false;
         }
-        // 若调用方要求保留标定物直至全部施工完成后再统一清除，则暂不清除并返回其精确世界顶点！
+        // 若调用方要求保留标定物直至全部施工完成后再统一清除，则暂不清除并返回其精确世界顶点与正射指纹！
         if (out_deferred_landmark != nullptr) {
             *out_deferred_landmark = *true_probe_v;
+            if (out_deferred_landmark_ortho != nullptr && pre_exit_ortho.has_value()) {
+                *out_deferred_landmark_ortho = *pre_exit_ortho;
+            }
+            if (out_deferred_landmark_cam != nullptr) {
+                *out_deferred_landmark_cam = {
+                    (static_cast<double>(true_probe_v->gx) - 0.5) - rel_opt->first,
+                    (static_cast<double>(true_probe_v->gz) - 0.5) - rel_opt->second,
+                };
+            }
         } else if (switch_planet_top_tab(PlanetTopTab::Terrain, res)) {
             (void)switch_brush_size(1, res);
             (void)tap_ref(ui_.tool_clear_btn, 0.28);
@@ -4908,6 +5005,28 @@ WorldCell choose_clean_staging_cell_from_open_area(
         }
     }
     return best;
+}
+
+bool is_valid_ortho_pan_step_magnitude(
+    double ortho_mag,
+    double exp_cells_mag,
+    double step_exp_err,
+    double r1,
+    double r2,
+    double cos_theta,
+    bool joystick_calibrated) noexcept {
+    // 标定后同轴 -1 格周期混叠防线（常见于一键换材覆铺已有同色砖列）：
+    // - 周期砖别名必定伴随高旁瓣 r2（margin = r1 - r2 较小），必须保持 >= 0.55 * exp；
+    // - 若为极高置信唯一非周期峰（r1 >= 0.90 且 margin >= 0.22 且方向高度共线 cos >= 0.90），
+    //   说明是触控略短导致的真实短距移镜（如 0.40 vs 1.25 格），放宽下限至 0.22 * exp，避免凭空叠加开环漂移！
+    const bool unique_nonperiodic_partial =
+        (r1 >= 0.90 && (r1 - r2) >= 0.22 && cos_theta >= 0.90);
+    const double min_mag_ratio =
+        (joystick_calibrated && step_exp_err > 0.65)
+            ? (unique_nonperiodic_partial ? 0.22 : 0.55)
+            : 0.15;
+    return ortho_mag >= min_mag_ratio * exp_cells_mag &&
+           ortho_mag <= 3.2 * std::max(0.6, exp_cells_mag);
 }
 
 std::optional<WhiteLineStampSlotMapping> resolve_white_line_stamp_slot(

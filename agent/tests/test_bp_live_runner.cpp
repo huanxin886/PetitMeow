@@ -1983,6 +1983,12 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
         CHECK(safe_st.gz >= 280 || safe_st.gx <= 429 || safe_st.gx >= 461);
     }
 
+    // 回归：高置信唯一非周期短距移镜（MuMu 实测 r1=0.952, r2=0.625, margin=+0.327, cos=0.999, 0.41 vs 1.27 格）
+    // 必须被采纳而绝不丢弃并叠加 +0.85 格开环漂移；同时低 margin 周期砖 -1 格混叠（r1=0.94, r2=0.86）继续被拦截！
+    CHECK(bp::is_valid_ortho_pan_step_magnitude(0.408, 1.270, 0.862, 0.952, 0.625, 0.999, true));
+    CHECK(!bp::is_valid_ortho_pan_step_magnitude(0.290, 1.330, 1.040, 0.940, 0.860, 0.999, true));
+    CHECK(!bp::is_valid_ortho_pan_step_magnitude(0.408, 1.270, 0.862, 0.952, 0.625, 0.720, true));
+
     // 回归：并排双 3x3 抬升高台（6x3，共 18 顶点）在严格偏序 Painter's Order 下绝不互相死锁且零叠塔
     {
         std::vector<bp::TerrainCellPlanItem> side_by_side_elev;

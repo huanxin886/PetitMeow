@@ -295,6 +295,19 @@ struct WhiteLineStampSlotMapping {
 [[nodiscard]] std::optional<WhiteLineStampSlotMapping> resolve_white_line_stamp_slot(
     std::string_view stamp_id) noexcept;
 
+// 校验正射移镜步幅合理性：
+// - 已标定摇杆且偏离预期 >0.65 格时，默认要求 ortho_mag >= 0.55 * exp 以拦截周期砖 -1 格混叠；
+// - 若正射相关峰为极高置信唯一非周期峰（r1>=0.90 且 margin>=0.22 且与推杆方向共线 cos>=0.90），
+//   说明是模拟器触控略短的真实短距移镜，放宽至 >=0.22 * exp，严防丢弃真实短移并凭空叠加开环漂移！
+[[nodiscard]] bool is_valid_ortho_pan_step_magnitude(
+    double ortho_mag,
+    double exp_cells_mag,
+    double step_exp_err,
+    double r1,
+    double r2,
+    double cos_theta,
+    bool joystick_calibrated) noexcept;
+
 // 从 ResourceResolver（优先 overrides/resource 的 blueprint/road_materials.json）加载 29 材质表；
 // 缺失或不可读时自动回退内置完整 29 材质表。
 [[nodiscard]] std::vector<RoadMaterialEntry> load_road_material_catalog(const ResourceResolver* resolver);
