@@ -551,6 +551,379 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
 
 namespace fishing_core {
 
+namespace {
+
+constexpr std::array<double, kPortableFoodGridCols> kPortableGridDxRight720 = {
+    -397.0, -317.0, -237.0, -157.0,
+};
+constexpr std::array<double, kPortableFoodGridRows> kPortableGridDyTop720 = {
+    115.0, 195.0, 275.0, 355.0, 435.0, 515.0,
+};
+
+bool sleep_interruptible_ctx(TaskContext& ctx, double dur_s) {
+    if (dur_s <= 0.0 || ctx.clock == nullptr) {
+        return !ctx.should_stop();
+    }
+    double remain = dur_s;
+    while (remain > 0.0) {
+        if (ctx.should_stop()) {
+            return false;
+        }
+        const double step = std::min(remain, 0.05);
+        ctx.clock->sleep_s(step);
+        remain -= step;
+    }
+    return !ctx.should_stop();
+}
+
+bool close_bag_to_world(TaskContext& ctx, const FoodBagHit& initial_hit) {
+    if (!initial_hit.is_any_bag_open()) {
+        return true;
+    }
+    FoodBagHit cur = initial_hit;
+    for (int attempt = 0; attempt < 3 && !ctx.should_stop(); ++attempt) {
+        ctx.touch->release_all();
+        if (attempt == 0) {
+            const Point close_pt =
+                (cur.close_pt.x > 0 || cur.close_pt.y > 0) ? cur.close_pt : ctx.mapper->point("close_button");
+            (void)ctx.touch->click(close_pt.x, close_pt.y);
+        } else if (attempt == 1) {
+            // 移动端 1280x720 实测右上角 X 按钮精确中心 (1214, 34)。
+            const Point exact_x = ctx.mapper->map_point({Anchor::TopRight, -66.0, 34.0});
+            (void)ctx.touch->click(exact_x.x, exact_x.y);
+        } else {
+            (void)ctx.touch->click_key(common::kAndroidKeyBack);
+        }
+        const double deadline = ctx.clock->now_s() + 1.1;
+        while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+            if (!sleep_interruptible_ctx(ctx, 0.15)) {
+                return false;
+            }
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) {
+                return false;
+            }
+            cur = ctx.food->detect_food_bag_open(cap.value.view(), *ctx.mapper);
+            if (!cur.is_any_bag_open()) {
+                (void)sleep_interruptible_ctx(ctx, 0.25);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+Point portable_food_bag_cell_center(const CoordMapper& mapper, int col, int row) noexcept {
+    const int c = std::clamp(col, 0, kPortableFoodGridCols - 1);
+    const int r = std::clamp(row, 0, kPortableFoodGridRows - 1);
+    return mapper.map_point({Anchor::TopRight, kPortableGridDxRight720[static_cast<std::size_t>(c)],
+                             kPortableGridDyTop720[static_cast<std::size_t>(r)]});
+}
+
+bool is_portable_food_cell_occupied(const ImageView& frame, const CoordMapper& mapper, int col, int row) noexcept {
+    if (frame.empty() || frame.channels() < 3 ||
+        col < 0 || col >= kPortableFoodGridCols || row < 0 || row >= kPortableFoodGridRows) {
+        return false;
+    }
+    const double s = std::max(0.25, mapper.scale());
+    const Point center = portable_food_bag_cell_center(mapper, col, row);
+    const int r_core = std::max(6, static_cast<int>(std::lround(18.0 * s)));
+    const int r_ring_in = std::max(r_core + 2, static_cast<int>(std::lround(25.0 * s)));
+    const int r_ring_out = std::max(r_ring_in + 2, static_cast<int>(std::lround(30.0 * s)));
+    if (center.x - r_ring_out < 0 || center.x + r_ring_out >= frame.width() ||
+        center.y - r_ring_out < 0 || center.y + r_ring_out >= frame.height()) {
+        return false;
+    }
+
+    const int ch = frame.channels();
+    const int step = std::max(1, static_cast<int>(std::lround(2.0 * s)));
+    const int r_core_sq = r_core * r_core;
+    const int r_in_sq = r_ring_in * r_ring_in;
+    const int r_out_sq = r_ring_out * r_ring_out;
+
+    // 先采样圆槽外环背景中值（无食物格为均匀米白 [203,225,229]，有食物格含图标/品质色环）。
+    std::vector<int> ring_b, ring_g, ring_r;
+    ring_b.reserve(96);
+    ring_g.reserve(96);
+    ring_r.reserve(96);
+    for (int dy = -r_ring_out; dy <= r_ring_out; dy += step) {
+        const std::uint8_t* rptr = frame.row(center.y + dy);
+        for (int dx = -r_ring_out; dx <= r_ring_out; dx += step) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 < r_in_sq || d2 > r_out_sq) {
+                continue;
+            }
+            const std::uint8_t* p = rptr + (center.x + dx) * ch;
+            ring_b.push_back(p[0]);
+            ring_g.push_back(p[1]);
+            ring_r.push_back(p[2]);
+        }
+    }
+    if (ring_b.empty()) {
+        return false;
+    }
+    const std::size_t mid = ring_b.size() / 2;
+    std::nth_element(ring_b.begin(), ring_b.begin() + static_cast<std::ptrdiff_t>(mid), ring_b.end());
+    std::nth_element(ring_g.begin(), ring_g.begin() + static_cast<std::ptrdiff_t>(mid), ring_g.end());
+    std::nth_element(ring_r.begin(), ring_r.begin() + static_cast<std::ptrdiff_t>(mid), ring_r.end());
+    const int bg_b = ring_b[mid];
+    const int bg_g = ring_g[mid];
+    const int bg_r = ring_r[mid];
+
+    double sum_b = 0.0, sum_g = 0.0, sum_r = 0.0;
+    double sum_b2 = 0.0, sum_g2 = 0.0, sum_r2 = 0.0;
+    int core_n = 0;
+    int sat_n = 0;
+    int local_diff_n = 0;
+    for (int dy = -r_core; dy <= r_core; dy += step) {
+        const std::uint8_t* rptr = frame.row(center.y + dy);
+        for (int dx = -r_core; dx <= r_core; dx += step) {
+            if (dx * dx + dy * dy > r_core_sq) {
+                continue;
+            }
+            const std::uint8_t* p = rptr + (center.x + dx) * ch;
+            const int bv = p[0], gv = p[1], rv = p[2];
+            sum_b += bv;
+            sum_g += gv;
+            sum_r += rv;
+            sum_b2 += static_cast<double>(bv * bv);
+            sum_g2 += static_cast<double>(gv * gv);
+            sum_r2 += static_cast<double>(rv * rv);
+            ++core_n;
+            const int l1_3 = std::abs(bv - bg_b) + std::abs(gv - bg_g) + std::abs(rv - bg_r);
+            if (l1_3 > 48) {
+                ++local_diff_n;
+            }
+            std::uint8_t hv = 0, sv = 0, vv = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
+            if (sv > 45) {
+                ++sat_n;
+            }
+        }
+    }
+    if (core_n < 16) {
+        return false;
+    }
+    const double inv_n = 1.0 / static_cast<double>(core_n);
+    auto ch_std = [inv_n](double s1, double s2) noexcept {
+        const double m = s1 * inv_n;
+        return std::sqrt(std::max(0.0, s2 * inv_n - m * m));
+    };
+    const double mean_std = (ch_std(sum_b, sum_b2) + ch_std(sum_g, sum_g2) + ch_std(sum_r, sum_r2)) / 3.0;
+    const double sat_ratio = static_cast<double>(sat_n) * inv_n;
+    const double local_diff_ratio = static_cast<double>(local_diff_n) * inv_n;
+    // 实机无损统计：空槽 std=2.4..2.8、sat=0.000、local_diff=0.000；食物格 std=40..62、sat=0.58..1.00、local_diff=0.76..1.00。
+    return mean_std >= 12.0 && (local_diff_ratio >= 0.15 || sat_ratio >= 0.12);
+}
+
+bool is_portable_food_cell_equipped(const ImageView& frame, const CoordMapper& mapper, int col, int row) noexcept {
+    if (frame.empty() || frame.channels() < 3 ||
+        col < 0 || col >= kPortableFoodGridCols || row < 0 || row >= kPortableFoodGridRows) {
+        return false;
+    }
+    const double s = std::max(0.25, mapper.scale());
+    const Point center = portable_food_bag_cell_center(mapper, col, row);
+    const int x0 = std::max(0, center.x + static_cast<int>(std::lround(10.0 * s)));
+    const int x1 = std::min(frame.width(), center.x + static_cast<int>(std::lround(34.0 * s)));
+    const int y0 = std::max(0, center.y - static_cast<int>(std::lround(34.0 * s)));
+    const int y1 = std::min(frame.height(), center.y - static_cast<int>(std::lround(10.0 * s)));
+    if (x1 <= x0 + 4 || y1 <= y0 + 4) {
+        return false;
+    }
+    const int ch = frame.channels();
+    int total = 0;
+    int yellow = 0;
+    for (int y = y0; y < y1; ++y) {
+        const std::uint8_t* rptr = frame.row(y);
+        for (int x = x0; x < x1; ++x) {
+            const std::uint8_t* p = rptr + x * ch;
+            std::uint8_t hv = 0, sv = 0, vv = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
+            ++total;
+            if (hv >= 10 && hv <= 38 && sv >= 110 && vv >= 170) {
+                ++yellow;
+            }
+        }
+    }
+    // 实机无损统计：未勾选右上角黄色占比 0.000..0.115，勾选后出现亮黄勾标 0.377。
+    return total > 0 && (static_cast<double>(yellow) / static_cast<double>(total)) >= 0.24;
+}
+
+std::vector<Point> select_portable_food_cells_to_equip(const ImageView& frame,
+                                                       const CoordMapper& mapper,
+                                                       int max_equip) {
+    std::vector<Point> out;
+    const int limit = std::clamp(max_equip, 1, 3);
+    if (frame.empty() || frame.channels() < 3) {
+        return out;
+    }
+    std::vector<Point> candidates;
+    candidates.reserve(static_cast<std::size_t>(kPortableFoodGridCols * kPortableFoodGridRows));
+    for (int row = 0; row < kPortableFoodGridRows; ++row) {
+        for (int col = 0; col < kPortableFoodGridCols; ++col) {
+            if (is_portable_food_cell_occupied(frame, mapper, col, row) &&
+                !is_portable_food_cell_equipped(frame, mapper, col, row)) {
+                candidates.push_back(portable_food_bag_cell_center(mapper, col, row));
+            }
+        }
+    }
+    // 逆序选取：背包默认将紫色高稀有度料理排在前列、基础水果/普通食物排在末尾，优先消耗基础食物。
+    for (auto it = candidates.rbegin(); it != candidates.rend() && static_cast<int>(out.size()) < limit; ++it) {
+        out.push_back(*it);
+    }
+    return out;
+}
+
+bool try_refill_portable_food_bag(TaskContext& ctx, VirtualJoystick* stick, int max_equip) {
+    if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr ||
+        ctx.mapper == nullptr || ctx.food == nullptr || ctx.should_stop()) {
+        return false;
+    }
+    // 硬安全护栏：未加载便携餐食包模板时无法可靠核验当前处于便携餐食包，严禁盲点背包网格。
+    if (!ctx.food->has_food_bag_templates()) {
+        return false;
+    }
+    if (stick != nullptr) {
+        stick->release_all();
+    } else {
+        ctx.touch->release_all();
+    }
+
+    Image cur_frame;
+    FoodBagHit cur_hit{};
+    auto refresh_frame = [&]() -> bool {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) {
+            return false;
+        }
+        cur_frame = std::move(cap.value);
+        cur_hit = ctx.food->detect_food_bag_open(cur_frame.view(), *ctx.mapper);
+        return true;
+    };
+    if (!refresh_frame()) {
+        return false;
+    }
+
+    // Step 1：若尚未打开任何背包，点击右上角背包图标 (1224, 52)；若停留在非消耗品页签则切回消耗品页签 (1214, 194)。
+    if (!cur_hit.is_any_bag_open()) {
+        detail::emit_info(ctx, "快捷食物槽为空，尝试自动打开背包 -> 便携餐食包补充食物……");
+        const Point bag_btn = ctx.mapper->map_point({Anchor::TopRight, -56.0, 52.0});
+        (void)ctx.touch->click(bag_btn.x, bag_btn.y);
+
+        bool tried_consumables_tab = false;
+        bool tried_eat_slot_fallback = false;
+        const double open_start_s = ctx.clock->now_s();
+        const double open_deadline_s = open_start_s + 2.4;
+        while (ctx.clock->now_s() < open_deadline_s && !ctx.should_stop()) {
+            if (!sleep_interruptible_ctx(ctx, 0.15) || !refresh_frame()) {
+                return false;
+            }
+            if (cur_hit.is_any_bag_open()) {
+                break;
+            }
+            const double waited_s = ctx.clock->now_s() - open_start_s;
+            if (!tried_consumables_tab && waited_s >= 0.75) {
+                tried_consumables_tab = true;
+                const Point tab_pt = ctx.mapper->map_point({Anchor::TopRight, -66.0, 194.0});
+                (void)ctx.touch->click(tab_pt.x, tab_pt.y);
+            } else if (!tried_eat_slot_fallback && waited_s >= 1.50) {
+                tried_eat_slot_fallback = true;
+                const Point eat_pt = ctx.mapper->point("eat_button");
+                (void)ctx.touch->click(eat_pt.x, eat_pt.y);
+            }
+        }
+    }
+    if (ctx.should_stop() || !cur_hit.is_any_bag_open()) {
+        detail::emit_warn(ctx, "自动打开背包补食未能识别到背包界面，放弃本轮自动补槽");
+        return false;
+    }
+
+    // Step 2：处于普通背包消耗品页时，点击左下「便携餐食包」入口 (68, 646)。
+    if (cur_hit.is_regular_bag_entry()) {
+        const Point entry_pt =
+            (cur_hit.portable_entry_pt.x > 0 || cur_hit.portable_entry_pt.y > 0)
+                ? cur_hit.portable_entry_pt
+                : ctx.mapper->map_point({Anchor::BottomLeft, 68.0, -74.0});
+        (void)ctx.touch->click(entry_pt.x, entry_pt.y);
+        bool retried_entry = false;
+        const double entry_start_s = ctx.clock->now_s();
+        const double entry_deadline_s = entry_start_s + 1.8;
+        while (ctx.clock->now_s() < entry_deadline_s && !ctx.should_stop()) {
+            if (!sleep_interruptible_ctx(ctx, 0.15) || !refresh_frame()) {
+                return false;
+            }
+            if (cur_hit.is_portable_food_bag()) {
+                break;
+            }
+            if (!retried_entry && cur_hit.is_regular_bag_entry() &&
+                (ctx.clock->now_s() - entry_start_s) >= 0.90) {
+                retried_entry = true;
+                (void)ctx.touch->click(entry_pt.x, entry_pt.y);
+            }
+        }
+    }
+
+    // Step 3：硬安全护栏——仅当明确处于便携餐食包（100% 食物过滤视图）时才点击装备食物。
+    bool equipped_any = false;
+    int clicked_count = 0;
+    if (cur_hit.is_portable_food_bag() && !ctx.should_stop()) {
+        // 等网格渲染稳定 0.15s 再扫描，防止过渡动画帧产生误判。
+        if (!sleep_interruptible_ctx(ctx, 0.15) || !refresh_frame()) {
+            return false;
+        }
+        if (cur_hit.is_portable_food_bag()) {
+            const bool already_has_slot_food =
+                (cur_hit.remove_score >= FoodVision::kFoodBagCcThreshold &&
+                 cur_hit.remove_orange_ratio >= FoodVision::kFoodBagRemoveOrangeMinRatio);
+            const std::vector<Point> picks =
+                select_portable_food_cells_to_equip(cur_frame.view(), *ctx.mapper, max_equip);
+            for (const Point& pt : picks) {
+                if (ctx.should_stop()) {
+                    break;
+                }
+                (void)ctx.touch->click(pt.x, pt.y);
+                ++clicked_count;
+                if (!sleep_interruptible_ctx(ctx, 0.30)) {
+                    break;
+                }
+            }
+            if (clicked_count > 0 && !ctx.should_stop() && refresh_frame()) {
+                const bool has_remove_badge =
+                    (cur_hit.remove_score >= 0.72 && cur_hit.remove_orange_ratio >= 0.18);
+                bool any_equipped_check = false;
+                for (int row = 0; row < kPortableFoodGridRows && !any_equipped_check; ++row) {
+                    for (int col = 0; col < kPortableFoodGridCols; ++col) {
+                        if (is_portable_food_cell_equipped(cur_frame.view(), *ctx.mapper, col, row)) {
+                            any_equipped_check = true;
+                            break;
+                        }
+                    }
+                }
+                equipped_any = has_remove_badge || any_equipped_check;
+            } else if (already_has_slot_food) {
+                equipped_any = true;
+            }
+        }
+    }
+
+    // Step 4：无论是否装备到食物，退出前必须干净关闭背包返回主世界，并重置误开背包退避计数。
+    const bool closed_ok = close_bag_to_world(ctx, cur_hit);
+    ctx.food->reset_bag_backoff();
+    if (equipped_any && closed_ok) {
+        detail::emit_info(ctx, "已自动从便携餐食包补充 " + std::to_string(std::max(1, clicked_count)) +
+                                   " 格食物并关闭背包，即将继续自动进食");
+        return true;
+    }
+    if (!equipped_any) {
+        detail::emit_warn(ctx, "便携餐食包中未找到可装备食物，已关闭背包");
+    } else if (!closed_ok) {
+        detail::emit_warn(ctx, "便携餐食包补食后未能确认关闭返回主世界");
+    }
+    return false;
+}
+
 AutoEatResult run_safe_eat_with_rod_retry(TaskContext& ctx,
                                           const AutoEatConfig& ecfg,
                                           bool force_attempt,
@@ -574,6 +947,13 @@ AutoEatResult run_safe_eat_with_rod_retry(TaskContext& ctx,
                 ctx, ecfg, force_attempt, pre_eat_timeout_s, pre_eat_settle_s, &out_pre_blocked);
             io_eat_attempts += er.attempts;
         }
+    }
+    if (!out_pre_blocked && er.outcome == EatOutcome::NoFoodConfigured && !ctx.should_stop() &&
+        try_refill_portable_food_bag(ctx, nullptr, 3)) {
+        out_pre_blocked = false;
+        er = run_safe_eat_guarded(
+            ctx, ecfg, /*force_attempt=*/true, pre_eat_timeout_s, pre_eat_settle_s, &out_pre_blocked);
+        io_eat_attempts += er.attempts;
     }
     return er;
 }

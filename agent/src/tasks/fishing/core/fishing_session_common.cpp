@@ -476,6 +476,12 @@ bool ensure_patrol_stamina_ok(TaskContext& ctx,
         er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
         eat_attempts += er.attempts;
     }
+    if (!pre_blocked && er.outcome == EatOutcome::NoFoodConfigured && !ctx.should_stop() &&
+        try_refill_portable_food_bag(ctx, &stick, 3)) {
+        pre_blocked = false;
+        er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
+        eat_attempts += er.attempts;
+    }
     if (pre_blocked) {
         // 已确认低体力/空体力前提下严禁将前置阻塞静默当作已恢复放行。
         detail::emit_shot(ctx, "stuck", "eat_blocked", "eat_blocked");

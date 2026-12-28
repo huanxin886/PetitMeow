@@ -19,6 +19,7 @@
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
+#include "../src/tasks/fishing/core/fishing_core.hpp"
 
 namespace {
 
@@ -1305,6 +1306,265 @@ PETIT_TEST(P1AutoEatShortTapAndPreEatBagRecoveryAndBackFallback) {
         EXPECT_FALSE(pre_blocked);
         EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
         EXPECT_TRUE(!touch_be.short_click_holds.empty());
+    }
+}
+
+// 10. 快捷食物槽为空时自动打开便携餐食包补食闭环（网格识别 + 逆序优先基础食物 + 跳过已勾格 + 空包安全退出 + 联动进食恢复）。
+PETIT_TEST(P1AutoRefillPortableFoodBagGridAndEndToEndRecovery) {
+    const fs::path res720 = repo_res_720();
+    auto tab720 = petit::load_png_file(res720 / "image/exploration/food_bag_tab.png");
+    auto slot720 = petit::load_png_file(res720 / "image/exploration/food_bag_slot.png");
+    auto rem720 = petit::load_png_file(res720 / "image/exploration/food_bag_remove.png");
+    auto port720 = petit::load_png_file(res720 / "image/exploration/food_portable_entry.png");
+    auto empty720 = petit::load_png_file(res720 / "image/exploration/food_empty.png");
+    EXPECT_TRUE(tab720.ok() && slot720.ok() && rem720.ok() && port720.ok() && empty720.ok());
+
+    petit::CoordMapper mapper(1280, 720);
+
+    auto draw_portable_grid_bg = [&](petit::Image& img) {
+        // 右侧食物网格底色与 4x6 均匀米白空圆槽（实测空槽 [203, 225, 229]）
+        img.fill_rect_bgr({830, 70, 350, 500}, 203, 225, 229);
+    };
+    auto draw_food_icon_at = [&](petit::Image& img, int col, int row,
+                                 std::uint8_t b, std::uint8_t g, std::uint8_t r,
+                                 bool checked) {
+        const petit::Point c = petit::fishing_core::portable_food_bag_cell_center(mapper, col, row);
+        // 内部彩色圆形食物图标 + 亮暗层次（模拟真实料理/水果）
+        for (int dy = -20; dy <= 20; ++dy) {
+            for (int dx = -20; dx <= 20; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 <= 18 * 18) {
+                    const int shade = ((dx + dy) > 0) ? -25 : 25;
+                    img.set_bgr(c.x + dx, c.y + dy,
+                                static_cast<std::uint8_t>(std::clamp(static_cast<int>(b) + shade, 0, 255)),
+                                static_cast<std::uint8_t>(std::clamp(static_cast<int>(g) + shade, 0, 255)),
+                                static_cast<std::uint8_t>(std::clamp(static_cast<int>(r) + shade, 0, 255)));
+                }
+            }
+        }
+        if (checked) {
+            // 右上角亮黄勾选标记（offset [+12..+30, -30..-12]）
+            img.fill_rect_bgr({c.x + 12, c.y - 30, 18, 18}, 20, 215, 250);
+        }
+    };
+
+    // 10.1 纯网格识别与逆序优先：4 格有食物（其中 c0 已勾选），应跳过已勾格并按 c3 -> c2 -> c1 逆序返回 3 格，空槽零误检。
+    {
+        petit::Image pbag = make_world_bg();
+        draw_portable_grid_bg(pbag);
+        draw_food_icon_at(pbag, 0, 0, 150, 110, 210, /*checked=*/true);
+        draw_food_icon_at(pbag, 1, 0, 50, 130, 210, /*checked=*/false);
+        draw_food_icon_at(pbag, 2, 0, 70, 190, 240, /*checked=*/false);
+        draw_food_icon_at(pbag, 3, 0, 35, 65, 200, /*checked=*/false);
+
+        EXPECT_TRUE(petit::fishing_core::is_portable_food_cell_occupied(pbag.view(), mapper, 0, 0));
+        EXPECT_TRUE(petit::fishing_core::is_portable_food_cell_equipped(pbag.view(), mapper, 0, 0));
+        EXPECT_TRUE(petit::fishing_core::is_portable_food_cell_occupied(pbag.view(), mapper, 3, 0));
+        EXPECT_FALSE(petit::fishing_core::is_portable_food_cell_equipped(pbag.view(), mapper, 3, 0));
+        EXPECT_FALSE(petit::fishing_core::is_portable_food_cell_occupied(pbag.view(), mapper, 0, 1));
+        EXPECT_FALSE(petit::fishing_core::is_portable_food_cell_occupied(pbag.view(), mapper, 3, 5));
+
+        const auto picks = petit::fishing_core::select_portable_food_cells_to_equip(pbag.view(), mapper, 3);
+        EXPECT_EQ(static_cast<int>(picks.size()), 3);
+        EXPECT_EQ(picks[0], petit::fishing_core::portable_food_bag_cell_center(mapper, 3, 0));
+        EXPECT_EQ(picks[1], petit::fishing_core::portable_food_bag_cell_center(mapper, 2, 0));
+        EXPECT_EQ(picks[2], petit::fishing_core::portable_food_bag_cell_center(mapper, 1, 0));
+    }
+
+    // 10.2 端到端：空快捷槽触发 NoFoodConfigured -> 自动开背包 -> 进便携餐食包 -> 逆序装备 3 格 -> 关包 -> 自动进食恢复！
+    {
+        petit::FoodVision food;
+        food.set_empty_slot_template(empty720.value);
+        food.set_food_bag_tab_template(tab720.value);
+        food.set_food_bag_slot_template(slot720.value);
+        food.set_food_bag_remove_template(rem720.value);
+        food.set_food_portable_entry_template(port720.value);
+
+        enum class UiState { WorldEmpty, RegularBag, PortableBag, WorldRefilled, WorldAte };
+        UiState ui = UiState::WorldEmpty;
+        int equipped_cells = 0;
+
+        class ScriptedTouch final : public petit::ITouchBackend {
+        public:
+            FakeClock* clock = nullptr;
+            std::function<void(int, int)> on_click;
+            std::vector<petit::Point> clicks;
+            bool touch_down(int, int x, int y, int) override {
+                last_down_ = {x, y};
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override {
+                clicks.push_back(last_down_);
+                if (on_click) on_click(last_down_.x, last_down_.y);
+                return true;
+            }
+            bool click(int x, int y, int, int) override {
+                clicks.push_back({x, y});
+                if (on_click) on_click(x, y);
+                return true;
+            }
+            bool click_short(int x, int y, int, int contact, int pressure) override {
+                return click(x, y, contact, pressure);
+            }
+            bool click_key(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        private:
+            petit::Point last_down_{};
+        } touch_be;
+        FakeClock clock;
+        touch_be.clock = &clock;
+        touch_be.on_click = [&](int x, int y) {
+            if (ui == UiState::WorldEmpty && std::abs(x - 1224) <= 15 && std::abs(y - 52) <= 15) {
+                ui = UiState::RegularBag;
+            } else if (ui == UiState::RegularBag && std::abs(x - 68) <= 20 && std::abs(y - 646) <= 20) {
+                ui = UiState::PortableBag;
+            } else if (ui == UiState::PortableBag) {
+                if (std::abs(x - 1212) <= 20 && std::abs(y - 46) <= 20) {
+                    ui = (equipped_cells > 0) ? UiState::WorldRefilled : UiState::WorldEmpty;
+                } else if (x >= 850 && x <= 1160 && y >= 80 && y <= 150) {
+                    ++equipped_cells;
+                }
+            } else if (ui == UiState::WorldRefilled && std::abs(x - 1165) <= 25 && std::abs(y - 257) <= 25) {
+                ui = UiState::WorldAte;
+            }
+        };
+
+        auto make_hungry_empty_world = [&]() {
+            petit::Image img = make_world_bg();
+            // 绘制低饥饿橙色空心 "0" + 空叉勺槽模板
+            img.fill_rect_bgr({1090, 240, 24, 34}, 45, 110, 245);
+            img.fill_rect_bgr({1096, 246, 12, 22}, 80, 120, 70);
+            const petit::Rect sr = mapper.roi("food_slot");
+            blit_bgr(img, empty720.value, sr.x + (sr.w - empty720.value.width()) / 2,
+                     sr.y + (sr.h - empty720.value.height()) / 2);
+            return img;
+        };
+        auto make_hungry_refilled_world = [&]() {
+            petit::Image img = make_world_bg();
+            img.fill_rect_bgr({1090, 240, 24, 34}, 45, 110, 245);
+            img.fill_rect_bgr({1096, 246, 12, 22}, 80, 120, 70);
+            // 食物槽内替换为彩色水果圆盘（与 empty 模板完全不同）
+            const petit::Rect sr = mapper.roi("food_slot");
+            img.fill_rect_bgr(sr, 30, 80, 220);
+            return img;
+        };
+        auto make_regular_bag_frame = [&]() {
+            petit::Image img = make_world_bg();
+            blit_bgr(img, tab720.value, 1186, 166);
+            blit_bgr(img, port720.value, 36, 614);
+            return img;
+        };
+        auto make_portable_bag_frame = [&]() {
+            petit::Image img = make_world_bg();
+            draw_portable_grid_bg(img);
+            blit_bgr(img, tab720.value, 1186, 166);
+            blit_bgr(img, slot720.value, 215, 550);
+            if (equipped_cells > 0) {
+                blit_bgr(img, rem720.value, 176, 545);
+            }
+            draw_food_icon_at(img, 0, 0, 150, 110, 210, false);
+            draw_food_icon_at(img, 1, 0, 50, 130, 210, false);
+            draw_food_icon_at(img, 2, 0, 70, 190, 240, false);
+            draw_food_icon_at(img, 3, 0, 35, 65, 200, equipped_cells > 0);
+            return img;
+        };
+
+        class BagAwareHudProbe final : public petit::IHudProbe {
+        public:
+            petit::FoodVision* food_ = nullptr;
+            bool is_rod_equipped(const petit::ImageView& f, const petit::CoordMapper& m) override {
+                return !food_->detect_food_bag_open(f, m).is_any_bag_open();
+            }
+            bool is_idle_hud(const petit::ImageView& f, const petit::CoordMapper& m) override {
+                return !food_->detect_food_bag_open(f, m).is_any_bag_open();
+            }
+        } hud;
+        hud.food_ = &food;
+
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaOcr ocr(nullptr);
+        LambdaFrameSource frames([&]() {
+            switch (ui) {
+            case UiState::WorldEmpty: return make_hungry_empty_world();
+            case UiState::RegularBag: return make_regular_bag_frame();
+            case UiState::PortableBag: return make_portable_bag_frame();
+            case UiState::WorldRefilled: return make_hungry_refilled_world();
+            case UiState::WorldAte: return make_world_bg();
+            }
+            return make_world_bg();
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+        ctx.hud_probe = &hud;
+
+        int eat_attempts = 0;
+        bool pre_blocked = false;
+        petit::AutoEatConfig ecfg{};
+        ecfg.defer_when_slot_hidden = false;
+        const auto res = petit::fishing_core::run_safe_eat_with_rod_retry(
+            ctx, ecfg, /*force_attempt=*/true, eat_attempts, pre_blocked);
+        EXPECT_FALSE(pre_blocked);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
+        EXPECT_EQ(equipped_cells, 3);
+        EXPECT_EQ(food.bag_backoff().openings(), 0);
+    }
+
+    // 10.3 便携餐食包里完全无食物：零食物格点击、干净关闭回主世界并返回 false。
+    {
+        petit::FoodVision food;
+        food.set_food_bag_tab_template(tab720.value);
+        food.set_food_bag_slot_template(slot720.value);
+        food.set_food_portable_entry_template(port720.value);
+
+        FakeClock clock;
+        RecordingTouch touch_be;
+        touch_be.clock = &clock;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        LambdaFrameSource frames([&]() {
+            bool opened_bag = false;
+            bool entered_pbag = false;
+            bool closed = false;
+            for (const auto& pt : touch_be.clicks) {
+                if (std::abs(pt.x - 1224) <= 15 && std::abs(pt.y - 52) <= 15) opened_bag = true;
+                if (std::abs(pt.x - 68) <= 20 && std::abs(pt.y - 646) <= 20) entered_pbag = true;
+                if (entered_pbag && std::abs(pt.x - 1212) <= 20 && std::abs(pt.y - 46) <= 20) closed = true;
+            }
+            if (closed || !opened_bag) return make_world_bg();
+            petit::Image img = make_world_bg();
+            blit_bgr(img, tab720.value, 1186, 166);
+            if (!entered_pbag) {
+                blit_bgr(img, port720.value, 36, 614);
+            } else {
+                draw_portable_grid_bg(img);
+                blit_bgr(img, slot720.value, 215, 550);
+            }
+            return img;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        EXPECT_FALSE(petit::fishing_core::try_refill_portable_food_bag(ctx, nullptr, 3));
+        bool clicked_grid = false;
+        bool clicked_close = false;
+        for (const auto& pt : touch_be.clicks) {
+            if (pt.x >= 850 && pt.x <= 1160 && pt.y >= 80 && pt.y <= 550) clicked_grid = true;
+            if (std::abs(pt.x - 1212) <= 20 && std::abs(pt.y - 46) <= 20) clicked_close = true;
+        }
+        EXPECT_FALSE(clicked_grid);
+        EXPECT_TRUE(clicked_close);
     }
 }
 

@@ -217,7 +217,22 @@ struct WaitBiteResult {
     std::string error_msg;
 };
 
-// 安全补食并自动处理“未持竿导致主界面预检受阻”的单次重装竿补试（定点/巡逻/鱼塘共享）。
+// 便携餐食包 4x6 右侧食物网格布局与自动补食（1280x720 实测锚点，纯只读判定 + 硬安全护栏）：
+// 仅在 FoodVision::detect_food_bag_open() 确认 FoodBagKind::PortableFoodBag（游戏自动过滤为 100% 可食用食物）后操作。
+inline constexpr int kPortableFoodGridCols = 4;
+inline constexpr int kPortableFoodGridRows = 6;
+
+Point portable_food_bag_cell_center(const CoordMapper& mapper, int col, int row) noexcept;
+bool is_portable_food_cell_occupied(const ImageView& frame, const CoordMapper& mapper, int col, int row) noexcept;
+bool is_portable_food_cell_equipped(const ImageView& frame, const CoordMapper& mapper, int col, int row) noexcept;
+// 按逆序扫描 4x6 网格，优先装备基础水果/普通食物并保留高稀有度料理，返回最多 max_equip 个未装备食物格中心。
+std::vector<Point> select_portable_food_cells_to_equip(const ImageView& frame,
+                                                       const CoordMapper& mapper,
+                                                       int max_equip = 3);
+// 当快捷食物槽为空（EatOutcome::NoFoodConfigured）时自动打开背包 -> 便携餐食包 -> 装备最多 max_equip 种食物 -> 关闭回主世界。
+bool try_refill_portable_food_bag(TaskContext& ctx, VirtualJoystick* stick = nullptr, int max_equip = 3);
+
+// 安全补食并自动处理“未持竿导致主界面预检受阻”的单次重装竿补试与空槽自动便携餐食包补食（定点/巡逻/鱼塘共享）。
 AutoEatResult run_safe_eat_with_rod_retry(TaskContext& ctx, const AutoEatConfig& ecfg, bool force_attempt,
                                           int& io_eat_attempts, bool& out_pre_blocked,
                                           double pre_eat_timeout_s = 2.6, double pre_eat_settle_s = 0.12,
