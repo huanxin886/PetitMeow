@@ -544,12 +544,14 @@ PETIT_TEST(AutoCookQualityGuardAndRadiantHardRedline) {
         EXPECT_EQ(r.blocked_reason, std::string("gold_slot"));
     }
 
-    // Gold: Gold 放行，但炫彩/焕彩与未知品质绝对禁止消耗（硬红线）
+    // Gold: Gold 放行；多色相杂色槽位不再靠颜色变化误猜 radiant_slot，仍按 unknown_slot Fail-Closed 拦截；
+    // 真正的防焕彩硬红线由普适确认弹窗层权威守门（见 ShiftLeft_PurpleAndGoldMustCancelRadiantCreatureModalNeverConfirm）。
     EXPECT_TRUE(petit::MobileCookingVision::inspect_slots(f_gold.view(), mapper, petit::CookMaxQuality::Gold).allowed);
     {
         const auto r = petit::MobileCookingVision::inspect_slots(f_radiant.view(), mapper, petit::CookMaxQuality::Gold);
         EXPECT_FALSE(r.allowed);
-        EXPECT_EQ(r.blocked_reason, std::string("radiant_slot"));
+        EXPECT_EQ(r.blocked_reason, std::string("unknown_slot"));
+        EXPECT_TRUE(!r.slots.empty() && r.slots[0].rarity != petit::MobileCookSlotRarity::Radiant);
     }
     {
         const auto r = petit::MobileCookingVision::inspect_slots(f_unknown.view(), mapper, petit::CookMaxQuality::Gold);
@@ -689,17 +691,42 @@ PETIT_TEST(AutoCookPostMaximizeSpikeAndRadiantAbort) {
         EXPECT_EQ(res.stop_reason, std::string("purple_slot"));
     }
 
-    // 5b: Gold 上限下遇到炫彩/焕彩槽位 -> 零点击直接停机
+    // 5b: Gold 上限下，即使右侧食材槽为普通灰白底色（与真实游戏一致、无颜色变化），
+    // 点击「开始烹饪」后弹出焕彩生物确认弹窗 -> 必须立即点击「取消」并报 radiant_confirm_modal（零确认、零消耗）。
     {
         FakeClock clock;
         MockTouch touch_backend;
         petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::CoordMapper mapper(1280, 720);
+        bool modal_open = false;
+        int cancel_clicks = 0;
+        int confirm_clicks = 0;
+        touch_backend.on_click = [&](int x, int y) {
+            if (!modal_open && near_pt({x, y}, 1142, 653, 80)) {
+                modal_open = true;
+            } else if (modal_open && near_pt({x, y}, 511, 622, 40)) {
+                ++cancel_clicks;
+                modal_open = false;
+            } else if (modal_open && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+                modal_open = false;
+            }
+        };
         LambdaFrameSource frames([&]() {
+            if (modal_open) {
+                petit::Image modal = make_hq_modal_frame(assets, false);
+                blit_image(modal, assets.hq_cancel, 402, 598);
+                blit_image(modal, assets.hq_confirm, 659, 598);
+                return modal;
+            }
             return make_main_cook_frame(assets,
                                         petit::CookingDetector::kSlotSwatchNormalBgr,
                                         petit::CookingDetector::kSlotSwatchNormalBgr,
-                                        true, false, false, /*slot1_radiant=*/true);
+                                        false);
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (!modal_open) return {};
+            return {petit::OcrHit{"本次烹饪会使用焕彩生物，是否确认？", {460, 104, 350, 20}, 0.99}};
         });
 
         petit::TaskContext ctx{};
@@ -707,14 +734,20 @@ PETIT_TEST(AutoCookPostMaximizeSpikeAndRadiantAbort) {
         ctx.touch = &guard;
         ctx.clock = &clock;
         ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
 
         auto cfg = fast_cfg();
         cfg.max_quality = petit::CookMaxQuality::Gold;
+        cfg.auto_max_batch = false;
         const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
         EXPECT_TRUE(res.ok);
         EXPECT_EQ(res.rounds_completed, 0);
-        EXPECT_TRUE(touch_backend.clicks.empty());
-        EXPECT_EQ(res.stop_reason, std::string("radiant_slot"));
+        EXPECT_EQ(confirm_clicks, 0);
+        EXPECT_EQ(cancel_clicks, 1);
+        EXPECT_EQ(res.hq_confirms, 0);
+        EXPECT_EQ(res.hq_cancels, 1);
+        EXPECT_FALSE(modal_open);
+        EXPECT_EQ(res.stop_reason, std::string("radiant_confirm_modal"));
     }
 }
 
@@ -2348,7 +2381,7 @@ PETIT_TEST(P2_FuseSlotRarityFailClosedTruthTable) {
         return emb;
     };
 
-    // 1. Radiant 绝对硬拦截：像素 Radiant 即使神经判 Normal 0.99 仍必须返回 Radiant
+    // 1. 显式传入 Radiant 仍维持防御红线，即使神经判 Normal 0.99 也不得降级放行
     {
         bool vetoed = false;
         const auto n = make_neural(petit::BackpackItemRarity::Normal, {0.99f, 0.005f, 0.002f, 0.002f, 0.001f});
@@ -2357,25 +2390,24 @@ PETIT_TEST(P2_FuseSlotRarityFailClosedTruthTable) {
         EXPECT_TRUE(fused == petit::MobileCookSlotRarity::Radiant);
         EXPECT_FALSE(vetoed);
     }
-    // 2. Radiant 绝对硬拦截：神经 P(Radiant) >= 0.15（含边界 0.15）即使像素判 Normal 也必须返回 Radiant
+    // 2. 烹饪槽位中焕彩与普通共享品质底色，不再因神经模型 P(Radiant) 猜测误拦正常食材（由原生弹窗权威拦截）
     {
         bool vetoed = false;
         const auto n = make_neural(petit::BackpackItemRarity::Normal, {0.80f, 0.02f, 0.02f, 0.01f, 0.15f});
         const auto fused = petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
             petit::MobileCookSlotRarity::Normal, n, &vetoed);
-        EXPECT_TRUE(fused == petit::MobileCookSlotRarity::Radiant);
-        EXPECT_TRUE(vetoed);
+        EXPECT_TRUE(fused == petit::MobileCookSlotRarity::Normal);
+        EXPECT_FALSE(vetoed);
     }
-    // 3. Radiant 绝对硬拦截：神经标签直接为 Radiant
     {
         bool vetoed = false;
         const auto n = make_neural(petit::BackpackItemRarity::Radiant, {0.10f, 0.10f, 0.10f, 0.10f, 0.60f});
         const auto fused = petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
             petit::MobileCookSlotRarity::Blue, n, &vetoed);
-        EXPECT_TRUE(fused == petit::MobileCookSlotRarity::Radiant);
-        EXPECT_TRUE(vetoed);
+        EXPECT_TRUE(fused == petit::MobileCookSlotRarity::Blue);
+        EXPECT_FALSE(vetoed);
     }
-    // 4. 双方已知时仅取更严格档位（神经 >= 0.75 上调，绝不放宽像素拦截）
+    // 3. 双方已知四档时仅取更严格档位（神经 >= 0.75 上调，绝不放宽像素拦截）
     {
         bool vetoed = false;
         const auto n_purple = make_neural(petit::BackpackItemRarity::Purple, {0.05f, 0.10f, 0.78f, 0.05f, 0.02f});
@@ -2398,7 +2430,7 @@ PETIT_TEST(P2_FuseSlotRarityFailClosedTruthTable) {
         EXPECT_TRUE(stay == petit::MobileCookSlotRarity::Normal);
         EXPECT_FALSE(vetoed);
     }
-    // 5. 像素 Unknown 救援：仅在 P(r) >= 0.90 且 P(Radiant) < 0.05 时放行救援
+    // 4. 像素 Unknown 救援：仅在四档品质置信度 P >= 0.90 时放行救援
     {
         bool vetoed = false;
         const auto n_rescue = make_neural(petit::BackpackItemRarity::Blue, {0.03f, 0.91f, 0.02f, 0.01f, 0.03f});
@@ -2407,21 +2439,13 @@ PETIT_TEST(P2_FuseSlotRarityFailClosedTruthTable) {
         EXPECT_TRUE(rescued == petit::MobileCookSlotRarity::Blue);
         EXPECT_FALSE(vetoed);
     }
-    // 6. 像素 Unknown 保持拦截（fail-closed）：P=0.80 不足 0.90 或 P(Radiant)=0.08 >= 0.05
+    // 5. 像素 Unknown 保持拦截（fail-closed）：四档最高概率 0.80 不足 0.90
     {
         const auto n_p80 = make_neural(petit::BackpackItemRarity::Normal, {0.80f, 0.10f, 0.05f, 0.04f, 0.01f});
         EXPECT_TRUE(petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
                         petit::MobileCookSlotRarity::Unknown, n_p80) == petit::MobileCookSlotRarity::Unknown);
-
-        const auto n_rad08 = make_neural(petit::BackpackItemRarity::Normal, {0.90f, 0.01f, 0.005f, 0.005f, 0.08f});
-        EXPECT_TRUE(petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
-                        petit::MobileCookSlotRarity::Unknown, n_rad08) == petit::MobileCookSlotRarity::Unknown);
-
-        const auto n_rad05 = make_neural(petit::BackpackItemRarity::Normal, {0.92f, 0.01f, 0.01f, 0.01f, 0.05f});
-        EXPECT_TRUE(petit::MobileCookingVision::fuse_slot_rarity_fail_closed(
-                        petit::MobileCookSlotRarity::Unknown, n_rad05) == petit::MobileCookSlotRarity::Unknown);
     }
-    // 7. 非有限概率（NaN）fail-closed 保持像素原判
+    // 6. 非有限概率（NaN）fail-closed 保持像素原判
     {
         auto n_nan = make_neural(petit::BackpackItemRarity::Normal, {0.95f, 0.01f, 0.01f, 0.01f, 0.02f});
         n_nan.rarity_probs[0] = std::numeric_limits<float>::quiet_NaN();
@@ -2478,15 +2502,15 @@ PETIT_TEST(P2_InspectSlotsNeuralFusionAndCrabGuard) {
                   .blocked_reason,
               std::string("unknown_slot"));
 
-    // b) 像素 Normal 但神经 P(Radiant)=0.20 -> 立即触发 radiant_slot 且标记 neural_vetoed
+    // b) 像素 Normal 且神经仅给出低置信 P(Radiant)=0.20 -> 不再误触发 radiant_slot 拦停普通食材
     return_class = 1;
     return_probs = {0.74f, 0.02f, 0.02f, 0.02f, 0.20f};
     {
         const auto rep = petit::MobileCookingVision::inspect_slots(
             f_normal.view(), mapper, petit::CookMaxQuality::Gold, std::nullopt, &rec, false);
-        EXPECT_FALSE(rep.allowed);
-        EXPECT_EQ(rep.blocked_reason, std::string("radiant_slot"));
-        EXPECT_TRUE(!rep.slots.empty() && rep.slots[0].neural_vetoed);
+        EXPECT_TRUE(rep.allowed);
+        EXPECT_TRUE(rep.blocked_reason.empty());
+        EXPECT_TRUE(!rep.slots.empty() && !rep.slots[0].neural_vetoed);
     }
 
     // c) 像素 Unknown 但神经 Normal P=0.95 且 P(Radiant)=0.01 -> 救援为 Normal 并放行
@@ -2892,6 +2916,562 @@ PETIT_TEST(New01_New02_SingleRecipeCrabAllowanceAndActualDishesCompleted) {
     EXPECT_TRUE(fish_blocked.ok);
     EXPECT_EQ(fish_blocked.rounds_completed, 0);
     EXPECT_EQ(fish_blocked.stop_reason, std::string("crab_slot"));
+}
+
+// 在弹窗食材列表内绘制标定尺寸的亮黄圆角三角形 + 深褐感叹号警告角标（24x21 @720p）。
+void draw_confirm_modal_warning_badge(petit::Image& img, int cx, int cy) {
+    // 亮黄三角形（上窄下宽，H≈22, S≈205, V≈242）
+    for (int dy = -10; dy <= 10; ++dy) {
+        const int half_w = 2 + ((dy + 10) * 10) / 20;
+        const int y = cy + dy;
+        if (y < 0 || y >= img.height()) continue;
+        for (int dx = -half_w; dx <= half_w; ++dx) {
+            const int x = cx + dx;
+            if (x < 0 || x >= img.width()) continue;
+            auto* p = img.ptr(x, y);
+            p[0] = 48;
+            p[1] = 202;
+            p[2] = 242;
+        }
+    }
+    // 内部深褐叹号轮廓（使 bbox 深色像素占比约 14%，对齐虚拟屏实测 12.9%）
+    img.fill_rect_bgr({cx - 3, cy - 5, 7, 10}, 42, 46, 54);
+    img.fill_rect_bgr({cx - 1, cy - 3, 3, 6}, 62, 208, 244);
+}
+
+// ---- Shift-Left 门禁 1：Purple/Gold 档弹出「焕彩生物确认弹窗」必须 100% 取消，绝不误点「开始烹饪」 ----
+PETIT_TEST(ShiftLeft_PurpleAndGoldMustCancelRadiantCreatureModalNeverConfirm) {
+    const auto assets = load_assets(false);
+
+    auto run_radiant_modal_case = [&](petit::CookMaxQuality cap,
+                                      std::optional<std::string> ocr_title,
+                                      bool draw_badge) {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool modal_open = false;
+        int cancel_clicks = 0;
+        int confirm_clicks = 0;
+
+        touch_backend.on_click = [&](int x, int y) {
+            if (!modal_open && near_pt({x, y}, 1142, 653, 80)) {
+                modal_open = true;
+            } else if (modal_open && near_pt({x, y}, 511, 622, 40)) {
+                ++cancel_clicks;
+                modal_open = false;
+            } else if (modal_open && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+                modal_open = false;
+            }
+        };
+        LambdaFrameSource frames([&]() {
+            if (modal_open) {
+                // 还原真实焕彩弹窗：与高品质弹窗完全同构（含 1.000 匹配的 cancel/confirm 按钮）
+                petit::Image modal = make_hq_modal_frame(assets, false);
+                blit_image(modal, assets.hq_cancel, 402, 598);
+                blit_image(modal, assets.hq_confirm, 659, 598);
+                if (draw_badge) {
+                    draw_confirm_modal_warning_badge(modal, 444, 237);
+                }
+                return modal;
+            }
+            // 还原真实烹饪槽位：普通灰白底色（无任何颜色变化）
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        false);
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (!modal_open || !ocr_title.has_value()) return {};
+            return {petit::OcrHit{*ocr_title, {460, 104, 350, 20}, 0.99}};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = ocr_title.has_value() ? &ocr : nullptr;
+
+        auto cfg = fast_cfg();
+        cfg.max_quality = cap;
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        cfg.has_explicit_max_rounds = true;
+
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(confirm_clicks, 0);
+        EXPECT_EQ(cancel_clicks, 1);
+        EXPECT_EQ(res.hq_confirms, 0);
+        EXPECT_EQ(res.hq_cancels, 1);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_FALSE(modal_open);
+        EXPECT_EQ(res.stop_reason, std::string("radiant_confirm_modal"));
+    };
+
+    // 1a. 简体中文（Purple/Gold 双档）
+    run_radiant_modal_case(petit::CookMaxQuality::Purple, "本次烹饪会使用焕彩生物，是否确认？", true);
+    run_radiant_modal_case(petit::CookMaxQuality::Gold, "本次烹饪会使用焕彩生物，是否确认？", false);
+    // 1b. 繁体中文、英文客户端与 OCR 形近字容错（「换彩生物」）
+    run_radiant_modal_case(petit::CookMaxQuality::Gold, "本次烹飪會使用煥彩生物，是否確認？", true);
+    run_radiant_modal_case(petit::CookMaxQuality::Gold, "This cooking will use Radiant Creatures. Confirm?", true);
+    run_radiant_modal_case(petit::CookMaxQuality::Purple, "本次烹饪会使用换彩生物是否确认", false);
+    // 1c. 无 OCR 降级场景：凭弹窗黄三角叹号角标 + 非纯高品质模板直接拦截取消
+    run_radiant_modal_case(petit::CookMaxQuality::Gold, std::nullopt, true);
+
+    // 1d. 连环弹窗：Purple 档先弹高品质弹窗允许点确认，点确认后紧接弹出焕彩生物弹窗 -> 第 2 个必须立刻点取消！
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        enum class ChainState { Main, HqModal, RadiantModal };
+        ChainState st = ChainState::Main;
+        int confirm_clicks = 0;
+        int cancel_clicks = 0;
+
+        touch_backend.on_click = [&](int x, int y) {
+            if (st == ChainState::Main && near_pt({x, y}, 1142, 653, 80)) {
+                st = ChainState::HqModal;
+            } else if (st == ChainState::HqModal && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+                st = ChainState::RadiantModal;
+            } else if (st == ChainState::RadiantModal && near_pt({x, y}, 511, 622, 40)) {
+                ++cancel_clicks;
+                st = ChainState::Main;
+            } else if (st == ChainState::RadiantModal && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+            }
+        };
+        LambdaFrameSource frames([&]() {
+            if (st == ChainState::HqModal) return make_hq_modal_frame(assets, true);
+            if (st == ChainState::RadiantModal) {
+                petit::Image modal = make_hq_modal_frame(assets, false);
+                blit_image(modal, assets.hq_cancel, 402, 598);
+                blit_image(modal, assets.hq_confirm, 659, 598);
+                draw_confirm_modal_warning_badge(modal, 444, 237);
+                return modal;
+            }
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchPurpleBgr,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        false);
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (st == ChainState::HqModal) {
+                return {petit::OcrHit{"本次烹饪会使用高品质的食材，是否确认？", {432, 98, 408, 33}, 0.99}};
+            }
+            if (st == ChainState::RadiantModal) {
+                return {petit::OcrHit{"本次烹饪会使用焕彩生物，是否确认？", {460, 104, 350, 20}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Purple;
+        cfg.auto_max_batch = false;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(confirm_clicks, 1);
+        EXPECT_EQ(cancel_clicks, 1);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_EQ(res.stop_reason, std::string("radiant_confirm_modal"));
+    }
+}
+
+// ---- Shift-Left 门禁 2：Purple/Gold 档遇未知/空标题确认弹窗必须 Fail-Closed 取消，淡入恢复则放行 ----
+PETIT_TEST(ShiftLeft_UnknownConfirmModalInHighQualityModeMustFailClosed) {
+    const auto assets = load_assets(false);
+
+    // 2a. 陌生标题或持续空 OCR -> 补读 2 拍后 Fail-Closed 自动点取消，绝不盲点确认
+    for (const std::string& title : {std::string(""), std::string("本次烹饪会使用限定道具，是否确认？")}) {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool modal_open = false;
+        int cancel_clicks = 0;
+        int confirm_clicks = 0;
+
+        touch_backend.on_click = [&](int x, int y) {
+            if (!modal_open && near_pt({x, y}, 1142, 653, 80)) {
+                modal_open = true;
+            } else if (modal_open && near_pt({x, y}, 511, 622, 40)) {
+                ++cancel_clicks;
+                modal_open = false;
+            } else if (modal_open && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+                modal_open = false;
+            }
+        };
+        LambdaFrameSource frames([&]() {
+            if (modal_open) {
+                petit::Image modal = make_hq_modal_frame(assets, false);
+                blit_image(modal, assets.hq_cancel, 402, 598);
+                blit_image(modal, assets.hq_confirm, 659, 598);
+                return modal;
+            }
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchGoldBgr,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        false);
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (!modal_open || title.empty()) return {};
+            return {petit::OcrHit{title, {460, 104, 350, 20}, 0.99}};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Gold;
+        cfg.auto_max_batch = false;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(confirm_clicks, 0);
+        EXPECT_EQ(cancel_clicks, 1);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_EQ(res.stop_reason, std::string("hq_warning_modal"));
+    }
+
+    // 2b. 淡入首帧空 OCR -> 重试第 2 帧读出「高品质的食材」后在 Purple 档正常点确认完成烹饪
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        enum class State { Main, Modal, Skip, Reward };
+        State st = State::Main;
+        int modal_ocr_calls = 0;
+        int confirm_clicks = 0;
+        int cancel_clicks = 0;
+
+        touch_backend.on_click = [&](int x, int y) {
+            if (st == State::Main && near_pt({x, y}, 1142, 653, 80)) {
+                st = State::Modal;
+            } else if (st == State::Modal && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+                st = State::Skip;
+            } else if (st == State::Modal && near_pt({x, y}, 511, 622, 40)) {
+                ++cancel_clicks;
+                st = State::Main;
+            } else if (st == State::Skip && near_pt({x, y}, 1233, 46, 50)) {
+                st = State::Reward;
+            } else if (st == State::Reward && near_pt({x, y}, 590, 660, 50)) {
+                st = State::Main;
+            }
+        };
+        LambdaFrameSource frames([&]() {
+            switch (st) {
+            case State::Main:
+                return make_main_cook_frame(assets,
+                                            petit::CookingDetector::kSlotSwatchPurpleBgr,
+                                            petit::CookingDetector::kSlotSwatchNormalBgr,
+                                            false);
+            case State::Modal: return make_hq_modal_frame(assets, true);
+            case State::Skip: return make_skip_frame(assets);
+            case State::Reward: return make_reward_frame(assets);
+            }
+            return make_stage2_frame(false);
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (st != State::Modal) return {};
+            if (++modal_ocr_calls == 1) return {};
+            return {petit::OcrHit{"本次烹饪会使用高品质的食材，是否确认？", {432, 98, 408, 33}, 0.99}};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Purple;
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        cfg.has_explicit_max_rounds = true;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(confirm_clicks, 1);
+        EXPECT_EQ(cancel_clicks, 0);
+        EXPECT_EQ(res.rounds_completed, 1);
+    }
+}
+
+// ---- Shift-Left 门禁 3：标题分类纯函数、黄三角角标精检与槽位去颜色变化验证 ----
+PETIT_TEST(ShiftLeft_ConfirmModalTitleClassifierBadgeAndSlotNoColorRadiant) {
+    // 3a. 标题文本分类：焕彩/生物永远一票否决（含与「高品质」并存时）
+    EXPECT_TRUE(petit::MobileCookingVision::classify_cook_confirm_title_text("本次烹饪会使用焕彩生物，是否确认？") ==
+                petit::CookConfirmModalKind::RadiantCreature);
+    EXPECT_TRUE(petit::MobileCookingVision::classify_cook_confirm_title_text("本次烹飪會使用煥彩生物，是否確認？") ==
+                petit::CookConfirmModalKind::RadiantCreature);
+    EXPECT_TRUE(petit::MobileCookingVision::classify_cook_confirm_title_text("本次烹饪会使用高品质焕彩生物，是否确认？") ==
+                petit::CookConfirmModalKind::RadiantCreature);
+    EXPECT_TRUE(petit::MobileCookingVision::classify_cook_confirm_title_text("Cook with high-quality radiant creature?") ==
+                petit::CookConfirmModalKind::RadiantCreature);
+    EXPECT_TRUE(petit::MobileCookingVision::classify_cook_confirm_title_text("本次烹饪会使用换彩生物，是否确认？") ==
+                petit::CookConfirmModalKind::RadiantCreature);
+    EXPECT_TRUE(petit::MobileCookingVision::classify_cook_confirm_title_text("本次烹饪会使用换彩，是否确认？") ==
+                petit::CookConfirmModalKind::RadiantCreature);
+    EXPECT_TRUE(petit::MobileCookingVision::classify_cook_confirm_title_text("本次烹饪会使用高品质的食材，是否确认？") ==
+                petit::CookConfirmModalKind::HighQualityOnly);
+    EXPECT_TRUE(petit::MobileCookingVision::classify_cook_confirm_title_text("Cook with high-quality ingredients for this dish?") ==
+                petit::CookConfirmModalKind::HighQualityOnly);
+    EXPECT_TRUE(petit::MobileCookingVision::classify_cook_confirm_title_text("") ==
+                petit::CookConfirmModalKind::Unknown);
+    EXPECT_TRUE(petit::MobileCookingVision::classify_cook_confirm_title_text("是否确认开始烹饪？") ==
+                petit::CookConfirmModalKind::Unknown);
+
+    // 3b. 黄三角警告角标：检出真实 24x21 三角叹号，排斥纯黄矩形与奇数高度(13..19px)带深色外框/槽底的对称黄圆/黄方
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image modal(1280, 720, petit::PixelFormat::BGR24, 0);
+    modal.fill_bgr(212, 234, 236);
+    draw_confirm_modal_warning_badge(modal, 444, 237);
+    // 纯黄偶数矩形
+    modal.fill_rect_bgr({580, 290, 26, 24}, 48, 202, 242);
+    // 奇数高度(15x15)带深色外描边的对称纯黄正方形
+    modal.fill_rect_bgr({635, 285, 19, 19}, 36, 40, 46);
+    modal.fill_rect_bgr({637, 287, 15, 15}, 48, 202, 242);
+    // 奇数高度(13/15/17/19)带深色圆形槽底/外框的对称黄圆（模拟蛋黄/柠檬片，盲审 A 回归门禁）
+    const std::array<int, 4> odd_radii{6, 7, 8, 9};
+    for (std::size_t idx = 0; idx < odd_radii.size(); ++idx) {
+        const int r = odd_radii[idx];
+        const int cx = 700 + static_cast<int>(idx) * 44;
+        const int cy = 295;
+        modal.fill_rect_bgr({cx - r - 2, cy - r - 2, 2 * r + 5, 2 * r + 5}, 34, 38, 44);
+        for (int dy = -r; dy <= r; ++dy) {
+            for (int dx = -r; dx <= r; ++dx) {
+                if (dx * dx + dy * dy <= r * r) {
+                    modal.set_bgr(cx + dx, cy + dy, 48, 202, 242);
+                }
+            }
+        }
+    }
+    const auto badges = petit::MobileCookingVision::detect_confirm_modal_warning_badges(modal.view(), mapper);
+    EXPECT_EQ(badges.size(), std::size_t{1});
+    EXPECT_TRUE(near_pt(badges[0], 444, 237, 4));
+
+    // 3c. 多色相槽位背景像素绝不再靠颜色变化误判为 Radiant
+    std::vector<std::array<double, 3>> multi_hue;
+    for (int i = 0; i < 30; ++i) multi_hue.push_back({185.0, 128.0, 195.0}); // 紫
+    for (int i = 0; i < 30; ++i) multi_hue.push_back({72.0, 178.0, 232.0});  // 金
+    for (int i = 0; i < 30; ++i) multi_hue.push_back({200.0, 180.0, 90.0});  // 蓝
+    const auto slot = petit::MobileCookingVision::classify_slot_bg_pixels(multi_hue);
+    EXPECT_TRUE(slot.rarity != petit::MobileCookSlotRarity::Radiant);
+    EXPECT_EQ(slot.distinct_hue_buckets, 0);
+
+    // 3d. allow_structural_fallback == false 且按钮模板匹配分偏低时，结构 + 标题 OCR 兜底仍必须检出焕彩弹窗
+    const auto assets = load_assets(false);
+    {
+        const petit::Image no_btn_modal = make_hq_modal_frame(assets, false);
+        LambdaOcrProvider ocr_radiant([](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {petit::OcrHit{"本次烹饪会使用焕彩生物，是否确认？", {460, 104, 350, 20}, 0.99}};
+        });
+        const auto hit = assets.vision.detect_high_quality_warning(
+            no_btn_modal.view(), mapper, false, &ocr_radiant);
+        EXPECT_TRUE(hit.has_value());
+        EXPECT_TRUE(hit->kind == petit::CookConfirmModalKind::RadiantCreature);
+    }
+
+    // 3e. 无 OCR 降级分支：即便标题模板高匹配(title_cc >= 0.85)，只要检出黄三角警告角标也必须 Fail-Closed 返回 Unknown
+    {
+        petit::Image hq_plus_badge = make_hq_modal_frame(assets, true);
+        draw_confirm_modal_warning_badge(hq_plus_badge, 444, 237);
+        const auto hit = assets.vision.detect_high_quality_warning(
+            hq_plus_badge.view(), mapper, true, nullptr);
+        EXPECT_TRUE(hit.has_value());
+        EXPECT_TRUE(hit->has_warning_badge);
+        EXPECT_TRUE(hit->title_score >= petit::MobileCookingVision::kHqPureTitleCcThreshold);
+        EXPECT_TRUE(hit->kind == petit::CookConfirmModalKind::Unknown);
+    }
+}
+
+// ---- Shift-Left 门禁 4：Preflight / AssistOnly 的 allow_structural_fallback=false 焕彩取消与 HQ->Unknown 连环弹窗 ----
+PETIT_TEST(ShiftLeft_PreflightAssistAndChainedUnknownModalSafety) {
+    const auto assets = load_assets(false);
+
+    // 4a. 辅助模式 (assist_only=true, allow_structural_fallback=false) 遇焕彩确认弹窗必须立即取消
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool modal_open = true;
+        int cancel_clicks = 0;
+        int confirm_clicks = 0;
+        touch_backend.on_click = [&](int x, int y) {
+            if (modal_open && near_pt({x, y}, 511, 622, 40)) {
+                ++cancel_clicks;
+                modal_open = false;
+            } else if (modal_open && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+                modal_open = false;
+            }
+        };
+        LambdaFrameSource frames([&]() {
+            if (modal_open) {
+                petit::Image modal = make_hq_modal_frame(assets, false);
+                blit_image(modal, assets.hq_cancel, 402, 598);
+                blit_image(modal, assets.hq_confirm, 659, 598);
+                draw_confirm_modal_warning_badge(modal, 444, 237);
+                return modal;
+            }
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        false);
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (!modal_open) return {};
+            return {petit::OcrHit{"本次烹饪会使用焕彩生物，是否确认？", {460, 104, 350, 20}, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        auto cfg = fast_cfg();
+        cfg.mode = petit::CookMode::AssistOnly;
+        cfg.max_quality = petit::CookMaxQuality::Gold;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(confirm_clicks, 0);
+        EXPECT_EQ(cancel_clicks, 1);
+        EXPECT_EQ(res.stop_reason, std::string("radiant_confirm_modal"));
+    }
+
+    // 4b. 正常全自动入口前若已有焕彩确认弹窗（run_cook_preflight / 主循环顶 allow_structural_fallback=false）必须立即取消
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool modal_open = true;
+        int cancel_clicks = 0;
+        int confirm_clicks = 0;
+        touch_backend.on_click = [&](int x, int y) {
+            if (modal_open && near_pt({x, y}, 511, 622, 40)) {
+                ++cancel_clicks;
+                modal_open = false;
+            } else if (modal_open && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+                modal_open = false;
+            }
+        };
+        LambdaFrameSource frames([&]() {
+            if (modal_open) {
+                petit::Image modal = make_hq_modal_frame(assets, false);
+                blit_image(modal, assets.hq_cancel, 402, 598);
+                blit_image(modal, assets.hq_confirm, 659, 598);
+                return modal;
+            }
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        false);
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (!modal_open) return {};
+            return {petit::OcrHit{"本次烹饪会使用焕彩生物，是否确认？", {460, 104, 350, 20}, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Purple;
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        cfg.has_explicit_max_rounds = true;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(confirm_clicks, 0);
+        EXPECT_EQ(cancel_clicks, 1);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_EQ(res.stop_reason, std::string("radiant_confirm_modal"));
+    }
+
+    // 4c. 连环弹窗：HQ(确认) -> Unknown 连续 3 帧 -> 必须重置计数器并在重试耗尽后 Fail-Closed 取消，绝不二次误确认
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        int modal_stage = 0; // 0=主菜单, 1=纯HQ弹窗, 2=未知连环弹窗
+        int cancel_clicks = 0;
+        int confirm_clicks = 0;
+        touch_backend.on_click = [&](int x, int y) {
+            if (modal_stage == 0 && near_pt({x, y}, 1142, 653, 80)) {
+                modal_stage = 1;
+            } else if (modal_stage == 1 && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+                modal_stage = 2;
+            } else if (modal_stage == 2 && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+                modal_stage = 0;
+            } else if (modal_stage > 0 && near_pt({x, y}, 511, 622, 40)) {
+                ++cancel_clicks;
+                modal_stage = 0;
+            }
+        };
+        LambdaFrameSource frames([&]() {
+            if (modal_stage == 1) {
+                return make_hq_modal_frame(assets, true);
+            }
+            if (modal_stage == 2) {
+                petit::Image modal = make_hq_modal_frame(assets, false);
+                blit_image(modal, assets.hq_cancel, 402, 598);
+                blit_image(modal, assets.hq_confirm, 659, 598);
+                return modal;
+            }
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchPurpleBgr,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        false);
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (modal_stage == 1) {
+                return {petit::OcrHit{"本次烹饪会使用高品质的食材，是否确认？", {460, 104, 350, 20}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Purple;
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        cfg.has_explicit_max_rounds = true;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(confirm_clicks, 1);
+        EXPECT_EQ(cancel_clicks, 1);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_EQ(res.stop_reason, std::string("hq_warning_modal"));
+    }
 }
 
 } // namespace

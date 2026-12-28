@@ -285,9 +285,11 @@ PETIT_TEST(RecipeScanCompletenessAndIngredientBudget) {
     EXPECT_EQ(batches[2], 2);
     EXPECT_TRUE(petit::classify_cook_stop_reason("portions_reached") == petit::CookPlanOutcome::Done);
     EXPECT_TRUE(petit::classify_cook_stop_reason("hq_warning_modal") == petit::CookPlanOutcome::Skipped);
+    EXPECT_TRUE(petit::classify_cook_stop_reason("radiant_confirm_modal") == petit::CookPlanOutcome::Skipped);
     EXPECT_TRUE(petit::classify_cook_stop_reason("cook_start_unknown") == petit::CookPlanOutcome::Unknown);
     EXPECT_TRUE(petit::classify_cook_stop_reason("round_timeout") == petit::CookPlanOutcome::Failed);
     EXPECT_TRUE(petit::is_quality_cap_stop("gold_slot"));
+    EXPECT_TRUE(petit::is_quality_cap_stop("radiant_confirm_modal"));
 
     // 解析带 reserves（新旧双格式）与 unlock_first 的计划 JSON
     const std::string plan_json = R"({
@@ -1609,6 +1611,237 @@ PETIT_TEST(New02_New03_New05_BatchUnitsReserveSafeNoGridScanAndTriStateCrabGuard
         EXPECT_TRUE(inherit_off.ok);
         EXPECT_EQ(inherit_off.rounds_completed, 1);
         EXPECT_EQ(inherit_off.dishes_completed, 1);
+    }
+}
+
+PETIT_TEST(ShiftLeft_PlanRunnerSkipsRadiantConfirmModalAndContinuesNextRecipe) {
+    petit::ResourceResolver resolver(locate_resource_dir(), {});
+    petit::MobileCookingVision real_vision{};
+    EXPECT_TRUE(real_vision.load_from_resolver(resolver).ok());
+
+    const auto start_path = resolver.resolve_image("exploration/cook_start_btn.png");
+    const auto cancel_path = resolver.resolve_image("exploration/cook_hq_cancel.png");
+    const auto confirm_path = resolver.resolve_image("exploration/cook_hq_confirm.png");
+    EXPECT_TRUE(start_path.has_value() && cancel_path.has_value() && confirm_path.has_value());
+    const auto start_img = petit::load_png_file(*start_path);
+    const auto cancel_img = petit::load_png_file(*cancel_path);
+    const auto confirm_img = petit::load_png_file(*confirm_path);
+    EXPECT_TRUE(start_img.ok() && cancel_img.ok() && confirm_img.ok());
+
+    petit::Image menu_frame(1280, 720, petit::PixelFormat::BGR24, 28);
+    blit_bgr_image(menu_frame, start_img.value, 1052, 632);
+    draw_white_cook_slot(menu_frame, 1194.5, 316.5);
+    draw_white_cook_slot(menu_frame, 1194.5, 423.5);
+
+    petit::Image radiant_modal(1280, 720, petit::PixelFormat::BGR24, 28);
+    radiant_modal.fill_rect_bgr({160, 60, 960, 87}, 61, 65, 67);
+    radiant_modal.fill_rect_bgr({160, 147, 960, 518}, 212, 234, 236);
+    radiant_modal.fill_rect_bgr({390, 593, 243, 59}, 42, 46, 53);
+    radiant_modal.fill_rect_bgr({647, 593, 243, 59}, 42, 46, 53);
+    blit_bgr_image(radiant_modal, cancel_img.value, 402, 598);
+    blit_bgr_image(radiant_modal, confirm_img.value, 659, 598);
+
+    const petit::Image cooking_frame(1280, 720, petit::PixelFormat::BGR24, 18);
+
+    auto run_scenario = [&](const std::vector<petit::CookingPlanEntry>& entries,
+                            std::function<bool(const std::string&, int)> should_pop_radiant,
+                            int& cancel_clicks_out,
+                            int& confirm_clicks_out) {
+        PlanFakeClock clock;
+        petit::CoordMapper mapper(1280, 720);
+        std::string selected_recipe;
+        std::map<std::string, int> start_clicks_by_recipe;
+        bool modal_open = false;
+        int cooking_frames_left = 0;
+        cancel_clicks_out = 0;
+        confirm_clicks_out = 0;
+
+        struct RadiantPlanScreen final : petit::IFrameSource {
+            const petit::Image* menu = nullptr;
+            const petit::Image* modal = nullptr;
+            const petit::Image* cooking = nullptr;
+            bool* modal_open = nullptr;
+            int* cooking_left = nullptr;
+            petit::Result<petit::Image> capture() override {
+                if (*modal_open) {
+                    return petit::Result<petit::Image>::success(modal->clone());
+                }
+                if (*cooking_left > 0) {
+                    --(*cooking_left);
+                    return petit::Result<petit::Image>::success(cooking->clone());
+                }
+                return petit::Result<petit::Image>::success(menu->clone());
+            }
+        } screen;
+        screen.menu = &menu_frame;
+        screen.modal = &radiant_modal;
+        screen.cooking = &cooking_frame;
+        screen.modal_open = &modal_open;
+        screen.cooking_left = &cooking_frames_left;
+
+        struct RadiantPlanTouch final : petit::ITouchBackend {
+            const std::vector<petit::CookingPlanEntry>* entries = nullptr;
+            std::string* selected = nullptr;
+            std::map<std::string, int>* starts = nullptr;
+            bool* modal_open = nullptr;
+            int* cooking_left = nullptr;
+            int* cancel_clicks = nullptr;
+            int* confirm_clicks = nullptr;
+            std::function<bool(const std::string&, int)> pop_pred;
+
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (*modal_open) {
+                    if (std::abs(x - 511) <= 50 && std::abs(y - 622) <= 40) {
+                        ++(*cancel_clicks);
+                        *modal_open = false;
+                    } else if (std::abs(x - 768) <= 50 && std::abs(y - 622) <= 40) {
+                        ++(*confirm_clicks);
+                        *modal_open = false;
+                    }
+                    return true;
+                }
+                if (x >= 1052 && x <= 1232 && y >= 632 && y <= 674) {
+                    const int idx = ++((*starts)[*selected]);
+                    if (pop_pred(*selected, idx)) {
+                        *modal_open = true;
+                    } else {
+                        *cooking_left = 2;
+                    }
+                    return true;
+                }
+                for (std::size_t i = 0; i < entries->size(); ++i) {
+                    const int ry = 180 + static_cast<int>(i) * 60;
+                    if (x >= 80 && x <= 300 && y >= ry && y <= ry + 40) {
+                        *selected = (*entries)[i].recipe_name;
+                        return true;
+                    }
+                }
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        } touch_backend;
+        touch_backend.entries = &entries;
+        touch_backend.selected = &selected_recipe;
+        touch_backend.starts = &start_clicks_by_recipe;
+        touch_backend.modal_open = &modal_open;
+        touch_backend.cooking_left = &cooking_frames_left;
+        touch_backend.cancel_clicks = &cancel_clicks_out;
+        touch_backend.confirm_clicks = &confirm_clicks_out;
+        touch_backend.pop_pred = std::move(should_pop_radiant);
+        petit::TouchGuard touch_guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        struct RadiantPlanOcr final : petit::IOcrProvider {
+            const std::vector<petit::CookingPlanEntry>* entries = nullptr;
+            bool* modal_open = nullptr;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (*modal_open) {
+                    return {{"本次烹饪会使用焕彩生物，是否确认？", petit::Rect{460, 104, 350, 20}, 0.99}};
+                }
+                if (roi.x > 600) {
+                    return {};
+                }
+                std::vector<petit::OcrHit> out;
+                for (std::size_t i = 0; i < entries->size(); ++i) {
+                    const int ry = 180 + static_cast<int>(i) * 60;
+                    out.push_back({(*entries)[i].recipe_name, petit::Rect{100, ry, 140, 30}, 0.98});
+                }
+                return out;
+            }
+        } ocr;
+        ocr.entries = &entries;
+        ocr.modal_open = &modal_open;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &screen;
+        ctx.touch = &touch_guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        ctx.resolver = &resolver;
+
+        petit::AutoCookTaskConfig cfg{};
+        cfg.max_quality = petit::CookMaxQuality::Purple;
+        cfg.auto_max_batch = false;
+        cfg.settle_s = 0.0;
+        cfg.double_check_s = 0.0;
+        cfg.poll_s = 0.01;
+        cfg.stage2_poll_s = 0.01;
+        cfg.start_wait_s = 0.5;
+        cfg.post_click_timeout_s = 2.0;
+        cfg.round_clear_timeout_s = 5.0;
+
+        petit::CookingPlanSpec spec{};
+        spec.fallback_to_selected = false;
+        spec.entries = entries;
+        return petit::run_cooking_plan(ctx, spec, cfg, &real_vision);
+    };
+
+    // 场景 A：第 1 道菜 0 产出触发 radiant_confirm_modal -> 跳过并完成第 2 道菜
+    {
+        int cancels = 0, confirms = 0;
+        const std::vector<petit::CookingPlanEntry> entries{
+            {"radiant_soup", "焕彩鱼汤", "pot", "simple", 2, false, true, false, {{"鱼", 2}}, {}, {}},
+            {"tomato_egg", "番茄炒蛋", "pot", "simple", 2, false, true, false, {{"番茄", 2}}, {}, {}},
+        };
+        const auto res = run_scenario(
+            entries,
+            [](const std::string& name, int) { return name == "焕彩鱼汤"; },
+            cancels, confirms);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(confirms, 0);
+        EXPECT_EQ(cancels, 1);
+        EXPECT_EQ(res.stop_reason, std::string("plan_completed"));
+        EXPECT_EQ(res.recipes_attempted, 2);
+        EXPECT_EQ(res.dishes_completed, 2);
+        EXPECT_TRUE(res.cooked_counts.find("radiant_soup") == res.cooked_counts.end());
+        EXPECT_EQ(res.cooked_counts.at("tomato_egg"), 2);
+    }
+
+    // 场景 B：第 1 道菜先安全完成 1 轮，第 2 轮触发 radiant_confirm_modal -> 保留第 1 轮统计并续做第 2 道菜
+    {
+        int cancels = 0, confirms = 0;
+        const std::vector<petit::CookingPlanEntry> entries{
+            {"radiant_soup", "焕彩鱼汤", "pot", "simple", 2, false, true, false, {{"鱼", 2}}, {}, {}},
+            {"tomato_egg", "番茄炒蛋", "pot", "simple", 1, false, true, false, {{"番茄", 2}}, {}, {}},
+        };
+        const auto res = run_scenario(
+            entries,
+            [](const std::string& name, int start_idx) { return name == "焕彩鱼汤" && start_idx >= 2; },
+            cancels, confirms);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(confirms, 0);
+        EXPECT_EQ(cancels, 1);
+        EXPECT_EQ(res.stop_reason, std::string("plan_completed"));
+        EXPECT_EQ(res.recipes_attempted, 2);
+        EXPECT_EQ(res.dishes_completed, 2);
+        EXPECT_EQ(res.cooked_counts.at("radiant_soup"), 1);
+        EXPECT_EQ(res.cooked_counts.at("tomato_egg"), 1);
+        EXPECT_EQ(res.consumed_ingredients.at("鱼"), 2);
+        EXPECT_EQ(res.consumed_ingredients.at("番茄"), 2);
+    }
+
+    // 场景 C：连续 3 道菜触发 radiant_confirm_modal -> 命中品质/焕彩上限保护正常结束 (ok == true)
+    {
+        int cancels = 0, confirms = 0;
+        const std::vector<petit::CookingPlanEntry> entries{
+            {"rad_1", "焕彩鱼汤一", "pot", "simple", 1, false, true, false, {{"鱼", 1}}, {}, {}},
+            {"rad_2", "焕彩鱼汤二", "pot", "simple", 1, false, true, false, {{"鱼", 1}}, {}, {}},
+            {"rad_3", "焕彩鱼汤三", "pot", "simple", 1, false, true, false, {{"鱼", 1}}, {}, {}},
+            {"tomato_egg", "番茄炒蛋", "pot", "simple", 1, false, true, false, {{"番茄", 2}}, {}, {}},
+        };
+        const auto res = run_scenario(
+            entries,
+            [](const std::string& name, int) { return name != "番茄炒蛋"; },
+            cancels, confirms);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(confirms, 0);
+        EXPECT_EQ(cancels, 3);
+        EXPECT_EQ(res.recipes_attempted, 3);
+        EXPECT_EQ(res.dishes_completed, 0);
+        EXPECT_EQ(res.stop_reason, std::string("radiant_confirm_modal"));
     }
 }
 
