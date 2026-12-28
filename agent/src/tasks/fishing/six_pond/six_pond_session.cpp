@@ -1351,6 +1351,10 @@ private:
             finish_fatal("OVERLAY_BLOCKED", "命中安全阻断弹窗，停止六池恢复");
             return Result<bool>::failure("命中安全阻断弹窗");
         }
+        if (g == detail::PondPopupGuardOutcome::GameRestarted) {
+            finish_fatal("pond_game_restarted", "检测到游戏疑似重启并回到启动画面，已停止触控");
+            return Result<bool>::failure("检测到游戏疑似重启并回到启动画面");
+        }
         if (!cfg_.route_only) {
             detail::ensure_rod_equipped(ctx_, cap.raw.view());
         }
@@ -1618,6 +1622,10 @@ private:
             }
             if (guard == detail::PondPopupGuardOutcome::OverlayBlocked) {
                 finish_fatal("OVERLAY_BLOCKED", "钓鱼期间命中付费/退出安全阻断弹窗，已零点击停止");
+                return LoopExit::Fatal;
+            }
+            if (guard == detail::PondPopupGuardOutcome::GameRestarted) {
+                finish_fatal("pond_game_restarted", "检测到游戏疑似重启并回到启动画面，已停止触控");
                 return LoopExit::Fatal;
             }
             if (guard == detail::PondPopupGuardOutcome::Continue) {

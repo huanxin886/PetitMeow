@@ -136,13 +136,16 @@ public:
 class PondRecordingTouch final : public ITouchBackend {
 public:
     std::vector<Point> clicks;
+    std::vector<int> key_clicks;
     int downs = 0;
     int ups = 0;
-    bool touch_down(int, int, int, int) override { ++downs; return true; }
-    bool touch_move(int, int, int, int) override { return true; }
-    bool touch_up(int) override { ++ups; return true; }
-    bool click(int x, int y, int, int) override { clicks.push_back({x, y}); return true; }
-    bool swipe(int, int, int, int, int, int, int) override { return true; }
+    bool allow_touch = true;
+    bool touch_down(int, int, int, int) override { ++downs; return allow_touch; }
+    bool touch_move(int, int, int, int) override { return allow_touch; }
+    bool touch_up(int) override { ++ups; return allow_touch; }
+    bool click(int x, int y, int, int) override { clicks.push_back({x, y}); return allow_touch; }
+    bool click_key(int keycode) override { key_clicks.push_back(keycode); return allow_touch; }
+    bool swipe(int, int, int, int, int, int, int) override { return allow_touch; }
 };
 
 class PondStubHud final : public IHudProbe {
@@ -719,6 +722,269 @@ void test_pond_reel_post_unverified_release_auto_retracts_residual_active_line()
     check(!sess.aim_recovery_verified_idle_this_tick, "reel_post clears aim_recovery_verified_idle_this_tick flag");
 }
 
+void test_p1_game_restart_splash_guard_stops_before_blind_tap() {
+    CoordMapper mapper(1280, 720);
+    PondTestClock clk;
+    PondRecordingTouch tb;
+    TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku));
+    VirtualJoystick stick(tg, mapper, clk);
+    PondStubHud hud;
+    PondStubOcr ocr;
+    std::vector<std::string> logs;
+    TaskContext ctx{};
+    ctx.clock = &clk;
+    ctx.touch = &tg;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.ocr = &ocr;
+    ctx.log = [&](std::string_view msg) { logs.emplace_back(msg); };
+
+    auto run_splash_case = [&](const Image& frame,
+                               const std::vector<OcrHit>& frame1_hits,
+                               const std::vector<OcrHit>& frame2_hits,
+                               int max_frames,
+                               const char* label) {
+        tb.clicks.clear();
+        tb.key_clicks.clear();
+        logs.clear();
+        hud.idle = false;
+        detail::PondPopupGuardState st{};
+        st.last_call_check_s = clk.now_s() + 100.0;
+        detail::PondPopupGuardOutcome outcome = detail::PondPopupGuardOutcome::Ok;
+        int decided_frame = 0;
+        for (int i = 1; i <= max_frames; ++i) {
+            ocr.hits = (i % 2 == 1) ? frame1_hits : frame2_hits;
+            outcome = detail::guard_pond_patrol_overlay(ctx, stick, frame.view(), st, true);
+            if (outcome == detail::PondPopupGuardOutcome::GameRestarted) {
+                decided_frame = i;
+                break;
+            }
+        }
+        check(outcome == detail::PondPopupGuardOutcome::GameRestarted, label);
+        check(decided_frame >= 2 && decided_frame <= max_frames,
+              "P1 restart splash decided within bounded frames before blind tap");
+        check(tb.clicks.empty(), "P1 restart splash performs 0 blind clicks (including (80,360))");
+        check(tb.key_clicks.empty(), "P1 restart splash sends 0 BACK keys");
+        bool has_restart_warn = false;
+        bool has_unknown_warn = false;
+        for (const auto& line : logs) {
+            if (line.find("游戏疑似重启并回到启动画面") != std::string::npos) has_restart_warn = true;
+            if (line.find("未知界面遮挡") != std::string::npos) has_unknown_warn = true;
+        }
+        check(has_restart_warn, "P1 restart splash emits clear restart warning");
+        check(!has_unknown_warn, "P1 restart splash never misreports unknown overlay");
+    };
+
+    Image white_splash(1280, 720, 3);
+    white_splash.fill_bgr(245, 245, 245);
+    run_splash_case(white_splash,
+                    {{"miHoYo", {460, 280, 320, 90}, 0.98}},
+                    {{"TECH OTAKUS SAVE THE WORLD", {380, 380, 520, 48}, 0.96}},
+                    2, "P1 detects miHoYo / TECH OTAKUS white splash in 2 frames");
+
+    run_splash_case(white_splash,
+                    {{"大谷地", {500, 290, 260, 80}, 0.90}},
+                    {{"皇布谷地", {500, 290, 260, 80}, 0.91}},
+                    2, "P1 detects 星布谷地 OCR misreads on bright-white splash in 2 frames");
+
+    Image dark_warning(1280, 720, 3);
+    dark_warning.fill_bgr(18, 18, 18);
+    run_splash_case(dark_warning,
+                    {{"光敏性癫痫发作", {420, 220, 420, 46}, 0.95}, {"视觉影像", {500, 300, 220, 40}, 0.94}},
+                    {{"癫痫", {460, 220, 120, 46}, 0.93}, {"视觉影像", {500, 300, 220, 40}, 0.94}},
+                    2, "P1 detects epilepsy warning splash in 2 frames");
+
+    Image textured_notice(1280, 720, 3);
+    textured_notice.fill_bgr(110, 125, 130);
+    run_splash_case(textured_notice,
+                    {{"国新出审[2025]123号", {360, 580, 420, 36}, 0.95}},
+                    {{"健康游戏忠告 抵制不良游戏", {340, 560, 520, 40}, 0.96}},
+                    4, "P1 detects regulatory/health notice before frame-4 blind tap with 0 clicks");
+
+    // 单帧 OCR 抖动防误报：仅第 1 帧命中 miHoYo，第 2 帧消失，不得判为 GameRestarted。
+    {
+        tb.clicks.clear();
+        tb.key_clicks.clear();
+        hud.idle = false;
+        detail::PondPopupGuardState st{};
+        st.last_call_check_s = clk.now_s() + 100.0;
+        ocr.hits = {{"miHoYo", {460, 280, 320, 90}, 0.98}};
+        check(detail::guard_pond_patrol_overlay(ctx, stick, white_splash.view(), st, true) ==
+                  detail::PondPopupGuardOutcome::Continue,
+              "P1 single-frame splash hit waits for confirmation");
+        check(st.game_restart_splash_streak == 1, "P1 streak increments to 1 on first hit");
+        ocr.hits.clear();
+        check(detail::guard_pond_patrol_overlay(ctx, stick, white_splash.view(), st, true) ==
+                  detail::PondPopupGuardOutcome::Continue,
+              "P1 jitter cleared on next non-splash frame");
+        check(st.game_restart_splash_streak == 0, "P1 streak resets to 0 on miss");
+
+        // 非连续帧防误报：第 1 帧纯白命中 -> 第 2 帧非纯色普通画面走淡入宽限早退 -> 第 3 帧再命中 1 帧，
+        // 严格满足「连续 2 帧确认」不变量，绝不累计跨淡入宽限的残余 streak 误判 GameRestarted。
+        detail::PondPopupGuardState st_nonconsec{};
+        st_nonconsec.last_call_check_s = clk.now_s() + 100.0;
+        ocr.hits = {{"miHoYo", {460, 280, 320, 90}, 0.98}};
+        check(detail::guard_pond_patrol_overlay(ctx, stick, white_splash.view(), st_nonconsec, true) ==
+                  detail::PondPopupGuardOutcome::Continue,
+              "P1 non-consecutive frame 1 hits white splash");
+        check(st_nonconsec.game_restart_splash_streak == 1, "P1 non-consecutive frame 1 streak == 1");
+        check(detail::guard_pond_patrol_overlay(ctx, stick, textured_notice.view(), st_nonconsec, true) ==
+                  detail::PondPopupGuardOutcome::Continue,
+              "P1 non-consecutive frame 2 enters fade-in grace");
+        check(st_nonconsec.game_restart_splash_streak == 0,
+              "P1 fade-in grace early return resets game_restart_splash_streak to 0");
+        check(detail::guard_pond_patrol_overlay(ctx, stick, white_splash.view(), st_nonconsec, true) ==
+                  detail::PondPopupGuardOutcome::Continue,
+              "P1 non-consecutive frame 3 alone does not trigger GameRestarted");
+        check(st_nonconsec.game_restart_splash_streak == 1, "P1 non-consecutive frame 3 streak == 1");
+    }
+
+    // 正常游戏内带空闲 HUD 帧（即使 OCR 含敏感词）绝不误判为游戏重启；
+    // 非亮白普通场景隐藏 HUD 仅含裸「星布谷地」（无标题入口上下文）也不误判。
+    {
+        hud.idle = true;
+        detail::PondPopupGuardState st{};
+        st.last_call_check_s = clk.now_s() + 100.0;
+        ocr.hits = {{"miHoYo", {460, 280, 320, 90}, 0.99}, {"星布谷地", {500, 340, 200, 50}, 0.99}};
+        for (int i = 0; i < 4; ++i) {
+            check(detail::guard_pond_patrol_overlay(ctx, stick, white_splash.view(), st, true) ==
+                      detail::PondPopupGuardOutcome::Ok,
+                  "P1 normal idle-HUD frame never triggers GameRestarted");
+        }
+        check(st.game_restart_splash_streak == 0, "P1 idle-HUD keeps restart streak at 0");
+
+        hud.idle = false;
+        ocr.hits = {{"星布谷地", {500, 340, 200, 50}, 0.99}};
+        for (int i = 0; i < 3; ++i) {
+            const auto out = detail::guard_pond_patrol_overlay(ctx, stick, textured_notice.view(), st, true);
+            check(out != detail::PondPopupGuardOutcome::GameRestarted,
+                  "P1 bare game name on non-white scene does not false-trigger GameRestarted");
+        }
+    }
+
+    // 端到端 PondPatrolSession::run() 验证：冷启动白屏触发 pond_game_restarted 且 0 次盲点/BACK。
+    {
+        struct SplashFrames final : IFrameSource {
+            Image img;
+            Result<Image> capture() override { return Result<Image>::success(img.clone()); }
+        };
+        SplashFrames sframes;
+        sframes.img = white_splash.clone();
+        tb.clicks.clear();
+        tb.key_clicks.clear();
+        logs.clear();
+        hud.idle = false;
+        ocr.hits = {{"miHoYo", {460, 280, 320, 90}, 0.98}};
+        TaskContext e2e_ctx = ctx;
+        e2e_ctx.frames = &sframes;
+        const auto cfg = PondFishingConfig::from_json(
+            R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false})");
+        PatrolFishingResult res{};
+        pond_internal::PondPatrolSession sess(e2e_ctx, cfg, res);
+        sess.geometry = Size{1280, 720};
+        sess.safe = Rect{0, 0, 1280, 720};
+        sess.run();
+        check(!res.ok, "P1 e2e pond run stops on game restart splash");
+        check(res.error_code == "pond_game_restarted", "P1 e2e reports pond_game_restarted");
+        check(tb.clicks.empty(), "P1 e2e performs 0 clicks");
+        check(tb.key_clicks.empty(), "P1 e2e sends 0 BACK keys");
+    }
+}
+
+void test_p3_1_step_move_failure_logs_warning_honestly() {
+    struct StaticFrames final : IFrameSource {
+        Image img;
+        Result<Image> capture() override { return Result<Image>::success(img.clone()); }
+    };
+
+    CoordMapper mapper(1280, 720);
+    PondTestClock clk;
+    PondRecordingTouch tb;
+    TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku));
+    PondStubHud hud;
+    hud.idle = true;
+    StaticFrames frames;
+    frames.img = Image(1280, 720, 3);
+    frames.img.fill_bgr(70, 150, 80);
+
+    std::vector<std::string> logs;
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &tg;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.log = [&](std::string_view msg) { logs.emplace_back(msg); };
+
+    PondFishingConfig cfg = PondFishingConfig::from_json(
+        R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false})");
+    PatrolFishingResult out{};
+    pond_internal::PondPatrolSession sess(ctx, cfg, out);
+    sess.geometry = Size{1280, 720};
+    sess.safe = Rect{0, 0, 1280, 720};
+    sess.deadline = clk.now_s() + 60.0;
+    sess.heading = pond_internal::kHeadingForward;
+
+    auto make_aim_ctx = [&]() {
+        pond_internal::PondConfirmedCastCtx cc{};
+        cc.locked.cx = 520;
+        cc.locked.cy = 320;
+        cc.locked.box = Rect{500, 310, 40, 20};
+        cc.locked.score = 0.9;
+        cc.locked.is_gold = false;
+        cc.confirm = Result<Image>::success(frames.img.clone());
+        cc.cf = cc.confirm.value.view();
+        cc.confirmed_scene.size = Size{1280, 720};
+        cc.confirmed_route.feet = Point{640, 420};
+        return cc;
+    };
+
+    // 1. 触控下发失败（step_move 返回 false）：不得打印“前推 500ms@0.78 绕离石埂”成功日志，
+    //    不得置 recovery_walked_this_tick=true，必须输出明确失败告警。
+    tb.allow_touch = false;
+    logs.clear();
+    {
+        auto cc = make_aim_ctx();
+        pond_internal::PondAimAttemptCtx ac(cc, clk.now_s());
+        AimCastOutcome aim{};
+        aim.cast_released = false;
+        aim.invalid_knob_early_abort = true;
+        aim.status = AimCastStatus::CastRejected;
+        sess.recover_or_alt_retry_aim(ac, aim, clk.now_s() - 0.5, 2.4);
+    }
+    check(!sess.recovery_walked_this_tick, "P3-1 failed step_move leaves recovery_walked_this_tick false");
+    bool saw_false_success = false;
+    bool saw_honest_warn = false;
+    for (const auto& line : logs) {
+        if (line.find("沿巡逻方向前推 500ms@0.78 绕离石埂") != std::string::npos) saw_false_success = true;
+        if (line.find("触控下发失败，未能执行前推绕离石埂") != std::string::npos) saw_honest_warn = true;
+    }
+    check(!saw_false_success, "P3-1 failed step_move never emits false success push log");
+    check(saw_honest_warn, "P3-1 failed step_move emits explicit failure warning");
+
+    // 2. 对照验证：触控正常（step_move 返回 true）时正常置 recovery_walked_this_tick=true 并打印前推成功日志。
+    tb.allow_touch = true;
+    sess.wl_consec_red_knobs = 0;
+    logs.clear();
+    {
+        auto cc = make_aim_ctx();
+        pond_internal::PondAimAttemptCtx ac(cc, clk.now_s());
+        AimCastOutcome aim{};
+        aim.cast_released = false;
+        aim.invalid_knob_early_abort = true;
+        aim.status = AimCastStatus::CastRejected;
+        sess.recover_or_alt_retry_aim(ac, aim, clk.now_s() - 0.5, 2.4);
+    }
+    check(sess.recovery_walked_this_tick, "P3-1 succeeded step_move sets recovery_walked_this_tick true");
+    bool saw_ok_log = false;
+    for (const auto& line : logs) {
+        if (line.find("白线直岸红球早停，沿巡逻方向前推 500ms@0.78 绕离石埂") != std::string::npos) {
+            saw_ok_log = true;
+        }
+    }
+    check(saw_ok_log, "P3-1 succeeded step_move emits honest push success info");
+}
+
 } // namespace
 
 int main() {
@@ -732,8 +998,10 @@ int main() {
     test_pr1518_visit_request_detection_whitelist_and_guard();
     test_p1_30_watchdog_motion_clearing_and_f05_gold_priority();
     test_pond_reel_post_unverified_release_auto_retracts_residual_active_line();
+    test_p1_game_restart_splash_guard_stops_before_blind_tap();
+    test_p3_1_step_move_failure_logs_warning_honestly();
     if (g_failed == 0) {
-        std::cout << "[test_pond_p1_fixes] ALL PASSED (10/10)\n";
+        std::cout << "[test_pond_p1_fixes] ALL PASSED (12/12)\n";
         return 0;
     }
     std::cerr << "[test_pond_p1_fixes] FAILED count=" << g_failed << "\n";

@@ -649,6 +649,11 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         fail("pond_overlay_blocked", "主世界界面被遮挡且安全恢复失败，已停止触控");
         return PondFlow::BreakLoop;
     }
+    if (guard_outcome == detail::PondPopupGuardOutcome::GameRestarted) {
+        release_sprint_hold(TouchReleaseReason::Risk);
+        fail("pond_game_restarted", "检测到游戏疑似重启并回到启动画面，已停止触控");
+        return PondFlow::BreakLoop;
+    }
     if (guard_outcome == detail::PondPopupGuardOutcome::Continue) {
         if (patrol_jump.enabled && !jump_hud_grace) {
             patrol_jump.interrupt();

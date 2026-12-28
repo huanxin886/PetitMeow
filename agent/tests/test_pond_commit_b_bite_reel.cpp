@@ -806,6 +806,157 @@ PETIT_TEST(RetractCastAndWaitStopsOnToolWheelCreamBadgeWithoutDoubleCast) {
     EXPECT_TRUE((clock.now_s() - t0) < 0.50);
 }
 
+// 回归（P2）：retract_cast_and_wait 遇持续失败触控后端（窗口重建/注入返回 false）时，
+// 绝不盲等 3 × 2.25s（6.75s），应在连续 2 次失败后提前中止（虚拟时钟推进 < 1.0s）并输出告警；
+// 单次偶发触控失败后下一拍恢复正常触控仍能顺利完成收竿。
+PETIT_TEST(RetractCastAndWaitFailsFastWhenTouchBackendFails) {
+    struct ScriptedFailTouch final : ITouchBackend {
+        FakeClock* clock = nullptr;
+        int down_calls = 0;
+        int up_calls = 0;
+        int fail_first_n_downs = 99;
+        int fail_first_n_ups = 0;
+        bool fail_all_ups = false;
+
+        bool touch_down(int, int, int, int) override {
+            ++down_calls;
+            return down_calls > fail_first_n_downs;
+        }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override {
+            ++up_calls;
+            if (fail_all_ups) return false;
+            return up_calls > fail_first_n_ups;
+        }
+        bool click(int, int, int, int) override { return false; }
+        bool swipe(int, int, int, int, int, int, int) override { return false; }
+    };
+
+    // 1. 持续 touch_down 失败：连续 2 次失败即中止，耗时远低于 1.0s（不再盲等 3 × 2.25s）。
+    {
+        FakeClock clock;
+        ScriptedFailTouch touch;
+        touch.clock = &clock;
+        touch.fail_first_n_downs = 99;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        LambdaHudProbe hud([]() { return false; });
+        LambdaFrames frames([](int) {
+            Image img(1280, 720, 3);
+            img.fill_bgr(110, 95, 75);
+            return img;
+        });
+        std::vector<std::string> logs;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view msg) { logs.emplace_back(msg); };
+
+        const double t0 = clock.now_s();
+        EXPECT_FALSE(fishing_core::retract_cast_and_wait(ctx, 3));
+        const double elapsed = clock.now_s() - t0;
+        EXPECT_TRUE(elapsed < 1.0);
+        EXPECT_EQ(touch.down_calls, 2);
+        bool has_warn = false;
+        for (const auto& line : logs) {
+            if (line.find("触控注入失败") != std::string::npos) has_warn = true;
+        }
+        EXPECT_TRUE(has_warn);
+    }
+
+    // 2. 持续 touch_up 失败：同样在 2 次失败后提前中止且耗时 < 1.0s。
+    {
+        FakeClock clock;
+        ScriptedFailTouch touch;
+        touch.clock = &clock;
+        touch.fail_first_n_downs = 0;
+        touch.fail_all_ups = true;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        LambdaHudProbe hud([]() { return false; });
+        LambdaFrames frames([](int) {
+            Image img(1280, 720, 3);
+            img.fill_bgr(110, 95, 75);
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const double t0 = clock.now_s();
+        EXPECT_FALSE(fishing_core::retract_cast_and_wait(ctx, 3));
+        EXPECT_TRUE((clock.now_s() - t0) < 1.0);
+        // 首拍 down 成功但 up 失败时，短退避 0.12s 后仅显式补抬一次（不二次重按 down）；补抬再失败即中止，共 1 次 down、2 次 up。
+        EXPECT_EQ(touch.down_calls, 1);
+        EXPECT_EQ(touch.up_calls, 2);
+    }
+
+    // 3. 首拍 down 成功、up 瞬态失败 1 次、补发 up 成功：绝不二次重按 down，落入原有 2.25s 等待窗正常恢复空闲 HUD。
+    {
+        FakeClock clock;
+        ScriptedFailTouch touch;
+        touch.clock = &clock;
+        touch.fail_first_n_downs = 0;
+        touch.fail_first_n_ups = 1;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        const double t0 = clock.now_s();
+        // 补抬发生在 t0+0.20s（0.08s 按住 + 0.12s 退避），模拟 t0+0.35s 恢复空闲 HUD，验证落入 2.25s 等待窗而非双击。
+        LambdaHudProbe hud([&]() { return touch.up_calls >= 2 && (clock.now_s() - t0) >= 0.35; });
+        LambdaFrames frames([](int) {
+            Image img(1280, 720, 3);
+            img.fill_bgr(110, 95, 75);
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        EXPECT_TRUE(fishing_core::retract_cast_and_wait(ctx, 3));
+        EXPECT_EQ(touch.down_calls, 1);
+        EXPECT_EQ(touch.up_calls, 2);
+        EXPECT_TRUE((clock.now_s() - t0) >= 0.35);
+        EXPECT_TRUE((clock.now_s() - t0) < 0.60);
+    }
+
+    // 4. 首拍 down 瞬态失败、次拍恢复成功：短退避后第 2 次注入成功并正常检出空闲 HUD。
+    {
+        FakeClock clock;
+        ScriptedFailTouch touch;
+        touch.clock = &clock;
+        touch.fail_first_n_downs = 1;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        LambdaHudProbe hud([&]() { return touch.up_calls >= 1; });
+        LambdaFrames frames([](int) {
+            Image img(1280, 720, 3);
+            img.fill_bgr(110, 95, 75);
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const double t0 = clock.now_s();
+        EXPECT_TRUE(fishing_core::retract_cast_and_wait(ctx, 3));
+        EXPECT_EQ(touch.down_calls, 2);
+        EXPECT_EQ(touch.up_calls, 1);
+        EXPECT_TRUE((clock.now_s() - t0) < 0.50);
+    }
+}
+
 PETIT_TEST(Run85_ZeroKnockRetract_WaitsForIdleHudNoPhantomCast) {
     FakeClock clock;
     RecordingTouch touch;

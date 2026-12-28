@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -291,6 +292,141 @@ bool has_pond_main_world_toolbar_ocr(TaskContext& ctx,
         perception::extract_ocr_texts(ocr_res.value), /*reject_blocking=*/true);
 }
 
+constexpr int kPondGameRestartConfirmFrames = 2;
+
+struct SplashBackdropStats {
+    double bright_white_ratio = 0.0;
+    double dark_solid_ratio = 0.0;
+
+    [[nodiscard]] bool is_bright_white() const noexcept { return bright_white_ratio >= 0.55; }
+    [[nodiscard]] bool is_dark_solid() const noexcept { return dark_solid_ratio >= 0.55; }
+    [[nodiscard]] bool is_splash_backdrop() const noexcept { return is_bright_white() || is_dark_solid(); }
+};
+
+// 低开销采样判断当前帧是否呈游戏启动/警示页典型的纯亮白或纯深黑底色，避免常规 HUD 淡入误走全量 OCR。
+SplashBackdropStats compute_splash_backdrop_stats(const ImageView& frame) noexcept {
+    SplashBackdropStats stats{};
+    if (frame.empty() || frame.channels() < 3 || frame.width() < 16 || frame.height() < 16) {
+        return stats;
+    }
+    constexpr int kCols = 20;
+    constexpr int kRows = 12;
+    const int x0 = std::max(0, frame.width() / 50);
+    const int y0 = std::max(0, frame.height() / 50);
+    const int span_w = std::max(1, frame.width() - 2 * x0);
+    const int span_h = std::max(1, frame.height() - 2 * y0);
+
+    int total = 0;
+    int bright_white = 0;
+    int dark_solid = 0;
+    for (int r = 0; r < kRows; ++r) {
+        const int py = std::min(frame.height() - 1, y0 + (r * span_h) / kRows);
+        for (int c = 0; c < kCols; ++c) {
+            const int px = std::min(frame.width() - 1, x0 + (c * span_w) / kCols);
+            const std::uint8_t* p = frame.ptr(px, py);
+            const int b = p[0];
+            const int g = p[1];
+            const int red = p[2];
+            const int mn = std::min({b, g, red});
+            const int mx = std::max({b, g, red});
+            const int chroma = mx - mn;
+            ++total;
+            if (mn >= 215 && chroma <= 28) {
+                ++bright_white;
+            } else if (mx <= 42 && chroma <= 24) {
+                ++dark_solid;
+            }
+        }
+    }
+    if (total > 0) {
+        stats.bright_white_ratio = static_cast<double>(bright_white) / static_cast<double>(total);
+        stats.dark_solid_ratio = static_cast<double>(dark_solid) / static_cast<double>(total);
+    }
+    return stats;
+}
+
+std::string to_lower_ascii_copy(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (unsigned char ch : text) {
+        if (ch >= 'A' && ch <= 'Z') {
+            out.push_back(static_cast<char>(ch - 'A' + 'a'));
+        } else {
+            out.push_back(static_cast<char>(ch));
+        }
+    }
+    return out;
+}
+
+bool contains_any_sv(std::string_view haystack, std::initializer_list<std::string_view> needles) noexcept {
+    for (std::string_view needle : needles) {
+        if (!needle.empty() && haystack.find(needle) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 仅在隐藏 HUD 前提下识别游戏冷启动/重启画面（复盘 2026-12-28 虚拟屏内重启漏判为未知遮挡事件）：
+// 复用 FramePerception 缓存的 blocking_modal + blocking_prompt 两个 ROI，与后续 OverlayGuard 共享缓存零重复 OCR；
+// 仅命中强冷启动品牌/版号/健康忠告/光敏性癫痫特征，或亮白底色/标题入口上下文下的游戏 Logo 时返回命中标签，
+// 严格避免正常游戏内对话或系统通知误触发。
+std::optional<std::string> detect_pond_game_restart_splash(TaskContext& ctx,
+                                                           const ImageView& frame,
+                                                           perception::FramePerception& fp,
+                                                           const SplashBackdropStats& backdrop) {
+    if (ctx.ocr == nullptr || ctx.mapper == nullptr || frame.empty() || ctx.should_stop()) {
+        return std::nullopt;
+    }
+    std::string joined;
+    auto collect_roi = [&](const Rect& roi) {
+        if (roi.empty() || ctx.should_stop()) {
+            return;
+        }
+        const auto res = fp.get_ocr_roi(*ctx.ocr, roi);
+        if (!res.ok() || res.value.empty()) {
+            return;
+        }
+        for (const auto& hit : res.value) {
+            if (!hit.text.empty()) {
+                if (!joined.empty()) joined.push_back(' ');
+                joined += hit.text;
+            }
+        }
+    };
+    collect_roi(ctx.mapper->roi("blocking_modal"));
+    collect_roi(ctx.mapper->roi("blocking_prompt"));
+    if (ctx.should_stop() || joined.empty()) {
+        return std::nullopt;
+    }
+
+    const std::string lower = to_lower_ascii_copy(joined);
+    if (contains_any_sv(lower, {"mihoyo", "tech otakus", "save the world", "hoyoverse", "cognosphere"})) {
+        return std::string("miHoYo/品牌启动页");
+    }
+    if (contains_any_sv(joined, {
+            "健康游戏忠告", "健康遊戲忠告", "抵制不良游戏", "拒绝盗版游戏",
+            "谨防受骗上当", "适度游戏益脑", "国新出审", "國新出審", "新广出审",
+        }) ||
+        (contains_any_sv(joined, {"著作权人", "出版单位"}) && contains_any_sv(joined, {"米哈游", "上海"}))) {
+        return std::string("健康游戏忠告/版号启动页");
+    }
+    const bool has_epilepsy =
+        contains_any_sv(joined, {"光敏性癫痫", "光敏性癲癇", "癫痫发作", "癲癇發作"}) ||
+        (contains_any_sv(joined, {"癫痫", "癲癇"}) &&
+         contains_any_sv(joined, {"视觉影像", "視覺影像", "闪烁", "閃爍", "光敏", "警告", "警示", "游戏画面"}));
+    if (has_epilepsy) {
+        return std::string("光敏性癫痫警示页");
+    }
+    const bool has_title_logo = contains_any_sv(joined, {"星布谷地", "大谷地", "皇布谷地", "星布谷"});
+    if (has_title_logo &&
+        (backdrop.is_bright_white() ||
+         contains_any_sv(joined, {"点击进入", "开始游戏", "进入游戏", "适龄提示", "適齡提示", "版号", "出版"}))) {
+        return std::string("游戏Logo/标题启动页");
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 namespace pond_internal {
@@ -565,6 +701,7 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     const bool has_dialogue_template =
         (ctx.dialogue != nullptr) && dlg_svc.perceive(fp, sctx).has_dialogue_hit;
     if (has_dialogue_template) {
+        state.game_restart_splash_streak = 0;
         stick.release_all(TouchReleaseReason::Interact);
         services::GuardPolicy dlg_policy = policy;
         dlg_policy.exclude_beach_cream = true;
@@ -667,6 +804,7 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     // #1630：翻越台地起跳/滞空期间工具栏可能短暂隐藏，若无明确弹窗线索且仍在 2.5s 落地窗内，
     // 等待主世界空闲 HUD 恢复而不误计遮挡、不误触发收竿。
     if (!idle_now && !popup_cue && !blurred_modal_hint && jump_recovering_grace) {
+        state.game_restart_splash_streak = 0;
         ctx.clock->sleep_s(0.12);
         return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
     }
@@ -677,16 +815,44 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
         if (!idle_now && !popup_cue && !blurred_modal_hint &&
             has_pond_main_world_toolbar_ocr(ctx, frame, fp)) {
             state.hidden_hud_miss_streak = 0;
+            state.game_restart_splash_streak = 0;
             state.hidden_hud_diag_logged = false;
             return PondPopupGuardOutcome::Ok;
         }
         stick.release_all(TouchReleaseReason::Interact);
-        // 刚钓上鱼或收杆瞬间主世界 HUD 淡入约需 0.2~0.4s，前 2 帧纯非空闲态（无弹窗线索/模糊遮挡）
+        const SplashBackdropStats splash_bg =
+            !idle_now ? compute_splash_backdrop_stats(frame) : SplashBackdropStats{};
+        const bool skip_fade_grace_for_splash =
+            !idle_now && ctx.ocr != nullptr && splash_bg.is_splash_backdrop();
+        // 刚钓上鱼或收杆瞬间主世界 HUD 淡入约需 0.2~0.4s，前 2 帧纯非空闲态（无弹窗线索/模糊遮挡/纯色启动底色）
         // 直接短等 0.12s 画面淡入复检，避免立刻触发 ~1.9s 全屏 OCR 导致原地发呆 2~4 秒。
-        if (!idle_now && !popup_cue && !blurred_modal_hint && state.hidden_hud_miss_streak < 2) {
+        if (!idle_now && !popup_cue && !blurred_modal_hint &&
+            !skip_fade_grace_for_splash && state.hidden_hud_miss_streak < 2) {
+            state.game_restart_splash_streak = 0;
             ++state.hidden_hud_miss_streak;
             ctx.clock->sleep_s(0.12);
             return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+        }
+        // 优先识别游戏冷启动/重启画面：连续 2 帧确认即中止一切盲点空白与 BACK，远早于第 4 帧盲点 (80,360)。
+        if (!idle_now && ctx.ocr != nullptr) {
+            if (const auto restart_tag = detect_pond_game_restart_splash(ctx, frame, fp, splash_bg);
+                restart_tag.has_value()) {
+                ++state.game_restart_splash_streak;
+                if (state.game_restart_splash_streak >= kPondGameRestartConfirmFrames) {
+                    state.hidden_hud_diag_logged = true;
+                    emit_warn(ctx, "检测到游戏疑似重启并回到启动画面（" + *restart_tag + "），已停止触控");
+                    return PondPopupGuardOutcome::GameRestarted;
+                }
+                PETIT_DBG_LOG(ctx, "[POND] 疑似游戏启动/重启画面第 " +
+                                       std::to_string(state.game_restart_splash_streak) + "/" +
+                                       std::to_string(kPondGameRestartConfirmFrames) + " 帧命中（" +
+                                       *restart_tag + "），暂停触控等待复核");
+                ctx.clock->sleep_s(0.20);
+                return ctx.should_stop() ? PondPopupGuardOutcome::Stopped : PondPopupGuardOutcome::Continue;
+            }
+            state.game_restart_splash_streak = 0;
+        } else {
+            state.game_restart_splash_streak = 0;
         }
         if (pond_internal::try_mobile_safe_overlay_dismiss_with_fp(
                 ctx, stick, frame, /*allow_corner_skip=*/blurred_modal_hint || !idle_now, sctx, fp, ov_guard, policy)) {
@@ -730,6 +896,7 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     }
 
     state.hidden_hud_miss_streak = 0;
+    state.game_restart_splash_streak = 0;
     state.hidden_hud_diag_logged = false;
     return PondPopupGuardOutcome::Ok;
 }

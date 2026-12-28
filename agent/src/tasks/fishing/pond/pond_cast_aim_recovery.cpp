@@ -110,13 +110,13 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     std::clamp(hot_tuning.pre_cast_turn_large_dur_s, 0.135, 0.175);
                 const double realign_settle =
                     std::clamp(hot_tuning.pre_cast_turn_settle_s + 0.015, 0.045, 0.10);
-                detail::emit_info(
-                    ctx, "白线扇区限幅闭环自愈（实测偏角 " +
-                             std::to_string(static_cast<int>(std::lround(clamp_recovery.measured_angle_err_deg))) +
-                             "°, 距脚 " +
-                             std::to_string(static_cast<int>(std::lround(clamp_recovery.measured_fish_dist_720))) +
-                             "px），朝鱼实向转正后单次重瞄");
                 if (stick.step_move(safe_realign_ang, realign_mag, realign_dur, /*release_after=*/true)) {
+                    detail::emit_info(
+                        ctx, "白线扇区限幅闭环自愈（实测偏角 " +
+                                 std::to_string(static_cast<int>(std::lround(clamp_recovery.measured_angle_err_deg))) +
+                                 "°, 距脚 " +
+                                 std::to_string(static_cast<int>(std::lround(clamp_recovery.measured_fish_dist_720))) +
+                                 "px），朝鱼实向转正后单次重瞄");
                     last_move_angle = safe_realign_ang;
                     if (!ctx.should_stop()) ctx.clock->sleep_s(realign_settle);
                     // Run 78 坐标系隔离不变量：恢复进瞄前巡逻锚点 initial_locked_pt，严禁用瞄准态平移坐标覆写。
@@ -145,6 +145,8 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     } else {
                         PETIT_DBG_LOG(ctx, "[白线闭环自愈] 转正后未重匹配到目标鱼影，回退常规限幅脱困");
                     }
+                } else {
+                    detail::emit_warn(ctx, "白线扇区限幅闭环自愈触控下发失败，未能执行转正移步");
                 }
             }
         }
@@ -352,17 +354,20 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 /*fish_dy_720=*/alt_dy_720,
                 /*skip_turn_max_deg=*/hot_tuning.pre_cast_turn_skip_deg,
             });
-            if (alt_turn.should_turn &&
-                stick.step_move(alt_turn.effective_turn_ang, alt_turn.turn_mag, alt_turn.turn_dur_s,
-                                /*release_after=*/true)) {
-                last_move_angle = alt_turn.effective_turn_ang;
-                if (!ctx.should_stop()) ctx.clock->sleep_s(alt_turn.settle_s);
-                const bool alt_reacquired = reacquire_fish_after_align(
-                    ac, /*force_resegment=*/false, /*resegment_on_retry=*/true, /*relax_opp_dx=*/true);
-                if (!alt_reacquired) {
-                    detail::emit_info(ctx, "次优鱼影预对准后复检消失，跳过空水换鱼重试");
-                    stop_cancelled_pts.push_back(ac.initial_locked_pt);
-                    continue;
+            if (alt_turn.should_turn) {
+                if (stick.step_move(alt_turn.effective_turn_ang, alt_turn.turn_mag, alt_turn.turn_dur_s,
+                                    /*release_after=*/true)) {
+                    last_move_angle = alt_turn.effective_turn_ang;
+                    if (!ctx.should_stop()) ctx.clock->sleep_s(alt_turn.settle_s);
+                    const bool alt_reacquired = reacquire_fish_after_align(
+                        ac, /*force_resegment=*/false, /*resegment_on_retry=*/true, /*relax_opp_dx=*/true);
+                    if (!alt_reacquired) {
+                        detail::emit_info(ctx, "次优鱼影预对准后复检消失，跳过空水换鱼重试");
+                        stop_cancelled_pts.push_back(ac.initial_locked_pt);
+                        continue;
+                    }
+                } else {
+                    detail::emit_warn(ctx, "次优鱼影预对准触控下发失败，未能执行转向移步");
                 }
             }
             const double alt_t0 = ctx.clock->now_s();
@@ -447,19 +452,21 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
         deadline - ctx.clock->now_s() >= 1.5) {
         const double step_mag = wl_soft_near_clamp ? 0.68 : 0.66;
         const double step_dur = wl_soft_near_clamp ? 0.32 : 0.26;
-        if (stick.step_move(heading, step_mag, step_dur, /*release_after=*/true)) {
-            last_move_angle = heading;
-            recovery_walked_this_tick = true;
-        }
         const std::string step_desc =
             std::to_string(static_cast<int>(std::lround(step_dur * 1000.0))) +
             "ms@" + std::to_string(step_mag).substr(0, 4);
-        detail::emit_info(
-            ctx, wl_soft_near_clamp
-                     ? ("白线近岸内盲环限幅取消（首次不拉黑），沿巡逻方向切向轻挪 " + step_desc + " 打开斜距复钓")
-                     : (far_unreach_clamp
-                            ? ("白线远距限幅取消，沿巡逻方向前推 " + step_desc + " 绕离阻挡/切换角度")
-                            : ("白线瞄准超时/隔墙取消，沿巡逻方向前推 " + step_desc + " 绕离隔板并切换鱼位")));
+        if (stick.step_move(heading, step_mag, step_dur, /*release_after=*/true)) {
+            last_move_angle = heading;
+            recovery_walked_this_tick = true;
+            detail::emit_info(
+                ctx, wl_soft_near_clamp
+                         ? ("白线近岸内盲环限幅取消（首次不拉黑），沿巡逻方向切向轻挪 " + step_desc + " 打开斜距复钓")
+                         : (far_unreach_clamp
+                                ? ("白线远距限幅取消，沿巡逻方向前推 " + step_desc + " 绕离阻挡/切换角度")
+                                : ("白线瞄准超时/隔墙取消，沿巡逻方向前推 " + step_desc + " 绕离隔板并切换鱼位")));
+        } else {
+            detail::emit_warn(ctx, "白线瞄准取消脱困触控下发失败，未能执行前推移步（" + step_desc + "）");
+        }
     }
     if (!step_escape_blocked_by_retract_fail && !aim.cast_released &&
         !frames.failed() && !ctx.should_stop() && !aim.stamina_exhausted &&
@@ -485,14 +492,18 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 if (stick.step_move(heading, 0.68, 0.38, /*release_after=*/true)) {
                     last_move_angle = heading;
                     recovery_walked_this_tick = true;
+                    detail::emit_info(ctx, "白线不可抛区/浅滩拒抛，沿巡逻方向前推 380ms@0.68 换位继续巡逻");
+                } else {
+                    detail::emit_warn(ctx, "白线不可抛区/浅滩拒抛触控下发失败，未能执行前推换位（380ms@0.68）");
                 }
-                detail::emit_info(ctx, "白线不可抛区/浅滩拒抛，沿巡逻方向前推 380ms@0.68 换位继续巡逻");
             } else if (wl_force_skip_red) {
                 if (stick.step_move(heading, 0.80, 0.75, /*release_after=*/true)) {
                     last_move_angle = heading;
                     recovery_walked_this_tick = true;
+                    detail::emit_info(ctx, "白线连续2次红球早停，沿巡逻方向大步 750ms@0.80 脱困并拉黑当前阻挡鱼位");
+                } else {
+                    detail::emit_warn(ctx, "白线连续2次红球早停触控下发失败，未能执行大步脱困（750ms@0.80）");
                 }
-                detail::emit_info(ctx, "白线连续2次红球早停，沿巡逻方向大步 750ms@0.80 脱困并拉黑当前阻挡鱼位");
             } else {
                 // Run 88：白线首遇起手红球且非砖角时，先测脚底距水缘距离；若仍偏内陆（>42px），
                 // 垂直朝水缘石坎贴步并立即补抛 1 次，避免平行白线空走继续连红。
@@ -528,6 +539,8 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                                 double retry_budget_s = 0.0;
                                 aim = invoke_pond_aim_attempt(ac, 2.4, retry_budget_s, /*pass_player_feet=*/true);
                             }
+                        } else {
+                            detail::emit_warn(ctx, "白线红球早停贴岸触控下发失败，未能执行朝水缘石坎贴近移步");
                         }
                     }
                 }
@@ -543,16 +556,21 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                             retry_retract_failed = true;
                         }
                     }
-                    if (!retry_retract_failed && !frames.failed() && !ctx.should_stop() &&
-                        (deadline - ctx.clock->now_s()) >= 1.5 &&
-                        stick.step_move(heading, 0.78, 0.50, /*release_after=*/true)) {
-                        last_move_angle = heading;
-                        recovery_walked_this_tick = true;
-                    }
                     red_retry_protect_ticks = 0;
-                    detail::emit_info(ctx, is_corner_red
-                                               ? "白线砖角处红球早停，沿巡逻方向前推 500ms@0.78 绕角继续巡逻"
-                                               : "白线直岸红球早停，沿巡逻方向前推 500ms@0.78 绕离石埂");
+                    if (!retry_retract_failed && !frames.failed() && !ctx.should_stop() &&
+                        (deadline - ctx.clock->now_s()) >= 1.5) {
+                        if (stick.step_move(heading, 0.78, 0.50, /*release_after=*/true)) {
+                            last_move_angle = heading;
+                            recovery_walked_this_tick = true;
+                            detail::emit_info(ctx, is_corner_red
+                                                       ? "白线砖角处红球早停，沿巡逻方向前推 500ms@0.78 绕角继续巡逻"
+                                                       : "白线直岸红球早停，沿巡逻方向前推 500ms@0.78 绕离石埂");
+                        } else {
+                            detail::emit_warn(ctx, is_corner_red
+                                                       ? "白线砖角处红球早停触控下发失败，未能执行前推绕角（500ms@0.78）"
+                                                       : "白线直岸红球早停触控下发失败，未能执行前推绕离石埂（500ms@0.78）");
+                        }
+                    }
                 } else if (!aim.cast_released && stepped_to_shore_retry) {
                     recovery_walked_this_tick = true;
                 }
@@ -580,6 +598,8 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 aim_recovery_verified_idle_this_tick = false;
                 double retry_budget_s = 0.0;
                 aim = invoke_pond_aim_attempt(ac, 3.2, retry_budget_s, /*pass_player_feet=*/false);
+            } else {
+                detail::emit_warn(ctx, "红球早停二次强对准触控下发失败，未能执行左摇杆贴近移步");
             }
         }
     }

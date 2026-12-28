@@ -194,6 +194,7 @@ bool retract_cast_and_wait(TaskContext& ctx, int max_attempts) {
     const Point cast_pt = ctx.mapper->point("cast_button");
     const int capped_attempts = std::clamp(max_attempts, 1, 3);
     Image last_cap;
+    int consecutive_touch_failures = 0;
     for (int attempt = 0; attempt < capped_attempts; ++attempt) {
         if (ctx.should_stop()) {
             return false;
@@ -209,9 +210,72 @@ bool retract_cast_and_wait(TaskContext& ctx, int max_attempts) {
                                    " tool_wheel=" + std::to_string(tool_wheel ? 1 : 0) +
                                    " active_fish_sig=" + std::to_string(active_fish_sig ? 1 : 0));
         }
-        (void)ctx.touch->down(0, cast_pt.x, cast_pt.y);
-        ctx.clock->sleep_s(0.08);
-        (void)ctx.touch->up(0);
+        const bool down_ok = ctx.touch->down(0, cast_pt.x, cast_pt.y);
+        if (down_ok) {
+            ctx.clock->sleep_s(0.08);
+        }
+        const bool up_ok = down_ok ? ctx.touch->up(0) : false;
+        if (down_ok && !up_ok) {
+            ++consecutive_touch_failures;
+            detail::emit_warn(
+                ctx, "[收竿异常] 收竿抬指失败（attempt=" + std::to_string(attempt + 1) + "/" +
+                         std::to_string(capped_attempts) + " consecutive=" +
+                         std::to_string(consecutive_touch_failures) + "），短退避后仅补抬不重按");
+            ctx.clock->sleep_s(0.12);
+            if (ctx.should_stop()) {
+                (void)ctx.touch->up(0);
+                return false;
+            }
+            // 先显式补抬已按下的触点 0，绝不直接进入下一拍 down 导致 50ms 双击打断收竿动画。
+            const bool retry_up_ok = ctx.touch->up(0);
+            if (!retry_up_ok) {
+                ++consecutive_touch_failures;
+                detail::emit_warn(
+                    ctx, "[收竿异常] 补抬触点仍失败（attempt=" + std::to_string(attempt + 1) + "/" +
+                             std::to_string(capped_attempts) + " consecutive=" +
+                             std::to_string(consecutive_touch_failures) + "），提前中止收竿等待");
+                break;
+            }
+            consecutive_touch_failures = 0;
+            // 补抬成功说明本次单拍按压已闭环：若已恢复空闲 HUD 即刻返回，否则直接落入下方 2.25s 等待窗。
+            if (auto cap = ctx.frames->capture(); cap.ok()) {
+                const ImageView view = cap.value.view();
+                if (is_idle_hud(ctx, view) ||
+                    TemplateHudProbe::has_tool_wheel_cream_badge(view, *ctx.mapper)) {
+                    return true;
+                }
+                if (!cap.value.empty()) {
+                    last_cap = std::move(cap.value);
+                }
+            }
+        } else if (!down_ok) {
+            ++consecutive_touch_failures;
+            detail::emit_warn(
+                ctx, "[收竿异常] 触控注入失败（attempt=" + std::to_string(attempt + 1) + "/" +
+                         std::to_string(capped_attempts) + " down_ok=0 up_ok=0 consecutive=" +
+                         std::to_string(consecutive_touch_failures) + "），跳过 2.25s 盲等");
+            // 连续 2 次触控注入失败（如虚拟屏窗口重建/失焦）立即中止，避免盲等 3 × 2.25s 拖垮取消收尾。
+            if (consecutive_touch_failures >= 2 || attempt + 1 >= capped_attempts) {
+                break;
+            }
+            ctx.clock->sleep_s(0.12);
+            if (ctx.should_stop()) {
+                return false;
+            }
+            if (auto cap = ctx.frames->capture(); cap.ok()) {
+                const ImageView view = cap.value.view();
+                if (is_idle_hud(ctx, view) ||
+                    TemplateHudProbe::has_tool_wheel_cream_badge(view, *ctx.mapper)) {
+                    return true;
+                }
+                if (!cap.value.empty()) {
+                    last_cap = std::move(cap.value);
+                }
+            }
+            continue;
+        } else {
+            consecutive_touch_failures = 0;
+        }
 
         // 实测单次收竿动画需 ~1.70-1.85s 才恢复右侧工具轮空闲徽章；保持 2.25s 安全首拍窗口
         // （配合 0.06s 早退轮询降低尾延迟），同时识别右侧米白工具轮圆钮即刻早退，

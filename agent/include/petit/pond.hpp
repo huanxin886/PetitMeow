@@ -256,6 +256,7 @@ struct PondPopupGuardState {
     int blurred_rod_occluded_streak = 0;
     double next_blurred_recovery_at = -1e9;
     int hidden_hud_miss_streak = 0;
+    int game_restart_splash_streak = 0;
     bool hidden_hud_diag_logged = false;
     double last_call_check_s = -1e9;
     double next_popup_check_at = -1e9;
@@ -270,6 +271,7 @@ struct PondPopupGuardState {
         dialogue_recovery_failures = 0;
         blurred_rod_occluded_streak = 0;
         hidden_hud_miss_streak = 0;
+        game_restart_splash_streak = 0;
         hidden_hud_diag_logged = false;
     }
 };
@@ -278,6 +280,7 @@ enum class PondPopupGuardOutcome {
     Ok,
     Continue,
     OverlayBlocked,
+    GameRestarted,
     Stopped,
 };
 
