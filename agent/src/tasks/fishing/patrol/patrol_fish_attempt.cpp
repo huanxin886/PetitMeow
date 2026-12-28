@@ -396,6 +396,8 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             ++res.casts_attempted;
             const std::optional<Point> b_hint =
                 (ar.final_bobber.x > 0 || ar.final_bobber.y > 0) ? std::optional<Point>(ar.final_bobber) : std::nullopt;
+            // 巡逻高吞吐档沿用 6.8s 静默提前收竿阈值（与 wl_knock_silence_s 一致，覆盖 6.0-6.6s 慢鱼首碰且区别于定点默认
+            // kKnockSilenceSeconds=7.5s）；该止损受 AudioKnockGate::silence_retract_trusted 门控，低电平/底噪时自动跳过。
             const fishing_core::CastReelOutcome co =
                 fishing_core::run_one_bite_and_reel(ctx, cfg, illum, res, last_call_check_t, &stamina_frame, deadline_s,
                                       b_hint, session_stats, target.is_gold,

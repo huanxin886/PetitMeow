@@ -49,6 +49,23 @@ void linear_resample_float_into(const float* samples,
     }
 }
 
+void merge_detector_diag(AudioCastDiagStats& dst, const AudioCastDiagStats& src) noexcept {
+    dst.knock_peak_max = src.knock_peak_max;
+    dst.high_frac_max = src.high_frac_max;
+    dst.z_max = src.z_max;
+    dst.cand_cnt = src.cand_cnt;
+    dst.shape_rej_abs = src.shape_rej_abs;
+    dst.shape_rej_dur = src.shape_rej_dur;
+    dst.shape_rej_bounce = src.shape_rej_bounce;
+    dst.shape_rej_valley = src.shape_rej_valley;
+    dst.shape_rej_crest = src.shape_rej_crest;
+    dst.shape_rej_hi2 = src.shape_rej_hi2;
+    dst.bite_s_max = src.bite_s_max;
+    dst.bite_ratio_m1_max = src.bite_ratio_m1_max;
+    dst.bite_ratio_hi1_max = src.bite_ratio_hi1_max;
+    dst.bite_ratio_hi2_max = src.bite_ratio_hi2_max;
+}
+
 } // namespace
 
 KnockDetector::KnockDetector(int sample_rate_hz)
@@ -176,10 +193,12 @@ void KnockDetector::reset() {
     pending_.clear();
     last_knock_stream_s_ = -1e9;
     reset_bite_state();
+    reset_diag_stats();
 }
 
 void KnockDetector::reset_bite_state() {
     bite_detected_ = false;
+    bite_diag_s_peak_ = 0.0;
     bite_smooth_m1_.clear();
     bite_smooth_band_.clear();
     bite_smooth_hi1_.clear();
@@ -253,6 +272,9 @@ void KnockDetector::process_hop(std::int64_t hop_end_sample) {
     }
 
     const double high_fraction = (total_power > 1e-18) ? (band_power / total_power) : 0.0;
+    if (high_fraction > diag_.high_frac_max) {
+        diag_.high_frac_max = high_fraction;
+    }
     const double energy = std::sqrt(band_power);
     const double e_m1 = std::sqrt(bite_m1_power);
     const double e_bite = std::sqrt(bite_band_power);
@@ -265,24 +287,36 @@ void KnockDetector::process_hop(std::int64_t hop_end_sample) {
     const double s_hi2 = bite_smooth_hi2_.push(e_hi2);
 
     if (bite_smooth_band_.size() >= kBiteSmoothHops && bite_allow_baseline_) {
+        if (s_bite > diag_.bite_s_max) {
+            diag_.bite_s_max = s_bite;
+        }
         double med_b = 0.0;
         bool has_med_b = false;
         if (bite_base_band_.size() >= kBiteBaselineMinFrames) {
             bite_base_band_.copy_to(median_scratch_);
             med_b = common::median_small(median_scratch_);
             has_med_b = true;
-            if (bite_allow_trigger_ && !bite_detected_ && s_bite >= kBiteAbsEnergyMin) {
-                for (double& v : median_scratch_) {
-                    v = std::abs(v - med_b);
+            // 热路径降噪：已咬钩后或持续响亮背景不再 200Hz 重复算 3 路子带中位数，仅在主频段通过咬钩门限
+            // 或尚未咬钩且触发期突峰刷新当前竿 s_bite 峰值时计算精确子带倍率，兼顾零漏检与完整峰值诊断。
+            if (bite_allow_trigger_ && !bite_detected_ && (s_bite >= kBiteAbsEnergyMin || s_bite >= med_b * 2.0)) {
+                bool band_passed = false;
+                if (s_bite >= kBiteAbsEnergyMin) {
+                    for (double& v : median_scratch_) {
+                        v = std::abs(v - med_b);
+                    }
+                    const double mad_b = common::median_small(median_scratch_);
+                    const double sigma_b = std::max({mad_b * 1.4826, med_b * 0.12, 1e-4});
+                    const double z_bite = (s_bite - med_b) / sigma_b;
+                    const double ratio_bite = s_bite / std::max(med_b, 1e-4);
+                    band_passed = (z_bite >= kBiteZMin && ratio_bite >= kBiteRatioMin &&
+                                   s_bite >= s_hi1 * kBiteMidOverHiMin &&
+                                   s_bite <= s_hi1 * kBiteMidOverHiMax);
                 }
-                const double mad_b = common::median_small(median_scratch_);
-                const double sigma_b = std::max({mad_b * 1.4826, med_b * 0.12, 1e-4});
-                const double z_bite = (s_bite - med_b) / sigma_b;
-                const double ratio_bite = s_bite / std::max(med_b, 1e-4);
 
-                if (z_bite >= kBiteZMin && ratio_bite >= kBiteRatioMin &&
-                    s_bite >= s_hi1 * kBiteMidOverHiMin &&
-                    s_bite <= s_hi1 * kBiteMidOverHiMax) {
+                if (band_passed || s_bite > bite_diag_s_peak_) {
+                    if (s_bite > bite_diag_s_peak_) {
+                        bite_diag_s_peak_ = s_bite;
+                    }
                     bite_base_m1_.copy_to(median_scratch_);
                     const double med_m1 = common::median_small(median_scratch_);
                     bite_base_hi1_.copy_to(median_scratch_);
@@ -292,7 +326,12 @@ void KnockDetector::process_hop(std::int64_t hop_end_sample) {
                     const double ratio_m1 = s_m1 / std::max(med_m1, 1e-4);
                     const double ratio_hi1 = s_hi1 / std::max(med_hi1, 1e-4);
                     const double ratio_hi2 = s_hi2 / std::max(med_hi2, 1e-4);
-                    if (ratio_m1 >= kBiteMid1RatioMin &&
+                    if (ratio_m1 > diag_.bite_ratio_m1_max) diag_.bite_ratio_m1_max = ratio_m1;
+                    if (ratio_hi1 > diag_.bite_ratio_hi1_max) diag_.bite_ratio_hi1_max = ratio_hi1;
+                    if (ratio_hi2 > diag_.bite_ratio_hi2_max) diag_.bite_ratio_hi2_max = ratio_hi2;
+
+                    if (band_passed &&
+                        ratio_m1 >= kBiteMid1RatioMin &&
                         ratio_hi1 >= kBiteHiRatioMin &&
                         ratio_hi2 >= kBiteHi2RatioMin) {
                         bite_detected_ = true;
@@ -320,6 +359,9 @@ void KnockDetector::process_hop(std::int64_t hop_end_sample) {
         const double sigma = 1.4826 * mad;
         if (sigma > 1e-12) {
             const double z = (energy - med) / sigma;
+            if (std::isfinite(z) && z > diag_.z_max) {
+                diag_.z_max = z;
+            }
             if (z >= kKnockZMin) {
                 triggered = true;
             }
@@ -344,9 +386,11 @@ void KnockDetector::process_hop(std::int64_t hop_end_sample) {
     }
 }
 
-bool KnockDetector::check_shape(std::int64_t centre_sample) const {
+KnockDetector::KnockShapeVerdict KnockDetector::check_shape(std::int64_t centre_sample,
+                                                            double* out_peak) const {
+    if (out_peak != nullptr) *out_peak = 0.0;
     const std::size_t total_len = pre_samples_ + lookahead_samples_;
-    if (total_len < std::max<std::size_t>(64, win_samples_)) return false;
+    if (total_len < std::max<std::size_t>(64, win_samples_)) return KnockShapeVerdict::TooShortClip;
 
     const std::int64_t start_sample = centre_sample - static_cast<std::int64_t>(pre_samples_);
     extract_ring_slice(start_sample, total_len, shape_clip_);
@@ -375,7 +419,7 @@ bool KnockDetector::check_shape(std::int64_t centre_sample) const {
     // 计算 1 ms RMS 包络
     const std::size_t ms_samples = std::max<std::size_t>(1, static_cast<std::size_t>(sample_rate_ / 1000));
     const std::size_t num_ms = total_len / ms_samples;
-    if (num_ms < 30) return false;
+    if (num_ms < 30) return KnockShapeVerdict::TooShortClip;
 
     shape_env_.assign(num_ms, 0.0);
     double peak = 0.0;
@@ -394,8 +438,9 @@ bool KnockDetector::check_shape(std::int64_t centre_sample) const {
             peak_idx = m;
         }
     }
+    if (out_peak != nullptr) *out_peak = peak;
 
-    if (peak < kKnockAbsPeakMin) return false;
+    if (peak < kKnockAbsPeakMin) return KnockShapeVerdict::RejectedAbs;
 
     // 1. 峰值后高于 0.2 * peak 的持续时间在 [8, 26] ms（排除单脉冲爆音与 40-70ms 宽带大水花/长环境音）
     const double dur_thresh = 0.2 * peak;
@@ -407,14 +452,14 @@ bool KnockDetector::check_shape(std::int64_t centre_sample) const {
     }
     if (static_cast<double>(dur_ms) < kKnockMinDurationMs ||
         static_cast<double>(dur_ms) > kKnockMaxDurationMs) {
-        return false;
+        return KnockShapeVerdict::RejectedDuration;
     }
 
     // 2. 峰值后 3..25 ms 存在二次弹跳（浮漂回弹特征），比值 >= 0.40 且主峰与二次峰之间存在明显波谷 (<= 0.55)
     const std::size_t b_start = peak_idx + 3;
     const std::size_t b_end = std::min(num_ms, peak_idx + 26);
     if (b_start >= b_end) {
-        return false;
+        return KnockShapeVerdict::RejectedBounce;
     }
     double bounce_max = 0.0;
     std::size_t bounce_idx = b_start;
@@ -425,14 +470,14 @@ bool KnockDetector::check_shape(std::int64_t centre_sample) const {
         }
     }
     if ((bounce_max / peak) < kKnockBounceMin) {
-        return false;
+        return KnockShapeVerdict::RejectedBounce;
     }
     double valley_min = peak;
     for (std::size_t m = peak_idx + 1; m < bounce_idx; ++m) {
         valley_min = std::min(valley_min, shape_env_[m]);
     }
     if ((valley_min / peak) > kKnockValleyMax) {
-        return false;
+        return KnockShapeVerdict::RejectedValley;
     }
 
     // 3. 峰值 10ms 窗窄带音色校验：复用预分配单精度 512 点 FFT（高谱峰因子 >= 6.5 且 hi2/knock <= 0.50）
@@ -467,12 +512,18 @@ bool KnockDetector::check_shape(std::int64_t centre_sample) const {
         }
     }
     if (kb_cnt == 0 || kb_sum <= 1e-18) {
-        return false;
+        return KnockShapeVerdict::RejectedCrest;
     }
     const double kb_mean = kb_sum / static_cast<double>(kb_cnt);
     const double crest = kb_max / kb_mean;
     const double hi2_over_knock = std::sqrt(hi2_sum / kb_sum);
-    return (crest >= kKnockSpectralCrestMin) && (hi2_over_knock <= kKnockHi2OverKnockMax);
+    if (crest < kKnockSpectralCrestMin) {
+        return KnockShapeVerdict::RejectedCrest;
+    }
+    if (hi2_over_knock > kKnockHi2OverKnockMax) {
+        return KnockShapeVerdict::RejectedHi2;
+    }
+    return KnockShapeVerdict::Accepted;
 }
 
 std::vector<double> KnockDetector::feed(const float* samples, std::size_t count) {
@@ -496,9 +547,37 @@ std::vector<double> KnockDetector::feed(const float* samples, std::size_t count)
             if ((t_s - last_knock_stream_s_) < kKnockRefractoryS) {
                 continue;
             }
-            if (check_shape(cand.centre_sample)) {
+            ++diag_.cand_cnt;
+            double cand_peak = 0.0;
+            const KnockShapeVerdict verdict = check_shape(cand.centre_sample, &cand_peak);
+            if (cand_peak > diag_.knock_peak_max) {
+                diag_.knock_peak_max = cand_peak;
+            }
+            switch (verdict) {
+            case KnockShapeVerdict::Accepted:
                 last_knock_stream_s_ = t_s;
                 events.push_back(t_s);
+                break;
+            case KnockShapeVerdict::TooShortClip:
+                break;
+            case KnockShapeVerdict::RejectedAbs:
+                ++diag_.shape_rej_abs;
+                break;
+            case KnockShapeVerdict::RejectedDuration:
+                ++diag_.shape_rej_dur;
+                break;
+            case KnockShapeVerdict::RejectedBounce:
+                ++diag_.shape_rej_bounce;
+                break;
+            case KnockShapeVerdict::RejectedValley:
+                ++diag_.shape_rej_valley;
+                break;
+            case KnockShapeVerdict::RejectedCrest:
+                ++diag_.shape_rej_crest;
+                break;
+            case KnockShapeVerdict::RejectedHi2:
+                ++diag_.shape_rej_hi2;
+                break;
             }
         }
     }
@@ -573,14 +652,33 @@ void AudioKnockGate::feed_48k_locked(const float* samples, std::size_t count, do
     if (!armed_ || !samples || count == 0) return;
 
     double sq = 0.0;
+    double peak = 0.0;
     for (std::size_t i = 0; i < count; ++i) {
         const double v = static_cast<double>(samples[i]);
         sq += v * v;
+        const double av = std::abs(v);
+        if (av > peak) peak = av;
     }
     const double rms = std::sqrt(sq / static_cast<double>(count));
     last_rms_ = rms;
+    ++cast_diag_.blocks;
+    if (peak > 0.0) {
+        ++cast_diag_.nonzero_blocks;
+    }
+    if (rms > cast_diag_.rms_max) {
+        cast_diag_.rms_max = rms;
+    }
+    if (peak > cast_diag_.peak_max) {
+        cast_diag_.peak_max = peak;
+    }
     if (rms >= kKnockSignalRmsMin) {
         last_signal_s_ = now_s;
+    }
+    // 仅达到有效游戏音频电平的块才计入有效时长，与流存活（available）解耦以杜绝 1-LSB 假活跃误收竿；
+    // 下方碰钩/咬钩 DSP 始终全量运行，绝不因新门控漏检正常声响。
+    if (rms >= kKnockEffectiveRmsMin || peak >= kKnockEffectivePeakMin) {
+        ++cast_diag_.effective_blocks;
+        effective_samples_in_cast_ += static_cast<std::uint64_t>(count);
     }
 
     const bool allow_bite_base = (now_s >= armed_at_s_ + kBiteBaselineStartAfterReleaseS);
@@ -590,9 +688,13 @@ void AudioKnockGate::feed_48k_locked(const float* samples, std::size_t count, do
     const auto hits = detector_.feed(samples, count);
     if (!hits.empty() && now_s >= ignore_until_s_) {
         knock_count_ += static_cast<int>(hits.size());
+        cast_diag_.knock_hits += static_cast<std::uint64_t>(hits.size());
         last_knock_s_ = now_s;
     }
     if (allow_bite_trig && detector_.bite_detected()) {
+        if (!bite_detected_) {
+            ++cast_diag_.bite_hits;
+        }
         bite_detected_ = true;
     }
 }
@@ -607,17 +709,24 @@ void AudioKnockGate::arm(double released_at_s) {
     last_knock_s_ = -1e9;
     knock_count_ = 0;
     bite_detected_ = false;
+    effective_samples_in_cast_ = 0;
+    cast_diag_ = AudioCastDiagStats{};
     // 从解除态重新上膛时重置整套环形缓冲与本底，避免拼接旧竿次陈旧声纹；
-    // 已上膛状态下连续重上膛（如常驻自动收杆）保留热本底，仅重置咬钩态。
+    // 已上膛状态下连续重上膛（如常驻自动收杆）保留热本底，仅重置咬钩态、待检候选队列与本竿诊断统计。
     if (!was_armed) {
         detector_.reset();
     } else {
         detector_.reset_bite_state();
+        detector_.clear_pending_candidates();
+        detector_.reset_diag_stats();
     }
 }
 
 void AudioKnockGate::disarm() {
     std::lock_guard<std::mutex> lk(mu_);
+    if (armed_) {
+        merge_detector_diag(cast_diag_, detector_.diag_stats());
+    }
     armed_ = false;
     armed_atomic_.store(false, std::memory_order_release);
     knock_count_ = 0;
@@ -635,14 +744,37 @@ bool AudioKnockGate::bite_detected() const {
     return bite_detected_;
 }
 
-bool AudioKnockGate::available(double now_s) const {
-    std::lock_guard<std::mutex> lk(mu_);
+bool AudioKnockGate::available_locked(double now_s) const noexcept {
     if (!stream_active_) return false;
     if (last_signal_s_ > -1e8 && (now_s - last_signal_s_) <= 3.0) {
         return true;
     }
     // 启动后 1 秒内尚未收到非静音信号视为静音/未出声，降级纯视觉。
     return (now_s - stream_started_s_) < kKnockSignalGraceS && last_rms_ >= kKnockSignalRmsMin;
+}
+
+bool AudioKnockGate::available(double now_s) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return available_locked(now_s);
+}
+
+bool AudioKnockGate::silence_retract_trusted(double now_s) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!available_locked(now_s)) return false;
+    // 本竿已确认听到真实碰钩声时，说明音频通道电平完全可靠。
+    if (knock_count_ > 0) return true;
+    constexpr std::uint64_t kMinEffectiveSamples = static_cast<std::uint64_t>(
+        kKnockEffectiveMinDurationS * static_cast<double>(kKnockSampleRateHz) + 0.5);
+    return effective_samples_in_cast_ >= kMinEffectiveSamples;
+}
+
+AudioCastDiagStats AudioKnockGate::cast_diag_stats() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    AudioCastDiagStats out = cast_diag_;
+    if (armed_) {
+        merge_detector_diag(out, detector_.diag_stats());
+    }
+    return out;
 }
 
 int AudioKnockGate::knocks() const {

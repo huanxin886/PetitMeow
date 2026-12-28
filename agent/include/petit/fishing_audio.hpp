@@ -33,8 +33,11 @@ inline constexpr double kKnockSpectralCrestMin = 6.5;       // 2.5-6kHz 谱峰�
 inline constexpr double kKnockHi2OverKnockMax = 0.50;       // 6-12kHz / 2.5-6kHz 振幅比上限（过滤高频嘶嘶声与环境水滴）
 inline constexpr double kKnockSilenceSeconds = 7.5;         // 连续静默超时提前收竿（防慢游鱼 ~5.5-6.0s 才游近咬钩被误杀，已闻碰钩声仍沿用延长窗口）
 inline constexpr double kKnockIgnoreAfterReleaseS = 0.9;    // 抛钩入水飞溅屏蔽期
-inline constexpr double kKnockSignalRmsMin = 1e-5;          // 判定音频非静音的最小 RMS
+inline constexpr double kKnockSignalRmsMin = 1e-5;          // 判定音频流收到非零块的最小 RMS（流存活信号）
 inline constexpr double kKnockSignalGraceS = 1.0;           // 音频流断流宽限期
+inline constexpr double kKnockEffectiveRmsMin = 5e-4;       // 判定达到有效游戏音频电平的块 RMS 门限（-66 dBFS，高于 PCM16 1-LSB 约 24 dB）
+inline constexpr double kKnockEffectivePeakMin = 3e-3;      // 判定达到有效游戏音频电平的块峰值门限（-50.5 dBFS）
+inline constexpr double kKnockEffectiveMinDurationS = 0.06; // 本竿累计有效游戏音频时长下限（60 ms，过滤偶发单块 POP 毛刺后才信任静默提前收竿）
 
 // 咬钩入水大水花声检测 DSP 常量（真机 48kHz 音频标定：
 // 真实咬钩为 500-12000Hz 宽带白水飞溅，在 2.5-6kHz (hi1 >= 9x) 与 6-12kHz (hi2 >= 6.5x) 同步剧烈爆发，
@@ -57,6 +60,31 @@ inline constexpr double kBiteMidOverHiMin = 1.15;           // 500-2500Hz 主水
 inline constexpr double kBiteMidOverHiMax = 6.0;            // 500-2500Hz 不得远强于 2500-6000Hz（过滤低中频钢琴/闷水声误触）
 inline constexpr double kBiteBaselineStartAfterReleaseS = 0.65; // 抛竿入水飞溅衰减后开始采样平静本底
 
+// 单竿等咬钩期间音频采集电平与 DSP 判决诊断统计（每次 AudioKnockGate::arm() 时重置）。
+struct AudioCastDiagStats {
+    std::uint64_t blocks = 0;           // 收到音频块数（48kHz 归整后）
+    std::uint64_t nonzero_blocks = 0;   // 含非零采样的块数
+    std::uint64_t effective_blocks = 0; // 达到有效游戏音频电平门槛的块数
+    double rms_max = 0.0;               // 本竿最大块 RMS
+    double peak_max = 0.0;              // 本竿最大绝对采样峰值
+    double knock_peak_max = 0.0;        // 候选形态校验中 2.5-6kHz 带通 1ms 包络最大峰值
+    double high_frac_max = 0.0;         // 5ms FFT 帧中 2.5-6kHz 能量占比最大值
+    double z_max = 0.0;                 // 2.5-6kHz 相对本底 MAD Z 分数最大值
+    std::uint64_t cand_cnt = 0;         // 通过不应期进入形态校验的碰钩候选数
+    std::uint64_t shape_rej_abs = 0;    // 因带通峰值 < kKnockAbsPeakMin 拒收次数
+    std::uint64_t shape_rej_dur = 0;    // 因持续时长不在 [8, 26]ms 拒收次数
+    std::uint64_t shape_rej_bounce = 0; // 因二次弹跳比 < kKnockBounceMin 拒收次数
+    std::uint64_t shape_rej_valley = 0; // 因主峰与弹跳间无足够波谷拒收次数
+    std::uint64_t shape_rej_crest = 0;  // 因 2.5-6kHz 谱峰因子 < kKnockSpectralCrestMin 拒收次数
+    std::uint64_t shape_rej_hi2 = 0;    // 因 6-12kHz/2.5-6kHz 比值 > kKnockHi2OverKnockMax 拒收次数
+    double bite_s_max = 0.0;            // 咬钩主水花频段 500-2500Hz 30ms 平滑能量最大值
+    double bite_ratio_m1_max = 0.0;     // 500-1200Hz 相对本底最大倍率
+    double bite_ratio_hi1_max = 0.0;    // 2500-6000Hz 相对本底最大倍率
+    double bite_ratio_hi2_max = 0.0;    // 6000-12000Hz 相对本底最大倍率
+    std::uint64_t knock_hits = 0;       // 本竿（飞溅屏蔽期后）确认计入的碰钩次数
+    std::uint64_t bite_hits = 0;        // 本竿（飞溅屏蔽期后）确认触发的咬钩大水花次数
+};
+
 // 等咬钩阶段音频门控抽象接口（支持生产实时音频采集与离线单测 Mock 注入）。
 class IKnockGate {
 public:
@@ -71,8 +99,12 @@ public:
     // 当前是否处于上膛监听状态。
     virtual bool is_armed() const { return false; }
 
-    // 当前音频门控是否可用（采集活跃且有非静音信号）。
+    // 当前音频流是否存活（采集活跃且持续收到非零音频块；不等同于达到有效游戏音量）。
     virtual bool available(double now_s) const = 0;
+
+    // 当前音频电平是否达到有效游戏信号门槛、允许信任静默提前收竿。
+    // 默认跟随 available(now_s) 以兼容离线 Mock 门控；AudioKnockGate 覆写为严格电平校验以杜绝 1-LSB 假活跃误收竿。
+    virtual bool silence_retract_trusted(double now_s) const { return available(now_s); }
 
     // 自本次 arm() 屏蔽期结束后累计听到的有效碰钩声次数。
     virtual int knocks() const = 0;
@@ -82,6 +114,9 @@ public:
 
     // 自本次 arm() 屏蔽期结束后是否已检测到真实咬钩大水花声（零延迟主触发信号）。
     virtual bool bite_detected() const { return false; }
+
+    // 返回本竿（或最近一竿）音频电平与 DSP 诊断统计快照。
+    virtual AudioCastDiagStats cast_diag_stats() const { return {}; }
 };
 
 // 纯 C++ 实时碰钩声 + 咬钩水花声联合检测器（复用同一 5ms 步进 512 点汉宁 FFT，零额外 FFT 开销）。
@@ -91,6 +126,11 @@ public:
 
     void reset();
     void reset_bite_state();
+    void clear_pending_candidates() noexcept { pending_.clear(); }
+    void reset_diag_stats() noexcept {
+        diag_ = AudioCastDiagStats{};
+        bite_diag_s_peak_ = 0.0;
+    }
     void set_bite_gate(bool allow_baseline, bool allow_trigger) noexcept {
         bite_allow_baseline_ = allow_baseline;
         bite_allow_trigger_ = allow_trigger;
@@ -103,8 +143,20 @@ public:
     int sample_rate_hz() const noexcept { return sample_rate_; }
     double stream_time_s() const noexcept { return static_cast<double>(total_samples_) / sample_rate_; }
     std::uint64_t hop_fft_count() const noexcept { return hop_fft_count_; }
+    const AudioCastDiagStats& diag_stats() const noexcept { return diag_; }
 
 private:
+    enum class KnockShapeVerdict : std::uint8_t {
+        Accepted = 0,
+        TooShortClip,
+        RejectedAbs,
+        RejectedDuration,
+        RejectedBounce,
+        RejectedValley,
+        RejectedCrest,
+        RejectedHi2,
+    };
+
     struct PendingCandidate {
         std::int64_t centre_sample = 0;
         std::int64_t ready_sample = 0;
@@ -155,7 +207,7 @@ private:
     void init_hop_fft_plan();
     void run_hop_fft_f32(std::vector<std::complex<float>>& a) const noexcept;
     void process_hop(std::int64_t hop_end_sample);
-    bool check_shape(std::int64_t centre_sample) const;
+    KnockShapeVerdict check_shape(std::int64_t centre_sample, double* out_peak) const;
     void extract_ring_slice(std::int64_t start_sample, std::size_t length, std::vector<float>& out) const;
 
     int sample_rate_ = kKnockSampleRateHz;
@@ -208,6 +260,9 @@ private:
     FixedRing bite_base_band_;
     FixedRing bite_base_hi1_;
     FixedRing bite_base_hi2_;
+
+    AudioCastDiagStats diag_{};
+    double bite_diag_s_peak_ = 0.0;
 };
 
 // 线程安全实时碰钩声 + 咬钩声门控（承接 Android AudioRecord / MediaProjection PCM 推送）。
@@ -223,15 +278,18 @@ public:
     void disarm() override;
     bool is_armed() const override;
     bool available(double now_s) const override;
+    bool silence_retract_trusted(double now_s) const override;
     int knocks() const override;
     double silent_seconds(double now_s) const override;
     bool bite_detected() const override;
+    AudioCastDiagStats cast_diag_stats() const override;
 
     bool stream_active() const;
     double last_rms() const;
     std::uint64_t hop_fft_count() const;
 
 private:
+    bool available_locked(double now_s) const noexcept;
     void feed_float_locked(const float* samples, std::size_t count, int sample_rate_hz, double now_s);
     void feed_48k_locked(const float* samples, std::size_t count, double now_s);
 
@@ -252,6 +310,8 @@ private:
     double last_knock_s_ = -1e9;
     int knock_count_ = 0;
     bool bite_detected_ = false;
+    std::uint64_t effective_samples_in_cast_ = 0;
+    AudioCastDiagStats cast_diag_{};
 };
 
 // 进程内全局碰钩声门控单例（Android 侧经 petit_agent_inproc_feed_audio_pcm16 推流）。

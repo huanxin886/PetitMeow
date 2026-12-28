@@ -932,3 +932,303 @@ PETIT_TEST(PondUpcomingCorner_DetectsRightAngleAndIgnoresStraight) {
     EXPECT_TRUE(detect_pond_upcoming_corner_720(
         right_corner.view(), frame, 1.0, feet_x, feet_y, -kPi * 0.5));
 }
+
+PETIT_TEST(FishingAudio_LowLevelNoiseDecouplesAvailableAndTrust) {
+    constexpr int kSr = 48000;
+    constexpr std::size_t kChunk = 960; // 20 ms @ 48 kHz
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 有效电平门限必须远高于 PCM16 1-LSB (3.05e-5)，且兼容低电平正常环境音
+    EXPECT_TRUE(kKnockEffectiveRmsMin > 10.0 * (1.0 / 32768.0));
+    EXPECT_TRUE(kKnockEffectiveRmsMin < 0.001);
+    EXPECT_TRUE(kKnockEffectivePeakMin > kKnockEffectiveRmsMin);
+
+    // 1. 持续喂入 1-LSB (-90.3 dBFS, rms ≈ 3.05e-5) 微弱底噪 9.0s：
+    //    available() 应为 true（流存活），silence_retract_trusted() 必须为 false（禁止假活跃误收竿）。
+    std::vector<std::int16_t> lsb_chunk(kChunk, 0);
+    for (std::size_t i = 0; i < kChunk; ++i) {
+        lsb_chunk[i] = ((i & 1u) == 0u) ? static_cast<std::int16_t>(1) : static_cast<std::int16_t>(-1);
+    }
+
+    AudioKnockGate gate;
+    gate.set_stream_active(true, 100.0);
+    gate.arm(100.0);
+    for (int blk = 1; blk <= 450; ++blk) {
+        const double t = 100.0 + static_cast<double>(blk) * 0.02;
+        gate.feed_pcm16(lsb_chunk.data(), lsb_chunk.size(), kSr, t);
+    }
+    EXPECT_TRUE(gate.available(109.0));
+    EXPECT_FALSE(gate.silence_retract_trusted(109.0));
+    EXPECT_TRUE(gate.silent_seconds(109.0) >= 8.0);
+    const AudioCastDiagStats low_diag = gate.cast_diag_stats();
+    EXPECT_EQ(low_diag.blocks, static_cast<std::uint64_t>(450));
+    EXPECT_EQ(low_diag.nonzero_blocks, static_cast<std::uint64_t>(450));
+    EXPECT_EQ(low_diag.effective_blocks, static_cast<std::uint64_t>(0));
+    EXPECT_TRUE(low_diag.rms_max > 2.5e-5 && low_diag.rms_max < 4.0e-5);
+    EXPECT_TRUE(low_diag.peak_max > 2.5e-5 && low_diag.peak_max < 4.0e-5);
+
+    // 2. 仅 1 块 20ms POP 毛刺 (< 60ms) 后持续 1-LSB 底噪 8.5s：仍不可信任静默提前收竿
+    gate.arm(200.0);
+    std::vector<std::int16_t> pop_chunk(kChunk, 0);
+    for (std::size_t i = 0; i < 64u; ++i) {
+        pop_chunk[i] = static_cast<std::int16_t>(650); // peak ≈ 0.02
+    }
+    gate.feed_pcm16(pop_chunk.data(), pop_chunk.size(), kSr, 200.02);
+    for (int blk = 2; blk <= 426; ++blk) {
+        const double t = 200.0 + static_cast<double>(blk) * 0.02;
+        gate.feed_pcm16(lsb_chunk.data(), lsb_chunk.size(), kSr, t);
+    }
+    EXPECT_TRUE(gate.available(208.52));
+    EXPECT_FALSE(gate.silence_retract_trusted(208.52));
+    EXPECT_EQ(gate.cast_diag_stats().effective_blocks, static_cast<std::uint64_t>(1));
+
+    // 3. 真实游戏音量平稳环境音（rms ≈ 0.00115 >= kKnockEffectiveRmsMin）持续 >= 60ms 后转为可信
+    gate.arm(300.0);
+    std::vector<float> ambient_chunk(kChunk, 0.0f);
+    std::uint32_t seed = 424242u;
+    for (std::size_t i = 0; i < kChunk; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        ambient_chunk[i] = (static_cast<float>(seed & 0xFFFFu) / 32768.0f - 1.0f) * 0.002f;
+    }
+    for (int blk = 1; blk <= 5; ++blk) {
+        gate.feed_float(ambient_chunk.data(), ambient_chunk.size(), kSr, 300.0 + blk * 0.02);
+    }
+    EXPECT_TRUE(gate.available(300.10));
+    EXPECT_TRUE(gate.silence_retract_trusted(300.10));
+    EXPECT_EQ(gate.cast_diag_stats().effective_blocks, static_cast<std::uint64_t>(5));
+
+    // 4. 新门控绝不阻碍正常碰钩声检出：1-LSB 底噪流中出现单次真实 3.8kHz 碰钩仍立即检出并解锁可信状态
+    gate.arm(400.0);
+    std::vector<float> knock_stream(static_cast<std::size_t>(kSr), 0.0f);
+    for (int i = 0; i < kSr; ++i) {
+        knock_stream[static_cast<std::size_t>(i)] = ((i & 1) == 0) ? (1.0f / 32768.0f) : (-1.0f / 32768.0f);
+    }
+    const int k_start = static_cast<int>(0.40 * kSr);
+    for (int i = 0; i < static_cast<int>(0.025 * kSr); ++i) {
+        const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+        const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+        const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+        knock_stream[static_cast<std::size_t>(k_start + i)] +=
+            static_cast<float>(0.35 * (env1 + env2) * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr));
+    }
+    for (std::size_t off = 0; off + kChunk <= knock_stream.size(); off += kChunk) {
+        const double t = 401.0 + static_cast<double>(off + kChunk) / kSr;
+        gate.feed_float(knock_stream.data() + off, kChunk, kSr, t);
+    }
+    EXPECT_TRUE(gate.knocks() >= 1);
+    EXPECT_TRUE(gate.silence_retract_trusted(402.0));
+}
+
+PETIT_TEST(FishingAudio_CastDiagStatsAccumulationAndArmReset) {
+    constexpr int kSr = 48000;
+    constexpr std::size_t kChunk = 960;
+    constexpr double kPi = 3.14159265358979323846;
+
+    auto make_noise = [](int n, float amp, std::uint32_t seed) {
+        std::vector<float> v(static_cast<std::size_t>(n), 0.0f);
+        std::uint32_t s = seed;
+        for (int i = 0; i < n; ++i) {
+            s = s * 1664525u + 1013904223u;
+            v[static_cast<std::size_t>(i)] = (static_cast<float>(s & 0xFFFFu) / 32768.0f - 1.0f) * amp;
+        }
+        return v;
+    };
+
+    auto run_single_clip = [&](const std::vector<float>& clip) {
+        AudioKnockGate g;
+        g.set_stream_active(true, 10.0);
+        g.arm(10.0);
+        for (std::size_t off = 0; off + kChunk <= clip.size(); off += kChunk) {
+            const double t = 11.0 + static_cast<double>(off + kChunk) / kSr;
+            g.feed_float(clip.data() + off, kChunk, kSr, t);
+        }
+        return g.cast_diag_stats();
+    };
+
+    const int k_start = static_cast<int>(0.40 * kSr);
+
+    // 1. 验证 6 类 shape_rej_* 诊断计数各自精准命中
+    // 1a. shape_rej_abs（峰值 < kKnockAbsPeakMin=0.010）
+    {
+        auto clip = make_noise(kSr, 1e-5f, 11u);
+        for (int i = 0; i < static_cast<int>(0.025 * kSr); ++i) {
+            const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+            const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+            const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+            clip[static_cast<std::size_t>(k_start + i)] +=
+                static_cast<float>(0.004 * (env1 + env2) * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr));
+        }
+        const auto d = run_single_clip(clip);
+        EXPECT_TRUE(d.cand_cnt >= 1u);
+        EXPECT_TRUE(d.shape_rej_abs >= 1u);
+        EXPECT_TRUE(d.knock_peak_max > 0.0 && d.knock_peak_max < kKnockAbsPeakMin);
+        EXPECT_EQ(d.knock_hits, static_cast<std::uint64_t>(0));
+    }
+
+    // 1b. shape_rej_dur（超长持续音 ~48ms > 26ms）
+    {
+        auto clip = make_noise(kSr, 0.002f, 22u);
+        for (int i = 0; i < static_cast<int>(0.052 * kSr); ++i) {
+            const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+            const double env = (t_ms < 5.0) ? 1.0 : ((t_ms < 9.0) ? 0.30 : 0.60);
+            clip[static_cast<std::size_t>(k_start + i)] +=
+                static_cast<float>(0.35 * env * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr));
+        }
+        const auto d = run_single_clip(clip);
+        EXPECT_TRUE(d.cand_cnt >= 1u);
+        EXPECT_TRUE(d.shape_rej_dur >= 1u);
+        EXPECT_TRUE(d.knock_peak_max >= kKnockAbsPeakMin);
+    }
+
+    // 1c. shape_rej_bounce（持续 11ms 过 dur 门，但峰值后 3..25ms 仅 0.28*peak < 0.40 无二次弹跳）
+    {
+        auto clip = make_noise(kSr, 0.002f, 33u);
+        for (int i = 0; i < static_cast<int>(0.013 * kSr); ++i) {
+            const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+            const double env = (t_ms < 2.2) ? 1.0 : 0.28;
+            clip[static_cast<std::size_t>(k_start + i)] +=
+                static_cast<float>(0.35 * env * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr));
+        }
+        const auto d = run_single_clip(clip);
+        EXPECT_TRUE(d.cand_cnt >= 1u);
+        EXPECT_TRUE(d.shape_rej_bounce >= 1u);
+    }
+
+    // 1d. shape_rej_valley（前峰 1.0 + 持续高台 0.78 共 15ms：主峰稳落前缘以过 dur/bounce，因无 <=0.55*peak 波谷被 valley 拒收）
+    {
+        auto clip = make_noise(kSr, 0.002f, 44u);
+        for (int i = 0; i < static_cast<int>(0.015 * kSr); ++i) {
+            const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+            const double env = (t_ms < 3.0) ? 1.0 : 0.78;
+            clip[static_cast<std::size_t>(k_start + i)] +=
+                static_cast<float>(0.30 * env * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr));
+        }
+        const auto d = run_single_clip(clip);
+        EXPECT_TRUE(d.cand_cnt >= 1u);
+        EXPECT_TRUE(d.shape_rej_valley >= 1u);
+    }
+
+    // 1e. shape_rej_crest（2.5-6kHz 宽带平坦瀑布噪声，Schroeder 相位保真双峰包络过 dur/bounce/valley，因谱峰因子 < 6.5 被 crest 拒收）
+    {
+        auto clip = make_noise(kSr, 0.002f, 55u);
+        constexpr int kTones = 16;
+        for (int i = 0; i < static_cast<int>(0.025 * kSr); ++i) {
+            const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+            const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+            const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+            double sum = 0.0;
+            for (int m = 0; m < kTones; ++m) {
+                const double f = 2650.0 + m * 200.0;
+                const double phi = kPi * static_cast<double>(m * (m + 1)) / static_cast<double>(kTones);
+                sum += std::sin(2.0 * kPi * f * static_cast<double>(i) / kSr + phi);
+            }
+            clip[static_cast<std::size_t>(k_start + i)] += static_cast<float>(0.09 * (env1 + env2) * sum);
+        }
+        const auto d = run_single_clip(clip);
+        EXPECT_TRUE(d.cand_cnt >= 1u);
+        EXPECT_TRUE(d.shape_rej_crest >= 1u);
+    }
+
+    // 1f. shape_rej_hi2（6-12kHz 高频嘶嘶声占比 > 0.50）
+    {
+        auto clip = make_noise(kSr, 0.002f, 66u);
+        for (int i = 0; i < static_cast<int>(0.025 * kSr); ++i) {
+            const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+            const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+            const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+            const double sig = 0.25 * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr) +
+                               0.25 * std::sin(2.0 * kPi * 8500.0 * static_cast<double>(i) / kSr);
+            clip[static_cast<std::size_t>(k_start + i)] += static_cast<float>((env1 + env2) * sig);
+        }
+        const auto d = run_single_clip(clip);
+        EXPECT_TRUE(d.cand_cnt >= 1u);
+        EXPECT_TRUE(d.shape_rej_hi2 >= 1u);
+    }
+
+    // 2. 验证块计数、零块/非零块、有效命中（knock_hits + bite_hits）、disarm() 保留与下次 arm() 干净重置
+    AudioKnockGate gate;
+    gate.set_stream_active(true, 50.0);
+    gate.arm(50.0);
+
+    // 2a. 先喂 3 块全零静音（blocks+=3, nonzero_blocks+=0, effective_blocks+=0）
+    std::vector<float> zero_chunk(kChunk, 0.0f);
+    for (int i = 0; i < 3; ++i) {
+        gate.feed_float(zero_chunk.data(), zero_chunk.size(), kSr, 50.66 + i * 0.02);
+    }
+    // 2b. 再喂 1.0s 正常本底 + 碰钩声（t=50.72..51.72，覆盖 0.9s 屏蔽期后）
+    auto bg_and_knock = make_noise(kSr, 0.003f, 77u);
+    for (int i = 0; i < static_cast<int>(0.025 * kSr); ++i) {
+        const double t_ms = static_cast<double>(i) * 1000.0 / kSr;
+        const double env1 = std::exp(-0.5 * std::pow((t_ms - 3.0) / 2.2, 2.0));
+        const double env2 = 0.65 * std::exp(-0.5 * std::pow((t_ms - 11.0) / 2.5, 2.0));
+        bg_and_knock[static_cast<std::size_t>(k_start + i)] +=
+            static_cast<float>(0.35 * (env1 + env2) * std::sin(2.0 * kPi * 3800.0 * static_cast<double>(i) / kSr));
+    }
+    for (std::size_t off = 0; off + kChunk <= bg_and_knock.size(); off += kChunk) {
+        const double t = 50.72 + static_cast<double>(off + kChunk) / kSr;
+        gate.feed_float(bg_and_knock.data() + off, kChunk, kSr, t);
+    }
+    // 2c. 再喂 100ms 真实咬钩大水花（5 块）
+    std::vector<float> splash(kChunk * 5, 0.0f);
+    for (std::size_t i = 0; i < splash.size(); ++i) {
+        const double tt = static_cast<double>(i) / kSr;
+        splash[i] = static_cast<float>(
+            0.28 * std::sin(2.0 * kPi * 900.0 * tt) +
+            0.22 * std::sin(2.0 * kPi * 1800.0 * tt) +
+            0.15 * std::sin(2.0 * kPi * 3600.0 * tt) +
+            0.08 * std::sin(2.0 * kPi * 8500.0 * tt));
+    }
+    for (std::size_t off = 0; off + kChunk <= splash.size(); off += kChunk) {
+        const double t = 51.80 + static_cast<double>(off + kChunk) / kSr;
+        gate.feed_float(splash.data() + off, kChunk, kSr, t);
+    }
+
+    const AudioCastDiagStats st = gate.cast_diag_stats();
+    EXPECT_EQ(st.blocks, static_cast<std::uint64_t>(3 + 50 + 5));
+    EXPECT_EQ(st.nonzero_blocks, static_cast<std::uint64_t>(50 + 5));
+    EXPECT_EQ(st.effective_blocks, static_cast<std::uint64_t>(50 + 5));
+    EXPECT_TRUE(st.rms_max > 0.15);
+    EXPECT_TRUE(st.peak_max > 0.30);
+    EXPECT_TRUE(st.knock_peak_max >= kKnockAbsPeakMin);
+    EXPECT_TRUE(st.high_frac_max >= kKnockHighFractionMin);
+    EXPECT_TRUE(st.z_max >= kKnockZMin);
+    EXPECT_TRUE(st.cand_cnt >= 1u);
+    EXPECT_TRUE(st.knock_hits >= 1u);
+    EXPECT_EQ(st.bite_hits, static_cast<std::uint64_t>(1));
+    EXPECT_TRUE(st.bite_s_max >= kBiteAbsEnergyMin);
+    EXPECT_TRUE(st.bite_ratio_m1_max >= kBiteMid1RatioMin);
+    EXPECT_TRUE(st.bite_ratio_hi1_max >= kBiteHiRatioMin);
+    EXPECT_TRUE(st.bite_ratio_hi2_max >= kBiteHi2RatioMin);
+
+    // disarm() 后最后一竿统计仍可读取，方便调用方在收尾后采样
+    gate.disarm();
+    const AudioCastDiagStats after_disarm = gate.cast_diag_stats();
+    EXPECT_EQ(after_disarm.blocks, st.blocks);
+    EXPECT_EQ(after_disarm.knock_hits, st.knock_hits);
+    EXPECT_EQ(after_disarm.bite_hits, st.bite_hits);
+
+    // 下次 arm() 必须干净清零全部统计字段
+    gate.arm(60.0);
+    const AudioCastDiagStats reset_st = gate.cast_diag_stats();
+    EXPECT_EQ(reset_st.blocks, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(reset_st.nonzero_blocks, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(reset_st.effective_blocks, static_cast<std::uint64_t>(0));
+    EXPECT_NEAR(reset_st.rms_max, 0.0, 1e-12);
+    EXPECT_NEAR(reset_st.peak_max, 0.0, 1e-12);
+    EXPECT_NEAR(reset_st.knock_peak_max, 0.0, 1e-12);
+    EXPECT_NEAR(reset_st.high_frac_max, 0.0, 1e-12);
+    EXPECT_NEAR(reset_st.z_max, 0.0, 1e-12);
+    EXPECT_EQ(reset_st.cand_cnt, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(reset_st.shape_rej_abs, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(reset_st.shape_rej_dur, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(reset_st.shape_rej_bounce, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(reset_st.shape_rej_valley, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(reset_st.shape_rej_crest, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(reset_st.shape_rej_hi2, static_cast<std::uint64_t>(0));
+    EXPECT_NEAR(reset_st.bite_s_max, 0.0, 1e-12);
+    EXPECT_NEAR(reset_st.bite_ratio_m1_max, 0.0, 1e-12);
+    EXPECT_NEAR(reset_st.bite_ratio_hi1_max, 0.0, 1e-12);
+    EXPECT_NEAR(reset_st.bite_ratio_hi2_max, 0.0, 1e-12);
+    EXPECT_EQ(reset_st.knock_hits, static_cast<std::uint64_t>(0));
+    EXPECT_EQ(reset_st.bite_hits, static_cast<std::uint64_t>(0));
+}

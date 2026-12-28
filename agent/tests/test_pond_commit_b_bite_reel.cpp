@@ -2330,6 +2330,208 @@ PETIT_TEST(WaitForBiteAudioRelaxedRequiresTwoConsecutiveFrames) {
     }
 }
 
+PETIT_TEST(AudioKnock_FakeActive1LsbNoiseNeverEarlyRetracts) {
+    constexpr int kSr = 48000;
+    constexpr std::size_t kFrameAudioSamples = 2400; // 50 ms @ 48 kHz
+    std::vector<std::int16_t> lsb_pcm(kFrameAudioSamples, 0);
+    for (std::size_t i = 0; i < kFrameAudioSamples; ++i) {
+        lsb_pcm[i] = ((i & 1u) == 0u) ? static_cast<std::int16_t>(1) : static_cast<std::int16_t>(-1);
+    }
+
+    // 1. 持续喂入 1-LSB (-90.3 dBFS, rms ≈ 3.05e-5) 微弱底噪超过 6.8s/7.5s：
+    //    绝不触发静默提前收竿，保持纯视觉等咬至完整超时，本竿低电平提示仅打印 1 次且输出 [AUDIO_CAST] 统计。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        BiteDetector bite;
+        AudioKnockGate gate;
+        gate.set_stream_active(true, clock.now_s());
+
+        const double t0 = clock.now_s();
+        std::vector<std::string> logs;
+        LambdaHudProbe hud([]() { return false; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.05);
+            gate.feed_pcm16(lsb_pcm.data(), lsb_pcm.size(), kSr, clock.now_s());
+            Image img(1280, 720, 3);
+            img.fill_bgr(110, 95, 75);
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.knock_gate = &gate;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        fishing_core::WaitBiteOptions wopts{};
+        wopts.timeout_s = 9.5;
+        wopts.use_knock_audio = true;
+        wopts.knock_silence_timeout_s = 6.8;
+        wopts.retract_with_wait_on_knock_silence = false;
+        double last_call = 0.0;
+        const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
+
+        EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::Timeout);
+        EXPECT_TRUE((clock.now_s() - t0) >= 9.5);
+        int click_count = 0;
+        for (const auto& ev : touch.events) {
+            if (ev.contact == 0 && ev.op == "click") ++click_count;
+        }
+        EXPECT_EQ(click_count, 0);
+
+        int low_level_msgs = 0;
+        int audio_cast_msgs = 0;
+        bool saw_untrusted_diag = false;
+        for (const auto& line : logs) {
+            if (line.find("跳过静默提前收竿") != std::string::npos) {
+                ++low_level_msgs;
+                EXPECT_TRUE(line.find("rms_max=") != std::string::npos);
+                EXPECT_TRUE(line.find("peak_max=") != std::string::npos);
+            }
+            if (line.find("[AUDIO_CAST]") != std::string::npos) {
+                ++audio_cast_msgs;
+                if (line.find("avail=1 trust=0") != std::string::npos &&
+                    line.find("eff=0") != std::string::npos) {
+                    saw_untrusted_diag = true;
+                }
+            }
+        }
+        EXPECT_EQ(low_level_msgs, 1);
+        EXPECT_EQ(audio_cast_msgs, 1);
+        EXPECT_TRUE(saw_untrusted_diag);
+    }
+
+    // 2. 1-LSB 假活跃期间若鱼在 t0+8.9s（晚于 0.9+7.5=8.4s 静默门限）出现黄钩，必须顺利纯视觉命中 Bite。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        BiteDetector bite;
+        EXPECT_TRUE(bite.set_template(make_test_bite_icon()));
+        AudioKnockGate gate;
+        gate.set_stream_active(true, clock.now_s());
+
+        const double t0 = clock.now_s();
+        LambdaHudProbe hud([]() { return false; });
+        LambdaFrames frames([&](int) {
+            clock.sleep_s(0.05);
+            gate.feed_pcm16(lsb_pcm.data(), lsb_pcm.size(), kSr, clock.now_s());
+            Image img(1280, 720, 3);
+            img.fill_bgr(110, 95, 75);
+            if ((clock.now_s() - t0) >= 8.90) {
+                draw_bite_yellow_hook_icon(img, mapper);
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.knock_gate = &gate;
+
+        fishing_core::WaitBiteOptions wopts{};
+        wopts.timeout_s = 10.5;
+        wopts.use_knock_audio = true;
+        wopts.retract_with_wait_on_knock_silence = false;
+        double last_call = 0.0;
+        const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
+        EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::Bite);
+        EXPECT_TRUE((clock.now_s() - t0) >= 8.90);
+    }
+}
+
+PETIT_TEST(AudioKnock_RealGameLevelAmbientStillTriggersSilenceRetract) {
+    constexpr int kSr = 48000;
+    constexpr std::size_t kFrameAudioSamples = 2400; // 50 ms @ 48 kHz
+    std::vector<std::int16_t> ambient_pcm(kFrameAudioSamples, 0);
+    std::uint32_t seed = 987654321u;
+    for (std::size_t i = 0; i < kFrameAudioSamples; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        const double u = static_cast<double>(seed & 0xFFFFu) / 32768.0 - 1.0;
+        // 振幅 ~0.002 -> rms ≈ 0.00115 > kKnockEffectiveRmsMin，平稳无碰钩脉冲
+        ambient_pcm[i] = static_cast<std::int16_t>(std::lround(u * 0.002 * 32767.0));
+    }
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    BiteDetector bite;
+    AudioKnockGate gate;
+    gate.set_stream_active(true, clock.now_s());
+
+    const double t0 = clock.now_s();
+    std::vector<std::string> logs;
+    // 0.9s 落水屏蔽 + 6.8s 静默 = 7.70s 触发提前收竿，模拟 0.90s 后在 t0+8.60s 恢复空闲 HUD
+    LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 8.60; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.05);
+        gate.feed_pcm16(ambient_pcm.data(), ambient_pcm.size(), kSr, clock.now_s());
+        Image img(1280, 720, 3);
+        img.fill_bgr(110, 95, 75);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.knock_gate = &gate;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    fishing_core::WaitBiteOptions wopts{};
+    wopts.timeout_s = 10.5;
+    wopts.use_knock_audio = true;
+    wopts.knock_silence_timeout_s = 6.8;
+    wopts.retract_with_wait_on_knock_silence = false;
+    double last_call = 0.0;
+    const auto wr = fishing_core::wait_for_bite_30hz(ctx, wopts, last_call);
+
+    EXPECT_EQ(wr.outcome, fishing_core::WaitBiteOutcome::CastCancelled);
+    const double elapsed = clock.now_s() - t0;
+    EXPECT_TRUE(elapsed >= 8.60);
+    EXPECT_TRUE(elapsed < 9.10);
+
+    int click_count = 0;
+    for (const auto& ev : touch.events) {
+        if (ev.contact == 0 && ev.op == "click") ++click_count;
+    }
+    EXPECT_EQ(click_count, 1);
+
+    bool saw_retract_msg = false;
+    bool saw_trusted_diag = false;
+    bool saw_low_level_msg = false;
+    for (const auto& line : logs) {
+        if (line.find("未闻碰钩声") != std::string::npos) saw_retract_msg = true;
+        if (line.find("跳过静默提前收竿") != std::string::npos) saw_low_level_msg = true;
+        if (line.find("[AUDIO_CAST]") != std::string::npos &&
+            line.find("avail=1 trust=1") != std::string::npos) {
+            saw_trusted_diag = true;
+        }
+    }
+    EXPECT_TRUE(saw_retract_msg);
+    EXPECT_TRUE(saw_trusted_diag);
+    EXPECT_FALSE(saw_low_level_msg);
+}
+
 } // namespace
 
 int main() {

@@ -68,10 +68,11 @@ internal object AgentDiagTailFilter {
         return false
     }
 
-    /** 是否应同时补录进 `recent_logs`（仅非协议行的 ORT/模型初始化与回退关键信息，供 UI 排查面板直显）。 */
+    /** 是否应同时补录进 `recent_logs`（仅非协议行的 ORT/模型初始化与回退关键信息，供 UI 排查面板直显；排除逐竿 `[AUDIO_CAST]` 统计防止挤空 80 行关键错误窗口）。 */
     fun isRecentLogWorthyDiagLine(cleanLine: String): Boolean {
         if (cleanLine.isBlank()) return false
         if (cleanLine.startsWith("@@PETIT:")) return false
+        if (cleanLine.contains("[AUDIO_CAST]")) return false
         return containsHighSignalToken(cleanLine) || cleanLine.startsWith("[petit-agent]")
     }
 

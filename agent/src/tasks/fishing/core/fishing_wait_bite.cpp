@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/runtime/log.hpp"
 #include "petit/fishing_audio.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/fishing_tuning_profile.hpp"
@@ -20,6 +21,70 @@
 namespace petit {
 
 namespace fishing_core {
+
+namespace {
+
+const char* wait_bite_outcome_tag(WaitBiteOutcome oc) noexcept {
+    switch (oc) {
+    case WaitBiteOutcome::Bite: return "bite";
+    case WaitBiteOutcome::EarlyDialogue: return "early_dialogue";
+    case WaitBiteOutcome::Timeout: return "timeout";
+    case WaitBiteOutcome::Stopped: return "stopped";
+    case WaitBiteOutcome::DurationExpired: return "duration_expired";
+    case WaitBiteOutcome::CaptureFailed: return "capture_failed";
+    case WaitBiteOutcome::StaminaExhausted: return "stamina_exhausted";
+    case WaitBiteOutcome::CastRejected: return "cast_rejected";
+    case WaitBiteOutcome::CastCancelled: return "cast_cancelled";
+    }
+    return "unknown";
+}
+
+std::string format_audio_cast_diag_line(WaitBiteOutcome oc,
+                                        double wait_s,
+                                        bool avail,
+                                        bool trusted,
+                                        const AudioCastDiagStats& d) {
+    char buf[448];
+    const int n = std::snprintf(
+        buf, sizeof(buf),
+        "[AUDIO_CAST] outcome=%s wait_s=%.2f avail=%d trust=%d "
+        "blocks=%llu nz=%llu eff=%llu "
+        "rms_max=%.6f peak_max=%.5f kpeak_max=%.5f hfrac_max=%.3f z_max=%.2f "
+        "cand=%llu rej=abs:%llu,dur:%llu,bnc:%llu,val:%llu,cr:%llu,hi2:%llu "
+        "bite_s=%.3f bite_r=m1:%.2f,hi1:%.2f,hi2:%.2f hits=k:%llu,b:%llu",
+        wait_bite_outcome_tag(oc),
+        wait_s,
+        avail ? 1 : 0,
+        trusted ? 1 : 0,
+        static_cast<unsigned long long>(d.blocks),
+        static_cast<unsigned long long>(d.nonzero_blocks),
+        static_cast<unsigned long long>(d.effective_blocks),
+        d.rms_max,
+        d.peak_max,
+        d.knock_peak_max,
+        d.high_frac_max,
+        d.z_max,
+        static_cast<unsigned long long>(d.cand_cnt),
+        static_cast<unsigned long long>(d.shape_rej_abs),
+        static_cast<unsigned long long>(d.shape_rej_dur),
+        static_cast<unsigned long long>(d.shape_rej_bounce),
+        static_cast<unsigned long long>(d.shape_rej_valley),
+        static_cast<unsigned long long>(d.shape_rej_crest),
+        static_cast<unsigned long long>(d.shape_rej_hi2),
+        d.bite_s_max,
+        d.bite_ratio_m1_max,
+        d.bite_ratio_hi1_max,
+        d.bite_ratio_hi2_max,
+        static_cast<unsigned long long>(d.knock_hits),
+        static_cast<unsigned long long>(d.bite_hits));
+    if (n <= 0) {
+        return "[AUDIO_CAST] format_error=1";
+    }
+    const std::size_t len = std::min<std::size_t>(static_cast<std::size_t>(n), sizeof(buf) - 1u);
+    return std::string(buf, len);
+}
+
+} // namespace
 
 BiteFrameEval evaluate_bite_frame(TaskContext& ctx,
                                   const ImageView& fv,
@@ -73,6 +138,7 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
     IKnockGate* knock_gate = opts.use_knock_audio ? ctx.knock_gate : nullptr;
     bool knock_was_available = false;
     bool knock_failure_logged = false;
+    bool knock_low_signal_logged = false;
     bool knock_veto_logged = false;
     int knock_logged_count = 0;
     if (knock_gate != nullptr) {
@@ -107,12 +173,28 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
     };
 
     auto finish = [&](WaitBiteOutcome oc) -> WaitBiteResult {
+        const double finish_now_s = ctx.clock->now_s();
+        out.outcome = oc;
+        out.wait_s = std::max(0.0, finish_now_s - wait_start);
+        if (knock_gate != nullptr) {
+            // 必须在 disarm() 前采样本竿音频电平与 DSP 拒收统计；生产运行时经 Logger::diag("petit-agent", ...)
+            // 在 debugMode=false 下仍直达 agent_diag_tail.log / report.json 的 agent_diag_tail 与 logcat，
+            // 并由 AgentDiagTailFilter 排除出 recentLogs（不挤占 80 行关键错误窗口，也不刷屏用户进度界面）。
+            const bool avail_end = knock_gate->available(finish_now_s);
+            const bool trust_end = knock_gate->silence_retract_trusted(finish_now_s);
+            const AudioCastDiagStats diag = knock_gate->cast_diag_stats();
+            const std::string diag_line =
+                format_audio_cast_diag_line(oc, out.wait_s, avail_end, trust_end, diag);
+            if (common::Logger::instance().has_sink()) {
+                common::Logger::instance().diag("petit-agent", diag_line, /*to_stderr=*/false);
+            } else {
+                detail::emit_info(ctx, "[DBG] " + diag_line);
+            }
+        }
         // 除严格鱼塘超时需立即进入 0.07s 末帧复检外，离开等咬循环立即卸膛以停跑后台 FFT。
         if (knock_gate != nullptr && !(opts.strict_pond_result && oc == WaitBiteOutcome::Timeout)) {
             knock_gate->disarm();
         }
-        out.outcome = oc;
-        out.wait_s = std::max(0.0, ctx.clock->now_s() - wait_start);
         out.bite_perf_log =
             " fast_bite=" + std::string(opts.fast_bite ? "1" : "0") +
             " frames=" + std::to_string(wait_frame_idx) +
@@ -177,50 +259,68 @@ WaitBiteResult wait_for_bite_30hz(TaskContext& ctx,
                         effective_bite_timeout_s = std::max(effective_bite_timeout_s, cap);
                     }
                 } else if (k_silent >= knock_silence_limit_s && !bite_by_audio_raw) {
-                    // 提前收竿前先在当前帧快检黄钩图标（<2ms），避免静默阈值与真咬钩撞车错杀上鱼。
-                    if (ctx.bite != nullptr && ctx.bite->ready() &&
-                        ctx.bite->detect(fv, *ctx.mapper, nullptr, nullptr, &bd.thresholds).has_value()) {
-                        detail::emit_info(ctx, "由黄钩图标极速命中咬钩");
-                        return finish(WaitBiteOutcome::Bite);
-                    }
-                    const int limit_tenths = static_cast<int>(std::lround(knock_silence_limit_s * 10.0));
-                    detail::emit_info(ctx, "连续 " + std::to_string(limit_tenths / 10) + "." +
-                                               std::to_string(std::abs(limit_tenths % 10)) +
-                                               " 秒未闻碰钩声，判定未入鱼口提前收竿");
-                    if (opts.retract_with_wait_on_knock_silence) {
-                        (void)retract_cast_and_wait(ctx);
+                    if (!knock_gate->silence_retract_trusted(now_t)) {
+                        // 流虽活跃（例如 1-LSB 量化底噪）但未观测到有效游戏音频电平：严禁误提前收竿，保持纯视觉等咬钩。
+                        if (!knock_low_signal_logged) {
+                            knock_low_signal_logged = true;
+                            const AudioCastDiagStats d = knock_gate->cast_diag_stats();
+                            char lvl_buf[96];
+                            const int n = std::snprintf(
+                                lvl_buf, sizeof(lvl_buf), "rms_max=%.6f peak_max=%.5f", d.rms_max, d.peak_max);
+                            const std::string lvl_str =
+                                (n > 0) ? std::string(lvl_buf, std::min<std::size_t>(static_cast<std::size_t>(n), sizeof(lvl_buf) - 1u))
+                                        : std::string("rms_max=0 peak_max=0");
+                            detail::emit_info(
+                                ctx,
+                                "音频电平过低（" + lvl_str +
+                                    "），跳过静默提前收竿并保持纯视觉等咬钩");
+                        }
                     } else {
-                        const Point cp = ctx.mapper->point("cast_button");
-                        (void)ctx.touch->click(cp.x, cp.y);
-                        if (ctx.frames != nullptr && ctx.hud_probe != nullptr) {
-                            // 单拍收竿动画实测约 1.25-1.35s；轮询空闲 HUD 期间同步检测黄钩图标，
-                            // 自定义短静默档放宽至 1.35s 覆盖完整收竿动画，避免下拍误入非空闲 OCR 卡顿。
-                            const double retract_wait_cap_s =
-                                (knock_silence_limit_s < kKnockSilenceSeconds - 1e-6) ? 1.35 : 0.95;
-                            const double retract_deadline = ctx.clock->now_s() + retract_wait_cap_s;
-                            ctx.clock->sleep_s(0.20);
-                            while (!ctx.should_stop() && ctx.clock->now_s() < retract_deadline) {
-                                auto rcap = ctx.frames->capture();
-                                if (rcap.ok() && !rcap.value.empty()) {
-                                    if (ctx.bite != nullptr && ctx.bite->ready() &&
-                                        ctx.bite->detect(rcap.value.view(), *ctx.mapper, nullptr, nullptr, &bd.thresholds).has_value()) {
-                                        detail::emit_info(ctx, "提前收竿竞态窗检出黄钩咬钩图标，直接转入收线");
-                                        return finish(WaitBiteOutcome::Bite);
+                        // 提前收竿前先在当前帧快检黄钩图标（<2ms），避免静默阈值与真咬钩撞车错杀上鱼。
+                        if (ctx.bite != nullptr && ctx.bite->ready() &&
+                            ctx.bite->detect(fv, *ctx.mapper, nullptr, nullptr, &bd.thresholds).has_value()) {
+                            detail::emit_info(ctx, "由黄钩图标极速命中咬钩");
+                            return finish(WaitBiteOutcome::Bite);
+                        }
+                        const int limit_tenths = static_cast<int>(std::lround(knock_silence_limit_s * 10.0));
+                        detail::emit_info(ctx, "连续 " + std::to_string(limit_tenths / 10) + "." +
+                                                   std::to_string(std::abs(limit_tenths % 10)) +
+                                                   " 秒未闻碰钩声，判定未入鱼口提前收竿");
+                        if (opts.retract_with_wait_on_knock_silence) {
+                            (void)retract_cast_and_wait(ctx);
+                        } else {
+                            const Point cp = ctx.mapper->point("cast_button");
+                            (void)ctx.touch->click(cp.x, cp.y);
+                            if (ctx.frames != nullptr && ctx.hud_probe != nullptr) {
+                                // 单拍收竿动画实测约 1.25-1.35s；轮询空闲 HUD 期间同步检测黄钩图标，
+                                // 自定义短静默档放宽至 1.35s 覆盖完整收竿动画，避免下拍误入非空闲 OCR 卡顿。
+                                const double retract_wait_cap_s =
+                                    (knock_silence_limit_s < kKnockSilenceSeconds - 1e-6) ? 1.35 : 0.95;
+                                const double retract_deadline = ctx.clock->now_s() + retract_wait_cap_s;
+                                ctx.clock->sleep_s(0.20);
+                                while (!ctx.should_stop() && ctx.clock->now_s() < retract_deadline) {
+                                    auto rcap = ctx.frames->capture();
+                                    if (rcap.ok() && !rcap.value.empty()) {
+                                        if (ctx.bite != nullptr && ctx.bite->ready() &&
+                                            ctx.bite->detect(rcap.value.view(), *ctx.mapper, nullptr, nullptr, &bd.thresholds).has_value()) {
+                                            detail::emit_info(ctx, "提前收竿竞态窗检出黄钩咬钩图标，直接转入收线");
+                                            return finish(WaitBiteOutcome::Bite);
+                                        }
+                                        if (is_idle_hud(ctx, rcap.value.view())) {
+                                            break;
+                                        }
                                     }
-                                    if (is_idle_hud(ctx, rcap.value.view())) {
+                                    if (ctx.clock->now_s() + 0.06 >= retract_deadline) {
                                         break;
                                     }
+                                    ctx.clock->sleep_s(0.06);
                                 }
-                                if (ctx.clock->now_s() + 0.06 >= retract_deadline) {
-                                    break;
-                                }
-                                ctx.clock->sleep_s(0.06);
+                            } else {
+                                ctx.clock->sleep_s(0.45);
                             }
-                        } else {
-                            ctx.clock->sleep_s(0.45);
                         }
+                        return finish(WaitBiteOutcome::CastCancelled);
                     }
-                    return finish(WaitBiteOutcome::CastCancelled);
                 }
             } else if (knock_was_available && !knock_failure_logged) {
                 knock_failure_logged = true;
