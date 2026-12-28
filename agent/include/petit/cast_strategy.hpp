@@ -534,6 +534,7 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.cap_coastal_onnx_bite_timeout = true;
 
         p.predictive_lead = true;
+        p.skip_initial_onnx_vel_probe = true;
         p.direct_first_move = false;
         p.use_fixed_nominal_gain = true;
         p.fast_damped_first_jump = true;
@@ -585,6 +586,7 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.cap_coastal_onnx_bite_timeout = true;
 
         p.predictive_lead = true;
+        p.skip_initial_onnx_vel_probe = true;
         p.direct_first_move = false;
         p.use_fixed_nominal_gain = true;
         p.fast_damped_first_jump = true;

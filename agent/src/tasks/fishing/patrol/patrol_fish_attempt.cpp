@@ -245,10 +245,10 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             (tuning_prof != nullptr && tuning_prof->has_data)
                 ? tuning_prof->pond_hot_tuning
                 : PondHotTuningProfile{};
-        // 海岸极速首跳参数（对齐 Shared 4.0 1d0abf5b，零影响鱼塘、零依赖外部调试覆盖文件）：
-        // 抬高首跳阻尼至 0.94 + 收紧在途防重发窗至 0.10s + 起手按压降至 0.15s，每竿瞄准再省 ~0.4–0.6s。
-        coastal_hot.cast_hold_before_drag_s = std::min(coastal_hot.cast_hold_before_drag_s, 0.15);
-        coastal_hot.first_jump_frac_override = std::max(coastal_hot.first_jump_frac_override, 0.94);
+        // 海岸极速首跳与白线平权参数（零影响鱼塘、零依赖外部调试覆盖文件）：
+        // 起手按压降至 0.11s + 首跳阻尼 0.96 + 在途防重发窗 0.10s + 实线圈零微调放宽至 34px/dy<=24px（消除 R0/R1 多余微调反推歪）。
+        coastal_hot.cast_hold_before_drag_s = std::min(coastal_hot.cast_hold_before_drag_s, 0.11);
+        coastal_hot.first_jump_frac_override = std::max(coastal_hot.first_jump_frac_override, 0.96);
         coastal_hot.v040_inflight_fresh_s = (coastal_hot.v040_inflight_fresh_s > 0.0)
             ? std::min(coastal_hot.v040_inflight_fresh_s, 0.10)
             : 0.10;
@@ -256,11 +256,11 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         if (prof.fast_damped_first_jump) {
             eff_hold_before_drag_s = std::clamp(coastal_hot.cast_hold_before_drag_s, 0.11, 0.35);
         }
-        coastal_hot.solid_zero_nudge_max_dist_720 = std::min(coastal_hot.solid_zero_nudge_max_dist_720, 28.0);
-        coastal_hot.solid_zero_nudge_low_conf_dist_720 = std::min(coastal_hot.solid_zero_nudge_low_conf_dist_720, 22.0);
-        coastal_hot.solid_zero_nudge_max_dy_720 = std::min(coastal_hot.solid_zero_nudge_max_dy_720, 18.0);
-        coastal_hot.solid_one_nudge_max_dist_720 = std::min(coastal_hot.solid_one_nudge_max_dist_720, 36.0);
-        coastal_hot.solid_wide_max_dist_720 = std::min(coastal_hot.solid_wide_max_dist_720, 40.0);
+        coastal_hot.solid_zero_nudge_max_dist_720 = std::min(coastal_hot.solid_zero_nudge_max_dist_720, 34.0);
+        coastal_hot.solid_zero_nudge_low_conf_dist_720 = std::min(coastal_hot.solid_zero_nudge_low_conf_dist_720, 26.0);
+        coastal_hot.solid_zero_nudge_max_dy_720 = std::min(coastal_hot.solid_zero_nudge_max_dy_720, 24.0);
+        coastal_hot.solid_one_nudge_max_dist_720 = std::min(coastal_hot.solid_one_nudge_max_dist_720, 40.0);
+        coastal_hot.solid_wide_max_dist_720 = std::min(coastal_hot.solid_wide_max_dist_720, 44.0);
         // 海岸模式抬高普通鱼黄波确认窗（0.22s / 0.42s + 严格 2 帧确认）：
         // RMX3888 实测咬钩黄钩残影可持续 ~165ms，0.14s 仍可能被 2 帧残影在渔轮切出前误锁连点；
         // 0.22s 彻底跨过残影切换期，零影响白线鱼塘热调参（0.09s/0.13s）。
@@ -399,8 +399,9 @@ FishAttemptResult attempt_fish_with_stamina_retry(
                 fishing_core::run_one_bite_and_reel(ctx, cfg, illum, res, last_call_check_t, &stamina_frame, deadline_s,
                                       b_hint, session_stats, target.is_gold,
                                       /*strict_pond_result=*/false, /*already_bitten=*/false,
-                                      /*allow_visual_toast_fallback=*/false, /*max_post_wait_s=*/1.20,
-                                      /*fast_bite=*/true);
+                                      /*allow_visual_toast_fallback=*/false, /*max_post_wait_s=*/0.55,
+                                      /*fast_bite=*/true, /*pre_calm_button_baseline=*/{},
+                                      /*passive_frame_poll=*/{}, /*knock_silence_timeout_s=*/6.8);
             if (co == fishing_core::CastReelOutcome::Caught) {
                 fishing_timing.finish(RouteResult::Ok);
                 return FishAttemptResult::Caught;
@@ -471,6 +472,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         (void)retract_if_line_still_active(ctx, stamina_frame.view(), 0.18);
         AutoEatConfig ecfg{};
         ecfg.defer_when_slot_hidden = false;
+        ecfg.poll_interval_s = 0.15;
         bool pre_blocked = false;
         const AutoEatResult er = fishing_core::run_safe_eat_with_rod_retry(
             ctx, ecfg, /*force_attempt=*/true, res.eat_attempts, pre_blocked);
