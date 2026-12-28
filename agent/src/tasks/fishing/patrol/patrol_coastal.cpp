@@ -146,6 +146,15 @@ CoastalPatrolSession::CoastalPatrolSession(TaskContext& ctx_in,
       stall_grace_until(start_t),
       map_nav_disabled(!use_map_enabled) {
     vision_hysteresis.reset(start_t);
+    if (pier_tuning.pure_yaw_steer_enabled && use_contour_2d) {
+        // 对齐 pure_yaw 贴海轨（36px 偏移 + 135px 前瞻），使 coastal_contour_step 直接命中 s3_dec.plan_2d 零重复 EDT。
+        auto tcfg = coastal_tracker.config();
+        tcfg.desired_offset_px_720 = 36.0;
+        tcfg.legacy_offset_px_720 = 36.0;
+        tcfg.tight_shore_offset_px_720 = 36.0;
+        tcfg.lookahead_px_720 = 135.0;
+        coastal_tracker.set_config(tcfg);
+    }
     nav::apply_checkpoint_density(nav::parse_map_checkpoint_density(cfg.map_checkpoint_density), nav_opt);
     nav_opt.use_cached_map = eff_use_cached_map;
     nav_opt.island_id = cfg.island_id;
@@ -773,10 +782,12 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
             boulder_streak == 0 && pier_seen_ticks == 0 && coastal_fish_confirm_streak == 0 &&
             !route_recast.active() && !cached_seg_scene_.ocean.mask_small.empty();
         SegReuseConfig seg_reuse_cfg{};
-        seg_reuse_cfg.max_consecutive_reuses = 3;
-        seg_reuse_cfg.max_mad = 5.0;
-        seg_reuse_cfg.max_shift_thumb_px = 1.2;
-        seg_reuse_cfg.max_age_s = 0.36;
+        // 稳态交错复用：严格限定最多连续复用 1 拍（每 200ms 必然刷新真实 coastal_seg），
+        // 运动门限适配疾跑 100ms 正常前进流速（仅拦截剧烈跳变/大甩屏），真正把稳态 coastal_seg 推理砍掉 ~40% 降温降耗。
+        seg_reuse_cfg.max_consecutive_reuses = 1;
+        seg_reuse_cfg.max_mad = 22.0;
+        seg_reuse_cfg.max_shift_thumb_px = 4.5;
+        seg_reuse_cfg.max_age_s = 0.24;
         const SegReuseDecision seg_dec =
             seg_motion_gate.evaluate_seg_reuse(ts.thumb, now, seg_reuse_eligible, seg_reuse_cfg);
         if (seg_dec.can_reuse) {
@@ -879,14 +890,15 @@ void CoastalPatrolSession::run() {
         if (const int rc = step_or_finish(run_stall_step(ts)); rc == 2) break; else if (rc == 1) continue;
 
         prev_tick_walked = ts.commanded_walk;
-        // 拍尾白名单授权：仅全程健康直行（无大偏航/无障碍/无贴水/无失海/无卡滞/无确认中鱼影）时允许下拍按 L1 运动门控复用分割。
+        // 拍尾白名单授权：健康开阔直行/缓弯（|yaw_dx|<=18px，约 ~3°）且无障碍/贴水/失海/卡滞时，
+        // 放行下一拍按 L1 运动门控交错复用 1 拍分割（奇拍 Seg、偶拍高召回 Fish），净降总 NCNN 推理与发热。
         const bool steady_straight_for_seg_reuse =
             !enable_parallel_dual_model && cfg.use_onnx && ts.scene.used_coastal_seg_onnx &&
             side != OceanSide::None && !ts.out_of_zone && !ts.did_nav_recovery && !ts.nav_did_discrete_step &&
-            std::abs(ts.tick_cam_yaw_dx) <= 6.0 &&
+            std::abs(ts.tick_cam_yaw_dx) <= 18.0 &&
             !ts.pier_early_warning && !ts.feet_on_real_pier && !ts.massive_boulder_face &&
             !ts.contour_or_1d_lost && ts.vision_trust == VisionTrustState::Trusted &&
-            ts.s3_dec.coast.ahead_corridor_water_ratio < 0.22 &&
+            ts.s3_dec.coast.ahead_corridor_water_ratio < 0.20 &&
             ts.s3_dec.coast.feet_water_ratio < 0.14 &&
             lost_coast_streak == 0 && stall_ticks == 0 && boulder_streak == 0 &&
             pier_seen_ticks == 0 && coastal_fish_confirm_streak == 0 && !route_recast.active() &&

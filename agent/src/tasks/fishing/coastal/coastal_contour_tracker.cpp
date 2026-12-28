@@ -309,7 +309,7 @@ CoastalPatrolDecision CoastalContourTracker::evaluate_masks_core(
 
     const double effective_offset_px =
         cfg_.prefer_tight_shore_1d
-            ? std::clamp(cfg_.desired_offset_px_720, 40.0, 75.0)
+            ? std::clamp(cfg_.desired_offset_px_720, 36.0, 75.0)
             : cfg_.desired_offset_px_720;
     const double analyze_1d_offset_px =
         cfg_.prefer_tight_shore_1d ? effective_offset_px : cfg_.legacy_offset_px_720;

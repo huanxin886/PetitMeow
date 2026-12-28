@@ -30,11 +30,14 @@ TickFlow CoastalPatrolSession::run_steer_step(CoastalTickState& ts) {
     const double seaward_bearing = (side == OceanSide::Left) ? (-eff_b) : eff_b;
     const double seaward_preview =
         (side == OceanSide::Left) ? (-contour_plan->preview_bearing_deg) : contour_plan->preview_bearing_deg;
+    const bool pure_yaw_patrol_active =
+        pier_tuning.pure_yaw_steer_enabled && stick.is_multitouch() && side != OceanSide::None;
     const double raw_ocean_dist_px = contour_plan->player_ocean_dist_px;
     // 浅滩上只要 raw>48px 即测算含连通浪花/浅水的真实水线距；
-    // 宽海葵湾腹地远离真深水 (raw>=250px || oc<12%) 时立即解除浅滩压制，回退至 raw_ocean_dist_px。
+    // pure_yaw 模式由 PureYawEdgePDController 直接消费 raw_ocean_dist_px，跳过冗余的 BFS+双 EDT+HSV 浪花距离场计算。
     const double guard_ocean_dist_px =
-        (raw_ocean_dist_px > 80.0 || (scene.on_tidal_flat && raw_ocean_dist_px > 48.0))
+        (!pure_yaw_patrol_active &&
+         (raw_ocean_dist_px > 80.0 || (scene.on_tidal_flat && raw_ocean_dist_px > 48.0)))
             ? compute_surf_aware_shore_dist_px(
                   fv, steer_mask_view, pier_mask.view(), ctx.mapper, raw_ocean_dist_px)
             : raw_ocean_dist_px;
@@ -80,8 +83,6 @@ TickFlow CoastalPatrolSession::run_steer_step(CoastalTickState& ts) {
         !st.turning_seaward &&
         (coast.ocean_ratio < 0.28) &&
         (coast.ahead_corridor_water_ratio < 0.22);
-    const bool pure_yaw_patrol_active =
-        pier_tuning.pure_yaw_steer_enabled && stick.is_multitouch() && side != OceanSide::None;
     // R68：纯视角+固定侧顶角模式下彻底禁用常规巡海 force_pivot，杜绝停步原地甩镜打转。
     const bool force_pivot =
         !pure_yaw_patrol_active &&

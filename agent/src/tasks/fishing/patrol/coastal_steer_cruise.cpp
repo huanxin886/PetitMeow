@@ -243,77 +243,81 @@ TickFlow CoastalPatrolSession::run_contour_cruise_step(CoastalTickState& ts, con
          (tidal_wall_guard.far_from_deep_ocean && raw_ocean_dist_px >= 140.0 &&
           coast.front_ocean_ratio < 0.20));
     constexpr double kFwdAngle = -VirtualJoystick::kPi * 0.5;
-    double desired_walk_angle =
-        pier_first_tick_evade
-            ? s3_dec.recommended_move_angle_rad
-            : (use_s3_shore_angle ? s3_dec.recommended_move_angle_rad : kFwdAngle);
-    if (!pier_first_tick_evade && need_curve_sea_carve) {
-        // 高速巡海遇向海侧外拐凸弯或外扩漂移时，左摇杆同步向海侧压弯切入（10°..45°），
-        // 与相机偏航双协同紧贴水线，杜绝沿切线滑上干沙滩，同时受真近岸硬保护零顶深水墙。
-        const double drift_term = std::max(0.0, eff_water_dist - 52.0) / 210.0;
-        const double bend_term =
-            std::max(0.0, seaward_bearing - 10.0) * 0.014 +
-            std::max(0.0, seaward_preview - 20.0) * 0.005;
-        const double carve_rad =
-            std::clamp(0.14 + drift_term + bend_term + (drifting_outward ? 0.10 : 0.0), 0.18, 0.78);
-        pull_angle_seaward(desired_walk_angle, side, kFwdAngle, carve_rad);
-    }
-    const bool tidal_deep_wall_close = tidal_wall_guard.tidal_deep_wall_close;
-    if (!pier_first_tick_evade && !s3_dec.too_close_to_water && tidal_deep_wall_close) {
-        // 紧贴海葵浅滩深水落差空气墙 (raw<=230px, oc>=14%, gdist<=50px)：严禁任何向海侧分量，保持直行或 5° 微向陆保通（L/R 严格对称）。
-        const double inland_nudge_rad =
-            (seaward_bearing > 8.0 || raw_ocean_dist_px >= 110.0) ? 0.08726646259971647 : 0.0;
+    double desired_walk_angle = kFwdAngle;
+    petit::coastal::CoastalCruiseYawOutput yaw_out{};
+    if (!pure_yaw_patrol_active) {
         desired_walk_angle =
-            (side == OceanSide::Left) ? (kFwdAngle + inland_nudge_rad) : (kFwdAngle - inland_nudge_rad);
+            pier_first_tick_evade
+                ? s3_dec.recommended_move_angle_rad
+                : (use_s3_shore_angle ? s3_dec.recommended_move_angle_rad : kFwdAngle);
+        if (!pier_first_tick_evade && need_curve_sea_carve) {
+            // 高速巡海遇向海侧外拐凸弯或外扩漂移时，左摇杆同步向海侧压弯切入（10°..45°），
+            // 与相机偏航双协同紧贴水线，杜绝沿切线滑上干沙滩，同时受真近岸硬保护零顶深水墙。
+            const double drift_term = std::max(0.0, eff_water_dist - 52.0) / 210.0;
+            const double bend_term =
+                std::max(0.0, seaward_bearing - 10.0) * 0.014 +
+                std::max(0.0, seaward_preview - 20.0) * 0.005;
+            const double carve_rad =
+                std::clamp(0.14 + drift_term + bend_term + (drifting_outward ? 0.10 : 0.0), 0.18, 0.78);
+            pull_angle_seaward(desired_walk_angle, side, kFwdAngle, carve_rad);
+        }
+        const bool tidal_deep_wall_close = tidal_wall_guard.tidal_deep_wall_close;
+        if (!pier_first_tick_evade && !s3_dec.too_close_to_water && tidal_deep_wall_close) {
+            // 紧贴海葵浅滩深水落差空气墙 (raw<=230px, oc>=14%, gdist<=50px)：严禁任何向海侧分量，保持直行或 5° 微向陆保通（L/R 严格对称）。
+            const double inland_nudge_rad =
+                (seaward_bearing > 8.0 || raw_ocean_dist_px >= 110.0) ? 0.08726646259971647 : 0.0;
+            desired_walk_angle =
+                (side == OceanSide::Left) ? (kFwdAngle + inland_nudge_rad) : (kFwdAngle - inland_nudge_rad);
+        }
+        // R29：多指贴海侧滑模式禁用深水凹湾向陆大角蟹行（原 45° 往沙滩外拉），
+        // 凹湾顺弯全权交由右手平滑偏航完成，左摇杆始终保持正前或微向海贴着碰撞体侧滑。
+        const bool need_deep_bay_carve = !stick.is_multitouch();
+        const double bay_inland_carve_rad =
+            (need_deep_bay_carve && !pier_first_tick_evade && !pier_any_nearby && !boulder_ahead)
+                ? detail::compute_deep_bay_inland_carve_rad(side, eff_b, coast.ahead_corridor_water_ratio)
+                : 0.0;
+        const bool deep_bay_inland_carve = (std::abs(bay_inland_carve_rad) > 1e-6);
+        if (deep_bay_inland_carve) {
+            const double existing_inland_rad =
+                (side == OceanSide::Left) ? (desired_walk_angle - kFwdAngle) : (kFwdAngle - desired_walk_angle);
+            const double eff_inland_rad = std::max(existing_inland_rad, std::abs(bay_inland_carve_rad));
+            desired_walk_angle =
+                (side == OceanSide::Left) ? (kFwdAngle + eff_inland_rad) : (kFwdAngle - eff_inland_rad);
+        }
+        if (!pier_first_tick_evade && (surf_shore_close || pier_early_warning) && side != OceanSide::None) {
+            // 硬不变量：近岸保护区或前方木码头初露端倪时，绝不允许任何残留向海侧偏角分量（L/R 严格对称）。
+            clamp_angle_no_seaward(desired_walk_angle, side, kFwdAngle);
+        }
+        // 平滑连续巡航偏航与贴海碰撞体侧滑控制器：
+        // 撤除防踩水向陆推，将视野海面占比（ocean_ratio）与切线/贴边/防怼墙全部融进右手 slew_camera，
+        // 左摇杆全程满顶外圈只做 ±3°..±8° 微调贴海侧滑。
+        petit::coastal::CoastalCruiseYawInput yaw_in{};
+        yaw_in.ocean_side = side;
+        yaw_in.bearing_deg = raw_b;
+        yaw_in.preview_bearing_deg = contour_plan->preview_bearing_deg;
+        yaw_in.target_lane_px = eff_contour_offset;
+        yaw_in.eff_water_dist_px =
+            (scene.on_tidal_flat && coast.ocean_ratio < 0.30)
+                ? std::max(eff_water_dist, raw_ocean_dist_px)
+                : eff_water_dist;
+        yaw_in.feet_water_ratio = coast.feet_water_ratio;
+        yaw_in.ahead_corridor_water_ratio = deep_ahead_water_ratio;
+        yaw_in.ocean_ratio =
+            (scene.on_tidal_flat && scene.raw_deep_ocean_ratio > 0.0)
+                ? std::min(coast.ocean_ratio, std::max(scene.raw_deep_ocean_ratio + 0.14, 0.36))
+                : coast.ocean_ratio;
+        yaw_in.pier_nearby = pier_any_nearby;
+        yaw_in.pier_early_warning = pier_early_warning;
+        yaw_in.boulder_ahead = boulder_ahead;
+        yaw_in.too_close_to_water = false;
+        yaw_in.pier_first_tick_evade = pier_first_tick_evade;
+        yaw_in.deep_bay_inland_carve = deep_bay_inland_carve;
+        yaw_in.on_tidal_flat = scene.on_tidal_flat;
+        yaw_in.dt_s = std::clamp(frame_age_s, 0.05, 0.50);
+        yaw_in.safe_walk_angle_rad = desired_walk_angle;
+        yaw_out = cruise_yaw_ctrl.step(yaw_in);
+        desired_walk_angle = yaw_out.walk_angle_rad;
     }
-    // R29：多指贴海侧滑模式禁用深水凹湾向陆大角蟹行（原 45° 往沙滩外拉），
-    // 凹湾顺弯全权交由右手平滑偏航完成，左摇杆始终保持正前或微向海贴着碰撞体侧滑。
-    const bool need_deep_bay_carve = !stick.is_multitouch();
-    const double bay_inland_carve_rad =
-        (need_deep_bay_carve && !pier_first_tick_evade && !pier_any_nearby && !boulder_ahead)
-            ? detail::compute_deep_bay_inland_carve_rad(side, eff_b, coast.ahead_corridor_water_ratio)
-            : 0.0;
-    const bool deep_bay_inland_carve = (std::abs(bay_inland_carve_rad) > 1e-6);
-    if (deep_bay_inland_carve) {
-        const double existing_inland_rad =
-            (side == OceanSide::Left) ? (desired_walk_angle - kFwdAngle) : (kFwdAngle - desired_walk_angle);
-        const double eff_inland_rad = std::max(existing_inland_rad, std::abs(bay_inland_carve_rad));
-        desired_walk_angle =
-            (side == OceanSide::Left) ? (kFwdAngle + eff_inland_rad) : (kFwdAngle - eff_inland_rad);
-    }
-    if (!pier_first_tick_evade && (surf_shore_close || pier_early_warning) && side != OceanSide::None) {
-        // 硬不变量：近岸保护区或前方木码头初露端倪时，绝不允许任何残留向海侧偏角分量（L/R 严格对称）。
-        clamp_angle_no_seaward(desired_walk_angle, side, kFwdAngle);
-    }
-    // 平滑连续巡航偏航与贴海碰撞体侧滑控制器：
-    // 撤除防踩水向陆推，将视野海面占比（ocean_ratio）与切线/贴边/防怼墙全部融进右手 slew_camera，
-    // 左摇杆全程满顶外圈只做 ±3°..±8° 微调贴海侧滑。
-    petit::coastal::CoastalCruiseYawInput yaw_in{};
-    yaw_in.ocean_side = side;
-    yaw_in.bearing_deg = raw_b;
-    yaw_in.preview_bearing_deg = contour_plan->preview_bearing_deg;
-    yaw_in.target_lane_px = eff_contour_offset;
-    yaw_in.eff_water_dist_px =
-        (scene.on_tidal_flat && coast.ocean_ratio < 0.30)
-            ? std::max(eff_water_dist, raw_ocean_dist_px)
-            : eff_water_dist;
-    yaw_in.feet_water_ratio = coast.feet_water_ratio;
-    yaw_in.ahead_corridor_water_ratio = deep_ahead_water_ratio;
-    yaw_in.ocean_ratio =
-        (scene.on_tidal_flat && scene.raw_deep_ocean_ratio > 0.0)
-            ? std::min(coast.ocean_ratio, std::max(scene.raw_deep_ocean_ratio + 0.14, 0.36))
-            : coast.ocean_ratio;
-    yaw_in.pier_nearby = pier_any_nearby;
-    yaw_in.pier_early_warning = pier_early_warning;
-    yaw_in.boulder_ahead = boulder_ahead;
-    yaw_in.too_close_to_water = false;
-    yaw_in.pier_first_tick_evade = pier_first_tick_evade;
-    yaw_in.deep_bay_inland_carve = deep_bay_inland_carve;
-    yaw_in.on_tidal_flat = scene.on_tidal_flat;
-    yaw_in.dt_s = std::clamp(frame_age_s, 0.05, 0.50);
-    yaw_in.safe_walk_angle_rad = desired_walk_angle;
-    const auto yaw_out = cruise_yaw_ctrl.step(yaw_in);
-    desired_walk_angle = yaw_out.walk_angle_rad;
     // R37：侧边紧顶深海碰撞体（Collider-Hug Rail）——涉浅水直进，恒定 26°..34° (0.45..0.60 rad) 向海斜顶；
     // 离岸干沙/远深海浅滩加压 29°..35.5° (0.50..0.62 rad)；草地/雪坡露头立刻 35°..50° 强行横切回海；
     // 仅纯深海前墙 (>=42%) 才降至 14° (0.24 rad) 贴壁交由右手镜头顺弯。

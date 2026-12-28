@@ -3944,6 +3944,120 @@ PETIT_TEST(Wave6_CoastalMovingConfirmPitchSkipAndOpenCoastMapSkip) {
         const auto lr3 = sample_lowres_scene_32x18(f3.view());
         EXPECT_TRUE(compute_lowres_scene_mad(lr1, lr3) >= 20.0);
     }
+
+    // 11. P0 海钓效率不变量：高速策略跳过冗余双帧初速探针 + 未转镜起鱼免跑 R35 + 同位连钓精准筛选可达高置信鱼影。
+    {
+        const auto p037 = petit::resolve_cast_strategy_profile(petit::CastStrategy::V037FastPrecise);
+        const auto p040 = petit::resolve_cast_strategy_profile(petit::CastStrategy::V040Adaptive);
+        EXPECT_TRUE(p037.skip_initial_onnx_vel_probe);
+        EXPECT_TRUE(p040.skip_initial_onnx_vel_probe);
+
+        EXPECT_FALSE(should_run_post_fish_r35_reset(
+            petit::OceanSide::Left, /*post_rotated_cam=*/false, /*post_fp_triggered=*/false,
+            /*post_idle_ok=*/true, FishAttemptResult::Caught));
+        EXPECT_TRUE(should_run_post_fish_r35_reset(
+            petit::OceanSide::Left, /*post_rotated_cam=*/true, false, true, FishAttemptResult::Caught));
+        EXPECT_TRUE(should_run_post_fish_r35_reset(
+            petit::OceanSide::Left, false, /*post_fp_triggered=*/true, true, FishAttemptResult::Caught));
+        EXPECT_TRUE(should_run_post_fish_r35_reset(
+            petit::OceanSide::Left, false, false, /*post_idle_ok=*/false, FishAttemptResult::Caught));
+        EXPECT_TRUE(should_run_post_fish_r35_reset(
+            petit::OceanSide::Left, false, false, true, FishAttemptResult::Missed));
+        EXPECT_FALSE(should_run_post_fish_r35_reset(
+            petit::OceanSide::None, true, true, false, FishAttemptResult::Missed));
+
+        petit::CoordMapper mapper(1280, 720);
+        petit::FishShadow behind{};
+        behind.cx = 640;
+        behind.cy = 500;
+        behind.score = 0.90;
+        petit::FishShadow low_conf{};
+        low_conf.cx = 640;
+        low_conf.cy = 240;
+        low_conf.score = 0.30;
+        petit::FishShadow far_fish{};
+        far_fish.cx = 640;
+        far_fish.cy = 100;
+        far_fish.score = 0.85;
+        petit::FishShadow good_fish{};
+        good_fish.cx = 700;
+        good_fish.cy = 250;
+        good_fish.score = 0.65;
+        const auto picked = select_coastal_chain_fish_candidate(
+            {behind, low_conf, far_fish, good_fish}, mapper, /*min_score=*/0.42);
+        EXPECT_TRUE(picked.has_value());
+        EXPECT_EQ(picked->cx, 700);
+        EXPECT_EQ(picked->cy, 250);
+    }
+
+    // 12. P2 单拍 1 EDT 不变量：CoastalContourTracker 放行 36.0px pure_yaw 贴岸偏移，避免与 coastal_contour_step 失配触发二次 EDT。
+    {
+        petit::coastal::PatrolTrackerConfig tcfg = petit::coastal::PatrolTrackerConfig::tight_shore();
+        tcfg.use_contour_2d = true;
+        tcfg.desired_offset_px_720 = 36.0;
+        tcfg.tight_shore_offset_px_720 = 36.0;
+        tcfg.lookahead_px_720 = 135.0;
+        petit::coastal::CoastalContourTracker tracker(tcfg);
+        petit::Image empty_mask;
+        const auto dec = tracker.step_from_masks(empty_mask.view());
+        EXPECT_TRUE(std::abs(dec.recommended_offset_px_720 - 36.0) < 1e-6);
+    }
+
+    // 13. R5 巡海 Seg/Fish 严格交错与转屏未复检门控不变量
+    {
+        // 非预筛态（候选确认中/越界补抛）：无论节拍/CV 一律放行全速复核
+        EXPECT_TRUE(should_run_coastal_cruise_fish_det(false, false, false, false));
+        // 纯巡海空窗期：未满 0.18s 最小交错间隔一律跳过，即便 CV 或兜底为真（奇拍跑 seg、偶拍跑 fish）
+        EXPECT_FALSE(should_run_coastal_cruise_fish_det(true, false, true, true));
+        // 满最小间隔后：按兜底或 CV 候选决定
+        EXPECT_FALSE(should_run_coastal_cruise_fish_det(true, true, false, false));
+        EXPECT_TRUE(should_run_coastal_cruise_fish_det(true, true, false, true));
+        EXPECT_TRUE(should_run_coastal_cruise_fish_det(true, true, true, false));
+
+        // 转屏对准后若 detect_fn 返回空，必须明确回报 out_reacquired_after_turn=false；命中则回报 true
+        petit::CoordMapper mapper(1280, 720);
+        StepClock clk;
+        RecordingTouch hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrames frames([](int) { return make_blank_frame(); });
+        petit::TaskContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.clock = &clk;
+        ctx.touch = &guard;
+        ctx.frames = &frames;
+        petit::VirtualJoystick stick(guard, mapper, clk, 1.0);
+
+        petit::FishShadow t_miss{};
+        t_miss.cx = 320;
+        t_miss.cy = 240;
+        double dx_miss = 0.0;
+        bool reacq_miss = true;
+        center_camera_on_fish(
+            ctx, stick, t_miss,
+            [](const petit::ImageView&) { return std::vector<petit::FishShadow>{}; },
+            dx_miss, 520.0, 2, petit::CastStrategy::V037FastPrecise, std::nullopt, nullptr, &reacq_miss);
+        EXPECT_TRUE(std::abs(dx_miss) > 10.0);
+        EXPECT_FALSE(reacq_miss);
+
+        petit::FishShadow t_hit{};
+        t_hit.cx = 320;
+        t_hit.cy = 240;
+        double dx_hit = 0.0;
+        bool reacq_hit = false;
+        center_camera_on_fish(
+            ctx, stick, t_hit,
+            [](const petit::ImageView&) {
+                petit::FishShadow f{};
+                f.cx = 645;
+                f.cy = 210;
+                f.score = 0.85;
+                return std::vector<petit::FishShadow>{f};
+            },
+            dx_hit, 520.0, 2, petit::CastStrategy::V037FastPrecise, std::nullopt, nullptr, &reacq_hit);
+        EXPECT_TRUE(reacq_hit);
+        EXPECT_EQ(t_hit.cx, 645);
+        EXPECT_EQ(t_hit.cy, 210);
+    }
 }
 
 int main() {

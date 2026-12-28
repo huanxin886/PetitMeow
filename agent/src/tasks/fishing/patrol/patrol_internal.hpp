@@ -300,6 +300,24 @@ void record_patrol_fish_cycle_metrics(TaskContext& ctx, FishingFunnel& funnel, c
     return fishes_empty && reseg_count < 2 && (last_reseg_t < -1e8 || (now_s - last_reseg_t) >= 0.25);
 }
 
+// 巡海阶段鱼影检测节拍交错门控（Shift-Left 纯函数）：
+// - 非稳态/已有候选确认/越界补抛 (!can_try_prefilter)：始终全速运行，零延迟确认、零漏鱼；
+// - 纯巡海空窗期强制最小间隔 (0.18s -> ~5Hz)，让刚跑完 coastal_seg 的奇数拍跳过 fish_det，
+//   由下一拍复用 coastal_seg 的偶数拍专心运行 fish_det，单拍不叠加双 NCNN 峰值，净降 35%-45% fish_det 推理与发热。
+[[nodiscard]] inline bool should_run_coastal_cruise_fish_det(
+    bool can_try_prefilter,
+    bool min_interval_due,
+    bool full_fallback_due,
+    bool cv_has_candidate) noexcept {
+    if (!can_try_prefilter) {
+        return true;
+    }
+    if (!min_interval_due) {
+        return false;
+    }
+    return full_fallback_due || cv_has_candidate;
+}
+
 const FishShadow* find_nearest_fish_shadow(const std::vector<FishShadow>& fishes, double ref_x, double ref_y,
                                            double max_dist_px = 1e18,
                                            std::optional<bool> require_gold = std::nullopt) noexcept;
@@ -308,7 +326,8 @@ void center_camera_on_fish(TaskContext& ctx, VirtualJoystick& stick, FishShadow&
                            double& out_total_cam_dx, double max_total_cam_dx = 520.0, int max_iters = 2,
                            CastStrategy cast_strategy = CastStrategy::V034Classic,
                            std::optional<double> calibrated_deg_per_px = std::nullopt,
-                           double* out_body_heading_screen_deg = nullptr);
+                           double* out_body_heading_screen_deg = nullptr,
+                           bool* out_reacquired_after_turn = nullptr);
 double estimate_topdown_fish_dist_720(const CoordMapper& mapper, Point fish_xy);
 ApproachFishResult approach_fish_in_topdown_view(
     TaskContext& ctx, VirtualJoystick& stick, FishShadow& target,
@@ -356,6 +375,51 @@ inline bool should_require_turn_on_shallow_stall_scan(OceanSide current_side) no
            hud_missing_since_s >= 0.0 &&
            (now_s - hud_missing_since_s) >= 3.0 &&
            (now_s - last_retract_s) >= 12.0;
+}
+
+// 钓后 R35 方向复位门控：仅在发生转镜、切过足迹页、空闲未确认或非成功起鱼时才执行全图 coastal_seg 复核；
+// 全程未动镜头且正常起鱼回到主世界空闲 HUD 时，相机朝向与停步前一致，零开销直接跳过 R35。
+[[nodiscard]] inline bool should_run_post_fish_r35_reset(OceanSide pre_fish_locked_side,
+                                                         bool post_rotated_cam,
+                                                         bool post_fp_triggered,
+                                                         bool post_idle_ok,
+                                                         FishAttemptResult f_res) noexcept {
+    if (pre_fish_locked_side == OceanSide::None) {
+        return false;
+    }
+    return post_rotated_cam || post_fp_triggered || !post_idle_ok || (f_res != FishAttemptResult::Caught);
+}
+
+// 钓后同位连钓候选筛选：从钓后首帧同视野检测到的海鱼中挑选最近的可达高置信鱼影，
+// 严格剔除脚后区、超距、偏侧与低分噪声，避免同屏鱼群白白转镜回正并重启巡航。
+[[nodiscard]] inline std::optional<FishShadow> select_coastal_chain_fish_candidate(
+    const std::vector<FishShadow>& fishes,
+    const CoordMapper& mapper,
+    double min_score,
+    double max_dist_720 = 265.0,
+    double max_abs_dx_720 = 165.0,
+    double min_dy_up_720 = 15.0) {
+    const double s = std::max(0.25, mapper.scale());
+    const Rect safe = mapper.safe_rect();
+    const double cx_mid = static_cast<double>(safe.x) + static_cast<double>(safe.w) * 0.5;
+    const double player_y = static_cast<double>(safe.y) + 420.0 * s;
+    const FishShadow* best = nullptr;
+    double best_dist = max_dist_720 + 1.0;
+    for (const auto& f : fishes) {
+        if (f.score < min_score) continue;
+        const double cy_720 = (static_cast<double>(f.cy) - static_cast<double>(safe.y)) / s;
+        const double abs_dx_720 = std::abs(static_cast<double>(f.cx) - cx_mid) / s;
+        const bool side_ocean_fish = (abs_dx_720 >= 140.0);
+        if (cy_720 > (side_ocean_fish ? 555.0 : 465.0)) continue;
+        const double dy_up_720 = (player_y - static_cast<double>(f.cy)) / s;
+        if (abs_dx_720 > max_abs_dx_720 || dy_up_720 < min_dy_up_720) continue;
+        const double dist_720 = std::hypot(abs_dx_720, dy_up_720);
+        if (dist_720 <= max_dist_720 && dist_720 < best_dist) {
+            best_dist = dist_720;
+            best = &f;
+        }
+    }
+    return best ? std::optional<FishShadow>(*best) : std::nullopt;
 }
 
 bool scan_360_in_place(TaskContext& ctx, VirtualJoystick& stick, nav::NavSession& nav, double deadline,

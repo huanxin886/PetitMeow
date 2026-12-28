@@ -172,6 +172,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
     int inland_wall_streak = 0;
     Image prev_f;
     Image handoff_seed_frame;
+    std::optional<CoastalSceneSegment> handoff_seed_scene;
     double prev_t = ctx.clock->now_s();
     double last_move_angle = fwd_angle;
     double last_step_mag = 1.0;
@@ -332,6 +333,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             if (truly_clear_of_pier && moved_past_pier && p_st.total_px < 1500) {
                 cleared_pier = true;
                 handoff_seed_frame = std::move(cap.value);
+                handoff_seed_scene = std::move(sc);
                 break;
             }
             return abort_backoff(/*hit_inland_boundary=*/true, "deep_inland", 0.0, oc.ocean_ratio, p_st.total_px, sc.inland_grass_ratio);
@@ -429,6 +431,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             if (clear_pier_streak >= need_clear_streak) {
                 cleared_pier = true;
                 handoff_seed_frame = std::move(cap.value);
+                handoff_seed_scene = std::move(sc);
                 break;
             }
         } else {
@@ -528,8 +531,11 @@ bool bypass_pier_obstacle(TaskContext& ctx,
 
     while (!ctx.should_stop() && ctx.clock->now_s() < phase2_deadline) {
         Image cur_frame;
+        std::optional<CoastalSceneSegment> seed_sc;
         if (!handoff_seed_frame.empty()) {
             cur_frame = std::move(handoff_seed_frame);
+            seed_sc = std::move(handoff_seed_scene);
+            handoff_seed_scene.reset();
         } else {
             auto cap = ctx.frames->capture();
             if (!cap.ok() || cap.value.empty()) {
@@ -539,7 +545,10 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         }
         const ImageView fv = cur_frame.view();
         const double now_t = ctx.clock->now_s();
-        CoastalSceneSegment sc = segment_patrol_frame(ctx, fv, seg_ai);
+        // 复用 Phase 1 刚完成清桥校验的分割结果，免去 Phase 2 首拍对同一交接帧重复跑全图 coastal_seg。
+        CoastalSceneSegment sc = seed_sc.has_value()
+                                     ? std::move(*seed_sc)
+                                     : segment_patrol_frame(ctx, fv, seg_ai);
         // R80：已确认进入真实木码头绕行后，不再用严格纹理梯度过滤挖空平滑木斜坡，避免单帧闪丢导致假报清桥。
         const OceanSegmentResult& oc = sc.ocean;
         const Image& pm = sc.pier_mask_small;

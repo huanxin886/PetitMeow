@@ -40,7 +40,11 @@ void center_camera_on_fish(TaskContext& ctx,
                            int max_iters,
                            CastStrategy cast_strategy,
                            std::optional<double> calibrated_deg_per_px,
-                           double* out_body_heading_screen_deg) {
+                           double* out_body_heading_screen_deg,
+                           bool* out_reacquired_after_turn) {
+    if (out_reacquired_after_turn != nullptr) {
+        *out_reacquired_after_turn = true;
+    }
     if (!ctx.mapper || !ctx.clock || ctx.should_stop()) return;
     // 防呆释放巡海常驻镜头手指，确保随后转屏或抛竿不与 contact 1 并发冲突。
     if (stick.is_camera_held()) {
@@ -64,6 +68,7 @@ void center_camera_on_fish(TaskContext& ctx,
     constexpr double kDegToRad = VirtualJoystick::kPi / 180.0;
 
     bool rotated_any = false;
+    bool reacquired_after_turn = true;
     const double align_t0 = ctx.clock->now_s();
     [[maybe_unused]] int align_iters = 0;
     const double init_dx_720 = (static_cast<double>(target.cx) - center_x) / s;
@@ -104,6 +109,7 @@ void center_camera_on_fish(TaskContext& ctx,
         (void)stick.drag_camera(step_dx, 0.0, drag_steps, drag_step_s, /*resume_move=*/false);
         out_total_cam_dx += step_dx;
         rotated_any = true;
+        reacquired_after_turn = false;
         ctx.clock->sleep_s(eff_cam_step_sleep_s);
 
         // P0 必保修复：按正号旋转角 +step_dx * kDegPerPx * kDegToRad 在抓帧前投影预期鱼位，避免大转角匹配错鱼影。
@@ -136,6 +142,7 @@ void center_camera_on_fish(TaskContext& ctx,
             }
         }
         if (best_f == nullptr) break;
+        reacquired_after_turn = true;
         const double new_dx_720 = (static_cast<double>(best_f->cx) - center_x) / s;
         const double new_dy_up_720 = (player_y - static_cast<double>(best_f->cy)) / s;
         const double prev_abs_bearing = std::abs(bearing_deg);
@@ -177,9 +184,13 @@ void center_camera_on_fish(TaskContext& ctx,
                 const auto fresh = detect_fn(fc.value.view());
                 if (const FishShadow* best_f = find_nearest_fish_shadow(fresh, target.cx, target.cy, 220.0 * s)) {
                     target = *best_f;
+                    reacquired_after_turn = true;
                 }
             }
         }
+    }
+    if (out_reacquired_after_turn != nullptr) {
+        *out_reacquired_after_turn = (!rotated_any || reacquired_after_turn);
     }
     const double align_s = std::max(0.0, ctx.clock->now_s() - align_t0);
     if (FishingFunnel* af = active_fishing_funnel()) {
