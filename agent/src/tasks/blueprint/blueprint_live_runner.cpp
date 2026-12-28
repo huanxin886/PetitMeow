@@ -939,10 +939,25 @@ public:
             static_cast<int>(std::floor((static_cast<double>(min_gx) + static_cast<double>(max_gx)) * 0.5)),
             static_cast<int>(std::floor((static_cast<double>(min_gz) + static_cast<double>(max_gz)) * 0.5)),
         };
-        res.target_anchor_cell = blueprint_center;
-        WorldCell anchor_cell = blueprint_center;
+        WorldCell nav_staging_cell = blueprint_center;
+        if (has_terrain_shaping && cfg_.navigate_to_target && !ctx_.should_stop()) {
+            std::optional<nav::bpp::MapKey> staging_key;
+            if (const auto live_oa = read_live_open_area_cells(staging_key);
+                live_oa.has_value() && !live_oa->empty()) {
+                nav_staging_cell = choose_clean_staging_cell_from_open_area(
+                    blueprint_center, min_gx, max_gx, min_gz, max_gz, *live_oa);
+                if (nav_staging_cell.gx != blueprint_center.gx || nav_staging_cell.gz != blueprint_center.gz) {
+                    ctx_.emit_log("【蓝图实机建设】几何中心 (" + std::to_string(blueprint_center.gx) + "," +
+                                  std::to_string(blueprint_center.gz) + ") 周边已含既有地形/水域，自动改选平地标定点 (" +
+                                  std::to_string(nav_staging_cell.gx) + "," + std::to_string(nav_staging_cell.gz) +
+                                  ") 确保 5x5 平地零撞崖标定！");
+                }
+            }
+        }
+        res.target_anchor_cell = nav_staging_cell;
+        WorldCell anchor_cell = nav_staging_cell;
         bool navigated_to_world = false;
-        if (!navigate_to_world_anchor_if_needed(blueprint_center, anchor_cell, navigated_to_world, res)) {
+        if (!navigate_to_world_anchor_if_needed(nav_staging_cell, anchor_cell, navigated_to_world, res)) {
             return res;
         }
         // 若地图导航探测出真实建造点地基基准层与默认值 2 不同，以实测地基高程重编山体升降趟次
@@ -3019,6 +3034,36 @@ private:
         return true;
     }
 
+    std::optional<std::vector<WorldCell>> read_live_open_area_cells(std::optional<nav::bpp::MapKey>& io_key) const {
+        const fs::path ov = resolve_overrides();
+        if (ov.empty()) return std::nullopt;
+        const fs::path probe_root = ov / "blueprints" / "snapshots" / "center_probe";
+        std::error_code ec;
+        fs::remove_all(probe_root, ec);
+        fs::create_directories(probe_root, ec);
+        if (!io_key.has_value()) {
+            const auto keys = nav::bpp::discover_scene_map_keys(probe_root, /*scene=*/2);
+            if (keys.empty()) return std::nullopt;
+            io_key = keys.front();
+        }
+        const auto snap = nav::bpp::sync_read_only_snapshot(probe_root, *io_key);
+        if (!snap.ok()) return std::nullopt;
+        const auto oa_it = snap.value.layer_paths.find("OpenArea");
+        if (oa_it == snap.value.layer_paths.end() || oa_it->second.empty()) return std::nullopt;
+        std::ifstream ifs(oa_it->second, std::ios::binary);
+        if (!ifs.is_open()) return std::nullopt;
+        std::vector<std::uint8_t> bytes(
+            (std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        const auto parsed = nav::bpp::parse_btid(bytes, &(*io_key));
+        if (!parsed.ok() || parsed.value.empty()) return std::nullopt;
+        std::vector<WorldCell> out;
+        out.reserve(parsed.value.size());
+        for (const auto& c : parsed.value) {
+            out.push_back(WorldCell{static_cast<int>(c.gx), static_cast<int>(c.gz)});
+        }
+        return out;
+    }
+
     // 实时地图缓存单顶点中心标定：
     // 利用「保存并退出星球建设立即刷新 BlockTerrainInfo/*_OpenArea.bin」的实机物理特性，
     // 在视口中心附近干净平地抬升 1 个探针顶点 -> 保存并退出 -> 读 OpenArea.bin 4x4 差集反推精确世界顶点 (vx, vz)
@@ -3026,39 +3071,8 @@ private:
     bool calibrate_world_center_via_live_btid(WorldCell& anchor_cell,
                                               const std::set<std::pair<int, int>>& avoid_cells,
                                               BlueprintLiveRunResult& res) {
-        const fs::path ov = resolve_overrides();
-        if (ov.empty()) return false;
-        const fs::path probe_root = ov / "blueprints" / "snapshots" / "center_probe";
-
-        auto read_live_open_area = [&](std::optional<nav::bpp::MapKey>& io_key) -> std::optional<std::vector<WorldCell>> {
-            std::error_code ec;
-            fs::remove_all(probe_root, ec);
-            fs::create_directories(probe_root, ec);
-            if (!io_key.has_value()) {
-                const auto keys = nav::bpp::discover_scene_map_keys(probe_root, /*scene=*/2);
-                if (keys.empty()) return std::nullopt;
-                io_key = keys.front();
-            }
-            const auto snap = nav::bpp::sync_read_only_snapshot(probe_root, *io_key);
-            if (!snap.ok()) return std::nullopt;
-            const auto oa_it = snap.value.layer_paths.find("OpenArea");
-            if (oa_it == snap.value.layer_paths.end() || oa_it->second.empty()) return std::nullopt;
-            std::ifstream ifs(oa_it->second, std::ios::binary);
-            if (!ifs.is_open()) return std::nullopt;
-            std::vector<std::uint8_t> bytes(
-                (std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-            const auto parsed = nav::bpp::parse_btid(bytes, &(*io_key));
-            if (!parsed.ok() || parsed.value.empty()) return std::nullopt;
-            std::vector<WorldCell> out;
-            out.reserve(parsed.value.size());
-            for (const auto& c : parsed.value) {
-                out.push_back(WorldCell{static_cast<int>(c.gx), static_cast<int>(c.gz)});
-            }
-            return out;
-        };
-
         std::optional<nav::bpp::MapKey> active_key;
-        const auto before_oa = read_live_open_area(active_key);
+        const auto before_oa = read_live_open_area_cells(active_key);
         if (!before_oa.has_value() || before_oa->empty()) {
             return false;
         }
@@ -3070,8 +3084,8 @@ private:
         WorldCell probe_v = anchor_cell;
         int best_open_cnt = -1;
         double best_dist = 1e18;
-        for (int dz = -2; dz <= 2; ++dz) {
-            for (int dx = -3; dx <= 3; ++dx) {
+        for (int dz = -3; dz <= 3; ++dz) {
+            for (int dx = -4; dx <= 4; ++dx) {
                 const WorldCell cand{anchor_cell.gx + dx, anchor_cell.gz + dz};
                 const Point pt = calib_.world_vertex_to_screen_at_level(cand, calib_.reference_build_level);
                 if (!rect_contains(safe1, pt)) continue;
@@ -3118,17 +3132,17 @@ private:
         }
         sleep_s(1.60);
 
-        auto after_oa = read_live_open_area(active_key);
+        auto after_oa = read_live_open_area_cells(active_key);
         auto true_probe_v =
             after_oa.has_value()
-                ? resolve_single_vertex_probe_from_open_area_diff(*before_oa, *after_oa)
+                ? resolve_single_vertex_probe_from_open_area_diff(*before_oa, *after_oa, probe_v)
                 : std::nullopt;
         if (!true_probe_v.has_value() && !ctx_.should_stop()) {
             sleep_s(1.50);
-            after_oa = read_live_open_area(active_key);
+            after_oa = read_live_open_area_cells(active_key);
             true_probe_v =
                 after_oa.has_value()
-                    ? resolve_single_vertex_probe_from_open_area_diff(*before_oa, *after_oa)
+                    ? resolve_single_vertex_probe_from_open_area_diff(*before_oa, *after_oa, probe_v)
                     : std::nullopt;
         }
 
@@ -3433,6 +3447,7 @@ private:
             while (!ctx_.should_stop() &&
                    (res.elevation_steps_applied + res.water_cells_applied + res.verified_cells) < max_cells_this_session) {
                 std::size_t best_i = tasks.size();
+                int best_lvl = std::numeric_limits<int>::max();
                 int best_band = std::numeric_limits<int>::max();
                 int best_tier = 99;
                 double best_dist = 1e18;
@@ -3445,7 +3460,8 @@ private:
                     const Point pt = calib_.world_vertex_to_screen_at_level(tv, tasks[i].st->build_level);
                     const bool in_v = rect_contains(sr, pt);
                     const bool same_brush = (active_brush_size_ == b);
-                    // 水域按 3 行条带从北往南蛇形推进（带内优先视口与同笔刷，跨带顺接），彻底杜绝四面八方乱跳！
+                    // 高层瀑布严格按高程递增（先 3 层再 4 层顶瀑布）+ 3 行条带由北往南蛇形推进，杜绝顶瀑布悬空与四面八方乱跳！
+                    const int lvl = tasks[i].st->build_level;
                     const int band = -(tasks[i].st->center.gz / 3);
                     const bool rev_x = (std::abs(band) % 2) != 0;
                     const int tier = in_v ? (same_brush ? 0 : 1) : 2;
@@ -3453,8 +3469,11 @@ private:
                         ? std::hypot(static_cast<double>(pt.x) - view_cx, static_cast<double>(pt.y) - view_cy)
                         : (rev_x ? -static_cast<double>(tasks[i].st->center.gx)
                                  : +static_cast<double>(tasks[i].st->center.gx));
-                    if (band < best_band ||
-                        (band == best_band && (tier < best_tier || (tier == best_tier && d < best_dist)))) {
+                    if (lvl < best_lvl ||
+                        (lvl == best_lvl &&
+                         (band < best_band ||
+                          (band == best_band && (tier < best_tier || (tier == best_tier && d < best_dist)))))) {
+                        best_lvl = lvl;
                         best_band = band;
                         best_tier = tier;
                         best_dist = d;
@@ -3970,31 +3989,119 @@ WorldCell nav_grid_pos_to_world_cell(double tile_x,
 
 std::optional<WorldCell> resolve_single_vertex_probe_from_open_area_diff(
     const std::vector<WorldCell>& before_open,
-    const std::vector<WorldCell>& after_open) noexcept {
+    const std::vector<WorldCell>& after_open,
+    std::optional<WorldCell> expected_near) noexcept {
     if (before_open.empty()) return std::nullopt;
     std::set<std::pair<int, int>> after_set;
     for (const auto& c : after_open) {
         after_set.insert({c.gx, c.gz});
     }
-    int min_gx = std::numeric_limits<int>::max();
-    int max_gx = std::numeric_limits<int>::min();
-    int min_gz = std::numeric_limits<int>::max();
-    int max_gz = std::numeric_limits<int>::min();
-    std::size_t removed_cnt = 0u;
+    std::set<std::pair<int, int>> removed_set;
     for (const auto& c : before_open) {
         if (after_set.count({c.gx, c.gz}) == 0u) {
-            min_gx = std::min(min_gx, c.gx);
-            max_gx = std::max(max_gx, c.gx);
-            min_gz = std::min(min_gz, c.gz);
-            max_gz = std::max(max_gz, c.gz);
-            ++removed_cnt;
+            removed_set.insert({c.gx, c.gz});
         }
     }
-    if (removed_cnt < 4u || removed_cnt > 36u) return std::nullopt;
-    const int w = max_gx - min_gx + 1;
-    const int h = max_gz - min_gz + 1;
-    if (w < 3 || w > 6 || h < 3 || h > 6) return std::nullopt;
-    return WorldCell{min_gx + 2, min_gz + 2};
+    if (removed_set.empty()) return std::nullopt;
+
+    // 4-邻域连通域分解：将探针 4x4 差集与岛上巡游 NPC 移动造成的远端 3x3 干扰孔洞彻底隔离。
+    std::set<std::pair<int, int>> visited;
+    std::optional<WorldCell> best_v;
+    int best_exact_4x4 = -1;
+    double best_dist = 1e18;
+    std::size_t best_area = 0u;
+    constexpr int kDx[4] = {1, -1, 0, 0};
+    constexpr int kDz[4] = {0, 0, 1, -1};
+    for (const auto& seed : removed_set) {
+        if (visited.count(seed) > 0u) continue;
+        std::vector<std::pair<int, int>> q;
+        q.push_back(seed);
+        visited.insert(seed);
+        int min_gx = seed.first, max_gx = seed.first;
+        int min_gz = seed.second, max_gz = seed.second;
+        for (std::size_t qi = 0; qi < q.size(); ++qi) {
+            const auto [cx, cz] = q[qi];
+            min_gx = std::min(min_gx, cx);
+            max_gx = std::max(max_gx, cx);
+            min_gz = std::min(min_gz, cz);
+            max_gz = std::max(max_gz, cz);
+            for (int d = 0; d < 4; ++d) {
+                const std::pair<int, int> nb{cx + kDx[d], cz + kDz[d]};
+                if (removed_set.count(nb) > 0u && visited.count(nb) == 0u) {
+                    visited.insert(nb);
+                    q.push_back(nb);
+                }
+            }
+        }
+        const std::size_t area = q.size();
+        const int w = max_gx - min_gx + 1;
+        const int h = max_gz - min_gz + 1;
+        if (area < 4u || area > 36u || w < 3 || w > 6 || h < 3 || h > 6) continue;
+        const WorldCell cand{min_gx + 2, min_gz + 2};
+        const double dist = expected_near.has_value()
+            ? std::hypot(static_cast<double>(cand.gx - expected_near->gx),
+                         static_cast<double>(cand.gz - expected_near->gz))
+            : 0.0;
+        if (expected_near.has_value() && dist > 14.0) continue;
+        const int exact_4x4 = (w == 4 && h == 4 && area == 16u) ? 1 : 0;
+        if (!best_v.has_value() ||
+            exact_4x4 > best_exact_4x4 ||
+            (exact_4x4 == best_exact_4x4 &&
+             (expected_near.has_value() ? (dist < best_dist - 1e-6) : (area > best_area)))) {
+            best_v = cand;
+            best_exact_4x4 = exact_4x4;
+            best_dist = dist;
+            best_area = area;
+        }
+    }
+    return best_v;
+}
+
+WorldCell choose_clean_staging_cell_from_open_area(
+    WorldCell preferred_center,
+    int min_gx,
+    int max_gx,
+    int min_gz,
+    int max_gz,
+    const std::vector<WorldCell>& open_area) noexcept {
+    if (open_area.empty()) return preferred_center;
+    std::set<std::pair<int, int>> oa_set;
+    for (const auto& c : open_area) oa_set.insert({c.gx, c.gz});
+
+    auto count_5x5 = [&](int cx, int cz) -> int {
+        int cnt = 0;
+        for (int dz = -2; dz <= 2; ++dz) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                if (oa_set.count({cx + dx, cz + dz}) > 0u) ++cnt;
+            }
+        }
+        return cnt;
+    };
+    if (count_5x5(preferred_center.gx, preferred_center.gz) >= 23) {
+        return preferred_center;
+    }
+
+    WorldCell best = preferred_center;
+    int best_cnt = count_5x5(preferred_center.gx, preferred_center.gz);
+    double best_dist = 1e18;
+    const int x0 = std::min(min_gx + 2, max_gx);
+    const int x1 = std::max(max_gx - 2, min_gx);
+    const int z0 = std::min(min_gz + 2, max_gz);
+    const int z1 = std::max(max_gz - 2, min_gz);
+    for (int cz = z0; cz <= z1; ++cz) {
+        for (int cx = x0; cx <= x1; ++cx) {
+            const int cnt = count_5x5(cx, cz);
+            if (cnt < 20) continue;
+            const double dist = std::hypot(static_cast<double>(cx - preferred_center.gx),
+                                           static_cast<double>(cz - preferred_center.gz));
+            if (cnt > best_cnt || (cnt == best_cnt && dist < best_dist - 1e-6)) {
+                best_cnt = cnt;
+                best_dist = dist;
+                best = WorldCell{cx, cz};
+            }
+        }
+    }
+    return best;
 }
 
 std::optional<WhiteLineStampSlotMapping> resolve_white_line_stamp_slot(

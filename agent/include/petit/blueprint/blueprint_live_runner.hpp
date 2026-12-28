@@ -243,9 +243,22 @@ struct BlueprintLiveRunResult {
 // 从实时地图缓存 BlockTerrainInfo/*_OpenArea.bin 单顶点抬升前后的差集反推出精确世界顶点 (vx, vz)：
 // 实机已验证在平地上单点抬升 1 个顶点 (vx, vz) 会在保存并退出星球建设后于 OpenArea.bin 立刻移除
 // 严格对称的 4x4 区域 [vx-2..vx+1] x [vz-2..vz+1]，故 vx = min_gx + 2, vz = min_gz + 2（零误差锁定中心）。
+// 采用 4-邻域连通域分解 + expected_near 过滤，彻底免疫岛上巡游 NPC 移动造成的 3x3 干扰孔洞。
 [[nodiscard]] std::optional<WorldCell> resolve_single_vertex_probe_from_open_area_diff(
     const std::vector<WorldCell>& before_open,
-    const std::vector<WorldCell>& after_open) noexcept;
+    const std::vector<WorldCell>& after_open,
+    std::optional<WorldCell> expected_near = std::nullopt) noexcept;
+
+// 基于实时 OpenArea.bin 在蓝图包围盒内为半完工 3D 工程自动挑选干净 5x5 平地落脚标定点：
+// 若几何中心本身已被前序施工挖成凹坑/护城河，自动微调至包围盒内距中心最近的 5x5 满格平地，
+// 保证 H 标定与单顶点中心探针均落在平整 2 层地面上且零撞崖。
+[[nodiscard]] WorldCell choose_clean_staging_cell_from_open_area(
+    WorldCell preferred_center,
+    int min_gx,
+    int max_gx,
+    int min_gz,
+    int max_gz,
+    const std::vector<WorldCell>& open_area) noexcept;
 
 // 将 15 种有向白线印花 ID 映射为「绿茵场」子槽位 (0..4) 与顺时针旋转次数 (0..3)。
 struct WhiteLineStampSlotMapping {

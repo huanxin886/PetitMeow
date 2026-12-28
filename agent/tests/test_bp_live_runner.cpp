@@ -1912,6 +1912,32 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
     CHECK(probed.has_value() && probed->gx == 421 && probed->gz == 271);
     CHECK(!bp::resolve_single_vertex_probe_from_open_area_diff(before_oa, before_oa).has_value());
 
+    // 回归：岛上同时有巡游 NPC 在 20 格外移出 3x3 OpenArea 孔洞时，连通域过滤仍精准锁定探针顶点 (421,271)！
+    std::vector<bp::WorldCell> before_oa_npc = before_oa;
+    std::vector<bp::WorldCell> after_oa_npc = after_oa;
+    for (int z = 238; z <= 242; ++z) {
+        for (int x = 431; x <= 435; ++x) {
+            before_oa_npc.push_back(bp::WorldCell{x, z});
+            if (!(x >= 432 && x <= 434 && z >= 239 && z <= 241)) {
+                after_oa_npc.push_back(bp::WorldCell{x, z});
+            }
+        }
+    }
+    const auto probed_npc =
+        bp::resolve_single_vertex_probe_from_open_area_diff(before_oa_npc, after_oa_npc, bp::WorldCell{422, 270});
+    CHECK(probed_npc.has_value() && probed_npc->gx == 421 && probed_npc->gz == 271);
+
+    // 回归：半完工 3D 蓝图几何中心紧贴凹坑/水域时，自动挑选包围盒内距中心最近的 5x5 满格平地标定点
+    std::vector<bp::WorldCell> half_pond_oa;
+    for (int z = 264; z <= 279; ++z) {
+        for (int x = 430; x <= 460; ++x) {
+            if (x >= 445 && z >= 272) half_pond_oa.push_back(bp::WorldCell{x, z});
+        }
+    }
+    const auto staging = bp::choose_clean_staging_cell_from_open_area(
+        bp::WorldCell{445, 271}, 430, 460, 264, 279, half_pond_oa);
+    CHECK(staging.gx >= 447 && staging.gz >= 274);
+
     // 回归：并排双 3x3 抬升高台（6x3，共 18 顶点）在严格偏序 Painter's Order 下绝不互相死锁且零叠塔
     {
         std::vector<bp::TerrainCellPlanItem> side_by_side_elev;
