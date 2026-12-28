@@ -22,15 +22,6 @@ double dist3_bgr(const std::array<double, 3>& a, const std::array<double, 3>& b)
     return std::sqrt(d0 * d0 + d1 * d1 + d2 * d2);
 }
 
-// 将 OpenCV 8-bit H ∈ [0,179] 划分到 5 个宽容扇区，使蓝(93)/紫(144)/金(22) 稳居各自扇区中心。
-int hue_sector_5(int h) {
-    if (h <= 9 || h >= 161) return 0;   // 红/粉/玫红
-    if (h <= 38) return 1;              // 橙/金黄
-    if (h <= 75) return 2;              // 黄绿/翠绿
-    if (h <= 114) return 3;             // 青/蓝
-    return 4;                           // 靛/紫
-}
-
 bool is_crab_bank_match(const BackpackPrototypeBank& bank, const BackpackBankMatch& m) {
     if (m.confidence != BackpackMatchConfidence::High) {
         return false;
@@ -384,7 +375,6 @@ MobileIngredientSlot MobileCookingVision::classify_slot_bg_pixels(
     int n_blue = 0;
     int n_normal = 0;
     int n_chromatic_other = 0;
-    std::array<int, 5> hue_counts{};
 
     for (const auto& px : bgr_pixels) {
         const double b = px[0], g = px[1], r = px[2];
@@ -416,9 +406,6 @@ MobileIngredientSlot MobileCookingVision::classify_slot_bg_pixels(
         const auto cr = static_cast<std::uint8_t>(std::clamp(std::lround(r), 0L, 255L));
         std::uint8_t h = 0, sat = 0, v = 0;
         bgr_to_hsv_pixel(cb, cg, cr, h, sat, v);
-        if (sat >= 42 && v >= 90) {
-            ++hue_counts[static_cast<std::size_t>(hue_sector_5(h))];
-        }
         if (!is_purple && !is_gold && !is_blue && !is_normal && sat >= 55 && v >= 85) {
             ++n_chromatic_other;
         }
@@ -430,26 +417,9 @@ MobileIngredientSlot MobileCookingVision::classify_slot_bg_pixels(
     out.blue_ratio = static_cast<double>(n_blue) * inv;
     out.normal_ratio = static_cast<double>(n_normal) * inv;
     out.chromatic_other_ratio = static_cast<double>(n_chromatic_other) * inv;
-
-    int distinct_buckets = 0;
-    for (int cnt : hue_counts) {
-        if (static_cast<double>(cnt) * inv >= 0.12) {
-            ++distinct_buckets;
-        }
-    }
-    out.distinct_hue_buckets = distinct_buckets;
-
-    // 炫彩/焕彩食材判定：多色相虹彩渐变或高彩非四档标准色，在任何品质上限下绝对阻断。
-    const bool multi_hue_radiant =
-        (distinct_buckets >= 2) ||
-        (out.gold_ratio >= 0.12 && out.purple_ratio >= 0.12) ||
-        ((out.gold_ratio >= 0.15 || out.purple_ratio >= 0.15) &&
-         (out.blue_ratio >= 0.15 || out.chromatic_other_ratio >= 0.15)) ||
-        (out.chromatic_other_ratio >= 0.45);
-    if (multi_hue_radiant) {
-        out.rarity = MobileCookSlotRarity::Radiant;
-        return out;
-    }
+    // 防焕彩已改为普适的「原生焕彩确认弹窗 + OCR/角标 Fail-Closed 拦截」，
+    // 实机右侧槽位中的焕彩生物底盘为普通品质纯色，不再依赖槽位多色相/颜色变化猜测 Radiant。
+    out.distinct_hue_buckets = 0;
 
     if (out.gold_ratio >= CookingDetector::kSlotNormalMinRatio &&
         out.purple_ratio < CookingDetector::kSlotRareContaminationMax &&
@@ -489,14 +459,9 @@ MobileCookSlotRarity MobileCookingVision::fuse_slot_rarity_fail_closed(
         }
     }
 
-    // 1) Radiant 绝对硬拦截：像素炫彩、神经判炫彩或 P(Radiant) >= 0.15 一律阻断。
+    // 1) 若显式传入 Radiant 仍维持拦截红线；烹饪槽位中焕彩生物与普通生物共享品质底色，
+    //    不再以背包神经模型 P(Radiant) 猜测槽位焕彩，统一由开火后原生焕彩确认弹窗权威拦截。
     if (pixel_rarity == MobileCookSlotRarity::Radiant) {
-        return MobileCookSlotRarity::Radiant;
-    }
-    if (neural.rarity == BackpackItemRarity::Radiant || neural.rarity_probs[4] >= 0.15f) {
-        if (neural_vetoed_out != nullptr) {
-            *neural_vetoed_out = true;
-        }
         return MobileCookSlotRarity::Radiant;
     }
 
@@ -528,15 +493,15 @@ MobileCookSlotRarity MobileCookingVision::fuse_slot_rarity_fail_closed(
         }
     }
 
-    // 3) 像素 Unknown 救援（外圈遮挡或重色偏）：仅在 P >= 0.90 且 P(Radiant) < 0.05 时放行救援。
+    // 2) 像素 Unknown 救援（外圈遮挡或重色偏）：仅在四档品质置信度 P >= 0.90 时放行救援。
     if (pixel_rarity == MobileCookSlotRarity::Unknown) {
-        if (best_prob >= 0.90f && neural.rarity_probs[4] < 0.05f) {
+        if (best_prob >= 0.90f) {
             return index_to_rarity(best_idx);
         }
         return MobileCookSlotRarity::Unknown;
     }
 
-    // 2) 双方已知（Normal/Blue/Purple/Gold）：仅允许神经以 P >= 0.75 上调至更严格品质，绝不放宽像素拦截。
+    // 3) 双方已知（Normal/Blue/Purple/Gold）：仅允许神经以 P >= 0.75 上调至更严格品质，绝不放宽像素拦截。
     const int pixel_idx = rarity_to_index(pixel_rarity);
     if (pixel_idx >= 0 && best_prob >= 0.75f && best_idx > pixel_idx) {
         if (neural_vetoed_out != nullptr) {
