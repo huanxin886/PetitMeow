@@ -344,6 +344,16 @@ val runnerModule = module {
                     maxConsecutiveFailures = s.maxConsecutiveTaskFailures.value,
                 )
             },
+            recoveryPolicy = {
+                val s = get<AppSettingsManager>()
+                com.aliothmoon.maafw.runner.AppRecoveryPolicyConfig(
+                    autoRelaunchEnabled = s.autoRelaunchOnInputFailure.value,
+                    autoRelaunchMaxAttempts = s.autoRelaunchMaxAttempts.value,
+                    skipStartAppWhenInWorld = s.skipStartAppWhenInWorld.value,
+                    autoRelaunchOnUnexpectedTaskFailure = s.autoRelaunchOnUnexpectedTaskFailure.value,
+                    autoRelaunchResetAttemptsOnRecovery = s.autoRelaunchResetAttemptsOnRecovery.value,
+                )
+            },
             prechecks = listOf(
                 PrivilegedAccessPrecheck(get(), get()),
                 AppBlacklistPrecheck(blacklist, get()),

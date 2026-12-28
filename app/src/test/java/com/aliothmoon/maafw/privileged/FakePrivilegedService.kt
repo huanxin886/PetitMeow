@@ -156,6 +156,30 @@ open class FakePrivilegedService : RemoteService {
     }
     var displayInputDiagEventsJsonlResult: String = ""
     override fun getDisplayInputDiagEventsJsonl(): String = displayInputDiagEventsJsonlResult
+
+    var inputRecoveryDiagnosticsJsonResult: String = "{}"
+    override fun getInputRecoveryDiagnosticsJson(): String = inputRecoveryDiagnosticsJsonResult
+
+    var appStrictlyOnVirtualDisplayResult: Boolean = true
+    val isAppStrictlyOnVirtualDisplayCalls: MutableList<String?> = mutableListOf()
+    override fun isAppStrictlyOnVirtualDisplay(packageName: String?): Boolean {
+        isAppStrictlyOnVirtualDisplayCalls += packageName
+        return appStrictlyOnVirtualDisplayResult
+    }
+
+    var relaunchTargetAppForRecoveryHandler: ((String, Boolean, String) -> String)? = null
+    val relaunchTargetAppForRecoveryCalls: MutableList<Triple<String, Boolean, String>> = mutableListOf()
+    override fun relaunchTargetAppForRecovery(
+        packageName: String?,
+        recreateVd: Boolean,
+        reason: String?,
+    ): String {
+        val pkg = packageName.orEmpty()
+        val cleanReason = reason.orEmpty()
+        relaunchTargetAppForRecoveryCalls += Triple(pkg, recreateVd, cleanReason)
+        return relaunchTargetAppForRecoveryHandler?.invoke(pkg, recreateVd, cleanReason)
+            ?: """{"ok":true,"recreatedVd":$recreateVd,"displayId":1,"prevDisplayGeneration":1,"newDisplayGeneration":${if (recreateVd) 2 else 1},"firstFrameMs":120,"errorCode":"","detail":""}"""
+    }
     override fun setTouchCallback(callback: ITouchEventCallback?) = Unit
     override fun touchDown(x: Int, y: Int, contact: Int) = Unit
     override fun touchMove(x: Int, y: Int, contact: Int) = Unit

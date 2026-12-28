@@ -89,6 +89,7 @@ internal fun TaskSettingsGroup(
             running = state.configurationLocked,
         )
         QueueResilienceRow(settingsState, onSettingsIntent)
+        StartupRecoverySection(settingsState, onSettingsIntent)
     }
 }
 

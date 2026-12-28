@@ -52,6 +52,16 @@ data class RunPlanPayload(
     val continueOnFailure: Boolean = false,
     /** 开启 [continueOnFailure] 时的最大连续失败熔断上限 */
     val maxConsecutiveFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    /** 后台虚拟屏触控失效/游戏异常重启时 L4 自动恢复开关（默认 false，用户手动开启） */
+    val autoRelaunchEnabled: Boolean = false,
+    /** L4 受控重启单次运行最大次数（1..5，默认 1） */
+    val autoRelaunchMaxAttempts: Int = AppRecoveryPolicyConfig.DEFAULT_MAX_RELAUNCH_ATTEMPTS,
+    /** 目标游戏已在后台虚拟屏主世界就绪时是否跳过重复 StartApp（默认 true） */
+    val skipStartAppWhenInWorld: Boolean = true,
+    /** 非手动停止导致的任务意外失败时是否也尝试 L4 受控重启恢复（默认 false） */
+    val autoRelaunchOnUnexpectedTaskFailure: Boolean = false,
+    /** 恢复稳定正常运行满 60 秒或完成任务后是否自动重置已用重启次数（默认 false） */
+    val autoRelaunchResetAttemptsOnRecovery: Boolean = false,
 )
 
 @Serializable

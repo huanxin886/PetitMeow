@@ -61,6 +61,13 @@ class RunDispatchCoordinator(
     private val failureStopRequested = AtomicBoolean(false)
 
     @Volatile
+    private var activeFrozenDisplayGeneration: Long = frozenDisplayGeneration
+
+    /** 当前生效的冻结显示代次（L4 受控重建虚拟屏后会原子切换到新代次）。 */
+    val currentFrozenDisplayGeneration: Long
+        get() = activeFrozenDisplayGeneration
+
+    @Volatile
     private var failureStopReason: String? = null
 
     @Volatile
@@ -209,7 +216,7 @@ class RunDispatchCoordinator(
      */
     fun evaluateBeforeDispatch(
         task: DispatchTaskSpec,
-        currentDisplayGeneration: Long = frozenDisplayGeneration,
+        currentDisplayGeneration: Long = activeFrozenDisplayGeneration,
     ): DispatchDecision {
         // 业务/配置硬拒收熔断优先于用户取消：零 PostTask、零触控直接标 BLOCKED 并延续首因错误码
         if (failureStopRequested.get()) {
@@ -220,14 +227,15 @@ class RunDispatchCoordinator(
         }
 
         // 严格后台模式核验显示代次：代次缺失(<=0)或重建漂移均作废旧就绪态，绝不放行盲点
+        val expectedFrozenGen = activeFrozenDisplayGeneration
         val displayInvalid = strictDisplayGeneration &&
-            (frozenDisplayGeneration <= 0L || currentDisplayGeneration <= 0L || currentDisplayGeneration != frozenDisplayGeneration)
+            (expectedFrozenGen <= 0L || currentDisplayGeneration <= 0L || currentDisplayGeneration != expectedFrozenGen)
         if (displayInvalid) {
             worldReadyConfirmed = false
             worldReadyDisplayGeneration = null
             if (task.taskCategory != TaskCategory.SYSTEM_CLEANUP) {
                 val (seq, eventId) = nextEventMeta()
-                val errCode = if (frozenDisplayGeneration <= 0L || currentDisplayGeneration <= 0L) {
+                val errCode = if (expectedFrozenGen <= 0L || currentDisplayGeneration <= 0L) {
                     RunErrorCode.DISPLAY_NOT_READY
                 } else {
                     RunErrorCode.DISPLAY_GENERATION_STALE
@@ -252,7 +260,7 @@ class RunDispatchCoordinator(
                     stopOrigin = stopOrigin.name,
                     message = "blocked: $errCode",
                     evidence = buildMap {
-                        put("frozenDisplayGeneration", frozenDisplayGeneration.toString())
+                        put("frozenDisplayGeneration", expectedFrozenGen.toString())
                         put("currentDisplayGeneration", currentDisplayGeneration.toString())
                     },
                 )
@@ -318,7 +326,7 @@ class RunDispatchCoordinator(
         probeTaskInstanceId: String,
         frameworkStatus: Int,
         receipt: AgentTaskResultWire?,
-        currentDisplayGeneration: Long = frozenDisplayGeneration,
+        currentDisplayGeneration: Long = activeFrozenDisplayGeneration,
     ): DispatchDecision {
         // AR-067：世界探针阻塞执行期间可能收到外部业务失败熔断或用户取消，返回后必须先复查停止位，严禁放行 ExecuteTask。
         if (failureStopRequested.get()) {
@@ -337,13 +345,14 @@ class RunDispatchCoordinator(
             return DispatchDecision.CancelRun
         }
 
+        val expectedFrozenGen = activeFrozenDisplayGeneration
         val displayInvalid = strictDisplayGeneration &&
-            (frozenDisplayGeneration <= 0L || currentDisplayGeneration <= 0L || currentDisplayGeneration != frozenDisplayGeneration)
+            (expectedFrozenGen <= 0L || currentDisplayGeneration <= 0L || currentDisplayGeneration != expectedFrozenGen)
         if (displayInvalid) {
             worldReadyConfirmed = false
             worldReadyDisplayGeneration = null
             val (seq, eventId) = nextEventMeta()
-            val errCode = if (frozenDisplayGeneration <= 0L || currentDisplayGeneration <= 0L) {
+            val errCode = if (expectedFrozenGen <= 0L || currentDisplayGeneration <= 0L) {
                 RunErrorCode.DISPLAY_NOT_READY
             } else {
                 RunErrorCode.DISPLAY_GENERATION_STALE
@@ -369,7 +378,7 @@ class RunDispatchCoordinator(
                 stopOrigin = stopOrigin.name,
                 message = "blocked: $errCode",
                 evidence = buildMap {
-                    put("frozenDisplayGeneration", frozenDisplayGeneration.toString())
+                    put("frozenDisplayGeneration", expectedFrozenGen.toString())
                     put("currentDisplayGeneration", currentDisplayGeneration.toString())
                     put("probeTaskInstanceId", probeTaskInstanceId)
                 },
@@ -439,7 +448,7 @@ class RunDispatchCoordinator(
     /** 记录 PostTask 被框架拒绝的情况。 */
     fun settlePostTaskRejected(
         task: DispatchTaskSpec,
-        currentDisplayGeneration: Long = frozenDisplayGeneration,
+        currentDisplayGeneration: Long = activeFrozenDisplayGeneration,
     ): SettledTaskDecision {
         val (seq, eventId) = nextEventMeta()
         val userCancelled = userStopRequested.get() && primaryCauseEventId == null && !failureStopRequested.get()
@@ -485,6 +494,259 @@ class RunDispatchCoordinator(
     }
 
     /**
+     * 校验一条回执是否归属当前 `(executionId, taskInstanceId, taskAttempt, displayGeneration)`，
+     * 供 [SharedTaskQueueExecutor] 在快速探针与 L4 恢复阶段复用同一套防串台门槛。
+     */
+    fun isValidatedReceipt(
+        receipt: AgentTaskResultWire?,
+        expectedTaskInstanceId: String,
+        expectedTaskAttempt: Int,
+        expectedDisplayGeneration: Long,
+    ): AgentTaskResultWire? = validateReceipt(
+        receipt = receipt,
+        expectedTaskInstanceId = expectedTaskInstanceId,
+        expectedTaskAttempt = expectedTaskAttempt,
+        expectedDisplayGeneration = expectedDisplayGeneration,
+    )
+
+    /**
+     * 无副作用预判本次任务执行是否将以可恢复失败终结（排除成功与纯用户取消）。
+     * 用于在正式写入 [settledOutcomes] 之前评估 L4 `RELAUNCH_AND_RESUME`，避免同索引重复回调被去重吞掉。
+     */
+    fun wouldSettleAsRecoverableFailure(
+        task: DispatchTaskSpec,
+        frameworkStatus: Int,
+        receipt: AgentTaskResultWire?,
+        currentDisplayGeneration: Long = activeFrozenDisplayGeneration,
+    ): Boolean {
+        val validReceipt = validateReceipt(
+            receipt = receipt,
+            expectedTaskInstanceId = task.taskInstanceId,
+            expectedTaskAttempt = task.taskAttempt,
+            expectedDisplayGeneration = currentDisplayGeneration,
+        )
+        val fwSucceeded = frameworkStatus == MaaStatus.SUCCEEDED
+        val fwCancelled = frameworkStatus == MaaStatus.CANCELLED
+        val pureUserCancel = userStopRequested.get() && primaryCauseEventId == null && !failureStopRequested.get()
+        if (task.providesWorldReady) {
+            if (fwSucceeded && validReceipt != null && validReceipt.success && validReceipt.worldReady) {
+                return false
+            }
+            if (validReceipt != null &&
+                validReceipt.outcome.equals(TaskOutcome.CANCELLED.name, ignoreCase = true) &&
+                pureUserCancel
+            ) {
+                return false
+            }
+            return !(fwCancelled && pureUserCancel)
+        }
+        if (validReceipt != null && !validReceipt.success) {
+            if (validReceipt.outcome.equals(TaskOutcome.CANCELLED.name, ignoreCase = true) && pureUserCancel) {
+                return false
+            }
+            return true
+        }
+        if (!fwSucceeded) {
+            return !(fwCancelled && pureUserCancel)
+        }
+        return false
+    }
+
+    /**
+     * 阶段一主世界快速短路命中：目标游戏已在后台虚拟屏主世界就绪，
+     * 直接记当前 `PetitStartApp` 为 [TaskOutcome.SUCCEEDED] 并确认本显示代次的主世界就绪证据。
+     */
+    fun settleStartAppFastPathHit(
+        task: DispatchTaskSpec,
+        probeReceipt: AgentTaskResultWire,
+        currentDisplayGeneration: Long = activeFrozenDisplayGeneration,
+        targetPackage: String? = null,
+    ): SettledTaskDecision {
+        val (seq, eventId) = nextEventMeta()
+        synchronized(stateLock) {
+            worldReadyConfirmed = true
+            worldReadyDisplayGeneration = currentDisplayGeneration
+            worldProviderFailed = false
+        }
+        val evidence = linkedMapOf(
+            "fastPathSkippedStartApp" to "true",
+            "skippedStartAppIntent" to "true",
+            "worldReady" to "true",
+            "hudConfirmed" to probeReceipt.hudConfirmed.toString(),
+            "probeAction" to SharedTaskQueueExecutor.WORLD_PROBE_ENTRY,
+        ).apply {
+            targetPackage?.takeIf(String::isNotBlank)?.let { put("targetPackage", it) }
+            probeReceipt.elapsedMs?.let { put("elapsedMs", it.toString()) }
+            probeReceipt.lastStage?.takeIf(String::isNotBlank)?.let { put("lastStage", it) }
+        }
+        val wire = TaskOutcomeWire(
+            executionId = executionId,
+            taskInstanceId = task.taskInstanceId,
+            taskAttempt = task.taskAttempt,
+            index = task.index,
+            taskName = task.taskName,
+            outcome = TaskOutcome.SUCCEEDED.name,
+            success = true,
+            cancelled = false,
+            errorCode = null,
+            causeEventId = null,
+            eventId = eventId,
+            sourceSeq = seq,
+            frameworkStatus = "FAST_SKIPPED",
+            businessConfirmed = true,
+            displayGeneration = normalizedDisplayGen(currentDisplayGeneration),
+            lastStage = probeReceipt.lastStage,
+            stopOrigin = stopOrigin.name,
+            message = "world_ready_fast_skip",
+            evidence = evidence,
+        )
+        settledOutcomes += wire
+        return SettledTaskDecision(
+            outcome = wire,
+            needTouchCleanup = false,
+            haltRemainingTasks = false,
+        )
+    }
+
+    /**
+     * L4 受控重启成功后准备恢复态：若重建了虚拟屏则切换到新显示代次，
+     * 并清理仅归属本次待恢复故障的暂态 `failureStopRequested`；若用户已手动取消则绝不覆写。
+     */
+    fun prepareForL4Recovery(newDisplayGeneration: Long? = null) {
+        synchronized(stateLock) {
+            if (userStopRequested.get()) return
+            if (newDisplayGeneration != null && newDisplayGeneration > 0L) {
+                activeFrozenDisplayGeneration = newDisplayGeneration
+            }
+            failureStopRequested.set(false)
+            failureStopReason = null
+            val hasPriorSettledFailure = settledOutcomes.any {
+                val o = TaskOutcome.fromWire(it.outcome)
+                o == TaskOutcome.FAILED || o == TaskOutcome.RESULT_MISSING || o == TaskOutcome.BLOCKED
+            }
+            if (!hasPriorSettledFailure) {
+                primaryErrorCode = null
+                primaryCauseEventId = null
+                stopOrigin = StopOrigin.NONE
+                worldProviderFailed = false
+            }
+            worldReadyConfirmed = false
+            worldReadyDisplayGeneration = null
+        }
+    }
+
+    /** L4 受控重启后的 `PetitStartGame` 进服确认成功，同步登记主世界就绪态。 */
+    fun confirmWorldReadyAfterL4Recovery(displayGeneration: Long) {
+        synchronized(stateLock) {
+            if (userStopRequested.get()) return
+            worldReadyConfirmed = true
+            worldReadyDisplayGeneration = displayGeneration
+            worldProviderFailed = false
+        }
+    }
+
+    /** 当 `providesWorldReady` 任务本身经 L4 重启 + `PetitStartGame(180s)` 进服确认成功时直接结算。 */
+    fun settleL4RecoveredWorldProvider(
+        task: DispatchTaskSpec,
+        startGameReceipt: AgentTaskResultWire,
+        currentDisplayGeneration: Long = activeFrozenDisplayGeneration,
+        extraEvidence: Map<String, String> = emptyMap(),
+    ): SettledTaskDecision {
+        val (seq, eventId) = nextEventMeta()
+        synchronized(stateLock) {
+            worldReadyConfirmed = true
+            worldReadyDisplayGeneration = currentDisplayGeneration
+            worldProviderFailed = false
+        }
+        val evidence = linkedMapOf(
+            "framework" to "SUCCEEDED",
+            "worldReady" to "true",
+            "hudConfirmed" to startGameReceipt.hudConfirmed.toString(),
+        ).apply {
+            startGameReceipt.elapsedMs?.let { put("elapsedMs", it.toString()) }
+            startGameReceipt.lastStage?.takeIf(String::isNotBlank)?.let { put("lastStage", it) }
+            putAll(extraEvidence)
+        }
+        val wire = TaskOutcomeWire(
+            executionId = executionId,
+            taskInstanceId = task.taskInstanceId,
+            taskAttempt = task.taskAttempt,
+            index = task.index,
+            taskName = task.taskName,
+            outcome = TaskOutcome.SUCCEEDED.name,
+            success = true,
+            cancelled = false,
+            errorCode = null,
+            causeEventId = null,
+            eventId = eventId,
+            sourceSeq = seq,
+            frameworkStatus = "SUCCEEDED",
+            businessConfirmed = true,
+            displayGeneration = normalizedDisplayGen(currentDisplayGeneration),
+            lastStage = startGameReceipt.lastStage,
+            stopOrigin = stopOrigin.name,
+            message = "l4_relaunch_world_ready",
+            evidence = evidence,
+        )
+        settledOutcomes += wire
+        return SettledTaskDecision(
+            outcome = wire,
+            needTouchCleanup = false,
+            haltRemainingTasks = false,
+        )
+    }
+
+    /** L4 重启或进服恢复失败（含遇到登录/协议敏感页）立即止损结算并强制中止剩余队列。 */
+    fun settleL4RecoveryFailed(
+        task: DispatchTaskSpec,
+        errorCode: String,
+        message: String,
+        currentDisplayGeneration: Long = activeFrozenDisplayGeneration,
+        extraEvidence: Map<String, String> = emptyMap(),
+    ): SettledTaskDecision {
+        val (seq, eventId) = nextEventMeta()
+        val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.RELAUNCH_RECOVERY_FAILED }
+        synchronized(stateLock) {
+            worldReadyConfirmed = false
+            worldReadyDisplayGeneration = null
+            worldProviderFailed = true
+        }
+        lockPrimaryFailure(normalizedCode, eventId, StopOrigin.BUSINESS_FAILURE)
+        val evidence = linkedMapOf<String, String>().apply {
+            putAll(extraEvidence)
+            if (cleanupErrors.isNotEmpty()) {
+                put("cleanupErrors", cleanupErrors.joinToString("; "))
+            }
+        }
+        val wire = TaskOutcomeWire(
+            executionId = executionId,
+            taskInstanceId = task.taskInstanceId,
+            taskAttempt = task.taskAttempt,
+            index = task.index,
+            taskName = task.taskName,
+            outcome = TaskOutcome.FAILED.name,
+            success = false,
+            cancelled = false,
+            errorCode = normalizedCode,
+            causeEventId = primaryCauseEventId ?: eventId,
+            eventId = eventId,
+            sourceSeq = seq,
+            frameworkStatus = "FAILED",
+            businessConfirmed = false,
+            displayGeneration = normalizedDisplayGen(currentDisplayGeneration),
+            stopOrigin = stopOrigin.name,
+            message = message.ifBlank { normalizedCode },
+            evidence = evidence,
+        )
+        settledOutcomes += wire
+        return SettledTaskDecision(
+            outcome = wire,
+            needTouchCleanup = true,
+            haltRemainingTasks = true,
+        )
+    }
+
+    /**
      * 权威任务结算：结合外层框架状态、C++ Agent 结构化业务回执与停止来源，
      * 覆盖 H.2.1 全部四象限组合与缺回执 `RESULT_MISSING`。
      */
@@ -492,7 +754,8 @@ class RunDispatchCoordinator(
         task: DispatchTaskSpec,
         frameworkStatus: Int,
         receipt: AgentTaskResultWire?,
-        currentDisplayGeneration: Long = frozenDisplayGeneration,
+        currentDisplayGeneration: Long = activeFrozenDisplayGeneration,
+        extraEvidence: Map<String, String> = emptyMap(),
     ): SettledTaskDecision {
         val (seq, eventId) = nextEventMeta()
         val fwText = statusText(frameworkStatus)
@@ -697,6 +960,9 @@ class RunDispatchCoordinator(
             }
         }
 
+        if (extraEvidence.isNotEmpty()) {
+            evidence.putAll(extraEvidence)
+        }
         if (cleanupErrors.isNotEmpty()) {
             evidence["cleanupErrors"] = cleanupErrors.joinToString("; ")
         }
@@ -742,7 +1008,7 @@ class RunDispatchCoordinator(
     fun buildRunSummary(
         fatalOutcome: Int? = null,
         fatalReason: String = "",
-        currentDisplayGeneration: Long = frozenDisplayGeneration,
+        currentDisplayGeneration: Long = activeFrozenDisplayGeneration,
     ): RunSummaryWire {
         val hasFailureOrBlock = settledOutcomes.any {
             val o = TaskOutcome.fromWire(it.outcome)

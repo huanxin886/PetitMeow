@@ -18,6 +18,7 @@ import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import com.aliothmoon.maafw.bridge.ShellTouchFallback
 import com.aliothmoon.maafw.bridge.TextInputDispatcher
+import com.aliothmoon.maafw.config.GameServerPackageResolver
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.constant.DisplayMode
@@ -31,6 +32,7 @@ import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
 import com.aliothmoon.maafw.remote.internal.DisplayPinEnforcer
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor
 import com.aliothmoon.maafw.remote.internal.GestureRecorder
+import com.aliothmoon.maafw.remote.internal.InputLeaseOwner
 import com.aliothmoon.maafw.remote.internal.PathDiagnosis
 import com.aliothmoon.maafw.remote.internal.PermissionGrantHelper
 import com.aliothmoon.maafw.remote.internal.PowerController
@@ -48,6 +50,8 @@ import com.aliothmoon.maafw.remote.internal.TouchDisableModeGuard
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.remote.internal.WakeUnlockController
 import com.aliothmoon.maafw.remote.internal.XmsfFirewall
+import com.aliothmoon.maafw.remote.internal.buildInputRecoveryDiagnosticsJson
+import com.aliothmoon.maafw.remote.internal.executeRelaunchTargetAppForRecovery
 import com.aliothmoon.maafw.remote.recovery.RecoveryCoordinator
 import com.aliothmoon.maafw.root.ProcessExit
 import com.aliothmoon.maafw.root.RootUserService
@@ -73,6 +77,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private val appPid = AtomicInteger(0)
     private val destroyed = AtomicBoolean(false)
     private val automationStopRequested = AtomicBoolean(false)
+    private val l4RecoveryInProgress = AtomicBoolean(false)
     private val setupAttemptSeq = AtomicInteger(0)
     private val runSessionTracker = RunSessionTracker()
 
@@ -92,6 +97,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
             onReleaseTouches = ::releaseAutomationTouches,
             currentDisplayGeneration = { BackgroundDisplay.displayGeneration() },
             onRunFinishedForSession = ::onRunnerFinished,
+            isAppStrictlyOnVirtualDisplay = ::isAppStrictlyOnVirtualDisplay,
+            getInputRecoveryDiagnosticsJson = ::getInputRecoveryDiagnosticsJson,
+            relaunchTargetAppForRecovery = ::relaunchTargetAppForRecovery,
         )
     }
     private val runner: MaaRunner by runnerDelegate
@@ -590,7 +598,6 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun startRun(runPlanJson: String?): Boolean {
         if (runPlanJson.isNullOrBlank()) return false
-        val expectedDisplayGen = BackgroundDisplay.displayGeneration()
         val sessionSeq = runSessionTracker.beginStart()
         val started = try {
             executeStartRun(
@@ -620,27 +627,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
                     val isSessionStillActive = { runner.isRunning() && runSessionTracker.isSessionActive(sessionSeq) }
                     AppWatchdog.startWatching(isSessionStillActive)
                     previewSession.backgroundDisplayId()?.let { vdId ->
-                        DisplayPinEnforcer.start(
-                            displayId = vdId,
-                            isRunActive = isSessionStillActive,
-                            targetPackageProvider = { AppWatchdog.targetPackage },
-                        )
+                        startDisplayPinEnforcerForSession(vdId, sessionSeq)
                     }
                 },
                 startStaleFrameGuard = {
-                    if (!runSessionTracker.isSessionActive(sessionSeq)) return@executeStartRun
-                    val isSessionStillActive = { runner.isRunning() && runSessionTracker.isSessionActive(sessionSeq) }
-                    previewSession.resetBeforeRunStart()
-                    previewSession.staleFrameGuardActive.set(true)
-                    previewSession.pushPreviewGuardStateToNative()
-                    StaleFrameGuard.start(
-                        isRunActive = isSessionStillActive,
-                        expectedDisplayGeneration = { expectedDisplayGen },
-                        targetPackageProvider = { AppWatchdog.targetPackage },
-                        isColdStartActive = { runner.isColdStartTaskActive() },
-                        onVerdict = previewSession::handleStaleFrameVerdict,
-                        onSilentTouchUnresponsive = previewSession::scheduleAsyncInputRecovery,
-                    )
+                    startStaleFrameGuardForSession(sessionSeq)
                 },
                 syncKeepAlive = previewSession::syncUserActivityKeepAlive,
                 syncBgrConsumerOnReject = {
@@ -837,17 +828,128 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun getDisplayDiagnosticsJson(executionId: String?, targetPackage: String?): String {
         val modeName = if (virtualDisplayMode.get() == DisplayMode.PRIMARY) "foreground" else "background"
         val resolvedPkg = targetPackage?.takeIf { it.isNotBlank() } ?: AppWatchdog.targetPackage
+        val inputRecovery = previewSession.snapshotInputRecovery()
+        val l4Telemetry = previewSession.snapshotL4Recovery()
         val snapshot = BackgroundDisplay.buildDiagnosticsSnapshot(
             executionId = executionId?.takeIf { it.isNotBlank() },
             targetPackage = resolvedPkg,
             mode = modeName,
             previewTouchRejectedByLeaseCount = previewSession.inputLease.previewTouchRejectedByLeaseCount(),
             previewTouchLastRejectionReason = previewSession.inputLease.previewTouchLastRejectionReason(),
+            l1ToL3LastResult = inputRecovery.lastResult,
+            l1ToL3CircuitBroken = inputRecovery.circuitBroken,
+            l4TriggerCount = l4Telemetry.triggerCount,
+            l4LastReason = l4Telemetry.lastReason.takeIf { it.isNotBlank() },
+            l4RecreatedVd = if (l4Telemetry.triggerCount > 0L) l4Telemetry.recreatedVd else null,
+            l4PrevDisplayGeneration = l4Telemetry.prevDisplayGeneration.takeIf { l4Telemetry.triggerCount > 0L && it > 0L },
+            l4NewDisplayGeneration = l4Telemetry.newDisplayGeneration.takeIf { l4Telemetry.triggerCount > 0L && it > 0L },
+            lastAppStartFirstFrameMs = DriverClass.getLastAppStartFirstFrameMs().takeIf { it >= 0L },
         )
         return DisplayDiagnosticsBuilder.encodeToJson(snapshot)
     }
 
     override fun getDisplayInputDiagEventsJsonl(): String = DisplayInputDiagRing.exportJsonl()
+
+    override fun getInputRecoveryDiagnosticsJson(): String = runCatching {
+        val coldStart = StaleFrameGuard.isWithinColdStartAppLaunchWindow() ||
+            (runnerDelegate.isInitialized() && runner.isColdStartTaskActive())
+        buildInputRecoveryDiagnosticsJson(
+            inputRecovery = previewSession.snapshotInputRecovery(),
+            touchDiagnostics = InputControlUtils.getDiagnostics(),
+            lastDirectFailureSecurityException = InputControlUtils.wasLastDirectFailureSecurityException(),
+            l4Telemetry = previewSession.snapshotL4Recovery(),
+            lastAppStartFirstFrameMs = DriverClass.getLastAppStartFirstFrameMs(),
+            lastAppStartOutcome = DriverClass.getLastAppStartOutcome(),
+            needsVirtualDisplayRecreate = previewSession.pendingVirtualDisplayRecreate.get(),
+            inColdStartWindow = coldStart,
+        )
+    }.onFailure { err ->
+        Ln.w("$TAG: getInputRecoveryDiagnosticsJson failed: ${err.message}")
+    }.getOrDefault("{}")
+
+    override fun isAppStrictlyOnVirtualDisplay(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        val displayId = previewSession.activeVirtualDisplayId()
+        if (displayId <= Display.DEFAULT_DISPLAY) return false
+        return ActivityUtils.isAppStrictlyOnVirtualDisplay(packageName, displayId)
+    }
+
+    override fun relaunchTargetAppForRecovery(
+        packageName: String?,
+        recreateVd: Boolean,
+        reason: String?,
+    ): String = executeRelaunchTargetAppForRecovery(
+        requestedPackage = packageName,
+        watchdogTargetPackage = AppWatchdog.targetPackage,
+        recreateVd = recreateVd,
+        reason = reason,
+        isDestroyed = destroyed::get,
+        displayMode = virtualDisplayMode::get,
+        inProgressGuard = l4RecoveryInProgress,
+        isAllowedPackage = ::isAllowedControlPackage,
+        extractPackageName = ActivityUtils::packageNameOf,
+        resolveLaunchTarget = GameServerPackageResolver::resolveLaunchTarget,
+        activeVirtualDisplayId = previewSession::activeVirtualDisplayId,
+        currentDisplayGeneration = BackgroundDisplay::displayGeneration,
+        isVirtualDisplayHealthy = { vdId ->
+            PowerController.ensureDisplayAwake(vdId) && BackgroundDisplay.stillComposes()
+        },
+        hasPendingVirtualDisplayRecreate = previewSession.pendingVirtualDisplayRecreate::get,
+        recreateVirtualDisplay = {
+            synchronized(DisplayLifecycle.lock) {
+                if (destroyed.get() || virtualDisplayMode.get() != DisplayMode.BACKGROUND) {
+                    return@synchronized DefaultDisplayConfig.DISPLAY_NONE
+                }
+                previewSession.pendingVirtualDisplayRecreate.set(true)
+                startBackgroundDisplay()
+            }
+        },
+        abortPendingAutomationAttempts = DriverClass::abortPendingAutomationAttempts,
+        releaseAutomationLease = { previewSession.inputLease.releaseByOwner(InputLeaseOwner.AUTOMATION) },
+        cancelVirtualDisplayTouches = InputControlUtils::cancelWithResult,
+        forceStopWithoutBlank = ActivityUtils::forceStopWithoutBlank,
+        blankAfterKill = StaleFrameGuard::blankAfterKill,
+        markAppLaunchStarted = StaleFrameGuard::markAppLaunchStarted,
+        resetInputRecoveryState = {
+            InputControlUtils.resetConsecutiveDirectFailures()
+            previewSession.resetInputRecoveryWindowForL4()
+        },
+        startAppStrict = { target, vdId -> DriverClass.startApp(target, vdId, false) },
+        lastAppStartFirstFrameMs = DriverClass::getLastAppStartFirstFrameMs,
+        lastAppStartOutcome = DriverClass::getLastAppStartOutcome,
+        verifyBackgroundDisplayLocked = { expectedVdId, expectedGen ->
+            synchronized(DisplayLifecycle.lock) {
+                !destroyed.get() &&
+                    virtualDisplayMode.get() == DisplayMode.BACKGROUND &&
+                    expectedVdId > Display.DEFAULT_DISPLAY &&
+                    previewSession.activeVirtualDisplayId() == expectedVdId &&
+                    BackgroundDisplay.displayGeneration() == expectedGen
+            }
+        },
+        isAppOnVirtualDisplayForPreKill = { pkg, vdId ->
+            vdId > Display.DEFAULT_DISPLAY && ActivityUtils.isAppAliveOnVirtualDisplay(pkg, vdId)
+        },
+        onRelaunchSucceeded = { vdId, recreatedVd ->
+            previewSession.syncUserActivityKeepAlive()
+            VirtualDisplayManager.applyFocusBoostIfEnabled(vdId)
+            val currentSeq = runSessionTracker.currentSeq()
+            if (!destroyed.get() &&
+                virtualDisplayMode.get() == DisplayMode.BACKGROUND &&
+                runnerDelegate.isInitialized() &&
+                runner.isRunning() &&
+                runSessionTracker.isSessionActive(currentSeq)
+            ) {
+                startDisplayPinEnforcerForSession(vdId, currentSeq)
+                if (recreatedVd || !previewSession.staleFrameGuardActive.get()) {
+                    startStaleFrameGuardForSession(currentSeq)
+                }
+                previewSession.syncBgrConsumerActive()
+            }
+        },
+        recordL4Telemetry = { telemetryReason, didRecreate, prevGen, newGen ->
+            previewSession.recordL4Recovery(telemetryReason, didRecreate, prevGen, newGen)
+        },
+    ).toJson()
 
     override fun getLastRunResultJson(executionId: String?): String =
         if (runnerDelegate.isInitialized()) runner.getLastRunResultJson(executionId.orEmpty()) else ""
@@ -901,6 +1003,33 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun isTaskKeepAlive(): Boolean =
         runnerDelegate.isInitialized() && runner.isRunning() && runSessionTracker.isSessionActive()
+
+    private fun startDisplayPinEnforcerForSession(vdId: Int, sessionSeq: Long) {
+        if (!runSessionTracker.isSessionActive(sessionSeq) || vdId <= Display.DEFAULT_DISPLAY) return
+        val isSessionStillActive = { runner.isRunning() && runSessionTracker.isSessionActive(sessionSeq) }
+        DisplayPinEnforcer.start(
+            displayId = vdId,
+            isRunActive = isSessionStillActive,
+            targetPackageProvider = { AppWatchdog.targetPackage },
+        )
+    }
+
+    private fun startStaleFrameGuardForSession(sessionSeq: Long) {
+        if (!runSessionTracker.isSessionActive(sessionSeq)) return
+        val isSessionStillActive = { runner.isRunning() && runSessionTracker.isSessionActive(sessionSeq) }
+        previewSession.resetBeforeRunStart()
+        previewSession.staleFrameGuardActive.set(true)
+        previewSession.pushPreviewGuardStateToNative()
+        // 动态读取最新虚拟屏代次，避免 L4 受控重建虚拟屏后继续比对过期旧代次导致误停或漏守
+        StaleFrameGuard.start(
+            isRunActive = isSessionStillActive,
+            expectedDisplayGeneration = BackgroundDisplay::displayGeneration,
+            targetPackageProvider = { AppWatchdog.targetPackage },
+            isColdStartActive = { runner.isColdStartTaskActive() },
+            onVerdict = previewSession::handleStaleFrameVerdict,
+            onSilentTouchUnresponsive = previewSession::scheduleAsyncInputRecovery,
+        )
+    }
 
     private fun stopDisplayWatchers(expectedSeq: Long) {
         if (!runSessionTracker.matchesCurrent(expectedSeq)) {

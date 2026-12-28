@@ -24,6 +24,7 @@ import com.aliothmoon.maafw.notification.live.LiveStyle
 import com.aliothmoon.maafw.notification.live.LiveTrackerIcon
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import com.aliothmoon.maafw.runner.AiModelIds
+import com.aliothmoon.maafw.runner.AppRecoveryPolicyConfig
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.FishDetLutConfig
@@ -306,6 +307,28 @@ class AppSettingsManager internal constructor(
     private val _maxConsecutiveTaskFailures =
         MutableStateFlow(parseMaxConsecutiveFailures(defaults.maxConsecutiveTaskFailures))
     override val maxConsecutiveTaskFailures: StateFlow<Int> = _maxConsecutiveTaskFailures.asStateFlow()
+
+    private val _autoRelaunchOnInputFailure =
+        MutableStateFlow(defaults.autoRelaunchOnInputFailure.toBoolean())
+    override val autoRelaunchOnInputFailure: StateFlow<Boolean> = _autoRelaunchOnInputFailure.asStateFlow()
+
+    private val _autoRelaunchMaxAttempts =
+        MutableStateFlow(parseAutoRelaunchMaxAttempts(defaults.autoRelaunchMaxAttempts))
+    override val autoRelaunchMaxAttempts: StateFlow<Int> = _autoRelaunchMaxAttempts.asStateFlow()
+
+    private val _autoRelaunchOnUnexpectedTaskFailure =
+        MutableStateFlow(defaults.autoRelaunchOnUnexpectedTaskFailure.toBoolean())
+    override val autoRelaunchOnUnexpectedTaskFailure: StateFlow<Boolean> =
+        _autoRelaunchOnUnexpectedTaskFailure.asStateFlow()
+
+    private val _autoRelaunchResetAttemptsOnRecovery =
+        MutableStateFlow(defaults.autoRelaunchResetAttemptsOnRecovery.toBoolean())
+    override val autoRelaunchResetAttemptsOnRecovery: StateFlow<Boolean> =
+        _autoRelaunchResetAttemptsOnRecovery.asStateFlow()
+
+    private val _skipStartAppWhenInWorld =
+        MutableStateFlow(defaults.skipStartAppWhenInWorld.toBoolean())
+    override val skipStartAppWhenInWorld: StateFlow<Boolean> = _skipStartAppWhenInWorld.asStateFlow()
 
     private val _telemetryEnabled = MutableStateFlow(defaults.telemetryEnabled.toBoolean())
     override val telemetryEnabled: StateFlow<Boolean> = _telemetryEnabled.asStateFlow()
@@ -646,6 +669,21 @@ class AppSettingsManager internal constructor(
             }
             if (prev == null || prev.maxConsecutiveTaskFailures != s.maxConsecutiveTaskFailures) {
                 _maxConsecutiveTaskFailures.value = parseMaxConsecutiveFailures(s.maxConsecutiveTaskFailures)
+            }
+            if (prev == null || prev.autoRelaunchOnInputFailure != s.autoRelaunchOnInputFailure) {
+                _autoRelaunchOnInputFailure.value = s.autoRelaunchOnInputFailure.toBoolean()
+            }
+            if (prev == null || prev.autoRelaunchMaxAttempts != s.autoRelaunchMaxAttempts) {
+                _autoRelaunchMaxAttempts.value = parseAutoRelaunchMaxAttempts(s.autoRelaunchMaxAttempts)
+            }
+            if (prev == null || prev.autoRelaunchOnUnexpectedTaskFailure != s.autoRelaunchOnUnexpectedTaskFailure) {
+                _autoRelaunchOnUnexpectedTaskFailure.value = s.autoRelaunchOnUnexpectedTaskFailure.toBoolean()
+            }
+            if (prev == null || prev.autoRelaunchResetAttemptsOnRecovery != s.autoRelaunchResetAttemptsOnRecovery) {
+                _autoRelaunchResetAttemptsOnRecovery.value = s.autoRelaunchResetAttemptsOnRecovery.toBoolean()
+            }
+            if (prev == null || prev.skipStartAppWhenInWorld != s.skipStartAppWhenInWorld) {
+                _skipStartAppWhenInWorld.value = s.skipStartAppWhenInWorld.toBoolean()
             }
             if (prev == null ||
                 prev.telemetryEnabled != s.telemetryEnabled ||
@@ -1056,6 +1094,32 @@ class AppSettingsManager internal constructor(
         _maxConsecutiveTaskFailures.value = clamped
     }
 
+    override suspend fun setAutoRelaunchOnInputFailure(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[autoRelaunchOnInputFailure] = enabled.toString() }
+        _autoRelaunchOnInputFailure.value = enabled
+    }
+
+    override suspend fun setAutoRelaunchMaxAttempts(count: Int): Unit = with(AppSettingsSchema) {
+        val clamped = AppRecoveryPolicyConfig.clampMaxAttempts(count)
+        context.dataStore.edit { it[autoRelaunchMaxAttempts] = clamped.toString() }
+        _autoRelaunchMaxAttempts.value = clamped
+    }
+
+    override suspend fun setAutoRelaunchOnUnexpectedTaskFailure(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[autoRelaunchOnUnexpectedTaskFailure] = enabled.toString() }
+        _autoRelaunchOnUnexpectedTaskFailure.value = enabled
+    }
+
+    override suspend fun setAutoRelaunchResetAttemptsOnRecovery(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[autoRelaunchResetAttemptsOnRecovery] = enabled.toString() }
+        _autoRelaunchResetAttemptsOnRecovery.value = enabled
+    }
+
+    override suspend fun setSkipStartAppWhenInWorld(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[skipStartAppWhenInWorld] = enabled.toString() }
+        _skipStartAppWhenInWorld.value = enabled
+    }
+
     override suspend fun setTelemetryEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
         context.dataStore.edit {
             it[telemetryEnabled] = enabled.toString()
@@ -1407,4 +1471,7 @@ class AppSettingsManager internal constructor(
             QueueResilienceConfig.MIN_CONSECUTIVE_FAILURES,
             QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES,
         ) ?: QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
+
+    private fun parseAutoRelaunchMaxAttempts(raw: String): Int =
+        AppRecoveryPolicyConfig.parseMaxAttempts(raw)
 }

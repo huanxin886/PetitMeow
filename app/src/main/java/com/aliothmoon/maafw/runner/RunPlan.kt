@@ -25,6 +25,16 @@ data class RunPlan(
     val continueOnFailure: Boolean = false,
     /** 开启失败继续时的连续失败熔断上限（1..10，默认 3）。 */
     val maxConsecutiveFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    /** 后台虚拟屏触控失效/游戏异常重启时 L4 自动恢复总开关（默认关闭，用户手动开启）。 */
+    val autoRelaunchEnabled: Boolean = false,
+    /** L4 受控重启单次运行最大次数（1..5，默认 1）。 */
+    val autoRelaunchMaxAttempts: Int = AppRecoveryPolicyConfig.DEFAULT_MAX_RELAUNCH_ATTEMPTS,
+    /** 目标游戏已在后台虚拟屏主世界就绪时是否跳过重复 StartApp（默认开启）。 */
+    val skipStartAppWhenInWorld: Boolean = true,
+    /** 非手动停止导致的任务意外失败时是否也尝试 L4 受控重启恢复（默认关闭，仅对安全可重入任务生效）。 */
+    val autoRelaunchOnUnexpectedTaskFailure: Boolean = false,
+    /** L4 重启进服并恢复稳定运行满 60 秒或完成任务后是否自动重置已用重启次数（默认关闭）。 */
+    val autoRelaunchResetAttemptsOnRecovery: Boolean = false,
     /** 本轮跨端关联 Trace ID（32 位小写 hex，纯本地生成，零联网）。 */
     val traceId: String? = null,
     /** 本轮跨端关联 Span ID（16 位小写 hex，纯本地生成，零联网）。 */

@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.domain.VirtualDisplayBackend
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.RemoteAccessState
+import com.aliothmoon.maafw.runner.AppRecoveryPolicyConfig
 import com.aliothmoon.maafw.runner.DeviceConfigReport
 import com.aliothmoon.maafw.runner.FishDetLutConfig
 import com.aliothmoon.maafw.runner.InferenceEp
@@ -37,6 +38,11 @@ data class SettingsUiState(
     val runDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
     val continueOnTaskFailure: Boolean = false,
     val maxConsecutiveTaskFailures: Int = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    val autoRelaunchOnInputFailure: Boolean = false,
+    val autoRelaunchMaxAttempts: Int = AppRecoveryPolicyConfig.DEFAULT_MAX_RELAUNCH_ATTEMPTS,
+    val autoRelaunchOnUnexpectedTaskFailure: Boolean = false,
+    val autoRelaunchResetAttemptsOnRecovery: Boolean = false,
+    val skipStartAppWhenInWorld: Boolean = true,
     /** 页面缩放的存储值；[com.aliothmoon.maafw.theme.UiScale.AUTO] 为自动 */
     val uiScale: Int = UiScale.AUTO,
     val thermalGuardEnabled: Boolean = true,
@@ -221,6 +227,11 @@ sealed interface SettingsIntent {
     data class SetRunDurationLimitMinutes(val minutes: Int) : SettingsIntent
     data class SetContinueOnTaskFailure(val enabled: Boolean) : SettingsIntent
     data class SetMaxConsecutiveTaskFailures(val count: Int) : SettingsIntent
+    data class SetAutoRelaunchOnInputFailure(val enabled: Boolean) : SettingsIntent
+    data class SetAutoRelaunchMaxAttempts(val count: Int) : SettingsIntent
+    data class SetAutoRelaunchOnUnexpectedTaskFailure(val enabled: Boolean) : SettingsIntent
+    data class SetAutoRelaunchResetAttemptsOnRecovery(val enabled: Boolean) : SettingsIntent
+    data class SetSkipStartAppWhenInWorld(val enabled: Boolean) : SettingsIntent
     data class SetUiScale(val scale: Int) : SettingsIntent
     data class SetThermalGuardEnabled(val enabled: Boolean) : SettingsIntent
     data class SetDeveloperModeEnabled(val enabled: Boolean) : SettingsIntent

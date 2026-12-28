@@ -179,6 +179,8 @@ class RunLauncher(
     private val actualModelLabel: (() -> String)? = null,
     /** 单轮队列容错策略提供者（冻结进 RunPlan，运行中改动仅影响下一轮）。 */
     private val queueResilience: () -> QueueResilienceConfig = { QueueResilienceConfig() },
+    /** 启动短路与 L4 受控重启自愈策略提供者（冻结进 RunPlan，运行中改动仅影响下一轮）。 */
+    private val recoveryPolicy: () -> AppRecoveryPolicyConfig = { AppRecoveryPolicyConfig() },
 ) {
 
     /** 只护投递这一段，不护整轮；运行中的第二次 Start 由 RunnerPort 拒 */
@@ -477,6 +479,7 @@ class RunLauncher(
                 null
             }
             val resilienceCfg = queueResilience()
+            val recoveryCfg = recoveryPolicy()
             val runTraceId = TraceContext.generateTraceId()
             val runSpanId = TraceContext.generateSpanId()
             val built = RunPlanBuilder.build(
@@ -492,6 +495,11 @@ class RunLauncher(
                 cookingBackpackState = resolvedCookingBackpackState,
                 continueOnFailure = resilienceCfg.continueOnFailure,
                 maxConsecutiveFailures = resilienceCfg.effectiveMaxConsecutiveFailures,
+                autoRelaunchEnabled = recoveryCfg.autoRelaunchEnabled,
+                autoRelaunchMaxAttempts = recoveryCfg.effectiveMaxRelaunchAttempts,
+                skipStartAppWhenInWorld = recoveryCfg.skipStartAppWhenInWorld,
+                autoRelaunchOnUnexpectedTaskFailure = recoveryCfg.autoRelaunchOnUnexpectedTaskFailure,
+                autoRelaunchResetAttemptsOnRecovery = recoveryCfg.autoRelaunchResetAttemptsOnRecovery,
                 traceId = runTraceId,
                 spanId = runSpanId,
             )

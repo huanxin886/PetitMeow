@@ -45,6 +45,11 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("false", defaults.blackScreensaverAutoEnabled)
         assertEquals("true", defaults.autoFetchAnnouncements)
         assertEquals("false", defaults.disableLivePreview)
+        assertEquals("false", defaults.autoRelaunchOnInputFailure)
+        assertEquals("1", defaults.autoRelaunchMaxAttempts)
+        assertEquals("false", defaults.autoRelaunchOnUnexpectedTaskFailure)
+        assertEquals("false", defaults.autoRelaunchResetAttemptsOnRecovery)
+        assertEquals("true", defaults.skipStartAppWhenInWorld)
     }
 
     @Test
@@ -110,6 +115,26 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(
             "disableLivePreview is an experimental local performance toggle and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.disableLivePreview.name in portableKeys,
+        )
+        assertFalse(
+            "autoRelaunchOnInputFailure is a local recovery policy toggle and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.autoRelaunchOnInputFailure.name in portableKeys,
+        )
+        assertFalse(
+            "autoRelaunchMaxAttempts is a local recovery budget and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.autoRelaunchMaxAttempts.name in portableKeys,
+        )
+        assertFalse(
+            "autoRelaunchOnUnexpectedTaskFailure is a local recovery policy toggle and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.autoRelaunchOnUnexpectedTaskFailure.name in portableKeys,
+        )
+        assertFalse(
+            "autoRelaunchResetAttemptsOnRecovery is a local recovery policy toggle and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.autoRelaunchResetAttemptsOnRecovery.name in portableKeys,
+        )
+        assertFalse(
+            "skipStartAppWhenInWorld is a local startup policy toggle and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.skipStartAppWhenInWorld.name in portableKeys,
         )
         assertTrue(
             "themeStyle must remain in PORTABLE_SETTINGS for cross-device backup",
@@ -231,11 +256,33 @@ class AppSettingsDefaultsAndExportTest {
         assertTrue(gateway.autoFetchAnnouncements.value)
         gateway.setAutoFetchAnnouncements(false)
         assertFalse(gateway.autoFetchAnnouncements.value)
+        assertFalse(gateway.autoRelaunchOnInputFailure.value)
+        assertEquals(1, gateway.autoRelaunchMaxAttempts.value)
+        assertFalse(gateway.autoRelaunchOnUnexpectedTaskFailure.value)
+        assertFalse(gateway.autoRelaunchResetAttemptsOnRecovery.value)
+        assertTrue(gateway.skipStartAppWhenInWorld.value)
+        gateway.setAutoRelaunchOnInputFailure(true)
+        gateway.setAutoRelaunchMaxAttempts(99)
+        gateway.setAutoRelaunchOnUnexpectedTaskFailure(true)
+        gateway.setAutoRelaunchResetAttemptsOnRecovery(true)
+        gateway.setSkipStartAppWhenInWorld(false)
+        assertTrue(gateway.autoRelaunchOnInputFailure.value)
+        assertEquals(5, gateway.autoRelaunchMaxAttempts.value)
+        assertTrue(gateway.autoRelaunchOnUnexpectedTaskFailure.value)
+        assertTrue(gateway.autoRelaunchResetAttemptsOnRecovery.value)
+        gateway.setAutoRelaunchMaxAttempts(0)
+        assertEquals(1, gateway.autoRelaunchMaxAttempts.value)
+        assertFalse(gateway.skipStartAppWhenInWorld.value)
         gateway.resetAllDefaults()
         assertEquals(InferenceEp.AUTO, gateway.aiInferenceEp.value)
         assertTrue(gateway.volumeKeyEmergencyStop.value)
         assertFalse(gateway.blackScreensaverAutoEnabled.value)
         assertTrue(gateway.autoFetchAnnouncements.value)
+        assertFalse(gateway.autoRelaunchOnInputFailure.value)
+        assertEquals(1, gateway.autoRelaunchMaxAttempts.value)
+        assertFalse(gateway.autoRelaunchOnUnexpectedTaskFailure.value)
+        assertFalse(gateway.autoRelaunchResetAttemptsOnRecovery.value)
+        assertTrue(gateway.skipStartAppWhenInWorld.value)
     }
 
     @Test

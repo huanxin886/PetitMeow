@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.settings
 
 import com.aliothmoon.maafw.privileged.ShizukuInstallHelper
+import com.aliothmoon.maafw.runner.AppRecoveryPolicyConfig
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
 import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.update.UpdateChannel
@@ -211,6 +212,38 @@ data class AppSettings(
     /** 开启失败继续后的连续失败熔断上限（1..10，默认 3） */
     @PrefKey(default = "${QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES}")
     val maxConsecutiveTaskFailures: String = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES.toString(),
+
+    /**
+     * 后台虚拟屏触控失效或游戏异常重启时，是否执行 L4 受控重启与可重入任务续跑（默认关闭，用户手动管理）。
+     * 属于本机运行恢复策略，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "false")
+    val autoRelaunchOnInputFailure: String = "false",
+
+    /** L4 受控重启单次运行最大次数（1..5，默认 1）；属于本机恢复策略，严禁加入 PORTABLE_SETTINGS。 */
+    @PrefKey(default = "${AppRecoveryPolicyConfig.DEFAULT_MAX_RELAUNCH_ATTEMPTS}")
+    val autoRelaunchMaxAttempts: String = AppRecoveryPolicyConfig.DEFAULT_MAX_RELAUNCH_ATTEMPTS.toString(),
+
+    /**
+     * 非手动停止导致的任务意外失败时，是否也尝试 L4 受控重启恢复（默认关闭，用户手动管理，仅安全可重入任务生效）。
+     * 属于本机运行恢复策略，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "false")
+    val autoRelaunchOnUnexpectedTaskFailure: String = "false",
+
+    /**
+     * L4 重启进服并让业务任务恢复正常运行满 60 秒或顺利完成后，是否自动重置已用重启次数（默认关闭）。
+     * 属于本机运行恢复策略，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "false")
+    val autoRelaunchResetAttemptsOnRecovery: String = "false",
+
+    /**
+     * 执行启动游戏前，若目标游戏已在后台虚拟屏主世界就绪，是否经 2 秒轻量探针短路跳过重复 StartApp（默认开启）。
+     * 属于本机启动优化策略，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "true")
+    val skipStartAppWhenInWorld: String = "true",
 
     /** 可选匿名崩溃与失败诊断遥测主开关；默认关闭，开启需经知情同意弹窗 */
     @PrefKey(default = "false")

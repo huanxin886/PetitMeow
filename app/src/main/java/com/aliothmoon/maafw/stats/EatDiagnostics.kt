@@ -5,7 +5,7 @@ import com.aliothmoon.maafw.R
 import java.util.Locale
 
 /**
- * 自动进食停止原因细分模型（与 C++ `agent/src/eat_diagnostics.{hpp,cpp}` 1:1 对齐）。
+ * 自动进食停止原因细分模型（12 类原因码，与 C++ `agent/include/petit/services/eat_service.hpp` 1:1 对齐）。
  * 为钓鱼统计诊断页、通知卡片、QQ Bot `/状态` 与匿名运行汇总提供统一原因码与可操作排查建议。
  */
 enum class EatStopReason(
@@ -67,6 +67,11 @@ enum class EatStopReason(
         code = "eat_max_attempts",
         labelRes = R.string.eat_diag_reason_max_attempts,
         adviceRes = R.string.eat_diag_advice_max_attempts,
+    ),
+    SLOT_HIDDEN(
+        code = "eat_slot_hidden",
+        labelRes = R.string.eat_diag_reason_slot_hidden,
+        adviceRes = R.string.eat_diag_advice_slot_hidden,
     ),
 }
 

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import android.os.SystemClock
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
@@ -47,6 +48,7 @@ class WatchdogNoticeHook(
     private val notifications: NotificationCenter,
     private val keepAliveHintRes: () -> Int = { TargetExitOemHints.hintResOrGeneric() },
     private val zone: ZoneId = ZoneId.systemDefault(),
+    private val nowElapsedMs: () -> Long = ::defaultElapsedRealtimeMs,
 ) : RunEnvHook {
 
     override val id: String = "watchdog-notice"
@@ -66,7 +68,10 @@ class WatchdogNoticeHook(
                 .collect { state ->
                     val packageName = targetPackage()
                     if (state == WatchdogState.APP_DIED) {
-                        handleTargetDied(ctx.executionId, packageName)
+                        handleTargetDied(
+                            executionId = ctx.executionId,
+                            packageName = packageName,
+                        )
                     } else {
                         val notice = describe(state, packageName)
                         journal.note(ctx.executionId, RunNote.Warning, notice)
@@ -77,19 +82,41 @@ class WatchdogNoticeHook(
         return EngageResult.Engaged { job.cancel() }
     }
 
-    private suspend fun handleTargetDied(executionId: String, packageName: String?) {
+    private suspend fun handleTargetDied(
+        executionId: String,
+        packageName: String?,
+    ) {
         val report = if (packageName != null) exitRecorder.recordTarget(packageName) else TargetExitReport.Unavailable
         if (report is TargetExitReport.SelfForceStopped) {
             Timber.i("Watchdog APP_DIED ignored: target %s force-stopped by privileged service", packageName)
             return
         }
         val cause = (report as? TargetExitReport.Explained)?.cause
+        // STATE_APP_DIED 始终照常写入运行日志便于排障
         journal.note(executionId, RunNote.Warning, describe(WatchdogState.APP_DIED, packageName))
         if (cause != null) {
             journal.note(executionId, RunNote.Warning, describeExitCause(cause))
         }
         if (TargetExitOemHints.shouldShowKeepAliveHint(cause)) {
             journal.note(executionId, RunNote.Warning, uiTextOf(keepAliveHintRes()))
+        }
+        val sinceForceStopMs = queryMillisSinceForceStop(packageName)
+        val lastL4TriggerElapsedMs = queryLastL4TriggerElapsedMs()
+        val nowMs = nowElapsedMs()
+        val inForceStopWindow = sinceForceStopMs in 0L..L4_FORCE_STOP_SUPPRESS_WINDOW_MS
+        val inL4TriggerWindow = lastL4TriggerElapsedMs >= 0L &&
+            nowMs >= 0L &&
+            (nowMs - lastL4TriggerElapsedMs) in 0L..L4_FORCE_STOP_SUPPRESS_WINDOW_MS
+        if (inForceStopWindow || inL4TriggerWindow) {
+            Timber.i(
+                "Watchdog APP_DIED notification suppressed during L4 relaunch/forceStop window " +
+                    "(pkg=%s, sinceForceStopMs=%d, l4LastTriggerElapsedMs=%d, nowElapsedMs=%d)",
+                packageName,
+                sinceForceStopMs,
+                lastL4TriggerElapsedMs,
+                nowMs,
+            )
+            return
         }
         notifications.onRunAlert(uiTextOf(TargetExitOemHints.notificationResFor(cause)))
     }
@@ -114,7 +141,28 @@ class WatchdogNoticeHook(
             ?.takeIf { it.isNotBlank() }
     }
 
+    private suspend fun queryMillisSinceForceStop(packageName: String?): Long {
+        if (packageName.isNullOrBlank()) return -1L
+        return withContext(MaaDispatchers.IO) {
+            runCatching { servicePort.serviceOrNull()?.millisSinceForceStop(packageName) }
+                .getOrNull()
+                ?: -1L
+        }
+    }
+
+    private suspend fun queryLastL4TriggerElapsedMs(): Long = withContext(MaaDispatchers.IO) {
+        val raw = runCatching { servicePort.serviceOrNull()?.getInputRecoveryDiagnosticsJson() }
+            .getOrNull()
+            .orEmpty()
+        InputRecoveryDiagnosticsSnapshot.parseJson(raw).l4LastTriggerElapsedMs
+    }
+
     private companion object {
         val EXIT_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
+        /** 尊重特权进程主动 forceStop / L4 重启有界窗口（20s），超时后真实闪退照常提醒。 */
+        const val L4_FORCE_STOP_SUPPRESS_WINDOW_MS = 20_000L
+
+        fun defaultElapsedRealtimeMs(): Long =
+            runCatching { SystemClock.elapsedRealtime() }.getOrDefault(-1L)
     }
 }

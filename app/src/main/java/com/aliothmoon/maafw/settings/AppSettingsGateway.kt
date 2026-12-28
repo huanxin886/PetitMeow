@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.VirtualDisplayBackend
 import com.aliothmoon.maafw.runner.AiModelIds
+import com.aliothmoon.maafw.runner.AppRecoveryPolicyConfig
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.FishDetLutConfig
 import com.aliothmoon.maafw.runner.InferenceEp
@@ -262,6 +263,31 @@ interface AppSettingsGateway {
         get() = DEFAULT_MAX_CONSECUTIVE_TASK_FAILURES_FLOW
     suspend fun setMaxConsecutiveTaskFailures(count: Int) = Unit
 
+    /** 后台虚拟屏触控失效/游戏异常重启时 L4 自动受控重启开关（默认关闭，用户手动管理，严禁加入 PORTABLE_SETTINGS）。 */
+    val autoRelaunchOnInputFailure: StateFlow<Boolean>
+        get() = DEFAULT_AUTO_RELAUNCH_ON_INPUT_FAILURE_FLOW
+    suspend fun setAutoRelaunchOnInputFailure(enabled: Boolean) = Unit
+
+    /** 单次运行最大 L4 受控重启次数（1..5，默认 1，严禁加入 PORTABLE_SETTINGS）。 */
+    val autoRelaunchMaxAttempts: StateFlow<Int>
+        get() = DEFAULT_AUTO_RELAUNCH_MAX_ATTEMPTS_FLOW
+    suspend fun setAutoRelaunchMaxAttempts(count: Int) = Unit
+
+    /** 非手动停止导致的任务意外失败时尝试 L4 自动重启恢复开关（默认关闭，用户手动管理，严禁加入 PORTABLE_SETTINGS）。 */
+    val autoRelaunchOnUnexpectedTaskFailure: StateFlow<Boolean>
+        get() = DEFAULT_AUTO_RELAUNCH_ON_UNEXPECTED_FAILURE_FLOW
+    suspend fun setAutoRelaunchOnUnexpectedTaskFailure(enabled: Boolean) = Unit
+
+    /** 任务恢复正常运行满 60 秒或完成后自动重置已用重启次数开关（默认关闭，严禁加入 PORTABLE_SETTINGS）。 */
+    val autoRelaunchResetAttemptsOnRecovery: StateFlow<Boolean>
+        get() = DEFAULT_AUTO_RELAUNCH_RESET_ON_RECOVERY_FLOW
+    suspend fun setAutoRelaunchResetAttemptsOnRecovery(enabled: Boolean) = Unit
+
+    /** 游戏已在后台虚拟屏主世界就绪时跳过重复 StartApp（默认开启，严禁加入 PORTABLE_SETTINGS）。 */
+    val skipStartAppWhenInWorld: StateFlow<Boolean>
+        get() = DEFAULT_SKIP_START_APP_WHEN_IN_WORLD_FLOW
+    suspend fun setSkipStartAppWhenInWorld(enabled: Boolean) = Unit
+
     /** 实验性设置：鱼影暗夜 LUT 预处理（默认全关闭安全基线，严禁加入 PORTABLE_SETTINGS）。 */
     val fishDetLutEnabled: StateFlow<Boolean>
         get() = DEFAULT_FISH_DET_LUT_ENABLED_FLOW
@@ -354,6 +380,12 @@ interface AppSettingsGateway {
         private val DEFAULT_CONTINUE_ON_TASK_FAILURE_FLOW = MutableStateFlow(false)
         private val DEFAULT_MAX_CONSECUTIVE_TASK_FAILURES_FLOW =
             MutableStateFlow(QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES)
+        private val DEFAULT_AUTO_RELAUNCH_ON_INPUT_FAILURE_FLOW = MutableStateFlow(false)
+        private val DEFAULT_AUTO_RELAUNCH_MAX_ATTEMPTS_FLOW =
+            MutableStateFlow(AppRecoveryPolicyConfig.DEFAULT_MAX_RELAUNCH_ATTEMPTS)
+        private val DEFAULT_AUTO_RELAUNCH_ON_UNEXPECTED_FAILURE_FLOW = MutableStateFlow(false)
+        private val DEFAULT_AUTO_RELAUNCH_RESET_ON_RECOVERY_FLOW = MutableStateFlow(false)
+        private val DEFAULT_SKIP_START_APP_WHEN_IN_WORLD_FLOW = MutableStateFlow(true)
         private val DEFAULT_FISH_DET_LUT_ENABLED_FLOW = MutableStateFlow(false)
         private val DEFAULT_FISH_DET_LUT_MODE_FLOW = MutableStateFlow(FishDetLutConfig.MODE_NIGHT_GAMMA)
         private val DEFAULT_FISH_DET_LUT_DARK_LUMA_FLOW =

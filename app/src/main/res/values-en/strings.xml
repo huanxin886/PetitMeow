@@ -157,6 +157,16 @@
     <string name="queue_resilience_continue_on_failure_desc">Off by default. When enabled, a failed task is skipped so remaining tasks can still run, with a consecutive-failure circuit breaker</string>
     <string name="settings_max_consecutive_failures">Consecutive failure limit</string>
     <string name="settings_max_consecutive_failures_hint">%1$d–%2$d failures; stops remaining queue once reached; applies to the next run</string>
+    <string name="settings_skip_start_app_in_world_title">Skip relaunch when already in world</string>
+    <string name="settings_skip_start_app_in_world_desc">On by default. Before Start Game, if the game is already ready in the main world on the background virtual display, a fast 2-second probe skips redundant launch intents. Turn off to always run the full start flow</string>
+    <string name="settings_auto_relaunch_recovery_title">Auto-relaunch recovery on input/game failure</string>
+    <string name="settings_auto_relaunch_recovery_desc">Off by default (manual opt-in). On the background virtual display only, relaunches the game and resumes reentrant tasks if the game crashes, returns to the title screen, or in-place touch recovery is exhausted. Never acts on login/agreement screens, the primary display, or non-reentrant tasks</string>
+    <string name="settings_auto_relaunch_max_attempts">Max relaunch attempts per run</string>
+    <string name="settings_auto_relaunch_max_attempts_hint">Range %1$d–%2$d; subject to a 90s cooldown and safety guards; applies to the next run</string>
+    <string name="settings_auto_relaunch_unexpected_failure_title">Relaunch recovery on unexpected task failure</string>
+    <string name="settings_auto_relaunch_unexpected_failure_desc">Off by default (manual opt-in). When a task fails unexpectedly without a manual stop, relaunches the game on the background virtual display and resumes; applies only to safe reentrant tasks and never acts on login/agreement screens or the primary display</string>
+    <string name="settings_auto_relaunch_reset_on_recovery_title">Reset relaunch count after healthy recovery</string>
+    <string name="settings_auto_relaunch_reset_on_recovery_desc">Off by default. Resets the used relaunch count once the resumed task runs stably for at least 60 seconds or completes successfully; never resets on immediate failures and always enforces the max limit and 90s cooldown</string>
     <string name="settings_pip_on_home">Auto picture-in-picture while running</string>
     <string name="settings_pip_on_home_desc">While a background-mode task is running and you are on the Tasks page, pressing Home or swiping to the desktop shrinks the app into a picture-in-picture window showing the virtual display. The target app cannot be controlled inside the window</string>
     <string name="settings_theme">Theme</string>
@@ -1233,6 +1243,10 @@
     <string name="search_keywords_language">language chinese english locale</string>
     <string name="search_keywords_duration">duration timeout time limit auto stop</string>
     <string name="search_keywords_continue_on_failure">failure continue queue resilience circuit breaker skip restart</string>
+    <string name="search_keywords_skip_start_app_in_world">skip start app world fast probe virtual display relaunch</string>
+    <string name="search_keywords_auto_relaunch_recovery">auto recovery relaunch crash touch failure L4 virtual display resume self-heal</string>
+    <string name="search_keywords_auto_relaunch_unexpected_failure">task unexpected failure auto relaunch recovery resume reentrant</string>
+    <string name="search_keywords_auto_relaunch_reset_on_recovery">reset relaunch attempts count healthy recovery 60s stable</string>
     <string name="search_keywords_notification">notification push alert message telegram email bark webhook</string>
     <string name="search_keywords_backend">startup mode backend shizuku root privilege authorization</string>
     <string name="search_keywords_resolution">resolution size screen dpi</string>
@@ -2207,6 +2221,7 @@
     <string name="eat_diag_reason_bag_close_unconfirmed">HUD unconfirmed after closing bag</string>
     <string name="eat_diag_reason_bag_circuit_broken">Eat paused after repeated bag opens</string>
     <string name="eat_diag_reason_max_attempts">Max eat attempts reached</string>
+    <string name="eat_diag_reason_slot_hidden">Quick food slot not visible</string>
     <string name="eat_diag_advice_disabled">Enable Auto-Eat in fishing task options to restore stamina automatically.</string>
     <string name="eat_diag_advice_food_not_configured">Equip edible food in the in-game quick food slot before starting.</string>
     <string name="eat_diag_advice_food_exhausted">Quick food slot ran out; refill food to continue fishing.</string>
@@ -2218,6 +2233,7 @@
     <string name="eat_diag_advice_bag_close_unconfirmed">Main HUD was not confirmed after closing the food bag; check close button anchor.</string>
     <string name="eat_diag_advice_bag_circuit_broken">Auto-eat paused after repeated bag opens; verify slot food and calibration.</string>
     <string name="eat_diag_advice_max_attempts">Repeated eat attempts did not restore stamina; check food availability and HUD clarity.</string>
+    <string name="eat_diag_advice_slot_hidden">Quick food slot was not detected; verify food is equipped in the in-game quick food slot and check button coordinate calibration in the app.</string>
     <string name="fishing_stats_session_rate_line">%1$s/min · Est. %2$s/hr · %3$d casts (%4$s%%)</string>
     <string name="fishing_stats_empty_title">No Fishing Records Yet</string>
     <string name="fishing_stats_empty_hint">Start any fishing task to automatically track catches, rarities, species, and hourly efficiency</string>

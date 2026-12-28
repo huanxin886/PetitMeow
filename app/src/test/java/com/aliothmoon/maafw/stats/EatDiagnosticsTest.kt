@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.stats
 
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.notification.qqbot.QqBotStatusSnapshotProvider
 import com.aliothmoon.maafw.telemetry.RunsTelemetryReporter
 import org.junit.Assert.assertEquals
@@ -14,6 +15,7 @@ class EatDiagnosticsTest {
     @Test
     fun allEatStopReasonsHaveUniqueCodeLabelAndAdvice() {
         val codes = EatStopReason.entries.map { it.code }
+        assertEquals(12, EatStopReason.entries.size)
         assertEquals(EatStopReason.entries.size, codes.toSet().size)
         for (reason in EatStopReason.entries) {
             assertTrue("code must start with eat_", reason.code.startsWith("eat_"))
@@ -23,6 +25,10 @@ class EatDiagnosticsTest {
             assertEquals(reason.labelRes, EatDiagnostics.resolveLabelRes(reason.code))
             assertEquals(reason.adviceRes, EatDiagnostics.resolveAdviceRes(reason.code))
         }
+        assertEquals(EatStopReason.SLOT_HIDDEN, EatDiagnostics.fromCode("eat_slot_hidden"))
+        assertTrue(EatDiagnostics.isEatReason("eat_slot_hidden"))
+        assertEquals(R.string.eat_diag_reason_slot_hidden, EatDiagnostics.resolveLabelRes("eat_slot_hidden"))
+        assertEquals(R.string.eat_diag_advice_slot_hidden, EatDiagnostics.resolveAdviceRes("eat_slot_hidden"))
         assertNull(EatDiagnostics.fromCode(null))
         assertNull(EatDiagnostics.fromCode(""))
         assertNull(EatDiagnostics.fromCode("network_fatal"))

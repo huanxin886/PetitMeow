@@ -127,6 +127,9 @@ object RunErrorCode {
     const val DISPLAY_NOT_READY = "DISPLAY_NOT_READY"
     const val REMOTE_GONE = "REMOTE_GONE"
     const val RUN_RESULT_MISSING = "RUN_RESULT_MISSING"
+    const val APP_LAUNCH_FAILED = "APP_LAUNCH_FAILED"
+    const val GAME_RESTARTED = "GAME_RESTARTED"
+    const val RELAUNCH_RECOVERY_FAILED = "RELAUNCH_RECOVERY_FAILED"
 }
 
 data class ActiveExecution(

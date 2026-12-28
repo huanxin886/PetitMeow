@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.remote
 
+import android.os.SystemClock
 import com.aliothmoon.maafw.IMaaRunnerCallback
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
@@ -13,20 +14,29 @@ import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.maa.PetitInProcAgentLoader
 import com.aliothmoon.maafw.maa.PetitInProcAgentSession
 import com.aliothmoon.maafw.maa.ResolvedInProcLibrary
+import com.aliothmoon.maafw.remote.internal.ActivityUtils
+import com.aliothmoon.maafw.remote.internal.AppWatchdog
 import com.aliothmoon.maafw.remote.internal.BackgroundDisplay
 import com.aliothmoon.maafw.remote.internal.GameCachePathResolver
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
 import com.aliothmoon.maafw.remote.internal.PrivilegedCoroutineGuard
+import com.aliothmoon.maafw.remote.internal.StaleFrameGuard
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.runner.AgentPayload
 import com.aliothmoon.maafw.runner.AgentResultChannel
+import com.aliothmoon.maafw.runner.AppRecoveryPolicyConfig
+import com.aliothmoon.maafw.runner.AppRelaunchRecoveryGuard
 import com.aliothmoon.maafw.runner.CallbackFilter
 import com.aliothmoon.maafw.runner.DispatchTaskSpec
+import com.aliothmoon.maafw.runner.DisplayErrorCodes
+import com.aliothmoon.maafw.runner.InputRecoveryDiagnosticsSnapshot
+import com.aliothmoon.maafw.runner.L4RelaunchResult
 import com.aliothmoon.maafw.runner.MaaNativeHelpers
 import com.aliothmoon.maafw.project.HotfixOverlayManager
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.PrepareFailureCode
 import com.aliothmoon.maafw.runner.QueueResilienceConfig
+import com.aliothmoon.maafw.runner.RecoveryRuntimeSnapshot
 import com.aliothmoon.maafw.runner.RunDispatchCoordinator
 import com.aliothmoon.maafw.runner.RunErrorCode
 import com.aliothmoon.maafw.runner.RunOutcome
@@ -42,7 +52,10 @@ import com.aliothmoon.maafw.runner.TaskOutcomeWire
 import com.aliothmoon.maafw.runner.runPlanWireJson
 import com.aliothmoon.maafw.third.Ln
 import com.sun.jna.Pointer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -68,7 +81,39 @@ class MaaRunner(
     idleAgentReleaseDelayMs: Long = MaaRunnerIdleMemoryReaper.DEFAULT_IDLE_TTL_MS,
     private val frameworkLibraryProvider: () -> MaaFrameworkLibrary? = { MaaFrameworkLoader.library },
     private val onRunFinishedForSession: (Long) -> Unit = {},
+    isAppStrictlyOnVirtualDisplay: (packageName: String) -> Boolean = ::defaultIsAppStrictlyOnVirtualDisplay,
+    getInputRecoveryDiagnosticsJson: () -> String = { "" },
+    relaunchTargetAppForRecovery: (packageName: String, recreateVd: Boolean, reason: String) -> String =
+        ::defaultRelaunchTargetAppForRecovery,
+    private val watchdogStateProvider: () -> Int = {
+        runCatching { AppWatchdog.state.value }.getOrDefault(AppWatchdog.STATE_IDLE)
+    },
+    private val activeBackgroundDisplayId: () -> Int = {
+        runCatching { BackgroundDisplay.displayId() }.getOrDefault(DefaultDisplayConfig.DISPLAY_NONE)
+    },
+    private val nowElapsedMs: () -> Long = ::defaultMonotonicElapsedMs,
 ) {
+
+    @Volatile
+    private var strictOnVirtualDisplayCallback: (packageName: String) -> Boolean = isAppStrictlyOnVirtualDisplay
+
+    @Volatile
+    private var inputRecoveryDiagnosticsCallback: () -> String = getInputRecoveryDiagnosticsJson
+
+    @Volatile
+    private var relaunchTargetAppCallback: (packageName: String, recreateVd: Boolean, reason: String) -> String =
+        relaunchTargetAppForRecovery
+
+    /** 供 [RemoteServiceImpl] 挂载 AIDL #132/#133/#134 实时恢复实现，无需破坏旧构造签名。 */
+    fun bindRecoveryCallbacks(
+        isAppStrictlyOnVirtualDisplay: (packageName: String) -> Boolean,
+        getInputRecoveryDiagnosticsJson: () -> String,
+        relaunchTargetAppForRecovery: (packageName: String, recreateVd: Boolean, reason: String) -> String,
+    ) {
+        strictOnVirtualDisplayCallback = isAppStrictlyOnVirtualDisplay
+        inputRecoveryDiagnosticsCallback = getInputRecoveryDiagnosticsJson
+        relaunchTargetAppCallback = relaunchTargetAppForRecovery
+    }
 
     // agent child 由这条线程 fork，PDEATHSIG 认线程：线程被换掉时 child 一并收走，下一轮判不可复用重拉
     private val worker = Executors.newSingleThreadExecutor { r ->
@@ -699,6 +744,7 @@ class MaaRunner(
         flushAgents: () -> Unit = {},
         receiptWaitMs: Long = AgentResultChannel.DEFAULT_RECEIPT_WAIT_MS,
         refreshTaskerBeforeTask: ((Pointer) -> Pointer?)? = null,
+        recoveryGuard: AppRelaunchRecoveryGuard = AppRelaunchRecoveryGuard(),
     ): RunSummaryWire {
         val executionId = coordinator.executionId
         val queueItems = payload.tasks.map { task ->
@@ -717,6 +763,13 @@ class MaaRunner(
                 },
             )
         }
+        val recoveryPolicy = AppRecoveryPolicyConfig(
+            autoRelaunchEnabled = payload.autoRelaunchEnabled,
+            autoRelaunchMaxAttempts = payload.autoRelaunchMaxAttempts,
+            skipStartAppWhenInWorld = payload.skipStartAppWhenInWorld,
+            autoRelaunchOnUnexpectedTaskFailure = payload.autoRelaunchOnUnexpectedTaskFailure,
+            autoRelaunchResetAttemptsOnRecovery = payload.autoRelaunchResetAttemptsOnRecovery,
+        )
 
         return SharedTaskQueueExecutor.execute(
             lib = lib,
@@ -731,6 +784,8 @@ class MaaRunner(
             hasAgents = hasAgents,
             receiptWaitMs = receiptWaitMs,
             logTag = "MaaRunner",
+            recoveryPolicy = recoveryPolicy,
+            recoveryGuard = recoveryGuard,
             hooks = object : SharedTaskQueueHooks {
                 override fun syncStopState(coordinator: RunDispatchCoordinator) {
                     syncStopStateToCoordinator(coordinator)
@@ -788,8 +843,139 @@ class MaaRunner(
                 override fun logInfo(message: String) {
                     Ln.i(message)
                 }
+
+                override fun resolveTargetPackage(item: SharedTaskQueueItem): String? =
+                    resolveTargetPackageForItem(item, payload)
+
+                override fun isAppStrictlyOnVirtualDisplay(packageName: String): Boolean {
+                    if (payload.displayMode != DisplayMode.BACKGROUND) return false
+                    return runCatching { strictOnVirtualDisplayCallback(packageName) }.getOrDefault(false)
+                }
+
+                override fun captureRecoveryRuntimeSnapshot(item: SharedTaskQueueItem): RecoveryRuntimeSnapshot {
+                    val isBackground = payload.displayMode == DisplayMode.BACKGROUND
+                    val displayId = if (isBackground) {
+                        runCatching { activeBackgroundDisplayId() }.getOrDefault(DefaultDisplayConfig.DISPLAY_NONE)
+                    } else {
+                        PrimaryDisplayManager.DISPLAY_ID
+                    }
+                    val watchdogDied = isBackground &&
+                        runCatching { watchdogStateProvider() == AppWatchdog.STATE_APP_DIED }.getOrDefault(false)
+                    val diagnostics = InputRecoveryDiagnosticsSnapshot.parseJson(
+                        runCatching { inputRecoveryDiagnosticsCallback() }.getOrDefault(""),
+                    )
+                    val staleVerdictBlocked = isBackground &&
+                        runCatching { StaleFrameGuard.latestVerdict()?.allowBusinessInput == false }.getOrDefault(false)
+                    val coldStartByGuard = isBackground &&
+                        runCatching { StaleFrameGuard.isWithinColdStartAppLaunchWindow(nowElapsedMs()) }.getOrDefault(false)
+                    val (failCode, failReason, userCancelledNow) = synchronized(lifecycleLock) {
+                        Triple(failureStopCode, failureStopReason, userStopRequested && !failureStopRequested)
+                    }
+                    val staleByCode = failCode in STALE_FRAME_FAILURE_CODES
+                    return RecoveryRuntimeSnapshot(
+                        displayId = displayId,
+                        watchdogAppDied = watchdogDied,
+                        diagnostics = diagnostics,
+                        inColdStartWindow = diagnostics.inColdStartWindow || coldStartByGuard,
+                        staleFrameBlocked = staleVerdictBlocked || staleByCode,
+                        userCancelled = userCancelledNow,
+                        failureStopCode = failCode,
+                        failureStopReason = failReason,
+                    )
+                }
+
+                override fun nowElapsedMs(): Long = this@MaaRunner.nowElapsedMs()
+
+                override fun relaunchTargetAppForRecovery(
+                    packageName: String,
+                    recreateVd: Boolean,
+                    reason: String,
+                ): L4RelaunchResult {
+                    val raw = runCatching {
+                        relaunchTargetAppCallback(packageName, recreateVd, reason)
+                    }.getOrElse { err ->
+                        Ln.w("MaaRunner: relaunchTargetAppForRecovery threw: ${err.message}")
+                        return L4RelaunchResult(
+                            ok = false,
+                            errorCode = RunErrorCode.APP_LAUNCH_FAILED,
+                            detail = err.message ?: err.javaClass.simpleName,
+                        )
+                    }
+                    return L4RelaunchResult.parseJson(raw)
+                }
+
+                override fun prepareTaskerAfterL4Relaunch(
+                    currentTasker: Pointer,
+                    relaunchResult: L4RelaunchResult,
+                ): Pointer? {
+                    val cancelled = synchronized(lifecycleLock) {
+                        if (userStopRequested) {
+                            true
+                        } else {
+                            failureStopRequested = false
+                            failureStopCode = null
+                            failureStopReason = null
+                            false
+                        }
+                    }
+                    if (cancelled) return null
+                    activeResultChannel.get()?.clearStopSignal()
+                    agents.forEach { runCatching { it.resetStop() } }
+
+                    val nextDisplayId = relaunchResult.displayId
+                    val hasNativeHandles = controller != null || boundDisplayId != null || resource != null
+                    if (hasNativeHandles &&
+                        nextDisplayId > PrimaryDisplayManager.DISPLAY_ID &&
+                        (relaunchResult.recreatedVd || boundDisplayId != nextDisplayId || controller == null)
+                    ) {
+                        val failure = ensureControllerAndTasker(
+                            lib = lib,
+                            payload = payload,
+                            displayId = nextDisplayId,
+                            forceRebuild = relaunchResult.recreatedVd,
+                        )
+                        if (failure != null) {
+                            Ln.e("MaaRunner: failed to rebuild controller/tasker after L4 relaunch: ${failure.detail}")
+                            return null
+                        }
+                        return synchronized(lifecycleLock) { tasker }
+                    }
+                    return currentTasker
+                }
             },
         )
+    }
+
+    private fun resolveTargetPackageForItem(
+        item: SharedTaskQueueItem,
+        payload: RunPlanPayload,
+    ): String? {
+        extractPackageFromOverrides(item.pipelineOverrides)?.let { return it }
+        normalizePackageCandidate(payload.piEnv[PetitAgentEnv.KEY_GAME_PACKAGE])?.let { return it }
+        runCatching { AppWatchdog.targetPackage }
+            .getOrNull()
+            ?.let(::normalizePackageCandidate)
+            ?.let { return it }
+        return GameCachePathResolver.extractConfiguredPackage(payload.piEnv, payload.tasks)
+    }
+
+    private fun extractPackageFromOverrides(overrides: List<JsonObject>): String? {
+        for (overrideObj in overrides) {
+            for ((_, value) in overrideObj) {
+                val node = value as? JsonObject ?: continue
+                val direct = (node["package"] as? JsonPrimitive)?.contentOrNull
+                normalizePackageCandidate(direct)?.let { return it }
+                val customParam = node["custom_action_param"] as? JsonObject
+                val nested = (customParam?.get("package") as? JsonPrimitive)?.contentOrNull
+                normalizePackageCandidate(nested)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun normalizePackageCandidate(raw: String?): String? {
+        val candidate = raw?.trim()?.substringBefore('/')?.trim().orEmpty()
+        return candidate.takeIf(GameCachePathResolver::isValidPackageName)
     }
 
     private fun emitTaskOutcome(executionId: String, outcome: TaskOutcomeWire) {
@@ -1007,10 +1193,27 @@ class MaaRunner(
      * agent client 断开与销毁时还要对登记过的对象 remove_sink，旧对象先拆就成了野指针；
      * 这样换屏或旋转时活着的 agent 照常复用，不必重拉 child。
      */
+    internal fun attachNativeHandlesForTest(
+        res: Pointer,
+        ctrl: Pointer,
+        tsk: Pointer,
+        displayId: Int,
+    ) {
+        controllerLock.write {
+            resource = res
+            controller = ctrl
+            boundDisplayId = displayId
+        }
+        synchronized(lifecycleLock) {
+            tasker = tsk
+        }
+    }
+
     internal fun ensureControllerAndTasker(
         lib: MaaFrameworkLibrary,
         payload: RunPlanPayload,
         displayId: Int,
+        forceRebuild: Boolean = false,
         primaryCaptureSizeProvider: () -> Pair<Int, Int>? = PrimaryDisplayManager::refreshIfDisplayChanged,
     ): PrepareFailure? {
         val currentPrimaryResolution = if (payload.displayMode == DisplayMode.PRIMARY) {
@@ -1030,9 +1233,12 @@ class MaaRunner(
                 displayMode = payload.displayMode,
                 boundResolution = boundResolution,
                 currentPrimaryResolution = currentPrimaryResolution,
+                forceRebuild = forceRebuild,
             )
         ) {
-            if (controller != null &&
+            if (forceRebuild && controller != null) {
+                Ln.i("MaaRunner: force-rebuilding controller/tasker for displayId=$displayId after virtual display recreate")
+            } else if (controller != null &&
                 payload.displayMode == DisplayMode.PRIMARY &&
                 boundResolution != null &&
                 boundResolution != currentPrimaryResolution
@@ -1633,6 +1839,34 @@ class MaaRunner(
         const val DEFAULT_RESULT_DIR = "/data/local/tmp/petit-run-results"
         const val MAX_CACHED_SUMMARIES = 8
         private val COLD_START_TASK_NAMES = setOf("PetitStartApp", "PetitStartGame")
+        private val STALE_FRAME_FAILURE_CODES = setOf(
+            DisplayErrorCodes.CAPTURE_STALE,
+            DisplayErrorCodes.FRAME_WHITE_PERSISTENT,
+            DisplayErrorCodes.DISPLAY_TARGET_MISMATCH,
+            DisplayErrorCodes.DISPLAY_GENERATION_STALE,
+        )
+
+        private fun defaultMonotonicElapsedMs(): Long =
+            runCatching { SystemClock.elapsedRealtime() }
+                .getOrDefault(0L)
+                .takeIf { it > 0L }
+                ?: System.currentTimeMillis()
+
+        private fun defaultIsAppStrictlyOnVirtualDisplay(packageName: String): Boolean = runCatching {
+            val vdId = BackgroundDisplay.displayId()
+            if (vdId <= PrimaryDisplayManager.DISPLAY_ID) return false
+            val target = packageName.trim().substringBefore('/').trim()
+            if (target.isEmpty()) return false
+            val occupied = ActivityUtils.probeDisplay(vdId) as? ActivityUtils.DisplayOccupancy.Occupied
+            occupied?.topPackage == target
+        }.getOrDefault(false)
+
+        private fun defaultRelaunchTargetAppForRecovery(
+            @Suppress("UNUSED_PARAMETER") packageName: String,
+            @Suppress("UNUSED_PARAMETER") recreateVd: Boolean,
+            @Suppress("UNUSED_PARAMETER") reason: String,
+        ): String =
+            """{"ok":false,"recreatedVd":false,"displayId":-1,"prevDisplayGeneration":0,"newDisplayGeneration":0,"firstFrameMs":-1,"errorCode":"APP_LAUNCH_FAILED","detail":"recovery_bridge_not_bound"}"""
     }
 }
 
@@ -1652,8 +1886,9 @@ internal fun shouldRebuildController(
     displayMode: Int,
     boundResolution: Pair<Int, Int>?,
     currentPrimaryResolution: Pair<Int, Int>?,
+    forceRebuild: Boolean = false,
 ): Boolean {
-    if (!hasController || !isConnected || boundDisplayId != targetDisplayId) return true
+    if (forceRebuild || !hasController || !isConnected || boundDisplayId != targetDisplayId) return true
     if (displayMode == DisplayMode.PRIMARY && currentPrimaryResolution != null) {
         return boundResolution != currentPrimaryResolution
     }

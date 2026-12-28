@@ -59,6 +59,10 @@ object SettingAnchors {
     const val LANGUAGE = "display.language"
     const val DURATION_LIMIT = "duration.limit"
     const val CONTINUE_ON_FAILURE = "queue.continue_on_failure"
+    const val SKIP_START_APP_WHEN_IN_WORLD = "queue.skip_start_app_when_in_world"
+    const val AUTO_RELAUNCH_RECOVERY = "queue.auto_relaunch_recovery"
+    const val AUTO_RELAUNCH_ON_UNEXPECTED_FAILURE = "queue.auto_relaunch_on_unexpected_failure"
+    const val AUTO_RELAUNCH_RESET_ON_RECOVERY = "queue.auto_relaunch_reset_on_recovery"
     const val NOTIFICATION_SETTINGS = "notification.entry"
     const val LOG_DEBUG = "log.show_debug"
     const val LOG_INFO = "log.show_info"
@@ -232,6 +236,34 @@ object SettingSearchIndex {
         entry(R.string.settings_language, display, SettingAnchors.LANGUAGE, keywordsRes = R.string.search_keywords_language),
         entry(R.string.settings_duration_limit_enabled, taskSettings, SettingAnchors.DURATION_LIMIT, keywordsRes = R.string.search_keywords_duration),
         entry(R.string.queue_resilience_continue_on_failure_title, taskSettings, SettingAnchors.CONTINUE_ON_FAILURE, R.string.queue_resilience_continue_on_failure_desc, R.string.search_keywords_continue_on_failure),
+        entry(
+            R.string.settings_skip_start_app_in_world_title,
+            taskSettings,
+            SettingAnchors.SKIP_START_APP_WHEN_IN_WORLD,
+            R.string.settings_skip_start_app_in_world_desc,
+            R.string.search_keywords_skip_start_app_in_world,
+        ),
+        entry(
+            R.string.settings_auto_relaunch_recovery_title,
+            taskSettings,
+            SettingAnchors.AUTO_RELAUNCH_RECOVERY,
+            R.string.settings_auto_relaunch_recovery_desc,
+            R.string.search_keywords_auto_relaunch_recovery,
+        ),
+        entry(
+            R.string.settings_auto_relaunch_unexpected_failure_title,
+            taskSettings,
+            SettingAnchors.AUTO_RELAUNCH_ON_UNEXPECTED_FAILURE,
+            R.string.settings_auto_relaunch_unexpected_failure_desc,
+            R.string.search_keywords_auto_relaunch_unexpected_failure,
+        ),
+        entry(
+            R.string.settings_auto_relaunch_reset_on_recovery_title,
+            taskSettings,
+            SettingAnchors.AUTO_RELAUNCH_RESET_ON_RECOVERY,
+            R.string.settings_auto_relaunch_reset_on_recovery_desc,
+            R.string.search_keywords_auto_relaunch_reset_on_recovery,
+        ),
         entry(R.string.notification_settings_title, display, SettingAnchors.NOTIFICATION_SETTINGS, keywordsRes = R.string.search_keywords_notification),
         entry(R.string.config_export_title, backup, SettingAnchors.EXPORT_CONFIG, R.string.config_export_desc, R.string.search_keywords_backup),
         entry(R.string.config_import_title, backup, SettingAnchors.IMPORT_CONFIG, R.string.config_import_desc, R.string.search_keywords_backup),

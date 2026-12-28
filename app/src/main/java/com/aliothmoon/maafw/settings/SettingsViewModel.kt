@@ -365,6 +365,16 @@ class SettingsViewModel(
         base.copy(continueOnTaskFailure = continueOnFailure)
     }.combine(appSettings.maxConsecutiveTaskFailures) { base, maxFailures ->
         base.copy(maxConsecutiveTaskFailures = maxFailures)
+    }.combine(appSettings.autoRelaunchOnInputFailure) { base, autoRelaunch ->
+        base.copy(autoRelaunchOnInputFailure = autoRelaunch)
+    }.combine(appSettings.autoRelaunchMaxAttempts) { base, maxAttempts ->
+        base.copy(autoRelaunchMaxAttempts = maxAttempts)
+    }.combine(appSettings.autoRelaunchOnUnexpectedTaskFailure) { base, unexpectedFailure ->
+        base.copy(autoRelaunchOnUnexpectedTaskFailure = unexpectedFailure)
+    }.combine(appSettings.autoRelaunchResetAttemptsOnRecovery) { base, resetOnRecovery ->
+        base.copy(autoRelaunchResetAttemptsOnRecovery = resetOnRecovery)
+    }.combine(appSettings.skipStartAppWhenInWorld) { base, skipStart ->
+        base.copy(skipStartAppWhenInWorld = skipStart)
     }.combine(fishDetLutPanel) { base, lut ->
         base.copy(fishDetLut = lut)
     }.combine(appSettings.experimentalTasksEnabled) { base, expTasks ->
@@ -466,6 +476,26 @@ class SettingsViewModel(
 
             is SettingsIntent.SetMaxConsecutiveTaskFailures -> viewModelScope.launch {
                 appSettings.setMaxConsecutiveTaskFailures(intent.count)
+            }
+
+            is SettingsIntent.SetAutoRelaunchOnInputFailure -> viewModelScope.launch {
+                appSettings.setAutoRelaunchOnInputFailure(intent.enabled)
+            }
+
+            is SettingsIntent.SetAutoRelaunchMaxAttempts -> viewModelScope.launch {
+                appSettings.setAutoRelaunchMaxAttempts(intent.count)
+            }
+
+            is SettingsIntent.SetAutoRelaunchOnUnexpectedTaskFailure -> viewModelScope.launch {
+                appSettings.setAutoRelaunchOnUnexpectedTaskFailure(intent.enabled)
+            }
+
+            is SettingsIntent.SetAutoRelaunchResetAttemptsOnRecovery -> viewModelScope.launch {
+                appSettings.setAutoRelaunchResetAttemptsOnRecovery(intent.enabled)
+            }
+
+            is SettingsIntent.SetSkipStartAppWhenInWorld -> viewModelScope.launch {
+                appSettings.setSkipStartAppWhenInWorld(intent.enabled)
             }
 
             is SettingsIntent.SetUiScale -> viewModelScope.launch {

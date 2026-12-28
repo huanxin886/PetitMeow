@@ -161,6 +161,111 @@ class WatchdogNoticeHookTest {
         }
     }
 
+    @Test
+    fun l4RelaunchWindow_logsAppDiedButSuppressesSecondaryAlert() = runTest(dispatcher) {
+        val state = MutableStateFlow(WatchdogState.WATCHING)
+        var nowElapsed = 25_000L
+        var l4LastTriggerElapsed = -1L
+        val service = object : FakePrivilegedService() {
+            override fun watchdogTargetPackage(): String = "com.example.target"
+            override fun getInputRecoveryDiagnosticsJson(): String =
+                """{"l4TriggerCount":1,"l4LastTriggerElapsedMs":$l4LastTriggerElapsed}"""
+        }
+        val recorder = mockk<ProcessExitRecorder>()
+        coEvery { recorder.recordTarget("com.example.target") } returns TargetExitReport.Unavailable
+        val notifications = mockk<NotificationCenter>(relaxed = true)
+        val journal = RecordingJournal()
+
+        val hook = WatchdogNoticeHook(
+            watchdogState = state,
+            servicePort = FakePrivilegedServicePort(service),
+            journal = journal,
+            scope = backgroundScope,
+            exitRecorder = recorder,
+            notifications = notifications,
+            keepAliveHintRes = { R.string.target_exit_oem_hint_generic },
+            zone = ZoneId.of("UTC"),
+            nowElapsedMs = { nowElapsed },
+        )
+        hook.engage(runContext(journal))
+        // 模拟 L4 主动重启触发 10s 内（<= 20s 窗口）出现 APP_DIED：照常落运行日志，但不发误导性二次死亡提醒
+        l4LastTriggerElapsed = 15_000L
+        nowElapsed = 25_000L
+        state.value = WatchdogState.APP_DIED
+
+        assertEquals(2, journal.notes.size)
+        assertTrue(journal.notes[0].second.isResource(R.string.run_log_app_process_gone))
+        verify(exactly = 0) { notifications.onRunAlert(any()) }
+    }
+
+    @Test
+    fun l4RelaunchBeyond20sWindow_stillNotifiesRealAppDied() = runTest(dispatcher) {
+        val state = MutableStateFlow(WatchdogState.WATCHING)
+        var nowElapsed = 45_000L
+        val service = object : FakePrivilegedService() {
+            override fun watchdogTargetPackage(): String = "com.example.target"
+            override fun getInputRecoveryDiagnosticsJson(): String =
+                """{"l4TriggerCount":1,"l4LastTriggerElapsedMs":15000}"""
+        }
+        val recorder = mockk<ProcessExitRecorder>()
+        coEvery { recorder.recordTarget("com.example.target") } returns TargetExitReport.Unavailable
+        val notifications = mockk<NotificationCenter>(relaxed = true)
+        val journal = RecordingJournal()
+
+        val hook = WatchdogNoticeHook(
+            watchdogState = state,
+            servicePort = FakePrivilegedServicePort(service),
+            journal = journal,
+            scope = backgroundScope,
+            exitRecorder = recorder,
+            notifications = notifications,
+            keepAliveHintRes = { R.string.target_exit_oem_hint_generic },
+            zone = ZoneId.of("UTC"),
+            nowElapsedMs = { nowElapsed },
+        )
+        hook.engage(runContext(journal))
+        // 超过 20s 抑制窗（30s 后）出现真实非主动闪退，必须正常发出告警通知，不可永久静音
+        nowElapsed = 45_000L
+        state.value = WatchdogState.APP_DIED
+
+        assertEquals(2, journal.notes.size)
+        assertTrue(journal.notes[0].second.isResource(R.string.run_log_app_process_gone))
+        verify(exactly = 1) {
+            notifications.onRunAlert(match { it.isResource(R.string.notification_target_gone_aborted) })
+        }
+    }
+
+    @Test
+    fun recentForceStopWindow_logsAppDiedButSuppressesSecondaryAlert() = runTest(dispatcher) {
+        val state = MutableStateFlow(WatchdogState.WATCHING)
+        val service = object : FakePrivilegedService() {
+            override fun watchdogTargetPackage(): String = "com.example.target"
+        }.apply {
+            millisSinceForceStopHandler = { 4_000L }
+        }
+        val recorder = mockk<ProcessExitRecorder>()
+        coEvery { recorder.recordTarget("com.example.target") } returns TargetExitReport.Unavailable
+        val notifications = mockk<NotificationCenter>(relaxed = true)
+        val journal = RecordingJournal()
+
+        val hook = WatchdogNoticeHook(
+            watchdogState = state,
+            servicePort = FakePrivilegedServicePort(service),
+            journal = journal,
+            scope = backgroundScope,
+            exitRecorder = recorder,
+            notifications = notifications,
+            keepAliveHintRes = { R.string.target_exit_oem_hint_generic },
+            zone = ZoneId.of("UTC"),
+        )
+        hook.engage(runContext(journal))
+        state.value = WatchdogState.APP_DIED
+
+        assertEquals(2, journal.notes.size)
+        assertTrue(journal.notes[0].second.isResource(R.string.run_log_app_process_gone))
+        verify(exactly = 0) { notifications.onRunAlert(any()) }
+    }
+
     companion object {
         @JvmStatic
         @BeforeClass

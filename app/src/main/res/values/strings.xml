@@ -151,6 +151,16 @@
     <string name="queue_resilience_continue_on_failure_desc">默认关闭。开启后，单个任务失败时跳过该任务并继续执行后续任务，连续失败达到上限时自动熔断停止</string>
     <string name="settings_max_consecutive_failures">连续失败熔断上限</string>
     <string name="settings_max_consecutive_failures_hint">范围 %1$d–%2$d 次；达到上限将中止剩余队列，改动下一轮生效</string>
+    <string name="settings_skip_start_app_in_world_title">已在主世界时跳过重复启动</string>
+    <string name="settings_skip_start_app_in_world_desc">默认开启。执行启动游戏前，若目标游戏已在后台虚拟屏主世界就绪，将在 2 秒内快速探测并直接放行，避免重复投递启动 Intent；关闭后每次都会完整执行启动流程</string>
+    <string name="settings_auto_relaunch_recovery_title">触控失效/游戏异常重启自动恢复</string>
+    <string name="settings_auto_relaunch_recovery_desc">默认关闭，由用户手动开启。仅在后台虚拟屏发生游戏闪退、重回启动页或触控原地自愈耗尽时，受控重启游戏并仅续跑可重入任务；绝不触碰登录/协议页、主屏或高风险不可重入任务</string>
+    <string name="settings_auto_relaunch_max_attempts">单次运行最大重启次数</string>
+    <string name="settings_auto_relaunch_max_attempts_hint">范围 %1$d–%2$d 次；受 90 秒冷却与安全守卫约束，改动下一轮生效</string>
+    <string name="settings_auto_relaunch_unexpected_failure_title">任务意外失败时尝试重启恢复</string>
+    <string name="settings_auto_relaunch_unexpected_failure_desc">默认关闭，由用户手动开启。非手动停止导致的任务自动失败时，在后台虚拟屏受控重启游戏并续跑；仅对安全可重入任务生效，绝不触碰登录/协议页或主屏</string>
+    <string name="settings_auto_relaunch_reset_on_recovery_title">恢复正常运行后重置重启次数</string>
+    <string name="settings_auto_relaunch_reset_on_recovery_desc">默认关闭。重启进服并让任务稳定正常运行满 60 秒或顺利完成后，自动重置已用重启次数；若重启后短时间内再次失败则绝不重置，仍受次数上限与 90 秒冷却保护</string>
     <string name="settings_pip_on_home">后台运行时自动画中画</string>
     <string name="settings_pip_on_home_desc">后台模式任务运行中，停在任务页时按 Home 或手势回桌面，自动缩为画中画小窗继续显示画面。小窗内无法操作目标应用</string>
     <string name="settings_theme">主题</string>
@@ -1228,6 +1238,10 @@
     <string name="search_keywords_language">语言 中文 英文 English 界面语言</string>
     <string name="search_keywords_duration">时长 超时 时间限制 自动停止 运行时间</string>
     <string name="search_keywords_continue_on_failure">失败 继续 队列 容错 熔断 重启 跳过</string>
+    <string name="search_keywords_skip_start_app_in_world">跳过 启动 主世界 快速 探针 StartApp 虚拟屏 重复启动</string>
+    <string name="search_keywords_auto_relaunch_recovery">自动恢复 重启 闪退 触控失效 L4 虚拟屏 续跑 自愈 掉线</string>
+    <string name="search_keywords_auto_relaunch_unexpected_failure">任务 意外 失败 自动 重启 恢复 挂机 续跑 可重入</string>
+    <string name="search_keywords_auto_relaunch_reset_on_recovery">重置 重启 次数 恢复 正常 60秒 稳定 计数 归零</string>
     <string name="search_keywords_notification">通知 推送 提醒 消息 Server酱 Telegram 邮件 Bark Webhook</string>
     <string name="search_keywords_backend">启动模式 后端 Shizuku Root 提权 授权</string>
     <string name="search_keywords_resolution">分辨率 尺寸 屏幕 dpi 画面大小</string>
@@ -2202,6 +2216,7 @@
     <string name="eat_diag_reason_bag_close_unconfirmed">退背包未确认快捷栏恢复</string>
     <string name="eat_diag_reason_bag_circuit_broken">连续误开背包已熔断</string>
     <string name="eat_diag_reason_max_attempts">体力恢复尝试达上限</string>
+    <string name="eat_diag_reason_slot_hidden">快捷食物栏不可见</string>
     <string name="eat_diag_advice_disabled">在钓鱼任务配置中开启「自动吃食物」即可自动续体力。</string>
     <string name="eat_diag_advice_food_not_configured">请先在游戏右下快捷食物槽放入可食用食物后再启动。</string>
     <string name="eat_diag_advice_food_exhausted">快捷栏食物已吃完，补充食物后可继续挂机。</string>
@@ -2213,6 +2228,7 @@
     <string name="eat_diag_advice_bag_close_unconfirmed">关闭便携餐食包后未能确认回到主世界，请检查关闭按钮锚点。</string>
     <string name="eat_diag_advice_bag_circuit_broken">连续多次误开食物背包已保护停机，请手动检查食物槽配置并校准点位。</string>
     <string name="eat_diag_advice_max_attempts">多次尝试补食仍未恢复，请确认食物是否有效及主界面是否清晰。</string>
+    <string name="eat_diag_advice_slot_hidden">未能识别到快捷食物栏，请检查游戏内快捷食物栏是否已配置食物，并核对 App 内按键坐标校准。</string>
     <string name="fishing_stats_session_rate_line">%1$s 条/分 · 预计 %2$s 条/时 · 抛竿 %3$d（%4$s%%）</string>
     <string name="fishing_stats_empty_title">暂无鱼获记录</string>
     <string name="fishing_stats_empty_hint">在任务页启动任意钓鱼任务后，每次收竿都会自动统计品质、鱼种与效率</string>

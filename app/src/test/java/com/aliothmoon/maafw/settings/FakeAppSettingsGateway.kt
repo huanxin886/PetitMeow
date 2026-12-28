@@ -8,6 +8,7 @@ import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UnlockCredential
 import com.aliothmoon.maafw.domain.VirtualDisplayBackend
 import com.aliothmoon.maafw.runner.AiModelIds
+import com.aliothmoon.maafw.runner.AppRecoveryPolicyConfig
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.FishDetLutConfig
@@ -182,6 +183,37 @@ class FakeAppSettingsGateway : AppSettingsGateway {
             QueueResilienceConfig.MIN_CONSECUTIVE_FAILURES,
             QueueResilienceConfig.MAX_CONSECUTIVE_FAILURES,
         )
+    }
+
+    override val autoRelaunchOnInputFailure = MutableStateFlow(false)
+
+    override suspend fun setAutoRelaunchOnInputFailure(enabled: Boolean) {
+        autoRelaunchOnInputFailure.value = enabled
+    }
+
+    override val autoRelaunchMaxAttempts =
+        MutableStateFlow(AppRecoveryPolicyConfig.DEFAULT_MAX_RELAUNCH_ATTEMPTS)
+
+    override suspend fun setAutoRelaunchMaxAttempts(count: Int) {
+        autoRelaunchMaxAttempts.value = AppRecoveryPolicyConfig.clampMaxAttempts(count)
+    }
+
+    override val autoRelaunchOnUnexpectedTaskFailure = MutableStateFlow(false)
+
+    override suspend fun setAutoRelaunchOnUnexpectedTaskFailure(enabled: Boolean) {
+        autoRelaunchOnUnexpectedTaskFailure.value = enabled
+    }
+
+    override val autoRelaunchResetAttemptsOnRecovery = MutableStateFlow(false)
+
+    override suspend fun setAutoRelaunchResetAttemptsOnRecovery(enabled: Boolean) {
+        autoRelaunchResetAttemptsOnRecovery.value = enabled
+    }
+
+    override val skipStartAppWhenInWorld = MutableStateFlow(true)
+
+    override suspend fun setSkipStartAppWhenInWorld(enabled: Boolean) {
+        skipStartAppWhenInWorld.value = enabled
     }
 
     override val telemetryEnabled = MutableStateFlow(false)
@@ -459,6 +491,11 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         runDurationLimitMinutes.value = RunDurationLimit.DEFAULT_MINUTES
         continueOnTaskFailure.value = false
         maxConsecutiveTaskFailures.value = QueueResilienceConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
+        autoRelaunchOnInputFailure.value = false
+        autoRelaunchMaxAttempts.value = AppRecoveryPolicyConfig.DEFAULT_MAX_RELAUNCH_ATTEMPTS
+        autoRelaunchOnUnexpectedTaskFailure.value = false
+        autoRelaunchResetAttemptsOnRecovery.value = false
+        skipStartAppWhenInWorld.value = true
         telemetryEnabled.value = false
         telemetryAttachScreenshots.value = false
         updateChannel.value = UpdateChannel.STABLE

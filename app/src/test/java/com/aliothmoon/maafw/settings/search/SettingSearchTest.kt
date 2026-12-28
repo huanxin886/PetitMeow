@@ -299,6 +299,14 @@ class SettingSearchTest {
         assertEquals(SettingsSections.OTHER, sectionOf(SettingAnchors.VOLUME_ESTOP))
         assertEquals(SettingsSections.DURATION, sectionOf(SettingAnchors.DURATION_LIMIT))
         assertEquals(SettingsSections.DURATION, sectionOf(SettingAnchors.CONTINUE_ON_FAILURE))
+        assertEquals(SettingsSections.DURATION, sectionOf(SettingAnchors.SKIP_START_APP_WHEN_IN_WORLD))
+        assertEquals(SettingsSections.DURATION, sectionOf(SettingAnchors.AUTO_RELAUNCH_RECOVERY))
+        assertEquals(SettingsSections.DURATION, sectionOf(SettingAnchors.AUTO_RELAUNCH_ON_UNEXPECTED_FAILURE))
+        assertEquals(SettingsSections.DURATION, sectionOf(SettingAnchors.AUTO_RELAUNCH_RESET_ON_RECOVERY))
+        assertTrue(
+            "AUTO_RELAUNCH_RESET_ON_RECOVERY sub-config must auto-expand on anchor reveal",
+            "anchorRevealToken(SettingAnchors.AUTO_RELAUNCH_RESET_ON_RECOVERY)" in mainSources,
+        )
         assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.FISHING_STATS))
         assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.MULTI_ACCOUNT_STATS))
         assertEquals(SettingsSections.TOOLS, sectionOf(SettingAnchors.FLOWER_WORKBENCH))

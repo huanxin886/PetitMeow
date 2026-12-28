@@ -1239,6 +1239,14 @@ class LocalAccessibilityRunnerPort(
             hasAgents = hasAgents,
             receiptWaitMs = receiptWaitMs,
             logTag = "LocalAccessibilityRunnerPort",
+            recoveryPolicy = AppRecoveryPolicyConfig(
+                // 无障碍后端仅运行于物理主屏 Display #0，严禁触发后台虚拟屏 L4 重启与主世界虚拟屏短路
+                autoRelaunchEnabled = false,
+                autoRelaunchMaxAttempts = AppRecoveryPolicyConfig.clampMaxAttempts(plan.autoRelaunchMaxAttempts),
+                skipStartAppWhenInWorld = false,
+                autoRelaunchOnUnexpectedTaskFailure = false,
+                autoRelaunchResetAttemptsOnRecovery = false,
+            ),
             hooks = object : SharedTaskQueueHooks {
                 override fun isTerminated(): Boolean = runState?.terminalCommitted?.get() == true
 

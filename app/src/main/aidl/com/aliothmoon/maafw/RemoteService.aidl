@@ -378,4 +378,18 @@ interface RemoteService {
 
     /** 返回特权进程内有界环形缓冲中记录的触控丢弃/帧恢复事件 JSONL（纯 ASCII、零敏感字段） */
     String getDisplayInputDiagEventsJsonl() = 131;
+
+    // ── 触控恢复诊断、严格在屏判定与受控 L4 应用重启（132..134，严格只增不改，零 Parcelable） ──
+
+    /** 返回 L1~L4 触控恢复、直注入故障与最近一次启动首帧耗时的紧凑诊断 JSON（永不为 null，无数据返回 "{}"） */
+    String getInputRecoveryDiagnosticsJson() = 132;
+
+    /** 严格核验目标应用是否运行在当前有效后台虚拟屏（displayId > 0 且运行屏号精确匹配，null 绝不宽松放行） */
+    boolean isAppStrictlyOnVirtualDisplay(String packageName) = 133;
+
+    /**
+     * 仅允许在后台虚拟屏（displayId > 0）执行的 L4 受控目标应用重启（按需重建虚拟屏）；
+     * 主屏一律拒拦返回 PRIMARY_DISPLAY_FORBIDDEN JSON。
+     */
+    String relaunchTargetAppForRecovery(String packageName, boolean recreateVd, String reason) = 134;
 }

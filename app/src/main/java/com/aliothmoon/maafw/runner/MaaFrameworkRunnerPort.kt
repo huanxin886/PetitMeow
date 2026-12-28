@@ -1026,6 +1026,11 @@ class MaaFrameworkRunnerPort(
             requestedDpi = requestedDpi,
             continueOnFailure = plan.continueOnFailure,
             maxConsecutiveFailures = plan.maxConsecutiveFailures,
+            autoRelaunchEnabled = plan.autoRelaunchEnabled,
+            autoRelaunchMaxAttempts = AppRecoveryPolicyConfig.clampMaxAttempts(plan.autoRelaunchMaxAttempts),
+            skipStartAppWhenInWorld = plan.skipStartAppWhenInWorld,
+            autoRelaunchOnUnexpectedTaskFailure = plan.autoRelaunchOnUnexpectedTaskFailure,
+            autoRelaunchResetAttemptsOnRecovery = plan.autoRelaunchResetAttemptsOnRecovery,
         )
         if (!service.startRun(runPlanWireJson.encodeToString(payload))) {
             return uiTextOf(R.string.msg_reject_service_rejected)
