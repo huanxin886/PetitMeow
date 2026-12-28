@@ -1845,6 +1845,504 @@ PETIT_TEST(ShiftLeft_PlanRunnerSkipsRadiantConfirmModalAndContinuesNextRecipe) {
     }
 }
 
+// ---- 禁用物品：结束原因分类、JSON 三态解析与规划器前置过滤 ----
+PETIT_TEST(ExcludedItems_ClassificationTriStateParsingAndPreFilter) {
+    // 1. classify_cook_stop_reason 与 is_quality_cap_stop 契约校验
+    EXPECT_TRUE(petit::classify_cook_stop_reason("excluded_item_slot") == petit::CookPlanOutcome::Skipped);
+    EXPECT_TRUE(petit::is_quality_cap_stop("excluded_item_slot"));
+    EXPECT_TRUE(petit::classify_cook_stop_reason("excluded_item_model_unavailable") == petit::CookPlanOutcome::Failed);
+    EXPECT_FALSE(petit::is_quality_cap_stop("excluded_item_model_unavailable"));
+
+    // 2. parse_cooking_plan_json 三态解析（显式非空 / 显式空数组 / 省略 / 驼峰别名）
+    {
+        const auto p_nonempty = petit::parse_cooking_plan_json(
+            R"({"excluded_items": ["30161", " 41001 ", "30161"], "entries": [{"recipe_id": "时鱼汤", "rounds": 1}]})");
+        EXPECT_TRUE(p_nonempty.ok());
+        EXPECT_TRUE(p_nonempty.value.has_excluded_items);
+        EXPECT_EQ(p_nonempty.value.excluded_items.size(), std::size_t{2});
+        EXPECT_EQ(p_nonempty.value.excluded_items[0], std::string("30161"));
+        EXPECT_EQ(p_nonempty.value.excluded_items[1], std::string("41001"));
+
+        const auto p_explicit_empty = petit::parse_cooking_plan_json(
+            R"({"excludedItems": [], "entries": [{"recipe_id": "时鱼汤", "rounds": 1}]})");
+        EXPECT_TRUE(p_explicit_empty.ok());
+        EXPECT_TRUE(p_explicit_empty.value.has_excluded_items);
+        EXPECT_TRUE(p_explicit_empty.value.excluded_items.empty());
+
+        const auto p_omitted = petit::parse_cooking_plan_json(
+            R"({"entries": [{"recipe_id": "时鱼汤", "rounds": 1}]})");
+        EXPECT_TRUE(p_omitted.ok());
+        EXPECT_FALSE(p_omitted.value.has_excluded_items);
+        EXPECT_TRUE(p_omitted.value.excluded_items.empty());
+    }
+
+    // 3. select_next_planned_recipe 前置跳过显式依赖禁用食材的条目，顺延选中安全菜谱
+    {
+        petit::CookingPlanSpec spec{};
+        spec.excluded_items = {"苹果"};
+        petit::CookingPlanEntry blocked_entry{};
+        blocked_entry.recipe_id = "apple_pie";
+        blocked_entry.recipe_name = "苹果派";
+        blocked_entry.target_count = 1;
+        blocked_entry.ingredients = {{"苹果", 2}};
+        petit::CookingPlanEntry safe_entry{};
+        safe_entry.recipe_id = "tomato_egg";
+        safe_entry.recipe_name = "番茄炒蛋";
+        safe_entry.target_count = 2;
+        safe_entry.ingredients = {{"番茄", 1}};
+        spec.entries = {blocked_entry, safe_entry};
+
+        petit::CookingInventorySnapshot inv{};
+        inv.recognized = true;
+        inv.ingredient_counts = {{"苹果", 10}, {"番茄", 10}};
+        const auto choice = petit::select_next_planned_recipe(spec, inv, {}, {});
+        EXPECT_TRUE(choice.has_value());
+        EXPECT_EQ(choice->recipe_id, std::string("tomato_egg"));
+    }
+
+    // 4. P2-3：数字 ID 禁用规则 ["30161"] + 混合槽位 [["苹果", "番茄"]]：
+    //    不把苹果库存计入可用量（仅计番茄 3 份），且纯禁用单品槽位被 select_next_planned_recipe 正确过滤
+    {
+        petit::CookingPlanSpec spec{};
+        spec.excluded_items = {"30161"};
+
+        petit::CookingPlanEntry only_apple{};
+        only_apple.recipe_id = "only_apple";
+        only_apple.recipe_name = "纯苹果汁";
+        only_apple.target_count = 5;
+        only_apple.slot_materials = {{"苹果"}};
+
+        petit::CookingPlanEntry mixed_dish{};
+        mixed_dish.recipe_id = "mixed_salad";
+        mixed_dish.recipe_name = "果蔬拼盘";
+        mixed_dish.target_count = 10;
+        mixed_dish.slot_materials = {{"苹果", "番茄"}};
+
+        spec.entries = {only_apple, mixed_dish};
+
+        petit::CookingInventorySnapshot inv{};
+        inv.recognized = true;
+        inv.ingredient_counts = {{"苹果", 10}, {"番茄", 3}};
+        inv.name_to_material_id = {{"苹果", "30161"}, {"番茄", "30162"}};
+
+        const auto choice = petit::select_next_planned_recipe(spec, inv, {}, {});
+        EXPECT_TRUE(choice.has_value());
+        EXPECT_EQ(choice->recipe_id, std::string("mixed_salad"));
+        EXPECT_EQ(choice->batch_count, 3); // 排除被 30161 禁用的 10 份苹果，仅计番茄 3 份
+    }
+}
+
+// ---- 禁用物品 2b 端到端：0 产出跳过 / 半途命中保留统计 / 连拦 3 道停机 / 前置告警 / 模型不可用失败 ----
+PETIT_TEST(ExcludedItems_Plan2bSkipReportContinueAndFailClosedEndToEnd) {
+    petit::ResourceResolver resolver(locate_resource_dir(), {});
+    petit::MobileCookingVision real_vision{};
+    EXPECT_TRUE(real_vision.load_from_resolver(resolver).ok());
+    const auto start_path = resolver.resolve_image("exploration/cook_start_btn.png");
+    EXPECT_TRUE(start_path.has_value());
+    const auto start_img = petit::load_png_file(*start_path);
+    EXPECT_TRUE(start_img.ok());
+
+    petit::Image menu_frame(1280, 720, petit::PixelFormat::BGR24, 28);
+    blit_bgr_image(menu_frame, start_img.value, 1052, 632);
+    draw_white_cook_slot(menu_frame, 1194.5, 316.5);
+    draw_white_cook_slot(menu_frame, 1194.5, 423.5);
+    const petit::Image cooking_frame(1280, 720, petit::PixelFormat::BGR24, 18);
+
+    auto make_bank = []() {
+        petit::BackpackPrototypeBank bank;
+        EXPECT_TRUE(bank.load_bank_bytes(
+                        build_plan_test_bpbk({plan_basis_128(0), plan_basis_128(1), plan_basis_128(2)}))
+                        .ok());
+        EXPECT_TRUE(bank.load_catalog_json(R"({
+            "version": 1,
+            "items": [
+                {"id": 41001, "n": "鲤鱼", "t": "Creatures", "c": 0},
+                {"id": 41002, "n": "草鱼", "t": "Creatures", "c": 0},
+                {"id": 30161, "n": "苹果", "t": "Consumables", "c": 0}
+            ],
+            "ingredient_tokens": {
+                "apple": ["苹果"],
+                "any_fish": ["鲤鱼", "草鱼"]
+            }
+        })").ok());
+        return bank;
+    };
+
+    auto run_excluded_scenario =
+        [&](const std::vector<petit::CookingPlanEntry>& entries,
+            const std::vector<std::string>& excluded_items,
+            std::function<int(const std::string& recipe_name, int round_done_for_recipe)> class_for_slot,
+            std::vector<std::string>& logs_out) {
+            PlanFakeClock clock;
+            petit::CoordMapper mapper(1280, 720);
+            std::string selected_recipe;
+            std::map<std::string, int> starts_by_recipe;
+            int cooking_frames_left = 0;
+
+            struct ExPlanScreen final : petit::IFrameSource {
+                const petit::Image* menu = nullptr;
+                const petit::Image* cooking = nullptr;
+                int* cooking_left = nullptr;
+                petit::Result<petit::Image> capture() override {
+                    if (*cooking_left > 0) {
+                        --(*cooking_left);
+                        return petit::Result<petit::Image>::success(cooking->clone());
+                    }
+                    return petit::Result<petit::Image>::success(menu->clone());
+                }
+            } screen;
+            screen.menu = &menu_frame;
+            screen.cooking = &cooking_frame;
+            screen.cooking_left = &cooking_frames_left;
+
+            struct ExPlanTouch final : petit::ITouchBackend {
+                const std::vector<petit::CookingPlanEntry>* entries = nullptr;
+                std::string* selected = nullptr;
+                std::map<std::string, int>* starts = nullptr;
+                int* cooking_left = nullptr;
+                bool touch_down(int, int, int, int) override { return true; }
+                bool touch_move(int, int, int, int) override { return true; }
+                bool touch_up(int) override { return true; }
+                bool click(int x, int y, int, int) override {
+                    if (x >= 1052 && x <= 1232 && y >= 632 && y <= 674) {
+                        ++((*starts)[*selected]);
+                        *cooking_left = 2;
+                        return true;
+                    }
+                    for (std::size_t i = 0; i < entries->size(); ++i) {
+                        const int ry = 180 + static_cast<int>(i) * 60;
+                        if (x >= 80 && x <= 300 && y >= ry && y <= ry + 40) {
+                            *selected = (*entries)[i].recipe_name;
+                            return true;
+                        }
+                    }
+                    return true;
+                }
+                bool swipe(int, int, int, int, int, int, int) override { return true; }
+            } touch_backend;
+            touch_backend.entries = &entries;
+            touch_backend.selected = &selected_recipe;
+            touch_backend.starts = &starts_by_recipe;
+            touch_backend.cooking_left = &cooking_frames_left;
+            petit::TouchGuard touch_guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+            struct ExPlanOcr final : petit::IOcrProvider {
+                const std::vector<petit::CookingPlanEntry>* entries = nullptr;
+                std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                    if (roi.x > 600) return {};
+                    std::vector<petit::OcrHit> out;
+                    for (std::size_t i = 0; i < entries->size(); ++i) {
+                        const int ry = 180 + static_cast<int>(i) * 60;
+                        out.push_back({(*entries)[i].recipe_name, petit::Rect{100, ry, 140, 30}, 0.98});
+                    }
+                    return out;
+                }
+            } ocr;
+            ocr.entries = &entries;
+
+            petit::CoastalAiBundle bundle{};
+            bundle.backpack_item_ai.set_bank(make_bank());
+            bundle.backpack_item_ai.set_infer_hook_for_test(
+                [&](const float*, std::vector<float>& emb, std::vector<float>& q,
+                    std::vector<float>& st, std::string&) {
+                    const int done = starts_by_recipe[selected_recipe];
+                    const int cls = class_for_slot(selected_recipe, done);
+                    emb.assign(128, 0.0f);
+                    emb[static_cast<std::size_t>(cls)] = 1.0f;
+                    q = {3.0f, 0.0f, 0.0f, 0.0f, -5.0f};
+                    st = {-5.0f, -5.0f, -5.0f, -5.0f};
+                    return true;
+                });
+
+            petit::TaskContext ctx{};
+            ctx.frames = &screen;
+            ctx.touch = &touch_guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.ocr = &ocr;
+            ctx.resolver = &resolver;
+            ctx.coastal_ai = &bundle;
+            ctx.log = [&](std::string_view line) { logs_out.emplace_back(line); };
+
+            petit::AutoCookTaskConfig cfg{};
+            cfg.max_quality = petit::CookMaxQuality::Gold;
+            cfg.auto_max_batch = false;
+            cfg.settle_s = 0.0;
+            cfg.double_check_s = 0.0;
+            cfg.poll_s = 0.01;
+            cfg.stage2_poll_s = 0.01;
+            cfg.start_wait_s = 0.5;
+            cfg.post_click_timeout_s = 2.0;
+            cfg.round_clear_timeout_s = 5.0;
+
+            petit::CookingPlanSpec spec{};
+            spec.fallback_to_selected = false;
+            spec.excluded_items = excluded_items;
+            spec.has_excluded_items = !excluded_items.empty();
+            spec.entries = entries;
+            return petit::run_cooking_plan(ctx, spec, cfg, &real_vision);
+        };
+
+    // 场景 A：菜谱 A 0 产出即命中禁用物品 41001(鲤鱼) -> 告警跳过并顺利完成菜谱 B
+    {
+        std::vector<std::string> logs;
+        const std::vector<petit::CookingPlanEntry> entries{
+            {"fish_soup", "时鱼汤", "pot", "simple", 2, false, true, false, {{"鱼", 2}}, {}, {}},
+            {"tomato_egg", "番茄炒蛋", "pot", "simple", 2, false, true, false, {{"番茄", 2}}, {}, {}},
+        };
+        const auto res = run_excluded_scenario(
+            entries, {"41001"},
+            [](const std::string& name, int) { return (name == "时鱼汤") ? 0 : 1; },
+            logs);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.stop_reason, std::string("plan_completed"));
+        EXPECT_EQ(res.recipes_attempted, 2);
+        EXPECT_EQ(res.dishes_completed, 2);
+        EXPECT_TRUE(res.cooked_counts.find("fish_soup") == res.cooked_counts.end());
+        EXPECT_EQ(res.cooked_counts.at("tomato_egg"), 2);
+        const bool has_skip_log = std::any_of(logs.begin(), logs.end(), [](const std::string& l) {
+            return l.find("时鱼汤") != std::string::npos &&
+                   l.find("鲤鱼") != std::string::npos &&
+                   l.find("41001") != std::string::npos;
+        });
+        EXPECT_TRUE(has_skip_log);
+    }
+
+    // 场景 B：菜谱 A 先安全做完 1 轮（草鱼 41002），第 2 轮切到禁用物品 41001(鲤鱼) -> 保留第 1 轮统计并续做菜谱 B
+    {
+        std::vector<std::string> logs;
+        const std::vector<petit::CookingPlanEntry> entries{
+            {"fish_soup", "时鱼汤", "pot", "simple", 2, false, true, false, {{"鱼", 2}}, {}, {}},
+            {"tomato_egg", "番茄炒蛋", "pot", "simple", 1, false, true, false, {{"番茄", 2}}, {}, {}},
+        };
+        const auto res = run_excluded_scenario(
+            entries, {"41001"},
+            [](const std::string& name, int done) {
+                if (name == "时鱼汤" && done >= 1) return 0; // 第 2 轮出现禁用鲤鱼
+                return 1; // 草鱼（安全）
+            },
+            logs);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.stop_reason, std::string("plan_completed"));
+        EXPECT_EQ(res.recipes_attempted, 2);
+        EXPECT_EQ(res.dishes_completed, 2);
+        EXPECT_EQ(res.cooked_counts.at("fish_soup"), 1);
+        EXPECT_EQ(res.cooked_counts.at("tomato_egg"), 1);
+        EXPECT_EQ(res.consumed_ingredients.at("鱼"), 2);
+        EXPECT_EQ(res.consumed_ingredients.at("番茄"), 2);
+    }
+
+    // 场景 C：连续 3 道菜命中 excluded_item_slot -> 触发上限保护安全停机，不继续空转第 4 道
+    {
+        std::vector<std::string> logs;
+        const std::vector<petit::CookingPlanEntry> entries{
+            {"dish_1", "禁用鱼汤一", "pot", "simple", 1, false, true, false, {{"鱼", 1}}, {}, {}},
+            {"dish_2", "禁用鱼汤二", "pot", "simple", 1, false, true, false, {{"鱼", 1}}, {}, {}},
+            {"dish_3", "禁用鱼汤三", "pot", "simple", 1, false, true, false, {{"鱼", 1}}, {}, {}},
+            {"tomato_egg", "番茄炒蛋", "pot", "simple", 1, false, true, false, {{"番茄", 2}}, {}, {}},
+        };
+        const auto res = run_excluded_scenario(
+            entries, {"41001"},
+            [](const std::string& name, int) { return (name == "番茄炒蛋") ? 1 : 0; },
+            logs);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.stop_reason, std::string("excluded_item_slot"));
+        EXPECT_EQ(res.recipes_attempted, 3);
+        EXPECT_EQ(res.dishes_completed, 0);
+    }
+
+    // 场景 D：计划条目显式依赖被禁用食材（苹果 30161）-> 规划期前置跳过并打印告警，直接完成菜谱 B
+    {
+        std::vector<std::string> logs;
+        const std::vector<petit::CookingPlanEntry> entries{
+            {"apple_pie", "苹果派", "oven", "simple", 1, false, true, false, {{"苹果", 2}}, {}, {}},
+            {"tomato_egg", "番茄炒蛋", "pot", "simple", 1, false, true, false, {{"番茄", 2}}, {}, {}},
+        };
+        const auto res = run_excluded_scenario(
+            entries, {"30161"},
+            [](const std::string&, int) { return 1; },
+            logs);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.stop_reason, std::string("plan_completed"));
+        EXPECT_EQ(res.recipes_attempted, 1);
+        EXPECT_EQ(res.dishes_completed, 1);
+        EXPECT_EQ(res.cooked_counts.at("tomato_egg"), 1);
+        const bool has_prefilter_warn = std::any_of(logs.begin(), logs.end(), [](const std::string& l) {
+            return l.find("苹果派") != std::string::npos && l.find("前置跳过") != std::string::npos;
+        });
+        EXPECT_TRUE(has_prefilter_warn);
+    }
+
+    // 场景 E：配置非空 excluded_items 但模型未就绪（nullptr / 已熔断）-> run_cooking_plan 立即 Failed 停机
+    {
+        PlanFakeClock clock;
+        PlanFakeTouch touch_backend;
+        petit::TouchGuard touch_guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        PlanFakeScreen screen;
+        screen.menu_frame = menu_frame;
+        screen.cooking_frame = cooking_frame;
+        PlanFakeOcr ocr;
+        ocr.list_boxes = {{"番茄炒蛋", petit::Rect{100, 180, 140, 30}, 0.98}};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &screen;
+        ctx.touch = &touch_guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        ctx.resolver = &resolver;
+        ctx.coastal_ai = nullptr;
+
+        petit::AutoCookTaskConfig cfg{};
+        cfg.auto_max_batch = false;
+        cfg.settle_s = 0.0;
+        cfg.double_check_s = 0.0;
+        cfg.poll_s = 0.01;
+
+        petit::CookingPlanSpec spec{};
+        spec.fallback_to_selected = false;
+        spec.excluded_items = {"30161"};
+        spec.has_excluded_items = true;
+        spec.entries = {{"tomato_egg", "番茄炒蛋", "pot", "simple", 1, false, true, false, {{"番茄", 1}}, {}, {}}};
+
+        const auto null_res = petit::run_cooking_plan(ctx, spec, cfg, &real_vision);
+        EXPECT_FALSE(null_res.ok);
+        EXPECT_EQ(null_res.stop_reason, std::string("excluded_item_model_unavailable"));
+        EXPECT_EQ(null_res.recipes_attempted, 0);
+
+        // P2-3：slot_bp 已处于 circuit_open() 熔断态时，run_cooking_plan 入口立即 Fail-Closed 停机
+        {
+            petit::CoastalAiBundle tripped_bundle{};
+            tripped_bundle.backpack_item_ai.set_bank(make_bank());
+            tripped_bundle.backpack_item_ai.set_infer_hook_for_test(
+                [](const float*, std::vector<float>&, std::vector<float>&, std::vector<float>&, std::string& err) {
+                    err = "plan_entry_circuit_trip";
+                    return false;
+                });
+            for (int i = 0; i < petit::BackpackItemRecognizer::kCircuitBreakerThreshold; ++i) {
+                (void)tripped_bundle.backpack_item_ai.extract_embedding(menu_frame.view(), petit::Rect{0, 0, 64, 64});
+            }
+            EXPECT_TRUE(tripped_bundle.backpack_item_ai.circuit_open());
+
+            ctx.coastal_ai = &tripped_bundle;
+            const auto tripped_res = petit::run_cooking_plan(ctx, spec, cfg, &real_vision);
+            EXPECT_FALSE(tripped_res.ok);
+            EXPECT_EQ(tripped_res.stop_reason, std::string("excluded_item_model_unavailable"));
+            EXPECT_EQ(tripped_res.recipes_attempted, 0);
+            ctx.coastal_ai = nullptr;
+        }
+
+        // run_auto_cooking_action 三态透传：
+        // 1) 空计划 + 顶层 excluded_items + 无模型 -> Fail-Closed
+        const auto top_action = petit::run_auto_cooking_action(
+            ctx, R"({"mode":"auto_cook","excluded_items":["30161"]})", &real_vision, nullptr);
+        EXPECT_FALSE(top_action.ok);
+        EXPECT_EQ(top_action.stop_reason, std::string("excluded_item_model_unavailable"));
+
+        // 2) 非空计划显式 excluded_items=[] 覆盖顶层 excluded_items -> 不触发模型不可用，正常执行完成
+        touch_backend.start_btn_box = petit::Rect{1052, 632, start_img.value.width(), start_img.value.height()};
+        touch_backend.on_start_click = [&]() { screen.cooking_frames_left = 2; };
+        const std::string override_action_json = R"({
+            "mode": "auto_cook",
+            "auto_max_batch": false,
+            "excluded_items": ["30161"],
+            "cooking_plan": {
+                "version": 1,
+                "excluded_items": [],
+                "fallback_to_selected": false,
+                "entries": [{"recipe_id": "tomato_egg", "recipe_name": "番茄炒蛋", "rounds": 1}]
+            }
+        })";
+        const auto override_res = petit::run_auto_cooking_action(
+            ctx, override_action_json, &real_vision, nullptr);
+        EXPECT_TRUE(override_res.ok);
+        EXPECT_EQ(override_res.dishes_completed, 1);
+    }
+
+    // 场景 F（P2-1 + P2-3）：端到端 run_cooking_plan 通过 mat_meta/bank 解析数字 ID ["30161"]，
+    // 混合槽位 [["苹果", "番茄"]] 在库存 苹果=10、番茄=2 且目标 5 份时，精确排除苹果库存，仅做 2 份即停
+    {
+        PlanFakeClock clock;
+        PlanFakeTouch touch_backend;
+        petit::TouchGuard touch_guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        PlanFakeScreen screen;
+        screen.menu_frame = menu_frame;
+        screen.cooking_frame = cooking_frame;
+        int tomato_stock = 2;
+        touch_backend.start_btn_box = petit::Rect{1052, 632, start_img.value.width(), start_img.value.height()};
+        touch_backend.on_start_click = [&]() {
+            if (tomato_stock > 0) --tomato_stock;
+            screen.cooking_frames_left = 2;
+        };
+
+        struct MixedStockOcr final : petit::IOcrProvider {
+            int* tomato = nullptr;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (roi.x > 600) {
+                    return {
+                        {"苹果 x10", petit::Rect{880, 190, 120, 28}, 0.96},
+                        {"番茄 x" + std::to_string(*tomato), petit::Rect{880, 230, 120, 28}, 0.96},
+                    };
+                }
+                return {{"果蔬拼盘", petit::Rect{100, 180, 140, 30}, 0.98}};
+            }
+        } ocr;
+        ocr.tomato = &tomato_stock;
+
+        petit::CoastalAiBundle bundle{};
+        bundle.backpack_item_ai.set_bank(make_bank());
+        bundle.backpack_item_ai.set_infer_hook_for_test(
+            [](const float*, std::vector<float>& emb, std::vector<float>& q,
+               std::vector<float>& st, std::string&) {
+                emb.assign(128, 0.0f);
+                emb[1] = 1.0f; // 安全非禁用物品（草鱼 41002）
+                q = {3.0f, 0.0f, 0.0f, 0.0f, -5.0f};
+                st = {-5.0f, -5.0f, -5.0f, -5.0f};
+                return true;
+            });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &screen;
+        ctx.touch = &touch_guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        ctx.resolver = &resolver;
+        ctx.coastal_ai = &bundle;
+
+        petit::AutoCookTaskConfig cfg{};
+        cfg.auto_max_batch = false;
+        cfg.settle_s = 0.0;
+        cfg.double_check_s = 0.0;
+        cfg.poll_s = 0.01;
+        cfg.stage2_poll_s = 0.01;
+        cfg.start_wait_s = 0.5;
+        cfg.post_click_timeout_s = 2.0;
+        cfg.round_clear_timeout_s = 5.0;
+
+        petit::CookingPlanSpec spec{};
+        spec.fallback_to_selected = false;
+        spec.excluded_items = {"30161"};
+        spec.has_excluded_items = true;
+        petit::CookingPlanEntry mixed{};
+        mixed.recipe_id = "mixed_salad";
+        mixed.recipe_name = "果蔬拼盘";
+        mixed.appliance = "pot";
+        mixed.category = "simple";
+        mixed.target_count = 5;
+        mixed.slot_materials = {{"苹果", "番茄"}};
+        spec.entries = {mixed};
+
+        const auto mixed_res = petit::run_cooking_plan(ctx, spec, cfg, &real_vision);
+        EXPECT_TRUE(mixed_res.ok);
+        EXPECT_EQ(mixed_res.stop_reason, std::string("plan_completed"));
+        EXPECT_EQ(mixed_res.rounds_completed, 2);
+        EXPECT_EQ(mixed_res.dishes_completed, 2);
+    }
+}
+
 } // namespace
 
 int main() {

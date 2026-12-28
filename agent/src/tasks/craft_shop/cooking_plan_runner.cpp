@@ -61,10 +61,16 @@ bool is_fish_material_key(std::string_view key) {
 struct CookingMaterialCatalogMeta {
     std::unordered_map<std::string, std::string> exact_name_to_id;
     std::unordered_map<std::string, std::string> norm_name_to_id;
+    std::unordered_map<std::string, std::string> id_to_name;
     std::unordered_map<std::string, bool> id_is_starred;
     std::unordered_map<std::string, std::vector<std::string>> token_to_names;
 
     [[nodiscard]] bool loaded() const noexcept { return !id_is_starred.empty(); }
+
+    [[nodiscard]] std::string resolve_name_by_id(std::string_view mat_id) const {
+        const auto it = id_to_name.find(std::string(common::trim_ascii_view(mat_id)));
+        return (it != id_to_name.end()) ? it->second : std::string();
+    }
 
     [[nodiscard]] std::string resolve_material_id(std::string_view key,
                                                   const CookingInventorySnapshot* inv = nullptr,
@@ -218,6 +224,7 @@ std::shared_ptr<const CookingMaterialCatalogMeta> load_cooking_material_meta_cac
         for (const auto& [name, val] : ids->as_object()) {
             if (!val.is_string() || val.as_string().empty()) continue;
             meta->exact_name_to_id[name] = val.as_string();
+            meta->id_to_name.emplace(val.as_string(), name);
             const std::string norm = BackpackPrototypeBank::normalize_item_name(name);
             if (!norm.empty()) {
                 meta->norm_name_to_id[norm] = val.as_string();
@@ -556,12 +563,160 @@ bool entry_explicitly_uses_crab(const CookingPlanSpec& spec,
     return false;
 }
 
-// 校验厨具禁忌（如榨汁机禁鱼/肉/蟹）与螃蟹防误烧护栏（复用 cooking_plan_inventory.cpp）。
-bool entry_passes_slot_and_crab_guards(const CookingPlanSpec& spec, const CookingPlanEntry& entry) {
+// 判断计划中的单个食材名/ID/单品词元是否命中用户配置的禁用物品清单。
+// 大类槽位词元（如 any_fruit）不会因单品禁用（如 30161 苹果）被前置误杀，交由运行时视觉槽位最终把关；
+// 仅当禁用清单本身包含该大类词元，或该具体单品命中 item_id/规范名/别名/词元时返回 true。
+bool is_material_excluded(std::string_view token_or_name,
+                          const std::vector<std::string>& excluded_items,
+                          const CookingMaterialCatalogMeta* mat_meta = nullptr,
+                          const BackpackPrototypeBank* bank = nullptr,
+                          std::string* matched_rule_out = nullptr,
+                          const CookingInventorySnapshot* inv = nullptr) {
+    if (excluded_items.empty()) {
+        return false;
+    }
+    const std::string key = common::trim_ascii(token_or_name);
+    if (key.empty()) {
+        return false;
+    }
+
+    const std::string key_lower = common::to_lower_ascii(key);
+    const std::string key_norm = BackpackPrototypeBank::normalize_item_name(key);
+
+    // 解析规范名称与规范 item_id（支持数字 ID / 中文名 / 别名 / 单品英文词元互转）。
+    std::string key_name = key;
+    std::string key_id;
+    if (is_numeric_material_id(key)) {
+        key_id = key;
+        if (mat_meta != nullptr) {
+            if (const std::string resolved = mat_meta->resolve_name_by_id(key); !resolved.empty()) {
+                key_name = resolved;
+            }
+        }
+        if (key_name == key && inv != nullptr) {
+            for (const auto& [inv_name, inv_id] : inv->name_to_material_id) {
+                if (inv_id == key && !inv_name.empty()) {
+                    key_name = inv_name;
+                    break;
+                }
+            }
+        }
+        if (key_name == key && bank != nullptr && bank->has_catalog()) {
+            for (int idx = 0; idx < bank->num_classes(); ++idx) {
+                const auto* e = bank->entry(idx);
+                if (e != nullptr && e->item_id > 0 && std::to_string(e->item_id) == key &&
+                    !e->canonical_name.empty()) {
+                    key_name = e->canonical_name;
+                    break;
+                }
+            }
+        }
+    } else {
+        if (mat_meta != nullptr) {
+            if (const std::string single = mat_meta->single_item_name_for_token(key); !single.empty()) {
+                key_name = single;
+            }
+            key_id = mat_meta->resolve_material_id(key_name, inv, bank);
+        }
+        if (key_id.empty() && inv != nullptr) {
+            if (const auto it = inv->name_to_material_id.find(key_name); it != inv->name_to_material_id.end()) {
+                key_id = it->second;
+            } else if (const auto it2 = inv->name_to_material_id.find(key); it2 != inv->name_to_material_id.end()) {
+                key_id = it2->second;
+            }
+        }
+        if (key_id.empty() && bank != nullptr && bank->has_catalog()) {
+            const std::string alias = bank->resolve_alias(key_name);
+            for (int idx = 0; idx < bank->num_classes(); ++idx) {
+                const auto* e = bank->entry(idx);
+                if (e != nullptr && e->item_id > 0 && !e->canonical_name.empty() &&
+                    bank->names_match(e->canonical_name, alias)) {
+                    key_id = std::to_string(e->item_id);
+                    key_name = e->canonical_name;
+                    break;
+                }
+            }
+        }
+    }
+
+    const std::string key_name_norm = BackpackPrototypeBank::normalize_item_name(key_name);
+    std::vector<std::string> key_tokens;
+    if (bank != nullptr && bank->has_catalog() && !key_name.empty()) {
+        key_tokens = bank->resolve_ingredient_tokens(key_name);
+    }
+
+    for (const auto& raw_rule : excluded_items) {
+        const std::string rule = common::trim_ascii(raw_rule);
+        if (rule.empty()) continue;
+        const std::string rule_lower = common::to_lower_ascii(rule);
+        const std::string rule_norm = BackpackPrototypeBank::normalize_item_name(rule);
+
+        bool matched = false;
+        if (rule == key || rule_lower == key_lower ||
+            (!rule_norm.empty() && (rule_norm == key_norm || rule_norm == key_name_norm))) {
+            matched = true;
+        }
+        if (!matched && !key_id.empty()) {
+            if (rule == key_id) {
+                matched = true;
+            } else if (mat_meta != nullptr) {
+                std::string rule_lookup = rule;
+                if (const std::string single = mat_meta->single_item_name_for_token(rule); !single.empty()) {
+                    rule_lookup = single;
+                }
+                const std::string rule_id = mat_meta->resolve_material_id(rule_lookup, inv, bank);
+                if (!rule_id.empty() && rule_id == key_id) {
+                    matched = true;
+                }
+            } else if (inv != nullptr) {
+                if (const auto it = inv->name_to_material_id.find(rule);
+                    it != inv->name_to_material_id.end() && it->second == key_id) {
+                    matched = true;
+                }
+            }
+        }
+        if (!matched && bank != nullptr && bank->has_catalog()) {
+            if (bank->names_match(key_name, rule) || bank->names_match(key, rule)) {
+                matched = true;
+            } else {
+                for (const auto& tok : key_tokens) {
+                    if (common::to_lower_ascii(common::trim_ascii_view(tok)) == rule_lower) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (matched) {
+            if (matched_rule_out != nullptr) {
+                *matched_rule_out = rule;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+// 校验厨具禁忌（如榨汁机禁鱼/肉/蟹）、螃蟹防误烧护栏与禁用物品清单（复用 cooking_plan_inventory.cpp）。
+bool entry_passes_slot_and_crab_guards(const CookingPlanSpec& spec,
+                                       const CookingPlanEntry& entry,
+                                       const CookingMaterialCatalogMeta* mat_meta = nullptr,
+                                       const BackpackPrototypeBank* bank = nullptr,
+                                       std::string* excluded_blocked_out = nullptr,
+                                       const CookingInventorySnapshot* inv = nullptr) {
     for (const auto& req : entry.ingredients) {
         if (req.name.empty()) continue;
         if (!is_ingredient_allowed_for_appliance(req.name, entry.appliance)) {
             return false;
+        }
+        if (!spec.excluded_items.empty()) {
+            std::string rule;
+            if (is_material_excluded(req.name, spec.excluded_items, mat_meta, bank, &rule, inv)) {
+                if (excluded_blocked_out != nullptr) {
+                    *excluded_blocked_out = req.name + "（规则：" + rule + "）";
+                }
+                return false;
+            }
         }
     }
     for (const auto& slot_refs : entry.slot_materials) {
@@ -574,14 +729,30 @@ bool entry_passes_slot_and_crab_guards(const CookingPlanSpec& spec, const Cookin
         const bool is_generic_slot = !is_single_explicit_ref || expanded.size() > 1u;
 
         bool any_allowed = false;
+        bool any_excluded = false;
+        std::string first_excluded_desc;
         for (const auto& member : expanded) {
-            if (is_ingredient_allowed_for_slot(
+            if (!is_ingredient_allowed_for_slot(
                     member.material_id, entry.appliance, is_generic_slot, explicit_crab, spec.crab_guard_enabled)) {
-                any_allowed = true;
-                break;
+                continue;
             }
+            if (!spec.excluded_items.empty()) {
+                std::string rule;
+                if (is_material_excluded(member.material_id, spec.excluded_items, mat_meta, bank, &rule, inv)) {
+                    if (!any_excluded) {
+                        any_excluded = true;
+                        first_excluded_desc = member.material_id + "（规则：" + rule + "）";
+                    }
+                    continue;
+                }
+            }
+            any_allowed = true;
+            break;
         }
         if (!any_allowed) {
+            if (any_excluded && excluded_blocked_out != nullptr) {
+                *excluded_blocked_out = first_excluded_desc;
+            }
             return false;
         }
     }
@@ -592,8 +763,10 @@ bool entry_passes_slot_and_crab_guards(const CookingPlanSpec& spec, const Cookin
 // 返回 std::nullopt 表示快照未覆盖该菜谱任何食材（无库存上限约束），返回 0 表示已被护栏拦截或库存不足。
 std::optional<int> max_usable_portions_for_entry(const CookingPlanSpec& spec,
                                                  const CookingPlanEntry& entry,
-                                                 const CookingInventorySnapshot& inventory) {
-    if (!entry_passes_slot_and_crab_guards(spec, entry)) {
+                                                 const CookingInventorySnapshot& inventory,
+                                                 const CookingMaterialCatalogMeta* mat_meta = nullptr,
+                                                 const BackpackPrototypeBank* bank = nullptr) {
+    if (!entry_passes_slot_and_crab_guards(spec, entry, mat_meta, bank, nullptr, &inventory)) {
         return 0;
     }
     if (!inventory.recognized ||
@@ -641,6 +814,10 @@ std::optional<int> max_usable_portions_for_entry(const CookingPlanSpec& spec,
                         spec.crab_guard_enabled)) {
                     continue;
                 }
+                if (!spec.excluded_items.empty() &&
+                    is_material_excluded(member.material_id, spec.excluded_items, mat_meta, bank, nullptr, &inventory)) {
+                    continue;
+                }
                 if (const auto u = usable_stock_for_ingredient(
                         spec, inventory, member.material_id, member.max_stars);
                     u.has_value()) {
@@ -663,23 +840,71 @@ std::optional<int> max_usable_portions_for_entry(const CookingPlanSpec& spec,
 
 bool has_enough_ingredients(const CookingPlanSpec& spec,
                             const CookingPlanEntry& entry,
-                            const CookingInventorySnapshot& inventory) {
-    const auto usable_portions = max_usable_portions_for_entry(spec, entry, inventory);
+                            const CookingInventorySnapshot& inventory,
+                            const CookingMaterialCatalogMeta* mat_meta = nullptr,
+                            const BackpackPrototypeBank* bank = nullptr) {
+    const auto usable_portions = max_usable_portions_for_entry(spec, entry, inventory, mat_meta, bank);
     return !usable_portions.has_value() || *usable_portions >= 1;
 }
 
 int max_batches_for_entry(const CookingPlanSpec& spec,
                           const CookingPlanEntry& entry,
                           const CookingInventorySnapshot& inventory,
-                          int remaining_target) {
+                          int remaining_target,
+                          const CookingMaterialCatalogMeta* mat_meta = nullptr,
+                          const BackpackPrototypeBank* bank = nullptr) {
     if (remaining_target <= 0) {
         return 0;
     }
-    const auto usable_portions = max_usable_portions_for_entry(spec, entry, inventory);
+    const auto usable_portions = max_usable_portions_for_entry(spec, entry, inventory, mat_meta, bank);
     if (!usable_portions.has_value()) {
         return remaining_target;
     }
     return std::max(0, std::min(remaining_target, *usable_portions));
+}
+
+std::optional<CookingPlanStepChoice> select_next_planned_recipe_impl(
+    const CookingPlanSpec& spec,
+    const CookingInventorySnapshot& inventory,
+    const std::map<std::string, int>& cooked_counts,
+    const std::set<std::string>& skipped_recipes,
+    const CookingMaterialCatalogMeta* mat_meta,
+    const BackpackPrototypeBank* bank) {
+    auto remaining_for = [&](const CookingPlanEntry& e) -> int {
+        if (skipped_recipes.count(e.recipe_id) > 0) return 0;
+        const int done = cooked_counts.count(e.recipe_id) ? cooked_counts.at(e.recipe_id) : 0;
+        const int target = e.unlimited ? kCookMaxPortions : e.target_count;
+        return target - done;
+    };
+
+    // 1. 若开启 explore_unmastered，优先挑选计划中未熟练且库存足够的菜谱。
+    if (spec.explore_unmastered) {
+        for (const auto& e : spec.entries) {
+            const int rem = remaining_for(e);
+            if (rem <= 0) continue;
+            const bool unmastered = !e.mastered ||
+                std::find(inventory.unmastered_recipes.begin(),
+                          inventory.unmastered_recipes.end(),
+                          e.recipe_name) != inventory.unmastered_recipes.end();
+            if (!unmastered || !has_enough_ingredients(spec, e, inventory, mat_meta, bank)) continue;
+            const int batch = max_batches_for_entry(spec, e, inventory, rem, mat_meta, bank);
+            if (batch > 0) {
+                return CookingPlanStepChoice{e.recipe_id, e.recipe_name, batch, true};
+            }
+        }
+    }
+
+    // 2. 按计划顺序挑选下一道尚未完成且库存充足的菜谱。
+    for (const auto& e : spec.entries) {
+        const int rem = remaining_for(e);
+        if (rem <= 0) continue;
+        if (!has_enough_ingredients(spec, e, inventory, mat_meta, bank)) continue;
+        const int batch = max_batches_for_entry(spec, e, inventory, rem, mat_meta, bank);
+        if (batch > 0) {
+            return CookingPlanStepChoice{e.recipe_id, e.recipe_name, batch, false};
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<int> parse_grid_cell_count_ocr(const std::vector<OcrHit>& hits) {
@@ -1148,6 +1373,22 @@ Result<CookingPlanSpec> parse_cooking_plan_json(std::string_view json_text) {
     } else if (const auto* cg2 = root.find("crabGuardEnabled"); cg2 && cg2->is_bool()) {
         spec.crab_guard_enabled = cg2->as_bool(true);
         spec.has_crab_guard_enabled = true;
+    }
+    const JsonValue* ex_items = root.find("excluded_items");
+    if (ex_items == nullptr) ex_items = root.find("excludedItems");
+    if (ex_items != nullptr && ex_items->is_array()) {
+        spec.has_excluded_items = true;
+        std::vector<std::string> raw_excluded;
+        raw_excluded.reserve(ex_items->as_array().size());
+        for (const auto& item : ex_items->as_array()) {
+            if (item.is_string()) {
+                raw_excluded.push_back(item.as_string());
+            } else if (item.is_number()) {
+                const int id = static_cast<int>(item.as_int(0));
+                if (id > 0) raw_excluded.push_back(std::to_string(id));
+            }
+        }
+        spec.excluded_items = sanitize_excluded_items(raw_excluded);
     }
     if (const auto* ms = root.find("max_stars"); ms && ms->is_number()) {
         spec.max_stars = std::clamp(static_cast<int>(ms->as_int(3)), 1, 3);
@@ -1788,41 +2029,8 @@ std::optional<CookingPlanStepChoice> select_next_planned_recipe(
     const CookingInventorySnapshot& inventory,
     const std::map<std::string, int>& cooked_counts,
     const std::set<std::string>& skipped_recipes) {
-    auto remaining_for = [&](const CookingPlanEntry& e) -> int {
-        if (skipped_recipes.count(e.recipe_id) > 0) return 0;
-        const int done = cooked_counts.count(e.recipe_id) ? cooked_counts.at(e.recipe_id) : 0;
-        const int target = e.unlimited ? kCookMaxPortions : e.target_count;
-        return target - done;
-    };
-
-    // 1. 若开启 explore_unmastered，优先挑选计划中未熟练且库存足够的菜谱。
-    if (spec.explore_unmastered) {
-        for (const auto& e : spec.entries) {
-            const int rem = remaining_for(e);
-            if (rem <= 0) continue;
-            const bool unmastered = !e.mastered ||
-                std::find(inventory.unmastered_recipes.begin(),
-                          inventory.unmastered_recipes.end(),
-                          e.recipe_name) != inventory.unmastered_recipes.end();
-            if (!unmastered || !has_enough_ingredients(spec, e, inventory)) continue;
-            const int batch = max_batches_for_entry(spec, e, inventory, rem);
-            if (batch > 0) {
-                return CookingPlanStepChoice{e.recipe_id, e.recipe_name, batch, true};
-            }
-        }
-    }
-
-    // 2. 按计划顺序挑选下一道尚未完成且库存充足的菜谱。
-    for (const auto& e : spec.entries) {
-        const int rem = remaining_for(e);
-        if (rem <= 0) continue;
-        if (!has_enough_ingredients(spec, e, inventory)) continue;
-        const int batch = max_batches_for_entry(spec, e, inventory, rem);
-        if (batch > 0) {
-            return CookingPlanStepChoice{e.recipe_id, e.recipe_name, batch, false};
-        }
-    }
-    return std::nullopt;
+    return select_next_planned_recipe_impl(
+        spec, inventory, cooked_counts, skipped_recipes, nullptr, nullptr);
 }
 
 CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
@@ -1831,8 +2039,16 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
                                       const MobileCookingVision* vision_override,
                                       const BackpackItemRecognizer* recognizer_override) {
     CookingPlanRunResult out{};
+    // 统一合并并清洗禁用物品清单：计划显式声明（含显式空数组）优先，否则回落到 base_cfg。
+    std::vector<std::string> effective_excluded =
+        spec.has_excluded_items ? sanitize_excluded_items(spec.excluded_items)
+                                : (!spec.excluded_items.empty()
+                                       ? sanitize_excluded_items(spec.excluded_items)
+                                       : sanitize_excluded_items(base_cfg.excluded_items));
     if (spec.entries.empty()) {
-        const AutoCookTaskResult r = run_auto_cook_task(ctx, base_cfg, vision_override);
+        AutoCookTaskConfig fb_cfg = base_cfg;
+        fb_cfg.excluded_items = std::move(effective_excluded);
+        const AutoCookTaskResult r = run_auto_cook_task(ctx, fb_cfg, vision_override);
         out.ok = r.ok;
         out.used_fallback = true;
         out.rounds_completed = r.rounds_completed;
@@ -1844,13 +2060,23 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
 
     // 离线菜谱元数据回填：仅对 ingredients 与 slot_materials 同时为空的条目生效，绝不覆写调用方显式食材配置。
     CookingPlanSpec effective_spec = spec;
+    effective_spec.excluded_items = std::move(effective_excluded);
     for (auto& entry : effective_spec.entries) {
         hydrate_cooking_plan_entry(entry, ctx.resolver);
     }
 
-    const BackpackItemRecognizer* bp = recognizer_override;
-    if (bp == nullptr && ctx.coastal_ai != nullptr) {
-        bp = ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver);
+    const BackpackItemRecognizer* slot_bp =
+        ctx.coastal_ai ? ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver) : nullptr;
+    const BackpackItemRecognizer* bp = recognizer_override ? recognizer_override : slot_bp;
+    // Fail-Closed 红线：计划配置了非空禁用物品但槽位识别模型未就绪/已熔断，直接停下整套计划避免连续白跑后续菜谱。
+    if (!effective_spec.excluded_items.empty() &&
+        (slot_bp == nullptr || !slot_bp->ready() || !slot_bp->bank_ready() ||
+         !slot_bp->bank().has_catalog() || slot_bp->circuit_open())) {
+        out.ok = false;
+        out.stop_reason = "excluded_item_model_unavailable";
+        out.message = "已配置禁用物品但物品识别模型未就绪/已熔断，为防止误耗已停止烹饪计划。";
+        detail::emit_err(ctx, out.message);
+        return out;
     }
     const BackpackPrototypeBank* bank = (bp != nullptr && bp->bank_ready()) ? &bp->bank() : nullptr;
     const auto mat_meta_ptr = load_cooking_material_meta_cached(ctx.resolver);
@@ -1862,12 +2088,27 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
     std::map<std::string, int> cooked_dishes;
     std::set<std::string> attempted_recipe_ids;
     std::set<std::string> skipped_recipes;
+
+    // 规划期前置跳过：显式依赖已被禁用食材的计划条目提前标记跳过并打印告警，同时保留运行时视觉槽位硬防线。
+    if (!effective_spec.excluded_items.empty()) {
+        for (const auto& entry : effective_spec.entries) {
+            std::string blocked_item;
+            if (!entry_passes_slot_and_crab_guards(
+                    effective_spec, entry, &mat_meta, bank, &blocked_item) &&
+                !blocked_item.empty()) {
+                skipped_recipes.insert(entry.recipe_id);
+                detail::emit_warn(ctx, "菜谱「" + entry.recipe_name + "」显式依赖禁用物品「" +
+                                           blocked_item + "」，已前置跳过。");
+            }
+        }
+    }
     CookingInventorySnapshot cached_inv{};
     bool need_inventory_scan = true;
     Image last_frame;
     bool has_frame = false;
     int guard_loops = 0;
     int consecutive_quality_blocks = 0;
+    bool consecutive_block_had_excluded = false;
     constexpr int kMaxPlanLoops = 32;
 
     while (!ctx.should_stop() && guard_loops++ < kMaxPlanLoops) {
@@ -1906,12 +2147,14 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
             maybe_emit_verified_inventory_sync(ctx, cached_inv, mat_meta, bank);
         }
 
-        const auto choice = select_next_planned_recipe(
-            effective_spec, cached_inv, progress_counts, skipped_recipes);
+        const auto choice = select_next_planned_recipe_impl(
+            effective_spec, cached_inv, progress_counts, skipped_recipes, &mat_meta, bank);
         if (!choice.has_value()) {
             if (out.recipes_attempted == 0 && effective_spec.fallback_to_selected) {
                 detail::emit_warn(ctx, "烹饪计划未匹配到可执行菜谱，回退至当前选中菜谱。");
-                const AutoCookTaskResult fb = run_auto_cook_task(ctx, base_cfg, vision_override);
+                AutoCookTaskConfig fb_cfg = base_cfg;
+                fb_cfg.excluded_items = effective_spec.excluded_items;
+                const AutoCookTaskResult fb = run_auto_cook_task(ctx, fb_cfg, vision_override);
                 out.ok = fb.ok;
                 out.used_fallback = true;
                 out.rounds_completed += fb.rounds_completed;
@@ -1993,6 +2236,7 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
                     fb_cfg.has_explicit_max_rounds = true;
                     fb_cfg.max_rounds = std::max(1, planned_cap);
                 }
+                fb_cfg.excluded_items = effective_spec.excluded_items;
                 const AutoCookTaskResult fb = run_auto_cook_task(ctx, fb_cfg, vision_override);
                 out.used_fallback = true;
                 out.rounds_completed += fb.rounds_completed;
@@ -2032,6 +2276,8 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
         step_cfg.crab_guard_enabled =
             effective_spec.crab_guard_enabled &&
             (matched_entry == nullptr || !entry_explicitly_uses_crab(effective_spec, *matched_entry, ctx.resolver));
+        // 禁用物品清单严格无显式菜谱豁免，直接透传给每道菜的运行时槽位检查。
+        step_cfg.excluded_items = effective_spec.excluded_items;
 
         const bool want_batch = base_cfg.auto_max_batch || base_cfg.target_batch > 0;
         const int preferred_batch = (base_cfg.target_batch > 0)
@@ -2039,7 +2285,7 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
                                         : (base_cfg.auto_max_batch ? kCookMaxBatch : 1);
         const std::optional<int> usable_portions =
             (matched_entry != nullptr)
-                ? max_usable_portions_for_entry(effective_spec, *matched_entry, cached_inv)
+                ? max_usable_portions_for_entry(effective_spec, *matched_entry, cached_inv, &mat_meta, bank)
                 : std::nullopt;
 
         if (matched_entry != nullptr && matched_entry->target_is_rounds) {
@@ -2175,15 +2421,23 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
         }
         if (is_quality_cap_stop(step_res.stop_reason)) {
             skipped_recipes.insert(choice->recipe_id);
+            if (step_res.stop_reason == "excluded_item_slot") {
+                consecutive_block_had_excluded = true;
+                detail::emit_warn(ctx, "菜谱「" + choice->recipe_name + "」触发禁用物品保护，已跳过并续做下一道：" +
+                                           step_res.message);
+            }
             if (++consecutive_quality_blocks >= kCookQualityBlockLimit) {
                 out.ok = true;
                 out.stop_reason = step_res.stop_reason;
-                out.message = "连续 3 道菜触发品质上限保护，结束烹饪计划";
+                out.message = consecutive_block_had_excluded
+                                  ? "连续 3 道菜触发禁用物品/品质上限保护，结束烹饪计划"
+                                  : "连续 3 道菜触发品质上限保护，结束烹饪计划";
                 return out;
             }
             continue;
         }
         consecutive_quality_blocks = 0;
+        consecutive_block_had_excluded = false;
 
         if (step_res.stop_reason == "crab_slot") {
             skipped_recipes.insert(choice->recipe_id);
@@ -2292,6 +2546,9 @@ AutoCookingActionResult run_auto_cooking_action(TaskContext& ctx,
     }
     if (!spec.has_crab_guard_enabled && pi_crab_guard.has_value()) {
         spec.crab_guard_enabled = *pi_crab_guard;
+    }
+    if (!spec.has_excluded_items && !base_cfg.excluded_items.empty()) {
+        spec.excluded_items = base_cfg.excluded_items;
     }
 
     const CookingPlanRunResult pr = run_cooking_plan(ctx, spec, base_cfg, vision_override, recognizer_override);

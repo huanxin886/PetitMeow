@@ -79,6 +79,9 @@ struct AutoCookTaskConfig {
     bool miracle_feast_screenshot_mask_uid = true;
     // #1601 螃蟹防误烧护栏：单菜模式下由顶层参数或计划步进透传，开启时结合神经网络拒绝消耗蟹类食材。
     bool crab_guard_enabled = false;
+    // 禁用物品清单（规范 item_id、标准中文名、别名或 ingredient_token）：
+    // 任一右侧槽位命中即单帧停机，优先级高于 max_quality 且无显式菜谱豁免。
+    std::vector<std::string> excluded_items;
 
     // 状态机节拍与超时参数（#968 放慢展示/结算节拍，确保完整获得物品渲染后再关闭；单测可按需缩短）。
     double start_wait_s = 3.0;
@@ -180,12 +183,17 @@ struct MobileIngredientSlot {
     int distinct_hue_buckets = 0;
     bool neural_vetoed = false; // 神经品质头触发更严格拦截（如炫彩或品质上调）
     bool crab_blocked = false;  // 开启螃蟹护栏时由神经识别拦截蟹类食材
+    bool excluded_blocked = false; // 命中用户配置的禁用物品清单（高优先一票否决）
+    int matched_item_id = 0;       // 命中禁用物品时的目录 item_id
+    std::string matched_item_name; // 命中禁用物品时的目录标准中文名
+    float matched_item_cos = -1.0f; // 命中禁用物品时的原型余弦相似度
+    std::string matched_excluded_rule; // 命中的用户禁用规则原文
 };
 
 struct MobileSlotSafetyReport {
     std::vector<MobileIngredientSlot> slots;
     bool allowed = false;
-    std::string blocked_reason; // "", "no_slots", "blue_slot", "purple_slot", "gold_slot", "radiant_slot", "unknown_slot"
+    std::string blocked_reason; // "", "no_slots", "blue_slot", "purple_slot", "gold_slot", "radiant_slot", "unknown_slot", "crab_slot", "excluded_item_slot", "excluded_item_model_unavailable"
     CookMaxQuality max_quality = CookMaxQuality::Blue;
     // 仅用于 no_slots/unknown_slot 结构化诊断留痕（纯几何/像素统计，无隐私信息）。
     double best_probe_rim_ratio = 0.0;
@@ -193,6 +201,12 @@ struct MobileSlotSafetyReport {
     Point best_probe_center{};
     std::array<int, 3> sample_p0_bgr{0, 0, 0};
     int p0_pass_count = 0;
+    // 命中禁用物品时的槽位与识别诊断详情（1-based 槽位序号，未命中时为 -1）。
+    int excluded_slot_index = -1;
+    int excluded_item_id = 0;
+    std::string excluded_item_name;
+    float excluded_item_cos = -1.0f;
+    std::string excluded_rule;
 };
 
 struct HighQualityWarningHit {
@@ -427,7 +441,8 @@ public:
         CookMaxQuality max_quality = CookMaxQuality::Blue,
         const std::optional<CookStartButtonHit>& cook_btn = std::nullopt,
         const BackpackItemRecognizer* recognizer = nullptr,
-        bool crab_guard_enabled = false);
+        bool crab_guard_enabled = false,
+        const std::vector<std::string>& excluded_items = {});
     static bool match_hq_modal_structure(const ImageView& frame_bgr, const CoordMapper& mapper);
 
     // #812/#822 菜谱目录三列等级锁中心与亮卡/灰暗已掌握卡检测（排除等级锁与背景杂色）。
@@ -496,6 +511,13 @@ RecipeSelectionResult select_cooking_recipe(TaskContext& ctx,
                                             std::string_view recipe_name,
                                             int max_scroll_pages = 10,
                                             const BackpackItemRecognizer* recognizer_override = nullptr);
+
+// 去空白、保序去重清洗禁用物品清单（空串剔除，用于判定是否配置了有效禁用规则）。
+[[nodiscard]] std::vector<std::string> sanitize_excluded_items(const std::vector<std::string>& raw);
+
+// 格式化禁用物品槽位拦截报告（包含 1-based 槽位序号、识别物品标准名/ID、相似度 cos 与命中规则）。
+[[nodiscard]] std::string format_excluded_slot_block_message(const MobileSlotSafetyReport& report,
+                                                             int rounds_completed = -1);
 
 // 执行 PetitAutoCooking（支持 auto_cook 主动 5 连做菜与 assist_only 兼容模式）。
 // vision_override 仅供离线单测直接注入自定义模板；生产路径传 nullptr 自动从 ctx.resolver 加载。

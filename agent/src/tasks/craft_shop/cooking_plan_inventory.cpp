@@ -635,6 +635,7 @@ CookPlanOutcome classify_cook_stop_reason(std::string_view stop_reason) {
         stop_reason == "gold_slot" ||
         stop_reason == "radiant_slot" ||
         stop_reason == "crab_slot" ||
+        stop_reason == "excluded_item_slot" ||
         stop_reason == "no_slots" ||
         stop_reason == "unknown_slot" ||
         stop_reason == "ingredient_choice_failed" ||
@@ -642,6 +643,7 @@ CookPlanOutcome classify_cook_stop_reason(std::string_view stop_reason) {
         stop_reason == "not_explored") {
         return CookPlanOutcome::Skipped;
     }
+    // 注：excluded_item_model_unavailable 归为 Failed，立即中止整套计划防止连续白跑后续菜谱。
     return CookPlanOutcome::Failed;
 }
 
@@ -651,7 +653,8 @@ bool is_quality_cap_stop(std::string_view stop_reason) {
            stop_reason == "blue_slot" ||
            stop_reason == "purple_slot" ||
            stop_reason == "gold_slot" ||
-           stop_reason == "radiant_slot";
+           stop_reason == "radiant_slot" ||
+           stop_reason == "excluded_item_slot";
 }
 
 } // namespace petit

@@ -186,6 +186,21 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
     } else if (const auto* v2 = o.find("crabGuardEnabled"); v2 && v2->is_bool()) {
         cfg.crab_guard_enabled = v2->as_bool();
     }
+    const JsonValue* ex_items = o.find("excluded_items");
+    if (ex_items == nullptr) ex_items = o.find("excludedItems");
+    if (ex_items != nullptr && ex_items->is_array()) {
+        std::vector<std::string> raw_excluded;
+        raw_excluded.reserve(ex_items->as_array().size());
+        for (const auto& item : ex_items->as_array()) {
+            if (item.is_string()) {
+                raw_excluded.push_back(item.as_string());
+            } else if (item.is_number()) {
+                const int id = static_cast<int>(item.as_int(0));
+                if (id > 0) raw_excluded.push_back(std::to_string(id));
+            }
+        }
+        cfg.excluded_items = sanitize_excluded_items(raw_excluded);
+    }
     return cfg;
 }
 
@@ -229,6 +244,8 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
     const CookProfile profile = CookProfile::load(ctx.resolver);
     AutoCookTaskConfig cfg = cfg_in;
     profile.apply_defaults_to(cfg);
+    cfg.excluded_items = sanitize_excluded_items(cfg.excluded_items);
+    const bool has_excluded_items = !cfg.excluded_items.empty();
 
     MobileCookingVision owned_vision;
     const MobileCookingVision* vision_ptr = vision_override;
@@ -257,6 +274,16 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
     const BackpackItemRecognizer* bp =
         ctx.coastal_ai ? ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver) : nullptr;
 
+    // Fail-Closed 红线：配置了非空禁用物品但物品识别模型未就绪/已熔断，立即停机避免误耗。
+    if (has_excluded_items &&
+        (bp == nullptr || !bp->ready() || !bp->bank_ready() || !bp->bank().has_catalog() || bp->circuit_open())) {
+        res.ok = false;
+        res.stop_reason = "excluded_item_model_unavailable";
+        res.message = "已配置禁用物品但物品识别模型未就绪/已熔断，为防止误耗已停止烹饪。";
+        detail::emit_err(ctx, res.message);
+        return res;
+    }
+
     const int max_rounds = cfg.effective_max_rounds();
     const bool allow_hq_modal =
         (cfg.max_quality == CookMaxQuality::Purple || cfg.max_quality == CookMaxQuality::Gold);
@@ -269,8 +296,11 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
     const std::string limit_desc =
         (max_rounds > 0) ? ("上限 " + std::to_string(max_rounds) + " 轮") : std::string("不限轮数");
     const std::string batch_desc = cfg.auto_max_batch ? "每轮自动拉满 5 份" : "保持当前份数";
+    const std::string excluded_desc = has_excluded_items
+                                          ? ("；禁用物品 " + std::to_string(cfg.excluded_items.size()) + " 项")
+                                          : std::string();
     detail::emit_info(ctx, "自动烹饪已启动（" + recipe_desc + limit_desc + "；" + batch_desc + "；品质上限：" +
-                               quality_short_label_cn(cfg.max_quality) + "，严禁消耗炫彩/焕彩食材）。");
+                               quality_short_label_cn(cfg.max_quality) + excluded_desc + "，严禁消耗炫彩/焕彩食材）。");
 
     if (!resolved_recipe.empty()) {
         const auto sel = select_cooking_recipe(ctx, resolved_recipe, 10, bp);
@@ -411,7 +441,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
 
         while (!ctx.should_stop()) {
             const auto report = MobileCookingVision::inspect_slots(
-                frame1.view(), *ctx.mapper, cfg.max_quality, btn1, bp, effective_crab_guard);
+                frame1.view(), *ctx.mapper, cfg.max_quality, btn1, bp, effective_crab_guard, cfg.excluded_items);
             for (const auto& sl : report.slots) {
                 const bool seen = std::any_of(expected_rows.begin(), expected_rows.end(), [&](int prev_y) {
                     return std::abs(sl.center.y - prev_y) <= row_tol;
@@ -436,14 +466,29 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                         PETIT_DBG_LOG(ctx, "[COOK] no_slots_abort " + diag);
                         res.message = slot_block_message_cn(reason, cfg.max_quality) +
                                       "（已完成 " + std::to_string(res.rounds_completed) + " 轮；" + diag + "）";
+                        detail::emit_warn(ctx, res.message);
+                    } else if (reason == "excluded_item_slot") {
+                        res.message = format_excluded_slot_block_message(report, res.rounds_completed);
+                        PETIT_DBG_LOG(ctx, "[COOK] excluded_item_slot slot=" +
+                                               std::to_string(report.excluded_slot_index) +
+                                               " id=" + std::to_string(report.excluded_item_id) +
+                                               " cos=" + std::to_string(report.excluded_item_cos) +
+                                               " rule=" + report.excluded_rule);
+                        detail::emit_warn(ctx, res.message);
+                    } else if (reason == "excluded_item_model_unavailable") {
+                        res.ok = false;
+                        res.message = slot_block_message_cn(reason, cfg.max_quality) +
+                                      "（已完成 " + std::to_string(res.rounds_completed) + " 轮）";
+                        detail::emit_err(ctx, res.message);
                     } else if (reason == "crab_slot") {
                         res.message = "检测到螃蟹食材进入右侧槽位（已开启螃蟹防误烧护栏），已立即拒做并安全停机。（已完成 " +
                                       std::to_string(res.rounds_completed) + " 轮）";
+                        detail::emit_warn(ctx, res.message);
                     } else {
                         res.message = slot_block_message_cn(reason, cfg.max_quality) +
                                       "（已完成 " + std::to_string(res.rounds_completed) + " 轮）";
+                        detail::emit_warn(ctx, res.message);
                     }
-                    detail::emit_warn(ctx, res.message);
                     break;
                 }
                 clear_frames = 0;
@@ -761,7 +806,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 if ((now - click_started) >= cfg.retry_after_s) {
                     if (click_retries < 1) {
                         const auto recheck = MobileCookingVision::inspect_slots(
-                            fv, *ctx.mapper, cfg.max_quality, btn, bp, effective_crab_guard);
+                            fv, *ctx.mapper, cfg.max_quality, btn, bp, effective_crab_guard, cfg.excluded_items);
                         if (!recheck.allowed) {
                             res.stop_reason = recheck.blocked_reason;
                             if (recheck.blocked_reason == "no_slots") {
@@ -770,14 +815,29 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                                 PETIT_DBG_LOG(ctx, "[COOK] recheck_no_slots_abort " + diag);
                                 res.message = slot_block_message_cn(recheck.blocked_reason, cfg.max_quality) +
                                               "（已完成 " + std::to_string(res.rounds_completed) + " 轮；" + diag + "）";
+                                detail::emit_warn(ctx, res.message);
+                            } else if (recheck.blocked_reason == "excluded_item_slot") {
+                                res.message = format_excluded_slot_block_message(recheck, res.rounds_completed);
+                                PETIT_DBG_LOG(ctx, "[COOK] recheck_excluded_item_slot slot=" +
+                                                       std::to_string(recheck.excluded_slot_index) +
+                                                       " id=" + std::to_string(recheck.excluded_item_id) +
+                                                       " cos=" + std::to_string(recheck.excluded_item_cos) +
+                                                       " rule=" + recheck.excluded_rule);
+                                detail::emit_warn(ctx, res.message);
+                            } else if (recheck.blocked_reason == "excluded_item_model_unavailable") {
+                                res.ok = false;
+                                res.message = slot_block_message_cn(recheck.blocked_reason, cfg.max_quality) +
+                                              "（已完成 " + std::to_string(res.rounds_completed) + " 轮）";
+                                detail::emit_err(ctx, res.message);
                             } else if (recheck.blocked_reason == "crab_slot") {
                                 res.message = "检测到螃蟹食材进入右侧槽位（已开启螃蟹防误烧护栏），已立即拒做并安全停机。（已完成 " +
                                               std::to_string(res.rounds_completed) + " 轮）";
+                                detail::emit_warn(ctx, res.message);
                             } else {
                                 res.message = slot_block_message_cn(recheck.blocked_reason, cfg.max_quality) +
                                               "（已完成 " + std::to_string(res.rounds_completed) + " 轮）";
+                                detail::emit_warn(ctx, res.message);
                             }
-                            detail::emit_warn(ctx, res.message);
                             aborted = true;
                             break;
                         }

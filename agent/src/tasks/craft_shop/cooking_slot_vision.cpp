@@ -9,11 +9,18 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/cooking_plan_runner.hpp"
 
 namespace petit {
 
 namespace {
+
+// 相似变种（瘦小/普通/奇异/丰硕）导致 margin < 0.08 落入 Uncertain 时的保守防漏报余弦门限：
+// - top1 命中禁用且 top1_cos >= 0.80f 时忽略 margin 立即拦截；
+// - top1 与 top2 均命中禁用且 top1_cos >= 0.78f 时立即拦截。
+constexpr float kExcludedTop1CosThreshold = 0.80f;
+constexpr float kExcludedDualTopCosThreshold = 0.78f;
 
 double dist3_bgr(const std::array<double, 3>& a, const std::array<double, 3>& b) {
     const double d0 = a[0] - b[0];
@@ -40,6 +47,102 @@ bool is_crab_bank_match(const BackpackPrototypeBank& bank, const BackpackBankMat
         const std::string& token_query = resolved.empty() ? m.canonical_name : resolved;
         for (const auto& tok : bank.resolve_ingredient_tokens(token_query)) {
             if (is_crab_material_token(tok)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool match_catalog_entry_against_excluded(const BackpackPrototypeBank& bank,
+                                          const BackpackCatalogEntry& entry,
+                                          const std::vector<std::string>& excluded_items,
+                                          std::string& matched_rule_out) {
+    const std::string id_str = (entry.item_id > 0) ? std::to_string(entry.item_id) : std::string();
+    const std::string resolved_name =
+        entry.canonical_name.empty() ? std::string() : bank.resolve_alias(entry.canonical_name);
+    const std::string& token_query = resolved_name.empty() ? entry.canonical_name : resolved_name;
+    const std::vector<std::string> item_tokens =
+        token_query.empty() ? std::vector<std::string>{} : bank.resolve_ingredient_tokens(token_query);
+
+    for (const auto& raw_rule : excluded_items) {
+        const std::string rule = common::trim_ascii(raw_rule);
+        if (rule.empty()) continue;
+
+        // 1. 精确 item_id 匹配（规范烹饪食材主键，如 "30161" / "41001"）
+        if (!id_str.empty() && rule == id_str) {
+            matched_rule_out = rule;
+            return true;
+        }
+
+        // 2. 标准中文名 / 别名 / 繁简归一等价匹配
+        if (!entry.canonical_name.empty()) {
+            if (rule == entry.canonical_name || bank.names_match(entry.canonical_name, rule)) {
+                matched_rule_out = rule;
+                return true;
+            }
+            const std::string rule_alias = bank.resolve_alias(rule);
+            if (!rule_alias.empty() &&
+                (rule_alias == entry.canonical_name ||
+                 (!resolved_name.empty() && rule_alias == resolved_name))) {
+                matched_rule_out = rule;
+                return true;
+            }
+        }
+
+        // 3. 食材词元（ingredient_tokens，如 any_fish / crab / apple）匹配
+        if (!item_tokens.empty()) {
+            const std::string rule_lower = common::to_lower_ascii(rule);
+            for (const auto& tok : item_tokens) {
+                if (common::to_lower_ascii(common::trim_ascii_view(tok)) == rule_lower) {
+                    matched_rule_out = rule;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool is_excluded_bank_match(const BackpackPrototypeBank& bank,
+                            const BackpackBankMatch& m,
+                            const std::vector<std::string>& excluded_items,
+                            BackpackCatalogEntry& top1_out,
+                            std::string& matched_rule_out) {
+    if (m.top1_index < 0 || excluded_items.empty()) {
+        return false;
+    }
+    BackpackCatalogEntry fallback_top1{};
+    const BackpackCatalogEntry* top1_ptr = bank.entry(m.top1_index);
+    if (top1_ptr == nullptr) {
+        fallback_top1.class_index = m.top1_index;
+        fallback_top1.item_id = m.item_id;
+        fallback_top1.template_id = m.template_id;
+        fallback_top1.canonical_name = m.canonical_name;
+        fallback_top1.bpp_tab = m.bpp_tab;
+        fallback_top1.is_card = m.is_card;
+        top1_ptr = &fallback_top1;
+    }
+
+    std::string top1_rule;
+    if (!match_catalog_entry_against_excluded(bank, *top1_ptr, excluded_items, top1_rule)) {
+        return false;
+    }
+
+    // 常规高置信命中，或低 margin 相似变种保守防漏报（top1_cos >= 0.80 忽略 margin）。
+    if (m.confidence == BackpackMatchConfidence::High || m.top1_cos >= kExcludedTop1CosThreshold) {
+        top1_out = *top1_ptr;
+        matched_rule_out = std::move(top1_rule);
+        return true;
+    }
+
+    // top1 与 top2 均属于禁用集合且 top1_cos >= 0.78f（例如同大类或双相似变种均被禁用）时立即拦停。
+    if (m.top1_cos >= kExcludedDualTopCosThreshold && m.top2_index >= 0) {
+        if (const BackpackCatalogEntry* top2_ptr = bank.entry(m.top2_index); top2_ptr != nullptr) {
+            std::string top2_rule;
+            if (match_catalog_entry_against_excluded(bank, *top2_ptr, excluded_items, top2_rule)) {
+                top1_out = *top1_ptr;
+                matched_rule_out = std::move(top1_rule);
                 return true;
             }
         }
@@ -518,9 +621,23 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(
     CookMaxQuality max_quality,
     const std::optional<CookStartButtonHit>& cook_btn,
     const BackpackItemRecognizer* recognizer,
-    bool crab_guard_enabled) {
+    bool crab_guard_enabled,
+    const std::vector<std::string>& excluded_items) {
     MobileSlotSafetyReport rep{};
     rep.max_quality = max_quality;
+
+    const std::vector<std::string> clean_excluded = sanitize_excluded_items(excluded_items);
+    const bool has_excluded_items = !clean_excluded.empty();
+    const bool use_neural =
+        (recognizer != nullptr) && recognizer->ready() && !recognizer->circuit_open();
+    // Fail-Closed 红线：配置了非空禁用物品清单但模型/原型库/目录未就绪或已熔断时，严禁静默放行。
+    const bool excluded_model_ready =
+        use_neural && recognizer->bank_ready() && recognizer->bank().has_catalog();
+    if (has_excluded_items && !excluded_model_ready) {
+        rep.blocked_reason = "excluded_item_model_unavailable";
+        return rep;
+    }
+
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
         rep.blocked_reason = "no_slots";
         return rep;
@@ -689,10 +806,9 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(
         return a.cy < b.cy;
     });
 
-    const bool use_neural =
-        (recognizer != nullptr) && recognizer->ready() && !recognizer->circuit_open();
     // 720P 标定 64x64（半径 32 < r_rim=38），完整覆盖食材图标与内背景底盘且避开白色外圈。
     const int neural_crop_side = std::max(8, static_cast<int>(std::lround(64.0 * s)));
+    bool excluded_infer_failed = false;
 
     std::vector<std::array<double, 3>> bg_px;
     bg_px.reserve(bg_offs.size());
@@ -719,19 +835,36 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(
                     ins.rarity = fuse_slot_rarity_fail_closed(ins.rarity, *emb, &neural_vetoed);
                     ins.neural_vetoed = neural_vetoed;
 
-                    if (crab_guard_enabled && recognizer->bank_ready()) {
-                        BackpackScanOptions crab_opts{};
-                        crab_opts.tabs = {"Creatures", "Consumables", "Planting"};
-                        crab_opts.exclude_cards = true;
-                        const BackpackBankMatch m = recognizer->bank().match(emb->emb.data(), crab_opts);
-                        if (is_crab_bank_match(recognizer->bank(), m)) {
+                    // 复用同一次 extract_embedding 产出的 128-D 特征执行螃蟹护栏与禁用清单检索（0 额外模型推理）。
+                    if ((crab_guard_enabled || has_excluded_items) && recognizer->bank_ready()) {
+                        BackpackScanOptions scan_opts{};
+                        scan_opts.tabs = {"Creatures", "Consumables", "Planting"};
+                        scan_opts.exclude_cards = true;
+                        const BackpackBankMatch m = recognizer->bank().match(emb->emb.data(), scan_opts);
+                        if (crab_guard_enabled && is_crab_bank_match(recognizer->bank(), m)) {
                             ins.crab_blocked = true;
                         }
+                        if (has_excluded_items) {
+                            BackpackCatalogEntry top1_entry{};
+                            std::string matched_rule;
+                            if (is_excluded_bank_match(
+                                    recognizer->bank(), m, clean_excluded, top1_entry, matched_rule)) {
+                                ins.excluded_blocked = true;
+                                ins.matched_item_id = top1_entry.item_id;
+                                ins.matched_item_name = std::move(top1_entry.canonical_name);
+                                ins.matched_item_cos = m.top1_cos;
+                                ins.matched_excluded_rule = std::move(matched_rule);
+                            }
+                        }
                     }
+                } else if (has_excluded_items) {
+                    excluded_infer_failed = true;
                 }
+            } else if (has_excluded_items) {
+                excluded_infer_failed = true;
             }
         }
-        rep.slots.push_back(ins);
+        rep.slots.push_back(std::move(ins));
     }
 
     if (rep.slots.empty()) {
@@ -741,6 +874,25 @@ MobileSlotSafetyReport MobileCookingVision::inspect_slots(
     for (const auto& sl : rep.slots) {
         if (sl.rarity == MobileCookSlotRarity::Radiant) {
             rep.blocked_reason = "radiant_slot";
+            return rep;
+        }
+    }
+    // 禁用物品一票否决（优先级高于 max_quality，White/Blue/Purple/Gold 任意档位均绝对拦截且无显式菜谱豁免）。
+    if (has_excluded_items) {
+        for (std::size_t i = 0; i < rep.slots.size(); ++i) {
+            const auto& sl = rep.slots[i];
+            if (sl.excluded_blocked) {
+                rep.blocked_reason = "excluded_item_slot";
+                rep.excluded_slot_index = static_cast<int>(i) + 1;
+                rep.excluded_item_id = sl.matched_item_id;
+                rep.excluded_item_name = sl.matched_item_name;
+                rep.excluded_item_cos = sl.matched_item_cos;
+                rep.excluded_rule = sl.matched_excluded_rule;
+                return rep;
+            }
+        }
+        if (excluded_infer_failed || recognizer->circuit_open()) {
+            rep.blocked_reason = "excluded_item_model_unavailable";
             return rep;
         }
     }

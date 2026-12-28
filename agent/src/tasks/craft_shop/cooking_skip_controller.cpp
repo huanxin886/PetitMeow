@@ -636,6 +636,16 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
     bool saw_reward_in_dish = false;
     const BackpackItemRecognizer* bp =
         ctx.coastal_ai ? ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver) : nullptr;
+    const std::vector<std::string> clean_excluded = sanitize_excluded_items(cfg.excluded_items);
+    const bool has_excluded_items = !clean_excluded.empty();
+    if (has_excluded_items &&
+        (bp == nullptr || !bp->ready() || !bp->bank_ready() || !bp->bank().has_catalog() || bp->circuit_open())) {
+        res.ok = false;
+        res.stop_reason = "excluded_item_model_unavailable";
+        res.message = "已配置禁用物品但物品识别模型未就绪/已熔断，为防止误耗已停止烹饪。";
+        detail::emit_err(ctx, res.message);
+        return res;
+    }
     NetworkReconnectGuard net_guard{};
     MiracleFeastRoundTracker miracle_tracker{
         cfg.auto_miracle_feast_screenshot,
@@ -685,7 +695,25 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
                 break;
             }
             const auto slot_rep = MobileCookingVision::inspect_slots(
-                fv, *ctx.mapper, cfg.max_quality, std::nullopt, bp, cfg.crab_guard_enabled);
+                fv, *ctx.mapper, cfg.max_quality, std::nullopt, bp, cfg.crab_guard_enabled, clean_excluded);
+            if (slot_rep.blocked_reason == "excluded_item_model_unavailable") {
+                res.ok = false;
+                res.stop_reason = slot_rep.blocked_reason;
+                res.message = slot_block_message_cn(slot_rep.blocked_reason, cfg.max_quality);
+                detail::emit_err(ctx, res.message);
+                break;
+            }
+            if (slot_rep.blocked_reason == "excluded_item_slot") {
+                res.stop_reason = slot_rep.blocked_reason;
+                res.message = format_excluded_slot_block_message(slot_rep);
+                PETIT_DBG_LOG(ctx, "[COOK_ASSIST] excluded_item_slot slot=" +
+                                       std::to_string(slot_rep.excluded_slot_index) +
+                                       " id=" + std::to_string(slot_rep.excluded_item_id) +
+                                       " cos=" + std::to_string(slot_rep.excluded_item_cos) +
+                                       " rule=" + slot_rep.excluded_rule);
+                detail::emit_warn(ctx, res.message);
+                break;
+            }
             if (slot_rep.blocked_reason == "radiant_slot" ||
                 slot_rep.blocked_reason == "gold_slot" ||
                 slot_rep.blocked_reason == "purple_slot" ||

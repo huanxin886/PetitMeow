@@ -289,6 +289,9 @@ struct CookingPlanSpec {
     bool has_fallback_to_selected = false;
     bool has_explore_unmastered = false;
     bool has_crab_guard_enabled = false;
+    // 禁用物品清单（与账号级 cooking_backpack.json 同步透传；has_excluded_items 区分显式声明/清空与省略）。
+    std::vector<std::string> excluded_items;
+    bool has_excluded_items = false;
 };
 
 // ---- #1264 / #1233 自由烹饪混合菜与批量食谱自动探索 ----

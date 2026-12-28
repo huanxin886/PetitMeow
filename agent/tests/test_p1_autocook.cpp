@@ -3474,6 +3474,449 @@ PETIT_TEST(ShiftLeft_PreflightAssistAndChainedUnknownModalSafety) {
     }
 }
 
+// ---- 禁用物品：匹配规则（ID/中文名/别名/token）、高于 max_quality、低 margin 防漏报与 0 额外推理 ----
+PETIT_TEST(ExcludedItems_MatchRulesLowMarginVetoAndZeroExtraInference) {
+    const auto assets = load_assets(false);
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1. AutoCookTaskConfig::from_json 解析 excluded_items / excludedItems（去重保序、去空白、兼容数字 ID）
+    {
+        const auto cfg_snake = petit::AutoCookTaskConfig::from_json(
+            R"({"excluded_items": [" 30161 ", "", "41001", "30161", 43065]})");
+        EXPECT_EQ(cfg_snake.excluded_items.size(), std::size_t{3});
+        EXPECT_EQ(cfg_snake.excluded_items[0], std::string("30161"));
+        EXPECT_EQ(cfg_snake.excluded_items[1], std::string("41001"));
+        EXPECT_EQ(cfg_snake.excluded_items[2], std::string("43065"));
+
+        const auto cfg_camel = petit::AutoCookTaskConfig::from_json(
+            R"({"excludedItems": ["苹果", " 苹果 ", "any_fish"]})");
+        EXPECT_EQ(cfg_camel.excluded_items.size(), std::size_t{2});
+        EXPECT_EQ(cfg_camel.excluded_items[0], std::string("苹果"));
+        EXPECT_EQ(cfg_camel.excluded_items[1], std::string("any_fish"));
+    }
+
+    // 2. 构造含 4 个条目的原型库（后两条为夹角极近的相似变种：普通小麦 vs 丰硕小麦，cos=0.96）
+    std::array<float, 128> p_apple = make_basis_128(0);
+    std::array<float, 128> p_crab = make_basis_128(1);
+    std::array<float, 128> p_wheat_norm = make_basis_128(2);
+    std::array<float, 128> p_wheat_lush{};
+    p_wheat_lush[2] = 0.96f;
+    p_wheat_lush[3] = std::sqrt(1.0f - 0.96f * 0.96f); // 0.28f，严格单位向量
+
+    petit::BackpackPrototypeBank bank;
+    EXPECT_TRUE(bank.load_bank_bytes(build_p2_test_bpbk({p_apple, p_crab, p_wheat_norm, p_wheat_lush})).ok());
+    const std::string cat_json = R"({
+        "version": 1,
+        "items": [
+            {"id": 30161, "n": "苹果", "t": "Consumables", "c": 0},
+            {"id": 43065, "n": "梭子蟹", "t": "Creatures", "c": 0},
+            {"id": 30215, "n": "普通小麦", "t": "Planting", "c": 0},
+            {"id": 30216, "n": "丰硕小麦", "t": "Planting", "c": 0}
+        ],
+        "aliases": {"红苹果": "苹果"},
+        "ingredient_tokens": {
+            "apple": ["苹果"],
+            "crab": ["梭子蟹"],
+            "any_grain": ["普通小麦", "丰硕小麦"]
+        }
+    })";
+    EXPECT_TRUE(bank.load_catalog_json(cat_json).ok());
+
+    std::array<float, 128> current_emb = p_apple;
+    int infer_calls = 0;
+    petit::BackpackItemRecognizer rec;
+    rec.set_bank(std::move(bank));
+    rec.set_infer_hook_for_test([&](const float*,
+                                    std::vector<float>& emb,
+                                    std::vector<float>& quality,
+                                    std::vector<float>& state,
+                                    std::string&) {
+        ++infer_calls;
+        emb.assign(current_emb.begin(), current_emb.end());
+        quality = probs_to_logits_5({0.95f, 0.02f, 0.01f, 0.01f, 0.01f});
+        state = {-5.0f, -5.0f, -5.0f, -5.0f};
+        return true;
+    });
+
+    const auto f_normal = make_main_cook_frame(
+        assets, petit::CookingDetector::kSlotSwatchNormalBgr, petit::CookingDetector::kSlotSwatchNormalBgr, false);
+    const auto f_gold = make_main_cook_frame(
+        assets, petit::CookingDetector::kSlotSwatchGoldBgr, petit::CookingDetector::kSlotSwatchNormalBgr, false);
+
+    // 3. 命中 item_id / 中文名 / 别名 / ingredient_token，并核对报告内容与 0 额外推理
+    current_emb = p_apple;
+    for (const std::string& rule : {std::string("30161"), std::string("苹果"), std::string("红苹果"), std::string("apple")}) {
+        infer_calls = 0;
+        const auto rep = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, &rec, true, {rule});
+        EXPECT_FALSE(rep.allowed);
+        EXPECT_EQ(rep.blocked_reason, std::string("excluded_item_slot"));
+        EXPECT_EQ(rep.excluded_slot_index, 1);
+        EXPECT_EQ(rep.excluded_item_id, 30161);
+        EXPECT_EQ(rep.excluded_item_name, std::string("苹果"));
+        EXPECT_TRUE(rep.excluded_item_cos >= 0.99f);
+        EXPECT_EQ(rep.excluded_rule, rule);
+        // 2 槽位帧同时开螃蟹护栏与禁用清单，前向推理严格等于 2 次（0 额外神经网络开销）
+        EXPECT_EQ(infer_calls, static_cast<int>(rep.slots.size()));
+
+        const std::string msg = petit::format_excluded_slot_block_message(rep, 0);
+        EXPECT_TRUE(msg.find("第 1 槽位") != std::string::npos);
+        EXPECT_TRUE(msg.find("苹果") != std::string::npos);
+        EXPECT_TRUE(msg.find("30161") != std::string::npos);
+        EXPECT_TRUE(msg.find("cos=") != std::string::npos);
+        EXPECT_TRUE(msg.find(rule) != std::string::npos);
+    }
+
+    // 4. 高于 max_quality 一票否决：Gold 槽位在 max_quality=Gold 时仍绝对拦截为 excluded_item_slot
+    current_emb = p_apple;
+    {
+        const auto rep = petit::MobileCookingVision::inspect_slots(
+            f_gold.view(), mapper, petit::CookMaxQuality::Gold, std::nullopt, &rec, false, {"30161"});
+        EXPECT_FALSE(rep.allowed);
+        EXPECT_EQ(rep.blocked_reason, std::string("excluded_item_slot"));
+        EXPECT_EQ(rep.excluded_item_id, 30161);
+    }
+
+    // 5. 低 margin 相似变种保守防漏报：
+    // 5a) top1_cos ≈ 0.805, top2_cos ≈ 0.785 (margin ≈ 0.02 < 0.08 落入 Uncertain) -> 单禁用 30215 仍拦截
+    {
+        std::array<float, 128> q{};
+        const float a = 0.805f;
+        const float b = (0.785f - 0.96f * a) / 0.28f;
+        const float c = std::sqrt(std::max(0.0f, 1.0f - a * a - b * b));
+        q[2] = a;
+        q[3] = b;
+        q[4] = c;
+        current_emb = q;
+
+        // 先证实常规 bank().match 确实因 margin < 0.08 落入 Uncertain
+        petit::BackpackScanOptions opts{};
+        opts.tabs = {"Creatures", "Consumables", "Planting"};
+        opts.exclude_cards = true;
+        const auto raw_match = rec.bank().match(q.data(), opts);
+        EXPECT_TRUE(raw_match.confidence == petit::BackpackMatchConfidence::Uncertain);
+        EXPECT_TRUE(raw_match.top1_cos >= 0.80f);
+        EXPECT_TRUE(raw_match.margin < 0.08f);
+
+        const auto rep = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Gold, std::nullopt, &rec, false, {"30215"});
+        EXPECT_FALSE(rep.allowed);
+        EXPECT_EQ(rep.blocked_reason, std::string("excluded_item_slot"));
+        EXPECT_EQ(rep.excluded_item_id, 30215);
+    }
+
+    // 5b) top1_cos = 0.79 (0.78 <= cos < 0.80), top2_cos ≈ 0.77：
+    //     仅禁用 30215 时放行；同时禁用 30215 & 30216（或 any_grain）时触发双禁用 0.78 保守拦停
+    {
+        std::array<float, 128> q{};
+        const float a = 0.79f;
+        const float b = 0.04f;
+        const float c = std::sqrt(std::max(0.0f, 1.0f - a * a - b * b));
+        q[2] = a;
+        q[3] = b;
+        q[4] = c;
+        current_emb = q;
+
+        const auto single_rule = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Gold, std::nullopt, &rec, false, {"30215"});
+        EXPECT_TRUE(single_rule.allowed);
+
+        const auto dual_rule = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Gold, std::nullopt, &rec, false, {"any_grain"});
+        EXPECT_FALSE(dual_rule.allowed);
+        EXPECT_EQ(dual_rule.blocked_reason, std::string("excluded_item_slot"));
+        EXPECT_EQ(dual_rule.excluded_item_id, 30215);
+        EXPECT_EQ(dual_rule.excluded_rule, std::string("any_grain"));
+    }
+
+    // 5c) top1_cos = 0.74 < 0.78 -> 即使双禁用也不误报
+    {
+        std::array<float, 128> q{};
+        q[2] = 0.74f;
+        q[4] = std::sqrt(1.0f - 0.74f * 0.74f);
+        current_emb = q;
+
+        const auto low_sim = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Gold, std::nullopt, &rec, false, {"any_grain"});
+        EXPECT_TRUE(low_sim.allowed);
+    }
+}
+
+// ---- 禁用物品 Fail-Closed 红线（nullptr / 未加载 bank / 熔断）、空清单零回归、无菜谱豁免与辅助模式 ----
+PETIT_TEST(ExcludedItems_FailClosedModelUnavailableNoRecipeExemptionAndAssistMode) {
+    const auto assets = load_assets(false);
+    const auto resolver = make_repo_resolver(false);
+    petit::CoordMapper mapper(1280, 720);
+
+    const auto f_normal = make_main_cook_frame(
+        assets, petit::CookingDetector::kSlotSwatchNormalBgr, petit::CookingDetector::kSlotSwatchNormalBgr, false);
+
+    // 1. 空 excluded_items（含纯空白）且 recognizer=nullptr -> 完全不触发模型不可用拦截（零回归）
+    {
+        const auto rep_empty = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, nullptr, false, {});
+        EXPECT_TRUE(rep_empty.allowed);
+
+        const auto rep_blank = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, nullptr, false, {"   ", ""});
+        EXPECT_TRUE(rep_blank.allowed);
+    }
+
+    // 2. 非空 excluded_items 下四类模型不可用均 Fail-Closed 返回 excluded_item_model_unavailable
+    {
+        // 2a) recognizer == nullptr
+        const auto rep_null = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, nullptr, false, {"30161"});
+        EXPECT_FALSE(rep_null.allowed);
+        EXPECT_EQ(rep_null.blocked_reason, std::string("excluded_item_model_unavailable"));
+
+        // 2b) 未加载 bank (!bank_ready)
+        petit::BackpackItemRecognizer rec_no_bank;
+        rec_no_bank.set_infer_hook_for_test(
+            [](const float*, std::vector<float>& e, std::vector<float>& q, std::vector<float>& st, std::string&) {
+                e.assign(128, 0.0f);
+                e[0] = 1.0f;
+                q = probs_to_logits_5({0.95f, 0.02f, 0.01f, 0.01f, 0.01f});
+                st = {-5.0f, -5.0f, -5.0f, -5.0f};
+                return true;
+            });
+        const auto rep_no_bank = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, &rec_no_bank, false, {"30161"});
+        EXPECT_FALSE(rep_no_bank.allowed);
+        EXPECT_EQ(rep_no_bank.blocked_reason, std::string("excluded_item_model_unavailable"));
+
+        // 2c) 已熔断 (circuit_open)
+        petit::BackpackItemRecognizer rec_tripped;
+        petit::BackpackPrototypeBank bank;
+        EXPECT_TRUE(bank.load_bank_bytes(build_p2_test_bpbk({make_basis_128(0)})).ok());
+        EXPECT_TRUE(bank.load_catalog_json(R"({
+            "version": 1,
+            "items": [{"id": 30161, "n": "苹果", "t": "Consumables", "c": 0}]
+        })").ok());
+        rec_tripped.set_bank(std::move(bank));
+        rec_tripped.set_infer_hook_for_test(
+            [](const float*, std::vector<float>&, std::vector<float>&, std::vector<float>&, std::string& err) {
+                err = "injected_infer_failure";
+                return false;
+            });
+        for (int i = 0; i < petit::BackpackItemRecognizer::kCircuitBreakerThreshold; ++i) {
+            (void)rec_tripped.extract_embedding(f_normal.view(), petit::Rect{0, 0, 64, 64});
+        }
+        EXPECT_TRUE(rec_tripped.circuit_open());
+        const auto rep_tripped = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Blue, std::nullopt, &rec_tripped, false, {"30161"});
+        EXPECT_FALSE(rep_tripped.allowed);
+        EXPECT_EQ(rep_tripped.blocked_reason, std::string("excluded_item_model_unavailable"));
+    }
+
+    // 3. 端到端 run_auto_cook_task：显式含蟹菜谱「炒蟹贝」+ Gold + crab_guard=true 时，禁用 43065 绝不豁免且 0 次点击
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int start_clicks = 0;
+        touch_backend.on_click = [&](int x, int y) {
+            if (near_pt({x, y}, 1142, 653, 80)) ++start_clicks;
+        };
+        LambdaFrameSource frames([&]() { return f_normal.clone(); });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) {
+            if (roi.y < 220) {
+                return std::vector<petit::OcrHit>{{"炒蟹贝", roi, 0.98}};
+            }
+            return std::vector<petit::OcrHit>{};
+        });
+
+        petit::CoastalAiBundle bundle{};
+        petit::BackpackPrototypeBank bank;
+        EXPECT_TRUE(bank.load_bank_bytes(build_p2_test_bpbk({make_basis_128(0)})).ok());
+        EXPECT_TRUE(bank.load_catalog_json(R"({
+            "version": 1,
+            "items": [{"id": 43065, "n": "梭子蟹", "t": "Creatures", "c": 0}],
+            "ingredient_tokens": {"crab": ["梭子蟹"]}
+        })").ok());
+        bundle.backpack_item_ai.set_bank(std::move(bank));
+        bundle.backpack_item_ai.set_infer_hook_for_test(
+            [](const float*, std::vector<float>& emb, std::vector<float>& q,
+               std::vector<float>& st, std::string&) {
+                emb.assign(128, 0.0f);
+                emb[0] = 1.0f;
+                q = probs_to_logits_5({0.96f, 0.01f, 0.01f, 0.01f, 0.01f});
+                st = {-5.0f, -5.0f, -5.0f, -5.0f};
+                return true;
+            });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        ctx.resolver = &resolver;
+        ctx.coastal_ai = &bundle;
+
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Gold;
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        cfg.crab_guard_enabled = true;
+        cfg.recipe = "炒蟹贝";
+        cfg.excluded_items = {"43065"};
+
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_EQ(start_clicks, 0);
+        EXPECT_EQ(res.stop_reason, std::string("excluded_item_slot"));
+        EXPECT_TRUE(res.message.find("梭子蟹") != std::string::npos);
+        EXPECT_TRUE(res.message.find("43065") != std::string::npos);
+        EXPECT_TRUE(res.message.find("cos=") != std::string::npos);
+
+        // 4. 辅助模式 (AssistOnly) 同样在识别到禁用物品时单帧立即停机并报告详情
+        cfg.mode = petit::CookMode::AssistOnly;
+        cfg.recipe.clear();
+        const auto assist_res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(assist_res.ok);
+        EXPECT_EQ(assist_res.stop_reason, std::string("excluded_item_slot"));
+        EXPECT_TRUE(assist_res.message.find("梭子蟹") != std::string::npos);
+        EXPECT_TRUE(assist_res.message.find("43065") != std::string::npos);
+
+        // 5. 辅助模式在模型不可用时 Fail-Closed 停机
+        ctx.coastal_ai = nullptr;
+        const auto assist_unavail = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_FALSE(assist_unavail.ok);
+        EXPECT_EQ(assist_unavail.stop_reason, std::string("excluded_item_model_unavailable"));
+
+        // 6. 主动模式在模型不可用时 Fail-Closed 停机且 0 次点击
+        cfg.mode = petit::CookMode::AutoCook;
+        const auto auto_unavail = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_FALSE(auto_unavail.ok);
+        EXPECT_EQ(auto_unavail.stop_reason, std::string("excluded_item_model_unavailable"));
+        EXPECT_EQ(start_clicks, 0);
+    }
+}
+
+// ---- P2-3: 单槽推理返回 nullopt Fail-Closed + Layer 2 开火无响应复核命中禁用/模型不可用 ----
+PETIT_TEST(ExcludedItems_Layer2RecheckAndSingleSlotInferFailureFailClosed) {
+    const auto assets = load_assets(false);
+    petit::CoordMapper mapper(1280, 720);
+    const auto f_normal = make_main_cook_frame(
+        assets, petit::CookingDetector::kSlotSwatchNormalBgr, petit::CookingDetector::kSlotSwatchNormalBgr, false);
+
+    // 1. 单槽 extract_embedding 返回 std::nullopt（仅失败 1 次，尚未触发 3 连败熔断）仍必须 Fail-Closed
+    {
+        petit::BackpackPrototypeBank bank;
+        EXPECT_TRUE(bank.load_bank_bytes(build_p2_test_bpbk({make_basis_128(0)})).ok());
+        EXPECT_TRUE(bank.load_catalog_json(R"({
+            "version": 1,
+            "items": [{"id": 30161, "n": "苹果", "t": "Consumables", "c": 0}]
+        })").ok());
+        int call_idx = 0;
+        petit::BackpackItemRecognizer rec;
+        rec.set_bank(std::move(bank));
+        rec.set_infer_hook_for_test(
+            [&](const float*, std::vector<float>& emb, std::vector<float>& q,
+                std::vector<float>& st, std::string& err) {
+                ++call_idx;
+                if (call_idx == 2) {
+                    // 仅第 2 个槽位返回失败（总失败次数=1 < 熔断阈值 3），第 1 个槽位返回非禁用物品
+                    err = "single_slot_transient_failure";
+                    return false;
+                }
+                emb.assign(128, 0.0f);
+                emb[0] = 1.0f;
+                q = probs_to_logits_5({0.96f, 0.01f, 0.01f, 0.01f, 0.01f});
+                st = {-5.0f, -5.0f, -5.0f, -5.0f};
+                return true;
+            });
+
+        // 禁用清单配置为 43065（第 1 槽苹果未命中），但第 2 槽单次推理失败 -> 严禁静默放行
+        const auto rep = petit::MobileCookingVision::inspect_slots(
+            f_normal.view(), mapper, petit::CookMaxQuality::Gold, std::nullopt, &rec, false, {"43065"});
+        EXPECT_FALSE(rec.circuit_open());
+        EXPECT_FALSE(rep.allowed);
+        EXPECT_EQ(rep.blocked_reason, std::string("excluded_item_model_unavailable"));
+    }
+
+    // 2. Layer 2 开火无响应复核：Layer 1 2 帧均为安全食材 -> 点击开始烹饪后停留在主界面超过 retry_after_s ->
+    //    复核时分别模拟命中禁用物品 (excluded_item_slot) 与推理异常 (excluded_item_model_unavailable)
+    auto run_layer2_recheck = [&](bool fail_infer_in_layer2) {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int start_clicks = 0;
+        touch_backend.on_click = [&](int x, int y) {
+            if (near_pt({x, y}, 1142, 653, 80)) {
+                ++start_clicks;
+            }
+        };
+        LambdaFrameSource frames([&]() { return f_normal.clone(); });
+
+        petit::CoastalAiBundle bundle{};
+        petit::BackpackPrototypeBank bank;
+        EXPECT_TRUE(bank.load_bank_bytes(build_p2_test_bpbk({make_basis_128(0), make_basis_128(1)})).ok());
+        EXPECT_TRUE(bank.load_catalog_json(R"({
+            "version": 1,
+            "items": [
+                {"id": 30161, "n": "苹果", "t": "Consumables", "c": 0},
+                {"id": 43065, "n": "梭子蟹", "t": "Creatures", "c": 0}
+            ],
+            "ingredient_tokens": {"apple": ["苹果"], "crab": ["梭子蟹"]}
+        })").ok());
+        bundle.backpack_item_ai.set_bank(std::move(bank));
+        bundle.backpack_item_ai.set_infer_hook_for_test(
+            [&](const float*, std::vector<float>& emb, std::vector<float>& q,
+                std::vector<float>& st, std::string& err) {
+                if (start_clicks >= 1) {
+                    if (fail_infer_in_layer2) {
+                        err = "layer2_recheck_infer_failed";
+                        return false;
+                    }
+                    emb.assign(128, 0.0f);
+                    emb[1] = 1.0f; // Layer 2 复核时槽位切换为禁用梭子蟹
+                } else {
+                    emb.assign(128, 0.0f);
+                    emb[0] = 1.0f; // Layer 1 两帧为安全苹果
+                }
+                q = probs_to_logits_5({0.96f, 0.01f, 0.01f, 0.01f, 0.01f});
+                st = {-5.0f, -5.0f, -5.0f, -5.0f};
+                return true;
+            });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.coastal_ai = &bundle;
+
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Gold;
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        cfg.retry_after_s = 0.05;
+        cfg.post_click_timeout_s = 5.0;
+        cfg.round_clear_timeout_s = 10.0;
+        cfg.excluded_items = {"43065"};
+
+        auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_EQ(start_clicks, 1); // 复核拦停后绝不执行第 2 次点击
+        return res;
+    };
+
+    const auto l2_excluded = run_layer2_recheck(/*fail_infer_in_layer2=*/false);
+    EXPECT_TRUE(l2_excluded.ok);
+    EXPECT_EQ(l2_excluded.rounds_completed, 0);
+    EXPECT_EQ(l2_excluded.stop_reason, std::string("excluded_item_slot"));
+    EXPECT_TRUE(l2_excluded.message.find("梭子蟹") != std::string::npos);
+    EXPECT_TRUE(l2_excluded.message.find("43065") != std::string::npos);
+    EXPECT_TRUE(l2_excluded.message.find("cos=") != std::string::npos);
+
+    const auto l2_unavail = run_layer2_recheck(/*fail_infer_in_layer2=*/true);
+    EXPECT_FALSE(l2_unavail.ok);
+    EXPECT_EQ(l2_unavail.rounds_completed, 0);
+    EXPECT_EQ(l2_unavail.stop_reason, std::string("excluded_item_model_unavailable"));
+}
+
 } // namespace
 
 int main() {

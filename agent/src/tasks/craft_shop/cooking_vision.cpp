@@ -4,10 +4,13 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/connected_components.hpp"
 #include "petit/png_loader.hpp"
 #include "craft_shop_internal.hpp"
@@ -166,6 +169,12 @@ std::string slot_block_message_cn(std::string_view reason, CookMaxQuality max_qu
     if (reason == "gold_slot") {
         return "检测到金色（顶级）食材进入右侧槽位，超出所选品质上限（" + scope + "），已安全停机。";
     }
+    if (reason == "excluded_item_model_unavailable") {
+        return "已配置禁用物品但物品识别模型未就绪/已熔断，为防止误耗已停止烹饪。";
+    }
+    if (reason == "excluded_item_slot") {
+        return "检测到禁用物品进入右侧槽位，已立即拒做并安全停机。";
+    }
     if (reason == "no_slots") {
         return "未检测到右侧食材槽位，已安全停机。";
     }
@@ -211,6 +220,49 @@ bool detect_cook_backpack_full(TaskContext& ctx, const ImageView& frame) {
 bool CookStartButtonHit::dimmed() const {
     return kind == CookButtonKind::Start && !enabled &&
            (yellow_ratio + dimmed_yellow_ratio) >= MobileCookingVision::kStartBtnYellowMinRatio;
+}
+
+std::vector<std::string> sanitize_excluded_items(const std::vector<std::string>& raw) {
+    std::vector<std::string> out;
+    out.reserve(raw.size());
+    std::unordered_set<std::string> seen;
+    seen.reserve(raw.size());
+    for (const auto& entry : raw) {
+        const std::string cleaned = common::trim_ascii(entry);
+        if (cleaned.empty()) continue;
+        if (seen.insert(cleaned).second) {
+            out.push_back(cleaned);
+        }
+    }
+    return out;
+}
+
+std::string format_excluded_slot_block_message(const MobileSlotSafetyReport& report,
+                                               int rounds_completed) {
+    const int slot_no = (report.excluded_slot_index > 0) ? report.excluded_slot_index : 1;
+    const std::string item_name =
+        report.excluded_item_name.empty() ? std::string("未知物品") : report.excluded_item_name;
+    char cos_buf[32];
+    const float cos_val = std::isfinite(report.excluded_item_cos) ? report.excluded_item_cos : 0.0f;
+    std::snprintf(cos_buf, sizeof(cos_buf), "%.2f", static_cast<double>(cos_val));
+
+    std::string detail = item_name;
+    if (report.excluded_item_id > 0) {
+        detail += "（ID=" + std::to_string(report.excluded_item_id) + "，cos=" + std::string(cos_buf);
+    } else {
+        detail += "（cos=" + std::string(cos_buf);
+    }
+    if (!report.excluded_rule.empty()) {
+        detail += "，命中禁用规则：" + report.excluded_rule;
+    }
+    detail += "）";
+
+    std::string msg = "检测到禁用物品进入右侧第 " + std::to_string(slot_no) + " 槽位：" +
+                      detail + "，已立即拒做并安全停机。";
+    if (rounds_completed >= 0) {
+        msg += "（已完成 " + std::to_string(rounds_completed) + " 轮）";
+    }
+    return msg;
 }
 
 // ---- CookProfile & MobileCookingVision 模板视觉与弹窗/结算检测实现 ----
