@@ -272,16 +272,20 @@ struct LiveCenterProbeCacheFiles {
     std::string_view preferred_uid = {},
     std::optional<int> preferred_map_id = std::nullopt);
 
-// 基于实时 OpenArea.bin 在蓝图包围盒内为半完工 3D 工程自动挑选干净 5x5 平地落脚标定点：
-// 若几何中心本身已被前序施工挖成凹坑/护城河，自动微调至包围盒内距中心最近的 5x5 满格平地，
-// 保证 H 标定与单顶点中心探针均落在平整 2 层地面上且零撞崖。
+// 基于实时 OpenArea.bin 与 NVDB 高程，在蓝图中心及周边自动挑选干净 5x5 基线层平地落脚标定点：
+// 1) 若提供 nvdb_heights 与 required_build_level，严格过滤掉非基线层平地（如已下挖的 1 层池底），防止标定物压毁前序成品；
+// 2) 若提供 avoid_cells（本轮待施工格），优先挑选距中心最近且与待施工格留出缓冲间距的干净 5x5 平地，
+//    保证物理标定物在全部施工完成后再清除时，既不阻碍施工也不在成品上留洞。
 [[nodiscard]] WorldCell choose_clean_staging_cell_from_open_area(
     WorldCell preferred_center,
     int min_gx,
     int max_gx,
     int min_gz,
     int max_gz,
-    const std::vector<WorldCell>& open_area) noexcept;
+    const std::vector<WorldCell>& open_area,
+    const std::vector<std::pair<WorldCell, float>>& nvdb_heights = {},
+    int required_build_level = 0,
+    const std::vector<WorldCell>& avoid_cells = {}) noexcept;
 
 // 将 15 种有向白线印花 ID 映射为「绿茵场」子槽位 (0..4) 与顺时针旋转次数 (0..3)。
 struct WhiteLineStampSlotMapping {

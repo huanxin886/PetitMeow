@@ -975,8 +975,27 @@ public:
             const auto live_cache_check = read_live_open_area_snapshot(probe_key_check);
             if (live_cache_check.has_value() && !live_cache_check->cells.empty()) {
                 use_camera_fly_mode = true;
+                std::vector<WorldCell> build_avoid_cells;
+                for (const auto& pass : elev_plan.passes) {
+                    for (const auto& st : pass.stamps) {
+                        for (const auto& wc : st.covered_cells) build_avoid_cells.push_back(wc);
+                    }
+                }
+                for (const auto& w_run : water_plan.runs) {
+                    for (const auto& st : w_run.stamps) {
+                        for (const auto& wc : st.covered_cells) build_avoid_cells.push_back(wc);
+                    }
+                }
+                for (const auto& run_item : plan.runs) {
+                    for (const auto& st : run_item.stamps) {
+                        for (const auto& wc : st.covered_cells) build_avoid_cells.push_back(wc);
+                    }
+                }
+                const int staging_req_level = has_terrain_shaping ? site_baseline_level_ : uniform_flat_level;
                 staging_target = choose_clean_staging_cell_from_open_area(
-                    blueprint_center, min_gx, max_gx, min_gz, max_gz, live_cache_check->cells);
+                    blueprint_center, min_gx, max_gx, min_gz, max_gz,
+                    live_cache_check->cells, live_cache_check->nvdb_heights,
+                    staging_req_level, build_avoid_cells);
                 // 若当前不在星球建设内（或无有效同地视口缓存），先只读看一次 M 图拿到角色世界坐标（不走一步！）
                 const fs::path anchor_cache_path = resolve_overrides() / "blueprints" / "live_viewport_anchor.json";
                 bool can_reuse_in_build = false;
@@ -4779,10 +4798,36 @@ WorldCell choose_clean_staging_cell_from_open_area(
     int max_gx,
     int min_gz,
     int max_gz,
-    const std::vector<WorldCell>& open_area) noexcept {
+    const std::vector<WorldCell>& open_area,
+    const std::vector<std::pair<WorldCell, float>>& nvdb_heights,
+    int required_build_level,
+    const std::vector<WorldCell>& avoid_cells) noexcept {
     if (open_area.empty()) return preferred_center;
     std::set<std::pair<int, int>> oa_set;
     for (const auto& c : open_area) oa_set.insert({c.gx, c.gz});
+
+    // 若提供 NVDB 实时高程与目标基线层，过滤掉非基线层的 OpenArea（例如已下挖的 1 层池底），
+    // 防止在 2 层胶囊下把临时物理标定物放到 1 层路面成品上！
+    if (required_build_level > 0 && !nvdb_heights.empty()) {
+        std::map<std::pair<int, int>, float> hmap;
+        for (const auto& [wc, h] : nvdb_heights) {
+            hmap[{wc.gx, wc.gz}] = h;
+        }
+        const float target_y = static_cast<float>(required_build_level - 1) * 0.6f;
+        std::set<std::pair<int, int>> level_filtered;
+        for (const auto& key : oa_set) {
+            const auto it = hmap.find(key);
+            if (it == hmap.end() || std::abs(it->second - target_y) <= 0.25f) {
+                level_filtered.insert(key);
+            }
+        }
+        if (!level_filtered.empty()) {
+            oa_set = std::move(level_filtered);
+        }
+    }
+
+    std::set<std::pair<int, int>> avoid_set;
+    for (const auto& c : avoid_cells) avoid_set.insert({c.gx, c.gz});
 
     auto count_5x5 = [&](int cx, int cz) -> int {
         int cnt = 0;
@@ -4793,8 +4838,53 @@ WorldCell choose_clean_staging_cell_from_open_area(
         }
         return cnt;
     };
-    if (count_5x5(preferred_center.gx, preferred_center.gz) >= 23) {
+    auto clear_of_avoid = [&](int cx, int cz, int pad) -> bool {
+        if (avoid_set.empty()) return true;
+        for (int dz = -pad; dz <= pad; ++dz) {
+            for (int dx = -pad; dx <= pad; ++dx) {
+                if (avoid_set.count({cx + dx, cz + dz}) > 0u) return false;
+            }
+        }
+        return true;
+    };
+
+    if (count_5x5(preferred_center.gx, preferred_center.gz) >= 23 &&
+        clear_of_avoid(preferred_center.gx, preferred_center.gz, 2)) {
         return preferred_center;
+    }
+
+    auto search_box = [&](int bx0, int bx1, int bz0, int bz1, int min_cnt, int avoid_pad,
+                          bool require_avoid) -> std::optional<WorldCell> {
+        std::optional<WorldCell> best;
+        int best_cnt = -1;
+        double best_dist = 1e18;
+        for (int cz = bz0; cz <= bz1; ++cz) {
+            for (int cx = bx0; cx <= bx1; ++cx) {
+                const int cnt = count_5x5(cx, cz);
+                if (cnt < min_cnt) continue;
+                if (require_avoid && !clear_of_avoid(cx, cz, avoid_pad)) continue;
+                const double dist = std::hypot(static_cast<double>(cx - preferred_center.gx),
+                                               static_cast<double>(cz - preferred_center.gz));
+                if (!best.has_value() || dist < best_dist - 1e-6 ||
+                    (std::abs(dist - best_dist) <= 1e-6 && cnt > best_cnt)) {
+                    best_cnt = cnt;
+                    best_dist = dist;
+                    best = WorldCell{cx, cz};
+                }
+            }
+        }
+        return best;
+    };
+
+    if (!avoid_set.empty()) {
+        // 优先在蓝图周边 6 格缓冲带内挑选离中心最近的 5x5 干净平地，并留出 ±2 / ±1 / 0 格安全间距
+        const int ex0 = min_gx - 6;
+        const int ex1 = max_gx + 6;
+        const int ez0 = min_gz - 6;
+        const int ez1 = max_gz + 6;
+        if (auto p = search_box(ex0, ex1, ez0, ez1, 23, 2, true); p.has_value()) return *p;
+        if (auto p = search_box(ex0, ex1, ez0, ez1, 23, 1, true); p.has_value()) return *p;
+        if (auto p = search_box(ex0, ex1, ez0, ez1, 20, 0, true); p.has_value()) return *p;
     }
 
     WorldCell best = preferred_center;

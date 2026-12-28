@@ -1953,6 +1953,36 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
         bp::WorldCell{445, 271}, 430, 460, 264, 279, half_pond_oa);
     CHECK(staging.gx >= 447 && staging.gz >= 274);
 
+    // 回归：半完工 3D 工程中，已下挖的 1 层池底虽仍在 OpenArea.bin 内，必须被 NVDB 基线层过滤掉，
+    // 且物理标定物优先避开待施工格留出缓冲间距，绝不压毁已铺池底或在成品上留洞
+    {
+        std::vector<bp::WorldCell> full_oa;
+        std::vector<std::pair<bp::WorldCell, float>> nvdb_h;
+        std::vector<bp::WorldCell> build_cells;
+        for (int z = 258; z <= 286; ++z) {
+            for (int x = 428; x <= 462; ++x) {
+                full_oa.push_back(bp::WorldCell{x, z});
+                const bool in_1f_basin = (x >= 438 && x <= 452 && z >= 258 && z <= 272);
+                nvdb_h.push_back({bp::WorldCell{x, z}, in_1f_basin ? 0.0f : 0.6f});
+                if (z >= 264 && z <= 279 && x >= 430 && x <= 460 && !in_1f_basin) {
+                    build_cells.push_back(bp::WorldCell{x, z});
+                }
+            }
+        }
+        const auto safe_st = bp::choose_clean_staging_cell_from_open_area(
+            bp::WorldCell{445, 271}, 430, 460, 264, 279, full_oa, nvdb_h, 2, build_cells);
+        // 绝不能落在 1 层池底 (438..452, 258..272)，也不能与待施工格重合！
+        const bool hit_1f_basin =
+            (safe_st.gx >= 438 && safe_st.gx <= 452 && safe_st.gz >= 258 && safe_st.gz <= 272);
+        CHECK(!hit_1f_basin);
+        bool hit_build = false;
+        for (const auto& bc : build_cells) {
+            if (bc.gx == safe_st.gx && bc.gz == safe_st.gz) hit_build = true;
+        }
+        CHECK(!hit_build);
+        CHECK(safe_st.gz >= 280 || safe_st.gx <= 429 || safe_st.gx >= 461);
+    }
+
     // 回归：并排双 3x3 抬升高台（6x3，共 18 顶点）在严格偏序 Painter's Order 下绝不互相死锁且零叠塔
     {
         std::vector<bp::TerrainCellPlanItem> side_by_side_elev;
