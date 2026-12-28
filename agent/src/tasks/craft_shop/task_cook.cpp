@@ -340,11 +340,10 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         }
         residual_reward_dismisses = 0;
 
-        if (auto hq1 = vision.detect_high_quality_warning(frame1.view(), *ctx.mapper, false); hq1.has_value()) {
+        if (auto hq1 = vision.detect_high_quality_warning(frame1.view(), *ctx.mapper, false, ctx.ocr); hq1.has_value()) {
             ++res.hq_cancels;
             dismiss_hq_warning(ctx, vision, hq1->cancel_pt);
-            res.stop_reason = "hq_warning_modal";
-            res.message = "检测到高品质食材确认弹窗，已点击「取消」并安全停机。";
+            apply_confirm_modal_cancel_result(*hq1, res);
             detail::emit_warn(ctx, res.message);
             break;
         }
@@ -366,11 +365,10 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 break;
             }
             frame1 = std::move(cap_retry.value);
-            if (auto hq_r = vision.detect_high_quality_warning(frame1.view(), *ctx.mapper, false); hq_r.has_value()) {
+            if (auto hq_r = vision.detect_high_quality_warning(frame1.view(), *ctx.mapper, false, ctx.ocr); hq_r.has_value()) {
                 ++res.hq_cancels;
                 dismiss_hq_warning(ctx, vision, hq_r->cancel_pt);
-                res.stop_reason = "hq_warning_modal";
-                res.message = "检测到高品质食材确认弹窗，已点击「取消」并安全停机。";
+                apply_confirm_modal_cancel_result(*hq_r, res);
                 detail::emit_warn(ctx, res.message);
                 break;
             }
@@ -478,8 +476,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                     if (batch.hq_hit.has_value()) {
                         ++res.hq_cancels;
                         dismiss_hq_warning(ctx, vision, batch.hq_hit->cancel_pt);
-                        res.stop_reason = "hq_warning_modal";
-                        res.message = "调整份数时检测到高品质食材确认弹窗，已点击「取消」并安全停机。";
+                        apply_confirm_modal_cancel_result(*batch.hq_hit, res, "调整份数时");
                         detail::emit_warn(ctx, res.message);
                         break;
                     }
@@ -513,11 +510,10 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 break;
             }
             frame1 = std::move(cap_next.value);
-            if (auto warn = vision.detect_high_quality_warning(frame1.view(), *ctx.mapper, false); warn.has_value()) {
+            if (auto warn = vision.detect_high_quality_warning(frame1.view(), *ctx.mapper, false, ctx.ocr); warn.has_value()) {
                 ++res.hq_cancels;
                 dismiss_hq_warning(ctx, vision, warn->cancel_pt);
-                res.stop_reason = "hq_warning_modal";
-                res.message = "确认帧检测到高品质食材确认弹窗，已点击「取消」并安全停机。";
+                apply_confirm_modal_cancel_result(*warn, res, "确认帧");
                 detail::emit_warn(ctx, res.message);
                 break;
             }
@@ -547,6 +543,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
         double hard_round_deadline = round_deadline + 12.0;
         int click_retries = 0;
         int hq_confirm_attempts = 0;
+        int unknown_modal_retries = 0;
         double next_hq_confirm_at = 0.0;
         int disabled_streak = 0;
         std::optional<double> disabled_since;
@@ -590,20 +587,41 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 continue;
             }
 
-            // 优先级 1：高品质食材确认弹窗（white/blue 立即点取消停机；purple/gold 自动点确认）。
-            if (auto hq = vision.detect_high_quality_warning(fv, *ctx.mapper, true); hq.has_value()) {
+            // 优先级 1：烹饪确认弹窗权威分类拦截（普适防焕彩硬红线）：
+            // - RadiantCreature：任何品质上限（含 Purple/Gold）下绝对禁止点确认，立即点「取消」并停机；
+            // - Unknown：Fail-Closed！即使开启 Purple/Gold 也严禁盲点确认，最多补读 2 帧 OCR 防淡入残字，
+            //   仍无法正向确认为纯高品质食材弹窗则立即点「取消」并停机；
+            // - HighQualityOnly：white/blue 立即点取消停机；仅 purple/gold 自动点确认。
+            if (auto hq = vision.detect_high_quality_warning(fv, *ctx.mapper, true, ctx.ocr); hq.has_value()) {
                 disabled_streak = 0;
                 disabled_since = std::nullopt;
-                if (!allow_hq_modal) {
+                PETIT_DBG_LOG(ctx, "[COOK] confirm_modal kind=" +
+                                       std::string(cook_confirm_modal_kind_to_string(hq->kind)) +
+                                       " title_cc=" + std::to_string(hq->title_score) +
+                                       " badges=" + std::to_string(hq->warning_badge_count) +
+                                       " allow_hq=" + std::to_string(allow_hq_modal ? 1 : 0));
+                if (hq->kind == CookConfirmModalKind::RadiantCreature || !allow_hq_modal) {
                     ++res.hq_cancels;
                     dismiss_hq_warning(ctx, vision, hq->cancel_pt);
-                    res.stop_reason = "hq_warning_modal";
-                    res.message = "触发高品质食材确认弹窗拦截（共完成 " +
-                                  std::to_string(res.rounds_completed) + " 轮），已点击「取消」并停机。";
+                    apply_confirm_modal_cancel_result(*hq, res);
                     detail::emit_warn(ctx, res.message);
                     aborted = true;
                     break;
                 }
+                if (hq->kind == CookConfirmModalKind::Unknown) {
+                    if (unknown_modal_retries < kUnknownConfirmModalMaxRetries) {
+                        ++unknown_modal_retries;
+                        ctx.clock->sleep_s(std::max(cfg.poll_s, 0.12));
+                        continue;
+                    }
+                    ++res.hq_cancels;
+                    dismiss_hq_warning(ctx, vision, hq->cancel_pt);
+                    apply_confirm_modal_cancel_result(*hq, res);
+                    detail::emit_warn(ctx, res.message);
+                    aborted = true;
+                    break;
+                }
+                unknown_modal_retries = 0;
                 if (now < next_hq_confirm_at) {
                     ctx.clock->sleep_s(cfg.poll_s);
                     continue;
@@ -633,6 +651,7 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                 aborted = true;
                 break;
             }
+            unknown_modal_retries = 0;
 
             const bool reward_overlay = has_reward_overlay(fv);
             const auto btn = reward_overlay ? std::nullopt : vision.detect_cook_button(fv, *ctx.mapper);

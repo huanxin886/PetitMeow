@@ -261,7 +261,7 @@ void dismiss_hq_warning(TaskContext& ctx,
 
     auto check = ctx.frames->capture();
     if (!check.ok() || check.value.empty()) return;
-    if (auto still_open = vision.detect_high_quality_warning(check.value.view(), *ctx.mapper, true);
+    if (auto still_open = vision.detect_high_quality_warning(check.value.view(), *ctx.mapper, true, ctx.ocr);
         still_open.has_value() && !ctx.should_stop()) {
         (void)ctx.touch->click(still_open->cancel_pt.x, still_open->cancel_pt.y);
         if (ctx.clock != nullptr) ctx.clock->sleep_s(0.35);
@@ -326,7 +326,7 @@ MaximizeBatchOutcome set_batch_quantity(TaskContext& ctx,
                 return out;
             }
             out.frame = std::move(cap.value);
-            if (auto hq = vision.detect_high_quality_warning(out.frame.view(), *ctx.mapper, false);
+            if (auto hq = vision.detect_high_quality_warning(out.frame.view(), *ctx.mapper, false, ctx.ocr);
                 hq.has_value()) {
                 out.btn = std::nullopt;
                 out.hq_hit = hq;
@@ -402,7 +402,7 @@ MaximizeBatchOutcome set_batch_quantity(TaskContext& ctx,
             return out;
         }
         out.frame = std::move(cap.value);
-        if (auto hq = vision.detect_high_quality_warning(out.frame.view(), *ctx.mapper, false);
+        if (auto hq = vision.detect_high_quality_warning(out.frame.view(), *ctx.mapper, false, ctx.ocr);
             hq.has_value()) {
             out.btn = std::nullopt;
             out.hq_hit = hq;
@@ -473,7 +473,7 @@ MaximizeBatchOutcome maximize_batch_quantity(TaskContext& ctx,
             return out;
         }
         out.frame = std::move(cap.value);
-        if (auto hq = vision.detect_high_quality_warning(out.frame.view(), *ctx.mapper, false);
+        if (auto hq = vision.detect_high_quality_warning(out.frame.view(), *ctx.mapper, false, ctx.ocr);
             hq.has_value()) {
             out.btn = std::nullopt;
             out.hq_hit = hq;
@@ -548,12 +548,11 @@ bool run_cook_preflight(TaskContext& ctx,
             start_deadline = std::max(start_deadline, ctx.clock->now_s() + std::max(0.2, cfg.start_wait_s));
             continue;
         }
-        if (auto hq = vision.detect_high_quality_warning(fv, *ctx.mapper, false); hq.has_value()) {
+        if (auto hq = vision.detect_high_quality_warning(fv, *ctx.mapper, false, ctx.ocr); hq.has_value()) {
             ++res.hq_cancels;
-            detail::emit_warn(ctx, "当前已弹出高品质食材确认弹窗，正在点击「取消」并安全停机。");
             dismiss_hq_warning(ctx, vision, hq->cancel_pt);
-            res.stop_reason = "hq_warning_modal";
-            res.message = "检测到高品质食材确认弹窗，已点击「取消」并安全停机。";
+            apply_confirm_modal_cancel_result(*hq, res);
+            detail::emit_warn(ctx, res.message);
             return false;
         }
         if (!has_reward_overlay(fv)) {
@@ -678,11 +677,10 @@ AutoCookTaskResult run_assist_only_loop(TaskContext& ctx,
         const Point safe_cont_pt = CookingDetector::safe_continue_point(*ctx.mapper);
 
         if (!armed) {
-            if (auto hq = vision.detect_high_quality_warning(fv, *ctx.mapper, false); hq.has_value()) {
+            if (auto hq = vision.detect_high_quality_warning(fv, *ctx.mapper, false, ctx.ocr); hq.has_value()) {
                 ++res.hq_cancels;
                 dismiss_hq_warning(ctx, vision, hq->cancel_pt);
-                res.stop_reason = "hq_warning_modal";
-                res.message = "检测到高品质食材确认弹窗，已点击「取消」并安全停机。";
+                apply_confirm_modal_cancel_result(*hq, res);
                 detail::emit_warn(ctx, res.message);
                 break;
             }

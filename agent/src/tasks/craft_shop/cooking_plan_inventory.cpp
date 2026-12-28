@@ -629,6 +629,7 @@ CookPlanOutcome classify_cook_stop_reason(std::string_view stop_reason) {
         return CookPlanOutcome::Done;
     }
     if (stop_reason == "hq_warning_modal" ||
+        stop_reason == "radiant_confirm_modal" ||
         stop_reason == "blue_slot" ||
         stop_reason == "purple_slot" ||
         stop_reason == "gold_slot" ||
@@ -646,6 +647,7 @@ CookPlanOutcome classify_cook_stop_reason(std::string_view stop_reason) {
 
 bool is_quality_cap_stop(std::string_view stop_reason) {
     return stop_reason == "hq_warning_modal" ||
+           stop_reason == "radiant_confirm_modal" ||
            stop_reason == "blue_slot" ||
            stop_reason == "purple_slot" ||
            stop_reason == "gold_slot" ||
