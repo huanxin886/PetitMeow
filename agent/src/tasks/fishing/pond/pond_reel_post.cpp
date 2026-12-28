@@ -3,11 +3,58 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include "petit/food_vision.hpp"
 #include "petit/hud_icon_tiny_classifier.hpp"
+#include "petit/services/eat_service.hpp"
 
 namespace petit::pond_internal {
+
+namespace {
+
+// 追踪当前鱼塘会话中「纯视觉瞄准命中低体力，但稳定空闲帧既无低体力指示又未见快捷食物栏」的连续次数：
+// 单次偶发容忍并继续钓鱼（避免反光误杀），连续达上限则诚实以 EatStopReason::SlotHidden 停机（杜绝死循环与误报 Unconfirmed）。
+struct PondVisualStaminaSlotHiddenGuard {
+    static constexpr int kMaxConsecutiveUnconfirmedVisual = 2;
+
+    const PondPatrolSession* session_ptr = nullptr;
+    const PatrolFishingResult* out_ptr = nullptr;
+    double session_start_s = -1.0;
+    int consecutive_count = 0;
+
+    void sync_session(const PondPatrolSession* ptr,
+                      const PatrolFishingResult* out_p,
+                      double start_s) noexcept {
+        if (session_ptr != ptr || out_ptr != out_p || session_start_s != start_s) {
+            session_ptr = ptr;
+            out_ptr = out_p;
+            session_start_s = start_s;
+            consecutive_count = 0;
+        }
+    }
+
+    void reset(const PondPatrolSession* ptr,
+               const PatrolFishingResult* out_p,
+               double start_s) noexcept {
+        session_ptr = ptr;
+        out_ptr = out_p;
+        session_start_s = start_s;
+        consecutive_count = 0;
+    }
+
+    std::pair<int, bool> record_unconfirmed(const PondPatrolSession* ptr,
+                                            const PatrolFishingResult* out_p,
+                                            double start_s) noexcept {
+        sync_session(ptr, out_p, start_s);
+        ++consecutive_count;
+        return {consecutive_count, consecutive_count >= kMaxConsecutiveUnconfirmedVisual};
+    }
+};
+
+thread_local PondVisualStaminaSlotHiddenGuard g_visual_slot_hidden_guard{};
+
+} // namespace
 
 PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                                    PondConfirmedCastCtx& cc,
@@ -333,11 +380,25 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
             }
         }
     }
+    bool skipped_unconfirmed_visual_eat = false;
     if (aim.stamina_exhausted || reel == detail::PondReelOutcome::Stamina || post_catch_zero_stamina) {
+        // 消费并清空瞄准阶段结构化低体力快照，确保真实触发源透传至补食诊断且不串台至下一竿。
+        const services::AimStaminaAbortRecord aim_abort =
+            aim.stamina_exhausted ? services::last_aim_stamina_abort_record()
+                                  : services::AimStaminaAbortRecord{};
+        if (aim.stamina_exhausted) {
+            services::clear_last_aim_stamina_abort_record();
+        }
+        const services::EatTriggerSource trigger_src =
+            aim.stamina_exhausted
+                ? (aim_abort.valid() ? aim_abort.trigger : services::EatTriggerSource::AimLowStaminaToast)
+                : (reel == detail::PondReelOutcome::Stamina ? services::EatTriggerSource::ReelStamina
+                                                            : services::EatTriggerSource::PostCatchZero);
         if (elapsed(ctx, deadline)) {
             return PondFlow::BreakLoop;
         }
         if (!cfg.fishing.auto_eat || !ctx.food) {
+            g_visual_slot_hidden_guard.reset(this, &out, start_s);
             const auto stop_r = !cfg.fishing.auto_eat
                                     ? detail::EatStopReason::Disabled
                                     : detail::EatStopReason::StateBlocked;
@@ -347,51 +408,140 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         }
         auto live_frame = ctx.frames->capture();
         if (ctx.should_stop()) return PondFlow::BreakLoop;
-        if (live_frame.ok() && frame_geometry_ok(ctx, live_frame.value.view(), geometry, safe)) {
-            (void)retract_if_line_still_active(ctx, live_frame.value.view(), 0.15);
-        }
-        AutoEatConfig ecfg{};
-        ecfg.defer_when_slot_hidden = false;
-        ecfg.poll_interval_s = 0.15;
-        ecfg.auto_refill_food_bag = cfg.fishing.auto_refill_food_bag;
-        bool pre_blocked = false;
-        const AutoEatResult meal = fishing_core::run_safe_eat_with_rod_retry(
-            ctx, ecfg, true, out.eat_attempts, pre_blocked, 2.6, 0.12,
-            [&](const ImageView& fv) { return frame_geometry_ok(ctx, fv, geometry, safe); });
-        if (ctx.should_stop() || meal.outcome == EatOutcome::Stopped) {
-            return PondFlow::BreakLoop;
-        }
-        if (pre_blocked ||
-            (meal.outcome != EatOutcome::AteRestored &&
-             meal.outcome != EatOutcome::OvereatDismissed)) {
-            const auto stop_r = detail::classify_eat_stop_reason(
-                meal, pre_blocked, cfg.fishing.auto_eat);
-            const std::string code = detail::eat_stop_reason_code(stop_r);
-            const std::string desc = detail::eat_stop_reason_cn(stop_r);
-            fail(code.empty() ? "pond_stamina" : code,
-                 (desc.empty() ? "补食未确认" : desc) + "，鱼塘钓鱼已停止");
-            return PondFlow::BreakLoop;
-        }
-        // 补食成功后角色仍在原地，但实机 30FPS 下进食动画持续约 1.3–1.6s 且右下钓竿按钮短暂隐去；
-        // 若过早返回主循环会触发 pond_route_resolve 误判脱竿并空耗 1.5–2.7s 切工具（未确认工具栏展开）。
-        // 30Hz 极速轮询至持竿 HUD 恢复（上限 2.20s，恢复即刻跳出零冗余等待），彻底消除误切工具。
-        if (ctx.hud_probe != nullptr && ctx.frames != nullptr && !ctx.should_stop() && !elapsed(ctx, deadline)) {
-            const double eat_wait_end = std::min(deadline, ctx.clock->now_s() + 2.20);
-            while (!ctx.should_stop() && ctx.clock->now_s() < eat_wait_end) {
-                if (auto ecap = ctx.frames->capture();
-                    ecap.ok() && !ecap.value.empty() &&
-                    frame_geometry_ok(ctx, ecap.value.view(), geometry, safe) &&
-                    ctx.hud_probe->is_rod_equipped(ecap.value.view(), *ctx.mapper)) {
-                    break;
-                }
-                ctx.clock->sleep_s(0.035);
+        if (live_frame.ok() && !live_frame.value.empty() &&
+            frame_geometry_ok(ctx, live_frame.value.view(), geometry, safe)) {
+            if (retract_if_line_still_active(ctx, live_frame.value.view(), 0.15)) {
+                if (ctx.should_stop()) return PondFlow::BreakLoop;
+                live_frame = ctx.frames->capture();
+                if (ctx.should_stop()) return PondFlow::BreakLoop;
             }
         }
-        skip_search_once = false;
-        if (cfg.route_material == "white_line") {
-            last_cast_released_here = false;
-            chain_fish_ready = true;
+        // 收到 aim.stamina_exhausted 刚松开抛竿键时，若尚处退场过渡帧则短等最多 0.35s 取稳定空闲帧复核；
+        // 必须显式确认 is_idle_hud==true 才可视为稳定空闲帧，严禁把超时后仍非空闲的过渡/动画帧计入跳过或 SlotHidden 计数。
+        bool idle_confirmed = (ctx.hud_probe == nullptr);
+        if (aim.stamina_exhausted && ctx.hud_probe != nullptr && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+            const double idle_wait_end = std::min(deadline, ctx.clock->now_s() + 0.35);
+            while (!ctx.should_stop() && ctx.clock->now_s() < idle_wait_end) {
+                if (live_frame.ok() && !live_frame.value.empty() &&
+                    frame_geometry_ok(ctx, live_frame.value.view(), geometry, safe) &&
+                    ctx.hud_probe->is_idle_hud(live_frame.value.view(), *ctx.mapper)) {
+                    idle_confirmed = true;
+                    break;
+                }
+                ctx.clock->sleep_s(0.08);
+                if (ctx.should_stop()) return PondFlow::BreakLoop;
+                live_frame = ctx.frames->capture();
+            }
+            if (!idle_confirmed && live_frame.ok() && !live_frame.value.empty() &&
+                frame_geometry_ok(ctx, live_frame.value.view(), geometry, safe) &&
+                ctx.hud_probe->is_idle_hud(live_frame.value.view(), *ctx.mapper)) {
+                idle_confirmed = true;
+            }
+        } else if (!aim.stamina_exhausted && ctx.hud_probe != nullptr &&
+                   live_frame.ok() && !live_frame.value.empty() &&
+                   frame_geometry_ok(ctx, live_frame.value.view(), geometry, safe)) {
+            idle_confirmed = ctx.hud_probe->is_idle_hud(live_frame.value.view(), *ctx.mapper);
         }
+
+        const bool live_frame_valid =
+            live_frame.ok() && !live_frame.value.empty() &&
+            frame_geometry_ok(ctx, live_frame.value.view(), geometry, safe);
+        bool has_idle_recheck = false;
+        FoodStatus idle_st{};
+        bool idle_slot_visible = false;
+        if (idle_confirmed && live_frame_valid) {
+            has_idle_recheck = true;
+            const ImageView fv = live_frame.value.view();
+            idle_st = ctx.food->inspect(fv, *ctx.mapper);
+            idle_slot_visible =
+                idle_st.food_slot_visible || ctx.food->is_quick_food_slot_visible(fv, *ctx.mapper);
+        }
+
+        const bool visual_only_aim =
+            aim.stamina_exhausted && services::is_visual_only_aim_trigger(trigger_src);
+        if (visual_only_aim && has_idle_recheck &&
+            !idle_st.hunger_zero && !idle_st.low_stamina_toast && !idle_slot_visible) {
+            const Point eat_pt = ctx.mapper->bottom_anchored_point("eat_button");
+            const auto [streak, limit_reached] =
+                g_visual_slot_hidden_guard.record_unconfirmed(this, &out, start_s);
+            detail::emit_warn(
+                ctx,
+                std::string("瞄准纯视觉触发低体力（触发源=") +
+                    services::eat_trigger_source_cn(trigger_src) + "/" +
+                    services::eat_trigger_source_code(trigger_src) +
+                    "），但稳定空闲帧既无零值/低体力提示又未检出快捷食物栏（eat_pt=(" +
+                    std::to_string(eat_pt.x) + "," + std::to_string(eat_pt.y) +
+                    ")，连续 " + std::to_string(streak) + "/" +
+                    std::to_string(PondVisualStaminaSlotHiddenGuard::kMaxConsecutiveUnconfirmedVisual) +
+                    " 次），跳过盲点空处");
+            if (limit_reached) {
+                g_visual_slot_hidden_guard.reset(this, &out, start_s);
+                fail(detail::eat_stop_reason_code(detail::EatStopReason::SlotHidden),
+                     "快捷食物栏不可见或按键坐标可能偏移（eat_pt=(" +
+                         std::to_string(eat_pt.x) + "," + std::to_string(eat_pt.y) +
+                         ")，触发源=" + services::eat_trigger_source_cn(trigger_src) +
+                         "），请检查快捷食物栏配置与坐标校准，鱼塘钓鱼已停止");
+                return PondFlow::BreakLoop;
+            }
+            skipped_unconfirmed_visual_eat = true;
+            skip_search_once = false;
+        } else {
+            g_visual_slot_hidden_guard.reset(this, &out, start_s);
+            services::ScopedEatTriggerSource trigger_scope(trigger_src);
+            AutoEatConfig ecfg{};
+            ecfg.defer_when_slot_hidden = false;
+            ecfg.poll_interval_s = 0.15;
+            ecfg.auto_refill_food_bag = cfg.fishing.auto_refill_food_bag;
+            bool pre_blocked = false;
+            const AutoEatResult meal = fishing_core::run_safe_eat_with_rod_retry(
+                ctx, ecfg, true, out.eat_attempts, pre_blocked, 2.6, 0.12,
+                [&](const ImageView& fv) { return frame_geometry_ok(ctx, fv, geometry, safe); });
+            if (ctx.should_stop() || meal.outcome == EatOutcome::Stopped) {
+                return PondFlow::BreakLoop;
+            }
+            if (pre_blocked ||
+                (meal.outcome != EatOutcome::AteRestored &&
+                 meal.outcome != EatOutcome::OvereatDismissed)) {
+                const auto stop_r = detail::classify_eat_stop_reason(
+                    meal, pre_blocked, cfg.fishing.auto_eat);
+                const std::string code = detail::eat_stop_reason_code(stop_r);
+                const std::string desc = detail::eat_stop_reason_cn(stop_r);
+                if (stop_r == detail::EatStopReason::SlotHidden) {
+                    const Point eat_pt = ctx.mapper->bottom_anchored_point("eat_button");
+                    fail(code,
+                         "快捷食物栏不可见或按键坐标可能偏移（eat_pt=(" +
+                             std::to_string(eat_pt.x) + "," + std::to_string(eat_pt.y) +
+                             ")，触发源=" + services::eat_trigger_source_cn(trigger_src) +
+                             "），请检查快捷食物栏配置与坐标校准，鱼塘钓鱼已停止");
+                } else {
+                    fail(code.empty() ? "pond_stamina" : code,
+                         (desc.empty() ? "补食未确认" : desc) + "，鱼塘钓鱼已停止");
+                }
+                return PondFlow::BreakLoop;
+            }
+            // 补食成功后角色仍在原地，但实机 30FPS 下进食动画持续约 1.3–1.6s 且右下钓竿按钮短暂隐去；
+            // 若过早返回主循环会触发 pond_route_resolve 误判脱竿并空耗 1.5–2.7s 切工具（未确认工具栏展开）。
+            // 30Hz 极速轮询至持竿 HUD 恢复（上限 2.20s，恢复即刻跳出零冗余等待），彻底消除误切工具。
+            if (ctx.hud_probe != nullptr && ctx.frames != nullptr && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                const double eat_wait_end = std::min(deadline, ctx.clock->now_s() + 2.20);
+                while (!ctx.should_stop() && ctx.clock->now_s() < eat_wait_end) {
+                    if (auto ecap = ctx.frames->capture();
+                        ecap.ok() && !ecap.value.empty() &&
+                        frame_geometry_ok(ctx, ecap.value.view(), geometry, safe) &&
+                        ctx.hud_probe->is_rod_equipped(ecap.value.view(), *ctx.mapper)) {
+                        break;
+                    }
+                    ctx.clock->sleep_s(0.035);
+                }
+            }
+            skip_search_once = false;
+            if (cfg.route_material == "white_line") {
+                last_cast_released_here = false;
+                chain_fish_ready = true;
+            }
+        }
+    } else {
+        g_visual_slot_hidden_guard.reset(this, &out, start_s);
     }
     if (reel == detail::PondReelOutcome::Caught && cfg.fishing.auto_claim_footprints &&
         !ctx.should_stop() && !elapsed(ctx, deadline) &&
@@ -428,7 +578,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         // 未进入钓获过场（瞄准取消/等咬超时收竿/体力补食）时俯视角通常未被重置，白线极速模式免做 3 轮冗余压视角；
         // 但若非体力耗尽且全程未见到抛竿圈（final_bobber==0 且非红球拒收），说明右侧触摸可能偏移到了镜头区，必须重压俯视角兜底。
         const bool stamina_recovered =
-            aim.stamina_exhausted || reel == detail::PondReelOutcome::Stamina || post_catch_zero_stamina;
+            !skipped_unconfirmed_visual_eat &&
+            (aim.stamina_exhausted || reel == detail::PondReelOutcome::Stamina || post_catch_zero_stamina);
         const bool blind_aim_cancel =
             !aim.cast_released && !aim.cast_rejected && !stamina_recovered &&
             aim.final_bobber.x == 0 && aim.final_bobber.y == 0;

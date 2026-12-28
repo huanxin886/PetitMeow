@@ -603,11 +603,17 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                 diag.hud_idle = diag.has_hud_probe && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
             }
         }
-        diag.trigger_source = hunger_zero
-                                  ? "体力归零"
-                                  : (low_stamina_toast
-                                         ? "力气不足提示"
-                                         : (force_attempt ? "强制补食" : "体力归零/力气不足"));
+        const services::EatTriggerSource scoped_trigger =
+            services::current_scoped_eat_trigger_source();
+        if (scoped_trigger != services::EatTriggerSource::None) {
+            diag.trigger_source = services::eat_trigger_source_cn(scoped_trigger);
+        } else {
+            diag.trigger_source = hunger_zero
+                                      ? "体力归零"
+                                      : (low_stamina_toast
+                                             ? "力气不足提示"
+                                             : (force_attempt ? "强制补食" : "体力归零/力气不足"));
+        }
         diag.eat_clicks_sent = res.attempts;
         diag.active_contacts = ctx.touch->active_count();
         diag.retry_count = res.attempts;

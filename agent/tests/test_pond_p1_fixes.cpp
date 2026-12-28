@@ -7,10 +7,12 @@
 #include <vector>
 
 #include "petit/coord_mapper.hpp"
+#include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/image.hpp"
 #include "petit/pond.hpp"
+#include "petit/services/eat_service.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -985,6 +987,491 @@ void test_p3_1_step_move_failure_logs_warning_honestly() {
     check(saw_ok_log, "P3-1 succeeded step_move emits honest push success info");
 }
 
+void test_pond_stamina_cancel_hint_suppressed_and_slot_hidden_guard() {
+    struct CountingPondTouch final : ITouchBackend {
+        int clicks = 0;
+        int short_clicks = 0;
+        int ups = 0;
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { ++ups; return true; }
+        bool click(int, int, int, int) override { ++clicks; return true; }
+        bool click_short(int, int, int, int, int) override { ++short_clicks; return true; }
+        bool click_key(int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    CoordMapper mapper(1280, 720);
+    auto draw_hollow_orange_zero = [&](Image& img) {
+        const Rect hz = mapper.bottom_anchored_roi("hunger_zero", 0);
+        const int cx = hz.x + hz.w / 2;
+        const int cy = hz.y + hz.h / 2;
+        for (int dy = -8; dy <= 8; ++dy) {
+            for (int dx = -5; dx <= 5; ++dx) {
+                if (std::abs(dx) < 4 && std::abs(dy) < 6) continue;
+                const int px = cx + dx;
+                const int py = cy + dy;
+                if (px >= 0 && px < img.width() && py >= 0 && py < img.height()) {
+                    img.set_bgr(px, py, 20, 110, 245);
+                }
+            }
+        }
+    };
+
+    // 1. pond_cast_aim：aim.stamina_exhausted 时绝不输出误导性「鱼塘瞄准取消，记录靠岸水线方位提示」。
+    {
+        PondTestClock clk;
+        CountingPondTouch tb;
+        TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku));
+        struct AimStaminaFrames final : IFrameSource {
+            Image aim_zero_img;
+            Image clean_idle_img;
+            const CountingPondTouch* touch = nullptr;
+            Result<Image> capture() override {
+                // 瞄准阶段（touch_up 发生前）持续提供橙色 0 帧以稳定触发连续 2 帧视觉 stamina_exhausted；
+                // abort_stamina 抬指后再切换为空闲干净帧（无零值且无快捷栏），验证单次偶发跳过不中断。
+                const bool aim_done = (touch != nullptr && touch->ups >= 1);
+                return Result<Image>::success(aim_done ? clean_idle_img.clone() : aim_zero_img.clone());
+            }
+        } frames;
+        frames.touch = &tb;
+        frames.clean_idle_img = Image(1280, 720, 3);
+        frames.clean_idle_img.fill_bgr(70, 150, 80);
+        frames.aim_zero_img = frames.clean_idle_img.clone();
+        draw_hollow_orange_zero(frames.aim_zero_img);
+
+        Image miss_tpl(24, 30, 3);
+        miss_tpl.fill_bgr(120, 80, 20);
+        miss_tpl.fill_rect_bgr({8, 6, 8, 18}, 245, 245, 245);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, miss_tpl);
+
+        PondStubHud hud;
+        hud.idle = true;
+        hud.rod = true;
+        FoodVision food;
+        PondStubOcr ocr;
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vb;
+        ctx.food = &food;
+        ctx.ocr = &ocr;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        PondFishingConfig cfg = PondFishingConfig::from_json(
+            R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":true,"auto_lock_pitch":false})");
+        PatrolFishingResult out{};
+        pond_internal::PondPatrolSession sess(ctx, cfg, out);
+        sess.geometry = Size{1280, 720};
+        sess.safe = Rect{0, 0, 1280, 720};
+        sess.deadline = clk.now_s() + 60.0;
+        sess.heading = pond_internal::kHeadingForward;
+
+        // 构造一个非空水体掩膜，先证明普通取消下 infer_pond_cancel_hint 确实有值（确保抑制断言可证伪）。
+        Image water_small(320, 180, 1, 0);
+        for (int y = 20; y < 160; ++y) {
+            std::uint8_t* row = water_small.row(y);
+            for (int x = 10; x < 140; ++x) row[x] = 255;
+        }
+        const Point feet{640, 420};
+        const Point fish_pt{420, 320};
+        check(detail::infer_pond_cancel_hint(water_small.view(), Size{1280, 720}, feet, fish_pt).has_value(),
+              "cancel_hint fixture must yield a valid shore hint before suppression check");
+        // 对齐角色面朝并关闭预转向，确保零预抓帧直接进入瞄准主循环。
+        sess.tuning.direct_turn_to_fish_on_sight = false;
+        sess.last_move_angle = std::atan2(
+            static_cast<double>(fish_pt.y - feet.y), static_cast<double>(fish_pt.x - feet.x));
+
+        pond_internal::PondTickState ts{};
+        pond_internal::PondConfirmedCastCtx cc{};
+        cc.locked.cx = fish_pt.x;
+        cc.locked.cy = fish_pt.y;
+        cc.locked.box = Rect{fish_pt.x - 20, fish_pt.y - 10, 40, 20};
+        cc.locked.score = 0.9;
+        cc.confirm = Result<Image>::success(frames.clean_idle_img.clone());
+        cc.cf = cc.confirm.value.view();
+        cc.confirmed_scene.size = Size{1280, 720};
+        cc.confirmed_scene.water.mask_small = std::move(water_small);
+        cc.confirmed_scene.water.river_ratio = 0.28;
+        cc.confirmed_route.feet = feet;
+        sess.last_cast_released_here = true;
+
+        const auto flow = sess.run_confirmed_fish_cast(ts, cc);
+        check(flow == pond_internal::PondFlow::ContinueTick,
+              "single visual aim stamina with clean hidden idle frame continues fishing");
+        check(tb.clicks == 0 && tb.short_clicks == 0,
+              "pond_cast_aim -> pond_reel_post performs 0 blind eat clicks on unconfirmed visual hit");
+
+        bool saw_stamina_abort_log = false;
+        bool saw_misleading_cancel_hint = false;
+        for (const auto& line : logs) {
+            if (line.find("瞄准阶段触发低体力中断") != std::string::npos) saw_stamina_abort_log = true;
+            if (line.find("记录靠岸水线方位提示") != std::string::npos) saw_misleading_cancel_hint = true;
+        }
+        check(saw_stamina_abort_log, "aim emitted structured stamina abort diagnostic log");
+        check(!saw_misleading_cancel_hint,
+              "pond_cast_aim suppresses misleading cancel shore-hint log when aim.stamina_exhausted");
+    }
+
+    // 2. pond_reel_post：纯视觉瞄准命中 + 稳定空闲帧无低体力且食槽不可见 ->
+    //    第 1 次仅告警继续钓鱼（0 盲点），连续第 2 次以 EatStopReason::SlotHidden 停机（绝不误报 Unconfirmed）。
+    {
+        struct CleanFrames final : IFrameSource {
+            Image img;
+            Result<Image> capture() override { return Result<Image>::success(img.clone()); }
+        } frames;
+        frames.img = Image(1280, 720, 3);
+        frames.img.fill_bgr(75, 145, 85);
+
+        PondTestClock clk;
+        clk.t = 200.0;
+        CountingPondTouch tb;
+        TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku));
+        PondStubHud hud;
+        hud.idle = true;
+        hud.rod = true;
+        FoodVision food;
+        PondStubOcr ocr;
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.food = &food;
+        ctx.ocr = &ocr;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        PondFishingConfig cfg = PondFishingConfig::from_json(
+            R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":true,"auto_lock_pitch":false})");
+        PatrolFishingResult out{};
+        pond_internal::PondPatrolSession sess(ctx, cfg, out);
+        sess.geometry = Size{1280, 720};
+        sess.safe = Rect{0, 0, 1280, 720};
+        sess.deadline = clk.now_s() + 60.0;
+
+        pond_internal::PondTickState ts{};
+        pond_internal::PondConfirmedCastCtx cc{};
+        cc.confirm = Result<Image>::success(frames.img.clone());
+        cc.cf = cc.confirm.value.view();
+        cc.confirmed_scene.size = Size{1280, 720};
+        cc.confirmed_route.feet = Point{640, 420};
+        FishShadow tracked{};
+        tracked.cx = 500;
+        tracked.cy = 320;
+        AimCastOutcome aim{};
+        aim.cast_released = false;
+        aim.stamina_exhausted = true;
+        aim.status = AimCastStatus::StaminaExhausted;
+
+        services::AimStaminaAbortRecord rec{};
+        rec.trigger = services::EatTriggerSource::AimLowStaminaToast;
+        rec.toast_score = 0.89;
+        rec.eat_pt = mapper.bottom_anchored_point("eat_button");
+
+        services::set_last_aim_stamina_abort_record(rec);
+        const auto flow1 = sess.run_pond_reel_and_post(ts, cc, aim, false, tracked, {500, 320}, 0.2);
+        check(flow1 == pond_internal::PondFlow::ContinueTick && out.ok,
+              "1st unconfirmed visual aim stamina with hidden slot tolerates and continues fishing");
+        check(tb.clicks == 0 && tb.short_clicks == 0 && out.eat_attempts == 0,
+              "1st unconfirmed visual aim stamina performs 0 blind clicks");
+
+        services::set_last_aim_stamina_abort_record(rec);
+        const auto flow2 = sess.run_pond_reel_and_post(ts, cc, aim, false, tracked, {500, 320}, 0.2);
+        check(flow2 == pond_internal::PondFlow::BreakLoop && !out.ok,
+              "2nd consecutive unconfirmed visual aim stamina with hidden slot stops cleanly");
+        check(out.error_code == "eat_slot_hidden",
+              "bounded visual stop uses eat_slot_hidden error code");
+        check(tb.clicks == 0 && tb.short_clicks == 0 && out.eat_attempts == 0,
+              "2nd consecutive unconfirmed visual aim stamina still performs 0 blind clicks");
+        check(out.message.find("快捷食物栏不可见或按键坐标可能偏移") != std::string::npos &&
+                  out.message.find("触发源=瞄准低体力") != std::string::npos &&
+                  out.message.find("进食后未能确认体力恢复") == std::string::npos,
+              "bounded visual stop emits clear SlotHidden guidance without false Unconfirmed text");
+    }
+
+    // 3. pond_reel_post：OCR 确认的瞄准低体力 + 稳定空闲帧快捷栏不可见且无指示 ->
+    //    经 run_auto_eat 透传真实触发源（瞄准OCR低体力），0 盲点并以 eat_slot_hidden 停机。
+    {
+        struct CleanFrames final : IFrameSource {
+            Image img;
+            Result<Image> capture() override { return Result<Image>::success(img.clone()); }
+        } frames;
+        frames.img = Image(1280, 720, 3);
+        frames.img.fill_bgr(75, 145, 85);
+
+        PondTestClock clk;
+        clk.t = 300.0;
+        CountingPondTouch tb;
+        TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku));
+        PondStubHud hud;
+        hud.idle = true;
+        hud.rod = true;
+        FoodVision food;
+        PondStubOcr ocr;
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.food = &food;
+        ctx.ocr = &ocr;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        PondFishingConfig cfg = PondFishingConfig::from_json(
+            R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":true,"auto_lock_pitch":false})");
+        PatrolFishingResult out{};
+        pond_internal::PondPatrolSession sess(ctx, cfg, out);
+        sess.geometry = Size{1280, 720};
+        sess.safe = Rect{0, 0, 1280, 720};
+        sess.deadline = clk.now_s() + 60.0;
+
+        pond_internal::PondTickState ts{};
+        pond_internal::PondConfirmedCastCtx cc{};
+        cc.confirm = Result<Image>::success(frames.img.clone());
+        cc.cf = cc.confirm.value.view();
+        cc.confirmed_scene.size = Size{1280, 720};
+        cc.confirmed_route.feet = Point{640, 420};
+        FishShadow tracked{};
+        tracked.cx = 500;
+        tracked.cy = 320;
+        AimCastOutcome aim{};
+        aim.cast_released = false;
+        aim.stamina_exhausted = true;
+        aim.status = AimCastStatus::StaminaExhausted;
+
+        services::AimStaminaAbortRecord rec{};
+        rec.trigger = services::EatTriggerSource::AimOcrNoStamina;
+        rec.eat_pt = mapper.bottom_anchored_point("eat_button");
+        services::set_last_aim_stamina_abort_record(rec);
+
+        const auto flow = sess.run_pond_reel_and_post(ts, cc, aim, false, tracked, {500, 320}, 0.2);
+        check(flow == pond_internal::PondFlow::BreakLoop && !out.ok,
+              "OCR-confirmed aim stamina with hidden slot stops immediately");
+        check(out.error_code == "eat_slot_hidden",
+              "OCR-confirmed aim stamina with hidden slot stops with eat_slot_hidden");
+        check(tb.clicks == 0 && tb.short_clicks == 0 && out.eat_attempts == 0,
+              "OCR-confirmed aim stamina with hidden slot performs 0 blind eat clicks");
+        check(out.message.find("触发源=瞄准OCR低体力") != std::string::npos &&
+                  out.message.find("快捷食物栏不可见或按键坐标可能偏移") != std::string::npos,
+              "OCR-confirmed SlotHidden stop preserves real trigger source");
+
+        bool saw_real_diag_trigger = false;
+        bool saw_forced_fallback = false;
+        for (const auto& line : logs) {
+            if (line.find("触发源=瞄准OCR低体力") != std::string::npos) saw_real_diag_trigger = true;
+            if (line.find("触发源=强制补食") != std::string::npos) saw_forced_fallback = true;
+        }
+        check(saw_real_diag_trigger, "run_auto_eat diagnostic log records real trigger source");
+        check(!saw_forced_fallback, "run_auto_eat diagnostic log never falls back to generic forced eat");
+    }
+
+    // 4. 盲审 P2 回归：0.35s 短复核窗内持续非空闲过渡帧（is_idle_hud==false）绝不可当作稳定空闲帧跳过或计入 SlotHidden；
+    //    必须交由下方 run_safe_eat_with_rod_retry 走完整 2.6s 空闲等待路径（4a 延迟恢复空闲后正常吃食；4b 持续非空闲诚实报 PreWaitTimeout）。
+    {
+        auto draw_visible_food_slot = [&](Image& img) {
+            const Rect slot = mapper.bottom_anchored_roi("food_slot", 0);
+            const double cx = static_cast<double>(slot.x) + static_cast<double>(slot.w) * 0.5;
+            const double cy = static_cast<double>(slot.y) + static_cast<double>(slot.h) * 0.5;
+            const double r2 = 34.0 * 34.0;
+            for (int y = std::max(0, slot.y); y < std::min(img.height(), slot.bottom()); ++y) {
+                const double dy = static_cast<double>(y) - cy;
+                for (int x = std::max(0, slot.x); x < std::min(img.width(), slot.right()); ++x) {
+                    const double dx = static_cast<double>(x) - cx;
+                    if (dx * dx + dy * dy <= r2) {
+                        img.set_bgr(x, y, 52, 56, 62);
+                    }
+                }
+            }
+            img.fill_rect_bgr({slot.x + 28, slot.y + 28, 38, 38}, 30, 80, 220);
+        };
+
+        // 4a. 0.35s 内保持非空闲过渡帧（无零值/无食槽），0.60s 时切回空闲 HUD 并呈现真实零值与食槽 -> 正常吃食恢复，零跳过。
+        {
+            PondTestClock clk;
+            clk.t = 400.0;
+            const double ready_t = clk.t + 0.60;
+            CountingPondTouch tb;
+            TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku));
+
+            struct TimedIdleHud final : IHudProbe {
+                const PondTestClock* clock = nullptr;
+                double idle_after_s = 0.0;
+                bool is_idle_hud(const ImageView&, const CoordMapper&) override {
+                    return clock != nullptr && clock->now_s() >= idle_after_s;
+                }
+                bool is_rod_equipped(const ImageView&, const CoordMapper&) override { return true; }
+            } hud;
+            hud.clock = &clk;
+            hud.idle_after_s = ready_t;
+
+            struct TransitionFrames final : IFrameSource {
+                const PondTestClock* clock = nullptr;
+                const CountingPondTouch* touch = nullptr;
+                double idle_after_s = 0.0;
+                Image transition_img;
+                Image hungry_idle_img;
+                Image restored_idle_img;
+                Result<Image> capture() override {
+                    if (clock == nullptr || clock->now_s() < idle_after_s) {
+                        return Result<Image>::success(transition_img.clone());
+                    }
+                    if (touch != nullptr && touch->short_clicks >= 1) {
+                        return Result<Image>::success(restored_idle_img.clone());
+                    }
+                    return Result<Image>::success(hungry_idle_img.clone());
+                }
+            } frames;
+            frames.clock = &clk;
+            frames.touch = &tb;
+            frames.idle_after_s = ready_t;
+            frames.transition_img = Image(1280, 720, 3);
+            frames.transition_img.fill_bgr(75, 145, 85);
+            frames.restored_idle_img = frames.transition_img.clone();
+            frames.hungry_idle_img = frames.transition_img.clone();
+            draw_hollow_orange_zero(frames.hungry_idle_img);
+            draw_visible_food_slot(frames.hungry_idle_img);
+
+            FoodVision food;
+            PondStubOcr ocr;
+            std::vector<std::string> logs;
+
+            TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &tg;
+            ctx.clock = &clk;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.food = &food;
+            ctx.ocr = &ocr;
+            ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+            PondFishingConfig cfg = PondFishingConfig::from_json(
+                R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":true,"auto_lock_pitch":false})");
+            PatrolFishingResult out{};
+            pond_internal::PondPatrolSession sess(ctx, cfg, out);
+            sess.geometry = Size{1280, 720};
+            sess.safe = Rect{0, 0, 1280, 720};
+            sess.deadline = clk.now_s() + 60.0;
+
+            pond_internal::PondTickState ts{};
+            pond_internal::PondConfirmedCastCtx cc{};
+            cc.confirm = Result<Image>::success(frames.transition_img.clone());
+            cc.cf = cc.confirm.value.view();
+            cc.confirmed_scene.size = Size{1280, 720};
+            cc.confirmed_route.feet = Point{640, 420};
+            FishShadow tracked{};
+            tracked.cx = 500;
+            tracked.cy = 320;
+            AimCastOutcome aim{};
+            aim.cast_released = false;
+            aim.stamina_exhausted = true;
+            aim.status = AimCastStatus::StaminaExhausted;
+
+            services::AimStaminaAbortRecord rec{};
+            rec.trigger = services::EatTriggerSource::AimLowStaminaToast;
+            rec.toast_score = 0.90;
+            rec.eat_pt = mapper.bottom_anchored_point("eat_button");
+            services::set_last_aim_stamina_abort_record(rec);
+
+            const auto flow = sess.run_pond_reel_and_post(ts, cc, aim, false, tracked, {500, 320}, 0.2);
+            check(flow == pond_internal::PondFlow::ContinueTick && out.ok,
+                  "P2 non-idle >0.35s transition frame hands off to 2.6s wait and restores cleanly");
+            check(tb.short_clicks == 1 && out.eat_attempts == 1,
+                  "P2 non-idle >0.35s transition frame does NOT skip eat and completes 1 real eat click");
+            bool saw_skip_warn = false;
+            for (const auto& line : logs) {
+                if (line.find("跳过盲点空处") != std::string::npos) saw_skip_warn = true;
+            }
+            check(!saw_skip_warn, "P2 non-idle transition frame never logs false unconfirmed-visual skip");
+        }
+
+        // 4b. 全程持续非空闲帧（>0.35s 且超过 2.6s）：绝不误跳过或计入 SlotHidden，必须交由安全补食诚实报 PreWaitTimeout。
+        {
+            PondTestClock clk;
+            clk.t = 500.0;
+            CountingPondTouch tb;
+            TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku));
+            PondStubHud hud;
+            hud.idle = false;
+            hud.rod = true;
+
+            struct NonIdleFrames final : IFrameSource {
+                Image img;
+                Result<Image> capture() override { return Result<Image>::success(img.clone()); }
+            } frames;
+            frames.img = Image(1280, 720, 3);
+            frames.img.fill_bgr(75, 145, 85);
+
+            FoodVision food;
+            PondStubOcr ocr;
+            std::vector<std::string> logs;
+
+            TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &tg;
+            ctx.clock = &clk;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.food = &food;
+            ctx.ocr = &ocr;
+            ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+            PondFishingConfig cfg = PondFishingConfig::from_json(
+                R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":true,"auto_lock_pitch":false})");
+            PatrolFishingResult out{};
+            pond_internal::PondPatrolSession sess(ctx, cfg, out);
+            sess.geometry = Size{1280, 720};
+            sess.safe = Rect{0, 0, 1280, 720};
+            sess.deadline = clk.now_s() + 60.0;
+
+            pond_internal::PondTickState ts{};
+            pond_internal::PondConfirmedCastCtx cc{};
+            cc.confirm = Result<Image>::success(frames.img.clone());
+            cc.cf = cc.confirm.value.view();
+            cc.confirmed_scene.size = Size{1280, 720};
+            cc.confirmed_route.feet = Point{640, 420};
+            FishShadow tracked{};
+            tracked.cx = 500;
+            tracked.cy = 320;
+            AimCastOutcome aim{};
+            aim.cast_released = false;
+            aim.stamina_exhausted = true;
+            aim.status = AimCastStatus::StaminaExhausted;
+
+            services::AimStaminaAbortRecord rec{};
+            rec.trigger = services::EatTriggerSource::AimLowStaminaToast;
+            rec.toast_score = 0.90;
+            rec.eat_pt = mapper.bottom_anchored_point("eat_button");
+            services::set_last_aim_stamina_abort_record(rec);
+
+            const auto flow = sess.run_pond_reel_and_post(ts, cc, aim, false, tracked, {500, 320}, 0.2);
+            check(flow == pond_internal::PondFlow::BreakLoop && !out.ok,
+                  "P2 persistently non-idle frame stops via pre-eat guard instead of false skip");
+            check(out.error_code == "eat_pre_wait_timeout",
+                  "P2 persistently non-idle frame reports eat_pre_wait_timeout (not eat_slot_hidden)");
+            check(tb.clicks == 0 && tb.short_clicks == 0 && out.eat_attempts == 0,
+                  "P2 persistently non-idle frame performs 0 blind eat clicks");
+            bool saw_skip_warn = false;
+            for (const auto& line : logs) {
+                if (line.find("跳过盲点空处") != std::string::npos) saw_skip_warn = true;
+            }
+            check(!saw_skip_warn, "P2 persistently non-idle frame never enters unconfirmed-visual skip branch");
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1000,8 +1487,9 @@ int main() {
     test_pond_reel_post_unverified_release_auto_retracts_residual_active_line();
     test_p1_game_restart_splash_guard_stops_before_blind_tap();
     test_p3_1_step_move_failure_logs_warning_honestly();
+    test_pond_stamina_cancel_hint_suppressed_and_slot_hidden_guard();
     if (g_failed == 0) {
-        std::cout << "[test_pond_p1_fixes] ALL PASSED (12/12)\n";
+        std::cout << "[test_pond_p1_fixes] ALL PASSED (13/13)\n";
         return 0;
     }
     std::cerr << "[test_pond_p1_fixes] FAILED count=" << g_failed << "\n";

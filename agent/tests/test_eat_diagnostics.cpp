@@ -4,6 +4,14 @@
 
 #include <limits>
 #include <string>
+#include <vector>
+
+#include "petit/coord_mapper.hpp"
+#include "petit/food_vision.hpp"
+#include "petit/image.hpp"
+#include "petit/services/eat_service.hpp"
+#include "petit/tasks.hpp"
+#include "petit/touch_guard.hpp"
 
 using namespace petit;
 using namespace petit::detail;
@@ -21,6 +29,7 @@ PETIT_TEST(eat_diagnostics_code_roundtrip) {
         EatStopReason::BagCloseUnconfirmed,
         EatStopReason::BagCircuitBroken,
         EatStopReason::MaxAttemptsReached,
+        EatStopReason::SlotHidden,
     };
     for (EatStopReason r : all) {
         const std::string code = eat_stop_reason_code(r);
@@ -55,9 +64,15 @@ PETIT_TEST(eat_diagnostics_classify_branches) {
     res.stop_reason_code = "eat_click_failed";
     EXPECT_TRUE(classify_eat_stop_reason(res, false, true) == EatStopReason::ClickFailed);
 
+    res.stop_reason_code = "eat_slot_hidden";
+    EXPECT_TRUE(classify_eat_stop_reason(res, false, true) == EatStopReason::SlotHidden);
+
     EXPECT_EQ(std::string(resolve_fishing_interrupt_reason(
                   FishingStopReason::OutOfStaminaNoFood, EatStopReason::FoodNotConfigured)),
               std::string("eat_food_not_configured"));
+    EXPECT_EQ(std::string(resolve_fishing_interrupt_reason(
+                  FishingStopReason::EatCircuitBroken, EatStopReason::SlotHidden)),
+              std::string("eat_slot_hidden"));
     EXPECT_EQ(std::string(resolve_fishing_interrupt_reason(
                   FishingStopReason::NetworkFatal, EatStopReason::None)),
               std::string("network_fatal"));
@@ -96,6 +111,101 @@ PETIT_TEST(eat_diagnostics_failure_summary_formatting) {
     EXPECT_TRUE(s2.find("已发进食键 0 次") != std::string::npos);
     EXPECT_TRUE(s2.find("活跃触点=0") != std::string::npos);
     EXPECT_TRUE(s2.find("前置等待") == std::string::npos);
+}
+
+PETIT_TEST(eat_slot_hidden_no_blind_click_and_real_trigger_source) {
+    using petit::services::EatTriggerSource;
+    using petit::services::ScopedEatTriggerSource;
+    EXPECT_EQ(std::string(petit::services::eat_trigger_source_code(EatTriggerSource::AimHungerZero)),
+              std::string("aim_hunger_zero"));
+    EXPECT_EQ(std::string(petit::services::eat_trigger_source_cn(EatTriggerSource::AimLowStaminaToast)),
+              std::string("瞄准低体力"));
+    EXPECT_EQ(std::string(petit::services::eat_trigger_source_cn(EatTriggerSource::PostCatchZero)),
+              std::string("上鱼后零值"));
+    EXPECT_TRUE(petit::services::is_visual_only_aim_trigger(EatTriggerSource::AimHungerZero));
+    EXPECT_TRUE(petit::services::is_visual_only_aim_trigger(EatTriggerSource::AimLowStaminaToast));
+    EXPECT_FALSE(petit::services::is_visual_only_aim_trigger(EatTriggerSource::AimOcrNoStamina));
+
+    // RAII 作用域嵌套与自动恢复
+    EXPECT_TRUE(petit::services::current_scoped_eat_trigger_source() == EatTriggerSource::None);
+    {
+        ScopedEatTriggerSource outer(EatTriggerSource::AimLowStaminaToast);
+        EXPECT_TRUE(petit::services::current_scoped_eat_trigger_source() == EatTriggerSource::AimLowStaminaToast);
+        {
+            ScopedEatTriggerSource inner(EatTriggerSource::PostCatchZero);
+            EXPECT_TRUE(petit::services::current_scoped_eat_trigger_source() == EatTriggerSource::PostCatchZero);
+        }
+        EXPECT_TRUE(petit::services::current_scoped_eat_trigger_source() == EatTriggerSource::AimLowStaminaToast);
+    }
+    EXPECT_TRUE(petit::services::current_scoped_eat_trigger_source() == EatTriggerSource::None);
+
+    // 快捷栏不可见 + 无低体力/零值指示 + force_attempt=true -> 0 次盲点，归类 SlotHidden 且保留真实 trigger_source
+    struct SimpleClock final : petit::IClock {
+        double t = 50.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { if (s > 0.0) t += s; }
+    } clock;
+    struct CountingTouch final : petit::ITouchBackend {
+        int clicks = 0;
+        int short_clicks = 0;
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { ++clicks; return true; }
+        bool click_short(int, int, int, int, int) override { ++short_clicks; return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    } tb;
+    struct PlainFrames final : petit::IFrameSource {
+        petit::Result<petit::Image> capture() override {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(110, 150, 90);
+            return petit::Result<petit::Image>::success(std::move(img));
+        }
+    } frames;
+    struct EmptyOcr final : petit::IOcrProvider {
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect&) override { return {}; }
+    } ocr;
+
+    petit::CoordMapper mapper(1280, 720);
+    petit::FoodVision food;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.food = &food;
+
+    petit::AutoEatConfig cfg{};
+    cfg.defer_when_slot_hidden = false;
+    cfg.slot_reappear_timeout_s = 0.20;
+    {
+        ScopedEatTriggerSource scope(EatTriggerSource::AimLowStaminaToast);
+        const petit::AutoEatResult res = petit::run_auto_eat(ctx, cfg, /*force_attempt=*/true);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::CircuitBroken);
+        EXPECT_EQ(res.attempts, 0);
+        EXPECT_EQ(tb.clicks, 0);
+        EXPECT_EQ(tb.short_clicks, 0);
+        EXPECT_EQ(res.stop_reason_code, std::string("eat_slot_hidden"));
+        EXPECT_TRUE(classify_eat_stop_reason(res, false, true) == EatStopReason::SlotHidden);
+        EXPECT_TRUE(res.message.find("触发源=瞄准低体力") != std::string::npos);
+        EXPECT_TRUE(res.message.find("触发源=强制补食") == std::string::npos);
+        EXPECT_TRUE(res.message.find("快捷食物栏不可见") != std::string::npos);
+        EXPECT_TRUE(res.message.find("eat_pt=") != std::string::npos);
+        EXPECT_TRUE(res.message.find("进食后未能确认体力恢复") == std::string::npos);
+    }
+    {
+        ScopedEatTriggerSource scope(EatTriggerSource::PostCatchZero);
+        const petit::AutoEatResult res = petit::run_auto_eat(ctx, cfg, /*force_attempt=*/true);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::CircuitBroken);
+        EXPECT_EQ(res.attempts, 0);
+        EXPECT_EQ(tb.clicks, 0);
+        EXPECT_EQ(tb.short_clicks, 0);
+        EXPECT_EQ(res.stop_reason_code, std::string("eat_slot_hidden"));
+        EXPECT_TRUE(res.message.find("触发源=上鱼后零值") != std::string::npos);
+        EXPECT_TRUE(res.message.find("触发源=强制补食") == std::string::npos);
+    }
 }
 
 int main() {

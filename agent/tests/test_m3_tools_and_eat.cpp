@@ -613,7 +613,7 @@ void test_eat_diagnostics_reasons_and_overeat_cancel() {
              EatStopReason::Disabled, EatStopReason::FoodNotConfigured, EatStopReason::FoodExhausted,
              EatStopReason::PreWaitTimeout, EatStopReason::Unconfirmed, EatStopReason::ClickFailed,
              EatStopReason::StateBlocked, EatStopReason::BagMisopened, EatStopReason::BagCloseUnconfirmed,
-             EatStopReason::BagCircuitBroken, EatStopReason::MaxAttemptsReached}) {
+             EatStopReason::BagCircuitBroken, EatStopReason::MaxAttemptsReached, EatStopReason::SlotHidden}) {
         const std::string_view code = eat_stop_reason_code(r);
         expect_true(!code.empty() && !std::string_view(eat_stop_reason_cn(r)).empty() &&
                         parse_eat_stop_reason(code) == r,
@@ -1034,6 +1034,143 @@ void test_eat_dynamic_sea_ripple_no_false_restore_and_shifted_hud() {
     }
 }
 
+// 14. 快捷栏隐藏禁止盲点空处且准确归类 SlotHidden + 正常补食与真未恢复零回归。
+void test_eat_slot_hidden_no_blind_click_and_normal_regression() {
+    // 14a. food_slot_visible=false 且无低体力/零值指示（defer_when_slot_hidden=false, force_attempt=true）：
+    //      发 0 次盲点，归类 EatStopReason::SlotHidden（绝非 Unconfirmed），提示包含 eat_pt 与校准引导。
+    {
+        TestEnv env;
+        const Image frame = make_bgr_frame(1280, 720, 90, 120, 110);
+        env.ctx.is_idle_hud = [](const ImageView&, const CoordMapper&) { return true; };
+        env.ctx.capture_frame = [&]() { return Result<Image>::success(frame.clone()); };
+
+        AutoEatServiceConfig cfg{};
+        cfg.defer_when_slot_hidden = false;
+        cfg.slot_reappear_timeout_s = 0.25;
+        AutoEatService eat(cfg);
+        eat.set_probe_hooks(FoodProbeHooks{
+            [](const ImageView&, const CoordMapper&) {
+                return FoodPerception{false, false, false, false, false, false, 0.0, 0.0};
+            },
+            {},
+            {},
+            [](const ImageView&, const ImageView&, const CoordMapper&) { return false; }});
+
+        FramePerception fp;
+        fp.reset_for_frame(frame.view(), 801u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s, /*force_attempt=*/true);
+        const Point ep = env.mapper.bottom_anchored_point("eat_button");
+        const std::string ep_str = "(" + std::to_string(ep.x) + "," + std::to_string(ep.y) + ")";
+        expect_true(res.outcome == EatOutcome::CircuitBroken &&
+                        res.error_code == ErrorCode::GuardEatBlocked &&
+                        res.diagnostics.reason == EatStopReason::SlotHidden &&
+                        res.diagnostics.reason != EatStopReason::Unconfirmed &&
+                        res.attempts == 0 && env.backend.events.empty() &&
+                        res.message.find(ep_str) != std::string::npos &&
+                        res.message.find("快捷食物栏不可见") != std::string::npos,
+                    "hidden slot with no stamina indicator sends 0 blind clicks and returns SlotHidden with eat_pt");
+    }
+
+    // 14b. 真实确认到低体力/零值但快捷食物栏始终不可见且点击未恢复：准确归类 SlotHidden（绝非 Unconfirmed）。
+    for (const bool use_zero : {true, false}) {
+        TestEnv env;
+        const Image frame = make_bgr_frame(1280, 720, 95, 115, 105);
+        env.ctx.is_idle_hud = [](const ImageView&, const CoordMapper&) { return true; };
+        env.ctx.capture_frame = [&]() { return Result<Image>::success(frame.clone()); };
+
+        AutoEatServiceConfig cfg{};
+        cfg.defer_when_slot_hidden = false;
+        cfg.slot_reappear_timeout_s = 0.20;
+        cfg.settle_timeout_s = 0.40;
+        cfg.poll_interval_s = 0.15;
+        cfg.max_eat_attempts = 2;
+        AutoEatService eat(cfg);
+        eat.set_probe_hooks(FoodProbeHooks{
+            [use_zero](const ImageView&, const CoordMapper&) {
+                return FoodPerception{false, use_zero, !use_zero, true, false, false,
+                                      use_zero ? 0.92 : 0.0, use_zero ? 0.0 : 0.91};
+            },
+            {},
+            {},
+            [](const ImageView&, const ImageView&, const CoordMapper&) { return false; }});
+
+        FramePerception fp;
+        fp.reset_for_frame(frame.view(), use_zero ? 802u : 803u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s, /*force_attempt=*/false);
+        expect_true(res.outcome == EatOutcome::CircuitBroken &&
+                        res.error_code == ErrorCode::GuardEatBlocked &&
+                        res.diagnostics.reason == EatStopReason::SlotHidden &&
+                        res.diagnostics.reason != EatStopReason::Unconfirmed &&
+                        res.message.find("eat_pt=") != std::string::npos,
+                    "confirmed stamina indicator with persistently hidden slot classifies as SlotHidden");
+    }
+
+    // 14c. 正常补食路径零回归：快捷栏可见 + 真实零值 -> 正常点击 eat_button 并确认恢复 AteRestored。
+    {
+        TestEnv env;
+        const Image frame = make_bgr_frame(1280, 720, 80, 120, 140);
+        env.ctx.is_idle_hud = [](const ImageView&, const CoordMapper&) { return true; };
+        env.ctx.capture_frame = [&]() { return Result<Image>::success(frame.clone()); };
+
+        AutoEatServiceConfig cfg{};
+        cfg.defer_when_slot_hidden = false;
+        cfg.settle_timeout_s = 0.60;
+        cfg.poll_interval_s = 0.15;
+        AutoEatService eat(cfg);
+        eat.set_probe_hooks(FoodProbeHooks{
+            [&](const ImageView&, const CoordMapper&) {
+                const bool zero = env.backend.count_kind("click_short") == 0;
+                return FoodPerception{true, zero, false, true, true, false, zero ? 0.94 : 0.0, 0.0};
+            },
+            {},
+            {},
+            [&](const ImageView&, const ImageView&, const CoordMapper&) {
+                return env.backend.count_kind("click_short") >= 1;
+            }});
+
+        FramePerception fp;
+        fp.reset_for_frame(frame.view(), 804u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s, /*force_attempt=*/false);
+        expect_true(res.outcome == EatOutcome::AteRestored &&
+                        res.attempts == 1 &&
+                        env.backend.count_kind("click_short") == 1 &&
+                        env.backend.has_click_near(env.mapper.bottom_anchored_point("eat_button")),
+                    "visible slot with real hunger zero clicks eat_button and restores cleanly");
+    }
+
+    // 14d. 真实未恢复零回归：快捷栏可见但点击后仍未恢复 -> 仍正确归类 Unconfirmed（绝不误报 SlotHidden）。
+    {
+        TestEnv env;
+        const Image frame = make_bgr_frame(1280, 720, 80, 120, 140);
+        env.ctx.is_idle_hud = [](const ImageView&, const CoordMapper&) { return true; };
+        env.ctx.capture_frame = [&]() { return Result<Image>::success(frame.clone()); };
+
+        AutoEatServiceConfig cfg{};
+        cfg.defer_when_slot_hidden = false;
+        cfg.settle_timeout_s = 0.40;
+        cfg.poll_interval_s = 0.15;
+        cfg.max_eat_attempts = 2;
+        AutoEatService eat(cfg);
+        eat.set_probe_hooks(FoodProbeHooks{
+            [](const ImageView&, const CoordMapper&) {
+                return FoodPerception{true, true, false, true, true, false, 0.93, 0.0};
+            },
+            {},
+            {},
+            [](const ImageView&, const ImageView&, const CoordMapper&) { return false; }});
+
+        FramePerception fp;
+        fp.reset_for_frame(frame.view(), 805u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s, /*force_attempt=*/false);
+        expect_true(res.outcome == EatOutcome::CircuitBroken &&
+                        res.error_code == ErrorCode::GuardEatBlocked &&
+                        res.diagnostics.reason == EatStopReason::Unconfirmed &&
+                        res.diagnostics.reason != EatStopReason::SlotHidden &&
+                        res.attempts == 2 && env.backend.count_kind("click_short") == 2,
+                    "visible slot failing to recover after taps still classifies as Unconfirmed");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1050,11 +1187,12 @@ int main() {
     test_eat_shared_slots_workbench_parity_and_slot_hidden_wait();
     test_eat_closed_loop_overeat_dark_backdrop_and_no_blind_double_tap();
     test_eat_dynamic_sea_ripple_no_false_restore_and_shifted_hud();
+    test_eat_slot_hidden_no_blind_click_and_normal_regression();
 
     if (g_failures > 0) {
         std::cerr << "[test_m3_tools_and_eat] FAILED count=" << g_failures << "\n";
         return 1;
     }
-    std::cout << "[test_m3_tools_and_eat] PASSED (13 test suites)\n";
+    std::cout << "[test_m3_tools_and_eat] PASSED (14 test suites)\n";
     return 0;
 }

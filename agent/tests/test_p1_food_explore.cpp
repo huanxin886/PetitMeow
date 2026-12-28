@@ -1433,9 +1433,8 @@ PETIT_TEST(P1AutoRefillPortableFoodBagGridAndEndToEndRecovery) {
 
         auto make_hungry_empty_world = [&]() {
             petit::Image img = make_world_bg();
-            // 绘制低饥饿橙色空心 "0" + 空叉勺槽模板
-            img.fill_rect_bgr({1090, 240, 24, 34}, 45, 110, 245);
-            img.fill_rect_bgr({1096, 246, 12, 22}, 80, 120, 70);
+            // 绘制真实几何比例的 12x16 橙色空心 "0" + 空叉勺槽模板
+            stamp_zero_hunger(img, mapper);
             const petit::Rect sr = mapper.roi("food_slot");
             blit_bgr(img, empty720.value, sr.x + (sr.w - empty720.value.width()) / 2,
                      sr.y + (sr.h - empty720.value.height()) / 2);
@@ -1443,11 +1442,11 @@ PETIT_TEST(P1AutoRefillPortableFoodBagGridAndEndToEndRecovery) {
         };
         auto make_hungry_refilled_world = [&]() {
             petit::Image img = make_world_bg();
-            img.fill_rect_bgr({1090, 240, 24, 34}, 45, 110, 245);
-            img.fill_rect_bgr({1096, 246, 12, 22}, 80, 120, 70);
-            // 食物槽内替换为彩色水果圆盘（与 empty 模板完全不同）
-            const petit::Rect sr = mapper.roi("food_slot");
-            img.fill_rect_bgr(sr, 30, 80, 220);
+            // 补食前仍为低饥饿空心 "0"，快捷食物槽恢复为带彩色水果图标的 r=34 圆形食槽（与空叉勺模板明显不同且保留外环对比度）
+            stamp_zero_hunger(img, mapper);
+            stamp_mobile_food_disc(img, mapper);
+            const petit::Rect sr = mapper.bottom_anchored_roi("food_slot", 0);
+            img.fill_rect_bgr({sr.x + 28, sr.y + 28, 38, 38}, 30, 80, 220);
             return img;
         };
         auto make_regular_bag_frame = [&]() {

@@ -9,6 +9,7 @@
 #include "aim_r24_test_support.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/hud_icon_tiny_classifier.hpp"
+#include "petit/services/eat_service.hpp"
 #include "tasks/fishing/aim/aim_r24_guards.hpp"
 
 namespace {
@@ -2923,6 +2924,249 @@ PETIT_TEST(PondNonIdleRetract_CancelRedConfirmedWeakCornerOnlyNeverRetracts) {
         }
     }
     EXPECT_TRUE(saw_zero_act_fish);
+}
+
+// 瞄准阶段视觉 2 帧防抖与 1 帧 OCR 立即触发 + 结构化触发源诊断日志回归测试。
+PETIT_TEST(AimVisualStaminaTwoFrameDebounceAndOcrImmediate) {
+    BobberHookResetGuard hook_guard;
+    CoordMapper mapper(1280, 720);
+
+    // 合成高对比度低体力吐司模板（深炭底 + 亮白字符）
+    Image toast_tpl(48, 22, 3);
+    toast_tpl.fill_bgr(55, 55, 55);
+    toast_tpl.fill_rect_bgr({8, 6, 6, 10}, 240, 240, 240);
+    toast_tpl.fill_rect_bgr({20, 6, 8, 10}, 240, 240, 240);
+    toast_tpl.fill_rect_bgr({34, 6, 6, 10}, 240, 240, 240);
+
+    auto draw_hollow_orange_zero = [&](Image& img) {
+        const Rect hz = mapper.bottom_anchored_roi("hunger_zero", 0);
+        const int cx = hz.x + hz.w / 2;
+        const int cy = hz.y + hz.h / 2;
+        for (int dy = -8; dy <= 8; ++dy) {
+            for (int dx = -5; dx <= 5; ++dx) {
+                if (std::abs(dx) < 4 && std::abs(dy) < 6) continue;
+                const int px = cx + dx;
+                const int py = cy + dy;
+                if (px >= 0 && px < img.width() && py >= 0 && py < img.height()) {
+                    img.set_bgr(px, py, 20, 110, 245);
+                }
+            }
+        }
+    };
+    auto stamp_toast = [&](Image& img) {
+        const Rect strip = mapper.roi("low_stamina_strip");
+        img.fill_rect_bgr(strip, 55, 55, 55);
+        const Rect troi = mapper.roi("low_stamina_toast");
+        const int ox = troi.x + 120;
+        const int oy = troi.y + 20;
+        for (int y = 0; y < toast_tpl.height(); ++y) {
+            for (int x = 0; x < toast_tpl.width(); ++x) {
+                const auto* p = toast_tpl.ptr(x, y);
+                img.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
+            }
+        }
+    };
+    auto stamp_center_toast_pill = [&](Image& img) {
+        const Rect r = mapper.roi("center_toast");
+        const int x0 = r.x + 80;
+        const int y0 = r.y + 20;
+        img.fill_rect_bgr({x0, y0, 220, 28}, 52, 52, 52);
+        for (int gx = 0; gx < 6; ++gx) {
+            img.fill_rect_bgr({x0 + 36 + gx * 24, y0 + 6, 8, 16}, 242, 242, 242);
+        }
+    };
+    auto has_full_diag_log = [&](const std::vector<std::string>& logs, std::string_view expected_trigger) {
+        const std::string tok = "trigger=" + std::string(expected_trigger);
+        for (const auto& line : logs) {
+            if (line.find(tok) != std::string::npos &&
+                line.find("zero_score=") != std::string::npos &&
+                line.find("zero_geom_ok=") != std::string::npos &&
+                line.find("toast_score=") != std::string::npos &&
+                line.find("slot_visible=") != std::string::npos &&
+                line.find("food_configured=") != std::string::npos &&
+                line.find("eat_pt=(") != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // 1. 单帧纯视觉 hunger_zero 与单帧纯视觉 low_stamina_toast（第 2 帧恢复正常）均不得中断瞄准。
+    for (const bool flash_zero : {true, false}) {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        FoodVision food;
+        food.set_no_stamina_template(toast_tpl);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        const Point target{640, 320};
+        int frame_no = 0;
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                return (frame_no <= 1) ? make_miss_ai_bobber({620, 320}) : make_solid_ai_bobber(target, 0.96);
+            });
+        LambdaFrames frames([&](int idx) {
+            frame_no = idx;
+            clock.sleep_s(0.05);
+            Image img(1280, 720, 3);
+            img.fill_bgr(145, 115, 55);
+            if (idx == 1) {
+                if (flash_zero) draw_hollow_orange_zero(img);
+                else stamp_toast(img);
+            }
+            return img;
+        });
+        LambdaHudProbe hud([]() { return true; });
+        auto live_fish = [&](const ImageView&) {
+            FishShadow f{};
+            f.cx = target.x;
+            f.cy = target.y;
+            f.score = 80.0;
+            return std::vector<FishShadow>{f};
+        };
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vb;
+        ctx.food = &food;
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, target, 0.18, 1.5, true, true, OceanSide::None, false, {},
+            live_fish, std::nullopt, CastStrategy::V040Adaptive);
+        EXPECT_FALSE(ar.stamina_exhausted);
+        EXPECT_TRUE(ar.status != AimCastStatus::StaminaExhausted);
+        EXPECT_TRUE(ar.cast_released);
+        EXPECT_FALSE(petit::services::last_aim_stamina_abort_record().valid());
+    }
+
+    // 2. 连续 2 帧纯视觉 hunger_zero / low_stamina_toast 正常触发 stamina_exhausted，并记录结构化触发源与全量诊断日志。
+    for (const bool two_frame_zero : {true, false}) {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        FoodVision food;
+        food.set_no_stamina_template(toast_tpl);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        int frames_seen = 0;
+        petit::detail::set_bobber_detect_test_hook(
+            [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                return make_miss_ai_bobber({620, 320});
+            });
+        LambdaFrames frames([&](int idx) {
+            frames_seen = idx;
+            clock.sleep_s(0.05);
+            Image img(1280, 720, 3);
+            img.fill_bgr(145, 115, 55);
+            if (two_frame_zero) draw_hollow_orange_zero(img);
+            else stamp_toast(img);
+            return img;
+        });
+        LambdaHudProbe hud([]() { return true; });
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vb;
+        ctx.food = &food;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, Point{640, 320}, 0.18, 1.5, true, true, OceanSide::None, false, {}, {},
+            std::nullopt, CastStrategy::V040Adaptive);
+        EXPECT_TRUE(ar.stamina_exhausted);
+        EXPECT_EQ(ar.status, AimCastStatus::StaminaExhausted);
+        EXPECT_EQ(frames_seen, 2);
+
+        const auto rec = petit::services::last_aim_stamina_abort_record();
+        const auto expected_src = two_frame_zero
+                                      ? petit::services::EatTriggerSource::AimHungerZero
+                                      : petit::services::EatTriggerSource::AimLowStaminaToast;
+        EXPECT_TRUE(rec.valid());
+        EXPECT_TRUE(rec.trigger == expected_src);
+        EXPECT_EQ(rec.eat_pt, mapper.bottom_anchored_point("eat_button"));
+        if (two_frame_zero) {
+            EXPECT_TRUE(rec.zero_geom_ok);
+            EXPECT_TRUE(rec.zero_score >= FoodVision::kZeroMaskCcThreshold);
+        } else {
+            EXPECT_TRUE(rec.toast_score >= FoodVision::kLowStaminaToastCcThreshold);
+        }
+        EXPECT_TRUE(has_full_diag_log(logs, petit::services::eat_trigger_source_code(expected_src)));
+    }
+
+    // 3. OCR 低体力提示 1 帧立即生效（无需等 2 帧），触发源为 aim_ocr_no_stamina。
+    {
+        FakeClock clock;
+        RecordingTouch touch;
+        touch.clock = &clock;
+        TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+        FoodVision food;
+        food.set_no_stamina_template(toast_tpl);
+        VisionBundle vb;
+        vb.bobber.set_templates({}, make_minimal_miss_tpl());
+
+        struct NoStaminaOcr final : IOcrProvider {
+            std::vector<OcrHit> recognize(const ImageView&, const Rect&) override {
+                return {{"没有力气了", {540, 210, 180, 32}, 0.97}};
+            }
+        } ocr;
+
+        int frames_seen = 0;
+        petit::detail::set_bobber_detect_test_hook(
+            [](const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*) {
+                BobberHit bh{};
+                bh.state = BobberState::Red;
+                bh.center = {640, 320};
+                bh.scale = 1.0;
+                return bh;
+            });
+        LambdaFrames frames([&](int idx) {
+            frames_seen = idx;
+            clock.sleep_s(0.05);
+            Image img(1280, 720, 3);
+            img.fill_bgr(145, 115, 55);
+            stamp_center_toast_pill(img);
+            return img;
+        });
+        LambdaHudProbe hud([]() { return true; });
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vb;
+        ctx.food = &food;
+        ctx.ocr = &ocr;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        const auto ar = aim_and_cast_reticle_guarded(
+            ctx, Point{640, 320}, 0.18, 1.5, true, true, OceanSide::None, false, {}, {},
+            std::nullopt, CastStrategy::V040Adaptive);
+        EXPECT_TRUE(ar.stamina_exhausted);
+        EXPECT_EQ(ar.status, AimCastStatus::StaminaExhausted);
+        EXPECT_EQ(frames_seen, 1);
+
+        const auto rec = petit::services::last_aim_stamina_abort_record();
+        EXPECT_TRUE(rec.valid());
+        EXPECT_TRUE(rec.trigger == petit::services::EatTriggerSource::AimOcrNoStamina);
+        EXPECT_TRUE(has_full_diag_log(logs, "aim_ocr_no_stamina"));
+    }
 }
 
 } // namespace

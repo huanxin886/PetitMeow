@@ -775,7 +775,9 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
         fail("pond_aim_capture", "瞄准时截屏失败");
         return PondFlow::BreakLoop;
     }
-    if (!aim.cast_released && pond_scene_water_valid(confirmed_scene)) {
+    if (!aim.cast_released && !aim.stamina_exhausted &&
+        aim.status != AimCastStatus::StaminaExhausted &&
+        pond_scene_water_valid(confirmed_scene)) {
         const auto approach = detail::choose_pond_shore_approach(
             confirmed_route.feet, center(ac.tracked), ctx.mapper->scale());
         if (const auto cancel_hint = detail::infer_pond_cancel_hint(

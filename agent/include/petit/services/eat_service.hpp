@@ -30,11 +30,61 @@ enum class EatStopReason : std::uint8_t {
     BagCloseUnconfirmed, // 退出食物背包后未确认界面恢复
     BagCircuitBroken,    // 连续误开食物背包达到上限，自动进食已熔断暂停
     MaxAttemptsReached,  // 体力恢复尝试次数已达上限
+    SlotHidden,          // 快捷食物栏不可见或按键坐标可能偏移（与已点击食槽仍未恢复的 Unconfirmed 分离）
 };
 
 [[nodiscard]] const char* eat_stop_reason_code(EatStopReason reason) noexcept;
 [[nodiscard]] const char* eat_stop_reason_cn(EatStopReason reason) noexcept;
 [[nodiscard]] EatStopReason parse_eat_stop_reason(std::string_view code) noexcept;
+
+// 补食/低体力触发源（强类型区分瞄准纯视觉、瞄准 OCR、收线与上鱼后零值，供诊断上下文透传）。
+enum class EatTriggerSource : std::uint8_t {
+    None = 0,
+    AimHungerZero,      // 瞄准期纯视觉识别体力归零（aim_hunger_zero）
+    AimLowStaminaToast, // 瞄准期纯视觉识别低体力提示（aim_low_stamina_toast）
+    AimOcrNoStamina,    // 瞄准期 OCR 证实低体力提示（aim_ocr_no_stamina）
+    ReelStamina,        // 等咬/收线阶段低体力提示（reel_stamina）
+    PostCatchZero,      // 钓获上鱼后快检体力归零（post_catch_zero）
+    Forced,             // 未细分来源的强制补食（forced）
+};
+
+[[nodiscard]] const char* eat_trigger_source_code(EatTriggerSource source) noexcept;
+[[nodiscard]] const char* eat_trigger_source_cn(EatTriggerSource source) noexcept;
+[[nodiscard]] constexpr bool is_visual_only_aim_trigger(EatTriggerSource source) noexcept {
+    return source == EatTriggerSource::AimHungerZero ||
+           source == EatTriggerSource::AimLowStaminaToast;
+}
+
+// 瞄准阶段低体力中断的结构化诊断快照，供鱼塘等上层调用方消费。
+struct AimStaminaAbortRecord {
+    EatTriggerSource trigger = EatTriggerSource::None;
+    double zero_score = 0.0;
+    bool zero_geom_ok = false;
+    double toast_score = 0.0;
+    bool slot_visible = false;
+    bool food_configured = false;
+    Point eat_pt{};
+
+    [[nodiscard]] bool valid() const noexcept { return trigger != EatTriggerSource::None; }
+};
+
+void set_last_aim_stamina_abort_record(const AimStaminaAbortRecord& record) noexcept;
+void clear_last_aim_stamina_abort_record() noexcept;
+[[nodiscard]] AimStaminaAbortRecord last_aim_stamina_abort_record() noexcept;
+
+// RAII 作用域：为当前线程内的 run_auto_eat 透传真实补食触发源，析构时自动恢复旧值防跨调用串台。
+class ScopedEatTriggerSource {
+public:
+    explicit ScopedEatTriggerSource(EatTriggerSource source) noexcept;
+    ~ScopedEatTriggerSource() noexcept;
+    ScopedEatTriggerSource(const ScopedEatTriggerSource&) = delete;
+    ScopedEatTriggerSource& operator=(const ScopedEatTriggerSource&) = delete;
+
+private:
+    EatTriggerSource prev_ = EatTriggerSource::None;
+};
+
+[[nodiscard]] EatTriggerSource current_scoped_eat_trigger_source() noexcept;
 
 // 自动进食执行结果枚举。
 enum class EatOutcome : std::uint8_t {

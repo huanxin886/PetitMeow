@@ -52,7 +52,7 @@ struct ReasonMeta {
     const char* cn;
 };
 
-constexpr std::array<ReasonMeta, 11> kReasonTable = {{
+constexpr std::array<ReasonMeta, 12> kReasonTable = {{
     {EatStopReason::Disabled, "eat_disabled", "未开启自动吃食物"},
     {EatStopReason::FoodNotConfigured, "eat_food_not_configured", "快捷栏未配置食物"},
     {EatStopReason::FoodExhausted, "eat_food_exhausted", "快捷栏已无食物"},
@@ -64,7 +64,26 @@ constexpr std::array<ReasonMeta, 11> kReasonTable = {{
     {EatStopReason::BagCloseUnconfirmed, "eat_bag_close_unconfirmed", "退出食物背包后未确认快捷栏恢复"},
     {EatStopReason::BagCircuitBroken, "eat_bag_circuit_broken", "连续误开食物背包，自动进食已暂停"},
     {EatStopReason::MaxAttemptsReached, "eat_max_attempts", "体力恢复尝试次数已达上限"},
+    {EatStopReason::SlotHidden, "eat_slot_hidden", "快捷食物栏不可见或按键坐标可能偏移"},
 }};
+
+struct TriggerSourceMeta {
+    EatTriggerSource source;
+    const char* code;
+    const char* cn;
+};
+
+constexpr std::array<TriggerSourceMeta, 6> kTriggerSourceTable = {{
+    {EatTriggerSource::AimHungerZero, "aim_hunger_zero", "瞄准零值"},
+    {EatTriggerSource::AimLowStaminaToast, "aim_low_stamina_toast", "瞄准低体力"},
+    {EatTriggerSource::AimOcrNoStamina, "aim_ocr_no_stamina", "瞄准OCR低体力"},
+    {EatTriggerSource::ReelStamina, "reel_stamina", "收线低体力"},
+    {EatTriggerSource::PostCatchZero, "post_catch_zero", "上鱼后零值"},
+    {EatTriggerSource::Forced, "forced", "强制补食"},
+}};
+
+thread_local AimStaminaAbortRecord g_last_aim_stamina_abort{};
+thread_local EatTriggerSource g_scoped_eat_trigger_source = EatTriggerSource::None;
 
 double region_mean_diff(const ImageView& before, const ImageView& after, const Rect& roi) noexcept {
     if (roi.w < 4 || roi.h < 4) return 0.0;
@@ -198,6 +217,45 @@ bool is_luma_grid_modal_dimmed(const PreEatLumaGrid& before, const PreEatLumaGri
 const char* eat_stop_reason_code(EatStopReason r) noexcept { for (const auto& m : kReasonTable) if (m.reason == r) return m.code; return ""; }
 const char* eat_stop_reason_cn(EatStopReason r) noexcept { for (const auto& m : kReasonTable) if (m.reason == r) return m.cn; return ""; }
 EatStopReason parse_eat_stop_reason(std::string_view code) noexcept { for (const auto& m : kReasonTable) if (code == m.code) return m.reason; return EatStopReason::None; }
+
+const char* eat_trigger_source_code(EatTriggerSource source) noexcept {
+    for (const auto& m : kTriggerSourceTable) {
+        if (m.source == source) return m.code;
+    }
+    return "";
+}
+
+const char* eat_trigger_source_cn(EatTriggerSource source) noexcept {
+    for (const auto& m : kTriggerSourceTable) {
+        if (m.source == source) return m.cn;
+    }
+    return "";
+}
+
+void set_last_aim_stamina_abort_record(const AimStaminaAbortRecord& record) noexcept {
+    g_last_aim_stamina_abort = record;
+}
+
+void clear_last_aim_stamina_abort_record() noexcept {
+    g_last_aim_stamina_abort = AimStaminaAbortRecord{};
+}
+
+AimStaminaAbortRecord last_aim_stamina_abort_record() noexcept {
+    return g_last_aim_stamina_abort;
+}
+
+ScopedEatTriggerSource::ScopedEatTriggerSource(EatTriggerSource source) noexcept
+    : prev_(g_scoped_eat_trigger_source) {
+    g_scoped_eat_trigger_source = source;
+}
+
+ScopedEatTriggerSource::~ScopedEatTriggerSource() noexcept {
+    g_scoped_eat_trigger_source = prev_;
+}
+
+EatTriggerSource current_scoped_eat_trigger_source() noexcept {
+    return g_scoped_eat_trigger_source;
+}
 
 const char* eat_outcome_cn(EatOutcome outcome) noexcept {
     switch (outcome) {
@@ -633,6 +691,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
     FoodBagGuard bag_guard{};
     bool prev_unverified = false, any_progress = false, last_click_failed = false, had_confirmed_zero = false;
     bool saw_confirm_modal = false;
+    bool slot_hidden_unresolved = false;
     PreEatLumaGrid last_pre_luma{};
 
     // 即将因达最大尝试次数触发 CircuitBroken 前的有界安全退回：
@@ -769,10 +828,28 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
             }
         }
         if (st.hunger_zero) had_confirmed_zero = true;
+        // 统一检查食槽可见性：FoodVision::inspect 在无低体力指示时会早退而不测食槽可见性，故未设 inspect_food 钩子时
+        // 需补调 check_slot_visible；已设 inspect_food 且未单设 is_slot_visible 钩子时直接采信 st.food_slot_visible 避免重复回调。
+        auto is_slot_visible_on_frame = [&](const perception::FoodPerception& fp_food,
+                                            const ImageView& frame_v) -> bool {
+            if (fp_food.food_slot_visible) return true;
+            if (hooks_.is_slot_visible) return hooks_.is_slot_visible(frame_v, *ctx.mapper);
+            if (hooks_.inspect_food) return false;
+            return check_slot_visible(ctx, frame_v);
+        };
+        auto format_default_eat_pt = [&]() -> std::string {
+            const Point ep = ctx.mapper->bottom_anchored_point("eat_button");
+            return "(" + std::to_string(ep.x) + "," + std::to_string(ep.y) + ")";
+        };
+
+        HungerZeroOffsetHit shifted_hud{};
+        bool slot_visible_now = is_slot_visible_on_frame(st, cur_fp->frame());
+        if (slot_visible_now) {
+            slot_hidden_unresolved = false;
+        }
         const bool slot_hidden =
-            (st.low_stamina_toast && !st.food_slot_visible) ||
-            ((force_attempt || prev_unverified) && !st.hunger_zero && !st.low_stamina_toast &&
-             !check_slot_visible(ctx, cur_fp->frame()));
+            ((st.hunger_zero || st.low_stamina_toast) && !slot_visible_now) ||
+            ((force_attempt || prev_unverified) && !st.hunger_zero && !st.low_stamina_toast && !slot_visible_now);
         if (slot_hidden) {
             const double wait_cap = config_.defer_when_slot_hidden ? config_.slot_reappear_timeout_s
                                                                    : std::min(config_.slot_reappear_timeout_s, 0.35);
@@ -787,27 +864,66 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                 auto wcap = ctx.capture_into_perception(wait_fp);
                 if (!wcap.ok()) return finalize(EatOutcome::CaptureFailed, wcap.code, EatStopReason::None, wcap.error, false, true);
                 const perception::FoodPerception wst = perceive_food(ctx, wait_fp);
-                const bool visible_now = wst.food_slot_visible || (!hooks_.inspect_food && check_slot_visible(ctx, wcap.value.view()));
+                const bool visible_now = is_slot_visible_on_frame(wst, wcap.value.view());
                 if (visible_now) {
                     step_img = std::move(wcap.value);
                     if (++ctx.frame_seq == 0u) ctx.frame_seq = 1u;
                     step_fp.reset_for_frame(step_img.view(), ctx.frame_seq);
                     step_fp.store_food(wst);
                     cur_fp = &step_fp; st = wst; restored = true;
+                    slot_visible_now = true;
+                    slot_hidden_unresolved = false;
                     break;
                 }
             }
-            if (!restored && config_.defer_when_slot_hidden) {
-                res.slot_hidden_deferred = true;
-                if (res.attempts == 0) {
+            if (!restored) {
+                if (config_.defer_when_slot_hidden && !force_attempt && !st.hunger_zero && res.attempts == 0) {
+                    res.slot_hidden_deferred = true;
                     return finalize(EatOutcome::Deferred, ErrorCode::None, EatStopReason::None,
                                     "挥工具期间快捷食物槽短暂隐藏，暂缓本轮进食", false, attempt > 0);
                 }
-                if (any_progress) return restored_ok();
-                safe_unwind_before_circuit_break();
-                if (ctx.should_stop()) return stopped(true);
-                return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::PreWaitTimeout,
-                                "快捷食物槽持续隐藏未能复核", true, true);
+                if (!st.hunger_zero && !st.low_stamina_toast) {
+                    // 当前帧既无零值也无低体力提示且快捷食物栏不可见：仅当偏移零值探测真实定位到食槽时才放行，
+                    // 否则严禁绕过护栏盲点空处 eat_button 或误报 EatStopReason::Unconfirmed。
+                    if (ctx.food != nullptr && !hooks_.inspect_food) {
+                        shifted_hud = ctx.food->locate_shifted_hunger_zero(cur_fp->frame(), *ctx.mapper, /*pre_eat=*/true);
+                    }
+                    if (!shifted_hud.found) {
+                        if (res.attempts > 0 && any_progress) return restored_ok();
+                        if (res.attempts > 0) {
+                            safe_unwind_before_circuit_break();
+                            if (ctx.should_stop()) return stopped(true);
+                        }
+                        return finalize(
+                            EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
+                            res.attempts == 0
+                                ? ("快捷食物栏不可见或按键坐标可能偏移（eat_pt=" + format_default_eat_pt() +
+                                   " 未检出快捷食物栏且当前帧无低体力/零值指示），已停止盲点，请检查快捷食物栏配置与坐标校准")
+                                : ("快捷食物栏不可见或按键坐标可能偏移（eat_pt=" + format_default_eat_pt() +
+                                   " 复核帧未检出快捷食物栏且无低体力/零值指示），已停止继续尝试，请检查快捷食物栏配置与坐标校准"),
+                            true, true);
+                    }
+                    st.hunger_zero = true;
+                    st.zero_score = shifted_hud.score;
+                    had_confirmed_zero = true;
+                    slot_hidden_unresolved = false;
+                    ctx.emit_log("[HUD] 检测到右侧快捷栏偏移 (dx=" + std::to_string(shifted_hud.dx_px) +
+                                 "px, dy=" + std::to_string(shifted_hud.dy_px) +
+                                 "px)，已自适应校准补食点至 (" + std::to_string(shifted_hud.derived_eat_point.x) +
+                                 "," + std::to_string(shifted_hud.derived_eat_point.y) + ")");
+                } else if (config_.defer_when_slot_hidden && res.attempts > 0) {
+                    if (any_progress) return restored_ok();
+                    safe_unwind_before_circuit_break();
+                    if (ctx.should_stop()) return stopped(true);
+                    return finalize(
+                        EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
+                        "快捷食物栏持续不可见未能复核（eat_pt=" + format_default_eat_pt() +
+                            "），可能快捷栏未显示或按键坐标偏移，请检查快捷食物栏配置与坐标校准",
+                        true, true);
+                } else {
+                    // 真实确认到低体力/零值但快捷栏未检出轮廓：保留亮背景容错尝试机会；若最终仍未恢复则归类 SlotHidden。
+                    slot_hidden_unresolved = true;
+                }
             }
         }
 
@@ -816,7 +932,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
         // 若 !st.hunger_zero && !st.low_stamina_toast 且已有进展或出现过确认界面，绝不再点 eat_button。
         bool allow_unverified_retry = false;
         if (prev_unverified && !any_progress && !saw_confirm_modal) {
-            const bool slot_vis_now = st.food_slot_visible || check_slot_visible(ctx, cur_fp->frame());
+            const bool slot_vis_now = slot_visible_now || is_slot_visible_on_frame(st, cur_fp->frame());
             const bool idle_ok = !ctx.is_idle_hud || ctx.is_idle_hud(cur_fp->frame(), *ctx.mapper);
             const bool hud_clear = is_pre_eat_hud_ready(ctx, *cur_fp, policy);
             allow_unverified_retry = slot_vis_now && idle_ok && hud_clear;
@@ -832,6 +948,14 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
             }
             if (any_progress) return restored_ok();
             safe_unwind_before_circuit_break();
+            if (ctx.should_stop()) return stopped(true);
+            if (slot_hidden_unresolved && !last_click_failed && !res.food_bag_misopened) {
+                return finalize(
+                    EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
+                    "快捷食物栏不可见或按键坐标可能偏移（eat_pt=" + format_default_eat_pt() +
+                        " 未观测到生效证据），请检查快捷食物栏配置与坐标校准",
+                    true, true);
+            }
             return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::Unconfirmed,
                             "自动补食未观测到生效证据且不满足安全重按条件，停止二次连点并熔断", true, true);
         }
@@ -854,14 +978,14 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
 
         // 右侧快捷栏偏移自适应（仅在默认 hunger_zero 未命中且存在低体力/强制补食请求时按需探测；
         // 正常未偏移用户完全不命中，点击点与 ROI 100% 保持原样）。
-        HungerZeroOffsetHit shifted_hud{};
-        if (!st.hunger_zero && (st.low_stamina_toast || force_attempt) &&
+        if (!shifted_hud.found && !st.hunger_zero && (st.low_stamina_toast || force_attempt) &&
             ctx.food != nullptr && !hooks_.inspect_food) {
             shifted_hud = ctx.food->locate_shifted_hunger_zero(pre_view, *ctx.mapper, /*pre_eat=*/true);
             if (shifted_hud.found) {
                 st.hunger_zero = true;
                 st.zero_score = shifted_hud.score;
                 had_confirmed_zero = true;
+                slot_hidden_unresolved = false;
                 ctx.emit_log("[HUD] 检测到右侧快捷栏偏移 (dx=" + std::to_string(shifted_hud.dx_px) +
                              "px, dy=" + std::to_string(shifted_hud.dy_px) +
                              "px)，已自适应校准补食点至 (" + std::to_string(shifted_hud.derived_eat_point.x) +
@@ -1148,6 +1272,14 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
 
     safe_unwind_before_circuit_break();
     if (ctx.should_stop()) return stopped(true);
+    if (slot_hidden_unresolved && !last_click_failed && !res.food_bag_misopened) {
+        const Point ep = ctx.mapper->bottom_anchored_point("eat_button");
+        return finalize(
+            EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
+            "确认低体力/零值但快捷食物栏始终不可见（eat_pt=(" + std::to_string(ep.x) + "," +
+                std::to_string(ep.y) + ")），可能快捷栏未显示或按键坐标偏移，请检查快捷食物栏配置与坐标校准",
+            true, true);
+    }
     const EatStopReason final_reason =
         last_click_failed ? EatStopReason::ClickFailed
                           : (res.food_bag_misopened ? EatStopReason::BagMisopened : EatStopReason::Unconfirmed);

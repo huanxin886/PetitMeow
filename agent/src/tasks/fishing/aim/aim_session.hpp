@@ -21,6 +21,7 @@
 #include "petit/fishing_tuning_profile.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/onnx/model_registry.hpp"
+#include "petit/services/eat_service.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/water_vision.hpp"
@@ -438,6 +439,13 @@ struct AimSession {
     bool loop_timed_out = false;
     perception::FramePerception aim_fp{};
     std::uint64_t aim_frame_seq = 0;
+    // 纯视觉低体力 2 帧防抖状态与最近一次视觉诊断快照（防雪地/水面单帧反光误触 abort_stamina）。
+    int visual_stamina_streak = 0;
+    std::uint64_t last_visual_stamina_frame_seq = 0;
+    const std::uint8_t* last_visual_stamina_frame_ptr = nullptr;
+    FoodStatus last_stamina_food_status{};
+    bool has_last_stamina_food_status = false;
+    services::EatTriggerSource pending_stamina_trigger = services::EatTriggerSource::None;
 
     AimSession(TaskContext& ctx_in, Point target_xy_in, double fallback_hold_s_in, double timeout_s_in,
                bool strict_hit_in, bool guard_competitor_in, const ImageView& canal_mask_small_in,
@@ -466,11 +474,13 @@ struct AimSession {
     void clear_in_flight() noexcept { in_flight_moves.clear(); }
     void reset_direct_settling(bool clear_anchor = true) noexcept;
     BobberHit detect_bobber_now(const ImageView& fv, std::optional<Point> pred);
+    bool observe_visual_stamina_frame(const ImageView& fv, const FoodStatus& fst, std::uint64_t frame_seq);
     bool check_aim_toasts(const ImageView& fv, bool allow_ocr, bool* out_cast_rejected,
                           bool skip_food_inspect = false);
     Result<Image> capture_aim_frame();
     AimCastOutcome finish_hit_cast(Point bobber, Image frame, bool already_verified = false);
-    AimCastOutcome abort_stamina(const Image& frame);
+    AimCastOutcome abort_stamina(const Image& frame,
+                                 services::EatTriggerSource trigger = services::EatTriggerSource::None);
     AimCastOutcome abort_cast_rejected(const Image& frame, bool already_invalid,
                                        bool early_knob_abort = false, double knob_red_px_720 = -1.0);
     bool commit_stick_move(int ax, int ay, double ts);

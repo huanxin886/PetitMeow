@@ -44,11 +44,12 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     if (ctx.food != nullptr) {
         const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
         food_inspected_this_frame = true;
-        if (fst.hunger_zero || fst.low_stamina_toast) {
-            res = abort_stamina(ts.frame);
+        if (observe_visual_stamina_frame(fv, fst, aim_frame_seq)) {
+            res = abort_stamina(ts.frame, pending_stamina_trigger);
             return AimFlow::ReturnOutcome;
         }
-        stamina_healthy = !fst.food_bag_open;
+        // 单帧纯视觉命中但尚未满 2 帧确认时，stamina_healthy 保持 false 以放行下方同帧 OCR 即时复核。
+        stamina_healthy = !fst.food_bag_open && !fst.hunger_zero && !fst.low_stamina_toast;
     }
     // 抛竿圈已可见（Hit/Miss）或首 2 帧淡入且体力健康时，海面浪花/白线白圈易在 center_toast (y=110..360) 误报白胶囊；
     // 经统一门控仅在体力异常、红圈、见圈后骤失或连续 >=2 帧无圈时放行 pill 触发同步 OCR，消除起手 ~45ms 误 OCR。

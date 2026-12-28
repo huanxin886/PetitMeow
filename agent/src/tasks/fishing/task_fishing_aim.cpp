@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <deque>
 #include <optional>
 #include <string>
@@ -272,6 +273,8 @@ AimSession::AimSession(TaskContext& ctx_in,
       cast_ky(default_gain),
       has_live_fish_fn(static_cast<bool>(live_fish_detect_fn_in) || static_cast<bool>(local_fish_detect_fn_in)),
       origin_guard(target_xy_in) {
+    // 每次开启新瞄准会话时清空上次残留的低体力中断快照，防止跨竿串读旧触发源。
+    services::clear_last_aim_stamina_abort_record();
     const CastCalibrationKey calib_key =
         CastCalibrationKey::make(cast_strategy, frame_w, frame_h, phys_short_side, eff_dpi);
     if (use_online_calib) {
@@ -449,18 +452,70 @@ BobberHit AimSession::detect_bobber_now(const ImageView& fv, std::optional<Point
     return out;
 }
 
+bool AimSession::observe_visual_stamina_frame(const ImageView& fv,
+                                              const FoodStatus& fst,
+                                              std::uint64_t frame_seq) {
+    last_stamina_food_status = fst;
+    has_last_stamina_food_status = true;
+    const bool same_frame =
+        (frame_seq != 0u && frame_seq == last_visual_stamina_frame_seq &&
+         fv.data() == last_visual_stamina_frame_ptr);
+    if (same_frame) {
+        return visual_stamina_streak >= 2;
+    }
+    last_visual_stamina_frame_seq = frame_seq;
+    last_visual_stamina_frame_ptr = fv.data();
+    if (fst.hunger_zero || fst.low_stamina_toast) {
+        ++visual_stamina_streak;
+        if (visual_stamina_streak >= 2) {
+            pending_stamina_trigger = fst.hunger_zero
+                                          ? services::EatTriggerSource::AimHungerZero
+                                          : services::EatTriggerSource::AimLowStaminaToast;
+            return true;
+        }
+        char score_buf[96];
+        std::snprintf(score_buf, sizeof(score_buf), "zero_score=%.3f toast_score=%.3f",
+                      fst.zero_score, fst.toast_score);
+        PETIT_DBG_LOG(ctx,
+                      std::string("[AIM] 单帧纯视觉疑似低体力，等待连续第2帧确认 [trigger=") +
+                          (fst.hunger_zero ? "aim_hunger_zero" : "aim_low_stamina_toast") + " " + score_buf +
+                          " zero_geom_ok=" + std::to_string(fst.zero_geometry_ok ? 1 : 0) +
+                          " slot_visible=" + std::to_string(fst.food_slot_visible ? 1 : 0) +
+                          " food_configured=" + std::to_string(fst.food_configured ? 1 : 0) + "]");
+        return false;
+    }
+    visual_stamina_streak = 0;
+    return false;
+}
+
 bool AimSession::check_aim_toasts(const ImageView& fv, bool allow_ocr, bool* out_cast_rejected,
                                   bool skip_food_inspect) {
     if (out_cast_rejected) *out_cast_rejected = false;
     if (!skip_food_inspect && ctx.food != nullptr) {
-        const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
-        if (fst.hunger_zero || fst.low_stamina_toast) {
+        // 同帧内若已在 observe 步骤完成 FoodVision::inspect，则直接去重防单帧自增为 2 帧；
+        // 退出阶段独立抓帧（ScopedFramePerception 已解绑）则按新帧编号进入 2 帧防抖。
+        const bool same_tick_frame = perception::onnx::ScopedFramePerception::matches_frame(fv);
+        const bool already_checked_current_tick =
+            same_tick_frame && aim_frame_seq != 0u && aim_frame_seq == last_visual_stamina_frame_seq;
+        if (!already_checked_current_tick) {
+            const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
+            const std::uint64_t seq = same_tick_frame ? aim_frame_seq : ++aim_frame_seq;
+            if (observe_visual_stamina_frame(fv, fst, seq)) {
+                return true;
+            }
+        } else if (visual_stamina_streak >= 2) {
             return true;
         }
     }
     if (allow_ocr && ctx.ocr != nullptr) {
         const auto texts = fishing_core::ocr_center_toast_cached(ctx, fv);
         if (is_no_stamina_texts(texts)) {
+            if (ctx.food != nullptr &&
+                (!has_last_stamina_food_status || aim_frame_seq != last_visual_stamina_frame_seq)) {
+                last_stamina_food_status = ctx.food->inspect(fv, *ctx.mapper);
+                has_last_stamina_food_status = true;
+            }
+            pending_stamina_trigger = services::EatTriggerSource::AimOcrNoStamina;
             return true;
         }
         if (is_reject_cast_texts(texts)) {
@@ -574,7 +629,54 @@ AimCastOutcome AimSession::finish_hit_cast(Point bobber, Image frame, bool alrea
     return res;
 }
 
-AimCastOutcome AimSession::abort_stamina(const Image& frame) {
+AimCastOutcome AimSession::abort_stamina(const Image& frame, services::EatTriggerSource trigger) {
+    const services::EatTriggerSource resolved_trigger =
+        (trigger != services::EatTriggerSource::None)
+            ? trigger
+            : ((pending_stamina_trigger != services::EatTriggerSource::None)
+                   ? pending_stamina_trigger
+                   : services::EatTriggerSource::AimLowStaminaToast);
+
+    FoodStatus diag_st = last_stamina_food_status;
+    if (!has_last_stamina_food_status && ctx.food != nullptr && !frame.empty()) {
+        diag_st = ctx.food->inspect(frame.view(), *ctx.mapper);
+    }
+    bool slot_visible = diag_st.food_slot_visible;
+    bool food_configured = diag_st.food_configured;
+    // OCR 命中但视觉无零值/吐司时，FoodVision::inspect 会提前返回而不测快捷栏可见性，这里按需补测以保证日志真实。
+    if (!slot_visible && ctx.food != nullptr && !frame.empty() &&
+        !diag_st.hunger_zero && !diag_st.low_stamina_toast) {
+        slot_visible = ctx.food->is_quick_food_slot_visible(frame.view(), *ctx.mapper);
+        if (slot_visible) {
+            food_configured = !ctx.food->has_empty_template() ||
+                              (ctx.food->match_empty_slot(frame.view(), *ctx.mapper) <
+                               FoodVision::kEmptySlotGrayCcThreshold);
+        }
+    }
+    const Point eat_pt = ctx.mapper->bottom_anchored_point("eat_button");
+
+    services::AimStaminaAbortRecord rec{};
+    rec.trigger = resolved_trigger;
+    rec.zero_score = diag_st.zero_score;
+    rec.zero_geom_ok = diag_st.zero_geometry_ok;
+    rec.toast_score = diag_st.toast_score;
+    rec.slot_visible = slot_visible;
+    rec.food_configured = food_configured;
+    rec.eat_pt = eat_pt;
+    services::set_last_aim_stamina_abort_record(rec);
+
+    char score_buf[96];
+    std::snprintf(score_buf, sizeof(score_buf), "zero_score=%.3f toast_score=%.3f",
+                  rec.zero_score, rec.toast_score);
+    detail::emit_info(
+        ctx,
+        std::string("瞄准阶段触发低体力中断 [trigger=") +
+            services::eat_trigger_source_code(rec.trigger) + " " + score_buf +
+            " zero_geom_ok=" + std::to_string(rec.zero_geom_ok ? 1 : 0) +
+            " slot_visible=" + std::to_string(rec.slot_visible ? 1 : 0) +
+            " food_configured=" + std::to_string(rec.food_configured ? 1 : 0) +
+            " eat_pt=(" + std::to_string(rec.eat_pt.x) + "," + std::to_string(rec.eat_pt.y) + ")]");
+
     res.stamina_exhausted = true;
     res.status = AimCastStatus::StaminaExhausted;
     res.last_frame = frame.clone();
