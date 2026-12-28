@@ -27,6 +27,10 @@ class NavSession;
 struct StartGameConfig {
     std::string package = "com.miHoYo.Planet";
     double timeout_s = 300.0;      // [60, 900]；probe_only 模式支持 [1, 30]
+    // 多阶段分段超时上限（秒，<= 0 表示关闭该阶段单独限时；总时长始终受 timeout_s 约束）：
+    double launch_stage_timeout_s = 120.0; // 冷启动/黑屏/白屏到标题或登录界面
+    double title_stage_timeout_s = 120.0;  // 标题/公告/开始游戏到点击进入主世界
+    double world_stage_timeout_s = 150.0;  // 进服加载/进服弹窗到连续确认主世界 HUD
     bool auto_relaunch = true;
     int hud_confirm_frames = 2;    // 连续确认帧数，默认 2
     double poll_interval_s = 1.0;

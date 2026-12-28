@@ -845,8 +845,8 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
                     map_nav_fatal = true;
                     res.ok = false;
                     res.interrupt_reason = "hud_lost";
-                    res.message = "游戏重启/掉线，交回队列重跑 PetitStartApp";
-                    detail::emit_warn(ctx, "连续 90s 无主世界 HUD 且视野无深海，判定游戏重启/掉线，交回队列重跑 PetitStartApp");
+                    res.message = "游戏重启/掉线（network_relaunch_needed），交回队列重跑 PetitStartApp";
+                    detail::emit_warn(ctx, "连续 90s 无主世界 HUD 且视野无深海，判定游戏重启/掉线（network_relaunch_needed），交回队列重跑 PetitStartApp");
                     return TickFlow::BreakLoop;
                 }
                 if (loading_frame) {

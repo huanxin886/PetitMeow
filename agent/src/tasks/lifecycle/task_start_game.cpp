@@ -589,27 +589,52 @@ bool is_start_loading_screen(TaskContext& ctx,
                              const services::ServiceContext& sctx,
                              perception::FramePerception& fp,
                              const ImageView& fv,
-                             const std::vector<OcrHit>& dlg_hits) {
-    static constexpr std::initializer_list<std::string_view> kLoadingKeywords = {
-        "健康游戏忠告", "抵制不良游戏", "健康遊戲忠告",
-        "正在进入", "正在進入", "加载中", "加載中", "正在加载",
-        "数据加载", "资源校验", "校验版本信息", "校验版本", "版本校验",
+                             const std::vector<OcrHit>& dlg_hits,
+                             bool* out_active_download_or_shader = nullptr) {
+    // 活跃下载/版本校验/着色器编译与普通静态加载页拆分：前者允许突破单阶段 120s 限时（仍受总 timeout_s 约束）。
+    static constexpr std::initializer_list<std::string_view> kActiveDownloadOrShaderKeywords = {
+        "资源校验", "校验版本信息", "校验版本", "版本校验",
         "文件下载中", "资源下载中", "正在下载", "下载中",
         "编译着色器", "着色器编译",
     };
-    if (detail::find_ocr_any(dlg_hits, kLoadingKeywords).has_value() ||
-        is_age_rating_splash_blocking(fv, dlg_hits)) {
+    static constexpr std::initializer_list<std::string_view> kBasicLoadingKeywords = {
+        "健康游戏忠告", "抵制不良游戏", "健康遊戲忠告",
+        "正在进入", "正在進入", "加载中", "加載中", "正在加载",
+        "数据加载",
+    };
+    if (out_active_download_or_shader != nullptr) {
+        *out_active_download_or_shader = false;
+    }
+    if (detail::find_ocr_any(dlg_hits, kActiveDownloadOrShaderKeywords).has_value()) {
+        if (out_active_download_or_shader != nullptr) {
+            *out_active_download_or_shader = true;
+        }
+        return true;
+    }
+    const bool center_basic_loading =
+        detail::find_ocr_any(dlg_hits, kBasicLoadingKeywords).has_value() ||
+        is_age_rating_splash_blocking(fv, dlg_hits);
+    if (center_basic_loading && out_active_download_or_shader == nullptr) {
         return true;
     }
     if (ctx.should_stop()) {
-        return false;
+        return center_basic_loading;
     }
     const Rect loading_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -340.0, -160.0, 680.0, 140.0});
     const auto loading_hits = cached_ocr_roi(ctx, sctx, fp, fv, loading_roi);
     if (ctx.should_stop()) {
-        return false;
+        return center_basic_loading;
     }
-    return detail::find_ocr_any(loading_hits, kLoadingKeywords).has_value() ||
+    if (detail::find_ocr_any(loading_hits, kActiveDownloadOrShaderKeywords).has_value()) {
+        if (out_active_download_or_shader != nullptr) {
+            *out_active_download_or_shader = true;
+        }
+        return true;
+    }
+    if (center_basic_loading) {
+        return true;
+    }
+    return detail::find_ocr_any(loading_hits, kBasicLoadingKeywords).has_value() ||
            is_age_rating_splash_blocking(fv, loading_hits);
 }
 
@@ -1012,6 +1037,15 @@ StartGameConfig StartGameConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("auto_relaunch"); v && v->is_bool()) {
         cfg.auto_relaunch = v->as_bool();
     }
+    auto parse_stage_timeout = [&](std::string_view key, double& dst) {
+        if (const auto* v = obj.find(key); v && v->is_number()) {
+            const double raw = v->as_double(dst);
+            dst = (raw <= 0.0) ? 0.0 : std::clamp(raw, 1.0, 900.0);
+        }
+    };
+    parse_stage_timeout("launch_stage_timeout_s", cfg.launch_stage_timeout_s);
+    parse_stage_timeout("title_stage_timeout_s", cfg.title_stage_timeout_s);
+    parse_stage_timeout("world_stage_timeout_s", cfg.world_stage_timeout_s);
     return cfg;
 }
 
@@ -1173,6 +1207,41 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
     const int needed_hud = std::max(1, cfg.hud_confirm_frames);
     const double poll_s = std::clamp(cfg.poll_interval_s, 0.05, 3.0);
 
+    enum class StartGamePhase { Launch, Title, World };
+    auto phase_to_string = [](StartGamePhase p) -> const char* {
+        switch (p) {
+        case StartGamePhase::Launch: return "launch";
+        case StartGamePhase::Title: return "title";
+        case StartGamePhase::World: return "world";
+        }
+        return "unknown";
+    };
+    auto phase_timeout_limit = [&](StartGamePhase p) -> double {
+        switch (p) {
+        case StartGamePhase::Launch: return cfg.launch_stage_timeout_s;
+        case StartGamePhase::Title: return cfg.title_stage_timeout_s;
+        case StartGamePhase::World: return cfg.world_stage_timeout_s;
+        }
+        return 0.0;
+    };
+    StartGamePhase current_phase = StartGamePhase::Launch;
+    double phase_started_at = started;
+    auto transition_phase = [&](StartGamePhase next_phase, double now_s, std::string_view trigger,
+                                bool force_reset_same = false) {
+        if (next_phase == current_phase && !force_reset_same) {
+            return;
+        }
+        const double prev_elapsed = std::max(0.0, now_s - phase_started_at);
+        const double total_elapsed = std::max(0.0, now_s - started);
+        detail::emit_info(ctx, std::string("[START_GAME] stage_transition: ") +
+                                   phase_to_string(current_phase) + " -> " + phase_to_string(next_phase) +
+                                   " trigger=" + std::string(trigger) +
+                                   " phase_elapsed=" + std::to_string(static_cast<int>(std::lround(prev_elapsed))) + "s" +
+                                   " total_elapsed=" + std::to_string(static_cast<int>(std::lround(total_elapsed))) + "s");
+        current_phase = next_phase;
+        phase_started_at = now_s;
+    };
+
     bool clicked_start = false;
     bool clicked_enter = false;
     bool login_hint_logged = false;
@@ -1228,6 +1297,31 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         if (abort_if_stopped()) {
             return res;
         }
+        // 多阶段分段超时检查（敏感人工等待与热更期间会刷新 phase_started_at，绝不误杀登录/协议页或下载）
+        const double loop_now = ctx.clock->now_s();
+        const double stage_limit_s = phase_timeout_limit(current_phase);
+        const bool in_sensitive_guard =
+            res.last_stage == StartGameStage::ManualLoginGuard ||
+            res.last_stage == StartGameStage::ManualPolicyGuard;
+        if (!in_sensitive_guard && stage_limit_s > 0.0 && (loop_now - phase_started_at) >= stage_limit_s) {
+            const StartGameStage final_stage = res.last_stage;
+            const std::string phase_name(phase_to_string(current_phase));
+            res.success = false;
+            res.world_ready = false;
+            res.hud_confirmed = false;
+            res.last_observed_stage = final_stage;
+            res.elapsed_s = loop_now - started;
+            res.error_code = "WORLD_HUD_TIMEOUT";
+            res.last_probe_detail = "stage_timeout:" + phase_name;
+            res.message = "等待进入主世界 HUD 分段超时（阶段=" + phase_name + ", 上限=" +
+                          std::to_string(static_cast<int>(std::lround(stage_limit_s))) +
+                          "s, 最后状态=" + std::string(start_game_stage_to_string(final_stage)) + "）";
+            ctx.emit_log(res.message);
+            res.last_stage = StartGameStage::TimedOut;
+            ctx.post_stop();
+            res.stop_requested = true;
+            return res;
+        }
 
         auto cap = ctx.frames->capture();
         if (abort_if_stopped()) {
@@ -1280,12 +1374,18 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         }
 
         // 0. 开屏健康忠告 / 加载过场明确拦截：绝不在加载过程中误判已进服。
-        const bool is_loading_text = is_start_loading_screen(ctx, sctx, fp, fv, dlg_hits);
+        bool is_active_download_or_shader_compile = false;
+        const bool is_loading_text =
+            is_start_loading_screen(ctx, sctx, fp, fv, dlg_hits, &is_active_download_or_shader_compile);
         if (abort_if_stopped()) {
             return res;
         }
         if (is_loading_text) {
             hud_streak = 0;
+            if (is_active_download_or_shader_compile) {
+                // 活跃热更下载、版本校验或着色器编译期间刷新阶段起点，防超 120s 误触发分段超时（仍受总 timeout_s 约束）。
+                phase_started_at = now;
+            }
             if (!loading_hint_logged) {
                 loading_hint_logged = true;
                 ctx.emit_log("检测到开屏忠告/资源加载画面，继续等待进入标题与主世界……");
@@ -1311,6 +1411,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             hud_streak = 0;
             res.last_stage = StartGameStage::ManualLoginGuard;
             res.login_guard_triggered = true;
+            // 人工扫码/验证码登录期间暂停分段超时，仅受总 timeout_s 约束
+            phase_started_at = now;
             if (!login_hint_logged) {
                 login_hint_logged = true;
                 ctx.emit_log("检测到账号登录弹窗，已暂停点击，请手动完成登录后程序将继续自动进服。");
@@ -1323,6 +1425,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         if (is_policy_modal) {
             hud_streak = 0;
             res.last_stage = StartGameStage::ManualPolicyGuard;
+            // 人工隐私/用户协议确认期间暂停分段超时，仅受总 timeout_s 约束
+            phase_started_at = now;
             if (!policy_hint_logged) {
                 policy_hint_logged = true;
                 ctx.emit_log("检测到隐私政策/用户协议弹窗，已暂停自动点击，请手动阅读并确认后程序将继续进服。");
@@ -1355,6 +1459,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             }
             if (dismissed) {
                 hud_streak = 0;
+                transition_phase(StartGamePhase::World, now, "hud_world_blocker_dismissed");
                 PETIT_DBG_LOG(ctx, "[START_GAME] dismissed_world_blocker reset_hud_streak");
                 continue;
             }
@@ -1413,6 +1518,9 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         if (sh.has_value()) {
             hud_streak = 0;
             res.last_stage = StartGameStage::TitleStart;
+            if (current_phase == StartGamePhase::Launch) {
+                transition_phase(StartGamePhase::Title, now, "title_start_visible");
+            }
             if (now - last_action_at >= 2.2) {
                 if (abort_if_stopped()) {
                     return res;
@@ -1445,6 +1553,9 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         if (eh.has_value()) {
             hud_streak = 0;
             res.last_stage = StartGameStage::TitleEnter;
+            if (current_phase == StartGamePhase::Launch) {
+                transition_phase(StartGamePhase::Title, now, "title_enter_visible");
+            }
             if (now - last_action_at >= 2.2) {
                 if (abort_if_stopped()) {
                     return res;
@@ -1456,6 +1567,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                     clicked_enter = true;
                     enter_clicked_at = now;
                     ++res.enter_clicks;
+                    transition_phase(StartGamePhase::World, now, "title_enter_clicked");
                     if (abort_if_stopped()) {
                         return res;
                     }
@@ -1498,6 +1610,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             }
             if (dismissed) {
                 hud_streak = 0;
+                transition_phase(StartGamePhase::World, now, "hud_world_blocker_dismissed");
                 PETIT_DBG_LOG(ctx, "[START_GAME] dismissed_world_blocker reset_hud_streak");
                 continue;
             }
@@ -1544,6 +1657,9 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         // 4. 更新完成重启弹窗（须先于普通更新检测，避免误判；按钮强制严格短标签匹配，杜绝配置说明自点）。
         if (detail::find_ocr_any(dlg_hits, {"重新启动", "重启游戏", "需要重启", "请重启"}).has_value()) {
             res.last_stage = StartGameStage::RestartDialog;
+            if (current_phase == StartGamePhase::Launch) {
+                transition_phase(StartGamePhase::Title, now, "restart_dialog");
+            }
             const auto btn = detail::find_ocr_button_label(dlg_hits, {"确认", "确定", "重启"});
             if (btn.has_value() && now - last_action_at >= 2.0) {
                 if (abort_if_stopped()) {
@@ -1555,6 +1671,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                     clicked_start = false;
                     clicked_enter = false;
                     last_action_at = ctx.clock->now_s();
+                    transition_phase(StartGamePhase::Launch, last_action_at, "restart_dialog_relaunch",
+                                     /*force_reset_same=*/true);
                     if (cfg.auto_relaunch && ctx.app_launcher != nullptr && !cfg.package.empty()) {
                         ctx.clock->sleep_s(3.0);
                         if (abort_if_stopped()) {
@@ -1582,6 +1700,12 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         // 5. 热更新下载确认弹窗（按钮强制严格短标签匹配）。
         if (detail::find_ocr_any(dlg_hits, {"发现新版本", "资源更新", "需要更新", "下载更新", "更新资源"}).has_value()) {
             res.last_stage = StartGameStage::HotUpdate;
+            if (current_phase == StartGamePhase::Launch) {
+                transition_phase(StartGamePhase::Title, now, "hot_update_dialog");
+            } else {
+                // 热更新下载确认/进度期间刷新阶段起点，防大包更新误触发分段超时
+                phase_started_at = now;
+            }
             const auto btn = detail::find_ocr_button_label(dlg_hits, {"确认", "确定", "立即更新", "开始下载"});
             if (btn.has_value() && now - last_action_at >= 3.0) {
                 if (abort_if_stopped()) {
@@ -1617,6 +1741,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             }
             if (dismissed) {
                 hud_streak = 0;
+                transition_phase(StartGamePhase::World, now, "post_entry_blocker_dismissed");
                 continue;
             }
             if (unsafe_blocked) {
@@ -2104,8 +2229,15 @@ std::string format_start_game_result_json(const StartGameResult& r,
     const StartGameStage reported_stage =
         (r.last_stage == StartGameStage::TimedOut) ? r.last_observed_stage : r.last_stage;
     const std::string stage_str(start_game_stage_to_string(reported_stage));
+    const bool sensitive_guard =
+        r.login_guard_triggered ||
+        r.last_stage == StartGameStage::ManualLoginGuard ||
+        r.last_stage == StartGameStage::ManualPolicyGuard ||
+        r.last_observed_stage == StartGameStage::ManualLoginGuard ||
+        r.last_observed_stage == StartGameStage::ManualPolicyGuard;
     obj.set("stage", stage_str);
     obj.set("lastStage", stage_str);
+    obj.set("sensitiveGuard", sensitive_guard);
     obj.set("maturity", std::string(common::task_maturity_to_string(common::action_maturity(action_name))));
     obj.set("stopRequested", r.stop_requested);
     obj.set("elapsedMs", static_cast<std::int64_t>(std::llround(std::max(0.0, r.elapsed_s) * 1000.0)));

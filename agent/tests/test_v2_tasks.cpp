@@ -7003,3 +7003,363 @@ PETIT_TEST(InspectUiPngUidMaskAndDirQuotaPrune) {
     EXPECT_TRUE(total_managed_bytes <= 32ull * 1024ull * 1024ull);
     EXPECT_TRUE(fs::is_directory(inspect_dir));
 }
+
+// 阶段 1/2 回归：StartGameConfig 多阶段分段超时 JSON 解析、阶段超时提前失败与跨阶段迁移重置计时。
+PETIT_TEST(StartGameStagedTimeoutAndStageTransitionLogs) {
+    // 1. JSON 可选覆盖分段超时（支持 <=0 禁用单段与 clamp）
+    {
+        const auto cfg = petit::StartGameConfig::from_json(
+            R"({"timeout_s":180,"launch_stage_timeout_s":15,"title_stage_timeout_s":25,"world_stage_timeout_s":0})");
+        EXPECT_EQ(cfg.timeout_s, 180.0);
+        EXPECT_EQ(cfg.launch_stage_timeout_s, 15.0);
+        EXPECT_EQ(cfg.title_stage_timeout_s, 25.0);
+        EXPECT_EQ(cfg.world_stage_timeout_s, 0.0);
+    }
+
+    // 2. 冷启动阶段一直纯白屏：5s launch_stage_timeout_s 先于 120s 总 timeout_s 触发 WORLD_HUD_TIMEOUT
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(255, 255, 255); }};
+        ScriptOcr ocr{[](const petit::Rect&) { return std::vector<petit::OcrHit>{}; }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 120.0;
+        cfg.launch_stage_timeout_s = 5.0;
+        cfg.title_stage_timeout_s = 20.0;
+        cfg.world_stage_timeout_s = 20.0;
+        cfg.poll_interval_s = 1.0;
+
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::TimedOut);
+        EXPECT_EQ(res.last_observed_stage, petit::StartGameStage::WaitingLaunch);
+        EXPECT_EQ(res.error_code, std::string("WORLD_HUD_TIMEOUT"));
+        EXPECT_EQ(res.last_probe_detail, std::string("stage_timeout:launch"));
+        EXPECT_TRUE(res.elapsed_s >= 5.0 && res.elapsed_s < 15.0);
+        EXPECT_TRUE(res.stop_requested);
+    }
+
+    // 3. 跨阶段迁移（launch -> title -> world）每次迁移重置当前阶段起点并记录迁移日志，成功进入 HUD
+    {
+        FakeClock clock;
+        int stage = 0; // 0=冷启白屏(3帧), 1=开始游戏, 2=进入游戏, 3=主世界HUD
+        int launch_frames = 0;
+        class PhaseTouch final : public petit::ITouchBackend {
+        public:
+            explicit PhaseTouch(int& st) : st_(st) {}
+            int& st_;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override {
+                if (st_ == 1) st_ = 2;
+                else if (st_ == 2) st_ = 3;
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        };
+        PhaseTouch touch_be(stage);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        std::vector<std::string> logs;
+
+        ScriptFrameSource frames{[&](int) {
+            if (stage == 0) {
+                ++launch_frames;
+                if (launch_frames >= 4) stage = 1;
+                return blank_frame(255, 255, 255);
+            }
+            return blank_frame();
+        }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (stage == 1 && roi == mapper.roi("title_btn")) {
+                return {{"开始游戏", {590, 575, 100, 36}, 0.99}};
+            }
+            if (stage == 2 && roi == mapper.roi("title_btn")) {
+                return {{"进入游戏", {590, 575, 100, 36}, 0.99}};
+            }
+            if (stage == 3 && roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 60.0;
+        cfg.launch_stage_timeout_s = 6.0;
+        cfg.title_stage_timeout_s = 10.0;
+        cfg.world_stage_timeout_s = 10.0;
+        cfg.poll_interval_s = 1.0;
+
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_TRUE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::ReadyHud);
+        bool saw_launch_to_title = false;
+        bool saw_title_to_world = false;
+        for (const auto& l : logs) {
+            if (l.find("stage_transition: launch -> title") != std::string::npos) saw_launch_to_title = true;
+            if (l.find("stage_transition: title -> world") != std::string::npos) saw_title_to_world = true;
+        }
+        EXPECT_TRUE(saw_launch_to_title);
+        EXPECT_TRUE(saw_title_to_world);
+    }
+}
+
+// 阶段 1/2 回归：ManualLoginGuard / ManualPolicyGuard 敏感页不触发分段超时且 JSON 显式标注 sensitiveGuard=true。
+PETIT_TEST(StartGameSensitiveGuardJsonSerializationAndStageTimeoutExemption) {
+    petit::ActiveTaskContext atc{};
+    atc.execution_id = "exec-sens-01";
+    atc.task_instance_id = "inst-start-1";
+    atc.task_attempt = 1;
+    atc.display_generation = 2;
+    atc.task_name = "PetitStartApp";
+    atc.entry = "PetitStartApp";
+    atc.result_file = "inst-start-1.json";
+
+    // 1. 隐私政策弹窗：launch_stage_timeout_s=3s 绝不能提前误杀，需等到总 timeout_s=12s 才退出，且 sensitiveGuard=true
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("center_dialog")) {
+                return {{"隐私政策与用户协议", {420, 300, 300, 40}, 0.99}};
+            }
+            return {};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 12.0;
+        cfg.launch_stage_timeout_s = 3.0;
+        cfg.poll_interval_s = 1.0;
+
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::TimedOut);
+        EXPECT_EQ(res.last_observed_stage, petit::StartGameStage::ManualPolicyGuard);
+        EXPECT_TRUE(res.elapsed_s >= 12.0);
+        EXPECT_EQ(touch_be.total_ops, 0);
+
+        const auto parsed = petit::parse_json(petit::format_start_game_result_json(res, atc, "PetitStartGame"));
+        EXPECT_TRUE(parsed.ok());
+        EXPECT_EQ(parsed.value.find("lastStage")->as_string(), std::string("manual_policy_guard"));
+        EXPECT_TRUE(parsed.value.find("sensitiveGuard")->as_bool(false));
+    }
+
+    // 2. 登录弹窗与普通非敏感超时：sensitiveGuard 精确区分 true / false
+    {
+        petit::StartGameResult login_res{};
+        login_res.success = false;
+        login_res.login_guard_triggered = true;
+        login_res.last_stage = petit::StartGameStage::TimedOut;
+        login_res.last_observed_stage = petit::StartGameStage::ManualLoginGuard;
+        login_res.error_code = "WORLD_HUD_TIMEOUT";
+        const auto parsed_login =
+            petit::parse_json(petit::format_start_game_result_json(login_res, atc, "PetitStartGame"));
+        EXPECT_TRUE(parsed_login.ok());
+        EXPECT_EQ(parsed_login.value.find("lastStage")->as_string(), std::string("manual_login_guard"));
+        EXPECT_TRUE(parsed_login.value.find("sensitiveGuard")->as_bool(false));
+
+        petit::StartGameResult normal_res{};
+        normal_res.success = false;
+        normal_res.login_guard_triggered = false;
+        normal_res.last_stage = petit::StartGameStage::TimedOut;
+        normal_res.last_observed_stage = petit::StartGameStage::WaitingLaunch;
+        normal_res.error_code = "WORLD_HUD_TIMEOUT";
+        const auto parsed_normal =
+            petit::parse_json(petit::format_start_game_result_json(normal_res, atc, "PetitStartGame"));
+        EXPECT_TRUE(parsed_normal.ok());
+        EXPECT_EQ(parsed_normal.value.find("lastStage")->as_string(), std::string("waiting_launch"));
+        EXPECT_FALSE(parsed_normal.value.find("sensitiveGuard")->as_bool(true));
+    }
+}
+
+// 盲审 P1-1 回归：持续活跃热更下载/着色器编译期间不触发分段超时误杀，且仍受总 timeout_s 约束。
+PETIT_TEST(StartGameActiveDownloadOrShaderCompileExemptsStageTimeout) {
+    // 1. Launch 阶段持续出现「资源下载中」超过 launch_stage_timeout_s(4s)，随后正常完成进服
+    {
+        FakeClock clock;
+        int phase = 0; // 0=资源下载中(8帧), 1=开始游戏, 2=进入游戏, 3=HUD
+        int download_frames = 0;
+        class DlTouch final : public petit::ITouchBackend {
+        public:
+            explicit DlTouch(int& p) : p_(p) {}
+            int& p_;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override {
+                if (p_ == 1) p_ = 2;
+                else if (p_ == 2) p_ = 3;
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        };
+        DlTouch touch_be(phase);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        ScriptFrameSource frames{[&](int) {
+            if (phase == 0 && ++download_frames > 8) {
+                phase = 1;
+            }
+            return blank_frame();
+        }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (phase == 0 && roi == mapper.roi("center_dialog")) {
+                return {{"资源下载中 42%", {440, 340, 260, 40}, 0.99}};
+            }
+            if (phase == 1 && roi == mapper.roi("title_btn")) {
+                return {{"开始游戏", {590, 575, 100, 36}, 0.99}};
+            }
+            if (phase == 2 && roi == mapper.roi("title_btn")) {
+                return {{"进入游戏", {590, 575, 100, 36}, 0.99}};
+            }
+            if (phase == 3 && roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 60.0;
+        cfg.launch_stage_timeout_s = 4.0;
+        cfg.title_stage_timeout_s = 10.0;
+        cfg.world_stage_timeout_s = 10.0;
+        cfg.poll_interval_s = 1.0;
+
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_TRUE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::ReadyHud);
+        EXPECT_TRUE(res.elapsed_s >= 8.0);
+    }
+
+    // 2. Title 阶段持续出现「编译着色器」超过 title_stage_timeout_s(4s)，随后正常进入主世界
+    {
+        FakeClock clock;
+        int phase = 0; // 0=开始游戏, 1=着色器编译(7帧), 2=进入游戏, 3=HUD
+        int shader_frames = 0;
+        class ShaderTouch final : public petit::ITouchBackend {
+        public:
+            explicit ShaderTouch(int& p) : p_(p) {}
+            int& p_;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override {
+                if (p_ == 0) p_ = 1;
+                else if (p_ == 2) p_ = 3;
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        };
+        ShaderTouch touch_be(phase);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        ScriptFrameSource frames{[&](int) {
+            if (phase == 1 && ++shader_frames > 7) {
+                phase = 2;
+            }
+            return blank_frame();
+        }};
+        const petit::Rect bottom_loading_roi = mapper.map_roi({petit::Anchor::BottomCenter, -340.0, -160.0, 680.0, 140.0});
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (phase == 0 && roi == mapper.roi("title_btn")) {
+                return {{"开始游戏", {590, 575, 100, 36}, 0.99}};
+            }
+            if (phase == 1 && roi == bottom_loading_roi) {
+                return {{"编译着色器 73%", {460, 620, 260, 36}, 0.99}};
+            }
+            if (phase == 2 && roi == mapper.roi("title_btn")) {
+                return {{"进入游戏", {590, 575, 100, 36}, 0.99}};
+            }
+            if (phase == 3 && roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 60.0;
+        cfg.launch_stage_timeout_s = 10.0;
+        cfg.title_stage_timeout_s = 4.0;
+        cfg.world_stage_timeout_s = 10.0;
+        cfg.poll_interval_s = 1.0;
+
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_TRUE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::ReadyHud);
+    }
+
+    // 3. 持续下载无终结时仍受总 timeout_s(12s) 约束
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("center_dialog")) {
+                return {{"资源下载中", {460, 340, 200, 36}, 0.99}};
+            }
+            return {};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 12.0;
+        cfg.launch_stage_timeout_s = 3.0;
+        cfg.poll_interval_s = 1.0;
+
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::TimedOut);
+        EXPECT_EQ(res.error_code, std::string("WORLD_HUD_TIMEOUT"));
+        EXPECT_TRUE(res.elapsed_s >= 12.0);
+    }
+}
