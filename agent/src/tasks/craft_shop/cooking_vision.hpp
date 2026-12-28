@@ -17,6 +17,7 @@ inline constexpr int kNoSlotsFadeMaxRetries = 8;
 inline constexpr int kPostClickInsufficientConfirmFrames = 2;
 inline constexpr int kPostClickDisabledConfirmFrames = 3;
 inline constexpr int kHqConfirmMaxAttempts = 2;
+inline constexpr int kUnknownConfirmModalMaxRetries = 2;
 inline constexpr double kSkipCooldownS = 0.18;
 inline constexpr double kStage2CooldownS = 0.06;
 inline constexpr double kRewardCooldownS = 0.40;
@@ -34,6 +35,9 @@ inline constexpr const char* kDefaultMiracleFeastDir = "overrides/cooking_screen
 
 [[nodiscard]] std::string quality_short_label_cn(CookMaxQuality q);
 [[nodiscard]] std::string slot_block_message_cn(std::string_view reason, CookMaxQuality max_quality);
+void apply_confirm_modal_cancel_result(const HighQualityWarningHit& hit,
+                                       AutoCookTaskResult& res,
+                                       std::string_view stage_prefix = {});
 [[nodiscard]] bool detect_cook_backpack_full(TaskContext& ctx, const ImageView& frame);
 
 } // namespace petit::detail::cook

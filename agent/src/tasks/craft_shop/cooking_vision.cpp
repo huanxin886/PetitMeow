@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/vision/connected_components.hpp"
 #include "petit/png_loader.hpp"
 #include "craft_shop_internal.hpp"
 #include "../task_service_bundle.hpp"
@@ -59,7 +60,59 @@ bool has_gold_reward_title_ink(const ImageView& patch_bgr) {
            CookingDetector::kRewardTitleGoldMinRatio;
 }
 
+std::string compact_confirm_modal_text(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size();) {
+        const auto c = static_cast<unsigned char>(raw[i]);
+        if (c < 0x80) {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                out.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c));
+            }
+            ++i;
+            continue;
+        }
+        // 过滤常见中文标点（，。？！：；、“”‘’（）【】）以抗 OCR 标点波动。
+        if (i + 3 <= raw.size()) {
+            const std::string_view ch = raw.substr(i, 3);
+            if (ch == "，" || ch == "。" || ch == "？" || ch == "！" || ch == "：" ||
+                ch == "；" || ch == "、" || ch == "（" || ch == "）" || ch == "【" ||
+                ch == "】" || ch == "“" || ch == "”" || ch == "‘" || ch == "’") {
+                i += 3;
+                continue;
+            }
+        }
+        out.push_back(static_cast<char>(c));
+        ++i;
+    }
+    return out;
+}
+
+bool looks_like_cook_confirm_title_ocr(std::string_view raw) {
+    const std::string norm = compact_confirm_modal_text(raw);
+    if (norm.empty()) return false;
+    if (MobileCookingVision::classify_cook_confirm_title_text(raw) != CookConfirmModalKind::Unknown) {
+        return true;
+    }
+    const bool has_cook =
+        norm.find("烹饪") != std::string::npos || norm.find("烹飪") != std::string::npos ||
+        norm.find("料理") != std::string::npos || norm.find("cook") != std::string::npos;
+    const bool has_confirm =
+        norm.find("确认") != std::string::npos || norm.find("確認") != std::string::npos ||
+        norm.find("confirm") != std::string::npos || norm.find("proceed") != std::string::npos;
+    return has_cook && has_confirm;
+}
+
 } // namespace
+
+const char* cook_confirm_modal_kind_to_string(CookConfirmModalKind kind) {
+    switch (kind) {
+    case CookConfirmModalKind::HighQualityOnly: return "high_quality_only";
+    case CookConfirmModalKind::RadiantCreature: return "radiant_creature";
+    case CookConfirmModalKind::Unknown: return "unknown";
+    }
+    return "unknown";
+}
 
 namespace detail::cook {
 
@@ -120,6 +173,25 @@ std::string slot_block_message_cn(std::string_view reason, CookMaxQuality max_qu
         return "右侧食材槽位品质未能确认为允许范围（" + scope + "，可能为未知/炫彩或遮挡），已安全停机。";
     }
     return "右侧食材槽位未通过品质安全校验（" + scope + "），已安全停机。";
+}
+
+void apply_confirm_modal_cancel_result(const HighQualityWarningHit& hit,
+                                       AutoCookTaskResult& res,
+                                       std::string_view stage_prefix) {
+    const std::string prefix = stage_prefix.empty() ? std::string() : (std::string(stage_prefix) + "，");
+    const std::string rounds_tail = (res.rounds_completed > 0)
+                                        ? ("（已完成 " + std::to_string(res.rounds_completed) + " 轮）")
+                                        : std::string();
+    if (hit.kind == CookConfirmModalKind::RadiantCreature) {
+        res.stop_reason = "radiant_confirm_modal";
+        res.message = prefix + "检测到焕彩生物烹饪确认弹窗（严禁消耗焕彩生物），已点击「取消」并安全停机" + rounds_tail + "。";
+    } else if (hit.kind == CookConfirmModalKind::Unknown) {
+        res.stop_reason = "hq_warning_modal";
+        res.message = prefix + "检测到烹饪确认弹窗但未能正向确认为纯高品质食材（防误耗焕彩），已点击「取消」并安全停机" + rounds_tail + "。";
+    } else {
+        res.stop_reason = "hq_warning_modal";
+        res.message = prefix + "检测到高品质食材确认弹窗，已点击「取消」并安全停机" + rounds_tail + "。";
+    }
 }
 
 bool detect_cook_backpack_full(TaskContext& ctx, const ImageView& frame) {
@@ -446,10 +518,145 @@ bool MobileCookingVision::match_hq_modal_structure(const ImageView& frame_bgr, c
            region_color_match_ratio(frame_bgr, right_btn, kBtnRef, 30.0) >= 0.55;
 }
 
+CookConfirmModalKind MobileCookingVision::classify_cook_confirm_title_text(std::string_view text) {
+    const std::string norm = compact_confirm_modal_text(text);
+    if (norm.empty()) {
+        return CookConfirmModalKind::Unknown;
+    }
+
+    // 1. 最高优先级：焕彩/炫彩/生物一票否决（覆盖简中/繁中/英文及常见 OCR 形近字如「换彩」）。
+    //    实测对比：高品质弹窗写「高品质的食材」，焕彩弹窗写「焕彩生物」，两者词汇严格互斥。
+    static constexpr std::array<std::string_view, 15> kRadiantTokens{
+        "焕彩", "煥彩", "炫彩", "幻彩", "换彩", "焕采", "煥采", "生物",
+        "radiant", "iridescent", "shiny", "prismatic", "creature",
+        "dazzling", "shimmer",
+    };
+    for (const std::string_view tok : kRadiantTokens) {
+        if (norm.find(tok) != std::string::npos) {
+            return CookConfirmModalKind::RadiantCreature;
+        }
+    }
+
+    // 2. 仅未命中任何焕彩/生物词时，正向白名单确认纯高品质食材弹窗。
+    const bool zh_hq =
+        norm.find("高品质") != std::string::npos ||
+        norm.find("高品質") != std::string::npos ||
+        ((norm.find("品质") != std::string::npos || norm.find("品質") != std::string::npos) &&
+         norm.find("食材") != std::string::npos);
+    const bool en_hq = norm.find("highquality") != std::string::npos;
+    if (zh_hq || en_hq) {
+        return CookConfirmModalKind::HighQualityOnly;
+    }
+
+    // 3. 其余任意未知/残缺标题均 Fail-Closed 返回 Unknown，严禁自动点击确认。
+    return CookConfirmModalKind::Unknown;
+}
+
+std::vector<Point> MobileCookingVision::detect_confirm_modal_warning_badges(
+    const ImageView& frame_bgr,
+    const CoordMapper& mapper) {
+    std::vector<Point> out;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return out;
+    }
+    const Rect roi = detail::cook::map_cook_roi(mapper, kCookConfirmBodyRoi720)
+                         .clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.w < 16 || roi.h < 16) {
+        return out;
+    }
+
+    const double s = std::max(0.25, mapper.scale());
+    const int min_w = std::max(8, static_cast<int>(std::lround(14.0 * s)));
+    const int max_w = std::max(min_w + 4, static_cast<int>(std::lround(36.0 * s)));
+    const int min_h = std::max(8, static_cast<int>(std::lround(13.0 * s)));
+    const int max_h = std::max(min_h + 4, static_cast<int>(std::lround(34.0 * s)));
+    const int min_area = std::max(24, static_cast<int>(std::lround(90.0 * s * s)));
+    const int max_area = std::max(min_area + 20, static_cast<int>(std::lround(600.0 * s * s)));
+
+    // 标定特征（1280x720 虚拟屏实测）：黄三角角标 24x21px，亮黄 H∈[20..26], S>=140, V>=187，内部含深褐叹号内核。
+    Image mask(roi.w, roi.h, PixelFormat::Gray8);
+    for (int y = 0; y < roi.h; ++y) {
+        std::uint8_t* dst = mask.row(y);
+        for (int x = 0; x < roi.w; ++x) {
+            const std::uint8_t* p = frame_bgr.ptr(roi.x + x, roi.y + y);
+            std::uint8_t h = 0, sat = 0, v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
+            dst[x] = (h >= 16 && h <= 32 && sat >= 130 && v >= 175) ? 255 : 0;
+        }
+    }
+
+    std::vector<std::int32_t> labels;
+    const auto comps = common::find_connected_components(
+        common::GrayView{mask.data(), roi.w, roi.h, mask.stride()},
+        common::Connectivity::Eight, &labels);
+    const std::size_t expected_pixels =
+        static_cast<std::size_t>(roi.w) * static_cast<std::size_t>(roi.h);
+    if (comps.empty() || labels.size() != expected_pixels) {
+        return out;
+    }
+
+    for (std::size_t idx = 0; idx < comps.size(); ++idx) {
+        const auto& c = comps[idx];
+        if (c.area < min_area || c.area > max_area) continue;
+        if (c.w < min_w || c.w > max_w || c.h < min_h || c.h > max_h) continue;
+        const double aspect = static_cast<double>(c.w) / static_cast<double>(std::max(1, c.h));
+        if (aspect < 0.75 || aspect > 1.55) continue;
+
+        // 排斥纯黄食材（如柠檬/玉米/蛋黄，含奇数高度对称圆形与深色外描边/槽底）：
+        // 1) 奇数高度跳过正中行，防止对称圆形/方形因中线归属下偏绕过上窄下宽检验；
+        // 2) 仅统计每行被亮黄轮廓左右夹持的内部暗色内核像素（感叹号笔画），彻底排斥外框暗边与圆角背景。
+        // 实测标定（mumu_vd2_real.png）：720p/1080p 下 bot/top≈1.77、enc_ratio≈0.19..0.25；对称实心黄圆为 1.00 / 0.00。
+        const int half_h = c.h / 2;
+        const int top_end = c.y + half_h;
+        const int bottom_start = c.y + c.h - half_h;
+        const std::int32_t target_label = static_cast<std::int32_t>(idx + 1u);
+        int top_yellow = 0;
+        int bottom_yellow = 0;
+        int enclosed_dark = 0;
+        for (int y = c.y; y < c.y + c.h; ++y) {
+            const std::int32_t* lrow = labels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(roi.w);
+            int row_min_x = c.x + c.w;
+            int row_max_x = -1;
+            int row_yellow = 0;
+            for (int x = c.x; x < c.x + c.w; ++x) {
+                if (lrow[x] == target_label) {
+                    ++row_yellow;
+                    if (x < row_min_x) row_min_x = x;
+                    if (x > row_max_x) row_max_x = x;
+                }
+            }
+            if (row_yellow > 0) {
+                if (y < top_end) {
+                    top_yellow += row_yellow;
+                } else if (y >= bottom_start) {
+                    bottom_yellow += row_yellow;
+                }
+                for (int x = row_min_x + 1; x < row_max_x; ++x) {
+                    if (lrow[x] != target_label) {
+                        const std::uint8_t* p = frame_bgr.ptr(roi.x + x, roi.y + y);
+                        if (std::max({p[0], p[1], p[2]}) <= 105) {
+                            ++enclosed_dark;
+                        }
+                    }
+                }
+            }
+        }
+        const double enclosed_dark_ratio =
+            static_cast<double>(enclosed_dark) / static_cast<double>(std::max(1, c.area + enclosed_dark));
+        if (enclosed_dark_ratio < 0.08 || enclosed_dark_ratio > 0.55) continue;
+        if (top_yellow <= 0 || static_cast<double>(bottom_yellow) < static_cast<double>(top_yellow) * 1.25) {
+            continue;
+        }
+        out.push_back(Point{roi.x + c.x + c.w / 2, roi.y + c.y + c.h / 2});
+    }
+    return out;
+}
+
 std::optional<HighQualityWarningHit> MobileCookingVision::detect_high_quality_warning(
     const ImageView& frame,
     const CoordMapper& mapper,
-    bool allow_structural_fallback) const {
+    bool allow_structural_fallback,
+    IOcrProvider* ocr) const {
     if (frame.empty() || frame.channels() < 3) return std::nullopt;
     const double s = std::max(0.25, mapper.scale());
     const double vs = mapper.vertical_scale();
@@ -518,17 +725,77 @@ std::optional<HighQualityWarningHit> MobileCookingVision::detect_high_quality_wa
     }
 
     const bool structural = match_hq_modal_structure(frame, mapper);
-    const bool matched =
+    bool matched =
         (title_cc >= kHqTitleCcThreshold &&
          (cancel_cc >= kHqCancelCcThreshold || confirm_cc >= kHqConfirmCcThreshold)) ||
         (structural &&
          (title_cc >= kHqStructuralTitleCc || cancel_cc >= kHqStructuralCancelCc ||
           confirm_cc >= kHqStructuralCancelCc)) ||
         (allow_structural_fallback && structural);
+
+    std::string title_ocr_text;
+    bool ocr_ran = false;
+    auto run_title_ocr_once = [&]() {
+        if (ocr_ran || ocr == nullptr) return;
+        ocr_ran = true;
+        const Rect ocr_roi =
+            detail::cook::map_cook_roi(mapper, kCookConfirmTitleOcrRoi720).clamped(frame.width(), frame.height());
+        if (ocr_roi.empty()) return;
+        const auto hits = ocr->recognize(frame, ocr_roi);
+        for (const auto& h : hits) {
+            if (!h.text.empty()) {
+                if (!title_ocr_text.empty()) title_ocr_text.push_back(' ');
+                title_ocr_text += h.text;
+            }
+        }
+    };
+
+    // 即使 allow_structural_fallback=false（预检/辅助/确认帧），若弹窗几何结构命中且顶栏 OCR 确认是烹饪确认弹窗，
+    // 仍立刻捕获（覆盖多语言与焕彩生物等非 cook_hq_title 模板变体）。
+    if (!matched && structural && ocr != nullptr) {
+        run_title_ocr_once();
+        if (looks_like_cook_confirm_title_ocr(title_ocr_text)) {
+            matched = true;
+        }
+    }
     if (!matched) {
         return std::nullopt;
     }
-    return HighQualityWarningHit{cancel_pt, confirm_pt, title_cc, cancel_cc, confirm_cc, structural};
+
+    // ---- 普适 Fail-Closed 弹窗分类：仅明确正向确认为纯高品质食材弹窗才标 HighQualityOnly ----
+    const auto badges = detect_confirm_modal_warning_badges(frame, mapper);
+    const bool has_badge = !badges.empty();
+    CookConfirmModalKind kind = CookConfirmModalKind::Unknown;
+
+    if (ocr != nullptr) {
+        run_title_ocr_once();
+        kind = classify_cook_confirm_title_text(title_ocr_text);
+        // 有 OCR 时严格以标题语义为准；OCR 为空或无法归类时保持 Unknown（Fail-Closed，绝不凭低分模板误放行焕彩）。
+    } else {
+        // 无 OCR 降级分支（主要为离线单测或 OCR 缺失环境）：
+        // 仅当纯高品质模板高置信匹配 (>=0.85，远高于焕彩弹窗 ~0.705) 且无黄三角警告角标时才放行 HighQualityOnly；
+        // 若检出黄三角警告角标且模板分不足 0.85，明确判为 RadiantCreature；其余一律 Fail-Closed Unknown。
+        if (title_cc >= kHqPureTitleCcThreshold && !has_badge) {
+            kind = CookConfirmModalKind::HighQualityOnly;
+        } else if (has_badge && title_cc < kHqPureTitleCcThreshold) {
+            kind = CookConfirmModalKind::RadiantCreature;
+        } else {
+            kind = CookConfirmModalKind::Unknown;
+        }
+    }
+
+    return HighQualityWarningHit{
+        cancel_pt,
+        confirm_pt,
+        title_cc,
+        cancel_cc,
+        confirm_cc,
+        structural,
+        kind,
+        has_badge,
+        static_cast<int>(badges.size()),
+        std::move(title_ocr_text),
+    };
 }
 
 std::optional<CookHit> MobileCookingVision::detect_skip(const ImageView& frame,

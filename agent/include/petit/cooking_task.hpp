@@ -40,9 +40,16 @@ enum class MobileCookSlotRarity {
     Radiant, // 炫彩/焕彩高彩多色底槽：任何品质上限下绝对禁止消耗
 };
 
+enum class CookConfirmModalKind {
+    HighQualityOnly, // 明确正向确认为「高品质食材确认弹窗」，Purple/Gold 档允许自动确认
+    RadiantCreature, // 明确识别为「焕彩生物确认弹窗」，任何品质上限下绝对禁止确认、必须取消
+    Unknown,         // 弹窗结构命中但无法正向确认为纯高品质，Fail-Closed 严禁自动确认
+};
+
 const char* cook_mode_to_string(CookMode mode);
 const char* cook_max_quality_to_string(CookMaxQuality quality);
 const char* mobile_cook_slot_rarity_to_string(MobileCookSlotRarity rarity);
+const char* cook_confirm_modal_kind_to_string(CookConfirmModalKind kind);
 
 // 失败闭合解析：未知品质字符串回落至 Blue，绝不向上放宽至 Purple/Gold。
 CookMode parse_cook_mode(std::string_view raw);
@@ -195,6 +202,10 @@ struct HighQualityWarningHit {
     double cancel_score = 0.0;
     double confirm_score = 0.0;
     bool structural_match = false;
+    CookConfirmModalKind kind = CookConfirmModalKind::Unknown;
+    bool has_warning_badge = false;
+    int warning_badge_count = 0;
+    std::string title_ocr_text;
 };
 
 struct CookExploreButtonHit {
@@ -254,6 +265,11 @@ public:
     static constexpr RoiSpec kBackpackToastRoi720{Anchor::TopCenter, -275.0, 115.0, 550.0, 135.0};
     static constexpr double kResultTitleCcThreshold = 0.80;
     static constexpr RoiSpec kHqTitleRoi720{Anchor::TopCenter, -240.0, 82.0, 480.0, 64.0};
+    // 1280x720 虚拟屏实测深褐顶栏 x=[160..1119], y=[73..149]，中文标题 x=[460..810], y=[104..122]；
+    // 宽幅 860x72 OCR 区域同时完整覆盖简中/繁中/英文长标题，且避开 y=149 下方米白主体。
+    static constexpr RoiSpec kCookConfirmTitleOcrRoi720{Anchor::TopCenter, -430.0, 76.0, 860.0, 72.0};
+    // 弹窗食材预览行列表区（覆盖每行食材圆形图标与左下角黄三角警告角标，避开左侧品类胶囊与底部双按钮）。
+    static constexpr RoiSpec kCookConfirmBodyRoi720{Anchor::TopCenter, -280.0, 160.0, 720.0, 415.0};
     static constexpr RoiSpec kHqCancelRoi720{Anchor::BottomCenter, -270.0, -140.0, 285.0, 84.0};
     static constexpr RoiSpec kHqConfirmRoi720{Anchor::BottomCenter, -10.0, -140.0, 285.0, 84.0};
     static constexpr PointSpec kHqCancelFallback720{Anchor::BottomCenter, -128.0, -98.0};
@@ -305,6 +321,9 @@ public:
     static constexpr double kExploreBtnTealMinRatio = 0.30;
 
     static constexpr double kHqTitleCcThreshold = 0.72;
+    // 无 OCR 降级时正向认定纯高品质标题的严阈值：实测焕彩生物标题对 cook_hq_title.png 最高仅 ~0.705，
+    // 而真实高品质标题模板匹配 >= 0.90，0.85 在两者之间保留充裕安全鸿沟，杜绝模板误放行焕彩弹窗。
+    static constexpr double kHqPureTitleCcThreshold = 0.85;
     static constexpr double kHqCancelCcThreshold = 0.72;
     static constexpr double kHqConfirmCcThreshold = 0.72;
     static constexpr double kHqStructuralTitleCc = 0.58;
@@ -374,10 +393,14 @@ public:
         IOcrProvider* ocr,
         const std::optional<CookStartButtonHit>& cook_btn = std::nullopt) const;
     static std::optional<int> parse_quantity_bubble_ocr_text(std::string_view text) noexcept;
+    static CookConfirmModalKind classify_cook_confirm_title_text(std::string_view text);
+    static std::vector<Point> detect_confirm_modal_warning_badges(const ImageView& frame_bgr,
+                                                                  const CoordMapper& mapper);
     std::optional<HighQualityWarningHit> detect_high_quality_warning(
         const ImageView& frame,
         const CoordMapper& mapper,
-        bool allow_structural_fallback = false) const;
+        bool allow_structural_fallback = false,
+        IOcrProvider* ocr = nullptr) const;
 
     std::optional<CookHit> detect_skip(const ImageView& frame, const CoordMapper& mapper) const;
     std::optional<CookHit> detect_reward(const ImageView& frame, const CoordMapper& mapper) const;
@@ -390,10 +413,10 @@ public:
 
     static MobileIngredientSlot classify_slot_bg_pixels(
         const std::vector<std::array<double, 3>>& bgr_pixels);
-    // Fail-closed 像素+神经网络品质融合真值表（纯函数）：
-    // 1) Radiant 绝对硬拦截（像素 Radiant / 神经 Radiant / P(Radiant) >= 0.15）；
-    // 2) 双方已知时仅允许神经以 P >= 0.75 上调至更严格品质，绝不放宽像素拦截；
-    // 3) 像素 Unknown 仅在神经非炫彩类 P >= 0.90 且 P(Radiant) < 0.05 时救援，否则保持 Unknown。
+    // Fail-closed 像素+神经网络四档品质融合真值表（纯函数）：
+    // 1) 防焕彩已全面迁至普适的原生确认弹窗层，此处不再以烹饪槽位外观/颜色猜测 Radiant（保留显式 Radiant 兜底红线）；
+    // 2) 双方已知四档（Normal/Blue/Purple/Gold）时仅允许神经以 P >= 0.75 上调至更严格品质，绝不放宽像素拦截；
+    // 3) 像素 Unknown 仅在神经四档最高概率 P >= 0.90 时放行救援，否则保持 Unknown。
     [[nodiscard]] static MobileCookSlotRarity fuse_slot_rarity_fail_closed(
         MobileCookSlotRarity pixel_rarity,
         const BackpackSlotEmbedding& neural,
