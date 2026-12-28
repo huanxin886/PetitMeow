@@ -1128,6 +1128,224 @@ PETIT_TEST(AlignedBgViewZeroCopyBitExactAndFastStrictRedEquivalence) {
     EXPECT_TRUE(red_hit.is_red_danger());
 }
 
+// 12. 对齐 MaaPetit 高占空比瞬时泄压控制器与非预泄压黄线自动退锁单测：
+//     - 安全态（白/黄/None）100% 持续满拉；
+//     - 初入红线且已连按 >=80ms 立即触发 45ms FlushAndRehold；
+//     - 持续红线维持 ~160ms 按 / 45ms 松高占空比（>=74%），单次连续按住峰值远低于 0.80s 断线阈值；
+//     - 转白 1 帧 / 转纯黄 2 帧即退出 red_active()，彻底杜绝巨型海鱼黄线 45s 锁死；
+//     - Accessibility 后端自动收紧至 red_hold<=150ms、red_release>=60ms；
+//     - 旧 RedLinePulser 持续纯黄线 >=0.24s 自动退出红线恢复态（且单帧黄线仍保持兼容）。
+PETIT_TEST(MaaPetitRedFlushController_HighDutyNoYellowDeadlockAndAccessibilityClamp) {
+    const BackendCapability shizuku = capability_for_backend(BackendMode::Shizuku);
+    MaaPetitRedFlushConfig cfg{};
+    MaaPetitRedFlushController ctrl(shizuku, cfg);
+
+    TensionLineHit white_hit{};
+    white_hit.level = LineTensionLevel::WhiteSafe;
+    TensionLineHit yellow_hit{};
+    yellow_hit.level = LineTensionLevel::YellowCaution;
+    TensionLineHit red_hit{};
+    red_hit.level = LineTensionLevel::RedDanger;
+
+    // 12.1 白/黄安全态全程 HoldContinuous
+    ctrl.note_hold_started(0.0);
+    EXPECT_EQ(ctrl.step(white_hit, 0.200, 0.032), MaaPetitFlushAction::HoldContinuous);
+    EXPECT_EQ(ctrl.step(yellow_hit, 0.500, 0.032), MaaPetitFlushAction::HoldContinuous);
+    EXPECT_FALSE(ctrl.red_active());
+    EXPECT_EQ(ctrl.red_event_count(), 0);
+
+    // 12.2 初入红线且已连按 0.54s >= 0.08s -> 立即 FlushAndRehold 并记 1 次红线事件
+    EXPECT_EQ(ctrl.step(red_hit, 0.540, 0.032), MaaPetitFlushAction::FlushAndRehold);
+    EXPECT_TRUE(ctrl.red_active());
+    EXPECT_EQ(ctrl.red_event_count(), 1);
+    ctrl.note_released();
+
+    // 12.3 持续红线 2.0s 仿真（每帧 38ms，flush 松指 45ms）：单次峰值连续按压 << 0.80s，真实时间占空比 >= 74%
+    double t = 0.540 + ctrl.red_release_s();
+    ctrl.note_hold_started(t);
+    double held_total_s = 0.0;
+    double release_total_s = 0.0;
+    double cur_seg_start_s = t;
+    double peak_continuous_hold_s = 0.0;
+    int flush_count = 0;
+    const double sim_end_s = t + 2.0;
+    while (t < sim_end_s) {
+        t += 0.038;
+        const auto act = ctrl.step(red_hit, t, 0.032);
+        if (act == MaaPetitFlushAction::FlushAndRehold) {
+            const double seg = t - cur_seg_start_s;
+            peak_continuous_hold_s = std::max(peak_continuous_hold_s, seg);
+            held_total_s += seg;
+            ++flush_count;
+            ctrl.note_released();
+            t += ctrl.red_release_s();
+            release_total_s += ctrl.red_release_s();
+            ctrl.note_hold_started(t);
+            cur_seg_start_s = t;
+        }
+    }
+    held_total_s += (t - cur_seg_start_s);
+    const double duty_ratio = held_total_s / std::max(1e-6, held_total_s + release_total_s);
+    EXPECT_TRUE(flush_count >= 7);
+    EXPECT_TRUE(peak_continuous_hold_s < 0.26);
+    EXPECT_TRUE(duty_ratio >= 0.74);
+
+    // 12.4 转入纯黄线连续 2 帧即退出 red_active()（彻底消除 45s 黄线死锁），再进红线后转白 1 帧即退出
+    const auto y1 = ctrl.step(yellow_hit, t + 0.038, 0.032);
+    if (y1 == MaaPetitFlushAction::FlushAndRehold) {
+        ctrl.note_released();
+        t += 0.038 + ctrl.red_release_s();
+        ctrl.note_hold_started(t);
+    } else {
+        t += 0.038;
+    }
+    EXPECT_TRUE(ctrl.red_active());
+    EXPECT_EQ(ctrl.step(yellow_hit, t + 0.038, 0.032), MaaPetitFlushAction::HoldContinuous);
+    EXPECT_FALSE(ctrl.red_active());
+    EXPECT_EQ(ctrl.round_count(), 2);
+
+    const double t2 = t + 0.60;
+    EXPECT_EQ(ctrl.step(red_hit, t2, 0.032), MaaPetitFlushAction::FlushAndRehold);
+    EXPECT_TRUE(ctrl.red_active());
+    EXPECT_EQ(ctrl.red_event_count(), 2);
+    ctrl.note_released();
+    ctrl.note_hold_started(t2 + ctrl.red_release_s());
+    EXPECT_EQ(ctrl.step(white_hit, t2 + ctrl.red_release_s() + 0.038, 0.032), MaaPetitFlushAction::HoldContinuous);
+    EXPECT_FALSE(ctrl.red_active());
+    EXPECT_EQ(ctrl.round_count(), 3);
+
+    // 12.5 Accessibility 后端保守收紧（red_hold <= 0.15s, red_release >= 0.06s）
+    const BackendCapability acc = capability_for_backend(BackendMode::Accessibility);
+    MaaPetitRedFlushController acc_ctrl(acc, cfg);
+    EXPECT_TRUE(acc_ctrl.red_hold_s() <= 0.15 + 1e-9);
+    EXPECT_TRUE(acc_ctrl.red_release_s() >= 0.06 - 1e-9);
+
+    // 12.6 旧 RedLinePulser 非预泄压模式下：单帧黄线仍维持，持续纯黄线 >=0.24s 自动退出红线恢复态
+    ReelTensionConfig leg_cfg{};
+    leg_cfg.yellow_preempt_enabled = false;
+    leg_cfg.yellow_clear_confirm_s = 0.24;
+    RedLinePulser pulser(shizuku, 2, 0.35, leg_cfg);
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::RedDanger, 1.000, true, true}), PulseAction::RedGraceHold);
+    pulser.finish_red_grace(1.060);
+    EXPECT_TRUE(pulser.in_red_mode());
+    EXPECT_TRUE(pulser.update_tension({LineTensionLevel::YellowCaution, 1.100, true, true}) != PulseAction::HoldContinuous);
+    EXPECT_TRUE(pulser.in_red_mode());
+    EXPECT_EQ(pulser.update_tension({LineTensionLevel::YellowCaution, 1.350, true, true}), PulseAction::HoldContinuous);
+    EXPECT_FALSE(pulser.in_red_mode());
+    EXPECT_FALSE(pulser.red_latched());
+}
+
+// 13. 仓库真实 fishing.json 启用 maapetit_red_flush 的 run_reel_loop 端到端巨型海鱼闭环回归：
+//     白 -> 红 1.2s -> 纯黄 1.8s -> 红 0.8s -> 白 -> 上鱼：验证高时间占空比、零黄线死锁、峰值按压远低于 0.80s。
+PETIT_TEST(RunReelLoopEndToEnd_MaaPetitRedFlushGiantFishHighDutyAndZeroYellowLock) {
+    std::filesystem::path res_root;
+    if (const char* env_dir = std::getenv("PETIT_REPO_RESOURCE_DIR"); env_dir != nullptr && *env_dir != '\0') {
+        res_root = env_dir;
+    } else {
+        res_root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "resource" / "resource";
+    }
+    ResourceResolver resolver(res_root, {});
+    const auto prof = load_fishing_tuning_profile(&resolver);
+    EXPECT_TRUE(prof->reel.maapetit_red_flush);
+    EXPECT_NEAR(prof->reel.red_flush_hold_s, 0.16, 1e-9);
+    EXPECT_NEAR(prof->reel.red_flush_release_s, 0.045, 1e-9);
+
+    CoordMapper mapper(1280, 720);
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(95, 85, 55);
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    IlluminantCache illum;
+    BiteDetector bite;
+    VisionBundle vb;
+
+    const double t0 = clock.now_s();
+    LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 5.60; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.020);
+        Image img = calm.clone();
+        const double dt = clock.now_s() - t0;
+        if (dt < 5.60) {
+            draw_white_reel_spool(img);
+        }
+        if (dt < 1.20) {
+            draw_line_bgr(img, 420, 210, 920, 420, 250, 250, 250, 1);
+        } else if (dt < 2.40) {
+            // 第一段 1.2s 真红线
+            draw_line_bgr(img, 420, 210, 920, 420, 22, 24, 246, 1);
+        } else if (dt < 4.20) {
+            // 1.8s 纯黄线：必须迅速退红并保持 100% 持续拉线！
+            draw_line_bgr(img, 420, 210, 920, 420, 0, 255, 255, 1);
+        } else if (dt < 5.00) {
+            // 第二段 0.8s 真红线
+            draw_line_bgr(img, 420, 210, 920, 420, 22, 24, 246, 1);
+        } else if (dt < 5.60) {
+            draw_line_bgr(img, 420, 210, 920, 420, 250, 250, 250, 1);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.vision = &vb;
+    ctx.resolver = &resolver;
+
+    FixedFishingConfig cfg{};
+    cfg.cast_strategy = CastStrategy::V040Adaptive;
+    cfg.gentle_redline = true;
+    cfg.reel_timeout_s = 12.0;
+    cfg.idle_confirm_min_s = 0.80;
+    cfg.ocr_catch_name = false;
+
+    const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+    EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+    EXPECT_EQ(rr.red_events, 2);
+    EXPECT_TRUE(rr.pulse_taps >= 6);
+
+    // 校验纯黄段 (2.60..4.15s) 绝不出现持续脉冲松手，以及红线段单次连续持压远低于 0.80s 断线阈值。
+    int ups_in_yellow = 0;
+    double down_ts = -1.0;
+    double peak_red_hold_s = 0.0;
+    double held_after_lift_s = 0.0;
+    const double eval_start = t0 + 1.20;
+    const double eval_end = t0 + 5.55;
+    for (const auto& ev : touch.events) {
+        if (ev.op == "down") {
+            down_ts = ev.ts;
+        } else if (ev.op == "up") {
+            const double rel = ev.ts - t0;
+            if (rel >= 2.60 && rel <= 4.15) {
+                ++ups_in_yellow;
+            }
+            if (down_ts >= 0.0) {
+                const double a = std::max(down_ts, eval_start);
+                const double b = std::min(ev.ts, eval_end);
+                if (b > a) held_after_lift_s += (b - a);
+                // 红线期内的单段连续按住（排除 1.20s 之前刚进入红线前的起竿阶段）
+                if ((down_ts - t0) >= 1.25 && (ev.ts - t0) <= 2.40) {
+                    peak_red_hold_s = std::max(peak_red_hold_s, ev.ts - down_ts);
+                }
+                if ((down_ts - t0) >= 4.25 && (ev.ts - t0) <= 5.00) {
+                    peak_red_hold_s = std::max(peak_red_hold_s, ev.ts - down_ts);
+                }
+            }
+            down_ts = -1.0;
+        }
+    }
+    const double overall_duty = held_after_lift_s / (eval_end - eval_start);
+    EXPECT_EQ(ups_in_yellow, 0);
+    EXPECT_TRUE(peak_red_hold_s > 0.10 && peak_red_hold_s < 0.35);
+    EXPECT_TRUE(overall_duty >= 0.82);
+}
+
 } // namespace
 
 int main() {

@@ -206,8 +206,58 @@ struct ReelTensionConfig {
     double missing_line_release_s = 0.080;
     double approach_min_vel_720 = 12.0;
     double late_pulse_tap_scale = 0.85;
+    double yellow_clear_confirm_s = 0.240; // 非预泄压模式下持续纯黄线无红达 0.24s 自动退出红线恢复态，根治巨鱼黄线 45s 死锁
     bool yellow_preempt_enabled = false;
     bool non_red_missing_line_release = false;
+};
+
+// 对齐电脑端 MaaPetit 实机物理引擎的高占空比红线脉冲控线参数：
+// - 全 23 种鱼安全态（白/黄/橙）100% 持续满拉；
+// - 真红线连续按住 0.80s 才断线，任意 >=45ms 松指立刻将断线计时器归零；
+// - 抓帧监控期间保持按住，累计按住达 red_hold_s (160ms) 或初入红线已连按 >=80ms 时执行一次干脆 45ms 泄压并立刻复按（~78% 真实时间占空比）。
+struct MaaPetitRedFlushConfig {
+    double red_hold_s = 0.160;
+    double red_release_s = 0.045;
+    double entry_min_hold_s = 0.080;
+    int clear_confirm_white_frames = 1;
+    int clear_confirm_other_frames = 2;
+    double event_debounce_s = 0.35;
+    double hard_max_hold_s = 0.45;
+};
+
+enum class MaaPetitFlushAction {
+    HoldContinuous, // 保持按住（安全态或红线期未达 flush 阈值）
+    FlushAndRehold, // 干脆松手 red_release_s 清零 0.80s 断线计时器后立刻复按
+};
+
+class MaaPetitRedFlushController {
+public:
+    explicit MaaPetitRedFlushController(const BackendCapability& cap,
+                                        MaaPetitRedFlushConfig cfg = {}) noexcept;
+
+    void reset() noexcept;
+    void note_hold_started(double now_s) noexcept;
+    void note_released() noexcept;
+
+    [[nodiscard]] MaaPetitFlushAction step(const TensionLineHit& hit,
+                                           double now_s,
+                                           double frame_overhead_s) noexcept;
+
+    [[nodiscard]] bool red_active() const noexcept { return red_active_; }
+    [[nodiscard]] int red_event_count() const noexcept { return red_event_count_; }
+    [[nodiscard]] int round_count() const noexcept { return round_count_; }
+    [[nodiscard]] double red_hold_s() const noexcept { return cfg_.red_hold_s; }
+    [[nodiscard]] double red_release_s() const noexcept { return cfg_.red_release_s; }
+    [[nodiscard]] double current_held_s(double now_s) const noexcept;
+
+private:
+    MaaPetitRedFlushConfig cfg_{};
+    bool red_active_ = false;
+    int clear_streak_ = 0;
+    int red_event_count_ = 0;
+    int round_count_ = 1;
+    double last_event_s_ = -1e9;
+    std::optional<double> hold_started_s_;
 };
 
 struct TensionStepInput {
@@ -284,6 +334,7 @@ private:
     int round_count_ = 1;
     std::optional<double> red_since_s_;
     std::optional<double> yellow_since_s_;
+    std::optional<double> recovery_yellow_since_s_;
     std::optional<double> last_evidence_s_;
     std::optional<double> lost_since_s_;
     double lost_next_tap_at_ = 0.0;

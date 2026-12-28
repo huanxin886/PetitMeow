@@ -170,9 +170,14 @@ void parse_reel(TaskProfileView sec, ReelTuningProfile& dst) {
     dst.missing_line_release_s = sec.read_double("missing_line_release_s", dst.missing_line_release_s, 0.02, 0.40);
     dst.approach_min_vel_720 = sec.read_double("approach_min_vel_720", dst.approach_min_vel_720, 2.0, 120.0);
     dst.late_pulse_tap_scale = sec.read_double("late_pulse_tap_scale", dst.late_pulse_tap_scale, 0.50, 1.00);
+    dst.yellow_clear_confirm_s = sec.read_double("yellow_clear_confirm_s", dst.yellow_clear_confirm_s, 0.08, 1.50);
     dst.yellow_preempt_enabled = sec.read_bool("yellow_preempt_enabled", dst.yellow_preempt_enabled);
     dst.non_red_missing_line_release =
         sec.read_bool("non_red_missing_line_release", dst.non_red_missing_line_release);
+    dst.maapetit_red_flush = sec.read_bool("maapetit_red_flush", dst.maapetit_red_flush);
+    dst.red_flush_hold_s = sec.read_double("red_flush_hold_s", dst.red_flush_hold_s, 0.06, 0.24);
+    dst.red_flush_release_s = sec.read_double("red_flush_release_s", dst.red_flush_release_s, 0.035, 0.12);
+    dst.red_entry_min_hold_s = sec.read_double("red_entry_min_hold_s", dst.red_entry_min_hold_s, 0.02, 0.15);
 }
 
 void parse_cast_strategy_entry(TaskProfileView sec, CastStrategyProfile& p) {

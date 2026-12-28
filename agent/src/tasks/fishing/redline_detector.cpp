@@ -1485,6 +1485,7 @@ RedLinePulser::RedLinePulser(const BackendCapability& cap,
     tension_cfg_.yellow_preempt_s = std::clamp(tension_cfg_.yellow_preempt_s, 0.08, 1.50);
     tension_cfg_.missing_line_release_s = std::clamp(tension_cfg_.missing_line_release_s, 0.02, 0.40);
     tension_cfg_.late_pulse_tap_scale = std::clamp(tension_cfg_.late_pulse_tap_scale, 0.50, 1.00);
+    tension_cfg_.yellow_clear_confirm_s = std::clamp(tension_cfg_.yellow_clear_confirm_s, 0.08, 1.50);
 }
 
 void RedLinePulser::reset() {
@@ -1499,6 +1500,7 @@ void RedLinePulser::reset() {
     round_count_ = 1;
     red_since_s_.reset();
     yellow_since_s_.reset();
+    recovery_yellow_since_s_.reset();
     last_evidence_s_.reset();
     lost_since_s_.reset();
     lost_next_tap_at_ = 0.0;
@@ -1597,6 +1599,7 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
         safe_streak_ = 0;
         clear_streak_ = 0;
         yellow_since_s_.reset();
+        recovery_yellow_since_s_.reset();
         const bool lost_after_evidence =
             saw_line_evidence_ &&
             (missed_prev_ || !last_evidence_s_.has_value() ||
@@ -1711,6 +1714,7 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
 
     // 4. 红线危险态：轮次自适应宽限窗（第 1 轮 60~220ms，第 2+ 轮收紧至 20~65ms）+ 脉冲点放。
     if (input.level == LineTensionLevel::RedDanger) {
+        recovery_yellow_since_s_.reset();
         if (!in_red_mode_) {
             if (!red_since_s_.has_value()) {
                 red_since_s_ = now_s;
@@ -1740,9 +1744,11 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
 
     // 5. 黄线警告态：默认保持 100% 持续拉线，仅当真正变红（RedDanger）才切入频率松断；
     //    若显式开启 yellow_preempt_enabled，第 2 轮起持续黄线停滞 >= yellow_preempt_s 时提前松手预泄压；
-    //    若已处于红线恢复态，黄线不解除恢复，继续按脉冲节拍点放泄压。
+    //    在默认纯红线模式下，若已处于红线恢复态但持续处于纯黄线无红线 >= yellow_clear_confirm_s (0.24s)，
+    //    自动解锁恢复 100% 持续满拉，彻底根治巨型海鱼黄线 45s 锁死超时。
     if (input.level == LineTensionLevel::YellowCaution) {
         if (!in_red_mode_) {
+            recovery_yellow_since_s_.reset();
             if (tension_cfg_.yellow_preempt_enabled &&
                 round_count_ >= 2 && input.is_fish_stalled && yellow_since_s_.has_value() &&
                 (now_s - *yellow_since_s_) + 1e-9 >= tension_cfg_.yellow_preempt_s) {
@@ -1754,12 +1760,28 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
             }
             return PulseAction::HoldContinuous;
         }
+        if (!tension_cfg_.yellow_preempt_enabled && !yellow_preempt_active_) {
+            if (!recovery_yellow_since_s_.has_value()) {
+                recovery_yellow_since_s_ = now_s;
+            } else if ((now_s - *recovery_yellow_since_s_) + 1e-9 >= tension_cfg_.yellow_clear_confirm_s) {
+                in_red_mode_ = false;
+                red_latched_ = false;
+                clear_streak_ = 0;
+                safe_streak_ = 0;
+                red_since_s_.reset();
+                recovery_yellow_since_s_.reset();
+                ++round_count_;
+                return PulseAction::HoldContinuous;
+            }
+        }
         if (now_s + 1e-9 >= next_tap_at_) {
             next_tap_at_ = now_s + std::max(0.02, pulse_duration_s()) + std::max(0.02, cap_.red_release_s);
             return PulseAction::PulseTapNow;
         }
         return PulseAction::ReleaseAndWait;
     }
+
+    recovery_yellow_since_s_.reset();
 
     // 6. 安全白/绿态：未进入恢复直接连续拉线；恢复中需连续确认 Safe 才解锁并推进拉扯轮次。
     if (!in_red_mode_) {
@@ -1779,6 +1801,94 @@ PulseAction RedLinePulser::update_tension(const TensionStepInput& input) {
 
 void RedLinePulser::mark_pulse_finished(double finish_now_s) {
     next_tap_at_ = finish_now_s + cap_.red_release_s;
+}
+
+MaaPetitRedFlushController::MaaPetitRedFlushController(const BackendCapability& cap,
+                                                       MaaPetitRedFlushConfig cfg) noexcept
+    : cfg_(cfg) {
+    cfg_.red_hold_s = std::clamp(cfg_.red_hold_s, 0.06, 0.24);
+    cfg_.red_release_s = std::clamp(cfg_.red_release_s, 0.035, 0.12);
+    if (cap.mode == BackendMode::Accessibility) {
+        cfg_.red_hold_s = std::min(cfg_.red_hold_s, std::max(0.08, cap.red_tap_pulse_s));
+        cfg_.red_release_s = std::max(cfg_.red_release_s, cap.red_release_s);
+    }
+    cfg_.entry_min_hold_s = std::clamp(cfg_.entry_min_hold_s, 0.02, 0.15);
+    cfg_.clear_confirm_white_frames = std::clamp(cfg_.clear_confirm_white_frames, 1, 4);
+    cfg_.clear_confirm_other_frames = std::clamp(cfg_.clear_confirm_other_frames, 1, 4);
+    cfg_.event_debounce_s = std::clamp(cfg_.event_debounce_s, 0.05, 2.0);
+    cfg_.hard_max_hold_s = std::clamp(cfg_.hard_max_hold_s, cfg_.red_hold_s + 0.05, 0.55);
+}
+
+void MaaPetitRedFlushController::reset() noexcept {
+    red_active_ = false;
+    clear_streak_ = 0;
+    red_event_count_ = 0;
+    round_count_ = 1;
+    last_event_s_ = -1e9;
+    hold_started_s_.reset();
+}
+
+void MaaPetitRedFlushController::note_hold_started(double now_s) noexcept {
+    if (!hold_started_s_.has_value()) {
+        hold_started_s_ = now_s;
+    }
+}
+
+void MaaPetitRedFlushController::note_released() noexcept {
+    hold_started_s_.reset();
+}
+
+double MaaPetitRedFlushController::current_held_s(double now_s) const noexcept {
+    if (!hold_started_s_.has_value()) {
+        return 0.0;
+    }
+    return std::max(0.0, now_s - *hold_started_s_);
+}
+
+MaaPetitFlushAction MaaPetitRedFlushController::step(const TensionLineHit& hit,
+                                                     double now_s,
+                                                     double frame_overhead_s) noexcept {
+    const double held_s = current_held_s(now_s);
+    const double lookahead_s = std::clamp(frame_overhead_s, 0.025, 0.090);
+
+    if (hit.is_red_danger()) {
+        clear_streak_ = 0;
+        if (!red_active_) {
+            red_active_ = true;
+            if ((now_s - last_event_s_) >= cfg_.event_debounce_s) {
+                ++red_event_count_;
+                last_event_s_ = now_s;
+            }
+            if (held_s + 1e-9 >= cfg_.entry_min_hold_s) {
+                return MaaPetitFlushAction::FlushAndRehold;
+            }
+            return MaaPetitFlushAction::HoldContinuous;
+        }
+        if (held_s + 1e-9 >= cfg_.hard_max_hold_s ||
+            held_s + 1e-9 >= cfg_.red_hold_s ||
+            (held_s >= 0.110 && (held_s + 0.5 * lookahead_s) + 1e-9 >= cfg_.red_hold_s + 0.015)) {
+            return MaaPetitFlushAction::FlushAndRehold;
+        }
+        return MaaPetitFlushAction::HoldContinuous;
+    }
+
+    if (!red_active_) {
+        return MaaPetitFlushAction::HoldContinuous;
+    }
+    ++clear_streak_;
+    const int req_clear = (hit.level == LineTensionLevel::WhiteSafe)
+                              ? cfg_.clear_confirm_white_frames
+                              : cfg_.clear_confirm_other_frames;
+    if (clear_streak_ >= req_clear) {
+        red_active_ = false;
+        clear_streak_ = 0;
+        ++round_count_;
+        return MaaPetitFlushAction::HoldContinuous;
+    }
+    if (held_s + 1e-9 >= cfg_.red_hold_s) {
+        return MaaPetitFlushAction::FlushAndRehold;
+    }
+    return MaaPetitFlushAction::HoldContinuous;
 }
 
 namespace detail {

@@ -212,8 +212,13 @@
     "missing_line_release_s": 0.080,
     "approach_min_vel_720": 12.0,
     "late_pulse_tap_scale": 0.85,
+    "yellow_clear_confirm_s": 0.24,
     "yellow_preempt_enabled": false,
-    "non_red_missing_line_release": false
+    "non_red_missing_line_release": false,
+    "maapetit_red_flush": true,
+    "red_flush_hold_s": 0.16,
+    "red_flush_release_s": 0.045,
+    "red_entry_min_hold_s": 0.08
   },
   "cast_aim": {
     "aim_verify_step": {

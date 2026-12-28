@@ -86,8 +86,15 @@ struct ReelTuningProfile {
     double missing_line_release_s = 0.080;
     double approach_min_vel_720 = 12.0;
     double late_pulse_tap_scale = 0.85;
+    double yellow_clear_confirm_s = 0.240;
     bool yellow_preempt_enabled = false;
     bool non_red_missing_line_release = false;
+    // 对齐电脑端 MaaPetit 的高占空比红线瞬时泄压模式（在 fishing.json:reel 中默认启用）：
+    // 安全态（白/黄/橙）100% 持续满拉；真红线抓帧期间保持按住，每 160ms 执行一次 45ms 干脆松指清零 0.80s 断线计时器。
+    bool maapetit_red_flush = false;
+    double red_flush_hold_s = 0.160;
+    double red_flush_release_s = 0.045;
+    double red_entry_min_hold_s = 0.080;
 };
 
 // 瞄准实线复核与微调参数（对应 fishing.json:cast_aim.aim_verify_step）。
