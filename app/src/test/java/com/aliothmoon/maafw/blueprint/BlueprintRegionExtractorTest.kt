@@ -76,32 +76,30 @@ class BlueprintRegionExtractorTest {
     @Test
     fun `extracts 4-layer elevation water road and oriented stamps 1 to 1 with shift`() {
         // 1 chunk at (90, 65) => gx in [360..363], gz in [260..263]
-        // 4x4 layout:
-        // - gx=360..362, gz=260..262: raised 3-tier (F6=2) platform
-        //   - (360,262)=corner_se, (361,262)=line_h, (362,262)=corner_sw, all on tile-02-farm-soil (F8=13)
-        //   - (361,261)=tile-09-green-checker (F8=27)
-        // - gx=363, gz=260..263: baseline 2-tier (F6=1) water channel (F7=1)
+        // Dual-grid ground truth:
+        // - F6/F7 vertices (vx=360..363, vz=260..263):
+        //   * vx=360..362, vz=260..262 (3x3 vertices) = 3-tier (F6=2) -> supports 2x2 flat 3-tier road cells (360..361, 260..261)!
+        //   * vx=363, vz=260..263 = 2-tier (F6=1) water channel (F7=1)
         val elev25 = ByteArray(25) { 1 } // default 2-tier (F6=1)
-        for (dz in 0..3) {
-            for (dx in 0..3) {
-                elev25[dz * 5 + dx] = 2 // vertices (360..363, 260..263) -> cells (360..362, 260..262) are uniform 3-tier
+        for (dz in 0..2) {
+            for (dx in 0..2) {
+                elev25[dz * 5 + dx] = 2 // 3x3 raised 3-tier vertices (360..362, 260..262)
             }
         }
         val water25 = ByteArray(25) { 0 }
-        for (dz in 0..4) {
-            water25[dz * 5 + 3] = 1
-            water25[dz * 5 + 4] = 1
+        for (dz in 0..3) {
+            water25[dz * 5 + 3] = 1 // 4 raw water vertices at vx=363, vz=260..263
         }
         val road16 = ByteArray(16) { 0 }
-        road16[2 * 4 + 0] = 13 // (360, 262) tile-02-farm-soil
-        road16[2 * 4 + 1] = 13 // (361, 262)
-        road16[2 * 4 + 2] = 13 // (362, 262)
-        road16[1 * 4 + 1] = 27 // (361, 261) tile-09-green-checker
+        road16[1 * 4 + 0] = 13 // (360, 261) tile-02-farm-soil (all 4 corners 360..361, 261..262 are 3-tier!)
+        road16[1 * 4 + 1] = 13 // (361, 261)
+        road16[0 * 4 + 0] = 13 // (360, 260)
+        road16[0 * 4 + 1] = 27 // (361, 260) tile-09-green-checker
 
         val stamp16 = IntArray(16) { 0 }
-        stamp16[2 * 4 + 0] = 22 or (0 shl 14) // corner_se
-        stamp16[2 * 4 + 1] = 19 or (1 shl 14) // line_h
-        stamp16[2 * 4 + 2] = 22 or (1 shl 14) // corner_sw
+        stamp16[1 * 4 + 0] = 22 or (0 shl 14) // corner_se
+        stamp16[1 * 4 + 1] = 22 or (1 shl 14) // corner_sw
+        stamp16[0 * 4 + 0] = 19 or (0 shl 14) // line_v
 
         val tmpDir = Files.createTempDirectory("bp_extract_test").toFile()
         try {
@@ -129,32 +127,35 @@ class BlueprintRegionExtractorTest {
             assertEquals(4, res.sourceHeight)
             assertEquals(90, res.shiftDx)
             assertEquals(17, res.shiftDz)
+            assertEquals(9, res.elevationCellCount) // exact 3x3 raw F6 vertices preserved!
             assertEquals(4, res.roadCellCount)
             assertEquals(3, res.stampCellCount)
             assertEquals(4, res.waterCellCount)
             assertTrue(res.unknownRoadField8Ids.isEmpty())
 
-            // Verify shifted cells map 1:1
+            // Verify shifted cells & ALL 4 bounding support vertices map 1:1!
             val byCell = HashMap<WorldCell, BlueprintTargetSet>()
             for (t in res.document.targets) {
                 for (c in t.footprintCells()) {
                     byCell[c] = t.set
                 }
             }
-            val nw = byCell[WorldCell(450, 279)]!!
+            val nw = byCell[WorldCell(450, 278)]!!
             assertEquals(3, nw.buildLevel)
             assertEquals("tile-02-farm-soil", nw.materialId)
             assertEquals("corner_se", nw.stampId)
             assertNull(nw.waterPresent)
 
-            val topMid = byCell[WorldCell(451, 279)]!!
-            assertEquals("line_h", topMid.stampId)
-            assertEquals("tile-02-farm-soil", topMid.materialId)
-
-            val ne = byCell[WorldCell(452, 279)]!!
+            val ne = byCell[WorldCell(451, 278)]!!
             assertEquals("corner_sw", ne.stampId)
+            assertEquals("tile-02-farm-soil", ne.materialId)
 
-            val inner = byCell[WorldCell(451, 278)]!!
+            // Outer 2-vertex-thick support corners (452, 279) MUST be preserved as buildLevel=3!
+            assertEquals(3, byCell[WorldCell(452, 279)]?.buildLevel)
+            assertEquals(3, byCell[WorldCell(452, 278)]?.buildLevel)
+            assertEquals(3, byCell[WorldCell(451, 279)]?.buildLevel)
+
+            val inner = byCell[WorldCell(451, 277)]!!
             assertEquals(3, inner.buildLevel)
             assertEquals("tile-09-green-checker", inner.materialId)
             assertNull(inner.stampId)

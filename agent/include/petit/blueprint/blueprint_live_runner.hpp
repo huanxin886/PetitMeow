@@ -152,6 +152,9 @@ struct RoadViewportCalibration {
     }
     [[nodiscard]] Point world_to_screen(WorldCell cell) const noexcept;
     [[nodiscard]] Point world_to_screen_at_level(WorldCell cell, int build_level) const noexcept;
+    // Tab #3「山体」与 Tab #4「河流」作用于 UBLK F6/F7 顶点栅格 (vx, vz)，相对 F8/F11 路面格中心 (gx+0.5, gz+0.5)
+    // 严格偏移 (-0.5, -0.5) 格（西偏半格、南偏半格），再叠加 3D 高差视差。
+    [[nodiscard]] Point world_vertex_to_screen_at_level(WorldCell vertex, int build_level) const noexcept;
     [[nodiscard]] std::optional<std::pair<double, double>> screen_to_world_rel(double sx, double sy) const noexcept;
     [[nodiscard]] std::optional<std::pair<double, double>> screen_to_world_rel_at_level(
         double sx, double sy, int build_level) const noexcept;

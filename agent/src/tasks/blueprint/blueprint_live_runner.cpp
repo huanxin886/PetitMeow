@@ -2426,17 +2426,22 @@ private:
                                       int brush_size,
                                       BlueprintLiveRunResult& res,
                                       bool allow_ground_resnap = true,
-                                      int build_level = std::numeric_limits<int>::min()) {
+                                      int build_level = std::numeric_limits<int>::min(),
+                                      bool is_vertex_grid = false) {
         const int eff_level =
             (build_level == std::numeric_limits<int>::min()) ? calib_.reference_build_level : build_level;
+        auto project_target = [&]() noexcept -> Point {
+            return is_vertex_grid ? calib_.world_vertex_to_screen_at_level(cell, eff_level)
+                                  : calib_.world_to_screen_at_level(cell, eff_level);
+        };
         const Rect safe = calib_.safe_rect_for_brush(ui_.safe_viewport, brush_size, (brush_size == 3) ? 4 : 16);
-        if (rect_contains(safe, calib_.world_to_screen_at_level(cell, eff_level))) {
+        if (rect_contains(safe, project_target())) {
             return true;
         }
         // 首次真正需要移镜时才执行左摇杆双时长标定（此时中心区已铺出高对比度路砖作为稳定地标！）
         if (!calib_.pan_joystick_calibrated) {
             calibrate_pan_joystick(res, allow_ground_resnap);
-            if (rect_contains(safe, calib_.world_to_screen_at_level(cell, eff_level))) {
+            if (rect_contains(safe, project_target())) {
                 return true;
             }
         }
@@ -2446,7 +2451,7 @@ private:
         int consecutive_zero_motion = 0;
 
         for (int iter = 0; iter < 18 && !ctx_.should_stop(); ++iter) {
-            const Point cur_pt = calib_.world_to_screen_at_level(cell, eff_level);
+            const Point cur_pt = project_target();
             if (rect_contains(safe, cur_pt)) break;
 
             const double want_cam_dx = static_cast<double>(cur_pt.x) - target_cx;
@@ -2641,7 +2646,7 @@ private:
                 mosaic_.stamp(after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz);
             }
         }
-        return rect_contains(safe, calib_.world_to_screen_at_level(cell, eff_level));
+        return rect_contains(safe, project_target());
     }
 
     static bool is_likely_bare_snow_patch(const ImageView& frame, const Rect& roi) noexcept {
@@ -2818,7 +2823,7 @@ private:
         auto probe_frame = capture_norm();
         if (!probe_frame) return false;
 
-        const Point post_expected_pt = calib_.world_to_screen_at_level(target_cell, to_level);
+        const Point post_expected_pt = calib_.world_vertex_to_screen_at_level(target_cell, to_level);
         const PreviewProbeResult probe = probe_road_preview_box(
             probe_frame->view(), post_expected_pt,
             static_cast<int>(std::lround(calib_.cell_w_px * (brush_size == 3 ? 2.0 : 1.15))),
@@ -2993,7 +2998,7 @@ private:
                     if (is_blocked_by_painter_order(i)) continue;
                     const int b = (tasks[i].st->brush_size == 3) ? 3 : 1;
                     const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, b, (b == 3) ? 4 : 16);
-                    const Point pt = calib_.world_to_screen_at_level(tasks[i].st->center, pass.from_level);
+                    const Point pt = calib_.world_vertex_to_screen_at_level(tasks[i].st->center, pass.from_level);
                     const bool in_v = rect_contains(sr, pt);
                     const bool same_brush = (active_brush_size_ == b);
                     // 抬升阶段优先从北往南逐行扫（row_key = -max_gz 越小越靠北）；下挖阶段允许视口内优先（row_key = 0）
@@ -3031,12 +3036,13 @@ private:
                         continue;
                     }
                 }
-                if (!ensure_cell_in_safe_viewport(st.center, brush, res, /*allow_ground_resnap=*/false, pass.from_level)) {
+                if (!ensure_cell_in_safe_viewport(
+                        st.center, brush, res, /*allow_ground_resnap=*/false, pass.from_level, /*is_vertex_grid=*/true)) {
                     record_cells_state(st.covered_cells, tk.jtid, "terrain", "BLOCKED", journal, verified_keys, journal_dirty);
                     res.blocked_cells += st.covered_cells.size();
                     continue;
                 }
-                const Point pt = calib_.world_to_screen_at_level(st.center, pass.from_level);
+                const Point pt = calib_.world_vertex_to_screen_at_level(st.center, pass.from_level);
                 if (execute_single_terrain_or_water_tap(
                         pt, brush, st.center, pass.to_level, active_tool_btn, /*is_elevation_tab=*/true, res)) {
                     record_cells_state(st.covered_cells, tk.jtid, "terrain", "VERIFIED", journal, verified_keys, journal_dirty);
@@ -3131,7 +3137,7 @@ private:
                     if (tasks[i].done) continue;
                     const int b = (tasks[i].st->brush_size == 3) ? 3 : 1;
                     const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, b, (b == 3) ? 4 : 16);
-                    const Point pt = calib_.world_to_screen_at_level(tasks[i].st->center, tasks[i].st->build_level);
+                    const Point pt = calib_.world_vertex_to_screen_at_level(tasks[i].st->center, tasks[i].st->build_level);
                     const bool in_v = rect_contains(sr, pt);
                     const bool same_brush = (active_brush_size_ == b);
                     const int tier = (in_v ? 0 : 2) + (same_brush ? 0 : 1);
@@ -3156,12 +3162,13 @@ private:
                         continue;
                     }
                 }
-                if (!ensure_cell_in_safe_viewport(st.center, brush, res, /*allow_ground_resnap=*/false, st.build_level)) {
+                if (!ensure_cell_in_safe_viewport(
+                        st.center, brush, res, /*allow_ground_resnap=*/false, st.build_level, /*is_vertex_grid=*/true)) {
                     record_cells_state(st.covered_cells, tk.jtid, "water", "BLOCKED", journal, verified_keys, journal_dirty);
                     res.blocked_cells += st.covered_cells.size();
                     continue;
                 }
-                const Point pt = calib_.world_to_screen_at_level(st.center, st.build_level);
+                const Point pt = calib_.world_vertex_to_screen_at_level(st.center, st.build_level);
                 if (execute_single_terrain_or_water_tap(
                         pt, brush, st.center, st.build_level, active_tool_btn, /*is_elevation_tab=*/false, res)) {
                     record_cells_state(st.covered_cells, tk.jtid, "water", "VERIFIED", journal, verified_keys, journal_dirty);
@@ -3767,6 +3774,37 @@ Point RoadViewportCalibration::world_to_screen(WorldCell cell) const noexcept {
 
 Point RoadViewportCalibration::world_to_screen_at_level(WorldCell cell, int build_level) const noexcept {
     const Point base = world_to_screen(cell);
+    const int dl = build_level - reference_build_level;
+    if (dl == 0) {
+        return base;
+    }
+    const double scale_x = std::clamp(1.0 + static_cast<double>(dl) * elevation_parallax_x_scale_per_level, 0.75, 1.30);
+    const double sx = 640.0 + (static_cast<double>(base.x) - 640.0) * scale_x;
+    const double sy = static_cast<double>(base.y) + static_cast<double>(dl) * elevation_parallax_y_px_per_level;
+    return Point{static_cast<int>(std::lround(sx)), static_cast<int>(std::lround(sy))};
+}
+
+Point RoadViewportCalibration::world_vertex_to_screen_at_level(WorldCell vertex, int build_level) const noexcept {
+    Point base{};
+    if (has_homography) {
+        const double rx = (static_cast<double>(vertex.gx) - 0.5) - cam_anchor_gx;
+        const double rz = (static_cast<double>(vertex.gz) - 0.5) - cam_anchor_gz;
+        const double denom = homography[6] * rx + homography[7] * rz + homography[8];
+        if (std::abs(denom) > 1e-6) {
+            const double sx = (homography[0] * rx + homography[1] * rz + homography[2]) / denom;
+            const double sy = (homography[3] * rx + homography[4] * rz + homography[5]) / denom;
+            base = Point{static_cast<int>(std::lround(sx)), static_cast<int>(std::lround(sy))};
+        } else {
+            base = world_to_screen(vertex);
+        }
+    } else {
+        const double dx = (static_cast<double>(vertex.gx - anchor_cell.gx) - 0.5) * cell_w_px;
+        const double dy = -(static_cast<double>(vertex.gz - anchor_cell.gz) - 0.5) * cell_h_px;
+        base = Point{
+            static_cast<int>(std::lround(anchor_px_x + dx)),
+            static_cast<int>(std::lround(anchor_px_y + dy)),
+        };
+    }
     const int dl = build_level - reference_build_level;
     if (dl == 0) {
         return base;

@@ -145,6 +145,7 @@ public:
     bool tool_positive = true;
     bool simulate_elevation_parallax = false;
     bool simulate_3d_raycast_occlusion = false;
+    bool simulate_dual_vertex_cell_grid = false;
     int baseline_level = 2;
     std::map<std::pair<int, int>, int> elevation_cells;
     std::set<std::pair<int, int>> water_cells;
@@ -169,9 +170,11 @@ public:
         return (it != elevation_cells.end()) ? it->second : baseline_level;
     }
 
-    petit::Point cell_center_px_at_level(std::pair<int, int> cr, int lvl) const {
-        const double bx = 590.0 + static_cast<double>(cam_shift_x + cr.first * 76);
-        const double by = 270.0 + static_cast<double>(cam_shift_y + cr.second * 60);
+    petit::Point cell_center_px_at_level(std::pair<int, int> cr, int lvl, bool is_vertex = false) const {
+        const double ox = is_vertex ? -0.5 : 0.0;
+        const double oy = is_vertex ? +0.5 : 0.0; // row 向下(南)递增，gz-0.5 <=> row+0.5
+        const double bx = 590.0 + static_cast<double>(cam_shift_x) + (static_cast<double>(cr.first) + ox) * 76.0;
+        const double by = 270.0 + static_cast<double>(cam_shift_y) + (static_cast<double>(cr.second) + oy) * 60.0;
         if (!simulate_elevation_parallax || lvl == baseline_level) {
             return {static_cast<int>(std::lround(bx)), static_cast<int>(std::lround(by))};
         }
@@ -181,10 +184,23 @@ public:
         return {static_cast<int>(std::lround(sx)), static_cast<int>(std::lround(sy))};
     }
 
+    // 真实游戏规则：路面/印花格 (c, r) 必须其四周 4 个 F6 顶点 (c,r), (c+1,r), (c,r-1), (c+1,r-1) 高程完全一致才可铺！
+    bool is_road_cell_flat_4_corners(std::pair<int, int> cr) const {
+        if (!simulate_dual_vertex_cell_grid) return true;
+        const int l00 = cell_level_at({cr.first, cr.second});
+        const int l10 = cell_level_at({cr.first + 1, cr.second});
+        const int l01 = cell_level_at({cr.first, cr.second - 1});
+        const int l11 = cell_level_at({cr.first + 1, cr.second - 1});
+        return l00 == l10 && l00 == l01 && l00 == l11;
+    }
+
     std::pair<int, int> snap_grid(petit::Point pt) const {
+        const bool is_vertex = simulate_dual_vertex_cell_grid && (active_top_tab == 1 || active_top_tab == 2);
         if (simulate_elevation_parallax) {
-            const int approx_c = static_cast<int>(std::lround((pt.x - (590.0 + cam_shift_x)) / 76.0));
-            const int approx_r = static_cast<int>(std::lround((pt.y - (270.0 + cam_shift_y)) / 60.0));
+            const double ox = is_vertex ? -0.5 : 0.0;
+            const double oy = is_vertex ? +0.5 : 0.0;
+            const int approx_c = static_cast<int>(std::lround((pt.x - (590.0 + cam_shift_x)) / 76.0 - ox));
+            const int approx_r = static_cast<int>(std::lround((pt.y - (270.0 + cam_shift_y)) / 60.0 - oy));
             // 真实 3D 相机前景射线遮挡模拟（南向北俯视）：
             // r 越大越靠南（前景），lvl 越高越向屏幕上方（北侧）投影遮挡；
             // 若点击点落在更靠南的已抬升高块 3D 顶面或立面投影盒内，射线会被前景高块优先拦截（复现 MuMu 叠塔与北护城河遮挡）！
@@ -194,21 +210,21 @@ public:
                         const auto cr = std::make_pair(c, r);
                         const int lvl = cell_level_at(cr);
                         if (lvl <= baseline_level) continue;
-                        const auto cp = cell_center_px_at_level(cr, lvl);
-                        const auto bp = cell_center_px_at_level(cr, baseline_level);
+                        const auto cp = cell_center_px_at_level(cr, lvl, is_vertex);
+                        const auto bp = cell_center_px_at_level(cr, baseline_level, is_vertex);
                         if (std::abs(pt.x - cp.x) <= 36 && pt.y >= cp.y - 28 && pt.y <= bp.y + 28) {
                             return cr;
                         }
                     }
                 }
             }
-            // 按实机 3D 拾取逻辑：在邻域内寻找视差投影中心最接近点击点的真实高程格
+            // 按实机 3D 拾取逻辑：在邻域内寻找视差投影中心最接近点击点的真实高程格/顶点
             std::pair<int, int> best{0, 0};
             double best_d = 1e18;
             for (int r = approx_r - 2; r <= approx_r + 2; ++r) {
                 for (int c = approx_c - 2; c <= approx_c + 2; ++c) {
                     const auto cr = std::make_pair(c, r);
-                    const auto cp = cell_center_px_at_level(cr, cell_level_at(cr));
+                    const auto cp = cell_center_px_at_level(cr, cell_level_at(cr), is_vertex);
                     const double d = std::hypot(static_cast<double>(cp.x - pt.x), static_cast<double>(cp.y - pt.y));
                     if (d < best_d) {
                         best_d = d;
@@ -225,7 +241,8 @@ public:
     }
 
     petit::Point cell_center_px(std::pair<int, int> cr) const {
-        return cell_center_px_at_level(cr, cell_level_at(cr));
+        const bool is_vertex = simulate_dual_vertex_cell_grid && (active_top_tab == 1 || active_top_tab == 2);
+        return cell_center_px_at_level(cr, cell_level_at(cr), is_vertex);
     }
 
     petit::Result<petit::Image> capture() override {
@@ -262,10 +279,10 @@ public:
             return petit::Result<petit::Image>::success(std::move(frame));
         }
 
-        // 0. 绘制升降山体与已挖河流（高对比度色块，确保 MAD 与 SLAM 可见）
+        // 0. 绘制升降山体与已挖河流（高对比度色块，确保 MAD 与 SLAM 可见；顶点层始终位于 (-0.5,-0.5) 偏移）
         for (const auto& [cr, lvl] : elevation_cells) {
             if (lvl == baseline_level) continue;
-            const petit::Point c = cell_center_px_at_level(cr, lvl);
+            const petit::Point c = cell_center_px_at_level(cr, lvl, simulate_dual_vertex_cell_grid);
             if (lvl > baseline_level) {
                 fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 145, 200, 165);
             } else {
@@ -273,13 +290,13 @@ public:
             }
         }
         for (const auto& cr : water_cells) {
-            const petit::Point c = cell_center_px(cr);
+            const petit::Point c = cell_center_px_at_level(cr, cell_level_at(cr), simulate_dual_vertex_cell_grid);
             fill_rect_bgr(frame, {c.x - 34, c.y - 26, 68, 52}, 150, 145, 25); // BGR 青蓝水体
         }
 
-        // 1. 绘制已铺路面（棕色/红陶色，确保前后帧 MAD 显著 > 20）
+        // 1. 绘制已铺路面（棕色/红陶色，确保前后帧 MAD 显著 > 20；路面层始终位于格子中心）
         for (const auto& [cr, mat] : paved_cells) {
-            const petit::Point c = cell_center_px(cr);
+            const petit::Point c = cell_center_px_at_level(cr, cell_level_at(cr), false);
             if (mat == "原始沙土路") {
                 fill_rect_bgr(frame, {c.x - 36, c.y - 28, 72, 56}, 78, 163, 241);
             } else if (mat == "复古街区路") {
@@ -618,9 +635,9 @@ public:
                 cursor = cell_center_px(cr);
                 return true;
             }
+            const bool blocked_cell = (blocked_screen_cells.count(cr) > 0u) || !is_road_cell_flat_4_corners(cr);
             const bool already_same = rect_contains(ui.safe_viewport, cursor) && snap_grid(cursor) == cr;
-            if ((single_tap_paves_immediately || already_same) &&
-                blocked_screen_cells.count(cr) == 0u) {
+            if ((single_tap_paves_immediately || already_same) && !blocked_cell) {
                 if (!drop_pave_commits) {
                     commit_stamp_at(cr);
                 }
@@ -1706,16 +1723,19 @@ void test_probe_road_preview_box_ignores_nearby_green_foliage() {
 }
 
 void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
-    // 四层 3D 迷你白线钓鱼池全流程 Shift-Left 回归测试（开启真实 3D 高差视差 -40px/层 + 单击即生效物理模型）：
-    // 6x6 布局（锚定在 gx=458..463, gz=248..253，2层平地）：
-    // - 外环 6x6（20格）：2层 河流护城河 (waterPresent=true, buildLevel=2)
-    // - 中环 4x4 围堰（12格，gx=459..462, gz=249..252）：3层 山体抬升 + 耕种土路 + 闭合有向白线印花 (┌ ── ┐ │ └ ── ┘)
-    // - 内芯 2x2 池底（4格，gx=460..461, gz=250..251）：1层 山体下挖 + 绿色棋格路（须在 3层围堰抬升前铺完！）
+    // 四层 3D 迷你白线钓鱼池全流程 Shift-Left 回归测试：
+    // 同时开启真实 3D 视差 (-40px/层) + 3D 射线前景遮挡 + UBLK 双格网 (-0.5,-0.5 顶点偏移 & 路面四角平顶强约束)！
+    // 真实双格网几何（与 MuMu 实机和 UBLK 100% 同构）：
+    // - 1层池底路面 2x2：gx=460..461, gz=250..251 -> 支撑 1层 F6 顶点 3x3：vx=460..462, vz=250..252
+    // - 3层围堰路面（1 格宽闭合环，16 格）：gx=458..463, gz=248..253 的外框 -> 支撑 3层 F6 顶点须为 2 顶点厚！
+    //   即外边界 vx=458..464, vz=248..254，扣掉内孔 vx=460..462, vz=250..252（共 49 - 9 = 40 个 3层 顶点！）
+    // - 外环 2层护城河顶点：vx=457/465 或 vz=247/255（36 格，其中东北角 (465,255) 为 3层 瀑布顶点！）
     ScopedTempDir tmp("mini_pond_4layer");
     FakeMobileRoadEnv env;
     env.single_tap_paves_immediately = true;
     env.simulate_elevation_parallax = true;
     env.simulate_3d_raycast_occlusion = true;
+    env.simulate_dual_vertex_cell_grid = true;
     env.baseline_level = 2;
     env.slot_names = {"原始沙土路", "复古街区路", "绿色棋格路", "耕种土路"};
 
@@ -1733,31 +1753,43 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
     std::vector<bp::TerrainCellPlanItem> elev_items;
     std::vector<bp::WaterCellPlanItem> water_items;
     std::vector<bp::RoadCellPlanItem> road_items;
+    // 1) F6/F7 顶点层 (vx=457..465, vz=247..255)
+    for (int vz = 247; vz <= 255; ++vz) {
+        for (int vx = 457; vx <= 465; ++vx) {
+            const bool outer_moat = (vx == 457 || vx == 465 || vz == 247 || vz == 255);
+            const bool inner_basin_v = (vx >= 460 && vx <= 462 && vz >= 250 && vz <= 252);
+            if (outer_moat) {
+                if (vx == 465 && vz == 255) {
+                    elev_items.push_back(bp::TerrainCellPlanItem{bp::WorldCell{vx, vz}, 3, 2, "waterfall_tier"});
+                    water_items.push_back(bp::WaterCellPlanItem{bp::WorldCell{vx, vz}, 3, true, "waterfall_moat"});
+                } else {
+                    water_items.push_back(bp::WaterCellPlanItem{bp::WorldCell{vx, vz}, 2, true, "moat"});
+                }
+            } else if (inner_basin_v) {
+                elev_items.push_back(bp::TerrainCellPlanItem{bp::WorldCell{vx, vz}, 1, 2, "basin"});
+            } else {
+                // 2-顶点厚 3层 围堰支撑全部 4 角！
+                elev_items.push_back(bp::TerrainCellPlanItem{bp::WorldCell{vx, vz}, 3, 2, "rim"});
+            }
+        }
+    }
+    // 2) F8/F11 路面与白线印花格
+    for (int gz = 250; gz <= 251; ++gz) {
+        for (int gx = 460; gx <= 461; ++gx) {
+            road_items.push_back(bp::RoadCellPlanItem{bp::WorldCell{gx, gz}, 1, "tile-09-green-checker", "green", "", "basin_road"});
+        }
+    }
     for (int gz = 248; gz <= 253; ++gz) {
         for (int gx = 458; gx <= 463; ++gx) {
-            const bool outer_moat = (gx == 458 || gx == 463 || gz == 248 || gz == 253);
-            const bool inner_basin = (gx >= 460 && gx <= 461 && gz >= 250 && gz <= 251);
-            if (outer_moat) {
-                // 在东北角模拟 1 格 3 层抬升瀑布水池，其余 19 格为 2 层低/平层护城河，验证 7 阶段全路径零遮挡！
-                if (gx == 463 && gz == 253) {
-                    elev_items.push_back(bp::TerrainCellPlanItem{bp::WorldCell{gx, gz}, 3, 2, "waterfall_tier"});
-                    water_items.push_back(bp::WaterCellPlanItem{bp::WorldCell{gx, gz}, 3, true, "waterfall_moat"});
-                } else {
-                    water_items.push_back(bp::WaterCellPlanItem{bp::WorldCell{gx, gz}, 2, true, "moat"});
-                }
-            } else if (inner_basin) {
-                elev_items.push_back(bp::TerrainCellPlanItem{bp::WorldCell{gx, gz}, 1, 2, "basin"});
-                road_items.push_back(bp::RoadCellPlanItem{bp::WorldCell{gx, gz}, 1, "tile-09-green-checker", "green", "", "basin_road"});
-            } else {
-                elev_items.push_back(bp::TerrainCellPlanItem{bp::WorldCell{gx, gz}, 3, 2, "rim"});
-                std::string st = "line_v";
-                if (gx == 459 && gz == 252) st = "corner_se";
-                else if (gx == 462 && gz == 252) st = "corner_sw";
-                else if (gx == 462 && gz == 249) st = "corner_nw";
-                else if (gx == 459 && gz == 249) st = "corner_ne";
-                else if (gz == 252 || gz == 249) st = "line_h";
-                road_items.push_back(bp::RoadCellPlanItem{bp::WorldCell{gx, gz}, 3, "tile-02-farm-soil", "earth", st, "rim_road"});
-            }
+            const bool on_rim = (gx == 458 || gx == 463 || gz == 248 || gz == 253);
+            if (!on_rim) continue;
+            std::string st = "line_v";
+            if (gx == 458 && gz == 253) st = "corner_se";
+            else if (gx == 463 && gz == 253) st = "corner_sw";
+            else if (gx == 463 && gz == 248) st = "corner_nw";
+            else if (gx == 458 && gz == 248) st = "corner_ne";
+            else if (gz == 253 || gz == 248) st = "line_h";
+            road_items.push_back(bp::RoadCellPlanItem{bp::WorldCell{gx, gz}, 3, "tile-02-farm-soil", "earth", st, "rim_road"});
         }
     }
 
@@ -1772,47 +1804,58 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
     bp::BlueprintBuildConfig cfg{};
     cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
     cfg.batch_limit = 10;
-    cfg.max_cells_per_session = 200;
+    cfg.max_cells_per_session = 300;
     cfg.navigate_to_target = false;
     cfg.overrides_dir = tmp.path;
 
     const auto res = bp::run_blueprint_live_construction(ctx, cfg, b0);
     CHECK(res.ok);
-    CHECK(res.elevation_steps_applied == 17u);
-    CHECK(res.water_cells_applied == 20u);
-    CHECK(res.verified_cells == 16u);
-    CHECK(res.stamped_cells == 12u);
+    CHECK(res.elevation_steps_applied == 50u); // 9 basin + 40 rim + 1 waterfall
+    CHECK(res.water_cells_applied == 32u);
+    CHECK(res.verified_cells == 24u);          // 4 basin green-checker + 20 rim farm-soil
+    CHECK(res.stamped_cells == 20u);           // 20 oriented white-line stamps on 3F rim
     CHECK(res.blocked_cells == 0u);
     CHECK(env.active_top_tab == 0); // 收尾自动切回「路面」
     CHECK(env.left_joystick_hijack_clicks == 0);
     CHECK(env.stamp_wrong_brush_count == 0);
 
-    // 校验 6x6 每个世界格的高程、水域、路面与有向白线印花 100% 一比一精确零偏差（且在真实 3D 射线遮挡下零叠塔！）
-    const int anchor_gx = 460;
-    const int anchor_gz = 250;
-    CHECK(env.water_cells.size() == 20u);
-    CHECK(env.paved_cells.size() == 16u);
-    CHECK(env.stamped_cells.size() == 12u);
-    for (int gz = 248; gz <= 253; ++gz) {
-        for (int gx = 458; gx <= 463; ++gx) {
-            const auto cr = std::make_pair(gx - anchor_gx, anchor_gz - gz);
-            const bool outer_moat = (gx == 458 || gx == 463 || gz == 248 || gz == 253);
-            const bool inner_basin = (gx >= 460 && gx <= 461 && gz >= 250 && gz <= 251);
+    // 校验所有 F6/F7 顶点与 F8/F11 路面/白线在真实双格网 + 3D 射线遮挡下 100% 一比一精确零偏差！
+    const int anchor_gx = 461;
+    const int anchor_gz = 251;
+    CHECK(env.water_cells.size() == 32u);
+    CHECK(env.paved_cells.size() == 24u);
+    CHECK(env.stamped_cells.size() == 20u);
+    for (int vz = 247; vz <= 255; ++vz) {
+        for (int vx = 457; vx <= 465; ++vx) {
+            const auto cr = std::make_pair(vx - anchor_gx, anchor_gz - vz);
+            const bool outer_moat = (vx == 457 || vx == 465 || vz == 247 || vz == 255);
+            const bool inner_basin_v = (vx >= 460 && vx <= 462 && vz >= 250 && vz <= 252);
             if (outer_moat) {
-                const int want_lvl = (gx == 463 && gz == 253) ? 3 : 2;
+                const int want_lvl = (vx == 465 && vz == 255) ? 3 : 2;
                 CHECK(env.cell_level_at(cr) == want_lvl);
                 CHECK(env.water_cells.count(cr) == 1u);
-                CHECK(env.paved_cells.count(cr) == 0u);
-            } else if (inner_basin) {
+            } else if (inner_basin_v) {
                 CHECK(env.cell_level_at(cr) == 1);
                 CHECK(env.water_cells.count(cr) == 0u);
-                CHECK(env.paved_cells.count(cr) == 1u && env.paved_cells.at(cr) == "绿色棋格路");
-                CHECK(env.stamped_cells.count(cr) == 0u);
             } else {
                 CHECK(env.cell_level_at(cr) == 3);
                 CHECK(env.water_cells.count(cr) == 0u);
+            }
+        }
+    }
+    for (int gz = 248; gz <= 253; ++gz) {
+        for (int gx = 458; gx <= 463; ++gx) {
+            const auto cr = std::make_pair(gx - anchor_gx, anchor_gz - gz);
+            const bool on_rim = (gx == 458 || gx == 463 || gz == 248 || gz == 253);
+            const bool on_basin = (gx >= 460 && gx <= 461 && gz >= 250 && gz <= 251);
+            if (on_rim) {
                 CHECK(env.paved_cells.count(cr) == 1u && env.paved_cells.at(cr) == "耕种土路");
                 CHECK(env.stamped_cells.count(cr) == 1u);
+            } else if (on_basin) {
+                CHECK(env.paved_cells.count(cr) == 1u && env.paved_cells.at(cr) == "绿色棋格路");
+                CHECK(env.stamped_cells.count(cr) == 0u);
+            } else {
+                CHECK(env.paved_cells.count(cr) == 0u);
             }
         }
     }

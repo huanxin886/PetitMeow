@@ -468,22 +468,36 @@ object BlueprintRegionExtractor {
         if (ublkFile != null) {
             val ublk = ParsedUblkArchive.parse(ublkFile.readBytes()).getOrThrow()
             sourceKind = "ublk"
-            for (gz in maxGz downTo minGz) {
-                for (gx in minGx..maxGx) {
-                    val isWater = request.includeWater && ublk.isInlandWaterCell(gx, gz)
-                    val f8 = if (request.includeRoads) (ublk.roadAtCell(gx, gz) ?: 0) else 0
+            // 双格网 1:1 真值提取（经 MuMu 实机与 UBLK 二进制双向实锤）：
+            // - F6（山体高程）与 F7（河流）作用于 5x5 顶点栅格 (vx, vz)，相对 F8/F11 路面格中心 (gx+0.5, gz+0.5) 偏移 (-0.5, -0.5)；
+            // - 1 格宽的高台路面 (gx, gz) 须由 4 个同高程顶点 (gx,gz),(gx+1,gz),(gx,gz+1),(gx+1,gz+1) 共同支撑（2 顶点厚围堰！）；
+            // - 直接按原始顶点采样 F6/F7 完整保留 2 顶点厚围堰、单顶点台阶与单顶点岸线垛口，且在道路贴边时自动补齐 +1 东/北支撑顶点。
+            val roadCells = HashSet<Pair<Int, Int>>()
+            if (request.includeRoads) {
+                for (gz in minGz..maxGz) {
+                    for (gx in minGx..maxGx) {
+                        if ((ublk.roadAtCell(gx, gz) ?: 0) > 0) roadCells += (gx to gz)
+                    }
+                }
+            }
+            val needEastBorder = roadCells.any { it.first == maxGx }
+            val needNorthBorder = roadCells.any { it.second == maxGz }
+            val sampleMaxGx = if (needEastBorder && request.includeElevation) maxGx + 1 else maxGx
+            val sampleMaxGz = if (needNorthBorder && request.includeElevation) maxGz + 1 else maxGz
+
+            for (gz in sampleMaxGz downTo minGz) {
+                for (gx in minGx..sampleMaxGx) {
+                    val insideRoadBox = gx <= maxGx && gz <= maxGz
+                    val isWater = request.includeWater && insideRoadBox && (ublk.waterAtVertex(gx, gz) == 1)
+                    val f8 = if (request.includeRoads && insideRoadBox) (ublk.roadAtCell(gx, gz) ?: 0) else 0
                     val matSpec = if (f8 > 0) f8ToMat[f8] else null
                     if (f8 > 0 && matSpec == null) unknownF8 += f8
-                    val stamp = if (request.includeStamps) {
+                    val stamp = if (request.includeStamps && insideRoadBox) {
                         ublk.stampAtCell(gx, gz)?.let { decodeWhiteLineStamp(it) }
                     } else {
                         null
                     }
-                    val rawElev = if (isWater) {
-                        ublk.waterCellBuildLevel(gx, gz)
-                    } else {
-                        ublk.uniformCellBuildLevel(gx, gz)
-                    }
+                    val rawElev = ublk.elevationAtVertex(gx, gz)?.let { (it + 1).coerceIn(0, 4) }
 
                     val hasNonElev = isWater || matSpec != null || stamp != null
                     val emitElev = if (request.includeElevation && rawElev != null) {
