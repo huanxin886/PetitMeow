@@ -352,7 +352,9 @@ struct OrthoShiftResult {
     int overlap_px = 0;
 };
 
-OrthoPatch warp_frame_to_ortho(const ImageView& frame, const RoadViewportCalibration& calib) {
+OrthoPatch warp_frame_to_ortho(const ImageView& frame,
+                               const RoadViewportCalibration& calib,
+                               int ground_level = std::numeric_limits<int>::min()) {
     OrthoPatch out{};
     out.bgr.assign(static_cast<std::size_t>(kOrthoW * kOrthoH * 3), 0u);
     out.mask.assign(static_cast<std::size_t>(kOrthoW * kOrthoH), 0u);
@@ -370,6 +372,12 @@ OrthoPatch warp_frame_to_ortho(const ImageView& frame, const RoadViewportCalibra
                           (calib.cam_anchor_gx - static_cast<double>(calib.anchor_cell.gx)) * calib.cell_w_px;
     const double lin_cy = calib.anchor_px_y -
                           (calib.cam_anchor_gz - static_cast<double>(calib.anchor_cell.gz)) * calib.cell_h_px;
+    const int eff_lvl = (ground_level == std::numeric_limits<int>::min()) ? calib.reference_build_level : ground_level;
+    const int dl = eff_lvl - calib.reference_build_level;
+    const double scale_x =
+        (dl == 0) ? 1.0
+                  : std::clamp(1.0 + static_cast<double>(dl) * calib.elevation_parallax_x_scale_per_level, 0.75, 1.30);
+    const double dy_lvl = static_cast<double>(dl) * calib.elevation_parallax_y_px_per_level;
 
     for (int v = 0; v < kOrthoH; ++v) {
         const double rz = kOrthoRzMax - (static_cast<double>(v) + 0.5) / static_cast<double>(kOrthoPpc);
@@ -386,6 +394,10 @@ OrthoPatch warp_frame_to_ortho(const ImageView& frame, const RoadViewportCalibra
             } else {
                 sx = lin_cx + rx * calib.cell_w_px;
                 sy = lin_cy - rz * calib.cell_h_px;
+            }
+            if (dl != 0) {
+                sx = 640.0 + (sx - 640.0) * scale_x;
+                sy = sy + dy_lvl;
             }
             if (sx < 225.0 || sx > 1055.0 || sy < 115.0 || sy > 425.0) continue;
             const int x0 = static_cast<int>(std::floor(sx));
@@ -2526,7 +2538,7 @@ private:
 
             auto before = capture_norm();
             if (!before) return false;
-            const OrthoPatch before_ortho = warp_frame_to_ortho(before->view(), calib_);
+            const OrthoPatch before_ortho = warp_frame_to_ortho(before->view(), calib_, eff_level);
             if (zero_motion_origin_ortho.has_value() && before_ortho.valid_px >= 420) {
                 const OrthoShiftResult pre_m = correlate_ortho_patches(*zero_motion_origin_ortho, before_ortho, 32, 24);
                 const double pre_mag = std::hypot(pre_m.d_cam_gx, pre_m.d_cam_gz);
@@ -2560,7 +2572,7 @@ private:
             // 零位移守卫：若摇杆漏触、瞬时触控丢包或撞到镜头边界，地面前后帧几乎未动（MAD < 2.8 或正射明确锁定在 (0,0)），
             // 严禁盲目叠加开环 expected_dx 凭空虚构 1.3 格位移！
             const double ground_mad = compute_patch_mad(before->view(), after->view(), Rect{300, 145, 680, 250});
-            const OrthoPatch after_ortho = warp_frame_to_ortho(after->view(), calib_);
+            const OrthoPatch after_ortho = warp_frame_to_ortho(after->view(), calib_, eff_level);
             if (before_ortho.valid_px < 420 || after_ortho.valid_px < 420) {
                 ctx_.emit_level_log(common::LogLevel::Debug,
                                     "[BP_PAN] ms=" + std::to_string(hold_ms) +
@@ -2579,7 +2591,7 @@ private:
                 sleep_s(0.32);
                 auto settled = capture_norm();
                 if (!settled) return false;
-                const OrthoPatch settled_ortho = warp_frame_to_ortho(settled->view(), calib_);
+                const OrthoPatch settled_ortho = warp_frame_to_ortho(settled->view(), calib_, eff_level);
                 if (settled_ortho.valid_px < 420) return false;
                 const OrthoShiftResult sm = correlate_ortho_patches(ref_ortho, settled_ortho, 32, 24);
                 const double sm_mag = std::hypot(sm.d_cam_gx, sm.d_cam_gz);
@@ -2851,9 +2863,9 @@ private:
         if (probe.blocked) {
             return false;
         }
-        // 零额外地面触控亚像素格相闭环：仅在纯平参考层（dl==0）且绿框像素面积确信为真实光标时回锚，
-        // 严禁把 1层/3层 经验视差微差或高台草顶微光反向积分污染镜头锚点！
-        if (brush_size == 1 && probe.found && probe.green_pixels >= 380 && eff_level == calib_.reference_build_level) {
+        // 零额外地面触控亚像素格相闭环：参考层要求 >=380px，1层/3层路面要求高置信真实光标 >=650px（远高于草顶 141..209px 噪声）！
+        const int min_resnap_px = (eff_level == calib_.reference_build_level) ? 380 : 650;
+        if (brush_size == 1 && probe.found && probe.green_pixels >= min_resnap_px) {
             if (calib_.has_homography) {
                 if (const auto obs_rel = calib_.screen_to_world_rel_at_level(probe.center.x, probe.center.y, eff_level);
                     obs_rel.has_value()) {
@@ -2861,7 +2873,8 @@ private:
                     const double exp_rel_gz = static_cast<double>(target_cell.gz) - calib_.cam_anchor_gz;
                     const double err_gx = obs_rel->first - exp_rel_gx;
                     const double err_gz = obs_rel->second - exp_rel_gz;
-                    if (std::abs(err_gx) <= 0.30 && std::abs(err_gz) <= 0.30) {
+                    const double max_snap = (eff_level == calib_.reference_build_level) ? 0.30 : 0.26;
+                    if (std::abs(err_gx) <= max_snap && std::abs(err_gz) <= max_snap) {
                         calib_.cam_anchor_gx -= err_gx;
                         calib_.cam_anchor_gz -= err_gz;
                         const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
@@ -3034,7 +3047,14 @@ private:
         return true;
     }
 
-    std::optional<std::vector<WorldCell>> read_live_open_area_cells(std::optional<nav::bpp::MapKey>& io_key) const {
+    struct LiveOpenAreaSnapshot {
+        std::vector<WorldCell> cells;
+        std::uint64_t mtime_ticks = 0u;
+        std::uint64_t file_size = 0u;
+        std::string path_str;
+    };
+
+    std::optional<LiveOpenAreaSnapshot> read_live_open_area_snapshot(std::optional<nav::bpp::MapKey>& io_key) const {
         const fs::path ov = resolve_overrides();
         if (ov.empty()) return std::nullopt;
         const fs::path probe_root = ov / "blueprints" / "snapshots" / "center_probe";
@@ -3050,34 +3070,54 @@ private:
         if (!snap.ok()) return std::nullopt;
         const auto oa_it = snap.value.layer_paths.find("OpenArea");
         if (oa_it == snap.value.layer_paths.end() || oa_it->second.empty()) return std::nullopt;
-        std::ifstream ifs(oa_it->second, std::ios::binary);
+        const fs::path& oa_path = oa_it->second;
+        std::uint64_t mtime_ticks = 0u;
+        std::uint64_t fsize = 0u;
+        const auto ft = fs::last_write_time(oa_path, ec);
+        if (!ec) {
+            mtime_ticks = static_cast<std::uint64_t>(ft.time_since_epoch().count());
+        }
+        ec.clear();
+        fsize = static_cast<std::uint64_t>(fs::file_size(oa_path, ec));
+        std::ifstream ifs(oa_path, std::ios::binary);
         if (!ifs.is_open()) return std::nullopt;
         std::vector<std::uint8_t> bytes(
             (std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
         const auto parsed = nav::bpp::parse_btid(bytes, &(*io_key));
         if (!parsed.ok() || parsed.value.empty()) return std::nullopt;
-        std::vector<WorldCell> out;
-        out.reserve(parsed.value.size());
+        LiveOpenAreaSnapshot out{};
+        out.mtime_ticks = mtime_ticks;
+        out.file_size = fsize;
+        out.path_str = oa_path.filename().string();
+        out.cells.reserve(parsed.value.size());
         for (const auto& c : parsed.value) {
-            out.push_back(WorldCell{static_cast<int>(c.gx), static_cast<int>(c.gz)});
+            out.cells.push_back(WorldCell{static_cast<int>(c.gx), static_cast<int>(c.gz)});
         }
         return out;
     }
 
+    std::optional<std::vector<WorldCell>> read_live_open_area_cells(std::optional<nav::bpp::MapKey>& io_key) const {
+        auto s = read_live_open_area_snapshot(io_key);
+        if (!s.has_value()) return std::nullopt;
+        return std::move(s->cells);
+    }
+
     // 实时地图缓存单顶点中心标定：
     // 利用「保存并退出星球建设立即刷新 BlockTerrainInfo/*_OpenArea.bin」的实机物理特性，
-    // 在视口中心附近干净平地抬升 1 个探针顶点 -> 保存并退出 -> 读 OpenArea.bin 4x4 差集反推精确世界顶点 (vx, vz)
-    // -> 重进星球建设清除该探针并把 (delta_gx, delta_gz) 精确平移叠加到 calib_，实现 0.000 格中心锁位（零相移）。
+    // 在视口中心附近干净平地抬升 1 个探针顶点 -> 保存并退出 -> 事件驱动等待 OpenArea.bin 落盘刷新
+    // -> 读 OpenArea.bin 4x4 连通域差集反推精确世界顶点 (vx, vz) -> 重进星球建设清除该探针并把 (delta_gx, delta_gz)
+    // 精确平移叠加到 calib_，实现 0.000 格中心锁位（零相移）。
     bool calibrate_world_center_via_live_btid(WorldCell& anchor_cell,
                                               const std::set<std::pair<int, int>>& avoid_cells,
                                               BlueprintLiveRunResult& res) {
         std::optional<nav::bpp::MapKey> active_key;
-        const auto before_oa = read_live_open_area_cells(active_key);
-        if (!before_oa.has_value() || before_oa->empty()) {
+        const auto before_snap = read_live_open_area_snapshot(active_key);
+        if (!before_snap.has_value() || before_snap->cells.empty()) {
             return false;
         }
+        const auto& before_oa = before_snap->cells;
         std::set<std::pair<int, int>> before_set;
-        for (const auto& c : *before_oa) before_set.insert({c.gx, c.gz});
+        for (const auto& c : before_oa) before_set.insert({c.gx, c.gz});
 
         // 选择视口中心安全区内、其 4x4 邻域全部位于 OpenArea 且不触碰任何已建格的最干净探针顶点，确保差集边界清晰且零破坏。
         const Rect safe1 = calib_.safe_rect_for_brush(ui_.safe_viewport, 1, 24);
@@ -3121,29 +3161,31 @@ private:
         const Point probe_pt = calib_.world_vertex_to_screen_at_level(probe_v, calib_.reference_build_level);
         if (!tap_ref(probe_pt, 0.35)) return false;
         if (!commit_in_game_save(res)) return false;
-        // 退出星球建设触发游戏立即刷新 BlockTerrainInfo/*_OpenArea.bin 与 Navmesh/*.nav
-        if (!tap_ref(ui_.top_exit_btn, 0.80)) return false;
-        for (int poll = 0; poll < 10 && !ctx_.should_stop(); ++poll) {
-            auto f = capture_norm();
-            if (f && !is_in_road_mode(f->view()) && !is_in_planet_build_hub(f->view())) {
-                break;
-            }
-            sleep_s(0.40);
-        }
-        sleep_s(1.60);
+        // 退出星球建设触发游戏立即刷新 BlockTerrainInfo/*_OpenArea.bin 与 Navmesh/*.nav；
+        // 注意此时在「山体」页签，不可用 is_in_road_mode() 判退场，改由事件驱动等待 OpenArea.bin mtime/size 实际更新！
+        if (!tap_ref(ui_.top_exit_btn, 2.00)) return false;
 
-        auto after_oa = read_live_open_area_cells(active_key);
-        auto true_probe_v =
-            after_oa.has_value()
-                ? resolve_single_vertex_probe_from_open_area_diff(*before_oa, *after_oa, probe_v)
-                : std::nullopt;
-        if (!true_probe_v.has_value() && !ctx_.should_stop()) {
-            sleep_s(1.50);
-            after_oa = read_live_open_area_cells(active_key);
-            true_probe_v =
-                after_oa.has_value()
-                    ? resolve_single_vertex_probe_from_open_area_diff(*before_oa, *after_oa, probe_v)
-                    : std::nullopt;
+        std::optional<WorldCell> true_probe_v;
+        bool file_updated = false;
+        std::size_t last_after_n = 0u;
+        for (int poll = 0; poll < 12 && !ctx_.should_stop(); ++poll) {
+            const auto after_snap = read_live_open_area_snapshot(active_key);
+            if (after_snap.has_value() && !after_snap->cells.empty()) {
+                last_after_n = after_snap->cells.size();
+                if (after_snap->mtime_ticks != before_snap->mtime_ticks ||
+                    after_snap->file_size != before_snap->file_size) {
+                    file_updated = true;
+                    sleep_s(0.45);
+                    const auto settled_snap = read_live_open_area_snapshot(active_key);
+                    const auto& use_cells = (settled_snap.has_value() && !settled_snap->cells.empty())
+                                                ? settled_snap->cells
+                                                : after_snap->cells;
+                    last_after_n = use_cells.size();
+                    true_probe_v = resolve_single_vertex_probe_from_open_area_diff(before_oa, use_cells, probe_v);
+                    if (true_probe_v.has_value()) break;
+                }
+            }
+            sleep_s(0.80);
         }
 
         // 无论识别成功与否，立刻重新进入星球建设并把该探针顶点降回原平地层，绝不留任何杂土块！
@@ -3164,7 +3206,11 @@ private:
         if (!true_probe_v.has_value()) {
             ctx_.emit_level_log(
                 common::LogLevel::Warn,
-                "【蓝图实机建设】实时地图缓存中心探针未检出清晰 4x4 差集，保留原地图寻路锚点继续施工");
+                "【蓝图实机建设】实时地图缓存中心探针未检出清晰 4x4 差集(file=" + before_snap->path_str +
+                    " updated=" + std::to_string(file_updated ? 1 : 0) + " before=" +
+                    std::to_string(before_oa.size()) + " after=" + std::to_string(last_after_n) +
+                    " probe=(" + std::to_string(probe_v.gx) + "," + std::to_string(probe_v.gz) +
+                    "))，保留原地图寻路锚点继续施工");
             return false;
         }
         const int delta_gx = true_probe_v->gx - probe_v.gx;
@@ -3257,10 +3303,12 @@ private:
             }
 
             // Painter's Order 3D 遮挡前置依赖（严格偏序，绝不对同带并排 3x3 互相死锁！）：
-            // - 抬升 (+) 绝不可先抬南格再抬北格（3 层前景块向北投影 -43px 会拦截射线叠成高塔）：
-            //   仅当 other 严格位于 cur 更北侧（other.min_gz > cur.min_gz 或同下沿但上沿更北）且水平交叠 ±1 格时阻塞。
-            // - 下挖 (-) 反向严格由南往北避免南侧未拆遮挡。
+            // - 抬升 (+) 绝不可先抬南格再抬北格（3 层前景块向北投影 -43px 会拦截射线叠成高塔）。
+            // - 从高台拆除 (>参考层) 才需要南->北约束；平地下挖 (2层->1层) 向下沉降永不遮挡北格，免阻塞防跨坑往返！
             auto is_blocked_by_painter_order = [&](std::size_t idx) -> bool {
+                if (lowering_only && pass.from_level <= calib_.reference_build_level) {
+                    return false;
+                }
                 const auto& cur = tasks[idx];
                 for (std::size_t j = 0; j < tasks.size(); ++j) {
                     if (j == idx || tasks[j].done) continue;
@@ -3300,12 +3348,13 @@ private:
                     int row_key = 0;
                     double order_key = 0.0;
                     if (lowering_only) {
-                        // 下挖阶段严格以建筑中心由内向外分环扩展（3x3 优先），杜绝四面八方乱跳！
-                        const double r_center = std::hypot(
-                            static_cast<double>(tasks[i].st->center.gx - blueprint_center.gx),
-                            static_cast<double>(tasks[i].st->center.gz - blueprint_center.gz));
-                        row_key = static_cast<int>(std::floor(r_center / 3.0));
-                        order_key = r_center;
+                        // 下挖阶段按 3 行条带由南往北蛇形推进（偶数带自西向东、奇数带自东向西），
+                        // 彻底消除跨坑对角折返（15x15 池底从 94 移镜直降至 ~20 次短移镜，零 3D 尺度累积漂移！）
+                        const int band_idx = ((tasks[i].min_gz >= 0) ? tasks[i].min_gz : -tasks[i].min_gz) / 3;
+                        row_key = band_idx;
+                        const bool rev_x = (band_idx % 2) != 0;
+                        order_key = rev_x ? -static_cast<double>(tasks[i].st->center.gx)
+                                          : +static_cast<double>(tasks[i].st->center.gx);
                     } else {
                         // 抬升阶段严格按 3 行带从北往南 Painter's Order 蛇形扫描（偶数带自西向东、奇数带自东向西）！
                         row_key = -tasks[i].max_gz;
@@ -3660,14 +3709,15 @@ private:
                     const Point pt = calib_.world_to_screen_at_level(st_c, tasks[i].run->build_level);
                     const bool in_v = rect_contains(sr, pt);
                     const bool same_brush = (active_brush_size_ == b);
-                    // 低层池底由中心向外扩展；高层围堰按顺时针方位角（北->东->南->西）连续铺装，零跨图乱跳！
-                    const int group = lowered_only
-                        ? static_cast<int>(std::floor(std::hypot(static_cast<double>(st_c.gx - blueprint_center.gx),
-                                                                 static_cast<double>(st_c.gz - blueprint_center.gz)) / 3.0))
-                        : 0;
+                    // 低层池底按 3 行条带蛇形连续铺装；高层围堰按顺时针方位角（北->东->南->西）连续铺装，零跨图乱跳！
+                    const int band_idx = (st_c.gz >= 0 ? st_c.gz : -st_c.gz) / 3;
+                    const int group = lowered_only ? band_idx : 0;
                     const int tier = in_v ? (same_brush ? 0 : 1) : 2;
                     double d = std::hypot(static_cast<double>(pt.x) - view_cx, static_cast<double>(pt.y) - view_cy);
-                    if (!in_v && !lowered_only && has_terrain_shaping) {
+                    if (!in_v && lowered_only) {
+                        const bool rev_x = (band_idx % 2) != 0;
+                        d = rev_x ? -static_cast<double>(st_c.gx) : +static_cast<double>(st_c.gx);
+                    } else if (!in_v && !lowered_only && has_terrain_shaping) {
                         // 顺时针极角：正北 (0, +1) -> 0，正东 (+1, 0) -> pi/2，正南 -> pi，正西 -> 3pi/2
                         double ang = std::atan2(static_cast<double>(st_c.gx - blueprint_center.gx),
                                                 static_cast<double>(st_c.gz - blueprint_center.gz));
@@ -3852,7 +3902,8 @@ private:
                     }
                 }
             }
-            if (box.found && !box.blocked && box.green_pixels >= 380 && item.build_level == calib_.reference_build_level) {
+            const int min_st_resnap_px = (item.build_level == calib_.reference_build_level) ? 380 : 650;
+            if (box.found && !box.blocked && box.green_pixels >= min_st_resnap_px) {
                 if (calib_.has_homography) {
                     if (const auto obs_rel = calib_.screen_to_world_rel_at_level(box.center.x, box.center.y, item.build_level);
                         obs_rel.has_value()) {
@@ -3860,7 +3911,8 @@ private:
                         const double exp_rel_gz = static_cast<double>(item.center.gz) - calib_.cam_anchor_gz;
                         const double err_gx = obs_rel->first - exp_rel_gx;
                         const double err_gz = obs_rel->second - exp_rel_gz;
-                        if (std::abs(err_gx) <= 0.30 && std::abs(err_gz) <= 0.30) {
+                        const double max_snap = (item.build_level == calib_.reference_build_level) ? 0.30 : 0.26;
+                        if (std::abs(err_gx) <= max_snap && std::abs(err_gz) <= max_snap) {
                             calib_.cam_anchor_gx -= err_gx;
                             calib_.cam_anchor_gz -= err_gz;
                             const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
