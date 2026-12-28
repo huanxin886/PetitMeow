@@ -1061,6 +1061,16 @@ public:
                 }
             }
             if (entry_locked && !ctx_.should_stop()) {
+                // 若角色站在 1 层凹坑中进入建设导致胶囊为 1 层，在起飞前先将右侧胶囊切回 2 层基线，
+                // 使后续飞越 2 层高原时全程保持 dl=0 精确 1.000x 尺度！
+                if (has_terrain_shaping && detected_capsule_level != site_baseline_level_) {
+                    if (switch_layer_capsule(detected_capsule_level, site_baseline_level_)) {
+                        detected_capsule_level = site_baseline_level_;
+                        calib_.reference_build_level = site_baseline_level_;
+                        ctx_.emit_log("【蓝图实机建设】已将右侧层高胶囊切换至 " +
+                                      std::to_string(site_baseline_level_) + "层，与目标地基基线完全对齐！");
+                    }
+                }
                 load_pan_joystick_calib_if_present();
                 const double fly_dist = std::hypot(
                     static_cast<double>(blueprint_center.gx) - calib_.cam_anchor_gx,
@@ -1074,15 +1084,6 @@ public:
                     (void)ensure_cell_in_safe_viewport(
                         blueprint_center, 1, res, /*allow_ground_resnap=*/false, calib_.reference_build_level,
                         /*is_vertex_grid=*/false, /*max_pan_iters=*/120);
-                }
-                // 若角色站在 1 层凹坑中进入建设导致胶囊为 1 层，飞抵 2 层目标区后自动把右侧胶囊切回 2 层基线！
-                if (has_terrain_shaping && detected_capsule_level != site_baseline_level_) {
-                    if (switch_layer_capsule(detected_capsule_level, site_baseline_level_)) {
-                        detected_capsule_level = site_baseline_level_;
-                        calib_.reference_build_level = site_baseline_level_;
-                        ctx_.emit_log("【蓝图实机建设】已将右侧层高胶囊切换至 " +
-                                      std::to_string(site_baseline_level_) + "层，与目标地基基线完全对齐！");
-                    }
                 }
                 res.navigated_to_target = true;
                 res.arrived_world_cell = WorldCell{
@@ -3154,13 +3155,19 @@ private:
         std::error_code ec;
         fs::remove_all(probe_root, ec);
         fs::create_directories(probe_root, ec);
+        // 每次轮询均完整执行一次 discover_scene_map_keys（内部触发特权增量拉取最新 OpenArea.bin 与 Navmesh/*.nav），
+        // 严禁在清空 probe_root 后跳过同步导致第二次读出 after=0！
+        const auto keys = nav::bpp::discover_scene_map_keys(probe_root, /*scene=*/2);
         if (!io_key.has_value()) {
-            const auto keys = nav::bpp::discover_scene_map_keys(probe_root, /*scene=*/2);
             if (keys.empty()) return std::nullopt;
             io_key = keys.front();
         }
         const auto snap = nav::bpp::sync_read_only_snapshot(probe_root, *io_key);
-        if (!snap.ok()) return std::nullopt;
+        if (!snap.ok()) {
+            ctx_.emit_level_log(common::LogLevel::Debug,
+                                "[BP_PROBE] sync_read_only_snapshot failed: " + snap.error);
+            return std::nullopt;
+        }
         const auto oa_it = snap.value.layer_paths.find("OpenArea");
         if (oa_it == snap.value.layer_paths.end() || oa_it->second.empty()) return std::nullopt;
         const fs::path& oa_path = oa_it->second;
