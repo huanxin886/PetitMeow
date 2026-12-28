@@ -2037,6 +2037,63 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
         CHECK(hit_pinned->uid == "20002");
     }
 
+    // 6. Shift-Left 回归：验证「推平场地」原语（flatten_lower 3->2、flatten_raise 1->2、clear_road 清旧路）直接从蓝图包编译执行！
+    {
+        ScopedTempDir flat_tmp("bp_site_flatten");
+        const fs::path bp_dir = flat_tmp.path / "overrides" / "blueprints";
+        fs::create_directories(bp_dir);
+        {
+            std::ofstream ofs(bp_dir / "site_flatten_test.json", std::ios::binary | std::ios::trunc);
+            ofs << R"({
+  "packId": "site_flatten_test",
+  "blueprintId": "site_flatten_test",
+  "revision": 1,
+  "targets": [
+    {"id": "h1", "kind": "terrain", "gx": 450, "gz": 249, "width": 1, "height": 1, "set": {"buildLevel": 2, "terrainTag": "flatten_lower"}},
+    {"id": "p1", "kind": "terrain", "gx": 451, "gz": 249, "width": 1, "height": 1, "set": {"buildLevel": 2, "terrainTag": "flatten_raise"}},
+    {"id": "c1", "kind": "terrain", "gx": 450, "gz": 251, "width": 3, "height": 3, "set": {"buildLevel": 2, "terrainTag": "clear_road"}}
+  ]
+})";
+        }
+        FakeMobileRoadEnv fenv;
+        fenv.in_road_mode = true;
+        fenv.single_tap_paves_immediately = true;
+        fenv.simulate_elevation_parallax = true;
+        fenv.simulate_dual_vertex_cell_grid = true;
+        fenv.baseline_level = 2;
+        fenv.elevation_cells[{-1, 2}] = 3; // h1=(450,249) starts at 3F (relative to bbox center (451,251))
+        fenv.elevation_cells[{0, 2}] = 1;  // p1=(451,249) starts at 1F
+        fenv.sim_clock = &clk;
+        petit::TouchGuard fguard(fenv, petit::capability_for_backend(petit::BackendMode::Root), &clk);
+        petit::TaskContext fctx{};
+        fctx.frames = &fenv;
+        fctx.touch = &fguard;
+        fctx.ocr = &fenv;
+        fctx.clock = &clk;
+        fctx.mapper = &mapper;
+
+        bp::BlueprintBuildResult b_flat{};
+        b_flat.pack_id = "site_flatten_test";
+        b_flat.blueprint_id = "site_flatten_test";
+        b_flat.revision = 1;
+        b_flat.snapshot_status = "MISSING_WORLD_SNAPSHOT";
+        bp::BlueprintBuildConfig cfg_flat{};
+        cfg_flat.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+        cfg_flat.verify_island_match = false;
+        cfg_flat.conflict_policy = bp::BlueprintConflictPolicy::SkipUnknownSafeOnly;
+        cfg_flat.batch_limit = 20;
+        cfg_flat.max_cells_per_session = 100;
+        cfg_flat.navigate_to_target = false;
+        cfg_flat.overrides_dir = flat_tmp.path / "overrides";
+        const auto rf = bp::run_blueprint_live_construction(fctx, cfg_flat, b_flat);
+        CHECK(rf.ok);
+        CHECK(rf.elevation_steps_applied == 2u);
+        CHECK(rf.verified_cells == 9u);
+        CHECK(rf.missing_material_cells == 0u);
+        CHECK(fenv.cell_level_at({-1, 2}) == 2);
+        CHECK(fenv.cell_level_at({0, 2}) == 2);
+    }
+
     std::cout << "[PASS] test_four_layer_mini_fishing_pond_elevation_water_road_stamps\n";
 }
 

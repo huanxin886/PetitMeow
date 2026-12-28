@@ -248,13 +248,17 @@ std::optional<DirectMultiLayerPlans> compile_direct_multi_layer_plans_from_pack(
         if (const auto* tv = set_v->find("terrainTag"); tv && tv->is_string()) terrain_tag = tv->as_string();
         else if (const auto* tv2 = set_v->find("terrain_tag"); tv2 && tv2->is_string()) terrain_tag = tv2->as_string();
         if (terrain_tag == "terrain" || terrain_tag == "elevation" || terrain_tag == "water" ||
-            terrain_tag == "hill" || terrain_tag == "pit") {
+            terrain_tag == "hill" || terrain_tag == "pit" ||
+            terrain_tag == "flatten_raise" || terrain_tag == "flatten_lower" || terrain_tag == "clear_road") {
             has_explicit_terrain_tag = true;
         }
 
         std::string mat_id;
         if (const auto* mv = set_v->find("materialId"); mv && mv->is_string()) mat_id = mv->as_string();
         else if (const auto* mv2 = set_v->find("material_id"); mv2 && mv2->is_string()) mat_id = mv2->as_string();
+        if (terrain_tag == "clear_road" && mat_id.empty()) {
+            mat_id = "__CLEAR__";
+        }
 
         std::string color_id;
         if (const auto* cv = set_v->find("colorId"); cv && cv->is_string()) color_id = cv->as_string();
@@ -267,11 +271,17 @@ std::optional<DirectMultiLayerPlans> compile_direct_multi_layer_plans_from_pack(
             has_bare_terrain_target = true;
         }
 
+        std::optional<int> explicit_cur_level;
+        if (const auto* clv = set_v->find("currentBuildLevel"); clv && clv->is_number()) explicit_cur_level = clv->as_int();
+        else if (const auto* clv2 = set_v->find("current_build_level"); clv2 && clv2->is_number()) explicit_cur_level = clv2->as_int();
+        else if (terrain_tag == "flatten_raise") explicit_cur_level = 1;
+        else if (terrain_tag == "flatten_lower") explicit_cur_level = 3;
+
         for (int dx = 0; dx < tw; ++dx) {
             for (int dz = 0; dz < th; ++dz) {
                 const WorldCell wc{gx0 + dx, gz0 + dz};
                 if (opt_level.has_value()) {
-                    elev_items.push_back(TerrainCellPlanItem{wc, *opt_level, std::nullopt, tid});
+                    elev_items.push_back(TerrainCellPlanItem{wc, *opt_level, explicit_cur_level, tid});
                 }
                 if (opt_water.has_value()) {
                     water_items.push_back(WaterCellPlanItem{wc, opt_level.value_or(default_baseline_level), *opt_water, tid});
@@ -916,7 +926,7 @@ public:
         catalog_ = load_road_material_catalog(ctx_.resolver);
         std::set<std::string> needed_materials;
         for (const auto& run : plan.runs) {
-            if (!run.material_id.empty()) {
+            if (!run.material_id.empty() && run.material_id != "__CLEAR__") {
                 needed_materials.insert(run.material_id);
             }
         }
@@ -1153,10 +1163,10 @@ public:
             [&](const WaterBuildRun& r) { return r.build_level > calib_.reference_build_level; });
         const bool has_lower_roads = has_terrain_shaping && std::any_of(
             plan.runs.begin(), plan.runs.end(),
-            [&](const RoadBuildRun& r) { return r.build_level <= calib_.reference_build_level; });
+            [&](const RoadBuildRun& r) { return r.material_id != "__CLEAR__" && r.build_level <= calib_.reference_build_level; });
         const bool has_upper_roads = std::any_of(
             plan.runs.begin(), plan.runs.end(),
-            [&](const RoadBuildRun& r) { return !has_terrain_shaping || r.build_level > calib_.reference_build_level; });
+            [&](const RoadBuildRun& r) { return !has_terrain_shaping || r.material_id == "__CLEAR__" || r.build_level > calib_.reference_build_level; });
 
         if (has_lower_elev && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
             execute_elevation_passes(elev_plan, /*lowering_only=*/true, blueprint_center, max_cells_this_session,
@@ -3778,7 +3788,8 @@ private:
         const Rect init_safe_1 = calib_.safe_rect_for_brush(ui_.safe_viewport, 1, 16);
         const Rect init_safe_3 = calib_.safe_rect_for_brush(ui_.safe_viewport, 3, 4);
         for (const auto& r_item : plan.runs) {
-            const bool is_lower = has_terrain_shaping && (r_item.build_level <= calib_.reference_build_level);
+            const bool is_lower = has_terrain_shaping && r_item.material_id != "__CLEAR__" &&
+                                  (r_item.build_level <= calib_.reference_build_level);
             if (lowered_only != is_lower) continue;
             if (tasks_by_mat.find(r_item.material_id) == tasks_by_mat.end()) {
                 mat_order.push_back(r_item.material_id);
@@ -3847,21 +3858,27 @@ private:
             }
             if (mat_pending_cells == 0u) continue;
 
-            const auto slot_it = slot_cache_.find(mat_id);
-            if (slot_it == slot_cache_.end()) {
-                res.missing_material_cells += mat_pending_cells;
-                if (std::find(res.missing_materials.begin(), res.missing_materials.end(), mat_id) ==
-                    res.missing_materials.end()) {
-                    res.missing_materials.push_back(mat_id);
-                }
-                continue;
-            }
-
-            if (active_material_id_ != mat_id) {
-                if (!select_material(slot_it->second, res)) {
-                    res.warnings.push_back("切换材质失败，跳过该材质: " + mat_id);
-                    res.blocked_cells += mat_pending_cells;
+            const bool is_clear_mode = (mat_id == "__CLEAR__");
+            if (is_clear_mode) {
+                (void)tap_ref(ui_.tool_clear_btn, 0.28);
+                active_material_id_.clear();
+            } else {
+                const auto slot_it = slot_cache_.find(mat_id);
+                if (slot_it == slot_cache_.end()) {
+                    res.missing_material_cells += mat_pending_cells;
+                    if (std::find(res.missing_materials.begin(), res.missing_materials.end(), mat_id) ==
+                        res.missing_materials.end()) {
+                        res.missing_materials.push_back(mat_id);
+                    }
                     continue;
+                }
+
+                if (active_material_id_ != mat_id) {
+                    if (!select_material(slot_it->second, res)) {
+                        res.warnings.push_back("切换材质失败，跳过该材质: " + mat_id);
+                        res.blocked_cells += mat_pending_cells;
+                        continue;
+                    }
                 }
             }
 
@@ -3919,14 +3936,23 @@ private:
                     }
                 }
 
-                if (!ensure_cell_in_safe_viewport(st.center, brush, res, /*allow_ground_resnap=*/true, lvl)) {
+                if (!ensure_cell_in_safe_viewport(st.center, brush, res, /*allow_ground_resnap=*/!is_clear_mode, lvl)) {
                     record_stamp_state(st, "BLOCKED", journal, verified_keys, journal_dirty);
                     res.blocked_cells += st.covered_cells.size();
                     continue;
                 }
 
                 const Point pt = calib_.world_to_screen_at_level(st.center, lvl);
-                const bool built = execute_single_stamp(pt, brush, st.center, res, lvl);
+                bool built = false;
+                if (is_clear_mode) {
+                    if (tap_ref(pt, 0.28)) {
+                        res.zero_touch_guaranteed = false;
+                        (void)capture_without_active_cursor(ui_.tool_clear_btn);
+                        built = true;
+                    }
+                } else {
+                    built = execute_single_stamp(pt, brush, st.center, res, lvl);
+                }
                 if (built) {
                     record_stamp_state(st, "VERIFIED", journal, verified_keys, journal_dirty);
                     res.verified_cells += st.covered_cells.size();
@@ -3943,6 +3969,9 @@ private:
                         journal_dirty = false;
                     }
                 }
+            }
+            if (is_clear_mode && !ctx_.should_stop()) {
+                (void)tap_ref(ui_.tool_pave_btn, 0.25);
             }
         }
         if (lowered_only && dirty_since_save > 0u) {
