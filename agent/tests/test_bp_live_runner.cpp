@@ -144,6 +144,7 @@ public:
     int active_top_tab = 0;
     bool tool_positive = true;
     bool simulate_elevation_parallax = false;
+    bool simulate_3d_raycast_occlusion = false;
     int baseline_level = 2;
     std::map<std::pair<int, int>, int> elevation_cells;
     std::set<std::pair<int, int>> water_cells;
@@ -182,11 +183,28 @@ public:
 
     std::pair<int, int> snap_grid(petit::Point pt) const {
         if (simulate_elevation_parallax) {
+            const int approx_c = static_cast<int>(std::lround((pt.x - (590.0 + cam_shift_x)) / 76.0));
+            const int approx_r = static_cast<int>(std::lround((pt.y - (270.0 + cam_shift_y)) / 60.0));
+            // 真实 3D 相机前景射线遮挡模拟（南向北俯视）：
+            // r 越大越靠南（前景），lvl 越高越向屏幕上方（北侧）投影遮挡；
+            // 若点击点落在更靠南的已抬升高块 3D 顶面或立面投影盒内，射线会被前景高块优先拦截（复现 MuMu 叠塔与北护城河遮挡）！
+            if (simulate_3d_raycast_occlusion) {
+                for (int r = approx_r + 2; r >= approx_r - 2; --r) {
+                    for (int c = approx_c - 2; c <= approx_c + 2; ++c) {
+                        const auto cr = std::make_pair(c, r);
+                        const int lvl = cell_level_at(cr);
+                        if (lvl <= baseline_level) continue;
+                        const auto cp = cell_center_px_at_level(cr, lvl);
+                        const auto bp = cell_center_px_at_level(cr, baseline_level);
+                        if (std::abs(pt.x - cp.x) <= 36 && pt.y >= cp.y - 28 && pt.y <= bp.y + 28) {
+                            return cr;
+                        }
+                    }
+                }
+            }
             // 按实机 3D 拾取逻辑：在邻域内寻找视差投影中心最接近点击点的真实高程格
             std::pair<int, int> best{0, 0};
             double best_d = 1e18;
-            const int approx_c = static_cast<int>(std::lround((pt.x - (590.0 + cam_shift_x)) / 76.0));
-            const int approx_r = static_cast<int>(std::lround((pt.y - (270.0 + cam_shift_y)) / 60.0));
             for (int r = approx_r - 2; r <= approx_r + 2; ++r) {
                 for (int c = approx_c - 2; c <= approx_c + 2; ++c) {
                     const auto cr = std::make_pair(c, r);
@@ -1697,6 +1715,7 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
     FakeMobileRoadEnv env;
     env.single_tap_paves_immediately = true;
     env.simulate_elevation_parallax = true;
+    env.simulate_3d_raycast_occlusion = true;
     env.baseline_level = 2;
     env.slot_names = {"原始沙土路", "复古街区路", "绿色棋格路", "耕种土路"};
 
@@ -1719,7 +1738,13 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
             const bool outer_moat = (gx == 458 || gx == 463 || gz == 248 || gz == 253);
             const bool inner_basin = (gx >= 460 && gx <= 461 && gz >= 250 && gz <= 251);
             if (outer_moat) {
-                water_items.push_back(bp::WaterCellPlanItem{bp::WorldCell{gx, gz}, 2, true, "moat"});
+                // 在东北角模拟 1 格 3 层抬升瀑布水池，其余 19 格为 2 层低/平层护城河，验证 7 阶段全路径零遮挡！
+                if (gx == 463 && gz == 253) {
+                    elev_items.push_back(bp::TerrainCellPlanItem{bp::WorldCell{gx, gz}, 3, 2, "waterfall_tier"});
+                    water_items.push_back(bp::WaterCellPlanItem{bp::WorldCell{gx, gz}, 3, true, "waterfall_moat"});
+                } else {
+                    water_items.push_back(bp::WaterCellPlanItem{bp::WorldCell{gx, gz}, 2, true, "moat"});
+                }
             } else if (inner_basin) {
                 elev_items.push_back(bp::TerrainCellPlanItem{bp::WorldCell{gx, gz}, 1, 2, "basin"});
                 road_items.push_back(bp::RoadCellPlanItem{bp::WorldCell{gx, gz}, 1, "tile-09-green-checker", "green", "", "basin_road"});
@@ -1753,7 +1778,7 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
 
     const auto res = bp::run_blueprint_live_construction(ctx, cfg, b0);
     CHECK(res.ok);
-    CHECK(res.elevation_steps_applied == 16u);
+    CHECK(res.elevation_steps_applied == 17u);
     CHECK(res.water_cells_applied == 20u);
     CHECK(res.verified_cells == 16u);
     CHECK(res.stamped_cells == 12u);
@@ -1762,7 +1787,7 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
     CHECK(env.left_joystick_hijack_clicks == 0);
     CHECK(env.stamp_wrong_brush_count == 0);
 
-    // 校验 6x6 每个世界格的高程、水域、路面与有向白线印花 100% 一比一精确零偏差
+    // 校验 6x6 每个世界格的高程、水域、路面与有向白线印花 100% 一比一精确零偏差（且在真实 3D 射线遮挡下零叠塔！）
     const int anchor_gx = 460;
     const int anchor_gz = 250;
     CHECK(env.water_cells.size() == 20u);
@@ -1774,7 +1799,8 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
             const bool outer_moat = (gx == 458 || gx == 463 || gz == 248 || gz == 253);
             const bool inner_basin = (gx >= 460 && gx <= 461 && gz >= 250 && gz <= 251);
             if (outer_moat) {
-                CHECK(env.cell_level_at(cr) == 2);
+                const int want_lvl = (gx == 463 && gz == 253) ? 3 : 2;
+                CHECK(env.cell_level_at(cr) == want_lvl);
                 CHECK(env.water_cells.count(cr) == 1u);
                 CHECK(env.paved_cells.count(cr) == 0u);
             } else if (inner_basin) {

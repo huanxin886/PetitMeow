@@ -1005,24 +1005,36 @@ public:
             return res.elevation_steps_applied + res.water_cells_applied + res.verified_cells;
         };
 
-        // 7. 严格六阶段零遮挡物理施工序：
-        //    阶段 A（山体 `-` 下挖低层）-> 阶段 B（低层坑底路面，如 1 层 14x14 池底，抢在 3 层高墙升起前无遮挡铺完！）
-        //    -> 阶段 C（山体 `+` 抬升高台，如 3 层 18x18 围堰）-> 阶段 D（河流 `+`/`-` 挖河/填平）
-        //    -> 阶段 E（平地与高台路面，如 3 层围堰耕种土路）-> 阶段 F（印花 -> 绿茵场 有向白线印花）
+        // 7. 严格七阶段零遮挡物理施工序（结合 Painter's Order 彻底杜绝 3D 悬崖遮挡与堆高塔）：
+        //    阶段 1（山体 `-` 下挖低层，从南往北）-> 阶段 2（低/平层河流 `<=基准层`，抢在 3 层高墙升起前无遮挡挖完外围护城河！）
+        //    -> 阶段 3（凹坑低层路面 `<基准层`，如 1 层池底，抢在 3 层高墙升起前无遮挡铺完！）
+        //    -> 阶段 4（山体 `+` 抬升高台，严格从北往南 Painter's Order 逐行抬升，杜绝前景高块挡住北侧触发叠塔！）
+        //    -> 阶段 5（高层瀑布河流 `>基准层`，如 3 层瀑布水池，从北往南）
+        //    -> 阶段 6（平地与高台路面 `>=基准层`，如 3 层围堰耕种土路）-> 阶段 7（印花 -> 绿茵场 有向白线印花）
         const bool has_lower_elev = std::any_of(
             elev_plan.passes.begin(), elev_plan.passes.end(), [](const TerrainStepPass& p) { return p.step_delta < 0; });
         const bool has_raise_elev = std::any_of(
             elev_plan.passes.begin(), elev_plan.passes.end(), [](const TerrainStepPass& p) { return p.step_delta > 0; });
+        const bool has_low_flat_water = std::any_of(
+            water_plan.runs.begin(), water_plan.runs.end(),
+            [&](const WaterBuildRun& r) { return r.build_level <= calib_.reference_build_level; });
+        const bool has_elevated_water = std::any_of(
+            water_plan.runs.begin(), water_plan.runs.end(),
+            [&](const WaterBuildRun& r) { return r.build_level > calib_.reference_build_level; });
         const bool has_lower_roads = has_terrain_shaping && std::any_of(
             plan.runs.begin(), plan.runs.end(),
-            [&](const RoadBuildRun& r) { return r.build_level < calib_.reference_build_level; });
+            [&](const RoadBuildRun& r) { return r.build_level <= calib_.reference_build_level; });
         const bool has_upper_roads = std::any_of(
             plan.runs.begin(), plan.runs.end(),
-            [&](const RoadBuildRun& r) { return !has_terrain_shaping || r.build_level >= calib_.reference_build_level; });
+            [&](const RoadBuildRun& r) { return !has_terrain_shaping || r.build_level > calib_.reference_build_level; });
 
         if (has_lower_elev && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
             execute_elevation_passes(elev_plan, /*lowering_only=*/true, max_cells_this_session,
                                      journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
+        }
+        if (has_low_flat_water && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
+            execute_water_plan(water_plan, /*elevated_only=*/false, max_cells_this_session,
+                               journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
         }
         if (has_lower_roads && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
             execute_road_runs_subset(plan, /*lowered_only=*/true, has_terrain_shaping, max_cells_this_session,
@@ -1032,8 +1044,8 @@ public:
             execute_elevation_passes(elev_plan, /*lowering_only=*/false, max_cells_this_session,
                                      journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
         }
-        if (!water_plan.runs.empty() && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
-            execute_water_plan(water_plan, max_cells_this_session,
+        if (has_elevated_water && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
+            execute_water_plan(water_plan, /*elevated_only=*/true, max_cells_this_session,
                                journal, verified_keys, journal_dirty, journal_path, dirty_since_save, res);
         }
         if (has_upper_roads && !ctx_.should_stop() && total_applied_cells() < max_cells_this_session) {
@@ -2160,7 +2172,9 @@ private:
     bool try_mosaic_loop_closure(const OrthoPatch& after_ortho,
                                  BlueprintLiveRunResult& res,
                                  bool tight_window = false) {
-        if (!mosaic_.ready()) return false;
+        // 一旦场景发生 3D 高程形变（1 层深坑 / 3 层崖壁），2D 平地单应性 H 不再对全局成立；
+        // 禁用 2D 全局拼接 SLAM 强行纠偏，杜绝立体悬崖视差制造 0.3~0.5 格虚假回锚拉偏（由高精度短步相邻帧 BP_PAN 接管）。
+        if (!mosaic_.ready() || terrain_3d_modified_) return false;
         const OrthoShiftResult snap = mosaic_.relocalize(
             after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz, 22, 18);
         const double jump = std::hypot(snap.d_cam_gx, snap.d_cam_gz);
@@ -2378,6 +2392,7 @@ private:
                 active_brush_size_ = 0; // 切页签后重读笔刷滑块状态
                 if (target != PlanetTopTab::Road) {
                     active_material_id_.clear();
+                    current_material_page_ = 0;
                 } else {
                     (void)ensure_pave_tool_ready(res);
                 }
@@ -2622,7 +2637,7 @@ private:
             // 闭环重定位（Zero-Drift SLAM）：仅当步进正射与预期高度吻合（偏差<=0.45格）且高置信时启用紧门禁阻断远处鬼影跳变；
             // 若发生周期混叠或开环回退，则开放宽门禁让全局马赛克立刻拉回真实格位，且绝不在低置信步进后污染马赛克！
             const bool tight_slam = used_ortho && high_conf_step && step_exp_err <= 0.45;
-            if (!try_mosaic_loop_closure(after_ortho, res, tight_slam) && tight_slam) {
+            if (!terrain_3d_modified_ && !try_mosaic_loop_closure(after_ortho, res, tight_slam) && tight_slam) {
                 mosaic_.stamp(after_ortho, calib_.cam_anchor_gx, calib_.cam_anchor_gz);
             }
         }
@@ -2681,7 +2696,7 @@ private:
         const int max_center_dx = std::max(10, static_cast<int>(std::lround(calib_.cell_w_px * 0.35)));
         const int max_center_dy = std::max(8, static_cast<int>(std::lround(calib_.cell_h_px * 0.35)));
         const bool already_on_target =
-            (probe.found || probe.blocked) &&
+            (probe.blocked || (probe.found && probe.green_pixels >= 380)) &&
             std::abs(probe.center.x - pt.x) <= max_center_dx &&
             std::abs(probe.center.y - pt.y) <= max_center_dy;
         if (!already_on_target) {
@@ -2697,8 +2712,9 @@ private:
         if (probe.blocked) {
             return false;
         }
-        // 零额外地面触控亚像素格相闭环（结合 3D 高差视差逆变换）：在 1x1 笔刷探测到目标格自身绿框时消除 <=0.30 格相位残差
-        if (brush_size == 1 && probe.found) {
+        // 零额外地面触控亚像素格相闭环：仅在纯平参考层（dl==0）且绿框像素面积确信为真实光标时回锚，
+        // 严禁把 1层/3层 经验视差微差或高台草顶微光反向积分污染镜头锚点！
+        if (brush_size == 1 && probe.found && probe.green_pixels >= 380 && eff_level == calib_.reference_build_level) {
             if (calib_.has_homography) {
                 if (const auto obs_rel = calib_.screen_to_world_rel_at_level(probe.center.x, probe.center.y, eff_level);
                     obs_rel.has_value()) {
@@ -2740,7 +2756,7 @@ private:
 
         const double stamp_half = (brush_size == 3) ? 1.85 : 0.85;
         auto update_mosaic_after_pave = [&](const ImageView& verified_frame) {
-            if (mosaic_.ready()) {
+            if (mosaic_.ready() && !terrain_3d_modified_) {
                 mosaic_.stamp(warp_frame_to_ortho(verified_frame, calib_),
                               calib_.cam_anchor_gx, calib_.cam_anchor_gz, target_cell, stamp_half);
             }
@@ -2784,12 +2800,14 @@ private:
 
     // Tab #3「山体」与 Tab #4「河流」单次单击实机落笔执行器：
     // MuMu 实机已证实山体 +/- 与河流 +/- 均为「单击即生效」（绝不可盲目双击，否则一次升降两层！），
-    // 点击瞄准 from_level 视差位置，落笔后按 to_level 视差位置探测绿框并零地面触控切换「移动物品」验明实变。
+    // 点击瞄准 from_level 视差位置，落笔后做红框阻挡校验并零地面触控切换「移动物品」验明实变。
+    // 注意：山体/河流阶段绝不用 3D 绿框反向改写 cam_anchor（防草顶高光与经验视差微差累积漂移）。
     bool execute_single_terrain_or_water_tap(Point tap_pt,
                                              int brush_size,
                                              WorldCell target_cell,
                                              int to_level,
                                              Point active_tool_btn,
+                                             bool is_elevation_tab,
                                              BlueprintLiveRunResult& res) {
         auto before = capture_norm();
         if (!before) return false;
@@ -2809,26 +2827,6 @@ private:
             return false;
         }
 
-        if (brush_size == 1 && probe.found) {
-            if (calib_.has_homography) {
-                if (const auto obs_rel = calib_.screen_to_world_rel_at_level(probe.center.x, probe.center.y, to_level);
-                    obs_rel.has_value()) {
-                    const double exp_rel_gx = static_cast<double>(target_cell.gx) - calib_.cam_anchor_gx;
-                    const double exp_rel_gz = static_cast<double>(target_cell.gz) - calib_.cam_anchor_gz;
-                    const double err_gx = obs_rel->first - exp_rel_gx;
-                    const double err_gz = obs_rel->second - exp_rel_gz;
-                    if (std::abs(err_gx) <= 0.30 && std::abs(err_gz) <= 0.30) {
-                        calib_.cam_anchor_gx -= err_gx;
-                        calib_.cam_anchor_gz -= err_gz;
-                        const Point a_pt = calib_.world_to_screen(calib_.anchor_cell);
-                        calib_.anchor_px_x = static_cast<double>(a_pt.x);
-                        calib_.anchor_px_y = static_cast<double>(a_pt.y);
-                        ++res.grid_phase_resnaps;
-                    }
-                }
-            }
-        }
-
         auto after = capture_without_active_cursor(active_tool_btn);
         if (!after) return false;
         const int half_w = std::max(14, static_cast<int>(std::lround(calib_.cell_w_px * 0.45 * brush_size)));
@@ -2837,11 +2835,17 @@ private:
         const double mad = compute_patch_mad(before->view(), after->view(), footprint);
         const bool save_now_lit = is_right_action_button_lit(after->view(), ui_.save_btn, ui_.right_btn_radius);
         const bool undo_now_lit = is_right_action_button_lit(after->view(), ui_.undo_btn, ui_.right_btn_radius);
-        const bool changed = (mad >= 1.8) || (!save_was_lit && (save_now_lit || undo_now_lit)) || probe.found;
-        if (changed && mosaic_.ready()) {
-            const double stamp_half = (brush_size == 3) ? 1.85 : 0.85;
-            mosaic_.stamp(warp_frame_to_ortho(after->view(), calib_),
-                          calib_.cam_anchor_gx, calib_.cam_anchor_gz, target_cell, stamp_half);
+        const bool changed = (mad >= 1.8) ||
+                             (!save_was_lit && (save_now_lit || undo_now_lit)) ||
+                             (probe.found && probe.green_pixels >= 380 && mad >= 0.8);
+        if (changed) {
+            if (is_elevation_tab) {
+                terrain_3d_modified_ = true;
+            } else if (mosaic_.ready() && !terrain_3d_modified_) {
+                const double stamp_half = (brush_size == 3) ? 1.85 : 0.85;
+                mosaic_.stamp(warp_frame_to_ortho(after->view(), calib_),
+                              calib_.cam_anchor_gx, calib_.cam_anchor_gz, target_cell, stamp_half);
+            }
         }
         return changed;
     }
@@ -2926,6 +2930,10 @@ private:
             struct PendingElevTask {
                 const TerrainBrushStamp* st = nullptr;
                 std::string jtid;
+                int min_gx = 0;
+                int max_gx = 0;
+                int min_gz = 0;
+                int max_gz = 0;
                 bool done = false;
             };
             std::vector<PendingElevTask> tasks;
@@ -2935,30 +2943,79 @@ private:
                 const std::string jtid = "elev_p" + std::to_string(pass.pass_index) + ":" + base_tid;
                 if (cells_already_verified(st.covered_cells, jtid, verified_keys)) {
                     res.skipped_journal_cells += st.covered_cells.size();
+                    terrain_3d_modified_ = true;
                     continue;
                 }
-                tasks.push_back(PendingElevTask{&st, jtid, false});
+                int lo_x = st.center.gx, hi_x = st.center.gx;
+                int lo_z = st.center.gz, hi_z = st.center.gz;
+                for (const auto& wc : st.covered_cells) {
+                    lo_x = std::min(lo_x, wc.gx);
+                    hi_x = std::max(hi_x, wc.gx);
+                    lo_z = std::min(lo_z, wc.gz);
+                    hi_z = std::max(hi_z, wc.gz);
+                }
+                tasks.push_back(PendingElevTask{&st, jtid, lo_x, hi_x, lo_z, hi_z, false});
             }
+
+            // Painter's Order 3D 遮挡前置依赖：
+            // - 抬升 (+) 绝不可先抬南格再抬北格（实测 3 层前景块向北投影 -43px 会拦截射线把南格叠成 4~5 层高塔！）：
+            //   只要存在未完成目标 j 覆盖当前目标 i 北侧阻挡锥（gz_j > min_gz_i 且水平交叠/邻接 ±1 格），i 必须等待 j 先完成。
+            // - 下挖 (-) 反向优先先拆南侧前景再挖北侧后景。
+            auto is_blocked_by_painter_order = [&](std::size_t idx) -> bool {
+                const auto& cur = tasks[idx];
+                for (std::size_t j = 0; j < tasks.size(); ++j) {
+                    if (j == idx || tasks[j].done) continue;
+                    const auto& other = tasks[j];
+                    const bool horiz_overlap =
+                        (other.max_gx >= cur.min_gx - 1) && (other.min_gx <= cur.max_gx + 1);
+                    if (!horiz_overlap) continue;
+                    if (!lowering_only) {
+                        if (other.max_gz > cur.min_gz && other.min_gz >= cur.min_gz) {
+                            return true;
+                        }
+                    } else {
+                        if (other.min_gz < cur.max_gz && other.max_gz <= cur.max_gz) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
 
             while (!ctx_.should_stop() &&
                    (res.elevation_steps_applied + res.water_cells_applied + res.verified_cells) < max_cells_this_session) {
                 std::size_t best_i = tasks.size();
+                int best_row_key = std::numeric_limits<int>::max();
                 int best_tier = 99;
                 double best_dist = 1e18;
                 for (std::size_t i = 0; i < tasks.size(); ++i) {
                     if (tasks[i].done) continue;
+                    if (is_blocked_by_painter_order(i)) continue;
                     const int b = (tasks[i].st->brush_size == 3) ? 3 : 1;
                     const Rect sr = calib_.safe_rect_for_brush(ui_.safe_viewport, b, (b == 3) ? 4 : 16);
                     const Point pt = calib_.world_to_screen_at_level(tasks[i].st->center, pass.from_level);
                     const bool in_v = rect_contains(sr, pt);
                     const bool same_brush = (active_brush_size_ == b);
+                    // 抬升阶段优先从北往南逐行扫（row_key = -max_gz 越小越靠北）；下挖阶段允许视口内优先（row_key = 0）
+                    const int row_key = lowering_only ? 0 : -tasks[i].max_gz;
                     const int tier = (in_v ? 0 : 2) + (same_brush ? 0 : 1);
                     const double d = std::hypot(static_cast<double>(pt.x) - view_cx,
                                                 static_cast<double>(pt.y) - view_cy);
-                    if (tier < best_tier || (tier == best_tier && d < best_dist)) {
+                    if (row_key < best_row_key ||
+                        (row_key == best_row_key && (tier < best_tier || (tier == best_tier && d < best_dist)))) {
+                        best_row_key = row_key;
                         best_tier = tier;
                         best_dist = d;
                         best_i = i;
+                    }
+                }
+                if (best_i >= tasks.size()) {
+                    // 安全兜底（理论上 DAG 必有源点，不会触发）：退回任意未完成节点防死循环
+                    for (std::size_t i = 0; i < tasks.size(); ++i) {
+                        if (!tasks[i].done) {
+                            best_i = i;
+                            break;
+                        }
                     }
                 }
                 if (best_i >= tasks.size()) break;
@@ -2980,7 +3037,8 @@ private:
                     continue;
                 }
                 const Point pt = calib_.world_to_screen_at_level(st.center, pass.from_level);
-                if (execute_single_terrain_or_water_tap(pt, brush, st.center, pass.to_level, active_tool_btn, res)) {
+                if (execute_single_terrain_or_water_tap(
+                        pt, brush, st.center, pass.to_level, active_tool_btn, /*is_elevation_tab=*/true, res)) {
                     record_cells_state(st.covered_cells, tk.jtid, "terrain", "VERIFIED", journal, verified_keys, journal_dirty);
                     res.elevation_steps_applied += st.covered_cells.size();
                     dirty_since_save += st.covered_cells.size();
@@ -3008,6 +3066,7 @@ private:
     }
 
     void execute_water_plan(const WaterBuildPlan& water_plan,
+                            bool elevated_only,
                             std::size_t max_cells_this_session,
                             std::vector<LiveJournalEntry>& journal,
                             std::set<JournalKey>& verified_keys,
@@ -3019,9 +3078,17 @@ private:
             res.warnings.push_back("未能切入顶栏「河流」页签，跳过水域施工");
             return;
         }
-        ctx_.emit_log("【蓝图实机建设】开始「河流」挖填施工：挖河 " +
-                      std::to_string(water_plan.dig_cell_count) + " 格｜填平 " +
-                      std::to_string(water_plan.fill_cell_count) + " 格…");
+        std::size_t subset_dig = 0u;
+        std::size_t subset_fill = 0u;
+        for (const auto& run : water_plan.runs) {
+            const bool is_elev = (run.build_level > calib_.reference_build_level);
+            if (is_elev != elevated_only) continue;
+            if (run.water_present) subset_dig += run.cell_count();
+            else subset_fill += run.cell_count();
+        }
+        ctx_.emit_log("【蓝图实机建设】开始「河流」" +
+                      std::string(elevated_only ? "高层瀑布水域" : "低/平层护城河") + "挖填施工：挖河 " +
+                      std::to_string(subset_dig) + " 格｜填平 " + std::to_string(subset_fill) + " 格…");
 
         const double view_cx = static_cast<double>(ui_.safe_viewport.x) + ui_.safe_viewport.w * 0.5;
         const double view_cy = static_cast<double>(ui_.safe_viewport.y) + ui_.safe_viewport.h * 0.5;
@@ -3038,7 +3105,8 @@ private:
             };
             std::vector<PendingWaterTask> tasks;
             for (const auto& run : water_plan.runs) {
-                if (run.water_present != want_dig) continue;
+                const bool is_elev = (run.build_level > calib_.reference_build_level);
+                if (is_elev != elevated_only || run.water_present != want_dig) continue;
                 for (const auto& st : run.stamps) {
                     const std::string base_tid = st.source_target_ids.empty() ? "water" : st.source_target_ids.front();
                     const std::string jtid = std::string(want_dig ? "water_dig:" : "water_fill:") + base_tid;
@@ -3094,7 +3162,8 @@ private:
                     continue;
                 }
                 const Point pt = calib_.world_to_screen_at_level(st.center, st.build_level);
-                if (execute_single_terrain_or_water_tap(pt, brush, st.center, st.build_level, active_tool_btn, res)) {
+                if (execute_single_terrain_or_water_tap(
+                        pt, brush, st.center, st.build_level, active_tool_btn, /*is_elevation_tab=*/false, res)) {
                     record_cells_state(st.covered_cells, tk.jtid, "water", "VERIFIED", journal, verified_keys, journal_dirty);
                     res.water_cells_applied += st.covered_cells.size();
                     dirty_since_save += st.covered_cells.size();
@@ -3147,7 +3216,7 @@ private:
         const Rect init_safe_1 = calib_.safe_rect_for_brush(ui_.safe_viewport, 1, 16);
         const Rect init_safe_3 = calib_.safe_rect_for_brush(ui_.safe_viewport, 3, 4);
         for (const auto& r_item : plan.runs) {
-            const bool is_lower = has_terrain_shaping && (r_item.build_level < calib_.reference_build_level);
+            const bool is_lower = has_terrain_shaping && (r_item.build_level <= calib_.reference_build_level);
             if (lowered_only != is_lower) continue;
             if (tasks_by_mat.find(r_item.material_id) == tasks_by_mat.end()) {
                 mat_order.push_back(r_item.material_id);
@@ -3161,6 +3230,16 @@ private:
             }
         }
         if (mat_order.empty()) return;
+        std::size_t subset_total_cells = 0u;
+        for (const auto& kv : tasks_by_mat) {
+            for (const auto& tk : kv.second) {
+                subset_total_cells += tk.run->stamps[tk.stamp_idx].covered_cells.size();
+            }
+        }
+        ctx_.emit_log("【蓝图实机建设】开始「路面」" +
+                      std::string(lowered_only ? "凹坑低层" : "平/高层") + "铺装（" +
+                      std::to_string(mat_order.size()) + " 种材质，共 " +
+                      std::to_string(subset_total_cells) + " 格）…");
         std::stable_sort(mat_order.begin(), mat_order.end(), [&](const std::string& a, const std::string& b) {
             return in_view_cells[a] > in_view_cells[b];
         });
@@ -3416,7 +3495,7 @@ private:
                     }
                 }
             }
-            if (box.found && !box.blocked) {
+            if (box.found && !box.blocked && box.green_pixels >= 380 && item.build_level == calib_.reference_build_level) {
                 if (calib_.has_homography) {
                     if (const auto obs_rel = calib_.screen_to_world_rel_at_level(box.center.x, box.center.y, item.build_level);
                         obs_rel.has_value()) {
@@ -3443,7 +3522,7 @@ private:
                     }
                 }
             }
-            if (after.has_value() && mosaic_.ready()) {
+            if (after.has_value() && mosaic_.ready() && !terrain_3d_modified_) {
                 mosaic_.stamp(warp_frame_to_ortho(after->view(), calib_),
                               calib_.cam_anchor_gx, calib_.cam_anchor_gz, item.center, 0.85);
             }
@@ -3516,6 +3595,7 @@ private:
     std::string active_material_id_;
     PlanetTopTab active_top_tab_ = PlanetTopTab::Road;
     int site_baseline_level_ = 2;
+    bool terrain_3d_modified_ = false;
     int active_brush_size_ = 0;
     int current_material_page_ = 0;
     bool reused_viewport_anchor_ = false;
