@@ -127,6 +127,7 @@ struct SixPondFishingConfig {
     double custom_max_duration_minutes = 0.0; // [0, 1440]
     bool route_only = false;               // 仅测试顺时针寻路 1 圈（不抛竿、不进食）
     bool auto_eat = true;                  // 自动补食
+    bool auto_refill_food_bag = false;     // 空槽自动打开背包进入便携餐食包补食
     bool travel_food = true;               // 换边长跨途中提前检查低体力并安全补食
     CastStrategy cast_strategy = CastStrategy::V040Adaptive; // 移动端默认复用 v040_adaptive，兼容上游策略名
     std::string raw_cast_strategy = "v040_adaptive";

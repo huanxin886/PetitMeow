@@ -684,7 +684,9 @@ TickFlow CoastalPatrolSession::run_tick_preamble(CoastalTickState& ts) {
         }
     }
     bool ate_now = false;
-    if (!cfg.patrol_only && !fishing_core::ensure_patrol_stamina_ok(ctx, stick, fv, cfg.auto_eat, res.eat_attempts, &ate_now)) {
+    if (!cfg.patrol_only &&
+        !fishing_core::ensure_patrol_stamina_ok(ctx, stick, fv, cfg.auto_eat, res.eat_attempts, &ate_now,
+                                                cfg.auto_refill_food_bag)) {
         res.interrupt_reason = "stamina_empty";
         res.message = "体力不足且无法自动补食，停止海岸巡海";
         session_interrupted = true;

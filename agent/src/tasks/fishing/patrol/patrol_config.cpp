@@ -384,6 +384,7 @@ bool parse_patrol_config_fields(const JsonValue& obj,
         !rd_dbl("contour_offset_px", 45.0, 220.0, cfg.contour_offset_px_720) ||
         !rd_bool("avoid_competition", cfg.avoid_competition) ||
         !rd_bool("auto_eat", cfg.auto_eat) ||
+        !rd_bool("auto_refill_food_bag", cfg.auto_refill_food_bag) ||
         !rd_bool("auto_resupply_food", cfg.auto_resupply_food) ||
         !rd_int("resupply_shop_loops", 1, 50, cfg.resupply_shop_loops) ||
         !rd_int("max_resupplies", 1, 10, cfg.max_resupplies) ||

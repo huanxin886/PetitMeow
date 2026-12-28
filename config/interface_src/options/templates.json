@@ -162,6 +162,20 @@
       "node": "${node}",
       "param": "auto_eat"
     },
+    "auto_refill_food_bag": {
+      "$kind": "switch",
+      "label": "空槽自动打开背包补食",
+      "description": "当快捷食物槽为空或吃尽时，自动打开背包进入「便携餐食包」，按逆序优先装备最多 3 格基础食物（保留前列高稀有度料理）并关闭背包继续进食；背包无食物时安全停机。",
+      "node": "${node}",
+      "param": "auto_refill_food_bag",
+      "values": [false, true],
+      "names": ["off", "on"],
+      "labels": [
+        "关闭（仅吃当前快捷槽）",
+        "开启（空槽自动打开便携餐食包补食）"
+      ],
+      "default": "off"
+    },
     "map_nav_to_start": {
       "$kind": "switch",
       "label": "启用地图寻路到开始点",
@@ -758,7 +772,14 @@
       "ReelTimeoutS": {"$use": "fishing_reel_timeout_s", "$vars": {"node": "${node}"}},
       "OcrCatchName": {"$use": "fishing_ocr_catch_name", "$vars": {"node": "${node}"}},
       "GentleRedline": {"$use": "fishing_gentle_redline", "$vars": {"node": "${node}"}},
-      "AutoEat": {"$use": "auto_eat", "$vars": {"node": "${node}"}},
+      "AutoEat": {
+        "$use": "auto_eat",
+        "$vars": {"node": "${node}"},
+        "case_options": {
+          "on": ["${prefix}_AutoRefillFoodBag"]
+        }
+      },
+      "AutoRefillFoodBag": {"$use": "auto_refill_food_bag", "$vars": {"node": "${node}"}},
       "UseKnockAudio": {
         "$kind": "switch",
         "label": "碰钩声辅助判咬（防误收）",

@@ -455,6 +455,7 @@ std::optional<ReacquiredFish> reacquire_nearby_fish(
 struct AutoReelConfig {
     int max_catches = 0; // [0, 200], 0=持续监听直至停止
     bool auto_eat = true;
+    bool auto_refill_food_bag = false;
     bool ocr_catch_name = true;
     RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
@@ -594,6 +595,7 @@ struct PatrolFishingConfig {
     std::string target_quality = "all";
     bool avoid_competition = true;
     bool auto_eat = true;
+    bool auto_refill_food_bag = false;
     // #933 海岸钓鱼食物耗尽时自动触发格连采购+便携厨具烹饪补给（默认关闭）
     bool auto_resupply_food = false;
     std::string resupply_recipe = "肉饼蒸蛋";

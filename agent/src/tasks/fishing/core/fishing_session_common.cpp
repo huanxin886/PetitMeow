@@ -431,7 +431,8 @@ bool ensure_patrol_stamina_ok(TaskContext& ctx,
                               const ImageView& fv,
                               bool auto_eat,
                               int& eat_attempts,
-                              bool* out_ate) {
+                              bool* out_ate,
+                              bool auto_refill_food_bag) {
     if (out_ate != nullptr) *out_ate = false;
     if (!ctx.food) return true;
     const FoodStatus st = ctx.food->inspect(fv, *ctx.mapper);
@@ -476,7 +477,7 @@ bool ensure_patrol_stamina_ok(TaskContext& ctx,
         er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
         eat_attempts += er.attempts;
     }
-    if (!pre_blocked && er.outcome == EatOutcome::NoFoodConfigured && !ctx.should_stop() &&
+    if (auto_refill_food_bag && !pre_blocked && er.outcome == EatOutcome::NoFoodConfigured && !ctx.should_stop() &&
         try_refill_portable_food_bag(ctx, &stick, 3)) {
         pre_blocked = false;
         er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);

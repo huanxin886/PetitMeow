@@ -2338,6 +2338,9 @@
         {
           "name": "on",
           "label": "开启（推荐）",
+          "option": [
+            "Fishing_AutoRefillFoodBag"
+          ],
           "pipeline_override": {
             "PetitFixedFishing": {
               "custom_action_param": {
@@ -2353,6 +2356,36 @@
             "PetitFixedFishing": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Fishing_AutoRefillFoodBag": {
+      "type": "switch",
+      "label": "空槽自动打开背包补食",
+      "description": "当快捷食物槽为空或吃尽时，自动打开背包进入「便携餐食包」，按逆序优先装备最多 3 格基础食物（保留前列高稀有度料理）并关闭背包继续进食；背包无食物时安全停机。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（仅吃当前快捷槽）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（空槽自动打开便携餐食包补食）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": true
               }
             }
           }
@@ -3106,6 +3139,9 @@
         {
           "name": "on",
           "label": "开启（推荐）",
+          "option": [
+            "CoastalFish_AutoRefillFoodBag"
+          ],
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
@@ -3121,6 +3157,36 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_AutoRefillFoodBag": {
+      "type": "switch",
+      "label": "空槽自动打开背包补食",
+      "description": "当快捷食物槽为空或吃尽时，自动打开背包进入「便携餐食包」，按逆序优先装备最多 3 格基础食物（保留前列高稀有度料理）并关闭背包继续进食；背包无食物时安全停机。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（仅吃当前快捷槽）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（空槽自动打开便携餐食包补食）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": true
               }
             }
           }
@@ -3852,6 +3918,9 @@
         {
           "name": "on",
           "label": "开启（推荐）",
+          "option": [
+            "RiverFish_AutoRefillFoodBag"
+          ],
           "pipeline_override": {
             "PetitRiverFishing": {
               "custom_action_param": {
@@ -3867,6 +3936,36 @@
             "PetitRiverFishing": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_AutoRefillFoodBag": {
+      "type": "switch",
+      "label": "空槽自动打开背包补食",
+      "description": "当快捷食物槽为空或吃尽时，自动打开背包进入「便携餐食包」，按逆序优先装备最多 3 格基础食物（保留前列高稀有度料理）并关闭背包继续进食；背包无食物时安全停机。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（仅吃当前快捷槽）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（空槽自动打开便携餐食包补食）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": true
               }
             }
           }
@@ -4620,6 +4719,9 @@
         {
           "name": "on",
           "label": "开启（推荐）",
+          "option": [
+            "PondFish_AutoRefillFoodBag"
+          ],
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
@@ -4635,6 +4737,36 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_AutoRefillFoodBag": {
+      "type": "switch",
+      "label": "空槽自动打开背包补食",
+      "description": "当快捷食物槽为空或吃尽时，自动打开背包进入「便携餐食包」，按逆序优先装备最多 3 格基础食物（保留前列高稀有度料理）并关闭背包继续进食；背包无食物时安全停机。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（仅吃当前快捷槽）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（空槽自动打开便携餐食包补食）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": true
               }
             }
           }
@@ -5366,6 +5498,9 @@
         {
           "name": "on",
           "label": "开启（推荐）",
+          "option": [
+            "BazaarFish_AutoRefillFoodBag"
+          ],
           "pipeline_override": {
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
@@ -5381,6 +5516,36 @@
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BazaarFish_AutoRefillFoodBag": {
+      "type": "switch",
+      "label": "空槽自动打开背包补食",
+      "description": "当快捷食物槽为空或吃尽时，自动打开背包进入「便携餐食包」，按逆序优先装备最多 3 格基础食物（保留前列高稀有度料理）并关闭背包继续进食；背包无食物时安全停机。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（仅吃当前快捷槽）",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（空槽自动打开便携餐食包补食）",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": true
               }
             }
           }
@@ -6822,6 +6987,9 @@
         {
           "name": "on",
           "label": "开启（推荐）",
+          "option": [
+            "AutoReel_AutoRefillFoodBag"
+          ],
           "pipeline_override": {
             "PetitAutoReel": {
               "custom_action_param": {
@@ -6837,6 +7005,36 @@
             "PetitAutoReel": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AutoReel_AutoRefillFoodBag": {
+      "type": "switch",
+      "label": "空槽自动打开背包补食",
+      "description": "当快捷食物槽为空或吃尽时，自动打开背包进入「便携餐食包」，按逆序优先装备最多 3 格基础食物（保留前列高稀有度料理）并关闭背包继续进食；背包无食物时安全停机。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（仅吃当前快捷槽）",
+          "pipeline_override": {
+            "PetitAutoReel": {
+              "custom_action_param": {
+                "auto_refill_food_bag": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（空槽自动打开便携餐食包补食）",
+          "pipeline_override": {
+            "PetitAutoReel": {
+              "custom_action_param": {
+                "auto_refill_food_bag": true
               }
             }
           }
@@ -7660,6 +7858,9 @@
         {
           "name": "on",
           "label": "开启（推荐）",
+          "option": [
+            "SixPond_AutoRefillFoodBag"
+          ],
           "pipeline_override": {
             "PetitSixPondFishing": {
               "custom_action_param": {
@@ -7675,6 +7876,36 @@
             "PetitSixPondFishing": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_AutoRefillFoodBag": {
+      "type": "switch",
+      "label": "空槽自动打开背包补食",
+      "description": "当快捷食物槽为空或吃尽时，自动打开背包进入「便携餐食包」，按逆序优先装备最多 3 格基础食物（保留前列高稀有度料理）并关闭背包继续进食；背包无食物时安全停机。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（仅吃当前快捷槽）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（空槽自动打开便携餐食包补食）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "auto_refill_food_bag": true
               }
             }
           }

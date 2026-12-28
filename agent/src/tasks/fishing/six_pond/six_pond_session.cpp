@@ -66,6 +66,7 @@ PatrolFishingConfig make_core_fishing_config(const SixPondFishingConfig& cfg, do
     p.cast_strategy = cfg.cast_strategy;
     p.target_quality = cfg.target_quality;
     p.auto_eat = cfg.auto_eat;
+    p.auto_refill_food_bag = cfg.auto_refill_food_bag;
     p.auto_claim_footprints = cfg.auto_claim_footprints;
     p.footprints_schedule = cfg.footprints_schedule;
     p.ocr_catch_name = cfg.ocr_catch_name;
@@ -1442,6 +1443,7 @@ private:
 
         AutoEatConfig ecfg{};
         ecfg.defer_when_slot_hidden = false;
+        ecfg.auto_refill_food_bag = cfg_.auto_refill_food_bag;
         bool pre_blocked = false;
         const int before_eats = out_.eat_attempts;
         const AutoEatResult er = fishing_core::run_safe_eat_with_rod_retry(
@@ -1643,7 +1645,8 @@ private:
             if (cfg_.auto_eat) {
                 bool ate = false;
                 if (!fishing_core::ensure_patrol_stamina_ok(
-                        ctx_, stick_, cap.raw.view(), cfg_.auto_eat, out_.eat_attempts, &ate)) {
+                        ctx_, stick_, cap.raw.view(), cfg_.auto_eat, out_.eat_attempts, &ate,
+                        cfg_.auto_refill_food_bag)) {
                     finish_fatal("OUT_OF_STAMINA", "体力耗尽且无法补食，已安全停止六池钓鱼");
                     return LoopExit::Fatal;
                 }
@@ -1737,6 +1740,7 @@ private:
                 bool pre_blocked = false;
                 AutoEatConfig ecfg{};
                 ecfg.defer_when_slot_hidden = false;
+                ecfg.auto_refill_food_bag = cfg_.auto_refill_food_bag;
                 const auto er = fishing_core::run_safe_eat_with_rod_retry(
                     ctx_, ecfg, /*force_attempt=*/true, out_.eat_attempts, pre_blocked);
                 if (er.outcome == EatOutcome::NoFoodConfigured || er.outcome == EatOutcome::CircuitBroken) {

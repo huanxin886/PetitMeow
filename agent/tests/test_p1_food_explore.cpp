@@ -16,6 +16,7 @@
 #include "petit/image.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
+#include "petit/six_pond.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
@@ -1506,14 +1507,43 @@ PETIT_TEST(P1AutoRefillPortableFoodBagGridAndEndToEndRecovery) {
 
         int eat_attempts = 0;
         bool pre_blocked = false;
+        // 先验证开关关闭（默认 false）时绝不打开背包，直接返回 NoFoodConfigured。
+        {
+            petit::AutoEatConfig ecfg_off{};
+            ecfg_off.defer_when_slot_hidden = false;
+            ecfg_off.auto_refill_food_bag = false;
+            const auto res_off = petit::fishing_core::run_safe_eat_with_rod_retry(
+                ctx, ecfg_off, /*force_attempt=*/true, eat_attempts, pre_blocked);
+            EXPECT_FALSE(pre_blocked);
+            EXPECT_EQ(res_off.outcome, petit::EatOutcome::NoFoodConfigured);
+            EXPECT_EQ(equipped_cells, 0);
+            EXPECT_TRUE(ui == UiState::WorldEmpty);
+        }
+
+        // 开启 auto_refill_food_bag=true 后自动打开背包补 3 格食物并完成进食恢复。
         petit::AutoEatConfig ecfg{};
         ecfg.defer_when_slot_hidden = false;
+        ecfg.auto_refill_food_bag = true;
         const auto res = petit::fishing_core::run_safe_eat_with_rod_retry(
             ctx, ecfg, /*force_attempt=*/true, eat_attempts, pre_blocked);
         EXPECT_FALSE(pre_blocked);
         EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
         EXPECT_EQ(equipped_cells, 3);
         EXPECT_EQ(food.bag_backoff().openings(), 0);
+    }
+
+    // 10.2b 配置开关 JSON 解析覆盖：所有钓鱼/补食配置默认 false，显式传 true 正确开启。
+    {
+        EXPECT_FALSE(petit::AutoEatConfig::from_json("{}").auto_refill_food_bag);
+        EXPECT_TRUE(petit::AutoEatConfig::from_json(R"({"auto_refill_food_bag":true})").auto_refill_food_bag);
+        EXPECT_FALSE(petit::FixedFishingConfig::from_json("{}").auto_refill_food_bag);
+        EXPECT_TRUE(petit::FixedFishingConfig::from_json(R"({"auto_refill_food_bag":true})").auto_refill_food_bag);
+        EXPECT_FALSE(petit::PatrolFishingConfig::from_json("{}").auto_refill_food_bag);
+        EXPECT_TRUE(petit::PatrolFishingConfig::from_json(R"({"auto_refill_food_bag":true})").auto_refill_food_bag);
+        EXPECT_FALSE(petit::AutoReelConfig::from_json("{}").auto_refill_food_bag);
+        EXPECT_TRUE(petit::AutoReelConfig::from_json(R"({"auto_refill_food_bag":true})").auto_refill_food_bag);
+        EXPECT_FALSE(petit::SixPondFishingConfig::from_json("{}").auto_refill_food_bag);
+        EXPECT_TRUE(petit::SixPondFishingConfig::from_json(R"({"auto_refill_food_bag":true})").auto_refill_food_bag);
     }
 
     // 10.3 便携餐食包里完全无食物：零食物格点击、干净关闭回主世界并返回 false。

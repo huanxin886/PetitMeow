@@ -384,6 +384,7 @@ AutoEatConfig AutoEatConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("max_eat_attempts"); v && v->is_number()) cfg.max_eat_attempts = std::clamp(v->as_int(kMaxEatAttempts), 1, 5);
     if (const auto* v = obj.find("food_bag_circuit_limit"); v && v->is_number()) cfg.food_bag_circuit_limit = std::clamp(v->as_int(FoodBagBackoff::kDefaultLimit), 1, 10);
     if (const auto* v = obj.find("slot_reappear_timeout_s"); v && v->is_number()) cfg.slot_reappear_timeout_s = std::clamp(v->as_double(1.2), 0.0, 5.0);
+    if (const auto* v = obj.find("auto_refill_food_bag"); v && v->is_bool()) cfg.auto_refill_food_bag = v->as_bool();
     return cfg;
 }
 
@@ -427,6 +428,7 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("bite_timeout_s"); v && v->is_number()) cfg.bite_timeout_s = std::clamp(v->as_double(), 8.0, 40.0);
     if (const auto* v = obj.find("reel_timeout_s"); v && v->is_number()) cfg.reel_timeout_s = std::clamp(v->as_double(), 15.0, 120.0);
     gb("auto_eat", cfg.auto_eat);
+    gb("auto_refill_food_bag", cfg.auto_refill_food_bag);
     gb("auto_claim_footprints", cfg.auto_claim_footprints);
     parse_footprints_schedule_json(obj, cfg.footprints_schedule);
     gb("custom_stop", cfg.custom_stop);

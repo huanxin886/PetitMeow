@@ -271,6 +271,8 @@ struct AutoEatConfig {
     // 仅伐木/采集等挥工具短暂隐藏快捷食物槽的场景允许超时后 0 点击暂缓；
     // 钓鱼等已明确检出低体力且快捷栏常驻的场景应设为 false，超时后仍按需点击食槽。
     bool defer_when_slot_hidden = true;
+    // 快捷食物槽为空（NoFoodConfigured）时是否自动打开背包进入便携餐食包补充食物（默认关闭，由任务开关显式启用）。
+    bool auto_refill_food_bag = false;
 
     static AutoEatConfig from_json(std::string_view json_text);
 };
@@ -341,6 +343,7 @@ struct FixedFishingConfig {
     double bite_timeout_s = 20.0; // [8.0, 40.0] 抛钩等咬超时（黄钩咬钩图标出现前）
     double reel_timeout_s = 60.0; // [15.0, 120.0] 咬钩后拉鱼收线超时
     bool auto_eat = true;
+    bool auto_refill_food_bag = false;
     bool auto_claim_footprints = true;
     FootprintsScheduleConfig footprints_schedule{};
     bool custom_stop = false;

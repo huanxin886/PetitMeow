@@ -353,6 +353,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         AutoEatConfig ecfg{};
         ecfg.defer_when_slot_hidden = false;
         ecfg.poll_interval_s = 0.15;
+        ecfg.auto_refill_food_bag = cfg.fishing.auto_refill_food_bag;
         bool pre_blocked = false;
         const AutoEatResult meal = fishing_core::run_safe_eat_with_rod_retry(
             ctx, ecfg, true, out.eat_attempts, pre_blocked, 2.6, 0.12,

@@ -240,6 +240,17 @@
     "$use": "auto_eat",
     "$vars": {
       "node": "PetitSixPondFishing"
+    },
+    "case_options": {
+      "on": [
+        "SixPond_AutoRefillFoodBag"
+      ]
+    }
+  },
+  "SixPond_AutoRefillFoodBag": {
+    "$use": "auto_refill_food_bag",
+    "$vars": {
+      "node": "PetitSixPondFishing"
     }
   },
   "SixPond_TravelFood": {

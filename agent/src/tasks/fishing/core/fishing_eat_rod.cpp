@@ -948,8 +948,8 @@ AutoEatResult run_safe_eat_with_rod_retry(TaskContext& ctx,
             io_eat_attempts += er.attempts;
         }
     }
-    if (!out_pre_blocked && er.outcome == EatOutcome::NoFoodConfigured && !ctx.should_stop() &&
-        try_refill_portable_food_bag(ctx, nullptr, 3)) {
+    if (ecfg.auto_refill_food_bag && !out_pre_blocked && er.outcome == EatOutcome::NoFoodConfigured &&
+        !ctx.should_stop() && try_refill_portable_food_bag(ctx, nullptr, 3)) {
         out_pre_blocked = false;
         er = run_safe_eat_guarded(
             ctx, ecfg, /*force_attempt=*/true, pre_eat_timeout_s, pre_eat_settle_s, &out_pre_blocked);
@@ -993,12 +993,12 @@ std::optional<FishingStopReason> run_fixed_fallback_eat(TaskContext& ctx,
     AutoEatConfig ecfg{};
     ecfg.max_eat_attempts = cfg.max_eat_attempts;
     ecfg.defer_when_slot_hidden = false;
+    ecfg.auto_refill_food_bag = cfg.auto_refill_food_bag;
     bool pre_blocked = false;
     AutoEatResult er = run_safe_eat_with_rod_retry(ctx, ecfg, effective_force, total_eat_attempts, pre_blocked);
     if (!pre_blocked && er.outcome == EatOutcome::NotNeeded && !effective_force && !ctx.should_stop()) {
         effective_force = true;
-        er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
-        total_eat_attempts += er.attempts;
+        er = run_safe_eat_with_rod_retry(ctx, ecfg, /*force_attempt=*/true, total_eat_attempts, pre_blocked);
     }
     if (pre_blocked) {
         ++consecutive_eat_failures;

@@ -653,7 +653,18 @@
     "$vars": {
       "node": "PetitAutoReel"
     },
-    "description": "提竿前后检测零饥饿并自动吃快捷食物。"
+    "description": "提竿前后检测零饥饿并自动吃快捷食物。",
+    "case_options": {
+      "on": [
+        "AutoReel_AutoRefillFoodBag"
+      ]
+    }
+  },
+  "AutoReel_AutoRefillFoodBag": {
+    "$use": "auto_refill_food_bag",
+    "$vars": {
+      "node": "PetitAutoReel"
+    }
   },
   "AutoReel_OcrCatchName": {
     "$use": "fishing_ocr_catch_name",

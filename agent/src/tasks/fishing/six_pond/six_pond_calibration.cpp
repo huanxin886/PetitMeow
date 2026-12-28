@@ -370,6 +370,7 @@ SixPondFishingConfig SixPondFishingConfig::from_json(std::string_view json_text)
         read_double("custom_max_duration_minutes", cfg.custom_max_duration_minutes, 0.0, 1440.0);
     cfg.route_only = read_bool("route_only", cfg.route_only);
     cfg.auto_eat = read_bool("auto_eat", cfg.auto_eat);
+    cfg.auto_refill_food_bag = read_bool("auto_refill_food_bag", cfg.auto_refill_food_bag);
     cfg.travel_food = read_bool("travel_food", cfg.travel_food);
     if (const JsonValue* cs = o.find("cast_strategy"); cs != nullptr && cs->is_string()) {
         cfg.cast_strategy = parse_six_pond_cast_strategy(cs->as_string(), cfg.raw_cast_strategy);

@@ -176,7 +176,8 @@ std::vector<std::string> ocr_center_toast_cached(TaskContext& ctx, const ImageVi
 bool check_bag_full(TaskContext& ctx, const ImageView& fv,
                     double* io_last_ocr_t = nullptr, double min_interval_s = 0.0);
 bool ensure_patrol_stamina_ok(TaskContext& ctx, VirtualJoystick& stick, const ImageView& fv,
-                              bool auto_eat, int& eat_attempts, bool* out_ate = nullptr);
+                              bool auto_eat, int& eat_attempts, bool* out_ate = nullptr,
+                              bool auto_refill_food_bag = false);
 
 // 钓获后按日程尝试自动领取足迹奖励；返回 false 仅表示触发领奖但未能确认返回主世界 HUD（应安全停机）。
 bool claim_footprints_after_catch(TaskContext& ctx, detail::HudFootprintsClaimState& fp_state,

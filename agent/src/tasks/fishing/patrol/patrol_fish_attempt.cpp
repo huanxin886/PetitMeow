@@ -65,7 +65,8 @@ PatrolGuardAction run_patrol_tick_guards(TaskContext& ctx,
         return false;
     };
     if (check_rod_before_stamina && check_rod()) return PatrolGuardAction::RodEquipped;
-    if (!fishing_core::ensure_patrol_stamina_ok(ctx, stick, fv, cfg.auto_eat, res.eat_attempts)) {
+    if (!fishing_core::ensure_patrol_stamina_ok(ctx, stick, fv, cfg.auto_eat, res.eat_attempts, nullptr,
+                                                cfg.auto_refill_food_bag)) {
         res.message = std::string("体力不足且无法自动补食，停止") + mode_label_cn;
         session_interrupted = true;
         detail::emit_warn(ctx, res.message);
@@ -473,6 +474,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         AutoEatConfig ecfg{};
         ecfg.defer_when_slot_hidden = false;
         ecfg.poll_interval_s = 0.15;
+        ecfg.auto_refill_food_bag = cfg.auto_refill_food_bag;
         bool pre_blocked = false;
         const AutoEatResult er = fishing_core::run_safe_eat_with_rod_retry(
             ctx, ecfg, /*force_attempt=*/true, res.eat_attempts, pre_blocked);

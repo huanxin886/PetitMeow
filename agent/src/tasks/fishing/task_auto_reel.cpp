@@ -22,6 +22,9 @@ AutoReelConfig AutoReelConfig::from_json(std::string_view json_text) {
         cfg.max_catches = std::clamp(v->as_int(0), 0, 200);
     }
     if (const auto* v = obj.find("auto_eat"); v && v->is_bool()) cfg.auto_eat = v->as_bool();
+    if (const auto* v = obj.find("auto_refill_food_bag"); v && v->is_bool()) {
+        cfg.auto_refill_food_bag = v->as_bool();
+    }
     if (const auto* v = obj.find("ocr_catch_name"); v && v->is_bool()) cfg.ocr_catch_name = v->as_bool();
     if (const auto* v = obj.find("auto_radiant_screenshot"); v && v->is_bool()) {
         cfg.radiant_screenshot.enabled = v->as_bool();
@@ -276,10 +279,17 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             if (fst.hunger_zero || fst.low_stamina_toast) {
                 AutoEatConfig ecfg{};
                 ecfg.defer_when_slot_hidden = false;
+                ecfg.auto_refill_food_bag = cfg.auto_refill_food_bag;
                 const bool force_eat = fst.low_stamina_toast && !fst.hunger_zero;
                 bool pre_blocked = false;
-                const auto er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
+                AutoEatResult er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
                 res.eat_attempts += er.attempts;
+                if (ecfg.auto_refill_food_bag && !pre_blocked && er.outcome == EatOutcome::NoFoodConfigured &&
+                    !ctx.should_stop() && fishing_core::try_refill_portable_food_bag(ctx, nullptr, 3)) {
+                    pre_blocked = false;
+                    er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
+                    res.eat_attempts += er.attempts;
+                }
                 if (!pre_blocked) {
                     calm_button_baseline = {};
                     calm_baseline_t = -1e9;
