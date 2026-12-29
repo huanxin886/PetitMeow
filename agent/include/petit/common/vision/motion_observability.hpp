@@ -53,6 +53,7 @@ struct MotionEvidence {
     bool main_observable = false;
     bool periodic_ambiguous = false;
     bool used_far_band_veto = false;
+    bool used_sparse_landmark = false;
 
     int support_pixels = 0;
     int active_buckets = 0;

@@ -32,9 +32,12 @@ struct MotionWorkspace {
     std::array<std::uint8_t, kWorkPixels> cursor_raw{};
     std::array<std::uint8_t, kWorkPixels> cursor_dil{};
     std::array<float, kWorkPixels> global_ratios{};
+    std::array<float, kWorkPixels> far_global_ratios{};
     // 桶内中位数直方图分箱（[0, 2.55] 按 0.01 步进分 256 桶，零排序零分配且误差 <= 0.005）。
     std::array<std::array<std::uint16_t, 256>, kNumBuckets> bucket_hist{};
     std::array<int, kNumBuckets> bucket_cnt{};
+    std::array<std::array<std::uint16_t, 256>, kNumBuckets> far_bucket_hist{};
+    std::array<int, kNumBuckets> far_bucket_cnt{};
 };
 
 MotionWorkspace& workspace() noexcept {
@@ -183,18 +186,27 @@ void build_masks(const ImageView& anchor,
 
     if (cfg.preset == MotionMaskPreset::BlueprintBuild) {
         build_blueprint_cursor_mask(anchor, cur, ws.cursor_raw, ws.cursor_dil);
-        for (int y = 26; y < 106; ++y) {
+        // 蓝图有效画布：精确扣除左上页签 (x<118,y<34)、左下隐藏摇杆 (x<68,y>=52)、右操作钮 (x>=276) 与底抽屉 (y>=112)，
+        // 同时保留左上角、右侧边带与顶部中右远景，不再白白丢弃周边非脚下参照物。
+        for (int y = 22; y < 112; ++y) {
             const int base = y * kWorkW;
-            for (int x = 68; x < 268; ++x) {
+            for (int x = 16; x < 276; ++x) {
+                if (x < 118 && y < 34) continue;
+                if (x < 68 && y >= 52) continue;
                 if (ws.cursor_dil[static_cast<std::size_t>(base + x)] == 0u) {
                     ws.mask_main[static_cast<std::size_t>(base + x)] = 1u;
                 }
             }
         }
         if (cfg.enable_far_band) {
-            for (int y = 18; y < 44; ++y) {
+            // 蓝图四向周边参照环：顶部中右远景 + 左上安全区 + 右侧外围带
+            for (int y = 14; y < 110; ++y) {
                 const int base = y * kWorkW;
-                for (int x = 60; x < 260; ++x) {
+                for (int x = 16; x < 276; ++x) {
+                    if (x < 118 && y < 34) continue;
+                    if (x < 68 && y >= 52) continue;
+                    const bool in_ring = (y < 44) || (x < 68) || (x >= 244);
+                    if (!in_ring) continue;
                     if (ws.cursor_dil[static_cast<std::size_t>(base + x)] == 0u) {
                         ws.mask_far[static_cast<std::size_t>(base + x)] = 1u;
                     }
@@ -202,20 +214,23 @@ void build_masks(const ImageView& anchor,
             }
         }
     } else if (cfg.preset == MotionMaskPreset::ThirdPersonWorld) {
-        for (int y = 26; y < 152; ++y) {
+        // 全视场精确 HUD 掩膜（严格对齐 coord_mapper.cpp & water_vision.cpp 真实手游按钮坐标 @320x180）：
+        // - 顶部图标栏 (y<24)、左上任务卡 (x<86,y<62)、左下摇杆 (x<=99,y>=100)、底栏 UID 细条 (y>=172)；
+        // - 右侧全簇常驻按钮：快捷食物/工具轮 (x>=266,y>=50)、跳跃/抛竿主钮 (x>=228,y>=83)、疾跑圆钮 (x>=220,y>=123)；
+        // - 中心角色安全框 (x∈[124,196), y∈[56,138))。
+        // 完整开放顶/左/右上/底中四向非脚下世界视野，且彻底零静态 UI 按钮漏网！
+        for (int y = 24; y < 172; ++y) {
             const int base = y * kWorkW;
-            const bool in_char_y = (y >= 64 && y < 132);
-            const bool in_bottom_hud_y = (y >= 100);
-            for (int x = 38; x < 282; ++x) {
-                if (in_char_y && x >= 132 && x < 188) continue;
-                if (in_bottom_hud_y && (x < 95 || x >= 225)) continue;
+            const bool in_char_y = (y >= 56 && y < 138);
+            for (int x = 6; x < 314; ++x) {
+                if (y < 62 && x < 86) continue;
+                if (y >= 100 && x <= 99) continue;
+                if (y >= 50 && x >= 266) continue;
+                if (y >= 83 && x >= 228) continue;
+                if (y >= 123 && x >= 220) continue;
+                if (in_char_y && x >= 124 && x < 196) continue;
                 ws.mask_main[static_cast<std::size_t>(base + x)] = 1u;
-            }
-        }
-        if (cfg.enable_far_band) {
-            for (int y = 18; y < 44; ++y) {
-                const int base = y * kWorkW;
-                for (int x = 60; x < 260; ++x) {
+                if (cfg.enable_far_band && (y < 50 || x < 64 || x >= 228 || y >= 144)) {
                     ws.mask_far[static_cast<std::size_t>(base + x)] = 1u;
                 }
             }
@@ -270,6 +285,10 @@ struct ChannelStats {
     int buckets_b = 0;
     int active_buckets = 0;
     int moving_buckets = 0;
+    int supp_x0 = kWorkW;
+    int supp_y0 = kWorkH;
+    int supp_x1 = -1;
+    int supp_y1 = -1;
     double span_px = 0.0;
     double lambda_min = 0.0;
     double r_edge = 0.0;
@@ -289,117 +308,61 @@ double hist_median_001(const std::array<std::uint16_t, 256>& hist, int total) no
     return 2.55;
 }
 
-ChannelStats extract_channel_stats(const std::array<float, kWorkPixels>& ga,
-                                   const std::array<float, kWorkPixels>& gb,
-                                   const std::array<std::uint8_t, kWorkPixels>& mask,
-                                   const MotionObservabilityConfig& cfg,
-                                   MotionWorkspace& ws) noexcept {
+struct ChannelAccum {
     ChannelStats st{};
-    for (int b = 0; b < kNumBuckets; ++b) {
-        ws.bucket_hist[static_cast<std::size_t>(b)].fill(0u);
-        ws.bucket_cnt[static_cast<std::size_t>(b)] = 0;
-    }
     std::array<std::uint8_t, kNumBuckets> bucket_has_a{};
     std::array<std::uint8_t, kNumBuckets> bucket_has_b{};
-
-    double sum_jxx = 0.0, sum_jyy = 0.0, sum_jxy = 0.0;
-    int min_x = kWorkW, max_x = -1, min_y = kWorkH, max_y = -1;
+    double sum_jxx = 0.0;
+    double sum_jyy = 0.0;
+    double sum_jxy = 0.0;
+    int min_x = kWorkW;
+    int max_x = -1;
+    int min_y = kWorkH;
+    int max_y = -1;
     int n_ab = 0;
-    const float g_min = std::max(1.0f, cfg.grad_min);
+};
 
-    for (int y = 1; y < kWorkH - 1; ++y) {
-        const int row_m = (y - 1) * kWorkW;
-        const int row_0 = y * kWorkW;
-        const int row_p = (y + 1) * kWorkW;
-        const int by = std::clamp((y - 1) * kBucketRows / (kWorkH - 2), 0, kBucketRows - 1);
-        for (int x = 1; x < kWorkW - 1; ++x) {
-            const std::size_t idx = static_cast<std::size_t>(row_0 + x);
-            if (mask[idx] == 0u) continue;
-
-            const float gxa = 0.5f * (ga[static_cast<std::size_t>(row_0 + x + 1)] -
-                                      ga[static_cast<std::size_t>(row_0 + x - 1)]);
-            const float gya = 0.5f * (ga[static_cast<std::size_t>(row_p + x)] -
-                                      ga[static_cast<std::size_t>(row_m + x)]);
-            const float gm_a = std::hypot(gxa, gya);
-
-            const float gxb = 0.5f * (gb[static_cast<std::size_t>(row_0 + x + 1)] -
-                                      gb[static_cast<std::size_t>(row_0 + x - 1)]);
-            const float gyb = 0.5f * (gb[static_cast<std::size_t>(row_p + x)] -
-                                      gb[static_cast<std::size_t>(row_m + x)]);
-            const float gm_b = std::hypot(gxb, gyb);
-            const float gm_ab = std::max(gm_a, gm_b);
-
-            const int bx = std::clamp((x - 1) * kBucketCols / (kWorkW - 2), 0, kBucketCols - 1);
-            const int bid = by * kBucketCols + bx;
-
-            if (gm_b >= g_min) {
-                ++st.n_supp_b;
-                bucket_has_b[static_cast<std::size_t>(bid)] = 1u;
-            }
-
-            if (gm_a >= g_min) {
-                ++st.n_supp_a;
-                sum_jxx += static_cast<double>(gxa) * static_cast<double>(gxa);
-                sum_jyy += static_cast<double>(gya) * static_cast<double>(gya);
-                sum_jxy += static_cast<double>(gxa) * static_cast<double>(gya);
-                if (x < min_x) min_x = x;
-                if (x > max_x) max_x = x;
-                if (y < min_y) min_y = y;
-                if (y > max_y) max_y = y;
-                bucket_has_a[static_cast<std::size_t>(bid)] = 1u;
-            }
-
-            if (gm_ab >= g_min) {
-                const float dt = std::abs(gb[idx] - ga[idx]);
-                const float ratio = dt / std::max(gm_ab, g_min);
-                if (gm_a < g_min && gm_b >= g_min && ratio >= 0.35f) {
-                    ++st.n_new_edge_changed;
-                }
-                ws.global_ratios[static_cast<std::size_t>(n_ab++)] = ratio;
-                const int bin = std::clamp(static_cast<int>(std::lround(ratio * 100.0f)), 0, 255);
-                auto& cnt = ws.bucket_cnt[static_cast<std::size_t>(bid)];
-                if (cnt < 65000) {
-                    ++ws.bucket_hist[static_cast<std::size_t>(bid)][static_cast<std::size_t>(bin)];
-                    ++cnt;
-                }
-            }
-        }
+void finalize_channel_stats(ChannelAccum& ac,
+                            std::array<float, kWorkPixels>& global_ratios,
+                            const std::array<std::array<std::uint16_t, 256>, kNumBuckets>& bucket_hist,
+                            const std::array<int, kNumBuckets>& bucket_cnt,
+                            const MotionObservabilityConfig& cfg) noexcept {
+    ChannelStats& st = ac.st;
+    if (st.n_supp_a < 24 && ac.n_ab < 24) {
+        return;
     }
-
-    if (st.n_supp_a < 24 && n_ab < 24) {
-        return st;
-    }
-
     if (st.n_supp_a >= 16) {
         const double inv_n = 1.0 / static_cast<double>(st.n_supp_a);
-        const double jxx = sum_jxx * inv_n;
-        const double jyy = sum_jyy * inv_n;
-        const double jxy = sum_jxy * inv_n;
+        const double jxx = ac.sum_jxx * inv_n;
+        const double jyy = ac.sum_jyy * inv_n;
+        const double jxy = ac.sum_jxy * inv_n;
         const double tr = jxx + jyy;
         const double disc = std::sqrt(std::max(0.0, (jxx - jyy) * (jxx - jyy) + 4.0 * jxy * jxy));
         st.lambda_min = 0.5 * (tr - disc);
-        st.span_px = std::hypot(static_cast<double>(max_x - min_x), static_cast<double>(max_y - min_y));
+        st.supp_x0 = ac.min_x;
+        st.supp_y0 = ac.min_y;
+        st.supp_x1 = ac.max_x;
+        st.supp_y1 = ac.max_y;
+        st.span_px = std::hypot(static_cast<double>(ac.max_x - ac.min_x), static_cast<double>(ac.max_y - ac.min_y));
         for (int b = 0; b < kNumBuckets; ++b) {
-            if (bucket_has_a[static_cast<std::size_t>(b)] != 0u) ++st.buckets_a;
+            if (ac.bucket_has_a[static_cast<std::size_t>(b)] != 0u) ++st.buckets_a;
         }
     }
     for (int b = 0; b < kNumBuckets; ++b) {
-        if (bucket_has_b[static_cast<std::size_t>(b)] != 0u) ++st.buckets_b;
+        if (ac.bucket_has_b[static_cast<std::size_t>(b)] != 0u) ++st.buckets_b;
     }
-
-    if (n_ab > 0) {
-        const int mid = n_ab / 2;
-        std::nth_element(ws.global_ratios.begin(), ws.global_ratios.begin() + mid,
-                         ws.global_ratios.begin() + n_ab);
-        st.r_edge_global = static_cast<double>(ws.global_ratios[static_cast<std::size_t>(mid)]);
+    if (ac.n_ab > 0) {
+        const int mid = ac.n_ab / 2;
+        std::nth_element(global_ratios.begin(), global_ratios.begin() + mid,
+                         global_ratios.begin() + ac.n_ab);
+        st.r_edge_global = static_cast<double>(global_ratios[static_cast<std::size_t>(mid)]);
     }
-
     std::array<double, kNumBuckets> bucket_meds{};
     int nb = 0;
     for (int b = 0; b < kNumBuckets; ++b) {
-        const int cnt = ws.bucket_cnt[static_cast<std::size_t>(b)];
+        const int cnt = bucket_cnt[static_cast<std::size_t>(b)];
         if (cnt >= kBucketMinSamples) {
-            const double med = hist_median_001(ws.bucket_hist[static_cast<std::size_t>(b)], cnt);
+            const double med = hist_median_001(bucket_hist[static_cast<std::size_t>(b)], cnt);
             bucket_meds[static_cast<std::size_t>(nb++)] = med;
             if (med >= cfg.moving_bucket_thresh) {
                 ++st.moving_buckets;
@@ -416,12 +379,122 @@ ChannelStats extract_channel_stats(const std::array<float, kWorkPixels>& ga,
     } else {
         st.r_edge = st.r_edge_global;
     }
-
     st.observable = (st.n_supp_a >= cfg.min_support_pixels) &&
                     (st.buckets_a >= cfg.min_support_buckets) &&
                     (st.span_px >= cfg.min_span_px_320) &&
                     (st.lambda_min >= cfg.min_lambda_min);
-    return st;
+}
+
+// 单趟融合提取主视场与四向周边参照环统计（零重复梯度计算，sqrt 替代 hypot 大幅降耗）。
+void extract_dual_channel_stats(const std::array<float, kWorkPixels>& ga,
+                                const std::array<float, kWorkPixels>& gb,
+                                const std::array<std::uint8_t, kWorkPixels>& mask_main,
+                                const std::array<std::uint8_t, kWorkPixels>& mask_far,
+                                bool compute_far,
+                                const MotionObservabilityConfig& cfg,
+                                MotionWorkspace& ws,
+                                ChannelStats& out_main,
+                                ChannelStats& out_far) noexcept {
+    ChannelAccum ac_main{};
+    ChannelAccum ac_far{};
+    for (int b = 0; b < kNumBuckets; ++b) {
+        ws.bucket_hist[static_cast<std::size_t>(b)].fill(0u);
+        ws.bucket_cnt[static_cast<std::size_t>(b)] = 0;
+        if (compute_far) {
+            ws.far_bucket_hist[static_cast<std::size_t>(b)].fill(0u);
+            ws.far_bucket_cnt[static_cast<std::size_t>(b)] = 0;
+        }
+    }
+
+    const float g_min = std::max(1.0f, cfg.grad_min);
+    const float g_min_sq = g_min * g_min;
+
+    auto push_sample = [&](ChannelAccum& ac,
+                           std::array<float, kWorkPixels>& ratios,
+                           std::array<std::array<std::uint16_t, 256>, kNumBuckets>& bhist,
+                           std::array<int, kNumBuckets>& bcnt,
+                           int x, int y, int bid,
+                           float gxa, float gya, float gm_a, float gm_b, float gm_ab,
+                           float dt) noexcept {
+        if (gm_b >= g_min) {
+            ++ac.st.n_supp_b;
+            ac.bucket_has_b[static_cast<std::size_t>(bid)] = 1u;
+        }
+        if (gm_a >= g_min) {
+            ++ac.st.n_supp_a;
+            ac.sum_jxx += static_cast<double>(gxa) * static_cast<double>(gxa);
+            ac.sum_jyy += static_cast<double>(gya) * static_cast<double>(gya);
+            ac.sum_jxy += static_cast<double>(gxa) * static_cast<double>(gya);
+            if (x < ac.min_x) ac.min_x = x;
+            if (x > ac.max_x) ac.max_x = x;
+            if (y < ac.min_y) ac.min_y = y;
+            if (y > ac.max_y) ac.max_y = y;
+            ac.bucket_has_a[static_cast<std::size_t>(bid)] = 1u;
+        }
+        if (gm_ab >= g_min) {
+            const float ratio = dt / gm_ab;
+            if (gm_a < g_min && gm_b >= g_min && ratio >= 0.35f) {
+                ++ac.st.n_new_edge_changed;
+            }
+            ratios[static_cast<std::size_t>(ac.n_ab++)] = ratio;
+            const int bin = std::clamp(static_cast<int>(ratio * 100.0f + 0.5f), 0, 255);
+            auto& cnt = bcnt[static_cast<std::size_t>(bid)];
+            if (cnt < 65000) {
+                ++bhist[static_cast<std::size_t>(bid)][static_cast<std::size_t>(bin)];
+                ++cnt;
+            }
+        }
+    };
+
+    for (int y = 1; y < kWorkH - 1; ++y) {
+        const int row_m = (y - 1) * kWorkW;
+        const int row_0 = y * kWorkW;
+        const int row_p = (y + 1) * kWorkW;
+        const int by = std::clamp((y - 1) * kBucketRows / (kWorkH - 2), 0, kBucketRows - 1);
+        for (int x = 1; x < kWorkW - 1; ++x) {
+            const std::size_t idx = static_cast<std::size_t>(row_0 + x);
+            const bool in_main = (mask_main[idx] != 0u);
+            const bool in_far = compute_far && (mask_far[idx] != 0u);
+            if (!in_main && !in_far) continue;
+
+            const float gxa = 0.5f * (ga[static_cast<std::size_t>(row_0 + x + 1)] -
+                                      ga[static_cast<std::size_t>(row_0 + x - 1)]);
+            const float gya = 0.5f * (ga[static_cast<std::size_t>(row_p + x)] -
+                                      ga[static_cast<std::size_t>(row_m + x)]);
+            const float gxb = 0.5f * (gb[static_cast<std::size_t>(row_0 + x + 1)] -
+                                      gb[static_cast<std::size_t>(row_0 + x - 1)]);
+            const float gyb = 0.5f * (gb[static_cast<std::size_t>(row_p + x)] -
+                                      gb[static_cast<std::size_t>(row_m + x)]);
+            const float sq_a = gxa * gxa + gya * gya;
+            const float sq_b = gxb * gxb + gyb * gyb;
+            if (sq_a < g_min_sq && sq_b < g_min_sq) continue;
+
+            const float gm_a = (sq_a >= g_min_sq) ? std::sqrt(sq_a) : 0.0f;
+            const float gm_b = (sq_b >= g_min_sq) ? std::sqrt(sq_b) : 0.0f;
+            const float gm_ab = std::max(gm_a, gm_b);
+            const float dt = std::abs(gb[idx] - ga[idx]);
+            const int bx = std::clamp((x - 1) * kBucketCols / (kWorkW - 2), 0, kBucketCols - 1);
+            const int bid = by * kBucketCols + bx;
+
+            if (in_main) {
+                push_sample(ac_main, ws.global_ratios, ws.bucket_hist, ws.bucket_cnt,
+                            x, y, bid, gxa, gya, gm_a, gm_b, gm_ab, dt);
+            }
+            if (in_far) {
+                push_sample(ac_far, ws.far_global_ratios, ws.far_bucket_hist, ws.far_bucket_cnt,
+                            x, y, bid, gxa, gya, gm_a, gm_b, gm_ab, dt);
+            }
+        }
+    }
+
+    finalize_channel_stats(ac_main, ws.global_ratios, ws.bucket_hist, ws.bucket_cnt, cfg);
+    out_main = ac_main.st;
+    if (compute_far) {
+        finalize_channel_stats(ac_far, ws.far_global_ratios, ws.far_bucket_hist, ws.far_bucket_cnt, cfg);
+        out_far = ac_far.st;
+    } else {
+        out_far = {};
+    }
 }
 
 // 可分离 5x5 盒滤波高通残差 H = I - BoxBlur5x5(I)，剥离镜头暗角与全局光照渐变。
@@ -639,7 +712,7 @@ ZnccPeakResult search_highpass_zncc(const std::array<float, kWorkPixels>& ha,
                                     const std::array<float, kWorkPixels>& hb,
                                     const std::array<std::uint8_t, kWorkPixels>& mask,
                                     int max_shift) noexcept {
-    return search_highpass_zncc_roi(ha, hb, mask, 48, 32, 272, 148, max_shift, max_shift, 140);
+    return search_highpass_zncc_roi(ha, hb, mask, 12, 20, 308, 170, max_shift, max_shift, 140);
 }
 
 } // namespace
@@ -673,9 +746,9 @@ MotionEvidence evaluate_motion_evidence(const ImageView& anchor_frame,
         float min_core_val = 255.0f;
         float max_core_val = 0.0f;
         int core_samples = 0;
-        for (int y = 18; y < 156; y += 2) {
+        for (int y = 14; y < 172; y += 2) {
             const int base = y * kWorkW;
-            for (int x = 36; x < 284; x += 2) {
+            for (int x = 10; x < 310; x += 2) {
                 const std::size_t idx = static_cast<std::size_t>(base + x);
                 if (ws.mask_main[idx] == 0u) continue;
                 const float va = ws.ga[idx];
@@ -696,8 +769,11 @@ MotionEvidence evaluate_motion_evidence(const ImageView& anchor_frame,
     }
     out.frame_changed = true;
 
-    // Layer 1：主地面通道 + 外围远景非周期参照带（无 HSV 蓝水误挖）。
-    const ChannelStats main_st = extract_channel_stats(ws.ga, ws.gb, ws.mask_main, cfg, ws);
+    // Layer 1：单趟融合提取全视场主通道 + 四向周边参照环统计（零重复梯度计算，无 HSV 蓝水误挖）。
+    ChannelStats main_st{};
+    ChannelStats far_st{};
+    extract_dual_channel_stats(
+        ws.ga, ws.gb, ws.mask_main, ws.mask_far, cfg.enable_far_band, cfg, ws, main_st, far_st);
     out.main_observable = main_st.observable;
     out.support_pixels = main_st.n_supp_a;
     out.active_buckets = main_st.active_buckets;
@@ -706,10 +782,7 @@ MotionEvidence evaluate_motion_evidence(const ImageView& anchor_frame,
     out.span_px_320 = main_st.span_px;
     out.r_edge = main_st.r_edge;
     out.r_edge_global = main_st.r_edge_global;
-
-    ChannelStats far_st{};
     if (cfg.enable_far_band) {
-        far_st = extract_channel_stats(ws.ga, ws.gb, ws.mask_far, cfg, ws);
         out.far_r_edge = far_st.r_edge;
         out.far_support_pixels = far_st.n_supp_a;
     }
@@ -740,8 +813,47 @@ MotionEvidence evaluate_motion_evidence(const ImageView& anchor_frame,
         return out;
     }
 
-    // 主通道未满足双轴结构张量与空间覆盖门槛：绝不强判静止。
+    // 主通道未满足全屏分布式门槛时：在不动视角前提下，尝试追踪屏幕任意非 HUD 角落里的稀疏 2D 刚体地标
+    // （如纯白雪地仅在画面左/右/上/下边缘露出的 1 棵树、屋檐、石头、灯柱或路缘拐角）。
     if (!main_st.observable) {
+        const int bbox_w = main_st.supp_x1 - main_st.supp_x0;
+        const int bbox_h = main_st.supp_y1 - main_st.supp_y0;
+        if (main_st.n_supp_a >= 28 && main_st.lambda_min >= cfg.min_lambda_min &&
+            bbox_w >= 6 && bbox_h >= 6) {
+            compute_highpass_5x5(ws.ga, ws.blur_tmp, ws.ha);
+            compute_highpass_5x5(ws.gb, ws.blur_tmp, ws.hb);
+            const int pad = std::clamp(cfg.zncc_max_shift_320, 12, 24);
+            const int lx0 = std::clamp(main_st.supp_x0 - pad, 4, kWorkW - 24);
+            const int ly0 = std::clamp(main_st.supp_y0 - pad, 4, kWorkH - 24);
+            const int lx1 = std::clamp(main_st.supp_x1 + pad + 1, lx0 + 20, kWorkW - 4);
+            const int ly1 = std::clamp(main_st.supp_y1 + pad + 1, ly0 + 20, kWorkH - 4);
+            const ZnccPeakResult lzncc = search_highpass_zncc_roi(
+                ws.ha, ws.hb, ws.mask_main, lx0, ly0, lx1, ly1, cfg.zncc_max_shift_320, cfg.zncc_max_shift_320, 36);
+            out.zncc_dx_720 = lzncc.dx_720;
+            out.zncc_dy_720 = lzncc.dy_720;
+            out.zncc_r0 = lzncc.r0;
+            out.zncc_r1 = lzncc.r1;
+            out.zncc_r2 = lzncc.r2;
+            const double ldisp = std::hypot(lzncc.dx_720, lzncc.dy_720);
+            const double lmargin = lzncc.r1 - std::max(0.0, lzncc.r2);
+            if (ldisp >= 6.0 && lzncc.r1 >= 0.60 &&
+                (lmargin >= 0.12 || (lzncc.r1 - std::max(0.0, lzncc.r0)) >= 0.08)) {
+                out.verdict = MotionVerdict::ConfirmedMoving;
+                out.used_sparse_landmark = true;
+                return out;
+            }
+            const double local_self_r =
+                check_self_periodicity(ws.ha, ws.mask_main, lx0, ly0, lx1, ly1, 36);
+            out.self_periodicity_r = local_self_r;
+            const bool far_contradicts_sparse =
+                cfg.enable_far_band && (far_st.n_supp_a >= 32) && (far_st.r_edge >= 0.35);
+            if (local_self_r < 0.68 && ldisp <= 4.0 && lzncc.r0 >= 0.78 &&
+                lmargin >= 0.14 && main_st.r_edge_global < 0.16 && !far_contradicts_sparse) {
+                out.verdict = MotionVerdict::ConfirmedStationary;
+                out.used_sparse_landmark = true;
+                return out;
+            }
+        }
         out.verdict = MotionVerdict::Unobservable;
         return out;
     }
@@ -766,34 +878,47 @@ MotionEvidence evaluate_motion_evidence(const ImageView& anchor_frame,
     }
 
     bool far_vouched_stationary = false;
-    const double self_r = check_self_periodicity(ws.ha, ws.mask_main, 56, 36, 264, 144, 140);
+    const double self_r = check_self_periodicity(ws.ha, ws.mask_main, 16, 24, 304, 168, 140);
     out.self_periodicity_r = self_r;
     if (self_r >= cfg.self_periodic_thresh) {
-        double far_self_r = 1.0;
-        if (cfg.enable_far_band && far_st.n_supp_a >= 60) {
-            far_self_r = check_self_periodicity(ws.ha, ws.mask_far, 60, 18, 260, 44, 60);
-        }
-        out.far_self_periodicity_r = far_self_r;
-        if (cfg.enable_far_band && far_st.n_supp_a >= 60 &&
-            far_st.lambda_min >= cfg.min_lambda_min && far_self_r < 0.70 && far_st.r_edge < 0.16) {
-            // 主地面呈周期性时，独立对非周期远景带求高通重叠窗 ZNCC：
-            // 既能揪出远景微小慢滑（ConfirmedMoving），也能在远景唯一锁原点时合法担保 ConfirmedStationary
-            // （避免周期主地面必然出现的 r2 ≈ r1 旁瓣把已获远景担保的真静止误杀成 Unobservable）。
-            const ZnccPeakResult far_zncc = search_highpass_zncc_roi(
-                ws.ha, ws.hb, ws.mask_far, 60, 18, 260, 44, cfg.zncc_max_shift_320, 8, 60);
-            const double far_disp = std::hypot(far_zncc.dx_720, far_zncc.dy_720);
-            const double far_margin = far_zncc.r1 - std::max(0.0, far_zncc.r2);
-            if (far_disp >= 6.0 && far_zncc.r1 >= 0.55 &&
-                (far_margin >= 0.10 || (far_zncc.r1 - std::max(0.0, far_zncc.r0)) >= 0.06)) {
-                out.verdict = MotionVerdict::ConfirmedMoving;
-                out.used_far_band_veto = true;
-                return out;
+        double best_non_periodic_self = 1.0;
+        if (cfg.enable_far_band && far_st.n_supp_a >= 40) {
+            // 四向周边带（顶 / 左 / 右 / 底前景）各自独立核验非周期性：
+            // 只要任意 1 条边带存在非周期刚体地标，就不被其余 3 条周期地砖边稀释！
+            struct PeriphZone {
+                int x0, y0, x1, y1, msx, msy;
+            };
+            const int ms = cfg.zncc_max_shift_320;
+            const std::array<PeriphZone, 4> zones = {{
+                {6, 14, 314, 50, ms, 8},
+                {6, 22, 68, 168, 12, ms},
+                {226, 22, 314, 168, 12, ms},
+                {80, 140, 240, 174, ms, 8},
+            }};
+            for (const auto& z : zones) {
+                const double z_self = check_self_periodicity(ws.ha, ws.mask_far, z.x0, z.y0, z.x1, z.y1, 40);
+                if (z_self < -1.5) continue; // 该边带有效采样点不足
+                if (z_self < best_non_periodic_self) best_non_periodic_self = z_self;
+                if (z_self >= 0.70) continue; // 该边带本身呈强周期，不可作为非周期参照
+                const ZnccPeakResult z_zncc = search_highpass_zncc_roi(
+                    ws.ha, ws.hb, ws.mask_far, z.x0, z.y0, z.x1, z.y1, z.msx, z.msy, 40);
+                if (z_zncc.r1 <= -1.5) continue;
+                const double z_disp = std::hypot(z_zncc.dx_720, z_zncc.dy_720);
+                const double z_margin = z_zncc.r1 - std::max(0.0, z_zncc.r2);
+                if (z_disp >= 6.0 && z_zncc.r1 >= 0.55 &&
+                    (z_margin >= 0.10 || (z_zncc.r1 - std::max(0.0, z_zncc.r0)) >= 0.06)) {
+                    out.far_self_periodicity_r = z_self;
+                    out.verdict = MotionVerdict::ConfirmedMoving;
+                    out.used_far_band_veto = true;
+                    return out;
+                }
+                if (z_disp <= 4.0 && z_zncc.r0 >= cfg.zncc_origin_r0_min &&
+                    z_margin >= cfg.zncc_origin_margin_min && far_st.r_edge < 0.16) {
+                    far_vouched_stationary = true;
+                }
             }
-            if (far_disp <= 4.0 && far_zncc.r0 >= cfg.zncc_origin_r0_min &&
-                far_margin >= cfg.zncc_origin_margin_min) {
-                far_vouched_stationary = true;
-            }
         }
+        out.far_self_periodicity_r = best_non_periodic_self;
         if (!far_vouched_stationary) {
             out.periodic_ambiguous = true;
             out.verdict = MotionVerdict::Unobservable;

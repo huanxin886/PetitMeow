@@ -220,6 +220,115 @@ void test_strict_periodic_tile_vs_far_landmark() {
     EXPECT_EQ(ev_far_still.verdict, MotionVerdict::ConfirmedStationary);
 }
 
+void test_peripheral_single_corner_landmark_detects_move_and_stuck_without_camera_tilt() {
+    // 脚下 95% 全为纯冷白雪地，仅在屏幕左侧中段边缘 (x∈[40,145], y∈[270,375]) 或右侧边缘存在 1 处非 HUD 刚体地标（树/石/屋角），
+    // 不动任何视角：移动时必须检出 ConfirmedMoving，真顶墙静止（带飘雪噪点）必须正向确认 ConfirmedStationary！
+    auto make_corner_snow = [](int lx, int ly, int noise_seed) {
+        Image img = make_snow_frame(/*cold_blue=*/true, /*with_sparse_rocks=*/false, 0, 0, noise_seed);
+        // 绘制一棵带非对称树冠+树干的孤立2D刚体地标（位于旧版掩膜切掉的屏幕边缘区！）
+        for (int y = std::max(0, ly - 32); y < std::min(720, ly + 44); ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = std::max(0, lx - 36); x < std::min(1280, lx + 36); ++x) {
+                const int dx = x - lx;
+                const int dy = y - (ly - 10);
+                const bool crown = (dx * dx + dy * dy <= 24 * 24) ||
+                                   ((x - (lx + 12)) * (x - (lx + 12)) + (y - (ly - 2)) * (y - (ly - 2)) <= 16 * 16);
+                const bool trunk = (std::abs(x - lx) <= 6 && y >= ly + 8 && y <= ly + 36);
+                if (crown || trunk) {
+                    const double n = det_noise(x, y, noise_seed) * 0.8;
+                    row[x * 3 + 0] = clamp_u8((crown ? 78.0 : 52.0) + n);
+                    row[x * 3 + 1] = clamp_u8((crown ? 124.0 : 76.0) + n);
+                    row[x * 3 + 2] = clamp_u8((crown ? 68.0 : 108.0) + n);
+                }
+            }
+        }
+        return img;
+    };
+
+    // 1) 屏幕左侧边缘孤立树：移动 -> ConfirmedMoving；顶墙静止 -> ConfirmedStationary
+    const Image left_a = make_corner_snow(92, 316, 121);
+    const Image left_move = make_corner_snow(92, 344, 122);
+    const Image left_still = make_corner_snow(92, 316, 123);
+    const MotionEvidence ev_lm = petit::common::evaluate_motion_evidence(left_a.view(), left_move.view());
+    EXPECT_EQ(ev_lm.verdict, MotionVerdict::ConfirmedMoving);
+    const MotionEvidence ev_ls = petit::common::evaluate_motion_evidence(left_a.view(), left_still.view());
+    EXPECT_EQ(ev_ls.verdict, MotionVerdict::ConfirmedStationary);
+    EXPECT_TRUE(ev_ls.used_sparse_landmark);
+
+    // 2) 屏幕右侧中上非按钮世界区 (x=985, y=220，位于跳跃/食物圆钮左上方) 孤立屋角/树：移动 -> ConfirmedMoving；顶墙静止 -> ConfirmedStationary
+    const Image right_a = make_corner_snow(985, 220, 131);
+    const Image right_move = make_corner_snow(985, 252, 132);
+    const Image right_still = make_corner_snow(985, 220, 133);
+    const MotionEvidence ev_rm = petit::common::evaluate_motion_evidence(right_a.view(), right_move.view());
+    EXPECT_EQ(ev_rm.verdict, MotionVerdict::ConfirmedMoving);
+    const MotionEvidence ev_rs = petit::common::evaluate_motion_evidence(right_a.view(), right_still.view());
+    EXPECT_EQ(ev_rs.verdict, MotionVerdict::ConfirmedStationary);
+    EXPECT_TRUE(ev_rs.used_sparse_landmark);
+
+    // 2b) Shift-Left 护城河：纯白雪地上叠加真实常驻右侧按钮（sprint_button / jump_button / eat_button）与左下摇杆，
+    //     绝不可将静止 HUD 按钮误认为孤立世界地标而伪报 ConfirmedStationary！
+    auto make_blank_snow_with_hud = [](int seed) {
+        Image img = make_snow_frame(/*cold_blue=*/true, /*with_sparse_rocks=*/false, 0, 0, seed);
+        auto draw_btn = [&](int cx, int cy, int r) {
+            for (int y = std::max(0, cy - r); y <= std::min(719, cy + r); ++y) {
+                std::uint8_t* row = img.row(y);
+                for (int x = std::max(0, cx - r); x <= std::min(1279, cx + r); ++x) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) {
+                        row[x * 3 + 0] = 60;
+                        row[x * 3 + 1] = 200;
+                        row[x * 3 + 2] = 240;
+                    }
+                }
+            }
+        };
+        draw_btn(960, 575, 52);  // sprint_button
+        draw_btn(992, 411, 56);  // jump_button
+        draw_btn(1165, 257, 44); // eat_button
+        draw_btn(266, 523, 88);  // joystick_center
+        return img;
+    };
+    const Image hud_a = make_blank_snow_with_hud(136);
+    const Image hud_b = make_blank_snow_with_hud(137);
+    const MotionEvidence ev_hud = petit::common::evaluate_motion_evidence(hud_a.view(), hud_b.view());
+    EXPECT_EQ(ev_hud.verdict, MotionVerdict::Unobservable);
+
+    // 3) 底部居中前景滚出区孤立石块：移动 -> ConfirmedMoving；顶墙静止 -> ConfirmedStationary
+    const Image bot_a = make_corner_snow(640, 628, 141);
+    const Image bot_move = make_corner_snow(640, 654, 142);
+    const Image bot_still = make_corner_snow(640, 628, 143);
+    const MotionEvidence ev_bm = petit::common::evaluate_motion_evidence(bot_a.view(), bot_move.view());
+    EXPECT_EQ(ev_bm.verdict, MotionVerdict::ConfirmedMoving);
+    const MotionEvidence ev_bs = petit::common::evaluate_motion_evidence(bot_a.view(), bot_still.view());
+    EXPECT_EQ(ev_bs.verdict, MotionVerdict::ConfirmedStationary);
+    EXPECT_TRUE(ev_bs.used_sparse_landmark);
+
+    // 4) 全屏严格 64px 周期地砖，仅右侧中上非按钮世界区（顶/左/底全为周期砖）露出非周期木桩群：
+    //    移镜 1 整格 (+64px Y) -> 右侧非周期周边带独立检出 ConfirmedMoving；真静止 -> 独立担保 ConfirmedStationary！
+    auto make_periodic_with_right_posts = [](int dy, int seed) {
+        Image img = make_periodic_tile_frame(64, 0, dy, /*with_far_trees=*/false, seed);
+        const int posts[3][3] = {{930, 118 + dy, 38}, {985, 185 + dy, 52}, {945, 255 + dy, 34}};
+        for (const auto& pt : posts) {
+            for (int y = std::max(0, pt[1]); y < std::min(720, pt[1] + pt[2]); ++y) {
+                std::uint8_t* row = img.row(y);
+                for (int x = std::max(0, pt[0]); x < std::min(1280, pt[0] + 34); ++x) {
+                    const double n = det_noise(x, y, seed) * 0.8;
+                    row[x * 3 + 0] = clamp_u8(62.0 + n);
+                    row[x * 3 + 1] = clamp_u8(94.0 + n);
+                    row[x * 3 + 2] = clamp_u8(126.0 + n);
+                }
+            }
+        }
+        return img;
+    };
+    const Image rp_a = make_periodic_with_right_posts(0, 151);
+    const Image rp_move = make_periodic_with_right_posts(64, 152);
+    const Image rp_still = make_periodic_with_right_posts(0, 153);
+    const MotionEvidence ev_rpm = petit::common::evaluate_motion_evidence(rp_a.view(), rp_move.view());
+    EXPECT_EQ(ev_rpm.verdict, MotionVerdict::ConfirmedMoving);
+    const MotionEvidence ev_rps = petit::common::evaluate_motion_evidence(rp_a.view(), rp_still.view());
+    EXPECT_EQ(ev_rps.verdict, MotionVerdict::ConfirmedStationary);
+}
+
 void test_true_stationary_with_snowflakes_and_cursor_jump() {
     // 1) 第三人称带飘雪微噪静止帧 -> 正向确认 ConfirmedStationary
     const Image sa = make_textured_world_frame(0, 0, 41, false, false);
@@ -346,6 +455,7 @@ int main() {
     test_pure_blank_snow_never_false_stationary();
     test_sparse_snow_border_detects_real_motion();
     test_strict_periodic_tile_vs_far_landmark();
+    test_peripheral_single_corner_landmark_detects_move_and_stuck_without_camera_tilt();
     test_true_stationary_with_snowflakes_and_cursor_jump();
     test_aperture_1d_stripes_and_stale_capture();
     test_sequential_guard_freezes_anchor_across_snow_blind_zone();
