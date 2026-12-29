@@ -118,6 +118,7 @@ add_library(petit_common STATIC
     src/common/vision/morphology.cpp
     src/common/vision/connected_components.cpp
     src/common/vision/mask_ops.cpp
+    src/common/vision/motion_observability.cpp
     src/common/vision/resize_area.cpp
     src/common/vision/image.cpp
     src/common/vision/image_ops.cpp
@@ -1091,6 +1092,8 @@ if (PETIT_BUILD_TESTS)
     )
     # L3-3 ARM64 异构多簇中核能效亲和性纯 L0 隔离离线单测（仅链接 petit_common）
     petit_add_host_test(test_cpu_affinity LIBS petit_common COST 15)
+    # 第一性原理三态运动可观测性引擎（雪地/周期砖/孔径退化/冻结锚帧与亚毫秒微基准，纯 L0 隔离单测）
+    petit_add_host_test(test_motion_observability LIBS petit_common COST 20)
     # L1-4 零 ORT 纯 C++ 极速两级准星分类器（独立 Eval 一致性、红叉不误判、微基准与 ORT 回退 A/B）单测（仅链接 petit_perception）
     petit_add_host_test(test_reticle_tiny_classifier LIBS petit_perception COST 30)
     # 25 类统一 HUD 与全工具极轻量 INT8 分类器（PyTorch QAT INT8 数值逐类对齐、状态机快照、顶部栏扫描与微基准）单测

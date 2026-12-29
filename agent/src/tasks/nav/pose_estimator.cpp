@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/vision/motion_observability.hpp"
 #include "petit/nav/homography_stitch.hpp"
 #include "petit/tasks.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -165,14 +166,14 @@ Image VisualOdometry2D::build_valid_mask(const ImageView& frame) const {
     const int ch = static_cast<int>(std::lround(h * cfg_.center_char_h_ratio));
     const Rect center_box{(w - cw) / 2, (h - ch) / 2, cw, ch};
 
-    const bool is_bgr = (frame.channels() >= 3);
+    const bool filter_water_hsv = cfg_.mask_dynamic_water_hsv && (frame.channels() >= 3);
     for (int y = my; y < h - my; ++y) {
         std::uint8_t* mr = mask.row(y);
-        const std::uint8_t* sr = is_bgr ? frame.row(y) : nullptr;
+        const std::uint8_t* sr = filter_water_hsv ? frame.row(y) : nullptr;
         const bool y_in_c = (y >= center_box.y && y < center_box.bottom());
         for (int x = mx; x < w - mx; ++x) {
             if (y_in_c && x >= center_box.x && x < center_box.right()) continue;
-            if (is_bgr) {
+            if (filter_water_hsv) {
                 const std::uint8_t* p = sr + static_cast<std::size_t>(x) *
                                                  static_cast<std::size_t>(frame.channels());
                 if (is_dynamic_water_pixel(p[0], p[1], p[2])) continue;
@@ -280,8 +281,10 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
     const double std_p = masked_gray_std(prev_g.view(), mask.view(), &mean_p);
     const double std_c = masked_gray_std(cur_g.view(), mask.view(), &mean_c);
     const double min_std = std::min(std_p, std_c);
-    const double lap_p = median_laplacian_abs(prev_g.view(), mask.view());
-    const double lap_c = median_laplacian_abs(cur_g.view(), mask.view());
+    // 卡通低多边形画风下 70%+ 地面为平坦面片，全局中位 Laplacian 普遍 < 2.0；
+    // 改用 P85 高分位拉普拉斯衡量真实稀疏边缘承载力（保留 min_std < 3.5 -> 0 拦截纯白常值帧）。
+    const double lap_p = common::masked_laplacian_abs_percentile(prev_g.view(), mask.view(), 0.85);
+    const double lap_c = common::masked_laplacian_abs_percentile(cur_g.view(), mask.view(), 0.85);
     const double lap_score = std::clamp(
         (std::min(lap_p, lap_c) - cfg_.low_tex_laplacian) /
             std::max(1e-3, cfg_.high_tex_laplacian - cfg_.low_tex_laplacian),
@@ -554,9 +557,11 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
         return obs;
     }
 
-    // 块匹配不足时回退 Hann 相位相关。
+    // 块匹配不足时回退 Hann 相位相关；弱响应下原点 (0,0) 极易为暗角/周期微噪锁死，绝不伪造零位移。
     if (pc.valid && pc.response >= 0.06) {
-        if (obs.valid_mask_ratio < 0.65 && std::hypot(pc.dx, pc.dy) < 0.5) {
+        const double pc_disp = std::hypot(pc.dx, pc.dy);
+        if ((obs.valid_mask_ratio < 0.65 && pc_disp < 0.5) ||
+            (pc_disp < 0.5 && pc.response < 0.18)) {
             obs.valid = false;
             obs.match_failed = true;
             obs.w_vo = 0.0;
