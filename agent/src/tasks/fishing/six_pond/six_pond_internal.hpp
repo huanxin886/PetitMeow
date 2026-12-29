@@ -77,6 +77,8 @@ public:
     double ppd() const noexcept { return ppd_; }
     void set_ppd(double ppd, bool calibrated = false) noexcept;
     std::optional<double> calibrated_ppd() const noexcept { return calibrated_ppd_; }
+    // 当未加载离线校准档且在线转向累计 >=4 次有效采样时返回中位数 ppd（单次消费供自动落盘）。
+    std::optional<double> take_converged_online_ppd();
 
     void apply_device_profile(const SixPondDeviceProfile& profile);
     std::pair<double, double> device_scales_for_pool(int pool_number) const noexcept;
@@ -111,13 +113,15 @@ public:
                         const ImageView& raw_frame,
                         const ImageView& norm_720,
                         LandingSnapshot* out_landing = nullptr,
-                        bool log_wait = false);
+                        bool log_wait = false,
+                        std::optional<double> precomputed_yaw = std::nullopt);
 
     // 双池站位横向偏移估计与纯触控微调（替代上游 A/D 键短按，改为 VirtualJoystick::step_move 侧移）。
     std::optional<int> estimate_recovery_offset(const SixPondStation& station,
                                                 const ImageView& raw_frame,
                                                 const ImageView& norm_720,
-                                                bool trusted_leg) const;
+                                                bool trusted_leg,
+                                                std::optional<double> precomputed_yaw = std::nullopt) const;
     bool realign_double_station(const SixPondStation& station,
                                 int current_leg,
                                 const ImageView& raw_frame,
@@ -151,6 +155,10 @@ public:
         bool ok = false;
         bool stopped = false;
         bool fatal = false;
+        bool used_moving_turn = false;
+        double elapsed_s = 0.0;
+        int yaw_trims = 0;
+        int bad_yaw_recoveries = 0;
         LandingSnapshot landing{};
         std::string error;
     };
@@ -158,7 +166,9 @@ public:
                                       const SixPondStation& dest_station,
                                       int current_leg,
                                       const TransitHookFn& transit_hook = {},
-                                      double pre_turn_deg = 90.0);
+                                      double pre_turn_deg = 90.0,
+                                      double open_loop_pre_yaw_deg = 0.0,
+                                      bool turbo_moving_turn = false);
 
     // 在单站原地确认双帧稳定空闲 HUD（用于校准起步和换位后验收）。
     Result<int> confirm_current_station_index(const std::vector<int>& candidate_indices);
@@ -176,6 +186,7 @@ public:
                                                  const SixPondStation& next_station,
                                                  int current_leg);
 
+    bool six_debug() const noexcept { return six_debug_; }
     void log_debug(std::string_view msg) const;
 
 private:
@@ -190,6 +201,8 @@ private:
     double ppd_ = kDefaultMobilePpd;
     std::optional<double> calibrated_ppd_;
     int scale_samples_ = 2;
+    std::vector<double> online_ppd_samples_;
+    bool online_ppd_persisted_ = false;
     std::array<std::pair<double, double>, 3> device_scales_{{{1.0, 1.0}, {1.0, 1.0}, {1.0, 1.0}}};
 };
 
