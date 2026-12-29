@@ -221,6 +221,15 @@
     <string name="settings_update_source_mirror">MirrorChyan</string>
     <string name="settings_update_source_mirror_unavailable">MirrorChyan is not yet configured; only GitHub updates are available</string>
     <string name="settings_update_source_github">GitHub</string>
+    <string name="settings_update_github_token">GitHub Token (Optional)</string>
+    <string name="settings_update_github_token_placeholder">Enter ghp_ or github_pat_ token (optional)</string>
+    <string name="settings_update_github_token_desc">Optional — leaving it blank uses anonymous requests (60/hour limit). A read-only public-repo Personal Access Token raises the GitHub API limit to 5,000/hour and is stored encrypted on this device only.</string>
+    <string name="settings_update_github_token_create">Create a token on GitHub</string>
+    <string name="settings_update_github_token_clear">Clear GitHub Token</string>
+    <string name="settings_update_github_token_show">Show GitHub Token</string>
+    <string name="settings_update_github_token_hide">Hide GitHub Token</string>
+    <string name="settings_update_github_token_unset">Not set</string>
+    <string name="settings_update_github_token_saved">Saved</string>
     <string name="settings_update_mirror_cdk">MirrorChyan CDK</string>
     <string name="settings_update_cdk_placeholder">Enter your CDK</string>
     <string name="settings_update_cdk_subscribe">No CDK? Subscribe</string>
@@ -262,7 +271,8 @@
     <string name="update_fail_missing_configuration">Update source is not configured</string>
     <string name="update_fail_network">Network error</string>
     <string name="update_fail_http">Server error</string>
-    <string name="update_fail_rate_limited">GitHub API rate limit reached. Try again later, switch update source, or download manually</string>
+    <string name="update_fail_rate_limited">GitHub API rate limit reached. You can add an optional GitHub Token to raise the limit, or try again later, switch update source, or download manually</string>
+    <string name="update_fail_github_token_invalid">GitHub Token is invalid or expired. Check, regenerate, or clear it to retry anonymously</string>
     <string name="update_fail_cdk_expired">CDK has expired</string>
     <string name="update_fail_cdk_invalid">Invalid CDK</string>
     <string name="update_fail_cdk_quota_exhausted">CDK daily download limit reached</string>

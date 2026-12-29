@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.InferenceEp
 import com.aliothmoon.maafw.runner.ModelPrecision
+import com.aliothmoon.maafw.security.CredentialCipher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,6 +51,7 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("false", defaults.autoRelaunchOnUnexpectedTaskFailure)
         assertEquals("false", defaults.autoRelaunchResetAttemptsOnRecovery)
         assertEquals("true", defaults.skipStartAppWhenInWorld)
+        assertEquals("", defaults.githubToken)
     }
 
     @Test
@@ -135,6 +137,10 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(
             "skipStartAppWhenInWorld is a local startup policy toggle and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.skipStartAppWhenInWorld.name in portableKeys,
+        )
+        assertFalse(
+            "githubToken is a local secret credential and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.githubToken.name in portableKeys,
         )
         assertTrue(
             "themeStyle must remain in PORTABLE_SETTINGS for cross-device backup",
@@ -313,5 +319,27 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget(" NNAPI "))
         assertEquals("cpu", AppSettingsManager.inferenceEpSelfHealTarget("CPU"))
         assertEquals("auto", AppSettingsManager.inferenceEpSelfHealTarget("cuda"))
+    }
+
+    @Test
+    fun `githubToken sanitizes clipboard newlines, encrypts via CredentialCipher, and migrates legacy plaintext`() {
+        val cipher = CredentialCipher.inMemoryForTest()
+        val raw = "  github_pat_11TEST\r\n_token999  "
+        val clean = AppSettingsManager.sanitizeGithubToken(raw)
+        assertEquals("github_pat_11TEST_token999", clean)
+
+        val encrypted = AppSettingsManager.encryptGithubToken(raw, cipher)
+        assertTrue("Ciphertext must carry enc:v1: prefix", encrypted.startsWith(CredentialCipher.PREFIX_V1))
+        assertFalse("Ciphertext must not contain plaintext token", encrypted.contains(clean))
+
+        val decrypted = AppSettingsManager.decryptGithubToken(encrypted, cipher)
+        assertEquals(clean, decrypted.plaintext)
+        assertFalse(decrypted.migratedFromLegacyPlaintext)
+
+        val legacy = AppSettingsManager.decryptGithubToken(clean, cipher)
+        assertEquals(clean, legacy.plaintext)
+        assertTrue(legacy.migratedFromLegacyPlaintext)
+
+        assertEquals("", AppSettingsManager.encryptGithubToken("   \n ", cipher))
     }
 }

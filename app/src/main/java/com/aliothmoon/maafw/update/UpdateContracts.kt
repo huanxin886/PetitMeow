@@ -50,6 +50,9 @@ enum class UpdateCheckFailure(val message: UiText) {
     /** GitHub 403/429；MirrorChyan 的次数上限走 [CDK_QUOTA_EXHAUSTED] */
     RATE_LIMITED(uiTextOf(R.string.update_fail_rate_limited)),
 
+    /** GitHub 401 或本地输入的 Token 含非法字符；可检查、重新生成或清空后匿名重试 */
+    GITHUB_TOKEN_INVALID(uiTextOf(R.string.update_fail_github_token_invalid)),
+
     /** 7001 */
     CDK_EXPIRED(uiTextOf(R.string.update_fail_cdk_expired)),
 
@@ -92,7 +95,8 @@ enum class UpdateCheckFailure(val message: UiText) {
 }
 
 /**
- * 版本检查的输入；检查永远是匿名的——CDK 只属于下载地址解析（[UpdateResolveRequest]）
+ * 版本检查的输入；Mirror酱 检查永远匿名（CDK 只属于下载地址解析 [UpdateResolveRequest]），
+ * GitHub 源支持可选 [githubToken] 以提升 API 限流额度（留空仍匿名请求）
  */
 data class UpdateCheckRequest(
     val source: UpdateSource,
@@ -101,6 +105,7 @@ data class UpdateCheckRequest(
     val channel: UpdateChannel = UpdateChannel.STABLE,
     val mirrorchyanRid: String? = null,
     val githubRepository: String? = null,
+    val githubToken: String? = null,
 )
 
 /** 检查产物：只回答「有没有新版本」，下载端点由 [UpdateSourceClient.resolve] 在下载时解析 */
@@ -139,6 +144,7 @@ data class UpdateResolveRequest(
     val mirrorchyanRid: String? = null,
     val mirrorchyanCdk: String? = null,
     val githubRepository: String? = null,
+    val githubToken: String? = null,
     /** 用户确认下载的冻结目标版本号；非空时解析端必须精确命中该版本，严禁漂移到其他版本或通道。 */
     val targetVersion: String? = null,
 )

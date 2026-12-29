@@ -119,7 +119,12 @@ val logModule = module {
                     ),
                 )
             },
-            secrets = { configurationStore.data.first().passwordPlaintexts() },
+            secrets = {
+                buildList {
+                    addAll(configurationStore.data.first().passwordPlaintexts())
+                    settings.githubToken.value.takeIf(String::isNotBlank)?.let(::add)
+                }
+            },
             flushAppLog = { get<AppLogWriter>().flush() },
             appLogDroppedProvider = appLogDroppedProvider,
             structuredLogStore = { get<SingleWriterLogStore>() },

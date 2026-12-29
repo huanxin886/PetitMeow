@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -105,6 +106,9 @@ import java.util.Locale
 
 /** source 让 MirrorChyan 认出访问来自本应用 */
 private const val MIRRORCHYAN_SITE = "https://mirrorchyan.com/?source=PetitMeow"
+
+/** GitHub 官方 Fine-grained PAT 创建页（默认仅公开仓库只读，无需额外权限） */
+private const val GITHUB_PAT_CREATE_URL = "https://github.com/settings/personal-access-tokens/new"
 
 private val RESOURCE_TOKEN_SPLIT_REGEX = Regex("""[^a-z0-9]+""")
 private val ENGLISH_TOKEN_REGEX = Regex("""^(?:en|eng|english|enus|engb|enintl|englobal|en\d+p?)$""")
@@ -466,8 +470,11 @@ internal fun UpdateSection(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    } else if (update.updateSource == UpdateSource.MIRRORCHYAN) {
+    }
+    if (selectedSource == UpdateSource.MIRRORCHYAN) {
         CdkInputBlock(update, settingsEnabled, onSettingsIntent)
+    } else {
+        GitHubTokenInputBlock(update, settingsEnabled, onSettingsIntent)
     }
 
     if (githubInfoVisible) {
@@ -776,6 +783,119 @@ private fun CdkInputBlock(
                     .onFailure { Timber.w(it, "No activity handles the MirrorChyan link") }
             },
     )
+}
+
+/**
+ * 可选 GitHub Token 折叠输入块：默认收起，不填完全不影响匿名更新；
+ * 展开后支持密码掩码输入、一键清空与跳转 GitHub 官方创建只读 Token 页面。
+ */
+@Composable
+private fun GitHubTokenInputBlock(
+    update: UpdatePanelState,
+    settingsEnabled: Boolean,
+    onSettingsIntent: (SettingsIntent) -> Unit,
+) {
+    val context = LocalContext.current
+    var tokenVisible by remember { mutableStateOf(false) }
+    // Token 属于纯可选项：始终默认收起，不打扰直接匿名更新的用户
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val toggleLabel = stringResource(
+        if (expanded) R.string.common_collapse_action else R.string.common_expand_action,
+    )
+    val bleed = LocalCardRowBleed.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalBleed(bleed)
+            .clickable(role = Role.Button, onClickLabel = toggleLabel) {
+                if (expanded) tokenVisible = false
+                expanded = !expanded
+            }
+            .padding(horizontal = bleed),
+        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        UpdateRowLabel(stringResource(R.string.settings_update_github_token))
+        Spacer(Modifier.weight(1f))
+        if (!expanded) {
+            Text(
+                text = stringResource(
+                    if (update.githubToken.isEmpty()) R.string.settings_update_github_token_unset
+                    else R.string.settings_update_github_token_saved,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            imageVector = if (expanded) MaaIcons.ChevronUp else MaaIcons.ChevronDown,
+            contentDescription = toggleLabel,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+        )
+    }
+    AnimatedVisibility(
+        visible = expanded,
+        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            ITextFieldWithFocus(
+                value = update.githubToken,
+                onValueChange = { onSettingsIntent(SettingsIntent.SetGithubToken(it)) },
+                onFocusLost = {},
+                enabled = settingsEnabled,
+                placeholder = stringResource(R.string.settings_update_github_token_placeholder),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    Row {
+                        if (update.githubToken.isNotEmpty()) {
+                            IconButton(
+                                enabled = settingsEnabled,
+                                onClick = { onSettingsIntent(SettingsIntent.SetGithubToken("")) },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.settings_update_github_token_clear),
+                                )
+                            }
+                        }
+                        IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                            Icon(
+                                imageVector = if (tokenVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = stringResource(
+                                    if (tokenVisible) R.string.settings_update_github_token_hide
+                                    else R.string.settings_update_github_token_show,
+                                ),
+                            )
+                        }
+                    }
+                },
+            )
+            Text(
+                text = stringResource(R.string.settings_update_github_token_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = stringResource(R.string.settings_update_github_token_create),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(MaaTheme.style.radii.button))
+                    .clickable(role = Role.Button) {
+                        val intent = Intent(Intent.ACTION_VIEW, GITHUB_PAT_CREATE_URL.toUri())
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(intent) }
+                            .onFailure { Timber.w(it, "No activity handles the GitHub token link") }
+                    },
+            )
+        }
+    }
 }
 
 /** CDK 校验结果一行；没填或刚改过时不占位 */

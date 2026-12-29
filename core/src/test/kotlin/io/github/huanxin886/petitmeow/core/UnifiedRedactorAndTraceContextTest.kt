@@ -357,4 +357,17 @@ class UnifiedRedactorAndTraceContextTest {
         assertEquals("a1b2c3d4", sanitized["account_hash"]!!.jsonPrimitive.content)
         assertEquals("e5f60718", sanitized["uid_hash"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `redacts bare github_pat fine-grained tokens and githubToken key-value pairs idempotently`() {
+        val pat = "github_pat_11ABCDEFG0123456789_xyzXYZ9876543210"
+        val raw = """auth failed with $pat and {"githubToken":"my_secret_pat_val","github_token":"other_secret"}"""
+        val scrubbed = UnifiedRedactor.redactText(raw, RedactionProfile.LOCAL_DIAG)
+        assertFalse("Fine-grained PAT leaked: $scrubbed", pat in scrubbed)
+        assertFalse("githubToken value leaked: $scrubbed", "my_secret_pat_val" in scrubbed)
+        assertFalse("github_token value leaked: $scrubbed", "other_secret" in scrubbed)
+        assertEquals(scrubbed, UnifiedRedactor.redactText(scrubbed, RedactionProfile.LOCAL_DIAG))
+        assertTrue(UnifiedRedactor.isSensitiveKey("githubToken", RedactionProfile.EXTERNAL_TELEMETRY))
+        assertTrue(UnifiedRedactor.isSensitiveKey("github_token", RedactionProfile.LOCAL_DIAG))
+    }
 }

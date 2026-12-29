@@ -280,6 +280,10 @@ data class AppSettings(
     @PrefKey(default = "")
     val mirrorchyanCdk: String = "",
 
+    /** 可选 GitHub Personal Access Token（经 CredentialCipher 加密落盘）；用于提高 GitHub API 限流额度，留空则匿名请求，绝不进 PORTABLE_SETTINGS */
+    @PrefKey(default = "")
+    val githubToken: String = "",
+
     /** 定时的应用黑名单：逗号分隔的包名，见 [com.aliothmoon.maafw.runner.AppBlacklist] */
     @PrefKey(default = "")
     val scheduleAppBlacklist: String = "",

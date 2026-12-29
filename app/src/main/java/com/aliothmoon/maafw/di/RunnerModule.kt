@@ -220,7 +220,12 @@ val runnerModule = module {
             runnerPort = get(),
             servicePort = get(),
             scope = get(named<AppCoroutineScope>()),
-            secrets = { configurationStore.data.first().passwordPlaintexts() },
+            secrets = {
+                buildList {
+                    addAll(configurationStore.data.first().passwordPlaintexts())
+                    get<AppSettingsManager>().githubToken.value.takeIf(String::isNotBlank)?.let(::add)
+                }
+            },
             progressAggregator = get(),
             httpClient = get(),
             appLogDroppedProvider = { get<AppLogWriter>().droppedCount() },

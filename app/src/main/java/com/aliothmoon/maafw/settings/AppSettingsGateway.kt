@@ -142,6 +142,11 @@ interface AppSettingsGateway {
     val mirrorchyanCdk: StateFlow<String>
     suspend fun setMirrorchyanCdk(cdk: String)
 
+    /** 可选 GitHub Personal Access Token；仅向 https://api.github.com 请求附加认证头以提高限流额度，留空则匿名请求，绝不进配置导出 */
+    val githubToken: StateFlow<String>
+        get() = DEFAULT_GITHUB_TOKEN_FLOW
+    suspend fun setGithubToken(token: String) = Unit
+
     /** 定时的应用黑名单（包名）；只对后台模式的定时触发生效 */
     val scheduleAppBlacklist: StateFlow<Set<String>>
     suspend fun setScheduleAppBlacklisted(packageName: String, blacklisted: Boolean)
@@ -406,5 +411,6 @@ interface AppSettingsGateway {
         private val DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW = MutableStateFlow(true)
         private val DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW = MutableStateFlow(false)
         private val DEFAULT_DISABLE_LIVE_PREVIEW_FLOW = MutableStateFlow(false)
+        private val DEFAULT_GITHUB_TOKEN_FLOW = MutableStateFlow("")
     }
 }

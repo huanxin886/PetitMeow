@@ -215,6 +215,15 @@
     <string name="settings_update_source_mirror">Mirror酱</string>
     <string name="settings_update_source_mirror_unavailable">Mirror酱 暂未接入，当前仅支持 GitHub 更新</string>
     <string name="settings_update_source_github">GitHub</string>
+    <string name="settings_update_github_token">GitHub Token（可选）</string>
+    <string name="settings_update_github_token_placeholder">输入 ghp_ 或 github_pat_ 令牌（留空则匿名）</string>
+    <string name="settings_update_github_token_desc">不填也能正常更新；匿名请求易触发每小时 60 次限流。填入无额外权限的只读 Token 可提升至 5000 次/小时，且仅加密保存在本机、不随配置导出。</string>
+    <string name="settings_update_github_token_create">前往 GitHub 创建 Token</string>
+    <string name="settings_update_github_token_clear">清空 GitHub Token</string>
+    <string name="settings_update_github_token_show">显示 GitHub Token</string>
+    <string name="settings_update_github_token_hide">隐藏 GitHub Token</string>
+    <string name="settings_update_github_token_unset">未设置</string>
+    <string name="settings_update_github_token_saved">已保存</string>
     <string name="settings_update_mirror_cdk">Mirror酱 CDK</string>
     <string name="settings_update_cdk_placeholder">输入您的 CDK</string>
     <string name="settings_update_cdk_subscribe">没有CDK? 立即订阅</string>
@@ -255,7 +264,8 @@
     <string name="update_fail_missing_configuration">更新源缺少配置</string>
     <string name="update_fail_network">网络错误</string>
     <string name="update_fail_http">服务端错误</string>
-    <string name="update_fail_rate_limited">GitHub API 请求过于频繁已被限流，请稍后重试、切换更新源或手动下载</string>
+    <string name="update_fail_rate_limited">GitHub API 请求过于频繁已被限流，可填写可选的 GitHub Token 提高额度，或稍后重试、切换更新源、手动下载</string>
+    <string name="update_fail_github_token_invalid">GitHub Token 无效或已过期，请检查、重新生成或清空后匿名重试</string>
     <string name="update_fail_cdk_expired">CDK 已过期</string>
     <string name="update_fail_cdk_invalid">CDK 不正确</string>
     <string name="update_fail_cdk_quota_exhausted">CDK 今日下载次数已达上限</string>

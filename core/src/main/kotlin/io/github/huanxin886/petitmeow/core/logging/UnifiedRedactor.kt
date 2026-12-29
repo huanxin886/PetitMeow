@@ -92,7 +92,7 @@ object UnifiedRedactor {
         """(?i)(?<![A-Za-z0-9])pmk_[0-9a-f]{16,}""",
     )
     private val BARE_API_KEY_RE = Regex(
-        """(?i)(?<![A-Za-z0-9_-])(?:sk-(?:(?:proj|ant|live|test)-)?[a-z0-9._-]{8,}|aiza[0-9a-z_-]{20,}|gh[pousr]_[a-z0-9]{16,}|akia[0-9a-z]{16})(?![A-Za-z0-9_-])""",
+        """(?i)(?<![A-Za-z0-9_-])(?:sk-(?:(?:proj|ant|live|test)-)?[a-z0-9._-]{8,}|aiza[0-9a-z_-]{20,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{20,}|akia[0-9a-z]{16})(?![A-Za-z0-9_-])""",
     )
 
     // 4. 邮箱地址（含 SMTP 发件/收件地址）
@@ -110,12 +110,12 @@ object UnifiedRedactor {
 
     // 6. 敏感键值（完整版覆盖全部凭据、令牌、CDK、星空码、SMTP/邮件口令与 Cookie）
     private val SECRET_KV_RE = Regex(
-        """(?i)($OPT_KEY_QUOTE(?:\b(?:shizuku[_\s-]?token|binder[_\s-]?token|mirrorchyan[_\s-]?cdk|cdk|visit[_\s-]?star[_\s-]?code|star[_\s-]?code|access[_\s-]?token|refresh[_\s-]?token|id[_\s-]?token|auth[_\s-]?token|session[_\s-]?token|api[_\s-]?key|secret[_\s-]?key|client[_\s-]?secret|private[_\s-]?key|smtp[_\s-]?(?:pass(?:word)?|pwd|auth|secret|user(?:name)?)|mail[_\s-]?(?:pass(?:word)?|pwd|auth)|pass(?:word)?|passwd|pwd|token|secret|authorization|set-cookie|cookie)\b|\u661F\u7A7A\u7801|\u5BC6\u7801|\u6388\u6743\u7801|\u4EE4\u724C)$OPT_KEY_QUOTE\s*[:\uFF1A=]\s*)$NOT_REDACTED_OR_MASK$NOT_REDACTED_AUTH_SCHEME$KV_VALUE_ATOM""",
+        """(?i)($OPT_KEY_QUOTE(?:\b(?:shizuku[_\s-]?token|binder[_\s-]?token|github[_\s-]?token|mirrorchyan[_\s-]?cdk|cdk|visit[_\s-]?star[_\s-]?code|star[_\s-]?code|access[_\s-]?token|refresh[_\s-]?token|id[_\s-]?token|auth[_\s-]?token|session[_\s-]?token|api[_\s-]?key|secret[_\s-]?key|client[_\s-]?secret|private[_\s-]?key|smtp[_\s-]?(?:pass(?:word)?|pwd|auth|secret|user(?:name)?)|mail[_\s-]?(?:pass(?:word)?|pwd|auth)|pass(?:word)?|passwd|pwd|token|secret|authorization|set-cookie|cookie)\b|\u661F\u7A7A\u7801|\u5BC6\u7801|\u6388\u6743\u7801|\u4EE4\u724C)$OPT_KEY_QUOTE\s*[:\uFF1A=]\s*)$NOT_REDACTED_OR_MASK$NOT_REDACTED_AUTH_SCHEME$KV_VALUE_ATOM""",
     )
 
     // 兑换码提取专用敏感键值：剥离密码/明确 Token/API Key/Cookie，保留公告中常见 `cdk` 与宽泛 `token`（如 Bonus token）
     private val SECRET_KV_REDEEM_SAFE_RE = Regex(
-        """(?i)($OPT_KEY_QUOTE(?:\b(?:shizuku[_\s-]?token|binder[_\s-]?token|access[_\s-]?token|refresh[_\s-]?token|id[_\s-]?token|auth[_\s-]?token|session[_\s-]?token|api[_\s-]?key|secret[_\s-]?key|client[_\s-]?secret|private[_\s-]?key|smtp[_\s-]?(?:pass(?:word)?|pwd|auth|secret|user(?:name)?)|mail[_\s-]?(?:pass(?:word)?|pwd|auth)|pass(?:word)?|passwd|pwd|secret|authorization|set-cookie|cookie)\b|\u5BC6\u7801|\u6388\u6743\u7801)$OPT_KEY_QUOTE\s*[:\uFF1A=]\s*)$NOT_REDACTED_OR_MASK$NOT_REDACTED_AUTH_SCHEME$KV_VALUE_ATOM""",
+        """(?i)($OPT_KEY_QUOTE(?:\b(?:shizuku[_\s-]?token|binder[_\s-]?token|github[_\s-]?token|access[_\s-]?token|refresh[_\s-]?token|id[_\s-]?token|auth[_\s-]?token|session[_\s-]?token|api[_\s-]?key|secret[_\s-]?key|client[_\s-]?secret|private[_\s-]?key|smtp[_\s-]?(?:pass(?:word)?|pwd|auth|secret|user(?:name)?)|mail[_\s-]?(?:pass(?:word)?|pwd|auth)|pass(?:word)?|passwd|pwd|secret|authorization|set-cookie|cookie)\b|\u5BC6\u7801|\u6388\u6743\u7801)$OPT_KEY_QUOTE\s*[:\uFF1A=]\s*)$NOT_REDACTED_OR_MASK$NOT_REDACTED_AUTH_SCHEME$KV_VALUE_ATOM""",
     )
 
     // 7. 锁屏 PIN / 手势 / 解锁码（含冒号/等号写法与空格后 4-12 位数字；\b 避免误伤 spin）
@@ -175,7 +175,7 @@ object UnifiedRedactor {
             """uid|player_?uid|user_?id|account_?id|""" +
             """nick(?:name)?|role_?name|char(?:acter)?_?name|player_?name|user_?name|account_?name|display_?name|""" +
             """redeem|redeem_?codes?|gift_?codes?|cdk|visit_?star_?code|star_?code|""" +
-            """shizuku_?token|binder_?token|auth_?token|access_?token|refresh_?token|id_?token|session_?token|token|""" +
+            """shizuku_?token|binder_?token|github_?token|auth_?token|access_?token|refresh_?token|id_?token|session_?token|token|""" +
             """api_?key|apikey|secret_?key|private_?key|client_?secret|credential|secret|""" +
             """smtp_?pass(?:word)?|smtp_?pwd|smtp_?auth|smtp_?secret|smtp_?user(?:name)?|mail_?pass(?:word)?|""" +
             """password|passwd|pwd|authorization|set-cookie|cookie|""" +

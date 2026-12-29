@@ -295,6 +295,8 @@ class SettingsViewModel(
         )
     }.combine(appSettings.autoDownloadPolicy) { base, policy ->
         base.copy(autoDownloadPolicy = policy)
+    }.combine(appSettings.githubToken) { base, token ->
+        base.copy(githubToken = token)
     }.combine(projectRepository.state) { base, projectState ->
         val metadata = (projectState as? ProjectState.Ready)?.definition?.metadata
         base.copy(
@@ -429,6 +431,13 @@ class SettingsViewModel(
                 cdkJob?.cancel()
                 updateOperation.update { it.copy(cdkStatus = CdkStatus.None) }
                 appSettings.setMirrorchyanCdk(intent.cdk)
+            }
+
+            is SettingsIntent.SetGithubToken -> viewModelScope.launch {
+                if (updateSettingsLocked()) return@launch
+                val normalized = AppSettingsManager.sanitizeGithubToken(intent.token)
+                if (normalized == appSettings.githubToken.value) return@launch
+                appSettings.setGithubToken(normalized)
             }
 
             // 首页首帧就会发：设置可能还没读盘，rid 来自 PI 时 PI 也可能还在载，这时验就是空跑一趟
@@ -731,6 +740,7 @@ class SettingsViewModel(
                 abi = abi,
                 mirrorchyanRid = rid,
                 githubRepository = metadata.githubRepository,
+                githubToken = appSettings.githubToken.value.takeIf { reqSource == UpdateSource.GITHUB && it.isNotBlank() },
             ),
         )
         if (epoch != checkEpoch) return
@@ -788,6 +798,7 @@ class SettingsViewModel(
                 abi = abi,
                 mirrorchyanRid = rid,
                 githubRepository = metadata?.githubRepository,
+                githubToken = appSettings.githubToken.value.takeIf { reqSource == UpdateSource.GITHUB && it.isNotBlank() },
             ),
         )
         if (epoch != checkEpoch) return
@@ -898,6 +909,7 @@ class SettingsViewModel(
         val githubRepository = candidate?.githubRepository ?: metadata?.githubRepository
         val targetVersion = candidate?.version ?: requested.info.version
         val cdk = appSettings.mirrorchyanCdk.value
+        val githubToken = appSettings.githubToken.value
         // Mirror酱 无 CDK 必然解析失败；发请求前就地拦下，
         // 免得用户对着一个网络错误猜原因（MirrorChyanUpdateClient.resolve 有同款类型化校验兜其它调用方）
         if (source == UpdateSource.MIRRORCHYAN && cdk.isBlank()) {
@@ -924,6 +936,7 @@ class SettingsViewModel(
                     mirrorchyanRid = rid,
                     mirrorchyanCdk = cdk.takeIf { source == UpdateSource.MIRRORCHYAN && it.isNotBlank() },
                     githubRepository = githubRepository,
+                    githubToken = githubToken.takeIf { source == UpdateSource.GITHUB && it.isNotBlank() },
                     targetVersion = targetVersion,
                 ),
             )) {

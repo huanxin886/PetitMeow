@@ -243,6 +243,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         mirrorchyanCdk.value = cdk.trim()
     }
 
+    override val githubToken = MutableStateFlow("")
+
+    override suspend fun setGithubToken(token: String) {
+        githubToken.value = AppSettingsManager.sanitizeGithubToken(token)
+    }
+
     override val scheduleAppBlacklist = MutableStateFlow<Set<String>>(emptySet())
 
     override suspend fun setScheduleAppBlacklisted(packageName: String, blacklisted: Boolean) {

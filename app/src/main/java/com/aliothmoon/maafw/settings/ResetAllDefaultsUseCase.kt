@@ -32,7 +32,7 @@ sealed interface ResetAllDefaultsResult {
  *   防止重置中途与定时任务或浮窗起跑并发读写半重置状态；
  * - 重置全部持久化设置、任务参数覆写、壁纸、语言、抛竿自适应校准、预览悬浮键布局及实机框选校准覆写；
  * - **硬红线**：绝不删除 `account_stats/`、`account_salt.bin`、`fishing_stats/`、`harvest_stats/`、
- *   `overrides/blueprints/`，并保留用户已填 Mirror酱 CDK。
+ *   `overrides/blueprints/`，并保留用户已填 Mirror酱 CDK 与可选 GitHub Token。
  */
 class ResetAllDefaultsUseCase(
     private val isRunnerBusy: () -> Boolean,
@@ -58,7 +58,7 @@ class ResetAllDefaultsUseCase(
                 // 1. 清理自定义壁纸文件及关联状态
                 clearWallpaper()
 
-                // 2. 原子清空全部 app_settings DataStore 键（保留 Mirror酱 CDK）并同步刷新内存流
+                // 2. 原子清空全部 app_settings DataStore 键（保留 Mirror酱 CDK 与可选 GitHub Token）并同步刷新内存流
                 appSettings.resetAllDefaults()
 
                 // 3. 重置运行配置聚合根中的外观、全局/控制器/资源/任务选项与历史记忆参数

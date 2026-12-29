@@ -151,6 +151,7 @@ data class UpdatePanelState(
     val updateSource: UpdateSource = UpdateSource.GITHUB,
     val mirrorchyanAvailable: Boolean = false,
     val mirrorchyanCdk: String = "",
+    val githubToken: String = "",
     val autoCheckUpdate: Boolean = false,
     val autoDownloadPolicy: AutoDownloadPolicy = AutoDownloadPolicy.OFF,
     val checking: Boolean = false,
@@ -215,6 +216,9 @@ sealed interface SettingsIntent {
     data class SetUpdateSource(val source: UpdateSource) : SettingsIntent
     /** 只在 Mirror酱 源时有意义；空值在下载前置拦截（CDK_REQUIRED） */
     data class SetMirrorchyanCdk(val cdk: String) : SettingsIntent
+
+    /** 可选 GitHub Personal Access Token；留空则匿名请求，仅用于提高 GitHub API 限流额度 */
+    data class SetGithubToken(val token: String) : SettingsIntent
 
     /** 进设置页时验一次已填的 CDK */
     data object VerifyCdk : SettingsIntent

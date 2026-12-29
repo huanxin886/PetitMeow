@@ -94,7 +94,7 @@ class AppSettingsManager internal constructor(
          *
          * 不在列：提权后端与 Shizuku 几项（换台设备不一定有 Root / Shizuku）、虚拟屏分辨率（看屏幕）、
          * 运行通知的展示方式（超级岛、实时更新看 ROM）、背景图与运行通知的自定义图标（图不进文件）、
-         * 唤醒解锁、Mirror酱 CDK、应用黑名单（看装了什么）、
+         * 唤醒解锁、Mirror酱 CDK、GitHub Token、应用黑名单（看装了什么）、
          * 本地视觉推理线程数与分模型精度（受本机真实核数 <=50% 上限与本地资源包变体约束，严禁跨机导入）、
          * 本机配置风险弹窗「永不提示」标记（与当前设备硬件强绑定，严禁跨机导入）、
          * 遥测开关（本机关了的，导入一份开着的备份不能被重新打开）。
@@ -175,6 +175,26 @@ class AppSettingsManager internal constructor(
 
         /** 05-08：锁屏唤醒凭据解密辅助（兼容旧版明文并回报是否需迁移回写）。 */
         internal fun decryptWakeCredential(
+            stored: String,
+            cipher: CredentialCipher = CredentialCipher.default(),
+        ): CredentialCipher.DecryptResult = cipher.decryptDetailed(stored)
+
+        /** 清洗用户输入的 GitHub Token（剔除剪贴板常见换行与首尾空白）；留空表示匿名请求。 */
+        internal fun sanitizeGithubToken(rawToken: String): String =
+            rawToken.replace("\r", "").replace("\n", "").trim()
+
+        /** 可选 GitHub Token 加密写盘辅助（经 CredentialCipher 使用 Android Keystore AES-256-GCM 加密）。 */
+        internal fun encryptGithubToken(
+            rawToken: String,
+            cipher: CredentialCipher = CredentialCipher.default(),
+        ): String {
+            val clean = sanitizeGithubToken(rawToken)
+            if (clean.isEmpty()) return ""
+            return cipher.encrypt(clean)
+        }
+
+        /** 可选 GitHub Token 解密辅助（兼容历史明文并回报是否需迁移回写）。 */
+        internal fun decryptGithubToken(
             stored: String,
             cipher: CredentialCipher = CredentialCipher.default(),
         ): CredentialCipher.DecryptResult = cipher.decryptDetailed(stored)
@@ -354,6 +374,9 @@ class AppSettingsManager internal constructor(
     private val _mirrorchyanCdk = MutableStateFlow(defaults.mirrorchyanCdk)
     override val mirrorchyanCdk: StateFlow<String> = _mirrorchyanCdk.asStateFlow()
 
+    private val _githubToken = MutableStateFlow(defaults.githubToken)
+    override val githubToken: StateFlow<String> = _githubToken.asStateFlow()
+
     private val _scheduleAppBlacklist = MutableStateFlow(parsePackageList(defaults.scheduleAppBlacklist))
     override val scheduleAppBlacklist: StateFlow<Set<String>> = _scheduleAppBlacklist.asStateFlow()
 
@@ -490,6 +513,7 @@ class AppSettingsManager internal constructor(
     private var lastAppliedSnapshot: AppSettings? = null
     // 仅在密文变化时才调用 Keystore AES-GCM 解密，避免任意无关开关写入都触发跨进程 Keystore 解密
     private var cachedWakeCiphertext: String? = null
+    private var cachedGithubTokenCiphertext: String? = null
 
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
@@ -726,6 +750,43 @@ class AppSettingsManager internal constructor(
             if (prev == null || prev.mirrorchyanCdk != s.mirrorchyanCdk) {
                 _mirrorchyanCdk.value = s.mirrorchyanCdk
             }
+            // 经 CredentialCipher 解密可选 GitHub Token；仅密文实际变动时才访问 Keystore，遇历史明文时透明回写密文
+            if (prev == null || s.githubToken != cachedGithubTokenCiphertext) {
+                val tokenResult = if (s.githubToken.isEmpty()) {
+                    null
+                } else {
+                    runCatching {
+                        decryptGithubToken(s.githubToken, credentialCipher)
+                    }.onFailure {
+                        Timber.w(it, "Failed to decrypt githubToken; falling back to empty")
+                    }.getOrNull()
+                }
+                val resolvedTokenPlain = sanitizeGithubToken(tokenResult?.plaintext.orEmpty())
+                _githubToken.value = resolvedTokenPlain
+                if (s.githubToken.isEmpty() || tokenResult != null) {
+                    cachedGithubTokenCiphertext = s.githubToken
+                }
+                if (allowSelfHeal && tokenResult?.migratedFromLegacyPlaintext == true && resolvedTokenPlain.isNotEmpty()) {
+                    val encryptedToken = runCatching {
+                        encryptGithubToken(resolvedTokenPlain, credentialCipher)
+                    }.getOrNull()
+                    if (!encryptedToken.isNullOrEmpty()) {
+                        scope.launch {
+                            try {
+                                context.dataStore.edit { prefs ->
+                                    if (prefs[AppSettingsSchema.githubToken] == s.githubToken) {
+                                        prefs[AppSettingsSchema.githubToken] = encryptedToken
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Timber.w(e, "Failed to migrate legacy plaintext githubToken")
+                            }
+                        }
+                    }
+                }
+            }
             if (prev == null || prev.scheduleAppBlacklist != s.scheduleAppBlacklist) {
                 _scheduleAppBlacklist.value = parsePackageList(s.scheduleAppBlacklist)
             }
@@ -908,20 +969,28 @@ class AppSettingsManager internal constructor(
 
     /**
      * 原子清空 `app_settings.preferences_pb` 中的全部键（含本机推理/LUT/预览/主题/更新/无障碍急停等非便携键），
-     * 仅保留用户已填 Mirror酱 CDK（第三方付费授权码，防止误删），并同步刷新全部内存 StateFlow 至出厂默认。
+     * 仅保留用户已填 Mirror酱 CDK 与可选 GitHub Token（本地授权凭据，防止误删），并同步刷新全部内存 StateFlow 至出厂默认。
      * 绝不触碰任何钓鱼/收获/账号统计数据。
      */
     override suspend fun resetAllDefaults() {
         var preservedCdk = ""
+        var preservedGithubToken = ""
         context.dataStore.edit { prefs ->
             preservedCdk = prefs[AppSettingsSchema.mirrorchyanCdk].orEmpty()
+            preservedGithubToken = prefs[AppSettingsSchema.githubToken].orEmpty()
             prefs.clear()
             if (preservedCdk.isNotEmpty()) {
                 prefs[AppSettingsSchema.mirrorchyanCdk] = preservedCdk
             }
+            if (preservedGithubToken.isNotEmpty()) {
+                prefs[AppSettingsSchema.githubToken] = preservedGithubToken
+            }
         }
         applySnapshotToFlows(
-            defaults.copy(mirrorchyanCdk = preservedCdk),
+            defaults.copy(
+                mirrorchyanCdk = preservedCdk,
+                githubToken = preservedGithubToken,
+            ),
             allowSelfHeal = false,
         )
         com.aliothmoon.maafw.stats.AccountScopedStatsBus.setMultiAccountEnabled(
@@ -1166,6 +1235,15 @@ class AppSettingsManager internal constructor(
 
     override suspend fun setMirrorchyanCdk(cdk: String): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[mirrorchyanCdk] = cdk.trim() }
+    }
+
+    override suspend fun setGithubToken(token: String): Unit = with(AppSettingsSchema) {
+        val sanitized = sanitizeGithubToken(token)
+        val encrypted = encryptGithubToken(sanitized, credentialCipher)
+        context.dataStore.edit { it[githubToken] = encrypted }
+        // 落盘后立即刷新内存流，确保用户粘贴后紧接着点击检查更新不会读到旧值；
+        // 保持 cachedGithubTokenCiphertext 由 DataStore collect 幂等收敛，杜绝并发写乱序陈旧
+        _githubToken.value = sanitized
     }
 
     override suspend fun setScheduleAppBlacklisted(packageName: String, blacklisted: Boolean) {

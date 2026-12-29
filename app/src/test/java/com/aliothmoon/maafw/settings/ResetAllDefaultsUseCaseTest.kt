@@ -122,6 +122,7 @@ class ResetAllDefaultsUseCaseTest {
                 updateChannel.value = UpdateChannel.BETA
                 updateSource.value = UpdateSource.MIRRORCHYAN
                 mirrorchyanCdk.value = "paid-cdk-keep"
+                githubToken.value = "ghp_personal_keep_123456"
             }
 
             val configStore = InMemoryUserConfigurationStore(
@@ -205,6 +206,7 @@ class ResetAllDefaultsUseCaseTest {
             assertEquals(UpdateChannel.STABLE, settings.updateChannel.value)
             assertEquals(UpdateSource.GITHUB, settings.updateSource.value)
             assertEquals("paid-cdk-keep", settings.mirrorchyanCdk.value)
+            assertEquals("ghp_personal_keep_123456", settings.githubToken.value)
 
             // UserConfiguration 保留初始化与欢迎标记，清空主题/选项覆写/记住的参数
             val updatedCfg = configStore.current

@@ -15,15 +15,18 @@ import io.github.z4kn4fein.semver.Version
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * GitHub releases 的 API 取数与解析：支持按 tag 单条查询与带 ETag/304 条件请求的分页列表
+ * GitHub releases 的 API 取数与解析：支持按 tag 单条查询与带 ETag/304 条件请求的分页列表；
+ * 可选携带用户配置的 Personal Access Token（仅向 `https://api.github.com` 发送）以提升限流额度。
  */
 internal class GitHubReleasesApi(
     private val helper: HttpClientHelper,
+    private val tokenProvider: () -> String? = { null },
 ) {
     internal data class Release(
         val tag: String,
@@ -70,18 +73,35 @@ internal class GitHubReleasesApi(
     fun parseRepository(rawUrl: String?): String? =
         rawUrl?.trim()?.takeIf(REPOSITORY_PATTERN::matches)
 
+    internal sealed interface AuthHeaderResolution {
+        data object Anonymous : AuthHeaderResolution
+        data class Authorized(val headerValue: String) : AuthHeaderResolution
+        data object InvalidToken : AuthHeaderResolution
+    }
+
     /** 单条 tag 查 release，避免翻页消耗匿名额度；404 时由上层回退列表按版本号匹配 */
-    suspend fun releaseByTag(repository: String, rawVersion: String): TagLookupOutcome {
+    suspend fun releaseByTag(
+        repository: String,
+        rawVersion: String,
+        githubToken: String? = null,
+    ): TagLookupOutcome {
         val candidateTag = if (rawVersion.startsWith("v", ignoreCase = true)) rawVersion else "v$rawVersion"
         val url = buildTagUrl(repository, candidateTag)
-        val response = helper.get(url, headers = API_HEADERS)
+        val auth = resolveAuthHeader(url, githubToken ?: tokenProvider())
+        if (auth is AuthHeaderResolution.InvalidToken) {
+            return TagLookupOutcome.Failed(UpdateCheckFailure.GITHUB_TOKEN_INVALID)
+        }
+        val headers = buildApiHeaders(auth)
+        val usedToken = auth is AuthHeaderResolution.Authorized
+        val response = helper.get(url, headers = headers)
         val sc = response.code
+        val rateLimitRemaining = response.header(HEADER_RATE_LIMIT_REMAINING)
         val body = response.readBody()
         if (sc == NOT_FOUND) return TagLookupOutcome.NotFound
         if (!sc.isSuccess()) {
             val serverMessage = parseJsonObject(body)?.string("message")
             return TagLookupOutcome.Failed(
-                apiFailureReason(sc),
+                apiFailureReason(sc, usedToken, rateLimitRemaining, serverMessage),
                 detail = serverMessage?.let(::uiTextFromFramework)
                     ?: uiTextOf(R.string.update_detail_http_status, sc),
             )
@@ -91,18 +111,28 @@ internal class GitHubReleasesApi(
         return TagLookupOutcome.Found(parsed)
     }
 
-    suspend fun releases(repository: String): UpdateSourceOutcome<List<Release>> {
+    suspend fun releases(
+        repository: String,
+        githubToken: String? = null,
+    ): UpdateSourceOutcome<List<Release>> {
+        val apiUrl = buildApiUrl(repository)
+        val auth = resolveAuthHeader(apiUrl, githubToken ?: tokenProvider())
+        if (auth is AuthHeaderResolution.InvalidToken) {
+            return UpdateSourceOutcome.Failed(UpdateCheckFailure.GITHUB_TOKEN_INVALID)
+        }
+        val baseHeaders = buildApiHeaders(auth)
+        val usedToken = auth is AuthHeaderResolution.Authorized
         val cached = listCache[repository]
         val releases = mutableListOf<Release>()
         var page1Etag: String? = null
         for (page in 1..MAX_PAGES) {
             val headers = if (page == 1 && cached != null) {
-                API_HEADERS + ("If-None-Match" to cached.etag)
+                baseHeaders + ("If-None-Match" to cached.etag)
             } else {
-                API_HEADERS
+                baseHeaders
             }
             val response = helper.get(
-                buildApiUrl(repository),
+                apiUrl,
                 buildMap {
                     put("per_page", PAGE_SIZE.toString())
                     put("page", page.toString())
@@ -110,6 +140,7 @@ internal class GitHubReleasesApi(
                 headers,
             )
             val sc = response.code
+            val rateLimitRemaining = response.header(HEADER_RATE_LIMIT_REMAINING)
             // 省的是流量与解析：匿名请求的 304 照样占每小时 60 次的额度，带了 Authorization 才不占
             if (sc == NOT_MODIFIED && page == 1 && cached != null) {
                 response.close()
@@ -122,7 +153,7 @@ internal class GitHubReleasesApi(
             if (!sc.isSuccess()) {
                 val serverMessage = parseJsonObject(body)?.string("message")
                 return UpdateSourceOutcome.Failed(
-                    apiFailureReason(sc),
+                    apiFailureReason(sc, usedToken, rateLimitRemaining, serverMessage),
                     detail = serverMessage?.let(::uiTextFromFramework)
                         ?: uiTextOf(R.string.update_detail_http_status, sc),
                 )
@@ -243,23 +274,85 @@ internal class GitHubReleasesApi(
             .build()
             .toString()
 
-    /** 429 与 403 都按限流归类：不带 token 的匿名额度被这两者覆盖 */
-    private fun apiFailureReason(statusCode: Int): UpdateCheckFailure =
-        if (statusCode == TOO_MANY_REQUESTS || statusCode == FORBIDDEN) {
-            UpdateCheckFailure.RATE_LIMITED
+    private fun buildApiHeaders(auth: AuthHeaderResolution): Map<String, String> =
+        if (auth is AuthHeaderResolution.Authorized) {
+            API_HEADERS + (HEADER_AUTHORIZATION to auth.headerValue)
         } else {
-            UpdateCheckFailure.HTTP
+            API_HEADERS
         }
+
+    /**
+     * 区分 Token 失效（401）、限流（429 与匿名 403 / 认证后配额归零 403）与普通服务端错误。
+     */
+    private fun apiFailureReason(
+        statusCode: Int,
+        usedToken: Boolean,
+        rateLimitRemaining: String?,
+        serverMessage: String?,
+    ): UpdateCheckFailure = when {
+        statusCode == UNAUTHORIZED && usedToken -> UpdateCheckFailure.GITHUB_TOKEN_INVALID
+        statusCode == TOO_MANY_REQUESTS -> UpdateCheckFailure.RATE_LIMITED
+        statusCode == FORBIDDEN -> {
+            val isRateLimited = !usedToken ||
+                rateLimitRemaining?.trim() == "0" ||
+                serverMessage?.contains("rate limit", ignoreCase = true) == true
+            if (isRateLimited) UpdateCheckFailure.RATE_LIMITED else UpdateCheckFailure.HTTP
+        }
+        else -> UpdateCheckFailure.HTTP
+    }
 
     private fun Int.isSuccess(): Boolean = this in 200..299
 
-    private companion object {
+    internal companion object {
         const val PAGE_SIZE = 100
         const val MAX_PAGES = 3
         const val NOT_MODIFIED = 304
+        const val UNAUTHORIZED = 401
         const val FORBIDDEN = 403
         const val NOT_FOUND = 404
         const val TOO_MANY_REQUESTS = 429
+        private const val GITHUB_API_HOST = "api.github.com"
+        private const val HTTPS_DEFAULT_PORT = 443
+        private const val HEADER_AUTHORIZATION = "Authorization"
+        private const val HEADER_RATE_LIMIT_REMAINING = "X-RateLimit-Remaining"
+
+        /**
+         * 严格按目标 URL 判定是否附加 `Authorization: Bearer <token>`：
+         * - 未配置或空白 -> [AuthHeaderResolution.Anonymous]（完全匿名）；
+         * - 仅允许向 `https://api.github.com:443/...`（且无内嵌凭证）发送，绝不向第三方镜像/CDN/HTTP 明文泄露；
+         * - 兼容剥离误粘贴的 `Bearer ` / `token ` 前缀与首尾/换行空白；若仍含非可见 ASCII 或内部空白，
+         *   返回 [AuthHeaderResolution.InvalidToken]，避免把非法字符传给 OkHttp `header()` 引发异常。
+         */
+        internal fun resolveAuthHeader(url: String, rawToken: String?): AuthHeaderResolution {
+            val stripped = rawToken?.replace("\r", "")?.replace("\n", "")?.trim().orEmpty()
+            if (stripped.isEmpty()) return AuthHeaderResolution.Anonymous
+            val cleaned = stripAuthSchemePrefix(stripped)
+            if (cleaned.isEmpty() || !cleaned.all { it in '\u0021'..'\u007E' }) {
+                return AuthHeaderResolution.InvalidToken
+            }
+            if (!isOfficialGitHubApiUrl(url)) {
+                return AuthHeaderResolution.Anonymous
+            }
+            return AuthHeaderResolution.Authorized("Bearer $cleaned")
+        }
+
+        internal fun isOfficialGitHubApiUrl(url: String): Boolean {
+            val parsed = url.toHttpUrlOrNull() ?: return false
+            return parsed.isHttps &&
+                parsed.host.equals(GITHUB_API_HOST, ignoreCase = true) &&
+                parsed.port == HTTPS_DEFAULT_PORT &&
+                parsed.username.isEmpty() &&
+                parsed.password.isEmpty()
+        }
+
+        private fun stripAuthSchemePrefix(value: String): String {
+            for (prefix in listOf("Bearer ", "token ")) {
+                if (value.startsWith(prefix, ignoreCase = true)) {
+                    return value.substring(prefix.length).trim()
+                }
+            }
+            return value
+        }
         val API_HEADERS = mapOf(
             "Accept" to "application/vnd.github+json",
             "X-GitHub-Api-Version" to "2022-11-28",
@@ -346,7 +439,7 @@ internal class GitHubUpdateClient(
                 )
             }
         }
-        val releases = when (val outcome = api.releases(repository)) {
+        val releases = when (val outcome = api.releases(repository, request.githubToken)) {
             is UpdateSourceOutcome.Failed -> return UpdateCheckResult.SourceFailed(
                 source,
                 outcome.reason,
@@ -399,15 +492,29 @@ internal class GitHubUpdateClient(
         }?.eligible
         if (frozenTarget != null) {
             if (cached != null) return toResolved(cached)
-            return resolvePinned(repository, requestedTargetVersion!!, frozenTarget, request.abi, request.channel)
+            return resolvePinned(
+                repository = repository,
+                rawVersion = requestedTargetVersion!!,
+                version = frozenTarget,
+                abi = request.abi,
+                channel = request.channel,
+                githubToken = request.githubToken,
+            )
         }
         // 已冻结用户确认的目标版本时不再重新向 Mirror酱 拉取最新版本，防止确认与下载版本漂移
         val pinned = mirrorPinned(request.mirrorchyanRid, request.channel, request.abi, request.currentVersion)
         if (pinned != null) {
-            return resolvePinned(repository, pinned.first.version, pinned.second, request.abi, request.channel)
+            return resolvePinned(
+                repository = repository,
+                rawVersion = pinned.first.version,
+                version = pinned.second,
+                abi = request.abi,
+                channel = request.channel,
+                githubToken = request.githubToken,
+            )
         }
         val eligible = cached ?: run {
-            val releases = when (val outcome = api.releases(repository)) {
+            val releases = when (val outcome = api.releases(repository, request.githubToken)) {
                 is UpdateSourceOutcome.Failed -> return UpdateResolveResult.Failed(
                     source,
                     outcome.reason,
@@ -437,11 +544,12 @@ internal class GitHubUpdateClient(
         version: Version,
         abi: AndroidAbi,
         channel: UpdateChannel?,
+        githubToken: String?,
     ): UpdateResolveResult {
         if (channel != null && !version.allowedFor(channel)) {
             return UpdateResolveResult.Failed(source, UpdateCheckFailure.NO_MATCHING_ASSET)
         }
-        when (val lookup = api.releaseByTag(repository, rawVersion)) {
+        when (val lookup = api.releaseByTag(repository, rawVersion, githubToken)) {
             is GitHubReleasesApi.TagLookupOutcome.Found -> {
                 if (UpdateVersion.parse(lookup.release.tag) == version) {
                     if (channel == UpdateChannel.STABLE && lookup.release.prerelease) {
@@ -458,7 +566,7 @@ internal class GitHubUpdateClient(
 
             GitHubReleasesApi.TagLookupOutcome.NotFound -> Unit
         }
-        val releases = when (val outcome = api.releases(repository)) {
+        val releases = when (val outcome = api.releases(repository, githubToken)) {
             is UpdateSourceOutcome.Failed -> return UpdateResolveResult.Failed(
                 source,
                 outcome.reason,

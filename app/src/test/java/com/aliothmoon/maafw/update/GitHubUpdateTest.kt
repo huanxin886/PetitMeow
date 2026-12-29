@@ -26,12 +26,14 @@ class GitHubUpdateTest {
         currentVersion: String = "1.0.0",
         abi: AndroidAbi = AndroidAbi.ARM64,
         channel: UpdateChannel = UpdateChannel.STABLE,
+        githubToken: String? = null,
     ) = UpdateCheckRequest(
         source = UpdateSource.GITHUB,
         currentVersion = currentVersion,
         githubRepository = repository,
         abi = abi,
         channel = channel,
+        githubToken = githubToken,
     )
 
     private fun resolveRequest(
@@ -39,12 +41,14 @@ class GitHubUpdateTest {
         currentVersion: String = "1.0.0",
         abi: AndroidAbi = AndroidAbi.ARM64,
         channel: UpdateChannel = UpdateChannel.STABLE,
+        githubToken: String? = null,
     ) = UpdateResolveRequest(
         source = UpdateSource.GITHUB,
         currentVersion = currentVersion,
         githubRepository = repository,
         abi = abi,
         channel = channel,
+        githubToken = githubToken,
     )
 
     @Test
@@ -644,6 +648,138 @@ class GitHubUpdateTest {
                 .resolve(resolveRequest(abi = AndroidAbi.UNIVERSAL)),
         )
     }
+
+    @Test
+    fun `optional github token attaches bearer header on check, tag resolve, and provider fallback while blank stays anonymous`() =
+        runBlocking {
+            val checkGateway = RecordingHttpClientHelper(
+                FakeHttpResponse(200, releases(release("v1.2.0", assets = assets(asset("app-arm64-v8a.apk"))))),
+            )
+            val checkResult = client(checkGateway).check(
+                checkRequest(githubToken = "  Bearer ghp_testToken1234567890\n"),
+            )
+            assertTrue(checkResult is UpdateCheckResult.UpdateAvailable)
+            assertEquals(
+                "Bearer ghp_testToken1234567890",
+                checkGateway.requests.single().second["Authorization"],
+            )
+
+            // 空白 token 保持匿名，不发送 Authorization 头
+            val blankGateway = RecordingHttpClientHelper(
+                FakeHttpResponse(200, releases(release("v1.2.0", assets = assets(asset("app-arm64-v8a.apk"))))),
+            )
+            client(blankGateway).check(checkRequest(githubToken = "  \r\n "))
+            assertNull(blankGateway.requests.single().second["Authorization"])
+
+            // tokenProvider 为热更/模型服务共享的 GitHubReleasesApi 自动注入认证头
+            val providerGateway = RecordingHttpClientHelper(
+                FakeHttpResponse(200, releases(release("v1.2.0", assets = assets(asset("app-arm64-v8a.apk"))))),
+                FakeHttpResponse(200, release("v1.2.0", assets = assets(asset("app-arm64-v8a.apk")))),
+            )
+            val sharedApi = GitHubReleasesApi(providerGateway.mock) { "github_pat_11ABC_exampleToken999" }
+            assertTrue(sharedApi.releases("maaxyz/example") is UpdateSourceOutcome.Ok)
+            assertTrue(sharedApi.releaseByTag("maaxyz/example", "1.2.0") is GitHubReleasesApi.TagLookupOutcome.Found)
+            assertEquals(
+                listOf(
+                    "Bearer github_pat_11ABC_exampleToken999",
+                    "Bearer github_pat_11ABC_exampleToken999",
+                ),
+                providerGateway.requests.map { it.second["Authorization"] },
+            )
+        }
+
+    @Test
+    fun `auth header guard strictly restricts token to official https api github com and rejects malformed tokens`() =
+        runBlocking {
+            val token = "github_pat_11VALID_0123456789abcdef"
+            assertEquals(
+                GitHubReleasesApi.AuthHeaderResolution.Authorized("Bearer $token"),
+                GitHubReleasesApi.resolveAuthHeader("https://api.github.com/repos/o/r/releases", token),
+            )
+            assertEquals(
+                GitHubReleasesApi.AuthHeaderResolution.Authorized("Bearer $token"),
+                GitHubReleasesApi.resolveAuthHeader("https://api.github.com/repos/o/r/releases", "token $token"),
+            )
+            assertEquals(
+                GitHubReleasesApi.AuthHeaderResolution.Anonymous,
+                GitHubReleasesApi.resolveAuthHeader("https://api.github.com/repos/o/r/releases", "   "),
+            )
+
+            // 非官方 API 域名、HTTP 明文、非 443 端口、代理/镜像、CDN 与带内嵌凭证 URL 绝不附加 Authorization
+            val forbiddenUrls = listOf(
+                "http://api.github.com/repos/o/r/releases",
+                "https://api.github.com:8443/repos/o/r/releases",
+                "https://api.github.com.evil.example/repos/o/r/releases",
+                "https://user:pass@api.github.com/repos/o/r/releases",
+                "https://ghproxy.net/https://api.github.com/repos/o/r/releases",
+                "https://github.com/o/r/releases/download/v1.0.0/app.apk",
+                "https://objects.githubusercontent.com/github-production-release-asset/1",
+            )
+            for (url in forbiddenUrls) {
+                assertEquals(
+                    "Must never send GitHub token to $url",
+                    GitHubReleasesApi.AuthHeaderResolution.Anonymous,
+                    GitHubReleasesApi.resolveAuthHeader(url, token),
+                )
+            }
+
+            // 含内部空格或非 ASCII 字符的非法 token 在发请求前即报错，绝不触发 OkHttp header 异常
+            val badGateway = RecordingHttpClientHelper()
+            val badOutcome = client(badGateway).check(checkRequest(githubToken = "bad token with space"))
+            assertEquals(
+                UpdateCheckResult.SourceFailed(UpdateSource.GITHUB, UpdateCheckFailure.GITHUB_TOKEN_INVALID),
+                badOutcome,
+            )
+            assertTrue(badGateway.requests.isEmpty())
+        }
+
+    @Test
+    fun `authorized 401 maps to GITHUB_TOKEN_INVALID and 403 distinguishes rate limit from other errors`() =
+        runBlocking {
+            val unauthorizedGateway = RecordingHttpClientHelper(
+                FakeHttpResponse(401, """{"message":"Bad credentials"}"""),
+            )
+            assertEquals(
+                UpdateCheckResult.SourceFailed(
+                    UpdateSource.GITHUB,
+                    UpdateCheckFailure.GITHUB_TOKEN_INVALID,
+                    detail = uiTextFromFramework("Bad credentials"),
+                ),
+                client(unauthorizedGateway).check(checkRequest(githubToken = "ghp_expired_token_123456")),
+            )
+
+            val rateLimitedGateway = RecordingHttpClientHelper(
+                FakeHttpResponse(
+                    code = 403,
+                    body = """{"message":"API rate limit exceeded"}""",
+                    headers = mapOf("X-RateLimit-Remaining" to "0"),
+                ),
+            )
+            assertEquals(
+                UpdateCheckResult.SourceFailed(
+                    UpdateSource.GITHUB,
+                    UpdateCheckFailure.RATE_LIMITED,
+                    detail = uiTextFromFramework("API rate limit exceeded"),
+                ),
+                client(rateLimitedGateway).check(checkRequest(githubToken = "ghp_valid_token_123456")),
+            )
+
+            val forbiddenNonRateLimitGateway = RecordingHttpClientHelper(
+                FakeHttpResponse(
+                    code = 403,
+                    body = """{"message":"Resource not accessible by personal access token"}""",
+                    headers = mapOf("X-RateLimit-Remaining" to "4999"),
+                ),
+            )
+            assertEquals(
+                UpdateCheckResult.SourceFailed(
+                    UpdateSource.GITHUB,
+                    UpdateCheckFailure.HTTP,
+                    detail = uiTextFromFramework("Resource not accessible by personal access token"),
+                ),
+                client(forbiddenNonRateLimitGateway).check(checkRequest(githubToken = "ghp_valid_token_123456")),
+            )
+        }
 
     private fun releases(vararg values: String): String = "[${values.joinToString(",")}]"
 

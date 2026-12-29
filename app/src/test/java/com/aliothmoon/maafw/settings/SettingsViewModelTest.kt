@@ -968,6 +968,60 @@ class SettingsViewModelTest {
         assertFalse(latestPanel(viewModel).downloading)
     }
 
+    @Test
+    fun `optional github token is passed only to github source requests and omitted when blank or using mirror`() =
+        runTest {
+            val checkRequests = mutableListOf<UpdateCheckRequest>()
+            val resolveRequests = mutableListOf<UpdateResolveRequest>()
+            val settings = FakeAppSettingsGateway()
+            val viewModel = viewModel(
+                settings = settings,
+                service = mockk {
+                    coEvery { verifyCdk(any()) } returns CdkVerification.Unverified
+                    coEvery { check(any()) } coAnswers {
+                        val req = firstArg<UpdateCheckRequest>()
+                        checkRequests += req
+                        UpdateCheckResult.UpdateAvailable(req.source, UpdateInfo("2.0.0"))
+                    }
+                    coEvery { resolve(any()) } coAnswers {
+                        val req = firstArg<UpdateResolveRequest>()
+                        resolveRequests += req
+                        UpdateResolveResult.Resolved(
+                            ResolvedUpdate(req.source, "2.0.0", "https://github.com/app.apk", "a".repeat(64)),
+                        )
+                    }
+                },
+            )
+
+            // 1) 未填 token -> 匿名请求（githubToken == null）
+            viewModel.onIntent(SettingsIntent.SetUpdateSource(UpdateSource.GITHUB))
+            viewModel.onIntent(SettingsIntent.CheckUpdate)
+            viewModel.onIntent(SettingsIntent.DownloadUpdate)
+            advanceUntilIdle()
+            assertNull(checkRequests.last().githubToken)
+            assertNull(resolveRequests.last().githubToken)
+
+            // 2) 填入带首尾换行的可选 token -> 清洗落盘并透传给 GitHub check/resolve
+            viewModel.onIntent(SettingsIntent.SetGithubToken("  ghp_optionalToken123456\n "))
+            advanceUntilIdle()
+            assertEquals("ghp_optionalToken123456", latestPanel(viewModel).githubToken)
+
+            viewModel.onIntent(SettingsIntent.CheckUpdate)
+            viewModel.onIntent(SettingsIntent.DownloadUpdate)
+            advanceUntilIdle()
+            assertEquals("ghp_optionalToken123456", checkRequests.last().githubToken)
+            assertEquals("ghp_optionalToken123456", resolveRequests.last().githubToken)
+
+            // 3) 切到 Mirror酱 源 -> 绝不向 Mirror酱 请求透传 githubToken
+            viewModel.onIntent(SettingsIntent.SetUpdateSource(UpdateSource.MIRRORCHYAN))
+            viewModel.onIntent(SettingsIntent.SetMirrorchyanCdk("mirror-cdk"))
+            viewModel.onIntent(SettingsIntent.CheckUpdate)
+            viewModel.onIntent(SettingsIntent.DownloadUpdate)
+            advanceUntilIdle()
+            assertNull(checkRequests.last().githubToken)
+            assertNull(resolveRequests.last().githubToken)
+        }
+
     // uiState 用 stateIn(WhileSubscribed)；直接 .value 会拿 initialValue。订阅一次
     // 等 combine 跑完，再读才有最新 updateOperation
     private suspend fun latestPanel(viewModel: SettingsViewModel): UpdatePanelState =
