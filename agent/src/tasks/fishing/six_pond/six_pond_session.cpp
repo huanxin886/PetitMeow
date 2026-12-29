@@ -39,7 +39,7 @@ namespace {
 constexpr double kPi = std::numbers::pi;
 constexpr double kSkipZoneRadius720 = 60.0;
 constexpr double kSkipZoneTtlS = 22.0;
-constexpr double kTurboSkipZoneTtlS = 75.0;
+constexpr double kTurboSkipZoneTtlS = 180.0;
 
 std::string format_fixed(double v, int prec) {
     std::ostringstream oss;
@@ -1022,9 +1022,11 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
         turbo_moving_turn && stick_.is_multitouch() && (calibrated_ppd_.has_value() || scale_samples_ >= 2);
     bool moved_during_turn = false;
     if (can_moving_turn && std::abs(open_loop_pre_yaw_deg) >= 5.0) {
-        // 已预偏 +bias°（如 +37°），剩余单段 53° 视角从 bias° 转至 90°；叠加 +1.5° 触控死区补偿消除欠转中途 trims。
+        // 已预偏 +bias°（如 +37°），剩余单段 53° 视角从 bias° 转至 90°；
+        // maintain_sprint_hold 在转镜前约占 65ms 处于起始角，按时间加权零漂移公式取 0.66*rem_deg（-55°）抵消内偏，
+        // 避免贴近抬高池墙角导致后续长边剐蹭超时。
         const double rem_deg = std::clamp(open_loop_pre_yaw_deg, 5.0, 90.0);
-        const double mid_screen_rad = (-90.0 + 0.5 * rem_deg) * (kPi / 180.0);
+        const double mid_screen_rad = (-90.0 + 0.66 * rem_deg) * (kPi / 180.0);
         CruiseControlOptions copts{};
         copts.enforce_outer_ring = true;
         copts.sprint_requested = enable_sprint_;
@@ -1041,18 +1043,33 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
                     out.error = "手动停止";
                     return out;
                 }
-                detail::emit_debug(ctx_, "[SIX][LEG_FALLBACK] 并发开环补转触控未完成，降级常规转镜");
+                detail::emit_debug(ctx_, "[SIX][LEG_FALLBACK] 并发开环补转触控未完成，检测网格角自愈回正");
+                (void)sleep_checked(ctx_, 0.070, deadline_s_);
+                const auto chk = capture_six_frame(ctx_, true);
+                const auto chk_yaw = chk.ok ? estimate_pair_grid_yaw(chk.norm_720.view()) : std::nullopt;
+                if (!chk_yaw.has_value() || std::abs(*chk_yaw) > 22.0) {
+                    (void)burst_yaw(0.5 * rem_deg * ppd_, /*resume_move=*/false);
+                    (void)sleep_checked(ctx_, 0.070, deadline_s_);
+                }
+                const auto rem_turn = turn_degrees(0.0, /*resume_move=*/false);
+                if (!rem_turn.ok()) {
+                    out.stopped = ctx_.should_stop();
+                    out.error = rem_turn.error;
+                    return out;
+                }
+                moved_during_turn = true;
             } else {
                 moved_during_turn = true;
             }
         }
     } else if (can_moving_turn && std::abs(pre_turn_deg - 90.0) < 1.0) {
-        // 标准 90° 换位拆为两段 45° 并发疾跑（每段补 +2.0° Unity 触控起拖死区补偿 -> 47°，
-        // 消除 R8 长边系统性 -3.8° 欠转导致的 1~2 次中途 yaw_trim，将长边压回 ~2.6s）。
+        // 标准 90° 换位拆为两段 45° 并发疾跑：
+        // 前段计入 maintain_sprint_hold 约 65ms 起转前滞后，取 -14.4° (-0.08*pi) 实现零内偏；
+        // 后段取 -64.8° (-0.36*pi) 轻贴外侧白粉步道，彻底远离内侧蓝砖与抬高池绿墙角。
         CruiseControlOptions copts{};
         copts.enforce_outer_ring = true;
         copts.sprint_requested = enable_sprint_;
-        if (stick_.drive_cruise(-0.125 * kPi, 1.0, copts)) {
+        if (stick_.drive_cruise(-0.08 * kPi, 1.0, copts)) {
             if (enable_sprint_) {
                 SprintHoldConfig scfg{};
                 scfg.mode = SprintControlMode::HoldLatch;
@@ -1066,9 +1083,24 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
                     out.error = "手动停止";
                     return out;
                 }
-                detail::emit_debug(ctx_, "[SIX][LEG_FALLBACK] 并发前段 45° 触控未完成，降级常规转镜");
+                detail::emit_debug(ctx_, "[SIX][LEG_FALLBACK] 并发前段 45° 触控未完成，检测网格角自愈回正");
+                (void)sleep_checked(ctx_, 0.070, deadline_s_);
+                const auto chk = capture_six_frame(ctx_, true);
+                const auto chk_yaw = chk.ok ? estimate_pair_grid_yaw(chk.norm_720.view()) : std::nullopt;
+                if (!chk_yaw.has_value()) {
+                    // 镜头已偏入 ±45° 网格盲区：先开环补转剩余 45° 跳出盲区，再闭环回正 0°。
+                    (void)burst_yaw(45.0 * ppd_, /*resume_move=*/false);
+                    (void)sleep_checked(ctx_, 0.070, deadline_s_);
+                    const auto rem_turn = turn_degrees(0.0, /*resume_move=*/false);
+                    if (!rem_turn.ok()) {
+                        out.stopped = ctx_.should_stop();
+                        out.error = rem_turn.error;
+                        return out;
+                    }
+                    moved_during_turn = true;
+                }
             } else {
-                (void)stick_.drive_cruise(-0.375 * kPi, 1.0, copts);
+                (void)stick_.drive_cruise(-0.36 * kPi, 1.0, copts);
                 if (!burst_yaw(half_dx, /*resume_move=*/true)) {
                     stop_moving(TouchReleaseReason::Risk);
                     if (ctx_.should_stop()) {
@@ -1076,9 +1108,11 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
                         out.error = "手动停止";
                         return out;
                     }
-                    // 前段 45° 已完成，仅补转剩余 45° 后交常规直行，避免触发 5s 失位恢复。
-                    detail::emit_debug(ctx_, "[SIX][LEG_FALLBACK] 并发后段 45° 触控未完成，原地补转剩余 45°");
-                    const auto rem_turn = turn_degrees(45.0, /*resume_move=*/false);
+                    // 前段 45° 已完成，先开环补转剩余 45° 再闭环回正到 0.0° 正交白线轴（禁传 45.0° 导致斜角跑墙）。
+                    detail::emit_debug(ctx_, "[SIX][LEG_FALLBACK] 并发后段 45° 触控未完成，原地补转剩余 45° 并回正 0°");
+                    (void)burst_yaw(45.0 * ppd_, /*resume_move=*/false);
+                    (void)sleep_checked(ctx_, 0.070, deadline_s_);
+                    const auto rem_turn = turn_degrees(0.0, /*resume_move=*/false);
                     if (!rem_turn.ok()) {
                         out.stopped = ctx_.should_stop();
                         out.error = rem_turn.error;
@@ -1131,7 +1165,7 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
     const double earliest_s = moved_during_turn
                                   ? (dest_station.is_double() ? 0.45 : 0.12)
                                   : (dest_station.is_double() ? 0.95 : 0.30);
-    double deadline_leg_s = dest_station.is_double() ? 7.5 : 4.0;
+    double deadline_leg_s = dest_station.is_double() ? (moved_during_turn ? 5.6 : 7.5) : 4.0;
     double next_trim_s = moved_during_turn ? 0.14 : 0.45;
     int bad_yaw_streak = 0;
     bool retry_used = false;
@@ -1188,6 +1222,10 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
             if (out.stopped || !recovered) {
                 if (!out.stopped) out.error = "前往 " + std::string(dest_station.name) + " 超时且恢复失败";
                 break;
+            }
+            // 长段跨池（a2→b1 / b2→a1）若在内侧抬高池转角剐蹭超时，先向右后撤离转角（+45°）0.30s 回到白粉步道再续行。
+            if (dest_station.is_double()) {
+                (void)stick_.step_move(0.25 * kPi, 0.85, 0.30, /*release_after=*/true);
             }
             (void)keep_moving_forward();
             deadline_leg_s = (ctx_.clock->now_s() - start_s) + (dest_station.is_double() ? 4.5 : 2.5);
@@ -1624,6 +1662,8 @@ private:
     bool handle_recoverable_loss(const std::string& reason) {
         station_yaw_bias_deg_ = 0.0;
         station_pivoted_ = false;
+        station_left_raised_ = false;
+        station_single_walled_ = false;
         last_cast_pond_.clear();
         const double now_s = ctx_.clock->now_s();
         meter_.begin_recovery(now_s);
@@ -1772,6 +1812,9 @@ private:
             ctx_, ecfg, /*force_attempt=*/false, out_.eat_attempts, pre_blocked);
         const int added = std::max(0, out_.eat_attempts - before_eats);
         out_.travel_eat_attempts += added;
+        if (er.outcome == EatOutcome::AteRestored) {
+            last_ate_ok_s_ = ctx_.clock->now_s();
+        }
 
         if (ctx_.should_stop() || er.outcome == EatOutcome::Stopped) {
             return Outcome::AbortLeg;
@@ -1814,8 +1857,43 @@ private:
         return fish_belongs_to_pond_with_bias(pond_id, cx_720, cy_720, station_yaw_bias_deg_);
     }
 
-    // 抛竿前左摇杆极短面向微转（严格避开双池正前方 -90° 砖砌中隔墙），让初始浮漂直接落入目标池中心纯水域，
-    // 根治 b1/b2 起手红球与跨岸长拖死锁；同池连钓且目标朝向差 <=24° 时直接跳过（0ms）。
+    // 统一四路检鱼（扫描 / 瞄准全图 / 瞄准局部裁剪 / 释放复核）的目标池边界校验：
+    // - Turbo 单池 A1/B1 未微转前严格拦截右侧绿墙与蓝地砖（fx > 595）；微转后池水右移 ~60px 放宽至 660；
+    // - Turbo 左池 A3/B3 前岸绿砖唇位于 y>=402（跨 11 轮仅 2/12=16.7%）；抬高左池（cov.left<85%）后岸为 55px 混凝土斜墙（y<=158，跨 15 轮 0/14=0%），低左池不受影响。
+    bool fish_in_active_pond(std::string_view pond_id, double cx_720, double cy_720) const noexcept {
+        if (!fish_belongs_to_pond_biased(pond_id, cx_720, cy_720)) {
+            return false;
+        }
+        if (cfg_.six_pond_turbo_v4) {
+            const auto side = target_side_for_pond(pond_id);
+            if (side == std::optional<int>(0)) {
+                // 带右绿墙单池（到站未微转 cov.left<88%，probe_a2_real 实测绿墙 x=555）经 -136° 左微转右移 +60px 后
+                // 初始 x>=471 跨 180 分钟 0/9=0% 全部拖红撞墙；宽敞单池（cov>=88%）保持原 595/660。
+                const double max_single_x =
+                    station_single_walled_ ? (station_pivoted_ ? 545.0 : 472.0)
+                                           : (station_pivoted_ ? 660.0 : 595.0);
+                if (cx_720 > max_single_x) {
+                    return false;
+                }
+            } else if (side == std::optional<int>(-1)) {
+                if (cy_720 >= 402.0) {
+                    return false;
+                }
+                if (station_left_raised_ && cy_720 <= 158.0) {
+                    return false;
+                }
+            } else if (side == std::optional<int>(1) && station_yaw_bias_deg_ > 5.0) {
+                // +37° 右池跨 160 分钟实测：x > 812 落入右瀑布实墙（0/3=0%），y >= 405 落入角色脚边/前绿墙（0 次命中）。
+                if (cx_720 > 812.0 || cy_720 >= 405.0) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // 抛竿前左摇杆面向微转（严格避开双池正前方 -90° 砖砌中隔墙），让初始浮漂直接落入目标池中心纯水域；
+    // 同池连钓且目标朝向差 <=24° 时直接跳过（0ms）。
     void pre_cast_body_pivot(std::string_view pond_id,
                              const Point& target_pt,
                              const Point& feet_pt,
@@ -1830,53 +1908,71 @@ private:
         const auto side = target_side_for_pond(pond_id);
         double lo_ang = -0.82 * kPi;
         double hi_ang = -0.71 * kPi;
+        // 左池为空时纯转镜 +37°（!station_pivoted_）角色等效朝向 -127°，首拍需一步到位用强转（-68.4°/0.62/195ms）
+        // 避免 150ms@0.56/-50.4° 转角偏短起手红（消除 R28 全程 3 次失败中的 2 次：row 27 & row 811）。
+        const bool pure_bias_first_pivot = (station_yaw_bias_deg_ > 5.0) && !station_pivoted_;
         if (!side.has_value() || *side == 0) {
-            // 单池（A1/B1，side==0）：保证彻底转离正前方绿墙面向 [-144°, -136°] 开阔水域，
-            // 避免贴近 x=570 右绿墙（如 (513,186)/(547,186)）起手或首跳拖红。
+            // 单池（A1/B1，side==0）：R26(9/10) / R28(A1 3/3) 黄金区间 [-144°, -136°]；失败重瞄收紧至 -138°。
             lo_ang = -0.80 * kPi;
-            hi_ang = -0.755 * kPi;
+            hi_ang = force_strong_shore_hug ? (-0.767 * kPi) : (-0.755 * kPi);
         } else if (*side < 0) {
-            // 双池左池（A3/B3，side==-1）：严格锁定 [-142°, -133°] 纯水域中心，
-            // R12 实测放宽至 -160° 会让 (412,333) 方位 -156° 连续 10 次撞上前左砖唇触发起手红球。
-            lo_ang = -0.79 * kPi;
-            hi_ang = -0.74 * kPi;
+            // 双池左池（A3/B3，side==-1）：R20(12/12) / R28(14/14) 100% 黄金区间 [-144°, -140°]。
+            lo_ang = -0.80 * kPi;
+            hi_ang = -0.778 * kPi;
         } else if (station_yaw_bias_deg_ > 5.0) {
-            // 右池（A2/B2）已顺时针预偏 +37°：R10 冠军实测 [-97°, -50°] 使 B2 达到 8/8 (100%) 命中。
+            // 右池（A2/B2）已顺时针预偏 +37°：保留 R28/R35 零左顶边左界 -97.2°（-0.54π），
+            // 右界统一封死至 -68.4°（-0.38π）避免 -50.4° 令 B2 右缘鱼落入 pos=(776,304) 撞右墙起手红（修 R35 row 1096）。
             lo_ang = -0.54 * kPi;
-            hi_ang = -0.28 * kPi;
+            hi_ang = -0.38 * kPi;
         } else {
             // 未预偏右池（A2/B2）：严禁指向正前隔墙，锁定右前水体 [-76°, -32°]
             lo_ang = -0.42 * kPi;
             hi_ang = -0.18 * kPi;
         }
-        // 左池切右池（A3->A2 / B3->B2）：按目标鱼方位 clamp 至 [-79°, -50°] 干净越过隔堤且直对目标侧。
+        // 左池切右池（A3->A2 / B3->B2）：bias>5° 右界封死至 -68.4° 防撞右墙；
+        // bias=0° 保持左界 -50°（R28 5/5=100%），右界放至 -34.2°（-0.19π）消除前右鱼 (790,394) 擦前砖唇（R37 row 935）。
         const bool cross_divider_to_right =
             pool_changed && !last_cast_pond_.empty() && side == std::optional<int>(1);
-        const double desired_ang = cross_divider_to_right
-                                       ? std::clamp(raw_ang, -0.44 * kPi, -0.28 * kPi)
-                                       : std::clamp(raw_ang, lo_ang, hi_ang);
+        const bool cross_divider_unbiased = cross_divider_to_right && (station_yaw_bias_deg_ <= 5.0);
+        const double desired_ang =
+            cross_divider_to_right
+                ? (cross_divider_unbiased ? std::clamp(raw_ang, -0.278 * kPi, -0.19 * kPi)
+                                          : std::clamp(raw_ang, -0.44 * kPi, -0.38 * kPi))
+                : std::clamp(raw_ang, lo_ang, hi_ang);
+        // 24° 朝向差即可令初始浮漂横向偏移 200~280px 导致右池连钓顶边（R25 row 799 / R26 row 772 / R27 row 48）；
+        // 收紧同池免微转容差至 0.18 rad (~10°)，仅目标方位几乎不变时才跳过微转。
         if (!force_strong_shore_hug && station_pivoted_ && !pool_changed &&
-            std::abs(desired_ang - last_pivot_ang_) <= 0.42) {
+            std::abs(desired_ang - last_pivot_ang_) <= 0.18) {
             return;
         }
         const bool single_pool = (!side.has_value() || *side == 0);
         const bool left_pool = (side == std::optional<int>(-1));
         const double mag = cross_divider_to_right
                                ? 0.65
-                               : ((force_strong_shore_hug || single_pool) ? 0.62 : (left_pool ? 0.58 : 0.56));
-        const double dur_s = cross_divider_to_right
-                                 ? 0.220
-                                 : (single_pool ? 0.205 : (force_strong_shore_hug ? 0.200 : (left_pool ? 0.165 : 0.150)));
+                               : ((force_strong_shore_hug || single_pool || pure_bias_first_pivot)
+                                      ? 0.62
+                                      : (left_pool ? 0.60 : 0.56));
+        const double dur_s =
+            cross_divider_unbiased
+                ? 0.265
+                : (cross_divider_to_right
+                       ? 0.220
+                       : (single_pool
+                              ? (force_strong_shore_hug ? 0.175 : 0.195)
+                              : (force_strong_shore_hug
+                                     ? 0.205
+                                     : (pure_bias_first_pivot ? 0.195 : (left_pool ? 0.175 : 0.150)))));
         const double settle_s = cross_divider_to_right
                                     ? 0.065
-                                    : ((force_strong_shore_hug || single_pool) ? 0.050 : 0.032);
+                                    : ((force_strong_shore_hug || single_pool) ? 0.050 : 0.036);
         if (stick_.step_move(desired_ang, mag, dur_s, /*release_after=*/true)) {
             station_pivoted_ = true;
             last_pivot_ang_ = desired_ang;
             last_cast_pond_ = std::string(pond_id);
             nav_.log_debug("turbo_pivot pond=" + std::string(pond_id) +
                            " ang=" + format_fixed(desired_ang * 180.0 / kPi, 1) +
-                           "° dur=" + format_fixed(dur_s * 1000.0, 0) + "ms" +
+                           "° mag=" + format_fixed(mag, 2) +
+                           " dur=" + format_fixed(dur_s * 1000.0, 0) + "ms" +
                            (force_strong_shore_hug ? " (strong)" : (cross_divider_to_right ? " (cross)" : "")));
             (void)internal::sleep_checked(ctx_, settle_s, deadline_s_);
         }
@@ -2019,6 +2115,11 @@ private:
         const auto cov = compute_station_water_fractions(res.scene.water.mask_small.view(), station);
         res.cov_left = cov.left;
         res.cov_right = cov.right;
+        if (station_yaw_bias_deg_ <= 5.0 && target_side_for_pond(pond_id) == std::optional<int>(-1)) {
+            station_left_raised_ = (cov.left < 0.85);
+        } else if (!station_pivoted_ && target_side_for_pond(pond_id) == std::optional<int>(0)) {
+            station_single_walled_ = (cov.left < 0.88);
+        }
 
         if (station_yaw_bias_deg_ > 5.0 && target_side_for_pond(pond_id) == std::optional<int>(1)) {
             // 镜头已顺时针预偏对准 2 号池：白线角点移出原位，按有效水面像素校验水体清晰度。
@@ -2103,13 +2204,7 @@ private:
         for (const auto& f : raw_hits) {
             const double fx = static_cast<double>(f.cx) * sx;
             const double fy = static_cast<double>(f.cy) * sy;
-            if (!fish_belongs_to_pond_biased(pond_id, fx, fy)) {
-                ++res.drop_bounds;
-                append_brief(fx, fy, f.score, f.is_gold, "bounds");
-                continue;
-            }
-            // 单池 A1/B1 右侧 x=570~640 为绿墙，x>600 属于蓝地砖（暗夜下 inland_seg 偶发漏蓝引发 R12 (611,209) 误检）。
-            if (cfg_.six_pond_turbo_v4 && target_side_for_pond(pond_id) == std::optional<int>(0) && fx > 595.0) {
+            if (!fish_in_active_pond(pond_id, fx, fy)) {
                 ++res.drop_bounds;
                 append_brief(fx, fy, f.score, f.is_gold, "bounds");
                 continue;
@@ -2143,6 +2238,17 @@ private:
         }
         const Point feet = ctx_.mapper->map_pt_720(640.0, 450.0);
         sort_inland_fish_shadows(res.targets, feet, cfg_.target_quality, ctx_.mapper->scale());
+        // Turbo 多鱼优先级：将贴近角色脚边/蘑菇帽遮挡区（y>355 且 x∈[560,820]）与 +37° 右瀑布贴岸区（x>820）
+        // 的鱼排到开阔水体鱼之后，避免首竿误入帽下或右瀑布红区（仅剩该鱼时仍正常垂钓，不漏钓）。
+        if (cfg_.six_pond_turbo_v4 && res.targets.size() >= 2u) {
+            std::stable_partition(res.targets.begin(), res.targets.end(), [&](const FishShadow& f) {
+                const double fx = static_cast<double>(f.cx) * sx;
+                const double fy = static_cast<double>(f.cy) * sy;
+                const bool near_hat = (fy > 355.0 && fx >= 560.0 && fx <= 820.0);
+                const bool near_right_waterfall = (station_yaw_bias_deg_ > 5.0 && fx > 820.0);
+                return !near_hat && !near_right_waterfall;
+            });
+        }
         if (static_cast<int>(res.targets.size()) > room) {
             res.drop_room = static_cast<int>(res.targets.size()) - std::max(0, room);
             res.targets.resize(static_cast<std::size_t>(std::max(0, room)));
@@ -2247,6 +2353,7 @@ private:
         bool just_yaw_assisted = false;
         std::optional<std::pair<double, double>> last_failed_tgt_720;
         int same_tgt_fail_streak = 0;
+        bool same_tgt_saw_invalid = false;
         detail::PondSceneSegment cached_empty_scene{};
         const bool turbo = cfg_.six_pond_turbo_v4;
         const CastStrategy eff_strat = effective_cast_strategy();
@@ -2256,17 +2363,22 @@ private:
         PondHotTuningProfile turbo_hot = active_pond_hot_tuning();
         if (turbo) {
             turbo_hot.cast_hold_before_drag_s = 0.11;
-            // 单池 A1/B1 右侧紧贴 x=570 绿墙收至 0.82，左池 A3/B3 0.84 防下沿过冲；宽右池 A2/B2 保持 0.90。
+            // 分池首跳阻尼与真实增益带锚定（R28 总冠军黄金配置：43/46=93.5%，0 顶边，A1/A3/B2/B3 全 100%）：
+            // - 右池 A2/B2 (+37°)：首跳 0.85 + cap=0.75（锚定 [58%, 86%]）；
+            // - 单池 A1/B1：首跳 0.72 + cap=1.00（锚定 [78%, 115%]）；
+            // - 左池 A3/B3：首跳 0.74 + cap=0.85（锚定 [66%, 98%]）。
             const auto pond_side = target_side_for_pond(pond_id);
             turbo_hot.first_jump_frac_override =
                 (pond_side.has_value() && *pond_side == 1)
-                    ? 0.90
-                    : ((pond_side.has_value() && *pond_side == 0) ? 0.82 : 0.84);
+                    ? 0.85
+                    : ((pond_side.has_value() && *pond_side == 0) ? 0.72 : 0.74);
             turbo_hot.v040_inflight_fresh_s = 0.09;
-            // R10 冠军参数：42/34ms 贴合 30fps，cold_gain_prior_cap=0.85，沿用默认实线收心门控（46/24/58/62）
-            // 维持 95.8% 抛竿转上鱼率与 0 等咬超时（R11-R13 实测放宽至 76/52px 会引入边缘早松导致等咬超时）。
+            // R10/R14/R28 冠军拍频：42/34ms 贴合 30fps，沿用默认实线收心门控（46/24/58/62）保持零等咬超时。
             turbo_hot.aim_min_loop_period_ms = 42.0;
-            turbo_hot.cold_gain_prior_cap = 0.85;
+            turbo_hot.cold_gain_prior_cap =
+                (pond_side.has_value() && *pond_side == 1)
+                    ? 0.75
+                    : ((pond_side.has_value() && *pond_side == 0) ? 1.00 : 0.85);
             turbo_hot.solid_confirm_sleep_ms = 34.0;
             turbo_hot.allow_outer_solid_frame1_seed = true;
             turbo_hot.verify_max_passes = 4;
@@ -2349,7 +2461,9 @@ private:
                 return LoopExit::Fatal;
             }
 
-            if (cfg_.auto_eat) {
+            // Turbo 补食成功后留 3.5s 冷却窗：游戏内「体力不足」提示吐司淡出需 ~1.5-2.5s，
+            // 避免 30ms 极速连拍立刻复扫到残留旧吐司触发二次强制补食导致满饱弹窗或快捷栏隐藏误熔断（R30/R31）。
+            if (cfg_.auto_eat && (!turbo || (ctx_.clock->now_s() - last_ate_ok_s_) >= 3.5)) {
                 bool ate = false;
                 if (!fishing_core::ensure_patrol_stamina_ok(
                         ctx_, stick_, cap.raw.view(), cfg_.auto_eat, out_.eat_attempts, &ate,
@@ -2358,6 +2472,7 @@ private:
                     return LoopExit::Fatal;
                 }
                 if (ate) {
+                    last_ate_ok_s_ = ctx_.clock->now_s();
                     continue;
                 }
             }
@@ -2413,13 +2528,18 @@ private:
             // 把 310ms 串行转体压缩至 0ms，并借 55ms+扫描（共 ~100ms）完成彻底停稳。
             if (turbo && station_yaw_bias_deg_ < 5.0 &&
                 target_side_for_pond(pond_id) == std::optional<int>(1)) {
+                // R20/R28 实证（A2+B2 24/26=92.3%，0 顶边）：仅当前优先目标 targets.front() 真正靠右（fx >= 780）才顺时针 +37°，
+                // 严禁把近左鱼提前甩出左界引发 250~300px 长左拖顶边（R26 教训）。
                 const double top_fx_720 =
                     static_cast<double>(scan1.targets.front().cx) * frame_scale_to_720_x(cap.raw.view());
                 const double top_fy_720 =
                     static_cast<double>(scan1.targets.front().cy) * frame_scale_to_720_y(cap.raw.view());
-                if (top_fx_720 >= 780.0 && !(top_fy_720 > 330.0 && top_fx_720 < 840.0)) {
+                if (top_fx_720 >= 780.0 && !(top_fy_720 > 375.0 && top_fx_720 < 820.0)) {
                     constexpr double kRightPoolYawBiasDeg = 37.0;
-                    const bool concurrent_pivot = stick_.is_multitouch();
+                    // R18 实证：仅当左侧池刚钓过（station_pivoted_==true）时并发转体才 100% 落入 pos=(743~759)；
+                    // 若左池为空（刚到站 ~130ms），并发推杆会被到站刹停窗口吞掉并被 +37° 镜头反甩至左侧 pos=(478~499) 顶边，
+                    // 故此时仅纯转镜并交由后续 pre_cast_body_pivot 精准转向右池。
+                    const bool concurrent_pivot = stick_.is_multitouch() && station_pivoted_;
                     if (concurrent_pivot) {
                         (void)stick_.push(-0.35 * kPi, 0.62);
                     }
@@ -2526,8 +2646,8 @@ private:
                     std::vector<FishShadow> out_hits;
                     out_hits.reserve(hits.size());
                     for (const auto& f : hits) {
-                        if (fish_belongs_to_pond_biased(pond_id, static_cast<double>(f.cx) * lsx,
-                                                        static_cast<double>(f.cy) * lsy) &&
+                        if (fish_in_active_pond(pond_id, static_cast<double>(f.cx) * lsx,
+                                                static_cast<double>(f.cy) * lsy) &&
                             matches_target_quality(f, cfg_.target_quality)) {
                             out_hits.push_back(f);
                         }
@@ -2541,10 +2661,11 @@ private:
             auto auth_release = [&](const ImageView& auth_fv, Point bobber_pt) -> bool {
                 const double bx = static_cast<double>(bobber_pt.x) * frame_scale_to_720_x(auth_fv);
                 const double by = static_cast<double>(bobber_pt.y) * frame_scale_to_720_y(auth_fv);
-                return fish_belongs_to_pond_biased(pond_id, bx, by);
+                return fish_in_active_pond(pond_id, bx, by);
             };
 
-            // 裁剪局部检鱼回调（供 verify2 / ONNX 局部重锚零全图重检）+ 透传缓存水域掩膜（供撤竿干岸精确定向）。
+            // 裁剪局部检鱼回调（供 verify2 / ONNX 局部重锚零全图重检）+ 透传缓存水域掩膜（供撤竿干岸精确定向），
+            // 并套一层当前池边界过滤，防止局部裁剪跨中隔墙锁到邻池鱼或单池右缘蓝地砖误报。
             LocalFishDetectFn local_detect_fn{};
             const ImageView water_mask_small =
                 !active_scene.water.mask_small.empty() ? active_scene.water.mask_small.view() : ImageView{};
@@ -2555,8 +2676,23 @@ private:
                 fopts.conf_fish = 0.22;
                 fopts.conf_gold = 0.22;
                 fopts.pond_circular_joystick = true;
-                local_detect_fn = make_water_mask_local_fish_detect_fn(
+                auto raw_local_fn = make_water_mask_local_fish_detect_fn(
                     *ctx_.mapper, water_mask_small, ai_.fish_det, cfg_.target_quality, {}, 24.0, fopts);
+                local_detect_fn = [this, pond_id, raw_local_fn = std::move(raw_local_fn)](
+                                      const ImageView& fv, const Rect& roi) -> std::vector<FishShadow> {
+                    auto hits = raw_local_fn(fv, roi);
+                    const double lsx = frame_scale_to_720_x(fv);
+                    const double lsy = frame_scale_to_720_y(fv);
+                    std::vector<FishShadow> out_hits;
+                    out_hits.reserve(hits.size());
+                    for (const auto& f : hits) {
+                        if (fish_in_active_pond(pond_id, static_cast<double>(f.cx) * lsx,
+                                                static_cast<double>(f.cy) * lsy)) {
+                            out_hits.push_back(f);
+                        }
+                    }
+                    return out_hits;
+                };
             }
 
             const int casts_before = out_.casts_attempted;
@@ -2574,6 +2710,11 @@ private:
                 return LoopExit::Stopped;
             }
             if (aim.status == AimCastStatus::StaminaExhausted) {
+                if (turbo && (ctx_.clock->now_s() - last_ate_ok_s_) < 3.5) {
+                    // 刚补食成功 <3.5s 内体力恢复动画尚在回涨，忽略 aim_hunger_zero 瞬态残留避免二次强制补食弹出满饱框（R39）。
+                    (void)internal::sleep_checked(ctx_, 0.25, deadline_s_);
+                    continue;
+                }
                 if (!cfg_.auto_eat) {
                     finish_fatal("OUT_OF_STAMINA", "瞄准期间体力耗尽且未开启自动进食");
                     return LoopExit::Fatal;
@@ -2584,6 +2725,9 @@ private:
                 ecfg.auto_refill_food_bag = cfg_.auto_refill_food_bag;
                 const auto er = fishing_core::run_safe_eat_with_rod_retry(
                     ctx_, ecfg, /*force_attempt=*/true, out_.eat_attempts, pre_blocked);
+                if (er.outcome == EatOutcome::AteRestored) {
+                    last_ate_ok_s_ = ctx_.clock->now_s();
+                }
                 if (er.outcome == EatOutcome::NoFoodConfigured || er.outcome == EatOutcome::CircuitBroken) {
                     finish_fatal("OUT_OF_STAMINA", er.message.empty() ? "补食失败，停止六池钓鱼" : er.message);
                     return LoopExit::Fatal;
@@ -2660,6 +2804,7 @@ private:
                     need_strong_pivot = false;
                     last_failed_tgt_720.reset();
                     same_tgt_fail_streak = 0;
+                    same_tgt_saw_invalid = false;
                     funnel_.record_catch();
                     if (cfg_.auto_claim_footprints) {
                         bool triggered = false;
@@ -2711,6 +2856,8 @@ private:
                     std::hypot(fail_x_720 - last_failed_tgt_720->first,
                                fail_y_720 - last_failed_tgt_720->second) <= 95.0;
                 same_tgt_fail_streak = same_as_prev_fail ? (same_tgt_fail_streak + 1) : 1;
+                same_tgt_saw_invalid =
+                    (same_as_prev_fail && same_tgt_saw_invalid) || aim.invalid_knob_early_abort;
                 last_failed_tgt_720 = std::make_pair(fail_x_720, fail_y_720);
                 // 同一条鱼首次瞄准失败绝不立刻打入 22s skip_zone，而是触发 strong_pivot 当场补救重试 1 次；
                 // 仅连续 2 次失败（或非 Turbo 模式）才拉黑该点位，避免单鱼池因一次瞬时起手偏差直接弃池。
@@ -2732,13 +2879,18 @@ private:
                 }
                 ++failures;
                 if (banish_to_skip) {
+                    // 两连败内任一次命中真实砖角/不可抛红球（inv=1）即写入 180s 长周期跳过区（修 R27 B3 跨 3 圈重撞 5 次）；
+                    // 纯瞬态取消/游离（两次均 inv=0）仅作本访 22s 跳过，避免跨圈漏钓正常健康鱼。
+                    const double ttl_s =
+                        (turbo && same_tgt_saw_invalid) ? kTurboSkipZoneTtlS : kSkipZoneTtlS;
                     active_skip_zones(pond_id).push_back(SkipZoneEntry{
                         fail_x_720,
                         fail_y_720,
-                        ctx_.clock->now_s() + (turbo ? kTurboSkipZoneTtlS : kSkipZoneTtlS),
+                        ctx_.clock->now_s() + ttl_s,
                     });
                     last_failed_tgt_720.reset();
                     same_tgt_fail_streak = 0;
+                    same_tgt_saw_invalid = false;
                 }
                 (void)internal::sleep_checked(ctx_, turbo ? 0.06 : 0.16, deadline_s_);
             }
@@ -2828,8 +2980,9 @@ private:
             }
 
             // 跨站右转至下一个正交网格轴并前进至下一站：
-            // 若右侧池曾顺时针预偏 +26°，通过 open_loop_pre_yaw_deg=64° 先开环把镜头甩回 0° 正交白线视野，
-            // 再 turn_degrees(0) 极速核验，彻底规避 +26° 斜视野下白线出画导致的连续 angle_retry。
+            // 若右侧池曾顺时针预偏 +37°，通过 open_loop_pre_yaw_deg=53° 先开环把镜头甩回 0° 正交白线视野；
+            // 单池站（a2/b2）若本轮曾向左前微转钓 A1/B1（10 分钟仅约 2~3 次），离站改用原地 90° 转后直行，
+            // 避免偏离步道中线时并发斜切直接顶上抬高池绿墙转角触发 12s 超时与连续恢复。
             const auto& dest = route_.next_station();
             const double pre_bias = station_yaw_bias_deg_;
             station_yaw_bias_deg_ = 0.0;
@@ -2843,8 +2996,10 @@ private:
                     return handle_crossing_travel_food(raw, norm_720, elapsed_s, yaw_deg, io_start_s, fatal_err);
                 };
             }
+            const bool use_moving_turn =
+                cfg_.six_pond_turbo_v4 && !(!station.is_double() && station_pivoted_);
             const auto adv = nav_.advance_to_station(
-                station, dest, route_.leg(), hook, 90.0, open_loop_deg, /*turbo_moving_turn=*/cfg_.six_pond_turbo_v4);
+                station, dest, route_.leg(), hook, 90.0, open_loop_deg, /*turbo_moving_turn=*/use_moving_turn);
             maybe_persist_online_ppd();
             if (adv.stopped || ctx_.should_stop()) {
                 return LoopExit::Stopped;
@@ -2928,6 +3083,8 @@ private:
 
     double station_yaw_bias_deg_ = 0.0;
     bool station_pivoted_ = false;
+    bool station_left_raised_ = false;
+    bool station_single_walled_ = false;
     double last_pivot_ang_ = -kPi * 0.5;
     std::string last_cast_pond_;
     detail::PondSceneSegment station_reuse_scene_{};
@@ -2953,6 +3110,7 @@ private:
     detail::HudFootprintsClaimState fp_state_{};
     double last_call_check_s_ = 0.0;
     double last_bag_ocr_s_ = -1e9;
+    double last_ate_ok_s_ = -1e9;
     int travel_low_stamina_streak_ = 0;
     std::string last_lost_reason_;
 

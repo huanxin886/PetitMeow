@@ -287,11 +287,12 @@ AimSession::AimSession(TaskContext& ctx_in,
         seed_v037_session_gain(frame_w, frame_h, phys_short_side, eff_dpi, default_gain,
                                cast_kx, cast_ky, v037_has_session_prior);
         if (hot.cold_gain_prior_cap >= 0.45) {
-            // 仅在启用作用域封顶（如 SixPond_TurboCastV4）时同时限制冷启动与噪声回流的会话先验，
-            // 避免单竿短拖噪声将先验抬回 167% 毒化后续 20 竿首跳；其他钓鱼任务该字段为 0.0，零影响。
+            // 仅在启用作用域增益锚定（如 SixPond_TurboCastV4）时将起始 kx/ky 钳制在当前池有效增益带，
+            // 既防短拖噪声抬高至 167%，也防右池低增益 (45%) 串扰左池致首跳 2x 过冲撞隔墙；其他钓鱼任务该字段为 0.0，零影响。
+            const double lo_lim = std::max(0.45, hot.cold_gain_prior_cap * 0.78);
             const double cap_lim = v037_has_session_prior ? (hot.cold_gain_prior_cap * 1.15) : hot.cold_gain_prior_cap;
-            cast_kx = std::min(cast_kx, cap_lim);
-            cast_ky = std::min(cast_ky, cap_lim);
+            cast_kx = std::clamp(cast_kx, lo_lim, cap_lim);
+            cast_ky = std::clamp(cast_ky, lo_lim, cap_lim);
         }
     }
     telem.aim_started_s = ctx.clock->now_s();
