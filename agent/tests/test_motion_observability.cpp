@@ -213,6 +213,11 @@ void test_strict_periodic_tile_vs_far_landmark() {
     const Image fb = make_periodic_tile_frame(64, 64, 0, /*with_far_trees=*/true, 32);
     const MotionEvidence ev_far = petit::common::evaluate_motion_evidence(fa.view(), fb.view(), {}, bp_cfg);
     EXPECT_EQ(ev_far.verdict, MotionVerdict::ConfirmedMoving);
+
+    // 3) 同样的周期砖 + 顶部非周期树影，画面真静止（带压缩微噪）：远景独立高通 ZNCC 担保原点锁定 -> ConfirmedStationary！
+    const Image fs = make_periodic_tile_frame(64, 0, 0, /*with_far_trees=*/true, 33);
+    const MotionEvidence ev_far_still = petit::common::evaluate_motion_evidence(fa.view(), fs.view(), {}, bp_cfg);
+    EXPECT_EQ(ev_far_still.verdict, MotionVerdict::ConfirmedStationary);
 }
 
 void test_true_stationary_with_snowflakes_and_cursor_jump() {

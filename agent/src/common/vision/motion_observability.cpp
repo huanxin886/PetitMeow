@@ -532,16 +532,16 @@ struct ZnccPeakResult {
     double r2 = -2.0;
 };
 
-ZnccPeakResult search_highpass_zncc(const std::array<float, kWorkPixels>& ha,
-                                    const std::array<float, kWorkPixels>& hb,
-                                    const std::array<std::uint8_t, kWorkPixels>& mask,
-                                    int max_shift) noexcept {
+ZnccPeakResult search_highpass_zncc_roi(const std::array<float, kWorkPixels>& ha,
+                                        const std::array<float, kWorkPixels>& hb,
+                                        const std::array<std::uint8_t, kWorkPixels>& mask,
+                                        int x0, int y0, int x1, int y1,
+                                        int max_shift_x, int max_shift_y, int min_pts) noexcept {
     ZnccPeakResult out{};
-    const int ms = std::clamp(max_shift, 6, 28);
-    constexpr int kX0 = 48, kX1 = 272, kY0 = 32, kY1 = 148;
-    constexpr int kMinPts = 140;
+    const int msx = std::clamp(max_shift_x, 4, 28);
+    const int msy = std::clamp(max_shift_y, 2, 28);
 
-    out.r0 = eval_overlap_zncc(ha, hb, mask, kX0, kY0, kX1, kY1, 0, 0, 2, kMinPts);
+    out.r0 = eval_overlap_zncc(ha, hb, mask, x0, y0, x1, y1, 0, 0, 2, min_pts);
     struct Cand {
         double r = -2.0;
         int dx = 0;
@@ -577,11 +577,11 @@ ZnccPeakResult search_highpass_zncc(const std::array<float, kWorkPixels>& ha,
 
     push_cand(out.r0, 0, 0);
 
-    // 阶段 1：步长 4 粗扫全窗口，快速定位所有竞争峰（覆盖 ±80px @ 720p）。
-    for (int dy = -ms; dy <= ms; dy += 4) {
-        for (int dx = -ms; dx <= ms; dx += 4) {
+    // 阶段 1：步长 4 粗扫全窗口，快速定位所有竞争峰。
+    for (int dy = -msy; dy <= msy; dy += 4) {
+        for (int dx = -msx; dx <= msx; dx += 4) {
             if (dx == 0 && dy == 0) continue;
-            const double r = eval_overlap_zncc(ha, hb, mask, kX0, kY0, kX1, kY1, dx, dy, 2, kMinPts);
+            const double r = eval_overlap_zncc(ha, hb, mask, x0, y0, x1, y1, dx, dy, 2, min_pts);
             push_cand(r, dx, dy);
         }
     }
@@ -613,8 +613,8 @@ ZnccPeakResult search_highpass_zncc(const std::array<float, kWorkPixels>& ha,
                 if (ox == 0 && oy == 0) continue;
                 const int ndx = cdx + ox;
                 const int ndy = cdy + oy;
-                if (ndx < -ms || ndx > ms || ndy < -ms || ndy > ms) continue;
-                const double r = eval_overlap_zncc(ha, hb, mask, kX0, kY0, kX1, kY1, ndx, ndy, 2, kMinPts);
+                if (ndx < -msx || ndx > msx || ndy < -msy || ndy > msy) continue;
+                const double r = eval_overlap_zncc(ha, hb, mask, x0, y0, x1, y1, ndx, ndy, 2, min_pts);
                 record_ref(r, ndx, ndy);
             }
         }
@@ -633,6 +633,13 @@ ZnccPeakResult search_highpass_zncc(const std::array<float, kWorkPixels>& ha,
     out.r1 = best_r;
     out.r2 = second_r;
     return out;
+}
+
+ZnccPeakResult search_highpass_zncc(const std::array<float, kWorkPixels>& ha,
+                                    const std::array<float, kWorkPixels>& hb,
+                                    const std::array<std::uint8_t, kWorkPixels>& mask,
+                                    int max_shift) noexcept {
+    return search_highpass_zncc_roi(ha, hb, mask, 48, 32, 272, 148, max_shift, max_shift, 140);
 }
 
 } // namespace
@@ -655,33 +662,39 @@ MotionEvidence evaluate_motion_evidence(const ImageView& anchor_frame,
     downsample_area_gray_320x180(anchor_frame, ws.ga);
     downsample_area_gray_320x180(cur_frame, ws.gb);
 
-    // Layer 0：帧缓冲完全未更新拦截（CaptureStale）。
-    // 仅在启用 stale_max_abs_diff > 0 且锚帧本身具备对比度（动态范围 >= 6）时生效；
-    // 纯白/纯色无纹理平场即使两帧逐像素一致也不可归因为卡帧，必须落入 Unobservable。
+    build_masks(anchor_frame, cur_frame, exclude_mask, cfg, ws);
+
+    // Layer 0：有效掩膜内帧缓冲未更新拦截（CaptureStale）。
+    // 置于 build_masks 之后以自动穿透蓝图绿/红预览框跳位、角色自身动画与 HUD 跳字；
+    // 仅在启用 stale_max_abs_diff > 0 且掩膜内存在显著对比度（动态范围 >= 6）时生效，
+    // 纯白/纯色无纹理平场绝不归因为卡帧，必落入 Unobservable。
     if (cfg.stale_max_abs_diff > 0.0f) {
         float max_core_diff = 0.0f;
         float min_core_val = 255.0f;
         float max_core_val = 0.0f;
-        for (int y = 25; y < 155; y += 4) {
+        int core_samples = 0;
+        for (int y = 18; y < 156; y += 2) {
             const int base = y * kWorkW;
-            for (int x = 40; x < 280; x += 4) {
-                const float va = ws.ga[static_cast<std::size_t>(base + x)];
-                const float vb = ws.gb[static_cast<std::size_t>(base + x)];
+            for (int x = 36; x < 284; x += 2) {
+                const std::size_t idx = static_cast<std::size_t>(base + x);
+                if (ws.mask_main[idx] == 0u) continue;
+                const float va = ws.ga[idx];
+                const float vb = ws.gb[idx];
                 if (va < min_core_val) min_core_val = va;
                 if (va > max_core_val) max_core_val = va;
                 const float d = std::abs(va - vb);
                 if (d > max_core_diff) max_core_diff = d;
+                ++core_samples;
             }
         }
-        if ((max_core_val - min_core_val) >= 6.0f && max_core_diff < cfg.stale_max_abs_diff) {
+        if (core_samples >= 80 && (max_core_val - min_core_val) >= 6.0f &&
+            max_core_diff < cfg.stale_max_abs_diff) {
             out.verdict = MotionVerdict::CaptureStale;
             out.frame_changed = false;
             return out;
         }
     }
     out.frame_changed = true;
-
-    build_masks(anchor_frame, cur_frame, exclude_mask, cfg, ws);
 
     // Layer 1：主地面通道 + 外围远景非周期参照带（无 HSV 蓝水误挖）。
     const ChannelStats main_st = extract_channel_stats(ws.ga, ws.gb, ws.mask_main, cfg, ws);
@@ -752,6 +765,7 @@ MotionEvidence evaluate_motion_evidence(const ImageView& anchor_frame,
         return out;
     }
 
+    bool far_vouched_stationary = false;
     const double self_r = check_self_periodicity(ws.ha, ws.mask_main, 56, 36, 264, 144, 140);
     out.self_periodicity_r = self_r;
     if (self_r >= cfg.self_periodic_thresh) {
@@ -760,13 +774,27 @@ MotionEvidence evaluate_motion_evidence(const ImageView& anchor_frame,
             far_self_r = check_self_periodicity(ws.ha, ws.mask_far, 60, 18, 260, 44, 60);
         }
         out.far_self_periodicity_r = far_self_r;
-        const bool non_periodic_far_confirms_still =
-            cfg.enable_far_band &&
-            far_st.n_supp_a >= 60 &&
-            far_st.lambda_min >= cfg.min_lambda_min &&
-            far_self_r < 0.70 &&
-            far_st.r_edge < 0.16;
-        if (!non_periodic_far_confirms_still) {
+        if (cfg.enable_far_band && far_st.n_supp_a >= 60 &&
+            far_st.lambda_min >= cfg.min_lambda_min && far_self_r < 0.70 && far_st.r_edge < 0.16) {
+            // 主地面呈周期性时，独立对非周期远景带求高通重叠窗 ZNCC：
+            // 既能揪出远景微小慢滑（ConfirmedMoving），也能在远景唯一锁原点时合法担保 ConfirmedStationary
+            // （避免周期主地面必然出现的 r2 ≈ r1 旁瓣把已获远景担保的真静止误杀成 Unobservable）。
+            const ZnccPeakResult far_zncc = search_highpass_zncc_roi(
+                ws.ha, ws.hb, ws.mask_far, 60, 18, 260, 44, cfg.zncc_max_shift_320, 8, 60);
+            const double far_disp = std::hypot(far_zncc.dx_720, far_zncc.dy_720);
+            const double far_margin = far_zncc.r1 - std::max(0.0, far_zncc.r2);
+            if (far_disp >= 6.0 && far_zncc.r1 >= 0.55 &&
+                (far_margin >= 0.10 || (far_zncc.r1 - std::max(0.0, far_zncc.r0)) >= 0.06)) {
+                out.verdict = MotionVerdict::ConfirmedMoving;
+                out.used_far_band_veto = true;
+                return out;
+            }
+            if (far_disp <= 4.0 && far_zncc.r0 >= cfg.zncc_origin_r0_min &&
+                far_margin >= cfg.zncc_origin_margin_min) {
+                far_vouched_stationary = true;
+            }
+        }
+        if (!far_vouched_stationary) {
             out.periodic_ambiguous = true;
             out.verdict = MotionVerdict::Unobservable;
             return out;
@@ -775,7 +803,7 @@ MotionEvidence evaluate_motion_evidence(const ImageView& anchor_frame,
 
     const bool origin_locked = (disp <= 4.0) &&
                                (zncc.r0 >= cfg.zncc_origin_r0_min) &&
-                               (margin >= cfg.zncc_origin_margin_min) &&
+                               (margin >= cfg.zncc_origin_margin_min || far_vouched_stationary) &&
                                (main_st.r_edge < cfg.still_r_edge_max);
     const bool far_contradicts = cfg.enable_far_band && (far_st.n_supp_a >= 40) && (far_st.r_edge >= 0.35);
     if (origin_locked && !far_contradicts) {

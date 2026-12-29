@@ -118,6 +118,7 @@ public:
     int undo_clicks = 0;
     int pave_commits = 0;
     bool drop_pave_commits = false;
+    bool bare_snow_ground = false;
     bool single_tap_paves_immediately = false;
     int pan_swipes = 0;
     int drop_every_nth_pan = 0;
@@ -279,19 +280,24 @@ public:
             }
         }
         petit::Image frame = base_ground_;
-        // 叠加随镜头平移的非周期哈希自然地貌锚点（树影/石块/花丛，供抗云朵互相关精准测量移镜位移）
-        for (int r = -4; r < 20; ++r) {
-            for (int c = -4; c < 30; ++c) {
-                const std::uint32_t h = static_cast<std::uint32_t>(r * 73856093) ^
-                                        static_cast<std::uint32_t>(c * 19349663) ^ 0x9E3779B9u;
-                if ((h % 5u) == 0u) {
-                    const int ox = static_cast<int>((h >> 4) % 21u);
-                    const int oy = static_cast<int>((h >> 9) % 19u);
-                    const int w = 10 + static_cast<int>((h >> 14) % 14u);
-                    const int bh = 10 + static_cast<int>((h >> 18) % 12u);
-                    const std::uint8_t shade = static_cast<std::uint8_t>(110 + ((h >> 22) % 70u));
-                    fill_rect_bgr(frame, {c * 48 + ox + cam_shift_x, r * 42 + oy + cam_shift_y, w, bh},
-                                  shade, static_cast<std::uint8_t>(shade + 12), static_cast<std::uint8_t>(shade + 4));
+        if (bare_snow_ground) {
+            // 纯冷白雪地（无任何自然地貌锚点，仅已铺路砖与微弱暗角）：复现雪原空白区跨视口移镜防假 ZERO_MOTION
+            fill_rect_bgr(frame, {0, 0, 1280, 720}, 246, 224, 206);
+        } else {
+            // 叠加随镜头平移的非周期哈希自然地貌锚点（树影/石块/花丛，供抗云朵互相关精准测量移镜位移）
+            for (int r = -4; r < 20; ++r) {
+                for (int c = -4; c < 30; ++c) {
+                    const std::uint32_t h = static_cast<std::uint32_t>(r * 73856093) ^
+                                            static_cast<std::uint32_t>(c * 19349663) ^ 0x9E3779B9u;
+                    if ((h % 5u) == 0u) {
+                        const int ox = static_cast<int>((h >> 4) % 21u);
+                        const int oy = static_cast<int>((h >> 9) % 19u);
+                        const int w = 10 + static_cast<int>((h >> 14) % 14u);
+                        const int bh = 10 + static_cast<int>((h >> 18) % 12u);
+                        const std::uint8_t shade = static_cast<std::uint8_t>(110 + ((h >> 22) % 70u));
+                        fill_rect_bgr(frame, {c * 48 + ox + cam_shift_x, r * 42 + oy + cam_shift_y, w, bh},
+                                      shade, static_cast<std::uint8_t>(shade + 12), static_cast<std::uint8_t>(shade + 4));
+                    }
                 }
             }
         }
@@ -2168,6 +2174,60 @@ void test_four_layer_mini_fishing_pond_elevation_water_road_stamps() {
     std::cout << "[PASS] test_four_layer_mini_fishing_pond_elevation_water_road_stamps\n";
 }
 
+void test_bare_snow_multi_pan_never_false_zero_motion() {
+    // Shift-Left 回归测试：无任何自然地形锚点的纯冷白雪空地上执行跨视口 6x4 铺路，
+    // 验证移镜穿过纯白雪地时绝不再因裸 ground_mad < 2.8 / ortho_zmad < 3.2 误判 ZERO_MOTION 死循环！
+    ScopedTempDir tmp("bare_snow_pan");
+    const fs::path bp_dir = tmp.path / "overrides" / "blueprints";
+    std::error_code ec;
+    fs::create_directories(bp_dir, ec);
+    {
+        std::ofstream ofs(bp_dir / "pan_joystick_calib.json", std::ios::binary | std::ios::trunc);
+        ofs << R"({"schemaVersion":2,"panPxPerSecX":210.0,"panPxPerSecY":175.0,"panBiasPxX":-12.6,"panBiasPxY":-10.5})";
+    }
+
+    FakeMobileRoadEnv env;
+    env.bare_snow_ground = true;
+    env.cam_shift_x = -240; // 初始镜头偏置 3+ 格，强迫在全白纯雪地上执行多步摇杆移镜
+    DummyClock clock;
+    env.sim_clock = &clock;
+    petit::TouchGuard guard(env, petit::capability_for_backend(petit::BackendMode::Root), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::TaskContext ctx{};
+    ctx.frames = &env;
+    ctx.touch = &guard;
+    ctx.ocr = &env;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    std::vector<bp::RoadCellPlanItem> items;
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 10; ++col) {
+            const std::string mat = (((row + col) & 1) == 0) ? "tile-01-raw-sand" : "tile-21-retro-street";
+            items.push_back({{410 + col, 269 - row}, 1, mat, "", "", "snow_pan"});
+        }
+    }
+    bp::BlueprintBuildResult b0{};
+    b0.pack_id = "bare_snow_pan";
+    b0.blueprint_id = "bare_snow_pan";
+    b0.revision = 1;
+    b0.road_plan = bp::compile_road_build_plan(items);
+
+    bp::BlueprintBuildConfig cfg{};
+    cfg.execution_mode = bp::BlueprintExecutionMode::VerifiedBatch;
+    cfg.batch_limit = 16;
+    cfg.max_cells_per_session = 80;
+    cfg.overrides_dir = tmp.path / "overrides";
+
+    const auto r = bp::run_blueprint_live_construction(ctx, cfg, b0);
+    CHECK(r.ok);
+    CHECK(r.verified_cells == 40u);
+    CHECK(r.blocked_cells == 0u);
+    CHECK(r.camera_pans >= 4u);
+    CHECK(r.saved_in_game);
+}
+
 } // namespace
 
 int main() {
@@ -2186,6 +2246,7 @@ int main() {
     test_probe_road_preview_box_ignores_nearby_green_foliage();
     test_left_joystick_exclusion_and_ortho_zero_motion_dominant();
     test_four_layer_mini_fishing_pond_elevation_water_road_stamps();
+    test_bare_snow_multi_pan_never_false_zero_motion();
     if (g_failures > 0) {
         std::cerr << "Total failures: " << g_failures << "\n";
         return 1;

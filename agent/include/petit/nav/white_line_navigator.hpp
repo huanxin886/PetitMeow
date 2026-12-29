@@ -110,6 +110,7 @@ public:
 
 private:
     StallGuardConfig cfg_{};
+    Image anchor_bgr_;
     Image anchor_luma_;
     double anchor_time_s_ = 0.0;
     double stalled_since_s_ = 0.0;

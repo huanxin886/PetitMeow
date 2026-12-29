@@ -9,6 +9,7 @@
 
 #include "petit/common/vision/color.hpp"
 #include "petit/common/vision/mask_ops.hpp"
+#include "petit/common/vision/motion_observability.hpp"
 #include "petit/nav/pose_estimator.hpp"
 
 namespace petit::nav {
@@ -464,6 +465,7 @@ Image normalize_luma_for_motion(const ImageView& bgr_frame) {
 }
 
 void SlidingWindowStallGuard::reset() noexcept {
+    anchor_bgr_ = {};
     anchor_luma_ = {};
     anchor_time_s_ = 0.0;
     stalled_since_s_ = 0.0;
@@ -482,10 +484,11 @@ StallCheckResult SlidingWindowStallGuard::update(const ImageView& bgr_frame,
     last_window_progressed_ = false;
     if (out_disp_px != nullptr) *out_disp_px = -1.0;
     if (bgr_frame.empty()) return StallCheckResult::Ok;
-    Image cur_luma = normalize_luma_for_motion(bgr_frame);
-    if (!has_anchor_ || anchor_luma_.empty() ||
-        anchor_luma_.width() != cur_luma.width() || anchor_luma_.height() != cur_luma.height()) {
-        anchor_luma_ = std::move(cur_luma);
+    if (!has_anchor_ || anchor_bgr_.empty() ||
+        anchor_bgr_.width() != bgr_frame.width() || anchor_bgr_.height() != bgr_frame.height() ||
+        anchor_bgr_.channels() != bgr_frame.channels()) {
+        anchor_bgr_ = Image::from_view(bgr_frame);
+        anchor_luma_ = normalize_luma_for_motion(bgr_frame);
         anchor_time_s_ = now_s;
         has_anchor_ = true;
         in_stall_ = false;
@@ -499,40 +502,44 @@ StallCheckResult SlidingWindowStallGuard::update(const ImageView& bgr_frame,
 
     last_window_completed_ = true;
 
-    // 先计算地面 ROI 帧差 MAD：画面几乎完全静止时直接判 0 位移（避免周期性花丛产生相位混叠假位移）
-    const int w = cur_luma.width();
-    const int h = cur_luma.height();
-    const int x0 = w * 18 / 100;
-    const int x1 = w * 82 / 100;
-    const int y0 = h * 18 / 100;
-    const int y1 = h * 84 / 100;
-    const Rect ground_roi{x0, y0, x1 - x0, y1 - y0};
-    const double mad = common::mean_absdiff_roi_gray(
-        anchor_luma_.view(), cur_luma.view(), ground_roi, /*step=*/4, /*fallback=*/0.0);
+    // 统一三态运动可观测证据引擎：
+    // - 在原始 BGR 上评估（彻底规避 P5-P95 归一化将纯雪微噪放大 10x，也不再使用裸 MAD 误杀纯雪/纯地砖）；
+    // - 禁用长滑窗内的 stale_max_abs_diff 短路（长滑窗中静态高纹理同帧即真实静止，纯白无纹理同帧仍由可观测性落入 Unobservable）。
+    common::MotionObservabilityConfig mcfg{};
+    mcfg.preset = common::MotionMaskPreset::ThirdPersonWorld;
+    mcfg.enable_far_band = true;
+    mcfg.stale_max_abs_diff = 0.0f;
+    const common::MotionEvidence me =
+        common::evaluate_motion_evidence(anchor_bgr_.view(), bgr_frame, {}, mcfg);
 
+    if (me.verdict == common::MotionVerdict::Unobservable) {
+        // 纯白/冷蓝雪地、仅含 1D 白线的无 2D 纹理场景或无远景严格周期地砖：
+        // 冻结锚帧等待边界/地标滚入视野，绝不误判卡死或触发假脱困！
+        if (out_disp_px != nullptr) *out_disp_px = -1.0;
+        in_stall_ = false;
+        return StallCheckResult::Ok;
+    }
+
+    Image cur_luma = normalize_luma_for_motion(bgr_frame);
+    const double eff_scale = std::max(0.25, scale);
     double disp_720 = 0.0;
-    if (mad >= 1.5) {
+    if (me.verdict == common::MotionVerdict::ConfirmedMoving) {
         const auto vo = VisualOdometry2D{}.estimate(anchor_luma_.view(), cur_luma.view());
-        if (!vo.valid || vo.match_failed || vo.inlier_cells < std::max(1, vo.required_inlier_cells)) {
-            // 低纹理草地 VO 无法匹配时，若地面 ROI 确有明显变化则判定仍在推进
-            if (mad >= 2.5) {
-                if (out_disp_px != nullptr) *out_disp_px = cfg_.min_disp_px_720;
-                anchor_luma_ = std::move(cur_luma);
-                anchor_time_s_ = now_s;
-                in_stall_ = false;
-                last_window_progressed_ = true;
-                recovery_attempts_ = 0;
-                return StallCheckResult::Ok;
-            }
-            disp_720 = 0.0;
-        } else {
-            disp_720 = std::hypot(vo.dx_px, vo.dy_px) / std::max(0.25, scale);
-        }
+        const double vo_disp =
+            (vo.valid && !vo.match_failed && vo.inlier_cells >= std::max(1, vo.required_inlier_cells))
+                ? (std::hypot(vo.dx_px, vo.dy_px) / eff_scale)
+                : 0.0;
+        const double zncc_disp = std::hypot(me.zncc_dx_720, me.zncc_dy_720) / eff_scale;
+        disp_720 = std::max({cfg_.min_disp_px_720, vo_disp, zncc_disp});
+    } else {
+        // ConfirmedStationary：高通重叠窗 ZNCC 已正向锁定原点且无远景反证。
+        disp_720 = std::hypot(me.zncc_dx_720, me.zncc_dy_720) / eff_scale;
     }
     if (out_disp_px != nullptr) *out_disp_px = disp_720;
 
-    if (disp_720 >= cfg_.min_disp_px_720) {
+    if (me.verdict == common::MotionVerdict::ConfirmedMoving || disp_720 >= cfg_.min_disp_px_720) {
         // 确认真实前进，刷新滑动窗并清零脱困计数
+        anchor_bgr_ = Image::from_view(bgr_frame);
         anchor_luma_ = std::move(cur_luma);
         anchor_time_s_ = now_s;
         in_stall_ = false;
@@ -548,6 +555,7 @@ StallCheckResult SlidingWindowStallGuard::update(const ImageView& bgr_frame,
     if (now_s - stalled_since_s_ >= cfg_.stall_confirm_s) {
         if (recovery_attempts_ < cfg_.max_recovery_attempts) {
             ++recovery_attempts_;
+            anchor_bgr_ = Image::from_view(bgr_frame);
             anchor_luma_ = std::move(cur_luma);
             anchor_time_s_ = now_s;
             in_stall_ = false;
