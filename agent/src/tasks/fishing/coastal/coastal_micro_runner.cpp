@@ -12,6 +12,7 @@
 #include "petit/coastal/mobile_cast_controller.hpp"
 #include "petit/coastal/smooth_turn_servo.hpp"
 #include "petit/common/runtime/runtime_env.hpp"
+#include "petit/common/vision/motion_observability.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
@@ -801,12 +802,27 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
             }
         }
 
-        // 4. 陆地帧差运动停滞检测。
+        // 4. 陆地帧差运动停滞检测（三态可观测性门控，剔除海面并避免纯雪/纯沙滩误报停滞）。
+        bool freeze_micro_prev = false;
         if (!prev_frame.empty() && session.tracker().active_side() != OceanSide::None && joy.is_moving()) {
-            const double motion = coastal_scene_motion(prev_frame.view(), frame.view(), session.tracker().active_side());
-            stall_ticks = (motion < 1.35) ? (stall_ticks + 1) : 0;
+            common::MotionObservabilityConfig micro_mcfg{};
+            micro_mcfg.preset = common::MotionMaskPreset::ThirdPersonWorld;
+            micro_mcfg.enable_far_band = true;
+            micro_mcfg.stale_max_abs_diff = 0.0f;
+            const common::MotionEvidence micro_me =
+                common::evaluate_motion_evidence(prev_frame.view(), frame.view(), steer_mask.view(), micro_mcfg);
+            if (micro_me.verdict == common::MotionVerdict::ConfirmedStationary) {
+                ++stall_ticks;
+            } else if (micro_me.verdict == common::MotionVerdict::ConfirmedMoving) {
+                stall_ticks = 0;
+            } else {
+                // Unobservable / CaptureStale：冻结 prev_frame 等待特征滚入，不递增 stall_ticks。
+                freeze_micro_prev = true;
+            }
         }
-        prev_frame = frame.clone();
+        if (!freeze_micro_prev) {
+            prev_frame = frame.clone();
+        }
 
         // 5. 2D 海岸轮廓巡逻、抖动迟滞与帧龄过期守卫。
         CoastalPatrolContext pctx{};

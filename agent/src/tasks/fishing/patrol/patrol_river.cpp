@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/common/vision/motion_observability.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/nav/start_point_navigator.hpp"
 #include "petit/network_recovery.hpp"
@@ -580,7 +581,17 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
         }
 
         if (!prev_frame.empty() && (now - last_motion_t) >= 0.40) {
-            if (coastal_scene_motion(prev_frame.view(), fv, side) < 1.8) {
+            common::MotionObservabilityConfig river_mcfg{};
+            river_mcfg.preset = common::MotionMaskPreset::ThirdPersonWorld;
+            river_mcfg.enable_far_band = true;
+            river_mcfg.stale_max_abs_diff = 0.0f;
+            const common::MotionEvidence river_me =
+                common::evaluate_motion_evidence(prev_frame.view(), fv, {}, river_mcfg);
+            bool freeze_river_anchor = false;
+            if (river_me.verdict == common::MotionVerdict::Unobservable ||
+                river_me.verdict == common::MotionVerdict::CaptureStale) {
+                freeze_river_anchor = ((now - last_motion_t) < 4.0);
+            } else if (river_me.verdict == common::MotionVerdict::ConfirmedStationary) {
                 if (++stall_ticks >= 5) {
                     if (recover_from_accidental_dialogue(ctx, &stick, 12.0, /*relock_pitch_after=*/true, &fv).was_blocked) {
                         guard_state.last_dlg_check_t = ctx.clock->now_s();
@@ -605,8 +616,10 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
             } else {
                 stall_ticks = 0;
             }
-            prev_frame = cap.value.clone();
-            last_motion_t = now;
+            if (!freeze_river_anchor) {
+                prev_frame = cap.value.clone();
+                last_motion_t = now;
+            }
         } else if (prev_frame.empty()) {
             prev_frame = cap.value.clone();
             last_motion_t = now;

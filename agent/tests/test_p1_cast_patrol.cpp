@@ -925,6 +925,16 @@ PETIT_TEST(astra_02_01_09h_09k_ground_motion_land_ok_signed_sdy_and_yaw_phase) {
         EXPECT_TRUE(with_prev_yaw.curved_moving);
         EXPECT_TRUE(with_prev_yaw.confirmed_fwd_this_step);
     }
+
+    // 5. 三态可观测性守卫：纯白雪地/平坦纯色沙滩不可观测 (land_observable=false) 时，
+    //    即便 land_mad < 1.85 且 land_shift = 0 亦绝不可误标为 land_stationary。
+    {
+        const auto snow_unobs = petit::detail::evaluate_patrol_ground_motion(
+            /*commanded_walk=*/true, /*land_ok=*/true, /*land_mad=*/0.6,
+            /*land_shift=*/0.0, /*mot=*/0.8, /*sdx=*/0.0, /*sdy=*/0.0,
+            /*window_yaw_dx=*/0.0, /*deg_per_px=*/0.112, /*land_observable=*/false);
+        EXPECT_FALSE(snow_unobs.land_stationary);
+    }
 }
 
 PETIT_TEST(astra_02_31_river_fish_confirm_neighbor_pairing_and_reset) {

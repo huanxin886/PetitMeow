@@ -18,6 +18,7 @@
 #include "petit/account_uid_reader.hpp"
 #include "petit/common/math/stats.hpp"
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/motion_observability.hpp"
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/woodcutting_tuning_profile.hpp"
@@ -370,6 +371,7 @@ std::vector<std::uint8_t> OrchardSceneTrack::downsample_gray(const ImageView& bg
 }
 
 void OrchardSceneTrack::reset(const ImageView& ref_bgr) {
+    prev_bgr_ = ref_bgr.empty() ? Image{} : Image::from_view(ref_bgr);
     ref_gray_ = downsample_gray(ref_bgr, w_, h_);
     prev_gray_ = ref_gray_;
 }
@@ -382,7 +384,7 @@ OrchardSceneDelta OrchardSceneTrack::update(const ImageView& cur_bgr) {
         return out;
     }
 
-    // 检查帧间平均绝对差是否近乎静止
+    // 检查帧间静止（接入三态运动可观测引擎，防止纯雪果园地面误报画面未动；参考帧回归仍沿用全局 MAD）。
     double mad_prev = 0.0;
     double mad_ref = 0.0;
     for (std::size_t i = 0; i < cur.size(); ++i) {
@@ -392,7 +394,17 @@ OrchardSceneDelta OrchardSceneTrack::update(const ImageView& cur_bgr) {
     const auto& ocfg = active_orchard_profile();
     mad_prev /= static_cast<double>(cur.size());
     mad_ref /= static_cast<double>(cur.size());
-    out.unchanged = (mad_prev < ocfg.scene_unchanged_mad);
+    if (!prev_bgr_.empty() && prev_bgr_.width() == cur_bgr.width() && prev_bgr_.height() == cur_bgr.height()) {
+        common::MotionObservabilityConfig orch_mcfg{};
+        orch_mcfg.preset = common::MotionMaskPreset::ThirdPersonWorld;
+        orch_mcfg.enable_far_band = true;
+        orch_mcfg.stale_max_abs_diff = 0.0f;
+        const common::MotionEvidence orch_me =
+            common::evaluate_motion_evidence(prev_bgr_.view(), cur_bgr, {}, orch_mcfg);
+        out.unchanged = (orch_me.verdict == common::MotionVerdict::ConfirmedStationary);
+    } else {
+        out.unchanged = (mad_prev < ocfg.scene_unchanged_mad);
+    }
     out.restored = (mad_ref < ocfg.scene_restored_mad);
 
     // 中心区域网格块匹配估算稀疏平移 (dx, dy)
@@ -438,6 +450,7 @@ OrchardSceneDelta OrchardSceneTrack::update(const ImageView& cur_bgr) {
                  (static_cast<double>(kOrchardNormH) / static_cast<double>(h_));
         out.pitch_response = std::abs(out.dy);
     }
+    prev_bgr_ = cur_bgr.empty() ? Image{} : Image::from_view(cur_bgr);
     prev_gray_ = std::move(cur);
     return out;
 }

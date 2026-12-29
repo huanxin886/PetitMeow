@@ -64,7 +64,8 @@ bool should_accept_tidal_bypass_ocean_turn(bool avoid_pier, const CoastalSceneSe
                                            const Close3DBoulderHit& b3d, OceanSide side);
 PatrolGroundMotionEval evaluate_patrol_ground_motion(bool commanded_walk, bool land_ok, double land_mad,
                                                      double land_shift, double mot, double sdx, double sdy,
-                                                     double window_yaw_dx, double deg_per_px) noexcept;
+                                                     double window_yaw_dx, double deg_per_px,
+                                                     bool land_observable = true) noexcept;
 std::uint64_t compute_frame_scene_cache_hash(const ImageView& rf) noexcept;
 std::optional<FishShadow> update_river_fish_confirm_streak(int& streak, std::optional<Point>& last_pt,
                                                            const std::vector<FishShadow>& fishes,

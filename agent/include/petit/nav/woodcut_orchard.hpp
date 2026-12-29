@@ -350,6 +350,7 @@ private:
 
     int w_ = 0;
     int h_ = 0;
+    Image prev_bgr_;
     std::vector<std::uint8_t> ref_gray_;
     std::vector<std::uint8_t> prev_gray_;
 };
