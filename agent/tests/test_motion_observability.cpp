@@ -327,6 +327,25 @@ void test_peripheral_single_corner_landmark_detects_move_and_stuck_without_camer
     EXPECT_EQ(ev_rpm.verdict, MotionVerdict::ConfirmedMoving);
     const MotionEvidence ev_rps = petit::common::evaluate_motion_evidence(rp_a.view(), rp_still.view());
     EXPECT_EQ(ev_rps.verdict, MotionVerdict::ConfirmedStationary);
+
+    // 5) Anchor 2-槽内容哈希缓存安全护城河：连续以同一 anchor 多次对比不同帧，以及仅修改未落入 16x9 哈希网格的
+    //    局部色块时，cur 永远实时降采样，绝不可因缓存误命中而将有变化帧错判为 CaptureStale！
+    const Image base = make_textured_world_frame(0, 0, 161);
+    const Image moved = make_textured_world_frame(24, 16, 162);
+    EXPECT_EQ(petit::common::evaluate_motion_evidence(base.view(), moved.view()).verdict,
+              MotionVerdict::ConfirmedMoving);
+    Image local_edit = base.clone();
+    for (int y = 300; y < 340; ++y) {
+        std::uint8_t* row = local_edit.row(y);
+        for (int x = 380; x < 420; ++x) {
+            row[x * 3 + 0] = 250;
+            row[x * 3 + 1] = 250;
+            row[x * 3 + 2] = 250;
+        }
+    }
+    const MotionEvidence ev_local = petit::common::evaluate_motion_evidence(base.view(), local_edit.view());
+    EXPECT_TRUE(ev_local.frame_changed);
+    EXPECT_TRUE(ev_local.verdict != MotionVerdict::CaptureStale);
 }
 
 void test_true_stationary_with_snowflakes_and_cursor_jump() {
