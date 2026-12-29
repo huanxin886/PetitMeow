@@ -462,7 +462,10 @@ struct AimSession {
     double active_kx() const noexcept;
     double active_ky() const noexcept;
     void pace_aim_tick(double iter_start_t, double desired_period_s) const {
-        const double target_period_s = std::max(kAimMinLoopPeriodS, desired_period_s);
+        const double floor_s = (hot.aim_min_loop_period_ms >= 20.0)
+                                   ? std::clamp(hot.aim_min_loop_period_ms * 0.001, 0.020, kAimMinLoopPeriodS)
+                                   : kAimMinLoopPeriodS;
+        const double target_period_s = std::max(floor_s, desired_period_s);
         detail::sleep_until_deadline(ctx.clock, iter_start_t + target_period_s);
     }
     bool is_stick_pinned_at_drag_edge() const noexcept {

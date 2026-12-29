@@ -286,6 +286,13 @@ AimSession::AimSession(TaskContext& ctx_in,
     } else if (prof.fast_damped_first_jump) {
         seed_v037_session_gain(frame_w, frame_h, phys_short_side, eff_dpi, default_gain,
                                cast_kx, cast_ky, v037_has_session_prior);
+        if (hot.cold_gain_prior_cap >= 0.45) {
+            // 仅在启用作用域封顶（如 SixPond_TurboCastV4）时同时限制冷启动与噪声回流的会话先验，
+            // 避免单竿短拖噪声将先验抬回 167% 毒化后续 20 竿首跳；其他钓鱼任务该字段为 0.0，零影响。
+            const double cap_lim = v037_has_session_prior ? (hot.cold_gain_prior_cap * 1.15) : hot.cold_gain_prior_cap;
+            cast_kx = std::min(cast_kx, cap_lim);
+            cast_ky = std::min(cast_ky, cap_lim);
+        }
     }
     telem.aim_started_s = ctx.clock->now_s();
     max_stick_radius_720 = std::clamp(hot.max_stick_radius_720, kCastStickAntiWindupRadius720, 560.0);
