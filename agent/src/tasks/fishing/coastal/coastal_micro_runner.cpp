@@ -12,6 +12,7 @@
 #include "petit/coastal/mobile_cast_controller.hpp"
 #include "petit/coastal/smooth_turn_servo.hpp"
 #include "petit/common/runtime/runtime_env.hpp"
+#include "petit/common/vision/motion_observability.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
@@ -478,6 +479,7 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
     bool pier_passed_apex = false;
     LobsterWarningPauseGuard lobster_warn_guard{};
     Image prev_frame;
+    double last_motion_eval_s = -1e9;
 
     while (true) {
         if (ctx.should_stop() || joy.is_stop_locked()) {
@@ -801,12 +803,35 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
             }
         }
 
-        // 4. 陆地帧差运动停滞检测。
-        if (!prev_frame.empty() && session.tracker().active_side() != OceanSide::None && joy.is_moving()) {
-            const double motion = coastal_scene_motion(prev_frame.view(), frame.view(), session.tracker().active_side());
-            stall_ticks = (motion < 1.35) ? (stall_ticks + 1) : 0;
+        // 4. 陆地帧差运动停滞检测（0.30s 节流 + 三态可观测性门控，剔除海面并避免纯雪/纯沙滩误报停滞）。
+        if (prev_frame.empty()) {
+            prev_frame = frame.clone();
+            last_motion_eval_s = now_s;
+        } else if (session.tracker().active_side() != OceanSide::None && joy.is_moving() &&
+                   (now_s - last_motion_eval_s) >= 0.30) {
+            common::MotionObservabilityConfig micro_mcfg{};
+            micro_mcfg.preset = common::MotionMaskPreset::ThirdPersonWorld;
+            micro_mcfg.enable_far_band = true;
+            micro_mcfg.stale_max_abs_diff = 0.0f;
+            const common::MotionEvidence micro_me =
+                common::evaluate_motion_evidence(prev_frame.view(), frame.view(), steer_mask.view(), micro_mcfg);
+            bool freeze_micro_prev = false;
+            if (micro_me.verdict == common::MotionVerdict::ConfirmedStationary) {
+                ++stall_ticks;
+            } else if (micro_me.verdict == common::MotionVerdict::ConfirmedMoving) {
+                stall_ticks = 0;
+            } else {
+                // Unobservable / CaptureStale：冻结 prev_frame 等待特征滚入（最长 3.5s），不递增 stall_ticks。
+                freeze_micro_prev = ((now_s - last_motion_eval_s) < 3.5);
+            }
+            if (!freeze_micro_prev) {
+                prev_frame = frame.clone();
+                last_motion_eval_s = now_s;
+            }
+        } else if (!joy.is_moving()) {
+            prev_frame = frame.clone();
+            last_motion_eval_s = now_s;
         }
-        prev_frame = frame.clone();
 
         // 5. 2D 海岸轮廓巡逻、抖动迟滞与帧龄过期守卫。
         CoastalPatrolContext pctx{};

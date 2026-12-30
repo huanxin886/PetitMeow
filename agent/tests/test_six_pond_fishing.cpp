@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "petit/coord_mapper.hpp"
+#include "petit/fishing_tuning_profile.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
@@ -388,6 +389,19 @@ void test_vision_geometry_and_calibration_math() {
     EXPECT_TRUE(fish_belongs_to_pond("A2", 600.0, 260.0));
     EXPECT_TRUE(fish_belongs_to_pond("A1", 400.0, 260.0));
     EXPECT_TRUE(!fish_belongs_to_pond("A1", 800.0, 260.0));
+    // B3 实机左下清晰大鱼 (377, 411) 及左群鱼 (230, 355) 必须归属 B3（严禁误剔）
+    EXPECT_TRUE(fish_belongs_to_pond("B3", 377.0, 411.0));
+    EXPECT_TRUE(fish_belongs_to_pond("B3", 230.0, 355.0));
+
+    // +37° 预偏右池（A2/B2）精确多边形校验：覆盖全池有效鱼影，严格排斥左下 3 号池与右上 1 号池
+    EXPECT_TRUE(fish_belongs_to_pond_with_bias("A2", 415.0, 159.0, 37.0));
+    EXPECT_TRUE(fish_belongs_to_pond_with_bias("A2", 563.0, 108.0, 37.0));
+    EXPECT_TRUE(fish_belongs_to_pond_with_bias("B2", 517.0, 258.0, 37.0));
+    EXPECT_TRUE(fish_belongs_to_pond_with_bias("B2", 649.0, 247.0, 37.0));
+    EXPECT_TRUE(!fish_belongs_to_pond_with_bias("A2", 460.0, 364.0, 37.0)); // 左下 3 号池/隔墙阴影
+    EXPECT_TRUE(!fish_belongs_to_pond_with_bias("A2", 430.0, 359.0, 37.0));
+    EXPECT_TRUE(!fish_belongs_to_pond_with_bias("B2", 390.0, 560.0, 37.0)); // B3 下缘鱼影
+    EXPECT_TRUE(!fish_belongs_to_pond_with_bias("B2", 850.0, 120.0, 37.0)); // 右上越瀑 1 号池鱼影
 
     // 双池分界瀑布反光排斥（对齐上游 test_divider_rejects_ambiguous_reflections）
     auto make_divider_frame = [](std::uint8_t other_brightness) {
@@ -503,6 +517,20 @@ void test_route_state_machine_and_efficiency_meter() {
     cap_sm.begin_visit("A1", 4);
     EXPECT_TRUE(cap_sm.remaining_room(4) == 0);
     EXPECT_TRUE(cap_sm.limit_reason(4) == std::optional<std::string_view>("side"));
+
+    // Turbo 放宽上限 (4, 8) 校验：同池 3 条与同侧 5 条不被提前截断，仍保持默认 (2, 4) 向后兼容
+    SixPondRouteStateMachine turbo_sm(0, 0, 20, 5);
+    turbo_sm.set_catch_caps(4, 8);
+    turbo_sm.begin_visit("B3", 0);
+    EXPECT_TRUE(turbo_sm.remaining_room(0) == 4);
+    EXPECT_TRUE(!turbo_sm.limit_reason(3).has_value());
+    EXPECT_TRUE(turbo_sm.limit_reason(4) == std::optional<std::string_view>("pond"));
+    turbo_sm.begin_visit("B2", 3);
+    (void)turbo_sm.advance_leg();
+    turbo_sm.begin_visit("B1", 5);
+    EXPECT_TRUE(turbo_sm.remaining_room(5) == 3);
+    EXPECT_TRUE(!turbo_sm.limit_reason(7).has_value());
+    EXPECT_TRUE(turbo_sm.limit_reason(8) == std::optional<std::string_view>("side"));
 
     // 失位恢复重试预算：无进展最多连续 5 次，有进展自动重置计数
     SixPondRouteStateMachine rec_sm(0, 0, 0, 5);
@@ -632,6 +660,44 @@ void test_stop_cancellation_and_aspect_guard() {
     }
 }
 
+// 7. SixPond_TurboCastV4 独立开关解析、其他钓鱼任务热调参默认零影响、右池 +26° 预偏后 90° 解卷闭环
+void test_turbo_cast_v4_config_and_isolation() {
+    using namespace petit::six_pond;
+    // 默认关闭，显式开启生效，且覆盖任意原始 cast_strategy 时不影响配置结构解析
+    const auto def = SixPondFishingConfig::from_json("{}");
+    EXPECT_TRUE(!def.six_pond_turbo_v4);
+    const auto on = SixPondFishingConfig::from_json(
+        R"({"six_pond_turbo_v4": true, "cast_strategy": "v034_classic"})");
+    EXPECT_TRUE(on.error.empty());
+    EXPECT_TRUE(on.six_pond_turbo_v4);
+    EXPECT_TRUE(on.cast_strategy == petit::CastStrategy::V034Classic);
+
+    // 全局 PondHotTuningProfile 默认值必须保持 0.0（禁用），确保其他所有钓鱼任务行为零变化
+    const auto hot_def = petit::active_pond_hot_tuning();
+    EXPECT_TRUE(std::abs(hot_def.aim_min_loop_period_ms) < 1e-9);
+    EXPECT_TRUE(std::abs(hot_def.cold_gain_prior_cap) < 1e-9);
+
+    // 右池顺时针预偏 +26° 后网格角读数为 -26°，turn_degrees(90.0) 内部 remaining = 90 + (-26) = 64°，
+    // 转 64° 后落点 b=0° 经 unwrap_grid_angle(-26, 0, 64, 90) 必须精确还原 +64°（零重复减法）
+    EXPECT_TRUE(std::abs(unwrap_grid_angle(-26.0, 0.0, 64.0, 90.0) - 64.0) < 1e-6);
+    EXPECT_TRUE(std::abs(unwrap_grid_angle(-26.0, -1.0, 64.0, 90.0) - 65.0) < 1e-6);
+    // 零拷贝 720p 视角下（1280x720 与 1920x1080）正交网格角估值必须一致
+    petit::Image img720(1280, 720, 3, 40u);
+    for (int y : {220, 340, 460}) {
+        img720.fill_rect_bgr(petit::Rect{240, y, 800, 12}, 225, 225, 225);
+    }
+    for (int x : {420, 640, 860}) {
+        img720.fill_rect_bgr(petit::Rect{x, 150, 12, 420}, 225, 225, 225);
+    }
+    const auto yaw720 = estimate_pair_grid_yaw(img720.view());
+    const auto img1080 = petit::resize(img720.view(), 1920, 1080, petit::InterpMode::Bilinear);
+    const auto yaw1080 = estimate_pair_grid_yaw(img1080.view());
+    EXPECT_TRUE(yaw720.has_value() && yaw1080.has_value());
+    if (yaw720.has_value() && yaw1080.has_value()) {
+        EXPECT_TRUE(std::abs(*yaw720 - *yaw1080) < 1.2);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -641,6 +707,7 @@ int main() {
     test_vision_geometry_and_calibration_math();
     test_route_state_machine_and_efficiency_meter();
     test_stop_cancellation_and_aspect_guard();
+    test_turbo_cast_v4_config_and_isolation();
 
     if (g_failures > 0) {
         std::cerr << "[test_six_pond_fishing] FAILED (" << g_failures << " assertions)\n";

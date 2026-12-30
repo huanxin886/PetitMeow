@@ -857,14 +857,13 @@ void test_woodcut_straight_tilted_no_false_loop_and_cool_snow_vo() {
         EXPECT_EQ(loop_r.decision, petit::nav::HookDecision::Abort);
     }
 
-    // 2. 冷蓝雪地（BGR=(210,175,130)，在原始 BGR 下会被动态水面 HSV 掩膜挖空）笔直前行 12 步，
-    //    先断言原始 route_motion_detail 确实触发 low_texture_vo，再断言归一化灰度 VO 兜底可识别出真实背景滚动，
-    //    绝不触发「低纹理路段连续移动未确认进展」误中止；同时静止雪地帧仍须正常识别 NoProgress。
+    // 2. 冷蓝雪地（BGR=(210,175,130)）在移除硬编码 HSV 蓝水误挖后，原始 route_motion_detail 即可直接识别真实背景滚动，
+    //    不再被挖空为 low_texture_vo；同时冷蓝雪地静止帧仍准确识别 NoProgress，且纯白无纹理雪地继续受低纹理保护不误中止。
     {
         auto make_cool_snow_scene = [](int dy_shift) {
             petit::Image img(1280, 720, 3);
             img.fill_bgr(210, 175, 130); // 冷蓝雪地（H≈105, S≈97, V≈210）
-            // 多列冷蓝色雪坑/树影地标（全部保持冷蓝色域，让原始 BGR 动态水面掩膜整片挖空）
+            // 多列冷蓝色雪坑/树影地标
             constexpr int kCols[] = {180, 330, 470, 790, 930, 1080};
             for (int ci = 0; ci < 6; ++ci) {
                 for (int k = 0; k < 5; ++k) {
@@ -878,7 +877,25 @@ void test_woodcut_straight_tilted_no_false_loop_and_cool_snow_vo() {
 
         const auto raw_sample = petit::route_motion_detail(
             make_cool_snow_scene(0).view(), make_cool_snow_scene(28).view());
-        EXPECT_TRUE(raw_sample.low_texture_vo);
+        EXPECT_TRUE(!raw_sample.low_texture_vo);
+        EXPECT_EQ(raw_sample.status, petit::RouteMotionStatus::Progress);
+
+        // 冷蓝雪地静止帧（附轻微像素刷新但无位移）仍必须正确识别 NoProgress，防止真卡死漏检。
+        petit::Image still_a = make_cool_snow_scene(0);
+        petit::Image still_b = make_cool_snow_scene(0);
+        still_b.fill_rect_bgr({636, 350, 8, 20}, 220, 220, 220);
+        const auto still_sample = petit::route_motion_detail(still_a.view(), still_b.view());
+        EXPECT_TRUE(!still_sample.low_texture_vo);
+        EXPECT_EQ(still_sample.status, petit::RouteMotionStatus::NoProgress);
+
+        // 真正纯白无地标雪地仍触发 low_texture_vo 且 WoodcutHooks 绝不误中止。
+        petit::Image blank_a(1280, 720, 3);
+        blank_a.fill_bgr(245, 245, 245);
+        petit::Image blank_b(1280, 720, 3);
+        blank_b.fill_bgr(245, 245, 245);
+        blank_b.fill_rect_bgr({636, 350, 8, 20}, 235, 235, 235);
+        const auto blank_sample = petit::route_motion_detail(blank_a.view(), blank_b.view());
+        EXPECT_TRUE(blank_sample.low_texture_vo);
 
         petit::nav::WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
         petit::nav::WhiteLineSnapshot snap{};

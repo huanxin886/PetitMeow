@@ -15,6 +15,7 @@
 #include "petit/beach_vision.hpp"
 #include "petit/coastal_contour.hpp"
 #include "petit/common/runtime/timing.hpp"
+#include "petit/common/vision/motion_observability.hpp"
 #include "petit/explore/beach_capture_tracker.hpp"
 #include "petit/explore/coastal_shoal_planner.hpp"
 #include "petit/exploration_vision.hpp"
@@ -2456,10 +2457,26 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 continue;
             }
 
-            // 6. 卡死检测（视觉低位移 + 地图里程联合验证：平滑干沙滩 VO 低纹理时只要视觉画面在正常流动绝不误报绕障，
+            // 6. 卡死检测（三态视觉可观测性 + 地图里程联合验证：平滑雪岸/干沙滩无纹理时自动冻结基线绝不误报绕障，
             //    同时保留对水池游鱼欺骗视觉但长时间地图零位移真卡柱的兜底拦截）。
             const double cur_scene_motion =
                 (!prev_frame.empty()) ? coastal_scene_motion(prev_frame.view(), fv, side) : 99.0;
+            common::MotionEvidence pickup_me{};
+            bool has_pickup_me = false;
+            if (!prev_frame.empty() && (now - last_motion_t) >= 0.40) {
+                common::MotionObservabilityConfig pickup_mcfg{};
+                pickup_mcfg.preset = common::MotionMaskPreset::ThirdPersonWorld;
+                pickup_mcfg.enable_far_band = true;
+                pickup_mcfg.stale_max_abs_diff = 0.0f;
+                pickup_me = common::evaluate_motion_evidence(prev_frame.view(), fv, {}, pickup_mcfg);
+                has_pickup_me = true;
+            }
+            const bool pickup_moving = has_pickup_me && (pickup_me.verdict == common::MotionVerdict::ConfirmedMoving);
+            const bool pickup_stationary =
+                has_pickup_me && (pickup_me.verdict == common::MotionVerdict::ConfirmedStationary);
+            const bool pickup_unobservable =
+                has_pickup_me && (pickup_me.verdict == common::MotionVerdict::Unobservable ||
+                                  pickup_me.verdict == common::MotionVerdict::CaptureStale);
             if (commanded_walk && map_pose_anchored) {
                 if (!nav_stall_anchor_xy.has_value()) {
                     nav_stall_anchor_xy = cur_pose_xy;
@@ -2468,7 +2485,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     const double moved_tiles = std::hypot(
                         cur_pose_xy.x - nav_stall_anchor_xy->x,
                         cur_pose_xy.y - nav_stall_anchor_xy->y);
-                    if (moved_tiles >= 1.2 || cur_scene_motion >= 4.2) {
+                    if (moved_tiles >= 1.2 || cur_scene_motion >= 4.2 || pickup_moving) {
                         nav_stall_anchor_xy = cur_pose_xy;
                         nav_stall_check_t = now;
                         if (moved_tiles >= 2.2) {
@@ -2486,7 +2503,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 nav_stall_check_t = now;
             }
             if (!prev_frame.empty() && (now - last_motion_t) >= 0.40) {
-                if (cur_scene_motion < 1.8 || stall_ticks >= 5) {
+                bool freeze_pickup_prev = false;
+                if (pickup_unobservable && stall_ticks < 5) {
+                    freeze_pickup_prev = ((now - last_motion_t) < 4.0);
+                } else if (pickup_stationary || stall_ticks >= 5) {
                     if (++stall_ticks >= 5) {
                         const int net_rc = handle_net_check(fv, /*throttled=*/false, /*require_visual_hint=*/false);
                         if (net_rc < 0) break;
@@ -2578,8 +2598,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     stall_ticks = 0;
                     hard_stall_rounds = 0;
                 }
-                prev_frame = cap.value.clone();
-                last_motion_t = now;
+                if (!freeze_pickup_prev) {
+                    prev_frame = cap.value.clone();
+                    last_motion_t = now;
+                }
             } else if (prev_frame.empty()) {
                 prev_frame = cap.value.clone();
                 last_motion_t = now;

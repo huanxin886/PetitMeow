@@ -286,6 +286,14 @@ AimSession::AimSession(TaskContext& ctx_in,
     } else if (prof.fast_damped_first_jump) {
         seed_v037_session_gain(frame_w, frame_h, phys_short_side, eff_dpi, default_gain,
                                cast_kx, cast_ky, v037_has_session_prior);
+        if (hot.cold_gain_prior_cap >= 0.45) {
+            // 仅在启用作用域增益锚定（如 SixPond_TurboCastV4）时将起始 kx/ky 钳制在当前池有效增益带，
+            // 既防短拖噪声抬高至 167%，也防右池低增益 (45%) 串扰左池致首跳 2x 过冲撞隔墙；其他钓鱼任务该字段为 0.0，零影响。
+            const double lo_lim = std::max(0.45, hot.cold_gain_prior_cap * 0.78);
+            const double cap_lim = v037_has_session_prior ? (hot.cold_gain_prior_cap * 1.15) : hot.cold_gain_prior_cap;
+            cast_kx = std::clamp(cast_kx, lo_lim, cap_lim);
+            cast_ky = std::clamp(cast_ky, lo_lim, cap_lim);
+        }
     }
     telem.aim_started_s = ctx.clock->now_s();
     max_stick_radius_720 = std::clamp(hot.max_stick_radius_720, kCastStickAntiWindupRadius720, 560.0);

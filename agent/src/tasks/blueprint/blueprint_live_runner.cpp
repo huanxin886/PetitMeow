@@ -15,6 +15,7 @@
 
 #include "petit/common/math/stats.hpp"
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/motion_observability.hpp"
 #include "petit/flower_vision.hpp"
 #include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/json_lite.hpp"
@@ -2702,22 +2703,28 @@ private:
                 auto f1 = capture_norm();
                 if (!f1) return std::nullopt;
 
-                const double g_mad = compute_patch_mad(f0->view(), f1->view(), Rect{300, 145, 680, 250});
-                if (g_mad < 2.8) {
+                common::MotionObservabilityConfig bp_cal_cfg{};
+                bp_cal_cfg.preset = common::MotionMaskPreset::BlueprintBuild;
+                bp_cal_cfg.enable_far_band = true;
+                const common::MotionEvidence cal_me =
+                    common::evaluate_motion_evidence(f0->view(), f1->view(), {}, bp_cal_cfg);
+                if (cal_me.verdict == common::MotionVerdict::CaptureStale ||
+                    cal_me.verdict == common::MotionVerdict::ConfirmedStationary) {
                     leg_zero_motion[k] = true;
                     continue;
                 }
                 const OrthoPatch o0 = warp_frame_to_ortho(f0->view(), calib_);
                 const OrthoPatch o1 = warp_frame_to_ortho(f1->view(), calib_);
                 const double ortho_zmad = compute_ortho_zero_mad(o0, o1);
-                if (ortho_zmad < 3.2) {
+                const OrthoShiftResult om = correlate_ortho_patches(o0, o1, 32, 24);
+                if (cal_me.verdict == common::MotionVerdict::Unobservable && !cal_me.periodic_ambiguous &&
+                    ortho_zmad < 6.8 && om.valid &&
+                    is_ortho_zero_motion_dominant(om.d_cam_gx, om.d_cam_gz, om.r1, om.r2)) {
                     leg_zero_motion[k] = true;
                     continue;
                 }
-                const OrthoShiftResult om = correlate_ortho_patches(o0, o1, 32, 24);
-                if (ortho_zmad < 6.8 && om.valid && std::hypot(om.d_cam_gx, om.d_cam_gz) <= 0.14 &&
-                    (om.r1 >= 0.60 || ortho_peak_distinct(om.r1, om.r2, 0.50, 0.06))) {
-                    leg_zero_motion[k] = true;
+                if (cal_me.verdict == common::MotionVerdict::Unobservable && cal_me.periodic_ambiguous) {
+                    // 纯周期地砖无远景参照时不可标定，跳过该程避免把周期混叠记入零位移或伪造步长。
                     continue;
                 }
                 if (om.valid && om.r1 >= 0.58 && (om.r1 - om.r2 >= 0.08 || om.r1 >= 0.80)) {
@@ -2986,8 +2993,15 @@ private:
             const double exp_d_gz = +expected_dy / std::max(10.0, calib_.cell_h_px);
             const double exp_cells_mag = std::hypot(exp_d_gx, exp_d_gz);
 
-            // 零位移守卫：若摇杆漏触、瞬时触控丢包或撞到镜头边界，地面前后帧几乎未动（MAD < 2.8 或正射明确锁定在 (0,0)），
-            // 严禁盲目叠加开环 expected_dx 凭空虚构 1.3 格位移！
+            // 三态零位移守卫：使用去绿/红预览框 + 远景非周期参照带 + 5x5 高通 ZNCC 反周期检验。
+            // - CaptureStale / ConfirmedStationary：确凿零位移或帧缓冲延迟（彻底穿透 3x3 绿框跳位），进入延迟复核；
+            // - ConfirmedMoving：全面否决 ZERO_MOTION，绝不在纯雪/周期砖真移镜时触发假静止连环退步；
+            // - Unobservable：纯雪地或严格周期砖盲区绝不因裸 MAD < 2.8/3.2 误判静止，仅在非周期正射明确锁定唯一零峰时拦截。
+            common::MotionObservabilityConfig bp_pan_cfg{};
+            bp_pan_cfg.preset = common::MotionMaskPreset::BlueprintBuild;
+            bp_pan_cfg.enable_far_band = true;
+            const common::MotionEvidence pan_me =
+                common::evaluate_motion_evidence(before->view(), after->view(), {}, bp_pan_cfg);
             const double ground_mad = compute_patch_mad(before->view(), after->view(), Rect{300, 145, 680, 250});
             const OrthoPatch after_ortho = warp_frame_to_ortho(after->view(), calib_, eff_level);
             if (before_ortho.valid_px < 420 || after_ortho.valid_px < 420) {
@@ -3057,19 +3071,18 @@ private:
             const OrthoShiftResult ortho_m = correlate_ortho_patches(before_ortho, after_ortho, 32, 24);
             const double ortho_mag = std::hypot(ortho_m.d_cam_gx, ortho_m.d_cam_gz);
             const double ortho_zmad = compute_ortho_zero_mad(before_ortho, after_ortho);
-            // 去光标纯地面物理底线：用已彻底剔除绿/红预览框的正射重叠像素差 ortho_zmad 判静止——
-            // - 真静止/摇杆漏触即使 3x3 绿框跳位把裸 ground_mad 拉到 18，去光标纯地面 ortho_zmad 仍 < 3.2（严防凭空叠加 1.28 格漂移）；
-            // - 真移镜（哪怕花丛/周期砖）纯地面 ortho_zmad >= 10..30，严防误判 ZERO_MOTION 触发连环多推！
             const bool zero_motion_confirmed =
-                (ground_mad < 2.8) ||
-                (ortho_zmad < 3.2) ||
-                (ortho_zmad < 6.8 && ortho_m.valid && ortho_mag <= 0.14 &&
-                 (ortho_m.r1 >= 0.60 || ortho_peak_distinct(ortho_m.r1, ortho_m.r2, 0.50, 0.06)));
+                (pan_me.verdict == common::MotionVerdict::CaptureStale) ||
+                (pan_me.verdict == common::MotionVerdict::ConfirmedStationary) ||
+                (pan_me.verdict == common::MotionVerdict::Unobservable && !pan_me.periodic_ambiguous &&
+                 ortho_zmad < 6.8 && ortho_m.valid &&
+                 is_ortho_zero_motion_dominant(ortho_m.d_cam_gx, ortho_m.d_cam_gz, ortho_m.r1, ortho_m.r2));
             if (zero_motion_confirmed) {
                 ctx_.emit_level_log(common::LogLevel::Debug,
                                     "[BP_PAN] ms=" + std::to_string(hold_ms) +
                                     " ZERO_MOTION mad=" + std::to_string(ground_mad).substr(0, 4) +
                                     " zmad=" + std::to_string(ortho_zmad).substr(0, 4) +
+                                    " mv=" + std::to_string(static_cast<int>(pan_me.verdict)) +
                                     " ortho=(" + std::to_string(ortho_m.d_cam_gx).substr(0, 5) + "," +
                                     std::to_string(ortho_m.d_cam_gz).substr(0, 5) + ") r1=" +
                                     std::to_string(ortho_m.r1).substr(0, 5) + " r2=" +
@@ -3144,8 +3157,11 @@ private:
                                 std::to_string(calib_.cam_anchor_gz).substr(0, 6) + ")");
 
             if (!used_ortho) {
-                // 全图正射零位移主峰优先拦截：严禁周期路砖上的次级模板匹配 measure_camera_shift_px 误吸 ±1 邻格而绕过零位移守卫！
-                if (ortho_m.valid &&
+                // 全图正射零位移主峰优先拦截：仅在运动引擎未确认真移动且非周期混叠时生效，
+                // 既防止周期路砖上的次级模板匹配误吸 ±1 邻格，也防止纯雪/远景已动的真移镜被误拦！
+                const bool allow_ortho_zero_veto =
+                    (pan_me.verdict != common::MotionVerdict::ConfirmedMoving) && !pan_me.periodic_ambiguous;
+                if (allow_ortho_zero_veto && ortho_m.valid &&
                     is_ortho_zero_motion_dominant(ortho_m.d_cam_gx, ortho_m.d_cam_gz, ortho_m.r1, ortho_m.r2)) {
                     ctx_.emit_level_log(common::LogLevel::Debug,
                                         "[BP_PAN] ms=" + std::to_string(hold_ms) +
@@ -3181,9 +3197,11 @@ private:
                 }
                 if (accept_measured) {
                     apply_measured_pan_shift(measured->first, measured->second);
-                } else if (ortho_m.valid && ortho_mag <= 0.14 && ortho_m.r1 >= 0.58) {
-                    // 双检测器零位移共识兜底：正射峰值锁定在 (0,0) 且次级光流/模板匹配亦未检出任何同向位移，
-                    // 即使因居中提示条淡出抬高了 ortho_zmad，也严禁凭空叠加开环 expected_dx/dy 制造整格错位！
+                } else if (allow_ortho_zero_veto &&
+                           pan_me.verdict != common::MotionVerdict::Unobservable &&
+                           ortho_m.valid && ortho_mag <= 0.14 && ortho_m.r1 >= 0.58) {
+                    // 双检测器零位移共识兜底：仅在非不可观测、非周期混叠且未确认移动时拦截，
+                    // 彻底放行纯雪地/周期砖平滑开环步进，同时保留静止场景防漂移能力。
                     ctx_.emit_level_log(common::LogLevel::Debug,
                                         "[BP_PAN] ms=" + std::to_string(hold_ms) +
                                         " ZERO_MOTION_DUAL zmad=" + std::to_string(ortho_zmad).substr(0, 4) +

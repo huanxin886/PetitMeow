@@ -231,6 +231,8 @@ struct PondHotTuningProfile {
     double max_stick_radius_720 = 420.0;          // 全屏抛竿拖拽有效半径（720p px；突破视觉蓝球 114px 外圈限制，对齐实测 537px 抛距）
     double min_drag_x_720 = 500.0;                // 全屏拖拽左侧安全边界（720p px；严守实测 x<=412 左移摇杆重置红线并留 +88px 裕量）
     double min_drag_y_720 = 100.0;                // 全屏拖拽顶部安全边界（720p px；避开顶部状态栏）
+    double aim_min_loop_period_ms = 0.0;          // 0.0 沿用全局 14 Hz (71.4ms) 节流；>=20ms 时仅在当前作用域放宽瞄准拍频上限
+    double cold_gain_prior_cap = 0.0;             // 0.0 沿用默认冷启动增益；>=0.45 时仅在无会话先验的冷启动首竿封顶初始 kx/ky
 
     // 2. 实线收心微调与松手距离门控（10 项）
     double solid_zero_nudge_max_dist_720 = 46.0;

@@ -129,6 +129,7 @@ struct SixPondFishingConfig {
     bool auto_eat = true;                  // 自动补食
     bool auto_refill_food_bag = false;     // 空槽自动打开背包进入便携餐食包补食
     bool travel_food = true;               // 换边长跨途中提前检查低体力并安全补食
+    bool six_pond_turbo_v4 = false;        // 六池专属 4.0 特调极速抛竿开关（开启后替代原 cast_strategy，零影响其他任务）
     CastStrategy cast_strategy = CastStrategy::V040Adaptive; // 移动端默认复用 v040_adaptive，兼容上游策略名
     std::string raw_cast_strategy = "v040_adaptive";
     std::string target_quality = "all";    // "all" | "gold_priority" | "gold_only"
@@ -337,6 +338,12 @@ struct ProbeMeasurement {
 // 池区直线俯视边界归属判断（严禁跨池分界或越过后岸）。
 [[nodiscard]] bool fish_belongs_to_pond(std::string_view pond_id, double cx_720, double cy_720) noexcept;
 
+// 结合站内右侧池顺时针预偏角（yaw_bias_deg > 5°）的精确斜视多边形边界归属判断。
+[[nodiscard]] bool fish_belongs_to_pond_with_bias(std::string_view pond_id,
+                                                  double cx_720,
+                                                  double cy_720,
+                                                  double yaw_bias_deg) noexcept;
+
 // 支持 1280x720 或 320x180 水域掩膜计算当前站位左右池水体覆盖率。
 [[nodiscard]] WaterFractions compute_station_water_fractions(const ImageView& water_mask,
                                                              const SixPondStation& station) noexcept;
@@ -498,6 +505,10 @@ public:
 
     void reset(int start_index = 0) noexcept;
     void set_start_index(int start_index) noexcept;
+    // 调整每池/每侧钓获上限（默认保持 kMaxCatchesPerPond=2 / kMaxCatchesPerSide=4；六池 Turbo 可放宽以清光可见鱼）。
+    void set_catch_caps(int per_pond, int per_side) noexcept;
+    [[nodiscard]] int max_catches_per_pond() const noexcept { return max_catches_per_pond_; }
+    [[nodiscard]] int max_catches_per_side() const noexcept { return max_catches_per_side_; }
     [[nodiscard]] int start_index() const noexcept { return start_index_; }
     [[nodiscard]] int leg() const noexcept { return leg_; }
     [[nodiscard]] int completed_laps() const noexcept { return leg_ / kStationCount; }
@@ -534,6 +545,8 @@ private:
     int target_laps_ = 0;
     int max_catches_ = 0;
     int max_stalled_retries_ = kMaxStalledRetriesDefault;
+    int max_catches_per_pond_ = kMaxCatchesPerPond;
+    int max_catches_per_side_ = kMaxCatchesPerSide;
 
     // 侧/池计数基线
     char side_char_ = '\0';

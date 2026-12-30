@@ -357,8 +357,13 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         });
         const bool pinned_edge_stalled = (!first_jump_glide_guard && pinned_on_edge && approx_d_720 > 45.0);
         if (allow_clamp_check && !first_jump_glide_guard && (motion_stalled_mid || pinned_edge_stalled)) {
-            // Run 46-A：真顶边维持 2 帧快退，中环未顶边反向追鱼需连续 4 帧不动才判限幅，避免拖曳反向延迟误杀近鱼。
-            const int required_motion_streak = pinned_edge_stalled ? 2 : 4;
+            // Run 46-A：真顶边维持 2 帧快退，中环未顶边反向追鱼在 14Hz 下需连续 4 帧(~285ms)；
+            // 当作用域启用更高瞄准拍频时按墙钟等比折算帧数，避免 30FPS 模拟器 144ms 提前误杀滑行。
+            const int mid_stall_frames =
+                (hot.aim_min_loop_period_ms >= 20.0)
+                    ? std::max(4, static_cast<int>(std::ceil(260.0 / std::clamp(hot.aim_min_loop_period_ms, 20.0, 71.4))))
+                    : 4;
+            const int required_motion_streak = pinned_edge_stalled ? 2 : mid_stall_frames;
             if (++motion_clamp_streak >= required_motion_streak) {
                 res.clamped = true;
                 return AimFlow::BreakLoop;

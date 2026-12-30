@@ -176,6 +176,7 @@
       "SixPond_StopLimits",
       "SixPond_AutoEat",
       "SixPond_TravelFood",
+      "SixPond_TurboCastV4",
       "SixPond_CastStrategy",
       "SixPond_TargetQuality",
       "SixPond_FastBite",

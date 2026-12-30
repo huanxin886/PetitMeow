@@ -91,6 +91,8 @@ void apply_pond_hot_tuning_object(const JsonValue& obj,
     read_double_field(obj, "max_stick_radius_720", 114.0, 560.0, dst.max_stick_radius_720, report);
     read_double_field(obj, "min_drag_x_720", 280.0, 960.0, dst.min_drag_x_720, report);
     read_double_field(obj, "min_drag_y_720", 40.0, 320.0, dst.min_drag_y_720, report);
+    read_double_field(obj, "aim_min_loop_period_ms", 0.0, 120.0, dst.aim_min_loop_period_ms, report);
+    read_double_field(obj, "cold_gain_prior_cap", 0.0, 2.5, dst.cold_gain_prior_cap, report);
 
     // 2. 实线收心微调与松手距离门控（10 项）
     read_double_field(obj, "solid_zero_nudge_max_dist_720", 18.0, 65.0, dst.solid_zero_nudge_max_dist_720, report);

@@ -372,6 +372,7 @@ SixPondFishingConfig SixPondFishingConfig::from_json(std::string_view json_text)
     cfg.auto_eat = read_bool("auto_eat", cfg.auto_eat);
     cfg.auto_refill_food_bag = read_bool("auto_refill_food_bag", cfg.auto_refill_food_bag);
     cfg.travel_food = read_bool("travel_food", cfg.travel_food);
+    cfg.six_pond_turbo_v4 = read_bool("six_pond_turbo_v4", cfg.six_pond_turbo_v4);
     if (const JsonValue* cs = o.find("cast_strategy"); cs != nullptr && cs->is_string()) {
         cfg.cast_strategy = parse_six_pond_cast_strategy(cs->as_string(), cfg.raw_cast_strategy);
     }
@@ -1205,7 +1206,7 @@ public:
         if (cfg_.mode == SixPondCalibrateMode::Camera ||
             cfg_.mode == SixPondCalibrateMode::Both ||
             cfg_.mode == SixPondCalibrateMode::AutoAll) {
-            detail::emit_info(ctx_, "正在原地分段往返转镜，左右各测到约 90°");
+            detail::emit_info(ctx_, "正在原地极速单段往返转镜校准灵敏度（约 3.5 秒）");
             const auto ppd_res = calibrate_camera(*station);
             if (!ppd_res.ok()) {
                 if (ctx_.should_stop()) return abort_stopped();
@@ -1247,9 +1248,6 @@ public:
                 if (!adv.ok) {
                     return fail("SIX_POND_TRANSFER_A2_FAILED",
                                 "从 a1 前往 a2 失败（" + adv.error + "），已保存项目不受影响");
-                }
-                if (!internal::sleep_checked(ctx_, 0.18)) {
-                    return abort_stopped();
                 }
                 const auto a2_check = nav_.confirm_current_station_index({1});
                 if (!a2_check.ok()) {
@@ -1351,96 +1349,86 @@ private:
     Result<double> calibrate_camera(const SixPondStation&) {
         PETIT_OP_SPAN(common::OpCategory::CameraTurn, "six_pond_calib_camera");
         std::vector<double> readings;
-        readings.reserve(16u);
+        readings.reserve(8u);
 
-        auto probe = [&](double dx_720) -> Result<double> {
-            const auto st = read_stable_heading();
-            if (!st.ok) {
-                return Result<double>::failure("镜头角度未稳定");
-            }
-            if (!ctx_.hud_probe->is_idle_hud(st.raw.view(), *ctx_.mapper)) {
-                return Result<double>::failure("镜头校准时界面被遮挡");
-            }
-            const PolarSignature before = compute_polar_signature(st.norm_720.view());
+        // 链式复用上一拍的稳定帧与极坐标签名，仅用 6 次安全单段往返探针（±20°×1 + ±35°×2）即可在 ~3.5s 内高精度收敛 ppd，
+        // 彻底取代原 16 探针 / 32 次读角 / 3 次大角度归零的慢速桌面流程，并避免多段拖拽丢段干扰。
+        StableHeading cur = read_stable_heading();
+        if (!cur.ok) {
+            return Result<double>::failure("镜头角度未稳定");
+        }
+        if (!ctx_.hud_probe->is_idle_hud(cur.raw.view(), *ctx_.mapper)) {
+            return Result<double>::failure("镜头校准时界面被遮挡");
+        }
+        PolarSignature cur_polar = compute_polar_signature(cur.norm_720.view());
+
+        auto probe = [&](double dx_720, bool record_reading) -> Result<double> {
             if (!nav_.burst_yaw(dx_720, /*resume_move=*/false)) {
                 return Result<double>::failure("发送水平转镜触控失败");
             }
-            if (!internal::sleep_checked(ctx_, 0.12)) {
+            if (!internal::sleep_checked(ctx_, 0.085)) {
                 return Result<double>::failure("手动停止");
             }
             const auto ed = read_stable_heading();
             if (!ed.ok) {
                 return Result<double>::failure("转镜后角度未稳定");
             }
-            const PolarShiftResult ps = estimate_polar_rotation_shift(before, compute_polar_signature(ed.norm_720.view()));
-            const double delta = unwrap_grid_angle(st.yaw_deg, ed.yaw_deg, static_cast<double>(ps.delta_deg), 90.0);
+            if (!ctx_.hud_probe->is_idle_hud(ed.raw.view(), *ctx_.mapper)) {
+                return Result<double>::failure("镜头校准时界面被遮挡");
+            }
+            PolarSignature ed_polar = compute_polar_signature(ed.norm_720.view());
+            const PolarShiftResult ps = estimate_polar_rotation_shift(cur_polar, ed_polar);
+            const double delta = unwrap_grid_angle(cur.yaw_deg, ed.yaw_deg, static_cast<double>(ps.delta_deg), 90.0);
+            cur = ed;
+            cur_polar = std::move(ed_polar);
+
             const double signed_delta = (dx_720 >= 0.0 ? 1.0 : -1.0) * delta;
             nav_.log_debug("cal_yaw dx=" + std::to_string(static_cast<int>(std::lround(dx_720))) +
                            " deg=" + format_double_fixed(delta, 2) +
                            " polar=" + std::to_string(ps.delta_deg) +
                            " q=" + format_double_fixed(ps.quality, 3));
-            if (signed_delta < 0.45 || signed_delta > 41.0 ||
-                std::abs(delta - static_cast<double>(ps.delta_deg)) > 4.0 ||
-                ps.quality < 0.25) {
+            if (signed_delta < 2.0 || signed_delta > 54.0 ||
+                std::abs(delta - static_cast<double>(ps.delta_deg)) > 7.5 ||
+                ps.quality < 0.20) {
                 return Result<double>::failure("镜头响应不明确，请确认画面未遮挡");
             }
-            if (std::abs(delta) >= 4.0) {
+            if (record_reading && std::abs(delta) >= 6.0) {
                 readings.push_back(dx_720 / delta);
             }
             return Result<double>::success(delta);
         };
 
-        // 移动端小步探针（~11°）：24px@720p 对应 ~5.2° 足够触发 4° 阈值且安全
-        const double small_dx = std::clamp(nav_.ppd() * 10.0, 24.0, 90.0);
-        const auto s1 = probe(small_dx);
+        // 第一组：单段 ±20° 双向初测仅用于估测主探针像素幅度，不计入最终 ppd（避免小幅拖拽首触死区拉偏 90° 实测斜率）
+        const double init_dx = std::clamp(nav_.ppd() * 20.0, 56.0, 180.0);
+        const auto s1 = probe(init_dx, /*record_reading=*/false);
         if (!s1.ok()) return s1;
-        const auto s2 = probe(-small_dx);
+        const auto s2 = probe(-init_dx, /*record_reading=*/false);
         if (!s2.ok()) return s2;
-        if (std::abs(s1.value + s2.value) > 2.5) {
-            return Result<double>::failure("镜头初测未回到原方向");
+        if (std::abs(s1.value + s2.value) > 4.0) {
+            return Result<double>::failure("镜头初测往返偏差过大，未保存");
         }
-        double estimate = (2.0 * small_dx) / std::max(1e-6, s1.value - s2.value);
-        const double medium_dx = std::clamp(estimate * 16.0, 25.0, 960.0);
-        const auto m1 = probe(medium_dx);
-        if (!m1.ok()) return m1;
-        const auto m2 = probe(-medium_dx);
-        if (!m2.ok()) return m2;
-        if (std::abs(m1.value + m2.value) > 2.5) {
-            return Result<double>::failure("镜头往返偏差过大，未保存");
-        }
-        estimate = (2.0 * medium_dx) / std::max(1e-6, m1.value - m2.value);
+        double estimate = (2.0 * init_dx) / std::max(1e-6, s1.value - s2.value);
         nav_.set_ppd(estimate);
-        if (auto t0 = nav_.turn_degrees(0.0); !t0.ok()) {
-            return Result<double>::failure("镜头回正失败：" + t0.error);
+
+        // 第二/三组：单段 ±36° 高信噪比双向精测（约 ±180px@720p，严格远离 ±45° 网格角跳变边界且不跨 260px 分段上限）
+        const double main_dx = std::clamp(estimate * 36.0, 95.0, 195.0);
+        for (int round = 0; round < 2; ++round) {
+            const auto p_pos = probe(main_dx, /*record_reading=*/true);
+            if (!p_pos.ok()) return p_pos;
+            const auto p_neg = probe(-main_dx, /*record_reading=*/true);
+            if (!p_neg.ok()) return p_neg;
+            if (std::abs(p_pos.value + p_neg.value) > 4.5) {
+                return Result<double>::failure("镜头往返偏差过大，未保存");
+            }
         }
 
-        // 左右各扫 3x30° = 90° 并往返归零
-        for (int side : {1, -1}) {
-            const double step_dx = std::clamp(30.0 * estimate, 45.0, 1800.0);
-            double arc = 0.0;
-            for (int dir : {side, -side}) {
-                for (int k = 0; k < 3; ++k) {
-                    const auto pr = probe(static_cast<double>(dir) * step_dx);
-                    if (!pr.ok()) return pr;
-                    arc += pr.value;
-                }
-                if (dir == side && (side * arc < 77.0 || side * arc > 103.0)) {
-                    return Result<double>::failure("大角度转向未达到预期，请检查镜头灵敏度");
-                }
-            }
-            if (std::abs(arc) > 8.0) {
-                return Result<double>::failure("大角度往返后朝向偏差过大，未保存");
-            }
-            if (!readings.empty()) {
-                estimate = common::median_small(std::vector<double>(readings));
-                nav_.set_ppd(estimate);
-            }
+        if (std::abs(cur.yaw_deg) > 2.2) {
             if (auto t0 = nav_.turn_degrees(0.0); !t0.ok()) {
-                return Result<double>::failure("大角度回正失败：" + t0.error);
+                return Result<double>::failure("镜头回正失败：" + t0.error);
             }
         }
 
-        const auto robust = robust_calibration_scale(readings, 10);
+        const auto robust = robust_calibration_scale(readings, 4);
         if (!robust.has_value() || !is_finite_in_range(*robust, kMinValidPpd, kMaxValidPpd)) {
             return Result<double>::failure("转向测量波动过大，未保存");
         }
@@ -1448,7 +1436,7 @@ private:
         for (double v : readings) {
             if (std::abs(v / *robust - 1.0) < 0.07) ++consistent;
         }
-        if (consistent < 10) {
+        if (consistent < 4) {
             return Result<double>::failure("转向测量一致性不足，未保存");
         }
         return Result<double>::success(*robust);
@@ -1515,7 +1503,8 @@ private:
         double finger_x = static_cast<double>(cast_pt.x);
         double finger_y = static_cast<double>(cast_pt.y);
         const Rect safe_rect = ctx_.mapper->safe_rect();
-        const double max_stick_r_px = kCastStickAntiWindupRadius720 * ui_scale;
+        // 对齐移动端 V040Adaptive 触控抛竿有效拖拽半径，避免 114px 过小半径导致首步即顶边丢弃样本。
+        const double max_stick_r_px = 220.0 * ui_scale;
 
         if (!ctx_.touch->down(0, cast_pt.x, cast_pt.y)) {
             return Result<std::pair<double, double>>::failure("按下抛竿按钮失败");

@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/common/vision/motion_observability.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
@@ -609,10 +610,21 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
             }
         }
 
-        // 6. 陆地帧差卡死检测（每 0.30s）+ 试跳 + 侧翼 90° 绕行。
+        // 6. 陆地帧差卡死检测（每 0.30s）+ 试跳 + 侧翼 90° 绕行（三态运动可观测性门控，防止纯雪/纯地砖误跳绕障）。
         if (!prev_frame.empty() && (now - last_motion_t) >= 0.30) {
+            common::MotionObservabilityConfig nav_mcfg{};
+            nav_mcfg.preset = common::MotionMaskPreset::ThirdPersonWorld;
+            nav_mcfg.enable_far_band = true;
+            nav_mcfg.stale_max_abs_diff = 0.0f;
+            const common::MotionEvidence nav_me =
+                common::evaluate_motion_evidence(prev_frame.view(), fv, {}, nav_mcfg);
             const double mot = beacon_scene_motion(prev_frame.view(), fv);
-            if (mot < 2.2) {
+            bool freeze_prev_anchor = false;
+            if (nav_me.verdict == common::MotionVerdict::Unobservable ||
+                nav_me.verdict == common::MotionVerdict::CaptureStale) {
+                // 纯雪地/严格周期地砖盲区：绝不累加 stall_ticks，冻结基线等待非周期边界滚入视野。
+                freeze_prev_anchor = ((now - last_motion_t) < 4.0);
+            } else if (nav_me.verdict == common::MotionVerdict::ConfirmedStationary) {
                 ++stall_ticks;
                 if (stall_ticks == 3 && cfg.allow_jump) {
                     (void)stick.tap_slot("jump_button", 0.04);
@@ -659,10 +671,12 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                 }
             } else {
                 stall_ticks = 0;
-                if (mot > 4.5) flank_same_dir_fails = 0;
+                if (mot > 4.5 || nav_me.r_edge >= 0.45) flank_same_dir_fails = 0;
             }
-            prev_frame = cap.value.clone();
-            last_motion_t = now;
+            if (!freeze_prev_anchor) {
+                prev_frame = cap.value.clone();
+                last_motion_t = now;
+            }
         } else if (prev_frame.empty()) {
             prev_frame = cap.value.clone();
             last_motion_t = now;

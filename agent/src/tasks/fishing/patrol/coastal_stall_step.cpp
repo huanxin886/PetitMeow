@@ -4,6 +4,8 @@
 #include <cmath>
 #include <string>
 
+#include "petit/common/vision/motion_observability.hpp"
+
 namespace petit::patrol_internal {
 
 TickFlow CoastalPatrolSession::run_stall_step(CoastalTickState& ts) {
@@ -351,6 +353,7 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
             }
         }
 
+        bool cur_tick_unobservable = false;
         if (!trigger_stall && !prev_frame_refreshed_this_tick && !prev_frame.empty() && (now - last_motion_t) >= 0.40) {
             const double motion_dt = std::clamp(now - last_motion_t, 0.40, 2.0);
             const double mot = coastal_scene_motion(prev_frame.view(), fv, side);
@@ -363,11 +366,26 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
             last_land_shift = land_shift;
             last_land_mad = land_ok ? land_mad : 0.0;
             last_land_ok = land_ok;
+            // 统一三态运动可观测性门控（传入海面排除掩膜 steer_mask_view，自动免疫纯白/冷蓝雪岸与平滑纯色沙滩误判）。
+            // 使用极严阈值 stale_max_abs_diff = 0.05f 仅区分「高对比度陆地逐比特完全未变」与「低纹理/周期不可观测」；
+            // 纯白雪地因动态范围 < 6 恒落入 Unobservable，真实移动帧因微噪/暗角恒 > 0.05f。
+            common::MotionObservabilityConfig patrol_mcfg{};
+            patrol_mcfg.preset = common::MotionMaskPreset::ThirdPersonWorld;
+            patrol_mcfg.enable_far_band = true;
+            patrol_mcfg.stale_max_abs_diff = 0.05f;
+            const common::MotionEvidence patrol_me =
+                common::evaluate_motion_evidence(prev_frame.view(), fv, steer_mask_view, patrol_mcfg);
+            const bool patrol_unobservable = (patrol_me.verdict == common::MotionVerdict::Unobservable);
+            const bool patrol_moving = (patrol_me.verdict == common::MotionVerdict::ConfirmedMoving);
+            const bool patrol_stationary = (patrol_me.verdict == common::MotionVerdict::ConfirmedStationary);
+            cur_tick_unobservable = patrol_unobservable;
+
             // 09-K: 使用本拍捕获前积累的 walk_yaw_accum_dx 旋转解释 prev_frame -> fv，而非本拍后发的 tick_cam_yaw_dx。
             const double window_yaw_dx = walk_yaw_accum_dx;
             const double deg_per_px = nav.active() ? std::max(0.05, nav.calibration().deg_per_camera_px) : 0.112;
             const detail::PatrolGroundMotionEval gm = detail::evaluate_patrol_ground_motion(
-                commanded_walk, land_ok, land_mad, land_shift, mot, sdx, sdy, window_yaw_dx, deg_per_px);
+                commanded_walk, land_ok, land_mad, land_shift, mot, sdx, sdy, window_yaw_dx, deg_per_px,
+                /*land_observable=*/!patrol_unobservable);
             walk_yaw_accum_dx = 0.0;
             const bool had_cam_yaw = gm.had_cam_yaw;
             const double thr = coast.has_ahead_coast ? 2.2 : 3.2;
@@ -379,27 +397,27 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
             const bool confirmed_fwd_this_step = gm.confirmed_fwd_this_step;
 
             // 闭环纯陆地摇杆断触自愈看门狗：
-            // 即便海面波浪使 mot>=thr，只要推杆期间纯陆地有效样本 MAD<1.85（或陆地平移=0 且 MAD<2.5），
-            // 累计 3 拍 (~1.2s) 立即松杆校准并重按；重按后再观察 2 拍 (~0.8s) 仍零位移则确认真撞墙卡滞转入绕障。
-            // 多帧周期条纹防混叠：若隔帧 prev_frame->fv 恰好落入条纹整周期混叠（land_stationary），
-            // 用紧邻上一帧 last_tick_frame->fv 复核单步前向滚动 sdy>=8px，确认真实前行时免误判停滞。
+            // 结合三态运动证据与多帧周期条纹防混叠：
+            // - patrol_unobservable（纯雪岸/平滑沙滩/无远景周期砖）绝不判陆地静止；
+            // - patrol_moving（且非原地纯水平摆镜）直接否决假静止；
+            // - patrol_stationary 在推杆且无前向光流时正向确认陆地静止。
             bool strobe_fwd_scroll = false;
-            if (gm.land_stationary && !last_tick_frame.empty()) {
+            if ((gm.land_stationary || patrol_stationary) && !last_tick_frame.empty()) {
                 const auto [sdx1, sdy1] = estimate_inland_shift_720(last_tick_frame.view(), fv, side);
                 strobe_fwd_scroll = (std::abs(sdy1) >= 8.0);
             }
-            const bool land_stationary = gm.land_stationary && !strobe_fwd_scroll;
-            const bool eff_confirmed_fwd = confirmed_fwd_this_step || strobe_fwd_scroll;
-
-            // 正向停滞证据：仅在确有停滞实证时累计无推进看门狗计时，
-            // 1) 杜绝光滑低纹理沙滩/海葵浅滩或高速奔跑导致 shift=(0,0) 且摇杆未呈空圈时被误判为卡死；
-            // 2) 严禁用 vis_sprinting_now 屏蔽真停滞，确保端点 B 顶礁常亮黄圈照常被 ORB/陆地静止/看门狗抓出脱困：
-            //    - 场景 1（R3 断触空圈站桩）：joy_vis_idle；
-            //    - 场景 2（真顶墙/顶岩壁，含 vis_spr=1 顶礁）：land_stationary || mot < thr || place_warned；
-            //    - 场景 3（原地摆镜 + 拍岸浪花零推进）：光流实测纯水平平移且无纵向滚动 (|sdx|>=8 && |sdy|<8)。
             const bool pure_horiz_yaw_stall = gm.pure_horiz_yaw_stall;
+            const bool land_stationary =
+                !patrol_unobservable &&
+                !(patrol_moving && !pure_horiz_yaw_stall) &&
+                !strobe_fwd_scroll &&
+                (gm.land_stationary || (patrol_stationary && commanded_walk && !curved_moving));
+            const bool eff_confirmed_fwd = confirmed_fwd_this_step || strobe_fwd_scroll;
+            const bool mot_low_stall =
+                (mot < thr) && !patrol_unobservable && !(patrol_moving && !pure_horiz_yaw_stall);
+
             const bool positive_stall_evidence =
-                joy_vis_idle || land_stationary || (mot < thr) || place_warned || pure_horiz_yaw_stall;
+                joy_vis_idle || land_stationary || mot_low_stall || place_warned || pure_horiz_yaw_stall;
 
             // 纯只读推进观测，独立于阶段 G 看门狗且绝不干预任何巡海状态或摇杆控制律。
             route_metrics.observe_movement(
@@ -533,7 +551,7 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
                 }
             }
 
-            if (!trigger_stall && !prev_frame_refreshed_this_tick && mot < thr && !curved_moving &&
+            if (!trigger_stall && !prev_frame_refreshed_this_tick && mot_low_stall && !curved_moving &&
                 !strobe_fwd_scroll &&
                 !(place_reseated_since_progress && scene.on_tidal_flat)) {
                 if (++stall_ticks >= 4) {
@@ -549,14 +567,18 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
                         abort_to_stall();
                     }
                 }
-            } else if (!prev_frame_refreshed_this_tick && !land_stationary) {
+            } else if (!prev_frame_refreshed_this_tick && !land_stationary && !patrol_unobservable) {
                 stall_ticks = 0;
                 if (mot > 4.0 && land_ok && land_mad >= 2.0 && confirmed_fwd_this_step) bypass_stage = 0;
             }
             if (!prev_frame_refreshed_this_tick && !prev_frame.empty()) {
-                prev_frame = ts.frame.clone();
-                last_motion_t = ctx.clock->now_s();
-                walk_yaw_accum_dx = tick_cam_yaw_dx;
+                if (!patrol_unobservable || (now - last_motion_t) >= 3.5) {
+                    prev_frame = ts.frame.clone();
+                    last_motion_t = ctx.clock->now_s();
+                    walk_yaw_accum_dx = tick_cam_yaw_dx;
+                } else {
+                    walk_yaw_accum_dx += tick_cam_yaw_dx;
+                }
             } else {
                 walk_yaw_accum_dx += tick_cam_yaw_dx;
             }
@@ -609,7 +631,21 @@ TickFlow CoastalPatrolSession::detect_stall_and_self_heal(CoastalTickState& ts, 
             const bool no_fwd_long =
                 (now - last_confirmed_fwd_progress_t) >= 5.5 &&
                 (now - last_orb_real_progress_t) >= 5.5;
-            if (no_fwd_long && has_aged_anchor && min_lr_mad < 8.0) {
+            // 宏观构图结构强度门控：仅当 32x18 宏观图具备显著结构方差（如清晰海岸线/礁石/山崖，std >= 10.0）
+            // 或已存在独立实证时才允许 5.5s 宏观兜底，彻底防止全屏纯白/冷蓝雪地平坦低方差误触发假掉头。
+            double lr_mean = 0.0;
+            for (std::uint8_t v : cur_lr) lr_mean += static_cast<double>(v);
+            lr_mean /= static_cast<double>(cur_lr.size());
+            double lr_var = 0.0;
+            for (std::uint8_t v : cur_lr) {
+                const double dv = static_cast<double>(v) - lr_mean;
+                lr_var += dv * dv;
+            }
+            const double cur_lr_std = std::sqrt(lr_var / static_cast<double>(cur_lr.size()));
+            const bool lowres_observable_ok =
+                !cur_tick_unobservable || (cur_lr_std >= 10.0) ||
+                boulder_blocking_front || joy_vis_idle || place_warned;
+            if (no_fwd_long && has_aged_anchor && min_lr_mad < 8.0 && lowres_observable_ok) {
                 if (++lowres_stall_streak >= 2) {
                     lowres_anchors.clear();
                     lowres_stall_streak = 0;

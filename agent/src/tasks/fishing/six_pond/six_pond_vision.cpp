@@ -38,8 +38,25 @@ inline int median_int_sorted(const std::vector<int>& sorted) noexcept {
     return static_cast<int>((sorted[n / 2u - 1u] + sorted[n / 2u]) / 2);
 }
 
-Image ensure_720_image(const ImageView& frame_bgr) {
-    return normalize_frame_to_720(frame_bgr);
+struct Frame720View {
+    Image owned;
+    ImageView view;
+
+    [[nodiscard]] bool empty() const noexcept { return view.empty(); }
+};
+
+Frame720View ensure_720_view(const ImageView& frame_bgr) {
+    Frame720View out{};
+    if (frame_bgr.empty()) {
+        return out;
+    }
+    if (frame_bgr.width() == kRefWidth && frame_bgr.height() == kRefHeight && frame_bgr.channels() == 3) {
+        out.view = frame_bgr;
+        return out;
+    }
+    out.owned = normalize_frame_to_720(frame_bgr);
+    out.view = out.owned.view();
+    return out;
 }
 
 Image flip_horizontal_bgr(const ImageView& src) {
@@ -309,14 +326,17 @@ std::optional<double> estimate_channel_orthogonal_yaw(const std::vector<float>& 
         return std::nullopt;
     }
 
-    // 2. 90° 正交周期 1° 桶三角核投票（对齐上游 np.maximum(0, 1 - abs(diff) / 5)）
+    // 2. 90° 正交周期 1° 桶三角核投票（O(1) 仅更新 ±5 邻近桶，与全桶 fmod 严格等价）
     std::array<double, 90> hist{};
     for (const auto& v : votes) {
-        for (int b = 0; b < 90; ++b) {
-            const double cand = static_cast<double>(b - 45);
-            double diff = std::fmod(v.deg - cand + 45.0, 90.0);
-            if (diff < 0.0) diff += 90.0;
-            diff -= 45.0;
+        double norm_deg = std::fmod(v.deg + 45.0, 90.0);
+        if (norm_deg < 0.0) norm_deg += 90.0;
+        const int center_b = static_cast<int>(std::floor(norm_deg));
+        for (int off = -5; off <= 5; ++off) {
+            const int b = (center_b + off + 90) % 90;
+            double diff = norm_deg - static_cast<double>(b);
+            if (diff > 45.0) diff -= 90.0;
+            else if (diff < -45.0) diff += 90.0;
             const double ad = std::abs(diff);
             if (ad < 5.0) {
                 hist[static_cast<std::size_t>(b)] += (1.0 - ad / 5.0) * v.weight;
@@ -667,8 +687,6 @@ std::optional<BankFitCandidate> fit_bank_map(const BankEdgeMap& src,
     const double cy = static_cast<double>(center_720.y) * 0.25;
 
     std::optional<BankFitCandidate> best;
-    std::vector<float> obj_x(static_cast<std::size_t>(kCropW) * static_cast<std::size_t>(kCropH), 0.0f);
-    std::vector<float> obj_y(static_cast<std::size_t>(kCropW) * static_cast<std::size_t>(kCropH), 0.0f);
     std::vector<double> scores(static_cast<std::size_t>(kSearchW) * static_cast<std::size_t>(kSearchH), -1.0);
 
     // 预计算目标图两通道平方积分图，使每次滑窗归一化分母 O(1)。
@@ -739,10 +757,6 @@ std::optional<BankFitCandidate> fit_bank_map(const BankEdgeMap& src,
                 const double sx = (dx_coord - cx) * inv_scale + cx;
                 const float vx = bilinear_sample(src.ex, sx, sy);
                 const float vy = bilinear_sample(src.ey, sx, sy);
-                const std::size_t oi = static_cast<std::size_t>(oy) * static_cast<std::size_t>(kCropW) +
-                                       static_cast<std::size_t>(ox);
-                obj_x[oi] = vx;
-                obj_y[oi] = vy;
                 obj_norm_x += static_cast<double>(vx) * static_cast<double>(vx);
                 obj_norm_y += static_cast<double>(vy) * static_cast<double>(vy);
                 if (std::abs(vx) > 0.5f || std::abs(vy) > 0.5f) {
@@ -915,6 +929,31 @@ bool fish_belongs_to_pond(std::string_view pond_id, double cx_720, double cy_720
             cx_720 >= 600.0 && cx_720 < (1160.0 - 0.36 * (435.0 - cy_720)));
 }
 
+bool fish_belongs_to_pond_with_bias(std::string_view pond_id,
+                                    double cx_720,
+                                    double cy_720,
+                                    double yaw_bias_deg) noexcept {
+    if (!std::isfinite(cx_720) || !std::isfinite(cy_720) || !std::isfinite(yaw_bias_deg)) {
+        return false;
+    }
+    if (yaw_bias_deg > 5.0 && target_side_for_pond(pond_id) == std::optional<int>(1)) {
+        // 标定自 MuMu 1280x720 +37° 预偏实拍（a1/b1 右池 A2/B2）：
+        // 左分界隔堤沿 (290,140)->(528,430) 右斜，右瀑布沿 (740,100)->(960,270) 右斜；按偏角平滑插值，
+        // 既完整覆盖左上角有效鱼影（如 (415,159)/(563,108)），又严格拦截左下 3 号池暗影与右上邻池 1 号池鱼影。
+        const double t = std::clamp(yaw_bias_deg / 37.0, 0.0, 1.35);
+        const double min_x_0 = 600.0;
+        const double min_x_37 = 290.0 + 0.82 * std::max(0.0, cy_720 - 140.0);
+        const double min_x = min_x_0 + t * (min_x_37 - min_x_0);
+
+        const double max_x_0 = 1160.0 - 0.36 * (435.0 - cy_720);
+        const double max_x_37 = std::min(960.0, 740.0 + 1.30 * std::max(0.0, cy_720 - 100.0));
+        const double max_x = max_x_0 + t * (max_x_37 - max_x_0);
+
+        return (cy_720 > 100.0 && cy_720 < 455.0 && cx_720 >= min_x && cx_720 < max_x);
+    }
+    return fish_belongs_to_pond(pond_id, cx_720, cy_720);
+}
+
 WaterFractions compute_station_water_fractions(const ImageView& water_mask,
                                                const SixPondStation& station) noexcept {
     WaterFractions out{};
@@ -968,26 +1007,20 @@ bool is_valid_station_water(const SixPondStation& station, WaterFractions f) noe
 
 std::optional<int> detect_waterfall_landmark(const ImageView& frame_bgr,
                                              const SixPondStation& station) {
-    const Image img = ensure_720_image(frame_bgr);
+    const Frame720View img = ensure_720_view(frame_bgr);
     if (img.empty()) {
         return std::nullopt;
     }
-    // ROI: y ∈ [180, 500) (h=320), x ∈ [260, 740) (w=480)
+    // 仅对当前站位真实读取的子条带执行 HSV 判定，避免 81% 无效像素转换
     constexpr int kRx = 260;
     constexpr int kRy = 180;
     constexpr int kRw = 480;
-    constexpr int kRh = 320;
-    std::vector<std::uint8_t> foam(static_cast<std::size_t>(kRw) * static_cast<std::size_t>(kRh), 0u);
-    for (int y = 0; y < kRh; ++y) {
-        const std::uint8_t* row = img.row(kRy + y);
-        const std::size_t foff = static_cast<std::size_t>(y) * static_cast<std::size_t>(kRw);
-        for (int x = 0; x < kRw; ++x) {
-            const std::uint8_t* p = row + static_cast<std::size_t>(kRx + x) * 3u;
-            std::uint8_t h = 0, s = 0, v = 0;
-            bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
-            foam[foff + static_cast<std::size_t>(x)] = is_foam_hsv(h, s, v) ? 1u : 0u;
-        }
-    }
+    auto is_foam_at = [&](int r, int c) noexcept -> int {
+        const std::uint8_t* p = img.view.row(kRy + r) + static_cast<std::size_t>(kRx + c) * 3u;
+        std::uint8_t h = 0, s = 0, v = 0;
+        bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
+        return is_foam_hsv(h, s, v) ? 1 : 0;
+    };
 
     if (station.is_double()) {
         std::vector<int> cols;
@@ -995,8 +1028,7 @@ std::optional<int> detect_waterfall_landmark(const ImageView& frame_bgr,
         for (int c = 250; c < 457; ++c) {
             int sum = 0;
             for (int r = 15; r < 127; ++r) {
-                sum += foam[static_cast<std::size_t>(r) * static_cast<std::size_t>(kRw) +
-                            static_cast<std::size_t>(c)];
+                sum += is_foam_at(r, c);
             }
             if (static_cast<double>(sum) / 112.0 > 0.47) {
                 cols.push_back(c - 250);
@@ -1021,8 +1053,7 @@ std::optional<int> detect_waterfall_landmark(const ImageView& frame_bgr,
         for (int r = 128; r < 240; ++r) {
             int sum = 0;
             for (int c = c0; c < c1; ++c) {
-                sum += foam[static_cast<std::size_t>(r) * static_cast<std::size_t>(kRw) +
-                            static_cast<std::size_t>(c)];
+                sum += is_foam_at(r, c);
             }
             const bool active = (static_cast<double>(sum) / static_cast<double>(c1 - c0)) > 0.14;
             if (active) {
@@ -1043,9 +1074,8 @@ std::optional<int> detect_waterfall_landmark(const ImageView& frame_bgr,
     std::vector<int> rows;
     for (int r = 210; r < 317; ++r) {
         int sum = 0;
-        const std::size_t roff = static_cast<std::size_t>(r) * static_cast<std::size_t>(kRw);
         for (int c = 22; c < 284; ++c) {
-            sum += foam[roff + static_cast<std::size_t>(c)];
+            sum += is_foam_at(r, c);
         }
         if (static_cast<double>(sum) / 262.0 > 0.40) {
             rows.push_back(r - 210);
@@ -1061,17 +1091,16 @@ std::optional<int> detect_waterfall_landmark(const ImageView& frame_bgr,
     return y;
 }
 
-std::optional<PavementCorner> detect_white_pavement_corner(const ImageView& frame_bgr) {
-    const Image img = ensure_720_image(frame_bgr);
-    if (img.empty()) {
-        return std::nullopt;
-    }
-    // ROI: [520:720, 492:1128] -> w=636, h=200
+namespace {
+
+std::optional<PavementCorner> detect_white_pavement_corner_in_region(const ImageView& region) {
     constexpr int kRx = 492;
     constexpr int kRy = 520;
     constexpr int kRw = 636;
     constexpr int kRh = 200;
-    const ImageView region = img.subview(Rect{kRx, kRy, kRw, kRh});
+    if (region.empty() || region.width() != kRw || region.height() != kRh) {
+        return std::nullopt;
+    }
     std::vector<std::uint8_t> across;
     std::vector<std::uint8_t> down;
     compute_edge_stripes(region, across, down);
@@ -1235,13 +1264,24 @@ std::optional<PavementCorner> detect_white_pavement_corner(const ImageView& fram
     };
 }
 
-std::optional<PavementCorner> detect_left_pavement_corner(const ImageView& frame_bgr) {
-    const Image img = ensure_720_image(frame_bgr);
+} // namespace
+
+std::optional<PavementCorner> detect_white_pavement_corner(const ImageView& frame_bgr) {
+    const Frame720View img = ensure_720_view(frame_bgr);
     if (img.empty()) {
         return std::nullopt;
     }
-    const Image flipped = flip_horizontal_bgr(img.view());
-    return detect_white_pavement_corner(flipped.view());
+    return detect_white_pavement_corner_in_region(img.view.subview(Rect{492, 520, 636, 200}));
+}
+
+std::optional<PavementCorner> detect_left_pavement_corner(const ImageView& frame_bgr) {
+    const Frame720View img = ensure_720_view(frame_bgr);
+    if (img.empty()) {
+        return std::nullopt;
+    }
+    // 镜像对称 ROI [152:788, 520:720] 原地水平翻转，与整图翻转后裁 [492:1128, 520:720] 逐像素等价，少搬运 7.2x 像素
+    const Image flipped_roi = flip_horizontal_bgr(img.view.subview(Rect{152, 520, 636, 200}));
+    return detect_white_pavement_corner_in_region(flipped_roi.view());
 }
 
 bool is_corner_centered(const SixPondStation& station,
@@ -1258,7 +1298,7 @@ bool is_corner_centered(const SixPondStation& station,
 bool check_bank_edges(const ImageView& frame_bgr,
                       const SixPondStation& station,
                       int mark_720) {
-    const Image img = ensure_720_image(frame_bgr);
+    const Frame720View img = ensure_720_view(frame_bgr);
     if (img.empty()) {
         return false;
     }
@@ -1267,24 +1307,24 @@ bool check_bank_edges(const ImageView& frame_bgr,
     if (station.is_double()) {
         const Rect ra = Rect{mark_720 - 38, 194, 76, 310 - 194}.clamped(kRefWidth, kRefHeight);
         const Rect rb = Rect{980, 200, 1170 - 980, 322 - 200}.clamped(kRefWidth, kRefHeight);
-        a = canny_axis_coverage(img.subview(ra), true);
-        b = canny_axis_coverage(img.subview(rb), true);
+        a = canny_axis_coverage(img.view.subview(ra), true);
+        b = canny_axis_coverage(img.view.subview(rb), true);
     } else {
         const Rect ra = Rect{250, mark_720 - 35, 553 - 250, 70}.clamped(kRefWidth, kRefHeight);
         const Rect rb = Rect{665, 182, 769 - 665, 350 - 182}.clamped(kRefWidth, kRefHeight);
-        a = canny_axis_coverage(img.subview(ra), false);
-        b = canny_axis_coverage(img.subview(rb), true);
+        a = canny_axis_coverage(img.view.subview(ra), false);
+        b = canny_axis_coverage(img.view.subview(rb), true);
     }
     return std::min(a, b) >= 0.80;
 }
 
 std::optional<double> estimate_pair_grid_yaw(const ImageView& frame_bgr) {
-    const Image img = ensure_720_image(frame_bgr);
+    const Frame720View img = ensure_720_view(frame_bgr);
     if (img.empty()) {
         return std::nullopt;
     }
     // 裁剪 [90:636, 172:1108] (936x546) 并 Area 下采样至 468x273
-    const ImageView crop = img.subview(Rect{172, 90, 936, 546});
+    const ImageView crop = img.view.subview(Rect{172, 90, 936, 546});
     const Image small = resize(crop, 468, 273, InterpMode::Area);
     const int w = small.width();
     const int h = small.height();
@@ -1326,7 +1366,7 @@ std::optional<int> detect_bank_pose(const SixPondStation& station,
     if (!yaw_deg.has_value() || std::abs(*yaw_deg) > 5.0) {
         return std::nullopt;
     }
-    const Image img = ensure_720_image(frame_bgr);
+    const Frame720View img = ensure_720_view(frame_bgr);
     if (img.empty()) {
         return std::nullopt;
     }
@@ -1335,17 +1375,17 @@ std::optional<int> detect_bank_pose(const SixPondStation& station,
     auto get_corner = [&]() -> const std::optional<PavementCorner>& {
         if (io_corner != nullptr) {
             if (!io_corner->has_value()) {
-                *io_corner = detect_white_pavement_corner(img.view());
+                *io_corner = detect_white_pavement_corner(img.view);
             }
             return *io_corner;
         }
         if (!local_corner.has_value()) {
-            local_corner = detect_white_pavement_corner(img.view());
+            local_corner = detect_white_pavement_corner(img.view);
         }
         return local_corner;
     };
 
-    if (const auto mark = detect_waterfall_landmark(img.view(), station); mark.has_value()) {
+    if (const auto mark = detect_waterfall_landmark(img.view, station); mark.has_value()) {
         if (station.is_double() && std::abs(*mark - 600) >= 40) {
             const auto& corner = get_corner();
             if (corner.has_value() &&
@@ -1355,7 +1395,7 @@ std::optional<int> detect_bank_pose(const SixPondStation& station,
                 std::abs(static_cast<double>(*mark - 600) - 0.8 * static_cast<double>(corner->x - 794)) <= 24.0) {
                 return std::nullopt;
             }
-            if (*mark >= 640 && is_corner_centered(station, detect_left_pavement_corner(img.view()))) {
+            if (*mark >= 640 && is_corner_centered(station, detect_left_pavement_corner(img.view))) {
                 return std::nullopt;
             }
         }
@@ -1374,7 +1414,7 @@ std::optional<int> detect_bank_pose(const SixPondStation& station,
         for (int x = 535; x < 665; ++x) {
             int cnt = 0;
             for (int y = 193; y < 305; ++y) {
-                const std::uint8_t* p = img.ptr(x, y);
+                const std::uint8_t* p = img.view.ptr(x, y);
                 std::uint8_t h = 0, s = 0, v = 0;
                 bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
                 if (is_foam_hsv(h, s, v)) ++cnt;
@@ -1392,7 +1432,7 @@ std::optional<int> detect_bank_pose(const SixPondStation& station,
         for (int y = 422; y < 484; ++y) {
             int cnt = 0;
             for (int x = 280; x < 545; ++x) {
-                const std::uint8_t* p = img.ptr(x, y);
+                const std::uint8_t* p = img.view.ptr(x, y);
                 std::uint8_t h = 0, s = 0, v = 0;
                 bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
                 if (is_foam_hsv(h, s, v)) ++cnt;
@@ -1445,48 +1485,73 @@ bool is_pond_water_ok(const ImageView& frame_bgr,
 
 PolarSignature compute_polar_signature(const ImageView& frame_bgr) {
     PolarSignature sig{};
-    const Image img = ensure_720_image(frame_bgr);
+    const Frame720View img = ensure_720_view(frame_bgr);
     if (img.empty()) {
         return sig;
     }
     constexpr int kR = PolarSignature::kRings;
     constexpr int kA = PolarSignature::kAngles;
+    // 静态预计算极坐标采样表，消除每帧 11,160 次三角函数开销
+    struct PolarSampleLut {
+        bool valid = false;
+        int ix = 0;
+        int iy = 0;
+        float w00 = 0.0f;
+        float w10 = 0.0f;
+        float w01 = 0.0f;
+        float w11 = 0.0f;
+    };
+    static const std::array<PolarSampleLut, kR * kA> kLut = []() {
+        std::array<PolarSampleLut, kR * kA> lut{};
+        for (int ri = 0; ri < kR; ++ri) {
+            const double r = static_cast<double>(160 + ri * 10);
+            for (int ai = 0; ai < kA; ++ai) {
+                const double rad = static_cast<double>(ai) * kDegToRad;
+                const double gx = r * std::cos(rad);
+                const double gy = r * std::sin(rad);
+                const double s = 1.0 / (1.0 - 0.00076 * 0.78 * gy);
+                const double u = 640.0 + gx * s;
+                const double v = 450.0 + 0.78 * gy * s;
+                const bool ok = (v < 712.0 && u > 125.0 && u < 1155.0 &&
+                                 (v > 310.0 || std::abs(u - 640.0) > 60.0) &&
+                                 u >= 0.0 && v >= 0.0 && u < static_cast<double>(kRefWidth - 1) &&
+                                 v < static_cast<double>(kRefHeight - 1));
+                auto& entry = lut[static_cast<std::size_t>(ri * kA + ai)];
+                entry.valid = ok;
+                if (!ok) continue;
+                entry.ix = static_cast<int>(u);
+                entry.iy = static_cast<int>(v);
+                const float fx = static_cast<float>(u - static_cast<double>(entry.ix));
+                const float fy = static_cast<float>(v - static_cast<double>(entry.iy));
+                entry.w00 = (1.0f - fx) * (1.0f - fy);
+                entry.w10 = fx * (1.0f - fy);
+                entry.w01 = (1.0f - fx) * fy;
+                entry.w11 = fx * fy;
+            }
+        }
+        return lut;
+    }();
+
     sig.data.assign(static_cast<std::size_t>(kR * kA * 3), 0.0f);
 
     double sq_sum = 0.0;
     for (int ri = 0; ri < kR; ++ri) {
-        const double r = static_cast<double>(160 + ri * 10);
         std::array<float, kA * 3> raw{};
-        std::array<bool, kA> valid{};
         double mean[3] = {0.0, 0.0, 0.0};
         int valid_cnt = 0;
+        const std::size_t lut_ring = static_cast<std::size_t>(ri * kA);
         for (int ai = 0; ai < kA; ++ai) {
-            const double rad = static_cast<double>(ai) * kDegToRad;
-            const double gx = r * std::cos(rad);
-            const double gy = r * std::sin(rad);
-            const double s = 1.0 / (1.0 - 0.00076 * 0.78 * gy);
-            const double u = 640.0 + gx * s;
-            const double v = 450.0 + 0.78 * gy * s;
-            const bool ok = (v < 712.0 && u > 125.0 && u < 1155.0 &&
-                             (v > 310.0 || std::abs(u - 640.0) > 60.0) &&
-                             u >= 0.0 && v >= 0.0 && u < static_cast<double>(kRefWidth - 1) &&
-                             v < static_cast<double>(kRefHeight - 1));
-            valid[static_cast<std::size_t>(ai)] = ok;
-            if (!ok) {
+            const auto& e = kLut[lut_ring + static_cast<std::size_t>(ai)];
+            if (!e.valid) {
                 continue;
             }
-            const int ix = static_cast<int>(u);
-            const int iy = static_cast<int>(v);
-            const float fx = static_cast<float>(u - static_cast<double>(ix));
-            const float fy = static_cast<float>(v - static_cast<double>(iy));
-            const std::uint8_t* p00 = img.ptr(ix, iy);
-            const std::uint8_t* p10 = img.ptr(ix + 1, iy);
-            const std::uint8_t* p01 = img.ptr(ix, iy + 1);
-            const std::uint8_t* p11 = img.ptr(ix + 1, iy + 1);
+            const std::uint8_t* p00 = img.view.ptr(e.ix, e.iy);
+            const std::uint8_t* p10 = p00 + 3;
+            const std::uint8_t* p01 = img.view.ptr(e.ix, e.iy + 1);
+            const std::uint8_t* p11 = p01 + 3;
             for (int c = 0; c < 3; ++c) {
-                const float val =
-                    (static_cast<float>(p00[c]) * (1.0f - fx) + static_cast<float>(p10[c]) * fx) * (1.0f - fy) +
-                    (static_cast<float>(p01[c]) * (1.0f - fx) + static_cast<float>(p11[c]) * fx) * fy;
+                const float val = static_cast<float>(p00[c]) * e.w00 + static_cast<float>(p10[c]) * e.w10 +
+                                  static_cast<float>(p01[c]) * e.w01 + static_cast<float>(p11[c]) * e.w11;
                 raw[static_cast<std::size_t>(ai * 3 + c)] = val;
                 mean[c] += static_cast<double>(val);
             }
@@ -1500,7 +1565,7 @@ PolarSignature compute_polar_signature(const ImageView& frame_bgr) {
         }
         const std::size_t ring_base = static_cast<std::size_t>(ri * kA * 3);
         for (int ai = 0; ai < kA; ++ai) {
-            if (!valid[static_cast<std::size_t>(ai)]) {
+            if (!kLut[lut_ring + static_cast<std::size_t>(ai)].valid) {
                 continue;
             }
             for (int c = 0; c < 3; ++c) {
@@ -1582,11 +1647,11 @@ std::vector<int> detect_divider_candidates(const ImageView& frame_bgr,
     if (out_strength != nullptr) {
         out_strength->clear();
     }
-    const Image img = ensure_720_image(frame_bgr);
+    const Frame720View img = ensure_720_view(frame_bgr);
     if (img.empty()) {
         return {};
     }
-    // y = 172..452 step 3 (94 行), x = 340..900 (561 列)
+    // 瀑布区域 [172..452 step 3, 340..900]
     constexpr int kRows = 94;
     constexpr int kCols = 561;
     std::vector<std::uint8_t> foam(static_cast<std::size_t>(kRows * kCols), 0u);
@@ -1602,7 +1667,7 @@ std::vector<int> detect_divider_candidates(const ImageView& frame_bgr,
             const int sx = std::clamp(
                 static_cast<int>(std::lround(640.0 + static_cast<double>(x_base - 640) * persp)),
                 0, kRefWidth - 1);
-            const std::uint8_t* p = img.ptr(sx, y);
+            const std::uint8_t* p = img.view.ptr(sx, y);
             std::uint8_t h = 0, s = 0, v = 0;
             bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
             const std::uint8_t is_f = is_foam_hsv(h, s, v) ? 1u : 0u;
@@ -1995,10 +2060,10 @@ std::optional<std::pair<double, double>> estimate_scene_shift(const ImageView& b
         if (out_info != nullptr) out_info->method = "size_mismatch";
         return std::nullopt;
     }
-    const Image b720 = ensure_720_image(before_bgr);
-    const Image a720 = ensure_720_image(after_bgr);
-    const BankEdgeMap src = build_bank_edge_map(b720.view(), before_reticle_720);
-    const BankEdgeMap dst = build_bank_edge_map(a720.view(), after_reticle_720);
+    const Frame720View b720 = ensure_720_view(before_bgr);
+    const Frame720View a720 = ensure_720_view(after_bgr);
+    const BankEdgeMap src = build_bank_edge_map(b720.view, before_reticle_720);
+    const BankEdgeMap dst = build_bank_edge_map(a720.view, after_reticle_720);
 
     static const std::vector<double> kScales = {1.0, 0.98, 1.02, 0.96, 1.04, 0.94, 1.06};
     const auto fwd = fit_bank_map(src, dst, before_reticle_720, kScales);
@@ -2057,7 +2122,7 @@ std::optional<BobberHit> detect_partial_red_reticle(const ImageView& frame_bgr,
         vertical_scale < 0.65 || vertical_scale > 1.50 || reticle_ai == nullptr || !reticle_ai->ready()) {
         return std::nullopt;
     }
-    const Image img = ensure_720_image(frame_bgr);
+    const Frame720View img = ensure_720_view(frame_bgr);
     if (img.empty()) {
         return std::nullopt;
     }
@@ -2068,7 +2133,7 @@ std::optional<BobberHit> detect_partial_red_reticle(const ImageView& frame_bgr,
     constexpr int kRh = 519;
     common::GrayBuffer red(kRw, kRh, 0u);
     for (int y = 0; y < kRh; ++y) {
-        const std::uint8_t* src_row = img.row(kRy + y);
+        const std::uint8_t* src_row = img.view.row(kRy + y);
         std::uint8_t* dst_row = red.row(y);
         for (int x = 0; x < kRw; ++x) {
             const std::uint8_t* p = src_row + static_cast<std::size_t>(kRx + x) * 3u;
@@ -2148,7 +2213,7 @@ std::optional<BobberHit> detect_partial_red_reticle(const ImageView& frame_bgr,
     const std::size_t limit = std::min<std::size_t>(3u, hits.size());
     for (std::size_t i = 0; i < limit; ++i) {
         const auto& cand = hits[i];
-        const auto cls = reticle_ai->classify(img.view(), cand.cx, cand.cy, 1.0, vertical_scale);
+        const auto cls = reticle_ai->classify(img.view, cand.cx, cand.cy, 1.0, vertical_scale);
         if (cls.has_value() && cls->label == ReticleClass::Red && cls->confidence >= 0.75) {
             BobberHit out{};
             out.state = BobberState::Red;

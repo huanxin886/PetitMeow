@@ -267,6 +267,20 @@
       "开启（默认）"
     ]
   },
+  "SixPond_TurboCastV4": {
+    "$kind": "switch",
+    "label": "启用六池 4.0 特调极速抛竿",
+    "description": "开启后使用专为双排六池优化的 4.0 特调抛竿策略（自动替代下方抛竿策略选项）：包含抛竿前微转面向、右侧池防屏缘顶边预偏镜、高频低延迟瞄准与裁剪检鱼，不影响其他任何钓鱼任务。",
+    "node": "PetitSixPondFishing",
+    "param": "six_pond_turbo_v4",
+    "default_case": "off",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": [
+      "关闭（默认，沿用下方抛竿策略）",
+      "开启（推荐，替代原策略启用六池 4.0 极速特调）"
+    ]
+  },
   "SixPond_CastStrategy": {
     "$kind": "select",
     "label": "六池抛竿策略",

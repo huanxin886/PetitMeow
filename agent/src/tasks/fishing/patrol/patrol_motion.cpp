@@ -73,7 +73,8 @@ PatrolGroundMotionEval evaluate_patrol_ground_motion(bool commanded_walk,
                                                      double sdx,
                                                      double sdy,
                                                      double window_yaw_dx,
-                                                     double deg_per_px) noexcept {
+                                                     double deg_per_px,
+                                                     bool land_observable) noexcept {
     PatrolGroundMotionEval ev{};
     ev.had_cam_yaw = (std::abs(window_yaw_dx) >= 10.0);
     if (mot >= 0.5 && std::abs(window_yaw_dx) >= 12.0) {
@@ -85,7 +86,7 @@ PatrolGroundMotionEval evaluate_patrol_ground_motion(bool commanded_walk,
     ev.confirmed_fwd_this_step =
         commanded_walk && (ev.curved_moving || (land_ok && land_mad >= 2.2 && ev.genuine_fwd_scroll));
     ev.land_stationary =
-        commanded_walk && !ev.curved_moving && land_ok &&
+        commanded_walk && !ev.curved_moving && land_ok && land_observable &&
         (land_mad < 1.85 || (land_shift < 4.0 && land_mad < 2.5));
     // 纯水平摆镜停滞：横向平移显著且纵向零滚动 (|sdy| < 8.0)，避免高速滚动周期混叠产生负 sdy 时被误判为水平摆镜停滞。
     ev.pure_horiz_yaw_stall = (std::abs(sdx) >= 8.0 && std::abs(sdy) < 8.0);

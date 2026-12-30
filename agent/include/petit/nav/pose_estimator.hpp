@@ -150,14 +150,17 @@ struct VoConfig {
     double hud_margin_y_ratio = 0.14;
     double center_char_w_ratio = 0.18;
     double center_char_h_ratio = 0.24;
-    double low_tex_laplacian = 2.0;   // 低于此纹理度判定纯白雪地，w_vo -> 0
-    double high_tex_laplacian = 12.0; // 高于此纹理度达到满额纹理置信
+    double low_tex_laplacian = 2.0;   // 低于此高分位(P85)纹理度判定纯白雪地，w_vo -> 0
+    double high_tex_laplacian = 12.0; // 高于此高分位(P85)纹理度达到满额纹理置信
     double max_weight = 0.85;
     double max_step_px = 180.0;       // 超限跳变判为失配（绝不累加卡死计数）
     int bucket_cell_640 = 32;         // 640x360 等效空间分桶格边长
     int max_patches_per_bucket = 3;   // 每格最多保留 3 个高纹理块，防浮动图标垄断 RANSAC
     int min_inlier_cells_48 = 4;      // 有效内点须覆盖 >= 4 个 48x48 等效分格
     double min_inlier_span_640 = 120.0; // 有效内点跨度须 >= 120px（按分辨率缩放）
+    // 默认关闭硬编码 HSV 蓝水挖空（避免把 60%~97% 冷蓝雪地与蓝地砖误挖成空洞）；
+    // 临海/临塘动态水域统一由调用方通过 exclude_mask 传入真实语义分割水体掩膜。
+    bool mask_dynamic_water_hsv = false;
 };
 
 struct VoObservation {

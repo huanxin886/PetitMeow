@@ -143,6 +143,83 @@ void test_sliding_window_stall_guard_night_and_day() {
           "F02a fresh stall after reset triggers NeedRecovery before ConfirmedStalled");
 }
 
+void test_sliding_window_stall_guard_snow_and_periodic_tiles_no_false_stall() {
+    auto make_blank_snow = [](bool cold, int seed, bool with_rocks) {
+        petit::Image img(640, 360, 3, 0);
+        const int bb = cold ? 246 : 249;
+        const int bg = cold ? 222 : 245;
+        const int br = cold ? 204 : 242;
+        for (int y = 0; y < 360; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < 640; ++x) {
+                const int n = static_cast<int>(((x * 37 + y * 91 + seed * 131) & 3) - 1);
+                int b = bb + n, g = bg + n, r = br + n;
+                if (with_rocks) {
+                    const int rocks[3][3] = {{180, 95, 16}, {490, 105, 18}, {460, 240, 16}};
+                    for (const auto& rk : rocks) {
+                        const int dx = x - rk[0], dy = y - rk[1];
+                        if (dx * dx + dy * dy <= rk[2] * rk[2]) {
+                            b -= 52; g -= 48; r -= 42;
+                        }
+                    }
+                }
+                row[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(b, 0, 255));
+                row[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(g, 0, 255));
+                row[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(r, 0, 255));
+            }
+        }
+        return img;
+    };
+
+    petit::nav::StallGuardConfig cfg{};
+    cfg.min_window_s = 1.5;
+    cfg.stall_confirm_s = 2.0;
+    cfg.min_disp_px_720 = 4.0;
+    cfg.max_recovery_attempts = 1;
+    petit::nav::SlidingWindowStallGuard guard(cfg);
+
+    // 1. 纯白与冷蓝雪地连续行走 >6s（远超 stall_confirm_s）：绝不误报 NeedRecovery 或 ConfirmedStalled
+    CHECK(guard.update(make_blank_snow(true, 1, false).view(), 0.0, 0.5) == petit::nav::StallCheckResult::Ok,
+          "snow t=0 anchor");
+    for (int k = 1; k <= 4; ++k) {
+        const auto res = guard.update(make_blank_snow(true, 1 + k, false).view(), 1.6 * k, 0.5);
+        CHECK(res == petit::nav::StallCheckResult::Ok, "blank cold snow must never false-stall");
+        CHECK(guard.recovery_attempts() == 0, "blank cold snow must keep recovery_attempts=0");
+    }
+
+    // 2. 穿越纯雪地后岩石地标滚入视野：对照冻结原始锚帧立刻确认推进
+    const auto enter_res = guard.update(make_blank_snow(true, 9, true).view(), 8.0, 0.5);
+    CHECK(enter_res == petit::nav::StallCheckResult::Ok, "snow landmark entry stays Ok");
+    CHECK(guard.last_window_completed() && guard.last_window_progressed(),
+          "frozen anchor detects progress as soon as rocks enter frame");
+
+    // 3. 无远景严格周期地砖每拍恰好移动 1 整格 (32px @ 360p = 64px @ 720p)：绝不误判卡死
+    auto make_periodic_tiles = [](int shift_x, int seed) {
+        petit::Image img(640, 360, 3, 0);
+        for (int y = 0; y < 360; ++y) {
+            std::uint8_t* row = img.row(y);
+            const int v = y % 32;
+            for (int x = 0; x < 640; ++x) {
+                const int u = ((x - shift_x) % 32 + 32) % 32;
+                const bool grout = (u < 2 || v < 2);
+                const int n = static_cast<int>(((x * 19 + y * 53 + seed * 97) & 3) - 1);
+                const int base = grout ? 198 : 230;
+                row[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(base + n, 0, 255));
+                row[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(base - 6 + n, 0, 255));
+                row[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(base - 12 + n, 0, 255));
+            }
+        }
+        return img;
+    };
+    guard.reset();
+    CHECK(guard.update(make_periodic_tiles(0, 1).view(), 0.0, 0.5) == petit::nav::StallCheckResult::Ok,
+          "periodic tile anchor");
+    for (int k = 1; k <= 4; ++k) {
+        const auto res = guard.update(make_periodic_tiles(k * 32, 1 + k).view(), 1.6 * k, 0.5);
+        CHECK(res == petit::nav::StallCheckResult::Ok, "strict periodic tile shift must never false-stall");
+    }
+}
+
 void test_state5_dead_end_blocks_opposite_pingpong_turn() {
     struct FakeClock final : public petit::IClock {
         double t = 100.0;
@@ -839,6 +916,7 @@ void test_route_lost_emits_throttled_white_line_runtime_shot() {
 int main() {
     test_all_four_time_of_day_ridge_detection();
     test_sliding_window_stall_guard_night_and_day();
+    test_sliding_window_stall_guard_snow_and_periodic_tiles_no_false_stall();
     test_state5_dead_end_blocks_opposite_pingpong_turn();
     test_corner_turn_gate_bounce_repeat_and_burst_limits();
     test_step_forward_resume_invokes_step_progress_and_enforces_budget();
