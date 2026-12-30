@@ -39,6 +39,12 @@ struct AimPhaseTelemetry {
     double fish_ms = 0.0;
     int fish_calls = 0;
     double first_hit_ms = -1.0;
+    double first_reticle_ms = -1.0;
+    double first_jump_ms = -1.0;
+    double init_dist_720 = -1.0;
+    double jump1_err_720 = -1.0;
+    double final_dist_720 = -1.0;
+    double final_dy_720 = 0.0;
     double verify2_ms = 0.0;
     int verify2_passes = 0;
     int verify2_nudges = 0;

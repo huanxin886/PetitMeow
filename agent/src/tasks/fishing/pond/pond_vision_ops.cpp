@@ -410,9 +410,18 @@ std::vector<FishShadow> filter_pond_raw_fish_boxes(TaskContext& ctx,
         (cfg.route_material == "white_line")
             ? std::max(cfg.tuning.wl_max_fish_dist_720, pond_prof->pond_tuning.wl_max_fish_dist_720)
             : 0.0;
+    const std::size_t before_safe_n = candidates.size();
+    const FishShadow first_before_safe = before_safe_n > 0 ? candidates.front() : FishShadow{};
     std::erase_if(candidates, [&](const FishShadow& fish) {
         return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, 0.0, nav_p, wl_dist_floor_720);
     });
+    if (before_safe_n > 0 && candidates.empty()) {
+        const Point p0 = center(first_before_safe);
+        PETIT_DBG_LOG(ctx, "[POND_DIAG][SAFE_DROP] filter_raw=" + std::to_string(before_safe_n) +
+                               "->0 sample=(" + std::to_string(p0.x) + "," + std::to_string(p0.y) +
+                               " sc=" + std::to_string(static_cast<int>(std::lround(fish_score_pct(first_before_safe)))) +
+                               ") feet=(" + std::to_string(feet.x) + "," + std::to_string(feet.y) + ")");
+    }
     return candidates;
 }
 
@@ -463,9 +472,18 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
             (cfg.route_material == "white_line")
                 ? std::max(cfg.tuning.wl_max_fish_dist_720, pond_prof->pond_tuning.wl_max_fish_dist_720)
                 : 0.0;
+        const std::size_t before_safe_n = candidates.size();
+        const FishShadow first_before_safe = before_safe_n > 0 ? candidates.front() : FishShadow{};
         std::erase_if(candidates, [&](const FishShadow& fish) {
             return !is_safe_target(scene, *ctx.mapper, feet, center(fish), route, cast_hyst_720, nav_p, wl_dist_floor_720);
         });
+        if (!confirming && before_safe_n > 0 && candidates.empty()) {
+            const Point p0 = center(first_before_safe);
+            PETIT_DBG_LOG(ctx, "[POND_DIAG][SAFE_DROP] pond_fish=" + std::to_string(before_safe_n) +
+                                   "->0 sample=(" + std::to_string(p0.x) + "," + std::to_string(p0.y) +
+                                   " sc=" + std::to_string(static_cast<int>(std::lround(fish_score_pct(first_before_safe)))) +
+                                   ") feet=(" + std::to_string(feet.x) + "," + std::to_string(feet.y) + ")");
+        }
     }
     return candidates;
 }

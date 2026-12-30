@@ -70,6 +70,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
     const auto& confirmed_route = cc.confirmed_route;
 
     auto reel = detail::PondReelOutcome::Miss;
+    double kpi_float_ms = 0.0;
+    const char* kpi_float_src = "none";
     if (aim.cast_released && aim.hit_fish && release_verified) {
         ++out.casts_attempted;
         funnel.record_cast();
@@ -131,6 +133,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 !ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper)) {
                 early_bite_hit = true;
                 real_float = aim.final_bobber;
+                kpi_float_src = "early_bite";
+                ++kpi.float_early;
                 detail::emit_info(ctx, "鱼塘浮漂确认期捕获早期黄钩咬钩图标，直接提竿收线");
                 break;
             }
@@ -151,6 +155,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 if ((since_cast_s >= 0.095 && ultra_cast_waiting) ||
                     (since_cast_s >= 0.070 && ml_cast_wait_streak >= 2)) {
                     real_float = aim.final_bobber;
+                    kpi_float_src = "hud_tiny";
+                    ++kpi.float_hud;
                     detail::emit_info(ctx, "抛竿后 HUD 极速确认落水（hud_icon_tiny=" +
                                                std::to_string(ml_cast_wait_streak) +
                                                "），直接进入等咬收线");
@@ -183,6 +189,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 }
                 if (since_cast_s >= 0.22 && non_idle_confirm_polls >= 2) {
                     real_float = aim.final_bobber;
+                    kpi_float_src = "non_idle";
+                    ++kpi.float_non_idle;
                     detail::emit_info(ctx, "抛竿后非空闲 HUD 快速确认落水（non_idle=" +
                                                std::to_string(non_idle_confirm_polls) +
                                                "），直接进入等咬收线");
@@ -222,6 +230,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                         candidate.reset();
                     } else if (candidate && distance(*candidate, observed.front()) <= same_radius) {
                         real_float = observed.front();
+                        kpi_float_src = "cv_float";
+                        ++kpi.float_cv;
                         break;
                     } else {
                         candidate = observed.front();
@@ -237,9 +247,17 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
             // 实线白圈放行后若因绿水/波纹/镜头回切未检出红白浮漂像素，但连续多帧确认非空闲 HUD
             // （说明鱼线已在水中等咬），直接沿用落点进入等咬收线，避免一抛下有鱼就误收钩。
             real_float = aim.final_bobber;
+            kpi_float_src = "non_idle_tail";
+            ++kpi.float_non_idle;
             detail::emit_info(ctx, "抛竿后非空闲 HUD 已确认落水（non_idle=" +
                                        std::to_string(non_idle_confirm_polls) +
                                        "），直接进入等咬收线");
+        }
+        kpi_float_ms = std::max(0.0, (ctx.clock->now_s() - pond_cast_t0) * 1000.0);
+        kpi.float_ms += kpi_float_ms;
+        if (!real_float) {
+            kpi_float_src = "unverified";
+            ++kpi.float_unverified;
         }
 
         if (real_float && !ctx.should_stop()) {
@@ -265,6 +283,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 (cfg.route_material == "white_line" && is_v037_or_newer(cfg.fishing.cast_strategy))
                     ? tuning.wl_knock_silence_s
                     : 0.0;
+            const double reel_call_t0 = ctx.clock->now_s();
             reel = detail::reel_pond_cast(ctx, pond_reel_cfg, illuminant, out,
                                           last_call_check_s, deadline, *real_float,
                                           tracked.is_gold, session.session_id(),
@@ -275,6 +294,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                           early_calm_baseline.view(),
                                           std::move(passive_visit_poll),
                                           pond_knock_silence_s);
+            kpi.reel_phase_ms += std::max(0.0, (ctx.clock->now_s() - reel_call_t0) * 1000.0);
             if (reel == detail::PondReelOutcome::Caught) {
                 funnel.record_catch();
                 // 正常上鱼后清空旧跳过区，防止此前单竿失败遗留的禁区圈误杀同池剩余真鱼。
@@ -365,10 +385,16 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         return PondFlow::BreakLoop;
     }
     // Run 31 钓获后零体力主动快检（<1ms）：起鱼导致体力归零时原地立即补食并直连下一竿。
+    const double post_t0 = ctx.clock->now_s();
+    double post_stamina_ms = 0.0;
+    double post_eat_ms = 0.0;
+    double post_pitch_ms = 0.0;
+    double post_chain_ms = 0.0;
     bool post_catch_zero_stamina = false;
     if (reel == detail::PondReelOutcome::Caught && cfg.fishing.auto_eat && ctx.food != nullptr &&
         !aim.stamina_exhausted && !ctx.should_stop() && !elapsed(ctx, deadline) &&
         (catch_limit <= 0 || out.total_catches < catch_limit)) {
+        const double st_t0 = ctx.clock->now_s();
         if (auto sc = ctx.frames->capture();
             sc.ok() && !sc.value.empty() && frame_geometry_ok(ctx, sc.value.view(), geometry, safe)) {
             bool zero_geom_ok = false;
@@ -379,6 +405,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 detail::emit_info(ctx, "钓获后检测到体力已归零，原地立即补食以防下竿受阻");
             }
         }
+        post_stamina_ms = std::max(0.0, (ctx.clock->now_s() - st_t0) * 1000.0);
     }
     bool skipped_unconfirmed_visual_eat = false;
     if (aim.stamina_exhausted || reel == detail::PondReelOutcome::Stamina || post_catch_zero_stamina) {
@@ -492,6 +519,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
             ecfg.defer_when_slot_hidden = false;
             ecfg.poll_interval_s = 0.15;
             ecfg.auto_refill_food_bag = cfg.fishing.auto_refill_food_bag;
+            const double eat_t0 = ctx.clock->now_s();
             bool pre_blocked = false;
             const AutoEatResult meal = fishing_core::run_safe_eat_with_rod_retry(
                 ctx, ecfg, true, out.eat_attempts, pre_blocked, 2.6, 0.12,
@@ -534,6 +562,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                     ctx.clock->sleep_s(0.035);
                 }
             }
+            post_eat_ms = std::max(0.0, (ctx.clock->now_s() - eat_t0) * 1000.0);
             skip_search_once = false;
             if (cfg.route_material == "white_line") {
                 last_cast_released_here = false;
@@ -613,6 +642,7 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                    reel == detail::PondReelOutcome::Caught &&
                    cfg.route_material == "white_line" &&
                    pond_scene_water_valid(confirmed_scene)) {
+            const double ch_t0 = ctx.clock->now_s();
             if (auto post_catch = ctx.frames->capture();
                 post_catch.ok() && !post_catch.value.empty() &&
                 frame_geometry_ok(ctx, post_catch.value.view(), geometry, safe)) {
@@ -649,13 +679,16 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                     PETIT_DBG_LOG(ctx, "[鱼塘原地连钓] 钓获后水中已有可达鱼影，跳过重复压视角与回线直连下竿");
                 }
             }
+            post_chain_ms = std::max(0.0, (ctx.clock->now_s() - ch_t0) * 1000.0);
         }
         if (!skip_pitch_for_chain) {
             const int pitch_passes = (cfg.route_material == "white_line")
                                          ? tuning.post_fish_pitch_passes
                                          : nav_profile.post_fish_pitch_passes_cap;
             if (pitch_passes > 0) {
+                const double pt_t0 = ctx.clock->now_s();
                 (void)lock_top_down_pitch(ctx, stick, pitch_passes);
+                post_pitch_ms = std::max(0.0, (ctx.clock->now_s() - pt_t0) * 1000.0);
             } else {
                 skip_pitch_for_chain = true;
             }
@@ -686,7 +719,28 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
         }
     }
     corner_turn_defer_ticks = 0;
-    pond_find_t0 = ctx.clock->now_s();
+    const double post_done_s = ctx.clock->now_s();
+    const double post_total_ms = std::max(0.0, (post_done_s - post_t0) * 1000.0);
+    kpi.post_ms += post_total_ms;
+    kpi.post_stamina_ms += post_stamina_ms;
+    kpi.post_eat_ms += post_eat_ms;
+    kpi.post_pitch_ms += post_pitch_ms;
+    kpi.post_chain_ms += post_chain_ms;
+    if (chain_fish_ready) ++kpi.post_chain_hits;
+    const char* post_outcome_str =
+        (!aim.cast_released || !aim.hit_fish || !release_verified) ? "aim_fail"
+        : (reel == detail::PondReelOutcome::Caught ? "caught"
+           : (reel == detail::PondReelOutcome::Stamina ? "stamina" : "miss"));
+    PETIT_DBG_LOG(ctx, "[TELEM][POST_CAST] algo=pond outcome=" + std::string(post_outcome_str) +
+                           " float_ms=" + std::to_string(static_cast<int>(std::lround(kpi_float_ms))) +
+                           " float_src=" + std::string(kpi_float_src) +
+                           " post_ms=" + std::to_string(static_cast<int>(std::lround(post_total_ms))) +
+                           " stam_ms=" + std::to_string(static_cast<int>(std::lround(post_stamina_ms))) +
+                           " eat_ms=" + std::to_string(static_cast<int>(std::lround(post_eat_ms))) +
+                           " pitch_ms=" + std::to_string(static_cast<int>(std::lround(post_pitch_ms))) +
+                           " chain_ms=" + std::to_string(static_cast<int>(std::lround(post_chain_ms))) +
+                           " chain=" + std::to_string(chain_fish_ready ? 1 : 0));
+    pond_find_t0 = post_done_s;
     return PondFlow::ContinueTick;
 }
 

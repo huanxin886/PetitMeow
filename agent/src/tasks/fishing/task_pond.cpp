@@ -798,6 +798,39 @@ void PondPatrolSession::run() {
         detail::emit_info(ctx, funnel.format_summary_cn(ctx.clock->now_s() - start_s));
         funnel.emit_summary_metric(ctx, "PetitInlandLakeFishing");
     }
+    {
+        const double wall_s = std::max(0.001, ctx.clock->now_s() - start_s);
+        const double fish_h = static_cast<double>(out.total_catches) * 3600.0 / wall_s;
+        PETIT_DBG_LOG(
+            ctx,
+            "[TELEM][POND_KPI] wall_ms=" + std::to_string(static_cast<int>(std::lround(wall_s * 1000.0))) +
+                " catches=" + std::to_string(out.total_catches) +
+                " casts=" + std::to_string(out.casts_attempted) +
+                " fish_h=" + std::to_string(static_cast<int>(std::lround(fish_h * 10.0))) + "/10" +
+                " nav_ms=" + std::to_string(static_cast<int>(std::lround(kpi.nav_ms))) +
+                " nav_steps=" + std::to_string(kpi.nav_steps) +
+                " pre_aim_ms=" + std::to_string(static_cast<int>(std::lround(kpi.pre_aim_ms))) +
+                " reacq_ms=" + std::to_string(static_cast<int>(std::lround(kpi.pre_aim_reacq_ms))) +
+                " pre_turns=" + std::to_string(kpi.pre_aim_turns) +
+                " empty_skips=" + std::to_string(kpi.pre_aim_empty_skips) +
+                " aim_hit_ms=" + std::to_string(static_cast<int>(std::lround(kpi.aim_hit_ms))) +
+                " aim_hits=" + std::to_string(kpi.aim_hits) +
+                " aim_fail_ms=" + std::to_string(static_cast<int>(std::lround(kpi.aim_fail_ms))) +
+                " aim_fails=" + std::to_string(kpi.aim_fails) +
+                " float_ms=" + std::to_string(static_cast<int>(std::lround(kpi.float_ms))) +
+                " float_src=" + std::to_string(kpi.float_early) + "/" +
+                std::to_string(kpi.float_hud) + "/" + std::to_string(kpi.float_non_idle) + "/" +
+                std::to_string(kpi.float_cv) + "/" + std::to_string(kpi.float_unverified) +
+                " reel_phase_ms=" + std::to_string(static_cast<int>(std::lround(kpi.reel_phase_ms))) +
+                " post_ms=" + std::to_string(static_cast<int>(std::lround(kpi.post_ms))) +
+                " eat_ms=" + std::to_string(static_cast<int>(std::lround(kpi.post_eat_ms))) +
+                " pitch_ms=" + std::to_string(static_cast<int>(std::lround(kpi.post_pitch_ms))) +
+                " chain_ms=" + std::to_string(static_cast<int>(std::lround(kpi.post_chain_ms))) +
+                " chain_hits=" + std::to_string(kpi.post_chain_hits) +
+                " vo_saved=" + std::to_string(kpi.vo_saved_moving) + "+" + std::to_string(kpi.vo_saved_unobs) +
+                " reseats=" + std::to_string(stall_reseat_count) +
+                " bypasses=" + std::to_string(stall_bypass_steps_total));
+    }
     if (const std::string wd_summary = stall_watchdog.stats().format_summary_cn(); !wd_summary.empty()) {
         detail::emit_info(ctx, wd_summary);
     }

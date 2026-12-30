@@ -555,6 +555,8 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
                            std::to_string(static_cast<int>(std::lround(pond_det_s * 1000.0))) +
                            " xy=(" + std::to_string(cc.locked.cx) + "," +
                            std::to_string(cc.locked.cy) + ")");
+    kpi.nav_ms += pond_nav_step_sum_s * 1000.0;
+    kpi.nav_steps += pond_nav_steps;
     pond_nav_step_sum_s = 0.0;
     pond_nav_steps = 0;
     ++out.fish_sighted;
@@ -564,7 +566,9 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
                            std::to_string(cc.locked.is_gold ? 1 : 0) + " score=" +
                            std::to_string(static_cast<int>(std::lround(cc.locked.score * 100.0))));
 
-    PondAimAttemptCtx ac(cc, ctx.clock->now_s());
+    const double pre_aim_t0 = ctx.clock->now_s();
+    double pre_aim_reacq_ms = 0.0;
+    PondAimAttemptCtx ac(cc, pre_aim_t0);
 
     const double body_heading_deg = angle_rad_to_screen_deg(last_move_angle);
     const double fish_turn_ang = std::atan2(
@@ -738,14 +742,28 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
         }
     }
     if (aligned_pushed) {
+        ++kpi.pre_aim_turns;
+        if (shore_step_pushed) ++kpi.pre_aim_shore;
+        const double reacq_t0 = ctx.clock->now_s();
         bool saw_raw_post_fish = false;
         const bool post_align_ok = reacquire_fish_after_align(
             ac, /*force_resegment=*/(inner_bank_enabled || shore_step_pushed), /*resegment_on_retry=*/true,
             /*relax_opp_dx=*/true, &saw_raw_post_fish);
+        pre_aim_reacq_ms = std::max(0.0, (ctx.clock->now_s() - reacq_t0) * 1000.0);
         if (frames.failed() || ctx.should_stop() || elapsed(ctx, deadline)) {
             return PondFlow::BreakLoop;
         }
         if (!post_align_ok && !saw_raw_post_fish && cfg.route_material == "white_line") {
+            ++kpi.pre_aim_empty_skips;
+            const double pre_aim_ms = std::max(0.0, (ctx.clock->now_s() - pre_aim_t0) * 1000.0);
+            kpi.pre_aim_ms += pre_aim_ms;
+            kpi.pre_aim_reacq_ms += pre_aim_reacq_ms;
+            PETIT_DBG_LOG(ctx, "[TELEM][PRE_AIM] algo=pond total_ms=" +
+                                   std::to_string(static_cast<int>(std::lround(pre_aim_ms))) +
+                                   " reacq_ms=" + std::to_string(static_cast<int>(std::lround(pre_aim_reacq_ms))) +
+                                   " aligned=1 shore=" + std::to_string(shore_step_pushed ? 1 : 0) +
+                                   " turn_deg=" + std::to_string(static_cast<int>(std::lround(turn_diff_deg))) +
+                                   " empty_skip=1");
             detail::emit_info(ctx, "预对准后全水域复检无鱼影，跳过空水抛竿继续巡逻");
             fishing_last_tick = false;
             skip_search_once = false;
@@ -756,6 +774,20 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
     }
 
     const double aim_t0 = ctx.clock->now_s();
+    const double pre_aim_ms = std::max(0.0, (aim_t0 - pre_aim_t0) * 1000.0);
+    kpi.pre_aim_ms += pre_aim_ms;
+    kpi.pre_aim_reacq_ms += pre_aim_reacq_ms;
+    if (aligned_pushed || pre_aim_ms >= 25.0) {
+        const double pre_d720 = distance(center(ac.tracked), confirmed_route.feet) / std::max(0.25, ctx.mapper->scale());
+        PETIT_DBG_LOG(ctx, "[TELEM][PRE_AIM] algo=pond total_ms=" +
+                               std::to_string(static_cast<int>(std::lround(pre_aim_ms))) +
+                               " reacq_ms=" + std::to_string(static_cast<int>(std::lround(pre_aim_reacq_ms))) +
+                               " aligned=" + std::to_string(aligned_pushed ? 1 : 0) +
+                               " shore=" + std::to_string(shore_step_pushed ? 1 : 0) +
+                               " turn_deg=" + std::to_string(static_cast<int>(std::lround(turn_diff_deg))) +
+                               " d720=" + std::to_string(static_cast<int>(std::lround(pre_d720))) +
+                               " empty_skip=0");
+    }
     const double aim_default_s = (cfg.fishing.cast_strategy == CastStrategy::IndependentReticle)
                                      ? kIndependentAimWindowDefaultS
                                      : (cfg.route_material == "white_line" ? 2.6 : 5.5);
@@ -764,6 +796,13 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
 
     recover_or_alt_retry_aim(ac, aim, aim_t0, aim_budget_s);
     const double aim_elapsed_s = ctx.clock->now_s() - aim_t0;
+    if (aim.cast_released && aim.hit_fish && ac.aim_live.release_verified) {
+        ++kpi.aim_hits;
+        kpi.aim_hit_ms += std::max(0.0, aim_elapsed_s * 1000.0);
+    } else {
+        ++kpi.aim_fails;
+        kpi.aim_fail_ms += std::max(0.0, aim_elapsed_s * 1000.0);
+    }
 
     fishing_last_tick = true;
     skip_search_once = (cfg.route_material == "white_line") ? false : !aim.cast_released;

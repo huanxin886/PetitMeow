@@ -253,6 +253,10 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         if (moved) {
             fast_jump_done = true;
             fast_jump_ts = ctx.clock->now_s();
+            if (telem.first_jump_ms < 0.0) {
+                telem.first_jump_ms = std::max(0.0, (fast_jump_ts - telem.aim_started_s) * 1000.0);
+                telem.init_dist_720 = dist;
+            }
             first_live_snap = false;
             last_step_was_direct = true;
             last_step_boundary_clipped = flick.boundary_clipped || (ax != raw_ax) || (ay != raw_ay);

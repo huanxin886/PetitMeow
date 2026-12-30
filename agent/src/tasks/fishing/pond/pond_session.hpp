@@ -313,6 +313,38 @@ struct PondPatrolSession {
     int wl_consec_near_clamps = 0;
     double wl_last_near_clamp_t = -1e9;
     double last_cast_gate_log_s = -1e9;
+    double last_diag_motion_log_s = -1e9;
+    double last_diag_no_search_log_s = -1e9;
+    double last_diag_reject_log_s = -1e9;
+    double last_diag_gate_skip_log_s = -1e9;
+    struct PondKpiTotals {
+        double nav_ms = 0.0;
+        int nav_steps = 0;
+        double pre_aim_ms = 0.0;
+        double pre_aim_reacq_ms = 0.0;
+        int pre_aim_turns = 0;
+        int pre_aim_shore = 0;
+        int pre_aim_empty_skips = 0;
+        double aim_hit_ms = 0.0;
+        double aim_fail_ms = 0.0;
+        int aim_hits = 0;
+        int aim_fails = 0;
+        double float_ms = 0.0;
+        double reel_phase_ms = 0.0;
+        int float_early = 0;
+        int float_hud = 0;
+        int float_non_idle = 0;
+        int float_cv = 0;
+        int float_unverified = 0;
+        double post_ms = 0.0;
+        double post_stamina_ms = 0.0;
+        double post_eat_ms = 0.0;
+        double post_pitch_ms = 0.0;
+        double post_chain_ms = 0.0;
+        int post_chain_hits = 0;
+        int vo_saved_moving = 0;
+        int vo_saved_unobs = 0;
+    } kpi{};
     PondFastAimWindow fast_aim_window{};
 
     GeometryCheckedFrames frames;

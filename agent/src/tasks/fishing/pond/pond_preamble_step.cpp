@@ -300,7 +300,9 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
             pond_mcfg.stale_max_abs_diff = 0.0f;
             const common::MotionEvidence pond_me = common::evaluate_motion_evidence(
                 before_step.view(), frame, before_step_water_mask.view(), pond_mcfg);
+            const double diag_now_s = ctx.clock->now_s();
             if (pond_me.verdict == common::MotionVerdict::ConfirmedMoving) {
+                ++kpi.vo_saved_moving;
                 motion.status = RouteMotionStatus::Progress;
                 const double s_eff = std::max(0.25, ctx.mapper->scale());
                 const double zncc_norm = std::hypot(pond_me.zncc_dx_720, pond_me.zncc_dy_720) * s_eff;
@@ -310,10 +312,24 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
                 } else if (std::hypot(motion.vo_dx_px, motion.vo_dy_px) < 4.0 * s_eff) {
                     motion.vo_dy_px = 4.0 * s_eff;
                 }
+                if ((diag_now_s - last_diag_motion_log_s) >= 1.5) {
+                    last_diag_motion_log_s = diag_now_s;
+                    PETIT_DBG_LOG(ctx, "[POND_DIAG][MOTION] vo_NoProgress->ConfirmedMoving r_edge=" +
+                                           std::to_string(static_cast<int>(std::lround(pond_me.r_edge * 100.0))) +
+                                           "% far=" + std::to_string(pond_me.used_far_band_veto ? 1 : 0));
+                }
             } else if (pond_me.verdict == common::MotionVerdict::Unobservable ||
                        pond_me.verdict == common::MotionVerdict::CaptureStale) {
+                ++kpi.vo_saved_unobs;
                 motion.status = RouteMotionStatus::Unknown;
                 motion.low_texture_vo = true;
+                if ((diag_now_s - last_diag_motion_log_s) >= 1.5) {
+                    last_diag_motion_log_s = diag_now_s;
+                    PETIT_DBG_LOG(ctx, "[POND_DIAG][MOTION] vo_NoProgress->Unobservable supp=" +
+                                           std::to_string(pond_me.support_pixels) +
+                                           " lmin=" + std::to_string(static_cast<int>(std::lround(pond_me.lambda_min))) +
+                                           " per=" + std::to_string(pond_me.periodic_ambiguous ? 1 : 0));
+                }
             }
         }
         if (!motion.frame_changed) {
@@ -413,6 +429,18 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
             const double min_stage_s =
                 (cfg.route_material == "white_line" && stall_heal_stage == StallHealStage::None) ? 0.70 : 0.90;
             const bool stage_stalled = (reliable_still >= 2 && stage_elapsed >= min_stage_s) || reliable_still >= 3;
+            if (stage_stalled || (observed_s - last_diag_motion_log_s) >= 0.60) {
+                last_diag_motion_log_s = observed_s;
+                PETIT_DBG_LOG(ctx, "[POND_DIAG][MOTION] NoProgress vo=(" +
+                                       std::to_string(static_cast<int>(std::lround(motion.vo_dx_px * 10.0))) + "/10," +
+                                       std::to_string(static_cast<int>(std::lround(motion.vo_dy_px * 10.0))) + "/10)" +
+                                       " tex=" + std::to_string(static_cast<int>(std::lround(motion.texture_score * 100.0))) + "%" +
+                                       " inl=" + std::to_string(motion.inlier_cells) +
+                                       " still=" + std::to_string(reliable_still) +
+                                       " dt_ms=" + std::to_string(static_cast<int>(std::lround(stage_elapsed * 1000.0))) +
+                                       " stage=" + std::to_string(static_cast<int>(stall_heal_stage)) +
+                                       " stall_rc=" + std::to_string(static_cast<int>(stall_rc)));
+            }
             if (stall_heal_stage == StallHealStage::None && stage_stalled) {
                 // 停滞自愈阶段 1：先标记待原位 reseat，延后至本帧通过遮挡/HUD/持竿与水体守卫后再执行。
                 need_stall_reseat = true;

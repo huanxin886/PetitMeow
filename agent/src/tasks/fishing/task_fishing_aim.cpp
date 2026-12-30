@@ -298,6 +298,13 @@ AimSession::AimSession(TaskContext& ctx_in,
             cast_kx = std::clamp(cast_kx, lo_lim, cap_lim);
             cast_ky = std::clamp(cast_ky, lo_lim, cap_lim);
         }
+        if ((v037_has_session_prior || hot.cold_gain_prior_cap >= 0.45) &&
+            (cast_kx < 1.25 || cast_ky < 1.25)) {
+            PETIT_DBG_LOG(ctx, "[POND_DIAG][GAIN] seed kx=" + std::to_string(static_cast<int>(std::lround(cast_kx * 100.0))) +
+                                   "% ky=" + std::to_string(static_cast<int>(std::lround(cast_ky * 100.0))) +
+                                   "% prior=" + std::to_string(v037_has_session_prior ? 1 : 0) +
+                                   " cap=" + std::to_string(static_cast<int>(std::lround(hot.cold_gain_prior_cap * 100.0))) + "%");
+        }
     }
     telem.aim_started_s = ctx.clock->now_s();
     max_stick_radius_720 = std::clamp(hot.max_stick_radius_720, kCastStickAntiWindupRadius720, 560.0);
@@ -606,6 +613,11 @@ AimCastOutcome AimSession::finish_hit_cast(Point bobber, Image frame, bool alrea
     res.status = AimCastStatus::HitCast;
     res.final_bobber = bobber;
     res.last_frame = std::move(frame);
+    const double fin_s = std::max(0.25, s);
+    telem.final_dist_720 = std::hypot(
+        static_cast<double>(bobber.x - res.final_fish.x),
+        static_cast<double>(bobber.y - res.final_fish.y)) / fin_s;
+    telem.final_dy_720 = static_cast<double>(bobber.y - res.final_fish.y) / fin_s;
     finalize_trial(true, "");
     // 当启用作用域增益锚定（如 SixPond_TurboCastV4 的 cold_gain_prior_cap）时，
     // 严禁把六池特调钳制出的低 kx/ky 写回进程共享 g_v037_session_gain，避免污染同进程其他钓鱼任务。
@@ -849,8 +861,15 @@ AimCastOutcome AimSession::run() {
                     " v_reloc=" + std::to_string(telem.verify2_relocates) +
                     " cancel_ms=" + std::to_string(static_cast<int>(std::lround(telem.cancel_ms))) +
                     " frames=" + std::to_string(telem.loop_frames) +
+                    " ret_ms=" + std::to_string(telem.first_reticle_ms >= 0.0 ? static_cast<int>(std::lround(telem.first_reticle_ms)) : -1) +
+                    " jump1_ms=" + std::to_string(telem.first_jump_ms >= 0.0 ? static_cast<int>(std::lround(telem.first_jump_ms)) : -1) +
+                    " init_d=" + std::to_string(telem.init_dist_720 >= 0.0 ? static_cast<int>(std::lround(telem.init_dist_720)) : -1) +
+                    " j1_d=" + std::to_string(telem.jump1_err_720 >= 0.0 ? static_cast<int>(std::lround(telem.jump1_err_720)) : -1) +
+                    " fin_d=" + std::to_string(telem.final_dist_720 >= 0.0 ? static_cast<int>(std::lround(telem.final_dist_720)) : -1) +
+                    " fin_dy=" + std::to_string(static_cast<int>(std::lround(telem.final_dy_720))) +
                     " kx=" + std::to_string(static_cast<int>(std::lround(active_kx() * 100.0))) +
-                    "% ky=" + std::to_string(static_cast<int>(std::lround(active_ky() * 100.0))) + "%");
+                    "% ky=" + std::to_string(static_cast<int>(std::lround(active_ky() * 100.0))) +
+                    "% reason=" + (snap.cancel_reason.empty() ? std::string("none") : snap.cancel_reason));
         },
         [&ctx = ctx](std::string_view err) {
             ctx.emit_log(std::string("[warn] TrialRollbackGuard 退出收口异常: ") + std::string(err));

@@ -127,8 +127,18 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     if (bh.state != BobberState::None && bh.state != BobberState::Red) {
         if (!reticle_ever_seen) {
             first_reticle_seen_t = now;
+            if (telem.first_reticle_ms < 0.0) {
+                telem.first_reticle_ms = std::max(0.0, (now - telem.aim_started_s) * 1000.0);
+            }
         }
         reticle_ever_seen = true;
+    }
+    if (fast_jump_done && telem.jump1_err_720 < 0.0 &&
+        bh.state != BobberState::None && bh.center.x > 0 && bh.center.y > 0 &&
+        (bh.state == BobberState::Hit || (now - fast_jump_ts) >= 0.15)) {
+        telem.jump1_err_720 = std::hypot(
+            static_cast<double>(bh.center.x - res.final_fish.x),
+            static_cast<double>(bh.center.y - res.final_fish.y)) / std::max(0.25, s);
     }
     if (!v037_origin_bobber.has_value() && bh.state != BobberState::Red &&
         bh.center.x > 0 && bh.center.y > 0 &&
