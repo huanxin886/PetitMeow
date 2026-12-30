@@ -1077,4 +1077,17 @@ inline constexpr double kAimCancelUnconfirmedRedIdleMinS = 0.35;
            s;
 }
 
+// 顶边停滞 / 边界限幅连续帧数按瞄准拍频等比墙钟换算（Shift Left 纯函数）：
+// 14Hz（71.4ms/帧）默认 2 帧 ≈ 143ms；开启 24Hz（42ms/帧）等高频拍频时若仍硬编码 2 帧仅 84ms，
+// 不足一次安卓触控+30FPS渲染往返即提前误杀刚首跳触边的可钓鱼影（R7 10m 6/7 次 clamped 均为 2 帧误退）；
+// 按 142ms 墙钟窗口等比折算（14Hz 严格保持 2 帧零漂移，24Hz 折算为 4 帧 ≈ 168ms）。
+[[nodiscard]] inline int resolve_aim_edge_clamp_streak_frames(
+    double aim_min_loop_period_ms) noexcept {
+    if (!std::isfinite(aim_min_loop_period_ms) || aim_min_loop_period_ms < 20.0) {
+        return 2;
+    }
+    const double eff_ms = std::clamp(aim_min_loop_period_ms, 20.0, 71.4);
+    return std::max(2, static_cast<int>(std::ceil(142.0 / eff_ms)));
+}
+
 } // namespace petit

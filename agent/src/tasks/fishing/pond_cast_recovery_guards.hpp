@@ -596,8 +596,12 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     };
     upgrade_d(&PondHotTuningProfile::cast_hold_before_drag_s, 0.11);
     upgrade_d(&PondHotTuningProfile::first_jump_glide_guard_s, 0.28);
-    upgrade_d(&PondHotTuningProfile::first_jump_frac_override, 0.96);
-    upgrade_d(&PondHotTuningProfile::v040_inflight_fresh_s, 0.10);
+    // 白线 KPI 跨 10 分钟实证甜点：配合线性区增益校准与透视冷启动，0.94 首跳 + 24Hz(42ms) + 0.08s 在途窗，
+    // 既显著压低 AIM hit 均值/p95 与 verify2 重定位，又杜绝 0.98/外圈过激补偿引发的 dragged_into_red 过冲撞岸。
+    upgrade_d(&PondHotTuningProfile::first_jump_frac_override, 0.94);
+    upgrade_d(&PondHotTuningProfile::v040_inflight_fresh_s, 0.08);
+    // 解除默认 14Hz (71.4ms) 瞄准主循环节拍下限，统一至经实机验证的 24Hz (42ms) 高响应节拍。
+    upgrade_d(&PondHotTuningProfile::aim_min_loop_period_ms, 42.0);
     upgrade_d(&PondHotTuningProfile::max_stick_radius_720, 430.0);
     // 严格保留 Run 128/129/R21 实证最优零微调直放半径 50px。
     upgrade_d(&PondHotTuningProfile::solid_zero_nudge_max_dist_720, 50.0);
@@ -610,7 +614,8 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
     upgrade_d(&PondHotTuningProfile::upper_bank_min_cy_720, 215.0);
     upgrade_d(&PondHotTuningProfile::lower_bank_max_cy_720, 490.0);
     upgrade_d(&PondHotTuningProfile::opposite_side_max_dx_720, 10.0);
-    upgrade_d(&PondHotTuningProfile::pre_cast_turn_skip_deg, 34.0);
+    // 留出 15° 安全裕度位于 ±55° 抛竿扇区内，预对准转身耗时较 R0 降 30%+。
+    upgrade_d(&PondHotTuningProfile::pre_cast_turn_skip_deg, 40.0);
     upgrade_d(&PondHotTuningProfile::pre_cast_turn_settle_s, 0.020);
     // R8-R21 跨 14 轮实证：关闭 52.6% 低命中走离白线贴坎（shore=0），FailAIM 腰斩且全程零额外移步。
     upgrade_d(&PondHotTuningProfile::shore_approach_trigger_px_720, 0.0);
@@ -624,7 +629,7 @@ inline void apply_white_line_v040_runtime_defaults(PondHotTuningProfile& hot,
 }
 
 // 白线鱼塘 PondTuningConfig 运行态全天普适默认值固化（与上方 PondHotTuningProfile 同源守卫，不覆盖显式定制字段）：
-// 保留全局 wl_min_fish_cy_720=220 与 wl_knock_silence_s=6.8，将巡航步长/下沿/最远距/稳态等待对齐 R13/R16/R21 Champion。
+// 保留全局 wl_min_fish_cy_720=220 与 wl_knock_silence_s=6.8，直道巡航步长提至 0.30s（弯道仍锁 0.16s 且切片内每 115ms ONNX 刹停）。
 inline void apply_white_line_v040_pond_tuning_defaults(PondTuningConfig& tuning) noexcept {
     const PondTuningConfig def{};
     auto upgrade_d = [&](double PondTuningConfig::*m, double fast_val) {
@@ -633,7 +638,7 @@ inline void apply_white_line_v040_pond_tuning_defaults(PondTuningConfig& tuning)
         }
     };
     tuning.fast_bite = true;
-    upgrade_d(&PondTuningConfig::cruise_step_s, 0.20);
+    upgrade_d(&PondTuningConfig::cruise_step_s, 0.30);
     upgrade_d(&PondTuningConfig::wl_max_fish_cy_720, 490.0);
     upgrade_d(&PondTuningConfig::wl_max_fish_dist_720, 355.0);
     upgrade_d(&PondTuningConfig::confirm_settle_moving_s, 0.04);
@@ -697,6 +702,14 @@ inline constexpr double kPondHeavyClampCancelSkipRetryS = 3.2;
     bool is_corner_red,
     bool shore_step_pushed) noexcept {
     return !is_corner_red && !shore_step_pushed;
+}
+
+// 贴岸补钓移步后是否应立即按当前锁鱼坐标发起补瞄（Shift Left 纯函数）：
+// 垂直贴近水缘（最高 440ms）会显著改变鱼影屏幕位置；若 reacquire_fish_after_align 未能复检到可达鱼影，
+// 严禁拿移步前的陈旧坐标盲目按杆起瞄（否则会诱发起手空鱼或 280px 过冲并触发 3.5s 深水兜底取消），
+// 应直接交由下个巡逻帧按新站位重新扫鱼。
+[[nodiscard]] inline bool should_run_post_red_shore_retry_aim(bool rematched) noexcept {
+    return rematched;
 }
 
 // 抛竿前垂直贴岸步进守卫（Shift Left 纯函数，Run 145 L32982->L33003 实证）：

@@ -635,7 +635,9 @@ AimFlow AimSession::run_steer_step(AimTickState& ts) {
         if (!v037_still_gliding) {
             const bool new_clamp_event = (edge_clamp_streak == 0);
             ++edge_clamp_streak;
-            if (edge_clamp_streak >= 2 ||
+            const int req_edge_clamp_frames =
+                resolve_aim_edge_clamp_streak_frames(hot.aim_min_loop_period_ms);
+            if (edge_clamp_streak >= req_edge_clamp_frames ||
                 (new_clamp_event &&
                  early_stop_guard.note_clamp_timeout(aim_target_id) == AimEarlyStopReason::OutOfRange)) {
                 early_stopped = true;

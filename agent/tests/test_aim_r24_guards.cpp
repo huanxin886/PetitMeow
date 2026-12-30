@@ -612,6 +612,13 @@ PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
     EXPECT_FALSE(should_bypass_v037_verify_cooldown(true, true, 0.90, 28.0, 35.0, 32.0));
     EXPECT_FALSE(should_bypass_v037_verify_cooldown(true, false, 0.95, 16.0, 0.0, 32.0));
     EXPECT_NEAR(kVerifyRelocFastJumpMinDist720, 115.0, 1e-6);
+
+    // 24Hz 高拍频下边沿限幅/顶边停滞连续帧数按 142ms 墙钟窗口等比换算，14Hz/关闭严格保持 2 帧。
+    EXPECT_EQ(resolve_aim_edge_clamp_streak_frames(0.0), 2);
+    EXPECT_EQ(resolve_aim_edge_clamp_streak_frames(71.4), 2);
+    EXPECT_EQ(resolve_aim_edge_clamp_streak_frames(50.0), 3);
+    EXPECT_EQ(resolve_aim_edge_clamp_streak_frames(42.0), 4);
+    EXPECT_EQ(resolve_aim_edge_clamp_streak_frames(33.3), 5);
 }
 
 } // namespace

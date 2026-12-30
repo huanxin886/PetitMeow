@@ -261,41 +261,73 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         const double cal_dx = had_in_flight ? paired_dx : last_sent_dx;
         const double cal_dy = had_in_flight ? paired_dy : last_sent_dy;
 
+        // 优先使用端到端稳态累计斜率 (bobber - v037_origin_bobber) / (stick_x, stick_y) 更新竿内增益：
+        // 相比逐帧差分彻底免疫 Unity 1~2 帧弹簧在途滞后，仅在线性摇杆区（<=152px@720p）且首跳沉降（>=0.22s 且单帧漂移 <=4px）后生效；
+        // 单轴分量需 >=28px（响应 >=18px）防止斜向大推附带微小侧轴抖动把 ky 拉出异常低值。
+        constexpr double kPhysicalAimStickLinearCap720 = 152.0;
+        const double linear_stick_cap = std::min(max_stick_radius_720 * 0.94, kPhysicalAimStickLinearCap720);
+        const bool stick_in_linear_zone = std::hypot(stick_x, stick_y) <= linear_stick_cap;
+        const bool jump_spring_settled = !fast_jump_done || ((now - fast_jump_ts) >= 0.14);
         if (prof.fast_damped_first_jump && !use_online_calib &&
             bh.state != BobberState::Red && !last_step_boundary_clipped &&
-            (!partial_x || !partial_y) &&
-            std::hypot(stick_x, stick_y) < max_stick_radius_720 * 0.94) {
-            const double cal_mag = std::hypot(cal_dx, cal_dy);
-            const double dr_mag = std::hypot(drx, dry);
-            const double dot = cal_dx * drx + cal_dy * dry;
-            const double min_mag = cast_gain_calibrated ? 10.0 : 8.0;
-            const double min_cos = cast_gain_calibrated ? 0.78 : 0.68;
-            if (cal_mag >= min_mag && dr_mag >= min_mag && dot > min_cos * cal_mag * dr_mag) {
-                const double k_lo = std::min(0.45, default_gain * 0.28);
-                const double k_hi = default_gain * 1.12;
-                const double est_iso = std::clamp(dr_mag / cal_mag, k_lo, k_hi);
-                const bool clean_x = (!partial_x && std::abs(cal_dx) >= min_mag && std::abs(drx) >= 6.0 && (cal_dx * drx > 0.0));
-                const bool clean_y = (!partial_y && std::abs(cal_dy) >= min_mag && std::abs(dry) >= 6.0 && (cal_dy * dry > 0.0));
-                if (clean_x || clean_y) {
-                    const double est_kx = clean_x ? std::clamp(drx / cal_dx, k_lo, k_hi) : est_iso;
-                    const double est_ky = clean_y ? std::clamp(dry / cal_dy, k_lo, k_hi) : est_iso;
-                    if (!cast_gain_calibrated) {
-                        cast_kx = est_kx;
-                        cast_ky = est_ky;
-                        cast_kx_axis_obs = clean_x;
-                        cast_ky_axis_obs = clean_y;
-                        cast_gain_calibrated = true;
-                    } else {
-                        auto refine_axis = [&](double& k_val, bool& obs_flag, bool clean, bool partial, double est_k) {
-                            if (clean) {
-                                k_val = obs_flag ? (0.65 * k_val + 0.35 * est_k) : (0.50 * k_val + 0.50 * est_k);
-                                obs_flag = true;
-                            } else if (!obs_flag && !partial) {
-                                k_val = 0.65 * k_val + 0.35 * est_iso;
-                            }
-                        };
-                        refine_axis(cast_kx, cast_kx_axis_obs, clean_x, partial_x, est_kx);
-                        refine_axis(cast_ky, cast_ky_axis_obs, clean_y, partial_y, est_ky);
+            jump_spring_settled && stick_in_linear_zone) {
+            const double k_lo_x = std::max(0.95, default_gain * 0.56);
+            const double k_lo_y = std::clamp(default_gain * 0.34, 0.55, 0.72);
+            const double k_hi = default_gain * 1.12;
+            bool updated_from_cumulative = false;
+            if (v037_origin_bobber.has_value() && fast_jump_done &&
+                (now - fast_jump_ts) >= 0.22 && std::hypot(drx, dry) <= 4.0) {
+                const double tot_drx = static_cast<double>(bh.center.x - v037_origin_bobber->x) / s;
+                const double tot_dry = static_cast<double>(bh.center.y - v037_origin_bobber->y) / s;
+                const bool cum_x = (std::abs(stick_x) >= 28.0 && std::abs(tot_drx) >= 18.0 && (tot_drx * stick_x > 0.0));
+                const bool cum_y = (std::abs(stick_y) >= 28.0 && std::abs(tot_dry) >= 18.0 && (tot_dry * stick_y > 0.0));
+                if (cum_x) {
+                    const double est_kx = std::clamp(tot_drx / stick_x, k_lo_x, k_hi);
+                    cast_kx = cast_kx_axis_obs ? (0.55 * cast_kx + 0.45 * est_kx) : (0.35 * cast_kx + 0.65 * est_kx);
+                    cast_kx_axis_obs = true;
+                    cast_gain_calibrated = true;
+                    updated_from_cumulative = true;
+                }
+                if (cum_y) {
+                    const double est_ky = std::clamp(tot_dry / stick_y, k_lo_y, k_hi);
+                    cast_ky = cast_ky_axis_obs ? (0.55 * cast_ky + 0.45 * est_ky) : (0.35 * cast_ky + 0.65 * est_ky);
+                    cast_ky_axis_obs = true;
+                    cast_gain_calibrated = true;
+                    updated_from_cumulative = true;
+                }
+            }
+            if (!updated_from_cumulative && (!partial_x || !partial_y)) {
+                const double cal_mag = std::hypot(cal_dx, cal_dy);
+                const double dr_mag = std::hypot(drx, dry);
+                const double dot = cal_dx * drx + cal_dy * dry;
+                const double min_mag = cast_gain_calibrated ? 10.0 : 8.0;
+                const double min_axis_cal = std::max(min_mag, 18.0);
+                const double min_cos = cast_gain_calibrated ? 0.78 : 0.68;
+                if (cal_mag >= min_mag && dr_mag >= min_mag && dot > min_cos * cal_mag * dr_mag) {
+                    const double est_iso = std::clamp(dr_mag / cal_mag, k_lo_y, k_hi);
+                    const bool clean_x = (!partial_x && std::abs(cal_dx) >= min_axis_cal && std::abs(drx) >= 10.0 && (cal_dx * drx > 0.0));
+                    const bool clean_y = (!partial_y && std::abs(cal_dy) >= min_axis_cal && std::abs(dry) >= 10.0 && (cal_dy * dry > 0.0));
+                    if (clean_x || clean_y) {
+                        const double est_kx = clean_x ? std::clamp(drx / cal_dx, k_lo_x, k_hi) : est_iso;
+                        const double est_ky = clean_y ? std::clamp(dry / cal_dy, k_lo_y, k_hi) : est_iso;
+                        if (!cast_gain_calibrated) {
+                            cast_kx = est_kx;
+                            cast_ky = est_ky;
+                            cast_kx_axis_obs = clean_x;
+                            cast_ky_axis_obs = clean_y;
+                            cast_gain_calibrated = true;
+                        } else {
+                            auto refine_axis = [&](double& k_val, bool& obs_flag, bool clean, bool partial, double est_k) {
+                                if (clean) {
+                                    k_val = obs_flag ? (0.65 * k_val + 0.35 * est_k) : (0.50 * k_val + 0.50 * est_k);
+                                    obs_flag = true;
+                                } else if (!obs_flag && !partial) {
+                                    k_val = 0.65 * k_val + 0.35 * est_iso;
+                                }
+                            };
+                            refine_axis(cast_kx, cast_kx_axis_obs, clean_x, partial_x, est_kx);
+                            refine_axis(cast_ky, cast_ky_axis_obs, clean_y, partial_y, est_ky);
+                        }
                     }
                 }
             }
@@ -367,13 +399,15 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         });
         const bool pinned_edge_stalled = (!first_jump_glide_guard && pinned_on_edge && approx_d_720 > 45.0);
         if (allow_clamp_check && !first_jump_glide_guard && (motion_stalled_mid || pinned_edge_stalled)) {
-            // Run 46-A：真顶边维持 2 帧快退，中环未顶边反向追鱼在 14Hz 下需连续 4 帧(~285ms)；
-            // 当作用域启用更高瞄准拍频时按墙钟等比折算帧数，避免 30FPS 模拟器 144ms 提前误杀滑行。
+            // Run 46-A：真顶边在 14Hz 下维持 2 帧快退(~143ms)，中环未顶边反向追鱼需连续 4 帧(~285ms)；
+            // 当作用域启用更高瞄准拍频时两者均按墙钟等比折算帧数，避免 24Hz 下 2 帧仅 84ms 提前误杀首跳滑行。
             const int mid_stall_frames =
                 (hot.aim_min_loop_period_ms >= 20.0)
                     ? std::max(4, static_cast<int>(std::ceil(260.0 / std::clamp(hot.aim_min_loop_period_ms, 20.0, 71.4))))
                     : 4;
-            const int required_motion_streak = pinned_edge_stalled ? 2 : mid_stall_frames;
+            const int pinned_edge_frames =
+                resolve_aim_edge_clamp_streak_frames(hot.aim_min_loop_period_ms);
+            const int required_motion_streak = pinned_edge_stalled ? pinned_edge_frames : mid_stall_frames;
             if (++motion_clamp_streak >= required_motion_streak) {
                 res.clamped = true;
                 return AimFlow::BreakLoop;

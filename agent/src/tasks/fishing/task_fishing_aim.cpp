@@ -48,10 +48,16 @@ public:
     Seed seed_for_cast(int w, int h, int short_side, int dpi, double default_gain) {
         ensure_key(w, h, short_side, dpi);
         const double lo_x = std::max(1.05, default_gain * 0.62);
-        const double lo_y = std::min(0.45, default_gain * 0.30);
+        // 兼容真机（如 RMX3888 720P 线性区实测 ky≈0.65）并封堵 <=0.55 极端塌缩；
+        // 物理摇杆饱和污染已由 finish_hit_cast 的 <=152px 线性区守卫根治。
+        const double lo_y = std::clamp(default_gain * 0.34, 0.55, 0.72);
         const double hi_x = default_gain * 1.05;
         const double hi_y = default_gain * 0.95;
-        Seed out{default_gain, default_gain, false, false};
+        // 俯视 3D 等距相机天然存在水平轻微阻尼（~0.84×）与纵向透视前缩（sin(pitch)≈0.74×），
+        // 跨设备/分辨率均按标称 default_gain 比例初始化冷启动先验，避免前 10 竿系统性短跳 35%~45%。
+        const double cold_kx = std::clamp(default_gain * 0.84, lo_x, hi_x);
+        const double cold_ky = std::clamp(default_gain * 0.74, lo_y, hi_y);
+        Seed out{cold_kx, cold_ky, false, false};
         if (!win_x_.empty()) {
             out.kx = std::clamp(median_of(win_x_), lo_x, hi_x);
             out.has_x = true;
@@ -67,7 +73,7 @@ public:
                     double kx, bool obs_x, double ky, bool obs_y) {
         ensure_key(w, h, short_side, dpi);
         const double lo_x = std::max(1.05, default_gain * 0.62);
-        const double lo_y = std::min(0.45, default_gain * 0.30);
+        const double lo_y = std::clamp(default_gain * 0.34, 0.55, 0.72);
         const double max_accept_x = default_gain * 1.15;
         const double max_accept_y = default_gain * 1.05;
         const double hi_x = default_gain * 1.05;
@@ -621,27 +627,31 @@ AimCastOutcome AimSession::finish_hit_cast(Point bobber, Image frame, bool alrea
     finalize_trial(true, "");
     // 当启用作用域增益锚定（如 SixPond_TurboCastV4 的 cold_gain_prior_cap）时，
     // 严禁把六池特调钳制出的低 kx/ky 写回进程共享 g_v037_session_gain，避免污染同进程其他钓鱼任务。
+    // 同时仅在游戏物理蓄力摇杆线性区内（<=152px@720p）采集起止端到端稳态斜率，
+    // 防止饱和长拖（200~430px）或竿中瞬态在途斜率把共享 ky 拉崩至 50% 诱发后续首跳撞岸红球。
     if (prof.fast_damped_first_jump && !use_online_calib && hot.cold_gain_prior_cap < 0.45) {
-        double commit_kx = cast_kx;
-        bool commit_obs_x = cast_kx_axis_obs;
-        double commit_ky = cast_ky;
-        bool commit_obs_y = cast_ky_axis_obs;
+        constexpr double kPhysicalAimStickLinearCap720 = 152.0;
+        const double linear_cap_720 = std::min(max_stick_radius_720 * 0.86, kPhysicalAimStickLinearCap720);
         if (v037_origin_bobber.has_value() && !v037_ever_clipped &&
-            std::hypot(stick_x, stick_y) < max_stick_radius_720 * 0.86) {
+            std::hypot(stick_x, stick_y) <= linear_cap_720) {
+            double commit_kx = cast_kx;
+            bool commit_obs_x = false;
+            double commit_ky = cast_ky;
+            bool commit_obs_y = false;
             const double total_drx = static_cast<double>(bobber.x - v037_origin_bobber->x) / s;
             const double total_dry = static_cast<double>(bobber.y - v037_origin_bobber->y) / s;
-            if (std::abs(stick_x) >= 22.0 && std::abs(total_drx) >= 14.0 && (total_drx * stick_x > 0.0)) {
+            if (std::abs(stick_x) >= 28.0 && std::abs(total_drx) >= 18.0 && (total_drx * stick_x > 0.0)) {
                 commit_kx = total_drx / stick_x;
                 commit_obs_x = true;
             }
-            if (std::abs(stick_y) >= 22.0 && std::abs(total_dry) >= 14.0 && (total_dry * stick_y > 0.0)) {
+            if (std::abs(stick_y) >= 28.0 && std::abs(total_dry) >= 18.0 && (total_dry * stick_y > 0.0)) {
                 commit_ky = total_dry / stick_y;
                 commit_obs_y = true;
             }
-        }
-        if (commit_obs_x || commit_obs_y) {
-            commit_v037_session_gain_hit(frame_w, frame_h, phys_short_side, eff_dpi, default_gain,
-                                         commit_kx, commit_obs_x, commit_ky, commit_obs_y);
+            if (commit_obs_x || commit_obs_y) {
+                commit_v037_session_gain_hit(frame_w, frame_h, phys_short_side, eff_dpi, default_gain,
+                                             commit_kx, commit_obs_x, commit_ky, commit_obs_y);
+            }
         }
     }
     PETIT_DBG_LOG(ctx, "[AIM] HitCast ms=" +

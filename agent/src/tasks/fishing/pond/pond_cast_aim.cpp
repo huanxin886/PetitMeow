@@ -721,7 +721,10 @@ PondFlow PondPatrolSession::run_confirmed_fish_cast(PondTickState& ts, PondConfi
             last_move_angle = fish_turn_ang;
         }
     }
-    if (!aligned_pushed && !last_cast_released_here) {
+    const bool skip_legacy_shore_face =
+        (cfg.route_material == "white_line" && tuning.direct_turn_to_fish_on_sight &&
+         std::abs(turn_diff_deg) <= hot_tuning.pre_cast_turn_skip_deg);
+    if (!aligned_pushed && !last_cast_released_here && !skip_legacy_shore_face) {
         const ImageView wm_view = pond_scene_water_valid(confirmed_scene)
                                       ? confirmed_scene.water.mask_small.view()
                                       : ImageView{};

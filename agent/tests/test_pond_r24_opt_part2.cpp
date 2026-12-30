@@ -490,8 +490,9 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     apply_white_line_v040_runtime_defaults(hot_v7, /*use_v7_fast_route=*/true);
     check(std::abs(hot_v7.cast_hold_before_drag_s - 0.11) < 1e-6, "v040 runtime cast_hold must upgrade to 0.11");
     check(std::abs(hot_v7.first_jump_glide_guard_s - 0.28) < 1e-6, "v040 runtime glide_guard must upgrade to 0.28");
-    check(std::abs(hot_v7.first_jump_frac_override - 0.96) < 1e-6, "v040 runtime first_jump must upgrade to 0.96");
-    check(std::abs(hot_v7.v040_inflight_fresh_s - 0.10) < 1e-6, "v040 runtime inflight must upgrade to 0.10");
+    check(std::abs(hot_v7.first_jump_frac_override - 0.94) < 1e-6, "v040 runtime first_jump must upgrade to 0.94");
+    check(std::abs(hot_v7.v040_inflight_fresh_s - 0.08) < 1e-6, "v040 runtime inflight must upgrade to 0.08");
+    check(std::abs(hot_v7.aim_min_loop_period_ms - 42.0) < 1e-6, "v040 runtime aim_min_loop_period_ms must upgrade to 42");
     check(std::abs(hot_v7.max_stick_radius_720 - 430.0) < 1e-6, "v040 runtime max_stick_radius must upgrade to 430");
     check(std::abs(hot_v7.solid_zero_nudge_max_dist_720 - 50.0) < 1e-6, "v040 runtime zero_nudge dist must stay at 50");
     check(std::abs(hot_v7.solid_zero_nudge_max_dy_720 - 32.0) < 1e-6, "v040 runtime zero_nudge dy must upgrade to 32");
@@ -507,7 +508,7 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     check(std::abs(hot_v7.pre_cast_turn_large_dur_s - 0.160) < 1e-6 &&
               std::abs(hot_v7.pre_cast_turn_settle_s - 0.020) < 1e-6,
           "v040 runtime pre-turn duration/settle must match verified 0.160/0.020");
-    check(std::abs(hot_v7.pre_cast_turn_skip_deg - 34.0) < 1e-6, "v040 runtime pre_cast_turn_skip_deg must solidify to 34");
+    check(std::abs(hot_v7.pre_cast_turn_skip_deg - 40.0) < 1e-6, "v040 runtime pre_cast_turn_skip_deg must solidify to 40");
     check(std::abs(hot_v7.reel_confirm_min_s - 0.07) < 1e-6 && std::abs(hot_v7.reel_confirm_fallback_s - 0.09) < 1e-6 &&
               std::abs(hot_v7.reel_pulse_hold_ms - 38.0) < 1e-6 && std::abs(hot_v7.reel_pulse_gap_ms - 22.0) < 1e-6,
           "v040 runtime reel timings must match verified 0.07/0.09/38ms/22ms");
@@ -517,7 +518,7 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     PondTuningConfig pond_v7{};
     apply_white_line_v040_pond_tuning_defaults(pond_v7);
     check(pond_v7.fast_bite, "v040 pond runtime must enable fast_bite");
-    check(std::abs(pond_v7.cruise_step_s - 0.20) < 1e-6, "v040 pond cruise_step_s must solidify to 0.20");
+    check(std::abs(pond_v7.cruise_step_s - 0.30) < 1e-6, "v040 pond cruise_step_s must solidify to 0.30");
     check(std::abs(pond_v7.wl_min_fish_cy_720 - 220.0) < 1e-6, "v040 pond wl_min_fish_cy must keep 220");
     check(std::abs(pond_v7.wl_max_fish_cy_720 - 490.0) < 1e-6, "v040 pond wl_max_fish_cy must solidify to 490");
     check(std::abs(pond_v7.wl_max_fish_dist_720 - 355.0) < 1e-6, "v040 pond wl_max_fish_dist must solidify to 355");
@@ -535,11 +536,13 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
     // 2. 非 v7 模型（如 v4/v6/CV）不得启用 nn_white_line_fast_path，且显式自定义字段严禁被覆写。
     PondHotTuningProfile custom{};
     custom.cast_hold_before_drag_s = 0.25;
+    custom.aim_min_loop_period_ms = 55.0;
     custom.solid_zero_nudge_max_dist_720 = 42.0;
     custom.lower_bank_max_cy_720 = 600.0;
     custom.shore_approach_trigger_px_720 = 80.0;
     apply_white_line_v040_runtime_defaults(custom, /*use_v7_fast_route=*/false);
     check(std::abs(custom.cast_hold_before_drag_s - 0.25) < 1e-6, "explicit cast_hold override must be preserved");
+    check(std::abs(custom.aim_min_loop_period_ms - 55.0) < 1e-6, "explicit aim_min_loop_period_ms override must be preserved");
     check(std::abs(custom.solid_zero_nudge_max_dist_720 - 42.0) < 1e-6, "explicit zero_nudge override must be preserved");
     check(std::abs(custom.lower_bank_max_cy_720 - 600.0) < 1e-6, "explicit lower_bank_max_cy override must be preserved");
     check(std::abs(custom.shore_approach_trigger_px_720 - 80.0) < 1e-6, "explicit shore_approach override must be preserved");
@@ -614,6 +617,11 @@ void test_white_line_v040_runtime_defaults_and_override_precedence() {
           "prior shore_step_pushed must block second wall-ram shore retry");
     check(!should_allow_post_red_shore_retry(/*is_corner_red=*/true, /*shore_step_pushed=*/false),
           "corner red must block shore retry");
+    // 8b. 贴岸移步后仅在复检命中可达鱼影时才发起补瞄，失联时禁止拿旧坐标盲抛。
+    check(should_run_post_red_shore_retry_aim(/*rematched=*/true),
+          "rematched post-shore fish must allow immediate retry aim");
+    check(!should_run_post_red_shore_retry_aim(/*rematched=*/false),
+          "unmatched post-shore fish must skip stale-coordinate blind aim");
 
     // 9. Run 145 L32982->L33003：同站位刚出竿成功连钓跳过多余垂直贴岸步进。
     check(should_run_pre_cast_shore_approach(false, true, true, 95.0, /*last_cast_released_here=*/false),

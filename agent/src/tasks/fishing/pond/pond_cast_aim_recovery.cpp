@@ -508,6 +508,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                 // Run 88：白线首遇起手红球且非砖角时，先测脚底距水缘距离；若仍偏内陆（>42px），
                 // 垂直朝水缘石坎贴步并立即补抛 1 次，避免平行白线空走继续连红。
                 bool stepped_to_shore_retry = false;
+                bool shore_retry_skipped_stale = false;
                 if (should_allow_post_red_shore_retry(is_corner_red, ac.shore_step_pushed) &&
                     pond_scene_water_valid(confirmed_scene)) {
                     const std::optional<double> water_norm =
@@ -533,8 +534,11 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                             const bool rematched = reacquire_fish_after_align(ac, /*force_resegment=*/true);
                             ac.reset_live_attempt();
                             ac.confirmed_fish_t = ctx.clock->now_s();
-                            if (!rematched) ac.initial_locked_t = -1e9;
-                            if (!frames.failed() && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 1.2) {
+                            if (!should_run_post_red_shore_retry_aim(rematched)) {
+                                ac.initial_locked_t = -1e9;
+                                shore_retry_skipped_stale = true;
+                                detail::emit_info(ctx, "白线贴岸移步后未复检到可达鱼影，跳过旧坐标盲抛并交由下帧重扫");
+                            } else if (!frames.failed() && !ctx.should_stop() && deadline - ctx.clock->now_s() >= 1.2) {
                                 aim_recovery_verified_idle_this_tick = false;
                                 double retry_budget_s = 0.0;
                                 aim = invoke_pond_aim_attempt(ac, 2.4, retry_budget_s, /*pass_player_feet=*/true);
@@ -545,6 +549,7 @@ void PondPatrolSession::recover_or_alt_retry_aim(PondAimAttemptCtx& ac,
                     }
                 }
                 if (!aim.cast_released && !frames.failed() && !ctx.should_stop() &&
+                    !shore_retry_skipped_stale &&
                     (!stepped_to_shore_retry || aim.invalid_knob_early_abort)) {
                     bool retry_retract_failed = false;
                     if (stepped_to_shore_retry) {
