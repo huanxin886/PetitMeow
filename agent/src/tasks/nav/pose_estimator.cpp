@@ -515,6 +515,44 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
                     obs.w_vo = 0.0;
                     return obs;
                 }
+                // 1D 共线/孔径退化守卫（白线鱼塘纯雪地/平坦砖面仅有一条竖直直白线时）：
+                // 若全部匹配内点几乎落于一条直线上（次轴标准差过小），沿线方向真实位移数学上不可观测，
+                // 严禁把白线透视宽度自锁出的伪 (0,0) 当作有效静止（NoProgress）误触发 reseat/绕障屏蔽找鱼。
+                if (std::hypot(dx_raw, dy_raw) < 2.5) {
+                    double mx_i = 0.0;
+                    double my_i = 0.0;
+                    for (std::size_t idx : best_inliers) {
+                        mx_i += matches[idx].first.x;
+                        my_i += matches[idx].first.y;
+                    }
+                    const double inv_n = 1.0 / static_cast<double>(best_inliers.size());
+                    mx_i *= inv_n;
+                    my_i *= inv_n;
+                    double cxx = 0.0;
+                    double cxy = 0.0;
+                    double cyy = 0.0;
+                    for (std::size_t idx : best_inliers) {
+                        const double ux = matches[idx].first.x - mx_i;
+                        const double uy = matches[idx].first.y - my_i;
+                        cxx += ux * ux;
+                        cxy += ux * uy;
+                        cyy += uy * uy;
+                    }
+                    cxx *= inv_n;
+                    cxy *= inv_n;
+                    cyy *= inv_n;
+                    const double tr = cxx + cyy;
+                    const double diff_c = cxx - cyy;
+                    const double disc = std::max(0.0, diff_c * diff_c + 4.0 * cxy * cxy);
+                    const double lambda_min_pos = std::max(0.0, 0.5 * (tr - std::sqrt(disc)));
+                    const double minor_std = std::sqrt(lambda_min_pos);
+                    if (minor_std < 14.0 * scale640) {
+                        obs.valid = false;
+                        obs.match_failed = true;
+                        obs.w_vo = 0.0;
+                        return obs;
+                    }
+                }
                 obs.dx_px = dx_raw;
                 obs.dy_px = dy_raw;
                 obs.d_yaw_deg = refined.d_yaw_deg;

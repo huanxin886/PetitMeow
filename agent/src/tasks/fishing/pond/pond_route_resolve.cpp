@@ -716,25 +716,29 @@ PondFlow PondPatrolSession::run_route_resolve_step(PondTickState& ts) {
             if (++popup_state.frame_seq == 0u) popup_state.frame_seq = 1u;
             if (try_mobile_safe_overlay_dismiss(
                     ctx, stick, frame, /*allow_corner_skip=*/true, overlay_guard, popup_state.frame_seq)) {
-                rod_select_attempted = false;
+                rod_select_attempts = 0;
                 popup_state.reset_after_overlay();
                 return PondFlow::ContinueTick;
             }
         }
-        if (rod_select_attempted) {
-            fail("pond_rod_unverified", "无法确认手持钓竿或处于空闲状态");
+        constexpr int kPondMaxRodSelectAttempts = 3;
+        if (rod_select_attempts >= kPondMaxRodSelectAttempts) {
+            fail("pond_rod_unverified", "多次自动切换钓竿后仍无法确认手持钓竿或处于空闲状态");
             return PondFlow::BreakLoop;
         }
+        ++rod_select_attempts;
+        detail::emit_info(ctx, "未检测到手持钓竿，正在自动切换钓竿（第 " +
+                                   std::to_string(rod_select_attempts) + "/" +
+                                   std::to_string(kPondMaxRodSelectAttempts) + " 次）……");
         detail::ensure_rod_equipped(ctx, frame);
-        rod_select_attempted = true;
-        // 修复 [M-07]：切竿后等待 0.35s 结算切竿动画，避免下一帧立刻误报未装备。
+        // 修复 [M-07]：切竿后等待 0.45s 结算切竿动画，避免下一帧立刻误报未装备。
         if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
-            ctx.clock->sleep_s(0.35);
+            ctx.clock->sleep_s(0.45);
         }
         return PondFlow::ContinueTick;
     }
-    // 修复 [M-07]：确认已装备钓竿后复位尝试标志，后续意外脱竿仍可正常重装。
-    rod_select_attempted = false;
+    // 修复 [M-07]：确认已装备钓竿后复位尝试计数，后续意外脱竿仍可正常重装。
+    rod_select_attempts = 0;
     rod_seen_once = true;
     popup_state.blurred_rod_occluded_streak = 0;
     return PondFlow::NextStep;

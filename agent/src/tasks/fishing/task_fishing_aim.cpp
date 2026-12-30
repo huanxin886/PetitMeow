@@ -157,6 +157,10 @@ void reset_reticle_aim_calib_for_test(double kx, double ky, int n) {
     g_v037_session_gain.reset();
 }
 
+void reset_v037_session_gain_prior() noexcept {
+    g_v037_session_gain.reset();
+}
+
 std::tuple<double, double, int> get_reticle_aim_calib_for_test() {
     return {g_reticle_aim_calib.stable_kx(),
             g_reticle_aim_calib.stable_ky(),
@@ -603,7 +607,9 @@ AimCastOutcome AimSession::finish_hit_cast(Point bobber, Image frame, bool alrea
     res.final_bobber = bobber;
     res.last_frame = std::move(frame);
     finalize_trial(true, "");
-    if (prof.fast_damped_first_jump && !use_online_calib) {
+    // 当启用作用域增益锚定（如 SixPond_TurboCastV4 的 cold_gain_prior_cap）时，
+    // 严禁把六池特调钳制出的低 kx/ky 写回进程共享 g_v037_session_gain，避免污染同进程其他钓鱼任务。
+    if (prof.fast_damped_first_jump && !use_online_calib && hot.cold_gain_prior_cap < 0.45) {
         double commit_kx = cast_kx;
         bool commit_obs_x = cast_kx_axis_obs;
         double commit_ky = cast_ky;

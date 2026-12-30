@@ -39,6 +39,13 @@ struct CapturedSixFrame {
 
 CapturedSixFrame capture_six_frame(TaskContext& ctx, bool require_aspect_16_9 = true);
 
+// 内部共享：未检测到手持鱼竿时自动展开工具栏切竿并按上限复核重试（供钓鱼开局与校准共用）。
+bool ensure_six_pond_rod_equipped(TaskContext& ctx,
+                                  std::string_view context_label,
+                                  double deadline_s = 1e18,
+                                  int max_attempts = 2,
+                                  bool* out_stopped = nullptr);
+
 // 内部共享：在安全路径下将帧右下角 UID 涂黑后保存为脱敏 BMP（仅 six_debug 且 debug_root 非空时生效）。
 void save_masked_debug_bmp(TaskContext& ctx,
                            const ImageView& frame_bgr,

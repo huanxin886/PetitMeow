@@ -702,6 +702,53 @@ PETIT_TEST(PondTickPreSegCandidatesReuseAndScopedFramePerception) {
     session.v040_lut_guard.active = false;
 }
 
+PETIT_TEST(VisualOdometry_1DWhiteLineOnFlatBankNotFalseNoProgress) {
+    constexpr int kW = 640;
+    constexpr int kH = 360;
+
+    // 1. 纯平坦雪地/浅砖河岸 + 1D 竖直白线（所有高纹理点共线于同一竖直走廊）：
+    //    即使画面发生微弱变化（如远端微移），P85 拉普拉斯 VO 绝不可因 1D 孔径退化误锁 (0,0) 返回 NoProgress。
+    {
+        Image prev(kW, kH, PixelFormat::BGR24, 0);
+        Image cur(kW, kH, PixelFormat::BGR24, 0);
+        prev.fill_bgr(230, 232, 234);
+        cur.fill_bgr(238, 240, 242);
+        // 绘制单一笔直竖向白线走廊（仅沿 X 有梯度、沿 Y 平移不变，典型白线鱼塘直道）
+        prev.fill_rect_bgr({310, 0, 20, kH}, 48, 86, 132);
+        prev.fill_rect_bgr({317, 0, 6, kH}, 248, 248, 248);
+        cur.fill_rect_bgr({310, 0, 20, kH}, 48, 86, 132);
+        cur.fill_rect_bgr({317, 0, 6, kH}, 248, 248, 248);
+
+        const auto det = route_motion_detail(prev.view(), cur.view());
+        EXPECT_TRUE(det.frame_changed);
+        EXPECT_TRUE(det.status != RouteMotionStatus::NoProgress);
+        EXPECT_TRUE(det.low_texture_vo);
+    }
+
+    // 2. 2D 丰富分布纹理真实静止地面（X/Y 两轴均有充分空间展布）：仍必须准确判为 NoProgress。
+    {
+        Image prev(kW, kH, PixelFormat::BGR24, 95);
+        for (int y = 70; y < 320; y += 26) {
+            for (int x = 70; x < 570; x += 48) {
+                const std::uint8_t v = static_cast<std::uint8_t>(40 + ((x * 13 + y * 29) % 175));
+                prev.fill_rect_bgr({x, y, 16, 16}, v, static_cast<std::uint8_t>(255 - v), v);
+            }
+        }
+        Image cur = prev.clone();
+        // 对画面做轻微全局曝光漂移（+4），确保 frame_changed=true 而 2D 地面主体纹丝不动
+        for (int y = 0; y < kH; ++y) {
+            std::uint8_t* row = cur.row(y);
+            for (int x = 0; x < kW * 3; ++x) {
+                row[x] = static_cast<std::uint8_t>(std::min(255, static_cast<int>(row[x]) + 4));
+            }
+        }
+
+        const auto det = route_motion_detail(prev.view(), cur.view());
+        EXPECT_TRUE(det.frame_changed);
+        EXPECT_EQ(det.status, RouteMotionStatus::NoProgress);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

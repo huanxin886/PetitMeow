@@ -18,6 +18,7 @@
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
+#include "tasks/fishing/six_pond/six_pond_internal.hpp"
 
 namespace {
 
@@ -698,6 +699,109 @@ void test_turbo_cast_v4_config_and_isolation() {
     }
 }
 
+// 8. 双排六池空手自动切竿共用守卫：第 1/2 次重试自动切换鱼竿并在超限时收敛返回 false
+void test_empty_hand_auto_equips_rod_in_calibrate() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    struct FakeOcr final : public IOcrProvider {
+        std::vector<OcrHit> recognize(const ImageView&, const Rect&) override {
+            return {OcrHit{"钓竿", {1010, 50, 80, 28}, 0.99}};
+        }
+    };
+
+    // 8a) 空手开局：第 1 次切竿点击延迟未就绪，第 2 次自动重试成功确认持竿
+    {
+        FakeClock clock;
+        struct ClickHookTouch final : public ITouchBackend {
+            std::function<void(int, int)> on_click;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (on_click) on_click(x, y);
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        } backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        SequenceFrameSource frames;
+        frames.frames.emplace_back(1280, 720, 3, 120u);
+        FakeHudProbe hud;
+        hud.rod = false;
+        FakeOcr ocr;
+        std::vector<std::string> logs;
+        int rod_clicks = 0;
+
+        backend.on_click = [&](int x, int y) {
+            if (x >= 960 && x <= 1120 && y >= 20 && y <= 140) {
+                ++rod_clicks;
+                if (rod_clicks >= 2) {
+                    hud.rod = true;
+                }
+            }
+        };
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.ocr = &ocr;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        bool stopped = false;
+        const bool ok = internal::ensure_six_pond_rod_equipped(ctx, "校准前", 1e18, 2, &stopped);
+        EXPECT_TRUE(ok);
+        EXPECT_TRUE(!stopped);
+        EXPECT_TRUE(hud.rod);
+        EXPECT_TRUE(rod_clicks == 2);
+        bool saw_1 = false;
+        bool saw_2 = false;
+        for (const auto& l : logs) {
+            if (l.find("校准前未检测到手持鱼竿，正在自动切换鱼竿（第 1/2 次）") != std::string::npos) saw_1 = true;
+            if (l.find("校准前未检测到手持鱼竿，正在自动切换鱼竿（第 2/2 次）") != std::string::npos) saw_2 = true;
+        }
+        EXPECT_TRUE(saw_1 && saw_2);
+    }
+
+    // 8b) 连续 2 次自动切换仍未装备鱼竿 -> 可靠收敛返回 false（交由调用方报 SIX_POND_ROD_NOT_EQUIPPED）
+    {
+        FakeClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        SequenceFrameSource frames;
+        frames.frames.emplace_back(1280, 720, 3, 120u);
+        FakeHudProbe hud;
+        hud.rod = false;
+        FakeOcr ocr;
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.ocr = &ocr;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        bool stopped = false;
+        const bool ok = internal::ensure_six_pond_rod_equipped(ctx, "校准前", 1e18, 2, &stopped);
+        EXPECT_TRUE(!ok && !stopped);
+        bool saw_second_attempt = false;
+        for (const auto& l : logs) {
+            if (l.find("校准前未检测到手持鱼竿，正在自动切换鱼竿（第 2/2 次）") != std::string::npos) {
+                saw_second_attempt = true;
+            }
+        }
+        EXPECT_TRUE(saw_second_attempt);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -708,6 +812,7 @@ int main() {
     test_route_state_machine_and_efficiency_meter();
     test_stop_cancellation_and_aspect_guard();
     test_turbo_cast_v4_config_and_isolation();
+    test_empty_hand_auto_equips_rod_in_calibrate();
 
     if (g_failures > 0) {
         std::cerr << "[test_six_pond_fishing] FAILED (" << g_failures << " assertions)\n";

@@ -1192,10 +1192,14 @@ public:
 
         const bool is_auto = (cfg_.mode == SixPondCalibrateMode::AutoAll);
         if (is_auto || !pools.empty()) {
-            const auto check_rod = internal::capture_six_frame(ctx_, true);
-            if (check_rod.stopped) return abort_stopped();
-            if (!check_rod.ok || !ctx_.hud_probe->is_rod_equipped(check_rod.raw.view(), *ctx_.mapper)) {
-                return fail("SIX_POND_ROD_NOT_EQUIPPED", "校准开始前请先装备鱼竿，确认右下角鱼竿图标可见");
+            bool rod_stopped = false;
+            const bool rod_ready =
+                internal::ensure_six_pond_rod_equipped(ctx_, "校准前", 1e18, 2, &rod_stopped);
+            if (rod_stopped || ctx_.should_stop()) {
+                return abort_stopped();
+            }
+            if (!rod_ready) {
+                return fail("SIX_POND_ROD_NOT_EQUIPPED", "自动切换鱼竿后仍未确认手持鱼竿，请检查工具栏是否包含鱼竿");
             }
         }
 

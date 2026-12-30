@@ -438,6 +438,47 @@ CapturedSixFrame capture_six_frame(TaskContext& ctx, bool require_aspect_16_9) {
     return out;
 }
 
+bool ensure_six_pond_rod_equipped(TaskContext& ctx,
+                                  std::string_view context_label,
+                                  double deadline_s,
+                                  int max_attempts,
+                                  bool* out_stopped) {
+    if (out_stopped != nullptr) *out_stopped = false;
+    if (ctx.hud_probe == nullptr || ctx.mapper == nullptr) {
+        return false;
+    }
+    const int capped_attempts = std::clamp(max_attempts, 1, 3);
+    for (int rod_try = 0; rod_try <= capped_attempts; ++rod_try) {
+        if (ctx.should_stop()) {
+            if (out_stopped != nullptr) *out_stopped = true;
+            return false;
+        }
+        const auto cap = capture_six_frame(ctx, true);
+        if (cap.stopped) {
+            if (out_stopped != nullptr) *out_stopped = true;
+            return false;
+        }
+        if (!cap.ok) {
+            return false;
+        }
+        if (ctx.hud_probe->is_rod_equipped(cap.raw.view(), *ctx.mapper)) {
+            return true;
+        }
+        if (rod_try >= capped_attempts) {
+            return false;
+        }
+        detail::emit_info(ctx, std::string(context_label) + "未检测到手持鱼竿，正在自动切换鱼竿（第 " +
+                                   std::to_string(rod_try + 1) + "/" +
+                                   std::to_string(capped_attempts) + " 次）……");
+        detail::ensure_rod_equipped(ctx, cap.raw.view());
+        if (!sleep_checked(ctx, 0.45, deadline_s)) {
+            if (out_stopped != nullptr) *out_stopped = ctx.should_stop();
+            return false;
+        }
+    }
+    return false;
+}
+
 void save_masked_debug_bmp(TaskContext& ctx,
                            const ImageView& frame_bgr,
                            std::string_view subdir,
@@ -1517,10 +1558,15 @@ public:
                 finish_fatal("MISSING_HUD_PROBE", "缺少 HUD 探针，无法执行双排六池钓鱼");
                 return;
             }
-            detail::ensure_rod_equipped(ctx_, first.raw.view());
-            if (ctx_.should_stop()) {
-                finish_stopped();
-                return;
+            // 会话启动时清空跨任务遗留的 v037 增益先验，避免与其他钓鱼模式互相串扰。
+            detail::reset_v037_session_gain_prior();
+            if (!ctx_.hud_probe->is_rod_equipped(first.raw.view(), *ctx_.mapper)) {
+                bool rod_stopped = false;
+                (void)internal::ensure_six_pond_rod_equipped(ctx_, "开局", deadline_s_, 2, &rod_stopped);
+                if (rod_stopped || ctx_.should_stop()) {
+                    finish_stopped();
+                    return;
+                }
             }
         }
 

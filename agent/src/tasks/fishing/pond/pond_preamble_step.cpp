@@ -6,6 +6,7 @@
 #include <string>
 
 #include "petit/bite_detector.hpp"
+#include "petit/common/vision/motion_observability.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/task_recovery.hpp"
@@ -289,7 +290,32 @@ PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
         unchanged_moves_since_s = -1.0;
         last_motion_sample = {};
     } else {
-        const auto motion = route_motion_detail(before_step.view(), frame, before_step_water_mask.view());
+        auto motion = route_motion_detail(before_step.view(), frame, before_step_water_mask.view());
+        if (motion.frame_changed && motion.status == RouteMotionStatus::NoProgress) {
+            // 三态运动可观测性复核：仅在 VO 报 NoProgress 时低频介入（<0.5ms），
+            // 防止平坦地砖/雪地+1D直白线被 P85 拉普拉斯 VO 误判静止进而触发 reseat/绕障屏蔽找鱼。
+            common::MotionObservabilityConfig pond_mcfg{};
+            pond_mcfg.preset = common::MotionMaskPreset::ThirdPersonWorld;
+            pond_mcfg.enable_far_band = true;
+            pond_mcfg.stale_max_abs_diff = 0.0f;
+            const common::MotionEvidence pond_me = common::evaluate_motion_evidence(
+                before_step.view(), frame, before_step_water_mask.view(), pond_mcfg);
+            if (pond_me.verdict == common::MotionVerdict::ConfirmedMoving) {
+                motion.status = RouteMotionStatus::Progress;
+                const double s_eff = std::max(0.25, ctx.mapper->scale());
+                const double zncc_norm = std::hypot(pond_me.zncc_dx_720, pond_me.zncc_dy_720) * s_eff;
+                if (zncc_norm > std::hypot(motion.vo_dx_px, motion.vo_dy_px)) {
+                    motion.vo_dx_px = pond_me.zncc_dx_720 * s_eff;
+                    motion.vo_dy_px = pond_me.zncc_dy_720 * s_eff;
+                } else if (std::hypot(motion.vo_dx_px, motion.vo_dy_px) < 4.0 * s_eff) {
+                    motion.vo_dy_px = 4.0 * s_eff;
+                }
+            } else if (pond_me.verdict == common::MotionVerdict::Unobservable ||
+                       pond_me.verdict == common::MotionVerdict::CaptureStale) {
+                motion.status = RouteMotionStatus::Unknown;
+                motion.low_texture_vo = true;
+            }
+        }
         if (!motion.frame_changed) {
             last_motion_sample = {};
             release_sprint_hold(TouchReleaseReason::StaleFrame);

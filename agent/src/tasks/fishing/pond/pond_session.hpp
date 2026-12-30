@@ -343,7 +343,8 @@ struct PondPatrolSession {
     PondCornerTurnGuard corner_turn_guard{};
     PondWaterSideFlipGuard water_side_flip_guard{};
     detail::NoCatchAlertTracker pond_no_catch_alert{"PetitInlandLakeFishing", "pond"};
-    bool moved = false, rod_select_attempted = false, rod_seen_once = false, has_prev_route = false;
+    bool moved = false, rod_seen_once = false, has_prev_route = false;
+    int rod_select_attempts = 0;
     bool fishing_last_tick = false, skip_search_once = false, chain_fish_ready = false;
     Point prev_nearest{};
     Result<Image> after{};

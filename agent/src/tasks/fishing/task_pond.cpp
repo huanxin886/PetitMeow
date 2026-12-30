@@ -105,6 +105,8 @@ PondPatrolSession::PondPatrolSession(TaskContext& ctx_in,
       route_metrics(ctx_in, "PetitInlandLakeFishing"),
       shot_throttle(RuntimeShotThrottle::kDefaultWindowS),
       pond_find_t0(start_s) {
+    // 每次鱼塘会话启动前重置进程级 v037 增益先验，彻底隔离双排六池等其他任务的遗留增益。
+    detail::reset_v037_session_gain_prior();
     if (cfg.fishing.cast_strategy == CastStrategy::V040Adaptive &&
         ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready() &&
         !ctx.coastal_ai->fish.lut_config().enabled) {
@@ -624,7 +626,7 @@ int PondPatrolSession::handle_net_boundary(const ImageView& frame, bool require_
         canopy_missing_ticks = 0;
         reset_stall_heal();
         fail_skip_zone.clear();
-        rod_select_attempted = false;
+        rod_select_attempts = 0;
         return 1;
     }
     if (nr.is_fatal()) pond_network_fatal = true;

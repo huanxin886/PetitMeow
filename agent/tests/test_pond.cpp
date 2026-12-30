@@ -3623,3 +3623,78 @@ PETIT_TEST(PondPatrolRetractFailStreakFallsBackAndExhaustedRetractFailConvergesS
         EXPECT_TRUE(saw_stall_retract_fail);
     }
 }
+
+PETIT_TEST(PondEmptyHandRetriesRodEquipUpToThreeAttempts) {
+    // 子场景 1：空手开局第 1 次切竿动画未就绪（仍返回 rod=false），第 2 次自动切竿成功 -> 正常巡逻不报 pond_rod_unverified。
+    {
+        PondFixture f;
+        int equip_clicks = 0;
+        bool rod_ready = false;
+        std::vector<std::string> logs;
+        f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+        f.ocr.fn = [&](const Rect&) -> std::vector<OcrHit> {
+            return {OcrHit{"钓竿", {1010, 50, 80, 28}, 0.99}};
+        };
+        f.backend.on_click = [&](int x, int y) {
+            if (x >= 960 && x <= 1120 && y >= 20 && y <= 140) {
+                ++equip_clicks;
+                if (equip_clicks >= 2) {
+                    rod_ready = true;
+                }
+            }
+        };
+        f.hud.idle = true;
+        f.hud.rod_fn = [&]() { return rod_ready; };
+        int frame_seq = 0;
+        f.frames.hook = [&](int) -> Result<Image> {
+            ++frame_seq;
+            if (rod_ready && frame_seq >= 16) {
+                f.clock.time += 1200.0;
+            }
+            Image img = make_pond_water_and_white_line();
+            img.fill_rect_bgr({320, 120 + (frame_seq % 6) * 35, 22, 22}, 140, 145, 150);
+            return Result<Image>::success(std::move(img));
+        };
+
+        const auto res = run_pond_fishing(
+            f.ctx,
+            PondFishingConfig::from_json(
+                R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false})"));
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(rod_ready);
+        EXPECT_EQ(equip_clicks, 2);
+        bool saw_attempt_1 = false;
+        bool saw_attempt_2 = false;
+        for (const auto& l : logs) {
+            if (l.find("自动切换钓竿（第 1/3 次）") != std::string::npos) saw_attempt_1 = true;
+            if (l.find("自动切换钓竿（第 2/3 次）") != std::string::npos) saw_attempt_2 = true;
+        }
+        EXPECT_TRUE(saw_attempt_1);
+        EXPECT_TRUE(saw_attempt_2);
+    }
+
+    // 子场景 2：工具栏缺失钓竿致 3 次自动切换均无法确认 -> 满 3 次后可靠收敛为 pond_rod_unverified。
+    {
+        PondFixture f;
+        std::vector<std::string> logs;
+        f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+        f.ocr.fn = [&](const Rect&) -> std::vector<OcrHit> {
+            return {OcrHit{"钓竿", {1010, 50, 80, 28}, 0.99}};
+        };
+        f.hud.idle = true;
+        f.hud.rod = false;
+        f.frames.frame = make_pond_water_and_white_line();
+
+        const auto res = run_pond_fishing(
+            f.ctx,
+            PondFishingConfig::from_json(
+                R"({"patrol_minutes":5,"use_onnx":false,"auto_eat":false,"auto_lock_pitch":false})"));
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.error_code, "pond_rod_unverified");
+        bool saw_attempt_3 = false;
+        for (const auto& l : logs) {
+            if (l.find("自动切换钓竿（第 3/3 次）") != std::string::npos) saw_attempt_3 = true;
+        }
+        EXPECT_TRUE(saw_attempt_3);
+    }
+}

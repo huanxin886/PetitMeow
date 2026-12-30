@@ -59,6 +59,8 @@ void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame);
 // 确保钓竿已收起（空手）。举竿时角色无法移动，巡海走路前必须先调用。
 // 返回 true 表示已确认脱手。
 bool stow_rod_if_equipped(TaskContext& ctx, const ImageView& frame);
+// 重置进程内 v037 会话级瞄准增益先验（防止双排六池与正常白线鱼塘跨任务状态污染）。
+void reset_v037_session_gain_prior() noexcept;
 
 // 扩展断线提示 ROI：并集原 center_toast 与 TopCenter(-400, 95, 800, 360)（720p 下 y=95..455），
 // 兼容 16:10 平板（如小米平板 6 Max 1152x720）居中偏下横幅防底边裁切。
