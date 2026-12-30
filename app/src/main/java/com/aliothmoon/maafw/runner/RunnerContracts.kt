@@ -128,8 +128,25 @@ object RunErrorCode {
     const val REMOTE_GONE = "REMOTE_GONE"
     const val RUN_RESULT_MISSING = "RUN_RESULT_MISSING"
     const val APP_LAUNCH_FAILED = "APP_LAUNCH_FAILED"
+    const val APP_START_PACKAGE_NOT_FOUND = "APP_START_PACKAGE_NOT_FOUND"
+    const val APP_START_ACTIVITY_FAILED = "APP_START_ACTIVITY_FAILED"
+    const val APP_START_PIN_FAILED = "APP_START_PIN_FAILED"
+    const val APP_START_PROCESS_DEAD = "APP_START_PROCESS_DEAD"
     const val GAME_RESTARTED = "GAME_RESTARTED"
     const val RELAUNCH_RECOVERY_FAILED = "RELAUNCH_RECOVERY_FAILED"
+
+    /** 将底层 DriverClass.lastAppStartOutcome 映射为稳定运行期错误码；非失败或未知返回 null。 */
+    fun fromAppStartOutcome(outcome: String?): String? {
+        val normalized = outcome?.trim()?.lowercase().orEmpty()
+        if (normalized.isEmpty()) return null
+        return when {
+            normalized == "package_not_found" -> APP_START_PACKAGE_NOT_FOUND
+            normalized == "start_activity_failed" || normalized == "primary_failed" -> APP_START_ACTIVITY_FAILED
+            normalized.startsWith("pin_failed_") -> APP_START_PIN_FAILED
+            normalized == "first_frame_timeout_process_dead" -> APP_START_PROCESS_DEAD
+            else -> null
+        }
+    }
 }
 
 data class ActiveExecution(

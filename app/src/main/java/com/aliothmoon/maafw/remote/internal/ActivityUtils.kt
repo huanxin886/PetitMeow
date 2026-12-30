@@ -172,6 +172,12 @@ object ActivityUtils {
         return stopped
     }
 
+    enum class AppStartResult {
+        STARTED,
+        PACKAGE_NOT_FOUND,
+        ACTIVITY_FAILED,
+    }
+
     @JvmStatic
     @JvmOverloads
     fun startApp(
@@ -179,7 +185,16 @@ object ActivityUtils {
         displayId: Int,
         forceStop: Boolean = true,
         excludeFromRecents: Boolean = defaultExcludeFromRecents(displayId),
-    ): Boolean {
+    ): Boolean = startAppDetailed(packageName, displayId, forceStop, excludeFromRecents) == AppStartResult.STARTED
+
+    @JvmStatic
+    @JvmOverloads
+    fun startAppDetailed(
+        packageName: String,
+        displayId: Int,
+        forceStop: Boolean = true,
+        excludeFromRecents: Boolean = defaultExcludeFromRecents(displayId),
+    ): AppStartResult {
         val pm = FakeContext.get().packageManager
 
         val component = componentOf(packageName)
@@ -196,7 +211,7 @@ object ActivityUtils {
 
         if (intent == null) {
             Ln.w("Cannot create launch intent for app $packageName")
-            return false
+            return AppStartResult.PACKAGE_NOT_FOUND
         }
 
         intent.addFlags(buildStartAppFlags(excludeFromRecents))
@@ -213,17 +228,18 @@ object ActivityUtils {
         }
         Ln.i("startApp ${intent.component?.flattenToShortString()}")
 
-        return startActivity(intent, displayId).also { started ->
-            if (started) {
-                lastLaunched = targetPackage to displayId
-                forceStoppedAt.remove(targetPackage)
-                if (displayId > Display.DEFAULT_DISPLAY) {
-                    DisplayPinEnforcer.rememberTargetPackage(targetPackage)
-                }
-                // 冷启动时任务多半还没进 getRunningTasks，这一下常落空，由看门狗巡检与拉回校验补上
-                if (excludeFromRecents) excludeFromRecents(targetPackage, displayId)
+        val started = startActivity(intent, displayId)
+        if (started) {
+            lastLaunched = targetPackage to displayId
+            forceStoppedAt.remove(targetPackage)
+            if (displayId > Display.DEFAULT_DISPLAY) {
+                DisplayPinEnforcer.rememberTargetPackage(targetPackage)
             }
+            // 冷启动时任务多半还没进 getRunningTasks，这一下常落空，由看门狗巡检与拉回校验补上
+            if (excludeFromRecents) excludeFromRecents(targetPackage, displayId)
+            return AppStartResult.STARTED
         }
+        return AppStartResult.ACTIVITY_FAILED
     }
 
     @Volatile
@@ -755,9 +771,20 @@ object ActivityUtils {
         packageName: String,
         forceStop: Boolean,
         activeVirtualDisplayId: Int,
-    ): Boolean {
+    ): Boolean = startAppOnPrimaryDisplayDetailed(
+        packageName = packageName,
+        forceStop = forceStop,
+        activeVirtualDisplayId = activeVirtualDisplayId,
+    ) == AppStartResult.STARTED
+
+    @JvmStatic
+    fun startAppOnPrimaryDisplayDetailed(
+        packageName: String,
+        forceStop: Boolean,
+        activeVirtualDisplayId: Int,
+    ): AppStartResult {
         val targetPackage = packageNameOf(packageName)
-        return executeStartAppOnPrimaryDisplay(
+        return executeStartAppOnPrimaryDisplayDetailed(
             packageSpec = packageName,
             targetPackage = targetPackage,
             forceStop = forceStop,
@@ -765,7 +792,7 @@ object ActivityUtils {
             activeVirtualDisplayId = activeVirtualDisplayId,
             moveToPrimaryAndVerify = ::moveAppTaskToPrimaryDisplayAndVerify,
             startAppOnPrimary = { spec, force ->
-                startApp(spec, Display.DEFAULT_DISPLAY, forceStop = force, excludeFromRecents = false)
+                startAppDetailed(spec, Display.DEFAULT_DISPLAY, forceStop = force, excludeFromRecents = false)
             },
             logInfo = Ln::i,
             logWarn = Ln::w,
@@ -830,7 +857,31 @@ object ActivityUtils {
         startAppOnPrimary: (packageSpec: String, forceStop: Boolean) -> Boolean,
         logInfo: (String) -> Unit = Ln::i,
         logWarn: (String) -> Unit = Ln::w,
-    ): Boolean {
+    ): Boolean = executeStartAppOnPrimaryDisplayDetailed(
+        packageSpec = packageSpec,
+        targetPackage = targetPackage,
+        forceStop = forceStop,
+        runningDisplayId = runningDisplayId,
+        activeVirtualDisplayId = activeVirtualDisplayId,
+        moveToPrimaryAndVerify = moveToPrimaryAndVerify,
+        startAppOnPrimary = { spec, force ->
+            if (startAppOnPrimary(spec, force)) AppStartResult.STARTED else AppStartResult.ACTIVITY_FAILED
+        },
+        logInfo = logInfo,
+        logWarn = logWarn,
+    ) == AppStartResult.STARTED
+
+    internal fun executeStartAppOnPrimaryDisplayDetailed(
+        packageSpec: String,
+        targetPackage: String,
+        forceStop: Boolean,
+        runningDisplayId: Int?,
+        activeVirtualDisplayId: Int,
+        moveToPrimaryAndVerify: (String) -> Boolean,
+        startAppOnPrimary: (packageSpec: String, forceStop: Boolean) -> AppStartResult,
+        logInfo: (String) -> Unit = Ln::i,
+        logWarn: (String) -> Unit = Ln::w,
+    ): AppStartResult {
         val stuckOnVirtualDisplay = when {
             runningDisplayId != null -> runningDisplayId > Display.DEFAULT_DISPLAY
             else -> activeVirtualDisplayId > Display.DEFAULT_DISPLAY

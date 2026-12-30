@@ -113,6 +113,10 @@ object ObservabilityErrorCode {
     const val FRAME_WHITE_PERSISTENT = "FRAME_WHITE_PERSISTENT"
     const val TOUCH_MAPPING_UNVERIFIED = "TOUCH_MAPPING_UNVERIFIED"
     const val IME_POLICY_UNTRUSTED_SKIPPED = "IME_POLICY_UNTRUSTED_SKIPPED"
+    const val APP_START_PACKAGE_NOT_FOUND = "APP_START_PACKAGE_NOT_FOUND"
+    const val APP_START_ACTIVITY_FAILED = "APP_START_ACTIVITY_FAILED"
+    const val APP_START_PIN_FAILED = "APP_START_PIN_FAILED"
+    const val APP_START_PROCESS_DEAD = "APP_START_PROCESS_DEAD"
 
     // 进游就绪与派发控制（RUN-01）
     const val WORLD_HUD_TIMEOUT = "WORLD_HUD_TIMEOUT"
@@ -377,6 +381,42 @@ object ObservabilityErrorCode {
             retryPolicy = ErrorRetryPolicy.DEGRADE_AND_CONTINUE,
             userHintKey = "obs_warn_ime_policy_skipped",
             nextActionKey = "obs_action_none",
+        ),
+        ErrorCodeMeta(
+            code = APP_START_PACKAGE_NOT_FOUND,
+            stage = "app_start",
+            module = "display",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.USER_ACTION_REQUIRED,
+            userHintKey = "obs_err_app_start_package_not_found",
+            nextActionKey = "obs_action_check_game_server_package",
+        ),
+        ErrorCodeMeta(
+            code = APP_START_ACTIVITY_FAILED,
+            stage = "app_start",
+            module = "display",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.USER_ACTION_REQUIRED,
+            userHintKey = "obs_err_app_start_activity_failed",
+            nextActionKey = "obs_action_check_game_server_package",
+        ),
+        ErrorCodeMeta(
+            code = APP_START_PIN_FAILED,
+            stage = "app_start",
+            module = "display",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.LIMITED_RETRY,
+            userHintKey = "obs_err_app_start_pin_failed",
+            nextActionKey = "obs_action_try_foreground_mode",
+        ),
+        ErrorCodeMeta(
+            code = APP_START_PROCESS_DEAD,
+            stage = "app_start",
+            module = "display",
+            requiredEvidenceKeys = emptySet(),
+            retryPolicy = ErrorRetryPolicy.LIMITED_RETRY,
+            userHintKey = "obs_err_app_start_process_dead",
+            nextActionKey = "obs_action_try_foreground_start",
         ),
         ErrorCodeMeta(
             code = WORLD_HUD_TIMEOUT,

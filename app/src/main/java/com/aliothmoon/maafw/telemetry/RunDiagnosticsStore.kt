@@ -394,6 +394,8 @@ data class SnapshotItem(
 enum class ErrorHintKind {
     DISPLAY_TARGET_DRIFTED,
     VIRTUAL_DISPLAY_DISCONNECTED,
+    APP_START_PACKAGE_NOT_FOUND,
+    APP_START_ACTIVITY_FAILED,
     WHITE_SPLASH_TIMEOUT,
     LOW_STAMINA,
     ACCESSIBILITY_PINCH,
@@ -926,6 +928,13 @@ class RunDiagnosticsStore(
                     "display_create_failed" in haystack ||
                     "display_generation_stale" in haystack ->
                     ErrorHintKind.VIRTUAL_DISPLAY_DISCONNECTED
+                "app_start_package_not_found" in haystack || "package_not_found" in haystack ||
+                    "launch_intent_not_found" in haystack ->
+                    ErrorHintKind.APP_START_PACKAGE_NOT_FOUND
+                "app_start_activity_failed" in haystack || "start_activity_failed" in haystack ||
+                    "start_activity_returned_false" in haystack || "app_start_pin_failed" in haystack ||
+                    "app_start_process_dead" in haystack ->
+                    ErrorHintKind.APP_START_ACTIVITY_FAILED
                 "splash" in haystack || "white_screen" in haystack || "boot_timeout" in haystack ||
                     "startgame" in haystack || "launch_timeout" in haystack ||
                     "world_hud_timeout" in haystack || "frame_white_persistent" in haystack ||

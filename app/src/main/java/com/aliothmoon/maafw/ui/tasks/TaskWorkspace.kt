@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.ui.tasks
 
 import com.aliothmoon.maafw.runner.visibleLines
+import com.aliothmoon.maafw.config.GameServerPackageResolver
+import com.aliothmoon.maafw.config.StartAppServerMismatch
 import com.aliothmoon.maafw.ui.components.currentRunLogVisibility
 
 import androidx.activity.compose.BackHandler
@@ -145,6 +147,14 @@ internal fun TaskWorkspace(
         catalog = state.taskCatalog,
         tasks = active?.tasks.orEmpty(),
     )
+    val serverMismatchByInstanceId = remember(active?.tasks, state.globalOptions) {
+        buildMap {
+            active?.tasks.orEmpty().forEach { task ->
+                GameServerPackageResolver.detectStartAppServerMismatch(task, state.globalOptions)
+                    ?.let { put(task.instanceId, it) }
+            }
+        }
+    }
 
     val openDiagnostics: (Int, String?) -> Unit = { tab, focusTask ->
         diagnosticsInitialTab = tab
@@ -225,6 +235,7 @@ internal fun TaskWorkspace(
                     onEditTask = { editingTaskInstanceId = it },
                     groupLookup = groupLookup,
                     taskStatusLookup = taskStatusLookup,
+                    serverMismatchByInstanceId = serverMismatchByInstanceId,
                     onInspectTaskError = { taskName -> openDiagnostics(DIAG_TAB_ERRORS, taskName) },
                     experimentalTasksEnabled = state.experimentalTasksEnabled,
                     acknowledgedExperimentalTasks = state.acknowledgedExperimentalTasks,
@@ -340,6 +351,7 @@ internal fun TaskWorkspace(
             groupTone = editingMeta?.tone,
             executionModeBadge = modeBadge,
             lastRunInfo = editingLastRun,
+            serverMismatch = serverMismatchByInstanceId[editingTask.instanceId],
             onInspectDiagnostics = {
                 val targetName = editingTask.taskName
                 editingTaskInstanceId = null
@@ -836,6 +848,7 @@ private fun TaskWorkspaceBody(
     onEditTask: (String) -> Unit,
     groupLookup: Map<String, TaskGroupMeta>,
     taskStatusLookup: Map<String, TaskLastRunInfo>,
+    serverMismatchByInstanceId: Map<String, StartAppServerMismatch>,
     onInspectTaskError: (String) -> Unit,
     experimentalTasksEnabled: Boolean,
     acknowledgedExperimentalTasks: Set<String>,
@@ -868,6 +881,7 @@ private fun TaskWorkspaceBody(
             onEditTask = onEditTask,
             groupLookup = groupLookup,
             taskStatusLookup = taskStatusLookup,
+            serverMismatchByInstanceId = serverMismatchByInstanceId,
             onInspectTaskError = onInspectTaskError,
             experimentalTasksEnabled = experimentalTasksEnabled,
             acknowledgedExperimentalTasks = acknowledgedExperimentalTasks,

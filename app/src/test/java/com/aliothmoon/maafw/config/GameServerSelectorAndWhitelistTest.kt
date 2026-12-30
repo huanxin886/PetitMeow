@@ -4,8 +4,13 @@ import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.capability.resolveDefaultGamePackage
 import com.aliothmoon.maafw.di.resolveDisplayTargetPackage
 import com.aliothmoon.maafw.domain.ConfiguredTask
+import com.aliothmoon.maafw.domain.InputFieldState
+import com.aliothmoon.maafw.domain.OptionCaseState
 import com.aliothmoon.maafw.domain.OptionDefinition
+import com.aliothmoon.maafw.domain.OptionEditorState
+import com.aliothmoon.maafw.domain.OptionKind
 import com.aliothmoon.maafw.domain.OptionValue
+import com.aliothmoon.maafw.domain.PipelineType
 import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.UserConfiguration
@@ -13,6 +18,7 @@ import com.aliothmoon.maafw.project.DirectoryProjectSource
 import com.aliothmoon.maafw.project.ProjectLoadResult
 import com.aliothmoon.maafw.project.ProjectLoader
 import com.aliothmoon.maafw.remote.RemoteServiceImpl
+import com.aliothmoon.maafw.runner.RunErrorCode
 import com.aliothmoon.maafw.runner.RunPlanBuilder
 import com.aliothmoon.maafw.runner.RunPlanResult
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
@@ -24,6 +30,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -613,5 +621,132 @@ class GameServerSelectorAndWhitelistTest {
         )
         assertTrue("Expected Valid for generic unknown key, got $withUnknownKey", withUnknownKey is PiNormalizedConfigResult.Valid)
         assertEquals(base.semanticHash, (withUnknownKey as PiNormalizedConfigResult.Valid).semanticHash)
+    }
+
+    @Test
+    fun detectStartAppServerMismatchFlagsOnlyDivergentOverrides() {
+        fun selectOpt(
+            optionName: String,
+            activeCase: String,
+            activeLabel: String,
+            customOptionName: String? = null,
+            customPkg: String? = null,
+        ): OptionEditorState {
+            val childOptions = if (activeCase == GameServerPackageResolver.CASE_CUSTOM && customOptionName != null) {
+                listOf(
+                    OptionEditorState(
+                        name = customOptionName,
+                        label = "目标应用包名",
+                        description = null,
+                        kind = OptionKind.Input,
+                        depth = 1,
+                        value = customPkg?.let { OptionValue.Inputs(mapOf("package" to it)) },
+                        cases = emptyList(),
+                        inputs = listOf(
+                            InputFieldState(
+                                name = "package",
+                                label = "package",
+                                pipelineType = PipelineType.StringType,
+                                value = customPkg.orEmpty(),
+                                default = GameServerPackageResolver.OFFICIAL_GAME_PACKAGE,
+                                verify = null,
+                                patternMessage = null,
+                                description = null,
+                            ),
+                        ),
+                    ),
+                )
+            } else {
+                emptyList()
+            }
+            return OptionEditorState(
+                name = optionName,
+                label = optionName,
+                description = null,
+                kind = OptionKind.Select,
+                depth = 0,
+                value = OptionValue.SingleCase(activeCase),
+                cases = listOf(
+                    OptionCaseState(
+                        name = activeCase,
+                        label = activeLabel,
+                        description = null,
+                        active = true,
+                        children = childOptions,
+                    ),
+                ),
+                inputs = emptyList(),
+            )
+        }
+
+        val globalOfficial = listOf(
+            selectOpt(GameServerPackageResolver.OPTION_GLOBAL_SERVER, "official", "官服（com.miHoYo.Planet）"),
+        )
+        // 1. 跟随全局 -> 不告警
+        assertNull(
+            GameServerPackageResolver.detectStartAppServerMismatch(
+                taskOptions = listOf(selectOpt(GameServerPackageResolver.OPTION_START_APP_SERVER, "follow_global", "跟随全局设置（推荐）")),
+                globalOptions = globalOfficial,
+            ),
+        )
+        // 2. 与全局同为官服 -> 不误报
+        assertNull(
+            GameServerPackageResolver.detectStartAppServerMismatch(
+                taskOptions = listOf(selectOpt(GameServerPackageResolver.OPTION_START_APP_SERVER, "official", "官服（com.miHoYo.Planet）")),
+                globalOptions = globalOfficial,
+            ),
+        )
+        // 3. 任务设 B 服、全局为官服 -> 标红告警
+        val biliMismatch = GameServerPackageResolver.detectStartAppServerMismatch(
+            taskOptions = listOf(selectOpt(GameServerPackageResolver.OPTION_START_APP_SERVER, "bilibili", "B服 / 哔哩哔哩（com.miHoYo.Planet.bilibili）")),
+            globalOptions = globalOfficial,
+        )
+        assertNotNull(biliMismatch)
+        assertEquals("bilibili", biliMismatch!!.taskServerCase)
+        assertEquals(GameServerPackageResolver.BILIBILI_GAME_PACKAGE, biliMismatch.taskPackage)
+        assertEquals("official", biliMismatch.globalServerCase)
+        assertEquals(GameServerPackageResolver.OFFICIAL_GAME_PACKAGE, biliMismatch.globalPackage)
+
+        // 4. 自定义包名等于全局解析包名 -> 不告警；不同 -> 告警
+        assertNull(
+            GameServerPackageResolver.detectStartAppServerMismatch(
+                taskOptions = listOf(
+                    selectOpt(
+                        GameServerPackageResolver.OPTION_START_APP_SERVER,
+                        "custom",
+                        "自定义包名",
+                        GameServerPackageResolver.OPTION_START_APP_PACKAGE,
+                        GameServerPackageResolver.OFFICIAL_GAME_PACKAGE,
+                    ),
+                ),
+                globalOptions = globalOfficial,
+            ),
+        )
+        val customMismatch = GameServerPackageResolver.detectStartAppServerMismatch(
+            taskOptions = listOf(
+                selectOpt(
+                    GameServerPackageResolver.OPTION_START_APP_SERVER,
+                    "custom",
+                    "自定义包名",
+                    GameServerPackageResolver.OPTION_START_APP_PACKAGE,
+                    "com.example.other.planet",
+                ),
+            ),
+            globalOptions = globalOfficial,
+        )
+        assertNotNull(customMismatch)
+        assertEquals("com.example.other.planet", customMismatch!!.taskPackage)
+    }
+
+    @Test
+    fun runErrorCodeMapsAppStartOutcomesCleanly() {
+        assertEquals(RunErrorCode.APP_START_PACKAGE_NOT_FOUND, RunErrorCode.fromAppStartOutcome("package_not_found"))
+        assertEquals(RunErrorCode.APP_START_ACTIVITY_FAILED, RunErrorCode.fromAppStartOutcome("start_activity_failed"))
+        assertEquals(RunErrorCode.APP_START_ACTIVITY_FAILED, RunErrorCode.fromAppStartOutcome("primary_failed"))
+        assertEquals(RunErrorCode.APP_START_PIN_FAILED, RunErrorCode.fromAppStartOutcome("pin_failed_drifted"))
+        assertEquals(RunErrorCode.APP_START_PROCESS_DEAD, RunErrorCode.fromAppStartOutcome("first_frame_timeout_process_dead"))
+        assertNull(RunErrorCode.fromAppStartOutcome("ok"))
+        assertNull(RunErrorCode.fromAppStartOutcome("primary_ok"))
+        assertNull(RunErrorCode.fromAppStartOutcome(""))
     }
 }

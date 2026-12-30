@@ -1,7 +1,19 @@
 package com.aliothmoon.maafw.config
 
+import com.aliothmoon.maafw.domain.OptionEditorState
 import com.aliothmoon.maafw.domain.OptionValue
+import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
 import com.aliothmoon.maafw.domain.UserConfiguration
+
+/** 任务级 `StartApp_Server` 与全局 `Game_ClientServer` 覆写不一致时的结构化告警信息。 */
+data class StartAppServerMismatch(
+    val taskServerCase: String,
+    val taskServerLabel: String,
+    val taskPackage: String?,
+    val globalServerCase: String,
+    val globalServerLabel: String,
+    val globalPackage: String?,
+)
 
 /**
  * 多服游戏客户端包名解析单一事实源（官服 / B服 / 国际服 / 自定义包名）。
@@ -125,4 +137,59 @@ object GameServerPackageResolver {
         defaultPackage: String = OFFICIAL_GAME_PACKAGE,
     ): String = normalizePackageName(watchdogPackage)
         ?: resolveConfiguredPackage(userConfig, defaultPackage)
+
+    /**
+     * 检测 `PetitStartApp` 的任务级 `StartApp_Server` 是否显式覆写了与全局 `Game_ClientServer` 不同的服务器/包名。
+     * - `StartApp_Server == follow_global` 或未声明该选项时返回 null；
+     * - 仅当任务级解析结果与全局区服/包名实际分叉时返回 [StartAppServerMismatch]，避免同服选择误报。
+     */
+    fun detectStartAppServerMismatch(
+        task: ResolvedConfiguredTask,
+        globalOptions: List<OptionEditorState>,
+    ): StartAppServerMismatch? = detectStartAppServerMismatch(task.options, globalOptions)
+
+    fun detectStartAppServerMismatch(
+        taskOptions: List<OptionEditorState>,
+        globalOptions: List<OptionEditorState>,
+    ): StartAppServerMismatch? {
+        val taskOpt = taskOptions.firstOrNull { it.name == OPTION_START_APP_SERVER } ?: return null
+        val taskActive = taskOpt.activeCases.firstOrNull() ?: return null
+        val taskCase = taskActive.name.trim()
+        if (taskCase.isEmpty() || taskCase == CASE_FOLLOW_GLOBAL) return null
+
+        val taskCustomPkg = extractCustomPackageInput(taskActive.children, OPTION_START_APP_PACKAGE)
+        val taskPkg = resolveServerCase(taskCase, taskCustomPkg)
+
+        val globalOpt = globalOptions.firstOrNull { it.name == OPTION_GLOBAL_SERVER }
+        val globalActive = globalOpt?.activeCases?.firstOrNull()
+        val globalCase = globalActive?.name?.trim()?.takeIf { it.isNotEmpty() } ?: CASE_OFFICIAL
+        val globalLabel = globalActive?.label?.takeIf { it.isNotBlank() } ?: globalCase
+        val globalCustomPkg = globalActive?.let {
+            extractCustomPackageInput(it.children, OPTION_GLOBAL_CUSTOM_PACKAGE)
+        }
+        val globalPkg = resolveServerCase(globalCase, globalCustomPkg) ?: OFFICIAL_GAME_PACKAGE
+
+        val sameResolvedPackage = taskPkg != null && taskPkg == globalPkg
+        val sameCase = taskCase == globalCase && (taskCase != CASE_CUSTOM || sameResolvedPackage)
+        if (sameCase || sameResolvedPackage) return null
+
+        return StartAppServerMismatch(
+            taskServerCase = taskCase,
+            taskServerLabel = taskActive.label.ifBlank { taskCase },
+            taskPackage = taskPkg,
+            globalServerCase = globalCase,
+            globalServerLabel = globalLabel,
+            globalPackage = globalPkg,
+        )
+    }
+
+    private fun extractCustomPackageInput(
+        children: List<OptionEditorState>,
+        optionName: String,
+    ): String? {
+        val child = children.firstOrNull { it.name == optionName } ?: return null
+        val fromValue = (child.value as? OptionValue.Inputs)?.values?.get("package")
+        val raw = fromValue ?: child.inputs.firstOrNull { it.name == "package" }?.value
+        return normalizePackageName(raw)
+    }
 }

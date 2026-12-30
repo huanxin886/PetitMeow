@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -53,6 +54,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.config.GameServerPackageResolver
+import com.aliothmoon.maafw.config.StartAppServerMismatch
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
 import com.aliothmoon.maafw.domain.TaskCatalogGroup
@@ -64,6 +67,8 @@ import com.aliothmoon.maafw.domain.filterCatalogGroupsByMaturity
 import com.aliothmoon.maafw.domain.requiresExperimentalGuardrail
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.runner.RunLogTaskStatus
+import com.aliothmoon.maafw.telemetry.ErrorHintKind
+import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
@@ -426,6 +431,7 @@ fun TaskOptionSheet(
     groupTone: MaaTone? = null,
     executionModeBadge: TaskExecutionModeBadge? = null,
     lastRunInfo: TaskLastRunInfo? = null,
+    serverMismatch: StartAppServerMismatch? = null,
     onInspectDiagnostics: (() -> Unit)? = null,
     onOpenMapEditor: (() -> Unit)? = null,
     onOpenBlueprintManager: (() -> Unit)? = null,
@@ -443,6 +449,7 @@ fun TaskOptionSheet(
                 groupTone = groupTone,
                 executionModeBadge = executionModeBadge,
                 lastRunInfo = lastRunInfo,
+                serverMismatch = serverMismatch,
                 onInspectDiagnostics = onInspectDiagnostics,
                 onOpenMapEditor = onOpenMapEditor,
                 onOpenBlueprintManager = onOpenBlueprintManager,
@@ -510,6 +517,7 @@ internal fun TaskOptionContent(
     groupTone: MaaTone? = null,
     executionModeBadge: TaskExecutionModeBadge? = null,
     lastRunInfo: TaskLastRunInfo? = null,
+    serverMismatch: StartAppServerMismatch? = null,
     onInspectDiagnostics: (() -> Unit)? = null,
     onOpenMapEditor: (() -> Unit)? = null,
     onOpenBlueprintManager: (() -> Unit)? = null,
@@ -647,13 +655,24 @@ internal fun TaskOptionContent(
                             modifier = Modifier.size(MaaDesignTokens.IconSize.md),
                         )
                         Column(modifier = Modifier.weight(1f)) {
+                            val hintKind = RunDiagnosticsStore.classifyErrorHint(
+                                errorCode = lastRunInfo.errorCode,
+                                errorMessage = lastRunInfo.errorMessage,
+                                failureNode = task.taskName,
+                            )
+                            val detailText = when (hintKind) {
+                                ErrorHintKind.APP_START_PACKAGE_NOT_FOUND,
+                                ErrorHintKind.APP_START_ACTIVITY_FAILED,
+                                -> errorHintText(hintKind)
+                                else -> lastRunInfo.errorMessage?.takeIf(String::isNotBlank)
+                            }
                             Text(
                                 text = lastRunInfo.errorCode ?: stringResource(R.string.tasks_status_failed),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                             )
-                            lastRunInfo.errorMessage?.takeIf(String::isNotBlank)?.let { msg ->
+                            detailText?.let { msg ->
                                 Text(
                                     text = msg,
                                     style = MaterialTheme.typography.bodySmall,
@@ -663,6 +682,60 @@ internal fun TaskOptionContent(
                         }
                         FilledTonalButton(onClick = onInspectDiagnostics) {
                             Text(stringResource(R.string.tasks_detail_view_diagnostics))
+                        }
+                    }
+                }
+            }
+            if (serverMismatch != null) {
+                Surface(
+                    shape = RoundedCornerShape(MaaTheme.style.radii.card),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(
+                        MaaDesignTokens.Separator.thickness,
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.65f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.tasks_start_app_server_mismatch_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.tasks_start_app_server_mismatch_desc,
+                                    serverMismatch.taskServerLabel,
+                                    serverMismatch.globalServerLabel,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                onSetOption(
+                                    GameServerPackageResolver.OPTION_START_APP_SERVER,
+                                    OptionValue.SingleCase(GameServerPackageResolver.CASE_FOLLOW_GLOBAL),
+                                )
+                            },
+                            enabled = !locked,
+                        ) {
+                            Text(stringResource(R.string.tasks_start_app_server_mismatch_reset))
                         }
                     }
                 }

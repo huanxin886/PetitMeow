@@ -756,6 +756,7 @@ class RunDispatchCoordinator(
         receipt: AgentTaskResultWire?,
         currentDisplayGeneration: Long = activeFrozenDisplayGeneration,
         extraEvidence: Map<String, String> = emptyMap(),
+        fallbackErrorCode: String? = null,
     ): SettledTaskDecision {
         val (seq, eventId) = nextEventMeta()
         val fwText = statusText(frameworkStatus)
@@ -889,10 +890,12 @@ class RunDispatchCoordinator(
                         haltAll = true
                     } else {
                         finalOutcome = TaskOutcome.FAILED
+                        val fallbackCode = fallbackErrorCode?.takeIf(String::isNotBlank)
+                            ?: RunErrorCode.FRAMEWORK_TASK_FAILED
                         errorCode = if (failureStopRequested.get()) {
-                            primaryErrorCode?.takeIf(String::isNotBlank) ?: RunErrorCode.FRAMEWORK_TASK_FAILED
+                            primaryErrorCode?.takeIf(String::isNotBlank) ?: fallbackCode
                         } else {
-                            RunErrorCode.FRAMEWORK_TASK_FAILED
+                            fallbackCode
                         }
                         lockPrimaryFailure(errorCode, eventId, StopOrigin.BUSINESS_FAILURE)
                     }
@@ -938,10 +941,12 @@ class RunDispatchCoordinator(
                         haltAll = true
                     } else {
                         finalOutcome = TaskOutcome.FAILED
+                        val fallbackCode = fallbackErrorCode?.takeIf(String::isNotBlank)
+                            ?: RunErrorCode.FRAMEWORK_TASK_FAILED
                         errorCode = if (failureStopRequested.get()) {
-                            primaryErrorCode?.takeIf(String::isNotBlank) ?: RunErrorCode.FRAMEWORK_TASK_FAILED
+                            primaryErrorCode?.takeIf(String::isNotBlank) ?: fallbackCode
                         } else {
-                            RunErrorCode.FRAMEWORK_TASK_FAILED
+                            fallbackCode
                         }
                         lockPrimaryFailure(errorCode, eventId, StopOrigin.BUSINESS_FAILURE)
                     }

@@ -421,6 +421,23 @@ class RunOutcomeAndDependencyGateTest {
             assertFalse(c.worldReadyConfirmed)
         }
 
+        // 1b. 框架 FAILED + 无回执但底层已上报 APP_START_PACKAGE_NOT_FOUND -> 透传细分错误码而非退化为 FRAMEWORK_TASK_FAILED
+        run {
+            val c = RunDispatchCoordinator("exec-fw-pkg-missing")
+            val start = DispatchTaskSpec(0, "PetitStartApp", "PetitStartApp", "s1", 1, providesWorldReady = true)
+            val s = c.settleExecutedTask(
+                task = start,
+                frameworkStatus = MaaStatus.FAILED,
+                receipt = null,
+                extraEvidence = mapOf("lastAppStartOutcome" to "package_not_found"),
+                fallbackErrorCode = RunErrorCode.APP_START_PACKAGE_NOT_FOUND,
+            )
+            assertEquals(TaskOutcome.FAILED.name, s.outcome.outcome)
+            assertEquals(RunErrorCode.APP_START_PACKAGE_NOT_FOUND, s.outcome.errorCode)
+            assertEquals("package_not_found", s.outcome.evidence["lastAppStartOutcome"])
+            assertFalse(c.worldReadyConfirmed)
+        }
+
         // 2. 框架 FAILED + 业务回报成功 -> 仍记录框架失败且不放行依赖任务
         run {
             val c = RunDispatchCoordinator("exec-fw-fail-biz-ok")

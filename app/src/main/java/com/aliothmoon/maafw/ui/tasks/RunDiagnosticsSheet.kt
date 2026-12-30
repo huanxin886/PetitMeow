@@ -416,6 +416,8 @@ internal fun outcomeColor(outcome: String, isRunning: Boolean): Color {
 internal fun errorHintText(kind: ErrorHintKind): String = when (kind) {
     ErrorHintKind.DISPLAY_TARGET_DRIFTED -> stringResource(R.string.diag_hint_vd_drifted)
     ErrorHintKind.VIRTUAL_DISPLAY_DISCONNECTED -> stringResource(R.string.diag_hint_vd_disconnected)
+    ErrorHintKind.APP_START_PACKAGE_NOT_FOUND -> stringResource(R.string.diag_hint_app_start_package_not_found)
+    ErrorHintKind.APP_START_ACTIVITY_FAILED -> stringResource(R.string.diag_hint_app_start_activity_failed)
     ErrorHintKind.WHITE_SPLASH_TIMEOUT -> stringResource(R.string.diag_hint_white_splash)
     ErrorHintKind.LOW_STAMINA -> stringResource(R.string.diag_hint_low_stamina)
     ErrorHintKind.ACCESSIBILITY_PINCH -> stringResource(R.string.diag_hint_a11y_pinch)

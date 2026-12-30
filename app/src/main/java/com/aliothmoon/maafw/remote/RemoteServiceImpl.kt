@@ -844,6 +844,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             l4PrevDisplayGeneration = l4Telemetry.prevDisplayGeneration.takeIf { l4Telemetry.triggerCount > 0L && it > 0L },
             l4NewDisplayGeneration = l4Telemetry.newDisplayGeneration.takeIf { l4Telemetry.triggerCount > 0L && it > 0L },
             lastAppStartFirstFrameMs = DriverClass.getLastAppStartFirstFrameMs().takeIf { it >= 0L },
+            lastAppStartOutcome = DriverClass.getLastAppStartOutcome().takeIf { it.isNotBlank() },
         )
         return DisplayDiagnosticsBuilder.encodeToJson(snapshot)
     }

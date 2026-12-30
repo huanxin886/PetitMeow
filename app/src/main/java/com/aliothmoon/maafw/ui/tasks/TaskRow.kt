@@ -120,6 +120,7 @@ internal fun TaskRow(
     dragHandleModifier: Modifier = Modifier,
     groupMeta: TaskGroupMeta? = null,
     lastRunInfo: TaskLastRunInfo? = null,
+    serverMismatchWarning: String? = null,
     showDragHandle: Boolean = true,
     onInspectError: (() -> Unit)? = null,
 ) {
@@ -136,7 +137,7 @@ internal fun TaskRow(
     )
     val isFailed = lastRunInfo?.status == RunLogTaskStatus.Failed
     val hasMaturityBadge = task.maturity != TaskMaturity.STABLE
-    val showMetaRow = groupMeta != null || lastRunInfo != null || hasMaturityBadge
+    val showMetaRow = groupMeta != null || lastRunInfo != null || hasMaturityBadge || !serverMismatchWarning.isNullOrBlank()
 
     MaaCard(
         modifier = modifier
@@ -208,6 +209,14 @@ internal fun TaskRow(
                         }
                         if (hasMaturityBadge) {
                             TaskMaturityBadge(maturity = task.maturity)
+                        }
+                        serverMismatchWarning?.takeIf(String::isNotBlank)?.let { mismatchText ->
+                            TaskInlineBadge(
+                                label = mismatchText,
+                                contentColor = MaterialTheme.colorScheme.error,
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                showDot = true,
+                            )
                         }
                         lastRunInfo?.let { info ->
                             val (statusText, fg, bg) = taskStatusBadgeStyle(info.status)

@@ -261,6 +261,7 @@ object BackgroundDisplay {
         l4PrevDisplayGeneration: Long? = null,
         l4NewDisplayGeneration: Long? = null,
         lastAppStartFirstFrameMs: Long? = null,
+        lastAppStartOutcome: String? = null,
     ): DisplayDiagnosticsSnapshot = VirtualDisplayManager.buildDiagnosticsSnapshotForState(
         executionId = executionId,
         targetPackage = targetPackage,
@@ -286,6 +287,7 @@ object BackgroundDisplay {
         l4PrevDisplayGeneration = l4PrevDisplayGeneration,
         l4NewDisplayGeneration = l4NewDisplayGeneration,
         lastAppStartFirstFrameMs = lastAppStartFirstFrameMs,
+        lastAppStartOutcome = lastAppStartOutcome,
     )
 
     fun status(): VirtualDisplayStatus = when (activeBackend) {

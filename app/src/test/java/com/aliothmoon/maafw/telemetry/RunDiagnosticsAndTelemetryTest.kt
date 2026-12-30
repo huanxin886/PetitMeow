@@ -523,6 +523,10 @@ class RunDiagnosticsAndTelemetryTest {
         assertEquals(ErrorHintKind.CONFIG_VALIDATION_FAILED, RunDiagnosticsStore.classifyErrorHint("CONFIG_ACK_TIMEOUT", "config ack timed out"))
         assertEquals(ErrorHintKind.CONFIG_VALIDATION_FAILED, RunDiagnosticsStore.classifyErrorHint("CONFIG_ACK_HASH_MISMATCH", null))
         assertEquals(ErrorHintKind.CONFIG_VALIDATION_FAILED, RunDiagnosticsStore.classifyErrorHint("CONFIG_SEMANTIC_HASH_MISMATCH", null))
+        assertEquals(ErrorHintKind.APP_START_PACKAGE_NOT_FOUND, RunDiagnosticsStore.classifyErrorHint("APP_START_PACKAGE_NOT_FOUND", null))
+        assertEquals(ErrorHintKind.APP_START_PACKAGE_NOT_FOUND, RunDiagnosticsStore.classifyErrorHint(null, "launch_intent_not_found"))
+        assertEquals(ErrorHintKind.APP_START_ACTIVITY_FAILED, RunDiagnosticsStore.classifyErrorHint("APP_START_ACTIVITY_FAILED", "start_activity_returned_false"))
+        assertEquals(ErrorHintKind.APP_START_ACTIVITY_FAILED, RunDiagnosticsStore.classifyErrorHint("APP_START_PIN_FAILED", null))
     }
 
     @Test

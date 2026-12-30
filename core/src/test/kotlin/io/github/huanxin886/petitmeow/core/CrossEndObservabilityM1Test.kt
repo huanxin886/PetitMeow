@@ -138,6 +138,27 @@ class CrossEndObservabilityM1Test {
         assertNotNull(ObservabilityErrorCode.lookup(ObservabilityErrorCode.RESULT_MISSING))
         assertNotNull(ObservabilityErrorCode.lookup(ObservabilityErrorCode.STORAGE_DUAL_CORRUPTION))
         assertNotNull(ObservabilityErrorCode.lookup(ObservabilityErrorCode.STORAGE_IO_WRITE_FAILED))
+
+        // 应用拉起细分错误码须全部注册为 known，防止回落 obs_err_unknown
+        for (appStartCode in listOf(
+            ObservabilityErrorCode.APP_START_PACKAGE_NOT_FOUND,
+            ObservabilityErrorCode.APP_START_ACTIVITY_FAILED,
+            ObservabilityErrorCode.APP_START_PIN_FAILED,
+            ObservabilityErrorCode.APP_START_PROCESS_DEAD,
+        )) {
+            val desc = ObservabilityErrorCode.describe(appStartCode)
+            assertTrue("describe() must mark $appStartCode as known", desc.known)
+            assertEquals("app_start", desc.stage)
+            assertTrue("userHintKey blank for $appStartCode", desc.userHintKey.isNotBlank())
+        }
+        assertEquals(
+            "obs_err_app_start_package_not_found",
+            ObservabilityErrorCode.describe(ObservabilityErrorCode.APP_START_PACKAGE_NOT_FOUND).userHintKey,
+        )
+        assertEquals(
+            "obs_err_app_start_activity_failed",
+            ObservabilityErrorCode.describe(ObservabilityErrorCode.APP_START_ACTIVITY_FAILED).userHintKey,
+        )
     }
 
     @Test

@@ -1806,6 +1806,8 @@
     <string name="diag_error_hint_label">Suggested Fix</string>
     <string name="diag_hint_vd_drifted">The game window drifted back to the primary display (the virtual display and Shizuku/Root are still connected). On Android 15 or emulators such as MuMu, shell (uid=2000) often lacks trusted isolated virtual display permissions. Grant Root, switch to the Root backend, and enable Root Preserve-UID (uid=0) in Settings to pin the game inside an isolated virtual display; without Root, disable freeform/fullscreen takeover or use Foreground mode.</string>
     <string name="diag_hint_vd_disconnected">Virtual display disconnected or target app left the display. Check Shizuku/Root status, disable battery optimization, and retry.</string>
+    <string name="diag_hint_app_start_package_not_found">Target game package not found on this device. Please check your server/package settings.</string>
+    <string name="diag_hint_app_start_activity_failed">Failed to start the target game activity. Check server/package settings, whether the app is disabled or frozen, and virtual display launch permissions.</string>
     <string name="diag_hint_white_splash">Game splash screen or startup timed out. Increase launch timeout, check network/hotfix updates, or launch once manually.</string>
     <string name="diag_hint_low_stamina">Low character stamina detected. Restore stamina/food or enable the auto-eat assist option before retrying.</string>
     <string name="diag_hint_a11y_pinch">Accessibility mode has limited pinch/zoom gesture support on some ROMs. Switch to Shizuku/Root virtual display or adjust camera zoom manually.</string>
@@ -1821,6 +1823,10 @@
     <string name="notification_event_run_config_failed">Config or runtime verification failed</string>
     <string name="notification_event_run_config_failed_body">Run aborted automatically (error: %1$s). Check configuration or restart the run</string>
     <string name="diag_hint_unknown">Inspect the scrubbed logs below and the Masked Screenshots tab, or export an offline debug ZIP.</string>
+    <string name="tasks_start_app_server_mismatch_badge">Server differs from global</string>
+    <string name="tasks_start_app_server_mismatch_title">Launch server differs from global setting</string>
+    <string name="tasks_start_app_server_mismatch_desc">This task overrides the server to \"%1$s\", while the global server is \"%2$s\". Launch will fail if that client is not installed.</string>
+    <string name="tasks_start_app_server_mismatch_reset">Follow global</string>
     <string name="diag_copy_redacted">Copy Redacted Report</string>
     <string name="diag_copied_redacted">Redacted Report Copied</string>
     <string name="diag_section_recent_logs">Scrubbed Recent Logs</string>

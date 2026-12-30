@@ -545,6 +545,7 @@ object VirtualDisplayManager {
         l4PrevDisplayGeneration: Long? = null,
         l4NewDisplayGeneration: Long? = null,
         lastAppStartFirstFrameMs: Long? = null,
+        lastAppStartOutcome: String? = null,
     ): DisplayDiagnosticsSnapshot = buildDiagnosticsSnapshotForState(
         executionId = executionId,
         targetPackage = targetPackage,
@@ -570,6 +571,7 @@ object VirtualDisplayManager {
         l4PrevDisplayGeneration = l4PrevDisplayGeneration,
         l4NewDisplayGeneration = l4NewDisplayGeneration,
         lastAppStartFirstFrameMs = lastAppStartFirstFrameMs,
+        lastAppStartOutcome = lastAppStartOutcome,
     )
 
     internal fun buildDiagnosticsSnapshotForState(
@@ -597,6 +599,7 @@ object VirtualDisplayManager {
         l4PrevDisplayGeneration: Long? = null,
         l4NewDisplayGeneration: Long? = null,
         lastAppStartFirstFrameMs: Long? = null,
+        lastAppStartOutcome: String? = null,
     ): DisplayDiagnosticsSnapshot {
         val metrics = StaleFrameGuard.readNativeHealthMetrics()
         val rawVerdict = StaleFrameGuard.latestVerdict()
@@ -764,6 +767,8 @@ object VirtualDisplayManager {
             l4NewDisplayGeneration = l4NewDisplayGeneration,
             lastAppStartFirstFrameMs = lastAppStartFirstFrameMs
                 ?: DriverClass.getLastAppStartFirstFrameMs().takeIf { it >= 0L },
+            lastAppStartOutcome = lastAppStartOutcome?.trim()?.takeIf { it.isNotEmpty() }
+                ?: DriverClass.getLastAppStartOutcome().takeIf { it.isNotBlank() },
         )
     }
 

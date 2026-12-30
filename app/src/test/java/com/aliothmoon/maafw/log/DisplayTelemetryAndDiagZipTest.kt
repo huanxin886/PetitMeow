@@ -399,6 +399,7 @@ class DisplayTelemetryAndDiagZipTest {
             l4PrevDisplayGeneration = 3L,
             l4NewDisplayGeneration = 4L,
             lastAppStartFirstFrameMs = 420L,
+            lastAppStartOutcome = "package_not_found",
         )
 
         val encoded = DisplayDiagnosticsBuilder.encodeToJson(snapshot)
@@ -412,8 +413,9 @@ class DisplayTelemetryAndDiagZipTest {
         assertEquals(3L, json["l4PrevDisplayGeneration"]!!.jsonPrimitive.long)
         assertEquals(4L, json["l4NewDisplayGeneration"]!!.jsonPrimitive.long)
         assertEquals(420L, json["lastAppStartFirstFrameMs"]!!.jsonPrimitive.long)
+        assertEquals("package_not_found", json["lastAppStartOutcome"]!!.jsonPrimitive.content)
 
-        // 验证旧版 display.json（不含上述 8 个新增可选字段）可无损反序列化且保持 schemaVersion=1
+        // 验证旧版 display.json（不含上述新增可选字段）可无损反序列化且保持 schemaVersion=1
         val legacyJson = """
             {
               "schemaVersion": 1,
@@ -434,5 +436,6 @@ class DisplayTelemetryAndDiagZipTest {
         assertNull(decodedLegacy.l4PrevDisplayGeneration)
         assertNull(decodedLegacy.l4NewDisplayGeneration)
         assertNull(decodedLegacy.lastAppStartFirstFrameMs)
+        assertNull(decodedLegacy.lastAppStartOutcome)
     }
 }

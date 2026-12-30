@@ -440,12 +440,15 @@ object SharedTaskQueueExecutor {
                     activeTasker = step.activeTasker
                     when (step) {
                         is L4StepOutcome.NotTriggered -> {
+                            val (startFallbackCode, startExtraEvidence) =
+                                resolveStartAppFailureFallback(item, status, receipt, hooks)
                             finalSettled = coordinator.settleExecutedTask(
                                 task = currentSpec,
                                 frameworkStatus = status,
                                 receipt = receipt,
                                 currentDisplayGeneration = afterTaskGen,
-                                extraEvidence = lastL4Evidence,
+                                extraEvidence = lastL4Evidence + startExtraEvidence,
+                                fallbackErrorCode = startFallbackCode,
                             )
                             break
                         }
@@ -485,12 +488,15 @@ object SharedTaskQueueExecutor {
                     }
                 }
 
+                val (startFallbackCode, startExtraEvidence) =
+                    resolveStartAppFailureFallback(item, status, receipt, hooks)
                 finalSettled = coordinator.settleExecutedTask(
                     task = currentSpec,
                     frameworkStatus = status,
                     receipt = receipt,
                     currentDisplayGeneration = afterTaskGen,
-                    extraEvidence = lastL4Evidence,
+                    extraEvidence = lastL4Evidence + startExtraEvidence,
+                    fallbackErrorCode = startFallbackCode,
                 )
                 break
             }
@@ -601,6 +607,23 @@ object SharedTaskQueueExecutor {
 
     private fun isStartAppItem(item: SharedTaskQueueItem): Boolean =
         item.entry == START_APP_ENTRY || item.taskName == START_APP_ENTRY
+
+    private fun resolveStartAppFailureFallback(
+        item: SharedTaskQueueItem,
+        frameworkStatus: Int,
+        receipt: AgentTaskResultWire?,
+        hooks: SharedTaskQueueHooks,
+    ): Pair<String?, Map<String, String>> {
+        if (frameworkStatus == MaaStatus.SUCCEEDED || receipt != null || !isStartAppItem(item)) {
+            return null to emptyMap()
+        }
+        val outcome = runCatching {
+            hooks.captureRecoveryRuntimeSnapshot(item).diagnostics.lastAppStartOutcome.trim()
+        }.getOrDefault("")
+        val mapped = RunErrorCode.fromAppStartOutcome(outcome)
+        val extra = if (outcome.isNotEmpty()) mapOf("lastAppStartOutcome" to outcome) else emptyMap()
+        return mapped to extra
+    }
 
     internal fun isQueueItemReentrant(spec: DispatchTaskSpec): Boolean {
         val primary = spec.taskName.trim()

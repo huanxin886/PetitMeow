@@ -159,30 +159,65 @@ public final class DriverClass {
         targetPackage = target;
         lastAppStartFirstFrameMs = -1L;
         if (displayId == PrimaryDisplayManager.DISPLAY_ID) {
-            boolean ok = ActivityUtils.startAppOnPrimaryDisplay(
+            ActivityUtils.AppStartResult primaryResult = ActivityUtils.startAppOnPrimaryDisplayDetailed(
                     launchSpec,
                     forceStop,
                     BackgroundDisplay.INSTANCE.displayId()
             );
-            lastAppStartOutcome = ok ? "primary_ok" : "primary_failed";
-            return ok;
+            if (primaryResult == ActivityUtils.AppStartResult.STARTED) {
+                lastAppStartOutcome = "primary_ok";
+                return true;
+            }
+            if (primaryResult == ActivityUtils.AppStartResult.PACKAGE_NOT_FOUND) {
+                lastAppStartOutcome = "package_not_found";
+                DisplayInputDiagRing.recordFrameGuardEvent(
+                        TAG,
+                        "app_start_failed",
+                        displayId,
+                        "PACKAGE_NOT_FOUND",
+                        "APP_START_PACKAGE_NOT_FOUND",
+                        null,
+                        "failed",
+                        DisplayInputDiagRing.NO_FRAME_ID,
+                        DisplayInputDiagRing.NO_METRIC,
+                        DisplayInputDiagRing.NO_METRIC,
+                        "launch_intent_not_found"
+                );
+            } else {
+                lastAppStartOutcome = "primary_failed";
+                DisplayInputDiagRing.recordFrameGuardEvent(
+                        TAG,
+                        "app_start_failed",
+                        displayId,
+                        "START_FAILED",
+                        "APP_START_ACTIVITY_FAILED",
+                        null,
+                        "failed",
+                        DisplayInputDiagRing.NO_FRAME_ID,
+                        DisplayInputDiagRing.NO_METRIC,
+                        DisplayInputDiagRing.NO_METRIC,
+                        "start_activity_returned_false"
+                );
+            }
+            return false;
         }
         StaleFrameGuard.INSTANCE.markAppLaunchStarted();
-        boolean started = ActivityUtils.startApp(launchSpec, displayId, forceStop, true);
-        if (!started) {
-            lastAppStartOutcome = "start_activity_failed";
+        ActivityUtils.AppStartResult startResult = ActivityUtils.startAppDetailed(launchSpec, displayId, forceStop, true);
+        if (startResult != ActivityUtils.AppStartResult.STARTED) {
+            boolean packageNotFound = startResult == ActivityUtils.AppStartResult.PACKAGE_NOT_FOUND;
+            lastAppStartOutcome = packageNotFound ? "package_not_found" : "start_activity_failed";
             DisplayInputDiagRing.recordFrameGuardEvent(
                     TAG,
                     "app_start_failed",
                     displayId,
-                    "START_FAILED",
-                    "APP_START_ACTIVITY_FAILED",
+                    packageNotFound ? "PACKAGE_NOT_FOUND" : "START_FAILED",
+                    packageNotFound ? "APP_START_PACKAGE_NOT_FOUND" : "APP_START_ACTIVITY_FAILED",
                     null,
                     "failed",
                     DisplayInputDiagRing.NO_FRAME_ID,
                     DisplayInputDiagRing.NO_METRIC,
                     DisplayInputDiagRing.NO_METRIC,
-                    "start_activity_returned_false"
+                    packageNotFound ? "launch_intent_not_found" : "start_activity_returned_false"
             );
             return false;
         }

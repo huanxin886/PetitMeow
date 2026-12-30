@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.config.StartAppServerMismatch
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
 import com.aliothmoon.maafw.domain.ResolvedRunConfiguration
@@ -304,12 +305,14 @@ internal fun TaskList(
     modifier: Modifier = Modifier,
     groupLookup: Map<String, TaskGroupMeta> = emptyMap(),
     taskStatusLookup: Map<String, TaskLastRunInfo> = emptyMap(),
+    serverMismatchByInstanceId: Map<String, StartAppServerMismatch> = emptyMap(),
     onInspectTaskError: ((String) -> Unit)? = null,
     experimentalTasksEnabled: Boolean = false,
     acknowledgedExperimentalTasks: Set<String> = emptySet(),
     onAcknowledgeExperimentalTask: (String) -> Unit = {},
 ) {
     val copySuffix = stringResource(R.string.tasks_copy_suffix)
+    val serverMismatchBadge = stringResource(R.string.tasks_start_app_server_mismatch_badge)
     var renamingTask by remember { mutableStateOf<ResolvedConfiguredTask?>(null) }
     var maturityFilter by rememberSaveable(active.id) { mutableStateOf(TaskMaturityFilter.ALL) }
     var pendingExperimentalTask by remember { mutableStateOf<ResolvedConfiguredTask?>(null) }
@@ -413,6 +416,11 @@ internal fun TaskList(
                             showDragHandle = !isFiltering,
                             groupMeta = groupLookup[task.taskName],
                             lastRunInfo = lastRun,
+                            serverMismatchWarning = if (serverMismatchByInstanceId.containsKey(instanceId)) {
+                                serverMismatchBadge
+                            } else {
+                                null
+                            },
                             onInspectError = if (lastRun?.status == RunLogTaskStatus.Failed && onInspectTaskError != null) {
                                 { onInspectTaskError(task.taskName) }
                             } else {

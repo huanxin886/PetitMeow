@@ -1784,6 +1784,8 @@
     <string name="diag_error_hint_label">排查建議</string>
     <string name="diag_hint_vd_drifted">游戲視窗已漂移回主屏（背景虛擬屏與 Shizuku/Root 并未斷聯）。常見于 Android 15 或 MuMu 等模擬器下 Shell(uid=2000) 缺少獨立受信任虛擬屏權限。建議授予 Root 權限，在設定中切換「Root 后端」并開啟「Root 保權(uid=0)」從源頭固定到獨立虛擬屏；若無 Root，請關閉自由視窗/應用自動全屏接管或改用前台模式。</string>
     <string name="diag_hint_vd_disconnected">背景虛擬屏已斷線或目标應用離開虛擬屏。請檢查 Shizuku/Root 連線、關閉系統省電殺背景限制后重試。</string>
+    <string name="diag_hint_app_start_package_not_found">未在本機找到目標遊戲包名，請檢查伺服器/包名設定</string>
+    <string name="diag_hint_app_start_activity_failed">拉起目標遊戲用戶端失敗，請檢查伺服器/包名設定、應用是否被凍結或停用，以及虛擬屏背景啟動權限。</string>
     <string name="diag_hint_white_splash">游戲啟動白屏或加載逾時。可嘗試提高啟動逾時時間、確認網路與熱更新完成，或在實機先手動進服一次。</string>
     <string name="diag_hint_low_stamina">偵測到角色體力不足。請先補充食物/體力，或開啟自動吃食輔助任務后再繼續。</string>
     <string name="diag_hint_a11y_pinch">無障礙前台模式對雙指縮放/視角手勢兼容性受系統限制。建議切換至 Shizuku 或 Root 虛擬屏，或手動調整相機縮放。</string>
@@ -1799,6 +1801,10 @@
     <string name="notification_event_run_config_failed">配置或執行環境校驗失敗</string>
     <string name="notification_event_run_config_failed_body">任務已自動中止（錯誤碼：%1$s），請核對配置或重新啟動任務後重試</string>
     <string name="diag_hint_unknown">請結合下方脫敏日誌與「脫敏截圖」頁签定位異常節點，必要時一鍵匯出離线除錯 ZIP。</string>
+    <string name="tasks_start_app_server_mismatch_badge">區服與全域不一致</string>
+    <string name="tasks_start_app_server_mismatch_title">啟動區服與全域設定不一致</string>
+    <string name="tasks_start_app_server_mismatch_desc">目前任務已單獨設為「%1$s」，而全域伺服器為「%2$s」。若本機未安裝對應客戶端將導致啟動失敗。</string>
+    <string name="tasks_start_app_server_mismatch_reset">跟隨全域</string>
     <string name="diag_copy_redacted">複製脫敏報告</string>
     <string name="diag_copied_redacted">已複製脫敏報告</string>
     <string name="diag_section_recent_logs">脫敏運行日誌</string>
