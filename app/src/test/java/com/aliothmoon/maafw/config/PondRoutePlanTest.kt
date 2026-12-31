@@ -273,11 +273,10 @@ class PondRoutePlanTest {
         assertEquals("true", visitOn.getValue("auto_accept_visit").jsonPrimitive.content)
         assertEquals("Alice；Bob", visitOn.getValue("visit_whitelist").jsonPrimitive.content)
 
-        for (taskName in listOf("PetitSixPondFishing", "PetitSixPondCalibrate")) {
-            val defTask = checkNotNull(definition.task(taskName))
-            assertTrue("Expected $taskName to require world ready", PetitTaskDependencyRegistry.resolve(taskName).requiresWorldReady)
-            assertEquals(TaskMaturity.EXPERIMENTAL, defTask.maturity)
-        }
+        val defSixTask = checkNotNull(definition.task("PetitSixPondFishing"))
+        assertTrue("Expected PetitSixPondFishing to require world ready", PetitTaskDependencyRegistry.resolve("PetitSixPondFishing").requiresWorldReady)
+        assertEquals(TaskMaturity.EXPERIMENTAL, defSixTask.maturity)
+        assertEquals(null, definition.task("PetitSixPondCalibrate"))
 
         val sixTask = ConfiguredTask(
             taskName = "PetitSixPondFishing",
@@ -295,22 +294,10 @@ class PondRoutePlanTest {
             .pipelineOverrides.single().getValue("PetitSixPondFishing").jsonObject
             .getValue("custom_action_param").jsonObject
         assertEquals("v040_adaptive", sixParam.getValue("cast_strategy").jsonPrimitive.content)
+        assertEquals("true", sixParam.getValue("six_pond_turbo_v4").jsonPrimitive.content)
         assertEquals("true", sixParam.getValue("route_only").jsonPrimitive.content)
         assertEquals("24", sixParam.getValue("max_catches").jsonPrimitive.content)
         assertEquals("3", sixParam.getValue("laps").jsonPrimitive.content)
         assertEquals("gold_priority", sixParam.getValue("target_quality").jsonPrimitive.content)
-
-        val calTask = ConfiguredTask(
-            taskName = "PetitSixPondCalibrate",
-            enabled = true,
-            optionValues = mapOf("SixPondCal_Mode" to OptionValue.SingleCase("pool2")),
-            instanceId = "six-cal-1",
-        )
-        val calRes = plan(RunConfiguration(RunConfigurationId("six-cal"), "SixCal", listOf(calTask)), hd = true)
-        assertTrue("SixPondCalibrate plan should succeed: $calRes", calRes is RunPlanResult.Success)
-        val calParam = (calRes as RunPlanResult.Success).plan.tasks.single()
-            .pipelineOverrides.single().getValue("PetitSixPondCalibrate").jsonObject
-            .getValue("custom_action_param").jsonObject
-        assertEquals("pool2", calParam.getValue("calibration").jsonPrimitive.content)
     }
 }

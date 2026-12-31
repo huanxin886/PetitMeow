@@ -270,15 +270,15 @@
   "SixPond_TurboCastV4": {
     "$kind": "switch",
     "label": "启用六池 4.0 特调极速抛竿",
-    "description": "开启后使用专为双排六池优化的 4.0 特调抛竿策略（自动替代下方抛竿策略选项）：包含抛竿前微转面向、右侧池防屏缘顶边预偏镜、高频低延迟瞄准与裁剪检鱼，不影响其他任何钓鱼任务。",
+    "description": "默认开启：使用专为双排六池优化的 4.0 免校准特调抛竿与并发换位策略（自动替代下方抛竿策略选项），包含抛竿前微转面向、右侧池防屏缘顶边预偏镜、高频低延迟瞄准与裁剪检鱼，不影响其他任何钓鱼任务。",
     "node": "PetitSixPondFishing",
     "param": "six_pond_turbo_v4",
-    "default_case": "off",
+    "default_case": "on",
     "values": [false, true],
     "names": ["off", "on"],
     "labels": [
-      "关闭（默认，沿用下方抛竿策略）",
-      "开启（推荐，替代原策略启用六池 4.0 极速特调）"
+      "关闭（沿用下方抛竿策略）",
+      "开启（默认，启用六池 4.0 极速特调）"
     ]
   },
   "SixPond_CastStrategy": {
@@ -295,7 +295,7 @@
       },
       {
         "name": "predictive_flick",
-        "label": "分池预判快瞄（需先完成六池校准）"
+        "label": "分池预判快瞄（在线自适应）"
       },
       {
         "name": "center_recheck",
@@ -389,60 +389,8 @@
   "SixPond_Debug": {
     "$kind": "switch",
     "label": "六池详细调试日志",
-    "description": "输出每站视觉几何、转向角与分池标定诊断信息，仅排障时开启；默认关闭。",
+    "description": "输出每站视觉几何、转向角与水岸定位诊断信息，仅排障时开启；默认关闭。",
     "node": "PetitSixPondFishing",
-    "param": "six_debug",
-    "default_case": "off",
-    "values": [false, true],
-    "names": ["off", "on"],
-    "labels": [
-      "关闭（默认）",
-      "开启（诊断排障）"
-    ]
-  },
-  "SixPondCal_Mode": {
-    "$kind": "select",
-    "label": "六池校准模式",
-    "description": "选择双排六池的标定范围：一键三池从 a1 起步自动完成转向与 1、2、3 号池校准；其余项为原地校准当前可见池或转向。",
-    "node": "PetitSixPondCalibrate",
-    "param": "calibration",
-    "default_case": "auto_all",
-    "cases": [
-      {
-        "name": "auto_all",
-        "label": "一键三池（从 a1 起步，推荐）"
-      },
-      {
-        "name": "both",
-        "label": "原地转向 + 当前可见池"
-      },
-      {
-        "name": "camera",
-        "label": "仅原地校准转向"
-      },
-      {
-        "name": "aim",
-        "label": "仅原地校准当前可见池"
-      },
-      {
-        "name": "pool1",
-        "label": "仅 1 号池（a2 / b2 站位）"
-      },
-      {
-        "name": "pool2",
-        "label": "仅 2 号池（a1 / b1 右侧）"
-      },
-      {
-        "name": "pool3",
-        "label": "仅 3 号池（a1 / b1 左侧）"
-      }
-    ]
-  },
-  "SixPondCal_Debug": {
-    "$kind": "switch",
-    "label": "六池校准调试日志",
-    "description": "在校准过程中输出单次试抛观测、最小二乘拟合与残差诊断；默认关闭。",
-    "node": "PetitSixPondCalibrate",
     "param": "six_debug",
     "default_case": "off",
     "values": [false, true],

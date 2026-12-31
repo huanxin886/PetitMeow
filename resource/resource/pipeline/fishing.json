@@ -202,7 +202,7 @@
       "auto_eat": true,
       "auto_refill_food_bag": false,
       "travel_food": true,
-      "six_pond_turbo_v4": false,
+      "six_pond_turbo_v4": true,
       "cast_strategy": "v040_adaptive",
       "target_quality": "all",
       "fast_aim": true,
@@ -221,16 +221,5 @@
       "six_debug": false
     },
     "timeout": 14400000
-  },
-  "PetitSixPondCalibrate": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "PetitSixPondCalibrate",
-    "custom_action_param": {
-      "calibration": "auto_all",
-      "use_onnx": true,
-      "six_debug": false
-    },
-    "timeout": 300000
   }
 }

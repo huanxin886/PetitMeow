@@ -242,12 +242,6 @@ DEFINE_ACTION(act_six_pond_fishing, "PetitSixPondFishing", true, {
                  petit::format_six_pond_fishing_summary_cn(r));
     return r.ok && !ctx.should_stop();
 })
-DEFINE_ACTION(act_six_pond_calibrate, "PetitSixPondCalibrate", true, {
-    const auto r = petit::run_six_pond_calibrate(ctx, petit::SixPondCalibrateConfig::from_json(p));
-    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"),
-                 petit::format_six_pond_calibrate_summary_cn(r));
-    return r.ok && !ctx.should_stop();
-})
 DEFINE_ACTION(act_bazaar_bridge_fishing, "PetitBazaarBridgeFishing", true, {
     const auto r = petit::run_bazaar_bridge_fishing(ctx, petit::PatrolFishingConfig::from_json(p, 140.0));
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_patrol_summary_cn("街市绕桥钓鱼", r));
@@ -535,7 +529,6 @@ const ActionReg kActions[] = {
     {"PetitRiverFishing", act_river_fishing},
     {"PetitInlandLakeFishing", act_pond_fishing},
     {"PetitSixPondFishing", act_six_pond_fishing},
-    {"PetitSixPondCalibrate", act_six_pond_calibrate},
     {"PetitBazaarBridgeFishing", act_bazaar_bridge_fishing},
     {"PetitCoastalPickup", act_coastal_pickup},
     {"PetitExplorationAssist", act_exploration_assist},

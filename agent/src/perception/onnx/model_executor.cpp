@@ -356,8 +356,7 @@ std::vector<ModelId> ModelRegistry::required_models_for_action(std::string_view 
         return {ModelId::FishDet, ModelId::ReticleCls};
     }
     if (action_name == "PetitInlandLakeFishing" ||
-        action_name == "PetitSixPondFishing" ||
-        action_name == "PetitSixPondCalibrate") {
+        action_name == "PetitSixPondFishing") {
         return {ModelId::InlandSeg, ModelId::FishDet, ModelId::ReticleCls};
     }
     if (action_name == "PetitRiverFishing" || action_name == "PetitBazaarBridgeFishing") {

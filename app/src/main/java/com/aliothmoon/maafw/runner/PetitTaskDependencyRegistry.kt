@@ -43,7 +43,6 @@ object PetitTaskDependencyRegistry {
         "PetitInlandLakeFishing",
         "PetitBazaarBridgeFishing",
         "PetitSixPondFishing",
-        "PetitSixPondCalibrate",
         "PetitCoastalPickup",
         "PetitExplorationAssist",
         // 注：PetitAutoCooking 在灶台烹饪界面直接启动（无主世界 HUD），不列入主世界强依赖，

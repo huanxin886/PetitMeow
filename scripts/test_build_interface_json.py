@@ -44,7 +44,6 @@ EXPECTED_EXPERIMENTAL = EXPECTED_EXT_DAILY_TASKS | {
     "PetitPlanetBlueprintBuild",
     "PetitInspectUI",
     "PetitSixPondFishing",
-    "PetitSixPondCalibrate",
 }
 EXPECTED_NEW = {
     "PetitInlandLakeFishing",
@@ -74,7 +73,6 @@ EXPECTED_ADDED_TASKS = {
     "PetitRhythmChallenge",
     "PetitAutoFlowerPicking",
     "PetitSixPondFishing",
-    "PetitSixPondCalibrate",
 } | EXPECTED_EXT_DAILY_TASKS
 EXPECTED_LABEL_CHANGES = {
     "PetitPlanetBlueprintBuild": ("星球蓝图自动建设（实验性）", "星球蓝图自动建设"),
@@ -115,7 +113,6 @@ EXPECTED_GROUP_TASKS: dict[str, list[str]] = {
         "PetitInlandLakeFishing",
         "PetitBazaarBridgeFishing",
         "PetitSixPondFishing",
-        "PetitSixPondCalibrate",
     ],
     "gathering": [
         "PetitCoastalPickup",
@@ -368,8 +365,6 @@ EXPECTED_ADDED_OPTIONS = {
     "SixPond_UseKnockAudio",
     "SixPond_UseOnnx",
     "SixPond_Debug",
-    "SixPondCal_Mode",
-    "SixPondCal_Debug",
     "AutoReel_UseKnockAudio",
     "Explore_AutoReelUseKnockAudio",
     "ShopBuy_AutoNavigate",
@@ -464,7 +459,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(welcome[0], self.baseline["welcome"][0])
         self.assertEqual(welcome[2], self.baseline["welcome"][2])
         self.assertTrue(welcome[1].startswith("## 独立开源与隐私声明\n"))
-        self.assertIn("52 项任务", welcome[1])
+        self.assertIn("51 项任务", welcome[1])
         self.assertNotIn("37 项任务", welcome[1])
         self.assertIn("基于电脑版 MaaPetit", welcome[1])
         self.assertIn("Aliothmoon", welcome[1])
@@ -494,7 +489,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 52, "groups": 8, "presets": 8, "options": 378})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 51, "groups": 8, "presets": 8, "options": 376})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -530,7 +525,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
 
     def test_top_level_description_whitelisted_update(self) -> None:
         new_desc = self.disk_data["description"]
-        self.assertIn("共 52 项任务", new_desc)
+        self.assertIn("共 51 项任务", new_desc)
         self.assertIn("8 类分组", new_desc)
         self.assertNotIn("共 32 项任务", new_desc)
         self.assertNotIn("共 42 项任务", new_desc)
@@ -542,7 +537,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 378)
+        self.assertEqual(len(disk_opts), 376)
 
         # 赶海三模式 + 兼容白线条件显隐契约：默认 hybrid_pd_map，纯 P/PD 隐藏混合路线与贝壳拾取过滤，FilterMode 含 none
         cp_nav = disk_opts["CoastalPickup_NavMode"]
@@ -933,7 +928,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_by_name = {t["name"]: t for t in base_tasks}
         new_tasks = self.disk_data["task"]
         self.assertEqual(len(base_tasks), 37)
-        self.assertEqual(len(new_tasks), 52)
+        self.assertEqual(len(new_tasks), 51)
         self.assertEqual(set(base_by_name.keys()) - {t["name"] for t in new_tasks}, EXPECTED_REMOVED_TASKS)
         self.assertEqual({t["name"] for t in new_tasks} - set(base_by_name.keys()), EXPECTED_ADDED_TASKS)
 
@@ -972,7 +967,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     reverted["label"] = old_lbl
                 self.assertEqual(reverted, base_t, f"未迁移基线任务 {name} 发生意外漂移")
 
-        self.assertEqual(maturity_counts, {"stable": 27, "new": 14, "experimental": 11})
+        self.assertEqual(maturity_counts, {"stable": 27, "new": 14, "experimental": 10})
 
         # 校验 PetitFixedFishing / PetitAutoReel 文案统一为「黄钩咬钩图标」，且 PetitAutoReel 其余字段与基线一致
         tasks_by_name = {t["name"]: t for t in new_tasks}
@@ -1053,12 +1048,6 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "SixPond_UseOnnx",
                     "SixPond_Debug",
                 ],
-            ),
-            "PetitSixPondCalibrate": (
-                "periodic",
-                "experimental",
-                "双排六池一键校准",
-                ["SixPondCal_Mode", "SixPondCal_Debug"],
             ),
         }
         for tname, (grp, mat, expected_label, opts) in expected_added_contracts.items():

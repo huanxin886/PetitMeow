@@ -314,7 +314,7 @@ class AppRelaunchRecoveryGuard(
          * 允许在真实故障后执行 L4 受控重入的幂等任务白名单（逐项核对自 `config/interface_src/tasks/` 任务定义）：
          * - 纳入：启动进服、防卡死复位、各类钓鱼/巡海、砍树、采花、赶海/拾取/捕虫/钳子/探索/演奏/对话/寻路、
          *   纯领奖/图鉴同步/浏览打卡/反叛石/露卡树/友邻聊天等幂等循环；
-         * - 严格排除（fail-closed 未收录）：停服（PetitStopApp）、界面快照（PetitInspectUI）、六塘标定（PetitSixPondCalibrate）、
+         * - 严格排除（fail-closed 未收录）：停服（PetitStopApp）、界面快照（PetitInspectUI）、
          *   烹饪/制作/商店采购/格连出售/体力补给（PetitAutoCooking / PetitAssistCrafting / PetitShopBulkBuy /
          *   PetitGlenSellDailyFish / PetitGlenSell / PetitStaminaResupply）、蓝图建造（PetitPlanetBlueprintBuild）、
          *   消耗性道具/赠礼/限购/委托/行情出售（PetitExtStarAnchor / PetitExtYunguoCommission / PetitExtCropMarket /
