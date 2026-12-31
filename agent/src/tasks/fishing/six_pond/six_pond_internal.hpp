@@ -1,11 +1,10 @@
 #pragma once
 
-#include <array>
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "petit/coastal_ai.hpp"
 #include "petit/pond.hpp"
@@ -27,19 +26,19 @@ SixPondAiModels resolve_ai_models(TaskContext& ctx, bool use_onnx);
 // 内部共享：按帧率与可中断计时安全休眠；命中 ctx.should_stop() 或截止时间立即返回 false。
 bool sleep_checked(TaskContext& ctx, double seconds, double deadline_s = 1e18);
 
-// 内部共享：单次抓帧并校验非空与 16:9 比例；out_raw_frame 可选接收原始分辨率帧（供 HUD/OCR/ONNX 复用）。
+// 内部共享：单次抓帧并校验非空与 16:9 比例；raw 供 HUD/OCR/ONNX 复用，norm_720 统一至 1280x720。
 struct CapturedSixFrame {
     bool ok = false;
     bool stopped = false;
     bool aspect_invalid = false;
     Image raw;      // 原始分辨率 BGR24
-    Image norm_720; // 1280x720 归一化视图（raw 已是 1280x720 时同尺寸拷贝/复用）
+    Image norm_720; // 1280x720 归一化视图
     std::string error;
 };
 
 CapturedSixFrame capture_six_frame(TaskContext& ctx, bool require_aspect_16_9 = true);
 
-// 内部共享：未检测到手持鱼竿时自动展开工具栏切竿并按上限复核重试（供钓鱼开局与校准共用）。
+// 内部共享：未检测到手持鱼竿时自动展开工具栏切竿并按上限复核重试。
 bool ensure_six_pond_rod_equipped(TaskContext& ctx,
                                   std::string_view context_label,
                                   double deadline_s = 1e18,
@@ -55,22 +54,18 @@ void save_masked_debug_bmp(TaskContext& ctx,
 // 内部共享：安全检查两帧是否存在明显像素变化（用于双帧新鲜度判定，防同帧缓存重读）。
 bool frames_visually_distinct(const ImageView& a, const ImageView& b) noexcept;
 
-// 内部共享：到岸快照缓存（对齐上游 Landing）。
+// 内部共享：到岸快照缓存（纯水体拓扑与航向，零白线角点依赖）。
 struct LandingSnapshot {
     int leg = 0;
     double timestamp_s = 0.0;
     Image frame_720;
     Image water_mask_small;
+    Image white_line_mask;
     double yaw_deg = 0.0;
-    std::optional<PavementCorner> corner;
     int mark_720 = 0;
-
-    bool usable(int current_leg, double now_s, const SixPondStation& station, bool stopped) const noexcept;
 };
 
-// 内部共享：纯移动端触控巡回执行器（零键盘依赖，严禁向 Display #0 发触控）。
-// 由 SixPondFishing 和 SixPondCalibrate 共同复用，保证压顶视角、水平转镜、到岸验证、
-// 侧移纠偏与 a1->a2 跨站移动共享同一套经过验证的移动端触控原语。
+// 内部共享：免校准纯移动端触控巡回执行器（零键盘依赖，严禁向 Display #0 发触控，零磁盘标定读写）。
 class SixPondNavigator {
 public:
     SixPondNavigator(TaskContext& ctx,
@@ -82,13 +77,9 @@ public:
                      double deadline_s = 1e18);
 
     double ppd() const noexcept { return ppd_; }
-    void set_ppd(double ppd, bool calibrated = false) noexcept;
-    std::optional<double> calibrated_ppd() const noexcept { return calibrated_ppd_; }
-    // 当未加载离线校准档且在线转向累计 >=4 次有效采样时返回中位数 ppd（单次消费供自动落盘）。
-    std::optional<double> take_converged_online_ppd();
-
-    void apply_device_profile(const SixPondDeviceProfile& profile);
-    std::pair<double, double> device_scales_for_pool(int pool_number) const noexcept;
+    bool ppd_converged() const noexcept { return ppd_samples_ >= 1; }
+    // 仅供单测注入或会话内内存更新 ppd（永不写盘）。
+    void set_ppd(double ppd, bool mark_converged = false) noexcept;
 
     // 压至顶部全俯视角（复用本仓 PitchController::for_task，零键盘依赖）。
     bool pitch_to_top_down(bool initial = false);
@@ -97,52 +88,55 @@ public:
     bool burst_yaw(double dx_720, bool resume_move = false);
 
     // 闭环转镜指定角度（deg > 0 为顺时针右转；deg = 0 为回正到最近 90° 网格轴）。
-    // 使用正交网格角 + 极坐标互相关在线估计灵敏度，响应 ctx.should_stop() 立即松指中止。
+    // 使用水岸掩膜法向 + 自归一化极坐标互相关在线收敛内存态 ppd，响应 ctx.should_stop() 立即松指中止。
     Result<Image> turn_degrees(double deg, bool resume_move = false);
 
-    // 连续捕获并读取当前正交网格角（最多 9 次尝试）。
+    // 连续捕获并读取当前全天候零色值航向（最多 6 次尝试）。
     struct YawReadResult {
         bool ok = false;
         bool stopped = false;
         Image raw;
         Image norm_720;
+        Image water_small;
+        Image white_line_mask;
+        DirectedWaterHeading heading{};
         double yaw_deg = 0.0;
         std::string error;
     };
     YawReadResult read_heading();
 
-    // 使用当前 inland_seg_v7（或回退纯 CV）分割水面，返回 320x180 水域掩膜与像素数。
+    // 直接调用 segment_inland_water_scene 分割水面（同帧保留 white_line_mask + soil_mask），
+    // 并旁路 filter_decorative_tiled_water_mask，彻底杜绝雪地反光水面被瓷砖色值过滤器误挖成 wpx=0。
     detail::PondSceneSegment segment_water(const ImageView& frame_raw) const;
 
-    // 验证给定帧是否已稳定对准 station（优先白线角点 + 岸边 Canny 边缘，次选水面掩膜覆盖率）。
+    // 全天候零固定色值航向读取：优先 inland_seg_v7 water_mask + white_line_mask，缺失时回退自适应分位数灰度梯度。
+    DirectedWaterHeading estimate_directed_heading(const ImageView& raw_frame,
+                                                   const ImageView& norm_720,
+                                                   detail::PondSceneSegment* io_scene = nullptr) const;
+    std::optional<double> estimate_heading(const ImageView& raw_frame,
+                                           const ImageView& norm_720,
+                                           Image* out_water_small = nullptr) const;
+
+    // 纯水体掩膜拓扑与正交航向核验当前是否已稳定对准 station（全天气/昼夜/雪地/全皮肤一致）。
     bool verify_station(const SixPondStation& station,
                         int current_leg,
                         const ImageView& raw_frame,
                         const ImageView& norm_720,
                         LandingSnapshot* out_landing = nullptr,
                         bool log_wait = false,
-                        std::optional<double> precomputed_yaw = std::nullopt);
+                        std::optional<double> precomputed_yaw = std::nullopt,
+                        bool allow_station_relaxed = false,
+                        const ImageView& precomputed_water_small = {},
+                        const ImageView& precomputed_white_line = {});
 
-    // 双池站位横向偏移估计与纯触控微调（替代上游 A/D 键短按，改为 VirtualJoystick::step_move 侧移）。
-    std::optional<int> estimate_recovery_offset(const SixPondStation& station,
-                                                const ImageView& raw_frame,
-                                                const ImageView& norm_720,
-                                                bool trusted_leg,
-                                                std::optional<double> precomputed_yaw = std::nullopt) const;
-    bool realign_double_station(const SixPondStation& station,
-                                int current_leg,
-                                const ImageView& raw_frame,
-                                const ImageView& norm_720,
-                                bool trusted_leg,
-                                LandingSnapshot* out_landing = nullptr);
-
-    // 站稳确认：turn(0) + 多帧核验 + 失败松杆重定位恢复。
+    // 站稳确认：按需 turn(0) + 双帧核验。
     Result<LandingSnapshot> stand_at_station(const SixPondStation& station,
                                              int current_leg,
                                              bool trusted_leg);
 
-    // 移动端推杆持续前进与疾跑维护（完全取代 PC W + Shift 持续按键）。
-    bool keep_moving_forward(const ImageView* frame_for_sprint = nullptr);
+    // 移动端推杆持续前进与疾跑维护（支持横向水沿伺服微偏角 stick_angle_rad，默认 -pi/2 正前）。
+    bool keep_moving_forward(const ImageView* frame_for_sprint = nullptr,
+                             double stick_angle_rad = -1.5707963267948966);
     void stop_moving(TouchReleaseReason reason = TouchReleaseReason::NormalHold) noexcept;
 
     enum class TransitHookOutcome {
@@ -151,7 +145,6 @@ public:
         AbortLeg,
     };
 
-    // 执行单段右转 90° 并前进至 dest 站，直到连续 2 帧确认到岸（支持途中纠偏与回调挂钩如长边提前进食）。
     using TransitHookFn = std::function<TransitHookOutcome(const ImageView& raw_frame,
                                                            const ImageView& norm_720,
                                                            double elapsed_s,
@@ -166,6 +159,7 @@ public:
         double elapsed_s = 0.0;
         int yaw_trims = 0;
         int bad_yaw_recoveries = 0;
+        int fast_unsticks = 0;
         LandingSnapshot landing{};
         std::string error;
     };
@@ -175,28 +169,38 @@ public:
                                       const TransitHookFn& transit_hook = {},
                                       double pre_turn_deg = 90.0,
                                       double open_loop_pre_yaw_deg = 0.0,
-                                      bool turbo_moving_turn = false);
+                                      bool turbo_moving_turn = false,
+                                      bool outward_turn_bias = false);
 
-    // 在单站原地确认双帧稳定空闲 HUD（用于校准起步和换位后验收）。
-    Result<int> confirm_current_station_index(const std::vector<int>& candidate_indices);
+    // 免校准「台上看水即起」：从六池台面任意可见水位置自动回正俯视与水岸法向，锁定双池(0)/单池(1)起点并就位。
+    struct InitialWaterAcquireResult {
+        bool ok = false;
+        bool stopped = false;
+        int station_index = 0;
+        LandingSnapshot landing{};
+        std::string error;
+    };
+    InitialWaterAcquireResult acquire_initial_station_from_water();
 
-    // 失位后沿道路前进到墙角（用于 SixPondRecovery::walk_to_corner）。
+    // 雪地/全天候零白线依赖极速水岸复位（目标耗时 <= 2.0s）。
     struct WalkCornerResult {
         bool found = false;
         bool stopped = false;
-        int advance_step = 0; // 0 = 当前站，1 = 下一站
+        int advance_step = 0; // 0 = 当前站，1 = 下一站，2/3 = 跨站重锁同拓扑站
         Image raw_frame;
         Image norm_720;
         LandingSnapshot landing{};
     };
-    WalkCornerResult walk_to_corner_for_recovery(const SixPondStation& cur_station,
-                                                 const SixPondStation& next_station,
-                                                 int current_leg);
+    WalkCornerResult fast_reacquire_station_on_snow(const SixPondStation& cur_station,
+                                                    const SixPondStation& next_station,
+                                                    int current_leg);
 
     bool six_debug() const noexcept { return six_debug_; }
     void log_debug(std::string_view msg) const;
 
 private:
+    void record_online_ppd_sample(double measured_ppd) noexcept;
+
     TaskContext& ctx_;
     VirtualJoystick& stick_;
     SixPondAiModels ai_;
@@ -205,12 +209,11 @@ private:
     bool six_debug_ = false;
     double deadline_s_ = 1e18;
 
+    // 纯会话内存态在线 ppd（冷启动 ppd_samples_ = 0，彻底消灭历史脏盘污染）。
     double ppd_ = kDefaultMobilePpd;
-    std::optional<double> calibrated_ppd_;
-    int scale_samples_ = 2;
+    int ppd_samples_ = 0;
     std::vector<double> online_ppd_samples_;
-    bool online_ppd_persisted_ = false;
-    std::array<std::pair<double, double>, 3> device_scales_{{{1.0, 1.0}, {1.0, 1.0}, {1.0, 1.0}}};
+    bool top_down_pitched_ = false;
 };
 
 } // namespace petit::six_pond::internal

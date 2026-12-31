@@ -3,8 +3,6 @@
 #include <array>
 #include <cstdint>
 #include <deque>
-#include <filesystem>
-#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -13,8 +11,8 @@
 #include <vector>
 
 #include "petit/cast_strategy.hpp"
+#include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
-#include "petit/resource_resolver.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/types.hpp"
 
@@ -23,7 +21,7 @@ namespace petit {
 namespace six_pond {
 
 // ============================================================================
-// 1. 静态站点路由与核心常量（严格对齐上游 #1608 双排六池布局）
+// 1. 静态站点路由与核心常量（双排六池顺时针拓扑）
 // ============================================================================
 
 inline constexpr int kRefWidth = 1280;
@@ -38,13 +36,6 @@ inline constexpr double kEfficiencyPeriodS = 1800.0;
 inline constexpr double kDefaultMobilePpd = 1.0 / 0.215;
 inline constexpr double kMinValidPpd = 1.5;
 inline constexpr double kMaxValidPpd = 60.0;
-inline constexpr double kMinValidScale = 0.30;
-inline constexpr double kMaxValidScale = 3.00;
-inline constexpr int kCalibrationCheckPx = 18;
-inline constexpr int kCalibrationSoftCheckPx = 21;
-inline constexpr int kCalibrationMaxProbes = 16;
-inline constexpr int kCalibrationMaxStepDx = 1700;
-inline constexpr int kCalibrationMaxStepDy = 1800;
 
 struct SixPondStation {
     std::string_view name;
@@ -98,50 +89,32 @@ inline int pool_number_from_pond(std::string_view pond_id) noexcept {
 }
 
 // ============================================================================
-// 2. 校准模式、配置结构与 JSON 解析
+// 2. 配置结构与 JSON 解析（免校准开箱即用，默认启用六池 4.0 特调极速路径）
 // ============================================================================
 
-enum class SixPondCalibrateMode {
-    AutoAll, // 一键三池：a1 出发，转向 -> 3 号池 -> 2 号池 -> 自动右转走到 a2 校准 1 号池
-    Both,    // 原地转向 + 当前钓位可见池
-    Camera,  // 仅原地转向
-    Aim,     // 仅原地抛竿（当前钓位可见池）
-    Pool1,   // 仅 1 号池（a2 / b2）
-    Pool2,   // 仅 2 号池（a1 / b1 右侧）
-    Pool3,   // 仅 3 号池（a1 / b1 左侧）
-};
-
-const char* calibrate_mode_to_string(SixPondCalibrateMode mode) noexcept;
-std::optional<SixPondCalibrateMode> parse_calibrate_mode(std::string_view raw) noexcept;
-
-// 计算给定校准模式与起始站位下允许校准的池号列表；若站位与模式冲突返回空并写入错误原因。
-std::vector<int> usable_calibration_pools(SixPondCalibrateMode mode,
-                                          const SixPondStation& station,
-                                          std::string* err_out = nullptr);
-
 struct SixPondFishingConfig {
-    int laps = 0;                          // [0, 9999]，0 = 持续巡回（route_only=true 时强制 1 圈）
-    int max_catches = 0;                   // [0, 500]，0 = 不限
-    bool custom_stop = false;              // 兼容本仓通用停止策略字段
-    int custom_target_catches = 0;         // [0, 500]
+    int laps = 0;                             // [0, 9999]，0 = 持续巡回（route_only=true 时强制 1 圈，除非显式传入 laps>0）
+    int max_catches = 0;                      // [0, 500]，0 = 不限
+    bool custom_stop = false;                 // 兼容本仓通用停止策略字段
+    int custom_target_catches = 0;            // [0, 500]
     double custom_max_duration_minutes = 0.0; // [0, 1440]
-    bool route_only = false;               // 仅测试顺时针寻路 1 圈（不抛竿、不进食）
-    bool auto_eat = true;                  // 自动补食
-    bool auto_refill_food_bag = false;     // 空槽自动打开背包进入便携餐食包补食
-    bool travel_food = true;               // 换边长跨途中提前检查低体力并安全补食
-    bool six_pond_turbo_v4 = false;        // 六池专属 4.0 特调极速抛竿开关（开启后替代原 cast_strategy，零影响其他任务）
-    CastStrategy cast_strategy = CastStrategy::V040Adaptive; // 移动端默认复用 v040_adaptive，兼容上游策略名
+    bool route_only = false;                  // 仅测试顺时针寻路（不抛竿、不进食）
+    bool auto_eat = true;                     // 自动补食
+    bool auto_refill_food_bag = false;        // 空槽自动打开背包进入便携餐食包补食
+    bool travel_food = true;                  // 换边长跨途中提前检查低体力并安全补食
+    bool six_pond_turbo_v4 = true;            // 六池专属 4.0 特调极速抛竿开关（默认开启，零影响其他任务）
+    CastStrategy cast_strategy = CastStrategy::V040Adaptive;
     std::string raw_cast_strategy = "v040_adaptive";
-    std::string target_quality = "all";    // "all" | "gold_priority" | "gold_only"
-    bool fast_aim = true;                  // 允许相邻静止帧水域复用与快速双帧确认
-    bool fast_bite = true;                 // 浮漂局部优先咬钩检测
+    std::string target_quality = "all";       // "all" | "gold_priority" | "gold_only"
+    bool fast_aim = true;                     // 允许相邻静止帧水域复用与快速双帧确认
+    bool fast_bite = true;                    // 浮漂局部优先咬钩检测
     bool use_onnx = true;
     bool use_knock_audio = true;
     bool gentle_redline = true;
     bool ocr_catch_name = true;
-    bool enable_sprint = true;             // 移动触控自动维持奔跑（contact=2 / 无障碍降级）
-    double bite_timeout_s = 20.0;          // [8.0, 40.0]
-    double reel_timeout_s = 60.0;          // [15.0, 120.0]
+    bool enable_sprint = true;                // 移动触控自动维持奔跑
+    double bite_timeout_s = 20.0;             // [8.0, 40.0]
+    double reel_timeout_s = 60.0;             // [15.0, 120.0]
     bool auto_claim_footprints = false;
     FootprintsScheduleConfig footprints_schedule{};
     RadiantScreenshotConfig radiant_screenshot{};
@@ -157,122 +130,8 @@ struct SixPondFishingConfig {
     static SixPondFishingConfig from_json(std::string_view json_text);
 };
 
-struct SixPondCalibrateConfig {
-    SixPondCalibrateMode mode = SixPondCalibrateMode::AutoAll;
-    bool six_debug = false;
-    bool use_onnx = true;
-    std::string error;
-
-    static SixPondCalibrateConfig from_json(std::string_view json_text);
-};
-
 // ============================================================================
-// 3. 标定种子模型（flick_v16_pool{1,2,3}_1280x720.json）与安全持久化
-// ============================================================================
-
-struct SixPondFlickAxis {
-    double weight = 0.0;
-    double weight_sq = 0.0;
-    double az = 0.0;
-    double azz = 0.0;
-    double b = 0.0;
-    double bz = 0.0;
-    double residual_scale = 0.0;
-    int accepted_casts = 0;
-    double x_second = 0.0;
-
-    // 校验数值合法性与联合半正定约束（对齐上游 Axis.decode）。
-    [[nodiscard]] bool validate(bool vertical) const noexcept;
-    [[nodiscard]] double effective_samples() const noexcept;
-    [[nodiscard]] double coupling() const noexcept;
-    // 返回 {predicted_px_per_unit, uncertainty}；gain = 1 / predicted_px_per_unit。
-    [[nodiscard]] std::pair<double, double> predict(double z) const noexcept;
-    [[nodiscard]] double gain(double z) const noexcept;
-    // 按设备倍率 scale 联立缩放响应与视角二阶矩（保持有效样本数与 X-Y 耦合不变量）。
-    [[nodiscard]] SixPondFlickAxis scaled_by(double scale) const noexcept;
-};
-
-struct SixPondFlickSeed {
-    int version = 5;
-    std::string observer = "fish_relative_v1";
-    std::string model = "response_affine_xy_v1";
-    std::string mode = "pond";
-    int content_width = kRefWidth;
-    int content_height = kRefHeight;
-    SixPondFlickAxis x{};
-    SixPondFlickAxis y{};
-
-    [[nodiscard]] bool validate() const noexcept;
-    [[nodiscard]] SixPondFlickSeed scaled_by(double scale_x, double scale_y) const noexcept;
-    [[nodiscard]] static Result<SixPondFlickSeed> from_json(std::string_view json_text);
-};
-
-inline double plan_z(double start_y, double aim_y, double frame_h = static_cast<double>(kRefHeight)) noexcept {
-    if (!(frame_h > 0.0) || !std::isfinite(start_y) || !std::isfinite(aim_y)) {
-        return 0.0;
-    }
-    const double y_norm = std::clamp((start_y + aim_y) / (2.0 * frame_h), 0.0, 1.0);
-    return 0.5 - y_norm;
-}
-
-struct SixPondPoolScale {
-    double x = 1.0;
-    double y = 1.0;
-    std::string id; // 12 位小写 hex token
-
-    [[nodiscard]] bool valid() const noexcept;
-    bool operator==(const SixPondPoolScale&) const = default;
-};
-
-struct SixPondDeviceProfile {
-    int version = 2;
-    int width = kRefWidth;
-    int height = kRefHeight;
-    std::optional<double> ppd;
-    std::optional<SixPondPoolScale> legacy;
-    std::map<int, SixPondPoolScale> pools; // key ∈ {1, 2, 3}
-
-    [[nodiscard]] bool valid_for(int expected_w, int expected_h) const noexcept;
-    [[nodiscard]] std::pair<double, double> scales_for_pool(int pool_number) const noexcept;
-    [[nodiscard]] std::optional<SixPondPoolScale> entry_for_pool(int pool_number) const;
-    [[nodiscard]] std::string to_json() const;
-    [[nodiscard]] static Result<SixPondDeviceProfile> from_json(std::string_view json_text,
-                                                                int expected_w,
-                                                                int expected_h);
-};
-
-// 严格路径安全校验：阻止路径穿越（.. / 盘符跳转 / 空字符）与任意层级符号链接逃逸。
-[[nodiscard]] bool is_safe_profile_write_path(const std::filesystem::path& allowed_root,
-                                              const std::filesystem::path& candidate_path,
-                                              std::string* reason_out = nullptr);
-
-// 标定资产与设备剖面读写管理器：通过 ResourceResolver 支持 overrides 覆盖，写盘执行路径安全检验 + 原子替换 + 回读复核。
-class SixPondCalibrationStore {
-public:
-    SixPondCalibrationStore() = default;
-    explicit SixPondCalibrationStore(const ResourceResolver* resolver,
-                                     std::filesystem::path writable_root_override = {});
-
-    static std::string seed_relative_path(int pool_number);
-    static std::string profile_filename(int width, int height);
-
-    // 经 ResourceResolver 解析并加载 1/2/3 号池内置标定表（支持 overrides/data/six_pond/... 覆盖）。
-    [[nodiscard]] Result<SixPondFlickSeed> load_seed(int pool_number) const;
-
-    // 返回设备剖面持久化目标路径（校验通过才返回非空路径）。
-    [[nodiscard]] std::optional<std::filesystem::path> resolve_profile_path(
-        int width, int height, std::string* err_out = nullptr) const;
-
-    [[nodiscard]] std::optional<SixPondDeviceProfile> load_profile(int width, int height) const;
-    [[nodiscard]] Result<bool> save_profile(const SixPondDeviceProfile& profile) const;
-
-private:
-    const ResourceResolver* resolver_ = nullptr;
-    std::filesystem::path writable_root_;
-};
-
-// ============================================================================
-// 4. 双排六池视觉与几何算子（纯 C++20 零 OpenCV 依赖）
+// 3. 全天候零固定色值视觉与几何算子（纯 C++20 零 OpenCV 依赖）
 // ============================================================================
 
 struct WaterFractions {
@@ -280,59 +139,100 @@ struct WaterFractions {
     double right = 0.0;
 };
 
-struct PavementCorner {
-    int x = 0;      // 1280x720 坐标
-    int y = 0;      // 1280x720 坐标
-    double yaw = 0.0; // 度
+enum class HeadingSource : std::uint8_t {
+    None = 0,
+    WaterMask = 1,
+    WhiteLine = 2,
+    AdaptiveLumaGradient = 3,
+};
+
+// 360° 有向水岸法向 + 正交岸线细偏航（零硬编码色值，全天气/全时段通用）。
+struct DirectedWaterHeading {
+    // 正交细偏航 (-45°, +45°]：正值表示需顺时针右转回正（与旧 yaw 符号约定完全一致）。
+    std::optional<double> fine_yaw_deg;
+    // 360° 有向水体主方向 (-180°, +180°]：0°=正前方，+90°=正右侧，-90°=正左侧，±180°=身后。
+    std::optional<double> water_normal_deg;
+    double water_coverage = 0.0; // 水域占全图有效区比例 [0, 1]
+    double confidence = 0.0;     // 航向峰值集中度 [0, 1]
+    HeadingSource source = HeadingSource::None;
+};
+
+// 当前活动池水体在 1280x720 下的稳健包围盒（2%-98% 分位）与水体质心，
+// 用于池内归一化坐标 (u, v) SkipZone 与朝真实水心微转（零写死屏幕像素框）。
+struct SixPondPoolBox {
+    bool valid = false;
+    double x0 = 0.0;
+    double y0 = 0.0;
+    double x1 = 0.0;
+    double y1 = 0.0;
+    double cx = 0.0;
+    double cy = 0.0;
+
+    [[nodiscard]] std::pair<double, double> to_uv(double x_720, double y_720) const noexcept {
+        if (!valid) {
+            return {std::clamp(x_720 / static_cast<double>(kRefWidth), 0.0, 1.0),
+                    std::clamp(y_720 / static_cast<double>(kRefHeight), 0.0, 1.0)};
+        }
+        const double w = std::max(40.0, x1 - x0);
+        const double h = std::max(40.0, y1 - y0);
+        return {std::clamp((x_720 - x0) / w, 0.0, 1.0), std::clamp((y_720 - y0) / h, 0.0, 1.0)};
+    }
+};
+
+// 320x180 水体掩膜欧氏近似距离场（EDT/SDF，单帧 CPU <0.4ms，取代 720p 像素边界硬编码）。
+struct SixPondWaterSdf {
+    static constexpr int kW = 320;
+    static constexpr int kH = 180;
+    // 水面内 > 0（到最近非水边界的 320x180 像素距离），非水或越界 = 0。
+    std::vector<float> dist_small;
+
+    [[nodiscard]] bool valid() const noexcept {
+        return dist_small.size() == static_cast<std::size_t>(kW * kH);
+    }
+
+    // 查询 1280x720 坐标 (x_720, y_720) 到最近池壁/隔堤/非水边界的距离（单位：720p 像素，水面外返回 0）。
+    [[nodiscard]] double dist_720(double x_720, double y_720) const noexcept;
+
+    // 检索双池正视状态下左右两大水域之间的干隔堤谷底横坐标 x_720（未找到清晰低谷返回 nullopt）。
+    [[nodiscard]] std::optional<double> find_double_divider_x_720() const noexcept;
+
+    // 测量巡航期左侧池岸边缘 x_720（y_720 ∈ [180, 320] 中位数，用于横向水沿连续比例伺服）。
+    [[nodiscard]] std::optional<double> measure_left_bank_edge_x_720() const noexcept;
+
+    // 提取指定池（pond_side ∈ {-1, 0, +1}）实时水体稳健包围盒与几何水心（720p 坐标）。
+    [[nodiscard]] SixPondPoolBox compute_pool_water_box_720(
+        int pond_side,
+        double yaw_bias_deg,
+        std::optional<double> divider_x_720 = std::nullopt) const noexcept;
+
+    // 依据实时水掩膜定位最近干燥撤竿目标点（优先朝角色脚下干步道，避开底部与右侧摇杆限幅）。
+    [[nodiscard]] std::optional<Point> find_nearest_dry_cancel_target_720(
+        Point origin_720,
+        Point feet_720,
+        int min_dry_margin_720 = 16) const noexcept;
 };
 
 struct PolarSignature {
-    static constexpr int kRings = 31;  // r = 160..460 step 10
+    static constexpr int kRings = 31; // r = 160..460 step 10
     static constexpr int kAngles = 360;
-    // 布局：[ring][angle][3]，按环零均值归一化并裁剪至 [-1.6, 1.6]，无效区为 0。
+    // 布局：[ring][angle][3]，按环自归一化 (v - mean) / max(std, 4.0) 裁剪至 [-2.2, 2.2]。
     std::vector<float> data;
     double norm = 0.0;
 
-    bool valid() const noexcept { return data.size() == static_cast<std::size_t>(kRings * kAngles * 3) && norm > 1e-6; }
+    bool valid() const noexcept {
+        return data.size() == static_cast<std::size_t>(kRings * kAngles * 3) && norm > 1e-6;
+    }
 };
 
 struct PolarShiftResult {
-    int delta_deg = 0;   // [-180, 179]
+    int delta_deg = 0; // [-180, 179]
     double quality = 0.0;
-};
-
-struct DividerDetectInfo {
-    std::vector<int> candidates;
-    std::map<int, double> bright_rows;
-    std::map<int, std::pair<double, double>> water_sides;
-    std::optional<int> selected;
-    std::string method;
-};
-
-struct SceneShiftInfo {
-    std::string method;
-    double score = 0.0;
-    double reverse_error = 0.0;
-};
-
-struct ProbeCommand {
-    int dx = 0;
-    int dy = 0;
-    double gx = 0.0;
-    double gy = 0.0;
-    double slope = 0.0;
-};
-
-struct ProbeMeasurement {
-    double rx = 1.0;
-    double ry = 1.0;
-    double error_px = 0.0;
 };
 
 // 画面 16:9 比例校验（允许 1px 舍入如 1366x768）。
 [[nodiscard]] bool is_supported_aspect(int width, int height) noexcept;
 
-// 将任意 16:9 画面统一归一至 1280x720（若已是 1280x720 则零缩放拷贝/直通）。
+// 将任意 16:9 画面统一归一至 1280x720（若已是 1280x720 则零缩放直通）。
 [[nodiscard]] Image normalize_frame_to_720(const ImageView& frame_bgr);
 
 // 池区直线俯视边界归属判断（严禁跨池分界或越过后岸）。
@@ -349,38 +249,45 @@ struct ProbeMeasurement {
                                                              const SixPondStation& station) noexcept;
 [[nodiscard]] bool is_valid_station_water(const SixPondStation& station, WaterFractions f) noexcept;
 
-// 瀑布水花地标（双池返回纵向水花 x ∈ [538, 661]；单池返回横向水花 y ∈ [425, 483]）。
-[[nodiscard]] std::optional<int> detect_waterfall_landmark(const ImageView& frame_bgr,
-                                                           const SixPondStation& station);
+// 实时计算 320x180 水域掩膜欧氏近似距离场（EDT/SDF）。
+[[nodiscard]] SixPondWaterSdf compute_water_sdf_small(const ImageView& water_mask) noexcept;
 
-// 白色直角路面角点检测（主侧与水平镜像左侧）。
-[[nodiscard]] std::optional<PavementCorner> detect_white_pavement_corner(const ImageView& frame_bgr);
-[[nodiscard]] std::optional<PavementCorner> detect_left_pavement_corner(const ImageView& frame_bgr);
-[[nodiscard]] bool is_corner_centered(const SixPondStation& station,
-                                      const std::optional<PavementCorner>& corner) noexcept;
+// 基于实时水掩膜拓扑构建防隔堤干岸撤竿掩膜（320x180）：桥接双池间窄干隔堤并屏蔽上半区狭缝，
+// 仅保留脚下与外侧宽阔安全干步道供 cancel_cast 一步直拉，杜绝跨隔堤落水空收竿（act_fish=1）。
+[[nodiscard]] Image build_six_pond_cancel_mask_small(const ImageView& water_mask_small,
+                                                     int pond_side,
+                                                     double yaw_bias_deg);
 
-// 独立双岸边 Canny 边缘支持校验（min(a, b) >= 0.80）。
-[[nodiscard]] bool check_bank_edges(const ImageView& frame_bgr,
-                                    const SixPondStation& station,
-                                    int mark_720);
+// 全天候零固定色值航向与有向水岸法向估计：
+// 优先级 1：inland_seg_v7 water_mask 边线；优先级 2：white_line_mask 边线；优先级 3：自适应分位数灰度梯度。
+[[nodiscard]] DirectedWaterHeading estimate_directed_water_heading(
+    const ImageView& water_mask,
+    const ImageView& white_line_mask = {},
+    const ImageView& fallback_bgr_720 = {});
 
-// 正交路面网格精密航向角估计（返回 (-45, 45] 度）。
-[[nodiscard]] std::optional<double> estimate_pair_grid_yaw(const ImageView& frame_bgr);
+// 便捷航向封装：返回 (-45°, +45°] 正交偏航角（底层完全由 estimate_directed_water_heading 驱动）。
+[[nodiscard]] std::optional<double> estimate_six_pond_yaw(const ImageView& frame_bgr,
+                                                          const ImageView& water_mask = {},
+                                                          const ImageView& white_line_mask = {});
 
-// 综合瀑布地标与白色路面角点互证岸位。
-[[nodiscard]] std::optional<int> detect_bank_pose(const SixPondStation& station,
-                                                  const ImageView& frame_bgr,
-                                                  std::optional<double> yaw_deg,
-                                                  std::optional<PavementCorner>* io_corner = nullptr);
+// 基于水体分割掩膜识别当前视野正前方的钓位拓扑类型（0 = 双池，1 = 单池，无有效池水返回 nullopt）。
+[[nodiscard]] std::optional<int> classify_visible_water_station(const ImageView& water_mask) noexcept;
 
-// 钓鱼/收线期池水有效校验（双池在单侧掩膜退化时需白线角点 + 岸边边缘双重互证）。
-[[nodiscard]] bool is_pond_water_ok(const ImageView& frame_bgr,
-                                    const SixPondStation& station,
+// 纯水体掩膜拓扑岸位判定（零像素色值读取，全天气/昼夜/雪地/全皮肤一致）：
+// 双池返回隔堤干谷 x_720 ∈ [516, 712]；单池返回下岸沿 y_720 ∈ [370, 485]。
+[[nodiscard]] std::optional<int> detect_water_topology_pose(const SixPondStation& station,
+                                                            const ImageView& water_mask,
+                                                            std::optional<double> yaw_deg,
+                                                            bool allow_station_relaxed = false) noexcept;
+
+// 纯水体与航向的池水有效性校验（零白线角点回退、零色值依赖）。
+[[nodiscard]] bool is_pond_water_ok(const SixPondStation& station,
                                     std::string_view pond_id,
                                     WaterFractions coverage,
-                                    bool reel = false);
+                                    std::optional<double> yaw_deg = std::nullopt,
+                                    bool reel = false) noexcept;
 
-// 极坐标透视采样与圆周互相关角度估计 + 周期解卷。
+// 自归一化极坐标透视采样与圆周互相关角度估计 + 周期解卷（对线性光照缩放严格不变）。
 [[nodiscard]] PolarSignature compute_polar_signature(const ImageView& frame_bgr);
 [[nodiscard]] PolarShiftResult estimate_polar_rotation_shift(const PolarSignature& prev,
                                                              const PolarSignature& now);
@@ -389,63 +296,20 @@ struct ProbeMeasurement {
                                        double measured_deg,
                                        double period_deg = 90.0) noexcept;
 
-// 校准期专用：双池分界瀑布定位、反光排斥、池区掩膜裁剪、目标点规划与场景位移互逆匹配。
-[[nodiscard]] std::vector<int> detect_divider_candidates(const ImageView& frame_bgr,
-                                                         std::map<int, double>* out_strength = nullptr);
-[[nodiscard]] std::optional<int> detect_divider_x(const ImageView& frame_bgr,
-                                                  const ImageView& water_mask = {},
-                                                  std::optional<int> previous = std::nullopt,
-                                                  DividerDetectInfo* out_info = nullptr);
-[[nodiscard]] Image build_pool_zone_mask(const ImageView& frame_bgr,
-                                         int pool_number,
-                                         const ImageView& water_mask = {},
-                                         std::optional<int> previous = std::nullopt,
-                                         DividerDetectInfo* out_info = nullptr);
-[[nodiscard]] std::optional<Point> choose_calibration_target(const ImageView& water_mask_720,
-                                                             Point reticle_720,
-                                                             int step,
-                                                             bool weak = false,
-                                                             int pool_number = 0);
-[[nodiscard]] std::optional<Point> choose_recovery_target(const ImageView& water_mask_720,
-                                                          bool is_double,
-                                                          const std::optional<BobberHit>& red_720,
-                                                          int attempt,
-                                                          int pool_number = 0);
-[[nodiscard]] std::optional<std::pair<double, double>> estimate_scene_shift(
-    const ImageView& before_bgr,
-    const ImageView& after_bgr,
-    Point before_reticle_720,
-    std::optional<Point> after_reticle_720 = std::nullopt,
-    SceneShiftInfo* out_info = nullptr);
-[[nodiscard]] std::optional<BobberHit> detect_partial_red_reticle(
-    const ImageView& frame_bgr,
-    double vertical_scale = 1.0,
-    const ReticleClassifierAI* reticle_ai = nullptr);
+// 无 HUD 右上区域零均值归一化互相关（ZNCC ∈ [-1, 1]），免疫暗夜低对比与雪花噪点。
+[[nodiscard]] double compute_roi_zncc(const ImageView& prev_720, const ImageView& cur_720) noexcept;
 
-// 校准拟合纯函数（对齐上游 response / measurement / robust_scale / exceeds_step_limit）。
-[[nodiscard]] bool exceeds_calibration_step_limit(int dx, int dy) noexcept;
-[[nodiscard]] ProbeCommand compute_probe_response(const SixPondFlickSeed& seed,
-                                                  Point reticle_720,
-                                                  Point target_720,
-                                                  double vertical_scale,
-                                                  std::pair<double, double> scales) noexcept;
-[[nodiscard]] std::optional<ProbeMeasurement> evaluate_probe_measurement(
-    Point before_reticle_720,
-    Point after_reticle_720,
-    Point target_720,
-    std::pair<double, double> scene_shift_xy,
-    const ProbeCommand& sent,
-    double vertical_scale) noexcept;
-[[nodiscard]] std::optional<double> robust_calibration_scale(const std::vector<double>& values,
-                                                             int minimum);
-[[nodiscard]] std::string format_calibration_failure_cn(int samples,
-                                                        const std::vector<double>& checks,
-                                                        int missing_bg,
-                                                        int rejected,
-                                                        int rebased);
+// 水域自适应分位数对比度拉伸（按水掩膜内 P5/P95 动态构建单调 LUT，零硬编码夕阳/夜晚色温阈值）；
+// 水体对比度正常时返回空 Image 避免多余复制。
+[[nodiscard]] Image normalize_six_pond_frame_adaptive(const ImageView& raw_frame,
+                                                      const ImageView& water_mask_small);
+
+// 零绝对色值的疾跑光环相对对比度判定（仅限六池内部使用，零跨任务影响）。
+[[nodiscard]] bool detect_six_pond_sprinting_relative(const ImageView& frame_bgr,
+                                                      const CoordMapper& mapper) noexcept;
 
 // ============================================================================
-// 5. 六池巡回状态机与半小时效率计量器（高内聚可单测）
+// 4. 六池巡回状态机与半小时效率计量器（高内聚可单测）
 // ============================================================================
 
 struct SixPondEfficiencySnapshot {
@@ -495,7 +359,7 @@ private:
     double recovery_total_s_ = 0.0;
 };
 
-// 巡回状态机：集中管理当前站点、圈数、每池(2条)/每侧(4条)上限与失位重试预算。
+// 巡回状态机：集中管理当前站点、圈数、每池/每侧上限与失位重试预算。
 class SixPondRouteStateMachine {
 public:
     explicit SixPondRouteStateMachine(int start_index = 0,
@@ -505,7 +369,6 @@ public:
 
     void reset(int start_index = 0) noexcept;
     void set_start_index(int start_index) noexcept;
-    // 调整每池/每侧钓获上限（默认保持 kMaxCatchesPerPond=2 / kMaxCatchesPerSide=4；六池 Turbo 可放宽以清光可见鱼）。
     void set_catch_caps(int per_pond, int per_side) noexcept;
     [[nodiscard]] int max_catches_per_pond() const noexcept { return max_catches_per_pond_; }
     [[nodiscard]] int max_catches_per_side() const noexcept { return max_catches_per_side_; }
@@ -519,19 +382,16 @@ public:
         return station_at(start_index_ + leg_ + 1);
     }
 
-    // 开始访问当前站的指定池：自动维护本侧（双池站 + 紧随单池站）与本池基准计数。
     void begin_visit(std::string_view pond_id, int current_total_catches);
     [[nodiscard]] std::optional<std::string_view> limit_reason(int current_total_catches,
                                                                int pending = 0) const noexcept;
     [[nodiscard]] int remaining_room(int current_total_catches,
                                      std::string_view query_pond = {}) const noexcept;
 
-    // 推进到下一站（返回推进后是否已达成圈数目标）。
     bool advance_leg() noexcept;
     [[nodiscard]] bool reached_lap_limit() const noexcept;
     [[nodiscard]] bool reached_catch_limit(int total_catches) const noexcept;
 
-    // 失位恢复计数：进度 (leg, total_catches) 有推进则归零；无进展递增并在超过上限时返回 false。
     [[nodiscard]] bool record_recovery_failure(int total_catches) noexcept;
     [[nodiscard]] int stalled_failures() const noexcept { return stalled_failures_; }
     [[nodiscard]] double recovery_backoff_s() const noexcept;
@@ -548,7 +408,6 @@ private:
     int max_catches_per_pond_ = kMaxCatchesPerPond;
     int max_catches_per_side_ = kMaxCatchesPerSide;
 
-    // 侧/池计数基线
     char side_char_ = '\0';
     int side_leg_anchor_ = -1;
     int side_start_catches_ = 0;
@@ -556,13 +415,12 @@ private:
     int visit_leg_ = -1;
     int visit_start_catches_ = 0;
 
-    // 失位恢复进度追踪
     std::pair<int, int> last_progress_{-1, -1};
     int stalled_failures_ = 0;
 };
 
 // ============================================================================
-// 6. 顶层任务结果与入口（PetitSixPondFishing / PetitSixPondCalibrate）
+// 5. 顶层任务结果与入口（PetitSixPondFishing）
 // ============================================================================
 
 struct SixPondFishingResult {
@@ -590,23 +448,9 @@ struct SixPondFishingResult {
     std::string summary;
 };
 
-struct SixPondCalibrateResult {
-    bool ok = false;
-    bool stopped_by_user = false;
-    bool camera_calibrated = false;
-    std::optional<double> calibrated_ppd;
-    std::map<int, SixPondPoolScale> calibrated_pools;
-    std::vector<int> failed_pools;
-    std::string saved_profile_path;
-    std::string error_code;
-    std::string message;
-};
-
 SixPondFishingResult run_six_pond_fishing(TaskContext& ctx, const SixPondFishingConfig& cfg);
-SixPondCalibrateResult run_six_pond_calibrate(TaskContext& ctx, const SixPondCalibrateConfig& cfg);
 
 std::string format_six_pond_fishing_summary_cn(const SixPondFishingResult& r);
-std::string format_six_pond_calibrate_summary_cn(const SixPondCalibrateResult& r);
 
 // UTC+8 每日 06:00 跨日键（用于巡回中检测每日刷新弹窗窗口）。
 [[nodiscard]] std::int64_t server_day_key_utc8_06(std::int64_t epoch_sec) noexcept;
@@ -614,14 +458,9 @@ std::string format_six_pond_calibrate_summary_cn(const SixPondCalibrateResult& r
 } // namespace six_pond
 
 // 向 petit 根命名空间导出顶层任务入口与配置，便于 maa_agent_actions.cpp 统一调用。
-using six_pond::SixPondCalibrateConfig;
-using six_pond::SixPondCalibrateMode;
-using six_pond::SixPondCalibrateResult;
 using six_pond::SixPondFishingConfig;
 using six_pond::SixPondFishingResult;
-using six_pond::format_six_pond_calibrate_summary_cn;
 using six_pond::format_six_pond_fishing_summary_cn;
-using six_pond::run_six_pond_calibrate;
 using six_pond::run_six_pond_fishing;
 
 } // namespace petit
