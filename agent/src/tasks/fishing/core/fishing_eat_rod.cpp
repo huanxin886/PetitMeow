@@ -1042,6 +1042,18 @@ std::optional<FishingStopReason> run_fixed_fallback_eat(TaskContext& ctx,
     if (consecutive_eat_failures >= cfg.max_eat_attempts) {
         return stop_with(detail::EatStopReason::MaxAttemptsReached, FishingStopReason::EatCircuitBroken);
     }
+    const services::AimStaminaAbortRecord aim_abort =
+        force ? services::last_aim_stamina_abort_record() : services::AimStaminaAbortRecord{};
+    if (force) {
+        services::clear_last_aim_stamina_abort_record();
+    }
+    const services::EatTriggerSource trigger_src =
+        aim_abort.valid() ? aim_abort.trigger
+                          : (force ? services::EatTriggerSource::ReelStamina : services::EatTriggerSource::None);
+    if (!services::is_authoritative_stamina_empty_trigger(trigger_src) &&
+        ctx.clock != nullptr && ctx.food->within_post_eat_grace(ctx.clock->now_s())) {
+        return std::nullopt;
+    }
     ctx.touch->release_all();
     if (!ref_frame.empty()) {
         (void)retract_if_line_still_active(ctx, ref_frame, 0.18);
@@ -1058,12 +1070,9 @@ std::optional<FishingStopReason> run_fixed_fallback_eat(TaskContext& ctx,
     ecfg.max_eat_attempts = cfg.max_eat_attempts;
     ecfg.defer_when_slot_hidden = false;
     ecfg.auto_refill_food_bag = cfg.auto_refill_food_bag;
+    services::ScopedEatTriggerSource trigger_scope(trigger_src);
     bool pre_blocked = false;
     AutoEatResult er = run_safe_eat_with_rod_retry(ctx, ecfg, effective_force, total_eat_attempts, pre_blocked);
-    if (!pre_blocked && er.outcome == EatOutcome::NotNeeded && !effective_force && !ctx.should_stop()) {
-        effective_force = true;
-        er = run_safe_eat_with_rod_retry(ctx, ecfg, /*force_attempt=*/true, total_eat_attempts, pre_blocked);
-    }
     if (pre_blocked) {
         ++consecutive_eat_failures;
         detail::emit_warn(ctx, "补食前主界面持续受阻，未能执行补食（失败 " +
@@ -1077,21 +1086,11 @@ std::optional<FishingStopReason> run_fixed_fallback_eat(TaskContext& ctx,
     switch (er.outcome) {
     case EatOutcome::AteRestored:
     case EatOutcome::OvereatDismissed:
+    case EatOutcome::NotNeeded:
+        // 稳态空闲帧返回 NotNeeded 表示无低体力/零值指示且快捷食物栏隐藏（体力充足），直接放行继续垂钓。
         consecutive_eat_failures = 0;
         eat_diag.reason = detail::EatStopReason::None;
         return std::nullopt;
-    case EatOutcome::NotNeeded: {
-        ++consecutive_eat_failures;
-        detail::emit_warn(ctx, "已检出体力不足但补食返回无需进食，拒绝静默放行（失败 " +
-                                   std::to_string(consecutive_eat_failures) + "/" +
-                                   std::to_string(cfg.max_eat_attempts) + "）");
-        const bool exhausted = consecutive_eat_failures >= cfg.max_eat_attempts;
-        if (effective_force || exhausted) {
-            return stop_with(detail::classify_eat_stop_reason(er, false, cfg.auto_eat, exhausted),
-                             FishingStopReason::EatCircuitBroken);
-        }
-        return std::nullopt;
-    }
     case EatOutcome::NoFoodConfigured:
         return stop_with(detail::classify_eat_stop_reason(er, false, cfg.auto_eat),
                          FishingStopReason::OutOfStaminaNoFood);

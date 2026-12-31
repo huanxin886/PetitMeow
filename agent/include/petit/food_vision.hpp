@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -236,6 +237,7 @@ public:
     static constexpr double kLowStaminaToastCcThreshold = 0.78;
     static constexpr double kFoodBagCcThreshold = 0.80;
     static constexpr double kFoodBagRemoveOrangeMinRatio = 0.25;
+    static constexpr double kDefaultPostEatGraceS = 3.0;
 
     FoodVision() = default;
 
@@ -295,6 +297,22 @@ public:
     const FoodBagBackoff& bag_backoff() const noexcept { return bag_backoff_; }
     void reset_bag_backoff() noexcept { bag_backoff_.reset(); }
 
+    // 跨调用记录最近一次补食成功时间戳，避免进食动画与低体力提示淡出窗口内被主循环二次误触发。
+    void record_eat_succeeded(double now_s) noexcept {
+        if (std::isfinite(now_s)) {
+            last_eat_succeeded_s_ = now_s;
+        }
+    }
+    [[nodiscard]] bool within_post_eat_grace(double now_s,
+                                             double grace_s = kDefaultPostEatGraceS) const noexcept {
+        if (!std::isfinite(now_s) || !std::isfinite(last_eat_succeeded_s_) || grace_s <= 0.0) {
+            return false;
+        }
+        const double elapsed = now_s - last_eat_succeeded_s_;
+        return elapsed >= 0.0 && elapsed < grace_s;
+    }
+    void reset_post_eat_grace() noexcept { last_eat_succeeded_s_ = -1e9; }
+
 private:
     static Image scaled_template(const Image& base_gray, double ui_scale);
 
@@ -313,6 +331,7 @@ private:
     double bag_remove_tpl_scale_ = 1.0;
     double portable_entry_tpl_scale_ = 1.0;
     FoodBagBackoff bag_backoff_{};
+    double last_eat_succeeded_s_ = -1e9;
 };
 
 } // namespace petit

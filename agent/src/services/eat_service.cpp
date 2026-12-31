@@ -287,7 +287,7 @@ void AutoEatService::configure(const AutoEatServiceConfig& config) noexcept {
 
 void AutoEatService::reset_session_state() noexcept {
     bag_backoff_.reset(); toast_latch_.reset(); last_diagnostics_ = {};
-    cooldown_until_s_ = -1e9; guard_until_s_ = -1e9;
+    cooldown_until_s_ = -1e9; last_eat_succeeded_s_ = -1e9; guard_until_s_ = -1e9;
     no_gain_streak_ = 0; total_eat_actions_ = 0; total_bag_misopens_ = 0; food_inspect_calls_ = 0;
 }
 
@@ -623,11 +623,19 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
     auto sleep_ok = [&](double dt) {
         return common::sleep_interruptible(&ctx.clock, dt, [&ctx]() { return ctx.should_stop(); });
     };
+    auto record_eat_succeeded_time = [&]() {
+        const double ok_t = ctx.clock.valid() ? std::max(now_s, ctx.clock.now_s()) : now_s;
+        if (std::isfinite(ok_t)) {
+            last_eat_succeeded_s_ = ok_t;
+        }
+    };
     auto restored_ok = [&]() {
+        record_eat_succeeded_time();
         (void)bag_backoff_.observe_recovery(true);
         return finalize(EatOutcome::AteRestored, ErrorCode::None, EatStopReason::None, "自动补食成功，体力已恢复", true, true);
     };
     auto overeat_ok = [&]() {
+        record_eat_succeeded_time();
         res.overeat_cancelled = true;
         return finalize(EatOutcome::OvereatDismissed, ErrorCode::None, EatStopReason::None,
                         "命中过饱确认弹窗，已取消并停止连按", true, true);
@@ -692,6 +700,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
     bool prev_unverified = false, any_progress = false, last_click_failed = false, had_confirmed_zero = false;
     bool saw_confirm_modal = false;
     bool slot_hidden_unresolved = false;
+    bool saw_visible_slot_before_click = false;
     PreEatLumaGrid last_pre_luma{};
 
     // 即将因达最大尝试次数触发 CircuitBroken 前的有界安全退回：
@@ -883,25 +892,44 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                                     "挥工具期间快捷食物槽短暂隐藏，暂缓本轮进食", false, attempt > 0);
                 }
                 if (!st.hunger_zero && !st.low_stamina_toast) {
-                    // 当前帧既无零值也无低体力提示且快捷食物栏不可见：仅当偏移零值探测真实定位到食槽时才放行，
-                    // 否则严禁绕过护栏盲点空处 eat_button 或误报 EatStopReason::Unconfirmed。
+                    // 当前帧既无零值也无低体力提示且快捷食物栏不可见：先探测是否存在右侧偏移红 0。
                     if (ctx.food != nullptr && !hooks_.inspect_food) {
                         shifted_hud = ctx.food->locate_shifted_hunger_zero(cur_fp->frame(), *ctx.mapper, /*pre_eat=*/true);
                     }
                     if (!shifted_hud.found) {
-                        if (res.attempts > 0 && any_progress) return restored_ok();
                         if (res.attempts > 0) {
+                            if (any_progress) return restored_ok();
+                            // 点过可见食槽后，复核帧回到亮屏空闲主 HUD 且红 0/低体力提示消失、食槽自动隐藏，
+                            // 按游戏机制即代表进食已生效且体力恢复（避免动态海水噪声漏判 hud_fb 导致误报 SlotHidden）。
+                            const bool recheck_dimmed =
+                                last_pre_luma.valid &&
+                                is_luma_grid_modal_dimmed(last_pre_luma, sample_luma_grid(cur_fp->frame()));
+                            const bool recheck_idle =
+                                !ctx.is_idle_hud || ctx.is_idle_hud(cur_fp->frame(), *ctx.mapper);
+                            if (saw_visible_slot_before_click && !recheck_dimmed && recheck_idle) {
+                                return restored_ok();
+                            }
                             safe_unwind_before_circuit_break();
                             if (ctx.should_stop()) return stopped(true);
+                            return finalize(
+                                EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
+                                "快捷食物栏不可见或按键坐标可能偏移（eat_pt=" + format_default_eat_pt() +
+                                    " 复核帧未检出快捷食物栏且无低体力/零值指示），已停止继续尝试，请检查快捷食物栏配置与坐标校准",
+                                true, true);
+                        }
+                        // 游戏机制：体力充足时快捷食物栏自动隐藏。仅当存在权威 OCR 低体力实锤却找不到食槽时才熔断，
+                        // 其余场景（如刚吃完饭食槽已自动隐藏、单帧视觉抖动等）零盲点直接判定体力充足。
+                        if (is_authoritative_stamina_empty_trigger(current_scoped_eat_trigger_source())) {
+                            return finalize(
+                                EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
+                                "快捷食物栏不可见或按键坐标可能偏移（eat_pt=" + format_default_eat_pt() +
+                                    " 未检出快捷食物栏且当前帧无低体力/零值指示），已停止盲点，请检查快捷食物栏配置与坐标校准",
+                                true, true);
                         }
                         return finalize(
-                            EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
-                            res.attempts == 0
-                                ? ("快捷食物栏不可见或按键坐标可能偏移（eat_pt=" + format_default_eat_pt() +
-                                   " 未检出快捷食物栏且当前帧无低体力/零值指示），已停止盲点，请检查快捷食物栏配置与坐标校准")
-                                : ("快捷食物栏不可见或按键坐标可能偏移（eat_pt=" + format_default_eat_pt() +
-                                   " 复核帧未检出快捷食物栏且无低体力/零值指示），已停止继续尝试，请检查快捷食物栏配置与坐标校准"),
-                            true, true);
+                            EatOutcome::NotNeeded, ErrorCode::None, EatStopReason::None,
+                            "快捷食物栏未显示且当前帧无低体力/零值指示，判定当前体力充足，无需补食",
+                            false, attempt > 0);
                     }
                     st.hunger_zero = true;
                     st.zero_score = shifted_hud.score;
@@ -1024,6 +1052,9 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
         const Point eat_pt = shifted_hud.found
                                  ? shifted_hud.derived_eat_point
                                  : ctx.mapper->bottom_anchored_point("eat_button");
+        if (slot_visible_now || shifted_hud.found) {
+            saw_visible_slot_before_click = true;
+        }
         ++res.attempts;
         bool click_ok = ctx.touch->click_short(eat_pt.x, eat_pt.y, kEatTapHoldMs);
         if (!click_ok) {

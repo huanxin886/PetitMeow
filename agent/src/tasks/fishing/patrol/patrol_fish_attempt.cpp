@@ -8,6 +8,7 @@
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/fishing_tuning_profile.hpp"
 #include "petit/route_metrics.hpp"
+#include "petit/services/eat_service.hpp"
 #include "petit/task_recovery.hpp"
 
 namespace petit::patrol_internal {
@@ -387,6 +388,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         }
 
         bool hit_stamina = ar.stamina_exhausted || cast_rejected_is_stamina;
+        const bool from_aim_stamina = hit_stamina;
         Image stamina_frame = ar.last_frame;
         if (!hit_stamina) {
             if (!ar.cast_released) {
@@ -473,6 +475,16 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         }
         auto retry_timing = RouteMetrics::measure_active(ctx, RoutePhase::Retry);
         (void)retract_if_line_still_active(ctx, stamina_frame.view(), 0.18);
+        const services::AimStaminaAbortRecord aim_abort =
+            from_aim_stamina ? services::last_aim_stamina_abort_record() : services::AimStaminaAbortRecord{};
+        if (from_aim_stamina) {
+            services::clear_last_aim_stamina_abort_record();
+        }
+        const services::EatTriggerSource trigger_src =
+            from_aim_stamina
+                ? (aim_abort.valid() ? aim_abort.trigger : services::EatTriggerSource::AimLowStaminaToast)
+                : services::EatTriggerSource::ReelStamina;
+        services::ScopedEatTriggerSource trigger_scope(trigger_src);
         AutoEatConfig ecfg{};
         ecfg.defer_when_slot_hidden = false;
         ecfg.poll_interval_s = 0.15;
@@ -481,7 +493,8 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         const AutoEatResult er = fishing_core::run_safe_eat_with_rod_retry(
             ctx, ecfg, /*force_attempt=*/true, res.eat_attempts, pre_blocked);
         const bool eat_ok = !pre_blocked && (er.outcome == EatOutcome::AteRestored ||
-                                             er.outcome == EatOutcome::OvereatDismissed);
+                                             er.outcome == EatOutcome::OvereatDismissed ||
+                                             er.outcome == EatOutcome::NotNeeded);
         if (!eat_ok) {
             retry_timing.finish(RouteResult::Failed);
             fishing_timing.finish(RouteResult::Failed);

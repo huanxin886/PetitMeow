@@ -17,6 +17,7 @@
 #include "petit/perception/onnx/model_registry.hpp"
 #include "petit/radiant_screenshot.hpp"
 #include "petit/route_metrics.hpp"
+#include "petit/services/eat_service.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/touch_guard.hpp"
 
@@ -435,6 +436,10 @@ bool ensure_patrol_stamina_ok(TaskContext& ctx,
                               bool auto_refill_food_bag) {
     if (out_ate != nullptr) *out_ate = false;
     if (!ctx.food) return true;
+    // 刚补食成功后的保护窗内跳过被动低体力探针，避免进食动画/提示淡出残帧引发二次误触发。
+    if (ctx.clock != nullptr && ctx.food->within_post_eat_grace(ctx.clock->now_s())) {
+        return true;
+    }
     const FoodStatus st = ctx.food->inspect(fv, *ctx.mapper);
     if (!st.hunger_zero && !st.low_stamina_toast) return true;
     if (!auto_eat) return false;
@@ -446,7 +451,10 @@ bool ensure_patrol_stamina_ok(TaskContext& ctx,
     }
     AutoEatConfig ecfg{};
     ecfg.defer_when_slot_hidden = false;
-    bool force_eat = st.low_stamina_toast && !st.hunger_zero;
+    const bool force_eat = st.low_stamina_toast && !st.hunger_zero;
+    const services::EatTriggerSource trigger_src =
+        st.hunger_zero ? services::EatTriggerSource::PostCatchZero : services::EatTriggerSource::None;
+    services::ScopedEatTriggerSource trigger_scope(trigger_src);
     bool pre_blocked = false;
     AutoEatResult er = run_safe_eat_guarded(ctx, ecfg, force_eat, 2.6, 0.12, &pre_blocked);
     eat_attempts += er.attempts;
@@ -470,13 +478,6 @@ bool ensure_patrol_stamina_ok(TaskContext& ctx,
             }
         }
     }
-    if (!pre_blocked && er.outcome == EatOutcome::NotNeeded && !force_eat && !ctx.should_stop()) {
-        // 已确认低体力但吐司在等待 HUD 期间淡出，补试一次强制进食防止静默跳过。
-        force_eat = true;
-        pre_blocked = false;
-        er = run_safe_eat_guarded(ctx, ecfg, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
-        eat_attempts += er.attempts;
-    }
     if (auto_refill_food_bag && !pre_blocked && er.outcome == EatOutcome::NoFoodConfigured && !ctx.should_stop() &&
         try_refill_portable_food_bag(ctx, &stick, 3)) {
         pre_blocked = false;
@@ -489,13 +490,12 @@ bool ensure_patrol_stamina_ok(TaskContext& ctx,
         detail::emit_warn(ctx, "检测到体力不足但补食前主界面持续受阻，拒绝静默放行");
         return false;
     }
-    const bool restored = (er.outcome == EatOutcome::AteRestored ||
-                           er.outcome == EatOutcome::OvereatDismissed);
-    if (!restored && er.outcome == EatOutcome::NotNeeded) {
-        detail::emit_warn(ctx, "检测到体力不足但补食返回无需进食，拒绝静默放行");
-    }
+    // 稳态空闲帧确认无需进食（无低体力/零值指示且快捷食物栏已自动隐藏）说明当前体力充足，直接放行继续巡海。
+    const bool ok_to_continue = (er.outcome == EatOutcome::AteRestored ||
+                                 er.outcome == EatOutcome::OvereatDismissed ||
+                                 er.outcome == EatOutcome::NotNeeded);
     if (out_ate != nullptr && er.outcome == EatOutcome::AteRestored) *out_ate = true;
-    return restored;
+    return ok_to_continue;
 }
 
 bool claim_footprints_after_catch(TaskContext& ctx,

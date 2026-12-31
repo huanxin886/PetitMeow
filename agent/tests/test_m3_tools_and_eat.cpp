@@ -1034,10 +1034,10 @@ void test_eat_dynamic_sea_ripple_no_false_restore_and_shifted_hud() {
     }
 }
 
-// 14. 快捷栏隐藏禁止盲点空处且准确归类 SlotHidden + 正常补食与真未恢复零回归。
+// 14. 快捷栏隐藏零盲点、体力充足返回 NotNeeded、OCR 实锤归类 SlotHidden、点击后隐藏识别恢复与零回归。
 void test_eat_slot_hidden_no_blind_click_and_normal_regression() {
-    // 14a. food_slot_visible=false 且无低体力/零值指示（defer_when_slot_hidden=false, force_attempt=true）：
-    //      发 0 次盲点，归类 EatStopReason::SlotHidden（绝非 Unconfirmed），提示包含 eat_pt 与校准引导。
+    // 14a-1. 权威 OCR 证实低体力（AimOcrNoStamina）但快捷食物栏不可见且当前帧无指示：
+    //        发 0 次盲点，归类 EatStopReason::SlotHidden（绝非 Unconfirmed），提示包含 eat_pt 与校准引导。
     {
         TestEnv env;
         const Image frame = make_bgr_frame(1280, 720, 90, 120, 110);
@@ -1058,6 +1058,7 @@ void test_eat_slot_hidden_no_blind_click_and_normal_regression() {
 
         FramePerception fp;
         fp.reset_for_frame(frame.view(), 801u);
+        ScopedEatTriggerSource ocr_scope(EatTriggerSource::AimOcrNoStamina);
         const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s, /*force_attempt=*/true);
         const Point ep = env.mapper.bottom_anchored_point("eat_button");
         const std::string ep_str = "(" + std::to_string(ep.x) + "," + std::to_string(ep.y) + ")";
@@ -1068,7 +1069,77 @@ void test_eat_slot_hidden_no_blind_click_and_normal_regression() {
                         res.attempts == 0 && env.backend.events.empty() &&
                         res.message.find(ep_str) != std::string::npos &&
                         res.message.find("快捷食物栏不可见") != std::string::npos,
-                    "hidden slot with no stamina indicator sends 0 blind clicks and returns SlotHidden with eat_pt");
+                    "authoritative OCR no-stamina with hidden slot sends 0 blind clicks and returns SlotHidden with eat_pt");
+    }
+
+    // 14a-2. 非权威强制补食（无 OCR 实锤）且快捷食物栏隐藏、当前帧无低体力/零值指示：
+    //        按游戏机制「体力充足时快捷食物栏自动隐藏」发 0 次盲点，直接返回 NotNeeded 不误停机。
+    {
+        TestEnv env;
+        const Image frame = make_bgr_frame(1280, 720, 90, 120, 110);
+        env.ctx.is_idle_hud = [](const ImageView&, const CoordMapper&) { return true; };
+        env.ctx.capture_frame = [&]() { return Result<Image>::success(frame.clone()); };
+
+        AutoEatServiceConfig cfg{};
+        cfg.defer_when_slot_hidden = false;
+        cfg.slot_reappear_timeout_s = 0.25;
+        AutoEatService eat(cfg);
+        eat.set_probe_hooks(FoodProbeHooks{
+            [](const ImageView&, const CoordMapper&) {
+                return FoodPerception{false, false, false, false, false, false, 0.0, 0.0};
+            },
+            {},
+            {},
+            [](const ImageView&, const ImageView&, const CoordMapper&) { return false; }});
+
+        FramePerception fp;
+        fp.reset_for_frame(frame.view(), 806u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s, /*force_attempt=*/true);
+        expect_true(res.outcome == EatOutcome::NotNeeded &&
+                        res.error_code == ErrorCode::None &&
+                        res.diagnostics.reason == EatStopReason::None &&
+                        res.attempts == 0 && env.backend.events.empty(),
+                    "non-authoritative force eat with hidden slot and no stamina indicator returns NotNeeded with 0 clicks");
+    }
+
+    // 14a-3. 点击前可见食槽，点击后因动态背景未触发像素差分但复核帧食槽已自动隐藏且无低体力指示：
+    //        按游戏机制判定进食已生效（AteRestored）并写入补食后冷却时间戳，绝不误报 SlotHidden。
+    {
+        TestEnv env;
+        FoodVision food;
+        env.ctx.food = &food;
+        const Image frame = make_bgr_frame(1280, 720, 90, 120, 110);
+        env.ctx.is_idle_hud = [](const ImageView&, const CoordMapper&) { return true; };
+        env.ctx.capture_frame = [&]() { return Result<Image>::success(frame.clone()); };
+
+        AutoEatServiceConfig cfg{};
+        cfg.defer_when_slot_hidden = false;
+        cfg.slot_reappear_timeout_s = 0.15;
+        cfg.settle_timeout_s = 0.30;
+        cfg.poll_interval_s = 0.15;
+        cfg.max_eat_attempts = 2;
+        AutoEatService eat(cfg);
+        eat.set_probe_hooks(FoodProbeHooks{
+            [&](const ImageView&, const CoordMapper&) {
+                const bool before_click = env.backend.count_kind("click_short") == 0;
+                return FoodPerception{before_click, false, before_click, before_click, before_click, false,
+                                      0.0, before_click ? 0.90 : 0.0};
+            },
+            {},
+            {},
+            [](const ImageView&, const ImageView&, const CoordMapper&) { return false; }});
+
+        FramePerception fp;
+        fp.reset_for_frame(frame.view(), 807u);
+        const auto res = eat.execute_eat(env.ctx, fp, GuardPolicy::standard(), env.now_s, /*force_attempt=*/false);
+        food.record_eat_succeeded(eat.last_eat_succeeded_s());
+        expect_true(res.outcome == EatOutcome::AteRestored &&
+                        res.attempts == 1 &&
+                        env.backend.count_kind("click_short") == 1 &&
+                        eat.last_eat_succeeded_s() >= env.now_s &&
+                        food.within_post_eat_grace(eat.last_eat_succeeded_s() + 1.0) &&
+                        !food.within_post_eat_grace(eat.last_eat_succeeded_s() + FoodVision::kDefaultPostEatGraceS + 0.5),
+                    "visible slot vanishing on clean idle recheck after tap restores cleanly and arms post-eat grace");
     }
 
     // 14b. 真实确认到低体力/零值但快捷食物栏始终不可见且点击未恢复：准确归类 SlotHidden（绝非 Unconfirmed）。

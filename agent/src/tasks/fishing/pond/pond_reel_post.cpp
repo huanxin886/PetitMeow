@@ -529,7 +529,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
             }
             if (pre_blocked ||
                 (meal.outcome != EatOutcome::AteRestored &&
-                 meal.outcome != EatOutcome::OvereatDismissed)) {
+                 meal.outcome != EatOutcome::OvereatDismissed &&
+                 meal.outcome != EatOutcome::NotNeeded)) {
                 const auto stop_r = detail::classify_eat_stop_reason(
                     meal, pre_blocked, cfg.fishing.auto_eat);
                 const std::string code = detail::eat_stop_reason_code(stop_r);
@@ -547,10 +548,9 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 }
                 return PondFlow::BreakLoop;
             }
-            // 补食成功后角色仍在原地，但实机 30FPS 下进食动画持续约 1.3–1.6s 且右下钓竿按钮短暂隐去；
-            // 若过早返回主循环会触发 pond_route_resolve 误判脱竿并空耗 1.5–2.7s 切工具（未确认工具栏展开）。
-            // 30Hz 极速轮询至持竿 HUD 恢复（上限 2.20s，恢复即刻跳出零冗余等待），彻底消除误切工具。
-            if (ctx.hud_probe != nullptr && ctx.frames != nullptr && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+            // 仅在实际点击进食恢复后等待持竿 HUD 动画恢复；NotNeeded（食槽隐藏/体力充足）零等待直接续钓。
+            if (meal.outcome != EatOutcome::NotNeeded &&
+                ctx.hud_probe != nullptr && ctx.frames != nullptr && !ctx.should_stop() && !elapsed(ctx, deadline)) {
                 const double eat_wait_end = std::min(deadline, ctx.clock->now_s() + 2.20);
                 while (!ctx.should_stop() && ctx.clock->now_s() < eat_wait_end) {
                     if (auto ecap = ctx.frames->capture();

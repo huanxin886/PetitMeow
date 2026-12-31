@@ -125,6 +125,10 @@ PETIT_TEST(eat_slot_hidden_no_blind_click_and_real_trigger_source) {
     EXPECT_TRUE(petit::services::is_visual_only_aim_trigger(EatTriggerSource::AimHungerZero));
     EXPECT_TRUE(petit::services::is_visual_only_aim_trigger(EatTriggerSource::AimLowStaminaToast));
     EXPECT_FALSE(petit::services::is_visual_only_aim_trigger(EatTriggerSource::AimOcrNoStamina));
+    EXPECT_TRUE(petit::services::is_authoritative_stamina_empty_trigger(EatTriggerSource::AimOcrNoStamina));
+    EXPECT_FALSE(petit::services::is_authoritative_stamina_empty_trigger(EatTriggerSource::AimLowStaminaToast));
+    EXPECT_FALSE(petit::services::is_authoritative_stamina_empty_trigger(EatTriggerSource::PostCatchZero));
+    EXPECT_FALSE(petit::services::is_authoritative_stamina_empty_trigger(EatTriggerSource::None));
 
     // RAII 作用域嵌套与自动恢复
     EXPECT_TRUE(petit::services::current_scoped_eat_trigger_source() == EatTriggerSource::None);
@@ -180,8 +184,9 @@ PETIT_TEST(eat_slot_hidden_no_blind_click_and_real_trigger_source) {
     petit::AutoEatConfig cfg{};
     cfg.defer_when_slot_hidden = false;
     cfg.slot_reappear_timeout_s = 0.20;
+    // 1) 权威 OCR 证实低体力（AimOcrNoStamina）+ 快捷栏不可见且无指示 -> 0 盲点，归类 SlotHidden 并保留真实触发源。
     {
-        ScopedEatTriggerSource scope(EatTriggerSource::AimLowStaminaToast);
+        ScopedEatTriggerSource scope(EatTriggerSource::AimOcrNoStamina);
         const petit::AutoEatResult res = petit::run_auto_eat(ctx, cfg, /*force_attempt=*/true);
         EXPECT_EQ(res.outcome, petit::EatOutcome::CircuitBroken);
         EXPECT_EQ(res.attempts, 0);
@@ -189,22 +194,22 @@ PETIT_TEST(eat_slot_hidden_no_blind_click_and_real_trigger_source) {
         EXPECT_EQ(tb.short_clicks, 0);
         EXPECT_EQ(res.stop_reason_code, std::string("eat_slot_hidden"));
         EXPECT_TRUE(classify_eat_stop_reason(res, false, true) == EatStopReason::SlotHidden);
-        EXPECT_TRUE(res.message.find("触发源=瞄准低体力") != std::string::npos);
+        EXPECT_TRUE(res.message.find("触发源=瞄准OCR低体力") != std::string::npos);
         EXPECT_TRUE(res.message.find("触发源=强制补食") == std::string::npos);
         EXPECT_TRUE(res.message.find("快捷食物栏不可见") != std::string::npos);
         EXPECT_TRUE(res.message.find("eat_pt=") != std::string::npos);
         EXPECT_TRUE(res.message.find("进食后未能确认体力恢复") == std::string::npos);
     }
-    {
-        ScopedEatTriggerSource scope(EatTriggerSource::PostCatchZero);
+    // 2) 非权威触发源（AimLowStaminaToast / PostCatchZero）+ 快捷栏不可见且无指示 ->
+    //    按游戏真实机制判定体力充足，0 盲点返回 NotNeeded，绝不误停机。
+    for (const EatTriggerSource src : {EatTriggerSource::AimLowStaminaToast, EatTriggerSource::PostCatchZero}) {
+        ScopedEatTriggerSource scope(src);
         const petit::AutoEatResult res = petit::run_auto_eat(ctx, cfg, /*force_attempt=*/true);
-        EXPECT_EQ(res.outcome, petit::EatOutcome::CircuitBroken);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::NotNeeded);
         EXPECT_EQ(res.attempts, 0);
         EXPECT_EQ(tb.clicks, 0);
         EXPECT_EQ(tb.short_clicks, 0);
-        EXPECT_EQ(res.stop_reason_code, std::string("eat_slot_hidden"));
-        EXPECT_TRUE(res.message.find("触发源=上鱼后零值") != std::string::npos);
-        EXPECT_TRUE(res.message.find("触发源=强制补食") == std::string::npos);
+        EXPECT_TRUE(res.stop_reason_code.empty());
     }
 }
 

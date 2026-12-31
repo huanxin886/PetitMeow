@@ -27,6 +27,7 @@
 #include "petit/fishing_tuning_profile.hpp"
 #include "petit/pitch_control.hpp"
 #include "petit/pond.hpp"
+#include "petit/services/eat_service.hpp"
 #include "petit/services/overlay_guard.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "../../task_internal.hpp"
@@ -2509,7 +2510,7 @@ private:
 
             // Turbo 补食成功后留 3.5s 冷却窗：游戏内「体力不足」提示吐司淡出需 ~1.5-2.5s，
             // 避免 30ms 极速连拍立刻复扫到残留旧吐司触发二次强制补食导致满饱弹窗或快捷栏隐藏误熔断（R30/R31）。
-            if (cfg_.auto_eat && (!turbo || (ctx_.clock->now_s() - last_ate_ok_s_) >= 3.5)) {
+            if (cfg_.auto_eat && (ctx_.clock->now_s() - last_ate_ok_s_) >= 3.5) {
                 bool ate = false;
                 if (!fishing_core::ensure_patrol_stamina_ok(
                         ctx_, stick_, cap.raw.view(), cfg_.auto_eat, out_.eat_attempts, &ate,
@@ -2756,7 +2757,12 @@ private:
                 return LoopExit::Stopped;
             }
             if (aim.status == AimCastStatus::StaminaExhausted) {
-                if (turbo && (ctx_.clock->now_s() - last_ate_ok_s_) < 3.5) {
+                const services::AimStaminaAbortRecord aim_abort = services::last_aim_stamina_abort_record();
+                services::clear_last_aim_stamina_abort_record();
+                const services::EatTriggerSource trigger_src =
+                    aim_abort.valid() ? aim_abort.trigger : services::EatTriggerSource::AimLowStaminaToast;
+                if (!services::is_authoritative_stamina_empty_trigger(trigger_src) &&
+                    (ctx_.clock->now_s() - last_ate_ok_s_) < 3.5) {
                     // 刚补食成功 <3.5s 内体力恢复动画尚在回涨，忽略 aim_hunger_zero 瞬态残留避免二次强制补食弹出满饱框（R39）。
                     (void)internal::sleep_checked(ctx_, 0.25, deadline_s_);
                     continue;
@@ -2765,13 +2771,14 @@ private:
                     finish_fatal("OUT_OF_STAMINA", "瞄准期间体力耗尽且未开启自动进食");
                     return LoopExit::Fatal;
                 }
+                services::ScopedEatTriggerSource trigger_scope(trigger_src);
                 bool pre_blocked = false;
                 AutoEatConfig ecfg{};
                 ecfg.defer_when_slot_hidden = false;
                 ecfg.auto_refill_food_bag = cfg_.auto_refill_food_bag;
                 const auto er = fishing_core::run_safe_eat_with_rod_retry(
                     ctx_, ecfg, /*force_attempt=*/true, out_.eat_attempts, pre_blocked);
-                if (er.outcome == EatOutcome::AteRestored) {
+                if (er.outcome == EatOutcome::AteRestored || er.outcome == EatOutcome::OvereatDismissed) {
                     last_ate_ok_s_ = ctx_.clock->now_s();
                 }
                 if (er.outcome == EatOutcome::NoFoodConfigured || er.outcome == EatOutcome::CircuitBroken) {

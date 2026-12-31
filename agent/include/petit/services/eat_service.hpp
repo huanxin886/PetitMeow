@@ -55,6 +55,13 @@ enum class EatTriggerSource : std::uint8_t {
            source == EatTriggerSource::AimLowStaminaToast;
 }
 
+// 仅当存在权威体力耗尽实锤（瞄准期 OCR 明确读出「没有力气」）时，
+// 稳态帧上「快捷食物栏不可见且无低体力/零值指示」才应按 SlotHidden 停机防止 0 体力死循环；
+// 其余场景按游戏真实机制判定为体力充足（快捷食物栏自动隐藏），零盲点返回 NotNeeded。
+[[nodiscard]] constexpr bool is_authoritative_stamina_empty_trigger(EatTriggerSource source) noexcept {
+    return source == EatTriggerSource::AimOcrNoStamina;
+}
+
 // 瞄准阶段低体力中断的结构化诊断快照，供鱼塘等上层调用方消费。
 struct AimStaminaAbortRecord {
     EatTriggerSource trigger = EatTriggerSource::None;
@@ -371,6 +378,7 @@ public:
     [[nodiscard]] const StaminaToastLatch& toast_latch() const noexcept { return toast_latch_; }
     [[nodiscard]] const EatDiagnostics& last_diagnostics() const noexcept { return last_diagnostics_; }
     [[nodiscard]] double cooldown_until_s() const noexcept { return cooldown_until_s_; }
+    [[nodiscard]] double last_eat_succeeded_s() const noexcept { return last_eat_succeeded_s_; }
     [[nodiscard]] bool in_eat_guard(double now_s) const noexcept { return now_s < guard_until_s_; }
     [[nodiscard]] int no_gain_streak() const noexcept { return no_gain_streak_; }
     [[nodiscard]] std::uint64_t food_inspect_calls() const noexcept { return food_inspect_calls_; }
@@ -409,6 +417,7 @@ private:
     EatDiagnostics last_diagnostics_{};
 
     double cooldown_until_s_ = -1e9;
+    double last_eat_succeeded_s_ = -1e9;
     double guard_until_s_ = -1e9;
     int no_gain_streak_ = 0;
     int total_eat_actions_ = 0;

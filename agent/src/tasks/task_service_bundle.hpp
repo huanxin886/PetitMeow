@@ -130,7 +130,15 @@ public:
         const services::GuardPolicy& policy, double now_val, bool force_attempt = false) {
         services::AutoEatService& svc = eat();
         ScopedBagBackoffSync guard(ctx_, svc);
-        return svc.execute_eat(sctx_, fp_, policy, now_val, force_attempt);
+        auto res = svc.execute_eat(sctx_, fp_, policy, now_val, force_attempt);
+        if (ctx_.food != nullptr &&
+            (res.outcome == services::EatOutcome::AteRestored ||
+             res.outcome == services::EatOutcome::OvereatDismissed)) {
+            ctx_.food->record_eat_succeeded(std::isfinite(svc.last_eat_succeeded_s()) && svc.last_eat_succeeded_s() > -1e8
+                                                ? svc.last_eat_succeeded_s()
+                                                : now_s());
+        }
+        return res;
     }
 
     [[nodiscard]] services::AutoEatExecutionResult execute_eat_synced(

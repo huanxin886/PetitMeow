@@ -1472,6 +1472,101 @@ void test_pond_stamina_cancel_hint_suppressed_and_slot_hidden_guard() {
     }
 }
 
+void test_patrol_stamina_hidden_slot_and_post_eat_grace() {
+    CoordMapper mapper(1280, 720);
+    Image clean_frame(1280, 720, 3);
+    clean_frame.fill_bgr(75, 145, 85);
+
+    // 在 hunger_zero ROI 内构造一枚符合几何特征的空心橙色 "0"，模拟吃完后偶发残帧或旧帧触发。
+    Image stale_zero_frame = clean_frame.clone();
+    const Rect hz_roi = mapper.bottom_anchored_roi("hunger_zero", 0);
+    const int x0 = hz_roi.x + 16;
+    const int y0 = hz_roi.y + 14;
+    for (int y = y0; y < y0 + 16; ++y) {
+        for (int x = x0; x < x0 + 11; ++x) {
+            const bool border = (x < x0 + 3 || x >= x0 + 8 || y < y0 + 3 || y >= y0 + 13);
+            if (border) {
+                stale_zero_frame.set_bgr(x, y, 20, 115, 240);
+            }
+        }
+    }
+
+    FoodVision food;
+    check(food.inspect(stale_zero_frame.view(), mapper).hunger_zero,
+          "synthetic hollow orange zero triggers FoodVision::inspect");
+
+    struct CleanFrames final : IFrameSource {
+        Image img;
+        Result<Image> capture() override { return Result<Image>::success(img.clone()); }
+    } frames;
+    frames.img = clean_frame.clone();
+
+    struct LocalClock final : IClock {
+        double t = 500.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override {
+            if (s > 0.0) t += s;
+        }
+    } clk;
+    struct LocalCountingTouch final : ITouchBackend {
+        int clicks = 0;
+        int short_clicks = 0;
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { ++clicks; return true; }
+        bool click_short(int, int, int, int, int) override { ++short_clicks; return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    } tb;
+    TouchGuard tg(tb, capability_for_backend(BackendMode::Shizuku));
+    VirtualJoystick stick(tg, mapper, clk);
+    struct LocalHud final : IHudProbe {
+        bool is_rod_equipped(const ImageView&, const CoordMapper&) override { return true; }
+        bool is_idle_hud(const ImageView&, const CoordMapper&) override { return true; }
+    } hud;
+    struct LocalOcr final : IOcrProvider {
+        std::vector<OcrHit> recognize(const ImageView&, const Rect&) override { return {}; }
+    } ocr;
+    std::vector<std::string> logs;
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &tg;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.food = &food;
+    ctx.ocr = &ocr;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    // 1. 刚补食成功（< 3.0s 保护窗内）：即使首帧检出残留 0，直接跳过二次补食不误杀巡海。
+    food.record_eat_succeeded(clk.now_s());
+    clk.t += 0.5;
+    int eat_attempts = 0;
+    bool ate_now = false;
+    const bool ok_in_grace = fishing_core::ensure_patrol_stamina_ok(
+        ctx, stick, stale_zero_frame.view(), /*auto_eat=*/true, eat_attempts, &ate_now, false);
+    check(ok_in_grace && !ate_now && eat_attempts == 0 && tb.clicks == 0 && tb.short_clicks == 0,
+          "patrol stamina guard skips stale trigger within post-eat grace window with 0 clicks");
+
+    // 2. 保护窗过期后若偶发单帧检出 0，但稳态空闲帧无指示且快捷栏自动隐藏（体力充足）：
+    //    绝不强升为强制补食触发 SlotHidden，0 盲点返回 true 继续巡海。
+    clk.t += FoodVision::kDefaultPostEatGraceS + 1.0;
+    const bool ok_hidden_full = fishing_core::ensure_patrol_stamina_ok(
+        ctx, stick, stale_zero_frame.view(), /*auto_eat=*/true, eat_attempts, &ate_now, false);
+    check(ok_hidden_full && !ate_now && eat_attempts == 0 && tb.clicks == 0 && tb.short_clicks == 0,
+          "patrol stamina guard accepts NotNeeded when live idle frame has hidden slot and no stamina indicator");
+    bool saw_false_slot_hidden_or_reject = false;
+    for (const auto& line : logs) {
+        if (line.find("快捷食物栏不可见") != std::string::npos ||
+            line.find("拒绝静默放行") != std::string::npos) {
+            saw_false_slot_hidden_or_reject = true;
+        }
+    }
+    check(!saw_false_slot_hidden_or_reject,
+          "patrol stamina guard emits neither false SlotHidden nor false NotNeeded rejection");
+}
+
 } // namespace
 
 int main() {
@@ -1488,8 +1583,9 @@ int main() {
     test_p1_game_restart_splash_guard_stops_before_blind_tap();
     test_p3_1_step_move_failure_logs_warning_honestly();
     test_pond_stamina_cancel_hint_suppressed_and_slot_hidden_guard();
+    test_patrol_stamina_hidden_slot_and_post_eat_grace();
     if (g_failed == 0) {
-        std::cout << "[test_pond_p1_fixes] ALL PASSED (13/13)\n";
+        std::cout << "[test_pond_p1_fixes] ALL PASSED (14/14)\n";
         return 0;
     }
     std::cerr << "[test_pond_p1_fixes] FAILED count=" << g_failed << "\n";

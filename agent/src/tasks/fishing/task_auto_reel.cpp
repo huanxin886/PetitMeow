@@ -273,7 +273,9 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             calm_button_baseline = cap.value.clone();
             calm_baseline_t = iter_start_s;
         }
-        if (cfg.auto_eat && !eat_disabled_for_run && ctx.food && (cur_frame_idx % kAutoEatCheckStride) == 0 &&
+        if (cfg.auto_eat && !eat_disabled_for_run && ctx.food &&
+            !ctx.food->within_post_eat_grace(iter_start_s) &&
+            (cur_frame_idx % kAutoEatCheckStride) == 0 &&
             is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
             if (fst.hunger_zero || fst.low_stamina_toast) {
