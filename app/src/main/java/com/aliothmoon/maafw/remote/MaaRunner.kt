@@ -201,7 +201,7 @@ class MaaRunner(
     @Volatile
     private var saveOnError = true
 
-    private class InProcOutputRelay(
+    internal class InProcOutputRelay(
         private val onImmediateLine: (line: String, fromStderr: Boolean) -> Unit,
         private val onBatchedOutput: (batch: String, fromStderr: Boolean) -> Unit,
     ) : AutoCloseable {
@@ -237,7 +237,7 @@ class MaaRunner(
         }
     }
 
-    private class ActiveAgent(
+    internal class ActiveAgent(
         val client: Pointer? = null,
         val session: AgentSession? = null,
         val inProc: PetitInProcAgentSession? = null,
@@ -245,6 +245,7 @@ class MaaRunner(
     ) {
         /** 这个 client 当前登记着的对象；null 表示还没登记（进程内直连不走 client sink） */
         var sinks: SinkTargets? = null
+        private var destroyed = false
 
         val executable: String
             get() = inProc?.executable ?: session?.executable.orEmpty()
@@ -255,6 +256,25 @@ class MaaRunner(
                     client != null &&
                     agentLib != null &&
                     agentLib.MaaAgentClientAlive(client).toInt() != 0)
+
+        /**
+         * 上游 40b8be11：TCP 子进程退出后立即将挂起的 RPC 超时缩至 1ms，防止 stop 挂死 10 分钟；
+         * 进程内直连（inProc != null）、仍存活或已销毁句柄一律跳过，与 [destroy] 互斥杜绝 UAF。
+         */
+        @Synchronized
+        fun failPendingCalls(agentLib: MaaAgentClientLibrary?) {
+            if (destroyed || inProc != null || client == null || session == null || session.isAlive()) return
+            runCatching { agentLib?.MaaAgentClientSetTimeout(client, AGENT_GONE_TIMEOUT_MILLIS) }
+        }
+
+        @Synchronized
+        fun destroy(agentLib: MaaAgentClientLibrary?) {
+            if (destroyed) return
+            destroyed = true
+            if (client != null) {
+                runCatching { agentLib?.MaaAgentClientDestroy(client) }
+            }
+        }
 
         fun flushOutput() {
             session?.flushOutput()
@@ -279,7 +299,7 @@ class MaaRunner(
     }
 
     /** JNA Pointer 按地址判等 */
-    private data class SinkTargets(val resource: Pointer, val controller: Pointer, val tasker: Pointer)
+    internal data class SinkTargets(val resource: Pointer, val controller: Pointer, val tasker: Pointer)
 
     /** 换 controller 时退下来的旧对象，等 agent 改登记到新对象上之后再拆 */
     private class RetiredHandles(val controller: Pointer?, val tasker: Pointer?)
@@ -324,6 +344,7 @@ class MaaRunner(
     /** 由 [AgentHost] 等 child 退出的那条线程调用；不在这里重拉，下一轮 [prepareAgents] 见它死了自会整批重来 */
     fun onAgentExited(exit: AgentExit) {
         notify { onAgentExited(exit.index, exit.executable, exit.exitCode, exit.crashReport) }
+        agents.getOrNull(exit.index)?.failPendingCalls(MaaAgentClientLoader.library)
     }
 
     /**
@@ -1560,6 +1581,8 @@ class MaaRunner(
             agents = started.toList()
             running && (userStopRequested || failureStopRequested)
         }
+        // 兜底连上后、登记进 agents 前 child 已退出的竞态（放 lifecycleLock 外避免锁环）
+        started.forEach { it.failPendingCalls(MaaAgentClientLoader.library) }
         if (shouldStopImmediately) {
             started.forEach { it.requestStop() }
         }
@@ -1627,9 +1650,7 @@ class MaaRunner(
             }
         }
         runCatching { session?.close() }
-        if (client != null) {
-            runCatching { agentLib?.MaaAgentClientDestroy(client) }
-        }
+        agent.destroy(agentLib)
     }
 
     /**
@@ -1820,6 +1841,9 @@ class MaaRunner(
          * 停止任务也打断不了；10 分钟远超任何正常识别，寻路这类长动作一路都有控制器往返，不会被它截断
          */
         const val AGENT_REQUEST_TIMEOUT_MILLIS = 10 * 60_000L
+
+        /** agent 子进程意外退出后立即将挂起的 RPC 超时缩为 1ms，避免 stop 挂死 10 分钟 */
+        const val AGENT_GONE_TIMEOUT_MILLIS = 1L
 
         /** 断开握手的上限；Tasker 已先拆掉，child 只是在等请求，正常立刻就回 */
         const val AGENT_SHUTDOWN_TIMEOUT_MILLIS = 5_000L

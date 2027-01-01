@@ -119,4 +119,27 @@ class MaaRunnerConnectTest {
         assertEquals(AgentConnectOutcome.TIMED_OUT, outcome)
         verify(exactly = 0) { agentLib.MaaAgentClientConnect(any()) }
     }
+
+    @Test
+    fun `exited TCP agent shrinks RPC timeout to 1ms and destroy prevents later calls`() {
+        val agentLib = mockk<MaaAgentClientLibrary>(relaxed = true)
+        val session = FakeSession(alive = true)
+        val active = MaaRunner.ActiveAgent(client = client, session = session)
+
+        // 存活时不缩短超时
+        active.failPendingCalls(agentLib)
+        verify(exactly = 0) { agentLib.MaaAgentClientSetTimeout(any(), any()) }
+
+        // 退出后立即缩短为 1ms
+        session.alive = false
+        active.failPendingCalls(agentLib)
+        verify(exactly = 1) { agentLib.MaaAgentClientSetTimeout(client, 1L) }
+
+        // destroy 后不再对已销毁句柄调用 SetTimeout 或重复 Destroy
+        active.destroy(agentLib)
+        active.failPendingCalls(agentLib)
+        active.destroy(agentLib)
+        verify(exactly = 1) { agentLib.MaaAgentClientSetTimeout(client, 1L) }
+        verify(exactly = 1) { agentLib.MaaAgentClientDestroy(client) }
+    }
 }
