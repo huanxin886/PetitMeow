@@ -317,7 +317,7 @@ fun FlowerWorkbenchScreen(
 
     fun updateInventory(family: FlowerFamilyId, color: FlowerColorId, nextValue: Int) {
         if (!stateLoaded || store.isPersistBlocked) return
-        val nextState = FlowerWorkbenchStore.updateStockWithAutoCollect(
+        val nextState = FlowerWorkbenchStore.updateStock(
             state = persistedState,
             family = family,
             color = color,

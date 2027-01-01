@@ -113,7 +113,7 @@ class FlowerPlacementAndScanSyncTest {
     }
 
     @Test
-    fun `PR 1590 and 1639 wait for latest reloaded state before merging scan and auto-mark collected`() {
+    fun `PR 1639 and 1880 wait for latest reloaded state before merging scan and preserve collection marks`() {
         val whiteKey = FlowerCatalog.flowerKey(FlowerFamilyId.DAISY, FlowerColorId.WHITE)
         val tealKey = FlowerCatalog.flowerKey(FlowerFamilyId.DAISY, FlowerColorId.TEAL)
         val pinkKey = FlowerCatalog.flowerKey(FlowerFamilyId.MOON_ROSE, FlowerColorId.PINK)
@@ -143,7 +143,7 @@ class FlowerPlacementAndScanSyncTest {
         assertNull(coordinator.consumeIfReady(staleState))
         assertTrue(coordinator.hasPendingScan())
 
-        // 最新持久化库存加载完成后再消费，完整保留新库存并自动点亮扫描到的青雏菊
+        // 最新持久化库存加载完成后再消费，完整保留新库存且不自动修改收集标记（PR #1880）
         val freshReloadedState = FlowerWorkbenchStore.PersistedState(
             inventory = mapOf(whiteKey to 12, pinkKey to 5),
             collected = setOf(whiteKey, pinkKey),
@@ -156,7 +156,7 @@ class FlowerPlacementAndScanSyncTest {
         assertEquals(12, mergedState.inventory[whiteKey])
         assertEquals(5, mergedState.inventory[pinkKey])
         assertEquals(6, mergedState.inventory[tealKey])
-        assertEquals(setOf(whiteKey, pinkKey, tealKey), mergedState.collected)
+        assertEquals(setOf(whiteKey, pinkKey), mergedState.collected)
 
         // 二次消费为空，不重复应用
         assertFalse(coordinator.hasPendingScan())

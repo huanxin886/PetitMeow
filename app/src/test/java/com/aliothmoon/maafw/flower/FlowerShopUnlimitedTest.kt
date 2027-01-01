@@ -133,19 +133,23 @@ class FlowerShopUnlimitedTest {
     }
 
     @Test
-    fun autoCollectMarksCollectedWhenStockPositiveAndToggleWorks() {
+    fun stockEditsPreserveCollectionMarksAndToggleWorksIndependently() {
         val key = FlowerCatalog.flowerKey(FlowerFamilyId.MOON_ROSE, FlowerColorId.MAUVE)
         val s0 = FlowerWorkbenchStore.PersistedState()
-        val s1 = FlowerWorkbenchStore.updateStockWithAutoCollect(s0, FlowerFamilyId.MOON_ROSE, FlowerColorId.MAUVE, 3)
+        val s1 = FlowerWorkbenchStore.updateStock(s0, FlowerFamilyId.MOON_ROSE, FlowerColorId.MAUVE, 3)
         assertEquals(3, s1.inventory[key])
-        assertTrue(key in s1.collected)
+        assertFalse(key in s1.collected)
 
-        val s2 = FlowerWorkbenchStore.updateStockWithAutoCollect(s1, FlowerFamilyId.MOON_ROSE, FlowerColorId.MAUVE, 0)
-        assertFalse(key in s2.inventory)
+        val s2 = FlowerWorkbenchStore.toggleCollected(s1, FlowerFamilyId.MOON_ROSE, FlowerColorId.MAUVE)
+        assertEquals(3, s2.inventory[key])
         assertTrue(key in s2.collected)
 
-        val s3 = FlowerWorkbenchStore.toggleCollected(s2, FlowerFamilyId.MOON_ROSE, FlowerColorId.MAUVE)
-        assertFalse(key in s3.collected)
+        val s3 = FlowerWorkbenchStore.updateStock(s2, FlowerFamilyId.MOON_ROSE, FlowerColorId.MAUVE, 0)
+        assertFalse(key in s3.inventory)
+        assertTrue(key in s3.collected)
+
+        val s4 = FlowerWorkbenchStore.toggleCollected(s3, FlowerFamilyId.MOON_ROSE, FlowerColorId.MAUVE)
+        assertFalse(key in s4.collected)
 
         val groups = FlowerCatalog.familiesByCategory()
         assertEquals(3, groups.size)

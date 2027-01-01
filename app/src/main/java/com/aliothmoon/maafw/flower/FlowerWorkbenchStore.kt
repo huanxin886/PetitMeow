@@ -84,21 +84,17 @@ class FlowerWorkbenchStore(private val context: Context) {
     }
 
     companion object {
-        /** 填写手头数量时若 > 0 自动点亮图鉴收集状态（对应上游 #1211 花朵图鉴卡片交互）。 */
-        fun updateStockWithAutoCollect(
+        /**
+         * PR #1880：手动填写或清空株数仅更新库存，保留原有图鉴收集状态（未采摘过的植株也可用于杂交和排阵）。
+         */
+        fun updateStock(
             state: PersistedState,
             family: FlowerFamilyId,
             color: FlowerColorId,
             qty: Int,
         ): PersistedState {
             val nextInv = FlowerBoardAndJournal.updateFlowerStock(state.inventory, family, color, qty)
-            val key = FlowerCatalog.flowerKey(family, color)
-            val nextCollected = if (FlowerBoardAndJournal.clampQty(qty) > 0 && key !in state.collected) {
-                state.collected + key
-            } else {
-                state.collected
-            }
-            return state.copy(inventory = nextInv, collected = nextCollected)
+            return state.copy(inventory = nextInv)
         }
 
         /** 点击花朵图标切换已收集/未收集状态。 */
@@ -113,7 +109,7 @@ class FlowerWorkbenchStore(private val context: Context) {
         }
 
         /**
-         * PR #1590：合并花朵背包扫描结果时，同步将读到的花朵标为已收集，原有收集勾选不取消。
+         * PR #1880：合并花朵背包扫描结果仅更新株数库存，保留原有图鉴收集标记不变。
          */
         fun applyFlowerScanResult(
             state: PersistedState,
@@ -123,8 +119,7 @@ class FlowerWorkbenchStore(private val context: Context) {
             if (merged.seen.isEmpty()) {
                 return state to merged
             }
-            val nextCollected = FlowerBoardAndJournal.collectFlowers(state.collected, merged.seen)
-            val nextState = state.copy(inventory = merged.next, collected = nextCollected)
+            val nextState = state.copy(inventory = merged.next)
             return nextState to merged
         }
     }
