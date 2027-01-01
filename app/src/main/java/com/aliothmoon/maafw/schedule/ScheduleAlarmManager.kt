@@ -168,14 +168,9 @@ class ScheduleAlarmManager internal constructor(
             synchronized(settleLock) {
                 val armed = ledger.getLong(ARMED_PREFIX + strategyId, 0L)
                 val fired = ledger.getLong(FIRED_PREFIX + strategyId, 0L)
-                settleParked(ledger, strategyId, now, grace)
-                val missed = isMissed(armed, fired, now, grace)
-                if (missed) recordMissed(ledger, strategyId, armed, now)
+                val displaced = armed.takeIf { it in 1..now && fired < it }
                 ledger.edit(commit = true) {
-                    // 宽限内的旧时刻先留着，过了宽限仍未到再记漏触发
-                    if (armed in 1..now && fired < armed) {
-                        putLong((if (missed) REPLACED_PREFIX else PARKED_PREFIX) + strategyId, armed)
-                    }
+                    settleParked(ledger, strategyId, now, grace, displaced = displaced)
                     if (scheduledTimeMs > 0L) putLong(ARMED_PREFIX + strategyId, scheduledTimeMs)
                     else remove(ARMED_PREFIX + strategyId)
                 }
@@ -293,10 +288,12 @@ class ScheduleAlarmManager internal constructor(
     fun cancel(strategyId: String) {
         synchronized(ledgerLock) {
             cancelSlot(strategyId)
-            val keys = listOf(ARMED_PREFIX, PARKED_PREFIX, REPLACED_PREFIX)
-                .map { it + strategyId }
-                .filter(ledger::contains)
-            if (keys.isNotEmpty()) ledger.edit { keys.forEach(::remove) }
+            synchronized(settleLock) {
+                val keys = listOf(ARMED_PREFIX, PARKED_PREFIX, REPLACED_PREFIX)
+                    .map { it + strategyId }
+                    .filter(ledger::contains)
+                if (keys.isNotEmpty()) ledger.edit(commit = true) { keys.forEach(::remove) }
+            }
         }
         _rescheduleCount.update { it + 1 }
     }
@@ -492,7 +489,11 @@ class ScheduleAlarmManager internal constructor(
     }
 
     private fun settleParked(strategyId: String, nowMs: Long) {
-        synchronized(settleLock) { settleParked(ledger, strategyId, nowMs, MISSED_GRACE_MS) }
+        synchronized(settleLock) {
+            ledger.edit(commit = true) {
+                settleParked(ledger, strategyId, nowMs, MISSED_GRACE_MS)
+            }
+        }
         if (hasPendingMissedLocked()) _missedQueued.tryEmit(Unit)
     }
 
@@ -584,9 +585,18 @@ class ScheduleAlarmManager internal constructor(
             if (scheduledTimeMs <= 0L) return
             val ledger = context.getSharedPreferences(LEDGER_NAME, Context.MODE_PRIVATE)
             synchronized(settleLock) {
-                // 先结算，写入后就分不清旧触发点跑没跑过
-                settleParked(ledger, strategyId, System.currentTimeMillis(), MISSED_GRACE_MS, firingMs = scheduledTimeMs)
-                ledger.edit(commit = true) { putLong(FIRED_PREFIX + strategyId, scheduledTimeMs) }
+                // 与 FIRED_PREFIX 同事务提交，防进程中途退出丢漏触发或误删未到时刻
+                ledger.edit(commit = true) {
+                    settleParked(
+                        ledger,
+                        strategyId,
+                        System.currentTimeMillis(),
+                        MISSED_GRACE_MS,
+                        firingMs = scheduledTimeMs,
+                    )
+                    remove("$MISSED_PREFIX$strategyId$MISSED_SEP$scheduledTimeMs")
+                    putLong(FIRED_PREFIX + strategyId, scheduledTimeMs)
+                }
             }
         }
 
@@ -601,9 +611,10 @@ class ScheduleAlarmManager internal constructor(
                 ledger.edit(commit = true) {
                     if (previousFiredMs > 0L) putLong(FIRED_PREFIX + strategyId, previousFiredMs)
                     else remove(FIRED_PREFIX + strategyId)
-                    // 已被下一环换下的，认领时从 parked: 里划掉了，放回去
+                    // 已被下一环换下的，认领时从 parked: 集合里划掉了，追加回集合不覆盖其他在途时刻
                     if (ledger.getLong(ARMED_PREFIX + strategyId, 0L) != scheduledTimeMs) {
-                        putLong(PARKED_PREFIX + strategyId, scheduledTimeMs)
+                        val existing = ledger.triggerTimes(PARKED_PREFIX + strategyId)
+                        putTriggerTimes(PARKED_PREFIX + strategyId, existing + scheduledTimeMs)
                     }
                 }
             }
@@ -612,30 +623,64 @@ class ScheduleAlarmManager internal constructor(
         private fun rebootedSince(timeMs: Long, nowMs: Long): Boolean =
             nowMs - SystemClock.elapsedRealtime() > timeMs
 
-        /** 到了就划掉，过了宽限还留着的一定没跑过；不拿 `fired:` 比大小，那里可能已是更晚的一次 */
-        private fun settleParked(
+        /** 读取多时刻集合，平滑兼容旧版单 Long 存储格式 */
+        private fun SharedPreferences.triggerTimes(key: String): Set<Long> {
+            if (!contains(key)) return emptySet()
+            return try {
+                getStringSet(key, null)?.mapNotNullTo(LinkedHashSet()) { it.toLongOrNull()?.takeIf { t -> t > 0L } }
+                    ?: emptySet()
+            } catch (_: ClassCastException) {
+                val legacy = getLong(key, 0L)
+                if (legacy > 0L) setOf(legacy) else emptySet()
+            }
+        }
+
+        private fun SharedPreferences.Editor.putTriggerTimes(key: String, times: Set<Long>) {
+            if (times.isEmpty()) remove(key)
+            else putStringSet(key, times.mapTo(LinkedHashSet()) { it.toString() })
+        }
+
+        /**
+         * 原子结算 parked:/replaced: 多时刻集合并合入本次被换下的 [displaced]：
+         * 到了就精确消去该时刻；过了宽限仍未到则记漏触发并转入 replaced:（仅保留补跑窗口内，防无限累积）。
+         */
+        private fun SharedPreferences.Editor.settleParked(
             ledger: SharedPreferences,
             strategyId: String,
             nowMs: Long,
             graceMs: Long,
             firingMs: Long = 0L,
+            displaced: Long? = null,
         ) {
-            val parked = ledger.getLong(PARKED_PREFIX + strategyId, 0L)
-            if (parked <= 0L) return
-            val arrived = parked == firingMs || parked == ledger.getLong(FIRED_PREFIX + strategyId, 0L)
-            if (!arrived && parked + graceMs >= nowMs) return
-            ledger.edit(commit = true) {
-                remove(PARKED_PREFIX + strategyId)
-                if (!arrived) putLong(REPLACED_PREFIX + strategyId, parked)
+            val fired = ledger.getLong(FIRED_PREFIX + strategyId, 0L)
+            val parked = ledger.triggerTimes(PARKED_PREFIX + strategyId).toMutableSet()
+            if (displaced != null && displaced > 0L) parked += displaced
+            val replaced = ledger.triggerTimes(REPLACED_PREFIX + strategyId)
+                .filterTo(LinkedHashSet()) { it != firingMs && it != fired && nowMs - it <= MAX_CATCHUP_MS }
+
+            val remainingParked = LinkedHashSet<Long>()
+            for (t in parked) {
+                val arrived = t == firingMs || t == fired
+                if (arrived) continue
+                if (t + graceMs < nowMs) {
+                    recordMissed(strategyId, t, nowMs)
+                    if (nowMs - t <= MAX_CATCHUP_MS) replaced += t
+                } else {
+                    remainingParked += t
+                }
             }
-            if (!arrived) recordMissed(ledger, strategyId, parked, nowMs)
+            putTriggerTimes(PARKED_PREFIX + strategyId, remainingParked)
+            putTriggerTimes(REPLACED_PREFIX + strategyId, replaced)
         }
 
-        private fun recordMissed(ledger: SharedPreferences, strategyId: String, scheduledTimeMs: Long, nowMs: Long) {
+        private fun SharedPreferences.Editor.recordMissed(strategyId: String, scheduledTimeMs: Long, nowMs: Long) {
             val rebooted = rebootedSince(scheduledTimeMs, nowMs)
             Timber.w("Strategy %s missed its trigger at %d, rebooted since: %s", strategyId, scheduledTimeMs, rebooted)
-            ledger.edit(commit = true) { putBoolean("$MISSED_PREFIX$strategyId$MISSED_SEP$scheduledTimeMs", rebooted) }
+            putBoolean("$MISSED_PREFIX$strategyId$MISSED_SEP$scheduledTimeMs", rebooted)
         }
+
+        /** replaced: 集合保留补跑窗口，避免历史漏触发时刻无限累积 */
+        private const val MAX_CATCHUP_MS = 60 * 60_000L
 
         private const val LEDGER_NAME = "schedule_alarm_ledger"
         private const val DELIVERED_PREFIX = "delivered:"

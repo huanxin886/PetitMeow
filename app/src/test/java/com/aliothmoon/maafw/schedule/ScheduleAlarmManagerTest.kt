@@ -236,13 +236,38 @@ class ScheduleAlarmManagerTest {
         assertEquals(listOf(true), jobSyncStates)
     }
 
+    /** 6b943237：同一策略连续被换下的多个宽限内触发点都要保留在集合里，且兼容迁移旧版单 Long */
+    @Test
+    fun concurrentParkedSlotsStayDistinctAndMigrateLegacyLong() {
+        val now = System.currentTimeMillis()
+        val legacySlot = now - 4 * 60_000L
+        val secondSlot = now - 2 * 60_000L
+        ledger.data["parked:${hourly.id}"] = legacySlot
+        ledger.data["armed:${hourly.id}"] = secondSlot
+
+        assertTrue(alarms.scheduleNext(hourly))
+        val parkedSet = ledger.getStringSet("parked:${hourly.id}", null)
+        assertEquals(setOf(legacySlot.toString(), secondSlot.toString()), parkedSet)
+
+        // 仅其中一个到达，另一个仍留在 parked: 集合中等待结算
+        alarms.markFired(hourly.id, legacySlot)
+        assertEquals(setOf(secondSlot.toString()), ledger.getStringSet("parked:${hourly.id}", null))
+    }
+
     private class FakePrefs : SharedPreferences {
         val data = mutableMapOf<String, Any?>()
         override fun getAll(): MutableMap<String, *> = data.toMutableMap()
         override fun getString(key: String, defValue: String?) = data[key] as? String ?: defValue
-        override fun getStringSet(key: String, defValues: MutableSet<String>?) = defValues
+        override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? {
+            val raw = data[key] ?: return defValues
+            @Suppress("UNCHECKED_CAST")
+            return (raw as? Set<String>)?.toMutableSet() ?: throw ClassCastException("Not a StringSet: $key")
+        }
         override fun getInt(key: String, defValue: Int) = data[key] as? Int ?: defValue
-        override fun getLong(key: String, defValue: Long) = data[key] as? Long ?: defValue
+        override fun getLong(key: String, defValue: Long): Long {
+            val raw = data[key] ?: return defValue
+            return raw as? Long ?: throw ClassCastException("Not a Long: $key")
+        }
         override fun getFloat(key: String, defValue: Float) = data[key] as? Float ?: defValue
         override fun getBoolean(key: String, defValue: Boolean) = data[key] as? Boolean ?: defValue
         override fun contains(key: String) = key in data
@@ -251,7 +276,10 @@ class ScheduleAlarmManagerTest {
         override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
             private val ops = mutableListOf<(MutableMap<String, Any?>) -> Unit>()
             override fun putString(key: String, value: String?) = apply { ops += { it[key] = value } }
-            override fun putStringSet(key: String, values: MutableSet<String>?) = apply { ops += { it[key] = values } }
+            override fun putStringSet(key: String, values: MutableSet<String>?) = apply {
+                val copy = values?.toMutableSet()
+                ops += { if (copy == null) it.remove(key) else it[key] = copy }
+            }
             override fun putInt(key: String, value: Int) = apply { ops += { it[key] = value } }
             override fun putLong(key: String, value: Long) = apply { ops += { it[key] = value } }
             override fun putFloat(key: String, value: Float) = apply { ops += { it[key] = value } }
