@@ -306,8 +306,14 @@ val runnerModule = module {
             hasWaitersFlow = get<RunLauncher>().hasWaitersFlow,
             withShutdownGuard = { block -> get<RunLauncher>().withShutdownGuard(block) },
             awaitPendingNotifications = external::awaitPendingSends,
-            requestRemoteShutdown = {
-                servicePort.useService { com.aliothmoon.maafw.runner.DeviceShutdown.invokeRemoteShutdown(it) }
+            requestRemoteShutdown = { canProceed ->
+                servicePort.useService { service ->
+                    if (canProceed() && settings.shutdownAfterTaskEnabled.value) {
+                        com.aliothmoon.maafw.runner.DeviceShutdown.invokeRemoteShutdown(service)
+                    } else {
+                        null
+                    }
+                }
             },
             notice = get(),
             mode = {
@@ -319,6 +325,12 @@ val runnerModule = module {
             },
             setMode = settings::setShutdownOnTaskEnd,
             scope = get(named<AppCoroutineScope>()),
+            modeChanges = kotlinx.coroutines.flow.combine(
+                settings.shutdownAfterTaskEnabled,
+                settings.shutdownOnTaskEnd,
+            ) { enabled, mode ->
+                if (enabled) mode else com.aliothmoon.maafw.domain.ShutdownOnTaskEnd.OFF
+            },
         )
     }
 

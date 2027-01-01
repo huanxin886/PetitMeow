@@ -33,10 +33,14 @@ class DeviceShutdownTest {
     ) {
         val runnerState = MutableStateFlow(RunnerState(phase = RunnerPhase.Idle))
         val hasWaiters = MutableStateFlow(false)
-        var mode: ShutdownOnTaskEnd = initialMode
+        val modeFlow = MutableStateFlow(initialMode)
+        var mode: ShutdownOnTaskEnd
+            get() = modeFlow.value
+            set(value) { modeFlow.value = value }
         var shutdownCalls = 0
         var wakeLocksReleased = 0
         var cancelCallback: (() -> Unit)? = null
+        var onBeforeInvoke: (() -> Unit)? = null
         val notice: ShutdownNotice = mockk(relaxed = true) {
             every { showCountdown(any(), any()) } answers {
                 cancelCallback = secondArg()
@@ -49,14 +53,21 @@ class DeviceShutdownTest {
             hasWaitersFlow = hasWaiters,
             withShutdownGuard = { block -> if (guardBusy) null else block() },
             awaitPendingNotifications = {},
-            requestRemoteShutdown = {
-                shutdownCalls++
-                shutdownResult
+            requestRemoteShutdown = { canProceed ->
+                onBeforeInvoke?.invoke()
+                if (!canProceed()) {
+                    null
+                } else {
+                    shutdownCalls++
+                    shutdownResult
+                }
             },
             notice = notice,
             mode = { mode },
             setMode = { mode = it },
             scope = scope,
+            modeChanges = modeFlow,
+            elapsedRealtimeMs = { testScope.testScheduler.currentTime },
             countdownMs = 10_000L,
             notifyFlushTimeoutMs = 2_000L,
             ipcTimeoutMs = 2_000L,
@@ -72,11 +83,13 @@ class DeviceShutdownTest {
         try {
             h.shutdown.onRunEnded(RunEndReason.Ran(ExecutionResult.Completed(emptyList())), stoppedAtLimit = false, RunMode.BACKGROUND)
             runCurrent()
-            assertEquals(ShutdownOnTaskEnd.OFF, h.mode)
+            // ONCE 在倒计时结束、真正准备发起关机时才消耗，倒计时期间改关不会丢档位
+            assertEquals(ShutdownOnTaskEnd.ONCE, h.mode)
             assertEquals(0, h.shutdownCalls)
 
             advanceTimeBy(10_000L)
             runCurrent()
+            assertEquals(ShutdownOnTaskEnd.OFF, h.mode)
             assertEquals(1, h.shutdownCalls)
 
             // 宽限期满进程仍在说明关机未生效，弹出失败通知并释放锁
@@ -84,6 +97,43 @@ class DeviceShutdownTest {
             runCurrent()
             verify { h.notice.showFailed() }
             assertEquals(1, h.wakeLocksReleased)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `turning mode OFF during countdown aborts shutdown without invoking IPC`() = runTest {
+        val h = Harness(this, initialMode = ShutdownOnTaskEnd.ALWAYS)
+        try {
+            h.shutdown.onRunEnded(RunEndReason.Ran(ExecutionResult.Completed(emptyList())), stoppedAtLimit = false, RunMode.BACKGROUND)
+            runCurrent()
+            advanceTimeBy(3_000L)
+            h.mode = ShutdownOnTaskEnd.OFF
+            advanceTimeBy(10_000L)
+            runCurrent()
+
+            assertEquals(0, h.shutdownCalls)
+            verify { h.notice.dismiss() }
+            verify(exactly = 0) { h.notice.showFailed() }
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `cancelling inside pre-IPC check returns null without showing failure notice`() = runTest {
+        val h = Harness(this, initialMode = ShutdownOnTaskEnd.ALWAYS)
+        h.onBeforeInvoke = { h.cancelCallback?.invoke() }
+        try {
+            h.shutdown.onRunEnded(RunEndReason.Ran(ExecutionResult.Completed(emptyList())), stoppedAtLimit = false, RunMode.BACKGROUND)
+            runCurrent()
+            advanceTimeBy(10_000L)
+            runCurrent()
+
+            assertEquals(0, h.shutdownCalls)
+            verify { h.notice.dismiss() }
+            verify(exactly = 0) { h.notice.showFailed() }
         } finally {
             h.close()
         }
