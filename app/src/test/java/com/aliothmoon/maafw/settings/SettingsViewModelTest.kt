@@ -370,7 +370,7 @@ class SettingsViewModelTest {
                 it.setAutoDownloadPolicy(AutoDownloadPolicy.ALWAYS)
                 it.updateSource.value = UpdateSource.GITHUB
             },
-            isUnmeteredNetwork = {
+            isWifiNetwork = {
                 networkChecks++
                 false
             },
@@ -410,7 +410,7 @@ class SettingsViewModelTest {
                 it.setAutoDownloadPolicy(AutoDownloadPolicy.WIFI_ONLY)
                 it.updateSource.value = UpdateSource.GITHUB
             },
-            isUnmeteredNetwork = {
+            isWifiNetwork = {
                 checksOnWifi++
                 true
             },
@@ -444,7 +444,7 @@ class SettingsViewModelTest {
                 it.setAutoDownloadPolicy(AutoDownloadPolicy.WIFI_ONLY)
                 it.updateSource.value = UpdateSource.GITHUB
             },
-            isUnmeteredNetwork = {
+            isWifiNetwork = {
                 checksOnMetered++
                 false
             },
@@ -1057,7 +1057,7 @@ class SettingsViewModelTest {
             )
         },
         settings: AppSettingsGateway = FakeAppSettingsGateway(),
-        isUnmeteredNetwork: () -> Boolean = { true },
+        isWifiNetwork: () -> Boolean = { true },
         mirrorchyanRid: String? = "mirror-rid",
         buildMirrorchyanRid: String = "",
         projectRepository: FakeProjectRepository = FakeProjectRepository(
@@ -1074,7 +1074,7 @@ class SettingsViewModelTest {
             apkInstaller = mockk {
                 coEvery { install(any()) } returns SystemApkInstaller.Result.Started
             },
-            isUnmeteredNetwork = isUnmeteredNetwork,
+            isWifiNetwork = isWifiNetwork,
             currentVersion = "1.0.0",
             abi = AndroidAbi.ARM64,
             buildMirrorchyanRid = buildMirrorchyanRid,
