@@ -445,6 +445,8 @@ add_library(petit_tasks STATIC
 
     # Domain 4: craft_shop（做菜/烹饪计划/手工制作/商店采购/格连卖鱼/便携厨具/体力补给）
     src/tasks/craft_shop/task_cook.cpp
+    src/tasks/craft_shop/value_cook_plan.cpp
+    src/tasks/craft_shop/value_cook_task.cpp
     src/tasks/craft_shop/cooking_vision.cpp
     src/tasks/craft_shop/cooking_slot_vision.cpp
     src/tasks/craft_shop/cooking_skip_controller.cpp
@@ -1123,6 +1125,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_coastal_pickup_pd_state_machine INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
     petit_add_host_test(test_beach_capture_tracker COST 25)
     # Upstream 2027-01-01 sync Wave 3C–3F host unit tests
+    petit_add_host_test(test_value_cook COST 25)
     petit_add_host_test(test_backpack_scan COST 30)
     petit_add_host_test(test_craft_queue COST 30)
 endif()
