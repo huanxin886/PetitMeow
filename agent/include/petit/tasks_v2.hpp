@@ -1062,6 +1062,7 @@ struct ExplorationAssistConfig {
     bool enable_auto_eat = true;
     bool enable_auto_reel = true;
     bool auto_reel_use_knock_audio = true; // 自动收线接入碰钩声双通道融合（严禁静默自动收竿）
+    bool enable_planet_gift = false;       // PR #1871：靠近赠礼台或打开礼物面板后自动赠送友情惊喜礼盒（5s 冷却）
     bool enable_pickup = true;
     bool enable_auto_jump = true;
     bool enable_auto_sprint = false; // 默认关闭（#146 自动疾跑，需与虚拟摇杆外圈协同）
@@ -1098,6 +1099,7 @@ struct ExplorationAssistResult {
     int food_bag_misopens = 0;
     bool food_bag_circuit_broken = false;
     int fish_caught = 0;
+    int planet_gifts_sent = 0;
     int pickups = 0;
     int pickups_rejected = 0;
     int jumps = 0;

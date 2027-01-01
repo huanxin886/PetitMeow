@@ -255,6 +255,17 @@
     "node": "PetitExplorationAssist",
     "param": "enable_pickup"
   },
+  "Explore_EnablePlanetGift": {
+    "$kind": "switch",
+    "label": "自动赠礼（友情惊喜礼盒）",
+    "description": "靠近赠礼台或打开礼物面板后自动校验礼盒名与赠送按钮位置并赠送友情惊喜礼盒，点击赠送后冷却 5 秒（默认关闭）。",
+    "node": "PetitExplorationAssist",
+    "param": "enable_planet_gift",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（默认）", "开启"],
+    "default": "off"
+  },
   "Explore_EnableAutoJump": {
     "$kind": "switch",
     "label": "自动跳跃提示",
@@ -268,18 +279,9 @@
     "description": "摇杆持续推至外圈后自动补点疾跑键；低体力、钓鱼、对话保护期或非主世界界面自动抑制（默认关闭）。",
     "node": "PetitExplorationAssist",
     "param": "enable_auto_sprint",
-    "values": [
-      false,
-      true
-    ],
-    "names": [
-      "off",
-      "on"
-    ],
-    "labels": [
-      "关闭（默认）",
-      "开启"
-    ]
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（默认）", "开启"]
   },
   "Explore_EnableTongs": {
     "$kind": "switch",

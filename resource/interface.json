@@ -977,6 +977,7 @@
         "Explore_EnableAutoEat",
         "Explore_EnableAutoReel",
         "Explore_AutoReelUseKnockAudio",
+        "Explore_EnablePlanetGift",
         "Explore_EnablePickup",
         "Explore_EnableAutoJump",
         "Explore_AutoSprint",
@@ -12245,6 +12246,36 @@
             "PetitExplorationAssist": {
               "custom_action_param": {
                 "enable_pickup": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Explore_EnablePlanetGift": {
+      "type": "switch",
+      "label": "自动赠礼（友情惊喜礼盒）",
+      "description": "靠近赠礼台或打开礼物面板后自动校验礼盒名与赠送按钮位置并赠送友情惊喜礼盒，点击赠送后冷却 5 秒（默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_planet_gift": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_planet_gift": true
               }
             }
           }

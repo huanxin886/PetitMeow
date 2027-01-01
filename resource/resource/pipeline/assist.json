@@ -9,6 +9,7 @@
       "enable_dialogue": true,
       "enable_auto_eat": true,
       "enable_auto_reel": true,
+      "enable_planet_gift": false,
       "enable_pickup": true,
       "enable_auto_jump": true,
       "enable_auto_sprint": false,

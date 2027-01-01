@@ -16,6 +16,7 @@
 #include "petit/fishing_tuning_profile.hpp"
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/planet_gift.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/rhythm_audio.hpp"
 #include "petit/services/dialogue_service.hpp"
@@ -70,6 +71,7 @@ ExplorationAssistConfig ExplorationAssistConfig::from_json(std::string_view json
     } else if (const auto* v2 = o.find("use_knock_audio"); v2 && v2->is_bool()) {
         cfg.auto_reel_use_knock_audio = v2->as_bool();
     }
+    gb("enable_planet_gift", cfg.enable_planet_gift);
     gb("enable_pickup", cfg.enable_pickup);
     gb("enable_auto_jump", cfg.enable_auto_jump);
     gb("enable_auto_sprint", cfg.enable_auto_sprint);
@@ -206,6 +208,14 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         }
         if (rhythm_audio_enabled) {
             (void)rhythm_audio.init_from_resolver(*ctx.resolver);
+        }
+    }
+
+    PlanetGiftHelper planet_gift;
+    double last_planet_gift_check_t = -1e9;
+    if (cfg.enable_planet_gift) {
+        if (ctx.resolver == nullptr || !planet_gift.init_from_resolver(*ctx.resolver)) {
+            detail::emit_warn(ctx, "缺少自动赠礼识别模板（exploration/planet_gift/），已跳过自动赠礼。");
         }
     }
 
@@ -564,6 +574,30 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             cfg.enable_crafting || (cfg.enable_cooking && ctx.vision != nullptr) ||
             cfg.enable_footprints || (cfg.enable_encyclopedia && ctx.vision != nullptr);
         const bool hud_idle = need_hud_idle_later ? get_hud_idle() : assist_last_hud_idle;
+
+        // 优先级 4.5（PR #1871）：自动赠礼（靠近赠礼台/礼盒面板自动赠送友情惊喜礼盒，点击后冷却 5s）。
+        if (cfg.enable_planet_gift && planet_gift.ready() && !in_dlg_action_guard && !in_eat_guard &&
+            fv.width() >= fv.height() && (now - last_planet_gift_check_t) >= PlanetGiftHelper::kCheckIntervalS) {
+            last_planet_gift_check_t = now;
+            const auto gift_outcome = planet_gift.step(
+                fv,
+                *ctx.mapper,
+                now,
+                [&]() { return ctx.clock->now_s(); },
+                [&](Point pt) {
+                    if (ctx.should_stop()) return false;
+                    PETIT_OP_SPAN(common::OpCategory::Action, "assist_planet_gift");
+                    return ctx.touch->click(pt.x, pt.y);
+                },
+                [&](const std::string& msg) { detail::emit_info(ctx, msg); });
+            if (gift_outcome == PlanetGiftHelper::StepOutcome::SentGift) {
+                ++res.planet_gifts_sent;
+            }
+            if (gift_outcome != PlanetGiftHelper::StepOutcome::None) {
+                reset_jump_prompt_missing_streak();
+                continue;
+            }
+        }
 
         // 优先级 5：自动拾取/采集（tap/hold/step_forward + 细分黑白名单 + 吃食/对话互斥冷却）。
         const double pickup_cd = (pickup_mode == PickupTriggerMode::Tap) ? 0.24 : 0.30;

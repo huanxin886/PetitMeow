@@ -12,6 +12,7 @@
 #include "petit/food_vision.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/planet_gift.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
@@ -2834,6 +2835,128 @@ PETIT_TEST(FixHudMultiSignalSnowLightGroundAndFriendWorld) {
         EXPECT_EQ(safe_reward_clicks, 1);
         EXPECT_TRUE(res.popups_dismissed >= 1);
     }
+}
+
+// ---- PR #1871：常驻探索辅助「自动赠礼（友情惊喜礼盒）」720p 状态机、反色按钮与相对位置守卫 ----
+PETIT_TEST(PlanetGiftAssistStateMachineAndGeometryPr1871) {
+    // 1. 解析开关配置默认 false，可切换 true。
+    EXPECT_FALSE(petit::ExplorationAssistConfig::from_json("{}").enable_planet_gift);
+    EXPECT_TRUE(petit::ExplorationAssistConfig::from_json(R"({"enable_planet_gift":true})").enable_planet_gift);
+
+    // 2. 相对位置守卫 [-4, 75] x [160, 360]。
+    EXPECT_TRUE(petit::PlanetGiftHelper::is_valid_send_relative_offset(-4.0, 160.0));
+    EXPECT_TRUE(petit::PlanetGiftHelper::is_valid_send_relative_offset(20.0, 240.0));
+    EXPECT_TRUE(petit::PlanetGiftHelper::is_valid_send_relative_offset(75.0, 360.0));
+    EXPECT_FALSE(petit::PlanetGiftHelper::is_valid_send_relative_offset(-5.0, 240.0));
+    EXPECT_FALSE(petit::PlanetGiftHelper::is_valid_send_relative_offset(76.0, 240.0));
+    EXPECT_FALSE(petit::PlanetGiftHelper::is_valid_send_relative_offset(20.0, 159.0));
+    EXPECT_FALSE(petit::PlanetGiftHelper::is_valid_send_relative_offset(20.0, 361.0));
+
+    // 3. 加载真实 5 张 720p 模板（resource/resource/image/exploration/planet_gift/*.png）。
+    std::filesystem::path res_dir;
+    for (const auto& cand : {std::filesystem::path("resource/resource"),
+                             std::filesystem::path("../resource/resource"),
+                             std::filesystem::path("../../resource/resource")}) {
+        if (std::filesystem::is_directory(cand / "image/exploration/planet_gift")) {
+            res_dir = cand;
+            break;
+        }
+    }
+    EXPECT_TRUE(!res_dir.empty());
+    petit::ResourceResolver resolver(res_dir, {});
+    petit::PlanetGiftHelper helper;
+    EXPECT_TRUE(helper.init_from_resolver(resolver));
+    EXPECT_TRUE(helper.ready());
+
+    auto load_tpl = [&](const char* rel) {
+        const auto p = resolver.resolve_image(rel);
+        EXPECT_TRUE(p.has_value());
+        const auto r = petit::load_png_file(*p);
+        EXPECT_TRUE(r.ok());
+        return petit::to_bgr24(r.value.view());
+    };
+    const petit::Image tpl_prompt = load_tpl("exploration/planet_gift/prompt.png");
+    const petit::Image tpl_panel = load_tpl("exploration/planet_gift/panel.png");
+    const petit::Image tpl_box = load_tpl("exploration/planet_gift/box.png");
+    const petit::Image tpl_name = load_tpl("exploration/planet_gift/name.png");
+    const petit::Image tpl_send = load_tpl("exploration/planet_gift/send.png");
+
+    auto blit_bgr = [](petit::Image& dst, const petit::Image& src, int x0, int y0, bool invert = false) {
+        for (int y = 0; y < src.height(); ++y) {
+            if (y0 + y < 0 || y0 + y >= dst.height()) continue;
+            const std::uint8_t* sr = src.row(y);
+            std::uint8_t* dr = dst.row(y0 + y);
+            for (int x = 0; x < src.width(); ++x) {
+                if (x0 + x < 0 || x0 + x >= dst.width()) continue;
+                for (int c = 0; c < 3; ++c) {
+                    const std::uint8_t v = sr[x * 3 + c];
+                    dr[(x0 + x) * 3 + c] = invert ? static_cast<std::uint8_t>(255u - v) : v;
+                }
+            }
+        }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    double fake_now = 10.0;
+    std::vector<petit::Point> taps;
+    std::vector<std::string> logs;
+    auto do_tap = [&](petit::Point pt) {
+        taps.push_back(pt);
+        return true;
+    };
+    auto do_log = [&](const std::string& m) { logs.push_back(m); };
+
+    // Step 1: 靠近赠礼台（显示 prompt） -> 点击交互进入 Opening，冷却 0.55s。
+    petit::Image f_prompt = make_solid_frame(60, 80, 95);
+    blit_bgr(f_prompt, tpl_prompt, 840, 320);
+    EXPECT_EQ(helper.step(f_prompt.view(), mapper, fake_now, [&]() { return fake_now; }, do_tap, do_log),
+              petit::PlanetGiftHelper::StepOutcome::OpenedStand);
+    EXPECT_EQ(helper.stage(), petit::PlanetGiftHelper::Stage::Opening);
+    EXPECT_EQ(taps.size(), std::size_t{1});
+
+    // 冷却期内（+0.2s）跳过不动作。
+    fake_now += 0.20;
+    EXPECT_EQ(helper.step(f_prompt.view(), mapper, fake_now, [&]() { return fake_now; }, do_tap, do_log),
+              petit::PlanetGiftHelper::StepOutcome::None);
+
+    // Step 2: 打开面板后显示 panel + box（未选中礼盒） -> 点击礼盒进入 Selected。
+    fake_now += 0.50;
+    petit::Image f_box = make_solid_frame(50, 65, 80);
+    blit_bgr(f_box, tpl_panel, 900, 30);
+    blit_bgr(f_box, tpl_box, 960, 220);
+    EXPECT_EQ(helper.step(f_box.view(), mapper, fake_now, [&]() { return fake_now; }, do_tap, do_log),
+              petit::PlanetGiftHelper::StepOutcome::SelectedBox);
+    EXPECT_EQ(helper.stage(), petit::PlanetGiftHelper::Stage::Selected);
+    EXPECT_EQ(taps.size(), std::size_t{2});
+
+    // Step 3a: name 与 send 相对位置非法（dx = 150 > 75） -> 绝不误点赠送！
+    fake_now += 0.65;
+    petit::Image f_bad_pos = make_solid_frame(50, 65, 80);
+    blit_bgr(f_bad_pos, tpl_panel, 900, 30);
+    blit_bgr(f_bad_pos, tpl_name, 560, 180); // center ~(624, 194)
+    blit_bgr(f_bad_pos, tpl_send, 780, 420); // center ~(804, 435), dx=+180 > 75
+    EXPECT_EQ(helper.step(f_bad_pos.view(), mapper, fake_now, [&]() { return fake_now; }, do_tap, do_log),
+              petit::PlanetGiftHelper::StepOutcome::None);
+    EXPECT_EQ(taps.size(), std::size_t{2});
+
+    // Step 3b: name 与反色聚焦态 send（invert=true）且相对位置合法（dx~+10, dy~+240） -> 命中并点击赠送，冷却 5.0s！
+    petit::Image f_send = make_solid_frame(50, 65, 80);
+    blit_bgr(f_send, tpl_panel, 900, 30);
+    blit_bgr(f_send, tpl_name, 600, 180);           // center ~(664, 194)
+    blit_bgr(f_send, tpl_send, 650, 420, true);     // inverted! center ~(674, 435), dx=+10, dy=+241
+    EXPECT_EQ(helper.step(f_send.view(), mapper, fake_now, [&]() { return fake_now; }, do_tap, do_log),
+              petit::PlanetGiftHelper::StepOutcome::SentGift);
+    EXPECT_EQ(helper.stage(), petit::PlanetGiftHelper::Stage::Ready);
+    EXPECT_EQ(taps.size(), std::size_t{3});
+
+    // 5s 冷却期内不重复触发，满 5s 后恢复可再次触发。
+    fake_now += 4.5;
+    EXPECT_EQ(helper.step(f_send.view(), mapper, fake_now, [&]() { return fake_now; }, do_tap, do_log),
+              petit::PlanetGiftHelper::StepOutcome::None);
+    fake_now += 0.6;
+    EXPECT_EQ(helper.step(f_send.view(), mapper, fake_now, [&]() { return fake_now; }, do_tap, do_log),
+              petit::PlanetGiftHelper::StepOutcome::SentGift);
+    EXPECT_EQ(taps.size(), std::size_t{4});
 }
 
 int main() {

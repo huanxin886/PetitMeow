@@ -461,6 +461,7 @@ add_library(petit_tasks STATIC
 
     # Domain 5: explore（常驻探索辅助/节奏挑战/拾取/自定义序列/移动控制与运行期诊断）
     src/tasks/explore/tasks.cpp
+    src/tasks/explore/planet_gift.cpp
     src/tasks/explore/task_assist.cpp
     src/tasks/explore/task_assist_single.cpp
     src/tasks/explore/task_rhythm_challenge.cpp

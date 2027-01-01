@@ -414,6 +414,8 @@ EXPECTED_ADDED_OPTIONS = {
     "NpcChat_CustomRounds",
     # PR #1689/#1881：自动烹饪「今日熟练度已满时停止」开关
     "Cooking_StopWhenDailyFull",
+    # PR #1871：常驻探索辅助自动赠礼（友情惊喜礼盒）
+    "Explore_EnablePlanetGift",
 }
 
 
@@ -507,7 +509,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 51, "groups": 8, "presets": 8, "options": 389})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 51, "groups": 8, "presets": 8, "options": 390})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -555,7 +557,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 389)
+        self.assertEqual(len(disk_opts), 390)
 
         # PR #1794: NpcChat_Rounds supports 150 / 250 / custom (1-999) with conditional NpcChat_CustomRounds
         npc_rounds = disk_opts["NpcChat_Rounds"]
@@ -1202,7 +1204,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "PetitAutoTongs": (None, ["Tongs_MaxCatches", "Tongs_AutoEat", "Tongs_MaxMinutes"]),
             "PetitAutoNavigate": (None, ["Nav_TargetType", "Nav_TargetName", "Nav_TimeoutS", "Nav_AllowSprint", "Nav_AllowJump", "Nav_CheckpointDensity"]),
             "PetitNpcChat": (None, ["NpcChat_Target", "NpcChat_TargetName", "NpcChat_NavMode", "NpcChat_Rounds"]),
-            "PetitExplorationAssist": (["Explore_EnableRhythmAudio", "Explore_AutoReelUseKnockAudio"], None),
+            "PetitExplorationAssist": (["Explore_EnableRhythmAudio", "Explore_AutoReelUseKnockAudio", "Explore_EnablePlanetGift"], None),
             "PetitShopBulkBuy": (["ShopBuy_AutoNavigate"], None),
             "PetitAutoRhythm": (["Rhythm_EnableAudio"], None),
             "PetitAutoWoodcutting": (None, ["Wood_RouteStyle", "Wood_MapNavToStart"]),
