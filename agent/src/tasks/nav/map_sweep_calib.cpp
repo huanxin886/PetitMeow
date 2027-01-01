@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "petit/common/vision/mask_ops.hpp"
+#include "petit/grid_diff_localizer.hpp"
 #include "petit/nav/camera_control.hpp"
 #include "petit/nav/flat_grid_stitch.hpp"
 #include "petit/nav/homography_stitch.hpp"
@@ -1129,6 +1130,79 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
     std::vector<double> west_walls = {0.0}; // SW 归位起点必位于西物理边界
     std::vector<double> east_walls;
     FlatGridHpFeature cur_hp = make_flat_grid_hp_feature(cur.view(), inner_roi);
+    const int turn_tile_h = (inner_roi.h >= 48) ? inner_roi.h : safe_crop.h;
+    double active_v_scale = 1.0;
+    bool row0_reanchored = false;
+    bool verify_first_turn = false;
+
+    struct RowTurnTile {
+        int tile_id = 0;
+        double x_px = 0.0;
+        FlatGridHpFeature hp{};
+    };
+    std::vector<RowTurnTile> prev_row_tiles;
+
+    // PR #1896：基于上下两行独立瓦片对做换行重叠共识校验（_MIN_PEAK=0.31, _TOLERANCE=9.0px, dy > 0.57*h 越界早退）。
+    auto evaluate_adjacent_row_turn =
+        [&](const std::vector<RowTurnTile>& below_row,
+            const std::vector<RowTurnTile>& above_row) -> RowTurnConsensusResult {
+        std::vector<std::pair<std::size_t, std::size_t>> raw_pairs;
+        if (below_row.empty() || above_row.empty()) {
+            return evaluate_row_turn_consensus({}, turn_tile_h);
+        }
+        // 物理换向角点必检，同时按最近水平坐标配对独立列瓦片（每行至多采 9 对控制开销）。
+        raw_pairs.emplace_back(below_row.size() - 1u, std::size_t{0});
+        if (below_row.size() >= 2u && above_row.size() >= 2u) {
+            raw_pairs.emplace_back(std::size_t{0}, above_row.size() - 1u);
+        }
+        for (std::size_t ai = 0; ai < above_row.size(); ++ai) {
+            std::size_t best_bi = 0;
+            double best_dx = std::abs(above_row[ai].x_px - below_row[0].x_px);
+            for (std::size_t bi = 1; bi < below_row.size(); ++bi) {
+                const double d = std::abs(above_row[ai].x_px - below_row[bi].x_px);
+                if (d < best_dx) {
+                    best_dx = d;
+                    best_bi = bi;
+                }
+            }
+            const bool dup = std::any_of(
+                raw_pairs.begin(), raw_pairs.end(),
+                [&](const auto& p) { return p.first == best_bi && p.second == ai; });
+            if (!dup) {
+                raw_pairs.emplace_back(best_bi, ai);
+            }
+        }
+        std::vector<std::pair<std::size_t, std::size_t>> sampled;
+        if (raw_pairs.size() <= 9u) {
+            sampled = std::move(raw_pairs);
+        } else {
+            sampled.reserve(9u);
+            for (std::size_t t = 0; t < 9u; ++t) {
+                const std::size_t idx = (t * (raw_pairs.size() - 1u)) / 8u;
+                sampled.push_back(raw_pairs[idx]);
+            }
+        }
+
+        const double exp_turn_dy = -median_step(step_y_hist, out.nominal_step_y_px * 0.92);
+        const double search_nom_y = std::max(out.nominal_step_y_px, static_cast<double>(turn_tile_h) * 0.52);
+        std::vector<RowTurnOverlapSample> overlap_samples;
+        overlap_samples.reserve(sampled.size());
+        for (const auto& [bi, ai] : sampled) {
+            double odx = 0.0, ody = 0.0, oncc = 0.0;
+            if (measure_flat_grid_step_translation(below_row[bi].hp, above_row[ai].hp,
+                                                   /*dr=*/-1, /*dc=*/0,
+                                                   out.nominal_step_x_px, search_nom_y,
+                                                   0.0, exp_turn_dy,
+                                                   /*allow_partial=*/true, std::nullopt,
+                                                   odx, ody, oncc)) {
+                overlap_samples.push_back(RowTurnOverlapSample{
+                    below_row[bi].tile_id, above_row[ai].tile_id, odx, ody, oncc});
+            }
+        }
+        return evaluate_row_turn_consensus(
+            overlap_samples, turn_tile_h,
+            kRowTurnMinPeak, kRowTurnTolerancePx, kRowTurnMaxDyHeightRatio);
+    };
 
     auto advance_checked = [&](int dr, int dc, Image& io_cur, FlatGridHpFeature& io_hp,
                                FlatGridHpFeature& out_prev_hp, double& out_pre_x, double& out_pre_y,
@@ -1141,8 +1215,9 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
         out_sdy = 0.0;
         out_sncc = 0.0;
         out_measured_ok = false;
+        const double pan_scale = (dr != 0 && dc == 0) ? active_v_scale : 1.0;
         for (int attempt = 0; attempt < 2 && !ctx.should_stop(); ++attempt) {
-            pan_cell(dr, dc, 1.0);
+            pan_cell(dr, dc, pan_scale);
             auto cap = ctx.frames->capture();
             if (!cap.ok() || cap.value.empty()) return false;
             io_cur = std::move(cap.value);
@@ -1150,9 +1225,13 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
                 io_hp = make_flat_grid_hp_feature(io_cur.view(), inner_roi);
                 const double exp_dx = static_cast<double>(dc) * median_step(step_x_hist, out.nominal_step_x_px * 0.92);
                 const double exp_dy = static_cast<double>(dr) * median_step(step_y_hist, out.nominal_step_y_px * 0.92);
+                const double search_nom_y =
+                    (dr != 0 && dc == 0)
+                        ? std::max(out.nominal_step_y_px, static_cast<double>(turn_tile_h) * 0.52)
+                        : out.nominal_step_y_px;
                 // 先按内部满步（>=0.62*exp）测距杜绝纯海 1 区块周期混叠；若下一步撞墙停滞则自动回溯重测撞墙短步。
                 if (measure_flat_grid_step_translation(out_prev_hp, io_hp, dr, dc,
-                                                       out.nominal_step_x_px, out.nominal_step_y_px,
+                                                       out.nominal_step_x_px, search_nom_y,
                                                        exp_dx, exp_dy,
                                                        /*allow_partial=*/false, std::nullopt,
                                                        out_sdx, out_sdy, out_sncc)) {
@@ -1181,7 +1260,9 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
     for (int r_s = 0; r_s < max_rows && !ctx.should_stop(); ++r_s) {
         const int dc = ((r_s % 2) == 0) ? +1 : -1;
         row_start_tile_idx = out.tiles.size();
+        std::vector<RowTurnTile> cur_row_tiles;
         record_cell(r_s, cur_c, cur);
+        cur_row_tiles.push_back(RowTurnTile{static_cast<int>(out.tiles.size() - 1u), cur_x_px, cur_hp});
 
         bool has_last_h = false;
         FlatGridHpFeature last_h_prev_hp{};
@@ -1225,6 +1306,9 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
                                 out.tiles[last_h_tile_idx].measured_x_px = cur_x_px;
                                 out.tiles[last_h_tile_idx].measured_y_px = cur_y_px;
                             }
+                            if (!cur_row_tiles.empty()) {
+                                cur_row_tiles.back().x_px = cur_x_px;
+                            }
                         }
                     } else if (wall_dx.has_value()) {
                         cur_x_px = last_h_pre_x + *wall_dx;
@@ -1232,6 +1316,9 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
                         if (last_h_tile_idx < out.tiles.size()) {
                             out.tiles[last_h_tile_idx].measured_x_px = cur_x_px;
                             out.tiles[last_h_tile_idx].measured_y_px = cur_y_px;
+                        }
+                        if (!cur_row_tiles.empty()) {
+                            cur_row_tiles.back().x_px = cur_x_px;
                         }
                     }
                     if (dc > 0) east_walls.push_back(cur_x_px);
@@ -1245,6 +1332,7 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
             }
             cur_c += dc;
             record_cell(r_s, cur_c, cur);
+            cur_row_tiles.push_back(RowTurnTile{static_cast<int>(out.tiles.size() - 1u), cur_x_px, cur_hp});
             has_last_h = true;
             last_h_prev_hp = std::move(step_prev_hp);
             last_h_pre_x = pre_x;
@@ -1255,11 +1343,31 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
             last_h_tile_idx = out.tiles.size() - 1u;
         }
 
+        if (r_s == 0 && cur_row_tiles.size() <= 1u) {
+            return Result<SweepCaptureResult>::failure("平面扫描中止：首行未检测到横向位移");
+        }
+        if (r_s >= 1 && !prev_row_tiles.empty() && !cur_row_tiles.empty()) {
+            const RowTurnConsensusResult turn_res = evaluate_adjacent_row_turn(prev_row_tiles, cur_row_tiles);
+            if (turn_res.exceeded_max_dy) {
+                return Result<SweepCaptureResult>::failure("平面扫描中止：换行实测纵向位移超出 0.57*h 重叠上限");
+            }
+            if (turn_res.status == RowTurnConsensusStatus::Conflict) {
+                return Result<SweepCaptureResult>::failure("平面扫描中止：换行两端纵向重叠冲突");
+            }
+            if (verify_first_turn && r_s == 1 && !turn_res.ok) {
+                return Result<SweepCaptureResult>::failure("平面扫描中止：首两行换行独立重叠预检未通过");
+            }
+        }
+
         if (r_s + 1 >= max_rows || ctx.should_stop()) break;
+        const Image row_end_frame = cur;
         FlatGridHpFeature v_prev_hp{};
         double v_pre_x = 0.0, v_pre_y = 0.0, v_sdx = 0.0, v_sdy = 0.0, v_sncc = 0.0;
         bool v_ok = false;
         if (!advance_checked(-1, 0, cur, cur_hp, v_prev_hp, v_pre_x, v_pre_y, v_sdx, v_sdy, v_sncc, v_ok)) {
+            if (r_s == 0) {
+                return Result<SweepCaptureResult>::failure("平面扫描中止：首个换行未检测到纵向位移");
+            }
             // 抵达北物理边界：仅当短步匹配显著高于原满步置信度（>= +0.08）时才采信北墙半步，
             // 杜绝最北纯海行把真实满步误缩为假短步压塌北岸！
             if (has_last_v) {
@@ -1286,6 +1394,53 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
             out.south_stop_reason = "north_physical_edge";
             break; // 连续 2 次确认抵达北物理边界，全岛 13x9 区块完整采集完毕
         }
+        // PR #1896 首行南边界重锚守卫：仅第 0 行具备已知南物理止点，若首个换行 |dy| > 0.57*h
+        // 则缩减纵向步幅、返回并核验南边界后重试一次，仍超限则立即早退。
+        if (r_s == 0) {
+            const double max_turn_dy = kRowTurnMaxDyHeightRatio * static_cast<double>(turn_tile_h);
+            if (!v_ok) {
+                verify_first_turn = true;
+            } else if (std::abs(v_sdy) > max_turn_dy) {
+                if (row0_reanchored) {
+                    return Result<SweepCaptureResult>::failure("平面扫描中止：校准后首个换行纵向步长仍过大");
+                }
+                const double shorter_scale = std::clamp(
+                    (0.45 * static_cast<double>(turn_tile_h) / std::abs(v_sdy)) * active_v_scale,
+                    0.35, active_v_scale * 0.85);
+                bool back_at_south = false;
+                for (int s_try = 0; s_try < 4 && !ctx.should_stop(); ++s_try) {
+                    const Image prev_s = cur;
+                    pan_cell(+1, 0, active_v_scale);
+                    auto cap_s = ctx.frames->capture();
+                    if (!cap_s.ok() || cap_s.value.empty()) break;
+                    cur = std::move(cap_s.value);
+                    if (is_flat_stalled(row_end_frame.view(), cur.view())) {
+                        back_at_south = true;
+                        break;
+                    }
+                    if (is_flat_stalled(prev_s.view(), cur.view())) {
+                        back_at_south = is_flat_stalled(row_end_frame.view(), cur.view());
+                        break;
+                    }
+                }
+                if (!back_at_south) {
+                    return Result<SweepCaptureResult>::failure("平面扫描中止：纵向校准后无法重新确认南边界");
+                }
+                cur = row_end_frame;
+                cur_hp = v_prev_hp;
+                cur_x_px = v_pre_x;
+                cur_y_px = v_pre_y;
+                active_v_scale = shorter_scale;
+                row0_reanchored = true;
+                verify_first_turn = true;
+                out.nominal_step_y_px = std::max(36.0, 2.0 * static_cast<double>(half_v) * active_v_scale);
+                if (!advance_checked(-1, 0, cur, cur_hp, v_prev_hp, v_pre_x, v_pre_y, v_sdx, v_sdy, v_sncc, v_ok) ||
+                    (v_ok && std::abs(v_sdy) > max_turn_dy)) {
+                    return Result<SweepCaptureResult>::failure("平面扫描中止：校准后首个换行纵向位移仍不可靠");
+                }
+            }
+        }
+        prev_row_tiles = std::move(cur_row_tiles);
         if (has_last_v && last_v_measured_ok) {
             step_y_hist.push_back(std::abs(last_v_dy_used));
         }

@@ -549,6 +549,7 @@ add_library(petit_tasks STATIC
     src/tasks/nav/dock_departure.cpp
     src/tasks/nav/spot_tour_planner.cpp
     src/tasks/nav/mobile_map_io.cpp
+    src/tasks/nav/grid_diff_localizer.cpp
     src/tasks/nav/nav_session.cpp
     src/tasks/nav/coast_navigator.cpp
     src/tasks/nav/start_point_navigator.cpp
@@ -1126,6 +1127,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_beach_capture_tracker COST 25)
     # Upstream 2027-01-01 sync Wave 3C–3F host unit tests
     petit_add_host_test(test_value_cook COST 25)
+    petit_add_host_test(test_nav_v2_phase_jump COST 25)
     petit_add_host_test(test_backpack_scan COST 30)
     petit_add_host_test(test_craft_queue COST 30)
 endif()

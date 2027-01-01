@@ -11,6 +11,7 @@
 
 #include "petit/common/runtime/telemetry.hpp"
 #include "petit/exploration_vision.hpp"
+#include "petit/grid_diff_localizer.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/homography_stitch.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -2052,8 +2053,8 @@ bool NavSession::step_along_path(TaskContext& ctx,
         const double now_s = ctx.clock->now_s();
         if ((now_s - last_jump_s) < 0.55) return false;
         if (!::petit::JumpPromptDetector::is_visible(frame.view(), *ctx.mapper)) return false;
-        // 画面右下角已真实匹配到跳跃图标：多指模式用 contact 2 并发按跳（不断左摇杆），单指模式安全切指点击。
-        (void)joy.tap_slot("jump_button", 0.05, resume_move);
+        // 画面右下角已真实匹配到跳跃图标：仅在 tap_slot 确认发出输入时更新冷却与停滞计数。
+        if (!joy.tap_slot("jump_button", 0.05, resume_move)) return false;
         last_jump_s = ctx.clock->now_s();
         flat_stall_steps_ = 0;
         return true;
@@ -2200,6 +2201,14 @@ bool NavSession::step_along_path(TaskContext& ctx,
             const std::uint8_t se = grid_.elevation_at(start_g.x, start_g.y);
             const std::uint8_t de = grid_.elevation_at(next_wp.gx, next_wp.gy);
             (void)elevation_step_extra_cost(se, de, &elev_cliff_jump);
+            // 与 PR #1827 JUMP_RULES_VERSION=2（kStepDownFreeM = 0.33m）对齐：
+            // 台地间单层 0.60m 上下阶均须走显式跳跃，不再视单层下阶为免跳平走。
+            static_assert(kJumpRulesVersion == 2, "Nav V2 expects JUMP_RULES_VERSION == 2");
+            if (!elev_cliff_jump && se >= 1u && de >= 1u && se != de) {
+                const double dh_m = (static_cast<double>(de) - static_cast<double>(se)) * kLevelM;
+                const StepTransitionKind tr = classify_step_transition(dh_m);
+                elev_cliff_jump = (tr == StepTransitionKind::JumpUp || tr == StepTransitionKind::JumpDown);
+            }
         }
         const bool need_jump = grid_.requires_jump(next_wp.gx, next_wp.gy) || elev_cliff_jump;
         const bool allow_jump_this_step = options_.auto_jump_on_prompt || need_jump;
@@ -2233,14 +2242,9 @@ bool NavSession::step_along_path(TaskContext& ctx,
         // 确保每 ~1.3m 复核一次画面/卡滞/滑墙与跳跃提示；若本拍触发新起跳，确保至少推满 0.45s。
         // 接近最终目标点 <=2.2 格时收短步时并在步末收杆，防止继续持杆穿过截帧/ONNX 耗时直接越过目标点折返。
         const bool approaching_final_goal = (wp_idx + 1u == path.size()) && (dist_to_wp <= 2.2);
-        double step_dt = std::clamp(
+        const double step_dt = std::clamp(
             dist_to_wp / std::max(0.5, calib_.v_walk) + startup_pad,
             approaching_final_goal ? 0.08 : 0.12, 0.45);
-        if (should_tap_jump) {
-            // 真实跳跃翻越包含 ~0.50s 起跳腾空动作 + 落地推进余量：推满 0.62s 既确保平稳落地，
-            // 又使 accounted_dt >= 0.60s 准确扣减悬崖翻越停顿、不致虚高位移跳过目标崖顶。
-            step_dt = 0.62;
-        }
         // 多指模式下遇到真实跳跃图标严禁先松左手摇杆，保持前推并发 contact 2 翻越台子；
         // 单指无障碍模式保持先松摇杆再单指点击跳跃钮的零冲突契约。
         const bool release_after =
@@ -2256,21 +2260,39 @@ bool NavSession::step_along_path(TaskContext& ctx,
         bool fresh_start_this_step = !was_holding_before_step;
         bool did_jump_tap = false;
 
+        // PR #1827 定时台阶跳：仅在 JumpPromptDetector::is_visible 门控与冷却通过且 tap_slot 返回 true 时生效；
+        // 点跳后仅继续推杆 kStepPostJumpHoldS (0.20s)，随即抬起左摇杆并静候 kStepLandingSettleS (0.80s)
+        // 完成固定 1.228m Root Motion 落地收招，彻底消除旧版固定 0.62s 推杆的落地过冲。
+        auto execute_timed_jump_after_tap = [&](double stick_angle, bool release_for_settle) -> bool {
+            if (!joy.tap_slot("jump_button", 0.05, /*resume_move=*/true)) {
+                return false;
+            }
+            did_jump_tap = true;
+            last_jump_edge = cur_step_edge_canon;
+            has_last_jump_edge = true;
+            last_jump_s = ctx.clock->now_s();
+            flat_stall_steps_ = 0;
+            (void)joy.step_move(stick_angle, 1.0, kStepPostJumpHoldS, release_for_settle);
+            actual_move_dt = std::max(kStepPostJumpHoldS, ctx.clock->now_s() - move_t0);
+            if (release_for_settle && !ctx.should_stop()) {
+                sleep_interruptible(ctx, kStepLandingSettleS);
+            }
+            return true;
+        };
+
         if (use_locked_camera_360) {
             // 锁镜头 360° 全向摇杆驱动：全程零右屏触控（0 次 drag_camera），直接将世界目标方位投影到屏幕摇杆角。
             move_rel_deg = locked_rel_deg;
             const double stick_angle = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
             move_t0 = ctx.clock->now_s();
+            bool timed_jump_done = false;
             if (should_tap_jump && (ctx.clock->now_s() - last_jump_s) >= 0.55) {
                 (void)joy.push(stick_angle, 1.0);
-                (void)joy.tap_slot("jump_button", 0.05, /*resume_move=*/true);
-                did_jump_tap = true;
-                last_jump_edge = cur_step_edge_canon;
-                has_last_jump_edge = true;
-                last_jump_s = ctx.clock->now_s();
-                flat_stall_steps_ = 0;
+                timed_jump_done = execute_timed_jump_after_tap(stick_angle, /*release_for_settle=*/true);
             }
-            (void)joy.step_move(stick_angle, 1.0, step_dt, release_after);
+            if (!timed_jump_done) {
+                (void)joy.step_move(stick_angle, 1.0, step_dt, release_after);
+            }
         } else if (joy.is_multitouch()) {
             // 实抓 cmd 150 证实：未按摇杆起步即并发大转镜或行进中 >45° 大转角易被多点触控吞帧丢角，
             // 而静止 mode=inplace 转镜精度 >93%；故未按杆 >30° 或行进中 >45° 均走静止转镜，行进并发仅作 <=45° 温和修偏。
@@ -2383,42 +2405,45 @@ bool NavSession::step_along_path(TaskContext& ctx,
 
                 move_t0 = ctx.clock->now_s();
                 (void)joy.push(mid_stick, 1.0);
+                bool timed_jump_done = false;
                 if (should_tap_jump && (ctx.clock->now_s() - last_jump_s) >= 0.55) {
-                    (void)joy.tap_slot("jump_button", 0.05, /*resume_move=*/true);
-                    did_jump_tap = true;
-                    last_jump_edge = cur_step_edge_canon;
-                    has_last_jump_edge = true;
-                    last_jump_s = ctx.clock->now_s();
-                    flat_stall_steps_ = 0;
+                    const bool release_for_settle = need_jump || !keep_holding;
+                    timed_jump_done = execute_timed_jump_after_tap(mid_stick, release_for_settle);
+                    if (timed_jump_done) {
+                        applied_cam_dx = 0.0;
+                        post_yaw = p.yaw_deg;
+                        move_rel_deg = angle_diff_deg(desired_yaw, post_yaw);
+                    }
                 }
-                const double cam_t0 = ctx.clock->now_s();
-                const bool cam_ok = joy.drag_camera(applied_cam_dx, 0.0, 8, 0.025, /*resume_move=*/true);
-                if (ctx.should_stop()) break;
-                double eff_post_stick = post_stick;
-                if (!cam_ok) {
-                    applied_cam_dx = 0.0;
-                    post_yaw = p.yaw_deg;
-                    move_rel_deg = angle_diff_deg(desired_yaw, post_yaw);
-                    eff_post_stick = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
+                if (!timed_jump_done) {
+                    const double cam_t0 = ctx.clock->now_s();
+                    const bool cam_ok = joy.drag_camera(applied_cam_dx, 0.0, 8, 0.025, /*resume_move=*/true);
+                    if (ctx.should_stop()) break;
+                    double eff_post_stick = post_stick;
+                    if (!cam_ok) {
+                        applied_cam_dx = 0.0;
+                        post_yaw = p.yaw_deg;
+                        move_rel_deg = angle_diff_deg(desired_yaw, post_yaw);
+                        eff_post_stick = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
+                    }
+                    const double cam_elapsed = std::max(0.0, ctx.clock->now_s() - cam_t0);
+                    const double rem_dt = std::max(0.02, step_dt - cam_elapsed);
+                    actual_move_dt = cam_elapsed + rem_dt;
+                    (void)joy.step_move(eff_post_stick, 1.0, rem_dt, release_after);
                 }
-                const double cam_elapsed = std::max(0.0, ctx.clock->now_s() - cam_t0);
-                const double rem_dt = std::max(0.02, step_dt - cam_elapsed);
-                actual_move_dt = cam_elapsed + rem_dt;
-                (void)joy.step_move(eff_post_stick, 1.0, rem_dt, release_after);
             } else {
                 move_rel_deg = angle_diff_deg(desired_yaw, p.yaw_deg);
                 const double stick_angle = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
                 move_t0 = ctx.clock->now_s();
+                bool timed_jump_done = false;
                 if (should_tap_jump && (ctx.clock->now_s() - last_jump_s) >= 0.55) {
+                    const bool release_for_settle = need_jump || !keep_holding;
                     (void)joy.push(stick_angle, 1.0);
-                    (void)joy.tap_slot("jump_button", 0.05, /*resume_move=*/true);
-                    did_jump_tap = true;
-                    last_jump_edge = cur_step_edge_canon;
-                    has_last_jump_edge = true;
-                    last_jump_s = ctx.clock->now_s();
-                    flat_stall_steps_ = 0;
+                    timed_jump_done = execute_timed_jump_after_tap(stick_angle, release_for_settle);
                 }
-                (void)joy.step_move(stick_angle, 1.0, step_dt, release_after);
+                if (!timed_jump_done) {
+                    (void)joy.step_move(stick_angle, 1.0, step_dt, release_after);
+                }
             }
         } else {
             // 单指 Accessibility 模式：死区收为 26° 优先靠斜推 move_rel_deg 微调，减少停步切指。
@@ -2438,16 +2463,28 @@ bool NavSession::step_along_path(TaskContext& ctx,
             (void)joy.step_move(stick_angle, 1.0, step_dt, release_after);
         }
 
-        if (should_tap_jump && !did_jump_tap && !ctx.should_stop()) {
+        if (should_tap_jump && !did_jump_tap && !ctx.should_stop() &&
+            (ctx.clock->now_s() - last_jump_s) >= 0.55) {
             const bool keep_push_during_jump = joy.is_multitouch() && !release_after;
-            (void)joy.tap_slot("jump_button", 0.05, keep_push_during_jump);
-            did_jump_tap = true;
-            last_jump_edge = cur_step_edge_canon;
-            has_last_jump_edge = true;
-            last_jump_s = ctx.clock->now_s();
-            if (keep_push_during_jump && !ctx.should_stop()) {
-                ctx.clock->sleep_s(0.16);
-                actual_move_dt += 0.16;
+            if (joy.tap_slot("jump_button", 0.05, keep_push_during_jump)) {
+                did_jump_tap = true;
+                last_jump_edge = cur_step_edge_canon;
+                has_last_jump_edge = true;
+                last_jump_s = ctx.clock->now_s();
+                flat_stall_steps_ = 0;
+                if (keep_push_during_jump && !ctx.should_stop()) {
+                    const bool release_for_settle = use_locked_camera_360 || need_jump || !keep_holding;
+                    ctx.clock->sleep_s(kStepPostJumpHoldS);
+                    actual_move_dt += kStepPostJumpHoldS;
+                    if (release_for_settle) {
+                        joy.release_move(TouchReleaseReason::NormalHold);
+                        if (!ctx.should_stop()) {
+                            sleep_interruptible(ctx, kStepLandingSettleS);
+                        }
+                    }
+                } else if (!ctx.should_stop()) {
+                    sleep_interruptible(ctx, kStepLandingSettleS);
+                }
             }
         }
         if (ctx.should_stop()) break;
@@ -2511,7 +2548,7 @@ bool NavSession::step_along_path(TaskContext& ctx,
             if (!did_jump_tap &&
                 try_auto_jump_on_prompt(out_cur_frame, !release_after, allow_jump_this_step) &&
                 joy.is_multitouch() && !release_after && !ctx.should_stop()) {
-                ctx.clock->sleep_s(0.16);
+                ctx.clock->sleep_s(kStepPostJumpHoldS);
             }
         } else {
             (void)record_motion(empty_img, empty_img, mcmd);
