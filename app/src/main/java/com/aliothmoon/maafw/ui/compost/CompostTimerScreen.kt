@@ -95,6 +95,11 @@ object CompostTimerRoutes {
     const val COMPOST_TIMER = "compost_timer"
 }
 
+private enum class CompostPageTab {
+    TIMERS,
+    PLANNER,
+}
+
 private val DUE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
 /**
@@ -147,6 +152,7 @@ fun CompostTimerScreen(
     }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
 
+    var selectedTab by rememberSaveable { mutableStateOf(CompostPageTab.TIMERS) }
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var pendingCancelSlot by remember { mutableStateOf<CompostSlotRecord?>(null) }
     var showUnblockDialog by remember { mutableStateOf(false) }
@@ -186,15 +192,17 @@ fun CompostTimerScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showCreateDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = stringResource(R.string.compost_action_add_batch),
-                )
+            if (selectedTab == CompostPageTab.TIMERS) {
+                FloatingActionButton(
+                    onClick = { showCreateDialog = true },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = stringResource(R.string.compost_action_add_batch),
+                    )
+                }
             }
         },
     ) { padding ->
@@ -211,73 +219,112 @@ fun CompostTimerScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md),
         ) {
-            if (uiState.isPersistBlocked || uiState.storageError != null) {
-                item(key = "storage_warning") {
-                    CompostStorageErrorCard(
-                        isBlocked = uiState.isPersistBlocked,
-                        onRequestReset = { showUnblockDialog = true },
+            item(key = "view_tabs") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    MaaChoiceChip(
+                        label = stringResource(R.string.compost_tab_timers),
+                        selected = selectedTab == CompostPageTab.TIMERS,
+                        onClick = { selectedTab = CompostPageTab.TIMERS },
+                    )
+                    MaaChoiceChip(
+                        label = stringResource(R.string.compost_tab_planner),
+                        selected = selectedTab == CompostPageTab.PLANNER,
+                        onClick = { selectedTab = CompostPageTab.PLANNER },
                     )
                 }
             }
 
-            item(key = "overview") {
-                CompostOverviewCard(
-                    runningCount = uiState.runningCount,
-                    readyCount = uiState.readyCount,
-                    reminderMuted = uiState.reminderMuted,
-                    onToggleMuted = { muted ->
-                        if (!vm.setReminderMuted(muted)) {
-                            Toast.makeText(context, R.string.compost_toast_save_failed, Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onClearAllReady = {
-                        val removed = vm.clearAllReady()
-                        if (removed > 0) {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.compost_toast_cleared_ready_fmt, removed),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    },
-                )
-            }
+            if (selectedTab == CompostPageTab.PLANNER) {
+                item(key = "planner_host") {
+                    FertilizerPlannerHost(
+                        nowMs = uiState.nowMs,
+                        onStartTimer = { bags, label ->
+                            val slotIndex = uiState.recommendedSlotIndex()
+                            if (vm.startBatch(slotIndex = slotIndex, bags = bags, label = label)) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.compost_toast_timer_started_fmt, slotIndex, bags),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                selectedTab = CompostPageTab.TIMERS
+                            } else {
+                                Toast.makeText(context, R.string.compost_toast_save_failed, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                }
+            } else {
+                if (uiState.isPersistBlocked || uiState.storageError != null) {
+                    item(key = "storage_warning") {
+                        CompostStorageErrorCard(
+                            isBlocked = uiState.isPersistBlocked,
+                            onRequestReset = { showUnblockDialog = true },
+                        )
+                    }
+                }
 
-            if (uiState.activeSlots.isEmpty()) {
-                item(key = "empty") {
-                    MaaCard {
-                        MaaEmptyState(
-                            icon = Icons.Outlined.Eco,
-                            title = stringResource(R.string.compost_empty_title),
-                            hint = stringResource(R.string.compost_empty_hint),
-                            modifier = Modifier.padding(vertical = MaaDesignTokens.Spacing.lg),
-                            action = {
-                                MaaButton(onClick = { showCreateDialog = true }) {
-                                    Text(text = stringResource(R.string.compost_action_add_batch))
+                item(key = "overview") {
+                    CompostOverviewCard(
+                        runningCount = uiState.runningCount,
+                        readyCount = uiState.readyCount,
+                        reminderMuted = uiState.reminderMuted,
+                        onToggleMuted = { muted ->
+                            if (!vm.setReminderMuted(muted)) {
+                                Toast.makeText(context, R.string.compost_toast_save_failed, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onClearAllReady = {
+                            val removed = vm.clearAllReady()
+                            if (removed > 0) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.compost_toast_cleared_ready_fmt, removed),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                    )
+                }
+
+                if (uiState.activeSlots.isEmpty()) {
+                    item(key = "empty") {
+                        MaaCard {
+                            MaaEmptyState(
+                                icon = Icons.Outlined.Eco,
+                                title = stringResource(R.string.compost_empty_title),
+                                hint = stringResource(R.string.compost_empty_hint),
+                                modifier = Modifier.padding(vertical = MaaDesignTokens.Spacing.lg),
+                                action = {
+                                    MaaButton(onClick = { showCreateDialog = true }) {
+                                        Text(text = stringResource(R.string.compost_action_add_batch))
+                                    }
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    items(uiState.activeSlots, key = { it.id }) { slot ->
+                        CompostSlotCard(
+                            slot = slot,
+                            nowMs = uiState.nowMs,
+                            globalMuted = uiState.reminderMuted,
+                            onToggleReminder = { enabled ->
+                                if (!vm.setSlotReminderEnabled(slot.id, enabled)) {
+                                    Toast.makeText(context, R.string.compost_toast_save_failed, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onPrimaryAction = {
+                                if (slot.statusAt(uiState.nowMs) == CompostSlotStatus.READY) {
+                                    vm.clearSlot(slot.id)
+                                } else {
+                                    pendingCancelSlot = slot
                                 }
                             },
                         )
                     }
-                }
-            } else {
-                items(uiState.activeSlots, key = { it.id }) { slot ->
-                    CompostSlotCard(
-                        slot = slot,
-                        nowMs = uiState.nowMs,
-                        globalMuted = uiState.reminderMuted,
-                        onToggleReminder = { enabled ->
-                            if (!vm.setSlotReminderEnabled(slot.id, enabled)) {
-                                Toast.makeText(context, R.string.compost_toast_save_failed, Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onPrimaryAction = {
-                            if (slot.statusAt(uiState.nowMs) == CompostSlotStatus.READY) {
-                                vm.clearSlot(slot.id)
-                            } else {
-                                pendingCancelSlot = slot
-                            }
-                        },
-                    )
                 }
             }
         }

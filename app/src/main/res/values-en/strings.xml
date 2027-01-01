@@ -4123,6 +4123,110 @@
     <string name="compost_notify_channel_desc">One-shot local notifications when compost batches finish fermenting</string>
     <string name="compost_notify_ready_title_fmt">%1$s Ready</string>
     <string name="compost_notify_ready_body_fmt">%1$d bags should be ready to collect. Duration %2$dh %3$dm · Expected %4$s</string>
+    <string name="compost_tab_timers">Timers</string>
+    <string name="compost_tab_planner">N-P-K Planner</string>
+    <string name="compost_planner_mode_wizard">Step-by-Step Wizard</string>
+    <string name="compost_planner_mode_calc">Full Calculator</string>
+    <string name="compost_fert_prolific">Prolific Fertilizer</string>
+    <string name="compost_fert_superior">Superior Fertilizer</string>
+    <string name="compost_fert_faster">Fast-Grow Fertilizer</string>
+    <string name="compost_fert_prolific_cond">Base 50% weight (highest when neither Superior nor Fast-Grow triggers)</string>
+    <string name="compost_fert_superior_cond">Hidden threshold: N ≥ 8 &amp; K ≥ 2 → extra +20% (highest priority)</string>
+    <string name="compost_fert_faster_cond">Hidden threshold: P ≥ 6 &amp; K ≥ 2 → extra +20% (when Superior is not triggered)</string>
+    <string name="compost_rank_normal">Normal</string>
+    <string name="compost_rank_good">Good</string>
+    <string name="compost_rank_purple">Purple</string>
+    <string name="compost_rank_gold">Gold</string>
+    <string name="compost_mat_withered">Withered Seedling / Mystery Dish</string>
+    <string name="compost_mat_grass">Weeds / Grass</string>
+    <string name="compost_mat_bush">Shrub / Bush</string>
+    <string name="compost_mat_tree">Tree</string>
+    <string name="compost_mat_crop_fruit">Crop Fruit / Orchard Fruit</string>
+    <string name="compost_mat_mushroom">Mushroom</string>
+    <string name="compost_mat_wood_flower_ore">Wood / Flower / Ore</string>
+    <string name="compost_mat_resin">Tree Resin</string>
+    <string name="compost_mat_fish_bug_sea">Fish / Bug / Coastal Creature</string>
+    <string name="compost_mat_beach_shell">Beach Shells / Pickups</string>
+    <string name="compost_combo_sup_withered_title">Withered Seedling Combo</string>
+    <string name="compost_combo_sup_withered_note">2 Withered Seedlings give N=10 &amp; K=10 (+20% Superior), then basic crops raise the score.</string>
+    <string name="compost_combo_sup_withered_capped_note">2 Withered Seedlings give N=10 &amp; K=10 (+20% Superior), mixing Good-quality fruit to stay within 50 items.</string>
+    <string name="compost_combo_sup_crop_weed_title">Basic Fruit + Weeds</string>
+    <string name="compost_combo_sup_crop_weed_note">8 basic fruits (N=8) + 4 weeds (K=2) hit the exact +20% threshold at 10 score.</string>
+    <string name="compost_combo_sup_crop_weed_resin_title">Basic Fruit + Resin + Weeds</string>
+    <string name="compost_combo_sup_crop_weed_resin_note">8 basic fruits (N=8) + 4 weeds (K=2), topped up with basic tree resin (3 pts) to stay within 50 items.</string>
+    <string name="compost_combo_sup_rank1_title">Good-Quality Bulk Combo</string>
+    <string name="compost_combo_sup_rank1_note">Good-quality fruits give N=2 and 5 score each; 4 fruits + 4 weeds quickly fill high tiers.</string>
+    <string name="compost_combo_fast_fish_title">Basic Fish/Bugs + Weeds</string>
+    <string name="compost_combo_fast_fish_note">3 basic fish/bugs (P=6) + 4 weeds (K=2), avoiding high-N items so Fast-Grow +20% triggers.</string>
+    <string name="compost_combo_fast_withered_title">1 Withered + Basic Fish</string>
+    <string name="compost_combo_fast_withered_note">1 Withered Seedling (N=5/P=5/K=5, below N=8) + 1 basic fish reaches P=7 for +20% Fast-Grow.</string>
+    <string name="compost_combo_fast_beach_title">Free Beach Shells + Weeds</string>
+    <string name="compost_combo_fast_beach_note">12 beach shells (P=6) + 4 weeds (K=2) trigger +20% Fast-Grow at zero cost.</string>
+    <string name="compost_combo_fast_beach_capped_note">Beach shells (P≥6) + 4 weeds (K=2), swapping a few Good-quality shells to stay within 50 items.</string>
+    <string name="compost_combo_prolific_wood_title">Wood / Flowers Only (Zero K)</string>
+    <string name="compost_combo_prolific_wood_note">Avoid adding K≥2 so Prolific keeps its 50% base share using basic wood or flowers.</string>
+    <string name="compost_combo_prolific_wood_capped_note">Keep K=0 for 50% Prolific share, swapping Good-quality wood/flowers above 50 score to stay within 50 items.</string>
+    <string name="compost_combo_prolific_resin_title">Basic Resin + Wood (Low Count)</string>
+    <string name="compost_combo_prolific_resin_note">Basic resin gives 3 score with K=0, reaching high tiers under 30 items with 50% Prolific share.</string>
+    <string name="compost_combo_prolific_weed_title">Pure Weeds (Clear Weeding Box)</string>
+    <string name="compost_combo_prolific_weed_note">Pure weeds keep N=0 and P=0 so Prolific stays at 50% while draining the weeding box.</string>
+    <string name="compost_combo_prolific_bush_title">Bushes + Weeds (N=0, P=0)</string>
+    <string name="compost_combo_prolific_bush_note">Pair weeds with basic bushes (2 pts each) for high tiers with N=0/P=0 within 50 items.</string>
+    <string name="compost_deadline_panel_title">Deadline Reverse Planner</string>
+    <string name="compost_deadline_title">Latest Pickup Time</string>
+    <string name="compost_deadline_badge_today_fmt">Today (%1$s)</string>
+    <string name="compost_deadline_badge_tomorrow_fmt">Tomorrow (%1$s)</string>
+    <string name="compost_deadline_day_today">Today</string>
+    <string name="compost_deadline_day_tomorrow">Tomorrow</string>
+    <string name="compost_deadline_pick_time_fmt">Time %1$s</string>
+    <string name="compost_deadline_status_plenty_fmt">Plenty of time (all tiers 2h40m–%1$s)</string>
+    <string name="compost_deadline_status_partial_fmt">Up to %1$d bags</string>
+    <string name="compost_deadline_status_tight">Tight window</string>
+    <string name="compost_deadline_remaining_fmt">%1$s until deadline</string>
+    <string name="compost_deadline_presets_title">Quick Presets &amp; Adjustments</string>
+    <string name="compost_deadline_preset_noon">Midday</string>
+    <string name="compost_deadline_preset_midnight">Daily reset</string>
+    <string name="compost_deadline_preset_morning">Morning</string>
+    <string name="compost_deadline_preset_afternoon">Afternoon</string>
+    <string name="compost_deadline_tip_fmt">%1$d min until deadline. Recommended max tier: %2$d bags (%3$s, finishes around %4$s).</string>
+    <string name="compost_deadline_use_recommended_fmt">Use %1$d bags</string>
+    <string name="compost_deadline_no_fit">No tier can finish before the deadline. Try a later deadline.</string>
+    <string name="compost_deadline_recommended">Best</string>
+    <string name="compost_deadline_fits">Finishes on time</string>
+    <string name="compost_deadline_finish_by_fmt">Finishes ~%1$s</string>
+    <string name="compost_deadline_misses_fmt">Too late: ~%1$s</string>
+    <string name="compost_deadline_current_misses_fmt">Current target of %1$d bags finishes around %2$s, past the %3$s deadline.</string>
+    <string name="compost_planting_level_label">Planting Level</string>
+    <string name="compost_planting_level_chip_fmt">Lv.%1$d (Cap %2$d)</string>
+    <string name="compost_target_fert_label">Target Fertilizer</string>
+    <string name="compost_wizard_step_progress_fmt">Step %1$d / 3</string>
+    <string name="compost_wizard_step1_title">Step 1: Choose target fertilizer</string>
+    <string name="compost_wizard_step1_hint">Pick the fertilizer you want to make.</string>
+    <string name="compost_wizard_step2_title">Step 2: Confirm deadline</string>
+    <string name="compost_wizard_step2_hint">Choose the latest time you can collect it and confirm your planting level.</string>
+    <string name="compost_wizard_step3_title">Step 3: Pick a recipe matching your materials</string>
+    <string name="compost_wizard_step3_hint">This does not scan your bag. Pick a preset you have materials for, or apply it and fine-tune in the full calculator.</string>
+    <string name="compost_wizard_choose_combo">I have these</string>
+    <string name="compost_wizard_prev">Back</string>
+    <string name="compost_wizard_next">Next</string>
+    <string name="compost_wizard_reselect">Choose again</string>
+    <string name="compost_wizard_apply_calc">Load into calculator</string>
+    <string name="compost_wizard_start_timer">Start timer with plan</string>
+    <string name="compost_wizard_final_title">Final fertilizer plan</string>
+    <string name="compost_wizard_final_summary_fmt">%1$d bags · %2$s fermenting · finishes ~%3$s</string>
+    <string name="compost_wizard_no_tier">No tier can finish before the current deadline. Try a later deadline.</string>
+    <string name="compost_calc_summary_title">N-P-K &amp; Probability Preview</string>
+    <string name="compost_calc_npk_fmt">N: %1$s   P: %2$s   K: %3$s   Score: %4$s</string>
+    <string name="compost_calc_items_count_fmt">Items %1$d / %2$d</string>
+    <string name="compost_calc_output_fmt">Estimated %1$d bags · %2$s fermenting</string>
+    <string name="compost_calc_prob_fmt">%1$s %2$d%%</string>
+    <string name="compost_calc_limit_exceeded_fmt">%1$d items added, exceeding the %2$d-item barrel cap!</string>
+    <string name="compost_calc_overflow_fmt">Overflow %1$s pts · %3$s pts to next tier (%2$d bags)</string>
+    <string name="compost_calc_materials_title">Adjust Materials (tap rank to cycle)</string>
+    <string name="compost_calc_clear_inputs">Clear</string>
+    <string name="compost_calc_combos_title">Recommended Low-Cost Combos</string>
+    <string name="compost_calc_apply_combo">Apply</string>
+    <string name="compost_toast_timer_started_fmt">Started %2$d-bag timer in Bin #%1$d</string>
 
     <string name="bazaar_screen_title">Galactic Bazaar</string>
     <string name="bazaar_action_refresh">Refresh rotation calendar</string>

@@ -4109,6 +4109,110 @@
     <string name="compost_notify_channel_desc">配肥箱发酵完成后发送一次性系统通知</string>
     <string name="compost_notify_ready_title_fmt">%1$s 配肥完成</string>
     <string name="compost_notify_ready_body_fmt">预计 %1$d 份肥料已制作完成，记得前往领取！耗时 %2$d 小时 %3$d 分钟 · 预计完成 %4$s</string>
+    <string name="compost_tab_timers">倒计时槽位</string>
+    <string name="compost_tab_planner">N-P-K 配肥向导</string>
+    <string name="compost_planner_mode_wizard">分步向导</string>
+    <string name="compost_planner_mode_calc">完整计算器</string>
+    <string name="compost_fert_prolific">硕果累累肥</string>
+    <string name="compost_fert_superior">精品提质肥</string>
+    <string name="compost_fert_faster">速生促根肥</string>
+    <string name="compost_fert_prolific_cond">基础权重 50%（不触发提质/速生条件时占比最高）</string>
+    <string name="compost_fert_superior_cond">隐藏门槛：氮 N ≥ 8 且 钾 K ≥ 2 → 额外 +20%（优先级最高）</string>
+    <string name="compost_fert_faster_cond">隐藏门槛：磷 P ≥ 6 且 钾 K ≥ 2 → 额外 +20%（未触发提质时生效）</string>
+    <string name="compost_rank_normal">普通</string>
+    <string name="compost_rank_good">良</string>
+    <string name="compost_rank_purple">特优</string>
+    <string name="compost_rank_gold">特等</string>
+    <string name="compost_mat_withered">枯萎苗 / 神秘菜肴</string>
+    <string name="compost_mat_grass">杂草 / 野草</string>
+    <string name="compost_mat_bush">灌木</string>
+    <string name="compost_mat_tree">树木</string>
+    <string name="compost_mat_crop_fruit">作物果实 / 水果</string>
+    <string name="compost_mat_mushroom">蘑菇</string>
+    <string name="compost_mat_wood_flower_ore">木材 / 花朵 / 矿产</string>
+    <string name="compost_mat_resin">树胶</string>
+    <string name="compost_mat_fish_bug_sea">鱼类 / 昆虫 / 赶海生物</string>
+    <string name="compost_mat_beach_shell">沙滩拾取物（贝壳等）</string>
+    <string name="compost_combo_sup_withered_title">枯萎苗万能省心法</string>
+    <string name="compost_combo_sup_withered_note">2 棵枯萎苗直接拉满 N=10 &amp; K=10（触发提质 +20%），普通作物补齐分数。</string>
+    <string name="compost_combo_sup_withered_capped_note">2 棵枯萎苗直接拉满 N=10 &amp; K=10（触发提质 +20%），高档位自动混入少量良品质果实控在 50 件上限内。</string>
+    <string name="compost_combo_sup_crop_weed_title">普通果实 + 杂草零稀有料</string>
+    <string name="compost_combo_sup_crop_weed_note">8 个普通果实（N=8）配 4 棵杂草（K=2）刚好 10 分起手触发提质 +20%。</string>
+    <string name="compost_combo_sup_crop_weed_resin_title">普通果实 + 树胶 + 杂草零稀有料</string>
+    <string name="compost_combo_sup_crop_weed_resin_note">8 个普通果实配 4 棵杂草起手，高档位改用普通树胶（3 分/个）补分并严守 50 件上限。</string>
+    <string name="compost_combo_sup_rank1_title">良品质果实少次大档法</string>
+    <string name="compost_combo_sup_rank1_note">良品质果实每颗 N=2 且计 5 分，4 颗加 4 棵杂草迅速凑齐大档位。</string>
+    <string name="compost_combo_fast_fish_title">普通鱼/虫 + 杂草（钓鱼顺手产肥）</string>
+    <string name="compost_combo_fast_fish_note">3 条普通鱼/虫/赶海生物凑齐 P=6 配 4 棵杂草凑齐 K=2，不放高氮防抢提质。</string>
+    <string name="compost_combo_fast_withered_title">1 枯萎苗 + 普通鱼精准卡阈法</string>
+    <string name="compost_combo_fast_withered_note">1 棵枯萎苗给 N=5/P=5/K=5（卡在 N&lt;8 不误触提质），补 1 条普通鱼达 P=7 触发速生 +20%。</string>
+    <string name="compost_combo_fast_beach_title">海边拾取贝壳 + 杂草零成本</string>
+    <string name="compost_combo_fast_beach_note">12 个海滩贝壳（P=6）配 4 棵杂草（K=2），全程免费触发速生 +20%。</string>
+    <string name="compost_combo_fast_beach_capped_note">海滩贝壳配 4 棵杂草，高档位自动以少量良品质贝壳替代以控制在 50 件上限内。</string>
+    <string name="compost_combo_prolific_wood_title">碎木/普通花朵纯凑分法</string>
+    <string name="compost_combo_prolific_wood_note">不混入 K≥2 的草木，直接用普通碎木/花朵凑分稳享 50% 硕果基础占比。</string>
+    <string name="compost_combo_prolific_wood_capped_note">不混入 K≥2 的草木，超过 50 分时以少量良品质木材/花朵替换以严守 50 件上限。</string>
+    <string name="compost_combo_prolific_resin_title">普通树胶 + 碎木少件省心法</string>
+    <string name="compost_combo_prolific_resin_note">普通树胶每份 3 分且 K=0，不到 30 件普通料轻松凑满高档位并保持 50% 硕果占比。</string>
+    <string name="compost_combo_prolific_weed_title">纯杂草清空除草箱法</string>
+    <string name="compost_combo_prolific_weed_note">纯投入杂草（N=0, P=0）绝不触发另外两种肥加权，顺手消化除草箱存货。</string>
+    <string name="compost_combo_prolific_bush_title">灌木 + 杂草纯草木凑档法</string>
+    <string name="compost_combo_prolific_bush_note">高档位搭配普通灌木（2 分/棵）消化除草箱存货，同样 N=0/P=0 且严守 50 件上限。</string>
+    <string name="compost_deadline_panel_title">截止时间倒推设置</string>
+    <string name="compost_deadline_title">最晚取肥时间</string>
+    <string name="compost_deadline_badge_today_fmt">今日（今天 %1$s）</string>
+    <string name="compost_deadline_badge_tomorrow_fmt">次日（明天 %1$s）</string>
+    <string name="compost_deadline_day_today">今日</string>
+    <string name="compost_deadline_day_tomorrow">明天</string>
+    <string name="compost_deadline_pick_time_fmt">时刻 %1$s</string>
+    <string name="compost_deadline_status_plenty_fmt">时间充裕（全档位 2h40m–%1$s）</string>
+    <string name="compost_deadline_status_partial_fmt">最高支持 %1$d 袋档位</string>
+    <string name="compost_deadline_status_tight">时间不足</string>
+    <string name="compost_deadline_remaining_fmt">距截止还有 %1$s</string>
+    <string name="compost_deadline_presets_title">快捷预设与微调</string>
+    <string name="compost_deadline_preset_noon">午间结算</string>
+    <string name="compost_deadline_preset_midnight">日常刷新</string>
+    <string name="compost_deadline_preset_morning">次日清晨</string>
+    <string name="compost_deadline_preset_afternoon">下午收菜</string>
+    <string name="compost_deadline_tip_fmt">距截止还有 %1$d 分钟，推荐最高 %2$d 袋档位（发酵 %3$s，预计 %4$s 完成）</string>
+    <string name="compost_deadline_use_recommended_fmt">改用 %1$d 袋</string>
+    <string name="compost_deadline_no_fit">截止前没有档位能完成，请把截止时间调晚一些。</string>
+    <string name="compost_deadline_recommended">推荐</string>
+    <string name="compost_deadline_fits">可按时完成</string>
+    <string name="compost_deadline_finish_by_fmt">预计 %1$s 完成</string>
+    <string name="compost_deadline_misses_fmt">会超时：%1$s 完成</string>
+    <string name="compost_deadline_current_misses_fmt">当前目标 %1$d 袋预计 %2$s 完成，会超过截止时间 %3$s。</string>
+    <string name="compost_planting_level_label">种植等级</string>
+    <string name="compost_planting_level_chip_fmt">Lv.%1$d（上限 %2$d 袋）</string>
+    <string name="compost_target_fert_label">目标肥料</string>
+    <string name="compost_wizard_step_progress_fmt">步骤 %1$d / 3</string>
+    <string name="compost_wizard_step1_title">第 1 步：选择目标肥料</string>
+    <string name="compost_wizard_step1_hint">先选你想配出来的肥料。</string>
+    <string name="compost_wizard_step2_title">第 2 步：确认截止时间</string>
+    <string name="compost_wizard_step2_hint">选择最晚方便取肥的时间，并确认当前种植等级。</string>
+    <string name="compost_wizard_step3_title">第 3 步：挑选背包里有的材料方案</string>
+    <string name="compost_wizard_step3_hint">这里不会扫描背包。请挑一套手头材料够的推荐方案，或填入计算器后再手动微调。</string>
+    <string name="compost_wizard_choose_combo">这套我材料够</string>
+    <string name="compost_wizard_prev">上一步</string>
+    <string name="compost_wizard_next">下一步</string>
+    <string name="compost_wizard_reselect">重新选择</string>
+    <string name="compost_wizard_apply_calc">填入计算器</string>
+    <string name="compost_wizard_start_timer">按此方案启动倒计时</string>
+    <string name="compost_wizard_final_title">最终确认配肥方案</string>
+    <string name="compost_wizard_final_summary_fmt">产出 %1$d 袋 · 发酵 %2$s · 预计 %3$s 完成</string>
+    <string name="compost_wizard_no_tier">当前截止时间内没有能完成的档位，请把截止时间调晚一些。</string>
+    <string name="compost_calc_summary_title">投料 N-P-K 与概率预览</string>
+    <string name="compost_calc_npk_fmt">N: %1$s   P: %2$s   K: %3$s   数量分: %4$s</string>
+    <string name="compost_calc_items_count_fmt">投料 %1$d / %2$d 件</string>
+    <string name="compost_calc_output_fmt">预计产出 %1$d 袋 · 发酵 %2$s</string>
+    <string name="compost_calc_prob_fmt">%1$s %2$d%%</string>
+    <string name="compost_calc_limit_exceeded_fmt">已投入 %1$d 件，超过堆肥桶单次 %2$d 件上限！</string>
+    <string name="compost_calc_overflow_fmt">当前溢出 %1$s 分，距下一档（%2$d 袋）还差 %3$s 分</string>
+    <string name="compost_calc_materials_title">手动微调材料（点击切换品质）</string>
+    <string name="compost_calc_clear_inputs">清空投料</string>
+    <string name="compost_calc_combos_title">推荐低成本方案（一键填入）</string>
+    <string name="compost_calc_apply_combo">填入</string>
+    <string name="compost_toast_timer_started_fmt">已在配肥箱 #%1$d 启动 %2$d 袋倒计时</string>
 
     <string name="bazaar_screen_title">星空街市助手</string>
     <string name="bazaar_action_refresh">刷新轮换档期</string>
