@@ -1,7 +1,12 @@
 # check_i18n_strings.py 源码扫描的白名单：<main/java 下的相对路径>\t<引号内的源码原文>
 # 只收确实不该走字符串资源的：语言自名、内部标识、OCR/日志匹配字面量、纯 JVM 默认模板、只给测试与 Preview 用的桩
+com/aliothmoon/maafw/bazaar/MarketImportKernel.kt	[\n,，]+
 com/aliothmoon/maafw/flower/FlowerBoardAndJournal.kt	【自动摆阵】
 com/aliothmoon/maafw/flower/FlowerBoardAndJournal.kt	已停止
+com/aliothmoon/maafw/living/WishlistStore.kt	星海唤舟
+com/aliothmoon/maafw/living/WishlistStore.kt	星空街市
+com/aliothmoon/maafw/living/WishlistStore.kt	碎钱
+com/aliothmoon/maafw/living/WishlistStore.kt	络米电视购
 com/aliothmoon/maafw/notification/NotificationCenter.kt	伐木
 com/aliothmoon/maafw/notification/NotificationCenter.kt	集市
 com/aliothmoon/maafw/project/ProjectLoader.kt	未分组
