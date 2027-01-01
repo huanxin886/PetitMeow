@@ -462,9 +462,12 @@ class PhaseU6TraceLogAndScreenshotTest {
         val white = 0xFFFFFFFF.toInt()
         val pixels = IntArray(w * h) { white }
         val rect = UidMaskSpec.computeMaskRect(w, h)
+        val phoneRect = UidMaskSpec.computePhoneMaskRect(w, h)
         assertEquals(listOf(rect.x, rect.y, rect.width, rect.height), UidMasker.uidRectPx(w, h))
+        assertEquals(listOf(phoneRect.x, phoneRect.y, phoneRect.width, phoneRect.height), UidMasker.phoneUidRectPx(w, h))
 
         var seenMaskedCorner = 0
+        var seenMaskedPhone = 0
         val maskedBytes = ScreenshotPipeline.processArgbPixelsToBytes(
             pixels = pixels,
             width = w,
@@ -473,10 +476,12 @@ class PhaseU6TraceLogAndScreenshotTest {
             maskUid = true,
         ) { prepared, _, _, _ ->
             seenMaskedCorner = prepared[rect.top * w + rect.left]
+            seenMaskedPhone = prepared[phoneRect.top * w + phoneRect.left]
             byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01)
         }
         assertNotNull(maskedBytes)
         assertEquals(UidMaskSpec.OPAQUE_BLACK_ARGB, seenMaskedCorner)
+        assertEquals(UidMaskSpec.OPAQUE_BLACK_ARGB, seenMaskedPhone)
 
         var seenUnmaskedCorner = 0
         val unmaskedBytes = ScreenshotPipeline.processArgbPixelsToBytes(

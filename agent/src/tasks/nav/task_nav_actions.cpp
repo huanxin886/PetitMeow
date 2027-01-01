@@ -116,10 +116,11 @@ void save_scanned_debug_tiles(TaskContext& ctx,
             }
         }
         if (!sweep.center_frame.empty()) {
-            // 仅克隆副本涂黑右下角 UID 落盘，保留下游拼接/定位所需原帧不变。
+            // 仅克隆副本双区涂黑 UID 落盘，保留下游拼接/定位所需原帧不变。
             Image masked_center = Image::from_view(sweep.center_frame.view());
-            petit::common::mask_bottom_right_uid(masked_center);
-            (void)save_png_file(dbg_dir / "center_frame.png", masked_center.view());
+            if (petit::common::mask_diagnostic_uid_regions(masked_center)) {
+                (void)save_png_file(dbg_dir / "center_frame.png", masked_center.view());
+            }
         }
         JsonValue manifest = JsonValue::object();
         manifest.set("sweep_mode", std::string(sweep_mode));
@@ -136,8 +137,8 @@ void save_scanned_debug_tiles(TaskContext& ctx,
             std::snprintf(fn, sizeof(fn), "tile_%03zu_r%02d_c%02d.png", i, t.grid_row, t.grid_col);
             if (!t.bgr.empty()) {
                 Image masked_tile = Image::from_view(t.bgr.view());
-                petit::common::mask_bottom_right_uid(masked_tile);
-                if (save_png_file(dbg_dir / fn, masked_tile.view()).ok()) {
+                if (petit::common::mask_diagnostic_uid_regions(masked_tile) &&
+                    save_png_file(dbg_dir / fn, masked_tile.view()).ok()) {
                     ++saved_cnt;
                 }
             }

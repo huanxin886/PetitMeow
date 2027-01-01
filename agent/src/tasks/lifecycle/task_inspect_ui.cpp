@@ -77,9 +77,12 @@ InspectUiResult run_inspect_ui(TaskContext& ctx, const InspectUiConfig& cfg) {
     res.image_path = dir / (stem + ".png");
     res.report_path = dir / (stem + ".json");
 
-    // 仅克隆副本涂黑右下角 UID 写盘，保留原 fv 供后续光照/分割/OCR 无回归分析。
+    // 仅克隆副本双区涂黑 UID（右下角 + 手机标题栏，fail-closed）写盘，保留原 fv 供后续光照/分割/OCR 无回归分析。
     Image masked = Image::from_view(fv);
-    common::mask_bottom_right_uid(masked);
+    if (!common::mask_diagnostic_uid_regions(masked)) {
+        res.message = "无法对诊断截图完成 UID 遮黑，已拒绝落盘";
+        return res;
+    }
     auto saved = nav::save_png_file(res.image_path, masked.view());
     if (!saved.ok()) {
         res.message = saved.error;

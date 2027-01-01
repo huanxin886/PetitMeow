@@ -81,6 +81,17 @@
       "sha256": "299c9d1218ac220dd64fa2d8fdb10cabbe966b1743ca10ae64ffda09479500a5",
       "license": "AGPL-3.0-only",
       "source": "architect9331/MaaPetit resource/data/cuisine_unlocks.json"
+    },
+    {
+      "path": "resource/data/diagnostic_images.json",
+      "role": "diagnostic_images",
+      "required": true,
+      "count": 2,
+      "updated_at": "2027-01-01",
+      "size": 110,
+      "sha256": "b3dd75dc2a640d5c18ab300366718f113f90f90f8a7b99b1abd3cb74b68bf7f2",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit resource/data/diagnostic_images.json (720p mobile adaptation)"
     }
   ],
   "models": [

@@ -241,6 +241,11 @@ class CapabilityStoresTest {
 
         // 1080p UID 遮罩像素矩形校验
         assertEquals(listOf(1515, 1012, 405, 68), UidMasker.uidRectPx(1920, 1080))
+        assertEquals(listOf(96, 148, 184, 48), UidMasker.phoneUidRectPx(1280, 720))
+
+        // 游戏内手机标题栏 UID 区域过滤
+        assertTrue(UidMasker.isUidCornerBox("UID: 123456789", listOf(140, 158, 110, 24), 1280, 720))
+        assertTrue(UidMasker.isUidCornerBox("123456789", listOf(145, 160, 105, 22), 1280, 720))
     }
 
     @Test

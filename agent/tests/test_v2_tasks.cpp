@@ -6972,6 +6972,12 @@ PETIT_TEST(InspectUiPngUidMaskAndDirQuotaPrune) {
     EXPECT_EQ(static_cast<int>(left_of_uid[0]), 200);
     EXPECT_EQ(static_cast<int>(above_uid[1]), 180);
 
+    // 同步验证手机标题栏 UID 区域已被双区遮黑，紧邻外侧保留原像素。
+    const petit::Rect phone_r = petit::common::compute_phone_uid_mask_rect(1280, 720);
+    EXPECT_EQ(static_cast<int>(decoded.value.ptr(phone_r.x, phone_r.y)[0]), 0);
+    EXPECT_EQ(static_cast<int>(decoded.value.ptr(phone_r.x + phone_r.w - 1, phone_r.y + phone_r.h - 1)[2]), 0);
+    EXPECT_EQ(static_cast<int>(decoded.value.ptr(phone_r.x - 1, phone_r.y)[0]), 200);
+
     // 验证受管文件数被裁剪至 <= 60。
     std::size_t managed_cnt = 0;
     for (const auto& ent : fs::directory_iterator(inspect_dir)) {

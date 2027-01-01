@@ -509,7 +509,9 @@ void save_masked_debug_bmp(TaskContext& ctx,
         return;
     }
     Image masked = Image::from_view(frame_bgr);
-    common::mask_bottom_right_uid(masked);
+    if (!common::mask_diagnostic_uid_regions(masked)) {
+        return;
+    }
     (void)save_bmp_file(candidate, masked.view());
 }
 

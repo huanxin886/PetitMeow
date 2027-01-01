@@ -18,6 +18,30 @@ class UidMaskSpecTest {
         assertEquals(720, UidMaskSpec.REF_HEIGHT)
         assertEquals(1010, UidMaskSpec.UID_MIN_X_720)
         assertEquals(675, UidMaskSpec.UID_MIN_Y_720)
+        assertEquals(96, UidMaskSpec.PHONE_UID_X_720)
+        assertEquals(148, UidMaskSpec.PHONE_UID_Y_720)
+        assertEquals(184, UidMaskSpec.PHONE_UID_W_720)
+        assertEquals(48, UidMaskSpec.PHONE_UID_H_720)
+    }
+
+    @Test
+    fun `computePhoneMaskRect and computeDiagnosticMaskRects match C++ geometry and fail closed`() {
+        assertEquals(UidMaskRect(96, 148, 184, 48), UidMaskSpec.computePhoneMaskRect(1280, 720))
+        assertEquals(UidMaskRect(48, 74, 92, 24), UidMaskSpec.computePhoneMaskRect(640, 360))
+        assertEquals(UidMaskRect(144, 222, 276, 72), UidMaskSpec.computePhoneMaskRect(1920, 1080))
+        assertEquals(UidMaskRect(192, 296, 368, 96), UidMaskSpec.computePhoneMaskRect(2560, 1440))
+        assertEquals(UidMaskRect(144, 222, 276, 72), UidMaskSpec.computePhoneMaskRect(2400, 1080))
+        assertTrue(UidMaskSpec.computePhoneMaskRect(0, 720).isEmpty)
+        assertTrue(UidMaskSpec.computePhoneMaskRect(1280, 0).isEmpty)
+
+        val both = UidMaskSpec.computeDiagnosticMaskRects(1280, 720, includePhoneUid = true)
+        assertEquals(2, both.size)
+        assertEquals(UidMaskRect(1010, 675, 270, 45), both[0])
+        assertEquals(UidMaskRect(96, 148, 184, 48), both[1])
+
+        val cornerOnly = UidMaskSpec.computeDiagnosticMaskRects(1280, 720, includePhoneUid = false)
+        assertEquals(listOf(UidMaskRect(1010, 675, 270, 45)), cornerOnly)
+        assertTrue(UidMaskSpec.computeDiagnosticMaskRects(0, 720).isEmpty())
     }
 
     @Test
@@ -64,6 +88,16 @@ class UidMaskSpecTest {
         // 紧邻矩形左上外侧像素保持原色
         assertEquals(white, masked[(rect.top - 1) * w + (rect.left - 1)])
         assertEquals(white, masked[0])
+
+        // 默认同步涂黑游戏内手机标题栏 UID；includePhoneUid=false 时保留手机标题栏区域
+        val phoneRect = UidMaskSpec.computePhoneMaskRect(w, h)
+        assertEquals(UidMaskSpec.OPAQUE_BLACK_ARGB, masked[phoneRect.top * w + phoneRect.left])
+        assertEquals(UidMaskSpec.OPAQUE_BLACK_ARGB, masked[(phoneRect.bottom - 1) * w + (phoneRect.right - 1)])
+        assertEquals(white, masked[phoneRect.top * w + (phoneRect.left - 1)])
+
+        val cornerOnly = UidMaskSpec.maskArgbPixels(src, w, h, includePhoneUid = false)
+        assertEquals(UidMaskSpec.OPAQUE_BLACK_ARGB, cornerOnly[rect.top * w + rect.left])
+        assertEquals(white, cornerOnly[phoneRect.top * w + phoneRect.left])
     }
 
     @Test

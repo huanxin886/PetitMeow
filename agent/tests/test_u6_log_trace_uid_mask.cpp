@@ -575,6 +575,49 @@ PETIT_TEST(UidMaskSpecGeometryMultiResolutionAndAlphaChannel) {
         EXPECT_EQ(gray.ptr(1010, 675)[0], 0u);
         EXPECT_EQ(gray.ptr(1009, 675)[0], 77u);
     }
+
+    // 手机标题栏 UID 几何（anchor=[0, 1] 整数外扩）与双区 fail-closed 诊断涂黑。
+    EXPECT_EQ(kPhoneUidMaskX720, 96);
+    EXPECT_EQ(kPhoneUidMaskY720, 148);
+    EXPECT_EQ(kPhoneUidMaskW720, 184);
+    EXPECT_EQ(kPhoneUidMaskH720, 48);
+    const std::vector<Case> phone_cases = {
+        {1280, 720, 96, 148, 184, 48},
+        {640, 360, 48, 74, 92, 24},
+        {1920, 1080, 144, 222, 276, 72},
+        {2560, 1440, 192, 296, 368, 96},
+        {2400, 1080, 144, 222, 276, 72},
+        {0, 720, 0, 0, 0, 0},
+        {1280, 0, 0, 0, 0, 0},
+    };
+    for (const auto& c : phone_cases) {
+        const Rect r = compute_phone_uid_mask_rect(c.w, c.h);
+        EXPECT_EQ(r.x, c.ex);
+        EXPECT_EQ(r.y, c.ey);
+        EXPECT_EQ(r.w, c.ew);
+        EXPECT_EQ(r.h, c.eh);
+    }
+    {
+        Image empty_img;
+        EXPECT_FALSE(common::mask_diagnostic_uid_regions(empty_img));
+
+        Image diag(1280, 720, PixelFormat::BGR24, 150);
+        EXPECT_TRUE(common::mask_diagnostic_uid_regions(diag, false));
+        // 右下角与手机标题栏均被涂黑，紧邻外侧保持原像素。
+        EXPECT_EQ(diag.ptr(1010, 675)[0], 0u);
+        EXPECT_EQ(diag.ptr(1279, 719)[2], 0u);
+        EXPECT_EQ(diag.ptr(96, 148)[0], 0u);
+        EXPECT_EQ(diag.ptr(279, 195)[2], 0u);
+        EXPECT_EQ(diag.ptr(95, 148)[0], 150u);
+        EXPECT_EQ(diag.ptr(280, 195)[0], 150u);
+        EXPECT_EQ(diag.ptr(96, 147)[0], 150u);
+        EXPECT_EQ(diag.ptr(96, 196)[0], 150u);
+
+        Image keepsake(1280, 720, PixelFormat::BGR24, 150);
+        EXPECT_TRUE(common::mask_diagnostic_uid_regions(keepsake, true));
+        EXPECT_EQ(keepsake.ptr(1010, 675)[0], 0u);
+        EXPECT_EQ(keepsake.ptr(96, 148)[0], 150u);
+    }
 }
 
 // ---- 6. parse_proc_statm_rss_kib、cpu_cluster_strategy_name 与 action_diag_summary 契约验证 ----
