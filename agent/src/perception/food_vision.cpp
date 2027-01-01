@@ -878,6 +878,33 @@ FoodSlotDiscMetrics measure_quick_food_slot_disc(const ImageView& frame, const C
     return out;
 }
 
+// PR #1742：复用调用方已计算的 bag_open（及可选已判定的 hunger_zero=false），
+// 避免 FoodVision::inspect() 在低体力吐司路径下对同一帧二次执行 detect_food_bag_open() 与重复模板匹配。
+bool is_quick_food_slot_visible_with_bag(const FoodVision& fv,
+                                         const ImageView& frame,
+                                         const CoordMapper& mapper,
+                                         bool bag_open,
+                                         bool hunger_zero_already_false,
+                                         double* out_empty_score = nullptr) {
+    if (frame.empty() || frame.channels() < 3 || bag_open) {
+        return false;
+    }
+    if (!hunger_zero_already_false &&
+        fv.match_hunger_zero(frame, mapper) >= FoodVision::kZeroMaskCcThreshold) {
+        return true;
+    }
+    if (fv.has_empty_template()) {
+        const double empty_score = fv.match_empty_slot(frame, mapper);
+        if (out_empty_score != nullptr) {
+            *out_empty_score = empty_score;
+        }
+        if (empty_score >= FoodVision::kEmptySlotGrayCcThreshold) {
+            return true;
+        }
+    }
+    return measure_quick_food_slot_disc(frame, mapper).visible;
+}
+
 } // namespace
 
 std::string FoodSlotHudProbe::format_summary() const {
@@ -910,16 +937,9 @@ bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordM
     if (frame.empty() || frame.channels() < 3) {
         return false;
     }
-    if (detect_food_bag_open(frame, mapper).is_any_bag_open()) {
-        return false;
-    }
-    if (match_hunger_zero(frame, mapper) >= kZeroMaskCcThreshold) {
-        return true;
-    }
-    if (!empty_gray_.empty() && match_empty_slot(frame, mapper) >= kEmptySlotGrayCcThreshold) {
-        return true;
-    }
-    return measure_quick_food_slot_disc(frame, mapper).visible;
+    const bool bag_open = detect_food_bag_open(frame, mapper).is_any_bag_open();
+    return is_quick_food_slot_visible_with_bag(
+        *this, frame, mapper, bag_open, /*hunger_zero_already_false=*/false);
 }
 
 FoodSlotHudProbe FoodVision::diagnose_food_slot(const ImageView& frame, const CoordMapper& mapper) const {
@@ -955,7 +975,8 @@ FoodStatus FoodVision::inspect(const ImageView& frame, const CoordMapper& mapper
     }
 
     // 若已误开便携餐食包或普通背包，直接返回避免把背包界面当成大世界进食态。
-    if (detect_food_bag_open(frame, mapper).is_any_bag_open()) {
+    const bool bag_open = detect_food_bag_open(frame, mapper).is_any_bag_open();
+    if (bag_open) {
         st.food_bag_open = true;
         return st;
     }
@@ -971,9 +992,19 @@ FoodStatus FoodVision::inspect(const ImageView& frame, const CoordMapper& mapper
         return st;
     }
 
-    // 兼容移动端挥斧/挥工具隐藏快捷食物槽特性：仅命中顶部低体力吐司时，先确认食物槽可见；
+    // 兼容移动端挥斧/挥工具隐藏快捷食物槽特性：仅命中顶部低体力吐司时，复用已计算的 bag_open
+    // 复核食物槽可见性（PR #1742，杜绝同帧二次调用 detect_food_bag_open()）；
     // 短暂隐藏期间不误判为食物耗尽（food_configured 保持 true，hud_visible=false 交由上层等待槽位显现）。
-    st.food_slot_visible = st.hunger_zero ? true : is_quick_food_slot_visible(frame, mapper);
+    bool empty_precomputed = false;
+    double precomputed_empty_score = 0.0;
+    if (st.hunger_zero) {
+        st.food_slot_visible = true;
+    } else {
+        empty_precomputed = has_empty_template();
+        st.food_slot_visible = is_quick_food_slot_visible_with_bag(
+            *this, frame, mapper, bag_open, /*hunger_zero_already_false=*/true,
+            empty_precomputed ? &precomputed_empty_score : nullptr);
+    }
     if (!st.food_slot_visible) {
         st.hud_visible = false;
         st.food_configured = true;
@@ -981,7 +1012,7 @@ FoodStatus FoodVision::inspect(const ImageView& frame, const CoordMapper& mapper
     }
 
     st.hud_visible = true;
-    st.empty_score = match_empty_slot(frame, mapper);
+    st.empty_score = empty_precomputed ? precomputed_empty_score : match_empty_slot(frame, mapper);
     st.food_configured = empty_gray_.empty() ? true : (st.empty_score < kEmptySlotGrayCcThreshold);
     return st;
 }

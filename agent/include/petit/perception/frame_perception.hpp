@@ -18,6 +18,11 @@
 #include "petit/perception/ocr/ocr_utils.hpp"
 #include "petit/types.hpp"
 
+namespace petit {
+class CoordMapper;
+class FoodVision;
+} // namespace petit
+
 namespace petit::perception {
 
 // ---- 供 L2 对话/弹窗/HUD/工具/食物服务复用的轻量只读结构化感知槽位 ----
@@ -282,6 +287,21 @@ public:
         return get_or_compute_slot(food_slot_, std::forward<ComputeFn>(compute));
     }
 
+    // 槽位 D（PR #1742）：单帧便携餐食包/普通背包打开态布尔缓存，同帧跨调用零重复模板匹配。
+    [[nodiscard]] const std::optional<bool>& cached_food_bag_open() const noexcept {
+        return food_bag_open_slot_;
+    }
+    void store_food_bag_open(bool value) noexcept { food_bag_open_slot_ = value; }
+    [[nodiscard]] bool get_or_compute_food_bag_open(const ImageView& frame,
+                                                    const FoodVision& fv);
+    [[nodiscard]] bool get_or_compute_food_bag_open(const ImageView& frame,
+                                                    const FoodVision& fv,
+                                                    const CoordMapper& mapper);
+    template <typename ComputeFn>
+    [[nodiscard]] bool get_or_compute_food_bag_open(ComputeFn&& compute) {
+        return get_or_compute_slot(food_bag_open_slot_, std::forward<ComputeFn>(compute));
+    }
+
     [[nodiscard]] std::size_t active_resize_count() const noexcept;
     [[nodiscard]] std::size_t active_ocr_count() const noexcept { return active_ocr_count_; }
 
@@ -354,6 +374,7 @@ private:
     std::optional<HudPerception> hud_slot_;
     std::optional<ToolPerception> tool_slot_;
     std::optional<FoodPerception> food_slot_;
+    std::optional<bool> food_bag_open_slot_;
 };
 
 // ============================================================================

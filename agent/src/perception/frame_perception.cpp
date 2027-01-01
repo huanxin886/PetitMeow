@@ -8,6 +8,8 @@
 #include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/common/vision/resize_area.hpp"
+#include "petit/coord_mapper.hpp"
+#include "petit/food_vision.hpp"
 
 namespace petit::perception {
 
@@ -171,6 +173,7 @@ void FramePerception::clear_frame_slots() noexcept {
     hud_slot_.reset();
     tool_slot_.reset();
     food_slot_.reset();
+    food_bag_open_slot_.reset();
 }
 
 void FramePerception::invalidate() noexcept {
@@ -416,6 +419,36 @@ void FramePerception::record_external_ocr_roi_result(const Rect& roi,
     }
     ++stats_.ocr_cache_misses;
     (void)store_ocr_roi_cache(clamped, std::move(hits), options);
+}
+
+bool FramePerception::get_or_compute_food_bag_open(const ImageView& frame,
+                                                   const FoodVision& fv) {
+    if (food_bag_open_slot_.has_value()) {
+        ++stats_.slot_cache_hits;
+        return *food_bag_open_slot_;
+    }
+    ++stats_.slot_cache_misses;
+    if (frame.empty()) {
+        food_bag_open_slot_ = false;
+        return false;
+    }
+    const CoordMapper mapper(frame.width(), frame.height());
+    const bool open = fv.detect_food_bag_open(frame, mapper).is_any_bag_open();
+    food_bag_open_slot_ = open;
+    return open;
+}
+
+bool FramePerception::get_or_compute_food_bag_open(const ImageView& frame,
+                                                   const FoodVision& fv,
+                                                   const CoordMapper& mapper) {
+    if (food_bag_open_slot_.has_value()) {
+        ++stats_.slot_cache_hits;
+        return *food_bag_open_slot_;
+    }
+    ++stats_.slot_cache_misses;
+    const bool open = frame.empty() ? false : fv.detect_food_bag_open(frame, mapper).is_any_bag_open();
+    food_bag_open_slot_ = open;
+    return open;
 }
 
 OcrRoiFingerprint compute_ocr_roi_fingerprint(const ImageView& frame,

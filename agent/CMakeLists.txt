@@ -338,6 +338,7 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/core/fishing_session_common.cpp
     src/tasks/fishing/core/fishing_settle.cpp
     src/tasks/fishing/core/fishing_wait_bite.cpp
+    src/tasks/fishing/core/inland_audit_log.cpp
     src/tasks/fishing/aim/fish_trajectory.cpp
     src/tasks/fishing/aim/aim_observe_step.cpp
     src/tasks/fishing/aim/aim_recovery_helpers.cpp
@@ -1133,6 +1134,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_nav_v2_phase_jump COST 25)
     petit_add_host_test(test_woodcut_pickup_and_recenter COST 25)
     petit_add_host_test(test_benchmark_and_free_press LIBS petit_perception COST 25)
+    petit_add_host_test(test_perception_clamp_audit COST 25)
     petit_add_host_test(test_backpack_scan COST 30)
     petit_add_host_test(test_craft_queue COST 30)
 endif()

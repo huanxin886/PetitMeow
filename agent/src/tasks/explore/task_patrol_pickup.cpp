@@ -13,6 +13,7 @@
 
 #include "coastal_pickup_pd_adapter.hpp"
 #include "petit/beach_vision.hpp"
+#include "petit/clamp_settlement_tracker.hpp"
 #include "petit/coastal_contour.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/common/vision/motion_observability.hpp"
@@ -837,6 +838,11 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         nav.active() ? nav.effective_deg_per_camera_px(ctx.mapper->frame_height()) : 0.24;
     explore::CoastalPickupPdAdapter pd_adapter(pd_cfg);
     explore::BeachTargetTracker target_tracker{};
+    // PR #1787：单调幂等出钳结算追踪器，确保出钳后发生急停/断网重扫/切图不遗留悬空未确认记录。
+    int clamp_attempt_seq = 0;
+    ClampSettlementTracker clamp_tracker([&shore_session_guard]() {
+        shore_session_guard.sync_progress();
+    });
 
     // 启动自动装备赶海钳（ToolKind::Tongs）：若刚完成开局大地图校准先等待 0.45s 让界面淡出，
     // 避免角色此前手持斧头/钓竿/空手导致无法赶海或轮盘帧差为 0。
@@ -1068,6 +1074,12 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             tick_fp.reset_for_frame(fv, ++frame_seq);
             perception::onnx::ScopedFramePerception tick_fp_scope(tick_fp, /*detach_on_exit=*/true);
             const double now = ctx.clock->now_s();
+            if (const std::size_t expired_clamps = clamp_tracker.expire_pending(
+                    now, ClampSettlementTracker::kDefaultConfirmTimeoutS, /*force_all=*/false, /*save=*/true);
+                expired_clamps > 0u) {
+                detail::emit_info(ctx, "赶海待确认出钳超时转未确认 +" + std::to_string(expired_clamps) +
+                                           "（累计未确认 " + std::to_string(clamp_tracker.unconfirmed_count()) + "）");
+            }
             // 每拍开头快照上拍运动量供 target_tracker 光流补偿，并强制清零本拍运动量，
             // 彻底根治跨拍陈旧 last_applied_cam_dx_720 重复喂给看门狗（自激 SpinInPlace）及误抑制疾跑！
             const double prev_tick_cam_dx_720 = last_applied_cam_dx_720;
@@ -1106,6 +1118,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 net_rc < 0) {
                 break;
             } else if (net_rc > 0) {
+                clamp_tracker.expire_pending(ctx.clock->now_s(),
+                                             ClampSettlementTracker::kDefaultConfirmTimeoutS,
+                                             /*force_all=*/false,
+                                             /*save=*/true);
                 continue;
             }
             if ((now - last_dlg_check_t) >= 12.0 && !target_tracker.active_track().has_value()) {
@@ -1113,6 +1129,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 const auto rec = recover_from_accidental_dialogue(ctx, &stick, 12.0, /*relock_pitch_after=*/true, &fv);
                 if (rec.was_blocked) {
                     last_pitch_t = ctx.clock->now_s();
+                    clamp_tracker.expire_pending(last_pitch_t,
+                                                 ClampSettlementTracker::kDefaultConfirmTimeoutS,
+                                                 /*force_all=*/false,
+                                                 /*save=*/true);
                     prev_frame = {};
                     seg_cache.invalidate();
                     nav_track.reset(last_pitch_t);
@@ -1564,6 +1584,14 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         }
                     }
                     const bool hold_ok = detail::hold_click_action(ctx, act_pt, strike_hold_s);
+                    const int strike_clamp_no = hold_ok ? (++clamp_attempt_seq) : 0;
+                    // PR #1787：在任何 stop/rescan 守卫前单调幂等登记已发出的出钳，防止中断后记录悬空丢失。
+                    const bool strike_registered =
+                        hold_ok && clamp_tracker.register_clamp(
+                                       strike_clamp_no, ctx.clock->now_s(), static_cast<int>(chase.class_id));
+                    if (strike_registered) {
+                        shore_session_guard.sync_progress();
+                    }
                     bool strike_confirmed = false;
                     CatchCardSettleResult strike_settled{};
                     if (hold_ok && !ctx.should_stop()) {
@@ -1591,6 +1619,9 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         }
                     }
                     if (strike_confirmed) {
+                        if (strike_registered) {
+                            clamp_tracker.confirm_clamp(strike_clamp_no);
+                        }
                         ++res.tongs_caught;
                         if (strike_settled.observation.has_value()) {
                             if (strike_settled.observation->matched &&
@@ -1619,6 +1650,16 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         detail::emit_ok(ctx, "预判赶海钳长按捕获 +1" + card_disp + "（" +
                                                  std::string(beach_class_to_string(chase.class_id)) +
                                                  "，累计 " + std::to_string(res.tongs_caught) + "）");
+                    } else if (strike_registered) {
+                        if (ctx.should_stop()) {
+                            // 急停中断保留待确认记录，交由退出收尾以 save=false 统一计入未确认而不覆写终态。
+                            detail::emit_info(ctx, "预判出钳后检测到停止信号，第 " + std::to_string(strike_clamp_no) +
+                                                       " 钳将在退出收尾归入未确认");
+                        } else {
+                            detail::emit_info(ctx, "预判出钳后未检测到捕获反馈（" +
+                                                       std::string(beach_class_to_string(chase.class_id)) +
+                                                       "），继续追捕/巡航");
+                        }
                     } else if (!ctx.should_stop()) {
                         detail::emit_info(ctx, "预判出钳后未检测到捕获反馈（" +
                                                    std::string(beach_class_to_string(chase.class_id)) +
@@ -2711,10 +2752,21 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     }
 
     stick.release_all();
+    // PR #1787：退出清理统一结算所有残余待确认出钳，传 save=false 防止在终态摘要前覆写 running 状态。
+    if (const std::size_t flushed_unconfirmed = clamp_tracker.expire_pending(
+            ctx.clock->now_s(), ClampSettlementTracker::kDefaultConfirmTimeoutS,
+            /*force_all=*/true, /*save=*/false);
+        flushed_unconfirmed > 0u) {
+        detail::emit_info(ctx, "赶海退出收尾：未确认出钳 +" + std::to_string(flushed_unconfirmed) +
+                                   "（累计未确认 " + std::to_string(clamp_tracker.unconfirmed_count()) + "）");
+    }
     const std::string final_species_sum = format_harvest_summary(res.harvest_counts, res.tongs_caught);
     const std::string stats = "轮次 " + std::to_string(res.cycles_completed) +
                               "，拾取 " + std::to_string(res.items_picked) +
                               "，钳子 " + std::to_string(res.tongs_caught) +
+                              (clamp_tracker.unconfirmed_count() > 0
+                                   ? ("，未确认钳 " + std::to_string(clamp_tracker.unconfirmed_count()))
+                                   : std::string{}) +
                               "，拦雪球 " + std::to_string(res.snowballs_blocked) +
                               "，避NPC " + std::to_string(res.pier_npc_avoided) +
                               "，避水 " + std::to_string(res.water_evades) +
