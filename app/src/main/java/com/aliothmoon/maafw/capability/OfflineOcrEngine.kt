@@ -1,6 +1,10 @@
 package com.aliothmoon.maafw.capability
 
 import io.github.huanxin886.petitmeow.core.json.AppJson
+import com.aliothmoon.maafw.bazaar.MAX_ROIS
+import com.aliothmoon.maafw.bazaar.MarketRoi
+import com.aliothmoon.maafw.bazaar.OcrBox
+import com.aliothmoon.maafw.bazaar.clampMarketRois as clampBazaarMarketRois
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
@@ -191,6 +195,7 @@ class OfflineOcrEngine(
         lib.MaaCustomControllerCreate(callbacks, null) to callbacks
     },
     private val encodedImageSetter: (CapabilityOcrMaaLibrary, Pointer?, ByteArray) -> Boolean = ::setEncodedImageBuffer,
+    private val rawRecognitionDetailReader: ((CapabilityOcrMaaLibrary, Pointer, Long, Pointer?, Pointer?, Pointer?, Pointer?, Pointer?) -> String)? = null,
 ) {
     private data class Session(
         val lib: CapabilityOcrMaaLibrary,
@@ -264,6 +269,68 @@ class OfflineOcrEngine(
             } finally {
                 inFlightRecognitions.decrementAndGet()
             }
+        }
+    }
+
+    /**
+     * 仅限本机市集分享图解析使用的原始多 ROI 离线 OCR 入口：
+     * - 复用已缓存会话与单份解码图像缓冲（`MaaImageBuffer`），避免多槽位补检重复解码；
+     * - 跳过 [UidMasker.isUidCornerBox] 与 [TelemetryScrubber.scrubText]（结果仅在本机内存参与解析，绝不回传遥测或日志）；
+     * - `rois == null` 时执行整图识别并返回单元素列表；`rois != null` 时经 [clampMarketRois] 校验（<= 80）并裁剪，
+     *   退化区域跳过推理并按原序返回空列表。
+     */
+    suspend fun recognizeRawBoxes(
+        imagePath: String,
+        rois: List<List<Int>>? = null,
+    ): List<List<OcrBox>> = withContext(Dispatchers.IO) {
+        if (rois != null) {
+            require(rois.size <= MAX_ROIS) {
+                "Too many market OCR ROIs: ${rois.size} > $MAX_ROIS"
+            }
+            for (roi in rois) {
+                require(roi.size == 4) { "Invalid OCR roi; expected [x, y, w, h]" }
+            }
+        }
+        val file = File(imagePath)
+        if (!file.isFile) {
+            throw IOException("OCR image file not found")
+        }
+        if (file.length() > MAX_MARKET_IMAGE_BYTES) {
+            throw IOException("Market OCR image too large")
+        }
+        val bytes = file.readBytes()
+        if (bytes.isEmpty()) {
+            throw IOException("OCR image file is empty")
+        }
+        if (bytes.size > MAX_MARKET_IMAGE_BYTES) {
+            throw IOException("Market OCR image too large")
+        }
+        val (frameW, frameH) = readImageDimensions(bytes)
+            ?: throw IOException("Unsupported or unreadable OCR image dimensions")
+        if (frameW > MAX_MARKET_IMAGE_DIM ||
+            frameH > MAX_MARKET_IMAGE_DIM ||
+            frameW.toLong() * frameH.toLong() > MAX_MARKET_IMAGE_PIXELS
+        ) {
+            throw IOException("Market OCR image dimensions too large")
+        }
+
+        val plannedRois: List<List<Int>?> = if (rois == null) {
+            listOf(listOf(0, 0, frameW, frameH))
+        } else {
+            clampMarketRois(rois, frameW, frameH)
+        }
+        if (plannedRois.isEmpty() || plannedRois.all { it == null }) {
+            return@withContext List(plannedRois.size) { emptyList() }
+        }
+
+        inFlightRecognitions.incrementAndGet()
+        try {
+            synchronized(lock) {
+                val session = getOrCreateSessionLocked()
+                runRawMultiRoiRecognitionLocked(session, bytes, plannedRois)
+            }
+        } finally {
+            inFlightRecognitions.decrementAndGet()
         }
     }
 
@@ -458,11 +525,183 @@ class OfflineOcrEngine(
         return out
     }
 
+    private fun runRawMultiRoiRecognitionLocked(
+        session: Session,
+        encodedImage: ByteArray,
+        plannedRois: List<List<Int>?>,
+    ): List<List<OcrBox>> {
+        val lib = session.lib
+        val imgBuf = lib.MaaImageBufferCreate()
+            ?: throw IllegalStateException("MaaImageBufferCreate returned null")
+        val entryBuf = lib.MaaStringBufferCreate()
+        val nodeNameBuf = lib.MaaStringBufferCreate()
+        val algoBuf = lib.MaaStringBufferCreate()
+        val detailBuf = lib.MaaStringBufferCreate()
+        val rectBuf = lib.MaaRectCreate()
+        try {
+            val encodedOk = encodedImageSetter(lib, imgBuf, encodedImage)
+            if (!encodedOk) {
+                throw IOException("MaaImageBufferSetEncoded failed to decode image")
+            }
+            val results = ArrayList<List<OcrBox>>(plannedRois.size)
+            for (roi in plannedRois) {
+                if (roi == null) {
+                    results.add(emptyList())
+                    continue
+                }
+                val recoParam = buildJsonObject {
+                    put("roi", buildJsonArray { roi.forEach { add(JsonPrimitive(it)) } })
+                    put("expected", buildJsonArray { DEFAULT_EXPECTED.forEach { add(JsonPrimitive(it)) } })
+                }.toString()
+                val taskId = lib.MaaTaskerPostRecognition(session.tasker, "OCR", recoParam, imgBuf)
+                if (taskId == INVALID_ID) {
+                    throw IllegalStateException("MaaTaskerPostRecognition rejected request")
+                }
+                lib.MaaTaskerWait(session.tasker, taskId)
+                val detailJsonText = rawRecognitionDetailReader?.invoke(
+                    lib,
+                    session.tasker,
+                    taskId,
+                    entryBuf,
+                    nodeNameBuf,
+                    algoBuf,
+                    detailBuf,
+                    rectBuf,
+                ) ?: readRecognitionDetailLocked(
+                    lib = lib,
+                    tasker = session.tasker,
+                    taskId = taskId,
+                    entryBuf = entryBuf,
+                    nodeNameBuf = nodeNameBuf,
+                    algoBuf = algoBuf,
+                    detailBuf = detailBuf,
+                    rectBuf = rectBuf,
+                )
+                results.add(parseRawBoxes(detailJsonText))
+                runCatching { lib.MaaTaskerClearCache(session.tasker) }
+            }
+            return results
+        } finally {
+            runCatching { lib.MaaTaskerClearCache(session.tasker) }
+            rectBuf?.let { runCatching { lib.MaaRectDestroy(it) } }
+            detailBuf?.let { runCatching { lib.MaaStringBufferDestroy(it) } }
+            algoBuf?.let { runCatching { lib.MaaStringBufferDestroy(it) } }
+            nodeNameBuf?.let { runCatching { lib.MaaStringBufferDestroy(it) } }
+            entryBuf?.let { runCatching { lib.MaaStringBufferDestroy(it) } }
+            runCatching { lib.MaaImageBufferDestroy(imgBuf) }
+        }
+    }
+
+    private fun readRecognitionDetailLocked(
+        lib: CapabilityOcrMaaLibrary,
+        tasker: Pointer,
+        taskId: Long,
+        entryBuf: Pointer?,
+        nodeNameBuf: Pointer?,
+        algoBuf: Pointer?,
+        detailBuf: Pointer?,
+        rectBuf: Pointer?,
+    ): String {
+        val sizeRef = LongByReference(0L)
+        val statusRef = IntByReference(0)
+        if (lib.MaaTaskerGetTaskDetail(tasker, taskId, entryBuf, null, sizeRef, statusRef).toInt() == 0) {
+            return "{}"
+        }
+        val count = sizeRef.value.toInt().coerceIn(0, 64)
+        if (count == 0) return "{}"
+
+        val nodeIds = LongArray(count)
+        sizeRef.value = count.toLong()
+        if (lib.MaaTaskerGetTaskDetail(tasker, taskId, entryBuf, nodeIds, sizeRef, statusRef).toInt() == 0) {
+            return "{}"
+        }
+        val targetNodeId = nodeIds[(sizeRef.value.toInt().coerceIn(1, count)) - 1]
+        val recoIdRef = LongByReference(0L)
+        val actIdRef = LongByReference(0L)
+        val completedRef = ByteByReference(0)
+        if (lib.MaaTaskerGetNodeDetail(
+                tasker,
+                targetNodeId,
+                nodeNameBuf,
+                recoIdRef,
+                actIdRef,
+                completedRef,
+            ).toInt() == 0 || recoIdRef.value == INVALID_ID
+        ) {
+            return "{}"
+        }
+
+        val hitRef = ByteByReference(0)
+        if (lib.MaaTaskerGetRecognitionDetail(
+                tasker,
+                recoIdRef.value,
+                nodeNameBuf,
+                algoBuf,
+                hitRef,
+                rectBuf,
+                detailBuf,
+                null,
+                null,
+            ).toInt() == 0
+        ) {
+            return "{}"
+        }
+        return lib.MaaStringBufferGet(detailBuf).orEmpty().ifBlank { "{}" }
+    }
+
+    /** 原始未脱敏识别框提取（专供本机市集分享图解析，严禁复用到诊断/遥测出口）。 */
+    internal fun parseRawBoxes(detailJsonText: String): List<OcrBox> {
+        val root = runCatching { json.parseToJsonElement(detailJsonText).jsonObject }.getOrNull()
+            ?: return emptyList()
+        val rawArray: JsonArray = when {
+            root["filtered"] is JsonArray -> root["filtered"] as JsonArray
+            root["all"] is JsonArray -> root["all"] as JsonArray
+            root["best"] is JsonObject -> JsonArray(listOf(root["best"]!!))
+            else -> return emptyList()
+        }
+        val out = ArrayList<OcrBox>(rawArray.size)
+        for (el in rawArray) {
+            val obj = el as? JsonObject ?: continue
+            val rawText = (obj["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+            val boxArr = (obj["box"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull } ?: continue
+            if (boxArr.size < 4) continue
+            val score = (obj["score"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+            out += OcrBox(
+                text = rawText,
+                score = score,
+                x = boxArr[0],
+                y = boxArr[1],
+                w = boxArr[2],
+                h = boxArr[3],
+            )
+        }
+        return out
+    }
+
     companion object {
         private const val INVALID_ID = 0L
         private const val LIBRARY_NAME = "MaaFramework"
+        private const val MAX_MARKET_IMAGE_BYTES = 16 * 1024 * 1024
+        private const val MAX_MARKET_IMAGE_DIM = 8_000
+        private const val MAX_MARKET_IMAGE_PIXELS = 40_000_000L
         private val DEFAULT_ROI = listOf(0, 0, UidMasker.REF_WIDTH, UidMasker.REF_HEIGHT)
         private val DEFAULT_EXPECTED = listOf(".*")
+
+        /**
+         * 校验并裁剪市集分享图的多 ROI 列表：超过 80 组或单项非 `[x, y, w, h]` 时抛 [IllegalArgumentException]，
+         * 裁剪后退化为空的区域映射为 `null` 并保留原序。
+         */
+        fun clampMarketRois(
+            rois: List<List<Int>>,
+            width: Int,
+            height: Int,
+        ): List<List<Int>?> {
+            val marketRois = rois.map { r ->
+                require(r.size == 4) { "Invalid OCR roi; expected [x, y, w, h]" }
+                MarketRoi(r[0], r[1], r[2], r[3])
+            }
+            return clampBazaarMarketRois(marketRois, width, height).map { it?.toIntList() }
+        }
 
         @Volatile
         private var cachedLib: CapabilityOcrMaaLibrary? = null
