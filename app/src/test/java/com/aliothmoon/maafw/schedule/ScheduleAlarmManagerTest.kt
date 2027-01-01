@@ -9,11 +9,13 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -34,6 +36,15 @@ class ScheduleAlarmManagerTest {
     }
     private lateinit var alarms: ScheduleAlarmManager
 
+    /** 同一 requestCode 在作废之前一直是同一个对象，与系统行为一致 */
+    private val pendingIntents = mutableMapOf<Int, PendingIntent>()
+
+    private fun newPendingIntent(code: Int): PendingIntent = mockk<PendingIntent>(relaxed = true) {
+        every { cancel() } answers { pendingIntents.remove(code) }
+    }.also { pendingIntents[code] = it }
+
+    private fun armSlot(id: String): PendingIntent = newPendingIntent(id.hashCode() and 0x7FFFFFFF)
+
     private val hourly = ScheduleStrategy(
         id = "hourly",
         name = "Hourly",
@@ -45,7 +56,12 @@ class ScheduleAlarmManagerTest {
     @Before
     fun setUp() {
         mockkStatic(PendingIntent::class)
-        every { PendingIntent.getBroadcast(any(), any(), any(), any()) } returns mockk(relaxed = true)
+        pendingIntents.clear()
+        every { PendingIntent.getBroadcast(any(), any(), any(), any()) } answers {
+            val code = secondArg<Int>()
+            val noCreate = (arg<Int>(3) and PendingIntent.FLAG_NO_CREATE) != 0
+            pendingIntents[code] ?: if (noCreate) null else newPendingIntent(code)
+        }
         mockkStatic(SystemClock::class)
         every { SystemClock.elapsedRealtime() } returns 30L * 86_400_000L
         jobSyncStates.clear()
@@ -158,16 +174,34 @@ class ScheduleAlarmManagerTest {
     }
 
     @Test
+    fun rearmingRevokesTheIntentAHeldAlarmStillPointsAt() {
+        assertTrue(alarms.scheduleNext(hourly))
+        val held = pendingIntents.values.single()
+
+        assertTrue(alarms.scheduleNext(hourly, afterEpochMs = ledger.data["armed:${hourly.id}"] as Long))
+
+        verify(exactly = 1) { platformAlarms.cancel(held) }
+        verify(exactly = 1) { held.cancel() }
+        val next = pendingIntents.values.single()
+        assertNotSame(held, next)
+        verify(exactly = 1) { platformAlarms.setExactAndAllowWhileIdle(any(), any(), next) }
+    }
+
+    @Test
     fun processStartHoldLateLeavesOverdueAlarmToPatrol() = runTest {
         val due = System.currentTimeMillis() - 3_600_000L
         val other = hourly.copy(id = "other")
         ledger.data["armed:${hourly.id}"] = due
+        val lateSlot = armSlot(hourly.id)
+        val otherSlot = armSlot(other.id)
 
         alarms.rescheduleAll(listOf(hourly, other), holdLate = true)
 
         assertEquals(due, ledger.data["armed:${hourly.id}"])
         assertTrue(alarms.drainMissed().isEmpty())
         assertTrue((ledger.data["armed:${other.id}"] as Long) > System.currentTimeMillis())
+        verify(exactly = 0) { platformAlarms.cancel(lateSlot) }
+        verify(exactly = 1) { platformAlarms.cancel(otherSlot) }
 
         val repaired = alarms.patrol { listOf(hourly, other) }
         assertEquals(1, repaired)
