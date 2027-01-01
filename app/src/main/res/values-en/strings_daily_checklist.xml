@@ -1,0 +1,94 @@
+<resources>
+    <!-- #1862 Daily Checklist (4 categories + multi-step + auto-sync + customize dialog) -->
+    <string name="daily_checklist_title">Daily Checklist</string>
+    <string name="daily_checklist_reset_countdown_fmt">Reset in %1$s</string>
+    <string name="daily_checklist_customize">Customize</string>
+    <string name="daily_checklist_reset_today">Reset Today</string>
+    <string name="daily_checklist_category_all">All</string>
+    <string name="daily_checklist_category_quick">Quick Utilities</string>
+    <string name="daily_checklist_category_planet">On Planet</string>
+    <string name="daily_checklist_category_neighbors">Neighbors</string>
+    <string name="daily_checklist_category_extra">Extra Activities</string>
+    <string name="daily_checklist_hide_completed">Hide completed</string>
+    <string name="daily_checklist_all_done_title">All daily tasks complete!</string>
+    <string name="daily_checklist_all_done_hint_fmt">Next reset in %1$s</string>
+    <string name="daily_checklist_auto_synced_badge">Auto-synced</string>
+    <string name="daily_checklist_open_external">Open</string>
+    <string name="daily_checklist_neighbor_daily_hint">Daily chat, gift, and hangout to raise affinity</string>
+    <string name="daily_checklist_no_owned_neighbors_title">No neighbors marked as met yet</string>
+    <string name="daily_checklist_no_owned_neighbors_hint">Mark the neighbors you have met in the Neighbor Handbook below so only they appear here.</string>
+    <string name="daily_checklist_customize_title">Customize Daily Checklist</string>
+    <string name="daily_checklist_customize_desc">Show or hide items, add personal dailies, and configure task auto-sync.</string>
+    <string name="daily_checklist_auto_sync_label">Auto-check when tasks succeed</string>
+    <string name="daily_checklist_auto_sync_hint">Automatically ticks matching items after mail, events, footprints, omnidex, or bazaar tasks finish.</string>
+    <string name="daily_checklist_add_custom_title">Add custom item</string>
+    <string name="daily_checklist_custom_name_label">Item name</string>
+    <string name="daily_checklist_custom_name_placeholder">e.g. Farm limited furniture materials</string>
+    <string name="daily_checklist_custom_desc_label">Description (optional)</string>
+    <string name="daily_checklist_custom_desc_placeholder">Short reminder or note</string>
+    <string name="daily_checklist_custom_category_label">Category</string>
+    <string name="daily_checklist_custom_steps_label">Daily steps</string>
+    <string name="daily_checklist_custom_steps_option_fmt">%1$dx</string>
+    <string name="daily_checklist_custom_url_label">External link (optional)</string>
+    <string name="daily_checklist_custom_url_placeholder">https://...</string>
+    <string name="daily_checklist_custom_url_invalid">Enter a valid http:// or https:// URL</string>
+    <string name="daily_checklist_add_custom_button">Add item</string>
+    <string name="daily_checklist_manage_visibility_title">Show or hide items</string>
+    <string name="daily_checklist_show_all_items_fmt">Show all (%1$d hidden)</string>
+    <string name="daily_checklist_show_item_fmt">Show %1$s</string>
+    <string name="daily_checklist_hide_item_fmt">Hide %1$s</string>
+    <string name="daily_checklist_delete_custom_item_fmt">Delete custom item %1$s</string>
+    <string name="daily_checklist_done">Done</string>
+
+    <!-- Quick Utilities (8) -->
+    <string name="daily_checklist_item_buy_star_anchors_title">Buy 3 Star Anchors</string>
+    <string name="daily_checklist_item_buy_star_anchors_desc">Daily limited purchase at Loomix Shop</string>
+    <string name="daily_checklist_item_daily_footprints_title">Daily Footprints</string>
+    <string name="daily_checklist_item_daily_footprints_desc">First rounds give the best rewards</string>
+    <string name="daily_checklist_item_event_rewards_title">Event Rewards</string>
+    <string name="daily_checklist_item_event_rewards_desc">Claim active limited-time event rewards</string>
+    <string name="daily_checklist_item_star_orders_title">Deliver Star Orders</string>
+    <string name="daily_checklist_item_star_orders_desc">Limited to 3 bonus orders per day</string>
+    <string name="daily_checklist_item_hoyolab_checkin_title">HoYoLAB Daily Check-In</string>
+    <string name="daily_checklist_item_hoyolab_checkin_desc">Claim daily web check-in rewards</string>
+    <string name="daily_checklist_item_check_mailbox_title">Check Mailbox</string>
+    <string name="daily_checklist_item_check_mailbox_desc">Collect gifts, mail rewards, and notices</string>
+    <string name="daily_checklist_item_monthly_card_title">Claim Monthly Card</string>
+    <string name="daily_checklist_item_monthly_card_desc">Collect today\'s monthly pass bonus</string>
+    <string name="daily_checklist_item_claim_omnidex_title">Claim Omnidex Rewards</string>
+    <string name="daily_checklist_item_claim_omnidex_desc">Collect newly unlocked collection milestones</string>
+
+    <!-- On Planet (9) -->
+    <string name="daily_checklist_item_water_crops_flowers_title">Water Crops &amp; Flowers</string>
+    <string name="daily_checklist_item_water_crops_flowers_desc">Skip manual watering during rain or snow</string>
+    <string name="daily_checklist_item_gather_wood_ore_mound_title">Gather Wood, Ore &amp; Mounds</string>
+    <string name="daily_checklist_item_gather_wood_ore_mound_desc">Daily respawned resource nodes on planet</string>
+    <string name="daily_checklist_item_check_crop_prices_title">Check Crop Prices</string>
+    <string name="daily_checklist_item_check_crop_prices_desc">Morning and afternoon market price refreshes</string>
+    <string name="daily_checklist_item_glenn_shop_title">Visit Glenn\'s Shop</string>
+    <string name="daily_checklist_item_glenn_shop_desc">Check today\'s rotating stock and specials</string>
+    <string name="daily_checklist_item_fertilizer_compost_title">Make Fertilizer &amp; Compost</string>
+    <string name="daily_checklist_item_fertilizer_compost_desc">Keep fertilizer ready for crops and hybrids</string>
+    <string name="daily_checklist_item_flower_breeding_title">Check Flower Hybrid Plots</string>
+    <string name="daily_checklist_item_flower_breeding_desc">Harvest new variants and maintain breeding beds</string>
+    <string name="daily_checklist_item_beachcombing_patrol_title">Beachcombing Patrol</string>
+    <string name="daily_checklist_item_beachcombing_patrol_desc">Collect shells and shoreline creatures</string>
+    <string name="daily_checklist_item_daily_cooking_proficiency_title">Daily Cooking &amp; Proficiency</string>
+    <string name="daily_checklist_item_daily_cooking_proficiency_desc">Cook dishes for mastery and gift stock</string>
+    <string name="daily_checklist_item_craft_furniture_gifts_title">Craft Furniture &amp; Gifts</string>
+    <string name="daily_checklist_item_craft_furniture_gifts_desc">Progress blueprints and daily crafts</string>
+
+    <!-- Extra Activities (6) -->
+    <string name="daily_checklist_item_starsea_voyage_title">Starsea Voyage</string>
+    <string name="daily_checklist_item_starsea_voyage_desc">Explore islets for rare plants and resources</string>
+    <string name="daily_checklist_item_fishing_session_title">Fishing Session</string>
+    <string name="daily_checklist_item_fishing_session_desc">Watch for current time and weather fish</string>
+    <string name="daily_checklist_item_bug_catching_title">Bug Catching</string>
+    <string name="daily_checklist_item_bug_catching_desc">Catch active seasonal and time-window bugs</string>
+    <string name="daily_checklist_item_galactic_bazaar_title">Galactic Bazaar</string>
+    <string name="daily_checklist_item_galactic_bazaar_desc">Claim bazaar dailies and play mini-games</string>
+    <string name="daily_checklist_item_visit_friends_title">Visit Friends\' Planets</string>
+    <string name="daily_checklist_item_visit_friends_desc">Help water crops and leave messages</string>
+    <string name="daily_checklist_item_friend_market_buy_title">Buy from Friend Consignment</string>
+    <string name="daily_checklist_item_friend_market_buy_desc">Daily purchase cap from friend stalls</string>
+</resources>

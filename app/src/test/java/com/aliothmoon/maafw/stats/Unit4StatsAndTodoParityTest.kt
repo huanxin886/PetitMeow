@@ -4,10 +4,13 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import java.io.File
 import java.nio.file.Files
+import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -557,5 +560,288 @@ class Unit4StatsAndTodoParityTest {
         assertNull(todoStore.addCustomItem("失败待办", TodoCadence.DAILY))
         assertFalse(todoStore.toggleTodoItem(firstItem!!.id, true))
         assertFalse(todoStore.snapshot().dailyItems.first { it.id == firstItem.id }.completed)
+    }
+
+    // ---- #1862 Daily Checklist (4 categories, HoYoLAB UTC+8 bucket, steps, auto-sync, customize, v1 compat) ----
+
+    @Test
+    fun checklistBuiltinCatalogMatches23ItemsAndUrlSchemeValidation() {
+        assertEquals(23, BUILTIN_CHECKLIST_ITEMS.size)
+        assertEquals(8, BUILTIN_CHECKLIST_ITEMS.count { it.category == ChecklistCategory.QUICK })
+        assertEquals(9, BUILTIN_CHECKLIST_ITEMS.count { it.category == ChecklistCategory.PLANET })
+        assertEquals(6, BUILTIN_CHECKLIST_ITEMS.count { it.category == ChecklistCategory.EXTRA })
+        assertEquals(23, BUILTIN_CHECKLIST_ITEMS.map { it.id }.toSet().size)
+
+        assertEquals(3, BUILTIN_CHECKLIST_BY_ID["star_orders"]?.maxSteps)
+        assertEquals(2, BUILTIN_CHECKLIST_BY_ID["check_crop_prices"]?.maxSteps)
+        assertEquals(5, BUILTIN_CHECKLIST_BY_ID["friend_market_buy"]?.maxSteps)
+
+        val hoyolab = BUILTIN_CHECKLIST_BY_ID["hoyolab_checkin"]
+        assertNotNull(hoyolab)
+        assertEquals(ChecklistResetKind.HOYOLAB_DAILY, hoyolab?.resetKind)
+        assertTrue(hoyolab?.isHoyolabCheckin == true)
+        assertEquals("https://www.miyoushe.com/", resolveChecklistCheckinUrl("cn"))
+        assertEquals("https://www.hoyolab.com/", resolveChecklistCheckinUrl("asia"))
+        assertEquals("https://www.hoyolab.com/", resolveChecklistCheckinUrl("america"))
+
+        // Auto-sync task aliases: local PetitClaim*, upstream MaaPetit_Claim*, and short Claim*
+        assertEquals(listOf("daily_footprints"), findAutoSyncChecklistItemIds("PetitClaimFootprints"))
+        assertEquals(listOf("daily_footprints"), findAutoSyncChecklistItemIds("MaaPetit_ClaimFootprints"))
+        assertEquals(listOf("daily_footprints"), findAutoSyncChecklistItemIds("ClaimFootprints"))
+        assertEquals(listOf("event_rewards"), findAutoSyncChecklistItemIds("PetitClaimEvents"))
+        assertEquals(listOf("event_rewards"), findAutoSyncChecklistItemIds("ClaimEvents"))
+        assertEquals(listOf("check_mailbox"), findAutoSyncChecklistItemIds("PetitClaimMail"))
+        assertEquals(listOf("check_mailbox"), findAutoSyncChecklistItemIds("MaaPetit_ClaimMail"))
+        assertEquals(listOf("check_mailbox"), findAutoSyncChecklistItemIds("ClaimMail"))
+        assertEquals(listOf("claim_omnidex"), findAutoSyncChecklistItemIds("PetitClaimEncyclopedia"))
+        assertEquals(listOf("claim_omnidex"), findAutoSyncChecklistItemIds("ClaimEncyclopedia"))
+        assertEquals(listOf("galactic_bazaar"), findAutoSyncChecklistItemIds("PetitClaimBazaarDaily"))
+        assertEquals(listOf("galactic_bazaar"), findAutoSyncChecklistItemIds("ClaimBazaarDaily"))
+        assertTrue(findAutoSyncChecklistItemIds("UnknownTask").isEmpty())
+
+        // Strict http:// or https:// URL scheme validation
+        assertTrue(isValidChecklistExternalUrl("https://www.hoyolab.com/"))
+        assertTrue(isValidChecklistExternalUrl("http://example.com/path?x=1"))
+        assertTrue(isValidChecklistExternalUrl("HTTPS://WWW.MIYOUSHE.COM/"))
+        assertFalse(isValidChecklistExternalUrl("javascript:alert(1)"))
+        assertFalse(isValidChecklistExternalUrl("file:///etc/passwd"))
+        assertFalse(isValidChecklistExternalUrl("intent://scan/#Intent;end"))
+        assertFalse(isValidChecklistExternalUrl("http://"))
+        assertFalse(isValidChecklistExternalUrl("not-a-url"))
+        assertFalse(isValidChecklistExternalUrl("   "))
+        assertFalse(isValidChecklistExternalUrl(null))
+    }
+
+    @Test
+    fun checklistHoyolabUtc8RolloverAndServerIsolation() {
+        // 2026-12-30 16:30 UTC == 2026-12-31 00:30 UTC+8
+        // HoYoLAB has already rolled to 2026-12-31, while server 06:00 is still on 2026-12-30
+        val beforeServerReset = ZonedDateTime.of(2026, 12, 30, 16, 30, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
+        assertEquals("2026-12-31", hoyolabDayKey(beforeServerReset))
+        assertEquals("2026-12-31", checklistDayKeyForKind(ChecklistResetKind.HOYOLAB_DAILY, beforeServerReset, "cn"))
+        assertEquals("2026-12-30", checklistDayKeyForKind(ChecklistResetKind.SERVER_DAILY, beforeServerReset, "cn"))
+        assertEquals("hoyolab:cn:2026-12-31", checklistBucketKey(ChecklistResetKind.HOYOLAB_DAILY, "cn", beforeServerReset))
+        assertEquals("hoyolab:asia:2026-12-31", checklistBucketKey(ChecklistResetKind.HOYOLAB_DAILY, "asia", beforeServerReset))
+        assertNotEquals(
+            checklistBucketKey(ChecklistResetKind.HOYOLAB_DAILY, "cn", beforeServerReset),
+            checklistBucketKey(ChecklistResetKind.HOYOLAB_DAILY, "asia", beforeServerReset),
+        )
+
+        // 2026-12-30 22:05 UTC == 2026-12-31 06:05 UTC+8 -> both buckets are now on 2026-12-31
+        val afterServerReset = ZonedDateTime.of(2026, 12, 30, 22, 5, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
+        assertEquals("2026-12-31", checklistDayKeyForKind(ChecklistResetKind.SERVER_DAILY, afterServerReset, "cn"))
+        assertEquals("2026-12-31", checklistDayKeyForKind(ChecklistResetKind.HOYOLAB_DAILY, afterServerReset, "cn"))
+
+        val dir = tempDir("u4_checklist_iso")
+        val store = DailyTodoStore(storageDir = dir, clock = { beforeServerReset }, zoneId = shanghai)
+
+        assertTrue(store.toggleChecklistItem("hoyolab_checkin", 1, ChecklistResetKind.HOYOLAB_DAILY, "cn", beforeServerReset))
+        assertTrue(store.toggleChecklistItem("hoyolab_checkin", 1, ChecklistResetKind.HOYOLAB_DAILY, "asia", beforeServerReset))
+        assertTrue(store.toggleChecklistItem("buy_star_anchors", 1, ChecklistResetKind.SERVER_DAILY, "cn", beforeServerReset))
+
+        // After 06:00 server rollover, server_daily resets to 0 while hoyolab_daily (still 2026-12-31) stays checked
+        assertEquals(0, store.getChecklistCount("buy_star_anchors", ChecklistResetKind.SERVER_DAILY, "cn", afterServerReset))
+        assertEquals(1, store.getChecklistCount("hoyolab_checkin", ChecklistResetKind.HOYOLAB_DAILY, "cn", afterServerReset))
+
+        // Resetting CN clears CN HoYoLAB check-in without touching Asia HoYoLAB check-in
+        assertTrue(store.resetChecklistToday("cn", beforeServerReset))
+        assertEquals(0, store.getChecklistCount("hoyolab_checkin", ChecklistResetKind.HOYOLAB_DAILY, "cn", beforeServerReset))
+        assertEquals(1, store.getChecklistCount("hoyolab_checkin", ChecklistResetKind.HOYOLAB_DAILY, "asia", beforeServerReset))
+    }
+
+    @Test
+    fun checklistStepClickingClampingAndEmptyBucketCleanup() {
+        val dir = tempDir("u4_checklist_steps")
+        val day1 = epochMs(2026, 12, 20, 10, 0)
+        val store = DailyTodoStore(storageDir = dir, clock = { day1 }, zoneId = shanghai)
+
+        // star_orders (maxSteps = 3): click 2 -> 2, click 3 -> 3, click 3 again -> 2, click 99 -> clamped 3
+        assertTrue(store.clickChecklistStep("star_orders", 2, 3, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertEquals(2, store.getChecklistCount("star_orders", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+
+        assertTrue(store.clickChecklistStep("star_orders", 3, 3, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertEquals(3, store.getChecklistCount("star_orders", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+
+        assertTrue(store.clickChecklistStep("star_orders", 3, 3, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertEquals(2, store.getChecklistCount("star_orders", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+
+        assertTrue(store.clickChecklistStep("star_orders", 99, 3, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertEquals(3, store.getChecklistCount("star_orders", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+
+        // Decrement down to 0 -> deletes item entry AND deletes empty bucket map
+        assertTrue(store.clickChecklistStep("star_orders", 1, 3, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertEquals(1, store.getChecklistCount("star_orders", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertTrue(store.clickChecklistStep("star_orders", 1, 3, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertEquals(0, store.getChecklistCount("star_orders", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertTrue(store.snapshot().progressByBucket.isEmpty())
+    }
+
+    @Test
+    fun checklistPrunesOldestBucketsBeyond35Limit() {
+        val dir = tempDir("u4_checklist_prune")
+        val baseDate = LocalDate.of(2026, 1, 1)
+        val firstTs = baseDate.atTime(10, 0).atZone(shanghai).toInstant().toEpochMilli()
+        val store = DailyTodoStore(storageDir = dir, clock = { firstTs }, zoneId = shanghai)
+
+        // Write 40 consecutive days of progress -> only newest MAX_KEPT_BUCKETS (35) remain
+        for (offset in 0 until 40) {
+            val ts = baseDate.plusDays(offset.toLong()).atTime(10, 0).atZone(shanghai).toInstant().toEpochMilli()
+            assertTrue(store.toggleChecklistItem("buy_star_anchors", 1, ChecklistResetKind.SERVER_DAILY, "cn", ts))
+        }
+
+        val buckets = store.snapshot().progressByBucket.keys
+        assertEquals(MAX_KEPT_BUCKETS, buckets.size)
+        // Oldest 5 days (2026-01-01 .. 2026-01-05) pruned; newest (2026-01-06 .. 2026-02-09) kept
+        assertFalse("cn:2026-01-01" in buckets)
+        assertFalse("cn:2026-01-05" in buckets)
+        assertTrue("cn:2026-01-06" in buckets)
+        assertTrue("cn:2026-02-09" in buckets)
+
+        // Persisted JSON also respects 35-bucket cap across reload
+        val reloaded = DailyTodoStore(storageDir = dir, clock = { firstTs }, zoneId = shanghai)
+        assertEquals(MAX_KEPT_BUCKETS, reloaded.snapshot().progressByBucket.size)
+    }
+
+    @Test
+    fun checklistAutoSyncManualUncheckAndHiddenCustomCleanup() {
+        val dir = tempDir("u4_checklist_sync")
+        val day1 = epochMs(2026, 12, 20, 10, 0)
+        val store = DailyTodoStore(storageDir = dir, clock = { day1 }, zoneId = shanghai)
+
+        // 1. Task completion auto-sync marks item complete and records autoSynced badge
+        assertTrue(store.syncTaskCompletion("PetitClaimMail", "cn", day1))
+        assertEquals(1, store.getChecklistCount("check_mailbox", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertTrue(store.isChecklistAutoSynced("check_mailbox", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+
+        // Upstream alias also works
+        assertTrue(store.syncTaskCompletion("ClaimBazaarDaily", "cn", day1))
+        assertEquals(1, store.getChecklistCount("galactic_bazaar", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertTrue(store.isChecklistAutoSynced("galactic_bazaar", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+
+        // Manual uncheck back to 0 clears autoSynced badge
+        assertTrue(store.toggleChecklistItem("check_mailbox", 1, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertEquals(0, store.getChecklistCount("check_mailbox", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertFalse(store.isChecklistAutoSynced("check_mailbox", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+
+        // Disabling autoSyncTasks makes syncTaskCompletion a no-op
+        assertTrue(store.setAutoSyncTasks(false))
+        assertFalse(store.syncTaskCompletion("PetitClaimEvents", "cn", day1))
+        assertEquals(0, store.getChecklistCount("event_rewards", ChecklistResetKind.SERVER_DAILY, "cn", day1))
+
+        // 2. Hidden toggles & showAllChecklistItems
+        assertTrue(store.toggleChecklistHidden("monthly_card"))
+        assertTrue("monthly_card" in store.snapshot().hiddenChecklistIds)
+        assertTrue(store.showAllChecklistItems())
+        assertTrue(store.snapshot().hiddenChecklistIds.isEmpty())
+
+        // 3. Custom item creation strips invalid URL, clamps steps, and removal cleans hidden/progress/autoSynced
+        val invalidUrlCustom = store.addCustomChecklistItem(
+            title = "晚潮捡贝壳",
+            desc = "海滩",
+            category = ChecklistCategory.EXTRA,
+            maxSteps = 9,
+            externalUrl = "javascript:alert(1)",
+        )
+        assertNotNull(invalidUrlCustom)
+        assertTrue(invalidUrlCustom!!.id.startsWith("custom:"))
+        assertEquals(5, invalidUrlCustom.maxSteps)
+        assertNull(invalidUrlCustom.externalUrl)
+
+        val validCustom = store.addCustomChecklistItem(
+            title = "查 wiki",
+            category = ChecklistCategory.QUICK,
+            maxSteps = 2,
+            externalUrl = "https://example.com/wiki",
+        )!!
+        assertEquals("https://example.com/wiki", validCustom.externalUrl)
+
+        // Attach hidden + progress + persisted autoSynced entry to validCustom, then remove it
+        assertTrue(store.toggleChecklistHidden(validCustom.id))
+        assertTrue(store.clickChecklistStep(validCustom.id, 2, 2, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        val rawFile = File(dir, DailyTodoStore.FILE_NAME)
+        val persisted = DailyTodoJson.decodeFromString(DailyTodoFile.serializer(), rawFile.readText(Charsets.UTF_8))
+        val bucketKey = checklistBucketKey(ChecklistResetKind.SERVER_DAILY, "cn", day1)
+        val injected = persisted.copy(
+            autoSyncedByBucket = persisted.autoSyncedByBucket + (bucketKey to listOf(validCustom.id)),
+        )
+        rawFile.writeText(DailyTodoJson.encodeToString(DailyTodoFile.serializer(), injected), Charsets.UTF_8)
+        store.reload()
+        assertTrue(store.isChecklistAutoSynced(validCustom.id, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+
+        assertTrue(store.removeCustomChecklistItem(validCustom.id))
+        val afterRemove = store.snapshot()
+        assertFalse(afterRemove.customChecklistItems.any { it.id == validCustom.id })
+        assertFalse(validCustom.id in afterRemove.hiddenChecklistIds)
+        assertEquals(0, afterRemove.checklistCount(validCustom.id, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+        assertFalse(afterRemove.isChecklistAutoSynced(validCustom.id, ChecklistResetKind.SERVER_DAILY, "cn", day1))
+    }
+
+    @Test
+    fun checklistV1JsonBackwardCompatibilityAndSanitizationOnReload() {
+        val dir = tempDir("u4_checklist_v1")
+        val now = epochMs(2026, 12, 20, 10, 0)
+        val storeFile = File(dir, DailyTodoStore.FILE_NAME)
+
+        // Pure v1 JSON payload without any #1862 checklist fields
+        val legacyV1Json = """
+            {
+              "schemaVersion": 1,
+              "updatedAtMs": $now,
+              "dayKey": "2026-12-20",
+              "weekKey": "2026-12-14",
+              "neighborProgress": [
+                { "neighborId": "glenn", "talked": true, "gifted": false }
+              ],
+              "items": [
+                { "id": "tpl_daily_mail", "title": "领取每日邮件与活动奖励", "cadence": "daily", "completed": true, "isDefaultTemplate": true }
+              ]
+            }
+        """.trimIndent()
+        storeFile.writeText(legacyV1Json, Charsets.UTF_8)
+
+        val store = DailyTodoStore(storageDir = dir, clock = { now }, zoneId = shanghai)
+        val snap = store.snapshot()
+        assertEquals(1, snap.neighborProgress.size)
+        assertTrue(snap.neighborProgress.first().talked)
+        assertTrue(snap.dailyItems.first().completed)
+        assertTrue(snap.progressByBucket.isEmpty())
+        assertTrue(snap.autoSyncedByBucket.isEmpty())
+        assertTrue(snap.hiddenChecklistIds.isEmpty())
+        assertTrue(snap.customChecklistItems.isEmpty())
+        assertTrue(snap.autoSyncTasks)
+
+        // Sanitization on reload: clamp >5, drop <=0, strip invalid custom URL
+        val dirtyJson = """
+            {
+              "schemaVersion": 1,
+              "updatedAtMs": $now,
+              "dayKey": "2026-12-20",
+              "weekKey": "2026-12-14",
+              "progressByBucket": {
+                "cn:2026-12-20": { "star_orders": 99, "zero_item": 0, "neg_item": -4, "valid_item": 2 }
+              },
+              "customChecklistItems": [
+                { "id": "custom:1", "category": "extra", "title": "Test", "desc": "", "maxSteps": 42, "externalUrl": "javascript:bad" }
+              ]
+            }
+        """.trimIndent()
+        storeFile.writeText(dirtyJson, Charsets.UTF_8)
+        store.reload()
+
+        val cleaned = store.snapshot()
+        assertEquals(mapOf("star_orders" to 5, "valid_item" to 2), cleaned.progressByBucket["cn:2026-12-20"])
+        assertEquals(1, cleaned.customChecklistItems.size)
+        assertEquals(5, cleaned.customChecklistItems.first().maxSteps)
+        assertNull(cleaned.customChecklistItems.first().externalUrl)
+
+        // DailyTodoBus delegation smoke check
+        try {
+            DailyTodoBus.initialize(storageDir = dir, clock = { now }, zoneId = shanghai)
+            assertTrue(DailyTodoBus.syncTaskCompletion("PetitClaimFootprints", "cn", now))
+            assertEquals(1, DailyTodoBus.state.value.checklistCount("daily_footprints", ChecklistResetKind.SERVER_DAILY, "cn", now))
+            assertTrue(DailyTodoBus.state.value.isChecklistAutoSynced("daily_footprints", ChecklistResetKind.SERVER_DAILY, "cn", now))
+        } finally {
+            DailyTodoBus.resetForTest()
+        }
     }
 }

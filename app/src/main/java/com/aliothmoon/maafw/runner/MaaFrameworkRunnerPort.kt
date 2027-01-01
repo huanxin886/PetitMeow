@@ -33,6 +33,7 @@ import com.aliothmoon.maafw.remote.AgentRuntimeDescriptor
 import com.aliothmoon.maafw.remote.AgentRuntimeEntry
 import com.aliothmoon.maafw.remote.internal.PathDiagnosis
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
+import com.aliothmoon.maafw.stats.DailyTodoBus
 import com.aliothmoon.maafw.MaaDispatchers
 import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
@@ -429,8 +430,9 @@ class MaaFrameworkRunnerPort(
             if (taskIndex >= 0 && structuredSettledIndices.contains(taskIndex)) {
                 return
             }
+            val resolvedTaskName = taskName.orEmpty()
             val result = TaskResult(
-                taskName = taskName.orEmpty(),
+                taskName = resolvedTaskName,
                 success = success,
                 message = message,
                 taskInstanceId = taskInstanceId,
@@ -443,6 +445,10 @@ class MaaFrameworkRunnerPort(
             updateOwn { execution ->
                 val results = execution.taskResults + result
                 execution.copy(completedTaskCount = results.size, taskResults = results)
+            }
+            if (success && !cancelled && resolvedTaskName.isNotBlank()) {
+                runCatching { DailyTodoBus.syncTaskCompletion(resolvedTaskName) }
+                    .onFailure { Timber.w(it, "DailyTodoBus.syncTaskCompletion failed for %s", resolvedTaskName) }
             }
             emit(
                 RunnerEvent.TaskFinished(
@@ -540,6 +546,10 @@ class MaaFrameworkRunnerPort(
                     primaryErrorCode = execution.primaryErrorCode ?: wire.errorCode?.takeIf { !wire.success && !wire.cancelled },
                     primaryCauseEventId = execution.primaryCauseEventId ?: wire.causeEventId?.takeIf { !wire.success && !wire.cancelled },
                 )
+            }
+            if (wire.success && !wire.cancelled && wire.taskName.isNotBlank()) {
+                runCatching { DailyTodoBus.syncTaskCompletion(wire.taskName) }
+                    .onFailure { Timber.w(it, "DailyTodoBus.syncTaskCompletion failed for %s", wire.taskName) }
             }
             emit(
                 RunnerEvent.TaskFinished(

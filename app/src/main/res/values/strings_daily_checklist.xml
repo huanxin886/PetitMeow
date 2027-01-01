@@ -1,0 +1,94 @@
+<resources>
+    <!-- #1862 每日清单（4 分类 + 多步计次 + 任务自动同步 + 自定义弹窗） -->
+    <string name="daily_checklist_title">每日清单</string>
+    <string name="daily_checklist_reset_countdown_fmt">日切剩余 %1$s</string>
+    <string name="daily_checklist_customize">自定义</string>
+    <string name="daily_checklist_reset_today">重置今日</string>
+    <string name="daily_checklist_category_all">全部</string>
+    <string name="daily_checklist_category_quick">快捷日常</string>
+    <string name="daily_checklist_category_planet">星球打理</string>
+    <string name="daily_checklist_category_neighbors">友邻互动</string>
+    <string name="daily_checklist_category_extra">延伸玩法</string>
+    <string name="daily_checklist_hide_completed">隐藏已完成</string>
+    <string name="daily_checklist_all_done_title">今日清单已全部完成！</string>
+    <string name="daily_checklist_all_done_hint_fmt">距离下次重置还有 %1$s</string>
+    <string name="daily_checklist_auto_synced_badge">任务同步</string>
+    <string name="daily_checklist_open_external">前往</string>
+    <string name="daily_checklist_neighbor_daily_hint">每日聊天、送礼与互动，提升好感度</string>
+    <string name="daily_checklist_no_owned_neighbors_title">暂未标记已结识的友邻</string>
+    <string name="daily_checklist_no_owned_neighbors_hint">在下方「邻里图鉴」中勾选已结识的友邻，每日清单将自动只显示这些友邻。</string>
+    <string name="daily_checklist_customize_title">自定义每日清单</string>
+    <string name="daily_checklist_customize_desc">控制显示项目、添加个人日常，并配置与自动任务的联动。</string>
+    <string name="daily_checklist_auto_sync_label">自动任务完成时同步勾选</string>
+    <string name="daily_checklist_auto_sync_hint">邮件、活动、足迹、图鉴或星空街市任务成功后，自动勾掉对应项目。</string>
+    <string name="daily_checklist_add_custom_title">添加自定义项目</string>
+    <string name="daily_checklist_custom_name_label">项目名称</string>
+    <string name="daily_checklist_custom_name_placeholder">例如：刷限定家具材料</string>
+    <string name="daily_checklist_custom_desc_label">说明（可选）</string>
+    <string name="daily_checklist_custom_desc_placeholder">简短提示或备忘</string>
+    <string name="daily_checklist_custom_category_label">所属分类</string>
+    <string name="daily_checklist_custom_steps_label">每日次数</string>
+    <string name="daily_checklist_custom_steps_option_fmt">%1$d 次</string>
+    <string name="daily_checklist_custom_url_label">外部链接（可选）</string>
+    <string name="daily_checklist_custom_url_placeholder">https://...</string>
+    <string name="daily_checklist_custom_url_invalid">请输入有效的 http:// 或 https:// 链接</string>
+    <string name="daily_checklist_add_custom_button">添加到清单</string>
+    <string name="daily_checklist_manage_visibility_title">显示与隐藏项目</string>
+    <string name="daily_checklist_show_all_items_fmt">全部恢复显示（已隐藏 %1$d）</string>
+    <string name="daily_checklist_show_item_fmt">显示「%1$s」</string>
+    <string name="daily_checklist_hide_item_fmt">隐藏「%1$s」</string>
+    <string name="daily_checklist_delete_custom_item_fmt">删除自定义项目「%1$s」</string>
+    <string name="daily_checklist_done">完成</string>
+
+    <!-- 快捷日常 (8) -->
+    <string name="daily_checklist_item_buy_star_anchors_title">购买 3 个星锚</string>
+    <string name="daily_checklist_item_buy_star_anchors_desc">在络米商城兑换每日限购</string>
+    <string name="daily_checklist_item_daily_footprints_title">每日足迹</string>
+    <string name="daily_checklist_item_daily_footprints_desc">前几轮里程碑奖励最丰厚</string>
+    <string name="daily_checklist_item_event_rewards_title">活动奖励</string>
+    <string name="daily_checklist_item_event_rewards_desc">领取进行中的限时活动奖励</string>
+    <string name="daily_checklist_item_star_orders_title">交付星标订单</string>
+    <string name="daily_checklist_item_star_orders_desc">每日限量 3 单高回报订单</string>
+    <string name="daily_checklist_item_hoyolab_checkin_title">米游社 / HoYoLAB 签到</string>
+    <string name="daily_checklist_item_hoyolab_checkin_desc">每日网页签到领取奖励</string>
+    <string name="daily_checklist_item_check_mailbox_title">查看邮箱</string>
+    <string name="daily_checklist_item_check_mailbox_desc">领取系统补偿、礼物与通知</string>
+    <string name="daily_checklist_item_monthly_card_title">领取月卡奖励</string>
+    <string name="daily_checklist_item_monthly_card_desc">记得领取今日月卡福利</string>
+    <string name="daily_checklist_item_claim_omnidex_title">领取图鉴奖励</string>
+    <string name="daily_checklist_item_claim_omnidex_desc">领取新解锁收集里程碑</string>
+
+    <!-- 星球打理 (9) -->
+    <string name="daily_checklist_item_water_crops_flowers_title">给作物与花朵浇水</string>
+    <string name="daily_checklist_item_water_crops_flowers_desc">雨雪天气无需手动浇水</string>
+    <string name="daily_checklist_item_gather_wood_ore_mound_title">采集木材、矿石与土堆</string>
+    <string name="daily_checklist_item_gather_wood_ore_mound_desc">每日刷新基础采集点</string>
+    <string name="daily_checklist_item_check_crop_prices_title">查看今日菜价</string>
+    <string name="daily_checklist_item_check_crop_prices_desc">上午与下午各刷新一次收购价</string>
+    <string name="daily_checklist_item_glenn_shop_title">逛格连商店</string>
+    <string name="daily_checklist_item_glenn_shop_desc">查看今日上新商品与特惠</string>
+    <string name="daily_checklist_item_fertilizer_compost_title">制作肥料与堆肥</string>
+    <string name="daily_checklist_item_fertilizer_compost_desc">补充今日种植与杂交用肥</string>
+    <string name="daily_checklist_item_flower_breeding_title">检查花朵杂交田</string>
+    <string name="daily_checklist_item_flower_breeding_desc">采收新花色并维持杂交布局</string>
+    <string name="daily_checklist_item_beachcombing_patrol_title">海滩巡逻赶海</string>
+    <string name="daily_checklist_item_beachcombing_patrol_desc">拾取潮间带贝壳与沙滩生物</string>
+    <string name="daily_checklist_item_daily_cooking_proficiency_title">日常烹饪练度</string>
+    <string name="daily_checklist_item_daily_cooking_proficiency_desc">制作料理提升熟练度与筹备礼盒</string>
+    <string name="daily_checklist_item_craft_furniture_gifts_title">制作家具与手工艺品</string>
+    <string name="daily_checklist_item_craft_furniture_gifts_desc">推进图纸制作与每日赠礼</string>
+
+    <!-- 延伸玩法 (6) -->
+    <string name="daily_checklist_item_starsea_voyage_title">星海航行探索</string>
+    <string name="daily_checklist_item_starsea_voyage_desc">消耗星海体力前往小岛收集稀有资源</string>
+    <string name="daily_checklist_item_fishing_session_title">钓鱼收集</string>
+    <string name="daily_checklist_item_fishing_session_desc">留意当前时段与天气限定鱼类</string>
+    <string name="daily_checklist_item_bug_catching_title">捉虫收集</string>
+    <string name="daily_checklist_item_bug_catching_desc">捕捉当前季节与时段活跃的昆虫</string>
+    <string name="daily_checklist_item_galactic_bazaar_title">星空街市</string>
+    <string name="daily_checklist_item_galactic_bazaar_desc">领取街市日常并参与小游戏</string>
+    <string name="daily_checklist_item_visit_friends_title">拜访好友星球</string>
+    <string name="daily_checklist_item_visit_friends_desc">互助浇水、拍照与留言互动</string>
+    <string name="daily_checklist_item_friend_market_buy_title">好友寄售摊采购</string>
+    <string name="daily_checklist_item_friend_market_buy_desc">每日可限量购买好友寄售物品</string>
+</resources>
