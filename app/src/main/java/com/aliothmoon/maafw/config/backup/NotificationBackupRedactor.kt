@@ -16,7 +16,7 @@ data class RedactionResult<out T : JsonElement>(
  * 外部通知渠道与投递偏好的正向白名单备份脱敏器（对齐上游 MaaPetit PR #1759）。
  *
  * 设计约束：
- * - 渠道对象仅保留正向白名单内的非敏感元数据与已认证的 `enc:v2:` 本地密文信封；
+ * - 渠道对象仅保留正向白名单内的非敏感元数据与已认证的 `enc:v2:` / 本地 `enc:v1:` 密文信封；
  *   标识符（`appId`、`userOpenid`、`group`、`name`）与未知/未来渠道字段一律裁掉，防止明文泄漏。
  * - 任意渠道只要被裁掉了非空字段或 Telegram 的 `messageThreadId`（哪怕是空串），
  *   一律强制置为 `"enabled": false`（即使原对象缺少 `enabled` 字段），防止恢复后误发或扩大接收范围。
@@ -28,13 +28,19 @@ object NotificationBackupRedactor {
 
     const val SEALED_PREFIX: String = "enc:v2:"
 
+    /** 本地 `CredentialCipher.PREFIX_V1` 密文信封前缀。 */
+    private const val LOCAL_SEALED_PREFIX: String = "enc:v1:"
+
     private const val KIND_CUSTOM_WEBHOOK = "customWebhook"
     private const val KIND_QQ_BOT = "qqBot"
     private const val KIND_SERVER_CHAN_MAX = "serverChanMax"
     private const val KIND_TELEGRAM = "telegram"
     private const val KIND_BARK = "bark"
 
-    /** 上游 `channel_fields::SECRET_FIELDS` 的全局敏感字段名集合。 */
+    /**
+     * 全局敏感字段名集合（对齐上游 `channel_fields::SECRET_FIELDS` 并覆盖本地渠道凭据字段；
+     * 刻意不纳入泛化 `"key"`，避免误伤非凭据 JSON 结构）。
+     */
     val SECRET_FIELDS: Set<String> = setOf(
         "url",
         "headers",
@@ -45,6 +51,10 @@ object NotificationBackupRedactor {
         "chatId",
         "messageThreadId",
         "deviceKey",
+        "accessToken",
+        "secret",
+        "password",
+        "token",
     )
 
     /** 上游 `channel_fields::DELIVERY_FIELDS` 的投递偏好白名单键集合。 */
@@ -117,6 +127,24 @@ object NotificationBackupRedactor {
         "githubpatencrypted",
         "githubpatlast4",
         "githubpatconfigured",
+        // 本地扁平 NotificationSettings 敏感凭据键（规范化后全小写无分隔符）
+        "qmsgkey",
+        "qmsgv3key",
+        "serverchansendkey",
+        "discordbottoken",
+        "discordwebhookurl",
+        "smtppassword",
+        "barksendkey",
+        "telegrambottoken",
+        "telegramchatid",
+        "telegramtopicid",
+        "dingtalkaccesstoken",
+        "dingtalksecret",
+        "kookbottoken",
+        "gotifytoken",
+        "customwebhookurl",
+        "customwebhookheaders",
+        "customwebhookbody",
     )
 
     /**
@@ -138,7 +166,7 @@ object NotificationBackupRedactor {
 
     /**
      * 判断 `key` 是否属于已知持久化渠道 `channelType` 的受保护密钥字段，
-     * 从而允许其经过认证的 `enc:v2:` 密文信封留在本地备份中供本机回滚。
+     * 从而允许其经过认证的 `enc:v2:` / 本地 `enc:v1:` 密文信封留在本地备份中供本机回滚。
      */
     fun backupAllowedSealed(channelType: String, key: String): Boolean {
         val canonical = canonicalChannelKind(channelType)
@@ -165,7 +193,7 @@ object NotificationBackupRedactor {
                 continue
             }
             val text = child.asJsonStringOrNull()
-            if (text != null && text.startsWith(SEALED_PREFIX) && backupAllowedSealed(kind, key)) {
+            if (text != null && isSealedEnvelope(text) && backupAllowedSealed(kind, key)) {
                 kept[key] = child
                 continue
             }
@@ -295,7 +323,7 @@ object NotificationBackupRedactor {
                             (key in SECRET_FIELDS && (key != "url" || parent != "proxy" || '@' in text))
                         if (key == "runResultWebhook" ||
                             isCredentialKey(key) ||
-                            (sensitive && !emptyString && !text.startsWith(SEALED_PREFIX))
+                            (sensitive && !emptyString && !isSealedEnvelope(text))
                         ) {
                             removed += 1
                         } else {
@@ -322,6 +350,9 @@ object NotificationBackupRedactor {
 
         else -> RedactionResult(value, 0)
     }
+
+    private fun isSealedEnvelope(text: String): Boolean =
+        text.startsWith(SEALED_PREFIX) || text.startsWith(LOCAL_SEALED_PREFIX)
 
     private fun canonicalChannelKind(channelType: String): String =
         LOCAL_TO_CANONICAL_KIND[channelType] ?: channelType

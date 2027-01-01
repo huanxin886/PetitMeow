@@ -1,9 +1,14 @@
 package com.aliothmoon.maafw.neighbor
 
+import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import timber.log.Timber
@@ -315,6 +320,9 @@ class NeighborPreferenceStore(
     private val loadedAccounts = HashSet<String>()
     private val guards = LinkedHashMap<String, GuardedJsonStore<AccountNeighborPreferenceFile>>()
 
+    private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
+    val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+
     @Volatile
     private var activeAccount: String? = null
 
@@ -578,7 +586,7 @@ class NeighborPreferenceStore(
         guards.getOrPut(accountId) {
             val file = accountFileFor(storageDir!!, accountId)
             GuardedJsonStore(
-                storeName = "NeighborPreferenceStore($accountId)",
+                storeName = STORE_NAME,
                 fileProvider = { file },
                 decoder = { raw ->
                     val parsed = storeJson.decodeFromString<AccountNeighborPreferenceFile>(raw)
@@ -589,15 +597,17 @@ class NeighborPreferenceStore(
                 },
                 encoder = { payload -> storeJson.encodeToString(payload) },
                 clock = clock,
+                sharedErrorFlow = _lastStorageError,
                 onWarn = { err, msg -> Timber.w(err, "%s", msg) },
                 onError = { err, msg -> Timber.e(err, "%s", msg) },
             )
         }
 
     companion object {
+        private const val STORE_NAME = "NeighborPreferenceStore"
         private val storeJson = AppJson.Pretty
         private val SAFE_ACCOUNT_REGEX = Regex("^[A-Za-z0-9._:-]+$")
-        private val DIGITS_REGEX = Regex("^[0-9]{1,32}$")
+        private val HASHED_ACCOUNT_KEY_REGEX = Regex("^acct_[0-9a-f]{16}$")
 
         private fun normalizeAccountId(raw: String): String {
             val trimmed = raw.trim()
@@ -606,20 +616,26 @@ class NeighborPreferenceStore(
                 SAFE_ACCOUNT_REGEX.matches(trimmed) &&
                     !trimmed.contains("..") &&
                     !trimmed.startsWith("."),
-            ) { "Invalid accountId: $trimmed" }
+            ) { "Invalid accountId" }
             return trimmed
         }
 
-        private fun accountFileFor(root: File, accountId: String): File {
+        /**
+         * 计算账号专属偏好落盘路径：
+         * - `"default"` 固定落盘为根目录 `default.json`；
+         * - 已脱敏的 `acct_<16-hex>` 账号键直接落盘至 `accounts/<accountId>.json`；
+         * - 其余任意账号标识（含 `CN:<uid>` 等）一律经 SHA-256 取 32 位小写十六进制前缀落盘至
+         *   `accounts/pref_<hash32>.json`，严禁将原始 UID 或区服前缀写入目录与文件名。
+         */
+        internal fun accountFileFor(root: File, accountId: String): File {
             if (accountId == "default") {
                 return File(root, "default.json")
             }
-            val cnUid = accountId.removePrefix("CN:")
-            if (accountId.startsWith("CN:") && DIGITS_REGEX.matches(cnUid)) {
-                return File(File(root, "CN"), "$cnUid.json")
+            if (HASHED_ACCOUNT_KEY_REGEX.matches(accountId)) {
+                return File(File(root, "accounts"), "$accountId.json")
             }
-            val safeName = accountId.replace(':', '_')
-            return File(File(root, "accounts"), "$safeName.json")
+            val hash32 = sha256ShortHex(accountId, hexLength = 32)
+            return File(File(root, "accounts"), "pref_$hash32.json")
         }
     }
 }

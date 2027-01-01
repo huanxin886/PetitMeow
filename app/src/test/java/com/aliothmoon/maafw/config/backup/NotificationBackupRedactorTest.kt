@@ -402,4 +402,191 @@ class NotificationBackupRedactorTest {
             settings["externalNotification"]?.jsonObject?.get("configs")?.jsonArray?.isEmpty() == true,
         )
     }
+
+    @Test
+    fun recursive_secret_fields_and_flat_notification_settings_keys_are_stripped() {
+        val input = buildJsonObject {
+            putJsonObject("misc") {
+                put("accessToken", "plain-access-token")
+                put("secret", "plain-secret-val")
+                put("password", "plain-password-val")
+                put("token", "plain-token-val")
+                // 泛化 "key" 不在全局 SECRET_FIELDS 中，避免破坏无关业务 JSON 结构
+                put("key", "keep-generic-key")
+                put("label", "keep-label")
+            }
+            putJsonObject("notificationSettings") {
+                put("sendOnComplete", "true")
+                put("brandPrefix", "PetitMeow")
+                put("qmsgKey", "plain-qmsg-key")
+                put("qmsgV3Key", "plain-qmsg-v3-key")
+                put("serverChanSendKey", "plain-sc-key")
+                put("discordBotToken", "plain-discord-token")
+                put("discordWebhookUrl", "https://discord.invalid/hook")
+                put("smtpPassword", "plain-smtp-pass")
+                put("barkSendKey", "plain-bark-key")
+                put("telegramBotToken", "plain-tg-token")
+                put("telegramChatId", "plain-tg-chat")
+                put("telegramTopicId", "plain-tg-topic")
+                put("dingTalkAccessToken", "enc:v1:sealed-dingtalk-token")
+                put("dingTalkSecret", "plain-dingtalk-secret")
+                put("kookBotToken", "plain-kook-token")
+                put("gotifyToken", "enc:v1:sealed-gotify-token")
+                put("customWebhookUrl", "https://hook.invalid/custom")
+                put("customWebhookHeaders", "Authorization: Bearer raw")
+                put("customWebhookBody", "{\"secret\":\"raw\"}")
+                put("smtp_password", "plain-snake-smtp-pass")
+            }
+        }
+
+        val result = NotificationBackupRedactor.stripCredentialFields(input)
+        val root = result.value.jsonObject
+        val serialized = root.toString()
+
+        assertEquals(4 + 18, result.removedCount)
+        val forbidden = listOf(
+            "plain-access-token",
+            "plain-secret-val",
+            "plain-password-val",
+            "plain-token-val",
+            "plain-qmsg-key",
+            "plain-qmsg-v3-key",
+            "plain-sc-key",
+            "plain-discord-token",
+            "discord.invalid",
+            "plain-smtp-pass",
+            "plain-bark-key",
+            "plain-tg-token",
+            "plain-tg-chat",
+            "plain-tg-topic",
+            "sealed-dingtalk-token",
+            "plain-dingtalk-secret",
+            "plain-kook-token",
+            "sealed-gotify-token",
+            "hook.invalid",
+            "Authorization: Bearer raw",
+            "plain-snake-smtp-pass",
+        )
+        for (secret in forbidden) {
+            assertFalse("leaked: $secret", serialized.contains(secret))
+        }
+
+        assertEquals(
+            buildJsonObject {
+                put("key", "keep-generic-key")
+                put("label", "keep-label")
+            },
+            root["misc"],
+        )
+        assertEquals(
+            buildJsonObject {
+                put("sendOnComplete", "true")
+                put("brandPrefix", "PetitMeow")
+            },
+            root["notificationSettings"],
+        )
+    }
+
+    @Test
+    fun local_enc_v1_envelopes_are_preserved_only_on_allowed_provider_fields() {
+        assertEquals("enc:v2:", NotificationBackupRedactor.SEALED_PREFIX)
+
+        val input = buildJsonObject {
+            putJsonObject("settings") {
+                putJsonObject("externalNotification") {
+                    putJsonArray("configs") {
+                        addJsonObject {
+                            put("id", "dt-v1-ok")
+                            put("type", "DingTalk")
+                            put("enabled", true)
+                            put("accessToken", "enc:v1:dt-access-cipher")
+                            put("secret", "enc:v1:dt-secret-cipher")
+                        }
+                        addJsonObject {
+                            put("id", "smtp-v1-mixed")
+                            put("type", "SMTP")
+                            put("enabled", true)
+                            put("password", "enc:v1:smtp-pass-cipher")
+                            put("user", "enc:v1:disallowed-user-cipher")
+                        }
+                        addJsonObject {
+                            put("id", "qmsg-v1-ok")
+                            put("type", "Qmsg")
+                            put("enabled", true)
+                            put("key", "enc:v1:qmsg-key-cipher")
+                        }
+                        addJsonObject {
+                            put("id", "gotify-plain")
+                            put("type", "Gotify")
+                            put("enabled", true)
+                            put("token", "plain-gotify-token")
+                        }
+                        addJsonObject {
+                            put("id", "wechat-runtime")
+                            put("type", "WeChatClawBot")
+                            put("enabled", true)
+                            put("token", "enc:v1:runtime-clawbot-token")
+                        }
+                    }
+                }
+            }
+        }
+
+        val result = NotificationBackupRedactor.stripCredentialFields(input)
+        val configs = result.value.jsonObject["settings"]
+            ?.jsonObject?.get("externalNotification")
+            ?.jsonObject?.get("configs")
+            ?.jsonArray
+        val serialized = result.value.toString()
+
+        assertEquals(3, result.removedCount)
+        assertFalse(serialized.contains("disallowed-user-cipher"))
+        assertFalse(serialized.contains("plain-gotify-token"))
+        assertFalse(serialized.contains("runtime-clawbot-token"))
+
+        assertEquals(
+            buildJsonObject {
+                put("id", "dt-v1-ok")
+                put("type", "DingTalk")
+                put("enabled", true)
+                put("accessToken", "enc:v1:dt-access-cipher")
+                put("secret", "enc:v1:dt-secret-cipher")
+            },
+            configs?.get(0),
+        )
+        assertEquals(
+            buildJsonObject {
+                put("id", "smtp-v1-mixed")
+                put("type", "SMTP")
+                put("enabled", false)
+                put("password", "enc:v1:smtp-pass-cipher")
+            },
+            configs?.get(1),
+        )
+        assertEquals(
+            buildJsonObject {
+                put("id", "qmsg-v1-ok")
+                put("type", "Qmsg")
+                put("enabled", true)
+                put("key", "enc:v1:qmsg-key-cipher")
+            },
+            configs?.get(2),
+        )
+        assertEquals(
+            buildJsonObject {
+                put("id", "gotify-plain")
+                put("type", "Gotify")
+                put("enabled", false)
+            },
+            configs?.get(3),
+        )
+        assertEquals(
+            buildJsonObject {
+                put("id", "wechat-runtime")
+                put("type", "WeChatClawBot")
+                put("enabled", false)
+            },
+            configs?.get(4),
+        )
+    }
 }

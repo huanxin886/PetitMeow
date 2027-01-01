@@ -26,27 +26,35 @@ constexpr std::array<std::string_view, 11> kSensitiveKeyMarkers = {
     "screenshot",
 };
 
-constexpr std::array<std::string_view, 6> kInlineSecretKeys = {
+constexpr std::array<std::string_view, 7> kInlineSecretKeys = {
     "authorization",
     "password",
     "passwd",
     "secret",
     "cookie",
     "token",
+    "uid",
 };
 
-[[nodiscard]] char ascii_lower(char ch) noexcept {
+[[nodiscard]] bool is_ascii_upper(char ch) noexcept {
     const unsigned char u = static_cast<unsigned char>(ch);
-    if (u >= static_cast<unsigned char>('A') && u <= static_cast<unsigned char>('Z')) {
-        return static_cast<char>(u + 32u);
+    return u >= static_cast<unsigned char>('A') && u <= static_cast<unsigned char>('Z');
+}
+
+[[nodiscard]] bool is_ascii_lower(char ch) noexcept {
+    const unsigned char u = static_cast<unsigned char>(ch);
+    return u >= static_cast<unsigned char>('a') && u <= static_cast<unsigned char>('z');
+}
+
+[[nodiscard]] char ascii_lower(char ch) noexcept {
+    if (is_ascii_upper(ch)) {
+        return static_cast<char>(static_cast<unsigned char>(ch) + 32u);
     }
     return ch;
 }
 
 [[nodiscard]] bool is_ascii_alpha(char ch) noexcept {
-    const unsigned char u = static_cast<unsigned char>(ch);
-    return (u >= static_cast<unsigned char>('A') && u <= static_cast<unsigned char>('Z')) ||
-           (u >= static_cast<unsigned char>('a') && u <= static_cast<unsigned char>('z'));
+    return is_ascii_upper(ch) || is_ascii_lower(ch);
 }
 
 [[nodiscard]] bool is_ascii_digit(char ch) noexcept {
@@ -63,7 +71,13 @@ constexpr std::array<std::string_view, 6> kInlineSecretKeys = {
 }
 
 [[nodiscard]] bool is_inline_secret_value_char(char ch) noexcept {
-    return !is_ascii_space(ch) && ch != ',' && ch != ';';
+    return !is_ascii_space(ch) && ch != ',' && ch != ';' &&
+           ch != '"' && ch != '\'' && ch != '}' && ch != ']' && ch != ')';
+}
+
+[[nodiscard]] bool is_path_hard_delim(char ch) noexcept {
+    return ch == '\r' || ch == '\n' || ch == '"' || ch == '<' || ch == '>' || ch == '|' ||
+           ch == ',' || ch == ';' || ch == ')' || ch == ']' || ch == '}';
 }
 
 [[nodiscard]] bool iequals_ascii_at(std::string_view text,
@@ -80,90 +94,398 @@ constexpr std::array<std::string_view, 6> kInlineSecretKeys = {
     return true;
 }
 
-// 线性扫描替换内联凭据（token/secret/password/passwd/authorization/cookie =|: <val>），
-// 不依赖 std::regex（规避 C++ ECMAScript 不支持 (?i)/(?<!...) 及潜在回溯开销）。
+// 判断标识符是否以 kInlineSecretKeys 之一结尾且前导为整串起点、下划线/连字符或小驼峰边界，
+// 覆盖 access_token / my_secret / user_password / session_uid / accessToken，同时避免误杀 squid 等普通词。
+[[nodiscard]] std::string_view match_inline_secret_keyword(std::string_view ident) noexcept {
+    for (const std::string_view kw : kInlineSecretKeys) {
+        if (ident.size() < kw.size()) {
+            continue;
+        }
+        const std::size_t suffix_pos = ident.size() - kw.size();
+        const bool boundary_ok =
+            (suffix_pos == 0u) ||
+            (ident[suffix_pos - 1u] == '_') ||
+            (ident[suffix_pos - 1u] == '-') ||
+            (is_ascii_lower(ident[suffix_pos - 1u]) && is_ascii_upper(ident[suffix_pos]));
+        if (boundary_ok && iequals_ascii_at(ident, suffix_pos, kw)) {
+            return kw;
+        }
+    }
+    return {};
+}
+
+// 扫描单段带引号值，返回闭合引号位置（或行尾/串尾），支持反斜杠转义引号。
+[[nodiscard]] std::size_t scan_quoted_value_end(std::string_view text,
+                                                std::size_t open_quote_pos) noexcept {
+    const char quote = text[open_quote_pos];
+    std::size_t q = open_quote_pos + 1u;
+    while (q < text.size()) {
+        if (text[q] == '\\' && (q + 1u) < text.size()) {
+            q += 2u;
+            continue;
+        }
+        if (text[q] == quote || text[q] == '\r' || text[q] == '\n') {
+            break;
+        }
+        ++q;
+    }
+    return q;
+}
+
+// 线性扫描替换内联凭据（含复合键前缀如 access_token/session_uid 与引号键值如 "token":"abc"），
+// 不依赖 std::regex（规避 C++ ECMAScript 能力差异与回溯开销，保证 O(N) 线性时间）。
 std::string redact_inline_secrets(std::string_view text) {
     std::string out;
     out.reserve(text.size());
-    std::size_t i = 0;
+    std::size_t i = 0u;
     while (i < text.size()) {
-        const bool word_start = (i == 0u || !is_word_char(text[i - 1u]));
-        bool matched = false;
-        if (word_start) {
-            for (const std::string_view kw : kInlineSecretKeys) {
-                if (!iequals_ascii_at(text, i, kw)) {
-                    continue;
-                }
-                const std::size_t key_end = i + kw.size();
-                if (key_end < text.size() && is_word_char(text[key_end])) {
-                    continue;
-                }
-                std::size_t j = key_end;
-                while (j < text.size() && (text[j] == ' ' || text[j] == '\t')) {
-                    ++j;
-                }
-                if (j >= text.size() || (text[j] != '=' && text[j] != ':')) {
-                    continue;
-                }
+        const bool quoted_key = (text[i] == '"' || text[i] == '\'');
+        const bool unquoted_start = (!quoted_key && is_word_char(text[i]) &&
+                                     (i == 0u || !is_word_char(text[i - 1u])));
+
+        if (!quoted_key && !unquoted_start) {
+            out.push_back(text[i]);
+            ++i;
+            continue;
+        }
+
+        const std::size_t ident_start = quoted_key ? (i + 1u) : i;
+        std::size_t ident_end = ident_start;
+        while (ident_end < text.size() &&
+               (is_word_char(text[ident_end]) || (quoted_key && text[ident_end] == '-'))) {
+            ++ident_end;
+        }
+
+        std::size_t key_end = ident_end;
+        if (quoted_key) {
+            if (ident_end == ident_start || ident_end >= text.size() || text[ident_end] != text[i]) {
+                // 非完整引号键：吐出当前引号，保留后续正文继续按常规键扫描。
+                out.push_back(text[i]);
+                ++i;
+                continue;
+            }
+            key_end = ident_end + 1u;
+        }
+
+        const std::string_view ident = text.substr(ident_start, ident_end - ident_start);
+        const std::string_view kw = match_inline_secret_keyword(ident);
+        if (kw.empty()) {
+            out.append(text.substr(i, ident_end - i));
+            i = ident_end;
+            continue;
+        }
+
+        std::size_t j = key_end;
+        while (j < text.size() && (text[j] == ' ' || text[j] == '\t')) {
+            ++j;
+        }
+        if (j >= text.size() || (text[j] != '=' && text[j] != ':')) {
+            if (quoted_key && j > key_end) {
+                out.append(text.substr(i, j - i));
+                i = j;
+            } else {
+                out.append(text.substr(i, ident_end - i));
+                i = ident_end;
+            }
+            continue;
+        }
+        ++j;
+        while (j < text.size() && (text[j] == ' ' || text[j] == '\t')) {
+            ++j;
+        }
+
+        if (j >= text.size()) {
+            out.append(text.substr(i, j - i));
+            i = j;
+            continue;
+        }
+
+        bool has_value = false;
+        if (text[j] == '"' || text[j] == '\'') {
+            const char val_quote = text[j];
+            const std::size_t q = scan_quoted_value_end(text, j);
+            if (q > j + 1u) {
+                has_value = true;
+                j = (q < text.size() && text[q] == val_quote) ? (q + 1u) : q;
+            }
+        } else {
+            const std::size_t val_start = j;
+            while (j < text.size() && is_inline_secret_value_char(text[j])) {
                 ++j;
-                while (j < text.size() && (text[j] == ' ' || text[j] == '\t')) {
-                    ++j;
-                }
-                const std::size_t val_start = j;
-                while (j < text.size() && is_inline_secret_value_char(text[j])) {
-                    ++j;
-                }
-                if (j == val_start) {
-                    continue;
-                }
-                // 兼容 "Authorization: Bearer <token>" 两段凭据，避免第二段裸 token 残留在日志中。
+            }
+            if (j > val_start) {
+                has_value = true;
+                // 兼容 "Authorization: Bearer <token>" / "Basic <b64>" 两段凭据，避免第二段残留。
                 if (kw == "authorization" &&
-                    iequals_ascii_at(text, val_start, "bearer") &&
-                    (val_start + 6u) == j) {
+                    ((iequals_ascii_at(text, val_start, "bearer") && (val_start + 6u) == j) ||
+                     (iequals_ascii_at(text, val_start, "basic") && (val_start + 5u) == j))) {
                     std::size_t k = j;
                     while (k < text.size() && (text[k] == ' ' || text[k] == '\t')) {
                         ++k;
                     }
-                    const std::size_t tok_start = k;
-                    while (k < text.size() && is_inline_secret_value_char(text[k])) {
-                        ++k;
-                    }
-                    if (k > tok_start) {
-                        j = k;
+                    if (k < text.size() && (text[k] == '"' || text[k] == '\'')) {
+                        const char tok_quote = text[k];
+                        const std::size_t q = scan_quoted_value_end(text, k);
+                        if (q > k + 1u) {
+                            j = (q < text.size() && text[q] == tok_quote) ? (q + 1u) : q;
+                        }
+                    } else {
+                        const std::size_t tok_start = k;
+                        while (k < text.size() && is_inline_secret_value_char(text[k])) {
+                            ++k;
+                        }
+                        if (k > tok_start) {
+                            j = k;
+                        }
                     }
                 }
-                out.append(text.substr(i, kw.size()));
-                out.append("=<redacted>");
-                i = j;
-                matched = true;
-                break;
             }
         }
-        if (!matched) {
-            out.push_back(text[i]);
-            ++i;
+
+        if (!has_value) {
+            out.append(text.substr(i, j - i));
+            i = j;
+            continue;
         }
+
+        out.append(ident);
+        out.append("=<redacted>");
+        i = j;
     }
     return out;
 }
 
-// 替换 Windows 盘符绝对路径（如 C:\Users\...\shot.png 或 D:/Work/...）为 "<path>"。
+[[nodiscard]] bool starts_windows_drive_path(std::string_view text, std::size_t pos) noexcept {
+    if (pos + 2u >= text.size()) {
+        return false;
+    }
+    if (!is_ascii_alpha(text[pos]) || text[pos + 1u] != ':' ||
+        (text[pos + 2u] != '\\' && text[pos + 2u] != '/')) {
+        return false;
+    }
+    return pos == 0u || !is_word_char(text[pos - 1u]);
+}
+
+[[nodiscard]] bool starts_windows_unc_path(std::string_view text, std::size_t pos) noexcept {
+    if (pos + 4u >= text.size() || text[pos] != '\\' || text[pos + 1u] != '\\') {
+        return false;
+    }
+    if (pos > 0u && (is_word_char(text[pos - 1u]) || text[pos - 1u] == '\\')) {
+        return false;
+    }
+    // 校验形如 \\server\share：server 段非空且后接 '\' 与非空 share 首字符，避免误伤转义序列。
+    std::size_t k = pos + 2u;
+    while (k < text.size() && !is_ascii_space(text[k]) && !is_path_hard_delim(text[k]) &&
+           text[k] != '\\' && text[k] != '/' && text[k] != '\'') {
+        ++k;
+    }
+    if (k == pos + 2u || (k + 1u) >= text.size() || text[k] != '\\') {
+        return false;
+    }
+    const char share_first = text[k + 1u];
+    return !is_ascii_space(share_first) && !is_path_hard_delim(share_first) &&
+           share_first != '\\' && share_first != '/' && share_first != '\'';
+}
+
+[[nodiscard]] bool starts_new_path_or_uri_at(std::string_view text, std::size_t pos) noexcept {
+    if (pos >= text.size()) {
+        return false;
+    }
+    if (starts_windows_drive_path(text, pos) || starts_windows_unc_path(text, pos)) {
+        return true;
+    }
+    if (text[pos] == '/') {
+        return true;
+    }
+    return iequals_ascii_at(text, pos, "file://") ||
+           iequals_ascii_at(text, pos, "http://") ||
+           iequals_ascii_at(text, pos, "https://");
+}
+
+[[nodiscard]] bool token_ends_with_file_extension(std::string_view tok) noexcept {
+    const std::size_t dot = tok.rfind('.');
+    if (dot == std::string_view::npos || dot == 0u || (dot + 1u) >= tok.size()) {
+        return false;
+    }
+    const std::size_t ext_len = tok.size() - dot - 1u;
+    if (ext_len < 1u || ext_len > 6u) {
+        return false;
+    }
+    bool has_alpha = false;
+    for (std::size_t i = dot + 1u; i < tok.size(); ++i) {
+        if (is_ascii_alpha(tok[i])) {
+            has_alpha = true;
+        } else if (!is_ascii_digit(tok[i])) {
+            return false;
+        }
+    }
+    return has_alpha;
+}
+
+// 扫描路径尾部（对齐 model_benchmark 路径脱敏边界，保证整体 O(N) 线性时间）：
+// - 引号包裹时允许内部空格直到闭合引号或换行；
+// - 未包裹时支持含空格的目录段（如 C:\Users\Alice Smith\shot.png、Program Files (x86)\...）
+//   与含空格的文件名尾段，同时避开后续新路径、key=value 及日志报错冒号分隔符。
+std::size_t scan_path_end(std::string_view text,
+                          std::size_t start,
+                          char enclosing_quote,
+                          char space_continuation_sep) noexcept {
+    const std::size_t n = text.size();
+    std::size_t i = start;
+    std::size_t last_seg_start = start;
+
+    while (i < n) {
+        const char ch = text[i];
+        if (ch == '\r' || ch == '\n' || ch == '<' || ch == '>' || ch == '|') {
+            break;
+        }
+        if (enclosing_quote != '\0') {
+            if (ch == enclosing_quote) {
+                // 单引号紧贴非空白字符（如 O'Neil）视为路径内部撇号，否则视为闭合引号。
+                if (enclosing_quote == '\'' && (i + 1u) < n &&
+                    !is_ascii_space(text[i + 1u]) && !is_path_hard_delim(text[i + 1u]) &&
+                    text[i + 1u] != ':') {
+                    ++i;
+                    continue;
+                }
+                break;
+            }
+            if (ch == '"') {
+                break;
+            }
+            ++i;
+            continue;
+        }
+
+        if (is_path_hard_delim(ch)) {
+            // 允许目录名中的 "(x86)\"，仅在 ')' 不紧跟路径分隔符时作为闭合定界符。
+            if (ch == ')' && space_continuation_sep != '\0' && (i + 1u) < n &&
+                text[i + 1u] == space_continuation_sep) {
+                ++i;
+                continue;
+            }
+            break;
+        }
+        if (ch == '\'') {
+            if ((i + 1u) < n && !is_ascii_space(text[i + 1u]) &&
+                !is_path_hard_delim(text[i + 1u])) {
+                ++i;
+                continue;
+            }
+            break;
+        }
+        // 路径末尾紧跟 ": " 或行尾 ':' 通常是日志报错分隔符（如 /a/b.png: not found），保留 ':'。
+        if (ch == ':' && i > start) {
+            if ((i + 1u) >= n || is_ascii_space(text[i + 1u])) {
+                break;
+            }
+        }
+        if (is_ascii_space(ch)) {
+            if (space_continuation_sep == '\0' || ch == '\r' || ch == '\n') {
+                break;
+            }
+            // 最多向前探测 3 个空格分隔词，检查是否仍属于含空格的同一路径目录或文件名尾段。
+            constexpr int kMaxLookaheadWords = 3;
+            std::size_t probe = i;
+            std::size_t matched_sep_pos = std::string_view::npos;
+            std::size_t first_word_end = std::string_view::npos;
+            bool first_word_has_ext = false;
+
+            for (int word_idx = 0; word_idx < kMaxLookaheadWords; ++word_idx) {
+                while (probe < n && (text[probe] == ' ' || text[probe] == '\t')) {
+                    ++probe;
+                }
+                if (probe >= n || starts_new_path_or_uri_at(text, probe)) {
+                    break;
+                }
+                const std::size_t word_start = probe;
+                bool hard_stop = false;
+                bool reject_word = false;
+                while (probe < n) {
+                    const char pc = text[probe];
+                    if (is_ascii_space(pc)) {
+                        break;
+                    }
+                    if (pc == space_continuation_sep) {
+                        matched_sep_pos = probe;
+                        break;
+                    }
+                    if (pc == ')' && (probe + 1u) < n && text[probe + 1u] == space_continuation_sep) {
+                        ++probe;
+                        continue;
+                    }
+                    if (pc == '=') {
+                        reject_word = true;
+                        hard_stop = true;
+                        break;
+                    }
+                    if (pc == ':') {
+                        if ((probe + 1u) >= n || is_ascii_space(text[probe + 1u])) {
+                            hard_stop = true;
+                        } else {
+                            reject_word = true;
+                            hard_stop = true;
+                        }
+                        break;
+                    }
+                    if (is_path_hard_delim(pc) || pc == '\'') {
+                        hard_stop = true;
+                        break;
+                    }
+                    ++probe;
+                }
+                if (matched_sep_pos != std::string_view::npos) {
+                    break;
+                }
+                if (!reject_word && word_idx == 0 && probe > word_start) {
+                    first_word_end = probe;
+                    first_word_has_ext = token_ends_with_file_extension(
+                        text.substr(word_start, probe - word_start));
+                }
+                if (hard_stop || probe == word_start) {
+                    break;
+                }
+            }
+
+            if (matched_sep_pos != std::string_view::npos) {
+                // 直接跳至分隔符之后，避免对同一空格目录段重复探测。
+                i = matched_sep_pos + 1u;
+                last_seg_start = i;
+                continue;
+            }
+            if (first_word_end != std::string_view::npos && first_word_has_ext &&
+                !token_ends_with_file_extension(text.substr(last_seg_start, i - last_seg_start))) {
+                i = first_word_end;
+                continue;
+            }
+            break;
+        }
+        if (ch == '\\' || ch == '/') {
+            last_seg_start = i + 1u;
+        }
+        ++i;
+    }
+    return i;
+}
+
+// 替换 Windows 盘符绝对路径（含空格目录/文件名如 C:\Users\Alice Smith\shot.png）与 UNC 路径（\\nas\share\a.png）。
 std::string redact_windows_paths(std::string_view text) {
     std::string out;
     out.reserve(text.size());
-    std::size_t i = 0;
+    std::size_t i = 0u;
     while (i < text.size()) {
-        const bool word_start = (i == 0u || !is_word_char(text[i - 1u]));
-        if (word_start &&
-            i + 2u < text.size() &&
-            is_ascii_alpha(text[i]) &&
-            text[i + 1u] == ':' &&
-            (text[i + 2u] == '\\' || text[i + 2u] == '/')) {
-            std::size_t j = i + 3u;
-            while (j < text.size() && !is_ascii_space(text[j]) &&
-                   text[j] != '"' && text[j] != '\'') {
-                ++j;
-            }
+        const char prev_quote =
+            (i > 0u && (text[i - 1u] == '"' || text[i - 1u] == '\'')) ? text[i - 1u] : '\0';
+
+        if (starts_windows_drive_path(text, i)) {
+            const char sep = text[i + 2u];
+            const std::size_t j = scan_path_end(text, i + 3u, prev_quote, sep);
+            out.append("<path>");
+            i = j;
+            continue;
+        }
+        if (starts_windows_unc_path(text, i)) {
+            const std::size_t j = scan_path_end(text, i + 2u, prev_quote, '\\');
             out.append("<path>");
             i = j;
             continue;
@@ -174,22 +496,48 @@ std::string redact_windows_paths(std::string_view text) {
     return out;
 }
 
-// 替换至少包含两段非空路径分量的 POSIX 绝对路径（如 /home/user/a.png）为 "<path>"，
-// 跳过相对路径 ./a/b、比值 1/2 及 URL 协议头 https://...。
+// 替换 file:// 本地文件 URI（如 file:///home/user/shot.png）与至少包含两段非空路径分量的 POSIX 绝对路径，
+// 跳过相对路径 ./a/b、比值 1/2 及 http(s):// 等非文件 URL。
 std::string redact_posix_paths(std::string_view text) {
     std::string out;
     out.reserve(text.size());
-    std::size_t i = 0;
+    std::size_t i = 0u;
     while (i < text.size()) {
+        const char prev_quote =
+            (i > 0u && (text[i - 1u] == '"' || text[i - 1u] == '\'')) ? text[i - 1u] : '\0';
+
+        if ((i == 0u || !is_word_char(text[i - 1u])) && iequals_ascii_at(text, i, "file://")) {
+            const std::size_t body_start = i + 7u;
+            if (body_start < text.size() && !is_ascii_space(text[body_start]) &&
+                !is_path_hard_delim(text[body_start]) && text[body_start] != '\'') {
+                const bool backslash_drive =
+                    (body_start + 3u) < text.size() && text[body_start] == '/' &&
+                    is_ascii_alpha(text[body_start + 1u]) && text[body_start + 2u] == ':' &&
+                    text[body_start + 3u] == '\\';
+                const std::size_t j = scan_path_end(
+                    text, body_start, prev_quote, backslash_drive ? '\\' : '/');
+                bool has_sep = false;
+                bool has_non_sep = false;
+                for (std::size_t k = body_start; k < j; ++k) {
+                    if (text[k] == '/' || text[k] == '\\') {
+                        has_sep = true;
+                    } else {
+                        has_non_sep = true;
+                    }
+                }
+                if (has_sep && has_non_sep) {
+                    out.append("<path>");
+                    i = j;
+                    continue;
+                }
+            }
+        }
+
         if (text[i] == '/' &&
             (i == 0u || (!is_word_char(text[i - 1u]) && text[i - 1u] != '.' &&
                          text[i - 1u] != '/' && text[i - 1u] != ':'))) {
-            std::size_t j = i;
-            while (j < text.size() && !is_ascii_space(text[j]) &&
-                   text[j] != '"' && text[j] != '\'') {
-                ++j;
-            }
-            std::size_t segments = 0;
+            const std::size_t j = scan_path_end(text, i, prev_quote, '\0');
+            std::size_t segments = 0u;
             std::size_t k = i;
             while (k < j) {
                 while (k < j && text[k] == '/') {
@@ -280,8 +628,9 @@ std::string InlandAuditLogger::redact_string(std::string_view text) {
         return {};
     }
     std::string stage1 = redact_inline_secrets(text);
-    std::string stage2 = redact_windows_paths(stage1);
-    return redact_posix_paths(stage2);
+    // 先于 Windows 盘符路径处理 file:// URI，确保 file:///C:/... 整体归约成单个 "<path>"。
+    std::string stage2 = redact_posix_paths(stage1);
+    return redact_windows_paths(stage2);
 }
 
 JsonValue InlandAuditLogger::sanitize_json(const JsonValue& value, std::string_view key) {

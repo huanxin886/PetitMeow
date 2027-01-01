@@ -448,6 +448,77 @@ void test_inland_audit_throttling_redaction_and_fail_safe() {
     expect_true(sink_calls == 1, "sink never called again after auto-disable");
 }
 
+void test_inland_audit_redaction_bypass_hardening() {
+    using namespace petit;
+
+    // 1. 内联 uid、复合前缀键（_ / camelCase）与引号键值脱敏
+    expect_true(InlandAuditLogger::redact_string("uid=100000001") == "uid=<redacted>",
+                "inline uid=100000001 redacted");
+    expect_true(InlandAuditLogger::redact_string("access_token=abc") == "access_token=<redacted>",
+                "compound access_token=abc redacted");
+    expect_true(
+        InlandAuditLogger::redact_string("my_secret=xyz user_password=123 session_uid=100000001") ==
+            "my_secret=<redacted> user_password=<redacted> session_uid=<redacted>",
+        "compound secret/password/uid prefixes redacted");
+    expect_true(InlandAuditLogger::redact_string(R"("token":"xyz")") == "token=<redacted>",
+                "double-quoted token key/value redacted");
+    expect_true(InlandAuditLogger::redact_string("'uid':'100000001'") == "uid=<redacted>",
+                "single-quoted uid key/value redacted");
+    expect_true(InlandAuditLogger::redact_string(R"("access_token": "xyz")") == "access_token=<redacted>",
+                "quoted compound access_token with space redacted");
+    expect_true(
+        InlandAuditLogger::redact_string(R"({"token":"xyz","uid":100000001})") ==
+            "{token=<redacted>,uid=<redacted>}",
+        "embedded JSON string token and numeric uid redacted without swallowing braces");
+
+    // 2. 含空格 Windows 盘符路径、UNC 路径与 file:// URI 完整脱敏
+    const std::string win_space =
+        InlandAuditLogger::redact_string(R"(C:\Users\Alice Smith\shot.png)");
+    expect_true(win_space == "<path>", "Windows drive path with space redacted completely");
+    expect_true(win_space.find("Alice") == std::string::npos &&
+                    win_space.find("Smith") == std::string::npos &&
+                    win_space.find("shot.png") == std::string::npos,
+                "Windows space path leaks no segments");
+
+    expect_true(
+        InlandAuditLogger::redact_string(R"(saved C:\Users\Alice Smith\shot.png token=abc)") ==
+            "saved <path> token=<redacted>",
+        "Windows space path followed by inline secret cleanly separated");
+    expect_true(
+        InlandAuditLogger::redact_string(R"(C:\Users\Alice Mary Smith\my shot.png done)") ==
+            "<path> done",
+        "multi-space Windows directory and spaced filename redacted cleanly");
+    expect_true(
+        InlandAuditLogger::redact_string(R"(copied C:\a\b.png to D:\c\d.png)") ==
+            "copied <path> to <path>",
+        "two distinct Windows paths stay separated");
+
+    const std::string unc = InlandAuditLogger::redact_string(R"(\\nas\share\a.png)");
+    expect_true(unc == "<path>", "UNC path redacted completely");
+    expect_true(unc.find("nas") == std::string::npos && unc.find("share") == std::string::npos,
+                "UNC path leaks no host/share segments");
+    expect_true(
+        InlandAuditLogger::redact_string(R"(\\nas\shared folder\a.png, ok)") == "<path>, ok",
+        "UNC path with space and trailing comma redacted cleanly");
+
+    const std::string file_uri =
+        InlandAuditLogger::redact_string("file:///home/user/shot.png");
+    expect_true(file_uri == "<path>", "file:// POSIX URI redacted completely");
+    expect_true(file_uri.find("home") == std::string::npos &&
+                    file_uri.find("user") == std::string::npos &&
+                    file_uri.find("shot.png") == std::string::npos,
+                "file:// URI leaks no path segments");
+    expect_true(
+        InlandAuditLogger::redact_string(R"(url=file:///C:/Users/Alice Smith/shot.png done)") ==
+            "url=<path> done",
+        "file:// Windows URI with space redacted as a single <path>");
+
+    // 3. 确认非敏感文本不被误杀
+    expect_true(InlandAuditLogger::redact_string("squid=1 ratio=3/4 ./rel/path https://example.com/a/b") ==
+                    "squid=1 ratio=3/4 ./rel/path https://example.com/a/b",
+                "non-sensitive words, ratios, relative paths and https URLs preserved");
+}
+
 } // namespace
 
 int main() {
@@ -456,6 +527,7 @@ int main() {
     test_clamp_settlement_tracker();
     test_inland_audit_strict_default_off();
     test_inland_audit_throttling_redaction_and_fail_safe();
+    test_inland_audit_redaction_bypass_hardening();
 
     if (g_failures > 0) {
         std::cerr << "[FAIL] test_perception_clamp_audit: " << g_failures << " failure(s)\n";

@@ -1,6 +1,9 @@
 package com.aliothmoon.maafw.neighbor
 
+import io.github.huanxin886.petitmeow.core.crypto.sha256ShortHex
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -9,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import timber.log.Timber
 
 class NeighborGiftPlanEngineTest {
 
@@ -693,5 +697,109 @@ class NeighborGiftPlanEngineTest {
         val reloaded = NeighborPreferenceStore(storageDir = dir)
         assertEquals(true, reloaded.getPreference("CN:10001", "heyu", GiftReaction.LIKE, "#白色"))
         assertEquals(false, reloaded.getPreference("CN:10001", "heyu", GiftReaction.LIKE, "#浴缸"))
+    }
+
+    @Test
+    fun neighborPreferenceStoreHashesAccountFilenamesAndNeverLeaksUidInPathsLogsOrStorageErrors() {
+        val dir = tempFolder.newFolder("neighbor_prefs_privacy")
+        val rawAccountId = "CN:123456789"
+        val hashedAccountId = "acct_deadbeefcafe0042"
+
+        // 1. 路径路由校验：default -> default.json；acct_<16-hex> -> accounts/<id>.json；其余账号 -> accounts/pref_<32-hex>.json
+        assertEquals(File(dir, "default.json"), NeighborPreferenceStore.accountFileFor(dir, "default"))
+        assertEquals(
+            File(File(dir, "accounts"), "$hashedAccountId.json"),
+            NeighborPreferenceStore.accountFileFor(dir, hashedAccountId),
+        )
+        val expectedRawFile = File(
+            File(dir, "accounts"),
+            "pref_${sha256ShortHex(rawAccountId, hexLength = 32)}.json",
+        )
+        assertEquals(expectedRawFile, NeighborPreferenceStore.accountFileFor(dir, rawAccountId))
+
+        // 2. 持久化三种账号并校验磁盘上绝不出现含 "123456789" 或 "CN" 的文件/目录
+        val store = NeighborPreferenceStore(storageDir = dir)
+        assertTrue(store.setPreference("default", "heyu", GiftReaction.LIKE, "#浴缸", true))
+        assertTrue(store.setPreference(hashedAccountId, "manna", GiftReaction.LIKE, "#拖鞋", true))
+        assertTrue(store.setPreference(rawAccountId, "heyu", GiftReaction.LIKE, "#白色", true))
+        assertTrue(store.setPreference(rawAccountId, "heyu", GiftReaction.LIKE, "#浴缸", false))
+        assertTrue(expectedRawFile.isFile)
+
+        fun assertNoPlaintextUidOnDisk() {
+            val entries = dir.walkTopDown().drop(1).toList()
+            assertTrue("Expected persisted files under $dir", entries.isNotEmpty())
+            for (entry in entries) {
+                val relPath = entry.relativeTo(dir).path
+                assertFalse("Leaked raw UID in path: $relPath", relPath.contains("123456789"))
+                assertFalse("Leaked CN prefix in path: $relPath", relPath.contains("CN", ignoreCase = true))
+            }
+        }
+        assertNoPlaintextUidOnDisk()
+
+        // 正常重新加载应完整恢复数据
+        val healthyReload = NeighborPreferenceStore(storageDir = dir)
+        assertEquals(true, healthyReload.getPreference(rawAccountId, "heyu", GiftReaction.LIKE, "#白色"))
+        assertEquals(false, healthyReload.getPreference(rawAccountId, "heyu", GiftReaction.LIKE, "#浴缸"))
+        assertEquals(true, healthyReload.getPreference(hashedAccountId, "manna", GiftReaction.LIKE, "#拖鞋"))
+        assertEquals(true, healthyReload.getPreference("default", "heyu", GiftReaction.LIKE, "#浴缸"))
+        assertNull(healthyReload.lastStorageError.value)
+
+        // 3. 破坏主文件与 .bak 触发双损坏告警/错误，验证 lastStorageError 与 Timber 日志均不泄露明文 UID 或 CN
+        expectedRawFile.writeText("{corrupted-primary", Charsets.UTF_8)
+        AtomicFileStore.backupFileFor(expectedRawFile).writeText("{corrupted-backup", Charsets.UTF_8)
+
+        val logs = CopyOnWriteArrayList<String>()
+        val recordingTree = object : Timber.Tree() {
+            override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+                logs += message
+            }
+        }
+        Timber.plant(recordingTree)
+        try {
+            val corruptedStore = NeighborPreferenceStore(storageDir = dir)
+            assertNull(corruptedStore.getPreference(rawAccountId, "heyu", GiftReaction.LIKE, "#白色"))
+            // 双损坏写阻断路径也必须保持脱敏 storeName
+            assertFalse(corruptedStore.setPreference(rawAccountId, "heyu", GiftReaction.LIKE, "#白色", true))
+
+            val errorInfo = corruptedStore.lastStorageError.value
+            assertNotNull("Expected StorageErrorInfo on dual corruption", errorInfo)
+            val err = errorInfo!!
+            val errSerialized = err.toString()
+            assertFalse("StorageErrorInfo leaked raw UID: $errSerialized", errSerialized.contains("123456789"))
+            assertFalse("StorageErrorInfo message leaked CN: ${err.message}", err.message.contains("CN"))
+            assertFalse(
+                "StorageErrorInfo path leaked CN: ${err.path}",
+                err.path.removePrefix(dir.absolutePath).contains("CN", ignoreCase = true),
+            )
+            err.quarantinePath?.let { qp ->
+                assertFalse("quarantinePath leaked raw UID: $qp", qp.contains("123456789"))
+                assertFalse(
+                    "quarantinePath leaked CN: $qp",
+                    qp.removePrefix(dir.absolutePath).contains("CN", ignoreCase = true),
+                )
+            }
+            err.backupQuarantinePath?.let { bqp ->
+                assertFalse("backupQuarantinePath leaked raw UID: $bqp", bqp.contains("123456789"))
+                assertFalse(
+                    "backupQuarantinePath leaked CN: $bqp",
+                    bqp.removePrefix(dir.absolutePath).contains("CN", ignoreCase = true),
+                )
+            }
+
+            assertTrue("Expected Timber logs on corruption/block", logs.isNotEmpty())
+            assertTrue(
+                "Expected generic NeighborPreferenceStore storeName in logs: $logs",
+                logs.any { it.contains("NeighborPreferenceStore ") && !it.contains("NeighborPreferenceStore(") },
+            )
+            for (line in logs) {
+                assertFalse("Timber log leaked raw UID: $line", line.contains("123456789"))
+                assertFalse("Timber log leaked CN accountId: $line", line.contains("CN:"))
+            }
+        } finally {
+            Timber.uproot(recordingTree)
+        }
+
+        // 隔离留证文件与双损坏哨兵同样不得包含明文 UID 或 CN
+        assertNoPlaintextUidOnDisk()
     }
 }
