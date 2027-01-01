@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
@@ -20,6 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -27,7 +31,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.stats.AlbumCollectionFilter
 import com.aliothmoon.maafw.stats.AlbumHandbookGroup
@@ -44,9 +54,12 @@ import com.aliothmoon.maafw.stats.AlbumMajorCategoryRecord
 import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.AlbumProgressSnapshot
 import com.aliothmoon.maafw.stats.AlbumProgressStore
+import com.aliothmoon.maafw.stats.AlbumStaleItem
+import com.aliothmoon.maafw.stats.AlbumUncoveredScope
 import com.aliothmoon.maafw.stats.FishRarity
 import com.aliothmoon.maafw.stats.HarvestKind
 import com.aliothmoon.maafw.stats.HarvestSpeciesSpec
+import com.aliothmoon.maafw.theme.LocalMaaPalette
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.OpaqueTheme
@@ -74,59 +87,65 @@ internal fun LazyListScope.albumHandbookSection(
     onQueryChange: (String) -> Unit,
     onInspectSlot: (AlbumHandbookSlot) -> Unit,
 ) {
-    // 1. 总进度概览卡
+    // 1. 总进度概览卡 + 图鉴安全同步待确认弹窗与未覆盖告警横幅
     item(key = "album_overview") {
         val ratio = if (snapshot.totalSpecies > 0) {
             snapshot.collectedCount.toFloat() / snapshot.totalSpecies.toFloat()
         } else {
             0f
         }
-        MaaCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(MaaDesignTokens.Spacing.md),
-                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            MaaCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(MaaDesignTokens.Spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
                 ) {
-                    Text(
-                        text = stringResource(R.string.album_progress_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "${snapshot.collectedCount} / ${snapshot.totalSpecies}",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = { ratio },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    snapshot.byKind.forEach { kp ->
-                        val labelRes = when (kp.kind) {
-                            HarvestKind.FISH -> R.string.album_kind_fish
-                            HarvestKind.INSECT -> R.string.album_kind_insect
-                            HarvestKind.SHORE -> R.string.album_kind_shore
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = "${stringResource(labelRes)} ${kp.collected}/${kp.total}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = stringResource(R.string.album_progress_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
                         )
+                        Text(
+                            text = "${snapshot.collectedCount} / ${snapshot.totalSpecies}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        snapshot.byKind.forEach { kp ->
+                            val labelRes = when (kp.kind) {
+                                HarvestKind.FISH -> R.string.album_kind_fish
+                                HarvestKind.INSECT -> R.string.album_kind_insect
+                                HarvestKind.SHORE -> R.string.album_kind_shore
+                            }
+                            Text(
+                                text = "${stringResource(labelRes)} ${kp.collected}/${kp.total}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
+            AlbumSyncProposalHost()
         }
     }
 
@@ -622,6 +641,382 @@ internal fun AlbumSpeciesDetailDialog(
                             },
                         ),
                     )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) {
+                    Text(text = stringResource(R.string.dialog_cancel))
+                }
+            },
+        )
+    }
+}
+
+/** 订阅图鉴安全同步待处理提案：展示未覆盖总数告警横幅、待确认提示条与自动弹出的清理确认对话框。 */
+@Composable
+private fun AlbumSyncProposalHost() {
+    val proposal by AlbumProgressBus.pendingProposal.collectAsStateWithLifecycle()
+    val current = proposal ?: return
+
+    var showStaleDialog by remember { mutableStateOf(false) }
+    var lastAutoPromptedStale by remember { mutableStateOf<Set<String>?>(null) }
+
+    LaunchedEffect(current.stale) {
+        if (current.hasStale && lastAutoPromptedStale != current.stale) {
+            lastAutoPromptedStale = current.stale
+            showStaleDialog = true
+        } else if (!current.hasStale) {
+            lastAutoPromptedStale = null
+            showStaleDialog = false
+        }
+    }
+
+    if (current.hasUncovered) {
+        AlbumUncoveredWarningBanner(
+            uncovered = current.uncovered,
+            onDismiss = { AlbumProgressBus.dismissUncoveredWarning() },
+        )
+    }
+
+    if (current.hasStale) {
+        AlbumStalePendingBanner(
+            staleCount = current.staleItems.size,
+            onReview = { showStaleDialog = true },
+        )
+    }
+
+    if (showStaleDialog && current.hasStale) {
+        AlbumStaleCleanupDialog(
+            staleItems = current.staleItems,
+            onConfirm = { toRemove, toKeep ->
+                val result = AlbumProgressBus.confirmStaleCleanup(
+                    toRemove = toRemove,
+                    toKeep = toKeep,
+                )
+                if (result.persisted) {
+                    showStaleDialog = false
+                }
+            },
+            onDismiss = { showStaleDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun albumSyncCategoryLabel(categoryKey: String): String = when (categoryKey.trim().lowercase()) {
+    "fish" -> stringResource(R.string.album_kind_fish)
+    "insect", "land" -> stringResource(R.string.album_kind_insect)
+    "shore", "star" -> stringResource(R.string.album_kind_shore)
+    "plant" -> stringResource(R.string.album_major_plant)
+    "furniture" -> stringResource(R.string.album_major_furniture)
+    "clothing" -> stringResource(R.string.album_major_clothing)
+    "dish", "dishes" -> stringResource(R.string.album_major_dish)
+    "misc" -> stringResource(R.string.album_major_misc)
+    "crop" -> stringResource(R.string.album_sync_category_crop)
+    "flower" -> stringResource(R.string.album_sync_category_flower)
+    else -> categoryKey
+}
+
+/** 门禁 4 未覆盖总数告警横幅：当游戏标题总数低于本地目录条目数时明确说明已跳过过期清理。 */
+@Composable
+internal fun AlbumUncoveredWarningBanner(
+    uncovered: List<AlbumUncoveredScope>,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (uncovered.isEmpty()) return
+    val warningTone = LocalMaaPalette.current.warning
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = warningTone.container.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, warningTone.content.copy(alpha = 0.45f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(MaaDesignTokens.Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = MaaIcons.WarningAmber,
+                    contentDescription = null,
+                    tint = warningTone.content,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.album_sync_uncovered_banner_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = warningTone.content,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDismiss) {
+                    Text(
+                        text = stringResource(R.string.album_sync_uncovered_dismiss),
+                        color = warningTone.content,
+                    )
+                }
+            }
+            uncovered.forEach { scope ->
+                Text(
+                    text = stringResource(
+                        R.string.album_sync_uncovered_banner_line,
+                        albumSyncCategoryLabel(scope.categoryKey),
+                        scope.knownCount,
+                        scope.reportedTotal,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+    }
+}
+
+/** 待处理过期标记提示条：用户暂缓弹窗后可随时重新打开逐项确认。 */
+@Composable
+private fun AlbumStalePendingBanner(
+    staleCount: Int,
+    onReview: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val warningTone = LocalMaaPalette.current.warning
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = warningTone.container.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, warningTone.content.copy(alpha = 0.55f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.sm),
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = MaaIcons.WarningAmber,
+                contentDescription = null,
+                tint = warningTone.content,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.album_sync_stale_banner_title, staleCount),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = warningTone.content,
+                )
+                Text(
+                    text = stringResource(R.string.album_sync_stale_banner_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Button(onClick = onReview) {
+                Text(text = stringResource(R.string.album_sync_stale_review_action))
+            }
+        }
+    }
+}
+
+/**
+ * 过期标记清理确认弹窗（对齐上游 PR #1683）：
+ * - 逐项切换「取消标记（勾选）」与「保留并加入白名单（未勾选）」；
+ * - 支持一键全选取消或全部保留，确认后通过 [AlbumProgressBus.confirmStaleCleanup] 单次原子落盘。
+ */
+@Composable
+internal fun AlbumStaleCleanupDialog(
+    staleItems: List<AlbumStaleItem>,
+    onConfirm: (toRemove: Set<String>, toKeep: Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val unmarkSelection = remember(staleItems) {
+        mutableStateMapOf<String, Boolean>().apply {
+            staleItems.forEach { put(it.id, true) }
+        }
+    }
+    val unmarkCount = staleItems.count { unmarkSelection[it.id] == true }
+    val keepCount = staleItems.size - unmarkCount
+    val scheme = MaterialTheme.colorScheme
+
+    OpaqueTheme {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = MaaIcons.WarningAmber,
+                        contentDescription = null,
+                        tint = LocalMaaPalette.current.warning.content,
+                    )
+                    Text(
+                        text = stringResource(R.string.album_sync_stale_dialog_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                ) {
+                    Text(
+                        text = stringResource(R.string.album_sync_stale_dialog_desc, staleItems.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.album_sync_stale_selection_summary,
+                                unmarkCount,
+                                keepCount,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.primary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = {
+                                    staleItems.forEach { unmarkSelection[it.id] = true }
+                                },
+                            ) {
+                                Text(text = stringResource(R.string.album_sync_stale_select_all_unmark))
+                            }
+                            TextButton(
+                                onClick = {
+                                    staleItems.forEach { unmarkSelection[it.id] = false }
+                                },
+                            ) {
+                                Text(text = stringResource(R.string.album_sync_stale_select_all_keep))
+                            }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        staleItems.forEach { item ->
+                            val willUnmark = unmarkSelection[item.id] == true
+                            val rowShape = RoundedCornerShape(8.dp)
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .maaClickable(shape = rowShape) {
+                                        unmarkSelection[item.id] = !willUnmark
+                                    },
+                                shape = rowShape,
+                                color = if (willUnmark) {
+                                    scheme.errorContainer.copy(alpha = 0.35f)
+                                } else {
+                                    scheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (willUnmark) {
+                                        scheme.error.copy(alpha = 0.45f)
+                                    } else {
+                                        scheme.outlineVariant
+                                    },
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = willUnmark,
+                                        onCheckedChange = { checked ->
+                                            unmarkSelection[item.id] = checked
+                                        },
+                                    )
+                                    HandbookItemIcon(
+                                        itemName = item.displayName,
+                                        size = 28.dp,
+                                        contentDescription = item.displayName,
+                                        fallback = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(MaaDesignTokens.IconSize.dotSm)
+                                                    .clip(CircleShape)
+                                                    .background(scheme.primary.copy(alpha = 0.65f)),
+                                            )
+                                        },
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = albumSyncCategoryLabel(item.categoryKey),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(
+                                            if (willUnmark) {
+                                                R.string.album_sync_stale_state_unmark
+                                            } else {
+                                                R.string.album_sync_stale_state_keep
+                                            },
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (willUnmark) scheme.error else scheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toRemove = staleItems
+                            .filter { unmarkSelection[it.id] == true }
+                            .map { it.id }
+                            .toSet()
+                        val toKeep = staleItems
+                            .filter { unmarkSelection[it.id] != true }
+                            .map { it.id }
+                            .toSet()
+                        onConfirm(toRemove, toKeep)
+                    },
+                ) {
+                    Text(text = stringResource(R.string.album_sync_stale_apply_action))
                 }
             },
             dismissButton = {

@@ -796,6 +796,179 @@ int main() {
         expect_true(stage == UiStage::WorldHud, "final UI stage must be main world HUD");
     }
 
+    // 13. PR #1683 安全同步遥测契约：验证 total / guessed / account_certain 及逐页签 tabs 上报与零明文 UID 泄漏
+    {
+        auto find_done_json = [](const std::vector<std::string>& logs) -> petit::JsonValue {
+            for (const auto& line : logs) {
+                if (line.find("album_sync_done") == std::string::npos) continue;
+                const std::size_t brace = line.find('{');
+                if (brace == std::string::npos) continue;
+                auto parsed = petit::parse_json(std::string_view(line).substr(brace));
+                if (parsed.ok() && parsed.value.is_object()) {
+                    return std::move(parsed.value);
+                }
+            }
+            return petit::JsonValue{};
+        };
+
+        // 13a. 精确命中 + 顶栏 2/139 + 双帧一致 9 位 UID -> total=139, guessed=false, account_certain=true
+        {
+            struct ExactTelemetryOcr final : public petit::IOcrProvider {
+                std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                    if (roi.y < 50 && roi.h < 120) {
+                        return {
+                            petit::OcrHit{"生物", petit::Rect{90, 20, 60, 24}, 0.98},
+                            petit::OcrHit{"水生 2/139", petit::Rect{90, 48, 160, 24}, 0.98},
+                        };
+                    }
+                    if (roi.y >= 640) {
+                        return {petit::OcrHit{"UID:500000001", petit::Rect{1060, 688, 180, 24}, 0.98}};
+                    }
+                    return {
+                        petit::OcrHit{"红纹刺鳅", petit::Rect{150, 200, 100, 24}, 0.96},
+                        petit::OcrHit{"银鲳", petit::Rect{350, 200, 80, 24}, 0.95},
+                    };
+                }
+            } ocr;
+
+            FakeClock clock;
+            MockTouch touch;
+            petit::TouchGuard guard(touch, petit::BackendCapability{});
+            SeqFrames frames;
+            frames.greens = {60, 60, 60, 60, 60, 60};
+            petit::CoordMapper mapper(1280, 720);
+            std::vector<std::string> logs;
+
+            petit::TaskContext ctx{};
+            ctx.clock = &clock;
+            ctx.touch = &guard;
+            ctx.frames = &frames;
+            ctx.ocr = &ocr;
+            ctx.mapper = &mapper;
+            ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+            petit::AlbumSyncConfig cfg{};
+            cfg.categories = {"fish"};
+            cfg.verify_entry = false;
+            cfg.max_pages_per_category = 1;
+
+            const auto res = petit::run_album_sync(ctx, cfg, &cat);
+            expect_true(res.ok, "13a exact telemetry sync should succeed");
+            expect_true(res.collected_names.size() == 2, "13a should collect both exact fish species");
+            expect_true(res.account_certain, "13a consistent 9-digit UID across two frames sets account_certain=true");
+            const auto tab_it = res.tab_telemetry.find("fish");
+            expect_true(tab_it != res.tab_telemetry.end(), "13a fish tab telemetry must be populated");
+            if (tab_it != res.tab_telemetry.end()) {
+                expect_true(tab_it->second.count == 2, "13a parsed header count should be 2");
+                expect_true(tab_it->second.total == 139, "13a parsed header total should be 139");
+                expect_true(!tab_it->second.guessed, "13a exact matches must keep guessed=false");
+            }
+
+            const auto done = find_done_json(logs);
+            expect_true(done.is_object(), "13a album_sync_done JSON must be emitted");
+            if (done.is_object()) {
+                const auto* total = done.find("total");
+                const auto* guessed = done.find("guessed");
+                const auto* acct_certain = done.find("account_certain");
+                const auto* tabs = done.find("tabs");
+                expect_true(total && total->is_number() && total->as_int() == 139,
+                            "13a album_sync_done total should be 139");
+                expect_true(guessed && guessed->is_bool() && !guessed->as_bool(),
+                            "13a album_sync_done guessed should be false");
+                expect_true(acct_certain && acct_certain->is_bool() && acct_certain->as_bool(),
+                            "13a album_sync_done account_certain should be true");
+                const auto* fish_tab = (tabs && tabs->is_object()) ? tabs->find("fish") : nullptr;
+                expect_true(fish_tab && fish_tab->is_object(), "13a tabs.fish object must exist");
+                if (fish_tab && fish_tab->is_object()) {
+                    expect_true(fish_tab->find("count") && fish_tab->find("count")->as_int() == 2,
+                                "13a tabs.fish.count should be 2");
+                    expect_true(fish_tab->find("total") && fish_tab->find("total")->as_int() == 139,
+                                "13a tabs.fish.total should be 139");
+                    expect_true(fish_tab->find("guessed") && !fish_tab->find("guessed")->as_bool(),
+                                "13a tabs.fish.guessed should be false");
+                }
+            }
+            for (const auto& l : logs) {
+                expect_true(l.find("500000001") == std::string::npos,
+                            "13a plaintext UID must never leak into logs or metrics");
+            }
+        }
+
+        // 13b. 1 字编辑距离模糊匹配（红纹刺秋 -> 红纹刺鳅）+ 冲突 UID -> guessed=true, account_certain=false
+        {
+            struct FuzzyConflictOcr final : public petit::IOcrProvider {
+                int uid_calls = 0;
+                std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                    if (roi.y < 50 && roi.h < 120) {
+                        return {
+                            petit::OcrHit{"生物", petit::Rect{90, 20, 60, 24}, 0.98},
+                            petit::OcrHit{"水生 1/139", petit::Rect{90, 48, 160, 24}, 0.98},
+                        };
+                    }
+                    if (roi.y >= 640) {
+                        const std::string uid = (++uid_calls == 1) ? "UID:500000001" : "UID:500000007";
+                        return {petit::OcrHit{uid, petit::Rect{1060, 688, 180, 24}, 0.98}};
+                    }
+                    return {petit::OcrHit{"红纹刺秋", petit::Rect{150, 200, 100, 24}, 0.94}};
+                }
+            } ocr;
+
+            FakeClock clock;
+            MockTouch touch;
+            petit::TouchGuard guard(touch, petit::BackendCapability{});
+            SeqFrames frames;
+            frames.greens = {60, 60, 60, 60, 60, 60};
+            petit::CoordMapper mapper(1280, 720);
+            std::vector<std::string> logs;
+
+            petit::TaskContext ctx{};
+            ctx.clock = &clock;
+            ctx.touch = &guard;
+            ctx.frames = &frames;
+            ctx.ocr = &ocr;
+            ctx.mapper = &mapper;
+            ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+            petit::AlbumSyncConfig cfg{};
+            cfg.categories = {"fish"};
+            cfg.verify_entry = false;
+            cfg.max_pages_per_category = 1;
+
+            const auto res = petit::run_album_sync(ctx, cfg, &cat);
+            expect_true(res.ok, "13b fuzzy sync should succeed");
+            expect_true(res.collected_names.size() == 1 && res.collected_names[0] == "红纹刺鳅",
+                        "13b 1-char edit-distance OCR typo should still match 红纹刺鳅 additively");
+            expect_true(!res.account_certain, "13b conflicting UID readings must keep account_certain=false");
+            const auto tab_it = res.tab_telemetry.find("fish");
+            expect_true(tab_it != res.tab_telemetry.end() && tab_it->second.guessed,
+                        "13b tab telemetry must flag guessed=true on edit-distance-1 match");
+
+            const auto done = find_done_json(logs);
+            expect_true(done.is_object(), "13b album_sync_done JSON must be emitted");
+            if (done.is_object()) {
+                const auto* total = done.find("total");
+                const auto* guessed = done.find("guessed");
+                const auto* acct_certain = done.find("account_certain");
+                const auto* tabs = done.find("tabs");
+                expect_true(total && total->is_number() && total->as_int() == 139,
+                            "13b album_sync_done total should be 139");
+                expect_true(guessed && guessed->is_bool() && guessed->as_bool(),
+                            "13b album_sync_done guessed should be true");
+                expect_true(acct_certain && acct_certain->is_bool() && !acct_certain->as_bool(),
+                            "13b album_sync_done account_certain should be false");
+                const auto* fish_tab = (tabs && tabs->is_object()) ? tabs->find("fish") : nullptr;
+                expect_true(fish_tab && fish_tab->is_object() &&
+                                fish_tab->find("guessed") && fish_tab->find("guessed")->as_bool(),
+                            "13b tabs.fish.guessed should be true");
+            }
+            for (const auto& l : logs) {
+                expect_true(l.find("500000001") == std::string::npos &&
+                                l.find("500000007") == std::string::npos,
+                            "13b conflicting plaintext UIDs must never leak into logs");
+            }
+        }
+    }
+
     if (g_failures == 0) {
         std::cout << "[PASS] test_task_album_sync (all checks passed)\n";
         return 0;

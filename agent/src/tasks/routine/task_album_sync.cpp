@@ -3,13 +3,20 @@
 #include "../task_internal.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
+#include "petit/account_uid_reader.hpp"
+#include "petit/common/text/ascii_str.hpp"
+#include "petit/common/text/number_parse.hpp"
+#include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
 
 namespace petit {
@@ -17,6 +24,256 @@ namespace petit {
 namespace {
 
 using namespace album_sync_detail;
+
+struct AlbumMatchOutcome {
+    std::string canonical_name;
+    bool guessed = false;
+};
+
+bool is_exact_species_match(const HarvestCatalog& catalog,
+                            std::string_view raw_text,
+                            std::string_view kind_hint,
+                            std::string& out_name) {
+    const std::string norm = fold_trad_to_simp_cjk(HarvestCatalog::normalize_lookup_text(raw_text));
+    if (norm.empty() || is_album_ui_stopword(norm)) return false;
+
+    std::string cross_exact;
+    for (const auto& sp : catalog.all()) {
+        auto matches_exact = [&](std::string_view v) {
+            return !v.empty() && fold_trad_to_simp_cjk(HarvestCatalog::normalize_lookup_text(v)) == norm;
+        };
+        bool hit = matches_exact(sp.name) || matches_exact(sp.name_tw) || matches_exact(sp.name_en);
+        if (!hit) {
+            for (const auto& al : sp.aliases) {
+                if (matches_exact(al)) {
+                    hit = true;
+                    break;
+                }
+            }
+        }
+        if (hit) {
+            if (kind_hint.empty() || sp.kind == kind_hint) {
+                out_name = sp.name;
+                return true;
+            }
+            if (cross_exact.empty()) cross_exact = sp.name;
+        }
+    }
+    if (!cross_exact.empty()) {
+        out_name = std::move(cross_exact);
+        return true;
+    }
+    return false;
+}
+
+// 区分精确/繁简/确定别名命中（guessed=false）与 1 字编辑距离或模糊回退命中（guessed=true）
+AlbumMatchOutcome resolve_album_species_with_guess(const HarvestCatalog& catalog,
+                                                   std::string_view raw_text,
+                                                   std::string_view normalized_text,
+                                                   std::string_view kind_hint) {
+    std::string exact_name;
+    if (is_exact_species_match(catalog, normalized_text, kind_hint, exact_name)) {
+        return AlbumMatchOutcome{std::move(exact_name), /*guessed=*/false};
+    }
+    if (normalized_text != raw_text && is_exact_species_match(catalog, raw_text, kind_hint, exact_name)) {
+        return AlbumMatchOutcome{std::move(exact_name), /*guessed=*/false};
+    }
+    std::string fuzzy = match_album_species(catalog, normalized_text, kind_hint);
+    if (fuzzy.empty() && normalized_text != raw_text) {
+        fuzzy = match_album_species(catalog, raw_text, kind_hint);
+    }
+    if (!fuzzy.empty()) {
+        return AlbumMatchOutcome{std::move(fuzzy), /*guessed=*/true};
+    }
+    return {};
+}
+
+// 从顶栏 OCR 命中解析唯一合法的「collected/total」比例；出现多组不同比例时视为歧义并拒绝解析
+bool parse_unique_header_ratio(const std::vector<OcrHit>& hits, int& out_collected, int& out_total) {
+    std::string joined;
+    for (const auto& h : hits) {
+        if (h.text.empty()) continue;
+        if (!joined.empty()) joined.push_back(' ');
+        joined += h.text;
+    }
+    if (joined.empty()) return false;
+
+    std::vector<std::pair<int, int>> pairs;
+    std::size_t i = 0;
+    const std::size_t n = joined.size();
+    while (i < n) {
+        if (!std::isdigit(static_cast<unsigned char>(joined[i]))) {
+            ++i;
+            continue;
+        }
+        std::size_t j = i;
+        while (j < n && std::isdigit(static_cast<unsigned char>(joined[j]))) ++j;
+        std::size_t k = j;
+        while (k < n && common::is_ascii_space(static_cast<unsigned char>(joined[k]))) ++k;
+        if (k < n && joined[k] == '/') {
+            ++k;
+            while (k < n && common::is_ascii_space(static_cast<unsigned char>(joined[k]))) ++k;
+            const std::size_t rhs_start = k;
+            while (k < n && std::isdigit(static_cast<unsigned char>(joined[k]))) ++k;
+            if (k > rhs_start) {
+                const auto lhs = common::parse_int(std::string_view(joined).substr(i, j - i));
+                const auto rhs = common::parse_int(std::string_view(joined).substr(rhs_start, k - rhs_start));
+                if (lhs.has_value() && rhs.has_value() && *rhs > 0 && *lhs >= 0 && *lhs <= *rhs) {
+                    pairs.emplace_back(*lhs, *rhs);
+                }
+                i = k;
+                continue;
+            }
+        }
+        i = j;
+    }
+    if (pairs.size() != 1) return false;
+    out_collected = pairs[0].first;
+    out_total = pairs[0].second;
+    return true;
+}
+
+// 会话内右下角 UID 确权跟踪器（对齐上游 PR #1683 _look_at_account）：
+// 仅在内存内比对严格 9 位 UID，绝不输出明文 UID；需两帧独立观测完全一致才置 account_certain=true。
+class AccountUidTracker {
+public:
+    void observe_pair(TaskContext& ctx, const ImageView& primary, const ImageView& secondary) {
+        const auto uid1 = read_uid(ctx, primary);
+        if (!uid1.has_value()) return;
+        if (!candidate_uid_.empty()) {
+            if (*uid1 == candidate_uid_) {
+                certain_ = true;
+            } else {
+                certain_ = false;
+                candidate_uid_ = *uid1;
+            }
+            return;
+        }
+        candidate_uid_ = *uid1;
+        // 首次识别到 9 位 UID 时，仅借用已采集的另一帧复核（零额外截屏），确认非单帧误识
+        if (!secondary.empty()) {
+            const auto uid2 = read_uid(ctx, secondary);
+            if (uid2.has_value()) {
+                certain_ = (*uid2 == candidate_uid_);
+            }
+        }
+    }
+
+    bool certain() const noexcept { return certain_; }
+
+private:
+    static std::optional<std::string> read_uid(TaskContext& ctx, const ImageView& fv) {
+        if (fv.empty() || ctx.ocr == nullptr || ctx.mapper == nullptr || ctx.should_stop()) {
+            return std::nullopt;
+        }
+        const Rect roi = AccountUidReader::uid_ocr_roi(*ctx.mapper);
+        if (roi.empty()) return std::nullopt;
+        const auto hits = ctx.ocr->recognize(fv, roi);
+        std::vector<std::pair<int, std::string>> ordered;
+        for (const auto& h : hits) {
+            if (h.text.empty() || h.score < AccountUidReader::kMinOcrScore) continue;
+            ordered.emplace_back(h.box.x, h.text);
+        }
+        if (ordered.empty()) return std::nullopt;
+        std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+            return a.first < b.first;
+        });
+        std::vector<std::string> texts;
+        texts.reserve(ordered.size());
+        for (const auto& item : ordered) {
+            texts.push_back(item.second);
+        }
+        return AccountUidReader::extract_uid_from_texts(texts);
+    }
+
+    std::string candidate_uid_;
+    bool certain_ = false;
+};
+
+void emit_album_category_done_with_telemetry(TaskContext& ctx,
+                                             std::string_view major,
+                                             std::string_view sub_name,
+                                             int collected,
+                                             int total,
+                                             const std::vector<std::string>& unlocked_names,
+                                             bool overwrite,
+                                             bool guessed,
+                                             bool account_certain) {
+    if (!ctx.log) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("phase", std::string("album_sync_category_done"));
+    obj.set("major", std::string(major));
+    obj.set("sub", std::string(sub_name));
+    obj.set("collected", static_cast<double>(collected));
+    obj.set("total", static_cast<double>(total));
+    obj.set("names", join_delim(unlocked_names, '|'));
+    obj.set("overwrite", overwrite);
+    obj.set("guessed", guessed);
+    obj.set("account_certain", account_certain);
+    ctx.emit_metric_json(obj);
+}
+
+void emit_album_done_with_telemetry(
+    TaskContext& ctx,
+    const std::vector<std::string>& all_names,
+    const std::vector<std::string>& scanned_categories,
+    const std::vector<std::string>& skipped_categories,
+    const std::vector<std::string>& unmatched_names,
+    bool overwrite,
+    bool account_certain,
+    const std::unordered_map<std::string, AlbumTabTelemetry>& tab_telemetry) {
+    if (!ctx.log) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("phase", std::string("album_sync_done"));
+    obj.set("names", join_delim(all_names, '|'));
+    obj.set("categories", join_delim(scanned_categories, ','));
+    obj.set("skipped", join_delim(skipped_categories, ','));
+    obj.set("unmatched", join_delim(unmatched_names, '|'));
+    obj.set("overwrite", overwrite);
+    obj.set("total_matched", static_cast<double>(all_names.size()));
+    obj.set("account_certain", account_certain);
+
+    bool any_guessed = false;
+    bool all_have_total = !scanned_categories.empty();
+    int sum_total = 0;
+    JsonValue tabs_obj = JsonValue::object();
+    for (const auto& cat : scanned_categories) {
+        const auto it = tab_telemetry.find(cat);
+        if (it == tab_telemetry.end()) {
+            all_have_total = false;
+            continue;
+        }
+        const auto& t = it->second;
+        any_guessed = any_guessed || t.guessed;
+        if (t.total >= 0) {
+            sum_total += t.total;
+        } else {
+            all_have_total = false;
+        }
+        JsonValue tab_json = JsonValue::object();
+        if (t.count >= 0) {
+            tab_json.set("count", static_cast<double>(t.count));
+        }
+        if (t.total >= 0) {
+            tab_json.set("total", static_cast<double>(t.total));
+        }
+        tab_json.set("guessed", t.guessed);
+        JsonValue names_arr = JsonValue::array();
+        for (const auto& n : t.names) {
+            names_arr.push_back(n);
+        }
+        tab_json.set("names", std::move(names_arr));
+        tabs_obj.set(cat, std::move(tab_json));
+    }
+    obj.set("guessed", any_guessed);
+    if (all_have_total) {
+        obj.set("total", static_cast<double>(sum_total));
+    }
+    if (!tabs_obj.as_object().empty()) {
+        obj.set("tabs", std::move(tabs_obj));
+    }
+    ctx.emit_metric_json(obj);
+}
 
 Point album_category_tab_point_legacy_top(const CoordMapper& mapper, std::string_view category) {
     // PC 端顶部横排大类标签回退：水生(582, 44) / 陆地(640, 44) / 海岸(696, 44)
@@ -173,19 +430,45 @@ bool ensure_major_album_page(TaskContext& ctx, const AlbumSyncProfile& ap, std::
     return false;
 }
 
-bool select_creature_sub_category(TaskContext& ctx, std::string_view cat, AlbumSyncResult& res) {
+bool select_creature_sub_category(TaskContext& ctx,
+                                  std::string_view cat,
+                                  AlbumSyncResult& res,
+                                  SubHeaderInfo* out_header = nullptr,
+                                  Image* out_frame = nullptr) {
     const char* kw = creature_sub_header_keyword(cat);
     const Rect header_roi = album_sub_header_roi(*ctx.mapper);
+    const Rect wide_header_roi = detail::map_720(*ctx.mapper, 70, 15, 760, 75);
 
     auto check_active = [&]() -> bool {
         if (!kw || *kw == '\0') return true;
         auto fc = ctx.frames->capture();
         if (!fc.ok() || fc.value.empty()) return false;
         const auto hdr_hits = ctx.ocr->recognize(fc.value.view(), header_roi);
+        bool matched = false;
         for (const auto& h : hdr_hits) {
-            if (h.text.find(kw) != std::string::npos) return true;
+            if (h.text.find(kw) != std::string::npos) {
+                matched = true;
+                break;
+            }
         }
-        return false;
+        if (out_header != nullptr) {
+            out_header->collected = -1;
+            out_header->total = -1;
+            int parsed_c = -1;
+            int parsed_t = -1;
+            if (!parse_unique_header_ratio(hdr_hits, parsed_c, parsed_t)) {
+                const auto wide_hits = ctx.ocr->recognize(fc.value.view(), wide_header_roi);
+                (void)parse_unique_header_ratio(wide_hits, parsed_c, parsed_t);
+            }
+            if (parsed_t > 0) {
+                out_header->collected = parsed_c;
+                out_header->total = parsed_t;
+            }
+        }
+        if (out_frame != nullptr) {
+            *out_frame = std::move(fc.value);
+        }
+        return matched;
     };
 
     const Point tab_pt = album_category_tab_point(*ctx.mapper, cat);
@@ -329,6 +612,8 @@ bool scan_extended_sub_grid(TaskContext& ctx,
                             NetworkReconnectGuard& net_guard,
                             std::string_view major,
                             const SubHeaderInfo& hdr,
+                            const ImageView& secondary_uid_frame,
+                            AccountUidTracker& uid_tracker,
                             int& current_speed,
                             AlbumSyncResult& res) {
     scroll_category_to_top(ctx, ap);
@@ -399,10 +684,22 @@ bool scan_extended_sub_grid(TaskContext& ctx,
         (void)wait_until_grid_settled(ctx, ap, prof.settle_s, current_speed);
     }
 
+    if (!prev_frame.empty()) {
+        uid_tracker.observe_pair(ctx, prev_frame.view(), secondary_uid_frame);
+    }
     const int reported_collected = (hdr.collected >= 0) ? hdr.collected : static_cast<int>(sub_unlocked.size());
     const int reported_total = (hdr.total >= 0) ? hdr.total : reported_collected;
-    emit_album_category_done(ctx, major, hdr.sub_name.empty() ? std::string(major) : hdr.sub_name,
-                             reported_collected, reported_total, sub_unlocked, cfg.overwrite);
+    const std::string resolved_sub = hdr.sub_name.empty() ? std::string(major) : hdr.sub_name;
+    AlbumTabTelemetry sub_tel{};
+    sub_tel.category = std::string(major) + "/" + resolved_sub;
+    sub_tel.count = hdr.collected;
+    sub_tel.total = hdr.total;
+    sub_tel.guessed = false;
+    sub_tel.names = sub_unlocked;
+    res.tab_telemetry[sub_tel.category] = std::move(sub_tel);
+    emit_album_category_done_with_telemetry(
+        ctx, major, resolved_sub, reported_collected, reported_total,
+        sub_unlocked, cfg.overwrite, /*guessed=*/false, uid_tracker.certain());
     return true;
 }
 
@@ -411,6 +708,7 @@ bool scan_extended_major_category(TaskContext& ctx,
                                   const AlbumSyncConfig& cfg,
                                   NetworkReconnectGuard& net_guard,
                                   std::string_view major,
+                                  AccountUidTracker& uid_tracker,
                                   int& current_speed,
                                   AlbumSyncResult& res) {
     auto init_cap = ctx.frames->capture();
@@ -445,11 +743,14 @@ bool scan_extended_major_category(TaskContext& ctx,
         }
         if (is_set_overview_sub_category(hdr.sub_name)) {
             if (hdr.collected >= 0 && hdr.total >= 0) {
-                emit_album_category_done(ctx, major, hdr.sub_name, hdr.collected, hdr.total, {}, cfg.overwrite);
+                emit_album_category_done_with_telemetry(
+                    ctx, major, hdr.sub_name, hdr.collected, hdr.total,
+                    {}, cfg.overwrite, /*guessed=*/false, uid_tracker.certain());
             }
             return true;
         }
-        if (!scan_extended_sub_grid(ctx, ap, cfg, net_guard, major, hdr, current_speed, res)) {
+        if (!scan_extended_sub_grid(ctx, ap, cfg, net_guard, major, hdr,
+                                    init_cap.value.view(), uid_tracker, current_speed, res)) {
             network_aborted = true;
             return false;
         }
@@ -549,6 +850,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
     bool skipping_resume = !cfg.resume_category.empty();
     std::string active_major;
     std::vector<std::string> scanned_creature_cats;
+    AccountUidTracker uid_tracker{};
     NetworkReconnectGuard net_guard{};
 
     for (const std::string& cat : cfg.categories) {
@@ -584,13 +886,15 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         if (is_extended_major_category(cat)) {
             ++res.categories_scanned;
             res.scanned_categories.push_back(cat);
-            if (!scan_extended_major_category(ctx, ap, cfg, net_guard, cat, current_speed, res)) {
+            if (!scan_extended_major_category(ctx, ap, cfg, net_guard, cat, uid_tracker, current_speed, res)) {
                 return res;
             }
             continue;
         }
 
-        if (!select_creature_sub_category(ctx, cat, res)) {
+        SubHeaderInfo tab_header{};
+        Image tab_start_frame;
+        if (!select_creature_sub_category(ctx, cat, res, &tab_header, &tab_start_frame)) {
             detail::emit_warn(ctx, "图鉴同步：生物子分类「" + cat + "」标题复核未命中，继续尝试扫描");
         }
         // 对齐上游 #752：非覆盖模式下若顶栏进度 owned/total 唯一且精确匹配本地缓存，跳过重扫该分类。
@@ -607,6 +911,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
                     if (album_header_matches_local_count(header_joined, it->second)) {
                         PETIT_DBG_LOG(ctx, "[ALBUM] skip_cached cat=" + cat + " owned=" +
                                                std::to_string(it->second.owned));
+                        uid_tracker.observe_pair(ctx, hdr_cap.value.view(), tab_start_frame.view());
                         res.skipped_categories.push_back(cat);
                         res.skipped_counts[cat] = it->second.owned;
                         emit_album_skipped(ctx, cat, it->second.owned);
@@ -618,6 +923,12 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         ++res.categories_scanned;
         res.scanned_categories.push_back(cat);
         scanned_creature_cats.push_back(cat);
+
+        AlbumTabTelemetry tab_tel{};
+        tab_tel.category = cat;
+        tab_tel.count = tab_header.collected;
+        tab_tel.total = tab_header.total;
+        std::unordered_set<std::string> tab_seen_names;
 
         scroll_category_to_top(ctx, ap);
 
@@ -667,19 +978,26 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
                     const std::string normalized = normalize_album_ocr_name(h.text, cat);
                     std::string resolved;
                     if (catalog != nullptr && !catalog->empty()) {
-                        resolved = match_album_species(*catalog, normalized, cat);
-                        if (resolved.empty() && normalized != h.text) {
-                            resolved = match_album_species(*catalog, h.text, cat);
-                        }
-                        if (resolved.empty() && !normalized.empty()) {
+                        const auto matched = resolve_album_species_with_guess(*catalog, h.text, normalized, cat);
+                        if (!matched.canonical_name.empty()) {
+                            if (matched.guessed) {
+                                tab_tel.guessed = true;
+                            }
+                            resolved = matched.canonical_name;
+                        } else if (!normalized.empty()) {
                             res.unmatched_names.push_back(normalized);
                         }
                     } else {
                         resolved = normalized;
                     }
-                    if (!resolved.empty() && seen_names.insert(resolved).second) {
-                        page_names.push_back(resolved);
-                        res.collected_names.push_back(resolved);
+                    if (!resolved.empty()) {
+                        if (tab_seen_names.insert(resolved).second) {
+                            tab_tel.names.push_back(resolved);
+                        }
+                        if (seen_names.insert(resolved).second) {
+                            page_names.push_back(resolved);
+                            res.collected_names.push_back(resolved);
+                        }
                     }
                 }
                 emit_album_progress(ctx, cat, page, page_names);
@@ -707,12 +1025,19 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
             (void)ctx.touch->swipe(p_from.x, p_from.y, p_to.x, p_to.y, prof.swipe_ms);
             (void)wait_until_grid_settled(ctx, ap, prof.settle_s, current_speed);
         }
+
+        if (!prev_frame.empty()) {
+            uid_tracker.observe_pair(ctx, prev_frame.view(), tab_start_frame.view());
+        }
+        res.tab_telemetry[cat] = std::move(tab_tel);
     }
 
+    res.account_certain = uid_tracker.certain();
     if (!res.stopped) {
         if (!scanned_creature_cats.empty() || !res.collected_names.empty() || !res.skipped_categories.empty()) {
-            emit_album_done(ctx, res.collected_names, scanned_creature_cats, res.skipped_categories,
-                            res.unmatched_names, cfg.overwrite);
+            emit_album_done_with_telemetry(ctx, res.collected_names, scanned_creature_cats, res.skipped_categories,
+                                           res.unmatched_names, cfg.overwrite, res.account_certain,
+                                           res.tab_telemetry);
         }
         // 与万象收藏领奖任务保持一致：扫描完成后依次退出大类子页 -> 万象收藏主桌 -> 手机菜单 -> 大世界 HUD。
         if (cfg.verify_entry && !ctx.should_stop()) {

@@ -133,7 +133,7 @@ class AlbumProgressStoreTest {
     }
 
     @Test
-    fun scopedOverwriteOnlyClearsScannedCategoriesAndHandlesCountersPage() {
+    fun blindOverwriteMetricIsBlockedAndReplacedByGuardedStaleProposal() {
         val catalog = loadRepoCatalog()
         val store = AlbumProgressStore(tempDir(), catalog)
 
@@ -141,12 +141,13 @@ class AlbumProgressStoreTest {
         val fishSpecies = catalog.species.first { it.harvestKind == HarvestKind.FISH }
         val insectSpecies = catalog.species.first { it.harvestKind == HarvestKind.INSECT }
         val shoreSpecies = catalog.species.first { it.harvestKind == HarvestKind.SHORE }
+        val fishKnownCount = catalog.countByKind(HarvestKind.FISH)
         store.toggleCollected(fishSpecies.id)
         store.toggleCollected(insectSpecies.id)
         store.toggleCollected(shoreSpecies.id)
         assertEquals(3, store.state.value.collectedCount)
 
-        // 进度事件 page 走 counters["page"] 时也能正确记录断点
+        // 进度事件 page 走 counters["page"] 时也能正确记录断点，并自动捕获扫描前快照
         store.onMetric(
             ParsedMetricPayload(
                 phase = AlbumProgressStore.PHASE_ALBUM_SYNC_PROGRESS,
@@ -156,7 +157,7 @@ class AlbumProgressStoreTest {
         )
         assertEquals(4, store.state.value.checkpoint?.pageIndex)
 
-        // 仅覆盖同步 fish 分类为空列表：应仅清空 fish，保留 insect 和 shore
+        // 1. 旧式盲目覆盖（overwrite=true 但无 account_certain 与 total）：绝不静默清空已有鱼类标记
         store.onMetric(
             ParsedMetricPayload(
                 phase = AlbumProgressStore.PHASE_ALBUM_SYNC_DONE,
@@ -164,10 +165,54 @@ class AlbumProgressStoreTest {
             ),
         )
         assertNull(store.state.value.checkpoint)
+        assertEquals(3, store.state.value.collectedCount)
+        assertTrue(fishSpecies.id in store.state.value.collectedIds)
+        assertNull(store.pendingProposal.value)
+
+        // 2. 携带完整 PR #1683 遥测（account_certain=true, count=0, total>=known, guessed=false）：
+        //    不静默删除，而是将 fish 提出至 pendingProposal.stale，且不触碰未扫描的 insect 与 shore
+        val guardedDoneJson = """
+            {
+              "phase": "album_sync_done",
+              "categories": "fish",
+              "names": "",
+              "overwrite": false,
+              "account_certain": true,
+              "guessed": false,
+              "total": $fishKnownCount,
+              "tabs": {
+                "fish": {
+                  "count": 0,
+                  "total": $fishKnownCount,
+                  "guessed": false,
+                  "names": []
+                }
+              }
+            }
+        """.trimIndent()
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_DONE,
+                extras = mapOf("categories" to "fish", "account_certain" to "true", "guessed" to "false"),
+                counters = mapOf("total" to fishKnownCount.toDouble()),
+                rawJson = guardedDoneJson,
+            ),
+        )
+        assertEquals(3, store.state.value.collectedCount)
+        val proposal = store.pendingProposal.value
+        assertNotNull(proposal)
+        assertEquals(setOf(fishSpecies.id), proposal!!.stale)
+        assertEquals(setOf("fish"), proposal.settled)
+
+        // 3. 仅在用户原子确认清理后才移除 fishSpecies，insect 与 shore 完整保留
+        val cleanup = store.confirmStaleCleanup(toRemove = setOf(fishSpecies.id), toKeep = emptySet())
+        assertTrue(cleanup.persisted)
+        assertEquals(1, cleanup.removedCount)
         assertEquals(2, store.state.value.collectedCount)
         assertFalse(fishSpecies.id in store.state.value.collectedIds)
         assertTrue(insectSpecies.id in store.state.value.collectedIds)
         assertTrue(shoreSpecies.id in store.state.value.collectedIds)
+        assertNull(store.pendingProposal.value)
     }
 
     @Test
@@ -338,5 +383,398 @@ class AlbumProgressStoreTest {
         val clothing = store.state.value.extendedCategories["clothing"]
         assertNotNull(clothing)
         assertEquals(11 to 184, clothing!!.summaryProgress())
+    }
+
+    @Test
+    fun safeSync_wholeCoveredAccountCertainProposesStaleAndAddsNewWithoutBlindDeletion() {
+        val catalog = loadRepoCatalog()
+        val store = AlbumProgressStore(tempDir(), catalog)
+        val fishes = catalog.speciesByKind(HarvestKind.FISH)
+        val fishA = fishes[0]
+        val fishB = fishes[1]
+        val fishC = fishes[2]
+        val insectA = catalog.speciesByKind(HarvestKind.INSECT).first()
+
+        store.setCollectedBatch(listOf(fishA.id, fishB.id, insectA.id), true)
+        val preScan = store.capturePreScanSnapshot()
+
+        val proposal = store.applySafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 2,
+                    reportedTotal = fishes.size,
+                    matchedNames = listOf(fishA.name, fishC.name),
+                    guessed = false,
+                    picked = false,
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan,
+        )
+
+        // 新增 fishC 立即合入，已有 fishB 不被静默删除而是列入 stale，未扫大类 insectA 不受影响
+        assertEquals(setOf(fishC.id), proposal.added)
+        assertEquals(setOf(fishB.id), proposal.stale)
+        assertEquals(setOf("fish"), proposal.settled)
+        assertTrue(proposal.uncovered.isEmpty())
+        assertTrue(fishC.id in store.state.value.collectedIds)
+        assertTrue(fishB.id in store.state.value.collectedIds)
+        assertTrue(insectA.id in store.state.value.collectedIds)
+        assertEquals(proposal, store.pendingProposal.value)
+    }
+
+    @Test
+    fun safeSync_uncertainAccountGuessedPickedOrCountMismatchIsAdditiveOnly() {
+        val catalog = loadRepoCatalog()
+        val store = AlbumProgressStore(tempDir(), catalog)
+        val fishes = catalog.speciesByKind(HarvestKind.FISH)
+        val fireEel = fishes.first { it.name == "红纹刺鳅" }
+        val otherFish = fishes.first { it.id != fireEel.id }
+
+        store.toggleCollected(otherFish.id)
+        val preScan = store.capturePreScanSnapshot()
+
+        // 门禁 2：accountCertain=false -> 仅增补，stale 必为空
+        val uncertain = store.evaluateSafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 1,
+                    reportedTotal = fishes.size,
+                    matchedNames = listOf(fireEel.name),
+                ),
+            ),
+            accountCertain = false,
+            preScanMarkedIds = preScan,
+        )
+        assertEquals(setOf(fireEel.id), uncertain.added)
+        assertTrue(uncertain.stale.isEmpty())
+
+        // 门禁 3a：显式 guessed=true -> 仅增补，stale 必为空
+        val explicitGuessed = store.evaluateSafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 1,
+                    reportedTotal = fishes.size,
+                    matchedNames = listOf(fireEel.name),
+                    guessed = true,
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan,
+        )
+        assertEquals(setOf(fireEel.id), explicitGuessed.added)
+        assertTrue(explicitGuessed.stale.isEmpty())
+        assertTrue(explicitGuessed.settled.isEmpty())
+
+        // 门禁 3b：本地 1 字编辑距离匹配（红纹刺秋 -> 红纹刺鳅）自动触发 guessed -> 仅增补，stale 必为空
+        val localFuzzy = store.evaluateSafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 1,
+                    reportedTotal = fishes.size,
+                    matchedNames = listOf("红纹刺秋"),
+                    guessed = false,
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan,
+        )
+        assertEquals(setOf(fireEel.id), localFuzzy.added)
+        assertTrue(localFuzzy.stale.isEmpty())
+
+        // 门禁 3c：reportedCount 与 matchedIds / matchedNames 不一致（含重复名或少匹配）-> 仅增补，stale 必为空
+        val countMismatch = store.evaluateSafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 2,
+                    reportedTotal = fishes.size,
+                    matchedNames = listOf(fireEel.name),
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan,
+        )
+        assertEquals(setOf(fireEel.id), countMismatch.added)
+        assertTrue(countMismatch.stale.isEmpty())
+
+        val duplicateNames = store.evaluateSafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 1,
+                    reportedTotal = fishes.size,
+                    matchedNames = listOf(fireEel.name, fireEel.name),
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan,
+        )
+        assertTrue(duplicateNames.stale.isEmpty())
+
+        // 门禁 3d：picked=true -> 仅增补，stale 必为空
+        val picked = store.evaluateSafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 1,
+                    reportedTotal = fishes.size,
+                    matchedNames = listOf(fireEel.name),
+                    picked = true,
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan,
+        )
+        assertEquals(setOf(fireEel.id), picked.added)
+        assertTrue(picked.stale.isEmpty())
+    }
+
+    @Test
+    fun safeSync_totalLessThanKnownIdsRecordsUncoveredAndForbidsStale() {
+        val catalog = loadRepoCatalog()
+        val store = AlbumProgressStore(tempDir(), catalog)
+        val fishes = catalog.speciesByKind(HarvestKind.FISH)
+        val fishA = fishes[0]
+        val fishB = fishes[1]
+
+        store.setCollectedBatch(listOf(fishA.id, fishB.id), true)
+        val preScan = store.capturePreScanSnapshot()
+
+        // 门禁 4：游戏标题总数少于目录已知数（fishes.size - 1）-> 记入 uncovered 且禁止提出 stale
+        val uncoveredProposal = store.applySafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 1,
+                    reportedTotal = fishes.size - 1,
+                    matchedNames = listOf(fishA.name),
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan,
+        )
+        assertTrue(uncoveredProposal.stale.isEmpty())
+        assertTrue(uncoveredProposal.settled.isEmpty())
+        assertEquals(1, uncoveredProposal.uncovered.size)
+        assertEquals("fish", uncoveredProposal.uncovered[0].categoryKey)
+        assertEquals(fishes.size - 1, uncoveredProposal.uncovered[0].reportedTotal)
+        assertEquals(fishes.size, uncoveredProposal.uncovered[0].knownCount)
+        assertNotNull(store.pendingProposal.value)
+
+        // reportedTotal == null 时同样视为未覆盖，禁止提出 stale
+        val missingTotal = store.evaluateSafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 1,
+                    reportedTotal = null,
+                    matchedNames = listOf(fishA.name),
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan,
+        )
+        assertTrue(missingTotal.stale.isEmpty())
+        assertTrue(missingTotal.settled.isEmpty())
+        assertTrue(missingTotal.uncovered.isEmpty())
+    }
+
+    @Test
+    fun safeSync_keptMarksExcludedAndPersistedAtomicallyAndMidScanMarksNeverStale() {
+        val catalog = loadRepoCatalog()
+        val dirAccountA = tempDir()
+        val dirAccountB = tempDir()
+        val storeA = AlbumProgressStore(dirAccountA, catalog)
+        val fishes = catalog.speciesByKind(HarvestKind.FISH)
+        val fishKeep = fishes[0]
+        val fishRemove = fishes[1]
+        val fishMidScan = fishes[2]
+
+        // 1. 扫描前标记 fishKeep 与 fishRemove，并拍下扫描前快照
+        storeA.setCollectedBatch(listOf(fishKeep.id, fishRemove.id), true)
+        val preScan = storeA.capturePreScanSnapshot()
+
+        // 2. 扫描中途用户新勾选 fishMidScan：门禁 1 必须排除 mid-scan 新增项
+        storeA.toggleCollected(fishMidScan.id)
+        val firstProposal = storeA.applySafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 0,
+                    reportedTotal = fishes.size,
+                    matchedNames = emptyList(),
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan,
+        )
+        assertEquals(setOf(fishKeep.id, fishRemove.id), firstProposal.stale)
+        assertFalse(fishMidScan.id in firstProposal.stale)
+
+        // 3. 原子确认：移除 fishRemove，保留 fishKeep 并写入持久化 keptMarks
+        val result = storeA.confirmStaleCleanup(
+            toRemove = setOf(fishRemove.id),
+            toKeep = setOf(fishKeep.id),
+        )
+        assertTrue(result.persisted)
+        assertEquals(1, result.removedCount)
+        assertEquals(1, result.keptAddedCount)
+        assertFalse(fishRemove.id in storeA.state.value.collectedIds)
+        assertTrue(fishKeep.id in storeA.state.value.collectedIds)
+        assertTrue(fishMidScan.id in storeA.state.value.collectedIds)
+        assertTrue(fishKeep.id in storeA.keptMarks.value)
+        assertNull(storeA.pendingProposal.value)
+
+        // 4. 重载后 keptMarks 完整恢复，再次扫描不再将 fishKeep 提出为 stale
+        val reloadedA = AlbumProgressStore(dirAccountA, catalog)
+        assertTrue(fishKeep.id in reloadedA.keptMarks.value)
+        val secondProposal = reloadedA.evaluateSafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 0,
+                    reportedTotal = fishes.size,
+                    matchedNames = emptyList(),
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = reloadedA.capturePreScanSnapshot(),
+        )
+        assertFalse(fishKeep.id in secondProposal.stale)
+        assertEquals(setOf(fishMidScan.id), secondProposal.stale)
+
+        // 5. 账号 B 独立存储目录不共享账号 A 的 keptMarks
+        val storeB = AlbumProgressStore(dirAccountB, catalog)
+        storeB.toggleCollected(fishKeep.id)
+        val proposalB = storeB.evaluateSafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 0,
+                    reportedTotal = fishes.size,
+                    matchedNames = emptyList(),
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = storeB.capturePreScanSnapshot(),
+        )
+        assertEquals(setOf(fishKeep.id), proposalB.stale)
+    }
+
+    @Test
+    fun safeSync_multiTabFurnitureClothingRequiresAllTabsAndExcludesSkinTone() {
+        val catalog = loadRepoCatalog()
+        val store = AlbumProgressStore(tempDir(), catalog)
+
+        // 1. 家具仅扫描部分页签（缺少 furniture-other）-> 门禁 5 禁止结算与提出 stale
+        val knownFurniture = setOf("furn_1", "furn_2", "furn_3")
+        val partialFurniture = AlbumProgressStore.FURNITURE_TABS
+            .filterNot { it == "furniture-other" }
+            .map { tab ->
+                AlbumTabSyncReport(
+                    tabKey = tab,
+                    reportedCount = if (tab == "furniture-living") 1 else 0,
+                    reportedTotal = 10,
+                    matchedNames = if (tab == "furniture-living") listOf("向日葵茶几") else emptyList(),
+                    matchedIds = if (tab == "furniture-living") setOf("furn_1") else emptySet(),
+                    categoryKnownIds = knownFurniture,
+                )
+            }
+        val partialProposal = store.evaluateSafeSync(
+            reports = partialFurniture,
+            accountCertain = true,
+            preScanMarkedIds = setOf("furn_1", "furn_2"),
+        )
+        assertTrue(partialProposal.stale.isEmpty())
+        assertTrue(partialProposal.settled.isEmpty())
+
+        // 2. 家具 5 个页签全部完整扫描 -> 允许提出 furn_2 为 stale
+        val fullFurniture = AlbumProgressStore.FURNITURE_TABS.map { tab ->
+            AlbumTabSyncReport(
+                tabKey = tab,
+                reportedCount = if (tab == "furniture-living") 1 else 0,
+                reportedTotal = 10,
+                matchedNames = if (tab == "furniture-living") listOf("向日葵茶几") else emptyList(),
+                matchedIds = if (tab == "furniture-living") setOf("furn_1") else emptySet(),
+                categoryKnownIds = knownFurniture,
+            )
+        }
+        val fullFurnitureProposal = store.evaluateSafeSync(
+            reports = fullFurniture,
+            accountCertain = true,
+            preScanMarkedIds = setOf("furn_1", "furn_2"),
+        )
+        assertEquals(setOf("furniture"), fullFurnitureProposal.settled)
+        assertEquals(setOf("furn_2"), fullFurnitureProposal.stale)
+
+        // 3. 服饰 10 个页签全部完整扫描：无独立页签的 skin-tone 条目必须从 stale 排除
+        val clothingKnown = setOf("cloth_tool_1", "cloth_tool_2", "skin_01", "skin-tone:02")
+        val fullClothing = AlbumProgressStore.CLOTHING_TABS.map { tab ->
+            AlbumTabSyncReport(
+                tabKey = tab,
+                reportedCount = if (tab == "clothing-tools") 1 else 0,
+                reportedTotal = 10,
+                matchedNames = if (tab == "clothing-tools") listOf("缀绿铲子") else emptyList(),
+                matchedIds = if (tab == "clothing-tools") setOf("cloth_tool_1") else emptySet(),
+                categoryKnownIds = clothingKnown,
+                itemKindsById = mapOf("skin_01" to AlbumProgressStore.TABLESS_SKIN_TONE_KIND),
+            )
+        }
+        val clothingProposal = store.evaluateSafeSync(
+            reports = fullClothing,
+            accountCertain = true,
+            preScanMarkedIds = setOf("cloth_tool_1", "cloth_tool_2", "skin_01", "skin-tone:02"),
+        )
+        assertEquals(setOf("clothing"), clothingProposal.settled)
+        assertEquals(setOf("cloth_tool_2"), clothingProposal.stale)
+        assertFalse("skin_01" in clothingProposal.stale)
+        assertFalse("skin-tone:02" in clothingProposal.stale)
+
+        // 4. 服饰缺少任一页签（如缺少 clothing-eyes）-> 禁止结算与提出 stale
+        val partialClothing = fullClothing.filterNot { it.tabKey == "clothing-eyes" }
+        val partialClothingProposal = store.evaluateSafeSync(
+            reports = partialClothing,
+            accountCertain = true,
+            preScanMarkedIds = setOf("cloth_tool_1", "cloth_tool_2"),
+        )
+        assertTrue(partialClothingProposal.stale.isEmpty())
+        assertTrue(partialClothingProposal.settled.isEmpty())
+    }
+
+    @Test
+    fun reloadBackwardCompatibleWithLegacyJsonWithoutKeptMarksAndApplySyncNamesRemainsAdditive() {
+        val catalog = loadRepoCatalog()
+        val dir = tempDir()
+        val fishA = catalog.speciesByKind(HarvestKind.FISH)[0]
+        val fishB = catalog.speciesByKind(HarvestKind.FISH)[1]
+
+        // 写入不含 keptMarks 字段的旧版 album_progress.json，验证向后兼容解码
+        val legacyJson = """
+            {
+              "schemaVersion": 1,
+              "updatedAtMs": 1000,
+              "lastSyncAtMs": 1000,
+              "lastSyncSource": "manual",
+              "collectedIds": ["${fishA.id}"],
+              "checkpoint": null,
+              "extendedCategories": {}
+            }
+        """.trimIndent()
+        File(dir, AlbumProgressStore.PROGRESS_FILE_NAME).writeText(legacyJson, Charsets.UTF_8)
+
+        val store = AlbumProgressStore(dir, catalog)
+        assertEquals(setOf(fishA.id), store.state.value.collectedIds)
+        assertTrue(store.keptMarks.value.isEmpty())
+
+        // 既有 applySyncNames 即使传入 overwrite=true 也不得盲目删除已有标记
+        val res = store.applySyncNames(rawNames = listOf(fishB.name), overwrite = true)
+        assertEquals(1, res.addedCount)
+        assertEquals(0, res.removedCount)
+        assertEquals(setOf(fishA.id, fishB.id), store.state.value.collectedIds)
     }
 }

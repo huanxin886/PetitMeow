@@ -43,16 +43,30 @@ struct AlbumSyncConfig {
     static AlbumSyncConfig from_json(std::string_view json_text);
 };
 
+// 单个页签的图鉴扫描遥测（对齐上游 PR #1683 安全过期清理契约）
+struct AlbumTabTelemetry {
+    std::string category;
+    // 标题栏解析出的已收集数与总数；-1 表示未解析到或存在多比例歧义
+    int count = -1;
+    int total = -1;
+    // 本页是否存在 1 字编辑距离或模糊猜测匹配
+    bool guessed = false;
+    std::vector<std::string> names;
+};
+
 // 图鉴同步任务汇总结果
 struct AlbumSyncResult {
     bool ok = false;
     bool stopped = false;
+    // 右下角 9 位 UID 经双帧复核一致时为 true；未确认或冲突时为 false（绝不输出明文 UID）
+    bool account_certain = false;
     int categories_scanned = 0;
     int pages_scanned = 0;
     int popups_dismissed = 0;
     std::vector<std::string> scanned_categories;
     std::vector<std::string> skipped_categories;
     std::unordered_map<std::string, int> skipped_counts;
+    std::unordered_map<std::string, AlbumTabTelemetry> tab_telemetry;
     std::vector<std::string> collected_names;
     std::vector<std::string> unmatched_names;
     std::string message;

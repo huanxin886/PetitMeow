@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="album_sync_stale_dialog_title">Confirm Uncollected Marks</string>
+    <string name="album_sync_stale_dialog_desc">A complete in-game album scan shows these %1$d marked entries are not collected. Checked entries will be unmarked; unchecked entries will be kept and remembered so future syncs won\'t ask again.</string>
+    <string name="album_sync_stale_banner_title">%1$d marked entries need confirmation</string>
+    <string name="album_sync_stale_banner_hint">Marked locally but not collected in-game. Tap to choose unmark or keep per entry.</string>
+    <string name="album_sync_stale_review_action">Review</string>
+    <string name="album_sync_stale_select_all_unmark">Unmark all</string>
+    <string name="album_sync_stale_select_all_keep">Keep all</string>
+    <string name="album_sync_stale_selection_summary">Unmark %1$d · Keep %2$d</string>
+    <string name="album_sync_stale_state_unmark">Unmark</string>
+    <string name="album_sync_stale_state_keep">Keep</string>
+    <string name="album_sync_stale_apply_action">Apply</string>
+    <string name="album_sync_uncovered_banner_title">Game album count is below catalog total; stale cleanup skipped</string>
+    <string name="album_sync_uncovered_banner_line">%1$s: catalog lists %2$d entries while the game reports %3$d. Unclear which marks are stale, so existing marks are kept.</string>
+    <string name="album_sync_uncovered_dismiss">Dismiss</string>
+    <string name="album_sync_category_crop">Crops</string>
+    <string name="album_sync_category_flower">Flowers</string>
+</resources>
