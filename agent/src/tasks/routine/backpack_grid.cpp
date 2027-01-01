@@ -515,6 +515,9 @@ BagSamePlace bag_same_place(const std::vector<BagRow>& before, const std::vector
     const auto one = to_views(before);
     const auto other = to_views(after);
     const auto here = compute_against(one, other);
+    if (!before.empty() && here.empty()) {
+        return BagSamePlace::Different;
+    }
     const int zeros = static_cast<int>(std::count(here.begin(), here.end(), 0));
     const int wrong = static_cast<int>(here.size()) - zeros;
     if (static_cast<double>(wrong) > (1.0 - kBagMinAgree) * static_cast<double>(here.size())) {

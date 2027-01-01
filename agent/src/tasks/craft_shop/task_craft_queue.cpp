@@ -59,16 +59,19 @@ double char_overlap_similarity(std::string_view a, std::string_view b) {
 std::string resolve_account_key_safe(TaskContext& ctx, const ImageView& frame, std::string_view configured) {
     const std::string trimmed = common::trim_ascii(configured);
     if (!trimmed.empty()) return trimmed;
-    if (ctx.ocr != nullptr && ctx.mapper != nullptr && !frame.empty() && !ctx.debug_root.empty()) {
-        const std::string salt = AccountUidReader::load_or_create_local_salt(ctx.debug_root / "account_salt.key");
-        if (!salt.empty()) {
-            const auto det = AccountUidReader::detect_account_hash(ctx, frame, salt);
-            if (det.recognized && !det.account_hash.empty() && det.account_hash != "unrecognized") {
-                return det.account_hash;
+    if (ctx.ocr != nullptr && ctx.mapper != nullptr && !frame.empty()) {
+        const auto salt_path = AccountUidReader::resolve_salt_path(ctx.debug_root);
+        if (!salt_path.empty()) {
+            const std::string salt = AccountUidReader::load_or_create_local_salt(salt_path);
+            if (!salt.empty()) {
+                const auto det = AccountUidReader::detect_account_hash(ctx, frame, salt);
+                if (det.recognized && !det.account_hash.empty() && det.account_hash != "unrecognized") {
+                    return det.account_hash;
+                }
             }
         }
     }
-    return "default";
+    return {};
 }
 
 class CraftQueueRunner {
@@ -94,7 +97,6 @@ public:
             }
         }
 
-        emit_sync_metric();
         if (!res_.halted_unknown && !res_.stopped && res_.stop_reason.empty()) {
             res_.ok = true;
             int done_cnt = 0;
@@ -105,6 +107,9 @@ public:
             res_.message = "家具制作结束：共做了 " + std::to_string(res_.total_made) + " 件，" +
                            std::to_string(done_cnt) + " 种全部做完" +
                            (rest > 0 ? ("，" + std::to_string(rest) + " 种没做完。") : "。");
+        }
+        if (!res_.halted_unknown) {
+            emit_sync_metric(/*finished=*/true);
         }
     }
 
@@ -438,7 +443,7 @@ private:
         res_.stop_reason = "craft_result_unknown";
         res_.message = std::move(reason);
         detail::emit_err(ctx_, res_.message);
-        emit_sync_metric();
+        emit_sync_metric(/*finished=*/true);
     }
 
     bool process_order(CraftOrder& order) {
@@ -494,7 +499,7 @@ private:
                 (void)leave_detail(det_pair->first);
                 order.lacking = compute_craft_lacking(detail.materials, 0, order.left());
                 order.state = order.lacking.empty() ? "failed" : "short";
-                emit_sync_metric();
+                emit_sync_metric(/*finished=*/false);
                 return true;
             }
 
@@ -546,12 +551,12 @@ private:
                 res_.message = "制作完成后未能回到手工图桌列表。";
                 return false;
             }
-            emit_sync_metric();
+            emit_sync_metric(/*finished=*/false);
 
             if (order.left() > 0 && !has_materials_for_one_more(detail.materials, batch_made)) {
                 order.lacking = compute_craft_lacking(detail.materials, batch_made, order.left());
                 order.state = order.lacking.empty() ? "failed" : "short";
-                emit_sync_metric();
+                emit_sync_metric(/*finished=*/false);
                 return true;
             }
         }
@@ -563,10 +568,10 @@ private:
         return true;
     }
 
-    void emit_sync_metric() {
+    void emit_sync_metric(bool finished) {
         res_.crafted.assign(crafted_seen_.begin(), crafted_seen_.end());
         res_.carried.assign(carried_seen_.begin(), carried_seen_.end());
-        detail::emit_metric_json(ctx_, build_craft_queue_sync_metric_json(res_));
+        detail::emit_metric_json(ctx_, build_craft_queue_sync_metric_json(res_, finished));
     }
 
     TaskContext& ctx_;
@@ -620,7 +625,7 @@ CraftQueueConfig CraftQueueConfig::from_json(std::string_view json_text) {
     return cfg;
 }
 
-JsonValue build_craft_queue_sync_metric_json(const CraftQueueResult& result) {
+JsonValue build_craft_queue_sync_metric_json(const CraftQueueResult& result, bool finished) {
     JsonValue queue_arr = JsonValue::array();
     for (const auto& order : result.queue) {
         JsonValue item = JsonValue::object();
@@ -639,10 +644,18 @@ JsonValue build_craft_queue_sync_metric_json(const CraftQueueResult& result) {
     JsonValue carried_arr = JsonValue::array();
     for (const auto& name : result.carried) carried_arr.push_back(name);
 
+    const std::string status = !finished
+                                   ? std::string("running")
+                                   : (result.ok ? std::string("succeeded")
+                                                : (result.stopped ? std::string("stopped")
+                                                                  : std::string("failed")));
+
     JsonValue obj = JsonValue::object();
     obj.set("phase", "craft_queue_sync");
     obj.set("session", result.session);
-    obj.set("account_key", result.account_key.empty() ? std::string("default") : result.account_key);
+    obj.set("account_key", result.account_key);
+    obj.set("finished", finished);
+    obj.set("status", status);
     obj.set("queue", std::move(queue_arr));
     obj.set("crafted", std::move(crafted_arr));
     obj.set("carried", std::move(carried_arr));
@@ -655,7 +668,7 @@ CraftQueueResult run_craft_queue(TaskContext& ctx,
                                  const CookingDetector* cooking_override) {
     CraftQueueResult res{};
     res.session = cfg.plan.session;
-    res.account_key = cfg.account_key.empty() ? std::string("default") : cfg.account_key;
+    res.account_key = cfg.account_key;
     res.queue = cfg.plan.orders;
 
     if (!cfg.plan_valid || cfg.plan.orders.empty()) {
@@ -675,6 +688,15 @@ CraftQueueResult run_craft_queue(TaskContext& ctx,
     if (catalog == nullptr) {
         (void)owned_catalog.load_from_resolver(ctx.resolver);
         catalog = &owned_catalog;
+    }
+    if (catalog != nullptr) {
+        for (auto& order : res.queue) {
+            if (order.id.empty()) {
+                if (auto looked_up = catalog->lookup_id_by_name(order.name); looked_up.has_value()) {
+                    order.id = std::move(*looked_up);
+                }
+            }
+        }
     }
     const CookingDetector* cooking = (cooking_override != nullptr)
                                          ? cooking_override

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -12,6 +14,9 @@
 #include <utility>
 #include <vector>
 
+#include "petit/account_uid_reader.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
+#include "petit/coord_mapper.hpp"
 #include "petit/craft_queue.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/touch_guard.hpp"
@@ -676,6 +681,166 @@ PETIT_TEST(craft_queue_metric_json_serialization) {
     EXPECT_EQ(req(lacking, "铁钉").as_int(), 1);
     EXPECT_EQ(req(reparsed.value, "crafted").as_array().size(), 2u);
     EXPECT_EQ(req(reparsed.value, "carried").as_array().size(), 1u);
+    EXPECT_FALSE(req(reparsed.value, "finished").as_bool(true));
+    EXPECT_EQ(req(reparsed.value, "status").as_string(), std::string("running"));
+
+    // 校验终态指标：succeeded / stopped / failed
+    r.ok = true;
+    r.stopped = false;
+    const auto done_ok = petit::parse_json(petit::build_craft_queue_sync_metric_json(r, true).dump());
+    EXPECT_TRUE(done_ok.ok());
+    EXPECT_TRUE(req(done_ok.value, "finished").as_bool(false));
+    EXPECT_EQ(req(done_ok.value, "status").as_string(), std::string("succeeded"));
+
+    r.ok = false;
+    r.stopped = true;
+    const auto done_stopped = petit::parse_json(petit::build_craft_queue_sync_metric_json(r, true).dump());
+    EXPECT_TRUE(done_stopped.ok());
+    EXPECT_TRUE(req(done_stopped.value, "finished").as_bool(false));
+    EXPECT_EQ(req(done_stopped.value, "status").as_string(), std::string("stopped"));
+
+    r.ok = false;
+    r.stopped = false;
+    const auto done_failed = petit::parse_json(petit::build_craft_queue_sync_metric_json(r, true).dump());
+    EXPECT_TRUE(done_failed.ok());
+    EXPECT_TRUE(req(done_failed.value, "finished").as_bool(false));
+    EXPECT_EQ(req(done_failed.value, "status").as_string(), std::string("failed"));
+}
+
+// 7. 回归测试 A6-2 / A4-9：orders 别名解析与 CraftDetailPage::limit() 零材料/缺料不向上钳制为 1。
+PETIT_TEST(orders_alias_and_detail_limit_zero_guard) {
+    // A6-2：兼容 orders 键并保持空 session/空列表 fail-closed
+    const auto from_orders = petit::CraftPlan::parse_json(R"({
+        "session": "sess_orders_alias",
+        "orders": [{"id": "201", "name": "橡木椅子", "count": 3}]
+    })");
+    EXPECT_TRUE(from_orders.ok());
+    EXPECT_EQ(from_orders.value.orders.size(), 1u);
+    EXPECT_EQ(from_orders.value.orders[0].id, std::string("201"));
+    EXPECT_EQ(from_orders.value.orders[0].count, 3);
+
+    const auto from_queue = petit::CraftPlan::parse_json(R"({
+        "session": "sess_queue_key",
+        "queue": [{"id": "202", "name": "松木圆桌", "count": 2}]
+    })");
+    EXPECT_TRUE(from_queue.ok());
+    EXPECT_EQ(from_queue.value.orders.size(), 1u);
+
+    EXPECT_FALSE(petit::CraftPlan::parse_json(R"({"session":"sess_empty","orders":[]})").ok());
+    EXPECT_FALSE(petit::CraftPlan::parse_json(R"({"session":"","orders":[{"name":"橡木椅子","count":1}]})").ok());
+    EXPECT_FALSE(petit::CraftPlan::parse_json(R"({"session":"sess_q_empty","queue":[],"orders":[{"name":"橡木椅子","count":1}]})").ok());
+
+    // A4-9：enabled==true 且 held<need 或 materials 为空时 limit() 必须返回 0
+    const petit::CraftDetailPage det_short{"橡木椅子", {{"橡木", 1, 2}}, {960, 620}, true};
+    EXPECT_EQ(det_short.limit(), 0);
+    const petit::CraftDetailPage det_zero{"橡木椅子", {{"橡木", 0, 1}, {"铁钉", 10, 1}}, {960, 620}, true};
+    EXPECT_EQ(det_zero.limit(), 0);
+    const petit::CraftDetailPage det_empty{"橡木椅子", {}, {960, 620}, true};
+    EXPECT_EQ(det_empty.limit(), 0);
+    const petit::CraftDetailPage det_enough{"橡木椅子", {{"橡木", 5, 2}, {"铁钉", 3, 1}}, {960, 620}, true};
+    EXPECT_EQ(det_enough.limit(), 2);
+}
+
+// 8. 回归测试 A4-1 / A4-5 / A4-7：PETIT_ACCOUNT_SALT_FILE 权威盐、缺失 order.id 目录回填与运行中/终态指标发射。
+PETIT_TEST(canonical_salt_id_backfill_and_terminal_metric_emission) {
+    struct EnvCleanup {
+        std::filesystem::path dir;
+        ~EnvCleanup() {
+            petit::common::clear_managed_runtime_env();
+            std::error_code ec;
+            if (!dir.empty()) std::filesystem::remove_all(dir, ec);
+        }
+    };
+
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / "petit_test_craft_queue_salt_a4_1";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+    EnvCleanup cleanup{tmp_dir};
+
+    const std::filesystem::path salt_file = tmp_dir / "account_salt.bin";
+    const std::string known_salt(64u, 'b');
+    {
+        std::ofstream ofs(salt_file, std::ios::binary | std::ios::trunc);
+        ofs << known_salt;
+    }
+    petit::common::set_managed_runtime_env({
+        {"PETIT_ACCOUNT_SALT_FILE", salt_file.string()},
+    });
+
+    SimClock clock;
+    RecordingTouch touch_backend;
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    MockCraftTable table;
+    table.cards = {
+        {"橡木椅子", 280.0, 240.0, false, false, {{"橡木", 0, 2}}},
+    };
+    table.stock = {{"橡木", 10}};
+    touch_backend.on_event = [&](const TouchEvent& ev) { table.on_touch(ev); };
+
+    FnFrameSource frames([&]() { return table.render_next_frame(); });
+    FnOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi, const petit::OcrOptions& opts) {
+        if (!opts.only_rec && roi.x >= 1000 && roi.y >= 660) {
+            return std::vector<petit::OcrHit>{{"UID: 987654321", {1050, 685, 180, 28}, 0.99}};
+        }
+        return table.recognize(roi, opts);
+    });
+
+    petit::CraftQueueCatalog catalog;
+    EXPECT_TRUE(catalog.load_from_catalog_json(R"({
+        "items": [
+            {"id": 1383, "n": "橡木椅子", "t": "Furniture"},
+            {"id": 30104, "n": "橡木", "t": "Planting"}
+        ]
+    })"));
+    EXPECT_TRUE(catalog.lookup_id_by_name("橡木椅子").has_value());
+    EXPECT_EQ(*catalog.lookup_id_by_name("橡木椅子"), std::string("1383"));
+
+    std::vector<std::string> metric_lines;
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view line) {
+        if (line.find("@@PETIT:METRIC@@") != std::string_view::npos) {
+            metric_lines.emplace_back(line);
+        }
+    };
+
+    // 故意省略 id 且省略 account_key（验证目录回填 order.id + PETIT_ACCOUNT_SALT_FILE 统一盐哈希 + 终态 finished/status）
+    auto cfg = petit::CraftQueueConfig::from_json(R"({
+        "session": "sess_backfill_salt",
+        "orders": [{"name": "橡木椅子", "count": 2}]
+    })");
+    cfg.count_look_wait_s = 0.0;
+    cfg.step_click_wait_s = 0.0;
+    cfg.post_click_wait_s = 0.0;
+    cfg.settle_wait_s = 0.0;
+
+    const auto res = petit::run_craft_queue(ctx, cfg, &catalog);
+    const std::string expected_hash = petit::AccountUidReader::hash_uid_with_salt("987654321", known_salt);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.account_key, expected_hash);
+    EXPECT_EQ(res.queue.size(), 1u);
+    EXPECT_EQ(res.queue[0].id, std::string("1383"));
+    EXPECT_EQ(res.queue[0].made, 2);
+    EXPECT_TRUE(metric_lines.size() >= 2u);
+
+    const auto first_metric = petit::parse_json(metric_lines.front().substr(metric_lines.front().find('{')));
+    const auto final_metric = petit::parse_json(metric_lines.back().substr(metric_lines.back().find('{')));
+    EXPECT_TRUE(first_metric.ok());
+    EXPECT_TRUE(final_metric.ok());
+    EXPECT_FALSE(first_metric.value.find("finished")->as_bool(true));
+    EXPECT_EQ(first_metric.value.find("status")->as_string(), std::string("running"));
+    EXPECT_TRUE(final_metric.value.find("finished")->as_bool(false));
+    EXPECT_EQ(final_metric.value.find("status")->as_string(), std::string("succeeded"));
+    EXPECT_EQ(final_metric.value.find("account_key")->as_string(), expected_hash);
+    EXPECT_EQ(final_metric.value.find("queue")->as_array()[0].find("id")->as_string(), std::string("1383"));
 }
 
 int main() {

@@ -259,6 +259,9 @@ Result<CraftPlan> CraftPlan::parse_value(const JsonValue& root) {
         return Result<CraftPlan>::failure(ErrorCode::TaskInvalidConfig, "家具制作缺少有效的会话编号。");
     }
     const auto* queue_v = root.find("queue");
+    if (queue_v == nullptr) {
+        queue_v = root.find("orders");
+    }
     if (queue_v == nullptr || !queue_v->is_array() || queue_v->as_array().empty()) {
         return Result<CraftPlan>::failure(ErrorCode::TaskInvalidConfig, "制作队列是空的。");
     }
@@ -318,19 +321,30 @@ const CraftCard* CraftListPage::find_card(std::string_view name) const noexcept 
 }
 
 int CraftDetailPage::limit() const noexcept {
-    if (!enabled) return 0;
+    if (!enabled || materials.empty()) return 0;
     int lim = kCraftQueueMaxCount;
     for (const auto& m : materials) {
         if (m.need <= 0) return 0;
         lim = std::min(lim, m.held / m.need);
     }
-    return std::max(1, lim);
+    return std::max(0, lim);
 }
 
-void CraftQueueCatalog::add_furniture_name(std::string_view name) {
+void CraftQueueCatalog::add_furniture_name(std::string_view name, std::string_view id) {
     const std::string trimmed = common::trim_ascii(name);
     const std::string key = craft_queue_text_key(trimmed);
-    if (!key.empty()) furniture_by_key_[key] = trimmed;
+    if (key.empty()) return;
+    furniture_by_key_[key] = trimmed;
+    const std::string clean_id = common::trim_ascii(id);
+    if (clean_id.empty()) return;
+    if (ambiguous_furniture_id_keys_.find(key) != ambiguous_furniture_id_keys_.end()) return;
+    const auto it = furniture_id_by_key_.find(key);
+    if (it == furniture_id_by_key_.end()) {
+        furniture_id_by_key_.emplace(key, clean_id);
+    } else if (it->second != clean_id) {
+        furniture_id_by_key_.erase(it);
+        ambiguous_furniture_id_keys_.insert(key);
+    }
 }
 
 void CraftQueueCatalog::add_material_name(std::string_view name) {
@@ -350,9 +364,23 @@ bool CraftQueueCatalog::load_from_catalog_json(std::string_view json_text) {
         const auto* t = item.find("t");
         if (!n || !n->is_string() || !t || !t->is_string()) continue;
         const std::string& tab = t->as_string();
-        if (common::ieq_ascii(tab, "Furniture")) add_furniture_name(n->as_string());
-        else if (common::ieq_ascii(tab, "Planting") || common::ieq_ascii(tab, "Consumables") ||
-                 common::ieq_ascii(tab, "Other")) {
+        if (common::ieq_ascii(tab, "Furniture")) {
+            std::string item_id;
+            if (const auto* id_v = item.find("id"); id_v != nullptr) {
+                if (id_v->is_string()) {
+                    const std::string raw_id = common::trim_ascii(id_v->as_string());
+                    const auto num = common::parse_int(raw_id);
+                    if (!raw_id.empty() && (!num.has_value() || *num > 0)) {
+                        item_id = raw_id;
+                    }
+                } else if (id_v->is_number()) {
+                    const std::int64_t id_num = id_v->as_int64(0);
+                    if (id_num > 0) item_id = std::to_string(id_num);
+                }
+            }
+            add_furniture_name(n->as_string(), item_id);
+        } else if (common::ieq_ascii(tab, "Planting") || common::ieq_ascii(tab, "Consumables") ||
+                   common::ieq_ascii(tab, "Other")) {
             add_material_name(n->as_string());
         }
     }
@@ -373,6 +401,18 @@ bool CraftQueueCatalog::load_from_resolver(const ResourceResolver* resolver) {
 std::optional<std::string> CraftQueueCatalog::match_furniture(std::string_view normalized_key) const {
     const auto it = furniture_by_key_.find(std::string(normalized_key));
     return (it != furniture_by_key_.end()) ? std::optional<std::string>(it->second) : std::nullopt;
+}
+
+std::optional<std::string> CraftQueueCatalog::lookup_id_by_name(std::string_view name) const {
+    const std::string key = craft_queue_text_key(name);
+    if (key.empty() || ambiguous_furniture_id_keys_.find(key) != ambiguous_furniture_id_keys_.end()) {
+        return std::nullopt;
+    }
+    const auto it = furniture_id_by_key_.find(key);
+    if (it == furniture_id_by_key_.end() || it->second.empty()) {
+        return std::nullopt;
+    }
+    return it->second;
 }
 
 std::string CraftQueueCatalog::resolve_material(std::string_view normalized_key) const {

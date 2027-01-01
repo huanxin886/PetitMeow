@@ -180,6 +180,8 @@ internal object FullDataBackupHelper {
         "account_stats/neighbors_default/settled_neighbors.json",
         "account_stats/pickup_default/pickup_ledger.json",
         "account_stats/backpack_default/cooking_backpack.json",
+        "account_stats/backpack_default/backpack_inventory.json",
+        "account_stats/backpack_default/craft_queue_runtime.json",
     )
 
     /** 账号目录下纯 JSON 文本账本清单；二进制自定义头像 `avatar.png` 由 [FullDataBackupAssets.collectAccountAvatars] 独立按二进制打包与校验，严禁混入 UTF-8 文本管线。 */
@@ -191,6 +193,8 @@ internal object FullDataBackupHelper {
         "neighbors/settled_neighbors.json",
         "pickup/pickup_ledger.json",
         "backpack/cooking_backpack.json",
+        "backpack/backpack_inventory.json",
+        "backpack/craft_queue_runtime.json",
         "hourly_stats.json",
     )
 

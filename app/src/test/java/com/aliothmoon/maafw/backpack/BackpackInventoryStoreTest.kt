@@ -1,7 +1,12 @@
 package com.aliothmoon.maafw.backpack
 
+import com.aliothmoon.maafw.config.backup.FullDataBackupHelper
 import com.aliothmoon.maafw.crafting.CraftMaterialCatalog
+import com.aliothmoon.maafw.crafting.CraftQueueRuntimeStore
+import com.aliothmoon.maafw.runner.BackpackSyncBus
+import io.github.huanxin886.petitmeow.core.storage.StorageLayout
 import java.io.File
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -20,6 +25,11 @@ class BackpackInventoryStoreTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @After
+    fun tearDown() {
+        BackpackSyncBus.resetForTest()
+    }
 
     private fun minimalCatalog(): CraftMaterialCatalog = CraftMaterialCatalog.fromJson(
         """{"materials":{"30104":"碎木","30136":"陨星矿石","30031":"树胶","30108":"原木"},"items":[]}""",
@@ -276,5 +286,114 @@ class BackpackInventoryStoreTest {
         assertTrue(blockedStore.clearAll().isSuccess)
         assertFalse(blockedStore.isPersistBlocked)
         assertTrue(blockedStore.editSingleItem(BagSectionId.PLANTING, "30104", 1).isSuccess)
+    }
+
+    @Test
+    fun `BackpackSyncBus counts dropped id zero items as unknown and forces whole false preserving carried`() {
+        val dir = tempFolder.newFolder("acct_drop_id_zero")
+        var now = 20_000L
+        val store = BackpackInventoryStore(dir, clock = { now })
+
+        // 预先写入历史库存：30104=5, 30136=8
+        assertTrue(
+            store.applyScanResult(
+                section = BagSectionId.PLANTING,
+                items = mapOf("30104" to 5, "30136" to 8),
+                unknown = 0,
+                whole = true,
+                nowMs = now,
+            ).isSuccess,
+        )
+
+        BackpackSyncBus.initialize(
+            backpackStoreProvider = { store },
+            activeAccountKeyProvider = { "acct_0123456789abcdef" },
+        )
+
+        // 数组形态包含未收录 id=0 条目（即便载荷宣称 unknown=0, whole=true），也必须计入 unknown 并强制 whole=false 保护 carried
+        now = 21_000L
+        val arrayPayload = """
+            {
+              "phase": "backpack_scan_sync",
+              "account_key": "",
+              "tab": "planting",
+              "unknown": 0,
+              "whole": true,
+              "items": [
+                { "id": 30104, "name": "碎木", "count": 5 },
+                { "id": 0, "name": "未收录新品", "count": 2 }
+              ]
+            }
+        """.trimIndent()
+        assertTrue(BackpackSyncBus.onBackpackScanSync(arrayPayload))
+
+        val afterArray = store.state.value[BagSectionId.PLANTING]!!
+        assertEquals(mapOf("30104" to 5), afterArray.items)
+        assertEquals(1, afterArray.unknown)
+        assertFalse(afterArray.whole)
+        assertFalse(afterArray.isCleanScan)
+        assertEquals(mapOf("30136" to 8), afterArray.carried)
+
+        // 对象形态包含 "0" 与非法负数计数同样累加入 droppedCount 并禁止 whole=true
+        now = 22_000L
+        val objectPayload = """
+            {
+              "phase": "backpack_scan_sync",
+              "account_key": "acct_0123456789abcdef",
+              "section": "planting",
+              "unknown": 0,
+              "whole": true,
+              "items": {
+                "30104": 5,
+                "0": 3,
+                "30031": -2
+              }
+            }
+        """.trimIndent()
+        assertTrue(BackpackSyncBus.onBackpackScanSync(objectPayload))
+
+        val afterObject = store.state.value[BagSectionId.PLANTING]!!
+        assertEquals(mapOf("30104" to 5), afterObject.items)
+        assertEquals(2, afterObject.unknown)
+        assertFalse(afterObject.whole)
+        assertEquals(mapOf("30136" to 8), afterObject.carried)
+    }
+
+    @Test
+    fun `FullDataBackupHelper collects and restores backpack_inventory and craft_queue_runtime for default and scoped accounts`() {
+        val srcRoot = tempFolder.newFolder("backup_src")
+        val dstRoot = tempFolder.newFolder("backup_dst")
+        val acctKey = "acct_0123456789abcdef"
+
+        val defaultBackpackRel = "account_stats/backpack_default/${BackpackInventoryStore.BACKPACK_INVENTORY_FILE_NAME}"
+        val defaultCraftRel = "account_stats/backpack_default/${CraftQueueRuntimeStore.CRAFT_QUEUE_RUNTIME_FILE_NAME}"
+        val scopedBackpackRel = "account_stats/accounts/$acctKey/backpack/${BackpackInventoryStore.BACKPACK_INVENTORY_FILE_NAME}"
+        val scopedCraftRel = "account_stats/accounts/$acctKey/backpack/${CraftQueueRuntimeStore.CRAFT_QUEUE_RUNTIME_FILE_NAME}"
+
+        val sampleBackpackJson = """{"schemaVersion":1,"sections":{},"updatedAtMs":1000}"""
+        val sampleCraftJson = """{"schemaVersion":1,"entries":[],"made":{},"updatedAtMs":2000}"""
+
+        listOf(
+            defaultBackpackRel to sampleBackpackJson,
+            defaultCraftRel to sampleCraftJson,
+            scopedBackpackRel to sampleBackpackJson,
+            scopedCraftRel to sampleCraftJson,
+        ).forEach { (rel, content) ->
+            val target = File(srcRoot, rel)
+            target.parentFile?.mkdirs()
+            target.writeText(content, Charsets.UTF_8)
+        }
+
+        val collected = FullDataBackupHelper.collect(StorageLayout(externalRoot = srcRoot))
+        assertEquals(sampleBackpackJson, collected.statsFiles[defaultBackpackRel])
+        assertEquals(sampleCraftJson, collected.statsFiles[defaultCraftRel])
+        assertEquals(sampleBackpackJson, collected.statsFiles[scopedBackpackRel])
+        assertEquals(sampleCraftJson, collected.statsFiles[scopedCraftRel])
+
+        FullDataBackupHelper.restoreWithRollback(StorageLayout(externalRoot = dstRoot), collected)
+        assertEquals(sampleBackpackJson, File(dstRoot, defaultBackpackRel).readText(Charsets.UTF_8))
+        assertEquals(sampleCraftJson, File(dstRoot, defaultCraftRel).readText(Charsets.UTF_8))
+        assertEquals(sampleBackpackJson, File(dstRoot, scopedBackpackRel).readText(Charsets.UTF_8))
+        assertEquals(sampleCraftJson, File(dstRoot, scopedCraftRel).readText(Charsets.UTF_8))
     }
 }

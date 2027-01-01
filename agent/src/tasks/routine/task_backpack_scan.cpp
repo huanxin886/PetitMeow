@@ -166,16 +166,19 @@ const BackpackItemRecognizer* resolve_effective_recognizer(
 std::string resolve_account_key_safe(TaskContext& ctx, const ImageView& frame, std::string_view configured) {
     const std::string trimmed = common::trim_ascii(configured);
     if (!trimmed.empty()) return trimmed;
-    if (ctx.ocr != nullptr && ctx.mapper != nullptr && !frame.empty() && !ctx.debug_root.empty()) {
-        const std::string salt = AccountUidReader::load_or_create_local_salt(ctx.debug_root / "account_salt.key");
-        if (!salt.empty()) {
-            const auto det = AccountUidReader::detect_account_hash(ctx, frame, salt);
-            if (det.recognized && !det.account_hash.empty() && det.account_hash != "unrecognized") {
-                return det.account_hash;
+    if (ctx.ocr != nullptr && ctx.mapper != nullptr && !frame.empty()) {
+        const auto salt_path = AccountUidReader::resolve_salt_path(ctx.debug_root);
+        if (!salt_path.empty()) {
+            const std::string salt = AccountUidReader::load_or_create_local_salt(salt_path);
+            if (!salt.empty()) {
+                const auto det = AccountUidReader::detect_account_hash(ctx, frame, salt);
+                if (det.recognized && !det.account_hash.empty() && det.account_hash != "unrecognized") {
+                    return det.account_hash;
+                }
             }
         }
     }
-    return "default";
+    return {};
 }
 
 BackpackScanResult make_fail(BackpackScanResult res, std::string reason, std::string msg, bool shop = false) {
@@ -259,7 +262,7 @@ WalkResult walk_bag_list(TaskContext& ctx, const BackpackScanConfig& cfg, const 
             ++still;
             certain = certain && (same == BagSamePlace::Same);
             late += sent.unanswered();
-            const bool at_end = bag_ends_below(page, latest.view()) ||
+            const bool at_end = (!up && bag_ends_below(page, latest.view())) ||
                                 (stopped && bag_rest_at_end(page, latest.height(), up));
             if (still >= rest_rep && at_end) {
                 wr.ok = true; wr.certain = certain; wr.end_frame = std::move(latest);
@@ -507,10 +510,20 @@ std::optional<std::pair<int, std::string>> BackpackSharedIconIndex::lookup_card_
     for (const auto& cand : card_reading_candidates(ocr_text)) {
         const auto it = norm_name_to_items_.find(cand);
         if (it == norm_name_to_items_.end()) continue;
+        std::unordered_set<int> unique_ids;
+        const ItemMeta* unique_match = nullptr;
         for (const auto& m : it->second) {
-            if (tab_allowed(m.bpp_tab)) return std::make_pair(m.id, m.name);
+            if (tab_allowed(m.bpp_tab)) {
+                unique_ids.insert(m.id);
+                if (unique_match == nullptr) unique_match = &m;
+            }
         }
-        if (it->second.size() == 1u) return std::make_pair(it->second.front().id, it->second.front().name);
+        if (unique_ids.size() == 1u && unique_match != nullptr) {
+            return std::make_pair(unique_match->id, unique_match->name);
+        }
+        if (unique_ids.size() > 1u) {
+            return std::nullopt;
+        }
     }
     return std::nullopt;
 }
@@ -588,7 +601,7 @@ JsonValue build_backpack_scan_sync_metric_json(std::string_view account_key,
     }
     JsonValue obj = JsonValue::object();
     obj.set("phase", "backpack_scan_sync");
-    obj.set("account_key", account_key.empty() ? std::string("default") : std::string(account_key));
+    obj.set("account_key", std::string(account_key));
     obj.set("tab", tab_result.tab);
     obj.set("cells", tab_result.cells);
     obj.set("unknown", tab_result.unknown);
@@ -740,6 +753,10 @@ BackpackScanResult run_backpack_scan(TaskContext& ctx,
             if (it == resolved_items.end()) {
                 ++unknown_cells;
                 continue;
+            }
+            // 未收录到目录（id <= 0）的卡片 OCR 兜底条目同步计入 unknown，防止下游误判完整清扫而清空 carried。
+            if (it->second.first <= 0) {
+                ++unknown_cells;
             }
             BackpackScannedItem item{it->second.first, it->second.second, std::nullopt, 0};
             const auto& views = listed.views(place.first, place.second);

@@ -235,6 +235,21 @@ std::string AccountUidReader::hash_uid_with_salt(std::string_view uid, std::stri
     return "acct_" + sha256_hex(payload).substr(0, 16);
 }
 
+std::filesystem::path AccountUidReader::resolve_salt_path(const std::filesystem::path& fallback_dir) {
+    if (const auto env_salt = common::get_runtime_env("PETIT_ACCOUNT_SALT_FILE");
+        env_salt.has_value() && !env_salt->empty()) {
+        return std::filesystem::path(*env_salt);
+    }
+    if (const auto user_dir = common::get_runtime_env("PI_USER_DATA_DIR");
+        user_dir.has_value() && !user_dir->empty()) {
+        return std::filesystem::path(*user_dir) / "account_salt.bin";
+    }
+    if (!fallback_dir.empty()) {
+        return fallback_dir / "account_salt.bin";
+    }
+    return {};
+}
+
 std::string AccountUidReader::load_or_create_local_salt(const std::filesystem::path& salt_file,
                                                         std::string* error_out) {
     if (error_out != nullptr) {
@@ -398,14 +413,8 @@ void AccountUidReader::maybe_detect_for_execution(TaskContext& ctx,
             }
         }
 
-        std::filesystem::path salt_path;
-        if (const auto env_salt = common::get_runtime_env("PETIT_ACCOUNT_SALT_FILE");
-            env_salt.has_value() && !env_salt->empty()) {
-            salt_path = std::filesystem::path(*env_salt);
-        } else if (const auto user_dir = common::get_runtime_env("PI_USER_DATA_DIR");
-                   user_dir.has_value() && !user_dir->empty()) {
-            salt_path = std::filesystem::path(*user_dir) / "account_salt.bin";
-        } else {
+        const std::filesystem::path salt_path = resolve_salt_path();
+        if (salt_path.empty()) {
             return;
         }
 

@@ -205,19 +205,38 @@ object BackpackSyncBus {
             ?: (unknown == 0)
 
         val itemsEl = sectionObj["items"] ?: return null
-        val items = when (itemsEl) {
+        val parsedItems = when (itemsEl) {
             is JsonObject -> parseItemsObject(itemsEl)
             is JsonArray -> parseItemsArray(itemsEl)
             else -> return null
         }
-        return BagSectionScanInput(items = items, unknown = unknown, whole = whole)
+        val effectiveUnknown = (unknown.toLong() + parsedItems.droppedCount.toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+        val effectiveWhole = whole && parsedItems.droppedCount == 0
+        return BagSectionScanInput(
+            items = parsedItems.items,
+            unknown = effectiveUnknown,
+            whole = effectiveWhole,
+        )
     }
 
-    private fun parseItemsObject(itemsObj: JsonObject): Map<String, Int?> {
+    private data class ParsedItemsResult(
+        val items: Map<String, Int?>,
+        val droppedCount: Int,
+    )
+
+    private fun parseItemsObject(itemsObj: JsonObject): ParsedItemsResult {
         val out = LinkedHashMap<String, Int?>(itemsObj.size)
+        var dropped = 0
         for ((rawId, value) in itemsObj) {
             val id = rawId.trim()
-            if (id.isEmpty()) continue
+            val numericId = id.toIntOrNull()
+            if (id.isEmpty() || (numericId != null && numericId <= 0)) {
+                Timber.w("BackpackSyncBus: skipping empty/non-positive item id=%s", rawId)
+                dropped++
+                continue
+            }
             when {
                 value is JsonNull -> out[id] = null
                 value is JsonPrimitive && !value.isString -> {
@@ -226,22 +245,46 @@ object BackpackSyncBus {
                         out[id] = count
                     } else {
                         Timber.w("BackpackSyncBus: skipping non-positive/invalid count=%s for item=%s", value, id)
+                        dropped++
                     }
                 }
-                else -> Timber.w("BackpackSyncBus: skipping malformed count entry for item=%s", id)
+                else -> {
+                    Timber.w("BackpackSyncBus: skipping malformed count entry for item=%s", id)
+                    dropped++
+                }
             }
         }
-        return out
+        return ParsedItemsResult(items = out, droppedCount = dropped)
     }
 
     /** 兼容上游 `BagTabResult` 数组形态：`[{"id": 30104, "count": 12}]`，同 ID 多格自动累加，任一格为 `null` 则总数置 `null`。 */
-    private fun parseItemsArray(itemsArr: JsonArray): Map<String, Int?> {
+    private fun parseItemsArray(itemsArr: JsonArray): ParsedItemsResult {
         val out = LinkedHashMap<String, Int?>()
+        var dropped = 0
         for (el in itemsArr) {
-            val row = el as? JsonObject ?: continue
-            val id = row.nonBlankString("id")
-                ?: (row["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it > 0 }?.toString()
-                ?: continue
+            val row = el as? JsonObject
+            if (row == null) {
+                Timber.w("BackpackSyncBus: skipping non-object item entry in array")
+                dropped++
+                continue
+            }
+            val rawStringId = row.nonBlankString("id")
+            val id = when {
+                rawStringId != null -> {
+                    val num = rawStringId.toIntOrNull()
+                    if (num != null && num <= 0) null else rawStringId
+                }
+                else -> (row["id"] as? JsonPrimitive)
+                    ?.takeIf { !it.isString }
+                    ?.intOrNull
+                    ?.takeIf { it > 0 }
+                    ?.toString()
+            }
+            if (id == null) {
+                Timber.w("BackpackSyncBus: skipping item with missing/non-positive id=%s", row["id"])
+                dropped++
+                continue
+            }
             val countEl = row["count"]
             val parsedCount: Int? = when {
                 countEl == null || countEl is JsonNull -> null
@@ -249,12 +292,14 @@ object BackpackSyncBus {
                     val n = countEl.intOrNull
                     if (n == null || n <= 0) {
                         Timber.w("BackpackSyncBus: skipping invalid array count=%s for item=%s", countEl, id)
+                        dropped++
                         continue
                     }
                     n
                 }
                 else -> {
                     Timber.w("BackpackSyncBus: skipping malformed array count for item=%s", id)
+                    dropped++
                     continue
                 }
             }
@@ -265,7 +310,7 @@ object BackpackSyncBus {
                 out[id] = if (prev == null || parsedCount == null) null else prev + parsedCount
             }
         }
-        return out
+        return ParsedItemsResult(items = out, droppedCount = dropped)
     }
 
     private fun handleCraftQueueSync(obj: JsonObject): Boolean {

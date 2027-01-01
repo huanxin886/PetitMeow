@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -183,7 +184,7 @@ struct CraftPageSnapshot {
 // 家具/材料规范词表（严格精确名称匹配，杜绝截断子串误制作）。
 class CraftQueueCatalog {
 public:
-    void add_furniture_name(std::string_view name);
+    void add_furniture_name(std::string_view name, std::string_view id = {});
     void add_material_name(std::string_view name);
 
     [[nodiscard]] bool load_from_catalog_json(std::string_view json_text);
@@ -191,10 +192,13 @@ public:
 
     [[nodiscard]] bool has_furniture_names() const noexcept { return !furniture_by_key_.empty(); }
     [[nodiscard]] std::optional<std::string> match_furniture(std::string_view normalized_key) const;
+    [[nodiscard]] std::optional<std::string> lookup_id_by_name(std::string_view name) const;
     [[nodiscard]] std::string resolve_material(std::string_view normalized_key) const;
 
 private:
     std::unordered_map<std::string, std::string> furniture_by_key_;
+    std::unordered_map<std::string, std::string> furniture_id_by_key_;
+    std::unordered_set<std::string> ambiguous_furniture_id_keys_;
     std::unordered_map<std::string, std::string> material_by_key_;
 };
 
@@ -302,7 +306,8 @@ struct CraftQueueResult {
 };
 
 // 构造 phase="craft_queue_sync" 结构化指标 JSON。
-[[nodiscard]] JsonValue build_craft_queue_sync_metric_json(const CraftQueueResult& result);
+[[nodiscard]] JsonValue build_craft_queue_sync_metric_json(const CraftQueueResult& result,
+                                                           bool finished = false);
 
 // 执行手工图桌队列自动制作任务。
 [[nodiscard]] CraftQueueResult run_craft_queue(

@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -13,7 +15,10 @@
 #include <utility>
 #include <vector>
 
+#include "petit/account_uid_reader.hpp"
 #include "petit/backpack_scan.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
+#include "petit/coord_mapper.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/touch_guard.hpp"
 
@@ -587,6 +592,288 @@ PETIT_TEST(end_to_end_scan_and_metric_payload_serialization) {
     EXPECT_EQ(req(items_arr[0], "name").as_string(), std::string("蓝蝶"));
     EXPECT_TRUE(req(items_arr[0], "count").is_null());
     EXPECT_EQ(req(items_arr[0], "stars").as_int(), 3);
+}
+
+// 8. 回归测试 A4-1：统一盐值路径解析优先级与 PETIT_ACCOUNT_SALT_FILE 跨模块一致账号哈希。
+PETIT_TEST(canonical_salt_path_and_petit_account_salt_file_match) {
+    struct EnvCleanup {
+        std::filesystem::path dir;
+        ~EnvCleanup() {
+            petit::common::clear_managed_runtime_env();
+            std::error_code ec;
+            if (!dir.empty()) std::filesystem::remove_all(dir, ec);
+        }
+    };
+
+    const std::filesystem::path tmp_dir =
+        std::filesystem::temp_directory_path() / "petit_test_backpack_scan_salt_a4_1";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+    EnvCleanup cleanup{tmp_dir};
+
+    const std::filesystem::path custom_salt_file = tmp_dir / "custom_salt.bin";
+    const std::filesystem::path user_data_dir = tmp_dir / "user_data";
+    const std::filesystem::path fallback_dir = tmp_dir / "fallback";
+    const std::string known_salt(64u, 'a');
+    {
+        std::ofstream ofs(custom_salt_file, std::ios::binary | std::ios::trunc);
+        ofs << known_salt;
+    }
+
+    // 校验优先级：PETIT_ACCOUNT_SALT_FILE > PI_USER_DATA_DIR/account_salt.bin > fallback_dir/account_salt.bin > {}
+    petit::common::set_managed_runtime_env({
+        {"PETIT_ACCOUNT_SALT_FILE", custom_salt_file.string()},
+        {"PI_USER_DATA_DIR", user_data_dir.string()},
+    });
+    EXPECT_EQ(petit::AccountUidReader::resolve_salt_path(fallback_dir), custom_salt_file);
+
+    petit::common::set_managed_runtime_env({
+        {"PI_USER_DATA_DIR", user_data_dir.string()},
+    });
+    EXPECT_EQ(petit::AccountUidReader::resolve_salt_path(fallback_dir), user_data_dir / "account_salt.bin");
+
+    petit::common::set_managed_runtime_env({});
+    EXPECT_EQ(petit::AccountUidReader::resolve_salt_path(fallback_dir), fallback_dir / "account_salt.bin");
+    EXPECT_TRUE(petit::AccountUidReader::resolve_salt_path().empty());
+
+    // 端到端扫描校验：未显式配置 account_key 且 debug_root 为空时，仍通过 PETIT_ACCOUNT_SALT_FILE 生成权威 acct_<16hex>
+    petit::common::set_managed_runtime_env({
+        {"PETIT_ACCOUNT_SALT_FILE", custom_salt_file.string()},
+    });
+
+    SimClock clock;
+    RecordingTouch touch_backend;
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku), &clock);
+    petit::CoordMapper mapper(1280, 720);
+
+    const auto row0 = make_synth_row(102.0, {2, -1, -1, -1}, {3, 0, 0, 0});
+    const petit::Image frame = render_bag_frame({row0});
+    int last_clicked_x = -1;
+    touch_backend.on_event = [&](const TouchEvent& ev) {
+        if (ev.op == "click") last_clicked_x = ev.x1;
+    };
+
+    bool show_uid = true;
+    FnFrameSource frames([&]() { return frame.clone(); });
+    FnOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi, const petit::OcrOptions&) {
+        std::vector<petit::OcrHit> hits;
+        if (roi.x == petit::kBagShopRoi720.x && roi.y == petit::kBagShopRoi720.y) return hits;
+        if (show_uid && roi.x >= 1000 && roi.y >= 660) {
+            hits.push_back({"UID: 123456789", {1050, 685, 180, 28}, 0.99});
+            return hits;
+        }
+        if (roi.x >= 800 && roi.y < 100) {
+            hits.push_back({"种植及材料", {860, 16, 130, 32}, 0.99});
+        } else if (roi.x >= 550 && roi.x < 700 && roi.y >= 180 && std::abs(last_clicked_x - row0.centres.at(0).x) < 25) {
+            hits.push_back({"小麦", {610, 212, 80, 26}, 0.98});
+        }
+        return hits;
+    });
+
+    petit::BackpackSharedIconIndex shared_idx;
+    EXPECT_TRUE(shared_idx.load_from_json(R"({"items":[{"id":2001,"n":"小麦","t":"Planting"}],"shared_icon_groups":[]})"));
+
+    std::vector<std::string> metric_lines;
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view line) {
+        if (line.find("@@PETIT:METRIC@@") != std::string_view::npos) metric_lines.emplace_back(line);
+    };
+
+    petit::BackpackScanConfig cfg{};
+    cfg.tabs = {"planting"};
+    cfg.settle_interval_s = 0.0;
+    cfg.max_settle_polls = 2;
+
+    const auto res = petit::run_backpack_scan(ctx, cfg, nullptr, &shared_idx);
+    const std::string expected_hash = petit::AccountUidReader::hash_uid_with_salt("123456789", known_salt);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.account_key, expected_hash);
+    EXPECT_EQ(metric_lines.size(), 1u);
+    const std::size_t json_pos = metric_lines[0].find('{');
+    EXPECT_TRUE(json_pos != std::string::npos);
+    const auto parsed_metric = petit::parse_json(metric_lines[0].substr(json_pos));
+    EXPECT_TRUE(parsed_metric.ok());
+    EXPECT_TRUE(parsed_metric.value.find("account_key") != nullptr);
+    EXPECT_EQ(parsed_metric.value.find("account_key")->as_string(), expected_hash);
+
+    // 无 UID 标签且未配置 account_key 时输出空串，避免伪造 "default" 被多账号 BackpackSyncBus 拒收
+    show_uid = false;
+    metric_lines.clear();
+    const auto res_no_uid = petit::run_backpack_scan(ctx, cfg, nullptr, &shared_idx);
+    EXPECT_TRUE(res_no_uid.ok);
+    EXPECT_TRUE(res_no_uid.account_key.empty());
+    EXPECT_EQ(metric_lines.size(), 1u);
+    const auto parsed_no_uid = petit::parse_json(metric_lines[0].substr(metric_lines[0].find('{')));
+    EXPECT_TRUE(parsed_no_uid.ok());
+    EXPECT_EQ(parsed_no_uid.value.find("account_key")->as_string(), std::string());
+}
+
+// 9. 回归测试 A4-2：向上回顶时即使底部有空面板（bag_ends_below==true），也不得提前误判已到顶。
+PETIT_TEST(upward_scroll_from_bottom_ignores_bag_ends_below) {
+    SimClock clock;
+    RecordingTouch touch_backend;
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku), &clock);
+
+    const auto top_row0 = make_synth_row(102.0, {1, 2, -1, -1});
+    const auto top_row1 = make_synth_row(102.0 + petit::kBagRowPitch, {10, -1, -1, -1});
+    const auto bottom_row = make_synth_row(200.0, {10, -1, -1, -1});
+    const petit::Image top_frame = render_bag_frame({top_row0, top_row1});
+    const petit::Image bottom_frame = render_bag_frame({bottom_row});
+
+    // 前置断言：底部帧 bag_ends_below 为真且未贴顶（bag_rest_at_end top=true 为假）
+    const auto bottom_detected = petit::detect_bag_rows(bottom_frame.view());
+    EXPECT_TRUE(petit::bag_ends_below(bottom_detected, bottom_frame.view()));
+    EXPECT_FALSE(petit::bag_rest_at_end(bottom_detected, 720, true));
+
+    bool at_top = false;
+    int up_swipes_at_bottom = 0;
+    int last_click_x = -1;
+    int last_click_y = -1;
+    touch_backend.on_event = [&](const TouchEvent& ev) {
+        if (ev.op == "swipe" && ev.y2 > ev.y1) {
+            // 向上回顶：前 2 次模拟滑动未响应（达到 rest_repeats=2），第 3 次才滑到真正顶部
+            if (!at_top) {
+                ++up_swipes_at_bottom;
+                if (up_swipes_at_bottom >= 3) at_top = true;
+            }
+        } else if (ev.op == "click") {
+            last_click_x = ev.x1;
+            last_click_y = ev.y1;
+        }
+    };
+
+    FnFrameSource frames([&]() { return at_top ? top_frame.clone() : bottom_frame.clone(); });
+    FnOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi, const petit::OcrOptions&) {
+        std::vector<petit::OcrHit> hits;
+        if (roi.x == petit::kBagShopRoi720.x && roi.y == petit::kBagShopRoi720.y) return hits;
+        if (roi.x >= 800 && roi.y < 100) {
+            hits.push_back({"种植及材料", {860, 16, 130, 32}, 0.99});
+        } else if (roi.x >= 550 && roi.x < 700 && roi.y >= 180) {
+            if (std::abs(last_click_y - 102) < 25 && std::abs(last_click_x - top_row0.centres.at(0).x) < 25) {
+                hits.push_back({"小麦", {610, 212, 80, 26}, 0.98});
+            } else if (std::abs(last_click_y - 102) < 25 && std::abs(last_click_x - top_row0.centres.at(1).x) < 25) {
+                hits.push_back({"番茄", {610, 212, 80, 26}, 0.98});
+            } else if (std::abs(last_click_x - top_row1.centres.at(0).x) < 25) {
+                hits.push_back({"胡萝卜", {610, 212, 80, 26}, 0.98});
+            }
+        }
+        return hits;
+    });
+
+    petit::BackpackSharedIconIndex shared_idx;
+    EXPECT_TRUE(shared_idx.load_from_json(R"({
+        "items": [
+            {"id": 2001, "n": "小麦", "t": "Planting"},
+            {"id": 2002, "n": "番茄", "t": "Planting"},
+            {"id": 2003, "n": "胡萝卜", "t": "Planting"}
+        ],
+        "shared_icon_groups": []
+    })"));
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+
+    petit::BackpackScanConfig cfg{};
+    cfg.tabs = {"planting"};
+    cfg.rest_repeats = 2;
+    cfg.end_repeats = 3;
+    cfg.settle_interval_s = 0.0;
+    cfg.max_settle_polls = 2;
+
+    const auto res = petit::run_backpack_scan(ctx, cfg, nullptr, &shared_idx);
+    EXPECT_TRUE(res.ok);
+    EXPECT_TRUE(at_top);
+    EXPECT_TRUE(up_swipes_at_bottom >= 3);
+    EXPECT_EQ(res.tab_results.size(), 1u);
+    EXPECT_EQ(res.tab_results[0].items.size(), 3u);
+}
+
+// 10. 回归测试 A4-3 / A4-4 / A4-10：未收录 id:0 计入 unknown、同页签重名返回 nullopt、错列 bag_same_place 判 Different。
+PETIT_TEST(uncatalogued_id_zero_unknown_duplicate_name_nullopt_and_disjoint_columns) {
+    // A4-4：同页签重名多 ID 返回 nullopt；跨页签仅唯一匹配时才返回
+    petit::BackpackSharedIconIndex dup_idx;
+    EXPECT_TRUE(dup_idx.load_from_json(R"({
+        "items": [
+            {"id": 4001, "n": "同名木椅", "t": "Furniture"},
+            {"id": 4002, "n": "同名木椅", "t": "Furniture"},
+            {"id": 4003, "n": "跨页同名", "t": "Furniture"},
+            {"id": 4004, "n": "跨页同名", "t": "Other"}
+        ],
+        "shared_icon_groups": []
+    })"));
+    EXPECT_FALSE(dup_idx.lookup_card_name("同名木椅", {"Furniture"}).has_value());
+    EXPECT_FALSE(dup_idx.lookup_card_name("跨页同名", {}).has_value());
+    const auto disambiguated = dup_idx.lookup_card_name("跨页同名", {"Furniture"});
+    EXPECT_TRUE(disambiguated.has_value());
+    EXPECT_EQ(disambiguated->first, 4003);
+
+    // A4-10：相同行高但列完全不相交返回 Different；双空列表保持 Same
+    const auto row_col0 = make_synth_row(102.0, {1, -1, -1, -1});
+    const auto row_col2 = make_synth_row(102.0, {-1, -1, 2, -1});
+    EXPECT_EQ(petit::bag_same_place({row_col0}, {row_col2}), petit::BagSamePlace::Different);
+    EXPECT_EQ(petit::bag_same_place({}, {}), petit::BagSamePlace::Same);
+
+    // A4-3：卡片 OCR 兜底产生 id==0 未收录物品时必须自增 unknown，防止下游误清 carried
+    SimClock clock;
+    RecordingTouch touch_backend;
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku), &clock);
+
+    const auto row0 = make_synth_row(102.0, {2, 6, -1, -1});
+    const petit::Image frame = render_bag_frame({row0});
+    int last_clicked_x = -1;
+    touch_backend.on_event = [&](const TouchEvent& ev) {
+        if (ev.op == "click") last_clicked_x = ev.x1;
+    };
+
+    FnFrameSource frames([&]() { return frame.clone(); });
+    FnOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi, const petit::OcrOptions&) {
+        std::vector<petit::OcrHit> hits;
+        if (roi.x == petit::kBagShopRoi720.x && roi.y == petit::kBagShopRoi720.y) return hits;
+        if (roi.x >= 800 && roi.y < 100) {
+            hits.push_back({"种植及材料", {860, 16, 130, 32}, 0.99});
+        } else if (roi.x >= 550 && roi.x < 700 && roi.y >= 180) {
+            if (std::abs(last_clicked_x - row0.centres.at(0).x) < 25) {
+                hits.push_back({"小麦", {610, 212, 80, 26}, 0.98});
+            } else if (std::abs(last_clicked_x - row0.centres.at(1).x) < 25) {
+                hits.push_back({"未收录新苗", {610, 212, 100, 26}, 0.98});
+            }
+        }
+        return hits;
+    });
+
+    petit::BackpackSharedIconIndex shared_idx;
+    EXPECT_TRUE(shared_idx.load_from_json(R"({"items":[{"id":2001,"n":"小麦","t":"Planting"}],"shared_icon_groups":[]})"));
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+
+    petit::BackpackScanConfig cfg{};
+    cfg.account_key = "acct_a4_3";
+    cfg.tabs = {"planting"};
+    cfg.settle_interval_s = 0.0;
+    cfg.max_settle_polls = 2;
+
+    const auto res = petit::run_backpack_scan(ctx, cfg, nullptr, &shared_idx);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.tab_results.size(), 1u);
+    const auto& tr = res.tab_results[0];
+    EXPECT_EQ(tr.items.size(), 2u);
+    EXPECT_EQ(tr.items[0].id, 2001);
+    EXPECT_EQ(tr.items[1].id, 0);
+    EXPECT_EQ(tr.items[1].name, std::string("未收录新苗"));
+    EXPECT_EQ(tr.unknown, 1);
 }
 
 int main() {

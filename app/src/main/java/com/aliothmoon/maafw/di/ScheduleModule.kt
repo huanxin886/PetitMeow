@@ -54,16 +54,25 @@ val scheduleModule = module {
             storageLayoutProvider = { AppPaths.storageLayoutOrNull() },
             onFullDataRestored = {
                 AccountScopedStatsBus.reload()
-                // 做菜背包仓库由 MaaFwApp 持有（未注册进 Koin，严禁 get<CookingBackpackStore>()），
+                // 背包与制作队列仓库由 MaaFwApp 持有（未注册进 Koin，严禁 get<...Store>()），
                 // 全量恢复后即使账号目录未切换也必须强制 reload 刷新内存态并解除双损坏写保护。
+                val app = androidContext().applicationContext as? MaaFwApp
                 try {
-                    (androidContext().applicationContext as? MaaFwApp)
-                        ?.getOrCreateCookingBackpackStore()
-                        ?.reload()
+                    app?.getOrCreateCookingBackpackStore()?.reload()
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Timber.w(e, "Failed to reload CookingBackpackStore after full backup restore")
                 }
+                runCatching { app?.getOrCreateBackpackInventoryStore()?.reload() }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Timber.w(err, "Failed to reload BackpackInventoryStore after full backup restore")
+                    }
+                runCatching { app?.getOrCreateCraftQueueRuntimeStore()?.reload() }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Timber.w(err, "Failed to reload CraftQueueRuntimeStore after full backup restore")
+                    }
                 FishingStatsBus.reload()
                 HarvestStatsBus.reload()
                 AlbumProgressBus.reload()

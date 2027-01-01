@@ -261,4 +261,159 @@ class CraftQueueRuntimeStoreTest {
         assertFalse(BackpackSyncBus.onMetricJson(BackpackSyncBus.PHASE_CRAFT_QUEUE_SYNC, """{"session":"s1"}"""))
         assertFalse(BackpackSyncBus.onMetricJson("unrelated_phase", """{"sections":{}}"""))
     }
+
+    @Test
+    fun `BackpackSyncBus terminal finished true settles active craft session`() {
+        val dir = tempFolder.newFolder("craft_terminal_finished")
+        val craftStore = CraftQueueRuntimeStore(dir, clock = { 30_000L })
+        assertTrue(craftStore.atLeastCrafts("1383", 5).isSuccess)
+
+        BackpackSyncBus.initialize(
+            backpackStoreProvider = { null },
+            craftQueueStoreProvider = { craftStore },
+            activeAccountKeyProvider = { "acct_0123456789abcdef" },
+        )
+
+        // 运行中指标：finished=false, status="running"，保持 unsettled
+        val runningJson = """
+            {
+              "phase": "craft_queue_sync",
+              "account_key": "acct_0123456789abcdef",
+              "session": "sess-term-01",
+              "finished": false,
+              "status": "running",
+              "queue": [{ "id": "1383", "name": "橡木椅子", "count": 5, "made": 2, "state": "working" }]
+            }
+        """.trimIndent()
+        assertTrue(BackpackSyncBus.onCraftQueueSync(runningJson))
+        assertEquals(listOf(CraftQueueEntry("1383", 3)), craftStore.state.value.entries)
+        assertEquals("sess-term-01", craftStore.state.value.unsettled?.session)
+        assertNull(craftStore.state.value.settled)
+
+        // 终态指标：finished=true（且不依赖 status 文本），立即收尾迁入 settled 并清空 unsettled
+        val finishedJson = """
+            {
+              "phase": "craft_queue_sync",
+              "account_key": "",
+              "session": "sess-term-01",
+              "finished": true,
+              "queue": [{ "id": "1383", "name": "橡木椅子", "count": 5, "made": 5, "state": "done" }]
+            }
+        """.trimIndent()
+        assertTrue(BackpackSyncBus.onCraftQueueSync(finishedJson))
+        assertTrue(craftStore.state.value.entries.isEmpty())
+        assertNull(craftStore.state.value.unsettled)
+        assertEquals(NotedCraft("sess-term-01", "", mapOf("1383" to 5)), craftStore.state.value.settled)
+    }
+
+    @Test
+    fun `delayed report for older settled session neither double deducts nor clobbers active session`() {
+        val dir = tempFolder.newFolder("craft_delayed_recent_settled")
+        val store = CraftQueueRuntimeStore(dir, clock = { 40_000L })
+        assertTrue(store.atLeastCrafts("1383", 12).isSuccess)
+
+        // S1 收尾（扣 2 -> 剩 10）
+        assertTrue(store.beginSession("S1", "run-1").isSuccess)
+        assertTrue(
+            store.applyCraftReport(
+                session = "S1",
+                run = "run-1",
+                lines = listOf(CraftReportLine(id = "1383", count = 12, made = 2, state = CraftReportLine.STATE_SHORT)),
+                finished = true,
+            ).isSuccess,
+        )
+        assertEquals(listOf(CraftQueueEntry("1383", 10)), store.state.value.entries)
+        assertNull(store.state.value.unsettled)
+        assertEquals("S1", store.state.value.settled?.session)
+
+        // S2 收尾（扣 3 -> 剩 7）
+        assertTrue(store.beginSession("S2", "run-2").isSuccess)
+        assertTrue(
+            store.applyCraftReport(
+                session = "S2",
+                run = "run-2",
+                lines = listOf(CraftReportLine(id = "1383", count = 10, made = 3, state = CraftReportLine.STATE_SHORT)),
+                finished = true,
+            ).isSuccess,
+        )
+        assertEquals(listOf(CraftQueueEntry("1383", 7)), store.state.value.entries)
+        assertNull(store.state.value.unsettled)
+        assertEquals("S2", store.state.value.settled?.session)
+
+        // S3 活跃进行中（扣 1 -> 剩 6）
+        assertTrue(store.beginSession("S3", "run-3").isSuccess)
+        assertTrue(
+            store.applyCraftReport(
+                session = "S3",
+                run = "run-3",
+                lines = listOf(CraftReportLine(id = "1383", count = 7, made = 1, state = CraftReportLine.STATE_WORKING)),
+                finished = false,
+            ).isSuccess,
+        )
+        val expectedS3 = NotedCraft("S3", "run-3", mapOf("1383" to 1))
+        assertEquals(listOf(CraftQueueEntry("1383", 6)), store.state.value.entries)
+        assertEquals(expectedS3, store.state.value.unsettled)
+
+        // 迟到的 S1 重复终态/进度报告：不得重复扣减 S1，且必须保持活跃会话 S3 完好无损
+        assertTrue(
+            store.applyCraftReport(
+                session = "S1",
+                run = "run-1",
+                lines = listOf(CraftReportLine(id = "1383", count = 12, made = 2, state = CraftReportLine.STATE_SHORT)),
+                finished = true,
+            ).isSuccess,
+        )
+        assertTrue(
+            store.applyCraftReport(
+                session = "S1",
+                run = "run-1",
+                lines = listOf(CraftReportLine(id = "1383", count = 12, made = 2, state = CraftReportLine.STATE_WORKING)),
+                finished = false,
+            ).isSuccess,
+        )
+        assertEquals(listOf(CraftQueueEntry("1383", 6)), store.state.value.entries)
+        assertEquals(expectedS3, store.state.value.unsettled)
+        assertEquals("S2", store.state.value.settled?.session)
+
+        // 迟到的 S1 携带尾部正增量（2 -> 3）：仅扣减 +1 差量（6 -> 5），同时仍保持 S3 不受影响
+        assertTrue(
+            store.applyCraftReport(
+                session = "S1",
+                run = "run-1",
+                lines = listOf(CraftReportLine(id = "1383", count = 12, made = 3, state = CraftReportLine.STATE_SHORT)),
+                finished = true,
+            ).isSuccess,
+        )
+        assertEquals(listOf(CraftQueueEntry("1383", 5)), store.state.value.entries)
+        assertEquals(expectedS3, store.state.value.unsettled)
+        assertEquals(3, store.state.value.recentSettled.first { it.session == "S1" }.taken["1383"])
+
+        // 未匹配会话的终态报告（finished=true）绝不得覆写或清空当前活跃的 S3
+        assertTrue(
+            store.applyCraftReport(
+                session = "S0-unseen",
+                run = "run-0",
+                lines = emptyList(),
+                finished = true,
+            ).isSuccess,
+        )
+        assertEquals(expectedS3, store.state.value.unsettled)
+
+        // 开启 S4 切离活跃的 S3：S3 必须自动归档到 recentSettled，后续 S3 迟到报告不会双扣也不会覆写 S4
+        assertTrue(store.beginSession("S4", "run-4").isSuccess)
+        assertEquals("S4", store.state.value.unsettled?.session)
+        assertTrue(store.state.value.recentSettled.any { it.session == "S3" && it.taken["1383"] == 1 })
+
+        val reloaded = CraftQueueRuntimeStore(dir, clock = { 41_000L })
+        assertTrue(
+            reloaded.applyCraftReport(
+                session = "S3",
+                run = "run-3",
+                lines = listOf(CraftReportLine(id = "1383", count = 7, made = 1, state = CraftReportLine.STATE_WORKING)),
+                finished = false,
+            ).isSuccess,
+        )
+        assertEquals(listOf(CraftQueueEntry("1383", 5)), reloaded.state.value.entries)
+        assertEquals("S4", reloaded.state.value.unsettled?.session)
+    }
 }

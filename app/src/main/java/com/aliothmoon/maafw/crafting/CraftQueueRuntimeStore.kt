@@ -78,10 +78,13 @@ data class CraftQueueRuntimeState(
     val unsettled: NotedCraft? = null,
     /** 最近一次已收尾的制作会话（防止收尾后迟到报告重复扣减或漏收尾部增量）。 */
     val settled: NotedCraft? = null,
+    /** 最近已收尾或被切换归档的制作会话历史（上限 16，防止跨多轮会话的迟到报告重复扣减）。 */
+    val recentSettled: List<NotedCraft> = emptyList(),
     val updatedAtMs: Long = 0L,
 ) {
     companion object {
         const val SCHEMA_VERSION: Int = 1
+        const val MAX_RECENT_SETTLED: Int = 16
     }
 }
 
@@ -201,7 +204,7 @@ class CraftQueueRuntimeStore(
         if (cur.entries.isEmpty()) cur else cur.copy(entries = emptyList(), updatedAtMs = clock())
     }
 
-    /** 显式登记一次即将交给宿主的制作会话。 */
+    /** 显式登记一次即将交给宿主的制作会话；若已有活跃旧会话则先归档至 [CraftQueueRuntimeState.recentSettled]。 */
     fun beginSession(session: String, run: String): Result<CraftQueueRuntimeState> {
         val cleanSession = session.trim()
         if (cleanSession.isEmpty()) {
@@ -211,8 +214,12 @@ class CraftQueueRuntimeStore(
             if (cur.unsettled?.session == cleanSession) {
                 cur
             } else {
+                val nextRecent = cur.unsettled?.let { prior ->
+                    upsertRecentSettled(cur.recentSettled, prior)
+                } ?: cur.recentSettled
                 cur.copy(
                     unsettled = NotedCraft(session = cleanSession, run = run.trim(), taken = emptyMap()),
+                    recentSettled = nextRecent,
                     updatedAtMs = clock(),
                 )
             }
@@ -221,10 +228,11 @@ class CraftQueueRuntimeStore(
 
     /**
      * 幂等应用一次制作进度/终态报告（对齐上游 `craftQueueStore.ts` `takeOff` / `finish`）：
-     * - 根据 `session` 匹配当前 `unsettled` 或最近 `settled` 会话（新会话自动建档为 `unsettled`）；
-     * - 仅扣减 `max(0, reportedMade - taken[id])` 正增量，重复投递或跨重启重放永不重复扣减；
-     * - 扣减归零或超出排队件数的条目自动移出队列；
-     * - [finished] 为 `true` 时将会话由 `unsettled` 迁入 `settled`。
+     * - 根据 `session` 依次匹配 `unsettled`、`settled`、`recentSettled`（均未命中则视作新会话）；
+     * - 仅扣减 `max(0, reportedMade - taken[id])` 正增量，重复投递、迟到报告或跨重启重放永不重复扣减；
+     * - 已收尾会话的迟到报告与非当前活跃会话的 `finished=true` 报告绝不覆写或清空当前活跃 `unsettled`；
+     * - 新活跃会话切换离开既有 `unsettled` 时，自动归档旧 `unsettled` 到 `recentSettled`（上限 16）；
+     * - 扣减归零或超出排队件数的条目自动移出队列。
      */
     fun applyCraftReport(
         session: String,
@@ -248,13 +256,25 @@ class CraftQueueRuntimeStore(
                 }
             }
 
-            val existingSettled = cur.settled?.takeIf { it.session == cleanSession }
-            val isExistingSettled = existingSettled != null && cur.unsettled?.session != cleanSession
-            val baseNoted = when {
-                cur.unsettled?.session == cleanSession -> cur.unsettled
-                isExistingSettled -> existingSettled
-                else -> NotedCraft(session = cleanSession, run = cleanRun, taken = emptyMap())
+            val activeUnsettled = cur.unsettled?.takeIf { it.session == cleanSession }
+            val activeSettled = if (activeUnsettled == null) {
+                cur.settled?.takeIf { it.session == cleanSession }
+            } else {
+                null
             }
+            val existingRecent = if (activeUnsettled == null && activeSettled == null) {
+                cur.recentSettled.firstOrNull { it.session == cleanSession }
+            } else {
+                null
+            }
+            val matchesUnsettled = activeUnsettled != null
+            val matchesSettled = activeSettled != null
+            val matchesAnySettled = matchesSettled || existingRecent != null
+
+            val baseNoted = activeUnsettled
+                ?: activeSettled
+                ?: existingRecent
+                ?: NotedCraft(session = cleanSession, run = cleanRun, taken = emptyMap())
 
             val deltaById = LinkedHashMap<String, Int>()
             for ((id, totalMade) in reportedMade) {
@@ -287,16 +307,49 @@ class CraftQueueRuntimeStore(
                 taken = nextTaken,
             )
 
-            val (nextUnsettled, nextSettled) = when {
-                isExistingSettled -> cur.unsettled to updatedNoted
-                finished -> null to updatedNoted
-                else -> updatedNoted to cur.settled
+            val nextUnsettled: NotedCraft?
+            val nextSettled: NotedCraft?
+            val nextRecentSettled: List<NotedCraft>
+            when {
+                matchesUnsettled -> {
+                    if (finished) {
+                        nextUnsettled = null
+                        nextSettled = updatedNoted
+                        nextRecentSettled = upsertRecentSettled(cur.recentSettled, updatedNoted)
+                    } else {
+                        nextUnsettled = updatedNoted
+                        nextSettled = cur.settled
+                        nextRecentSettled = cur.recentSettled
+                    }
+                }
+                matchesAnySettled -> {
+                    // 迟到报告命中的是历史已收尾会话：绝不触碰当前活跃 unsettled
+                    nextUnsettled = cur.unsettled
+                    nextSettled = if (matchesSettled) updatedNoted else cur.settled
+                    nextRecentSettled = upsertRecentSettled(cur.recentSettled, updatedNoted)
+                }
+                finished -> {
+                    // 未匹配任何既有记录的终态报告：若已有其他活跃 unsettled 绝不覆写或清空
+                    nextUnsettled = cur.unsettled
+                    nextSettled = updatedNoted
+                    nextRecentSettled = upsertRecentSettled(cur.recentSettled, updatedNoted)
+                }
+                else -> {
+                    // 新活跃会话接替：若存在旧 unsettled 则先归档至 recentSettled 防止后续迟到报告双扣
+                    val archivedRecent = cur.unsettled?.let { prior ->
+                        upsertRecentSettled(cur.recentSettled, prior)
+                    } ?: cur.recentSettled
+                    nextUnsettled = updatedNoted
+                    nextSettled = cur.settled
+                    nextRecentSettled = archivedRecent
+                }
             }
 
             val changed = nextEntries != cur.entries ||
                 nextMade != cur.made ||
                 nextUnsettled != cur.unsettled ||
-                nextSettled != cur.settled
+                nextSettled != cur.settled ||
+                nextRecentSettled != cur.recentSettled
 
             if (!changed) {
                 cur
@@ -306,6 +359,7 @@ class CraftQueueRuntimeStore(
                     made = nextMade,
                     unsettled = nextUnsettled,
                     settled = nextSettled,
+                    recentSettled = nextRecentSettled,
                     updatedAtMs = clock(),
                 )
             }
@@ -347,12 +401,14 @@ class CraftQueueRuntimeStore(
         require(parsed.schemaVersion == CraftQueueRuntimeState.SCHEMA_VERSION) {
             "Unsupported CraftQueueRuntimeState schemaVersion=${parsed.schemaVersion}"
         }
+        val cleanSettled = sanitizeNoted(parsed.settled)
         return CraftQueueRuntimeState(
             schemaVersion = CraftQueueRuntimeState.SCHEMA_VERSION,
             entries = sanitizeEntries(parsed.entries),
             made = sanitizePieces(parsed.made),
             unsettled = sanitizeNoted(parsed.unsettled),
-            settled = sanitizeNoted(parsed.settled),
+            settled = cleanSettled,
+            recentSettled = sanitizeRecentSettled(parsed.recentSettled, cleanSettled),
             updatedAtMs = parsed.updatedAtMs.coerceAtLeast(0L),
         )
     }
@@ -394,6 +450,40 @@ class CraftQueueRuntimeStore(
                 run = raw.run.trim(),
                 taken = sanitizePieces(raw.taken),
             )
+        }
+
+        private fun sanitizeRecentSettled(
+            raw: List<NotedCraft>,
+            settled: NotedCraft?,
+        ): List<NotedCraft> {
+            val bySession = LinkedHashMap<String, NotedCraft>()
+            for (item in raw) {
+                val clean = sanitizeNoted(item) ?: continue
+                bySession.remove(clean.session)
+                bySession[clean.session] = clean
+            }
+            if (settled != null) {
+                bySession.remove(settled.session)
+                bySession[settled.session] = settled
+            }
+            val list = bySession.values.toList()
+            return if (list.size > CraftQueueRuntimeState.MAX_RECENT_SETTLED) {
+                list.takeLast(CraftQueueRuntimeState.MAX_RECENT_SETTLED)
+            } else {
+                list
+            }
+        }
+
+        internal fun upsertRecentSettled(
+            existing: List<NotedCraft>,
+            noted: NotedCraft,
+        ): List<NotedCraft> {
+            val combined = existing.filterNot { it.session == noted.session } + noted
+            return if (combined.size > CraftQueueRuntimeState.MAX_RECENT_SETTLED) {
+                combined.takeLast(CraftQueueRuntimeState.MAX_RECENT_SETTLED)
+            } else {
+                combined
+            }
         }
 
         internal fun applyAtLeast(
