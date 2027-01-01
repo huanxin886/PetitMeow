@@ -3990,6 +3990,12 @@
     <string name="recipe_workbench_stamina_short_fmt">+%1$d STA</string>
     <string name="recipe_workbench_no_fixed_ingredients">No fixed ingredient slots</string>
     <string name="recipe_workbench_detail_close">Close</string>
+    <string name="recipe_workbench_detail_back_to">Back to %1$s</string>
+    <string name="recipe_workbench_miracle_sources_title">Recommended Dishes to Trigger</string>
+    <string name="recipe_workbench_miracle_sources_hint">From Chef Lv.4, cooking any %1$s dish has a chance to trigger this feast (%2$d dishes total). Ranked by low unlock level and common ingredients—tap any dish to view details.</string>
+    <string name="recipe_workbench_miracle_sources_expand">Show all %1$d eligible dishes</string>
+    <string name="recipe_workbench_miracle_sources_collapse">Show top %1$d recommendations only</string>
+    <string name="recipe_workbench_miracle_trigger_title">Can trigger Miracle Feast (Chef Lv.4+)</string>
     <string name="recipe_workbench_detail_desc_section">Overview &amp; Unlock</string>
     <string name="recipe_workbench_detail_unlock_label">Unlock</string>
     <string name="recipe_workbench_detail_unlock_level_fmt">Cooking Lv.%1$d</string>

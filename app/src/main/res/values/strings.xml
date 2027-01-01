@@ -3976,6 +3976,12 @@
     <string name="recipe_workbench_stamina_short_fmt">+%1$d 体力</string>
     <string name="recipe_workbench_no_fixed_ingredients">无固定食材槽位</string>
     <string name="recipe_workbench_detail_close">关闭</string>
+    <string name="recipe_workbench_detail_back_to">返回 %1$s</string>
+    <string name="recipe_workbench_miracle_sources_title">推荐触发菜谱</string>
+    <string name="recipe_workbench_miracle_sources_hint">烹饪 Lv.4 起制作任意「%1$s」类菜肴均有概率触发（共 %2$d 道），已按低门槛、无稀有食材优先排序，点击可查看菜谱详情。</string>
+    <string name="recipe_workbench_miracle_sources_expand">展开全部 %1$d 道可触发菜谱</string>
+    <string name="recipe_workbench_miracle_sources_collapse">收起，仅看前 %1$d 道推荐</string>
+    <string name="recipe_workbench_miracle_trigger_title">可概率触发奇迹盛宴（烹饪 Lv.4+）</string>
     <string name="recipe_workbench_detail_desc_section">菜品简介与解锁</string>
     <string name="recipe_workbench_detail_unlock_label">解锁条件</string>
     <string name="recipe_workbench_detail_unlock_level_fmt">烹饪等级 Lv.%1$d</string>

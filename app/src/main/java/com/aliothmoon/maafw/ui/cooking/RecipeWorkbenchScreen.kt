@@ -131,7 +131,7 @@ fun RecipeWorkbenchScreen(
     var detailsCatalog by remember { mutableStateOf(CookingDetailsCatalog.EMPTY) }
     var loading by remember { mutableStateOf(true) }
     var filter by remember { mutableStateOf(RecipeWorkbenchFilter()) }
-    var selectedEntry by remember { mutableStateOf<RecipeCatalogEntry?>(null) }
+    var detailStack by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(context, effectiveBackpackStore) {
         loading = true
@@ -155,6 +155,9 @@ fun RecipeWorkbenchScreen(
             crabGuardEnabled = backpackState.crabGuardEnabled,
         )
     }
+    val entriesById = remember(entries) { entries.associateBy { it.recipe.id } }
+    val activeDetailEntry = detailStack.lastOrNull()?.let { entriesById[it] }
+    val previousDetailEntry = if (detailStack.size >= 2) entriesById[detailStack[detailStack.size - 2]] else null
     val filteredEntries = remember(entries, filter) { filterAndSortRecipes(entries, filter) }
     val craftableCandidates = remember(filteredEntries, entries) {
         filteredEntries.filter { (it.craftableDishes ?: 0) > 0 }
@@ -341,7 +344,7 @@ fun RecipeWorkbenchScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(items = filteredEntries, key = { it.recipe.id }) { entry ->
-                            RecipeGridCard(entry = entry, onClick = { selectedEntry = entry })
+                            RecipeGridCard(entry = entry, onClick = { detailStack = listOf(entry.recipe.id) })
                         }
                     }
                 }
@@ -349,10 +352,14 @@ fun RecipeWorkbenchScreen(
         }
     }
 
-    selectedEntry?.let { activeEntry ->
+    activeDetailEntry?.let { activeEntry ->
         RecipeDetailDialog(
             entry = activeEntry,
-            onDismiss = { selectedEntry = null },
+            onDismiss = { detailStack = emptyList() },
+            allEntries = entries,
+            previousEntry = previousDetailEntry,
+            onNavigateBack = { detailStack = popRecipeDetail(detailStack) },
+            onNavigateToRecipe = { targetId -> detailStack = pushRecipeDetail(detailStack, targetId) },
             onAddToCookingPlan = onAddToCookingPlan,
         )
     }

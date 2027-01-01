@@ -311,6 +311,56 @@ class RecipeWorkbenchFilterTest {
     }
 
     @Test
+    fun `PR 1678 miracle feast source recommendations and bidirectional navigation match all 153 cookable dishes`() {
+        val root = locateRepoRoot()
+        val recipes = CookingPlanner.loadCatalogFromFile(
+            File(root, "app/src/main/assets/data/cuisine_recipes.json"),
+            File(root, "app/src/main/assets/data/cuisine_unlocks.json"),
+        )
+        val details = CookingDetailsCatalog.fromFile(File(root, "app/src/main/assets/data/cooking_details.json"))
+        val realEntries = buildRecipeEntries(recipes, details)
+        val byName = realEntries.associateBy { it.recipe.name }
+
+        val expectedFeasts = listOf(
+            Triple("奇迹盛宴丰年饭", 38, "天然沙拉"),
+            Triple("奇迹盛宴大烤串", 15, "蔬风烤鱼"),
+            Triple("奇迹盛宴大锅炖", 14, "蒸海鲜"),
+            Triple("奇迹盛宴极火炒", 9, "炒蟹贝"),
+            Triple("奇迹盛宴炸串碗", 6, "番茄烤薯饼"),
+            Triple("奇迹盛宴瓦罐汤", 14, "时鱼汤"),
+            Triple("奇迹盛宴甜点塔", 30, "麦烘蛋糕"),
+            Triple("奇迹盛宴畅饮桶", 27, "和煦花果茶"),
+        )
+        assertEquals(8, realEntries.count { it.recipe.category == CookingCategory.MIRACLE })
+        for ((feastName, expectedCount, topDishName) in expectedFeasts) {
+            val feast = byName[feastName]
+            assertNotNull("Missing feast $feastName", feast)
+            val sources = miracleFeastSourceRecipes(feast!!, realEntries)
+            assertEquals("Source count mismatch for $feastName", expectedCount, sources.size)
+            assertEquals("Top dish mismatch for $feastName", topDishName, sources.first().recipe.name)
+            assertTrue("$feastName top dish must be zero-rare", isZeroRareRecipe(sources.first().recipe))
+        }
+
+        val cookable = realEntries.filter {
+            it.recipe.category != CookingCategory.MIRACLE && it.recipe.category != CookingCategory.MYSTERIOUS
+        }
+        assertEquals(153, cookable.size)
+        for (item in cookable) {
+            val feast = miracleFeastForRecipe(item, realEntries)
+            assertNotNull("Missing miracle feast mapping for ${item.recipe.name}", feast)
+            assertTrue(miracleFeastSourceRecipes(feast!!, realEntries).any { it.recipe.id == item.recipe.id })
+        }
+
+        // Stack unwinds cleanly when clicking back-link to previous recipe.
+        val s1 = listOf("奇迹盛宴丰年饭")
+        val s2 = pushRecipeDetail(s1, "天然沙拉")
+        assertEquals(listOf("奇迹盛宴丰年饭", "天然沙拉"), s2)
+        val s3 = pushRecipeDetail(s2, "奇迹盛宴丰年饭")
+        assertEquals(listOf("奇迹盛宴丰年饭"), s3)
+        assertEquals(emptyList<String>(), popRecipeDetail(s3))
+    }
+
+    @Test
     fun `fallback slot labels filter internal ascii enum tokens and preserve localized labels`() {
         assertEquals(
             listOf("水果类"),

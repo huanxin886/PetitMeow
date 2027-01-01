@@ -420,6 +420,90 @@ fun computeSaleEstimate(selections: List<RecipeSlotSaleSelection>): RecipeSaleEs
     )
 }
 
+/** 奇迹盛宴详情页默认优先展示的低门槛推荐触发菜谱数量（对齐上游 #1678）。 */
+const val MIRACLE_FEAST_TOP_COUNT = 6
+
+private val MIRACLE_SOURCE_CATEGORY_RANK: Map<CookingCategory, Int> = mapOf(
+    CookingCategory.SIMPLE to 0,
+    CookingCategory.SIGNATURE to 1,
+    CookingCategory.BANQUET to 2,
+    CookingCategory.FREE to 3,
+    CookingCategory.SECRET to 4,
+)
+
+private val miracleSourceComparator = Comparator<RecipeCatalogEntry> { a, b ->
+    val zeroRareDiff = (if (isZeroRareRecipe(a.recipe)) 0 else 1) - (if (isZeroRareRecipe(b.recipe)) 0 else 1)
+    if (zeroRareDiff != 0) return@Comparator zeroRareDiff
+    val catDiff = (MIRACLE_SOURCE_CATEGORY_RANK[a.recipe.category] ?: 9) -
+        (MIRACLE_SOURCE_CATEGORY_RANK[b.recipe.category] ?: 9)
+    if (catDiff != 0) return@Comparator catDiff
+    val countDiff = a.recipe.ingredients.size - b.recipe.ingredients.size
+    if (countDiff != 0) return@Comparator countDiff
+    val levelDiff = (a.detail?.level ?: 99) - (b.detail?.level ?: 99)
+    if (levelDiff != 0) return@Comparator levelDiff
+    val specificA = a.recipe.ingredients.count { !it.isCategory }
+    val specificB = b.recipe.ingredients.count { !it.isCategory }
+    if (specificA != specificB) return@Comparator specificA - specificB
+    b.recipe.stamina - a.recipe.stamina
+}
+
+/**
+ * PR #1678：返回可概率触发指定奇迹盛宴的常规菜谱列表（按无稀有食材、低解锁门槛与低槽位复杂度优先排序）。
+ */
+fun miracleFeastSourceRecipes(
+    entry: RecipeCatalogEntry,
+    allEntries: List<RecipeCatalogEntry>,
+): List<RecipeCatalogEntry> {
+    if (entry.recipe.category != CookingCategory.MIRACLE) return emptyList()
+    val styleTag = entry.recipe.tags.firstOrNull()?.takeIf { it.isNotBlank() } ?: return emptyList()
+    return allEntries
+        .asSequence()
+        .filter { candidate ->
+            candidate.recipe.category != CookingCategory.MIRACLE &&
+                candidate.recipe.category != CookingCategory.MYSTERIOUS &&
+                styleTag in candidate.recipe.tags
+        }
+        .sortedWith(miracleSourceComparator)
+        .toList()
+}
+
+/**
+ * PR #1678：返回常规菜谱在烹饪 Lv.4+ 时对应可概率触发的奇迹盛宴条目。
+ */
+fun miracleFeastForRecipe(
+    entry: RecipeCatalogEntry,
+    allEntries: List<RecipeCatalogEntry>,
+): RecipeCatalogEntry? {
+    if (entry.recipe.category == CookingCategory.MIRACLE || entry.recipe.category == CookingCategory.MYSTERIOUS) {
+        return null
+    }
+    if (entry.recipe.tags.isEmpty()) return null
+    val feastByTag = LinkedHashMap<String, RecipeCatalogEntry>()
+    for (candidate in allEntries) {
+        if (candidate.recipe.category == CookingCategory.MIRACLE) {
+            val styleTag = candidate.recipe.tags.firstOrNull()?.takeIf { it.isNotBlank() }
+            if (styleTag != null && styleTag !in feastByTag) {
+                feastByTag[styleTag] = candidate
+            }
+        }
+    }
+    for (tag in entry.recipe.tags) {
+        feastByTag[tag]?.let { return it }
+    }
+    return null
+}
+
+/** 详情双向跳转栈压栈：跳回上一道菜时自动弹栈避免出现冗余返回环。 */
+fun pushRecipeDetail(stack: List<String>, recipeId: String): List<String> {
+    if (stack.lastOrNull() == recipeId) return stack
+    if (stack.size >= 2 && stack[stack.size - 2] == recipeId) return stack.dropLast(1)
+    return stack + recipeId
+}
+
+/** 详情双向跳转栈返回上一道菜。 */
+fun popRecipeDetail(stack: List<String>): List<String> =
+    if (stack.size <= 1) emptyList() else stack.dropLast(1)
+
 /** 格式化带正负号的数值（如 `+12` / `-8` / `0`），用于收益指标展示。 */
 fun formatSignedCoins(value: Int): String = when {
     value > 0 -> "+$value"

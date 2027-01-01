@@ -21,6 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Calculate
@@ -31,6 +33,8 @@ import androidx.compose.material.icons.outlined.RestaurantMenu
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -72,11 +76,15 @@ import java.util.Locale
 
 private const val MAX_PREVIEW_CANDIDATES = 6
 
-/** 菜谱详情与互动完美售价试算弹窗（对齐上游 `CookingWorkbenchModal` + `CookingSale`）。 */
+/** 菜谱详情与互动完美售价试算弹窗（对齐上游 `CookingWorkbenchModal` + `CookingSale` + #1678 奇迹盛宴互跳）。 */
 @Composable
 internal fun RecipeDetailDialog(
     entry: RecipeCatalogEntry,
     onDismiss: () -> Unit,
+    allEntries: List<RecipeCatalogEntry> = emptyList(),
+    previousEntry: RecipeCatalogEntry? = null,
+    onNavigateBack: (() -> Unit)? = null,
+    onNavigateToRecipe: ((String) -> Unit)? = null,
     onAddToCookingPlan: ((CookingRecipe, Int) -> Unit)? = null,
 ) {
     val configuration = LocalConfiguration.current
@@ -86,7 +94,14 @@ internal fun RecipeDetailDialog(
     val maxDialogHeight = (configuration.screenHeightDp * 0.88f).coerceAtLeast(360f).dp
     var saleSelections by remember(entry.recipe.id) { mutableStateOf(buildInitialSaleSelections(entry)) }
     var pickingSlotIndex by remember(entry.recipe.id) { mutableStateOf<Int?>(null) }
+    var expandMiracleSources by remember(entry.recipe.id) { mutableStateOf(false) }
     val saleEstimate = remember(saleSelections) { computeSaleEstimate(saleSelections) }
+    val miracleSources = remember(entry.recipe.id, allEntries) {
+        miracleFeastSourceRecipes(entry, allEntries)
+    }
+    val miracleTarget = remember(entry.recipe.id, allEntries) {
+        miracleFeastForRecipe(entry, allEntries)
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -97,6 +112,43 @@ internal fun RecipeDetailDialog(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                if (previousEntry != null && onNavigateBack != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                            modifier = Modifier.clickable(onClick = onNavigateBack),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.recipe_workbench_detail_back_to,
+                                        previousEntry.recipe.name,
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
                 RecipeDetailHeader(entry = entry, onDismiss = onDismiss)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -109,6 +161,21 @@ internal fun RecipeDetailDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     RecipeOverviewSection(entry = entry, languageTag = languageTag)
+                    if (miracleSources.isNotEmpty() && onNavigateToRecipe != null) {
+                        RecipeMiracleSourcesSection(
+                            styleTag = entry.recipe.tags.firstOrNull().orEmpty(),
+                            sources = miracleSources,
+                            expanded = expandMiracleSources,
+                            onToggleExpand = { expandMiracleSources = !expandMiracleSources },
+                            onSelectRecipe = onNavigateToRecipe,
+                        )
+                    }
+                    if (miracleTarget != null && onNavigateToRecipe != null) {
+                        RecipeMiracleTriggerSection(
+                            miracleFeast = miracleTarget,
+                            onSelectRecipe = { onNavigateToRecipe(miracleTarget.recipe.id) },
+                        )
+                    }
                     RecipeIngredientsSection(
                         entry = entry,
                         saleSelections = saleSelections,
@@ -278,6 +345,145 @@ private fun RecipeOverviewSection(entry: RecipeCatalogEntry, languageTag: String
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(stringResource(R.string.recipe_workbench_detail_notes_label), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = scheme.onSurfaceVariant)
                 notes.forEach { note -> Text("• $note", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecipeMiracleSourcesSection(
+    styleTag: String,
+    sources: List<RecipeCatalogEntry>,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onSelectRecipe: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val visible = if (expanded) sources else sources.take(MIRACLE_FEAST_TOP_COUNT)
+    DetailSectionCard(title = stringResource(R.string.recipe_workbench_miracle_sources_title)) {
+        if (styleTag.isNotBlank()) {
+            Text(
+                text = stringResource(R.string.recipe_workbench_miracle_sources_hint, styleTag, sources.size),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            visible.forEach { item ->
+                val metaParts = buildList {
+                    add(stringResource(categoryLabelRes(item.recipe.category)))
+                    add(stringResource(applianceLabelRes(item.recipe.appliance)))
+                    item.detail?.level?.let { add("Lv.$it") }
+                }.joinToString(" · ")
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = scheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, scheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectRecipe(item.recipe.id) },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RecipeFramedIcon(itemName = item.recipe.name, quality = item.recipe.quality, sizeDp = 34)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = item.recipe.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = metaParts,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (sources.size > MIRACLE_FEAST_TOP_COUNT) {
+            TextButton(
+                onClick = onToggleExpand,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.size(4.dp))
+                Text(
+                    text = if (expanded) {
+                        stringResource(R.string.recipe_workbench_miracle_sources_collapse, MIRACLE_FEAST_TOP_COUNT)
+                    } else {
+                        stringResource(R.string.recipe_workbench_miracle_sources_expand, sources.size)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecipeMiracleTriggerSection(
+    miracleFeast: RecipeCatalogEntry,
+    onSelectRecipe: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    DetailSectionCard(title = stringResource(R.string.recipe_workbench_miracle_trigger_title)) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = scheme.tertiaryContainer.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, scheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onSelectRecipe),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                RecipeFramedIcon(
+                    itemName = miracleFeast.recipe.name,
+                    quality = miracleFeast.recipe.quality,
+                    sizeDp = 34,
+                )
+                Text(
+                    text = miracleFeast.recipe.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
