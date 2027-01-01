@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -58,6 +59,20 @@ struct FlowerPlacementResult {
 };
 
 // 纯算法与几何校验函数（与上游 flower_placement.py 对齐，支持宿主单测直接覆盖）。
+class FlowerInventoryEarlyStopTracker {
+public:
+    explicit FlowerInventoryEarlyStopTracker(const std::map<std::string, int>* required) noexcept
+        : required_(required) {}
+
+    // 吸收单页识别到的所有花卡并返回是否已满足全部 required 株数（且无未读清同花色半边堆叠）。
+    bool observe_page(const std::vector<FlowerStack>& page_cards);
+
+private:
+    const std::map<std::string, int>* required_ = nullptr;
+    std::map<std::pair<std::string, bool>, int> seen_;
+    std::set<std::pair<std::string, bool>> uncertain_;
+};
+
 Result<std::map<std::string, int>> flower_inventory_counts(
     const std::vector<FlowerStack>& stacks,
     const std::map<std::string, int>* required = nullptr);

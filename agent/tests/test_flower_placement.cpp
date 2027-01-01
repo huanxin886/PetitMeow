@@ -1693,6 +1693,57 @@ void test_raised_bottom_bar_vision_and_flow_pr1802() {
     }
 }
 
+void test_read_inventory_early_stop_pr1894() {
+    auto mk = [](std::string name, bool bud, std::optional<int> count) {
+        petit::FlowerStack st;
+        st.name = std::move(name);
+        st.bud = bud;
+        st.count = count;
+        return st;
+    };
+
+    // 1. 第 0 页已满足全部 required -> 立即早停（0 次翻页）
+    {
+        const std::map<std::string, int> req{{"白百合", 5}};
+        petit::FlowerInventoryEarlyStopTracker tracker(&req);
+        CHECK(tracker.observe_page({mk("白百合", false, 5), mk("黄百合", false, 2)}));
+    }
+
+    // 2. 第 0 页只够一种，第 1 页补齐第二种 -> 第 1 页停，无需翻到第 2 页
+    {
+        const std::map<std::string, int> req{{"白百合", 5}, {"黄百合", 3}};
+        petit::FlowerInventoryEarlyStopTracker tracker(&req);
+        CHECK(!tracker.observe_page({mk("白百合", false, 6)}));
+        CHECK(tracker.observe_page({mk("黄百合", true, 3)}));
+    }
+
+    // 3. 全量扫描（required == nullptr）永远不早停
+    {
+        petit::FlowerInventoryEarlyStopTracker tracker(nullptr);
+        CHECK(!tracker.observe_page({mk("白百合", false, 99)}));
+        CHECK(!tracker.observe_page({mk("黄百合", false, 99)}));
+    }
+
+    // 4. 第 0 页存在同花色未读清花株（即使花苞已够 5 株），必须继续翻页直至该堆叠读清
+    {
+        const std::map<std::string, int> req{{"白百合", 5}};
+        petit::FlowerInventoryEarlyStopTracker tracker(&req);
+        const std::vector<petit::FlowerStack> p0 = {
+            mk("白百合", true, 5),
+            mk("白百合", false, std::nullopt),
+        };
+        const std::vector<petit::FlowerStack> p1 = {
+            mk("白百合", false, 2),
+        };
+        CHECK(!tracker.observe_page(p0));
+        CHECK(tracker.observe_page(p1));
+        std::vector<petit::FlowerStack> all = p0;
+        all.insert(all.end(), p1.begin(), p1.end());
+        const auto res = petit::flower_inventory_counts(all, &req);
+        CHECK(res.ok() && res.value.at("白百合") == 7);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1712,6 +1763,7 @@ int main() {
     test_bright_yellow_green_grass_preview_pr1788();
     test_level_ten_bright_bg_and_confirm_retries_pr1793();
     test_raised_bottom_bar_vision_and_flow_pr1802();
+    test_read_inventory_early_stop_pr1894();
     if (g_failed == 0) {
         std::cout << "[PASS] test_flower_placement\n";
         return 0;

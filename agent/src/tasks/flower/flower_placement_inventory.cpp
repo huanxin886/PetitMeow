@@ -69,6 +69,42 @@ bool write_json_atomic(const std::filesystem::path& path, const JsonValue& val) 
 
 } // namespace flower_place_detail
 
+bool FlowerInventoryEarlyStopTracker::observe_page(const std::vector<FlowerStack>& page_cards) {
+    if (required_ == nullptr || required_->empty()) {
+        return false;
+    }
+    for (const auto& st : page_cards) {
+        if (required_->find(st.name) == required_->end()) {
+            continue;
+        }
+        const std::pair<std::string, bool> key{st.name, st.bud};
+        if (!st.count || *st.count <= 0) {
+            uncertain_.insert(key);
+        } else {
+            // 保留首次有效读数；跨页读数冲突仍交由最终 flower_inventory_counts 校验。
+            seen_.emplace(key, *st.count);
+        }
+    }
+
+    std::set<std::string> incomplete;
+    for (const auto& key : uncertain_) {
+        if (seen_.find(key) == seen_.end()) {
+            incomplete.insert(key.first);
+        }
+    }
+    std::map<std::string, int> totals;
+    for (const auto& [key, count] : seen_) {
+        if (incomplete.find(key.first) == incomplete.end()) {
+            totals[key.first] += count;
+        }
+    }
+    return std::all_of(required_->begin(), required_->end(), [&](const auto& item) {
+        if (incomplete.find(item.first) != incomplete.end()) return false;
+        const auto it = totals.find(item.first);
+        return it != totals.end() && it->second >= item.second;
+    });
+}
+
 Result<std::map<std::string, int>> flower_inventory_counts(
     const std::vector<FlowerStack>& stacks,
     const std::map<std::string, int>* required) {
@@ -487,11 +523,13 @@ std::map<std::string, int> FlowerPlacementRunner::read_inventory(
     unreadable_ = 0;
     std::vector<FlowerStack> collected;
     bool found_any = false;
+    FlowerInventoryEarlyStopTracker early_stop(required);
     visit_pages(std::move(frame), {}, [&](const Image& page) -> bool {
         auto cards = (required != nullptr) ? page_stacks(page) : vision_.stacks(page.view());
         if (required == nullptr) {
             unreadable_ += vision_.unidentified_cards();
         }
+        const bool satisfied = early_stop.observe_page(cards);
         for (auto& st : cards) {
             if (!st.count || *st.count <= 0) {
                 ++unreadable_;
@@ -499,7 +537,7 @@ std::map<std::string, int> FlowerPlacementRunner::read_inventory(
             found_any = true;
             collected.push_back(std::move(st));
         }
-        return false;
+        return satisfied;
     });
     check_stop("已停止扫描。");
     if (!found_any) {
