@@ -134,6 +134,8 @@ void CoastalPatrolSession::apply_locked_side(OceanSide new_side) {
 void CoastalPatrolSession::reset_after_turnaround_common(double now_s) {
     last_turn_t = now_s;
     lost_coast_streak = 0;
+    horizon_return_streak = 0;
+    horizon_return_cooldown_until = -1e9;
     close_boulder_sec = 0.0;
     boulder_miss_grace = 0;
     last_boulder_pressure_t = -1e9;
@@ -509,6 +511,8 @@ CoastalVisitResetOutcome CoastalPatrolSession::try_coastal_visit_reset(const cha
     unknown_side_scan_fails = 0;
     unknown_side_first_lost_t = -1e9;
     lost_coast_streak = 0;
+    horizon_return_streak = 0;
+    horizon_return_cooldown_until = -1e9;
     map_nav_disabled = !use_map_enabled;
     map_nav_fail_streak = 0;
     hud_missing_since = -1.0;
@@ -674,6 +678,8 @@ void CoastalPatrolSession::reset_after_coast_relock(OceanSide new_side, double g
     unknown_side_scan_fails = 0;
     unknown_side_first_lost_t = -1e9;
     lost_coast_streak = 0;
+    horizon_return_streak = 0;
+    horizon_return_cooldown_until = -1e9;
     stall_ticks = 0;
     quick_stall_streak = 0;
     place_history.clear();

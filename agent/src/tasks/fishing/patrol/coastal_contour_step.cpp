@@ -125,18 +125,25 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
             !on_true_inland_turf && !true_bridge_jump_glide &&
             !pier_or_inland_risk_peek_pre &&
             (lost_coast_streak >= 1 && lost_coast_streak <= soft_keep_max_streak);
-        // 远海地平线返岸：多指保活窗口内优先走下方不断触 lost_peek 拉回海面，仅单指或第 2 拍以上才松杆走远海返岸。
+        // 远海地平线返岸（上游 #1789）：仅限 patrol_band 真正入海或近前走廊见海才停步，
+        // 加 8s 冷却与最多连续 2 次上限，且不提前清零 lost_coast_streak，杜绝仅顶部远海导致的 ~1s 空转活锁。
         if (((!will_soft_keep_lost_peek && lost_coast_streak == 1) || lost_coast_streak == 2) &&
+            horizon_return_streak < kHorizonReturnMaxStreak &&
+            now >= horizon_return_cooldown_until &&
             coast.horizon_ocean_ratio >= 0.08 && !will_soft_keep_lost_peek) {
+            ++horizon_return_streak;
             stick.release_move();
             const auto hr = walk_coastal_guarded(ctx, stick, nav, -VirtualJoystick::kPi * 0.5, 2.2,
                                                  side, coast_track_offset,
-                                                 /*stop_on_ocean=*/true, /*stop_on_front_ocean=*/true,
+                                                 /*stop_on_ocean=*/false, /*stop_on_front_ocean=*/true,
                                                  /*stop_on_shore_lane=*/false, /*stop_if_ocean_lost=*/false,
-                                                 0.075, 0.12, 3, nullptr, false, seg_ai);
+                                                 0.075, 0.12, 3, nullptr, /*stop_on_pier=*/true, seg_ai,
+                                                 /*require_deep_ocean_stop=*/false, 1.0, false, false, nullptr,
+                                                 /*stop_on_patrol_ocean=*/true);
             if (hr == GuardWalkStatus::Stopped) return TickFlow::BreakLoop;
+            horizon_return_cooldown_until = ctx.clock->now_s() + kHorizonReturnCooldownS;
             if (hr == GuardWalkStatus::Ocean) {
-                lost_coast_streak = 0;
+                // 保留 lost_coast_streak 非零，等待下一巡逻拍确认中带海岸真正恢复后再清零，防止活锁。
                 glide_until = -1e9;
                 prev_frame = {};
                 const double align_dx = (side == OceanSide::Left) ? 260.0 : -260.0;
@@ -439,6 +446,9 @@ TickFlow CoastalPatrolSession::run_contour_and_lost_step(CoastalTickState& ts) {
         }
     } else {
         lost_coast_streak = 0;
+        if (coast.ocean_ratio >= kHorizonReturnRecoveredOceanRatio) {
+            horizon_return_streak = 0;
+        }
         map_nav_fail_streak = 0;
         glide_until = -1e9;
         prev_ahead_x = coast.ahead_edge_x_720;

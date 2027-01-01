@@ -348,6 +348,10 @@ FishAttemptResult attempt_fish_with_stamina_retry(
     std::optional<double> initial_body_heading_screen_deg = std::nullopt,
     const LocalFishDetectFn& local_aim_detect_fn = {});
 
+// 上游 #1789：巡逻主视带（y ∈ [110, 600)@720p）海面占比，排除顶部远海地平线误触发贴岸早停。
+inline constexpr double kPatrolOceanMinRatio = 0.08;
+[[nodiscard]] double patrol_band_ocean_ratio(const ImageView& mask_small) noexcept;
+
 // 寻岸/绕码头/内陆绕障控制器
 GuardWalkStatus walk_coastal_guarded(
     TaskContext& ctx, VirtualJoystick& stick, nav::NavSession& nav, double angle_rad, double duration_s,
@@ -356,7 +360,7 @@ GuardWalkStatus walk_coastal_guarded(
     int stall_confirm_ticks = 3, double* out_elapsed_s = nullptr, bool stop_on_pier = false,
     const CoastalSegmenterAI* seg_ai = nullptr, bool require_deep_ocean_stop = false, double move_mag = 1.0,
     bool stop_on_inland_terrain = false, bool blind_bridge_terrain_guard = false,
-    bool* out_hit_inland_terrain = nullptr);
+    bool* out_hit_inland_terrain = nullptr, bool stop_on_patrol_ocean = false);
 // Run 11 实机防回归：沿已知海侧推进却在低海面浅滩卡死（位移归零）时，切平视扫海必须强制转向（require_turn=true），
 // 防止抬头瞥见远处深海即零转身锁定原撞墙侧，白耗 15s 再次撞死在同一乱石死胡同。
 inline bool should_require_turn_on_shallow_stall_scan(OceanSide current_side) noexcept {

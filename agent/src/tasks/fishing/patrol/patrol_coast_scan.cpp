@@ -10,6 +10,21 @@
 
 namespace petit::patrol_internal {
 
+double patrol_band_ocean_ratio(const ImageView& mask_small) noexcept {
+    if (mask_small.empty() || mask_small.channels() != 1) {
+        return 0.0;
+    }
+    const int w = mask_small.width();
+    const int h = mask_small.height();
+    const int y0 = std::clamp(h * 110 / 720, 0, h);
+    const int y1 = std::clamp(h * 600 / 720, y0, h);
+    if (w <= 0 || y1 <= y0) {
+        return 0.0;
+    }
+    const Rect band{0, y0, w, y1 - y0};
+    return static_cast<double>(count_nonzero(mask_small, band)) / static_cast<double>(band.area());
+}
+
 GuardWalkStatus walk_coastal_guarded(TaskContext& ctx,
                                      VirtualJoystick& stick,
                                      nav::NavSession& nav,
@@ -35,7 +50,8 @@ GuardWalkStatus walk_coastal_guarded(TaskContext& ctx,
                                      double move_mag,
                                      bool stop_on_inland_terrain,
                                      bool blind_bridge_terrain_guard,
-                                     bool* out_hit_inland_terrain) {
+                                     bool* out_hit_inland_terrain,
+                                     bool stop_on_patrol_ocean) {
     if (out_hit_inland_terrain != nullptr) {
         *out_hit_inland_terrain = false;
     }
@@ -86,8 +102,8 @@ GuardWalkStatus walk_coastal_guarded(TaskContext& ctx,
             stall_cnt = 0;
         }
         Image motion_water_mask;
-        if (stop_on_ocean || stop_on_front_ocean || stop_on_shore_lane || stop_if_ocean_lost ||
-            stop_on_pier || stop_on_inland_terrain) {
+        if (stop_on_ocean || stop_on_patrol_ocean || stop_on_front_ocean || stop_on_shore_lane ||
+            stop_if_ocean_lost || stop_on_pier || stop_on_inland_terrain) {
             const CoastalSceneSegment scene = segment_patrol_frame(ctx, fv, seg_ai);
             const OceanSegmentResult& oc = scene.ocean;
             motion_water_mask = oc.mask_small.clone();
@@ -122,6 +138,10 @@ GuardWalkStatus walk_coastal_guarded(TaskContext& ctx,
                     if (out_elapsed_s) *out_elapsed_s = elapsed;
                     return GuardWalkStatus::Ocean;
                 }
+            }
+            if (stop_on_patrol_ocean && patrol_band_ocean_ratio(mask_v) >= kPatrolOceanMinRatio) {
+                if (out_elapsed_s) *out_elapsed_s = elapsed;
+                return GuardWalkStatus::Ocean;
             }
             if (stop_on_ocean && stop_oc_ratio >= 0.10) {
                 if (out_elapsed_s) *out_elapsed_s = elapsed;

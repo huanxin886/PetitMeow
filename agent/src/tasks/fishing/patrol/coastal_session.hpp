@@ -106,6 +106,10 @@ struct CoastalPatrolSession {
     static constexpr int kSprintMaxDarkTapsPerGen = 4;
     static constexpr int kSprintMaxConsecutiveBlindReseats = 2;
     static constexpr double kSprintBlindReseatCooldownS = 8.0;
+    // 上游 #1789：远海地平线返岸防 1s 活锁节流与连次上限。
+    static constexpr double kHorizonReturnCooldownS = 8.0;
+    static constexpr int kHorizonReturnMaxStreak = 2;
+    static constexpr double kHorizonReturnRecoveredOceanRatio = 0.08;
 
     TaskContext& ctx;
     const PatrolFishingConfig& cfg;
@@ -178,6 +182,8 @@ struct CoastalPatrolSession {
     double last_pure_yaw_t = -1e9, last_steer_input = 0.0;
     bool last_step_had_fwd_scroll = false, progress_since_last_bg = false;
     int corner_slide_streak = 0, beach_guard_streak = 0, lost_coast_streak = 0, inland_grass_visit_streak = 0;
+    int horizon_return_streak = 0;
+    double horizon_return_cooldown_until = -1e9;
     double last_corner_slide_t = -1e9, contour_bump_boost_until = -1e9, glide_until = -1e9, last_real_ocean_t = -1e9;
     int boulder_streak = 0, boulder_miss_grace = 0, tidal_coral_dodge_streak = 0, pier_bypass_fail_streak = 0;
     double close_boulder_sec = 0.0, last_tidal_coral_dodge_t = -1e9, last_pier_bypass_fail_t = -1e9;

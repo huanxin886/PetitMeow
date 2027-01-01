@@ -21,6 +21,7 @@
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "../src/tasks/fishing/core/fishing_metrics.hpp"
+#include "../src/tasks/fishing/patrol/patrol_internal.hpp"
 
 namespace {
 
@@ -993,6 +994,38 @@ PETIT_TEST(v10_sp01_detect_is_sprinting_720p_and_1080p_yellow_ring_precision) {
             }
         }
         EXPECT_FALSE(detect_is_sprinting(neg_filled_blob.view(), mapper));
+
+        // Issue #26 回归正例 4：强光亮沙滩 / 白浪背景（outer_l >= 180）下明黄光环仍通过色度跃升通道稳定检出。
+        Image pos_bright_sand(w, h, PixelFormat::BGR24, 0);
+        pos_bright_sand.fill_bgr(195, 225, 240);
+        draw_sprint_button_overlay(pos_bright_sand, btn, s, true);
+        EXPECT_TRUE(detect_is_sprinting(pos_bright_sand.view(), mapper));
+
+        Image neg_bright_sand(w, h, PixelFormat::BGR24, 0);
+        neg_bright_sand.fill_bgr(195, 225, 240);
+        draw_sprint_button_overlay(neg_bright_sand, btn, s, false);
+        EXPECT_FALSE(detect_is_sprinting(neg_bright_sand.view(), mapper));
+
+        // Issue #26 回归正例 5：黄昏/夜间偏暗光环（V=145 < 旧硬编码 165）仍通过零色值相对环检测命中。
+        Image pos_dusk(w, h, PixelFormat::BGR24, 0);
+        pos_dusk.fill_bgr(42, 46, 54);
+        const int half_d = static_cast<int>(std::lround(60.0 * s));
+        for (int y = std::max(0, btn.y - half_d); y < std::min(h, btn.y + half_d + 1); ++y) {
+            std::uint8_t* row = pos_dusk.row(y);
+            for (int x = std::max(0, btn.x - half_d); x < std::min(w, btn.x + half_d + 1); ++x) {
+                const double d = std::hypot(static_cast<double>(x - btn.x), static_cast<double>(y - btn.y)) / s;
+                if (d <= 30.0) {
+                    row[x * 3 + 0] = 32;
+                    row[x * 3 + 1] = 34;
+                    row[x * 3 + 2] = 36;
+                } else if (d >= 34.0 && d <= 45.0) {
+                    row[x * 3 + 0] = 52;
+                    row[x * 3 + 1] = 132;
+                    row[x * 3 + 2] = 145;
+                }
+            }
+        }
+        EXPECT_TRUE(detect_is_sprinting(pos_dusk.view(), mapper));
     }
 
     // 若本地留存实机 720P/1080P 脱敏截图，顺带执行离线零回归核验（无 artifacts 的干净 CI 自动跳过）。
@@ -5681,4 +5714,28 @@ PETIT_TEST(v10_patrol_config_validates_auto_jump_strict_bool) {
         R"({"auto_jump":1})", 165.0, "PetitCoastalFishing");
     EXPECT_FALSE(bad_int.ok);
     EXPECT_EQ(bad_int.reject_code, std::string("CONFIG_TYPE_MISMATCH"));
+}
+
+// 上游 #1789：巡逻主视带（y ∈ [110, 600)@720p）海面占比必须忽略顶部远海地平线（y < 110），
+// 并在海面真正进入中带后迅速越过 kPatrolOceanMinRatio (0.08)。
+PETIT_TEST(v10_horizon_patrol_band_ocean_ratio_ignores_top_horizon) {
+    constexpr int w = 320;
+    constexpr int h = 180;
+    Image horizon_only(w, h, 1, 0);
+    // 顶部 y ∈ [0, 27) 对应 720p y ∈ [0, 108)：占全图 15%，但主视带 y ∈ [27, 150) 为 0%。
+    const int top_end = h * 108 / 720;
+    for (int y = 0; y < top_end; ++y) {
+        std::fill_n(horizon_only.row(y), w, static_cast<std::uint8_t>(255));
+    }
+    EXPECT_TRUE(patrol_internal::patrol_band_ocean_ratio(horizon_only.view()) < 1e-6);
+
+    Image patrol_entered = horizon_only.clone();
+    const int y0 = h * 110 / 720;
+    const int y1 = h * 210 / 720;
+    for (int y = y0; y < y1; ++y) {
+        std::fill_n(patrol_entered.row(y), w, static_cast<std::uint8_t>(255));
+    }
+    const double entered_ratio = patrol_internal::patrol_band_ocean_ratio(patrol_entered.view());
+    EXPECT_TRUE(entered_ratio >= patrol_internal::kPatrolOceanMinRatio);
+    EXPECT_TRUE(entered_ratio > 0.18 && entered_ratio < 0.23);
 }
