@@ -122,6 +122,10 @@ PETIT_TEST(eat_slot_hidden_no_blind_click_and_real_trigger_source) {
               std::string("瞄准低体力"));
     EXPECT_EQ(std::string(petit::services::eat_trigger_source_cn(EatTriggerSource::PostCatchZero)),
               std::string("上鱼后零值"));
+    EXPECT_EQ(std::string(petit::services::eat_trigger_source_code(EatTriggerSource::PortableGauge)),
+              std::string("portable_gauge"));
+    EXPECT_EQ(std::string(petit::services::eat_trigger_source_cn(EatTriggerSource::PortableGauge)),
+              std::string("便携低体力读数"));
     EXPECT_TRUE(petit::services::is_visual_only_aim_trigger(EatTriggerSource::AimHungerZero));
     EXPECT_TRUE(petit::services::is_visual_only_aim_trigger(EatTriggerSource::AimLowStaminaToast));
     EXPECT_FALSE(petit::services::is_visual_only_aim_trigger(EatTriggerSource::AimOcrNoStamina));
@@ -198,11 +202,15 @@ PETIT_TEST(eat_slot_hidden_no_blind_click_and_real_trigger_source) {
         EXPECT_TRUE(res.message.find("触发源=强制补食") == std::string::npos);
         EXPECT_TRUE(res.message.find("快捷食物栏不可见") != std::string::npos);
         EXPECT_TRUE(res.message.find("eat_pt=") != std::string::npos);
+        EXPECT_TRUE(res.message.find("hud_probe(") != std::string::npos);
+        EXPECT_TRUE(res.message.find("vis=0") != std::string::npos);
+        EXPECT_TRUE(res.message.find("roi=[") != std::string::npos);
         EXPECT_TRUE(res.message.find("进食后未能确认体力恢复") == std::string::npos);
     }
-    // 2) 非权威触发源（AimLowStaminaToast / PostCatchZero）+ 快捷栏不可见且无指示 ->
+    // 2) 非权威触发源（AimLowStaminaToast / PostCatchZero / PortableGauge）+ 快捷栏不可见且无指示 ->
     //    按游戏真实机制判定体力充足，0 盲点返回 NotNeeded，绝不误停机。
-    for (const EatTriggerSource src : {EatTriggerSource::AimLowStaminaToast, EatTriggerSource::PostCatchZero}) {
+    for (const EatTriggerSource src :
+         {EatTriggerSource::AimLowStaminaToast, EatTriggerSource::PostCatchZero, EatTriggerSource::PortableGauge}) {
         ScopedEatTriggerSource scope(src);
         const petit::AutoEatResult res = petit::run_auto_eat(ctx, cfg, /*force_attempt=*/true);
         EXPECT_EQ(res.outcome, petit::EatOutcome::NotNeeded);
@@ -210,6 +218,62 @@ PETIT_TEST(eat_slot_hidden_no_blind_click_and_real_trigger_source) {
         EXPECT_EQ(tb.clicks, 0);
         EXPECT_EQ(tb.short_clicks, 0);
         EXPECT_TRUE(res.stop_reason_code.empty());
+    }
+}
+
+PETIT_TEST(eat_food_slot_hud_probe_diagnostics_and_portable_source) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::FoodVision food;
+
+    // 1) 空图/极小图安全返回 frame_valid=false，不抛异常。
+    {
+        const auto empty_probe = food.diagnose_food_slot(petit::ImageView{}, mapper);
+        EXPECT_FALSE(empty_probe.ready);
+        EXPECT_FALSE(empty_probe.frame_valid);
+        EXPECT_FALSE(empty_probe.slot_visible);
+        const std::string s = empty_probe.format_summary();
+        EXPECT_TRUE(s.find("hud_probe(ready=0,valid=0") != std::string::npos);
+
+        petit::Image tiny(32, 32, petit::PixelFormat::BGR24, 80);
+        const auto tiny_probe = food.diagnose_food_slot(tiny.view(), mapper);
+        EXPECT_FALSE(tiny_probe.frame_valid);
+    }
+
+    // 2) 均匀纯色背景 -> frame_valid=true, slot_visible=false。
+    petit::Image bg(1280, 720, petit::PixelFormat::BGR24);
+    bg.fill_bgr(155, 165, 160);
+    {
+        const auto p = food.diagnose_food_slot(bg.view(), mapper);
+        EXPECT_TRUE(p.frame_valid);
+        EXPECT_FALSE(p.slot_visible);
+        EXPECT_TRUE(p.slot_roi.w >= 16 && p.slot_roi.h >= 16);
+        const std::string s = p.format_summary();
+        EXPECT_TRUE(s.find("valid=1,bag=0,vis=0") != std::string::npos);
+    }
+
+    // 3) 在 food_slot 中心绘制半透明深色圆盘 (r=34px) -> slot_visible=true 且扇区/环差指标达标。
+    petit::Image with_slot = bg.clone();
+    const petit::Rect slot_roi = mapper.bottom_anchored_roi("food_slot", 0).clamped(1280, 720);
+    const double cx = static_cast<double>(slot_roi.x) + static_cast<double>(slot_roi.w) * 0.5;
+    const double cy = static_cast<double>(slot_roi.y) + static_cast<double>(slot_roi.h) * 0.5;
+    for (int y = std::max(0, slot_roi.y - 20); y < std::min(720, slot_roi.bottom() + 20); ++y) {
+        for (int x = std::max(0, slot_roi.x - 20); x < std::min(1280, slot_roi.right() + 20); ++x) {
+            if (std::hypot(static_cast<double>(x) - cx, static_cast<double>(y) - cy) <= 34.0) {
+                std::uint8_t* p = with_slot.ptr(x, y);
+                p[0] = 45;
+                p[1] = 52;
+                p[2] = 50;
+            }
+        }
+    }
+    {
+        const auto p = food.diagnose_food_slot(with_slot.view(), mapper);
+        EXPECT_TRUE(p.frame_valid);
+        EXPECT_TRUE(p.slot_visible);
+        EXPECT_TRUE(p.darker_sectors >= 8);
+        EXPECT_TRUE(p.ring_diff >= 10.0);
+        const std::string s = p.format_summary();
+        EXPECT_TRUE(s.find("vis=1") != std::string::npos);
     }
 }
 

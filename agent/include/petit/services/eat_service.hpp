@@ -45,6 +45,7 @@ enum class EatTriggerSource : std::uint8_t {
     AimOcrNoStamina,    // 瞄准期 OCR 证实低体力提示（aim_ocr_no_stamina）
     ReelStamina,        // 等咬/收线阶段低体力提示（reel_stamina）
     PostCatchZero,      // 钓获上鱼后快检体力归零（post_catch_zero）
+    PortableGauge,      // 便携低体力读数触发（portable_gauge）
     Forced,             // 未细分来源的强制补食（forced）
 };
 

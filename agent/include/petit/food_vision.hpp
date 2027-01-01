@@ -140,6 +140,26 @@ struct FoodStatus {
     double empty_score = 0.0;
 };
 
+// 移动端快捷食物槽失败诊断探针（仅用于 SlotHidden / 进食前置失败证据，严禁依赖 PC food_z_key.png）。
+struct FoodSlotHudProbe {
+    bool ready = false;
+    bool frame_valid = false;
+    bool bag_open = false;
+    bool slot_visible = false;
+    double zero_score = 0.0;
+    bool zero_geom_ok = false;
+    double toast_score = 0.0;
+    double empty_score = 0.0;
+    int darker_sectors = 0;
+    int color_diff_sectors = 0;
+    double ring_diff = 0.0;
+    double dark_in_ratio = 0.0;
+    double ring_in_mean = 0.0;
+    Rect slot_roi{};
+
+    [[nodiscard]] std::string format_summary() const;
+};
+
 enum class FoodBagKind {
     None,
     PortableFoodBag,             // 「便携餐食包」编辑态（消耗品页签 + 左下餐食槽或橙色移除钮）
@@ -290,6 +310,9 @@ public:
 
     // 校验大世界右侧快捷食物槽是否可见（严格兼容移动端挥斧/挥工具期间动态隐藏特性）。
     bool is_quick_food_slot_visible(const ImageView& frame, const CoordMapper& mapper) const;
+
+    // 采集移动端快捷食物槽模板分、同心暗盘几何分与 ROI（仅用于 SlotHidden 失败诊断，零异常安全）。
+    [[nodiscard]] FoodSlotHudProbe diagnose_food_slot(const ImageView& frame, const CoordMapper& mapper) const;
 
     FoodStatus inspect(const ImageView& frame, const CoordMapper& mapper) const;
 

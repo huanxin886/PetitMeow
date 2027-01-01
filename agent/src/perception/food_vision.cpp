@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <vector>
 
 #include "petit/common/math/angle.hpp"
@@ -727,25 +728,30 @@ FoodBagHit FoodVision::detect_food_bag_open(const ImageView& frame, const CoordM
     return hit;
 }
 
-bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordMapper& mapper) const {
-    if (frame.empty() || frame.channels() < 3) {
-        return false;
-    }
-    if (detect_food_bag_open(frame, mapper).is_any_bag_open()) {
-        return false;
-    }
-    if (match_hunger_zero(frame, mapper) >= kZeroMaskCcThreshold) {
-        return true;
-    }
-    if (!empty_gray_.empty() && match_empty_slot(frame, mapper) >= kEmptySlotGrayCcThreshold) {
-        return true;
-    }
+namespace {
 
+struct FoodSlotDiscMetrics {
+    bool computed = false;
+    bool visible = false;
+    int darker_sectors = 0;
+    int color_diff_sectors = 0;
+    double ring_diff = 0.0;
+    double dark_in_ratio = 0.0;
+    double ring_in_mean = 0.0;
+    Rect slot_roi{};
+};
+
+FoodSlotDiscMetrics measure_quick_food_slot_disc(const ImageView& frame, const CoordMapper& mapper) {
+    FoodSlotDiscMetrics out{};
+    if (frame.empty() || frame.channels() < 3) {
+        return out;
+    }
     // 移动端实机标定（45 帧正负全覆盖）：快捷食物槽可见时为半透明暗圆形底盘（r≈34px），
     // 挥斧/精准种植/自动淡出隐藏期该位置露出 3D 场景，无暗盘轮廓。
     const Rect slot_roi = mapper.bottom_anchored_roi("food_slot", 0).clamped(frame.width(), frame.height());
+    out.slot_roi = slot_roi;
     if (slot_roi.w < 16 || slot_roi.h < 16) {
-        return false;
+        return out;
     }
     const double s = std::max(0.25, mapper.scale());
     const double cx = static_cast<double>(slot_roi.x) + static_cast<double>(slot_roi.w) * 0.5;
@@ -761,7 +767,7 @@ bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordM
     const int y0 = std::max(0, static_cast<int>(std::floor(cy - r_out_hi)));
     const int y1 = std::min(frame.height() - 1, static_cast<int>(std::ceil(cy + r_out_hi)));
     if (x1 <= x0 || y1 <= y0) {
-        return false;
+        return out;
     }
 
     constexpr int kSectors = 16;
@@ -824,7 +830,7 @@ bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordM
         }
     }
     if (disc_total <= 0 || ring_in_n <= 0 || ring_out_n <= 0) {
-        return false;
+        return out;
     }
 
     int darker_sec = 0;
@@ -861,7 +867,85 @@ bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordM
         (darker_sec >= 10 && ring_diff >= 12.0 && (dark_in_ratio >= 0.25 || ring_in_mean <= 165.0));
     const bool bright_icon_visible =
         (color_diff_sec >= 12) || (color_diff_sec >= 8 && (darker_sec >= 6 || ring_diff >= 8.0));
-    return dark_disc_visible || sunlit_disc_visible || bright_icon_visible;
+
+    out.computed = true;
+    out.darker_sectors = darker_sec;
+    out.color_diff_sectors = color_diff_sec;
+    out.ring_diff = ring_diff;
+    out.dark_in_ratio = dark_in_ratio;
+    out.ring_in_mean = ring_in_mean;
+    out.visible = dark_disc_visible || sunlit_disc_visible || bright_icon_visible;
+    return out;
+}
+
+} // namespace
+
+std::string FoodSlotHudProbe::format_summary() const {
+    auto safe_d = [](double v) noexcept -> double {
+        return std::isfinite(v) ? v : 0.0;
+    };
+    char buf[256];
+    std::snprintf(
+        buf, sizeof(buf),
+        "hud_probe(ready=%d,valid=%d,bag=%d,vis=%d,zero=%.2f/g%d,toast=%.2f,empty=%.2f,"
+        "sec=%d/%d,rdiff=%.1f,dark=%.2f,rin=%.0f,roi=[%d,%d,%d,%d])",
+        ready ? 1 : 0,
+        frame_valid ? 1 : 0,
+        bag_open ? 1 : 0,
+        slot_visible ? 1 : 0,
+        safe_d(zero_score),
+        zero_geom_ok ? 1 : 0,
+        safe_d(toast_score),
+        safe_d(empty_score),
+        darker_sectors,
+        color_diff_sectors,
+        safe_d(ring_diff),
+        safe_d(dark_in_ratio),
+        safe_d(ring_in_mean),
+        slot_roi.x, slot_roi.y, slot_roi.w, slot_roi.h);
+    return std::string(buf);
+}
+
+bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordMapper& mapper) const {
+    if (frame.empty() || frame.channels() < 3) {
+        return false;
+    }
+    if (detect_food_bag_open(frame, mapper).is_any_bag_open()) {
+        return false;
+    }
+    if (match_hunger_zero(frame, mapper) >= kZeroMaskCcThreshold) {
+        return true;
+    }
+    if (!empty_gray_.empty() && match_empty_slot(frame, mapper) >= kEmptySlotGrayCcThreshold) {
+        return true;
+    }
+    return measure_quick_food_slot_disc(frame, mapper).visible;
+}
+
+FoodSlotHudProbe FoodVision::diagnose_food_slot(const ImageView& frame, const CoordMapper& mapper) const {
+    FoodSlotHudProbe probe{};
+    probe.ready = has_zero_mask() || has_empty_template() || has_no_stamina_template();
+    if (frame.empty() || frame.channels() < 3 || frame.width() < 64 || frame.height() < 64) {
+        return probe;
+    }
+    probe.frame_valid = true;
+    probe.bag_open = detect_food_bag_open(frame, mapper).is_any_bag_open();
+    probe.zero_score = match_hunger_zero(frame, mapper, &probe.zero_geom_ok);
+    probe.toast_score = match_low_stamina_toast(frame, mapper);
+    probe.empty_score = empty_gray_.empty() ? 0.0 : match_empty_slot(frame, mapper);
+    const FoodSlotDiscMetrics disc = measure_quick_food_slot_disc(frame, mapper);
+    probe.slot_roi = disc.slot_roi;
+    probe.darker_sectors = disc.darker_sectors;
+    probe.color_diff_sectors = disc.color_diff_sectors;
+    probe.ring_diff = disc.ring_diff;
+    probe.dark_in_ratio = disc.dark_in_ratio;
+    probe.ring_in_mean = disc.ring_in_mean;
+    probe.slot_visible =
+        !probe.bag_open &&
+        (probe.zero_score >= kZeroMaskCcThreshold ||
+         (!empty_gray_.empty() && probe.empty_score >= kEmptySlotGrayCcThreshold) ||
+         disc.visible);
+    return probe;
 }
 
 FoodStatus FoodVision::inspect(const ImageView& frame, const CoordMapper& mapper) const {

@@ -73,12 +73,13 @@ struct TriggerSourceMeta {
     const char* cn;
 };
 
-constexpr std::array<TriggerSourceMeta, 6> kTriggerSourceTable = {{
+constexpr std::array<TriggerSourceMeta, 7> kTriggerSourceTable = {{
     {EatTriggerSource::AimHungerZero, "aim_hunger_zero", "瞄准零值"},
     {EatTriggerSource::AimLowStaminaToast, "aim_low_stamina_toast", "瞄准低体力"},
     {EatTriggerSource::AimOcrNoStamina, "aim_ocr_no_stamina", "瞄准OCR低体力"},
     {EatTriggerSource::ReelStamina, "reel_stamina", "收线低体力"},
     {EatTriggerSource::PostCatchZero, "post_catch_zero", "上鱼后零值"},
+    {EatTriggerSource::PortableGauge, "portable_gauge", "便携低体力读数"},
     {EatTriggerSource::Forced, "forced", "强制补食"},
 }};
 
@@ -702,6 +703,14 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
     bool slot_hidden_unresolved = false;
     bool saw_visible_slot_before_click = false;
     PreEatLumaGrid last_pre_luma{};
+    Image last_unwind_frame;
+
+    auto format_slot_hud_probe = [&](const ImageView& frame) -> std::string {
+        if (ctx.food == nullptr || ctx.mapper == nullptr || frame.empty()) {
+            return {};
+        }
+        return " " + ctx.food->diagnose_food_slot(frame, *ctx.mapper).format_summary();
+    };
 
     // 即将因达最大尝试次数触发 CircuitBroken 前的有界安全退回：
     // 依次清理残留背包、过饱/奇迹弹窗；若仍非空闲 HUD（或暗幕覆盖）且允许返回键则发 1 次 BACK，绝不卡死在确认页。
@@ -713,6 +722,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
         auto cap = ctx.capture_into_perception(exit_fp);
         if (!cap.ok()) return;
         Image exit_img = std::move(cap.value);
+        last_unwind_frame = exit_img;
 
         if (const FoodBagHit b = detect_bag_open(ctx, exit_img.view()); b.is_any_bag_open()) {
             Image settled;
@@ -914,7 +924,9 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                             return finalize(
                                 EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
                                 "快捷食物栏不可见或按键坐标可能偏移（eat_pt=" + format_default_eat_pt() +
-                                    " 复核帧未检出快捷食物栏且无低体力/零值指示），已停止继续尝试，请检查快捷食物栏配置与坐标校准",
+                                    " 复核帧未检出快捷食物栏且无低体力/零值指示" +
+                                    format_slot_hud_probe(cur_fp->frame()) +
+                                    "），已停止继续尝试，请检查快捷食物栏配置与坐标校准",
                                 true, true);
                         }
                         // 游戏机制：体力充足时快捷食物栏自动隐藏。仅当存在权威 OCR 低体力实锤却找不到食槽时才熔断，
@@ -923,7 +935,9 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                             return finalize(
                                 EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
                                 "快捷食物栏不可见或按键坐标可能偏移（eat_pt=" + format_default_eat_pt() +
-                                    " 未检出快捷食物栏且当前帧无低体力/零值指示），已停止盲点，请检查快捷食物栏配置与坐标校准",
+                                    " 未检出快捷食物栏且当前帧无低体力/零值指示" +
+                                    format_slot_hud_probe(cur_fp->frame()) +
+                                    "），已停止盲点，请检查快捷食物栏配置与坐标校准",
                                 true, true);
                         }
                         return finalize(
@@ -946,6 +960,7 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                     return finalize(
                         EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
                         "快捷食物栏持续不可见未能复核（eat_pt=" + format_default_eat_pt() +
+                            format_slot_hud_probe(cur_fp->frame()) +
                             "），可能快捷栏未显示或按键坐标偏移，请检查快捷食物栏配置与坐标校准",
                         true, true);
                 } else {
@@ -981,7 +996,8 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
                 return finalize(
                     EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
                     "快捷食物栏不可见或按键坐标可能偏移（eat_pt=" + format_default_eat_pt() +
-                        " 未观测到生效证据），请检查快捷食物栏配置与坐标校准",
+                        " 未观测到生效证据" + format_slot_hud_probe(cur_fp->frame()) +
+                        "），请检查快捷食物栏配置与坐标校准",
                     true, true);
             }
             return finalize(EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::Unconfirmed,
@@ -1305,10 +1321,13 @@ AutoEatExecutionResult AutoEatService::execute_eat(ServiceContext& ctx,
     if (ctx.should_stop()) return stopped(true);
     if (slot_hidden_unresolved && !last_click_failed && !res.food_bag_misopened) {
         const Point ep = ctx.mapper->bottom_anchored_point("eat_button");
+        const ImageView diag_fv =
+            !last_unwind_frame.empty() ? last_unwind_frame.view() : initial_fp->frame();
         return finalize(
             EatOutcome::CircuitBroken, ErrorCode::GuardEatBlocked, EatStopReason::SlotHidden,
             "确认低体力/零值但快捷食物栏始终不可见（eat_pt=(" + std::to_string(ep.x) + "," +
-                std::to_string(ep.y) + ")），可能快捷栏未显示或按键坐标偏移，请检查快捷食物栏配置与坐标校准",
+                std::to_string(ep.y) + ")" + format_slot_hud_probe(diag_fv) +
+                "），可能快捷栏未显示或按键坐标偏移，请检查快捷食物栏配置与坐标校准",
             true, true);
     }
     const EatStopReason final_reason =
