@@ -423,6 +423,8 @@ enum class ReelOutcome {
     Timeout,
     Stopped,
     CaptureFailed,
+    NetworkRecovered,
+    NetworkFatal,
 };
 
 /**
@@ -470,6 +472,8 @@ struct ReelResult {
     bool saw_toast_visual_pop_in = false; // 相对起竿基线新弹出左侧暗底白字战利品横幅（区分 recent_reel_frames 盲兜底）
     bool ended_near_red_tension = false;  // 退出前 1.2s 内存在红线紧绷或高张力脉冲区间
     std::vector<Image> snap_check_crops;  // 最多 3 帧扩展 center_toast 裁剪（idle_streak==1 / end_frame / pre_idle）
+    std::string network_error_code;       // 仅 outcome == NetworkFatal 时填充
+    std::string network_message;          // 仅 outcome == NetworkFatal 时填充
 };
 
 struct FixedFishingResult {
@@ -507,10 +511,13 @@ ReelButtonVisual inspect_reel_button_visual(const ImageView& fv,
                                             const CoordMapper& mapper,
                                             const ImageView& calm_baseline = {});
 
+class NetworkReconnectGuard;
+
 ReelResult run_reel_loop(TaskContext& ctx,
                          const FixedFishingConfig& cfg,
                          IlluminantCache& illum_cache,
-                         const ImageView& calm_button_baseline = {});
+                         const ImageView& calm_button_baseline = {},
+                         NetworkReconnectGuard* net_guard = nullptr);
 
 FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig& cfg);
 

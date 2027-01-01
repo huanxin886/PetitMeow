@@ -809,12 +809,22 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                std::to_string(static_cast<int>(std::lround(bite_wait_ms))));
         const double reel_t0 = ctx.clock->now_s();
         detail::emit_info(ctx, "第 " + std::to_string(res.casts_attempted) + " 竿检测到咬钩，开始收线控线……");
-        ReelResult rr = run_reel_loop(ctx, cfg, illum_cache, wr.calm_button_baseline.view());
+        ReelResult rr = run_reel_loop(ctx, cfg, illum_cache, wr.calm_button_baseline.view(), &net_guard);
         const double reel_ms = std::max(0.0, (ctx.clock->now_s() - reel_t0) * 1000.0);
         funnel.record_stage_ms(FunnelStage::Reel, reel_ms);
         res.red_events += rr.red_events;
         res.pulse_taps += rr.pulse_taps;
         if (rr.outcome == ReelOutcome::Stopped) { res.reason = FishingStopReason::Stopped; break; }
+        if (rr.outcome == ReelOutcome::NetworkFatal) {
+            res.reason = FishingStopReason::NetworkFatal;
+            res.error_code = rr.network_error_code;
+            res.message = rr.network_message.empty() ? "收线期间检测到致命断线弹窗，已安全停止" : rr.network_message;
+            break;
+        }
+        if (rr.outcome == ReelOutcome::NetworkRecovered) {
+            detail::emit_info(ctx, "收线期间检测到网络断线弹窗并已自动重连恢复，继续下一竿");
+            continue;
+        }
         if (rr.outcome == ReelOutcome::CaptureFailed) {
             res.reason = FishingStopReason::CaptureFailed; res.message = "收线过程中截屏失败"; break;
         }

@@ -12,6 +12,7 @@
 #include "petit/common/input/input_guards.hpp"
 #include "petit/fishing_funnel.hpp"
 #include "petit/hud_icon_tiny_classifier.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/redline_detector.hpp"
 #include "petit/reel_background.hpp"
 
@@ -20,7 +21,8 @@ namespace petit {
 ReelResult run_reel_loop(TaskContext& ctx,
                          const FixedFishingConfig& cfg,
                          IlluminantCache& illum_cache,
-                         const ImageView& calm_button_baseline) {
+                         const ImageView& calm_button_baseline,
+                         NetworkReconnectGuard* net_guard) {
     PETIT_OP_SPAN(common::OpCategory::Action, "reel");
     ReelResult res{};
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr || ctx.mapper == nullptr) {
@@ -144,6 +146,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
         case ReelOutcome::Timeout: return "timeout";
         case ReelOutcome::Stopped: return "stopped";
         case ReelOutcome::CaptureFailed: return "capture_failed";
+        case ReelOutcome::NetworkRecovered: return "network_recovered";
+        case ReelOutcome::NetworkFatal: return "network_fatal";
         }
         return "unknown";
     };
@@ -207,6 +211,30 @@ ReelResult run_reel_loop(TaskContext& ctx,
     double last_ordinary_tap_up_s = -1.0;
     double last_reel_metric_t = start_s;
     double last_popup_check_t = start_s;
+    double last_net_check_t = start_s;
+    NetworkReconnectGuard local_net_guard{};
+    NetworkReconnectGuard& active_net_guard = (net_guard != nullptr) ? *net_guard : local_net_guard;
+    auto check_reel_network_prompt =
+        [&](const ImageView& frame_v) -> std::pair<bool, std::optional<ReelOutcome>> {
+        if (!detect_center_prompt_modal(frame_v, *ctx.mapper)) {
+            return {false, std::nullopt};
+        }
+        ensure_release();
+        const NetworkRecoveryResult nr = active_net_guard.check_and_recover(
+            ctx, frame_v, nullptr, /*require_visual_hint=*/false);
+        if (nr.outcome == NetworkRecoveryOutcome::Recovered) {
+            return {true, ReelOutcome::NetworkRecovered};
+        }
+        if (nr.outcome == NetworkRecoveryOutcome::Fatal) {
+            res.network_error_code = nr.error_code;
+            res.network_message = nr.message;
+            return {true, ReelOutcome::NetworkFatal};
+        }
+        if (nr.outcome == NetworkRecoveryOutcome::Stopped) {
+            return {true, ReelOutcome::Stopped};
+        }
+        return {true, std::nullopt};
+    };
     double last_bg_red_sample_t = start_s - 1.0;
     std::vector<Segment> bg_pending_segments;
     bg_pending_segments.reserve(6);
@@ -438,32 +466,17 @@ ReelResult run_reel_loop(TaskContext& ctx,
             return res;
         }
 
-        // 优先级 1.5：收线期间零 OCR 节流检测「好友互动总结」、「学会了/知道了」教学及月卡/季卡暗幕奖励弹窗。
-        if (post_elapsed >= 0.60 && (post_cap_s - last_popup_check_t) >= 1.0) {
-            last_popup_check_t = post_cap_s;
-            if (detect_friend_summary_popup(fv, *ctx.mapper).has_value() ||
-                detail::has_center_guide_modal_cue(fv, *ctx.mapper) ||
-                services::detect_dimmed_reward_overlay_cue_fast(fv, *ctx.mapper)) {
-                ensure_release();
-                if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
-                    idle_streak = 0;
-                    pull_no_spool_streak = 0;
-                    pull_unheld_no_spool_streak = 0;
-                    pull_unheld_no_spool_since_s = -1.0;
-                    pull_held_silent_since_s = -1.0;
-                    pull_unheld_silent_since_s = -1.0;
-                    pull_dead_hold_probe_until_s = -1e9;
-                    toast_pause_state = {};
-                    early_pull_recovery = {};
-                    ordinary_watchdog = {};
-                    reset_tension_trackers();
-                    ensure_hold();
-                    continue;
-                }
-                last_popup_check_t = post_cap_s + 4.0;
-                if (rp.maapetit_red_flush || !pulser.should_be_released_for_capture()) {
-                    ensure_hold();
-                }
+        // 优先级 1.2（#1854）：1.0s 节流检测居中网络断线弹窗，命中视觉门控即松手核验并在未确认断线时屏蔽空闲 HUD 误判。
+        bool center_modal_hint = false;
+        if ((post_cap_s - last_net_check_t) >= 1.0) {
+            last_net_check_t = post_cap_s;
+            const auto [modal_hint, net_oc] = check_reel_network_prompt(fv);
+            center_modal_hint = modal_hint;
+            if (net_oc.has_value()) {
+                res.outcome = *net_oc;
+                res.red_events = active_red_events();
+                res.end_frame = std::move(cap.value);
+                return res;
             }
         }
 
@@ -471,7 +484,21 @@ ReelResult run_reel_loop(TaskContext& ctx,
         // - 常规路径保持连续 2 帧确认防抖；
         // - 普通鱼庆祝尾段（>=3.6s 且吐司暂止）与海岸拉线鱼庆祝尾段（>=3.6s、已松手且连续 >=2 帧 >=0.14s 无渔轮、
         //   无活跃战斗按钮）下，若常驻 25 类 HUD 模型高置信确认持竿常态（RodCastNormal >= 0.88），直接单帧瞬退省 35~60ms。
-        if (post_elapsed >= cfg.idle_confirm_min_s && fishing_core::is_idle_hud(ctx, fv)) {
+        if (!center_modal_hint && post_elapsed >= cfg.idle_confirm_min_s && fishing_core::is_idle_hud(ctx, fv)) {
+            // 防止 1.0s 节流间隙刚弹出的断线弹窗在模糊背景上透出空闲 HUD 图标导致误判收竿完成。
+            const auto [idle_modal_hint, idle_net_oc] = check_reel_network_prompt(fv);
+            if (idle_modal_hint) {
+                last_net_check_t = post_cap_s;
+                if (idle_net_oc.has_value()) {
+                    res.outcome = *idle_net_oc;
+                    res.red_events = active_red_events();
+                    res.end_frame = std::move(cap.value);
+                    return res;
+                }
+                idle_streak = 0;
+                first_idle_snap_crop = Image{};
+                continue;
+            }
             ++idle_streak;
             if (post_elapsed >= 0.35 || cfg.idle_confirm_min_s <= 0.01) {
                 if (toast_pop_this_frame) {
@@ -529,6 +556,41 @@ ReelResult run_reel_loop(TaskContext& ctx,
             first_idle_snap_crop = Image{};
             if (post_elapsed >= std::max(0.35, cfg.idle_confirm_min_s - 0.35)) {
                 last_pre_idle_snap_crop = make_snap_crop(cap.value);
+            }
+        }
+
+        // 优先级 2.1（#1854）：首帧已见空闲 HUD 时先松手复核退环，严禁进入弹窗检测分支执行重按而误开新一竿。
+        if (idle_streak > 0) {
+            ensure_release();
+            last_ordinary_tap_up_s = -1.0;
+            ctx.clock->sleep_s(fishing_core::kReelIdlePopSleepS);
+            continue;
+        }
+
+        // 优先级 2.2：收线期间零 OCR 节流检测「好友互动总结」、「学会了/知道了」教学及月卡/季卡暗幕奖励弹窗。
+        // 核验/关窗期间动画可能已结束，严禁在弹窗分支内直接 ensure_hold()，统一 continue 交由下一新鲜帧先复核停止/网络/空闲 HUD。
+        if (post_elapsed >= 0.60 && (post_cap_s - last_popup_check_t) >= 1.0) {
+            last_popup_check_t = post_cap_s;
+            if (detect_friend_summary_popup(fv, *ctx.mapper).has_value() ||
+                detail::has_center_guide_modal_cue(fv, *ctx.mapper) ||
+                services::detect_dimmed_reward_overlay_cue_fast(fv, *ctx.mapper)) {
+                ensure_release();
+                if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
+                    idle_streak = 0;
+                    pull_no_spool_streak = 0;
+                    pull_unheld_no_spool_streak = 0;
+                    pull_unheld_no_spool_since_s = -1.0;
+                    pull_held_silent_since_s = -1.0;
+                    pull_unheld_silent_since_s = -1.0;
+                    pull_dead_hold_probe_until_s = -1e9;
+                    toast_pause_state = {};
+                    early_pull_recovery = {};
+                    ordinary_watchdog = {};
+                    reset_tension_trackers();
+                    continue;
+                }
+                last_popup_check_t = post_cap_s + 4.0;
+                continue;
             }
         }
 

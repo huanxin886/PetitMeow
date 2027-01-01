@@ -5132,7 +5132,7 @@ private:
                     nullptr, deadline_s_, eff_bobber, &pstats_, target.is_gold,
                     /*strict_pond_result=*/true, /*already_bitten=*/false,
                     /*allow_visual_toast_fallback=*/true, post_wait_s,
-                    cfg_.fast_bite, ImageView{}, {}, knock_silence_s);
+                    cfg_.fast_bite, ImageView{}, {}, knock_silence_s, &net_guard_);
                 const double reel_elapsed_s = std::max(0.0, ctx_.clock->now_s() - reel_t0_s);
 
                 // 回收本竿立即计数（异步 OCR 名称/新图鉴将在下一竿或结束前于主线程 poll/drain 安全合入）
@@ -5153,6 +5153,11 @@ private:
                                " reel=" + std::string(reel_outcome_to_tag(reel_outcome)));
 
                 if (reel_outcome == fishing_core::CastReelOutcome::Stopped || ctx_.should_stop()) {
+                    if (sub_out_.interrupt_reason == "network_fatal") {
+                        finish_fatal(sub_out_.error_code.empty() ? "NETWORK_DISCONNECTED" : sub_out_.error_code,
+                                     sub_out_.message.empty() ? "收线期间检测到致命断线弹窗，已安全停止" : sub_out_.message);
+                        return LoopExit::Fatal;
+                    }
                     return LoopExit::Stopped;
                 }
                 if (reel_outcome == fishing_core::CastReelOutcome::StaminaExhausted) {

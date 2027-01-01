@@ -528,7 +528,11 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     const auto rr = run_reel_loop(ctx, fcfg, illum, reel_calm_baseline.view());
                     reel_calm_baseline = {};
                     reel_calm_baseline_t = -1e9;
-                    if (rr.outcome == ReelOutcome::CaptureFailed) {
+                    if (rr.outcome == ReelOutcome::NetworkFatal) {
+                        res.ok = false;
+                        res.message = rr.network_message.empty() ? "收线期间检测到致命断线弹窗，已安全停止" : rr.network_message;
+                        break;
+                    } else if (rr.outcome == ReelOutcome::CaptureFailed) {
                         if (capture_tracker.on_failure(ctx, "收线过程中截屏失败", cap_err) !=
                             detail::TransientCaptureAction::Retry) {
                             res.ok = false;

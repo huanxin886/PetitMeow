@@ -14,6 +14,7 @@
 #include "petit/fishing_tuning_profile.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/redline_detector.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
@@ -1344,6 +1345,259 @@ PETIT_TEST(RunReelLoopEndToEnd_MaaPetitRedFlushGiantFishHighDutyAndZeroYellowLoc
     EXPECT_EQ(ups_in_yellow, 0);
     EXPECT_TRUE(peak_red_hold_s > 0.10 && peak_red_hold_s < 0.35);
     EXPECT_TRUE(overall_duty >= 0.82);
+}
+
+// 14. #1854: 空闲首帧优先确认退环，严禁先进入弹窗检测分支执行松手/重按而误开新一竿。
+PETIT_TEST(RunReelLoop_IdleFirstFrameSkipsPopupCheckAndNeverRecasts) {
+    CoordMapper mapper(1280, 720);
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(95, 85, 55);
+
+    auto make_cream_cue_frame = [&]() {
+        Image img = calm.clone();
+        const Rect r = mapper.roi("blocking_modal").clamped(1280, 720);
+        for (int y = r.y; y < r.bottom(); ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = r.x; x < r.right(); ++x) {
+                row[x * 3 + 0] = 205;
+                row[x * 3 + 1] = 224;
+                row[x * 3 + 2] = 232;
+            }
+        }
+        return img;
+    };
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    IlluminantCache illum;
+    BiteDetector bite;
+    VisionBundle vb;
+
+    struct CountingOcr final : IOcrProvider {
+        int calls = 0;
+        std::vector<OcrHit> recognize(const ImageView&, const Rect&) override {
+            ++calls;
+            return {};
+        }
+    } ocr;
+
+    const double t0 = clock.now_s();
+    double idle_entered_t = -1.0;
+    LambdaHudProbe hud([&]() {
+        const bool idle = (clock.now_s() - t0) >= 1.10;
+        if (idle && idle_entered_t < 0.0) idle_entered_t = clock.now_s();
+        return idle;
+    });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.060);
+        const double dt = clock.now_s() - t0;
+        // 1.10s 起进入空闲 HUD 且同时存在米白中心视觉假阳性线索（模拟岸边暖金景物）。
+        if (dt >= 1.10) {
+            return make_cream_cue_frame();
+        }
+        Image img = calm.clone();
+        draw_white_reel_spool(img);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.vision = &vb;
+    ctx.ocr = &ocr;
+
+    FixedFishingConfig cfg{};
+    cfg.cast_strategy = CastStrategy::V040Adaptive;
+    cfg.gentle_redline = true;
+    cfg.reel_timeout_s = 6.0;
+    cfg.idle_confirm_min_s = 0.80;
+    cfg.ocr_catch_name = false;
+
+    const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+    EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+    EXPECT_EQ(ocr.calls, 0);
+    EXPECT_TRUE(idle_entered_t >= 0.0);
+    int downs_after_idle = 0;
+    for (const auto& ev : touch.events) {
+        if (ev.op == "down" && ev.ts >= idle_entered_t) {
+            ++downs_after_idle;
+        }
+    }
+    EXPECT_EQ(downs_after_idle, 0);
+}
+
+// 15. #1854: 弹窗核验返回 false 后不得立刻 ensure_hold()，必须先采下一新鲜帧复核空闲 HUD，防止误开新一竿。
+PETIT_TEST(RunReelLoop_PopupDismissFalseDoesNotImmediateReholdBeforeFreshFrame) {
+    CoordMapper mapper(1280, 720);
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(95, 85, 55);
+
+    auto make_cream_cue_frame = [&]() {
+        Image img = calm.clone();
+        const Rect r = mapper.roi("blocking_modal").clamped(1280, 720);
+        for (int y = r.y; y < r.bottom(); ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = r.x; x < r.right(); ++x) {
+                row[x * 3 + 0] = 205;
+                row[x * 3 + 1] = 224;
+                row[x * 3 + 2] = 232;
+            }
+        }
+        return img;
+    };
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    IlluminantCache illum;
+    BiteDetector bite;
+    VisionBundle vb;
+
+    bool ocr_ran = false;
+    double ocr_ran_t = -1.0;
+    struct SlowEmptyOcr final : IOcrProvider {
+        FakeClock* clk = nullptr;
+        bool* ran = nullptr;
+        double* ran_t = nullptr;
+        std::vector<OcrHit> recognize(const ImageView&, const Rect&) override {
+            clk->sleep_s(0.25);
+            *ran = true;
+            if (*ran_t < 0.0) *ran_t = clk->now_s();
+            return {};
+        }
+    } ocr;
+    ocr.clk = &clock;
+    ocr.ran = &ocr_ran;
+    ocr.ran_t = &ocr_ran_t;
+
+    const double t0 = clock.now_s();
+    // 弹窗 OCR 执行完成后（落地动画已结束），下一帧立即进入空闲 HUD。
+    LambdaHudProbe hud([&]() { return ocr_ran; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.060);
+        const double dt = clock.now_s() - t0;
+        if (!ocr_ran && dt >= 1.02) {
+            return make_cream_cue_frame();
+        }
+        Image img = calm.clone();
+        if (!ocr_ran) {
+            draw_white_reel_spool(img);
+        }
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.vision = &vb;
+    ctx.ocr = &ocr;
+
+    FixedFishingConfig cfg{};
+    cfg.cast_strategy = CastStrategy::V040Adaptive;
+    cfg.gentle_redline = true;
+    cfg.reel_timeout_s = 6.0;
+    cfg.idle_confirm_min_s = 0.80;
+    cfg.ocr_catch_name = false;
+
+    const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view());
+    EXPECT_EQ(rr.outcome, ReelOutcome::Caught);
+    EXPECT_TRUE(ocr_ran);
+    int downs_after_ocr = 0;
+    for (const auto& ev : touch.events) {
+        if (ev.op == "down" && ev.ts >= ocr_ran_t) {
+            ++downs_after_ocr;
+        }
+    }
+    EXPECT_EQ(downs_after_ocr, 0);
+}
+
+// 16. #1854: 1.0s 节流间隙弹出居中网络断线/异地登录弹窗时，即便模糊背景透出空闲 HUD 也不误判上鱼而是返回 NetworkFatal。
+PETIT_TEST(RunReelLoop_CenterNetworkPromptModalGuardsIdleAndReturnsNetworkFatal) {
+    CoordMapper mapper(1280, 720);
+    Image calm(1280, 720, 3);
+    calm.fill_bgr(95, 85, 55);
+
+    auto make_modal_frame = [&]() {
+        Image img(1280, 720, 3, 45);
+        auto fill_box = [&](int x0, int y0, int x1, int y1, std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+            for (int y = y0; y < y1; ++y) {
+                std::uint8_t* row = img.row(y);
+                for (int x = x0; x < x1; ++x) {
+                    row[x * 3 + 0] = b;
+                    row[x * 3 + 1] = g;
+                    row[x * 3 + 2] = r;
+                }
+            }
+        };
+        fill_box(390, 215, 890, 500, 214, 232, 240);
+        fill_box(390, 168, 890, 215, 56, 62, 68);
+        fill_box(430, 430, 615, 480, 62, 66, 72);
+        fill_box(650, 430, 855, 480, 58, 62, 68);
+        return img;
+    };
+    const Image modal_img = make_modal_frame();
+    EXPECT_TRUE(detect_center_prompt_modal(modal_img.view(), mapper));
+
+    FakeClock clock;
+    RecordingTouch touch;
+    touch.clock = &clock;
+    TouchGuard guard(touch, capability_for_backend(BackendMode::Shizuku));
+    IlluminantCache illum;
+    BiteDetector bite;
+    VisionBundle vb;
+
+    struct KickoutOcr final : IOcrProvider {
+        std::vector<OcrHit> recognize(const ImageView&, const Rect&) override {
+            return {{"您的账号已在其他设备登录", {430, 290, 360, 40}, 0.99}};
+        }
+    } ocr;
+
+    const double t0 = clock.now_s();
+    // 模拟 0.85s（在 1.0s 节流窗内）背景仍被误判为 idle HUD，但居中已弹出异地顶号弹窗。
+    LambdaHudProbe hud([&]() { return (clock.now_s() - t0) >= 0.82; });
+    LambdaFrames frames([&](int) {
+        clock.sleep_s(0.060);
+        const double dt = clock.now_s() - t0;
+        if (dt >= 0.82) {
+            return modal_img.clone();
+        }
+        Image img = calm.clone();
+        draw_white_reel_spool(img);
+        return img;
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.bite = &bite;
+    ctx.vision = &vb;
+    ctx.ocr = &ocr;
+
+    FixedFishingConfig cfg{};
+    cfg.cast_strategy = CastStrategy::V040Adaptive;
+    cfg.gentle_redline = true;
+    cfg.reel_timeout_s = 6.0;
+    cfg.idle_confirm_min_s = 0.80;
+    cfg.ocr_catch_name = false;
+
+    NetworkReconnectGuard net_guard{};
+    const ReelResult rr = run_reel_loop(ctx, cfg, illum, calm.view(), &net_guard);
+    EXPECT_EQ(rr.outcome, ReelOutcome::NetworkFatal);
+    EXPECT_TRUE(!rr.network_error_code.empty());
 }
 
 } // namespace

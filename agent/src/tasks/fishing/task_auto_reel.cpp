@@ -251,6 +251,13 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 res.reason = FishingStopReason::Stopped;
                 res.message = "已手动停止";
                 break;
+            } else if (rr.outcome == ReelOutcome::NetworkFatal) {
+                res.reason = FishingStopReason::NetworkFatal;
+                res.error_code = rr.network_error_code;
+                res.message = rr.network_message.empty() ? "收线期间检测到致命断线弹窗，已安全停止" : rr.network_message;
+                break;
+            } else if (rr.outcome == ReelOutcome::NetworkRecovered) {
+                detail::emit_info(ctx, "收线期间检测到网络断线弹窗并已自动重连恢复，继续待机监听");
             } else if (rr.outcome == ReelOutcome::CaptureFailed) {
                 if (capture_tracker.on_failure(ctx, "收线过程中截屏失败", cap_err) ==
                     detail::TransientCaptureAction::Retry) {

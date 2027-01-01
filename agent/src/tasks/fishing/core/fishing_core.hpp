@@ -258,6 +258,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx, const PatrolFishingConfi
                                       bool fast_bite = false,
                                       const ImageView& pre_calm_button_baseline = {},
                                       std::function<bool(const ImageView&)> passive_frame_poll = {},
-                                      double knock_silence_timeout_s = 0.0);
+                                      double knock_silence_timeout_s = 0.0,
+                                      NetworkReconnectGuard* net_guard = nullptr);
 
 } // namespace petit::fishing_core

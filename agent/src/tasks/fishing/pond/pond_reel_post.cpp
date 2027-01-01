@@ -293,7 +293,8 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                                           tuning.fast_bite,
                                           early_calm_baseline.view(),
                                           std::move(passive_visit_poll),
-                                          pond_knock_silence_s);
+                                          pond_knock_silence_s,
+                                          &net_guard);
             kpi.reel_phase_ms += std::max(0.0, (ctx.clock->now_s() - reel_call_t0) * 1000.0);
             if (reel == detail::PondReelOutcome::Caught) {
                 funnel.record_catch();

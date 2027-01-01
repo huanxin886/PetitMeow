@@ -523,7 +523,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                       bool fast_bite,
                                       const ImageView& pre_calm_button_baseline,
                                       std::function<bool(const ImageView&)> passive_frame_poll,
-                                      double knock_silence_timeout_s) {
+                                      double knock_silence_timeout_s,
+                                      NetworkReconnectGuard* net_guard) {
     if (!ctx.bite || !ctx.frames || !ctx.clock || !ctx.mapper || !ctx.touch) {
         return CastReelOutcome::CaptureFailed;
     }
@@ -742,7 +743,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         const double reel_t0 = ctx.clock->now_s();
         const ImageView effective_calm_baseline =
             !calm_button_baseline.empty() ? calm_button_baseline.view() : pre_calm_button_baseline;
-        rr = run_reel_loop(ctx, fcfg, illum_cache, effective_calm_baseline);
+        rr = run_reel_loop(ctx, fcfg, illum_cache, effective_calm_baseline, net_guard);
         if (FishingFunnel* af = active_fishing_funnel()) {
             af->record_stage_s(FunnelStage::Reel, std::max(0.0, ctx.clock->now_s() - reel_t0));
         }
@@ -751,6 +752,17 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             return CastReelOutcome::Stopped;
         }
         if (rr.outcome != ReelOutcome::Caught && rr.outcome != ReelOutcome::NewCatch) {
+            if (rr.outcome == ReelOutcome::NetworkFatal) {
+                out.ok = false;
+                out.error_code = rr.network_error_code.empty() ? "NETWORK_DISCONNECTED" : rr.network_error_code;
+                out.interrupt_reason = "network_fatal";
+                out.message = rr.network_message.empty() ? "收线期间检测到致命断线弹窗，已安全停止" : rr.network_message;
+                return CastReelOutcome::Stopped;
+            }
+            if (rr.outcome == ReelOutcome::NetworkRecovered) {
+                detail::emit_info(ctx, "收线期间检测到网络断线弹窗并已自动重连恢复，跳过本竿继续巡逻");
+                return CastReelOutcome::Escaped;
+            }
             if (rr.outcome == ReelOutcome::Timeout) {
                 ++out.reel_timeouts;
                 if (session_stats != nullptr) ++session_stats->reel_timeouts;
@@ -982,7 +994,8 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
                                                bool fast_bite,
                                                const ImageView& pre_calm_button_baseline,
                                                std::function<bool(const ImageView&)> passive_frame_poll,
-                                               double knock_silence_timeout_s) {
+                                               double knock_silence_timeout_s,
+                                               NetworkReconnectGuard* net_guard) {
     fishing_core::PatrolSessionStats stats{
         "PetitInlandLakeFishing", "pond", session_id, session_start_s,
         escaped, result.bite_timeouts, result.reel_timeouts,
@@ -991,7 +1004,7 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
         ctx, cfg, illuminant, result, last_call_check_s,
         nullptr, deadline, bobber, &stats, gold, true, already_bitten,
         allow_visual_toast_fallback, max_post_wait_s, fast_bite, pre_calm_button_baseline,
-        std::move(passive_frame_poll), knock_silence_timeout_s);
+        std::move(passive_frame_poll), knock_silence_timeout_s, net_guard);
     escaped = stats.escaped;
     timeouts = stats.timeouts();
     switch (outcome) {
