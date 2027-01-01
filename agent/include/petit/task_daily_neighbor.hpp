@@ -137,6 +137,70 @@ bool is_indoor_hud_hits(const std::vector<OcrHit>& top_hud_hits, const CoordMapp
 std::optional<int> detect_black_exit_door_center_x(const ImageView& frame_bgr,
                                                    const CoordMapper& mapper) noexcept;
 
+// PR #1887：赠礼网格翻页预算、单品类/全量超时与总时长护栏常量。
+inline constexpr int kMaxGiftGridPages = 3;
+inline constexpr int kBudgetFilterScrolls = 5;
+inline constexpr int kBudgetAllScrolls = 30;
+inline constexpr double kBudgetItemTimeoutS = 12.0;
+inline constexpr double kBudgetAllTimeoutS = 45.0;
+inline constexpr double kGiftBaseTimeoutS = 60.0;
+
+// 赠礼页签内的子分类筛选范围：
+// - All：未筛选「全部」视图（扩展模式下最多 30 次下滑 / 31 页，单品类 45s 超时）；
+// - Subcategory：具体子分类视图（扩展模式下最多 5 次下滑 / 6 页，单品类 12s 超时）。
+enum class GiftGridFilterScope {
+    All,
+    Subcategory,
+};
+
+// 赠礼翻页预算模式：
+// - Standard：常规 3 页（2 次下滑）扫描，总时长上限 60s；
+// - ExtendedBudget：启用 PR #1887 扩展/家具扫描预算，总时长上限扩展至 105s（60s + 45s）。
+enum class GiftScrollBudgetMode {
+    Standard,
+    ExtendedBudget,
+};
+
+struct GiftScrollBudget {
+    int scroll_limit = kMaxGiftGridPages - 1;
+    double item_timeout_s = kGiftBaseTimeoutS;
+    double total_timeout_s = kGiftBaseTimeoutS;
+};
+
+// PR #1887 赠礼网格单页签翻页状态机（纯逻辑，供执行循环与单元测试共用）：
+// 维护剩余翻页配额、page==1 底行排满且停滞时的唯一偏移重试扣减，以及单品类/总时长截止线收敛。
+struct GiftGridScrollState {
+    int scroll_limit = kMaxGiftGridPages - 1;
+    int remaining_scrolls = kMaxGiftGridPages - 1;
+    int page = 0;
+    bool stagnant_retry_used = false;
+    double item_deadline_s = kGiftBaseTimeoutS;
+    double total_deadline_s = kGiftBaseTimeoutS;
+
+    static GiftGridScrollState start(const GiftScrollBudget& budget,
+                                     double now_s,
+                                     double total_deadline_s) noexcept;
+
+    double effective_deadline_s() const noexcept;
+    bool is_expired(double now_s) const noexcept;
+    bool can_scan_current_page(double now_s) const noexcept;
+    bool try_consume_stagnant_page1_retry(bool grid_is_full, double now_s) noexcept;
+    bool try_consume_next_scroll(double now_s) noexcept;
+};
+
+// 按配置分类与友邻偏好构建赠礼页签遍历顺序：
+// 显式指定单分类时仅扫描对应页签；Auto 模式优先遍历友邻偏好页签，并按顺序纳入家具、服装、其他全 6 页签。
+std::vector<DailyNeighborGiftCategory> build_gift_tab_order(std::string_view neighbor_name,
+                                                            DailyNeighborGiftCategory cat);
+
+// 判定指定赠礼页签是否属于需要启用 PR #1887 扩展翻页预算的分类（家具/服装/其他）。
+bool is_extended_gift_scroll_tab(DailyNeighborGiftCategory cat) noexcept;
+
+// 按页签、子分类筛选范围与预算模式计算 PR #1887 翻页次数上限、单品类超时与总时长上限。
+GiftScrollBudget compute_gift_scroll_budget(DailyNeighborGiftCategory tab,
+                                            GiftGridFilterScope filter,
+                                            GiftScrollBudgetMode mode) noexcept;
+
 // 实机 1280x720 标定的赠礼界面 4×4 弧形背包网格中心坐标（row∈[0,3], col∈[0,3]）。
 Point gift_grid_slot_center_720(int row_0based, int col_0based) noexcept;
 

@@ -42,8 +42,6 @@ constexpr double kMapTrackBtnX720 = 1122.0;
 constexpr double kMapTrackBtnY720 = 496.0;
 constexpr double kGiftCloseX720 = 1212.0;
 constexpr double kGiftCloseY720 = 45.0;
-constexpr int kMaxGiftGridPages = 3;
-constexpr int kMaxGiftSlotsPerVisit = 36;
 
 // 实机 1280x720 标定的赠礼界面 4×4 弧形背包网格中心坐标（由 MuMu 原生帧精确量测）。
 constexpr std::array<std::array<Point, 4>, 4> kGiftGridCenters720 = {{
@@ -308,6 +306,17 @@ bool gift_slot_looks_non_empty(const ImageView& frame_bgr,
         }
     }
     return (max_lum - min_lum) >= 55 || (total > 0 && sat_cnt * 100 >= total * 12);
+}
+
+// 判断赠礼 4×4 背包网格底行（第 4 行）是否全部排满物品，用于决定 page==1 停滞时是否值得执行一次偏移重试滑屏。
+bool gift_grid_bottom_row_full(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty()) return false;
+    for (int c = 0; c < 4; ++c) {
+        if (!gift_slot_looks_non_empty(frame_bgr, mapper, gift_grid_slot_center_720(3, c))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // 实时检测当前帧是否处于室内场景（基于实机标定的右上角顶栏右移 + 络米足迹消失特征）。
@@ -1106,41 +1115,6 @@ bool execute_neighbor_daily_chat(TaskContext& ctx,
     return progressed;
 }
 
-std::vector<DailyNeighborGiftCategory> build_gift_tab_order(std::string_view neighbor_name,
-                                                            DailyNeighborGiftCategory cat,
-                                                            bool include_extended_for_user_custom) {
-    std::vector<DailyNeighborGiftCategory> tabs;
-    auto push_unique = [&](DailyNeighborGiftCategory c) {
-        if (std::find(tabs.begin(), tabs.end(), c) == tabs.end()) {
-            tabs.push_back(c);
-        }
-    };
-
-    if (cat == DailyNeighborGiftCategory::Materials) {
-        push_unique(DailyNeighborGiftCategory::Materials);
-    } else if (cat == DailyNeighborGiftCategory::Consumables) {
-        push_unique(DailyNeighborGiftCategory::Consumables);
-    } else if (cat == DailyNeighborGiftCategory::Creatures) {
-        push_unique(DailyNeighborGiftCategory::Creatures);
-    } else {
-        if (auto pref = lookup_neighbor_gift_preference(neighbor_name); pref.has_value()) {
-            for (DailyNeighborGiftCategory c : pref->preferred_safe_tabs) {
-                push_unique(c);
-            }
-        }
-        push_unique(DailyNeighborGiftCategory::Materials);
-        push_unique(DailyNeighborGiftCategory::Consumables);
-        push_unique(DailyNeighborGiftCategory::Creatures);
-        // 仅在用户显式指定了自定义礼物名时，额外检索服装/家具/其他页签；自动回退绝不碰服装与家具！
-        if (include_extended_for_user_custom) {
-            push_unique(DailyNeighborGiftCategory::Furniture);
-            push_unique(DailyNeighborGiftCategory::Clothing);
-            push_unique(DailyNeighborGiftCategory::Other);
-        }
-    }
-    return tabs;
-}
-
 std::string extract_gift_card_title(const std::vector<OcrHit>& card_hits) {
     static constexpr std::array<std::string_view, 6> kIgnore = {
         "赠送", "送出", "拥有", "数量", "背包", "喜好清单",
@@ -1409,7 +1383,120 @@ std::optional<std::vector<BackpackSlotPrediction>> scan_gift_page_with_model(
 
 } // namespace
 
-// 执行「每日送礼」：进入赠礼界面，支持多页背包下滑翻页检索；
+std::vector<DailyNeighborGiftCategory> build_gift_tab_order(std::string_view neighbor_name,
+                                                            DailyNeighborGiftCategory cat) {
+    std::vector<DailyNeighborGiftCategory> tabs;
+    auto push_unique = [&](DailyNeighborGiftCategory c) {
+        if (std::find(tabs.begin(), tabs.end(), c) == tabs.end()) {
+            tabs.push_back(c);
+        }
+    };
+
+    switch (cat) {
+        case DailyNeighborGiftCategory::Materials:
+        case DailyNeighborGiftCategory::Consumables:
+        case DailyNeighborGiftCategory::Creatures:
+        case DailyNeighborGiftCategory::Clothing:
+        case DailyNeighborGiftCategory::Furniture:
+        case DailyNeighborGiftCategory::Other:
+            push_unique(cat);
+            return tabs;
+        case DailyNeighborGiftCategory::Auto:
+            break;
+    }
+
+    if (auto pref = lookup_neighbor_gift_preference(neighbor_name); pref.has_value()) {
+        for (DailyNeighborGiftCategory c : pref->preferred_safe_tabs) {
+            push_unique(c);
+        }
+    }
+    push_unique(DailyNeighborGiftCategory::Materials);
+    push_unique(DailyNeighborGiftCategory::Consumables);
+    push_unique(DailyNeighborGiftCategory::Creatures);
+    // 已开放服装、家具与其他分类参与自动回退检索，品质护栏仍全程硬拦截炫彩与非白名单金品。
+    push_unique(DailyNeighborGiftCategory::Furniture);
+    push_unique(DailyNeighborGiftCategory::Clothing);
+    push_unique(DailyNeighborGiftCategory::Other);
+    return tabs;
+}
+
+bool is_extended_gift_scroll_tab(DailyNeighborGiftCategory cat) noexcept {
+    return cat == DailyNeighborGiftCategory::Furniture ||
+           cat == DailyNeighborGiftCategory::Clothing ||
+           cat == DailyNeighborGiftCategory::Other;
+}
+
+GiftScrollBudget compute_gift_scroll_budget(DailyNeighborGiftCategory tab,
+                                            GiftGridFilterScope filter,
+                                            GiftScrollBudgetMode mode) noexcept {
+    if (mode != GiftScrollBudgetMode::ExtendedBudget) {
+        return GiftScrollBudget{
+            kMaxGiftGridPages - 1,
+            kGiftBaseTimeoutS,
+            kGiftBaseTimeoutS,
+        };
+    }
+    // PR #1887：仅「全部」未筛选视图（家具/服装/自动扩展全量扫页）允许 30 次下滑与 45s；
+    // 具体子分类或较窄页签限制在 5 次下滑与 12s，整次访问总超时统一扩展至 105s。
+    const bool unfiltered_all =
+        (filter == GiftGridFilterScope::All) &&
+        (tab == DailyNeighborGiftCategory::Furniture ||
+         tab == DailyNeighborGiftCategory::Clothing ||
+         tab == DailyNeighborGiftCategory::Auto);
+    return GiftScrollBudget{
+        unfiltered_all ? kBudgetAllScrolls : kBudgetFilterScrolls,
+        unfiltered_all ? kBudgetAllTimeoutS : kBudgetItemTimeoutS,
+        kGiftBaseTimeoutS + kBudgetAllTimeoutS,
+    };
+}
+
+GiftGridScrollState GiftGridScrollState::start(const GiftScrollBudget& budget,
+                                               double now_s,
+                                               double total_deadline_s) noexcept {
+    const int limit = std::max(0, budget.scroll_limit);
+    const double item_dl = std::min(total_deadline_s, now_s + std::max(0.0, budget.item_timeout_s));
+    GiftGridScrollState st{};
+    st.scroll_limit = limit;
+    st.remaining_scrolls = limit;
+    st.page = 0;
+    st.stagnant_retry_used = false;
+    st.item_deadline_s = item_dl;
+    st.total_deadline_s = total_deadline_s;
+    return st;
+}
+
+double GiftGridScrollState::effective_deadline_s() const noexcept {
+    return std::min(item_deadline_s, total_deadline_s);
+}
+
+bool GiftGridScrollState::is_expired(double now_s) const noexcept {
+    return now_s >= effective_deadline_s();
+}
+
+bool GiftGridScrollState::can_scan_current_page(double now_s) const noexcept {
+    return !is_expired(now_s) && page <= scroll_limit;
+}
+
+bool GiftGridScrollState::try_consume_stagnant_page1_retry(bool grid_is_full, double now_s) noexcept {
+    if (is_expired(now_s)) return false;
+    if (page != 1 || stagnant_retry_used || !grid_is_full || remaining_scrolls <= 0) {
+        return false;
+    }
+    stagnant_retry_used = true;
+    --remaining_scrolls;
+    return true;
+}
+
+bool GiftGridScrollState::try_consume_next_scroll(double now_s) noexcept {
+    if (is_expired(now_s) || remaining_scrolls <= 0) {
+        return false;
+    }
+    --remaining_scrolls;
+    ++page;
+    return true;
+}
+
+// 执行「每日送礼」：进入赠礼界面，支持多页背包下滑翻页检索与 PR #1887 扩展预算/超时护栏；
 // 优先级：用户自选物品 > 友邻最爱物品 > 友邻喜爱标签 > 中立安全回退，硬跳过友邻忌口/讨厌物品与炫彩/非白名单金品，
 // 若仍遇隐藏拒收（自动退回赠礼页），自动记录并换下一安全候选继续尝试。
 bool execute_neighbor_daily_gift(TaskContext& ctx,
@@ -1459,9 +1546,32 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
     const Rect grid_roi = detail::map_720(*ctx.mapper, 830.0, 80.0, 340.0, 315.0);
     const Point scroll_from = detail::map_pt_720(*ctx.mapper, 1000.0, 345.0);
     const Point scroll_to = detail::map_pt_720(*ctx.mapper, 1000.0, 125.0);
+    // 首屏翻页（page == 1）遇停滞时左偏避开右中浮层，避免误判已到底部。
+    const Point retry_scroll_from = detail::map_pt_720(*ctx.mapper, 915.0, 350.0);
+    const Point retry_scroll_to = detail::map_pt_720(*ctx.mapper, 915.0, 130.0);
+
+    const auto now_s = [&]() -> double {
+        return ctx.clock != nullptr ? ctx.clock->now_s() : 0.0;
+    };
+    const auto tabs = build_gift_tab_order(target_name, cfg.gift_category);
+    const bool visit_uses_extended_scan =
+        std::any_of(tabs.begin(), tabs.end(), is_extended_gift_scroll_tab);
+    const double total_timeout_s =
+        visit_uses_extended_scan ? (kGiftBaseTimeoutS + kBudgetAllTimeoutS) : kGiftBaseTimeoutS;
+    const double total_deadline_s = now_s() + total_timeout_s;
+
+    auto start_tab_scroll_state = [&](DailyNeighborGiftCategory tab) -> GiftGridScrollState {
+        const GiftScrollBudgetMode mode = is_extended_gift_scroll_tab(tab)
+                                              ? GiftScrollBudgetMode::ExtendedBudget
+                                              : GiftScrollBudgetMode::Standard;
+        const GiftGridFilterScope filter = (tab == DailyNeighborGiftCategory::Other)
+                                               ? GiftGridFilterScope::Subcategory
+                                               : GiftGridFilterScope::All;
+        const GiftScrollBudget budget = compute_gift_scroll_budget(tab, filter, mode);
+        return GiftGridScrollState::start(budget, now_s(), total_deadline_s);
+    };
 
     std::set<std::string> rejected_titles;
-    int total_slots_checked = 0;
 
     struct BestCandidate {
         bool valid = false;
@@ -1483,14 +1593,37 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
         return true;
     };
 
-    auto scroll_grid_next_page = [&](Image& page_frame) -> bool {
+    auto advance_to_next_page = [&](GiftGridScrollState& scroll_state, Image& page_frame) -> bool {
+        if (!scroll_state.try_consume_next_scroll(now_s())) return false;
         if (!ctx.touch->swipe(scroll_from.x, scroll_from.y, scroll_to.x, scroll_to.y, 420)) return false;
         sleep_interruptible(ctx, 0.55);
+        if (ctx.should_stop() || scroll_state.is_expired(now_s())) return false;
         auto nc = ctx.frames->capture();
         if (!nc.ok() || nc.value.empty()) return false;
-        const double diff = roi_mean_abs_diff(page_frame.view(), nc.value.view(), grid_roi);
-        page_frame = std::move(nc.value);
-        return diff >= 3.0;
+        double diff = roi_mean_abs_diff(page_frame.view(), nc.value.view(), grid_roi);
+        if (diff >= 3.0) {
+            page_frame = std::move(nc.value);
+            return true;
+        }
+        // page == 1 且底行排满时消耗 1 次剩余翻页配额执行偏移重试，重试后仍停滞则确认到底。
+        const bool grid_full = gift_grid_bottom_row_full(nc.value.view(), *ctx.mapper);
+        if (!scroll_state.try_consume_stagnant_page1_retry(grid_full, now_s())) {
+            return false;
+        }
+        if (!ctx.touch->swipe(retry_scroll_from.x, retry_scroll_from.y,
+                              retry_scroll_to.x, retry_scroll_to.y, 520)) {
+            return false;
+        }
+        sleep_interruptible(ctx, 0.55);
+        if (ctx.should_stop() || scroll_state.is_expired(now_s())) return false;
+        auto rc = ctx.frames->capture();
+        if (!rc.ok() || rc.value.empty()) return false;
+        diff = roi_mean_abs_diff(page_frame.view(), rc.value.view(), grid_roi);
+        if (diff >= 3.0) {
+            page_frame = std::move(rc.value);
+            return true;
+        }
+        return false;
     };
 
     auto send_recorded_slot_on_current_page =
@@ -1537,11 +1670,10 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
         return false;
     };
 
-    auto probe_pass0_slot_legacy = [&](int r, int c, Image& page_frame) -> bool {
-        if (total_slots_checked >= kMaxGiftSlotsPerVisit) return false;
+    auto probe_pass0_slot_legacy = [&](int r, int c, const GiftGridScrollState& scroll_state, Image& page_frame) -> bool {
+        if (scroll_state.is_expired(now_s())) return false;
         const Point slot_720 = gift_grid_slot_center_720(r, c);
         if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) return false;
-        ++total_slots_checked;
         const Point slot_pt = detail::map_pt_720(
             *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
         if (!ctx.touch->click(slot_pt.x, slot_pt.y)) return false;
@@ -1567,14 +1699,14 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
         return false;
     };
 
-    // Pass 0：用户显式自选物品列表（支持跨全 6 页签 + 多页下滑查找，命中立即赠送）
+    // Pass 0：用户显式自选物品列表（按目标分类或自动全 6 页签顺序多页下滑查找，命中立即赠送）
     if (!cfg.preferred_gift_names.empty()) {
-        const auto custom_tabs = build_gift_tab_order(target_name, cfg.gift_category, /*include_extended=*/true);
-        for (DailyNeighborGiftCategory tab : custom_tabs) {
-            if (ctx.should_stop() || total_slots_checked >= kMaxGiftSlotsPerVisit) break;
+        for (DailyNeighborGiftCategory tab : tabs) {
+            if (ctx.should_stop() || now_s() >= total_deadline_s) break;
             Image page_frame;
             if (!open_tab(tab, page_frame)) continue;
-            for (int page = 0; page < kMaxGiftGridPages && !ctx.should_stop(); ++page) {
+            GiftGridScrollState scroll_state = start_tab_scroll_state(tab);
+            while (!ctx.should_stop() && scroll_state.can_scan_current_page(now_s())) {
                 const auto model_preds = scan_gift_page_with_model(page_frame.view(), *ctx.mapper, bp, tab);
                 if (model_preds.has_value()) {
                     std::vector<BestCandidate> immediate_hits;
@@ -1603,52 +1735,48 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                         }
                     }
                     for (const auto& hit : immediate_hits) {
-                        if (ctx.should_stop() || total_slots_checked >= kMaxGiftSlotsPerVisit) break;
-                        ++total_slots_checked;
+                        if (ctx.should_stop() || scroll_state.is_expired(now_s())) break;
                         if (send_recorded_slot_on_current_page(hit, cfg.preferred_gift_names, page_frame)) {
                             return true;
                         }
                     }
                     for (const auto& [r, c] : uncertain_slots) {
-                        if (ctx.should_stop() || total_slots_checked >= kMaxGiftSlotsPerVisit) break;
-                        if (probe_pass0_slot_legacy(r, c, page_frame)) return true;
+                        if (ctx.should_stop() || scroll_state.is_expired(now_s())) break;
+                        if (probe_pass0_slot_legacy(r, c, scroll_state, page_frame)) return true;
                     }
                 } else {
-                    for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
-                        for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
-                            if (total_slots_checked >= kMaxGiftSlotsPerVisit) break;
-                            if (probe_pass0_slot_legacy(r, c, page_frame)) return true;
+                    for (int r = 0; r < 4 && !ctx.should_stop() && !scroll_state.is_expired(now_s()); ++r) {
+                        for (int c = 0; c < 4 && !ctx.should_stop() && !scroll_state.is_expired(now_s()); ++c) {
+                            if (probe_pass0_slot_legacy(r, c, scroll_state, page_frame)) return true;
                         }
                     }
                 }
-                if (page + 1 < kMaxGiftGridPages && !scroll_grid_next_page(page_frame)) break;
+                if (!advance_to_next_page(scroll_state, page_frame)) break;
             }
         }
     }
 
-    // Pass 1：按友邻偏好顺序扫描安全页签（仅材料/消耗品/生物，绝不碰服装家具）：
+    // Pass 1：按友邻偏好与配置分类顺序扫描页签（Auto 涵盖家具/服装/其他，按翻页配额与超时预算控制扫描上限）：
     // - 命中友邻最爱（tier=2）立即赠送；
     // - 命中喜爱标签（tier=1）记入本页最佳，扫完本页未见最爱时立即赠送该喜爱物品；
     // - 全程硬跳过命中友邻忌口标签（tier=-1）与炫彩/非白名单金品的物品。
-    const auto safe_tabs = build_gift_tab_order(target_name, cfg.gift_category, /*include_extended=*/false);
-    int safe_checked = 0;
     bool had_any_neutral = false;
     const std::vector<std::string> kNoCustomPreferred{};
-    for (DailyNeighborGiftCategory tab : safe_tabs) {
-        if (ctx.should_stop() || safe_checked >= kMaxGiftSlotsPerVisit) break;
+    for (DailyNeighborGiftCategory tab : tabs) {
+        if (ctx.should_stop() || now_s() >= total_deadline_s) break;
         Image page_frame;
         if (!open_tab(tab, page_frame)) continue;
 
+        GiftGridScrollState scroll_state = start_tab_scroll_state(tab);
         int rejections_in_tab = 0;
-        for (int page = 0; page < kMaxGiftGridPages && !ctx.should_stop(); ++page) {
+        while (!ctx.should_stop() && scroll_state.can_scan_current_page(now_s())) {
             BestCandidate page_best_liked{};
             BestCandidate page_first_neutral{};
 
             auto probe_pass1_slot_legacy = [&](int r, int c) -> bool {
-                if (safe_checked >= kMaxGiftSlotsPerVisit) return false;
+                if (scroll_state.is_expired(now_s())) return false;
                 const Point slot_720 = gift_grid_slot_center_720(r, c);
                 if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) return false;
-                ++safe_checked;
 
                 const Point slot_pt = detail::map_pt_720(
                     *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
@@ -1737,8 +1865,7 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                 }
 
                 for (const auto& hit : immediate_hits) {
-                    if (ctx.should_stop() || rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
-                    ++safe_checked;
+                    if (ctx.should_stop() || rejections_in_tab >= 2 || scroll_state.is_expired(now_s())) break;
                     bool rejected = false;
                     if (send_recorded_slot_on_current_page(hit, kNoCustomPreferred, page_frame, &rejected)) {
                         return true;
@@ -1747,7 +1874,7 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                 }
 
                 for (const auto& [r, c] : uncertain_slots) {
-                    if (ctx.should_stop() || rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+                    if (ctx.should_stop() || rejections_in_tab >= 2 || scroll_state.is_expired(now_s())) break;
                     if (probe_pass1_slot_legacy(r, c)) return true;
                 }
 
@@ -1755,21 +1882,21 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                 // 以覆盖仅在卡片标签中出现的偏好（如「饮品」「甜点」「烧烤」「炖菜」及颜色），同时保持命中快路径零多余点击。
                 if (cfg.prefer_favorite_gift && immediate_hits.empty() && !page_best_liked.valid) {
                     for (const auto& [r, c] : high_neutral_slots) {
-                        if (ctx.should_stop() || rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+                        if (ctx.should_stop() || rejections_in_tab >= 2 || scroll_state.is_expired(now_s())) break;
                         if (probe_pass1_slot_legacy(r, c)) return true;
                     }
                 }
             } else {
-                for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
-                    for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
-                        if (rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+                for (int r = 0; r < 4 && !ctx.should_stop() && !scroll_state.is_expired(now_s()); ++r) {
+                    for (int c = 0; c < 4 && !ctx.should_stop() && !scroll_state.is_expired(now_s()); ++c) {
+                        if (rejections_in_tab >= 2) break;
                         if (probe_pass1_slot_legacy(r, c)) return true;
                     }
-                    if (rejections_in_tab >= 2 || safe_checked >= kMaxGiftSlotsPerVisit) break;
+                    if (rejections_in_tab >= 2) break;
                 }
             }
 
-            if (rejections_in_tab >= 2) break;
+            if (rejections_in_tab >= 2 || ctx.should_stop() || scroll_state.is_expired(now_s())) break;
             if (page_best_liked.valid) {
                 bool rejected = false;
                 if (send_recorded_slot_on_current_page(page_best_liked, kNoCustomPreferred, page_frame, &rejected)) {
@@ -1778,22 +1905,21 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                 ++rejections_in_tab;
                 if (rejections_in_tab >= 2) break;
             }
-            // 未找到最爱/喜爱项时，若本分类已无下一页或达到扫描上限，先不急着送中立项，待扫完其余安全页签再兜底。
-            if (page + 1 < kMaxGiftGridPages && safe_checked < kMaxGiftSlotsPerVisit) {
-                if (!scroll_grid_next_page(page_frame)) break;
-            }
+            // 未找到最爱/喜爱项时，若仍有剩余翻页配额且未超时则继续下滑；否则先扫描其余页签，最后统一中立兜底。
+            if (!advance_to_next_page(scroll_state, page_frame)) break;
         }
     }
 
-    // Pass 2（安全中立兜底）：开启「优先喜爱」但背包中无任何最爱/喜爱项时，回到安全页签首屏赠送首个中立非忌口物品。
-    if (cfg.prefer_favorite_gift && had_any_neutral && !ctx.should_stop()) {
-        for (DailyNeighborGiftCategory tab : safe_tabs) {
-            if (ctx.should_stop()) break;
+    // Pass 2（中立安全兜底）：开启「优先喜爱」但背包中无任何最爱/喜爱项时，按顺序回到首屏赠送首个中立非忌口物品。
+    if (cfg.prefer_favorite_gift && had_any_neutral && !ctx.should_stop() && now_s() < total_deadline_s) {
+        for (DailyNeighborGiftCategory tab : tabs) {
+            if (ctx.should_stop() || now_s() >= total_deadline_s) break;
             Image page_frame;
             if (!open_tab(tab, page_frame)) continue;
             int rejections_in_tab = 0;
 
             auto probe_pass2_slot_legacy = [&](int r, int c) -> bool {
+                if (now_s() >= total_deadline_s) return false;
                 const Point slot_720 = gift_grid_slot_center_720(r, c);
                 if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) return false;
                 const Point slot_pt = detail::map_pt_720(
@@ -1851,7 +1977,7 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                     }
                 }
                 for (const auto& cand : safe_high_slots) {
-                    if (ctx.should_stop() || rejections_in_tab >= 2) break;
+                    if (ctx.should_stop() || rejections_in_tab >= 2 || now_s() >= total_deadline_s) break;
                     bool rejected = false;
                     if (send_recorded_slot_on_current_page(cand, kNoCustomPreferred, page_frame, &rejected)) {
                         return true;
@@ -1859,12 +1985,12 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                     if (rejected) ++rejections_in_tab;
                 }
                 for (const auto& [r, c] : uncertain_slots) {
-                    if (ctx.should_stop() || rejections_in_tab >= 2) break;
+                    if (ctx.should_stop() || rejections_in_tab >= 2 || now_s() >= total_deadline_s) break;
                     if (probe_pass2_slot_legacy(r, c)) return true;
                 }
             } else {
-                for (int r = 0; r < 4 && !ctx.should_stop(); ++r) {
-                    for (int c = 0; c < 4 && !ctx.should_stop(); ++c) {
+                for (int r = 0; r < 4 && !ctx.should_stop() && now_s() < total_deadline_s; ++r) {
+                    for (int c = 0; c < 4 && !ctx.should_stop() && now_s() < total_deadline_s; ++c) {
                         if (rejections_in_tab >= 2) break;
                         if (probe_pass2_slot_legacy(r, c)) return true;
                     }

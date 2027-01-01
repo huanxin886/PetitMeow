@@ -23,14 +23,14 @@
   "DailyNeighbor_GiftCategory": {
     "$kind": "select",
     "label": "送礼物品分类",
-    "description": "自动送礼时检索背包的分类范围；「自动安全回退」会按每位友邻偏好动态排列种植及材料/消耗品/生物三大安全页签，默认绝不触碰服装与家具（仅当下方填写了对应自选物品名时才额外检索服装/家具页签）。",
+    "description": "自动送礼时检索背包的分类范围；「自动全分类回退」会按每位友邻偏好优先检索种植及材料/消耗品/生物页签，并在需要时扩展检索家具/服装/其他页签（全程保留炫彩与非白名单金品品质护栏）；也可直接锁定单一分类页签。",
     "node": "PetitDailyNeighbor",
     "param": "gift_category",
     "default_case": "auto",
     "cases": [
       {
         "name": "auto",
-        "label": "自动安全回退（推荐：按友邻偏好检索材料/消耗品/生物）",
+        "label": "自动全分类回退（推荐：按友邻偏好优先检索，涵盖家具/服装/其他）",
         "value": "auto"
       },
       {
@@ -47,6 +47,21 @@
         "name": "creatures",
         "label": "仅生物（鱼/虫/赶海）",
         "value": "creatures"
+      },
+      {
+        "name": "furniture",
+        "label": "仅家具（摆件/装饰/建筑）",
+        "value": "furniture"
+      },
+      {
+        "name": "clothing",
+        "label": "仅服装（衣裙/鞋帽/饰品）",
+        "value": "clothing"
+      },
+      {
+        "name": "other",
+        "label": "仅其他（杂项/特殊物品）",
+        "value": "other"
       }
     ]
   },

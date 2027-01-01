@@ -345,15 +345,24 @@ struct GiftMockEnv {
     class SimClock final : public petit::IClock {
     public:
         double now = 100.0;
+        double time_scale = 1.0;
         double now_s() const override { return now; }
         void sleep_s(double s) override {
-            if (s > 0.0) now += s;
+            if (s > 0.0) now += s * time_scale;
         }
     };
 
     class MockTouch final : public petit::ITouchBackend {
     public:
+        struct SwipeEvent {
+            int x1 = 0;
+            int y1 = 0;
+            int x2 = 0;
+            int y2 = 0;
+            int duration_ms = 0;
+        };
         std::function<void(int, int)> on_click;
+        std::function<void(const SwipeEvent&)> on_swipe;
         bool touch_down(int, int, int, int) override { return true; }
         bool touch_move(int, int, int, int) override { return true; }
         bool touch_up(int) override { return true; }
@@ -361,7 +370,10 @@ struct GiftMockEnv {
             if (on_click) on_click(x, y);
             return true;
         }
-        bool swipe(int, int, int, int, int, int, int) override { return true; }
+        bool swipe(int x1, int y1, int x2, int y2, int duration_ms, int, int) override {
+            if (on_swipe) on_swipe(SwipeEvent{x1, y1, x2, y2, duration_ms});
+            return true;
+        }
     };
 
     class MockFrames final : public petit::IFrameSource {
@@ -385,6 +397,10 @@ struct GiftMockEnv {
     petit::Image grid_frame{1280, 720, 3, 220};
     std::map<std::pair<int, int>, std::string> slot_titles;
     std::vector<std::pair<int, int>> clicked_slots;
+    std::vector<petit::Point> clicked_tabs;
+    std::vector<MockTouch::SwipeEvent> swipes;
+    std::function<void(petit::DailyNeighborGiftCategory)> on_tab_selected;
+    std::function<void(const MockTouch::SwipeEvent&)> on_grid_swipe;
     std::pair<int, int> selected_slot{-1, -1};
     std::string sent_title;
 
@@ -415,6 +431,28 @@ struct GiftMockEnv {
                 return;
             }
             if (state == State::GiftOpen || state == State::CardOpen) {
+                if (std::abs(x - 1212) <= 25 && std::abs(y - 45) <= 25) {
+                    state = State::World;
+                    return;
+                }
+                constexpr std::array<petit::DailyNeighborGiftCategory, 6> kAllTabs = {
+                    petit::DailyNeighborGiftCategory::Consumables,
+                    petit::DailyNeighborGiftCategory::Materials,
+                    petit::DailyNeighborGiftCategory::Creatures,
+                    petit::DailyNeighborGiftCategory::Clothing,
+                    petit::DailyNeighborGiftCategory::Furniture,
+                    petit::DailyNeighborGiftCategory::Other,
+                };
+                for (petit::DailyNeighborGiftCategory tab : kAllTabs) {
+                    const petit::Point tp = petit::gift_category_tab_center_720(tab);
+                    if (std::abs(x - tp.x) <= 20 && std::abs(y - tp.y) <= 20) {
+                        clicked_tabs.push_back(tp);
+                        selected_slot = {-1, -1};
+                        state = State::GiftOpen;
+                        if (on_tab_selected) on_tab_selected(tab);
+                        return;
+                    }
+                }
                 for (int r = 0; r < 4; ++r) {
                     for (int c = 0; c < 4; ++c) {
                         const petit::Point p = petit::gift_grid_slot_center_720(r, c);
@@ -427,6 +465,10 @@ struct GiftMockEnv {
                     }
                 }
             }
+        };
+        touch_backend.on_swipe = [this](const MockTouch::SwipeEvent& ev) {
+            swipes.push_back(ev);
+            if (on_grid_swipe) on_grid_swipe(ev);
         };
         ocr.fn = [this](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             // is_gift_screen_open title_roi: {40, 10, 280, 135}
@@ -892,6 +934,720 @@ void test_new04_liked_tag_enrichment_and_pass1_neutral_fallback() {
     }
 }
 
+petit::BackpackPrototypeBank make_extended_neighbor_gift_bank() {
+    auto unit = [](int axis) {
+        std::array<float, 128> v{};
+        v[static_cast<std::size_t>(axis)] = 1.0f;
+        return v;
+    };
+    const std::vector<std::array<float, 128>> protos = {
+        unit(0), // 0: 碧璃水景潭 (Furniture，幻雪最爱)
+        unit(1), // 1: 星野之境礼服裙 (Clothes，幻雪最爱)
+        unit(2), // 2: 纪念徽章 (Other，中立)
+        unit(3), // 3: 古典挂钟 (Furniture，含「古典」，热贝尔忌口)
+        unit(4), // 4: 古典斗篷 (Clothes，含「古典」，热贝尔忌口)
+        unit(5), // 5: 塑料袋 (Other，含「塑料」，热贝尔忌口)
+        unit(6), // 6: 暖黄新草盆栽 (Furniture，预算家具目标)
+    };
+    std::vector<std::uint8_t> bytes{'B', 'P', 'B', 'K'};
+    append_le32_dn(bytes, 1u);
+    append_le32_dn(bytes, static_cast<std::uint32_t>(protos.size()));
+    append_le32_dn(bytes, 128u);
+    append_le32_dn(bytes, 0u);
+    for (const auto& r : protos) {
+        for (float f : r) {
+            append_le16_dn(bytes, petit::BackpackPrototypeBank::fp32_to_fp16(f));
+        }
+    }
+    petit::BackpackPrototypeBank bank;
+    EXPECT_TRUE(bank.load_bank_bytes(bytes).ok());
+    const char* catalog_json = R"({
+        "version": 1,
+        "items": [
+            {"id": 2001, "n": "碧璃水景潭", "t": "Furniture", "c": 0},
+            {"id": 2002, "n": "星野之境礼服裙", "t": "Clothes", "c": 0},
+            {"id": 2003, "n": "纪念徽章", "t": "Other", "c": 0},
+            {"id": 2004, "n": "古典挂钟", "t": "Furniture", "c": 0},
+            {"id": 2005, "n": "古典斗篷", "t": "Clothes", "c": 0},
+            {"id": 2006, "n": "塑料袋", "t": "Other", "c": 0},
+            {"id": 2007, "n": "暖黄新草盆栽", "t": "Furniture", "c": 0}
+        ]
+    })";
+    EXPECT_TRUE(bank.load_catalog_json(catalog_json).ok());
+    return bank;
+}
+
+void paint_full_page_uniform(GiftMockEnv& env,
+                             int page_parity,
+                             uint8_t slot_b,
+                             uint8_t slot_g,
+                             uint8_t slot_r,
+                             const std::string& title) {
+    if ((page_parity & 1) == 0) {
+        env.grid_frame.fill_bgr(225, 232, 238);
+    } else {
+        env.grid_frame.fill_bgr(205, 212, 218);
+    }
+    env.slot_titles.clear();
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            paint_gift_slot(env.grid_frame, r, c, slot_b, slot_g, slot_r);
+            env.slot_titles[{r, c}] = title;
+        }
+    }
+}
+
+void test_gift_tab_ordering_extended_categories_and_rarity_guard() {
+    using Cat = petit::DailyNeighborGiftCategory;
+
+    // 1. 显式配置解析与标定坐标校验（家具/服装/其他）
+    EXPECT_EQ(petit::DailyNeighborConfig::from_json(R"({"gift_category":"furniture"})").gift_category, Cat::Furniture);
+    EXPECT_EQ(petit::DailyNeighborConfig::from_json(R"({"gift_category":"clothing"})").gift_category, Cat::Clothing);
+    EXPECT_EQ(petit::DailyNeighborConfig::from_json(R"({"gift_category":"other"})").gift_category, Cat::Other);
+
+    const auto pt_furn = petit::gift_category_tab_center_720(Cat::Furniture);
+    const auto pt_cloth = petit::gift_category_tab_center_720(Cat::Clothing);
+    const auto pt_other = petit::gift_category_tab_center_720(Cat::Other);
+    EXPECT_EQ(pt_furn.x, 1220);
+    EXPECT_EQ(pt_furn.y, 454);
+    EXPECT_EQ(pt_cloth.x, 1220);
+    EXPECT_EQ(pt_cloth.y, 387);
+    EXPECT_EQ(pt_other.x, 1220);
+    EXPECT_EQ(pt_other.y, 521);
+
+    // 2. build_gift_tab_order：Auto 包含家具/服装/其他，显式分类精确收敛到单一页签
+    const auto auto_yg = petit::build_gift_tab_order("云果", Cat::Auto);
+    EXPECT_EQ(auto_yg.size(), 6u);
+    EXPECT_EQ(auto_yg[0], Cat::Materials);
+    EXPECT_EQ(auto_yg[1], Cat::Consumables);
+    EXPECT_EQ(auto_yg[2], Cat::Creatures);
+    EXPECT_EQ(auto_yg[3], Cat::Furniture);
+    EXPECT_EQ(auto_yg[4], Cat::Clothing);
+    EXPECT_EQ(auto_yg[5], Cat::Other);
+
+    const auto auto_hx = petit::build_gift_tab_order("幻雪", Cat::Auto);
+    EXPECT_EQ(auto_hx.size(), 6u);
+    EXPECT_EQ(auto_hx[0], Cat::Creatures);
+    EXPECT_EQ(auto_hx[1], Cat::Materials);
+    EXPECT_EQ(auto_hx[2], Cat::Consumables);
+    EXPECT_EQ(auto_hx[3], Cat::Furniture);
+    EXPECT_EQ(auto_hx[4], Cat::Clothing);
+    EXPECT_EQ(auto_hx[5], Cat::Other);
+
+    const auto only_furn = petit::build_gift_tab_order("幻雪", Cat::Furniture);
+    EXPECT_EQ(only_furn.size(), 1u);
+    EXPECT_EQ(only_furn[0], Cat::Furniture);
+
+    const auto only_cloth = petit::build_gift_tab_order("幻雪", Cat::Clothing);
+    EXPECT_EQ(only_cloth.size(), 1u);
+    EXPECT_EQ(only_cloth[0], Cat::Clothing);
+
+    const auto only_other = petit::build_gift_tab_order("云果", Cat::Other);
+    EXPECT_EQ(only_other.size(), 1u);
+    EXPECT_EQ(only_other[0], Cat::Other);
+
+    // 3. Auto 模式无自选列表时直达家具页签 (1220,454)，且全程硬拦截炫彩与非白名单金品
+    {
+        GiftMockEnv env;
+        env.neighbor = "幻雪";
+        env.on_tab_selected = [&](Cat tab) {
+            env.grid_frame.fill_bgr(225, 232, 238);
+            env.slot_titles.clear();
+            if (tab == Cat::Furniture) {
+                paint_gift_slot(env.grid_frame, 0, 0, 240, 20, 240); // 洋红: 炫彩碧璃水景潭 -> 拦截
+                paint_gift_slot(env.grid_frame, 0, 1, 240, 240, 20); // 青色: 非白名单金品碧璃水景潭 -> 拦截
+                paint_gift_slot(env.grid_frame, 1, 2, 20, 240, 20);  // 绿色: 普通品质碧璃水景潭 -> 安全赠送
+                env.slot_titles[{0, 0}] = "碧璃水景潭";
+                env.slot_titles[{0, 1}] = "碧璃水景潭";
+                env.slot_titles[{1, 2}] = "碧璃水景潭";
+            }
+        };
+
+        petit::BackpackItemRecognizer bp;
+        bp.set_bank(make_extended_neighbor_gift_bank());
+        bp.set_infer_hook_for_test([](const float* nchw,
+                                      std::vector<float>& emb,
+                                      std::vector<float>& quality,
+                                      std::vector<float>& state,
+                                      std::string&) {
+            const auto rgb = sample_nchw_center_rgb_dn(nchw);
+            emb.assign(128u, 0.0f);
+            emb[0] = 1.0f; // 碧璃水景潭
+            state = {-4.0f, -4.0f, -4.0f, -4.0f};
+            if (rgb[0] > 0.55f && rgb[2] > 0.55f && rgb[1] < 0.35f) {
+                quality = {-4.0f, -4.0f, -4.0f, 0.0f, 7.0f}; // Radiant
+            } else if (rgb[1] > 0.55f && rgb[2] > 0.55f && rgb[0] < 0.35f) {
+                quality = {-4.0f, -4.0f, -4.0f, 7.0f, -4.0f}; // Gold
+            } else {
+                quality = {6.0f, 0.0f, 0.0f, 0.0f, -4.0f}; // Normal
+            }
+            return true;
+        });
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Auto;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "幻雪", cfg, env.submenu_hits, &bp));
+        EXPECT_EQ(env.sent_title, std::string("碧璃水景潭"));
+        EXPECT_EQ(env.clicked_tabs.size(), 4u);
+        EXPECT_EQ(env.clicked_tabs[3].x, 1220);
+        EXPECT_EQ(env.clicked_tabs[3].y, 454);
+        EXPECT_EQ(env.slot_click_count(0, 0), 0);
+        EXPECT_EQ(env.slot_click_count(0, 1), 0);
+        EXPECT_EQ(env.slot_click_count(1, 2), 1);
+    }
+
+    // 4. 显式选择 Clothing (1220,387) 与 Other (1220,521) 页签并保持炫彩/金品护栏
+    {
+        GiftMockEnv env;
+        env.neighbor = "幻雪";
+        env.on_tab_selected = [&](Cat tab) {
+            env.grid_frame.fill_bgr(225, 232, 238);
+            env.slot_titles.clear();
+            if (tab == Cat::Clothing) {
+                paint_gift_slot(env.grid_frame, 0, 0, 240, 20, 240); // Radiant 拦截
+                paint_gift_slot(env.grid_frame, 0, 1, 240, 240, 20); // Gold 拦截
+                paint_gift_slot(env.grid_frame, 2, 0, 20, 240, 20);  // Normal 放行
+                env.slot_titles[{0, 0}] = "星野之境礼服裙";
+                env.slot_titles[{0, 1}] = "星野之境礼服裙";
+                env.slot_titles[{2, 0}] = "星野之境礼服裙";
+            }
+        };
+
+        petit::BackpackItemRecognizer bp;
+        bp.set_bank(make_extended_neighbor_gift_bank());
+        bp.set_infer_hook_for_test([](const float* nchw,
+                                      std::vector<float>& emb,
+                                      std::vector<float>& quality,
+                                      std::vector<float>& state,
+                                      std::string&) {
+            const auto rgb = sample_nchw_center_rgb_dn(nchw);
+            emb.assign(128u, 0.0f);
+            emb[1] = 1.0f; // 星野之境礼服裙
+            state = {-4.0f, -4.0f, -4.0f, -4.0f};
+            if (rgb[0] > 0.55f && rgb[2] > 0.55f && rgb[1] < 0.35f) {
+                quality = {-4.0f, -4.0f, -4.0f, 0.0f, 7.0f};
+            } else if (rgb[1] > 0.55f && rgb[2] > 0.55f && rgb[0] < 0.35f) {
+                quality = {-4.0f, -4.0f, -4.0f, 7.0f, -4.0f};
+            } else {
+                quality = {6.0f, 0.0f, 0.0f, 0.0f, -4.0f};
+            }
+            return true;
+        });
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Clothing;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "幻雪", cfg, env.submenu_hits, &bp));
+        EXPECT_EQ(env.sent_title, std::string("星野之境礼服裙"));
+        EXPECT_EQ(env.clicked_tabs.size(), 1u);
+        EXPECT_EQ(env.clicked_tabs[0].x, 1220);
+        EXPECT_EQ(env.clicked_tabs[0].y, 387);
+        EXPECT_EQ(env.slot_click_count(0, 0), 0);
+        EXPECT_EQ(env.slot_click_count(0, 1), 0);
+        EXPECT_EQ(env.slot_click_count(2, 0), 1);
+    }
+
+    {
+        GiftMockEnv env;
+        env.neighbor = "云果";
+        env.on_tab_selected = [&](Cat tab) {
+            env.grid_frame.fill_bgr(225, 232, 238);
+            env.slot_titles.clear();
+            if (tab == Cat::Other) {
+                paint_gift_slot(env.grid_frame, 0, 0, 240, 20, 240); // Radiant 拦截
+                paint_gift_slot(env.grid_frame, 0, 1, 240, 240, 20); // Gold 拦截
+                paint_gift_slot(env.grid_frame, 0, 2, 20, 240, 20);  // Normal 放行
+                env.slot_titles[{0, 0}] = "纪念徽章";
+                env.slot_titles[{0, 1}] = "纪念徽章";
+                env.slot_titles[{0, 2}] = "纪念徽章";
+            }
+        };
+
+        petit::BackpackItemRecognizer bp;
+        bp.set_bank(make_extended_neighbor_gift_bank());
+        bp.set_infer_hook_for_test([](const float* nchw,
+                                      std::vector<float>& emb,
+                                      std::vector<float>& quality,
+                                      std::vector<float>& state,
+                                      std::string&) {
+            const auto rgb = sample_nchw_center_rgb_dn(nchw);
+            emb.assign(128u, 0.0f);
+            emb[2] = 1.0f; // 纪念徽章
+            state = {-4.0f, -4.0f, -4.0f, -4.0f};
+            if (rgb[0] > 0.55f && rgb[2] > 0.55f && rgb[1] < 0.35f) {
+                quality = {-4.0f, -4.0f, -4.0f, 0.0f, 7.0f};
+            } else if (rgb[1] > 0.55f && rgb[2] > 0.55f && rgb[0] < 0.35f) {
+                quality = {-4.0f, -4.0f, -4.0f, 7.0f, -4.0f};
+            } else {
+                quality = {6.0f, 0.0f, 0.0f, 0.0f, -4.0f};
+            }
+            return true;
+        });
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Other;
+        cfg.prefer_favorite_gift = false;
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "云果", cfg, env.submenu_hits, &bp));
+        EXPECT_EQ(env.sent_title, std::string("纪念徽章"));
+        EXPECT_EQ(env.clicked_tabs.size(), 1u);
+        EXPECT_EQ(env.clicked_tabs[0].x, 1220);
+        EXPECT_EQ(env.clicked_tabs[0].y, 521);
+        EXPECT_EQ(env.slot_click_count(0, 0), 0);
+        EXPECT_EQ(env.slot_click_count(0, 1), 0);
+        EXPECT_EQ(env.slot_click_count(0, 2), 1);
+    }
+}
+
+void test_pr1887_scroll_caps_and_stagnant_grid_retry_accounting() {
+    using Cat = petit::DailyNeighborGiftCategory;
+    using Filter = petit::GiftGridFilterScope;
+    using Mode = petit::GiftScrollBudgetMode;
+
+    // 1. 纯预算计算校验（标准 3 页/60s、子分类 5 次下滑/12s/105s、全部未筛选家具 30 次下滑/45s/105s）
+    const auto std_budget = petit::compute_gift_scroll_budget(Cat::Materials, Filter::All, Mode::Standard);
+    EXPECT_EQ(std_budget.scroll_limit, petit::kMaxGiftGridPages - 1);
+    EXPECT_EQ(std_budget.item_timeout_s, petit::kGiftBaseTimeoutS);
+    EXPECT_EQ(std_budget.total_timeout_s, petit::kGiftBaseTimeoutS);
+
+    const auto filter_budget = petit::compute_gift_scroll_budget(Cat::Furniture, Filter::Subcategory, Mode::ExtendedBudget);
+    EXPECT_EQ(filter_budget.scroll_limit, petit::kBudgetFilterScrolls);
+    EXPECT_EQ(filter_budget.item_timeout_s, petit::kBudgetItemTimeoutS);
+    EXPECT_EQ(filter_budget.total_timeout_s, petit::kGiftBaseTimeoutS + petit::kBudgetAllTimeoutS);
+
+    const auto all_furn_budget = petit::compute_gift_scroll_budget(Cat::Furniture, Filter::All, Mode::ExtendedBudget);
+    EXPECT_EQ(all_furn_budget.scroll_limit, petit::kBudgetAllScrolls);
+    EXPECT_EQ(all_furn_budget.item_timeout_s, petit::kBudgetAllTimeoutS);
+    EXPECT_EQ(all_furn_budget.total_timeout_s, petit::kGiftBaseTimeoutS + petit::kBudgetAllTimeoutS);
+
+    const auto all_cloth_budget = petit::compute_gift_scroll_budget(Cat::Clothing, Filter::All, Mode::ExtendedBudget);
+    EXPECT_EQ(all_cloth_budget.scroll_limit, petit::kBudgetAllScrolls);
+    EXPECT_EQ(all_cloth_budget.item_timeout_s, petit::kBudgetAllTimeoutS);
+
+    // 2. 纯状态机验证 5/30 上限与 page==1 停滞重试扣减（重试消耗 1 次 remaining_scrolls，总滑动次数严格等于上限）
+    for (const auto& budget : std::array{filter_budget, all_furn_budget}) {
+        for (bool trigger_retry : std::array{false, true}) {
+            auto st = petit::GiftGridScrollState::start(budget, 0.0, budget.total_timeout_s);
+            int pages_scanned = 0;
+            int total_scrolls = 0;
+            while (st.can_scan_current_page(0.0)) {
+                ++pages_scanned;
+                if (!st.try_consume_next_scroll(0.0)) break;
+                ++total_scrolls;
+                if (trigger_retry && total_scrolls == 1) {
+                    EXPECT_EQ(st.page, 1);
+                    EXPECT_EQ(st.remaining_scrolls, budget.scroll_limit - 1);
+                    EXPECT_TRUE(st.try_consume_stagnant_page1_retry(true, 0.0));
+                    EXPECT_EQ(st.remaining_scrolls, budget.scroll_limit - 2);
+                    // page==1 重试仅允许一次
+                    EXPECT_TRUE(!st.try_consume_stagnant_page1_retry(true, 0.0));
+                    ++total_scrolls;
+                }
+            }
+            EXPECT_EQ(total_scrolls, budget.scroll_limit);
+            EXPECT_EQ(pages_scanned, trigger_retry ? budget.scroll_limit : (budget.scroll_limit + 1));
+            EXPECT_EQ(st.remaining_scrolls, 0);
+            EXPECT_EQ(st.stagnant_retry_used, trigger_retry);
+        }
+    }
+
+    // 非满底行及 page>=2 均不得触发停滞偏移重试
+    {
+        auto st = petit::GiftGridScrollState::start(filter_budget, 0.0, filter_budget.total_timeout_s);
+        EXPECT_TRUE(st.try_consume_next_scroll(0.0));
+        EXPECT_EQ(st.page, 1);
+        EXPECT_EQ(st.remaining_scrolls, 4);
+        EXPECT_TRUE(!st.try_consume_stagnant_page1_retry(false, 0.0));
+        EXPECT_EQ(st.remaining_scrolls, 4);
+
+        EXPECT_TRUE(st.try_consume_next_scroll(0.0));
+        EXPECT_EQ(st.page, 2);
+        EXPECT_EQ(st.remaining_scrolls, 3);
+        EXPECT_TRUE(!st.try_consume_stagnant_page1_retry(true, 0.0));
+        EXPECT_EQ(st.remaining_scrolls, 3);
+    }
+
+    // 3. 端到端家具全量 30 次下滑（31 页、每页满 16 槽 = 496 槽）找到末页「暖黄新草盆栽」
+    {
+        GiftMockEnv env;
+        env.neighbor = "热贝尔";
+        int cur_page = 0;
+        auto render_page = [&](int p) {
+            paint_full_page_uniform(env, p, 240, 20, 20, "古典挂钟");
+            if (p == 30) {
+                paint_gift_slot(env.grid_frame, 3, 3, 20, 20, 240); // 红: 暖黄新草盆栽
+                env.slot_titles[{3, 3}] = "暖黄新草盆栽";
+            }
+        };
+        env.on_tab_selected = [&](Cat) {
+            cur_page = 0;
+            render_page(0);
+        };
+        env.on_grid_swipe = [&](const GiftMockEnv::MockTouch::SwipeEvent&) {
+            ++cur_page;
+            render_page(cur_page);
+        };
+
+        petit::BackpackItemRecognizer bp;
+        bp.set_bank(make_extended_neighbor_gift_bank());
+        bp.set_infer_hook_for_test([](const float* nchw,
+                                      std::vector<float>& emb,
+                                      std::vector<float>& quality,
+                                      std::vector<float>& state,
+                                      std::string&) {
+            const auto rgb = sample_nchw_center_rgb_dn(nchw);
+            emb.assign(128u, 0.0f);
+            quality = {6.0f, 0.0f, 0.0f, 0.0f, -4.0f};
+            state = {-4.0f, -4.0f, -4.0f, -4.0f};
+            if (rgb[0] > 0.55f && rgb[1] < 0.35f && rgb[2] < 0.35f) {
+                emb[6] = 1.0f; // 暖黄新草盆栽
+            } else {
+                emb[3] = 1.0f; // 古典挂钟
+            }
+            return true;
+        });
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Furniture;
+        cfg.preferred_gift_names = {"暖黄新草盆栽"};
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "热贝尔", cfg, env.submenu_hits, &bp));
+        EXPECT_EQ(env.sent_title, std::string("暖黄新草盆栽"));
+        EXPECT_EQ(env.swipes.size(), 30u);
+        for (const auto& sw : env.swipes) {
+            EXPECT_EQ(sw.x1, 1000);
+        }
+    }
+
+    // 4. 端到端 page==1 停滞偏移重试计入 30 次上限（第 1 滑停滞 -> 第 2 滑左偏 915 重试 -> 共 30 滑到达第 30 页）
+    {
+        GiftMockEnv env;
+        env.neighbor = "热贝尔";
+        int cur_page = 0;
+        auto render_page = [&](int p) {
+            paint_full_page_uniform(env, p, 240, 20, 20, "古典挂钟");
+            if (p == 29) {
+                paint_gift_slot(env.grid_frame, 3, 2, 20, 20, 240);
+                env.slot_titles[{3, 2}] = "暖黄新草盆栽";
+            }
+        };
+        env.on_tab_selected = [&](Cat) {
+            cur_page = 0;
+            render_page(0);
+        };
+        env.on_grid_swipe = [&](const GiftMockEnv::MockTouch::SwipeEvent&) {
+            // 首次正常滑屏模拟命中浮层未移动画面，迫使执行左偏重试滑屏并计入总预算
+            if (env.swipes.size() == 1u) {
+                return;
+            }
+            ++cur_page;
+            render_page(cur_page);
+        };
+
+        petit::BackpackItemRecognizer bp;
+        bp.set_bank(make_extended_neighbor_gift_bank());
+        bp.set_infer_hook_for_test([](const float* nchw,
+                                      std::vector<float>& emb,
+                                      std::vector<float>& quality,
+                                      std::vector<float>& state,
+                                      std::string&) {
+            const auto rgb = sample_nchw_center_rgb_dn(nchw);
+            emb.assign(128u, 0.0f);
+            quality = {6.0f, 0.0f, 0.0f, 0.0f, -4.0f};
+            state = {-4.0f, -4.0f, -4.0f, -4.0f};
+            if (rgb[0] > 0.55f && rgb[1] < 0.35f && rgb[2] < 0.35f) {
+                emb[6] = 1.0f;
+            } else {
+                emb[3] = 1.0f;
+            }
+            return true;
+        });
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Furniture;
+        cfg.preferred_gift_names = {"暖黄新草盆栽"};
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "热贝尔", cfg, env.submenu_hits, &bp));
+        EXPECT_EQ(env.sent_title, std::string("暖黄新草盆栽"));
+        EXPECT_EQ(env.swipes.size(), 30u);
+        EXPECT_EQ(env.swipes[0].x1, 1000);
+        EXPECT_EQ(env.swipes[1].x1, 915);
+        EXPECT_EQ(env.swipes[2].x1, 1000);
+        EXPECT_EQ(env.swipes[29].x1, 1000);
+    }
+
+    // 5. 端到端 Other 页签严格受 5 次下滑（6 页）子分类上限约束
+    {
+        GiftMockEnv env;
+        env.neighbor = "热贝尔";
+        int cur_page = 0;
+        env.on_tab_selected = [&](Cat) {
+            cur_page = 0;
+            paint_full_page_uniform(env, 0, 240, 20, 20, "塑料袋");
+        };
+        env.on_grid_swipe = [&](const GiftMockEnv::MockTouch::SwipeEvent&) {
+            ++cur_page;
+            paint_full_page_uniform(env, cur_page, 240, 20, 20, "塑料袋");
+        };
+
+        petit::BackpackItemRecognizer bp;
+        bp.set_bank(make_extended_neighbor_gift_bank());
+        bp.set_infer_hook_for_test([](const float*,
+                                      std::vector<float>& emb,
+                                      std::vector<float>& quality,
+                                      std::vector<float>& state,
+                                      std::string&) {
+            emb.assign(128u, 0.0f);
+            emb[5] = 1.0f; // 塑料袋（热贝尔忌口）
+            quality = {6.0f, 0.0f, 0.0f, 0.0f, -4.0f};
+            state = {-4.0f, -4.0f, -4.0f, -4.0f};
+            return true;
+        });
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Other;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(!petit::execute_neighbor_daily_gift(env.ctx, "热贝尔", cfg, env.submenu_hits, &bp));
+        EXPECT_EQ(env.swipes.size(), 5u);
+    }
+
+    // 6. 传统逐格 OCR 路径验证旧 36 格硬上限已移除：家具第 4 页（>36 格）目标仍能正常送出
+    {
+        GiftMockEnv env;
+        env.neighbor = "幻雪";
+        env.clock.time_scale = 0.2;
+        int cur_page = 0;
+        auto render_legacy_page = [&](int p) {
+            paint_full_page_uniform(env, p, 240, 20, 20, "菠萝");
+            if (p == 3) {
+                env.slot_titles[{2, 2}] = "碧璃水景潭";
+            }
+        };
+        env.on_tab_selected = [&](Cat) {
+            cur_page = 0;
+            render_legacy_page(0);
+        };
+        env.on_grid_swipe = [&](const GiftMockEnv::MockTouch::SwipeEvent&) {
+            ++cur_page;
+            render_legacy_page(cur_page);
+        };
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Furniture;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "幻雪", cfg, env.submenu_hits, nullptr));
+        EXPECT_EQ(env.sent_title, std::string("碧璃水景潭"));
+        EXPECT_EQ(env.swipes.size(), 3u);
+        EXPECT_TRUE(env.clicked_slots.size() > 36u);
+    }
+}
+
+void test_pr1887_item_and_total_deadlines_stop_early() {
+    using Cat = petit::DailyNeighborGiftCategory;
+    using Filter = petit::GiftGridFilterScope;
+    using Mode = petit::GiftScrollBudgetMode;
+
+    // 1. 纯状态机单品类（12s/45s）与总时长（60s/105s）截止线精确校验
+    {
+        const auto sub_budget = petit::compute_gift_scroll_budget(Cat::Furniture, Filter::Subcategory, Mode::ExtendedBudget);
+        auto st12 = petit::GiftGridScrollState::start(sub_budget, 100.0, 205.0);
+        EXPECT_EQ(st12.effective_deadline_s(), 112.0);
+        EXPECT_TRUE(st12.can_scan_current_page(111.99));
+        EXPECT_TRUE(!st12.can_scan_current_page(112.0));
+        EXPECT_TRUE(!st12.try_consume_next_scroll(112.0));
+        EXPECT_TRUE(!st12.try_consume_stagnant_page1_retry(true, 112.0));
+
+        const auto all_budget = petit::compute_gift_scroll_budget(Cat::Furniture, Filter::All, Mode::ExtendedBudget);
+        auto st45 = petit::GiftGridScrollState::start(all_budget, 100.0, 205.0);
+        EXPECT_EQ(st45.effective_deadline_s(), 145.0);
+        EXPECT_TRUE(st45.can_scan_current_page(144.99));
+        EXPECT_TRUE(!st45.can_scan_current_page(145.0));
+
+        const auto std_budget = petit::compute_gift_scroll_budget(Cat::Materials, Filter::All, Mode::Standard);
+        auto st60 = petit::GiftGridScrollState::start(std_budget, 100.0, 160.0);
+        EXPECT_EQ(st60.effective_deadline_s(), 160.0);
+        EXPECT_TRUE(st60.can_scan_current_page(159.99));
+        EXPECT_TRUE(!st60.can_scan_current_page(160.0));
+
+        // 晚开始的 45s 页签必须被 105s 总截止线夹紧
+        auto st105_clamped = petit::GiftGridScrollState::start(all_budget, 180.0, 205.0);
+        EXPECT_EQ(st105_clamped.effective_deadline_s(), 205.0);
+        EXPECT_TRUE(st105_clamped.can_scan_current_page(204.99));
+        EXPECT_TRUE(!st105_clamped.can_scan_current_page(205.0));
+    }
+
+    // 2. 端到端 12s 单品类超时在 Other 页签滑满 5 次前提前收敛
+    {
+        GiftMockEnv env;
+        env.neighbor = "热贝尔";
+        int cur_page = 0;
+        double last_swipe_s = 0.0;
+        env.on_tab_selected = [&](Cat) {
+            cur_page = 0;
+            paint_full_page_uniform(env, 0, 240, 20, 20, "塑料袋");
+        };
+        env.on_grid_swipe = [&](const GiftMockEnv::MockTouch::SwipeEvent&) {
+            env.clock.now += 4.0;
+            last_swipe_s = env.clock.now;
+            ++cur_page;
+            paint_full_page_uniform(env, cur_page, 240, 20, 20, "塑料袋");
+        };
+
+        petit::BackpackItemRecognizer bp;
+        bp.set_bank(make_extended_neighbor_gift_bank());
+        bp.set_infer_hook_for_test([](const float*,
+                                      std::vector<float>& emb,
+                                      std::vector<float>& quality,
+                                      std::vector<float>& state,
+                                      std::string&) {
+            emb.assign(128u, 0.0f);
+            emb[5] = 1.0f;
+            quality = {6.0f, 0.0f, 0.0f, 0.0f, -4.0f};
+            state = {-4.0f, -4.0f, -4.0f, -4.0f};
+            return true;
+        });
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Other;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(!petit::execute_neighbor_daily_gift(env.ctx, "热贝尔", cfg, env.submenu_hits, &bp));
+        EXPECT_EQ(env.swipes.size(), 3u);
+        EXPECT_TRUE(last_swipe_s < 120.0);
+    }
+
+    // 3. 端到端 45s 单品类超时在 Furniture 页签滑满 30 次前提前收敛
+    {
+        GiftMockEnv env;
+        env.neighbor = "热贝尔";
+        int cur_page = 0;
+        double last_swipe_s = 0.0;
+        env.on_tab_selected = [&](Cat) {
+            cur_page = 0;
+            paint_full_page_uniform(env, 0, 240, 20, 20, "古典挂钟");
+        };
+        env.on_grid_swipe = [&](const GiftMockEnv::MockTouch::SwipeEvent&) {
+            env.clock.now += 10.0;
+            last_swipe_s = env.clock.now;
+            ++cur_page;
+            paint_full_page_uniform(env, cur_page, 240, 20, 20, "古典挂钟");
+        };
+
+        petit::BackpackItemRecognizer bp;
+        bp.set_bank(make_extended_neighbor_gift_bank());
+        bp.set_infer_hook_for_test([](const float*,
+                                      std::vector<float>& emb,
+                                      std::vector<float>& quality,
+                                      std::vector<float>& state,
+                                      std::string&) {
+            emb.assign(128u, 0.0f);
+            emb[3] = 1.0f;
+            quality = {6.0f, 0.0f, 0.0f, 0.0f, -4.0f};
+            state = {-4.0f, -4.0f, -4.0f, -4.0f};
+            return true;
+        });
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Furniture;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(!petit::execute_neighbor_daily_gift(env.ctx, "热贝尔", cfg, env.submenu_hits, &bp));
+        EXPECT_EQ(env.swipes.size(), 5u);
+        EXPECT_TRUE(last_swipe_s >= 145.0 && last_swipe_s < 165.0);
+    }
+
+    // 4. 端到端 60s 标准总超时在纯 Materials 页签提早结束（不得扩展至 105s）
+    {
+        GiftMockEnv env;
+        env.neighbor = "热贝尔";
+        env.clock.time_scale = 8.0;
+        env.on_tab_selected = [&](Cat) {
+            paint_full_page_uniform(env, 0, 240, 20, 20, "塑料袋");
+        };
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Materials;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(!petit::execute_neighbor_daily_gift(env.ctx, "热贝尔", cfg, env.submenu_hits, nullptr));
+        EXPECT_TRUE(env.clicked_slots.size() > 0u && env.clicked_slots.size() < 16u);
+        EXPECT_TRUE(env.swipes.empty());
+        // 含进场 9.2s 与关闭收口，总时钟远低于 105s 扩展上限
+        EXPECT_TRUE(env.clock.now < 195.0);
+    }
+
+    // 5. 端到端 105s 扩展总超时在 Auto 多页签扫描中先于 Furniture/Clothing 45s 切页、后于 105s 跳过 Other
+    {
+        GiftMockEnv env;
+        env.neighbor = "热贝尔";
+        Cat active_tab = Cat::Materials;
+        int cur_page = 0;
+        int furn_swipes = 0;
+        int cloth_swipes = 0;
+        double last_swipe_s = 0.0;
+        env.on_tab_selected = [&](Cat tab) {
+            active_tab = tab;
+            cur_page = 0;
+            if (tab == Cat::Furniture) {
+                paint_full_page_uniform(env, 0, 240, 20, 20, "古典挂钟");
+            } else if (tab == Cat::Clothing) {
+                paint_full_page_uniform(env, 0, 20, 240, 20, "古典斗篷");
+            } else {
+                env.grid_frame.fill_bgr(225, 232, 238);
+                env.slot_titles.clear();
+            }
+        };
+        env.on_grid_swipe = [&](const GiftMockEnv::MockTouch::SwipeEvent&) {
+            if (active_tab == Cat::Furniture) {
+                ++furn_swipes;
+                env.clock.now += 10.0;
+                last_swipe_s = env.clock.now;
+                ++cur_page;
+                paint_full_page_uniform(env, cur_page, 240, 20, 20, "古典挂钟");
+            } else if (active_tab == Cat::Clothing) {
+                ++cloth_swipes;
+                env.clock.now += 10.0;
+                last_swipe_s = env.clock.now;
+                ++cur_page;
+                paint_full_page_uniform(env, cur_page, 20, 240, 20, "古典斗篷");
+            }
+        };
+
+        petit::BackpackItemRecognizer bp;
+        bp.set_bank(make_extended_neighbor_gift_bank());
+        bp.set_infer_hook_for_test([](const float* nchw,
+                                      std::vector<float>& emb,
+                                      std::vector<float>& quality,
+                                      std::vector<float>& state,
+                                      std::string&) {
+            const auto rgb = sample_nchw_center_rgb_dn(nchw);
+            emb.assign(128u, 0.0f);
+            quality = {6.0f, 0.0f, 0.0f, 0.0f, -4.0f};
+            state = {-4.0f, -4.0f, -4.0f, -4.0f};
+            if (rgb[1] > 0.55f && rgb[0] < 0.35f && rgb[2] < 0.35f) {
+                emb[4] = 1.0f; // 古典斗篷 (Clothes)
+            } else {
+                emb[3] = 1.0f; // 古典挂钟 (Furniture)
+            }
+            return true;
+        });
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Auto;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(!petit::execute_neighbor_daily_gift(env.ctx, "热贝尔", cfg, env.submenu_hits, &bp));
+        EXPECT_EQ(furn_swipes, 5);
+        EXPECT_EQ(cloth_swipes, 5);
+        bool saw_furn = false;
+        bool saw_cloth = false;
+        bool saw_other = false;
+        for (const auto& pt : env.clicked_tabs) {
+            if (pt.x == 1220 && pt.y == 454) saw_furn = true;
+            if (pt.x == 1220 && pt.y == 387) saw_cloth = true;
+            if (pt.x == 1220 && pt.y == 521) saw_other = true;
+        }
+        EXPECT_TRUE(saw_furn);
+        EXPECT_TRUE(saw_cloth);
+        EXPECT_TRUE(!saw_other);
+        EXPECT_TRUE(last_swipe_s >= 201.0 && last_swipe_s < 222.0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -902,6 +1658,9 @@ int main() {
     test_indoor_hud_house_prompts_and_black_exit_door();
     test_gift_model_fast_path_rarity_guard_alias_and_fallback();
     test_new04_liked_tag_enrichment_and_pass1_neutral_fallback();
+    test_gift_tab_ordering_extended_categories_and_rarity_guard();
+    test_pr1887_scroll_caps_and_stagnant_grid_retry_accounting();
+    test_pr1887_item_and_total_deadlines_stop_early();
     if (g_failed != 0) {
         std::fprintf(stderr, "test_daily_neighbor FAILED (%d failures)\n", g_failed);
         return 1;
