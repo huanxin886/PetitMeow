@@ -367,6 +367,7 @@ class MaaFwApp : Application() {
                 AlbumProgressBus.initialize(
                     storageDir = layout.defaultAlbumDir,
                     catalogProvider = { sharedCatalog },
+                    activeAccountKeyProvider = { AccountScopedStatsBus.registryState.value.activeAccountKey },
                 )
             }.onFailure { Timber.w(it, "album progress init failed") }
             runCatching {

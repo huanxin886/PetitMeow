@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -656,20 +657,26 @@ internal fun AlbumSpeciesDetailDialog(
 @Composable
 private fun AlbumSyncProposalHost() {
     val proposal by AlbumProgressBus.pendingProposal.collectAsStateWithLifecycle()
-    val current = proposal ?: return
 
-    var showStaleDialog by remember { mutableStateOf(false) }
-    var lastAutoPromptedStale by remember { mutableStateOf<Set<String>?>(null) }
+    // 使用 rememberSaveable 持久化弹窗状态与已自动提示的过期集合指纹，避免 LazyColumn 滚动回收再进入时反复弹框
+    var showStaleDialog by rememberSaveable { mutableStateOf(false) }
+    var lastAutoPromptedStaleKey by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(current.stale) {
-        if (current.hasStale && lastAutoPromptedStale != current.stale) {
-            lastAutoPromptedStale = current.stale
+    val staleKey = remember(proposal?.stale) {
+        proposal?.stale?.takeIf { it.isNotEmpty() }?.sorted()?.joinToString(",")
+    }
+
+    LaunchedEffect(staleKey) {
+        if (staleKey != null && lastAutoPromptedStaleKey != staleKey) {
+            lastAutoPromptedStaleKey = staleKey
             showStaleDialog = true
-        } else if (!current.hasStale) {
-            lastAutoPromptedStale = null
+        } else if (staleKey == null) {
+            lastAutoPromptedStaleKey = null
             showStaleDialog = false
         }
     }
+
+    val current = proposal ?: return
 
     if (current.hasUncovered) {
         AlbumUncoveredWarningBanner(

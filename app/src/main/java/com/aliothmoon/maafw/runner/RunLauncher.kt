@@ -20,6 +20,7 @@ import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import com.aliothmoon.maafw.stats.AlbumProgressBus
+import com.aliothmoon.maafw.stats.AlbumProgressStore
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
@@ -548,6 +549,12 @@ class RunLauncher(
         // Accepted 之后远端就开始跑了：取消路径要靠它判断该撤栈还是该交棒收尾
         var accepted = false
         var datasetCaptureStarted = false
+        var albumPreScanCaptured = false
+        var handedOffToSettling = false
+        val hasAlbumSyncTask = plan.tasks.any { task ->
+            task.entry == AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY ||
+                task.taskName == AlbumProgressStore.ALBUM_SYNC_TASK_ENTRY
+        }
         try {
             // S1 L1 首触前硬校验：校验纯巡逻锁、无地图一致、类型范围与实例唯一，违约在 runnerPort.start 之前硬拒绝（0 触控）
             val preflightFailure = verifyPreDispatchConfigGuard(
@@ -677,11 +684,22 @@ class RunLauncher(
                 Timber.i("Patrol run summary (%s): %s", summary.taskInstanceId, summary.toDisplayLine())
             }
 
+            // 若本轮含图鉴同步任务，启动前固化本地预扫描快照，避免扫描中途/之后手勾条目被误判为过期
+            if (hasAlbumSyncTask) {
+                AlbumProgressBus.capturePreScanSnapshot()
+                albumPreScanCaptured = true
+            }
+
             when (val command = runnerPort.start(dispatchPlan, ctx.executionId)) {
                 RunnerCommandResult.Accepted -> accepted = true
                 is RunnerCommandResult.Rejected -> {
                     PiConfigAckBus.unregisterSession(ctx.executionId)
-                    finalize(engaged, RunEndReason.NotRun(NotRunCause.Rejected, command.reason, command.error), endDatasetCapture = false)
+                    finalize(
+                        engaged,
+                        RunEndReason.NotRun(NotRunCause.Rejected, command.reason, command.error),
+                        endDatasetCapture = false,
+                        clearAlbumPreScan = albumPreScanCaptured,
+                    )
                     return RunLaunchResult.Rejected(command.reason, command.error)
                 }
             }
@@ -693,7 +711,12 @@ class RunLauncher(
             requestId?.let(::remember)
 
             engage(Anchor.AfterAccepted, ctx, engaged, steps)?.let { halt ->
-                finalize(engaged, halt.cause, endDatasetCapture = datasetCaptureStarted)
+                finalize(
+                    engaged,
+                    halt.cause,
+                    endDatasetCapture = datasetCaptureStarted,
+                    clearAlbumPreScan = albumPreScanCaptured,
+                )
                 return halt.toBlocked()
             }
 
@@ -702,6 +725,7 @@ class RunLauncher(
             val pending = engaged.toList()
             engaged.clear()
             val label = logLabel(trigger, configurationId)
+            handedOffToSettling = true
             settling.set(scope.launch { awaitSettledThenFinalize(pending, label, ctx.executionId, datasetCaptureStarted) })
             return RunLaunchResult.Started
         } catch (cancellation: CancellationException) {
@@ -714,6 +738,7 @@ class RunLauncher(
                 val pending = engaged.toList()
                 engaged.clear()
                 val label = logLabel(trigger, configurationId)
+                handedOffToSettling = true
                 settling.set(
                     scope.launch {
                         runCatching { runnerPort.stop() }
@@ -722,9 +747,18 @@ class RunLauncher(
                     },
                 )
             } else {
-                finalize(engaged, RunEndReason.NotRun(NotRunCause.Cancelled), endDatasetCapture = false)
+                finalize(
+                    engaged,
+                    RunEndReason.NotRun(NotRunCause.Cancelled),
+                    endDatasetCapture = false,
+                    clearAlbumPreScan = albumPreScanCaptured,
+                )
             }
             throw cancellation
+        } finally {
+            if (albumPreScanCaptured && !handedOffToSettling) {
+                AlbumProgressBus.clearPreScanSnapshot()
+            }
         }
     }
 
@@ -1063,7 +1097,12 @@ class RunLauncher(
         if (executionId != null) {
             PiConfigAckBus.unregisterSession(executionId)
         }
-        finalize(ArrayDeque(pending), RunEndReason.Ran(result), endDatasetCapture = endDatasetCapture)
+        finalize(
+            ArrayDeque(pending),
+            RunEndReason.Ran(result),
+            endDatasetCapture = endDatasetCapture,
+            clearAlbumPreScan = true,
+        )
     }
 
     /** 逆序、不可取消、逐项隔离：一项挂了或卡了，后面照撤 */
@@ -1071,8 +1110,10 @@ class RunLauncher(
         engaged: ArrayDeque<Release>,
         reason: RunEndReason,
         endDatasetCapture: Boolean = false,
+        clearAlbumPreScan: Boolean = false,
     ) {
         if (endDatasetCapture) DatasetCaptureBus.end()
+        if (clearAlbumPreScan) AlbumProgressBus.clearPreScanSnapshot()
         if (engaged.isEmpty()) return
         withContext(NonCancellable) {
             while (engaged.isNotEmpty()) {

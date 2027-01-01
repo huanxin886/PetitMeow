@@ -777,4 +777,297 @@ class AlbumProgressStoreTest {
         assertEquals(0, res.removedCount)
         assertEquals(setOf(fishA.id, fishB.id), store.state.value.collectedIds)
     }
+
+    @Test
+    fun onMetric_rejectsMismatchedAccountHashAndForcesUncertainWhenMissingUnderRealAccount() {
+        val catalog = loadRepoCatalog()
+        val fishes = catalog.speciesByKind(HarvestKind.FISH)
+        val fishA = fishes[0]
+        val fishB = fishes[1]
+        val activeAcct = "acct_1111222233334444"
+        val otherAcct = "acct_9999888877776666"
+
+        val store = AlbumProgressStore(
+            storageDir = tempDir(),
+            catalog = catalog,
+            activeAccountKeyProvider = { activeAcct },
+        )
+        store.toggleCollected(fishA.id)
+        assertEquals(setOf(fishA.id), store.state.value.collectedIds)
+
+        // 1. account_hash 不匹配：progress / category_done / done 全部立即拒收，零跨号污染且零过期提案
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_PROGRESS,
+                extras = mapOf(
+                    "category" to "fish",
+                    "page" to "1",
+                    "names" to fishB.name,
+                    "account_hash" to otherAcct,
+                ),
+            ),
+        )
+        assertFalse(fishB.id in store.state.value.collectedIds)
+        assertNull(store.state.value.checkpoint)
+
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_CATEGORY_DONE,
+                counters = mapOf("collected" to 1.0, "total" to 50.0),
+                extras = mapOf(
+                    "major" to "furniture",
+                    "sub" to "起居",
+                    "names" to "田园木制书桌",
+                    "account_hash" to otherAcct,
+                ),
+            ),
+        )
+        assertNull(store.state.value.extendedCategories["furniture"])
+
+        val mismatchedDoneJson = """
+            {
+              "phase": "album_sync_done",
+              "categories": "fish",
+              "names": "${fishB.name}",
+              "overwrite": false,
+              "account_certain": true,
+              "account_hash": "$otherAcct",
+              "guessed": false,
+              "total": ${fishes.size},
+              "tabs": {
+                "fish": {
+                  "count": 1,
+                  "total": ${fishes.size},
+                  "guessed": false,
+                  "names": ["${fishB.name}"]
+                }
+              }
+            }
+        """.trimIndent()
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_DONE,
+                extras = mapOf(
+                    "categories" to "fish",
+                    "account_certain" to "true",
+                    "account_hash" to otherAcct,
+                ),
+                rawJson = mismatchedDoneJson,
+            ),
+        )
+        assertEquals(setOf(fishA.id), store.state.value.collectedIds)
+        assertNull(store.pendingProposal.value)
+
+        // 2. 活跃账号为真实 acct_* 但载荷缺少 account_hash：强制 accountCertain=false（仅安全增补，门禁 2 阻断过期清理）
+        val missingHashDoneJson = """
+            {
+              "phase": "album_sync_done",
+              "categories": "fish",
+              "names": "${fishB.name}",
+              "overwrite": false,
+              "account_certain": true,
+              "guessed": false,
+              "total": ${fishes.size},
+              "tabs": {
+                "fish": {
+                  "count": 1,
+                  "total": ${fishes.size},
+                  "guessed": false,
+                  "names": ["${fishB.name}"]
+                }
+              }
+            }
+        """.trimIndent()
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_DONE,
+                extras = mapOf("categories" to "fish", "account_certain" to "true"),
+                rawJson = missingHashDoneJson,
+            ),
+        )
+        assertEquals(setOf(fishA.id, fishB.id), store.state.value.collectedIds)
+        assertNull(store.pendingProposal.value)
+
+        // 3. account_hash 与当前活跃账号完全匹配：正常允许门禁 2 放行并提出 fishA 为过期项
+        val matchedDoneJson = """
+            {
+              "phase": "album_sync_done",
+              "categories": "fish",
+              "names": "${fishB.name}",
+              "overwrite": false,
+              "account_certain": true,
+              "account_hash": "$activeAcct",
+              "guessed": false,
+              "total": ${fishes.size},
+              "tabs": {
+                "fish": {
+                  "count": 1,
+                  "total": ${fishes.size},
+                  "guessed": false,
+                  "names": ["${fishB.name}"]
+                }
+              }
+            }
+        """.trimIndent()
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_DONE,
+                extras = mapOf(
+                    "categories" to "fish",
+                    "account_certain" to "true",
+                    "account_hash" to activeAcct,
+                ),
+                rawJson = matchedDoneJson,
+            ),
+        )
+        val proposal = store.pendingProposal.value
+        assertNotNull(proposal)
+        assertTrue(proposal!!.accountCertain)
+        assertEquals(setOf(fishA.id), proposal.stale)
+
+        // 4. AlbumProgressBus.initialize 注入的 activeAccountKeyProvider 在 switchStorageDir 后继续生效
+        try {
+            AlbumProgressBus.initialize(
+                storageDir = tempDir(),
+                catalogProvider = { catalog },
+                activeAccountKeyProvider = { activeAcct },
+            )
+            AlbumProgressBus.switchStorageDir(tempDir())
+            AlbumProgressBus.toggleCollected(fishA.id)
+            AlbumProgressBus.onMetric(
+                ParsedMetricPayload(
+                    phase = AlbumProgressStore.PHASE_ALBUM_SYNC_DONE,
+                    rawJson = mismatchedDoneJson,
+                ),
+            )
+            assertEquals(setOf(fishA.id), AlbumProgressBus.state.value.collectedIds)
+            assertNull(AlbumProgressBus.pendingProposal.value)
+        } finally {
+            AlbumProgressBus.initialize(tempDir(), { HarvestCatalog.EMPTY })
+        }
+    }
+
+    @Test
+    fun clearPreScanSnapshot_preventsAbortedProgressOnlyRunFromLeakingStaleSnapshot() {
+        val catalog = loadRepoCatalog()
+        val fishes = catalog.speciesByKind(HarvestKind.FISH)
+        val fishA = fishes[0]
+        val fishB = fishes[1]
+
+        val store = AlbumProgressStore(tempDir(), catalog)
+        store.toggleCollected(fishA.id)
+
+        // 模拟第 1 轮扫描仅发出 progress（懒捕获 pre-scan 快照={fishA}）后异常中止，未发 done
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_PROGRESS,
+                extras = mapOf("category" to "fish", "page" to "0", "names" to ""),
+            ),
+        )
+        // RunLauncher 收尾无条件清理预扫描快照
+        store.clearPreScanSnapshot()
+
+        // 两轮之间用户手动勾选 fishB，随后第 2 轮完成扫描（游戏计数 0）
+        store.toggleCollected(fishB.id)
+        val doneJson = """
+            {
+              "phase": "album_sync_done",
+              "categories": "fish",
+              "names": "",
+              "overwrite": false,
+              "account_certain": true,
+              "guessed": false,
+              "total": ${fishes.size},
+              "tabs": {
+                "fish": {
+                  "count": 0,
+                  "total": ${fishes.size},
+                  "guessed": false,
+                  "names": []
+                }
+              }
+            }
+        """.trimIndent()
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_DONE,
+                extras = mapOf("categories" to "fish", "account_certain" to "true"),
+                rawJson = doneJson,
+            ),
+        )
+
+        // 若第 1 轮快照未清理，fishB 会被误当成「扫描中途新增」而漏检；清理后两项均正确检出
+        val proposal = store.pendingProposal.value
+        assertNotNull(proposal)
+        assertEquals(setOf(fishA.id, fishB.id), proposal!!.stale)
+
+        // 同步验证 AlbumProgressBus.clearPreScanSnapshot() 转发路径
+        try {
+            AlbumProgressBus.initialize(tempDir(), { catalog })
+            AlbumProgressBus.toggleCollected(fishA.id)
+            AlbumProgressBus.capturePreScanSnapshot()
+            AlbumProgressBus.clearPreScanSnapshot()
+            AlbumProgressBus.toggleCollected(fishB.id)
+            AlbumProgressBus.onMetric(
+                ParsedMetricPayload(
+                    phase = AlbumProgressStore.PHASE_ALBUM_SYNC_DONE,
+                    extras = mapOf("categories" to "fish", "account_certain" to "true"),
+                    rawJson = doneJson,
+                ),
+            )
+            assertEquals(setOf(fishA.id, fishB.id), AlbumProgressBus.pendingProposal.value?.stale)
+        } finally {
+            AlbumProgressBus.initialize(tempDir(), { HarvestCatalog.EMPTY })
+        }
+    }
+
+    @Test
+    fun reload_clearsPendingProposalOnStoreAndBus() {
+        val catalog = loadRepoCatalog()
+        val fishes = catalog.speciesByKind(HarvestKind.FISH)
+        val fishA = fishes[0]
+
+        val store = AlbumProgressStore(tempDir(), catalog)
+        store.toggleCollected(fishA.id)
+        store.applySafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 0,
+                    reportedTotal = fishes.size,
+                    matchedNames = emptyList(),
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = setOf(fishA.id),
+        )
+        assertNotNull(store.pendingProposal.value)
+        assertEquals(setOf(fishA.id), store.pendingProposal.value!!.stale)
+
+        store.reload()
+        assertNull(store.pendingProposal.value)
+
+        // 验证总线侧 reload 同步清空 pendingProposal StateFlow
+        try {
+            AlbumProgressBus.initialize(tempDir(), { catalog })
+            AlbumProgressBus.toggleCollected(fishA.id)
+            AlbumProgressBus.applySafeSync(
+                reports = listOf(
+                    AlbumTabSyncReport(
+                        tabKey = "fish",
+                        reportedCount = 0,
+                        reportedTotal = fishes.size,
+                        matchedNames = emptyList(),
+                    ),
+                ),
+                accountCertain = true,
+                preScanMarkedIds = setOf(fishA.id),
+            )
+            assertNotNull(AlbumProgressBus.pendingProposal.value)
+            AlbumProgressBus.reload()
+            assertNull(AlbumProgressBus.pendingProposal.value)
+        } finally {
+            AlbumProgressBus.initialize(tempDir(), { HarvestCatalog.EMPTY })
+        }
+    }
 }

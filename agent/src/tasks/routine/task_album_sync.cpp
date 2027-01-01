@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -135,33 +136,67 @@ bool parse_unique_header_ratio(const std::vector<OcrHit>& hits, int& out_collect
 
 // 会话内右下角 UID 确权跟踪器（对齐上游 PR #1683 _look_at_account）：
 // 仅在内存内比对严格 9 位 UID，绝不输出明文 UID；需两帧独立观测完全一致才置 account_certain=true。
+// 一旦检测到同对或跨页签 UID 冲突，conflict_ 粘滞置 true，本轮永久禁止确权并清空 account_hash_。
 class AccountUidTracker {
 public:
     void observe_pair(TaskContext& ctx, const ImageView& primary, const ImageView& secondary) {
+        if (conflict_) return;
         const auto uid1 = read_uid(ctx, primary);
-        if (!uid1.has_value()) return;
-        if (!candidate_uid_.empty()) {
-            if (*uid1 == candidate_uid_) {
-                certain_ = true;
-            } else {
-                certain_ = false;
-                candidate_uid_ = *uid1;
-            }
+        const auto uid2 = !secondary.empty() ? read_uid(ctx, secondary) : std::nullopt;
+        if (!uid1.has_value() && !uid2.has_value()) return;
+
+        if (uid1.has_value() && uid2.has_value() && *uid1 != *uid2) {
+            mark_conflict();
             return;
         }
-        candidate_uid_ = *uid1;
-        // 首次识别到 9 位 UID 时，仅借用已采集的另一帧复核（零额外截屏），确认非单帧误识
-        if (!secondary.empty()) {
-            const auto uid2 = read_uid(ctx, secondary);
-            if (uid2.has_value()) {
-                certain_ = (*uid2 == candidate_uid_);
+        if (!candidate_uid_.empty()) {
+            if ((uid1.has_value() && *uid1 != candidate_uid_) ||
+                (uid2.has_value() && *uid2 != candidate_uid_)) {
+                mark_conflict();
+                return;
             }
+            certain_ = true;
+            compute_account_hash(ctx);
+            return;
+        }
+
+        if (uid1.has_value() && uid2.has_value()) {
+            candidate_uid_ = *uid1;
+            certain_ = true;
+            compute_account_hash(ctx);
+        } else {
+            candidate_uid_ = uid1.has_value() ? *uid1 : *uid2;
         }
     }
 
-    bool certain() const noexcept { return certain_; }
+    bool certain() const noexcept { return !conflict_ && certain_; }
+    const std::string& account_hash() const noexcept { return account_hash_; }
 
 private:
+    void mark_conflict() noexcept {
+        conflict_ = true;
+        certain_ = false;
+        account_hash_.clear();
+    }
+
+    void compute_account_hash(TaskContext& ctx) {
+        if (conflict_ || !certain_ || candidate_uid_.empty() || !account_hash_.empty()) {
+            return;
+        }
+        const std::filesystem::path salt_path = AccountUidReader::resolve_salt_path(ctx.debug_root);
+        if (salt_path.empty()) {
+            return;
+        }
+        const std::string salt = AccountUidReader::load_or_create_local_salt(salt_path);
+        if (salt.empty()) {
+            return;
+        }
+        const std::string hashed = AccountUidReader::hash_uid_with_salt(candidate_uid_, salt);
+        if (!hashed.empty() && hashed != "unrecognized") {
+            account_hash_ = hashed;
+        }
+    }
+
     static std::optional<std::string> read_uid(TaskContext& ctx, const ImageView& fv) {
         if (fv.empty() || ctx.ocr == nullptr || ctx.mapper == nullptr || ctx.should_stop()) {
             return std::nullopt;
@@ -187,7 +222,9 @@ private:
     }
 
     std::string candidate_uid_;
+    std::string account_hash_;
     bool certain_ = false;
+    bool conflict_ = false;
 };
 
 void emit_album_category_done_with_telemetry(TaskContext& ctx,
@@ -198,7 +235,8 @@ void emit_album_category_done_with_telemetry(TaskContext& ctx,
                                              const std::vector<std::string>& unlocked_names,
                                              bool overwrite,
                                              bool guessed,
-                                             bool account_certain) {
+                                             bool account_certain,
+                                             std::string_view account_hash) {
     if (!ctx.log) return;
     JsonValue obj = JsonValue::object();
     obj.set("phase", std::string("album_sync_category_done"));
@@ -210,6 +248,9 @@ void emit_album_category_done_with_telemetry(TaskContext& ctx,
     obj.set("overwrite", overwrite);
     obj.set("guessed", guessed);
     obj.set("account_certain", account_certain);
+    if (!account_hash.empty()) {
+        obj.set("account_hash", std::string(account_hash));
+    }
     ctx.emit_metric_json(obj);
 }
 
@@ -221,6 +262,7 @@ void emit_album_done_with_telemetry(
     const std::vector<std::string>& unmatched_names,
     bool overwrite,
     bool account_certain,
+    std::string_view account_hash,
     const std::unordered_map<std::string, AlbumTabTelemetry>& tab_telemetry) {
     if (!ctx.log) return;
     JsonValue obj = JsonValue::object();
@@ -232,6 +274,9 @@ void emit_album_done_with_telemetry(
     obj.set("overwrite", overwrite);
     obj.set("total_matched", static_cast<double>(all_names.size()));
     obj.set("account_certain", account_certain);
+    if (!account_hash.empty()) {
+        obj.set("account_hash", std::string(account_hash));
+    }
 
     bool any_guessed = false;
     bool all_have_total = !scanned_categories.empty();
@@ -440,6 +485,10 @@ bool select_creature_sub_category(TaskContext& ctx,
     const Rect wide_header_roi = detail::map_720(*ctx.mapper, 70, 15, 760, 75);
 
     auto check_active = [&]() -> bool {
+        if (out_header != nullptr) {
+            out_header->collected = -1;
+            out_header->total = -1;
+        }
         if (!kw || *kw == '\0') return true;
         auto fc = ctx.frames->capture();
         if (!fc.ok() || fc.value.empty()) return false;
@@ -452,17 +501,20 @@ bool select_creature_sub_category(TaskContext& ctx,
             }
         }
         if (out_header != nullptr) {
-            out_header->collected = -1;
-            out_header->total = -1;
-            int parsed_c = -1;
-            int parsed_t = -1;
-            if (!parse_unique_header_ratio(hdr_hits, parsed_c, parsed_t)) {
-                const auto wide_hits = ctx.ocr->recognize(fc.value.view(), wide_header_roi);
-                (void)parse_unique_header_ratio(wide_hits, parsed_c, parsed_t);
-            }
-            if (parsed_t > 0) {
-                out_header->collected = parsed_c;
-                out_header->total = parsed_t;
+            if (matched) {
+                int parsed_c = -1;
+                int parsed_t = -1;
+                if (!parse_unique_header_ratio(hdr_hits, parsed_c, parsed_t)) {
+                    const auto wide_hits = ctx.ocr->recognize(fc.value.view(), wide_header_roi);
+                    (void)parse_unique_header_ratio(wide_hits, parsed_c, parsed_t);
+                }
+                if (parsed_t > 0) {
+                    out_header->collected = parsed_c;
+                    out_header->total = parsed_t;
+                }
+            } else {
+                out_header->collected = -1;
+                out_header->total = -1;
             }
         }
         if (out_frame != nullptr) {
@@ -699,7 +751,7 @@ bool scan_extended_sub_grid(TaskContext& ctx,
     res.tab_telemetry[sub_tel.category] = std::move(sub_tel);
     emit_album_category_done_with_telemetry(
         ctx, major, resolved_sub, reported_collected, reported_total,
-        sub_unlocked, cfg.overwrite, /*guessed=*/false, uid_tracker.certain());
+        sub_unlocked, cfg.overwrite, /*guessed=*/false, uid_tracker.certain(), uid_tracker.account_hash());
     return true;
 }
 
@@ -745,7 +797,7 @@ bool scan_extended_major_category(TaskContext& ctx,
             if (hdr.collected >= 0 && hdr.total >= 0) {
                 emit_album_category_done_with_telemetry(
                     ctx, major, hdr.sub_name, hdr.collected, hdr.total,
-                    {}, cfg.overwrite, /*guessed=*/false, uid_tracker.certain());
+                    {}, cfg.overwrite, /*guessed=*/false, uid_tracker.certain(), uid_tracker.account_hash());
             }
             return true;
         }
@@ -895,6 +947,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         SubHeaderInfo tab_header{};
         Image tab_start_frame;
         if (!select_creature_sub_category(ctx, cat, res, &tab_header, &tab_start_frame)) {
+            tab_header = SubHeaderInfo{};
             detail::emit_warn(ctx, "图鉴同步：生物子分类「" + cat + "」标题复核未命中，继续尝试扫描");
         }
         // 对齐上游 #752：非覆盖模式下若顶栏进度 owned/total 唯一且精确匹配本地缓存，跳过重扫该分类。
@@ -1037,7 +1090,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         if (!scanned_creature_cats.empty() || !res.collected_names.empty() || !res.skipped_categories.empty()) {
             emit_album_done_with_telemetry(ctx, res.collected_names, scanned_creature_cats, res.skipped_categories,
                                            res.unmatched_names, cfg.overwrite, res.account_certain,
-                                           res.tab_telemetry);
+                                           uid_tracker.account_hash(), res.tab_telemetry);
         }
         // 与万象收藏领奖任务保持一致：扫描完成后依次退出大类子页 -> 万象收藏主桌 -> 手机菜单 -> 大世界 HUD。
         if (cfg.verify_entry && !ctx.should_stop()) {

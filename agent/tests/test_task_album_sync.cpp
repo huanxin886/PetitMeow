@@ -1,5 +1,6 @@
 #include "petit/task_album_sync.hpp"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -7,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/account_uid_reader.hpp"
 #include "petit/json_lite.hpp"
 
 namespace {
@@ -19,6 +21,65 @@ void expect_true(bool cond, const char* msg) {
         ++g_failures;
     }
 }
+
+void set_test_env(const char* name, const char* value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name, value != nullptr ? value : "");
+#else
+    if (value == nullptr || value[0] == '\0') {
+        (void)unsetenv(name);
+    } else {
+        (void)setenv(name, value, 1);
+    }
+#endif
+}
+
+class ScopedEnvRestore {
+public:
+    explicit ScopedEnvRestore(const char* name) : name_(name) {
+        if (const char* cur = std::getenv(name); cur != nullptr) {
+            had_old_ = true;
+            old_val_ = cur;
+        }
+    }
+
+    ScopedEnvRestore(const ScopedEnvRestore&) = delete;
+    ScopedEnvRestore& operator=(const ScopedEnvRestore&) = delete;
+
+    ~ScopedEnvRestore() {
+        if (had_old_) {
+            set_test_env(name_.c_str(), old_val_.c_str());
+        } else {
+            set_test_env(name_.c_str(), nullptr);
+        }
+    }
+
+private:
+    std::string name_;
+    bool had_old_ = false;
+    std::string old_val_;
+};
+
+struct ScopedTempDir {
+    std::filesystem::path path;
+
+    explicit ScopedTempDir(const std::string& tag) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = std::filesystem::temp_directory_path() /
+               ("petit_album_sync_test_" + tag + "_" + std::to_string(stamp));
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+        std::filesystem::create_directories(path, ec);
+    }
+
+    ScopedTempDir(const ScopedTempDir&) = delete;
+    ScopedTempDir& operator=(const ScopedTempDir&) = delete;
+
+    ~ScopedTempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
 
 std::filesystem::path find_catalog_path() {
     if (const char* env_res = std::getenv("PETIT_REPO_RESOURCE_DIR"); env_res && *env_res) {
@@ -965,6 +1026,296 @@ int main() {
                 expect_true(l.find("500000001") == std::string::npos &&
                                 l.find("500000007") == std::string::npos,
                             "13b conflicting plaintext UIDs must never leak into logs");
+            }
+        }
+
+        // 13c. A3-10 粘滞 UID 冲突标记：序列 A,A,B,B 与首对冲突 A,B 后接 B,B 均永久锁死 account_certain=false 且不输出旧 account_hash
+        {
+            std::string insect1;
+            for (const auto& sp : cat.all()) {
+                if (sp.kind == "insect") {
+                    insect1 = sp.name;
+                    break;
+                }
+            }
+            expect_true(!insect1.empty(), "13c catalog must contain at least one insect species");
+
+            auto run_uid_seq = [&](const std::vector<std::string>& uid_seq, const char* label) {
+                ScopedTempDir tmp(label);
+                const auto salt_file = tmp.path / "account_salt.bin";
+                ScopedEnvRestore env_guard("PETIT_ACCOUNT_SALT_FILE");
+                set_test_env("PETIT_ACCOUNT_SALT_FILE", salt_file.string().c_str());
+
+                MockTouch touch;
+                struct MultiCatUidOcr final : public petit::IOcrProvider {
+                    MockTouch* touch_ptr = nullptr;
+                    std::vector<std::string> uids;
+                    std::string insect_name;
+                    std::size_t uid_idx = 0;
+
+                    std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                        const bool on_insect = touch_ptr && !touch_ptr->click_points.empty() &&
+                                               touch_ptr->click_points.back().y == 218;
+                        if (roi.y < 50 && roi.h < 120) {
+                            return {
+                                petit::OcrHit{"生物", petit::Rect{90, 20, 60, 24}, 0.98},
+                                petit::OcrHit{on_insect ? "陆地 1/100" : "水生 1/139",
+                                              petit::Rect{90, 48, 160, 24}, 0.98},
+                            };
+                        }
+                        if (roi.y >= 640) {
+                            const std::string& uid = uids[std::min(uid_idx, uids.size() - 1)];
+                            ++uid_idx;
+                            return {petit::OcrHit{"UID:" + uid, petit::Rect{1060, 688, 180, 24}, 0.98}};
+                        }
+                        if (on_insect) {
+                            return {petit::OcrHit{insect_name, petit::Rect{150, 200, 100, 24}, 0.96}};
+                        }
+                        return {petit::OcrHit{"红纹刺鳅", petit::Rect{150, 200, 100, 24}, 0.96}};
+                    }
+                } ocr;
+                ocr.touch_ptr = &touch;
+                ocr.uids = uid_seq;
+                ocr.insect_name = insect1;
+
+                FakeClock clock;
+                petit::TouchGuard guard(touch, petit::BackendCapability{});
+                SeqFrames frames;
+                frames.greens = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60};
+                petit::CoordMapper mapper(1280, 720);
+                std::vector<std::string> logs;
+
+                petit::TaskContext ctx{};
+                ctx.clock = &clock;
+                ctx.touch = &guard;
+                ctx.frames = &frames;
+                ctx.ocr = &ocr;
+                ctx.mapper = &mapper;
+                ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+                petit::AlbumSyncConfig cfg{};
+                cfg.categories = {"fish", "insect"};
+                cfg.verify_entry = false;
+                cfg.max_pages_per_category = 1;
+
+                const auto res = petit::run_album_sync(ctx, cfg, &cat);
+                expect_true(res.ok, "13c sticky conflict sync should complete");
+                expect_true(!res.account_certain,
+                            "13c sticky UID conflict must keep account_certain=false forever in run");
+                const auto done = find_done_json(logs);
+                expect_true(done.is_object(), "13c album_sync_done JSON must be emitted");
+                if (done.is_object()) {
+                    const auto* acct_certain = done.find("account_certain");
+                    expect_true(acct_certain && acct_certain->is_bool() && !acct_certain->as_bool(),
+                                "13c album_sync_done account_certain must be false");
+                    expect_true(done.find("account_hash") == nullptr,
+                                "13c conflicted run must not emit stale account_hash");
+                }
+                for (const auto& l : logs) {
+                    expect_true(l.find("500000001") == std::string::npos &&
+                                    l.find("500000007") == std::string::npos,
+                                "13c plaintext UIDs must never leak into logs");
+                }
+            };
+
+            run_uid_seq({"500000001", "500000001", "500000007", "500000007"}, "aabb");
+            run_uid_seq({"500000001", "500000007", "500000007", "500000007"}, "abbb");
+        }
+
+        // 13d. A3-8 配置 PETIT_ACCOUNT_SALT_FILE 后，确权成功应输出加盐 account_hash（acct_...）且零明文 UID
+        {
+            ScopedTempDir tmp("salted_hash");
+            const auto salt_file = tmp.path / "account_salt.bin";
+            ScopedEnvRestore env_guard("PETIT_ACCOUNT_SALT_FILE");
+            set_test_env("PETIT_ACCOUNT_SALT_FILE", salt_file.string().c_str());
+
+            auto find_category_done_json = [](const std::vector<std::string>& logs) -> petit::JsonValue {
+                for (const auto& line : logs) {
+                    if (line.find("album_sync_category_done") == std::string::npos) continue;
+                    const std::size_t brace = line.find('{');
+                    if (brace == std::string::npos) continue;
+                    auto parsed = petit::parse_json(std::string_view(line).substr(brace));
+                    if (parsed.ok() && parsed.value.is_object()) {
+                        return std::move(parsed.value);
+                    }
+                }
+                return petit::JsonValue{};
+            };
+
+            // 生物同步（album_sync_done）
+            {
+                struct SaltedFishOcr final : public petit::IOcrProvider {
+                    std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                        if (roi.y < 50 && roi.h < 120) {
+                            return {
+                                petit::OcrHit{"生物", petit::Rect{90, 20, 60, 24}, 0.98},
+                                petit::OcrHit{"水生 1/139", petit::Rect{90, 48, 160, 24}, 0.98},
+                            };
+                        }
+                        if (roi.y >= 640) {
+                            return {petit::OcrHit{"UID:500000001", petit::Rect{1060, 688, 180, 24}, 0.98}};
+                        }
+                        return {petit::OcrHit{"红纹刺鳅", petit::Rect{150, 200, 100, 24}, 0.96}};
+                    }
+                } ocr;
+
+                FakeClock clock;
+                MockTouch touch;
+                petit::TouchGuard guard(touch, petit::BackendCapability{});
+                SeqFrames frames;
+                frames.greens = {60, 60, 60, 60, 60, 60};
+                petit::CoordMapper mapper(1280, 720);
+                std::vector<std::string> logs;
+
+                petit::TaskContext ctx{};
+                ctx.clock = &clock;
+                ctx.touch = &guard;
+                ctx.frames = &frames;
+                ctx.ocr = &ocr;
+                ctx.mapper = &mapper;
+                ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+                petit::AlbumSyncConfig cfg{};
+                cfg.categories = {"fish"};
+                cfg.verify_entry = false;
+                cfg.max_pages_per_category = 1;
+
+                const auto res = petit::run_album_sync(ctx, cfg, &cat);
+                expect_true(res.ok && res.account_certain, "13d salted fish sync must succeed with account_certain=true");
+                const std::string salt = petit::AccountUidReader::load_or_create_local_salt(salt_file);
+                const std::string expected_hash = petit::AccountUidReader::hash_uid_with_salt("500000001", salt);
+                expect_true(expected_hash.rfind("acct_", 0) == 0 && expected_hash.size() == 21u,
+                            "13d expected salted hash format must be acct_<16hex>");
+
+                const auto done = find_done_json(logs);
+                expect_true(done.is_object(), "13d album_sync_done JSON must be emitted");
+                if (done.is_object()) {
+                    const auto* hash_v = done.find("account_hash");
+                    expect_true(hash_v && hash_v->is_string() && hash_v->as_string() == expected_hash,
+                                "13d album_sync_done must emit matching salted account_hash");
+                }
+                for (const auto& l : logs) {
+                    expect_true(l.find("500000001") == std::string::npos,
+                                "13d plaintext UID must never leak into album_sync_done logs");
+                }
+            }
+
+            // 非生物扩展分类同步（album_sync_category_done）
+            {
+                struct SaltedExtOcr final : public petit::IOcrProvider {
+                    std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                        if (roi.y < 50 && roi.h < 120) {
+                            return {
+                                petit::OcrHit{"家具/起居", petit::Rect{80, 18, 120, 24}, 0.96},
+                                petit::OcrHit{"1/50", petit::Rect{80, 48, 80, 22}, 0.96},
+                            };
+                        }
+                        if (roi.y >= 640) {
+                            return {petit::OcrHit{"UID:500000001", petit::Rect{1060, 688, 180, 24}, 0.98}};
+                        }
+                        return {petit::OcrHit{"田园木制书桌", petit::Rect{240, 360, 120, 24}, 0.96}};
+                    }
+                } ocr;
+
+                FakeClock clock;
+                MockTouch touch;
+                petit::TouchGuard guard(touch, petit::BackendCapability{});
+                SeqFrames frames;
+                frames.greens = {180, 180, 180, 180, 180, 180};
+                petit::CoordMapper mapper(1280, 720);
+                std::vector<std::string> logs;
+
+                petit::TaskContext ctx{};
+                ctx.clock = &clock;
+                ctx.touch = &guard;
+                ctx.frames = &frames;
+                ctx.ocr = &ocr;
+                ctx.mapper = &mapper;
+                ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+                petit::AlbumSyncConfig cfg{};
+                cfg.categories = {"furniture"};
+                cfg.verify_entry = false;
+                cfg.max_pages_per_category = 1;
+
+                const auto res = petit::run_album_sync(ctx, cfg, &cat);
+                expect_true(res.ok && res.account_certain, "13d salted furniture sync must succeed with account_certain=true");
+                const std::string salt = petit::AccountUidReader::load_or_create_local_salt(salt_file);
+                const std::string expected_hash = petit::AccountUidReader::hash_uid_with_salt("500000001", salt);
+
+                const auto cat_done = find_category_done_json(logs);
+                expect_true(cat_done.is_object(), "13d album_sync_category_done JSON must be emitted");
+                if (cat_done.is_object()) {
+                    const auto* hash_v = cat_done.find("account_hash");
+                    expect_true(hash_v && hash_v->is_string() && hash_v->as_string() == expected_hash,
+                                "13d album_sync_category_done must emit matching salted account_hash");
+                }
+                for (const auto& l : logs) {
+                    expect_true(l.find("500000001") == std::string::npos,
+                                "13d plaintext UID must never leak into album_sync_category_done logs");
+                }
+            }
+        }
+
+        // 13e. A3-11 生物子分类切换失败且顶栏仍显示另一页签 0/139 -> 必须重置 tab_header，count/total 保持 -1
+        {
+            struct WrongTabHeaderOcr final : public petit::IOcrProvider {
+                std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                    if (roi.y < 50 && roi.h < 120) {
+                        // 目标请求 insect（陆地），但顶栏始终停留在 水生 0/139
+                        return {
+                            petit::OcrHit{"生物", petit::Rect{90, 20, 60, 24}, 0.98},
+                            petit::OcrHit{"水生 0/139", petit::Rect{90, 48, 160, 24}, 0.98},
+                        };
+                    }
+                    if (roi.y >= 640) {
+                        return {petit::OcrHit{"UID:500000001", petit::Rect{1060, 688, 180, 24}, 0.98}};
+                    }
+                    return {};
+                }
+            } ocr;
+
+            FakeClock clock;
+            MockTouch touch;
+            petit::TouchGuard guard(touch, petit::BackendCapability{});
+            SeqFrames frames;
+            frames.greens = {60, 60, 60, 60, 60, 60, 60, 60};
+            petit::CoordMapper mapper(1280, 720);
+            std::vector<std::string> logs;
+
+            petit::TaskContext ctx{};
+            ctx.clock = &clock;
+            ctx.touch = &guard;
+            ctx.frames = &frames;
+            ctx.ocr = &ocr;
+            ctx.mapper = &mapper;
+            ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+            petit::AlbumSyncConfig cfg{};
+            cfg.categories = {"insect"};
+            cfg.verify_entry = false;
+            cfg.max_pages_per_category = 1;
+
+            const auto res = petit::run_album_sync(ctx, cfg, &cat);
+            expect_true(res.ok, "13e mismatched sub-tab scan should complete");
+            const auto it = res.tab_telemetry.find("insect");
+            expect_true(it != res.tab_telemetry.end(), "13e insect tab_telemetry must exist");
+            if (it != res.tab_telemetry.end()) {
+                expect_true(it->second.count == -1 && it->second.total == -1,
+                            "13e failed select_creature_sub_category must reset count=-1 and total=-1");
+            }
+            const auto done = find_done_json(logs);
+            expect_true(done.is_object(), "13e album_sync_done JSON must be emitted");
+            if (done.is_object()) {
+                expect_true(done.find("total") == nullptr,
+                            "13e unverified tab must not leak other tab total into top-level done JSON");
+                const auto* tabs = done.find("tabs");
+                const auto* insect_tab = (tabs && tabs->is_object()) ? tabs->find("insect") : nullptr;
+                expect_true(insect_tab && insect_tab->is_object(), "13e tabs.insect must exist");
+                if (insect_tab && insect_tab->is_object()) {
+                    expect_true(insect_tab->find("count") == nullptr && insect_tab->find("total") == nullptr,
+                                "13e tabs.insect must omit count/total when tab verification failed");
+                }
             }
         }
     }

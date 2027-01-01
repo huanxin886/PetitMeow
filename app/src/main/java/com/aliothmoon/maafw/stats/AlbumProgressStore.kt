@@ -126,6 +126,7 @@ class AlbumProgressStore(
     private val storageDir: File,
     private val catalog: HarvestCatalog,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val activeAccountKeyProvider: () -> String? = { null },
 ) {
     private val lock = Any()
     private val json = AppJson.Pretty
@@ -175,6 +176,7 @@ class AlbumProgressStore(
             keptMarksSet.clear()
             extendedCategoriesMap.clear()
             activeScanPreMarks = null
+            _pendingProposal.value = null
             val parsed = guard.load(nowMs = clock())
             if (parsed != null) {
                 for (id in parsed.collectedIds) {
@@ -208,6 +210,13 @@ class AlbumProgressStore(
         val snap = collectedSet.toSet()
         activeScanPreMarks = snap
         snap
+    }
+
+    /** 清空活动扫描的预扫描快照，避免中止或异常退出的旧运行将陈旧快照泄漏给后续同步。 */
+    fun clearPreScanSnapshot() {
+        synchronized(lock) {
+            activeScanPreMarks = null
+        }
     }
 
     /** 切换单个物种的已收集状态，返回切换后的新状态。 */
@@ -577,7 +586,33 @@ class AlbumProgressStore(
 
     /** 处理 C++ 侧 `task_album_sync` 上报的进度与完成事件。 */
     fun onMetric(payload: ParsedMetricPayload) {
-        when (payload.phase) {
+        val phase = payload.phase
+        if (phase != PHASE_ALBUM_SYNC_PROGRESS &&
+            phase != PHASE_ALBUM_SYNC_CATEGORY_DONE &&
+            phase != PHASE_ALBUM_SYNC_DONE
+        ) {
+            return
+        }
+        val rawObj = payload.rawJson
+            ?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val payloadAccountHash = extractPayloadAccountHash(payload, rawObj)
+        val activeAccountKey = currentActiveAccountKey()
+        // 账号身份不匹配时立即拒收，防止切号竞态造成跨账号标记污染或误提过期清理
+        if (payloadAccountHash != null &&
+            activeAccountKey != null &&
+            activeAccountKey != DEFAULT_ACCOUNT_KEY &&
+            payloadAccountHash != activeAccountKey
+        ) {
+            Timber.w(
+                "AlbumProgressStore: rejected phase=%s due to account mismatch (payload=%s, active=%s)",
+                phase,
+                payloadAccountHash,
+                activeAccountKey,
+            )
+            return
+        }
+
+        when (phase) {
             PHASE_ALBUM_SYNC_PROGRESS -> {
                 synchronized(lock) {
                     if (activeScanPreMarks == null) {
@@ -629,7 +664,12 @@ class AlbumProgressStore(
                 }
             }
             PHASE_ALBUM_SYNC_DONE -> {
-                handleAlbumSyncDoneMetric(payload)
+                handleAlbumSyncDoneMetric(
+                    payload = payload,
+                    rawObj = rawObj,
+                    payloadAccountHash = payloadAccountHash,
+                    activeAccountKey = activeAccountKey,
+                )
                 clearCheckpoint()
             }
         }
@@ -911,13 +951,33 @@ class AlbumProgressStore(
         )
     }
 
-    private fun handleAlbumSyncDoneMetric(payload: ParsedMetricPayload) {
-        val rawObj = payload.rawJson
-            ?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-        val accountCertain = parseBooleanFlag(
+    private fun currentActiveAccountKey(): String? =
+        runCatching { activeAccountKeyProvider() }.getOrNull()?.trim()?.takeIf(String::isNotBlank)
+
+    private fun handleAlbumSyncDoneMetric(
+        payload: ParsedMetricPayload,
+        rawObj: JsonObject?,
+        payloadAccountHash: String?,
+        activeAccountKey: String?,
+    ) {
+        val rawAccountCertain = parseBooleanFlag(
             rawObj?.get("account_certain") as? JsonPrimitive,
             payload.extras["account_certain"],
         ) ?: false
+        // 当前活跃账号为真实加盐账号（acct_*）但载荷缺失 account_hash 时，强制降级 accountCertain=false 以阻断门禁 2 清理
+        val accountCertain = if (
+            activeAccountKey != null &&
+            activeAccountKey.startsWith(REAL_ACCOUNT_KEY_PREFIX) &&
+            payloadAccountHash == null
+        ) {
+            Timber.w(
+                "AlbumProgressStore: album_sync_done missing account_hash for active account=%s; forcing accountCertain=false",
+                activeAccountKey,
+            )
+            false
+        } else {
+            rawAccountCertain
+        }
         val topGuessed = parseBooleanFlag(
             rawObj?.get("guessed") as? JsonPrimitive,
             payload.extras["guessed"],
@@ -1092,6 +1152,8 @@ class AlbumProgressStore(
         const val PHASE_ALBUM_SYNC_PROGRESS = "album_sync_progress"
         const val PHASE_ALBUM_SYNC_CATEGORY_DONE = "album_sync_category_done"
         const val PHASE_ALBUM_SYNC_DONE = "album_sync_done"
+        private const val DEFAULT_ACCOUNT_KEY = "default"
+        private const val REAL_ACCOUNT_KEY_PREFIX = "acct_"
 
         /** 无独立图鉴页签的肤色子类标识（游戏中不可见收集态，严禁提议过期清理）。 */
         const val TABLESS_SKIN_TONE_KIND = "skin-tone"
@@ -1157,6 +1219,21 @@ class AlbumProgressStore(
             if (k == TABLESS_SKIN_TONE_KIND || k == "skin_tone") return true
             val lowId = id.trim().lowercase()
             return lowId.startsWith("skin-tone:") || lowId.startsWith("skin_tone:")
+        }
+
+        private fun nonBlankJsonString(obj: JsonObject, key: String): String? =
+            (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf(String::isNotBlank)
+
+        private fun extractPayloadAccountHash(
+            payload: ParsedMetricPayload,
+            rawObj: JsonObject?,
+        ): String? {
+            val fromJson = rawObj?.let { obj ->
+                nonBlankJsonString(obj, "account_hash") ?: nonBlankJsonString(obj, "account_key")
+            }
+            if (fromJson != null) return fromJson
+            return payload.extras["account_hash"]?.trim()?.takeIf(String::isNotBlank)
+                ?: payload.extras["account_key"]?.trim()?.takeIf(String::isNotBlank)
         }
 
         private fun parseBooleanFlag(prim: JsonPrimitive?, fallback: String?): Boolean? {
@@ -1307,6 +1384,7 @@ object AlbumProgressBus {
     private val lock = Any()
     private var store: AlbumProgressStore? = null
     private var catalogRef: HarvestCatalog = HarvestCatalog.EMPTY
+    private var activeAccountKeyProviderRef: () -> String? = { null }
 
     private val _state = MutableStateFlow(AlbumProgressSnapshot.EMPTY)
     val state: StateFlow<AlbumProgressSnapshot> = _state.asStateFlow()
@@ -1327,11 +1405,18 @@ object AlbumProgressBus {
         storageDir: File,
         catalogProvider: () -> HarvestCatalog,
         clock: () -> Long = System::currentTimeMillis,
+        activeAccountKeyProvider: () -> String? = { null },
     ): AlbumProgressStore {
         val loadedCatalog = runCatching(catalogProvider).getOrDefault(HarvestCatalog.EMPTY)
-        val created = AlbumProgressStore(storageDir = storageDir, catalog = loadedCatalog, clock = clock)
+        val created = AlbumProgressStore(
+            storageDir = storageDir,
+            catalog = loadedCatalog,
+            clock = clock,
+            activeAccountKeyProvider = activeAccountKeyProvider,
+        )
         synchronized(lock) {
             catalogRef = loadedCatalog
+            activeAccountKeyProviderRef = activeAccountKeyProvider
             store = created
             syncFlowsLocked(created)
         }
@@ -1344,7 +1429,12 @@ object AlbumProgressBus {
             if (current != null && AtomicFileStore.sameCanonicalPath(current.storageDirectory, storageDir)) {
                 return
             }
-            val created = AlbumProgressStore(storageDir = storageDir, catalog = catalogRef, clock = clock)
+            val created = AlbumProgressStore(
+                storageDir = storageDir,
+                catalog = catalogRef,
+                clock = clock,
+                activeAccountKeyProvider = activeAccountKeyProviderRef,
+            )
             store = created
             syncFlowsLocked(created)
         }
@@ -1363,6 +1453,12 @@ object AlbumProgressBus {
     fun capturePreScanSnapshot(): Set<String> = synchronized(lock) {
         val active = store ?: return emptySet()
         active.capturePreScanSnapshot()
+    }
+
+    fun clearPreScanSnapshot() {
+        synchronized(lock) {
+            store?.clearPreScanSnapshot()
+        }
     }
 
     fun applySafeSync(
@@ -1409,6 +1505,13 @@ object AlbumProgressBus {
     }
 
     fun onMetric(payload: ParsedMetricPayload) {
+        val phase = payload.phase
+        if (phase != AlbumProgressStore.PHASE_ALBUM_SYNC_PROGRESS &&
+            phase != AlbumProgressStore.PHASE_ALBUM_SYNC_CATEGORY_DONE &&
+            phase != AlbumProgressStore.PHASE_ALBUM_SYNC_DONE
+        ) {
+            return
+        }
         synchronized(lock) {
             val active = store ?: return
             runCatching {
