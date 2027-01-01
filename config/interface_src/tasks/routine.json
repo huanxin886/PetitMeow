@@ -308,6 +308,20 @@
     ]
   },
   {
+    "name": "PetitBackpackScan",
+    "entry": "PetitBackpackScan",
+    "label": "背包六页签全量扫描",
+    "description": "自动扫描背包六大页签（消耗品、种植及材料、生物、服装、家具、其他），通过本地物品分类模型、字模读数与卡片回退 OCR 同步账号库存，并在进入格连商店出售页时立即安全中止。",
+    "group": [
+      "routine"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false
+  },
+  {
     "name": "PetitNpcChat",
     "entry": "PetitNpcChat",
     "label": "友邻 NPC 对话",

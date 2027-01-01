@@ -23,7 +23,7 @@ struct TaskDescriptor {
     TaskMaturity maturity;
 };
 
-inline constexpr std::size_t kTaskDescriptorCount = 51;
+inline constexpr std::size_t kTaskDescriptorCount = 55;
 
 inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescriptors = {{
     // lifecycle (4): 3 stable, 1 experimental
@@ -54,6 +54,7 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitOpenMeteors", "routine", TaskMaturity::New},
     {"PetitDailyFriendChat", "routine", TaskMaturity::New},
     {"PetitDailyNeighbor", "routine", TaskMaturity::New},
+    {"PetitBackpackScan", "routine", TaskMaturity::New},
     {"PetitExtStarAnchor", "routine", TaskMaturity::Experimental},
     {"PetitExtYunguoCommission", "routine", TaskMaturity::Experimental},
     {"PetitExtCropMarket", "routine", TaskMaturity::Experimental},
@@ -62,9 +63,11 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitExtNpcGift", "routine", TaskMaturity::Experimental},
     {"PetitExtLucaTree", "routine", TaskMaturity::Experimental},
 
-    // craft_shop (5): 3 stable, 2 new
+    // craft_shop (7): 3 stable, 4 new
     {"PetitAutoCooking", "craft_shop", TaskMaturity::Stable},
+    {"PetitValueCook", "craft_shop", TaskMaturity::New},
     {"PetitAssistCrafting", "craft_shop", TaskMaturity::Stable},
+    {"PetitCraftQueue", "craft_shop", TaskMaturity::New},
     {"PetitShopBulkBuy", "craft_shop", TaskMaturity::Stable},
     {"PetitGlenSellDailyFish", "craft_shop", TaskMaturity::New},
     {"PetitStaminaResupply", "craft_shop", TaskMaturity::New},
@@ -82,8 +85,9 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitCustomSequence", "explore", TaskMaturity::New},
     {"PetitRhythmChallenge", "explore", TaskMaturity::New},
 
-    // woodcutting (1): 1 new
+    // woodcutting (2): 2 new
     {"PetitAutoWoodcutting", "woodcutting", TaskMaturity::New},
+    {"PetitWoodcutPickup", "woodcutting", TaskMaturity::New},
 
     // nav (2): 2 new
     {"PetitIslandMapInit", "nav", TaskMaturity::New},

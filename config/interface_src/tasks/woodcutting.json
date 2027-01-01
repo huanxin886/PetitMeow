@@ -16,5 +16,19 @@
       "Wood_RouteStyle",
       "Wood_MapNavToStart"
     ]
+  },
+  {
+    "name": "PetitWoodcutPickup",
+    "entry": "PetitWoodcutPickup",
+    "label": "林区白线独立拾取掉落物",
+    "description": "沿白线林区路线专职拾取砍树遗留木材与水果掉落物（绝不挥斧砍树、绝不进食），支持正走/侧走/低俯角模式、环线两圈无新掉落自动收工与背包满原地滞留保护。",
+    "group": [
+      "gathering"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false
   }
 ]

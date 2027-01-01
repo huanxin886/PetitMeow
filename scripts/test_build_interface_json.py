@@ -51,12 +51,16 @@ EXPECTED_NEW = {
     "PetitOpenMeteors",
     "PetitDailyFriendChat",
     "PetitDailyNeighbor",
+    "PetitBackpackScan",
+    "PetitValueCook",
+    "PetitCraftQueue",
     "PetitGlenSellDailyFish",
     "PetitStaminaResupply",
     "PetitCoastalPickup",
     "PetitCustomSequence",
     "PetitRhythmChallenge",
     "PetitAutoWoodcutting",
+    "PetitWoodcutPickup",
     "PetitIslandMapInit",
     "PetitIslandMapUpdate",
     "PetitAutoFlowerPicking",
@@ -68,9 +72,13 @@ EXPECTED_ADDED_TASKS = {
     "PetitOpenMeteors",
     "PetitDailyFriendChat",
     "PetitDailyNeighbor",
+    "PetitBackpackScan",
+    "PetitValueCook",
+    "PetitCraftQueue",
     "PetitGlenSellDailyFish",
     "PetitStaminaResupply",
     "PetitRhythmChallenge",
+    "PetitWoodcutPickup",
     "PetitAutoFlowerPicking",
     "PetitSixPondFishing",
 } | EXPECTED_EXT_DAILY_TASKS
@@ -101,6 +109,7 @@ EXPECTED_GROUP_TASKS: dict[str, list[str]] = {
         "PetitOpenMeteors",
         "PetitDailyFriendChat",
         "PetitDailyNeighbor",
+        "PetitBackpackScan",
         "PetitNpcChat",
         "PetitShopBulkBuy",
         "PetitGlenSellDailyFish",
@@ -120,11 +129,14 @@ EXPECTED_GROUP_TASKS: dict[str, list[str]] = {
         "PetitAutoBugCatch",
         "PetitAutoPickup",
         "PetitAutoWoodcutting",
+        "PetitWoodcutPickup",
         "PetitAutoFlowerPicking",
     ],
     "crafting": [
         "PetitAutoCooking",
+        "PetitValueCook",
         "PetitAssistCrafting",
+        "PetitCraftQueue",
         "PetitAutoRhythm",
         "PetitRhythmChallenge",
     ],
@@ -479,7 +491,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(welcome[0], self.baseline["welcome"][0])
         self.assertEqual(welcome[2], self.baseline["welcome"][2])
         self.assertTrue(welcome[1].startswith("## 独立开源与隐私声明\n"))
-        self.assertIn("51 项任务", welcome[1])
+        self.assertIn("55 项任务", welcome[1])
         self.assertNotIn("37 项任务", welcome[1])
         self.assertIn("基于电脑版 MaaPetit", welcome[1])
         self.assertIn("Aliothmoon", welcome[1])
@@ -509,7 +521,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 51, "groups": 8, "presets": 8, "options": 390})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 55, "groups": 8, "presets": 8, "options": 390})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -545,7 +557,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
 
     def test_top_level_description_whitelisted_update(self) -> None:
         new_desc = self.disk_data["description"]
-        self.assertIn("共 51 项任务", new_desc)
+        self.assertIn("共 55 项任务", new_desc)
         self.assertIn("8 类分组", new_desc)
         self.assertNotIn("共 32 项任务", new_desc)
         self.assertNotIn("共 42 项任务", new_desc)
@@ -959,7 +971,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_by_name = {t["name"]: t for t in base_tasks}
         new_tasks = self.disk_data["task"]
         self.assertEqual(len(base_tasks), 37)
-        self.assertEqual(len(new_tasks), 51)
+        self.assertEqual(len(new_tasks), 55)
         self.assertEqual(set(base_by_name.keys()) - {t["name"] for t in new_tasks}, EXPECTED_REMOVED_TASKS)
         self.assertEqual({t["name"] for t in new_tasks} - set(base_by_name.keys()), EXPECTED_ADDED_TASKS)
 
@@ -998,7 +1010,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     reverted["label"] = old_lbl
                 self.assertEqual(reverted, base_t, f"未迁移基线任务 {name} 发生意外漂移")
 
-        self.assertEqual(maturity_counts, {"stable": 27, "new": 14, "experimental": 10})
+        self.assertEqual(maturity_counts, {"stable": 27, "new": 18, "experimental": 10})
 
         # 校验 PetitFixedFishing / PetitAutoReel 文案统一为「黄钩咬钩图标」，且 PetitAutoReel 其余字段与基线一致
         tasks_by_name = {t["name"]: t for t in new_tasks}
@@ -1036,6 +1048,10 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 ["GlenSell_QuotaMode", "GlenSell_ExcludeUndonated", "GlenSell_ExcludeRadiant", "GlenSell_ReserveCount"],
             ),
             "PetitStaminaResupply": ("routine", "new", None, []),
+            "PetitBackpackScan": ("routine", "new", None, []),
+            "PetitValueCook": ("crafting", "new", None, []),
+            "PetitCraftQueue": ("crafting", "new", None, []),
+            "PetitWoodcutPickup": ("gathering", "new", None, []),
             "PetitRhythmChallenge": ("crafting", "new", None, ["RhythmChallenge_Rounds", "RhythmChallenge_Interval"]),
             "PetitAutoFlowerPicking": (
                 "gathering",

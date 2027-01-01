@@ -27,6 +27,20 @@
     ]
   },
   {
+    "name": "PetitValueCook",
+    "entry": "PetitValueCook",
+    "label": "性价比凑整烹饪",
+    "description": "基于分档食材价值表与 10 分位凑整算法自动规划最优多食材配方（支持无星级续料保护与品质/星级上限守卫），在灶台界面自动批量烹饪最大化碎钱收益。",
+    "group": [
+      "crafting"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false
+  },
+  {
     "name": "PetitAssistCrafting",
     "entry": "PetitAssistCrafting",
     "label": "手工制作",
@@ -46,6 +60,20 @@
       "Crafting_SkipAnimation",
       "Crafting_AutoContinue"
     ]
+  },
+  {
+    "name": "PetitCraftQueue",
+    "entry": "PetitCraftQueue",
+    "label": "手工图桌队列自动制作",
+    "description": "在手工图桌界面按队列依次定位家具并批量制作（单次上限 99 件），采用双帧连续数量复核与双帧结算校验，数量异常立即停机防止重复消耗材料，并幂等同步进度至库存队列。",
+    "group": [
+      "crafting"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false
   },
   {
     "name": "PetitShopBulkBuy",

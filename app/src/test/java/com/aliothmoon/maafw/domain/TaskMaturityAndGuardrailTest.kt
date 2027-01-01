@@ -161,21 +161,21 @@ class TaskMaturityAndGuardrailTest {
         )
 
         val def = ready.definition
-        assertEquals(51, def.tasks.size)
+        assertEquals(55, def.tasks.size)
         assertEquals(8, def.groups.size)
         assertEquals(
             listOf("game_control", "routine", "periodic", "gathering", "crafting", "mapping", "assist", "developer"),
             def.groups.map { it.name },
         )
         assertTrue(
-            "Expected top-level description to mention 51 tasks, got: ${def.metadata.description}",
-            def.metadata.description.orEmpty().contains("51"),
+            "Expected top-level description to mention 55 tasks, got: ${def.metadata.description}",
+            def.metadata.description.orEmpty().contains("55"),
         )
 
         val counts = countTaskMaturities(def.tasks.map { it.maturity })
-        assertEquals(51, counts.total)
+        assertEquals(55, counts.total)
         assertEquals(27, counts.stable)
-        assertEquals(14, counts.newCount)
+        assertEquals(18, counts.newCount)
         assertEquals(10, counts.experimental)
 
         val expectedNew = setOf(
@@ -184,12 +184,16 @@ class TaskMaturityAndGuardrailTest {
             "PetitOpenMeteors",
             "PetitDailyFriendChat",
             "PetitDailyNeighbor",
+            "PetitBackpackScan",
+            "PetitValueCook",
+            "PetitCraftQueue",
             "PetitGlenSellDailyFish",
             "PetitStaminaResupply",
             "PetitCoastalPickup",
             "PetitCustomSequence",
             "PetitRhythmChallenge",
             "PetitAutoWoodcutting",
+            "PetitWoodcutPickup",
             "PetitIslandMapInit",
             "PetitIslandMapUpdate",
             "PetitAutoFlowerPicking",
@@ -219,7 +223,7 @@ class TaskMaturityAndGuardrailTest {
             grp.name to def.tasks.filter { grp.name in it.groups }.map { it.name }.toSet()
         }
         assertEquals(setOf("PetitStartApp", "PetitStopApp"), tasksByGroup["game_control"])
-        assertEquals(15, tasksByGroup.getValue("routine").size)
+        assertEquals(16, tasksByGroup.getValue("routine").size)
         assertEquals(
             setOf(
                 "PetitFixedFishing",
@@ -238,12 +242,20 @@ class TaskMaturityAndGuardrailTest {
                 "PetitAutoBugCatch",
                 "PetitAutoPickup",
                 "PetitAutoWoodcutting",
+                "PetitWoodcutPickup",
                 "PetitAutoFlowerPicking",
             ),
             tasksByGroup["gathering"],
         )
         assertEquals(
-            setOf("PetitAutoCooking", "PetitAssistCrafting", "PetitAutoRhythm", "PetitRhythmChallenge"),
+            setOf(
+                "PetitAutoCooking",
+                "PetitValueCook",
+                "PetitAssistCrafting",
+                "PetitCraftQueue",
+                "PetitAutoRhythm",
+                "PetitRhythmChallenge",
+            ),
             tasksByGroup["crafting"],
         )
         assertEquals(
@@ -542,8 +554,12 @@ class TaskMaturityAndGuardrailTest {
         val tasksArr = (listResult as CapabilityResult.Success).data.getValue("tasks").jsonArray
         val byName = tasksArr.associate { it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject }
 
-        // developer 组隐藏 8 项 PetitExt* 实验任务，已移除 PetitSixPondCalibrate，同时维持 PetitInspectUI 与六池钓鱼显式公开暴露策略
-        assertEquals(44, byName.size)
+        // developer 组隐藏 7 项 PetitExt* 实验任务，维持 PetitInspectUI 与新增业务任务显式公开暴露策略
+        assertEquals(48, byName.size)
+        assertTrue("PetitBackpackScan must be exposed", "PetitBackpackScan" in byName)
+        assertTrue("PetitValueCook must be exposed", "PetitValueCook" in byName)
+        assertTrue("PetitCraftQueue must be exposed", "PetitCraftQueue" in byName)
+        assertTrue("PetitWoodcutPickup must be exposed", "PetitWoodcutPickup" in byName)
         assertFalse("PetitSixPondCalibrate must be removed", "PetitSixPondCalibrate" in byName)
         assertTrue("PetitInspectUI must stay explicitly exposed", "PetitInspectUI" in byName)
         assertEquals("experimental", byName.getValue("PetitInspectUI").getValue("maturity").jsonPrimitive.content)

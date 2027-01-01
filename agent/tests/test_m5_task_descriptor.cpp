@@ -15,7 +15,7 @@ using petit::common::TaskDescriptor;
 using petit::common::TaskMaturity;
 
 // 编译期守门：锁定 51 项表大小与核心字符串转换常量表达式能力。
-static_assert(petit::common::kTaskDescriptors.size() == 51u, "任务表必须精确包含 51 项任务");
+static_assert(petit::common::kTaskDescriptors.size() == 55u, "任务表必须精确包含 55 项任务");
 static_assert(petit::common::to_string(TaskMaturity::Stable) == "stable");
 static_assert(petit::common::to_string(TaskMaturity::New) == "new");
 static_assert(petit::common::to_string(TaskMaturity::Experimental) == "experimental");
@@ -107,9 +107,9 @@ void test_descriptor_table_integrity_and_distribution() {
         }
     }
 
-    expect_true(seen_names.size() == 51u, "exactly 51 unique tasks");
+    expect_true(seen_names.size() == 55u, "exactly 55 unique tasks");
     expect_true(stable_count == 27, "exactly 27 stable tasks");
-    expect_true(new_count == 14, "exactly 14 new tasks");
+    expect_true(new_count == 18, "exactly 18 new tasks");
     expect_true(exp_count == 10, "exactly 10 experimental tasks");
 
     const std::set<std::string_view> expected_exp = {
@@ -130,12 +130,16 @@ void test_descriptor_table_integrity_and_distribution() {
         "PetitOpenMeteors",
         "PetitDailyFriendChat",
         "PetitDailyNeighbor",
+        "PetitBackpackScan",
+        "PetitValueCook",
+        "PetitCraftQueue",
         "PetitGlenSellDailyFish",
         "PetitStaminaResupply",
         "PetitCoastalPickup",
         "PetitCustomSequence",
         "PetitRhythmChallenge",
         "PetitAutoWoodcutting",
+        "PetitWoodcutPickup",
         "PetitIslandMapInit",
         "PetitIslandMapUpdate",
         "PetitAutoFlowerPicking",
@@ -147,10 +151,10 @@ void test_descriptor_table_integrity_and_distribution() {
     const std::map<std::string_view, int> expected_domains = {
         {"lifecycle", 4},
         {"fishing", 7},
-        {"routine", 19},
-        {"craft_shop", 5},
+        {"routine", 20},
+        {"craft_shop", 7},
         {"explore", 11},
-        {"woodcutting", 1},
+        {"woodcutting", 2},
         {"nav", 2},
         {"blueprint", 1},
         {"flower", 1},

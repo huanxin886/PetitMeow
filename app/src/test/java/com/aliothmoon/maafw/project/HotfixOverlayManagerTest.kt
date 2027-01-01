@@ -700,7 +700,11 @@ class HotfixOverlayManagerTest {
 
     @Test
     fun `default hotfix capability allowlist matches Phase H3 custom actions and recognitions`() {
-        assertEquals(49, HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS.size)
+        assertEquals(53, HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS.size)
+        assertTrue("PetitBackpackScan" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
+        assertTrue("PetitValueCook" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
+        assertTrue("PetitCraftQueue" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
+        assertTrue("PetitWoodcutPickup" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
         assertTrue("PetitSixPondFishing" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
         assertFalse("PetitSixPondCalibrate" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
         assertTrue("PetitGuardInterruptAction" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)

@@ -70,6 +70,18 @@
     },
     "timeout": 21600000
   },
+  "PetitWoodcutPickup": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitWoodcutPickup",
+    "custom_action_param": {
+      "walk_mode": "forward",
+      "back": true,
+      "max_duration_s": 0,
+      "max_cells": 3000.0
+    },
+    "timeout": 14400000
+  },
   "PetitAutoFlowerPicking": {
     "recognition": "DirectHit",
     "action": "Custom",

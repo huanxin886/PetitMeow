@@ -7,10 +7,10 @@
   "mirrorchyan_multiplatform": true,
   "welcome": [
     "## 免费开源声明\n**⚠️ 重要防骗提示：星布喵 (PetitMeow) 是完全免费、公开源码的开源项目！**\n\n如果您是通过任何渠道**付费购买**的本软件、安装包、代安装服务或付费进群获取的，您已经遭遇倒卖诈骗，**请立刻申请退款并举报商家！**\n\n- 官方唯一开源仓库：GitHub 仓库 huanxin886 下的 PetitMeow\n- 本项目永不收费、不设卡密、不出售任何付费版本，请勿向任何第三方付款。",
-    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 51 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图，启动时仅匿名只读拉取公开在线公告（不上传任何设备或账号数据，可在设置页关闭）；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
+    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 55 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图，启动时仅匿名只读拉取公开在线公告（不上传任何设备或账号数据，可在设置页关闭）；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
     "## 首次使用提示\n内置 50 组（100 张 720P 与 1080P 无损）触屏视觉模板，已适配手机端 30 FPS 锁帧环境。不同机型与屏幕比例下，如 18 个点位或 33 个识别框存在偏移，请通过悬浮球或设置页进入「实机校准模式」拖拽调整并保存到 overrides 目录。"
   ],
-  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 51 项任务。",
+  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 55 项任务。",
   "contact": "问题反馈与交流请前往 GitHub 仓库 huanxin886 下的 PetitMeow Issues 页面。",
   "license": "LICENSE",
   "github": "https://github.com/huanxin886/PetitMeow",
@@ -352,6 +352,20 @@
         "DailyNeighbor_GiftItems",
         "DailyNeighbor_NavTimeout"
       ]
+    },
+    {
+      "name": "PetitBackpackScan",
+      "entry": "PetitBackpackScan",
+      "label": "背包六页签全量扫描",
+      "description": "自动扫描背包六大页签（消耗品、种植及材料、生物、服装、家具、其他），通过本地物品分类模型、字模读数与卡片回退 OCR 同步账号库存，并在进入格连商店出售页时立即安全中止。",
+      "group": [
+        "routine"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
     },
     {
       "name": "PetitNpcChat",
@@ -728,6 +742,20 @@
       ]
     },
     {
+      "name": "PetitWoodcutPickup",
+      "entry": "PetitWoodcutPickup",
+      "label": "林区白线独立拾取掉落物",
+      "description": "沿白线林区路线专职拾取砍树遗留木材与水果掉落物（绝不挥斧砍树、绝不进食），支持正走/侧走/低俯角模式、环线两圈无新掉落自动收工与背包满原地滞留保护。",
+      "group": [
+        "gathering"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
+    },
+    {
       "name": "PetitAutoFlowerPicking",
       "label": "白线自动采花",
       "description": "沿地面白线自动巡走采花：直段不转镜头，每前进若干步停下原地轻转角色面向左右两排花田，检测右侧「拾取」胶囊并长按范围采摘（3x3/3x2，跳过已采花苞）；遇到白线拐弯自动在拐角补采并水平转镜对齐新直段。",
@@ -776,6 +804,20 @@
       ]
     },
     {
+      "name": "PetitValueCook",
+      "entry": "PetitValueCook",
+      "label": "性价比凑整烹饪",
+      "description": "基于分档食材价值表与 10 分位凑整算法自动规划最优多食材配方（支持无星级续料保护与品质/星级上限守卫），在灶台界面自动批量烹饪最大化碎钱收益。",
+      "group": [
+        "crafting"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
+    },
+    {
       "name": "PetitAssistCrafting",
       "entry": "PetitAssistCrafting",
       "label": "手工制作",
@@ -795,6 +837,20 @@
         "Crafting_SkipAnimation",
         "Crafting_AutoContinue"
       ]
+    },
+    {
+      "name": "PetitCraftQueue",
+      "entry": "PetitCraftQueue",
+      "label": "手工图桌队列自动制作",
+      "description": "在手工图桌界面按队列依次定位家具并批量制作（单次上限 99 件），采用双帧连续数量复核与双帧结算校验，数量异常立即停机防止重复消耗材料，并幂等同步进度至库存队列。",
+      "group": [
+        "crafting"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
     },
     {
       "name": "PetitAutoRhythm",
@@ -10252,12 +10308,12 @@
     "DailyNeighbor_GiftCategory": {
       "type": "select",
       "label": "送礼物品分类",
-      "description": "自动送礼时检索背包的分类范围；「自动安全回退」会按每位友邻偏好动态排列种植及材料/消耗品/生物三大安全页签，默认绝不触碰服装与家具（仅当下方填写了对应自选物品名时才额外检索服装/家具页签）。",
+      "description": "自动送礼时检索背包的分类范围；「自动全分类回退」会按每位友邻偏好优先检索种植及材料/消耗品/生物页签，并在需要时扩展检索家具/服装/其他页签（全程保留炫彩与非白名单金品品质护栏）；也可直接锁定单一分类页签。",
       "default_case": "auto",
       "cases": [
         {
           "name": "auto",
-          "label": "自动安全回退（推荐：按友邻偏好检索材料/消耗品/生物）",
+          "label": "自动全分类回退（推荐：按友邻偏好优先检索，涵盖家具/服装/其他）",
           "pipeline_override": {
             "PetitDailyNeighbor": {
               "custom_action_param": {
@@ -10295,6 +10351,39 @@
             "PetitDailyNeighbor": {
               "custom_action_param": {
                 "gift_category": "creatures"
+              }
+            }
+          }
+        },
+        {
+          "name": "furniture",
+          "label": "仅家具（摆件/装饰/建筑）",
+          "pipeline_override": {
+            "PetitDailyNeighbor": {
+              "custom_action_param": {
+                "gift_category": "furniture"
+              }
+            }
+          }
+        },
+        {
+          "name": "clothing",
+          "label": "仅服装（衣裙/鞋帽/饰品）",
+          "pipeline_override": {
+            "PetitDailyNeighbor": {
+              "custom_action_param": {
+                "gift_category": "clothing"
+              }
+            }
+          }
+        },
+        {
+          "name": "other",
+          "label": "仅其他（杂项/特殊物品）",
+          "pipeline_override": {
+            "PetitDailyNeighbor": {
+              "custom_action_param": {
+                "gift_category": "other"
               }
             }
           }

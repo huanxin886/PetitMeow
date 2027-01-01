@@ -851,6 +851,18 @@
     "timeout": 3600000
   },
 
+  "PetitBackpackScan": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitBackpackScan",
+    "custom_action_param": {
+      "tabs": [],
+      "enable_card_ocr_fallback": true,
+      "auto_open_backpack": false
+    },
+    "timeout": 1800000
+  },
+
   "PetitNpcChat": {
     "recognition": "DirectHit",
     "action": "Custom",

@@ -36,6 +36,7 @@ object PetitTaskDependencyRegistry {
         "PetitOpenMeteors",
         "PetitDailyFriendChat",
         "PetitDailyNeighbor",
+        "PetitBackpackScan",
         "PetitNpcChat",
         "PetitFixedFishing",
         "PetitCoastalFishing",
@@ -59,6 +60,7 @@ object PetitTaskDependencyRegistry {
         "PetitIslandMapInit",
         "PetitIslandMapUpdate",
         "PetitAutoWoodcutting",
+        "PetitWoodcutPickup",
         "PetitAutoFlowerPicking",
     )
 
@@ -68,6 +70,8 @@ object PetitTaskDependencyRegistry {
      */
     private val SELF_PREFLIGHT_BUSINESS_TASKS = setOf(
         "PetitAutoCooking",
+        "PetitValueCook",
+        "PetitCraftQueue",
         "PetitAutoRecovery",
     )
 

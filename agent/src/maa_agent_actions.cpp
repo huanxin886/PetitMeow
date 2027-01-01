@@ -6,12 +6,14 @@
 #include <string>
 #include <string_view>
 
+#include "petit/backpack_scan.hpp"
 #include "petit/blueprint/blueprint_live_runner.hpp"
 #include "petit/blueprint/task_blueprint_build.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/cooking_plan_runner.hpp"
 #include "petit/cooking_task.hpp"
+#include "petit/craft_queue.hpp"
 #include "petit/flower_placement.hpp"
 #include "petit/glen_sell.hpp"
 #include "petit/json_lite.hpp"
@@ -33,10 +35,12 @@
 #include "petit/task_daily_friend_chat.hpp"
 #include "petit/task_daily_neighbor.hpp"
 #include "petit/task_open_meteors.hpp"
+#include "petit/task_woodcut_pickup.hpp"
 #include "petit/tasks.hpp"
 #include "petit/task_routine_ext.hpp"
 #include "petit/task_star_visit.hpp"
 #include "petit/tasks_v2.hpp"
+#include "petit/value_cook.hpp"
 #include "tasks/lifecycle/recovery_in_place.hpp"
 #include "tasks/lifecycle/recovery_star_code.hpp"
 #include "tasks/routine/routine_common.hpp"
@@ -186,6 +190,11 @@ DEFINE_ACTION(act_daily_neighbor, "PetitDailyNeighbor", true, {
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
+DEFINE_ACTION(act_backpack_scan, "PetitBackpackScan", true, {
+    const auto r = petit::run_backpack_scan(ctx, petit::BackpackScanConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_fixed_fishing, "PetitFixedFishing", true, {
     const auto r = petit::run_fixed_fishing(ctx, petit::FixedFishingConfig::from_json(p));
     const bool failed = petit::fishing_stop_reason_is_fatal(r.reason);
@@ -274,8 +283,18 @@ DEFINE_ACTION(act_auto_cooking, "PetitAutoCooking", true, {
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
+DEFINE_ACTION(act_value_cook, "PetitValueCook", true, {
+    const auto r = petit::run_value_cook_task(ctx, petit::ValueCookConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_assist_crafting, "PetitAssistCrafting", true, {
     const auto r = petit::run_assist_crafting(ctx, petit::AssistCraftingConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_craft_queue, "PetitCraftQueue", true, {
+    const auto r = petit::run_craft_queue(ctx, petit::CraftQueueConfig::from_json(p));
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
@@ -414,6 +433,11 @@ DEFINE_ACTION(act_island_map_update, "PetitIslandMapUpdate", true, {
 DEFINE_ACTION(act_auto_woodcutting, "PetitAutoWoodcutting", true, {
     return petit::run_auto_woodcutting(ctx, petit::nav::AutoWoodcuttingConfig::from_json(p));
 })
+DEFINE_ACTION(act_woodcut_pickup, "PetitWoodcutPickup", true, {
+    const auto r = petit::run_woodcut_pickup_task(ctx, petit::WoodcutPickupConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_auto_flower_picking, "PetitAutoFlowerPicking", true, {
     return petit::run_auto_flower_picking(ctx, petit::nav::AutoFlowerPickingConfig::from_json(p));
 })
@@ -523,6 +547,7 @@ const ActionReg kActions[] = {
     {"PetitOpenMeteors", act_open_meteors},
     {"PetitDailyFriendChat", act_daily_friend_chat},
     {"PetitDailyNeighbor", act_daily_neighbor},
+    {"PetitBackpackScan", act_backpack_scan},
     {"PetitNpcChat", act_npc_chat},
     {"PetitFixedFishing", act_fixed_fishing},
     {"PetitCoastalFishing", act_coastal_fishing},
@@ -533,7 +558,9 @@ const ActionReg kActions[] = {
     {"PetitCoastalPickup", act_coastal_pickup},
     {"PetitExplorationAssist", act_exploration_assist},
     {"PetitAutoCooking", act_auto_cooking},
+    {"PetitValueCook", act_value_cook},
     {"PetitAssistCrafting", act_assist_crafting},
+    {"PetitCraftQueue", act_craft_queue},
     {"PetitShopBulkBuy", act_shop_bulk_buy},
     {"PetitGlenSellDailyFish", act_glen_sell_daily_fish},
     {"PetitPortableApplianceDeploy", act_portable_appliance_deploy},
@@ -553,6 +580,7 @@ const ActionReg kActions[] = {
     {"PetitIslandMapInit", act_island_map_init},
     {"PetitIslandMapUpdate", act_island_map_update},
     {"PetitAutoWoodcutting", act_auto_woodcutting},
+    {"PetitWoodcutPickup", act_woodcut_pickup},
     {"PetitAutoFlowerPicking", act_auto_flower_picking},
     {"PetitPlanetBlueprintBuild", act_planet_blueprint_build},
     {"PetitCustomSequence", act_custom_sequence},
