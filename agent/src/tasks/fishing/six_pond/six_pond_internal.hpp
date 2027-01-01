@@ -127,7 +127,8 @@ public:
                         std::optional<double> precomputed_yaw = std::nullopt,
                         bool allow_station_relaxed = false,
                         const ImageView& precomputed_water_small = {},
-                        const ImageView& precomputed_white_line = {});
+                        const ImageView& precomputed_white_line = {},
+                        double double_near_front_min = 0.60);
 
     // 站稳确认：按需 turn(0) + 双帧核验。
     Result<LandingSnapshot> stand_at_station(const SixPondStation& station,
@@ -151,16 +152,32 @@ public:
                                                            double yaw_deg,
                                                            double& io_start_s,
                                                            std::string& out_fatal_err)>;
+    struct ArrivalProbeResult {
+        bool empty_confirmed = false;
+        bool can_roll_passthrough = false;
+    };
+
+    using ArrivalProbeFn = std::function<ArrivalProbeResult(const ImageView& raw_frame,
+                                                            const ImageView& norm_720,
+                                                            const detail::PondSceneSegment& seg,
+                                                            const SixPondStation& dest_station,
+                                                            double yaw_deg,
+                                                            int hit_index)>;
+
     struct AdvanceOutcome {
         bool ok = false;
         bool stopped = false;
         bool fatal = false;
         bool used_moving_turn = false;
+        bool rolling_empty_passthrough = false;
         double elapsed_s = 0.0;
         int yaw_trims = 0;
         int bad_yaw_recoveries = 0;
         int fast_unsticks = 0;
         LandingSnapshot landing{};
+        Image arrival_raw;
+        Image arrival_norm_720;
+        detail::PondSceneSegment arrival_scene{};
         std::string error;
     };
     AdvanceOutcome advance_to_station(const SixPondStation& from_station,
@@ -170,7 +187,9 @@ public:
                                       double pre_turn_deg = 90.0,
                                       double open_loop_pre_yaw_deg = 0.0,
                                       bool turbo_moving_turn = false,
-                                      bool outward_turn_bias = false);
+                                      bool outward_turn_bias = false,
+                                      const ArrivalProbeFn& arrival_probe = {},
+                                      bool rolling_entry = false);
 
     // 免校准「台上看水即起」：从六池台面任意可见水位置自动回正俯视与水岸法向，锁定双池(0)/单池(1)起点并就位。
     struct InitialWaterAcquireResult {
@@ -214,6 +233,9 @@ private:
     int ppd_samples_ = 0;
     std::vector<double> online_ppd_samples_;
     bool top_down_pitched_ = false;
+    double last_sprint_tap_s_ = -1e9;
+    int sprint_taps_this_leg_ = 0;
+    int sprint_off_streak_ = 0;
 };
 
 } // namespace petit::six_pond::internal
