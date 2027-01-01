@@ -224,6 +224,10 @@ Image FlowerPlacementRunner::open_flowers_for_test(Image frame, bool do_reset_he
     return open_flowers(std::move(frame), do_reset_heading);
 }
 
+void FlowerPlacementRunner::prepare_camera_for_test() {
+    prepare_camera();
+}
+
 std::pair<std::string, Image> FlowerPlacementRunner::current_menu(
     std::span<const std::string_view> expected) {
     static constexpr std::array<std::string_view, 3> kAllStages = {"items", "plants", "flowers"};
@@ -343,6 +347,48 @@ void FlowerPlacementRunner::check_camera(const Image& frame) const {
     }
 }
 
+void FlowerPlacementRunner::confirm_level_ten(Point selector) {
+    // PR #1793：切层滑动后右侧层数选单可能仍在收起/淡入，按新鲜帧最多重试 6 次而不重复滑动。
+    Image frame = park();
+    std::optional<double> best_score;
+    double best_rejected = -1.0;
+    for (int attempt = 0; attempt < kFlowerMaxLevelConfirmAttempts; ++attempt) {
+        if (attempt > 0) {
+            sleep_s(0.2);
+            frame = capture_norm();
+        }
+        if (vision_.button(frame.view(), "ten")) {
+            return;
+        }
+        const auto& scores = vision_.last_ten_scores();
+        double top = -1.0;
+        bool has_eligible = false;
+        double rej = -1.0;
+        for (const auto& [k, v] : scores) {
+            if (k == "bright_bg_digits_rejected") {
+                rej = v;
+            } else {
+                if (!has_eligible || v > top) {
+                    top = v;
+                    has_eligible = true;
+                }
+            }
+        }
+        if (has_eligible && (!best_score || top > *best_score)) {
+            best_score = top;
+        }
+        if (rej > best_rejected) {
+            best_rejected = rej;
+        }
+    }
+    PETIT_DBG_LOG(ctx_, "[FLOWER_PLACE] level_ten_confirm_failed attempts=" +
+                            std::to_string(kFlowerMaxLevelConfirmAttempts) +
+                            " selector=(" + std::to_string(selector.x) + "," + std::to_string(selector.y) + ")" +
+                            " best_score=" + (best_score ? std::to_string(*best_score) : std::string("none")) +
+                            " rejected=" + std::to_string(best_rejected));
+    throw PlacementFailure("未确认已切到 10 层，请检查右侧层数后重试。");
+}
+
 void FlowerPlacementRunner::prepare_camera() {
     log("正在检查镜头层数，请暂时松开操作。");
     Image frame = park();
@@ -359,10 +405,7 @@ void FlowerPlacementRunner::prepare_camera() {
         swipe_pts(Point{selector->x - 44, selector->y},
                   Point{selector->x - 44, selector->y + 410},
                   590, 0, 0.65);
-        frame = park();
-        if (!vision_.button(frame.view(), "ten")) {
-            throw PlacementFailure("未确认已切到 10 层，请检查右侧层数后重试。");
-        }
+        confirm_level_ten(*selector);
         PETIT_DBG_LOG(ctx_, "[FLOWER_PLACE] layer_switched_to_10");
     }
     for (int i = 0; i < 2; ++i) {

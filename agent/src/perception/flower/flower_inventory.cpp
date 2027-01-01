@@ -12,6 +12,7 @@
 #include <limits>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -308,6 +309,242 @@ std::optional<Point> FlowerVision::match_ui(const ImageView& image, std::string_
     return std::nullopt;
 }
 
+std::optional<std::pair<double, Point>> FlowerVision::match_template_scored(
+    const ImageView& image,
+    const ImageView& target) {
+    if (image.empty() || target.empty() || image.channels() != target.channels()) {
+        return std::nullopt;
+    }
+    if (image.width() < target.width() || image.height() < target.height()) {
+        return std::nullopt;
+    }
+    const MatchResult m = match_template_best(image, target, MatchMethod::CCoeffNormed);
+    if (!m.valid) return std::nullopt;
+    return std::make_pair(static_cast<double>(m.score), m.location);
+}
+
+Image FlowerVision::strip_bright_background(const ImageView& mask, const ImageView& target) {
+    const int mw = mask.width();
+    const int mh = mask.height();
+    const int tw = target.width();
+    const int th = target.height();
+    if (mw <= 0 || mh <= 0 || tw <= 0 || th <= 0) {
+        return Image::from_view(mask);
+    }
+    int max_area = 0;
+    for (int y = 0; y < th; ++y) {
+        const std::uint8_t* trow = target.row(y);
+        for (int x = 0; x < tw; ++x) {
+            if (trow[x] > 127u) ++max_area;
+        }
+    }
+    Image out(mw, mh, PixelFormat::Gray8, 0);
+    std::vector<std::uint8_t> visited(static_cast<std::size_t>(mw * mh), 0u);
+    std::vector<Point> queue;
+    std::vector<Point> comp;
+    queue.reserve(128);
+    comp.reserve(128);
+    static constexpr std::array<std::pair<int, int>, 4> kDirs = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+
+    for (int y = 0; y < mh; ++y) {
+        const std::uint8_t* mrow = mask.row(y);
+        for (int x = 0; x < mw; ++x) {
+            const std::size_t idx = static_cast<std::size_t>(y * mw + x);
+            if (mrow[x] == 0u || visited[idx] != 0u) continue;
+            visited[idx] = 1u;
+            queue.clear();
+            comp.clear();
+            queue.push_back(Point{x, y});
+            int min_x = x, max_x = x, min_y = y, max_y = y;
+            for (std::size_t head = 0; head < queue.size(); ++head) {
+                const Point cur = queue[head];
+                comp.push_back(cur);
+                min_x = std::min(min_x, cur.x);
+                max_x = std::max(max_x, cur.x);
+                min_y = std::min(min_y, cur.y);
+                max_y = std::max(max_y, cur.y);
+                for (const auto& [dx, dy] : kDirs) {
+                    const int nx = cur.x + dx;
+                    const int ny = cur.y + dy;
+                    if (nx < 0 || nx >= mw || ny < 0 || ny >= mh) continue;
+                    const std::size_t nidx = static_cast<std::size_t>(ny * mw + nx);
+                    if (visited[nidx] != 0u || mask.row(ny)[nx] == 0u) continue;
+                    visited[nidx] = 1u;
+                    queue.push_back(Point{nx, ny});
+                }
+            }
+            const int cw = max_x - min_x + 1;
+            const int ch = max_y - min_y + 1;
+            if (static_cast<int>(comp.size()) <= max_area && cw <= tw && ch <= th) {
+                for (const Point& pt : comp) {
+                    out.row(pt.y)[pt.x] = 255u;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+bool FlowerVision::ten_digits_present(const ImageView& patch, const ImageView& target) {
+    const int w = target.width();
+    const int h = target.height();
+    if (w <= 0 || h <= 0 || patch.width() != w || patch.height() != h) return false;
+    const int s1 = static_cast<int>(std::lround(static_cast<double>(w) * 12.0 / 44.0));
+    const int s2 = static_cast<int>(std::lround(static_cast<double>(w) * 25.0 / 44.0));
+    const std::array<std::tuple<int, int, double>, 2> bands = {
+        std::make_tuple(0, s1, 0.68),
+        std::make_tuple(s1, s2, 0.64),
+    };
+    auto has_variance = [](const ImageView& view) -> bool {
+        if (view.empty()) return false;
+        const std::uint8_t first = view.row(0)[0];
+        for (int y = 0; y < view.height(); ++y) {
+            const std::uint8_t* row = view.row(y);
+            for (int x = 0; x < view.width(); ++x) {
+                if (row[x] != first) return true;
+            }
+        }
+        return false;
+    };
+    for (const auto& [left, right, min_score] : bands) {
+        if (right <= left || left < 0 || right > w) return false;
+        const ImageView sub_p = patch.subview(Rect{left, 0, right - left, h});
+        const ImageView sub_t = target.subview(Rect{left, 0, right - left, h});
+        if (!has_variance(sub_p) || !has_variance(sub_t)) return false;
+        const MatchResult m = match_template_best(sub_p, sub_t, MatchMethod::CCoeffNormed);
+        if (!m.valid || static_cast<double>(m.score) < min_score) return false;
+    }
+    return true;
+}
+
+std::optional<Point> FlowerVision::match_in_quiet(const ImageView& frame,
+                                                  std::string_view name,
+                                                  const Rect& roi_rect) const {
+    if (!loaded_ || frame.empty() || frame.channels() < 3) return std::nullopt;
+    if (roi_rect.w <= 0 || roi_rect.h <= 0 ||
+        roi_rect.x < 0 || roi_rect.y < 0 ||
+        roi_rect.x >= frame.width() || roi_rect.y >= frame.height()) {
+        return std::nullopt;
+    }
+    const ImageView roi = frame.subview(roi_rect);
+    if (roi.empty()) return std::nullopt;
+
+    const Image mask = in_range_bgr(roi, {160, 200, 210}, {255, 255, 255});
+    auto p = match_ui(mask.view(), name);
+    if (!p) {
+        // 雪地背景也会落入白字阈值区间，改在高光通道上比对字形对比度，并保留 B>=160 下限以排除金色元素（#1508）。
+        const Image gray = to_gray8(roi);
+        Image highlights(roi.width(), roi.height(), PixelFormat::Gray8, 0);
+        const int ch = roi.channels();
+        for (int y = 0; y < roi.height(); ++y) {
+            const std::uint8_t* src_row = roi.row(y);
+            const std::uint8_t* gray_row = gray.row(y);
+            std::uint8_t* dst_row = highlights.row(y);
+            for (int x = 0; x < roi.width(); ++x) {
+                if (src_row[x * ch] >= 160u) {
+                    const int gv = static_cast<int>(gray_row[x]);
+                    dst_row[x] = static_cast<std::uint8_t>(gv > 190 ? (gv - 190) : 0);
+                }
+            }
+        }
+        p = match_ui(highlights.view(), name);
+    }
+    if (p) {
+        return Point{roi_rect.x + p->x, roi_rect.y + p->y};
+    }
+    return std::nullopt;
+}
+
+std::optional<Point> FlowerVision::match_ten(const ImageView& frame,
+                                             const ImageView& roi,
+                                             Point offset,
+                                             const Image& mask) const {
+    const int tw = std::max(1, static_cast<int>(std::lround(static_cast<double>(ui_.ten.width()) * sx_)));
+    const int th = std::max(1, static_cast<int>(std::lround(static_cast<double>(ui_.ten.height()) * sy_)));
+    const Image target = (tw == ui_.ten.width() && th == ui_.ten.height())
+                             ? ui_.ten.clone()
+                             : resize(ui_.ten.view(), tw, th, InterpMode::Area);
+    last_ten_scores_.clear();
+    auto round4 = [](double v) -> double { return std::round(v * 10000.0) / 10000.0; };
+    auto accept = [&](int lx, int ly) -> Point {
+        return Point{offset.x + lx + tw / 2, offset.y + ly + th / 2};
+    };
+
+    if (const auto hit = match_template_scored(mask.view(), target.view())) {
+        last_ten_scores_["mask"] = round4(hit->first);
+        if (hit->first >= 0.74) {
+            return accept(hit->second.x, hit->second.y);
+        }
+    }
+
+    const Image gray = to_gray8(roi);
+    Image highlights(roi.width(), roi.height(), PixelFormat::Gray8, 0);
+    const int ch = roi.channels();
+    for (int y = 0; y < roi.height(); ++y) {
+        const std::uint8_t* src_row = roi.row(y);
+        const std::uint8_t* gray_row = gray.row(y);
+        std::uint8_t* dst_row = highlights.row(y);
+        for (int x = 0; x < roi.width(); ++x) {
+            if (src_row[x * ch] >= 160u) {
+                const int gv = static_cast<int>(gray_row[x]);
+                dst_row[x] = static_cast<std::uint8_t>(gv > 190 ? (gv - 190) : 0);
+            }
+        }
+    }
+    if (const auto hit = match_template_scored(highlights.view(), target.view())) {
+        last_ten_scores_["highlights"] = round4(hit->first);
+        if (hit->first >= 0.74) {
+            return accept(hit->second.x, hit->second.y);
+        }
+    }
+
+    // PR #1793：浅黄白/混合雪地树冠背景下，以 selector 为锚点剥离大块亮背景连通域并逐位核验「1」「0」两数字。
+    const auto selector = match_in_quiet(frame, "selector", Rect{1160, 75, 1275 - 1160, 200 - 75});
+    if (!selector) return std::nullopt;
+    const int dx_min = static_cast<int>(std::lround(42.0 * sx_));
+    const int dx_max = static_cast<int>(std::lround(78.0 * sx_));
+    const int dy_tol = std::max(8, static_cast<int>(std::lround(12.0 * sy_)));
+    const int sx1 = std::max(0, selector->x - dx_max - tw / 2 - offset.x);
+    const int sx2 = std::min(roi.width(), selector->x - dx_min + (tw - tw / 2) - offset.x);
+    const int sy1 = std::max(0, selector->y - dy_tol - th / 2 - offset.y);
+    const int sy2 = std::min(roi.height(), selector->y + dy_tol + (th - th / 2) - offset.y);
+    if (sy2 - sy1 < th || sx2 - sx1 < tw) return std::nullopt;
+
+    std::optional<double> best_below;
+    std::optional<double> best_digits_rejected;
+    static constexpr std::array<std::uint8_t, 3> kRLows = {240u, 230u, 210u};
+    for (std::uint8_t r_low : kRLows) {
+        const Image cand_owned =
+            (r_low == 210u) ? Image{} : in_range_bgr(roi, {160u, 200u, r_low}, {255u, 255u, 255u});
+        const ImageView cand_view = (r_low == 210u) ? mask.view() : cand_owned.view();
+        const Image stripped = strip_bright_background(cand_view, target.view());
+        const ImageView band = stripped.subview(Rect{sx1, sy1, sx2 - sx1, sy2 - sy1});
+        const auto hit = match_template_scored(band, target.view());
+        if (!hit) continue;
+        const double score = hit->first;
+        const Point loc = hit->second;
+        if (score >= 0.74) {
+            const ImageView patch = band.subview(Rect{loc.x, loc.y, tw, th});
+            if (ten_digits_present(patch, target.view())) {
+                last_ten_scores_["bright_bg"] = round4(score);
+                return accept(sx1 + loc.x, sy1 + loc.y);
+            }
+            if (!best_digits_rejected || score > *best_digits_rejected) {
+                best_digits_rejected = score;
+            }
+        } else if (!best_below || score > *best_below) {
+            best_below = score;
+        }
+    }
+    if (best_below) {
+        last_ten_scores_["bright_bg"] = round4(*best_below);
+    }
+    if (best_digits_rejected) {
+        last_ten_scores_["bright_bg_digits_rejected"] = round4(*best_digits_rejected);
+    }
+    return std::nullopt;
+}
+
 std::optional<Point> FlowerVision::button(const ImageView& frame, std::string_view name) const {
     if (!loaded_ || frame.empty() || frame.channels() < 3) return std::nullopt;
     if (name == "brush" || name == "moon" || name == "items") {
@@ -324,39 +561,17 @@ std::optional<Point> FlowerVision::button(const ImageView& frame, std::string_vi
         const int x2 = 1280 - static_cast<int>(std::lround(70.0 * sx_));
         if (x2 <= 1070) return std::nullopt;
         r = Rect{1070, 75, x2 - 1070, 200 - 75};
+        const ImageView roi = frame.subview(r);
+        if (roi.empty()) return std::nullopt;
+        const Image mask = in_range_bgr(roi, {160, 200, 210}, {255, 255, 255});
+        return match_ten(frame, roi, Point{r.x, r.y}, mask);
     } else if (name == "selector") {
         r = Rect{1160, 75, 1275 - 1160, 200 - 75};
     } else {
         return std::nullopt;
     }
 
-    const ImageView roi = frame.subview(r);
-    if (roi.empty()) return std::nullopt;
-
-    const Image mask = in_range_bgr(roi, {160, 200, 210}, {255, 255, 255});
-    auto p = match_ui(mask.view(), name);
-    if (!p) {
-        // 雪地背景也会落入白字阈值区间，改在高光通道上比对字形对比度，并保留 B>=160 下限以排除金色元素（#1508）。
-        const Image gray = to_gray8(roi);
-        Image highlights(roi.width(), roi.height(), PixelFormat::Gray8, 0);
-        const int ch = roi.channels();
-        for (int y = 0; y < roi.height(); ++y) {
-            const std::uint8_t* src_row = roi.row(y);
-            const std::uint8_t* gray_row = gray.row(y);
-            std::uint8_t* dst_row = highlights.row(y);
-            for (int x = 0; x < roi.width(); ++x) {
-                if (src_row[x * ch] >= 160) {
-                    const int gv = static_cast<int>(gray_row[x]);
-                    dst_row[x] = static_cast<std::uint8_t>(gv > 190 ? (gv - 190) : 0);
-                }
-            }
-        }
-        p = match_ui(highlights.view(), name);
-    }
-    if (p) {
-        return Point{r.x + p->x, r.y + p->y};
-    }
-    return std::nullopt;
+    return match_in_quiet(frame, name, r);
 }
 
 bool FlowerVision::flowers_open(const ImageView& frame) const {

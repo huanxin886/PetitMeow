@@ -4,11 +4,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <map>
+#include <random>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -1229,6 +1231,280 @@ void test_real_flower_dock_bank_smoke_if_present() {
     }
 }
 
+void test_bright_yellow_green_grass_preview_pr1788() {
+    auto fill_noisy_grass = [](petit::Image& img, std::array<int, 3> base, std::uint32_t seed) {
+        std::mt19937 rng(seed);
+        std::uniform_int_distribution<int> dist(-4, 4);
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const auto ch = [&](int idx) -> std::uint8_t {
+                    return static_cast<std::uint8_t>(std::clamp(base[idx] + dist(rng), 0, 255));
+                };
+                img.set_bgr(x, y, ch(0), ch(1), ch(2));
+            }
+        }
+    };
+    auto draw_rect_border = [](petit::Image& img, int x0, int y0, int x1, int y1, int thick,
+                               std::array<std::uint8_t, 3> col) {
+        for (int t = 0; t < thick; ++t) {
+            for (int x = x0 + t; x <= x1 - t; ++x) {
+                if (x >= 0 && x < img.width()) {
+                    if (y0 + t >= 0 && y0 + t < img.height()) img.set_bgr(x, y0 + t, col[0], col[1], col[2]);
+                    if (y1 - t >= 0 && y1 - t < img.height()) img.set_bgr(x, y1 - t, col[0], col[1], col[2]);
+                }
+            }
+            for (int y = y0 + t; y <= y1 - t; ++y) {
+                if (y >= 0 && y < img.height()) {
+                    if (x0 + t >= 0 && x0 + t < img.width()) img.set_bgr(x0 + t, y, col[0], col[1], col[2]);
+                    if (x1 - t >= 0 && x1 - t < img.width()) img.set_bgr(x1 - t, y, col[0], col[1], col[2]);
+                }
+            }
+        }
+    };
+
+    const std::array<std::pair<petit::Point, std::pair<double, double>>, 2> cases = {{
+        {petit::Point{612, 205}, {46.0, 42.0}},
+        {petit::Point{567, 244}, {46.0, 46.0}},
+    }};
+    for (const auto& [pt, wh] : cases) {
+        petit::FlowerGrid grid{pt, {wh.first, 0.0}, {0.0, wh.second}, 0.0};
+        const int hw = static_cast<int>(std::lround(wh.first / 2.0));
+        const int hh = static_cast<int>(std::lround(wh.second / 2.0));
+
+        // 1. 纯草地与亮草斑不得误检
+        petit::Image plain(1280, 720, petit::PixelFormat::BGR24);
+        fill_noisy_grass(plain, {40, 172, 142}, 1788u);
+        CHECK(!petit::flower_preview_center(plain.view(), pt, grid, false).has_value());
+        plain.fill_rect_bgr(petit::Rect{pt.x - 8, pt.y - 8, 17, 17}, 45, 214, 148);
+        CHECK(!petit::flower_preview_center(plain.view(), pt, grid, false).has_value());
+
+        // 2. 半透明绿框 + 2px 亮绿边框 -> 命中绿框，且不误报红框与邻格
+        petit::Image ok_img(1280, 720, petit::PixelFormat::BGR24);
+        fill_noisy_grass(ok_img, {40, 172, 142}, 1789u);
+        ok_img.fill_rect_bgr(petit::Rect{pt.x - hw, pt.y - hh, 2 * hw + 1, 2 * hh + 1}, 45, 200, 148);
+        draw_rect_border(ok_img, pt.x - hw, pt.y - hh, pt.x + hw, pt.y + hh, 2, {52, 224, 156});
+        const auto hit = petit::flower_preview_center(ok_img.view(), pt, grid, false);
+        CHECK(hit.has_value() && std::abs(hit->x - pt.x) <= 2 && std::abs(hit->y - pt.y) <= 2);
+        CHECK(!petit::flower_preview_center(ok_img.view(), pt, grid, true).has_value());
+        CHECK(!petit::flower_preview_center(ok_img.view(), grid.point(1, 0), grid, false).has_value());
+
+        // 3. 缺底边或实心亮绿块拒绝
+        petit::Image broken = ok_img.clone();
+        broken.fill_rect_bgr(petit::Rect{pt.x - hw, pt.y + hh - 3, 2 * hw + 1, 5}, 40, 172, 142);
+        CHECK(!petit::flower_preview_center(broken.view(), pt, grid, false).has_value());
+
+        petit::Image solid(1280, 720, petit::PixelFormat::BGR24);
+        fill_noisy_grass(solid, {40, 172, 142}, 1790u);
+        solid.fill_rect_bgr(petit::Rect{pt.x - hw, pt.y - hh, 2 * hw + 1, 2 * hh + 1}, 48, 220, 145);
+        CHECK(!petit::flower_preview_center(solid.view(), pt, grid, false).has_value());
+
+        // 4. 红色障碍框仍准确区分
+        petit::Image red_img(1280, 720, petit::PixelFormat::BGR24);
+        fill_noisy_grass(red_img, {40, 172, 142}, 1791u);
+        red_img.fill_rect_bgr(petit::Rect{pt.x - hw, pt.y - hh, 2 * hw + 1, 2 * hh + 1}, 89, 117, 205);
+        draw_rect_border(red_img, pt.x - hw, pt.y - hh, pt.x + hw, pt.y + hh, 2, {50, 73, 206});
+        CHECK(!petit::flower_preview_center(red_img.view(), pt, grid, false).has_value());
+        CHECK(petit::flower_preview_center(red_img.view(), pt, grid, true).has_value());
+    }
+
+    // 5. 底部阴影区 (y=640) 亮草绿框
+    {
+        const petit::Point pt{612, 640};
+        petit::FlowerGrid grid{pt, {46.0, 0.0}, {0.0, 44.0}, 0.0};
+        petit::Image bot(1280, 720, petit::PixelFormat::BGR24);
+        fill_noisy_grass(bot, {20, 112, 92}, 1792u);
+        bot.fill_rect_bgr(petit::Rect{pt.x - 23, pt.y - 22, 47, 45}, 24, 136, 96);
+        draw_rect_border(bot, pt.x - 23, pt.y - 22, pt.x + 23, pt.y + 22, 2, {32, 152, 102});
+        const auto hit = petit::flower_preview_center(bot.view(), pt, grid, false);
+        CHECK(hit.has_value() && std::abs(hit->x - pt.x) <= 2 && std::abs(hit->y - pt.y) <= 2);
+    }
+}
+
+void test_level_ten_bright_bg_and_confirm_retries_pr1793() {
+    const auto res_root = find_repo_resource_root();
+    CHECK(!res_root.empty());
+    if (res_root.empty()) return;
+
+    const auto ui_dir = res_root / "data" / "flower_ui";
+    const auto tpl_plant = petit::flower_detail::load_npy_gray8(ui_dir / "plant.npy");
+    const auto tpl_ten = petit::flower_detail::load_npy_gray8(ui_dir / "ten.npy");
+    const auto tpl_selector = petit::flower_detail::load_npy_gray8(ui_dir / "selector.npy");
+    const auto digits_arr = petit::flower_detail::load_npy_file(ui_dir / "digits.npy");
+    const auto labels_arr = petit::flower_detail::load_npy_file(ui_dir / "labels.npy");
+    CHECK(tpl_plant && tpl_ten && tpl_selector && digits_arr && labels_arr);
+    if (!tpl_plant || !tpl_ten || !tpl_selector || !digits_arr || !labels_arr) return;
+
+    petit::ResourceResolver resolver(res_root, res_root.parent_path());
+    petit::FlowerVision vision(1.0, 1.0);
+    CHECK(vision.load_from_resolver(resolver));
+
+    const petit::Point sel_pt{1230, 131};
+    const petit::Point ten_pt{1170, 131};
+    const petit::Point plant_pt{797, 517};
+    const std::array<std::uint8_t, 3> white_ink{217, 250, 255};
+
+    auto draw_level_glyph = [](petit::Image& frame,
+                               const petit::Image& glyph,
+                               petit::Point center,
+                               std::array<std::uint8_t, 3> ink,
+                               double halo_factor = 0.78) {
+        const int w = glyph.width();
+        const int h = glyph.height();
+        const int x0 = center.x - w / 2;
+        const int y0 = center.y - h / 2;
+        for (int y = 0; y < h; ++y) {
+            const int py = y0 + y;
+            if (py < 0 || py >= frame.height()) continue;
+            for (int x = 0; x < w; ++x) {
+                const int px = x0 + x;
+                if (px < 0 || px >= frame.width()) continue;
+                const bool fg = glyph.row(y)[x] > 127u;
+                if (fg) continue;
+                bool near_fg = false;
+                for (int dy = -1; dy <= 1 && !near_fg; ++dy) {
+                    for (int dx = -1; dx <= 1 && !near_fg; ++dx) {
+                        const int ny = y + dy;
+                        const int nx = x + dx;
+                        if (ny >= 0 && ny < h && nx >= 0 && nx < w && glyph.row(ny)[nx] > 127u) {
+                            near_fg = true;
+                        }
+                    }
+                }
+                if (near_fg) {
+                    const std::uint8_t* p = frame.row(py) + px * 3;
+                    frame.set_bgr(px, py,
+                                  static_cast<std::uint8_t>(std::lround(p[0] * halo_factor)),
+                                  static_cast<std::uint8_t>(std::lround(p[1] * halo_factor)),
+                                  static_cast<std::uint8_t>(std::lround(p[2] * halo_factor)));
+                }
+            }
+        }
+        for (int y = 0; y < h; ++y) {
+            const int py = y0 + y;
+            if (py < 0 || py >= frame.height()) continue;
+            for (int x = 0; x < w; ++x) {
+                const int px = x0 + x;
+                if (px < 0 || px >= frame.width()) continue;
+                if (glyph.row(y)[x] > 127u) {
+                    frame.set_bgr(px, py, ink[0], ink[1], ink[2]);
+                }
+            }
+        }
+    };
+
+    // 1. 浅黄白亮背景：mask 和 highlights 均被亮背景冲淡，anchored bright_bg 兜底必须命中 "10层"
+    petit::Image bright_ten(1280, 720, petit::PixelFormat::BGR24);
+    bright_ten.fill_bgr(195, 232, 245);
+    draw_ui_glyph(bright_ten, *tpl_selector, sel_pt, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+    draw_level_glyph(bright_ten, *tpl_ten, ten_pt, {215, 248, 254}, 0.78);
+    const auto matched_ten = vision.button(bright_ten.view(), "ten");
+    CHECK(matched_ten.has_value() && std::abs(matched_ten->x - ten_pt.x) <= 1 && std::abs(matched_ten->y - ten_pt.y) <= 1);
+    CHECK(vision.last_ten_scores().count("bright_bg") && vision.last_ten_scores().at("bright_bg") >= 0.74);
+
+    // 2. 缺失 selector 锚点或字形偏移出锚定带时拒绝
+    petit::Image no_sel(1280, 720, petit::PixelFormat::BGR24);
+    no_sel.fill_bgr(195, 232, 245);
+    draw_level_glyph(no_sel, *tpl_ten, ten_pt, {215, 248, 254}, 0.78);
+    CHECK(!vision.button(no_sel.view(), "ten").has_value());
+
+    petit::Image shifted(1280, 720, petit::PixelFormat::BGR24);
+    shifted.fill_bgr(195, 232, 245);
+    draw_ui_glyph(shifted, *tpl_selector, sel_pt, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+    draw_level_glyph(shifted, *tpl_ten, petit::Point{1105, 175}, {215, 248, 254}, 0.78);
+    CHECK(!vision.button(shifted.view(), "ten").has_value());
+
+    // 3. 构造单位数 "9层"（甚至在左侧 "1" 槽伪造干扰竖条）必须被 ten_digits_present 拒绝
+    petit::Image single_9(tpl_ten->width(), tpl_ten->height(), petit::PixelFormat::Gray8, 0);
+    for (int y = 0; y < tpl_ten->height(); ++y) {
+        for (int x = 25; x < tpl_ten->width(); ++x) {
+            single_9.row(y)[x] = tpl_ten->row(y)[x];
+        }
+    }
+    int idx9 = -1;
+    for (std::size_t k = 0; k < labels_arr->shape[0]; ++k) {
+        std::int32_t lbl = 0;
+        std::memcpy(&lbl, labels_arr->raw.data() + k * 4, 4);
+        if (lbl == 9) {
+            idx9 = static_cast<int>(k);
+            break;
+        }
+    }
+    CHECK(idx9 >= 0);
+    if (idx9 >= 0) {
+        petit::Image d9(8, 12, petit::PixelFormat::Gray8, 0);
+        for (int p = 0; p < 96; ++p) {
+            d9.data()[p] = (digits_arr->raw[static_cast<std::size_t>(idx9) * 96 + p] > 140u) ? 255u : 0u;
+        }
+        const petit::Image d9_scaled = petit::resize(d9.view(), 10, 14, petit::InterpMode::Nearest);
+        for (int y = 0; y < 14 && 4 + y < single_9.height(); ++y) {
+            for (int x = 0; x < 10 && 13 + x < single_9.width(); ++x) {
+                single_9.row(4 + y)[13 + x] = d9_scaled.row(y)[x];
+            }
+        }
+        petit::Image frame_9(1280, 720, petit::PixelFormat::BGR24);
+        frame_9.fill_bgr(195, 232, 245);
+        draw_ui_glyph(frame_9, *tpl_selector, sel_pt, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+        draw_level_glyph(frame_9, single_9, ten_pt, {215, 248, 254}, 0.78);
+        CHECK(!vision.button(frame_9.view(), "ten").has_value());
+    }
+
+    // 4. prepare_camera 切层后淡入延迟：第 3 帧才出现 10 层，只滑 1 次切层 + 2 次俯视，不重复切层滑动
+    {
+        struct FakeClock final : public petit::IClock {
+            double t = 0.0;
+            double now_s() const override { return t; }
+            void sleep_s(double s) override { t += std::max(0.0, s); }
+        };
+        struct RecTouch final : public petit::ITouchBackend {
+            int clicks = 0;
+            int swipes = 0;
+            bool touch_down(int, int, int, int = 1) override { return true; }
+            bool touch_move(int, int, int, int = 1) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int = 0, int = 1) override { ++clicks; return true; }
+            bool swipe(int, int, int, int, int, int = 0, int = 1) override { ++swipes; return true; }
+        };
+        struct SeqFrames final : public petit::IFrameSource {
+            explicit SeqFrames(std::vector<petit::Image> s) : seq(std::move(s)) {}
+            std::vector<petit::Image> seq;
+            std::size_t idx = 0;
+            petit::Result<petit::Image> capture() override {
+                const std::size_t i = std::min(idx, seq.size() - 1);
+                ++idx;
+                return petit::Result<petit::Image>::success(seq[i].clone());
+            }
+        };
+
+        petit::Image f_initial(1280, 720, petit::PixelFormat::BGR24);
+        f_initial.fill_bgr(195, 232, 245);
+        draw_ui_glyph(f_initial, *tpl_selector, sel_pt, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+        draw_level_glyph(f_initial, *tpl_plant, plant_pt, white_ink, 1.0);
+
+        petit::Image f_dropdown = f_initial.clone();
+        f_dropdown.fill_rect_bgr(petit::Rect{1140, 121, 80, 20}, 95, 231, 255);
+
+        petit::Image f_fading = f_initial.clone();
+        petit::Image f_ten = bright_ten.clone();
+
+        FakeClock clk;
+        RecTouch touch;
+        petit::TouchGuard guard(touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        SeqFrames frames{{f_initial, f_dropdown, f_fading, f_fading, f_ten}};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        runner.prepare_camera_for_test();
+        CHECK(touch.clicks == 1);
+        CHECK(touch.swipes == 3); // 1 次切 10 层 + 2 次下拖俯视
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1245,6 +1521,8 @@ int main() {
     test_flower_vision_neural_fast_path_parity_and_fallback();
     test_flower_placement_runner_neural_wiring();
     test_real_flower_dock_bank_smoke_if_present();
+    test_bright_yellow_green_grass_preview_pr1788();
+    test_level_ten_bright_bg_and_confirm_retries_pr1793();
     if (g_failed == 0) {
         std::cout << "[PASS] test_flower_placement\n";
         return 0;

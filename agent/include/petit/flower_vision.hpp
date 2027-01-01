@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -108,6 +109,9 @@ public:
     // 返回 "items" / "plants" / "flowers" 或 nullopt
     std::optional<std::string> menu_stage(const ImageView& frame) const;
     bool selector_open(const ImageView& frame, Point pt) const;
+    [[nodiscard]] const std::map<std::string, double>& last_ten_scores() const noexcept {
+        return last_ten_scores_;
+    }
 
     // 底部只读翻页进度条左右边界 (left, right)
     std::optional<std::pair<int, int>> page_progress(const ImageView& frame) const;
@@ -144,6 +148,17 @@ private:
     };
 
     std::optional<Point> match_ui(const ImageView& image, std::string_view name) const;
+    std::optional<Point> match_in_quiet(const ImageView& frame,
+                                        std::string_view name,
+                                        const Rect& roi) const;
+    static std::optional<std::pair<double, Point>> match_template_scored(const ImageView& image,
+                                                                         const ImageView& target);
+    static Image strip_bright_background(const ImageView& mask, const ImageView& target);
+    static bool ten_digits_present(const ImageView& patch, const ImageView& target);
+    std::optional<Point> match_ten(const ImageView& frame,
+                                   const ImageView& roi,
+                                   Point offset,
+                                   const Image& mask) const;
     std::vector<Rect> split_card_blob(const Image& mask, int x, int y, int w, int h) const;
     static Image card_tile(const ImageView& frame, const Rect& box);
     std::optional<int> read_count(const Image& tile) const;
@@ -163,6 +178,7 @@ private:
 
     const BackpackItemRecognizer* item_recognizer_ = nullptr;
     BackpackPrototypeBank flower_bank_{};
+    mutable std::map<std::string, double> last_ten_scores_;
 };
 
 } // namespace petit

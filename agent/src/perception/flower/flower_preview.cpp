@@ -323,6 +323,67 @@ std::optional<Point> flower_preview_center(const ImageView& frame,
             }
         }
     }
+    // PR #1788：亮黄绿草地兜底（草地像素 >=45% 且格框外环 >=15% 时以草地基线对比度提取绿框轮廓）
+    if (!center && !blocked) {
+        const int min_grass_g = at_bottom ? 80 : 128;
+        const double cx_rel = static_cast<double>(expected.x - left);
+        const double cy_rel = static_cast<double>(expected.y - top);
+        const double half_w = 0.55 * width;
+        const double half_h = 0.55 * height;
+        int grass_count = 0;
+        int outer_count = 0;
+        std::vector<double> outer_g;
+        std::vector<double> outer_gr;
+        for (int y = 0; y < ch; ++y) {
+            const std::uint8_t* row = crop.row(y);
+            const bool in_y = std::abs(static_cast<double>(y) - cy_rel) <= half_h;
+            for (int x = 0; x < cw; ++x) {
+                const int b = row[x * chn + 0];
+                const int g = row[x * chn + 1];
+                const int r = row[x * chn + 2];
+                const bool green = (10 * b <= 3 * g) && (r <= g) && (5 * r >= 2 * g);
+                if (green && g >= min_grass_g) {
+                    ++grass_count;
+                    const bool in_tile = in_y && (std::abs(static_cast<double>(x) - cx_rel) <= half_w);
+                    if (!in_tile) {
+                        ++outer_count;
+                        outer_g.push_back(static_cast<double>(g));
+                        outer_gr.push_back(static_cast<double>(g - r));
+                    }
+                }
+            }
+        }
+        const double total_px = static_cast<double>(cw * ch);
+        if (static_cast<double>(grass_count) >= 0.45 * total_px &&
+            static_cast<double>(outer_count) >= 0.15 * total_px) {
+            const double base_g = common::median_small(outer_g);
+            const double base_gr = common::median_small(outer_gr);
+            const int min_gb = at_bottom ? 32 : 48;
+            const double min_gr_val = base_gr + (at_bottom ? 8.0 : 12.0);
+            static constexpr std::array<int, 5> kDeltas = {42, 36, 30, 24, 18};
+            for (int delta : kDeltas) {
+                const double min_g_val = base_g + static_cast<double>(delta);
+                Image outline(cw, ch, PixelFormat::Gray8, 0);
+                for (int y = 0; y < ch; ++y) {
+                    const std::uint8_t* row = crop.row(y);
+                    std::uint8_t* orow = outline.row(y);
+                    for (int x = 0; x < cw; ++x) {
+                        const int b = row[x * chn + 0];
+                        const int g = row[x * chn + 1];
+                        const int r = row[x * chn + 2];
+                        if (10 * b <= 7 * g && r <= g && 5 * r >= 2 * g &&
+                            (g - b) >= min_gb &&
+                            static_cast<double>(g - r) >= min_gr_val &&
+                            static_cast<double>(g) >= min_g_val) {
+                            orow[x] = 255;
+                        }
+                    }
+                }
+                center = preview_span(outline, width, height, left, top, true);
+                if (center) break;
+            }
+        }
+    }
 
     if (center && !(expected.y < 100 && std::abs(center->y - expected.y) > 0.20 * height)) {
         if (std::abs(center->x - expected.x) <= 0.32 * width &&

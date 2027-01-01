@@ -46,9 +46,10 @@ public:
 
     FlowerPlacementResult run(const JsonValue& params);
 
-    // 仅供离线单测校验页签切换等待、重试逻辑与神经原型挂载（不暴露到公共头文件）。
+    // 仅供离线单测校验页签切换等待、重试逻辑、10 层确认与神经原型挂载（不暴露到公共头文件）。
     bool load_vision_from_resolver(const ResourceResolver& resolver, double sy = 1.0, double sx = 1.0);
     Image open_flowers_for_test(Image frame, bool do_reset_heading = false);
+    void prepare_camera_for_test();
     [[nodiscard]] const FlowerVision& vision_for_test() const noexcept { return vision_; }
 
 private:
@@ -73,6 +74,7 @@ private:
     Image open_flowers(Image frame, bool do_reset_heading = false);
     void check_bar(const Image& frame) const;
     void check_camera(const Image& frame) const;
+    void confirm_level_ten(Point selector);
     void prepare_camera();
 
     void skip_target(const FlowerTarget& target);
