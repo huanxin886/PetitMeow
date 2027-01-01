@@ -350,7 +350,7 @@ fun isValidCropPrice(
     price: Int,
     cropPriceRanges: Map<String, IntRange> = DEFAULT_CROP_PRICE_RANGES,
 ): Boolean {
-    val range = cropPriceRanges[crop] ?: (0..48)
+    val range = cropPriceRanges[crop] ?: return false
     return price in range
 }
 

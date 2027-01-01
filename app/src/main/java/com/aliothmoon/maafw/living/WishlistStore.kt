@@ -3,12 +3,16 @@ package com.aliothmoon.maafw.living
 import android.content.Context
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
-import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
 import io.github.huanxin886.petitmeow.core.storage.AtomicWriteResult
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorCode
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
-import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -151,7 +155,7 @@ data class WishlistMutationResult(
  * 家具与服饰愿望单分组、分来源分币种小计、成品缺口判定与按账号原子持久化（上游 MaaPetit PR #1883）。
  *
  * - 每个账号独立落盘至 `wishlist_<sha256前32位>.json`，既隔离单账号故障也避免 Windows/Android 路径中的 `:` 等非法字符与文件名 PII 泄露；
- * - 使用 [AppJson.DefaultEncoded] + [AtomicFileStore] 保障原子替换、`.bak` 备份与双损坏隔离。
+ * - 使用 [AppJson.DefaultEncoded] + [GuardedJsonStore] 保障原子替换、`.bak` 备份与主备双损坏 fail-closed 写保护。
  */
 class WishlistStore(
     private val rootDir: File,
@@ -159,32 +163,38 @@ class WishlistStore(
     constructor(context: Context) : this(File(context.applicationContext.filesDir, DIR_NAME))
 
     private val ioLock = Any()
+    private val guardsByDigest = HashMap<String, GuardedJsonStore<AccountWishlistState>>()
+    private val probedDigests = HashSet<String>()
+    private val _lastStorageError = MutableStateFlow<StorageErrorInfo?>(null)
+    val lastStorageError: StateFlow<StorageErrorInfo?> = _lastStorageError.asStateFlow()
+
+    /** 任一已探测账号的愿望单处于主备双损坏写保护时为 true。 */
+    val isPersistBlocked: Boolean
+        get() = synchronized(ioLock) { guardsByDigest.values.any { it.isPersistBlocked } }
+
+    /** 指定账号的愿望单是否处于主备双损坏写保护状态。 */
+    fun isPersistBlocked(accountId: String): Boolean = synchronized(ioLock) {
+        guardForAccountLocked(accountId).isPersistBlocked
+    }
 
     fun load(accountId: String): AccountWishlistState = synchronized(ioLock) {
-        val target = fileForAccount(accountId)
-        when (val result = AtomicFileStore.readText(target, decoder = ::decodeState)) {
-            AtomicReadResult.NotFound -> AccountWishlistState(accountId = accountId)
-            is AtomicReadResult.Loaded -> sanitizeState(accountId, result.value)
-            is AtomicReadResult.RecoveredFromBackup -> {
-                Timber.w("Recovered wishlist from backup for account: %s", result.message)
-                sanitizeState(accountId, result.value)
-            }
-            is AtomicReadResult.Corrupted -> {
-                Timber.w("Wishlist corrupted and quarantined: %s", result.message)
-                AccountWishlistState(accountId = accountId)
-            }
-        }
+        val digest = accountFileDigest(accountId)
+        val guard = guardForAccountLocked(accountId)
+        probedDigests.add(digest)
+        val loaded = guard.load() ?: return@synchronized AccountWishlistState(accountId = accountId)
+        sanitizeState(accountId, loaded)
     }
 
     fun save(state: AccountWishlistState): AtomicWriteResult = synchronized(ioLock) {
+        val digest = accountFileDigest(state.accountId)
+        val guard = guardForAccountLocked(state.accountId)
+        if (probedDigests.add(digest)) {
+            guard.load()
+        }
         val normalized = sanitizeState(state.accountId, state)
-        val encoded = AppJson.DefaultEncoded.encodeToString(normalized)
-        AtomicFileStore.writeTextAtomic(
-            target = fileForAccount(state.accountId),
-            content = encoded,
-            maintainBackup = true,
-            existingValidator = ::isValidSerializedState,
-        )
+        val target = fileForAccount(state.accountId)
+        val saveRes = guard.saveResult(normalized)
+        toWriteResult(saveRes, target, guard.isPersistBlocked, guard.lastStorageError.value)
     }
 
     fun setWish(
@@ -194,13 +204,20 @@ class WishlistStore(
         way: WishPreferredWay? = null,
     ): WishlistMutationResult = synchronized(ioLock) {
         val current = load(accountId)
+        val cleanId = itemId.trim()
+        if (cleanId.isEmpty()) {
+            return@synchronized WishlistMutationResult(
+                state = current,
+                writeResult = AtomicWriteResult(ok = true, primaryFile = fileForAccount(accountId)),
+            )
+        }
         val updated = LinkedHashMap(current.wishes)
         if (count <= 0) {
-            updated.remove(itemId)
+            updated.remove(cleanId)
         } else {
-            updated[itemId] = WishItem(
+            updated[cleanId] = WishItem(
                 count = clampWishCount(count),
-                way = way ?: current.wishes[itemId]?.way,
+                way = way ?: current.wishes[cleanId]?.way,
             )
         }
         val next = current.copy(wishes = updated)
@@ -213,8 +230,15 @@ class WishlistStore(
         itemIds: Collection<String>,
     ): WishlistMutationResult = synchronized(ioLock) {
         val current = load(accountId)
+        val cleanIds = itemIds.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanIds.isEmpty()) {
+            return@synchronized WishlistMutationResult(
+                state = current,
+                writeResult = AtomicWriteResult(ok = true, primaryFile = fileForAccount(accountId)),
+            )
+        }
         val updated = LinkedHashMap(current.wishes)
-        for (id in itemIds) {
+        for (id in cleanIds) {
             updated.remove(id)
         }
         val next = current.copy(wishes = updated)
@@ -222,12 +246,68 @@ class WishlistStore(
         WishlistMutationResult(state = if (writeRes.ok) next else current, writeResult = writeRes)
     }
 
-    fun clear(accountId: String): AtomicWriteResult = synchronized(ioLock) {
-        save(AccountWishlistState(accountId = accountId, wishes = emptyMap()))
+    /** 显式清空指定账号愿望单并解除该账号的双损坏写保护。 */
+    fun clear(accountId: String): AtomicWriteResult = clearAndUnblock(accountId)
+
+    fun clearAndUnblock(accountId: String): AtomicWriteResult = synchronized(ioLock) {
+        val digest = accountFileDigest(accountId)
+        val guard = guardForAccountLocked(accountId)
+        probedDigests.add(digest)
+        val target = fileForAccount(accountId)
+        val empty = AccountWishlistState(accountId = accountId, wishes = emptyMap())
+        val res = guard.clearAndUnblockResult(empty)
+        toWriteResult(res, target, blocked = false, lastError = guard.lastStorageError.value)
     }
 
     internal fun fileForAccount(accountId: String): File =
         File(rootDir, "wishlist_${accountFileDigest(accountId)}.json")
+
+    private fun guardForAccountLocked(accountId: String): GuardedJsonStore<AccountWishlistState> {
+        val digest = accountFileDigest(accountId)
+        return guardsByDigest.getOrPut(digest) {
+            val target = File(rootDir, "wishlist_$digest.json")
+            // storeName 固定为 "WishlistStore"，文件名使用 SHA-256 摘要，日志中绝不回显明文 accountId
+            GuardedJsonStore(
+                storeName = "WishlistStore",
+                fileProvider = { target },
+                decoder = ::decodeState,
+                encoder = { state -> AppJson.DefaultEncoded.encodeToString(state) },
+                sharedErrorFlow = _lastStorageError,
+                onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+                onError = { err, msg -> Timber.e(err, "%s", msg) },
+            )
+        }
+    }
+
+    private fun toWriteResult(
+        result: Result<Unit>,
+        targetFile: File,
+        blocked: Boolean,
+        lastError: StorageErrorInfo?,
+    ): AtomicWriteResult {
+        if (result.isSuccess) {
+            return AtomicWriteResult(
+                ok = true,
+                primaryFile = targetFile,
+                backupFile = AtomicFileStore.backupFileFor(targetFile),
+                bytesWritten = targetFile.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            )
+        }
+        val cause = result.exceptionOrNull()
+        val errorCode = if (blocked) {
+            StorageErrorCode.DUAL_CORRUPTION
+        } else {
+            lastError?.errorCode ?: StorageErrorCode.IO_WRITE_FAILED
+        }
+        return AtomicWriteResult(
+            ok = false,
+            primaryFile = targetFile,
+            backupFile = AtomicFileStore.backupFileFor(targetFile),
+            errorCode = errorCode,
+            errorMessage = cause?.message ?: lastError?.message,
+            cause = cause,
+        )
+    }
 
     private fun decodeState(raw: String): AccountWishlistState {
         val decoded = AppJson.Lenient.decodeFromString<AccountWishlistState>(raw)
@@ -235,14 +315,6 @@ class WishlistStore(
             error("Unsupported wishlist schemaVersion=${decoded.schemaVersion}")
         }
         return decoded
-    }
-
-    private fun isValidSerializedState(raw: String): Boolean = try {
-        decodeState(raw)
-        true
-    } catch (e: Exception) {
-        if (e is CancellationException) throw e
-        false
     }
 
     private fun sanitizeState(accountId: String, state: AccountWishlistState): AccountWishlistState {

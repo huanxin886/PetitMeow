@@ -2,6 +2,9 @@ package com.aliothmoon.maafw.stats
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
+import com.aliothmoon.maafw.ui.stats.ResolvedChecklistUiItem
+import com.aliothmoon.maafw.ui.stats.shouldShowChecklistAllDone
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import java.io.File
 import java.nio.file.Files
 import java.time.LocalDate
@@ -840,6 +843,138 @@ class Unit4StatsAndTodoParityTest {
             assertTrue(DailyTodoBus.syncTaskCompletion("PetitClaimFootprints", "cn", now))
             assertEquals(1, DailyTodoBus.state.value.checklistCount("daily_footprints", ChecklistResetKind.SERVER_DAILY, "cn", now))
             assertTrue(DailyTodoBus.state.value.isChecklistAutoSynced("daily_footprints", ChecklistResetKind.SERVER_DAILY, "cn", now))
+        } finally {
+            DailyTodoBus.resetForTest()
+        }
+    }
+
+    @Test
+    fun checklistDailyCountdownUsesServerTimezoneRegardlessOfDeviceZone() {
+        // 2026-12-30 16:30 UTC == 2026-12-31 00:30 UTC+8 -> next CN 06:00 reset is exactly 5h30m away
+        val ts = ZonedDateTime.of(2026, 12, 30, 16, 30, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
+        val expectedCnMs = (5L * 60L + 30L) * 60_000L
+
+        val utcDir = tempDir("u4_checklist_tz_utc")
+        val utcStore = DailyTodoStore(storageDir = utcDir, clock = { ts }, zoneId = ZoneId.of("UTC"))
+        val utcSnap = utcStore.snapshot()
+        assertEquals(
+            expectedCnMs,
+            utcSnap.checklistDailyCountdownMillis(ts, server = "cn", fallbackZoneId = ZoneId.of("UTC")),
+        )
+        assertNotEquals(expectedCnMs, utcSnap.dailyCountdownMillis(ts))
+
+        val laZone = ZoneId.of("America/Los_Angeles")
+        val laDir = tempDir("u4_checklist_tz_la")
+        val laStore = DailyTodoStore(storageDir = laDir, clock = { ts }, zoneId = laZone)
+        val laSnap = laStore.snapshot()
+        assertEquals(
+            expectedCnMs,
+            laSnap.checklistDailyCountdownMillis(ts, server = "cn", fallbackZoneId = laZone),
+        )
+        assertNotEquals(expectedCnMs, laSnap.dailyCountdownMillis(ts))
+
+        // America server (UTC-5): 2026-12-30 11:30-05:00 -> next 06:00-05:00 is 18h30m away
+        val expectedAmericaMs = (18L * 60L + 30L) * 60_000L
+        assertEquals(
+            expectedAmericaMs,
+            laSnap.checklistDailyCountdownMillis(ts, server = "america", fallbackZoneId = ZoneId.of("UTC")),
+        )
+    }
+
+    @Test
+    fun shouldShowChecklistAllDoneHandlesSingleCompletedCategoryAndEmptyCategory() {
+        fun item(id: String, category: ChecklistCategory) = ResolvedChecklistUiItem(
+            id = id,
+            category = category,
+            title = id,
+            desc = "",
+            maxSteps = 1,
+            resetKind = ChecklistResetKind.SERVER_DAILY,
+            isCustom = false,
+        )
+
+        val visibleItems = listOf(
+            item("q1", ChecklistCategory.QUICK),
+            item("q2", ChecklistCategory.QUICK),
+            item("p1", ChecklistCategory.PLANET),
+            item("p2", ChecklistCategory.PLANET),
+        )
+        val quickDoneOnly = setOf("q1", "q2")
+
+        // Filtering QUICK when QUICK is 100% done (while PLANET is incomplete) must show all-done card
+        assertTrue(
+            shouldShowChecklistAllDone(
+                visibleItems = visibleItems,
+                completedIds = quickDoneOnly,
+                activeCategory = ChecklistCategory.QUICK,
+                hideCompleted = true,
+            ),
+        )
+        // Without hideCompleted, completed items remain visible instead of showing all-done card
+        assertFalse(
+            shouldShowChecklistAllDone(
+                visibleItems = visibleItems,
+                completedIds = quickDoneOnly,
+                activeCategory = ChecklistCategory.QUICK,
+                hideCompleted = false,
+            ),
+        )
+        // Viewing ALL or incomplete PLANET must not show all-done card
+        assertFalse(
+            shouldShowChecklistAllDone(
+                visibleItems = visibleItems,
+                completedIds = quickDoneOnly,
+                activeCategory = null,
+                hideCompleted = true,
+            ),
+        )
+        assertFalse(
+            shouldShowChecklistAllDone(
+                visibleItems = visibleItems,
+                completedIds = quickDoneOnly,
+                activeCategory = ChecklistCategory.PLANET,
+                hideCompleted = true,
+            ),
+        )
+        // Empty category (e.g. NEIGHBORS with zero met neighbors) must not trigger all-done card
+        assertFalse(
+            shouldShowChecklistAllDone(
+                visibleItems = visibleItems,
+                completedIds = quickDoneOnly,
+                activeCategory = ChecklistCategory.NEIGHBORS,
+                hideCompleted = true,
+            ),
+        )
+        // All visible items completed + hideCompleted -> show all-done card in ALL view
+        assertTrue(
+            shouldShowChecklistAllDone(
+                visibleItems = visibleItems,
+                completedIds = setOf("q1", "q2", "p1", "p2"),
+                activeCategory = null,
+                hideCompleted = true,
+            ),
+        )
+    }
+
+    @Test
+    fun addCustomChecklistItemReturnsNullUnderPersistBlock() {
+        val dir = tempDir("u4_checklist_dual_corrupt")
+        val now = epochMs(2026, 12, 20, 10, 0)
+        val primary = File(dir, DailyTodoStore.FILE_NAME)
+        val backup = AtomicFileStore.backupFileFor(primary)
+        primary.writeText("{corrupt primary", Charsets.UTF_8)
+        backup.writeText("{corrupt backup", Charsets.UTF_8)
+
+        val store = DailyTodoStore(storageDir = dir, clock = { now }, zoneId = shanghai)
+        assertTrue(store.isPersistBlocked)
+        assertNull(store.addCustomChecklistItem("被写保护阻断的自定项", category = ChecklistCategory.QUICK))
+        assertTrue(store.snapshot().customChecklistItems.isEmpty())
+        assertFalse(primary.exists())
+        assertTrue(AtomicFileStore.dualCorruptionSentinelFileFor(primary).exists())
+
+        try {
+            DailyTodoBus.initialize(storageDir = dir, clock = { now }, zoneId = shanghai)
+            assertNull(DailyTodoBus.addCustomChecklistItem("总线写保护阻断项", category = ChecklistCategory.EXTRA))
         } finally {
             DailyTodoBus.resetForTest()
         }

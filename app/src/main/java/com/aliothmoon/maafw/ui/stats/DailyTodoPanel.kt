@@ -92,7 +92,7 @@ import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import java.util.Locale
 import timber.log.Timber
 
-private data class ResolvedChecklistUiItem(
+internal data class ResolvedChecklistUiItem(
     val id: String,
     val category: ChecklistCategory,
     val title: String,
@@ -102,6 +102,25 @@ private data class ResolvedChecklistUiItem(
     val isCustom: Boolean,
     val externalUrl: String? = null,
 )
+
+/**
+ * 判断当前展示范围内（全部分类或单分类筛选）在「隐藏已完成」开启时是否应展示完成态卡片：
+ * 仅当展示范围内至少存在 1 项可见条目且已全部完成时返回 `true`，避免单分类全部完成后落入空白。
+ */
+internal fun shouldShowChecklistAllDone(
+    visibleItems: List<ResolvedChecklistUiItem>,
+    completedIds: Set<String>,
+    activeCategory: ChecklistCategory?,
+    hideCompleted: Boolean,
+): Boolean {
+    if (!hideCompleted) return false
+    val shownItems = if (activeCategory == null) {
+        visibleItems
+    } else {
+        visibleItems.filter { it.category == activeCategory }
+    }
+    return shownItems.isNotEmpty() && shownItems.all { it.id in completedIds }
+}
 
 /** #422 / #1862 每日清单、每日/每周待办与邻里入住标记 LazyColumn 面板。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -123,7 +142,6 @@ internal fun LazyListScope.dailyTodoSection(
             todoSnapshot = todoSnapshot,
             neighborsSnapshot = neighborsSnapshot,
             nowMs = nowMs,
-            dailyCountdown = dailyCountdown,
         )
     }
 
@@ -306,10 +324,10 @@ private fun DailyChecklistSection(
     todoSnapshot: DailyTodoSnapshot,
     neighborsSnapshot: SettledNeighborsSnapshot,
     nowMs: Long,
-    dailyCountdown: String,
     server: String = DEFAULT_CHECKLIST_SERVER,
 ) {
     val context = LocalContext.current
+    val checklistCountdown = formatResetCountdown(todoSnapshot.checklistDailyCountdownMillis(nowMs, server))
     var activeCategoryWire by rememberSaveable { mutableStateOf<String?>(null) }
     val activeCategory = remember(activeCategoryWire) { ChecklistCategory.fromWire(activeCategoryWire) }
     var hideCompleted by rememberSaveable { mutableStateOf(false) }
@@ -365,6 +383,7 @@ private fun DailyChecklistSection(
     val visibleItems = allItems.filter { it.id !in hiddenIds }
 
     val countsById = HashMap<String, Int>(visibleItems.size)
+    val completedIds = HashSet<String>(visibleItems.size)
     val autoSyncedIds = HashSet<String>()
     val doneByCategory = HashMap<ChecklistCategory, Int>()
     val totalByCategory = HashMap<ChecklistCategory, Int>()
@@ -383,6 +402,7 @@ private fun DailyChecklistSection(
         }
         totalByCategory[item.category] = (totalByCategory[item.category] ?: 0) + 1
         if (isChecklistItemComplete(count, item.maxSteps)) {
+            completedIds.add(item.id)
             completedCount += 1
             doneByCategory[item.category] = (doneByCategory[item.category] ?: 0) + 1
         }
@@ -439,7 +459,7 @@ private fun DailyChecklistSection(
                             }
                         }
                         Text(
-                            text = stringResource(R.string.daily_checklist_reset_countdown_fmt, dailyCountdown),
+                            text = stringResource(R.string.daily_checklist_reset_countdown_fmt, checklistCountdown),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -513,7 +533,7 @@ private fun DailyChecklistSection(
             }
         }
 
-        if (allDone && hideCompleted) {
+        if (shouldShowChecklistAllDone(visibleItems, completedIds, activeCategory, hideCompleted)) {
             MaaCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier
@@ -534,7 +554,7 @@ private fun DailyChecklistSection(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = stringResource(R.string.daily_checklist_all_done_hint_fmt, dailyCountdown),
+                        text = stringResource(R.string.daily_checklist_all_done_hint_fmt, checklistCountdown),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -645,7 +665,7 @@ private fun DailyChecklistSection(
                     category = category,
                     maxSteps = maxSteps,
                     externalUrl = url,
-                )
+                ) != null
             },
             onRemoveCustom = { DailyTodoBus.removeCustomChecklistItem(it) },
         )
@@ -805,7 +825,7 @@ private fun CustomizeChecklistDialog(
     onToggleAutoSync: (Boolean) -> Unit,
     onToggleHidden: (String) -> Unit,
     onShowAll: () -> Unit,
-    onAddCustom: (String, String, ChecklistCategory, Int, String?) -> Unit,
+    onAddCustom: (String, String, ChecklistCategory, Int, String?) -> Boolean,
     onRemoveCustom: (String) -> Unit,
 ) {
     var draftTitle by rememberSaveable { mutableStateOf("") }
@@ -815,6 +835,7 @@ private fun CustomizeChecklistDialog(
     var draftSteps by rememberSaveable { mutableIntStateOf(1) }
     var draftUrl by rememberSaveable { mutableStateOf("") }
     var urlError by rememberSaveable { mutableStateOf(false) }
+    var saveError by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -868,7 +889,10 @@ private fun CustomizeChecklistDialog(
                     )
                     OutlinedTextField(
                         value = draftTitle,
-                        onValueChange = { draftTitle = it.take(60) },
+                        onValueChange = {
+                            draftTitle = it.take(60)
+                            if (saveError) saveError = false
+                        },
                         label = { Text(stringResource(R.string.daily_checklist_custom_name_label)) },
                         placeholder = { Text(stringResource(R.string.daily_checklist_custom_name_placeholder)) },
                         singleLine = true,
@@ -876,7 +900,10 @@ private fun CustomizeChecklistDialog(
                     )
                     OutlinedTextField(
                         value = draftDesc,
-                        onValueChange = { draftDesc = it.take(100) },
+                        onValueChange = {
+                            draftDesc = it.take(100)
+                            if (saveError) saveError = false
+                        },
                         label = { Text(stringResource(R.string.daily_checklist_custom_desc_label)) },
                         placeholder = { Text(stringResource(R.string.daily_checklist_custom_desc_placeholder)) },
                         singleLine = true,
@@ -894,7 +921,10 @@ private fun CustomizeChecklistDialog(
                         for (cat in ChecklistCategory.entries) {
                             FilterChip(
                                 selected = draftCategory == cat,
-                                onClick = { draftCategoryWire = cat.wire },
+                                onClick = {
+                                    draftCategoryWire = cat.wire
+                                    if (saveError) saveError = false
+                                },
                                 label = { Text(stringResource(categoryLabelRes(cat))) },
                             )
                         }
@@ -911,7 +941,10 @@ private fun CustomizeChecklistDialog(
                         for (n in 1..CHECKLIST_MAX_STEPS) {
                             FilterChip(
                                 selected = draftSteps == n,
-                                onClick = { draftSteps = n },
+                                onClick = {
+                                    draftSteps = n
+                                    if (saveError) saveError = false
+                                },
                                 label = { Text(stringResource(R.string.daily_checklist_custom_steps_option_fmt, n)) },
                             )
                         }
@@ -921,6 +954,7 @@ private fun CustomizeChecklistDialog(
                         onValueChange = {
                             draftUrl = it
                             if (urlError) urlError = false
+                            if (saveError) saveError = false
                         },
                         label = { Text(stringResource(R.string.daily_checklist_custom_url_label)) },
                         placeholder = { Text(stringResource(R.string.daily_checklist_custom_url_placeholder)) },
@@ -933,6 +967,13 @@ private fun CustomizeChecklistDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (saveError) {
+                        Text(
+                            text = stringResource(R.string.daily_checklist_save_failed),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     MaaButton(
                         enabled = draftTitle.isNotBlank(),
                         onClick = {
@@ -941,20 +982,26 @@ private fun CustomizeChecklistDialog(
                             val cleanUrl = draftUrl.trim()
                             if (cleanUrl.isNotEmpty() && !isValidChecklistExternalUrl(cleanUrl)) {
                                 urlError = true
+                                saveError = false
                                 return@MaaButton
                             }
                             urlError = false
-                            onAddCustom(
+                            val saved = onAddCustom(
                                 cleanTitle,
                                 draftDesc.trim(),
                                 draftCategory,
                                 draftSteps,
                                 cleanUrl.ifEmpty { null },
                             )
-                            draftTitle = ""
-                            draftDesc = ""
-                            draftSteps = 1
-                            draftUrl = ""
+                            if (saved) {
+                                saveError = false
+                                draftTitle = ""
+                                draftDesc = ""
+                                draftSteps = 1
+                                draftUrl = ""
+                            } else {
+                                saveError = true
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {

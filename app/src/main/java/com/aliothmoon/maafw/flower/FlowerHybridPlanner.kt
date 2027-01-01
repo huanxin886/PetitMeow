@@ -131,6 +131,7 @@ internal object FlowerHybridPlanner {
         fullCtx: FastMultiEvalContext,
         secondaryBudgets: IntArray,
         isUnlimited: Boolean,
+        minPerSecondary: Int = 0,
     ): ByteArray {
         val spots = FlowerEmpiricalEval.computeSecondarySpotContributions(binaryGrid, binCtx, hubColorIdx = 1)
         val out = binaryGrid.copyOf()
@@ -150,14 +151,22 @@ internal object FlowerHybridPlanner {
                 secondaryBudgets[idx]
             }
         }
+        val floorPasses = max(1, minPerSecondary)
         var spotIdx = 0
-        // 优先确保每种有预算的副色至少分到 1 个高贡献位，其余按目标优先级顺序填充
-        for (color in secOrder) {
-            val sIdx = color - 2
-            if (remaining[sIdx] > 0 && spotIdx < spots.size) {
-                out[spots[spotIdx++].cellIdx] = color.toByte()
-                remaining[sIdx]--
+        // 优先轮询确保每种有预算的副色满足保底配额（至少 1 株），再按目标优先级顺序填充余位
+        var round = 0
+        while (round < floorPasses && spotIdx < spots.size) {
+            var placedInRound = false
+            for (color in secOrder) {
+                val sIdx = color - 2
+                if (remaining[sIdx] > 0 && spotIdx < spots.size) {
+                    out[spots[spotIdx++].cellIdx] = color.toByte()
+                    remaining[sIdx]--
+                    placedInRound = true
+                }
             }
+            if (!placedInRound) break
+            round++
         }
         for (color in secOrder) {
             val sIdx = color - 2
@@ -636,8 +645,21 @@ internal object FlowerHybridPlanner {
             return bestGrid
         }
 
+        fun isFeasibleExtraSeed(g: ByteArray): Boolean {
+            if (g.size != total) return false
+            val (cnt, sum) = countAll(g)
+            if (sum > effMaxTotal) return false
+            for (c in 1..K) {
+                if (cnt[c] > maxPerColor[c]) return false
+                if (isAutoSplit && cnt[c] < minPerColor[c]) return false
+            }
+            return true
+        }
+
         val candidates = ArrayList<ByteArray>()
-        candidates.addAll(extraSeeds)
+        for (seed in extraSeeds) {
+            if (isFeasibleExtraSeed(seed)) candidates.add(seed)
+        }
         candidates.addAll(buildEmpiricalSeeds(rows, cols, baseGrid, ctx, quantityMode, maxPerColor, effMaxTotal, isUnlimited))
         if (!isUnlimited && effMaxTotal <= 36) {
             candidates.add(buildGreedySeed(objective))
@@ -1005,12 +1027,29 @@ internal object FlowerHybridPlanner {
                 newColorShare = ctx.newColorShare,
                 buf = FlowerEmpiricalEval.EmpiricalEvalBuffers(workRows, workCols, params.effectiveRate),
             )
-            val secBudgetSum = (1 until perColorBudget.size).sumOf { perColorBudget[it] }
+            val isAutoSplit = params.quantityMode == QuantityMode.AUTO_SPLIT
+            val isUnlimited = params.quantityMode == QuantityMode.UNLIMITED
+            val (starHubBudget, starSecondaryBudgets, starMinPerSecondary) = if (isAutoSplit) {
+                // AUTO_SPLIT 严禁读取过期 colorCounts，按与 solveMultiColorOnCanvas 一致的 [floorEach, capEach] 分配副色
+                val activeSpots = workObstacles.count { !it }
+                val colorCount = parentColors.size
+                val effTotal = min(activeSpots, max(colorCount, targetTotal))
+                val floorEach = if (effTotal >= colorCount) max(1, effTotal / (2 * colorCount)) else 0
+                val capEach = max(1, effTotal - (colorCount - 1) * floorEach)
+                Triple(capEach, IntArray(colorCount - 1) { capEach }, floorEach)
+            } else {
+                Triple(
+                    perColorBudget[0],
+                    perColorBudget.copyOfRange(1, perColorBudget.size),
+                    0,
+                )
+            }
+            val secBudgetSum = starSecondaryBudgets.sum()
             val binGrid = solveMultiColorOnCanvas(
                 binCtx,
                 workObstacles,
                 params.quantityMode,
-                intArrayOf(perColorBudget[0], secBudgetSum),
+                intArrayOf(starHubBudget, secBudgetSum),
                 targetTotal,
                 params.strictNoByproduct,
                 params.objective,
@@ -1021,8 +1060,9 @@ internal object FlowerHybridPlanner {
                     binaryGrid = binGrid,
                     binCtx = binCtx,
                     fullCtx = ctx,
-                    secondaryBudgets = perColorBudget.copyOfRange(1, perColorBudget.size),
-                    isUnlimited = params.quantityMode == QuantityMode.UNLIMITED,
+                    secondaryBudgets = starSecondaryBudgets,
+                    isUnlimited = isUnlimited,
+                    minPerSecondary = starMinPerSecondary,
                 ),
             )
         }

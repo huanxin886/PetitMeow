@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.living
 
 import com.aliothmoon.maafw.TestSources
+import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorCode
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -637,5 +639,181 @@ class StarseaAndLivingWishlistTest {
             assertTrue(store.loadPresets().isEmpty())
             assertEquals(expectedOriginal, store.loadQueue())
         }
+    }
+
+    @Test
+    fun craftQueueAndWishlistFailClosedOnDualCorruptionAndUnblockOnClear() {
+        withTempDir { tempDir ->
+            // 1. CraftQueueStore: 队列与预设双损坏均 fail-closed 阻断写盘，显式 clear/clearAndUnblock 后解封
+            val craftDir = File(tempDir, "craft").apply { mkdirs() }
+            val queueFile = File(craftDir, CraftQueueStore.QUEUE_FILE_NAME)
+            val queueBak = AtomicFileStore.backupFileFor(queueFile)
+            queueFile.writeText("{corrupt queue", StandardCharsets.UTF_8)
+            queueBak.writeText("{corrupt queue bak", StandardCharsets.UTF_8)
+
+            val craftStore = CraftQueueStore(craftDir)
+            assertTrue(craftStore.loadQueue().isEmpty())
+            assertTrue(craftStore.isQueuePersistBlocked)
+            assertTrue(craftStore.isPersistBlocked)
+
+            val blockedSave = craftStore.saveQueue(listOf(CraftEntry("1806", 2)))
+            assertFalse(blockedSave.ok)
+            assertEquals(StorageErrorCode.DUAL_CORRUPTION, blockedSave.errorCode)
+            assertFalse("dual-corrupt primary must not be recreated while blocked", queueFile.exists())
+
+            // 新实例跨重启直接写盘同样受双损坏哨兵阻断
+            val restartedCraft = CraftQueueStore(craftDir)
+            val blockedAfterRestart = restartedCraft.saveQueue(listOf(CraftEntry("1806", 3)))
+            assertFalse(blockedAfterRestart.ok)
+            assertTrue(restartedCraft.isQueuePersistBlocked)
+
+            // 显式清空后解封并恢复正常写入
+            assertTrue(restartedCraft.clearQueue().ok)
+            assertFalse(restartedCraft.isQueuePersistBlocked)
+            assertTrue(restartedCraft.saveQueue(listOf(CraftEntry("1806", 4))).ok)
+            assertEquals(listOf(CraftEntry("1806", 4)), restartedCraft.loadQueue())
+
+            // 预设文件主备双损坏同样阻断 editPreset，显式 clearAndUnblock 解封
+            val presetsFile = File(craftDir, CraftQueueStore.PRESETS_FILE_NAME)
+            val presetsBak = AtomicFileStore.backupFileFor(presetsFile)
+            presetsFile.writeText("{corrupt presets", StandardCharsets.UTF_8)
+            presetsBak.writeText("{corrupt presets bak", StandardCharsets.UTF_8)
+
+            assertTrue(restartedCraft.loadPresets().isEmpty())
+            assertTrue(restartedCraft.isPresetsPersistBlocked)
+            val blockedPresetEdit = restartedCraft.editPreset("客厅", before = null, next = listOf(CraftEntry("1806", 1)))
+            assertEquals(PresetEditStatus.FAILED, blockedPresetEdit.status)
+            assertEquals(StorageErrorCode.DUAL_CORRUPTION, blockedPresetEdit.writeResult?.errorCode)
+            assertFalse(presetsFile.exists())
+
+            assertTrue(restartedCraft.clearAndUnblock().ok)
+            assertFalse(restartedCraft.isPresetsPersistBlocked)
+            assertFalse(restartedCraft.isPersistBlocked)
+            assertEquals(
+                PresetEditStatus.SAVED,
+                restartedCraft.editPreset("客厅", before = null, next = listOf(CraftEntry("1806", 1))).status,
+            )
+
+            // 2. WishlistStore: 按账号隔离双损坏阻断，健康账号不受波及且不冲掉损坏账号写保护
+            val wishDir = File(tempDir, "wish").apply { mkdirs() }
+            val wishStore = WishlistStore(wishDir)
+            val acc1 = "CN:500000001"
+            val acc2 = "CN:500000002"
+            val acc1File = wishStore.fileForAccount(acc1)
+            val acc1Bak = AtomicFileStore.backupFileFor(acc1File)
+            acc1File.writeText("{corrupt wish", StandardCharsets.UTF_8)
+            acc1Bak.writeText("{corrupt wish bak", StandardCharsets.UTF_8)
+
+            assertTrue(wishStore.load(acc1).wishes.isEmpty())
+            assertTrue(wishStore.isPersistBlocked(acc1))
+            assertTrue(wishStore.isPersistBlocked)
+            assertFalse(wishStore.isPersistBlocked(acc2))
+
+            // 读写健康账号 acc2 正常落盘，且绝不解除 acc1 的写保护
+            assertTrue(wishStore.setWish(acc2, "1806", 2).writeResult.ok)
+            assertTrue(wishStore.isPersistBlocked(acc1))
+
+            val blockedWish = wishStore.setWish(acc1, "1806", 5)
+            assertFalse(blockedWish.writeResult.ok)
+            assertEquals(StorageErrorCode.DUAL_CORRUPTION, blockedWish.writeResult.errorCode)
+            assertFalse(acc1File.exists())
+
+            // 新实例跨重启直接 save(acc1) 同样失败阻断
+            val restartedWish = WishlistStore(wishDir)
+            val blockedDirectSave = restartedWish.save(AccountWishlistState(accountId = acc1, wishes = mapOf("1806" to WishItem(3))))
+            assertFalse(blockedDirectSave.ok)
+            assertTrue(restartedWish.isPersistBlocked(acc1))
+
+            // 显式 clearAndUnblock(acc1) 解除写保护
+            assertTrue(restartedWish.clearAndUnblock(acc1).ok)
+            assertFalse(restartedWish.isPersistBlocked(acc1))
+            assertTrue(restartedWish.setWish(acc1, "1806", 3).writeResult.ok)
+            assertEquals(mapOf("1806" to WishItem(count = 3)), restartedWish.load(acc1).wishes)
+        }
+    }
+
+    @Test
+    fun craftQueuePreservesDeduplicatedPresetAcrossUnrelatedEdit() {
+        withTempDir { tempDir ->
+            val presetsFile = File(tempDir, CraftQueueStore.PRESETS_FILE_NAME)
+            presetsFile.writeText(
+                """
+                {
+                  "schemaVersion": 1,
+                  "presets": {
+                    "重复项预设": [
+                      {"id": "1806", "count": 2},
+                      {"id": "1806", "count": 5},
+                      {"id": "1807", "count": 1}
+                    ]
+                  }
+                }
+                """.trimIndent(),
+                StandardCharsets.UTF_8,
+            )
+
+            val store = CraftQueueStore(tempDir)
+            val expectedDedup = listOf(CraftEntry("1806", 2), CraftEntry("1807", 1))
+            assertEquals(expectedDedup, store.loadPresets()["重复项预设"])
+
+            // 编辑其它无关预设时，既有经去重清洗的预设必须完整保留，绝不可被静默清空
+            val added = store.editPreset("新预设", before = null, next = listOf(CraftEntry("1808", 3)))
+            assertEquals(PresetEditStatus.SAVED, added.status)
+
+            val reloaded = CraftQueueStore(tempDir).loadPresets()
+            assertEquals(expectedDedup, reloaded["重复项预设"])
+            assertEquals(listOf(CraftEntry("1808", 3)), reloaded["新预设"])
+        }
+    }
+
+    @Test
+    fun wishlistTrimsPaddedItemIdsAndIgnoresBlankInputs() {
+        withTempDir { tempDir ->
+            val store = WishlistStore(tempDir)
+            val acc = "CN:500000009"
+
+            val setPadded = store.setWish(acc, "  1806  ", 4, WishPreferredWay.GLENN)
+            assertTrue(setPadded.writeResult.ok)
+            assertEquals(mapOf("1806" to WishItem(count = 4, way = WishPreferredWay.GLENN)), setPadded.state.wishes)
+
+            // 再次用带空格 itemId 更新件数，应保留既有偏好渠道并归一化键
+            val updatePadded = store.setWish(acc, " 1806 ", 6)
+            assertTrue(updatePadded.writeResult.ok)
+            assertEquals(mapOf("1806" to WishItem(count = 6, way = WishPreferredWay.GLENN)), updatePadded.state.wishes)
+
+            // 空白 itemId 提前原样返回
+            val blankSet = store.setWish(acc, "   ", 5)
+            assertTrue(blankSet.writeResult.ok)
+            assertEquals(mapOf("1806" to WishItem(count = 6, way = WishPreferredWay.GLENN)), blankSet.state.wishes)
+
+            val blankRemove = store.removeWishes(acc, listOf("   ", ""))
+            assertTrue(blankRemove.writeResult.ok)
+            assertEquals(1, blankRemove.state.wishes.size)
+
+            // 带空格 itemId 应能正确移除
+            val removed = store.removeWishes(acc, listOf("  1806  "))
+            assertTrue(removed.writeResult.ok)
+            assertTrue(removed.state.wishes.isEmpty())
+            assertTrue(store.load(acc).wishes.isEmpty())
+        }
+    }
+
+    @Test
+    fun prepareWishImportFailsClosedWhenBackpackAccountIdIsNull() {
+        val entries = listOf(CraftEntry("1806", 4), CraftEntry("1807", 2))
+        val unattributedBackpack = FinishedInventory(
+            accountId = null,
+            entries = mapOf(
+                "1806" to FinishedStockEntry.confirmed(4),
+                "1807" to FinishedStockEntry.confirmed(1),
+            ),
+        )
+        val source = CraftQueueStore.prepareWishImport(
+            accountId = "CN:1",
+            currentQueue = emptyList(),
+            entries = entries,
+            backpack = unattributedBackpack,
+        )
+        assertNull("backpack with null accountId must not deduct stock", source.missing)
     }
 }

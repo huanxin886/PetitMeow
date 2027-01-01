@@ -32,6 +32,7 @@
     <string name="daily_checklist_custom_url_label">External link (optional)</string>
     <string name="daily_checklist_custom_url_placeholder">https://...</string>
     <string name="daily_checklist_custom_url_invalid">Enter a valid http:// or https:// URL</string>
+    <string name="daily_checklist_save_failed">Failed to save. Check storage status and try again.</string>
     <string name="daily_checklist_add_custom_button">Add item</string>
     <string name="daily_checklist_manage_visibility_title">Show or hide items</string>
     <string name="daily_checklist_show_all_items_fmt">Show all (%1$d hidden)</string>

@@ -208,6 +208,72 @@ class FlowerHybridEngineTest {
     }
 
     @Test
+    fun multiRecipe_starAutoSplit_obeysBoundsAndIgnoresStaleColorCounts() {
+        // Dahlia 3-color STAR: YELLOW+TEAL->CREAM and YELLOW+ORANGE->PASTEL_PINK
+        val dahliaRecipes = FlowerCatalog.getFamilyRecipes(FlowerFamilyId.DAHLIA)
+        val first = dahliaRecipes.first { it.result == FlowerColorId.CREAM }
+        val second = dahliaRecipes.first { it.result == FlowerColorId.PASTEL_PINK }
+        val recipes = listOf(first, second)
+        val topo = FlowerHybrid.getMultiRecipeTopology(recipes)
+        assertEquals(MultiRecipeTopologyKind.STAR, topo.kind)
+        assertEquals(3, topo.parentColors.size)
+
+        // Case 1: totalCount = 24 with empty colorCounts -> AUTO_SPLIT bounds [4, 16], never capped at stale default 4
+        val res24 = FlowerHybrid.solveMultiRecipeFlowerLayout(
+            SolveMultiRecipeParams(
+                family = FlowerFamilyId.DAHLIA,
+                recipes = recipes,
+                spaceMode = SpaceMode.UNBOUNDED,
+                boundaryMode = BoundaryMode.OPEN_GRASS,
+                quantityMode = QuantityMode.AUTO_SPLIT,
+                colorCounts = emptyMap(),
+                totalCount = 24,
+                objective = SolveObjective.MAX_EXPECTED,
+            ),
+        )
+        val floor24 = 24 / (2 * 3)
+        val cap24 = 24 - (3 - 1) * floor24
+        assertTrue("totalUsed=${res24.totalUsed} must be in ${3 * floor24}..24", res24.totalUsed in (3 * floor24)..24)
+        assertEquals(3, res24.usedByColor.size)
+        for (color in topo.parentColors) {
+            val count = res24.usedByColor[color] ?: 0
+            assertTrue("totalCount=24 color=$color count=$count must be in $floor24..$cap24", count in floor24..cap24)
+        }
+        assertEquals(res24.usedByColor, res24.bestSplitByColor)
+
+        // Case 2: totalCount = 18 with large colorCounts {hub:20, s1:20, s2:20} -> AUTO_SPLIT bounds [3, 12]
+        val largeCounts = topo.parentColors.associateWith { 20 }
+        val floor18 = 18 / (2 * 3)
+        val cap18 = 18 - (3 - 1) * floor18
+        for (ranks in listOf(emptyMap(), mapOf(first.result to 1, second.result to 2))) {
+            val res18 = FlowerHybrid.solveMultiRecipeFlowerLayout(
+                SolveMultiRecipeParams(
+                    family = FlowerFamilyId.DAHLIA,
+                    recipes = recipes,
+                    targetRanks = ranks,
+                    spaceMode = SpaceMode.CUSTOM,
+                    rows = 6,
+                    cols = 6,
+                    boundaryMode = BoundaryMode.OPEN_GRASS,
+                    quantityMode = QuantityMode.AUTO_SPLIT,
+                    colorCounts = largeCounts,
+                    totalCount = 18,
+                    objective = SolveObjective.MAX_EXPECTED,
+                ),
+            )
+            assertTrue("totalUsed=${res18.totalUsed} must be in ${3 * floor18}..18", res18.totalUsed in (3 * floor18)..18)
+            assertEquals(3, res18.usedByColor.size)
+            for (color in topo.parentColors) {
+                val count = res18.usedByColor[color] ?: 0
+                assertTrue(
+                    "totalCount=18 ranks=$ranks color=$color count=$count must be in $floor18..$cap18",
+                    count in floor18..cap18,
+                )
+            }
+        }
+    }
+
+    @Test
     fun boardAndJournal_stockMerge_recommendations_placementJson_andLogParsing() {
         var inv: FlowerInventory = emptyMap()
         inv = FlowerBoardAndJournal.updateFlowerStock(inv, FlowerFamilyId.DAISY, FlowerColorId.WHITE, 5)

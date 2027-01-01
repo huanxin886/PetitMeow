@@ -414,6 +414,12 @@ data class DailyTodoSnapshot(
     fun dailyCountdownMillis(nowMs: Long): Long = (nextDailyResetAtMs - nowMs).coerceAtLeast(0L)
     fun weeklyCountdownMillis(nowMs: Long): Long = (nextWeeklyResetAtMs - nowMs).coerceAtLeast(0L)
 
+    fun checklistDailyCountdownMillis(
+        nowMs: Long,
+        server: String = DEFAULT_CHECKLIST_SERVER,
+        fallbackZoneId: ZoneId = ZoneId.systemDefault(),
+    ): Long = (nextDailyResetEpochMs(nowMs, checklistServerZoneId(server, fallbackZoneId)) - nowMs).coerceAtLeast(0L)
+
     fun checklistCount(
         itemId: String,
         resetKind: ChecklistResetKind = ChecklistResetKind.SERVER_DAILY,

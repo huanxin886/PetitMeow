@@ -790,6 +790,221 @@ class MarketImageParseTest {
         }
     }
 
+    // 20. A5-1：WebP (VP8 / VP8L / VP8X) 尺寸头纯 Kotlin 解析与畸形 WebP 严格拒绝
+    @Test
+    fun offlineOcrEngineReadsWebpVp8Vp8lVp8xAndRejectsMalformedWebp() {
+        fun putLeUInt(buf: ByteArray, off: Int, value: Long) {
+            buf[off] = (value and 0xFF).toByte()
+            buf[off + 1] = ((value ushr 8) and 0xFF).toByte()
+            buf[off + 2] = ((value ushr 16) and 0xFF).toByte()
+            buf[off + 3] = ((value ushr 24) and 0xFF).toByte()
+        }
+
+        fun buildWebp(fourCc: String, payload: ByteArray, overrideRiffSize: Long? = null, overrideChunkSize: Long? = null): ByteArray {
+            val out = ByteArray(20 + payload.size)
+            "RIFF".toByteArray(Charsets.US_ASCII).copyInto(out, 0)
+            putLeUInt(out, 4, overrideRiffSize ?: (12L + payload.size))
+            "WEBP".toByteArray(Charsets.US_ASCII).copyInto(out, 8)
+            fourCc.toByteArray(Charsets.US_ASCII).copyInto(out, 12)
+            putLeUInt(out, 16, overrideChunkSize ?: payload.size.toLong())
+            payload.copyInto(out, 20)
+            return out
+        }
+
+        // VP8 (lossy): 1500 x 2048，高位 scale 置 1 验证 & 0x3FFF 掩码
+        val vp8Payload = ByteArray(10).apply {
+            this[0] = 0x00 // keyframe (bit 0 == 0)
+            this[3] = 0x9D.toByte()
+            this[4] = 0x01.toByte()
+            this[5] = 0x2A.toByte()
+            val wEncoded = 1500 or (1 shl 14)
+            val hEncoded = 2048 or (2 shl 14)
+            this[6] = (wEncoded and 0xFF).toByte()
+            this[7] = ((wEncoded ushr 8) and 0xFF).toByte()
+            this[8] = (hEncoded and 0xFF).toByte()
+            this[9] = ((hEncoded ushr 8) and 0xFF).toByte()
+        }
+        assertEquals(1500 to 2048, OfflineOcrEngine.readImageDimensions(buildWebp("VP8 ", vp8Payload)))
+
+        // VP8L (lossless): 1080 x 2400，带 alpha=1、version=0
+        val vp8lBits = ((1080 - 1).toLong() and 0x3FFFL) or
+            (((2400 - 1).toLong() and 0x3FFFL) shl 14) or
+            (1L shl 28)
+        val vp8lPayload = ByteArray(5).apply {
+            this[0] = 0x2F.toByte()
+            putLeUInt(this, 1, vp8lBits)
+        }
+        assertEquals(1080 to 2400, OfflineOcrEngine.readImageDimensions(buildWebp("VP8L", vp8lPayload)))
+
+        // VP8X (extended): 1440 x 3200
+        val vp8xPayload = ByteArray(10).apply {
+            this[0] = 0x10.toByte() // alpha flag
+            val wM1 = 1440 - 1
+            val hM1 = 3200 - 1
+            this[4] = (wM1 and 0xFF).toByte()
+            this[5] = ((wM1 ushr 8) and 0xFF).toByte()
+            this[6] = ((wM1 ushr 16) and 0xFF).toByte()
+            this[7] = (hM1 and 0xFF).toByte()
+            this[8] = ((hM1 ushr 8) and 0xFF).toByte()
+            this[9] = ((hM1 ushr 16) and 0xFF).toByte()
+        }
+        assertEquals(1440 to 3200, OfflineOcrEngine.readImageDimensions(buildWebp("VP8X", vp8xPayload)))
+
+        // 畸形与截断 WebP 必须严格返回 null
+        assertNull(OfflineOcrEngine.readImageDimensions("RIFF0000WEBP".toByteArray(Charsets.US_ASCII)))
+        assertNull(OfflineOcrEngine.readImageDimensions(buildWebp("JUNK", vp8xPayload)))
+        assertNull(OfflineOcrEngine.readImageDimensions(buildWebp("VP8 ", vp8Payload, overrideChunkSize = 999L)))
+        assertNull(OfflineOcrEngine.readImageDimensions(buildWebp("VP8 ", vp8Payload.copyOf().apply { this[0] = 0x01 })))
+        assertNull(OfflineOcrEngine.readImageDimensions(buildWebp("VP8 ", vp8Payload.copyOf().apply { this[3] = 0x00 })))
+        assertNull(OfflineOcrEngine.readImageDimensions(buildWebp("VP8L", vp8lPayload.copyOf().apply { this[0] = 0x00 })))
+        assertNull(
+            OfflineOcrEngine.readImageDimensions(
+                buildWebp("VP8L", ByteArray(5).apply {
+                    this[0] = 0x2F.toByte()
+                    putLeUInt(this, 1, vp8lBits or (1L shl 29)) // non-zero version
+                }),
+            ),
+        )
+        assertNull(OfflineOcrEngine.readImageDimensions(buildWebp("VP8X", ByteArray(12))))
+    }
+
+    // 21. A5-2：非法日历截止日期（如 2026-02-31）不得计入结构锚点或绕过门禁
+    @Test
+    fun impossibleCalendarDeadlineDoesNotSpoofAnchor() {
+        val boxes = listOf(
+            OcrBox("今日菜市", 0.99, 350, 480, 271, 86),
+            OcrBox("2026-02-31 06:00:00前", 0.99, 352, 581, 491, 50),
+            OcrBox("水稻", 0.999, 389, 803, 146, 86),
+            OcrBox("12", 0.999, 1191, 803, 123, 86),
+        )
+        val header = parseMarketHeader(prepareBoxes(boxes))
+        assertEquals(0L, header.deadlineMs)
+        assertEquals(0, header.anchorCount)
+
+        val parsed = parseMarketImage(boxes, emptyList(), MarketChannel.VEGETABLE_PRICE, VEG_WIDTH, NOW_MS)
+        assertNull(parsed.payload)
+        assertEquals(listOf(MarketIssueCode.NOT_MARKET_IMAGE), parsed.issues.map { it.code })
+    }
+
+    // 22. A5-3：720px 窄图商店槽位 ROI 等比缩放不重叠，且 1500px 桌面坐标完全一致
+    @Test
+    fun computeSlotRoisScalesAt720pxWithoutOverlapAndPreserves1500pxParity() {
+        val shop1500 = computeSlotRois(SHOP_BOXES, MarketChannel.SHOP, 1500)
+        assertEquals(26, shop1500.size)
+        assertEquals(MarketRoi(350, 799, 331, 170), shop1500.first())
+
+        val veg1500 = computeSlotRois(VEG_BOXES, MarketChannel.VEGETABLE_PRICE, 1500)
+        assertEquals(3, veg1500.size)
+        assertEquals(MarketRoi(1181, 788, 240, 136), veg1500.first())
+
+        val ratio = 720.0 / 1500.0
+        val shopBoxes720 = SHOP_BOXES.map { b ->
+            OcrBox(
+                text = b.text,
+                score = b.score,
+                x = (b.x * ratio).roundToInt(),
+                y = (b.y * ratio).roundToInt(),
+                w = (b.w * ratio).roundToInt(),
+                h = (b.h * ratio).roundToInt(),
+            )
+        }
+        val shop720 = computeSlotRois(shopBoxes720, MarketChannel.SHOP, 720)
+        assertEquals(26, shop720.size)
+
+        fun overlaps(a: MarketRoi, b: MarketRoi): Boolean =
+            a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+        for (i in shop720.indices) {
+            for (j in i + 1 until shop720.size) {
+                assertFalse(
+                    "720px shop ROIs $i (${shop720[i]}) and $j (${shop720[j]}) must not overlap",
+                    overlaps(shop720[i], shop720[j]),
+                )
+            }
+        }
+    }
+
+    // 23. A5-4：isValidCropPrice 严格拒绝未知作物与 0 价
+    @Test
+    fun isValidCropPriceRejectsUnknownCropsAndZeroPrice() {
+        assertTrue(isValidCropPrice("水稻", 6))
+        assertTrue(isValidCropPrice("水稻", 24))
+        assertTrue(isValidCropPrice("茄子", 12))
+        assertTrue(isValidCropPrice("茄子", 48))
+
+        assertFalse(isValidCropPrice("水稻", 0))
+        assertFalse(isValidCropPrice("水稻", 5))
+        assertFalse(isValidCropPrice("水稻", 25))
+        assertFalse(isValidCropPrice("未知作物", 10))
+        assertFalse(isValidCropPrice("未知作物", 0))
+        assertFalse(isValidCropPrice("", 12))
+    }
+
+    // 24. A5-5：原生缓冲分配中途抛异常时释放已分配句柄，且 MaaTaskerWait 非 SUCCEEDED 干净返回空框
+    @Test
+    fun offlineOcrEngineCleansNativeHandlesOnPartialAllocFailureAndNonSucceededWait() = runBlocking {
+        val piRoot = File(tempFolder.root, "pi_a55").apply {
+            File(this, "resource").mkdirs()
+        }
+        val imgFile = File(tempFolder.root, "market_a55.png").apply {
+            writeBytes(OfflineOcrEngine.buildSolidPng(64, 64))
+        }
+
+        val fakeRes = mockk<Pointer>(relaxed = true)
+        val fakeCtrl = mockk<Pointer>(relaxed = true)
+        val fakeTasker = mockk<Pointer>(relaxed = true)
+        val fakeImgBuf = mockk<Pointer>(relaxed = true)
+        val fakeEntryBuf = mockk<Pointer>(relaxed = true)
+        val fakeLib = mockk<CapabilityOcrMaaLibrary>(relaxed = true)
+
+        every { fakeLib.MaaResourceCreate() } returns fakeRes
+        every { fakeLib.MaaResourcePostBundle(any(), any()) } returns 1L
+        every { fakeLib.MaaResourceWait(any(), any()) } returns MaaStatus.SUCCEEDED
+        every { fakeLib.MaaDbgControllerCreate(any()) } returns fakeCtrl
+        every { fakeLib.MaaControllerPostConnection(fakeCtrl) } returns 2L
+        every { fakeLib.MaaControllerWait(fakeCtrl, 2L) } returns MaaStatus.SUCCEEDED
+        every { fakeLib.MaaTaskerCreate() } returns fakeTasker
+        every { fakeLib.MaaTaskerBindResource(fakeTasker, fakeRes) } returns 1.toByte()
+        every { fakeLib.MaaTaskerBindController(fakeTasker, fakeCtrl) } returns 1.toByte()
+        every { fakeLib.MaaTaskerInited(fakeTasker) } returns 1.toByte()
+        var failSecondStringAlloc = true
+        var strAllocCalls = 0
+        every { fakeLib.MaaImageBufferCreate() } returns fakeImgBuf
+        every { fakeLib.MaaStringBufferCreate() } answers {
+            strAllocCalls += 1
+            if (failSecondStringAlloc && strAllocCalls == 2) {
+                throw RuntimeException("alloc boom")
+            }
+            fakeEntryBuf
+        }
+
+        val engine = OfflineOcrEngine(
+            piRootProvider = { piRoot },
+            cacheDirProvider = { tempFolder.root },
+            libraryLoader = { fakeLib },
+            encodedImageSetter = { _, _, _ -> true },
+        )
+        try {
+            val allocErr = runCatching {
+                engine.recognizeRawBoxes(imgFile.absolutePath, listOf(listOf(0, 0, 64, 64)))
+            }.exceptionOrNull()
+            assertEquals("alloc boom", allocErr?.message)
+            verify(exactly = 1) { fakeLib.MaaImageBufferDestroy(fakeImgBuf) }
+            verify(exactly = 1) { fakeLib.MaaStringBufferDestroy(fakeEntryBuf) }
+
+            // 恢复正常分配但 MaaTaskerWait 返回 FAILED -> 干净返回空列表且不崩溃
+            failSecondStringAlloc = false
+            every { fakeLib.MaaRectCreate() } returns mockk<Pointer>(relaxed = true)
+            every { fakeLib.MaaTaskerPostRecognition(fakeTasker, "OCR", any(), fakeImgBuf) } returns 99L
+            every { fakeLib.MaaTaskerWait(fakeTasker, 99L) } returns MaaStatus.FAILED
+
+            val boxes = engine.recognizeRawBoxes(imgFile.absolutePath, listOf(listOf(0, 0, 64, 64)))
+            assertEquals(listOf(emptyList<OcrBox>()), boxes)
+        } finally {
+            engine.invalidate()
+        }
+    }
+
     private fun <T : Any> assertNotNullAndGet(value: T?): T {
         assertNotNull(value)
         return value!!

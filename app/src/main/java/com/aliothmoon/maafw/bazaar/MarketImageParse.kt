@@ -312,6 +312,8 @@ fun parseMarketHeader(boxes: List<OcrBox>): MarketImageHeader {
 
     val deadlineMatch = deadlineBox?.let { DEADLINE_RE.find(it.text) }
     val deadlineMs = deadlineMatch?.groupValues?.getOrNull(1)?.let(::parseChinaDeadlineMs) ?: 0L
+    // 仅合法日历截止时刻计入结构锚点，防止如 "2026-02-31 06:00:00前" 伪造锚点或绕过过期拦截
+    val validDeadlineBox = deadlineBox?.takeIf { deadlineMs > 0L }
     val uidDigits = uidBox?.let { UID_RE.matchEntire(it.text)?.groupValues?.getOrNull(1) }.orEmpty()
     val validUid = if (uidDigits.isNotEmpty() && isValidGameUid(uidDigits)) uidDigits else ""
     val starRaw = starBox?.let { STAR_RE.matchEntire(it.text)?.groupValues?.getOrNull(1) }.orEmpty()
@@ -333,7 +335,7 @@ fun parseMarketHeader(boxes: List<OcrBox>): MarketImageHeader {
         deadlineMs = deadlineMs,
         deadlineBoxBottom = deadlineBox?.let { it.y + it.h } ?: 0.0,
         headerBottom = headerBottom,
-        anchorCount = listOfNotNull(uidBox, starBox, deadlineBox).size,
+        anchorCount = listOfNotNull(uidBox, starBox, validDeadlineBox).size,
         headerBoxes = claimed.toSet(),
     )
 }
@@ -412,8 +414,8 @@ fun parseVegRows(
 
 /**
  * 计算第二阶段逐槽位精识别 ROI（与解析器输出槽位严格一一对齐）：
- * - 菜市：每行右侧紧凑价格带（避开金币图标）；
- * - 商店：槽位外接框按实测经验扩展（上 25 / 下 90 / 左右 25）以囊括换行尾字。
+ * - 菜市：每行右侧紧凑价格带（避开金币图标，纵向余量按图宽缩放）；
+ * - 商店：槽位外接框按 1500px 基准（上 25 / 下 90 / 左右 25）并随窄图等比缩放，囊括换行尾字同时避免低宽图串槽。
  */
 fun computeSlotRois(
     full: List<OcrBox>,
@@ -424,20 +426,26 @@ fun computeSlotRois(
     val boxes = prepareBoxes(full)
     val header = parseMarketHeader(boxes)
     val body = bodyBoxes(boxes, header)
+    val scale = (width / 1500.0).coerceIn(0.4, 1.0)
     if (channel == MarketChannel.VEGETABLE_PRICE) {
+        val padTop = 15.0 * scale
+        val padHeight = 50.0 * scale
         return parseVegRows(body, cropPriceRanges).map { r ->
             val rx = (width * 0.787).roundToInt()
-            val ry = maxOf(0, (r.box.y - 15.0).roundToInt())
+            val ry = maxOf(0, (r.box.y - padTop).roundToInt())
             val rw = (width * 0.16).roundToInt()
-            val rh = (r.box.h + 50.0).roundToInt()
+            val rh = (r.box.h + padHeight).roundToInt()
             MarketRoi(x = rx, y = ry, w = rw, h = rh)
         }
     }
+    val padX = 25.0 * scale
+    val padTop = 25.0 * scale
+    val padBottom = 90.0 * scale
     return groupShopSlots(body, width).map { s ->
-        val x0 = s.boxes.minOf { it.x } - 25.0
-        val x1 = s.boxes.maxOf { it.x + it.w } + 25.0
-        val y0 = s.boxes.minOf { it.y } - 25.0
-        val y1 = s.boxes.maxOf { it.y + it.h } + 90.0
+        val x0 = s.boxes.minOf { it.x } - padX
+        val x1 = s.boxes.maxOf { it.x + it.w } + padX
+        val y0 = s.boxes.minOf { it.y } - padTop
+        val y1 = s.boxes.maxOf { it.y + it.h } + padBottom
         val clampedX0 = maxOf(0.0, x0)
         val clampedY0 = maxOf(0.0, y0)
         MarketRoi(

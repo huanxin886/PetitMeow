@@ -3,10 +3,12 @@ package com.aliothmoon.maafw.living
 import android.content.Context
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
-import io.github.huanxin886.petitmeow.core.storage.AtomicReadResult
 import io.github.huanxin886.petitmeow.core.storage.AtomicWriteResult
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorCode
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
-import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -139,31 +141,48 @@ class CraftQueueStore(
     private val ioLock = Any()
     private val queueFile: File get() = File(rootDir, QUEUE_FILE_NAME)
     private val presetsFile: File get() = File(rootDir, PRESETS_FILE_NAME)
+    private var queueProbed: Boolean = false
+    private var presetsProbed: Boolean = false
+
+    private val queueGuard = GuardedJsonStore(
+        storeName = "CraftQueueStore.queue",
+        fileProvider = { queueFile },
+        decoder = ::decodeQueue,
+        encoder = { snapshot -> AppJson.DefaultEncoded.encodeToString(snapshot) },
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    private val presetsGuard = GuardedJsonStore(
+        storeName = "CraftQueueStore.presets",
+        fileProvider = { presetsFile },
+        decoder = ::decodePresets,
+        encoder = { snapshot -> AppJson.DefaultEncoded.encodeToString(snapshot) },
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    val lastQueueStorageError: StateFlow<StorageErrorInfo?> = queueGuard.lastStorageError
+    val lastPresetsStorageError: StateFlow<StorageErrorInfo?> = presetsGuard.lastStorageError
+
+    val isQueuePersistBlocked: Boolean get() = queueGuard.isPersistBlocked
+    val isPresetsPersistBlocked: Boolean get() = presetsGuard.isPersistBlocked
+    val isPersistBlocked: Boolean get() = queueGuard.isPersistBlocked || presetsGuard.isPersistBlocked
 
     fun loadQueue(): List<CraftEntry> = synchronized(ioLock) {
-        when (val result = AtomicFileStore.readText(queueFile, decoder = ::decodeQueue)) {
-            AtomicReadResult.NotFound -> emptyList()
-            is AtomicReadResult.Loaded -> sanitizeCraftQueue(result.value.entries, maxDistinct)
-            is AtomicReadResult.RecoveredFromBackup -> {
-                Timber.w("Recovered craft queue from backup: %s", result.message)
-                sanitizeCraftQueue(result.value.entries, maxDistinct)
-            }
-            is AtomicReadResult.Corrupted -> {
-                Timber.w("Craft queue corrupted and quarantined: %s", result.message)
-                emptyList()
-            }
-        }
+        queueProbed = true
+        val loaded = queueGuard.load() ?: return@synchronized emptyList()
+        sanitizeCraftQueue(loaded.entries, maxDistinct)
     }
 
     fun saveQueue(entries: List<CraftEntry>): AtomicWriteResult = synchronized(ioLock) {
+        if (!queueProbed) {
+            queueProbed = true
+            queueGuard.load()
+        }
         val normalized = sanitizeCraftQueue(entries, maxDistinct)
-        val encoded = AppJson.DefaultEncoded.encodeToString(CraftQueueSnapshot(entries = normalized))
-        AtomicFileStore.writeTextAtomic(
-            target = queueFile,
-            content = encoded,
-            maintainBackup = true,
-            existingValidator = ::isValidQueueJson,
-        )
+        val saveRes = queueGuard.saveResult(CraftQueueSnapshot(entries = normalized))
+        toWriteResult(saveRes, queueFile, queueGuard.isPersistBlocked, queueGuard.lastStorageError.value)
     }
 
     /**
@@ -216,24 +235,34 @@ class CraftQueueStore(
         (if (writeRes.ok) next else current) to writeRes
     }
 
+    /** 显式清空制作队列并解除队列双损坏写保护。 */
     fun clearQueue(): AtomicWriteResult = synchronized(ioLock) {
-        saveQueue(emptyList())
+        queueProbed = true
+        val res = queueGuard.clearAndUnblockResult(CraftQueueSnapshot(entries = emptyList()))
+        toWriteResult(res, queueFile, blocked = false, lastError = queueGuard.lastStorageError.value)
+    }
+
+    /** 显式清空全部设备级制作预设并解除预设双损坏写保护。 */
+    fun clearPresets(): AtomicWriteResult = synchronized(ioLock) {
+        presetsProbed = true
+        val res = presetsGuard.clearAndUnblockResult(CraftPresetsSnapshot(presets = emptyMap()))
+        toWriteResult(res, presetsFile, blocked = false, lastError = presetsGuard.lastStorageError.value)
+    }
+
+    /** 显式清空制作队列与预设并解除双损坏写保护。 */
+    fun clear(): AtomicWriteResult = clearAndUnblock()
+
+    fun clearAndUnblock(): AtomicWriteResult = synchronized(ioLock) {
+        val queueRes = clearQueue()
+        val presetsRes = clearPresets()
+        if (!queueRes.ok) queueRes else presetsRes
     }
 
     /** 读取本机全部制作预设，返回防御性不可变副本，防止外部持有并污染原件。 */
     fun loadPresets(): Map<String, List<CraftEntry>> = synchronized(ioLock) {
-        when (val result = AtomicFileStore.readText(presetsFile, decoder = ::decodePresets)) {
-            AtomicReadResult.NotFound -> emptyMap()
-            is AtomicReadResult.Loaded -> sanitizePresetsMap(result.value.presets)
-            is AtomicReadResult.RecoveredFromBackup -> {
-                Timber.w("Recovered craft presets from backup: %s", result.message)
-                sanitizePresetsMap(result.value.presets)
-            }
-            is AtomicReadResult.Corrupted -> {
-                Timber.w("Craft presets corrupted and quarantined: %s", result.message)
-                emptyMap()
-            }
-        }
+        presetsProbed = true
+        val loaded = presetsGuard.load() ?: return@synchronized emptyMap()
+        sanitizePresetsMap(loaded.presets)
     }
 
     fun getPreset(name: String): List<CraftEntry>? = loadPresets()[name.trim()]?.toList()
@@ -289,17 +318,42 @@ class CraftQueueStore(
             updated.remove(key)
         }
 
-        val encoded = AppJson.DefaultEncoded.encodeToString(CraftPresetsSnapshot(presets = updated))
-        val writeRes = AtomicFileStore.writeTextAtomic(
-            target = presetsFile,
-            content = encoded,
-            maintainBackup = true,
-            existingValidator = ::isValidPresetsJson,
-        )
+        val saveRes = presetsGuard.saveResult(CraftPresetsSnapshot(presets = updated))
+        val writeRes = toWriteResult(saveRes, presetsFile, presetsGuard.isPersistBlocked, presetsGuard.lastStorageError.value)
         if (!writeRes.ok) {
             return@synchronized PresetEditResult(PresetEditStatus.FAILED, currentPresets, writeRes)
         }
         PresetEditResult(PresetEditStatus.SAVED, updated, writeRes)
+    }
+
+    private fun toWriteResult(
+        result: Result<Unit>,
+        targetFile: File,
+        blocked: Boolean,
+        lastError: StorageErrorInfo?,
+    ): AtomicWriteResult {
+        if (result.isSuccess) {
+            return AtomicWriteResult(
+                ok = true,
+                primaryFile = targetFile,
+                backupFile = AtomicFileStore.backupFileFor(targetFile),
+                bytesWritten = targetFile.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            )
+        }
+        val cause = result.exceptionOrNull()
+        val errorCode = if (blocked) {
+            StorageErrorCode.DUAL_CORRUPTION
+        } else {
+            lastError?.errorCode ?: StorageErrorCode.IO_WRITE_FAILED
+        }
+        return AtomicWriteResult(
+            ok = false,
+            primaryFile = targetFile,
+            backupFile = AtomicFileStore.backupFileFor(targetFile),
+            errorCode = errorCode,
+            errorMessage = cause?.message ?: lastError?.message,
+            cause = cause,
+        )
     }
 
     private fun decodeQueue(raw: String): CraftQueueSnapshot {
@@ -310,14 +364,6 @@ class CraftQueueStore(
         return decoded
     }
 
-    private fun isValidQueueJson(raw: String): Boolean = try {
-        decodeQueue(raw)
-        true
-    } catch (e: Exception) {
-        if (e is CancellationException) throw e
-        false
-    }
-
     private fun decodePresets(raw: String): CraftPresetsSnapshot {
         val decoded = AppJson.Lenient.decodeFromString<CraftPresetsSnapshot>(raw)
         if (decoded.schemaVersion != CraftPresetsSnapshot.SCHEMA_VERSION) {
@@ -326,21 +372,13 @@ class CraftQueueStore(
         return decoded
     }
 
-    private fun isValidPresetsJson(raw: String): Boolean = try {
-        decodePresets(raw)
-        true
-    } catch (e: Exception) {
-        if (e is CancellationException) throw e
-        false
-    }
-
     private fun sanitizePresetsMap(raw: Map<String, List<CraftEntry>>): Map<String, List<CraftEntry>> {
         val cleaned = LinkedHashMap<String, List<CraftEntry>>(raw.size)
         for ((name, entries) in raw) {
             val trimmed = name.trim()
             if (trimmed.isEmpty()) continue
             val sanitized = sanitizeCraftQueue(entries, maxDistinct)
-            if (sanitized.isNotEmpty() && sanitized.size == entries.size) {
+            if (sanitized.isNotEmpty()) {
                 cleaned[trimmed] = sanitized
             }
         }
@@ -473,7 +511,7 @@ class CraftQueueStore(
         ): CraftImportSource {
             val frozenSeen = currentQueue.toList()
             val frozenEntries = cleanBatchPreservingOrder(entries)
-            val matchedBackpack = backpack?.takeIf { it.accountId == null || it.accountId == accountId }
+            val matchedBackpack = backpack?.takeIf { it.accountId == accountId }
             val computedMissing = if (matchedBackpack != null) {
                 missingCrafts(frozenEntries, matchedBackpack)
             } else {

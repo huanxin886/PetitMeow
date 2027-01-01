@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import kotlin.math.roundToInt
+import timber.log.Timber
 
 /**
  * 离线 OCR 所需的 `libMaaFramework.so` 扩展 JNA 声明（对照 `.maa-cache/v6.0.0-sdk/include/MaaFramework/`）。
@@ -413,14 +414,21 @@ class OfflineOcrEngine(
         expected: List<String>,
     ): String {
         val lib = session.lib
-        val imgBuf = lib.MaaImageBufferCreate()
-            ?: throw IllegalStateException("MaaImageBufferCreate returned null")
-        val entryBuf = lib.MaaStringBufferCreate()
-        val nodeNameBuf = lib.MaaStringBufferCreate()
-        val algoBuf = lib.MaaStringBufferCreate()
-        val detailBuf = lib.MaaStringBufferCreate()
-        val rectBuf = lib.MaaRectCreate()
+        var imgBuf: Pointer? = null
+        var entryBuf: Pointer? = null
+        var nodeNameBuf: Pointer? = null
+        var algoBuf: Pointer? = null
+        var detailBuf: Pointer? = null
+        var rectBuf: Pointer? = null
         try {
+            imgBuf = lib.MaaImageBufferCreate()
+                ?: throw IllegalStateException("MaaImageBufferCreate returned null")
+            entryBuf = lib.MaaStringBufferCreate()
+            nodeNameBuf = lib.MaaStringBufferCreate()
+            algoBuf = lib.MaaStringBufferCreate()
+            detailBuf = lib.MaaStringBufferCreate()
+            rectBuf = lib.MaaRectCreate()
+
             val encodedOk = encodedImageSetter(lib, imgBuf, encodedImage)
             if (!encodedOk) {
                 throw IOException("MaaImageBufferSetEncoded failed to decode image")
@@ -434,53 +442,21 @@ class OfflineOcrEngine(
             if (taskId == INVALID_ID) {
                 throw IllegalStateException("MaaTaskerPostRecognition rejected request")
             }
-            lib.MaaTaskerWait(session.tasker, taskId)
-
-            val sizeRef = LongByReference(0L)
-            val statusRef = IntByReference(0)
-            if (lib.MaaTaskerGetTaskDetail(session.tasker, taskId, entryBuf, null, sizeRef, statusRef).toInt() == 0) {
+            val waitStatus = lib.MaaTaskerWait(session.tasker, taskId)
+            if (waitStatus != MaaStatus.SUCCEEDED) {
+                Timber.w("Offline OCR MaaTaskerWait returned non-succeeded status=%d", waitStatus)
                 return "{}"
             }
-            val count = sizeRef.value.toInt().coerceIn(0, 64)
-            if (count == 0) return "{}"
-
-            val nodeIds = LongArray(count)
-            sizeRef.value = count.toLong()
-            if (lib.MaaTaskerGetTaskDetail(session.tasker, taskId, entryBuf, nodeIds, sizeRef, statusRef).toInt() == 0) {
-                return "{}"
-            }
-            val targetNodeId = nodeIds[(sizeRef.value.toInt().coerceIn(1, count)) - 1]
-            val recoIdRef = LongByReference(0L)
-            val actIdRef = LongByReference(0L)
-            val completedRef = ByteByReference(0)
-            if (lib.MaaTaskerGetNodeDetail(
-                    session.tasker,
-                    targetNodeId,
-                    nodeNameBuf,
-                    recoIdRef,
-                    actIdRef,
-                    completedRef,
-                ).toInt() == 0 || recoIdRef.value == INVALID_ID
-            ) {
-                return "{}"
-            }
-
-            val hitRef = ByteByReference(0)
-            if (lib.MaaTaskerGetRecognitionDetail(
-                    session.tasker,
-                    recoIdRef.value,
-                    nodeNameBuf,
-                    algoBuf,
-                    hitRef,
-                    rectBuf,
-                    detailBuf,
-                    null,
-                    null,
-                ).toInt() == 0
-            ) {
-                return "{}"
-            }
-            return lib.MaaStringBufferGet(detailBuf).orEmpty().ifBlank { "{}" }
+            return readRecognitionDetailLocked(
+                lib = lib,
+                tasker = session.tasker,
+                taskId = taskId,
+                entryBuf = entryBuf,
+                nodeNameBuf = nodeNameBuf,
+                algoBuf = algoBuf,
+                detailBuf = detailBuf,
+                rectBuf = rectBuf,
+            )
         } finally {
             runCatching { lib.MaaTaskerClearCache(session.tasker) }
             rectBuf?.let { runCatching { lib.MaaRectDestroy(it) } }
@@ -488,7 +464,7 @@ class OfflineOcrEngine(
             algoBuf?.let { runCatching { lib.MaaStringBufferDestroy(it) } }
             nodeNameBuf?.let { runCatching { lib.MaaStringBufferDestroy(it) } }
             entryBuf?.let { runCatching { lib.MaaStringBufferDestroy(it) } }
-            runCatching { lib.MaaImageBufferDestroy(imgBuf) }
+            imgBuf?.let { runCatching { lib.MaaImageBufferDestroy(it) } }
         }
     }
 
@@ -531,14 +507,21 @@ class OfflineOcrEngine(
         plannedRois: List<List<Int>?>,
     ): List<List<OcrBox>> {
         val lib = session.lib
-        val imgBuf = lib.MaaImageBufferCreate()
-            ?: throw IllegalStateException("MaaImageBufferCreate returned null")
-        val entryBuf = lib.MaaStringBufferCreate()
-        val nodeNameBuf = lib.MaaStringBufferCreate()
-        val algoBuf = lib.MaaStringBufferCreate()
-        val detailBuf = lib.MaaStringBufferCreate()
-        val rectBuf = lib.MaaRectCreate()
+        var imgBuf: Pointer? = null
+        var entryBuf: Pointer? = null
+        var nodeNameBuf: Pointer? = null
+        var algoBuf: Pointer? = null
+        var detailBuf: Pointer? = null
+        var rectBuf: Pointer? = null
         try {
+            imgBuf = lib.MaaImageBufferCreate()
+                ?: throw IllegalStateException("MaaImageBufferCreate returned null")
+            entryBuf = lib.MaaStringBufferCreate()
+            nodeNameBuf = lib.MaaStringBufferCreate()
+            algoBuf = lib.MaaStringBufferCreate()
+            detailBuf = lib.MaaStringBufferCreate()
+            rectBuf = lib.MaaRectCreate()
+
             val encodedOk = encodedImageSetter(lib, imgBuf, encodedImage)
             if (!encodedOk) {
                 throw IOException("MaaImageBufferSetEncoded failed to decode image")
@@ -557,7 +540,13 @@ class OfflineOcrEngine(
                 if (taskId == INVALID_ID) {
                     throw IllegalStateException("MaaTaskerPostRecognition rejected request")
                 }
-                lib.MaaTaskerWait(session.tasker, taskId)
+                val waitStatus = lib.MaaTaskerWait(session.tasker, taskId)
+                if (waitStatus != MaaStatus.SUCCEEDED) {
+                    Timber.w("Offline OCR multi-ROI MaaTaskerWait returned non-succeeded status=%d", waitStatus)
+                    results.add(emptyList())
+                    runCatching { lib.MaaTaskerClearCache(session.tasker) }
+                    continue
+                }
                 val detailJsonText = rawRecognitionDetailReader?.invoke(
                     lib,
                     session.tasker,
@@ -588,7 +577,7 @@ class OfflineOcrEngine(
             algoBuf?.let { runCatching { lib.MaaStringBufferDestroy(it) } }
             nodeNameBuf?.let { runCatching { lib.MaaStringBufferDestroy(it) } }
             entryBuf?.let { runCatching { lib.MaaStringBufferDestroy(it) } }
-            runCatching { lib.MaaImageBufferDestroy(imgBuf) }
+            imgBuf?.let { runCatching { lib.MaaImageBufferDestroy(it) } }
         }
     }
 
@@ -821,7 +810,7 @@ class OfflineOcrEngine(
             dos.writeInt(crc.value.toInt())
         }
 
-        /** 从 PNG IHDR 或 JPEG SOF 头部读取宽高（无需整帧解码） */
+        /** 从 PNG IHDR、JPEG SOF 或 WebP (VP8 / VP8L / VP8X) 头部读取宽高（无需整帧解码） */
         internal fun readImageDimensions(bytes: ByteArray): Pair<Int, Int>? {
             // PNG signature + IHDR
             if (bytes.size >= 24 &&
@@ -856,8 +845,74 @@ class OfflineOcrEngine(
                     i += 2 + segLen
                 }
             }
+            // WebP RIFF container (VP8 lossy / VP8L lossless / VP8X extended)
+            if (bytes.size >= 20 &&
+                matchesAscii4(bytes, 0, 'R', 'I', 'F', 'F') &&
+                matchesAscii4(bytes, 8, 'W', 'E', 'B', 'P')
+            ) {
+                return readWebpDimensions(bytes)
+            }
             return null
         }
+
+        private fun readWebpDimensions(bytes: ByteArray): Pair<Int, Int>? {
+            val riffSize = readLeUInt(bytes, 4)
+            val chunkSize = readLeUInt(bytes, 16)
+            if (riffSize < 12L || chunkSize <= 0L) return null
+            if (12L + chunkSize > riffSize || 20L + chunkSize > bytes.size.toLong()) return null
+
+            return when {
+                // VP8 有损帧：3B 帧头（bit0 == 0 关键帧）+ 3B 起始码 9D 01 2A + 2B 宽 + 2B 高（低 14 位）
+                matchesAscii4(bytes, 12, 'V', 'P', '8', ' ') -> {
+                    if (chunkSize < 10L || bytes.size < 30) return null
+                    if ((bytes[20].toInt() and 0x01) != 0) return null
+                    if (bytes[23] != 0x9D.toByte() || bytes[24] != 0x01.toByte() || bytes[25] != 0x2A.toByte()) {
+                        return null
+                    }
+                    val w = readLeUShort(bytes, 26) and 0x3FFF
+                    val h = readLeUShort(bytes, 28) and 0x3FFF
+                    if (w > 0 && h > 0) w to h else null
+                }
+                // VP8L 无损帧：1B 签名 0x2F + 4B 打包位（14 位宽-1 / 14 位高-1 / 1 位 alpha / 3 位版本 == 0）
+                matchesAscii4(bytes, 12, 'V', 'P', '8', 'L') -> {
+                    if (chunkSize < 5L || bytes.size < 25) return null
+                    if (bytes[20] != 0x2F.toByte()) return null
+                    val bits = readLeUInt(bytes, 21)
+                    if (((bits ushr 29) and 0x07L) != 0L) return null
+                    val w = (bits and 0x3FFFL).toInt() + 1
+                    val h = ((bits ushr 14) and 0x3FFFL).toInt() + 1
+                    if (w > 0 && h > 0) w to h else null
+                }
+                // VP8X 扩展头：固定 10B（1B 标志 + 3B 保留 + 3B 画布宽-1 + 3B 画布高-1）
+                matchesAscii4(bytes, 12, 'V', 'P', '8', 'X') -> {
+                    if (chunkSize != 10L || bytes.size < 30) return null
+                    val w = readLeUInt24(bytes, 24) + 1
+                    val h = readLeUInt24(bytes, 27) + 1
+                    if (w > 0 && h > 0) w to h else null
+                }
+                else -> null
+            }
+        }
+
+        private fun matchesAscii4(b: ByteArray, offset: Int, c0: Char, c1: Char, c2: Char, c3: Char): Boolean =
+            b[offset] == c0.code.toByte() &&
+                b[offset + 1] == c1.code.toByte() &&
+                b[offset + 2] == c2.code.toByte() &&
+                b[offset + 3] == c3.code.toByte()
+
+        private fun readLeUShort(b: ByteArray, offset: Int): Int =
+            (b[offset].toInt() and 0xFF) or ((b[offset + 1].toInt() and 0xFF) shl 8)
+
+        private fun readLeUInt24(b: ByteArray, offset: Int): Int =
+            (b[offset].toInt() and 0xFF) or
+                ((b[offset + 1].toInt() and 0xFF) shl 8) or
+                ((b[offset + 2].toInt() and 0xFF) shl 16)
+
+        private fun readLeUInt(b: ByteArray, offset: Int): Long =
+            (b[offset].toLong() and 0xFFL) or
+                ((b[offset + 1].toLong() and 0xFFL) shl 8) or
+                ((b[offset + 2].toLong() and 0xFFL) shl 16) or
+                ((b[offset + 3].toLong() and 0xFFL) shl 24)
 
         private fun readBeInt(b: ByteArray, offset: Int): Int =
             ((b[offset].toInt() and 0xFF) shl 24) or

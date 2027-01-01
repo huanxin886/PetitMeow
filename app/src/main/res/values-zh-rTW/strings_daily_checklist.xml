@@ -32,6 +32,7 @@
     <string name="daily_checklist_custom_url_label">外部連結（選填）</string>
     <string name="daily_checklist_custom_url_placeholder">https://...</string>
     <string name="daily_checklist_custom_url_invalid">請輸入有效的 http:// 或 https:// 連結</string>
+    <string name="daily_checklist_save_failed">儲存失敗，請檢查儲存空間狀態後重試</string>
     <string name="daily_checklist_add_custom_button">加入清單</string>
     <string name="daily_checklist_manage_visibility_title">顯示與隱藏項目</string>
     <string name="daily_checklist_show_all_items_fmt">全部恢復顯示（已隱藏 %1$d）</string>
