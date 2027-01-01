@@ -23,7 +23,7 @@ struct TaskDescriptor {
     TaskMaturity maturity;
 };
 
-inline constexpr std::size_t kTaskDescriptorCount = 55;
+inline constexpr std::size_t kTaskDescriptorCount = 56;
 
 inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescriptors = {{
     // lifecycle (4): 3 stable, 1 experimental
@@ -96,8 +96,9 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     // blueprint (1): 1 experimental
     {"PetitPlanetBlueprintBuild", "blueprint", TaskMaturity::Experimental},
 
-    // flower (1): 1 new
+    // flower (2): 2 new
     {"PetitAutoFlowerPicking", "flower", TaskMaturity::New},
+    {"PetitFlowerPlacement", "flower", TaskMaturity::New},
 }};
 
 // 按 PI 任务名严格查找静态只读描述符；未命中返回 nullptr。
@@ -128,6 +129,9 @@ constexpr const TaskDescriptor* find_task_descriptor_for_action(std::string_view
     }
     if (action_name == "PetitExtendedDaily") {
         return &kLegacyExtendedDailyDescriptor;
+    }
+    if (action_name == "maapetit.flower_placement") {
+        return find_task_descriptor("PetitFlowerPlacement");
     }
     return nullptr;
 }

@@ -514,5 +514,208 @@
         "value": 5
       }
     ]
+  },
+  "ValueCook_Least": {
+    "$kind": "select",
+    "label": "最低单份凑整收益",
+    "description": "仅烹饪每份四舍五入额外多赚不低于该阈值的食材搭配（完美熟练度 ×1.2）。",
+    "node": "PetitValueCook",
+    "param": "least",
+    "default_case": "best",
+    "cases": [
+      {"name": "best", "label": "只做 +0.4（默认，收益最高）"},
+      {"name": "good", "label": "+0.2 及以上"},
+      {"name": "even", "label": "不少卖就做（0 及以上）"}
+    ]
+  },
+  "ValueCook_MaxPortions": {
+    "$kind": "input",
+    "label": "最大烹饪份数（0 = 不限）",
+    "description": "单次性价比做饭最多制作的份数，填 0 表示做到没有符合凑整阈值的搭配为止（范围 0–999）。",
+    "node": "PetitValueCook",
+    "param": "max_portions",
+    "input_label": "最大份数（0–999）",
+    "default": "0",
+    "verify": "^(0|[1-9][0-9]{0,2})$",
+    "pattern_msg": "请输入 0 到 999 之间的整数"
+  },
+  "ValueCook_FruitTier": {
+    "$kind": "select",
+    "label": "水果放开到",
+    "description": "允许参与性价比凑整的水果最高获取难度档位（按从易到难递增）。",
+    "node": "PetitValueCook",
+    "param": "fruit",
+    "default_case": "tree",
+    "cases": [
+      {"name": "tree", "label": "家树水果（李子/芒果，默认）"},
+      {"name": "islet_tree", "label": "星屿树果（含苹果/牛油果）"},
+      {"name": "crop", "label": "普通作物水果（含草莓/菠萝/甜瓜）"},
+      {"name": "bred", "label": "培育/奇异丰硕水果"},
+      {"name": "limited", "label": "全部水果（含限定蓝莓）"}
+    ]
+  },
+  "ValueCook_VegetableTier": {
+    "$kind": "select",
+    "label": "蔬菜放开到",
+    "description": "允许参与性价比凑整的蔬菜与谷物最高获取难度档位。",
+    "node": "PetitValueCook",
+    "param": "vegetable",
+    "default_case": "crop",
+    "cases": [
+      {"name": "bamboo", "label": "仅竹笋"},
+      {"name": "crop", "label": "普通农作物（默认）"},
+      {"name": "mushroom", "label": "含蘑菇类"},
+      {"name": "bred", "label": "全部蔬菜（含奇异/丰硕/大蒜）"}
+    ]
+  },
+  "ValueCook_FishTier": {
+    "$kind": "select",
+    "label": "鱼和海鲜放开到",
+    "description": "允许参与性价比凑整的水生与海岸生物最高获取难度档位。",
+    "node": "PetitValueCook",
+    "param": "fish",
+    "default_case": "home",
+    "cases": [
+      {"name": "home", "label": "自家鱼塘/河海常见鱼（默认）"},
+      {"name": "beach", "label": "含赶海/沙滩生物"},
+      {"name": "islet", "label": "含星屿鱼类与海鲜"},
+      {"name": "limited", "label": "全部鱼类（含季节/限定）"}
+    ]
+  },
+  "ValueCook_FlowerTier": {
+    "$kind": "select",
+    "label": "鲜花放开到",
+    "description": "允许参与性价比凑整的鲜花最高获取难度档位。",
+    "node": "PetitValueCook",
+    "param": "flower",
+    "default_case": "shop",
+    "cases": [
+      {"name": "shop", "label": "商店基础花色（默认）"},
+      {"name": "islet", "label": "含星屿花色"},
+      {"name": "bred", "label": "含杂交花色"},
+      {"name": "limited", "label": "全部鲜花（含季节限定）"}
+    ]
+  },
+  "ValueCook_MaxQuality": {
+    "$kind": "select",
+    "label": "食材品质上限",
+    "description": "允许选入槽位的最高食材品质底色（任何档位均硬红线禁止消耗炫彩/焕彩与未知品质）。",
+    "node": "PetitValueCook",
+    "param": "max_quality",
+    "default_case": "white",
+    "cases": [
+      {"name": "white", "label": "仅白色普通（默认）"},
+      {"name": "blue", "label": "蓝色及以下"},
+      {"name": "purple", "label": "紫色及以下"},
+      {"name": "gold", "label": "金色及以下（仍禁炫彩）"}
+    ]
+  },
+  "ValueCook_MaxStars": {
+    "$kind": "select",
+    "label": "可用星级上限",
+    "description": "有星级食材（鱼类/海鲜）允许消耗的最高星级，超出上限的星级堆叠绝不选中。",
+    "node": "PetitValueCook",
+    "param": "max_stars",
+    "default_case": "2",
+    "cases": [
+      {"name": "1", "label": "仅 1★", "value": 1},
+      {"name": "2", "label": "2★ 及以下（默认）", "value": 2},
+      {"name": "3", "label": "3★ 及以下（全部星级）", "value": 3}
+    ]
+  },
+  "ValueCook_Keep": {
+    "$kind": "input",
+    "label": "每种食材保留件数",
+    "description": "每种食材在每个星级下至少保留在背包中的数量（范围 0–999，默认 0）。",
+    "node": "PetitValueCook",
+    "param": "keep",
+    "input_label": "保留件数（0–999）",
+    "default": "0",
+    "verify": "^(0|[1-9][0-9]{0,2})$",
+    "pattern_msg": "请输入 0 到 999 之间的整数"
+  },
+  "ValueCook_Preview": {
+    "$kind": "switch",
+    "label": "仅预览方案（不烹饪）",
+    "description": "开启后仅校验灶台界面并输出推荐搭配与预计凑整收益，不点击换料或开火；关闭则自动换料实跑。",
+    "node": "PetitValueCook",
+    "param": "preview",
+    "default_case": "off",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（自动选格烹饪，默认）", "开启（仅预览不触控）"]
+  },
+  "CraftQueue_PlanJson": {
+    "$kind": "input",
+    "label": "制作队列 JSON",
+    "description": "粘贴或由家具制作工具面板下发的队列 JSON（格式如 {\"queue\":[{\"name\":\"简木板桥\",\"count\":2}]}）；留空时将给出友好提示并安全停机。",
+    "node": "PetitCraftQueue",
+    "param": "plan_json",
+    "input_name": "plan_json",
+    "input_label": "队列 JSON（可由工具页一键下发）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "StaminaResupply_Recipe": {
+    "$kind": "select",
+    "label": "补给烹饪菜谱",
+    "description": "选择体力食物补给时优先烹饪的菜谱名称（默认肉饼蒸蛋）。",
+    "node": "PetitStaminaResupply",
+    "param": "recipe",
+    "default_case": "肉饼蒸蛋",
+    "cases": [
+      {"name": "肉饼蒸蛋", "label": "肉饼蒸蛋（默认）"},
+      {"name": "烤鱼", "label": "烤鱼"},
+      {"name": "蛋奶布丁", "label": "蛋奶布丁"},
+      {"name": "海鲜烩饭", "label": "海鲜烩饭"},
+      {"name": "菌菇汤", "label": "菌菇汤"}
+    ]
+  },
+  "StaminaResupply_CookRounds": {
+    "$kind": "input",
+    "label": "最大烹饪轮数",
+    "description": "放置便携厨具后最多连续烹饪的轮数（范围 1–200，默认 20）。",
+    "node": "PetitStaminaResupply",
+    "param": "cook_max_rounds",
+    "input_label": "最大轮数（1–200）",
+    "default": "20",
+    "verify": "^([1-9]|[1-9][0-9]|1[0-9]{2}|200)$",
+    "pattern_msg": "请输入 1 到 200 之间的整数"
+  },
+  "StaminaResupply_MaxQuality": {
+    "$kind": "select",
+    "label": "补给食材品质上限",
+    "description": "补给烹饪阶段允许消耗的最高食材品质（硬红线永不消耗炫彩/焕彩食材）。",
+    "node": "PetitStaminaResupply",
+    "param": "max_quality",
+    "default_case": "blue",
+    "cases": [
+      {"name": "white", "label": "仅白色普通"},
+      {"name": "blue", "label": "蓝色及以下（默认）"},
+      {"name": "purple", "label": "紫色及以下"},
+      {"name": "gold", "label": "金色及以下（仍禁炫彩）"}
+    ]
+  },
+  "StaminaResupply_BuyIngredients": {
+    "$kind": "switch",
+    "label": "烹饪前自动采购肉蛋食材",
+    "description": "开启后先自动前往格连商店批量采购肉类与鸡蛋再放置厨具烹饪；关闭则直接使用背包现有食材。",
+    "node": "PetitStaminaResupply",
+    "param": "buy_ingredients",
+    "default_case": "on",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（仅用现有食材）", "开启（默认，先购肉蛋）"]
+  },
+  "StaminaResupply_ReturnToCoast": {
+    "$kind": "switch",
+    "label": "补给完成后自动返回海边",
+    "description": "开启后在收回便携厨具后自动寻路返回海岸，方便衔接海钓或赶海任务（默认关闭）。",
+    "node": "PetitStaminaResupply",
+    "param": "return_to_coast",
+    "default_case": "off",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（默认）", "开启（补给后返回海岸）"]
   }
 }

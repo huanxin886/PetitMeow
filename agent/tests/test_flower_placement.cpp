@@ -381,6 +381,21 @@ void test_checkpoint_resume_and_guardrails() {
     const auto bad_json = petit::run_flower_placement(ctx, "{invalid");
     CHECK(!bad_json.ok);
 
+    // UI 选项 FlowerPlacement_PlanJson 契约：空 plan_json 友好提示、非法 plan_json 拒绝、嵌套 15x15 拦截
+    const auto empty_plan = petit::run_flower_placement(ctx, R"({"mode":"place","plan_json":""})");
+    CHECK(!empty_plan.ok);
+    CHECK(empty_plan.message.find("FlowerPlacement_PlanJson") != std::string::npos);
+
+    const auto bad_plan = petit::run_flower_placement(ctx, R"({"mode":"place","plan_json":"{broken"})");
+    CHECK(!bad_plan.ok);
+    CHECK(bad_plan.message.find("plan_json") != std::string::npos);
+    CHECK(bad_plan.message.find("cells") != std::string::npos);
+
+    const auto nested_over = petit::run_flower_placement(
+        ctx, R"({"mode":"place","plan_json":"{\"rows\":16,\"cols\":4,\"cells\":[]}"})");
+    CHECK(!nested_over.ok);
+    CHECK(nested_over.message.find("最多支持 15×15") != std::string::npos);
+
     std::filesystem::remove_all(tmp_dir, ec);
 }
 

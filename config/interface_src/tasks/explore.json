@@ -43,6 +43,7 @@
     "option": [
       "Explore_EnableRhythm",
       "Explore_EnableRhythmAudio",
+      "Explore_EnableRhythmFreePress",
       "Explore_EnableDialogue",
       "Explore_EnableAutoEat",
       "Explore_EnableAutoReel",

@@ -601,15 +601,69 @@ CraftQueueConfig CraftQueueConfig::from_json(std::string_view json_text) {
         return cfg;
     }
     const auto& o = parsed.value;
-    auto plan_res = CraftPlan::parse_value(o);
-    if (plan_res.ok()) {
-        cfg.plan = std::move(plan_res.value);
-        cfg.plan_valid = true;
+    std::string nested_account_key;
+    // 兼容 UI 经由 CraftQueue_PlanJson 下发的 plan_json 字符串（支持完整对象或原始队列数组）。
+    if (const auto* pj = o.find("plan_json"); pj != nullptr && pj->is_string()) {
+        const std::string raw_plan = common::trim_ascii(pj->as_string());
+        if (raw_plan.empty()) {
+            cfg.plan_error = "家具制作队列 JSON 为空，请先在家具制作选项或工具面板填写队列后再运行";
+        } else {
+            auto nested = ::petit::parse_json(raw_plan);
+            if (!nested.ok()) {
+                cfg.plan_error = "家具制作队列 plan_json 解析失败，请检查 JSON 语法";
+            } else if (nested.value.is_object()) {
+                JsonValue plan_obj = std::move(nested.value);
+                if (const auto* ak = plan_obj.find("account_key"); ak != nullptr && ak->is_string()) {
+                    nested_account_key = common::trim_ascii(ak->as_string());
+                }
+                if (plan_obj.find("session") == nullptr && plan_obj.find("queue") != nullptr) {
+                    plan_obj.set("session", "ui_craft_queue");
+                }
+                auto plan_res = CraftPlan::parse_value(plan_obj);
+                if (plan_res.ok()) {
+                    cfg.plan = std::move(plan_res.value);
+                    cfg.plan_valid = true;
+                } else {
+                    cfg.plan_error = plan_res.error;
+                }
+            } else if (nested.value.is_array()) {
+                JsonValue wrapped = JsonValue::object();
+                wrapped.set("session", "ui_craft_queue");
+                wrapped.set("queue", std::move(nested.value));
+                auto plan_res = CraftPlan::parse_value(wrapped);
+                if (plan_res.ok()) {
+                    cfg.plan = std::move(plan_res.value);
+                    cfg.plan_valid = true;
+                } else {
+                    cfg.plan_error = plan_res.error;
+                }
+            } else {
+                cfg.plan_error = "家具制作队列 plan_json 必须为 JSON 对象或数组";
+            }
+        }
+    } else if (o.find("queue") == nullptr && o.find("session") == nullptr) {
+        cfg.plan_error = "家具制作队列为空，请先在选项 CraftQueue_PlanJson 中填写制作队列 JSON";
     } else {
-        cfg.plan_error = plan_res.error;
+        auto plan_res = CraftPlan::parse_value(o);
+        if (plan_res.ok()) {
+            cfg.plan = std::move(plan_res.value);
+            cfg.plan_valid = true;
+        } else {
+            cfg.plan_error = plan_res.error;
+        }
     }
 
-    if (const auto* v = o.find("account_key"); v && v->is_string()) cfg.account_key = common::trim_ascii(v->as_string());
+    auto normalize_account_key = [](std::string_view raw) -> std::string {
+        const std::string trimmed = common::trim_ascii(raw);
+        // "default" 占位账号键必须跳过，避免覆盖实机 UID 识别或污染多账号同步总线。
+        return common::ieq_ascii(trimmed, "default") ? std::string() : trimmed;
+    };
+    if (const auto* v = o.find("account_key"); v && v->is_string()) {
+        cfg.account_key = normalize_account_key(v->as_string());
+    }
+    if (cfg.account_key.empty() && !nested_account_key.empty()) {
+        cfg.account_key = normalize_account_key(nested_account_key);
+    }
     if (const auto* p = o.find("platform"); p && p->is_string() && common::ieq_ascii(p->as_string(), "pc")) {
         cfg.stepper_offsets = CraftQueueStepperOffsets::pc_defaults();
     }

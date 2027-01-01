@@ -15,6 +15,7 @@
 #include "petit/perception/onnx/ep_policy.hpp"
 #include "petit/perception/onnx/ops.hpp"
 #include "petit/services/overlay_guard.hpp"
+#include "petit/tasks_v2.hpp"
 
 #define EXPECT_TRUE(cond)                                                                              \
     do {                                                                                               \
@@ -623,6 +624,38 @@ void test_unregister_clears_audio_demand_refs_and_multi_round_reuse() {
     petit_agent_inproc_set_audio_demand_callback(nullptr, nullptr);
 }
 
+void test_inproc_onnx_benchmark_api_and_new_task_params() {
+    // 1. 校验进程内 ONNX 基准测速 C ABI（供 libbridge.so JNI 桥接调用）与安全释放。
+    petit_agent_inproc_free_string(nullptr);
+    char* empty_json = petit_agent_inproc_run_onnx_benchmark("", 2, 1, 5);
+    EXPECT_TRUE(empty_json != nullptr);
+    const std::string empty_str(empty_json);
+    petit_agent_inproc_free_string(empty_json);
+    const auto parsed = petit::parse_json(empty_str);
+    EXPECT_TRUE(parsed.ok() && parsed.value.is_object());
+    EXPECT_TRUE(parsed.value.find("schema_version") != nullptr &&
+                parsed.value.find("schema_version")->as_int() == 1);
+    EXPECT_TRUE(parsed.value.find("ok") != nullptr && !parsed.value.find("ok")->as_bool(true));
+    EXPECT_TRUE(parsed.value.find("error_code") != nullptr &&
+                parsed.value.find("error_code")->as_string() == "MODELS_DIR_EMPTY");
+
+    // 2. 校验 Explore_EnableRhythmFreePress 与 BazaarDaily_AutoReturnHome 参数解析。
+    const auto exp_def = petit::ExplorationAssistConfig::from_json("{}");
+    EXPECT_TRUE(!exp_def.enable_rhythm_free_press);
+    EXPECT_TRUE(!exp_def.has_explicit_rhythm_free_press);
+    const auto exp_on = petit::ExplorationAssistConfig::from_json(R"({"enable_rhythm_free_press":true})");
+    EXPECT_TRUE(exp_on.enable_rhythm_free_press);
+    EXPECT_TRUE(exp_on.has_explicit_rhythm_free_press);
+
+    const auto rhy_on = petit::AutoRhythmConfig::from_json(R"({"enable_rhythm_free_press":true})");
+    EXPECT_TRUE(rhy_on.enable_rhythm_free_press && rhy_on.has_explicit_rhythm_free_press);
+
+    const auto baz_def = petit::ClaimBazaarDailyConfig::from_json("{}");
+    EXPECT_TRUE(!baz_def.auto_return_home);
+    const auto baz_on = petit::ClaimBazaarDailyConfig::from_json(R"({"auto_return_home":true,"max_rounds":15})");
+    EXPECT_TRUE(baz_on.auto_return_home && baz_on.max_rounds == 15);
+}
+
 } // namespace
 
 int main() {
@@ -635,6 +668,7 @@ int main() {
     test_maa_ocr_provider_crops_roi_and_offsets_boxes();
     test_audio_arm_disarm_and_demand_callback();
     test_unregister_clears_audio_demand_refs_and_multi_round_reuse();
-    std::cout << "[test_inproc_agent] ALL PASSED (49 actions + 3 recognitions verified)\n";
+    test_inproc_onnx_benchmark_api_and_new_task_params();
+    std::cout << "[test_inproc_agent] ALL PASSED (53 actions + 3 recognitions + benchmark C API verified)\n";
     return 0;
 }

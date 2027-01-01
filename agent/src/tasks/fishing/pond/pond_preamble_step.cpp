@@ -212,7 +212,7 @@ ResidualLineCheckOutcome PondPatrolSession::retract_residual_active_line_before_
 }
 
 PondFlow PondPatrolSession::run_preamble_and_watchdog(PondTickState& ts) {
-    if (!tuning.running_mode) {
+    if (!tuning.running_mode && cfg.no_catch_notify) {
         pond_no_catch_alert.sync_paused_total(route_metrics.paused_s());
         pond_no_catch_alert.tick(ctx, ctx.clock->now_s());
     }

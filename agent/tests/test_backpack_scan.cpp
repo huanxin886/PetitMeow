@@ -224,6 +224,14 @@ PETIT_TEST(tabs_and_column_x_curve_math) {
 
     EXPECT_TRUE(petit::find_backpack_tab("CLOTHING") != nullptr);
     EXPECT_EQ(petit::find_backpack_tab("服装")->key, std::string("clothing"));
+    EXPECT_TRUE(petit::find_backpack_tab("others") != nullptr);
+    EXPECT_EQ(petit::find_backpack_tab("others")->key, std::string("others"));
+    EXPECT_TRUE(petit::find_backpack_tab("other") != nullptr);
+    EXPECT_EQ(petit::find_backpack_tab("other")->key, std::string("others"));
+    EXPECT_TRUE(petit::find_backpack_tab("OTHER") != nullptr);
+    EXPECT_EQ(petit::find_backpack_tab("OTHER")->key, std::string("others"));
+    EXPECT_TRUE(petit::find_backpack_tab("其他") != nullptr);
+    EXPECT_EQ(petit::find_backpack_tab("其他")->key, std::string("others"));
     EXPECT_TRUE(petit::find_backpack_tab("nonexistent") == nullptr);
 
     // 720p 中心行 d=0 精确等于 kBagColumns
@@ -874,6 +882,15 @@ PETIT_TEST(uncatalogued_id_zero_unknown_duplicate_name_nullopt_and_disjoint_colu
     EXPECT_EQ(tr.items[1].id, 0);
     EXPECT_EQ(tr.items[1].name, std::string("未收录新苗"));
     EXPECT_EQ(tr.unknown, 1);
+
+    // 校验 BackpackScan_Tabs（all / 指定页签）与 BackpackScan_AutoOpen 选项解析
+    const auto cfg_all = petit::BackpackScanConfig::from_json(R"({"tabs":"all","auto_open_backpack":true})");
+    EXPECT_TRUE(cfg_all.tabs.empty());
+    EXPECT_TRUE(cfg_all.auto_open_backpack);
+    const auto cfg_one = petit::BackpackScanConfig::from_json(R"({"tabs":"creatures","auto_open_backpack":false})");
+    EXPECT_EQ(cfg_one.tabs.size(), 1u);
+    EXPECT_EQ(cfg_one.tabs[0], std::string("creatures"));
+    EXPECT_FALSE(cfg_one.auto_open_backpack);
 }
 
 int main() {

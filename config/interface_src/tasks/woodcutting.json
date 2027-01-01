@@ -29,6 +29,10 @@
     "controller": [
       "petit_android"
     ],
-    "default_check": false
+    "default_check": false,
+    "option": [
+      "WoodcutPickup_WalkMode",
+      "WoodcutPickup_MaxMinutes"
+    ]
   }
 ]

@@ -125,6 +125,7 @@ struct ClaimEncyclopediaConfig {
 
 struct ClaimBazaarDailyConfig {
     int max_rounds = 12; // [1, 40]
+    bool auto_return_home = false; // #1530 领奖完成后自动返回自家星球（默认关闭）
     static ClaimBazaarDailyConfig from_json(std::string_view json_text);
 };
 
@@ -1058,6 +1059,8 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
 struct ExplorationAssistConfig {
     bool enable_rhythm = true;
     bool enable_rhythm_audio = true; // PR #145：音频识别节奏挑战（不可用或静音时自动回退视觉）
+    bool enable_rhythm_free_press = false; // PR #1712：自由按键阶段自动试按提示（默认关闭，优先读任务参数）
+    bool has_explicit_rhythm_free_press = false;
     bool enable_dialogue = true;
     bool enable_auto_eat = true;
     bool enable_auto_reel = true;
@@ -1174,6 +1177,8 @@ struct AutoRhythmConfig {
     int max_songs = 0;          // [0, 50]
     int replay_bias_ms = -15;   // [-100, 100]
     bool enable_rhythm_audio = true; // PR #145：音频识别节奏挑战（不可用或静音时自动回退视觉）
+    bool enable_rhythm_free_press = false; // PR #1712：自由按键阶段自动试按提示（默认关闭）
+    bool has_explicit_rhythm_free_press = false;
     double max_wait_s = 0.0;    // 单测可选
 
     static AutoRhythmConfig from_json(std::string_view json_text);

@@ -414,9 +414,10 @@ const std::vector<BackpackTabSpec>& backpack_tabs() {
 const BackpackTabSpec* find_backpack_tab(std::string_view key_or_title) {
     const std::string trimmed = common::trim_ascii(key_or_title);
     const std::string lower = common::to_lower_ascii(trimmed);
+    const std::string canonical = (lower == "other") ? std::string("others") : lower;
     const std::string zh = normalize_zh_ocr(trimmed);
     for (const auto& tab : backpack_tabs()) {
-        if (lower == tab.key || trimmed == tab.title || zh == tab.title) return &tab;
+        if (canonical == tab.key || trimmed == tab.title || zh == tab.title) return &tab;
     }
     return nullptr;
 }
@@ -568,12 +569,17 @@ BackpackScanConfig BackpackScanConfig::from_json(std::string_view json_text) {
                 }
             }
         } else if (v->is_string()) {
-            std::string_view sv = v->as_string();
-            while (!sv.empty()) {
-                const std::size_t pos = sv.find(',');
-                if (const auto* t = find_backpack_tab(sv.substr(0, pos))) cfg.tabs.push_back(t->key);
-                if (pos == std::string_view::npos) break;
-                sv.remove_prefix(pos + 1u);
+            const std::string raw_tabs = common::trim_ascii(v->as_string());
+            const std::string lower_tabs = common::to_lower_ascii(raw_tabs);
+            // 显式 "all" / "全部" / 空字符串统一视为扫描全 6 页签。
+            if (!lower_tabs.empty() && lower_tabs != "all" && raw_tabs != "全部") {
+                std::string_view sv = raw_tabs;
+                while (!sv.empty()) {
+                    const std::size_t pos = sv.find(',');
+                    if (const auto* t = find_backpack_tab(sv.substr(0, pos))) cfg.tabs.push_back(t->key);
+                    if (pos == std::string_view::npos) break;
+                    sv.remove_prefix(pos + 1u);
+                }
             }
         }
     }

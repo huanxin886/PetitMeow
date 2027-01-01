@@ -113,22 +113,25 @@
   "PondFish_LineModel": {
     "$kind": "select",
     "label": "白线寻路模型",
-    "description": "选择鱼塘白线与水面识别使用的本地 AI 模型：默认使用多光照 4 类 v7 模型（480×288，兼顾晴天/黄昏/夜晚与木桥/耕土分离）；也可回切 4 类 v6 或 3 类轻量经典 v4 模型（缺失时按所选→v7→v6→v4→CV 自动回退）。",
+    "description": "选择鱼塘白线与水面识别后端：默认使用多光照 4 类 v7 AI 模型（480×288，兼顾晴天/黄昏/夜晚与木桥/耕土分离）；低配或排障时可切换为纯视觉 CV（不加载 ONNX 模型）。",
     "node": "PetitInlandLakeFishing",
-    "param": "line_model",
     "default_case": "v7",
     "cases": [
       {
         "name": "v7",
-        "label": "多光照四类 v7（默认，480×288）"
+        "label": "多光照四类 v7（默认，480×288）",
+        "params": {
+          "line_model": "v7",
+          "use_onnx": true
+        }
       },
       {
-        "name": "v6",
-        "label": "四类经典 v6（480×288）"
-      },
-      {
-        "name": "v4",
-        "label": "三类轻量经典 v4（320×192，量化版）"
+        "name": "cv",
+        "label": "纯视觉 CV（不加载 ONNX 模型）",
+        "params": {
+          "line_model": "cv",
+          "use_onnx": false
+        }
       }
     ]
   },
@@ -167,6 +170,17 @@
     "$vars": {
       "node": "PetitInlandLakeFishing"
     }
+  },
+  "PondFish_NoCatchNotify": {
+    "$kind": "switch",
+    "label": "5 分钟无渔获提醒",
+    "description": "开启后连续 5 分钟无新渔获（自动剔除暂停、重连与脱卡耗时）将通过本地通知与结构化告警提醒，关闭则静默巡钓（默认开启）。",
+    "node": "PetitInlandLakeFishing",
+    "param": "no_catch_notify",
+    "default_case": "on",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭", "开启（默认，5 分钟提醒）"]
   },
   "PondFish_AutoAcceptVisit": {
     "$kind": "switch",
@@ -368,6 +382,42 @@
       "关闭",
       "开启（默认）"
     ]
+  },
+  "SixPond_NoCatchNotify": {
+    "$kind": "switch",
+    "label": "5 分钟无渔获提醒",
+    "description": "开启后连续 5 分钟无新渔获将触发告警与通知提醒（仅寻路模式不生效），关闭则静默运行（默认开启）。",
+    "node": "PetitSixPondFishing",
+    "param": "no_catch_notify",
+    "default_case": "on",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭", "开启（默认，5 分钟提醒）"]
+  },
+  "SixPond_AutoAcceptVisit": {
+    "$kind": "switch",
+    "label": "自动通过白名单好友的拜访星球申请",
+    "description": "开启后，双排六池钓鱼在安全时机（站内守卫、恢复与等咬期间）检查右上角拜访星球申请弹窗；申请人昵称在白名单内且连续两帧一致时自动同意（#1853）。",
+    "node": "PetitSixPondFishing",
+    "param": "auto_accept_visit",
+    "default_case": "off",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（默认）", "开启（仅同意白名单好友）"],
+    "case_options": {
+      "on": ["SixPond_VisitWhitelist"]
+    }
+  },
+  "SixPond_VisitWhitelist": {
+    "$kind": "input",
+    "label": "拜访申请白名单（好友昵称）",
+    "description": "完整好友昵称列表，仅以全角“；”或半角“;”分隔；比对忽略大小写与空格且要求完整昵称一致。",
+    "node": "PetitSixPondFishing",
+    "param": "visit_whitelist",
+    "input_name": "visit_whitelist",
+    "input_label": "好友昵称（分号分隔）",
+    "pipeline_type": "string",
+    "default": ""
   },
   "SixPond_UseOnnx": {
     "$use": "fishing_use_onnx",

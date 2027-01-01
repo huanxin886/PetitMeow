@@ -121,6 +121,21 @@ PETIT_INPROC_API void petit_agent_inproc_disarm_knock_audio(void);
 PETIT_INPROC_API int32_t petit_agent_inproc_is_knock_audio_armed(void);
 
 /**
+ * Runs isolated ONNX Runtime inference benchmarks for models under models_dir
+ * and returns a heap-allocated UTF-8 JSON report (ModelBenchmarkReport schema v1).
+ * The caller MUST free the returned pointer via petit_agent_inproc_free_string().
+ */
+PETIT_INPROC_API char* petit_agent_inproc_run_onnx_benchmark(const char* models_dir,
+                                                             int32_t threads,
+                                                             int32_t warmup,
+                                                             int32_t runs);
+
+/**
+ * Frees a heap string returned by petit_agent_inproc_* APIs. Safe to call with NULL.
+ */
+PETIT_INPROC_API void petit_agent_inproc_free_string(char* str);
+
+/**
  * Legacy CLI entrypoint used by the thin libpetit_agent.so executable stub
  * (supports `--probe` and MaaAgentServer subprocess fallback).
  */

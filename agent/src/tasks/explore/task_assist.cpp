@@ -10,6 +10,7 @@
 #include <string>
 
 #include "petit/common/input/input_guards.hpp"
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/common/runtime/timing.hpp"
 #include "petit/explore_auto_sprint.hpp"
 #include "petit/exploration_vision.hpp"
@@ -17,8 +18,10 @@
 #include "petit/harvest_toast_ocr.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/planet_gift.hpp"
+#include "petit/png_loader.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/rhythm_audio.hpp"
+#include "petit/rhythm_free_press.hpp"
 #include "petit/services/dialogue_service.hpp"
 #include "petit/services/eat_service.hpp"
 #include "petit/services/tool_service.hpp"
@@ -63,6 +66,10 @@ ExplorationAssistConfig ExplorationAssistConfig::from_json(std::string_view json
     };
     gb("enable_rhythm", cfg.enable_rhythm);
     gb("enable_rhythm_audio", cfg.enable_rhythm_audio);
+    if (const auto* v = o.find("enable_rhythm_free_press"); v && v->is_bool()) {
+        cfg.enable_rhythm_free_press = v->as_bool();
+        cfg.has_explicit_rhythm_free_press = true;
+    }
     gb("enable_dialogue", cfg.enable_dialogue);
     gb("enable_auto_eat", cfg.enable_auto_eat);
     gb("enable_auto_reel", cfg.enable_auto_reel);
@@ -210,6 +217,27 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             (void)rhythm_audio.init_from_resolver(*ctx.resolver);
         }
     }
+    // PR #1712 自由按键阶段试按提示：优先读取任务参数 enable_rhythm_free_press，未显式传入时兼容环境变量回退。
+    const auto free_press_env = common::get_runtime_env("PETIT_RHYTHM_FREE_PRESS");
+    const bool free_press_env_on =
+        free_press_env.has_value() &&
+        (*free_press_env == "1" || *free_press_env == "true" || *free_press_env == "TRUE");
+    const bool rhythm_free_press_enabled =
+        cfg.enable_rhythm &&
+        (cfg.has_explicit_rhythm_free_press ? cfg.enable_rhythm_free_press : free_press_env_on);
+    RhythmFreePressController free_press_ctrl;
+    Image free_press_tpl;
+    std::uint32_t free_press_rng = 0x51A7E3C9u;
+    if (rhythm_free_press_enabled && ctx.resolver != nullptr) {
+        if (auto p = ctx.resolver->resolve_image("rhythm/free_press_w.png"); p) {
+            if (auto loaded = load_png_file(*p); loaded.ok()) {
+                free_press_tpl = std::move(loaded.value);
+            }
+        }
+        if (free_press_tpl.empty()) {
+            detail::emit_info(ctx, "探索辅助：缺少自由按键提示模板（rhythm/free_press_w.png），自由按键试按将跳过");
+        }
+    }
 
     PlanetGiftHelper planet_gift;
     double last_planet_gift_check_t = -1e9;
@@ -258,6 +286,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         if (const int net_rc = explore::check_network_result(ctx, bundle.network(), fv, res); net_rc < 0) {
             break;
         } else if (net_rc > 0) {
+            free_press_ctrl.reset();
             reel_calm_baseline = {};
             reel_calm_baseline_t = -1e9;
             rearm_reel_knock_gate(ctx.clock->now_s());
@@ -309,8 +338,10 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     kRhythmAudioReplayBiasS,
                     !rhythm_charts.charts.empty() ? &rhythm_charts : nullptr);
                 if (rhythm_end == detail::RhythmSessionEnd::Completed) {
+                    free_press_ctrl.reset();
                     ++res.rhythm_songs;
                 } else if (rhythm_end == detail::RhythmSessionEnd::CaptureFailed) {
+                    free_press_ctrl.reset();
                     if (capture_tracker.on_failure(ctx, "节拍演奏截屏失败", cap_err) ==
                         detail::TransientCaptureAction::Retry) {
                         reset_jump_prompt_missing_streak();
@@ -320,6 +351,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     res.message = "节拍演奏截屏失败";
                     break;
                 } else if (rhythm_end == detail::RhythmSessionEnd::Stopped) {
+                    free_press_ctrl.reset();
                     break;
                 }
                 reel_calm_baseline = {};
@@ -327,6 +359,36 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 last_rhythm_t = ctx.clock->now_s();
                 reset_jump_prompt_missing_streak();
                 continue;
+            }
+            // 未触发正式节奏横幅时检测自由按键提示并按节拍试按，绝不修改 last_rhythm_t 以免阻塞下一帧正式横幅。
+            if (rhythm_free_press_enabled && !free_press_tpl.empty()) {
+                const bool banner_fast_hit =
+                    RhythmDetector::detect_banner_fast(fv, *ctx.mapper) != RhythmBanner::None;
+                const double fp_score =
+                    detect_free_press_score(fv, free_press_tpl.view(), banner_fast_hit, ctx.mapper);
+                const bool fp_detected = fp_score >= kFreePressMatchThreshold;
+                const bool was_active = free_press_ctrl.active();
+                const auto keys =
+                    free_press_ctrl.step(now, fp_detected, banner_fast_hit, free_press_rng);
+                if (free_press_ctrl.active() != was_active) {
+                    detail::emit_info(ctx, free_press_ctrl.active()
+                                               ? "探索辅助：已进入节拍自由按键阶段，自动试按生效中"
+                                               : "探索辅助：已离开节拍自由按键阶段");
+                }
+                if (!keys.empty() && !ctx.should_stop()) {
+                    for (std::size_t ki = 0u; ki < keys.size() && !ctx.should_stop(); ++ki) {
+                        if (ki > 0u) {
+                            ctx.clock->sleep_s(
+                                RhythmFreePressController::sample_combo_gap_s(free_press_rng));
+                            if (ctx.should_stop()) break;
+                        }
+                        const Point pt = ctx.mapper->point(rhythm_free_key_to_point_slot(keys[ki]));
+                        if (ctx.touch->down(0, pt.x, pt.y)) {
+                            ctx.clock->sleep_s(RhythmDetector::kKeyHoldS);
+                            (void)ctx.touch->up(0);
+                        }
+                    }
+                }
             }
         }
 

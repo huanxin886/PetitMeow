@@ -83,11 +83,12 @@ struct PondFishingConfig {
     std::string patrol_source = "white_line"; // #707/#727/#885/#890/#905 巡逻路线来源："white_line"(默认) / "white_line_legacy"(旧版白线) / "water_edge"(贴岸水缘) / "inner_bank"(分段环塘内岸)
     bool water_edge_fallback = true;          // 贴岸路线丢失时允许按配置回退白线并写日志（连续 3 次丢岸自动回退，岸线恢复自动切回）
     bool trial_cast_mode = false;             // #793 七格鱼塘试投模式（默认关闭）
-    std::string line_model = "v7";           // #734 内陆白线分割模型："v7"(4 类多光照 480x288 默认) / "v6"(4 类 480x288) / "v4"(3 类轻量经典 320x192)
+    std::string line_model = "v7";           // #734 内陆白线分割模型："v7"(4 类多光照 480x288 默认) / "cv"(纯视觉无 ONNX)
     bool nn_white_line_fast_path = false;    // 低配防卡顿选项：true 时白线直道优先纯神经掩膜直通，false 默认走完整 CV+NN 融合保稳
     std::string custom_hsv;
     bool enable_sprint = true;               // #507 鱼塘巡逻直道自动疾跑（默认开启，配合弯前自动降速与 ±28° 直道航向门控防冲出岸线）
     bool auto_lock_pitch = true;             // 开局与钓完鱼返回主世界后自动压至俯视角，防止 3/4 视角导致白线与鱼影失真
+    bool no_catch_notify = true;             // 5 分钟无渔获提醒通知开关（默认开启，直通 NoCatchAlertTracker）
     bool auto_accept_visit = false;          // #1518 鱼塘巡逻安全时机自动通过白名单好友的拜访星球申请（默认关闭，纯触控）
     std::string visit_whitelist;             // #1518 拜访申请白名单完整好友昵称（仅以全角「；」或半角「;」分隔）
     int sunrise = 420;                       // UTC+8 日出分钟（默认 07:00）

@@ -8,7 +8,10 @@
 #include <vector>
 
 #include "petit/common/json/json_extract.hpp"
+#include "petit/common/text/ascii_str.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/png_loader.hpp"
+#include "petit/zh_text.hpp"
 
 namespace petit {
 
@@ -28,7 +31,17 @@ ClaimEventsConfig ClaimEventsConfig::from_json(std::string_view json_text) {
 }
 
 ClaimBazaarDailyConfig ClaimBazaarDailyConfig::from_json(std::string_view json_text) {
-    return {routine::parse_max_rounds(json_text, 12, 40)};
+    ClaimBazaarDailyConfig cfg{};
+    cfg.max_rounds = routine::parse_max_rounds(json_text, 12, 40);
+    if (!json_text.empty()) {
+        auto parsed = parse_json(json_text);
+        if (parsed.ok() && parsed.value.is_object()) {
+            if (const auto* v = parsed.value.find("auto_return_home"); v && v->is_bool()) {
+                cfg.auto_return_home = v->as_bool();
+            }
+        }
+    }
+    return cfg;
 }
 
 // ---- PetitClaimMail（飞件箱） ----
@@ -704,6 +717,88 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
                 detail::emit_info(ctx, "星空街市交游进度：" + ch->text);
             }
             routine::click_close_x_or_fallback(ctx, ec.value.view(), close_x_thr);
+        }
+        // #1530 可选自动返回自家星球：点击顶部返回星球图标/文字并经安全词表校验后确认。
+        if (cfg.auto_return_home && !ctx.should_stop()) {
+            ctx.clock->sleep_s(0.60);
+            const Rect top_bar = ctx.mapper->map_roi({Anchor::TopRight, -400.0, 0.0, 400.0, 120.0});
+            const Rect modal_roi = ctx.mapper->map_roi({Anchor::Center, -340.0, -180.0, 680.0, 380.0});
+            const Rect modal_btn_roi = ctx.mapper->map_roi({Anchor::Center, -320.0, 40.0, 640.0, 160.0});
+            Image return_tpl;
+            if (ctx.resolver != nullptr) {
+                if (auto p = ctx.resolver->resolve_image("ui/return_home.png"); p.has_value()) {
+                    if (auto loaded = load_png_file(*p); loaded.ok()) {
+                        return_tpl = std::move(loaded.value);
+                    }
+                }
+            }
+            bool clicked_return = false;
+            if (auto hc = ctx.frames->capture(); hc.ok() && !hc.value.empty()) {
+                const ImageView hfv = hc.value.view();
+                if (!return_tpl.empty()) {
+                    const Rect clamped_bar = top_bar.clamped(hfv.width(), hfv.height());
+                    if (!clamped_bar.empty()) {
+                        const Image scaled_tpl =
+                            (std::abs(ctx.mapper->scale() - 1.0) > 0.03)
+                                ? resize(return_tpl.view(),
+                                         std::max(8, static_cast<int>(std::lround(return_tpl.width() * ctx.mapper->scale()))),
+                                         std::max(8, static_cast<int>(std::lround(return_tpl.height() * ctx.mapper->scale()))),
+                                         InterpMode::Bilinear)
+                                : return_tpl.clone();
+                        const Image roi_bgr = to_bgr24(hfv.subview(clamped_bar));
+                        const Image tpl_bgr = to_bgr24(scaled_tpl.view());
+                        if (!roi_bgr.empty() && !tpl_bgr.empty() &&
+                            roi_bgr.width() >= tpl_bgr.width() && roi_bgr.height() >= tpl_bgr.height()) {
+                            const auto hit = match_template_best(
+                                roi_bgr.view(), tpl_bgr.view(), MatchMethod::CCoeffNormed);
+                            if (hit.valid && hit.score >= 0.72) {
+                                const int cx = clamped_bar.x + hit.location.x + tpl_bgr.width() / 2;
+                                const int cy = clamped_bar.y + hit.location.y + tpl_bgr.height() / 2;
+                                (void)ctx.touch->click(cx, cy);
+                                clicked_return = true;
+                            }
+                        }
+                    }
+                }
+                if (!clicked_return) {
+                    if (auto ocr_btn = detail::find_ocr_roi(ctx, hfv, top_bar, {"回家", "返回星球", "离开星球"});
+                        ocr_btn.has_value()) {
+                        (void)ctx.touch->click(ocr_btn->box.center().x, ocr_btn->box.center().y);
+                        clicked_return = true;
+                    }
+                }
+            }
+            if (clicked_return && !ctx.should_stop()) {
+                ctx.clock->sleep_s(0.75);
+                if (auto mc = ctx.frames->capture(); mc.ok() && !mc.value.empty() && ctx.ocr != nullptr) {
+                    const Rect clamped_modal = modal_roi.clamped(mc.value.width(), mc.value.height());
+                    const Rect clamped_btn = modal_btn_roi.clamped(mc.value.width(), mc.value.height());
+                    const auto modal_hits = ctx.ocr->recognize(mc.value.view(), clamped_modal);
+                    std::vector<std::string> texts;
+                    texts.reserve(modal_hits.size());
+                    for (const auto& h : modal_hits) texts.push_back(h.text);
+                    if (routine::is_popup_texts_payment_or_exit_safe(texts)) {
+                        for (const auto& h : modal_hits) {
+                            const Point c = h.box.center();
+                            if (c.x < clamped_btn.x || c.x >= clamped_btn.right() ||
+                                c.y < clamped_btn.y || c.y >= clamped_btn.bottom()) {
+                                continue;
+                            }
+                            const std::string exact_label = common::compact_ascii_ws(normalize_zh_ocr(h.text));
+                            if (exact_label == "确认" || exact_label == "确定") {
+                                (void)ctx.touch->click(c.x, c.y);
+                                detail::emit_info(ctx, "星空街市每日交游领奖完成，已确认返回自家星球");
+                                ctx.clock->sleep_s(1.5);
+                                break;
+                            }
+                        }
+                    } else {
+                        detail::emit_warn(ctx, "星空街市返回弹窗命中高风险词，已取消自动点击");
+                    }
+                }
+            } else if (!ctx.should_stop()) {
+                detail::emit_info(ctx, "星空街市领奖完成，未找到顶部返回星球按钮（可能已在自家星球）");
+            }
         }
     }
     routine::finalize_claim_result(ctx, res, "星空街市每日交游领取失败", "星空街市每日交游领取完成");

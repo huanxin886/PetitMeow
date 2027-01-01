@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/backpack_scan.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/cooking_task.hpp"
 #include "petit/coord_mapper.hpp"
@@ -890,65 +891,377 @@ std::vector<std::uint8_t> build_single_class_bpbk() {
     return out;
 }
 
-// 14) 非预览模式在实时灶台与库存快照双路径均 fail-closed（零触控、不伪造收益）
-PETIT_TEST(value_cook_14_non_preview_fail_closed_live_and_pantry) {
+void draw_picker_cell(petit::Image& img,
+                      int cx,
+                      int cy,
+                      const std::array<double, 3>& bg_bgr,
+                      int stars,
+                      int count,
+                      bool greyed = false,
+                      bool orange_minus = false) {
+    const auto b = static_cast<std::uint8_t>(std::clamp(std::lround(bg_bgr[0]), 0L, 255L));
+    const auto g = static_cast<std::uint8_t>(std::clamp(std::lround(bg_bgr[1]), 0L, 255L));
+    const auto r = static_cast<std::uint8_t>(std::clamp(std::lround(bg_bgr[2]), 0L, 255L));
+    petit::Image cell(petit::kBagCellSize, petit::kBagCellSize, petit::PixelFormat::BGR24, 0);
+    cell.fill_bgr(212, 234, 236);
+    const int mid = petit::kBagCellSize / 2;
+    for (int y = 0; y < petit::kBagCellSize; ++y) {
+        for (int x = 0; x < petit::kBagCellSize; ++x) {
+            const double d = std::hypot(static_cast<double>(x - mid), static_cast<double>(y - mid));
+            if (d <= 30.0) {
+                cell.set_bgr(x, y, b, g, r);
+            }
+            // 中央绘制高对比食材纹理（非灰显时 V 标准差 > 50；灰显时保持平灰 V 标准差 < 10）。
+            if (d <= 16.0) {
+                if (greyed) {
+                    cell.set_bgr(x, y, 162, 164, 166);
+                } else {
+                    const bool stripe = ((x + y) % 4) < 2;
+                    cell.set_bgr(x, y, stripe ? 35 : 235, stripe ? 45 : 230, stripe ? 55 : 225);
+                }
+            }
+        }
+    }
+    for (int s = 0; s < std::clamp(stars, 0, 3); ++s) {
+        const auto [ox, oy] = petit::kBagCreatureStars[static_cast<std::size_t>(s)];
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                const int px = mid + ox + dx;
+                const int py = mid + oy + dy;
+                if (px >= 0 && px < cell.width() && py >= 0 && py < cell.height()) {
+                    cell.set_bgr(px, py, 210, 240, 250); // 奶油星标 BGR
+                }
+            }
+        }
+    }
+    if (count >= 2) {
+        petit::render_bag_number_glyph_for_test(cell, count);
+    }
+    blit_bgr_or_bgra(img, cell, cx - mid, cy - mid);
+    if (orange_minus) {
+        const int bx = cx + 13;
+        const int by = cy - 24;
+        for (int dy = -7; dy <= 7; ++dy) {
+            for (int dx = -7; dx <= 7; ++dx) {
+                if (dx * dx + dy * dy <= 49) {
+                    img.set_bgr(bx + dx, by + dy, 25, 130, 245); // 橙色去料角标
+                }
+            }
+        }
+    }
+}
+
+std::vector<std::uint8_t> build_three_class_bpbk() {
+    std::vector<std::uint8_t> out;
+    auto push_u16 = [&](std::uint16_t v) {
+        out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    };
+    auto push_u32 = [&](std::uint32_t v) {
+        out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+    };
+    out.push_back('B');
+    out.push_back('P');
+    out.push_back('B');
+    out.push_back('K');
+    push_u32(1u);
+    push_u32(3u);
+    push_u32(128u);
+    push_u32(0u);
+    for (int cls = 0; cls < 3; ++cls) {
+        for (int i = 0; i < 128; ++i) {
+            push_u16(petit::BackpackPrototypeBank::fp32_to_fp16(i == cls ? 1.0f : 0.0f));
+        }
+    }
+    return out;
+}
+
+// 14) 移动端灶台选格实跑链路：自动换料、旧角标清空、品质/星级/保留件数守卫、无星级续料保护与打不开选格器闭合失败
+PETIT_TEST(value_cook_14_mobile_slot_picker_live_execution_and_guards) {
     const ResourceResolver resolver(repo_resource_dir(), {});
-    StaticFrameSource frames(make_live_stove_frame(resolver, petit::CookingDetector::kSlotSwatchNormalBgr));
-    CountingTouchBackend touch_backend;
-    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
-    StaticClock clock;
     petit::CoordMapper mapper(1280, 720);
 
-    std::vector<std::string> logs;
-    TaskContext ctx{};
-    ctx.frames = &frames;
-    ctx.touch = &guard;
-    ctx.clock = &clock;
-    ctx.mapper = &mapper;
-    ctx.resolver = &resolver;
-    ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+    // 14A) 守卫纯逻辑校验：白/蓝/紫/金/炫彩/灰显/星级上限/保留件数
+    {
+        const ValueCookConfig strict_cfg =
+            ValueCookConfig::from_json(R"({"max_quality":"white","max_stars":2,"keep":5,"preview":false})");
+        std::string reason;
+        petit::ValueCookPickerCell ok_cell{};
+        ok_cell.rarity = petit::MobileCookSlotRarity::Normal;
+        ok_cell.stars = 2;
+        ok_cell.count = 10;
+        EXPECT_TRUE(petit::value_cook_picker_cell_allowed(ok_cell, strict_cfg, 1, &reason));
 
-    // 1) 实时灶台非预览模式：通过灶台/槽位预检后明确 fail-closed，零触控、零份数、零凑整收益
-    const ValueCookConfig live_cfg = ValueCookConfig::from_json(R"({"preview":false,"max_portions":10})");
-    const auto live_res = run_value_cook_task(ctx, live_cfg);
-    EXPECT_FALSE(live_res.ok);
-    EXPECT_FALSE(live_res.preview_only);
-    EXPECT_EQ(live_res.stop_reason, std::string("slot_picker_not_implemented"));
-    EXPECT_EQ(live_res.rounds_completed, 0);
-    EXPECT_EQ(live_res.portions_completed, 0);
-    EXPECT_EQ(live_res.total_cost, 0);
-    EXPECT_EQ(live_res.total_sale, 0);
-    EXPECT_EQ(live_res.total_rounding_tenths, 0);
-    EXPECT_FALSE(live_res.used_bought_ingredient);
-    EXPECT_EQ(touch_backend.total_ops, 0);
-    EXPECT_TRUE(live_res.message.find("preview=true") != std::string::npos);
-    EXPECT_TRUE(live_res.message.find("PetitAutoCooking") != std::string::npos);
+        petit::ValueCookPickerCell gold_cell = ok_cell;
+        gold_cell.rarity = petit::MobileCookSlotRarity::Gold;
+        EXPECT_FALSE(petit::value_cook_picker_cell_allowed(gold_cell, strict_cfg, 1, &reason));
+        EXPECT_EQ(reason, std::string("gold_slot"));
 
-    // 2) 库存快照非预览模式：保留算出的 planned_schedule，同时 fail-closed 且零触控、不伪造已做份数或凑整收益
-    ValueCookConfig pantry_cfg = ValueCookConfig::from_json(R"({"least":"best","keep":2,"preview":false})");
-    ValueCookPantrySpec pantry{};
-    pantry.dish_name = "时鱼汤";
-    pantry.proficiency_tier = 4;
-    pantry.units_by_slot = {{kGrass, kTilapia}, {kGrass, kTilapia}};
-    pantry.stock = {{kGrass, 12}, {kTilapia, 12}};
-    pantry_cfg.pantry = pantry;
+        petit::ValueCookPickerCell radiant_cell = ok_cell;
+        radiant_cell.rarity = petit::MobileCookSlotRarity::Radiant;
+        EXPECT_FALSE(petit::value_cook_picker_cell_allowed(radiant_cell, strict_cfg, 1, &reason));
+        EXPECT_EQ(reason, std::string("radiant_slot"));
 
-    const auto pantry_res = run_value_cook_task(ctx, pantry_cfg);
-    EXPECT_FALSE(pantry_res.ok);
-    EXPECT_FALSE(pantry_res.preview_only);
-    EXPECT_EQ(pantry_res.stop_reason, std::string("slot_picker_not_implemented"));
-    EXPECT_EQ(pantry_res.rounds_completed, 0);
-    EXPECT_EQ(pantry_res.portions_completed, 0);
-    EXPECT_EQ(pantry_res.total_cost, 0);
-    EXPECT_EQ(pantry_res.total_sale, 0);
-    EXPECT_EQ(pantry_res.total_rounding_tenths, 0);
-    EXPECT_FALSE(pantry_res.used_bought_ingredient);
-    EXPECT_EQ(pantry_res.planned_schedule.size(), std::size_t{1});
-    EXPECT_EQ(pantry_res.planned_schedule[0].portions, 10);
-    EXPECT_EQ(touch_backend.total_ops, 0);
-    EXPECT_TRUE(std::any_of(logs.begin(), logs.end(), [](const std::string& line) {
-        return line.find("自动换料尚未标定") != std::string::npos;
-    }));
+        petit::ValueCookPickerCell star3_cell = ok_cell;
+        star3_cell.stars = 3;
+        EXPECT_FALSE(petit::value_cook_picker_cell_allowed(star3_cell, strict_cfg, 1, &reason));
+        EXPECT_EQ(reason, std::string("star_limit_exceeded"));
+
+        petit::ValueCookPickerCell low_keep_cell = ok_cell;
+        low_keep_cell.count = 5;
+        EXPECT_FALSE(petit::value_cook_picker_cell_allowed(low_keep_cell, strict_cfg, 1, &reason));
+        EXPECT_EQ(reason, std::string("keep_reserve_guard"));
+
+        petit::ValueCookPickerCell grey_cell = ok_cell;
+        grey_cell.greyed = true;
+        EXPECT_FALSE(petit::value_cook_picker_cell_allowed(grey_cell, strict_cfg, 1, &reason));
+        EXPECT_EQ(reason, std::string("greyed_slot"));
+    }
+
+    // 14B) 选格器无法打开时必须 fail-closed（slot_picker_open_failed），绝不盲点「开始烹饪」
+    {
+        StaticFrameSource static_stove(make_live_stove_frame(resolver, petit::CookingDetector::kSlotSwatchNormalBgr));
+        CountingTouchBackend touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        StaticClock clock;
+        TaskContext ctx{};
+        ctx.frames = &static_stove;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+
+        const ValueCookConfig live_cfg = ValueCookConfig::from_json(R"({"preview":false,"max_portions":10})");
+        const auto fail_res = run_value_cook_task(ctx, live_cfg);
+        EXPECT_FALSE(fail_res.ok);
+        EXPECT_EQ(fail_res.stop_reason, std::string("slot_picker_open_failed"));
+        EXPECT_EQ(fail_res.portions_completed, 0);
+        EXPECT_EQ(fail_res.rounds_completed, 0);
+    }
+
+    // 14C) 交互式灶台 + 选格器实跑：完成 2 批共 10 份（含旧角标清除、换料、关闭选格器、自动烹饪结算）与无星级续料保护
+    petit::CoastalAiBundle bundle{};
+    petit::BackpackPrototypeBank bank;
+    EXPECT_TRUE(bank.load_bank_bytes(build_three_class_bpbk()).ok());
+    EXPECT_TRUE(bank.load_catalog_json(R"({
+        "items": [
+            {"id": 41002, "n": "草鱼", "t": "Creatures", "c": 0},
+            {"id": 41005, "n": "罗非鱼", "t": "Creatures", "c": 0},
+            {"id": 30101, "n": "芒果", "t": "Consumables", "c": 0}
+        ]
+    })").ok());
+    bundle.backpack_item_ai.set_bank(std::move(bank));
+
+    int next_picker_class = 0;
+    bundle.backpack_item_ai.set_infer_hook_for_test(
+        [&](const float*, std::vector<float>& emb, std::vector<float>& quality,
+            std::vector<float>& state, std::string&) {
+            emb.assign(128, 0.0f);
+            emb[static_cast<std::size_t>(next_picker_class % 3)] = 1.0f;
+            quality = {5.0f, -5.0f, -5.0f, -5.0f, -5.0f}; // Normal
+            state = {-5.0f, -5.0f, -5.0f, -5.0f};
+            return true;
+        });
+
+    enum class MockScreen { Stove, Picker, CookingAnim };
+    struct MockKitchenState {
+        MockScreen screen = MockScreen::Stove;
+        bool has_old_badge = true;
+        int cook_anim_left = 0;
+        int slot_opens = 0;
+        int badge_clears = 0;
+        int cell_picks = 0;
+        int back_clicks = 0;
+        int cook_clicks = 0;
+        int picker_mode = 0; // 0: 鱼类 (草鱼/罗非鱼 1★ x12), 1: 无星级水果 (芒果 0★ x12)
+    } st;
+
+    petit::Image stove_base = make_live_stove_frame(resolver, petit::CookingDetector::kSlotSwatchNormalBgr);
+    // 在 720p 灶台数量滑块上方绘制黄色份数气泡 (x=[910..936], y=[612..632])，供 read_batch_quantity 读取 5 份批次。
+    for (int y = 612; y < 632; ++y) {
+        std::uint8_t* row = stove_base.row(y);
+        for (int x = 910; x < 936; ++x) {
+            row[x * 3 + 0] = 30;
+            row[x * 3 + 1] = 220;
+            row[x * 3 + 2] = 250;
+        }
+    }
+    petit::Image anim_frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    anim_frame.fill_bgr(20, 24, 30);
+
+    auto render_picker_frame = [&]() {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        img.fill_bgr(212, 234, 236);
+        if (st.picker_mode == 0) {
+            // col 0: 草鱼 1★ x12 (正常白底); col 1: 罗非鱼 1★ x12 (带旧橙色去料角标); col 2: 3★ 应被 max_stars 拦截
+            draw_picker_cell(img, 136, 171, petit::CookingDetector::kSlotSwatchNormalBgr, 1, 12, false, false);
+            draw_picker_cell(img, 204, 171, petit::CookingDetector::kSlotSwatchNormalBgr, 1, 12, false, st.has_old_badge);
+            draw_picker_cell(img, 272, 171, petit::CookingDetector::kSlotSwatchNormalBgr, 3, 12, false, false);
+        } else {
+            draw_picker_cell(img, 136, 171, petit::CookingDetector::kSlotSwatchNormalBgr, 0, 12, false, false);
+        }
+        return img;
+    };
+
+    class InteractiveKitchenBackend final : public petit::ITouchBackend {
+    public:
+        MockKitchenState& s;
+        explicit InteractiveKitchenBackend(MockKitchenState& state) : s(state) {}
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            if (s.screen == MockScreen::Stove) {
+                if (x >= 1140 && y >= 260 && y <= 480) {
+                    s.screen = MockScreen::Picker;
+                    ++s.slot_opens;
+                } else if (x >= 1040 && y >= 610) {
+                    s.screen = MockScreen::CookingAnim;
+                    s.cook_anim_left = 1;
+                    ++s.cook_clicks;
+                }
+            } else if (s.screen == MockScreen::Picker) {
+                if (x >= 1180 && y <= 80) {
+                    s.screen = MockScreen::Stove;
+                    ++s.back_clicks;
+                } else if (std::abs(x - 217) <= 18 && std::abs(y - 147) <= 18 && s.has_old_badge) {
+                    s.has_old_badge = false;
+                    ++s.badge_clears;
+                } else if (x >= 100 && x <= 380 && y >= 130 && y <= 220) {
+                    ++s.cell_picks;
+                }
+            }
+            return true;
+        }
+    };
+
+    class InteractiveFrameSource final : public petit::IFrameSource {
+    public:
+        MockKitchenState& s;
+        const petit::Image& stove;
+        const petit::Image& anim;
+        std::function<petit::Image()> picker_fn;
+        InteractiveFrameSource(MockKitchenState& state,
+                               const petit::Image& stv,
+                               const petit::Image& anm,
+                               std::function<petit::Image()> pfn)
+            : s(state), stove(stv), anim(anm), picker_fn(std::move(pfn)) {}
+        petit::Result<petit::Image> capture() override {
+            if (s.screen == MockScreen::Picker) {
+                return petit::Result<petit::Image>::success(picker_fn());
+            }
+            if (s.screen == MockScreen::CookingAnim) {
+                if (s.cook_anim_left > 0) {
+                    --s.cook_anim_left;
+                    return petit::Result<petit::Image>::success(anim.clone());
+                }
+                s.screen = MockScreen::Stove;
+            }
+            return petit::Result<petit::Image>::success(stove.clone());
+        }
+    };
+
+    // 区分 4 列中不同格位的神经类别映射：利用按顺序扫描格位 + 详情卡 OCR 双轨均畅通。
+    class MockPickerOcr final : public petit::IOcrProvider {
+    public:
+        MockKitchenState& s;
+        explicit MockPickerOcr(MockKitchenState& state) : s(state) {}
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&,
+                                             const petit::Rect& roi) override {
+            if (s.screen == MockScreen::Picker && roi.x < 200 && roi.y < 100) {
+                return {{"需放入鱼类", {110, 30, 120, 28}, 0.99}};
+            }
+            if (s.screen == MockScreen::Stove && roi.x >= 640 && roi.x <= 980 && roi.y >= 590 && roi.y <= 660) {
+                return {{"5", roi, 0.99}};
+            }
+            return {};
+        }
+    };
+
+    // 使用确定性的列感知神经推理钩子（col0 -> 草鱼, col1 -> 罗非鱼, 芒果模式 -> 芒果）。
+    int scan_slot_counter = 0;
+    bundle.backpack_item_ai.set_infer_hook_for_test(
+        [&](const float*, std::vector<float>& emb, std::vector<float>& quality,
+            std::vector<float>& state, std::string&) {
+            emb.assign(128, 0.0f);
+            if (st.picker_mode == 1) {
+                emb[2] = 1.0f; // 芒果
+            } else if (st.screen == MockScreen::Picker) {
+                const int idx = scan_slot_counter % 3;
+                ++scan_slot_counter;
+                emb[idx == 0 ? 0 : 1] = 1.0f; // col0=草鱼, col1/col2=罗非鱼
+            } else {
+                emb[0] = 1.0f;
+            }
+            quality = {5.0f, -5.0f, -5.0f, -5.0f, -5.0f}; // Normal
+            state = {-5.0f, -5.0f, -5.0f, -5.0f};
+            return true;
+        });
+
+    InteractiveKitchenBackend kitchen_touch(st);
+    petit::TouchGuard kitchen_guard(kitchen_touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    InteractiveFrameSource kitchen_frames(st, stove_base, anim_frame, render_picker_frame);
+    MockPickerOcr kitchen_ocr(st);
+    StaticClock kitchen_clock;
+    std::vector<std::string> kitchen_logs;
+
+    TaskContext kctx{};
+    kctx.frames = &kitchen_frames;
+    kctx.touch = &kitchen_guard;
+    kctx.ocr = &kitchen_ocr;
+    kctx.clock = &kitchen_clock;
+    kctx.mapper = &mapper;
+    kctx.resolver = &resolver;
+    kctx.coastal_ai = &bundle;
+    kctx.log = [&](std::string_view line) { kitchen_logs.emplace_back(line); };
+
+    // (1) 非预览库存快照实跑：10 份 = 2 批，且有星级鱼每批之间强制重开选格器校验（不盲信自动续料）
+    ValueCookConfig fish_cfg = ValueCookConfig::from_json(R"({"least":"best","keep":2,"max_stars":2,"preview":false})");
+    ValueCookPantrySpec fish_pantry{};
+    fish_pantry.dish_name = "时鱼汤";
+    fish_pantry.proficiency_tier = 4;
+    fish_pantry.units_by_slot = {{kGrass, kTilapia}, {kGrass, kTilapia}};
+    fish_pantry.stock = {{kGrass, 12}, {kTilapia, 12}};
+    fish_cfg.pantry = fish_pantry;
+
+    const auto fish_res = run_value_cook_task(kctx, fish_cfg);
+    EXPECT_TRUE(fish_res.ok);
+    EXPECT_FALSE(fish_res.preview_only);
+    EXPECT_EQ(fish_res.portions_completed, 10);
+    EXPECT_EQ(fish_res.rounds_completed, 2);
+    EXPECT_EQ(fish_res.total_cost, 280);
+    EXPECT_EQ(fish_res.total_sale, 340);
+    EXPECT_EQ(fish_res.total_rounding_tenths, 40);
+    EXPECT_TRUE(st.slot_opens >= 4); // 两批各 2 格均执行选格（有星级鱼不盲信跨轮自动续料）
+    EXPECT_TRUE(st.badge_clears >= 1);
+    EXPECT_TRUE(st.cell_picks >= 4);
+    EXPECT_TRUE(st.back_clicks >= 4);
+    EXPECT_EQ(st.cook_clicks, 2);
+
+    // (2) 无星级独占续料保护：两格均只收芒果（无星级 + alone_for_refill），第 2 批直接留位无需重复开选格器！
+    st = MockKitchenState{};
+    st.picker_mode = 1;
+    st.has_old_badge = false;
+    ValueCookConfig mango_cfg = ValueCookConfig::from_json(R"({"least":"good","keep":2,"preview":false})");
+    const ValueUnit mango{2, "芒果", 0, 1, 0};
+    ValueCookPantrySpec mango_pantry{};
+    mango_pantry.dish_name = "芒果汁";
+    mango_pantry.proficiency_tier = 4;
+    mango_pantry.slot_accepts = {{"芒果"}, {"芒果"}};
+    mango_pantry.units_by_slot = {{mango}, {mango}};
+    mango_pantry.stock = {{mango, 22}}; // 可用 20 个 -> 10 份 = 2 批（5+5）
+    mango_cfg.pantry = mango_pantry;
+
+    const auto mango_res = run_value_cook_task(kctx, mango_cfg);
+    EXPECT_TRUE(mango_res.ok);
+    EXPECT_EQ(mango_res.portions_completed, 10);
+    EXPECT_EQ(mango_res.rounds_completed, 2);
+    EXPECT_EQ(st.slot_opens, 2); // 仅第 1 批开 2 格，第 2 批信任无星级独占续料直接留位！
+    EXPECT_EQ(st.cook_clicks, 2);
 }
 
 // 15) 预览模式（库存 + 实时灶台）保持成功，且实时灶台槽位预检接入 ctx.coastal_ai 神经品质复核
@@ -1033,6 +1346,260 @@ PETIT_TEST(value_cook_15_preview_and_live_stove_neural_precheck) {
     EXPECT_EQ(neural_veto_res.stop_reason, std::string("gold_slot"));
     EXPECT_TRUE(infer_calls >= 2);
     EXPECT_EQ(touch_backend.total_ops, 0);
+}
+
+// 16) 回归：烹饪硬停机 stop_reason（radiant_confirm_modal / hq_warning_modal / backpack_full）
+//     立即停机不切下一组合 + 实时灶台熟练度 OCR 守卫（非完美拒做、完美放行）。
+PETIT_TEST(value_cook_16_hard_stop_reasons_and_live_proficiency_guard) {
+    const ResourceResolver resolver(repo_resource_dir(), {});
+    petit::CoordMapper mapper(1280, 720);
+
+    auto make_hq_confirm_modal_frame = []() {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        img.fill_bgr(46, 52, 58);
+        auto fill_r = [&](int x, int y, int w, int h, std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+            for (int yy = y; yy < y + h; ++yy) {
+                for (int xx = x; xx < x + w; ++xx) {
+                    img.set_bgr(xx, yy, b, g, r);
+                }
+            }
+        };
+        // 严格对齐 MobileCookingVision::match_hq_modal_structure 三组参考色与 720p 几何：
+        fill_r(200, 75, 160, 60, 61, 65, 67);   // hdr_l
+        fill_r(920, 75, 160, 60, 61, 65, 67);   // hdr_r
+        fill_r(260, 450, 760, 110, 212, 234, 236); // body
+        fill_r(410, 600, 200, 44, 42, 46, 53);  // left_btn
+        fill_r(665, 600, 200, 44, 42, 46, 53);  // right_btn
+        return img;
+    };
+
+    // 16A) 遇 radiant_confirm_modal / hq_warning_modal / backpack_full 时立即硬停，绝不切到第 2 组搭配
+    const std::array<std::pair<const char*, const char*>, 3> modal_cases{{
+        {"radiant_confirm_modal", "确认使用焕彩生物进行烹饪？"},
+        {"hq_warning_modal", "确认使用高品质的食材进行烹饪？"},
+        {"backpack_full", "背包已满"},
+    }};
+
+    for (const auto& [expected_reason, trigger_text] : modal_cases) {
+        petit::CoastalAiBundle bundle{};
+        petit::BackpackPrototypeBank bank;
+        EXPECT_TRUE(bank.load_bank_bytes(build_three_class_bpbk()).ok());
+        EXPECT_TRUE(bank.load_catalog_json(R"({
+            "items": [
+                {"id": 41002, "n": "草鱼", "t": "Creatures", "c": 0},
+                {"id": 41005, "n": "罗非鱼", "t": "Creatures", "c": 0},
+                {"id": 41006, "n": "鲑鱼", "t": "Creatures", "c": 0}
+            ]
+        })").ok());
+        bundle.backpack_item_ai.set_bank(std::move(bank));
+
+        enum class Phase { Stove, Picker, AfterStart };
+        struct CaseState {
+            Phase phase = Phase::Stove;
+            int cook_clicks = 0;
+            int scan_idx = 0;
+        } cs;
+
+        bundle.backpack_item_ai.set_infer_hook_for_test(
+            [&](const float*, std::vector<float>& emb, std::vector<float>& quality,
+                std::vector<float>& state, std::string&) {
+                emb.assign(128, 0.0f);
+                if (cs.phase == Phase::Picker) {
+                    emb[static_cast<std::size_t>(cs.scan_idx % 3)] = 1.0f;
+                    ++cs.scan_idx;
+                } else {
+                    emb[0] = 1.0f;
+                }
+                quality = {5.0f, -5.0f, -5.0f, -5.0f, -5.0f}; // Normal
+                state = {-5.0f, -5.0f, -5.0f, -5.0f};
+                return true;
+            });
+
+        petit::Image stove_img = make_live_stove_frame(resolver, petit::CookingDetector::kSlotSwatchNormalBgr);
+        for (int y = 612; y < 632; ++y) {
+            std::uint8_t* row = stove_img.row(y);
+            for (int x = 910; x < 936; ++x) {
+                row[x * 3 + 0] = 30;
+                row[x * 3 + 1] = 220;
+                row[x * 3 + 2] = 250;
+            }
+        }
+        petit::Image modal_img = make_hq_confirm_modal_frame();
+        petit::Image picker_img(1280, 720, petit::PixelFormat::BGR24, 0);
+        picker_img.fill_bgr(212, 234, 236);
+        draw_picker_cell(picker_img, 136, 171, petit::CookingDetector::kSlotSwatchNormalBgr, 1, 10);
+        draw_picker_cell(picker_img, 204, 171, petit::CookingDetector::kSlotSwatchNormalBgr, 1, 10);
+        draw_picker_cell(picker_img, 272, 171, petit::CookingDetector::kSlotSwatchNormalBgr, 1, 10);
+
+        const bool is_backpack_full = (std::string_view(expected_reason) == "backpack_full");
+
+        class HardStopTouch final : public petit::ITouchBackend {
+        public:
+            CaseState& s;
+            explicit HardStopTouch(CaseState& st) : s(st) {}
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (s.phase == Phase::Stove) {
+                    if (x >= 1140 && y >= 260 && y <= 480) {
+                        s.phase = Phase::Picker;
+                    } else if (x >= 1040 && y >= 610) {
+                        s.phase = Phase::AfterStart;
+                        ++s.cook_clicks;
+                    }
+                } else if (s.phase == Phase::Picker && x >= 1180 && y <= 80) {
+                    s.phase = Phase::Stove;
+                } else if (s.phase == Phase::AfterStart && x >= 400 && x <= 620 && y >= 590) {
+                    // 取消弹窗后回到灶台
+                    s.phase = Phase::Stove;
+                }
+                return true;
+            }
+        };
+
+        class HardStopFrames final : public petit::IFrameSource {
+        public:
+            CaseState& s;
+            const petit::Image& stove;
+            const petit::Image& picker;
+            const petit::Image& modal;
+            bool bp_full;
+            HardStopFrames(CaseState& st, const petit::Image& sv, const petit::Image& pk,
+                           const petit::Image& md, bool bp)
+                : s(st), stove(sv), picker(pk), modal(md), bp_full(bp) {}
+            petit::Result<petit::Image> capture() override {
+                if (s.phase == Phase::Picker) return petit::Result<petit::Image>::success(picker.clone());
+                if (s.phase == Phase::AfterStart && !bp_full) {
+                    return petit::Result<petit::Image>::success(modal.clone());
+                }
+                return petit::Result<petit::Image>::success(stove.clone());
+            }
+        };
+
+        class HardStopOcr final : public petit::IOcrProvider {
+        public:
+            CaseState& s;
+            bool bp_full;
+            std::string trig;
+            HardStopOcr(CaseState& st, bool bp, std::string t)
+                : s(st), bp_full(bp), trig(std::move(t)) {}
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (s.phase == Phase::Picker && roi.x < 200 && roi.y < 100) {
+                    return {{"需放入鱼类", {110, 30, 120, 28}, 0.99}};
+                }
+                if (s.phase == Phase::Stove && roi.x >= 640 && roi.x <= 980 && roi.y >= 590 && roi.y <= 660) {
+                    return {{"5", roi, 0.99}};
+                }
+                if (s.phase == Phase::AfterStart) {
+                    if (bp_full && roi.y <= 260 && roi.w >= 400) {
+                        return {{trig, roi, 0.99}};
+                    }
+                    if (!bp_full && roi.y >= 60 && roi.y <= 200) {
+                        return {{trig, roi, 0.99}};
+                    }
+                }
+                return {};
+            }
+        };
+
+        HardStopTouch touch_be(cs);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        HardStopFrames frames(cs, stove_img, picker_img, modal_img, is_backpack_full);
+        HardStopOcr ocr(cs, is_backpack_full, trigger_text);
+        StaticClock clk;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        ctx.coastal_ai = &bundle;
+
+        // 提供 3 种鱼共 2+ 组可行搭配，验证遇硬停机原因后立刻止损，绝不切换下一搭配再次开火！
+        ValueCookConfig cfg = ValueCookConfig::from_json(R"({"least":"best","max_quality":"white","preview":false})");
+        ValueCookPantrySpec pantry{};
+        pantry.dish_name = "时鱼汤";
+        pantry.proficiency_tier = 4;
+        pantry.units_by_slot = {{kGrass, kTilapia, kSalmon}, {kGrass, kTilapia, kSalmon}};
+        pantry.stock = {{kGrass, 10}, {kTilapia, 10}, {kSalmon, 10}};
+        cfg.pantry = pantry;
+
+        const auto out = run_value_cook_task(ctx, cfg);
+        EXPECT_FALSE(out.ok);
+        EXPECT_EQ(out.stop_reason, std::string(expected_reason));
+        EXPECT_EQ(out.portions_completed, 0);
+        EXPECT_EQ(cs.cook_clicks, 1);
+    }
+
+    // 16B) 实时灶台模式熟练度 OCR 守卫：非完美（待掌握 / 精通 3/5）零点击即拒；完美放行进入选格流程
+    {
+        StaticFrameSource stove_frames(make_live_stove_frame(resolver, petit::CookingDetector::kSlotSwatchNormalBgr));
+        class BadgeOcr final : public petit::IOcrProvider {
+        public:
+            std::string title_text = "时鱼汤";
+            std::string badge_text;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (roi.x >= 500 && roi.x <= 560 && roi.y >= 180 && roi.y <= 220) {
+                    return {{title_text, roi, 0.99}};
+                }
+                if (roi.x >= 510 && roi.x <= 560 && roi.y >= 240 && roi.y <= 280 && !badge_text.empty()) {
+                    return {{badge_text, roi, 0.99}};
+                }
+                return {};
+            }
+        };
+
+        for (const char* non_perfect_badge : {"待掌握", "精通 3/5"}) {
+            CountingTouchBackend touch_be;
+            petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            BadgeOcr badge_ocr;
+            badge_ocr.badge_text = non_perfect_badge;
+            StaticClock clk;
+
+            TaskContext ctx{};
+            ctx.frames = &stove_frames;
+            ctx.touch = &guard;
+            ctx.ocr = &badge_ocr;
+            ctx.clock = &clk;
+            ctx.mapper = &mapper;
+            ctx.resolver = &resolver;
+
+            const ValueCookConfig live_cfg = ValueCookConfig::from_json(R"({"preview":false})");
+            const auto res = run_value_cook_task(ctx, live_cfg);
+            EXPECT_FALSE(res.ok);
+            EXPECT_EQ(res.stop_reason, std::string("not_perfect"));
+            EXPECT_EQ(touch_be.total_ops, 0);
+        }
+
+        // 「完美」徽章确认后不触发 not_perfect，而是正常推进到选格器（静态帧下返回 slot_picker_open_failed）
+        CountingTouchBackend touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        BadgeOcr perfect_ocr;
+        perfect_ocr.badge_text = "完美";
+        StaticClock clk;
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &stove_frames;
+        ctx.touch = &guard;
+        ctx.ocr = &perfect_ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+        const ValueCookConfig live_cfg = ValueCookConfig::from_json(R"({"preview":false})");
+        const auto res = run_value_cook_task(ctx, live_cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.stop_reason, std::string("slot_picker_open_failed"));
+        EXPECT_TRUE(std::any_of(logs.begin(), logs.end(), [](const std::string& l) {
+            return l.find("已核验当前灶台菜谱") != std::string::npos && l.find("完美") != std::string::npos;
+        }));
+    }
 }
 
 } // namespace

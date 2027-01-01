@@ -19,5 +19,23 @@
       "Flower_MaxTotalMinutes",
       "Flower_AutoJump"
     ]
+  },
+  {
+    "name": "PetitFlowerPlacement",
+    "entry": "PetitFlowerPlacement",
+    "label": "自动花朵摆阵",
+    "description": "在装修/种花模式中按杂交摆阵方案自动定位地块格位并拖放花朵植株（支持当前页优先摆放、预览核验与断点续摆），亦支持仅扫描花朵库存供工具排阵。",
+    "group": [
+      "gathering"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "FlowerPlacement_Mode",
+      "FlowerPlacement_PlanJson"
+    ]
   }
 ]

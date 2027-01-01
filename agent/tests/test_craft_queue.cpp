@@ -364,6 +364,49 @@ PETIT_TEST(craft_plan_validation_and_config_offsets) {
         R"({"session":"s1","platform":"pc","queue":[{"name":"A","count":1}]})");
     EXPECT_EQ(cfg_pc.stepper_offsets.plus_dx, 97);
     EXPECT_EQ(cfg_pc.stepper_offsets.plus_dy, -67);
+
+    // 校验 UI 经由 CraftQueue_PlanJson 下发的 plan_json 字符串契约（空提示 / 对象缺 session 自动补齐 / 原始数组 / 非法 JSON）
+    const auto cfg_empty_pj = petit::CraftQueueConfig::from_json(R"({"plan_json":""})");
+    EXPECT_FALSE(cfg_empty_pj.plan_valid);
+    EXPECT_TRUE(cfg_empty_pj.plan_error.find("为空") != std::string::npos);
+
+    const auto cfg_obj_pj = petit::CraftQueueConfig::from_json(
+        R"({"plan_json":"{\"queue\":[{\"name\":\"简木板桥\",\"count\":3}]}"})");
+    EXPECT_TRUE(cfg_obj_pj.plan_valid);
+    EXPECT_EQ(cfg_obj_pj.plan.session, std::string("ui_craft_queue"));
+    EXPECT_EQ(cfg_obj_pj.plan.orders.size(), 1u);
+    EXPECT_EQ(cfg_obj_pj.plan.orders[0].name, std::string("简木板桥"));
+    EXPECT_EQ(cfg_obj_pj.plan.orders[0].count, 3);
+
+    const auto cfg_arr_pj = petit::CraftQueueConfig::from_json(
+        R"({"plan_json":"[{\"name\":\"简木斜坡\",\"count\":2}]"})");
+    EXPECT_TRUE(cfg_arr_pj.plan_valid);
+    EXPECT_EQ(cfg_arr_pj.plan.orders.size(), 1u);
+    EXPECT_EQ(cfg_arr_pj.plan.orders[0].count, 2);
+
+    const auto cfg_bad_pj = petit::CraftQueueConfig::from_json(R"({"plan_json":"{bad"})");
+    EXPECT_FALSE(cfg_bad_pj.plan_valid);
+
+    // 校验 plan_json 内嵌 account_key 透传、外层优先与 "default" 占位跳过
+    const auto cfg_nested_acct = petit::CraftQueueConfig::from_json(
+        R"({"plan_json":"{\"account_key\":\"acct_inner_1\",\"queue\":[{\"name\":\"简木板桥\",\"count\":2}]}"})");
+    EXPECT_TRUE(cfg_nested_acct.plan_valid);
+    EXPECT_EQ(cfg_nested_acct.account_key, std::string("acct_inner_1"));
+
+    const auto cfg_outer_wins = petit::CraftQueueConfig::from_json(
+        R"({"account_key":"acct_outer","plan_json":"{\"account_key\":\"acct_inner\",\"queue\":[{\"name\":\"简木板桥\",\"count\":2}]}"})");
+    EXPECT_TRUE(cfg_outer_wins.plan_valid);
+    EXPECT_EQ(cfg_outer_wins.account_key, std::string("acct_outer"));
+
+    const auto cfg_nested_default = petit::CraftQueueConfig::from_json(
+        R"({"plan_json":"{\"account_key\":\"default\",\"queue\":[{\"name\":\"简木板桥\",\"count\":2}]}"})");
+    EXPECT_TRUE(cfg_nested_default.plan_valid);
+    EXPECT_TRUE(cfg_nested_default.account_key.empty());
+
+    const auto cfg_outer_default_fallback = petit::CraftQueueConfig::from_json(
+        R"({"account_key":"DEFAULT","plan_json":"{\"account_key\":\"acct_real_9\",\"queue\":[{\"name\":\"简木板桥\",\"count\":2}]}"})");
+    EXPECT_TRUE(cfg_outer_default_fallback.plan_valid);
+    EXPECT_EQ(cfg_outer_default_fallback.account_key, std::string("acct_real_9"));
 }
 
 // 2. 校验 HSV 黄色数量气泡隔离、[1-9]\d? 解析、卡片双标记与确认按钮可用态检测。

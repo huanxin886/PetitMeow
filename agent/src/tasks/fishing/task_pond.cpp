@@ -754,7 +754,7 @@ void PondPatrolSession::run() {
             detail::emit_info(ctx, "鱼塘沿线钓鱼开局已自动压至俯视角");
         }
     }
-    if (!tuning.running_mode) {
+    if (!tuning.running_mode && cfg.no_catch_notify) {
         pond_no_catch_alert.start(start_s, route_metrics.paused_s());
     }
 

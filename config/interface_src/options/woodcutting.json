@@ -239,5 +239,33 @@
     "$vars": {
       "node": "PetitAutoWoodcutting"
     }
+  },
+  "WoodcutPickup_WalkMode": {
+    "$kind": "select",
+    "label": "沿线行走模式",
+    "description": "选择林区白线独立拾取掉落物的行走与视角方式（绝不挥斧砍树、绝不进食）。",
+    "node": "PetitWoodcutPickup",
+    "param": "walk_mode",
+    "default_case": "forward",
+    "cases": [
+      {"name": "forward", "label": "正向沿线（默认）"},
+      {"name": "side", "label": "侧向平移"},
+      {"name": "low_angle", "label": "低俯角倒走"}
+    ]
+  },
+  "WoodcutPickup_MaxMinutes": {
+    "$kind": "select",
+    "label": "最长运行时长",
+    "description": "林区独立拾取掉落物的单次安全时间上限（环线连续两圈无新掉落也会提前自动收工）。",
+    "node": "PetitWoodcutPickup",
+    "param": "max_duration_minutes",
+    "default_case": "30",
+    "cases": [
+      {"name": "15", "label": "15 分钟", "value": 15},
+      {"name": "30", "label": "30 分钟（默认）", "value": 30},
+      {"name": "60", "label": "60 分钟", "value": 60},
+      {"name": "120", "label": "120 分钟", "value": 120},
+      {"name": "1440", "label": "不限（最长 24 小时）", "value": 1440}
+    ]
   }
 }

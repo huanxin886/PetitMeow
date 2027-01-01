@@ -584,6 +584,27 @@ PETIT_TEST(RhythmFreePressVisionScoreAndBannerHardGuard) {
     EXPECT_NEAR(detect_free_press_score(hit_frame_bgra.view(), ImageView{}, false), 0.0, 1e-12);
 }
 
+PETIT_TEST(BenchmarkDirRunnerSchemaAndGuards) {
+    using namespace petit;
+
+    // 空路径与不存在目录均须安全返回结构化 schema v1 错误报告（零崩溃、脱敏无路径泄漏）。
+    const auto empty_rep = run_onnx_models_benchmark_dir(std::filesystem::path{}, 2, 1, 5);
+    EXPECT_FALSE(empty_rep.ok);
+    EXPECT_EQ(empty_rep.error_code, std::string("MODELS_DIR_EMPTY"));
+    const auto empty_json = parse_json(empty_rep.to_json());
+    EXPECT_TRUE(empty_json.ok() && empty_json.value.is_object());
+    EXPECT_EQ(require_json_field(empty_json.value, "schema_version").as_int(), 1);
+    EXPECT_FALSE(require_json_field(empty_json.value, "ok").as_bool());
+    EXPECT_EQ(require_json_field(empty_json.value, "error_code").as_string(), "MODELS_DIR_EMPTY");
+
+    const auto missing_rep =
+        run_onnx_models_benchmark_dir(std::filesystem::path("/nonexistent/petit_models_dir_404"), 2, 1, 5);
+    EXPECT_FALSE(missing_rep.ok);
+    EXPECT_EQ(missing_rep.error_code, std::string("MODELS_DIR_NOT_FOUND"));
+    const std::string missing_dump = missing_rep.to_json();
+    EXPECT_TRUE(missing_dump.find("petit_models_dir_404") == std::string::npos);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

@@ -410,7 +410,7 @@
     "action": "DoNothing",
     "post_delay": 300,
     "timeout": 6000,
-    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_SelectDailyTab", "PetitClaimBazaarDaily_ClaimLoop", "PetitUi_ReturnWorldHud"],
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_SelectDailyTab", "PetitClaimBazaarDaily_ClaimLoop", "PetitClaimBazaarDaily_AfterClaim"],
     "on_error": ["PetitUi_ReturnWorldHud"]
   },
   "PetitClaimBazaarDaily_SelectDailyTab": {
@@ -421,7 +421,7 @@
     "max_hit": 1,
     "post_delay": 500,
     "timeout": 5000,
-    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_ClaimLoop", "PetitUi_ReturnWorldHud"],
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_ClaimLoop", "PetitClaimBazaarDaily_AfterClaim"],
     "on_error": ["PetitUi_ReturnWorldHud"]
   },
   "PetitClaimBazaarDaily_ClaimLoop": {
@@ -432,7 +432,60 @@
     "max_hit": 12,
     "post_delay": 550,
     "timeout": 5000,
-    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_ClaimLoop", "PetitUi_ReturnWorldHud"],
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_ClaimLoop", "PetitClaimBazaarDaily_AfterClaim"],
+    "on_error": ["PetitClaimBazaarDaily_AfterClaim"]
+  },
+  "PetitClaimBazaarDaily_AfterClaim": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "max_hit": 1,
+    "timeout": 4000,
+    "next": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimBazaarDaily_CloseForHome": {
+    "recognition": "TemplateMatch",
+    "template": "ui/close_x.png",
+    "threshold": 0.75,
+    "roi": [0, 0, 1280, 160],
+    "action": "Click",
+    "max_hit": 4,
+    "post_delay": 500,
+    "timeout": 2000,
+    "next": ["[JumpBack]PetitUi_DismissRewardPopup", "[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_TapReturnHomeIcon", "PetitClaimBazaarDaily_TapReturnHomeText", "PetitClaimBazaarDaily_CloseForHome", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimBazaarDaily_TapReturnHomeIcon": {
+    "recognition": "TemplateMatch",
+    "template": "ui/return_home.png",
+    "threshold": 0.72,
+    "roi": [880, 0, 0, 120],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 700,
+    "timeout": 4000,
+    "next": ["[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_ConfirmReturnHome", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimBazaarDaily_TapReturnHomeText": {
+    "recognition": "OCR",
+    "expected": ["回家", "返回星球", "离开星球"],
+    "roi": [880, 0, 0, 120],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 700,
+    "timeout": 4000,
+    "next": ["[JumpBack]PetitUi_GuardOverlay", "PetitClaimBazaarDaily_ConfirmReturnHome", "PetitUi_ReturnWorldHud"],
+    "on_error": ["PetitUi_ReturnWorldHud"]
+  },
+  "PetitClaimBazaarDaily_ConfirmReturnHome": {
+    "recognition": "OCR",
+    "expected": ["^确认$", "^确定$"],
+    "roi": [320, 400, 640, 160],
+    "action": "Click",
+    "max_hit": 2,
+    "post_delay": 1500,
+    "timeout": 5000,
+    "next": ["[JumpBack]PetitUi_GuardOverlay", "PetitUi_ReturnWorldHud"],
     "on_error": ["PetitUi_ReturnWorldHud"]
   },
 

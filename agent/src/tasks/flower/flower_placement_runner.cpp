@@ -802,19 +802,61 @@ FlowerPlacementResult run_flower_placement(TaskContext& ctx,
                                            std::string_view params_json,
                                            const std::filesystem::path& data_dir_override) {
     const auto parsed = parse_json(params_json.empty() ? "{}" : params_json);
-    if (!parsed.ok()) {
+    if (!parsed.ok() || !parsed.value.is_object()) {
         FlowerPlacementResult res{};
         res.ok = false;
         res.message = "已停止。摆阵参数 JSON 格式无效。";
         ctx.emit_log("【自动摆阵】" + res.message);
         return res;
     }
+
+    // 兼容 UI 经由 FlowerPlacement_PlanJson 下发的 plan_json 字符串，同时尊重顶层显式 mode 覆写。
+    JsonValue effective_params = parsed.value;
+    std::string explicit_mode;
+    if (const auto* mv = parsed.value.find("mode"); mv != nullptr && mv->is_string()) {
+        explicit_mode = common::to_lower_ascii(common::trim_ascii(mv->as_string()));
+    }
+    if (const auto* pj = parsed.value.find("plan_json"); pj != nullptr && pj->is_string()) {
+        const std::string raw_plan = common::trim_ascii(pj->as_string());
+        if (!raw_plan.empty()) {
+            const auto nested = parse_json(raw_plan);
+            if (!nested.ok() || !nested.value.is_object()) {
+                FlowerPlacementResult res{};
+                res.ok = false;
+                res.message = "已停止。摆阵方案 plan_json 格式无效，需为包含 rows/cols/cells 的 JSON 对象。";
+                ctx.emit_log("【自动摆阵】" + res.message);
+                return res;
+            }
+            for (const auto& [k, v] : nested.value.as_object()) {
+                if (k == "mode" && !explicit_mode.empty()) {
+                    continue;
+                }
+                effective_params.set(k, v);
+            }
+        }
+    }
+
+    const std::string final_mode = [&]() {
+        if (const auto* mv = effective_params.find("mode"); mv != nullptr && mv->is_string()) {
+            return common::to_lower_ascii(common::trim_ascii(mv->as_string()));
+        }
+        return std::string("place");
+    }();
+    if (final_mode != "scan" && effective_params.find("cells") == nullptr &&
+        effective_params.find("rows") == nullptr) {
+        FlowerPlacementResult res{};
+        res.ok = false;
+        res.message = "已停止。当前为自动摆阵放置模式但未提供摆阵方案 JSON，请先在选项 FlowerPlacement_PlanJson 中填写方案或通过花朵工具下发，亦可将模式切换为「扫描库存(scan)」。";
+        ctx.emit_log("【自动摆阵】" + res.message);
+        return res;
+    }
+
     std::filesystem::path data_dir = data_dir_override;
     if (data_dir.empty() && ctx.resolver != nullptr) {
         data_dir = ctx.resolver->overrides_root();
     }
     flower_place_detail::FlowerPlacementRunner runner(ctx, data_dir);
-    return runner.run(parsed.value);
+    return runner.run(effective_params);
 }
 
 } // namespace petit

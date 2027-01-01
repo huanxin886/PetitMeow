@@ -134,6 +134,11 @@ SixPondFishingConfig SixPondFishingConfig::from_json(std::string_view json_text)
     cfg.enable_sprint = read_bool("enable_sprint", cfg.enable_sprint);
     cfg.bite_timeout_s = read_double("bite_timeout_s", cfg.bite_timeout_s, 8.0, 40.0);
     cfg.reel_timeout_s = read_double("reel_timeout_s", cfg.reel_timeout_s, 15.0, 120.0);
+    cfg.no_catch_notify = read_bool("no_catch_notify", cfg.no_catch_notify);
+    cfg.auto_accept_visit = read_bool("auto_accept_visit", cfg.auto_accept_visit);
+    if (const JsonValue* vw = o.find("visit_whitelist"); vw != nullptr && vw->is_string()) {
+        cfg.visit_whitelist = vw->as_string();
+    }
     cfg.auto_claim_footprints = read_bool("auto_claim_footprints", cfg.auto_claim_footprints);
     parse_footprints_schedule_json(o, cfg.footprints_schedule);
     cfg.radiant_screenshot.enabled = read_bool("auto_radiant_screenshot", cfg.radiant_screenshot.enabled);

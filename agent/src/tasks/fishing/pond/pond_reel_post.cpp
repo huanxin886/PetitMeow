@@ -300,8 +300,10 @@ PondFlow PondPatrolSession::run_pond_reel_and_post(PondTickState& ts,
                 funnel.record_catch();
                 // 正常上鱼后清空旧跳过区，防止此前单竿失败遗留的禁区圈误杀同池剩余真鱼。
                 fail_skip_zone.clear();
-                pond_no_catch_alert.sync_paused_total(route_metrics.paused_s());
-                pond_no_catch_alert.on_catch(ctx, ctx.clock->now_s());
+                if (cfg.no_catch_notify) {
+                    pond_no_catch_alert.sync_paused_total(route_metrics.paused_s());
+                    pond_no_catch_alert.on_catch(ctx, ctx.clock->now_s());
+                }
                 emit_fishing_shot(ctx, "pond_catch", tracked.is_gold ? "gold" : "normal", nullptr, &shot_throttle);
             } else if (reel == detail::PondReelOutcome::Miss) {
                 // 严守 Run 78 坐标系隔离不变量：仅使用巡逻视角锚点写入 fail_skip_zone，

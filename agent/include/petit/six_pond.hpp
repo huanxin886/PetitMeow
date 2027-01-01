@@ -480,6 +480,9 @@ struct SixPondFishingConfig {
     bool enable_sprint = true;                // 移动触控自动维持奔跑
     double bite_timeout_s = 20.0;             // [8.0, 40.0]
     double reel_timeout_s = 60.0;             // [15.0, 120.0]
+    bool no_catch_notify = true;              // 5 分钟无渔获提醒通知开关（默认开启，直通 NoCatchAlertTracker）
+    bool auto_accept_visit = false;           // #1853 巡回安全时机自动同意白名单好友的拜访星球申请（默认关闭）
+    std::string visit_whitelist;              // #1853 拜访白名单好友昵称（以全角「；」或半角「;」分隔）
     bool auto_claim_footprints = false;
     FootprintsScheduleConfig footprints_schedule{};
     RadiantScreenshotConfig radiant_screenshot{};

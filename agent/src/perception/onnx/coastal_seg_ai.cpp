@@ -448,9 +448,12 @@ std::optional<CoastalSegResult> CoastalSegmenterAI::segment(const ImageView& bgr
 
 std::string normalize_inland_line_model(std::string_view raw) {
     const std::string norm = common::to_lower_ascii(common::compact_ascii_ws(raw));
-    // 历史 v6/v4 配置键自动收口至现役唯一主力 v7，未知值返回空串触发配置校验拒绝。
+    // 历史 v6/v4 配置键自动收口至现役唯一主力 v7；"cv"/"vision"/"none" 显式启用纯视觉模式；未知值返回空串触发配置校验拒绝。
     if (norm.empty() || norm == "v7" || norm == "v6" || norm == "v4") {
         return "v7";
+    }
+    if (norm == "cv" || norm == "vision" || norm == "none") {
+        return "cv";
     }
     return {};
 }

@@ -206,19 +206,21 @@ WoodcutPickupConfig WoodcutPickupConfig::from_json(const JsonValue& p) {
 
     cfg.back = common::json_bool(p, "back", false);
 
-    if (p.contains("max_duration_s")) {
+    // 优先读取分钟级选项（兼容 UI 选项覆写默认 pipeline 中的 max_duration_s）。
+    if (p.contains("max_duration_minutes") || p.contains("max_minutes")) {
+        const char* key = p.contains("max_duration_minutes") ? "max_duration_minutes" : "max_minutes";
+        const double mins = common::json_double(p, key, -1.0);
+        if (!std::isfinite(mins) || mins <= 0.0) {
+            cfg.valid = false;
+        } else {
+            cfg.max_duration_s = std::clamp(mins * 60.0, 1.0, 86400.0);
+        }
+    } else if (p.contains("max_duration_s")) {
         const double dur = common::json_double(p, "max_duration_s", -1.0);
         if (!std::isfinite(dur) || dur <= 0.0) {
             cfg.valid = false;
         } else {
             cfg.max_duration_s = std::clamp(dur, 1.0, 86400.0);
-        }
-    } else if (p.contains("max_duration_minutes")) {
-        const double mins = common::json_double(p, "max_duration_minutes", -1.0);
-        if (!std::isfinite(mins) || mins <= 0.0) {
-            cfg.valid = false;
-        } else {
-            cfg.max_duration_s = std::clamp(mins * 60.0, 1.0, 86400.0);
         }
     }
 

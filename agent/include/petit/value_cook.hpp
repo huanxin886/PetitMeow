@@ -205,6 +205,38 @@ struct ValueCookTaskResult {
     std::vector<ValueCombo> planned_schedule;
 };
 
+struct ValueCookPickerCell {
+    int col = 0;               // 0..3（720p 左侧 4 列食材网格）
+    int row = 0;               // 当前页行号（0 起）
+    Point center{};            // 帧内像素坐标
+    MobileCookSlotRarity rarity = MobileCookSlotRarity::Unknown;
+    int stars = 0;             // 0 表示无星级，1..3 表示星级
+    std::optional<int> count;  // 堆叠数量（读不出时为 std::nullopt）
+    std::string name;          // 识别出的食材标准中文名（来自神经原型库或详情卡 OCR）
+    int item_id = 0;
+    bool greyed = false;       // 灰显不可选（该槽位不接受此食材）
+    bool has_minus_badge = false;
+    Point minus_pt{};          // 橙色去料「-」角标中心（用于清空旧选料）
+};
+
+// 检测灶台右侧槽位点开后的左侧食材选择列表是否已打开（标题 OCR 或 4 列网格特征）。
+[[nodiscard]] bool is_value_cook_slot_picker_open(TaskContext& ctx,
+                                                  const ImageView& frame_bgr,
+                                                  const CoordMapper& mapper);
+
+// 扫描灶台选格列表当前页的可见食材格位（复用 720p 4 列网格、品质底色分类、奶油星标与堆叠数字识别）。
+[[nodiscard]] std::vector<ValueCookPickerCell> scan_value_cook_picker_page(
+    TaskContext& ctx,
+    const ImageView& frame_bgr,
+    const CoordMapper& mapper,
+    const BackpackItemRecognizer* recognizer = nullptr);
+
+// 校验候选格位是否满足性价比做饭的全部安全护栏（禁炫彩/未知、品质上限、星级上限与保留件数）。
+[[nodiscard]] bool value_cook_picker_cell_allowed(const ValueCookPickerCell& cell,
+                                                  const ValueCookConfig& cfg,
+                                                  int required_portions = 1,
+                                                  std::string* blocked_reason_out = nullptr) noexcept;
+
 [[nodiscard]] bool validate_value_cook_config(const ValueCookConfig& cfg,
                                               const IngredientTierTable& tiers,
                                               std::map<std::string, int>* kind_limits_out = nullptr,

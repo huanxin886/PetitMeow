@@ -2236,6 +2236,9 @@ public:
             }
             // 会话启动时清空跨任务遗留的 v037 增益先验，避免与其他钓鱼模式互相串扰。
             detail::reset_v037_session_gain_prior();
+            if (cfg_.no_catch_notify) {
+                no_catch_alert_.start(start_s_);
+            }
             if (!ctx_.hud_probe->is_rod_equipped(first.raw.view(), *ctx_.mapper)) {
                 bool rod_stopped = false;
                 (void)internal::ensure_six_pond_rod_equipped(ctx_, "开局", deadline_s_, 2, &rod_stopped);
@@ -2366,7 +2369,7 @@ private:
             sync_async_settlement(/*drain_all=*/false);
         }
         const double now_s = ctx_.clock->now_s();
-        if (!is_final) {
+        if (!is_final && cfg_.no_catch_notify) {
             no_catch_alert_.tick(ctx_, now_s);
         }
         if (!meter_.should_report(now_s, is_final)) {
@@ -2409,10 +2412,11 @@ private:
         const auto cap = internal::capture_six_frame(ctx_, true);
         if (!cap.ok) return Result<bool>::failure(cap.error);
 
-        // 先通过本仓 L2 弹窗/断网守卫清理可能遮挡
+        // 先通过本仓 L2 弹窗/断网守卫清理可能遮挡（含白名单拜访自动同意 #1853）
         const auto g = detail::guard_pond_patrol_overlay(
             ctx_, stick_, cap.raw.view(), popup_state_, /*allow_blurred_rod_hint=*/true,
-            nullptr, &overlay_guard_, &dialogue_service_);
+            nullptr, &overlay_guard_, &dialogue_service_,
+            cfg_.auto_accept_visit, cfg_.visit_whitelist);
         if (g == detail::PondPopupGuardOutcome::Stopped || ctx_.should_stop()) {
             return Result<bool>::failure("手动停止");
         }
@@ -4441,7 +4445,8 @@ private:
                 last_visit_guard_s = guard_now_s;
                 const auto guard = detail::guard_pond_patrol_overlay(
                     ctx_, stick_, cap.raw.view(), popup_state_, /*allow_blurred_rod_hint=*/true,
-                    nullptr, &overlay_guard_, &dialogue_service_);
+                    nullptr, &overlay_guard_, &dialogue_service_,
+                    cfg_.auto_accept_visit, cfg_.visit_whitelist);
                 if (guard == detail::PondPopupGuardOutcome::Stopped || ctx_.should_stop()) {
                     return LoopExit::Stopped;
                 }
@@ -5126,13 +5131,24 @@ private:
                         phys_state_.pond_side = SixPondPondSideState::SinglePool;
                     }
                 }
+                std::function<bool(const ImageView&)> passive_visit_poll;
+                if (cfg_.auto_accept_visit && has_visit_whitelist(cfg_.visit_whitelist)) {
+                    passive_visit_poll = [this](const ImageView& fv) {
+                        const auto vst = detail::handle_pond_visit_request(
+                            ctx_, fv, popup_state_.visit_request,
+                            cfg_.auto_accept_visit, cfg_.visit_whitelist,
+                            [this]() { stick_.release_all(TouchReleaseReason::Interact); });
+                        return vst == detail::PondVisitRequestStatus::Clicked ||
+                               vst == detail::PondVisitRequestStatus::Stopped;
+                    };
+                }
                 const double reel_t0_s = ctx_.clock->now_s();
                 const auto reel_outcome = fishing_core::run_one_bite_and_reel(
                     ctx_, core_cfg, illum_cache_, sub_out_, last_call_check_s_,
                     nullptr, deadline_s_, eff_bobber, &pstats_, target.is_gold,
                     /*strict_pond_result=*/true, /*already_bitten=*/false,
                     /*allow_visual_toast_fallback=*/true, post_wait_s,
-                    cfg_.fast_bite, ImageView{}, {}, knock_silence_s, &net_guard_);
+                    cfg_.fast_bite, ImageView{}, std::move(passive_visit_poll), knock_silence_s, &net_guard_);
                 const double reel_elapsed_s = std::max(0.0, ctx_.clock->now_s() - reel_t0_s);
 
                 // 回收本竿立即计数（异步 OCR 名称/新图鉴将在下一竿或结束前于主线程 poll/drain 安全合入）
@@ -5182,7 +5198,7 @@ private:
                     same_tgt_fail_streak = 0;
                     same_tgt_saw_invalid = false;
                     funnel_.record_catch();
-                    if (!cfg_.route_only) {
+                    if (!cfg_.route_only && cfg_.no_catch_notify) {
                         no_catch_alert_.on_catch(ctx_, ctx_.clock->now_s());
                     }
                     if (cfg_.auto_claim_footprints) {

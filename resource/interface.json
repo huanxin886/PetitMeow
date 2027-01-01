@@ -7,10 +7,10 @@
   "mirrorchyan_multiplatform": true,
   "welcome": [
     "## 免费开源声明\n**⚠️ 重要防骗提示：星布喵 (PetitMeow) 是完全免费、公开源码的开源项目！**\n\n如果您是通过任何渠道**付费购买**的本软件、安装包、代安装服务或付费进群获取的，您已经遭遇倒卖诈骗，**请立刻申请退款并举报商家！**\n\n- 官方唯一开源仓库：GitHub 仓库 huanxin886 下的 PetitMeow\n- 本项目永不收费、不设卡密、不出售任何付费版本，请勿向任何第三方付款。",
-    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 55 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图，启动时仅匿名只读拉取公开在线公告（不上传任何设备或账号数据，可在设置页关闭）；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
+    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 56 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图，启动时仅匿名只读拉取公开在线公告（不上传任何设备或账号数据，可在设置页关闭）；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
     "## 首次使用提示\n内置 50 组（100 张 720P 与 1080P 无损）触屏视觉模板，已适配手机端 30 FPS 锁帧环境。不同机型与屏幕比例下，如 18 个点位或 33 个识别框存在偏移，请通过悬浮球或设置页进入「实机校准模式」拖拽调整并保存到 overrides 目录。"
   ],
-  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 55 项任务。",
+  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 56 项任务。",
   "contact": "问题反馈与交流请前往 GitHub 仓库 huanxin886 下的 PetitMeow Issues 页面。",
   "license": "LICENSE",
   "github": "https://github.com/huanxin886/PetitMeow",
@@ -247,7 +247,7 @@
       "name": "PetitClaimBazaarDaily",
       "entry": "PetitClaimBazaarDaily",
       "label": "领取星空街市日常",
-      "description": "自动扫描并领取星空街市日常面板中的可领奖励并清理弹窗。",
+      "description": "自动扫描并领取星空街市日常面板中的可领奖励并清理弹窗，可选领奖后自动返回自家星球。",
       "group": [
         "routine"
       ],
@@ -257,7 +257,8 @@
       ],
       "default_check": false,
       "option": [
-        "BazaarDaily_MaxRounds"
+        "BazaarDaily_MaxRounds",
+        "BazaarDaily_AutoReturnHome"
       ]
     },
     {
@@ -365,7 +366,11 @@
       "controller": [
         "petit_android"
       ],
-      "default_check": false
+      "default_check": false,
+      "option": [
+        "BackpackScan_Tabs",
+        "BackpackScan_AutoOpen"
+      ]
     },
     {
       "name": "PetitNpcChat",
@@ -440,7 +445,14 @@
       "controller": [
         "petit_android"
       ],
-      "default_check": false
+      "default_check": false,
+      "option": [
+        "StaminaResupply_Recipe",
+        "StaminaResupply_CookRounds",
+        "StaminaResupply_MaxQuality",
+        "StaminaResupply_BuyIngredients",
+        "StaminaResupply_ReturnToCoast"
+      ]
     },
     {
       "name": "PetitFixedFishing",
@@ -571,6 +583,7 @@
         "PondFish_GentleRedline",
         "PondFish_UseKnockAudio",
         "PondFish_FastBite",
+        "PondFish_NoCatchNotify",
         "PondFish_AutoAcceptVisit",
         "PondFish_UseOnnx"
       ]
@@ -628,6 +641,8 @@
         "SixPond_BiteTimeoutS",
         "SixPond_ReelTimeoutS",
         "SixPond_EnableSprint",
+        "SixPond_NoCatchNotify",
+        "SixPond_AutoAcceptVisit",
         "SixPond_UseKnockAudio",
         "SixPond_UseOnnx",
         "SixPond_Debug"
@@ -753,7 +768,11 @@
       "controller": [
         "petit_android"
       ],
-      "default_check": false
+      "default_check": false,
+      "option": [
+        "WoodcutPickup_WalkMode",
+        "WoodcutPickup_MaxMinutes"
+      ]
     },
     {
       "name": "PetitAutoFlowerPicking",
@@ -774,6 +793,24 @@
         "Flower_HoldPickupSeconds",
         "Flower_MaxTotalMinutes",
         "Flower_AutoJump"
+      ]
+    },
+    {
+      "name": "PetitFlowerPlacement",
+      "entry": "PetitFlowerPlacement",
+      "label": "自动花朵摆阵",
+      "description": "在装修/种花模式中按杂交摆阵方案自动定位地块格位并拖放花朵植株（支持当前页优先摆放、预览核验与断点续摆），亦支持仅扫描花朵库存供工具排阵。",
+      "group": [
+        "gathering"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "FlowerPlacement_Mode",
+        "FlowerPlacement_PlanJson"
       ]
     },
     {
@@ -807,7 +844,7 @@
       "name": "PetitValueCook",
       "entry": "PetitValueCook",
       "label": "性价比凑整烹饪",
-      "description": "基于分档食材价值表与 10 分位凑整算法自动规划最优多食材配方（支持无星级续料保护与品质/星级上限守卫），在灶台界面自动批量烹饪最大化碎钱收益。",
+      "description": "基于分档食材价值表与 10 分位凑整算法自动规划最优多食材配方（支持移动端灶台自动选格换料、无星级续料保护与品质/星级/保留件数守卫），在灶台界面自动批量烹饪最大化碎钱收益。",
       "group": [
         "crafting"
       ],
@@ -815,7 +852,19 @@
       "controller": [
         "petit_android"
       ],
-      "default_check": false
+      "default_check": false,
+      "option": [
+        "ValueCook_Least",
+        "ValueCook_MaxPortions",
+        "ValueCook_FruitTier",
+        "ValueCook_VegetableTier",
+        "ValueCook_FishTier",
+        "ValueCook_FlowerTier",
+        "ValueCook_MaxQuality",
+        "ValueCook_MaxStars",
+        "ValueCook_Keep",
+        "ValueCook_Preview"
+      ]
     },
     {
       "name": "PetitAssistCrafting",
@@ -850,7 +899,10 @@
       "controller": [
         "petit_android"
       ],
-      "default_check": false
+      "default_check": false,
+      "option": [
+        "CraftQueue_PlanJson"
+      ]
     },
     {
       "name": "PetitAutoRhythm",
@@ -1029,6 +1081,7 @@
       "option": [
         "Explore_EnableRhythm",
         "Explore_EnableRhythmAudio",
+        "Explore_EnableRhythmFreePress",
         "Explore_EnableDialogue",
         "Explore_EnableAutoEat",
         "Explore_EnableAutoReel",
@@ -7992,7 +8045,7 @@
     "PondFish_LineModel": {
       "type": "select",
       "label": "白线寻路模型",
-      "description": "选择鱼塘白线与水面识别使用的本地 AI 模型：默认使用多光照 4 类 v7 模型（480×288，兼顾晴天/黄昏/夜晚与木桥/耕土分离）；也可回切 4 类 v6 或 3 类轻量经典 v4 模型（缺失时按所选→v7→v6→v4→CV 自动回退）。",
+      "description": "选择鱼塘白线与水面识别后端：默认使用多光照 4 类 v7 AI 模型（480×288，兼顾晴天/黄昏/夜晚与木桥/耕土分离）；低配或排障时可切换为纯视觉 CV（不加载 ONNX 模型）。",
       "default_case": "v7",
       "cases": [
         {
@@ -8001,29 +8054,20 @@
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
-                "line_model": "v7"
+                "line_model": "v7",
+                "use_onnx": true
               }
             }
           }
         },
         {
-          "name": "v6",
-          "label": "四类经典 v6（480×288）",
+          "name": "cv",
+          "label": "纯视觉 CV（不加载 ONNX 模型）",
           "pipeline_override": {
             "PetitInlandLakeFishing": {
               "custom_action_param": {
-                "line_model": "v6"
-              }
-            }
-          }
-        },
-        {
-          "name": "v4",
-          "label": "三类轻量经典 v4（320×192，量化版）",
-          "pipeline_override": {
-            "PetitInlandLakeFishing": {
-              "custom_action_param": {
-                "line_model": "v4"
+                "line_model": "cv",
+                "use_onnx": false
               }
             }
           }
@@ -8191,6 +8235,36 @@
           }
         }
       }
+    },
+    "PondFish_NoCatchNotify": {
+      "type": "switch",
+      "label": "5 分钟无渔获提醒",
+      "description": "开启后连续 5 分钟无新渔获（自动剔除暂停、重连与脱卡耗时）将通过本地通知与结构化告警提醒，关闭则静默巡钓（默认开启）。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "no_catch_notify": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（默认，5 分钟提醒）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "no_catch_notify": true
+              }
+            }
+          }
+        }
+      ]
     },
     "PondFish_AutoAcceptVisit": {
       "type": "switch",
@@ -8625,6 +8699,89 @@
           }
         }
       ]
+    },
+    "SixPond_NoCatchNotify": {
+      "type": "switch",
+      "label": "5 分钟无渔获提醒",
+      "description": "开启后连续 5 分钟无新渔获将触发告警与通知提醒（仅寻路模式不生效），关闭则静默运行（默认开启）。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "no_catch_notify": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（默认，5 分钟提醒）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "no_catch_notify": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_AutoAcceptVisit": {
+      "type": "switch",
+      "label": "自动通过白名单好友的拜访星球申请",
+      "description": "开启后，双排六池钓鱼在安全时机（站内守卫、恢复与等咬期间）检查右上角拜访星球申请弹窗；申请人昵称在白名单内且连续两帧一致时自动同意（#1853）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "auto_accept_visit": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（仅同意白名单好友）",
+          "option": [
+            "SixPond_VisitWhitelist"
+          ],
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "auto_accept_visit": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_VisitWhitelist": {
+      "type": "input",
+      "label": "拜访申请白名单（好友昵称）",
+      "description": "完整好友昵称列表，仅以全角“；”或半角“;”分隔；比对忽略大小写与空格且要求完整昵称一致。",
+      "inputs": [
+        {
+          "name": "visit_whitelist",
+          "label": "好友昵称（分号分隔）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitSixPondFishing": {
+          "custom_action_param": {
+            "visit_whitelist": "{visit_whitelist}"
+          }
+        }
+      }
     },
     "SixPond_UseOnnx": {
       "type": "switch",
@@ -9074,6 +9231,39 @@
           "max_hit": "{max_rounds}"
         }
       }
+    },
+    "BazaarDaily_AutoReturnHome": {
+      "type": "switch",
+      "label": "领奖后自动返回自家星球",
+      "description": "默认关闭：领取完星空街市每日交游后停留在星空街市；开启后会在关闭导览后自动点击返回自家星球并确认。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（领完回家）",
+          "pipeline_override": {
+            "PetitClaimBazaarDaily_AfterClaim": {
+              "next": [
+                "PetitClaimBazaarDaily_CloseForHome",
+                "PetitClaimBazaarDaily_TapReturnHomeIcon",
+                "PetitClaimBazaarDaily_TapReturnHomeText",
+                "PetitUi_ReturnWorldHud"
+              ]
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（留在街市，默认）",
+          "pipeline_override": {
+            "PetitClaimBazaarDaily_AfterClaim": {
+              "next": [
+                "PetitUi_ReturnWorldHud"
+              ]
+            }
+          }
+        }
+      ]
     },
     "ExtStarAnchor_Limit": {
       "type": "select",
@@ -9791,6 +9981,121 @@
             },
             "PetitOpenMeteors_ContinueAfterClaim": {
               "max_hit": 99
+            }
+          }
+        }
+      ]
+    },
+    "BackpackScan_Tabs": {
+      "type": "select",
+      "label": "扫描背包页签",
+      "description": "选择扫描全部六大页签或仅扫描单个指定页签以缩短耗时。",
+      "default_case": "all",
+      "cases": [
+        {
+          "name": "all",
+          "label": "全部六页签（默认）",
+          "pipeline_override": {
+            "PetitBackpackScan": {
+              "custom_action_param": {
+                "tabs": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "consumables",
+          "label": "仅消耗品",
+          "pipeline_override": {
+            "PetitBackpackScan": {
+              "custom_action_param": {
+                "tabs": "consumables"
+              }
+            }
+          }
+        },
+        {
+          "name": "planting",
+          "label": "仅种植及材料",
+          "pipeline_override": {
+            "PetitBackpackScan": {
+              "custom_action_param": {
+                "tabs": "planting"
+              }
+            }
+          }
+        },
+        {
+          "name": "creatures",
+          "label": "仅生物",
+          "pipeline_override": {
+            "PetitBackpackScan": {
+              "custom_action_param": {
+                "tabs": "creatures"
+              }
+            }
+          }
+        },
+        {
+          "name": "clothing",
+          "label": "仅服装",
+          "pipeline_override": {
+            "PetitBackpackScan": {
+              "custom_action_param": {
+                "tabs": "clothing"
+              }
+            }
+          }
+        },
+        {
+          "name": "furniture",
+          "label": "仅家具",
+          "pipeline_override": {
+            "PetitBackpackScan": {
+              "custom_action_param": {
+                "tabs": "furniture"
+              }
+            }
+          }
+        },
+        {
+          "name": "others",
+          "label": "仅其他",
+          "pipeline_override": {
+            "PetitBackpackScan": {
+              "custom_action_param": {
+                "tabs": "others"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BackpackScan_AutoOpen": {
+      "type": "switch",
+      "label": "未开背包时自动打开",
+      "description": "开启后在主世界未打开背包时自动点击右上角「背包」入口再开始扫描（默认关闭，需先手动打开背包）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认，需已开背包）",
+          "pipeline_override": {
+            "PetitBackpackScan": {
+              "custom_action_param": {
+                "auto_open_backpack": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（自动点击背包入口）",
+          "pipeline_override": {
+            "PetitBackpackScan": {
+              "custom_action_param": {
+                "auto_open_backpack": true
+              }
             }
           }
         }
@@ -11466,6 +11771,650 @@
         }
       ]
     },
+    "ValueCook_Least": {
+      "type": "select",
+      "label": "最低单份凑整收益",
+      "description": "仅烹饪每份四舍五入额外多赚不低于该阈值的食材搭配（完美熟练度 ×1.2）。",
+      "default_case": "best",
+      "cases": [
+        {
+          "name": "best",
+          "label": "只做 +0.4（默认，收益最高）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "least": "best"
+              }
+            }
+          }
+        },
+        {
+          "name": "good",
+          "label": "+0.2 及以上",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "least": "good"
+              }
+            }
+          }
+        },
+        {
+          "name": "even",
+          "label": "不少卖就做（0 及以上）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "least": "even"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ValueCook_MaxPortions": {
+      "type": "input",
+      "label": "最大烹饪份数（0 = 不限）",
+      "description": "单次性价比做饭最多制作的份数，填 0 表示做到没有符合凑整阈值的搭配为止（范围 0–999）。",
+      "inputs": [
+        {
+          "name": "max_portions",
+          "label": "最大份数（0–999）",
+          "pipeline_type": "int",
+          "default": "0",
+          "verify": "^(0|[1-9][0-9]{0,2})$",
+          "pattern_msg": "请输入 0 到 999 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitValueCook": {
+          "custom_action_param": {
+            "max_portions": "{max_portions}"
+          }
+        }
+      }
+    },
+    "ValueCook_FruitTier": {
+      "type": "select",
+      "label": "水果放开到",
+      "description": "允许参与性价比凑整的水果最高获取难度档位（按从易到难递增）。",
+      "default_case": "tree",
+      "cases": [
+        {
+          "name": "tree",
+          "label": "家树水果（李子/芒果，默认）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "fruit": "tree"
+              }
+            }
+          }
+        },
+        {
+          "name": "islet_tree",
+          "label": "星屿树果（含苹果/牛油果）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "fruit": "islet_tree"
+              }
+            }
+          }
+        },
+        {
+          "name": "crop",
+          "label": "普通作物水果（含草莓/菠萝/甜瓜）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "fruit": "crop"
+              }
+            }
+          }
+        },
+        {
+          "name": "bred",
+          "label": "培育/奇异丰硕水果",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "fruit": "bred"
+              }
+            }
+          }
+        },
+        {
+          "name": "limited",
+          "label": "全部水果（含限定蓝莓）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "fruit": "limited"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ValueCook_VegetableTier": {
+      "type": "select",
+      "label": "蔬菜放开到",
+      "description": "允许参与性价比凑整的蔬菜与谷物最高获取难度档位。",
+      "default_case": "crop",
+      "cases": [
+        {
+          "name": "bamboo",
+          "label": "仅竹笋",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "vegetable": "bamboo"
+              }
+            }
+          }
+        },
+        {
+          "name": "crop",
+          "label": "普通农作物（默认）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "vegetable": "crop"
+              }
+            }
+          }
+        },
+        {
+          "name": "mushroom",
+          "label": "含蘑菇类",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "vegetable": "mushroom"
+              }
+            }
+          }
+        },
+        {
+          "name": "bred",
+          "label": "全部蔬菜（含奇异/丰硕/大蒜）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "vegetable": "bred"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ValueCook_FishTier": {
+      "type": "select",
+      "label": "鱼和海鲜放开到",
+      "description": "允许参与性价比凑整的水生与海岸生物最高获取难度档位。",
+      "default_case": "home",
+      "cases": [
+        {
+          "name": "home",
+          "label": "自家鱼塘/河海常见鱼（默认）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "fish": "home"
+              }
+            }
+          }
+        },
+        {
+          "name": "beach",
+          "label": "含赶海/沙滩生物",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "fish": "beach"
+              }
+            }
+          }
+        },
+        {
+          "name": "islet",
+          "label": "含星屿鱼类与海鲜",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "fish": "islet"
+              }
+            }
+          }
+        },
+        {
+          "name": "limited",
+          "label": "全部鱼类（含季节/限定）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "fish": "limited"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ValueCook_FlowerTier": {
+      "type": "select",
+      "label": "鲜花放开到",
+      "description": "允许参与性价比凑整的鲜花最高获取难度档位。",
+      "default_case": "shop",
+      "cases": [
+        {
+          "name": "shop",
+          "label": "商店基础花色（默认）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "flower": "shop"
+              }
+            }
+          }
+        },
+        {
+          "name": "islet",
+          "label": "含星屿花色",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "flower": "islet"
+              }
+            }
+          }
+        },
+        {
+          "name": "bred",
+          "label": "含杂交花色",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "flower": "bred"
+              }
+            }
+          }
+        },
+        {
+          "name": "limited",
+          "label": "全部鲜花（含季节限定）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "flower": "limited"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ValueCook_MaxQuality": {
+      "type": "select",
+      "label": "食材品质上限",
+      "description": "允许选入槽位的最高食材品质底色（任何档位均硬红线禁止消耗炫彩/焕彩与未知品质）。",
+      "default_case": "white",
+      "cases": [
+        {
+          "name": "white",
+          "label": "仅白色普通（默认）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "max_quality": "white"
+              }
+            }
+          }
+        },
+        {
+          "name": "blue",
+          "label": "蓝色及以下",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "max_quality": "blue"
+              }
+            }
+          }
+        },
+        {
+          "name": "purple",
+          "label": "紫色及以下",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "max_quality": "purple"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold",
+          "label": "金色及以下（仍禁炫彩）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "max_quality": "gold"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ValueCook_MaxStars": {
+      "type": "select",
+      "label": "可用星级上限",
+      "description": "有星级食材（鱼类/海鲜）允许消耗的最高星级，超出上限的星级堆叠绝不选中。",
+      "default_case": "2",
+      "cases": [
+        {
+          "name": "1",
+          "label": "仅 1★",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "max_stars": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "2",
+          "label": "2★ 及以下（默认）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "max_stars": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "3★ 及以下（全部星级）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "max_stars": 3
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ValueCook_Keep": {
+      "type": "input",
+      "label": "每种食材保留件数",
+      "description": "每种食材在每个星级下至少保留在背包中的数量（范围 0–999，默认 0）。",
+      "inputs": [
+        {
+          "name": "keep",
+          "label": "保留件数（0–999）",
+          "pipeline_type": "int",
+          "default": "0",
+          "verify": "^(0|[1-9][0-9]{0,2})$",
+          "pattern_msg": "请输入 0 到 999 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitValueCook": {
+          "custom_action_param": {
+            "keep": "{keep}"
+          }
+        }
+      }
+    },
+    "ValueCook_Preview": {
+      "type": "switch",
+      "label": "仅预览方案（不烹饪）",
+      "description": "开启后仅校验灶台界面并输出推荐搭配与预计凑整收益，不点击换料或开火；关闭则自动换料实跑。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（自动选格烹饪，默认）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "preview": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（仅预览不触控）",
+          "pipeline_override": {
+            "PetitValueCook": {
+              "custom_action_param": {
+                "preview": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CraftQueue_PlanJson": {
+      "type": "input",
+      "label": "制作队列 JSON",
+      "description": "粘贴或由家具制作工具面板下发的队列 JSON（格式如 {\"queue\":[{\"name\":\"简木板桥\",\"count\":2}]}）；留空时将给出友好提示并安全停机。",
+      "inputs": [
+        {
+          "name": "plan_json",
+          "label": "队列 JSON（可由工具页一键下发）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitCraftQueue": {
+          "custom_action_param": {
+            "plan_json": "{plan_json}"
+          }
+        }
+      }
+    },
+    "StaminaResupply_Recipe": {
+      "type": "select",
+      "label": "补给烹饪菜谱",
+      "description": "选择体力食物补给时优先烹饪的菜谱名称（默认肉饼蒸蛋）。",
+      "default_case": "肉饼蒸蛋",
+      "cases": [
+        {
+          "name": "肉饼蒸蛋",
+          "label": "肉饼蒸蛋（默认）",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "recipe": "肉饼蒸蛋"
+              }
+            }
+          }
+        },
+        {
+          "name": "烤鱼",
+          "label": "烤鱼",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "recipe": "烤鱼"
+              }
+            }
+          }
+        },
+        {
+          "name": "蛋奶布丁",
+          "label": "蛋奶布丁",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "recipe": "蛋奶布丁"
+              }
+            }
+          }
+        },
+        {
+          "name": "海鲜烩饭",
+          "label": "海鲜烩饭",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "recipe": "海鲜烩饭"
+              }
+            }
+          }
+        },
+        {
+          "name": "菌菇汤",
+          "label": "菌菇汤",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "recipe": "菌菇汤"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "StaminaResupply_CookRounds": {
+      "type": "input",
+      "label": "最大烹饪轮数",
+      "description": "放置便携厨具后最多连续烹饪的轮数（范围 1–200，默认 20）。",
+      "inputs": [
+        {
+          "name": "cook_max_rounds",
+          "label": "最大轮数（1–200）",
+          "pipeline_type": "int",
+          "default": "20",
+          "verify": "^([1-9]|[1-9][0-9]|1[0-9]{2}|200)$",
+          "pattern_msg": "请输入 1 到 200 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitStaminaResupply": {
+          "custom_action_param": {
+            "cook_max_rounds": "{cook_max_rounds}"
+          }
+        }
+      }
+    },
+    "StaminaResupply_MaxQuality": {
+      "type": "select",
+      "label": "补给食材品质上限",
+      "description": "补给烹饪阶段允许消耗的最高食材品质（硬红线永不消耗炫彩/焕彩食材）。",
+      "default_case": "blue",
+      "cases": [
+        {
+          "name": "white",
+          "label": "仅白色普通",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "max_quality": "white"
+              }
+            }
+          }
+        },
+        {
+          "name": "blue",
+          "label": "蓝色及以下（默认）",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "max_quality": "blue"
+              }
+            }
+          }
+        },
+        {
+          "name": "purple",
+          "label": "紫色及以下",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "max_quality": "purple"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold",
+          "label": "金色及以下（仍禁炫彩）",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "max_quality": "gold"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "StaminaResupply_BuyIngredients": {
+      "type": "switch",
+      "label": "烹饪前自动采购肉蛋食材",
+      "description": "开启后先自动前往格连商店批量采购肉类与鸡蛋再放置厨具烹饪；关闭则直接使用背包现有食材。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（仅用现有食材）",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "buy_ingredients": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（默认，先购肉蛋）",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "buy_ingredients": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "StaminaResupply_ReturnToCoast": {
+      "type": "switch",
+      "label": "补给完成后自动返回海边",
+      "description": "开启后在收回便携厨具后自动寻路返回海岸，方便衔接海钓或赶海任务（默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "return_to_coast": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（补给后返回海岸）",
+          "pipeline_override": {
+            "PetitStaminaResupply": {
+              "custom_action_param": {
+                "return_to_coast": true
+              }
+            }
+          }
+        }
+      ]
+    },
     "CoastalPickup_FilterMode": {
       "type": "select",
       "label": "拾取目标过滤",
@@ -12185,6 +13134,36 @@
             "PetitExplorationAssist": {
               "custom_action_param": {
                 "enable_rhythm_audio": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Explore_EnableRhythmFreePress": {
+      "type": "switch",
+      "label": "节拍自由按键自动试按",
+      "description": "默认关闭：仅在正式演奏横幅阶段按键；开启后在节拍自由按键提示阶段自动按节奏试按（绝不阻塞正式横幅识别）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_rhythm_free_press": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（自由按键试按）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_rhythm_free_press": true
               }
             }
           }
@@ -14242,6 +15221,110 @@
         }
       ]
     },
+    "WoodcutPickup_WalkMode": {
+      "type": "select",
+      "label": "沿线行走模式",
+      "description": "选择林区白线独立拾取掉落物的行走与视角方式（绝不挥斧砍树、绝不进食）。",
+      "default_case": "forward",
+      "cases": [
+        {
+          "name": "forward",
+          "label": "正向沿线（默认）",
+          "pipeline_override": {
+            "PetitWoodcutPickup": {
+              "custom_action_param": {
+                "walk_mode": "forward"
+              }
+            }
+          }
+        },
+        {
+          "name": "side",
+          "label": "侧向平移",
+          "pipeline_override": {
+            "PetitWoodcutPickup": {
+              "custom_action_param": {
+                "walk_mode": "side"
+              }
+            }
+          }
+        },
+        {
+          "name": "low_angle",
+          "label": "低俯角倒走",
+          "pipeline_override": {
+            "PetitWoodcutPickup": {
+              "custom_action_param": {
+                "walk_mode": "low_angle"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "WoodcutPickup_MaxMinutes": {
+      "type": "select",
+      "label": "最长运行时长",
+      "description": "林区独立拾取掉落物的单次安全时间上限（环线连续两圈无新掉落也会提前自动收工）。",
+      "default_case": "30",
+      "cases": [
+        {
+          "name": "15",
+          "label": "15 分钟",
+          "pipeline_override": {
+            "PetitWoodcutPickup": {
+              "custom_action_param": {
+                "max_duration_minutes": 15
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "30 分钟（默认）",
+          "pipeline_override": {
+            "PetitWoodcutPickup": {
+              "custom_action_param": {
+                "max_duration_minutes": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "60",
+          "label": "60 分钟",
+          "pipeline_override": {
+            "PetitWoodcutPickup": {
+              "custom_action_param": {
+                "max_duration_minutes": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "120",
+          "label": "120 分钟",
+          "pipeline_override": {
+            "PetitWoodcutPickup": {
+              "custom_action_param": {
+                "max_duration_minutes": 120
+              }
+            }
+          }
+        },
+        {
+          "name": "1440",
+          "label": "不限（最长 24 小时）",
+          "pipeline_override": {
+            "PetitWoodcutPickup": {
+              "custom_action_param": {
+                "max_duration_minutes": 1440
+              }
+            }
+          }
+        }
+      ]
+    },
     "MapInit_TerrainSource": {
       "type": "select",
       "label": "地形来源",
@@ -15305,6 +16388,56 @@
           }
         }
       ]
+    },
+    "FlowerPlacement_Mode": {
+      "type": "select",
+      "label": "摆阵运行模式",
+      "description": "选择按方案自动拖放摆阵，或仅扫描背包花朵植株库存（供杂交工具生成摆阵方案）。",
+      "default_case": "place",
+      "cases": [
+        {
+          "name": "place",
+          "label": "自动按方案摆阵（默认）",
+          "pipeline_override": {
+            "PetitFlowerPlacement": {
+              "custom_action_param": {
+                "mode": "place"
+              }
+            }
+          }
+        },
+        {
+          "name": "scan",
+          "label": "仅扫描花朵库存",
+          "pipeline_override": {
+            "PetitFlowerPlacement": {
+              "custom_action_param": {
+                "mode": "scan"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FlowerPlacement_PlanJson": {
+      "type": "input",
+      "label": "摆阵方案 JSON",
+      "description": "粘贴或由花朵杂交工具下发的摆阵方案 JSON（含 rows、cols 与 grid）；「仅扫描花朵库存」模式下可留空。",
+      "inputs": [
+        {
+          "name": "plan_json",
+          "label": "摆阵方案 JSON",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitFlowerPlacement": {
+          "custom_action_param": {
+            "plan_json": "{plan_json}"
+          }
+        }
+      }
     }
   },
   "preset": [

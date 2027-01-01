@@ -275,7 +275,7 @@ const InlandSegmenterAI* resolve_inland_seg_ai(const TaskContext& ctx,
     if (fell_back_out != nullptr) {
         *fell_back_out = false;
     }
-    if (!use_onnx || ctx.coastal_ai == nullptr) {
+    if (!use_onnx || ctx.coastal_ai == nullptr || normalize_inland_line_model(line_model) == "cv") {
         return nullptr;
     }
     return ctx.coastal_ai->resolve_inland_segmenter(

@@ -227,6 +227,25 @@
       }
     }
   },
+  "BazaarDaily_AutoReturnHome": {
+    "$kind": "switch",
+    "label": "领奖后自动返回自家星球",
+    "description": "默认关闭：领取完星空街市每日交游后停留在星空街市；开启后会在关闭导览后自动点击返回自家星球并确认。",
+    "labels": ["开启（领完回家）", "关闭（留在街市，默认）"],
+    "default": "off",
+    "case_overrides": [
+      {
+        "PetitClaimBazaarDaily_AfterClaim": {
+          "next": ["PetitClaimBazaarDaily_CloseForHome", "PetitClaimBazaarDaily_TapReturnHomeIcon", "PetitClaimBazaarDaily_TapReturnHomeText", "PetitUi_ReturnWorldHud"]
+        }
+      },
+      {
+        "PetitClaimBazaarDaily_AfterClaim": {
+          "next": ["PetitUi_ReturnWorldHud"]
+        }
+      }
+    ]
+  },
   "ExtStarAnchor_Limit": {
     "$kind": "select",
     "label": "每日购买上限",
@@ -693,5 +712,33 @@
         }
       }
     ]
+  },
+  "BackpackScan_Tabs": {
+    "$kind": "select",
+    "label": "扫描背包页签",
+    "description": "选择扫描全部六大页签或仅扫描单个指定页签以缩短耗时。",
+    "node": "PetitBackpackScan",
+    "param": "tabs",
+    "default_case": "all",
+    "cases": [
+      {"name": "all", "label": "全部六页签（默认）"},
+      {"name": "consumables", "label": "仅消耗品"},
+      {"name": "planting", "label": "仅种植及材料"},
+      {"name": "creatures", "label": "仅生物"},
+      {"name": "clothing", "label": "仅服装"},
+      {"name": "furniture", "label": "仅家具"},
+      {"name": "others", "label": "仅其他"}
+    ]
+  },
+  "BackpackScan_AutoOpen": {
+    "$kind": "switch",
+    "label": "未开背包时自动打开",
+    "description": "开启后在主世界未打开背包时自动点击右上角「背包」入口再开始扫描（默认关闭，需先手动打开背包）。",
+    "node": "PetitBackpackScan",
+    "param": "auto_open_backpack",
+    "default_case": "off",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（默认，需已开背包）", "开启（自动点击背包入口）"]
   }
 }

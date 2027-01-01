@@ -128,6 +128,7 @@
       "PondFish_GentleRedline",
       "PondFish_UseKnockAudio",
       "PondFish_FastBite",
+      "PondFish_NoCatchNotify",
       "PondFish_AutoAcceptVisit",
       "PondFish_UseOnnx"
     ]
@@ -185,6 +186,8 @@
       "SixPond_BiteTimeoutS",
       "SixPond_ReelTimeoutS",
       "SixPond_EnableSprint",
+      "SixPond_NoCatchNotify",
+      "SixPond_AutoAcceptVisit",
       "SixPond_UseKnockAudio",
       "SixPond_UseOnnx",
       "SixPond_Debug"

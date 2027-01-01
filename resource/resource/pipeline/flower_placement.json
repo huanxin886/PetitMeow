@@ -1,4 +1,14 @@
 {
+  "PetitFlowerPlacement": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.flower_placement",
+    "custom_action_param": {
+      "mode": "place",
+      "plan_json": ""
+    },
+    "timeout": 7200000
+  },
   "MaaPetit_FlowerPlacement": {
     "action": "Custom",
     "custom_action": "maapetit.flower_placement"

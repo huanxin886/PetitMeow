@@ -15,7 +15,7 @@ using petit::common::TaskDescriptor;
 using petit::common::TaskMaturity;
 
 // 编译期守门：锁定 51 项表大小与核心字符串转换常量表达式能力。
-static_assert(petit::common::kTaskDescriptors.size() == 55u, "任务表必须精确包含 55 项任务");
+static_assert(petit::common::kTaskDescriptors.size() == 56u, "任务表必须精确包含 56 项任务");
 static_assert(petit::common::to_string(TaskMaturity::Stable) == "stable");
 static_assert(petit::common::to_string(TaskMaturity::New) == "new");
 static_assert(petit::common::to_string(TaskMaturity::Experimental) == "experimental");
@@ -39,6 +39,11 @@ static_assert(petit::common::find_task_descriptor("PetitSixPondCalibrate") == nu
 static_assert(petit::common::find_task_descriptor("PetitAutoFlowerPicking") != nullptr);
 static_assert(petit::common::find_task_descriptor("PetitAutoFlowerPicking")->domain == "flower");
 static_assert(petit::common::find_task_descriptor("PetitAutoFlowerPicking")->maturity == TaskMaturity::New);
+static_assert(petit::common::find_task_descriptor("PetitFlowerPlacement") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitFlowerPlacement")->domain == "flower");
+static_assert(petit::common::find_task_descriptor("PetitFlowerPlacement")->maturity == TaskMaturity::New);
+static_assert(petit::common::find_task_descriptor_for_action("maapetit.flower_placement") != nullptr);
+static_assert(petit::common::find_task_descriptor_for_action("maapetit.flower_placement")->domain == "flower");
 static_assert(petit::common::find_task_descriptor("PetitOpenMeteors")->domain == "routine");
 static_assert(petit::common::find_task_descriptor("PetitDailyFriendChat") != nullptr);
 static_assert(petit::common::find_task_descriptor("PetitDailyFriendChat")->domain == "routine");
@@ -107,9 +112,9 @@ void test_descriptor_table_integrity_and_distribution() {
         }
     }
 
-    expect_true(seen_names.size() == 55u, "exactly 55 unique tasks");
+    expect_true(seen_names.size() == 56u, "exactly 56 unique tasks");
     expect_true(stable_count == 27, "exactly 27 stable tasks");
-    expect_true(new_count == 18, "exactly 18 new tasks");
+    expect_true(new_count == 19, "exactly 19 new tasks");
     expect_true(exp_count == 10, "exactly 10 experimental tasks");
 
     const std::set<std::string_view> expected_exp = {
@@ -143,6 +148,7 @@ void test_descriptor_table_integrity_and_distribution() {
         "PetitIslandMapInit",
         "PetitIslandMapUpdate",
         "PetitAutoFlowerPicking",
+        "PetitFlowerPlacement",
     };
     expect_true(exp_names == expected_exp, "experimental task set matches 9-task table");
     expect_true(new_names == expected_new, "new task set matches 14-task table");
@@ -157,7 +163,7 @@ void test_descriptor_table_integrity_and_distribution() {
         {"woodcutting", 2},
         {"nav", 2},
         {"blueprint", 1},
-        {"flower", 1},
+        {"flower", 2},
     };
     expect_true(domain_counts == expected_domains, "9 domain counts match 48-task table");
 

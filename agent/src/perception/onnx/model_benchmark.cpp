@@ -414,6 +414,13 @@ JsonValue ModelBenchmarkReport::to_json_value() const {
     JsonValue obj = JsonValue::object();
     obj.set("schema_version", schema_version);
     obj.set("tool", "petit.benchmark");
+    obj.set("ok", ok);
+    if (!error_code.empty()) {
+        obj.set("error_code", error_code);
+    }
+    if (!error.empty()) {
+        obj.set("error", sanitize_benchmark_error(error));
+    }
     obj.set("iterations", iterations);
     obj.set("warmup", warmup);
 
@@ -618,6 +625,144 @@ ModelBenchmarkMetrics run_model_benchmark_onnx(const std::filesystem::path& mode
     opts.intra_threads = intra_threads;
     opts.input_shape = input_shape;
     return run_model_benchmark_onnx(model_path, opts);
+}
+
+ModelBenchmarkReport run_onnx_models_benchmark_dir(const std::filesystem::path& models_dir,
+                                                   int intra_threads,
+                                                   int warmup,
+                                                   int iterations,
+                                                   std::string_view requested_backend) {
+    ModelBenchmarkReport report{};
+    report.iterations = std::clamp(iterations, 1, 200);
+    report.warmup = std::clamp(warmup, 0, 100);
+    const int safe_threads = std::clamp(intra_threads, 1, 16);
+
+    if (models_dir.empty()) {
+        report.ok = false;
+        report.error_code = "MODELS_DIR_EMPTY";
+        report.error = "models_dir is empty";
+        return report;
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::exists(models_dir, ec) || ec || !std::filesystem::is_directory(models_dir, ec) || ec) {
+        report.ok = false;
+        report.error_code = "MODELS_DIR_NOT_FOUND";
+        report.error = "models directory does not exist";
+        return report;
+    }
+
+    if (!OrtRuntime::instance().available()) {
+        report.ok = false;
+        report.error_code = "ORT_UNAVAILABLE";
+        report.error = "ONNX Runtime library is not loaded";
+        return report;
+    }
+
+    // 优先定位项目现役主力 ONNX 模型（优先 *_int8.onnx，未找到再回退 FP 模型）。
+    struct KnownModelSpec {
+        const char* key;
+        std::array<const char*, 4> candidates;
+    };
+    static constexpr std::array<KnownModelSpec, 8> kKnownModels = {{
+        {"fish_det", {"fish_det_int8.onnx", "fish_det.onnx", "coastal/fish_det_int8.onnx", "coastal/fish_det.onnx"}},
+        {"inland_seg_v7", {"inland/inland_seg_v7_int8.onnx", "inland/inland_seg_v7.onnx", "inland_seg_v7_int8.onnx", "inland_seg_v7.onnx"}},
+        {"coastal_seg", {"coastal/coastal_seg_int8.onnx", "coastal/coastal_seg.onnx", "coastal_seg_int8.onnx", "coastal_seg.onnx"}},
+        {"beach_seg", {"coastal/beach_seg_int8.onnx", "coastal/beach_seg.onnx", "beach_seg_int8.onnx", "beach_seg.onnx"}},
+        {"chop_tile_seg", {"woodcutting/chop_tile_seg_int8.onnx", "woodcutting/chop_tile_seg.onnx", "chop_tile_seg_int8.onnx", "chop_tile_seg.onnx"}},
+        {"chop_viewgen_seg", {"woodcutting/chop_viewgen_seg_int8.onnx", "woodcutting/chop_viewgen_seg.onnx", "chop_viewgen_seg_int8.onnx", "chop_viewgen_seg.onnx"}},
+        {"reticle_cls", {"coastal/reticle_cls.onnx", "reticle_cls.onnx", nullptr, nullptr}},
+        {"backpack_item_embed", {"mobile_exp/backpack_item_embed.onnx", "backpack_item_embed.onnx", nullptr, nullptr}},
+    }};
+
+    std::vector<std::pair<std::string, std::filesystem::path>> targets;
+    for (const auto& spec : kKnownModels) {
+        for (const char* rel : spec.candidates) {
+            if (rel == nullptr) continue;
+            const std::filesystem::path cand = models_dir / rel;
+            std::error_code fec;
+            if (std::filesystem::is_regular_file(cand, fec) && !fec) {
+                targets.emplace_back(spec.key, cand);
+                break;
+            }
+        }
+    }
+
+    // 若目录中无标准目录结构（如单测或自定义目录），回退扫描最多 16 个 *.onnx 文件。
+    if (targets.empty()) {
+        std::vector<std::filesystem::path> found;
+        auto scan_dir = [&](const std::filesystem::path& dir) {
+            std::error_code it_ec;
+            for (const auto& entry : std::filesystem::directory_iterator(dir, it_ec)) {
+                if (it_ec) break;
+                std::error_code st_ec;
+                if (entry.is_regular_file(st_ec) && !st_ec) {
+                    const std::string ext = common::to_lower_ascii(entry.path().extension().string());
+                    if (ext == ".onnx") {
+                        found.push_back(entry.path());
+                    }
+                }
+            }
+        };
+        scan_dir(models_dir);
+        std::error_code sub_ec;
+        for (const auto& entry : std::filesystem::directory_iterator(models_dir, sub_ec)) {
+            if (sub_ec) break;
+            std::error_code st_ec;
+            if (entry.is_directory(st_ec) && !st_ec) {
+                scan_dir(entry.path());
+            }
+        }
+        std::sort(found.begin(), found.end());
+        if (found.size() > 16u) {
+            found.resize(16u);
+        }
+        for (const auto& p : found) {
+            targets.emplace_back(p.stem().string(), p);
+        }
+    }
+
+    if (targets.empty()) {
+        report.ok = false;
+        report.error_code = "NO_MODELS_FOUND";
+        report.error = "no .onnx model files found in models_dir";
+        return report;
+    }
+
+    ModelBenchmarkOptions opts{};
+    opts.requested_backend = requested_backend.empty() ? std::string("xnnpack") : std::string(requested_backend);
+    opts.iterations = report.iterations;
+    opts.warmup = report.warmup;
+    opts.intra_threads = safe_threads;
+
+    std::map<std::string, double> ok_p50_by_key;
+    std::vector<double> ok_p50_order;
+    for (const auto& [key, path] : targets) {
+        ModelBenchmarkMetrics m = run_model_benchmark_onnx(path, opts);
+        if (m.ok()) {
+            ok_p50_by_key[key] = m.p50_ms;
+            ok_p50_order.push_back(m.p50_ms);
+        }
+        report.entries.push_back(ModelBenchmarkEntry{key, std::move(m)});
+    }
+
+    // 合并 p50 评级：优先采用鱼塘双主力模型（fish_det + inland_seg_v7），其次海岸双模型或首个/前两个可用模型。
+    if (ok_p50_by_key.count("fish_det") && ok_p50_by_key.count("inland_seg_v7")) {
+        report.combined_p50_ms = ok_p50_by_key["fish_det"] + ok_p50_by_key["inland_seg_v7"];
+    } else if (ok_p50_by_key.count("fish_det") && ok_p50_by_key.count("coastal_seg")) {
+        report.combined_p50_ms = ok_p50_by_key["fish_det"] + ok_p50_by_key["coastal_seg"];
+    } else if (ok_p50_order.size() >= 2u) {
+        report.combined_p50_ms = ok_p50_order[0] + ok_p50_order[1];
+    } else if (ok_p50_order.size() == 1u) {
+        report.combined_p50_ms = ok_p50_order[0];
+    }
+
+    report.ok = !ok_p50_order.empty();
+    if (!report.ok) {
+        report.error_code = "ALL_MODELS_FAILED";
+        report.error = "all discovered ONNX models failed to benchmark";
+    }
+    return report;
 }
 
 } // namespace petit

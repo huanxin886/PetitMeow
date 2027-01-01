@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -37,6 +38,7 @@
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/maa_agent_adapters.hpp"
+#include "petit/model_benchmark.hpp"
 #include "petit/model_metrics.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
@@ -1548,6 +1550,42 @@ PETIT_INPROC_API int32_t petit_agent_inproc_is_knock_audio_armed(void) {
     } catch (...) {
         return 0;
     }
+}
+
+PETIT_INPROC_API char* petit_agent_inproc_run_onnx_benchmark(const char* models_dir,
+                                                             int32_t threads,
+                                                             int32_t warmup,
+                                                             int32_t runs) {
+    auto alloc_cstr = [](const std::string& text) -> char* {
+        char* out = static_cast<char*>(std::malloc(text.size() + 1u));
+        if (out == nullptr) return nullptr;
+        if (!text.empty()) {
+            std::memcpy(out, text.data(), text.size());
+        }
+        out[text.size()] = '\0';
+        return out;
+    };
+    try {
+        const std::string dir_str = (models_dir != nullptr) ? std::string(models_dir) : std::string();
+        const auto report = petit::run_onnx_models_benchmark_dir(
+            std::filesystem::path(dir_str),
+            static_cast<int>(threads),
+            static_cast<int>(warmup),
+            static_cast<int>(runs));
+        return alloc_cstr(report.to_json());
+    } catch (...) {
+        petit::ModelBenchmarkReport err{};
+        err.ok = false;
+        err.error_code = "BENCHMARK_EXCEPTION";
+        err.error = "unexpected native exception during ONNX benchmark";
+        err.warmup = std::clamp(static_cast<int>(warmup), 0, 100);
+        err.iterations = std::clamp(static_cast<int>(runs), 1, 200);
+        return alloc_cstr(err.to_json());
+    }
+}
+
+PETIT_INPROC_API void petit_agent_inproc_free_string(char* str) {
+    std::free(str);
 }
 
 PETIT_INPROC_API int petit_agent_cli_main(int argc, char** argv) {

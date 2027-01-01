@@ -109,11 +109,22 @@ struct ModelBenchmarkReport {
     int schema_version = kBenchmarkSchemaVersion;
     int iterations = kDefaultBenchmarkIterations;
     int warmup = kDefaultBenchmarkWarmup;
+    bool ok = true;
+    std::string error_code;
+    std::string error;
     std::vector<ModelBenchmarkEntry> entries;
     std::optional<double> combined_p50_ms;
 
     [[nodiscard]] JsonValue to_json_value() const;
     [[nodiscard]] std::string to_json() const;
 };
+
+// 扫描指定模型目录并逐个执行作用域隔离 ONNX 推理基准测试（优先 *_int8.onnx，自动汇总 combined_p50_ms 与评级）。
+[[nodiscard]] ModelBenchmarkReport run_onnx_models_benchmark_dir(
+    const std::filesystem::path& models_dir,
+    int intra_threads = 2,
+    int warmup = kDefaultBenchmarkWarmup,
+    int iterations = kDefaultBenchmarkIterations,
+    std::string_view requested_backend = "xnnpack");
 
 } // namespace petit

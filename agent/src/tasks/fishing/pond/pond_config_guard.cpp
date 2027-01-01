@@ -985,6 +985,7 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         cfg.island_id = iid->as_string();
     }
     if (!rd_strict_bool("auto_lock_pitch", "invalid_auto_lock_pitch", cfg.auto_lock_pitch)) return cfg;
+    if (!rd_strict_bool("no_catch_notify", "invalid_no_catch_notify", cfg.no_catch_notify)) return cfg;
     if (!rd_strict_bool("auto_accept_visit", "invalid_auto_accept_visit", cfg.auto_accept_visit)) return cfg;
     if (const auto* vw = root.value.find("visit_whitelist")) {
         if (!vw->is_string()) {

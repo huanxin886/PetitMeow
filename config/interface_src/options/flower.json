@@ -232,5 +232,28 @@
       "关闭（默认）",
       "开启"
     ]
+  },
+  "FlowerPlacement_Mode": {
+    "$kind": "select",
+    "label": "摆阵运行模式",
+    "description": "选择按方案自动拖放摆阵，或仅扫描背包花朵植株库存（供杂交工具生成摆阵方案）。",
+    "node": "PetitFlowerPlacement",
+    "param": "mode",
+    "default_case": "place",
+    "cases": [
+      {"name": "place", "label": "自动按方案摆阵（默认）"},
+      {"name": "scan", "label": "仅扫描花朵库存"}
+    ]
+  },
+  "FlowerPlacement_PlanJson": {
+    "$kind": "input",
+    "label": "摆阵方案 JSON",
+    "description": "粘贴或由花朵杂交工具下发的摆阵方案 JSON（含 rows、cols 与 grid）；「仅扫描花朵库存」模式下可留空。",
+    "node": "PetitFlowerPlacement",
+    "param": "plan_json",
+    "input_name": "plan_json",
+    "input_label": "摆阵方案 JSON",
+    "pipeline_type": "string",
+    "default": ""
   }
 }

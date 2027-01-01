@@ -91,7 +91,7 @@
     "name": "PetitClaimBazaarDaily",
     "entry": "PetitClaimBazaarDaily",
     "label": "领取星空街市日常",
-    "description": "自动扫描并领取星空街市日常面板中的可领奖励并清理弹窗。",
+    "description": "自动扫描并领取星空街市日常面板中的可领奖励并清理弹窗，可选领奖后自动返回自家星球。",
     "group": [
       "routine"
     ],
@@ -101,7 +101,8 @@
     ],
     "default_check": false,
     "option": [
-      "BazaarDaily_MaxRounds"
+      "BazaarDaily_MaxRounds",
+      "BazaarDaily_AutoReturnHome"
     ]
   },
   {
@@ -319,7 +320,11 @@
     "controller": [
       "petit_android"
     ],
-    "default_check": false
+    "default_check": false,
+    "option": [
+      "BackpackScan_Tabs",
+      "BackpackScan_AutoOpen"
+    ]
   },
   {
     "name": "PetitNpcChat",

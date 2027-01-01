@@ -36,6 +36,7 @@ add_library(bridge SHARED
         bridge_capture.cpp
         bridge_input.h
         bridge_input.cpp
+        bridge_benchmark.cpp
         misc.cpp)
 set_source_files_properties(
         bridge.cpp
@@ -51,6 +52,7 @@ set_source_files_properties(
         bridge_preview_memc.cpp
         bridge_capture.cpp
         bridge_input.cpp
+        bridge_benchmark.cpp
         PROPERTIES COMPILE_OPTIONS "-O2")
 option(ENABLE_FRAME_TIMING "Enable per-frame timing logs" OFF)
 if (ENABLE_FRAME_TIMING)

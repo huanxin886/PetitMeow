@@ -64,6 +64,7 @@ EXPECTED_NEW = {
     "PetitIslandMapInit",
     "PetitIslandMapUpdate",
     "PetitAutoFlowerPicking",
+    "PetitFlowerPlacement",
 }
 EXPECTED_REMOVED_TASKS = {
     "PetitExtendedDaily",
@@ -80,6 +81,7 @@ EXPECTED_ADDED_TASKS = {
     "PetitRhythmChallenge",
     "PetitWoodcutPickup",
     "PetitAutoFlowerPicking",
+    "PetitFlowerPlacement",
     "PetitSixPondFishing",
 } | EXPECTED_EXT_DAILY_TASKS
 EXPECTED_LABEL_CHANGES = {
@@ -131,6 +133,7 @@ EXPECTED_GROUP_TASKS: dict[str, list[str]] = {
         "PetitAutoWoodcutting",
         "PetitWoodcutPickup",
         "PetitAutoFlowerPicking",
+        "PetitFlowerPlacement",
     ],
     "crafting": [
         "PetitAutoCooking",
@@ -173,6 +176,7 @@ EXPECTED_TASK_ORDER: list[str] = [
 ]
 EXPECTED_MIGRATED_BASELINE_TASKS = {
     "PetitAlbumSync",
+    "PetitClaimBazaarDaily",
     "PetitFixedFishing",
     "PetitCoastalFishing",
     "PetitRiverFishing",
@@ -252,6 +256,7 @@ EXPECTED_MODIFIED_OPTIONS = {
     "PondFish_AutoJump",
     "PondFish_FootprintsTriggerMode",
     "PondFish_PatrolSource",
+    "PondFish_LineModel",
     "PondFish_CustomStop",
     "CoastalPickup_FilterMode",
     "CoastalPickup_AutoNavToCoast",
@@ -428,6 +433,35 @@ EXPECTED_ADDED_OPTIONS = {
     "Cooking_StopWhenDailyFull",
     # PR #1871：常驻探索辅助自动赠礼（友情惊喜礼盒）
     "Explore_EnablePlanetGift",
+    # Wave 1：补齐 0 选项任务、PetitFlowerPlacement 与高频选项
+    "ValueCook_Least",
+    "ValueCook_MaxPortions",
+    "ValueCook_FruitTier",
+    "ValueCook_VegetableTier",
+    "ValueCook_FishTier",
+    "ValueCook_FlowerTier",
+    "ValueCook_MaxQuality",
+    "ValueCook_MaxStars",
+    "ValueCook_Keep",
+    "ValueCook_Preview",
+    "CraftQueue_PlanJson",
+    "StaminaResupply_Recipe",
+    "StaminaResupply_CookRounds",
+    "StaminaResupply_MaxQuality",
+    "StaminaResupply_BuyIngredients",
+    "StaminaResupply_ReturnToCoast",
+    "BackpackScan_Tabs",
+    "BackpackScan_AutoOpen",
+    "BazaarDaily_AutoReturnHome",
+    "WoodcutPickup_WalkMode",
+    "WoodcutPickup_MaxMinutes",
+    "FlowerPlacement_Mode",
+    "FlowerPlacement_PlanJson",
+    "Explore_EnableRhythmFreePress",
+    "PondFish_NoCatchNotify",
+    "SixPond_NoCatchNotify",
+    "SixPond_AutoAcceptVisit",
+    "SixPond_VisitWhitelist",
 }
 
 
@@ -491,7 +525,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(welcome[0], self.baseline["welcome"][0])
         self.assertEqual(welcome[2], self.baseline["welcome"][2])
         self.assertTrue(welcome[1].startswith("## 独立开源与隐私声明\n"))
-        self.assertIn("55 项任务", welcome[1])
+        self.assertIn("56 项任务", welcome[1])
         self.assertNotIn("37 项任务", welcome[1])
         self.assertIn("基于电脑版 MaaPetit", welcome[1])
         self.assertIn("Aliothmoon", welcome[1])
@@ -521,7 +555,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 55, "groups": 8, "presets": 8, "options": 390})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 56, "groups": 8, "presets": 8, "options": 418})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -557,7 +591,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
 
     def test_top_level_description_whitelisted_update(self) -> None:
         new_desc = self.disk_data["description"]
-        self.assertIn("共 55 项任务", new_desc)
+        self.assertIn("共 56 项任务", new_desc)
         self.assertIn("8 类分组", new_desc)
         self.assertNotIn("共 32 项任务", new_desc)
         self.assertNotIn("共 42 项任务", new_desc)
@@ -569,7 +603,21 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 390)
+        self.assertEqual(len(disk_opts), 418)
+
+        # 清理失效 v4/v6 模型后，PondFish_LineModel 仅保留 v7 与纯视觉 cv
+        pond_lm_cases = {c["name"]: c for c in disk_opts["PondFish_LineModel"]["cases"]}
+        self.assertEqual(list(pond_lm_cases.keys()), ["v7", "cv"])
+        self.assertNotIn("v6", pond_lm_cases)
+        self.assertNotIn("v4", pond_lm_cases)
+        self.assertEqual(
+            pond_lm_cases["cv"]["pipeline_override"]["PetitInlandLakeFishing"]["custom_action_param"],
+            {"line_model": "cv", "use_onnx": False},
+        )
+        self.assertEqual(
+            disk_opts["SixPond_AutoAcceptVisit"]["cases"][1]["option"],
+            ["SixPond_VisitWhitelist"],
+        )
 
         # PR #1794: NpcChat_Rounds supports 150 / 250 / custom (1-999) with conditional NpcChat_CustomRounds
         npc_rounds = disk_opts["NpcChat_Rounds"]
@@ -971,7 +1019,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_by_name = {t["name"]: t for t in base_tasks}
         new_tasks = self.disk_data["task"]
         self.assertEqual(len(base_tasks), 37)
-        self.assertEqual(len(new_tasks), 55)
+        self.assertEqual(len(new_tasks), 56)
         self.assertEqual(set(base_by_name.keys()) - {t["name"] for t in new_tasks}, EXPECTED_REMOVED_TASKS)
         self.assertEqual({t["name"] for t in new_tasks} - set(base_by_name.keys()), EXPECTED_ADDED_TASKS)
 
@@ -1010,7 +1058,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     reverted["label"] = old_lbl
                 self.assertEqual(reverted, base_t, f"未迁移基线任务 {name} 发生意外漂移")
 
-        self.assertEqual(maturity_counts, {"stable": 27, "new": 18, "experimental": 10})
+        self.assertEqual(maturity_counts, {"stable": 27, "new": 19, "experimental": 10})
 
         # 校验 PetitFixedFishing / PetitAutoReel 文案统一为「黄钩咬钩图标」，且 PetitAutoReel 其余字段与基线一致
         tasks_by_name = {t["name"]: t for t in new_tasks}
@@ -1047,11 +1095,38 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 None,
                 ["GlenSell_QuotaMode", "GlenSell_ExcludeUndonated", "GlenSell_ExcludeRadiant", "GlenSell_ReserveCount"],
             ),
-            "PetitStaminaResupply": ("routine", "new", None, []),
-            "PetitBackpackScan": ("routine", "new", None, []),
-            "PetitValueCook": ("crafting", "new", None, []),
-            "PetitCraftQueue": ("crafting", "new", None, []),
-            "PetitWoodcutPickup": ("gathering", "new", None, []),
+            "PetitStaminaResupply": (
+                "routine",
+                "new",
+                None,
+                [
+                    "StaminaResupply_Recipe",
+                    "StaminaResupply_CookRounds",
+                    "StaminaResupply_MaxQuality",
+                    "StaminaResupply_BuyIngredients",
+                    "StaminaResupply_ReturnToCoast",
+                ],
+            ),
+            "PetitBackpackScan": ("routine", "new", None, ["BackpackScan_Tabs", "BackpackScan_AutoOpen"]),
+            "PetitValueCook": (
+                "crafting",
+                "new",
+                None,
+                [
+                    "ValueCook_Least",
+                    "ValueCook_MaxPortions",
+                    "ValueCook_FruitTier",
+                    "ValueCook_VegetableTier",
+                    "ValueCook_FishTier",
+                    "ValueCook_FlowerTier",
+                    "ValueCook_MaxQuality",
+                    "ValueCook_MaxStars",
+                    "ValueCook_Keep",
+                    "ValueCook_Preview",
+                ],
+            ),
+            "PetitCraftQueue": ("crafting", "new", None, ["CraftQueue_PlanJson"]),
+            "PetitWoodcutPickup": ("gathering", "new", None, ["WoodcutPickup_WalkMode", "WoodcutPickup_MaxMinutes"]),
             "PetitRhythmChallenge": ("crafting", "new", None, ["RhythmChallenge_Rounds", "RhythmChallenge_Interval"]),
             "PetitAutoFlowerPicking": (
                 "gathering",
@@ -1067,6 +1142,12 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "Flower_MaxTotalMinutes",
                     "Flower_AutoJump",
                 ],
+            ),
+            "PetitFlowerPlacement": (
+                "gathering",
+                "new",
+                "自动花朵摆阵",
+                ["FlowerPlacement_Mode", "FlowerPlacement_PlanJson"],
             ),
             "PetitExtStarAnchor": ("developer", "experimental", "星锚每日限购", ["ExtStarAnchor_Limit"]),
             "PetitExtYunguoCommission": ("developer", "experimental", "云果委托交付", ["ExtYunguo_MaxOrders"]),
@@ -1093,6 +1174,8 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "SixPond_BiteTimeoutS",
                     "SixPond_ReelTimeoutS",
                     "SixPond_EnableSprint",
+                    "SixPond_NoCatchNotify",
+                    "SixPond_AutoAcceptVisit",
                     "SixPond_UseKnockAudio",
                     "SixPond_UseOnnx",
                     "SixPond_Debug",
@@ -1114,6 +1197,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         # 校验全部迁移基线任务的选项升级
         expected_migrated_deltas = {
             "PetitAlbumSync": ([], None),
+            "PetitClaimBazaarDaily": (["BazaarDaily_AutoReturnHome"], None),
             "PetitFixedFishing": (["Fishing_UseKnockAudio"], None),
             "PetitCoastalFishing": (
                 None,
@@ -1180,6 +1264,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "PondFish_GentleRedline",
                     "PondFish_UseKnockAudio",
                     "PondFish_FastBite",
+                    "PondFish_NoCatchNotify",
                     "PondFish_AutoAcceptVisit",
                     "PondFish_UseOnnx",
                 ],
@@ -1220,7 +1305,15 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "PetitAutoTongs": (None, ["Tongs_MaxCatches", "Tongs_AutoEat", "Tongs_MaxMinutes"]),
             "PetitAutoNavigate": (None, ["Nav_TargetType", "Nav_TargetName", "Nav_TimeoutS", "Nav_AllowSprint", "Nav_AllowJump", "Nav_CheckpointDensity"]),
             "PetitNpcChat": (None, ["NpcChat_Target", "NpcChat_TargetName", "NpcChat_NavMode", "NpcChat_Rounds"]),
-            "PetitExplorationAssist": (["Explore_EnableRhythmAudio", "Explore_AutoReelUseKnockAudio", "Explore_EnablePlanetGift"], None),
+            "PetitExplorationAssist": (
+                [
+                    "Explore_EnableRhythmAudio",
+                    "Explore_EnableRhythmFreePress",
+                    "Explore_AutoReelUseKnockAudio",
+                    "Explore_EnablePlanetGift",
+                ],
+                None,
+            ),
             "PetitShopBulkBuy": (["ShopBuy_AutoNavigate"], None),
             "PetitAutoRhythm": (["Rhythm_EnableAudio"], None),
             "PetitAutoWoodcutting": (None, ["Wood_RouteStyle", "Wood_MapNavToStart"]),

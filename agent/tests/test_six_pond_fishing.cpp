@@ -12,6 +12,7 @@
 
 #include "petit/coord_mapper.hpp"
 #include "petit/fishing_tuning_profile.hpp"
+#include "petit/pond.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
 #include "tasks/fishing/six_pond/six_pond_internal.hpp"
@@ -158,6 +159,26 @@ void test_default_config_and_parsing() {
     // 非法 JSON 显式报错
     EXPECT_TRUE(!SixPondFishingConfig::from_json("not_json").error.empty());
     EXPECT_TRUE(!SixPondFishingConfig::from_json("[1,2,3]").error.empty());
+
+    // 校验六池与鱼塘新增高频选项：NoCatchNotify、SixPond_AutoAcceptVisit (#1853) 与 PondFish_LineModel="cv"
+    const auto sp_def = SixPondFishingConfig::from_json("{}");
+    EXPECT_TRUE(sp_def.no_catch_notify);
+    EXPECT_TRUE(!sp_def.auto_accept_visit);
+    EXPECT_TRUE(sp_def.visit_whitelist.empty());
+
+    const auto sp_visit = SixPondFishingConfig::from_json(
+        R"({"no_catch_notify": false, "auto_accept_visit": true, "visit_whitelist": "好友甲；好友乙"})");
+    EXPECT_TRUE(sp_visit.error.empty());
+    EXPECT_TRUE(!sp_visit.no_catch_notify);
+    EXPECT_TRUE(sp_visit.auto_accept_visit);
+    EXPECT_TRUE(sp_visit.visit_whitelist == "好友甲；好友乙");
+
+    const auto pond_cv = petit::PondFishingConfig::from_json(
+        R"({"line_model": "cv", "use_onnx": false, "no_catch_notify": false})");
+    EXPECT_TRUE(pond_cv.error.empty());
+    EXPECT_TRUE(pond_cv.line_model == "cv");
+    EXPECT_TRUE(!pond_cv.fishing.use_onnx);
+    EXPECT_TRUE(!pond_cv.no_catch_notify);
 }
 
 // 2. 全天候零固定色值 360° 有向水岸法向、正交航向与多光照一致性测试

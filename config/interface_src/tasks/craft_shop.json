@@ -30,7 +30,7 @@
     "name": "PetitValueCook",
     "entry": "PetitValueCook",
     "label": "性价比凑整烹饪",
-    "description": "基于分档食材价值表与 10 分位凑整算法自动规划最优多食材配方（支持无星级续料保护与品质/星级上限守卫），在灶台界面自动批量烹饪最大化碎钱收益。",
+    "description": "基于分档食材价值表与 10 分位凑整算法自动规划最优多食材配方（支持移动端灶台自动选格换料、无星级续料保护与品质/星级/保留件数守卫），在灶台界面自动批量烹饪最大化碎钱收益。",
     "group": [
       "crafting"
     ],
@@ -38,7 +38,19 @@
     "controller": [
       "petit_android"
     ],
-    "default_check": false
+    "default_check": false,
+    "option": [
+      "ValueCook_Least",
+      "ValueCook_MaxPortions",
+      "ValueCook_FruitTier",
+      "ValueCook_VegetableTier",
+      "ValueCook_FishTier",
+      "ValueCook_FlowerTier",
+      "ValueCook_MaxQuality",
+      "ValueCook_MaxStars",
+      "ValueCook_Keep",
+      "ValueCook_Preview"
+    ]
   },
   {
     "name": "PetitAssistCrafting",
@@ -73,7 +85,10 @@
     "controller": [
       "petit_android"
     ],
-    "default_check": false
+    "default_check": false,
+    "option": [
+      "CraftQueue_PlanJson"
+    ]
   },
   {
     "name": "PetitShopBulkBuy",
@@ -128,6 +143,13 @@
     "controller": [
       "petit_android"
     ],
-    "default_check": false
+    "default_check": false,
+    "option": [
+      "StaminaResupply_Recipe",
+      "StaminaResupply_CookRounds",
+      "StaminaResupply_MaxQuality",
+      "StaminaResupply_BuyIngredients",
+      "StaminaResupply_ReturnToCoast"
+    ]
   }
 ]

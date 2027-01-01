@@ -666,6 +666,10 @@ AutoRhythmConfig AutoRhythmConfig::from_json(std::string_view json_text) {
     if (const auto* v = o.find("max_songs"); v && v->is_number()) cfg.max_songs = std::clamp(v->as_int(0), 0, 50);
     if (const auto* v = o.find("replay_bias_ms"); v && v->is_number()) cfg.replay_bias_ms = std::clamp(v->as_int(-15), -100, 100);
     if (const auto* v = o.find("enable_rhythm_audio"); v && v->is_bool()) cfg.enable_rhythm_audio = v->as_bool();
+    if (const auto* v = o.find("enable_rhythm_free_press"); v && v->is_bool()) {
+        cfg.enable_rhythm_free_press = v->as_bool();
+        cfg.has_explicit_rhythm_free_press = true;
+    }
     return cfg;
 }
 
@@ -692,12 +696,14 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
                                (cfg.enable_rhythm_audio ? "开" : "关") + "）");
     const double bias_s = static_cast<double>(cfg.replay_bias_ms) / 1000.0;
     const double started = ctx.clock->now_s();
-    // PR #1712 自由按键阶段试按提示默认关闭（opt-in，零默认开销）；
+    // PR #1712 自由按键阶段试按提示默认关闭（opt-in，零默认开销），优先读任务参数并兼容环境变量回退；
     // 试按绝不写入正式节拍的 rhythm_acted 冷却，正式横幅触发时立即复位。
     const auto free_press_env = common::get_runtime_env("PETIT_RHYTHM_FREE_PRESS");
-    const bool rhythm_free_press_enabled =
+    const bool free_press_env_on =
         free_press_env.has_value() &&
         (*free_press_env == "1" || *free_press_env == "true" || *free_press_env == "TRUE");
+    const bool rhythm_free_press_enabled =
+        cfg.has_explicit_rhythm_free_press ? cfg.enable_rhythm_free_press : free_press_env_on;
     RhythmFreePressController free_press_ctrl;
     Image free_press_tpl;
     std::uint32_t free_press_rng = 0x51A7E3C9u;

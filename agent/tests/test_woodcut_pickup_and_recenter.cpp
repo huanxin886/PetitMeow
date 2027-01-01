@@ -329,6 +329,13 @@ void test_woodcut_pickup_config_from_json() {
         EXPECT_TRUE(nav_def.back);
         EXPECT_NEAR(nav_def.max_duration_s, 1800.0, 1e-6);
         EXPECT_NEAR(nav_def.max_cells, 3000.0, 1e-6);
+
+        // UI 选项 max_duration_minutes 必须覆盖默认 pipeline 中的 max_duration_s
+        const auto min_override = WoodcutPickupConfig::from_json(std::string_view(
+            R"({"walk_mode":"side","max_duration_s":1800,"max_duration_minutes":15})"));
+        EXPECT_TRUE(min_override.valid);
+        EXPECT_EQ(min_override.parsed_walk_mode(), WoodcutPickupWalkMode::Side);
+        EXPECT_NEAR(min_override.max_duration_s, 900.0, 1e-6);
     }
 
     // 显式参数解析（side / low_angle / back / max_duration_s / max_cells）
