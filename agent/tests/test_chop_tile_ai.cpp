@@ -608,6 +608,85 @@ PETIT_TEST(WoodcutFrameCacheFifoClearAndLineSceneResetPr1584) {
     EXPECT_EQ(tile_calls, 2);
 }
 
+PETIT_TEST(RouteEndCatchupSelectsReadyHiddenAndZeroMarginBehindReadOnly) {
+    using namespace petit;
+    const Point feet{640, 380};
+    const double heading = -std::numbers::pi * 0.5;
+
+    ChopMemoryTracker mem;
+    mem.record(-95.0, 10.0); // 左侧 dy=+10 已砍
+
+    ChopTileCandidate chopped_west{};
+    chopped_west.side = -1;
+    chopped_west.across_720 = -95.0;
+    chopped_west.along_720 = -10.0;
+    chopped_west.area_px_720 = 1500.0;
+    chopped_west.center = {545, 390};
+
+    ChopTileCandidate ready_east{};
+    ready_east.side = 1;
+    ready_east.across_720 = 100.0;
+    ready_east.along_720 = 30.0; // dy = -30 在 [-45, 85] 区间内
+    ready_east.area_px_720 = 1500.0;
+    ready_east.center = {740, 350};
+
+    // 1. filter_unchopped 只读过滤已砍项，不改动 mem.entries()
+    const std::size_t mem_sz_before = mem.size();
+    const auto filtered = mem.filter_unchopped({chopped_west, ready_east});
+    EXPECT_EQ(mem.size(), mem_sz_before);
+    EXPECT_EQ(filtered.size(), static_cast<std::size_t>(1));
+    EXPECT_EQ(filtered[0].side, 1);
+
+    // 2. 优先选中脚下旁可信未砍砖（needs_backup = false）
+    ChopTileTrustTracker tracker;
+    BehindRevealContext bctx{};
+    bctx.behind_px_720 = 260.0;
+    bctx.leg_pos_px_720 = 175.0;
+    const auto p_ready = select_route_end_catchup_tile(
+        filtered, tracker, mem, bctx, feet, heading, 1.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
+    EXPECT_TRUE(p_ready.found);
+    EXPECT_FALSE(p_ready.needs_backup);
+    EXPECT_EQ(p_ready.side, 1);
+
+    // 3. 无脚下旁砖时，常规 pick_behind_reveal_station 因 turn_margin=20 拒绝 (leg_pos=175 < 170+20)，
+    //    而终点补砍 select_route_end_catchup_tile 使用 turn_margin=0.0 成功召回身后未砍砖 (needs_backup=true)！
+    ChopTileCandidate behind_east{};
+    behind_east.side = 1;
+    behind_east.across_720 = 96.0;
+    behind_east.along_720 = -170.0; // dy = +170
+    behind_east.area_px_720 = 1500.0;
+    behind_east.center = {736, 550};
+    EXPECT_FALSE(pick_behind_reveal_station({behind_east}, bctx).found);
+
+    const auto p_behind = select_route_end_catchup_tile(
+        {behind_east}, tracker, mem, bctx, feet, heading, 1.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
+    EXPECT_TRUE(p_behind.found);
+    EXPECT_TRUE(p_behind.needs_backup);
+    EXPECT_EQ(p_behind.side, 1);
+    EXPECT_NEAR(p_behind.back_dist_720, 170.0, 1e-6);
+
+    // 4. 树冠遮挡隐匿砖优先于身后回退被选中（blind_canopy=true, needs_backup=false）
+    ChopTileCandidate tracked_west{};
+    tracked_west.side = -1;
+    tracked_west.across_720 = -98.0;
+    tracked_west.along_720 = -5.0; // dy=+5（注意与 mem=(-95,10) 距离 ~5.8 -> 避开 mem 改放 east）
+    tracked_west.side = 1;
+    tracked_west.across_720 = 98.0;
+    tracked_west.along_720 = 15.0;
+    tracked_west.area_px_720 = 1400.0;
+    tracked_west.center = {738, 365};
+    (void)tracker.update_and_filter({tracked_west});
+    (void)tracker.update_and_filter({tracked_west});
+    (void)tracker.update_and_filter({}); // 暂时被树冠遮挡
+
+    const auto p_hidden = select_route_end_catchup_tile(
+        {behind_east}, tracker, mem, bctx, feet, heading, 1.0, ChopTileThresholds::kTaskAiTrustAreaPx720);
+    EXPECT_TRUE(p_hidden.found);
+    EXPECT_FALSE(p_hidden.needs_backup);
+    EXPECT_TRUE(p_hidden.blind_canopy);
+    EXPECT_EQ(p_hidden.side, 1);
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

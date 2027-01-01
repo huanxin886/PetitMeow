@@ -205,6 +205,7 @@ void WoodcutHooks::on_network_recovered() {
     last_motion_progress_720_ = 0.0;
     untrusted_ready_.reset();
     behind_reveal_ = {};
+    end_catchup_count_ = 0;
 }
 
 LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
@@ -958,6 +959,7 @@ WhiteLineHookResult WoodcutHooks::on_recovery_step(int side_sign) {
     last_motion_progress_720_ = 0.0;
     untrusted_ready_.reset();
     behind_reveal_ = {};
+    end_catchup_count_ = 0;
     if (const auto stop_kind = advance_and_check_steps(); stop_kind != StepStopKind::None) {
         return make_step_stop_result(stop_kind);
     }
@@ -998,12 +1000,143 @@ void WoodcutHooks::on_corner_turned(int quarter_turns) {
     chopped_row_mask_step_ = -1;
     untrusted_ready_.reset();
     behind_reveal_ = {};
+    end_catchup_count_ = 0;
 }
 
 WhiteLineHookResult WoodcutHooks::on_dead_end(int /*uturn_count*/,
-                                              Image& /*frame*/,
-                                              double /*heading*/,
-                                              VirtualJoystick& /*joy*/) {
+                                              Image& frame,
+                                              double heading,
+                                              VirtualJoystick& joy) {
+    // 对齐上游 #1801：终点判定前检查脚下旁（含遮挡隐匿）与身后晚露（turn_margin=0）尚未砍伐的任务点，
+    // 使用只读记忆过滤（不重复改动 tile_tracker_）并受限于 kRouteEndCatchupMax 次上限。
+    if (!stopped() && end_catchup_count_ < kRouteEndCatchupMax) {
+        std::optional<ScopedWoodcuttingProfile> local_wc_scope;
+        if (!has_active_woodcutting_profile() && fallback_profile_ != nullptr) {
+            local_wc_scope.emplace(fallback_profile_.get());
+        }
+        Image fresh_frame = capture();
+        if (!fresh_frame.empty()) {
+            frame = std::move(fresh_frame);
+        }
+        if (!frame.empty()) {
+            const auto& chop_cfg = chop_tile_profile();
+            const Point feet = route_feet(*ctx_.mapper);
+            const auto line_probe = observe_internal(
+                frame.view(), heading, /*returning=*/false, nullptr, /*include_tiles=*/false);
+            double behind_px_720 = last_behind_ctx_.behind_px_720;
+            if (!line_probe.mask.empty()) {
+                behind_px_720 = analyze_white_line_geometry(line_probe.mask.view(), feet, scale_).behind_px_720;
+            }
+            std::vector<ChopTileCandidate> raw_tiles;
+            if (chop_tile_ai_ != nullptr && chop_tile_ai_->ready()) {
+                const auto tile_res = scene_cache_.get_or_compute_tile(
+                    frame.view(), frame.width(), frame.height(),
+                    ChopTileSegmenterAI::kDefaultTileThr,
+                    ChopTileSegmenterAI::kDefaultGrowThr,
+                    ChopTileSegmenterAI::kDefaultSoilThr,
+                    [&]() -> std::shared_ptr<const ChopTileSegResult> {
+                        if (auto r = chop_tile_ai_->segment(
+                                frame.view(), frame.width(), frame.height(),
+                                ChopTileSegmenterAI::kDefaultTileThr, ChopTileSegmenterAI::kDefaultSoilThr,
+                                /*mask_hud_and_player=*/true, ctx_.mapper, ChopTileSegmenterAI::kDefaultGrowThr);
+                            r.has_value() && !r->tile_mask.empty()) {
+                            return std::make_shared<ChopTileSegResult>(std::move(*r));
+                        }
+                        return nullptr;
+                    });
+                if (tile_res != nullptr && !tile_res->tile_mask.empty()) {
+                    raw_tiles = extract_chop_tile_candidates(
+                        tile_res->tile_mask.view(), feet, heading, scale_, /*using_ai=*/true);
+                }
+            }
+            const std::vector<ChopTileCandidate> unchopped =
+                raw_tiles.empty() ? chop_memory_.filter_unchopped(last_fresh_tiles_)
+                                  : chop_memory_.filter_unchopped(raw_tiles);
+            BehindRevealContext bctx{};
+            bctx.behind_px_720 = behind_px_720;
+            bctx.leg_pos_px_720 = leg_pos_px_720_;
+            bctx.cleared_up_to_720[0] = behind_cleared_720_[0];
+            bctx.cleared_up_to_720[1] = behind_cleared_720_[1];
+            bctx.chop_memory = &chop_memory_;
+            bctx.turn_margin_override_720 = 0.0;
+            const int trust_min_area = (chop_tile_ai_ != nullptr && chop_tile_ai_->ready())
+                                           ? chop_cfg.task_ai_trust_area_px_720
+                                           : chop_cfg.task_min_area_px_720;
+            const RouteEndCatchupPick pick = select_route_end_catchup_tile(
+                unchopped, tile_tracker_, chop_memory_, bctx, feet, heading, scale_, trust_min_area);
+            if (pick.found) {
+                ++end_catchup_count_;
+                if (pick.needs_backup) {
+                    petit::detail::emit_info(
+                        ctx_, "白线砍树：终点判定前检测到身后未砍任务点，先短退补砍再确认终点");
+                    constexpr double kWalkSpeedPxS = 220.0;
+                    constexpr double kBackwardTurnS = 0.08;
+                    const double max_back_s = std::max(0.16, chop_cfg.behind_reveal_max_back_s);
+                    const double back_s = std::clamp(
+                        kBackwardTurnS + std::max(0.0, pick.back_dist_720 - 6.0) / kWalkSpeedPxS,
+                        0.16, max_back_s);
+                    const double expect_back_px = kWalkSpeedPxS * std::max(0.0, back_s - kBackwardTurnS);
+                    const int s_idx = (pick.side < 0) ? 0 : 1;
+                    const double back_angle = common::wrap_rad_pi(heading + common::kPi);
+                    if (!stopped() && joy.step_move(back_angle, 0.72, back_s, /*release_after=*/true)) {
+                        behind_cleared_720_[s_idx] = std::max(
+                            behind_cleared_720_[s_idx],
+                            (leg_pos_px_720_ - pick.back_dist_720) + chop_cfg.behind_reveal_clear_margin_720);
+                        joy.release_all();
+                        wait(0.08);
+                        if (stopped()) {
+                            return {HookDecision::Abort, "终点补砍退步时已停止"};
+                        }
+                        chop_memory_.shift(0.0, -expect_back_px);
+                        tile_tracker_.shift(0.0, -expect_back_px);
+                        leg_pos_px_720_ = std::max(0.0, leg_pos_px_720_ - expect_back_px);
+                        if (Image settled = capture(); !settled.empty()) {
+                            frame = std::move(settled);
+                        }
+                        LineObservation catchup_route = line_probe;
+                        catchup_route.status = RouteStatus::Follow;
+                        catchup_route.feet = feet;
+                        catchup_route.heading = heading;
+                        catchup_route.station_side = pick.side;
+                        const double ux = std::cos(heading);
+                        const double uy = std::sin(heading);
+                        const double est_along = -(pick.back_dist_720 - expect_back_px);
+                        catchup_route.station = {
+                            static_cast<int>(std::lround(
+                                static_cast<double>(feet.x) + (ux * est_along - uy * pick.across_720) * scale_)),
+                            static_cast<int>(std::lround(
+                                static_cast<double>(feet.y) + (uy * est_along + ux * pick.across_720) * scale_)),
+                        };
+                        pending_harvest_blind_canopy_ = true;
+                        pending_harvest_has_continuation_ = true;
+                        pending_harvest_route_ = catchup_route;
+                        const auto act_r = on_pause_act(frame, heading, joy);
+                        if (act_r.decision == HookDecision::Complete || act_r.decision == HookDecision::Abort) {
+                            return act_r;
+                        }
+                        return {HookDecision::SkipStep, ""};
+                    }
+                } else {
+                    petit::detail::emit_info(
+                        ctx_, "白线砍树：终点判定前检测到脚下旁未砍任务点，先补砍再确认终点");
+                    LineObservation catchup_route = line_probe;
+                    catchup_route.status = RouteStatus::Follow;
+                    catchup_route.feet = feet;
+                    catchup_route.heading = heading;
+                    catchup_route.station_side = pick.side;
+                    catchup_route.station = pick.station;
+                    pending_harvest_blind_canopy_ = pick.blind_canopy;
+                    pending_harvest_has_continuation_ = true;
+                    pending_harvest_route_ = catchup_route;
+                    const auto act_r = on_pause_act(frame, heading, joy);
+                    if (act_r.decision == HookDecision::Complete || act_r.decision == HookDecision::Abort) {
+                        return act_r;
+                    }
+                    return {HookDecision::SkipStep, ""};
+                }
+            }
+        }
+    }
     return (done_ > 0)
                ? WhiteLineHookResult{HookDecision::Complete, "已到开放路线尽头"}
                : WhiteLineHookResult{HookDecision::Abort, "已到尽头，未确认任何砍树站点"};

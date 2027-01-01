@@ -176,6 +176,8 @@ private:
 
     int chopped_row_side_mask_ = 0;
     int chopped_row_mask_step_ = -1;
+    static constexpr int kRouteEndCatchupMax = 4;
+    int end_catchup_count_ = 0;
     BehindRevealPick behind_reveal_{};
     BehindRevealContext last_behind_ctx_{};
     std::vector<ChopTileCandidate> last_fresh_tiles_;

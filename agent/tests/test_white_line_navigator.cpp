@@ -911,6 +911,231 @@ void test_route_lost_emits_throttled_white_line_runtime_shot() {
     }
 }
 
+void test_dead_end_skip_step_retries_and_failed_side_turn_rolls_back() {
+    struct FakeClock final : public petit::IClock {
+        double t = 300.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct TrackCamTouch final : public petit::ITouchBackend {
+        int cam_contact = -1;
+        int sx = 0, lx = 0;
+        int left_drags = 0;
+        int right_drags = 0;
+        bool touch_down(int cid, int x, int, int = 1) override {
+            if (x >= 500) {
+                cam_contact = cid;
+                sx = lx = x;
+            }
+            return true;
+        }
+        bool touch_move(int cid, int x, int, int = 1) override {
+            if (cid == cam_contact) lx = x;
+            return true;
+        }
+        bool touch_up(int cid) override {
+            if (cid == cam_contact) {
+                const int dx = lx - sx;
+                if (dx < -40) ++left_drags;
+                else if (dx > 40) ++right_drags;
+                cam_contact = -1;
+            }
+            return true;
+        }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int x0, int, int x1, int, int, int = 0, int = 1) override {
+            const int dx = x1 - x0;
+            if (dx < -40) ++left_drags;
+            else if (dx > 40) ++right_drags;
+            return true;
+        }
+    };
+    struct ScriptFrames final : public petit::IFrameSource {
+        int idx = 0;
+        petit::Result<petit::Image> capture() override {
+            petit::Image img(1280, 720, 3, 0);
+            img.fill_bgr(55, 168, 72);
+            const int shift = (idx++ % 5) * 40;
+            img.fill_rect_bgr({100 + shift, 120, 96, 96}, 210, 180, 90);
+            img.fill_rect_bgr({980 - shift, 160, 96, 96}, 40, 70, 185);
+            return petit::Result<petit::Image>::success(std::move(img));
+        }
+    };
+
+    // 1. on_dead_end 返回 SkipStep 时（路线终点补砍），导航器必须重置 lost 并继续重观测，再由下一次 on_dead_end 正常完成。
+    {
+        struct EndCatchupHooks final : public petit::nav::IWhiteLineTaskHooks {
+            int obs_calls = 0;
+            int dead_end_calls = 0;
+            std::optional<petit::nav::WhiteLineSnapshot> custom_observe(const petit::ImageView&, double heading) override {
+                ++obs_calls;
+                petit::nav::WhiteLineSnapshot snap{};
+                snap.fused_mask = petit::Image(1280, 720, 1, 0);
+                snap.route.feet = {640, 415};
+                snap.route.heading = heading;
+                if (obs_calls <= 2) {
+                    snap.route.status = petit::RouteStatus::Follow;
+                    snap.route.angle = heading;
+                    snap.route.nearest = {640, 390};
+                    snap.up_px = 120;
+                    snap.line_px = 400;
+                } else {
+                    snap.route.status = petit::RouteStatus::End;
+                    snap.up_px = 0;
+                    snap.line_px = 80;
+                }
+                return snap;
+            }
+            petit::nav::WhiteLineHookResult on_dead_end(int, petit::Image&, double, petit::VirtualJoystick&) override {
+                ++dead_end_calls;
+                if (dead_end_calls == 1) {
+                    return {petit::nav::HookDecision::SkipStep, ""};
+                }
+                return {petit::nav::HookDecision::Complete, "补砍后确认终点"};
+            }
+        };
+
+        FakeClock clk;
+        TrackCamTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrames frames;
+        EndCatchupHooks hooks;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::nav::WhiteLineNavConfig cfg{};
+        cfg.task_label = "终点补砍SkipStep单测";
+        cfg.line_detector = "cv";
+        cfg.dead_end_mode = "stop";
+        cfg.auto_lock_pitch = false;
+        cfg.auto_jump = false;
+        cfg.continuous_cruise = false;
+        cfg.allow_corner_turns = false;
+        cfg.use_stall_guard = false;
+        cfg.max_total_minutes = 1.0;
+        cfg.hot_reload_path.clear();
+
+        petit::nav::WhiteLineNavigator nav(ctx, cfg, &hooks);
+        const auto stats = nav.run();
+        CHECK(stats.completed, "SkipStep route-end catchup should eventually complete cleanly (" + stats.reason + ")");
+        CHECK(hooks.dead_end_calls == 2,
+              "on_dead_end should be called twice (1 SkipStep + 1 Complete), got " +
+                  std::to_string(hooks.dead_end_calls));
+    }
+
+    // 2. 严格模式下转镜左转 90° 后前方为空白无续臂 -> 立即回滚 +90° 且不调用 on_corner_turned，随后屏蔽左侧不再重复左拐。
+    {
+        struct BadCornerRollbackHooks final : public petit::nav::IWhiteLineTaskHooks {
+            const TrackCamTouch* tb = nullptr;
+            int steps_seen = 0;
+            int corner_turned_calls = 0;
+            bool has_distinct_line_only_observe() const noexcept override { return true; }
+
+            petit::nav::WhiteLineSnapshot make_straight(double heading) const {
+                petit::nav::WhiteLineSnapshot snap{};
+                snap.fused_mask = petit::Image(1280, 720, 1, 0);
+                snap.route.feet = {640, 415};
+                snap.route.heading = heading;
+                snap.route.status = petit::RouteStatus::Follow;
+                snap.route.angle = heading;
+                snap.route.nearest = {640, 390};
+                snap.up_px = 120;
+                snap.line_px = 400;
+                snap.rail_x_720 = 640.0;
+                snap.leg_rows = 80;
+                snap.ahead_px_720 = 120.0;
+                return snap;
+            }
+            petit::nav::WhiteLineSnapshot make_left_arm_end(double heading) const {
+                petit::nav::WhiteLineSnapshot snap{};
+                snap.fused_mask = petit::Image(1280, 720, 1, 0);
+                snap.route.feet = {640, 415};
+                snap.route.heading = heading;
+                snap.route.status = petit::RouteStatus::End;
+                snap.up_px = 0;
+                snap.left_px = 95;
+                snap.right_px = 0;
+                snap.line_px = 240;
+                return snap;
+            }
+            std::optional<petit::nav::WhiteLineSnapshot> custom_observe(const petit::ImageView&, double heading) override {
+                if (steps_seen == 0) {
+                    return make_straight(heading);
+                }
+                return make_left_arm_end(heading);
+            }
+            std::optional<petit::nav::WhiteLineSnapshot> custom_observe_line_only(
+                const petit::ImageView&, double heading) override {
+                // 起步未移动前返回笔直白线通过 startup_probe；左转后立即返回空白无续臂以验证回滚。
+                if (steps_seen == 0) {
+                    return make_straight(heading);
+                }
+                if (tb != nullptr && tb->left_drags > 0 && tb->right_drags == 0) {
+                    petit::nav::WhiteLineSnapshot snap{};
+                    snap.fused_mask = petit::Image(1280, 720, 1, 0);
+                    snap.route.feet = {640, 415};
+                    snap.route.heading = heading;
+                    snap.route.status = petit::RouteStatus::Lost;
+                    snap.up_px = 0;
+                    snap.line_px = 0;
+                    return snap;
+                }
+                return make_left_arm_end(heading);
+            }
+            petit::nav::WhiteLineHookResult on_step_progress(int forward_steps, const petit::nav::WhiteLineSnapshot&) override {
+                steps_seen = forward_steps;
+                return {};
+            }
+            void on_corner_turned(int) override { ++corner_turned_calls; }
+            petit::nav::WhiteLineHookResult on_dead_end(int, petit::Image&, double, petit::VirtualJoystick&) override {
+                return {petit::nav::HookDecision::Complete, "回滚后安全结束"};
+            }
+        };
+
+        FakeClock clk;
+        TrackCamTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrames frames;
+        BadCornerRollbackHooks hooks;
+        hooks.tb = &tb;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::nav::WhiteLineNavConfig cfg{};
+        cfg.task_label = "严格模式误拐回滚单测";
+        cfg.line_detector = "cv";
+        cfg.dead_end_mode = "stop";
+        cfg.auto_lock_pitch = false;
+        cfg.auto_jump = false;
+        cfg.continuous_cruise = false;
+        cfg.allow_corner_turns = true;
+        cfg.strict_vertical_align = true;
+        cfg.use_stall_guard = false;
+        cfg.max_total_minutes = 1.0;
+        cfg.hot_reload_path.clear();
+
+        petit::nav::WhiteLineNavigator nav(ctx, cfg, &hooks);
+        const auto stats = nav.run();
+        CHECK(stats.completed, "failed side turn should rollback and mask side instead of looping (" + stats.reason + ")");
+        CHECK(hooks.corner_turned_calls == 0,
+              "rolled-back turn must NOT invoke on_corner_turned, got " +
+                  std::to_string(hooks.corner_turned_calls));
+        CHECK(tb.left_drags >= 1 && tb.right_drags >= 1,
+              "must see both left turn and opposite rollback camera drag (L=" +
+                  std::to_string(tb.left_drags) + ", R=" + std::to_string(tb.right_drags) + ")");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -924,6 +1149,7 @@ int main() {
     test_corner_180_overshoot_triggers_90_deg_rollback();
     test_state3b_overshoot_backstep_hook_and_timeout();
     test_route_lost_emits_throttled_white_line_runtime_shot();
+    test_dead_end_skip_step_retries_and_failed_side_turn_rolls_back();
     if (g_failures == 0) {
         std::cout << "test_white_line_navigator passed!\n";
         return 0;

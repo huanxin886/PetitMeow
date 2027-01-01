@@ -73,6 +73,18 @@ bool ChopMemoryTracker::has_same_side_near(int side, double dy_720, double dy_to
     return false;
 }
 
+std::vector<ChopTileCandidate> ChopMemoryTracker::filter_unchopped(
+    const std::vector<ChopTileCandidate>& tiles) const {
+    std::vector<ChopTileCandidate> out;
+    out.reserve(tiles.size());
+    for (const auto& t : tiles) {
+        if (!is_chopped_candidate(t)) {
+            out.push_back(t);
+        }
+    }
+    return out;
+}
+
 std::vector<ChopTileCandidate> ChopMemoryTracker::absorb_and_filter(
     const std::vector<ChopTileCandidate>& fresh,
     double progress_dy_720) {
@@ -414,7 +426,9 @@ BehindRevealPick pick_behind_reveal_station(const std::vector<ChopTileCandidate>
         if (ctx.behind_px_720 < dy - cfg.behind_reveal_line_margin_720) {
             continue;
         }
-        if (ctx.leg_pos_px_720 < dy + cfg.behind_reveal_turn_margin_720) {
+        const double turn_margin =
+            ctx.turn_margin_override_720.value_or(cfg.behind_reveal_turn_margin_720);
+        if (ctx.leg_pos_px_720 < dy + turn_margin) {
             continue;
         }
         const int side_idx = (t.side < 0) ? 0 : 1;
@@ -462,6 +476,94 @@ int promote_behind_reveal_twins(const std::vector<ChopTileCandidate>& fresh,
         ++promoted;
     }
     return promoted;
+}
+
+RouteEndCatchupPick select_route_end_catchup_tile(
+    const std::vector<ChopTileCandidate>& fresh_unchopped,
+    const ChopTileTrustTracker& tracker,
+    const ChopMemoryTracker& memory,
+    const BehindRevealContext& behind_ctx,
+    Point feet,
+    double heading,
+    double scale,
+    int trust_min_area_px_720,
+    double ready_ahead_dy_720,
+    double ready_behind_dy_720) {
+    const auto& cfg = active_chop_tile_profile();
+    const double eff_trust_area =
+        (trust_min_area_px_720 > 0) ? static_cast<double>(trust_min_area_px_720)
+                                    : static_cast<double>(cfg.task_min_area_px_720);
+    const double match_px = cfg.chop_memory_match_px_720;
+
+    auto is_trusted = [&](const ChopTileCandidate& c) -> bool {
+        if (!c.is_partial && c.area_px_720 >= eff_trust_area) {
+            return true;
+        }
+        for (const auto& s : tracker.tracked_tiles()) {
+            if (s.side != c.side || s.hits < cfg.seen_tile_min_hits) continue;
+            if (std::hypot(s.pred_across_720 - c.across_720, s.pred_along_720 - c.along_720) <= match_px) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    RouteEndCatchupPick best_ready{};
+    double best_abs_dy = std::numeric_limits<double>::infinity();
+    double best_abs_dx = std::numeric_limits<double>::infinity();
+    for (const auto& c : fresh_unchopped) {
+        if (c.side != -1 && c.side != 1) continue;
+        if (memory.is_chopped_candidate(c)) continue;
+        if (!is_trusted(c)) continue;
+        const double dy = -c.along_720;
+        if (dy < -ready_ahead_dy_720 || dy > ready_behind_dy_720) continue;
+        const double ady = std::abs(dy);
+        const double adx = std::abs(c.across_720);
+        if (ady < best_abs_dy - 1e-6 || (std::abs(ady - best_abs_dy) <= 1e-6 && adx < best_abs_dx)) {
+            best_abs_dy = ady;
+            best_abs_dx = adx;
+            best_ready.found = true;
+            best_ready.needs_backup = false;
+            best_ready.blind_canopy = false;
+            best_ready.side = c.side;
+            best_ready.station = c.center;
+            best_ready.across_720 = c.across_720;
+        }
+    }
+    if (best_ready.found) {
+        return best_ready;
+    }
+
+    if (const auto hidden = tracker.find_hidden_ready(
+            feet, heading, scale, ready_behind_dy_720, &memory);
+        hidden.has_value()) {
+        RouteEndCatchupPick pick{};
+        pick.found = true;
+        pick.needs_backup = false;
+        pick.blind_canopy = true;
+        pick.side = hidden->side;
+        pick.station = hidden->center;
+        pick.across_720 = hidden->across_720;
+        return pick;
+    }
+
+    BehindRevealContext end_bctx = behind_ctx;
+    end_bctx.chop_memory = &memory;
+    end_bctx.turn_margin_override_720 = 0.0;
+    const BehindRevealPick behind = pick_behind_reveal_station(fresh_unchopped, end_bctx);
+    if (behind.found) {
+        RouteEndCatchupPick pick{};
+        pick.found = true;
+        pick.needs_backup = true;
+        pick.blind_canopy = false;
+        pick.side = behind.side;
+        pick.station = behind.station;
+        pick.back_dist_720 = behind.back_dist_720;
+        pick.across_720 = behind.across_720;
+        return pick;
+    }
+
+    return {};
 }
 
 } // namespace petit

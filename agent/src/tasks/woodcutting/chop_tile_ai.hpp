@@ -87,6 +87,10 @@ public:
     [[nodiscard]] bool is_chopped_candidate(const ChopTileCandidate& cand) const noexcept;
     [[nodiscard]] bool has_same_side_near(int side, double dy_720, double dy_tol_720) const noexcept;
 
+    // 只读过滤已被记忆覆盖的砖块（严禁改动 entries_，供路线终点补砍复查使用，对齐上游 #1801）。
+    [[nodiscard]] std::vector<ChopTileCandidate> filter_unchopped(
+        const std::vector<ChopTileCandidate>& tiles) const;
+
     // 向前推进 progress_dy_720（>0 为角色前进、记忆砖向身后移动），重锚吸收命中候选并返回未砍候选。
     [[nodiscard]] std::vector<ChopTileCandidate> absorb_and_filter(
         const std::vector<ChopTileCandidate>& fresh,
@@ -178,6 +182,7 @@ struct BehindRevealContext {
     double leg_pos_px_720 = 0.0;                // 本段白线自起点/上一拐角以来累计推进里程（720p px）
     double cleared_up_to_720[2] = {-1e9, -1e9}; // [0]=左侧(-1), [1]=右侧(+1) 单调已清扫水位
     const ChopMemoryTracker* chop_memory = nullptr;
+    std::optional<double> turn_margin_override_720 = std::nullopt; // 非空时覆写转角边距（终点补砍置 0.0）
 };
 
 struct BehindRevealPick {
@@ -191,6 +196,29 @@ struct BehindRevealPick {
 
 BehindRevealPick pick_behind_reveal_station(const std::vector<ChopTileCandidate>& fresh,
                                             const BehindRevealContext& ctx);
+
+struct RouteEndCatchupPick {
+    bool found = false;
+    bool needs_backup = false;
+    bool blind_canopy = false;
+    int side = 0;
+    Point station{};
+    double back_dist_720 = 0.0;
+    double across_720 = 0.0;
+};
+
+// 对齐上游 #1801：在路线终点判定前按「脚下旁信任砖 -> 树冠遮挡隐匿砖 -> 身后晚露砖(turn_margin=0)」检出未砍任务点。
+[[nodiscard]] RouteEndCatchupPick select_route_end_catchup_tile(
+    const std::vector<ChopTileCandidate>& fresh_unchopped,
+    const ChopTileTrustTracker& tracker,
+    const ChopMemoryTracker& memory,
+    const BehindRevealContext& behind_ctx,
+    Point feet,
+    double heading,
+    double scale,
+    int trust_min_area_px_720,
+    double ready_ahead_dy_720 = 45.0,
+    double ready_behind_dy_720 = 85.0);
 
 // 为选中的身后晚露站点预登记同排对侧完整砖块（|twin.dy - chosen.dy| <= behind_reveal_twin_row_tol_720），返回预登记数量。
 int promote_behind_reveal_twins(const std::vector<ChopTileCandidate>& fresh,

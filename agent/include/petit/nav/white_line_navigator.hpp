@@ -429,6 +429,8 @@ private:
     int fine_align_tilt_frames_ = 0;
     int fine_align_tilt_sign_ = 0;
     int fine_align_fail_streak_ = 0;
+    int failed_side_turn_mask_ = 0; // bit0=左(-1)失败，bit1=右(+1)失败（对齐 #1801 防空拐循环）
+    int failed_side_turn_step_ = -1;
     WhiteLineNavState state_ = WhiteLineNavState::AlignStart;
     CornerTurnGate corner_gate_{};
     SlidingWindowStallGuard stall_guard_;
