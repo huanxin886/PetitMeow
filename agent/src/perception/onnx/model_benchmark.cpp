@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -201,7 +202,8 @@ std::string redact_absolute_paths(std::string_view text) {
     return out;
 }
 
-// 仅在基准加载 XNNPACK 会话的极短临界区内临时放开进程托管 XNNPACK 开关，析构严格还原既有环境状态。
+// 仅在基准加载 XNNPACK 会话的极短临界区内临时放开进程托管 XNNPACK 开关，
+// 析构时仅精准还原或擦除这两个键，绝不调用 clear_managed_runtime_env() 误伤其它无关托管键。
 class ScopedXnnpackBenchmarkEnv {
 public:
     explicit ScopedXnnpackBenchmarkEnv(bool enable_xnnpack)
@@ -210,9 +212,10 @@ public:
             return;
         }
         lock_ = std::unique_lock<std::mutex>(env_mutex());
-        had_managed_before_ = common::has_managed_runtime_env();
-        prev_enable_ = common::get_runtime_env("PETIT_ORT_ENABLE_XNNPACK");
-        prev_disable_ = common::get_runtime_env("PETIT_ORT_DISABLE_XNNPACK");
+        had_managed_enable_ =
+            common::try_get_managed_runtime_env("PETIT_ORT_ENABLE_XNNPACK", prev_enable_);
+        had_managed_disable_ =
+            common::try_get_managed_runtime_env("PETIT_ORT_DISABLE_XNNPACK", prev_disable_);
         common::patch_managed_runtime_env({
             {"PETIT_ORT_ENABLE_XNNPACK", std::string("1")},
             {"PETIT_ORT_DISABLE_XNNPACK", std::nullopt},
@@ -223,13 +226,23 @@ public:
         if (!active_) {
             return;
         }
-        if (!had_managed_before_) {
-            common::clear_managed_runtime_env();
-        } else {
-            common::patch_managed_runtime_env({
-                {"PETIT_ORT_ENABLE_XNNPACK", prev_enable_},
-                {"PETIT_ORT_DISABLE_XNNPACK", prev_disable_},
-            });
+        std::map<std::string, std::optional<std::string>> restore_updates;
+        if (had_managed_enable_) {
+            restore_updates.emplace("PETIT_ORT_ENABLE_XNNPACK", prev_enable_);
+        }
+        if (had_managed_disable_) {
+            restore_updates.emplace("PETIT_ORT_DISABLE_XNNPACK", prev_disable_);
+        }
+        if (!restore_updates.empty()) {
+            common::patch_managed_runtime_env(restore_updates);
+        }
+        if (!had_managed_enable_ && !had_managed_disable_) {
+            common::erase_managed_runtime_env_keys(
+                {"PETIT_ORT_ENABLE_XNNPACK", "PETIT_ORT_DISABLE_XNNPACK"});
+        } else if (!had_managed_enable_) {
+            common::erase_managed_runtime_env_keys({"PETIT_ORT_ENABLE_XNNPACK"});
+        } else if (!had_managed_disable_) {
+            common::erase_managed_runtime_env_keys({"PETIT_ORT_DISABLE_XNNPACK"});
         }
     }
 
@@ -243,7 +256,8 @@ private:
     }
 
     bool active_ = false;
-    bool had_managed_before_ = false;
+    bool had_managed_enable_ = false;
+    bool had_managed_disable_ = false;
     std::optional<std::string> prev_enable_;
     std::optional<std::string> prev_disable_;
     std::unique_lock<std::mutex> lock_;
@@ -264,6 +278,20 @@ const char* execution_provider_name(ActiveExecutionProvider ep) noexcept {
 }
 
 } // namespace
+
+namespace detail {
+
+// 仅供离线单测演练 ScopedXnnpackBenchmarkEnv 析构精确还原逻辑（不扩展公共头文件 ABI）。
+void run_in_scoped_xnnpack_benchmark_env_for_test(bool enable_xnnpack,
+                                                  void (*body)(void*),
+                                                  void* ctx) {
+    ScopedXnnpackBenchmarkEnv guard(enable_xnnpack);
+    if (body != nullptr) {
+        body(ctx);
+    }
+}
+
+} // namespace detail
 
 BenchmarkGrade grade_combined_p50_ms(double combined_p50_ms) noexcept {
     if (!std::isfinite(combined_p50_ms)) {

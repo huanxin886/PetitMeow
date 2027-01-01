@@ -81,7 +81,7 @@ bool FlowerInventoryEarlyStopTracker::observe_page(const std::vector<FlowerStack
         if (!st.count || *st.count <= 0) {
             uncertain_.insert(key);
         } else {
-            // 保留首次有效读数；跨页读数冲突仍交由最终 flower_inventory_counts 校验。
+            // 保留首次有效读数；已扫页内的跨页读数冲突仍交由最终 flower_inventory_counts 校验（提前停扫后不再访问后续页）。
             seen_.emplace(key, *st.count);
         }
     }

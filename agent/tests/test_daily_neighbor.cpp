@@ -1648,6 +1648,196 @@ void test_pr1887_item_and_total_deadlines_stop_early() {
     }
 }
 
+void paint_rainbow_gift_slot(petit::Image& img, int row, int col) {
+    const petit::Point c = petit::gift_grid_slot_center_720(row, col);
+    fill_rect_bgr(img, c.x - 22, c.y - 22, 22, 22, 20, 20, 240);  // 红 (H=0)
+    fill_rect_bgr(img, c.x, c.y - 22, 22, 22, 20, 240, 20);       // 绿 (H=60)
+    fill_rect_bgr(img, c.x - 22, c.y, 22, 22, 240, 20, 20);       // 蓝 (H=120)
+    fill_rect_bgr(img, c.x, c.y, 22, 22, 20, 230, 230);           // 黄 (H=30)
+    fill_rect_bgr(img, c.x - 8, c.y - 8, 16, 16, 120, 120, 120);
+}
+
+void test_a2_1_legacy_ocr_rarity_guard_and_auto_extended_fail_closed() {
+    using Cat = petit::DailyNeighborGiftCategory;
+
+    // 1a. bp == nullptr：炫彩/焕彩 OCR 卡片文本即使命中 Pass 0 用户白名单也必须无条件硬拦截
+    {
+        GiftMockEnv env;
+        paint_gift_slot(env.grid_frame, 0, 0, 240, 20, 20);
+        paint_gift_slot(env.grid_frame, 0, 1, 20, 240, 20);
+        env.slot_titles[{0, 0}] = "炫彩苹果";
+        env.slot_titles[{0, 1}] = "焕彩苹果";
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Consumables;
+        cfg.preferred_gift_names = {"炫彩苹果", "焕彩苹果", "苹果"};
+        EXPECT_TRUE(!petit::execute_neighbor_daily_gift(env.ctx, "云果", cfg, env.submenu_hits, nullptr));
+        EXPECT_TRUE(env.sent_title.empty());
+    }
+
+    // 1b. bp == nullptr：炫彩槽位像素（高饱和粉紫/品红底盘及多色相彩虹边框）即使在 Pass 0 白名单也 0 点击硬拦截
+    {
+        GiftMockEnv env;
+        paint_gift_slot(env.grid_frame, 0, 0, 240, 20, 240); // 品红/粉紫
+        paint_rainbow_gift_slot(env.grid_frame, 0, 1);       // 多色相彩虹
+        paint_gift_slot(env.grid_frame, 0, 2, 20, 240, 20);  // 普通安全项
+        env.slot_titles[{0, 0}] = "苹果";
+        env.slot_titles[{0, 1}] = "苹果";
+        env.slot_titles[{0, 2}] = "苹果";
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Consumables;
+        cfg.preferred_gift_names = {"苹果"};
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "云果", cfg, env.submenu_hits, nullptr));
+        EXPECT_EQ(env.sent_title, std::string("苹果"));
+        EXPECT_EQ(env.slot_click_count(0, 0), 0);
+        EXPECT_EQ(env.slot_click_count(0, 1), 0);
+        EXPECT_EQ(env.slot_click_count(0, 2), 1);
+    }
+
+    // 2a. bp == nullptr：Furniture/Clothing 中金底像素与金品 OCR 词未入白名单时拦截，跳过金品仅送普通项
+    {
+        GiftMockEnv env;
+        env.neighbor = "幻雪";
+        paint_gift_slot(env.grid_frame, 0, 0, 60, 166, 207); // CookingDetector 金品底盘色样
+        paint_gift_slot(env.grid_frame, 0, 1, 20, 240, 20);  // 普通品质
+        env.slot_titles[{0, 0}] = "碧璃水景潭";
+        env.slot_titles[{0, 1}] = "碧璃水景潭";
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Furniture;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "幻雪", cfg, env.submenu_hits, nullptr));
+        EXPECT_EQ(env.sent_title, std::string("碧璃水景潭"));
+        EXPECT_EQ(env.slot_click_count(0, 0), 0);
+        EXPECT_EQ(env.slot_click_count(0, 1), 1);
+    }
+
+    {
+        GiftMockEnv env;
+        env.neighbor = "幻雪";
+        paint_gift_slot(env.grid_frame, 0, 0, 60, 166, 207); // 金品像素槽
+        paint_gift_slot(env.grid_frame, 0, 1, 240, 20, 20);  // 卡片 OCR 标明「金色」
+        env.slot_titles[{0, 0}] = "星野之境礼服裙";
+        env.slot_titles[{0, 1}] = "星野之境礼服裙";
+
+        auto base_ocr = env.ocr.fn;
+        env.ocr.fn = [&, base_ocr](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            auto hits = base_ocr(roi);
+            if (env.state == GiftMockEnv::State::CardOpen &&
+                roi.x >= 490 && roi.x <= 520 && roi.y >= 150 && roi.y <= 180 &&
+                env.selected_slot == std::make_pair(0, 1)) {
+                hits.push_back({"金色", petit::Rect{580, 240, 60, 24}, 0.99});
+            }
+            return hits;
+        };
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Clothing;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(!petit::execute_neighbor_daily_gift(env.ctx, "幻雪", cfg, env.submenu_hits, nullptr));
+        EXPECT_TRUE(env.sent_title.empty());
+        EXPECT_EQ(env.slot_click_count(0, 0), 0);
+        EXPECT_EQ(env.slot_click_count(0, 1), 1);
+    }
+
+    // 2b. bp == nullptr：Pass 0 显式列入 preferred_gift_names 时放行金底槽位（Furniture & Clothing）
+    for (const auto& [cat, item_name] :
+         std::array<std::pair<Cat, std::string>, 2>{{{Cat::Furniture, "碧璃水景潭"},
+                                                     {Cat::Clothing, "星野之境礼服裙"}}}) {
+        GiftMockEnv env;
+        env.neighbor = "幻雪";
+        paint_gift_slot(env.grid_frame, 0, 0, 60, 166, 207); // 金品底盘像素
+        env.slot_titles[{0, 0}] = item_name;
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = cat;
+        cfg.preferred_gift_names = {item_name};
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "幻雪", cfg, env.submenu_hits, nullptr));
+        EXPECT_EQ(env.sent_title, item_name);
+        EXPECT_EQ(env.slot_click_count(0, 0), 1);
+    }
+
+    // 3a. bp == nullptr：Auto 模式在 Pass 1 与 Pass 2 中 Fail-Closed 跳过未入白名单的 Furniture/Clothing/Other
+    {
+        GiftMockEnv env;
+        env.neighbor = "幻雪";
+        env.on_tab_selected = [&](Cat tab) {
+            env.grid_frame.fill_bgr(225, 232, 238);
+            env.slot_titles.clear();
+            if (tab == Cat::Furniture) {
+                paint_gift_slot(env.grid_frame, 0, 0, 20, 240, 20);
+                env.slot_titles[{0, 0}] = "碧璃水景潭";
+            } else if (tab == Cat::Clothing) {
+                paint_gift_slot(env.grid_frame, 0, 0, 20, 240, 20);
+                env.slot_titles[{0, 0}] = "星野之境礼服裙";
+            } else if (tab == Cat::Other) {
+                paint_gift_slot(env.grid_frame, 0, 0, 20, 240, 20);
+                env.slot_titles[{0, 0}] = "纪念徽章";
+            }
+        };
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Auto;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(!petit::execute_neighbor_daily_gift(env.ctx, "幻雪", cfg, env.submenu_hits, nullptr));
+        EXPECT_TRUE(env.sent_title.empty());
+        for (const auto& pt : env.clicked_tabs) {
+            EXPECT_TRUE(!(pt.x == 1220 && pt.y == 454)); // 不得切入 Furniture
+            EXPECT_TRUE(!(pt.x == 1220 && pt.y == 387)); // 不得切入 Clothing
+            EXPECT_TRUE(!(pt.x == 1220 && pt.y == 521)); // 不得切入 Other
+        }
+    }
+
+    // 3b. bp == nullptr：Auto 模式即便触发 Pass 2 中立回退也不得打开 Furniture/Clothing/Other
+    {
+        GiftMockEnv env;
+        env.neighbor = "幻雪";
+        env.on_tab_selected = [&](Cat tab) {
+            env.grid_frame.fill_bgr(225, 232, 238);
+            env.slot_titles.clear();
+            if (tab == Cat::Materials) {
+                paint_gift_slot(env.grid_frame, 0, 0, 240, 20, 20);
+                env.slot_titles[{0, 0}] = "木头"; // 中立项，令 Pass 1 置 had_any_neutral=true 并触发 Pass 2
+            } else if (tab == Cat::Furniture) {
+                paint_gift_slot(env.grid_frame, 0, 0, 20, 240, 20);
+                env.slot_titles[{0, 0}] = "碧璃水景潭";
+            }
+        };
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Auto;
+        cfg.prefer_favorite_gift = true;
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "幻雪", cfg, env.submenu_hits, nullptr));
+        EXPECT_EQ(env.sent_title, std::string("木头"));
+        for (const auto& pt : env.clicked_tabs) {
+            EXPECT_TRUE(!(pt.x == 1220 && pt.y == 454));
+            EXPECT_TRUE(!(pt.x == 1220 && pt.y == 387));
+            EXPECT_TRUE(!(pt.x == 1220 && pt.y == 521));
+        }
+    }
+
+    // 3c. bp == nullptr：Auto 模式在 Pass 0 仍允许查找用户显式列入 preferred_gift_names 的扩展页签物品
+    {
+        GiftMockEnv env;
+        env.neighbor = "幻雪";
+        env.on_tab_selected = [&](Cat tab) {
+            env.grid_frame.fill_bgr(225, 232, 238);
+            env.slot_titles.clear();
+            if (tab == Cat::Furniture) {
+                paint_gift_slot(env.grid_frame, 0, 0, 20, 240, 20);
+                env.slot_titles[{0, 0}] = "碧璃水景潭";
+            }
+        };
+
+        petit::DailyNeighborConfig cfg{};
+        cfg.gift_category = Cat::Auto;
+        cfg.preferred_gift_names = {"碧璃水景潭"};
+        EXPECT_TRUE(petit::execute_neighbor_daily_gift(env.ctx, "幻雪", cfg, env.submenu_hits, nullptr));
+        EXPECT_EQ(env.sent_title, std::string("碧璃水景潭"));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1661,6 +1851,7 @@ int main() {
     test_gift_tab_ordering_extended_categories_and_rarity_guard();
     test_pr1887_scroll_caps_and_stagnant_grid_retry_accounting();
     test_pr1887_item_and_total_deadlines_stop_early();
+    test_a2_1_legacy_ocr_rarity_guard_and_auto_extended_fail_closed();
     if (g_failed != 0) {
         std::fprintf(stderr, "test_daily_neighbor FAILED (%d failures)\n", g_failed);
         return 1;

@@ -145,6 +145,10 @@ WoodcutHooks::WoodcutHooks(TaskContext& ctx,
     }
 }
 
+WoodcutHooks::~WoodcutHooks() {
+    detail::clear_post_chop_mem_rail_x(this);
+}
+
 void WoodcutHooks::set_line_segmenter(const InlandSegmenterAI* inland_ai) {
     inland_ai_ = inland_ai;
     scene_cache_.set_line_segmenter_tag(reinterpret_cast<std::uintptr_t>(inland_ai_));

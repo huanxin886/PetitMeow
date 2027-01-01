@@ -7,10 +7,12 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
@@ -18,6 +20,12 @@
 #include "petit/ort_session.hpp"
 #include "petit/rhythm_free_press.hpp"
 #include "petit/types.hpp"
+
+namespace petit::detail {
+void run_in_scoped_xnnpack_benchmark_env_for_test(bool enable_xnnpack,
+                                                  void (*body)(void*),
+                                                  void* ctx);
+} // namespace petit::detail
 
 namespace {
 
@@ -325,6 +333,75 @@ PETIT_TEST(BenchmarkJsonSchemaV1AndGracefulGuards) {
         EXPECT_EQ(probe.error_code, "MODEL_MISSING");
     }
     EXPECT_FALSE(probe.ok());
+}
+
+PETIT_TEST(BenchmarkScopedXnnpackEnvPreservesUnrelatedManagedKeys) {
+    using namespace petit;
+
+    struct ManagedEnvResetGuard {
+        ManagedEnvResetGuard() { common::clear_managed_runtime_env(); }
+        ~ManagedEnvResetGuard() { common::clear_managed_runtime_env(); }
+    } reset_guard;
+
+    // 1. A6-6 核心回归：从 !has_managed_runtime_env() 进入 XNNPACK 作用域，期间写入无关托管键，
+    //    退出作用域后无关托管键必须保留，同时 XNNPACK 开关精确恢复原状。
+    EXPECT_FALSE(common::has_managed_runtime_env());
+    const std::optional<std::string> prior_enable = common::get_runtime_env("PETIT_ORT_ENABLE_XNNPACK");
+    const std::optional<std::string> prior_disable = common::get_runtime_env("PETIT_ORT_DISABLE_XNNPACK");
+
+    bool body_ran = false;
+    detail::run_in_scoped_xnnpack_benchmark_env_for_test(
+        true,
+        [](void* raw) {
+            auto* ran = static_cast<bool*>(raw);
+            *ran = true;
+            EXPECT_EQ(common::get_runtime_env("PETIT_ORT_ENABLE_XNNPACK"),
+                      std::optional<std::string>("1"));
+            EXPECT_FALSE(common::get_runtime_env("PETIT_ORT_DISABLE_XNNPACK").has_value());
+            common::patch_managed_runtime_env({
+                {"PETIT_TEST_UNRELATED_KEY", std::string("keep_me")},
+            });
+        },
+        &body_ran);
+
+    EXPECT_TRUE(body_ran);
+    EXPECT_TRUE(common::has_managed_runtime_env());
+    EXPECT_EQ(common::get_runtime_env("PETIT_TEST_UNRELATED_KEY"),
+              std::optional<std::string>("keep_me"));
+    EXPECT_EQ(common::get_runtime_env("PETIT_ORT_ENABLE_XNNPACK"), prior_enable);
+    EXPECT_EQ(common::get_runtime_env("PETIT_ORT_DISABLE_XNNPACK"), prior_disable);
+    std::optional<std::string> managed_probe;
+    EXPECT_FALSE(common::try_get_managed_runtime_env("PETIT_ORT_ENABLE_XNNPACK", managed_probe));
+    EXPECT_FALSE(common::try_get_managed_runtime_env("PETIT_ORT_DISABLE_XNNPACK", managed_probe));
+
+    // 2. 无其它托管键写入时，退出作用域自动清空快照使 has_managed_runtime_env() 回到 false。
+    common::clear_managed_runtime_env();
+    EXPECT_FALSE(common::has_managed_runtime_env());
+    detail::run_in_scoped_xnnpack_benchmark_env_for_test(true, nullptr, nullptr);
+    EXPECT_FALSE(common::has_managed_runtime_env());
+
+    // 3. 既有托管值与 tombstone 均须按原语义精确还原，且不破坏同快照中其它键。
+    common::patch_managed_runtime_env({
+        {"PETIT_ORT_ENABLE_XNNPACK", std::string("0")},
+        {"PETIT_ORT_DISABLE_XNNPACK", std::nullopt},
+        {"PETIT_TEST_UNRELATED_KEY", std::string("before_scope")},
+    });
+    detail::run_in_scoped_xnnpack_benchmark_env_for_test(true, nullptr, nullptr);
+    EXPECT_EQ(common::get_runtime_env("PETIT_ORT_ENABLE_XNNPACK"),
+              std::optional<std::string>("0"));
+    EXPECT_TRUE(common::try_get_managed_runtime_env("PETIT_ORT_DISABLE_XNNPACK", managed_probe));
+    EXPECT_FALSE(managed_probe.has_value());
+    EXPECT_EQ(common::get_runtime_env("PETIT_TEST_UNRELATED_KEY"),
+              std::optional<std::string>("before_scope"));
+
+    // 4. erase_managed_runtime_env_keys 仅移除指定托管键，清空全部托管条目后自动重置快照。
+    common::erase_managed_runtime_env_keys(
+        {"PETIT_ORT_ENABLE_XNNPACK", "PETIT_ORT_DISABLE_XNNPACK", "UNMANAGED_KEY"});
+    EXPECT_TRUE(common::has_managed_runtime_env());
+    EXPECT_EQ(common::get_runtime_env("PETIT_TEST_UNRELATED_KEY"),
+              std::optional<std::string>("before_scope"));
+    common::erase_managed_runtime_env_keys({"PETIT_TEST_UNRELATED_KEY"});
+    EXPECT_FALSE(common::has_managed_runtime_env());
 }
 
 // ---- PR #1712: RhythmFreePressController & Vision Hard-Guard ----

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <string>
@@ -31,6 +32,14 @@ void patch_managed_runtime_env(
 
 // 显式清除单个托管环境变量键（仅接受 PETIT_* / PI_* 键），使其在托管快照中返回 std::nullopt。
 void unset_managed_runtime_env(std::string_view key);
+
+// 查询指定键当前是否位于进程托管快照中（含显式覆写值与显式清除 tombstone，不回退读取 OS 环境变量）。
+[[nodiscard]] bool try_get_managed_runtime_env(std::string_view key,
+                                                 std::optional<std::string>& out_value) noexcept;
+
+// 从进程托管快照中精确移除指定 PETIT_* / PI_* 键（同时移除覆写值与 tombstone），
+// 保留快照中其它无关托管键；若移除后快照已无剩余条目，则重置快照指针使 has_managed_runtime_env() 返回 false。
+void erase_managed_runtime_env_keys(std::initializer_list<std::string_view> keys);
 
 // 清空全部托管快照并退出托管覆写状态，恢复完全回退读取 OS 进程环境变量。
 void clear_managed_runtime_env() noexcept;

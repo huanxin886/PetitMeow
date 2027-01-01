@@ -12,6 +12,7 @@
 #include "petit/task_woodcut_pickup.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
+#include "../src/tasks/woodcutting/woodcut_wl_hooks.hpp"
 
 using namespace petit;
 using namespace petit::nav;
@@ -318,6 +319,18 @@ void test_woodcut_pickup_config_from_json() {
     EXPECT_NEAR(def.max_duration_s, 1800.0, 1e-6);
     EXPECT_NEAR(def.max_cells, 3000.0, 1e-6);
 
+    // A6-1: 校验 nav_map.json 中 PetitWoodcutPickup 默认载荷的精确解析
+    {
+        const auto nav_def = WoodcutPickupConfig::from_json(std::string_view(
+            R"({"walk_mode":"forward","back":true,"max_duration_s":1800,"max_cells":3000.0})"));
+        EXPECT_TRUE(nav_def.valid);
+        EXPECT_EQ(nav_def.walk_mode, std::string("forward"));
+        EXPECT_EQ(nav_def.parsed_walk_mode(), WoodcutPickupWalkMode::Forward);
+        EXPECT_TRUE(nav_def.back);
+        EXPECT_NEAR(nav_def.max_duration_s, 1800.0, 1e-6);
+        EXPECT_NEAR(nav_def.max_cells, 3000.0, 1e-6);
+    }
+
     // 显式参数解析（side / low_angle / back / max_duration_s / max_cells）
     {
         JsonValue j = JsonValue::object();
@@ -508,6 +521,65 @@ void test_ground_spot_signature_and_task_guards() {
     }
 }
 
+void test_woodcut_hooks_destructor_clears_post_chop_mem_rail_x() {
+    FakeClock clock;
+    CountingTouchBackend touch_backend;
+    TouchGuard touch(touch_backend, capability_for_backend(BackendMode::Shizuku));
+    BlankFrameSource frames;
+    CoordMapper mapper(1280, 720, Insets{});
+
+    TaskContext ctx{};
+    ctx.clock = &clock;
+    ctx.touch = &touch;
+    ctx.frames = &frames;
+    ctx.mapper = &mapper;
+
+    AutoWoodcuttingConfig cfg{};
+    cfg.line_detector = "cv";
+    cfg.auto_eat = false;
+
+    // A6-9: 单次作用域销毁 WoodcutHooks 须同步清理全局桥接表中的 post_chop_mem_rail_x 条目。
+    std::uintptr_t single_addr = 0;
+    {
+        WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+        single_addr = reinterpret_cast<std::uintptr_t>(&hooks);
+        petit::nav::detail::set_post_chop_mem_rail_x(&hooks, 652.5);
+    }
+    EXPECT_FALSE(petit::nav::detail::take_post_chop_mem_rail_x(
+                     reinterpret_cast<const WoodcutHooks*>(single_addr))
+                     .has_value());
+
+    // 重复 80 轮构造/析构（超过桥接表 64 条上限）：既不残留泄漏，也不得触发清表误删外层活跃实例的锚点。
+    std::uintptr_t outer_addr = 0;
+    {
+        WoodcutHooks outer_hooks(ctx, cfg, nullptr, nullptr);
+        outer_addr = reinterpret_cast<std::uintptr_t>(&outer_hooks);
+        petit::nav::detail::set_post_chop_mem_rail_x(&outer_hooks, 618.25);
+
+        for (int i = 0; i < 80; ++i) {
+            std::uintptr_t inner_addr = 0;
+            {
+                WoodcutHooks inner_hooks(ctx, cfg, nullptr, nullptr);
+                inner_addr = reinterpret_cast<std::uintptr_t>(&inner_hooks);
+                petit::nav::detail::set_post_chop_mem_rail_x(&inner_hooks, 600.0 + static_cast<double>(i));
+            }
+            EXPECT_FALSE(petit::nav::detail::take_post_chop_mem_rail_x(
+                             reinterpret_cast<const WoodcutHooks*>(inner_addr))
+                             .has_value());
+        }
+
+        const auto outer_val = petit::nav::detail::take_post_chop_mem_rail_x(&outer_hooks);
+        EXPECT_TRUE(outer_val.has_value());
+        if (outer_val.has_value()) {
+            EXPECT_NEAR(*outer_val, 618.25, 1e-6);
+        }
+        petit::nav::detail::set_post_chop_mem_rail_x(&outer_hooks, 625.0);
+    }
+    EXPECT_FALSE(petit::nav::detail::take_post_chop_mem_rail_x(
+                     reinterpret_cast<const WoodcutHooks*>(outer_addr))
+                     .has_value());
+}
+
 } // namespace
 
 int main() {
@@ -519,6 +591,7 @@ int main() {
     test_pr1803_reconcile_cap_and_initial_no_move_recheck();
     test_pr1713_peek_leg_and_corner_here_snow_guard();
     test_ground_spot_signature_and_task_guards();
+    test_woodcut_hooks_destructor_clears_post_chop_mem_rail_x();
 
     if (g_failures > 0) {
         std::cerr << "[FAIL] test_woodcut_pickup_and_recenter failures=" << g_failures << "\n";

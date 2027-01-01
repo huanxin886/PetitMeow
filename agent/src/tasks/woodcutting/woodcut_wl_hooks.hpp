@@ -27,6 +27,7 @@ public:
                  const AutoWoodcuttingConfig& cfg,
                  const InlandSegmenterAI* inland_ai,
                  const ChopTileSegmenterAI* chop_tile_ai);
+    ~WoodcutHooks() override;
 
     [[nodiscard]] int done_count() const noexcept { return done_; }
     [[nodiscard]] int server_minute() const noexcept { return ops_.server_minute(); }

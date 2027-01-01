@@ -1344,6 +1344,250 @@ bool is_gift_prediction_rarity_blocked(const BackpackSlotPrediction& pred,
     return false;
 }
 
+enum class LegacyGiftSlotPixelRarity {
+    SafeOrUnknown,
+    Gold,
+    Radiant,
+};
+
+// 非神经槽位背景/边框像素品质分类（供模型缺失/熔断或不确定逐槽回退时 Fail-Closed 拦截炫彩与金品）：
+// - 炫彩：背景环或外边框出现 >=3 种高饱和色相桶（彩虹渐变），或非纯色槽位出现高饱和粉紫/品红边框；
+// - 金品：背景环匹配 CookingDetector 金品底盘色样且无紫/蓝/普通底色污染。
+LegacyGiftSlotPixelRarity classify_legacy_gift_slot_pixels(const ImageView& page_frame,
+                                                           const Rect& slot_rect) {
+    if (page_frame.empty() || page_frame.channels() < 3 || slot_rect.empty()) {
+        return LegacyGiftSlotPixelRarity::SafeOrUnknown;
+    }
+    const Rect r = slot_rect.clamped(page_frame.width(), page_frame.height());
+    if (r.w < 8 || r.h < 8) {
+        return LegacyGiftSlotPixelRarity::SafeOrUnknown;
+    }
+
+    const double cx = static_cast<double>(r.x) + static_cast<double>(r.w - 1) * 0.5;
+    const double cy = static_cast<double>(r.y) + static_cast<double>(r.h - 1) * 0.5;
+    const double hx = std::max(1.0, static_cast<double>(r.w) * 0.5);
+    const double hy = std::max(1.0, static_cast<double>(r.h) * 0.5);
+    const int step = std::max(1, std::min(r.w, r.h) / 32);
+    const int ch = page_frame.channels();
+
+    int min_b = 255;
+    int max_b = 0;
+    int min_g = 255;
+    int max_g = 0;
+    int min_r = 255;
+    int max_r = 0;
+
+    std::vector<std::array<double, 3>> bg_px;
+    bg_px.reserve(256u);
+
+    int ring_total = 0;
+    int ring_vivid = 0;
+    int ring_pink_violet = 0;
+    std::array<int, 6> ring_hue_buckets{};
+
+    int border_total = 0;
+    int border_vivid = 0;
+    int border_pink_violet = 0;
+    std::array<int, 6> border_hue_buckets{};
+
+    for (int y = r.y; y < r.bottom(); y += step) {
+        const std::uint8_t* row = page_frame.row(y);
+        const double dy = static_cast<double>(y) - cy;
+        const double ny = std::abs(dy) / hy;
+        for (int x = r.x; x < r.right(); x += step) {
+            const std::uint8_t* p = row + x * ch;
+            const std::uint8_t b = p[0];
+            const std::uint8_t g = p[1];
+            const std::uint8_t rv = p[2];
+
+            min_b = std::min(min_b, static_cast<int>(b));
+            max_b = std::max(max_b, static_cast<int>(b));
+            min_g = std::min(min_g, static_cast<int>(g));
+            max_g = std::max(max_g, static_cast<int>(g));
+            min_r = std::min(min_r, static_cast<int>(rv));
+            max_r = std::max(max_r, static_cast<int>(rv));
+
+            const double dx = static_cast<double>(x) - cx;
+            const double nx = std::abs(dx) / hx;
+            const double r_cheb = std::max(nx, ny);
+            // 跳过右下角堆叠数量角标，避免白色/深色数字污染背景统计。
+            const bool in_qty_badge = (dx > 0.25 * hx) && (dy > 0.45 * hy);
+            if (in_qty_badge) {
+                continue;
+            }
+
+            const bool in_bg_ring = (r_cheb >= 0.36 && r_cheb <= 0.72);
+            const bool in_outer_border = (r_cheb >= 0.62 && r_cheb <= 0.92);
+            if (!in_bg_ring && !in_outer_border) {
+                continue;
+            }
+
+            std::uint8_t h = 0;
+            std::uint8_t s = 0;
+            std::uint8_t v = 0;
+            bgr_to_hsv_pixel(b, g, rv, h, s, v);
+            const int bucket = std::min(5, static_cast<int>(h) / 30);
+            const bool is_vivid = (s >= 90u && v >= 110u);
+            const bool is_pink_violet = (h >= 138u && h <= 172u && s >= 120u && v >= 140u);
+
+            if (in_bg_ring) {
+                bg_px.push_back({static_cast<double>(b), static_cast<double>(g), static_cast<double>(rv)});
+                ++ring_total;
+                if (is_vivid) {
+                    ++ring_vivid;
+                    ++ring_hue_buckets[static_cast<std::size_t>(bucket)];
+                }
+                if (is_pink_violet) {
+                    ++ring_pink_violet;
+                }
+            }
+            if (in_outer_border) {
+                ++border_total;
+                if (is_vivid) {
+                    ++border_vivid;
+                    ++border_hue_buckets[static_cast<std::size_t>(bucket)];
+                }
+                if (is_pink_violet) {
+                    ++border_pink_violet;
+                }
+            }
+        }
+    }
+
+    const int max_spread = std::max({max_b - min_b, max_g - min_g, max_r - min_r});
+    const bool non_uniform = (max_spread >= 16);
+
+    auto looks_radiant_band = [&](int total,
+                                  int vivid,
+                                  int pink_violet,
+                                  const std::array<int, 6>& buckets) noexcept -> bool {
+        if (total <= 0) return false;
+        int distinct_buckets = 0;
+        for (int cnt : buckets) {
+            if (cnt * 100 >= total * 8) {
+                ++distinct_buckets;
+            }
+        }
+        if (distinct_buckets >= 3 && vivid * 100 >= total * 40) {
+            return true;
+        }
+        if (non_uniform && pink_violet * 100 >= total * 45) {
+            return true;
+        }
+        return false;
+    };
+
+    if (looks_radiant_band(ring_total, ring_vivid, ring_pink_violet, ring_hue_buckets) ||
+        looks_radiant_band(border_total, border_vivid, border_pink_violet, border_hue_buckets)) {
+        return LegacyGiftSlotPixelRarity::Radiant;
+    }
+
+    if (!bg_px.empty()) {
+        const IngredientSlotInspection ins = CookingDetector::classify_slot_bg_pixels(bg_px);
+        if (ins.gold_ratio >= CookingDetector::kSlotNormalMinRatio &&
+            ins.purple_ratio < 0.15 &&
+            ins.blue_ratio < 0.15 &&
+            ins.normal_ratio < 0.25) {
+            return LegacyGiftSlotPixelRarity::Gold;
+        }
+    }
+
+    return LegacyGiftSlotPixelRarity::SafeOrUnknown;
+}
+
+std::vector<std::string> collect_gift_card_texts(const std::vector<OcrHit>& card_hits) {
+    std::vector<std::string> texts;
+    texts.reserve(card_hits.size());
+    for (const auto& h : card_hits) {
+        const std::string clean = trim_name_ws(h.text);
+        if (!clean.empty()) {
+            texts.push_back(clean);
+        }
+    }
+    return texts;
+}
+
+bool is_name_in_preferred_gift_list(const std::string& item_name,
+                                    const std::vector<std::string>& card_texts,
+                                    const std::vector<std::string>& preferred_gift_names,
+                                    const BackpackPrototypeBank* bank = nullptr) {
+    if (preferred_gift_names.empty()) {
+        return false;
+    }
+    static constexpr std::array<std::string_view, 6> kMeta = {
+        "赠送", "送出", "拥有", "数量", "背包", "喜好清单",
+    };
+    for (const std::string& pref : preferred_gift_names) {
+        if (pref.empty()) continue;
+        if (!item_name.empty() && gift_text_matches_item(item_name, pref, bank)) {
+            return true;
+        }
+        for (const std::string& t : card_texts) {
+            if (t.empty() || common::contains_any(t, kMeta)) continue;
+            if (gift_text_matches_item(t, pref, bank)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// 传统逐格 OCR 回退路径及最终点击赠送前的 Fail-Closed 品质安全护栏：
+// 1. 炫彩/焕彩（OCR 文本或槽位背景/边框像素启发式）无条件永久拦截（即使命中 Pass 0 白名单亦不放行）；
+// 2. 金品（OCR 品质词或槽位金底像素启发式）仅在 allow_whitelisted_gold 且明确命中用户自选白名单时放行。
+bool is_legacy_gift_slot_rarity_blocked(const ImageView& page_frame,
+                                        const Rect& slot_rect,
+                                        const std::vector<std::string>& card_texts,
+                                        const std::string& item_name,
+                                        const DailyNeighborConfig& cfg,
+                                        bool allow_whitelisted_gold,
+                                        const BackpackPrototypeBank* bank = nullptr) {
+    static constexpr std::array<std::string_view, 2> kRadiantKeywords = {
+        "炫彩", "焕彩",
+    };
+    static constexpr std::array<std::string_view, 3> kGoldKeywords = {
+        "金色", "传说", "金品",
+    };
+
+    if (!item_name.empty() && common::contains_any(item_name, kRadiantKeywords)) {
+        return true;
+    }
+    for (const std::string& t : card_texts) {
+        if (common::contains_any(t, kRadiantKeywords)) {
+            return true;
+        }
+    }
+
+    const LegacyGiftSlotPixelRarity px_rarity =
+        classify_legacy_gift_slot_pixels(page_frame, slot_rect);
+    if (px_rarity == LegacyGiftSlotPixelRarity::Radiant) {
+        return true;
+    }
+
+    bool is_gold = (px_rarity == LegacyGiftSlotPixelRarity::Gold);
+    if (!is_gold) {
+        if (!item_name.empty() && common::contains_any(item_name, kGoldKeywords)) {
+            is_gold = true;
+        } else {
+            for (const std::string& t : card_texts) {
+                if (common::contains_any(t, kGoldKeywords)) {
+                    is_gold = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (is_gold) {
+        if (allow_whitelisted_gold &&
+            is_name_in_preferred_gift_list(item_name, card_texts, cfg.preferred_gift_names, bank)) {
+            return false;
+        }
+        return true;
+    }
+
+    return false;
+}
+
 std::optional<std::vector<BackpackSlotPrediction>> scan_gift_page_with_model(
     const ImageView& page_frame,
     const CoordMapper& mapper,
@@ -1560,6 +1804,24 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
         visit_uses_extended_scan ? (kGiftBaseTimeoutS + kBudgetAllTimeoutS) : kGiftBaseTimeoutS;
     const double total_deadline_s = now_s() + total_timeout_s;
 
+    const auto bp_unavailable = [&]() -> bool {
+        return bp == nullptr || !bp->ready() || bp->circuit_open();
+    };
+    const auto should_skip_extended_tab_fail_closed = [&](DailyNeighborGiftCategory tab) -> bool {
+        return cfg.gift_category == DailyNeighborGiftCategory::Auto &&
+               is_extended_gift_scroll_tab(tab) &&
+               bp_unavailable();
+    };
+    const auto make_slot_rect = [&](const ImageView& frame, int r, int c) -> Rect {
+        const Point slot_720 = gift_grid_slot_center_720(r, c);
+        return detail::map_720(*ctx.mapper,
+                               static_cast<double>(slot_720.x) - 32.0,
+                               static_cast<double>(slot_720.y) - 32.0,
+                               64.0,
+                               64.0)
+            .clamped(frame.width(), frame.height());
+    };
+
     auto start_tab_scroll_state = [&](DailyNeighborGiftCategory tab) -> GiftGridScrollState {
         const GiftScrollBudgetMode mode = is_extended_gift_scroll_tab(tab)
                                               ? GiftScrollBudgetMode::ExtendedBudget
@@ -1633,6 +1895,8 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
             bool* out_rejected = nullptr) -> bool {
         if (out_rejected != nullptr) *out_rejected = false;
         const Point slot_720 = gift_grid_slot_center_720(cand.row, cand.col);
+        const Rect slot_rect = make_slot_rect(page_frame.view(), cand.row, cand.col);
+        const bool allow_whitelisted_gold = !pass_preferred_items.empty();
         const Point slot_pt = detail::map_pt_720(
             *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
         if (!ctx.touch->click(slot_pt.x, slot_pt.y)) return false;
@@ -1644,6 +1908,12 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
         if (!send_hit.has_value()) return false;
         const std::string card_title = extract_gift_card_title(chits);
         if (!card_title.empty() && rejected_titles.count(card_title) > 0) return false;
+        const auto card_texts = collect_gift_card_texts(chits);
+        // 点击赠送前最终品质复核：严禁因模型漏判或传统回退路径误送炫彩/非白名单金品。
+        if (is_legacy_gift_slot_rarity_blocked(
+                page_frame.view(), slot_rect, card_texts, card_title, cfg, allow_whitelisted_gold, bank)) {
+            return false;
+        }
         // 二次安全带：即便模型命中也复核弹窗 OCR，硬拦截仅在详情标签中出现的友邻忌口。
         const GiftCardScore ocr_sc = score_gift_card_with_bank(
             target_name, chits, pass_preferred_items, cfg.prefer_favorite_gift, bank);
@@ -1674,6 +1944,12 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
         if (scroll_state.is_expired(now_s())) return false;
         const Point slot_720 = gift_grid_slot_center_720(r, c);
         if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) return false;
+        const Rect slot_rect = make_slot_rect(page_frame.view(), r, c);
+        // 炫彩槽位点击前直接跳过；金品槽位在 Pass 0 需先翻开详情卡核对是否命中自选白名单。
+        if (classify_legacy_gift_slot_pixels(page_frame.view(), slot_rect) ==
+            LegacyGiftSlotPixelRarity::Radiant) {
+            return false;
+        }
         const Point slot_pt = detail::map_pt_720(
             *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
         if (!ctx.touch->click(slot_pt.x, slot_pt.y)) return false;
@@ -1685,9 +1961,18 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
         if (!send_hit.has_value()) return false;
         const std::string title = extract_gift_card_title(card_hits);
         if (!title.empty() && rejected_titles.count(title) > 0) return false;
+        const auto card_texts = collect_gift_card_texts(card_hits);
+        if (is_legacy_gift_slot_rarity_blocked(
+                page_frame.view(), slot_rect, card_texts, title, cfg, /*allow_whitelisted_gold=*/true, bank)) {
+            return false;
+        }
         const GiftCardScore sc = score_gift_card_with_bank(
             target_name, card_hits, cfg.preferred_gift_names, cfg.prefer_favorite_gift, bank);
         if (sc.tier >= 3) {
+            if (is_legacy_gift_slot_rarity_blocked(
+                    page_frame.view(), slot_rect, card_texts, title, cfg, /*allow_whitelisted_gold=*/true, bank)) {
+                return false;
+            }
             bool rejected = false;
             if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
                 detail::emit_info(ctx, "每日友邻：已按自选列表向「" + std::string(target_name) +
@@ -1764,6 +2049,10 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
     const std::vector<std::string> kNoCustomPreferred{};
     for (DailyNeighborGiftCategory tab : tabs) {
         if (ctx.should_stop() || now_s() >= total_deadline_s) break;
+        if (should_skip_extended_tab_fail_closed(tab)) {
+            detail::emit_info(ctx, "每日友邻：背包物品模型不可用或已熔断，自动模式安全跳过扩展分类页签");
+            continue;
+        }
         Image page_frame;
         if (!open_tab(tab, page_frame)) continue;
 
@@ -1777,6 +2066,11 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                 if (scroll_state.is_expired(now_s())) return false;
                 const Point slot_720 = gift_grid_slot_center_720(r, c);
                 if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) return false;
+                const Rect slot_rect = make_slot_rect(page_frame.view(), r, c);
+                if (is_legacy_gift_slot_rarity_blocked(
+                        page_frame.view(), slot_rect, {}, {}, cfg, /*allow_whitelisted_gold=*/false, bank)) {
+                    return false;
+                }
 
                 const Point slot_pt = detail::map_pt_720(
                     *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
@@ -1791,6 +2085,11 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
 
                 const std::string title = extract_gift_card_title(card_hits);
                 if (!title.empty() && rejected_titles.count(title) > 0) return false;
+                const auto card_texts = collect_gift_card_texts(card_hits);
+                if (is_legacy_gift_slot_rarity_blocked(
+                        page_frame.view(), slot_rect, card_texts, title, cfg, /*allow_whitelisted_gold=*/false, bank)) {
+                    return false;
+                }
 
                 const GiftCardScore sc = score_gift_card_with_bank(
                     target_name, card_hits, kNoCustomPreferred, cfg.prefer_favorite_gift, bank);
@@ -1801,6 +2100,10 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
 
                 // 命中友邻最爱（tier>=2），或关闭喜爱优先时的首个安全项 -> 立即赠送！
                 if (sc.tier >= 2 || !cfg.prefer_favorite_gift) {
+                    if (is_legacy_gift_slot_rarity_blocked(
+                            page_frame.view(), slot_rect, card_texts, title, cfg, /*allow_whitelisted_gold=*/false, bank)) {
+                        return false;
+                    }
                     bool rejected = false;
                     if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
                         detail::emit_info(ctx, "每日友邻：已向「" + std::string(target_name) + "」赠送" +
@@ -1887,6 +2190,10 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                     }
                 }
             } else {
+                if (should_skip_extended_tab_fail_closed(tab)) {
+                    detail::emit_info(ctx, "每日友邻：背包物品模型不可用或已熔断，自动模式安全跳过扩展分类页签");
+                    break;
+                }
                 for (int r = 0; r < 4 && !ctx.should_stop() && !scroll_state.is_expired(now_s()); ++r) {
                     for (int c = 0; c < 4 && !ctx.should_stop() && !scroll_state.is_expired(now_s()); ++c) {
                         if (rejections_in_tab >= 2) break;
@@ -1914,6 +2221,10 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
     if (cfg.prefer_favorite_gift && had_any_neutral && !ctx.should_stop() && now_s() < total_deadline_s) {
         for (DailyNeighborGiftCategory tab : tabs) {
             if (ctx.should_stop() || now_s() >= total_deadline_s) break;
+            if (should_skip_extended_tab_fail_closed(tab)) {
+                detail::emit_info(ctx, "每日友邻：背包物品模型不可用或已熔断，自动模式安全跳过扩展分类页签");
+                continue;
+            }
             Image page_frame;
             if (!open_tab(tab, page_frame)) continue;
             int rejections_in_tab = 0;
@@ -1922,6 +2233,11 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                 if (now_s() >= total_deadline_s) return false;
                 const Point slot_720 = gift_grid_slot_center_720(r, c);
                 if (!gift_slot_looks_non_empty(page_frame.view(), *ctx.mapper, slot_720)) return false;
+                const Rect slot_rect = make_slot_rect(page_frame.view(), r, c);
+                if (is_legacy_gift_slot_rarity_blocked(
+                        page_frame.view(), slot_rect, {}, {}, cfg, /*allow_whitelisted_gold=*/false, bank)) {
+                    return false;
+                }
                 const Point slot_pt = detail::map_pt_720(
                     *ctx.mapper, static_cast<double>(slot_720.x), static_cast<double>(slot_720.y));
                 if (!ctx.touch->click(slot_pt.x, slot_pt.y)) return false;
@@ -1933,9 +2249,18 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                 if (!send_hit.has_value()) return false;
                 const std::string title = extract_gift_card_title(card_hits);
                 if (!title.empty() && rejected_titles.count(title) > 0) return false;
+                const auto card_texts = collect_gift_card_texts(card_hits);
+                if (is_legacy_gift_slot_rarity_blocked(
+                        page_frame.view(), slot_rect, card_texts, title, cfg, /*allow_whitelisted_gold=*/false, bank)) {
+                    return false;
+                }
                 const GiftCardScore sc = score_gift_card_with_bank(
                     target_name, card_hits, kNoCustomPreferred, /*prefer_favorite=*/true, bank);
                 if (sc.tier < 0) return false;
+                if (is_legacy_gift_slot_rarity_blocked(
+                        page_frame.view(), slot_rect, card_texts, title, cfg, /*allow_whitelisted_gold=*/false, bank)) {
+                    return false;
+                }
                 bool rejected = false;
                 if (try_send_selected_gift(ctx, target_name, send_hit->box.center(), rejected, page_frame)) {
                     detail::emit_info(ctx, "每日友邻：背包未见「" + std::string(target_name) +
@@ -1989,6 +2314,10 @@ bool execute_neighbor_daily_gift(TaskContext& ctx,
                     if (probe_pass2_slot_legacy(r, c)) return true;
                 }
             } else {
+                if (should_skip_extended_tab_fail_closed(tab)) {
+                    detail::emit_info(ctx, "每日友邻：背包物品模型不可用或已熔断，自动模式安全跳过扩展分类页签");
+                    continue;
+                }
                 for (int r = 0; r < 4 && !ctx.should_stop() && now_s() < total_deadline_s; ++r) {
                     for (int c = 0; c < 4 && !ctx.should_stop() && now_s() < total_deadline_s; ++c) {
                         if (rejections_in_tab >= 2) break;

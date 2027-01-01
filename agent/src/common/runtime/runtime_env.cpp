@@ -142,6 +142,64 @@ void unset_managed_runtime_env(std::string_view key) {
     store.snapshot = std::move(next);
 }
 
+bool try_get_managed_runtime_env(std::string_view key,
+                                 std::optional<std::string>& out_value) noexcept {
+    out_value.reset();
+    if (key.empty()) {
+        return false;
+    }
+    try {
+        std::shared_ptr<const ManagedEnvSnapshot> snap;
+        {
+            auto& store = runtime_env_store();
+            std::lock_guard<std::mutex> lock(store.mu);
+            snap = store.snapshot;
+        }
+        if (snap == nullptr) {
+            return false;
+        }
+        if (const auto it = snap->entries.find(key); it != snap->entries.end()) {
+            out_value = it->second;
+            return true;
+        }
+        return false;
+    } catch (...) {
+        out_value.reset();
+        return false;
+    }
+}
+
+void erase_managed_runtime_env_keys(std::initializer_list<std::string_view> keys) {
+    if (keys.size() == 0u) {
+        return;
+    }
+    auto& store = runtime_env_store();
+    std::lock_guard<std::mutex> lock(store.mu);
+    if (store.snapshot == nullptr) {
+        return;
+    }
+    auto next = std::make_shared<ManagedEnvSnapshot>();
+    next->entries = store.snapshot->entries;
+    bool erased_any = false;
+    for (const std::string_view k : keys) {
+        if (!is_managed_runtime_env_key(k)) {
+            continue;
+        }
+        if (const auto it = next->entries.find(k); it != next->entries.end()) {
+            next->entries.erase(it);
+            erased_any = true;
+        }
+    }
+    if (!erased_any) {
+        return;
+    }
+    if (next->entries.empty()) {
+        store.snapshot.reset();
+    } else {
+        store.snapshot = std::move(next);
+    }
+}
+
 void clear_managed_runtime_env() noexcept {
     auto& store = runtime_env_store();
     std::lock_guard<std::mutex> lock(store.mu);
