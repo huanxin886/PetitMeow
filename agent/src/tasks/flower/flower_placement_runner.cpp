@@ -173,9 +173,16 @@ Point FlowerPlacementRunner::wait_camera_icon(std::string_view name, const char*
     for (int attempt = 0; attempt < 6; ++attempt) {
         if (attempt > 0) sleep_s(0.2);
         const Image frame = capture_norm();
-        const auto pt = vision_.button(frame.view(), name);
+        auto pt = vision_.button(frame.view(), name);
         if (pt && (name != "brush" || vision_.button(frame.view(), "plant"))) {
             return *pt;
+        }
+        if (pt && name == "brush" && vision_.menu_stage(frame.view()) == std::optional<std::string>("raised")) {
+            auto [_, collapsed] = collapse_raised_bar(frame.clone());
+            const auto after_pt = vision_.button(collapsed.view(), name);
+            if (after_pt && vision_.button(collapsed.view(), "plant")) {
+                return *after_pt;
+            }
         }
     }
     throw PlacementFailure(err);
@@ -257,6 +264,40 @@ std::pair<std::string, Image> FlowerPlacementRunner::current_menu(
     return {*stage, std::move(frame)};
 }
 
+std::pair<std::string, Image> FlowerPlacementRunner::collapse_raised_bar(Image frame) {
+    static constexpr std::array<std::string_view, 3> kExpected = {"items", "plants", "flowers"};
+    auto in_expected = [&](std::string_view cur) -> bool {
+        for (std::string_view e : kExpected) {
+            if (cur == e) return true;
+        }
+        return false;
+    };
+
+    log("检测到「物品」底栏已拉高展开，正在收起为单行。");
+    for (int attempt = 0; attempt <= kFlowerMaxTabRetries; ++attempt) {
+        check_stop("已停止收起底栏。");
+        const auto point = vision_.collapse_button(frame.view());
+        if (!point) {
+            throw PlacementFailure(
+                "检测到「物品」底栏已拉高展开，但未识别到右侧收起按钮，请先手动收起底栏恢复单行后重试。");
+        }
+        if (attempt > 0) {
+            log("底栏仍处于拉高状态，正在重试收起（" + std::to_string(attempt) + "/" +
+                std::to_string(kFlowerMaxTabRetries) + "）。");
+        }
+        click_pt(*point);
+        auto [current, next_frame] = current_menu(kExpected);
+        if (in_expected(current)) {
+            return {std::move(current), std::move(next_frame)};
+        }
+        if (current != "raised") {
+            break;
+        }
+        frame = std::move(next_frame);
+    }
+    throw PlacementFailure("检测到「物品」底栏已拉高展开，未能自动收起，请先点击底栏右侧收起按钮恢复单行后重试。");
+}
+
 std::pair<std::string, Image> FlowerPlacementRunner::open_next_tab(const std::string& stage, Image frame) {
     static constexpr std::array<std::string_view, 2> kAfterItems = {"plants", "flowers"};
     static constexpr std::array<std::string_view, 1> kAfterPlants = {"flowers"};
@@ -303,7 +344,8 @@ Image FlowerPlacementRunner::return_to_items(Image frame) {
     auto in_items = [&](const Image& cur) {
         return vision_.button(cur.view(), "items").has_value() ||
                vision_.button(cur.view(), "brush").has_value() ||
-               vision_.button(cur.view(), "plant").has_value();
+               vision_.button(cur.view(), "plant").has_value() ||
+               vision_.menu_stage(cur.view()) == std::optional<std::string>("raised");
     };
     if (in_items(frame)) return frame;
     if (!vision_.button(frame.view(), "selector")) return frame;
@@ -325,11 +367,20 @@ Image FlowerPlacementRunner::open_flowers(Image frame, bool do_reset_heading) {
     }
     frame = return_to_items(std::move(frame));
     if (do_reset_heading) {
+        if (vision_.menu_stage(frame.view()) == std::optional<std::string>("raised")) {
+            auto [_, collapsed] = collapse_raised_bar(std::move(frame));
+            frame = std::move(collapsed);
+        }
         reset_heading();
     }
-    auto [stage, cur] = current_menu();
+    static constexpr std::array<std::string_view, 4> kOpenStages = {"raised", "items", "plants", "flowers"};
+    auto [stage, cur] = current_menu(kOpenStages);
     while (stage != "flowers") {
-        std::tie(stage, cur) = open_next_tab(stage, std::move(cur));
+        if (stage == "raised") {
+            std::tie(stage, cur) = collapse_raised_bar(std::move(cur));
+        } else {
+            std::tie(stage, cur) = open_next_tab(stage, std::move(cur));
+        }
     }
     log("已确认花卉栏。");
     return cur;

@@ -69,6 +69,7 @@ private:
     Point wait_camera_icon(std::string_view name, const char* err);
     void reset_heading();
     std::pair<std::string, Image> current_menu(std::span<const std::string_view> expected = {});
+    std::pair<std::string, Image> collapse_raised_bar(Image frame);
     std::pair<std::string, Image> open_next_tab(const std::string& stage, Image frame);
     Image return_to_items(Image frame);
     Image open_flowers(Image frame, bool do_reset_heading = false);

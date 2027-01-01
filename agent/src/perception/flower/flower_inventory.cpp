@@ -31,6 +31,18 @@ using flower_detail::mask_mean_u8;
 using flower_detail::sorted_component_rects;
 
 constexpr Rect kFlowerTabRoi{25, 536, 495 - 25, 610 - 536};
+constexpr Rect kRaisedPlantRoi{410, 180, 1100 - 410, 472 - 180};
+
+double linear_quantile_u8(std::vector<std::uint8_t>& values, double q) {
+    if (values.empty()) return 0.0;
+    std::sort(values.begin(), values.end());
+    if (values.size() == 1) return static_cast<double>(values[0]);
+    const double pos = std::clamp(q, 0.0, 1.0) * static_cast<double>(values.size() - 1);
+    const std::size_t lo = static_cast<std::size_t>(std::floor(pos));
+    const std::size_t hi = std::min(values.size() - 1, lo + 1);
+    const double frac = pos - static_cast<double>(lo);
+    return static_cast<double>(values[lo]) * (1.0 - frac) + static_cast<double>(values[hi]) * frac;
+}
 
 // 菜单下划线与选中圆盘在切换过渡时会淡化，用通道差区分淡黄色与明亮雪地/草地（#1508）。
 Image tab_yellow_mask(const ImageView& area) {
@@ -177,8 +189,33 @@ bool FlowerVision::load_from_dirs(const std::filesystem::path& inventory_dir,
     ui_.labels.resize(static_cast<std::size_t>(ui_.digit_count));
     std::memcpy(ui_.labels.data(), labels_arr->raw.data(), labels_arr->raw.size());
 
+    ui_.collapse = make_collapse_glyph();
     loaded_ = true;
     return true;
+}
+
+Image FlowerVision::make_collapse_glyph() {
+    // 20x20 收起图标合成字形（与上游 PR #1802 cv2.fillConvexPoly 光栅化结果逐像素对齐）。
+    Image glyph(20, 20, PixelFormat::Gray8, 0);
+    auto fill_span = [&](int y, int x0, int x1) {
+        std::uint8_t* row = glyph.row(y);
+        for (int x = x0; x < x1; ++x) {
+            row[x] = 255u;
+        }
+    };
+    fill_span(3, 5, 14);
+    fill_span(4, 3, 16);
+    fill_span(5, 3, 16);
+    fill_span(8, 4, 16);
+    fill_span(9, 3, 17);
+    fill_span(10, 3, 17);
+    fill_span(11, 3, 17);
+    fill_span(12, 4, 16);
+    fill_span(13, 5, 15);
+    fill_span(14, 7, 14);
+    fill_span(15, 8, 12);
+    fill_span(16, 9, 11);
+    return glyph;
 }
 
 void FlowerVision::set_item_recognizer(const BackpackItemRecognizer* rec) noexcept {
@@ -281,6 +318,7 @@ std::optional<Point> FlowerVision::match_ui(const ImageView& image, std::string_
     else if (name == "flower") src_tpl = &ui_.flower;
     else if (name == "ten") src_tpl = &ui_.ten;
     else if (name == "selector") src_tpl = &ui_.selector;
+    else if (name == "collapse") src_tpl = &ui_.collapse;
     else if (name == "brush") src_tpl = &ui_.brush;
     else if (name == "moon") src_tpl = &ui_.moon;
     else if (name == "items") src_tpl = &ui_.items;
@@ -604,9 +642,59 @@ bool FlowerVision::flowers_open(const ImageView& frame) const {
     return false;
 }
 
+std::optional<Point> FlowerVision::collapse_button(const ImageView& frame) const {
+    if (!loaded_ || frame.empty() || frame.channels() < 3) return std::nullopt;
+    if (!match_in_quiet(frame, "selector", Rect{1160, 75, 1275 - 1160, 200 - 75})) {
+        return std::nullopt;
+    }
+    if (match_in_quiet(frame, "plant", Rect{410, 472, 1100 - 410, 590 - 472})) {
+        return std::nullopt;
+    }
+    const auto plant_pt = match_in_quiet(frame, "plant", kRaisedPlantRoi);
+    if (!plant_pt) return std::nullopt;
+
+    const int half_h = static_cast<int>(std::lround(28.0 * sy_));
+    const int x1 = std::min(frame.width() - 1, plant_pt->x + static_cast<int>(std::lround(180.0 * sx_)));
+    const int y1 = std::max(0, plant_pt->y - half_h);
+    const int x2 = std::min(frame.width(), 1275);
+    const int y2 = std::min(frame.height(), plant_pt->y + half_h);
+    if (x2 <= x1 || y2 <= y1) return std::nullopt;
+
+    const auto cand = match_in_quiet(frame, "collapse", Rect{x1, y1, x2 - x1, y2 - y1});
+    if (!cand) return std::nullopt;
+
+    // 校验深色药丸底衬对比度：中位灰度 < 150 且 95 分位 - 中位 >= 60，拦截雪地/背景误命中。
+    const int rx = std::max(1, static_cast<int>(std::lround(16.0 * sx_)));
+    const int ry = std::max(1, static_cast<int>(std::lround(16.0 * sy_)));
+    const int px1 = std::max(0, cand->x - rx);
+    const int py1 = std::max(0, cand->y - ry);
+    const int px2 = std::min(frame.width(), cand->x + rx);
+    const int py2 = std::min(frame.height(), cand->y + ry);
+    if (px2 <= px1 || py2 <= py1) return std::nullopt;
+
+    const Image pill_gray = to_gray8(frame.subview(Rect{px1, py1, px2 - px1, py2 - py1}));
+    std::vector<std::uint8_t> vals;
+    vals.reserve(static_cast<std::size_t>(pill_gray.width() * pill_gray.height()));
+    for (int y = 0; y < pill_gray.height(); ++y) {
+        const std::uint8_t* row = pill_gray.row(y);
+        vals.insert(vals.end(), row, row + pill_gray.width());
+    }
+    const double med = linear_quantile_u8(vals, 0.50);
+    const double p95 = linear_quantile_u8(vals, 0.95);
+    if (med >= 150.0 || (p95 - med) < 60.0) {
+        return std::nullopt;
+    }
+    return cand;
+}
+
 std::optional<std::string> FlowerVision::menu_stage(const ImageView& frame) const {
+    if (!button(frame, "selector")) return std::nullopt;
     const auto plant = button(frame, "plant");
-    if (!plant || !button(frame, "selector")) return std::nullopt;
+    if (!plant) {
+        return match_in_quiet(frame, "plant", kRaisedPlantRoi).has_value()
+                   ? std::optional<std::string>("raised")
+                   : std::nullopt;
+    }
     const int y1 = plant->y + static_cast<int>(std::lround(14.0 * sy_));
     const int y2 = plant->y + static_cast<int>(std::lround(23.0 * sy_));
     if (y2 <= y1) return std::nullopt;

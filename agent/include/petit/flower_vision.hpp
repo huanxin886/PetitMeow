@@ -105,8 +105,10 @@ public:
     int unidentified_cards() const { return unidentified_cards_; }
 
     std::optional<Point> button(const ImageView& frame, std::string_view name) const;
+    std::optional<Point> collapse_button(const ImageView& frame) const;
+    static Image make_collapse_glyph();
     bool flowers_open(const ImageView& frame) const;
-    // 返回 "items" / "plants" / "flowers" 或 nullopt
+    // 返回 "raised" / "items" / "plants" / "flowers" 或 nullopt
     std::optional<std::string> menu_stage(const ImageView& frame) const;
     bool selector_open(const ImageView& frame, Point pt) const;
     [[nodiscard]] const std::map<std::string, double>& last_ten_scores() const noexcept {
@@ -138,6 +140,7 @@ private:
         Image flower;    // Gray8
         Image ten;       // Gray8
         Image selector;  // Gray8
+        Image collapse;  // Gray8
         Image brush;     // BGR24
         Image moon;      // BGR24
         Image items;     // BGR24

@@ -1505,6 +1505,194 @@ void test_level_ten_bright_bg_and_confirm_retries_pr1793() {
     }
 }
 
+void test_raised_bottom_bar_vision_and_flow_pr1802() {
+    const auto res_root = find_repo_resource_root();
+    CHECK(!res_root.empty());
+    if (res_root.empty()) return;
+
+    const auto ui_dir = res_root / "data" / "flower_ui";
+    const auto tpl_plant = petit::flower_detail::load_npy_gray8(ui_dir / "plant.npy");
+    const auto tpl_flower = petit::flower_detail::load_npy_gray8(ui_dir / "flower.npy");
+    const auto tpl_selector = petit::flower_detail::load_npy_gray8(ui_dir / "selector.npy");
+    const auto tpl_brush = petit::flower_detail::load_npy_bgr24(ui_dir / "brush.npy");
+    const auto tpl_moon = petit::flower_detail::load_npy_bgr24(ui_dir / "moon.npy");
+    CHECK(tpl_plant && tpl_flower && tpl_selector && tpl_brush && tpl_moon);
+    if (!tpl_plant || !tpl_flower || !tpl_selector || !tpl_brush || !tpl_moon) return;
+
+    const petit::Image tpl_collapse = petit::FlowerVision::make_collapse_glyph();
+    petit::ResourceResolver resolver(res_root, res_root.parent_path());
+    petit::FlowerVision vision(1.0, 1.0);
+    CHECK(vision.load_from_resolver(resolver));
+
+    const std::array<std::uint8_t, 3> white_ink{217, 250, 255};
+    const std::array<std::uint8_t, 3> dark_ink{50, 71, 90};
+    const petit::Point sel_pt{1230, 131};
+    const petit::Point raised_plant{797, 720 - 450};
+    const petit::Point collapse_pt{1280 - 53, 720 - 450};
+    const petit::Point normal_plant{797, 720 - 203};
+    const petit::Point flower_pt{265, 720 - 142};
+
+    auto draw_bgr_icon = [](petit::Image& frame, const petit::Image& icon, petit::Point top_left) {
+        for (int y = 0; y < icon.height(); ++y) {
+            for (int x = 0; x < icon.width(); ++x) {
+                const std::uint8_t* p = icon.row(y) + x * 3;
+                frame.set_bgr(top_left.x + x, top_left.y + y, p[0], p[1], p[2]);
+            }
+        }
+    };
+
+    // 1. 视觉识别：无 selector 拒绝；有 selector + 拉高 plant + 暗色药丸收起键 -> menu_stage=="raised" 且命中收起键
+    petit::Image raised(1280, 720, petit::PixelFormat::BGR24);
+    raised.fill_bgr(202, 218, 223);
+    draw_ui_glyph(raised, *tpl_plant, raised_plant, white_ink);
+    draw_filled_ellipse_bgr(raised, collapse_pt, 18, 18, 54, 60, 58);
+    draw_ui_glyph(raised, tpl_collapse, collapse_pt, white_ink);
+    CHECK(!vision.menu_stage(raised.view()).has_value());
+    CHECK(!vision.collapse_button(raised.view()).has_value());
+
+    draw_ui_glyph(raised, *tpl_selector, sel_pt, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+    CHECK(!vision.button(raised.view(), "plant").has_value());
+    CHECK(vision.menu_stage(raised.view()) == std::optional<std::string>("raised"));
+    const auto hit = vision.collapse_button(raised.view());
+    CHECK(hit.has_value() && std::abs(hit->x - collapse_pt.x) <= 2 && std::abs(hit->y - collapse_pt.y) <= 2);
+    CHECK(vision.collapse_button(scale_brightness_bgr(raised, 0.65, 90.0).view()).has_value());
+
+    // 2. 缺少深色药丸衬底或上下翻转（展开图标）必须拒绝
+    petit::Image no_pill(1280, 720, petit::PixelFormat::BGR24);
+    no_pill.fill_bgr(202, 218, 223);
+    draw_ui_glyph(no_pill, *tpl_selector, sel_pt, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+    draw_ui_glyph(no_pill, *tpl_plant, raised_plant, white_ink);
+    draw_ui_glyph(no_pill, tpl_collapse, collapse_pt, white_ink);
+    CHECK(!vision.collapse_button(no_pill.view()).has_value());
+
+    petit::Image flipped_glyph(tpl_collapse.width(), tpl_collapse.height(), petit::PixelFormat::Gray8, 0);
+    for (int y = 0; y < tpl_collapse.height(); ++y) {
+        std::memcpy(flipped_glyph.row(y), tpl_collapse.row(tpl_collapse.height() - 1 - y), tpl_collapse.width());
+    }
+    petit::Image expand_only(1280, 720, petit::PixelFormat::BGR24);
+    expand_only.fill_bgr(202, 218, 223);
+    draw_ui_glyph(expand_only, *tpl_selector, sel_pt, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+    draw_ui_glyph(expand_only, *tpl_plant, raised_plant, white_ink);
+    draw_filled_ellipse_bgr(expand_only, collapse_pt, 18, 18, 54, 60, 58);
+    draw_ui_glyph(expand_only, flipped_glyph, collapse_pt, white_ink);
+    CHECK(!vision.collapse_button(expand_only.view()).has_value());
+
+    // 3. 正常单行底栏不得触发 collapse_button
+    petit::Image normal_items(1280, 720, petit::PixelFormat::BGR24);
+    normal_items.fill_bgr(202, 218, 223);
+    draw_ui_glyph(normal_items, *tpl_selector, sel_pt, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+    draw_ui_glyph(normal_items, *tpl_plant, normal_plant, white_ink);
+    draw_bgr_icon(normal_items, *tpl_brush, petit::Point{40, 20});
+    CHECK(vision.menu_stage(normal_items.view()) == std::optional<std::string>("items"));
+    CHECK(!vision.collapse_button(normal_items.view()).has_value());
+
+    petit::Image f_flowers = normal_items.clone();
+    f_flowers.fill_rect_bgr(petit::Rect{normal_plant.x - 18, normal_plant.y + 15, 36, 6}, 95, 231, 255);
+    draw_filled_ellipse_bgr(f_flowers, flower_pt, 24, 24, 95, 231, 255);
+    draw_ui_glyph(f_flowers, *tpl_flower, flower_pt, dark_ink);
+
+    petit::Image f_moon(1280, 720, petit::PixelFormat::BGR24);
+    f_moon.fill_bgr(202, 218, 223);
+    draw_ui_glyph(f_moon, *tpl_selector, sel_pt, white_ink, std::array<std::uint8_t, 3>{63, 69, 71});
+    draw_bgr_icon(f_moon, *tpl_moon, petit::Point{40, 20});
+
+    // 4. 流程：从拉高底栏自动收起并直达 flowers，以及滞留拉高底栏 3 次重试失败抛出中文提示
+    struct FakeClock final : public petit::IClock {
+        double t = 0.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct RecTouch final : public petit::ITouchBackend {
+        std::vector<petit::Point> clicks;
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int, int, int, int = 1) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int x, int y, int = 0, int = 1) override { clicks.push_back({x, y}); return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    };
+    struct SeqFrames final : public petit::IFrameSource {
+        explicit SeqFrames(std::vector<petit::Image> s) : seq(std::move(s)) {}
+        std::vector<petit::Image> seq;
+        std::size_t idx = 0;
+        petit::Result<petit::Image> capture() override {
+            const std::size_t i = std::min(idx, seq.size() - 1);
+            ++idx;
+            return petit::Result<petit::Image>::success(seq[i].clone());
+        }
+    };
+
+    // 4a. 扫描入口从 raised 收起直达 flowers（仅点 1 次收起键）
+    {
+        FakeClock clk;
+        RecTouch touch;
+        petit::TouchGuard guard(touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        SeqFrames frames{{raised, raised, f_flowers}};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        const auto out = runner.open_flowers_for_test(raised.clone(), false);
+        CHECK(runner.vision_for_test().menu_stage(out.view()) == std::optional<std::string>("flowers"));
+        CHECK(touch.clicks.size() == 1);
+        if (!touch.clicks.empty()) {
+            CHECK(std::abs(touch.clicks[0].x - collapse_pt.x) <= 2 &&
+                  std::abs(touch.clicks[0].y - collapse_pt.y) <= 2);
+        }
+    }
+
+    // 4b. 卡死在 raised 状态重试 3 次后报错
+    {
+        FakeClock clk;
+        RecTouch touch;
+        petit::TouchGuard guard(touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        SeqFrames frames{{raised}};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        bool threw = false;
+        try {
+            (void)runner.open_flowers_for_test(raised.clone(), false);
+        } catch (const petit::flower_place_detail::PlacementFailure& e) {
+            const std::string msg = e.what();
+            threw = (msg.find("拉高展开") != std::string::npos &&
+                     msg.find("未能自动收起") != std::string::npos);
+        }
+        CHECK(threw);
+        CHECK(touch.clicks.size() == 3);
+    }
+
+    // 4c. reset_heading=true 在入口处于 raised：先收起底栏再点画笔/月亮并直达 flowers
+    {
+        FakeClock clk;
+        RecTouch touch;
+        petit::TouchGuard guard(touch, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        SeqFrames frames{{normal_items, normal_items, f_moon, f_flowers}};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        petit::flower_place_detail::FlowerPlacementRunner runner(ctx, {});
+        CHECK(runner.load_vision_from_resolver(resolver));
+        const auto out = runner.open_flowers_for_test(raised.clone(), true);
+        CHECK(runner.vision_for_test().menu_stage(out.view()) == std::optional<std::string>("flowers"));
+        CHECK(touch.clicks.size() == 3); // collapse + brush + moon
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1523,6 +1711,7 @@ int main() {
     test_real_flower_dock_bank_smoke_if_present();
     test_bright_yellow_green_grass_preview_pr1788();
     test_level_ten_bright_bg_and_confirm_retries_pr1793();
+    test_raised_bottom_bar_vision_and_flow_pr1802();
     if (g_failed == 0) {
         std::cout << "[PASS] test_flower_placement\n";
         return 0;
