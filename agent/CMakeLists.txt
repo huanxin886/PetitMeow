@@ -439,6 +439,9 @@ add_library(petit_tasks STATIC
     src/tasks/routine/harvest_catalog.cpp
     src/tasks/routine/harvest_toast_ocr.cpp
     src/tasks/routine/account_uid_reader.cpp
+    src/tasks/routine/backpack_grid.cpp
+    src/tasks/routine/backpack_numbers.cpp
+    src/tasks/routine/task_backpack_scan.cpp
 
     # Domain 4: craft_shop（做菜/烹饪计划/手工制作/商店采购/格连卖鱼/便携厨具/体力补给）
     src/tasks/craft_shop/task_cook.cpp
@@ -1117,4 +1120,6 @@ if (PETIT_BUILD_TESTS)
     # 赶海全面升级 Commit 4：赶海五态互斥与 PD 重置、纯 P/PD 禁捡贝壳、靠海/内陆偏置、浅滩解禁、草地迟滞回岸与海钓黄金回归单测
     petit_add_host_test(test_coastal_pickup_pd_state_machine INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src COST 25)
     petit_add_host_test(test_beach_capture_tracker COST 25)
+    # Upstream 2027-01-01 sync Wave 3C–3F host unit tests
+    petit_add_host_test(test_backpack_scan COST 30)
 endif()
