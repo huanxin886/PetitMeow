@@ -12,10 +12,13 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/runtime/runtime_env.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/perception/frame_perception.hpp"
+#include "petit/png_loader.hpp"
 #include "petit/rhythm_audio.hpp"
+#include "petit/rhythm_free_press.hpp"
 #include "petit/services/eat_service.hpp"
 #include "petit/services/tool_service.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -689,6 +692,25 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
                                (cfg.enable_rhythm_audio ? "开" : "关") + "）");
     const double bias_s = static_cast<double>(cfg.replay_bias_ms) / 1000.0;
     const double started = ctx.clock->now_s();
+    // PR #1712 自由按键阶段试按提示默认关闭（opt-in，零默认开销）；
+    // 试按绝不写入正式节拍的 rhythm_acted 冷却，正式横幅触发时立即复位。
+    const auto free_press_env = common::get_runtime_env("PETIT_RHYTHM_FREE_PRESS");
+    const bool rhythm_free_press_enabled =
+        free_press_env.has_value() &&
+        (*free_press_env == "1" || *free_press_env == "true" || *free_press_env == "TRUE");
+    RhythmFreePressController free_press_ctrl;
+    Image free_press_tpl;
+    std::uint32_t free_press_rng = 0x51A7E3C9u;
+    if (rhythm_free_press_enabled && ctx.resolver != nullptr) {
+        if (auto p = ctx.resolver->resolve_image("rhythm/free_press_w.png"); p) {
+            if (auto loaded = load_png_file(*p); loaded.ok()) {
+                free_press_tpl = std::move(loaded.value);
+            }
+        }
+        if (free_press_tpl.empty()) {
+            detail::emit_info(ctx, "节拍演奏：缺少自由按键提示模板（rhythm/free_press_w.png），自由按键试按将跳过");
+        }
+    }
     NetworkReconnectGuard net_guard{};
     detail::TransientCaptureTracker capture_tracker{};
     while (!ctx.should_stop()) {
@@ -712,6 +734,7 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
             rhythm_audio.available() ? &rhythm_audio : nullptr,
             taken_card.has_value() ? &*taken_card : nullptr);
         if (rhythm_end == detail::RhythmSessionEnd::Completed) {
+            free_press_ctrl.reset();
             capture_tracker.reset();
             if (rhythm_song_card.ready()) (void)rhythm_song_card.take(ctx.clock->now_s());
             ++res.songs_completed;
@@ -720,6 +743,7 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
                                      std::to_string(res.notes_played) + "）");
             if (!ctx.should_stop()) ctx.clock->sleep_s(1.0);
         } else if (rhythm_end == detail::RhythmSessionEnd::CaptureFailed) {
+            free_press_ctrl.reset();
             if (rhythm_song_card.ready()) (void)rhythm_song_card.take(ctx.clock->now_s());
             std::string cap_err;
             if (capture_tracker.on_failure(ctx, "节拍演奏截屏失败", cap_err) ==
@@ -730,6 +754,7 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
             res.message = "节拍演奏截屏失败";
             break;
         } else if (rhythm_end == detail::RhythmSessionEnd::Stopped) {
+            free_press_ctrl.reset();
             if (rhythm_song_card.ready()) (void)rhythm_song_card.take(ctx.clock->now_s());
             break;
         } else {
@@ -743,7 +768,42 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
                 }
                 const int net_rc = explore::check_network_result(ctx, net_guard, idle_frame.view(), res);
                 if (net_rc < 0) break;
-                if (net_rc > 0) continue;
+                if (net_rc > 0) {
+                    free_press_ctrl.reset();
+                    continue;
+                }
+                if (rhythm_free_press_enabled && !free_press_tpl.empty()) {
+                    const ImageView fv = idle_frame.view();
+                    const double poll_now = ctx.clock->now_s();
+                    const bool banner_fast_hit =
+                        RhythmDetector::detect_banner_fast(fv, *ctx.mapper) != RhythmBanner::None;
+                    const double fp_score =
+                        detect_free_press_score(fv, free_press_tpl.view(), banner_fast_hit, ctx.mapper);
+                    const bool fp_detected = fp_score >= kFreePressMatchThreshold;
+                    const bool was_active = free_press_ctrl.active();
+                    const auto keys =
+                        free_press_ctrl.step(poll_now, fp_detected, banner_fast_hit, free_press_rng);
+                    if (free_press_ctrl.active() != was_active) {
+                        detail::emit_info(ctx, free_press_ctrl.active()
+                                                   ? "节拍演奏：已进入自由按键阶段，自动试按提示生效中"
+                                                   : "节拍演奏：已离开自由按键阶段");
+                    }
+                    // 自由按键试按绝不触发正式节奏冷却（rhythm_acted），确保下一帧横幅监听零延迟。
+                    if (!keys.empty() && !ctx.should_stop()) {
+                        for (std::size_t ki = 0u; ki < keys.size() && !ctx.should_stop(); ++ki) {
+                            if (ki > 0u) {
+                                ctx.clock->sleep_s(
+                                    RhythmFreePressController::sample_combo_gap_s(free_press_rng));
+                                if (ctx.should_stop()) break;
+                            }
+                            const Point pt = ctx.mapper->point(rhythm_free_key_to_point_slot(keys[ki]));
+                            if (ctx.touch->down(0, pt.x, pt.y)) {
+                                ctx.clock->sleep_s(RhythmDetector::kKeyHoldS);
+                                (void)ctx.touch->up(0);
+                            }
+                        }
+                    }
+                }
             }
             ctx.clock->sleep_s(0.10);
         }

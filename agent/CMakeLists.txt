@@ -175,6 +175,7 @@ add_library(petit_perception STATIC
     src/perception/frame_perception.cpp
     src/perception/frame_motion_gate.cpp
     src/perception/onnx/model_probe.cpp
+    src/perception/onnx/model_benchmark.cpp
     src/perception/onnx/ep_policy.cpp
     src/perception/onnx/ops.cpp
     src/perception/onnx/ops_seg.cpp
@@ -203,6 +204,7 @@ add_library(petit_perception STATIC
     src/perception/exploration_vision.cpp
     src/perception/claim_vision.cpp
     src/perception/rhythm_vision.cpp
+    src/perception/rhythm_free_press.cpp
     src/perception/bobber_vision.cpp
     src/perception/coastal_contour.cpp
     src/perception/beach_vision.cpp
@@ -1130,6 +1132,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_value_cook COST 25)
     petit_add_host_test(test_nav_v2_phase_jump COST 25)
     petit_add_host_test(test_woodcut_pickup_and_recenter COST 25)
+    petit_add_host_test(test_benchmark_and_free_press LIBS petit_perception COST 25)
     petit_add_host_test(test_backpack_scan COST 30)
     petit_add_host_test(test_craft_queue COST 30)
 endif()
