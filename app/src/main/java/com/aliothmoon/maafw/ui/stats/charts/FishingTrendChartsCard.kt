@@ -556,6 +556,7 @@ private fun modeShortLabelRes(mode: FishingMode): Int = when (mode) {
     FishingMode.RIVER -> R.string.gallery_mode_river
     FishingMode.BAZAAR_BRIDGE -> R.string.gallery_mode_bazaar_bridge
     FishingMode.POND -> R.string.gallery_mode_pond
+    FishingMode.SIX_POND -> R.string.gallery_mode_six_pond
     FishingMode.SPOT -> R.string.gallery_mode_spot
     FishingMode.ASSIST -> R.string.gallery_mode_catch
 }

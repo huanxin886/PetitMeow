@@ -199,6 +199,7 @@ internal fun modeLabelRes(mode: FishingMode): Int = when (mode) {
     FishingMode.RIVER -> R.string.fishing_stats_mode_river
     FishingMode.BAZAAR_BRIDGE -> R.string.fishing_stats_mode_bazaar_bridge
     FishingMode.POND -> R.string.fishing_stats_mode_pond
+    FishingMode.SIX_POND -> R.string.fishing_stats_mode_six_pond
     FishingMode.SPOT -> R.string.fishing_stats_mode_spot
     FishingMode.ASSIST -> R.string.fishing_stats_mode_assist
 }

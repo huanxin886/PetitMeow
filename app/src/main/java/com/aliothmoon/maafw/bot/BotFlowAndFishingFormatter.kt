@@ -410,6 +410,7 @@ object BotFishingFormatter {
         FishingMode.RIVER -> labels.fishModeRiver
         FishingMode.BAZAAR_BRIDGE -> labels.fishModeBazaarBridge
         FishingMode.POND -> labels.fishModePond
+        FishingMode.SIX_POND -> labels.fishModeSixPond
         FishingMode.SPOT -> labels.fishModeSpot
         FishingMode.ASSIST -> labels.fishModeAssist
     }

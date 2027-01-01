@@ -2589,6 +2589,7 @@
     <string name="tasks_detail_blueprint_desc">导入 JSON / ZIP 蓝图包、查看 AI·MCP 生成的方案、切换当前激活包并查看 8 态差分预演。</string>
     <string name="map_action_blueprint_packs">管理 / 上传蓝图包</string>
     <string name="fishing_stats_mode_pond">鱼塘钓鱼</string>
+    <string name="fishing_stats_mode_six_pond">双排六池</string>
 
     <!-- 本地视觉推理设置（真实 CPU 核数 ≤50% 上限与分模型实存精度切换） -->
     <string name="settings_ai_inference_desc">按当前已安装资源包与 overrides/ 实际包含的模型变体动态开放精度切换，缺失时自动回退默认版本</string>
@@ -3291,6 +3292,7 @@
     <string name="qqbot_fish_mode_river">河畔巡逻</string>
     <string name="qqbot_fish_mode_bazaar_bridge">巴扎桥</string>
     <string name="qqbot_fish_mode_pond">内陆池塘</string>
+    <string name="qqbot_fish_mode_six_pond">双排六池</string>
     <string name="qqbot_fish_mode_spot">定点垂钓</string>
     <string name="qqbot_fish_mode_assist">自动收杆辅助</string>
     <string name="qqbot_fish_profit_direct_fmt">直卖约 %1$d 金币</string>
@@ -3479,7 +3481,9 @@
     <string name="fishing_strategy_patrol_white_line_legacy">经典白线</string>
     <string name="fishing_strategy_patrol_water_edge">贴岸水缘</string>
     <string name="fishing_strategy_patrol_inner_bank">内岸分段</string>
+    <string name="fishing_strategy_patrol_six_ponds">双排六池</string>
     <string name="fishing_strategy_cast_v040_adaptive">4.0 全时段自适应</string>
+    <string name="fishing_strategy_cast_six_pond_v040_turbo">六池 4.0 极速</string>
     <string name="fishing_strategy_cast_v037_fast_precise">0.3.7 极速精准</string>
     <string name="fishing_strategy_cast_predictive_flick">预测弹甩</string>
     <string name="fishing_strategy_cast_flick_cast">弹甩抛竿</string>
@@ -4214,6 +4218,7 @@
     <string name="gallery_sort_oldest">最早优先</string>
     <string name="gallery_sort_size">按文件大小</string>
     <string name="gallery_mode_pond">鱼塘</string>
+    <string name="gallery_mode_six_pond">六池</string>
     <string name="gallery_mode_coastal">海岸</string>
     <string name="gallery_mode_river">河钓</string>
     <string name="gallery_mode_bazaar_bridge">绕桥</string>

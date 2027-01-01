@@ -274,6 +274,17 @@ EXPECTED_MODIFIED_OPTIONS = {
 }
 EXPECTED_ADDED_OPTIONS = {
     "Global_FootprintsUnifiedPeriodicInterval",
+    "SixPond_AutoClaimFootprints",
+    "SixPond_FootprintsUseUnifiedTime",
+    "SixPond_FootprintsTriggerMode",
+    "SixPond_FootprintsScheduleTime",
+    "SixPond_FootprintsPeriodicInterval",
+    "SixPond_FootprintsIntervalMin",
+    "SixPond_FootprintsScope",
+    "SixPond_FootprintsIdlePolicy",
+    "SixPond_RadiantScreenshot",
+    "SixPond_RadiantScreenshotDir",
+    "SixPond_RadiantScreenshotMaskUid",
     "Meteor_Types",
     "Meteor_MaxOpen",
     "FriendChat_FilterEnabled",
@@ -489,7 +500,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 51, "groups": 8, "presets": 8, "options": 376})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 51, "groups": 8, "presets": 8, "options": 387})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -537,7 +548,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 376)
+        self.assertEqual(len(disk_opts), 387)
 
         # 赶海三模式 + 兼容白线条件显隐契约：默认 hybrid_pd_map，纯 P/PD 隐藏混合路线与贝壳拾取过滤，FilterMode 含 none
         cp_nav = disk_opts["CoastalPickup_NavMode"]
@@ -1037,6 +1048,8 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "SixPond_StopLimits",
                     "SixPond_AutoEat",
                     "SixPond_TravelFood",
+                    "SixPond_AutoClaimFootprints",
+                    "SixPond_RadiantScreenshot",
                     "SixPond_TurboCastV4",
                     "SixPond_CastStrategy",
                     "SixPond_TargetQuality",

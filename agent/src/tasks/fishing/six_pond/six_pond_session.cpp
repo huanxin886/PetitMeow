@@ -2173,32 +2173,35 @@ public:
           meter_(start_s_),
           route_(0, cfg.effective_laps(), cfg.effective_max_catches(), cfg.max_stalled_retries),
           day_key_(server_day_key_utc8_06(current_epoch_seconds(cfg.now_epoch_sec_override))),
-          funnel_bind_(&funnel_, "six_pond"),
-          metric_guard_(ctx, "PetitSixPondFishing", "six_pond", start_s_, [this]() {
-              detail::FishSessionEndMetric m{};
-              m.casts = out_.casts_attempted;
-              m.catches = out_.total_catches;
-              m.radiant_catches = out_.radiant_catches;
-              m.new_catches = out_.new_catches;
-              m.red_events = out_.red_events;
-              m.eats = out_.eat_attempts;
-              m.escaped = out_.escaped;
-              m.bite_timeouts = out_.bite_timeouts;
-              m.reel_timeouts = out_.reel_timeouts;
-              m.timeouts = out_.bite_timeouts + out_.reel_timeouts;
-              return m;
-          }) {
-        detail::FishSessionStrategyMeta sm{};
-        sm.target_quality = cfg_.target_quality;
-        sm.patrol_strategy = "six_ponds";
-        sm.cast_strategy = cfg_.six_pond_turbo_v4
-                               ? std::string("six_pond_v040_turbo")
-                               : std::string(detail::cast_strategy_wire_name(cfg_.cast_strategy));
-        sm.line_model = (ai_.inland_seg != nullptr && ai_.inland_seg->ready()) ? "v7" : "cv";
-        metric_guard_.set_strategy_meta(std::move(sm));
+          funnel_bind_(&funnel_, "six_pond") {
+        // 上游 #1855：仅寻路（route_only=true）绝不写入钓鱼会话统计，避免污染渔获数据。
+        if (!cfg_.route_only) {
+            metric_guard_.emplace(ctx_, "PetitSixPondFishing", "six_pond", start_s_, [this]() {
+                detail::FishSessionEndMetric m{};
+                m.casts = out_.casts_attempted;
+                m.catches = out_.total_catches;
+                m.radiant_catches = out_.radiant_catches;
+                m.new_catches = out_.new_catches;
+                m.red_events = out_.red_events;
+                m.eats = out_.eat_attempts;
+                m.escaped = out_.escaped;
+                m.bite_timeouts = out_.bite_timeouts;
+                m.reel_timeouts = out_.reel_timeouts;
+                m.timeouts = out_.bite_timeouts + out_.reel_timeouts;
+                return m;
+            });
+            detail::FishSessionStrategyMeta sm{};
+            sm.target_quality = cfg_.target_quality;
+            sm.patrol_strategy = "six_ponds";
+            sm.cast_strategy = cfg_.six_pond_turbo_v4
+                                   ? std::string("six_pond_v040_turbo")
+                                   : std::string(detail::cast_strategy_wire_name(cfg_.cast_strategy));
+            sm.line_model = (ai_.inland_seg != nullptr && ai_.inland_seg->ready()) ? "v7" : "cv";
+            metric_guard_->set_strategy_meta(std::move(sm));
+            pstats_.session_id = metric_guard_->session_id();
+        }
         pstats_.task = "PetitSixPondFishing";
         pstats_.mode = "six_pond";
-        pstats_.session_id = metric_guard_.session_id();
         pstats_.session_start_s = start_s_;
         popup_state_.last_call_check_s = start_s_;
         fp_state_.configure_scheduler(cfg_.footprints_schedule, start_s_);
@@ -2360,6 +2363,9 @@ private:
             sync_async_settlement(/*drain_all=*/false);
         }
         const double now_s = ctx_.clock->now_s();
+        if (!is_final) {
+            no_catch_alert_.tick(ctx_, now_s);
+        }
         if (!meter_.should_report(now_s, is_final)) {
             return;
         }
@@ -5168,6 +5174,9 @@ private:
                     same_tgt_fail_streak = 0;
                     same_tgt_saw_invalid = false;
                     funnel_.record_catch();
+                    if (!cfg_.route_only) {
+                        no_catch_alert_.on_catch(ctx_, ctx_.clock->now_s());
+                    }
                     if (cfg_.auto_claim_footprints) {
                         bool triggered = false;
                         if (!fishing_core::claim_footprints_after_catch(
@@ -5534,7 +5543,9 @@ private:
         if (!out_.harvest_counts.empty()) {
             out_.summary = format_harvest_summary(out_.harvest_counts, out_.total_catches);
         }
-        metric_guard_.finish(status, reason);
+        if (metric_guard_.has_value()) {
+            metric_guard_->finish(status, reason);
+        }
     }
 
     void finish_completed(std::string msg) {
@@ -5645,7 +5656,8 @@ private:
 
     FishingFunnel funnel_{};
     ScopedFishingFunnelBinding funnel_bind_;
-    detail::FishSessionMetricGuard metric_guard_;
+    detail::NoCatchAlertTracker no_catch_alert_{"PetitSixPondFishing", "six_pond"};
+    std::optional<detail::FishSessionMetricGuard> metric_guard_;
 };
 
 } // namespace

@@ -229,6 +229,29 @@
       }
     },
     {
+      "bundle": "footprints_suite",
+      "prefix": "SixPond",
+      "vars": {
+        "node": "PetitSixPondFishing"
+      },
+      "overrides": {
+        "AutoClaimFootprints": {
+          "label": "六池顺手自动领「络米足迹」",
+          "description": "默认关闭（关闭时隐藏全部子设置）；开启后默认跟随全局统一时间集中领取，确认返回主世界后继续双排六池钓鱼；关闭统一时间开关可单独配置。"
+        },
+        "FootprintsUseUnifiedTime": {
+          "description": "默认开启：跟随全局「钓鱼络米足迹统一领取策略」在设定时间集中领取，避免双排六池钓鱼途中频繁打开；关闭后展开本任务独立策略与时间设置。"
+        }
+      }
+    },
+    {
+      "bundle": "radiant_screenshot_suite",
+      "prefix": "SixPond",
+      "vars": {
+        "node": "PetitSixPondFishing"
+      }
+    },
+    {
       "bundle": "fishing_core_suite",
       "prefix": "BazaarFish",
       "vars": {

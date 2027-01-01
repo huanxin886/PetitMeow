@@ -63,6 +63,26 @@ class Unit4StatsAndTodoParityTest {
         assertEquals(R.string.fishing_strategy_target_gold_only, coastalBadges[0].valueRes)
         assertEquals(R.string.fishing_strategy_cast_v034_classic, coastalBadges[1].valueRes)
 
+        // Upstream #1857: Six-Pond gets dedicated SIX_POND bucket & strategy badges (never falls into SPOT)
+        assertEquals(FishingMode.SIX_POND, FishingMode.fromWire("six_pond"))
+        assertEquals(FishingMode.SIX_POND, FishingMode.fromWire("six_ponds"))
+        assertEquals(FishingMode.SIX_POND, FishingMode.fromWire("PetitSixPondFishing"))
+        val sixPondRec = pondRec.copy(
+            sessionId = "six_1",
+            mode = "six_pond",
+            targetQuality = "all",
+            patrolStrategy = "six_ponds",
+            castStrategy = "six_pond_v040_turbo",
+            lineModel = "v7",
+        )
+        assertEquals(FishingMode.SIX_POND, sixPondRec.fishingMode)
+        val sixPondBadges = FishingStrategyFormatter.buildBadges(sixPondRec)
+        assertEquals(4, sixPondBadges.size)
+        assertEquals(R.string.fishing_strategy_target_all, sixPondBadges[0].valueRes)
+        assertEquals(R.string.fishing_strategy_patrol_six_ponds, sixPondBadges[1].valueRes)
+        assertEquals(R.string.fishing_strategy_cast_six_pond_v040_turbo, sixPondBadges[2].valueRes)
+        assertEquals("v7", sixPondBadges[3].rawValue)
+
         // Other modes show none
         val riverRec = coastalRec.copy(sessionId = "river_1", mode = "river")
         assertTrue(FishingStrategyFormatter.buildBadges(riverRec).isEmpty())

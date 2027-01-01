@@ -2603,6 +2603,7 @@
     <string name="tasks_detail_blueprint_desc">Upload JSON/ZIP blueprint packs, review AI/MCP plans, switch the active pack, and inspect 8-state diff previews.</string>
     <string name="map_action_blueprint_packs">Manage / Upload Blueprint Packs</string>
     <string name="fishing_stats_mode_pond">Pond fishing</string>
+    <string name="fishing_stats_mode_six_pond">Six-pond fishing</string>
 
     <!-- Local vision inference settings (real CPU <=50% cap and per-model variant precision) -->
     <string name="settings_ai_inference_desc">Dynamically shows precision options that actually exist in the installed resource pack or overrides/, falling back safely if missing</string>
@@ -3305,6 +3306,7 @@
     <string name="qqbot_fish_mode_river">River</string>
     <string name="qqbot_fish_mode_bazaar_bridge">Bazaar Bridge</string>
     <string name="qqbot_fish_mode_pond">Inland Pond</string>
+    <string name="qqbot_fish_mode_six_pond">Six-Pond</string>
     <string name="qqbot_fish_mode_spot">Fixed Spot</string>
     <string name="qqbot_fish_mode_assist">Auto Reel Assist</string>
     <string name="qqbot_fish_profit_direct_fmt">Direct ~%1$d coins</string>
@@ -3493,7 +3495,9 @@
     <string name="fishing_strategy_patrol_white_line_legacy">Legacy White Line</string>
     <string name="fishing_strategy_patrol_water_edge">Water Edge</string>
     <string name="fishing_strategy_patrol_inner_bank">Inner Bank</string>
+    <string name="fishing_strategy_patrol_six_ponds">Six-Pond Loop</string>
     <string name="fishing_strategy_cast_v040_adaptive">4.0 Adaptive</string>
+    <string name="fishing_strategy_cast_six_pond_v040_turbo">Six-Pond 4.0 Turbo</string>
     <string name="fishing_strategy_cast_v037_fast_precise">0.3.7 Fast Precise</string>
     <string name="fishing_strategy_cast_predictive_flick">Predictive Flick</string>
     <string name="fishing_strategy_cast_flick_cast">Flick Cast</string>
@@ -4228,6 +4232,7 @@
     <string name="gallery_sort_oldest">Oldest</string>
     <string name="gallery_sort_size">Largest</string>
     <string name="gallery_mode_pond">Pond</string>
+    <string name="gallery_mode_six_pond">Six-Pond</string>
     <string name="gallery_mode_coastal">Coastal</string>
     <string name="gallery_mode_river">River</string>
     <string name="gallery_mode_bazaar_bridge">Bridge</string>

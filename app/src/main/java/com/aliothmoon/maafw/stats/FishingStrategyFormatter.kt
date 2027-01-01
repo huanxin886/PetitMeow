@@ -27,7 +27,7 @@ object FishingStrategyFormatter {
     }
 
     fun buildBadges(session: FishingSessionRecord): List<StrategyBadge> = when (session.fishingMode) {
-        FishingMode.POND -> listOf(
+        FishingMode.POND, FishingMode.SIX_POND -> listOf(
             formatTargetQuality(session.targetQuality),
             formatPatrolStrategy(session.patrolStrategy),
             formatCastStrategy(session.castStrategy),
@@ -64,6 +64,7 @@ object FishingStrategyFormatter {
             "white_line_legacy" -> R.string.fishing_strategy_patrol_white_line_legacy
             "water_edge" -> R.string.fishing_strategy_patrol_water_edge
             "inner_bank" -> R.string.fishing_strategy_patrol_inner_bank
+            "six_ponds", "six_pond" -> R.string.fishing_strategy_patrol_six_ponds
             else -> null
         }
         return StrategyBadge(
@@ -77,6 +78,7 @@ object FishingStrategyFormatter {
         val norm = raw?.trim()?.lowercase().orEmpty()
         val valueRes = when (norm) {
             "v040_adaptive" -> R.string.fishing_strategy_cast_v040_adaptive
+            "six_pond_v040_turbo" -> R.string.fishing_strategy_cast_six_pond_v040_turbo
             "v037_fast_precise" -> R.string.fishing_strategy_cast_v037_fast_precise
             "predictive_flick" -> R.string.fishing_strategy_cast_predictive_flick
             "flick_cast" -> R.string.fishing_strategy_cast_flick_cast

@@ -176,6 +176,8 @@
       "SixPond_StopLimits",
       "SixPond_AutoEat",
       "SixPond_TravelFood",
+      "SixPond_AutoClaimFootprints",
+      "SixPond_RadiantScreenshot",
       "SixPond_TurboCastV4",
       "SixPond_CastStrategy",
       "SixPond_TargetQuality",
