@@ -514,6 +514,8 @@ struct ActionSession {
             return (runtime_ref != nullptr && runtime_ref->is_stop_requested()) ||
                    (tasker != nullptr && api.TaskerStopping(tasker) != 0);
         };
+        task_ctx.is_stopping_fresh = task_ctx.is_stopping;
+        frame_source.set_stop_checker(task_ctx.is_stopping_fresh);
         task_ctx.log = [rt_ptr = &rt](std::string_view msg) {
             rt_ptr->log_from_ctx(msg);
         };
@@ -1039,6 +1041,15 @@ MaaBool run_guarded_action(MaaContext* context,
             }
         }
     };
+    auto fresh_stop_now = [&]() -> bool {
+        if (rt->is_stop_requested()) return true;
+        if (rt->api->ContextGetTasker != nullptr && rt->api->TaskerStopping != nullptr) {
+            if (MaaTasker* t = rt->api->ContextGetTasker(context); t != nullptr) {
+                return rt->api->TaskerStopping(t) != 0;
+            }
+        }
+        return false;
+    };
     try {
         ActionSession session(context, *rt, load_v2_vision);
         // 紧跟 ActionSession 声明 RAII 守卫（按 C++ 逆序规则必然早于 session 析构），
@@ -1140,7 +1151,7 @@ MaaBool run_guarded_action(MaaContext* context,
             emit_result(true, "SUCCEEDED", petit::ErrorCode::None, {}, "completed", {}, false, true);
             return 1;
         }
-        const bool stopping = session.task_ctx.should_stop();
+        const bool stopping = session.task_ctx.recheck_stopped();
         if (stopping) {
             std::string outcome = "CANCELLED";
             petit::ErrorCode ec = petit::ErrorCode::TaskCancelled;
@@ -1170,17 +1181,31 @@ MaaBool run_guarded_action(MaaContext* context,
                     "completed", action_name + " 执行未成功", false, true);
         return 0;
     } catch (const std::exception& e) {
+        flush_all_metrics();
+        if (fresh_stop_now()) {
+            if (!inner_task_result_emitted.load(std::memory_order_relaxed)) {
+                emit_result(false, "CANCELLED", petit::ErrorCode::TaskCancelled, {},
+                            "stopped", "任务已停止", true, false);
+            }
+            return 0;
+        }
         const std::string msg = action_name + " 异常: " + e.what();
         rt->log_stderr(msg);
-        flush_all_metrics();
         if (!inner_task_result_emitted.load(std::memory_order_relaxed)) {
             emit_result(false, "FAILED", petit::ErrorCode::TaskInternalError, {}, "exception", msg, false, false);
         }
         return 0;
     } catch (...) {
+        flush_all_metrics();
+        if (fresh_stop_now()) {
+            if (!inner_task_result_emitted.load(std::memory_order_relaxed)) {
+                emit_result(false, "CANCELLED", petit::ErrorCode::TaskCancelled, {},
+                            "stopped", "任务已停止", true, false);
+            }
+            return 0;
+        }
         const std::string msg = action_name + " 未知异常";
         rt->log_stderr(msg);
-        flush_all_metrics();
         if (!inner_task_result_emitted.load(std::memory_order_relaxed)) {
             emit_result(false, "FAILED", petit::ErrorCode::TaskInternalError, {}, "exception", msg, false, false);
         }
@@ -1255,7 +1280,7 @@ MaaBool run_start_game_action(MaaContext* context,
                                      " / 关弹窗 " + std::to_string(r.popups_dismissed) + "）：" + r.message;
             const bool is_user_stop = (r.error_code == "TASK_CANCELLED");
             rt->log_user(r.success ? "OK" : (is_user_stop ? "WARN" : "ERR"), line);
-        } else if (!r.success && !session.task_ctx.should_stop()) {
+        } else if (!r.success && !session.task_ctx.recheck_stopped()) {
             const std::string line = "主世界就绪检查未通过（耗时 " +
                                      std::to_string(static_cast<int>(r.elapsed_s)) + "s）：" + r.message +
                                      "；请先切回游戏主世界，或在任务队列中勾选「启动游戏」";

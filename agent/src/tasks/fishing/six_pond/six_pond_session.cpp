@@ -421,8 +421,9 @@ CapturedSixFrame capture_six_frame(TaskContext& ctx, bool require_aspect_16_9) {
     }
     auto cap = ctx.frames->capture();
     if (!cap.ok() || cap.value.empty()) {
-        out.stopped = ctx.should_stop();
-        out.error = cap.ok() ? "截取到空画面" : ("截帧失败：" + cap.error);
+        out.stopped = (cap.code == ErrorCode::TaskCancelled) || ctx.recheck_stopped();
+        out.error = out.stopped ? "手动停止"
+                                : (cap.ok() ? "截取到空画面" : ("截帧失败：" + cap.error));
         return out;
     }
     const int w = cap.value.width();

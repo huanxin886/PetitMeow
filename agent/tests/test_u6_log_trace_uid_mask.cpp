@@ -914,6 +914,85 @@ PETIT_TEST(ActionDiagSummaryTopLevelZeroNumbersNestedDeltasExceptionSafetyAndLea
     EXPECT_TRUE(diags.empty());
 }
 
+PETIT_TEST(StopRecheckOverridesStaleCacheOnEmptyCaptureAndException) {
+    // 1. TaskContext::recheck_stopped 绕过陈旧 is_stopping 缓存直接复查 fresh 标志。
+    TaskContext unit_ctx{};
+    bool stale_flag = false;
+    bool fresh_flag = true;
+    unit_ctx.is_stopping = [&]() { return stale_flag; };
+    unit_ctx.is_stopping_fresh = [&]() { return fresh_flag; };
+    EXPECT_FALSE(unit_ctx.should_stop());
+    EXPECT_TRUE(unit_ctx.recheck_stopped());
+
+    // 2. 截帧期间收到停机信号：MaaFrameSource 应返回 ErrorCode::TaskCancelled，而非通用截帧失败。
+    static std::atomic<int> g_stop_state{0};
+    g_stop_state.store(0);
+    MaaApiTable api = make_u6_mock_api();
+    api.TaskerStopping = [](const MaaTasker*) -> MaaBool {
+        return g_stop_state.load() != 0 ? 1 : 0;
+    };
+    api.ControllerWait = [](const MaaController*, MaaCtrlId) -> MaaStatus {
+        g_stop_state.store(1);
+        return MaaStatus_Failed;
+    };
+
+    std::vector<std::string> lines;
+    auto cb = [](const char* line, int, void* ud) {
+        if (line && ud) static_cast<std::vector<std::string>*>(ud)->emplace_back(line);
+    };
+    agent_rt::AgentRuntime rt{};
+    rt.api = &api;
+    rt.log_sink = {cb, &lines};
+    auto* fake_ctx = reinterpret_cast<MaaContext*>(&g_u6_maa.ctx);
+
+    ErrorCode cap_code = ErrorCode::None;
+    const MaaBool cap_ok = agent_rt::run_guarded_action(
+        fake_ctx, "{}", &rt, "PetitAutoCraft", false,
+        [&](TaskContext& ctx, std::string_view) {
+            auto r = ctx.frames->capture();
+            cap_code = r.code;
+            return false;
+        },
+        true);
+    EXPECT_EQ(cap_ok, 0);
+    EXPECT_EQ(cap_code, ErrorCode::TaskCancelled);
+
+    auto find_task_result_outcome = [&](std::string& out_outcome, std::string& out_err_code) -> bool {
+        for (const auto& l : lines) {
+            if (starts_with(l, kPrefixTaskResult)) {
+                auto p = parse_json(std::string_view(l).substr(kPrefixTaskResult.size()));
+                if (p.ok() && p.value.is_object()) {
+                    out_outcome = p.value.find("outcome") ? p.value.find("outcome")->as_string() : "";
+                    out_err_code = p.value.find("error_code") ? p.value.find("error_code")->as_string() : "";
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    std::string outcome, err_code;
+    EXPECT_TRUE(find_task_result_outcome(outcome, err_code));
+    EXPECT_EQ(outcome, "CANCELLED");
+    EXPECT_EQ(err_code, "TASK_CANCELLED");
+
+    // 3. 动作内部停机后抛异常：必须按 CANCELLED 收口而非误报 FAILED。
+    lines.clear();
+    g_stop_state.store(0);
+    const MaaBool exc_ok = agent_rt::run_guarded_action(
+        fake_ctx, "{}", &rt, "PetitAutoCraft", false,
+        [](TaskContext&, std::string_view) -> bool {
+            g_stop_state.store(1);
+            throw std::runtime_error("cancelled_mid_flight");
+        },
+        true);
+    EXPECT_EQ(exc_ok, 0);
+    outcome.clear();
+    err_code.clear();
+    EXPECT_TRUE(find_task_result_outcome(outcome, err_code));
+    EXPECT_EQ(outcome, "CANCELLED");
+    EXPECT_EQ(err_code, "TASK_CANCELLED");
+}
+
 } // namespace
 
 int main() {

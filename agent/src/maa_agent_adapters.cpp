@@ -190,11 +190,17 @@ petit::Result<petit::Image> MaaFrameSource::capture_raw_image(petit::FrameStamp*
     }
     const MaaCtrlId cid = api_.ControllerPostScreencap(ctrl_);
     if (cid == MaaInvalidId || api_.ControllerWait(ctrl_, cid) != MaaStatus_Succeeded) {
+        if (is_stopping_fresh_ && is_stopping_fresh_()) {
+            return petit::Result<petit::Image>::failure(petit::ErrorCode::TaskCancelled, "任务已停止");
+        }
         op_span.mark_error();
         return petit::Result<petit::Image>::failure("MaaControllerPostScreencap 失败");
     }
     MaaImageBuffer* buf = api_.ImageBufferCreate();
     if (!buf) {
+        if (is_stopping_fresh_ && is_stopping_fresh_()) {
+            return petit::Result<petit::Image>::failure(petit::ErrorCode::TaskCancelled, "任务已停止");
+        }
         op_span.mark_error();
         return petit::Result<petit::Image>::failure("MaaImageBufferCreate 返回空");
     }
@@ -212,6 +218,9 @@ petit::Result<petit::Image> MaaFrameSource::capture_raw_image(petit::FrameStamp*
 
     const MaaBool ok = api_.ControllerCachedImage(ctrl_, buf);
     if (!ok || api_.ImageBufferIsEmpty(buf)) {
+        if (is_stopping_fresh_ && is_stopping_fresh_()) {
+            return petit::Result<petit::Image>::failure(petit::ErrorCode::TaskCancelled, "任务已停止");
+        }
         op_span.mark_error();
         return petit::Result<petit::Image>::failure("MaaControllerCachedImage 为空");
     }

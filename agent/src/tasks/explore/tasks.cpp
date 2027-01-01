@@ -252,6 +252,12 @@ bool TaskContext::should_stop() const {
     return is_stopping ? is_stopping() : false;
 }
 
+bool TaskContext::recheck_stopped() const {
+    if (touch != nullptr && touch->is_stopped()) return true;
+    if (is_stopping_fresh) return is_stopping_fresh();
+    return is_stopping ? is_stopping() : false;
+}
+
 void TaskContext::emit_log(std::string_view msg) const {
     if (log) log(msg);
 }

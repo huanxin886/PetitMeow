@@ -193,10 +193,13 @@ struct TaskContext {
     std::filesystem::path debug_root;
     std::function<void()> request_task_stop;
     std::function<bool()> is_stopping;
+    std::function<bool()> is_stopping_fresh;
     std::function<std::optional<TaskStopAttribution>()> stop_attribution;
     std::function<void(std::string_view)> log;
 
     bool should_stop() const;
+    // 绕过任何会话侧短暂缓存，实时复查停止标志（用于截帧取消、动作返回 false 与异常收口防误判失败）。
+    bool recheck_stopped() const;
     void emit_log(std::string_view msg) const;
     common::ProtocolEmitter protocol_emitter() const {
         return common::ProtocolEmitter(log);

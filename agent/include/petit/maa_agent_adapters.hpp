@@ -73,6 +73,9 @@ public:
     void set_log_callback(std::function<void(std::string_view)> cb) {
         on_log_ = std::move(cb);
     }
+    void set_stop_checker(std::function<bool()> cb) {
+        is_stopping_fresh_ = std::move(cb);
+    }
     void flush_suppressed_logs() noexcept;
     petit::Result<petit::Image> capture() override;
     petit::Result<petit::StampedFrame> capture_stamped() override;
@@ -89,6 +92,7 @@ private:
     petit::FrameBufferPool frame_pool_{};
     std::function<void(const petit::ImageView&)> on_frame_captured_;
     std::function<void(std::string_view)> on_log_;
+    std::function<bool()> is_stopping_fresh_;
     petit::common::LogRateLimiter stale_log_limiter_{5.0};
     double last_stale_now_s_ = 0.0;
 };
