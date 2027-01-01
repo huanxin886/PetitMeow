@@ -8,11 +8,13 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
 import com.aliothmoon.maafw.ai.aiModule
+import com.aliothmoon.maafw.backpack.BackpackInventoryStore
 import com.aliothmoon.maafw.capability.OfflineOcrEngine
 import com.aliothmoon.maafw.capability.capabilityModule
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.cooking.CookingBackpackStore
+import com.aliothmoon.maafw.crafting.CraftQueueRuntimeStore
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.di.AppCoroutineScope
 import com.aliothmoon.maafw.di.coreModule
@@ -57,6 +59,7 @@ import com.aliothmoon.maafw.privileged.PrimaryScreenKeepOnSync
 import com.aliothmoon.maafw.privileged.RemoteServiceManager
 import com.aliothmoon.maafw.privileged.VirtualDisplayIdTracker
 import com.aliothmoon.maafw.project.PiInstaller
+import com.aliothmoon.maafw.runner.BackpackSyncBus
 import com.aliothmoon.maafw.runner.CookingBackpackSyncBus
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
@@ -146,6 +149,10 @@ class MaaFwApp : Application() {
     private val backpackStoreLock = Any()
     @Volatile
     private var cookingBackpackStoreInstance: CookingBackpackStore? = null
+    @Volatile
+    private var backpackInventoryStoreInstance: BackpackInventoryStore? = null
+    @Volatile
+    private var craftQueueRuntimeStoreInstance: CraftQueueRuntimeStore? = null
 
     /** 获取进程级做菜背包库存仓库，跟随多账号分账目录自动切换。 */
     fun getOrCreateCookingBackpackStore(deferInitialLoad: Boolean = false): CookingBackpackStore {
@@ -168,6 +175,58 @@ class MaaFwApp : Application() {
                 val defaultDir = File(statsRoot, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_BACKPACK_DIR_NAME)
                 CookingBackpackStore(defaultDir, deferInitialLoad = deferInitialLoad).also {
                     cookingBackpackStoreInstance = it
+                }
+            }
+        }
+    }
+
+    /** 获取进程级六页签背包库存仓库，跟随多账号分账目录自动切换。 */
+    fun getOrCreateBackpackInventoryStore(deferInitialLoad: Boolean = false): BackpackInventoryStore {
+        backpackInventoryStoreInstance?.let { existing ->
+            if (!deferInitialLoad && !existing.isLoaded) {
+                existing.ensureLoaded()
+            }
+            return existing
+        }
+        return synchronized(backpackStoreLock) {
+            val current = backpackInventoryStoreInstance
+            if (current != null) {
+                if (!deferInitialLoad && !current.isLoaded) {
+                    current.ensureLoaded()
+                }
+                current
+            } else {
+                val statsRoot = AppPaths.storageLayoutOrNull()?.accountStatsDir
+                    ?: File(filesDir, "account_stats")
+                val defaultDir = File(statsRoot, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_BACKPACK_DIR_NAME)
+                BackpackInventoryStore(defaultDir, deferInitialLoad = deferInitialLoad).also {
+                    backpackInventoryStoreInstance = it
+                }
+            }
+        }
+    }
+
+    /** 获取进程级家具制作台队列运行时仓库，跟随多账号分账目录自动切换。 */
+    fun getOrCreateCraftQueueRuntimeStore(deferInitialLoad: Boolean = false): CraftQueueRuntimeStore {
+        craftQueueRuntimeStoreInstance?.let { existing ->
+            if (!deferInitialLoad && !existing.isLoaded) {
+                existing.ensureLoaded()
+            }
+            return existing
+        }
+        return synchronized(backpackStoreLock) {
+            val current = craftQueueRuntimeStoreInstance
+            if (current != null) {
+                if (!deferInitialLoad && !current.isLoaded) {
+                    current.ensureLoaded()
+                }
+                current
+            } else {
+                val statsRoot = AppPaths.storageLayoutOrNull()?.accountStatsDir
+                    ?: File(filesDir, "account_stats")
+                val defaultDir = File(statsRoot, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_BACKPACK_DIR_NAME)
+                CraftQueueRuntimeStore(defaultDir, deferInitialLoad = deferInitialLoad).also {
+                    craftQueueRuntimeStoreInstance = it
                 }
             }
         }
@@ -327,6 +386,8 @@ class MaaFwApp : Application() {
             settings.loaded.first { it }
             runCatching {
                 val backpackStore = getOrCreateCookingBackpackStore()
+                val backpackInventoryStore = getOrCreateBackpackInventoryStore()
+                val craftQueueRuntimeStore = getOrCreateCraftQueueRuntimeStore()
                 AccountScopedStatsBus.initialize(
                     statsRootDir = statsRootDir,
                     legacyFishingDir = legacyFishingDir,
@@ -340,6 +401,8 @@ class MaaFwApp : Application() {
                         com.aliothmoon.maafw.stats.DailyTodoBus.switchStorageDir(dirs.dailyTodoDir)
                         com.aliothmoon.maafw.stats.NeighborHandbookBus.switchStorageDir(dirs.neighborsDir)
                         backpackStore.switchDir(dirs.backpackDir)
+                        backpackInventoryStore.switchDir(dirs.backpackDir)
+                        craftQueueRuntimeStore.switchDir(dirs.backpackDir)
                     },
                     onFirstRealAccountCreated = { accountKey, _, _, _ ->
                         // 首次识别到首个真实账号时，将旧默认账本无损合并过去，防止升级后数据看似清零
@@ -353,6 +416,13 @@ class MaaFwApp : Application() {
             }.onFailure { Timber.w(it, "account scoped stats init failed") }
             runCatching { CookingBackpackSyncBus.initialize(::getOrCreateCookingBackpackStore) }
                 .onFailure { Timber.w(it, "cooking backpack sync bus init failed") }
+            runCatching {
+                BackpackSyncBus.initialize(
+                    backpackStoreProvider = ::getOrCreateBackpackInventoryStore,
+                    craftQueueStoreProvider = ::getOrCreateCraftQueueRuntimeStore,
+                    activeAccountKeyProvider = { AccountScopedStatsBus.registryState.value.activeAccountKey },
+                )
+            }.onFailure { Timber.w(it, "backpack sync bus init failed") }
             runCatching { RedeemCodeSyncBus.initialize(koin.get()) }
                 .onFailure { Timber.w(it, "redeem code sync bus init failed") }
         }

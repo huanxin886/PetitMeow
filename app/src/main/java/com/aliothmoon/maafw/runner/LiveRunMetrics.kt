@@ -700,6 +700,8 @@ class LiveRunMetricsAccumulator(
             "redeem_account",
             CookingBackpackSyncBus.PHASE_INVENTORY_SYNC,
             CookingBackpackSyncBus.PHASE_CONSUMED,
+            BackpackSyncBus.PHASE_BACKPACK_SCAN_SYNC,
+            BackpackSyncBus.PHASE_CRAFT_QUEUE_SYNC,
         )
     }
 }
@@ -722,6 +724,7 @@ object LiveRunMetricsBus {
         AlbumProgressBus.onMetric(payload)
         RedeemCodeSyncBus.onMetric(payload)
         CookingBackpackSyncBus.onMetric(payload)
+        BackpackSyncBus.onMetric(payload)
         dispatchNotificationRuntimeEvent(payload)
     }
 

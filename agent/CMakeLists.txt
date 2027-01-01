@@ -452,6 +452,8 @@ add_library(petit_tasks STATIC
     src/tasks/craft_shop/cooking_plan_runner.cpp
     src/tasks/craft_shop/cooking_recipe_selector.cpp
     src/tasks/craft_shop/task_craft.cpp
+    src/tasks/craft_shop/craft_queue_vision.cpp
+    src/tasks/craft_shop/task_craft_queue.cpp
     src/tasks/craft_shop/task_shop.cpp
     src/tasks/craft_shop/shop_nav_helpers.cpp
     src/tasks/craft_shop/glen_sell_planner.cpp
@@ -1122,4 +1124,5 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_beach_capture_tracker COST 25)
     # Upstream 2027-01-01 sync Wave 3C–3F host unit tests
     petit_add_host_test(test_backpack_scan COST 30)
+    petit_add_host_test(test_craft_queue COST 30)
 endif()
