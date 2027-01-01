@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -204,6 +205,14 @@ class ScheduleViewModel(
                     Timber.e(t, "schedule intent failed: %s", intent)
                 }
             }
+        }
+        // 特权进程代授完不会再走一次回前台，不在这里重读，刚授权就会报「未允许」
+        viewModelScope.launch {
+            permissionGateway.systemPermissions
+                .map { it.exactAlarm }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { onIntent(ScheduleIntent.RefreshEnvironment) }
         }
     }
 

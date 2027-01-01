@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.privileged
 
+import android.app.AlarmManager
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -801,7 +803,7 @@ class PermissionManager internal constructor(
         const val RESUME_REBIND_COOLDOWN_MS = 3_000L
         const val MAX_AUTO_REBIND_STREAK = 2
 
-        /** 这两项没有变更回调，只能在 onResume 与手动 refresh 时重读 */
+        /** 这些没有变更回调，只能在 onResume 与手动 refresh 时重读 */
         fun readSystemPermissionsFrom(appContext: Context) = SystemPermissionState(
             notification = SystemPermissionRequester.isGranted(appContext, SystemPermission.Notification),
             batteryWhitelist = SystemPermissionRequester.isGranted(
@@ -811,6 +813,8 @@ class PermissionManager internal constructor(
             overlay = SystemPermissionRequester.isGranted(appContext, SystemPermission.Overlay),
             storage = SystemPermissionRequester.isGranted(appContext, SystemPermission.Storage),
             accessibility = SystemPermissionRequester.isGranted(appContext, SystemPermission.Accessibility),
+            exactAlarm = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                appContext.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true,
         )
     }
 }

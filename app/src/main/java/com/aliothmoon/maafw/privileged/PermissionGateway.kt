@@ -83,6 +83,7 @@ data class SystemPermissionState(
     val overlay: Boolean = false,
     val storage: Boolean = false,
     val accessibility: Boolean = false,
+    val exactAlarm: Boolean = false,
 ) {
     fun isGranted(permission: SystemPermission): Boolean = when (permission) {
         SystemPermission.Notification -> notification
