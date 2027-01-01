@@ -162,11 +162,22 @@ class HttpClientHelper(
     }
 
     private val noRedirectNoRetryClient: OkHttpClient by lazy {
-        // 从共享 okHttpClient 衍生，完整继承系统 HTTP 代理配置，绝不绕过系统代理
+        // 从共享 okHttpClient 衍生，完整继承系统 HTTP 代理配置，绝不绕过系统代理；默认仅允许公网 + 有界 DNS
         okHttpClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
+            .dns(WebhookNetworkGuard.boundedDns(allowLocalNetwork = false))
+            .build()
+    }
+
+    private val localAllowedNoRedirectNoRetryClient: OkHttpClient by lazy {
+        // 内网显式授权专用衍生客户端：保留系统代理，允许回环/私网/ULA/CGNAT，仍硬拒云元数据与链路本地并使用有界 DNS
+        okHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .dns(WebhookNetworkGuard.boundedDns(allowLocalNetwork = true))
             .build()
     }
 
@@ -200,14 +211,32 @@ class HttpClientHelper(
     }
 
     /**
-     * R1 (#1065): 自动 Webhook 投递专用 POST：禁止 HTTP/HTTPS 重定向并禁用底层连接重试，
-     * 防止非幂等告警被重复投递或重定向到未授权端点。
+     * R1 (#1065) & #1769/#1773: 自动 Webhook 投递专用 POST：禁止 HTTP/HTTPS 重定向与底层重试，
+     * 接入公网 SSRF 与有界并发 DNS 校验，完整继承系统 HTTP 代理配置。
      */
     suspend fun postNoRedirectNoRetry(
         url: String,
         body: String,
         query: Map<String, String?> = emptyMap(),
         headers: Map<String, String> = emptyMap(),
+    ): Response = postWithClient(noRedirectNoRetryClient, url, body, query, headers)
+
+    /**
+     * #1773: 显式授权内网/CGNAT 的 Custom Webhook 投递专用 POST（仍硬拒云元数据与链路本地，禁止重定向与重试，保留系统代理）。
+     */
+    suspend fun postLocalAllowedNoRedirectNoRetry(
+        url: String,
+        body: String,
+        query: Map<String, String?> = emptyMap(),
+        headers: Map<String, String> = emptyMap(),
+    ): Response = postWithClient(localAllowedNoRedirectNoRetryClient, url, body, query, headers)
+
+    private suspend fun postWithClient(
+        client: OkHttpClient,
+        url: String,
+        body: String,
+        query: Map<String, String?>,
+        headers: Map<String, String>,
     ): Response {
         val contentTypeEntry = headers.entries
             .firstOrNull { it.key.equals(CONTENT_TYPE, ignoreCase = true) }
@@ -230,7 +259,7 @@ class HttpClientHelper(
         }
             .post(body.toRequestBody(mediaType))
             .build()
-        return noRedirectNoRetryClient.newCall(request).await()
+        return client.newCall(request).await()
     }
 
     fun rawClient(): OkHttpClient = okHttpClient

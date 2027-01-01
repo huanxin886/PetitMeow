@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.project
 
 import android.content.Context
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.util.WebhookNetworkGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
@@ -15,7 +16,6 @@ import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
-import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
@@ -96,75 +96,12 @@ class DescriptionFetcher private constructor(context: Context) : RemoteTextFetch
         }
 
         /**
-         * 只接受公网解析结果
-         *
-         * `isPublicHttps()` 只看字面量主机名，挡不住「域名 A 记录指向 127.0.0.1」与 DNS rebinding。
-         * 这里在拨号前把非公网地址滤掉；滤空即失败，不做回落。
+         * 只接受公网解析结果（复用 [WebhookNetworkGuard] 的有界并发 DNS 与全量 CIDR 守卫）。
          */
-        private val PUBLIC_ONLY_DNS = Dns { hostname ->
-            val addresses = Dns.SYSTEM.lookup(hostname).filterNot { it.isNonPublicAddress() }
-            if (addresses.isEmpty()) {
-                throw UnknownHostException("Blocked non-public address for $hostname")
-            }
-            addresses
-        }
+        private val PUBLIC_ONLY_DNS: Dns = WebhookNetworkGuard.boundedDns(allowLocalNetwork = false)
 
-        internal fun InetAddress.isNonPublicAddress(): Boolean {
-            if (isLoopbackAddress || isSiteLocalAddress || isLinkLocalAddress ||
-                isAnyLocalAddress || isMulticastAddress
-            ) {
-                return true
-            }
-            val bytes = address
-            return when (bytes.size) {
-                4 -> isNonPublicIpv4(bytes[0], bytes[1], bytes[2])
-                16 -> isNonPublicIpv6(bytes)
-                else -> true
-            }
-        }
-
-        private fun isNonPublicIpv4(rawB0: Byte, rawB1: Byte, rawB2: Byte): Boolean {
-            val b0 = rawB0.toInt() and 0xFF
-            val b1 = rawB1.toInt() and 0xFF
-            val b2 = rawB2.toInt() and 0xFF
-            return b0 == 0 || // 0.0.0.0/8 ("this network")
-                b0 == 10 || // 10.0.0.0/8 RFC 1918
-                (b0 == 100 && (b1 and 0xC0) == 64) || // 100.64.0.0/10 CGNAT (RFC 6598)
-                b0 == 127 || // 127.0.0.0/8 loopback
-                (b0 == 169 && b1 == 254) || // 169.254.0.0/16 link-local
-                (b0 == 172 && b1 in 16..31) || // 172.16.0.0/12 RFC 1918
-                (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) || // 192.0.0.0/24 & TEST-NET-1
-                (b0 == 192 && b1 == 168) || // 192.168.0.0/16 RFC 1918
-                (b0 == 198 && (b1 == 18 || b1 == 19)) || // 198.18.0.0/15 benchmarking (RFC 2544)
-                (b0 == 198 && b1 == 51 && b2 == 100) || // 198.51.100.0/24 TEST-NET-2
-                (b0 == 203 && b1 == 0 && b2 == 113) || // 203.0.113.0/24 TEST-NET-3
-                b0 >= 224 // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved / broadcast
-        }
-
-        private fun isNonPublicIpv6(bytes: ByteArray): Boolean {
-            val b0 = bytes[0].toInt() and 0xFF
-            val b1 = bytes[1].toInt() and 0xFF
-            val b2 = bytes[2].toInt() and 0xFF
-            val b3 = bytes[3].toInt() and 0xFF
-            // RFC 4193 ULA (fc00::/7)：JDK Inet6Address.isSiteLocalAddress 仅覆 fec0::/10，不覆盖 fc00::/fd00::
-            if ((b0 and 0xFE) == 0xFC) return true
-            // RFC 3849 文档地址 2001:db8::/32
-            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0D && b3 == 0xB8) return true
-            // RFC 6052 NAT64 well-known prefix 64:ff9b::/96 与 RFC 8215 64:ff9b:1::/48
-            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
-                val isWellKnownNat64 = (4..11).all { bytes[it] == 0.toByte() }
-                val isLocalNat64 = bytes[4] == 0.toByte() && bytes[5] == 1.toByte()
-                if (isWellKnownNat64 || isLocalNat64) return true
-            }
-            // 已废弃的 IPv4-compatible (::/96) 与显式构造的 16 字节 IPv4-mapped (::ffff:0:0/96)
-            if ((0..9).all { bytes[it] == 0.toByte() }) {
-                if (bytes[10] == 0.toByte() && bytes[11] == 0.toByte()) return true
-                if (bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()) {
-                    return isNonPublicIpv4(bytes[12], bytes[13], bytes[14])
-                }
-            }
-            return false
-        }
+        internal fun InetAddress.isNonPublicAddress(): Boolean =
+            WebhookNetworkGuard.isNonPublicAddress(this)
 
         @Volatile
         private var instance: DescriptionFetcher? = null

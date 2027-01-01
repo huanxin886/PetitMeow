@@ -1183,6 +1183,10 @@
     <string name="notification_err_gotify_scheme">Gotify server URL must start with http:// or https://</string>
     <string name="notification_err_webhook_url_empty">Webhook URL is empty</string>
     <string name="notification_err_webhook_body_empty">Webhook body template is empty</string>
+    <string name="notification_err_webhook_url_invalid">Webhook URL is invalid or targets a disallowed reserved/metadata address</string>
+    <string name="notification_err_webhook_private_denied">Webhook URL targets a local or CGNAT address; enable local network approval first</string>
+    <string name="notification_label_webhook_allow_local">Allow local / CGNAT addresses</string>
+    <string name="notification_desc_webhook_allow_local">Public addresses only by default. When enabled, loopback, RFC1918, IPv6 ULA and Tailscale/CGNAT (100.64.0.0/10) are permitted; cloud metadata and link-local addresses remain blocked.</string>
     <!-- 唤醒解锁（移植自 MaaMeow） -->
     <string name="settings_wake_unlock_type">Schedule unlock method</string>
     <string name="settings_wake_unlock_type_swipe">No password</string>

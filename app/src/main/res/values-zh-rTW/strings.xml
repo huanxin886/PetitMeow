@@ -1161,6 +1161,10 @@
     <string name="notification_err_gotify_scheme">Gotify 伺服器地址要以 http:// 或 https:// 開頭</string>
     <string name="notification_err_webhook_url_empty">Webhook 地址未填寫</string>
     <string name="notification_err_webhook_body_empty">Webhook 請求體模板未填寫</string>
+    <string name="notification_err_webhook_url_invalid">Webhook 地址無效或指向被禁止的保留/雲元資料網段</string>
+    <string name="notification_err_webhook_private_denied">Webhook 地址指向內網或 CGNAT 網段，請先開啟「允許內網/CGNAT 地址」授權</string>
+    <string name="notification_label_webhook_allow_local">允許內網/CGNAT 地址</string>
+    <string name="notification_desc_webhook_allow_local">預設僅允許公網地址。開啟後可存取本機、區域網路與 Tailscale/CGNAT（100.64.0.0/10），仍硬拒絕雲元資料與鏈路本地地址。</string>
     <!-- 唤醒解锁（移植自 MaaMeow） -->
     <string name="settings_wake_unlock_type">定時任務解鎖方式</string>
     <string name="settings_wake_unlock_type_swipe">無密碼</string>

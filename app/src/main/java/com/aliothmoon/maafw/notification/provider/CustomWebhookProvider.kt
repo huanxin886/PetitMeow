@@ -8,7 +8,9 @@ import com.aliothmoon.maafw.notification.NotificationImage
 import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
+import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.util.HttpClientHelper
+import com.aliothmoon.maafw.util.WebhookNetworkGuard
 import kotlinx.coroutines.CancellationException
 import timber.log.Timber
 
@@ -63,7 +65,6 @@ class CustomWebhookProvider(
         val settings = frozenSettings ?: settingsManager.current()
         return sendWithRenderer(
             settings = settings,
-            noRedirectNoRetry = deliveryGuard != null,
         ) { template ->
             NotificationChannelFormatters.renderCustomWebhookBody(
                 template = template,
@@ -74,7 +75,6 @@ class CustomWebhookProvider(
 
     private suspend fun sendWithRenderer(
         settings: NotificationSettings,
-        noRedirectNoRetry: Boolean = false,
         renderBody: (String) -> String,
     ): NotificationSendResult {
         val url = settings.customWebhookUrl.takeIf { it.isNotEmpty() }
@@ -85,6 +85,25 @@ class CustomWebhookProvider(
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_webhook_body_empty),
             )
+
+        val allowLocalNetwork = settings.customWebhookAllowLocalNetwork.toPrefBoolean()
+        when (WebhookNetworkGuard.validateWebhookUrl(url, allowLocalNetwork)) {
+            is WebhookNetworkGuard.UrlCheckResult.Allowed -> Unit
+            is WebhookNetworkGuard.UrlCheckResult.InvalidUrl -> {
+                Timber.w("CustomWebhook rejected invalid or disallowed destination URL")
+                return NotificationSendResult.Failed(
+                    uiTextOf(R.string.notification_err_webhook_url_invalid),
+                    evidenceOverride = DeliveryEvidence.Failed("invalid_url"),
+                )
+            }
+            is WebhookNetworkGuard.UrlCheckResult.PrivateDenied -> {
+                Timber.w("CustomWebhook rejected private/local destination without opt-in")
+                return NotificationSendResult.Failed(
+                    uiTextOf(R.string.notification_err_webhook_private_denied),
+                    evidenceOverride = DeliveryEvidence.Failed("private_webhook_denied"),
+                )
+            }
+        }
 
         val body = renderBody(bodyTemplate)
 
@@ -100,27 +119,45 @@ class CustomWebhookProvider(
             .toMap()
 
         return try {
-            val response = if (noRedirectNoRetry) {
-                httpClient.postNoRedirectNoRetry(url, body, headers = headers)
+            val response = if (allowLocalNetwork) {
+                httpClient.postLocalAllowedNoRedirectNoRetry(url, body, headers = headers)
             } else {
-                httpClient.post(url, body, headers = headers)
+                httpClient.postNoRedirectNoRetry(url, body, headers = headers)
             }
             response.use { resp ->
-                if (resp.isSuccessful) {
-                    NotificationSendResult.Success
-                } else {
-                    Timber.w(
-                        "CustomWebhook rejected: HTTP %d",
-                        resp.code,
-                    )
-                    NotificationSendResult.Failed(
-                        uiTextOf(R.string.notification_err_http_status, resp.code),
-                        evidenceOverride = DeliveryEvidence.Failed("http_${resp.code}"),
-                    )
+                when (resp.code) {
+                    in 200..299 -> NotificationSendResult.Success
+                    in 300..399 -> {
+                        Timber.w("CustomWebhook rejected redirect: HTTP %d", resp.code)
+                        NotificationSendResult.Failed(
+                            uiTextOf(R.string.notification_err_http_status, resp.code),
+                            evidenceOverride = DeliveryEvidence.Failed("redirect_${resp.code}"),
+                        )
+                    }
+                    else -> {
+                        Timber.w("CustomWebhook rejected: HTTP %d", resp.code)
+                        NotificationSendResult.Failed(
+                            uiTextOf(R.string.notification_err_http_status, resp.code),
+                            evidenceOverride = DeliveryEvidence.Failed("http_${resp.code}"),
+                        )
+                    }
                 }
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (blocked: WebhookNetworkGuard.WebhookAddressBlockedException) {
+            Timber.w("CustomWebhook blocked resolved destination (privateDenied=%s)", blocked.privateDenied)
+            if (blocked.privateDenied) {
+                NotificationSendResult.Failed(
+                    uiTextOf(R.string.notification_err_webhook_private_denied),
+                    evidenceOverride = DeliveryEvidence.Failed("private_webhook_denied"),
+                )
+            } else {
+                NotificationSendResult.Failed(
+                    uiTextOf(R.string.notification_err_webhook_url_invalid),
+                    evidenceOverride = DeliveryEvidence.Failed("invalid_url"),
+                )
+            }
         } catch (t: Throwable) {
             Timber.w("CustomWebhook send failed: %s", t.javaClass.simpleName)
             NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))

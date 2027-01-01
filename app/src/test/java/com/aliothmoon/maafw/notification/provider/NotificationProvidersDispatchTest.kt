@@ -218,6 +218,9 @@ class NotificationProvidersDispatchTest {
                 else -> jsonResponse(url, 200, """{"ok":true}""")
             }
         }
+        coEvery { http.postNoRedirectNoRetry(any(), capture(bodySlot), any(), any()) } answers {
+            jsonResponse(firstArg(), 200, """{"ok":true}""")
+        }
 
         // Bark
         val barkRes = BarkProvider(http, strictUnusedManager()).send(

@@ -678,6 +678,22 @@ private fun ProviderConfig(
                 singleLine = false,
                 onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(customWebhookBody = v) }) },
             )
+            MaaSwitchRow(
+                label = stringResource(R.string.notification_label_webhook_allow_local),
+                checked = settings.customWebhookAllowLocalNetwork.toPrefBoolean(),
+                onCheckedChange = { checked ->
+                    onIntent(
+                        NotificationIntent.UpdateSettings {
+                            copy(customWebhookAllowLocalNetwork = checked.toString())
+                        },
+                    )
+                },
+            )
+            Text(
+                text = stringResource(R.string.notification_desc_webhook_allow_local),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Text(
                 text = stringResource(R.string.notification_supported_placeholders_v2),
                 style = MaterialTheme.typography.bodySmall,

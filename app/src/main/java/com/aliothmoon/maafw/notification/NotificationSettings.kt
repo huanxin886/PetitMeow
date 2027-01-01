@@ -94,6 +94,8 @@ data class NotificationSettings(
     @PrefKey(default = "") val customWebhookUrl: String = "",
     @PrefKey(default = "") val customWebhookHeaders: String = "",
     @PrefKey(default = "") val customWebhookBody: String = "",
+    /** Custom Webhook 内网/CGNAT 显式授权开关（默认关闭；开启后仍硬拒云元数据与链路本地地址） */
+    @PrefKey(default = "false") val customWebhookAllowLocalNetwork: String = "false",
     // QQ 官方 Bot 配置（AppSecret 走独立 Keystore 加密存储，不落明文 DataStore）
     @PrefKey(default = "") val qqBotAppId: String = "",
     @PrefKey(default = "") val qqBotOwnerOpenId: String = "",

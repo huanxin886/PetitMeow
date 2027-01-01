@@ -195,6 +195,7 @@ data class NotificationRunPermit(
                     settings.customWebhookUrl.trim(),
                     settings.customWebhookHeaders.trim(),
                     settings.customWebhookBody.trim(),
+                    settings.customWebhookAllowLocalNetwork.toPrefBoolean().toString(),
                 )
                 "QQBot" -> listOf(
                     providerId,
