@@ -54,6 +54,7 @@ EXPECTED_NEW = {
     "PetitBackpackScan",
     "PetitValueCook",
     "PetitCraftQueue",
+    "PetitShopItemScan",
     "PetitGlenSellDailyFish",
     "PetitStaminaResupply",
     "PetitCoastalPickup",
@@ -76,6 +77,7 @@ EXPECTED_ADDED_TASKS = {
     "PetitBackpackScan",
     "PetitValueCook",
     "PetitCraftQueue",
+    "PetitShopItemScan",
     "PetitGlenSellDailyFish",
     "PetitStaminaResupply",
     "PetitRhythmChallenge",
@@ -114,6 +116,7 @@ EXPECTED_GROUP_TASKS: dict[str, list[str]] = {
         "PetitBackpackScan",
         "PetitNpcChat",
         "PetitShopBulkBuy",
+        "PetitShopItemScan",
         "PetitGlenSellDailyFish",
         "PetitStaminaResupply",
     ],
@@ -462,6 +465,9 @@ EXPECTED_ADDED_OPTIONS = {
     "SixPond_NoCatchNotify",
     "SixPond_AutoAcceptVisit",
     "SixPond_VisitWhitelist",
+    # Wave 2：格连商店物品只读识别任务选项
+    "ShopItemScan_Tabs",
+    "ShopItemScan_AutoPublishDraft",
 }
 
 
@@ -525,7 +531,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(welcome[0], self.baseline["welcome"][0])
         self.assertEqual(welcome[2], self.baseline["welcome"][2])
         self.assertTrue(welcome[1].startswith("## 独立开源与隐私声明\n"))
-        self.assertIn("56 项任务", welcome[1])
+        self.assertIn("57 项任务", welcome[1])
         self.assertNotIn("37 项任务", welcome[1])
         self.assertIn("基于电脑版 MaaPetit", welcome[1])
         self.assertIn("Aliothmoon", welcome[1])
@@ -555,7 +561,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 56, "groups": 8, "presets": 8, "options": 418})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 57, "groups": 8, "presets": 8, "options": 420})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -591,7 +597,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
 
     def test_top_level_description_whitelisted_update(self) -> None:
         new_desc = self.disk_data["description"]
-        self.assertIn("共 56 项任务", new_desc)
+        self.assertIn("共 57 项任务", new_desc)
         self.assertIn("8 类分组", new_desc)
         self.assertNotIn("共 32 项任务", new_desc)
         self.assertNotIn("共 42 项任务", new_desc)
@@ -603,7 +609,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 418)
+        self.assertEqual(len(disk_opts), 420)
 
         # 清理失效 v4/v6 模型后，PondFish_LineModel 仅保留 v7 与纯视觉 cv
         pond_lm_cases = {c["name"]: c for c in disk_opts["PondFish_LineModel"]["cases"]}
@@ -1019,7 +1025,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_by_name = {t["name"]: t for t in base_tasks}
         new_tasks = self.disk_data["task"]
         self.assertEqual(len(base_tasks), 37)
-        self.assertEqual(len(new_tasks), 56)
+        self.assertEqual(len(new_tasks), 57)
         self.assertEqual(set(base_by_name.keys()) - {t["name"] for t in new_tasks}, EXPECTED_REMOVED_TASKS)
         self.assertEqual({t["name"] for t in new_tasks} - set(base_by_name.keys()), EXPECTED_ADDED_TASKS)
 
@@ -1058,7 +1064,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     reverted["label"] = old_lbl
                 self.assertEqual(reverted, base_t, f"未迁移基线任务 {name} 发生意外漂移")
 
-        self.assertEqual(maturity_counts, {"stable": 27, "new": 19, "experimental": 10})
+        self.assertEqual(maturity_counts, {"stable": 27, "new": 20, "experimental": 10})
 
         # 校验 PetitFixedFishing / PetitAutoReel 文案统一为「黄钩咬钩图标」，且 PetitAutoReel 其余字段与基线一致
         tasks_by_name = {t["name"]: t for t in new_tasks}
@@ -1088,6 +1094,12 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "DailyNeighbor_GiftItems",
                     "DailyNeighbor_NavTimeout",
                 ],
+            ),
+            "PetitShopItemScan": (
+                "routine",
+                "new",
+                "格连商店物品识别",
+                ["ShopItemScan_Tabs", "ShopItemScan_AutoPublishDraft"],
             ),
             "PetitGlenSellDailyFish": (
                 "routine",

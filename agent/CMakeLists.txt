@@ -460,6 +460,7 @@ add_library(petit_tasks STATIC
     src/tasks/craft_shop/craft_queue_vision.cpp
     src/tasks/craft_shop/task_craft_queue.cpp
     src/tasks/craft_shop/task_shop.cpp
+    src/tasks/craft_shop/task_shop_item_scan.cpp
     src/tasks/craft_shop/shop_nav_helpers.cpp
     src/tasks/craft_shop/glen_sell_planner.cpp
     src/tasks/craft_shop/glen_sell.cpp
@@ -1137,4 +1138,5 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_perception_clamp_audit COST 25)
     petit_add_host_test(test_backpack_scan COST 30)
     petit_add_host_test(test_craft_queue COST 30)
+    petit_add_host_test(test_shop_item_scan COST 25)
 endif()

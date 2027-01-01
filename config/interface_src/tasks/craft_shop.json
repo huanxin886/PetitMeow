@@ -112,6 +112,24 @@
     ]
   },
   {
+    "name": "PetitShopItemScan",
+    "entry": "PetitShopItemScan",
+    "label": "格连商店物品识别",
+    "description": "在格连商店货架页面只读扫描「服饰家居 / 缤纷园艺 / 杂货小物」当日上架商品名称、价格与售罄状态，通过结构化事件写入本地收集对照与聚合站发布草稿；全程严禁点击购买、出售或付费按钮，且绝不自动静默联网上传。",
+    "group": [
+      "routine"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "ShopItemScan_Tabs",
+      "ShopItemScan_AutoPublishDraft"
+    ]
+  },
+  {
     "name": "PetitGlenSellDailyFish",
     "entry": "PetitGlenSellDailyFish",
     "label": "格连每日渔获自动勾选",

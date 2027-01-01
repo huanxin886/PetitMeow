@@ -717,5 +717,30 @@
     "values": [false, true],
     "names": ["off", "on"],
     "labels": ["关闭（默认）", "开启（补给后返回海岸）"]
+  },
+  "ShopItemScan_Tabs": {
+    "$kind": "select",
+    "label": "扫描商店页签",
+    "description": "选择扫描格连商店全部商品页签（服饰家居 / 缤纷园艺 / 杂货小物）或仅扫描单个指定页签；全程只读识别，严禁点击购买或出售按钮。",
+    "node": "PetitShopItemScan",
+    "param": "tabs",
+    "default_case": "all",
+    "cases": [
+      {"name": "all", "label": "全部页签（默认）"},
+      {"name": "fashion", "label": "仅服饰家居"},
+      {"name": "garden", "label": "仅缤纷园艺"},
+      {"name": "groceries", "label": "仅杂货小物"}
+    ]
+  },
+  "ShopItemScan_AutoPublishDraft": {
+    "$kind": "switch",
+    "label": "扫描后写入本地发布草稿",
+    "description": "扫描完成后将当日上架商品写入本地收集对照与聚合站发布草稿，等待手动确认后再发布，绝不自动静默联网上传（默认开启）。",
+    "node": "PetitShopItemScan",
+    "param": "auto_publish_draft",
+    "default_case": "on",
+    "values": [false, true],
+    "names": ["off", "on"],
+    "labels": ["关闭（仅本地识别）", "开启（默认，写入本地草稿）"]
   }
 }

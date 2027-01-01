@@ -23,7 +23,7 @@ struct TaskDescriptor {
     TaskMaturity maturity;
 };
 
-inline constexpr std::size_t kTaskDescriptorCount = 56;
+inline constexpr std::size_t kTaskDescriptorCount = 57;
 
 inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescriptors = {{
     // lifecycle (4): 3 stable, 1 experimental
@@ -63,12 +63,13 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitExtNpcGift", "routine", TaskMaturity::Experimental},
     {"PetitExtLucaTree", "routine", TaskMaturity::Experimental},
 
-    // craft_shop (7): 3 stable, 4 new
+    // craft_shop (8): 3 stable, 5 new
     {"PetitAutoCooking", "craft_shop", TaskMaturity::Stable},
     {"PetitValueCook", "craft_shop", TaskMaturity::New},
     {"PetitAssistCrafting", "craft_shop", TaskMaturity::Stable},
     {"PetitCraftQueue", "craft_shop", TaskMaturity::New},
     {"PetitShopBulkBuy", "craft_shop", TaskMaturity::Stable},
+    {"PetitShopItemScan", "craft_shop", TaskMaturity::New},
     {"PetitGlenSellDailyFish", "craft_shop", TaskMaturity::New},
     {"PetitStaminaResupply", "craft_shop", TaskMaturity::New},
 
@@ -132,6 +133,9 @@ constexpr const TaskDescriptor* find_task_descriptor_for_action(std::string_view
     }
     if (action_name == "maapetit.flower_placement") {
         return find_task_descriptor("PetitFlowerPlacement");
+    }
+    if (action_name == "maapetit.shop_item_scan") {
+        return find_task_descriptor("PetitShopItemScan");
     }
     return nullptr;
 }

@@ -57,6 +57,17 @@
     },
     "timeout": 3600000
   },
+  "PetitShopItemScan": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitShopItemScan",
+    "custom_action_param": {
+      "tabs": "all",
+      "auto_publish_draft": true,
+      "max_scroll_steps_per_tab": 6
+    },
+    "timeout": 300000
+  },
   "PetitGlenSellDailyFish": {
     "recognition": "DirectHit",
     "action": "Custom",

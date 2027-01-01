@@ -29,6 +29,7 @@
 #include "petit/services/overlay_guard.hpp"
 #include "petit/services/phone_menu.hpp"
 #include "petit/shop_craft.hpp"
+#include "petit/shop_item_scan.hpp"
 #include "petit/stamina_resupply.hpp"
 #include "petit/task_album_sync.hpp"
 #include "petit/task_custom_sequence.hpp"
@@ -303,6 +304,11 @@ DEFINE_ACTION(act_shop_bulk_buy, "PetitShopBulkBuy", true, {
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
+DEFINE_ACTION(act_shop_item_scan, "PetitShopItemScan", true, {
+    const auto r = petit::run_shop_item_scan(ctx, petit::ShopItemScanConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_glen_sell_daily_fish, "PetitGlenSellDailyFish", true, {
     const auto r = petit::run_glen_sell_daily_fish(ctx, petit::GlenSellConfig::from_json(p));
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
@@ -562,6 +568,7 @@ const ActionReg kActions[] = {
     {"PetitAssistCrafting", act_assist_crafting},
     {"PetitCraftQueue", act_craft_queue},
     {"PetitShopBulkBuy", act_shop_bulk_buy},
+    {"PetitShopItemScan", act_shop_item_scan},
     {"PetitGlenSellDailyFish", act_glen_sell_daily_fish},
     {"PetitPortableApplianceDeploy", act_portable_appliance_deploy},
     {"PetitPortableApplianceStow", act_portable_appliance_stow},

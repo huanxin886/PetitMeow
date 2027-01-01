@@ -182,6 +182,7 @@ object HotfixRuntimeCapabilities {
         "PetitAssistCrafting",
         "PetitCraftQueue",
         "PetitShopBulkBuy",
+        "PetitShopItemScan",
         "PetitGlenSellDailyFish",
         "PetitPortableApplianceDeploy",
         "PetitPortableApplianceStow",

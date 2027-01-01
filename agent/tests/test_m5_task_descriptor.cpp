@@ -15,7 +15,7 @@ using petit::common::TaskDescriptor;
 using petit::common::TaskMaturity;
 
 // 编译期守门：锁定 51 项表大小与核心字符串转换常量表达式能力。
-static_assert(petit::common::kTaskDescriptors.size() == 56u, "任务表必须精确包含 56 项任务");
+static_assert(petit::common::kTaskDescriptors.size() == 57u, "任务表必须精确包含 57 项任务");
 static_assert(petit::common::to_string(TaskMaturity::Stable) == "stable");
 static_assert(petit::common::to_string(TaskMaturity::New) == "new");
 static_assert(petit::common::to_string(TaskMaturity::Experimental) == "experimental");
@@ -52,6 +52,11 @@ static_assert(petit::common::find_task_descriptor("PetitDailyNeighbor") != nullp
 static_assert(petit::common::find_task_descriptor("PetitDailyNeighbor")->domain == "routine");
 static_assert(petit::common::find_task_descriptor("PetitDailyNeighbor")->maturity == TaskMaturity::New);
 static_assert(petit::common::find_task_descriptor("PetitGlenSellDailyFish")->domain == "craft_shop");
+static_assert(petit::common::find_task_descriptor("PetitShopItemScan") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitShopItemScan")->domain == "craft_shop");
+static_assert(petit::common::find_task_descriptor("PetitShopItemScan")->maturity == TaskMaturity::New);
+static_assert(petit::common::find_task_descriptor_for_action("maapetit.shop_item_scan") != nullptr);
+static_assert(petit::common::find_task_descriptor_for_action("maapetit.shop_item_scan")->domain == "craft_shop");
 static_assert(petit::common::find_task_descriptor("PetitStaminaResupply")->domain == "craft_shop");
 static_assert(petit::common::find_task_descriptor("PetitRhythmChallenge")->domain == "explore");
 static_assert(petit::common::find_task_descriptor("PetitUnknownTask") == nullptr);
@@ -112,9 +117,9 @@ void test_descriptor_table_integrity_and_distribution() {
         }
     }
 
-    expect_true(seen_names.size() == 56u, "exactly 56 unique tasks");
+    expect_true(seen_names.size() == 57u, "exactly 57 unique tasks");
     expect_true(stable_count == 27, "exactly 27 stable tasks");
-    expect_true(new_count == 19, "exactly 19 new tasks");
+    expect_true(new_count == 20, "exactly 20 new tasks");
     expect_true(exp_count == 10, "exactly 10 experimental tasks");
 
     const std::set<std::string_view> expected_exp = {
@@ -138,6 +143,7 @@ void test_descriptor_table_integrity_and_distribution() {
         "PetitBackpackScan",
         "PetitValueCook",
         "PetitCraftQueue",
+        "PetitShopItemScan",
         "PetitGlenSellDailyFish",
         "PetitStaminaResupply",
         "PetitCoastalPickup",
@@ -158,7 +164,7 @@ void test_descriptor_table_integrity_and_distribution() {
         {"lifecycle", 4},
         {"fishing", 7},
         {"routine", 20},
-        {"craft_shop", 7},
+        {"craft_shop", 8},
         {"explore", 11},
         {"woodcutting", 2},
         {"nav", 2},

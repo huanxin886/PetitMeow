@@ -162,21 +162,21 @@ class TaskMaturityAndGuardrailTest {
         )
 
         val def = ready.definition
-        assertEquals(56, def.tasks.size)
+        assertEquals(57, def.tasks.size)
         assertEquals(8, def.groups.size)
         assertEquals(
             listOf("game_control", "routine", "periodic", "gathering", "crafting", "mapping", "assist", "developer"),
             def.groups.map { it.name },
         )
         assertTrue(
-            "Expected top-level description to mention 56 tasks, got: ${def.metadata.description}",
-            def.metadata.description.orEmpty().contains("56"),
+            "Expected top-level description to mention 57 tasks, got: ${def.metadata.description}",
+            def.metadata.description.orEmpty().contains("57"),
         )
 
         val counts = countTaskMaturities(def.tasks.map { it.maturity })
-        assertEquals(56, counts.total)
+        assertEquals(57, counts.total)
         assertEquals(27, counts.stable)
-        assertEquals(19, counts.newCount)
+        assertEquals(20, counts.newCount)
         assertEquals(10, counts.experimental)
 
         val expectedNew = setOf(
@@ -188,6 +188,7 @@ class TaskMaturityAndGuardrailTest {
             "PetitBackpackScan",
             "PetitValueCook",
             "PetitCraftQueue",
+            "PetitShopItemScan",
             "PetitGlenSellDailyFish",
             "PetitStaminaResupply",
             "PetitCoastalPickup",
@@ -225,7 +226,7 @@ class TaskMaturityAndGuardrailTest {
             grp.name to def.tasks.filter { grp.name in it.groups }.map { it.name }.toSet()
         }
         assertEquals(setOf("PetitStartApp", "PetitStopApp"), tasksByGroup["game_control"])
-        assertEquals(16, tasksByGroup.getValue("routine").size)
+        assertEquals(17, tasksByGroup.getValue("routine").size)
         assertEquals(
             setOf(
                 "PetitFixedFishing",
@@ -558,8 +559,10 @@ class TaskMaturityAndGuardrailTest {
         val byName = tasksArr.associate { it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject }
 
         // developer 组隐藏 7 项 PetitExt* 实验任务，维持 PetitInspectUI 与新增业务任务显式公开暴露策略
-        assertEquals(49, byName.size)
+        assertEquals(50, byName.size)
         assertTrue("PetitBackpackScan must be exposed", "PetitBackpackScan" in byName)
+        assertTrue("PetitShopItemScan must be exposed", "PetitShopItemScan" in byName)
+        assertEquals("new", byName.getValue("PetitShopItemScan").getValue("maturity").jsonPrimitive.content)
         assertTrue("PetitValueCook must be exposed", "PetitValueCook" in byName)
         assertTrue("PetitCraftQueue must be exposed", "PetitCraftQueue" in byName)
         assertTrue("PetitWoodcutPickup must be exposed", "PetitWoodcutPickup" in byName)
