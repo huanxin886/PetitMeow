@@ -3259,6 +3259,7 @@
     <string name="qqbot_menu_profile_empty">No executable profiles configured yet</string>
     <string name="qqbot_menu_more_profiles_hint">Profiles beyond #3 can be started via /start [N]</string>
     <string name="qqbot_btn_start_fmt">Start %1$d</string>
+    <string name="qqbot_btn_stop_fmt">Stop %1$d</string>
     <string name="qqbot_btn_stop">■ Stop Current</string>
     <string name="qqbot_btn_status">Status</string>
     <string name="qqbot_btn_menu">Menu</string>
@@ -3290,6 +3291,8 @@
     <string name="qqbot_ctrl_err_config_missing">Target profile not found. Send /menu to refresh the list.</string>
     <string name="qqbot_ctrl_err_invalid_config">Profile configuration validation failed. Fix the settings in the App first.</string>
     <string name="qqbot_ctrl_err_busy">Another start/stop action is already in progress. Try again shortly.</string>
+    <string name="qqbot_ctrl_err_auth_changed">Remote control authorization changed; stop cancelled.</string>
+    <string name="qqbot_ctrl_stop_wrong_profile_fmt">Flow #%1$d is not running (currently running: %2$s); stop cancelled.</string>
     <string name="qqbot_fish_progress_title">Fishing Progress</string>
     <string name="qqbot_fish_progress_no_session">No active or recent fishing session recorded yet.</string>
     <string name="qqbot_fish_summary_title">Today\'s Fishing Summary</string>

@@ -3109,6 +3109,7 @@
     <string name="qqbot_menu_profile_empty">暫未配置可執行方案，請先在 App 中創建配置</string>
     <string name="qqbot_menu_more_profiles_hint">超過 3 個方案可通過文字指令 /開始自動流 [編號] 啟動</string>
     <string name="qqbot_btn_start_fmt">開始 %1$d</string>
+    <string name="qqbot_btn_stop_fmt">停止 %1$d</string>
     <string name="qqbot_btn_stop">■ 停止目前</string>
     <string name="qqbot_btn_status">狀態</string>
     <string name="qqbot_btn_menu">選單</string>
@@ -3140,6 +3141,8 @@
     <string name="qqbot_ctrl_err_config_missing">找不到目标配置方案，請发送 /選單 重新整理清單</string>
     <string name="qqbot_ctrl_err_invalid_config">方案配置校驗未通過，請先在 App 中修正參數</string>
     <string name="qqbot_ctrl_err_busy">目前已有启停操作正在處理中，請稍后重試</string>
+    <string name="qqbot_ctrl_err_auth_changed">遠端控制授權已變更，已取消停止操作</string>
+    <string name="qqbot_ctrl_stop_wrong_profile_fmt">方案 #%1$d 目前未在執行（正在執行：%2$s），已取消停止</string>
     <string name="qqbot_fish_progress_title">釣魚實時進度</string>
     <string name="qqbot_fish_progress_no_session">目前及近期暫無釣魚會話紀錄。</string>
     <string name="qqbot_fish_summary_title">今日釣魚小結</string>

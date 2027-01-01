@@ -159,6 +159,7 @@ data class BotCommandLabels(
     val menuProfileEmpty: String = "No executable profiles configured yet",
     val menuMoreProfilesHint: String = "Profiles beyond #3 can be started via /start [N]",
     val btnStartFmt: String = "Start %1\$d",
+    val btnStopFmt: String = "Stop %1\$d",
     val btnStop: String = "\u25A0 Stop Current",
     val btnStatus: String = "Status",
     val btnMenu: String = "Menu",
@@ -318,6 +319,10 @@ data class BotCommandLabels(
     fun formatBtnStart(index: Int): String = localizedRenderer?.invoke(
         uiTextOf(R.string.qqbot_btn_start_fmt, index),
     ) ?: safeFmt(btnStartFmt, index)
+
+    fun formatBtnStop(index: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.qqbot_btn_stop_fmt, index),
+    ) ?: safeFmt(btnStopFmt, index)
 
     fun formatCtrlStartStarted(profileName: String): String = localizedRenderer?.invoke(
         uiTextOf(R.string.qqbot_ctrl_start_started_fmt, profileName),

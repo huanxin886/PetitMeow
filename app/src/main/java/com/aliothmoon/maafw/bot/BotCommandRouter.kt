@@ -102,6 +102,7 @@ class BotCommandRouter(
     private val renderText: ((UiText) -> String)? = null,
     private val deduplicator: BotMessageDeduplicator = BotMessageDeduplicator(),
     private val zoneId: ZoneId = ZoneId.systemDefault(),
+    private val authorizeControl: (suspend (BotCommandRequest) -> Boolean)? = null,
 ) {
     /** 路由入站指令并返回完整 [BotRouteResult]（含终态枚举与可选平台回复载荷）。 */
     suspend fun route(request: BotCommandRequest): BotRouteResult {
@@ -224,13 +225,14 @@ class BotCommandRouter(
             }
         }
 
-        return dispatchAuthorizedCommand(parsed, labels)
+        return dispatchAuthorizedCommand(request, parsed, labels)
     }
 
     /** 便捷入口：直接返回需投递的 [BotCommandReply]；无需回复时返回 `null`。 */
     suspend fun handle(request: BotCommandRequest): BotCommandReply? = route(request).reply
 
     private suspend fun dispatchAuthorizedCommand(
+        request: BotCommandRequest,
         parsed: ParsedBotCommand,
         labels: BotCommandLabels,
     ): BotRouteResult {
@@ -465,15 +467,32 @@ class BotCommandRouter(
             }
 
             in STOP_COMMANDS -> {
-                val result = controlPort.stopCurrentRun()
+                val arg = parsed.arg.trim()
+                val recheck: suspend () -> Boolean = {
+                    val allowedByOwner = isAuthorizedSender(request.ownerId.trim(), request.senderId.trim())
+                    allowedByOwner && (authorizeControl?.invoke(request) ?: true)
+                }
+                val result: BotControlResult = if (arg.isEmpty()) {
+                    controlPort.stopRun(oneBasedIndex = null, recheckAuth = recheck)
+                } else {
+                    val parsedIndex = arg.toIntOrNull()
+                    if (parsedIndex == null || parsedIndex <= 0) {
+                        BotControlResult.Rejected(labels.formatCtrlStartInvalidArg(arg))
+                    } else {
+                        controlPort.stopRun(oneBasedIndex = parsedIndex, recheckAuth = recheck)
+                    }
+                }
                 val rendered = BotCommandFormatter.formatStopResultReply(result, labels)
+                val stillRunning = runningNow &&
+                    result !is BotControlResult.Stopped &&
+                    result !is BotControlResult.NotRunning
                 replied(
                     outcome = BotCommandOutcome.REPLIED_STOP,
                     title = labels.ctrlStopTitle,
                     rendered = rendered,
-                    severity = if (result is BotControlResult.Stopped) BotReplySeverity.SUCCESS else BotReplySeverity.INFO,
-                    actionRows = buildQuickActionRows(false, labels),
-                    keyboardHint = BotKeyboardHint.QuickActions(false),
+                    severity = severityForControl(result),
+                    actionRows = buildQuickActionRows(stillRunning, labels),
+                    keyboardHint = BotKeyboardHint.QuickActions(stillRunning),
                     labels = labels,
                 )
             }
@@ -548,7 +567,8 @@ class BotCommandRouter(
         labels: BotCommandLabels,
     ): List<List<BotActionButton>> {
         val rows = mutableListOf<List<BotActionButton>>()
-        val startRow = profiles.take(BotCommandFormatter.MENU_MAX_PROFILE_BUTTONS).map { p ->
+        val visibleProfiles = profiles.take(BotCommandFormatter.MENU_MAX_PROFILE_BUTTONS)
+        val startRow = visibleProfiles.map { p ->
             BotActionButton(
                 id = "menu_start_${p.oneBasedIndex}",
                 label = labels.formatBtnStart(p.oneBasedIndex),
@@ -556,16 +576,26 @@ class BotCommandRouter(
                 style = if (p.isRunning) BotButtonStyle.SECONDARY else BotButtonStyle.PRIMARY,
             )
         }
-        if (startRow.isNotEmpty()) rows += startRow
+        if (startRow.isNotEmpty()) {
+            rows += startRow
+            // PR #1761：停止按钮按方案逐个编号，避免无编号停止按钮误停非目标自动流
+            rows += visibleProfiles.map { p ->
+                BotActionButton(
+                    id = "menu_stop_${p.oneBasedIndex}",
+                    label = labels.formatBtnStop(p.oneBasedIndex),
+                    command = "${labels.cmdDataStop} ${p.oneBasedIndex}",
+                    style = BotButtonStyle.DANGER,
+                )
+            }
+        }
         rows += listOf(
-            BotActionButton("menu_stop", labels.btnStop, labels.cmdDataStop, BotButtonStyle.DANGER),
             BotActionButton("menu_status", labels.btnStatus, labels.cmdDataStatus, BotButtonStyle.PRIMARY),
             BotActionButton("menu_flow", labels.btnFlow, labels.cmdDataFlow, BotButtonStyle.SECONDARY),
+            BotActionButton("menu_refresh", labels.btnMenu, labels.cmdDataMenu),
         )
         rows += listOf(
             BotActionButton("menu_fish_prog", labels.btnFishingProgress, labels.cmdDataFishingProgress),
             BotActionButton("menu_fish_sum", labels.btnFishingSummary, labels.cmdDataFishingSummary),
-            BotActionButton("menu_refresh", labels.btnMenu, labels.cmdDataMenu),
         )
         return rows
     }

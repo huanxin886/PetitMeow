@@ -714,6 +714,70 @@ class PhaseU4UnifiedBotTest {
         coordinator.shutdownRuntime()
     }
 
+    @Test
+    fun `PR 1761 numbers menu stop buttons per profile and rechecks control auth before stop`() = runTest {
+        var authAllowed = true
+        val stopCalls = mutableListOf<Int?>()
+        val control = object : BotControlPort {
+            override suspend fun listProfiles(): List<BotProfileItem> = listOf(
+                BotProfileItem(1, "p1", "Flow 1", isSelected = true, isRunning = true, enabledTaskCount = 2, totalTaskCount = 2),
+                BotProfileItem(2, "p2", "Flow 2", isSelected = false, isRunning = false, enabledTaskCount = 1, totalTaskCount = 1),
+            )
+            override suspend fun startProfile(oneBasedIndex: Int?): BotControlResult = BotControlResult.NoProfiles
+            override suspend fun stopCurrentRun(): BotControlResult = BotControlResult.Stopped("Flow 1", "running")
+            override suspend fun stopRun(
+                oneBasedIndex: Int?,
+                recheckAuth: (suspend () -> Boolean)?,
+            ): BotControlResult {
+                if (oneBasedIndex != null && oneBasedIndex != 1) {
+                    return BotControlResult.Rejected("Flow #$oneBasedIndex is not running")
+                }
+                if (recheckAuth != null && !recheckAuth()) {
+                    return BotControlResult.Rejected("Authorization revoked")
+                }
+                stopCalls += oneBasedIndex
+                return BotControlResult.Stopped("Flow 1", "running")
+            }
+        }
+        val router = BotCommandRouter(
+            statusProvider = stubStatusProvider(running = true),
+            controlPort = control,
+            appVersion = "0.4.12",
+            authorizeControl = { authAllowed },
+            zoneId = ZoneOffset.UTC,
+        )
+
+        // 1. /menu emits numbered start and stop buttons for each profile, with no bare /stop button
+        val menuRes = router.route(BotCommandRequest("m_menu", "owner_1", "owner_1", "/menu"))
+        assertEquals(BotCommandOutcome.REPLIED_MENU, menuRes.outcome)
+        val cmds = menuRes.reply!!.actionRows.flatten().map { it.command }
+        assertTrue("/start 1" in cmds)
+        assertTrue("/start 2" in cmds)
+        assertTrue("/stop 1" in cmds)
+        assertTrue("/stop 2" in cmds)
+        assertFalse("/stop" in cmds)
+
+        // 2. /stop 2 rejects mismatched flow without stopping Flow 1
+        val wrongStop = router.route(BotCommandRequest("m_stop_wrong", "owner_1", "owner_1", "/stop 2"))
+        assertEquals(BotCommandOutcome.REPLIED_STOP, wrongStop.outcome)
+        assertEquals(BotReplySeverity.ERROR, wrongStop.reply!!.severity)
+        assertTrue(stopCalls.isEmpty())
+
+        // 3. Revoking control auth blocks /stop 1 before stopping
+        authAllowed = false
+        val revokedStop = router.route(BotCommandRequest("m_stop_revoked", "owner_1", "owner_1", "/stop 1"))
+        assertEquals(BotCommandOutcome.REPLIED_STOP, revokedStop.outcome)
+        assertEquals(BotReplySeverity.ERROR, revokedStop.reply!!.severity)
+        assertTrue(stopCalls.isEmpty())
+
+        // 4. Valid auth + matching index stops Flow 1
+        authAllowed = true
+        val okStop = router.route(BotCommandRequest("m_stop_ok", "owner_1", "owner_1", "/stop 1"))
+        assertEquals(BotCommandOutcome.REPLIED_STOP, okStop.outcome)
+        assertEquals(BotReplySeverity.SUCCESS, okStop.reply!!.severity)
+        assertEquals(listOf<Int?>(1), stopCalls)
+    }
+
     private suspend fun awaitUntil(timeoutMs: Long = 5_000L, label: () -> String = { "" }, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!predicate()) {

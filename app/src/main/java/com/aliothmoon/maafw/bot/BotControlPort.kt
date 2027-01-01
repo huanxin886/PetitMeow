@@ -129,6 +129,20 @@ interface BotControlPort {
     suspend fun listProfiles(): List<BotProfileItem>
     suspend fun startProfile(oneBasedIndex: Int?): BotControlResult
     suspend fun stopCurrentRun(): BotControlResult
+
+    /**
+     * PR #1761：按可选 1-based 方案下标停止并在执行停止前二次复核授权。
+     * 默认实现向后兼容既有单测替身，仍严格执行停前授权复核。
+     */
+    suspend fun stopRun(
+        oneBasedIndex: Int? = null,
+        recheckAuth: (suspend () -> Boolean)? = null,
+    ): BotControlResult {
+        if (recheckAuth != null && !recheckAuth()) {
+            return BotControlResult.Rejected("Control authorization changed; stop cancelled.")
+        }
+        return stopCurrentRun()
+    }
     suspend fun inspectProfileTasks(oneBasedProfileIndex: Int? = null): BotFlowSnapshot? = null
     suspend fun switchActiveProfile(oneBasedProfileIndex: Int): BotControlResult = BotControlResult.NoProfiles
     suspend fun setTaskEnabled(
@@ -242,7 +256,12 @@ class DefaultBotControlPort(
         }
     }
 
-    override suspend fun stopCurrentRun(): BotControlResult {
+    override suspend fun stopCurrentRun(): BotControlResult = stopRun(oneBasedIndex = null, recheckAuth = null)
+
+    override suspend fun stopRun(
+        oneBasedIndex: Int?,
+        recheckAuth: (suspend () -> Boolean)?,
+    ): BotControlResult {
         if (!controlMutex.tryLock()) {
             return BotControlResult.Rejected(renderText(uiTextOf(R.string.qqbot_ctrl_err_busy)))
         }
@@ -252,7 +271,43 @@ class DefaultBotControlPort(
                 lastLaunchedConfigId = null
                 return BotControlResult.NotRunning
             }
+            val cfg = runCatching { configurationStore.data.firstOrNull() }.getOrNull()
+            val profiles = cfg?.configurations.orEmpty()
+            val activeId = cfg?.activeConfigurationId?.value
+            val runningId = lastLaunchedConfigId?.takeIf { id -> profiles.any { it.id.value == id } } ?: activeId
             val runningName = currentRunningProfileName()
+
+            if (oneBasedIndex != null) {
+                if (profiles.isEmpty()) return BotControlResult.NoProfiles
+                if (oneBasedIndex !in 1..profiles.size) {
+                    return BotControlResult.InvalidIndex(oneBasedIndex, profiles.size)
+                }
+                val target = profiles[oneBasedIndex - 1]
+                if (runningId != null && target.id.value != runningId) {
+                    return BotControlResult.Rejected(
+                        renderText(
+                            uiTextOf(
+                                R.string.qqbot_ctrl_stop_wrong_profile_fmt,
+                                oneBasedIndex,
+                                runningName ?: "#?",
+                            ),
+                        ),
+                    )
+                }
+            }
+
+            // PR #1761：在最终派发 runnerPort.stop() 前复核远程控制授权与实例存在性，杜绝撤权窗口误停。
+            if (recheckAuth != null && !recheckAuth()) {
+                return BotControlResult.Rejected(renderText(uiTextOf(R.string.qqbot_ctrl_err_auth_changed)))
+            }
+            if (oneBasedIndex != null) {
+                val latestCfg = runCatching { configurationStore.data.firstOrNull() }.getOrNull()
+                val latestProfiles = latestCfg?.configurations.orEmpty()
+                if (oneBasedIndex !in 1..latestProfiles.size) {
+                    return BotControlResult.InvalidIndex(oneBasedIndex, latestProfiles.size)
+                }
+            }
+
             val progress = progressAggregator.snapshot.value
             val phaseSummary = progress.queueSummary.currentTaskLabel
                 ?: progress.queueSummary.currentTaskName

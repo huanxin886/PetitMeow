@@ -35,34 +35,37 @@ object QqBotKeyboardBuilder {
     )
 
     /**
-     * `/菜单` 三行快捷交互键盘：
-     * - 第 1 行：前 3 个配置方案快捷启动（按实际方案数动态生成，最多 3 个）；
-     * - 第 2 行：`■ 停止当前` | `状态` | `菜单`；
-     * - 第 3 行：`钓鱼进度` | `钓鱼小结`。
+     * `/菜单` 快捷交互键盘（PR #1761：≤ 4 行，满足 QQ 最多 5 行硬限）：
+     * - 第 1 行：前 3 个配置方案快捷启动（`/start N`）；
+     * - 第 2 行：前 3 个配置方案逐一编号停止（`/stop N`，不提供无编号裸停止按钮防误停）；
+     * - 第 3 行：`状态` | `菜单`；
+     * - 第 4 行：`钓鱼进度` | `钓鱼小结`。
      */
     fun buildMenuKeyboard(
         profiles: List<QqBotProfileItem>,
         labels: QqBotCommandLabels = QqBotCommandLabels(),
     ): JsonObject {
         val rows = mutableListOf<List<ButtonSpec>>()
-        val startButtons = profiles.take(MENU_MAX_PROFILE_BUTTONS).map { item ->
-            ButtonSpec(
-                id = "menu_start_${item.oneBasedIndex}",
-                label = labels.formatBtnStart(item.oneBasedIndex),
-                commandData = "${labels.cmdDataStartPrefix} ${item.oneBasedIndex}",
-                primary = !item.isRunning,
-            )
-        }
-        if (startButtons.isNotEmpty()) {
-            rows += startButtons
+        val visible = profiles.take(MENU_MAX_PROFILE_BUTTONS)
+        if (visible.isNotEmpty()) {
+            rows += visible.map { item ->
+                ButtonSpec(
+                    id = "menu_start_${item.oneBasedIndex}",
+                    label = labels.formatBtnStart(item.oneBasedIndex),
+                    commandData = "${labels.cmdDataStartPrefix} ${item.oneBasedIndex}",
+                    primary = !item.isRunning,
+                )
+            }
+            rows += visible.map { item ->
+                ButtonSpec(
+                    id = "menu_stop_${item.oneBasedIndex}",
+                    label = labels.formatBtnStop(item.oneBasedIndex),
+                    commandData = "${labels.cmdDataStop} ${item.oneBasedIndex}",
+                    primary = false,
+                )
+            }
         }
         rows += listOf(
-            ButtonSpec(
-                id = "menu_stop",
-                label = labels.btnStop,
-                commandData = labels.cmdDataStop,
-                primary = false,
-            ),
             ButtonSpec(
                 id = "menu_status",
                 label = labels.btnStatus,

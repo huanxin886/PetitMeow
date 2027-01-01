@@ -348,9 +348,10 @@ class QqBotApiClientAndProviderTest {
                 it,
             )
         }
-        assertEquals(3, rows.size)
+        assertEquals(4, rows.size)
         assertTrue(rows.size <= QqBotKeyboardBuilder.MAX_ROWS)
 
+        val allCommandData = mutableListOf<String>()
         val rowCounts = rows.map { row ->
             val btns = kotlinx.serialization.json.Json.decodeFromJsonElement(
                 kotlinx.serialization.builtins.ListSerializer(JsonObject.serializer()),
@@ -361,11 +362,18 @@ class QqBotApiClientAndProviderTest {
                 val action = btn["action"]!!.jsonObject
                 assertEquals(2, action["type"]!!.jsonPrimitive.int)
                 assertEquals("true", action["enter"]!!.jsonPrimitive.content)
-                assertTrue(action["data"]!!.jsonPrimitive.content.startsWith("/"))
+                val data = action["data"]!!.jsonPrimitive.content
+                assertTrue(data.startsWith("/"))
+                allCommandData += data
             }
             btns.size
         }
-        // Row 1 capped at 3 start buttons; Row 2 has stop/status/menu (3); Row 3 has progress/summary (2)
-        assertEquals(listOf(3, 3, 2), rowCounts)
+        // PR #1761: Row 1 start 1..3; Row 2 numbered stop 1..3; Row 3 status/menu; Row 4 progress/summary
+        assertEquals(listOf(3, 3, 2, 2), rowCounts)
+        for (idx in 1..3) {
+            assertTrue("Missing /start $idx", "/start $idx" in allCommandData)
+            assertTrue("Missing /stop $idx", "/stop $idx" in allCommandData)
+        }
+        assertFalse("Menu keyboard must not emit unnumbered bare /stop", "/stop" in allCommandData)
     }
 }
