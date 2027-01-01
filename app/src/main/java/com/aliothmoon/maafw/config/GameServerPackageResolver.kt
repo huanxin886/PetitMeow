@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.config
 import com.aliothmoon.maafw.domain.OptionEditorState
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
+import com.aliothmoon.maafw.domain.ResolvedRunConfiguration
 import com.aliothmoon.maafw.domain.UserConfiguration
 
 /** 任务级 `StartApp_Server` 与全局 `Game_ClientServer` 覆写不一致时的结构化告警信息。 */
@@ -137,6 +138,31 @@ object GameServerPackageResolver {
         defaultPackage: String = OFFICIAL_GAME_PACKAGE,
     ): String = normalizePackageName(watchdogPackage)
         ?: resolveConfiguredPackage(userConfig, defaultPackage)
+
+    /** 从当前已解析的会话配置与全局选项同步解析目标游戏包名（供 UI 首帧直接映射区服，避免异步延迟）。 */
+    fun resolveConfiguredPackage(
+        activeConfiguration: ResolvedRunConfiguration?,
+        globalOptions: List<OptionEditorState>,
+        defaultPackage: String = OFFICIAL_GAME_PACKAGE,
+    ): String {
+        val startAppTask = activeConfiguration?.tasks?.firstOrNull { it.enabled && it.taskName == "PetitStartApp" }
+            ?: activeConfiguration?.tasks?.firstOrNull { it.taskName == "PetitStartApp" }
+        val taskActive = startAppTask?.options
+            ?.firstOrNull { it.name == OPTION_START_APP_SERVER }
+            ?.activeCases
+            ?.firstOrNull()
+        val taskCustomPkg = taskActive?.let { extractCustomPackageInput(it.children, OPTION_START_APP_PACKAGE) }
+        resolveServerCase(taskActive?.name, taskCustomPkg)?.let { return it }
+
+        val globalActive = globalOptions
+            .firstOrNull { it.name == OPTION_GLOBAL_SERVER }
+            ?.activeCases
+            ?.firstOrNull()
+        val globalCustomPkg = globalActive?.let { extractCustomPackageInput(it.children, OPTION_GLOBAL_CUSTOM_PACKAGE) }
+        resolveServerCase(globalActive?.name, globalCustomPkg)?.let { return it }
+
+        return defaultPackage
+    }
 
     /**
      * 检测 `PetitStartApp` 的任务级 `StartApp_Server` 是否显式覆写了与全局 `Game_ClientServer` 不同的服务器/包名。

@@ -38,6 +38,7 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.ai.AiAssistantScreen
 import com.aliothmoon.maafw.ai.AiSettingsScreen
 import com.aliothmoon.maafw.benchmark.OnnxBenchmarkBridge
+import com.aliothmoon.maafw.config.GameServerPackageResolver
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.cooking.COOKING_PLAN_FIELD_NAME
@@ -62,6 +63,7 @@ import com.aliothmoon.maafw.session.SessionViewModel
 import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.theme.MaaStyleTokens
 import com.aliothmoon.maafw.theme.WallpaperBackdrop
+import com.aliothmoon.maafw.ui.aggregator.AggregatorScreen
 import com.aliothmoon.maafw.ui.announcement.AnnouncementCenterScreen
 import com.aliothmoon.maafw.ui.bazaar.GalacticBazaarScreen
 import com.aliothmoon.maafw.ui.components.clearFocusOnBlankTap
@@ -102,10 +104,14 @@ internal const val TASK_ISLAND_MAP_UPDATE = "PetitIslandMapUpdate"
 internal const val TASK_BACKPACK_SCAN = "PetitBackpackScan"
 internal const val TASK_CRAFT_QUEUE = "PetitCraftQueue"
 internal const val TASK_FLOWER_PLACEMENT = "PetitFlowerPlacement"
+internal const val TASK_VISIT_STAR_CODE = "PetitVisitStarCode"
+internal const val TASK_SHOP_ITEM_SCAN = "PetitShopItemScan"
 internal const val OPTION_CRAFT_QUEUE_PLAN_JSON = "CraftQueue_PlanJson"
 internal const val OPTION_FLOWER_PLACEMENT_MODE = "FlowerPlacement_Mode"
 internal const val OPTION_FLOWER_PLACEMENT_PLAN_JSON = "FlowerPlacement_PlanJson"
+internal const val OPTION_STAR_VISIT_CODE = "StarVisit_Code"
 internal const val FIELD_PLAN_JSON = "plan_json"
+internal const val FIELD_STAR_CODE = "star_code"
 internal const val FLOWER_PLACEMENT_MODE_PLACE = "place"
 
 /** 二级页面：有自定义背景时自带一层同样的背景，随转场一起滑，盖住下面的主 tab */
@@ -419,6 +425,33 @@ internal fun NavGraphBuilder.registerAppSubPages(
     subPage(Routes.GALACTIC_BAZAAR) {
         GalacticBazaarScreen(onBack = { navController.popBackStack() })
     }
+    subPage(Routes.AGGREGATOR) {
+        val initialGamePackage = remember(viewModel) {
+            val snapshot = viewModel.uiState.value
+            GameServerPackageResolver.resolveConfiguredPackage(
+                activeConfiguration = snapshot.activeConfiguration,
+                globalOptions = snapshot.globalOptions,
+            )
+        }
+        AggregatorScreen(
+            onBack = { navController.popBackStack() },
+            initialGamePackage = initialGamePackage,
+            onVisitStarCode = { starCode ->
+                onRunSingleTask(
+                    TASK_VISIT_STAR_CODE,
+                    mapOf(
+                        OPTION_STAR_VISIT_CODE to OptionValue.Inputs(mapOf(FIELD_STAR_CODE to starCode)),
+                    ),
+                )
+            },
+            onLaunchShopItemScan = {
+                onRunSingleTask(TASK_SHOP_ITEM_SCAN, emptyMap())
+            },
+            onOpenNotificationSettings = {
+                navController.navigate(Routes.NOTIFICATION_SETTINGS) { launchSingleTop = true }
+            },
+        )
+    }
     subPage(Routes.LOCAL_GALLERY) {
         LocalGalleryScreen(onBack = { navController.popBackStack() })
     }
@@ -698,6 +731,7 @@ internal fun dispatchChecklistJumpTarget(
         "cooking" -> Routes.RECIPE_WORKBENCH
         "living" -> Routes.LIVING_WORKBENCH
         "bazaar" -> Routes.GALACTIC_BAZAAR
+        "aggregator" -> Routes.AGGREGATOR
         "stats" -> Routes.FISHING_STATS
         "neighbor" -> Routes.NEIGHBOR_HANDBOOK
         else -> null

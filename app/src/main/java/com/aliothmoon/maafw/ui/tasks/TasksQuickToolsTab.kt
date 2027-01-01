@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.LocalFlorist
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RestaurantMenu
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.Timer
@@ -184,6 +185,7 @@ internal fun TasksQuickToolsTab(
     onOpenRecipeWorkbench: () -> Unit = {},
     onOpenCompostTimer: () -> Unit = {},
     onOpenGalacticBazaar: () -> Unit = {},
+    onOpenAggregator: () -> Unit = {},
     onOpenLocalGallery: () -> Unit = {},
     onOpenLivingWorkbench: () -> Unit = {},
     onOpenStarseaWorkbench: () -> Unit = {},
@@ -241,6 +243,7 @@ internal fun TasksQuickToolsTab(
             onOpenRecipeWorkbench = onOpenRecipeWorkbench,
             onOpenCompostTimer = onOpenCompostTimer,
             onOpenGalacticBazaar = onOpenGalacticBazaar,
+            onOpenAggregator = onOpenAggregator,
             onOpenLocalGallery = onOpenLocalGallery,
             onOpenLivingWorkbench = onOpenLivingWorkbench,
             onOpenStarseaWorkbench = onOpenStarseaWorkbench,
@@ -363,6 +366,7 @@ private fun QuickToolsSpecialGridCard(
     onOpenRecipeWorkbench: () -> Unit,
     onOpenCompostTimer: () -> Unit,
     onOpenGalacticBazaar: () -> Unit,
+    onOpenAggregator: () -> Unit,
     onOpenLocalGallery: () -> Unit,
     onOpenLivingWorkbench: () -> Unit,
     onOpenStarseaWorkbench: () -> Unit,
@@ -381,6 +385,7 @@ private fun QuickToolsSpecialGridCard(
         QuickToolItem(Icons.Outlined.RestaurantMenu, R.string.recipe_workbench_tile_title, R.string.recipe_workbench_tile_desc, onOpenRecipeWorkbench),
         QuickToolItem(Icons.Outlined.Timer, R.string.compost_screen_title, R.string.tasks_tools_compost_desc, onOpenCompostTimer),
         QuickToolItem(Icons.Outlined.Storefront, R.string.bazaar_screen_title, R.string.tasks_tools_bazaar_desc, onOpenGalacticBazaar),
+        QuickToolItem(Icons.Outlined.Public, R.string.tasks_tools_aggregator_title, R.string.tasks_tools_aggregator_desc, onOpenAggregator),
         QuickToolItem(Icons.Outlined.PhotoLibrary, R.string.gallery_screen_title, R.string.tasks_tools_gallery_desc, onOpenLocalGallery),
         QuickToolItem(Icons.Outlined.CardGiftcard, R.string.tasks_tools_redeem_title, R.string.tasks_tools_redeem_desc, onOpenRedeemCodes),
         QuickToolItem(Icons.Outlined.Architecture, R.string.tasks_tools_blueprint_title, R.string.tasks_tools_blueprint_desc, onOpenBlueprintManager),

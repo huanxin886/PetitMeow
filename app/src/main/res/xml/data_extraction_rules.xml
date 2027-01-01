@@ -14,6 +14,8 @@
         <exclude domain="file" path="datastore/app_settings.preferences_pb.tmp" />
         <exclude domain="file" path="datastore/notification_settings.preferences_pb" />
         <exclude domain="file" path="datastore/notification_settings.preferences_pb.tmp" />
+        <!-- 聚合站发布凭据、身份配置与本地草稿仅保留在本机，不随云备份或换机迁移 -->
+        <exclude domain="file" path="aggregator_identity/" />
         <!-- MCP Bearer 令牌与 BYOK AI 加密 API Key 严禁随云备份或换机迁移 -->
         <exclude domain="sharedpref" path="petit_mcp_settings.xml" />
         <exclude domain="sharedpref" path="petit_ai_settings.xml" />
@@ -35,6 +37,7 @@
         <exclude domain="file" path="datastore/app_settings.preferences_pb.tmp" />
         <exclude domain="file" path="datastore/notification_settings.preferences_pb" />
         <exclude domain="file" path="datastore/notification_settings.preferences_pb.tmp" />
+        <exclude domain="file" path="aggregator_identity/" />
         <exclude domain="sharedpref" path="petit_mcp_settings.xml" />
         <exclude domain="sharedpref" path="petit_ai_settings.xml" />
         <exclude domain="sharedpref" path="petit_qqbot_secrets.xml" />

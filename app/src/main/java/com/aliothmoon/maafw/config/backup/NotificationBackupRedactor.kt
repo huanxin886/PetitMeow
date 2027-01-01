@@ -145,6 +145,17 @@ object NotificationBackupRedactor {
         "customwebhookurl",
         "customwebhookheaders",
         "customwebhookbody",
+        // 聚合站发布与归属令牌（无论明文或密文均禁止随配置备份导出）
+        "ownertoken",
+        "ownertokens",
+        "ownertokensbychannel",
+        "clienttoken",
+        "authorclienttoken",
+        "likertoken",
+        "sealedclienttoken",
+        "sealedtoken",
+        "aggregatorclienttoken",
+        "aggregatorownertokens",
     )
 
     /**

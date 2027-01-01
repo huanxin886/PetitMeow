@@ -320,6 +320,9 @@ fun AppRoot(
         val openGalacticBazaar: () -> Unit = {
             navController.navigate(Routes.GALACTIC_BAZAAR) { launchSingleTop = true }
         }
+        val openAggregator: () -> Unit = {
+            navController.navigate(Routes.AGGREGATOR) { launchSingleTop = true }
+        }
         val openLocalGallery: () -> Unit = {
             navController.navigate(Routes.LOCAL_GALLERY) { launchSingleTop = true }
         }
@@ -541,6 +544,7 @@ fun AppRoot(
                                     onOpenRecipeWorkbench = openRecipeWorkbench,
                                     onOpenCompostTimer = openCompostTimer,
                                     onOpenGalacticBazaar = openGalacticBazaar,
+                                    onOpenAggregator = openAggregator,
                                     onOpenLocalGallery = openLocalGallery,
                                     onOpenLivingWorkbench = openLivingWorkbench,
                                     onOpenStarseaWorkbench = openStarseaWorkbench,

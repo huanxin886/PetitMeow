@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import com.aliothmoon.maafw.aggregator.AggregatorShopScanBridge
 import com.aliothmoon.maafw.cooking.CookingBackpackStore
 import com.aliothmoon.maafw.cooking.NO_STAR_LEVEL
 import com.aliothmoon.maafw.cooking.UnresolvedIngredientStack
@@ -702,6 +703,7 @@ class LiveRunMetricsAccumulator(
             CookingBackpackSyncBus.PHASE_CONSUMED,
             BackpackSyncBus.PHASE_BACKPACK_SCAN_SYNC,
             BackpackSyncBus.PHASE_CRAFT_QUEUE_SYNC,
+            AggregatorShopScanBridge.EVENT_SHOP_ITEM_SCAN_RESULT,
         )
     }
 }
@@ -725,6 +727,7 @@ object LiveRunMetricsBus {
         RedeemCodeSyncBus.onMetric(payload)
         CookingBackpackSyncBus.onMetric(payload)
         BackpackSyncBus.onMetric(payload)
+        AggregatorShopScanBridge.onMetric(payload)
         dispatchNotificationRuntimeEvent(payload)
     }
 

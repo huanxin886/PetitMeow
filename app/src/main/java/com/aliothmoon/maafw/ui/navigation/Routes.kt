@@ -1,5 +1,7 @@
 package com.aliothmoon.maafw.ui.navigation
 
+import com.aliothmoon.maafw.ui.aggregator.AggregatorRoutes
+
 /**
  * 二级页面路由
  *
@@ -87,6 +89,9 @@ object Routes {
 
     /** 星空街市轮换日历、梗力收购短评队列与集市收益试算 */
     const val GALACTIC_BAZAAR = "galactic_bazaar"
+
+    /** 线上聚合站五频道广场（格连商店 / 今日菜价 / 特色花卉 / 寄卖 / 求购 + 购物清单 / 菜价提醒） */
+    const val AGGREGATOR = AggregatorRoutes.AGGREGATOR
 
     /** 本地焕彩鱼获与奇迹盛宴脱敏截图相册 */
     const val LOCAL_GALLERY = "local_gallery"

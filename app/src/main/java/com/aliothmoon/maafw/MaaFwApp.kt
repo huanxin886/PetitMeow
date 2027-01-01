@@ -7,6 +7,8 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
+import com.aliothmoon.maafw.aggregator.AggregatorIdentityStore
+import com.aliothmoon.maafw.aggregator.AggregatorShopScanBridge
 import com.aliothmoon.maafw.ai.aiModule
 import com.aliothmoon.maafw.backpack.BackpackInventoryStore
 import com.aliothmoon.maafw.capability.OfflineOcrEngine
@@ -153,6 +155,33 @@ class MaaFwApp : Application() {
     private var backpackInventoryStoreInstance: BackpackInventoryStore? = null
     @Volatile
     private var craftQueueRuntimeStoreInstance: CraftQueueRuntimeStore? = null
+
+    private val aggregatorIdentityStoreLock = Any()
+    @Volatile
+    private var aggregatorIdentityStoreInstance: AggregatorIdentityStore? = null
+
+    /** 获取进程级聚合站身份、加密凭据与本地草稿仓库单例（统一供扫描桥与聚合站页面共享，避免双实例写盘覆写与流失步）。 */
+    fun getOrCreateAggregatorIdentityStore(deferInitialLoad: Boolean = false): AggregatorIdentityStore {
+        aggregatorIdentityStoreInstance?.let { existing ->
+            if (!deferInitialLoad && !existing.isLoaded) {
+                existing.ensureLoaded()
+            }
+            return existing
+        }
+        return synchronized(aggregatorIdentityStoreLock) {
+            val current = aggregatorIdentityStoreInstance
+            if (current != null) {
+                if (!deferInitialLoad && !current.isLoaded) {
+                    current.ensureLoaded()
+                }
+                current
+            } else {
+                AggregatorIdentityStore(this, deferInitialLoad = deferInitialLoad).also {
+                    aggregatorIdentityStoreInstance = it
+                }
+            }
+        }
+    }
 
     /** 获取进程级做菜背包库存仓库，跟随多账号分账目录自动切换。 */
     fun getOrCreateCookingBackpackStore(deferInitialLoad: Boolean = false): CookingBackpackStore {
@@ -426,6 +455,12 @@ class MaaFwApp : Application() {
             }.onFailure { Timber.w(it, "backpack sync bus init failed") }
             runCatching { RedeemCodeSyncBus.initialize(koin.get()) }
                 .onFailure { Timber.w(it, "redeem code sync bus init failed") }
+            runCatching {
+                AggregatorShopScanBridge.initialize(
+                    identityStoreProvider = { getOrCreateAggregatorIdentityStore(deferInitialLoad = true) },
+                    ioScope = appScope,
+                )
+            }.onFailure { Timber.w(it, "aggregator shop scan bridge init failed") }
         }
     }
 
