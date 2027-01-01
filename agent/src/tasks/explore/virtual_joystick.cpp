@@ -25,18 +25,13 @@ inline bool is_valid_camera_deg_per_px(double v) noexcept {
     return std::isfinite(v) && v >= 0.08 && v <= 0.45;
 }
 
-// 实机 720P/1080P 校准：开启疾跑后跑步按钮外圈亮起高饱和明黄实环（非沙滩橙/非灰底）。
-inline bool is_sprint_glow_pixel(std::uint8_t b, std::uint8_t g, std::uint8_t r, int& out_v) noexcept {
-    std::uint8_t hh = 0, ss = 0, vv = 0;
-    bgr_to_hsv_pixel(b, g, r, hh, ss, vv);
-    out_v = static_cast<int>(vv);
-    const int ydiff = (static_cast<int>(r) + static_cast<int>(g)) / 2 - static_cast<int>(b);
-    return hh >= 18 && hh <= 44 && ss >= 75 && vv >= 165 && ydiff >= 48;
-}
-
-// 环形对称与内外对比度检测：要求 r∈[31,46]@720p 形成 360° 高亮黄环（>=9/12 扇区命中），
-// 且显著亮于/黄于内暗环 r∈[20,29] 与外背景环 r∈[49,58]，杜绝局部黄草斑、纯沙滩与全屏纯黄底误报。
-bool eval_sprint_ring_at(const ImageView& frame_bgr, int cx, int cy, double scale) noexcept {
+// 全天候零固定色值冲刺光环检测（Issue #26 + 六池 Stage A8a 上提共享）：
+// 围绕 (cx, cy) 比较主环带 r∈[35,44]@720p 与内圆 r∈[18,29]、外背景 r∈[47,57] 的相对亮度与
+// 无量纲暖色度 warm = (0.5*(R+G)-B)/(R+G+B+1) 及 12 扇区均匀度（lit>=9, cv<0.25）：
+// 1. 常规/暗光/雪地/草地/暖沙滩模式：环带亮度显著高于外背景且相对内外均有暖色度增量；
+// 2. 强光亮沙滩/反光白浪兜底模式（outer_l>=180，纯黄环理论最高亮度仅 ~226 无法超外背景 10%）：
+//    要求环带显著亮于暗色内圆（>=+20）且相对外背景与内圆均具备大幅暖色度跃升（>=+0.10）。
+bool eval_sprint_ring_relative_at(const ImageView& frame_bgr, int cx, int cy, double scale) noexcept {
     const double s = std::max(0.25, scale);
     const int half = std::max(12, static_cast<int>(std::lround(60.0 * s)));
     const Rect roi = Rect{cx - half, cy - half, half * 2 + 1, half * 2 + 1}
@@ -45,25 +40,26 @@ bool eval_sprint_ring_at(const ImageView& frame_bgr, int cx, int cy, double scal
         return false;
     }
 
-    constexpr double kInnerMin2 = 20.0 * 20.0;
+    constexpr double kInnerMin2 = 18.0 * 18.0;
     constexpr double kInnerMax2 = 29.0 * 29.0;
-    constexpr double kRingMin2 = 31.0 * 31.0;
-    constexpr double kRingMax2 = 46.0 * 46.0;
-    constexpr double kOuterMin2 = 49.0 * 49.0;
-    constexpr double kOuterMax2 = 58.0 * 58.0;
+    constexpr double kRingMin2 = 35.0 * 35.0;
+    constexpr double kRingMax2 = 44.0 * 44.0;
+    constexpr double kOuterMin2 = 47.0 * 47.0;
+    constexpr double kOuterMax2 = 57.0 * 57.0;
     const double inv_s = 1.0 / s;
 
-    int ring_total = 0;
-    int ring_glow = 0;
-    long long ring_v_sum = 0;
-    int inner_total = 0;
-    int inner_glow = 0;
-    long long inner_v_sum = 0;
-    int outer_total = 0;
-    int outer_glow = 0;
-    long long outer_v_sum = 0;
-    std::array<int, 12> sec_total{};
-    std::array<int, 12> sec_glow{};
+    int ring_cnt = 0;
+    int inner_cnt = 0;
+    int outer_cnt = 0;
+    double ring_luma = 0.0;
+    double inner_luma = 0.0;
+    double outer_luma = 0.0;
+    double ring_warm = 0.0;
+    double inner_warm = 0.0;
+    double outer_warm = 0.0;
+    std::array<double, 12> sec_luma{};
+    std::array<double, 12> sec_warm{};
+    std::array<int, 12> sec_cnt{};
 
     const int sc = frame_bgr.channels();
     for (int y = roi.y; y < roi.bottom(); ++y) {
@@ -80,57 +76,87 @@ bool eval_sprint_ring_at(const ImageView& frame_bgr, int cx, int cy, double scal
                 continue;
             }
             const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
-            int v = 0;
-            const bool glow = is_sprint_glow_pixel(p[0], p[1], p[2], v);
+            const double b = static_cast<double>(p[0]);
+            const double g = static_cast<double>(p[1]);
+            const double r = static_cast<double>(p[2]);
+            const double luma = 0.114 * b + 0.587 * g + 0.299 * r;
+            const double warm = (0.5 * (r + g) - b) / (r + g + b + 1.0);
             if (in_ring) {
-                ++ring_total;
-                ring_v_sum += v;
-                if (glow) ++ring_glow;
+                ++ring_cnt;
+                ring_luma += luma;
+                ring_warm += warm;
                 const double ang = std::atan2(dy, dx);
                 const int sec = std::clamp(
                     static_cast<int>(std::floor((ang + common::kPi) * (12.0 / common::kTwoPi))),
                     0,
                     11);
-                ++sec_total[static_cast<std::size_t>(sec)];
-                if (glow) ++sec_glow[static_cast<std::size_t>(sec)];
+                sec_luma[static_cast<std::size_t>(sec)] += luma;
+                sec_warm[static_cast<std::size_t>(sec)] += warm;
+                ++sec_cnt[static_cast<std::size_t>(sec)];
             } else if (in_inner) {
-                ++inner_total;
-                inner_v_sum += v;
-                if (glow) ++inner_glow;
+                ++inner_cnt;
+                inner_luma += luma;
+                inner_warm += warm;
             } else {
-                ++outer_total;
-                outer_v_sum += v;
-                if (glow) ++outer_glow;
+                ++outer_cnt;
+                outer_luma += luma;
+                outer_warm += warm;
             }
         }
     }
 
-    if (ring_total < 40 || inner_total < 20 || outer_total < 20) {
+    if (ring_cnt < 40 || inner_cnt < 20 || outer_cnt < 20) {
         return false;
     }
-    const double ring_frac = static_cast<double>(ring_glow) / static_cast<double>(ring_total);
-    if (ring_frac < 0.40) {
-        return false;
-    }
-    const double inner_frac = static_cast<double>(inner_glow) / static_cast<double>(inner_total);
-    const double outer_frac = static_cast<double>(outer_glow) / static_cast<double>(outer_total);
-    const double v_ring = static_cast<double>(ring_v_sum) / static_cast<double>(ring_total);
-    const double v_inner = static_cast<double>(inner_v_sum) / static_cast<double>(inner_total);
-    const double v_outer = static_cast<double>(outer_v_sum) / static_cast<double>(outer_total);
+    const double mean_ring_l = ring_luma / static_cast<double>(ring_cnt);
+    const double mean_inner_l = inner_luma / static_cast<double>(inner_cnt);
+    const double mean_outer_l = outer_luma / static_cast<double>(outer_cnt);
+    const double mean_ring_w = ring_warm / static_cast<double>(ring_cnt);
+    const double mean_inner_w = inner_warm / static_cast<double>(inner_cnt);
+    const double mean_outer_w = outer_warm / static_cast<double>(outer_cnt);
 
-    const bool inner_contrast = (v_ring - v_inner >= 14.0) || (ring_frac - inner_frac >= 0.30);
-    const bool outer_contrast = (v_ring - v_outer >= 12.0) || (ring_frac - outer_frac >= 0.22);
-    if (!inner_contrast || !outer_contrast) {
+    const double min_ring_l = std::max(mean_outer_l * 1.10 + 4.0, mean_outer_l + 16.0);
+    const bool std_ring_ok =
+        (mean_ring_l >= min_ring_l) &&
+        (mean_ring_w >= mean_outer_w + 0.018) &&
+        (mean_ring_w >= mean_inner_w + 0.030);
+    const bool bright_bg_chroma_ok =
+        (mean_outer_l >= 180.0) &&
+        (mean_ring_l >= mean_inner_l + 20.0) &&
+        (mean_ring_w >= mean_outer_w + 0.10) &&
+        (mean_ring_w >= mean_inner_w + 0.10);
+    if (!std_ring_ok && !bright_bg_chroma_ok) {
         return false;
     }
 
-    int sec_hits = 0;
-    for (std::size_t k = 0; k < sec_total.size(); ++k) {
-        if (sec_total[k] > 0 && sec_glow[k] * 4 >= sec_total[k]) {
-            ++sec_hits;
+    int lit_std = 0;
+    int lit_bright = 0;
+    double sec_var = 0.0;
+    int valid_secs = 0;
+    const double min_sec_l = std::max(mean_outer_l * 1.06 + 3.0, mean_outer_l + 12.0);
+    for (int k = 0; k < 12; ++k) {
+        const int c = sec_cnt[static_cast<std::size_t>(k)];
+        if (c <= 0) continue;
+        const double sl = sec_luma[static_cast<std::size_t>(k)] / static_cast<double>(c);
+        const double sw = sec_warm[static_cast<std::size_t>(k)] / static_cast<double>(c);
+        if (sl >= min_sec_l && sw >= mean_outer_w + 0.012 && sw >= mean_inner_w + 0.022) {
+            ++lit_std;
         }
+        if (sl >= mean_inner_l + 15.0 && sw >= mean_outer_w + 0.07 && sw >= mean_inner_w + 0.07) {
+            ++lit_bright;
+        }
+        const double dl = sl - mean_ring_l;
+        sec_var += dl * dl;
+        ++valid_secs;
     }
-    return sec_hits >= 9;
+    if (valid_secs < 10) {
+        return false;
+    }
+    const double sec_cv = std::sqrt(sec_var / static_cast<double>(valid_secs)) / std::max(mean_ring_l, 1.0);
+    if (sec_cv >= 0.25) {
+        return false;
+    }
+    return (std_ring_ok && lit_std >= 9) || (bright_bg_chroma_ok && lit_bright >= 9);
 }
 
 // 兼容无真实图标底盘的极简合成探针测试图（按钮正中 r<=22 为高饱和纯亮金，外围 r∈[40,54] 为暗底）。
@@ -329,26 +355,40 @@ double VirtualJoystick::effective_deg_per_camera_px720(std::optional<double> ove
     return resolve_effective_deg_per_camera_px720(mapper_.frame_height());
 }
 
-// 冲刺光波检测：在 720P/1080P 下围绕 sprint_button 校验 360° 黄色发光环及内外对比度，并容忍小幅锚点偏移。
-bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper) {
-    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+bool detect_sprint_ring_relative(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return false;
+    }
     const Point anchor = mapper.point("sprint_button");
     const double s = std::max(0.25, mapper.scale());
+    // 实机 720p 发光环真中心 (959,589) 较默认锚点 (960,575) 偏低 ~15px；依次探测 y+15、y+12、y+0、y+24。
+    if (eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y + static_cast<int>(std::lround(15.0 * s)), s)) {
+        return true;
+    }
+    if (eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y + static_cast<int>(std::lround(12.0 * s)), s)) {
+        return true;
+    }
+    if (eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y, s)) {
+        return true;
+    }
+    return eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y + static_cast<int>(std::lround(24.0 * s)), s);
+}
 
-    if (eval_sprint_ring_at(frame_bgr, anchor.x, anchor.y, s)) {
+// 冲刺光波检测：零固定色值相对光环判定 + 合成探针兼容 + 局部相对暖色质心自对齐（支持全光照/沙滩/雪地/暗夜）。
+bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    if (detect_sprint_ring_relative(frame_bgr, mapper)) {
         return true;
     }
-    // 兼容未加载锚点预设时的默认 CoordMapper 纵偏 (-145 vs 实机 -131@720p)。
+    const Point anchor = mapper.point("sprint_button");
+    const double s = std::max(0.25, mapper.scale());
     const int compat_y = anchor.y + static_cast<int>(std::lround(12.0 * s));
-    if (eval_sprint_ring_at(frame_bgr, anchor.x, compat_y, s)) {
-        return true;
-    }
     if (eval_sprint_core_compat_at(frame_bgr, anchor.x, anchor.y, s) ||
         eval_sprint_core_compat_at(frame_bgr, anchor.x, compat_y, s)) {
         return true;
     }
 
-    // 局部黄光质心自对齐：兜底不同机型纵横比造成的 <=18px@720p 轻微偏移。
+    // 局部相对暖色质心自对齐（零固定 HSV/V 阈值）：兼容锚点 <=18px@720p 的轻微横向/纵向偏移。
     const int half = std::max(12, static_cast<int>(std::lround(62.0 * s)));
     const Rect search = Rect{anchor.x - half, anchor.y - half, half * 2 + 1, half * 2 + 1}
                             .clamped(frame_bgr.width(), frame_bgr.height());
@@ -357,6 +397,29 @@ bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper) 
     }
     const int sc = frame_bgr.channels();
     const int step = (s >= 1.4) ? 2 : 1;
+    double border_warm_sum = 0.0;
+    int border_cnt = 0;
+    for (int y = search.y; y < search.bottom(); y += step) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        const bool y_edge = (y - search.y < 6 * step) || (search.bottom() - 1 - y < 6 * step);
+        for (int x = search.x; x < search.right(); x += step) {
+            if (!y_edge && (x - search.x >= 6 * step) && (search.right() - 1 - x >= 6 * step)) {
+                continue;
+            }
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
+            const double b = static_cast<double>(p[0]);
+            const double g = static_cast<double>(p[1]);
+            const double r = static_cast<double>(p[2]);
+            border_warm_sum += (0.5 * (r + g) - b) / (r + g + b + 1.0);
+            ++border_cnt;
+        }
+    }
+    if (border_cnt <= 0) {
+        return false;
+    }
+    const double bg_warm = border_warm_sum / static_cast<double>(border_cnt);
+    const double warm_thresh = bg_warm + 0.06;
+
     long long sum_x = 0;
     long long sum_y = 0;
     int count = 0;
@@ -364,15 +427,19 @@ bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper) 
         const std::uint8_t* row = frame_bgr.row(y);
         for (int x = search.x; x < search.right(); x += step) {
             const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
-            int v = 0;
-            if (is_sprint_glow_pixel(p[0], p[1], p[2], v)) {
+            const double b = static_cast<double>(p[0]);
+            const double g = static_cast<double>(p[1]);
+            const double r = static_cast<double>(p[2]);
+            const double luma = 0.114 * b + 0.587 * g + 0.299 * r;
+            const double warm = (0.5 * (r + g) - b) / (r + g + b + 1.0);
+            if (luma >= 45.0 && warm >= warm_thresh) {
                 sum_x += x;
                 sum_y += y;
                 ++count;
             }
         }
     }
-    const double min_hits = 300.0 * s * s / static_cast<double>(step * step);
+    const double min_hits = 240.0 * s * s / static_cast<double>(step * step);
     if (static_cast<double>(count) < min_hits) {
         return false;
     }
@@ -381,7 +448,7 @@ bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper) 
     if (std::hypot(static_cast<double>(mx - anchor.x), static_cast<double>(my - anchor.y)) > 18.0 * s) {
         return false;
     }
-    return eval_sprint_ring_at(frame_bgr, mx, my, s);
+    return eval_sprint_ring_relative_at(frame_bgr, mx, my, s);
 }
 
 const char* touch_event_kind_to_string(TouchEventKind kind) noexcept {

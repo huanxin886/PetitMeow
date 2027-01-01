@@ -14,6 +14,7 @@
 #include "petit/common/math/stats.hpp"
 #include "petit/common/vision/color.hpp"
 #include "petit/coastal_contour.hpp"
+#include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
 
 namespace petit::six_pond {
@@ -308,121 +309,6 @@ double mask_rect_ratio_720(const ImageView& water_mask, int x0_720, int y0_720, 
         }
     }
     return static_cast<double>(nz) / static_cast<double>(tot);
-}
-
-// 评估围绕 (cx, cy) 的冲刺光环相对亮度与无量纲暖色度增量（零绝对 RGB/HSV/V 阈值）。
-bool eval_sprint_ring_relative_at(const ImageView& frame_bgr, int cx, int cy, double scale) noexcept {
-    const double s = std::max(0.25, scale);
-    const int half = std::max(12, static_cast<int>(std::lround(60.0 * s)));
-    const Rect roi = Rect{cx - half, cy - half, half * 2 + 1, half * 2 + 1}
-                         .clamped(frame_bgr.width(), frame_bgr.height());
-    if (roi.empty()) {
-        return false;
-    }
-
-    constexpr double kInnerMin2 = 18.0 * 18.0;
-    constexpr double kInnerMax2 = 29.0 * 29.0;
-    constexpr double kRingMin2 = 35.0 * 35.0;
-    constexpr double kRingMax2 = 44.0 * 44.0;
-    constexpr double kOuterMin2 = 47.0 * 47.0;
-    constexpr double kOuterMax2 = 57.0 * 57.0;
-    const double inv_s = 1.0 / s;
-
-    int ring_cnt = 0;
-    int inner_cnt = 0;
-    int outer_cnt = 0;
-    double ring_luma = 0.0;
-    double outer_luma = 0.0;
-    double ring_warm = 0.0;
-    double inner_warm = 0.0;
-    double outer_warm = 0.0;
-    std::array<double, 12> sec_luma{};
-    std::array<double, 12> sec_warm{};
-    std::array<int, 12> sec_cnt{};
-
-    const int sc = frame_bgr.channels();
-    for (int y = roi.y; y < roi.bottom(); ++y) {
-        const std::uint8_t* row = frame_bgr.row(y);
-        const double dy = static_cast<double>(y - cy) * inv_s;
-        const double dy2 = dy * dy;
-        for (int x = roi.x; x < roi.right(); ++x) {
-            const double dx = static_cast<double>(x - cx) * inv_s;
-            const double d2 = dx * dx + dy2;
-            const bool in_ring = (d2 >= kRingMin2 && d2 <= kRingMax2);
-            const bool in_inner = (!in_ring && d2 >= kInnerMin2 && d2 <= kInnerMax2);
-            const bool in_outer = (!in_ring && !in_inner && d2 >= kOuterMin2 && d2 <= kOuterMax2);
-            if (!in_ring && !in_inner && !in_outer) {
-                continue;
-            }
-            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
-            const double b = static_cast<double>(p[0]);
-            const double g = static_cast<double>(p[1]);
-            const double r = static_cast<double>(p[2]);
-            const double luma = 0.114 * b + 0.587 * g + 0.299 * r;
-            // 无量纲相对暖度：(0.5*(R+G) - B) / (R + G + B + 1)，对整体亮度缩放完全不变。
-            const double warm = (0.5 * (r + g) - b) / (r + g + b + 1.0);
-            if (in_ring) {
-                ++ring_cnt;
-                ring_luma += luma;
-                ring_warm += warm;
-                const double ang = std::atan2(dy, dx);
-                int sec = static_cast<int>(std::floor((ang + kPi) / (2.0 * kPi) * 12.0));
-                sec = std::clamp(sec, 0, 11);
-                sec_luma[static_cast<std::size_t>(sec)] += luma;
-                sec_warm[static_cast<std::size_t>(sec)] += warm;
-                ++sec_cnt[static_cast<std::size_t>(sec)];
-            } else if (in_inner) {
-                ++inner_cnt;
-                inner_warm += warm;
-            } else {
-                ++outer_cnt;
-                outer_luma += luma;
-                outer_warm += warm;
-            }
-        }
-    }
-    if (ring_cnt < 40 || inner_cnt < 20 || outer_cnt < 20) {
-        return false;
-    }
-    const double mean_ring_l = ring_luma / static_cast<double>(ring_cnt);
-    const double mean_outer_l = outer_luma / static_cast<double>(outer_cnt);
-    const double mean_ring_w = ring_warm / static_cast<double>(ring_cnt);
-    const double mean_inner_w = inner_warm / static_cast<double>(inner_cnt);
-    const double mean_outer_w = outer_warm / static_cast<double>(outer_cnt);
-
-    // 方案 A Stage A8a（跨黑夜 a3f + 阴雪 a6g + 晴雪暖光 a6g_10m_sunny_snow 全 619 帧实测 64/64 TP, 0 FP）：
-    // 疾跑光环激活表现为：真黄环带 (r=35..44) 相对外背景 (r=47..57) 亮度至少高出 max(1.10*ol+4, ol+16)，
-    // 且相对外背景与内圆（强光暖雪下外背景 ow 可达 +0.15、亮环 rw 约 +0.19）分别保持 >=0.018 与 >=0.030 无量纲暖色度增量，
-    // 12 个扇区均匀发光（lit>=9, cv<0.25），全时段零固定 RGB/HSV/V 阈值，根治晴雪强光误关疾跑。
-    const double min_ring_l = std::max(mean_outer_l * 1.10 + 4.0, mean_outer_l + 16.0);
-    if (mean_ring_l < min_ring_l) {
-        return false;
-    }
-    if (mean_ring_w < mean_outer_w + 0.018 || mean_ring_w < mean_inner_w + 0.030) {
-        return false;
-    }
-
-    int lit_sectors = 0;
-    double sec_var = 0.0;
-    int valid_secs = 0;
-    const double min_sec_l = std::max(mean_outer_l * 1.06 + 3.0, mean_outer_l + 12.0);
-    for (int k = 0; k < 12; ++k) {
-        const int c = sec_cnt[static_cast<std::size_t>(k)];
-        if (c <= 0) continue;
-        const double sl = sec_luma[static_cast<std::size_t>(k)] / static_cast<double>(c);
-        const double sw = sec_warm[static_cast<std::size_t>(k)] / static_cast<double>(c);
-        if (sl >= min_sec_l && sw >= mean_outer_w + 0.012 && sw >= mean_inner_w + 0.022) {
-            ++lit_sectors;
-        }
-        const double dl = sl - mean_ring_l;
-        sec_var += dl * dl;
-        ++valid_secs;
-    }
-    if (valid_secs < 10 || lit_sectors < 9) {
-        return false;
-    }
-    const double sec_cv = std::sqrt(sec_var / static_cast<double>(valid_secs)) / std::max(mean_ring_l, 1.0);
-    return sec_cv < 0.25;
 }
 
 } // namespace
@@ -1560,20 +1446,7 @@ Image normalize_six_pond_frame_adaptive(const ImageView& raw_frame,
 
 bool detect_six_pond_sprinting_relative(const ImageView& frame_bgr,
                                         const CoordMapper& mapper) noexcept {
-    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
-        return false;
-    }
-    const Point anchor = mapper.point("sprint_button");
-    const double s = std::max(0.25, mapper.scale());
-    // 实机 720p 冲刺发光环精确质心位于 (959, 589)，较 coord_mapper 锚点 (960, 575) 偏低 ~15px；
-    // 优先探测 y+15（真中心），兼顾 y+24 与原锚点 y。
-    if (eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y + static_cast<int>(std::lround(15.0 * s)), s)) {
-        return true;
-    }
-    if (eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y + static_cast<int>(std::lround(24.0 * s)), s)) {
-        return true;
-    }
-    return eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y, s);
+    return petit::detect_sprint_ring_relative(frame_bgr, mapper);
 }
 
 Image build_six_pond_hud_valid_mask_small(int w, int h, const CoordMapper* mapper) {

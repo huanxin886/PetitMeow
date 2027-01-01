@@ -20,6 +20,9 @@ namespace petit {
 
 class IClock;
 
+// 零固定色值相对亮度/暖色度疾跑光环判定（支持黑夜/黄昏/阴雪/晴雪/强光沙滩与白浪，零绝对 RGB/HSV 阈值）。
+bool detect_sprint_ring_relative(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
+
 bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper);
 
 // 触控时间线事件类型（覆盖 0/1/2 号触点全生命周期）。
