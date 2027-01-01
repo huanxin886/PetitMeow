@@ -3917,6 +3917,160 @@ PETIT_TEST(ExcludedItems_Layer2RecheckAndSingleSlotInferFailureFailClosed) {
     EXPECT_EQ(l2_unavail.stop_reason, std::string("excluded_item_model_unavailable"));
 }
 
+// ---- PR #1689 / #1881：每日熟练度按品质分批（普通 5 / 金色 3 / 紫色逐份）+ 最多补做 5 份 + batch_unsafe ----
+PETIT_TEST(AutoCookDailyProficiencyQualityCapsAndStopsPr1689And1881) {
+    // 1. 共享数据表加载、菜谱品质查询与纯函数数学契约。
+    petit::ResourceResolver resolver(repo_resource_dir(), {});
+    const auto table = petit::load_daily_proficiency_table(&resolver);
+    EXPECT_TRUE(table.normal.has_value() && *table.normal == 5);
+    EXPECT_FALSE(table.purple.has_value());
+    EXPECT_TRUE(table.gold.has_value() && *table.gold == 3);
+
+    EXPECT_EQ(petit::lookup_recipe_quality("和煦花果茶", &resolver), std::string("normal"));
+    EXPECT_EQ(petit::lookup_recipe_quality("梦幻双色升鱼筵", &resolver), std::string("gold"));
+    EXPECT_EQ(petit::lookup_recipe_quality("四时蔬果汤", &resolver), std::string("purple"));
+    EXPECT_EQ(petit::resolve_daily_proficiency_portions("normal", table), 5);
+    EXPECT_EQ(petit::resolve_daily_proficiency_portions("gold", table), 3);
+    EXPECT_EQ(petit::resolve_daily_proficiency_portions("purple", table), -1);
+    EXPECT_EQ(petit::resolve_daily_proficiency_portions("", table), -1);
+
+    EXPECT_FALSE(petit::compute_daily_proficiency_cap(0, 0).has_value());
+    EXPECT_EQ(*petit::compute_daily_proficiency_cap(-1, 0), 1);
+    EXPECT_EQ(*petit::compute_daily_proficiency_cap(5, 0), 5);
+    EXPECT_EQ(*petit::compute_daily_proficiency_cap(5, 5), 1);
+    EXPECT_EQ(*petit::compute_daily_proficiency_cap(3, 0), 3);
+    EXPECT_EQ(*petit::compute_daily_proficiency_cap(3, 3), 1);
+    EXPECT_FALSE(petit::is_daily_proficiency_unconfirmed(3, 7));
+    EXPECT_TRUE(petit::is_daily_proficiency_unconfirmed(3, 8));
+    EXPECT_FALSE(petit::is_daily_proficiency_unconfirmed(-1, 100));
+
+    EXPECT_TRUE(petit::is_daily_proficiency_full_text("今日熟练度已满"));
+    EXPECT_TRUE(petit::is_daily_proficiency_full_text("今日熟練度已滿"));
+    EXPECT_TRUE(petit::is_daily_proficiency_full_text("Today's proficiency is full"));
+    EXPECT_FALSE(petit::is_daily_proficiency_full_text("开始烹饪"));
+
+    // 2. 端到端闭环：a) 普通 5 份后识别已满；b) 金色 3 份后永不显示已满 -> 补做 5 份报 daily_unconfirmed；
+    //    c) 紫色逐份做至已满；d) 数量条不可读时不放宽到 5 份，重试 1 次后报 batch_unsafe。
+    const auto assets = load_assets(false);
+    auto run_daily_case = [&](int daily_portions,
+                              int full_after_portions,
+                              bool readable_qty,
+                              std::vector<int>& batches_out) {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        enum class Scene { Main, Skip, Stage2, Reward };
+        Scene scene = Scene::Main;
+        int qty = 1;
+        int total_cooked = 0;
+
+        touch_backend.on_click = [&](int x, int y) {
+            if (scene == Scene::Main) {
+                if (near_pt({x, y}, 941, 662, 30)) {
+                    if (qty < 5) ++qty;
+                } else if (near_pt({x, y}, 850, 662, 30)) {
+                    if (qty > 1) --qty;
+                } else if (near_pt({x, y}, 1142, 653, 80)) {
+                    batches_out.push_back(qty);
+                    total_cooked += qty;
+                    scene = Scene::Skip;
+                }
+            } else if (scene == Scene::Skip && near_pt({x, y}, 1233, 46, 50)) {
+                scene = Scene::Stage2;
+            } else if (scene == Scene::Stage2 && near_pt({x, y}, 590, 660, 50)) {
+                scene = Scene::Reward;
+            } else if (scene == Scene::Reward && near_pt({x, y}, 590, 660, 50)) {
+                scene = Scene::Main;
+                qty = 1;
+            }
+        };
+
+        LambdaFrameSource frames([&]() {
+            if (scene == Scene::Main) {
+                auto f = make_main_cook_frame(
+                    assets,
+                    petit::CookingDetector::kSlotSwatchNormalBgr,
+                    petit::CookingDetector::kSlotSwatchNormalBgr,
+                    /*plus_enabled=*/qty < 5);
+                // 绘制亮黄份数气泡，触发 #1687 闭环份数读数。
+                f.fill_rect_bgr(petit::Rect{812, 616, 34, 24}, 40, 225, 250);
+                return f;
+            }
+            if (scene == Scene::Skip) return make_skip_frame(assets);
+            if (scene == Scene::Stage2) return make_stage2_frame(false);
+            return make_reward_frame(assets);
+        });
+
+        struct DailyOcr final : petit::IOcrProvider {
+            int* qty_ptr = nullptr;
+            int* total_ptr = nullptr;
+            int full_after = 999;
+            bool readable = true;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (roi.x >= 900 && roi.y < 630) {
+                    if (*total_ptr >= full_after) {
+                        return {{"今日熟练度已满", roi, 0.96}};
+                    }
+                    return {};
+                }
+                if (readable && roi.x < 900 && roi.y >= 600) {
+                    return {{std::to_string(*qty_ptr), roi, 0.96}};
+                }
+                return {};
+            }
+        } ocr;
+        ocr.qty_ptr = &qty;
+        ocr.total_ptr = &total_cooked;
+        ocr.full_after = full_after_portions;
+        ocr.readable = readable_qty;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.max_rounds = 0;
+        cfg.auto_max_batch = true;
+        cfg.stop_when_daily_full = true;
+        cfg.daily_proficiency_portions = daily_portions;
+        return petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+    };
+
+    {
+        std::vector<int> batches;
+        const auto r = run_daily_case(/*daily=*/5, /*full_after=*/5, /*readable=*/true, batches);
+        EXPECT_TRUE(r.ok);
+        EXPECT_EQ(r.stop_reason, std::string("daily_proficiency_full"));
+        EXPECT_EQ(batches, (std::vector<int>{5}));
+    }
+    {
+        std::vector<int> batches;
+        const auto r = run_daily_case(/*daily=*/3, /*full_after=*/999, /*readable=*/true, batches);
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(r.stop_reason, std::string("daily_unconfirmed"));
+        EXPECT_EQ(batches, (std::vector<int>{3, 1, 1, 1, 1, 1}));
+    }
+    {
+        std::vector<int> batches;
+        const auto r = run_daily_case(/*daily=*/-1, /*full_after=*/3, /*readable=*/true, batches);
+        EXPECT_TRUE(r.ok);
+        EXPECT_EQ(r.stop_reason, std::string("daily_proficiency_full"));
+        EXPECT_EQ(batches, (std::vector<int>{1, 1, 1}));
+    }
+    {
+        std::vector<int> batches;
+        const auto r = run_daily_case(/*daily=*/5, /*full_after=*/999, /*readable=*/false, batches);
+        EXPECT_FALSE(r.ok);
+        EXPECT_EQ(r.stop_reason, std::string("batch_unsafe"));
+        EXPECT_TRUE(batches.empty());
+    }
+}
+
 } // namespace
 
 int main() {

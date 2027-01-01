@@ -220,3 +220,33 @@ data class CookingPlanPreview(
     val estimatedStamina: Int,
     val fallbackToSelectedOnMissing: Boolean = true,
 )
+
+/** PR #1690 / #1881：按熟练度与菜谱品质估算轮数的精确程度。 */
+enum class RoundBound {
+    EXACT,
+    MOST,
+    ABOUT,
+}
+
+/** 单道菜的轮数估算结果。 */
+data class RecipeRoundEstimate(
+    val rounds: Int,
+    val bound: RoundBound,
+)
+
+/** PR #1881：与 `cuisine_proficiency.json` 共用的各品质每日熟练度有效份数阈值（null 表示逐份做）。 */
+data class CookingProficiencyThresholds(
+    val normal: Int? = 5,
+    val purple: Int? = null,
+    val gold: Int? = 3,
+) {
+    fun forQuality(quality: CookingQuality): Int? = when (quality) {
+        CookingQuality.NORMAL -> normal
+        CookingQuality.PURPLE -> purple
+        CookingQuality.GOLD -> gold
+    }
+
+    companion object {
+        val DEFAULT = CookingProficiencyThresholds()
+    }
+}

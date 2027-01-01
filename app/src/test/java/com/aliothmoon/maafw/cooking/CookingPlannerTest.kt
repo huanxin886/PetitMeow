@@ -465,4 +465,42 @@ class CookingPlannerTest {
         assertTrue(camelParsed.hasExplicitExcludedItems)
         assertEquals(listOf("43065", "30161"), camelParsed.excludedItems)
     }
+
+    @Test
+    fun `PR 1690 and 1881 estimateRecipeRounds respects quality thresholds and unmastered single-portion ramp`() {
+        val catalog = loadRepoCatalog()
+        val profFile = listOf(
+            File("app/src/main/assets/data/cuisine_proficiency.json"),
+            File("src/main/assets/data/cuisine_proficiency.json"),
+        ).first { it.isFile }
+        val thresholds = CookingPlanner.loadProficiencyThresholdsFromFile(profFile)
+        assertEquals(5, thresholds.normal)
+        assertEquals(null, thresholds.purple)
+        assertEquals(3, thresholds.gold)
+
+        val byName = catalog.associateBy { it.name }
+        val normalDish = byName.getValue("和煦花果茶")
+        val goldDish = byName.getValue("梦幻双色升鱼筵")
+        val purpleDish = byName.getValue("四时蔬果汤")
+        val freeDish = catalog.first { it.category == CookingCategory.FREE }
+
+        // Matches upstream tests/fixtures/cooking/proficiency.json exactly:
+        assertEquals(RecipeRoundEstimate(6, RoundBound.ABOUT), CookingPlanner.estimateRecipeRounds(normalDish, 8, 1, thresholds))
+        assertEquals(RecipeRoundEstimate(4, RoundBound.ABOUT), CookingPlanner.estimateRecipeRounds(goldDish, 8, 1, thresholds))
+        assertEquals(RecipeRoundEstimate(3, RoundBound.MOST), CookingPlanner.estimateRecipeRounds(goldDish, 3, 1, thresholds))
+        assertEquals(RecipeRoundEstimate(8, RoundBound.ABOUT), CookingPlanner.estimateRecipeRounds(purpleDish, 8, 1, thresholds))
+
+        // Mastered (>= 2) always batches 5 per round with EXACT bound.
+        assertEquals(RecipeRoundEstimate(2, RoundBound.EXACT), CookingPlanner.estimateRecipeRounds(normalDish, 8, 2, thresholds))
+        assertEquals(RecipeRoundEstimate(2, RoundBound.EXACT), CookingPlanner.estimateRecipeRounds(goldDish, 8, 2, thresholds))
+        assertEquals(RecipeRoundEstimate(2, RoundBound.EXACT), CookingPlanner.estimateRecipeRounds(purpleDish, 8, 2, thresholds))
+
+        // Unknown proficiency (null) assumes unmastered ramp; 0/1/unlimited/free behave accurately.
+        assertEquals(RecipeRoundEstimate(5, RoundBound.MOST), CookingPlanner.estimateRecipeRounds(normalDish, 5, null, thresholds))
+        assertEquals(RecipeRoundEstimate(7, RoundBound.ABOUT), CookingPlanner.estimateRecipeRounds(normalDish, 12, null, thresholds))
+        assertEquals(RecipeRoundEstimate(1, RoundBound.EXACT), CookingPlanner.estimateRecipeRounds(normalDish, 1, null, thresholds))
+        assertEquals(RecipeRoundEstimate(0, RoundBound.EXACT), CookingPlanner.estimateRecipeRounds(normalDish, 0, 1, thresholds))
+        assertEquals(null, CookingPlanner.estimateRecipeRounds(normalDish, COOKING_UNLIMITED_PORTIONS, 1, thresholds))
+        assertEquals(RecipeRoundEstimate(12, RoundBound.EXACT), CookingPlanner.estimateRecipeRounds(freeDish, 12, 1, thresholds))
+    }
 }

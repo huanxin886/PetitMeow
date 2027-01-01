@@ -921,6 +921,70 @@ object CookingPlanner {
     }
 
     /**
+     * PR #1881：解析 `cuisine_proficiency.json`（`{"normal":5,"purple":null,"gold":3}`），异常时回退默认值。
+     */
+    fun parseProficiencyThresholds(rawJson: String): CookingProficiencyThresholds {
+        if (rawJson.isBlank()) return CookingProficiencyThresholds.DEFAULT
+        return runCatching {
+            val obj = lenientJson.parseToJsonElement(rawJson).jsonObject
+            fun readOpt(key: String, fallback: Int?): Int? {
+                val el = obj[key] ?: return fallback
+                if (el is kotlinx.serialization.json.JsonNull) return null
+                val num = (el as? JsonPrimitive)?.intOrNull ?: return fallback
+                return num.takeIf { it > 0 }
+            }
+            CookingProficiencyThresholds(
+                normal = readOpt("normal", CookingProficiencyThresholds.DEFAULT.normal),
+                purple = readOpt("purple", CookingProficiencyThresholds.DEFAULT.purple),
+                gold = readOpt("gold", CookingProficiencyThresholds.DEFAULT.gold),
+            )
+        }.getOrDefault(CookingProficiencyThresholds.DEFAULT)
+    }
+
+    fun loadProficiencyThresholdsFromFile(file: File): CookingProficiencyThresholds {
+        if (!file.isFile) return CookingProficiencyThresholds.DEFAULT
+        return parseProficiencyThresholds(file.readText(Charsets.UTF_8))
+    }
+
+    fun loadProficiencyThresholdsFromAssets(context: Context): CookingProficiencyThresholds {
+        return runCatching {
+            context.assets.open("data/cuisine_proficiency.json").bufferedReader(Charsets.UTF_8).use {
+                parseProficiencyThresholds(it.readText())
+            }
+        }.getOrDefault(CookingProficiencyThresholds.DEFAULT)
+    }
+
+    /**
+     * PR #1690 / #1881：按菜谱分类、品质与熟练度估算所需轮数。
+     * - `portions == COOKING_UNLIMITED_PORTIONS` 返回 null（用完为止）；
+     * - 自由烹饪专属（`FREE`）无数量条，固定 1 份/轮（`EXACT`）；
+     * - 熟练度 >= 2（已掌握）或份数 <= 1：按每轮最多 5 份精确折算（`EXACT`）；
+     * - 未掌握或未知熟练度：先按品质阈值（普通 5 / 金色 3）逐份做，超出部分每轮 5 份；<= 阈值为 `MOST`，> 阈值为 `ABOUT`；
+     * - 紫色（阈值 null）始终按每轮 1 份记为 `ABOUT`。
+     */
+    fun estimateRecipeRounds(
+        recipe: CookingRecipe,
+        portions: Int,
+        proficiency: Int? = null,
+        thresholds: CookingProficiencyThresholds = CookingProficiencyThresholds.DEFAULT,
+    ): RecipeRoundEstimate? {
+        if (portions == COOKING_UNLIMITED_PORTIONS) return null
+        if (portions <= 0) return RecipeRoundEstimate(0, RoundBound.EXACT)
+        if (recipe.category == CookingCategory.FREE) {
+            return RecipeRoundEstimate(portions, RoundBound.EXACT)
+        }
+        if ((proficiency != null && proficiency >= 2) || portions <= 1) {
+            return RecipeRoundEstimate((portions + 4) / 5, RoundBound.EXACT)
+        }
+        val threshold = thresholds.forQuality(recipe.quality)
+            ?: return RecipeRoundEstimate(portions, RoundBound.ABOUT)
+        val single = minOf(portions, threshold)
+        val batchRounds = ((portions - single) + 4) / 5
+        val bound = if (portions > threshold) RoundBound.ABOUT else RoundBound.MOST
+        return RecipeRoundEstimate(single + batchRounds, bound)
+    }
+
+    /**
      * 扣减单个食材槽 1 份库存；对单 token 槽位（`accepts.size == 1`）同步扣减 `accepts[0]` 与 `label` 这对别名键，
      * 防御调用方传入双键（英文/ID + 中文标签）映射时发生 2× 重复计数。
      */

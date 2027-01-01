@@ -176,6 +176,7 @@ EXPECTED_MIGRATED_BASELINE_TASKS = {
     "PetitShopBulkBuy",
     "PetitAutoRhythm",
     "PetitAutoWoodcutting",
+    "PetitAutoCooking",
 }
 EXPECTED_REMOVED_OPTIONS = {
     "Wood_SpeciesMode",
@@ -411,6 +412,8 @@ EXPECTED_ADDED_OPTIONS = {
     "SixPond_AutoRefillFoodBag",
     # PR #1794：NPC 对话自定义轮数输入（1-999）
     "NpcChat_CustomRounds",
+    # PR #1689/#1881：自动烹饪「今日熟练度已满时停止」开关
+    "Cooking_StopWhenDailyFull",
 }
 
 
@@ -504,7 +507,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 51, "groups": 8, "presets": 8, "options": 388})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 51, "groups": 8, "presets": 8, "options": 389})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -552,7 +555,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 388)
+        self.assertEqual(len(disk_opts), 389)
 
         # PR #1794: NpcChat_Rounds supports 150 / 250 / custom (1-999) with conditional NpcChat_CustomRounds
         npc_rounds = disk_opts["NpcChat_Rounds"]
@@ -1203,6 +1206,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "PetitShopBulkBuy": (["ShopBuy_AutoNavigate"], None),
             "PetitAutoRhythm": (["Rhythm_EnableAudio"], None),
             "PetitAutoWoodcutting": (None, ["Wood_RouteStyle", "Wood_MapNavToStart"]),
+            "PetitAutoCooking": (["Cooking_StopWhenDailyFull"], None),
         }
         for tname, (added_opts, exact_opts) in expected_migrated_deltas.items():
             cur = tasks_by_name[tname]

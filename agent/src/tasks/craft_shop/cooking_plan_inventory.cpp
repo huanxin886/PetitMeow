@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "petit/common/text/ascii_str.hpp"
+#include "petit/json_lite.hpp"
+#include "petit/runtime_file_utils.hpp"
 
 namespace petit {
 
@@ -645,6 +647,74 @@ CookPlanOutcome classify_cook_stop_reason(std::string_view stop_reason) {
     }
     // 注：excluded_item_model_unavailable 归为 Failed，立即中止整套计划防止连续白跑后续菜谱。
     return CookPlanOutcome::Failed;
+}
+
+bool is_daily_proficiency_full_text(std::string_view text) {
+    if (text.empty()) return false;
+    std::string compact;
+    compact.reserve(text.size());
+    for (unsigned char ch : text) {
+        if (ch <= ' ' || ch == '\'' || ch == '"' || ch == '.' || ch == ',' || ch == ':' || ch == '!') {
+            continue;
+        }
+        if (ch >= 'A' && ch <= 'Z') {
+            compact.push_back(static_cast<char>(ch - 'A' + 'a'));
+        } else {
+            compact.push_back(static_cast<char>(ch));
+        }
+    }
+    return compact.find("今日熟练度已满") != std::string::npos ||
+           compact.find("今日熟練度已滿") != std::string::npos ||
+           compact.find("熟练度已满") != std::string::npos ||
+           compact.find("熟練度已滿") != std::string::npos ||
+           compact.find("todaysproficiencyisfull") != std::string::npos ||
+           compact.find("dailyproficiencyisfull") != std::string::npos ||
+           compact.find("proficiencyisfull") != std::string::npos;
+}
+
+DailyProficiencyTable load_daily_proficiency_table(const ResourceResolver* resolver) {
+    DailyProficiencyTable out{};
+    if (resolver == nullptr) return out;
+    const auto path = resolver->resolve_data("cuisine_proficiency.json");
+    if (!path.has_value()) return out;
+    std::string content;
+    if (!common::read_bounded_file(*path, 64u * 1024u, content)) return out;
+    const auto parsed = parse_json(content);
+    if (!parsed.ok() || !parsed.value.is_object()) return out;
+    const auto& obj = parsed.value;
+    auto read_opt = [&](const char* key, std::optional<int>& dst) {
+        const auto* v = obj.find(key);
+        if (v == nullptr) return;
+        if (v->is_null()) {
+            dst = std::nullopt;
+        } else if (v->is_number()) {
+            const int n = v->as_int(0);
+            dst = (n > 0) ? std::optional<int>(n) : std::nullopt;
+        }
+    };
+    read_opt("normal", out.normal);
+    read_opt("purple", out.purple);
+    read_opt("gold", out.gold);
+    return out;
+}
+
+int resolve_daily_proficiency_portions(std::string_view recipe_quality,
+                                       const DailyProficiencyTable& table) {
+    const std::string q = common::to_lower_ascii(common::trim_ascii(recipe_quality));
+    if (q == "normal") return table.normal.has_value() ? *table.normal : -1;
+    if (q == "gold") return table.gold.has_value() ? *table.gold : -1;
+    if (q == "purple") return table.purple.has_value() ? *table.purple : -1;
+    return -1;
+}
+
+std::optional<int> compute_daily_proficiency_cap(int daily_portions, int done_portions) {
+    if (daily_portions == 0) return std::nullopt;
+    if (daily_portions < 0) return 1;
+    return std::max(1, daily_portions - std::max(0, done_portions));
+}
+
+bool is_daily_proficiency_unconfirmed(int daily_portions, int done_portions) {
+    return daily_portions > 0 && (std::max(0, done_portions) - daily_portions) >= kDailyMakeUpPortions;
 }
 
 bool is_quality_cap_stop(std::string_view stop_reason) {

@@ -274,6 +274,7 @@ struct CuisineRecipeMeta {
     std::string name;
     std::string appliance;
     std::string category;
+    std::string quality;
     std::vector<CuisineRecipeSlotMeta> slots;
     bool uses_crab = false;
 };
@@ -374,6 +375,9 @@ std::shared_ptr<const CuisineRecipeCatalog> load_cuisine_recipe_catalog_cached(
         }
         if (const auto* cg = item.find("category"); cg != nullptr && cg->is_string()) {
             rec.category = common::trim_ascii(cg->as_string());
+        }
+        if (const auto* ql = item.find("quality"); ql != nullptr && ql->is_string()) {
+            rec.quality = common::to_lower_ascii(common::trim_ascii(ql->as_string()));
         }
         if (const auto* ings = item.find("ingredients"); ings != nullptr && ings->is_array()) {
             for (const auto& s : ings->as_array()) {
@@ -2267,17 +2271,31 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
             }
         }
 
-        // P1-01 + NEW-02：根据条目单位（轮数 vs 份数）与可用库存上限精确拆分 max_rounds / target_batch，
-        // 避免 auto_max_batch=true 时按 5 份拉满击穿保留线或超额产出；尾数 (<preferred_batch) 由下轮主循环收尾。
+        // P1-01 + NEW-02 + PR #1689/#1881：根据条目单位、可用库存上限与「今日熟练度已满时停止」拆分 max_rounds / target_batch。
         AutoCookTaskConfig step_cfg = base_cfg;
         step_cfg.use_custom_rounds = false;
         step_cfg.has_explicit_max_rounds = true;
         step_cfg.recipe.clear();
+        step_cfg.daily_proficiency_portions = 0;
+        step_cfg.daily_prior_portions = 0;
         step_cfg.crab_guard_enabled =
             effective_spec.crab_guard_enabled &&
             (matched_entry == nullptr || !entry_explicitly_uses_crab(effective_spec, *matched_entry, ctx.resolver));
         // 禁用物品清单严格无显式菜谱豁免，直接透传给每道菜的运行时槽位检查。
         step_cfg.excluded_items = effective_spec.excluded_items;
+
+        const bool fill_daily_for_entry =
+            base_cfg.stop_when_daily_full &&
+            base_cfg.auto_max_batch &&
+            base_cfg.target_batch == 0 &&
+            matched_entry != nullptr &&
+            matched_entry->unlimited;
+        if (fill_daily_for_entry) {
+            const auto prof_table = load_daily_proficiency_table(ctx.resolver);
+            const std::string rec_quality = lookup_recipe_quality(choice->recipe_name, ctx.resolver);
+            step_cfg.daily_proficiency_portions = resolve_daily_proficiency_portions(rec_quality, prof_table);
+            step_cfg.daily_prior_portions = cooked_dishes[choice->recipe_id];
+        }
 
         const bool want_batch = base_cfg.auto_max_batch || base_cfg.target_batch > 0;
         const int preferred_batch = (base_cfg.target_batch > 0)
@@ -2288,7 +2306,17 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
                 ? max_usable_portions_for_entry(effective_spec, *matched_entry, cached_inv, &mat_meta, bank)
                 : std::nullopt;
 
-        if (matched_entry != nullptr && matched_entry->target_is_rounds) {
+        if (fill_daily_for_entry) {
+            const int cap_portions = usable_portions.has_value()
+                                         ? std::min(kCookMaxPortions, *usable_portions)
+                                         : kCookMaxPortions;
+            step_cfg.max_rounds = cap_portions;
+            if (usable_portions.has_value() && *usable_portions < kCookMaxBatch) {
+                step_cfg.target_batch = std::max(1, *usable_portions);
+            } else {
+                step_cfg.target_batch = 0;
+            }
+        } else if (matched_entry != nullptr && matched_entry->target_is_rounds) {
             const int rem_rounds = matched_entry->unlimited
                                        ? kCookMaxPortions
                                        : std::max(0, matched_entry->target_count - cooked_rounds[choice->recipe_id]);
@@ -2439,7 +2467,10 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
         consecutive_quality_blocks = 0;
         consecutive_block_had_excluded = false;
 
-        if (step_res.stop_reason == "crab_slot") {
+        if (step_res.stop_reason == "crab_slot" ||
+            step_res.stop_reason == "daily_proficiency_full" ||
+            step_res.stop_reason == "daily_unconfirmed" ||
+            step_res.stop_reason == "batch_unsafe") {
             skipped_recipes.insert(choice->recipe_id);
             continue;
         }
@@ -2464,8 +2495,7 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
             out.message = step_res.message;
             return out;
         }
-        if (step_res.stop_reason == "backpack_full" ||
-            step_res.stop_reason == "daily_proficiency_full") {
+        if (step_res.stop_reason == "backpack_full") {
             out.ok = step_res.ok;
             out.stop_reason = step_res.stop_reason;
             out.message = step_res.message;
@@ -2480,6 +2510,14 @@ CookingPlanRunResult run_cooking_plan(TaskContext& ctx,
     out.stop_reason = ctx.should_stop() ? "manual_stop" : "plan_completed";
     out.message = "烹饪计划执行结束";
     return out;
+}
+
+std::string lookup_recipe_quality(std::string_view recipe_name, const ResourceResolver* resolver) {
+    if (recipe_name.empty() || resolver == nullptr) return {};
+    const auto cat = load_cuisine_recipe_catalog_cached(resolver);
+    if (!cat) return {};
+    const auto* rec = cat->find(recipe_name);
+    return rec != nullptr ? rec->quality : std::string();
 }
 
 AutoCookingActionResult run_auto_cooking_action(TaskContext& ctx,

@@ -3057,6 +3057,8 @@
     <string name="cook_plan_action_add">Add</string>
     <string name="cook_plan_action_clear">Clear</string>
     <string name="cook_plan_entry_meta_fmt">%1$s · %2$d rounds</string>
+    <string name="cook_plan_entry_rounds_most_fmt">%1$s · up to %2$d rounds</string>
+    <string name="cook_plan_entry_rounds_about_fmt">%1$s · about %2$d rounds</string>
     <string name="cook_plan_action_dec_rounds">Decrease rounds</string>
     <string name="cook_plan_action_inc_rounds">Increase rounds</string>
     <string name="cook_plan_action_move_up">Move up</string>

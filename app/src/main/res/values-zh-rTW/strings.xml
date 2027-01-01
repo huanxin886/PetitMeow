@@ -2912,6 +2912,8 @@
     <string name="cook_plan_action_add">添加</string>
     <string name="cook_plan_action_clear">清空</string>
     <string name="cook_plan_entry_meta_fmt">%1$s · %2$d 輪</string>
+    <string name="cook_plan_entry_rounds_most_fmt">%1$s · 最多 %2$d 輪</string>
+    <string name="cook_plan_entry_rounds_about_fmt">%1$s · 約 %2$d 輪</string>
     <string name="cook_plan_action_dec_rounds">減少輪數</string>
     <string name="cook_plan_action_inc_rounds">增加輪數</string>
     <string name="cook_plan_action_move_up">上移</string>

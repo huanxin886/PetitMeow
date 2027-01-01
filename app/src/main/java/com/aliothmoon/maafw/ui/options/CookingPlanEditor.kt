@@ -53,9 +53,11 @@ import com.aliothmoon.maafw.cooking.CookingBackpackStore
 import com.aliothmoon.maafw.cooking.CookingPlanEntry
 import com.aliothmoon.maafw.cooking.CookingPlanFilter
 import com.aliothmoon.maafw.cooking.CookingPlanner
+import com.aliothmoon.maafw.cooking.CookingProficiencyThresholds
 import com.aliothmoon.maafw.cooking.CookingRecipe
 import com.aliothmoon.maafw.cooking.MAX_COOKING_PLAN_ENTRIES
 import com.aliothmoon.maafw.cooking.MAX_COOKING_PLAN_ROUNDS
+import com.aliothmoon.maafw.cooking.RoundBound
 import com.aliothmoon.maafw.domain.OptionEditorState
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.theme.MaaDesignTokens
@@ -85,13 +87,18 @@ fun CookingPlanEditor(
     val effectiveBackpackStore = remember(context, backpackStore) {
         backpackStore ?: (context.applicationContext as? MaaFwApp)?.getOrCreateCookingBackpackStore()
     }
-    // 将已解包食谱目录读取移出同步组合路径，避免主线程卡顿（与 RecipeWorkbenchScreen 对齐）。
+    // 将已解包食谱目录与熟练度份数阈值读取移出同步组合路径，避免主线程卡顿（与 RecipeWorkbenchScreen 对齐）。
     var catalog by remember { mutableStateOf<List<CookingRecipe>>(emptyList()) }
+    var proficiencyThresholds by remember { mutableStateOf(CookingProficiencyThresholds.DEFAULT) }
     LaunchedEffect(context) {
-        catalog = withContext(Dispatchers.IO) {
-            CookingPlanner.loadCatalogFromAssets(context)
+        val (loadedCatalog, loadedThresholds) = withContext(Dispatchers.IO) {
+            CookingPlanner.loadCatalogFromAssets(context) to
+                CookingPlanner.loadProficiencyThresholdsFromAssets(context)
         }
+        catalog = loadedCatalog
+        proficiencyThresholds = loadedThresholds
     }
+    val catalogById = remember(catalog) { catalog.associateBy { it.id } }
 
     val field = option.inputs.firstOrNull()
     val fieldName = field?.name ?: COOKING_PLAN_FIELD_NAME
@@ -212,6 +219,8 @@ fun CookingPlanEditor(
                 entries.forEachIndexed { index, entry ->
                     CookingPlanEntryRow(
                         entry = entry,
+                        recipe = catalogById[entry.recipeId],
+                        proficiencyThresholds = proficiencyThresholds,
                         canMoveUp = index > 0,
                         canMoveDown = index < entries.lastIndex,
                         locked = locked,
@@ -353,6 +362,8 @@ fun CookingPlanEditor(
 @Composable
 private fun CookingPlanEntryRow(
     entry: CookingPlanEntry,
+    recipe: CookingRecipe? = null,
+    proficiencyThresholds: CookingProficiencyThresholds = CookingProficiencyThresholds.DEFAULT,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     locked: Boolean,
@@ -362,6 +373,18 @@ private fun CookingPlanEntryRow(
     onRemove: () -> Unit,
 ) {
     val isUnlimited = entry.unlimited || entry.rounds == COOKING_UNLIMITED_PORTIONS
+    val unmasteredEstimate = remember(entry, recipe, proficiencyThresholds) {
+        if (!isUnlimited && entry.mastered == false && recipe != null) {
+            CookingPlanner.estimateRecipeRounds(
+                recipe = recipe,
+                portions = entry.rounds,
+                proficiency = 1,
+                thresholds = proficiencyThresholds,
+            )
+        } else {
+            null
+        }
+    }
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -383,16 +406,25 @@ private fun CookingPlanEntryRow(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = if (isUnlimited) {
-                        stringResource(
+                    text = when {
+                        isUnlimited -> stringResource(
                             R.string.cook_plan_entry_unlimited_fmt,
                             applianceLabel(entry.appliance),
                         )
-                    } else {
-                        stringResource(
+                        unmasteredEstimate != null && unmasteredEstimate.bound == RoundBound.MOST -> stringResource(
+                            R.string.cook_plan_entry_rounds_most_fmt,
+                            applianceLabel(entry.appliance),
+                            unmasteredEstimate.rounds,
+                        )
+                        unmasteredEstimate != null && unmasteredEstimate.bound == RoundBound.ABOUT -> stringResource(
+                            R.string.cook_plan_entry_rounds_about_fmt,
+                            applianceLabel(entry.appliance),
+                            unmasteredEstimate.rounds,
+                        )
+                        else -> stringResource(
                             R.string.cook_plan_entry_meta_fmt,
                             applianceLabel(entry.appliance),
-                            entry.rounds,
+                            unmasteredEstimate?.rounds ?: entry.rounds,
                         )
                     },
                     style = MaterialTheme.typography.bodySmall,

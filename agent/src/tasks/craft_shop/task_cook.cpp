@@ -142,6 +142,19 @@ AutoCookTaskConfig AutoCookTaskConfig::from_json(std::string_view json_text) {
     if (const auto* v = o.find("recipe"); v && v->is_string()) {
         cfg.recipe = resolve_cooking_recipe_name(v->as_string());
     }
+    if (const auto* v = o.find("stop_when_daily_full"); v && v->is_bool()) {
+        cfg.stop_when_daily_full = v->as_bool();
+    }
+    if (const auto* v = o.find("daily_proficiency_portions"); v != nullptr) {
+        if (v->is_number()) {
+            cfg.daily_proficiency_portions = std::clamp(v->as_int(0), -1, 50);
+        } else if (v->is_string() && common::to_lower_ascii(common::trim_ascii(v->as_string())) == "always") {
+            cfg.daily_proficiency_portions = -1;
+        }
+    }
+    if (const auto* v = o.find("daily_prior_portions"); v != nullptr && v->is_number()) {
+        cfg.daily_prior_portions = std::clamp(v->as_int(0), 0, 999);
+    }
     if (const auto* v = o.find("max_rounds"); v != nullptr) {
         if (v->is_number()) {
             cfg.max_rounds = std::clamp(v->as_int(0), 0, 10000);
@@ -288,6 +301,31 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
     const bool allow_hq_modal =
         (cfg.max_quality == CookMaxQuality::Purple || cfg.max_quality == CookMaxQuality::Gold);
     const std::string resolved_recipe = resolve_cooking_recipe_name(cfg.recipe);
+    int effective_daily_portions = 0;
+    if (cfg.stop_when_daily_full && cfg.auto_max_batch) {
+        if (cfg.daily_proficiency_portions != 0) {
+            effective_daily_portions = cfg.daily_proficiency_portions;
+        } else if (max_rounds == 0 && cfg.target_batch == 0) {
+            const auto prof_table = load_daily_proficiency_table(ctx.resolver);
+            const std::string rec_quality = lookup_recipe_quality(resolved_recipe, ctx.resolver);
+            effective_daily_portions = resolve_daily_proficiency_portions(rec_quality, prof_table);
+        }
+    }
+    auto detect_daily_proficiency_full = [&](const ImageView& frame, const CookStartButtonHit& btn) -> bool {
+        if (!cfg.stop_when_daily_full || ctx.ocr == nullptr || frame.empty()) return false;
+        const double sc = ctx.mapper->scale();
+        const int x0 = std::clamp(btn.box.x - static_cast<int>(std::lround(110.0 * sc)), 0, std::max(0, frame.width() - 1));
+        const int y0 = std::clamp(btn.box.y - static_cast<int>(std::lround(80.0 * sc)), 0, std::max(0, frame.height() - 1));
+        const int x1 = std::clamp(btn.box.x + btn.box.w + static_cast<int>(std::lround(45.0 * sc)), x0 + 1, frame.width());
+        const int y1 = std::clamp(btn.box.y + static_cast<int>(std::lround(12.0 * sc)), y0 + 1, frame.height());
+        const Rect roi{x0, y0, x1 - x0, y1 - y0};
+        for (const auto& hit : ctx.ocr->recognize(frame, roi)) {
+            if (is_daily_proficiency_full_text(hit.text)) {
+                return true;
+            }
+        }
+        return false;
+    };
     // 单菜模式若显式指定了蟹类菜谱（cuisine_recipes.json 任意槽位 accepts 含 "crab"），放行螃蟹护栏避免误拦截。
     const bool effective_crab_guard =
         cfg.crab_guard_enabled &&
@@ -427,16 +465,36 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
             detail::emit_info(ctx, res.message);
             break;
         }
+        if (detect_daily_proficiency_full(frame1.view(), *btn1)) {
+            res.stop_reason = "daily_proficiency_full";
+            res.message = "检测到「今日熟练度已满」（已完成 " + std::to_string(res.rounds_completed) +
+                          " 轮 / " + std::to_string(res.dishes_completed) + " 份），停止这道菜。";
+            detail::emit_ok(ctx, res.message);
+            break;
+        }
+        const int daily_done_so_far = cfg.daily_prior_portions + res.dishes_completed;
+        if (is_daily_proficiency_unconfirmed(effective_daily_portions, daily_done_so_far)) {
+            res.ok = false;
+            res.stop_reason = "daily_unconfirmed";
+            res.message = "补做 " + std::to_string(kDailyMakeUpPortions) +
+                          " 份仍未识别到「今日熟练度已满」，可能识别异常，已停止这道菜。";
+            detail::emit_warn(ctx, res.message);
+            break;
+        }
 
         // Layer 1：连续 2 帧稳定品质校验 + 自动拉满份数（拉满后重置 clear_frames 重验 2 帧）。
         std::vector<int> expected_rows;
         const int row_tol = std::max(4, static_cast<int>(std::lround(MobileCookingVision::kSlotRowTolerance720 * ctx.mapper->scale())));
         int retries = 0;
         int clear_frames = 0;
-        bool adjust_batch = (cfg.auto_max_batch || cfg.target_batch > 0);
-        const int desired_batch = (cfg.target_batch > 0)
-                                      ? std::clamp(cfg.target_batch, 1, MobileCookingVision::kCookMaxBatch)
-                                      : MobileCookingVision::kCookMaxBatch;
+        bool adjust_batch = (cfg.auto_max_batch || cfg.target_batch > 0 || effective_daily_portions != 0);
+        bool retried_daily_batch = false;
+        int desired_batch = (cfg.target_batch > 0)
+                                ? std::clamp(cfg.target_batch, 1, MobileCookingVision::kCookMaxBatch)
+                                : MobileCookingVision::kCookMaxBatch;
+        if (const auto cap = compute_daily_proficiency_cap(effective_daily_portions, daily_done_so_far); cap.has_value()) {
+            desired_batch = std::min(desired_batch, std::clamp(*cap, 1, MobileCookingVision::kCookMaxBatch));
+        }
         int round_portions = 1;
 
         while (!ctx.should_stop()) {
@@ -531,6 +589,26 @@ AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
                                       std::to_string(res.rounds_completed) + " 轮），安全停止。";
                         detail::emit_info(ctx, res.message);
                         break;
+                    }
+                    // PR #1881：每日熟练度限额模式下，若份数无法读出或超出本轮上限，按同上限重试一次，仍失败则报 batch_unsafe 停本菜。
+                    if (effective_daily_portions != 0) {
+                        const bool verified_within_cap =
+                            (batch.state == BatchQuantityState::None) ||
+                            (batch.count.has_value() && *batch.count >= 1 && *batch.count <= desired_batch);
+                        if (!verified_within_cap) {
+                            if (!retried_daily_batch) {
+                                retried_daily_batch = true;
+                                adjust_batch = true;
+                                clear_frames = 0;
+                                detail::emit_warn(ctx, "这一轮的份数调不了，按同样的份数再试一次。");
+                                continue;
+                            }
+                            res.ok = false;
+                            res.stop_reason = "batch_unsafe";
+                            res.message = "无法确认本轮份数，已停止这道菜。";
+                            detail::emit_warn(ctx, res.message);
+                            break;
+                        }
                     }
                     if (batch.clicks > 0) {
                         // 份数变化后清零连续稳定帧，强制对满额槽位重新执行 2 帧品质复核。

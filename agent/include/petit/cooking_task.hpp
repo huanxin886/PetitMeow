@@ -66,6 +66,12 @@ struct AutoCookTaskConfig {
     bool use_custom_rounds = false;
     int custom_rounds = 0;      // [0, 9999]（#933 自定义烹饪轮数）
     std::string recipe;         // #933 可选目标菜谱名或别名（留空则沿用当前已选菜谱）
+    // PR #1689 / #1881：开启后每轮开火前检测「今日熟练度已满」，并在不限份数时按菜谱品质分批与逐份补做。
+    bool stop_when_daily_full = false;
+    // >0: 普通 5 / 金色 3（先做 daily 份，再逐份最多补做 kDailyMakeUpPortions 份）；<0 (-1/"always"): 紫色/未知品质逐份做；0: 禁用。
+    int daily_proficiency_portions = 0;
+    // 同一菜谱在计划前序步骤中已完成的份数，供跨步续算每日补做配额。
+    int daily_prior_portions = 0;
 
     // 兼容旧配置字段（assist_only 或旧版仅传 max_dishes 的配置）。
     int max_dishes = 20; // [0, 500]
@@ -489,6 +495,28 @@ bool is_miracle_feast_text(std::string_view text);
 
 // 匹配顶部背包已满提示（中/繁/英，#837 防背包满后重复烹饪与误计轮数）。
 bool is_cook_backpack_full_text(std::string_view text);
+
+// PR #1689 / #1881：匹配「今日熟练度已满」提示（中/繁/英，忽略空白与标点）。
+bool is_daily_proficiency_full_text(std::string_view text);
+
+// PR #1881：菜谱品质对应的每日熟练度有效份数表（共享 resource/data/cuisine_proficiency.json）。
+inline constexpr int kDailyMakeUpPortions = 5;
+
+struct DailyProficiencyTable {
+    std::optional<int> normal = 5;
+    std::optional<int> purple = std::nullopt;
+    std::optional<int> gold = 3;
+};
+
+DailyProficiencyTable load_daily_proficiency_table(const ResourceResolver* resolver);
+std::string lookup_recipe_quality(std::string_view recipe_name, const ResourceResolver* resolver);
+// 返回 >0（如普通 5 / 金色 3）或 -1（"always"，紫色或未知品质逐份制作）。
+int resolve_daily_proficiency_portions(std::string_view recipe_quality,
+                                       const DailyProficiencyTable& table = DailyProficiencyTable{});
+// 计算本轮每日熟练度份数上限：daily_portions==0 无限制；<0 返回 1；>0 返回 max(1, daily_portions - done_portions)。
+std::optional<int> compute_daily_proficiency_cap(int daily_portions, int done_portions);
+// 普通/金色菜超出预期每日份数后，已补做满 kDailyMakeUpPortions (5) 份仍未检测到已满时返回 true。
+bool is_daily_proficiency_unconfirmed(int daily_portions, int done_portions);
 
 // #933 规范化菜谱名称或常见别名（如「鱼汤」「fish soup」→「时鱼汤」）。
 std::string resolve_cooking_recipe_name(std::string_view raw);

@@ -214,6 +214,22 @@
     ],
     "default": "No"
   },
+  "Cooking_StopWhenDailyFull": {
+    "$kind": "switch",
+    "label": "今日熟练度已满时停止",
+    "description": "开启后，每轮开火前检测是否显示「今日熟练度已满」，已满则停止该菜（计划模式换下一道）。不限份数时普通菜先做 5 份、金色菜先做 3 份，未满逐份补做最多 5 份；紫色或未知品质菜逐份做（默认关闭）。",
+    "node": "PetitAutoCooking",
+    "param": "stop_when_daily_full",
+    "names": [
+      "Yes",
+      "No"
+    ],
+    "labels": [
+      "开启",
+      "关闭（默认）"
+    ],
+    "default": "No"
+  },
   "Crafting_Mode": {
     "$kind": "select",
     "label": "制作运行模式",

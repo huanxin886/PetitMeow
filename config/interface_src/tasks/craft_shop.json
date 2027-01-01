@@ -20,6 +20,7 @@
       "Cooking_MaxQuality",
       "Cooking_MaxBatch",
       "Cooking_MaxRounds",
+      "Cooking_StopWhenDailyFull",
       "Cooking_MiracleFeastScreenshot",
       "Cooking_SkipAnimation",
       "Cooking_AutoConfirm"

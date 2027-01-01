@@ -769,6 +769,7 @@
         "Cooking_MaxQuality",
         "Cooking_MaxBatch",
         "Cooking_MaxRounds",
+        "Cooking_StopWhenDailyFull",
         "Cooking_MiracleFeastScreenshot",
         "Cooking_SkipAnimation",
         "Cooking_AutoConfirm"
@@ -10789,6 +10790,36 @@
             "PetitAutoCooking": {
               "custom_action_param": {
                 "explore_unmastered": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Cooking_StopWhenDailyFull": {
+      "type": "switch",
+      "label": "今日熟练度已满时停止",
+      "description": "开启后，每轮开火前检测是否显示「今日熟练度已满」，已满则停止该菜（计划模式换下一道）。不限份数时普通菜先做 5 份、金色菜先做 3 份，未满逐份补做最多 5 份；紫色或未知品质菜逐份做（默认关闭）。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "stop_when_daily_full": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "stop_when_daily_full": false
               }
             }
           }
