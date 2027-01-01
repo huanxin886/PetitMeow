@@ -97,6 +97,7 @@ public:
     static bool is_radiant_text(std::string_view text);
     static bool is_new_catch_text(std::string_view text);
     static bool is_trailing_qty_text(std::string_view text);
+    static bool is_generic_gain_toast_line(std::string_view text);
     static bool has_catch_dialogue_cue(std::string_view text);
 
     // 格式化钓鱼同款捕获展示名（如 "螯龙虾【焕彩】（新图鉴！）（模型识别）"）

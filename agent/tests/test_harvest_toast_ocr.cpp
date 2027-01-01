@@ -355,6 +355,49 @@ int main() {
             expect_eq_str(mixed_obs->canonical_name, "兰花螳螂", "mixed hits should pick player species");
         }
 
+        // 上游 #1721（Issue #1688）：从好友岛返家转移备用背包物品产生的「获得了 <鱼> / Obtained / Received」
+        // 必须被忽略且不泄漏为未识别物种，同时保留裸鱼名、显式钓获动词与赶海/捕虫获得提示。
+        const std::vector<std::vector<petit::OcrHit>> ignored_fish_transfer_rows = {
+            {petit::OcrHit{"获得了 巨骨舌鱼 x1", petit::Rect{70, 398, 160, 26}, 0.96}},
+            {petit::OcrHit{"获得了巨骨舌鱼×1", petit::Rect{70, 398, 160, 26}, 0.96}},
+            {petit::OcrHit{"獲得了 巨骨舌魚 x1", petit::Rect{70, 398, 160, 26}, 0.96}},
+            {petit::OcrHit{"恭喜获得 鲫鱼 x1", petit::Rect{70, 398, 160, 26}, 0.96}},
+            {petit::OcrHit{"获得了", petit::Rect{70, 398, 60, 26}, 0.95},
+             petit::OcrHit{"巨骨舌鱼 x1", petit::Rect{134, 398, 100, 26}, 0.96}},
+            {petit::OcrHit{"Obtained Arapaima x1", petit::Rect{70, 398, 190, 26}, 0.96}},
+            {petit::OcrHit{"Received: Blue Tang x1", petit::Rect{70, 398, 190, 26}, 0.96}},
+            {petit::OcrHit{"Received:", petit::Rect{70, 398, 70, 26}, 0.95},
+             petit::OcrHit{"Blue Tang x1", petit::Rect{144, 398, 120, 26}, 0.96}},
+        };
+        for (const auto& transfer_hits : ignored_fish_transfer_rows) {
+            const auto obs = hook.parse_ocr_hits(transfer_hits, "", "toast", 1.0);
+            expect_true(!obs.has_value(), "generic gain fish transfer toast must be ignored");
+        }
+        {
+            const auto bare_fish = hook.parse_ocr_hits(
+                {petit::OcrHit{"小丑鱼 x1", petit::Rect{70, 398, 120, 26}, 0.96}}, "", "toast", 1.0);
+            expect_true(bare_fish.has_value() && bare_fish->matched && bare_fish->canonical_name == "小丑鱼",
+                        "bare fish toast should remain recorded");
+
+            const auto caught_fish = hook.parse_ocr_hits(
+                {petit::OcrHit{"钓到了 巨骨舌鱼 x1", petit::Rect{70, 398, 160, 26}, 0.96}}, "", "toast", 1.0);
+            expect_true(caught_fish.has_value() && caught_fish->matched && caught_fish->canonical_name == "巨骨舌鱼",
+                        "explicit catch verb fish toast should remain recorded");
+
+            const auto shore_gain = hook.parse_ocr_hits(
+                {petit::OcrHit{"获得了 盘鲍 x1", petit::Rect{70, 398, 140, 26}, 0.96}}, "", "toast", 1.0);
+            expect_true(shore_gain.has_value() && shore_gain->matched && shore_gain->kind == "shore",
+                        "generic gain shore toast should remain recorded");
+
+            const auto mixed_transfer_and_catch = hook.parse_ocr_hits(
+                {petit::OcrHit{"获得了 巨骨舌鱼 x1", petit::Rect{70, 344, 160, 26}, 0.95},
+                 petit::OcrHit{"小丑鱼 x1", petit::Rect{70, 398, 120, 26}, 0.96}},
+                "", "toast", 1.0);
+            expect_true(mixed_transfer_and_catch.has_value() && mixed_transfer_and_catch->matched &&
+                            mixed_transfer_and_catch->canonical_name == "小丑鱼",
+                        "mixed transfer + catch should record only catch");
+        }
+
         petit::CoordMapper mapper(1280, 720);
         petit::Image normal_frame(1280, 720, 3);
         expect_true(!petit::HarvestToastOcr::is_friend_catch_toast(

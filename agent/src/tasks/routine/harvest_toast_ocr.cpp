@@ -417,6 +417,40 @@ bool HarvestToastOcr::is_trailing_qty_text(std::string_view text) {
     return true;
 }
 
+bool HarvestToastOcr::is_generic_gain_toast_line(std::string_view text) {
+    // 对齐上游 #1721（Issue #1688）：从好友岛返家时备用背包转入物品会弹「获得了 <鱼> / Obtained / Received」，
+    // 常驻鱼获 Toast 解析需忽略这类通用物品获得前缀，同时保留裸鱼名、显式钓获动词及赶海/捕虫物种。
+    const std::string trimmed = common::trim_ascii(text);
+    std::string_view sv(trimmed);
+    while (sv.size() >= 3 && sv.substr(0, 3) == "\xE3\x80\x80") {
+        sv.remove_prefix(3);
+        while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+    }
+    if (sv.empty()) return false;
+
+    static constexpr std::array<std::string_view, 8> kCnGenericGainPrefixes = {
+        "恭喜获得了", "恭喜获得", "恭喜獲得了", "恭喜獲得",
+        "获得了",     "获得",     "獲得了",     "獲得",
+    };
+    for (const std::string_view pfx : kCnGenericGainPrefixes) {
+        if (sv.size() >= pfx.size() && sv.substr(0, pfx.size()) == pfx) {
+            return true;
+        }
+    }
+
+    const std::string lower = common::to_lower_ascii(sv);
+    for (const std::string_view pfx : {std::string_view("obtained"), std::string_view("received")}) {
+        if (lower.size() > pfx.size() && lower.compare(0, pfx.size(), pfx) == 0) {
+            std::size_t pos = pfx.size();
+            if (pos < lower.size() && lower[pos] == ':') ++pos;
+            if (pos < lower.size() && std::isspace(static_cast<unsigned char>(lower[pos]))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool HarvestToastOcr::is_friend_catch_toast(const ImageView& frame,
                                             const CoordMapper& mapper,
                                             double center_y_720) {
@@ -616,16 +650,25 @@ std::optional<HarvestObservation> HarvestToastOcr::parse_ocr_hits(const std::vec
             if (is_radiant_text(grp[i].text)) row_radiant = true;
             if (is_new_catch_text(grp[i].text)) row_new = true;
         }
-        if (fallback_raw.empty()) {
-            fallback_raw = compact;
-            fallback_radiant = row_radiant;
-            fallback_new = row_new;
+        if (catalog_.empty()) {
+            if (fallback_raw.empty()) {
+                fallback_raw = compact;
+                fallback_radiant = row_radiant;
+                fallback_new = row_new;
+            }
+            continue;
         }
-        if (catalog_.empty()) continue;
 
+        bool ignored_generic_fish_transfer = false;
         for (const std::string& cand : {compact, spaced}) {
             const auto m = catalog_.match(cand, kind_hint);
             if (m.matched) {
+                if (source == "toast" && m.kind == "fish" &&
+                    (is_generic_gain_toast_line(compact) ||
+                     (spaced != compact && is_generic_gain_toast_line(spaced)))) {
+                    ignored_generic_fish_transfer = true;
+                    break;
+                }
                 HarvestObservation obs{};
                 obs.matched = true;
                 obs.species_id = m.id;
@@ -638,6 +681,14 @@ std::optional<HarvestObservation> HarvestToastOcr::parse_ocr_hits(const std::vec
                 obs.source = std::string(source);
                 return obs;
             }
+        }
+        if (ignored_generic_fish_transfer) {
+            continue;
+        }
+        if (fallback_raw.empty()) {
+            fallback_raw = compact;
+            fallback_radiant = row_radiant;
+            fallback_new = row_new;
         }
     }
 
