@@ -92,6 +92,17 @@
       "sha256": "b3dd75dc2a640d5c18ab300366718f113f90f90f8a7b99b1abd3cb74b68bf7f2",
       "license": "AGPL-3.0-only",
       "source": "architect9331/MaaPetit resource/data/diagnostic_images.json (720p mobile adaptation)"
+    },
+    {
+      "path": "resource/data/ingredient_tiers.json",
+      "role": "ingredient_tiers",
+      "required": true,
+      "count": 392,
+      "updated_at": "2027-01-01",
+      "size": 7948,
+      "sha256": "21705d9577796974a2fb4e21d79c587b6129d282d783a0467669ec22ef561c88",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit resource/data/ingredient_tiers.json"
     }
   ],
   "models": [

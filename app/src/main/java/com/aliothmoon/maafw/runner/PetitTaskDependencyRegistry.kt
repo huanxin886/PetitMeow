@@ -36,7 +36,6 @@ object PetitTaskDependencyRegistry {
         "PetitOpenMeteors",
         "PetitDailyFriendChat",
         "PetitDailyNeighbor",
-        "PetitBackpackScan",
         "PetitNpcChat",
         "PetitFixedFishing",
         "PetitCoastalFishing",
@@ -65,13 +64,15 @@ object PetitTaskDependencyRegistry {
     )
 
     /**
-     * 允许在无常规主世界 HUD 画面下直接启动的自检型业务任务（如灶台烹饪界面、鱼塘贴边隐藏 HUD 的原地脱困）：
+     * 允许在无常规主世界 HUD 画面下直接启动的自检型业务任务（如灶台烹饪界面、已展开的背包面板、鱼塘贴边隐藏 HUD 的原地脱困）：
      * 单独启动时跳过实时主世界 HUD 探针防死锁，但当前序进游或探针已明确失败（worldProviderFailed）时仍须级联阻断。
      */
     private val SELF_PREFLIGHT_BUSINESS_TASKS = setOf(
         "PetitAutoCooking",
         "PetitValueCook",
         "PetitCraftQueue",
+        // auto_open_backpack=false 时在已打开的背包面板直接启动（遮挡主世界 HUD），与 PetitAutoCooking 同理跳过实时主世界探针防死锁。
+        "PetitBackpackScan",
         "PetitAutoRecovery",
     )
 

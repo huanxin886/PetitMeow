@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -15,10 +16,16 @@
 #include <utility>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/cooking_task.hpp"
+#include "petit/coord_mapper.hpp"
+#include "petit/exploration_vision.hpp"
+#include "petit/image.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
+#include "petit/touch_guard.hpp"
 #include "petit/value_cook.hpp"
 
 namespace fs = std::filesystem;
@@ -749,6 +756,283 @@ PETIT_TEST(value_cook_13_real_ingredient_tiers_json_and_task_runtime) {
     const auto live_res = run_value_cook_task(ctx, live_cfg);
     EXPECT_FALSE(live_res.ok);
     EXPECT_EQ(live_res.stop_reason, std::string("stove_unavailable"));
+}
+
+// 合成灶台画面与轻量桩：用于验证非预览 fail-closed（零触控）与实时灶台神经槽位预检。
+class CountingTouchBackend final : public petit::ITouchBackend {
+public:
+    int total_ops = 0;
+
+    bool touch_down(int, int, int, int) override {
+        ++total_ops;
+        return true;
+    }
+    bool touch_move(int, int, int, int) override {
+        ++total_ops;
+        return true;
+    }
+    bool touch_up(int) override {
+        ++total_ops;
+        return true;
+    }
+    bool click(int, int, int, int) override {
+        ++total_ops;
+        return true;
+    }
+    bool swipe(int, int, int, int, int, int, int) override {
+        ++total_ops;
+        return true;
+    }
+};
+
+class StaticClock final : public petit::IClock {
+public:
+    double t = 10.0;
+    double now_s() const override { return t; }
+    void sleep_s(double s) override {
+        if (s > 0.0) t += s;
+    }
+};
+
+class StaticFrameSource final : public petit::IFrameSource {
+public:
+    explicit StaticFrameSource(petit::Image img) : frame_(std::move(img)) {}
+    petit::Result<petit::Image> capture() override {
+        return petit::Result<petit::Image>::success(frame_.clone());
+    }
+
+private:
+    petit::Image frame_;
+};
+
+void blit_bgr_or_bgra(petit::Image& dst, const petit::Image& src, int dst_x, int dst_y) {
+    for (int y = 0; y < src.height(); ++y) {
+        const int dy = dst_y + y;
+        if (dy < 0 || dy >= dst.height()) continue;
+        for (int x = 0; x < src.width(); ++x) {
+            const int dx = dst_x + x;
+            if (dx < 0 || dx >= dst.width()) continue;
+            const std::uint8_t* sp = src.ptr(x, y);
+            if (src.channels() == 4) {
+                if (sp[3] == 0) continue;
+                dst.set_bgr(dx, dy, sp[0], sp[1], sp[2]);
+            } else if (src.channels() >= 3) {
+                dst.set_bgr(dx, dy, sp[0], sp[1], sp[2]);
+            }
+        }
+    }
+}
+
+void draw_test_cook_slot(petit::Image& img,
+                         double cx,
+                         double cy,
+                         const std::array<double, 3>& bg_bgr) {
+    constexpr int kRad = 44;
+    const int icx = static_cast<int>(std::lround(cx));
+    const int icy = static_cast<int>(std::lround(cy));
+    const auto b = static_cast<std::uint8_t>(std::clamp(std::lround(bg_bgr[0]), 0L, 255L));
+    const auto g = static_cast<std::uint8_t>(std::clamp(std::lround(bg_bgr[1]), 0L, 255L));
+    const auto r = static_cast<std::uint8_t>(std::clamp(std::lround(bg_bgr[2]), 0L, 255L));
+    for (int dy = -kRad; dy <= kRad; ++dy) {
+        const int y = icy + dy;
+        if (y < 0 || y >= img.height()) continue;
+        for (int dx = -kRad; dx <= kRad; ++dx) {
+            const int x = icx + dx;
+            if (x < 0 || x >= img.width()) continue;
+            const double dist = std::hypot(static_cast<double>(dx), static_cast<double>(dy));
+            if (dist >= 37.0 && dist <= 42.0) {
+                img.set_bgr(x, y, 245, 248, 250);
+            } else if (dist < 37.0) {
+                img.set_bgr(x, y, b, g, r);
+            }
+        }
+    }
+}
+
+petit::Image make_live_stove_frame(const ResourceResolver& resolver,
+                                   const std::array<double, 3>& slot_bgr) {
+    const auto btn_path = resolver.resolve_image("exploration/cook_start_btn.png");
+    EXPECT_TRUE(btn_path.has_value());
+    const auto start_btn = petit::load_png_file(*btn_path);
+    EXPECT_TRUE(start_btn.ok());
+
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(46, 52, 58);
+    blit_bgr_or_bgra(frame, start_btn.value, 1052, 632);
+    draw_test_cook_slot(frame, 1194.5, 316.5, slot_bgr);
+    draw_test_cook_slot(frame, 1194.5, 423.5, slot_bgr);
+    return frame;
+}
+
+std::vector<std::uint8_t> build_single_class_bpbk() {
+    std::vector<std::uint8_t> out;
+    auto push_u16 = [&](std::uint16_t v) {
+        out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    };
+    auto push_u32 = [&](std::uint32_t v) {
+        out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+    };
+    out.push_back('B');
+    out.push_back('P');
+    out.push_back('B');
+    out.push_back('K');
+    push_u32(1u);
+    push_u32(1u);
+    push_u32(128u);
+    push_u32(0u);
+    for (int i = 0; i < 128; ++i) {
+        push_u16(petit::BackpackPrototypeBank::fp32_to_fp16(i == 0 ? 1.0f : 0.0f));
+    }
+    return out;
+}
+
+// 14) 非预览模式在实时灶台与库存快照双路径均 fail-closed（零触控、不伪造收益）
+PETIT_TEST(value_cook_14_non_preview_fail_closed_live_and_pantry) {
+    const ResourceResolver resolver(repo_resource_dir(), {});
+    StaticFrameSource frames(make_live_stove_frame(resolver, petit::CookingDetector::kSlotSwatchNormalBgr));
+    CountingTouchBackend touch_backend;
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    StaticClock clock;
+    petit::CoordMapper mapper(1280, 720);
+
+    std::vector<std::string> logs;
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.resolver = &resolver;
+    ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+    // 1) 实时灶台非预览模式：通过灶台/槽位预检后明确 fail-closed，零触控、零份数、零凑整收益
+    const ValueCookConfig live_cfg = ValueCookConfig::from_json(R"({"preview":false,"max_portions":10})");
+    const auto live_res = run_value_cook_task(ctx, live_cfg);
+    EXPECT_FALSE(live_res.ok);
+    EXPECT_FALSE(live_res.preview_only);
+    EXPECT_EQ(live_res.stop_reason, std::string("slot_picker_not_implemented"));
+    EXPECT_EQ(live_res.rounds_completed, 0);
+    EXPECT_EQ(live_res.portions_completed, 0);
+    EXPECT_EQ(live_res.total_cost, 0);
+    EXPECT_EQ(live_res.total_sale, 0);
+    EXPECT_EQ(live_res.total_rounding_tenths, 0);
+    EXPECT_FALSE(live_res.used_bought_ingredient);
+    EXPECT_EQ(touch_backend.total_ops, 0);
+    EXPECT_TRUE(live_res.message.find("preview=true") != std::string::npos);
+    EXPECT_TRUE(live_res.message.find("PetitAutoCooking") != std::string::npos);
+
+    // 2) 库存快照非预览模式：保留算出的 planned_schedule，同时 fail-closed 且零触控、不伪造已做份数或凑整收益
+    ValueCookConfig pantry_cfg = ValueCookConfig::from_json(R"({"least":"best","keep":2,"preview":false})");
+    ValueCookPantrySpec pantry{};
+    pantry.dish_name = "时鱼汤";
+    pantry.proficiency_tier = 4;
+    pantry.units_by_slot = {{kGrass, kTilapia}, {kGrass, kTilapia}};
+    pantry.stock = {{kGrass, 12}, {kTilapia, 12}};
+    pantry_cfg.pantry = pantry;
+
+    const auto pantry_res = run_value_cook_task(ctx, pantry_cfg);
+    EXPECT_FALSE(pantry_res.ok);
+    EXPECT_FALSE(pantry_res.preview_only);
+    EXPECT_EQ(pantry_res.stop_reason, std::string("slot_picker_not_implemented"));
+    EXPECT_EQ(pantry_res.rounds_completed, 0);
+    EXPECT_EQ(pantry_res.portions_completed, 0);
+    EXPECT_EQ(pantry_res.total_cost, 0);
+    EXPECT_EQ(pantry_res.total_sale, 0);
+    EXPECT_EQ(pantry_res.total_rounding_tenths, 0);
+    EXPECT_FALSE(pantry_res.used_bought_ingredient);
+    EXPECT_EQ(pantry_res.planned_schedule.size(), std::size_t{1});
+    EXPECT_EQ(pantry_res.planned_schedule[0].portions, 10);
+    EXPECT_EQ(touch_backend.total_ops, 0);
+    EXPECT_TRUE(std::any_of(logs.begin(), logs.end(), [](const std::string& line) {
+        return line.find("自动换料尚未标定") != std::string::npos;
+    }));
+}
+
+// 15) 预览模式（库存 + 实时灶台）保持成功，且实时灶台槽位预检接入 ctx.coastal_ai 神经品质复核
+PETIT_TEST(value_cook_15_preview_and_live_stove_neural_precheck) {
+    const ResourceResolver resolver(repo_resource_dir(), {});
+    StaticFrameSource frames(make_live_stove_frame(resolver, petit::CookingDetector::kSlotSwatchNormalBgr));
+    CountingTouchBackend touch_backend;
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    StaticClock clock;
+    petit::CoordMapper mapper(1280, 720);
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.resolver = &resolver;
+
+    // 1) 库存快照预览模式：产出完整方案与凑整统计，零触控
+    ValueCookConfig pantry_preview_cfg =
+        ValueCookConfig::from_json(R"({"least":"best","keep":2,"preview":true})");
+    ValueCookPantrySpec pantry{};
+    pantry.dish_name = "时鱼汤";
+    pantry.proficiency_tier = 4;
+    pantry.units_by_slot = {{kGrass, kTilapia}, {kGrass, kTilapia}};
+    pantry.stock = {{kGrass, 12}, {kTilapia, 12}};
+    pantry_preview_cfg.pantry = pantry;
+    const auto pantry_prev_res = run_value_cook_task(ctx, pantry_preview_cfg);
+    EXPECT_TRUE(pantry_prev_res.ok);
+    EXPECT_TRUE(pantry_prev_res.preview_only);
+    EXPECT_EQ(pantry_prev_res.stop_reason, std::string("preview_done"));
+    EXPECT_EQ(pantry_prev_res.portions_completed, 10);
+    EXPECT_EQ(pantry_prev_res.total_rounding_tenths, 40);
+    EXPECT_EQ(pantry_prev_res.planned_schedule.size(), std::size_t{1});
+    EXPECT_EQ(touch_backend.total_ops, 0);
+
+    // 2) 无神经网络时：实时灶台白底槽位预览成功且零触控
+    const ValueCookConfig live_preview_cfg =
+        ValueCookConfig::from_json(R"({"preview":true,"max_quality":"white"})");
+    const auto plain_res = run_value_cook_task(ctx, live_preview_cfg);
+    EXPECT_TRUE(plain_res.ok);
+    EXPECT_TRUE(plain_res.preview_only);
+    EXPECT_EQ(plain_res.stop_reason, std::string("preview_done"));
+    EXPECT_EQ(touch_backend.total_ops, 0);
+
+    // 3) 接入 ctx.coastal_ai（神经识别判定普通白品质）：证明 bp 已传入 inspect_slots 且预览放行
+    petit::CoastalAiBundle bundle{};
+    petit::BackpackPrototypeBank bank;
+    EXPECT_TRUE(bank.load_bank_bytes(build_single_class_bpbk()).ok());
+    bundle.backpack_item_ai.set_bank(std::move(bank));
+
+    int infer_calls = 0;
+    bool report_gold = false;
+    bundle.backpack_item_ai.set_infer_hook_for_test(
+        [&](const float*, std::vector<float>& emb, std::vector<float>& quality,
+            std::vector<float>& state, std::string&) {
+            ++infer_calls;
+            emb.assign(128, 0.0f);
+            emb[0] = 1.0f;
+            if (report_gold) {
+                quality = {-5.0f, -5.0f, -5.0f, 5.0f, -5.0f}; // Gold 高置信，触发神经上调拦截
+            } else {
+                quality = {5.0f, -5.0f, -5.0f, -5.0f, -5.0f}; // Normal 高置信
+            }
+            state = {-5.0f, -5.0f, -5.0f, -5.0f};
+            return true;
+        });
+    ctx.coastal_ai = &bundle;
+
+    const auto neural_ok_res = run_value_cook_task(ctx, live_preview_cfg);
+    EXPECT_TRUE(neural_ok_res.ok);
+    EXPECT_TRUE(neural_ok_res.preview_only);
+    EXPECT_EQ(neural_ok_res.stop_reason, std::string("preview_done"));
+    EXPECT_TRUE(infer_calls >= 2);
+    EXPECT_EQ(touch_backend.total_ops, 0);
+
+    // 4) 神经网络将白底槽位上调为金色品质：即使像素为白底，preview 预检仍应由神经一票否决
+    infer_calls = 0;
+    report_gold = true;
+    const auto neural_veto_res = run_value_cook_task(ctx, live_preview_cfg);
+    EXPECT_FALSE(neural_veto_res.ok);
+    EXPECT_EQ(neural_veto_res.stop_reason, std::string("gold_slot"));
+    EXPECT_TRUE(infer_calls >= 2);
+    EXPECT_EQ(touch_backend.total_ops, 0);
 }
 
 } // namespace

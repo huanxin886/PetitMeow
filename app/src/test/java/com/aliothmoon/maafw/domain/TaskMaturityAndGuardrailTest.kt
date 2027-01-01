@@ -38,6 +38,7 @@ import com.aliothmoon.maafw.runner.FocusDispatcher
 import com.aliothmoon.maafw.runner.GameFpsReader
 import com.aliothmoon.maafw.runner.GameFpsWatcher
 import com.aliothmoon.maafw.runner.PassthroughFocusContentResolver
+import com.aliothmoon.maafw.runner.PetitTaskDependencyRegistry
 import com.aliothmoon.maafw.runner.RecordingPreviewPort
 import com.aliothmoon.maafw.runner.RunDispatchCoordinator
 import com.aliothmoon.maafw.runner.RunLauncher
@@ -601,6 +602,15 @@ class TaskMaturityAndGuardrailTest {
         assertTrue("Expected Success, got $optResult", optResult is CapabilityResult.Success)
         val optObj = (optResult as CapabilityResult.Success).data
         assertEquals("experimental", optObj.getValue("maturity").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `PetitBackpackScan is registered as self-preflight business task skipping live world probe`() {
+        val dep = PetitTaskDependencyRegistry.resolve("PetitBackpackScan")
+        assertFalse(dep.providesWorldReady)
+        assertFalse(dep.requiresWorldReady)
+        assertEquals(TaskCategory.BUSINESS, dep.category)
+        assertTrue(PetitTaskDependencyRegistry.blocksOnWorldProviderFailure("PetitBackpackScan"))
     }
 
     @Test

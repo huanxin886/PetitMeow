@@ -37,7 +37,7 @@
     "custom_action": "PetitCraftQueue",
     "custom_action_param": {
       "session": "",
-      "orders": []
+      "queue": []
     },
     "timeout": 7200000
   },

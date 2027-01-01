@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/cooking_task.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
@@ -22,6 +23,8 @@ namespace {
 
 constexpr std::size_t kMaxPlanLogLines = 20;
 constexpr int kPerfectProficiencyTier = 4;
+constexpr const char* kSlotPickerNotImplementedMessage =
+    "性价比做饭未执行：移动端灶台槽位自动换料尚未标定，已拒绝盲目开火以防止违背凑整收益（least）、星级上限（max_stars）、保留量（keep）及食材分档约束；请先开启仅预览（preview=true）查看搭配方案，或手动换好槽位后改用自动做菜（PetitAutoCooking）。";
 
 std::string trim_ascii(std::string_view raw) {
     std::size_t start = 0;
@@ -173,8 +176,7 @@ ValueCookTaskResult run_pantry_value_cook(TaskContext& ctx,
                                           const ValueCookConfig& cfg,
                                           const IngredientTierTable& tiers,
                                           const std::map<std::string, int>& kind_limits,
-                                          int least,
-                                          const MobileCookingVision* vision_override) {
+                                          int least) {
     ValueCookTaskResult res{};
     const auto& pantry = *cfg.pantry;
 
@@ -325,83 +327,18 @@ ValueCookTaskResult run_pantry_value_cook(TaskContext& ctx,
 
     if (schedule.empty()) {
         log_looser_threshold_hints(ctx, filtered_slots, usable_stock, least, twice);
-        res.ok = true;
-        res.stop_reason = "no_pair";
-        res.message = "性价比做饭结束：没有划算的搭配了。";
-        ctx.emit_log(res.message);
-        return res;
     }
 
-    if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr || ctx.mapper == nullptr) {
-        res.ok = false;
-        res.stop_reason = "stove_unavailable";
-        res.message = "性价比做饭未完成：缺少灶台运行依赖（截帧/触控/时钟/坐标映射）。";
-        ctx.emit_log(res.message);
-        return res;
-    }
-
-    for (const auto& combo : schedule) {
-        int remaining = combo.portions;
-        ctx.emit_log("现在做 " + format_value_combo_summary(combo) + "，" +
-                     std::to_string(remaining) + " 份。");
-        while (remaining > 0) {
-            if (ctx.should_stop()) {
-                res.ok = false;
-                res.stop_reason = "manual_stop";
-                res.message = "性价比做饭已手动停止（已完成 " +
-                              std::to_string(res.portions_completed) + " 份）。";
-                ctx.emit_log(res.message);
-                return res;
-            }
-            const int batch = std::min(remaining, kValueCookBatch);
-            AutoCookTaskConfig cook_cfg{};
-            cook_cfg.mode = CookMode::AutoCook;
-            cook_cfg.max_quality = cfg.max_quality;
-            cook_cfg.auto_max_batch = (batch == kValueCookBatch);
-            cook_cfg.target_batch = batch;
-            cook_cfg.max_rounds = 1;
-            cook_cfg.has_explicit_max_rounds = true;
-            if (!pantry.dish_name.empty() && res.rounds_completed == 0) {
-                cook_cfg.recipe = pantry.dish_name;
-            }
-
-            const AutoCookTaskResult cook_res = run_auto_cook_task(ctx, cook_cfg, vision_override);
-            res.rounds_completed += cook_res.rounds_completed;
-            const int cooked_portions =
-                (cook_res.dishes_completed > 0) ? cook_res.dishes_completed
-                                                : (cook_res.rounds_completed * batch);
-            res.portions_completed += cooked_portions;
-            res.total_cost += combo.total_cost() * cooked_portions;
-            res.total_sale += combo.sale() * cooked_portions;
-            res.total_rounding_tenths += combo.rounding() * cooked_portions;
-            for (const auto& u : combo.units) {
-                if (u.bought > 0) {
-                    res.used_bought_ingredient = true;
-                }
-            }
-
-            if (!cook_res.ok || cook_res.rounds_completed == 0) {
-                res.ok = cook_res.ok;
-                res.stop_reason =
-                    cook_res.stop_reason.empty() ? "cook_failed" : cook_res.stop_reason;
-                res.message = cook_res.message.empty()
-                                  ? "性价比做饭未完成：灶台烹饪中断。"
-                                  : cook_res.message;
-                ctx.emit_log(res.message);
-                return res;
-            }
-            remaining -= cooked_portions;
-        }
-    }
-
-    res.ok = true;
-    res.stop_reason = (cfg.max_portions > 0 && res.portions_completed >= cfg.max_portions)
-                          ? "portions_reached"
-                          : "completed";
-    res.message = "性价比做饭结束：「" + pantry.dish_name + "」做了 " +
-                  format_takings_summary(res.portions_completed, res.total_cost, res.total_sale,
-                                         res.total_rounding_tenths, res.used_bought_ingredient) +
-                  "。";
+    // 移动端灶台槽位自动换料尚未标定，严禁不换料就盲调 run_auto_cook_task() 或伪造收益统计。
+    res.ok = false;
+    res.rounds_completed = 0;
+    res.portions_completed = 0;
+    res.total_cost = 0;
+    res.total_sale = 0;
+    res.total_rounding_tenths = 0;
+    res.used_bought_ingredient = false;
+    res.stop_reason = "slot_picker_not_implemented";
+    res.message = kSlotPickerNotImplementedMessage;
     ctx.emit_log(res.message);
     return res;
 }
@@ -654,7 +591,7 @@ ValueCookTaskResult run_value_cook_task(TaskContext& ctx,
                  "。");
 
     if (cfg.pantry.has_value()) {
-        return run_pantry_value_cook(ctx, cfg, tiers_res.value, kind_limits, least, vision_override);
+        return run_pantry_value_cook(ctx, cfg, tiers_res.value, kind_limits, least);
     }
 
     // 实时灶台模式：先校验截帧/映射/模板与当前灶台槽位品质，失败即闭合退出，不盲目点击。
@@ -714,8 +651,10 @@ ValueCookTaskResult run_value_cook_task(TaskContext& ctx,
         return res;
     }
 
+    const BackpackItemRecognizer* bp =
+        (ctx.coastal_ai != nullptr) ? ctx.coastal_ai->resolve_backpack_item_recognizer(ctx.resolver) : nullptr;
     const auto slot_report =
-        MobileCookingVision::inspect_slots(fv, *ctx.mapper, cfg.max_quality, cook_btn);
+        MobileCookingVision::inspect_slots(fv, *ctx.mapper, cfg.max_quality, cook_btn, bp);
     if (!slot_report.allowed) {
         res.ok = false;
         res.stop_reason = slot_report.blocked_reason;
@@ -734,60 +673,16 @@ ValueCookTaskResult run_value_cook_task(TaskContext& ctx,
         return res;
     }
 
-    // 执行经品质护栏核验的自动烹饪轮次：按 max_portions 拆分 <=5 份批次，或无限份数模式直交 run_auto_cook_task。
-    if (cfg.max_portions <= 0) {
-        AutoCookTaskConfig cook_cfg{};
-        cook_cfg.mode = CookMode::AutoCook;
-        cook_cfg.max_quality = cfg.max_quality;
-        cook_cfg.auto_max_batch = true;
-        cook_cfg.max_rounds = 0;
-        const AutoCookTaskResult cook_res = run_auto_cook_task(ctx, cook_cfg, vision);
-        res.ok = cook_res.ok;
-        res.rounds_completed = cook_res.rounds_completed;
-        res.portions_completed = cook_res.dishes_completed;
-        res.stop_reason = cook_res.stop_reason;
-        res.message = cook_res.message;
-        return res;
-    }
-
-    int remaining = cfg.max_portions;
-    while (remaining > 0) {
-        if (ctx.should_stop()) {
-            res.ok = false;
-            res.stop_reason = "manual_stop";
-            res.message = "性价比做饭已手动停止（已完成 " +
-                          std::to_string(res.portions_completed) + " 份）。";
-            ctx.emit_log(res.message);
-            return res;
-        }
-        const int batch = std::min(remaining, kValueCookBatch);
-        AutoCookTaskConfig cook_cfg{};
-        cook_cfg.mode = CookMode::AutoCook;
-        cook_cfg.max_quality = cfg.max_quality;
-        cook_cfg.auto_max_batch = (batch == kValueCookBatch);
-        cook_cfg.target_batch = batch;
-        cook_cfg.max_rounds = 1;
-        cook_cfg.has_explicit_max_rounds = true;
-
-        const AutoCookTaskResult cook_res = run_auto_cook_task(ctx, cook_cfg, vision);
-        res.rounds_completed += cook_res.rounds_completed;
-        const int done =
-            (cook_res.dishes_completed > 0) ? cook_res.dishes_completed
-                                            : (cook_res.rounds_completed * batch);
-        res.portions_completed += done;
-        if (!cook_res.ok || cook_res.rounds_completed == 0) {
-            res.ok = cook_res.ok;
-            res.stop_reason = cook_res.stop_reason;
-            res.message = cook_res.message;
-            return res;
-        }
-        remaining -= done;
-    }
-
-    res.ok = true;
-    res.stop_reason = "portions_reached";
-    res.message = "性价比做饭结束：已完成目标 " + std::to_string(res.portions_completed) +
-                  " 份（共 " + std::to_string(res.rounds_completed) + " 轮）。";
+    // 移动端灶台槽位自动换料尚未标定，非预览模式下拒绝盲目开火以防违背凑整/星级/保留量/分档规则。
+    res.ok = false;
+    res.rounds_completed = 0;
+    res.portions_completed = 0;
+    res.total_cost = 0;
+    res.total_sale = 0;
+    res.total_rounding_tenths = 0;
+    res.used_bought_ingredient = false;
+    res.stop_reason = "slot_picker_not_implemented";
+    res.message = kSlotPickerNotImplementedMessage;
     ctx.emit_log(res.message);
     return res;
 }
