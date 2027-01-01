@@ -13,6 +13,7 @@
 #include "petit/nav/woodcut_orchard.hpp"
 #include "petit/nav/woodcut_side.hpp"
 #include "petit/task_recovery.hpp"
+#include "petit/task_woodcut_pickup.hpp"
 #include "petit/woodcutting_tuning_profile.hpp"
 #include "woodcut_hold.hpp"
 #include "woodcut_low_angle.hpp"
@@ -88,6 +89,11 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
     if (!ops_.ensure_axe_equipped(frame, joy)) {
         return fatal("请预先装备斧头并校准操作图标，未确认工具时不会挥斧");
     }
+
+    const double inv_scale = 1.0 / std::max(0.25, scale_);
+    const std::optional<double> pre_chop_rail_x_720 =
+        (check.nearest.x > 0) ? std::optional<double>(static_cast<double>(check.nearest.x) * inv_scale)
+                              : std::nullopt;
 
     const double approach =
         std::atan2(check.station.y - check.feet.y, check.station.x - check.feet.x);
@@ -195,11 +201,14 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
 
     // 抽离采收后对称退回 + 闭环视觉回中 + #1803 失线有界横向找回逻辑：
     // 1) 记录跳过/失败原因，不再在白线缺失时静默退出；
-    // 2) 首次抓帧未见白线时自动稳帧重抓一次（retry_missing），仍不可见且开启俯角锁定时先回正俯视角；
-    // 3) 按已知进站对侧执行至多 3 步有界横向找回，若结束后仍未确认白线或仍偏离 >24px 则挂载残余提示供主循环消费。
+    // 2) 首次抓帧未见白线时先稳帧重抓，进入横向找回前先做 0.10s 无移动稳帧复测（含俯角恢复 0.20s 稳帧与偏航重试），
+    //    若复测直接可见白线则就地回中，不消耗有界横向找线预算；
+    // 3) 若俯角恢复后仍缺失 rail_x 或主腿偏角 |skew_deg| > 12°，触发偏航重对准重试；
+    // 4) 仅在最终仍未确认白线或横向偏离 > kRailOffRoadPx(34px) 时挂载残余提示与 260px 限幅记忆对账锚点。
     auto retreat_and_recenter_to_white_line = [&]() {
         missing_line_recovery_side_ = 0;
         missing_line_recovery_budget_ = 0;
+        detail::clear_post_chop_mem_rail_x(this);
         // 进站撞到树干常提前停步，无遮挡反向退回缩短至 0.18s 防止反穿白线，再由闭环视觉精确拉中。
         if (ai_station_mode && !stopped()) {
             const double retreat = common::wrap_rad_pi(approach + common::kPi);
@@ -212,12 +221,50 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
         }
         const int line_side_hint = (check.station_side < 0) ? 1 : (check.station_side > 0 ? -1 : 0);
         const Point feet = route_feet(*ctx_.mapper);
+        const double feet_x_720 = static_cast<double>(feet.x) * inv_scale;
+        const bool live_runtime = (ctx_.resolver != nullptr || ctx_.coastal_ai != nullptr);
 
         struct RecenterProbe {
             bool ok = false;
             Image wl_mask;
             WhiteLineGeometryMetrics geom{};
         };
+        auto analyze_frame_recenter = [&](const ImageView& fv) -> RecenterProbe {
+            RecenterProbe out{};
+            Image wl_mask;
+            if (inland_ai_ != nullptr && inland_ai_->ready()) {
+                std::shared_ptr<const InlandSegResult> seg;
+                {
+                    frame_perception_.reset_for_frame(fv, ops_.next_frame_seq());
+                    perception::onnx::ScopedFramePerception rc_fp_scope(
+                        frame_perception_, /*detach_on_exit=*/true);
+                    seg = scene_cache_.get_or_compute_line(
+                        fv, fv.width(), fv.height(),
+                        [&]() -> std::shared_ptr<const InlandSegResult> {
+                            if (auto s = inland_ai_->segment(fv, fv.width(), fv.height());
+                                s.has_value() && !s->white_line_mask.empty()) {
+                                return std::make_shared<InlandSegResult>(std::move(*s));
+                            }
+                            return nullptr;
+                        });
+                }
+                if (seg != nullptr && !seg->white_line_mask.empty()) {
+                    wl_mask = fuse_inland_white_line_mask(
+                        fv, seg->white_line_mask.view(), seg->water_mask_small.view(),
+                        ctx_.mapper, /*include_soil_sandwich=*/(seg->white_line_px < 120), seg->soil_mask.view());
+                }
+            } else {
+                wl_mask = extract_adaptive_white_line_ridge(fv, {}, ctx_.mapper);
+            }
+            if (wl_mask.empty()) {
+                return out;
+            }
+            out.geom = analyze_white_line_geometry(wl_mask.view(), feet, scale_);
+            out.ok = true;
+            out.wl_mask = std::move(wl_mask);
+            return out;
+        };
+
         auto probe_recenter_view = [&](bool retry_missing) -> RecenterProbe {
             RecenterProbe out{};
             const int max_tries = retry_missing ? 2 : 1;
@@ -226,58 +273,86 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
                 if (!capture_settled(frame, settle_d, /*require_change=*/false)) {
                     return out;
                 }
-                Image wl_mask;
-                if (inland_ai_ != nullptr && inland_ai_->ready()) {
-                    std::shared_ptr<const InlandSegResult> seg;
-                    {
-                        frame_perception_.reset_for_frame(frame.view(), ops_.next_frame_seq());
-                        perception::onnx::ScopedFramePerception rc_fp_scope(
-                            frame_perception_, /*detach_on_exit=*/true);
-                        seg = scene_cache_.get_or_compute_line(
-                            frame.view(), frame.width(), frame.height(),
-                            [&]() -> std::shared_ptr<const InlandSegResult> {
-                                if (auto s = inland_ai_->segment(frame.view(), frame.width(), frame.height());
-                                    s.has_value() && !s->white_line_mask.empty()) {
-                                    return std::make_shared<InlandSegResult>(std::move(*s));
-                                }
-                                return nullptr;
-                            });
-                    }
-                    if (seg != nullptr && !seg->white_line_mask.empty()) {
-                        wl_mask = fuse_inland_white_line_mask(
-                            frame.view(), seg->white_line_mask.view(), seg->water_mask_small.view(),
-                            ctx_.mapper, /*include_soil_sandwich=*/(seg->white_line_px < 120), seg->soil_mask.view());
-                    }
-                } else {
-                    wl_mask = extract_adaptive_white_line_ridge(frame.view(), {}, ctx_.mapper);
-                }
-                if (wl_mask.empty()) {
+                RecenterProbe cur = analyze_frame_recenter(frame.view());
+                if (!cur.ok) {
                     continue;
                 }
-                const WhiteLineGeometryMetrics geom = analyze_white_line_geometry(wl_mask.view(), feet, scale_);
-                out.ok = true;
-                out.wl_mask = std::move(wl_mask);
-                out.geom = geom;
-                if (geom.rail_x_720.has_value() && geom.leg_rows_720 >= 25) {
+                out = std::move(cur);
+                if (out.geom.rail_x_720.has_value() && out.geom.leg_rows_720 >= 25) {
                     return out;
                 }
             }
             return out;
         };
 
+        YawSensitivity recenter_yaw_cal{};
+        if (const auto cal_dpp = global_calibrated_deg_per_camera_px720();
+            cal_dpp.has_value() && std::isfinite(*cal_dpp) && *cal_dpp > 0.05) {
+            recenter_yaw_cal = YawSensitivity(1.0 / (*cal_dpp));
+        }
+
+        auto try_yaw_realign = [&](const RecenterProbe& pr, bool after_pitch_restore) -> bool {
+            if (!live_runtime || stopped()) {
+                return false;
+            }
+            const bool has_rail = pr.geom.rail_x_720.has_value() && pr.geom.leg_rows_720 >= 25;
+            const std::optional<double> skew_opt =
+                pr.geom.has_rail_angle ? std::optional<double>(pr.geom.rail_heading_err_deg) : std::nullopt;
+            if (!needs_post_chop_yaw_realign(
+                    has_rail, pr.geom.leg_rows_720, pr.geom.line_px_720, skew_opt, after_pitch_restore)) {
+                return false;
+            }
+            int max_iters = 3;
+            if (!has_rail) {
+                const auto est = estimate_route_yaw_deg(frame.view(), ctx_.mapper, /*clock_free=*/true);
+                if (!est.has_value() || std::abs(*est) <= kLineYawFallbackDeg) {
+                    return false;
+                }
+                max_iters = 4;
+                PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_yaw_realign missing_rail est_deg=" +
+                                        std::to_string(static_cast<int>(std::lround(*est))));
+            } else {
+                PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_yaw_realign skewed_deg=" +
+                                        std::to_string(static_cast<int>(std::lround(*skew_opt))));
+            }
+            auto skew_fn = [&](const ImageView& fv) -> std::optional<double> {
+                const RecenterProbe sp = analyze_frame_recenter(fv);
+                if (sp.ok && sp.geom.has_rail_angle && sp.geom.leg_rows_720 >= 40) {
+                    return sp.geom.rail_heading_err_deg;
+                }
+                return estimate_route_yaw_deg(fv, ctx_.mapper, /*clock_free=*/true);
+            };
+            joy.release_all(TouchReleaseReason::SharpTurn);
+            (void)align_camera_to_line_closed_loop(
+                ctx_, joy, recenter_yaw_cal, skew_fn, max_iters, kYawAlignTolDeg, {},
+                /*pitch_restore=*/false);
+            wait(0.10);
+            return !stopped();
+        };
+
         std::optional<double> final_lat_720;
+        std::optional<double> final_rail_x_720;
         bool saw_rail = false;
         int lateral_rec_steps = 0;
+        int recenter_pulses = 0;
+        int yaw_realign_attempts = 0;
+        bool did_initial_no_move_recheck = false;
+        bool did_pitch_restore = false;
 
-        for (int rc = 0; rc < 3 && !stopped(); ++rc) {
-            const RecenterProbe pr = probe_recenter_view(/*retry_missing=*/(rc == 0));
+        for (int rc = 0; rc < 6 && !stopped(); ++rc) {
+            RecenterProbe pr = probe_recenter_view(/*retry_missing=*/(rc == 0));
             if (!pr.ok) {
                 PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_recenter probe_empty iter=" + std::to_string(rc));
                 break;
             }
             if (pr.geom.rail_x_720.has_value() && pr.geom.leg_rows_720 >= 25) {
+                if (yaw_realign_attempts < 2 && try_yaw_realign(pr, /*after_pitch_restore=*/false)) {
+                    ++yaw_realign_attempts;
+                    continue;
+                }
                 saw_rail = true;
                 final_lat_720 = pr.geom.lateral_offset_720;
+                final_rail_x_720 = pr.geom.rail_x_720;
                 const double lat = pr.geom.lateral_offset_720;
                 PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_recenter iter=" + std::to_string(rc) +
                                         " lat=" + std::to_string(static_cast<int>(std::lround(lat))) +
@@ -287,10 +362,11 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
                                             std::to_string(static_cast<int>(std::lround(lat))));
                     break;
                 }
-                if (std::abs(lat) <= 185.0) {
+                if (std::abs(lat) <= 185.0 && recenter_pulses < 3) {
                     // 计入角色原地转向启动耗时（~0.14s）与实步速度（~480px/s），避免原地不动或单步反穿白线。
                     const double move_ang = (lat > 0.0) ? 0.0 : common::kPi;
                     const double dur = std::clamp(0.14 + std::max(0.0, std::abs(lat) - 8.0) / 480.0, 0.16, 0.34);
+                    ++recenter_pulses;
                     if (!joy.step_move(move_ang, 0.78, dur, /*release_after=*/true)) {
                         break;
                     }
@@ -302,9 +378,10 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
             }
             if (const auto re = check_offtrack_reacquire(
                     pr.wl_mask.view(), feet, scale_, cur_heading, line_side_hint, ctx_.mapper);
-                re.has_value() && re->found) {
+                re.has_value() && re->found && recenter_pulses < 3) {
                 PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_reacquire iter=" + std::to_string(rc) +
                                         " side=" + std::to_string(re->side_sign));
+                ++recenter_pulses;
                 if (!joy.step_move(re->angle, 0.78, 0.22, /*release_after=*/true)) {
                     break;
                 }
@@ -312,27 +389,80 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
                 wait(0.08);
                 continue;
             }
-            // #1803：白线不可见且常规脱线重获无果时，若仍知晓进站侧，先稳帧/恢复俯视角并按对侧执行有界横向找线。
+            // #1803：白线不可见且常规脱线重获无果时，消耗横向步数前先执行一次无移动稳帧复测（0.10s / 俯角恢复 0.20s）
+            // 与偏航重试；复测若重新看见白线则直接回中，绝不白耗横向找线预算。
             if (line_side_hint != 0 && lateral_rec_steps < kPostChopLateralRecoveryMaxSteps) {
-                const bool live_runtime = (ctx_.resolver != nullptr || ctx_.coastal_ai != nullptr);
-                if (lateral_rec_steps == 0 && live_runtime && pr.geom.line_px_720 < 80) {
-                    petit::detail::emit_info(
-                        ctx_, "白线砍树：砍树后回正未识别到白线，先稳帧恢复俯视角并向白线侧有界横移找回");
-                    (void)::petit::lock_top_down_pitch(ctx_, joy, 2);
-                    wait(0.20);
-                } else {
-                    PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_lateral_recovery step=" +
-                                            std::to_string(lateral_rec_steps + 1) + "/" +
-                                            std::to_string(kPostChopLateralRecoveryMaxSteps) +
-                                            " side=" + std::to_string(line_side_hint));
+                if (!did_initial_no_move_recheck) {
+                    did_initial_no_move_recheck = true;
+                    if (live_runtime && !did_pitch_restore && pr.geom.line_px_720 < 80) {
+                        did_pitch_restore = true;
+                        petit::detail::emit_info(
+                            ctx_, "白线砍树：砍树后回正未识别到白线，先恢复俯视角并稳帧复测");
+                        (void)::petit::lock_top_down_pitch(ctx_, joy, 2);
+                        wait(kPostChopFocusSettleS);
+                    } else {
+                        wait(kPostChopNoMoveRecheckS);
+                    }
+                    if (stopped()) {
+                        break;
+                    }
+                    RecenterProbe rc_pr = probe_recenter_view(/*retry_missing=*/true);
+                    if (rc_pr.ok) {
+                        const std::optional<double> rc_skew =
+                            rc_pr.geom.has_rail_angle
+                                ? std::optional<double>(rc_pr.geom.rail_heading_err_deg)
+                                : std::nullopt;
+                        const PostChopRecheckDecision dec = evaluate_post_chop_initial_recheck(
+                            rc_pr.geom.rail_x_720,
+                            feet_x_720,
+                            rc_pr.geom.leg_rows_720,
+                            rc_pr.geom.line_px_720,
+                            rc_skew,
+                            live_runtime && yaw_realign_attempts < 2);
+                        if ((dec.action == PostChopRecheckAction::NeedsYawRealign ||
+                             (!rc_pr.geom.rail_x_720.has_value() && did_pitch_restore)) &&
+                            yaw_realign_attempts < 2 &&
+                            try_yaw_realign(rc_pr, did_pitch_restore)) {
+                            ++yaw_realign_attempts;
+                            rc_pr = probe_recenter_view(/*retry_missing=*/true);
+                        }
+                        if (rc_pr.ok && rc_pr.geom.rail_x_720.has_value() && rc_pr.geom.leg_rows_720 >= 25) {
+                            saw_rail = true;
+                            final_lat_720 = rc_pr.geom.lateral_offset_720;
+                            final_rail_x_720 = rc_pr.geom.rail_x_720;
+                            const double lat = rc_pr.geom.lateral_offset_720;
+                            PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_no_move_recheck_hit lat=" +
+                                                    std::to_string(static_cast<int>(std::lround(lat))));
+                            if (std::abs(lat) <= kRailOffRoadPx) {
+                                break;
+                            }
+                            if (std::abs(lat) <= 185.0 && recenter_pulses < 3) {
+                                const double move_ang = (lat > 0.0) ? 0.0 : common::kPi;
+                                const double dur =
+                                    std::clamp(0.14 + std::max(0.0, std::abs(lat) - 8.0) / 480.0, 0.16, 0.34);
+                                ++recenter_pulses;
+                                if (!joy.step_move(move_ang, 0.78, dur, /*release_after=*/true)) {
+                                    break;
+                                }
+                                joy.release_all(TouchReleaseReason::Interact);
+                                wait(0.08);
+                                continue;
+                            }
+                            break;
+                        }
+                    }
                 }
+                PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_lateral_recovery step=" +
+                                        std::to_string(lateral_rec_steps + 1) + "/" +
+                                        std::to_string(kPostChopLateralRecoveryMaxSteps) +
+                                        " side=" + std::to_string(line_side_hint));
                 const double lat_ang = (line_side_hint > 0) ? 0.0 : common::kPi;
                 ++lateral_rec_steps;
                 if (!joy.step_move(lat_ang, 0.78, 0.22, /*release_after=*/true)) {
                     break;
                 }
                 joy.release_all(TouchReleaseReason::Interact);
-                wait(0.08);
+                wait(0.10);
                 continue;
             }
             PETIT_DBG_LOG(ctx_, "[WOODCUT] post_harvest_recenter rail_missing line_px=" +
@@ -340,7 +470,7 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
             break;
         }
 
-        // #1803：仅在最终仍未确认白线或横向仍偏离 >24px 时挂载残余横向提示给主循环；
+        // #1803：仅在最终仍未确认白线或横向仍偏离 > kRailOffRoadPx(34px) 时挂载残余横向提示给主循环；
         // 已居中确认时必须保持清零，避免树冠遮挡引发多余横移。
         if (!stopped() && line_side_hint != 0) {
             if (!saw_rail) {
@@ -349,10 +479,18 @@ WoodcutHooks::HarvestOutcome WoodcutHooks::harvest(const LineObservation& route,
                     missing_line_recovery_side_ = line_side_hint;
                     missing_line_recovery_budget_ = rem;
                 }
-            } else if (final_lat_720.has_value() && std::abs(*final_lat_720) > 24.0) {
+            } else if (final_lat_720.has_value() && std::abs(*final_lat_720) > kRailOffRoadPx) {
                 missing_line_recovery_side_ = (*final_lat_720 > 0.0) ? 1 : -1;
                 missing_line_recovery_budget_ = 2;
             }
+        }
+        // #1803：记录砍树后未确认/仍偏线时的白线记忆锚点，待后续重见白线时做 <= 260px 限幅横向对账。
+        if (!stopped() && (!saw_rail || missing_line_recovery_side_ != 0)) {
+            const std::optional<double> mem_anchor =
+                final_rail_x_720.has_value() ? final_rail_x_720 : pre_chop_rail_x_720;
+            detail::set_post_chop_mem_rail_x(this, mem_anchor);
+        } else {
+            detail::clear_post_chop_mem_rail_x(this);
         }
     };
 

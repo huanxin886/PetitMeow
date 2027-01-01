@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <unordered_map>
 #include <utility>
 
 #include "../task_internal.hpp"
@@ -10,6 +12,7 @@
 #include "petit/nav/camera_control.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/perception/onnx/chop_viewgen_ai.hpp"
+#include "petit/task_woodcut_pickup.hpp"
 
 namespace petit::nav {
 
@@ -52,7 +55,71 @@ double normalized_background_mad_excluding_char(const ImageView& prev_norm,
     return (cnt > 0) ? (sum / static_cast<double>(cnt)) : 0.0;
 }
 
+std::mutex g_post_chop_mem_rail_mu;
+std::unordered_map<const WoodcutHooks*, double> g_post_chop_mem_rail_x;
+
+// 统计已砍记忆在给定横向平移 dx_720 下命中实时候选砖的数量（对齐上游 _memory_match_score）。
+int count_memory_tile_matches(const ChopMemoryTracker& mem,
+                              const std::vector<ChopTileCandidate>& tiles,
+                              double progress_dy_720,
+                              double dx_720) noexcept {
+    if (tiles.empty() || mem.entries().empty()) {
+        return 0;
+    }
+    const double match_px = active_chop_tile_profile().chop_memory_match_px_720;
+    int hits = 0;
+    for (const auto& t : tiles) {
+        const double t_dx = t.across_720;
+        const double t_dy = -t.along_720;
+        for (const auto& m : mem.entries()) {
+            const double dist = std::hypot((m.pred_dx_720 + dx_720) - t_dx,
+                                           (m.pred_dy_720 + progress_dy_720) - t_dy);
+            if (dist <= match_px) {
+                ++hits;
+                break;
+            }
+        }
+    }
+    return hits;
+}
+
 } // namespace
+
+namespace detail {
+
+void set_post_chop_mem_rail_x(const WoodcutHooks* owner, std::optional<double> rail_x_720) {
+    if (owner == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_post_chop_mem_rail_mu);
+    if (!rail_x_720.has_value() || !std::isfinite(*rail_x_720)) {
+        g_post_chop_mem_rail_x.erase(owner);
+        return;
+    }
+    if (g_post_chop_mem_rail_x.size() >= 64u &&
+        g_post_chop_mem_rail_x.find(owner) == g_post_chop_mem_rail_x.end()) {
+        g_post_chop_mem_rail_x.clear();
+    }
+    g_post_chop_mem_rail_x[owner] = *rail_x_720;
+}
+
+std::optional<double> take_post_chop_mem_rail_x(const WoodcutHooks* owner) {
+    if (owner == nullptr) return std::nullopt;
+    std::lock_guard<std::mutex> lock(g_post_chop_mem_rail_mu);
+    const auto it = g_post_chop_mem_rail_x.find(owner);
+    if (it == g_post_chop_mem_rail_x.end()) {
+        return std::nullopt;
+    }
+    const double val = it->second;
+    g_post_chop_mem_rail_x.erase(it);
+    return val;
+}
+
+void clear_post_chop_mem_rail_x(const WoodcutHooks* owner) {
+    if (owner == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_post_chop_mem_rail_mu);
+    g_post_chop_mem_rail_x.erase(owner);
+}
+
+} // namespace detail
 
 WoodcutHooks::WoodcutHooks(TaskContext& ctx,
                            const AutoWoodcuttingConfig& cfg,
@@ -70,6 +137,7 @@ WoodcutHooks::WoodcutHooks(TaskContext& ctx,
       step_budget_no_tree_(cfg.max_steps_without_tree > 0 ? std::max(1, cfg.max_steps_without_tree) : 0) {
     tile_tracker_.reset();
     chop_memory_.clear();
+    detail::clear_post_chop_mem_rail_x(this);
     scene_cache_.set_line_segmenter_tag(reinterpret_cast<std::uintptr_t>(inland_ai_));
     scene_cache_.set_tile_segmenter_tag(reinterpret_cast<std::uintptr_t>(chop_tile_ai_));
     if (!has_active_woodcutting_profile() && ctx_.resolver != nullptr) {
@@ -208,6 +276,7 @@ void WoodcutHooks::on_network_recovered() {
     end_catchup_count_ = 0;
     missing_line_recovery_side_ = 0;
     missing_line_recovery_budget_ = 0;
+    detail::clear_post_chop_mem_rail_x(this);
 }
 
 LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
@@ -349,15 +418,45 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
         local_wc_scope.emplace(fallback_profile_.get());
     }
 
+    // 预提取本帧实时砍树砖（供 #1803 砍树后 260px 限幅 rail_x 记忆对账评估 unshifted_better 与后续追踪共享）。
+    const bool route_has_rail =
+        (obs.status == RouteStatus::Follow || obs.status == RouteStatus::End) && obs.nearest.x > 0;
+    std::vector<ChopTileCandidate> raw_fresh;
+    if (use_ai_tiles && include_tiles && !returning &&
+        (obs.status == RouteStatus::Follow || obs.status == RouteStatus::End)) {
+        raw_fresh = extract_chop_tile_candidates(
+            tile_seg->tile_mask.view(), obs.feet, obs.heading, scale_, /*using_ai=*/true);
+    }
+
     // 消费上一拍 on_step_progress 登记的待结算步进里程：此时 on_frame_motion(prev, cur) 已算出本步真实 VO，
     // 且 obs.nearest 已反映本步最新横向位置，实现零 1-tick 滞后的同拍精确平移（并在 NoProgress 受阻帧跳过误推进）。
+    const double step_progress_for_reconcile = 0.0;
+    bool reconciled_post_chop = false;
+    if (route_has_rail) {
+        if (const auto mem_rail = detail::take_post_chop_mem_rail_x(this); mem_rail.has_value()) {
+            const double cur_rail_x_720 =
+                static_cast<double>(obs.nearest.x) / std::max(0.25, scale_);
+            const double cand_dx = cur_rail_x_720 - *mem_rail;
+            const bool unshifted_better =
+                !raw_fresh.empty() &&
+                (count_memory_tile_matches(chop_memory_, raw_fresh, step_progress_for_reconcile, 0.0) >
+                 count_memory_tile_matches(chop_memory_, raw_fresh, step_progress_for_reconcile, cand_dx));
+            const PostChopMemoryReconcileResult rec =
+                compute_post_chop_memory_reconcile(mem_rail, cur_rail_x_720, unshifted_better);
+            if (rec.applied) {
+                chop_memory_.shift(rec.dx_720, 0.0);
+                tile_tracker_.shift(rec.dx_720, 0.0);
+                reconciled_post_chop = true;
+            }
+        }
+    }
     if (pending_odometry_step_) {
         pending_odometry_step_ = false;
         if (still_ == 0) {
             const double step_progress_720 =
                 (last_motion_progress_720_ > 0.0) ? last_motion_progress_720_ : pending_step_fallback_720_;
             double rail_shift_720 = 0.0;
-            if (has_prev_route_ &&
+            if (!reconciled_post_chop && has_prev_route_ &&
                 (obs.status == RouteStatus::Follow || obs.status == RouteStatus::End)) {
                 rail_shift_720 = std::clamp(
                     static_cast<double>(obs.nearest.x - prev_nearest_.x) / std::max(0.25, scale_),
@@ -373,8 +472,6 @@ LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
     if (use_ai_tiles && include_tiles && !returning &&
         (obs.status == RouteStatus::Follow || obs.status == RouteStatus::End)) {
         const auto& chop_cfg = chop_tile_profile();
-        const auto raw_fresh = extract_chop_tile_candidates(
-            tile_seg->tile_mask.view(), obs.feet, obs.heading, scale_, /*using_ai=*/true);
         const auto fresh = chop_memory_.absorb_and_filter(raw_fresh, 0.0);
         if (out_fresh_tiles != nullptr) {
             *out_fresh_tiles = fresh;
@@ -580,14 +677,30 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
         }
     }
 
-    // 弯向记忆（TURN_HINT）与转正退出门限：为直角弯脱线重获提供优先弯向。
+    // #1803：主循环一旦在安全阈值内重新稳定看到白线，立即清除残留横向找线提示。
+    if (snap.rail_x_720.has_value() && std::abs(snap.lateral_offset_720) <= kRailOffRoadPx) {
+        clear_missing_line_recovery_hint();
+    }
+
+    // 弯向记忆（TURN_HINT）与转正退出门限：为直角弯脱线重获提供优先弯向；
+    // 同时接入 #1713 corner_here 守卫：无当前帧实见分支且前方白线仍延续（>= kPeekLegMinPx=150px）时，
+    // 清除历史雪地边缘残留弯向记忆，避免误判拐角。
     if (route.status == RouteStatus::Follow) {
         const double turn_rad = common::wrap_rad_pi(route.angle - observed_heading_);
         const double turn_deg = std::abs(turn_rad) * (180.0 / common::kPi);
+        const bool corner_here = should_turn_at_corner_here(
+            snap.has_near_branch || turn_hint_sign_ != 0,
+            snap.has_near_branch,
+            snap.ahead_px_720,
+            /*ahead_gap_px_720=*/0.0);
         if (route.bend || turn_deg >= 32.0) {
             turn_hint_sign_ = (turn_rad >= 0.0) ? 1 : -1;
             turn_hint_decay_ = kTurnHintDecayFrames;
             pivot_turn_active_ = true;
+        } else if (!snap.has_near_branch && !corner_here && peek_leg_is_valid(snap.ahead_px_720)) {
+            pivot_turn_active_ = false;
+            turn_hint_sign_ = 0;
+            turn_hint_decay_ = 0;
         } else if (pivot_turn_active_ && turn_deg <= kPivotExitDeg) {
             pivot_turn_active_ = false;
         } else if (turn_hint_decay_ > 0 && --turn_hint_decay_ == 0) {
@@ -614,7 +727,8 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
     }
 
     const bool has_route_continuation =
-        snap.has_near_branch || snap.up_px >= 24 || snap.left_px >= 24 || snap.right_px >= 24;
+        snap.has_near_branch || peek_leg_is_valid(snap.ahead_px_720) ||
+        snap.up_px >= 24 || snap.left_px >= 24 || snap.right_px >= 24;
 
     // 1. 首见未信任露角砖（如 280 <= area < 650）：原地等 0.06s 重抓一帧复核，严禁修改 tile_tracker_ misses。
     if (!route.station_side && !leaving_ && untrusted_ready_.has_value() &&
@@ -1005,6 +1119,7 @@ void WoodcutHooks::on_corner_turned(int quarter_turns) {
     end_catchup_count_ = 0;
     missing_line_recovery_side_ = 0;
     missing_line_recovery_budget_ = 0;
+    detail::clear_post_chop_mem_rail_x(this);
 }
 
 int WoodcutHooks::consume_missing_line_recovery_side() {

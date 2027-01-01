@@ -490,6 +490,7 @@ add_library(petit_tasks STATIC
 
     # Domain 6: woodcutting（白线砍树/低视角倒走/侧向平移/果园选树/长按挥斧/斧头探针）
     src/tasks/woodcutting/task_woodcutting.cpp
+    src/tasks/woodcutting/task_woodcut_pickup.cpp
     src/tasks/woodcutting/woodcut_wl_hooks.cpp
     src/tasks/woodcutting/woodcut_wl_startup.cpp
     src/tasks/woodcutting/woodcut_low_angle.cpp
@@ -1128,6 +1129,7 @@ if (PETIT_BUILD_TESTS)
     # Upstream 2027-01-01 sync Wave 3C–3F host unit tests
     petit_add_host_test(test_value_cook COST 25)
     petit_add_host_test(test_nav_v2_phase_jump COST 25)
+    petit_add_host_test(test_woodcut_pickup_and_recenter COST 25)
     petit_add_host_test(test_backpack_scan COST 30)
     petit_add_host_test(test_craft_queue COST 30)
 endif()
