@@ -11,11 +11,31 @@ import java.io.File
 class FlowerHybridEngineTest {
 
     @Test
-    fun catalog_hasAll14Families_48OfficialRecipes_andValidIconNames() {
+    fun catalog_hasAll14Families_51OfficialRecipes_andValidIconNames() {
         assertEquals(14, FlowerCatalog.FAMILIES.size)
-        assertEquals(48, FlowerCatalog.RECIPES.size)
+        assertEquals(51, FlowerCatalog.RECIPES.size)
         assertEquals(8, FlowerCatalog.TRIAL_RECIPES.size)
         assertTrue(FlowerCatalog.KNOWN_FLOWER_KEYS.isNotEmpty())
+        val petuniaRecipes = FlowerCatalog.getFamilyRecipes(FlowerFamilyId.PETUNIA)
+        assertEquals(
+            listOf(
+                Triple(FlowerColorId.WHITE, FlowerColorId.RED, FlowerColorId.MORNING_GLORY),
+                Triple(FlowerColorId.PURPLE, FlowerColorId.PURPLE, FlowerColorId.LIGHT_PURPLE),
+                Triple(FlowerColorId.MORNING_GLORY, FlowerColorId.LIGHT_PURPLE, FlowerColorId.LIGHT_BLUE),
+            ),
+            petuniaRecipes.map { Triple(it.parentA, it.parentB, it.result) },
+        )
+        assertEquals(
+            listOf(
+                FlowerColorId.WHITE to 0,
+                FlowerColorId.RED to 0,
+                FlowerColorId.PURPLE to 0,
+                FlowerColorId.LIGHT_PURPLE to 1,
+                FlowerColorId.MORNING_GLORY to 1,
+                FlowerColorId.LIGHT_BLUE to 2,
+            ),
+            FlowerCatalog.getFamilyColorTiers(FlowerFamilyId.PETUNIA),
+        )
 
         // Language-independent icon names must match C++ Agent flower_inventory/names.json
         assertEquals("白雏菊", FlowerCatalog.getFlowerIconName(FlowerFamilyId.DAISY, FlowerColorId.WHITE))
