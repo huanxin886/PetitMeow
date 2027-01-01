@@ -428,6 +428,10 @@ WhiteLineRunStats WhiteLineNavigator::run() {
             lost = 0;
             offtrack_steps = 0;
             guide_back_steps = 0;
+            if (hooks_ != nullptr &&
+                (!snap.rail_x_720.has_value() || std::abs(snap.lateral_offset_720) <= 30.0)) {
+                hooks_->clear_missing_line_recovery_hint();
+            }
 
             bool corner_candidate = false;
             if (cfg_.allow_corner_turns) {
@@ -804,6 +808,34 @@ WhiteLineRunStats WhiteLineNavigator::run() {
                     if (hr.decision == HookDecision::Abort) return finish_err(hr.reason);
                 }
                 wait(0.10);
+                continue;
+            }
+        }
+
+        // 状态 3c（#1803）：砍树后若仍偏离白线且当前帧完全看不到白线（树冠遮挡/侧偏出框），
+        // 按已知进站对侧执行有界横向找回，而非仅盲目后退或直接触发 line_lost 停止。
+        if (moved && route.status == RouteStatus::Lost &&
+            offtrack_steps < kMaxOfftrackReacquireSteps && hooks_ != nullptr) {
+            const int recovery_side = hooks_->consume_missing_line_recovery_side();
+            if (recovery_side != 0) {
+                state_ = WhiteLineNavState::Recover;
+                ++offtrack_steps;
+                lost = 0;
+                stall_guard_.mark_non_cruise_event();
+                joy_.release_all();
+                detail::emit_info(
+                    ctx_,
+                    cfg_.task_label + "：丢线恢复，按砍树进站对侧提示横向找回白线（方向=" +
+                        std::string(recovery_side < 0 ? "左" : "右") + "）");
+                const double lat_ang = (recovery_side > 0) ? 0.0 : kPi;
+                prev_frame = frame.clone();
+                if (stopped() || !joy_.step_move(lat_ang, 0.78, 0.24, /*release_after=*/true)) {
+                    return finish_timeout_or_err("丢线横向找回推杆失败");
+                }
+                const auto hr = hooks_->on_recovery_step(recovery_side);
+                if (hr.decision == HookDecision::Complete) return finish_ok(hr.reason);
+                if (hr.decision == HookDecision::Abort) return finish_err(hr.reason);
+                wait(0.08);
                 continue;
             }
         }

@@ -348,6 +348,12 @@ public:
                                             VirtualJoystick& /*joy*/) {
         return {};
     }
+
+    // 砍树回正后仍偏线或未确认白线时，在主循环丢线阶段提供有界横向找回方向（-1 向左，+1 向右，0 无提示，对齐 #1803）。
+    virtual int consume_missing_line_recovery_side() { return 0; }
+
+    // 确认稳定回到白线上时清除未消费的横向找回提示。
+    virtual void clear_missing_line_recovery_hint() {}
 };
 
 // 独立通用白线寻路控制器

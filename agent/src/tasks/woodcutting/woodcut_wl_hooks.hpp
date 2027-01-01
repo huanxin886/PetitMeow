@@ -77,6 +77,8 @@ public:
                                     Image& frame,
                                     double heading,
                                     VirtualJoystick& joy) override;
+    int consume_missing_line_recovery_side() override;
+    void clear_missing_line_recovery_hint() override;
     bool request_gentle_step() const override { return pivot_turn_active_ || tile_ahead_; }
     int preferred_turn_sign() const override { return turn_hint_sign_; }
 
@@ -177,7 +179,10 @@ private:
     int chopped_row_side_mask_ = 0;
     int chopped_row_mask_step_ = -1;
     static constexpr int kRouteEndCatchupMax = 4;
+    static constexpr int kPostChopLateralRecoveryMaxSteps = 3;
     int end_catchup_count_ = 0;
+    int missing_line_recovery_side_ = 0;
+    int missing_line_recovery_budget_ = 0;
     BehindRevealPick behind_reveal_{};
     BehindRevealContext last_behind_ctx_{};
     std::vector<ChopTileCandidate> last_fresh_tiles_;

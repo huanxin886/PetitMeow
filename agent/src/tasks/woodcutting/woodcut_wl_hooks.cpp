@@ -206,6 +206,8 @@ void WoodcutHooks::on_network_recovered() {
     untrusted_ready_.reset();
     behind_reveal_ = {};
     end_catchup_count_ = 0;
+    missing_line_recovery_side_ = 0;
+    missing_line_recovery_budget_ = 0;
 }
 
 LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
@@ -1001,6 +1003,27 @@ void WoodcutHooks::on_corner_turned(int quarter_turns) {
     untrusted_ready_.reset();
     behind_reveal_ = {};
     end_catchup_count_ = 0;
+    missing_line_recovery_side_ = 0;
+    missing_line_recovery_budget_ = 0;
+}
+
+int WoodcutHooks::consume_missing_line_recovery_side() {
+    if (missing_line_recovery_side_ == 0 || missing_line_recovery_budget_ <= 0) {
+        missing_line_recovery_side_ = 0;
+        missing_line_recovery_budget_ = 0;
+        return 0;
+    }
+    --missing_line_recovery_budget_;
+    const int side = missing_line_recovery_side_;
+    if (missing_line_recovery_budget_ <= 0) {
+        missing_line_recovery_side_ = 0;
+    }
+    return side;
+}
+
+void WoodcutHooks::clear_missing_line_recovery_hint() {
+    missing_line_recovery_side_ = 0;
+    missing_line_recovery_budget_ = 0;
 }
 
 WhiteLineHookResult WoodcutHooks::on_dead_end(int /*uturn_count*/,

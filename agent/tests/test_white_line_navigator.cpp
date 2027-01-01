@@ -1136,6 +1136,131 @@ void test_dead_end_skip_step_retries_and_failed_side_turn_rolls_back() {
     }
 }
 
+void test_missing_line_lateral_recovery_hint_recovers_before_line_lost() {
+    struct FakeClock final : public petit::IClock {
+        double t = 400.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override { t += std::max(0.0, s); }
+    };
+    struct TrackJoyTouch final : public petit::ITouchBackend {
+        std::vector<int> move_xs;
+        bool touch_down(int, int, int, int = 1) override { return true; }
+        bool touch_move(int cid, int x, int, int = 1) override {
+            if (cid == 0) move_xs.push_back(x);
+            return true;
+        }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int = 0, int = 1) override { return true; }
+        bool swipe(int, int, int, int, int, int = 0, int = 1) override { return true; }
+    };
+    struct ScriptFrames final : public petit::IFrameSource {
+        int idx = 0;
+        petit::Result<petit::Image> capture() override {
+            petit::Image img(1280, 720, 3, 0);
+            img.fill_bgr(55, 168, 72);
+            const int shift = (idx++ % 5) * 40;
+            img.fill_rect_bgr({100 + shift, 120, 96, 96}, 210, 180, 90);
+            img.fill_rect_bgr({980 - shift, 160, 96, 96}, 40, 70, 185);
+            return petit::Result<petit::Image>::success(std::move(img));
+        }
+    };
+
+    // #1803：砍树后空白帧丢线时，消费业务侧横向找线提示 (+1 向右) 成功找回白线并清除残余提示，避免 line_lost 停止。
+    struct LateralHintHooks final : public petit::nav::IWhiteLineTaskHooks {
+        int obs_calls = 0;
+        int recovery_steps = 0;
+        int last_recovery_side = 0;
+        int clear_calls = 0;
+        int budget = 0;
+
+        std::optional<petit::nav::WhiteLineSnapshot> custom_observe(const petit::ImageView&, double heading) override {
+            ++obs_calls;
+            petit::nav::WhiteLineSnapshot snap{};
+            snap.fused_mask = petit::Image(1280, 720, 1, 0);
+            snap.route.feet = {640, 415};
+            snap.route.heading = heading;
+            if (obs_calls == 1) {
+                snap.route.status = petit::RouteStatus::Follow;
+                snap.route.angle = heading;
+                snap.route.nearest = {640, 390};
+                snap.up_px = 120;
+                snap.line_px = 400;
+            } else if (recovery_steps == 0) {
+                // 砍树后完全看不到白线（mask 全黑）
+                snap.route.status = petit::RouteStatus::Lost;
+            } else if (obs_calls <= 4) {
+                // 横向找回 1 步后回到白线中心
+                snap.route.status = petit::RouteStatus::Follow;
+                snap.route.angle = heading;
+                snap.route.nearest = {640, 390};
+                snap.up_px = 120;
+                snap.line_px = 400;
+                snap.rail_x_720 = 640.0;
+                snap.lateral_offset_720 = 5.0;
+            } else {
+                snap.route.status = petit::RouteStatus::End;
+            }
+            return snap;
+        }
+        petit::nav::WhiteLineHookResult on_step_progress(int forward_steps, const petit::nav::WhiteLineSnapshot&) override {
+            if (forward_steps == 1 && recovery_steps == 0) {
+                budget = 2; // 模拟砍树回正未能确认白线后挂载残余横向找回提示
+            }
+            return {};
+        }
+        int consume_missing_line_recovery_side() override {
+            if (budget <= 0) return 0;
+            --budget;
+            return 1; // 向右找回白线
+        }
+        void clear_missing_line_recovery_hint() override {
+            ++clear_calls;
+            budget = 0;
+        }
+        petit::nav::WhiteLineHookResult on_recovery_step(int side_sign) override {
+            ++recovery_steps;
+            last_recovery_side = side_sign;
+            return {};
+        }
+        petit::nav::WhiteLineHookResult on_dead_end(int, petit::Image&, double, petit::VirtualJoystick&) override {
+            return {petit::nav::HookDecision::Complete, "横向找回后完成路线"};
+        }
+    };
+
+    FakeClock clk;
+    TrackJoyTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    ScriptFrames frames;
+    LateralHintHooks hooks;
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    petit::nav::WhiteLineNavConfig cfg{};
+    cfg.task_label = "砍树失线横向找回单测";
+    cfg.line_detector = "cv";
+    cfg.dead_end_mode = "stop";
+    cfg.auto_lock_pitch = false;
+    cfg.auto_jump = false;
+    cfg.continuous_cruise = false;
+    cfg.allow_corner_turns = false;
+    cfg.use_stall_guard = false;
+    cfg.max_total_minutes = 1.0;
+    cfg.hot_reload_path.clear();
+
+    petit::nav::WhiteLineNavigator nav(ctx, cfg, &hooks);
+    const auto stats = nav.run();
+    CHECK(stats.completed, "lateral recovery hint should recover from Lost and complete (" + stats.reason + ")");
+    CHECK(hooks.recovery_steps == 1, "expected 1 lateral recovery step, got " + std::to_string(hooks.recovery_steps));
+    CHECK(hooks.last_recovery_side == 1, "expected right (+1) recovery step");
+    CHECK(hooks.clear_calls >= 1, "returning to centered Follow must clear residual recovery hint");
+    CHECK(hooks.budget == 0, "residual recovery budget must be cleared once back on line");
+}
+
 } // namespace
 
 int main() {
@@ -1150,6 +1275,7 @@ int main() {
     test_state3b_overshoot_backstep_hook_and_timeout();
     test_route_lost_emits_throttled_white_line_runtime_shot();
     test_dead_end_skip_step_retries_and_failed_side_turn_rolls_back();
+    test_missing_line_lateral_recovery_hint_recovers_before_line_lost();
     if (g_failures == 0) {
         std::cout << "test_white_line_navigator passed!\n";
         return 0;
