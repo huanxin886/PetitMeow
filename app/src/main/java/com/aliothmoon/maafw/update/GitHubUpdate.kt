@@ -62,12 +62,13 @@ internal class GitHubReleasesApi(
         data class Failed(val reason: UpdateCheckFailure, val detail: UiText? = null) : TagLookupOutcome
     }
 
-    private data class CachedList(
+    private data class CachedPage(
         val etag: String,
         val releases: List<Release>,
+        val full: Boolean,
     )
 
-    private val listCache = ConcurrentHashMap<String, CachedList>()
+    private val pageCache = ConcurrentHashMap<Pair<String, Int>, CachedPage>()
 
     /** 只认 `owner/repo`；URL 形式在 PiParser.parseMetadata 里已截成这两段，这里只兜异常输入 */
     fun parseRepository(rawUrl: String?): String? =
@@ -122,11 +123,11 @@ internal class GitHubReleasesApi(
         }
         val baseHeaders = buildApiHeaders(auth)
         val usedToken = auth is AuthHeaderResolution.Authorized
-        val cached = listCache[repository]
         val releases = mutableListOf<Release>()
-        var page1Etag: String? = null
         for (page in 1..MAX_PAGES) {
-            val headers = if (page == 1 && cached != null) {
+            val cacheKey = repository to page
+            val cached = pageCache[cacheKey]
+            val headers = if (cached != null) {
                 baseHeaders + ("If-None-Match" to cached.etag)
             } else {
                 baseHeaders
@@ -141,14 +142,14 @@ internal class GitHubReleasesApi(
             )
             val sc = response.code
             val rateLimitRemaining = response.header(HEADER_RATE_LIMIT_REMAINING)
-            // 省的是流量与解析：匿名请求的 304 照样占每小时 60 次的额度，带了 Authorization 才不占
-            if (sc == NOT_MODIFIED && page == 1 && cached != null) {
+            // 逐页校验 ETag：第 1 页 304 仅复用第 1 页，若满页仍继续校验后续页（防后页 release 补传 APK 漏检）
+            if (sc == NOT_MODIFIED && cached != null) {
                 response.close()
-                return UpdateSourceOutcome.Ok(cached.releases)
+                releases += cached.releases
+                if (!cached.full) break
+                continue
             }
-            if (page == 1) {
-                page1Etag = response.header("ETag")?.takeIf { it.isNotBlank() }
-            }
+            val etag = response.header("ETag")?.takeIf { it.isNotBlank() }
             val body = response.readBody()
             if (!sc.isSuccess()) {
                 val serverMessage = parseJsonObject(body)?.string("message")
@@ -160,13 +161,18 @@ internal class GitHubReleasesApi(
             }
             val parsed = parseJsonArray(body)
                 ?: return UpdateSourceOutcome.Failed(UpdateCheckFailure.INVALID_RESPONSE)
+            val items = parsed.filterIsInstance<JsonObject>().mapNotNull(::release)
+            val full = parsed.size >= PAGE_SIZE
+            if (etag != null) {
+                pageCache[cacheKey] = CachedPage(etag, items, full)
+            } else {
+                pageCache.remove(cacheKey)
+            }
             if (parsed.isEmpty()) break
-            releases += parsed.filterIsInstance<JsonObject>().mapNotNull(::release)
-            if (parsed.size < PAGE_SIZE) break
+            releases += items
+            if (!full) break
         }
-        val snapshot = releases.toList()
-        page1Etag?.let { listCache[repository] = CachedList(it, snapshot) }
-        return UpdateSourceOutcome.Ok(snapshot)
+        return UpdateSourceOutcome.Ok(releases.toList())
     }
 
     /** 渠道过滤 + 语义版本解析 + 自定义资产选择器；供 APK、轻热更与 AI 模型热更共用。 */
