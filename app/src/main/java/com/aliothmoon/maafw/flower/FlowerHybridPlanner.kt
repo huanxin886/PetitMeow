@@ -1,21 +1,8 @@
 package com.aliothmoon.maafw.flower
 
-import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.floor
-import kotlin.math.hypot
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
-
 import com.aliothmoon.maafw.flower.FlowerHybrid.EXPANDED_SEARCH_SIDE
 import com.aliothmoon.maafw.flower.FlowerHybrid.FastMultiEvalContext
 import com.aliothmoon.maafw.flower.FlowerHybrid.MULTI_SEARCH_SIDE
-import com.aliothmoon.maafw.flower.FlowerHybrid.NEIGHBOR_DC8
-import com.aliothmoon.maafw.flower.FlowerHybrid.NEIGHBOR_DR8
-import com.aliothmoon.maafw.flower.FlowerHybrid.SPAWN_COUNT
-import com.aliothmoon.maafw.flower.FlowerHybrid.SlotBuffer
 import com.aliothmoon.maafw.flower.FlowerHybrid.createFastMultiEvalContext
 import com.aliothmoon.maafw.flower.FlowerHybrid.customSide
 import com.aliothmoon.maafw.flower.FlowerHybrid.fastEvaluateMultiGrid
@@ -25,11 +12,24 @@ import com.aliothmoon.maafw.flower.FlowerHybrid.getMultiRecipeTopology
 import com.aliothmoon.maafw.flower.FlowerHybrid.isBetterScore
 import com.aliothmoon.maafw.flower.FlowerHybrid.resolveSpawnMask
 import com.aliothmoon.maafw.flower.FlowerHybrid.summarizeFlowerLayout
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
-/** 多配方 / 单配方统一画布阵型搜索求解内核（由 [FlowerHybrid] 统一对外暴露）。 */
+/**
+ * 多配方 / 单配方统一画布阵型搜索求解内核（PR #1796 实证 M3/M1 重写版）。
+ *
+ * - 淘汰旧 7+1 环绕模式，内置实证种子：2×2 自交块、孤立 1+1 对（2格/1格间隔）、M3 1+4 斜角星、2×n 交错条带；
+ * - 支持非对称场地转置归一化（`rows > cols` 时先转置求解再还原）；
+ * - 支持星形多配方二元骨架副色优先级分配与 K ≤ 6 配方自同构排列对齐。
+ */
 internal object FlowerHybridPlanner {
     private fun sampleLargeGarden(indices: List<Int>, area: Int, trialsPerCell: Int, pass: Int): List<Int> {
-        val limit = max(1, 1_200_000 / max(1, area * trialsPerCell))
+        val limit = max(1, 800_000 / max(1, area * trialsPerCell))
         if (indices.size <= limit) return indices
         val step = indices.size.toDouble() / limit
         val offset = if (pass % 2 == 0) 0.25 else 0.75
@@ -45,6 +45,288 @@ internal object FlowerHybridPlanner {
         } != 0
     }
 
+    private fun transposeGrid(grid: ByteArray, rows: Int, cols: Int): ByteArray {
+        val out = ByteArray(rows * cols)
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                out[c * rows + r] = grid[r * cols + c]
+            }
+        }
+        return out
+    }
+
+    private fun transposeBoolArray(arr: BooleanArray, rows: Int, cols: Int): BooleanArray {
+        val out = BooleanArray(rows * cols)
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                out[c * rows + r] = arr[r * cols + c]
+            }
+        }
+        return out
+    }
+
+    /** PR #1796：对于 K ≤ 6 且存在多档目标优先级的阵型，枚举保留配方关系且满足库存上限的颜色置换以对齐高优目标。 */
+    private fun applyRecipeAutomorphisms(
+        grid: ByteArray,
+        ctx: FastMultiEvalContext,
+        maxPerColor: IntArray,
+        strictNoByproduct: Boolean,
+        objective: SolveObjective,
+    ): ByteArray {
+        val K = ctx.numColors
+        if (K !in 2..6 || ctx.rankCount <= 1) return grid
+        val stride = ctx.stride
+        val pairRel = ctx.pairRel
+        val counts = IntArray(K + 1)
+        for (b in grid) {
+            val v = b.toInt()
+            if (v in 1..K) counts[v]++
+        }
+
+        val perm = IntArray(K + 1)
+        val used = BooleanArray(K + 1)
+        var bestGrid = grid
+        var bestScore = fastEvaluateMultiGrid(grid, ctx)
+        val trialGrid = ByteArray(grid.size)
+
+        fun dfs(colorIdx: Int) {
+            if (colorIdx > K) {
+                for (i in grid.indices) {
+                    val v = grid[i].toInt()
+                    trialGrid[i] = if (v in 1..K) perm[v].toByte() else grid[i]
+                }
+                val sc = fastEvaluateMultiGrid(trialGrid, ctx)
+                if (isBetterScore(sc, bestScore, strictNoByproduct, objective)) {
+                    bestScore = sc
+                    bestGrid = trialGrid.copyOf()
+                }
+                return
+            }
+            for (targetColor in 1..K) {
+                if (used[targetColor]) continue
+                if (counts[colorIdx] > maxPerColor[targetColor]) continue
+                var ok = pairRel[colorIdx * stride + colorIdx] == pairRel[targetColor * stride + targetColor]
+                var prev = 1
+                while (ok && prev < colorIdx) {
+                    if (pairRel[colorIdx * stride + prev] != pairRel[targetColor * stride + perm[prev]]) {
+                        ok = false
+                    }
+                    prev++
+                }
+                if (!ok) continue
+                perm[colorIdx] = targetColor
+                used[targetColor] = true
+                dfs(colorIdx + 1)
+                used[targetColor] = false
+            }
+        }
+        dfs(1)
+        return bestGrid
+    }
+
+    /** PR #1796：星形拓扑二元骨架（1=中心亲本, 2=副亲本）按副位贡献度将高优副色分配到最优空位。 */
+    private fun assignStarSecondaryColors(
+        binaryGrid: ByteArray,
+        binCtx: FastMultiEvalContext,
+        fullCtx: FastMultiEvalContext,
+        secondaryBudgets: IntArray,
+        isUnlimited: Boolean,
+    ): ByteArray {
+        val spots = FlowerEmpiricalEval.computeSecondarySpotContributions(binaryGrid, binCtx, hubColorIdx = 1)
+        val out = binaryGrid.copyOf()
+        val numSecondary = fullCtx.numColors - 1
+        if (spots.isEmpty() || numSecondary <= 0) return out
+
+        val stride = fullCtx.stride
+        val secOrder = (2..fullCtx.numColors).sortedWith(
+            compareByDescending<Int> { fullCtx.pairRanks[1 * stride + it] }
+                .thenBy { if (isUnlimited) 0 else secondaryBudgets[it - 2] },
+        )
+
+        val remaining = IntArray(numSecondary) { idx ->
+            if (isUnlimited) {
+                max(1, ceil(spots.size.toDouble() / numSecondary.toDouble()).toInt())
+            } else {
+                secondaryBudgets[idx]
+            }
+        }
+        var spotIdx = 0
+        // 优先确保每种有预算的副色至少分到 1 个高贡献位，其余按目标优先级顺序填充
+        for (color in secOrder) {
+            val sIdx = color - 2
+            if (remaining[sIdx] > 0 && spotIdx < spots.size) {
+                out[spots[spotIdx++].cellIdx] = color.toByte()
+                remaining[sIdx]--
+            }
+        }
+        for (color in secOrder) {
+            val sIdx = color - 2
+            while (remaining[sIdx] > 0 && spotIdx < spots.size) {
+                out[spots[spotIdx++].cellIdx] = color.toByte()
+                remaining[sIdx]--
+            }
+        }
+        // 未能分到预算的溢出副位清零
+        while (spotIdx < spots.size) {
+            out[spots[spotIdx++].cellIdx] = 0
+        }
+        return out
+    }
+
+    private fun buildEmpiricalSeeds(
+        rows: Int,
+        cols: Int,
+        baseGrid: ByteArray,
+        ctx: FastMultiEvalContext,
+        quantityMode: QuantityMode,
+        maxPerColor: IntArray,
+        effMaxTotal: Int,
+        isUnlimited: Boolean,
+    ): List<ByteArray> {
+        val K = ctx.numColors
+        val stride = ctx.stride
+        val pairRel = ctx.pairRel
+        val seeds = ArrayList<ByteArray>()
+
+        // 1. 单色自交：2×2 独立块，支持 (dr=4, dc=4) 与 (dr=3, dc=3) 间隔
+        if (K == 1 && pairRel[1 * stride + 1].toInt() == 1) {
+            val cap = if (isUnlimited) rows * cols else min(maxPerColor[1], effMaxTotal)
+            for (step in intArrayOf(4, 3)) {
+                val g = baseGrid.copyOf()
+                var placed = 0
+                var r = 0
+                while (r < rows && placed < cap) {
+                    var c = 0
+                    while (c < cols && placed < cap) {
+                        val block = intArrayOf(
+                            r * cols + c,
+                            if (c + 1 < cols) r * cols + (c + 1) else -1,
+                            if (r + 1 < rows) (r + 1) * cols + c else -1,
+                            if (r + 1 < rows && c + 1 < cols) (r + 1) * cols + (c + 1) else -1,
+                        )
+                        for (idx in block) {
+                            if (idx >= 0 && g[idx].toInt() == 0 && placed < cap) {
+                                g[idx] = 1
+                                placed++
+                            }
+                        }
+                        c += step
+                    }
+                    r += step
+                }
+                if (placed > 0) seeds.add(g)
+            }
+            return seeds
+        }
+
+        // 2. 双色异交实证种子（孤立 1+1、M3 1+4 斜角星、交错 2×n 条带）
+        if (K == 2 && pairRel[1 * stride + 2].toInt() == 1) {
+            val cap1 = if (isUnlimited) rows * cols else maxPerColor[1]
+            val cap2 = if (isUnlimited) rows * cols else maxPerColor[2]
+
+            // 2a. 孤立 1+1 对：2 格间距 (dy=3, dx=4) 与 1 格间距 (dy=2, dx=3)
+            for ((dy, dx) in listOf(3 to 4, 2 to 3)) {
+                val g = baseGrid.copyOf()
+                var u1 = 0
+                var u2 = 0
+                var r = 0
+                while (r < rows && u1 < cap1 && u2 < cap2 && u1 + u2 + 2 <= effMaxTotal) {
+                    var c = 0
+                    while (c + 1 < cols && u1 < cap1 && u2 < cap2 && u1 + u2 + 2 <= effMaxTotal) {
+                        val i1 = r * cols + c
+                        val i2 = r * cols + c + 1
+                        if (g[i1].toInt() == 0 && g[i2].toInt() == 0) {
+                            g[i1] = 1
+                            g[i2] = 2
+                            u1++
+                            u2++
+                        }
+                        c += dx
+                    }
+                    r += dy
+                }
+                if (u1 > 0 && u2 > 0) seeds.add(g)
+            }
+
+            // 2b. M3 偏斜库存 1+4 斜角星（四个同色角互不相邻，零无效邻株稀释）
+            if (ctx.breedingModel == BreedingModel.M3 && rows >= 3 && cols >= 3) {
+                val scarceCol = if (cap1 <= cap2) 1 else 2
+                val abundCol = if (scarceCol == 1) 2 else 1
+                val scarceCap = if (scarceCol == 1) cap1 else cap2
+                val abundCap = if (abundCol == 1) cap1 else cap2
+                if (scarceCap > 0 && abundCap >= 2 * scarceCap) {
+                    for (step in intArrayOf(5, 4)) {
+                        for (balancedShare in booleanArrayOf(true, false)) {
+                            val g = baseGrid.copyOf()
+                            var uS = 0
+                            var uA = 0
+                            val perStarLimit = if (balancedShare) min(4, max(1, abundCap / scarceCap)) else 4
+                            var r = 1
+                            while (r < rows - 1 && uS < scarceCap && uS + uA < effMaxTotal) {
+                                var c = 1
+                                while (c < cols - 1 && uS < scarceCap && uS + uA < effMaxTotal) {
+                                    val center = r * cols + c
+                                    if (g[center].toInt() == 0) {
+                                        val corners = intArrayOf(
+                                            (r - 1) * cols + (c - 1),
+                                            (r - 1) * cols + (c + 1),
+                                            (r + 1) * cols + (c - 1),
+                                            (r + 1) * cols + (c + 1),
+                                        )
+                                        val availCorners = corners.filter { g[it].toInt() == 0 }
+                                        val take = min(perStarLimit, min(availCorners.size, min(abundCap - uA, effMaxTotal - uS - uA - 1)))
+                                        if (take >= 1) {
+                                            g[center] = scarceCol.toByte()
+                                            uS++
+                                            for (k in 0 until take) {
+                                                g[availCorners[k]] = abundCol.toByte()
+                                                uA++
+                                            }
+                                        }
+                                    }
+                                    c += step
+                                }
+                                r += step
+                            }
+                            if (uS > 0 && uA > 0) seeds.add(g)
+                        }
+                    }
+                }
+            }
+
+            // 2c. 紧凑 2×n 交错条带（ABAB / BABA，行间留 1 格出苗走道）
+            if (rows >= 2 && cols >= 2) {
+                for (stripeStep in intArrayOf(3, 4)) {
+                    val g = baseGrid.copyOf()
+                    var u1 = 0
+                    var u2 = 0
+                    var r = 0
+                    while (r < rows && u1 + u2 < effMaxTotal) {
+                        for (dr in 0..1) {
+                            val rr = r + dr
+                            if (rr >= rows) break
+                            for (c in 0 until cols) {
+                                val idx = rr * cols + c
+                                if (g[idx].toInt() != 0 || u1 + u2 >= effMaxTotal) continue
+                                val want = if ((rr + c) % 2 == 0) 1 else 2
+                                if (want == 1 && u1 < cap1) {
+                                    g[idx] = 1
+                                    u1++
+                                } else if (want == 2 && u2 < cap2) {
+                                    g[idx] = 2
+                                    u2++
+                                }
+                            }
+                        }
+                        r += stripeStep
+                    }
+                    if (u1 > 0 && u2 > 0) seeds.add(g)
+                }
+            }
+        }
+        return seeds
+    }
+
     private fun solveMultiColorOnCanvas(
         ctx: FastMultiEvalContext,
         obstacles: BooleanArray,
@@ -54,7 +336,7 @@ internal object FlowerHybridPlanner {
         strictNoByproduct: Boolean,
         objective: SolveObjective,
         expanded: Boolean,
-        balancedGrid: ByteArray? = null,
+        extraSeeds: List<ByteArray> = emptyList(),
     ): Pair<ByteArray, CandidateScore> {
         val rows = ctx.rows
         val cols = ctx.cols
@@ -213,7 +495,7 @@ internal object FlowerHybridPlanner {
         fun mapBinarySkeleton(
             isEmptyFn: (Int, Int) -> Boolean,
             groupFn: (Int, Int) -> Int,
-            axisMode: Int, // 0=col, 1=row, 2=diag, 3=interleave
+            axisMode: Int,
         ): ByteArray {
             val g = baseGrid.copyOf()
             val cells0 = ArrayList<Int>()
@@ -355,7 +637,8 @@ internal object FlowerHybridPlanner {
         }
 
         val candidates = ArrayList<ByteArray>()
-        if (balancedGrid != null) candidates.add(balancedGrid)
+        candidates.addAll(extraSeeds)
+        candidates.addAll(buildEmpiricalSeeds(rows, cols, baseGrid, ctx, quantityMode, maxPerColor, effMaxTotal, isUnlimited))
         if (!isUnlimited && effMaxTotal <= 36) {
             candidates.add(buildGreedySeed(objective))
             if (objective == SolveObjective.MAX_EXPECTED) candidates.add(buildGreedySeed(SolveObjective.MAX_JUDGMENTS))
@@ -585,10 +868,12 @@ internal object FlowerHybridPlanner {
             }
         }
 
-        return globalBestGrid to globalBestScore
+        val alignedGrid = applyRecipeAutomorphisms(globalBestGrid, ctx, maxPerColor, strictNoByproduct, objective)
+        val alignedScore = if (alignedGrid === globalBestGrid) globalBestScore else fastEvaluateMultiGrid(alignedGrid, ctx)
+        return alignedGrid to alignedScore
     }
 
-    /** 多配方 / 单配方统一快速阵型求解器 */
+    /** 多配方 / 单配方统一快速阵型求解器（M3/M1 实证重写版） */
     fun solveMultiRecipeFlowerLayout(
         input: SolveMultiRecipeParams,
         expanded: Boolean = false,
@@ -617,25 +902,52 @@ internal object FlowerHybridPlanner {
         val parentColors = topology.parentColors
         val targetColorSet = topology.targetColors.toSet()
         val unbounded = params.spaceMode == SpaceMode.UNBOUNDED
-        val perColorBudget = IntArray(parentColors.size) { params.colorCounts[parentColors[it]] ?: 4 }
-        val targetTotal = if (params.quantityMode == QuantityMode.AUTO_SPLIT) params.totalCount else perColorBudget.sum()
+        val rawBudget = IntArray(parentColors.size) { params.colorCounts[parentColors[it]] ?: 4 }
+
+        // PR #1796 单配方异交固定配对库存上限裁剪：防止 1+99 偏斜库存无意义拉大画布（M1 至多 2*min，M3 至多 5*min）
+        val isSingleHetero = recipes.size == 1 && parentColors.size == 2 && recipes[0].parentA != recipes[0].parentB
+        val perColorBudget = if (isSingleHetero && params.quantityMode == QuantityMode.FIXED_PAIR) {
+            val minStock = min(rawBudget[0], rawBudget[1])
+            val maxPartner = if (params.breedingModel == BreedingModel.M1) minStock else 4 * minStock
+            intArrayOf(min(rawBudget[0], maxPartner), min(rawBudget[1], maxPartner))
+        } else {
+            rawBudget
+        }
+        val targetTotal = if (params.quantityMode == QuantityMode.AUTO_SPLIT) {
+            params.totalCount
+        } else if (isSingleHetero && params.quantityMode == QuantityMode.FIXED_PAIR) {
+            val minStock = min(rawBudget[0], rawBudget[1])
+            val capTotal = if (params.breedingModel == BreedingModel.M1) 2 * minStock else 5 * minStock
+            min(perColorBudget.sum(), capTotal)
+        } else {
+            perColorBudget.sum()
+        }
 
         val openGrass = if (unbounded) true else params.boundaryMode == BoundaryMode.OPEN_GRASS
         val byproductRisks = getMultiRecipeByproductColors(recipes, recipes.firstOrNull()?.id)
         val needsSparse = params.strictNoByproduct && byproductRisks.isNotEmpty()
         val areaFactor = when {
+            targetTotal <= 60 -> 3.2
             needsSparse -> 2.6
-            params.objective == SolveObjective.MAX_EXPECTED -> 2.2
-            else -> 1.8
+            else -> 2.2
         }
         val maxSide = if (expanded) EXPANDED_SEARCH_SIDE else MULTI_SEARCH_SIDE
         val baseSide = min(maxSide, ceil(sqrt(targetTotal * areaFactor)).toInt() + 3)
-        val workRows = if (unbounded) max(6, baseSide) else customSide(params.rows)
-        val workCols = if (unbounded) max(7, baseSide) else customSide(params.cols)
-        val workObstacles = if (unbounded) {
-            BooleanArray(workRows * workCols)
+
+        val origRows = if (unbounded) max(6, baseSide) else customSide(params.rows)
+        val origCols = if (unbounded) max(7, baseSide) else customSide(params.cols)
+        val shouldTranspose = !unbounded && origRows > origCols
+        val workRows = if (shouldTranspose) origCols else origRows
+        val workCols = if (shouldTranspose) origRows else origCols
+        val origObstacles = if (unbounded) {
+            BooleanArray(origRows * origCols)
         } else {
-            BooleanArray(workRows * workCols) { params.obstacles?.getOrNull(it) == true }
+            BooleanArray(origRows * origCols) { params.obstacles?.getOrNull(it) == true }
+        }
+        val workObstacles = if (shouldTranspose) {
+            transposeBoolArray(origObstacles, origRows, origCols)
+        } else {
+            origObstacles
         }
 
         val ctx = createFastMultiEvalContext(
@@ -648,26 +960,78 @@ internal object FlowerHybridPlanner {
             effectiveRate = params.effectiveRate,
             targetRanks = params.targetRanks,
             trialRoute = recipes.firstOrNull()?.id,
+            breedingModel = params.breedingModel,
         )
 
-        val balancedGrid = if (ctx.rankCount > 1) {
+        val extraSeeds = ArrayList<ByteArray>()
+        if (ctx.rankCount > 1) {
             val balCtx = FastMultiEvalContext(
-                ctx.rows, ctx.cols, ctx.openGrass, ctx.numColors, ctx.stride,
-                ctx.pairRel, ctx.pairRanks, 1, ctx.neighborRanks, ctx.padCols,
-                SlotBuffer((ctx.rows + 2) * ctx.padCols, params.effectiveRate),
+                rows = ctx.rows,
+                cols = ctx.cols,
+                openGrass = ctx.openGrass,
+                numColors = ctx.numColors,
+                stride = ctx.stride,
+                pairRel = ctx.pairRel,
+                pairRanks = ctx.pairRanks,
+                rankCount = 1,
+                breedingModel = ctx.breedingModel,
+                newColorShare = ctx.newColorShare,
+                buf = FlowerEmpiricalEval.EmpiricalEvalBuffers(ctx.rows, ctx.cols, params.effectiveRate),
             )
-            solveMultiColorOnCanvas(
-                balCtx, workObstacles, params.quantityMode, perColorBudget, targetTotal,
-                params.strictNoByproduct, params.objective, expanded, null,
-            ).first
-        } else {
-            null
+            extraSeeds.add(
+                solveMultiColorOnCanvas(
+                    balCtx, workObstacles, params.quantityMode, perColorBudget, targetTotal,
+                    params.strictNoByproduct, params.objective, expanded,
+                ).first,
+            )
         }
 
-        val (solGrid, _) = solveMultiColorOnCanvas(
+        // PR #1796 星形多配方快速路径：先求 (hub, sec) 二元骨架，再按副位贡献分配各副色
+        if (topology.kind == MultiRecipeTopologyKind.STAR && parentColors.size >= 3) {
+            val binPairRel = ByteArray(9)
+            binPairRel[1 * 3 + 2] = 1
+            binPairRel[2 * 3 + 1] = 1
+            binPairRel[1 * 3 + 1] = ctx.pairRel[1 * ctx.stride + 1]
+            val binCtx = FastMultiEvalContext(
+                rows = workRows,
+                cols = workCols,
+                openGrass = openGrass,
+                numColors = 2,
+                stride = 3,
+                pairRel = binPairRel,
+                pairRanks = IntArray(9),
+                rankCount = 1,
+                breedingModel = params.breedingModel,
+                newColorShare = ctx.newColorShare,
+                buf = FlowerEmpiricalEval.EmpiricalEvalBuffers(workRows, workCols, params.effectiveRate),
+            )
+            val secBudgetSum = (1 until perColorBudget.size).sumOf { perColorBudget[it] }
+            val binGrid = solveMultiColorOnCanvas(
+                binCtx,
+                workObstacles,
+                params.quantityMode,
+                intArrayOf(perColorBudget[0], secBudgetSum),
+                targetTotal,
+                params.strictNoByproduct,
+                params.objective,
+                expanded,
+            ).first
+            extraSeeds.add(
+                assignStarSecondaryColors(
+                    binaryGrid = binGrid,
+                    binCtx = binCtx,
+                    fullCtx = ctx,
+                    secondaryBudgets = perColorBudget.copyOfRange(1, perColorBudget.size),
+                    isUnlimited = params.quantityMode == QuantityMode.UNLIMITED,
+                ),
+            )
+        }
+
+        val (solvedWorkGrid, _) = solveMultiColorOnCanvas(
             ctx, workObstacles, params.quantityMode, perColorBudget, targetTotal,
-            params.strictNoByproduct, params.objective, expanded, balancedGrid,
+            params.strictNoByproduct, params.objective, expanded, extraSeeds,
         )
+        val solGrid = if (shouldTranspose) transposeGrid(solvedWorkGrid, workRows, workCols) else solvedWorkGrid
 
         val outRows: Int
         val outCols: Int
@@ -675,13 +1039,13 @@ internal object FlowerHybridPlanner {
         val outObstacles: BooleanArray
 
         if (unbounded) {
-            var minR = workRows
+            var minR = origRows
             var maxR = -1
-            var minC = workCols
+            var minC = origCols
             var maxC = -1
-            for (r in 0 until workRows) {
-                for (c in 0 until workCols) {
-                    if (solGrid[r * workCols + c] > 0) {
+            for (r in 0 until origRows) {
+                for (c in 0 until origCols) {
+                    if (solGrid[r * origCols + c] > 0) {
                         if (r < minR) minR = r
                         if (r > maxR) maxR = r
                         if (c < minC) minC = c
@@ -700,7 +1064,7 @@ internal object FlowerHybridPlanner {
             if (maxR >= minR) {
                 for (r in minR..maxR) {
                     for (c in minC..maxC) {
-                        val v = solGrid[r * workCols + c].toInt()
+                        val v = solGrid[r * origCols + c].toInt()
                         if (v in 1..parentColors.size) {
                             arr[(r - minR + padTop) * outCols + (c - minC + padLeft)] =
                                 FlowerPlantCell(params.family, parentColors[v - 1])
@@ -710,9 +1074,9 @@ internal object FlowerHybridPlanner {
             }
             outCells = arr.toList()
         } else {
-            outRows = workRows
-            outCols = workCols
-            outObstacles = workObstacles
+            outRows = origRows
+            outCols = origCols
+            outObstacles = origObstacles
             outCells = List(solGrid.size) { idx ->
                 val v = solGrid[idx].toInt()
                 if (v in 1..parentColors.size) FlowerPlantCell(params.family, parentColors[v - 1]) else null

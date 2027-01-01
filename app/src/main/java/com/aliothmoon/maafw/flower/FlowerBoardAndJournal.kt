@@ -280,6 +280,9 @@ object FlowerBoardAndJournal {
         }
     }
 
+    /** PR #1796：社区暂定每日共享品质上限 `[普通/白, 蓝, 紫, 金]`。 */
+    val COMMUNITY_DAILY_CAPS: IntArray = intArrayOf(10, 10, 8, 6)
+
     data class CappedYieldResult(val remaining: Int, val expected: Double, val hit: Double)
 
     fun cappedYield(pmf: DoubleArray, limit: Int, used: Int): CappedYieldResult {
@@ -292,6 +295,43 @@ object FlowerBoardAndJournal {
             if (k >= remaining) hit += prob
         }
         return CappedYieldResult(remaining, expected, hit)
+    }
+
+    data class CappedSharedYieldResult(
+        val remaining: Int,
+        val cappedTotal: Double,
+        val cappedTarget: Double,
+        val hit: Double,
+    )
+
+    /**
+     * PR #1796：同一品质下目标新色、副产物与亲本克隆共享每日上限，按当日该品质总产出 `n` 等比截断。
+     */
+    fun cappedSharedYield(
+        pmfTotal: DoubleArray,
+        targetMassByTotal: DoubleArray,
+        limit: Int,
+        used: Int,
+    ): CappedSharedYieldResult {
+        val remaining = max(0, limit - used)
+        var cappedTotal = 0.0
+        var cappedTarget = 0.0
+        var hit = 0.0
+        for (n in pmfTotal.indices) {
+            val prob = pmfTotal[n]
+            cappedTotal += prob * min(n, remaining)
+            if (n >= remaining) hit += prob
+            val tMass = targetMassByTotal.getOrElse(n) { 0.0 }
+            if (n > 0 && tMass > 0.0 && remaining > 0) {
+                cappedTarget += tMass * min(1.0, remaining.toDouble() / n.toDouble())
+            }
+        }
+        return CappedSharedYieldResult(
+            remaining = remaining,
+            cappedTotal = cappedTotal,
+            cappedTarget = cappedTarget,
+            hit = hit,
+        )
     }
 
     fun validSnapshot(value: GardenSnapshot): Boolean {
@@ -351,7 +391,12 @@ object FlowerBoardAndJournal {
         return g.copy(rows = rows, cols = cols, cells = cells, obstacles = obstacles)
     }
 
-    data class JournalSummaryGroup(val garden: GardenSnapshot, val n: Int, val delta: Double)
+    data class JournalSummaryGroup(
+        val model: String,
+        val garden: GardenSnapshot,
+        val n: Int,
+        val delta: Double,
+    )
     data class JournalSummary(
         val totals: IntArray,
         val days: List<Pair<String, Int>>,
@@ -361,20 +406,23 @@ object FlowerBoardAndJournal {
     fun summarizeJournal(rows: List<FlowerObservation>): JournalSummary {
         val totals = IntArray(4)
         val days = HashMap<String, Int>()
-        val groups = LinkedHashMap<GardenSnapshot, Pair<Int, Double>>()
+        val groups = LinkedHashMap<Pair<String, GardenSnapshot>, Pair<Int, Double>>()
         for (row in rows) {
             val actual = row.actual ?: continue
             if (row.interference || actual.size != 4) continue
             val count = actual.sum()
             for (i in 0 until 4) totals[i] += actual[i]
             days[row.day] = (days[row.day] ?: 0) + count
-            val prev = groups[row.garden] ?: (0 to 0.0)
-            groups[row.garden] = (prev.first + 1) to (prev.second + (count - row.predicted))
+            // PR #1796：未标注 model 的旧版历史记录继续计入总量与按日统计，但不混入 M3/M1 校准分组。
+            val modelId = row.model?.takeIf { it.isNotBlank() } ?: continue
+            val key = modelId to row.garden
+            val prev = groups[key] ?: (0 to 0.0)
+            groups[key] = (prev.first + 1) to (prev.second + (count - row.predicted))
         }
         return JournalSummary(
             totals = totals,
             days = days.entries.sortedBy { it.key }.map { it.key to it.value },
-            groups = groups.entries.map { (g, v) -> JournalSummaryGroup(g, v.first, v.second) },
+            groups = groups.entries.map { (key, v) -> JournalSummaryGroup(key.first, key.second, v.first, v.second) },
         )
     }
 

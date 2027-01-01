@@ -35,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.flower.BoundaryMode
+import com.aliothmoon.maafw.flower.BreedingModel
 import com.aliothmoon.maafw.flower.FlowerBoardAndJournal
 import com.aliothmoon.maafw.flower.FlowerCatalog
 import com.aliothmoon.maafw.flower.FlowerColorId
@@ -64,6 +66,7 @@ import com.aliothmoon.maafw.flower.FlowerDetailEntry
 import com.aliothmoon.maafw.flower.FlowerFamilyId
 import com.aliothmoon.maafw.flower.FlowerPlantCell
 import com.aliothmoon.maafw.flower.FlowerRecipe
+import com.aliothmoon.maafw.flower.FlowerYield
 import com.aliothmoon.maafw.flower.MAX_FLOWER_STOCK
 import com.aliothmoon.maafw.flower.SolveObjective
 import com.aliothmoon.maafw.flower.SpaceMode
@@ -96,6 +99,10 @@ internal fun PlannerTabContent(
     onBoundaryModeChange: (BoundaryMode) -> Unit,
     objective: SolveObjective,
     onObjectiveChange: (SolveObjective) -> Unit,
+    breedingModel: BreedingModel,
+    onBreedingModelChange: (BreedingModel) -> Unit,
+    baseRatePct: Double,
+    onBaseRatePctChange: (Double) -> Unit,
     guestWaterCount: Int,
     onGuestWaterChange: (Int) -> Unit,
     npcWaterCount: Int,
@@ -307,6 +314,47 @@ internal fun PlannerTabContent(
                         label = { Text(stringResource(R.string.flower_workbench_obj_max_judgments)) },
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.flower_workbench_breeding_model_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = breedingModel == BreedingModel.M3,
+                        onClick = { onBreedingModelChange(BreedingModel.M3) },
+                        label = { Text(stringResource(R.string.flower_workbench_model_m3)) },
+                    )
+                    FilterChip(
+                        selected = breedingModel == BreedingModel.M1,
+                        onClick = { onBreedingModelChange(BreedingModel.M1) },
+                        label = { Text(stringResource(R.string.flower_workbench_model_m1)) },
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.flower_workbench_model_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                val effectivePct = FlowerCatalog.computeEffectiveBreedingRate(
+                    baseRatePct / 100.0,
+                    guestWaterCount,
+                    npcWaterCount,
+                ) * 100.0
+                Text(
+                    text = stringResource(R.string.flower_workbench_base_rate_fmt, baseRatePct, effectivePct),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Slider(
+                    value = baseRatePct.toFloat().coerceIn(5f, 65f),
+                    onValueChange = { v ->
+                        val snapped = (kotlin.math.round(v * 10.0) / 10.0).coerceIn(5.0, 65.0)
+                        onBaseRatePctChange(snapped)
+                    },
+                    valueRange = 5f..65f,
+                )
                 Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -375,6 +423,31 @@ internal fun PlannerTabContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.flower_workbench_empirical_detail_fmt,
+                            y.effectiveTargetAttempts,
+                            eval.targetJudgments,
+                            y.expectedCloneYield,
+                            y.expectedTotalOffspring,
+                            y.newColorShare * 100.0,
+                            (1.0 - y.newColorShare) * 100.0,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (eval.invalidNeighborPairs > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.flower_workbench_invalid_neighbors_hint_fmt,
+                                eval.invalidNeighborPairs,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                     if (placement.wasTrimmed) {
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -466,6 +539,91 @@ internal fun PlannerTabContent(
                                     modifier = Modifier.width(46.dp),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
+                            }
+                        }
+                    }
+
+                    // PR #1796：每日共享品质限额试算（默认社区暂定 [10, 10, 8, 6]）
+                    val activeQualities = remember(y.byQuality) {
+                        y.byQuality.filter { it.hasTargetGrade || it.expectedTotal > 1e-9 }
+                    }
+                    if (activeQualities.isNotEmpty()) {
+                        var capMode by remember { mutableStateOf(0) } // 0=off, 1=community
+                        var usedByGrade by remember { mutableStateOf(listOf(0, 0, 0, 0)) }
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.flower_workbench_daily_cap_title),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            FilterChip(
+                                selected = capMode == 1,
+                                onClick = { capMode = if (capMode == 1) 0 else 1 },
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            if (capMode == 1) R.string.flower_workbench_daily_cap_community
+                                            else R.string.flower_workbench_daily_cap_off,
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                        if (capMode == 1) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                activeQualities.forEach { qb ->
+                                    val limit = FlowerBoardAndJournal.COMMUNITY_DAILY_CAPS[qb.qualityIndex]
+                                    val used = usedByGrade[qb.qualityIndex]
+                                    val capped = FlowerBoardAndJournal.cappedSharedYield(
+                                        pmfTotal = qb.pmfTotal,
+                                        targetMassByTotal = qb.targetMassByTotal,
+                                        limit = limit,
+                                        used = used,
+                                    )
+                                    val gradeName = when (qb.qualityIndex) {
+                                        0 -> stringResource(R.string.flower_workbench_grade_common)
+                                        1 -> stringResource(R.string.flower_workbench_grade_blue)
+                                        2 -> stringResource(R.string.flower_workbench_grade_purple)
+                                        else -> stringResource(R.string.flower_workbench_grade_gold)
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.flower_workbench_daily_cap_row_fmt,
+                                                    gradeName,
+                                                    limit,
+                                                    capped.cappedTarget,
+                                                    capped.cappedTotal,
+                                                    capped.hit * 100.0,
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                        StepperControl(
+                                            label = stringResource(R.string.flower_workbench_daily_cap_used),
+                                            value = used,
+                                            min = 0,
+                                            max = limit,
+                                            onChange = { nextUsed ->
+                                                usedByGrade = usedByGrade.toMutableList().also {
+                                                    it[qb.qualityIndex] = nextUsed.coerceIn(0, limit)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

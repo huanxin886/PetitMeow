@@ -99,17 +99,18 @@ object FlowerHybrid {
         options: GardenEvaluationOptions = GardenEvaluationOptions(),
     ): GardenEvaluation = FlowerHybridGenetics.evaluateGarden(rows, cols, cells, options)
 
-    /** 估算当前阵型在给定参考概率与浇水加成下的次日目标花色产出期望与概率分布。 */
+    /** 估算当前阵型在给定参考概率、杂交模型（M3/M1）与浇水加成下的次日产出期望、克隆量与品质分布。 */
     fun estimateYieldDistribution(
         rows: Int,
         cols: Int,
         cells: List<FlowerPlantCell?>,
         options: GardenEvaluationOptions = GardenEvaluationOptions(),
-        baseRate: Double = 0.08,
+        baseRate: Double = (FlowerYield.MODEL_DEFAULT_BASE_RATE_PCT[options.breedingModel] ?: 28.0) / 100.0,
         guestWaterCount: Int = 0,
         npcWaterCount: Int = 0,
         seed: Int = FlowerYield.DEFAULT_YIELD_SEED,
         sampleCount: Int = FlowerYield.DEFAULT_YIELD_SAMPLE_COUNT,
+        newColorShare: Double = FlowerYield.EMPIRICAL_NEW_COLOR_SHARE,
     ): YieldEstimate = FlowerHybridGenetics.estimateYieldDistribution(
         rows = rows,
         cols = cols,
@@ -120,6 +121,7 @@ object FlowerHybrid {
         npcWaterCount = npcWaterCount,
         seed = seed,
         sampleCount = sampleCount,
+        newColorShare = newColorShare,
     )
 
     fun isBetterScore(
@@ -127,19 +129,7 @@ object FlowerHybrid {
         b: CandidateScore,
         strictNoByproduct: Boolean,
         objective: SolveObjective,
-    ): Boolean = FlowerHybridGenetics.isBetterScore(a, b, strictNoByproduct, objective)
-
-    internal class SlotBuffer(size: Int, rate: Double) {
-        val rate: Double = rate.coerceIn(0.005, 0.95)
-        val total = IntArray(size)
-        val target = IntArray(size)
-        val touched = IntArray(size)
-        val totalByDegree = IntArray(5)
-        val targetByDegree = IntArray(5)
-        val dp = DoubleArray(57)
-        val reduced = IntArray(5)
-        val cache = HashMap<Long, Double>(1024)
-    }
+    ): Boolean = FlowerEmpiricalEval.isBetterScore(a, b, strictNoByproduct, objective)
 
     internal class FastMultiEvalContext(
         val rows: Int,
@@ -150,9 +140,9 @@ object FlowerHybrid {
         val pairRel: ByteArray,
         val pairRanks: IntArray,
         val rankCount: Int,
-        val neighborRanks: IntArray,
-        val padCols: Int,
-        val slots: SlotBuffer,
+        val breedingModel: BreedingModel,
+        val newColorShare: Double,
+        val buf: FlowerEmpiricalEval.EmpiricalEvalBuffers,
     )
 
 
@@ -166,6 +156,8 @@ object FlowerHybrid {
         effectiveRate: Double,
         targetRanks: Map<FlowerColorId, Int> = emptyMap(),
         trialRoute: String? = null,
+        breedingModel: BreedingModel = FlowerYield.DEFAULT_BREEDING_MODEL,
+        newColorShare: Double = FlowerYield.EMPIRICAL_NEW_COLOR_SHARE,
     ): FastMultiEvalContext = FlowerHybridGenetics.createFastMultiEvalContext(
         rows = rows,
         cols = cols,
@@ -176,13 +168,15 @@ object FlowerHybrid {
         effectiveRate = effectiveRate,
         targetRanks = targetRanks,
         trialRoute = trialRoute,
+        breedingModel = breedingModel,
+        newColorShare = newColorShare,
     )
 
     internal fun fastEvaluateMultiGrid(
         grid: ByteArray,
         ctx: FastMultiEvalContext,
-        rankChecks: IntArray? = null,
-    ): CandidateScore = FlowerHybridGenetics.fastEvaluateMultiGrid(grid, ctx, rankChecks)
+        rankChecks: IntArray? = if (ctx.rankCount > 1) IntArray(ctx.rankCount) else null,
+    ): CandidateScore = FlowerEmpiricalEval.fastEvaluateMultiGrid(grid, ctx, rankChecks)
 
     /** 分析多条目标配方的亲本连接拓扑（单配方 / 星形 / 链式 / 非连通） */
     fun getMultiRecipeTopology(recipes: List<FlowerRecipe>): MultiRecipeTopology {

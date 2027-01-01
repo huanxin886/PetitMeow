@@ -42,6 +42,7 @@ import com.aliothmoon.maafw.flower.FlowerHybrid
 import com.aliothmoon.maafw.flower.FlowerPlacementLayout
 import com.aliothmoon.maafw.flower.FlowerScanSyncCoordinator
 import com.aliothmoon.maafw.flower.FlowerWorkbenchStore
+import com.aliothmoon.maafw.flower.FlowerYield
 import com.aliothmoon.maafw.flower.GardenEvaluation
 import com.aliothmoon.maafw.flower.GardenEvaluationOptions
 import com.aliothmoon.maafw.flower.QuantityMode
@@ -186,6 +187,10 @@ fun FlowerWorkbenchScreen(
     var spaceMode by remember { mutableStateOf(SpaceMode.CUSTOM) }
     var boundaryMode by remember { mutableStateOf(BoundaryMode.OPEN_GRASS) }
     var objective by remember { mutableStateOf(SolveObjective.MAX_EXPECTED) }
+    var breedingModel by remember { mutableStateOf(FlowerYield.DEFAULT_BREEDING_MODEL) }
+    var baseRatePct by remember {
+        mutableStateOf(FlowerYield.MODEL_DEFAULT_BASE_RATE_PCT[FlowerYield.DEFAULT_BREEDING_MODEL] ?: 28.0)
+    }
     var guestWaterCount by remember { mutableIntStateOf(4) }
     var npcWaterCount by remember { mutableIntStateOf(0) }
     var strictNoByproduct by remember { mutableStateOf(false) }
@@ -252,6 +257,8 @@ fun FlowerWorkbenchScreen(
         spaceMode,
         boundaryMode,
         objective,
+        breedingModel,
+        baseRatePct,
         guestWaterCount,
         npcWaterCount,
         strictNoByproduct,
@@ -264,7 +271,8 @@ fun FlowerWorkbenchScreen(
             return@LaunchedEffect
         }
         solving = true
-        val effectiveRate = FlowerCatalog.computeEffectiveBreedingRate(0.08, guestWaterCount, npcWaterCount)
+        val baseRate = (baseRatePct / 100.0).coerceIn(0.005, 0.95)
+        val effectiveRate = FlowerCatalog.computeEffectiveBreedingRate(baseRate, guestWaterCount, npcWaterCount)
         val obstacleArray = BooleanArray(rows * cols) { idx ->
             val r = idx / cols
             val c = idx % cols
@@ -283,6 +291,7 @@ fun FlowerWorkbenchScreen(
                     quantityMode = QuantityMode.UNLIMITED,
                     strictNoByproduct = strictNoByproduct,
                     objective = objective,
+                    breedingModel = breedingModel,
                     effectiveRate = effectiveRate,
                 ),
             )
@@ -293,6 +302,7 @@ fun FlowerWorkbenchScreen(
                 boundaryMode = placementLayout.boundaryMode,
                 targetFamily = selectedFamily,
                 targetColors = selectedRecipes.map { it.result }.distinct(),
+                breedingModel = breedingModel,
             )
             val evaluation = FlowerHybrid.evaluateGarden(
                 placementLayout.rows,
@@ -305,7 +315,7 @@ fun FlowerWorkbenchScreen(
                 cols = placementLayout.cols,
                 cells = placementLayout.cells,
                 options = evalOpts,
-                baseRate = 0.08,
+                baseRate = baseRate,
                 guestWaterCount = guestWaterCount,
                 npcWaterCount = npcWaterCount,
             )
@@ -453,6 +463,13 @@ fun FlowerWorkbenchScreen(
                     onBoundaryModeChange = { boundaryMode = it },
                     objective = objective,
                     onObjectiveChange = { objective = it },
+                    breedingModel = breedingModel,
+                    onBreedingModelChange = { nextModel ->
+                        baseRatePct = FlowerYield.switchBreedingModel(breedingModel, nextModel, baseRatePct)
+                        breedingModel = nextModel
+                    },
+                    baseRatePct = baseRatePct,
+                    onBaseRatePctChange = { baseRatePct = it.coerceIn(5.0, 65.0) },
                     guestWaterCount = guestWaterCount,
                     onGuestWaterChange = { guestWaterCount = it.coerceIn(0, 4) },
                     npcWaterCount = npcWaterCount,

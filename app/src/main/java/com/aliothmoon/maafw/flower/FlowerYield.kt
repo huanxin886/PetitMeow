@@ -1,56 +1,70 @@
 package com.aliothmoon.maafw.flower
 
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.exp
-import kotlin.math.floor
-import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 
 /**
- * 花卉杂交次日目标产量概率分布引擎（保留同一次判定的互斥关系，对应上游 `flowerYield.ts` / #1081）。
+ * 花卉杂交次日目标产量概率分布引擎（PR #1796 实证 M3/M1 顺序结算模型，对应上游 `flowerYield.ts`）。
  *
- * 1. 按空位解析计算每个空位与每个目标花色的精确期望产出；
- * 2. 将（相关花株、目标可达空位）二分图拆分为连通分量；
- * 3. 对每个分量优先执行精确前沿 DP（纯目标位掩码 / 含副产物计数）；超出预算时回退至固定种子
- *    xorshift32 确定性蒙特卡洛抽样，并用对数空间指数倾斜对齐精确均值。
+ * 1. 支持 **M3（发起锁）** 与 **M1（双亲锁）** 两种官方/实测杂交结算模型；
+ * 2. 孤立 1+1 配对（所有亲本邻株数 ≤ 1 且有效出苗槽位互不相交）走零误差解析快路径（`EXACT`）；
+ * 3. 其余任意拓扑执行固定种子 xorshift32 顺序蒙特卡洛抽样（支持动态斜角回退、同花系无效邻株稀释与 4 档品质联合分布）。
  */
 object FlowerYield {
 
+    val DEFAULT_BREEDING_MODEL: BreedingModel = BreedingModel.M3
+    const val EMPIRICAL_NEW_COLOR_SHARE: Double = 0.280876
     const val DEFAULT_YIELD_SEED: Int = 0x517cc1b7
     const val DEFAULT_YIELD_SAMPLE_COUNT: Int = 4096
 
-    internal const val EXACT_PURE_MAX_FRONTIER = 11
-    internal const val EXACT_PURE_WORK_LIMIT = 400_000
-    internal const val EXACT_MIXED_STATE_LIMIT = 4096
-
-    data class YieldTargetCheck(val targetIdx: Int, val count: Int)
-
-    data class YieldPlantInput(
-        val slots: IntArray,
-        val targetChecks: List<YieldTargetCheck>,
-        val totalTargetChecks: Int,
-        val byproductChecks: Int,
+    val MODEL_DEFAULT_BASE_RATE_PCT: Map<BreedingModel, Double> = mapOf(
+        BreedingModel.M3 to 28.0,
+        BreedingModel.M1 to 41.7,
     )
 
-    data class YieldDistributionResult(
+    val QUALITY_GRADE_NAMES: List<String> = listOf("common", "blue", "purple", "gold")
+
+    /** 切换 M3/M1 模型时，若基础概率仍处于原模型默认值则自动联动切至新模型默认值，否则保留用户自定义值。 */
+    fun switchBreedingModel(
+        currentModel: BreedingModel,
+        nextModel: BreedingModel,
+        currentBaseRatePct: Double,
+    ): Double {
+        if (currentModel == nextModel) return currentBaseRatePct
+        val curDefault = MODEL_DEFAULT_BASE_RATE_PCT[currentModel] ?: 28.0
+        val nextDefault = MODEL_DEFAULT_BASE_RATE_PCT[nextModel] ?: 28.0
+        return if (abs(currentBaseRatePct - curDefault) < 0.05) nextDefault else currentBaseRatePct
+    }
+
+    /** 单条 8 邻域同花系配对边：`recipeKind` 0=无效配对（稀释抽签概率）, 1=目标新色, 2=副产物新色。 */
+    data class EmpiricalNeighborEdge(
+        val partnerIdx: Int,
+        val recipeKind: Int,
+        val targetIdx: Int,
+        val resultQuality: Int,
+    )
+
+    data class EmpiricalPlantInput(
+        val orthoSlots: IntArray,
+        val diagSlots: IntArray,
+        val plantQuality: Int,
+        val neighbors: List<EmpiricalNeighborEdge>,
+    )
+
+    data class EmpiricalYieldDistributionResult(
+        val effectiveTargetAttempts: Double,
         val expectedTargetYield: Double,
+        val expectedByproductYield: Double,
+        val expectedCloneYield: Double,
+        val expectedTotalOffspring: Double,
         val atLeastOneProb: Double,
         val maxPossibleYield: Int,
-        val activeTargetSpawnSlots: Int,
         val estimationMethod: YieldEstimationMethod,
         val sampleCount: Int? = null,
         val pmf: DoubleArray,
         val perTargetExpected: DoubleArray,
-    )
-
-    internal data class ComponentPlant(
-        val localSlots: IntArray,
-        val degree: Int,
-        val targetChecks: Int,
-        val byproductChecks: Int,
+        val byQuality: List<QualityYieldBreakdown>,
     )
 
     /** 确定性 xorshift32 伪随机数生成器 */
@@ -66,557 +80,387 @@ object FlowerYield {
         }
     }
 
-    private fun poissonBinomialByDegree(
-        counts: IntArray,
-        p: Double,
-        scratch: DoubleArray? = null,
-    ): Pair<DoubleArray, Int> {
-        var total = 0
-        for (d in 1..4) total += counts[d]
-        val dp = if (scratch != null && scratch.size >= total + 1) scratch else DoubleArray(total + 1)
-        dp[0] = 1.0
-        var len = 1
-        for (d in 1..4) {
-            val n = counts[d]
-            if (n <= 0) continue
-            val q = min(1.0, p / d)
-            val oneMinus = 1.0 - q
-            repeat(n) {
-                dp[len] = dp[len - 1] * q
-                for (k in len - 1 downTo 1) {
-                    dp[k] = dp[k] * oneMinus + dp[k - 1] * q
-                }
-                dp[0] *= oneMinus
-                len++
+    private fun trimTrailingZeros(arr: DoubleArray): DoubleArray {
+        var end = arr.size - 1
+        while (end > 0 && arr[end] <= 1e-15) end--
+        return arr.copyOf(end + 1)
+    }
+
+    private fun convolveBernoulli(pmf: DoubleArray, p: Double): DoubleArray {
+        if (p <= 0.0) return pmf
+        val q = 1.0 - p
+        val out = DoubleArray(pmf.size + 1)
+        for (k in pmf.indices) {
+            val v = pmf[k]
+            if (v == 0.0) continue
+            out[k] += v * q
+            out[k + 1] += v * p
+        }
+        return out
+    }
+
+    private fun convolveQualityJoint(
+        pmf: DoubleArray,
+        targetMass: DoubleArray,
+        pTotal: Double,
+        pTarget: Double,
+    ): Pair<DoubleArray, DoubleArray> {
+        if (pTotal <= 0.0) return pmf to targetMass
+        val pZero = (1.0 - pTotal).coerceAtLeast(0.0)
+        val nextPmf = DoubleArray(pmf.size + 1)
+        val nextMass = DoubleArray(pmf.size + 1)
+        for (n in pmf.indices) {
+            val pv = pmf[n]
+            val mv = targetMass[n]
+            if (pv != 0.0) {
+                nextPmf[n] += pv * pZero
+                nextPmf[n + 1] += pv * pTotal
+                nextMass[n + 1] += pv * pTarget
+            }
+            if (mv != 0.0) {
+                nextMass[n] += mv * pZero
+                nextMass[n + 1] += mv * pTotal
             }
         }
-        return dp to len
+        return nextPmf to nextMass
+    }
+
+    private data class IsolatedActivePair(
+        val u: Int,
+        val v: Int,
+        val edge: EmpiricalNeighborEdge,
+    )
+
+    private fun trySolveExactIsolatedPairs(
+        plants: List<EmpiricalPlantInput>,
+        targetCount: Int,
+        pSpawn: Double,
+        qNew: Double,
+        targetGradesPresent: BooleanArray,
+    ): EmpiricalYieldDistributionResult? {
+        if (plants.any { it.neighbors.size > 1 }) return null
+
+        val activePairs = ArrayList<IsolatedActivePair>()
+        val usedSlots = HashSet<Int>()
+
+        for (u in plants.indices) {
+            val pU = plants[u]
+            val edge = pU.neighbors.firstOrNull() ?: continue
+            val v = edge.partnerIdx
+            if (u >= v) continue
+            val pV = plants[v]
+
+            val slotsU = if (pU.orthoSlots.isNotEmpty()) pU.orthoSlots else pU.diagSlots
+            val slotsV = if (pV.orthoSlots.isNotEmpty()) pV.orthoSlots else pV.diagSlots
+            if (slotsU.isEmpty() && slotsV.isEmpty()) continue
+            if (edge.recipeKind == 0) continue
+
+            // 不同活跃孤立对之间若共享潜在出苗空位，可能产生槽位争抢，需回退至顺序蒙特卡洛。
+            val pairSlots = HashSet<Int>(slotsU.size + slotsV.size)
+            for (s in slotsU) pairSlots.add(s)
+            for (s in slotsV) pairSlots.add(s)
+            for (s in pairSlots) {
+                if (!usedSlots.add(s)) return null
+            }
+
+            activePairs.add(IsolatedActivePair(u, v, edge))
+        }
+
+        val pNew = pSpawn * qNew
+        val pCloneHalf = pSpawn * (1.0 - qNew) * 0.5
+
+        var targetPmf = doubleArrayOf(1.0)
+        val perTargetExpected = DoubleArray(targetCount)
+        var effectiveTargetAttempts = 0.0
+        var expectedTargetYield = 0.0
+        var expectedByproductYield = 0.0
+        var expectedCloneYield = 0.0
+        var expectedTotalOffspring = 0.0
+
+        val qPmf = Array(4) { doubleArrayOf(1.0) }
+        val qMass = Array(4) { doubleArrayOf(0.0) }
+        val qTargetExp = DoubleArray(4)
+        val qByprodExp = DoubleArray(4)
+        val qCloneExp = DoubleArray(4)
+
+        for (pair in activePairs) {
+            val e = pair.edge
+            val qU = plants[pair.u].plantQuality.coerceIn(0, 3)
+            val qV = plants[pair.v].plantQuality.coerceIn(0, 3)
+            val qRes = e.resultQuality.coerceIn(0, 3)
+
+            expectedTotalOffspring += pSpawn
+            expectedCloneYield += pSpawn * (1.0 - qNew)
+            if (e.recipeKind == 1) {
+                effectiveTargetAttempts += 1.0
+                expectedTargetYield += pNew
+                targetPmf = convolveBernoulli(targetPmf, pNew)
+                if (e.targetIdx in 0 until targetCount) {
+                    perTargetExpected[e.targetIdx] += pNew
+                }
+                qTargetExp[qRes] += pNew
+            } else if (e.recipeKind == 2) {
+                expectedByproductYield += pNew
+                qByprodExp[qRes] += pNew
+            }
+            qCloneExp[qU] += pCloneHalf
+            qCloneExp[qV] += pCloneHalf
+
+            for (q in 0 until 4) {
+                val pT = if (e.recipeKind == 1 && qRes == q) pNew else 0.0
+                val pOther = (if (e.recipeKind == 2 && qRes == q) pNew else 0.0) +
+                    (if (qU == q) pCloneHalf else 0.0) +
+                    (if (qV == q) pCloneHalf else 0.0)
+                val pTot = pT + pOther
+                if (pTot > 0.0) {
+                    val (nextP, nextM) = convolveQualityJoint(qPmf[q], qMass[q], pTot, pT)
+                    qPmf[q] = nextP
+                    qMass[q] = nextM
+                }
+            }
+        }
+
+        val trimmedPmf = trimTrailingZeros(targetPmf)
+        val atLeastOne = (1.0 - trimmedPmf.getOrElse(0) { 1.0 }).coerceIn(0.0, 1.0)
+        val byQuality = List(4) { q ->
+            val pTrim = trimTrailingZeros(qPmf[q])
+            val mTrim = qMass[q].copyOf(pTrim.size)
+            QualityYieldBreakdown(
+                qualityIndex = q,
+                gradeKey = QUALITY_GRADE_NAMES[q],
+                hasTargetGrade = targetGradesPresent[q],
+                expectedTarget = qTargetExp[q],
+                expectedByproduct = qByprodExp[q],
+                expectedClone = qCloneExp[q],
+                expectedTotal = qTargetExp[q] + qByprodExp[q] + qCloneExp[q],
+                pmfTotal = pTrim,
+                targetMassByTotal = mTrim,
+            )
+        }
+
+        return EmpiricalYieldDistributionResult(
+            effectiveTargetAttempts = effectiveTargetAttempts,
+            expectedTargetYield = expectedTargetYield,
+            expectedByproductYield = expectedByproductYield,
+            expectedCloneYield = expectedCloneYield,
+            expectedTotalOffspring = expectedTotalOffspring,
+            atLeastOneProb = atLeastOne,
+            maxPossibleYield = max(0, trimmedPmf.size - 1),
+            estimationMethod = YieldEstimationMethod.EXACT,
+            sampleCount = null,
+            pmf = trimmedPmf,
+            perTargetExpected = perTargetExpected,
+            byQuality = byQuality,
+        )
     }
 
     /**
-     * 计算单个出苗空位在按度分组的目标判定次数 `targetByDeg[1..4]` 与总判定次数 `totalByDeg[1..4]`
-     * 下的精确目标胜出概率 `E[kT / (kT + kB)]`。
+     * 计算实证 M3/M1 模型下的次日目标产量分布、亲本克隆量与 4 档共享品质联合分布。
      */
-    fun computeExactSlotTargetProb(
-        totalByDeg: IntArray,
-        targetByDeg: IntArray,
-        p: Double,
-        dpScratch: DoubleArray? = null,
-        reducedScratch: IntArray? = null,
-    ): Double {
-        var sumTot = 0
-        var sumTgt = 0
-        for (d in 1..4) {
-            sumTot += totalByDeg[d]
-            sumTgt += targetByDeg[d]
-        }
-        if (sumTgt <= 0 || sumTot <= 0 || p <= 0.0) return 0.0
-
-        if (sumTgt == sumTot) {
-            var noHit = 1.0
-            for (d in 1..4) {
-                val n = totalByDeg[d]
-                if (n <= 0) continue
-                val base = 1.0 - min(1.0, p / d)
-                noHit *= when (n) {
-                    1 -> base
-                    2 -> base * base
-                    else -> base.pow(n)
-                }
-            }
-            return (1.0 - noHit).coerceIn(0.0, 1.0)
-        }
-
-        val reduced = if (reducedScratch != null && reducedScratch.size >= 5) reducedScratch else IntArray(5)
-        var slotProb = 0.0
-        for (d in 1..4) {
-            val td = targetByDeg[d]
-            if (td <= 0) continue
-            for (k in 1..4) reduced[k] = totalByDeg[k]
-            reduced[d]--
-            val (dpOther, len) = poissonBinomialByDegree(reduced, p, dpScratch)
-            var invExp = 0.0
-            for (k in 0 until len) {
-                invExp += dpOther[k] / (k + 1)
-            }
-            slotProb += td * min(1.0, p / d) * invExp
-        }
-        return slotProb.coerceIn(0.0, 1.0)
-    }
-
-    internal fun buildLocalSubsetPmf(degree: Int, checks: Int, p: Double): DoubleArray {
-        val size = 1 shl degree
-        var cur = DoubleArray(size)
-        var next = DoubleArray(size)
-        cur[0] = 1.0
-        val stay = 1.0 - p
-        val hitEach = p / degree
-        repeat(checks) {
-            next.fill(0.0)
-            for (mask in 0 until size) {
-                val prob = cur[mask]
-                if (prob == 0.0) continue
-                next[mask] += prob * stay
-                for (bit in 0 until degree) {
-                    next[mask or (1 shl bit)] += prob * hitEach
-                }
-            }
-            val tmp = cur
-            cur = next
-            next = tmp
-        }
-        return cur
-    }
-
-    internal fun buildBinomialCdf(n: Int, p: Double): DoubleArray {
-        val cdf = DoubleArray(n + 1)
-        if (n <= 0 || p <= 0.0) {
-            cdf.fill(1.0)
-            return cdf
-        }
-        if (p >= 1.0) {
-            cdf[n] = 1.0
-            return cdf
-        }
-        val pmf = DoubleArray(n + 1)
-        pmf[0] = 1.0
-        val oneMinus = 1.0 - p
-        for (i in 1..n) {
-            for (k in i downTo 1) {
-                pmf[k] = pmf[k] * oneMinus + pmf[k - 1] * p
-            }
-            pmf[0] *= oneMinus
-        }
-        var acc = 0.0
-        for (k in 0..n) {
-            acc += pmf[k]
-            cdf[k] = if (k == n) 1.0 else min(1.0, acc)
-        }
-        return cdf
-    }
-
-    internal fun sampleBinomial(cdf: DoubleArray, u: Double): Int {
-        for (k in 0 until cdf.size - 1) {
-            if (u < cdf[k]) return k
-        }
-        return cdf.size - 1
-    }
-
-    private fun convolvePmf(a: DoubleArray, b: DoubleArray): DoubleArray {
-        val out = DoubleArray(a.size + b.size - 1)
-        for (i in a.indices) {
-            val ai = a[i]
-            if (ai == 0.0) continue
-            for (j in b.indices) {
-                val bj = b[j]
-                if (bj == 0.0) continue
-                out[i + j] += ai * bj
-            }
-        }
-        return out
-    }
-
-    internal fun normalizePmf(pmf: DoubleArray): DoubleArray {
-        var sum = 0.0
-        for (i in pmf.indices) {
-            if (pmf[i] < 0.0) pmf[i] = 0.0
-            sum += pmf[i]
-        }
-        if (sum > 0.0 && abs(sum - 1.0) > 1e-15) {
-            for (i in pmf.indices) pmf[i] /= sum
-        } else if (sum == 0.0 && pmf.isNotEmpty()) {
-            pmf[0] = 1.0
-        }
-        return pmf
-    }
-
-    internal fun tiltPmfToMean(pmf: DoubleArray, targetMean: Double): DoubleArray {
-        val n = pmf.size
-        if (n <= 1) return doubleArrayOf(1.0)
-        var minK = -1
-        var maxK = -1
-        var curMean = 0.0
-        for (k in 0 until n) {
-            if (pmf[k] > 0.0) {
-                if (minK == -1) minK = k
-                maxK = k
-                curMean += k * pmf[k]
-            }
-        }
-        if (abs(curMean - targetMean) <= 1e-11) return normalizePmf(pmf.copyOf())
-
-        val work = pmf.copyOf()
-        if (targetMean <= minK || targetMean >= maxK) {
-            val loIdx = floor(targetMean).toInt().coerceIn(0, n - 1)
-            val hiIdx = ceil(targetMean).toInt().coerceIn(0, n - 1)
-            if (loIdx == hiIdx) {
-                val out = DoubleArray(n)
-                out[loIdx] = 1.0
-                return out
-            }
-            if (work[loIdx] <= 0.0) work[loIdx] = 1e-6
-            if (work[hiIdx] <= 0.0) work[hiIdx] = 1e-6
-            minK = if (minK == -1) loIdx else min(minK, loIdx)
-            maxK = max(maxK, hiIdx)
-        }
-
-        fun evalMean(theta: Double): Double {
-            var maxLog = Double.NEGATIVE_INFINITY
-            for (k in minK..maxK) {
-                if (work[k] <= 0.0) continue
-                val v = ln(work[k]) + theta * k
-                if (v > maxLog) maxLog = v
-            }
-            var sumW = 0.0
-            var sumKW = 0.0
-            for (k in minK..maxK) {
-                if (work[k] <= 0.0) continue
-                val w = exp(ln(work[k]) + theta * k - maxLog)
-                sumW += w
-                sumKW += k * w
-            }
-            return sumKW / sumW
-        }
-
-        var lo = -1.0
-        var hi = 1.0
-        while (evalMean(lo) > targetMean && lo > -60.0) lo *= 2.0
-        while (evalMean(hi) < targetMean && hi < 60.0) hi *= 2.0
-
-        repeat(60) {
-            val mid = 0.5 * (lo + hi)
-            val m = evalMean(mid)
-            if (abs(m - targetMean) <= 1e-12) {
-                lo = mid
-                hi = mid
-                return@repeat
-            }
-            if (m < targetMean) lo = mid else hi = mid
-        }
-
-        val theta = 0.5 * (lo + hi)
-        var maxLog = Double.NEGATIVE_INFINITY
-        for (k in minK..maxK) {
-            if (work[k] <= 0.0) continue
-            val v = ln(work[k]) + theta * k
-            if (v > maxLog) maxLog = v
-        }
-        val out = DoubleArray(n)
-        var sumW = 0.0
-        for (k in minK..maxK) {
-            if (work[k] <= 0.0) continue
-            val w = exp(ln(work[k]) + theta * k - maxLog)
-            out[k] = w
-            sumW += w
-        }
-        for (k in minK..maxK) out[k] /= sumW
-        return out
-    }
-
-    internal fun alignPositiveYield(weights: DoubleArray, p0: Double, mean: Double): DoubleArray {
-        val positive = 1.0 - p0
-        val out = DoubleArray(weights.size)
-        out[0] = p0
-        if (positive <= 0.0 || weights.size <= 1) return out
-        val tail = weights.copyOfRange(1, weights.size)
-        if (tail.none { it > 0.0 }) tail[0] = 1.0
-        val conditional = tiltPmfToMean(normalizePmf(tail), max(0.0, mean / positive - 1.0))
-        for (i in conditional.indices) out[i + 1] = positive * conditional[i]
-        return out
-    }
-
-    internal fun buildRareEventFallbackPmf(
-        plants: List<ComponentPlant>,
-        maxYield: Int,
-        p: Double,
-        exactMean: Double,
-        hasByproduct: Boolean,
-    ): DoubleArray? {
-        if (hasByproduct || maxYield <= 0) return null
-        var totalTargetChecks = 0
-        for (pl in plants) totalTargetChecks += pl.targetChecks
-        if (totalTargetChecks <= 0) return null
-        val p0 = (1.0 - p).pow(totalTargetChecks)
-        val pAtLeast1 = (1.0 - p0).coerceIn(0.0, 1.0)
-        if (pAtLeast1 <= 0.0) {
-            val out = DoubleArray(maxYield + 1)
-            out[0] = 1.0
-            return out
-        }
-        val condMean = exactMean / pAtLeast1
-        if (condMean > 1.25 || maxYield < 1) return null
-
-        val out = DoubleArray(maxYield + 1)
-        out[0] = p0
-        if (maxYield == 1 || condMean <= 1.0 + 1e-12) {
-            out[1] = pAtLeast1
-            out[0] = max(0.0, 1.0 - out[1])
-            return normalizePmf(out)
-        }
-        var lo = 1e-9
-        var hi = max(2.0, condMean * 2.0)
-        repeat(50) {
-            val mid = 0.5 * (lo + hi)
-            val valMean = mid / (1.0 - exp(-mid))
-            if (valMean < condMean) lo = mid else hi = mid
-        }
-        val lambda = 0.5 * (lo + hi)
-        val condWeights = DoubleArray(maxYield + 1)
-        var term = exp(-lambda) * lambda
-        var sumCond = 0.0
-        for (k in 1..maxYield) {
-            condWeights[k] = term
-            sumCond += term
-            term = (term * lambda) / (k + 1)
-            if (term < 1e-15 * sumCond) break
-        }
-        if (sumCond <= 0.0) {
-            out[1] = pAtLeast1
-            out[0] = max(0.0, 1.0 - out[1])
-            return normalizePmf(out)
-        }
-        for (k in 1..maxYield) out[k] = pAtLeast1 * (condWeights[k] / sumCond)
-        return alignPositiveYield(out, p0, exactMean)
-    }
-
-    fun computeMutuallyExclusiveYieldDistribution(
-        plants: List<YieldPlantInput>,
+    fun computeEmpiricalYieldDistribution(
+        plants: List<EmpiricalPlantInput>,
         totalSlots: Int,
         targetCount: Int,
         effectiveRate: Double,
+        breedingModel: BreedingModel = DEFAULT_BREEDING_MODEL,
+        newColorShare: Double = EMPIRICAL_NEW_COLOR_SHARE,
         seed: Int = DEFAULT_YIELD_SEED,
         sampleCount: Int = DEFAULT_YIELD_SAMPLE_COUNT,
-    ): YieldDistributionResult {
-        val p = effectiveRate.coerceIn(0.0, 1.0)
-        val perTargetExpected = DoubleArray(targetCount)
-        if (plants.isEmpty() || totalSlots <= 0 || p <= 0.0) {
-            return YieldDistributionResult(
+        targetGradesPresent: BooleanArray = BooleanArray(4),
+    ): EmpiricalYieldDistributionResult {
+        val pSpawn = effectiveRate.coerceIn(0.0, 1.0)
+        val qNew = newColorShare.coerceIn(0.0, 1.0)
+        val m = plants.size
+
+        if (m == 0 || totalSlots <= 0 || pSpawn <= 0.0) {
+            return EmpiricalYieldDistributionResult(
+                effectiveTargetAttempts = 0.0,
                 expectedTargetYield = 0.0,
+                expectedByproductYield = 0.0,
+                expectedCloneYield = 0.0,
+                expectedTotalOffspring = 0.0,
                 atLeastOneProb = 0.0,
                 maxPossibleYield = 0,
-                activeTargetSpawnSlots = 0,
                 estimationMethod = YieldEstimationMethod.EXACT,
+                sampleCount = null,
                 pmf = doubleArrayOf(1.0),
-                perTargetExpected = perTargetExpected,
+                perTargetExpected = DoubleArray(targetCount),
+                byQuality = List(4) { q ->
+                    QualityYieldBreakdown(
+                        qualityIndex = q,
+                        gradeKey = QUALITY_GRADE_NAMES[q],
+                        hasTargetGrade = targetGradesPresent.getOrElse(q) { false },
+                        expectedTarget = 0.0,
+                        expectedByproduct = 0.0,
+                        expectedClone = 0.0,
+                        expectedTotal = 0.0,
+                        pmfTotal = doubleArrayOf(1.0),
+                        targetMassByTotal = doubleArrayOf(0.0),
+                    )
+                },
             )
         }
 
-        val slotTotalByDeg = Array(totalSlots) { IntArray(5) }
-        val slotTargetByDeg = Array(totalSlots) { IntArray(5) }
-        val slotPerTargetByDeg = Array(totalSlots) { HashMap<Int, IntArray>() }
-        val slotHasTarget = BooleanArray(totalSlots)
+        val exact = trySolveExactIsolatedPairs(plants, targetCount, pSpawn, qNew, targetGradesPresent)
+        if (exact != null) return exact
 
-        for (pl in plants) {
-            val d = pl.slots.size
-            if (d !in 1..4) continue
-            val totalChecks = pl.totalTargetChecks + pl.byproductChecks
-            if (totalChecks <= 0) continue
-            for (s in pl.slots) {
-                slotTotalByDeg[s][d] += totalChecks
-                if (pl.totalTargetChecks > 0) {
-                    slotHasTarget[s] = true
-                    slotTargetByDeg[s][d] += pl.totalTargetChecks
-                    val map = slotPerTargetByDeg[s]
-                    for (tc in pl.targetChecks) {
-                        val arr = map.getOrPut(tc.targetIdx) { IntArray(5) }
-                        arr[d] += tc.count
+        val samples = sampleCount.coerceIn(256, 65536)
+        val isM1 = breedingModel == BreedingModel.M1
+        val rng = SeededRng(seed)
+
+        val order = IntArray(m) { it }
+        val locked = BooleanArray(m)
+        val slotOccupied = BooleanArray(totalSlots)
+        val availSlots = IntArray(4)
+        val availEdgeIdx = IntArray(8)
+
+        val maxPossible = min(m / 2, totalSlots).coerceAtLeast(1)
+        val targetHist = IntArray(maxPossible + 1)
+        val perTargetSum = LongArray(targetCount)
+        val qTotHist = Array(4) { IntArray(maxPossible + 1) }
+        val qTgtMassSum = Array(4) { LongArray(maxPossible + 1) }
+        val qTargetSum = LongArray(4)
+        val qByprodSum = LongArray(4)
+        val qCloneSum = LongArray(4)
+
+        var sumTargetAttempts = 0L
+        var sumTarget = 0L
+        var sumByproduct = 0L
+        var sumClone = 0L
+        var sumTotal = 0L
+
+        val trialQTot = IntArray(4)
+        val trialQTgt = IntArray(4)
+
+        for (trial in 0 until samples) {
+            locked.fill(false)
+            slotOccupied.fill(false)
+            trialQTot.fill(0)
+            trialQTgt.fill(0)
+            var trialTarget = 0
+
+            // Fisher-Yates shuffle
+            for (i in m - 1 downTo 1) {
+                val j = (rng.nextDouble() * (i + 1)).toInt()
+                val tmp = order[i]
+                order[i] = order[j]
+                order[j] = tmp
+            }
+
+            for (oi in 0 until m) {
+                val u = order[oi]
+                if (locked[u]) continue
+                val plantU = plants[u]
+
+                // 正交空位优先；正交全满（含当日先出苗占位）时动态回退斜角空位。
+                var slotCnt = 0
+                for (s in plantU.orthoSlots) {
+                    if (!slotOccupied[s]) availSlots[slotCnt++] = s
+                }
+                if (slotCnt == 0) {
+                    for (s in plantU.diagSlots) {
+                        if (!slotOccupied[s]) availSlots[slotCnt++] = s
                     }
                 }
-            }
-        }
+                // 无可用空位时不锁 u，u 仍可被其他邻株抽中配对。
+                if (slotCnt == 0) continue
 
-        val slotExactTargetProb = DoubleArray(totalSlots)
-        var activeTargetSpawnSlots = 0
-        var expectedTargetYield = 0.0
-
-        for (s in 0 until totalSlots) {
-            if (!slotHasTarget[s]) continue
-            activeTargetSpawnSlots++
-            val tot = slotTotalByDeg[s]
-            val tgt = slotTargetByDeg[s]
-            val perMap = slotPerTargetByDeg[s]
-
-            var sumTot = 0
-            var sumTgt = 0
-            for (d in 1..4) {
-                sumTot += tot[d]
-                sumTgt += tgt[d]
-            }
-
-            if (sumTgt == sumTot && perMap.size == 1) {
-                var noHit = 1.0
-                for (d in 1..4) {
-                    if (tot[d] > 0) noHit *= (1.0 - min(1.0, p / d)).pow(tot[d])
+                val edges = plantU.neighbors
+                var edgeCnt = 0
+                for (ei in edges.indices) {
+                    if (!locked[edges[ei].partnerIdx]) {
+                        availEdgeIdx[edgeCnt++] = ei
+                    }
                 }
-                val prob = (1.0 - noHit).coerceIn(0.0, 1.0)
-                slotExactTargetProb[s] = prob
-                expectedTargetYield += prob
-                val onlyIdx = perMap.keys.first()
-                perTargetExpected[onlyIdx] += prob
-                continue
-            }
+                if (edgeCnt == 0) continue
 
-            val weightByDeg = DoubleArray(5)
-            val reduced = IntArray(5)
-            val dpScratch = DoubleArray(sumTot + 1)
-            for (d in 1..4) {
-                if (tgt[d] <= 0) continue
-                for (k in 1..4) reduced[k] = tot[k]
-                reduced[d]--
-                val (dpOther, len) = poissonBinomialByDegree(reduced, p, dpScratch)
-                var invExp = 0.0
-                for (k in 0 until len) invExp += dpOther[k] / (k + 1)
-                weightByDeg[d] = min(1.0, p / d) * invExp
-            }
-
-            var slotProb = 0.0
-            for ((targetIdx, arr) in perMap) {
-                var tExp = 0.0
-                for (d in 1..4) {
-                    if (arr[d] > 0) tExp += arr[d] * weightByDeg[d]
+                val chosenEdge = edges[availEdgeIdx[(rng.nextDouble() * edgeCnt).toInt()]]
+                val v = chosenEdge.partnerIdx
+                val kind = chosenEdge.recipeKind
+                if (kind == 0) {
+                    locked[u] = true
+                    if (isM1) locked[v] = true
+                    continue
                 }
-                perTargetExpected[targetIdx] += tExp
-                slotProb += tExp
-            }
-            slotExactTargetProb[s] = slotProb.coerceIn(0.0, 1.0)
-            expectedTargetYield += slotExactTargetProb[s]
-        }
+                if (kind == 1) sumTargetAttempts++
 
-        if (activeTargetSpawnSlots == 0) {
-            return YieldDistributionResult(
-                expectedTargetYield = 0.0,
-                atLeastOneProb = 0.0,
-                maxPossibleYield = 0,
-                activeTargetSpawnSlots = 0,
-                estimationMethod = YieldEstimationMethod.EXACT,
-                pmf = doubleArrayOf(1.0),
-                perTargetExpected = perTargetExpected,
-            )
-        }
-
-        val targetSlotToDense = IntArray(totalSlots) { -1 }
-        val denseToOrigSlot = ArrayList<Int>(activeTargetSpawnSlots)
-        for (s in 0 until totalSlots) {
-            if (slotHasTarget[s]) {
-                targetSlotToDense[s] = denseToOrigSlot.size
-                denseToOrigSlot.add(s)
-            }
-        }
-
-        data class RelPlant(
-            val denseSlots: IntArray,
-            val degree: Int,
-            val targetChecks: Int,
-            val byproductChecks: Int,
-        )
-
-        val relevantPlants = ArrayList<RelPlant>()
-        val slotToPlants = Array(denseToOrigSlot.size) { ArrayList<Int>() }
-        for (pl in plants) {
-            val dsList = ArrayList<Int>(pl.slots.size)
-            for (s in pl.slots) {
-                val mapped = targetSlotToDense[s]
-                if (mapped != -1) dsList.add(mapped)
-            }
-            if (dsList.isEmpty()) continue
-            val pIdx = relevantPlants.size
-            val dsArr = dsList.toIntArray()
-            relevantPlants.add(RelPlant(dsArr, pl.slots.size, pl.totalTargetChecks, pl.byproductChecks))
-            for (ds in dsArr) slotToPlants[ds].add(pIdx)
-        }
-
-        val visitedPlant = BooleanArray(relevantPlants.size)
-        val visitedSlot = BooleanArray(denseToOrigSlot.size)
-        val clampedSamples = sampleCount.coerceIn(256, 65536)
-
-        var totalPmf = doubleArrayOf(1.0)
-        var usedMonteCarlo = false
-        var compIndex = 0
-
-        for (startSlot in denseToOrigSlot.indices) {
-            if (visitedSlot[startSlot]) continue
-            val compDenseSlots = ArrayList<Int>()
-            val compPlantIds = ArrayList<Int>()
-            val queue = ArrayDeque<Int>()
-            queue.addLast(startSlot)
-            visitedSlot[startSlot] = true
-
-            while (queue.isNotEmpty()) {
-                val ds = queue.removeLast()
-                compDenseSlots.add(ds)
-                for (pIdx in slotToPlants[ds]) {
-                    if (visitedPlant[pIdx]) continue
-                    visitedPlant[pIdx] = true
-                    compPlantIds.add(pIdx)
-                    for (ns in relevantPlants[pIdx].denseSlots) {
-                        if (!visitedSlot[ns]) {
-                            visitedSlot[ns] = true
-                            queue.addLast(ns)
+                if (rng.nextDouble() < pSpawn) {
+                    locked[u] = true
+                    locked[v] = true
+                    val pickedSlot = availSlots[(rng.nextDouble() * slotCnt).toInt()]
+                    slotOccupied[pickedSlot] = true
+                    sumTotal++
+                    if (rng.nextDouble() < qNew) {
+                        val rq = chosenEdge.resultQuality.coerceIn(0, 3)
+                        trialQTot[rq]++
+                        if (kind == 1) {
+                            trialTarget++
+                            sumTarget++
+                            trialQTgt[rq]++
+                            qTargetSum[rq]++
+                            if (chosenEdge.targetIdx in 0 until targetCount) {
+                                perTargetSum[chosenEdge.targetIdx]++
+                            }
+                        } else {
+                            sumByproduct++
+                            qByprodSum[rq]++
                         }
+                    } else {
+                        val cq = (if (rng.nextDouble() < 0.5) plantU.plantQuality else plants[v].plantQuality).coerceIn(0, 3)
+                        trialQTot[cq]++
+                        sumClone++
+                        qCloneSum[cq]++
                     }
+                } else {
+                    locked[u] = true
+                    if (isM1) locked[v] = true
                 }
             }
 
-            val denseToLocal = HashMap<Int, Int>(compDenseSlots.size * 2)
-            var compExactMean = 0.0
-            for (i in compDenseSlots.indices) {
-                val ds = compDenseSlots[i]
-                denseToLocal[ds] = i
-                compExactMean += slotExactTargetProb[denseToOrigSlot[ds]]
+            targetHist[min(trialTarget, maxPossible)]++
+            for (q in 0 until 4) {
+                val n = min(trialQTot[q], maxPossible)
+                qTotHist[q][n]++
+                qTgtMassSum[q][n] += trialQTgt[q].toLong()
             }
-
-            var compTargetChecks = 0
-            var compByproductChecks = 0
-            val compPlants = compPlantIds.map { pIdx ->
-                val rp = relevantPlants[pIdx]
-                compTargetChecks += rp.targetChecks
-                compByproductChecks += rp.byproductChecks
-                ComponentPlant(
-                    localSlots = IntArray(rp.denseSlots.size) { denseToLocal[rp.denseSlots[it]]!! },
-                    degree = rp.degree,
-                    targetChecks = rp.targetChecks,
-                    byproductChecks = rp.byproductChecks,
-                )
-            }
-
-            val compMaxYield = min(compTargetChecks, compDenseSlots.size)
-            var compPmf = if (compByproductChecks == 0) {
-                FlowerYieldSolvers.solvePureComponentExact(compPlants, compDenseSlots.size, compMaxYield, p)
-            } else {
-                FlowerYieldSolvers.solveMixedComponentExact(compPlants, compDenseSlots.size, compMaxYield, p)
-            }
-
-            if (compPmf == null) {
-                usedMonteCarlo = true
-                val compSeed = seed xor ((compIndex + 1) * 0x9e3779b1.toInt())
-                compPmf = FlowerYieldSolvers.solveComponentMonteCarlo(
-                    plants = compPlants,
-                    slotCount = compDenseSlots.size,
-                    maxYield = compMaxYield,
-                    p = p,
-                    exactMean = compExactMean,
-                    sampleCount = clampedSamples,
-                    seed = compSeed,
-                )
-            }
-
-            totalPmf = convolvePmf(totalPmf, compPmf)
-            compIndex++
         }
 
-        totalPmf = normalizePmf(totalPmf)
-        val maxPossibleYield = totalPmf.size - 1
-        val atLeastOneProb = if (totalPmf.size > 1) (1.0 - totalPmf[0]).coerceIn(0.0, 1.0) else 0.0
+        val inv = 1.0 / samples.toDouble()
+        val pmf = trimTrailingZeros(DoubleArray(targetHist.size) { targetHist[it] * inv })
+        val perTargetExpected = DoubleArray(targetCount) { perTargetSum[it] * inv }
+        val atLeastOne = (1.0 - pmf.getOrElse(0) { 1.0 }).coerceIn(0.0, 1.0)
+        val byQuality = List(4) { q ->
+            val pArr = trimTrailingZeros(DoubleArray(qTotHist[q].size) { qTotHist[q][it] * inv })
+            val mArr = DoubleArray(pArr.size) { qTgtMassSum[q][it] * inv }
+            val expT = qTargetSum[q] * inv
+            val expB = qByprodSum[q] * inv
+            val expC = qCloneSum[q] * inv
+            QualityYieldBreakdown(
+                qualityIndex = q,
+                gradeKey = QUALITY_GRADE_NAMES[q],
+                hasTargetGrade = targetGradesPresent.getOrElse(q) { false },
+                expectedTarget = expT,
+                expectedByproduct = expB,
+                expectedClone = expC,
+                expectedTotal = expT + expB + expC,
+                pmfTotal = pArr,
+                targetMassByTotal = mArr,
+            )
+        }
 
-        return YieldDistributionResult(
-            expectedTargetYield = expectedTargetYield,
-            atLeastOneProb = atLeastOneProb,
-            maxPossibleYield = maxPossibleYield,
-            activeTargetSpawnSlots = activeTargetSpawnSlots,
-            estimationMethod = if (usedMonteCarlo) YieldEstimationMethod.MONTE_CARLO else YieldEstimationMethod.EXACT,
-            sampleCount = if (usedMonteCarlo) clampedSamples else null,
-            pmf = totalPmf,
+        return EmpiricalYieldDistributionResult(
+            effectiveTargetAttempts = sumTargetAttempts * inv,
+            expectedTargetYield = sumTarget * inv,
+            expectedByproductYield = sumByproduct * inv,
+            expectedCloneYield = sumClone * inv,
+            expectedTotalOffspring = sumTotal * inv,
+            atLeastOneProb = atLeastOne,
+            maxPossibleYield = max(0, pmf.size - 1),
+            estimationMethod = YieldEstimationMethod.MONTE_CARLO,
+            sampleCount = samples,
+            pmf = pmf,
             perTargetExpected = perTargetExpected,
+            byQuality = byQuality,
         )
     }
 }

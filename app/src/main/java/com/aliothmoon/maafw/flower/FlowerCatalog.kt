@@ -341,6 +341,16 @@ object FlowerCatalog {
         )
     }
 
+    /** 返回花色所属品质分档索引（0=白/普通, 1=蓝, 2=紫, 3=金），与 PR #1796 每日共享限额严格对齐。 */
+    fun getFlowerQualityIndex(family: FlowerFamilyId, color: FlowerColorId): Int {
+        if (family == FlowerFamilyId.PETUNIA && color == FlowerColorId.LIGHT_BLUE) return 2
+        return getFamilyColorTiers(family)
+            .firstOrNull { it.first == color }
+            ?.second
+            ?.coerceIn(0, 3)
+            ?: 0
+    }
+
     fun getWaterBonusPct(isGuest: Boolean, count: Int): Int {
         val clamped = count.coerceIn(0, 4)
         return if (isGuest) GUEST_WATER_BONUS_PCT[clamped] else NPC_WATER_BONUS_PCT[clamped]
@@ -351,7 +361,7 @@ object FlowerCatalog {
         guestWaterCount: Int,
         npcWaterCount: Int,
     ): Double {
-        val safeBase = baseRate.coerceIn(0.005, 0.5)
+        val safeBase = baseRate.coerceIn(0.005, 0.95)
         val guestPct = getWaterBonusPct(isGuest = true, count = guestWaterCount)
         val npcPct = getWaterBonusPct(isGuest = false, count = npcWaterCount)
         return min(0.95, safeBase * (1.0 + (guestPct + npcPct) / 100.0))

@@ -123,6 +123,17 @@ enum class QuantityMode(val id: String) {
 }
 
 @Serializable
+enum class BreedingModel(val id: String) {
+    M3("m3"),
+    M1("m1"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): BreedingModel? = entries.firstOrNull { it.id == id }
+    }
+}
+
+@Serializable
 enum class SolveObjective(val id: String) {
     MAX_JUDGMENTS("max_judgments"),
     MAX_EXPECTED("max_expected"),
@@ -157,6 +168,7 @@ data class CellEvalResult(
     val judgments: Int,
     val targetJudgments: Int,
     val byproductJudgments: Int,
+    val invalidNeighbors: Int = 0,
     val openNeighborCount: Int,
     val diagonalFallback: Boolean,
     val blocked: Boolean,
@@ -170,6 +182,7 @@ data class GardenEvaluationOptions(
     val targetFamily: FlowerFamilyId? = null,
     val targetColor: FlowerColorId? = null,
     val targetColors: List<FlowerColorId>? = null,
+    val breedingModel: BreedingModel = BreedingModel.M3,
 )
 
 data class OutcomeCount(
@@ -183,6 +196,7 @@ data class GardenEvaluation(
     val totalJudgments: Int,
     val targetJudgments: Int,
     val byproductJudgments: Int,
+    val invalidNeighborPairs: Int = 0,
     val plantedCount: Int,
     val blockedCount: Int,
     val obstacleCount: Int,
@@ -193,6 +207,18 @@ data class GardenEvaluation(
     val spawnCompetition: IntArray,
     val perCell: List<CellEvalResult>,
     val outcomeCounts: List<OutcomeCount>,
+)
+
+data class QualityYieldBreakdown(
+    val qualityIndex: Int,
+    val gradeKey: String,
+    val hasTargetGrade: Boolean,
+    val expectedTarget: Double,
+    val expectedByproduct: Double,
+    val expectedClone: Double,
+    val expectedTotal: Double,
+    val pmfTotal: DoubleArray,
+    val targetMassByTotal: DoubleArray,
 )
 
 data class YieldDistributionBin(
@@ -209,13 +235,18 @@ data class PerTargetYield(
 )
 
 data class YieldEstimate(
+    val breedingModel: BreedingModel,
     val baseRate: Double,
     val guestBonusPct: Int,
     val npcBonusPct: Int,
     val effectiveRate: Double,
+    val newColorShare: Double,
+    val effectiveTargetAttempts: Double,
     val rawExpectedTarget: Double,
     val expectedTargetYield: Double,
-    val collisionLoss: Double,
+    val expectedByproductYield: Double,
+    val expectedCloneYield: Double,
+    val expectedTotalOffspring: Double,
     val atLeastOneProb: Double,
     val activeSpawnSlots: Int,
     val maxPossibleYield: Int,
@@ -224,10 +255,12 @@ data class YieldEstimate(
     val pmf: DoubleArray,
     val distribution: List<YieldDistributionBin>,
     val perTargetYields: List<PerTargetYield>,
+    val byQuality: List<QualityYieldBreakdown>,
 )
 
 data class CandidateScore(
     val targetJudgments: Int,
+    val effectiveAttempts: Double? = null,
     val checksByRank: IntArray? = null,
     val byproductJudgments: Int,
     val expectedYield: Double,
@@ -256,8 +289,9 @@ data class SolveMultiRecipeParams(
     val colorCounts: Map<FlowerColorId, Int> = emptyMap(),
     val totalCount: Int = 10,
     val strictNoByproduct: Boolean = false,
-    val objective: SolveObjective = SolveObjective.MAX_JUDGMENTS,
-    val effectiveRate: Double = 0.08,
+    val objective: SolveObjective = SolveObjective.MAX_EXPECTED,
+    val breedingModel: BreedingModel = BreedingModel.M3,
+    val effectiveRate: Double = 0.406,
 )
 
 data class SolveMultiRecipeResult(
@@ -349,7 +383,8 @@ data class FlowerObservation(
     val watered: Boolean = true,
     val guest: Int = 0,
     val npc: Int = 0,
-    val rate: Double = 0.08,
+    val rate: Double = 0.28,
+    val model: String? = null,
     val garden: GardenSnapshot,
     val predicted: Double = 0.0,
     val actual: List<Int>? = null,
