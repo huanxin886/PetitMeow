@@ -47,7 +47,7 @@ NpcChatConfig NpcChatConfig::from_json(std::string_view json_text) {
 
     if (obj.contains("rounds")) {
         const int r = common::json_int(obj, "rounds", cfg.rounds);
-        cfg.rounds = (r <= 0) ? 0 : std::min(r, 150);
+        cfg.rounds = (r <= 0) ? 0 : std::min(r, 999);
     }
     if (const auto* v = obj.find("prefer_gold_choice"); v && v->is_bool()) cfg.prefer_gold_choice = v->as_bool();
     if (const auto* v = obj.find("nav_mode"); v && v->is_string()) {

@@ -491,6 +491,12 @@ PETIT_TEST(V6ResidentCatalogAliasesAndNpcChatPr33) {
     EXPECT_EQ(cfg_ovr.target_name, std::string("SynthExplicit01"));
     EXPECT_EQ(cfg_ovr.rounds, 4);
 
+    // PR #1794: 250 / custom 1-999 rounds support and upper clamp at 999.
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":250})").rounds, 250);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":999})").rounds, 999);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":1500})").rounds, 999);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":-3})").rounds, 0);
+
     petit::CoordMapper mapper(1280, 720);
     const petit::Image dlg_frame = make_dialogue_bubble_frame(mapper);
     const petit::Image modal_frame = make_text_input_modal_frame();
@@ -2738,20 +2744,20 @@ PETIT_TEST(V6NpcChatReacquireHudTrackShortCircuitAndRoi) {
 }
 
 PETIT_TEST(V6NpcChatRounds150AndInfiniteStop) {
-    // 1. 默认值与 8 档次数解析（1/5/10/20/50/100/150/0）、负数归零、超界钳位 150。
+    // 1. 默认值与 10 档/自定义次数解析（1/5/10/20/50/100/150/250/999/0）、负数归零、超界钳位 999（PR #1794）。
     const auto def_cfg = petit::NpcChatConfig::from_json("{}");
     EXPECT_EQ(def_cfg.rounds, 5);
     EXPECT_FALSE(def_cfg.prefer_gold_choice);
     EXPECT_NEAR(def_cfg.reacquire_wait_s, 2.5, 1e-6);
 
-    for (int tier : {1, 5, 10, 20, 50, 100, 150, 0}) {
+    for (int tier : {1, 5, 10, 20, 50, 100, 150, 250, 999, 0}) {
         const auto c = petit::NpcChatConfig::from_json("{\"rounds\":" + std::to_string(tier) + "}");
         EXPECT_EQ(c.rounds, tier);
     }
     EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":-1})").rounds, 0);
     EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":"-8"})").rounds, 0);
-    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":151})").rounds, 150);
-    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":"999"})").rounds, 150);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":1000})").rounds, 999);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":"1500"})").rounds, 999);
 
     // 2. 无限模式（rounds=0）：完成 2 轮后收到手动停止信号应返回 ok=true 且精确统计 2 轮。
     petit::CoordMapper mapper(1280, 720);

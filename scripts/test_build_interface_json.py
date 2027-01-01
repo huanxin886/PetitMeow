@@ -271,6 +271,8 @@ EXPECTED_MODIFIED_OPTIONS = {
     "Fishing_AutoEat",
     "PondFish_AutoEat",
     "RiverFish_AutoEat",
+    # PR #1794：NPC 对话新增 250 轮与自定义 1–999 轮
+    "NpcChat_Rounds",
 }
 EXPECTED_ADDED_OPTIONS = {
     "Global_FootprintsUnifiedPeriodicInterval",
@@ -407,6 +409,8 @@ EXPECTED_ADDED_OPTIONS = {
     "PondFish_AutoRefillFoodBag",
     "RiverFish_AutoRefillFoodBag",
     "SixPond_AutoRefillFoodBag",
+    # PR #1794：NPC 对话自定义轮数输入（1-999）
+    "NpcChat_CustomRounds",
 }
 
 
@@ -500,7 +504,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 51, "groups": 8, "presets": 8, "options": 387})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 51, "groups": 8, "presets": 8, "options": 388})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -548,7 +552,18 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 387)
+        self.assertEqual(len(disk_opts), 388)
+
+        # PR #1794: NpcChat_Rounds supports 150 / 250 / custom (1-999) with conditional NpcChat_CustomRounds
+        npc_rounds = disk_opts["NpcChat_Rounds"]
+        npc_round_cases = {c["name"]: c for c in npc_rounds["cases"]}
+        self.assertIn("rounds_150", npc_round_cases)
+        self.assertIn("rounds_250", npc_round_cases)
+        self.assertEqual(npc_round_cases["rounds_250"]["pipeline_override"]["PetitNpcChat"]["custom_action_param"]["rounds"], 250)
+        self.assertEqual(npc_round_cases["custom"]["option"], ["NpcChat_CustomRounds"])
+        self.assertEqual(disk_opts["NpcChat_CustomRounds"]["inputs"][0]["verify"], "^[1-9][0-9]{0,2}$")
+        npc_task = next(t for t in self.disk_data["task"] if t["name"] == "PetitNpcChat")
+        self.assertNotIn("NpcChat_CustomRounds", npc_task["option"])
 
         # 赶海三模式 + 兼容白线条件显隐契约：默认 hybrid_pd_map，纯 P/PD 隐藏混合路线与贝壳拾取过滤，FilterMode 含 none
         cp_nav = disk_opts["CoastalPickup_NavMode"]

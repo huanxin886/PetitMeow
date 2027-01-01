@@ -514,7 +514,7 @@
   "NpcChat_Rounds": {
     "$kind": "select",
     "label": "对话轮数",
-    "description": "连续发起并完成的对话次数：默认 5 次，最高可选 150 次，亦可选「无限（手动停止）」持续聊天直至手动停止。",
+    "description": "连续发起并完成的对话次数：默认 5 次，预设最高可选 250 次（适配友邻历程 150 次 / 络米足迹 250 次），亦可选择「自定义」（1–999 次）或「无限（手动停止）」。",
     "node": "PetitNpcChat",
     "param": "rounds",
     "default_case": "rounds_5",
@@ -555,11 +555,35 @@
         "value": 150
       },
       {
+        "name": "rounds_250",
+        "label": "250 次",
+        "value": 250
+      },
+      {
+        "name": "custom",
+        "label": "自定义",
+        "option": [
+          "NpcChat_CustomRounds"
+        ],
+        "pipeline_override": {}
+      },
+      {
         "name": "rounds_infinite",
         "label": "无限（手动停止）",
         "value": 0
       }
     ]
+  },
+  "NpcChat_CustomRounds": {
+    "$kind": "input",
+    "label": "自定义对话轮数",
+    "description": "输入 1–999 次。每完成一次对话计 1 轮，仅当上方选择「自定义」时生效。",
+    "node": "PetitNpcChat",
+    "param": "rounds",
+    "input_label": "对话轮数（1–999）",
+    "default": "1",
+    "verify": "^[1-9][0-9]{0,2}$",
+    "pattern_msg": "请输入 1 到 999 之间的整数"
   },
   "Meteor_Types": {
     "$kind": "select",
