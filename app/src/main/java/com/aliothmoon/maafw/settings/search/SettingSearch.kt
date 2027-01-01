@@ -84,6 +84,7 @@ object SettingAnchors {
     const val AI_EXPERIMENTAL_MOBILE_MODELS = "ai.experimental_mobile_models"
     const val AI_INFERENCE_THREADS = "ai.inference_threads"
     const val AI_INFERENCE_PRECISION = "ai.inference_precision"
+    const val ONNX_BENCHMARK = "ai.onnx_benchmark"
     const val EXPERIMENTAL_TASKS = "experimental.tasks"
     const val SHUTDOWN_AFTER_TASK = "experimental.shutdown_after_task"
     const val DISABLE_LIVE_PREVIEW = "experimental.disable_live_preview"
@@ -305,6 +306,13 @@ object SettingSearchIndex {
             ai,
             SettingAnchors.AI_INFERENCE_PRECISION,
             R.string.settings_ai_inference_desc,
+            R.string.search_keywords_ai_inference,
+        ),
+        entry(
+            R.string.onnx_bench_title,
+            ai,
+            SettingAnchors.ONNX_BENCHMARK,
+            R.string.onnx_bench_subtitle,
             R.string.search_keywords_ai_inference,
         ),
         entry(

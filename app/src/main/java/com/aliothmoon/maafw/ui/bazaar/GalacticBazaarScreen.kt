@@ -3,8 +3,13 @@ package com.aliothmoon.maafw.ui.bazaar
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,23 +21,30 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,12 +67,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -75,11 +90,16 @@ import com.aliothmoon.maafw.bazaar.BazaarMarketItem
 import com.aliothmoon.maafw.bazaar.BazaarMarketSortMode
 import com.aliothmoon.maafw.bazaar.BazaarProfitSummary
 import com.aliothmoon.maafw.bazaar.BazaarScheduleStatus
+import com.aliothmoon.maafw.bazaar.MarketChannel
+import com.aliothmoon.maafw.bazaar.MarketIssueCode
 import com.aliothmoon.maafw.bazaar.StoryAuctionEngine
 import com.aliothmoon.maafw.bazaar.StoryAuctionPhase
 import com.aliothmoon.maafw.bazaar.StoryAuctionState
 import com.aliothmoon.maafw.bazaar.StoryLineLengthStatus
 import com.aliothmoon.maafw.bazaar.StorySelectionAction
+import com.aliothmoon.maafw.capability.OfflineOcrEngine
+import com.aliothmoon.maafw.constant.AppFiles
+import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
@@ -89,6 +109,7 @@ import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
+import java.io.File
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -107,8 +128,10 @@ private val SHORT_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-
 fun GalacticBazaarScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    ocrEngine: OfflineOcrEngine? = null,
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val vm: BazaarAssistantViewModel = viewModel(
         factory = remember(context) {
             object : ViewModelProvider.Factory {
@@ -120,7 +143,32 @@ fun GalacticBazaarScreen(
             }
         },
     )
+    val effectiveOcrEngine = remember(context, ocrEngine) {
+        ocrEngine
+            ?: OfflineOcrEngine.activeInstanceIfCreated()
+            ?: OfflineOcrEngine(
+                piRootProvider = {
+                    runCatching { File(AppPaths.ROOT, AppFiles.PI_DIR) }
+                        .getOrElse {
+                            File(context.applicationContext.getExternalFilesDir(null) ?: context.applicationContext.filesDir, AppFiles.PI_DIR)
+                        }
+                },
+                cacheDirProvider = { context.applicationContext.cacheDir },
+            )
+    }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
+    var showOcrDialog by rememberSaveable { mutableStateOf(false) }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        vm.runMarketShareImageOcr(
+            copyImage = { copyShareImageToTempFile(appContext, uri) },
+            imageReadErrorMessage = appContext.getString(R.string.bazaar_ocr_error_image_read),
+            ocrEngine = effectiveOcrEngine,
+        )
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -147,6 +195,12 @@ fun GalacticBazaarScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showOcrDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.DocumentScanner,
+                            contentDescription = stringResource(R.string.bazaar_ocr_import_button),
+                        )
+                    }
                     IconButton(onClick = { vm.refreshCalendar() }) {
                         Icon(
                             imageVector = MaaIcons.Refresh,
@@ -225,6 +279,7 @@ fun GalacticBazaarScreen(
                 BazaarSectionTab.MARKET_PROFIT -> MarketProfitTabContent(
                     uiState = uiState,
                     pagePad = pagePad,
+                    onOpenShareImageOcr = { showOcrDialog = true },
                     onSelectCategory = vm::updateMarketCategory,
                     onQueryChange = vm::updateMarketQuery,
                     onPriceBoundsChange = vm::updatePriceBounds,
@@ -236,6 +291,29 @@ fun GalacticBazaarScreen(
                 )
             }
         }
+    }
+
+    if (showOcrDialog) {
+        MarketImageOcrImportDialog(
+            state = uiState.ocrImport,
+            onSelectChannel = vm::selectOcrChannel,
+            onPickImage = { imagePickerLauncher.launch("image/*") },
+            onClear = vm::clearOcrImport,
+            onCopyJson = {
+                val jsonText = vm.encodeCurrentOcrPayloadJson() ?: return@MarketImageOcrImportDialog
+                copyPlainTextToClipboard(context, "bazaar_ocr_import_json", jsonText)
+                Toast.makeText(context, R.string.bazaar_ocr_copied_toast, Toast.LENGTH_SHORT).show()
+            },
+            onCopySummary = {
+                val summaryText = vm.formatCurrentOcrSummaryText() ?: return@MarketImageOcrImportDialog
+                copyPlainTextToClipboard(context, "bazaar_ocr_summary", summaryText)
+                Toast.makeText(context, R.string.bazaar_ocr_copied_toast, Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = {
+                vm.clearOcrImport()
+                showOcrDialog = false
+            },
+        )
     }
 }
 
@@ -721,6 +799,7 @@ private fun StoryAuctionTabContent(
 private fun MarketProfitTabContent(
     uiState: BazaarAssistantUiState,
     pagePad: androidx.compose.ui.unit.Dp,
+    onOpenShareImageOcr: () -> Unit,
     onSelectCategory: (BazaarItemCategory?) -> Unit,
     onQueryChange: (String) -> Unit,
     onPriceBoundsChange: (Int?, Int?) -> Unit,
@@ -744,6 +823,21 @@ private fun MarketProfitTabContent(
         ),
         verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md),
     ) {
+        item(key = "bazaar_ocr_import_entry") {
+            MaaOutlinedButton(
+                onClick = onOpenShareImageOcr,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DocumentScanner,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(text = stringResource(R.string.bazaar_ocr_import_button))
+            }
+        }
+
         item(key = "profit_summary") {
             MarketProfitSummaryCard(
                 summary = uiState.profitSummary,
@@ -1004,6 +1098,324 @@ private fun MarketItemCard(
             }
         }
     }
+}
+
+private const val MAX_SHARE_IMAGE_BYTES = 16L * 1024L * 1024L
+private const val ORPHAN_SHARE_IMAGE_TTL_MS = 60L * 60L * 1000L
+
+/** 清理超过 1 小时的孤儿 `share_*.img` 临时缓存文件，防止进程异常退出后长期堆积。 */
+private fun cleanupOrphanShareTempFiles(tmpDir: File, nowMs: Long = System.currentTimeMillis()) {
+    val files = tmpDir.listFiles() ?: return
+    for (file in files) {
+        if (!file.isFile) continue
+        val name = file.name
+        if (!name.startsWith("share_") || !name.endsWith(".img")) continue
+        val ageMs = nowMs - file.lastModified()
+        if (ageMs > ORPHAN_SHARE_IMAGE_TTL_MS) {
+            runCatching { file.delete() }
+        }
+    }
+}
+
+/** 将 SAF 选中的分享图安全流式拷贝到私有缓存临时文件并仅解码图像边界宽度（零像素内存占用）。 */
+private fun copyShareImageToTempFile(context: Context, uri: Uri): Pair<File, Int>? {
+    val tmpDir = File(context.applicationContext.cacheDir, "bazaar-ocr-tmp").apply { mkdirs() }
+    cleanupOrphanShareTempFiles(tmpDir)
+    val tmpFile = File(tmpDir, "share_${System.nanoTime()}.img")
+    var copiedOk = false
+    try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            tmpFile.outputStream().use { out ->
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_SHARE_IMAGE_BYTES) {
+                        return null
+                    }
+                    out.write(buf, 0, read)
+                }
+                if (total <= 0L) return null
+            }
+        } ?: return null
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(tmpFile.absolutePath, opts)
+        val width = opts.outWidth
+        val height = opts.outHeight
+        if (width <= 0 || height <= 0) return null
+        copiedOk = true
+        return tmpFile to width
+    } finally {
+        if (!copiedOk) {
+            runCatching { tmpFile.delete() }
+        }
+    }
+}
+
+@Composable
+private fun MarketImageOcrImportDialog(
+    state: MarketOcrImportState,
+    onSelectChannel: (MarketChannel) -> Unit,
+    onPickImage: () -> Unit,
+    onClear: () -> Unit,
+    onCopyJson: () -> Unit,
+    onCopySummary: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).coerceAtLeast(360f).dp
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 560.dp)
+                .heightIn(max = maxHeight),
+            shape = RoundedCornerShape(20.dp),
+            color = scheme.surface,
+            tonalElevation = 6.dp,
+            border = BorderStroke(1.dp, scheme.outlineVariant),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.bazaar_ocr_dialog_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.bazaar_ocr_close),
+                        )
+                    }
+                }
+                HorizontalDivider(color = scheme.outlineVariant)
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.bazaar_ocr_dialog_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MaaChoiceChip(
+                            label = stringResource(R.string.bazaar_ocr_channel_veg),
+                            selected = state.channel == MarketChannel.VEGETABLE_PRICE,
+                            onClick = { if (!state.parsing) onSelectChannel(MarketChannel.VEGETABLE_PRICE) },
+                        )
+                        MaaChoiceChip(
+                            label = stringResource(R.string.bazaar_ocr_channel_shop),
+                            selected = state.channel == MarketChannel.SHOP,
+                            onClick = { if (!state.parsing) onSelectChannel(MarketChannel.SHOP) },
+                        )
+                    }
+
+                    MaaButton(
+                        onClick = onPickImage,
+                        enabled = !state.parsing,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (state.parsing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = scheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(text = stringResource(R.string.bazaar_ocr_parsing))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.DocumentScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(
+                                    if (state.hasResult) R.string.bazaar_ocr_repick_image
+                                    else R.string.bazaar_ocr_pick_image,
+                                ),
+                            )
+                        }
+                    }
+
+                    state.engineError?.takeIf { it.isNotBlank() }?.let { err ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = scheme.errorContainer,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.bazaar_ocr_error_engine_fmt, err),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+
+                    if (state.issues.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.issues.forEach { issue ->
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (issue.isFatal) scheme.errorContainer else scheme.tertiaryContainer,
+                                ) {
+                                    Text(
+                                        text = formatMarketIssueMessage(issue.code),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (issue.isFatal) scheme.onErrorContainer else scheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val payload = state.payload
+                    if (payload != null) {
+                        if (state.owner.starCode.isNotBlank() || state.owner.authorName.isNotBlank() || state.owner.gameUid.isNotBlank()) {
+                            MaaCard(title = stringResource(R.string.bazaar_ocr_identity_title)) {
+                                if (state.owner.starCode.isNotBlank()) {
+                                    Text(
+                                        text = stringResource(R.string.bazaar_ocr_star_code_fmt, state.owner.starCode),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                if (state.owner.authorName.isNotBlank()) {
+                                    Text(
+                                        text = stringResource(R.string.bazaar_ocr_nickname_fmt, state.owner.authorName),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                if (state.owner.gameUid.isNotBlank()) {
+                                    Text(
+                                        text = stringResource(R.string.bazaar_ocr_uid_valid_fmt, state.owner.gameUid),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (state.channel == MarketChannel.VEGETABLE_PRICE) {
+                            MaaCard(title = stringResource(R.string.bazaar_ocr_veg_results_fmt, state.vegetableRows.size)) {
+                                state.vegetableRows.forEachIndexed { idx, row ->
+                                    if (idx > 0) HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.4f))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = row.cropName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.bazaar_ocr_veg_price_fmt, row.price),
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = scheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            MaaCard(title = stringResource(R.string.bazaar_ocr_shop_results_fmt, state.shopNames.size)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    state.shopNames.forEachIndexed { idx, name ->
+                                        Text(
+                                            text = "${idx + 1}. $name",
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (state.rejectedCount > 0) {
+                            Text(
+                                text = stringResource(R.string.bazaar_ocr_rejected_count_fmt, state.rejectedCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MaaOutlinedButton(
+                                onClick = onCopySummary,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.bazaar_ocr_copy_summary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            MaaButton(
+                                onClick = onCopyJson,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.bazaar_ocr_copy_json), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = scheme.outlineVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    if (state.hasResult && !state.parsing) {
+                        TextButton(onClick = onClear) {
+                            Text(stringResource(R.string.bazaar_ocr_clear))
+                        }
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.bazaar_ocr_close))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun formatMarketIssueMessage(code: MarketIssueCode): String = when (code) {
+    MarketIssueCode.NOT_MARKET_IMAGE -> stringResource(R.string.bazaar_ocr_issue_not_market)
+    MarketIssueCode.TYPE_MISMATCH -> stringResource(R.string.bazaar_ocr_issue_type_mismatch)
+    MarketIssueCode.NO_DATA -> stringResource(R.string.bazaar_ocr_issue_no_data)
+    MarketIssueCode.EXPIRED -> stringResource(R.string.bazaar_ocr_issue_expired)
+    MarketIssueCode.UID_INVALID -> stringResource(R.string.bazaar_ocr_issue_uid_invalid)
+    MarketIssueCode.TRUNCATED -> stringResource(R.string.bazaar_ocr_issue_truncated)
+    else -> stringResource(R.string.bazaar_ocr_issue_generic_fmt, code.wireName)
 }
 
 private fun copyPlainTextToClipboard(context: Context, label: String, text: String) {

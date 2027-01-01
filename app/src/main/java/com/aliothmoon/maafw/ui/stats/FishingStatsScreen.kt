@@ -80,6 +80,7 @@ import com.aliothmoon.maafw.ui.stats.charts.rememberFishingTrendChartState
 fun FishingStatsScreen(
     onBack: () -> Unit,
     onOpenLocalGallery: (() -> Unit)? = null,
+    onJumpTarget: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val rawSnapshot by FishingStatsBus.state.collectAsStateWithLifecycle()
@@ -603,6 +604,7 @@ fun FishingStatsScreen(
                             nowMs = todoNowMs,
                             onNeighborFilterChange = { neighborFilterName = it.name },
                             onDraftTitleChange = { todoDraftTitle = it },
+                            onJumpTarget = onJumpTarget,
                         )
                         return@LazyColumn
                     }

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PhonelinkSetup
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -201,6 +202,7 @@ internal fun PerformanceAndInferenceSection(
     settingsState: SettingsUiState,
     onSettingsIntent: (SettingsIntent) -> Unit,
     onOpenAiSettings: () -> Unit,
+    onOpenOnnxBenchmark: () -> Unit = {},
 ) {
     val locked = state.configurationLocked
     val thermalSnap by LiveThermalStatusBus.state.collectAsStateWithLifecycle()
@@ -304,6 +306,14 @@ internal fun PerformanceAndInferenceSection(
             locked = locked,
             onSettingsIntent = onSettingsIntent,
         )
+        SettingSearchTarget(SettingAnchors.ONNX_BENCHMARK) {
+            MaaSettingNavRow(
+                title = stringResource(R.string.onnx_bench_title),
+                icon = Icons.Outlined.Speed,
+                info = stringResource(R.string.onnx_bench_subtitle),
+                onClick = onOpenOnnxBenchmark,
+            )
+        }
         SettingSearchTarget(SettingAnchors.AI_SETTINGS) {
             MaaSettingNavRow(
                 title = stringResource(R.string.ai_settings_entry_title),

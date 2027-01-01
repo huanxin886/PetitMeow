@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.living
 
+import android.content.res.AssetManager
 import io.github.huanxin886.petitmeow.core.json.AppJson
+import java.io.File
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -143,6 +145,8 @@ class LivingCatalog(
     fun wayOptions(): List<LivingWayOption> = livingWayOptions(id, items)
 
     companion object {
+        const val FURNITURE_ASSET_PATH = "data/furniture.json"
+        const val CLOTHING_ASSET_PATH = "data/clothing.json"
         const val CRAFT_WAY = "craft"
         const val GLENN_WAY = "glenn"
         const val UNKNOWN_WAY = "unknown"
@@ -160,11 +164,31 @@ class LivingCatalog(
         private val CLOTHING_DIRECT_WAYS = setOf("初始拥有", "奖励", "季卡", "奇物商城礼包")
         private val EVENT_WAY_REGEX = Regex("生日|西薇|节奏挑战")
 
+        fun empty(catalogId: LivingCatalogId): LivingCatalog = LivingCatalog(
+            id = catalogId,
+            kinds = emptyMap(),
+            sets = emptyList(),
+            materials = emptyMap(),
+            items = emptyList(),
+        )
+
         fun isGiftBoxWay(way: String): Boolean = GIFT_BOX_WAY.matches(way)
 
         fun parseFurniture(rawJson: String): LivingCatalog = parse(LivingCatalogId.FURNITURE, rawJson)
 
         fun parseClothing(rawJson: String): LivingCatalog = parse(LivingCatalogId.CLOTHING, rawJson)
+
+        fun fromFile(catalogId: LivingCatalogId, file: File): LivingCatalog =
+            parse(catalogId, file.readText(Charsets.UTF_8))
+
+        fun fromAssets(assets: AssetManager, catalogId: LivingCatalogId): LivingCatalog {
+            val path = when (catalogId) {
+                LivingCatalogId.FURNITURE -> FURNITURE_ASSET_PATH
+                LivingCatalogId.CLOTHING -> CLOTHING_ASSET_PATH
+            }
+            val raw = assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return parse(catalogId, raw)
+        }
 
         fun parse(catalogId: LivingCatalogId, rawJson: String): LivingCatalog {
             val decoded = AppJson.Lenient.decodeFromString<RawLivingCatalog>(rawJson)

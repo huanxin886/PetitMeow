@@ -50,6 +50,7 @@ import com.aliothmoon.maafw.announcement.AnnouncementRepository
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.di.FloatingMinimapNavigator
 import com.aliothmoon.maafw.domain.Diagnostic
+import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskCatalogItem
@@ -322,6 +323,21 @@ fun AppRoot(
         val openLocalGallery: () -> Unit = {
             navController.navigate(Routes.LOCAL_GALLERY) { launchSingleTop = true }
         }
+        val openLivingWorkbench: () -> Unit = {
+            navController.navigate(Routes.LIVING_WORKBENCH) { launchSingleTop = true }
+        }
+        val openStarseaWorkbench: () -> Unit = {
+            navController.navigate(Routes.STARSEA_WORKBENCH) { launchSingleTop = true }
+        }
+        val openNeighborHandbook: () -> Unit = {
+            navController.navigate(Routes.NEIGHBOR_HANDBOOK) { launchSingleTop = true }
+        }
+        val openDailyChecklist: () -> Unit = {
+            navController.navigate(Routes.DAILY_CHECKLIST) { launchSingleTop = true }
+        }
+        val openOnnxBenchmark: () -> Unit = {
+            navController.navigate(Routes.ONNX_BENCHMARK) { launchSingleTop = true }
+        }
         val openRedeemCodes: () -> Unit = {
             navController.navigate(Routes.REDEEM_CODES) { launchSingleTop = true }
         }
@@ -355,6 +371,17 @@ fun AppRoot(
                 viewModel = viewModel,
                 onRequireExperimentalConfirm = { pendingExperimentalMapTask = it },
                 onLaunch = launchMapTask,
+            )
+        }
+        val runSingleTask: (String, Map<String, OptionValue>) -> Unit = { taskName, optionWrites ->
+            launchSingleTaskWithOptions(
+                taskName = taskName,
+                context = context,
+                scope = scope,
+                viewModel = viewModel,
+                navController = navController,
+                pagerState = pagerState,
+                optionWrites = optionWrites,
             )
         }
 
@@ -515,6 +542,10 @@ fun AppRoot(
                                     onOpenCompostTimer = openCompostTimer,
                                     onOpenGalacticBazaar = openGalacticBazaar,
                                     onOpenLocalGallery = openLocalGallery,
+                                    onOpenLivingWorkbench = openLivingWorkbench,
+                                    onOpenStarseaWorkbench = openStarseaWorkbench,
+                                    onOpenNeighborHandbook = openNeighborHandbook,
+                                    onOpenDailyChecklist = openDailyChecklist,
                                     onToggleFloatingMinimap = toggleFloatingMinimap,
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -543,6 +574,7 @@ fun AppRoot(
                                     onOpenWallpaper = { navController.navigate(Routes.WALLPAPER) },
                                     onOpenMcpSettings = { navController.navigate(Routes.MCP_SETTINGS) { launchSingleTop = true } },
                                     onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true } },
+                                    onOpenOnnxBenchmark = openOnnxBenchmark,
                                     onOpenFishingStats = openFishingStats,
                                     onOpenFlowerWorkbench = openFlowerWorkbench,
                                     onOpenRecipeWorkbench = openRecipeWorkbench,
@@ -618,6 +650,7 @@ fun AppRoot(
                                 isFloatingMinimapActive = { isFloatingMinimapActive },
                                 onToggleFloatingMinimap = toggleFloatingMinimap,
                                 onRunMapTask = runMapTask,
+                                onRunSingleTask = runSingleTask,
                             )
                         }
                     }

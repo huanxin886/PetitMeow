@@ -103,6 +103,10 @@ fun TasksScreen(
     onOpenCompostTimer: () -> Unit = {},
     onOpenGalacticBazaar: () -> Unit = {},
     onOpenLocalGallery: () -> Unit = {},
+    onOpenLivingWorkbench: () -> Unit = {},
+    onOpenStarseaWorkbench: () -> Unit = {},
+    onOpenNeighborHandbook: () -> Unit = {},
+    onOpenDailyChecklist: () -> Unit = {},
     onToggleFloatingMinimap: (Boolean, String?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
@@ -161,6 +165,10 @@ fun TasksScreen(
                 onOpenCompostTimer = onOpenCompostTimer,
                 onOpenGalacticBazaar = onOpenGalacticBazaar,
                 onOpenLocalGallery = onOpenLocalGallery,
+                onOpenLivingWorkbench = onOpenLivingWorkbench,
+                onOpenStarseaWorkbench = onOpenStarseaWorkbench,
+                onOpenNeighborHandbook = onOpenNeighborHandbook,
+                onOpenDailyChecklist = onOpenDailyChecklist,
                 onToggleFloatingMinimap = onToggleFloatingMinimap,
             )
         }
@@ -195,6 +203,10 @@ private fun TasksContent(
     onOpenCompostTimer: () -> Unit,
     onOpenGalacticBazaar: () -> Unit,
     onOpenLocalGallery: () -> Unit,
+    onOpenLivingWorkbench: () -> Unit,
+    onOpenStarseaWorkbench: () -> Unit,
+    onOpenNeighborHandbook: () -> Unit,
+    onOpenDailyChecklist: () -> Unit,
     onToggleFloatingMinimap: (Boolean, String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -367,6 +379,10 @@ private fun TasksContent(
                                     onOpenCompostTimer = onOpenCompostTimer,
                                     onOpenGalacticBazaar = onOpenGalacticBazaar,
                                     onOpenLocalGallery = onOpenLocalGallery,
+                                    onOpenLivingWorkbench = onOpenLivingWorkbench,
+                                    onOpenStarseaWorkbench = onOpenStarseaWorkbench,
+                                    onOpenNeighborHandbook = onOpenNeighborHandbook,
+                                    onOpenDailyChecklist = onOpenDailyChecklist,
                                     onOpenRedeemCodes = onOpenRedeemCodes,
                                     onOpenBlueprintManager = onOpenBlueprintManager,
                                     modifier = Modifier.fillMaxSize(),

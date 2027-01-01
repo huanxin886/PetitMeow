@@ -148,6 +148,7 @@ fun SettingsScreen(
     onOpenWallpaper: () -> Unit,
     onOpenMcpSettings: () -> Unit,
     onOpenAiSettings: () -> Unit,
+    onOpenOnnxBenchmark: () -> Unit = {},
     onOpenFishingStats: () -> Unit = {},
     onOpenFlowerWorkbench: () -> Unit = {},
     onOpenRecipeWorkbench: () -> Unit = {},
@@ -257,6 +258,7 @@ fun SettingsScreen(
                     settingsState = settingsState,
                     onSettingsIntent = onSettingsIntent,
                     onOpenAiSettings = onOpenAiSettings,
+                    onOpenOnnxBenchmark = onOpenOnnxBenchmark,
                 )
 
                 // 4. 实验性设置（默认收起）

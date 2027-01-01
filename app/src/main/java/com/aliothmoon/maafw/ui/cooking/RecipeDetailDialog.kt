@@ -2,8 +2,10 @@ package com.aliothmoon.maafw.ui.cooking
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.RestaurantMenu
@@ -83,6 +87,8 @@ internal fun RecipeDetailDialog(
     onDismiss: () -> Unit,
     allEntries: List<RecipeCatalogEntry> = emptyList(),
     previousEntry: RecipeCatalogEntry? = null,
+    collected: Boolean = false,
+    onToggleCollected: (() -> Unit)? = null,
     onNavigateBack: (() -> Unit)? = null,
     onNavigateToRecipe: ((String) -> Unit)? = null,
     onAddToCookingPlan: ((CookingRecipe, Int) -> Unit)? = null,
@@ -149,7 +155,12 @@ internal fun RecipeDetailDialog(
                         }
                     }
                 }
-                RecipeDetailHeader(entry = entry, onDismiss = onDismiss)
+                RecipeDetailHeader(
+                    entry = entry,
+                    collected = collected,
+                    onToggleCollected = onToggleCollected,
+                    onDismiss = onDismiss,
+                )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 Column(
@@ -257,7 +268,12 @@ internal fun RecipeDetailDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RecipeDetailHeader(entry: RecipeCatalogEntry, onDismiss: () -> Unit) {
+private fun RecipeDetailHeader(
+    entry: RecipeCatalogEntry,
+    collected: Boolean,
+    onToggleCollected: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
     val recipe = entry.recipe
     val detail = entry.detail
     val scheme = MaterialTheme.colorScheme
@@ -274,16 +290,84 @@ private fun RecipeDetailHeader(entry: RecipeCatalogEntry, onDismiss: () -> Unit)
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        RecipeFramedIcon(itemName = recipe.name, quality = recipe.quality, sizeDp = 56)
+        Box(
+            modifier = if (onToggleCollected != null) {
+                Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(
+                        onClickLabel = stringResource(R.string.recipe_col_toggle_cd),
+                        onClick = onToggleCollected,
+                    )
+            } else {
+                Modifier
+            },
+        ) {
+            RecipeFramedIcon(itemName = recipe.name, quality = recipe.quality, sizeDp = 56)
+            if (onToggleCollected != null && collected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(scheme.primary)
+                        .border(1.5.dp, scheme.surface, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Check,
+                        contentDescription = stringResource(R.string.recipe_col_status_collected),
+                        tint = scheme.onPrimary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(recipe.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = scheme.onSurface)
             if (subtitle.isNotEmpty()) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onToggleCollected != null) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (collected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onToggleCollected),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            if (collected) {
+                                Icon(Icons.Outlined.Check, null, tint = scheme.onPrimaryContainer, modifier = Modifier.size(12.dp))
+                            }
+                            Text(
+                                text = stringResource(
+                                    if (collected) R.string.recipe_col_status_collected else R.string.recipe_col_status_uncollected,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (collected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
                 RecipeTinyPill(stringResource(qualityLabelRes(recipe.quality)), qualityAccent.copy(alpha = 0.16f), qualityAccent)
                 RecipeTinyPill(stringResource(applianceLabelRes(recipe.appliance)), scheme.surfaceContainerHigh, scheme.onSurfaceVariant)
                 RecipeTinyPill(stringResource(categoryLabelRes(recipe.category)), scheme.surfaceContainerHigh, scheme.onSurfaceVariant)
+                recipe.tags.forEach { tag ->
+                    val labelRes = recipeTagLabelRes(tag)
+                    val tagText = if (labelRes != null) stringResource(labelRes) else tag
+                    val isStaple = tag == RECIPE_TAG_STAPLE
+                    RecipeTinyPill(
+                        text = tagText,
+                        containerColor = if (isStaple) scheme.secondaryContainer else scheme.surfaceContainerHigh,
+                        contentColor = if (isStaple) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                    )
+                }
                 Surface(shape = RoundedCornerShape(6.dp), color = scheme.primaryContainer) {
                     Row(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),

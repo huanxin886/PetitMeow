@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.di.FloatingMinimapNavigator
 import com.aliothmoon.maafw.domain.Diagnostic
+import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskCatalogItem
@@ -328,6 +329,84 @@ internal fun handleRunIslandMapTask(
             acknowledgedInSession = taskName in latest.acknowledgedExperimentalTasks,
         ) -> onRequireExperimentalConfirm(catalogItem)
         else -> onLaunch(taskName)
+    }
+}
+
+/**
+ * 复用既有 [SessionViewModel] / [TaskRange.Only] 单跑链路启动单个任务（可选先行写入任务选项）：
+ * - 校验配置未锁定、项目已就绪且任务存在于目录；
+ * - 优先复用当前配置中已有的同任务实例，缺失时先追加实例并等待其落入状态；
+ * - 依次派发 [optionWrites]（`SessionViewModel` 通过 FIFO Channel 串行消费，确保写盘先于 `Start`）；
+ * - 退回主标签栏并切至任务页，以 [TaskRange.Only] 仅单跑该任务而不牵连队列中其它已勾选任务。
+ */
+internal fun launchSingleTaskWithOptions(
+    taskName: String,
+    context: Context,
+    scope: CoroutineScope,
+    viewModel: SessionViewModel,
+    navController: NavHostController,
+    pagerState: PagerState,
+    optionWrites: Map<String, OptionValue> = emptyMap(),
+) {
+    val latest = viewModel.uiState.value
+    val active = latest.activeConfiguration
+    val catalogItem = latest.taskCatalog.asSequence()
+        .flatMap { it.tasks.asSequence() }
+        .firstOrNull { it.taskName == taskName }
+    when {
+        latest.configurationLocked -> {
+            Toast.makeText(context, context.getString(R.string.msg_locked_while_running), Toast.LENGTH_SHORT).show()
+            return
+        }
+        active == null -> {
+            Toast.makeText(context, context.getString(R.string.msg_project_not_loaded), Toast.LENGTH_SHORT).show()
+            return
+        }
+        catalogItem == null -> {
+            Toast.makeText(context, context.getString(R.string.msg_no_executable_tasks), Toast.LENGTH_SHORT).show()
+            return
+        }
+    }
+    scope.launch {
+        val existing = active.tasks.firstOrNull {
+            it.taskName == taskName && it.enabled && !it.missingDefinition
+        } ?: active.tasks.firstOrNull {
+            it.taskName == taskName && !it.missingDefinition
+        }
+        val targetInstanceId = if (existing != null) {
+            existing.instanceId
+        } else {
+            val existingIds = active.tasks.mapTo(HashSet(active.tasks.size)) { it.instanceId }
+            viewModel.onIntent(SessionIntent.ConfirmAddTasks(active.id, listOf(taskName)))
+            val updated = withTimeoutOrNull(2_000L) {
+                viewModel.uiState.first { s ->
+                    s.activeConfiguration?.tasks?.any {
+                        it.taskName == taskName && it.instanceId !in existingIds
+                    } == true
+                }
+            }
+            updated?.activeConfiguration?.tasks
+                ?.lastOrNull { it.taskName == taskName && it.instanceId !in existingIds }
+                ?.instanceId
+        }
+        if (targetInstanceId == null) {
+            Toast.makeText(context, context.getString(R.string.msg_no_executable_tasks), Toast.LENGTH_SHORT).show()
+            return@launch
+        }
+        for ((optionName, optionValue) in optionWrites) {
+            viewModel.onIntent(
+                SessionIntent.SetTaskOption(
+                    configurationId = active.id,
+                    taskInstanceId = targetInstanceId,
+                    optionName = optionName,
+                    value = optionValue,
+                ),
+            )
+        }
+        // 清理全部推入式二级页回主界面，避免从多层二级页（如每日清单 -> 生活工作台）发起单跑时被下层页遮挡
+        navController.popBackStack(Routes.HOME, inclusive = false)
+        pagerState.animateScrollToPage(TopDestination.Tasks.ordinal)
+        viewModel.onIntent(SessionIntent.Start(range = TaskRange.Only(targetInstanceId)))
     }
 }
 

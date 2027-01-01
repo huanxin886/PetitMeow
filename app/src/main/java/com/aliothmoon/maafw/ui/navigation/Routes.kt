@@ -90,4 +90,38 @@ object Routes {
 
     /** 本地焕彩鱼获与奇迹盛宴脱敏截图相册 */
     const val LOCAL_GALLERY = "local_gallery"
+
+    /** 生活与制造总工作台（家具/服饰图鉴、愿望单、6 页签背包库存与制造队列收益排行） */
+    const val LIVING_WORKBENCH = "living_workbench"
+
+    /** 星海图鉴、丰饶宝箱 32 张创想卡、星锚规划与梦冠攻略工作台 */
+    const val STARSEA_WORKBENCH = "starsea_workbench"
+    const val STARSEA_WORKBENCH_ROUTE = "starsea_workbench?isletId={isletId}"
+    const val STARSEA_ISLET_ID_ARG = "isletId"
+    fun starseaWorkbench(isletId: String? = null): String =
+        if (isletId.isNullOrBlank()) {
+            STARSEA_WORKBENCH
+        } else {
+            "$STARSEA_WORKBENCH?$STARSEA_ISLET_ID_ARG=${encodeQueryArg(isletId)}"
+        }
+
+    /** 独立友邻图鉴与实测送礼规划工作台 */
+    const val NEIGHBOR_HANDBOOK = "neighbor_handbook"
+    const val NEIGHBOR_HANDBOOK_ROUTE = "neighbor_handbook?neighborId={neighborId}"
+    const val NEIGHBOR_ID_ARG = "neighborId"
+    fun neighborHandbook(neighborId: String? = null): String =
+        if (neighborId.isNullOrBlank()) {
+            NEIGHBOR_HANDBOOK
+        } else {
+            "$NEIGHBOR_HANDBOOK?$NEIGHBOR_ID_ARG=${encodeQueryArg(neighborId)}"
+        }
+
+    /** 独立每日清单工作台（跨服日切倒计时、自定义条目与真实 10 人友邻快捷打卡） */
+    const val DAILY_CHECKLIST = "daily_checklist"
+
+    /** ONNX 视觉模型离线推理性能基准测速页 */
+    const val ONNX_BENCHMARK = "onnx_benchmark"
+
+    private fun encodeQueryArg(value: String): String =
+        java.net.URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
 }

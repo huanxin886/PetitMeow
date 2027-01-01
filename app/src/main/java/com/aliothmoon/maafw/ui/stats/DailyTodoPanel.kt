@@ -17,11 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -65,31 +66,36 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.config.GameServerPackageResolver
+import com.aliothmoon.maafw.config.UserConfigurationStore
+import com.aliothmoon.maafw.neighbor.NeighborGiftCatalog
+import com.aliothmoon.maafw.neighbor.NeighborProfileData
+import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.BUILTIN_CHECKLIST_ITEMS
 import com.aliothmoon.maafw.stats.CHECKLIST_MAX_STEPS
 import com.aliothmoon.maafw.stats.ChecklistCategory
 import com.aliothmoon.maafw.stats.ChecklistResetKind
-import com.aliothmoon.maafw.stats.CustomTodoItem
 import com.aliothmoon.maafw.stats.DEFAULT_CHECKLIST_SERVER
 import com.aliothmoon.maafw.stats.DailyTodoBus
 import com.aliothmoon.maafw.stats.DailyTodoSnapshot
-import com.aliothmoon.maafw.stats.NeighborCatalog
-import com.aliothmoon.maafw.stats.NeighborDailyProgress
 import com.aliothmoon.maafw.stats.NeighborFilter
-import com.aliothmoon.maafw.stats.NeighborHandbookBus
-import com.aliothmoon.maafw.stats.NeighborProfile
 import com.aliothmoon.maafw.stats.SettledNeighborsSnapshot
-import com.aliothmoon.maafw.stats.TodoCadence
 import com.aliothmoon.maafw.stats.isChecklistItemComplete
 import com.aliothmoon.maafw.stats.isValidChecklistExternalUrl
 import com.aliothmoon.maafw.stats.neighborChecklistItemId
+import com.aliothmoon.maafw.stats.normalizeChecklistServer
 import com.aliothmoon.maafw.stats.resolveChecklistCheckinUrl
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.neighbor.NeighborDirectoryRuntime
 import java.util.Locale
+import kotlinx.coroutines.withContext
+import org.koin.core.context.GlobalContext
 import timber.log.Timber
 
 internal data class ResolvedChecklistUiItem(
@@ -101,6 +107,7 @@ internal data class ResolvedChecklistUiItem(
     val resetKind: ChecklistResetKind,
     val isCustom: Boolean,
     val externalUrl: String? = null,
+    val jumpTarget: String? = null,
 )
 
 /**
@@ -122,216 +129,115 @@ internal fun shouldShowChecklistAllDone(
     return shownItems.isNotEmpty() && shownItems.all { it.id in completedIds }
 }
 
-/** #422 / #1862 每日清单、每日/每周待办与邻里入住标记 LazyColumn 面板。 */
-@OptIn(ExperimentalLayoutApi::class)
+/** 根据内置清单 ID 推导二级页面跳转标识（供协调者在主壳导航统一接线）。 */
+internal fun resolveChecklistJumpTarget(itemId: String): String? = when (itemId) {
+    "buy_star_anchors", "starsea_voyage" -> "starsea"
+    "flower_breeding" -> "flower"
+    "fertilizer_compost" -> "compost"
+    "daily_cooking_proficiency" -> "cooking"
+    "craft_furniture_gifts", "glenn_shop" -> "living"
+    "galactic_bazaar" -> "bazaar"
+    "fishing_session", "bug_catching", "beachcombing_patrol", "claim_omnidex" -> "stats"
+    else -> null
+}
+
+/** 将应用当前配置的游戏包名映射为每日清单区服分桶键（避免写死 `DEFAULT_CHECKLIST_SERVER`）。 */
+internal fun resolveChecklistServerFromPackage(packageName: String?): String = when (packageName?.trim()) {
+    GameServerPackageResolver.GLOBAL_GAME_PACKAGE -> "asia"
+    GameServerPackageResolver.OFFICIAL_GAME_PACKAGE,
+    GameServerPackageResolver.BILIBILI_GAME_PACKAGE,
+    -> "cn"
+    else -> DEFAULT_CHECKLIST_SERVER
+}
+
+/**
+ * 统计页「每日清单」Tab 面板（已清理下方重复旧版日常/周常待办区）：
+ * 保留与 [FishingStatsScreen] 完全兼容的调用签名，同时替换旧 12 人占位目录为真实 10 人 [NeighborGiftCatalog]，
+ * 动态解析当前游戏区服并透传 [onJumpTarget] 快捷跳转回调。
+ */
 internal fun LazyListScope.dailyTodoSection(
     todoSnapshot: DailyTodoSnapshot,
-    neighborsSnapshot: SettledNeighborsSnapshot,
+    @Suppress("UNUSED_PARAMETER") neighborsSnapshot: SettledNeighborsSnapshot,
     neighborFilter: NeighborFilter,
-    draftTitle: String,
+    @Suppress("UNUSED_PARAMETER") draftTitle: String,
     nowMs: Long,
     onNeighborFilterChange: (NeighborFilter) -> Unit,
-    onDraftTitleChange: (String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onDraftTitleChange: (String) -> Unit,
+    server: String? = null,
+    onJumpTarget: ((String) -> Unit)? = null,
 ) {
-    val dailyCountdown = formatResetCountdown(todoSnapshot.dailyCountdownMillis(nowMs))
-    val weeklyCountdown = formatResetCountdown(todoSnapshot.weeklyCountdownMillis(nowMs))
-
-    // #1862 四分类每日清单主区块（内置 23 项 + 动态已结识友邻 + 自定义项 + 自动同步 + 自定义弹窗）
     item(key = "daily_checklist_section") {
         DailyChecklistSection(
             todoSnapshot = todoSnapshot,
-            neighborsSnapshot = neighborsSnapshot,
             nowMs = nowMs,
-        )
-    }
-
-    item(key = "todo_header") {
-        MaaCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
-                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text(
-                            text = "${todoSnapshot.completedCheckboxes} / ${todoSnapshot.totalCheckboxes}",
-                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "${stringResource(R.string.daily_todo_reset_daily_fmt, dailyCountdown)} · ${
-                                stringResource(R.string.daily_todo_reset_weekly_fmt, weeklyCountdown)
-                            }",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
-                        MaaOutlinedButton(onClick = { DailyTodoBus.completeAllToday() }) {
-                            Text(stringResource(R.string.daily_todo_complete_all))
-                        }
-                        MaaOutlinedButton(onClick = { DailyTodoBus.resetToday() }) {
-                            Text(stringResource(R.string.daily_todo_reset_today))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    item(key = "todo_neighbors_header") {
-        Text(
-            text = stringResource(R.string.daily_todo_neighbors_title),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = MaaDesignTokens.Spacing.xs),
-        )
-    }
-
-    if (todoSnapshot.neighborProgress.isEmpty()) {
-        item(key = "todo_neighbors_empty") {
-            MaaCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = stringResource(R.string.daily_todo_neighbors_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
-                )
-            }
-        }
-    } else {
-        items(items = todoSnapshot.neighborProgress, key = { "todo_nb_${it.neighborId}" }) { progress ->
-            NeighborTodoRow(progress)
-        }
-    }
-
-    item(key = "todo_daily_header") {
-        Text(
-            text = stringResource(R.string.daily_todo_daily_section),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = MaaDesignTokens.Spacing.xs),
-        )
-    }
-    items(items = todoSnapshot.dailyItems, key = { "todo_item_${it.id}" }) { item ->
-        CustomTodoRow(item)
-    }
-
-    item(key = "todo_weekly_header") {
-        Text(
-            text = stringResource(R.string.daily_todo_weekly_section),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = MaaDesignTokens.Spacing.xs),
-        )
-    }
-    items(items = todoSnapshot.weeklyItems, key = { "todo_item_${it.id}" }) { item ->
-        CustomTodoRow(item)
-    }
-
-    item(key = "todo_add_form") {
-        MaaCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
-                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-            ) {
-                OutlinedTextField(
-                    value = draftTitle,
-                    onValueChange = onDraftTitleChange,
-                    placeholder = { Text(stringResource(R.string.daily_todo_add_hint)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
-                    MaaOutlinedButton(
-                        enabled = draftTitle.isNotBlank(),
-                        onClick = {
-                            if (DailyTodoBus.addCustomItem(draftTitle, TodoCadence.DAILY)) {
-                                onDraftTitleChange("")
-                            }
-                        },
-                    ) {
-                        Text(stringResource(R.string.daily_todo_add_daily))
-                    }
-                    MaaOutlinedButton(
-                        enabled = draftTitle.isNotBlank(),
-                        onClick = {
-                            if (DailyTodoBus.addCustomItem(draftTitle, TodoCadence.WEEKLY)) {
-                                onDraftTitleChange("")
-                            }
-                        },
-                    ) {
-                        Text(stringResource(R.string.daily_todo_add_weekly))
-                    }
-                }
-            }
-        }
-    }
-
-    item(key = "neighbor_handbook_header") {
-        Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
-            Text(
-                text = stringResource(R.string.neighbor_handbook_title),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = MaaDesignTokens.Spacing.sm),
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-            ) {
-                FilterChip(
-                    selected = neighborFilter == NeighborFilter.ALL,
-                    onClick = { onNeighborFilterChange(NeighborFilter.ALL) },
-                    label = { Text(stringResource(R.string.neighbor_filter_all)) },
-                )
-                FilterChip(
-                    selected = neighborFilter == NeighborFilter.SETTLED,
-                    onClick = { onNeighborFilterChange(NeighborFilter.SETTLED) },
-                    label = { Text(stringResource(R.string.neighbor_filter_settled)) },
-                )
-                FilterChip(
-                    selected = neighborFilter == NeighborFilter.MET,
-                    onClick = { onNeighborFilterChange(NeighborFilter.MET) },
-                    label = { Text(stringResource(R.string.neighbor_filter_met)) },
-                )
-                FilterChip(
-                    selected = neighborFilter == NeighborFilter.UNMET,
-                    onClick = { onNeighborFilterChange(NeighborFilter.UNMET) },
-                    label = { Text(stringResource(R.string.neighbor_filter_unmet)) },
-                )
-            }
-        }
-    }
-
-    val filteredNeighbors = neighborsSnapshot.filter(neighborFilter)
-    items(items = filteredNeighbors, key = { "nb_handbook_${it.id}" }) { profile ->
-        NeighborHandbookRow(
-            profile = profile,
-            isMet = profile.id in neighborsSnapshot.metIds,
-            isSettled = profile.id in neighborsSnapshot.settledIds,
+            server = server,
+            neighborFilter = neighborFilter,
+            onNeighborFilterChange = onNeighborFilterChange,
+            onJumpTarget = onJumpTarget,
+            showNeighborQuickSection = true,
         )
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DailyChecklistSection(
+internal fun DailyChecklistSection(
     todoSnapshot: DailyTodoSnapshot,
-    neighborsSnapshot: SettledNeighborsSnapshot,
     nowMs: Long,
-    server: String = DEFAULT_CHECKLIST_SERVER,
+    server: String? = null,
+    neighborFilter: NeighborFilter = NeighborFilter.ALL,
+    onNeighborFilterChange: ((NeighborFilter) -> Unit)? = null,
+    onJumpTarget: ((String) -> Unit)? = null,
+    showNeighborQuickSection: Boolean = true,
+    customizeOpenExternal: Boolean? = null,
+    onCustomizeOpenChange: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val checklistCountdown = formatResetCountdown(todoSnapshot.checklistDailyCountdownMillis(nowMs, server))
+    val languageTag = rememberChecklistLanguageTag()
+
+    // 动态读取当前配置区服，并允许用户在面板内临时核对或切换其它区服日切桶
+    val configuredServer = rememberDynamicChecklistServer(explicitServer = server)
+    var userSelectedServer by rememberSaveable(configuredServer) { mutableStateOf(configuredServer) }
+    val activeServer = normalizeChecklistServer(server ?: userSelectedServer)
+
+    // 真实 10 人友邻目录与按账号隔离的结识/入住状态（与独立友邻图鉴页共享运行时存储）
+    val registryState by AccountScopedStatsBus.registryState.collectAsStateWithLifecycle()
+    val activeAccountId = registryState.activeAccountKey.ifBlank { "default" }
+    val directoryStore = remember(context) { NeighborDirectoryRuntime.directoryStore(context) }
+    val preferenceStore = remember(context) { NeighborDirectoryRuntime.preferenceStore(context) }
+    val dirRevision by directoryStore.revision.collectAsStateWithLifecycle()
+
+    val neighborCatalog by produceState<NeighborGiftCatalog?>(
+        initialValue = NeighborDirectoryRuntime.cachedCatalogOrNull(),
+        key1 = context,
+    ) {
+        if (value == null) {
+            value = withContext(MaaDispatchers.IO) {
+                runCatching { NeighborDirectoryRuntime.loadCatalogFromAssets(context) }
+                    .onFailure { Timber.w(it, "Failed to load NeighborGiftCatalog for DailyChecklist") }
+                    .getOrNull()
+            }
+        }
+    }
+
+    val realNeighbors = neighborCatalog?.neighbors.orEmpty()
+    val dirState = remember(activeAccountId, dirRevision) { directoryStore.load(activeAccountId) }
+    val foundByNeighbor = remember(activeAccountId, dirRevision) { preferenceStore.getAccountFound(activeAccountId) }
+    val metNeighborIds = remember(dirState, foundByNeighbor) { dirState.effectiveMetIds(foundByNeighbor) }
+
+    val checklistCountdown = formatResetCountdown(todoSnapshot.checklistDailyCountdownMillis(nowMs, activeServer))
     var activeCategoryWire by rememberSaveable { mutableStateOf<String?>(null) }
     val activeCategory = remember(activeCategoryWire) { ChecklistCategory.fromWire(activeCategoryWire) }
     var hideCompleted by rememberSaveable { mutableStateOf(false) }
-    var customizeOpen by rememberSaveable { mutableStateOf(false) }
+    var internalCustomizeOpen by rememberSaveable { mutableStateOf(false) }
+    val customizeOpen = customizeOpenExternal ?: internalCustomizeOpen
+    val setCustomizeOpen: (Boolean) -> Unit = { open ->
+        if (onCustomizeOpenChange != null) {
+            onCustomizeOpenChange(open)
+        } else {
+            internalCustomizeOpen = open
+        }
+    }
 
     val neighborDailyHint = stringResource(R.string.daily_checklist_neighbor_daily_hint)
     val builtinItems = BUILTIN_CHECKLIST_ITEMS.map { def ->
@@ -343,26 +249,28 @@ private fun DailyChecklistSection(
             maxSteps = def.maxSteps,
             resetKind = def.resetKind,
             isCustom = false,
-            externalUrl = if (def.isHoyolabCheckin) resolveChecklistCheckinUrl(server) else null,
+            externalUrl = if (def.isHoyolabCheckin) resolveChecklistCheckinUrl(activeServer) else null,
+            jumpTarget = resolveChecklistJumpTarget(def.id),
         )
     }
-    val neighborItems = neighborsSnapshot.catalog
-        .filter { it.id in neighborsSnapshot.metIds }
+    val neighborItems = realNeighbors
+        .filter { it.id in metNeighborIds }
         .map { profile ->
-            val gifts = profile.preferredGifts.joinToString(" / ")
-            val descText = if (gifts.isNotEmpty()) {
-                "$neighborDailyHint · ${stringResource(R.string.daily_todo_gifts_hint, gifts)}"
+            val lovedNames = profile.gifts.love.take(3).map { it.name }.joinToString(" / ")
+            val descText = if (lovedNames.isNotEmpty()) {
+                "$neighborDailyHint · ${stringResource(R.string.daily_todo_gifts_hint, lovedNames)}"
             } else {
                 neighborDailyHint
             }
             ResolvedChecklistUiItem(
                 id = neighborChecklistItemId(profile.id),
                 category = ChecklistCategory.NEIGHBORS,
-                title = localizedNeighborName(profile),
+                title = profile.names.resolve(languageTag),
                 desc = descText,
                 maxSteps = 1,
                 resetKind = ChecklistResetKind.SERVER_DAILY,
                 isCustom = false,
+                jumpTarget = "neighbor:${profile.id}",
             )
         }
     val customItems = todoSnapshot.customChecklistItems.map { custom ->
@@ -393,11 +301,11 @@ private fun DailyChecklistSection(
         val count = todoSnapshot.checklistCount(
             itemId = item.id,
             resetKind = item.resetKind,
-            server = server,
+            server = activeServer,
             nowMs = nowMs,
         )
         countsById[item.id] = count
-        if (todoSnapshot.isChecklistAutoSynced(item.id, item.resetKind, server, nowMs)) {
+        if (todoSnapshot.isChecklistAutoSynced(item.id, item.resetKind, activeServer, nowMs)) {
             autoSyncedIds.add(item.id)
         }
         totalByCategory[item.category] = (totalByCategory[item.category] ?: 0) + 1
@@ -459,13 +367,15 @@ private fun DailyChecklistSection(
                             }
                         }
                         Text(
-                            text = stringResource(R.string.daily_checklist_reset_countdown_fmt, checklistCountdown),
+                            text = "${stringResource(R.string.checklist_nav_server_fmt, stringResource(serverLabelRes(activeServer)))} · ${
+                                stringResource(R.string.daily_checklist_reset_countdown_fmt, checklistCountdown)
+                            }",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
-                        MaaOutlinedButton(onClick = { customizeOpen = true }) {
+                        MaaOutlinedButton(onClick = { setCustomizeOpen(true) }) {
                             Icon(
                                 imageVector = Icons.Outlined.Tune,
                                 contentDescription = null,
@@ -476,7 +386,7 @@ private fun DailyChecklistSection(
                         }
                         MaaOutlinedButton(
                             enabled = completedCount > 0,
-                            onClick = { DailyTodoBus.resetChecklistToday(server) },
+                            onClick = { DailyTodoBus.resetChecklistToday(activeServer) },
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.RestartAlt,
@@ -485,6 +395,22 @@ private fun DailyChecklistSection(
                             )
                             Spacer(modifier = Modifier.width(MaaDesignTokens.Spacing.xs))
                             Text(stringResource(R.string.daily_checklist_reset_today))
+                        }
+                    }
+                }
+
+                // 未由外部强制锁定区服时，允许快速核对/切换 CN / Asia / Europe / America 日切桶
+                if (server == null) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    ) {
+                        for (srv in CHECKLIST_SERVERS) {
+                            FilterChip(
+                                selected = activeServer == srv,
+                                onClick = { userSelectedServer = srv },
+                                label = { Text(stringResource(serverLabelRes(srv))) },
+                            )
                         }
                     }
                 }
@@ -569,7 +495,7 @@ private fun DailyChecklistSection(
                 }
                 val showNeighborEmpty =
                     cat == ChecklistCategory.NEIGHBORS &&
-                        neighborsSnapshot.metIds.isEmpty() &&
+                        metNeighborIds.isEmpty() &&
                         sectionItems.isEmpty() &&
                         (!hideCompleted || activeCategory == ChecklistCategory.NEIGHBORS)
                 if (sectionItems.isEmpty() && !showNeighborEmpty) continue
@@ -602,20 +528,34 @@ private fun DailyChecklistSection(
 
                 if (showNeighborEmpty) {
                     MaaCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
-                            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(MaaDesignTokens.Spacing.md),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = stringResource(R.string.daily_checklist_no_owned_neighbors_title),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = stringResource(R.string.daily_checklist_no_owned_neighbors_hint),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.daily_checklist_no_owned_neighbors_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = stringResource(R.string.daily_checklist_no_owned_neighbors_hint),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (onJumpTarget != null) {
+                                Spacer(modifier = Modifier.width(MaaDesignTokens.Spacing.sm))
+                                MaaOutlinedButton(onClick = { onJumpTarget("neighbor") }) {
+                                    Text(stringResource(R.string.checklist_nav_open_neighbors))
+                                }
+                            }
                         }
                     }
                 } else {
@@ -629,7 +569,7 @@ private fun DailyChecklistSection(
                                     itemId = item.id,
                                     maxSteps = item.maxSteps,
                                     resetKind = item.resetKind,
-                                    server = server,
+                                    server = activeServer,
                                 )
                             },
                             onClickStep = { step ->
@@ -638,14 +578,34 @@ private fun DailyChecklistSection(
                                     stepNumber = step,
                                     maxSteps = item.maxSteps,
                                     resetKind = item.resetKind,
-                                    server = server,
+                                    server = activeServer,
                                 )
                             },
                             onOpenExternal = { url -> openChecklistExternalUrl(context, url) },
+                            onJumpTarget = onJumpTarget,
                         )
                     }
                 }
             }
+        }
+
+        // 真实 10 人友邻结识/入住快捷管理区（替换旧 12 人占位目录，与独立友邻图鉴页双向实时同步）
+        if (showNeighborQuickSection && realNeighbors.isNotEmpty()) {
+            RealNeighborQuickSection(
+                neighbors = realNeighbors,
+                languageTag = languageTag,
+                metIds = metNeighborIds,
+                settledIds = realNeighbors.filter { it.id in metNeighborIds && dirState.isSettled(it.id) }.map { it.id }.toSet(),
+                activeFilter = neighborFilter,
+                onFilterChange = onNeighborFilterChange,
+                onToggleMet = { id, currentlyMet ->
+                    directoryStore.toggleMet(activeAccountId, id, currentlyMet)
+                },
+                onToggleSettled = { id, currentlySettled ->
+                    directoryStore.setSettled(activeAccountId, id, !currentlySettled)
+                },
+                onOpenNeighborHandbook = onJumpTarget?.let { jump -> { jump("neighbor") } },
+            )
         }
     }
 
@@ -654,7 +614,7 @@ private fun DailyChecklistSection(
             items = allItems,
             hiddenIds = hiddenIds,
             autoSyncTasks = todoSnapshot.autoSyncTasks,
-            onDismiss = { customizeOpen = false },
+            onDismiss = { setCustomizeOpen(false) },
             onToggleAutoSync = { DailyTodoBus.setAutoSyncTasks(it) },
             onToggleHidden = { DailyTodoBus.toggleChecklistHidden(it) },
             onShowAll = { DailyTodoBus.showAllChecklistItems() },
@@ -674,6 +634,133 @@ private fun DailyChecklistSection(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun RealNeighborQuickSection(
+    neighbors: List<NeighborProfileData>,
+    languageTag: String,
+    metIds: Set<String>,
+    settledIds: Set<String>,
+    activeFilter: NeighborFilter,
+    onFilterChange: ((NeighborFilter) -> Unit)?,
+    onToggleMet: (String, Boolean) -> Unit,
+    onToggleSettled: (String, Boolean) -> Unit,
+    onOpenNeighborHandbook: (() -> Unit)?,
+) {
+    var localFilter by rememberSaveable { mutableStateOf(activeFilter.name) }
+    val effectiveFilter = if (onFilterChange != null) {
+        activeFilter
+    } else {
+        runCatching { NeighborFilter.valueOf(localFilter) }.getOrDefault(NeighborFilter.ALL)
+    }
+    val selectFilter: (NeighborFilter) -> Unit = { next ->
+        if (onFilterChange != null) onFilterChange(next) else localFilter = next.name
+    }
+
+    val filtered = when (effectiveFilter) {
+        NeighborFilter.ALL -> neighbors
+        NeighborFilter.SETTLED -> neighbors.filter { it.id in settledIds }
+        NeighborFilter.MET -> neighbors.filter { it.id in metIds }
+        NeighborFilter.UNMET -> neighbors.filter { it.id !in metIds }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = MaaDesignTokens.Spacing.sm),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.checklist_nav_neighbors_manage_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (onOpenNeighborHandbook != null) {
+                TextButton(onClick = onOpenNeighborHandbook) {
+                    Text(stringResource(R.string.checklist_nav_open_neighbors))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            FilterChip(
+                selected = effectiveFilter == NeighborFilter.ALL,
+                onClick = { selectFilter(NeighborFilter.ALL) },
+                label = { Text(stringResource(R.string.neighbor_filter_all)) },
+            )
+            FilterChip(
+                selected = effectiveFilter == NeighborFilter.SETTLED,
+                onClick = { selectFilter(NeighborFilter.SETTLED) },
+                label = { Text(stringResource(R.string.neighbor_filter_settled)) },
+            )
+            FilterChip(
+                selected = effectiveFilter == NeighborFilter.MET,
+                onClick = { selectFilter(NeighborFilter.MET) },
+                label = { Text(stringResource(R.string.neighbor_filter_met)) },
+            )
+            FilterChip(
+                selected = effectiveFilter == NeighborFilter.UNMET,
+                onClick = { selectFilter(NeighborFilter.UNMET) },
+                label = { Text(stringResource(R.string.neighbor_filter_unmet)) },
+            )
+        }
+
+        for (profile in filtered) {
+            val isMet = profile.id in metIds
+            val isSettled = profile.id in settledIds
+            val lovedGifts = profile.gifts.love.take(3).joinToString(" / ") { it.name }
+            MaaCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.sm),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = profile.names.resolve(languageTag),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (lovedGifts.isNotEmpty()) {
+                            Text(
+                                text = stringResource(R.string.daily_todo_gifts_hint, lovedGifts),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
+                        FilterChip(
+                            selected = isMet,
+                            onClick = { onToggleMet(profile.id, isMet) },
+                            label = { Text(stringResource(R.string.neighbor_badge_met)) },
+                        )
+                        FilterChip(
+                            selected = isSettled,
+                            onClick = { onToggleSettled(profile.id, isSettled) },
+                            label = { Text(stringResource(R.string.neighbor_badge_settled)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun ChecklistItemCard(
     item: ResolvedChecklistUiItem,
     count: Int,
@@ -681,6 +768,7 @@ private fun ChecklistItemCard(
     onToggle: () -> Unit,
     onClickStep: (Int) -> Unit,
     onOpenExternal: (String) -> Unit,
+    onJumpTarget: ((String) -> Unit)?,
 ) {
     val completed = isChecklistItemComplete(count, item.maxSteps)
     MaaCard(modifier = Modifier.fillMaxWidth()) {
@@ -759,6 +847,15 @@ private fun ChecklistItemCard(
                         Spacer(modifier = Modifier.width(MaaDesignTokens.Spacing.xxs))
                         Icon(
                             imageVector = Icons.Outlined.OpenInBrowser,
+                            contentDescription = null,
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                        )
+                    }
+                } else if (onJumpTarget != null && !item.jumpTarget.isNullOrBlank()) {
+                    TextButton(onClick = { onJumpTarget(item.jumpTarget) }) {
+                        Text(stringResource(R.string.checklist_nav_jump_action))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                             contentDescription = null,
                             modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
                         )
@@ -853,7 +950,6 @@ private fun CustomizeChecklistDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                // 自动任务联动开关
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -880,7 +976,6 @@ private fun CustomizeChecklistDialog(
 
                 HorizontalDivider()
 
-                // 添加自定义清单项表单
                 Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
                     Text(
                         text = stringResource(R.string.daily_checklist_add_custom_title),
@@ -1017,7 +1112,6 @@ private fun CustomizeChecklistDialog(
 
                 HorizontalDivider()
 
-                // 显示与隐藏管理（含恢复全部与删除自定义项）
                 Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1121,6 +1215,48 @@ private fun CustomizeChecklistDialog(
     )
 }
 
+@Composable
+private fun rememberDynamicChecklistServer(explicitServer: String?): String {
+    if (!explicitServer.isNullOrBlank()) {
+        return normalizeChecklistServer(explicitServer)
+    }
+    val configStore = remember {
+        runCatching { GlobalContext.getOrNull()?.getOrNull<UserConfigurationStore>() }.getOrNull()
+    }
+    if (configStore == null) {
+        return DEFAULT_CHECKLIST_SERVER
+    }
+    val userConfig by configStore.data.collectAsStateWithLifecycle(initialValue = null)
+    return remember(userConfig) {
+        val pkg = GameServerPackageResolver.resolveConfiguredPackage(userConfig)
+        resolveChecklistServerFromPackage(pkg)
+    }
+}
+
+@Composable
+private fun rememberChecklistLanguageTag(): String {
+    val locales = LocalConfiguration.current.locales
+    val locale = if (!locales.isEmpty) locales[0] else Locale.getDefault()
+    return remember(locale) {
+        when {
+            locale.language.equals("en", ignoreCase = true) -> "en"
+            locale.country.equals("TW", ignoreCase = true) ||
+                locale.country.equals("HK", ignoreCase = true) -> "zh-TW"
+            else -> "zh-CN"
+        }
+    }
+}
+
+private val CHECKLIST_SERVERS = listOf("cn", "asia", "europe", "america")
+
+@StringRes
+private fun serverLabelRes(server: String): Int = when (normalizeChecklistServer(server)) {
+    "asia", "tw_hk_mo" -> R.string.checklist_nav_server_asia
+    "europe", "eu" -> R.string.checklist_nav_server_europe
+    "america", "na" -> R.string.checklist_nav_server_america
+    else -> R.string.checklist_nav_server_cn
+}
+
 private fun openChecklistExternalUrl(context: Context, rawUrl: String) {
     val trimmed = rawUrl.trim()
     if (!isValidChecklistExternalUrl(trimmed)) return
@@ -1198,154 +1334,6 @@ private fun builtinDescRes(itemId: String): Int = when (itemId) {
     "visit_friends" -> R.string.daily_checklist_item_visit_friends_desc
     "friend_market_buy" -> R.string.daily_checklist_item_friend_market_buy_desc
     else -> R.string.daily_checklist_customize_desc
-}
-
-@Composable
-private fun NeighborTodoRow(progress: NeighborDailyProgress) {
-    val profile = NeighborCatalog.byId[progress.neighborId]
-    val displayName = profile?.let { localizedNeighborName(it) } ?: progress.neighborId
-    val gifts = profile?.preferredGifts.orEmpty().joinToString(" / ")
-
-    MaaCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.sm),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                )
-                if (gifts.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.daily_todo_gifts_hint, gifts),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = progress.talked,
-                    onCheckedChange = { DailyTodoBus.toggleNeighborTalked(progress.neighborId) },
-                )
-                Text(stringResource(R.string.daily_todo_talked), style = MaterialTheme.typography.labelMedium)
-                Checkbox(
-                    checked = progress.gifted,
-                    onCheckedChange = { DailyTodoBus.toggleNeighborGifted(progress.neighborId) },
-                )
-                Text(stringResource(R.string.daily_todo_gifted), style = MaterialTheme.typography.labelMedium)
-            }
-        }
-    }
-}
-
-@Composable
-private fun CustomTodoRow(item: CustomTodoItem) {
-    MaaCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = MaaDesignTokens.Spacing.sm, vertical = MaaDesignTokens.Spacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f),
-            ) {
-                Checkbox(
-                    checked = item.completed,
-                    onCheckedChange = { DailyTodoBus.toggleTodoItem(item.id) },
-                )
-                Text(
-                    text = localizedTodoTitle(item),
-                    style = MaterialTheme.typography.bodyMedium,
-                    textDecoration = if (item.completed) TextDecoration.LineThrough else TextDecoration.None,
-                    color = if (item.completed) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                )
-            }
-            if (!item.isDefaultTemplate) {
-                TextButton(onClick = { DailyTodoBus.deleteItem(item.id) }) {
-                    Text(stringResource(R.string.daily_todo_delete))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NeighborHandbookRow(
-    profile: NeighborProfile,
-    isMet: Boolean,
-    isSettled: Boolean,
-) {
-    MaaCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.sm),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = localizedNeighborName(profile),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                )
-                if (profile.preferredGifts.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.daily_todo_gifts_hint, profile.preferredGifts.joinToString(" / ")),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
-                FilterChip(
-                    selected = isMet,
-                    onClick = { NeighborHandbookBus.setMet(profile.id, !isMet) },
-                    label = { Text(stringResource(R.string.neighbor_badge_met)) },
-                )
-                FilterChip(
-                    selected = isSettled,
-                    onClick = { NeighborHandbookBus.setSettled(profile.id, !isSettled) },
-                    label = { Text(stringResource(R.string.neighbor_badge_settled)) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun localizedTodoTitle(item: CustomTodoItem): String {
-    return when (item.id) {
-        "tpl_daily_mail" -> stringResource(R.string.daily_todo_tpl_mail)
-        "tpl_daily_footprints" -> stringResource(R.string.daily_todo_tpl_footprints)
-        "tpl_daily_glenn_sell" -> stringResource(R.string.daily_todo_tpl_glenn_sell)
-        "tpl_weekly_bazaar" -> stringResource(R.string.daily_todo_tpl_weekly_bazaar)
-        else -> item.title
-    }
-}
-
-@Composable
-private fun localizedNeighborName(profile: NeighborProfile): String {
-    val locales = LocalConfiguration.current.locales
-    val locale = if (!locales.isEmpty) locales.get(0) else Locale.getDefault()
-    return when {
-        locale.language.equals("en", ignoreCase = true) -> profile.nameEn
-        locale.country.equals("TW", ignoreCase = true) || locale.country.equals("HK", ignoreCase = true) -> profile.nameTw
-        else -> profile.nameZh
-    }
 }
 
 private fun formatResetCountdown(millis: Long): String {

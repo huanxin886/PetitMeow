@@ -24,7 +24,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.LocalFlorist
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -36,6 +40,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,6 +81,11 @@ import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.handbook.HandbookFlowerIcon
 import java.util.Locale
 
+/** 游戏内单区块承载负载参考常量（对齐上游 `flowerGarden.ts`：总负载 10,000 / 单株 75 = 133 株）。 */
+internal const val CHUNK_LOAD_LIMIT: Int = 10_000
+internal const val FLOWER_LOAD: Int = 75
+internal const val CHUNK_FLOWER_CAP: Int = CHUNK_LOAD_LIMIT / FLOWER_LOAD
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlannerTabContent(
@@ -110,10 +120,20 @@ internal fun PlannerTabContent(
     strictNoByproduct: Boolean,
     onStrictNoByproductChange: (Boolean) -> Unit,
     blockedCells: Set<Pair<Int, Int>>,
-    onToggleBlockedCell: (Int, Int) -> Unit,
+    brushMode: GardenBrushMode,
+    onBrushModeChange: (GardenBrushMode) -> Unit,
+    brushColor: FlowerColorId?,
+    onBrushColorChange: (FlowerColorId?) -> Unit,
+    isManualMode: Boolean,
+    onClearGarden: () -> Unit,
+    onClearObstacles: () -> Unit,
+    onRestoreAutoLayout: () -> Unit,
+    onCellTap: (Int, Int) -> Unit,
     solving: Boolean,
     solvedBundle: SolvedUiBundle?,
     details: Map<String, FlowerDetailEntry>,
+    canLaunchPlacement: Boolean,
+    onLaunchPlacement: () -> Unit,
     onCopyPlacementJson: () -> Unit,
 ) {
     val representativeColor = remember(selectedFamily) {
@@ -483,6 +503,118 @@ internal fun PlannerTabContent(
                     }
                     Spacer(Modifier.height(10.dp))
 
+                    // 自由地形模式：画布笔刷（障碍笔刷 vs 手工种花）与清空花田/清空障碍操作条
+                    if (spaceMode == SpaceMode.CUSTOM) {
+                        val familyColors = remember(selectedFamily) {
+                            FlowerCatalog.getFamilyColorTiers(selectedFamily).map { it.first }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.flower_dye_brush_title),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (isManualMode) {
+                                        Text(
+                                            text = stringResource(R.string.flower_dye_manual_mode_badge),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    FilterChip(
+                                        selected = brushMode == GardenBrushMode.OBSTACLE,
+                                        onClick = { onBrushModeChange(GardenBrushMode.OBSTACLE) },
+                                        leadingIcon = { Icon(Icons.Outlined.Block, null, Modifier.size(16.dp)) },
+                                        label = { Text(stringResource(R.string.flower_dye_brush_obstacle)) },
+                                    )
+                                    FilterChip(
+                                        selected = brushMode == GardenBrushMode.PLANT,
+                                        onClick = { onBrushModeChange(GardenBrushMode.PLANT) },
+                                        leadingIcon = { Icon(Icons.Outlined.LocalFlorist, null, Modifier.size(16.dp)) },
+                                        label = { Text(stringResource(R.string.flower_dye_brush_plant)) },
+                                    )
+                                }
+                                if (brushMode == GardenBrushMode.PLANT) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        FilterChip(
+                                            selected = brushColor == null,
+                                            onClick = { onBrushColorChange(null) },
+                                            label = { Text(stringResource(R.string.flower_dye_brush_eraser)) },
+                                        )
+                                        familyColors.forEach { color ->
+                                            FilterChip(
+                                                selected = brushColor == color,
+                                                onClick = { onBrushColorChange(color) },
+                                                leadingIcon = {
+                                                    FlowerVariantBadgeIcon(
+                                                        familyId = selectedFamily,
+                                                        colorId = color,
+                                                        size = 18.dp,
+                                                        details = details,
+                                                    )
+                                                },
+                                                label = { Text(FlowerCatalog.getFlowerZhColorName(selectedFamily, color)) },
+                                            )
+                                        }
+                                    }
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    MaaOutlinedButton(
+                                        onClick = onClearGarden,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(stringResource(R.string.flower_dye_clear_garden), style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    MaaOutlinedButton(
+                                        onClick = onClearObstacles,
+                                        enabled = blockedCells.isNotEmpty(),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(stringResource(R.string.flower_dye_clear_obstacles), style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    if (isManualMode) {
+                                        TextButton(onClick = onRestoreAutoLayout) {
+                                            Text(stringResource(R.string.flower_dye_restore_auto))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+
+                    // 区块承载参考进度条（133 株 / 10,000 负载）
+                    ChunkCapacityReferenceBar(plantedCount = eval.plantedCount)
+                    Spacer(Modifier.height(10.dp))
+
                     // Garden Grid (PR #1638: uses trimmed placement layout when outer empty border removed)
                     Column(
                         modifier = Modifier
@@ -502,7 +634,7 @@ internal fun PlannerTabContent(
                                         cell = cell,
                                         isBlocked = isBlocked,
                                         isSpawn = isSpawn,
-                                        onClick = { onToggleBlockedCell(r, c) },
+                                        onClick = { onCellTap(r, c) },
                                     )
                                 }
                             }
@@ -629,13 +761,45 @@ internal fun PlannerTabContent(
                     }
 
                     Spacer(Modifier.height(12.dp))
-                    MaaButton(
-                        onClick = onCopyPlacementJson,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.flower_workbench_copy_placement_json))
+                    val placementReady = placement.fitsPlacementLimit && eval.plantedCount > 0
+                    if (canLaunchPlacement) {
+                        MaaButton(
+                            onClick = onLaunchPlacement,
+                            enabled = placementReady,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.flower_dye_launch_placement))
+                        }
+                        if (eval.plantedCount == 0) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.flower_dye_launch_placement_disabled_empty),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        MaaOutlinedButton(
+                            onClick = onCopyPlacementJson,
+                            enabled = eval.plantedCount > 0,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.flower_workbench_copy_placement_json))
+                        }
+                    } else {
+                        MaaButton(
+                            onClick = onCopyPlacementJson,
+                            enabled = eval.plantedCount > 0,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.flower_workbench_copy_placement_json))
+                        }
                     }
                 }
             }
@@ -766,6 +930,7 @@ internal fun StockTabContent(
     val recommendations = remember(inventory) {
         FlowerBoardAndJournal.buildBreedRecommendations(inventory).take(8)
     }
+    val shopKeys = remember(details) { FlowerCatalog.shopFlowerKeys(details) }
     val groupedTiers = remember(selectedFamily) {
         FlowerCatalog.getFamilyColorTiers(selectedFamily)
             .groupBy { it.second }
@@ -859,8 +1024,9 @@ internal fun StockTabContent(
                     )
                     pairs.forEach { (colorId, _) ->
                         val key = FlowerCatalog.flowerKey(selectedFamily, colorId)
+                        val isShop = key in shopKeys
                         val qty = inventory[key] ?: 0
-                        val hasStock = qty > 0
+                        val hasStock = qty > 0 || isShop
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -880,24 +1046,61 @@ internal fun StockTabContent(
                                     dimmed = !hasStock,
                                     details = details,
                                 )
-                                Text(
-                                    text = FlowerCatalog.getFlowerZhColorName(selectedFamily, colorId),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (hasStock) FontWeight.Medium else FontWeight.Normal,
-                                    color = if (hasStock) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = FlowerCatalog.getFlowerZhColorName(selectedFamily, colorId),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (hasStock) FontWeight.Medium else FontWeight.Normal,
+                                        color = if (hasStock) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                    if (isShop) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.flower_dye_shop_unlimited_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (isShop) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "∞",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    StepperControl(
+                                        label = "",
+                                        value = qty,
+                                        min = 0,
+                                        max = MAX_FLOWER_STOCK,
+                                        onChange = { next -> onUpdateInventory(selectedFamily, colorId, next) },
+                                    )
+                                }
+                            } else {
+                                StepperControl(
+                                    label = "",
+                                    value = qty,
+                                    min = 0,
+                                    max = MAX_FLOWER_STOCK,
+                                    onChange = { next -> onUpdateInventory(selectedFamily, colorId, next) },
                                 )
                             }
-                            StepperControl(
-                                label = "",
-                                value = qty,
-                                min = 0,
-                                max = MAX_FLOWER_STOCK,
-                                onChange = { next -> onUpdateInventory(selectedFamily, colorId, next) },
-                            )
                         }
                     }
                 }
@@ -984,6 +1187,58 @@ internal fun SectionCard(
             }
             Spacer(Modifier.height(8.dp))
             content()
+        }
+    }
+}
+
+@Composable
+private fun ChunkCapacityReferenceBar(
+    plantedCount: Int,
+) {
+    val totalLoad = plantedCount * FLOWER_LOAD
+    val isOverCap = plantedCount > CHUNK_FLOWER_CAP
+    val fraction = (plantedCount.toFloat() / CHUNK_FLOWER_CAP.toFloat()).coerceIn(0f, 1f)
+    val scheme = MaterialTheme.colorScheme
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.flower_dye_chunk_capacity_title_fmt, CHUNK_FLOWER_CAP),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isOverCap) scheme.error else scheme.onSurfaceVariant,
+            )
+            Text(
+                text = stringResource(
+                    R.string.flower_dye_chunk_capacity_detail_fmt,
+                    plantedCount,
+                    CHUNK_FLOWER_CAP,
+                    totalLoad,
+                    CHUNK_LOAD_LIMIT,
+                ),
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = if (isOverCap) scheme.error else scheme.onSurfaceVariant,
+            )
+        }
+        LinearProgressIndicator(
+            progress = { fraction },
+            color = if (isOverCap) scheme.error else scheme.primary,
+            trackColor = scheme.surfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp)),
+        )
+        if (isOverCap) {
+            Text(
+                text = stringResource(R.string.flower_dye_chunk_capacity_exceeded_fmt, plantedCount, CHUNK_FLOWER_CAP),
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.error,
+            )
         }
     }
 }

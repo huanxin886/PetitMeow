@@ -24,6 +24,13 @@ enum class RecipeSortOrder {
     PROFIT_DESC,
 }
 
+/** 菜谱收集状态筛选（对齐上游 PR #1902）。 */
+enum class RecipeCollectionFilter {
+    ALL,
+    COLLECTED,
+    UNCOLLECTED,
+}
+
 /** 菜谱工作台多维筛选与排序状态。 */
 data class RecipeWorkbenchFilter(
     val query: String = "",
@@ -32,6 +39,8 @@ data class RecipeWorkbenchFilter(
     val quality: CookingQuality? = null,
     val zeroRareOnly: Boolean = false,
     val craftableOnly: Boolean = false,
+    val stapleOnly: Boolean = false,
+    val collectionFilter: RecipeCollectionFilter = RecipeCollectionFilter.ALL,
     val sortOrder: RecipeSortOrder = RecipeSortOrder.DEFAULT,
 ) {
     /** 存在任一非默认搜索、筛选或排序条件时返回 true，用于控制重置按钮显隐。 */
@@ -42,6 +51,8 @@ data class RecipeWorkbenchFilter(
             quality != null ||
             zeroRareOnly ||
             craftableOnly ||
+            stapleOnly ||
+            collectionFilter != RecipeCollectionFilter.ALL ||
             sortOrder != RecipeSortOrder.DEFAULT
 }
 
@@ -100,6 +111,22 @@ private const val RAW_REACTION_LOVE = "\u559C\u7231"
 private const val RAW_REACTION_LIKE = "\u597D\u611F"
 private const val RAW_REACTION_DISLIKE = "\u53CD\u611F"
 private val INTERNAL_ASCII_ENUM_TOKEN_REGEX = Regex("^[a-z][a-z0-9_]*$")
+
+/** `cuisine_recipes.json` 中的原始菜品风味/类型标签（使用 Unicode 转义，避免 UI 源码残留原始中文字面量）。 */
+const val RECIPE_TAG_STAPLE: String = "\u4E3B\u98DF"
+private const val RECIPE_TAG_SOUP: String = "\u6C64\u7FB9"
+private const val RECIPE_TAG_STIR_FRY: String = "\u7092\u83DC"
+private const val RECIPE_TAG_STEW: String = "\u7096\u83DC"
+private const val RECIPE_TAG_FRIED: String = "\u70B8\u7269"
+private const val RECIPE_TAG_GRILL: String = "\u70E7\u70E4"
+private const val RECIPE_TAG_DESSERT: String = "\u751C\u70B9"
+private const val RECIPE_TAG_VEGGIE: String = "\u7D20\u83DC"
+private const val RECIPE_TAG_MIXED: String = "\u8364\u7D20\u83DC"
+private const val RECIPE_TAG_MEAT: String = "\u8364\u83DC"
+private const val RECIPE_TAG_DRINK: String = "\u996E\u54C1"
+
+/** 判断菜谱是否包含「主食」标签。 */
+fun isStapleRecipe(recipe: CookingRecipe): Boolean = RECIPE_TAG_STAPLE in recipe.tags
 
 /**
  * 解析缺少详细候选食材时的槽位回退展示胶囊：
@@ -268,11 +295,12 @@ internal fun consumeCraftableDishesFromStock(
 
 /**
  * 按关键词（多词空格组合，匹配中文名/英文名/繁体名/食材名/Buff/标签/解锁来源）、
- * 厨具、分类、品质、零稀有食材与仅看可做开关筛选菜谱，并按指定顺序稳定排序（含 #1633 性价比与卖出收益）。
+ * 厨具、分类、品质、零稀有食材、仅看可做、主食与收集状态筛选菜谱，并按指定顺序稳定排序（含 #1633 性价比与卖出收益）。
  */
 fun filterAndSortRecipes(
     entries: List<RecipeCatalogEntry>,
     filter: RecipeWorkbenchFilter,
+    collectedIds: Set<String> = emptySet(),
 ): List<RecipeCatalogEntry> {
     val tokens = filter.query
         .trim()
@@ -287,6 +315,12 @@ fun filterAndSortRecipes(
         if (filter.quality != null && recipe.quality != filter.quality) return@filter false
         if (filter.zeroRareOnly && !entry.zeroRareIngredients) return@filter false
         if (filter.craftableOnly && (entry.craftableDishes ?: 0) <= 0) return@filter false
+        if (filter.stapleOnly && !isStapleRecipe(recipe)) return@filter false
+        when (filter.collectionFilter) {
+            RecipeCollectionFilter.ALL -> Unit
+            RecipeCollectionFilter.COLLECTED -> if (recipe.id !in collectedIds) return@filter false
+            RecipeCollectionFilter.UNCOLLECTED -> if (recipe.id in collectedIds) return@filter false
+        }
         if (tokens.isNotEmpty() && !matchesQueryTokens(entry, tokens)) return@filter false
         true
     }
@@ -568,6 +602,22 @@ fun giftReactionLabelRes(kind: GiftReactionKind): Int? = when (kind) {
     GiftReactionKind.LIKE -> R.string.recipe_workbench_gift_like
     GiftReactionKind.DISLIKE -> R.string.recipe_workbench_gift_dislike
     GiftReactionKind.OTHER -> null
+}
+
+@StringRes
+fun recipeTagLabelRes(rawTag: String): Int? = when (rawTag.trim()) {
+    RECIPE_TAG_STAPLE -> R.string.recipe_col_tag_staple
+    RECIPE_TAG_SOUP -> R.string.recipe_col_tag_soup
+    RECIPE_TAG_STIR_FRY -> R.string.recipe_col_tag_stir_fry
+    RECIPE_TAG_STEW -> R.string.recipe_col_tag_stew
+    RECIPE_TAG_FRIED -> R.string.recipe_col_tag_fried
+    RECIPE_TAG_GRILL -> R.string.recipe_col_tag_grill
+    RECIPE_TAG_DESSERT -> R.string.recipe_col_tag_dessert
+    RECIPE_TAG_VEGGIE -> R.string.recipe_col_tag_veggie
+    RECIPE_TAG_MIXED -> R.string.recipe_col_tag_mixed
+    RECIPE_TAG_MEAT -> R.string.recipe_col_tag_meat
+    RECIPE_TAG_DRINK -> R.string.recipe_col_tag_drink
+    else -> null
 }
 
 @StringRes

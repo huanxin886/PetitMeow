@@ -13,10 +13,30 @@ import com.aliothmoon.maafw.bazaar.BazaarMarketSortMode
 import com.aliothmoon.maafw.bazaar.BazaarProfitSummary
 import com.aliothmoon.maafw.bazaar.BazaarRotationCalendarEngine
 import com.aliothmoon.maafw.bazaar.BazaarScheduleStatus
+import com.aliothmoon.maafw.bazaar.MAX_ROIS
+import com.aliothmoon.maafw.bazaar.MarketChannel
+import com.aliothmoon.maafw.bazaar.MarketImageIssue
+import com.aliothmoon.maafw.bazaar.MarketImportPayload
+import com.aliothmoon.maafw.bazaar.MarketImportVegRow
+import com.aliothmoon.maafw.bazaar.MarketVegetableOwner
 import com.aliothmoon.maafw.bazaar.SelectedStory
 import com.aliothmoon.maafw.bazaar.StoryAuctionEngine
 import com.aliothmoon.maafw.bazaar.StoryAuctionState
 import com.aliothmoon.maafw.bazaar.StorySelectionAction
+import com.aliothmoon.maafw.bazaar.buildVegetableOwner
+import com.aliothmoon.maafw.bazaar.computeSlotRois
+import com.aliothmoon.maafw.bazaar.encodeMarketImportPayload
+import com.aliothmoon.maafw.bazaar.isStaleRequest
+import com.aliothmoon.maafw.bazaar.parseMarketImage
+import com.aliothmoon.maafw.bazaar.shopNamesFromPayload
+import com.aliothmoon.maafw.bazaar.shouldRunRefinement
+import com.aliothmoon.maafw.bazaar.vegetableRowsFromPayload
+import com.aliothmoon.maafw.capability.OfflineOcrEngine
+import java.io.File
+import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,12 +44,29 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.time.ZoneId
+import kotlinx.coroutines.withContext
+import timber.log.Timber
 
 enum class BazaarSectionTab {
     ROTATION_CALENDAR,
     STORY_AUCTION,
     MARKET_PROFIT,
+}
+
+/** 市集分享图离线 OCR 两阶段解析 UI 状态（对齐上游 PR #1758）。 */
+data class MarketOcrImportState(
+    val channel: MarketChannel = MarketChannel.VEGETABLE_PRICE,
+    val parsing: Boolean = false,
+    val payload: MarketImportPayload? = null,
+    val issues: List<MarketImageIssue> = emptyList(),
+    val owner: MarketVegetableOwner = MarketVegetableOwner(),
+    val vegetableRows: List<MarketImportVegRow> = emptyList(),
+    val shopNames: List<String> = emptyList(),
+    val rejectedCount: Int = 0,
+    val engineError: String? = null,
+) {
+    val hasResult: Boolean
+        get() = payload != null || issues.isNotEmpty() || !engineError.isNullOrBlank()
 }
 
 data class BazaarAssistantUiState(
@@ -44,6 +81,7 @@ data class BazaarAssistantUiState(
     val filteredItems: List<BazaarMarketItem> = BazaarMarketEngine.DEFAULT_CATALOG,
     val basketQuantities: Map<String, Int> = emptyMap(),
     val profitSummary: BazaarProfitSummary = BazaarProfitSummary(),
+    val ocrImport: MarketOcrImportState = MarketOcrImportState(),
 )
 
 /**
@@ -60,6 +98,7 @@ class BazaarAssistantViewModel(
 
     private val _uiState = MutableStateFlow(buildInitialState())
     val uiState: StateFlow<BazaarAssistantUiState> = _uiState.asStateFlow()
+    private val ocrGeneration = AtomicInteger(0)
 
     init {
         if (autoTick && tickIntervalMs > 0L) {
@@ -241,6 +280,267 @@ class BazaarAssistantViewModel(
                 profitSummary = BazaarProfitSummary(),
             )
         }
+    }
+
+    // ---- 分享图离线 OCR 导入（PR #1758） ----
+
+    fun selectOcrChannel(channel: MarketChannel) {
+        ocrGeneration.incrementAndGet()
+        _uiState.update { prev ->
+            prev.copy(
+                ocrImport = MarketOcrImportState(channel = channel),
+            )
+        }
+    }
+
+    fun clearOcrImport() {
+        ocrGeneration.incrementAndGet()
+        _uiState.update { prev ->
+            prev.copy(
+                ocrImport = MarketOcrImportState(channel = prev.ocrImport.channel),
+            )
+        }
+    }
+
+    fun setOcrEngineError(message: String) {
+        ocrGeneration.incrementAndGet()
+        _uiState.update { prev ->
+            prev.copy(
+                ocrImport = prev.ocrImport.copy(
+                    parsing = false,
+                    payload = null,
+                    issues = emptyList(),
+                    vegetableRows = emptyList(),
+                    shopNames = emptyList(),
+                    rejectedCount = 0,
+                    engineError = message,
+                ),
+            )
+        }
+    }
+
+    /**
+     * 在单一 `viewModelScope` IO 协程中串行执行 SAF 临时图拷贝与两阶段离线 OCR，
+     * 并在 `finally` 中强制删除临时文件，杜绝界面作用域取消或异常导致的孤儿缓存泄漏。
+     */
+    fun runMarketShareImageOcr(
+        copyImage: () -> Pair<File, Int>?,
+        imageReadErrorMessage: String,
+        ocrEngine: OfflineOcrEngine,
+    ) {
+        val startGen = ocrGeneration.incrementAndGet()
+        val channel = _uiState.value.ocrImport.channel
+        _uiState.update { prev ->
+            prev.copy(
+                ocrImport = MarketOcrImportState(
+                    channel = channel,
+                    parsing = true,
+                ),
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            var tempFile: File? = null
+            try {
+                val copied = try {
+                    copyImage()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "BazaarAssistantViewModel: failed to copy share image")
+                    null
+                }
+                if (copied == null) {
+                    if (!isStaleRequest(startGen, ocrGeneration.get())) {
+                        _uiState.update { prev ->
+                            prev.copy(
+                                ocrImport = MarketOcrImportState(
+                                    channel = channel,
+                                    parsing = false,
+                                    engineError = imageReadErrorMessage,
+                                ),
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                tempFile = copied.first
+                executeMarketImageOcrOnIo(
+                    startGen = startGen,
+                    channel = channel,
+                    imageFile = copied.first,
+                    imageWidth = copied.second,
+                    ocrEngine = ocrEngine,
+                )
+            } finally {
+                tempFile?.let { f -> runCatching { f.delete() } }
+            }
+        }
+    }
+
+    /**
+     * 对本机市集分享图执行两阶段离线 OCR（全图定位槽位 + 逐槽位 ROI 补检）并经 [MarketImportKernel] 校验。
+     * 通过 [isStaleRequest] 拦截在途过期回调；临时文件清理交由调用方负责或在此结束后删除。
+     */
+    fun runMarketImageOcr(
+        imageFile: File,
+        imageWidth: Int,
+        ocrEngine: OfflineOcrEngine,
+        deleteAfterDone: Boolean = true,
+    ) {
+        val startGen = ocrGeneration.incrementAndGet()
+        val channel = _uiState.value.ocrImport.channel
+        _uiState.update { prev ->
+            prev.copy(
+                ocrImport = MarketOcrImportState(
+                    channel = channel,
+                    parsing = true,
+                ),
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                executeMarketImageOcrOnIo(
+                    startGen = startGen,
+                    channel = channel,
+                    imageFile = imageFile,
+                    imageWidth = imageWidth,
+                    ocrEngine = ocrEngine,
+                )
+            } finally {
+                if (deleteAfterDone) {
+                    runCatching { imageFile.delete() }
+                }
+            }
+        }
+    }
+
+    private suspend fun executeMarketImageOcrOnIo(
+        startGen: Int,
+        channel: MarketChannel,
+        imageFile: File,
+        imageWidth: Int,
+        ocrEngine: OfflineOcrEngine,
+    ) {
+        val (parsedResult, errorMsg) = try {
+            val fullBoxes = ocrEngine.recognizeRawBoxes(
+                imagePath = imageFile.absolutePath,
+                rois = null,
+            ).firstOrNull().orEmpty()
+            val nowMs = clock()
+            val stage1 = parseMarketImage(
+                full = fullBoxes,
+                slots = emptyList(),
+                channel = channel,
+                width = imageWidth,
+                nowMs = nowMs,
+            )
+            val finalRes = if (shouldRunRefinement(stage1.issues)) {
+                val rois = computeSlotRois(fullBoxes, channel, imageWidth)
+                if (rois.isNotEmpty() && rois.size <= MAX_ROIS) {
+                    val slotBoxes = ocrEngine.recognizeRawBoxes(
+                        imagePath = imageFile.absolutePath,
+                        rois = rois.map { it.toIntList() },
+                    )
+                    parseMarketImage(
+                        full = fullBoxes,
+                        slots = slotBoxes,
+                        channel = channel,
+                        width = imageWidth,
+                        nowMs = nowMs,
+                    )
+                } else {
+                    stage1
+                }
+            } else {
+                stage1
+            }
+            finalRes to null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null to (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+        }
+
+        if (isStaleRequest(startGen, ocrGeneration.get())) return
+
+        if (errorMsg != null || parsedResult == null) {
+            _uiState.update { prev ->
+                prev.copy(
+                    ocrImport = MarketOcrImportState(
+                        channel = channel,
+                        parsing = false,
+                        engineError = errorMsg ?: "OCR execution failed",
+                    ),
+                )
+            }
+            return
+        }
+
+        val payload = parsedResult.payload
+        val owner = payload?.let { buildVegetableOwner(it.identity) } ?: MarketVegetableOwner()
+        val vegExtraction = if (payload != null && channel == MarketChannel.VEGETABLE_PRICE) {
+            vegetableRowsFromPayload(payload)
+        } else {
+            null
+        }
+        val shopExtraction = if (payload != null && channel == MarketChannel.SHOP) {
+            shopNamesFromPayload(payload)
+        } else {
+            null
+        }
+        val rejectedCount = (vegExtraction?.rejected?.size ?: 0) + (shopExtraction?.rejected?.size ?: 0)
+
+        _uiState.update { prev ->
+            prev.copy(
+                ocrImport = MarketOcrImportState(
+                    channel = channel,
+                    parsing = false,
+                    payload = payload,
+                    issues = parsedResult.issues,
+                    owner = owner,
+                    vegetableRows = vegExtraction?.rows.orEmpty(),
+                    shopNames = shopExtraction?.names.orEmpty(),
+                    rejectedCount = rejectedCount,
+                    engineError = null,
+                ),
+            )
+        }
+    }
+
+    /** 导出当前 OCR 识别结果为 schema-v1 标准导入 JSON 字符串。 */
+    fun encodeCurrentOcrPayloadJson(): String? =
+        _uiState.value.ocrImport.payload?.let(::encodeMarketImportPayload)
+
+    /** 导出当前 OCR 识别清单的纯文本摘要（方便直接粘贴分享或校验）。 */
+    fun formatCurrentOcrSummaryText(): String? {
+        val state = _uiState.value.ocrImport
+        val payload = state.payload ?: return null
+        return buildString {
+            if (state.owner.starCode.isNotBlank()) {
+                append(state.owner.starCode)
+                if (state.owner.authorName.isNotBlank()) {
+                    append(" · ")
+                    append(state.owner.authorName)
+                }
+                append('\n')
+            }
+            if (state.channel == MarketChannel.VEGETABLE_PRICE) {
+                state.vegetableRows.forEach { row ->
+                    append(row.cropName)
+                    append(": ")
+                    append(row.price)
+                    append('\n')
+                }
+            } else {
+                state.shopNames.forEach { name ->
+                    append(name)
+                    append('\n')
+                }
+            }
+            if (isEmpty()) {
+                append(encodeMarketImportPayload(payload))
+            }
+        }.trim()
     }
 
     private fun updateMarketFilter(transform: (BazaarMarketFilter) -> BazaarMarketFilter) {

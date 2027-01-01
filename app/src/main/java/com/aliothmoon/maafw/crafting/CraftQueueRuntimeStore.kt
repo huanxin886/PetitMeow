@@ -204,6 +204,12 @@ class CraftQueueRuntimeStore(
         if (cur.entries.isEmpty()) cur else cur.copy(entries = emptyList(), updatedAtMs = clock())
     }
 
+    /** 单次原子替换当前队列全部条目（保留运行中会话记账），避免 clear + atLeastCrafts 二次落盘中途失败丢队列。 */
+    fun replaceEntries(entries: List<CraftQueueEntry>): Result<CraftQueueRuntimeState> = updateState { cur ->
+        val next = sanitizeEntries(entries.filter { it.count > 0 })
+        if (next == cur.entries) cur else cur.copy(entries = next, updatedAtMs = clock())
+    }
+
     /** 显式登记一次即将交给宿主的制作会话；若已有活跃旧会话则先归档至 [CraftQueueRuntimeState.recentSettled]。 */
     fun beginSession(session: String, run: String): Result<CraftQueueRuntimeState> {
         val cleanSession = session.trim()

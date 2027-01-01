@@ -50,6 +50,7 @@ DATA_CATALOG_FILES = {
     "com/aliothmoon/maafw/crafting/CraftMaterialCatalog.kt",
     "com/aliothmoon/maafw/flower/FlowerCatalog.kt",
     "com/aliothmoon/maafw/flower/FlowerModels.kt",
+    "com/aliothmoon/maafw/living/DreamcrownGuide.kt",
     "com/aliothmoon/maafw/living/LivingCatalog.kt",
     "com/aliothmoon/maafw/living/StarseaCatalog.kt",
     "com/aliothmoon/maafw/neighbor/NeighborGiftCatalog.kt",

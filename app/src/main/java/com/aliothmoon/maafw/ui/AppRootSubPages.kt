@@ -37,6 +37,9 @@ import com.aliothmoon.maafw.MaaFwApp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.ai.AiAssistantScreen
 import com.aliothmoon.maafw.ai.AiSettingsScreen
+import com.aliothmoon.maafw.benchmark.OnnxBenchmarkBridge
+import com.aliothmoon.maafw.constant.AppFiles
+import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.cooking.COOKING_PLAN_FIELD_NAME
 import com.aliothmoon.maafw.cooking.COOKING_PLAN_OPTION
 import com.aliothmoon.maafw.cooking.COOKING_UNLIMITED_PORTIONS
@@ -69,19 +72,26 @@ import com.aliothmoon.maafw.ui.cooking.addRecipeToCookingPlanDocument
 import com.aliothmoon.maafw.ui.cooking.mergeAppliedCookingPlanDocument
 import com.aliothmoon.maafw.ui.flower.FlowerWorkbenchScreen
 import com.aliothmoon.maafw.ui.gallery.LocalGalleryScreen
+import com.aliothmoon.maafw.ui.living.LivingWorkbenchScreen
 import com.aliothmoon.maafw.ui.logs.AppLogDetailScreen
 import com.aliothmoon.maafw.ui.logs.AppLogScreen
 import com.aliothmoon.maafw.ui.logs.RunLogArchiveScreen
 import com.aliothmoon.maafw.ui.logs.RunLogDetailScreen
 import com.aliothmoon.maafw.ui.navigation.Routes
+import com.aliothmoon.maafw.ui.neighbor.NeighborHandbookScreen
 import com.aliothmoon.maafw.ui.notification.LiveStyleScreen
 import com.aliothmoon.maafw.ui.notification.NotificationSettingsScreen
 import com.aliothmoon.maafw.ui.schedule.ScheduleAppBlacklistScreen
 import com.aliothmoon.maafw.ui.schedule.ScheduleEditScreen
 import com.aliothmoon.maafw.ui.schedule.ScheduleTriggerLogScreen
 import com.aliothmoon.maafw.ui.schedule.ScheduleWakeUnlockScreen
+import com.aliothmoon.maafw.ui.settings.OnnxBenchmarkScreen
+import com.aliothmoon.maafw.ui.starsea.StarseaWorkbenchScreen
+import com.aliothmoon.maafw.ui.stats.DailyChecklistScreen
 import com.aliothmoon.maafw.ui.stats.FishingStatsScreen
 import com.aliothmoon.maafw.ui.wallpaper.WallpaperScreen
+import com.aliothmoon.maafw.util.PinyinSearch
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -89,6 +99,14 @@ import kotlinx.coroutines.withContext
 
 internal const val TASK_ISLAND_MAP_INIT = "PetitIslandMapInit"
 internal const val TASK_ISLAND_MAP_UPDATE = "PetitIslandMapUpdate"
+internal const val TASK_BACKPACK_SCAN = "PetitBackpackScan"
+internal const val TASK_CRAFT_QUEUE = "PetitCraftQueue"
+internal const val TASK_FLOWER_PLACEMENT = "PetitFlowerPlacement"
+internal const val OPTION_CRAFT_QUEUE_PLAN_JSON = "CraftQueue_PlanJson"
+internal const val OPTION_FLOWER_PLACEMENT_MODE = "FlowerPlacement_Mode"
+internal const val OPTION_FLOWER_PLACEMENT_PLAN_JSON = "FlowerPlacement_PlanJson"
+internal const val FIELD_PLAN_JSON = "plan_json"
+internal const val FLOWER_PLACEMENT_MODE_PLACE = "place"
 
 /** 二级页面：有自定义背景时自带一层同样的背景，随转场一起滑，盖住下面的主 tab */
 internal fun NavGraphBuilder.subPage(
@@ -169,6 +187,7 @@ internal fun NavGraphBuilder.registerAppSubPages(
     isFloatingMinimapActive: () -> Boolean,
     onToggleFloatingMinimap: (Boolean, String?) -> Unit,
     onRunMapTask: (String) -> Unit,
+    onRunSingleTask: (String, Map<String, OptionValue>) -> Unit = { _, _ -> },
 ) {
     subPage(
         route = Routes.SCHEDULE_EDIT,
@@ -281,10 +300,24 @@ internal fun NavGraphBuilder.registerAppSubPages(
             onOpenLocalGallery = {
                 navController.navigate(Routes.LOCAL_GALLERY) { launchSingleTop = true }
             },
+            onJumpTarget = { target ->
+                dispatchChecklistJumpTarget(navController, target)
+            },
         )
     }
     subPage(Routes.FLOWER_WORKBENCH) {
-        FlowerWorkbenchScreen(onBack = { navController.popBackStack() })
+        FlowerWorkbenchScreen(
+            onBack = { navController.popBackStack() },
+            onLaunchFlowerPlacement = { payloadJson ->
+                onRunSingleTask(
+                    TASK_FLOWER_PLACEMENT,
+                    mapOf(
+                        OPTION_FLOWER_PLACEMENT_MODE to OptionValue.SingleCase(FLOWER_PLACEMENT_MODE_PLACE),
+                        OPTION_FLOWER_PLACEMENT_PLAN_JSON to OptionValue.Inputs(mapOf(FIELD_PLAN_JSON to payloadJson)),
+                    ),
+                )
+            },
+        )
     }
     subPage(Routes.RECIPE_WORKBENCH) {
         val context = LocalContext.current
@@ -388,6 +421,85 @@ internal fun NavGraphBuilder.registerAppSubPages(
     }
     subPage(Routes.LOCAL_GALLERY) {
         LocalGalleryScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.LIVING_WORKBENCH) {
+        LivingWorkbenchScreen(
+            onBack = { navController.popBackStack() },
+            onLaunchBackpackScan = {
+                onRunSingleTask(TASK_BACKPACK_SCAN, emptyMap())
+            },
+            onLaunchCraftQueue = { queueJson ->
+                onRunSingleTask(
+                    TASK_CRAFT_QUEUE,
+                    mapOf(
+                        OPTION_CRAFT_QUEUE_PLAN_JSON to OptionValue.Inputs(mapOf(FIELD_PLAN_JSON to queueJson)),
+                    ),
+                )
+            },
+        )
+    }
+    subPage(
+        route = Routes.STARSEA_WORKBENCH_ROUTE,
+        arguments = listOf(
+            navArgument(Routes.STARSEA_ISLET_ID_ARG) {
+                type = NavType.StringType
+                nullable = true
+                defaultValue = null
+            },
+        ),
+    ) { entry ->
+        val initialIsletId = entry.arguments?.getString(Routes.STARSEA_ISLET_ID_ARG)?.takeIf(String::isNotBlank)
+        StarseaWorkbenchScreen(
+            onBack = { navController.popBackStack() },
+            initialIsletId = initialIsletId,
+            textMatcher = PinyinSearch::matches,
+            onJumpToNeighbor = { neighborId ->
+                navController.navigate(Routes.neighborHandbook(neighborId)) { launchSingleTop = true }
+            },
+        )
+    }
+    subPage(
+        route = Routes.NEIGHBOR_HANDBOOK_ROUTE,
+        arguments = listOf(
+            navArgument(Routes.NEIGHBOR_ID_ARG) {
+                type = NavType.StringType
+                nullable = true
+                defaultValue = null
+            },
+        ),
+    ) { entry ->
+        val initialNeighborId = entry.arguments?.getString(Routes.NEIGHBOR_ID_ARG)?.takeIf(String::isNotBlank)
+        NeighborHandbookScreen(
+            onBack = { navController.popBackStack() },
+            initialNeighborId = initialNeighborId,
+            textMatcher = PinyinSearch::matches,
+            onJumpToStarsea = { isletId ->
+                navController.navigate(Routes.starseaWorkbench(isletId)) { launchSingleTop = true }
+            },
+            onJumpToRecipe = { _ ->
+                navController.navigate(Routes.RECIPE_WORKBENCH) { launchSingleTop = true }
+            },
+        )
+    }
+    subPage(Routes.DAILY_CHECKLIST) {
+        DailyChecklistScreen(
+            onBack = { navController.popBackStack() },
+            onJumpTarget = { target ->
+                dispatchChecklistJumpTarget(navController, target)
+            },
+        )
+    }
+    subPage(Routes.ONNX_BENCHMARK) {
+        val context = LocalContext.current
+        val defaultModelsDir = remember(context) {
+            val piRoot = runCatching { File(AppPaths.ROOT, AppFiles.PI_DIR) }
+                .getOrElse { File(context.getExternalFilesDir(null) ?: context.filesDir, AppFiles.PI_DIR) }
+            OnnxBenchmarkBridge.resolveDefaultModelsDir(piRoot).absolutePath
+        }
+        OnnxBenchmarkScreen(
+            onBack = { navController.popBackStack() },
+            defaultModelsDir = defaultModelsDir,
+        )
     }
     subPage(Routes.ANNOUNCEMENTS) {
         AnnouncementCenterScreen(onBack = { navController.popBackStack() })
@@ -565,4 +677,31 @@ private fun findOptionByNameRecursive(
         }
     }
     return null
+}
+
+/** 每日清单与统计页每日待办的快捷跳转目标统一分发到对应二级页面路由。 */
+internal fun dispatchChecklistJumpTarget(
+    navController: NavHostController,
+    target: String,
+) {
+    val normalized = target.trim()
+    if (normalized.isEmpty()) return
+    if (normalized.startsWith("neighbor:")) {
+        val neighborId = normalized.removePrefix("neighbor:").trim()
+        navController.navigate(Routes.neighborHandbook(neighborId)) { launchSingleTop = true }
+        return
+    }
+    val route = when (normalized) {
+        "starsea" -> Routes.STARSEA_WORKBENCH
+        "flower" -> Routes.FLOWER_WORKBENCH
+        "compost" -> Routes.COMPOST_TIMER
+        "cooking" -> Routes.RECIPE_WORKBENCH
+        "living" -> Routes.LIVING_WORKBENCH
+        "bazaar" -> Routes.GALACTIC_BAZAAR
+        "stats" -> Routes.FISHING_STATS
+        "neighbor" -> Routes.NEIGHBOR_HANDBOOK
+        else -> null
+    } ?: return
+    if (navController.currentDestination?.route == route) return
+    navController.navigate(route) { launchSingleTop = true }
 }

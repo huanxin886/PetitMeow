@@ -21,16 +21,20 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.RestaurantMenu
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sort
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +43,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
@@ -60,6 +65,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -67,6 +73,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.MaaFwApp
@@ -85,6 +92,8 @@ import com.aliothmoon.maafw.cooking.CookingQuality
 import com.aliothmoon.maafw.cooking.CookingRecipe
 import com.aliothmoon.maafw.cooking.MAX_COOKING_PLAN_ENTRIES
 import com.aliothmoon.maafw.cooking.MAX_COOKING_PLAN_ROUNDS
+import com.aliothmoon.maafw.cooking.RecipeCollectionState
+import com.aliothmoon.maafw.cooking.RecipeCollectionStore
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 import java.io.File
@@ -110,6 +119,7 @@ fun RecipeWorkbenchScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     backpackStore: CookingBackpackStore? = null,
+    collectionStore: RecipeCollectionStore? = null,
     onAddToCookingPlan: ((CookingRecipe, Int) -> Unit)? = null,
     onApplyCookingPlan: ((CookingPlanDocument) -> Unit)? = null,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
@@ -124,7 +134,14 @@ fun RecipeWorkbenchScreen(
                 deferInitialLoad = true,
             )
     }
+    val effectiveCollectionStore = remember(effectiveBackpackStore, collectionStore) {
+        collectionStore ?: RecipeCollectionStore(
+            initialDir = effectiveBackpackStore.activeDir(),
+            deferInitialLoad = true,
+        )
+    }
     val backpackState by effectiveBackpackStore.state.collectAsState()
+    val collectionState by effectiveCollectionStore.state.collectAsState()
 
     var activeTab by remember { mutableStateOf(RecipeWorkbenchTab.CATALOG) }
     var rawRecipes by remember { mutableStateOf<List<CookingRecipe>>(emptyList()) }
@@ -132,11 +149,18 @@ fun RecipeWorkbenchScreen(
     var loading by remember { mutableStateOf(true) }
     var filter by remember { mutableStateOf(RecipeWorkbenchFilter()) }
     var detailStack by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showCollectionOverview by remember { mutableStateOf(false) }
+    var showLevelDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(context, effectiveBackpackStore) {
+    LaunchedEffect(context, effectiveBackpackStore, effectiveCollectionStore) {
         loading = true
         val (recipes, details) = withContext(Dispatchers.IO) {
             effectiveBackpackStore.ensureLoaded()
+            if (collectionStore == null) {
+                effectiveCollectionStore.switchDir(effectiveBackpackStore.activeDir())
+            } else {
+                effectiveCollectionStore.ensureLoaded()
+            }
             CookingPlanner.loadCatalogFromAssets(context) to CookingDetailsCatalog.fromAssets(context)
         }
         rawRecipes = recipes
@@ -158,12 +182,23 @@ fun RecipeWorkbenchScreen(
     val entriesById = remember(entries) { entries.associateBy { it.recipe.id } }
     val activeDetailEntry = detailStack.lastOrNull()?.let { entriesById[it] }
     val previousDetailEntry = if (detailStack.size >= 2) entriesById[detailStack[detailStack.size - 2]] else null
-    val filteredEntries = remember(entries, filter) { filterAndSortRecipes(entries, filter) }
+    val collectedCount = remember(entries, collectionState.collectedIds) {
+        entries.count { it.recipe.id in collectionState.collectedIds }
+    }
+    val filteredEntries = remember(entries, filter, collectionState.collectedIds) {
+        filterAndSortRecipes(entries, filter, collectionState.collectedIds)
+    }
     val craftableCandidates = remember(filteredEntries, entries) {
         filteredEntries.filter { (it.craftableDishes ?: 0) > 0 }
             .ifEmpty { entries.filter { (it.craftableDishes ?: 0) > 0 } }
     }
     val gridColumns = if (LocalConfiguration.current.screenWidthDp >= 700) 3 else 2
+
+    fun toggleRecipeCollected(recipeId: String) {
+        uiScope.launch(Dispatchers.IO) {
+            effectiveCollectionStore.toggleCollected(recipeId)
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -255,12 +290,40 @@ fun RecipeWorkbenchScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
+                // PR #1902：菜谱收集总览进度胶囊 + 烹饪等级设置入口
+                if (!loading) {
+                    RecipeCollectionProgressBar(
+                        collectedCount = collectedCount,
+                        totalCount = entries.size,
+                        cookingLevel = collectionState.cookingLevel,
+                        expanded = showCollectionOverview,
+                        onToggleExpand = { showCollectionOverview = !showCollectionOverview },
+                        onEditCookingLevel = { showLevelDialog = true },
+                        onSelectCollectionFilter = { cf ->
+                            filter = filter.copy(collectionFilter = cf)
+                        },
+                        activeCollectionFilter = filter.collectionFilter,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+
                 RecipeSearchAndFilterPanel(
                     filter = filter,
                     hasInventory = usableInventory.isNotEmpty(),
                     onFilterChange = { filter = it },
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                if (!loading && filteredEntries.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.recipe_col_tap_icon_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                    )
+                }
 
                 if (!loading && usableInventory.isNotEmpty() && onApplyCookingPlan != null) {
                     InventoryPlanActionBanner(
@@ -344,7 +407,13 @@ fun RecipeWorkbenchScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(items = filteredEntries, key = { it.recipe.id }) { entry ->
-                            RecipeGridCard(entry = entry, onClick = { detailStack = listOf(entry.recipe.id) })
+                            val isCollected = entry.recipe.id in collectionState.collectedIds
+                            RecipeGridCard(
+                                entry = entry,
+                                collected = isCollected,
+                                onToggleCollected = { toggleRecipeCollected(entry.recipe.id) },
+                                onClick = { detailStack = listOf(entry.recipe.id) },
+                            )
                         }
                     }
                 }
@@ -358,11 +427,215 @@ fun RecipeWorkbenchScreen(
             onDismiss = { detailStack = emptyList() },
             allEntries = entries,
             previousEntry = previousDetailEntry,
+            collected = activeEntry.recipe.id in collectionState.collectedIds,
+            onToggleCollected = { toggleRecipeCollected(activeEntry.recipe.id) },
             onNavigateBack = { detailStack = popRecipeDetail(detailStack) },
             onNavigateToRecipe = { targetId -> detailStack = pushRecipeDetail(detailStack, targetId) },
             onAddToCookingPlan = onAddToCookingPlan,
         )
     }
+
+    if (showLevelDialog) {
+        CookingLevelEditorDialog(
+            initialLevel = collectionState.cookingLevel,
+            onDismiss = { showLevelDialog = false },
+            onSave = { nextLevel ->
+                showLevelDialog = false
+                uiScope.launch(Dispatchers.IO) {
+                    effectiveCollectionStore.setCookingLevel(nextLevel)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RecipeCollectionProgressBar(
+    collectedCount: Int,
+    totalCount: Int,
+    cookingLevel: Int?,
+    expanded: Boolean,
+    activeCollectionFilter: RecipeCollectionFilter,
+    onToggleExpand: () -> Unit,
+    onEditCookingLevel: () -> Unit,
+    onSelectCollectionFilter: (RecipeCollectionFilter) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val pct = if (totalCount > 0) ((collectedCount * 100) / totalCount).coerceIn(0, 100) else 0
+    val fraction = if (totalCount > 0) (collectedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) else 0f
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (expanded) scheme.primaryContainer else scheme.secondaryContainer.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, if (expanded) scheme.primary else scheme.outlineVariant),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onToggleExpand),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Check,
+                        contentDescription = null,
+                        tint = if (expanded) scheme.onPrimaryContainer else scheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.recipe_col_pill_fmt, collectedCount, totalCount),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = if (expanded) scheme.onPrimaryContainer else scheme.onSecondaryContainer,
+                    )
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = scheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, scheme.outlineVariant),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onEditCookingLevel),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.recipe_col_cooking_level_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = cookingLevel?.let { stringResource(R.string.recipe_col_cooking_level_fmt, it) }
+                            ?: stringResource(R.string.recipe_col_cooking_level_unset),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = if (cookingLevel != null) scheme.primary else scheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        if (expanded) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = scheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, scheme.outlineVariant),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.recipe_col_progress_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = stringResource(R.string.recipe_col_progress_detail_fmt, collectedCount, totalCount, pct),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = scheme.primary,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            RecipeCollectionFilter.ALL to R.string.recipe_col_filter_all,
+                            RecipeCollectionFilter.COLLECTED to R.string.recipe_col_filter_collected,
+                            RecipeCollectionFilter.UNCOLLECTED to R.string.recipe_col_filter_uncollected,
+                        ).forEach { (cf, res) ->
+                            FilterChip(
+                                selected = activeCollectionFilter == cf,
+                                onClick = { onSelectCollectionFilter(cf) },
+                                label = { Text(stringResource(res)) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CookingLevelEditorDialog(
+    initialLevel: Int?,
+    onDismiss: () -> Unit,
+    onSave: (Int?) -> Unit,
+) {
+    var draft by remember(initialLevel) { mutableStateOf(initialLevel?.toString().orEmpty()) }
+    val parsed = draft.trim().toIntOrNull()
+    val valid = draft.isBlank() ||
+        (parsed != null && parsed in RecipeCollectionState.MIN_COOKING_LEVEL..RecipeCollectionState.MAX_COOKING_LEVEL)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.recipe_col_cooking_level_dialog_title)) },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { raw -> draft = raw.filter { it.isDigit() }.take(2) },
+                placeholder = { Text(stringResource(R.string.recipe_col_cooking_level_input_hint)) },
+                singleLine = true,
+                isError = !valid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(if (draft.isBlank()) null else parsed) },
+                enabled = valid,
+            ) {
+                Text(stringResource(R.string.recipe_col_cooking_level_save))
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (initialLevel != null) {
+                    TextButton(onClick = { onSave(null) }) {
+                        Text(stringResource(R.string.recipe_col_cooking_level_clear))
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.recipe_col_cooking_level_cancel))
+                }
+            }
+        },
+    )
 }
 
 @Composable
@@ -488,6 +761,11 @@ private fun RecipeSearchAndFilterPanel(
                 onClick = { onFilterChange(filter.copy(category = null)) },
                 label = { Text(stringResource(R.string.recipe_workbench_filter_all)) },
             )
+            FilterChip(
+                selected = filter.stapleOnly,
+                onClick = { onFilterChange(filter.copy(stapleOnly = !filter.stapleOnly)) },
+                label = { Text(stringResource(R.string.recipe_col_filter_staple)) },
+            )
             categories.forEach { category ->
                 FilterChip(
                     selected = filter.category == category,
@@ -523,6 +801,21 @@ private fun RecipeSearchAndFilterPanel(
                     selected = filter.craftableOnly,
                     onClick = { onFilterChange(filter.copy(craftableOnly = !filter.craftableOnly)) },
                     label = { Text(stringResource(R.string.recipe_workbench_craftable_only)) },
+                )
+            }
+            listOf(
+                RecipeCollectionFilter.COLLECTED to R.string.recipe_col_filter_collected,
+                RecipeCollectionFilter.UNCOLLECTED to R.string.recipe_col_filter_uncollected,
+            ).forEach { (cf, res) ->
+                val active = filter.collectionFilter == cf
+                FilterChip(
+                    selected = active,
+                    onClick = {
+                        onFilterChange(
+                            filter.copy(collectionFilter = if (active) RecipeCollectionFilter.ALL else cf),
+                        )
+                    },
+                    label = { Text(stringResource(res)) },
                 )
             }
             listOf(
@@ -568,6 +861,8 @@ private fun FilterChipStrip(
 @Composable
 private fun RecipeGridCard(
     entry: RecipeCatalogEntry,
+    collected: Boolean,
+    onToggleCollected: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -595,7 +890,40 @@ private fun RecipeGridCard(
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RecipeFramedIcon(itemName = recipe.name, quality = recipe.quality, sizeDp = 48)
+                // PR #1902：点击菜品图标直接切换图鉴收集态，不打开详情弹窗且保留解锁/熟练度记录
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(
+                            onClickLabel = stringResource(R.string.recipe_col_toggle_cd),
+                            onClick = onToggleCollected,
+                        ),
+                ) {
+                    RecipeFramedIcon(
+                        itemName = recipe.name,
+                        quality = recipe.quality,
+                        sizeDp = 48,
+                        modifier = if (collected) Modifier else Modifier.alpha(0.68f),
+                    )
+                    if (collected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary)
+                                .border(1.5.dp, scheme.surface, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = stringResource(R.string.recipe_col_status_collected),
+                                tint = scheme.onPrimary,
+                                modifier = Modifier.size(11.dp),
+                            )
+                        }
+                    }
+                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = recipe.name,
@@ -621,7 +949,7 @@ private fun RecipeGridCard(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -629,6 +957,16 @@ private fun RecipeGridCard(
                 RecipeTinyPill(stringResource(categoryLabelRes(recipe.category)), scheme.surfaceContainerHigh, scheme.onSurfaceVariant)
                 if (recipe.quality != CookingQuality.NORMAL) {
                     RecipeTinyPill(stringResource(qualityLabelRes(recipe.quality)), qualityAccent.copy(alpha = 0.16f), qualityAccent)
+                }
+                recipe.tags.forEach { tag ->
+                    val labelRes = recipeTagLabelRes(tag)
+                    val tagText = if (labelRes != null) stringResource(labelRes) else tag
+                    val isStaple = tag == RECIPE_TAG_STAPLE
+                    RecipeTinyPill(
+                        text = tagText,
+                        containerColor = if (isStaple) scheme.secondaryContainer else scheme.surfaceContainerHigh,
+                        contentColor = if (isStaple) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                    )
                 }
             }
 

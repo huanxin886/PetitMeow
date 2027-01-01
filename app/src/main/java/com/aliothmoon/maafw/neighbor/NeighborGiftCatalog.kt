@@ -448,7 +448,18 @@ class NeighborGiftCatalog(
         val giftableItems = fitting
             .filter { isGiftable(it.catalogKind, it.item, neighborSize) }
             .map { it.item.name }
-        if (giftableItems.isEmpty()) return null
+        if (giftableItems.isEmpty()) {
+            // 非家具/服饰标签（如作物「辣椒」、菜肴「荤菜/甜点」、生物「水生/海岸生物」）不在 livingByName 中，
+            // 回退到 neighbors.json preview / wikiTags 已收录的非生活类物品清单（排除被拒家具/禁穿服饰）
+            val nonLivingListed = listedByTag[key]
+                ?.filter { it !in livingByName }
+                .orEmpty()
+            if (nonLivingListed.isNotEmpty()) {
+                val source = if (key in wikiTags) GiftTagSource.WIKI else GiftTagSource.LOCAL
+                return GiftTagItems(source = source, items = nonLivingListed)
+            }
+            return null
+        }
 
         val inferredFlowers = flowerColorsByName.entries
             .filter { (_, color) -> FLOWER_COLOR_TAGS[color] == key }

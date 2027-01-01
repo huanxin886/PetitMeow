@@ -22,7 +22,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Architecture
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.LocalFlorist
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -181,6 +185,10 @@ internal fun TasksQuickToolsTab(
     onOpenCompostTimer: () -> Unit = {},
     onOpenGalacticBazaar: () -> Unit = {},
     onOpenLocalGallery: () -> Unit = {},
+    onOpenLivingWorkbench: () -> Unit = {},
+    onOpenStarseaWorkbench: () -> Unit = {},
+    onOpenNeighborHandbook: () -> Unit = {},
+    onOpenDailyChecklist: () -> Unit = {},
     onOpenRedeemCodes: () -> Unit,
     onOpenBlueprintManager: () -> Unit,
     modifier: Modifier = Modifier,
@@ -234,6 +242,10 @@ internal fun TasksQuickToolsTab(
             onOpenCompostTimer = onOpenCompostTimer,
             onOpenGalacticBazaar = onOpenGalacticBazaar,
             onOpenLocalGallery = onOpenLocalGallery,
+            onOpenLivingWorkbench = onOpenLivingWorkbench,
+            onOpenStarseaWorkbench = onOpenStarseaWorkbench,
+            onOpenNeighborHandbook = onOpenNeighborHandbook,
+            onOpenDailyChecklist = onOpenDailyChecklist,
             onOpenRedeemCodes = onOpenRedeemCodes,
             onOpenBlueprintManager = onOpenBlueprintManager,
         )
@@ -352,11 +364,19 @@ private fun QuickToolsSpecialGridCard(
     onOpenCompostTimer: () -> Unit,
     onOpenGalacticBazaar: () -> Unit,
     onOpenLocalGallery: () -> Unit,
+    onOpenLivingWorkbench: () -> Unit,
+    onOpenStarseaWorkbench: () -> Unit,
+    onOpenNeighborHandbook: () -> Unit,
+    onOpenDailyChecklist: () -> Unit,
     onOpenRedeemCodes: () -> Unit,
     onOpenBlueprintManager: () -> Unit,
 ) {
     val tools = listOf(
         QuickToolItem(Icons.Outlined.BarChart, R.string.tasks_tools_fishing_stats_title, R.string.tasks_tools_fishing_stats_desc, onOpenFishingStats),
+        QuickToolItem(Icons.Outlined.CheckCircle, R.string.tasks_tools_checklist_title, R.string.tasks_tools_checklist_desc, onOpenDailyChecklist),
+        QuickToolItem(Icons.Outlined.Build, R.string.tasks_tools_living_title, R.string.tasks_tools_living_desc, onOpenLivingWorkbench),
+        QuickToolItem(Icons.Outlined.Explore, R.string.tasks_tools_starsea_title, R.string.tasks_tools_starsea_desc, onOpenStarseaWorkbench),
+        QuickToolItem(Icons.Outlined.Groups, R.string.tasks_tools_neighbor_title, R.string.tasks_tools_neighbor_desc, onOpenNeighborHandbook),
         QuickToolItem(Icons.Outlined.LocalFlorist, R.string.tasks_tools_flower_title, R.string.tasks_tools_flower_desc, onOpenFlowerWorkbench),
         QuickToolItem(Icons.Outlined.RestaurantMenu, R.string.recipe_workbench_tile_title, R.string.recipe_workbench_tile_desc, onOpenRecipeWorkbench),
         QuickToolItem(Icons.Outlined.Timer, R.string.compost_screen_title, R.string.tasks_tools_compost_desc, onOpenCompostTimer),

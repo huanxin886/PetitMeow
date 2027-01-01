@@ -1,0 +1,289 @@
+package com.aliothmoon.maafw.cooking
+
+import io.github.huanxin886.petitmeow.core.json.AppJson
+import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
+import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import timber.log.Timber
+
+/**
+ * 账号维度菜谱图鉴收集状态、解锁记录、熟练度与烹饪等级持久化快照（对齐上游 PR #1902）。
+ *
+ * 设计约束：
+ * - 点击菜品图标仅切换 [collectedIds] 图鉴收集态，保留 [unlockedIds] 与 [proficiencies] 记录不丢失；
+ * - [cookingLevel] 允许为 `null`（未设置）或 `1..99`；
+ * - 零明文 UID、零网络请求。
+ */
+@Serializable
+data class RecipeCollectionState(
+    val schemaVersion: Int = SCHEMA_VERSION,
+    val collectedIds: Set<String> = emptySet(),
+    val unlockedIds: Set<String> = emptySet(),
+    val proficiencies: Map<String, Int> = emptyMap(),
+    val cookingLevel: Int? = null,
+    val updatedAtMs: Long = 0L,
+) {
+    fun isCollected(recipeId: String): Boolean = recipeId.trim() in collectedIds
+
+    fun isUnlocked(recipeId: String): Boolean = recipeId.trim() in unlockedIds
+
+    fun proficiencyOf(recipeId: String): Int? = proficiencies[recipeId.trim()]
+
+    companion object {
+        const val SCHEMA_VERSION: Int = 1
+        const val MIN_COOKING_LEVEL: Int = 1
+        const val MAX_COOKING_LEVEL: Int = 99
+        const val MIN_PROFICIENCY: Int = 0
+        const val MAX_PROFICIENCY: Int = 4
+    }
+}
+
+/**
+ * 按账号目录隔离的菜谱收集/解锁状态与烹饪等级持久化存储。
+ *
+ * 直接接收账号私有目录 [File]（无 Android `Context` 耦合），提供 [switchDir] 与账号分账联动；
+ * 依托 [GuardedJsonStore] 实现原子写盘、`.bak` 镜像与主备双损坏 fail-closed 写保护。
+ */
+class RecipeCollectionStore(
+    initialDir: File,
+    private val clock: () -> Long = System::currentTimeMillis,
+    deferInitialLoad: Boolean = false,
+) {
+    private val lock = Any()
+    private val json = AppJson.DefaultEncoded
+
+    @Volatile
+    private var currentDir: File = initialDir
+
+    @Volatile
+    private var loadedFromDisk: Boolean = false
+    val isLoaded: Boolean get() = loadedFromDisk
+
+    private val _state = MutableStateFlow(RecipeCollectionState())
+    val state: StateFlow<RecipeCollectionState> = _state.asStateFlow()
+
+    private val guard = GuardedJsonStore(
+        storeName = "RecipeCollectionStore",
+        fileProvider = { File(currentDir, COLLECTION_FILE_NAME) },
+        decoder = ::decodeValid,
+        encoder = { data -> json.encodeToString(RecipeCollectionState.serializer(), data) },
+        clock = clock,
+        onWarn = { err, msg -> Timber.w(err, "%s", msg) },
+        onError = { err, msg -> Timber.e(err, "%s", msg) },
+    )
+
+    val lastStorageError: StateFlow<StorageErrorInfo?> = guard.lastStorageError
+
+    /** 主备双损坏时置位，阻断自动写盘覆写现场；仅显式 [clearAll] 或外部修复后重载解除。 */
+    val isPersistBlocked: Boolean get() = guard.isPersistBlocked
+
+    init {
+        if (!deferInitialLoad) {
+            reload()
+        }
+    }
+
+    fun activeDir(): File = synchronized(lock) { currentDir }
+
+    /** 仅在尚未从磁盘载入时执行一次重载（供 Compose 页面在 `Dispatchers.IO` 异步首载）。 */
+    fun ensureLoaded(): RecipeCollectionState {
+        if (loadedFromDisk) return _state.value
+        return synchronized(lock) {
+            if (loadedFromDisk) _state.value else reloadLocked()
+        }
+    }
+
+    /** 切换至新账号的私有存储目录并立即重载该账号的菜谱收集记录。 */
+    fun switchDir(newDir: File): RecipeCollectionState = synchronized(lock) {
+        if (loadedFromDisk && isSameDir(currentDir, newDir)) {
+            return@synchronized _state.value
+        }
+        currentDir = newDir
+        reloadLocked()
+    }
+
+    fun reload(): RecipeCollectionState = synchronized(lock) {
+        reloadLocked()
+    }
+
+    /**
+     * PR #1902：切换单道菜谱的图鉴收集态，严格保留既有的解锁与熟练度记录不动。
+     */
+    fun toggleCollected(recipeId: String): Result<RecipeCollectionState> {
+        val cleanId = recipeId.trim()
+        if (cleanId.isEmpty()) return Result.success(_state.value)
+        return updateState { cur ->
+            val nextCollected = if (cleanId in cur.collectedIds) {
+                cur.collectedIds - cleanId
+            } else {
+                cur.collectedIds + cleanId
+            }
+            cur.copy(collectedIds = nextCollected, updatedAtMs = clock())
+        }
+    }
+
+    /** 显式设置单道菜谱的图鉴收集态，不改动解锁与熟练度。 */
+    fun setCollected(recipeId: String, collected: Boolean): Result<RecipeCollectionState> {
+        val cleanId = recipeId.trim()
+        if (cleanId.isEmpty()) return Result.success(_state.value)
+        return updateState { cur ->
+            val has = cleanId in cur.collectedIds
+            if (has == collected) {
+                cur
+            } else {
+                val nextCollected = if (collected) cur.collectedIds + cleanId else cur.collectedIds - cleanId
+                cur.copy(collectedIds = nextCollected, updatedAtMs = clock())
+            }
+        }
+    }
+
+    /** 批量标记或取消标记一组菜谱的图鉴收集态（无变化时不触发写盘）。 */
+    fun setCollectedBatch(recipeIds: Collection<String>, collected: Boolean): Result<RecipeCollectionState> {
+        val cleanIds = recipeIds.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
+        if (cleanIds.isEmpty()) return Result.success(_state.value)
+        return updateState { cur ->
+            val nextCollected = LinkedHashSet(cur.collectedIds)
+            val changed = if (collected) {
+                nextCollected.addAll(cleanIds)
+            } else {
+                nextCollected.removeAll(cleanIds.toSet())
+            }
+            if (!changed) cur else cur.copy(collectedIds = nextCollected, updatedAtMs = clock())
+        }
+    }
+
+    /** 更新单道菜谱的解锁状态；取消解锁时同步清除其熟练度，不影响图鉴收集标记。 */
+    fun setUnlocked(recipeId: String, unlocked: Boolean): Result<RecipeCollectionState> {
+        val cleanId = recipeId.trim()
+        if (cleanId.isEmpty()) return Result.success(_state.value)
+        return updateState { cur ->
+            val nextUnlocked = if (unlocked) cur.unlockedIds + cleanId else cur.unlockedIds - cleanId
+            val nextProf = if (unlocked) cur.proficiencies else cur.proficiencies - cleanId
+            if (nextUnlocked == cur.unlockedIds && nextProf == cur.proficiencies) {
+                cur
+            } else {
+                cur.copy(
+                    unlockedIds = nextUnlocked,
+                    proficiencies = nextProf,
+                    updatedAtMs = clock(),
+                )
+            }
+        }
+    }
+
+    /** 设置单道菜谱熟练度（`0..4`，设为 `null` 则清除；写入非空熟练度时自动记为已解锁）。 */
+    fun setProficiency(recipeId: String, proficiency: Int?): Result<RecipeCollectionState> {
+        val cleanId = recipeId.trim()
+        if (cleanId.isEmpty()) return Result.success(_state.value)
+        if (proficiency != null && proficiency !in RecipeCollectionState.MIN_PROFICIENCY..RecipeCollectionState.MAX_PROFICIENCY) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Invalid recipe proficiency=$proficiency; expected ${RecipeCollectionState.MIN_PROFICIENCY}..${RecipeCollectionState.MAX_PROFICIENCY}",
+                ),
+            )
+        }
+        return updateState { cur ->
+            val nextProf = LinkedHashMap(cur.proficiencies)
+            val nextUnlocked = if (proficiency != null) cur.unlockedIds + cleanId else cur.unlockedIds
+            if (proficiency == null) {
+                nextProf.remove(cleanId)
+            } else {
+                nextProf[cleanId] = proficiency
+            }
+            if (nextProf == cur.proficiencies && nextUnlocked == cur.unlockedIds) {
+                cur
+            } else {
+                cur.copy(
+                    unlockedIds = nextUnlocked,
+                    proficiencies = nextProf,
+                    updatedAtMs = clock(),
+                )
+            }
+        }
+    }
+
+    /** 设置当前账号烹饪等级（`1..99`，传 `null` 表示清空未设置）。 */
+    fun setCookingLevel(level: Int?): Result<RecipeCollectionState> {
+        if (level != null && level !in RecipeCollectionState.MIN_COOKING_LEVEL..RecipeCollectionState.MAX_COOKING_LEVEL) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Invalid cooking level=$level; expected ${RecipeCollectionState.MIN_COOKING_LEVEL}..${RecipeCollectionState.MAX_COOKING_LEVEL}",
+                ),
+            )
+        }
+        return updateState { cur ->
+            if (cur.cookingLevel == level) cur else cur.copy(cookingLevel = level, updatedAtMs = clock())
+        }
+    }
+
+    /** 显式清空当前账号的菜谱收集记录并解除双损坏写保护。 */
+    fun clearAll(): Result<RecipeCollectionState> = synchronized(lock) {
+        val empty = RecipeCollectionState(updatedAtMs = clock())
+        guard.clearAndUnblockResult(empty).map {
+            loadedFromDisk = true
+            _state.value = empty
+            empty
+        }
+    }
+
+    private fun updateState(transform: (RecipeCollectionState) -> RecipeCollectionState): Result<RecipeCollectionState> =
+        synchronized(lock) {
+            if (!loadedFromDisk) reloadLocked()
+            val prev = _state.value
+            val next = runCatching { transform(prev) }.getOrElse { return@synchronized Result.failure(it) }
+            if (next == prev) return@synchronized Result.success(prev)
+            guard.saveResult(next).map {
+                _state.value = next
+                next
+            }
+        }
+
+    private fun reloadLocked(): RecipeCollectionState {
+        val loaded = guard.load(nowMs = clock()) ?: RecipeCollectionState()
+        loadedFromDisk = true
+        _state.value = loaded
+        return loaded
+    }
+
+    private fun decodeValid(raw: String): RecipeCollectionState {
+        val parsed = json.decodeFromString(RecipeCollectionState.serializer(), raw)
+        require(parsed.schemaVersion == RecipeCollectionState.SCHEMA_VERSION) {
+            "Unsupported RecipeCollectionState schemaVersion=${parsed.schemaVersion}"
+        }
+        val cleanCollected = parsed.collectedIds
+            .mapNotNullTo(LinkedHashSet()) { it.trim().takeIf { s -> s.isNotEmpty() } }
+        val cleanUnlocked = parsed.unlockedIds
+            .mapNotNullTo(LinkedHashSet()) { it.trim().takeIf { s -> s.isNotEmpty() } }
+        val cleanProf = LinkedHashMap<String, Int>()
+        for ((k, v) in parsed.proficiencies) {
+            val id = k.trim()
+            if (id.isNotEmpty() && v in RecipeCollectionState.MIN_PROFICIENCY..RecipeCollectionState.MAX_PROFICIENCY) {
+                cleanProf[id] = v
+                cleanUnlocked.add(id)
+            }
+        }
+        val cleanLevel = parsed.cookingLevel?.takeIf {
+            it in RecipeCollectionState.MIN_COOKING_LEVEL..RecipeCollectionState.MAX_COOKING_LEVEL
+        }
+        return parsed.copy(
+            collectedIds = cleanCollected,
+            unlockedIds = cleanUnlocked,
+            proficiencies = cleanProf,
+            cookingLevel = cleanLevel,
+        )
+    }
+
+    private fun isSameDir(a: File, b: File): Boolean = runCatching {
+        a.canonicalFile == b.canonicalFile
+    }.getOrElse {
+        a.absoluteFile == b.absoluteFile
+    }
+
+    companion object {
+        const val COLLECTION_FILE_NAME: String = "recipe_collection.json"
+    }
+}

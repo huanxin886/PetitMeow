@@ -54,6 +54,7 @@ import com.aliothmoon.maafw.flower.FlowerBoardAndJournal
 import com.aliothmoon.maafw.flower.FlowerCatalog
 import com.aliothmoon.maafw.flower.FlowerColorId
 import com.aliothmoon.maafw.flower.FlowerDetailEntry
+import com.aliothmoon.maafw.flower.FlowerDyeCatalog
 import com.aliothmoon.maafw.flower.FlowerFamilyId
 import com.aliothmoon.maafw.flower.FlowerRecipe
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
@@ -74,6 +75,7 @@ internal fun HandbookTabContent(
     onToggleCollected: (FlowerFamilyId, FlowerColorId) -> Unit,
     onImportScanJson: (String) -> Unit,
     onOpenRecipeInPlanner: (FlowerRecipe) -> Unit,
+    onOpenDyeLookup: ((sourceId: String) -> Unit)? = null,
 ) {
     val shopKeys = remember(details) { FlowerCatalog.shopFlowerKeys(details) }
     val allTiers = remember(selectedFamily) { FlowerCatalog.getFamilyColorTiers(selectedFamily) }
@@ -334,6 +336,7 @@ internal fun HandbookTabContent(
                                 stockCount = qty,
                                 isShopFlower = isShop,
                                 onToggleCollected = { onToggleCollected(selectedFamily, colorId) },
+                                onOpenDyeLookup = onOpenDyeLookup,
                             )
                         }
                     }
@@ -461,7 +464,11 @@ private fun HandbookVariantCard(
     stockCount: Int,
     isShopFlower: Boolean,
     onToggleCollected: () -> Unit,
+    onOpenDyeLookup: ((sourceId: String) -> Unit)? = null,
 ) {
+    val dyeFlower = remember(familyId, colorId, details) {
+        FlowerDyeCatalog.getDyeFlower(familyId, colorId, details)
+    }
     val qualityTier = remember(familyId, colorId, detail, details) {
         resolveFlowerQualityTier(
             familyId = familyId,
@@ -531,8 +538,9 @@ private fun HandbookVariantCard(
                     }
                     if (isShopFlower) {
                         Text(
-                            text = stringResource(R.string.flower_workbench_roadmap_shop_badge),
+                            text = stringResource(R.string.flower_dye_shop_unlimited_badge),
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.secondary,
                         )
                     }
@@ -557,6 +565,12 @@ private fun HandbookVariantCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (dyeFlower != null && onOpenDyeLookup != null) {
+                    FlowerHandbookDyeRow(
+                        flower = dyeFlower,
+                        onLookupClick = { onOpenDyeLookup(dyeFlower.sourceId) },
                     )
                 }
             }

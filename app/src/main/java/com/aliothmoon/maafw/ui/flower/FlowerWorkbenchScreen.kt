@@ -39,6 +39,7 @@ import com.aliothmoon.maafw.flower.FlowerColorId
 import com.aliothmoon.maafw.flower.FlowerDetailEntry
 import com.aliothmoon.maafw.flower.FlowerFamilyId
 import com.aliothmoon.maafw.flower.FlowerHybrid
+import com.aliothmoon.maafw.flower.FlowerPlantCell
 import com.aliothmoon.maafw.flower.FlowerPlacementLayout
 import com.aliothmoon.maafw.flower.FlowerScanSyncCoordinator
 import com.aliothmoon.maafw.flower.FlowerWorkbenchStore
@@ -148,6 +149,12 @@ private enum class FlowerTab(@param:StringRes val labelRes: Int) {
     PLANNER(R.string.flower_workbench_tab_planner),
     STOCK(R.string.flower_workbench_tab_stock),
     HANDBOOK(R.string.flower_workbench_tab_handbook),
+    DYE(R.string.flower_dye_tab_title),
+}
+
+internal enum class GardenBrushMode {
+    OBSTACLE,
+    PLANT,
 }
 
 internal data class SolvedUiBundle(
@@ -163,6 +170,7 @@ fun FlowerWorkbenchScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     scanSyncCoordinator: FlowerScanSyncCoordinator? = null,
+    onLaunchFlowerPlacement: ((payloadJson: String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val store = remember(context) { FlowerWorkbenchStore(context.applicationContext) }
@@ -195,7 +203,14 @@ fun FlowerWorkbenchScreen(
     var npcWaterCount by remember { mutableIntStateOf(0) }
     var strictNoByproduct by remember { mutableStateOf(false) }
     var blockedCells by remember { mutableStateOf(emptySet<Pair<Int, Int>>()) }
+    var brushMode by remember { mutableStateOf(GardenBrushMode.OBSTACLE) }
+    var brushColor by remember {
+        mutableStateOf<FlowerColorId?>(FlowerCatalog.getFamilyColorTiers(FlowerFamilyId.DAISY).firstOrNull()?.first)
+    }
+    var manualCells by remember { mutableStateOf<List<FlowerPlantCell?>?>(null) }
     var solveTrigger by remember { mutableIntStateOf(0) }
+    var dyeLookupSourceId by remember { mutableStateOf<String?>(null) }
+    var dyeLookupRevision by remember { mutableIntStateOf(0) }
 
     var solving by remember { mutableStateOf(false) }
     var solvedBundle by remember { mutableStateOf<SolvedUiBundle?>(null) }
@@ -263,9 +278,10 @@ fun FlowerWorkbenchScreen(
         npcWaterCount,
         strictNoByproduct,
         blockedCells,
+        manualCells,
         solveTrigger,
     ) {
-        if (selectedRecipes.isEmpty()) {
+        if (selectedRecipes.isEmpty() && manualCells == null) {
             solvedBundle = null
             solving = false
             return@LaunchedEffect
@@ -278,23 +294,46 @@ fun FlowerWorkbenchScreen(
             val c = idx % cols
             (r to c) in blockedCells
         }
+        val activeManual = manualCells?.takeIf { spaceMode == SpaceMode.CUSTOM && it.size == rows * cols }
         val bundle = withContext(Dispatchers.Default) {
-            val res = FlowerHybrid.solveMultiRecipeFlowerLayout(
-                SolveMultiRecipeParams(
-                    family = selectedFamily,
-                    recipes = selectedRecipes,
-                    spaceMode = spaceMode,
+            val res = if (activeManual != null) {
+                val sanitized = activeManual.mapIndexed { idx, cell ->
+                    if (obstacleArray[idx]) null else cell
+                }
+                val usedCounts = LinkedHashMap<FlowerColorId, Int>()
+                for (c in sanitized) {
+                    if (c != null) usedCounts[c.color] = (usedCounts[c.color] ?: 0) + 1
+                }
+                SolveMultiRecipeResult(
                     rows = rows,
                     cols = cols,
-                    obstacles = if (spaceMode == SpaceMode.CUSTOM) obstacleArray else null,
+                    cells = sanitized,
+                    obstacles = obstacleArray,
                     boundaryMode = boundaryMode,
-                    quantityMode = QuantityMode.UNLIMITED,
-                    strictNoByproduct = strictNoByproduct,
-                    objective = objective,
-                    breedingModel = breedingModel,
-                    effectiveRate = effectiveRate,
-                ),
-            )
+                    parentColors = selectedRecipes.flatMap { listOf(it.parentA, it.parentB) }.distinct(),
+                    usedByColor = usedCounts,
+                    unusedByColor = emptyMap(),
+                    totalUsed = sanitized.count { it != null },
+                    totalUnused = 0,
+                )
+            } else {
+                FlowerHybrid.solveMultiRecipeFlowerLayout(
+                    SolveMultiRecipeParams(
+                        family = selectedFamily,
+                        recipes = selectedRecipes,
+                        spaceMode = spaceMode,
+                        rows = rows,
+                        cols = cols,
+                        obstacles = if (spaceMode == SpaceMode.CUSTOM) obstacleArray else null,
+                        boundaryMode = boundaryMode,
+                        quantityMode = QuantityMode.UNLIMITED,
+                        strictNoByproduct = strictNoByproduct,
+                        objective = objective,
+                        breedingModel = breedingModel,
+                        effectiveRate = effectiveRate,
+                    ),
+                )
+            }
             // PR #1638：不限空间无障碍开放草地阵型裁剪外围空行列后再做展示与自动摆放尺寸校验。
             val placementLayout = FlowerBoardAndJournal.flowerPlacementLayout(spaceMode, res)
             val evalOpts = GardenEvaluationOptions(
@@ -389,7 +428,12 @@ fun FlowerWorkbenchScreen(
                 },
                 actions = {
                     if (activeTab == FlowerTab.PLANNER) {
-                        IconButton(onClick = { solveTrigger++ }) {
+                        IconButton(
+                            onClick = {
+                                manualCells = null
+                                solveTrigger++
+                            },
+                        ) {
                             Icon(
                                 Icons.Outlined.Refresh,
                                 contentDescription = stringResource(R.string.flower_workbench_re_solve),
@@ -410,7 +454,13 @@ fun FlowerWorkbenchScreen(
                     Tab(
                         selected = activeTab == tab,
                         onClick = { activeTab = tab },
-                        text = { Text(stringResource(tab.labelRes)) },
+                        text = {
+                            Text(
+                                text = stringResource(tab.labelRes),
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }
@@ -424,6 +474,8 @@ fun FlowerWorkbenchScreen(
                             selectedRecipeIds = FlowerCatalog.getFamilyRecipes(fam).firstOrNull()?.let { listOf(it.id) }
                                 ?: emptyList()
                             blockedCells = emptySet()
+                            manualCells = null
+                            brushColor = FlowerCatalog.getFamilyColorTiers(fam).firstOrNull()?.first
                         }
                     },
                     familyRecipes = familyRecipes,
@@ -452,13 +504,18 @@ fun FlowerWorkbenchScreen(
                     onRowsChange = { newR ->
                         rows = newR.coerceIn(3, 9)
                         blockedCells = blockedCells.filter { (r, c) -> r < rows && c < cols }.toSet()
+                        manualCells = null
                     },
                     onColsChange = { newC ->
                         cols = newC.coerceIn(3, 9)
                         blockedCells = blockedCells.filter { (r, c) -> r < rows && c < cols }.toSet()
+                        manualCells = null
                     },
                     spaceMode = spaceMode,
-                    onSpaceModeChange = { spaceMode = it },
+                    onSpaceModeChange = { nextMode ->
+                        spaceMode = nextMode
+                        if (nextMode != SpaceMode.CUSTOM) manualCells = null
+                    },
                     boundaryMode = boundaryMode,
                     onBoundaryModeChange = { boundaryMode = it },
                     objective = objective,
@@ -477,15 +534,71 @@ fun FlowerWorkbenchScreen(
                     strictNoByproduct = strictNoByproduct,
                     onStrictNoByproductChange = { strictNoByproduct = it },
                     blockedCells = blockedCells,
-                    onToggleBlockedCell = { r, c ->
+                    brushMode = brushMode,
+                    onBrushModeChange = { brushMode = it },
+                    brushColor = brushColor,
+                    onBrushColorChange = { nextColor ->
+                        brushColor = nextColor
+                        brushMode = GardenBrushMode.PLANT
+                    },
+                    isManualMode = manualCells != null,
+                    onClearGarden = {
                         if (spaceMode == SpaceMode.CUSTOM) {
-                            val key = r to c
-                            blockedCells = if (key in blockedCells) blockedCells - key else blockedCells + key
+                            manualCells = List(rows * cols) { null }
+                        }
+                    },
+                    onClearObstacles = {
+                        blockedCells = emptySet()
+                    },
+                    onRestoreAutoLayout = {
+                        manualCells = null
+                        solveTrigger++
+                    },
+                    onCellTap = { r, c ->
+                        if (spaceMode != SpaceMode.CUSTOM || r !in 0 until rows || c !in 0 until cols) return@PlannerTabContent
+                        val idx = r * cols + c
+                        val key = r to c
+                        when (brushMode) {
+                            GardenBrushMode.OBSTACLE -> {
+                                val addingObstacle = key !in blockedCells
+                                blockedCells = if (addingObstacle) blockedCells + key else blockedCells - key
+                                val curManual = manualCells
+                                if (addingObstacle && curManual != null && idx < curManual.size) {
+                                    manualCells = curManual.toMutableList().also { it[idx] = null }
+                                }
+                            }
+                            GardenBrushMode.PLANT -> {
+                                val base = manualCells?.takeIf { it.size == rows * cols }
+                                    ?: solvedBundle?.placementLayout?.cells?.takeIf { it.size == rows * cols }
+                                    ?: List(rows * cols) { null }
+                                val nextList = base.toMutableList()
+                                val targetColor = brushColor
+                                if (targetColor == null) {
+                                    nextList[idx] = null
+                                } else {
+                                    if (key in blockedCells) blockedCells = blockedCells - key
+                                    nextList[idx] = FlowerPlantCell(selectedFamily, targetColor)
+                                }
+                                manualCells = nextList
+                            }
                         }
                     },
                     solving = solving,
                     solvedBundle = solvedBundle,
                     details = flowerDetails,
+                    canLaunchPlacement = onLaunchFlowerPlacement != null,
+                    onLaunchPlacement = {
+                        val bundle = solvedBundle ?: return@PlannerTabContent
+                        val placement = bundle.placementLayout
+                        val cells = FlowerBoardAndJournal.placementCells(placement.cells, placement.obstacles)
+                        val payload = FlowerBoardAndJournal.buildPlacementActionJson(
+                            action = "place",
+                            rows = placement.rows,
+                            cols = placement.cols,
+                            cells = cells,
+                        )
+                        onLaunchFlowerPlacement?.invoke(payload)
+                    },
                     onCopyPlacementJson = {
                         val bundle = solvedBundle ?: return@PlannerTabContent
                         val placement = bundle.placementLayout
@@ -542,7 +655,23 @@ fun FlowerWorkbenchScreen(
                             recipeFilter = filterState.recipeFilter.copy(highlightColor = recipe.result),
                         )
                         selectedRecipeIds = listOf(recipe.id)
+                        manualCells = null
                         activeTab = FlowerTab.PLANNER
+                    },
+                    onOpenDyeLookup = { sourceId ->
+                        dyeLookupSourceId = sourceId
+                        dyeLookupRevision++
+                        activeTab = FlowerTab.DYE
+                    },
+                )
+
+                FlowerTab.DYE -> FlowerDyeTabContent(
+                    details = flowerDetails,
+                    initialFlowerSourceId = dyeLookupSourceId,
+                    lookupRevision = dyeLookupRevision,
+                    onJumpToFlowerHandbook = { fam, _ ->
+                        filterState = filterState.resetForInventoryJump(fam)
+                        activeTab = FlowerTab.HANDBOOK
                     },
                 )
             }
