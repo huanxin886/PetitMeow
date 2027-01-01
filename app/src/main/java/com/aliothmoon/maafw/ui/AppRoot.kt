@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -709,6 +710,7 @@ fun AppRoot(
                 fallbackLifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { fallbackLifecycleOwner.lifecycle.removeObserver(observer) }
             }
+            val latestKeepScreenOnBusy by rememberUpdatedState(state.runner.phase.isBusy)
             DisposableEffect(Unit) {
                 val window = context.findActivity()?.window
                 val prevBrightness = window?.attributes?.screenBrightness
@@ -726,7 +728,7 @@ fun AppRoot(
                 }
                 onDispose {
                     if (window != null) {
-                        if (!hadKeepScreenOn) {
+                        if (!hadKeepScreenOn && !latestKeepScreenOnBusy) {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         }
                         if (prevBrightness != null) {

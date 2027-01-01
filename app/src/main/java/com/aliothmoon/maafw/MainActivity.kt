@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,16 +19,25 @@ import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.theme.ProvideUiScale
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withStarted
+import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
+import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
+import com.aliothmoon.maafw.privileged.PrimaryScreenKeepOnSync
+import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunnerPort
+import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.ui.AppRoot
 import com.aliothmoon.maafw.ui.pip.LocalIsInPip
 import com.aliothmoon.maafw.ui.pip.PipController
 import com.aliothmoon.maafw.ui.pip.PipHost
 import com.aliothmoon.maafw.ui.pip.PipRequest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 
@@ -35,6 +45,10 @@ class MainActivity : AppCompatActivity(), PipHost {
 
     private val appSettings: AppSettingsManager by inject()
     private val runnerPort: RunnerPort by inject()
+    private val runLauncher: RunLauncher by inject()
+    private val screenSaver: ScreenSaverOverlayManager by inject()
+    private val pureBlackScreensaver: PureBlackScreensaverManager by inject()
+    private val primaryScreenKeepOnSync: PrimaryScreenKeepOnSync by inject()
 
     @Volatile
     override var pipRequest: PipRequest? = null
@@ -59,6 +73,8 @@ class MainActivity : AppCompatActivity(), PipHost {
             }
         }
 
+        observeKeepScreenOn()
+
         setContent {
             val uiScale by appSettings.uiScale.collectAsStateWithLifecycle()
             CompositionLocalProvider(LocalIsInPip provides isInPip) {
@@ -67,6 +83,33 @@ class MainActivity : AppCompatActivity(), PipHost {
                     ProvideUiScale(uiScale) {
                         AppRoot(onDarkThemeChanged = ::applyEdgeToEdge)
                     }
+                }
+            }
+        }
+    }
+
+    /** 界面可见且有一轮在启动（含定时倒计时）或在跑时主屏常亮（含画中画）；退到后台后恢复系统息屏超时 */
+    private fun observeKeepScreenOn() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try {
+                    combine(
+                        runnerPort.state,
+                        screenSaver.isShowing,
+                        pureBlackScreensaver.inAppFallbackActive,
+                        runLauncher.hasWaitersFlow,
+                    ) { state, saverShowing, pureBlackFallback, launching ->
+                        state.phase.isBusy || saverShowing || pureBlackFallback || launching
+                    }.distinctUntilChanged().collect { keepOn ->
+                        if (keepOn) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        primaryScreenKeepOnSync.setActivityKeepOn(keepOn)
+                    }
+                } finally {
+                    primaryScreenKeepOnSync.setActivityKeepOn(false)
                 }
             }
         }

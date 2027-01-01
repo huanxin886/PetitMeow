@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.di
 
+import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.AutoConnectGate
 import com.aliothmoon.maafw.privileged.DisplaySizeController
@@ -40,6 +41,7 @@ val privilegedModule = module {
             screenSaverShowing = get<ScreenSaverOverlayManager>().isShowing,
             servicePort = get(),
             scope = get(named<AppCoroutineScope>()),
+            pureBlackScreensaverShowing = get<PureBlackScreensaverManager>().isShowing,
             sendKeepOn = { service, keepOn -> service.setPrimaryScreenKeepOn(keepOn) },
         )
     }

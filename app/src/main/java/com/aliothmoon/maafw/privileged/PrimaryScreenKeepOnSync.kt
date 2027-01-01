@@ -5,13 +5,16 @@ import com.aliothmoon.maafw.RemoteService
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
 /**
- * 同步软件屏保主屏常亮态（FLAG_KEEP_SCREEN_ON）给特权进程，供 HyperOS 防变暗保活判断。
+ * 汇总主屏 FLAG_KEEP_SCREEN_ON 来源（主界面运行/画中画、软件屏保、纯黑 OLED 屏保）同步给特权进程，
+ * 供 HyperOS 防变暗保活判断。
  *
  * 默认直连 `RemoteService.setPrimaryScreenKeepOn`（AIDL = 124），并保留 [sendKeepOn] 注入点便于单测。
  */
@@ -20,19 +23,32 @@ class PrimaryScreenKeepOnSync(
     private val servicePort: PrivilegedServicePort,
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = MaaDispatchers.IO,
+    private val pureBlackScreensaverShowing: StateFlow<Boolean> = MutableStateFlow(false),
     private val sendKeepOn: (RemoteService, Boolean) -> Unit = { service, keepOn ->
         service.setPrimaryScreenKeepOn(keepOn)
     },
 ) {
     private var job: Job? = null
+    private val activityKeepOn = MutableStateFlow(false)
+
+    fun setActivityKeepOn(enabled: Boolean) {
+        activityKeepOn.value = enabled
+    }
 
     @Synchronized
     fun start() {
         if (job?.isActive == true) return
+        val keepOnFlow = combine(
+            activityKeepOn,
+            screenSaverShowing,
+            pureBlackScreensaverShowing,
+        ) { activity, saver, pureBlack ->
+            activity || saver || pureBlack
+        }.distinctUntilChanged()
         job = scope.launch(dispatcher) {
             var lastService: RemoteService? = null
             var lastSent: Boolean? = null
-            combine(screenSaverShowing, servicePort.serviceState) { keepOn, state ->
+            combine(keepOnFlow, servicePort.serviceState) { keepOn, state ->
                 keepOn to (if (state == PrivilegedServiceState.Connected) servicePort.serviceOrNull() else null)
             }.collect { (keepOn, service) ->
                 if (service == null) {

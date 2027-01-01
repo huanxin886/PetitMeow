@@ -54,6 +54,39 @@ class PrimaryScreenKeepOnSyncTest {
     }
 
     @Test
+    fun `activity and screen savers are or-combined and deduplicated`() {
+        val showing = MutableStateFlow(false)
+        val pureBlack = MutableStateFlow(false)
+        val sent = mutableListOf<Boolean>()
+        val port = FakePrivilegedServicePort(service = FakePrivilegedService())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val sync = PrimaryScreenKeepOnSync(
+                screenSaverShowing = showing,
+                servicePort = port,
+                scope = scope,
+                dispatcher = Dispatchers.Unconfined,
+                pureBlackScreensaverShowing = pureBlack,
+            ) { _, enabled ->
+                sent += enabled
+            }
+            sync.start()
+
+            sync.setActivityKeepOn(true)
+            showing.value = true
+            pureBlack.value = true
+            sync.setActivityKeepOn(false)
+            showing.value = false
+            assertEquals(listOf(true), sent)
+
+            pureBlack.value = false
+            assertEquals(listOf(true, false), sent)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `reconnect while screen saver active resyncs to new service`() {
         val showing = MutableStateFlow(true)
         val service1 = FakePrivilegedService()
