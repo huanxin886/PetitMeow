@@ -13,6 +13,8 @@
 
 #include "petit/common/math/stats.hpp"
 #include "petit/common/vision/color.hpp"
+#include "petit/coastal_contour.hpp"
+#include "petit/water_vision.hpp"
 
 namespace petit::six_pond {
 
@@ -318,19 +320,18 @@ bool eval_sprint_ring_relative_at(const ImageView& frame_bgr, int cx, int cy, do
         return false;
     }
 
-    constexpr double kInnerMin2 = 20.0 * 20.0;
+    constexpr double kInnerMin2 = 18.0 * 18.0;
     constexpr double kInnerMax2 = 29.0 * 29.0;
-    constexpr double kRingMin2 = 31.0 * 31.0;
-    constexpr double kRingMax2 = 46.0 * 46.0;
-    constexpr double kOuterMin2 = 49.0 * 49.0;
-    constexpr double kOuterMax2 = 58.0 * 58.0;
+    constexpr double kRingMin2 = 35.0 * 35.0;
+    constexpr double kRingMax2 = 44.0 * 44.0;
+    constexpr double kOuterMin2 = 47.0 * 47.0;
+    constexpr double kOuterMax2 = 57.0 * 57.0;
     const double inv_s = 1.0 / s;
 
     int ring_cnt = 0;
     int inner_cnt = 0;
     int outer_cnt = 0;
     double ring_luma = 0.0;
-    double inner_luma = 0.0;
     double outer_luma = 0.0;
     double ring_warm = 0.0;
     double inner_warm = 0.0;
@@ -372,7 +373,6 @@ bool eval_sprint_ring_relative_at(const ImageView& frame_bgr, int cx, int cy, do
                 ++sec_cnt[static_cast<std::size_t>(sec)];
             } else if (in_inner) {
                 ++inner_cnt;
-                inner_luma += luma;
                 inner_warm += warm;
             } else {
                 ++outer_cnt;
@@ -385,30 +385,33 @@ bool eval_sprint_ring_relative_at(const ImageView& frame_bgr, int cx, int cy, do
         return false;
     }
     const double mean_ring_l = ring_luma / static_cast<double>(ring_cnt);
-    const double mean_inner_l = inner_luma / static_cast<double>(inner_cnt);
     const double mean_outer_l = outer_luma / static_cast<double>(outer_cnt);
     const double mean_ring_w = ring_warm / static_cast<double>(ring_cnt);
     const double mean_inner_w = inner_warm / static_cast<double>(inner_cnt);
     const double mean_outer_w = outer_warm / static_cast<double>(outer_cnt);
 
-    // 疾跑光环激活表现为：中环相对内圆显著更亮且具相对暖色差（相对内圆与外背景同时突出），
-    // 且 360° 12 个扇区均匀发光（排除局部反光/白雪/纯色底）。
-    if (mean_ring_l < mean_inner_l * 1.18 + 8.0) {
+    // 方案 A Stage A8a（跨黑夜 a3f + 阴雪 a6g + 晴雪暖光 a6g_10m_sunny_snow 全 619 帧实测 64/64 TP, 0 FP）：
+    // 疾跑光环激活表现为：真黄环带 (r=35..44) 相对外背景 (r=47..57) 亮度至少高出 max(1.10*ol+4, ol+16)，
+    // 且相对外背景与内圆（强光暖雪下外背景 ow 可达 +0.15、亮环 rw 约 +0.19）分别保持 >=0.018 与 >=0.030 无量纲暖色度增量，
+    // 12 个扇区均匀发光（lit>=9, cv<0.25），全时段零固定 RGB/HSV/V 阈值，根治晴雪强光误关疾跑。
+    const double min_ring_l = std::max(mean_outer_l * 1.10 + 4.0, mean_outer_l + 16.0);
+    if (mean_ring_l < min_ring_l) {
         return false;
     }
-    if (mean_ring_w < std::max(mean_inner_w, mean_outer_w) + 0.08) {
+    if (mean_ring_w < mean_outer_w + 0.018 || mean_ring_w < mean_inner_w + 0.030) {
         return false;
     }
 
     int lit_sectors = 0;
     double sec_var = 0.0;
     int valid_secs = 0;
+    const double min_sec_l = std::max(mean_outer_l * 1.06 + 3.0, mean_outer_l + 12.0);
     for (int k = 0; k < 12; ++k) {
         const int c = sec_cnt[static_cast<std::size_t>(k)];
         if (c <= 0) continue;
         const double sl = sec_luma[static_cast<std::size_t>(k)] / static_cast<double>(c);
         const double sw = sec_warm[static_cast<std::size_t>(k)] / static_cast<double>(c);
-        if (sl >= mean_inner_l * 1.12 + 6.0 && sw >= mean_inner_w + 0.06) {
+        if (sl >= min_sec_l && sw >= mean_outer_w + 0.012 && sw >= mean_inner_w + 0.022) {
             ++lit_sectors;
         }
         const double dl = sl - mean_ring_l;
@@ -419,7 +422,7 @@ bool eval_sprint_ring_relative_at(const ImageView& frame_bgr, int cx, int cy, do
         return false;
     }
     const double sec_cv = std::sqrt(sec_var / static_cast<double>(valid_secs)) / std::max(mean_ring_l, 1.0);
-    return sec_cv < 0.28 && (mean_ring_l > mean_outer_l * 0.92 || mean_ring_w > mean_outer_w + 0.12);
+    return sec_cv < 0.25;
 }
 
 } // namespace
@@ -893,6 +896,46 @@ std::optional<Point> SixPondWaterSdf::find_nearest_dry_cancel_target_720(Point o
     return best_pt;
 }
 
+std::pair<double, double> SixPondWaterSdf::nudge_point_inward_720(double x_720,
+                                                                  double y_720,
+                                                                  double min_clearance_720,
+                                                                  double max_shift_720) const noexcept {
+    if (!valid() || !(min_clearance_720 > 0.0) || !(max_shift_720 > 0.0)) {
+        return {x_720, y_720};
+    }
+    const double cur_d = dist_720(x_720, y_720);
+    if (cur_d >= min_clearance_720) {
+        return {x_720, y_720};
+    }
+    const int sx = std::clamp(static_cast<int>(std::lround(x_720 * 0.25)), 0, kW - 1);
+    const int sy = std::clamp(static_cast<int>(std::lround(y_720 * 0.25)), 0, kH - 1);
+    auto sample = [&](int x, int y) noexcept -> double {
+        const int cx = std::clamp(x, 0, kW - 1);
+        const int cy = std::clamp(y, 0, kH - 1);
+        return static_cast<double>(dist_small[static_cast<std::size_t>(cy * kW + cx)]);
+    };
+    double gx = sample(sx + 3, sy) - sample(sx - 3, sy);
+    double gy = sample(sx, sy + 3) - sample(sx, sy - 3);
+    double gnorm = std::hypot(gx, gy);
+    if (gnorm < 1e-3) {
+        gx = sample(sx + 6, sy) - sample(sx - 6, sy);
+        gy = sample(sx, sy + 6) - sample(sx, sy - 6);
+        gnorm = std::hypot(gx, gy);
+    }
+    if (gnorm < 1e-3) {
+        return {x_720, y_720};
+    }
+    const double ux = gx / gnorm;
+    const double uy = gy / gnorm;
+    const double shift = std::min(max_shift_720, std::max(0.0, min_clearance_720 - cur_d + 2.0));
+    const double nx = std::clamp(x_720 + ux * shift, 40.0, static_cast<double>(kRefWidth) - 40.0);
+    const double ny = std::clamp(y_720 + uy * shift, 40.0, static_cast<double>(kRefHeight) - 40.0);
+    if (dist_720(nx, ny) > cur_d + 1.0) {
+        return {nx, ny};
+    }
+    return {x_720, y_720};
+}
+
 // ============================================================================
 // 360° 有向水岸法向 + 全天候零色值航向估计
 // ============================================================================
@@ -1041,7 +1084,8 @@ std::optional<int> classify_visible_water_station(const ImageView& water_mask) n
 std::optional<int> detect_water_topology_pose(const SixPondStation& station,
                                               const ImageView& water_mask,
                                               std::optional<double> yaw_deg,
-                                              bool allow_station_relaxed) noexcept {
+                                              bool allow_station_relaxed,
+                                              double double_near_front_min) noexcept {
     if (!yaw_deg.has_value() || std::abs(*yaw_deg) > 5.0) {
         return std::nullopt;
     }
@@ -1072,7 +1116,8 @@ std::optional<int> detect_water_topology_pose(const SixPondStation& station,
         const double near_front_water =
             std::max(mask_rect_ratio_720(water_mask, 250, 336, 565, 426),
                      mask_rect_ratio_720(water_mask, 715, 336, 1010, 426));
-        if (near_front_water < (allow_station_relaxed ? 0.36 : 0.60)) {
+        const double near_min = allow_station_relaxed ? 0.36 : std::clamp(double_near_front_min, 0.50, 0.65);
+        if (near_front_water < near_min) {
             return std::nullopt;
         }
 
@@ -1162,22 +1207,23 @@ std::optional<int> detect_water_topology_pose(const SixPondStation& station,
     }
 
     // 严格到站判据（纯 water_mask 几何）：
-    // 1) 上池底沿到达 y >= 276 且紧接横向非水断层（wall_start_y ∈ [284..480]）；
-    // 2) 若宽单池紧贴岸线（cov.left >= 0.88）且 15px 窄白唇被 320x180 语义掩膜轻微桥接，
-    //    则以「上池北沿外已现干道（y∈[20..84] 水覆 <=0.35）+ 角色脚前干台（x∈[560..760], y∈[390..515] <=0.18）」确认到站。
+    // 1) 上池底沿到达 y >= 316 且横向非水断层到达 y >= 324（防横瀑布墙仍在角色腰部上方早停致 A1 抛竿圈生入下池）；
+    // 2) 若宽单池紧贴岸线且窄横唇被 320x180 语义掩膜轻微桥接，
+    //    则以「上池北沿外已现足够干道（y∈[20..108] 水覆 <=0.25，即北岸已降过 y>=86px、横墙已落脚位 y=450 以下）
+    //    + 角色脚前干台（x∈[608..780], y∈[390..515] <=0.18）」确认到站（Stage A9a 根治 A1 0/6 下池红球）。
     const bool wall_dip_ok =
         (wall_min_frac <= 0.35) ||
         (upper_water_peak >= 0.72 && wall_min_frac <= 0.50 && (upper_water_peak - wall_min_frac) >= 0.28);
-    if (upper_water_last_y >= 276 && wall_start_y >= 284 && wall_start_y <= 480 && wall_dip_ok) {
+    if (upper_water_last_y >= 316 && wall_start_y >= 324 && wall_start_y <= 480 && wall_dip_ok) {
         return std::clamp(wall_min_y, 340, 485);
     }
     if (cov.left >= 0.64 && upper_water_last_y >= 316) {
         const double front_water = mask_rect_ratio_720(water_mask, 220, 260, 520, 360);
-        const double north_bank_water = mask_rect_ratio_720(water_mask, 220, 20, 560, 84);
+        const double north_bank_water = mask_rect_ratio_720(water_mask, 220, 20, 560, 108);
         // 脚前干台右移至 x∈[608..780]，避免 B2 下池东沿（x≈560..585）误拒 b1→b2 完美到站（cov=99%）；
         // 同步支持 a2 窄抬高单池（cov_left≈68%~84%，front_water>=0.55），消除 3/4 次 a1→a2 顶墙等 zncc_stall。
         const double front_apron_water = mask_rect_ratio_720(water_mask, 608, 390, 780, 515);
-        if (front_water >= 0.55 && north_bank_water <= 0.35 && front_apron_water <= 0.18) {
+        if (front_water >= 0.55 && north_bank_water <= 0.25 && front_apron_water <= 0.18) {
             return 440;
         }
     }
@@ -1519,11 +1565,180 @@ bool detect_six_pond_sprinting_relative(const ImageView& frame_bgr,
     }
     const Point anchor = mapper.point("sprint_button");
     const double s = std::max(0.25, mapper.scale());
-    if (eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y, s)) {
+    // 实机 720p 冲刺发光环精确质心位于 (959, 589)，较 coord_mapper 锚点 (960, 575) 偏低 ~15px；
+    // 优先探测 y+15（真中心），兼顾 y+24 与原锚点 y。
+    if (eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y + static_cast<int>(std::lround(15.0 * s)), s)) {
         return true;
     }
-    const int compat_y = anchor.y + static_cast<int>(std::lround(12.0 * s));
-    return eval_sprint_ring_relative_at(frame_bgr, anchor.x, compat_y, s);
+    if (eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y + static_cast<int>(std::lround(24.0 * s)), s)) {
+        return true;
+    }
+    return eval_sprint_ring_relative_at(frame_bgr, anchor.x, anchor.y, s);
+}
+
+Image build_six_pond_hud_valid_mask_small(int w, int h, const CoordMapper* mapper) {
+    Image m(w, h, 1, 255);
+    if (w <= 0 || h <= 0) {
+        return m;
+    }
+    int top_y = 0;
+    int tl_x = 0;
+    int tl_y = 0;
+    int br_x = 0;
+    int br_y = 0;
+    int cast_x = 0;
+    int cast_y = 0;
+    double fw = 1280.0;
+    double fh = 720.0;
+    double joy_cx_full = 266.0;
+    double joy_cy_full = 523.0;
+    double joy_r_full = 112.0;
+
+    if (mapper != nullptr) {
+        fw = static_cast<double>(std::max(1, mapper->frame_width()));
+        fh = static_cast<double>(std::max(1, mapper->frame_height()));
+        const double fx = static_cast<double>(w) / fw;
+        const double fy = static_cast<double>(h) / fh;
+        const Rect safe = mapper->safe_rect();
+        const double s = std::max(0.25, mapper->scale());
+
+        // 仅遮挡不透明顶栏与左上任务/图钉实体小方钮（x<205, y<148），释放半透明任务文字覆盖的 A1/B1/A3/B3 开阔水面。
+        top_y = static_cast<int>(std::lround((safe.y + 90.0 * s) * fy));
+        tl_x = static_cast<int>(std::lround((safe.x + 205.0 * s) * fx));
+        tl_y = static_cast<int>(std::lround((safe.y + 148.0 * s) * fy));
+        br_x = static_cast<int>(std::lround((safe.right() - 320.0 * s) * fx));
+        br_y = static_cast<int>(std::lround((safe.bottom() - 200.0 * s) * fy));
+        cast_x = static_cast<int>(std::lround((safe.right() - 245.0 * s) * fx));
+        cast_y = static_cast<int>(std::lround((safe.bottom() - 275.0 * s) * fy));
+        joy_cx_full = static_cast<double>(safe.x) + 266.0 * s;
+        joy_cy_full = static_cast<double>(safe.bottom()) - 197.0 * s;
+        joy_r_full = 112.0 * s;
+    } else {
+        const double sx = static_cast<double>(w) / 1280.0;
+        const double sy = static_cast<double>(h) / 720.0;
+        top_y = static_cast<int>(std::lround(90.0 * sy));
+        tl_x = static_cast<int>(std::lround(205.0 * sx));
+        tl_y = static_cast<int>(std::lround(148.0 * sy));
+        br_x = static_cast<int>(std::lround(960.0 * sx));
+        br_y = static_cast<int>(std::lround(520.0 * sy));
+        cast_x = static_cast<int>(std::lround(1035.0 * sx));
+        cast_y = static_cast<int>(std::lround(445.0 * sy));
+    }
+
+    const double inv_fx = fw / static_cast<double>(w);
+    const double inv_fy = fh / static_cast<double>(h);
+    const double px_off = (w < static_cast<int>(std::lround(fw))) ? 0.5 : 0.0;
+    const double py_off = (h < static_cast<int>(std::lround(fh))) ? 0.5 : 0.0;
+    const double joy_r2 = joy_r_full * joy_r_full;
+
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* r = m.row(y);
+        const double py_full = (static_cast<double>(y) + py_off) * inv_fy;
+        const double dy = py_full - joy_cy_full;
+        const double dy2 = dy * dy;
+        for (int x = 0; x < w; ++x) {
+            if (y < top_y || (y < tl_y && x < tl_x) ||
+                (y >= br_y && x >= br_x) || (y >= cast_y && x >= cast_x)) {
+                r[x] = 0;
+                continue;
+            }
+            const double px_full = (static_cast<double>(x) + px_off) * inv_fx;
+            const double dx = px_full - joy_cx_full;
+            if (dx * dx + dy2 <= joy_r2) {
+                r[x] = 0;
+            }
+        }
+    }
+    return m;
+}
+
+std::vector<FishShadow> filter_six_pond_onnx_fish_boxes(const ImageView& frame_bgr,
+                                                        const CoordMapper& mapper,
+                                                        const std::vector<FishDetBox>& boxes,
+                                                        const ImageView& water_mask_small,
+                                                        std::string_view target_quality,
+                                                        double min_y_720,
+                                                        double max_y_720,
+                                                        double water_tol_px_720) {
+    std::vector<FishShadow> out;
+    if (boxes.empty() || frame_bgr.empty() || water_mask_small.empty() || water_mask_small.channels() != 1) {
+        return out;
+    }
+    constexpr int kWorkW = 320;
+    constexpr int kWorkH = 180;
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    const Rect safe = mapper.safe_rect();
+    const double ui_s = std::max(0.25, mapper.scale());
+    const double rx = static_cast<double>(fw) / static_cast<double>(std::max(1, mapper.frame_width()));
+    const double ry = static_cast<double>(fh) / static_cast<double>(std::max(1, mapper.frame_height()));
+    const double safe_x0 = static_cast<double>(safe.x) * rx;
+    const double safe_y0 = static_cast<double>(safe.y) * ry;
+    const double safe_x1 = static_cast<double>(safe.right()) * rx;
+    const double frame_s = std::max(0.25, ui_s * ry);
+    const Point player_pt{
+        static_cast<int>(std::lround(0.5 * (safe_x0 + safe_x1))),
+        static_cast<int>(std::lround(safe_y0 + 410.0 * frame_s)),
+    };
+
+    const Image hud_valid = build_six_pond_hud_valid_mask_small(kWorkW, kWorkH, &mapper);
+    const std::vector<float> dist_to_water = compute_edt_l2(water_mask_small);
+
+    const double min_y = safe_y0 + min_y_720 * frame_s;
+    const double max_y = safe_y0 + max_y_720 * frame_s;
+    const double min_x = safe_x0 + 12.0 * frame_s;
+    const double max_x = safe_x1 - 12.0 * frame_s;
+
+    for (const auto& b : boxes) {
+        const double bw = b.x2 - b.x1;
+        const double bh = b.y2 - b.y1;
+        if (bw <= 1.0 || bh <= 1.0) continue;
+        const double fcx = 0.5 * (b.x1 + b.x2);
+        const double fcy = 0.5 * (b.y1 + b.y2);
+        if (fcy < min_y || fcy > max_y || fcx < min_x || fcx > max_x) {
+            continue;
+        }
+        const int hx = std::clamp(static_cast<int>(std::lround(fcx * kWorkW / std::max(1, fw))), 0, kWorkW - 1);
+        const int hy = std::clamp(static_cast<int>(std::lround(fcy * kWorkH / std::max(1, fh))), 0, kWorkH - 1);
+        if (hud_valid.row(hy)[hx] == 0) {
+            continue;
+        }
+
+        const FishWaterGateDetail gate = evaluate_fish_water_gate(
+            b, fw, fh, frame_s, water_mask_small, {},
+            &dist_to_water, water_tol_px_720, /*strict_water_inside=*/false, /*bazaar_layout=*/false, {});
+        if (!gate.passed) {
+            continue;
+        }
+
+        if (std::abs(fcx - player_pt.x) <= 28.0 * frame_s &&
+            fcy >= (player_pt.y - 72.0 * frame_s) &&
+            fcy <= (player_pt.y + 24.0 * frame_s) &&
+            (!gate.center_in_water || gate.interior_hits < 5) && !gate.rescued_hollow_in_water) {
+            continue;
+        }
+
+        FishShadow fs{};
+        fs.cx = static_cast<int>(std::lround(fcx));
+        fs.cy = static_cast<int>(std::lround(fcy));
+        fs.box = {static_cast<int>(std::floor(b.x1)),
+                  static_cast<int>(std::floor(b.y1)),
+                  std::max(1, static_cast<int>(std::ceil(bw))),
+                  std::max(1, static_cast<int>(std::ceil(bh)))};
+        fs.area_px_720 = std::max(
+            1, static_cast<int>(std::lround((bw * bh * 0.55) / (frame_s * frame_s))));
+        fs.score = b.score;
+        fs.peak_contrast = b.score * 100.0;
+        fs.is_gold = b.is_gold;
+        fs.from_onnx = true;
+        fs.branch = b.is_gold ? "ai_gold" : "ai_fish";
+        fs.quality = classify_fish_quality(fs);
+        out.push_back(std::move(fs));
+    }
+
+    std::erase_if(out, [&](const FishShadow& f) { return !matches_target_quality(f, target_quality); });
+    sort_fish_shadows(out, player_pt, target_quality);
+    return out;
 }
 
 } // namespace petit::six_pond
