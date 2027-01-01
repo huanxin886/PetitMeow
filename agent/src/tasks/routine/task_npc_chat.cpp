@@ -722,9 +722,10 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                                  ctx.vision->beacon.detect(track_fv, *ctx.mapper).has_value());
         const bool already_tracking = detail::is_already_tracking_on_hud(ctx, track_fv, effective_target);
         if (!has_beacon && !already_tracking && !effective_target.empty() && !ctx.should_stop()) {
-            const bool tracked = start_mobile_map_tracking(ctx, effective_target);
+            MapTrackingFailure track_failure = MapTrackingFailure::None;
+            const bool tracked = start_mobile_map_tracking(ctx, effective_target, &track_failure);
             reset_round_deadlines(ctx.clock->now_s());
-            if (ctx.should_stop()) break;
+            if (ctx.recheck_stopped()) break;
             if (!tracked) {
                 if (auto fcap = ctx.frames->capture(); fcap.ok()) {
                     const ImageView ffv = fcap.value.view();
@@ -733,6 +734,13 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                         (void)interact_and_wait_dialogue(ffv, *ftalk);
                         continue;
                     }
+                }
+                if (track_failure == MapTrackingFailure::ServiceUnavailableIndoor) {
+                    res.ok = false;
+                    res.message = "未能打开地图界面，无法自动寻路前往「" + effective_target +
+                                  "」（当前可能处于室内或地图不可用场景），已停止重试。请先走到室外，或走到友邻面前并切换为「仅原地聊天」模式";
+                    detail::emit_warn(ctx, res.message);
+                    break;
                 }
                 ++nav_failures; skip_next_reacquire_wait = true;
                 detail::emit_warn(ctx, "地图追踪未能定位目标友邻，已短路跳过空跑寻路（连续失败 " +

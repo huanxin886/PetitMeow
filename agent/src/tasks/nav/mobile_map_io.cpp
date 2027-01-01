@@ -357,9 +357,22 @@ std::string try_extract_phone_profile_name(TaskContext& ctx, const ImageView& ph
     return best_name;
 }
 
-bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile_name) {
+bool open_mobile_map(TaskContext& ctx,
+                     double settle_s,
+                     std::string* out_profile_name,
+                     MapOpenFailure* out_failure) {
     if (out_profile_name != nullptr) out_profile_name->clear();
-    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
+    auto fail_with = [&](MapOpenFailure reason) noexcept -> bool {
+        if (out_failure != nullptr) {
+            *out_failure = reason;
+        }
+        return false;
+    };
+    if (out_failure != nullptr) {
+        *out_failure = MapOpenFailure::None;
+    }
+    if (ctx.recheck_stopped()) return fail_with(MapOpenFailure::Stopped);
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return fail_with(MapOpenFailure::MapOpenFailed);
 
     auto dismiss_phone_on_stop = [&]() {
         const Point close_phone = petit::detail::map_pt_720(*ctx.mapper, kMobilePhoneCloseX, kMobilePhoneCloseY);
@@ -384,7 +397,7 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
                 return true;
             }
         }
-        if (ctx.should_stop()) return false;
+        if (ctx.recheck_stopped()) return fail_with(MapOpenFailure::Stopped);
         if (petit::detail::is_phone_menu_open(ctx, pre_cap.value.view())) {
             phone_already_open = true;
             pre_frame = std::move(pre_cap.value);
@@ -392,7 +405,7 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
     }
 
     // 预检 OCR 耗时期间若收到外部停机/硬拒绝熔断，直接退出，严禁继续点击手机钮。
-    if (ctx.should_stop()) return false;
+    if (ctx.recheck_stopped()) return fail_with(MapOpenFailure::Stopped);
 
     if (!phone_already_open) {
         const Point phone_pt = ctx.mapper->has_point("phone_button")
@@ -400,14 +413,16 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
                                    : petit::detail::map_pt_720(*ctx.mapper, kMobilePhoneBtnX, kMobilePhoneBtnY);
         bool phone_opened = false;
         for (int attempt = 0; attempt < 2 && !ctx.should_stop(); ++attempt) {
-            if (!ctx.touch->click(phone_pt.x, phone_pt.y)) return false;
+            if (!ctx.touch->click(phone_pt.x, phone_pt.y)) {
+                return fail_with(ctx.recheck_stopped() ? MapOpenFailure::Stopped : MapOpenFailure::MapOpenFailed);
+            }
             if (petit::detail::wait_phone_render(ctx, 3.0)) {
                 phone_opened = true;
                 break;
             }
-            if (ctx.should_stop()) {
+            if (ctx.recheck_stopped()) {
                 dismiss_phone_on_stop();
-                return false;
+                return fail_with(MapOpenFailure::Stopped);
             }
             if (auto c = ctx.frames->capture();
                 c.ok() && !c.value.empty() && petit::detail::is_phone_menu_open(ctx, c.value.view())) {
@@ -416,20 +431,20 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
                 break;
             }
         }
-        if (ctx.should_stop()) {
+        if (ctx.recheck_stopped()) {
             dismiss_phone_on_stop();
-            return false;
+            return fail_with(MapOpenFailure::Stopped);
         }
         if (!phone_opened) {
             petit::detail::emit_warn(ctx, "点击手机按钮后未确认手机菜单展开，中止开图");
-            return false;
+            return fail_with(MapOpenFailure::MapOpenFailed);
         }
         // 真实等待模式下给手机滑入动画留出 0.35s 稳定时间，防止图标仍在滑动时误点到相邻「指引」。
         if (settle_s >= 1.0) {
             sleep_interruptible(ctx, 0.35);
-            if (ctx.should_stop()) {
+            if (ctx.recheck_stopped()) {
                 dismiss_phone_on_stop();
-                return false;
+                return fail_with(MapOpenFailure::Stopped);
             }
             pre_frame = {};
         }
@@ -447,22 +462,22 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
         !pre_frame.empty()
             ? (phone_name_frame = pre_frame, find_exact_map_app_hit(ctx, pre_frame.view()))
             : capture_and_find_map_app();
-    if (ctx.should_stop()) {
+    if (ctx.recheck_stopped()) {
         dismiss_phone_on_stop();
-        return false;
+        return fail_with(MapOpenFailure::Stopped);
     }
 
     for (int round = 0; round < 2 && !map_hit.has_value(); ++round) {
         scroll_phone_grid_down(ctx);
         sleep_interruptible(ctx, 0.45);
-        if (ctx.should_stop()) {
+        if (ctx.recheck_stopped()) {
             dismiss_phone_on_stop();
-            return false;
+            return fail_with(MapOpenFailure::Stopped);
         }
         map_hit = capture_and_find_map_app();
-        if (ctx.should_stop()) {
+        if (ctx.recheck_stopped()) {
             dismiss_phone_on_stop();
-            return false;
+            return fail_with(MapOpenFailure::Stopped);
         }
     }
 
@@ -470,21 +485,21 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
     if (!map_hit.has_value() && !ctx.should_stop()) {
         scroll_phone_grid_up(ctx);
         sleep_interruptible(ctx, 0.45);
-        if (ctx.should_stop()) {
+        if (ctx.recheck_stopped()) {
             dismiss_phone_on_stop();
-            return false;
+            return fail_with(MapOpenFailure::Stopped);
         }
         map_hit = capture_and_find_map_app();
-        if (ctx.should_stop()) {
+        if (ctx.recheck_stopped()) {
             dismiss_phone_on_stop();
-            return false;
+            return fail_with(MapOpenFailure::Stopped);
         }
     }
 
     if (!map_hit.has_value()) {
         dismiss_phone_menu_if_open(ctx);
         petit::detail::emit_warn(ctx, "手机菜单未识别到独立「地图」应用图标，严禁盲点兜底坐标，已安全关闭手机并中止开图");
-        return false;
+        return fail_with(MapOpenFailure::MapOpenFailed);
     }
 
     if (out_profile_name != nullptr && !phone_name_frame.empty()) {
@@ -493,16 +508,16 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
     const Point map_icon_pt = compute_map_app_icon_click_point(map_hit->box, *ctx.mapper);
     if (!ctx.touch->click(map_icon_pt.x, map_icon_pt.y)) {
         dismiss_phone_menu_if_open(ctx);
-        return false;
+        return fail_with(ctx.recheck_stopped() ? MapOpenFailure::Stopped : MapOpenFailure::MapOpenFailed);
     }
     // 真机实测点击「地图」1.5s 时橙箭头仍半透明淡入（V_med≈164），需等满 ~1.8s 才稳定亮出（V_med≈207..236）；
     // 默认/常规调用（settle_s >= 1.0s）自动保证 >= 1.80s 等待，单测显式传短 settle_s（如 0.05s/0.2s）原样保留。
     const double eff_settle_s = (settle_s >= 1.0) ? std::clamp(std::max(settle_s, 1.80), 0.05, 8.0)
                                                   : std::clamp(settle_s, 0.05, 8.0);
     sleep_interruptible(ctx, eff_settle_s);
-    if (ctx.should_stop()) {
+    if (ctx.recheck_stopped()) {
         (void)close_mobile_map(ctx);
-        return false;
+        return fail_with(MapOpenFailure::Stopped);
     }
 
     // 打开后正向验证（最多复核 3 帧以吸收大地图加载过渡）：
@@ -512,9 +527,9 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
     for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
         if (poll > 0) {
             sleep_interruptible(ctx, 0.45);
-            if (ctx.should_stop()) {
+            if (ctx.recheck_stopped()) {
                 (void)close_mobile_map(ctx);
-                return false;
+                return fail_with(MapOpenFailure::Stopped);
             }
         }
         auto post_cap = ctx.frames->capture();
@@ -547,7 +562,8 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
                     }
                     sleep_interruptible(ctx, 2.0);
                 }
-                return false;
+                return fail_with(ctx.recheck_stopped() ? MapOpenFailure::Stopped
+                                                       : MapOpenFailure::ServiceUnavailableIndoor);
             }
             const bool is_rescue_modal =
                 petit::detail::find_ocr_any(modal_hits, {"呼叫救援", "被困住了", "呼叫络米星联"}).has_value();
@@ -572,36 +588,36 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
                 sleep_interruptible(ctx, 0.45);
                 dismiss_phone_menu_if_open(ctx);
                 petit::detail::emit_warn(ctx, "打开大地图时误弹「呼叫救援」确认框，已自动取消并中止开图");
-                return false;
+                return fail_with(MapOpenFailure::MapOpenFailed);
             }
         }
         if (petit::detail::is_phone_menu_open(ctx, fv)) {
             dismiss_phone_menu_if_open(ctx, &fv);
             petit::detail::emit_warn(ctx, "点击地图图标后仍停留在手机菜单，已关闭手机并中止开图");
-            return false;
+            return fail_with(MapOpenFailure::MapRejectedIndoor);
         }
         if (is_wrong_fullscreen_page(ctx, fv)) {
             petit::detail::emit_warn(ctx, "点击地图后误入非地图全屏页（如指引/功能页），主动关闭 × 并中止开图");
             close_wrong_fullscreen_page(ctx);
-            return false;
+            return fail_with(MapOpenFailure::MapOpenFailed);
         }
         const bool confirmed_map = has_positive_map_signal(ctx, fv);
         if (petit::is_text_input_modal_open(fv, *ctx.mapper) && !confirmed_map) {
             petit::detail::emit_warn(ctx, "打开大地图后检测到文本输入弹窗遮挡，中止开图");
-            return false;
+            return fail_with(MapOpenFailure::MapOpenFailed);
         }
         if (confirmed_map) {
             return true;
         }
     }
 
-    if (ctx.should_stop()) {
+    if (ctx.recheck_stopped()) {
         (void)close_mobile_map(ctx);
-        return false;
+        return fail_with(MapOpenFailure::Stopped);
     }
     if (last_frame.empty()) {
         petit::detail::emit_warn(ctx, "点击地图图标后抓帧失败，无法确认大地图打开，中止开图");
-        return false;
+        return fail_with(MapOpenFailure::MapOpenFailed);
     }
     const ImageView last_fv = last_frame.view();
     const bool back_in_world =
@@ -609,15 +625,15 @@ bool open_mobile_map(TaskContext& ctx, double settle_s, std::string* out_profile
         petit::detail::is_main_world_hud(ctx, last_fv);
     if (back_in_world) {
         petit::detail::emit_warn(ctx, "点击地图图标后仍处于主世界 3D 画面（未进入大地图），中止开图");
-        return false;
+        return fail_with(MapOpenFailure::MapRejectedIndoor);
     }
     if (petit::detail::is_phone_menu_open(ctx, last_fv)) {
         dismiss_phone_menu_if_open(ctx, &last_fv);
-        return false;
+        return fail_with(MapOpenFailure::MapRejectedIndoor);
     }
     petit::detail::emit_warn(ctx, "点击地图图标后未检测到正向大地图特征（疑似误入指引/其他非地图全屏页），主动关闭 × 并中止开图");
     close_wrong_fullscreen_page(ctx);
-    return false;
+    return fail_with(MapOpenFailure::MapOpenFailed);
 }
 
 // 关闭大地图：

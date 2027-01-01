@@ -1032,8 +1032,22 @@ struct AutoNavigateResult {
     std::string message;
 };
 
+// 移动端 M 图友邻追踪失败的结构化原因（供找友邻聊天室内首次开图失败快速止损）。
+enum class MapTrackingFailure : std::uint8_t {
+    None = 0,
+    Stopped,
+    DialogueOpen,
+    InvalidTarget,
+    ServiceUnavailableIndoor,
+    MapOpenFailed,
+    TargetNotFound,
+    TrackingStartFailed,
+};
+
 // 移动端 M 图友邻追踪：开图 -> 友邻页签 -> 扫描 9 个头像槽匹配名称/别名 -> 点追踪 -> RAII 关闭地图（禁 keyevent 4）。
-bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name);
+bool start_mobile_map_tracking(TaskContext& ctx,
+                               std::string_view target_name,
+                               MapTrackingFailure* out_failure = nullptr);
 
 AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig& cfg);
 AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,

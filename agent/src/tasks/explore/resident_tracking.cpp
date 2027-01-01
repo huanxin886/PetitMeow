@@ -223,26 +223,50 @@ bool is_already_tracking_on_hud(TaskContext& ctx, const ImageView& fv, std::stri
 
 } // namespace detail
 
-bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name) {
-    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
+bool start_mobile_map_tracking(TaskContext& ctx,
+                               std::string_view target_name,
+                               MapTrackingFailure* out_failure) {
+    auto fail_with = [&](MapTrackingFailure reason) noexcept -> bool {
+        if (out_failure != nullptr) {
+            *out_failure = reason;
+        }
+        return false;
+    };
+    if (out_failure != nullptr) {
+        *out_failure = MapTrackingFailure::None;
+    }
+    if (ctx.recheck_stopped()) return fail_with(MapTrackingFailure::Stopped);
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return fail_with(MapTrackingFailure::MapOpenFailed);
     const std::string trimmed = common::trim_ascii(target_name);
-    if (trimmed.empty()) return false;
+    if (trimmed.empty()) return fail_with(MapTrackingFailure::InvalidTarget);
 
     const Rect tabs_roi = detail::map_720(*ctx.mapper, 50.0, 465.0, 440.0, 95.0);
     auto init_cap = ctx.frames->capture();
-    if (!init_cap.ok()) return false;
+    if (!init_cap.ok()) {
+        return fail_with(ctx.recheck_stopped() ? MapTrackingFailure::Stopped : MapTrackingFailure::MapOpenFailed);
+    }
     const ImageView init_fv = init_cap.value.view();
     // 已打开对话气泡时拒绝开 M 图（先排除大地图底部奶白页签条被误判为对话气泡）。
     if (DialogueDetector::has_cream_bubble_body(init_fv, *ctx.mapper)) {
         const bool looks_like_map = detail::find_ocr_roi(ctx, init_fv, tabs_roi, {"友邻", "设施", "房屋"}).has_value();
-        if (ctx.should_stop() || !looks_like_map) return false;
+        if (ctx.recheck_stopped()) return fail_with(MapTrackingFailure::Stopped);
+        if (!looks_like_map) return fail_with(MapTrackingFailure::DialogueOpen);
     }
     if (detail::is_already_tracking_on_hud(ctx, init_fv, trimmed)) return true;
-    if (ctx.should_stop()) return false;
+    if (ctx.recheck_stopped()) return fail_with(MapTrackingFailure::Stopped);
 
-    if (!nav::open_mobile_map(ctx)) {
+    nav::MapOpenFailure open_failure = nav::MapOpenFailure::None;
+    if (!nav::open_mobile_map(ctx, 1.35, nullptr, &open_failure)) {
+        if (open_failure == nav::MapOpenFailure::Stopped || ctx.recheck_stopped()) {
+            return fail_with(MapTrackingFailure::Stopped);
+        }
         detail::emit_warn(ctx, "未能打开移动端大地图，跳过自动追踪");
-        return false;
+        const bool indoor_unavailable =
+            open_failure == nav::MapOpenFailure::ServiceUnavailableIndoor ||
+            open_failure == nav::MapOpenFailure::MapRejectedIndoor;
+        return fail_with(indoor_unavailable
+                             ? MapTrackingFailure::ServiceUnavailableIndoor
+                             : MapTrackingFailure::MapOpenFailed);
     }
 
     // RAII 关闭地图浮层守卫：始终点击右上角关闭钮，严禁发送 Android keyevent 4。
@@ -582,17 +606,17 @@ bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name) {
     }
 
     if (!selected) {
-        if (ctx.should_stop()) {
-            return false;
+        if (ctx.recheck_stopped()) {
+            return fail_with(MapTrackingFailure::Stopped);
         }
         // 严格隐私：日志不回显原始 target_name 或玩家名，仅输出结构化页签/页数/停止原因。
         detail::emit_warn(ctx, "未在地图友邻栏中找到指定目标（" + format_search_diag() + "）");
-        return false;
+        return fail_with(MapTrackingFailure::TargetNotFound);
     }
 
     // 3. 命中后点击右侧追踪按钮（若已显示「取消寻找/取消追踪」则绝不误点取消）。
     const auto btn_hits = detail::ocr_roi(ctx, matched_frame.view(), track_btn_roi);
-    if (ctx.should_stop()) return false;
+    if (ctx.recheck_stopped()) return fail_with(MapTrackingFailure::Stopped);
     if (!detail::find_ocr_any(btn_hits, {"取消寻找", "取消追踪", "取消"}).has_value()) {
         const auto track_hit = detail::find_ocr_any(
             btn_hits, {"寻找友邻", "追踪", "前往", "定位", "寻找"});
@@ -609,7 +633,8 @@ bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name) {
             if (hud_back) map_guard.dismiss();
         }
     }
-    return !ctx.should_stop();
+    if (ctx.recheck_stopped()) return fail_with(MapTrackingFailure::Stopped);
+    return true;
 }
 
 } // namespace petit

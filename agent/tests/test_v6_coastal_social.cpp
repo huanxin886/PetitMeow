@@ -2789,3 +2789,85 @@ PETIT_TEST(V6NpcChatRounds150AndInfiniteStop) {
     }
 }
 
+PETIT_TEST(V6NpcChatIndoorMapOpenFastFailOnAttemptOne) {
+    // #1792: 室内点击「地图」后提示当前区域暂不可用或被拒绝弹回时，首次开图失败即快速止损不再重试多次。
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image plain(1280, 720, petit::PixelFormat::BGR24, 90);
+    const petit::Rect phone_apps_roi = mapper.roi("phone_apps");
+    const petit::Rect modal_roi = petit::Rect{180, 120, 920, 500};
+
+    // 1) 室内弹出「该服务在当前区域暂不可用」横幅 -> 首次开图即快败。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return plain; });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.clicks.size() == 1u && roi == phone_apps_roi) {
+                return {
+                    {"穿搭", {160, 220, 80, 32}, 0.99},
+                    {"地图", {280, 220, 80, 32}, 0.99},
+                };
+            }
+            if (tb.clicks.size() >= 2u && roi == modal_roi) {
+                return {{"该服务在当前区域暂不可用", {380, 320, 420, 40}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.target_name = "云果";
+        cfg.nav_mode = "auto_nav";
+        cfg.use_cached_map = false;
+
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.nav_attempts, 1);
+        EXPECT_TRUE(res.message.find("未能打开地图界面") != std::string::npos);
+    }
+
+    // 2) 点击「地图」后被室内静默拒绝仍停留在手机菜单（未弹出横幅也未进入大地图）-> 同样判定室内拒绝并首次快败。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return plain; });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            // click 1 打开手机 -> click 2 点地图后仍停在手机菜单 -> dismiss_phone_menu_if_open 点关闭 (click 3) 后关闭手机。
+            if (tb.clicks.size() >= 1u && tb.clicks.size() <= 2u && roi == phone_apps_roi) {
+                return {
+                    {"穿搭", {160, 220, 80, 32}, 0.99},
+                    {"地图", {280, 220, 80, 32}, 0.99},
+                };
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.target_name = "云果";
+        cfg.nav_mode = "auto_nav";
+        cfg.use_cached_map = false;
+
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.nav_attempts, 1);
+        EXPECT_TRUE(res.message.find("未能打开地图界面") != std::string::npos);
+    }
+}
+

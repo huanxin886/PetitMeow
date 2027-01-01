@@ -98,9 +98,23 @@ void swipe_controlled_no_inertia(TaskContext& ctx,
                                  int accessibility_min_dur_ms = 360,
                                  const std::function<bool()>& extra_stop = {});
 
+// 移动端打开大地图失败的结构化原因：
+// - ServiceUnavailableIndoor / MapRejectedIndoor：已点开手机并点击「地图」后被游戏拒绝或提示当前区域暂不可用（典型室内场景），应立即止损；
+// - MapOpenFailed：点击手机钮未展开/未找到图标等偶发可重试失败，保留常规有限重试。
+enum class MapOpenFailure : std::uint8_t {
+    None = 0,
+    Stopped,
+    ServiceUnavailableIndoor,
+    MapRejectedIndoor,
+    MapOpenFailed,
+};
+
 // 移动端大地图入口/关闭/缩放与区域负荷显示切换：严禁发送 Android keyevent 4；
 // 最小/最大缩放统一点左侧 '-' / '+' 钮，不依赖真机上不稳定的多指捏合。
-bool open_mobile_map(TaskContext& ctx, double settle_s = 1.35, std::string* out_profile_name = nullptr);
+bool open_mobile_map(TaskContext& ctx,
+                     double settle_s = 1.35,
+                     std::string* out_profile_name = nullptr,
+                     MapOpenFailure* out_failure = nullptr);
 bool close_mobile_map(TaskContext& ctx, double settle_s = 0.45);
 
 // 统一 RAII 移动端大地图浮层守卫（替代散落 4 处的 MapOverlayGuard / LocalMapCloseGuard / MapCloseGuard）：
