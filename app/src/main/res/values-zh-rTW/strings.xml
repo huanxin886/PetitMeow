@@ -514,7 +514,7 @@
     <!-- 跨层结构化语义的展示文案（domain/VM -> ui/i18n/DomainStrings） -->
     <string name="tasks_ungrouped">未分組</string>
     <string name="task_unavailable_missing">項目中已不存在該任務，可刪除</string>
-    <string name="task_unavailable_controller">不支持該任務</string>
+    <string name="task_unavailable_controller">未適配安卓端</string>
     <string name="task_unavailable_controller_switch">需切換控制器到「%1$s」</string>
     <string name="task_unavailable_resource">不支持目前資源（需要 %1$s）</string>
     <string name="msg_locked_while_running">運行期間不能修改配置</string>
