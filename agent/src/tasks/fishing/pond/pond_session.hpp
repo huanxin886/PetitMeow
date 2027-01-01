@@ -372,6 +372,7 @@ struct PondPatrolSession {
     int running_mode_lap_move_steps = 0, running_mode_laps = 0, running_mode_slew_count = 0;
     int running_mode_backward_blocks = 0;
     nav::CornerTurnGate corner_gate{make_pond_corner_turn_gate_config()};
+    CornerApproachGuard corner_approach_guard{};
     PondCornerTurnGuard corner_turn_guard{};
     PondWaterSideFlipGuard water_side_flip_guard{};
     detail::NoCatchAlertTracker pond_no_catch_alert{"PetitInlandLakeFishing", "pond"};

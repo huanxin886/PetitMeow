@@ -81,10 +81,26 @@ std::optional<double> white_line_corner_ahead_px(const LineObservation& obs,
                                                  double min_run_px = 36.0,
                                                  double max_slope = 0.65);
 
-// 统一上游 #758 直角弯直行逼近守卫：
+// 统一上游 #758 / #1791 直角弯双向逼近与过冲回退守卫：
 // 1. 多帧斜率自带水平 0.0 先验中值平滑（median([*slopes, 0.0])），单帧沙地/花丛误读自动衰减、真实斜坡 2 帧收敛；
 // 2. 连续 >= 2 次无进展 (< min_progress) 或总步数达到上限才放弃逼近并交回常规转向；
-// 3. 同时提供逐帧自动评估接口 evaluate_step(...) 与鱼塘细粒度记账接口 observe_slope()/effective_slope()/record_tap_progress()。
+// 3. #1791 滑行补偿短点按 + 在线学习最小步长下限 + 有界后退回位（最多 2 步，严禁前进/后退振荡）+ 暂停上升沿清旧计数；
+// 4. 同时保留原有 evaluate_step(...) 与新增 plan_bidirectional_step(...) 双入口。
+struct CornerStepDecision {
+    enum class Action {
+        PassThrough,
+        StopAndSettle,
+        ForwardTap,
+        BackwardTap,
+        PivotAtCorner,
+    };
+
+    Action action = Action::PassThrough;
+    double held_s = 0.0;
+    double est_px = 0.0;
+    double ahead_px = 0.0;
+};
+
 struct CornerApproachGuard {
     static constexpr double kDefaultTapPxPerS = 120.0;
     static constexpr double kMinTapPxPerS = 40.0;
@@ -96,6 +112,26 @@ struct CornerApproachGuard {
     static constexpr int kMaxSteps = 6;
     static constexpr std::size_t kMaxSlopeHistory = 32;
 
+    // 上游 #1791 双向防过冲物理常量（720p 归一化基准）
+    static constexpr double kCornerTapPxPerS720 = 300.0;
+    static constexpr double kCornerTapPxPerSMin720 = 150.0;
+    static constexpr double kCornerTapPxPerSMax720 = 450.0;
+    static constexpr double kCornerTapMinS = 0.08;
+    static constexpr double kCornerTapMaxS = 0.30;
+    static constexpr double kCornerTapGlidePx720 = 12.0;
+    static constexpr double kCornerMinTapMaxPx720 = 56.0;
+    static constexpr double kCornerArrivedPx720 = 25.0;
+    static constexpr double kCornerOvershootBackPx720 = 15.0;
+    static constexpr double kCornerOvershootSideArmBackPx720 = 35.0;
+    static constexpr double kCornerBackTurnS = 0.135;
+    static constexpr double kCornerBackMinS = 0.14;
+    static constexpr double kCornerBackMaxS = 0.35;
+    static constexpr int kCornerMaxBackSteps = 2;
+    static constexpr double kCornerSettleS = 0.10;
+    static constexpr double kCornerTapFreshS = 1.5;
+    static constexpr double kCornerPauseS = 1.0;
+    static constexpr double kCornerSideArmMinBearingDeg = 60.0;
+
     double tap_px_per_s = kDefaultTapPxPerS;
     int corner_steps = 0;
     int corner_stalls = 0;
@@ -105,9 +141,25 @@ struct CornerApproachGuard {
     std::optional<double> last_tap_ahead_px;
     double last_tap_held_s = 0.0;
 
+    // #1791 会话级学习与双向过冲回退状态（min_tap_px_720 与 bidir_tap_px_per_s_720 跨拐角保留）
+    double bidir_tap_px_per_s_720 = kCornerTapPxPerS720;
+    std::optional<double> min_tap_px_720;
+    int back_steps = 0;
+    bool bank_rejoin = false;
+    std::optional<double> last_step_at_s;
+    double last_step_cost_s = 0.0;
+    bool after_pause = false;
+    bool pause_reset_corner = false;
+    std::optional<double> last_tap_at_s;
+    bool last_tap_after_pause = false;
+
     void reset() noexcept;
     void reset_on_lost_or_dead_end() noexcept;
     void reset_after_pause() noexcept;
+
+    void update_pause_edge(double now_s) noexcept;
+    void learn_bidirectional_tap(double moved_px_720, double held_s, bool learn_min_tap = true) noexcept;
+    [[nodiscard]] double estimate_bidirectional_tap_px_720(double held_s) const noexcept;
 
     void observe_slope(std::optional<double> slope);
     [[nodiscard]] double effective_slope() const;
@@ -127,6 +179,18 @@ struct CornerApproachGuard {
                                         double scale = 1.0,
                                         double held_s = 0.12);
 
+    // #1791 完整双向拐角规划（停步稳帧 / 滑行补偿短前步 / 有界后退回位 / 拐点原地转向）。
+    CornerStepDecision plan_bidirectional_step(const LineObservation& obs,
+                                               bool align_camera,
+                                               bool pivoting,
+                                               bool walking,
+                                               double now_s,
+                                               double scale = 1.0,
+                                               double settle_s = kCornerSettleS);
+
+    [[nodiscard]] bool is_in_corner_approach() const noexcept {
+        return at_corner || last_tap_ahead_px.has_value() || back_steps > 0;
+    }
     [[nodiscard]] bool skipped() const noexcept { return corner_skip; }
     [[nodiscard]] int stall_taps() const noexcept { return corner_stalls; }
     [[nodiscard]] int steps() const noexcept { return corner_steps; }

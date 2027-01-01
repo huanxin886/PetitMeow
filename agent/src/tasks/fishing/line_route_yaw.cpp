@@ -160,21 +160,71 @@ void CornerApproachGuard::reset() noexcept {
     corner_stalls = 0;
     corner_skip = false;
     at_corner = false;
+    back_steps = 0;
     last_tap_ahead_px.reset();
     last_tap_held_s = 0.0;
+    last_tap_at_s.reset();
+    last_tap_after_pause = false;
 }
 
 void CornerApproachGuard::reset_on_lost_or_dead_end() noexcept {
     last_tap_ahead_px.reset();
     last_tap_held_s = 0.0;
+    last_tap_at_s.reset();
+    last_tap_after_pause = false;
     corner_slopes.clear();
     at_corner = false;
+    back_steps = 0;
 }
 
 void CornerApproachGuard::reset_after_pause() noexcept {
     last_tap_ahead_px.reset();
     last_tap_held_s = 0.0;
+    last_tap_at_s.reset();
+    last_tap_after_pause = false;
     corner_slopes.clear();
+}
+
+void CornerApproachGuard::update_pause_edge(double now_s) noexcept {
+    const bool prev_after_pause = after_pause;
+    const double gap_s =
+        last_step_at_s.has_value() ? (now_s - *last_step_at_s - last_step_cost_s) : 0.0;
+    after_pause = last_step_at_s.has_value() && (gap_s > kCornerPauseS);
+    pause_reset_corner = after_pause && !prev_after_pause;
+    last_step_at_s = now_s;
+    last_step_cost_s = 0.0;
+}
+
+void CornerApproachGuard::learn_bidirectional_tap(double moved_px_720,
+                                                  double held_s,
+                                                  bool learn_min_tap) noexcept {
+    if (!std::isfinite(moved_px_720) || !std::isfinite(held_s) || held_s <= 1e-4) {
+        return;
+    }
+    const double sample =
+        std::clamp(moved_px_720 / held_s, kCornerTapPxPerSMin720, kCornerTapPxPerSMax720);
+    bidir_tap_px_per_s_720 = 0.5 * (bidir_tap_px_per_s_720 + sample);
+    if (held_s <= kCornerTapMinS + 1e-6) {
+        if (learn_min_tap) {
+            const double step_sample = std::clamp(moved_px_720, 0.0, kCornerMinTapMaxPx720);
+            min_tap_px_720 = min_tap_px_720.has_value()
+                                 ? (0.5 * (*min_tap_px_720 + step_sample))
+                                 : step_sample;
+        }
+    } else if (min_tap_px_720.has_value() && moved_px_720 < *min_tap_px_720) {
+        min_tap_px_720 = 0.5 * (*min_tap_px_720 + std::max(0.0, moved_px_720));
+    }
+}
+
+double CornerApproachGuard::estimate_bidirectional_tap_px_720(double held_s) const noexcept {
+    if (held_s <= kCornerTapMinS + 1e-6 && min_tap_px_720.has_value()) {
+        return *min_tap_px_720;
+    }
+    const double linear_px = held_s * bidir_tap_px_per_s_720 + kCornerTapGlidePx720;
+    if (min_tap_px_720.has_value()) {
+        return std::max(linear_px, *min_tap_px_720);
+    }
+    return linear_px;
 }
 
 void CornerApproachGuard::observe_slope(std::optional<double> slope) {
@@ -287,6 +337,196 @@ std::optional<double> CornerApproachGuard::evaluate_step(const LineObservation& 
     last_tap_ahead_px = *ahead;
     last_tap_held_s = std::max(0.05, held_s);
     return *ahead;
+}
+
+CornerStepDecision CornerApproachGuard::plan_bidirectional_step(const LineObservation& obs,
+                                                                bool align_camera,
+                                                                bool pivoting,
+                                                                bool walking,
+                                                                double now_s,
+                                                                double scale,
+                                                                double settle_s) {
+    CornerStepDecision dec{};
+    const auto prev_tap_ahead = last_tap_ahead_px;
+    const double prev_tap_held = last_tap_held_s;
+    const auto prev_tap_at = last_tap_at_s;
+    const bool prev_tap_after_pause = last_tap_after_pause;
+    last_tap_ahead_px.reset();
+    last_tap_held_s = 0.0;
+    last_tap_at_s.reset();
+    last_tap_after_pause = false;
+    at_corner = false;
+
+    if (pause_reset_corner) {
+        // 仅在暂停上升沿清空停顿前残留的跳过/步数/停滞/后退计数，避免慢拍（>1s）重置防振荡上限。
+        corner_steps = 0;
+        corner_stalls = 0;
+        corner_skip = false;
+        back_steps = 0;
+        pause_reset_corner = false;
+    }
+
+    const double safe_scale = std::max(0.25, scale);
+    const std::optional<double> slope =
+        (align_camera && !pivoting)
+            ? white_line_corner_leg_slope(obs, std::nullopt, 36.0 * safe_scale)
+            : std::nullopt;
+
+    std::vector<double> slopes = after_pause ? std::vector<double>{} : corner_slopes;
+    if (slope.has_value()) {
+        if (slopes.size() >= kMaxSlopeHistory) {
+            slopes.erase(slopes.begin());
+        }
+        slopes.push_back(*slope);
+    }
+    corner_slopes.clear();
+
+    const double med_slope = median_slope_with_zero_prior(slopes);
+    std::optional<double> ahead_opt;
+    if (slope.has_value()) {
+        ahead_opt = white_line_corner_ahead_px(obs, std::nullopt, med_slope, 36.0 * safe_scale);
+    }
+
+    auto emit_backward_tap = [&](double overshoot_px_720) -> CornerStepDecision {
+        CornerStepDecision out{};
+        corner_slopes = std::move(slopes);
+        bank_rejoin = true;
+        if (walking) {
+            last_step_cost_s = settle_s;
+            out.action = CornerStepDecision::Action::StopAndSettle;
+            out.est_px = 30.0 * safe_scale;
+            return out;
+        }
+        const double est_px_720 = std::max(0.0, overshoot_px_720);
+        double held_s = 0.0;
+        double backed_px_720 = 0.0;
+        if (back_steps == 0) {
+            held_s = std::clamp(
+                kCornerBackTurnS + est_px_720 / bidir_tap_px_per_s_720,
+                kCornerBackMinS,
+                kCornerBackMaxS);
+            backed_px_720 = std::max(0.0, held_s - kCornerBackTurnS) * bidir_tap_px_per_s_720;
+        } else {
+            held_s = std::clamp(
+                (est_px_720 - kCornerTapGlidePx720) / bidir_tap_px_per_s_720,
+                kCornerTapMinS,
+                kCornerBackMaxS);
+            backed_px_720 = held_s * bidir_tap_px_per_s_720 + kCornerTapGlidePx720;
+        }
+        ++back_steps;
+        last_step_cost_s = held_s + settle_s;
+        out.action = CornerStepDecision::Action::BackwardTap;
+        out.held_s = held_s;
+        out.est_px = -backed_px_720 * safe_scale;
+        return out;
+    };
+
+    if (!ahead_opt.has_value()) {
+        const bool fresh_tap =
+            prev_tap_ahead.has_value() && prev_tap_at.has_value() &&
+            ((now_s - *prev_tap_at) <= kCornerTapFreshS);
+        const double bearing_deg =
+            std::abs(common::wrap_rad_pi(obs.angle - (-common::kPi * 0.5)) * (180.0 / common::kPi));
+        const bool same_target_preview =
+            obs.target_xy.has_value() && obs.preview_xy.has_value() &&
+            obs.target_xy->x == obs.preview_xy->x && obs.target_xy->y == obs.preview_xy->y;
+        const bool overshot_side_arm =
+            align_camera && !pivoting &&
+            obs.status == RouteStatus::Follow &&
+            bearing_deg >= kCornerSideArmMinBearingDeg &&
+            same_target_preview &&
+            obs.target_xy->y >= obs.feet.y &&
+            (fresh_tap || back_steps > 0);
+        if (overshot_side_arm && back_steps < kCornerMaxBackSteps) {
+            if (fresh_tap && !prev_tap_after_pause && prev_tap_held > 1e-4) {
+                const double est_moved_720 =
+                    std::max(0.0, *prev_tap_ahead / safe_scale) + kCornerOvershootSideArmBackPx720;
+                learn_bidirectional_tap(est_moved_720, prev_tap_held, /*learn_min_tap=*/false);
+            }
+            return emit_backward_tap(kCornerOvershootSideArmBackPx720);
+        }
+        corner_steps = 0;
+        corner_stalls = 0;
+        corner_skip = false;
+        back_steps = 0;
+        return dec;
+    }
+
+    const double ahead_px = *ahead_opt;
+    const double ahead_720 = ahead_px / safe_scale;
+    dec.ahead_px = ahead_px;
+
+    if (prev_tap_ahead.has_value() && prev_tap_at.has_value() &&
+        !after_pause && !prev_tap_after_pause &&
+        (now_s - *prev_tap_at) <= kCornerTapFreshS && prev_tap_held > 1e-4) {
+        const double moved_720 = (*prev_tap_ahead - ahead_px) / safe_scale;
+        if (moved_720 < kMinProgressPx720) {
+            if (++corner_stalls >= kStallTapsLimit) {
+                corner_skip = true;
+            }
+        } else {
+            corner_stalls = 0;
+            learn_bidirectional_tap(moved_720, prev_tap_held, /*learn_min_tap=*/true);
+        }
+    }
+
+    if (corner_skip || ahead_720 > kMaxAheadPx720) {
+        back_steps = 0;
+        return dec;
+    }
+
+    if (walking) {
+        corner_slopes = std::move(slopes);
+        last_step_cost_s = settle_s;
+        dec.action = CornerStepDecision::Action::StopAndSettle;
+        dec.est_px = 30.0 * safe_scale;
+        return dec;
+    }
+
+    if (ahead_720 < -kCornerOvershootBackPx720) {
+        if (back_steps < kCornerMaxBackSteps) {
+            auto back_dec = emit_backward_tap(-ahead_720);
+            back_dec.ahead_px = ahead_px;
+            return back_dec;
+        }
+        bank_rejoin = true;
+        at_corner = true;
+        dec.action = CornerStepDecision::Action::PivotAtCorner;
+        return dec;
+    }
+
+    if (back_steps > 0 || ahead_720 <= kCornerArrivedPx720) {
+        at_corner = true;
+        dec.action = CornerStepDecision::Action::PivotAtCorner;
+        return dec;
+    }
+
+    const double held_s = std::clamp(
+        (ahead_720 - kCornerTapGlidePx720) / bidir_tap_px_per_s_720,
+        kCornerTapMinS,
+        kCornerTapMaxS);
+    const double est_step_720 = estimate_bidirectional_tap_px_720(held_s);
+    if ((ahead_720 - est_step_720) < -kCornerOvershootBackPx720) {
+        at_corner = true;
+        dec.action = CornerStepDecision::Action::PivotAtCorner;
+        return dec;
+    }
+
+    if (++corner_steps > kMaxSteps) {
+        corner_skip = true;
+        return dec;
+    }
+
+    corner_slopes = std::move(slopes);
+    last_tap_ahead_px = ahead_px;
+    last_tap_held_s = held_s;
+    last_tap_at_s = now_s;
+    last_tap_after_pause = after_pause;
+    last_step_cost_s = held_s + settle_s;
+    dec.action = CornerStepDecision::Action::ForwardTap;
+    dec.held_s = held_s;
+    dec.est_px = est_step_720 * safe_scale;
+    return dec;
 }
 
 YawSensitivity::YawSensitivity(std::optional<double> initial_px_per_deg) {

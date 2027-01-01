@@ -151,12 +151,168 @@ void test_pause_and_reset_semantics() {
     CHECK(!state.last_tap_ahead_px.has_value());
 }
 
+void test_pr1791_danger_zone_26_to_50px_and_learned_min_tap() {
+    // 1. 常规物理下 26..50px 危险区：滑行补偿短步不越过 -15px 外草区且零后退步。
+    for (const double start_ahead : {26.0, 30.0, 35.0, 40.0, 45.0, 50.0}) {
+        petit::CornerApproachGuard g{};
+        double ahead = start_ahead;
+        double t = 10.0;
+        bool pivoted = false;
+        int back_count = 0;
+        for (int iter = 0; iter < 5; ++iter) {
+            g.update_pause_edge(t);
+            const auto dec = g.plan_bidirectional_step(
+                make_corner_obs(ahead), /*align_camera=*/true, /*pivoting=*/false,
+                /*walking=*/false, t, /*scale=*/1.0);
+            if (dec.action == petit::CornerStepDecision::Action::ForwardTap) {
+                ahead -= (300.0 * dec.held_s + 12.0);
+                t += dec.held_s + 0.15;
+            } else if (dec.action == petit::CornerStepDecision::Action::BackwardTap) {
+                ++back_count;
+                t += dec.held_s + 0.15;
+            } else if (dec.action == petit::CornerStepDecision::Action::PivotAtCorner) {
+                pivoted = true;
+                break;
+            } else {
+                break;
+            }
+        }
+        CHECK(pivoted);
+        CHECK(back_count == 0);
+        CHECK(ahead >= -petit::CornerApproachGuard::kCornerOvershootBackPx720);
+        CHECK(ahead <= petit::CornerApproachGuard::kCornerArrivedPx720);
+    }
+
+    // 2. 重步物理（任意前步至少移动 52px）：第 1 弯从 28px 冲到 -24px，触发后退补偿并学会 min_tap_px_720≈52；
+    //    第 2 弯同会话面对 28..32px 直接拒绝冲刺并原地转向。
+    petit::CornerApproachGuard shared{};
+    double ahead1 = 28.0;
+    double t = 20.0;
+    shared.update_pause_edge(t);
+    const auto d1 = shared.plan_bidirectional_step(make_corner_obs(ahead1), true, false, false, t, 1.0);
+    CHECK(d1.action == petit::CornerStepDecision::Action::ForwardTap);
+    ahead1 -= std::max(52.0, 300.0 * d1.held_s + 12.0);  // -> -24.0
+    t += d1.held_s + 0.20;
+
+    shared.update_pause_edge(t);
+    const auto d2 = shared.plan_bidirectional_step(make_corner_obs(ahead1), true, false, false, t, 1.0);
+    CHECK(d2.action == petit::CornerStepDecision::Action::BackwardTap);
+    CHECK(shared.bank_rejoin);
+    CHECK(shared.min_tap_px_720.has_value());
+    CHECK(std::abs(*shared.min_tap_px_720 - 52.0) <= 1.0);
+    ahead1 += std::max(0.0, d2.held_s - petit::CornerApproachGuard::kCornerBackTurnS) * 300.0;
+    t += d2.held_s + 0.20;
+
+    shared.update_pause_edge(t);
+    const auto d3 = shared.plan_bidirectional_step(make_corner_obs(ahead1), true, false, false, t, 1.0);
+    CHECK(d3.action == petit::CornerStepDecision::Action::PivotAtCorner);
+    CHECK(shared.at_corner);
+
+    // 第 2 弯（reset 保留 min_tap_px_720）：28..32px 预测落点 < -15px，直接原地转向零越线。
+    shared.reset();
+    for (const double next_ahead : {28.0, 32.0}) {
+        t += 0.30;
+        shared.update_pause_edge(t);
+        const auto dn = shared.plan_bidirectional_step(make_corner_obs(next_ahead), true, false, false, t, 1.0);
+        CHECK(dn.action == petit::CornerStepDecision::Action::PivotAtCorner);
+        shared.reset();
+    }
+}
+
+void test_pr1791_walking_settles_and_overshoot_anti_oscillation() {
+    // 1. 仍在行走中进入 ahead<=25px：先 StopAndSettle，停稳滑行至 -37px 后再后退回位。
+    {
+        petit::CornerApproachGuard g{};
+        double t = 30.0;
+        g.update_pause_edge(t);
+        const auto d1 = g.plan_bidirectional_step(make_corner_obs(20.0), true, false, /*walking=*/true, t, 1.0);
+        CHECK(d1.action == petit::CornerStepDecision::Action::StopAndSettle);
+        t += 0.20;
+        g.update_pause_edge(t);
+        const auto d2 = g.plan_bidirectional_step(make_corner_obs(-37.0), true, false, /*walking=*/false, t, 1.0);
+        CHECK(d2.action == petit::CornerStepDecision::Action::BackwardTap);
+        CHECK(g.back_steps == 1);
+    }
+
+    // 2. 防振荡：从 -28px 后退一步若拉回至 +30px (>25px)，下一拍直接 PivotAtCorner 绝不再次前点。
+    {
+        petit::CornerApproachGuard g{};
+        double t = 40.0;
+        g.update_pause_edge(t);
+        const auto d1 = g.plan_bidirectional_step(make_corner_obs(-28.0), true, false, false, t, 1.0);
+        CHECK(d1.action == petit::CornerStepDecision::Action::BackwardTap);
+        t += 0.35;
+        g.update_pause_edge(t);
+        const auto d2 = g.plan_bidirectional_step(make_corner_obs(30.0), true, false, false, t, 1.0);
+        CHECK(d2.action == petit::CornerStepDecision::Action::PivotAtCorner);
+    }
+
+    // 3. 后方受阻硬上限：最多执行 kCornerMaxBackSteps=2 次后退，第 3 拍强制 PivotAtCorner 并置 bank_rejoin。
+    {
+        petit::CornerApproachGuard g{};
+        double t = 50.0;
+        for (int i = 0; i < petit::CornerApproachGuard::kCornerMaxBackSteps; ++i) {
+            g.update_pause_edge(t);
+            const auto db = g.plan_bidirectional_step(make_corner_obs(-35.0), true, false, false, t, 1.0);
+            CHECK(db.action == petit::CornerStepDecision::Action::BackwardTap);
+            t += db.held_s + 0.20;
+        }
+        g.update_pause_edge(t);
+        const auto dp = g.plan_bidirectional_step(make_corner_obs(-35.0), true, false, false, t, 1.0);
+        CHECK(dp.action == petit::CornerStepDecision::Action::PivotAtCorner);
+        CHECK(g.bank_rejoin);
+    }
+
+    // 4. 合成 ±92° 侧臂深过冲 + 暂停上升沿复位（慢拍持续 after_pause=true 不清 back_steps）。
+    {
+        petit::CornerApproachGuard g{};
+        double t = 60.0;
+        g.update_pause_edge(t);
+        const auto df = g.plan_bidirectional_step(make_corner_obs(28.0), true, false, false, t, 1.0);
+        CHECK(df.action == petit::CornerStepDecision::Action::ForwardTap);
+        t += df.held_s + 0.20;
+
+        petit::LineObservation side_arm{};
+        side_arm.status = petit::RouteStatus::Follow;
+        side_arm.feet = {640, 420};
+        side_arm.angle = -1.57079632679 - 1.60;  // 偏角约 -92°
+        side_arm.target_xy = petit::Point{460, 462};
+        side_arm.preview_xy = petit::Point{460, 462};
+        g.update_pause_edge(t);
+        const auto ds = g.plan_bidirectional_step(side_arm, true, false, false, t, 1.0);
+        CHECK(ds.action == petit::CornerStepDecision::Action::BackwardTap);
+        CHECK(g.back_steps == 1);
+
+        // 暂停 15s 后上升沿清旧 corner_skip/steps/stalls/back_steps。
+        g.corner_skip = true;
+        g.corner_steps = 6;
+        g.corner_stalls = 2;
+        t += 15.0;
+        g.update_pause_edge(t);
+        CHECK(g.after_pause && g.pause_reset_corner);
+        const auto dr = g.plan_bidirectional_step(make_corner_obs(-26.0), true, false, false, t, 1.0);
+        CHECK(dr.action == petit::CornerStepDecision::Action::BackwardTap);
+        CHECK(!g.corner_skip);
+        CHECK(g.back_steps == 1);
+
+        // 紧接着再经历一次慢拍（after_pause 持续为 true，非上升沿）：严禁清空 back_steps！
+        t += 2.0;
+        g.update_pause_edge(t);
+        CHECK(g.after_pause && !g.pause_reset_corner);
+        const auto dr2 = g.plan_bidirectional_step(make_corner_obs(-26.0), true, false, false, t, 1.0);
+        CHECK(dr2.action == petit::CornerStepDecision::Action::BackwardTap);
+        CHECK(g.back_steps == 2);
+    }
+}
+
 }  // namespace
 
 int main() {
     test_leg_slope_and_ahead_px();
     test_median_slope_smoothing_and_stall_tolerance();
     test_pause_and_reset_semantics();
+    test_pr1791_danger_zone_26_to_50px_and_learned_min_tap();
+    test_pr1791_walking_settles_and_overshoot_anti_oscillation();
     if (g_failures > 0) {
         std::cerr << "test_pond_line_corner failed: " << g_failures << "\n";
         return 1;

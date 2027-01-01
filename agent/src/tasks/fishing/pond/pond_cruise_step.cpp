@@ -34,6 +34,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
             : LineObservation{};
     const auto& step = after.value.empty() ? route : step_route;
     if (step.status != RouteStatus::Follow) {
+        corner_approach_guard.reset_on_lost_or_dead_end();
         release_sprint_hold(TouchReleaseReason::NormalHold);
         return PondFlow::ContinueTick;
     }
@@ -198,12 +199,51 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         const double now_corner_s = ctx.clock->now_s();
         auto& gate = corner_gate;
         gate.expire_burst_if_stale(now_corner_s);
+        corner_approach_guard.update_pause_edge(now_corner_s);
         const double heading_err_deg =
             petit::common::wrap_rad_pi(move_step.heading - kHeadingForward) * kRadToDeg;
         const double fwd_err_deg =
             petit::common::wrap_rad_pi(move_step.angle - kHeadingForward) * kRadToDeg;
         const double corner_trigger_deg = (gate.burst_steps > 0) ? 56.0 : 48.0;
         const bool in_corner_cooldown = gate.in_cooldown(now_corner_s);
+        if (!in_corner_cooldown && !water_side_flip_pending && ahead_fish_slowdown_ticks == 0 &&
+            move_step.target_xy.has_value() && move_step.preview_xy.has_value()) {
+            const CornerStepDecision cdec = corner_approach_guard.plan_bidirectional_step(
+                move_step,
+                /*align_camera=*/true,
+                /*pivoting=*/pivot_turn_active,
+                /*walking=*/stick.is_move_held(),
+                now_corner_s,
+                cur_scale);
+            if (cdec.action == CornerStepDecision::Action::StopAndSettle) {
+                release_sprint_hold(TouchReleaseReason::NormalHold);
+                clear_motion_anchor();
+                ctx.clock->sleep_s(CornerApproachGuard::kCornerSettleS);
+                return PondFlow::ContinueTick;
+            }
+            if (cdec.action == CornerStepDecision::Action::ForwardTap) {
+                release_sprint_hold(TouchReleaseReason::NormalHold);
+                (void)stick.step_move(kHeadingForward, 0.78, cdec.held_s, /*release_after=*/true);
+                clear_motion_anchor();
+                ctx.clock->sleep_s(CornerApproachGuard::kCornerSettleS);
+                return PondFlow::ContinueTick;
+            }
+            if (cdec.action == CornerStepDecision::Action::BackwardTap) {
+                release_sprint_hold(TouchReleaseReason::NormalHold);
+                const double back_rad = common::wrap_rad_pi(kHeadingForward + common::kPi);
+                detail::emit_info(
+                    ctx, "前方白线拐点已越线，执行有界后退回位（第 " +
+                             std::to_string(corner_approach_guard.back_steps) + "/" +
+                             std::to_string(CornerApproachGuard::kCornerMaxBackSteps) + " 步）");
+                (void)stick.step_move(back_rad, 0.78, cdec.held_s, /*release_after=*/true);
+                clear_motion_anchor();
+                ctx.clock->sleep_s(CornerApproachGuard::kCornerSettleS);
+                return PondFlow::ContinueTick;
+            }
+            if (cdec.action == CornerStepDecision::Action::PivotAtCorner) {
+                upcoming_corner = true;
+            }
+        }
         // 若已恢复直道对齐（|heading_err_deg| < 25° 且距上次转镜 >= 3.5s），再清零连转拍数与暂缓计数。
         if (std::abs(heading_err_deg) < 25.0) {
             if (gate.burst_steps > 0 && (now_corner_s - gate.last_turn_s) >= 3.5) {
@@ -313,6 +353,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
                         }
                         const double post_turn_now_s = ctx.clock->now_s();
                         corner_turn_defer_ticks = 0;
+                        corner_approach_guard.reset();
                         water_side_flip_guard.reset_streak();
                         corner_turn_guard.record_turn(post_turn_now_s, cand_turn_sign);
                         gate.refresh_cooldown(
@@ -415,7 +456,7 @@ PondFlow PondPatrolSession::run_cruise_step(PondTickState& ts) {
         PondJumpRouteQuery jq{};
         jq.status = move_step.status;
         jq.pivoting = pivot_turn_active;
-        jq.at_corner = false;
+        jq.at_corner = corner_approach_guard.is_in_corner_approach();
         jq.corner_deferred = (corner_turn_defer_ticks > 0);
         jq.guiding_back = guiding_back;
         jq.bypass_active = bypass_step_active;
