@@ -49,6 +49,9 @@ class WeChatCommandListener(
     private val jitterRatio: Double = DEFAULT_JITTER_RATIO,
     private val jitterRandom: () -> Double = { Math.random() },
     private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+    private val cursorStore: WeChatCursorStore? = null,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val maxInboundAgeMs: Long = DEFAULT_MAX_INBOUND_AGE_MS,
 ) : BotBridge {
     override val platformId: String = BotPlatformIds.WECHAT
 
@@ -63,6 +66,7 @@ class WeChatCommandListener(
         val baseUrl: String,
         val botToken: String,
         val ownerUserId: String,
+        val bindingKey: String,
         val settings: NotificationSettings,
         val generation: Long,
         var cursor: String = "",
@@ -148,6 +152,7 @@ class WeChatCommandListener(
                     baseUrl = config.baseUrl,
                     botToken = config.botToken,
                     ownerUserId = config.ownerUserId,
+                    bindingKey = config.bindingKey,
                     currentCursor = config.cursor,
                     isChannelEnabled = { latestEnabled },
                     expectedGeneration = config.generation,
@@ -208,6 +213,9 @@ class WeChatCommandListener(
         val controllerNotRevoked = sessionController != null &&
             sessionController.snapshot.value.phase != WeChatSessionPhase.REVOKED
         if (bindingChanged || controllerNotRevoked) {
+            if (bindingChanged && lastBindingKey.isNotEmpty()) {
+                cursorStore?.clear()
+            }
             _bindingSuspended.value = false
             lastBindingKey = bindingKey
         }
@@ -216,12 +224,15 @@ class WeChatCommandListener(
             return null
         }
         lastLoopGeneration = gen
+        val restoredCursor = cursorStore?.loadForBinding(bindingKey).orEmpty()
         return PollConfig(
             baseUrl = baseUrl,
             botToken = token,
             ownerUserId = ownerUserId,
+            bindingKey = bindingKey,
             settings = settings,
             generation = gen,
+            cursor = restoredCursor,
         )
     }
 
@@ -277,10 +288,12 @@ class WeChatCommandListener(
         ownerUserId: String,
         currentCursor: String,
         isChannelEnabled: () -> Boolean,
+        bindingKey: String = "$baseUrl|$ownerUserId",
     ): String = executePollStep(
         baseUrl = baseUrl,
         botToken = botToken,
         ownerUserId = ownerUserId,
+        bindingKey = bindingKey,
         currentCursor = currentCursor,
         isChannelEnabled = isChannelEnabled,
         expectedGeneration = null,
@@ -290,6 +303,7 @@ class WeChatCommandListener(
         baseUrl: String,
         botToken: String,
         ownerUserId: String,
+        bindingKey: String,
         currentCursor: String,
         isChannelEnabled: () -> Boolean,
         expectedGeneration: Long?,
@@ -301,6 +315,7 @@ class WeChatCommandListener(
         val updates = apiClient.fetchUpdates(baseUrl, botToken, currentCursor)
         if (updates.revoked) {
             _bindingSuspended.value = true
+            cursorStore?.clear()
             sessionController?.onRemoteRevoked()
             publishStateForGen(
                 expectedGeneration,
@@ -309,7 +324,7 @@ class WeChatCommandListener(
                 closeCode = updates.httpCode.takeIf { it > 0 },
             )
             Timber.w("WeChatCommandListener: remote binding revoked, suspending channel")
-            return PollStepOutcome(updates.nextCursor, ListenerStepOutcome.STOP)
+            return PollStepOutcome("", ListenerStepOutcome.STOP)
         }
         if (!updates.ok) {
             val code = updates.httpCode.takeIf { it > 0 }?.let { "http_$it" } ?: "poll_failed"
@@ -319,15 +334,25 @@ class WeChatCommandListener(
                 errorCode = code,
                 closeCode = updates.httpCode.takeIf { it > 0 },
             )
-            return PollStepOutcome(updates.nextCursor, ListenerStepOutcome.RETRY_WITH_BACKOFF)
+            return PollStepOutcome(currentCursor, ListenerStepOutcome.RETRY_WITH_BACKOFF)
         }
 
         publishStateForGen(expectedGeneration, BotSessionState.ONLINE)
 
+        var completedBatch = true
         for (msg in updates.messages) {
+            if (!isChannelEnabled() || _bindingSuspended.value) {
+                completedBatch = false
+                break
+            }
             if (msg.isBot) continue
             // 仅处理 / 或全角 ／ 开头的指令，普通闲聊消息静默忽略
             if (!WeChatInboundAuth.isSlashCommand(msg.text)) continue
+            // 过滤超过 3 分钟的陈旧入站指令（缺失时间戳的消息默认放行，兼容未上报时间戳的服务端）
+            if (!isFreshInboundMessage(msg.timestampMs, clockMs(), maxInboundAgeMs)) {
+                Timber.d("WeChatCommandListener: stale inbound command ignored")
+                continue
+            }
 
             val normalizedCmd = WeChatInboundAuth.normalizeCommandText(msg.text)
             val isInfoCommand = normalizedCmd.startsWith("/info", ignoreCase = true) ||
@@ -372,6 +397,7 @@ class WeChatCommandListener(
             )
             if (sendRes.revoked) {
                 _bindingSuspended.value = true
+                cursorStore?.clear()
                 sessionController?.onRemoteRevoked()
                 publishStateForGen(
                     expectedGeneration,
@@ -379,10 +405,17 @@ class WeChatCommandListener(
                     errorCode = WeChatSessionController.ERROR_REMOTE_REVOKED,
                 )
                 Timber.w("WeChatCommandListener: sendmessage reported REVOKED, suspending channel")
-                return PollStepOutcome(updates.nextCursor, ListenerStepOutcome.STOP)
+                return PollStepOutcome("", ListenerStepOutcome.STOP)
             }
         }
-        return PollStepOutcome(updates.nextCursor, ListenerStepOutcome.RESET_AND_DELAY)
+        if (!completedBatch) {
+            return PollStepOutcome(currentCursor, ListenerStepOutcome.STOP)
+        }
+        val committedCursor = updates.nextCursor.ifEmpty { currentCursor }
+        if (committedCursor.isNotEmpty() && bindingKey.isNotBlank()) {
+            cursorStore?.save(bindingKey, committedCursor)
+        }
+        return PollStepOutcome(committedCursor, ListenerStepOutcome.RESET_AND_DELAY)
     }
 
     private fun shouldListen(settings: NotificationSettings, hasToken: Boolean): Boolean {
@@ -394,5 +427,15 @@ class WeChatCommandListener(
     companion object {
         const val DEFAULT_MAX_BACKOFF_MS: Long = 30_000L
         const val DEFAULT_JITTER_RATIO: Double = 0.2
+        const val DEFAULT_MAX_INBOUND_AGE_MS: Long = 180_000L
+
+        internal fun isFreshInboundMessage(
+            timestampMs: Long?,
+            nowMs: Long,
+            maxAgeMs: Long = DEFAULT_MAX_INBOUND_AGE_MS,
+        ): Boolean {
+            if (timestampMs == null) return true
+            return (nowMs - timestampMs) <= maxAgeMs
+        }
     }
 }

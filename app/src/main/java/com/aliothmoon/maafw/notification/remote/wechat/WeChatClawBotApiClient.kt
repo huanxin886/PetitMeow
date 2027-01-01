@@ -12,6 +12,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import timber.log.Timber
 
@@ -21,6 +22,8 @@ data class WeChatInboundMessage(
     val senderId: String,
     val text: String,
     val isBot: Boolean = false,
+    /** 可选服务端创建时间戳（Unix 毫秒），用于 3 分钟新鲜度过滤。 */
+    val timestampMs: Long? = null,
 )
 
 /** 单次 `getupdates` 轮询结果。 */
@@ -173,21 +176,26 @@ class WeChatClawBotApiClient(
         val returnedCursor = root.stringField("get_updates_buf")
         val nextCursor = if (returnedCursor.isNotEmpty()) returnedCursor else currentCursor
 
-        val rawMsgs = (root["messages"] as? JsonArray) ?: (root["updates"] as? JsonArray)
+        val rawMsgs = (root["messages"] as? JsonArray)
+            ?: (root["updates"] as? JsonArray)
+            ?: (root["msgs"] as? JsonArray)
         val messages = rawMsgs.orEmpty().mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
-            val msgId = obj.stringField("message_id").ifBlank { obj.stringField("id") }
+            val msgId = obj.stringField("message_id")
+                .ifBlank { obj.stringField("msg_id") }
+                .ifBlank { obj.stringField("id") }
             val senderId = obj.stringField("sender_id")
                 .ifBlank { obj.stringField("from_user_id") }
                 .ifBlank { obj.stringField("user_id") }
             val text = obj.stringField("text").ifBlank { obj.stringField("content") }
             val isBot = (obj["is_bot"] as? JsonPrimitive)?.booleanOrNull ?: false
-            if (msgId.isBlank() || senderId.isBlank()) return@mapNotNull null
+            if (senderId.isBlank() || (msgId.isBlank() && text.isBlank())) return@mapNotNull null
             WeChatInboundMessage(
                 messageId = msgId,
                 senderId = senderId,
                 text = text,
                 isBot = isBot,
+                timestampMs = extractTimestampMs(obj),
             )
         }
         return WeChatUpdatesResult(
@@ -252,7 +260,24 @@ class WeChatClawBotApiClient(
         return (this[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
     }
 
+    private fun extractTimestampMs(obj: JsonObject): Long? {
+        for (key in TIMESTAMP_KEYS) {
+            val prim = obj[key] as? JsonPrimitive ?: continue
+            val raw = prim.longOrNull ?: prim.contentOrNull?.trim()?.toLongOrNull() ?: continue
+            if (raw >= 1_000_000_000_000L) return raw
+            if (raw >= 1_000_000_000L) return raw * 1_000L
+        }
+        return null
+    }
+
     companion object {
+        private val TIMESTAMP_KEYS = arrayOf(
+            "create_time_ms",
+            "create_time",
+            "timestamp",
+            "send_time_ms",
+            "send_time",
+        )
         const val MAX_CHUNK_CHARS: Int = 1800
         const val MAX_TEXT_SCALAR_COUNT: Int = 1800
         const val ERROR_CODE_TOO_LONG: String = "weixin_too_long"

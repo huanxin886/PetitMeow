@@ -109,21 +109,40 @@ class BotCommandRouter(
 
         val msgId = request.messageId.trim()
         val senderId = request.senderId.trim()
-        if (msgId.isEmpty() || senderId.isEmpty()) {
+        if (senderId.isEmpty() || (msgId.isEmpty() && request.rawContent.isBlank())) {
             return BotRouteResult(BotCommandOutcome.IGNORED_EMPTY)
         }
 
-        val dedupKey = if (request.platformId.isNotBlank()) {
-            "${request.platformId.trim()}:$msgId"
+        val parsed = parseCommand(request.rawContent)
+        val dedupKey = if (msgId.isNotEmpty()) {
+            if (request.platformId.isNotBlank()) "${request.platformId.trim()}:$msgId" else msgId
         } else {
-            msgId
+            val canonicalCmd = if (parsed.arg.isEmpty()) parsed.token else "${parsed.token} ${parsed.arg}"
+            deduplicator.buildFallbackKey(
+                platformId = request.platformId,
+                senderId = senderId,
+                normalizedContent = canonicalCmd.ifBlank { request.rawContent.trim() },
+            )
         }
-        if (!deduplicator.markIfNew(dedupKey)) {
+        if (!deduplicator.claim(dedupKey)) {
             Timber.d("BotCommandRouter: duplicate event dropped (id=%s)", dedupKey.take(20))
             return BotRouteResult(BotCommandOutcome.IGNORED_DUPLICATE)
         }
+        return try {
+            val result = routeClaimed(request, senderId, parsed)
+            deduplicator.commit(dedupKey)
+            result
+        } catch (t: Throwable) {
+            deduplicator.release(dedupKey)
+            throw t
+        }
+    }
 
-        val parsed = parseCommand(request.rawContent)
+    private suspend fun routeClaimed(
+        request: BotCommandRequest,
+        senderId: String,
+        parsed: ParsedBotCommand,
+    ): BotRouteResult {
         val ownerId = request.ownerId.trim()
         val hasConfiguredOwner = parseOwnerAllowlist(ownerId).isNotEmpty()
         val isBoundOwner = isAuthorizedSender(ownerId, senderId)

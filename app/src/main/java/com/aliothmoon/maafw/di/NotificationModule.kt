@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.bot.BotCommandRouter
 import com.aliothmoon.maafw.bot.BotControlPort
 import com.aliothmoon.maafw.bot.BotForegroundBridge
 import com.aliothmoon.maafw.bot.BotForegroundCoordinator
+import com.aliothmoon.maafw.bot.BotMessageDeduplicator
 import com.aliothmoon.maafw.bot.BotPlatformIds
 import com.aliothmoon.maafw.bot.BotStatusProvider
 import com.aliothmoon.maafw.bot.BotTokenVault
@@ -64,9 +65,11 @@ import com.aliothmoon.maafw.notification.remote.RemoteCommandEngine
 import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatClawBotApiClient
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatCommandListener
+import com.aliothmoon.maafw.notification.remote.wechat.WeChatCursorStore
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSecretStore
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatSessionController
 import com.aliothmoon.maafw.util.HttpClientHelper
+import java.io.File
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
@@ -131,11 +134,15 @@ val notificationModule = module {
     single<BotForegroundBridge> { AndroidBotForegroundBridge(androidContext()) }
     single {
         val renderer = get<LocalizedTextRenderer>()
+        val configDir = File(androidContext().filesDir, "config")
         BotCommandRouter(
             statusProvider = get(),
             controlPort = get(),
             appVersion = BuildConfig.VERSION_NAME,
             renderText = renderer::render,
+            deduplicator = BotMessageDeduplicator(
+                storageFile = File(configDir, BotMessageDeduplicator.SEEN_FILENAME),
+            ),
         )
     }
     single {
@@ -209,6 +216,7 @@ val notificationModule = module {
     single { WeChatClawBotApiClient(get()) }
     single { WeChatSessionController(secretStore = get()) }
     single {
+        val configDir = File(androidContext().filesDir, "config")
         WeChatCommandListener(
             apiClient = get(),
             secretStore = get(),
@@ -216,6 +224,7 @@ val notificationModule = module {
             engine = get(),
             appScope = get(named<AppCoroutineScope>()),
             sessionController = get(),
+            cursorStore = WeChatCursorStore(File(configDir, WeChatCursorStore.CURSOR_FILENAME)),
         )
     }
     single {
