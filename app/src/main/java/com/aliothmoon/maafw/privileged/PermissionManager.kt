@@ -10,7 +10,6 @@ import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
 import com.aliothmoon.maafw.constant.PrivilegedGrant
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.i18n.uiTextFromFramework
-import com.aliothmoon.maafw.runner.XiaomiAdbInput
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.util.ColorOsPermissionMonitor
@@ -243,7 +242,6 @@ class PermissionManager internal constructor(
             serviceConnected.filter { it }.collectLatest {
                 accessibilityRegrantAttempts = 0
                 grantViaPrivileged(PrivilegedGrant.ALL)
-                enableXiaomiAdbInputIfRoot()
                 delay(10_000L)
                 if (serviceState.value == PrivilegedServiceState.Connected) {
                     autoRebindStreak = 0
@@ -302,14 +300,14 @@ class PermissionManager internal constructor(
     }
 
     /**
-     * 特权进程以 shell 跑，小米没开「USB 调试（安全设置）」时触控输入全被拦；Root 后端连上时直接开掉，
-     * 定时任务也就不受影响。Shizuku 下 shell 写不了这几个属性，只能靠启动前提醒
+     * 上游 ef25bedc：不再于特权连接时静默改写 persist.security.adbinput 并杀安全中心，
+     * 改为仅在用户于启动前确认弹窗主动点击「用 Root 开启」时触发。
      */
-    private suspend fun enableXiaomiAdbInputIfRoot() {
-        if (accessPort.state.value.configuredBackend != RemoteBackend.ROOT) return
-        if (!XiaomiAdbInput.isRestricted()) return
+    override suspend fun enableXiaomiAdbInput(): Boolean {
+        if (accessPort.state.value.configuredBackend != RemoteBackend.ROOT) return false
         val enabled = MiuiAdbInputEnabler.enable()
-        Timber.w("Xiaomi USB debugging (Security settings) is off and blocks shell input; enabled with root: %s", enabled)
+        Timber.w("Xiaomi USB debugging (Security settings) enable requested with root: %s", enabled)
+        return enabled
     }
 
     override fun onStart(owner: LifecycleOwner) {

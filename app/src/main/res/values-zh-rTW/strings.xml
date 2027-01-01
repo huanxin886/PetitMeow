@@ -545,6 +545,8 @@
     <string name="precheck_smart_resolution_enabled">偵測到系統已開啟「智能分辨率」，背景模式下會導致辨識出錯，請先在系統顯示設定中關閉。是否仍然啟動？</string>
     <string name="precheck_eye_protection_enabled">偵測到設備已開啟護眼/夜光模式，可能會影響圖像色彩辨識准確度。是否仍然啟動？</string>
     <string name="precheck_start_anyway">仍然啟動</string>
+    <string name="precheck_enable_adb_input_with_root">用 Root 開啟</string>
+    <string name="precheck_enable_adb_input_failed">未能開啟「USB 除錯（安全設定）」，請在開發者選項中手動開啟</string>
     <string name="msg_hook_timeout">運行環境准備逾時：%1$s</string>
     <string name="msg_hook_failed">運行環境准備失敗：%1$s</string>
     <string name="msg_cannot_stop">無法停止：%1$s</string>

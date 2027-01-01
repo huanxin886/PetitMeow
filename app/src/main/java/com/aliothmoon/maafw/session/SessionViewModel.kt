@@ -689,6 +689,7 @@ class SessionViewModel(
             }
 
             is SessionIntent.Start -> startPrecheckHelper.launchStart(intent)
+            is SessionIntent.EnableAdbInputAndStart -> startPrecheckHelper.launchEnableAdbInputAndStart(intent)
             is SessionIntent.ConfirmDeviceConfigWarning ->
                 startPrecheckHelper.confirmDeviceConfigWarning(intent.suppressFutureWarnings)
             SessionIntent.DismissDeviceConfigWarning -> startPrecheckHelper.dismissDeviceConfigWarning()

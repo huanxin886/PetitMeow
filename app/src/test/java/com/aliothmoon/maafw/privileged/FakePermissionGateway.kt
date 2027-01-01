@@ -48,6 +48,15 @@ class FakePermissionGateway : PermissionGateway {
         return quickGrantResult
     }
 
+    var enableAdbInputCount: Int = 0
+        private set
+    var enableAdbInputResult: Boolean = true
+
+    override suspend fun enableXiaomiAdbInput(): Boolean {
+        enableAdbInputCount++
+        return enableAdbInputResult
+    }
+
     override suspend fun setBackend(backend: RemoteBackend) {
         lastBackend = backend
         state.value = state.value.copy(configuredBackend = backend)

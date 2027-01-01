@@ -414,22 +414,41 @@ internal fun AppRootDialogs(
 
     // 与其它提示弹窗同形态：带标题与图标，正文 bodyLarge
     confirmStartDialog?.let { confirm ->
+        val startAnyway = {
+            confirmStartDialog = null
+            viewModel.consumeConfirm()
+            viewModel.onIntent(
+                SessionIntent.Start(
+                    acknowledged = confirm.acknowledged,
+                    range = confirm.range,
+                    bypassDeviceConfigWarning = true,
+                ),
+            )
+        }
         MaaPromptDialog(
             title = stringResource(R.string.precheck_confirm_title),
             message = confirm.prompt.asString(),
             icon = Icons.Outlined.WarningAmber,
-            confirmText = stringResource(R.string.precheck_start_anyway),
+            confirmText = stringResource(
+                if (confirm.canEnableAdbInput) R.string.precheck_enable_adb_input_with_root
+                else R.string.precheck_start_anyway,
+            ),
             onConfirm = {
-                confirmStartDialog = null
-                viewModel.consumeConfirm()
-                viewModel.onIntent(
-                    SessionIntent.Start(
-                        acknowledged = confirm.acknowledged,
-                        range = confirm.range,
-                        bypassDeviceConfigWarning = true,
-                    ),
-                )
+                if (confirm.canEnableAdbInput) {
+                    confirmStartDialog = null
+                    viewModel.consumeConfirm()
+                    viewModel.onIntent(
+                        SessionIntent.EnableAdbInputAndStart(
+                            acknowledged = confirm.acknowledged,
+                            range = confirm.range,
+                        ),
+                    )
+                } else {
+                    startAnyway()
+                }
             },
+            neutralText = if (confirm.canEnableAdbInput) stringResource(R.string.precheck_start_anyway) else null,
+            onNeutralClick = startAnyway,
             dismissText = stringResource(R.string.dialog_cancel),
             onDismissRequest = {
                 confirmStartDialog = null

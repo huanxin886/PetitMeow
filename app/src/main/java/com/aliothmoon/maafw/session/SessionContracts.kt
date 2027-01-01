@@ -437,6 +437,11 @@ sealed interface SessionIntent {
         val range: TaskRange? = null,
         val bypassDeviceConfigWarning: Boolean = false,
     ) : SessionIntent
+    /** Root 模式下用户点击「用 Root 开启」后先开启小米安全调试再继续本轮启动 */
+    data class EnableAdbInputAndStart(
+        val acknowledged: Set<ConfirmToken>,
+        val range: TaskRange? = null,
+    ) : SessionIntent
     /** 用户在启动前本机配置风险提示中点击「仍然启动」，按需持久化「永不提示」并放行续跑 */
     data class ConfirmDeviceConfigWarning(val suppressFutureWarnings: Boolean) : SessionIntent
     /** 用户在启动前本机配置风险提示中点击「取消」，不持久化任何勾选状态 */
@@ -509,6 +514,8 @@ sealed interface SessionEffect {
         val acknowledged: Set<ConfirmToken>,
         /** 点头后原样带回 [SessionIntent.Start]，否则只跑一段的那一轮重发成整份 */
         val range: TaskRange? = null,
+        /** Root 后端遇到小米 USB 安全调试受限时展示「用 Root 开启」主按钮 */
+        val canEnableAdbInput: Boolean = false,
     ) : SessionEffect
 
     /** 手动发起被受理：从 [surface] 那一侧切到日志，人就在跟前；定时触发不切 */

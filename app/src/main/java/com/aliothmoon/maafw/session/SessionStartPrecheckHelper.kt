@@ -30,6 +30,7 @@ import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.ConfirmToken
 import com.aliothmoon.maafw.runner.DeviceConfigProbe
+import com.aliothmoon.maafw.runner.DisplayHazardPrecheck
 import com.aliothmoon.maafw.runner.PreviewPort
 import com.aliothmoon.maafw.runner.RunLaunchResult
 import com.aliothmoon.maafw.runner.RunLauncher
@@ -419,6 +420,22 @@ internal class SessionStartPrecheckHelper(
         }
     }
 
+    fun launchEnableAdbInputAndStart(intent: SessionIntent.EnableAdbInputAndStart) {
+        if (startJob?.isActive == true) return
+        startJob = scope.launch {
+            if (!permissionGateway.enableXiaomiAdbInput()) {
+                emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.precheck_enable_adb_input_failed)))
+                return@launch
+            }
+            start(
+                surface = TaskSurface.InApp,
+                acknowledged = intent.acknowledged,
+                range = intent.range,
+                bypassDeviceConfigWarning = true,
+            )
+        }
+    }
+
     suspend fun confirmDeviceConfigWarning(suppressFutureWarnings: Boolean) {
         val pending = _pendingDeviceConfigWarning.value ?: return
         _pendingDeviceConfigWarning.value = null
@@ -567,8 +584,18 @@ internal class SessionStartPrecheckHelper(
             is RunLaunchResult.Blocked ->
                 emitEffect(SessionEffect.ShowMessage(result.reason))
 
-            is RunLaunchResult.NeedsConfirmation ->
-                emitEffect(SessionEffect.ConfirmStart(result.prompt, acknowledged + result.token, range))
+            is RunLaunchResult.NeedsConfirmation -> {
+                val canEnableAdbInput = result.token == DisplayHazardPrecheck.ADB_INPUT &&
+                    permissionGateway.state.value.configuredBackend == RemoteBackend.ROOT
+                emitEffect(
+                    SessionEffect.ConfirmStart(
+                        prompt = result.prompt,
+                        acknowledged = acknowledged + result.token,
+                        range = range,
+                        canEnableAdbInput = canEnableAdbInput,
+                    ),
+                )
+            }
         }
     }
 

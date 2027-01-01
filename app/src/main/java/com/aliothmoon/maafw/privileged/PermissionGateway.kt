@@ -32,6 +32,9 @@ interface PermissionGateway {
 
     suspend fun quickGrant(permission: SystemPermission): Boolean
 
+    /** Root 模式下由用户在启动前弹窗显式确认后开启小米「USB 调试（安全设置）」，禁止连接时静默改系统属性 */
+    suspend fun enableXiaomiAdbInput(): Boolean
+
     suspend fun setBackend(backend: RemoteBackend)
     suspend fun skipShizukuCheck()
     fun refresh()
