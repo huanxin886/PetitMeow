@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.domain.TaskDefinition
 import com.aliothmoon.maafw.domain.TaskGroupDefinition
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.project.HotfixRuntimeCapabilities
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.PetitAgentEnv
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
@@ -928,6 +930,57 @@ class CapabilityRegistryAndToolsTest {
         File(piRoot, "docs").deleteRecursively()
         every { platform.readBundledAssetText("docs/en/user/manual.md") } returns "## Asset En\n\nBundled manual body."
         assertTrue(readSectionContent("manual/asset-en").contains("Bundled manual body."))
+    }
+
+    private fun locateRepoRoot(): File {
+        var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        repeat(4) {
+            if (File(dir, "LICENSE").isFile && File(dir, "resource/manifest.json").isFile) return dir
+            dir = dir.parentFile ?: return dir
+        }
+        error("Cannot locate repository root from ${System.getProperty("user.dir")}")
+    }
+
+    @Test
+    fun `manifest json mcp counts stay 1-to-1 aligned with runtime CapabilityRegistry`() {
+        val manifestFile = File(locateRepoRoot(), "resource/manifest.json")
+        val root = Json.parseToJsonElement(manifestFile.readText(Charsets.UTF_8)).jsonObject
+        val mcp = root["mcp"]?.jsonObject
+        assertTrue("resource/manifest.json must declare top-level mcp object", mcp != null)
+
+        val runtimeAllTools = registry.listTools(PermissionTier.entries.toSet())
+        val runtimeReadOnly = registry.listTools(setOf(PermissionTier.READ_ONLY))
+        val runtimeConfigWrite = registry.listTools(setOf(PermissionTier.CONFIG_WRITE))
+        val runtimeVdControl = registry.listTools(setOf(PermissionTier.VIRTUAL_DISPLAY_CONTROL))
+        val runtimeResources = registry.listResources()
+
+        assertEquals(runtimeAllTools.size, mcp!!["tools"]!!.jsonPrimitive.int)
+        assertEquals(runtimeResources.size, mcp["resources"]!!.jsonPrimitive.int)
+
+        val tiers = mcp["tiers"]?.jsonObject
+        assertTrue("resource/manifest.json mcp.tiers must exist", tiers != null)
+        assertEquals(runtimeReadOnly.size, tiers!!["read_only"]!!.jsonPrimitive.int)
+        assertEquals(runtimeConfigWrite.size, tiers["config_write"]!!.jsonPrimitive.int)
+        assertEquals(runtimeVdControl.size, tiers["virtual_display_control"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun `verify_runtime_health and read_manual fallback reflect live action, template, and mcp counts`() = runTest {
+        val health = executeVerifyRuntimeHealth(platform)
+        assertEquals(
+            HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS.size,
+            health["actions_count"]!!.jsonPrimitive.int,
+        )
+        assertEquals(51, health["templates"]!!.jsonObject["expected"]!!.jsonPrimitive.int)
+
+        val tiersManual = executeReadManual(platform, buildJsonObject { put("section", "permission-tiers") })
+        assertTrue(tiersManual is CapabilityResult.Success)
+        val body = (tiersManual as CapabilityResult.Success).data["content"]!!.jsonPrimitive.content
+        assertTrue("permission-tiers fallback must reflect 68 tools + 6 resources", body.contains("68 tools + 6 read-only resources"))
+        assertTrue("permission-tiers fallback must reflect 20 READ_ONLY tools", body.contains("READ_ONLY (20 tools + 6 resources)"))
+        assertTrue("permission-tiers fallback must reflect 24 CONFIG_WRITE tools", body.contains("CONFIG_WRITE (24 tools)"))
+        assertTrue("permission-tiers fallback must reflect 24 VIRTUAL_DISPLAY_CONTROL tools", body.contains("VIRTUAL_DISPLAY_CONTROL (24 tools)"))
+        assertFalse("stale 48/12/13/23 tool counts must be removed", body.contains("12 tools + 5 resources"))
     }
 
     @Test

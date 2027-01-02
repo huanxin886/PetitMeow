@@ -25,10 +25,12 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.LocalFlorist
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Pets
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RestaurantMenu
@@ -184,6 +186,8 @@ internal fun TasksQuickToolsTab(
     onOpenFlowerWorkbench: () -> Unit,
     onOpenRecipeWorkbench: () -> Unit = {},
     onOpenCompostTimer: () -> Unit = {},
+    onOpenCropWorkbench: () -> Unit = {},
+    onOpenCreatureWorkbench: () -> Unit = {},
     onOpenGalacticBazaar: () -> Unit = {},
     onOpenAggregator: () -> Unit = {},
     onOpenLocalGallery: () -> Unit = {},
@@ -242,6 +246,8 @@ internal fun TasksQuickToolsTab(
             onOpenFlowerWorkbench = onOpenFlowerWorkbench,
             onOpenRecipeWorkbench = onOpenRecipeWorkbench,
             onOpenCompostTimer = onOpenCompostTimer,
+            onOpenCropWorkbench = onOpenCropWorkbench,
+            onOpenCreatureWorkbench = onOpenCreatureWorkbench,
             onOpenGalacticBazaar = onOpenGalacticBazaar,
             onOpenAggregator = onOpenAggregator,
             onOpenLocalGallery = onOpenLocalGallery,
@@ -365,6 +371,8 @@ private fun QuickToolsSpecialGridCard(
     onOpenFlowerWorkbench: () -> Unit,
     onOpenRecipeWorkbench: () -> Unit,
     onOpenCompostTimer: () -> Unit,
+    onOpenCropWorkbench: () -> Unit,
+    onOpenCreatureWorkbench: () -> Unit,
     onOpenGalacticBazaar: () -> Unit,
     onOpenAggregator: () -> Unit,
     onOpenLocalGallery: () -> Unit,
@@ -378,6 +386,8 @@ private fun QuickToolsSpecialGridCard(
     val tools = listOf(
         QuickToolItem(Icons.Outlined.BarChart, R.string.tasks_tools_fishing_stats_title, R.string.tasks_tools_fishing_stats_desc, onOpenFishingStats),
         QuickToolItem(Icons.Outlined.CheckCircle, R.string.tasks_tools_checklist_title, R.string.tasks_tools_checklist_desc, onOpenDailyChecklist),
+        QuickToolItem(Icons.Outlined.Pets, R.string.tasks_tools_creature_title, R.string.tasks_tools_creature_desc, onOpenCreatureWorkbench),
+        QuickToolItem(Icons.Outlined.Eco, R.string.tasks_tools_crop_title, R.string.tasks_tools_crop_desc, onOpenCropWorkbench),
         QuickToolItem(Icons.Outlined.Build, R.string.tasks_tools_living_title, R.string.tasks_tools_living_desc, onOpenLivingWorkbench),
         QuickToolItem(Icons.Outlined.Explore, R.string.tasks_tools_starsea_title, R.string.tasks_tools_starsea_desc, onOpenStarseaWorkbench),
         QuickToolItem(Icons.Outlined.Groups, R.string.tasks_tools_neighbor_title, R.string.tasks_tools_neighbor_desc, onOpenNeighborHandbook),

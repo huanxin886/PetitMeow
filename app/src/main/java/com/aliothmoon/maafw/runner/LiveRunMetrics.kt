@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.aggregator.AggregatorShopScanBridge
 import com.aliothmoon.maafw.cooking.CookingBackpackStore
+import com.aliothmoon.maafw.cooking.CookingScanBridge
 import com.aliothmoon.maafw.cooking.DishDisposalScanBridge
 import com.aliothmoon.maafw.cooking.NO_STAR_LEVEL
 import com.aliothmoon.maafw.cooking.UnresolvedIngredientStack
@@ -714,7 +715,7 @@ class LiveRunMetricsAccumulator(
             PHASE_NEIGHBOR_DAILY_REPORT,
             PHASE_NEIGHBOR_PREF_SCAN_RESULT,
             "furniture_dyeing_result",
-        )
+        ) + CookingScanBridge.HANDLED_PHASES
     }
 }
 
@@ -739,6 +740,7 @@ object LiveRunMetricsBus {
         BackpackSyncBus.onMetric(payload)
         AggregatorShopScanBridge.onMetric(payload)
         DishDisposalScanBridge.onMetric(payload)
+        CookingScanBridge.onMetric(payload)
         NeighborReportBus.onMetric(payload)
         dispatchNotificationRuntimeEvent(payload)
     }

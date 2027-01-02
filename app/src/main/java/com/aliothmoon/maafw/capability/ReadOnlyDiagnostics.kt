@@ -11,6 +11,7 @@ import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.domain.SECRET_MASK
 import com.aliothmoon.maafw.domain.UserConfiguration
+import com.aliothmoon.maafw.project.HotfixRuntimeCapabilities
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.RunLogKind
@@ -39,8 +40,46 @@ import java.util.Locale
 
 private val readOnlyJson = AppJson.Lenient
 
-private const val EXPECTED_ACTIONS_COUNT = 24
-private const val EXPECTED_TEMPLATES_DEFAULT = 37
+/** 仅在 `piRoot/manifest.json` 缺失时的兜底期望模板数，与 `resource/manifest.json` 的 `templates.count` 保持一致。 */
+private const val EXPECTED_TEMPLATES_DEFAULT = 51
+
+private data class CapabilityInventoryCounts(
+    val readOnlyTools: Int,
+    val configWriteTools: Int,
+    val virtualDisplayControlTools: Int,
+    val resources: Int,
+) {
+    val totalTools: Int get() = readOnlyTools + configWriteTools + virtualDisplayControlTools
+}
+
+/** 优先读取 `piRoot/manifest.json` 的 `mcp` 计数，缺失时从当前 [CapabilityRegistry] 运行时注册表动态派生，避免文档摘要漂移。 */
+private fun resolveCapabilityInventoryCounts(platform: CapabilityPlatform): CapabilityInventoryCounts {
+    val manifestObj = platform.piRootOrNull()
+        ?.let { File(it, "manifest.json") }
+        ?.takeIf { it.isFile }
+        ?.let { f -> runCatching { readOnlyJson.parseToJsonElement(f.readText(Charsets.UTF_8)).jsonObject }.getOrNull() }
+    val mcpObj = manifestObj?.get("mcp") as? JsonObject
+    val tiersObj = mcpObj?.get("tiers") as? JsonObject
+    val manifestRo = tiersObj?.get("read_only")?.jsonPrimitive?.intOrNull
+    val manifestCw = tiersObj?.get("config_write")?.jsonPrimitive?.intOrNull
+    val manifestVd = tiersObj?.get("virtual_display_control")?.jsonPrimitive?.intOrNull
+    val manifestRes = mcpObj?.get("resources")?.jsonPrimitive?.intOrNull
+    if (manifestRo != null && manifestCw != null && manifestVd != null && manifestRes != null) {
+        return CapabilityInventoryCounts(
+            readOnlyTools = manifestRo,
+            configWriteTools = manifestCw,
+            virtualDisplayControlTools = manifestVd,
+            resources = manifestRes,
+        )
+    }
+    val registry = CapabilityFactory.createRegistry(platform)
+    return CapabilityInventoryCounts(
+        readOnlyTools = registry.listTools(setOf(PermissionTier.READ_ONLY)).size,
+        configWriteTools = registry.listTools(setOf(PermissionTier.CONFIG_WRITE)).size,
+        virtualDisplayControlTools = registry.listTools(setOf(PermissionTier.VIRTUAL_DISPLAY_CONTROL)).size,
+        resources = registry.listResources().size,
+    )
+}
 
 internal fun executeReadManual(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
     val sections = loadManualSections(platform)
@@ -127,12 +166,14 @@ private fun loadManualSections(platform: CapabilityPlatform): List<Triple<String
                 "- Root: Starts the privileged RemoteService via su with the same isolated MaaFwVirtualDisplay.\n" +
                 "- Accessibility: Single-finger foreground control via MediaProjection + AccessibilityService. Requires explicit in-app confirmation; multi-touch pinch is rejected.",
         )
+        val counts = resolveCapabilityInventoryCounts(platform)
         sections += Triple(
             "permission-tiers",
             "Capability Permission Tiers",
-            "- READ_ONLY (12 tools + 5 resources): Status, task catalog, logs, backups, anchors, and runtime health.\n" +
-                "- CONFIG_WRITE (13 tools): Task toggles/order/options, atomic batch (up to 50 ops), 20-slot backup & restore, session overrides (max 64), runtime reload, anchor overrides, redeem codes.\n" +
-                "- VIRTUAL_DISPLAY_CONTROL (23 tools): Virtual display lifecycle, screen capture (UID masked by default), camera/joystick/click/swipe/hold/pinch/text input, task execution, offline C++ probe, and offline PP-OCRv6.",
+            "Total registered capabilities: ${counts.totalTools} tools + ${counts.resources} read-only resources.\n" +
+                "- READ_ONLY (${counts.readOnlyTools} tools + ${counts.resources} resources): Status, task catalog, logs, backups, anchors, runtime health, diagnostic bundle export, island maps, resource inspection, and blueprint read/diff.\n" +
+                "- CONFIG_WRITE (${counts.configWriteTools} tools): Task toggles/order/options, atomic batch (up to 50 ops), 20-slot backup & restore, session overrides (max 64), runtime reload, anchor/map overrides, redeem codes, resource management, and blueprint editing.\n" +
+                "- VIRTUAL_DISPLAY_CONTROL (${counts.virtualDisplayControlTools} tools): Virtual display lifecycle, screen capture (UID masked by default), camera/joystick/click/swipe/hold/pinch/text input, task/blueprint execution, offline C++ probe, and offline PP-OCRv6.",
         )
         sections += Triple(
             "calibration-guide",
@@ -411,7 +452,7 @@ internal suspend fun executeVerifyRuntimeHealth(platform: CapabilityPlatform): J
             put("models_sha256_ok", modelsShaOk)
             put("models", JsonArray(modelChecks))
             put("telemetry_off", telemetryOff)
-            put("actions_count", EXPECTED_ACTIONS_COUNT)
+            put("actions_count", HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS.size)
         }
     }
 

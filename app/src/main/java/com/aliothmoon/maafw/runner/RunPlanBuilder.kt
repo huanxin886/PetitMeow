@@ -130,6 +130,7 @@ object RunPlanBuilder {
     private const val REDEEM_TASK_ENTRY = "PetitRedeemCodes"
     const val REDEEM_ACTION_NODE = "PetitRedeemCodes_RunLoop"
     internal const val AUTO_COOKING_TASK_ENTRY = "PetitAutoCooking"
+    internal const val RECIPE_EXPLORE_TASK_ENTRY = "PetitRecipeExplore"
     internal const val PORTABLE_APPLIANCE_DEPLOY_NODE = "PetitPortableApplianceDeploy_PlaceLoop"
     internal const val PORTABLE_APPLIANCE_STOW_NODE = "PetitPortableApplianceStow_RunLoop"
     private val REDEEM_TOKEN_SPLIT = Regex("[,\uFF0C\uFF1B;\\s]+")
@@ -250,6 +251,95 @@ object RunPlanBuilder {
         return JsonObject(
             mapOf(
                 AUTO_COOKING_TASK_ENTRY to JsonObject(
+                    mapOf("custom_action_param" to JsonObject(actionParams)),
+                ),
+            ),
+        )
+    }
+
+    /**
+     * 参照 `PetitAutoCooking`，为独立菜谱探索任务 `PetitRecipeExplore` 统一注入账号级
+     * `excluded_items` 与 `crab_guard_enabled`：无论从工作台或任务列表启动均生效，且保留用户显式配置不覆盖。
+     */
+    private fun buildRecipeExploreBackpackInjectionPatch(
+        existingPatches: List<JsonObject>,
+        backpackState: CookingBackpackState,
+    ): JsonObject? {
+        val actionParams = LinkedHashMap<String, JsonElement>()
+        val accountExcluded = backpackState.excludedItems
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        var hasTopLevelCrabGuard = false
+        var hasTopLevelExcluded = false
+        var existingPlanEl: JsonElement? = null
+        for (patch in existingPatches) {
+            val node = patch[RECIPE_EXPLORE_TASK_ENTRY] as? JsonObject ?: continue
+            val cap = node["custom_action_param"] as? JsonObject ?: continue
+            if ("crab_guard_enabled" in cap || "crabGuardEnabled" in cap) {
+                hasTopLevelCrabGuard = true
+            }
+            if ("excluded_items" in cap || "excludedItems" in cap) {
+                hasTopLevelExcluded = true
+            }
+            if ("plan_json" in cap) {
+                existingPlanEl = cap["plan_json"]
+            }
+        }
+        if (!hasTopLevelCrabGuard) {
+            actionParams["crab_guard_enabled"] = JsonPrimitive(backpackState.crabGuardEnabled)
+        }
+        if (!hasTopLevelExcluded) {
+            actionParams["excluded_items"] = JsonArray(accountExcluded.map { JsonPrimitive(it) })
+        }
+
+        // 若携带合法非空 plan_json 对象，仅补齐未显式声明的安全护栏字段；畸形 JSON 保持原样交由 C++ fail-closed 拦截。
+        when (existingPlanEl) {
+            is JsonPrimitive -> {
+                val raw = existingPlanEl.contentOrNull?.trim().orEmpty()
+                if (raw.isNotEmpty()) {
+                    val parsedObj = runCatching { AppJson.Lenient.parseToJsonElement(raw) as? JsonObject }
+                        .getOrNull()
+                    if (parsedObj != null) {
+                        val merged = LinkedHashMap<String, JsonElement>(parsedObj)
+                        var mutated = false
+                        if ("crab_guard_enabled" !in merged && "crabGuardEnabled" !in merged) {
+                            merged["crab_guard_enabled"] = JsonPrimitive(backpackState.crabGuardEnabled)
+                            mutated = true
+                        }
+                        if ("excluded_items" !in merged && "excludedItems" !in merged) {
+                            merged["excluded_items"] = JsonArray(accountExcluded.map { JsonPrimitive(it) })
+                            mutated = true
+                        }
+                        if (mutated) {
+                            actionParams["plan_json"] = JsonPrimitive(JsonObject(merged).toString())
+                        }
+                    }
+                }
+            }
+            is JsonObject -> {
+                val merged = LinkedHashMap<String, JsonElement>(existingPlanEl)
+                var mutated = false
+                if ("crab_guard_enabled" !in merged && "crabGuardEnabled" !in merged) {
+                    merged["crab_guard_enabled"] = JsonPrimitive(backpackState.crabGuardEnabled)
+                    mutated = true
+                }
+                if ("excluded_items" !in merged && "excludedItems" !in merged) {
+                    merged["excluded_items"] = JsonArray(accountExcluded.map { JsonPrimitive(it) })
+                    mutated = true
+                }
+                if (mutated) {
+                    actionParams["plan_json"] = JsonObject(merged)
+                }
+            }
+            else -> Unit
+        }
+
+        if (actionParams.isEmpty()) return null
+        return JsonObject(
+            mapOf(
+                RECIPE_EXPLORE_TASK_ENTRY to JsonObject(
                     mapOf("custom_action_param" to JsonObject(actionParams)),
                 ),
             ),
@@ -438,6 +528,9 @@ object RunPlanBuilder {
             }
             if (task.entry == AUTO_COOKING_TASK_ENTRY && cookingBackpackState != null) {
                 patches += buildCookingBackpackInjectionPatch(patches, cookingBackpackState)
+            }
+            if (task.entry == RECIPE_EXPLORE_TASK_ENTRY && cookingBackpackState != null) {
+                buildRecipeExploreBackpackInjectionPatch(patches, cookingBackpackState)?.let { patches += it }
             }
             val mergedPatches = buildMergedPatches(basePipelineNodes, task.entry, patches)
             val summaryExtras = validateAndBuildTaskSummaryExtras(

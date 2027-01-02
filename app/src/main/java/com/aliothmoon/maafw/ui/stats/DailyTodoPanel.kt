@@ -133,6 +133,7 @@ internal fun shouldShowChecklistAllDone(
 internal fun resolveChecklistJumpTarget(itemId: String): String? = when (itemId) {
     "buy_star_anchors", "starsea_voyage" -> "starsea"
     "flower_breeding" -> "flower"
+    "water_crops_flowers", "check_crop_prices" -> "crop"
     "fertilizer_compost" -> "compost"
     "daily_cooking_proficiency" -> "cooking"
     "craft_furniture_gifts", "glenn_shop" -> "living"

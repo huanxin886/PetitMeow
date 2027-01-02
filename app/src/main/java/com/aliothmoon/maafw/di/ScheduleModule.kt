@@ -64,6 +64,11 @@ val scheduleModule = module {
                     if (e is CancellationException) throw e
                     Timber.w(e, "Failed to reload CookingBackpackStore after full backup restore")
                 }
+                runCatching { app?.getOrCreateRecipeCollectionStore()?.reload() }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Timber.w(err, "Failed to reload RecipeCollectionStore after full backup restore")
+                    }
                 runCatching { app?.getOrCreateBackpackInventoryStore()?.reload() }
                     .onFailure { err ->
                         if (err is CancellationException) throw err

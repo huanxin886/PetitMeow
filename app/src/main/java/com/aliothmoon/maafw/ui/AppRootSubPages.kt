@@ -74,6 +74,8 @@ import com.aliothmoon.maafw.ui.cooking.CookingPlanMutationResult
 import com.aliothmoon.maafw.ui.cooking.RecipeWorkbenchScreen
 import com.aliothmoon.maafw.ui.cooking.addRecipeToCookingPlanDocument
 import com.aliothmoon.maafw.ui.cooking.mergeAppliedCookingPlanDocument
+import com.aliothmoon.maafw.ui.creatures.CreatureWorkbenchScreen
+import com.aliothmoon.maafw.ui.crop.CropWorkbenchScreen
 import com.aliothmoon.maafw.ui.flower.FlowerWorkbenchScreen
 import com.aliothmoon.maafw.ui.gallery.LocalGalleryScreen
 import com.aliothmoon.maafw.ui.living.LivingWorkbenchScreen
@@ -109,12 +111,16 @@ internal const val TASK_FLOWER_PLACEMENT = "PetitFlowerPlacement"
 internal const val TASK_VISIT_STAR_CODE = "PetitVisitStarCode"
 internal const val TASK_SHOP_ITEM_SCAN = "PetitShopItemScan"
 internal const val TASK_GLEN_SELL_DISHES = "PetitGlenSellDishes"
+internal const val TASK_COOKING_INVENTORY_SCAN = "PetitCookingInventoryScan"
+internal const val TASK_COOKING_RECIPE_SCAN = "PetitCookingRecipeScan"
+internal const val TASK_RECIPE_EXPLORE = "PetitRecipeExplore"
 internal const val TASK_NEIGHBOR_PREF_SCAN = "PetitNeighborPreferenceScan"
 internal const val OPTION_CRAFT_QUEUE_PLAN_JSON = "CraftQueue_PlanJson"
 internal const val OPTION_FLOWER_PLACEMENT_MODE = "FlowerPlacement_Mode"
 internal const val OPTION_FLOWER_PLACEMENT_PLAN_JSON = "FlowerPlacement_PlanJson"
 internal const val OPTION_GLEN_SELL_DISHES_MODE = "GlenSellDishes_Mode"
 internal const val OPTION_GLEN_SELL_DISHES_PLAN_JSON = "GlenSellDishes_PlanJson"
+internal const val OPTION_RECIPE_EXPLORE_PLAN_JSON = "RecipeExplore_PlanJson"
 internal const val OPTION_STAR_VISIT_CODE = "StarVisit_Code"
 internal const val FIELD_PLAN_JSON = "plan_json"
 internal const val FIELD_STAR_CODE = "star_code"
@@ -350,6 +356,7 @@ internal fun NavGraphBuilder.registerAppSubPages(
         RecipeWorkbenchScreen(
             onBack = { navController.popBackStack() },
             backpackStore = app?.getOrCreateCookingBackpackStore(deferInitialLoad = true),
+            collectionStore = app?.getOrCreateRecipeCollectionStore(deferInitialLoad = true),
             snackbarHostState = snackbarHostState,
             isTaskRunning = sessionUiState.runner.phase.isBusy,
             onStopTask = { viewModel.onIntent(SessionIntent.Stop) },
@@ -367,6 +374,20 @@ internal fun NavGraphBuilder.registerAppSubPages(
                     mapOf(
                         OPTION_GLEN_SELL_DISHES_MODE to OptionValue.SingleCase(GLEN_SELL_DISHES_MODE_PRESELECT),
                         OPTION_GLEN_SELL_DISHES_PLAN_JSON to OptionValue.Inputs(mapOf(FIELD_PLAN_JSON to planJson)),
+                    ),
+                )
+            },
+            onLaunchCookingInventoryScan = {
+                onRunSingleTask(TASK_COOKING_INVENTORY_SCAN, emptyMap())
+            },
+            onLaunchCookingRecipeScan = {
+                onRunSingleTask(TASK_COOKING_RECIPE_SCAN, emptyMap())
+            },
+            onLaunchRecipeExplore = { planJson ->
+                onRunSingleTask(
+                    TASK_RECIPE_EXPLORE,
+                    mapOf(
+                        OPTION_RECIPE_EXPLORE_PLAN_JSON to OptionValue.Inputs(mapOf(FIELD_PLAN_JSON to planJson)),
                     ),
                 )
             },
@@ -452,6 +473,25 @@ internal fun NavGraphBuilder.registerAppSubPages(
     }
     subPage(Routes.COMPOST_TIMER) {
         CompostTimerScreen(onBack = { navController.popBackStack() })
+    }
+    subPage(Routes.CROP_WORKBENCH) {
+        CropWorkbenchScreen(
+            onBack = { navController.popBackStack() },
+            onJumpToRecipe = { _ ->
+                navController.navigate(Routes.RECIPE_WORKBENCH) { launchSingleTop = true }
+            },
+            onJumpToFlower = { _, _ ->
+                navController.navigate(Routes.FLOWER_WORKBENCH) { launchSingleTop = true }
+            },
+        )
+    }
+    subPage(Routes.CREATURE_WORKBENCH) {
+        CreatureWorkbenchScreen(
+            onBack = { navController.popBackStack() },
+            onJumpToStarsea = { isletId, _ ->
+                navController.navigate(Routes.starseaWorkbench(isletId)) { launchSingleTop = true }
+            },
+        )
     }
     subPage(Routes.GALACTIC_BAZAAR) {
         GalacticBazaarScreen(onBack = { navController.popBackStack() })
@@ -759,6 +799,8 @@ internal fun dispatchChecklistJumpTarget(
         "starsea" -> Routes.STARSEA_WORKBENCH
         "flower" -> Routes.FLOWER_WORKBENCH
         "compost" -> Routes.COMPOST_TIMER
+        "crop", "crops" -> Routes.CROP_WORKBENCH
+        "creature", "creatures" -> Routes.CREATURE_WORKBENCH
         "cooking" -> Routes.RECIPE_WORKBENCH
         "living" -> Routes.LIVING_WORKBENCH
         "bazaar" -> Routes.GALACTIC_BAZAAR

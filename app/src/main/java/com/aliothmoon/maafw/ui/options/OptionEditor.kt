@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +38,7 @@ import com.aliothmoon.maafw.domain.standardSwitchCases
 import com.aliothmoon.maafw.domain.validateInputCandidate
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
@@ -327,7 +326,7 @@ private fun HelpSwitchRow(
                 modifier = Modifier.size(MaaDesignTokens.IconSize.md),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                    imageVector = MaaIcons.Help,
                     contentDescription = stringResource(helpSpec.contentDescriptionRes),
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
@@ -341,7 +340,7 @@ private fun HelpSwitchRow(
             onDismissRequest = { showHelpDialog = false },
             icon = {
                 Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                    imageVector = MaaIcons.Help,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                 )
@@ -389,7 +388,7 @@ private fun HelpTitleRow(
                 modifier = Modifier.size(MaaDesignTokens.IconSize.md),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                    imageVector = MaaIcons.Help,
                     contentDescription = stringResource(helpSpec.contentDescriptionRes),
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
@@ -402,7 +401,7 @@ private fun HelpTitleRow(
             onDismissRequest = { showHelpDialog = false },
             icon = {
                 Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                    imageVector = MaaIcons.Help,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                 )

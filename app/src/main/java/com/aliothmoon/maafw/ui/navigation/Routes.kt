@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.ui.navigation
 
 import com.aliothmoon.maafw.ui.aggregator.AggregatorRoutes
+import com.aliothmoon.maafw.ui.creatures.CreatureRoutes
+import com.aliothmoon.maafw.ui.crop.CropWorkbenchRoutes
 
 /**
  * 二级页面路由
@@ -84,8 +86,14 @@ object Routes {
     /** 在线公告中心（两阶段增量同步、已读管理与安全外链） */
     const val ANNOUNCEMENTS = "announcements"
 
-    /** 配肥箱多槽位倒计时与到期通知提醒 */
+    /** 配肥箱多槽位倒计时与到期通知提醒（向后兼容保留） */
     const val COMPOST_TIMER = "compost_timer"
+
+    /** 农作物图鉴、焕彩诱变、进度等级、菜市行情与配肥中心工作台 */
+    const val CROP_WORKBENCH = CropWorkbenchRoutes.CROP_WORKBENCH
+
+    /** 独立生物百科、实时游戏时钟与捕捉计划器工作台 */
+    const val CREATURE_WORKBENCH = CreatureRoutes.CREATURE_WORKBENCH
 
     /** 星空街市轮换日历、梗力收购短评队列与集市收益试算 */
     const val GALACTIC_BAZAAR = "galactic_bazaar"

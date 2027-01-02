@@ -368,7 +368,7 @@ private fun SettingInfoToggle(expanded: Boolean, onToggle: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = MaaIcons.Error,
+            imageVector = MaaIcons.Help,
             contentDescription = label,
             tint = if (expanded) {
                 MaterialTheme.colorScheme.primary

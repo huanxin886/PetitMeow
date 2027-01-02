@@ -46,7 +46,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -107,12 +107,13 @@ private enum class RecipeWorkbenchTab {
     CATALOG,
     INVENTORY,
     DISPOSAL,
+    EXPLORE,
 }
 
 /**
  * 菜谱工作台二级页：
  * 支持离线检索全部 165 道菜谱，按厨具/分类/品质/零稀有食材/仅看可做与体力/性价比/卖出收益多维筛选排序（#1633），
- * 并联动账号背包食材库存、多鱼分星级保留、自定义食材组、螃蟹防误烧护栏与格连料理处置预选（#1510）。
+ * 并联动账号背包食材库存、多鱼分星级保留、自定义食材组、螃蟹防误烧护栏、格连料理处置预选（#1510）与料理扫描/独立菜谱探索。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -125,6 +126,9 @@ fun RecipeWorkbenchScreen(
     onApplyCookingPlan: ((CookingPlanDocument) -> Unit)? = null,
     onLaunchDishScan: (() -> Unit)? = null,
     onLaunchDishPreselect: ((String) -> Unit)? = null,
+    onLaunchCookingInventoryScan: (() -> Unit)? = null,
+    onLaunchCookingRecipeScan: (() -> Unit)? = null,
+    onLaunchRecipeExplore: ((String) -> Unit)? = null,
     isTaskRunning: Boolean = false,
     onStopTask: (() -> Unit)? = null,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
@@ -139,11 +143,13 @@ fun RecipeWorkbenchScreen(
                 deferInitialLoad = true,
             )
     }
-    val effectiveCollectionStore = remember(effectiveBackpackStore, collectionStore) {
-        collectionStore ?: RecipeCollectionStore(
-            initialDir = effectiveBackpackStore.activeDir(),
-            deferInitialLoad = true,
-        )
+    val effectiveCollectionStore = remember(context, effectiveBackpackStore, collectionStore) {
+        collectionStore
+            ?: (context.applicationContext as? MaaFwApp)?.getOrCreateRecipeCollectionStore(deferInitialLoad = true)
+            ?: RecipeCollectionStore(
+                initialDir = effectiveBackpackStore.activeDir(),
+                deferInitialLoad = true,
+            )
     }
     val backpackState by effectiveBackpackStore.state.collectAsState()
     val collectionState by effectiveCollectionStore.state.collectAsState()
@@ -262,21 +268,29 @@ fun RecipeWorkbenchScreen(
         },
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            PrimaryTabRow(selectedTabIndex = activeTab.ordinal) {
+            PrimaryScrollableTabRow(
+                selectedTabIndex = activeTab.ordinal,
+                edgePadding = 12.dp,
+            ) {
                 Tab(
                     selected = activeTab == RecipeWorkbenchTab.CATALOG,
                     onClick = { activeTab = RecipeWorkbenchTab.CATALOG },
-                    text = { Text(stringResource(R.string.recipe_workbench_tab_catalog)) },
+                    text = { Text(stringResource(R.string.recipe_workbench_tab_catalog), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
                 Tab(
                     selected = activeTab == RecipeWorkbenchTab.INVENTORY,
                     onClick = { activeTab = RecipeWorkbenchTab.INVENTORY },
-                    text = { Text(stringResource(R.string.recipe_workbench_tab_inventory)) },
+                    text = { Text(stringResource(R.string.recipe_workbench_tab_inventory), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
                 Tab(
                     selected = activeTab == RecipeWorkbenchTab.DISPOSAL,
                     onClick = { activeTab = RecipeWorkbenchTab.DISPOSAL },
-                    text = { Text(stringResource(R.string.dish_sell_tab_label)) },
+                    text = { Text(stringResource(R.string.dish_sell_tab_label), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+                Tab(
+                    selected = activeTab == RecipeWorkbenchTab.EXPLORE,
+                    onClick = { activeTab = RecipeWorkbenchTab.EXPLORE },
+                    text = { Text(stringResource(R.string.cook_scan_tab_label), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
 
@@ -307,6 +321,22 @@ fun RecipeWorkbenchScreen(
                     recipesByName = recipesByName,
                     isTaskRunning = isTaskRunning,
                     onStopTask = onStopTask,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (activeTab == RecipeWorkbenchTab.EXPLORE) {
+                CookingExplorePanel(
+                    onTriggerInventoryScan = { onLaunchCookingInventoryScan?.invoke() },
+                    onTriggerRecipeScan = { onLaunchCookingRecipeScan?.invoke() },
+                    onStartRecipeExplore = { cfg ->
+                        // 透传当前账号实时禁用物品清单与螃蟹护栏，避免独立探索绕过背包安全策略。
+                        val launchCfg = cfg.copy(
+                            excludedItems = backpackState.excludedItems.toSet(),
+                            crabGuardEnabled = backpackState.crabGuardEnabled,
+                        )
+                        onLaunchRecipeExplore?.invoke(launchCfg.toActionParamJson())
+                    },
+                    isTaskRunning = isTaskRunning,
+                    onStopRunningTask = onStopTask,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {

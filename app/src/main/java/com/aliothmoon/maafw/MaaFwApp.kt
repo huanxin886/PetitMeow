@@ -16,7 +16,9 @@ import com.aliothmoon.maafw.capability.capabilityModule
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.cooking.CookingBackpackStore
+import com.aliothmoon.maafw.cooking.CookingScanBridge
 import com.aliothmoon.maafw.cooking.DishDisposalScanBridge
+import com.aliothmoon.maafw.cooking.RecipeCollectionStore
 import com.aliothmoon.maafw.crafting.CraftQueueRuntimeStore
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.di.AppCoroutineScope
@@ -153,6 +155,8 @@ class MaaFwApp : Application() {
     @Volatile
     private var cookingBackpackStoreInstance: CookingBackpackStore? = null
     @Volatile
+    private var recipeCollectionStoreInstance: RecipeCollectionStore? = null
+    @Volatile
     private var backpackInventoryStoreInstance: BackpackInventoryStore? = null
     @Volatile
     private var craftQueueRuntimeStoreInstance: CraftQueueRuntimeStore? = null
@@ -205,6 +209,32 @@ class MaaFwApp : Application() {
                 val defaultDir = File(statsRoot, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_BACKPACK_DIR_NAME)
                 CookingBackpackStore(defaultDir, deferInitialLoad = deferInitialLoad).also {
                     cookingBackpackStoreInstance = it
+                }
+            }
+        }
+    }
+
+    /** 获取进程级菜谱图鉴收集/解锁/熟练度仓库，跟随多账号分账目录自动切换并与扫描桥共享实例。 */
+    fun getOrCreateRecipeCollectionStore(deferInitialLoad: Boolean = false): RecipeCollectionStore {
+        recipeCollectionStoreInstance?.let { existing ->
+            if (!deferInitialLoad && !existing.isLoaded) {
+                existing.ensureLoaded()
+            }
+            return existing
+        }
+        return synchronized(backpackStoreLock) {
+            val current = recipeCollectionStoreInstance
+            if (current != null) {
+                if (!deferInitialLoad && !current.isLoaded) {
+                    current.ensureLoaded()
+                }
+                current
+            } else {
+                val statsRoot = AppPaths.storageLayoutOrNull()?.accountStatsDir
+                    ?: File(filesDir, "account_stats")
+                val defaultDir = File(statsRoot, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_BACKPACK_DIR_NAME)
+                RecipeCollectionStore(defaultDir, deferInitialLoad = deferInitialLoad).also {
+                    recipeCollectionStoreInstance = it
                 }
             }
         }
@@ -422,6 +452,7 @@ class MaaFwApp : Application() {
             settings.loaded.first { it }
             runCatching {
                 val backpackStore = getOrCreateCookingBackpackStore()
+                val recipeCollectionStore = getOrCreateRecipeCollectionStore()
                 val backpackInventoryStore = getOrCreateBackpackInventoryStore()
                 val craftQueueRuntimeStore = getOrCreateCraftQueueRuntimeStore()
                 AccountScopedStatsBus.initialize(
@@ -438,10 +469,12 @@ class MaaFwApp : Application() {
                         com.aliothmoon.maafw.stats.NeighborHandbookBus.switchStorageDir(dirs.neighborsDir)
                         com.aliothmoon.maafw.stats.NeighborReportBus.switchStorageDir(dirs.neighborsDir)
                         backpackStore.switchDir(dirs.backpackDir)
+                        recipeCollectionStore.switchDir(dirs.backpackDir)
                         backpackInventoryStore.switchDir(dirs.backpackDir)
                         craftQueueRuntimeStore.switchDir(dirs.backpackDir)
-                        // 切号时清空进程级格连料理扫价快照，防止旧账号价格缓存残留并引发跨账号误预选
+                        // 切号时清空进程级格连料理扫价与料理扫描快照，防止旧账号缓存残留导致跨账号串数据或误操作
                         DishDisposalScanBridge.clear()
+                        CookingScanBridge.clear()
                     },
                     onFirstRealAccountCreated = { accountKey, _, _, _ ->
                         // 首次识别到首个真实账号时，将旧默认账本无损合并过去，防止升级后数据看似清零
@@ -455,6 +488,13 @@ class MaaFwApp : Application() {
             }.onFailure { Timber.w(it, "account scoped stats init failed") }
             runCatching { CookingBackpackSyncBus.initialize(::getOrCreateCookingBackpackStore) }
                 .onFailure { Timber.w(it, "cooking backpack sync bus init failed") }
+            runCatching {
+                CookingScanBridge.initialize(
+                    backpackStoreProvider = ::getOrCreateCookingBackpackStore,
+                    collectionStoreProvider = ::getOrCreateRecipeCollectionStore,
+                    activeAccountKeyProvider = { AccountScopedStatsBus.registryState.value.activeAccountKey },
+                )
+            }.onFailure { Timber.w(it, "cooking scan bridge init failed") }
             runCatching {
                 BackpackSyncBus.initialize(
                     backpackStoreProvider = ::getOrCreateBackpackInventoryStore,

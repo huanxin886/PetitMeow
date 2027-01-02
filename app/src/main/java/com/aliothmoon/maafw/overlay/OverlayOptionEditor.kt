@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +37,7 @@ import com.aliothmoon.maafw.domain.standardSwitchCases
 import com.aliothmoon.maafw.domain.validateInputCandidate
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.components.MaaMarkdown
 import com.aliothmoon.maafw.ui.components.MaaPiIcon
@@ -155,7 +154,7 @@ private fun OverlaySwitchEditor(
                 )
                 if (hasCircleHelp) {
                     Icon(
-                        imageVector = Icons.Outlined.ErrorOutline,
+                        imageVector = MaaIcons.Help,
                         contentDescription = stringResource(helpSpec.contentDescriptionRes),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
@@ -256,7 +255,7 @@ private fun OverlayInputEditor(
                 MaaPiIcon(option.icon, MaaDesignTokens.IconSize.xs, null)
                 Text(text = option.label, style = MaterialTheme.typography.labelSmall)
                 Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                    imageVector = MaaIcons.Help,
                     contentDescription = stringResource(helpSpec.contentDescriptionRes),
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier

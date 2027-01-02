@@ -19,13 +19,16 @@ import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.project.DirectoryProjectSource
 import com.aliothmoon.maafw.project.ProjectLoadResult
 import com.aliothmoon.maafw.project.ProjectLoader
+import com.aliothmoon.maafw.cooking.CookingBackpackState
 import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import com.aliothmoon.maafw.stats.AlbumProgressStore
 import com.aliothmoon.maafw.stats.AlbumSyncCheckpoint
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -831,5 +834,134 @@ class RunPlanBuilderTest {
             ),
         )
         assertTrue(RunPlanBuilder.build(defWithRoutes, validConfig) is RunPlanResult.Success)
+    }
+
+    @Test
+    fun `PetitRecipeExplore injects backpack excluded_items and crab_guard_enabled without overriding explicit config`() {
+        val emptyObj = JsonObject(emptyMap())
+        val planJsonOption = OptionDefinition.Input(
+            name = "RecipeExplore_PlanJson",
+            label = "探索配置 JSON",
+            description = null,
+            fields = listOf(
+                InputFieldDefinition(
+                    name = "plan_json",
+                    label = "探索配置 JSON",
+                    description = null,
+                    default = "",
+                    pipelineType = PipelineType.StringType,
+                    verify = null,
+                    patternMessage = null,
+                ),
+            ),
+            pipelineOverride = JsonObject(
+                mapOf(
+                    "PetitRecipeExplore" to JsonObject(
+                        mapOf("custom_action_param" to JsonObject(mapOf("plan_json" to JsonPrimitive("{plan_json}")))),
+                    ),
+                ),
+            ),
+        )
+        val baseTask = definition.task("启动游戏")!!
+        val exploreTaskDef = baseTask.copy(
+            name = "PetitRecipeExplore",
+            entry = "PetitRecipeExplore",
+            optionNames = listOf("RecipeExplore_PlanJson"),
+            pipelineOverride = emptyObj,
+        )
+        val defWithExplore = definition.copy(
+            tasks = definition.tasks + exploreTaskDef,
+            options = definition.options + ("RecipeExplore_PlanJson" to planJsonOption),
+        )
+        val backpack = CookingBackpackState(
+            crabGuardEnabled = false,
+            excludedItems = listOf("30161", " 41002 ", "30161"),
+        )
+
+        // 1. 任务列表直接启动（无 plan_json）：自动注入顶层 excluded_items 与 crab_guard_enabled
+        val fromListRes = RunPlanBuilder.build(
+            definition = defWithExplore,
+            config = configWith(ConfiguredTask("PetitRecipeExplore")),
+            cookingBackpackState = backpack,
+        )
+        assertTrue(fromListRes is RunPlanResult.Success)
+        val fromListCap = (fromListRes as RunPlanResult.Success).plan.tasks.single()
+            .pipelineOverrides.single()["PetitRecipeExplore"]!!.jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals(false, fromListCap["crab_guard_enabled"]!!.jsonPrimitive.boolean)
+        assertEquals(
+            listOf("30161", "41002"),
+            fromListCap["excluded_items"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+
+        // 2. 携带部分 plan_json（未声明 excluded_items / crab_guard_enabled）：补齐缺失字段
+        val partialRes = RunPlanBuilder.build(
+            definition = defWithExplore,
+            config = configWith(
+                ConfiguredTask(
+                    taskName = "PetitRecipeExplore",
+                    optionValues = mapOf(
+                        "RecipeExplore_PlanJson" to OptionValue.Inputs(
+                            mapOf("plan_json" to """{"mode":"current","reserve":2}"""),
+                        ),
+                    ),
+                ),
+            ),
+            cookingBackpackState = backpack,
+        )
+        assertTrue(partialRes is RunPlanResult.Success)
+        val partialCap = (partialRes as RunPlanResult.Success).plan.tasks.single()
+            .pipelineOverrides.single()["PetitRecipeExplore"]!!.jsonObject["custom_action_param"]!!.jsonObject
+        val partialInner = AppJson.Lenient.parseToJsonElement(partialCap["plan_json"]!!.jsonPrimitive.content).jsonObject
+        assertEquals("current", partialInner["mode"]!!.jsonPrimitive.content)
+        assertEquals(false, partialInner["crab_guard_enabled"]!!.jsonPrimitive.boolean)
+        assertEquals(
+            listOf("30161", "41002"),
+            partialInner["excluded_items"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+
+        // 3. plan_json 已显式声明 excluded_items 与 crab_guard_enabled：严禁覆盖用户显式配置
+        val explicitRes = RunPlanBuilder.build(
+            definition = defWithExplore,
+            config = configWith(
+                ConfiguredTask(
+                    taskName = "PetitRecipeExplore",
+                    optionValues = mapOf(
+                        "RecipeExplore_PlanJson" to OptionValue.Inputs(
+                            mapOf(
+                                "plan_json" to """{"mode":"pending","crab_guard_enabled":true,"excluded_items":["99999"]}""",
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            cookingBackpackState = backpack,
+        )
+        assertTrue(explicitRes is RunPlanResult.Success)
+        val explicitCap = (explicitRes as RunPlanResult.Success).plan.tasks.single()
+            .pipelineOverrides.single()["PetitRecipeExplore"]!!.jsonObject["custom_action_param"]!!.jsonObject
+        val explicitInner = AppJson.Lenient.parseToJsonElement(explicitCap["plan_json"]!!.jsonPrimitive.content).jsonObject
+        assertEquals(true, explicitInner["crab_guard_enabled"]!!.jsonPrimitive.boolean)
+        assertEquals(
+            listOf("99999"),
+            explicitInner["excluded_items"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+
+        // 4. 畸形 plan_json 保持原样交由 C++ fail-closed 拦截
+        val malformedRes = RunPlanBuilder.build(
+            definition = defWithExplore,
+            config = configWith(
+                ConfiguredTask(
+                    taskName = "PetitRecipeExplore",
+                    optionValues = mapOf(
+                        "RecipeExplore_PlanJson" to OptionValue.Inputs(mapOf("plan_json" to "{not-valid-json")),
+                    ),
+                ),
+            ),
+            cookingBackpackState = backpack,
+        )
+        assertTrue(malformedRes is RunPlanResult.Success)
+        val malformedCap = (malformedRes as RunPlanResult.Success).plan.tasks.single()
+            .pipelineOverrides.single()["PetitRecipeExplore"]!!.jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals("{not-valid-json", malformedCap["plan_json"]!!.jsonPrimitive.content)
     }
 }
