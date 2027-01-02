@@ -583,11 +583,9 @@ void SixPondNavigator::record_online_ppd_sample(double measured_ppd) noexcept {
     if (online_ppd_samples_.size() < 16u) {
         online_ppd_samples_.push_back(measured_ppd);
     }
-    // 纯会话内存态在线平滑收敛（冷启动首测快速靠拢，后续低权重微调，永不落盘写脏配置文件）。
-    const double gain = (ppd_samples_ == 1) ? 0.65 : ((ppd_samples_ <= 3) ? 0.35 : 0.18);
-    const double bounded = (ppd_samples_ <= 1)
-                               ? measured_ppd
-                               : std::clamp(measured_ppd, 0.85 * ppd_, 1.15 * ppd_);
+    // 纯会话内存态在线平滑收敛（冷启动首测限幅防单次异常拖拉，永不落盘写脏配置文件）。
+    const double gain = (ppd_samples_ == 1) ? 0.40 : ((ppd_samples_ <= 3) ? 0.30 : 0.18);
+    const double bounded = std::clamp(measured_ppd, 0.88 * ppd_, 1.12 * ppd_);
     ppd_ = std::clamp((1.0 - gain) * ppd_ + gain * bounded, kMinValidPpd, kMaxValidPpd);
     stick_.set_calibrated_deg_per_camera_px720(1.0 / ppd_);
 }
@@ -1055,7 +1053,6 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
     const bool can_moving_turn = turbo_moving_turn && stick_.is_multitouch();
     const SixPondLegKind leg_kind = classify_leg_kind(from_station, dest_station);
     bool moved_during_turn = false;
-    bool pre_turn_sprint_ok = false;
     double moving_turn_cmd_deg = 0.0;
     double moving_turn_cmd_dx = 0.0;
     sprint_taps_this_leg_ = 0;
@@ -1064,29 +1061,11 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
         last_sprint_tap_s_ = -1e9;
     }
 
-    // 方案 A Stage A3-v3（Helium 50a8c6ef 全片实锤一分为二）：
-    // 仅在长腿（leaving_single == true，即 a2→b1 / b2→a1，开阔粉毯转角）于 burst_yaw 前用纯净 0+2 双指提前点亮冲刺（实省 ~0.48s/段）；
-    // 短腿（a1→a2 / b1→b2，含 +37° open_loop）转角余量窄，严禁前置冲刺，完整保留过弯后再点按。
-    auto try_pre_turn_sprint = [&]() -> bool {
-        if (!enable_sprint_ || rolling_entry || ctx_.mapper == nullptr) {
-            return false;
-        }
-        const Point sp_pt = ctx_.mapper->map_pt_720(960.0, 590.0);
-        if (stick_.tap_action(sp_pt, 0.045, /*resume_move=*/true)) {
-            last_sprint_tap_s_ = (ctx_.clock != nullptr) ? ctx_.clock->now_s() : 0.0;
-            ++sprint_taps_this_leg_;
-            // 方案 A Stage A8e（跨 215+ 长腿统计铁证：滚转过站 0/113=0.0% bad_yaw vs 停步长腿 5/102=4.9% 吞 45° 段）：
-            // tap_action 抬指后仅带 30ms 间隔，紧接 contact 1 burst_yaw 偶发 Unity 多指吞段；
-            // 补足 75ms 净冷却（合计 ~105ms 贴齐 kCameraSegmentGapS），同时角色已处于满速前冲零停顿。
-            (void)sleep_checked(ctx_, 0.075, deadline_s_);
-            return true;
-        }
-        return false;
-    };
-
     if (can_moving_turn && std::abs(open_loop_pre_yaw_deg) >= 5.0) {
         const double rem_deg = std::clamp(open_loop_pre_yaw_deg, 5.0, 90.0);
-        const double mid_screen_rad = (-90.0 + 0.66 * rem_deg) * (kPi / 180.0);
+        // 实测 p3_vid 云端观片铁证（00:18-00:21 b1->b2 ol=53°）：0.66*rem_deg 偏右过多易钩挂 b2 右侧抬高平台石角；
+        // 收敛至 0.52*rem_deg 干净沿池边入位，零擦角。
+        const double mid_screen_rad = (-90.0 + 0.52 * rem_deg) * (kPi / 180.0);
         CruiseControlOptions copts{};
         copts.enforce_outer_ring = true;
         copts.sprint_requested = enable_sprint_;
@@ -1123,7 +1102,7 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
         }
     } else if (can_moving_turn && std::abs(pre_turn_deg - 90.0) < 1.0) {
         // 恒定安全外弧：
-        // - SINGLE -> DOUBLE（长边）：1.8x 满速入弯（rolling_entry 或 pre_turn_sprint_ok）使用已验证外弧 -0.27π；
+        // - SINGLE -> DOUBLE（长边）：1.8x 满速入弯（rolling_entry）使用已验证外弧 -0.27π；
         // - DOUBLE -> SINGLE（短边）：温和避角弧 (-0.065π, -0.345π)。
         const bool leaving_single = !from_station.is_double();
         // 方案 A Stage A3-v6（a3e Helium 47491751 +2.3s 帧网格铁证）：
@@ -1134,12 +1113,12 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
         copts.enforce_outer_ring = true;
         copts.sprint_requested = enable_sprint_;
         if (stick_.drive_cruise(seg1_rad, 1.0, copts)) {
-            if (leaving_single) {
-                pre_turn_sprint_ok = try_pre_turn_sprint();
-            }
+            // 实测 P1/P2 铁证：静止起步瞬间在 burst_yaw 前点按 (960,590) 会被游戏起步帧/多指转角吞掉，
+            // 并导致 post-turn 点按被跳过、白等 0.60s 才开疾跑（长腿 3.27s vs 2.45s）；
+            // 改为完整做完纯净 0+1 双指 90° 过弯后立即在 t=0.02s 干净点按疾跑，既不吞段又零延迟满速。
             const double seg2_rad =
                 leaving_single
-                    ? ((rolling_entry ? -0.27 : (pre_turn_sprint_ok ? -0.36 : -0.35)) * kPi)
+                    ? ((rolling_entry ? -0.27 : -0.35) * kPi)
                     : (-0.345 * kPi);
             const double half_dx = 45.0 * ppd_;
             if (!burst_yaw(half_dx, /*resume_move=*/true)) {
@@ -1229,8 +1208,8 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
         out.error = "启动前进摇杆失败";
         return out;
     }
-    if (enable_sprint_ && !rolling_entry && !pre_turn_sprint_ok && ctx_.mapper != nullptr) {
-        // 若前置冲刺未执行（非并发回退路径），转弯结束后补按一次冲刺真中心 (960, 590)。
+    if (enable_sprint_ && !rolling_entry && ctx_.mapper != nullptr) {
+        // 非滚转进入时，转弯结束后点按一次冲刺真中心 (960, 590)。
         const double pre_tap_wait_s = moved_during_turn ? 0.020 : 0.040;
         if (sleep_checked(ctx_, pre_tap_wait_s, deadline_s_)) {
             const Point sp_pt = ctx_.mapper->map_pt_720(960.0, 590.0);
@@ -1265,6 +1244,8 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
     Image progress_ref_720{};
     double progress_ref_s = start_s;
     std::optional<double> progress_ref_edge_x;
+    int progress_ref_wpx = -1;
+    double progress_ref_cov_l = -1.0;
     bool has_smooth_left_edge = false;
     double smooth_left_edge_val = 360.0;
     int lost_edge_frames = 0;
@@ -1356,21 +1337,22 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
         }
 
         // 并发转弯落定后的在线内存 ppd 静默自校准：
-        // 严格限定 90° 双段滑转（moving_turn_cmd_deg >= 85°）且 |yaw|<=5.5°，避免 53° 单段死区拉低 ppd
-        // 与极端偏移帧（如 v2_r5 L316 yaw=6.84°）虚拉 ppd。
+        // 严格限定 90° 双段滑转（moving_turn_cmd_deg >= 85°），放宽至 |yaw|<=16.0° 且提前至 elapsed>=0.24s
+        // （在 0.36s LEG_TRIM 触发前完成双帧稳定采样），彻底打破“初始 ppd 偏低 -> 欠转 >5.5° -> 被拒采+先被 trim -> ppd 永不收敛”死锁。
         if (moved_during_turn && !online_ppd_updated && out.yaw_trims == 0 &&
-            moving_turn_cmd_deg >= 85.0 && elapsed >= 0.34 && elapsed <= 1.20 &&
-            yaw.has_value() && std::abs(*yaw) <= 5.5) {
+            moving_turn_cmd_deg >= 85.0 && elapsed >= 0.24 && elapsed <= 1.20 &&
+            yaw.has_value() && std::abs(*yaw) <= 16.0) {
             if (prev_stable_yaw_for_ppd.has_value() && std::abs(*yaw - *prev_stable_yaw_for_ppd) <= 2.2) {
                 const double avg_yaw = 0.5 * (*yaw + *prev_stable_yaw_for_ppd);
                 const double actual_deg = moving_turn_cmd_deg - avg_yaw;
-                if (actual_deg >= 35.0) {
+                if (actual_deg >= 55.0) {
                     const double obs_ppd = moving_turn_cmd_dx / actual_deg;
                     if (obs_ppd >= kMinValidPpd && obs_ppd <= kMaxValidPpd) {
                         record_online_ppd_sample(obs_ppd);
-                        log_debug("online_ppd_refine cmd=" + format_fixed(moving_turn_cmd_deg, 1) +
-                                  " yaw=" + format_fixed(avg_yaw, 2) + " obs=" + format_fixed(obs_ppd, 3) +
-                                  " ppd=" + format_fixed(ppd_, 3));
+                        detail::emit_debug(ctx_, "[SIX][PPD_REFINE] cmd=" + format_fixed(moving_turn_cmd_deg, 1) +
+                                                     " yaw=" + format_fixed(avg_yaw, 2) +
+                                                     " obs=" + format_fixed(obs_ppd, 3) +
+                                                     " ppd=" + format_fixed(ppd_, 3));
                     }
                 }
                 online_ppd_updated = true;
@@ -1421,20 +1403,94 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
         severe_yaw_streak = 0;
         null_yaw_streak = 0;
 
-        // 单层光照无关 ZNCC + 水沿位移进度脱困（彻底取代 dry_courtyard_mean_l1 与 3 模态补丁）
-        // 方案 A Stage A3（a2_closed_pivot Helium 56ea008a 实锤 leg=8 无撞墙在雪地粉毯宽通道慢走误触发 zncc_stall -2.25s）：
-        // 走廊长段提高卡死门槛至 zncc>=0.970 且持续 >=0.72s，既彻底消除宽道慢行误脱困，真卡墙仍 <0.75s 迅速脱困。
+        // Phase 2：纯静物陆地遮罩 ZNCC 秒脱困（剔除水面波纹与角色原地迈腿框，避免顶墙被水波骗过计时器触发 6.7s LEG_ERR）
         if (elapsed >= 0.45) {
-            const double stall_zncc_thresh = (leg_kind == SixPondLegKind::CorridorLong) ? 0.970 : 0.955;
-            const double stall_min_dur_s = (leg_kind == SixPondLegKind::CorridorLong) ? 0.72 : 0.58;
-            const bool moved_visual = progress_ref_720.empty() ||
-                                      (compute_roi_zncc(progress_ref_720.view(), cap.norm_720.view()) < stall_zncc_thresh);
+            const double stall_zncc_thresh = (leg_kind == SixPondLegKind::CorridorLong) ? 0.968 : 0.958;
+            const double stall_min_dur_s = (leg_kind == SixPondLegKind::CorridorLong) ? 0.55 : 0.50;
+            const auto prog_cov = compute_station_water_fractions(seg.water.mask_small.view(), dest_station);
+            auto compute_static_dry_zncc = [](const ImageView& prev_720,
+                                              const ImageView& cur_720,
+                                              const ImageView& water_mask_small) noexcept -> double {
+                if (prev_720.empty() || cur_720.empty() ||
+                    prev_720.width() != cur_720.width() || prev_720.height() != cur_720.height() ||
+                    prev_720.channels() < 3 || cur_720.channels() < 3) {
+                    return compute_roi_zncc(prev_720, cur_720);
+                }
+                const int w = prev_720.width();
+                const int h = prev_720.height();
+                const int ch_p = prev_720.channels();
+                const int ch_c = cur_720.channels();
+                const bool has_mask = !water_mask_small.empty();
+                const int mw = water_mask_small.width();
+                const int mh = water_mask_small.height();
+                const int mch = water_mask_small.channels();
+                const int x0 = std::clamp(160, 0, std::max(0, w - 1));
+                const int x1 = std::clamp(1120, x0, w);
+                const int y0 = std::clamp(120, 0, std::max(0, h - 1));
+                const int y1 = std::clamp(560, y0, h);
+
+                int n = 0;
+                double sum_a = 0.0;
+                double sum_b = 0.0;
+                double sum_aa = 0.0;
+                double sum_bb = 0.0;
+                double sum_ab = 0.0;
+                for (int y = y0; y < y1; y += 4) {
+                    const std::uint8_t* rp = prev_720.row(y);
+                    const std::uint8_t* rc = cur_720.row(y);
+                    const int my = has_mask ? std::clamp((y * mh) / std::max(1, h), 0, mh - 1) : 0;
+                    const std::uint8_t* rm = has_mask ? water_mask_small.row(my) : nullptr;
+                    for (int x = x0; x < x1; x += 4) {
+                        // 剔除角色中心框（原地迈腿动画）
+                        if (x >= 540 && x <= 740 && y >= 340 && y <= 540) continue;
+                        // 剔除水面像素（水波纹与反光干扰）
+                        if (rm != nullptr) {
+                            const int mx = std::clamp((x * mw) / std::max(1, w), 0, mw - 1);
+                            if (rm[static_cast<std::size_t>(mx) * static_cast<std::size_t>(mch)] != 0u) continue;
+                        }
+                        const std::size_t op = static_cast<std::size_t>(x) * static_cast<std::size_t>(ch_p);
+                        const std::size_t oc = static_cast<std::size_t>(x) * static_cast<std::size_t>(ch_c);
+                        const double a = 0.114 * rp[op] + 0.587 * rp[op + 1u] + 0.299 * rp[op + 2u];
+                        const double b = 0.114 * rc[oc] + 0.587 * rc[oc + 1u] + 0.299 * rc[oc + 2u];
+                        sum_a += a;
+                        sum_b += b;
+                        sum_aa += a * a;
+                        sum_bb += b * b;
+                        sum_ab += a * b;
+                        ++n;
+                    }
+                }
+                if (n < 200) {
+                    return compute_roi_zncc(prev_720, cur_720);
+                }
+                const double dn = static_cast<double>(n);
+                const double cov = sum_ab - (sum_a * sum_b) / dn;
+                const double va = sum_aa - (sum_a * sum_a) / dn;
+                const double vb = sum_bb - (sum_b * sum_b) / dn;
+                if (va < 1e-6 || vb < 1e-6) {
+                    return (std::abs(sum_a - sum_b) / dn < 2.0) ? 1.0 : 0.0;
+                }
+                return std::clamp(cov / std::sqrt(va * vb), -1.0, 1.0);
+            };
+            const double static_zncc =
+                progress_ref_720.empty()
+                    ? 0.0
+                    : compute_static_dry_zncc(progress_ref_720.view(), cap.norm_720.view(), seg.water.mask_small.view());
+            const bool moved_visual = progress_ref_720.empty() || (static_zncc < stall_zncc_thresh);
             const bool moved_edge = cur_left_edge_x.has_value() && progress_ref_edge_x.has_value() &&
                                     (std::abs(*cur_left_edge_x - *progress_ref_edge_x) >= 18.0);
-            if (moved_visual || moved_edge) {
+            // 当纯静物陆地 ZNCC >= 阈值确认背景纹丝不动时，不再允许 water_px 波动把顶墙判为移动。
+            const bool moved_water =
+                moved_visual &&
+                ((progress_ref_wpx >= 0 &&
+                  std::abs(seg.water_px - progress_ref_wpx) >= std::max(5000, progress_ref_wpx / 16)) ||
+                 (progress_ref_cov_l >= 0.0 && std::abs(prog_cov.left - progress_ref_cov_l) >= 0.06));
+            if (moved_visual || moved_edge || moved_water) {
                 progress_ref_720 = cap.norm_720;
                 progress_ref_s = now_s;
                 progress_ref_edge_x = cur_left_edge_x;
+                progress_ref_wpx = seg.water_px;
+                progress_ref_cov_l = prog_cov.left;
             } else if ((now_s - progress_ref_s) >= stall_min_dur_s && std::abs(*yaw) <= 10.0) {
                 const int max_unsticks = 2;
                 if (fast_unstick_count < max_unsticks && (now_s - last_unstick_s) >= 1.05) {
@@ -1577,11 +1633,11 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
         }
 
         // 复用同帧水掩膜与航向做拓扑确认：仅真正满速滚转进入（rolling_entry）提早至 0.52，
-        // pre_turn_sprint_ok（零速起步）保持 0.60 避免在 cov_left=55-79% 处早停入 A3/A2 L 型砖角。
+        // 零速起步保持 0.60，避免在 cov_left=55-79% 处早停入 A3/A2 L 型砖角。
         const double double_near_min = (rolling_entry && dest_station.is_double()) ? 0.52 : 0.60;
+        const auto cur_cov = compute_station_water_fractions(seg.water.mask_small.view(), dest_station);
         const bool double_cov_ready =
-            !dest_station.is_double() || elapsed >= 3.2 ||
-            (compute_station_water_fractions(seg.water.mask_small.view(), dest_station).left >= 0.80);
+            !dest_station.is_double() || elapsed >= 3.2 || (cur_cov.left >= 0.80);
         if (elapsed < earliest_s || !double_cov_ready ||
             !verify_station(dest_station, current_leg + 1, raw_view, cap.norm_720.view(), &cur_hit,
                             /*log_wait=*/false, yaw, /*allow_station_relaxed=*/false,
@@ -1626,7 +1682,8 @@ SixPondNavigator::AdvanceOutcome SixPondNavigator::advance_to_station(const SixP
                     " bad_yaw=" + std::to_string(out.bad_yaw_recoveries) +
                     " ppd=" + format_fixed(ppd_, 3) +
                     " yaw=" + format_fixed(out.landing.yaw_deg, 2) + "°" +
-                    " mark=" + std::to_string(out.landing.mark_720);
+                    " mark=" + std::to_string(out.landing.mark_720) +
+                    " sp_taps=" + std::to_string(sprint_taps_this_leg_);
                 detail::emit_debug(ctx_, leg_msg);
                 return out;
             }
@@ -2427,8 +2484,8 @@ private:
         if (!cfg_.route_only) {
             detail::ensure_rod_equipped(ctx_, cap.raw.view());
         }
-        // 若失位发生在带右池 +37° 预偏角期间，先原地回正镜头使正交水岸重新入画。
-        if (station_yaw_bias_deg_ > 5.0) {
+        // 若失位发生在带 ±37° 预偏角期间，先原地回正镜头使正交水岸重新入画。
+        if (std::abs(station_yaw_bias_deg_) > 5.0) {
             const double unwind = station_yaw_bias_deg_;
             station_yaw_bias_deg_ = 0.0;
             (void)nav_.burst_yaw(-unwind * nav_.ppd(), /*resume_move=*/false);
@@ -2622,11 +2679,32 @@ private:
                              std::optional<double> divider_x_720 = std::nullopt,
                              double score_hint = 0.90) const noexcept {
         const auto side = target_side_for_pond(pond_id);
-        if (!fish_belongs_to_pond_biased(pond_id, cx_720, cy_720)) {
+        bool in_bias_bounds = fish_belongs_to_pond_biased(pond_id, cx_720, cy_720);
+        // R41（R40 视频 02:51.0 A2 (396,309) 实锤）：+37° 右池走上南岸中段（RightPool37）后画面整体左移 ~100px，
+        // 静态 min_x_37 仍按隔堤角估算会把本池左侧真鱼误判 :bounds 丢弃！
+        // 用纯水体连通性校验：当处于 RightPool37 且鱼与右池腹心 (560, cy) 间全程连通水面（无干隔堤阻断），确认归属本池。
+        if (!in_bias_bounds && sdf != nullptr && sdf->valid() &&
+            side == std::optional<int>(1) && station_yaw_bias_deg_ > 5.0 &&
+            phys_state_.pond_side == SixPondPondSideState::RightPool37 &&
+            cx_720 >= 260.0 && cx_720 < 620.0 && cy_720 > 118.0 && cy_720 < 415.0 &&
+            sdf->dist_720(cx_720, cy_720) >= 16.0) {
+            bool connected_to_right_core = true;
+            const double target_core_x = std::max(cx_720 + 40.0, 560.0);
+            for (double sx = cx_720 + 12.0; sx <= target_core_x; sx += 12.0) {
+                if (sdf->dist_720(sx, cy_720) <= 0.0) {
+                    connected_to_right_core = false;
+                    break;
+                }
+            }
+            if (connected_to_right_core) {
+                in_bias_bounds = true;
+            }
+        }
+        if (!in_bias_bounds) {
             return false;
         }
         // 双池正视状态使用实时水体干谷分水岭隔离左右池，防止站位微偏导致固定 x=600 跨池误选。
-        if (station_yaw_bias_deg_ <= 5.0 && divider_x_720.has_value() && side.has_value() && *side != 0) {
+        if (std::abs(station_yaw_bias_deg_) <= 5.0 && divider_x_720.has_value() && side.has_value() && *side != 0) {
             if (*side < 0 && cx_720 >= *divider_x_720 - 8.0) return false;
             if (*side > 0 && cx_720 <= *divider_x_720 + 8.0) return false;
         }
@@ -2645,9 +2723,20 @@ private:
                 return false;
             }
             // 核心物理安全边距：鱼点距最近非水池壁/隔堤/混凝土唇/绿墙距离必须满足 r_safe；
-            // 高置信真鱼 r_safe=18px（滤除贴前混凝土壁 15px 无法收心死角鱼如 v2_r8 B3 (410,405)），低置信弱影 r_safe=22px。
+            // R37/R38：
+            // 1) 左抬高池（A3/B3）0° 南半区高置信真鱼放宽至 10px 并交由 -37° 转镜开阔钓起；
+            // 2) 单池（A1/B1）池心开阔内框（x∈[180,620], y∈[140,310]）高置信真鱼（>=0.72）放宽至 6px，
+            //    免疫 320x180 水体分割在水下台阶/浪花处出现 1 像素噪点孔洞把整条大鱼秒滤（R37 视频 00:36 A1 (388,237,0.92:sdf) 实锤）。
             if (sdf != nullptr && sdf->valid()) {
-                const double r_safe = (score_hint >= 0.50) ? 18.0 : 22.0;
+                const bool left_south_high_conf =
+                    (side == std::optional<int>(-1)) && (score_hint >= 0.68) &&
+                    (cx_720 >= 250.0) && (cy_720 >= 275.0 && cy_720 <= 385.0);
+                const bool single_center_high_conf =
+                    (side == std::optional<int>(0)) && (score_hint >= 0.72) &&
+                    (cx_720 >= 180.0 && cx_720 <= 620.0) && (cy_720 >= 140.0 && cy_720 <= 310.0);
+                const double r_safe = single_center_high_conf
+                                          ? 6.0
+                                          : (left_south_high_conf ? 10.0 : ((score_hint >= 0.50) ? 18.0 : 22.0));
                 if (sdf->dist_720(cx_720, cy_720) < r_safe) {
                     return false;
                 }
@@ -2663,7 +2752,8 @@ private:
                              const Point& feet_pt,
                              bool force_strong_shore_hug,
                              const SixPondPoolBox& pool_box,
-                             std::optional<double> divider_x_720 = std::nullopt) {
+                             std::optional<double> divider_x_720 = std::nullopt,
+                             SixPondShoreMargins shore = {}) {
         const bool pool_changed = (last_cast_pond_ != pond_id);
         const double mapper_s = (ctx_.mapper != nullptr) ? std::max(0.25, ctx_.mapper->scale()) : 1.0;
         const double target_x_720 = static_cast<double>(target_pt.x) / mapper_s;
@@ -2676,7 +2766,7 @@ private:
             force_strong_shore_hug, station_pivoted_, pool_changed,
             last_pivot_ang_, phys_state_.last_target_x_720,
             target_x_720, target_y_720, feet_x_720, feet_y_720,
-            pool_box, divider_x_720);
+            pool_box, divider_x_720, shore);
         if (!plan.should_pivot) {
             return false;
         }
@@ -2690,7 +2780,9 @@ private:
             last_cast_pond_ = std::string(pond_id);
             phys_state_.last_target_x_720 = target_x_720;
             if (left_pool) {
-                phys_state_.pond_side = SixPondPondSideState::LeftPool;
+                phys_state_.pond_side = (station_yaw_bias_deg_ < -5.0)
+                                            ? SixPondPondSideState::LeftPool37
+                                            : SixPondPondSideState::LeftPool;
             } else if (right_pool) {
                 phys_state_.pond_side = (station_yaw_bias_deg_ > 5.0)
                                             ? SixPondPondSideState::RightPool37
@@ -2698,11 +2790,27 @@ private:
             } else {
                 phys_state_.pond_side = SixPondPondSideState::SinglePool;
             }
+            bool did_face_tap = false;
+            if (plan.has_face_tap && plan.face_dur_s > 0.0) {
+                if (internal::sleep_checked(ctx_, 0.018, deadline_s_) &&
+                    stick_.step_move(plan.face_angle_rad, plan.face_mag, plan.face_dur_s, /*release_after=*/true)) {
+                    last_pivot_ang_ = plan.face_angle_rad;
+                    did_face_tap = true;
+                }
+            }
             emit_six_trace("[SIX][PIVOT] pond=" + std::string(pond_id) +
                            " ang=" + format_fixed(plan.angle_rad * 180.0 / kPi, 1) +
                            "° mag=" + format_fixed(plan.mag, 2) +
                            " dur=" + format_fixed(plan.dur_s * 1000.0, 0) + "ms" +
+                           (did_face_tap
+                                ? (" face=" + format_fixed(plan.face_angle_rad * 180.0 / kPi, 1) + "°/" +
+                                   format_fixed(plan.face_dur_s * 1000.0, 0) + "ms")
+                                : std::string{}) +
                            (divider_x_720.has_value() ? (" div=" + format_fixed(*divider_x_720, 0)) : std::string{}) +
+                           (shore.valid
+                                ? (" curb=" + format_fixed(shore.d_curb_720, 0) +
+                                   " dclr=" + format_fixed(shore.div_clear_720, 0))
+                                : std::string{}) +
                            (force_strong_shore_hug ? " strong=1" : ""));
             (void)internal::sleep_checked(ctx_, plan.settle_s, deadline_s_);
             return true;
@@ -2871,7 +2979,11 @@ private:
         res.cov_right = cov.right;
         last_cov_right_ = cov.right;
 
-        if (station_yaw_bias_deg_ > 5.0 && target_side_for_pond(pond_id) == std::optional<int>(1)) {
+        const auto target_side = target_side_for_pond(pond_id);
+        const bool yaw_biased_active_pool =
+            (station_yaw_bias_deg_ > 5.0 && target_side == std::optional<int>(1)) ||
+            (station_yaw_bias_deg_ < -5.0 && target_side == std::optional<int>(-1));
+        if (yaw_biased_active_pool) {
             if (res.scene.water.mask_small.empty() || res.scene.water_px < 12000) {
                 res.water_unclear = true;
                 res.error = std::string(station.name) + " 预偏镜下暂未确认 " + std::string(pond_id) + " 水面";
@@ -2897,7 +3009,7 @@ private:
 
         // 单帧 320x180 水体 SDF 距离场（<0.25ms）：同时产出隔堤干谷、活动池稳健包围盒与几何水心。
         res.sdf = compute_water_sdf_small(res.scene.water.mask_small.view());
-        if (station.is_double() && station_yaw_bias_deg_ <= 5.0 && res.sdf.valid()) {
+        if (station.is_double() && std::abs(station_yaw_bias_deg_) <= 5.0 && res.sdf.valid()) {
             res.divider_x_720 = res.sdf.find_double_divider_x_720();
         }
         const int pond_side_val = target_side_for_pond(pond_id).value_or(0);
@@ -2948,7 +3060,7 @@ private:
         res.raw_count = static_cast<int>(raw_hits.size());
 
         // 双池站左池（A3/B3, bias==0°）全图检鱼结果已完整覆盖右侧邻池（A2/B2）：缓存供右池 0ms 复用首扫或双空直跳。
-        if (cfg_.six_pond_turbo_v4 && station.is_double() && station_yaw_bias_deg_ < 5.0 &&
+        if (cfg_.six_pond_turbo_v4 && station.is_double() && std::abs(station_yaw_bias_deg_) < 5.0 &&
             pond_id == station.ponds[0]) {
             const std::string_view right_pond = station.ponds[1];
             bool right_has_valid = false;
@@ -3079,1154 +3191,6 @@ private:
         return res;
     }
 
-    // 六池专属甩狙 2.0：3 通道镜头平移抵消在线增益（kx / ky_up / ky_dn）+ 2 次判定直达鱼影极速抛竿。
-    // 严格隔离在 SixPondFishingSession 内部，零修改共享 aim/ 与其他钓鱼任务；完整保留体力、红球、防落水干撤与双帧实线门禁。
-    AimCastOutcome run_six_pond_flick_cast_v2(
-        std::string_view pond_id,
-        Point target_xy,
-        double timeout_s,
-        const ImageView& cancel_mask_small,
-        const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn,
-        const LocalFishDetectFn& local_fish_detect_fn,
-        const std::function<bool(const ImageView&, Point)>& authorize_release,
-        Point feet_pt,
-        SixPondFlickScene scene,
-        bool near_elevated_south_wall) {
-        AimCastOutcome res{};
-        if (ctx_.frames == nullptr || ctx_.touch == nullptr || ctx_.clock == nullptr ||
-            ctx_.mapper == nullptr || ctx_.vision == nullptr) {
-            res.cancelled = true;
-            res.status = AimCastStatus::Cancelled;
-            return res;
-        }
-        PETIT_OP_SPAN(common::OpCategory::Action, "cast");
-        services::clear_last_aim_stamina_abort_record();
-
-        const double aim_started_s = ctx_.clock->now_s();
-        const Point cast_pt = ctx_.mapper->cast_stick_center();
-        const double s = std::max(0.25, ctx_.mapper->scale());
-        const int frame_w = std::max(1, ctx_.mapper->frame_width());
-        const int frame_h = std::max(1, ctx_.mapper->frame_height());
-        const int phys_short_side = resolve_display_short_side(frame_h, 0);
-        const int eff_dpi = resolve_display_dpi(phys_short_side, 0);
-        const double dpi_ratio = std::clamp(reticle_radial_gain_720(phys_short_side, eff_dpi) / 1.72, 0.55, 2.20);
-        SixPondFlickGain live_gain = flick_gains_.get(scene, dpi_ratio);
-
-        constexpr double kMaxStickR720 = 420.0;
-        const Rect safe = ctx_.mapper->safe_rect();
-        const int safe_x0 = std::clamp(safe.x, 0, frame_w - 1);
-        const int safe_y0 = std::clamp(safe.y, 0, frame_h - 1);
-        const int safe_x1 = std::clamp(safe.right() - 1, safe_x0, frame_w - 1);
-        const int safe_y1 = std::clamp(safe.bottom() - 1, safe_y0, frame_h - 1);
-        const int min_dx = static_cast<int>(std::lround(500.0 * s));
-        const int min_dy = static_cast<int>(std::lround(100.0 * s));
-        const int drag_x0 = std::clamp(std::max(safe_x0, min_dx), safe_x0,
-                                       std::max(safe_x0, cast_pt.x - static_cast<int>(std::lround(120.0 * s))));
-        const int drag_y0 = std::clamp(std::max(safe_y0, min_dy), safe_y0,
-                                       std::max(safe_y0, cast_pt.y - static_cast<int>(std::lround(120.0 * s))));
-        const int right_bottom_margin = static_cast<int>(std::lround(12.0 * s));
-        const int drag_x1 = std::max(drag_x0, safe_x1 - right_bottom_margin);
-        const int drag_y1 = std::max(drag_y0, safe_y1 - right_bottom_margin);
-
-        const ReticleClassifierAI* reticle_ai =
-            (cfg_.use_onnx && ai_.reticle_cls != nullptr && ai_.reticle_cls->ready())
-                ? ai_.reticle_cls
-                : ((cfg_.use_onnx && ctx_.coastal_ai != nullptr && ctx_.coastal_ai->reticle.ready())
-                       ? &ctx_.coastal_ai->reticle
-                       : nullptr);
-
-        // 遥测计数（输出与既有 [TELEM][AIM] 完全同构，保持 KPI 解析零改动）
-        double first_hit_ms = -1.0;
-        double verify2_ms = 0.0;
-        double cap_ms = 0.0;
-        int cap_calls = 0;
-        double bobber_ms = 0.0;
-        int bobber_calls = 0;
-        double fish_ms = 0.0;
-        int fish_calls = 0;
-        int verify2_passes = 0;
-        int verify2_nudges = 0;
-        int verify2_relocates = 0;
-        double cancel_ms = 0.0;
-        int loop_frames = 0;
-        double first_reticle_ms = -1.0;
-        double first_jump_ms = -1.0;
-        double init_dist_720 = -1.0;
-        double jump1_err_720 = -1.0;
-        double final_dist_720 = -1.0;
-        double final_dy_720 = 0.0;
-        std::string cancel_reason = "none";
-
-        double stick_x = 0.0;
-        double stick_y = 0.0;
-        int cur_ax = std::clamp(cast_pt.x, drag_x0, drag_x1);
-        int cur_ay = std::clamp(cast_pt.y, drag_y0, drag_y1);
-        bool reticle_ever_seen = false;
-        bool knob_red_ever_seen = false;
-        bool ever_clipped = false;
-        bool capture_aborted = false;
-        double last_knob_red_720 = 0.0;
-        BobberState last_seen_state = BobberState::None;
-        std::optional<Point> prev_bobber;
-        double last_aim_ring_yolo_t = -1e9;
-        int visual_stamina_streak = 0;
-        double last_stamina_ocr_t = aim_started_s - 1.0;
-        services::EatTriggerSource pending_stamina_trigger = services::EatTriggerSource::None;
-        FoodStatus last_stamina_food_status{};
-        bool has_last_stamina_food_status = false;
-
-        auto emit_telem = [&]() {
-            const double total_ms = std::max(0.0, (ctx_.clock->now_s() - aim_started_s) * 1000.0);
-            funnel_.record_stage_ms(FunnelStage::Aim, total_ms);
-            if (first_hit_ms >= 0.0) funnel_.record_stage_ms(FunnelStage::AimFirstLocate, first_hit_ms);
-            if (verify2_passes > 0) funnel_.record_stage_ms(FunnelStage::AimSecondVerify, verify2_ms);
-            PETIT_DBG_LOG(
-                ctx_,
-                "[TELEM][AIM] algo=six_pond strat=six_pond_flick_v2 status=" +
-                    std::string(aim_status_to_tag(res.status)) +
-                    " total_ms=" + std::to_string(static_cast<int>(std::lround(total_ms))) +
-                    " locate1_ms=" + std::to_string(first_hit_ms >= 0.0 ? static_cast<int>(std::lround(first_hit_ms)) : -1) +
-                    " verify2_ms=" + std::to_string(static_cast<int>(std::lround(verify2_ms))) +
-                    " cap_ms=" + std::to_string(static_cast<int>(std::lround(cap_ms))) +
-                    " cap_n=" + std::to_string(cap_calls) +
-                    " model_ms=" + std::to_string(static_cast<int>(std::lround(bobber_ms + fish_ms))) +
-                    " bobber_ms=" + std::to_string(static_cast<int>(std::lround(bobber_ms))) +
-                    " bobber_n=" + std::to_string(bobber_calls) +
-                    " fish_ms=" + std::to_string(static_cast<int>(std::lround(fish_ms))) +
-                    " fish_n=" + std::to_string(fish_calls) +
-                    " v_pass=" + std::to_string(verify2_passes) +
-                    " v_nudge=" + std::to_string(verify2_nudges) +
-                    " v_reloc=" + std::to_string(verify2_relocates) +
-                    " cancel_ms=" + std::to_string(static_cast<int>(std::lround(cancel_ms))) +
-                    " frames=" + std::to_string(loop_frames) +
-                    " ret_ms=" + std::to_string(first_reticle_ms >= 0.0 ? static_cast<int>(std::lround(first_reticle_ms)) : -1) +
-                    " jump1_ms=" + std::to_string(first_jump_ms >= 0.0 ? static_cast<int>(std::lround(first_jump_ms)) : -1) +
-                    " init_d=" + std::to_string(init_dist_720 >= 0.0 ? static_cast<int>(std::lround(init_dist_720)) : -1) +
-                    " j1_d=" + std::to_string(jump1_err_720 >= 0.0 ? static_cast<int>(std::lround(jump1_err_720)) : -1) +
-                    " fin_d=" + std::to_string(final_dist_720 >= 0.0 ? static_cast<int>(std::lround(final_dist_720)) : -1) +
-                    " fin_dy=" + std::to_string(static_cast<int>(std::lround(final_dy_720))) +
-                    " kx=" + std::to_string(static_cast<int>(std::lround(live_gain.kx * 100.0))) +
-                    "% ky=" + std::to_string(static_cast<int>(std::lround(live_gain.ky_up * 100.0))) +
-                    "% reason=" + cancel_reason);
-        };
-
-        auto capture_frame = [&]() -> Result<Image> {
-            const double t0 = ctx_.clock->now_s();
-            auto cap = ctx_.frames->capture();
-            const double dt = std::max(0.0, (ctx_.clock->now_s() - t0) * 1000.0);
-            cap_ms += dt;
-            ++cap_calls;
-            funnel_.record_stage_ms(FunnelStage::Capture, dt);
-            return cap;
-        };
-
-        auto detect_bobber = [&](const ImageView& fv, std::optional<Point> pred, int none_streak_cur) -> BobberHit {
-            const double t0 = ctx_.clock->now_s();
-            BobberHit out = ctx_.vision->bobber.detect(fv, *ctx_.mapper, pred, reticle_ai, cfg_.use_onnx);
-            const std::optional<Point> anchor_pred =
-                pred.has_value()
-                    ? pred
-                    : ((res.final_bobber.x > 0 && res.final_bobber.y > 0)
-                           ? std::optional<Point>(res.final_bobber)
-                           : res.initial_bobber);
-            // 连续 2 帧无圈时按 0.25s 节流借 6 类 aim_ring YOLO 找回，再经 reticle_cls 单一真源复核。
-            if (out.state == BobberState::None && none_streak_cur >= 2 && cfg_.use_onnx &&
-                ctx_.coastal_ai != nullptr && ctx_.coastal_ai->fish.ready() &&
-                ctx_.coastal_ai->fish.is_multiclass_6() && (t0 - last_aim_ring_yolo_t) >= 0.25) {
-                last_aim_ring_yolo_t = t0;
-                const auto all = ctx_.coastal_ai->fish.detect_all_classes(
-                    fv, /*conf_fish=*/2.0, /*conf_gold=*/2.0, /*conf_bobber=*/2.0, /*conf_aim_ring=*/0.40, 0.45);
-                const FishDetBox* best = nullptr;
-                double best_key = -1e9;
-                for (const auto& ring : all.aim_rings) {
-                    const Point pt{static_cast<int>(std::lround(0.5 * (ring.x1 + ring.x2))),
-                                   static_cast<int>(std::lround(0.5 * (ring.y1 + ring.y2)))};
-                    double key = ring.score;
-                    if (anchor_pred.has_value()) {
-                        const double d720 = std::hypot(static_cast<double>(pt.x - anchor_pred->x),
-                                                       static_cast<double>(pt.y - anchor_pred->y)) / s;
-                        if (d720 > 320.0) continue;
-                        key -= d720 * 0.0005;
-                    }
-                    if (best == nullptr || key > best_key) {
-                        best = &ring;
-                        best_key = key;
-                    }
-                }
-                if (best != nullptr && reticle_ai != nullptr && reticle_ai->ready()) {
-                    const Point pt{static_cast<int>(std::lround(0.5 * (best->x1 + best->x2))),
-                                   static_cast<int>(std::lround(0.5 * (best->y1 + best->y2)))};
-                    const bool is_solid = (best->raw_class_id == kBppFishClassAimSolid);
-                    if (const auto cls = reticle_ai->classify(fv, pt.x, pt.y, s, 1.0); cls.has_value()) {
-                        const double p_none = cls->probs[static_cast<std::size_t>(ReticleClass::None)];
-                        const double p_miss = cls->probs[static_cast<std::size_t>(ReticleClass::Miss)];
-                        const double p_solid = cls->probs[static_cast<std::size_t>(ReticleClass::Solid)];
-                        const double p_red = cls->probs[static_cast<std::size_t>(ReticleClass::Red)];
-                        BobberState resolved = BobberState::None;
-                        if (p_none >= 0.80 ||
-                            (cls->label == ReticleClass::None && p_solid < 0.25 && p_miss < 0.25 && p_red < 0.25)) {
-                            resolved = BobberState::None;
-                        } else if (p_red >= 0.65 && p_red >= p_solid && p_red >= p_miss) {
-                            resolved = BobberState::Red;
-                        } else if ((p_solid >= 0.72 || (is_solid && p_solid >= 0.50)) &&
-                                   p_solid > p_miss && p_miss < 0.25) {
-                            resolved = BobberState::Hit;
-                        } else {
-                            resolved = BobberState::Miss;
-                        }
-                        if (resolved != BobberState::None) {
-                            out.center = pt;
-                            out.score = (resolved == BobberState::Red) ? p_red : best->score;
-                            out.state = resolved;
-                            out.ai_used = true;
-                            out.ai_label = cls->label;
-                            out.ai_confidence = cls->confidence;
-                            out.ai_probs = cls->probs;
-                        }
-                    }
-                }
-            }
-            // 防误检右侧 HUD 按钮区虚假红圈。
-            if (out.state == BobberState::Red && anchor_pred.has_value()) {
-                const int right_hud_x = static_cast<int>(std::lround(safe.right() - 200.0 * s));
-                const int right_hud_y = static_cast<int>(std::lround(safe.y + 270.0 * s));
-                const double jump_720 =
-                    std::hypot(static_cast<double>(out.center.x - anchor_pred->x),
-                               static_cast<double>(out.center.y - anchor_pred->y)) / s;
-                if (out.center.x >= right_hud_x && out.center.y >= right_hud_y && jump_720 > 300.0) {
-                    out = BobberHit{};
-                }
-            }
-            const double dt = std::max(0.0, (ctx_.clock->now_s() - t0) * 1000.0);
-            bobber_ms += dt;
-            ++bobber_calls;
-            funnel_.record_stage_ms(FunnelStage::Recognition, dt);
-            return out;
-        };
-
-        auto detect_fish_local = [&](const ImageView& fv, Point center, int half_720) -> std::vector<FishShadow> {
-            const double t0 = ctx_.clock->now_s();
-            std::vector<FishShadow> hits;
-            if (local_fish_detect_fn) {
-                const int half = std::max(120, static_cast<int>(std::lround(static_cast<double>(half_720) * s)));
-                const int x0 = std::clamp(center.x - half, 0, std::max(0, fv.width() - 1));
-                const int y0 = std::clamp(center.y - half, 0, std::max(0, fv.height() - 1));
-                const int x1 = std::clamp(center.x + half, x0 + 1, fv.width());
-                const int y1 = std::clamp(center.y + half, y0 + 1, fv.height());
-                hits = local_fish_detect_fn(fv, Rect{x0, y0, x1 - x0, y1 - y0});
-            }
-            if (hits.empty() && live_fish_detect_fn) {
-                hits = live_fish_detect_fn(fv);
-            }
-            const double dt = std::max(0.0, (ctx_.clock->now_s() - t0) * 1000.0);
-            fish_ms += dt;
-            ++fish_calls;
-            funnel_.record_stage_ms(FunnelStage::Recognition, dt);
-            return hits;
-        };
-
-        auto abort_stamina = [&](const Image& frame, services::EatTriggerSource trigger) -> AimCastOutcome {
-            const services::EatTriggerSource resolved =
-                (trigger != services::EatTriggerSource::None)
-                    ? trigger
-                    : ((pending_stamina_trigger != services::EatTriggerSource::None)
-                           ? pending_stamina_trigger
-                           : services::EatTriggerSource::AimLowStaminaToast);
-            FoodStatus diag = last_stamina_food_status;
-            if (!has_last_stamina_food_status && ctx_.food != nullptr && !frame.empty()) {
-                diag = ctx_.food->inspect(frame.view(), *ctx_.mapper);
-            }
-            services::AimStaminaAbortRecord rec{};
-            rec.trigger = resolved;
-            rec.zero_score = diag.zero_score;
-            rec.zero_geom_ok = diag.zero_geometry_ok;
-            rec.toast_score = diag.toast_score;
-            rec.slot_visible = diag.food_slot_visible;
-            rec.food_configured = diag.food_configured;
-            rec.eat_pt = ctx_.mapper->bottom_anchored_point("eat_button");
-            services::set_last_aim_stamina_abort_record(rec);
-            res.stamina_exhausted = true;
-            res.cancelled = true;
-            res.cast_released = false;
-            res.status = AimCastStatus::StaminaExhausted;
-            res.last_frame = frame.clone();
-            if (!ctx_.touch->up(0)) ctx_.touch->release_all();
-            cancel_reason = "stamina";
-            emit_telem();
-            return res;
-        };
-
-        // 安全干岸撤竿：未见圈或强红球 (>=500px) 零拖直接抬指防抬镜；其余沿脚底干步道 3 段拉红后松手。
-        auto cancel_flick_cast = [&](bool already_invalid, double knob_red_hint = -1.0) {
-            const double c_t0 = ctx_.clock->now_s();
-            if (ctx_.should_stop() || capture_aborted) {
-                if (!ctx_.touch->up(0)) ctx_.touch->release_all();
-                res.cancelled = true;
-                res.cast_released = false;
-                cancel_ms += std::max(0.0, (ctx_.clock->now_s() - c_t0) * 1000.0);
-                return;
-            }
-            const bool stick_displaced = (std::hypot(stick_x, stick_y) >= 4.0);
-            const bool never_saw =
-                !reticle_ever_seen && !knob_red_ever_seen &&
-                (last_seen_state == BobberState::None) &&
-                (res.final_bobber.x == 0 && res.final_bobber.y == 0) &&
-                !stick_displaced;
-            const double cur_red = (knob_red_hint >= 0.0) ? knob_red_hint : last_knob_red_720;
-            // 严守双场景零误落水干撤（v3_r13 Helium 71df833e + v3_r14 Helium 232daa5c + v3_r15 Helium 243f1fdc 实锤）：
-            // 1) 已确认强红球 (>=500px，含原地 start_red 与已拖到池沿的 dragged_red)：原地直接抬指免拖，严禁反向拖回水中；
-            // 2) 仅 zero_detect 轻推后仍未见圈（!reticle_ever_seen && stick_displaced）：先 3 步归中回 cast_pt 等 75ms 再抬指。
-            const bool strong_red_exempt = already_invalid && (cur_red >= 500.0);
-            bool red_confirmed = strong_red_exempt;
-            if (stick_displaced && !reticle_ever_seen) {
-                for (int step = 1; step <= 3 && !ctx_.should_stop(); ++step) {
-                    const double f = static_cast<double>(step) / 3.0;
-                    const int tx = static_cast<int>(std::lround(cur_ax + (cast_pt.x - cur_ax) * f));
-                    const int ty = static_cast<int>(std::lround(cur_ay + (cast_pt.y - cur_ay) * f));
-                    (void)ctx_.touch->move(0, tx, ty);
-                    if (step < 3) ctx_.clock->sleep_s(0.012);
-                }
-                cur_ax = cast_pt.x;
-                cur_ay = cast_pt.y;
-                stick_x = 0.0;
-                stick_y = 0.0;
-                ctx_.clock->sleep_s(0.075);
-                red_confirmed = already_invalid;
-            } else if (!never_saw && !strong_red_exempt) {
-                Point cancel_pt = ctx_.mapper->has_point("cast_cancel")
-                                      ? ctx_.mapper->point("cast_cancel")
-                                      : ctx_.mapper->map_pt_720(1136.0, 360.0);
-                if (res.final_bobber.x != 0 || res.final_bobber.y != 0) {
-                    const double dx = static_cast<double>(feet_pt.x - res.final_bobber.x);
-                    const double dy = static_cast<double>(feet_pt.y - res.final_bobber.y);
-                    const double len = std::hypot(dx, dy);
-                    if (len >= 12.0 * s) {
-                        double best_ux = dx / len;
-                        double best_uy = dy / len;
-                        if (!cancel_mask_small.empty() && cancel_mask_small.channels() == 1) {
-                            const double base_ang = std::atan2(dy, dx);
-                            const double sx_m = static_cast<double>(cancel_mask_small.width()) / static_cast<double>(frame_w);
-                            const double sy_m = static_cast<double>(cancel_mask_small.height()) / static_cast<double>(frame_h);
-                            const double dry_max_y = static_cast<double>(frame_h) * 0.86;
-                            auto is_dry = [&](double fx, double fy) -> bool {
-                                if (fx < 0.0 || fx >= frame_w || fy < 0.0 || fy >= dry_max_y) return false;
-                                const int mx = std::clamp(static_cast<int>(std::lround(fx * sx_m)), 0, cancel_mask_small.width() - 1);
-                                const int my = std::clamp(static_cast<int>(std::lround(fy * sy_m)), 0, cancel_mask_small.height() - 1);
-                                return *cancel_mask_small.ptr(mx, my) == 0;
-                            };
-                            double best_d = 1e9;
-                            for (int i = 0; i < 8; ++i) {
-                                const double ang = base_ang + static_cast<double>(i) * (kPi * 0.25);
-                                const double ux = std::cos(ang);
-                                const double uy = std::sin(ang);
-                                for (double d720 = 28.0; d720 <= 220.0; d720 += 24.0) {
-                                    if (is_dry(res.final_bobber.x + ux * d720 * s, res.final_bobber.y + uy * d720 * s) &&
-                                        is_dry(res.final_bobber.x + ux * (d720 + 32.0) * s, res.final_bobber.y + uy * (d720 + 32.0) * s)) {
-                                        const double score = d720 + (i == 0 ? 0.0 : 25.0);
-                                        if (score < best_d) {
-                                            best_d = score;
-                                            best_ux = ux;
-                                            best_uy = uy;
-                                        }
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        const double r_req = std::min(320.0, kMaxStickR720);
-                        cancel_pt = Point{
-                            std::clamp(static_cast<int>(std::lround(cast_pt.x + best_ux * r_req * s)), drag_x0, drag_x1),
-                            std::clamp(static_cast<int>(std::lround(cast_pt.y + best_uy * r_req * s)), drag_y0, drag_y1),
-                        };
-                    }
-                }
-                for (int step = 1; step <= 3 && !ctx_.should_stop(); ++step) {
-                    const double f = static_cast<double>(step) / 3.0;
-                    const int tx = static_cast<int>(std::lround(cur_ax + (cancel_pt.x - cur_ax) * f));
-                    const int ty = static_cast<int>(std::lround(cur_ay + (cancel_pt.y - cur_ay) * f));
-                    (void)ctx_.touch->move(0, tx, ty);
-                    if (step < 3) ctx_.clock->sleep_s(0.014);
-                }
-                cur_ax = cancel_pt.x;
-                cur_ay = cancel_pt.y;
-                int red_streak_cancel = 0;
-                for (int poll = 0; poll < 6 && !ctx_.should_stop(); ++poll) {
-                    ctx_.clock->sleep_s(0.036);
-                    auto chk = capture_frame();
-                    if (!chk.ok()) break;
-                    const auto kr = BobberDetector::detect_cast_knob_red_invalid(chk.value.view(), *ctx_.mapper, cast_pt);
-                    if (kr.is_red_invalid && kr.red_pixels_720 >= 400.0) {
-                        if (++red_streak_cancel >= 2) {
-                            red_confirmed = true;
-                            break;
-                        }
-                    } else {
-                        red_streak_cancel = 0;
-                    }
-                }
-            }
-            const double up_ts_cancel = ctx_.clock->now_s();
-            if (!ctx_.touch->up(0)) {
-                ctx_.touch->release_all();
-            }
-            if (!ctx_.should_stop() && ctx_.hud_probe != nullptr) {
-                bool idle_restored = false;
-                Image last_after;
-                for (int p = 0; p < 10 && !ctx_.should_stop(); ++p) {
-                    ctx_.clock->sleep_s(0.045);
-                    auto chk = capture_frame();
-                    if (!chk.ok()) break;
-                    if (ctx_.hud_probe->is_idle_hud(chk.value.view(), *ctx_.mapper)) {
-                        idle_restored = true;
-                        break;
-                    }
-                    last_after = std::move(chk.value);
-                }
-                // 终极防落水锁死保险：抬手后仍未恢复空闲 HUD 且确认在钓态（或曾拉偏摇杆）时，主动安全收竿清场！
-                if (!idle_restored && !last_after.empty() && !ctx_.should_stop()) {
-                    const bool active_cast =
-                        TemplateHudProbe::is_positive_active_fishing_hud(last_after.view(), *ctx_.mapper) ||
-                        (!red_confirmed && stick_displaced);
-                    if (active_cast) {
-                        const double wait_left = 0.90 - (ctx_.clock->now_s() - up_ts_cancel);
-                        if (wait_left > 0.0) ctx_.clock->sleep_s(wait_left);
-                        if (!ctx_.should_stop()) {
-                            auto fcap = capture_frame();
-                            const ImageView rv = fcap.ok() ? fcap.value.view() : last_after.view();
-                            if (!ctx_.hud_probe->is_idle_hud(rv, *ctx_.mapper)) {
-                                (void)retract_line_if_active_detailed(ctx_, rv, 0.0, nullptr, 3);
-                                nav_.log_debug("[SIX][FLICK] cancel_cast wet-release auto retracted");
-                            }
-                        }
-                    }
-                }
-            }
-            res.cancelled = true;
-            res.cast_released = false;
-            cancel_ms += std::max(0.0, (ctx_.clock->now_s() - c_t0) * 1000.0);
-        };
-
-        auto check_frame_stamina_and_toasts = [&](const Image& frame, bool reticle_vis, bool is_red,
-                                                  int none_streak_cur, bool& out_rejected) -> bool {
-            out_rejected = false;
-            const ImageView fv = frame.view();
-            bool stamina_healthy = false;
-            if (ctx_.food != nullptr) {
-                const FoodStatus fst = ctx_.food->inspect(fv, *ctx_.mapper);
-                last_stamina_food_status = fst;
-                has_last_stamina_food_status = true;
-                if (fst.hunger_zero || fst.low_stamina_toast) {
-                    if (++visual_stamina_streak >= 2) {
-                        pending_stamina_trigger = fst.hunger_zero
-                                                      ? services::EatTriggerSource::AimHungerZero
-                                                      : services::EatTriggerSource::AimLowStaminaToast;
-                        return true;
-                    }
-                } else {
-                    visual_stamina_streak = 0;
-                    stamina_healthy = !fst.food_bag_open;
-                }
-            }
-            const double now = ctx_.clock->now_s();
-            const bool need_ocr =
-                ctx_.ocr != nullptr &&
-                (!stamina_healthy || is_red || (!reticle_vis && none_streak_cur >= 2)) &&
-                ((now - last_stamina_ocr_t) >= 0.35) &&
-                fishing_core::has_center_toast_pill(fv, *ctx_.mapper);
-            if (need_ocr) {
-                last_stamina_ocr_t = now;
-                const auto texts = fishing_core::ocr_center_toast_cached(ctx_, fv);
-                if (is_no_stamina_texts(texts)) {
-                    pending_stamina_trigger = services::EatTriggerSource::AimOcrNoStamina;
-                    return true;
-                }
-                if (is_reject_cast_texts(texts)) {
-                    out_rejected = true;
-                }
-            }
-            return false;
-        };
-
-        // 0. 按下抛竿键（含单帧黑屏瞬态重试保护）
-        double down_ts = ctx_.clock->now_s();
-        bool down_ok = false;
-        for (int attempt = 1; attempt <= 2 && !ctx_.should_stop(); ++attempt) {
-            down_ts = ctx_.clock->now_s();
-            if (ctx_.touch->down(0, cast_pt.x, cast_pt.y)) {
-                down_ok = true;
-                break;
-            }
-            if (attempt == 1) {
-                ctx_.clock->sleep_s(0.120);
-                (void)capture_frame();
-            }
-        }
-        if (!down_ok) {
-            res.cancelled = true;
-            res.status = ctx_.should_stop() ? AimCastStatus::Stopped : AimCastStatus::Cancelled;
-            cancel_reason = "touch_down_failed";
-            emit_telem();
-            return res;
-        }
-        // 实测出圈时间恒 >=320ms；初等 0.215s 跳过前 3 帧无效截帧+模型开销且避开缩镜初帧抖动。
-        ctx_.clock->sleep_s(0.215);
-
-        const double started = ctx_.clock->now_s();
-        res.final_fish = target_xy;
-        Point cur_fish = target_xy;
-        bool ever_saw_real_fish = false;
-        double last_real_fish_t = started;
-
-        // Phase 0：等待抛竿白圈首次出现（通常 t≈330–360ms），期间同步守卫低体力、t>=0.28s 起手红球挽救与零检出 48px 推圈唤醒。
-        Image spawn_frame;
-        BobberHit spawn_bh{};
-        int spawn_none_streak = 0;
-        int spawn_red_streak = 0;
-        bool tried_zero_detect_nudge = false;
-        while (!ctx_.should_stop() && (ctx_.clock->now_s() - down_ts) < 0.90) {
-            auto cap = capture_frame();
-            if (!cap.ok()) {
-                capture_aborted = true;
-                cancel_flick_cast(false);
-                res.status = ctx_.should_stop() ? AimCastStatus::Stopped : AimCastStatus::CaptureFailed;
-                cancel_reason = "capture_failed";
-                emit_telem();
-                return res;
-            }
-            ++loop_frames;
-            const ImageView fv = cap.value.view();
-            perception::FramePerception fp;
-            fp.reset_for_frame(fv, ++flick_frame_seq_);
-            perception::onnx::ScopedFramePerception fp_scope(fp, /*detach_on_exit=*/true);
-            const double now = ctx_.clock->now_s();
-
-            BobberHit bh = detect_bobber(fv, std::nullopt, spawn_none_streak);
-            last_seen_state = bh.state;
-
-            bool toast_rej = false;
-            if (check_frame_stamina_and_toasts(cap.value,
-                                               bh.state == BobberState::Hit || bh.state == BobberState::Miss,
-                                               bh.state == BobberState::Red,
-                                               spawn_none_streak, toast_rej)) {
-                return abort_stamina(cap.value, pending_stamina_trigger);
-            }
-            if (toast_rej) {
-                cancel_flick_cast(false);
-                res.cast_rejected = true;
-                res.status = AimCastStatus::CastRejected;
-                res.last_frame = std::move(cap.value);
-                cancel_reason = "toast_reject";
-                emit_telem();
-                return res;
-            }
-
-            if (bh.state != BobberState::Hit && (now - down_ts) >= kCastInvalidEarlyCheckS) {
-                const auto kr = BobberDetector::detect_cast_knob_red_invalid(fv, *ctx_.mapper, cast_pt);
-                if (kr.is_red_invalid) {
-                    knob_red_ever_seen = true;
-                    last_knob_red_720 = kr.red_pixels_720;
-                    // v3_r15 实测 start_red 72px 挽救 0/5 成功且单次多耗 ~400ms；遇强红球零拖瞬抬，立刻交由外层右池脱堤微转重试。
-                    cancel_flick_cast(/*already_invalid=*/true, kr.red_pixels_720);
-                    res.cast_rejected = true;
-                    res.invalid_knob_early_abort = true;
-                    res.status = AimCastStatus::CastRejected;
-                    res.last_frame = std::move(cap.value);
-                    cancel_reason = "start_red";
-                    emit_telem();
-                    return res;
-                }
-            }
-
-            if (bh.state == BobberState::Red) {
-                if (++spawn_red_streak >= 3) {
-                    cancel_flick_cast(/*already_invalid=*/true);
-                    res.cast_rejected = true;
-                    res.status = AimCastStatus::CastRejected;
-                    res.last_frame = std::move(cap.value);
-                    cancel_reason = "red_ring";
-                    emit_telem();
-                    return res;
-                }
-                ctx_.clock->sleep_s(0.034);
-                continue;
-            }
-            spawn_red_streak = 0;
-
-            if (bh.state == BobberState::Hit || bh.state == BobberState::Miss) {
-                reticle_ever_seen = true;
-                first_reticle_ms = std::max(0.0, (now - aim_started_s) * 1000.0);
-                spawn_bh = bh;
-                spawn_frame = std::move(cap.value);
-                break;
-            }
-            ++spawn_none_streak;
-            // 对齐 AimSession 零检出自愈（消 v3_r12 t=92s/t=144s 遮挡帽子致 no_reticle_spawn 空等 9.5s）：
-            // 连续 3 帧无圈且距按竿 >=0.40s 时，3 段微斜坡向鱼影方向轻推 48px 唤醒 IBeginDragHandler 并把圈推出遮挡区。
-            if (!tried_zero_detect_nudge && spawn_none_streak >= 3 && (now - down_ts) >= 0.40 &&
-                std::hypot(stick_x, stick_y) < 2.0) {
-                tried_zero_detect_nudge = true;
-                double nvx = static_cast<double>(target_xy.x - feet_pt.x);
-                double nvy = static_cast<double>(target_xy.y - feet_pt.y);
-                const double nlen = std::hypot(nvx, nvy);
-                if (nlen < 1.0) {
-                    nvx = 0.0;
-                    nvy = -1.0;
-                } else {
-                    nvx /= nlen;
-                    nvy /= nlen;
-                }
-                const int nax = std::clamp(static_cast<int>(std::lround(cast_pt.x + nvx * 48.0 * s)), drag_x0, drag_x1);
-                const int nay = std::clamp(static_cast<int>(std::lround(cast_pt.y + nvy * 48.0 * s)), drag_y0, drag_y1);
-                for (int st = 1; st <= 3 && !ctx_.should_stop(); ++st) {
-                    const double f = static_cast<double>(st) / 3.0;
-                    (void)ctx_.touch->move(0,
-                        static_cast<int>(std::lround(cur_ax + (nax - cur_ax) * f)),
-                        static_cast<int>(std::lround(cur_ay + (nay - cur_ay) * f)));
-                    if (st < 3) ctx_.clock->sleep_s(0.012);
-                }
-                cur_ax = nax;
-                cur_ay = nay;
-                stick_x = static_cast<double>(cur_ax - cast_pt.x) / s;
-                stick_y = static_cast<double>(cur_ay - cast_pt.y) / s;
-                ctx_.clock->sleep_s(0.055);
-                continue;
-            }
-            ctx_.clock->sleep_s(0.042);
-        }
-
-        if (!reticle_ever_seen) {
-            cancel_flick_cast(false);
-            res.status = ctx_.should_stop() ? AimCastStatus::Stopped : AimCastStatus::Cancelled;
-            cancel_reason = "no_reticle_spawn";
-            emit_telem();
-            return res;
-        }
-
-        // 恢复 v3_r14 黄金门控（726ms 史低均耗、69.9s PURE CTRL）：46/24/58/62px（紧贴南高墙时收紧至 26/14/30/32px）。
-        const double solid_zero_d = near_elevated_south_wall ? 26.0 : 46.0;
-        const double solid_zero_dy = near_elevated_south_wall ? 14.0 : 24.0;
-        const double solid_one_d = near_elevated_south_wall ? 30.0 : 58.0;
-        const double solid_wide_d = near_elevated_south_wall ? 32.0 : 62.0;
-
-        auto is_solid_reticle = [](const BobberHit& h, double min_conf) noexcept -> bool {
-            if (h.state != BobberState::Hit) return false;
-            if (!h.ai_used) return true;
-            return h.ai_label == ReticleClass::Solid && h.ai_confidence >= min_conf;
-        };
-
-        Point p0 = spawn_bh.center;
-        Point f0 = target_xy;
-        bool f0_was_real = false;
-        res.initial_bobber = p0;
-        res.final_bobber = p0;
-        prev_bobber = p0;
-
-        auto confirm_and_release = [&](Point first_bobber) -> std::optional<AimCastOutcome> {
-            const double v2_t0 = ctx_.clock->now_s();
-            if (first_hit_ms < 0.0) {
-                first_hit_ms = std::max(0.0, (v2_t0 - aim_started_s) * 1000.0);
-            }
-            Point anchor = first_bobber;
-            for (int pass = 0; pass < 3 && !ctx_.should_stop(); ++pass) {
-                ++verify2_passes;
-                ctx_.clock->sleep_s(0.034);
-                auto c2 = capture_frame();
-                if (!c2.ok()) {
-                    capture_aborted = true;
-                    verify2_ms += std::max(0.0, (ctx_.clock->now_s() - v2_t0) * 1000.0);
-                    cancel_flick_cast(false);
-                    res.status = ctx_.should_stop() ? AimCastStatus::Stopped : AimCastStatus::CaptureFailed;
-                    cancel_reason = "capture_failed";
-                    emit_telem();
-                    return res;
-                }
-                const ImageView fv2 = c2.value.view();
-                perception::FramePerception fp2;
-                fp2.reset_for_frame(fv2, ++flick_frame_seq_);
-                perception::onnx::ScopedFramePerception fp2_scope(fp2, /*detach_on_exit=*/true);
-                const BobberHit bh2 = detect_bobber(fv2, anchor, 0);
-                last_seen_state = bh2.state;
-                if (bh2.state == BobberState::Red) {
-                    verify2_ms += std::max(0.0, (ctx_.clock->now_s() - v2_t0) * 1000.0);
-                    cancel_flick_cast(/*already_invalid=*/true);
-                    res.cast_rejected = true;
-                    res.status = AimCastStatus::CastRejected;
-                    res.last_frame = std::move(c2.value);
-                    cancel_reason = "confirm_red";
-                    emit_telem();
-                    return res;
-                }
-                if (!is_solid_reticle(bh2, 0.65)) {
-                    if (bh2.state == BobberState::Miss) {
-                        prev_bobber = bh2.center;
-                        res.final_bobber = bh2.center;
-                    }
-                    verify2_ms += std::max(0.0, (ctx_.clock->now_s() - v2_t0) * 1000.0);
-                    return std::nullopt;
-                }
-                const double drift2 = std::hypot(static_cast<double>(bh2.center.x - anchor.x),
-                                                 static_cast<double>(bh2.center.y - anchor.y)) / s;
-                anchor = bh2.center;
-                prev_bobber = bh2.center;
-                res.final_bobber = bh2.center;
-                if (drift2 > 10.0 && pass < 2) {
-                    continue;
-                }
-                if (authorize_release && !authorize_release(fv2, bh2.center)) {
-                    verify2_ms += std::max(0.0, (ctx_.clock->now_s() - v2_t0) * 1000.0);
-                    return std::nullopt;
-                }
-                verify2_ms += std::max(0.0, (ctx_.clock->now_s() - v2_t0) * 1000.0);
-
-                const bool stopped_before_up = ctx_.should_stop();
-                const bool up_ok = !stopped_before_up && ctx_.touch->up(0);
-                if (stopped_before_up || !up_ok) {
-                    if (!stopped_before_up || !ctx_.touch->up(0)) ctx_.touch->release_all();
-                    res.cast_released = false;
-                    res.hit_fish = false;
-                    res.cancelled = true;
-                    res.status = stopped_before_up ? AimCastStatus::Stopped : AimCastStatus::Cancelled;
-                    cancel_reason = stopped_before_up ? "stopped" : "touch_up_failed";
-                    emit_telem();
-                    return res;
-                }
-
-                // 端到端镜头平移抵消在线分轴增益回写（仅限未顶边、未切鱼且线性区 <=220px，杜绝 0.46 异常样本污染）。
-                if (f0_was_real && ever_saw_real_fish && !ever_clipped && verify2_relocates == 0 &&
-                    std::hypot(stick_x, stick_y) <= 220.0) {
-                    const double fish_jump = std::hypot(static_cast<double>(cur_fish.x - f0.x),
-                                                        static_cast<double>(cur_fish.y - f0.y)) / s;
-                    if (fish_jump <= 100.0) {
-                        const double cl_x = ((f0.x - p0.x) - (cur_fish.x - bh2.center.x)) / s;
-                        const double cl_y = ((f0.y - p0.y) - (cur_fish.y - bh2.center.y)) / s;
-                        if (std::abs(stick_x) >= 28.0 && cl_x * stick_x > 0.0) {
-                            (void)flick_gains_.observe_x(scene, cl_x / stick_x, dpi_ratio);
-                        }
-                        if (std::abs(stick_y) >= 28.0 && cl_y * stick_y > 0.0) {
-                            (void)flick_gains_.observe_y(scene, stick_y, cl_y / stick_y, dpi_ratio);
-                        }
-                    }
-                }
-
-                res.cast_released = true;
-                res.hit_fish = true;
-                res.status = AimCastStatus::HitCast;
-                res.final_bobber = bh2.center;
-                res.last_frame = std::move(c2.value);
-                final_dist_720 = std::hypot(static_cast<double>(bh2.center.x - cur_fish.x),
-                                            static_cast<double>(bh2.center.y - cur_fish.y)) / s;
-                final_dy_720 = static_cast<double>(bh2.center.y - cur_fish.y) / s;
-                detail::emit_info(
-                    ctx_, "六池甩狙2.0双帧实线确认松手 [pond=" + std::string(pond_id) +
-                              " conf=" + std::to_string(static_cast<int>(std::lround(bh2.ai_confidence * 100.0))) +
-                              "% dist=" + std::to_string(static_cast<int>(std::lround(final_dist_720))) +
-                              "px corr=" + std::to_string(verify2_nudges) + "]");
-                emit_telem();
-                return res;
-            }
-            verify2_ms += std::max(0.0, (ctx_.clock->now_s() - v2_t0) * 1000.0);
-            return std::nullopt;
-        };
-
-        // 判定 #1（出圈帧）：局部 ROI 刷新鱼影真位 -> 若起手已实线则直进双帧确认，否则一步 3 通道分轴甩狙直达！
-        {
-            const ImageView sfv = spawn_frame.view();
-            perception::FramePerception sfp;
-            sfp.reset_for_frame(sfv, ++flick_frame_seq_);
-            perception::onnx::ScopedFramePerception sfp_scope(sfp, /*detach_on_exit=*/true);
-            const auto fishes0 = detect_fish_local(sfv, target_xy, 160);
-            const FishShadow* best0 = nullptr;
-            double best0_d = 165.0;
-            for (const auto& fh : fishes0) {
-                const double d = std::hypot(static_cast<double>(fh.cx - target_xy.x),
-                                            static_cast<double>(fh.cy - target_xy.y)) / s;
-                if (d < best0_d) {
-                    best0_d = d;
-                    best0 = &fh;
-                }
-            }
-            if (best0 != nullptr) {
-                f0 = Point{best0->cx, best0->cy};
-                f0_was_real = true;
-                cur_fish = f0;
-                res.final_fish = f0;
-                ever_saw_real_fish = true;
-                last_real_fish_t = ctx_.clock->now_s();
-            }
-        }
-
-        const double ex0 = static_cast<double>(f0.x - p0.x) / s;
-        const double ey0 = static_cast<double>(f0.y - p0.y) / s;
-        const double d0 = std::hypot(ex0, ey0);
-        init_dist_720 = d0;
-
-        if (is_solid_reticle(spawn_bh, 0.72) && d0 <= solid_zero_d && std::abs(ey0) <= solid_zero_dy &&
-            (!authorize_release || authorize_release(spawn_frame.view(), p0))) {
-            if (auto done = confirm_and_release(p0); done.has_value()) {
-                return *done;
-            }
-        }
-
-        bool has_pending_move_obs = false;
-        Point last_move_p = p0;
-        Point last_move_f = f0;
-        double last_move_dsx = 0.0;
-        double last_move_dsy = 0.0;
-        bool last_move_had_real_fish = f0_was_real;
-        bool did_flick1 = false;
-        bool just_moved = false;
-        int settle_waits = 0;
-
-        if (d0 > 14.0 || !is_solid_reticle(spawn_bh, 0.72)) {
-            const SixPondFlickStep plan =
-                compute_six_pond_flick_step(stick_x, stick_y, ex0, ey0, live_gain, /*step_idx=*/0, kMaxStickR720);
-            const int raw_ax = static_cast<int>(std::lround(cast_pt.x + plan.next_sx * s));
-            const int raw_ay = static_cast<int>(std::lround(cast_pt.y + plan.next_sy * s));
-            const int ax = std::clamp(raw_ax, drag_x0, drag_x1);
-            const int ay = std::clamp(raw_ay, drag_y0, drag_y1);
-            if (plan.boundary_clipped || ax != raw_ax || ay != raw_ay) {
-                ever_clipped = true;
-            }
-            const double flick1_dist_720 =
-                std::hypot(static_cast<double>(ax - cur_ax), static_cast<double>(ay - cur_ay)) / s;
-            if (flick1_dist_720 >= 1.5) {
-                // 短中距（<=135px）2 段 10ms 斜坡、大步（>135px）3 段 20ms 平滑斜坡；按甩距自适应飞行等待窗 [85ms, 130ms]。
-                const int ramp_steps = (flick1_dist_720 > 135.0) ? 3 : 2;
-                bool moved = true;
-                for (int st = 1; st <= ramp_steps && !ctx_.should_stop(); ++st) {
-                    const double frac = static_cast<double>(st) / static_cast<double>(ramp_steps);
-                    const int tx = static_cast<int>(std::lround(cur_ax + (ax - cur_ax) * frac));
-                    const int ty = static_cast<int>(std::lround(cur_ay + (ay - cur_ay) * frac));
-                    if (!ctx_.touch->move(0, tx, ty)) {
-                        moved = false;
-                        break;
-                    }
-                    if (st < ramp_steps) ctx_.clock->sleep_s(0.010);
-                }
-                if (moved) {
-                    const double j1_ts = ctx_.clock->now_s();
-                    first_jump_ms = std::max(0.0, (j1_ts - aim_started_s) * 1000.0);
-                    last_move_p = p0;
-                    last_move_f = f0;
-                    last_move_dsx = static_cast<double>(ax - cur_ax) / s;
-                    last_move_dsy = static_cast<double>(ay - cur_ay) / s;
-                    last_move_had_real_fish = f0_was_real;
-                    has_pending_move_obs = true;
-                    did_flick1 = true;
-                    just_moved = true;
-                    settle_waits = 0;
-                    cur_ax = ax;
-                    cur_ay = ay;
-                    stick_x = static_cast<double>(cur_ax - cast_pt.x) / s;
-                    stick_y = static_cast<double>(cur_ay - cast_pt.y) / s;
-                    nav_.log_debug("[SIX][FLICK1] pond=" + std::string(pond_id) +
-                                   " d0=" + std::to_string(static_cast<int>(std::lround(d0))) +
-                                   " e=(" + std::to_string(static_cast<int>(std::lround(ex0))) + "," +
-                                   std::to_string(static_cast<int>(std::lround(ey0))) + ")" +
-                                   " stk=(" + std::to_string(static_cast<int>(std::lround(stick_x))) + "," +
-                                   std::to_string(static_cast<int>(std::lround(stick_y))) + ")" +
-                                   " k=(" + format_fixed(live_gain.kx, 2) + "," +
-                                   format_fixed(live_gain.ky_for_error(ey0), 2) + ")");
-                    const double flight_sleep_s = std::clamp(0.068 + 0.00038 * flick1_dist_720, 0.085, 0.130);
-                    ctx_.clock->sleep_s(flight_sleep_s);
-                }
-            }
-        }
-
-        // 判定 #2 与有界极速闭环（最多 3 次精修，先停稳再修正防在途叠推过冲）。
-        int corrections = 0;
-        int micro_sweeps = 0;
-        int none_streak = 0;
-        int red_streak = 0;
-        int edge_clamp_streak = 0;
-        while (!ctx_.should_stop() && (ctx_.clock->now_s() - started) < timeout_s) {
-            auto cap = capture_frame();
-            if (!cap.ok()) {
-                capture_aborted = true;
-                cancel_flick_cast(false);
-                res.status = ctx_.should_stop() ? AimCastStatus::Stopped : AimCastStatus::CaptureFailed;
-                cancel_reason = "capture_failed";
-                emit_telem();
-                return res;
-            }
-            ++loop_frames;
-            const ImageView fv = cap.value.view();
-            perception::FramePerception fp;
-            fp.reset_for_frame(fv, ++flick_frame_seq_);
-            perception::onnx::ScopedFramePerception fp_scope(fp, /*detach_on_exit=*/true);
-            const double now = ctx_.clock->now_s();
-
-            const auto kr = BobberDetector::detect_cast_knob_red_invalid(fv, *ctx_.mapper, cast_pt);
-            if (kr.is_red_invalid && kr.red_pixels_720 >= 400.0) {
-                knob_red_ever_seen = true;
-                last_knob_red_720 = kr.red_pixels_720;
-                cancel_flick_cast(/*already_invalid=*/true, kr.red_pixels_720);
-                res.cast_rejected = true;
-                res.invalid_knob_early_abort = true;
-                res.status = AimCastStatus::CastRejected;
-                res.last_frame = std::move(cap.value);
-                cancel_reason = "dragged_red";
-                emit_telem();
-                return res;
-            }
-
-            // 关键修复（v3_r11 Helium b135ee40 实锤）：刚甩出大步或刚丢圈时严禁以旧起手点 prev_bobber 做局部搜圈，
-            // 一律传 nullopt 全图定位新落点，彻底杜绝一甩直达命中鱼群后在旧位搜丢白圈（lost_reticle）。
-            const std::optional<Point> search_pred = (just_moved || none_streak >= 1) ? std::nullopt : prev_bobber;
-            BobberHit bh = detect_bobber(fv, search_pred, none_streak);
-            last_seen_state = bh.state;
-
-            bool toast_rej = false;
-            if (check_frame_stamina_and_toasts(cap.value,
-                                               bh.state == BobberState::Hit || bh.state == BobberState::Miss,
-                                               bh.state == BobberState::Red,
-                                               none_streak, toast_rej)) {
-                return abort_stamina(cap.value, pending_stamina_trigger);
-            }
-            if (toast_rej) {
-                cancel_flick_cast(false);
-                res.cast_rejected = true;
-                res.status = AimCastStatus::CastRejected;
-                res.last_frame = std::move(cap.value);
-                cancel_reason = "toast_reject";
-                emit_telem();
-                return res;
-            }
-
-            if (bh.state == BobberState::Red) {
-                if (++red_streak >= 2) {
-                    cancel_flick_cast(/*already_invalid=*/true);
-                    res.cast_rejected = true;
-                    res.status = AimCastStatus::CastRejected;
-                    res.last_frame = std::move(cap.value);
-                    cancel_reason = "red_ring";
-                    emit_telem();
-                    return res;
-                }
-                ctx_.clock->sleep_s(0.034);
-                continue;
-            }
-            red_streak = 0;
-
-            if (bh.state == BobberState::None) {
-                if (++none_streak >= 4) {
-                    cancel_flick_cast(false);
-                    res.status = AimCastStatus::Cancelled;
-                    cancel_reason = "lost_reticle";
-                    emit_telem();
-                    return res;
-                }
-                ctx_.clock->sleep_s(0.034);
-                continue;
-            }
-            none_streak = 0;
-            const double frame_drift_720 =
-                (!just_moved && prev_bobber.has_value())
-                    ? (std::hypot(static_cast<double>(bh.center.x - prev_bobber->x),
-                                  static_cast<double>(bh.center.y - prev_bobber->y)) / s)
-                    : 0.0;
-            const bool first_post_move_frame = just_moved;
-            just_moved = false;
-            prev_bobber = bh.center;
-            res.final_bobber = bh.center;
-
-            // 同步检出浮漂周边真实鱼影，区分圈内命中鱼与游离重锚鱼。
-            const auto fishes = detect_fish_local(fv, bh.center, 155);
-            const FishShadow* nearby = nullptr;
-            double nearby_d = 1e9;
-            const FishShadow* relocated = nullptr;
-            double relocated_d = 1e9;
-            for (const auto& fh : fishes) {
-                const double fd = std::hypot(static_cast<double>(fh.cx - bh.center.x),
-                                             static_cast<double>(fh.cy - bh.center.y)) / s;
-                if (fd <= kCastVerifyRadius720 && fd < nearby_d) {
-                    nearby_d = fd;
-                    nearby = &fh;
-                } else if (fd > kCastVerifyRadius720 && fd <= kCastTargetSnapRadius720 && fd < relocated_d) {
-                    relocated_d = fd;
-                    relocated = &fh;
-                }
-            }
-            const FishShadow* active_fish = (nearby != nullptr) ? nearby : relocated;
-            if (active_fish != nullptr) {
-                const Point new_f{active_fish->cx, active_fish->cy};
-                if (std::hypot(static_cast<double>(new_f.x - cur_fish.x),
-                               static_cast<double>(new_f.y - cur_fish.y)) / s > 60.0) {
-                    ++verify2_relocates;
-                }
-                cur_fish = new_f;
-                res.final_fish = cur_fish;
-                ever_saw_real_fish = true;
-                last_real_fish_t = now;
-            }
-
-            if (did_flick1 && jump1_err_720 < 0.0) {
-                jump1_err_720 = std::hypot(static_cast<double>(bh.center.x - cur_fish.x),
-                                           static_cast<double>(bh.center.y - cur_fish.y)) / s;
-            }
-
-            const double ex = static_cast<double>(cur_fish.x - bh.center.x) / s;
-            const double ey = static_cast<double>(cur_fish.y - bh.center.y) / s;
-            const double d = std::hypot(ex, ey);
-            const double abs_dy = std::abs(ey);
-            const double signed_bob_below_fish_dy = static_cast<double>(bh.center.y - cur_fish.y) / s;
-            const int pin_tol = static_cast<int>(std::lround(6.0 * s));
-            const bool pinned_at_edge =
-                (cur_ax <= drag_x0 + pin_tol || cur_ax >= drag_x1 - pin_tol ||
-                 cur_ay <= drag_y0 + pin_tol || cur_ay >= drag_y1 - pin_tol ||
-                 std::hypot(stick_x, stick_y) >= kMaxStickR720 * 0.90);
-            const double conf = bh.ai_used ? bh.ai_confidence : bh.score;
-            const bool auth_ok = (!authorize_release || authorize_release(fv, bh.center));
-
-            bool solid_ready = false;
-            if (is_solid_reticle(bh, 0.55) && auth_ok) {
-                if (nearby != nullptr) {
-                    solid_ready =
-                        (conf >= 0.78 && d <= solid_zero_d && abs_dy <= solid_zero_dy) ||
-                        (corrections >= 1 && conf >= 0.74 && d <= solid_one_d && signed_bob_below_fish_dy <= solid_zero_dy) ||
-                        (conf >= 0.55 && d <= 20.0) ||
-                        (pinned_at_edge && conf >= 0.85 && d <= 52.0);
-                } else if (ever_saw_real_fish && (now - last_real_fish_t) <= 2.0 &&
-                           conf >= 0.80 && d <= 52.0) {
-                    solid_ready = true;
-                }
-            }
-
-            if (solid_ready) {
-                if (auto done = confirm_and_release(bh.center); done.has_value()) {
-                    return *done;
-                }
-                continue;
-            }
-
-            // 防在途叠推过冲（v3_r11 Helium b135ee40 实锤）：
-            // 若刚完成甩指且尚未命中实线，先用 1–2 帧 (34ms) 确认浮漂已物理停稳（帧间漂移 <= 10px），
-            // 严禁在浮漂仍在滑向鱼影时叠推第二脚导致冲穿池壁变红/左右震荡。
-            if ((first_post_move_frame || frame_drift_720 > 10.0) && settle_waits < 2 &&
-                (ctx_.clock->now_s() - started) < timeout_s - 0.25) {
-                ++settle_waits;
-                ctx_.clock->sleep_s(0.034);
-                continue;
-            }
-
-            // 仅在浮漂物理停稳后更新单步镜头平移抵消增益，严防在途残距把实时 kx/ky 拉低诱发过冲。
-            if (has_pending_move_obs && active_fish != nullptr && last_move_had_real_fish) {
-                const double f_jump = std::hypot(static_cast<double>(cur_fish.x - last_move_f.x),
-                                                 static_cast<double>(cur_fish.y - last_move_f.y)) / s;
-                if (f_jump <= 115.0) {
-                    const double cl_x = ((last_move_f.x - last_move_p.x) - (cur_fish.x - bh.center.x)) / s;
-                    const double cl_y = ((last_move_f.y - last_move_p.y) - (cur_fish.y - bh.center.y)) / s;
-                    if (std::abs(last_move_dsx) >= 24.0 && cl_x * last_move_dsx > 0.0) {
-                        const double obs_kx = std::clamp(cl_x / last_move_dsx, SixPondFlickGainStore::kMinKxBase * dpi_ratio, 2.20);
-                        live_gain.kx = 0.65 * obs_kx + 0.35 * live_gain.kx;
-                    }
-                    if (std::abs(last_move_dsy) >= 24.0 && cl_y * last_move_dsy > 0.0) {
-                        const double min_ky =
-                            ((last_move_dsy < 0.0) ? SixPondFlickGainStore::kMinKyUpBase : SixPondFlickGainStore::kMinKyDnBase) *
-                            dpi_ratio;
-                        const double obs_ky = std::clamp(cl_y / last_move_dsy, min_ky, 2.20);
-                        if (last_move_dsy < 0.0) {
-                            live_gain.ky_up = 0.65 * obs_ky + 0.35 * live_gain.ky_up;
-                        } else {
-                            live_gain.ky_dn = 0.65 * obs_ky + 0.35 * live_gain.ky_dn;
-                        }
-                    }
-                }
-            }
-            has_pending_move_obs = false;
-
-            if (pinned_at_edge && d > 55.0) {
-                if (++edge_clamp_streak >= 2) {
-                    cancel_flick_cast(false);
-                    res.clamped = true;
-                    res.status = AimCastStatus::Clamped;
-                    cancel_reason = "out_of_range";
-                    emit_telem();
-                    return res;
-                }
-            } else {
-                edge_clamp_streak = 0;
-            }
-
-            if (corrections >= 3) {
-                break;
-            }
-
-            double adj_ex = ex;
-            double adj_ey = ey;
-            if (bh.state == BobberState::Miss && d <= 12.0 && micro_sweeps < 2) {
-                adj_ey += (micro_sweeps % 2 == 0) ? -9.0 : 9.0;
-                ++micro_sweeps;
-            }
-            const SixPondFlickStep step =
-                compute_six_pond_flick_step(stick_x, stick_y, adj_ex, adj_ey, live_gain, corrections + 1, kMaxStickR720);
-            const int raw_ax = static_cast<int>(std::lround(cast_pt.x + step.next_sx * s));
-            const int raw_ay = static_cast<int>(std::lround(cast_pt.y + step.next_sy * s));
-            const int ax = std::clamp(raw_ax, drag_x0, drag_x1);
-            const int ay = std::clamp(raw_ay, drag_y0, drag_y1);
-            if (step.boundary_clipped || ax != raw_ax || ay != raw_ay) {
-                ever_clipped = true;
-            }
-            const double move_dist_720 =
-                std::hypot(static_cast<double>(ax - cur_ax), static_cast<double>(ay - cur_ay)) / s;
-            if (move_dist_720 < 1.5) {
-                if (is_solid_reticle(bh, 0.72) && d <= solid_wide_d && auth_ok) {
-                    if (auto done = confirm_and_release(bh.center); done.has_value()) {
-                        return *done;
-                    }
-                }
-                if (++edge_clamp_streak >= 2) {
-                    cancel_flick_cast(false);
-                    res.clamped = true;
-                    res.status = AimCastStatus::Clamped;
-                    cancel_reason = "edge_saturated";
-                    emit_telem();
-                    return res;
-                }
-                ctx_.clock->sleep_s(0.034);
-                continue;
-            }
-
-            bool corr_moved = true;
-            if (move_dist_720 > 55.0) {
-                const int mx = static_cast<int>(std::lround(0.5 * (cur_ax + ax)));
-                const int my = static_cast<int>(std::lround(0.5 * (cur_ay + ay)));
-                corr_moved = ctx_.touch->move(0, mx, my);
-                if (corr_moved && !ctx_.should_stop()) {
-                    ctx_.clock->sleep_s(0.010);
-                    corr_moved = ctx_.touch->move(0, ax, ay);
-                }
-            } else {
-                corr_moved = ctx_.touch->move(0, ax, ay);
-            }
-            if (corr_moved) {
-                last_move_p = bh.center;
-                last_move_f = cur_fish;
-                last_move_dsx = static_cast<double>(ax - cur_ax) / s;
-                last_move_dsy = static_cast<double>(ay - cur_ay) / s;
-                last_move_had_real_fish = (active_fish != nullptr);
-                has_pending_move_obs = true;
-                just_moved = (move_dist_720 >= 25.0);
-                settle_waits = 0;
-                cur_ax = ax;
-                cur_ay = ay;
-                stick_x = static_cast<double>(cur_ax - cast_pt.x) / s;
-                stick_y = static_cast<double>(cur_ay - cast_pt.y) / s;
-                ++corrections;
-                ++verify2_nudges;
-                ctx_.clock->sleep_s((move_dist_720 > 35.0) ? 0.105 : 0.075);
-            } else {
-                ctx_.clock->sleep_s(0.034);
-            }
-        }
-
-        cancel_flick_cast(false);
-        res.status = ctx_.should_stop() ? AimCastStatus::Stopped : AimCastStatus::Cancelled;
-        cancel_reason = ctx_.should_stop() ? "stopped" : "timeout";
-        emit_telem();
-        return res;
-    }
-
     // 针对单个池循环钓鱼，直至该池清空、达到每池/每侧上限、达到全局目标或出现可恢复/致命错误。
     LoopExit visit_single_pond(std::string_view pond_id) {
         PETIT_OP_SPAN(common::OpCategory::Action, "six_pond_visit");
@@ -4303,9 +3267,10 @@ private:
         bool need_strong_pivot = station_post_unstick_;
         station_post_unstick_ = false;
         bool just_yaw_assisted = false;
-        bool single_corner_unwedged = false;
+        int single_corner_unwedge_count = 0;
         bool saw_unbiased_fish_before_yaw = false;
         bool suppress_right_yaw_assist = false;
+        bool suppress_left_yaw_assist = false;
         double last_visit_guard_s = -1e9;
         std::optional<std::pair<double, double>> last_failed_tgt_720;
         int same_tgt_fail_streak = 0;
@@ -4316,6 +3281,28 @@ private:
         int last_catch_visible_count_ = 0;
         const bool turbo = cfg_.six_pond_turbo_v4;
         const CastStrategy eff_strat = effective_cast_strategy();
+
+        // R37 RAII 出池自动回正守卫：左池（A3/B3）开启 -37° 偏镜后，无论空池、满额或异常离开本池，
+        // 一律在切入同站右池（A2/B2）或离站巡逻前原地回正 +37° 至 0°，确保右池与寻路 100% 零偏角污染。
+        struct LeftPoolYawUnwindGuard {
+            SixPondFishingSession* self = nullptr;
+            ~LeftPoolYawUnwindGuard() {
+                if (self != nullptr && self->station_yaw_bias_deg_ < -5.0 && !self->ctx_.should_stop()) {
+                    const double unwind = self->station_yaw_bias_deg_;
+                    self->station_yaw_bias_deg_ = 0.0;
+                    (void)self->nav_.burst_yaw(-unwind * self->nav_.ppd(), /*resume_move=*/false);
+                    self->last_pivot_ang_ += unwind * (kPi / 180.0);
+                    self->station_pivoted_ = false;
+                    if (self->phys_state_.pond_side == SixPondPondSideState::LeftPool37) {
+                        self->phys_state_.pond_side = SixPondPondSideState::LeftPool;
+                    }
+                    self->nav_.log_debug("turbo_left_pool_yaw_unwind +" + format_fixed(-unwind, 0) + "°");
+                    (void)internal::sleep_checked(self->ctx_, 0.065, self->deadline_s_);
+                }
+            }
+        } left_yaw_unwind_guard{
+            (target_side_for_pond(pond_id) == std::optional<int>(-1)) ? this : nullptr,
+        };
 
         // 仅当开启独立开关 SixPond_TurboCastV4 时，通过线程局部 ScopedPondHotTuningProfile 注入六池专属 4.0 极速参数，
         // 离开当前池作用域自动还原，对其他所有钓鱼任务零影响。
@@ -4359,7 +3346,7 @@ private:
         // 右池（A2/B2）已在相同 2 帧全景视野中验证为空，直接 0ms 共享空池离池省去 ~120ms 重复双扫。
         const auto& cur_station_ref = route_.current_station();
         if (turbo && cur_station_ref.is_double() && pond_id == cur_station_ref.ponds[1] &&
-            station_yaw_bias_deg_ < 5.0 &&
+            std::abs(station_yaw_bias_deg_) < 5.0 &&
             dual_scan_cache_.leg == route_.leg() &&
             (ctx_.clock->now_s() - dual_scan_cache_.ts_s) <= 0.30 &&
             dual_scan_cache_.both_empty_frames >= 2 &&
@@ -4406,13 +3393,13 @@ private:
 
             const bool can_reuse_dual_first_frame =
                 turbo && scans_count == 0 && cur_station_ref.is_double() &&
-                pond_id == cur_station_ref.ponds[1] && station_yaw_bias_deg_ < 5.0 &&
+                pond_id == cur_station_ref.ponds[1] && std::abs(station_yaw_bias_deg_) < 5.0 &&
                 dual_scan_cache_.leg == route_.leg() &&
                 (ctx_.clock->now_s() - dual_scan_cache_.ts_s) <= 0.22 &&
                 !dual_scan_cache_.raw.empty() && !dual_scan_cache_.scene.water.mask_small.empty();
             const bool can_reuse_arrival_frame =
                 turbo && !can_reuse_dual_first_frame && scans_count == 0 &&
-                pond_id == cur_station_ref.ponds[0] && station_yaw_bias_deg_ < 5.0 &&
+                pond_id == cur_station_ref.ponds[0] && std::abs(station_yaw_bias_deg_) < 5.0 &&
                 arrival_scan_cache_.leg == route_.leg() &&
                 (ctx_.clock->now_s() - arrival_scan_cache_.ts_s) <= 0.20 &&
                 !arrival_scan_cache_.raw.empty() && !arrival_scan_cache_.scene.water.mask_small.empty();
@@ -4491,7 +3478,7 @@ private:
                            ? &arrival_scan_cache_.scene
                            : (can_reuse_stationary_scene
                                   ? &stationary_scene_
-                                  : ((turbo && scans_count == 0 && station_yaw_bias_deg_ < 5.0 &&
+                                  : ((turbo && scans_count == 0 && std::abs(station_yaw_bias_deg_) < 5.0 &&
                                       !station_reuse_scene_.water.mask_small.empty())
                                          ? &station_reuse_scene_
                                          : ((turbo && empty_streak >= 2 && !just_yaw_assisted && !cached_empty_scene.water.mask_small.empty())
@@ -4547,14 +3534,16 @@ private:
                     (last_catch_visible_count_ == 1) && (scan1.visible_count == 0);
                 const bool fast_right_ready_switch =
                     turbo && cur_station_ref.is_double() && pond_id == cur_station_ref.ponds[0] &&
-                    station_yaw_bias_deg_ < 5.0 && out_.casts_attempted == start_casts &&
+                    std::abs(station_yaw_bias_deg_) < 5.0 && out_.casts_attempted == start_casts &&
                     dual_scan_cache_.leg == route_.leg() && dual_scan_cache_.right_has_high_conf_fish &&
                     scan1.visible_count == 0;
                 const int empty_limit = (fast_single_fish_clear || fast_right_ready_switch) ? 1 : (turbo ? 2 : 3);
                 if (++empty_streak >= empty_limit) {
-                    // 仅当 +37° 下完全未检到目标（非 SDF 判死角过滤）且 0° 确实有鱼时，回退 0° 一次避免无效往返。
-                    if (turbo && station_yaw_bias_deg_ > 5.0 && out_.casts_attempted == start_casts &&
-                        saw_unbiased_fish_before_yaw && !suppress_right_yaw_assist &&
+                    // 仅当 ±37° 下完全未检到目标（非 SDF 判死角过滤）且 0° 确实有鱼时，回退 0° 一次避免无效往返。
+                    const bool can_revert_right = (station_yaw_bias_deg_ > 5.0 && !suppress_right_yaw_assist);
+                    const bool can_revert_left = (station_yaw_bias_deg_ < -5.0 && !suppress_left_yaw_assist);
+                    if (turbo && (can_revert_right || can_revert_left) && out_.casts_attempted == start_casts &&
+                        saw_unbiased_fish_before_yaw &&
                         last_scan.drop_corner == 0 && last_scan.drop_skip_zone == 0) {
                         const double unwind = station_yaw_bias_deg_;
                         (void)nav_.burst_yaw(-unwind * nav_.ppd(), /*resume_move=*/false);
@@ -4563,16 +3552,20 @@ private:
                         station_pivoted_ = false;
                         last_cast_pond_.clear();
                         phys_state_.pond_side = SixPondPondSideState::Center;
-                        suppress_right_yaw_assist = true;
+                        if (can_revert_right) {
+                            suppress_right_yaw_assist = true;
+                        } else {
+                            suppress_left_yaw_assist = true;
+                        }
                         saw_unbiased_fish_before_yaw = false;
                         empty_streak = 0;
                         cached_empty_scene = {};
                         stationary_scene_ = {};
-                        nav_.log_debug("turbo_right_pool_revert_0deg_recheck pond=" + std::string(pond_id));
+                        nav_.log_debug("turbo_pool_revert_0deg_recheck pond=" + std::string(pond_id));
                         (void)internal::sleep_checked(ctx_, 0.075, deadline_s_);
                         continue;
                     }
-                    if (out_.casts_attempted == start_casts && station_yaw_bias_deg_ < 5.0 &&
+                    if (out_.casts_attempted == start_casts && std::abs(station_yaw_bias_deg_) < 5.0 &&
                         !scan1.scene.water.mask_small.empty()) {
                         station_reuse_scene_ = scan1.scene;
                     }
@@ -4608,9 +3601,9 @@ private:
                     last_cast_pond_.clear();
                     phys_state_.pond_side = SixPondPondSideState::Center;
                     stationary_scene_ = {};
-                    // Stage A1 Helium 358c34bc 实锤 0.22s 在体力 27->30 动画结束前即开竿触发 3.38s 零检出落水；
-                    // 回调至 0.42s（仍比初版 0.55s 快 130ms）兼顾稳态与效率。
-                    if (!internal::sleep_checked(ctx_, 0.42, deadline_s_)) {
+                    // 进食回体力动画（r16_a2_nospawn 实录）在 0.42s 处仍可能阻塞抛竿出圈，
+                    // 固定稳态增至 0.60s 再叠加连续 2 帧 is_idle_hud 复核，彻底杜绝食后秒按触发 no_reticle_spawn。
+                    if (!internal::sleep_checked(ctx_, 0.60, deadline_s_)) {
                         return LoopExit::Stopped;
                     }
                     if (ctx_.hud_probe != nullptr && ctx_.mapper != nullptr) {
@@ -4636,31 +3629,116 @@ private:
                 }
             }
 
-            // 方案 A Stage A9d（a9a +28.08s 与 a9c +18.87s 连续实锤）：原先 +0.88π（+158.4° 西南）脱角会向南倒退跨过横瀑布墙，
-            // 导致 A1 首次抛竿圈落入下池 pos=(360,549) 并跨墙撞红球（-4.2..4.7s + 丢鱼）；改为 -0.92π（-165.6° 西北偏西）
-            // 仅在停靠贴近右侧高台边角（cov_left < 0.80 或起手红球重试且 cov_left < 0.85）时向西微北脱离右侧边角，杜绝回退下池。
+            // R40（R39 视频 00:49/01:43/02:47/03:41 四段同帧实锤）：
+            // a1->a2 / b1->b2 停在 mark=440/445 瀑布断层白沫线上时，单段纯左 -0.96π 既会顶死 B1 东南角竖墙（02:47.6 顶墙 0.62s），
+            // 又因纵向仍停在瀑布线上导致 B1 3/3 首次 start_red、A1 03:45.0 起手出圈落入下层 A2 池！
+            // 改用零碰撞两段 L 型贴岸走位：
+            // 1) 若尚未越过瀑布断层（上池顶部水体仍高 top_water>=0.42 且下方仍见下池水 lower_water>=0.40）或离岸偏远（cov_left<0.86 / gap>64），
+            //    先纯向前（-0.50π@0.90, 0.26s）沿开阔步道垂直越过东南石角与瀑布白沫线（绝对不顶墙）；
+            // 2) 若离岸偏远，再斜向左前（-0.90π@0.92, 0.28..0.42s）一步紧贴单池水沿挡板（空池 roll=1 零开销不受影响）。
             if (turbo && target_side_for_pond(pond_id) == std::optional<int>(0) &&
-                !single_corner_unwedged &&
-                (last_scan.cov_left < 0.80 || (need_strong_pivot && last_scan.cov_left < 0.85))) {
-                const double since_arr_u = ctx_.clock->now_s() - station_arrival_s_;
-                if (since_arr_u >= 0.072 && since_arr_u < 0.480) {
-                    (void)internal::sleep_checked(ctx_, 0.480 - since_arr_u, deadline_s_);
+                single_corner_unwedge_count < 2) {
+                const auto bank_edge_x =
+                    last_scan.sdf.valid() ? last_scan.sdf.measure_left_bank_edge_x_720() : std::nullopt;
+                const double bank_gap_x = bank_edge_x.has_value() ? (640.0 - *bank_edge_x) : 0.0;
+                const auto mask_rect_ratio = [&](int x0, int y0, int x1, int y1) -> double {
+                    const ImageView mv = last_scan.scene.water.mask_small.view();
+                    if (mv.empty()) return 0.0;
+                    const int sx0 = std::clamp(x0 / 4, 0, mv.width() - 1);
+                    const int sy0 = std::clamp(y0 / 4, 0, mv.height() - 1);
+                    const int sx1 = std::clamp(x1 / 4, sx0 + 1, mv.width());
+                    const int sy1 = std::clamp(y1 / 4, sy0 + 1, mv.height());
+                    int water = 0;
+                    int total = 0;
+                    for (int y = sy0; y < sy1; ++y) {
+                        const std::uint8_t* row = mv.row(y);
+                        for (int x = sx0; x < sx1; ++x) {
+                            ++total;
+                            if (row[x] > 0u) ++water;
+                        }
+                    }
+                    return (total > 0) ? (static_cast<double>(water) / static_cast<double>(total)) : 0.0;
+                };
+                const double top_water = mask_rect_ratio(180, 80, 520, 144);
+                const double lower_water = mask_rect_ratio(140, 468, 480, 620);
+                const bool at_waterfall_lip = (top_water >= 0.42 && lower_water >= 0.40);
+                const bool far_from_single_bank =
+                    (single_corner_unwedge_count == 0 &&
+                     (last_scan.cov_left < 0.86 || (bank_edge_x.has_value() && bank_gap_x > 64.0))) ||
+                    (need_strong_pivot &&
+                     (last_scan.cov_left < 0.88 || (bank_edge_x.has_value() && bank_gap_x > 56.0)));
+                const bool need_l_approach =
+                    (single_corner_unwedge_count == 0 && (far_from_single_bank || at_waterfall_lip)) ||
+                    (need_strong_pivot && (far_from_single_bank || at_waterfall_lip));
+                if (need_l_approach) {
+                    const double since_arr_u = ctx_.clock->now_s() - station_arrival_s_;
+                    if (since_arr_u >= 0.072 && since_arr_u < 0.480) {
+                        (void)internal::sleep_checked(ctx_, 0.480 - since_arr_u, deadline_s_);
+                    }
+                    const double fwd_dur = (single_corner_unwedge_count == 0) ? 0.34 : 0.24;
+                    const bool fwd_ok = stick_.step_move(-0.50 * kPi, 0.90, fwd_dur, /*release_after=*/true);
+                    bool left_ok = true;
+                    double left_dur = 0.0;
+                    if (fwd_ok && far_from_single_bank) {
+                        left_dur = (single_corner_unwedge_count == 0)
+                                       ? std::clamp(0.28 + 0.0032 * std::max(0.0, bank_gap_x - 45.0), 0.28, 0.42)
+                                       : 0.28;
+                        left_ok = stick_.step_move(-0.90 * kPi, 0.92, left_dur, /*release_after=*/true);
+                    }
+                    if (fwd_ok && left_ok) {
+                        ++single_corner_unwedge_count;
+                        station_pivoted_ = false;
+                        last_cast_pond_.clear();
+                        phys_state_.pond_side = SixPondPondSideState::Center;
+                        stationary_scene_ = {};
+                        nav_.log_debug("turbo_single_corner_unwedge pond=" + std::string(pond_id) +
+                                       " n=" + std::to_string(single_corner_unwedge_count) +
+                                       " lip=" + std::to_string(at_waterfall_lip ? 1 : 0) +
+                                       " top=" + format_fixed(top_water, 2) +
+                                       " low=" + format_fixed(lower_water, 2) +
+                                       " gap=" + format_fixed(bank_gap_x, 0) +
+                                       " fwd=" + format_fixed(fwd_dur * 1000.0, 0) + "ms" +
+                                       " left=" + format_fixed(left_dur * 1000.0, 0) + "ms");
+                        (void)internal::sleep_checked(ctx_, 0.040, deadline_s_);
+                        continue;
+                    }
                 }
-                if (stick_.step_move(-0.92 * kPi, 0.85, 0.23, /*release_after=*/true)) {
-                    single_corner_unwedged = true;
-                    station_pivoted_ = false;
-                    last_cast_pond_.clear();
-                    phys_state_.pond_side = SixPondPondSideState::Center;
-                    stationary_scene_ = {};
-                    nav_.log_debug("turbo_single_corner_unwedge pond=" + std::string(pond_id));
-                    (void)internal::sleep_checked(ctx_, 0.035, deadline_s_);
-                    continue;
+            }
+
+            // R38 左抬高池（A3/B3）无条件前置 -37° 偏镜（R37 实证：0° 下 7 抛 6 败且把 A3 巨骨舌鱼打进 skip，而 -37° 3/3=100% 726..1085ms 秒中）：
+            // 只要在左池扫到本池目标鱼，立刻逆时针转 -37° 将整座左池移入屏幕中央开阔射界（离池 RAII 自动回正 0°）。
+            if (turbo && std::abs(station_yaw_bias_deg_) < 5.0 &&
+                target_side_for_pond(pond_id) == std::optional<int>(-1)) {
+                const double top_fx_720 =
+                    static_cast<double>(scan1.targets.front().cx) * frame_scale_to_720_x(cap.raw.view());
+                const double top_fy_720 =
+                    static_cast<double>(scan1.targets.front().cy) * frame_scale_to_720_y(cap.raw.view());
+                if (!suppress_left_yaw_assist) {
+                    constexpr double kLeftPoolYawBiasDeg = -37.0;
+                    if (nav_.burst_yaw(kLeftPoolYawBiasDeg * nav_.ppd(), /*resume_move=*/false)) {
+                        saw_unbiased_fish_before_yaw = (out_.casts_attempted == start_casts);
+                        station_yaw_bias_deg_ = kLeftPoolYawBiasDeg;
+                        last_pivot_ang_ -= kLeftPoolYawBiasDeg * (kPi / 180.0);
+                        station_pivoted_ = false;
+                        if (phys_state_.pond_side != SixPondPondSideState::LeftPool &&
+                            phys_state_.pond_side != SixPondPondSideState::LeftPool37) {
+                            phys_state_.pond_side = SixPondPondSideState::Center;
+                        }
+                        stationary_scene_ = {};
+                        just_yaw_assisted = true;
+                        nav_.log_debug("turbo_left_pool_yaw_assist " +
+                                       format_fixed(kLeftPoolYawBiasDeg, 0) + "° fx=" +
+                                       format_fixed(top_fx_720, 0) + " fy=" +
+                                       format_fixed(top_fy_720, 0));
+                        (void)internal::sleep_checked(ctx_, 0.075, deadline_s_);
+                        continue;
+                    }
                 }
             }
 
             // 单程 +37° 偏镜：仅当右池鱼明显偏右（fx >= 845）时才顺时针转 +37° 扩大射界；
             // fx ∈ [795, 845) 直接 0° 直抛，防止把近西侧真鱼（如 v2_r4 L579 fx=801）甩向 A3-A2 斜向隔堤连红丢鱼。
-            if (turbo && station_yaw_bias_deg_ < 5.0 &&
+            if (turbo && std::abs(station_yaw_bias_deg_) < 5.0 &&
                 target_side_for_pond(pond_id) == std::optional<int>(1)) {
                 const double top_fx_720 =
                     static_cast<double>(scan1.targets.front().cx) * frame_scale_to_720_x(cap.raw.view());
@@ -4676,7 +3754,11 @@ private:
                         station_yaw_bias_deg_ = kRightPoolYawBiasDeg;
                         last_pivot_ang_ -= kRightPoolYawBiasDeg * (kPi / 180.0);
                         station_pivoted_ = false;
-                        phys_state_.pond_side = SixPondPondSideState::Center;
+                        // 保留左池来源态（含 LeftPool 与 LeftPool37）以便 L-turn 一段跨足 315ms 一次越过隔堤角。
+                        if (phys_state_.pond_side != SixPondPondSideState::LeftPool &&
+                            phys_state_.pond_side != SixPondPondSideState::LeftPool37) {
+                            phys_state_.pond_side = SixPondPondSideState::Center;
+                        }
                         stationary_scene_ = {};
                         just_yaw_assisted = true;
                         nav_.log_debug("turbo_right_pool_yaw_assist +" +
@@ -4768,9 +3850,14 @@ private:
             bool did_pivot = false;
             const bool was_strong_pivot = need_strong_pivot;
             if (turbo) {
-                // 视觉闭环岸位微转：结合实时 pool_box 与 divider_x_720 杜绝跨隔堤起圈与外墙撞红。
+                // 视觉闭环岸位/隔堤微转：结合实时 pool_box、divider_x_720 与 shore_margins 杜绝跨隔堤起圈与外墙撞红。
+                const SixPondShoreMargins shore_margins = measure_six_pond_shore_margins(
+                    active_scene.water.mask_small.view(),
+                    target_side_for_pond(pond_id).value_or(0),
+                    station_yaw_bias_deg_,
+                    active_div_x);
                 did_pivot = pre_cast_body_pivot(pond_id, target_pt, feet_pt, need_strong_pivot,
-                                                active_pool_box, active_div_x);
+                                                active_pool_box, active_div_x, shore_margins);
                 if (did_pivot) {
                     stationary_scene_ = {};
                 }
@@ -4791,8 +3878,6 @@ private:
                     const auto hits = detect_six_pond_fish_shadows(live_fv, active_scene.water, dopts);
                     const double lsx = frame_scale_to_720_x(live_fv);
                     const double lsy = frame_scale_to_720_y(live_fv);
-                    const double inv_lsx = (lsx > 1e-6) ? (1.0 / lsx) : 1.0;
-                    const double inv_lsy = (lsy > 1e-6) ? (1.0 / lsy) : 1.0;
                     std::vector<FishShadow> out_hits;
                     out_hits.reserve(hits.size());
                     for (auto f : hits) {
@@ -4803,11 +3888,8 @@ private:
                                 ? fish_in_active_pond(pond_id, fx, fy, &active_sdf, active_div_x, f.score)
                                 : fish_belongs_to_pond_biased(pond_id, fx, fy);
                         if (ok_gate && matches_target_quality(f, cfg_.target_quality)) {
-                            if (!strict_precast_bounds && active_sdf.valid()) {
-                                const auto [nx720, ny720] = active_sdf.nudge_point_inward_720(fx, fy, 22.0, 14.0);
-                                f.cx = static_cast<int>(std::lround(nx720 * inv_lsx));
-                                f.cy = static_cast<int>(std::lround(ny720 * inv_lsy));
-                            }
+                            // R32：严禁用抛竿前旧 active_sdf 篡改实时检出的真鱼坐标（镜头缩放后偏移 14px 会误拒已亮实线），
+                            // 避壁内缩仅作用于大步规划 step_target，保留真鱼地面真值供 solid_ready 精准判定。
                             out_hits.push_back(f);
                         }
                     }
@@ -4833,7 +3915,7 @@ private:
                     if (post_hits.empty()) {
                         active_scene = nav_.segment_water(ppost.raw.view());
                         active_sdf = compute_water_sdf_small(active_scene.water.mask_small.view());
-                        if (route_.current_station().is_double() && station_yaw_bias_deg_ <= 5.0 && active_sdf.valid()) {
+                        if (route_.current_station().is_double() && std::abs(station_yaw_bias_deg_) <= 5.0 && active_sdf.valid()) {
                             active_div_x = active_sdf.find_double_divider_x_720();
                         }
                         if (active_sdf.valid()) {
@@ -4874,10 +3956,10 @@ private:
                 // 进瞄缩镜约 ~15% 会把贴近中隔堤的已锁定真鱼（如 v3_r4 t=281s B3 solid 100% dist=7px）略推过巡逻坐标系 x=600 线，
                 // 给予 ±35px 缩镜松手裕量防误撤满置信命中，同时仍严阻跨池误抛。
                 const auto pside = target_side_for_pond(pond_id);
-                if (pside.has_value() && *pside < 0 && station_yaw_bias_deg_ <= 5.0) {
+                if (pside.has_value() && *pside < 0 && std::abs(station_yaw_bias_deg_) <= 5.0) {
                     return (by > 80.0 && by < 455.0 && bx > 140.0 && bx < 635.0);
                 }
-                if (pside.has_value() && *pside > 0 && station_yaw_bias_deg_ <= 5.0) {
+                if (pside.has_value() && *pside > 0 && std::abs(station_yaw_bias_deg_) <= 5.0) {
                     return (by > 105.0 && by < 455.0 && bx > 565.0 && bx < 1140.0);
                 }
                 return false;
@@ -4917,19 +3999,13 @@ private:
                         fv, mapper_copy, boxes, water_copy.view(), quality_copy, 50.0, 470.0, 24.0);
                     const double lsx = frame_scale_to_720_x(fv);
                     const double lsy = frame_scale_to_720_y(fv);
-                    const double inv_lsx = (lsx > 1e-6) ? (1.0 / lsx) : 1.0;
-                    const double inv_lsy = (lsy > 1e-6) ? (1.0 / lsy) : 1.0;
                     std::vector<FishShadow> out_hits;
                     out_hits.reserve(hits.size());
                     for (auto f : hits) {
                         const double fx = static_cast<double>(f.cx) * lsx;
                         const double fy = static_cast<double>(f.cy) * lsy;
                         if (fish_belongs_to_pond_biased(pond_id, fx, fy)) {
-                            if (sdf_copy.valid()) {
-                                const auto [nx720, ny720] = sdf_copy.nudge_point_inward_720(fx, fy, 22.0, 14.0);
-                                f.cx = static_cast<int>(std::lround(nx720 * inv_lsx));
-                                f.cy = static_cast<int>(std::lround(ny720 * inv_lsy));
-                            }
+                            // R32：保留局部 ROI 实测真鱼坐标，避免旧 SDF 14px 偏移导致实线已亮却被距离门槛误拒。
                             out_hits.push_back(f);
                         }
                     }
@@ -4947,27 +4023,23 @@ private:
                 turbo_hot.first_jump_frac_override =
                     (pside.has_value() && *pside == 1)
                         ? ((station_yaw_bias_deg_ > 5.0) ? 0.84 : 0.82)
-                        : ((pside.has_value() && *pside == 0) ? 0.84 : 0.82);
+                        : ((pside.has_value() && *pside == 0)
+                               ? 0.84
+                               : ((station_yaw_bias_deg_ < -5.0) ? 0.84 : 0.82));
                 turbo_hot.cold_gain_prior_cap =
                     (pside.has_value() && *pside == 1)
                         ? 0.75
                         : ((pside.has_value() && *pside == 0) ? 1.00 : 0.85);
-                // 仅对抬高左池（A3/B3）贴南混凝土壁鱼（y>=310 且 sdf<28px）收紧实线放竿容差至 26/14/30/32px，
-                // 杜绝其余开阔池鱼（v3_r3 A1/A2/B2）误入紧致门控触发 v_pass=10..15 慢尾巴（-4.5s/5m）。
+                // 仅对抬高左池（A3/B3）0° 视角贴南混凝土壁鱼（y>=310 且 sdf<28px）收紧实线放竿容差至 26/14/30/32px，
+                // -37° 偏镜下已移入屏幕中央开阔水区，不再套用窄墙紧门控。
                 const double sx_eff = frame_scale_to_720_x(confirm_raw_for_scale.view());
                 const double sy_eff = frame_scale_to_720_y(confirm_raw_for_scale.view());
                 const double eff_tx_720 = static_cast<double>(eff_target_pt.x) * sx_eff;
                 const double eff_ty_720 = static_cast<double>(eff_target_pt.y) * sy_eff;
-                if (active_sdf.valid()) {
-                    const auto [nx720, ny720] = active_sdf.nudge_point_inward_720(eff_tx_720, eff_ty_720, 22.0, 14.0);
-                    if (sx_eff > 1e-6 && sy_eff > 1e-6) {
-                        aim_target_pt = Point{static_cast<int>(std::lround(nx720 / sx_eff)),
-                                              static_cast<int>(std::lround(ny720 / sy_eff))};
-                    }
-                }
                 const bool near_elevated_south_wall =
-                    pside.has_value() && (*pside == -1) && (eff_ty_720 >= 310.0) &&
-                    active_sdf.valid() && (active_sdf.dist_720(eff_tx_720, eff_ty_720) < 28.0);
+                    pside.has_value() && (*pside == -1) && (std::abs(station_yaw_bias_deg_) <= 5.0) &&
+                    (eff_ty_720 >= 310.0) && active_sdf.valid() &&
+                    (active_sdf.dist_720(eff_tx_720, eff_ty_720) < 28.0);
                 if (near_elevated_south_wall) {
                     turbo_hot.solid_zero_nudge_max_dist_720 = 26.0;
                     turbo_hot.solid_zero_nudge_max_dy_720 = 14.0;
@@ -4982,7 +4054,7 @@ private:
                 (void)turbo_scope->update(&turbo_hot);
                 // 方案 A Stage A1：仅在未执行微转且刚急停时保留 220ms 刹停稳态窗（叠加出圈自然 330ms 共 550ms），
                 // 去除原先 420ms 冗余盲等，每站首竿实省 ~180–200ms。
-                if (!did_pivot && out_.casts_attempted == start_casts && station_yaw_bias_deg_ < 5.0) {
+                if (!did_pivot && out_.casts_attempted == start_casts && std::abs(station_yaw_bias_deg_) < 5.0) {
                     const double since_arr_s = ctx_.clock->now_s() - station_arrival_s_;
                     if (since_arr_s >= 0.0 && since_arr_s < 0.220) {
                         (void)internal::sleep_checked(ctx_, 0.220 - since_arr_s, deadline_s_);
@@ -4990,24 +4062,39 @@ private:
                 }
             }
             const double aim_window_s = turbo ? 1.88 : resolve_aim_window_default_s(eff_strat);
-            // 方案 A Stage A1：停用脆性 SixPondFlickCastV2（同条件 A/B 输 60/h、6 取消、2.44s 干撤），
-            // 六池统一由 V040Adaptive + 作用域 turbo_hot 驱动，保留 run_six_pond_flick_cast_v2 仅作备用。
-            constexpr bool use_six_pond_flick_v2 = false;
+            // 方案 A（绝对隔离）：仅在 SixPond_TurboCastV4=on 且 six_pond_aim_judgements > 0 时进入六池专属
+            // 有限次干净大步极速甩杆（six_pond_turbo_cast.cpp）；其余情况（off 或 judgements=0 自动回退）零改动走原路径。
             const AimCastOutcome aim = [&]() {
-                if constexpr (use_six_pond_flick_v2) {
+                if (turbo && cfg_.six_pond_aim_judgements > 0) {
                     const auto flick_pside = target_side_for_pond(pond_id);
                     const bool flick_near_south_wall =
-                        turbo && flick_pside.has_value() && (*flick_pside == -1) &&
+                        flick_pside.has_value() && (*flick_pside == -1) &&
+                        (std::abs(station_yaw_bias_deg_) <= 5.0) &&
                         (static_cast<double>(eff_target_pt.y) * frame_scale_to_720_y(confirm_raw_for_scale.view()) >= 310.0) &&
                         active_sdf.valid() &&
                         (active_sdf.dist_720(
                              static_cast<double>(eff_target_pt.x) * frame_scale_to_720_x(confirm_raw_for_scale.view()),
                              static_cast<double>(eff_target_pt.y) * frame_scale_to_720_y(confirm_raw_for_scale.view())) < 28.0);
-                    return run_six_pond_flick_cast_v2(
-                        pond_id, aim_target_pt, /*timeout_s=*/1.65, aim_cancel_mask_view,
-                        live_detect, local_detect_fn, auth_release, feet_pt,
-                        resolve_six_pond_flick_scene(flick_pside, station_yaw_bias_deg_),
-                        flick_near_south_wall);
+                    internal::SixPondTurboCastParams tp{};
+                    tp.ctx = &ctx_;
+                    tp.cfg = &cfg_;
+                    tp.ai = &ai_;
+                    tp.funnel = &funnel_;
+                    tp.flick_gains = &flick_gains_;
+                    tp.frame_seq = &flick_frame_seq_;
+                    tp.pond_id = pond_id;
+                    tp.target_xy = aim_target_pt;
+                    tp.timeout_s = 1.65;
+                    tp.cancel_mask_small = aim_cancel_mask_view;
+                    tp.active_sdf = active_sdf.valid() ? &active_sdf : nullptr;
+                    tp.live_fish_detect_fn = live_detect;
+                    tp.local_fish_detect_fn = local_detect_fn;
+                    tp.authorize_release = auth_release;
+                    tp.feet_pt = feet_pt;
+                    tp.scene = resolve_six_pond_flick_scene(flick_pside, station_yaw_bias_deg_);
+                    tp.near_elevated_south_wall = flick_near_south_wall;
+                    tp.max_judgements = cfg_.six_pond_aim_judgements;
+                    return internal::run_six_pond_turbo_cast_v4(tp);
                 }
                 return aim_and_cast_reticle_guarded(
                     ctx_, aim_target_pt, /*fallback_hold_s=*/turbo ? 0.14 : 0.35,
@@ -5044,10 +4131,30 @@ private:
                 const auto er = fishing_core::run_safe_eat_with_rod_retry(
                     ctx_, ecfg, /*force_attempt=*/true, out_.eat_attempts, pre_blocked);
                 if (er.outcome == EatOutcome::AteRestored || er.outcome == EatOutcome::OvereatDismissed) {
-                    last_ate_ok_s_ = ctx_.clock->now_s();
+                    const double eat_done_s = ctx_.clock->now_s();
+                    last_ate_ok_s_ = eat_done_s;
                     station_pivoted_ = false;
                     last_cast_pond_.clear();
-                    (void)internal::sleep_checked(ctx_, 0.45, deadline_s_);
+                    phys_state_.pond_side = SixPondPondSideState::Center;
+                    stationary_scene_ = {};
+                    if (!internal::sleep_checked(ctx_, 0.60, deadline_s_)) {
+                        return LoopExit::Stopped;
+                    }
+                    if (ctx_.hud_probe != nullptr && ctx_.mapper != nullptr) {
+                        int idle_ready_streak = 0;
+                        while (!ctx_.should_stop() && (ctx_.clock->now_s() - eat_done_s) < 2.20) {
+                            const auto ecap = internal::capture_six_frame(ctx_, true);
+                            if (ecap.stopped) return LoopExit::Stopped;
+                            if (ecap.ok && ctx_.hud_probe->is_idle_hud(ecap.raw.view(), *ctx_.mapper)) {
+                                if (++idle_ready_streak >= 2) break;
+                            } else {
+                                idle_ready_streak = 0;
+                            }
+                            if (!internal::sleep_checked(ctx_, 0.065, deadline_s_)) {
+                                return LoopExit::Stopped;
+                            }
+                        }
+                    }
                 }
                 if (er.outcome == EatOutcome::NoFoodConfigured || er.outcome == EatOutcome::CircuitBroken) {
                     finish_fatal("OUT_OF_STAMINA", er.message.empty() ? "补食失败，停止六池钓鱼" : er.message);
@@ -5071,7 +4178,8 @@ private:
                     if (!internal::sleep_checked(ctx_, 0.055, deadline_s_)) break;
                     const auto pchk = internal::capture_six_frame(ctx_, true);
                     if (!pchk.ok) break;
-                    if (ctx_.hud_probe->is_idle_hud(pchk.raw.view(), *ctx_.mapper)) {
+                    if (ctx_.hud_probe->is_idle_hud(pchk.raw.view(), *ctx_.mapper) ||
+                        !TemplateHudProbe::is_positive_active_fishing_hud(pchk.raw.view(), *ctx_.mapper)) {
                         break;
                     }
                     if (probe == 1 && nav_.segment_water(pchk.raw.view()).water_px < 60000) {
@@ -5081,7 +4189,8 @@ private:
                 }
                 if (non_idle_hits >= 2) {
                     recovered_touch_up_cast = true;
-                    nav_.log_debug("turbo_recover_touch_up_already_cast pond=" + std::string(pond_id));
+                    detail::emit_info(ctx_, "[SIX][RECOVER] turbo_recover_touch_up_already_cast pond=" +
+                                                std::string(pond_id));
                 }
             }
 
@@ -5106,9 +4215,10 @@ private:
                 pstats_.bite_timeouts = sub_out_.bite_timeouts;
                 pstats_.reel_timeouts = sub_out_.reel_timeouts;
 
-                // 保持 a9a 基线 7.80s 静默窗（严守单变量棘轮，不在未晋升轮上叠补丁；a9c 验证 8.50s 零静默空竿，待后续单测）。
+                // R41（R40 视频 01:45.5 & 03:26.5 实锤）：9.20s 无碰钩早撤仍把已游到嘴边甚至已碰钩 (hits=k:1) 的慢转身大鱼
+                // 强行抽走白丢 2 鱼并写进 :skip！关闭早撤（0.0），统一由 eff_bite=11.5s 完整等咬（金鱼 16.0s）。
                 const double post_wait_s = turbo ? 0.015 : 0.45;
-                const double knock_silence_s = turbo ? 7.80 : 0.0;
+                const double knock_silence_s = 0.0;
                 const Point eff_bobber = recovered_touch_up_cast ? target_pt : aim.final_bobber;
                 // 保持 last_pivot_ang_ 为真实身体朝向不被浮漂偏移污染，仅同步显式池侧状态与目标横向位置。
                 station_pivoted_ = true;
@@ -5117,7 +4227,9 @@ private:
                     static_cast<double>(target.cx) * frame_scale_to_720_x(confirm_raw_for_scale.view());
                 if (const auto cside = target_side_for_pond(pond_id); cside.has_value()) {
                     if (*cside < 0) {
-                        phys_state_.pond_side = SixPondPondSideState::LeftPool;
+                        phys_state_.pond_side = (station_yaw_bias_deg_ < -5.0)
+                                                    ? SixPondPondSideState::LeftPool37
+                                                    : SixPondPondSideState::LeftPool;
                     } else if (*cside > 0) {
                         phys_state_.pond_side = (station_yaw_bias_deg_ > 5.0)
                                                     ? SixPondPondSideState::RightPool37
@@ -5178,6 +4290,12 @@ private:
                     last_catch_visible_count_ = visible_count;
                     failures = 0;
                     need_strong_pivot = false;
+                    // R25/R37：在 ±37° 偏镜钓获后重置 station_pivoted_ 触发 90ms 原地垂直面水纠偏防庆祝歪身，
+                    // 严格保留 phys_state_.pond_side 不改，守住离站微退避 LEG_ERR=0（bias=0° 不重置）。
+                    if ((target_side_for_pond(pond_id) == std::optional<int>(1) && station_yaw_bias_deg_ > 5.0) ||
+                        (target_side_for_pond(pond_id) == std::optional<int>(-1) && station_yaw_bias_deg_ < -5.0)) {
+                        station_pivoted_ = false;
+                    }
                     last_failed_tgt_720.reset();
                     same_tgt_fail_streak = 0;
                     same_tgt_saw_invalid = false;
@@ -5234,36 +4352,69 @@ private:
                     static_cast<double>(target.cx) * frame_scale_to_720_x(confirm_raw_for_scale.view());
                 const double fail_y_720 =
                     static_cast<double>(target.cy) * frame_scale_to_720_y(confirm_raw_for_scale.view());
-                // 特调策略：若右侧 2 号池未预偏镜时命中 clamped，直接顺时针预转 +37° 重试，不把该鱼打入跳过区。
-                if (turbo && aim.clamped && station_yaw_bias_deg_ < 5.0 &&
-                    target_side_for_pond(pond_id) == std::optional<int>(1)) {
+                const bool same_as_prev_fail =
+                    last_failed_tgt_720.has_value() &&
+                    std::hypot(fail_x_720 - last_failed_tgt_720->first,
+                               fail_y_720 - last_failed_tgt_720->second) <= 95.0;
+                // R37 反应式偏镜救援：
+                // 1) 左侧 3 号池（A3/B3）在 0° 下首次撞红球/顶边（start_red / dragged_red / clamped），立即转 -37° 绕开南侧水泥角重试，绝不首败误封进跳过区！
+                if (turbo && std::abs(station_yaw_bias_deg_) < 5.0 &&
+                    target_side_for_pond(pond_id) == std::optional<int>(-1) &&
+                    (aim.clamped || aim.invalid_knob_early_abort)) {
+                    constexpr double kLeftPoolYawBiasDeg = -37.0;
+                    if (nav_.burst_yaw(kLeftPoolYawBiasDeg * nav_.ppd(), /*resume_move=*/false)) {
+                        station_yaw_bias_deg_ = kLeftPoolYawBiasDeg;
+                        last_pivot_ang_ -= kLeftPoolYawBiasDeg * (kPi / 180.0);
+                        station_pivoted_ = false;
+                        stationary_scene_ = {};
+                        just_yaw_assisted = true;
+                        last_failed_tgt_720.reset();
+                        same_tgt_fail_streak = 0;
+                        same_tgt_saw_invalid = false;
+                        nav_.log_debug("turbo_left_recover_yaw " + format_fixed(kLeftPoolYawBiasDeg, 0) + "°");
+                        (void)internal::sleep_checked(ctx_, 0.065, deadline_s_);
+                        continue;
+                    }
+                }
+                // 2) 右侧 2 号池（A2/B2）在 0° 下命中 clamped 或同一条鱼连续第 2 次撞红球（如 B2 start_red 循环），立即顺时针转 +37° 走 L 型脱堤重试。
+                if (turbo && std::abs(station_yaw_bias_deg_) < 5.0 &&
+                    target_side_for_pond(pond_id) == std::optional<int>(1) &&
+                    (aim.clamped || (aim.invalid_knob_early_abort && same_as_prev_fail && same_tgt_fail_streak >= 1))) {
                     constexpr double kRightPoolYawBiasDeg = 37.0;
                     if (nav_.burst_yaw(kRightPoolYawBiasDeg * nav_.ppd(), /*resume_move=*/false)) {
                         station_yaw_bias_deg_ = kRightPoolYawBiasDeg;
                         last_pivot_ang_ -= kRightPoolYawBiasDeg * (kPi / 180.0);
                         station_pivoted_ = false;
-                        phys_state_.pond_side = SixPondPondSideState::Center;
+                        // 保留左池来源态（A3/B3 -> A2/B2 +37°）以便 L-turn 一段跨足 275ms 一次越过隔堤角。
+                        if (phys_state_.pond_side != SixPondPondSideState::LeftPool) {
+                            phys_state_.pond_side = SixPondPondSideState::Center;
+                        }
                         stationary_scene_ = {};
+                        just_yaw_assisted = true;
+                        last_failed_tgt_720.reset();
+                        same_tgt_fail_streak = 0;
+                        same_tgt_saw_invalid = false;
                         nav_.log_debug("turbo_clamp_recover_yaw +" + format_fixed(kRightPoolYawBiasDeg, 0) + "°");
                         (void)internal::sleep_checked(ctx_, 0.065, deadline_s_);
                         continue;
                     }
                 }
-                const bool same_as_prev_fail =
-                    last_failed_tgt_720.has_value() &&
-                    std::hypot(fail_x_720 - last_failed_tgt_720->first,
-                               fail_y_720 - last_failed_tgt_720->second) <= 95.0;
                 same_tgt_fail_streak = same_as_prev_fail ? (same_tgt_fail_streak + 1) : 1;
                 same_tgt_saw_invalid =
                     (same_as_prev_fail && same_tgt_saw_invalid) || aim.invalid_knob_early_abort;
                 last_failed_tgt_720 = std::make_pair(fail_x_720, fail_y_720);
-                // 基于水体 SDF 边距统一判边缘死角：距岸壁 <28px 且首败撞红球/顶边直接入 65s->150s->240s 跨圈跳过区，
-                // 开阔池心鱼保留 1 次朝水心轻转重试机会。
+                // 基于水体 SDF 边距统一判边缘死角：距岸壁 <28px 且首败撞红球/顶边直接入 65s->150s->240s 跨圈跳过区；
+                // 开阔水域（sdf >= 28px）触发起手红球多为人物朝向待纠，保留 2 次纠朝向机会（same_tgt_fail_streak >= 3 再跳过），
+                // 绝不轻易跳过池中健康鱼影。
                 const bool edge_wall_trap =
                     turbo && active_sdf.valid() &&
                     (active_sdf.dist_720(fail_x_720, fail_y_720) < 28.0) &&
                     (aim.invalid_knob_early_abort || aim.clamped);
-                const bool banish_to_skip = !turbo || edge_wall_trap || (same_tgt_fail_streak >= 2);
+                const bool open_water_invalid_retry =
+                    turbo && aim.invalid_knob_early_abort && !edge_wall_trap;
+                const int fail_banish_thresh = open_water_invalid_retry ? 3 : 2;
+                const bool banish_to_skip =
+                    !turbo || edge_wall_trap || (same_tgt_fail_streak >= fail_banish_thresh);
                 emit_six_trace("[SIX][CAST] pond=" + std::string(pond_id) +
                                " tgt=(" + std::to_string(static_cast<int>(std::lround(fail_x_720))) +
                                "," + std::to_string(static_cast<int>(std::lround(fail_y_720))) +
@@ -5364,7 +4515,38 @@ private:
                 detail::emit_info(ctx_, arrive_msg);
 
                 if (cfg_.route_only) {
-                    if (!internal::sleep_checked(ctx_, 0.60, deadline_s_)) {
+                    const auto pcap = internal::capture_six_frame(ctx_, true);
+                    if (pcap.ok) {
+                        const auto pseg = nav_.segment_water(pcap.raw.view());
+                        const auto pcov = compute_station_water_fractions(pseg.water.mask_small.view(), station);
+                        double px_edge = -1.0;
+                        if (!pseg.water.mask_small.empty() && pseg.water_px >= 4000) {
+                            const auto psdf = compute_water_sdf_small(pseg.water.mask_small.view());
+                            if (const auto ex = psdf.measure_left_bank_edge_x_720(); ex.has_value()) {
+                                px_edge = *ex;
+                            }
+                        }
+                        detail::emit_debug(
+                            ctx_,
+                            "[SIX][PATROL_ARRIVE] st=" + std::string(station.name) +
+                                " lap=" + std::to_string(route_.completed_laps()) +
+                                " leg=" + std::to_string(route_.leg()) +
+                                " yaw=" + format_fixed(cur_yaw_deg, 2) + "°" +
+                                " cov=(" + std::to_string(static_cast<int>(std::lround(pcov.left * 100.0))) + "%," +
+                                std::to_string(static_cast<int>(std::lround(pcov.right * 100.0))) + "%)" +
+                                " x_edge=" + std::to_string(static_cast<int>(std::lround(px_edge))) +
+                                " wpx=" + std::to_string(pseg.water_px));
+                    }
+                    // 仅巡逻专测：常规单圈测试（默认 laps=1 时 completed_laps() 恒为 0）保持纯 0° 干净走线不偏镜；
+                    // 仅多圈压测的奇数圈（completed_laps() == 1, 3, ...）在双池站模拟右池 +37° 离站以覆盖 open_loop=53° 短腿。
+                    if (station.is_double() && (route_.completed_laps() % 2 == 1)) {
+                        if (nav_.burst_yaw(37.0 * nav_.ppd(), /*resume_move=*/false)) {
+                            station_yaw_bias_deg_ = 37.0;
+                        }
+                        if (!internal::sleep_checked(ctx_, 0.10, deadline_s_)) {
+                            return LoopExit::Stopped;
+                        }
+                    } else if (!internal::sleep_checked(ctx_, 0.15, deadline_s_)) {
                         return LoopExit::Stopped;
                     }
                 } else {
@@ -5419,7 +4601,8 @@ private:
                 if (phys_state_.pond_side == SixPondPondSideState::RightPool) {
                     (void)stick_.step_move(kPi, 0.70, 0.07, /*release_after=*/true);
                 } else if (phys_state_.pond_side == SixPondPondSideState::RightPool37) {
-                    (void)stick_.step_move(0.82 * kPi, 0.70, 0.06, /*release_after=*/true);
+                    // R40：+37° 偏镜斜切后退回步道中轴（0.11s），减少离站 open_loop=53° 短边擦角触发 LEG_FAST_UNSTICK。
+                    (void)stick_.step_move(0.78 * kPi, 0.75, 0.11, /*release_after=*/true);
                 }
             }
             phys_state_.leg_kind = classify_leg_kind(station, dest);

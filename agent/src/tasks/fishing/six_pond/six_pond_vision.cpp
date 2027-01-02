@@ -381,6 +381,19 @@ bool fish_belongs_to_pond_with_bias(std::string_view pond_id,
 
         return (cy_720 > 100.0 && cy_720 < 455.0 && cx_720 >= min_x && cx_720 < max_x);
     }
+    if (yaw_bias_deg < -5.0 && target_side_for_pond(pond_id) == std::optional<int>(-1)) {
+        // R37：左池（A3/B3）-37° 逆时针偏镜与右池 +37° 关于 x=640 严格水平镜像，同时严防误收右侧邻池鱼影。
+        const double t = std::clamp(-yaw_bias_deg / 37.0, 0.0, 1.35);
+        const double min_x_0 = 140.0 + 0.37 * (435.0 - cy_720);
+        const double min_x_m37 = std::max(220.0, 500.0 - 1.30 * std::max(0.0, cy_720 - 100.0));
+        const double min_x = min_x_0 + t * (min_x_m37 - min_x_0);
+
+        const double max_x_0 = 600.0;
+        const double max_x_m37 = 990.0 - 0.82 * std::max(0.0, cy_720 - 140.0);
+        const double max_x = max_x_0 + t * (max_x_m37 - max_x_0);
+
+        return (cy_720 > 95.0 && cy_720 < 455.0 && cx_720 >= min_x && cx_720 < max_x);
+    }
     return fish_belongs_to_pond(pond_id, cx_720, cy_720);
 }
 
@@ -476,6 +489,327 @@ SixPondWaterSdf compute_water_sdf_small(const ImageView& water_mask) noexcept {
         }
     }
     return sdf;
+}
+
+SixPondWaterSdf compute_dry_sdf_small(const ImageView& water_mask_small) noexcept {
+    SixPondWaterSdf sdf{};
+    if (water_mask_small.empty() || !is_supported_aspect(water_mask_small.width(), water_mask_small.height())) {
+        return sdf;
+    }
+    constexpr int kW = SixPondWaterSdf::kW;
+    constexpr int kH = SixPondWaterSdf::kH;
+    constexpr float kInf = 1e6f;
+    constexpr float kDiag = 1.41421356f;
+    // 底部 HUD 禁区：y >= 0.88 * kH（对应 720p y >= 634，320x180 下 y >= 158）置距离 0。
+    const int hud_y = static_cast<int>(0.88 * static_cast<double>(kH));
+
+    sdf.dist_small.assign(static_cast<std::size_t>(kW * kH), 0.0f);
+    const int mw = water_mask_small.width();
+    const int mh = water_mask_small.height();
+    const int mch = water_mask_small.channels();
+
+    for (int y = 2; y < hud_y && y < kH - 2; ++y) {
+        const int sy = std::clamp((y * mh + mh / 2) / kH, 0, mh - 1);
+        const std::uint8_t* row = water_mask_small.row(sy);
+        const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW);
+        for (int x = 2; x < kW - 2; ++x) {
+            const int sx = std::clamp((x * mw + mw / 2) / kW, 0, mw - 1);
+            const bool is_water = (row[static_cast<std::size_t>(sx) * static_cast<std::size_t>(mch)] > 0u);
+            if (!is_water) {
+                sdf.dist_small[off + static_cast<std::size_t>(x)] = kInf;
+            }
+        }
+    }
+
+    // 两遍扫描 1-sqrt(2) Chamfer 距离变换（O(W*H)，CPU <0.25ms）。
+    for (int y = 2; y < hud_y && y < kH - 2; ++y) {
+        const std::size_t cur_row = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW);
+        const std::size_t prev_row = static_cast<std::size_t>(y - 1) * static_cast<std::size_t>(kW);
+        for (int x = 2; x < kW - 2; ++x) {
+            const std::size_t ux = static_cast<std::size_t>(x);
+            float d = sdf.dist_small[cur_row + ux];
+            if (d == 0.0f) continue;
+            d = std::min(d, sdf.dist_small[cur_row + ux - 1u] + 1.0f);
+            d = std::min(d, sdf.dist_small[prev_row + ux] + 1.0f);
+            d = std::min(d, sdf.dist_small[prev_row + ux - 1u] + kDiag);
+            d = std::min(d, sdf.dist_small[prev_row + ux + 1u] + kDiag);
+            sdf.dist_small[cur_row + ux] = d;
+        }
+    }
+    for (int y = std::min(hud_y, kH - 2) - 1; y >= 2; --y) {
+        const std::size_t cur_row = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW);
+        const std::size_t next_row = static_cast<std::size_t>(y + 1) * static_cast<std::size_t>(kW);
+        for (int x = kW - 3; x >= 2; --x) {
+            const std::size_t ux = static_cast<std::size_t>(x);
+            float d = sdf.dist_small[cur_row + ux];
+            if (d == 0.0f) continue;
+            d = std::min(d, sdf.dist_small[cur_row + ux + 1u] + 1.0f);
+            d = std::min(d, sdf.dist_small[next_row + ux] + 1.0f);
+            d = std::min(d, sdf.dist_small[next_row + ux - 1u] + kDiag);
+            d = std::min(d, sdf.dist_small[next_row + ux + 1u] + kDiag);
+            sdf.dist_small[cur_row + ux] = d;
+        }
+    }
+    return sdf;
+}
+
+SixPondDryCancelPlan plan_dry_sdf_cancel_targets(
+    const SixPondWaterSdf& dry_sdf,
+    Point bobber_720,
+    double cur_sx_720,
+    double cur_sy_720,
+    const SixPondFlickGain& live_gain,
+    Point cast_pt,
+    int drag_x0,
+    int drag_y0,
+    int drag_x1,
+    int drag_y1,
+    double s,
+    double max_r_720,
+    std::optional<Point> p0_720) noexcept {
+    SixPondDryCancelPlan out{};
+    if (!dry_sdf.valid() || !std::isfinite(s) || s <= 1e-6 || !std::isfinite(max_r_720) || max_r_720 <= 10.0 ||
+        drag_x0 > drag_x1 || drag_y0 > drag_y1) {
+        return out;
+    }
+
+    constexpr double kPiLocal = 3.14159265358979323846;
+    constexpr double kMinClearance720 = 24.0;
+    constexpr double kCos40Deg = 0.7660444431189780;
+
+    const double sx0 = std::isfinite(cur_sx_720) ? cur_sx_720 : 0.0;
+    const double sy0 = std::isfinite(cur_sy_720) ? cur_sy_720 : 0.0;
+    const double kx = std::clamp(std::isfinite(live_gain.kx) ? live_gain.kx : 1.35,
+                                 0.35, SixPondFlickGainStore::kMaxGain);
+    const double ky_up = std::clamp(std::isfinite(live_gain.ky_up) ? live_gain.ky_up : 0.88,
+                                    0.35, SixPondFlickGainStore::kMaxGain);
+    const double ky_dn = std::clamp(std::isfinite(live_gain.ky_dn) ? live_gain.ky_dn : 0.98,
+                                    0.35, SixPondFlickGainStore::kMaxGain);
+    const bool use_p0_anchor = p0_720.has_value() && p0_720->x > 0 && p0_720->y > 0;
+
+    struct EvalCand {
+        Point pt{};
+        double robust_clr = 0.0;
+        double score = -1e9;
+        double vx = 0.0;
+        double vy = 0.0;
+    };
+
+    std::array<EvalCand, 68> cands{};
+    std::size_t cand_count = 0;
+
+    auto push_cand = [&](Point raw_pt) noexcept {
+        if (cand_count >= cands.size()) return;
+        const Point pt{
+            std::clamp(raw_pt.x, drag_x0, drag_x1),
+            std::clamp(raw_pt.y, drag_y0, drag_y1),
+        };
+        const double cand_sx = static_cast<double>(pt.x - cast_pt.x) / s;
+        const double cand_sy = static_cast<double>(pt.y - cast_pt.y) / s;
+        if (std::hypot(cand_sx, cand_sy) > max_r_720 + 1.5) return;
+
+        const double dsx = cand_sx - sx0;
+        const double dsy = cand_sy - sy0;
+        // R31：优先以出圈点 p0_720 为绝对锚点预测落点，彻底免疫 out_of_range 时 cur_sx 饱和失真；
+        // 未传入有效 p0_720 时回退相对 bobber_720 增量预测。
+        const double pred_base_x = use_p0_anchor ? static_cast<double>(p0_720->x) : static_cast<double>(bobber_720.x);
+        const double pred_base_y = use_p0_anchor ? static_cast<double>(p0_720->y) : static_cast<double>(bobber_720.y);
+        const double pred_dx = use_p0_anchor ? cand_sx : dsx;
+        const double pred_dy = use_p0_anchor ? cand_sy : dsy;
+        const double ky = (pred_dy < 0.0) ? ky_up : ky_dn;
+
+        double robust_clr = 1e9;
+        for (const double k_scale : {0.80, 1.00, 1.20}) {
+            const double px = pred_base_x + pred_dx * kx * k_scale;
+            const double py = pred_base_y + pred_dy * ky * k_scale;
+            if (px < 16.0 || px > 1264.0 || py < 16.0 || py > 620.0) {
+                robust_clr = 0.0;
+                break;
+            }
+            robust_clr = std::min(robust_clr, dry_sdf.dist_720(px, py));
+            if (robust_clr < kMinClearance720) {
+                break;
+            }
+        }
+        if (robust_clr < kMinClearance720) return;
+
+        // 零阶跃连续打分：<60px 严格按干地余量排序；>=60px 抬升至 >=82 保证恒优于 <60px，并微弱偏好较短拖距。
+        const double move_dist_720 = std::hypot(dsx, dsy);
+        const double score =
+            (robust_clr >= 60.0)
+                ? (100.0 + std::min(robust_clr - 60.0, 120.0) * 0.50 - 0.04 * std::min(move_dist_720, 450.0))
+                : robust_clr;
+        double vx = dsx;
+        double vy = dsy;
+        if (std::hypot(vx, vy) < 1e-3) {
+            vx = cand_sx;
+            vy = cand_sy;
+        }
+        cands[cand_count++] = EvalCand{pt, robust_clr, score, vx, vy};
+    };
+
+    // R31：16 方向 × 4 幅度（0.28 / 0.50 / 0.75 / 1.00 至拖拽边框与 max_r_720 交点），
+    // 使正北/正西 -420px 长行程方向能在中短档精准落在屏幕内宽干地，不再因 1.00 冲出边界被计 0。
+    for (int di = 0; di < 16; ++di) {
+        const double theta = static_cast<double>(di) * (2.0 * kPiLocal / 16.0);
+        const double ux = std::cos(theta);
+        const double uy = std::sin(theta);
+        double t_max = max_r_720 * s;
+        if (ux > 1e-6) {
+            t_max = std::min(t_max, static_cast<double>(drag_x1 - cast_pt.x) / ux);
+        } else if (ux < -1e-6) {
+            t_max = std::min(t_max, static_cast<double>(drag_x0 - cast_pt.x) / ux);
+        }
+        if (uy > 1e-6) {
+            t_max = std::min(t_max, static_cast<double>(drag_y1 - cast_pt.y) / uy);
+        } else if (uy < -1e-6) {
+            t_max = std::min(t_max, static_cast<double>(drag_y0 - cast_pt.y) / uy);
+        }
+        t_max = std::max(0.0, t_max);
+        for (const double frac : {0.28, 0.50, 0.75, 1.00}) {
+            push_cand(Point{
+                static_cast<int>(std::lround(static_cast<double>(cast_pt.x) + ux * t_max * frac)),
+                static_cast<int>(std::lround(static_cast<double>(cast_pt.y) + uy * t_max * frac)),
+            });
+        }
+    }
+
+    // 额外评估 4 个关键锚点（east / south_east / south / origin）
+    push_cand(Point{drag_x1, std::clamp(cast_pt.y, drag_y0, drag_y1)});
+    push_cand(Point{drag_x1, drag_y1});
+    push_cand(Point{std::clamp(cast_pt.x, drag_x0, drag_x1), drag_y1});
+    push_cand(Point{std::clamp(cast_pt.x, drag_x0, drag_x1), std::clamp(cast_pt.y, drag_y0, drag_y1)});
+
+    if (cand_count == 0) {
+        return out;
+    }
+
+    std::size_t best_idx = 0;
+    for (std::size_t i = 1; i < cand_count; ++i) {
+        if (cands[i].score > cands[best_idx].score) {
+            best_idx = i;
+        }
+    }
+    const EvalCand& primary = cands[best_idx];
+    out.valid = true;
+    out.primary_pt = primary.pt;
+    out.primary_clearance_720 = primary.robust_clr;
+
+    const double p_len = std::hypot(primary.vx, primary.vy);
+    double best_sec_score = -1e9;
+    for (std::size_t i = 0; i < cand_count; ++i) {
+        if (i == best_idx) continue;
+        const EvalCand& c = cands[i];
+        if (std::hypot(static_cast<double>(c.pt.x - primary.pt.x),
+                       static_cast<double>(c.pt.y - primary.pt.y)) < 12.0 * s) {
+            continue;
+        }
+        const double c_len = std::hypot(c.vx, c.vy);
+        bool angle_ok = true;
+        if (p_len > 1e-3 && c_len > 1e-3) {
+            const double cos_ang = (primary.vx * c.vx + primary.vy * c.vy) / (p_len * c_len);
+            angle_ok = (cos_ang <= kCos40Deg);
+        }
+        if (angle_ok && c.score > best_sec_score) {
+            best_sec_score = c.score;
+            out.has_secondary = true;
+            out.secondary_pt = c.pt;
+        }
+    }
+    return out;
+}
+
+SixPondShoreMargins measure_six_pond_shore_margins(
+    const ImageView& water_mask_small,
+    int pond_side,
+    double yaw_bias_deg,
+    std::optional<double> divider_x_720) noexcept {
+    (void)pond_side;
+    SixPondShoreMargins out{};
+    if (water_mask_small.empty() || !is_supported_aspect(water_mask_small.width(), water_mask_small.height())) {
+        return out;
+    }
+
+    constexpr double kPiLocal = 3.14159265358979323846;
+    const int mw = water_mask_small.width();
+    const int mh = water_mask_small.height();
+    const int mch = water_mask_small.channels();
+    auto is_water_720 = [&](double x_720, double y_720) noexcept -> bool {
+        if (x_720 < 0.0 || x_720 >= static_cast<double>(kRefWidth) ||
+            y_720 < 0.0 || y_720 >= static_cast<double>(kRefHeight)) {
+            return false;
+        }
+        const int mx = std::clamp(
+            static_cast<int>(std::lround(x_720 * static_cast<double>(mw) / static_cast<double>(kRefWidth))),
+            0, mw - 1);
+        const int my = std::clamp(
+            static_cast<int>(std::lround(y_720 * static_cast<double>(mh) / static_cast<double>(kRefHeight))),
+            0, mh - 1);
+        return water_mask_small.row(my)[static_cast<std::size_t>(mx) * static_cast<std::size_t>(mch)] > 0u;
+    };
+
+    const bool biased_pos37 = (yaw_bias_deg > 5.0);
+    const bool biased_neg37 = (yaw_bias_deg < -5.0);
+    const double norm_rad = biased_pos37
+                                ? (-118.0 * kPiLocal / 180.0)
+                                : (biased_neg37 ? (-62.0 * kPiLocal / 180.0) : (-90.0 * kPiLocal / 180.0));
+    const double nx = std::cos(norm_rad);
+    const double ny = std::sin(norm_rad);
+    const double tx = -ny;
+    const double ty = nx;
+
+    // 1. 沿入水法线做 ±16px 平行岸线 3 射线取中位数测距，防止角色帽遮挡单条射线。
+    std::array<double, 3> curb_hits{};
+    int curb_n = 0;
+    for (const double lat : {-16.0, 0.0, 16.0}) {
+        const double ox = 640.0 + lat * tx;
+        const double oy = 450.0 + lat * ty;
+        for (double d = 0.0; d <= 140.0; d += 4.0) {
+            if (is_water_720(ox + d * nx, oy + d * ny)) {
+                curb_hits[static_cast<std::size_t>(curb_n++)] = d;
+                break;
+            }
+        }
+    }
+    if (curb_n > 0) {
+        for (int i = 1; i < curb_n; ++i) {
+            const double key = curb_hits[static_cast<std::size_t>(i)];
+            int j = i;
+            while (j > 0 && curb_hits[static_cast<std::size_t>(j - 1)] > key) {
+                curb_hits[static_cast<std::size_t>(j)] = curb_hits[static_cast<std::size_t>(j - 1)];
+                --j;
+            }
+            curb_hits[static_cast<std::size_t>(j)] = key;
+        }
+        out.d_curb_720 = (curb_n == 2)
+                             ? (0.5 * (curb_hits[0] + curb_hits[1]))
+                             : curb_hits[static_cast<std::size_t>(curb_n / 2)];
+        out.valid = true;
+    }
+
+    // 2. 隔堤横向/沿壁安全余量：0° 用脚位到隔堤有向净距；+37°/-37° 从前水点沿南岸线向隔堤侧探测首遇干地。
+    if (!biased_pos37 && !biased_neg37) {
+        if (divider_x_720.has_value()) {
+            out.div_clear_720 = (pond_side < 0) ? (*divider_x_720 - 640.0) : (640.0 - *divider_x_720);
+            out.valid = true;
+        }
+    } else {
+        const double sx = 640.0 + 36.0 * nx;
+        const double sy = 450.0 + 36.0 * ny;
+        const double div_rad = biased_pos37 ? (-208.0 * kPiLocal / 180.0) : (28.0 * kPiLocal / 180.0);
+        const double dx_div = std::cos(div_rad);
+        const double dy_div = std::sin(div_rad);
+        double found_d = 160.0;
+        for (double d = 0.0; d <= 160.0; d += 4.0) {
+            if (!is_water_720(sx + d * dx_div, sy + d * dy_div)) {
+                found_d = d;
+                break;
+            }
+        }
+        out.div_clear_720 = found_d;
+        out.valid = true;
+    }
+    return out;
 }
 
 double SixPondWaterSdf::dist_720(double x_720, double y_720) const noexcept {
@@ -614,7 +948,7 @@ SixPondPoolBox SixPondWaterSdf::compute_pool_water_box_720(
             if (!fish_belongs_to_pond_with_bias(fake_pond, x720, y720, yaw_bias_deg)) {
                 continue;
             }
-            if (yaw_bias_deg <= 5.0) {
+            if (std::abs(yaw_bias_deg) <= 5.0) {
                 if (pond_side < 0 && x720 >= div_x) continue;
                 if (pond_side > 0 && x720 < div_x) continue;
             }
@@ -701,27 +1035,17 @@ Image build_six_pond_cancel_mask_small(const ImageView& water_mask_small,
     // 3. 按当前池拓扑仅保留真正宽阔可达的干步道区（全由动态水界驱动，无脆弱像素死框）：
     // - 双池 0°（左池 side=-1 或右池 side=+1）：封死池带上半区（y <= pond_bottom_sy + 2）防往后墙/隔堤拖，
     //   引导一步直拉脚下宽干步道（y > pond_bottom_sy + 2）；
-    // - 双池 +37°（右池偏镜）：左前与脚下为宽干步道（且避开底部/右侧摇杆限幅截断），封死池体右上水域区；
-    // - 单池（side=0）：右侧大庭院与脚下宽干步道天然为 0，仅封死左侧上池区与左下方下池水域，一步直拉右/右下干庭院。
+    // - 双池 +37° / -37° 偏镜（R38）：严禁把侧方宽阔真实干步道涂成 255u 假水体（R37 视频 02:26.750 实锤：
+    //   涂瞎 +37° 右侧干走廊迫使 Dry-SDF 反往左上横穿深水区湿抛！）；仅保留第 2 步窄隔堤桥接，让 Dry-SDF 直见东南/西北真实干地；
+    // - 单池（side=0）：右侧大庭院与脚下宽干步道天然为 0，一步直拉右/北干庭院。
     const int seal_y = std::clamp((pond_bottom_sy > 40) ? (pond_bottom_sy + 2) : 108, 70, 114);
-    if (pond_side != 0 && yaw_bias_deg <= 5.0) {
+    if (pond_side != 0 && std::abs(yaw_bias_deg) <= 5.0) {
         for (int y = 0; y < seal_y; ++y) {
             std::uint8_t* row = out.row(y);
             const int x0 = std::max(0, row_min_x[static_cast<std::size_t>(y)] - 8);
             const int x1 = std::min(kW, row_max_x[static_cast<std::size_t>(y)] + 8);
             for (int x = x0; x < x1; ++x) {
                 row[x] = 255u;
-            }
-        }
-    } else if (pond_side > 0 && yaw_bias_deg > 5.0) {
-        // +37° 右池：封死上方及右侧池壁带（避免向右侧拖撞摇杆 drag_x1 截断），开放左前与脚下零截断宽干步道。
-        for (int y = 0; y < seal_y; ++y) {
-            std::uint8_t* row = out.row(y);
-            if (row_max_x[static_cast<std::size_t>(y)] >= 0) {
-                const int start_x = std::max(105, row_min_x[static_cast<std::size_t>(y)]);
-                for (int x = start_x; x < kW; ++x) {
-                    row[x] = 255u;
-                }
             }
         }
     }
@@ -1100,16 +1424,18 @@ std::optional<int> detect_water_topology_pose(const SixPondStation& station,
     const bool wall_dip_ok =
         (wall_min_frac <= 0.35) ||
         (upper_water_peak >= 0.72 && wall_min_frac <= 0.50 && (upper_water_peak - wall_min_frac) >= 0.28);
-    if (upper_water_last_y >= 316 && wall_start_y >= 324 && wall_start_y <= 480 && wall_dip_ok) {
+    if (upper_water_last_y >= 316 && wall_start_y >= 324 && wall_start_y <= 492 && wall_dip_ok) {
         return std::clamp(wall_min_y, 340, 485);
     }
     if (cov.left >= 0.64 && upper_water_last_y >= 316) {
         const double front_water = mask_rect_ratio_720(water_mask, 220, 260, 520, 360);
         const double north_bank_water = mask_rect_ratio_720(water_mask, 220, 20, 560, 108);
         // 脚前干台右移至 x∈[608..780]，避免 B2 下池东沿（x≈560..585）误拒 b1→b2 完美到站（cov=99%）；
-        // 同步支持 a2 窄抬高单池（cov_left≈68%~84%，front_water>=0.55），消除 3/4 次 a1→a2 顶墙等 zncc_stall。
+        // 同步支持 a2 窄抬高单池（cov_left≈68%~84%，front_water>=0.55）与 b2 满贴岸正位（cov_left>=0.80 且 front_water>=0.65，
+        // 放宽北岸水带至 <=0.34，根治 p3_vid leg10 93% 到位仍白等 0.6s zncc_stall）。
         const double front_apron_water = mask_rect_ratio_720(water_mask, 608, 390, 780, 515);
-        if (front_water >= 0.55 && north_bank_water <= 0.25 && front_apron_water <= 0.18) {
+        const double north_limit = (cov.left >= 0.80 && front_water >= 0.65) ? 0.34 : 0.25;
+        if (front_water >= 0.55 && north_bank_water <= north_limit && front_apron_water <= 0.18) {
             return 440;
         }
     }
