@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agg_stops_find">Find shops to visit</string>
+    <string name="agg_stops_again">Search again</string>
+    <string name="agg_stops_searching_fmt">Searching %1$d / %2$d</string>
+    <string name="agg_stops_quota_left">Furniture and outfits left today</string>
+    <string name="agg_stops_quota_dec">Decrease remaining allowance</string>
+    <string name="agg_stops_quota_inc">Increase remaining allowance</string>
+    <string name="agg_stops_summary_fmt">Buy %1$d today in %2$d shop(s)</string>
+    <string name="agg_stops_charged_fmt">%1$d toward the limit</string>
+    <string name="agg_stops_unplanned_fmt">%1$d total · %2$d unplanned</string>
+    <string name="agg_stops_checked_fmt">Checked at %1$s</string>
+    <string name="agg_stops_none">No shops to visit</string>
+    <string name="agg_stops_used_up">Today\'s allowance for furniture and outfits is used up.</string>
+    <string name="agg_stops_expired">Glenn\'s Goods has reset, so earlier results are expired. Search again.</string>
+    <string name="agg_stops_bought">Bought</string>
+    <string name="agg_stops_skip">Another shop</string>
+    <string name="agg_stops_restore">Restore skipped shops</string>
+    <string name="agg_stops_undo">Undo</string>
+    <string name="agg_stops_retry">Retry</string>
+    <string name="agg_stops_stop_badge_fmt">Shop %1$d ×%2$d</string>
+    <string name="agg_stops_item_count_fmt">%1$s ×%2$d</string>
+    <string name="agg_stops_gap_unchecked">Not checked</string>
+    <string name="agg_stops_gap_failed">Search failed</string>
+    <string name="agg_stops_gap_unsold">No sellers found</string>
+    <string name="agg_stops_gap_skipped">All sellers skipped</string>
+    <string name="agg_stops_gap_over_limit">Over daily limit</string>
+    <string name="agg_stops_gap_badge_fmt">%1$s ×%2$d</string>
+    <string name="agg_stops_query_limit_fmt">Only the first %1$d products are checked. Search again after adding items.</string>
+    <string name="agg_stops_bought_hint">Bought removes items from this list. Only furniture and outfits count toward the daily limit; seeds and sundries are exempt.</string>
+    <string name="agg_stops_recorded_fmt">Bought %1$d · %2$d counted toward the limit</string>
+    <string name="agg_stops_conflict">Could not save. Check your list, account, server and daily allowance, then try again.</string>
+    <string name="agg_stops_exempt_badge">No limit</string>
+</resources>

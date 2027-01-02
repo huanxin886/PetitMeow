@@ -11,7 +11,9 @@ import com.aliothmoon.maafw.aggregator.AccountPriceAlertState
 import com.aliothmoon.maafw.aggregator.AccountShoppingListState
 import com.aliothmoon.maafw.aggregator.AggregatorChannel
 import com.aliothmoon.maafw.aggregator.AggregatorClient
+import com.aliothmoon.maafw.aggregator.AggregatorClock
 import com.aliothmoon.maafw.aggregator.AggregatorDataCatalog
+import com.aliothmoon.maafw.aggregator.AggregatorEndpoint
 import com.aliothmoon.maafw.aggregator.AggregatorError
 import com.aliothmoon.maafw.aggregator.AggregatorErrorCode
 import com.aliothmoon.maafw.aggregator.AggregatorFeedQuery
@@ -33,6 +35,7 @@ import com.aliothmoon.maafw.aggregator.AggregatorSource
 import com.aliothmoon.maafw.aggregator.AggregatorSyncSource
 import com.aliothmoon.maafw.aggregator.ConsignmentDraftRow
 import com.aliothmoon.maafw.aggregator.ConsignmentItemPublishInput
+import com.aliothmoon.maafw.aggregator.DAILY_VISIT_PURCHASES
 import com.aliothmoon.maafw.aggregator.FeaturedFlowerDraftRow
 import com.aliothmoon.maafw.aggregator.FeaturedFlowerPublishInput
 import com.aliothmoon.maafw.aggregator.OwnedPostTokenEntry
@@ -46,9 +49,16 @@ import com.aliothmoon.maafw.aggregator.ShopFilterGroup
 import com.aliothmoon.maafw.aggregator.ShopItemScanResult
 import com.aliothmoon.maafw.aggregator.ShopOffersService
 import com.aliothmoon.maafw.aggregator.ShopOffersTodayResult
+import com.aliothmoon.maafw.aggregator.ShopPurchaseQuotaSnapshot
+import com.aliothmoon.maafw.aggregator.ShopPurchaseQuotaStore
 import com.aliothmoon.maafw.aggregator.ShopQueryMode
 import com.aliothmoon.maafw.aggregator.ShopSellerPageResult
+import com.aliothmoon.maafw.aggregator.ShopStop
+import com.aliothmoon.maafw.aggregator.ShoppingListItem
 import com.aliothmoon.maafw.aggregator.ShoppingListStore
+import com.aliothmoon.maafw.aggregator.ShoppingPlanResult
+import com.aliothmoon.maafw.aggregator.ShoppingStopReceipt
+import com.aliothmoon.maafw.aggregator.ShoppingStopsPlanner
 import com.aliothmoon.maafw.aggregator.VegetablePriceDraftRow
 import com.aliothmoon.maafw.aggregator.VegetablePricePublishInput
 import com.aliothmoon.maafw.bazaar.MAX_ROIS
@@ -80,6 +90,7 @@ import com.aliothmoon.maafw.util.PinyinSearch
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -93,6 +104,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import org.koin.core.context.GlobalContext
 import timber.log.Timber
@@ -182,7 +195,7 @@ data class AggregatorMyPostsState(
     val busyKeys: Set<String> = emptySet(),
 )
 
-/** 购物清单与今日在售反查 UI 状态。 */
+/** 购物清单、今日在售反查与选店路线规划 UI 状态（PR #1933）。 */
 data class AggregatorShoppingListUiState(
     val accountKey: String = AccountScopedStats.DEFAULT_ACCOUNT_KEY,
     val state: AccountShoppingListState = AccountShoppingListState(),
@@ -192,6 +205,14 @@ data class AggregatorShoppingListUiState(
     val progressDone: Int = 0,
     val progressTotal: Int = 0,
     val offersResult: ShopOffersTodayResult? = null,
+    val routeExpanded: Boolean = false,
+    val routeDayKey: String = "",
+    val quotaLeft: Int = DAILY_VISIT_PURCHASES,
+    val quotaSnapshot: ShopPurchaseQuotaSnapshot? = null,
+    val skippedStarCodes: Set<String> = emptySet(),
+    val routePlan: ShoppingPlanResult? = null,
+    val lastReceipt: ShoppingStopReceipt? = null,
+    val routeConflict: Boolean = false,
 )
 
 /** 菜价目标提醒 UI 状态（总开关默认关闭）。 */
@@ -352,6 +373,12 @@ interface AggregatorGateway {
         onProgress: (done: Int, total: Int) -> Unit,
     ): ShopOffersTodayResult
 
+    suspend fun offersTodayForShopping(
+        namesById: Map<String, String>,
+        source: AggregatorSource,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): ShopOffersTodayResult = offersToday(namesById.values.toList(), source, onProgress)
+
     fun getOrCreateClientToken(): String
     fun defaultPublishIdentity(): AggregatorPublishIdentity
     fun upsertIdentity(profile: AggregatorIdentityProfile, setAsDefault: Boolean): Boolean
@@ -384,6 +411,22 @@ interface AggregatorGateway {
 
     fun removeShoppingItem(accountKey: String, itemName: String): AccountShoppingListState
     fun clearShoppingList(accountKey: String): Boolean
+
+    fun replaceShoppingBatch(
+        accountKey: String,
+        expected: List<ShoppingListItem>,
+        next: List<ShoppingListItem>,
+    ): Boolean = false
+
+    fun loadShopPurchaseQuota(accountKey: String, dayKey: String): ShopPurchaseQuotaSnapshot =
+        ShopPurchaseQuotaSnapshot(accountKey, dayKey, DAILY_VISIT_PURCHASES, 0L)
+
+    fun setShopPurchaseQuota(accountKey: String, dayKey: String, remaining: Int): ShopPurchaseQuotaSnapshot =
+        ShopPurchaseQuotaSnapshot(accountKey, dayKey, remaining.coerceIn(0, DAILY_VISIT_PURCHASES), 0L)
+
+    fun deductShopPurchaseQuota(accountKey: String, dayKey: String, amount: Int): ShopPurchaseQuotaSnapshot? = null
+
+    fun restoreShopPurchaseQuota(expected: ShopPurchaseQuotaSnapshot, addBack: Int): Boolean = false
 
     fun loadPriceAlerts(accountKey: String): AccountPriceAlertState
     fun setPriceAlertsMasterEnabled(accountKey: String, enabled: Boolean): AccountPriceAlertState
@@ -421,6 +464,7 @@ class DefaultAggregatorGateway(
     private val shoppingListStore: ShoppingListStore,
     private val priceAlertStore: PriceAlertStore,
     private val catalogLoader: () -> AggregatorShopCatalog,
+    private val purchaseQuotaStore: ShopPurchaseQuotaStore = ShopPurchaseQuotaStore(),
 ) : AggregatorGateway {
     override val identitiesFlow: StateFlow<AggregatorIdentitiesState> get() = identityStore.identities
     override val likesFlow: StateFlow<Set<String>> get() = identityStore.likes
@@ -527,6 +571,16 @@ class DefaultAggregatorGateway(
         onProgress = onProgress,
     )
 
+    override suspend fun offersTodayForShopping(
+        namesById: Map<String, String>,
+        source: AggregatorSource,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): ShopOffersTodayResult = shopOffersService.offersTodayForShopping(
+        namesById = namesById,
+        source = source,
+        onProgress = onProgress,
+    )
+
     override fun getOrCreateClientToken(): String = identityStore.getOrCreateClientToken()
     override fun defaultPublishIdentity(): AggregatorPublishIdentity = identityStore.defaultPublishIdentity()
 
@@ -594,6 +648,24 @@ class DefaultAggregatorGateway(
         shoppingListStore.remove(accountKey, itemName)
 
     override fun clearShoppingList(accountKey: String): Boolean = shoppingListStore.clear(accountKey)
+
+    override fun replaceShoppingBatch(
+        accountKey: String,
+        expected: List<ShoppingListItem>,
+        next: List<ShoppingListItem>,
+    ): Boolean = shoppingListStore.replaceBatch(accountKey, expected, next)
+
+    override fun loadShopPurchaseQuota(accountKey: String, dayKey: String): ShopPurchaseQuotaSnapshot =
+        purchaseQuotaStore.snapshot(accountKey, dayKey)
+
+    override fun setShopPurchaseQuota(accountKey: String, dayKey: String, remaining: Int): ShopPurchaseQuotaSnapshot =
+        purchaseQuotaStore.setRemaining(accountKey, dayKey, remaining)
+
+    override fun deductShopPurchaseQuota(accountKey: String, dayKey: String, amount: Int): ShopPurchaseQuotaSnapshot? =
+        purchaseQuotaStore.deduct(accountKey, dayKey, amount)
+
+    override fun restoreShopPurchaseQuota(expected: ShopPurchaseQuotaSnapshot, addBack: Int): Boolean =
+        purchaseQuotaStore.restoreIfMatches(expected, addBack)
 
     override fun loadPriceAlerts(accountKey: String): AccountPriceAlertState = priceAlertStore.load(accountKey)
 
@@ -709,6 +781,8 @@ class AggregatorViewModel(
     private val myPostsSeq = AtomicLong(0L)
     private val priceCheckSeq = AtomicLong(0L)
     private val ocrGeneration = AtomicInteger(0)
+    private val shoppingMutationMutex = Mutex()
+    private val shoppingStopOpInFlight = AtomicBoolean(false)
 
     private var feedLoadJob: Job? = null
     private var loadMoreJob: Job? = null
@@ -743,6 +817,7 @@ class AggregatorViewModel(
             shopCatalog = loaded
             scheduleFilterRebuild()
             refreshShoppingSuggestions()
+            recomputeCurrentRoutePlan()
         }
 
         viewModelScope.launch {
@@ -840,10 +915,20 @@ class AggregatorViewModel(
                 nextCursor = null,
                 feedError = null,
                 sellersDialog = null,
-                shoppingList = prev.shoppingList.copy(checkingOffers = false, offersResult = null),
+                shoppingList = prev.shoppingList.copy(
+                    checkingOffers = false,
+                    offersResult = null,
+                    routeExpanded = false,
+                    routeDayKey = currentShopDayKey(nextSource),
+                    skippedStarCodes = emptySet(),
+                    routePlan = null,
+                    lastReceipt = null,
+                    routeConflict = false,
+                ),
                 priceAlerts = prev.priceAlerts.copy(checking = false, lastHits = emptyList()),
             )
         }
+        refreshShopQuotaForCurrentContext()
         if (nextSection.toChannelOrNull() != null) {
             loadActiveChannelFeed(forceRefresh = false)
         }
@@ -852,6 +937,7 @@ class AggregatorViewModel(
     fun selectSection(section: AggregatorTopSection) {
         val current = _uiState.value
         if (current.activeSection == section) return
+        val leavingShoppingList = current.activeSection == AggregatorTopSection.SHOPPING_LIST
         val channel = section.toChannelOrNull()
         if (channel != null) {
             _uiState.update { prev ->
@@ -865,6 +951,11 @@ class AggregatorViewModel(
                     hasMore = false,
                     nextCursor = null,
                     feedError = null,
+                    shoppingList = if (leavingShoppingList) {
+                        prev.shoppingList.copy(lastReceipt = null, routeConflict = false)
+                    } else {
+                        prev.shoppingList
+                    },
                 )
             }
             if (current.source.supportsChannel(channel)) {
@@ -878,10 +969,16 @@ class AggregatorViewModel(
                     activeSection = section,
                     loading = false,
                     loadingMore = false,
+                    shoppingList = if (leavingShoppingList) {
+                        prev.shoppingList.copy(lastReceipt = null, routeConflict = false)
+                    } else {
+                        prev.shoppingList
+                    },
                 )
             }
             if (section == AggregatorTopSection.SHOPPING_LIST) {
                 refreshShoppingSuggestions()
+                refreshShopQuotaForCurrentContext()
             }
         }
     }
@@ -1440,6 +1537,8 @@ class AggregatorViewModel(
         priceCheckJob?.cancel()
         priceCheckSeq.incrementAndGet()
         val seq = accountLoadSeq.incrementAndGet()
+        val sourceAtStart = _uiState.value.source
+        val dayKey = currentShopDayKey(sourceAtStart)
         accountLoadJob = viewModelScope.launch(ioDispatcher) {
             val shopping = try {
                 gateway.loadShoppingList(accountKey)
@@ -1448,6 +1547,14 @@ class AggregatorViewModel(
             } catch (e: Exception) {
                 Timber.w(e, "AggregatorViewModel: failed to load shopping list for account")
                 AccountShoppingListState()
+            }
+            val quota = try {
+                gateway.loadShopPurchaseQuota(accountKey, dayKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "AggregatorViewModel: failed to load shop purchase quota")
+                ShopPurchaseQuotaSnapshot(accountKey, dayKey, DAILY_VISIT_PURCHASES, 0L)
             }
             val alerts = try {
                 gateway.loadPriceAlerts(accountKey)
@@ -1468,6 +1575,14 @@ class AggregatorViewModel(
                             state = shopping,
                             checkingOffers = false,
                             offersResult = null,
+                            routeExpanded = false,
+                            routeDayKey = dayKey,
+                            quotaLeft = quota.left,
+                            quotaSnapshot = quota,
+                            skippedStarCodes = emptySet(),
+                            routePlan = null,
+                            lastReceipt = null,
+                            routeConflict = false,
                         ),
                         priceAlerts = latest.priceAlerts.copy(
                             accountKey = accountKey,
@@ -1481,7 +1596,395 @@ class AggregatorViewModel(
         }
     }
 
-    // ---- 购物清单与今日在售卖家反查 ----
+    // ---- 购物清单、今日在售卖家反查与选店路线规划（PR #1933） ----
+
+    private fun currentShopDayKey(source: AggregatorSource = _uiState.value.source): String =
+        AggregatorClock.windowKey(AggregatorEndpoint.SHOP_ITEMS, clock(), source)
+
+    private fun buildRoutePlan(
+        items: List<ShoppingListItem>,
+        offers: ShopOffersTodayResult?,
+        skipped: Set<String>,
+        quotaLeft: Int,
+        dayKey: String,
+    ): ShoppingPlanResult? {
+        if (offers == null || offers.dayKey != dayKey) return null
+        val wants = ShoppingStopsPlanner.shoppingWants(items)
+        if (wants.isEmpty()) return null
+        val search = ShoppingStopsPlanner.shoppingOffersFromResult(wants, offers)
+        return ShoppingStopsPlanner.shoppingPlan(
+            wants = wants,
+            search = search,
+            skipped = skipped,
+            left = quotaLeft,
+            catalog = shopCatalog,
+        )
+    }
+
+    private fun recomputeCurrentRoutePlan() {
+        _uiState.update { latest ->
+            val dayKey = currentShopDayKey(latest.source)
+            val sl = latest.shoppingList
+            val plan = buildRoutePlan(sl.state.items, sl.offersResult, sl.skippedStarCodes, sl.quotaLeft, dayKey)
+            latest.copy(shoppingList = sl.copy(routeDayKey = dayKey, routePlan = plan))
+        }
+    }
+
+    private fun refreshShopQuotaForCurrentContext() {
+        val snapshot = _uiState.value
+        val accountKey = snapshot.activeAccountKey
+        val source = snapshot.source
+        val dayKey = currentShopDayKey(source)
+        viewModelScope.launch(ioDispatcher) {
+            val quota = try {
+                gateway.loadShopPurchaseQuota(accountKey, dayKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "AggregatorViewModel: failed to refresh shop purchase quota")
+                return@launch
+            }
+            _uiState.update { latest ->
+                if (latest.activeAccountKey != accountKey || latest.source != source) {
+                    latest
+                } else {
+                    val sl = latest.shoppingList
+                    val plan = buildRoutePlan(sl.state.items, sl.offersResult, sl.skippedStarCodes, quota.left, dayKey)
+                    latest.copy(
+                        shoppingList = sl.copy(
+                            routeDayKey = dayKey,
+                            quotaLeft = quota.left,
+                            quotaSnapshot = quota,
+                            routePlan = plan,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun itemUsesVisitAllowance(item: ShoppingListItem): Boolean =
+        shopCatalog.usesVisitAllowance(item.itemName, item.catalogCategory)
+
+    fun toggleShoppingRoute() {
+        val current = _uiState.value
+        val dayKey = currentShopDayKey(current.source)
+        val sl = current.shoppingList
+        if (sl.checkingOffers) return
+        if (sl.offersResult != null && sl.offersResult.dayKey == dayKey) {
+            _uiState.update { latest ->
+                latest.copy(
+                    shoppingList = latest.shoppingList.copy(routeExpanded = !latest.shoppingList.routeExpanded),
+                )
+            }
+        } else {
+            checkShoppingOffersToday()
+        }
+    }
+
+    fun setShopPurchaseQuotaLeft(remaining: Int) {
+        val current = _uiState.value
+        val accountKey = current.activeAccountKey
+        val source = current.source
+        val clamped = remaining.coerceIn(0, DAILY_VISIT_PURCHASES)
+        viewModelScope.launch(ioDispatcher) {
+            shoppingMutationMutex.withLock {
+                val latestBefore = _uiState.value
+                if (latestBefore.activeAccountKey != accountKey || latestBefore.source != source) {
+                    return@withLock
+                }
+                val dayKey = currentShopDayKey(source)
+                val updated = try {
+                    gateway.setShopPurchaseQuota(accountKey, dayKey, clamped)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "AggregatorViewModel: setShopPurchaseQuotaLeft failed")
+                    return@withLock
+                }
+                _uiState.update { latest ->
+                    if (latest.activeAccountKey != accountKey || latest.source != source) {
+                        latest
+                    } else {
+                        val sl = latest.shoppingList
+                        val plan = buildRoutePlan(sl.state.items, sl.offersResult, sl.skippedStarCodes, updated.left, dayKey)
+                        latest.copy(
+                            shoppingList = sl.copy(
+                                routeDayKey = dayKey,
+                                quotaLeft = updated.left,
+                                quotaSnapshot = updated,
+                                routePlan = plan,
+                                lastReceipt = null,
+                                routeConflict = false,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun skipShoppingStop(starCode: String) {
+        val clean = starCode.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { latest ->
+            val dayKey = currentShopDayKey(latest.source)
+            val sl = latest.shoppingList
+            val nextSkipped = sl.skippedStarCodes + clean
+            val plan = buildRoutePlan(sl.state.items, sl.offersResult, nextSkipped, sl.quotaLeft, dayKey)
+            latest.copy(
+                shoppingList = sl.copy(
+                    routeDayKey = dayKey,
+                    skippedStarCodes = nextSkipped,
+                    routePlan = plan,
+                    routeConflict = false,
+                ),
+            )
+        }
+    }
+
+    fun restoreSkippedShoppingStops() {
+        _uiState.update { latest ->
+            val dayKey = currentShopDayKey(latest.source)
+            val sl = latest.shoppingList
+            val plan = buildRoutePlan(sl.state.items, sl.offersResult, emptySet(), sl.quotaLeft, dayKey)
+            latest.copy(
+                shoppingList = sl.copy(
+                    routeDayKey = dayKey,
+                    skippedStarCodes = emptySet(),
+                    routePlan = plan,
+                    routeConflict = false,
+                ),
+            )
+        }
+    }
+
+    fun buyShoppingStop(stop: ShopStop) {
+        val snapshot = _uiState.value
+        val accountKey = snapshot.activeAccountKey
+        val source = snapshot.source
+        val dayKey = currentShopDayKey(source)
+        val before = snapshot.shoppingList.state.items
+        val capturedQuota = snapshot.shoppingList.quotaSnapshot
+        if (!shoppingStopOpInFlight.compareAndSet(false, true)) return
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                shoppingMutationMutex.withLock {
+                    val latestSnap = _uiState.value
+                    val currentDay = currentShopDayKey(latestSnap.source)
+                    val currentQuota = try {
+                        gateway.loadShopPurchaseQuota(latestSnap.activeAccountKey, currentDay)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.w(e, "AggregatorViewModel: loadShopPurchaseQuota failed before buy")
+                        null
+                    }
+                    val quotaBefore = capturedQuota
+                        ?: if (latestSnap.activeAccountKey == accountKey && currentDay == dayKey) {
+                            currentQuota
+                        } else {
+                            runCatching { gateway.loadShopPurchaseQuota(accountKey, dayKey) }.getOrNull()
+                        }
+                    val receipt = if (quotaBefore != null && currentQuota != null) {
+                        ShoppingStopsPlanner.buyShoppingStop(
+                            accountKey = accountKey,
+                            source = source,
+                            dayKey = dayKey,
+                            currentAccountKey = latestSnap.activeAccountKey,
+                            currentSource = latestSnap.source,
+                            currentDayKey = currentDay,
+                            quotaBefore = quotaBefore,
+                            currentQuota = currentQuota,
+                            before = before,
+                            stop = stop,
+                            catalog = shopCatalog,
+                            replaceBatch = { expected, next ->
+                                gateway.replaceShoppingBatch(accountKey, expected, next)
+                            },
+                            deductQuota = { amount ->
+                                gateway.deductShopPurchaseQuota(accountKey, dayKey, amount)
+                            },
+                        )
+                    } else {
+                        null
+                    }
+                    if (receipt != null) {
+                        _uiState.update { latest ->
+                            if (latest.activeAccountKey != accountKey || latest.source != source) {
+                                latest
+                            } else {
+                                val nextState = AccountShoppingListState(
+                                    items = receipt.after,
+                                    updatedAtMs = clock(),
+                                )
+                                val sl = latest.shoppingList
+                                val plan = buildRoutePlan(
+                                    items = receipt.after,
+                                    offers = sl.offersResult,
+                                    skipped = sl.skippedStarCodes,
+                                    quotaLeft = receipt.quotaAfter.left,
+                                    dayKey = currentShopDayKey(latest.source),
+                                )
+                                latest.copy(
+                                    shoppingList = sl.copy(
+                                        state = nextState,
+                                        quotaLeft = receipt.quotaAfter.left,
+                                        quotaSnapshot = receipt.quotaAfter,
+                                        routePlan = plan,
+                                        lastReceipt = receipt,
+                                        routeConflict = false,
+                                    ),
+                                )
+                            }
+                        }
+                    } else {
+                        val afterFailSnap = _uiState.value
+                        if (afterFailSnap.activeAccountKey != accountKey || afterFailSnap.source != source) {
+                            return@withLock
+                        }
+                        val refreshedList = runCatching { gateway.loadShoppingList(accountKey) }.getOrNull()
+                        val refreshedQuota = runCatching { gateway.loadShopPurchaseQuota(accountKey, currentDay) }.getOrNull()
+                        _uiState.update { latest ->
+                            if (latest.activeAccountKey != accountKey || latest.source != source) {
+                                latest
+                            } else {
+                                val sl = latest.shoppingList
+                                val itemsNow = refreshedList?.items ?: sl.state.items
+                                val quotaNow = refreshedQuota?.left ?: sl.quotaLeft
+                                val plan = buildRoutePlan(
+                                    items = itemsNow,
+                                    offers = sl.offersResult,
+                                    skipped = sl.skippedStarCodes,
+                                    quotaLeft = quotaNow,
+                                    dayKey = currentDay,
+                                )
+                                latest.copy(
+                                    shoppingList = sl.copy(
+                                        state = refreshedList ?: sl.state,
+                                        quotaLeft = quotaNow,
+                                        quotaSnapshot = refreshedQuota ?: sl.quotaSnapshot,
+                                        routePlan = plan,
+                                        lastReceipt = null,
+                                        routeConflict = true,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                shoppingStopOpInFlight.set(false)
+            }
+        }
+    }
+
+    fun undoLastShoppingStop() {
+        val snapshot = _uiState.value
+        val receipt = snapshot.shoppingList.lastReceipt ?: return
+        val currentAccount = snapshot.activeAccountKey
+        val currentSource = snapshot.source
+        if (!shoppingStopOpInFlight.compareAndSet(false, true)) return
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                shoppingMutationMutex.withLock {
+                    val latestSnap = _uiState.value
+                    val latestDay = currentShopDayKey(latestSnap.source)
+                    if (latestSnap.activeAccountKey != receipt.accountKey || latestSnap.source != receipt.source) {
+                        return@withLock
+                    }
+                    val currentQuota = try {
+                        gateway.loadShopPurchaseQuota(latestSnap.activeAccountKey, latestDay)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.w(e, "AggregatorViewModel: loadShopPurchaseQuota failed before undo")
+                        null
+                    }
+                    val afterLoadSnap = _uiState.value
+                    val afterLoadDay = currentShopDayKey(afterLoadSnap.source)
+                    val undone = currentQuota != null && ShoppingStopsPlanner.undoShoppingStop(
+                        currentAccountKey = afterLoadSnap.activeAccountKey,
+                        currentSource = afterLoadSnap.source,
+                        currentDayKey = afterLoadDay,
+                        receipt = receipt,
+                        currentQuota = currentQuota,
+                        replaceBatch = { expected, next ->
+                            gateway.replaceShoppingBatch(receipt.accountKey, expected, next)
+                        },
+                        restoreQuota = { expected, addBack ->
+                            gateway.restoreShopPurchaseQuota(expected, addBack)
+                        },
+                    )
+                    if (undone) {
+                        // 还原后重新读取最新额度快照（修订号已单调递增），避免后续再次「买好了」误判冲突
+                        val refreshedQuota = runCatching {
+                            gateway.loadShopPurchaseQuota(receipt.accountKey, afterLoadDay)
+                        }.getOrNull()
+                        _uiState.update { latest ->
+                            if (latest.activeAccountKey != receipt.accountKey || latest.source != receipt.source) {
+                                latest
+                            } else {
+                                val restoredState = AccountShoppingListState(
+                                    items = receipt.before,
+                                    updatedAtMs = clock(),
+                                )
+                                val sl = latest.shoppingList
+                                val quotaNow = refreshedQuota?.left ?: receipt.quotaBefore.left
+                                val plan = buildRoutePlan(
+                                    items = receipt.before,
+                                    offers = sl.offersResult,
+                                    skipped = sl.skippedStarCodes,
+                                    quotaLeft = quotaNow,
+                                    dayKey = afterLoadDay,
+                                )
+                                latest.copy(
+                                    shoppingList = sl.copy(
+                                        state = restoredState,
+                                        quotaLeft = quotaNow,
+                                        quotaSnapshot = refreshedQuota ?: sl.quotaSnapshot,
+                                        routePlan = plan,
+                                        lastReceipt = null,
+                                        routeConflict = false,
+                                    ),
+                                )
+                            }
+                        }
+                    } else {
+                        val refreshedQuota = if (afterLoadSnap.activeAccountKey == currentAccount &&
+                            afterLoadSnap.source == currentSource
+                        ) {
+                            runCatching {
+                                gateway.loadShopPurchaseQuota(afterLoadSnap.activeAccountKey, afterLoadDay)
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        _uiState.update { latest ->
+                            if (latest.activeAccountKey != afterLoadSnap.activeAccountKey ||
+                                latest.source != afterLoadSnap.source ||
+                                latest.activeAccountKey != receipt.accountKey ||
+                                latest.source != receipt.source
+                            ) {
+                                latest
+                            } else {
+                                latest.copy(
+                                    shoppingList = latest.shoppingList.copy(
+                                        quotaLeft = refreshedQuota?.left ?: latest.shoppingList.quotaLeft,
+                                        quotaSnapshot = refreshedQuota ?: latest.shoppingList.quotaSnapshot,
+                                        lastReceipt = null,
+                                        routeConflict = true,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                shoppingStopOpInFlight.set(false)
+            }
+        }
+    }
 
     fun updateShoppingAddQuery(query: String) {
         _uiState.update { prev ->
@@ -1547,20 +2050,19 @@ class AggregatorViewModel(
                 if (latest.activeAccountKey != accountKey) {
                     latest
                 } else {
+                    val sl = latest.shoppingList
+                    val dayKey = currentShopDayKey(latest.source)
+                    val plan = buildRoutePlan(next.items, sl.offersResult, sl.skippedStarCodes, sl.quotaLeft, dayKey)
                     latest.copy(
-                        shoppingList = latest.shoppingList.copy(
+                        shoppingList = sl.copy(
                             accountKey = accountKey,
                             state = next,
-                            addQuery = if (latest.shoppingList.addQuery.trim() == cleanName) {
-                                ""
-                            } else {
-                                latest.shoppingList.addQuery
-                            },
-                            suggestions = if (latest.shoppingList.addQuery.trim() == cleanName) {
-                                emptyList()
-                            } else {
-                                latest.shoppingList.suggestions
-                            },
+                            routeDayKey = dayKey,
+                            routePlan = plan,
+                            lastReceipt = null,
+                            routeConflict = false,
+                            addQuery = if (sl.addQuery.trim() == cleanName) "" else sl.addQuery,
+                            suggestions = if (sl.addQuery.trim() == cleanName) emptyList() else sl.suggestions,
                         ),
                     )
                 }
@@ -1603,10 +2105,17 @@ class AggregatorViewModel(
                 if (latest.activeAccountKey != accountKey) {
                     latest
                 } else {
+                    val sl = latest.shoppingList
+                    val dayKey = currentShopDayKey(latest.source)
+                    val plan = buildRoutePlan(next.items, sl.offersResult, sl.skippedStarCodes, sl.quotaLeft, dayKey)
                     latest.copy(
-                        shoppingList = latest.shoppingList.copy(
+                        shoppingList = sl.copy(
                             accountKey = accountKey,
                             state = next,
+                            routeDayKey = dayKey,
+                            routePlan = plan,
+                            lastReceipt = null,
+                            routeConflict = false,
                         ),
                     )
                 }
@@ -1637,6 +2146,11 @@ class AggregatorViewModel(
                             state = AccountShoppingListState(),
                             checkingOffers = false,
                             offersResult = null,
+                            routeExpanded = false,
+                            skippedStarCodes = emptySet(),
+                            routePlan = null,
+                            lastReceipt = null,
+                            routeConflict = false,
                         ),
                     )
                 }
@@ -1648,6 +2162,7 @@ class AggregatorViewModel(
         val current = _uiState.value
         val accountKey = current.activeAccountKey
         val source = current.source
+        val dayKey = currentShopDayKey(source)
 
         offersJob?.cancel()
         val seq = offersSeq.incrementAndGet()
@@ -1658,7 +2173,7 @@ class AggregatorViewModel(
             ) {
                 return@launch
             }
-            val itemNames = _uiState.value.shoppingList.state.items
+            val currentItems = _uiState.value.shoppingList.state.items
                 .ifEmpty {
                     try {
                         gateway.loadShoppingList(accountKey).items
@@ -1669,9 +2184,9 @@ class AggregatorViewModel(
                         emptyList()
                     }
                 }
-                .map { it.itemName }
-                .filter { it.isNotBlank() }
-            if (itemNames.isEmpty() || seq != offersSeq.get()) return@launch
+            val wants = ShoppingStopsPlanner.shoppingWants(currentItems)
+            val queryNames = ShoppingStopsPlanner.shoppingQuery(wants)
+            if (queryNames.isEmpty() || seq != offersSeq.get()) return@launch
             _uiState.update { prev ->
                 if (prev.activeAccountKey != accountKey || prev.source != source) {
                     prev
@@ -1680,14 +2195,20 @@ class AggregatorViewModel(
                         shoppingList = prev.shoppingList.copy(
                             checkingOffers = true,
                             progressDone = 0,
-                            progressTotal = itemNames.size,
+                            progressTotal = queryNames.size,
+                            routeExpanded = true,
+                            routeDayKey = dayKey,
+                            skippedStarCodes = emptySet(),
+                            offersResult = null,
+                            routePlan = null,
+                            routeConflict = false,
                         ),
                     )
                 }
             }
             val result = try {
-                gateway.offersToday(
-                    itemNames = itemNames,
+                gateway.offersTodayForShopping(
+                    namesById = queryNames,
                     source = source,
                     onProgress = { done, total ->
                         if (seq == offersSeq.get()) {
@@ -1713,17 +2234,29 @@ class AggregatorViewModel(
                 null
             }
             if (seq != offersSeq.get()) return@launch
+            val sameDay = currentShopDayKey(source) == dayKey
             var applied = false
             _uiState.update { latest ->
-                if (latest.activeAccountKey != accountKey || latest.source != source) {
+                if (latest.activeAccountKey != accountKey || latest.source != source || !sameDay) {
                     applied = false
-                    latest
+                    latest.copy(shoppingList = latest.shoppingList.copy(checkingOffers = false))
                 } else {
                     applied = true
+                    val sl = latest.shoppingList
+                    val effectiveOffers = result ?: sl.offersResult
+                    val plan = buildRoutePlan(
+                        items = sl.state.items,
+                        offers = effectiveOffers,
+                        skipped = sl.skippedStarCodes,
+                        quotaLeft = sl.quotaLeft,
+                        dayKey = effectiveOffers?.dayKey ?: dayKey,
+                    )
                     latest.copy(
-                        shoppingList = latest.shoppingList.copy(
+                        shoppingList = sl.copy(
                             checkingOffers = false,
-                            offersResult = result ?: latest.shoppingList.offersResult,
+                            offersResult = effectiveOffers,
+                            routeDayKey = effectiveOffers?.dayKey ?: dayKey,
+                            routePlan = plan,
                         ),
                     )
                 }
@@ -3056,6 +3589,7 @@ class AggregatorViewModel(
                     ?.getOrCreateAggregatorIdentityStore(deferInitialLoad = true)
                     ?: AggregatorIdentityStore(appContext, deferInitialLoad = true)
                 val shoppingListStore = ShoppingListStore(appContext)
+                val purchaseQuotaStore = ShopPurchaseQuotaStore(appContext)
                 val priceAlertStore = PriceAlertStore(appContext)
                 val cacheDir = File(appContext.cacheDir, "aggregator-cache")
                 val client = AggregatorClient(
@@ -3082,6 +3616,7 @@ class AggregatorViewModel(
                             AggregatorShopCatalog.fromAssets(appContext)
                         }
                     },
+                    purchaseQuotaStore = purchaseQuotaStore,
                 )
                 return AggregatorViewModel(
                     gateway = gateway,

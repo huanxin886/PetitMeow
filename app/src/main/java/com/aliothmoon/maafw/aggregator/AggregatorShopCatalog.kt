@@ -298,6 +298,25 @@ class AggregatorShopCatalog(
 
     fun lookup(itemName: String): ShopCatalogItem? = entriesByNormName[normalizeKey(itemName)]
 
+    /**
+     * 判断商品是否占用访客每日 5 件共用购买额度（对齐上游 PR #1933 `shopCatalog.ts::usesVisitAllowance`）：
+     * - 显式分类为家具/服饰（含简繁及「服装」别名）返回 `true`；
+     * - 显式分类为种子/杂货返回 `false`；
+     * - 旧清单缺失分类或仅存子类（如「座椅」）时，按图鉴精确原名（离线商店目录 + 家具/服饰生活图鉴）补全判定；
+     * - 未收录条目保守返回 `false`（不误扣额度）。
+     */
+    fun usesVisitAllowance(itemName: String, category: String? = null): Boolean {
+        val kind = category?.trim().orEmpty()
+        if (AggregatorDataCatalog.isVisitAllowanceLimitedCategory(kind)) return true
+        if (AggregatorDataCatalog.isVisitAllowanceExemptCategory(kind)) return false
+        val known = lookup(itemName)
+        if (known != null) {
+            return AggregatorDataCatalog.isVisitAllowanceLimitedCategory(known.category)
+        }
+        val norm = normalizeKey(itemName)
+        return norm.isNotEmpty() && livingByNormName.containsKey(norm)
+    }
+
     /** 仅在展示层补全上游缺失的标签组，绝不覆盖服务端已返回的标签。 */
     fun enrichListing(item: AggregatorListingItem): AggregatorListingItem {
         if (item.itemName.isBlank()) return item

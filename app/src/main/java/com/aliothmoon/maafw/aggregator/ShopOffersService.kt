@@ -8,12 +8,13 @@ import kotlinx.coroutines.ensureActive
 import timber.log.Timber
 
 /**
- * 今日商店卖家反查结果（对齐 PC `shopOffersService.ts::OffersToday`）。
+ * 今日商店卖家反查结果（对齐 PC `shopOffersService.ts::OffersToday` + PR #1933）。
  *
  * - [dayKey]：商店刷新窗口键（`YYYY-MM-DD`，次日 06:00 后作废）；
- * - [offersByStarCode]：规范化 8 位星空码 -> 该卖家今日在售的目标商品集合；
+ * - [offersByStarCode]：规范化 8 位星空码 -> 该卖家今日在售的目标商品 ID/名称集合；
  * - [sellersByItemName]：目标商品名 -> 在售该商品的规范化星空码列表；
- * - [failedItems]：因网络异常、数据过期或连续失败熔断而未能查成的条目。
+ * - [failedItems]：因网络异常、数据过期或连续失败熔断而未能查成的条目；
+ * - [queriedNames]：实际发起过查询的条目映射（`id -> itemName`，不包含连续失败熔断后未查的剩余项）。
  */
 data class ShopOffersTodayResult(
     val dayKey: String,
@@ -21,6 +22,7 @@ data class ShopOffersTodayResult(
     val offersByStarCode: Map<String, Set<String>>,
     val sellersByItemName: Map<String, List<String>>,
     val failedItems: List<String>,
+    val queriedNames: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -48,21 +50,46 @@ class ShopOffersService(
         for (name in cleanNames) {
             mapped[name] = name
         }
-        return offersTodayByIds(mapped, source, onProgress)
+        return offersTodayByIds(
+            namesById = mapped,
+            source = source,
+            onProgress = onProgress,
+        )
     }
 
     /**
+     * 购物清单选店专用反查入口（对齐 PR #1933）：
+     * 连续 2 次失败熔断或跨营业日时立即中止，剩余未查条目不写入 [ShopOffersTodayResult.failedItems]
+     * 也不写入 [ShopOffersTodayResult.queriedNames]，由规划器归入 `UNCHECKED`（本轮未查）而非误报无卖家或失败。
+     */
+    suspend fun offersTodayForShopping(
+        namesById: Map<String, String>,
+        source: AggregatorSource = AggregatorSource.CN,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): ShopOffersTodayResult = offersTodayByIds(
+        namesById = namesById,
+        source = source,
+        markUnattemptedAsFailed = false,
+        onProgress = onProgress,
+    )
+
+    /**
      * 按 `id -> itemName` 反查今日卖家（保留与 PC `offersToday(names: ReadonlyMap<id, name>)` 相同的按 ID 聚合语义）。
+     *
+     * @param markUnattemptedAsFailed `true`（默认，兼容愿望单口径）将熔断后未查条目一并记入 `failedItems`；
+     *   `false`（PR #1933 购物清单口径）仅将实际尝试且失败的条目记入 `failedItems`，其余保持未查（不入 `queriedNames`）。
      */
     suspend fun offersTodayByIds(
         namesById: Map<String, String>,
         source: AggregatorSource = AggregatorSource.CN,
+        markUnattemptedAsFailed: Boolean = true,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): ShopOffersTodayResult {
         val day = shopDayKey(source)
         val offersByStar = LinkedHashMap<String, LinkedHashSet<String>>()
         val sellersByName = LinkedHashMap<String, LinkedHashSet<String>>()
         val failed = ArrayList<String>()
+        val attempted = LinkedHashMap<String, String>()
         val total = namesById.size
         var consecutiveFailures = 0
         var done = 0
@@ -75,12 +102,16 @@ class ShopOffersService(
                 onProgress(done, total)
                 continue
             }
-            if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                failed.add(id)
-                done += 1
-                onProgress(done, total)
-                continue
+            if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES || shopDayKey(source) != day) {
+                if (markUnattemptedAsFailed) {
+                    failed.add(id)
+                    done += 1
+                    onProgress(done, total)
+                    continue
+                }
+                break
             }
+            attempted[id] = name
             try {
                 val sellers = lookupSellersForItem(name, day, source)
                 if (sellers == null) {
@@ -111,6 +142,7 @@ class ShopOffersService(
             offersByStarCode = offersByStar.mapValues { it.value.toSet() },
             sellersByItemName = sellersByName.mapValues { it.value.toList() },
             failedItems = failed,
+            queriedNames = attempted,
         )
     }
 

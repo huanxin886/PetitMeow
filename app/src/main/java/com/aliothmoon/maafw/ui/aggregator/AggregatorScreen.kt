@@ -406,6 +406,7 @@ fun AggregatorScreen(
                 AggregatorTopSection.SHOPPING_LIST -> AggregatorShoppingListTab(
                     state = state.shoppingList,
                     pagePad = pagePad,
+                    itemUsesVisitAllowance = resolvedVm::itemUsesVisitAllowance,
                     onQueryChange = resolvedVm::updateShoppingAddQuery,
                     onAddItem = { name -> resolvedVm.addItemToShoppingList(name, delta = 1) },
                     onSetQuantity = { item, qty ->
@@ -417,7 +418,13 @@ fun AggregatorScreen(
                         )
                     },
                     onClearAll = resolvedVm::clearShoppingList,
+                    onToggleRoute = resolvedVm::toggleShoppingRoute,
                     onCheckOffersToday = resolvedVm::checkShoppingOffersToday,
+                    onSetQuotaLeft = resolvedVm::setShopPurchaseQuotaLeft,
+                    onBuyStop = resolvedVm::buyShoppingStop,
+                    onSkipStop = resolvedVm::skipShoppingStop,
+                    onRestoreSkipped = resolvedVm::restoreSkippedShoppingStops,
+                    onUndoLastStop = resolvedVm::undoLastShoppingStop,
                     onCopyStarCode = copyStarCode,
                     onVisitStarCode = onVisitStarCode,
                     onJumpToShop = { resolvedVm.selectSection(AggregatorTopSection.SHOP) },
@@ -816,7 +823,7 @@ private fun syncSourceLabelRes(syncSource: AggregatorSyncSource): Int = when (sy
     AggregatorSyncSource.STALE_FALLBACK -> R.string.agg_sync_stale_fallback
 }
 
-private fun formatClockTime(epochMs: Long): String {
+internal fun formatClockTime(epochMs: Long): String {
     if (epochMs <= 0L) return "--:--"
     return SimpleDateFormat("HH:mm", Locale.US).format(Date(epochMs))
 }

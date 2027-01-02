@@ -39,6 +39,18 @@ object AggregatorDataCatalog {
     /** 格连商店顶层核心分类入口（首屏保底展示）。 */
     val CORE_SHOP_CATEGORIES: List<String> = listOf("家具", "服饰", "种子", "杂货")
 
+    /** 占用访客每日 5 件共用额度的商店顶层分类（含简繁与「服装」别名，对齐 PR #1933 `shopCatalog.ts`）。 */
+    val VISIT_ALLOWANCE_LIMITED_CATEGORIES: Set<String> = setOf("家具", "服饰", "服装", "服飾", "服裝")
+
+    /** 豁免访客每日 5 件共用额度的商店顶层分类（种子与杂货不占每日 5 件额度）。 */
+    val VISIT_ALLOWANCE_EXEMPT_CATEGORIES: Set<String> = setOf("种子", "種子", "杂货", "雜貨")
+
+    fun isVisitAllowanceLimitedCategory(category: String?): Boolean =
+        category?.trim()?.let { it in VISIT_ALLOWANCE_LIMITED_CATEGORIES } == true
+
+    fun isVisitAllowanceExemptCategory(category: String?): Boolean =
+        category?.trim()?.let { it in VISIT_ALLOWANCE_EXEMPT_CATEGORIES } == true
+
     val PREFERRED_CATEGORY_ORDER: List<String> = listOf(
         "家具", "服饰", "种子", "杂货", "材料", "图纸", "围栏", "菜品", "食物",
     )

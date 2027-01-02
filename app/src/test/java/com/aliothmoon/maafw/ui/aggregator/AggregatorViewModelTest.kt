@@ -27,8 +27,12 @@ import com.aliothmoon.maafw.aggregator.ScannedShopItem
 import com.aliothmoon.maafw.aggregator.ShopCollectionBadgeState
 import com.aliothmoon.maafw.aggregator.ShopItemScanResult
 import com.aliothmoon.maafw.aggregator.ShopOffersTodayResult
+import com.aliothmoon.maafw.aggregator.ShopPurchaseQuotaSnapshot
+import com.aliothmoon.maafw.aggregator.ShopPurchaseQuotaStore
 import com.aliothmoon.maafw.aggregator.ShopSellerPageResult
+import com.aliothmoon.maafw.aggregator.ShoppingGapReason
 import com.aliothmoon.maafw.aggregator.ShoppingListItem
+import com.aliothmoon.maafw.aggregator.ShoppingListStore
 import com.aliothmoon.maafw.aggregator.VegetablePricePublishInput
 import com.aliothmoon.maafw.bazaar.MarketChannel
 import com.aliothmoon.maafw.bazaar.MarketImportIdentity
@@ -669,6 +673,359 @@ class AggregatorViewModelTest {
         assertEquals("err-2", vm.uiState.value.ocrState.engineError)
     }
 
+    @Test
+    fun pr1933_shoppingRoutePlansStopsSkipsRestoresAndReplansOnQuotaChangeWithoutRefetch() = runTest(testDispatcher) {
+        val fixedNowMs = 1_767_254_400_000L // 2026-01-01 16:00 UTC+8 -> dayKey 2026-01-01
+        val catalog = AggregatorShopCatalog.fromJson(
+            """
+            {
+              "博古通今椅": ["家具", "起居", "座椅", "蓝色", "木制", "", "紫色"],
+              "红雏菊种子": ["种子", "", "", "红色", "", "", "白色"]
+            }
+            """.trimIndent(),
+        )
+        var offersCalls = 0
+        val gateway = FakeAggregatorGateway(
+            shopCatalog = catalog,
+            offersHandler = { names, _ ->
+                offersCalls += 1
+                ShopOffersTodayResult(
+                    dayKey = "2026-01-01",
+                    checkedAtMs = fixedNowMs,
+                    offersByStarCode = linkedMapOf(
+                        "SHOP1111" to setOf("博古通今椅", "红雏菊种子"),
+                        "SHOP2222" to setOf("博古通今椅"),
+                    ),
+                    sellersByItemName = linkedMapOf(
+                        "博古通今椅" to listOf("SHOP1111", "SHOP2222"),
+                        "红雏菊种子" to listOf("SHOP1111"),
+                    ),
+                    failedItems = emptyList(),
+                    queriedNames = names.associateBy { ShoppingListStore.normalizeItemName(it) },
+                )
+            },
+        )
+        val vm = AggregatorViewModel(
+            gateway = gateway,
+            accountRegistryFlow = MutableStateFlow(AccountRegistrySnapshot()),
+            albumStateFlow = MutableStateFlow(AlbumProgressSnapshot.EMPTY),
+            ioDispatcher = testDispatcher,
+            computeDispatcher = testDispatcher,
+            clock = { fixedNowMs },
+            autoLoadInitialFeed = false,
+        )
+        advanceUntilIdle()
+
+        vm.addItemToShoppingList("博古通今椅", delta = 2, catalogCategory = "家具")
+        vm.addItemToShoppingList("红雏菊种子", delta = 3, catalogCategory = "种子")
+        advanceUntilIdle()
+
+        vm.checkShoppingOffersToday()
+        advanceUntilIdle()
+
+        val initialPlan = vm.uiState.value.shoppingList.routePlan
+        assertNotNull(initialPlan)
+        assertEquals(1, offersCalls)
+        assertEquals(listOf("SHOP1111"), initialPlan!!.stops.map { it.starCode })
+        assertEquals(5, initialPlan.pieces)
+        assertEquals(2, initialPlan.charged)
+
+        // 跳过 SHOP1111：自动改推 SHOP2222 买家具，红雏菊种子记入 SKIPPED，且不重新联网
+        vm.skipShoppingStop("SHOP1111")
+        advanceUntilIdle()
+        val skippedPlan = vm.uiState.value.shoppingList.routePlan!!
+        assertEquals(1, offersCalls)
+        assertEquals(listOf("SHOP2222"), skippedPlan.stops.map { it.starCode })
+        assertEquals(ShoppingGapReason.SKIPPED, skippedPlan.rows["红雏菊种子"]?.reason)
+
+        // 恢复跳过店铺回到 SHOP1111
+        vm.restoreSkippedShoppingStops()
+        advanceUntilIdle()
+        assertEquals(listOf("SHOP1111"), vm.uiState.value.shoppingList.routePlan!!.stops.map { it.starCode })
+
+        // 将今日剩余家具/服饰额度调为 1：无需重发网络即重算为 1 椅 + 3 种子，剩余 1 椅标 OVER_LIMIT
+        vm.setShopPurchaseQuotaLeft(1)
+        advanceUntilIdle()
+        val cappedPlan = vm.uiState.value.shoppingList.routePlan!!
+        assertEquals(1, offersCalls)
+        assertEquals(1, vm.uiState.value.shoppingList.quotaLeft)
+        assertEquals(4, cappedPlan.pieces)
+        assertEquals(1, cappedPlan.charged)
+        assertEquals(ShoppingGapReason.OVER_LIMIT, cappedPlan.rows["博古通今椅"]?.reason)
+        assertEquals(1, cappedPlan.rows["博古通今椅"]?.missing)
+    }
+
+    @Test
+    fun pr1933_buyShoppingStopDeductsAndUndoesThenRebuysCleanly() = runTest(testDispatcher) {
+        val fixedNowMs = 1_767_254_400_000L // 2026-01-01
+        val catalog = AggregatorShopCatalog.fromJson(
+            """
+            {
+              "博古通今椅": ["家具", "起居", "座椅", "蓝色", "木制", "", "紫色"],
+              "红雏菊种子": ["种子", "", "", "红色", "", "", "白色"]
+            }
+            """.trimIndent(),
+        )
+        val gateway = FakeAggregatorGateway(
+            shopCatalog = catalog,
+            offersHandler = { names, _ ->
+                ShopOffersTodayResult(
+                    dayKey = "2026-01-01",
+                    checkedAtMs = fixedNowMs,
+                    offersByStarCode = linkedMapOf("SHOP1111" to setOf("博古通今椅", "红雏菊种子")),
+                    sellersByItemName = linkedMapOf(
+                        "博古通今椅" to listOf("SHOP1111"),
+                        "红雏菊种子" to listOf("SHOP1111"),
+                    ),
+                    failedItems = emptyList(),
+                    queriedNames = names.associateBy { ShoppingListStore.normalizeItemName(it) },
+                )
+            },
+        )
+        val vm = AggregatorViewModel(
+            gateway = gateway,
+            accountRegistryFlow = MutableStateFlow(AccountRegistrySnapshot()),
+            albumStateFlow = MutableStateFlow(AlbumProgressSnapshot.EMPTY),
+            ioDispatcher = testDispatcher,
+            computeDispatcher = testDispatcher,
+            clock = { fixedNowMs },
+            autoLoadInitialFeed = false,
+        )
+        advanceUntilIdle()
+
+        vm.addItemToShoppingList("博古通今椅", delta = 2, catalogCategory = "家具")
+        vm.addItemToShoppingList("红雏菊种子", delta = 3, catalogCategory = "种子")
+        vm.setShopPurchaseQuotaLeft(3)
+        vm.checkShoppingOffersToday()
+        advanceUntilIdle()
+
+        val stop = vm.uiState.value.shoppingList.routePlan!!.stops.single()
+        vm.buyShoppingStop(stop)
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.shoppingList.state.items.isEmpty())
+        assertEquals(1, vm.uiState.value.shoppingList.quotaLeft)
+        assertNotNull(vm.uiState.value.shoppingList.lastReceipt)
+        assertEquals(5, vm.uiState.value.shoppingList.lastReceipt!!.pieces)
+        assertEquals(2, vm.uiState.value.shoppingList.lastReceipt!!.charged)
+        assertFalse(vm.uiState.value.shoppingList.routeConflict)
+
+        // 原位撤销：恢复清单与 3 件额度，清空 receipt
+        vm.undoLastShoppingStop()
+        advanceUntilIdle()
+
+        assertEquals(2, vm.uiState.value.shoppingList.state.items.size)
+        assertEquals(3, vm.uiState.value.shoppingList.quotaLeft)
+        assertNull(vm.uiState.value.shoppingList.lastReceipt)
+        assertFalse(vm.uiState.value.shoppingList.routeConflict)
+
+        // 撤销后可再次无冲突购买（校验额度修订号同步刷新）
+        val stopAfterUndo = vm.uiState.value.shoppingList.routePlan!!.stops.single()
+        vm.buyShoppingStop(stopAfterUndo)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.shoppingList.state.items.isEmpty())
+        assertEquals(1, vm.uiState.value.shoppingList.quotaLeft)
+        assertFalse(vm.uiState.value.shoppingList.routeConflict)
+    }
+
+    @Test
+    fun pr1933_accountAndSourceSwitchClearRouteAndReceiptWithoutCrossWrite() = runTest(testDispatcher) {
+        val fixedNowMs = 1_767_254_400_000L // 2026-01-01
+        val accountFlow = MutableStateFlow(AccountRegistrySnapshot(activeAccountKey = "acct_alpha"))
+        val catalog = AggregatorShopCatalog.fromJson(
+            """{"博古通今椅": ["家具", "起居", "座椅", "蓝色", "木制", "", "紫色"]}""",
+        )
+        val gateway = FakeAggregatorGateway(
+            shopCatalog = catalog,
+            offersHandler = { names, _ ->
+                ShopOffersTodayResult(
+                    dayKey = "2026-01-01",
+                    checkedAtMs = fixedNowMs,
+                    offersByStarCode = linkedMapOf("SHOP1111" to setOf("博古通今椅")),
+                    sellersByItemName = linkedMapOf("博古通今椅" to listOf("SHOP1111")),
+                    failedItems = emptyList(),
+                    queriedNames = names.associateBy { ShoppingListStore.normalizeItemName(it) },
+                )
+            },
+        )
+        val vm = AggregatorViewModel(
+            gateway = gateway,
+            accountRegistryFlow = accountFlow,
+            albumStateFlow = MutableStateFlow(AlbumProgressSnapshot.EMPTY),
+            ioDispatcher = testDispatcher,
+            computeDispatcher = testDispatcher,
+            clock = { fixedNowMs },
+            autoLoadInitialFeed = false,
+        )
+        advanceUntilIdle()
+
+        vm.addItemToShoppingList("博古通今椅", delta = 1, catalogCategory = "家具")
+        vm.checkShoppingOffersToday()
+        advanceUntilIdle()
+        vm.buyShoppingStop(vm.uiState.value.shoppingList.routePlan!!.stops.single())
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.shoppingList.lastReceipt)
+        assertEquals(4, vm.uiState.value.shoppingList.quotaLeft)
+
+        // 切源清空路线与撤销凭据，保留额度
+        vm.switchSource(AggregatorSource.GAMETA_ASIA)
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.shoppingList.routePlan)
+        assertNull(vm.uiState.value.shoppingList.lastReceipt)
+
+        // 切账号后隔离额度（新账号仍为 5 件默认额度）
+        accountFlow.value = AccountRegistrySnapshot(activeAccountKey = "acct_beta")
+        advanceUntilIdle()
+        assertEquals("acct_beta", vm.uiState.value.shoppingList.accountKey)
+        assertEquals(5, vm.uiState.value.shoppingList.quotaLeft)
+        assertNull(vm.uiState.value.shoppingList.lastReceipt)
+    }
+
+    @Test
+    fun pr1933_rapidDoubleClickBuyAndUndoAreSerializedWithoutClobberingReceiptOrConflict() = runTest(testDispatcher) {
+        val fixedNowMs = 1_767_254_400_000L // 2026-01-01
+        val catalog = AggregatorShopCatalog.fromJson(
+            """
+            {
+              "博古通今椅": ["家具", "起居", "座椅", "蓝色", "木制", "", "紫色"],
+              "红雏菊种子": ["种子", "", "", "红色", "", "", "白色"]
+            }
+            """.trimIndent(),
+        )
+        val gateway = FakeAggregatorGateway(
+            shopCatalog = catalog,
+            offersHandler = { names, _ ->
+                ShopOffersTodayResult(
+                    dayKey = "2026-01-01",
+                    checkedAtMs = fixedNowMs,
+                    offersByStarCode = linkedMapOf("SHOP1111" to setOf("博古通今椅", "红雏菊种子")),
+                    sellersByItemName = linkedMapOf(
+                        "博古通今椅" to listOf("SHOP1111"),
+                        "红雏菊种子" to listOf("SHOP1111"),
+                    ),
+                    failedItems = emptyList(),
+                    queriedNames = names.associateBy { ShoppingListStore.normalizeItemName(it) },
+                )
+            },
+        )
+        val vm = AggregatorViewModel(
+            gateway = gateway,
+            accountRegistryFlow = MutableStateFlow(AccountRegistrySnapshot()),
+            albumStateFlow = MutableStateFlow(AlbumProgressSnapshot.EMPTY),
+            ioDispatcher = testDispatcher,
+            computeDispatcher = testDispatcher,
+            clock = { fixedNowMs },
+            autoLoadInitialFeed = false,
+        )
+        advanceUntilIdle()
+
+        vm.addItemToShoppingList("博古通今椅", delta = 2, catalogCategory = "家具")
+        vm.addItemToShoppingList("红雏菊种子", delta = 3, catalogCategory = "种子")
+        vm.checkShoppingOffersToday()
+        advanceUntilIdle()
+
+        val stop = vm.uiState.value.shoppingList.routePlan!!.stops.single()
+        // 连续双击「买好了」：只执行一次，不覆盖 lastReceipt，也不误弹 routeConflict
+        vm.buyShoppingStop(stop)
+        vm.buyShoppingStop(stop)
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.replaceShoppingBatchCalls)
+        assertTrue(vm.uiState.value.shoppingList.state.items.isEmpty())
+        assertEquals(3, vm.uiState.value.shoppingList.quotaLeft)
+        assertNotNull(vm.uiState.value.shoppingList.lastReceipt)
+        assertFalse(vm.uiState.value.shoppingList.routeConflict)
+
+        // 连续双击「撤销」：只执行一次，干净恢复清单与 5 件额度，不误弹 routeConflict
+        vm.undoLastShoppingStop()
+        vm.undoLastShoppingStop()
+        advanceUntilIdle()
+
+        assertEquals(2, gateway.replaceShoppingBatchCalls)
+        assertEquals(2, vm.uiState.value.shoppingList.state.items.size)
+        assertEquals(5, vm.uiState.value.shoppingList.quotaLeft)
+        assertNull(vm.uiState.value.shoppingList.lastReceipt)
+        assertFalse(vm.uiState.value.shoppingList.routeConflict)
+
+        // 「买好了」后紧接调整额度：Mutex 串行化，不竞态覆盖额度
+        val stopAgain = vm.uiState.value.shoppingList.routePlan!!.stops.single()
+        vm.buyShoppingStop(stopAgain)
+        vm.setShopPurchaseQuotaLeft(1)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.shoppingList.state.items.isEmpty())
+        assertEquals(1, vm.uiState.value.shoppingList.quotaLeft)
+        assertFalse(vm.uiState.value.shoppingList.routeConflict)
+    }
+
+    @Test
+    fun pr1933_failedUndoAfterMidFlightSourceSwitchDoesNotPolluteNewContextAndRestoreFailureRollsBack() = runTest(testDispatcher) {
+        val fixedNowMs = 1_767_254_400_000L // 2026-01-01
+        val catalog = AggregatorShopCatalog.fromJson(
+            """{"博古通今椅": ["家具", "起居", "座椅", "蓝色", "木制", "", "紫色"]}""",
+        )
+        val gateway = FakeAggregatorGateway(
+            shopCatalog = catalog,
+            offersHandler = { names, _ ->
+                ShopOffersTodayResult(
+                    dayKey = "2026-01-01",
+                    checkedAtMs = fixedNowMs,
+                    offersByStarCode = linkedMapOf("SHOP1111" to setOf("博古通今椅")),
+                    sellersByItemName = linkedMapOf("博古通今椅" to listOf("SHOP1111")),
+                    failedItems = emptyList(),
+                    queriedNames = names.associateBy { ShoppingListStore.normalizeItemName(it) },
+                )
+            },
+        )
+        val vm = AggregatorViewModel(
+            gateway = gateway,
+            accountRegistryFlow = MutableStateFlow(AccountRegistrySnapshot(activeAccountKey = "acct_alpha")),
+            albumStateFlow = MutableStateFlow(AlbumProgressSnapshot.EMPTY),
+            ioDispatcher = testDispatcher,
+            computeDispatcher = testDispatcher,
+            clock = { fixedNowMs },
+            autoLoadInitialFeed = false,
+        )
+        advanceUntilIdle()
+
+        vm.addItemToShoppingList("博古通今椅", delta = 2, catalogCategory = "家具")
+        vm.checkShoppingOffersToday()
+        advanceUntilIdle()
+        vm.buyShoppingStop(vm.uiState.value.shoppingList.routePlan!!.stops.single())
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.shoppingList.lastReceipt)
+        assertEquals(3, vm.uiState.value.shoppingList.quotaLeft)
+
+        // 场景 A：撤销飞行中切换区服 -> 失败 else 分支绝不能向新上下文写入 routeConflict = true
+        gateway.onLoadQuotaHook = {
+            gateway.onLoadQuotaHook = null
+            vm.switchSource(AggregatorSource.GAMETA_ASIA)
+        }
+        vm.undoLastShoppingStop()
+        advanceUntilIdle()
+        assertEquals(AggregatorSource.GAMETA_ASIA, vm.uiState.value.source)
+        assertFalse(vm.uiState.value.shoppingList.routeConflict)
+        assertNull(vm.uiState.value.shoppingList.lastReceipt)
+
+        // 场景 B：同账号同区服下 restoreShopPurchaseQuota 失败 -> 回滚清单且正确上报 routeConflict = true
+        vm.switchSource(AggregatorSource.CN)
+        advanceUntilIdle()
+        vm.addItemToShoppingList("博古通今椅", delta = 1, catalogCategory = "家具")
+        vm.checkShoppingOffersToday()
+        advanceUntilIdle()
+        vm.buyShoppingStop(vm.uiState.value.shoppingList.routePlan!!.stops.single())
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.shoppingList.state.items.isEmpty())
+        assertEquals(2, vm.uiState.value.shoppingList.quotaLeft)
+
+        gateway.forceRestoreQuotaFail = true
+        vm.undoLastShoppingStop()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.shoppingList.routeConflict)
+        assertNull(vm.uiState.value.shoppingList.lastReceipt)
+        assertTrue(gateway.loadShoppingList("acct_alpha").items.isEmpty())
+        assertEquals(2, vm.uiState.value.shoppingList.quotaLeft)
+    }
+
     private class FakeAggregatorGateway(
         private val shopCatalog: AggregatorShopCatalog = AggregatorShopCatalog.EMPTY,
         private val feedHandler: suspend (AggregatorFeedQuery) -> AggregatorFeedResult = { query ->
@@ -691,7 +1048,11 @@ class AggregatorViewModelTest {
         override val pendingScanDraftFlow: SharedFlow<AggregatorPublishDraft.Shop> = MutableSharedFlow(extraBufferCapacity = 4)
 
         var publishShopCalls: Int = 0
+        var replaceShoppingBatchCalls: Int = 0
+        var forceRestoreQuotaFail: Boolean = false
+        var onLoadQuotaHook: (() -> Unit)? = null
         private val shoppingByAccount = LinkedHashMap<String, AccountShoppingListState>()
+        private val quotaStore = ShopPurchaseQuotaStore()
         private val alertsByAccount = LinkedHashMap<String, AccountPriceAlertState>()
         private val ownerTokens = LinkedHashMap<AggregatorChannel, MutableMap<String, String>>()
 
@@ -907,6 +1268,45 @@ class AggregatorViewModelTest {
         override fun clearShoppingList(accountKey: String): Boolean {
             shoppingByAccount[accountKey] = AccountShoppingListState()
             return true
+        }
+
+        override fun replaceShoppingBatch(
+            accountKey: String,
+            expected: List<ShoppingListItem>,
+            next: List<ShoppingListItem>,
+        ): Boolean {
+            replaceShoppingBatchCalls += 1
+            val cur = loadShoppingList(accountKey)
+            if (cur.items.size != expected.size) return false
+            for (i in cur.items.indices) {
+                val left = cur.items[i]
+                val right = expected[i]
+                if (ShoppingListStore.normalizeItemName(left.itemName) != ShoppingListStore.normalizeItemName(right.itemName) ||
+                    left.quantity != right.quantity ||
+                    left.catalogCategory.trim() != right.catalogCategory.trim() ||
+                    left.catalogQuality.trim() != right.catalogQuality.trim()
+                ) {
+                    return false
+                }
+            }
+            shoppingByAccount[accountKey] = cur.copy(items = next)
+            return true
+        }
+
+        override fun loadShopPurchaseQuota(accountKey: String, dayKey: String): ShopPurchaseQuotaSnapshot {
+            onLoadQuotaHook?.invoke()
+            return quotaStore.snapshot(accountKey, dayKey)
+        }
+
+        override fun setShopPurchaseQuota(accountKey: String, dayKey: String, remaining: Int): ShopPurchaseQuotaSnapshot =
+            quotaStore.setRemaining(accountKey, dayKey, remaining)
+
+        override fun deductShopPurchaseQuota(accountKey: String, dayKey: String, amount: Int): ShopPurchaseQuotaSnapshot? =
+            quotaStore.deduct(accountKey, dayKey, amount)
+
+        override fun restoreShopPurchaseQuota(expected: ShopPurchaseQuotaSnapshot, addBack: Int): Boolean {
+            if (forceRestoreQuotaFail) return false
+            return quotaStore.restoreIfMatches(expected, addBack)
         }
 
         override fun loadPriceAlerts(accountKey: String): AccountPriceAlertState =

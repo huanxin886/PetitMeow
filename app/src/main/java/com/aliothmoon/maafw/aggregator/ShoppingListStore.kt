@@ -123,6 +123,46 @@ class ShoppingListStore(
         guard.clearAndUnblock(AccountShoppingListState(updatedAtMs = clock()), nowMs = clock())
     }
 
+    /**
+     * 原子条件替换整份购物清单（对齐上游 PR #1933 `replaceShoppingBatch`）：
+     * 仅当当前落盘清单与 [expected] 逐项一致时才写入 [next]，防止过期点击或并发编辑互相覆盖。
+     */
+    fun replaceBatch(
+        accountKey: String,
+        expected: List<ShoppingListItem>,
+        next: List<ShoppingListItem>,
+    ): Boolean = synchronized(ioLock) {
+        val guard = guardForLocked(accountKey)
+        if (guard.isPersistBlocked) return@synchronized false
+        val current = load(accountKey)
+        if (!sameItemList(current.items, expected)) return@synchronized false
+        val now = clock()
+        val sanitized = sanitize(
+            AccountShoppingListState(
+                schemaVersion = AccountShoppingListState.SCHEMA_VERSION,
+                items = next,
+                updatedAtMs = now,
+            ),
+        )
+        guard.save(sanitized, nowMs = now)
+    }
+
+    private fun sameItemList(a: List<ShoppingListItem>, b: List<ShoppingListItem>): Boolean {
+        if (a.size != b.size) return false
+        for (i in a.indices) {
+            val left = a[i]
+            val right = b[i]
+            if (normalizeItemName(left.itemName) != normalizeItemName(right.itemName) ||
+                left.quantity != right.quantity ||
+                left.catalogCategory.trim() != right.catalogCategory.trim() ||
+                left.catalogQuality.trim() != right.catalogQuality.trim()
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+
     internal fun fileForAccount(accountKey: String): File =
         File(rootDir, "shopping_${accountDigest(accountKey)}.json")
 
