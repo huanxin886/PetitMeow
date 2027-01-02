@@ -6,19 +6,19 @@
 
 - **统计总览**：共 **80** 位贡献者（本项目 **2** 位 · 上游源版 **80** 位 · 双仓重合 **2** 位）
 - **数据来源**：本项目 [`huanxin886/PetitMeow`](https://github.com/huanxin886/PetitMeow) · 上游源版 [`architect9331/MaaPetit`](https://github.com/architect9331/MaaPetit)
-- **数据更新时间**：`2027-01-02T05:45:34Z`
+- **数据更新时间**：`2027-01-02T10:24:50Z`
 
 ## 贡献者头像墙
 
 <table>
   <tr>
-    <td align="center" valign="top" width="110"><a href="https://github.com/huanxin886" title="huanxin886 (1656 commits)"><img src="https://avatars.githubusercontent.com/u/318361438?v=4&amp;s=128" width="64" height="64" alt="huanxin886" style="border-radius: 50%;" /><br /><sub><b>huanxin886</b></sub></a></td>
+    <td align="center" valign="top" width="110"><a href="https://github.com/huanxin886" title="huanxin886 (1687 commits)"><img src="https://avatars.githubusercontent.com/u/318361438?v=4&amp;s=128" width="64" height="64" alt="huanxin886" style="border-radius: 50%;" /><br /><sub><b>huanxin886</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/MirrorChyanDesu" title="MirrorChyanDesu (2 commits)"><img src="https://avatars.githubusercontent.com/u/277286474?v=4&amp;s=128" width="64" height="64" alt="MirrorChyanDesu" style="border-radius: 50%;" /><br /><sub><b>MirrorChyanDesu</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/architect9331" title="architect9331 (406 commits)"><img src="https://avatars.githubusercontent.com/u/139700833?v=4&amp;s=128" width="64" height="64" alt="architect9331" style="border-radius: 50%;" /><br /><sub><b>architect9331</b></sub></a></td>
-    <td align="center" valign="top" width="110"><a href="https://github.com/ShengFelixL" title="ShengFelixL (167 commits)"><img src="https://avatars.githubusercontent.com/u/127023283?v=4&amp;s=128" width="64" height="64" alt="ShengFelixL" style="border-radius: 50%;" /><br /><sub><b>ShengFelixL</b></sub></a></td>
+    <td align="center" valign="top" width="110"><a href="https://github.com/ShengFelixL" title="ShengFelixL (170 commits)"><img src="https://avatars.githubusercontent.com/u/127023283?v=4&amp;s=128" width="64" height="64" alt="ShengFelixL" style="border-radius: 50%;" /><br /><sub><b>ShengFelixL</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/XiYue-FireFly" title="XiYue-FireFly (130 commits)"><img src="https://avatars.githubusercontent.com/u/190439337?v=4&amp;s=128" width="64" height="64" alt="XiYue-FireFly" style="border-radius: 50%;" /><br /><sub><b>XiYue-FireFly</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/CoffeeRong" title="CoffeeRong (122 commits)"><img src="https://avatars.githubusercontent.com/u/45674719?v=4&amp;s=128" width="64" height="64" alt="CoffeeRong" style="border-radius: 50%;" /><br /><sub><b>CoffeeRong</b></sub></a></td>
-    <td align="center" valign="top" width="110"><a href="https://github.com/CsuCook1e" title="CsuCook1e (117 commits)"><img src="https://avatars.githubusercontent.com/u/54241665?v=4&amp;s=128" width="64" height="64" alt="CsuCook1e" style="border-radius: 50%;" /><br /><sub><b>CsuCook1e</b></sub></a></td>
+    <td align="center" valign="top" width="110"><a href="https://github.com/CsuCook1e" title="CsuCook1e (120 commits)"><img src="https://avatars.githubusercontent.com/u/54241665?v=4&amp;s=128" width="64" height="64" alt="CsuCook1e" style="border-radius: 50%;" /><br /><sub><b>CsuCook1e</b></sub></a></td>
   </tr>
   <tr>
     <td align="center" valign="top" width="110"><a href="https://github.com/Kimor4h" title="Kimor4h (89 commits)"><img src="https://avatars.githubusercontent.com/u/151509587?v=4&amp;s=128" width="64" height="64" alt="Kimor4h" style="border-radius: 50%;" /><br /><sub><b>Kimor4h</b></sub></a></td>
@@ -39,10 +39,10 @@
     <td align="center" valign="top" width="110"><a href="https://github.com/R-umia" title="R-umia (10 commits)"><img src="https://avatars.githubusercontent.com/u/13710148?v=4&amp;s=128" width="64" height="64" alt="R-umia" style="border-radius: 50%;" /><br /><sub><b>R-umia</b></sub></a></td>
   </tr>
   <tr>
+    <td align="center" valign="top" width="110"><a href="https://github.com/temple-dian" title="temple-dian (10 commits)"><img src="https://avatars.githubusercontent.com/u/189944420?v=4&amp;s=128" width="64" height="64" alt="temple-dian" style="border-radius: 50%;" /><br /><sub><b>temple-dian</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/Fire1nRain" title="Fire1nRain (9 commits)"><img src="https://avatars.githubusercontent.com/u/10319645?v=4&amp;s=128" width="64" height="64" alt="Fire1nRain" style="border-radius: 50%;" /><br /><sub><b>Fire1nRain</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/MuLin4396" title="MuLin4396 (9 commits)"><img src="https://avatars.githubusercontent.com/u/137163268?v=4&amp;s=128" width="64" height="64" alt="MuLin4396" style="border-radius: 50%;" /><br /><sub><b>MuLin4396</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/rickytheoldtree" title="rickytheoldtree (9 commits)"><img src="https://avatars.githubusercontent.com/u/94957102?v=4&amp;s=128" width="64" height="64" alt="rickytheoldtree" style="border-radius: 50%;" /><br /><sub><b>rickytheoldtree</b></sub></a></td>
-    <td align="center" valign="top" width="110"><a href="https://github.com/temple-dian" title="temple-dian (9 commits)"><img src="https://avatars.githubusercontent.com/u/189944420?v=4&amp;s=128" width="64" height="64" alt="temple-dian" style="border-radius: 50%;" /><br /><sub><b>temple-dian</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/LoTwT" title="LoTwT (8 commits)"><img src="https://avatars.githubusercontent.com/u/50254496?v=4&amp;s=128" width="64" height="64" alt="LoTwT" style="border-radius: 50%;" /><br /><sub><b>LoTwT</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/sdpd2333" title="sdpd2333 (8 commits)"><img src="https://avatars.githubusercontent.com/u/83894472?v=4&amp;s=128" width="64" height="64" alt="sdpd2333" style="border-radius: 50%;" /><br /><sub><b>sdpd2333</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/zoumkfl" title="zoumkfl (8 commits)"><img src="https://avatars.githubusercontent.com/u/199773866?v=4&amp;s=128" width="64" height="64" alt="zoumkfl" style="border-radius: 50%;" /><br /><sub><b>zoumkfl</b></sub></a></td>
@@ -58,10 +58,10 @@
   </tr>
   <tr>
     <td align="center" valign="top" width="110"><a href="https://github.com/yiboTvT" title="yiboTvT (5 commits)"><img src="https://avatars.githubusercontent.com/u/149085063?v=4&amp;s=128" width="64" height="64" alt="yiboTvT" style="border-radius: 50%;" /><br /><sub><b>yiboTvT</b></sub></a></td>
+    <td align="center" valign="top" width="110"><a href="https://github.com/chestnutf1" title="chestnutf1 (4 commits)"><img src="https://avatars.githubusercontent.com/u/59132326?v=4&amp;s=128" width="64" height="64" alt="chestnutf1" style="border-radius: 50%;" /><br /><sub><b>chestnutf1</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/citiao1" title="citiao1 (4 commits)"><img src="https://avatars.githubusercontent.com/u/76021171?v=4&amp;s=128" width="64" height="64" alt="citiao1" style="border-radius: 50%;" /><br /><sub><b>citiao1</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/Xyend4y" title="Xyend4y (4 commits)"><img src="https://avatars.githubusercontent.com/u/119501625?v=4&amp;s=128" width="64" height="64" alt="Xyend4y" style="border-radius: 50%;" /><br /><sub><b>Xyend4y</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/cb8010d6" title="cb8010d6 (3 commits)"><img src="https://avatars.githubusercontent.com/u/53855466?v=4&amp;s=128" width="64" height="64" alt="cb8010d6" style="border-radius: 50%;" /><br /><sub><b>cb8010d6</b></sub></a></td>
-    <td align="center" valign="top" width="110"><a href="https://github.com/chestnutf1" title="chestnutf1 (3 commits)"><img src="https://avatars.githubusercontent.com/u/59132326?v=4&amp;s=128" width="64" height="64" alt="chestnutf1" style="border-radius: 50%;" /><br /><sub><b>chestnutf1</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/CuteLeaf" title="CuteLeaf (3 commits)"><img src="https://avatars.githubusercontent.com/u/43440669?v=4&amp;s=128" width="64" height="64" alt="CuteLeaf" style="border-radius: 50%;" /><br /><sub><b>CuteLeaf</b></sub></a></td>
     <td align="center" valign="top" width="110"><a href="https://github.com/KojikaBB" title="KojikaBB (3 commits)"><img src="https://avatars.githubusercontent.com/u/98436829?v=4&amp;s=128" width="64" height="64" alt="KojikaBB" style="border-radius: 50%;" /><br /><sub><b>KojikaBB</b></sub></a></td>
   </tr>
@@ -123,7 +123,7 @@
 
 | 头像 | 开发者 | 本项目提交 | 上游源版提交 | 合计 | 参与来源 |
 | :---: | :--- | :---: | :---: | :---: | :--- |
-| <img src="https://avatars.githubusercontent.com/u/318361438?v=4&amp;s=128" width="28" height="28" alt="huanxin886" style="border-radius: 50%;" /> | [huanxin886](https://github.com/huanxin886) | 1635 | 21 | 1656 | 本项目 + 上游源版 |
+| <img src="https://avatars.githubusercontent.com/u/318361438?v=4&amp;s=128" width="28" height="28" alt="huanxin886" style="border-radius: 50%;" /> | [huanxin886](https://github.com/huanxin886) | 1666 | 21 | 1687 | 本项目 + 上游源版 |
 | <img src="https://avatars.githubusercontent.com/u/277286474?v=4&amp;s=128" width="28" height="28" alt="MirrorChyanDesu" style="border-radius: 50%;" /> | [MirrorChyanDesu](https://github.com/MirrorChyanDesu) | 1 | 1 | 2 | 本项目 + 上游源版 |
 
 ## 上游源版贡献者
@@ -133,10 +133,10 @@
 | 头像 | 开发者 | 上游源版提交 | 合计 |
 | :---: | :--- | :---: | :---: |
 | <img src="https://avatars.githubusercontent.com/u/139700833?v=4&amp;s=128" width="28" height="28" alt="architect9331" style="border-radius: 50%;" /> | [architect9331](https://github.com/architect9331) | 406 | 406 |
-| <img src="https://avatars.githubusercontent.com/u/127023283?v=4&amp;s=128" width="28" height="28" alt="ShengFelixL" style="border-radius: 50%;" /> | [ShengFelixL](https://github.com/ShengFelixL) | 167 | 167 |
+| <img src="https://avatars.githubusercontent.com/u/127023283?v=4&amp;s=128" width="28" height="28" alt="ShengFelixL" style="border-radius: 50%;" /> | [ShengFelixL](https://github.com/ShengFelixL) | 170 | 170 |
 | <img src="https://avatars.githubusercontent.com/u/190439337?v=4&amp;s=128" width="28" height="28" alt="XiYue-FireFly" style="border-radius: 50%;" /> | [XiYue-FireFly](https://github.com/XiYue-FireFly) | 130 | 130 |
 | <img src="https://avatars.githubusercontent.com/u/45674719?v=4&amp;s=128" width="28" height="28" alt="CoffeeRong" style="border-radius: 50%;" /> | [CoffeeRong](https://github.com/CoffeeRong) | 122 | 122 |
-| <img src="https://avatars.githubusercontent.com/u/54241665?v=4&amp;s=128" width="28" height="28" alt="CsuCook1e" style="border-radius: 50%;" /> | [CsuCook1e](https://github.com/CsuCook1e) | 117 | 117 |
+| <img src="https://avatars.githubusercontent.com/u/54241665?v=4&amp;s=128" width="28" height="28" alt="CsuCook1e" style="border-radius: 50%;" /> | [CsuCook1e](https://github.com/CsuCook1e) | 120 | 120 |
 | <img src="https://avatars.githubusercontent.com/u/151509587?v=4&amp;s=128" width="28" height="28" alt="Kimor4h" style="border-radius: 50%;" /> | [Kimor4h](https://github.com/Kimor4h) | 89 | 89 |
 | <img src="https://avatars.githubusercontent.com/u/74653946?v=4&amp;s=128" width="28" height="28" alt="asd285924" style="border-radius: 50%;" /> | [asd285924](https://github.com/asd285924) | 55 | 55 |
 | <img src="https://avatars.githubusercontent.com/u/111715843?v=4&amp;s=128" width="28" height="28" alt="yayoinoyume" style="border-radius: 50%;" /> | [yayoinoyume](https://github.com/yayoinoyume) | 40 | 40 |
@@ -151,10 +151,10 @@
 | <img src="https://avatars.githubusercontent.com/u/123707939?v=4&amp;s=128" width="28" height="28" alt="elcamxrazor" style="border-radius: 50%;" /> | [elcamxrazor](https://github.com/elcamxrazor) | 11 | 11 |
 | <img src="https://avatars.githubusercontent.com/u/334114640?v=4&amp;s=128" width="28" height="28" alt="orikami048" style="border-radius: 50%;" /> | [orikami048](https://github.com/orikami048) | 11 | 11 |
 | <img src="https://avatars.githubusercontent.com/u/13710148?v=4&amp;s=128" width="28" height="28" alt="R-umia" style="border-radius: 50%;" /> | [R-umia](https://github.com/R-umia) | 10 | 10 |
+| <img src="https://avatars.githubusercontent.com/u/189944420?v=4&amp;s=128" width="28" height="28" alt="temple-dian" style="border-radius: 50%;" /> | [temple-dian](https://github.com/temple-dian) | 10 | 10 |
 | <img src="https://avatars.githubusercontent.com/u/10319645?v=4&amp;s=128" width="28" height="28" alt="Fire1nRain" style="border-radius: 50%;" /> | [Fire1nRain](https://github.com/Fire1nRain) | 9 | 9 |
 | <img src="https://avatars.githubusercontent.com/u/137163268?v=4&amp;s=128" width="28" height="28" alt="MuLin4396" style="border-radius: 50%;" /> | [MuLin4396](https://github.com/MuLin4396) | 9 | 9 |
 | <img src="https://avatars.githubusercontent.com/u/94957102?v=4&amp;s=128" width="28" height="28" alt="rickytheoldtree" style="border-radius: 50%;" /> | [rickytheoldtree](https://github.com/rickytheoldtree) | 9 | 9 |
-| <img src="https://avatars.githubusercontent.com/u/189944420?v=4&amp;s=128" width="28" height="28" alt="temple-dian" style="border-radius: 50%;" /> | [temple-dian](https://github.com/temple-dian) | 9 | 9 |
 | <img src="https://avatars.githubusercontent.com/u/50254496?v=4&amp;s=128" width="28" height="28" alt="LoTwT" style="border-radius: 50%;" /> | [LoTwT](https://github.com/LoTwT) | 8 | 8 |
 | <img src="https://avatars.githubusercontent.com/u/83894472?v=4&amp;s=128" width="28" height="28" alt="sdpd2333" style="border-radius: 50%;" /> | [sdpd2333](https://github.com/sdpd2333) | 8 | 8 |
 | <img src="https://avatars.githubusercontent.com/u/199773866?v=4&amp;s=128" width="28" height="28" alt="zoumkfl" style="border-radius: 50%;" /> | [zoumkfl](https://github.com/zoumkfl) | 8 | 8 |
@@ -166,10 +166,10 @@
 | <img src="https://avatars.githubusercontent.com/u/108000315?v=4&amp;s=128" width="28" height="28" alt="Fortypercents" style="border-radius: 50%;" /> | [Fortypercents](https://github.com/Fortypercents) | 5 | 5 |
 | <img src="https://avatars.githubusercontent.com/u/20001255?v=4&amp;s=128" width="28" height="28" alt="warabin55" style="border-radius: 50%;" /> | [warabin55](https://github.com/warabin55) | 5 | 5 |
 | <img src="https://avatars.githubusercontent.com/u/149085063?v=4&amp;s=128" width="28" height="28" alt="yiboTvT" style="border-radius: 50%;" /> | [yiboTvT](https://github.com/yiboTvT) | 5 | 5 |
+| <img src="https://avatars.githubusercontent.com/u/59132326?v=4&amp;s=128" width="28" height="28" alt="chestnutf1" style="border-radius: 50%;" /> | [chestnutf1](https://github.com/chestnutf1) | 4 | 4 |
 | <img src="https://avatars.githubusercontent.com/u/76021171?v=4&amp;s=128" width="28" height="28" alt="citiao1" style="border-radius: 50%;" /> | [citiao1](https://github.com/citiao1) | 4 | 4 |
 | <img src="https://avatars.githubusercontent.com/u/119501625?v=4&amp;s=128" width="28" height="28" alt="Xyend4y" style="border-radius: 50%;" /> | [Xyend4y](https://github.com/Xyend4y) | 4 | 4 |
 | <img src="https://avatars.githubusercontent.com/u/53855466?v=4&amp;s=128" width="28" height="28" alt="cb8010d6" style="border-radius: 50%;" /> | [cb8010d6](https://github.com/cb8010d6) | 3 | 3 |
-| <img src="https://avatars.githubusercontent.com/u/59132326?v=4&amp;s=128" width="28" height="28" alt="chestnutf1" style="border-radius: 50%;" /> | [chestnutf1](https://github.com/chestnutf1) | 3 | 3 |
 | <img src="https://avatars.githubusercontent.com/u/43440669?v=4&amp;s=128" width="28" height="28" alt="CuteLeaf" style="border-radius: 50%;" /> | [CuteLeaf](https://github.com/CuteLeaf) | 3 | 3 |
 | <img src="https://avatars.githubusercontent.com/u/98436829?v=4&amp;s=128" width="28" height="28" alt="KojikaBB" style="border-radius: 50%;" /> | [KojikaBB](https://github.com/KojikaBB) | 3 | 3 |
 | <img src="https://avatars.githubusercontent.com/u/25874478?v=4&amp;s=128" width="28" height="28" alt="RedContritio" style="border-radius: 50%;" /> | [RedContritio](https://github.com/RedContritio) | 3 | 3 |
