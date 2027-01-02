@@ -30,6 +30,7 @@ import com.aliothmoon.maafw.runner.LiveThermalStatusBus
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
 import com.aliothmoon.maafw.theme.MaaDesignTokens
+import io.github.huanxin886.petitmeow.core.ops.ThermalGuardPolicy
 import io.github.huanxin886.petitmeow.core.ops.ThermalTier
 import java.util.Locale
 
@@ -86,11 +87,11 @@ internal fun SilentReadinessAndThermalStrip(
                 needPermissionFix -> stringResource(R.string.tasks_readiness_permission_needed, backendName)
                 isCritical -> stringResource(
                     R.string.tasks_thermal_strip_critical,
-                    String.format(Locale.US, "%.1f", thermalSnap.temperatureCelsius ?: 45.0f),
+                    String.format(Locale.US, "%.1f", thermalSnap.temperatureCelsius ?: ThermalGuardPolicy.DEFAULT_CRITICAL_ENTER_CELSIUS),
                 )
                 else -> stringResource(
                     R.string.tasks_thermal_strip_throttle,
-                    String.format(Locale.US, "%.1f", thermalSnap.temperatureCelsius ?: 42.0f),
+                    String.format(Locale.US, "%.1f", thermalSnap.temperatureCelsius ?: ThermalGuardPolicy.DEFAULT_THROTTLE_ENTER_CELSIUS),
                 )
             }
             Text(

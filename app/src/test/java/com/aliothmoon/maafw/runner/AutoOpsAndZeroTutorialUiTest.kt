@@ -49,7 +49,7 @@ class AutoOpsAndZeroTutorialUiTest {
     )
 
     @Test
-    fun `AutoOpsGuardHook logs 42C thermal throttle and halts runner at 45C critical threshold`() = runBlocking {
+    fun `AutoOpsGuardHook logs 45C thermal throttle and halts runner at 50C critical threshold`() = runBlocking {
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val runner = StubRunnerPort(
@@ -74,7 +74,7 @@ class AutoOpsAndZeroTutorialUiTest {
                 },
             )
 
-            val readings = floatArrayOf(38.5f, 42.6f, 45.4f)
+            val readings = floatArrayOf(41.5f, 45.6f, 50.4f)
             val idx = AtomicInteger(0)
             val hook = AutoOpsGuardHook(
                 settings = FakeAppSettingsGateway(),
@@ -247,7 +247,7 @@ class AutoOpsAndZeroTutorialUiTest {
     }
 
     @Test
-    fun `AutoOpsGuardHook emits throttle warning even when device starts already hot above 42C`() = runBlocking {
+    fun `AutoOpsGuardHook emits throttle warning even when device starts already hot above 45C`() = runBlocking {
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val runner = StubRunnerPort(
@@ -272,13 +272,13 @@ class AutoOpsAndZeroTutorialUiTest {
                 },
             )
 
-            // 开局即持续处于 43.2C（Astra 03-16：启动前预刷新不得消耗主策略 tierChanged，且日志不得虚假宣称已生效切换跳帧）
+            // 开局即持续处于 46.2C（Astra 03-16：启动前预刷新不得消耗主策略 tierChanged，且日志不得虚假宣称已生效切换跳帧）
             val hook = AutoOpsGuardHook(
                 settings = FakeAppSettingsGateway(),
                 runnerPort = runner,
                 logStore = logStore,
                 notifications = null,
-                thermalReader = { 43.2f },
+                thermalReader = { 46.2f },
                 scope = workerScope,
                 pollIntervalMs = 25L,
             )

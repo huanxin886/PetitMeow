@@ -17,16 +17,22 @@ data class ThermalEvaluation(
 
 /**
  * Multi-stage mobile thermal protection policy with hysteresis to prevent rapid oscillation:
- * - >= 42.0 C: enters [ThermalTier.THROTTLE] (increases neural inference stride to 3x).
- * - >= 45.0 C: enters [ThermalTier.CRITICAL_PAUSE] (halts active execution to cool down safely).
- * - Cools back below 41.5 C from CRITICAL_PAUSE -> THROTTLE, and <= 40.5 C -> NORMAL.
+ * - >= 45.0 C: enters [ThermalTier.THROTTLE] (increases neural inference stride to 3x).
+ * - >= 50.0 C: enters [ThermalTier.CRITICAL_PAUSE] (halts active execution to cool down safely).
+ * - Cools back below 46.5 C from CRITICAL_PAUSE -> THROTTLE, and <= 43.0 C -> NORMAL.
  */
 class ThermalGuardPolicy(
-    private val throttleEnterCelsius: Float = 42.0f,
-    private val throttleExitCelsius: Float = 40.5f,
-    private val criticalEnterCelsius: Float = 45.0f,
-    private val criticalExitCelsius: Float = 41.5f,
+    private val throttleEnterCelsius: Float = DEFAULT_THROTTLE_ENTER_CELSIUS,
+    private val throttleExitCelsius: Float = DEFAULT_THROTTLE_EXIT_CELSIUS,
+    private val criticalEnterCelsius: Float = DEFAULT_CRITICAL_ENTER_CELSIUS,
+    private val criticalExitCelsius: Float = DEFAULT_CRITICAL_EXIT_CELSIUS,
 ) {
+    companion object {
+        const val DEFAULT_THROTTLE_ENTER_CELSIUS: Float = 45.0f
+        const val DEFAULT_THROTTLE_EXIT_CELSIUS: Float = 43.0f
+        const val DEFAULT_CRITICAL_ENTER_CELSIUS: Float = 50.0f
+        const val DEFAULT_CRITICAL_EXIT_CELSIUS: Float = 46.5f
+    }
     private var activeTier: ThermalTier = ThermalTier.NORMAL
 
     val currentTier: ThermalTier

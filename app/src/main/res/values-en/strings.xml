@@ -2335,8 +2335,8 @@
     <string name="fishing_stats_duration_s">%1$ds</string>
     <!-- Thermal, risk circuit breaker, and zero-tutorial UI strings -->
     <string name="auto_ops_risk_circuit_breaker_alert">Risk circuit breaker tripped: %1$s (stopped to protect account)</string>
-    <string name="auto_ops_thermal_pause_alert">Overheat protection stop: device reached %1$s°C (&gt;=45°C), task stopped to cool down</string>
-    <string name="auto_ops_thermal_throttle_warn">Thermal warning: device at %1$s°C (&gt;=42°C); auto-pause will trigger at 45°C</string>
+    <string name="auto_ops_thermal_pause_alert">Overheat protection stop: device reached %1$s°C (&gt;=50°C), task stopped to cool down</string>
+    <string name="auto_ops_thermal_throttle_warn">Thermal warning: device at %1$s°C (&gt;=45°C); auto-pause will trigger at 50°C</string>
     <string name="run_log_risk_circuit_breaker">Risk circuit breaker: %1$s</string>
     <string name="schedule_action_new_rule">New Schedule</string>
     <string name="schedule_action_wake_unlock">Wake &amp; Unlock</string>
@@ -2374,7 +2374,7 @@
     <string name="settings_thermal_guard_value_live">%1$s°C · %2$s</string>
     <string name="calib_reset_info">Adaptive cast calibration records learned kx/ky multipliers per strategy and resolution. Reset a strategy or all entries if landing drifts after resolution or device changes.</string>
     <string name="settings_thermal_guard_title">Thermal &amp; Risk Circuit Breaker</string>
-    <string name="settings_thermal_guard_desc_base">Warn at 42°C · Pause at 45°C · Instant stop on takeover or CAPTCHA</string>
+    <string name="settings_thermal_guard_desc_base">Warn at 45°C · Pause at 50°C · Instant stop on takeover or CAPTCHA</string>
     <string name="settings_thermal_tier_normal">Normal</string>
     <string name="settings_thermal_tier_throttle">Thermal Warning</string>
     <string name="settings_thermal_tier_critical">Overheat Cooldown</string>
@@ -2387,7 +2387,7 @@
     <string name="tasks_readiness_one_tap_fix">Fix Now</string>
     <string name="tasks_readiness_granting">Granting…</string>
     <string name="tasks_thermal_strip_throttle">Thermal throttling: %1$s°C (3x frame-skip)</string>
-    <string name="tasks_thermal_strip_critical">Overheat protection: %1$s°C (&gt;=45°C, paused to cool down)</string>
+    <string name="tasks_thermal_strip_critical">Overheat protection: %1$s°C (&gt;=50°C, paused to cool down)</string>
 
     <!-- Resource File Manager -->
     <string name="resmgr_entry_title">Resource File Manager</string>
@@ -3373,12 +3373,12 @@
     <string name="settings_preview_smoothness_pacing">Real-Frame Pacing (Experimental)</string>
     <string name="settings_preview_smoothness_optical_flow">Optical Flow 60 FPS (Dangerous)</string>
     <string name="settings_preview_smoothness_optical_flow_120">Optical Flow 120 FPS (High Risk)</string>
-    <string name="settings_preview_smoothness_risk_desc">Applies only to Shizuku / Root virtual-display preview and never affects recognition. Optical-flow interpolation adds GPU bandwidth (+553 MB/s at 720P, +1244 MB/s at 1080P), extra heat/power, and +16.7~33.3 ms display latency (auto 0ms passthrough on touch). 120 FPS requires a 90Hz+ display; auto-steps down at 42°C and falls back to Original Passthrough at 45°C or on driver errors.</string>
+    <string name="settings_preview_smoothness_risk_desc">Applies only to Shizuku / Root virtual-display preview and never affects recognition. Optical-flow interpolation adds GPU bandwidth (+553 MB/s at 720P, +1244 MB/s at 1080P), extra heat/power, and +16.7~33.3 ms display latency (auto 0ms passthrough on touch). 120 FPS requires a 90Hz+ display; auto-steps down at 45°C and falls back to Original Passthrough at 50°C or on driver errors.</string>
     <string name="settings_preview_smoothness_accessibility_disabled">Disabled under Accessibility backend. Preview pacing and optical-flow interpolation require Shizuku / Root virtual-display preview and remain on Original Passthrough.</string>
     <string name="settings_preview_smoothness_confirm_title">Enable Dangerous Preview Enhancement?</string>
-    <string name="settings_preview_smoothness_confirm_pacing_msg">Real-Frame Pacing aligns real preview frames to VSync without generating synthetic frames. It may add 16.7~33.3 ms display latency (auto-passthrough on touch) and falls back to Original Passthrough on 45°C thermal pause or driver errors.</string>
-    <string name="settings_preview_smoothness_confirm_optical_flow_msg">Optical Flow 60 FPS is a high-risk GPU rendering mode: it adds roughly +553 MB/s (720P) or +1244 MB/s (1080P) GPU memory bandwidth, increases power and heat, and adds 16.7~33.3 ms display latency (auto 0ms passthrough on touch). Some drivers may show artifacts; it auto-degrades at 42°C and reverts to Original Passthrough at 45°C or on errors. Switching back to Original Passthrough immediately frees GPU buffers.</string>
-    <string name="settings_preview_smoothness_confirm_optical_flow_120_msg">Optical Flow 120 FPS is a high-risk high-refresh GPU mode: active only on 90Hz+ displays (auto-falls back to 60 FPS on lower refresh screens), reusing cached optical flow for up to 3 subframes per real pair with higher GPU power and heat (still 0ms passthrough on touch). Auto-steps down to 60 FPS at 42°C and reverts at 45°C, GPU budget overrun, or driver errors. Switching back to Original Passthrough immediately frees GPU buffers.</string>
+    <string name="settings_preview_smoothness_confirm_pacing_msg">Real-Frame Pacing aligns real preview frames to VSync without generating synthetic frames. It may add 16.7~33.3 ms display latency (auto-passthrough on touch) and falls back to Original Passthrough on 50°C thermal pause or driver errors.</string>
+    <string name="settings_preview_smoothness_confirm_optical_flow_msg">Optical Flow 60 FPS is a high-risk GPU rendering mode: it adds roughly +553 MB/s (720P) or +1244 MB/s (1080P) GPU memory bandwidth, increases power and heat, and adds 16.7~33.3 ms display latency (auto 0ms passthrough on touch). Some drivers may show artifacts; it auto-degrades at 45°C and reverts to Original Passthrough at 50°C or on errors. Switching back to Original Passthrough immediately frees GPU buffers.</string>
+    <string name="settings_preview_smoothness_confirm_optical_flow_120_msg">Optical Flow 120 FPS is a high-risk high-refresh GPU mode: active only on 90Hz+ displays (auto-falls back to 60 FPS on lower refresh screens), reusing cached optical flow for up to 3 subframes per real pair with higher GPU power and heat (still 0ms passthrough on touch). Auto-steps down to 60 FPS at 45°C and reverts at 50°C, GPU budget overrun, or driver errors. Switching back to Original Passthrough immediately frees GPU buffers.</string>
     <string name="settings_preview_smoothness_confirm_action">Accept Risk &amp; Enable</string>
     <string name="search_keywords_preview_smoothness">preview pacing interpolation optical flow 60fps 120fps dangerous gpu memc smoothness</string>
     <string name="preview_fps_tag_interp">Interp</string>

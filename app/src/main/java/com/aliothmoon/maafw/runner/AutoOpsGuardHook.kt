@@ -87,7 +87,7 @@ object AutoOpsRiskBus {
 
 /**
  * Unattended Auto-Ops runtime guard (`Anchor.AfterAccepted`):
- * 1. Multi-stage thermal protection (`>= 42.0 C` throttle warning, `>= 45.0 C` emergency cooldown stop).
+ * 1. Multi-stage thermal protection (`>= 45.0 C` throttle warning, `>= 50.0 C` emergency cooldown stop).
  * 2. Risk-popup hard circuit breaker (remote login takeover, security CAPTCHA, or `@@PETIT:RISK@@`
  *    -> immediate hard stop + high-priority notification alert, zero blind screen taps).
  */
@@ -112,7 +112,7 @@ class AutoOpsGuardHook(
         val thermalPolicy = ThermalGuardPolicy()
 
         // 启动前仅做无副作用的 UI 温度胶囊首帧填充：绝不提前消耗主 thermalPolicy 的 tierChanged 状态，
-        // 否则设备启动前已 >=42C 时，主轮询首帧会因 tierChanged==false 漏发限频告警（Astra 03-16）。
+        // 否则设备启动前已 >=45C 时，主轮询首帧会因 tierChanged==false 漏发限频告警（Astra 03-16）。
         thermalReader.readTemperatureCelsius()?.let { tempC ->
             val previewEval = ThermalGuardPolicy().evaluate(tempC)
             LiveThermalStatusBus.update(LiveThermalSnapshot(tempC, previewEval.currentTier))
@@ -154,7 +154,7 @@ class AutoOpsGuardHook(
                         if (runnerPort.state.value.activeExecution?.executionId == ctx.executionId) {
                             if (eval.shouldPauseImmediately && circuitTripped.compareAndSet(false, true)) {
                                 val fmtTemp = String.format(Locale.US, "%.1f", tempC)
-                                val pauseLog = "Thermal protection stop: device reached ${fmtTemp}C (>=45C), task stopped to cool down"
+                                val pauseLog = "Thermal protection stop: device reached ${fmtTemp}C (>=50C), task stopped to cool down"
                                 logStore.append(
                                     LogEvent(
                                         timestampEpochMs = clock(),
@@ -174,7 +174,7 @@ class AutoOpsGuardHook(
                                 val fmtTemp = String.format(Locale.US, "%.1f", tempC)
                                 // 文案诚实区分告警建议态与原生生效态（Hook 侧未直接透传原生跳帧倍率，Astra 03-16）。
                                 val throttleLog =
-                                    "Thermal throttle advisory: device reached ${fmtTemp}C (>=42C); cooling warning emitted (recommended 3x frame-skip)"
+                                    "Thermal throttle advisory: device reached ${fmtTemp}C (>=45C); cooling warning emitted (recommended 3x frame-skip)"
                                 logStore.append(
                                     LogEvent(
                                         timestampEpochMs = clock(),

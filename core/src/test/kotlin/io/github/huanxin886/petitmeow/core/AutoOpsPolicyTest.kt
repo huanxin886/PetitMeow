@@ -12,33 +12,35 @@ import org.junit.Test
 class AutoOpsPolicyTest {
 
     @Test
-    fun `thermal guard enforces 42C throttle, 45C critical pause, and anti-oscillation cooldown hysteresis`() {
+    fun `thermal guard enforces 45C throttle, 50C critical pause, and anti-oscillation cooldown hysteresis`() {
         val guard = ThermalGuardPolicy()
 
-        val normal = guard.evaluate(38.4f)
+        val normal = guard.evaluate(44.5f)
         assertEquals(ThermalTier.NORMAL, normal.currentTier)
         assertEquals(1, normal.recommendedInferStride)
         assertFalse(normal.shouldPauseImmediately)
 
-        val throttle = guard.evaluate(42.2f)
+        val throttle = guard.evaluate(45.2f)
         assertEquals(ThermalTier.THROTTLE, throttle.currentTier)
         assertTrue(throttle.tierChanged)
         assertEquals(3, throttle.recommendedInferStride)
         assertFalse(throttle.shouldPauseImmediately)
 
-        // Mild dip to 41.2C must hold THROTTLE until <= 40.5C to avoid oscillation.
-        val heldThrottle = guard.evaluate(41.2f)
+        // Mild dip to 44.0C must hold THROTTLE until <= 43.0C to avoid oscillation,
+        // and 49.5C must remain THROTTLE without prematurely tripping critical pause.
+        val heldThrottle = guard.evaluate(44.0f)
         assertEquals(ThermalTier.THROTTLE, heldThrottle.currentTier)
         assertFalse(heldThrottle.tierChanged)
+        assertEquals(ThermalTier.THROTTLE, guard.evaluate(49.5f).currentTier)
 
-        val critical = guard.evaluate(45.1f)
+        val critical = guard.evaluate(50.1f)
         assertEquals(ThermalTier.CRITICAL_PAUSE, critical.currentTier)
         assertTrue(critical.shouldPauseImmediately)
 
-        // Must cool down to <= 41.5C / <= 40.5C before leaving CRITICAL_PAUSE / THROTTLE.
-        assertEquals(ThermalTier.CRITICAL_PAUSE, guard.evaluate(43.0f).currentTier)
-        assertEquals(ThermalTier.THROTTLE, guard.evaluate(41.4f).currentTier)
-        assertEquals(ThermalTier.NORMAL, guard.evaluate(40.2f).currentTier)
+        // Must cool down to <= 46.5C / <= 43.0C before leaving CRITICAL_PAUSE / THROTTLE.
+        assertEquals(ThermalTier.CRITICAL_PAUSE, guard.evaluate(47.2f).currentTier)
+        assertEquals(ThermalTier.THROTTLE, guard.evaluate(46.4f).currentTier)
+        assertEquals(ThermalTier.NORMAL, guard.evaluate(42.8f).currentTier)
     }
 
     @Test
