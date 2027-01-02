@@ -4,33 +4,39 @@
 
 [Home](README.en.md) · [User Manual](docs/en/user/manual.md) · [Changelog](CHANGELOG.en.md) · [Architecture](docs/en/dev/architecture.md)
 
-This guide covers the local Android (`arm64-v8a` primary, with `x86_64` supported) build environment, the 4-step clean build flow, host checks & unit tests, GitHub Actions CI/CD signing, and model/license synchronization rules for PetitMeow.
+PetitMeow builds 64-bit Android `arm64-v8a` (physical devices) and `x86_64` (PC emulators) APKs on Windows, Linux, and macOS. Run every command below from the repository root unless noted otherwise.
 
-## Prerequisites
+## 1. Prerequisites & Toolchain Baseline
 
-- **OS**: Windows 10/11 x64, Linux x64, or macOS (CI runs on `ubuntu-latest`).
-- **JDK 17**: Eclipse Temurin 17 recommended. The Gradle wrapper pins **Gradle 9.4.1** with **AGP 9.2.1** and **Kotlin 2.3.21**.
-- **Android SDK** (`compileSdk 37` / `targetSdk 36` / `minSdk 28`, Android 9+):
-  - `platforms;android-37.0`
-  - `build-tools;36.1.0`
-  - `cmake;3.22.1`
-- **Android NDK 29 (strongly recommended: `29.0.13599879`, LLVM 20)**.
+| Tool | Required Version | Purpose & Hard Constraints |
+| :--- | :--- | :--- |
+| OS | Windows 10/11 x64, Linux x64, macOS | GitHub Actions runs on `ubuntu-latest` |
+| JDK | **JDK 17** (Eclipse Temurin 17 recommended) | Gradle Wrapper pins **Gradle 9.4.1** with **AGP 9.2.1** and **Kotlin 2.3.21** |
+| Android SDK | `platforms;android-37.0`, `build-tools;36.1.0`, `cmake;3.22.1` | `compileSdk = 37`, `targetSdk = 36`, `minSdk = 28` (Android 9+, 64-bit only) |
+| Android NDK | **`29.0.13599879`** (NDK 29, LLVM 20) | **Do NOT use NDK 27** (see caution below) |
+| PowerShell | **PowerShell 7+ (`pwsh`)** | Executes `scripts/*.ps1`; **never run Windows PowerShell 5.1 (`powershell.exe`)** |
+| Python | **Python 3.12+** | Fetches MaaFramework SDK, compiles `interface.json`, runs static gates and unit tests |
+| CMake + Ninja | **CMake 3.22+** + **Ninja** (`ccache` auto-used if installed) | Cross-compiles the C++20 Agent; host `ctest` also requires a C++20 compiler and `zlib` (Linux: `g++` + `zlib1g-dev`; Windows: WinLibs MinGW64) |
 
 > [!CAUTION]
-> **Why Android NDK 29 is required (do NOT use NDK 27)**: The `llvm-strip` bundled in NDK 27 (LLVM 18) corrupts the 16KB (`0x4000`) ELF `PT_LOAD` page alignment of `patchelf`-processed `libopencv_world4.so`, causing linker load errors on Android 15/16+ 16KB-page devices and failing CI/Release verification. `scripts/build-agent.ps1` auto-prefers `ndk/29.0.13599879`; for Gradle builds, also set `BUILD_NDK_VERSION=29.0.13599879` (or `build.ndkVersion=29.0.13599879` in `local.properties`).
-
-- **PowerShell 7+ (`pwsh`)**: Required to execute `scripts/*.ps1`.
+> **Android NDK 29 is required (do NOT use NDK 27)**: The `llvm-strip` shipped in NDK 27 (LLVM 18) breaks the 16KB (`0x4000`) ELF `PT_LOAD` page alignment of `libopencv_world4.so`, causing linker failures on Android 15/16+ 16KB-page devices and failing `build-agent.ps1` verification. Set `BUILD_NDK_VERSION=29.0.13599879` in your environment or `build.ndkVersion=29.0.13599879` in `local.properties`.
 
 > [!WARNING]
-> **Never use Windows PowerShell 5.1 (`powershell.exe`)**: PowerShell 5.1 decodes BOM-less UTF-8 scripts using the system ANSI code page, corrupting Chinese strings. All scripts enforce PowerShell 7+ — always invoke `pwsh -NoProfile -File ...`.
+> **Never invoke `powershell.exe` (Windows PowerShell 5.1)**: PowerShell 5.1 reads BOM-less UTF-8 scripts using the legacy ANSI code page, corrupting non-ASCII literals. Every build script enforces `#Requires -Version 7.0`. Always run `pwsh -NoProfile -File ...`.
 
-- **Python 3** (CI uses **3.12**): Fetches prebuilt MaaFramework binaries and runs i18n checks and Python unit tests.
-- **CMake (3.22+) + Ninja**: Builds the C++20 Native Agent and host tests. Running `-HostOnly` tests also requires a local C++20 compiler and `zlib` headers (Linux: `g++` + `zlib1g-dev`; Windows: WinLibs MinGW64 + Ninja).
-- **`unzip`** (Linux / macOS, for extracting MaaFramework SDK headers; Windows uses built-in extraction).
+Install all required Android SDK and NDK packages with `sdkmanager`:
 
-Install the required Android SDK packages via `sdkmanager`:
+```powershell
+# Windows (pwsh)
+& "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" --sdk_root="$env:ANDROID_HOME" --install `
+  "platforms;android-37.0" `
+  "build-tools;36.1.0" `
+  "cmake;3.22.1" `
+  "ndk;29.0.13599879"
+```
 
 ```bash
+# Linux / macOS
 sdkmanager --sdk_root="${ANDROID_HOME}" --install \
   "platforms;android-37.0" \
   "build-tools;36.1.0" \
@@ -38,84 +44,77 @@ sdkmanager --sdk_root="${ANDROID_HOME}" --install \
   "ndk;29.0.13599879"
 ```
 
-## Building from Clean Source (4 Steps)
+## 2. Clean Build in 4 Steps
 
-Run all commands from the repository root.
-
-### 1. Fetch MaaFramework Android Libraries
+### Step 1: Fetch and Stage MaaFramework `v6.0.0`
 
 ```powershell
-# Fetches arm64-v8a by default; pass --abi x86_64 for x86_64 emulators/devices
-python scripts/setup_maa_framework.py --tag v5.16.1 --abi arm64-v8a
+# Default: download, verify, and stage both arm64-v8a and x86_64 prebuilts
+python scripts/setup_maa_framework.py --tag v6.0.0
+
+# Single-ABI phone iteration (add --skip-download when working offline from .maa-cache/)
+python scripts/setup_maa_framework.py --tag v6.0.0 --abi arm64-v8a
 ```
 
-Downloads and caches `MAA-android-aarch64-v5.16.1.zip` into `.maa-cache/`, lays out `arm64-v8a` `jniLibs`, and writes `.maafwversion`.
+This script downloads `MAA-android-<arch>-v6.0.0.zip` from `MaaXYZ/MaaFramework` into `.maa-cache/`, verifies byte size, GitHub Release SHA-256 digest, and ZIP CRC32, strips `libc++_shared.so` plus 6 unused non-mobile libraries (keeping required `libMaaFramework.so`, `libMaaUtils.so`, `libMaaControlUnit.so`, `libncnn.so`, `libMaaAndroidNativeControlUnit.so`, etc.), atomically stages `app/src/main/jniLibs/<abi>/`, and writes `.maafwversion`.
 
-### 2. Build the C++20 Native Agent (`libpetit_agent.so`)
+### Step 2: Build the C++20 Native Agent (`libpetit_agent_inproc.so` + `libpetit_agent.so`)
 
 ```powershell
-# Default: host unit tests + Android arm64-v8a cross-compile
+# Fastest first APK build: cross-compile both Android ABIs without running host ctest
+pwsh -NoProfile -File scripts/build-agent.ps1 -AndroidOnly
+
+# Phone-only iteration (pair with -Pbuild.debugAbi=arm64-v8a)
+pwsh -NoProfile -File scripts/build-agent.ps1 -AndroidOnly -Abi arm64-v8a
+
+# Full build: run host C++20 ctest + cross-compile both Android ABIs
 pwsh -NoProfile -File scripts/build-agent.ps1
 
-# Android cross-compile only (skip host tests)
-pwsh -NoProfile -File scripts/build-agent.ps1 -AndroidOnly -MaaVersion v5.16.1
-
-# Clean build with explicit NDK path
-pwsh -NoProfile -File scripts/build-agent.ps1 -Clean -NdkDir "<path-to-android-sdk>/ndk/29.0.13599879"
+# Clean rebuild with an explicit NDK 29 path
+pwsh -NoProfile -File scripts/build-agent.ps1 -AndroidOnly -Clean -NdkDir "$env:ANDROID_HOME/ndk/29.0.13599879"
 ```
 
-Supported flags: `-HostOnly`, `-AndroidOnly`, `-Clean`, `-Abi <arm64-v8a|x86_64>` (default `arm64-v8a`), `-BuildType <Release|RelWithDebInfo|Debug>` (default `Release`), `-NdkDir`, `-ApiLevel` (default `28`), `-MaaVersion` (default `v5.16.1`).
+Key behaviors and flags:
 
-Outputs `agent-dist/<abi>/jniLibs/libpetit_agent.so` (default `arm64-v8a`, also supports `x86_64`) and runs a cross-platform **16KB (`0x4000`) ELF `PT_LOAD` alignment check**.
+- **Dual native outputs**: For each ABI, the script outputs both `libpetit_agent_inproc.so` (zero-TCP in-process Agent exporting 12 C symbols, verified to have zero static `NEEDED` dependency on `libMaaFramework.so` or `libMaaAgentServer.so`) and `libpetit_agent.so` (child-process fallback and `--probe` CLI) under `agent-dist/<abi>/jniLibs/`.
+- **16KB alignment & variant lock**: `llvm-readelf` verifies `0x4000` `PT_LOAD` alignment on both `.so` files, and `agent-dist/.variant-manifest.json` records the active variant (`release` vs `debug`) and SHA-256 digests so Debug (`-DebugPackage` / `-BuildType Debug`) and Release native libraries can never be mixed.
+- **ABI parity**: `-Abi` defaults to `all` (`arm64-v8a` and `x86_64`). Every ABI packaged into your APK must exist in `agent-dist`, otherwise `prepare()` fails at runtime.
 
-### 3. Build Standalone Offline Resource Packs (Optional)
+### Step 3: Configure `local.properties` and Build the APK with Gradle
 
-To produce standalone archives for SAF hot-import in Settings or separate distribution (archive version is derived dynamically from `resource/manifest.json`, e.g., `0.3.5-beta.2`):
-
-```powershell
-# Full pack (PP-OCRv6 small, fish_det v8 FP16-B+INT8, coastal_seg & reticle_cls) -> dist/petitmeow-resource-v0.3.5-beta.2.zip + .sha256
-pwsh -NoProfile -File scripts/build-resource-pack.ps1
-
-# Lite pack (excludes resource/model/**/*.onnx; keeps keys.txt, templates & anchors) -> dist/petitmeow-resource-v0.3.5-beta.2-lite.zip + .sha256
-pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels
-```
-
-> `dist/`, `agent-dist/`, and `.maa-cache/` are ignored build/cache directories and must never be committed.
-
-### 4. Build the Android APK with Gradle
-
-Configure `local.properties` at the repo root (if `pi.profile` is omitted, `build-logic` automatically falls back to [petitmeow.pi-profile.yaml](petitmeow.pi-profile.yaml), or reads the `PI_PROFILE` environment variable):
+Create or verify `local.properties` in the repository root (if `pi.profile` is omitted, `build-logic` automatically loads [petitmeow.pi-profile.yaml](petitmeow.pi-profile.yaml)):
 
 ```properties
+sdk.dir=C:\\Android\\Sdk
 pi.profile=petitmeow.pi-profile.yaml
 build.debugAbi=arm64-v8a
 build.releaseAbi=arm64-v8a
 build.ndkVersion=29.0.13599879
 ```
 
-**Debug APK (Windows `pwsh`)**:
+**Debug APK (daily phone or emulator development)**:
 
 ```powershell
-$env:JAVA_HOME = '<path-to-jdk-17>'
+# Windows (pwsh) - physical arm64-v8a phone/tablet
 $env:BUILD_NDK_VERSION = '29.0.13599879'
 .\gradlew.bat :app:assembleDebug -Pbuild.debugAbi=arm64-v8a
 
-# Lightweight APK (omits resource/model/**/*.onnx)
+# 64-bit PC Android emulator (MuMu, LDPlayer, BlueStacks x86_64 instance)
+.\gradlew.bat :app:assembleDebug -Pbuild.debugAbi=x86_64
+
+# Lightweight Debug APK without bundled .onnx models (can hot-import full pack later via SAF)
 .\gradlew.bat :app:assembleDebug -Pbuild.debugAbi=arm64-v8a -PbundleModels=false
 ```
 
-**Debug APK (Linux / macOS)**:
-
 ```bash
-export JAVA_HOME='<path-to-jdk-17>'
+# Linux / macOS
 export BUILD_NDK_VERSION='29.0.13599879'
 ./gradlew :app:assembleDebug -Pbuild.debugAbi=arm64-v8a
-
-# Lightweight APK (also accepts -Pbuild.bundleModels=false or BUILD_BUNDLE_MODELS=false)
-./gradlew :app:assembleDebug -Pbuild.debugAbi=arm64-v8a -PbundleModels=false
 ```
 
-**Signed Release APK** (omitting keystore settings yields an unsigned local APK without failing the build; for signing values, **environment variables take precedence over `local.properties`**):
+**Release APK and R8 keep verification**:
+
+Omitting keystore credentials produces an unsigned Release APK locally without failing the build. When both environment variables and `local.properties` define signing credentials, environment variables take precedence:
 
 ```powershell
 $env:BUILD_NDK_VERSION = '29.0.13599879'
@@ -123,117 +122,117 @@ $env:KEYSTORE_PATH = '<path-to-release.jks>'
 $env:KEYSTORE_PASSWORD = '<keystore-password>'
 $env:KEY_ALIAS = '<key-alias>'
 $env:KEY_PASSWORD = '<key-password>'
-# Optional versionName override (without leading 'v'): $env:BUILD_VERSION_NAME = '0.2.3'
 
+# Single-ABI Release APK (pass -Pbuild.releaseAbi=all for a dual-ABI universal APK)
 .\gradlew.bat :app:assembleRelease :app:verifyReleaseR8Keeps -Pbuild.releaseAbi=arm64-v8a
 ```
 
-Key Gradle notes:
+Gradle configuration notes:
 
-- `gradle.properties` sets `org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1g` with parallel execution and build cache enabled. **Configuration cache is intentionally disabled** because `BuildProfile` reads the YAML profile directly at configuration time.
-- `-PbundleModels=false` (or `-Pbuild.bundleModels=false` / `BUILD_BUNDLE_MODELS=false`) excludes `.onnx` models from `assets/pi.zip` (users can later hot-import the full pack via SAF).
-- `-PenableComposeTracing=true` enables debug Compose Perfetto tracing dependencies when profiling.
+- `gradle.properties` enables `org.gradle.parallel=true`, `org.gradle.caching=true`, and **`org.gradle.configuration-cache=true`** (`BuildProfile`, `BuildSettings`, and CMake inputs are wired through Gradle's `Provider` API), with `-Xmx4096m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8`. On Windows machines running concurrent worktrees, pass `--max-workers=2` to cap peak memory.
+- AGP `splits.abi` is forbidden (it corrupts `BuildConfig.MAFW_PACKAGE_ABI` and is blocked by `scripts/check_arch_gates.py`). Always select ABIs via `-Pbuild.debugAbi` and `-Pbuild.releaseAbi` (`arm64-v8a`, `x86_64`, or `all`).
+- Pass `-PenableComposeTracing=true` only when recording Compose Perfetto traces.
 
-## Host Checks & Tests
+### Step 4 (As Needed): Compile Modular `interface.json` and Standalone Resource Packs
 
-Run these verification checks before opening a PR or cutting a release (matching the reusable CI workflow):
+**When editing tasks, groups, presets, or options**: Do not hand-edit `resource/interface.json`. Edit the modular sources under `config/interface_src/` (`meta.json`, `presets.json`, `tasks/*.json`, `options/*.json`) and run:
 
 ```powershell
-# 1. Bilingual i18n parity & Chinese literal allowlist check
-python scripts/check_i18n_strings.py
+# Deterministically compile config/interface_src/ -> resource/interface.json (63 tasks / 8 groups / 8 presets / 436 options)
+python scripts/build_interface_json.py
 
-# 2. Workflow shell syntax check & all Python unit tests (contributors sync, preview versioning, MCP proxy, vision benchmark, M5 quantization & preview validator)
-python scripts/check_workflow_shell.py
-python -m unittest scripts/test_sync_contributors.py scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py scripts/test_preview_quality_validator.py scripts/test_quantize_fish_det.py scripts/test_quantize_onnx_models.py
-
-# 3. Resource pack manifest, model SHA-256, interface.json URL allowlist, forbidden keycap & 3-copy license checks
-pwsh -NoProfile -File scripts/build-resource-pack.ps1 -VerifyOnly
-pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels -VerifyOnly
-
-# 4. C++20 host library build & ctest (uses PETIT_REPO_RESOURCE_DIR; no hardcoded paths)
-pwsh -NoProfile -File scripts/build-agent.ps1 -HostOnly
-
-# 5. Android JVM unit tests
-.\gradlew.bat :app:testDebugUnitTest -Pbuild.debugAbi=arm64-v8a
-
-# 6. Release R8 keep verification (also wired via finalizedBy on :app:assembleRelease)
-.\gradlew.bat :app:verifyReleaseR8Keeps -Pbuild.releaseAbi=arm64-v8a
+# Verify zero byte drift against resource/interface.json (enforced in CI)
+python scripts/build_interface_json.py --check
 ```
 
-> **Encoding Rule**: Every tracked text file (`.kt`, `.kts`, `.java`, `.cpp`, `.hpp`, `.h`, `.c`, `.xml`, `.json`, `.md`, `.ps1`, `.py`, `.yaml`, `.yml`, `.toml`, `.txt`, `.gradle`, `.properties`) must be saved as **UTF-8 without BOM**. The `static-and-cpp` CI job fails on any UTF-8 BOM.
+**Build standalone resource or hotfix archives** (written to `dist/`, version read from `resource/manifest.json`):
 
-## GitHub Actions CI & Release Signing
+```powershell
+# Standard primary pack (PP-OCRv6 small + 8 primary static INT8 vision models)
+pwsh -NoProfile -File scripts/build-resource-pack.ps1
 
-Workflows live under `.github/workflows/` (see [docs/en/dev/ci-workflows.md](docs/en/dev/ci-workflows.md) for full details, approval-gate setup, and `gh` CLI commands):
+# Lite pack (excludes *.onnx; keeps keys.txt, pipelines, templates, and anchors -> *-lite.zip)
+pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels
 
-| Workflow | Trigger | Responsibility |
+# Optional FP32/FP16 precision extension pack (packaged under overrides/model/...; extract manually into app pi/ dir)
+pwsh -NoProfile -File scripts/build-resource-pack.ps1 -ModelsFp32
+
+# Single-process batch build of all release packs (standard, lite, config hotfix, 4 grouped + full model hotfixes, FP32)
+pwsh -NoProfile -File scripts/build-resource-pack.ps1 -AllReleasePacks -OutDir dist
+```
+
+`dist/`, `agent-dist/`, `agent/build-*/`, and `.maa-cache/` are git-ignored build artifacts and must never be committed.
+
+## 3. Pre-PR Local Gate Suite (Matches `_build-and-check.yml`)
+
+Run this sequence before opening a PR or bumping the release version to reproduce all CI checks locally:
+
+```powershell
+# 1. Static & contract gates: 3-file i18n + plurals parity, arch/privacy gates, pipeline graph, interface drift, workflow shell
+python scripts/check_i18n_strings.py
+python scripts/check_arch_gates.py
+python scripts/check_pipeline_graph.py
+python scripts/build_interface_json.py --check
+python scripts/check_workflow_shell.py
+
+# 2. Python toolchain & MCP proxy unit tests
+python -m unittest `
+  scripts/test_build_interface_json.py `
+  scripts/test_build_scripts_guard.py `
+  scripts/test_setup_maa_framework.py `
+  scripts/test_sync_contributors.py `
+  scripts/test_ci_preview_version.py `
+  scripts/mcp/test_petitmeow_mcp_proxy.py `
+  scripts/test_vision_benchmark.py `
+  scripts/test_m5_ml_scripts.py `
+  scripts/test_preview_quality_validator.py `
+  scripts/test_quantize_fish_det.py `
+  scripts/test_quantize_onnx_models.py
+
+# 3. Resource manifest, model SHA-256, interface.json URL allowlist, forbidden PC keycap & 3-copy license check
+pwsh -NoProfile -File scripts/build-resource-pack.ps1 -AllReleasePacks -VerifyOnly
+
+# 4. Host C++20 unit tests (install "onnxruntime>=1.17,<2" once, then run setup_host_ort_env.py)
+python scripts/setup_host_ort_env.py
+pwsh -NoProfile -File scripts/build-agent.ps1 -HostOnly
+
+# 5. Linux / WSL only: Host C++20 ASan + UBSan memory & undefined-behavior gate (enabled on every PR)
+# pwsh -NoProfile -File scripts/build-agent.ps1 -HostOnly -Sanitizers
+
+# 6. Gradle convention plugin tests and :core / :app JVM unit tests
+.\gradlew.bat -p build-logic :convention:test --max-workers=2
+.\gradlew.bat :core:testDebugUnitTest :app:testDebugUnitTest -Pbuild.debugAbi=arm64-v8a --max-workers=2
+```
+
+Offline vision and preview utilities:
+
+- **Offline vision probe**: Host binary `petit_probe` (and Android `libpetit_agent.so --probe`) provides 8 offline operations (`inspect_water_vision`, `inspect_coastal_ai`, `match_template_region`, `sample_region_colors`, `detect_incoming_call`, `detect_game_state`, `test_template`, `nav_detect`) for regression testing without launching the game.
+- **Benchmarking & quantization**: Pair `scripts/vision_benchmark.py` (0 false-positive gate), `scripts/preview_quality_validator.py` (virtual-display preview pacing validator), and `scripts/quantize_onnx_models.py` (static QDQ INT8 quantizer) when modifying vision operators or ONNX models.
+
+## 4. Common Build Pitfalls & Troubleshooting
+
+| Symptom / Error | Root Cause | Fix Command / Resolution |
 | :--- | :--- | :--- |
-| `_build-and-check.yml` | `workflow_call` (reusable) | Runs static checks, C++ `ctest`, NDK 29 multi-ABI (`arm64-v8a` / `x86_64`) cross-compile + 16KB alignment check, JVM tests, Release APK + R8 keep verification, full/lite resource packs, and `SHA256SUMS.txt` |
-| `ci.yml` | `push` to `main` / manual | Runs full build & checks, uploads artifacts (14-day retention), and auto-publishes an idempotent GitHub Pre-release (`v<base>-preview.<YYYYMMDD>.<commitCount>`) without rebuilding when new commits exist |
-| `pr-check.yml` | `pull_request` targeting `main` | Pauses on protected `environment: pr-approval` for maintainer approval; strictly `contents: read` with **zero secrets** |
-| `nightly-preview.yml` | Daily 03:00 UTC+8 / manual | Checks `<!-- petitmeow-commit: <sha> -->`; skips immediately if `ci.yml` already published `HEAD`, otherwise publishes a fallback preview |
-| `release.yml` | Formal `v*` tag push / manual | Formal or `alpha`/`beta`/`rc` release (auto-generates categorized release notes); **enforces persistent keystore secrets for formal releases** |
-| `sync-contributors.yml` | Daily 03:30 UTC+8 / `push(main)` / manual | Merges PetitMeow & upstream contributors (bot-filtered, 0-diff idempotent) and updates `contributors.json`, `CONTRIBUTORS.md`, `README.md`, and `README.en.md` with `[skip ci]` |
+| `ELF 16KB 页对齐校验失败（期望末尾 0x4000）` | Built with NDK 27, whose `llvm-strip` breaks `0x4000` `PT_LOAD` alignment | Install `ndk;29.0.13599879`, set `$env:BUILD_NDK_VERSION='29.0.13599879'`, and rerun `build-agent.ps1 -Clean` |
+| Gradle fails on `agent-dist` variant mismatch or missing `.so` for an ABI | `agent-dist/.variant-manifest.json` blocked mixing Debug and Release native binaries, or `-Abi arm64-v8a` was used before an `all`/`x86_64` APK build | For Release builds, run `pwsh -NoProfile -File scripts/build-agent.ps1 -AndroidOnly -Abi all`; use `-DebugPackage` only with `:app:assembleDebug` |
+| `build_interface_json.py --check` exits with `1` | `resource/interface.json` was edited directly or not regenerated after `config/interface_src/` changes | Apply edits under `config/interface_src/` and run `python scripts/build_interface_json.py` |
+| `THIRD_PARTY_NOTICES.md SHA-256 mismatch` or `manifest.json` data hash mismatch | Only one copy of the legal file was updated, or Windows Git converted LF to CRLF | Keep `LICENSE` and `THIRD_PARTY_NOTICES.md` byte-identical across root, `resource/`, and `app/src/main/assets/legal/`; run `git add --renormalize .` to restore LF endings |
+| `INSTALL_FAILED_NO_MATCHING_ABIS` on emulator install | Installed an `arm64-v8a` APK onto an `x86_64` PC emulator, or ran a 32-bit emulator instance | Use a 64-bit Android 9+ emulator instance (32-bit `armeabi-v7a` / `x86` is unsupported) and build with `-Pbuild.debugAbi=x86_64` or `all` |
+| Host `-HostOnly` misses `g++`/`ninja` or fails to locate ONNX Runtime | Missing local C++20 compiler or unconfigured Python `onnxruntime` library path | Install WinLibs MinGW64 + Ninja on Windows (`g++ ninja-build zlib1g-dev` on Linux), then run `pip install "onnxruntime>=1.17,<2"` and `python scripts/setup_host_ort_env.py` |
+| UTF-8 BOM check fails in preflight | Editor saved a source, config, or script file with a UTF-8 BOM | Re-save all tracked text files as **UTF-8 without BOM + LF** |
 
-- **Version Baseline & `versionCode` Offset**: The repository uses a clean baseline history (preserving complete `AGPL-3.0-only` upstream attributions and license files). `VERSION_CODE_OFFSET = 560` (synced across `build-logic/.../GitVersion.kt`, `scripts/ci_preview_version.py`, and `.github/workflows/_build-and-check.yml`) with `MIN_BASE_VERSION = (0, 2, 3)` dynamically computes `versionCode = 560 + commitCount` and `git describe`-based version names so versions stay strictly monotonic; the first formal tag must be `>= v0.2.3`.
-- **Release Signing Secrets (Active)**: `huanxin886/PetitMeow` has persistent `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` secrets configured under `Settings → Secrets and variables → Actions`, shared by `ci.yml`, `nightly-preview.yml`, and `release.yml` (RSA-4096; see [docs/en/dev/ci-workflows.md](docs/en/dev/ci-workflows.md) for the public SHA-256 fingerprint & verification command). `pr-check.yml` intentionally receives zero secrets and stays ephemerally signed; unconfigured forks fall back to an **ephemeral `keytool` test certificate** on `ci.yml` / `nightly-preview.yml`, whereas `release.yml` aborts with an error.
-- **Artifact Naming**: `PetitMeow-<version>-arm64-v8a.apk` (no leading `v`), `.sha256`, `petitmeow-resource-v<manifest-ver>.zip`, `petitmeow-resource-v<manifest-ver>-lite.zip`, and `SHA256SUMS.txt`.
+## 5. Asset Manifest, 3-Copy License Sync & Encoding Rules
 
-## Runtime Dependencies, Model Checksums & License Sync
+- **Single source of truth for models & data ([`resource/manifest.json`](resource/manifest.json))**: Records **19 model/OCR assets** (3 required PP-OCRv6 small files + 8 dual-precision vision model pairs = 16 `.onnx` files; 4-class cast-reticle and 25-class HUD icon classifiers are compiled into C++ static INT8 weights with zero `.onnx` on disk), **6 data tables** (`redeem_codes.json`, `harvest_catalog.json`, `cuisine_recipes.json`, `cuisine_unlocks.json`, `diagnostic_images.json`, `ingredient_tiers.json`), `icon.png`, and the **`mcp` capability inventory** (`68` tools = `20` `read_only` + `24` `config_write` + `24` `virtual_display_control`, plus `6` resources). Whenever updating any model or data table, update both byte size and lowercase SHA-256 in `resource/manifest.json` and document provenance/license in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+- **LF line-ending lock & 3-copy legal sync**: `.gitattributes` locks `resource/resource/model/ocr/keys.txt`, `resource/resource/data/*.json`, all three `THIRD_PARTY_NOTICES.md` copies, `gradlew`, and `*.sh` to **LF**. Edits to `LICENSE` or `THIRD_PARTY_NOTICES.md` must stay byte-for-byte identical across root, `resource/`, and `app/src/main/assets/legal/` (enforced by both `check_arch_gates.py` and `build-resource-pack.ps1 -VerifyOnly`).
+- **Pinned runtime dependencies** ([`gradle/libs.versions.toml`](gradle/libs.versions.toml)): MaaFramework Android SDK `v6.0.0`, Compose BOM `2026.05.01`, Koin `4.2.1`, OkHttp `5.1.0`, JNA `5.18.1`, Shizuku `13.1.5`, `libsu` `6.0.0`, and `sentry-android-core` `8.58.0` wired to self-hosted `telemetry.petitmeow.cn` (both `telemetryEnabled` and `telemetryAttachScreenshots` default to `false`, with `io.sentry.auto-init="false"` enforced in `AndroidManifest.xml`).
 
-### Core Dependency Versions
+## 6. CI/CD Releases & Developer References
 
-- **MaaFramework Android SDK**: `v5.16.1` (`arm64-v8a`, recorded in `.maafwversion`)
-- **Key Android / Gradle Dependencies** (pinned in `gradle/libs.versions.toml`):
-  - Compose BOM `2026.05.01`, Koin `4.2.1`, OkHttp `5.1.0`, JNA `5.18.1`
-  - Shizuku `13.1.5`, `libsu` `6.0.0`
-  - `sentry-android-core` `8.58.0` (`MIT`, dual default-off opt-in: both `telemetryEnabled` and secondary `telemetryAttachScreenshots` default to `false`; `auto-init` disabled in `AndroidManifest.xml`, `isSendDefaultPii=false`, `isAttachViewHierarchy=false`)
+- **9 GitHub Actions workflows**: Releases are version-driven (bump `"version"` identically in `resource/manifest.json` and `resource/interface.json` on `main`, or push a `v*` SemVer 2.0.0 tag) to build signed `arm64-v8a`, `x86_64`, and `universal` APKs plus release resource packs, automatically syncing to GitHub Releases and MirrorChyan (RID: `PetitMeow`). Ed25519-signed config and grouped ONNX hotfix overlays ship via `hotfix-release.yml`. See [CI / CD Workflows](docs/en/dev/ci-workflows.md) for the full workflow graph, `pr-approval` setup, and RSA-4096 signing certificate digest.
+- **Further reading**:
+  - Gradle module boundaries, 4-layer C++20 Agent, 87 cross-end error codes, and directory layout: [System Architecture](docs/en/dev/architecture.md)
+  - 90 720P templates, C++ call sites, in-game phone coordinates, and island navigation: [Mobile Asset & Navigation Index](docs/en/dev/mobile-asset-and-nav-index.md)
+  - Local MCP server (68 tools + 6 resources) and 51-slot calibration: [MCP Server Guide](docs/en/user/mcp-guide.md) · [Calibration Guide](docs/en/user/calibration-guide.md)
 
-### Model & Data Checksums (`resource/manifest.json`)
-
-All paths are relative to `resource/` (extracted `<piRoot>`). Both packing and `-VerifyOnly` verify lowercase SHA-256 digests:
-
-| Path (relative to `<piRoot>`) | Role | Required | Size (Bytes) | SHA-256 | License |
-| :--- | :--- | :---: | ---: | :--- | :--- |
-| `resource/model/ocr/det.onnx` | PP-OCRv6 small text detection (FP16-B) | Yes | `4999074` | `6c19d45f5fd232647dca91ec4452ad6ca9470939b28aab0ae5189e9b174f4b72` | `MIT AND Apache-2.0` |
-| `resource/model/ocr/rec.onnx` | PP-OCRv6 small text recognition (FP16-B) | Yes | `10667565` | `6482e1316d2e6dc2f4ced622cbd4207b5e7b7bd227d8803731c3391c15dc5dd1` | `MIT AND Apache-2.0` |
-| `resource/model/ocr/keys.txt` | PP-OCRv6 dictionary | Yes | `74947` | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` | `MIT AND Apache-2.0` |
-| `resource/model/detect/fishing/fish_det.onnx` | Primary fish/golden-fish detector v8 (multi-lighting style-augmented, Opset 13 + FP16-B) | No | `6404834` | `b62904873e22a819858d0b766bd390ba69c96d8febcb29da9162aeb46380a9a1` | `AGPL-3.0-only` |
-| `resource/model/detect/fishing/fish_det_int8.onnx` | Static QDQ U8S8 INT8 variant quantized from `fish_det.onnx` v8 | No | `3921885` | `5c71f886c5f3ade116d01d31f6ba08509fb35b707d194b85e7c8341bb0c01354` | `AGPL-3.0-only` |
-| `resource/model/coastal/reticle_cls.onnx` | Cast-reticle 4-class classifier (`MaaPetit@a326d64`) | No | `224536` | `e7160369df2fa05b7ab35d74a36c7e89321011c8842ce7de990cca0caf87911a` | `AGPL-3.0-only` |
-| `resource/model/coastal/coastal_seg.onnx` | Coastal water & wooden-pier segmentation (`MaaPetit@3754c25`) | No | `7650710` | `b49ca26a2c0bbe6cb72040467c52f22e1eeb0f78a113aa0fa7bdf8985c109d5f` | `AGPL-3.0-only` |
-| `resource/data/redeem_codes.json` | 11 built-in open-beta gift codes (`2026-12-04`) | Yes | `235` | `d5548256f305be9e16d9627c19ee8bcf07a146cc7c8691050d48a96f7909a9bf` | `AGPL-3.0-only` |
-| `resource/icon.png` | Default app & resource pack icon | No | `290787` | `fdb35309fe19b5539bef3c0ce018caf1ebddddd4e365204eca9b3957055cdbda` | See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |
-
-Whenever updating a model or data asset, update both byte size and SHA-256 in `resource/manifest.json` and document source/license in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-### LF Line-Ending Lock & 3-Copy License Sync
-
-`.gitattributes` pins hash-verified text files and POSIX scripts to **LF** across Windows, Linux, and macOS:
-
-- `resource/resource/model/ocr/keys.txt`
-- `resource/resource/data/*.json`
-- `THIRD_PARTY_NOTICES.md`, `resource/THIRD_PARTY_NOTICES.md`, `app/src/main/assets/legal/THIRD_PARTY_NOTICES.md`
-- `gradlew`, `*.sh`
-
-When editing `LICENSE` or `THIRD_PARTY_NOTICES.md`, **all 3 copies must remain byte-for-byte identical** (enforced by `scripts/build-resource-pack.ps1 -VerifyOnly`):
-
-1. Repository root: `LICENSE`, `THIRD_PARTY_NOTICES.md`
-2. PI resource root: `resource/LICENSE`, `resource/THIRD_PARTY_NOTICES.md` (packed into `assets/pi.zip` and standalone resource archives)
-3. APK fallback legal assets: `app/src/main/assets/legal/LICENSE`, `app/src/main/assets/legal/THIRD_PARTY_NOTICES.md` (rendered inside `MaaFloatingNoticeDialog`)
-
-## Development & Debugging
-
-- Module boundaries, AIDL frame channels, 3-layer resource resolution, and key components: [docs/en/dev/architecture.md](docs/en/dev/architecture.md).
-- Local MCP Server (**62 tools + 6 resources**) & PC stdio proxy: [docs/en/user/mcp-guide.md](docs/en/user/mcp-guide.md).
-- Full 18-point + 33-ROI calibration slot reference & 1-frame 4-corner auto-calibration: [docs/en/user/calibration-guide.md](docs/en/user/calibration-guide.md).
-- Offline `libpetit_agent.so --probe` supports **8** vision probe operations (including `nav_detect` and `inspect_coastal_ai`) for rapid regression testing without live runs; pair it with `scripts/vision_benchmark.py` (schema in `scripts/vision_benchmark.schema.json`), `scripts/preview_quality_validator.py`, and `scripts/quantize_onnx_models.py` for offline vision, preview pacing, and quantization checks.
-
-## Source Scope & Licensing
-
-Main source layout:
-
-- **Gradle modules**: `:app`, `:core` (including `ThermalGuardPolicy`, `RiskPopupCircuitBreaker`, and shared core contracts), six internal helper modules under `modules/` (`:hidden-api`, `:annotation-api`, `:ksp-processor`, `:semi-icons`, `:macrobenchmark`, `:testapp`), plus convention plugins under `build-logic/`.
-- **Core directories**: `agent/` (C++20 Native Agent, 30 custom actions, 8 `--probe` ops, NEON vision hot path, `CoastalAiBundle` 3-session ORT runtime, `nav/` plus white-line woodcutting / paving / pond / blueprint offline modules & host tests), `resource/` (MAA PI V2 resource root: 30 tasks / 6 groups / 8 presets / 184 options / 10 pipeline JSONs / 720P + 1080P 38-file dual resolution layers), `scripts/` (build, verification, versioning, `sync_contributors.py`, ONNX quantization, preview pacing validator, offline vision benchmark `vision_benchmark.py`, and `scripts/mcp/` Python MCP stdio proxy plus all 8 unit test suites), `ai/` (MCP agent skill definitions), `docs/` (categorized `zh/{user,dev}` & `en/{user,dev}` bilingual docs with `docs/README.md` index), `licenses/` (upstream license texts), `.github/` (CI/CD & contributor sync workflows + bilingual Issue/PR templates), and root build profile `petitmeow.pi-profile.yaml`.
-
-This project's source code is licensed under **[AGPL-3.0-only](LICENSE)**. Third-party dependencies, OCR models, and templates remain under their respective licenses as recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [licenses/](licenses/).
+PetitMeow's source code is licensed under **[AGPL-3.0-only](LICENSE)**. Third-party dependencies, models, and visual templates retain their respective licenses as documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [licenses/](licenses/).

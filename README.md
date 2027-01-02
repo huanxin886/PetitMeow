@@ -6,7 +6,7 @@
 
 **简体中文** · [English](README.en.md)
 
-面向《星布谷地》（*Petit Planet*）的 Android 端开源自动化助手
+面向《星布谷地》（*Petit Planet*）的 Android 端开源自动化助手与本地工具箱
 
 [![版本](https://img.shields.io/github/v/release/huanxin886/PetitMeow?include_prereleases&label=release&color=2f7d57)](https://github.com/huanxin886/PetitMeow/releases)
 [![Mirror酱高速下载](https://img.shields.io/badge/Mirror%E9%85%B1-%E9%AB%98%E9%80%9F%E4%B8%8B%E8%BD%BD-3b82f6)](https://mirrorchyan.com/zh/projects?rid=PetitMeow)
@@ -22,124 +22,59 @@
 
 ---
 
-PetitMeow（星布喵）是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 与 [MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) 构建的 Android 开源小助手，面向《星布谷地》（*Petit Planet*）提供日常领奖、多场景自动钓鱼、定时赶海、白线砍树与岛屿建图、友邻对话、常驻探索辅助、实机校准与本地 AI / MCP 调试能力。
+星布喵（PetitMeow，包名 `io.github.huanxin886.petitmeow`）是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework)（`v6.0.0`）与 [MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) 开发的《星布谷地》（*Petit Planet*）Android 开源助手。通过 Shizuku 或 Root 开启 `1280×720` 后台虚拟屏后，游戏可以安静挂在后台钓鱼、赶海、砍树、做菜领奖，不影响你在前台正常用手机。
 
-- **应用包名**：`io.github.huanxin886.petitmeow`
-- **系统要求**：Android 9+（后台虚拟屏需 Android 10+ 及 Shizuku / Root）
-- **支持渠道**：默认官服（`com.miHoYo.Planet`），全局支持切换 B 服（`com.miHoYo.Planet.bilibili`）、国际服（`com.HoYoverse.Planet`）或自定义包名
-- **分辨率基准**：默认后台虚拟屏锁定 `1280×720`（240 DPI），游戏内 `UI缩进 = 0`，简体中文界面。**除「探索常驻辅助」外，其余所有自动化任务均只支持 `1280×720` 分辨率**，不建议随意关闭后台模式。
-- **四档硬件配置**：内置「性能最好的配置 / 推荐的配置 / 可能存在问题的配置 / 完全不可使用的配置」实时检测（设置页「检查本机配置」可查看本机实测明细与四档门槛；低配或兼容性问题在启动前提醒，支持「永不提示」与随时恢复），详情见 [硬件配置分级](docs/zh/user/manual.md#硬件配置分级与检查本机配置)
+- **运行环境**：Android 9+（后台虚拟屏需 Android 10+ 搭配 Shizuku 或 Root；零提权支持无障碍 + 录屏前台运行）。应用内「设置 → 检查本机配置」提供实时四档硬件体检，门槛明细见 [硬件配置分级](docs/zh/user/manual.md#硬件配置分级与检查本机配置)。
+- **多服与多语词库**：默认官服（`com.miHoYo.Planet`），全局选项一键切 B 服（`com.miHoYo.Planet.bilibili`）、国际服（`com.HoYoverse.Planet`）或自定义包名；识别词库支持简体中文、繁体中文与英文客户端。
+- **分辨率基准**：**后台虚拟屏与全自动视觉任务标准基准为 `1280×720`（720P，240 DPI）**，游戏内需设 `UI 缩进 = 0` 并锁 30 FPS（开箱免校准）；内置 `hd_1080p`（`1920×1080`）资源层仅用于指定高分前台或特定高清模板场景。
 
-### 配置要求与分级说明
+## 下载与三分钟上手
 
-参考《星布谷地》官方安卓配置要求（**官方最低**：骁龙 855 / 天玑 1000 / 麒麟 990 及以上、6 GB 内存、Android 9+、预留 ≥ 12 GB 存储，官方不支持手机模拟器；**官方推荐**：骁龙 8 Gen 1 / 天玑 9000 / 麒麟 9010 及以上、8 GB+ 内存、Android 16+、预留 ≥ 12 GB 存储），并结合 PetitMeow 后台虚拟屏与本地多模型视觉识别开销校准（已装游戏后仅检测剩余存储，系统门槛沿用虚拟屏机制，不因官方推荐 Android 16 而误判 Android 12–15 旗舰机型；SELinux 限制读不到主频时不触发风险提醒，最高评为推荐档）：
-
-| 分级 | 系统与架构 | 处理器与主频 / 内存 | 剩余存储与运行环境 | 典型体验与启动策略 |
-| :--- | :--- | :--- | :--- | :--- |
-| **性能最好的配置** | Android 12+（API ≥ 31），`arm64-v8a` / `x86_64` | ≥ 8 核且主频 ≥ 2.8 GHz（或 ≥ 12 线程 ≥ 2.3 GHz 高 IPC 旗舰）、12 GB+ 标称内存（实测 ≥ 9.0 GiB 且可用 ≥ 2.5 GiB） | 剩余存储 ≥ 6.0 GiB（游戏本体另需 ≥ 12 GB）；Shizuku / Root 虚拟屏可用且视觉资源完整 | 后台虚拟屏与多线程并发全开，长期挂机流畅稳定；静默直接启动 |
-| **推荐的配置** | Android 10+（API ≥ 29，参考官方推荐 Android 16 并结合虚拟屏机制），64 位架构 | ≥ 4 核且主频 ≥ 2.2 GHz（主频受限不可读时最高评为此档）、8 GB 标称内存（实测 ≥ 6.5 GiB 且可用 ≥ 1.0 GiB） | 剩余存储 ≥ 2.0 GiB（游戏本体另需 ≥ 12 GB）；Shizuku / Root 可用且视觉资源完整 | 达游戏官方推荐内存基线，支持后台虚拟屏与完整识别能力；静默直接启动 |
-| **可能存在问题的配置** | Android 9（API 28，无后台虚拟屏）或环境降级 | 2–3 核（仅单线程串行）、主频 1.6–2.2 GHz 偏低、6 GB 标称内存（实测 4.5–6.5 GiB，仅达游戏最低线易杀后台）或当前可用 < 1.0 GiB | 剩余存储 0.5–2.0 GiB、无障碍仅前台模式、提权后端未就绪或视觉资源不全 | 可启动，但存在卡顿、仅前台受限或系统杀后台风险；启动前弹窗提醒 |
-| **完全不可使用的配置** | 低于 Android 9、纯 32 位架构或模拟器缺 64 位原生库 | 单核处理器、主频 < 1.6 GHz，或内核总内存 < 4.5 GiB（≤ 4 GB 标称档，低于游戏官方 6 GB 最低线） | 剩余存储 < 512 MiB，或资源包初始化损坏 | 极易闪退、内存溢出或无法加载原生组件；启动前强提醒拦截 |
-
-## 下载与安装
-
-| 下载渠道 | 入口链接 | 收录版本 | 说明 |
-| :--- | :--- | :--- | :--- |
-| **GitHub Releases（免费）** | [前往 GitHub Releases 免费下载](https://github.com/huanxin886/PetitMeow/releases) | 正式版 / Beta / 每日与 CI 预览版 | 永久免费直下，应用内默认更新源，提供 `.sha256` 与 `SHA256SUMS.txt` |
-| **Mirror酱（高速加速）** | [前往 Mirror酱高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow) | 正式版 / Beta 预发布 Tag 版（自动同步） | 国内高速分发（资源 ID：`PetitMeow`），应用内「设置 → 更新检查」支持填入 CDK 一键更新 |
-
-- 安装包默认提供 `arm64-v8a`（`PetitMeow-<version>-arm64-v8a.apk`），同时支持 `x86_64` 与 `universal` 构建。
-- 可选离线资源包支持在设置页通过系统文件选择器热导入，不覆盖用户的 `overrides/` 个人校准与自定义配置（提供完整版与体积更小的精简版）。
-- 首次使用请阅读 [快速开始](docs/zh/user/manual.md#快速开始) 与 [后端配置指南](docs/zh/user/setup-backends.md)。
-
-<details>
-<summary>APK 签名与覆盖升级说明</summary>
-
-`huanxin886/PetitMeow` 已配置持久化 Release Keystore（公钥证书 SHA-256：`38:87:D9:63:02:D8:7B:F1:8D:48:71:39:CD:4B:4B:33:7B:51:86:01:41:D1:31:B1:65:AB:8F:AD:14:5D:46:67`）。自 `v0.2.3-preview.20261207.562` 之后由官方工作流构建并标注「正式 Release 签名」的预览版与正式版共用同一证书，**支持直接覆盖升级**。若从更早的临时签名预览版、本地调试包或未配置密钥的 Fork 迁移，请先在「实机校准模式」导出校准 `.zip`、在「岛屿地图编辑器」导出地图 `.zip` 备份，卸载旧包后再安装一次即可。
-
-</details>
-
-## 功能概览
-
-- **架构与视觉核心（MaaFramework `v6.0.0`）**：零 TCP 进程内 Agent、90 秒空闲 ORT 会话回收与 NNAPI 硬件加速；内置 **9 对双精度 ONNX 视觉模型（18 个文件）** 与 **PP-OCRv6 small**，覆盖简体中文、繁体中文与英文客户端词库；支持 **Ed25519 双层热更新** 与完整用户数据 `.zip` 一键备份。
-- **多服启动、日常领奖与商店补给（15 项）**：全局支持官服、B 服、国际服与自定义包名，覆盖飞件箱、活动中心签到（严避付费/抽卡）、络米足迹（支持定时领取）、万象收藏与全六大类图鉴同步、星空街市日常、星码拜访、礼包码在线同步与分 UID 记忆兑换、打开流星、17 友邻对话、格连商店批量采购/每日卖鱼勾选（硬锁不点出售）与体力食物自动补给。
-- **五场景自动钓鱼**：覆盖定点、海岸（r115–r142 连续 P/PD 巡航与码头脱困）、河道、鱼塘（`inland_seg_v7` 温泉水面与 7 种路面极速连钓）与星空街市绕桥钓鱼。内置 **5 套抛竿策略**（含 `4.0 全时段自适应`）、默认开启的**敲击音频上钩检测 + 动态游戏 UID 音频隔离（同机放歌不干扰）**、星订单巡逻联动、炫彩自动截图（默认遮黑 UID）与便携厨具自动补食。
-- **采集、砍树、采花与制作演奏**：双道沙滩定时赶海（联动钳子/屏蔽雪球）、白线低视角五类分割砍树（`chop_viewgen_seg` + 自动装斧 + 果园选树 + 100 步无树停机）、白线自动采花（`3×3`/`3×2`）、多菜规划自动烹饪（自由烹饪什锦菜/批量探索/榨汁机排鱼排肉/绝不耗炫彩食材）、手工 5 连制作与 24 首内置谱面音频节奏挑战。
-- **离线工作台与统一收获账本**：内置 **杂交花工作台**（多目标求解、产量预测与模拟退火排布）、**食谱工作台**、**图鉴手册** 与 **统一收获账本**（`06:00` 游戏日切分、多账号隔离、`loomix.fun` 直卖 vs 时鱼汤收益对比、自定义动作序列与定时排班）。
-- **多后端运行、实时预览与 5 大远程机器人**：支持 Shizuku（推荐）、Root（含云手机 `uid=0` 保权触控）与无障碍三种后端；提供 720P/1080P 后台虚拟屏、一键无损迁移回主屏、画中画 PiP、悬浮键盘、OLED 纯黑屏保、虚拟屏防 15 FPS 焦点增强与 4 套主题；支持 **QQ 官方机器人 v2 / 微信 ClawBot / Telegram / Discord / KOOK** 远程控制与 **14 个通知渠道**（R1–R5 防串扰）。
-- **本地 MCP、BYOK AI 与自建匿名遥测**：本地 MCP（62 工具 + 6 资源）与 BYOK AI 助手均默认关闭；遥测已全面迁移至自建 `telemetry.petitmeow.cn`（主开关与二级截图开关均严格默认关闭，单次抓图 `<= 250 KiB` 且遮黑 UID）。
-
-<details>
-<summary>查看全部 48 项任务、8 大分组、8 套一键预设与 314 项选项</summary>
-
-### 一键预设（8 套）
-
-| 预设标识 | 中文名称 | 默认编排内容 |
+| 下载渠道 | 入口 | 收录范围与更新方式 |
 | :--- | :--- | :--- |
-| `DailyClaims` | 日常领奖一条龙 | 飞件箱 + 活动中心 + 络米足迹 + 万象收藏图鉴 + 星空街市日常（可选附带启动 / 兑换码 / 关游戏） |
-| `FixedFishing` | 定点自动钓鱼 | 面向水面持竿即开（默认 20 竿）：自动瞄准、ONNX 鱼影、音频上钩、自动吃食与红线温和脉冲 |
-| `CoastalFishing` | 海岸巡逻海钓 | 岛上任意位置一键开钓（默认 20 条 / 15 分钟往返）：连续 P/PD 巡航、码头脱困与星订单联动 |
-| `CoastalPatrolAcceptance` | 纯海岸巡逻验收 | 零开图不钓鱼专用回归方案，用于验证海岸巡逻与栈桥绕行 |
-| `CoastalPickup` | 定时自动赶海 | 默认沿双道沙滩巡逻 5 分钟，仅拾取贝壳与珊瑚枝、屏蔽雪球并联动钳子赶海 |
-| `ExplorationFull` | 常驻探索全开 | 开启节拍、对话、吃食、收线、拾取、跳跃、钳子、捕虫、烹饪 9 项伴随辅助 |
-| `AutoWoodcutting` | 自动砍树 | 沿白线自动摇果与砍树并拾取，无需建图（支持自动装斧与果园选树） |
-| `InlandLakeFishing` | 鱼塘沿线钓鱼 | 沿白线或 7 种路面材质巡航鱼塘，默认 15 分钟或 20 条停止 |
+| **GitHub Releases（免费）** | [前往 GitHub Releases 下载](https://github.com/huanxin886/PetitMeow/releases) | 正式版 / Beta / CI 预览版，应用内默认免费更新源，附 `SHA256SUMS.txt` |
+| **Mirror酱（国内高速）** | [前往 Mirror酱高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow) | 自动同步正式版与 Beta 版（资源 ID：`PetitMeow`），应用内支持填入 CDK 高速更新 |
 
-### 8 大分组与 48 项任务总览（共 314 项选项）
-
-1. **游戏启停** (`game_control`, 2)：`PetitStartApp`、`PetitStopApp`
-2. **日常领取** (`routine`, 13)：`PetitClaimMail`、`PetitClaimEvents`、`PetitClaimFootprints`、`PetitClaimEncyclopedia`、`PetitAlbumSync`、`PetitClaimBazaarDaily`、`PetitVisitStarCode`、`PetitRedeemCodes`、`PetitOpenMeteors`、`PetitNpcChat`、`PetitShopBulkBuy`、`PetitGlenSellDailyFish`、`PetitStaminaResupply`
-3. **自动钓鱼** (`periodic`, 5)：`PetitFixedFishing`、`PetitCoastalFishing`、`PetitRiverFishing`、`PetitInlandLakeFishing`、`PetitBazaarBridgeFishing`
-4. **采集与赶海** (`gathering`, 6)：`PetitCoastalPickup`、`PetitAutoTongs`、`PetitAutoBugCatch`、`PetitAutoPickup`、`PetitAutoWoodcutting`、`PetitAutoFlowerPicking`
-5. **制作与演奏** (`crafting`, 4)：`PetitAutoCooking`、`PetitAssistCrafting`、`PetitAutoRhythm`、`PetitRhythmChallenge`
-6. **地图与实用工具** (`mapping`, 6)：`PetitIslandMapInit`、`PetitIslandMapUpdate`、`PetitPlanetBlueprintBuild`、`PetitAutoNavigate`、`PetitAutoRecovery`、`PetitCustomSequence`
-7. **常驻探索辅助** (`assist`, 4)：`PetitExplorationAssist`、`PetitAutoReel`、`PetitAutoEat`、`PetitAutoDialogue`
-8. **开发与调试** (`developer`, 8)：`PetitInspectUI` + 7 项实验性扩展日常（`PetitExtStarAnchor`、`PetitExtYunguoCommission`、`PetitExtCropMarket`、`PetitExtPhoto78`、`PetitExtRebelStone`、`PetitExtNpcGift`、`PetitExtLucaTree`）
-
-> 逐项详细参数与避坑提速技巧请查阅 [完整用户手册](docs/zh/user/manual.md)。
-
-</details>
+1. **装对安装包架构**：手机真机下 `arm64-v8a`；电脑端模拟器下 `x86_64`（拿不准可下 `universal`）。可选离线资源包（`pi.zip` 完整版 / `pi-nomodels.zip` 精简版）可在设置页热导入，不会覆盖 `overrides/` 下的个人校准与地图数据。
+2. **配好执行后端**：Android 11+ 真机推荐免电脑无线调试启动 **Shizuku**（Android 10 用电脑插线跑一次 `adb` 引导即可），详见 [后端与厂商保活指南](docs/zh/user/setup-backends.md)。
+3. **选预设开跑**：把游戏内 `UI 缩进` 设为 `0`，回星布喵「任务」页选好预设点开始；按 **音量减键**（或 `300ms` 内双音量键同按）随时物理急停。首次开跑前请看一遍 [三分钟快速开始与必查清单](docs/zh/user/manual.md#快速开始)。
 
 <details>
-<summary>查看三后端支持对比</summary>
+<summary>APK 签名指纹与覆盖升级说明</summary>
 
-详细授权步骤与 Android 14–16 权限说明见 [后端配置指南](docs/zh/user/setup-backends.md)。
-
-| 后端模式 | 需要 Root / 电脑 | 后台虚拟屏与主屏迁移 | 多指巡逻移动 | 钓鱼红线脉冲 | 适用建议 |
-| :--- | :--- | :---: | :--- | :--- | :--- |
-| **Shizuku（推荐）** | 无线调试即可（Android 11+ 免电脑） | 支持（720P / 1080P + 主屏迁移） | 并发多指（摇杆 + 视角 + 动作） | 精准 `45ms` 按住 / `115ms` 松开 | 综合体验最佳，支持息屏 / 切后台挂机 |
-| **Root** | 需要 Root 授权 | 支持（720P / 1080P + 主屏迁移） | 并发多指（摇杆 + 视角 + 动作） | 精准 `45ms` 按住 / `115ms` 松开 | 已 Root 设备免无线调试配对 |
-| **无障碍 + MediaProjection** | 无需 Root、无需 Shizuku | 仅前台模式 | 自动降级为分段单指移动 | 自动降级保守 `85ms` / `195ms` | 零提权快速体验；防手势队列堆积 |
+官方构建统一使用持久化 Release 签名（证书 SHA-256：`38:87:D9:63:02:D8:7B:F1:8D:48:71:39:CD:4B:4B:33:7B:51:86:01:41:D1:31:B1:65:AB:8F:AD:14:5D:46:67`）。自 `v0.2.3-preview.20261207.562` 起，所有带正式签名的预览版与正式版均可直接覆盖安装。若从早期临时签名包、本地自编译包或他人 Fork 迁移，请先在设置页导出全量用户数据 `.zip`（或单独导出校准 `.zip` 与地图 `.zip`），卸载旧包重装后再导入恢复。
 
 </details>
 
-<details>
-<summary>查看三层资源包与本地 MCP / BYOK AI 摘要</summary>
+## 核心能力速览（v0.4.13）
 
-- **三层资源解析**：用户实机覆写层（`<piRoot>/overrides/`，升级与热导入永久保留） > 设置页热导入资源包（SAF 离线导入，带路径安全校验） > APK 内置资源包（含 720P 与 1080P 双层资源）。详细目录结构与架构细节见 [架构设计与模块说明](docs/zh/dev/architecture.md)，第三方资源与校验清单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- **本地 MCP 服务（默认关闭，62 工具 + 6 资源）**：纯本地 Streamable HTTP 服务，默认监听 `127.0.0.1:18421`（支持 opt-in 局域网），拒收 `Origin` 头、校验 `Host` 白名单、256-bit Bearer 令牌鉴权；权限分为 `READ_ONLY`（19 工具，默认开启）、`CONFIG_WRITE`（19 工具，默认关闭）与 `VIRTUAL_DISPLAY_CONTROL`（24 工具，默认关闭，严禁无人值守操控主屏），提供 `petitmeow://status`、`tasks`、`anchors`、`templates`、`manual`、`blueprints/active` 6 个只读资源与零依赖 Python stdio 代理 [scripts/mcp/petitmeow_mcp_proxy.py](scripts/mcp/petitmeow_mcp_proxy.py)。详见 [MCP 使用指南](docs/zh/user/mcp-guide.md)。
-- **独立 BYOK AI 助手（默认关闭）**：使用用户自填的 OpenAI 兼容接口与自有 API Key（AndroidKeyStore 硬件加密且排除出云备份/换机迁移），敏感工具调用须经人工审批确认，日志与图像默认脱敏并涂黑右下角 UID，硬拦截验证码、付费与登出操作。
+当前版本内置 **63 项任务（8 大分组）· 8 套一键预设 · 436 项可调参数 · 8 对双精度视觉 ONNX 模型 + 3 项 PP-OCRv6 small 资产 · 68 个本地 MCP 工具 + 6 个只读资源**：
 
-</details>
+- **日常领奖、社交与格连商店（`game_control` 2 项 + `routine` 20 项）**：多服自动进退游戏；飞件箱、活动签到（硬屏蔽充值抽卡）、络米足迹统一策略、万象收藏领奖与六大类图鉴同步、星空街市日常、礼包码按需同步与分号记忆、开流星；每日好友发表情、星湾友邻寻路送礼与只读喜好扫描、17 位友邻多轮对话、家具 8 色轮换染色；背包六页签盘点、格连商店批量买货、货架只读扫店、每日渔获与成菜扫价预选（永久硬锁不点出售）及便携厨具体力补给。
+- **六场景自动钓鱼（`periodic` 6 项）**：覆盖定点、海岸 `2D` 等高线贴浪巡航、内陆河道、白线与多路面鱼塘（`inland_seg_v7` 支持夜间温泉水、沿塘水岸与环塘内岸）、星空街市绕桥礼貌避让，以及双排六池蓝图免校准顺时针极速连钓（`PetitSixPondFishing`）。默认开启碰钩音频检测与游戏 UID 音频隔离（同机放歌零干扰）、温和红线脉冲与炫彩鱼获涂黑 UID 自动截图。
+- **赶海、砍树、花田、做菜与演奏（`gathering` 8 项 + `crafting` 9 项）**：`3+1` 模式定时赶海（P/PD + 缓存地图弓字形扫真浅滩，屏蔽雪球联动钳子）；白线低视角五类分割砍树（自动换斧、林区选树码、100 步无树停机）与专职捡木头水果任务；白线范围采花与自动摆花；多菜规划烹饪、10 分位性价比凑整做菜、灶台库存/菜谱只读扫描与独立探索（永不烧炫彩食材）、手工图桌 99 件队列制作及 24 首谱面节拍挑战。
+- **岛屿建图、蓝图预演与常驻伴随（`mapping` 6 项 + `assist` 4 项 + `developer` 8 项）**：`A+B` 地形缓存岛屿建图与编辑器框选、实验性星球蓝图三方差分只读预演（`dry_run`）、3D 信标寻路、拜访回家脱卡、可视化自定义动作序列、11 级优先级手动跑图伴随助手，以及离线诊断快照与 7 项实验性扩展日常。
+- **玩家工作台与统一收获账本**：不挂机也能随时离线查算（支持全拼与拼音首字母搜索）：内置**在线多服广场**（国服聚合站 / Gameta 五频道、购物清单在售反查、菜价提醒、一键飞星码）、**菜谱工作台**（165 道菜、逐星留鱼、螃蟹护栏）、**杂交花与 10 色花朵染色工作台**、**农作物焕彩诱变与配肥 N-P-K 倒计时**、**1055 家具 + 776 服饰生活制造台**、**星海 32 创想卡与星锚规划器**、**317 生物实时钟捕捉计划器**、**10 位星湾友邻手册**及按 `06:00` 日切的**统一收获账本**（`loomix.fun` 直卖 vs 时鱼汤收益对比）。
+- **进程内 C++20 引擎、远程机器人与本地 MCP**：零 TCP 进程内 Native Agent，支持 ARM64 `NCNN` / `ORT INT8` / 防自旋 `ORT CPU` 多后端推理、中核能效亲和性与 90 秒空闲会话卸载，内置 Ed25519 验签双层热更新；提供 **QQ 官方 Bot v2 / 微信 ClawBot / Telegram / Discord / KOOK** 远程指令、**14 个通知推送渠道**、**68 工具本地 MCP 服务**与独立 BYOK AI 助手（远程、MCP 与 AI 全部默认关闭）。
 
-## 开源声明与安全说明
+## 开源声明与隐私安全
 
-- **独立开源项目**：PetitMeow 由独立开发者维护，基于 [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) 二次开发，并参考 [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit) 与 [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB) 的公开算法与通用模板，与上述作者及游戏官方均无隶属、授权或合作关系。
-- **纯视觉模拟触控**：仅通过系统截屏与模拟触控接口运行，不读取、不注入、不修改任何游戏进程内存或网络封包。
-- **默认关闭遥测与隐私保护**：默认关闭启动自动检查更新；内置可选崩溃与失败诊断上报（主开关与二级截图开关均严格默认关闭，各自独立弹窗确认），主开关默认零截图，二级开关统一落盘本地 6 类 UID 涂黑诊断抓图包并支持随时查看、导出或清空；MCP 令牌与 BYOK 密钥均排除出云备份与换机迁移。
-- **永久免费防倒卖**：本项目完全免费开源，无任何付费群或本体授权码；官方免费渠道为 [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases)（同时提供可选第三方 [Mirror酱高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow)）。如在第三方渠道付费购买，请立即申请退款并举报。
-- **风险自担**：一切开发旨在学习与交流，请合理使用并自行承担账号与设备相关风险；《星布谷地》名称与相关素材权利归原权利人所有。
+- **独立开源项目**：PetitMeow 由独立开发者维护，基于 [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) 二次开发，并参考 [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit) 与 [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB) 的公开算法与无键帽通用模板，与上述上游作者及游戏官方均无隶属、授权或合作关系。
+- **纯视觉模拟触控**：仅调用 Android 系统截屏与模拟触控接口，不读取、不注入、不修改任何游戏进程内存或网络数据包。
+- **双开关默认关闭的自建遥测**：启动自动检查更新、主遥测开关与二级截图开关**全部严格默认关闭**（服务端为自建 `telemetry.petitmeow.cn`）。只开主开关时零截图；仅在额外单独确认开启二级开关后，才允许 12 类运行期场景在内存内先涂黑右下角 UID 缩放压缩后逐帧直传，以及失败事件最多附带 1 张 `<= 250 KiB` 涂黑 JPEG，关闭即刻停采并清空队列。MCP 令牌与机器人/BYOK 密钥均硬件加密且排除出系统云备份。
+- **永久免费防倒卖**：本项目按 `AGPL-3.0-only` 完全免费开源，无付费群、无卡密授权。官方免费渠道为 [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases)（辅以可选第三方国内加速 [Mirror酱](https://mirrorchyan.com/zh/projects?rid=PetitMeow)），遇到收费倒卖请立即退款举报。
+- **使用风险自担**：本项目仅供技术学习与交流，请合理使用并自行承担账号与设备风险；《星布谷地》名称与相关游戏素材权利归原权利人所有。
 
 ## 文档导航
 
-- 用户文档：[完整用户手册](docs/zh/user/manual.md) · [后端配置指南](docs/zh/user/setup-backends.md) · [实机校准指南](docs/zh/user/calibration-guide.md) · [远程控制与通知指南](docs/zh/user/qqbot-guide.md) · [本地 MCP 使用指南](docs/zh/user/mcp-guide.md)
-- 开发参考：[构建指南](BUILDING.md) · [系统架构与目录导览](docs/zh/dev/architecture.md) · [CI / CD 工作流说明](docs/zh/dev/ci-workflows.md) · [移动端资产与寻路索引](docs/zh/dev/mobile-asset-and-nav-index.md) · [文档总目录](docs/README.md)
+- **玩家手册**：[完整用户手册（63 任务 · 工作台 · 调优 · 排障）](docs/zh/user/manual.md) · [后端配置与厂商保活](docs/zh/user/setup-backends.md) · [实机校准（51 槽位）](docs/zh/user/calibration-guide.md) · [远程机器人与 14 通知渠道](docs/zh/user/qqbot-guide.md) · [手机端本地 MCP 指南](docs/zh/user/mcp-guide.md)
+- **开发文档**：[源码构建指南](BUILDING.md) · [系统架构与模块导览](docs/zh/dev/architecture.md) · [CI / CD 工作流说明](docs/zh/dev/ci-workflows.md) · [移动端视觉资产与寻路索引](docs/zh/dev/mobile-asset-and-nav-index.md) · [文档中心总目录](docs/README.md)
 
-## 交流与参与开发
+## 交流与问题反馈
 
-- **官方交流群（QQ）**：`152598498`（日常使用交流、答疑与经验分享，免费开放）
-- **官方开发群（QQ）**：`1139544355`（参与开发、提交 PR 与实机样本协作，入群需通过 GitHub 验证）
-- **问题反馈与 PR**：请提交 [GitHub Issue](https://github.com/huanxin886/PetitMeow/issues)。排查故障时，请在「任务页 → 日志」点 **导出** 打包当前轮次诊断包（`petit_diag_*.zip`），发送前核对文件名时间是否为刚刚那次失败（避免误发旧包），并顺手附上**手机型号与系统版本**（上传截图前请确认已遮盖右下角 UID 且不含敏感信息）；本地构建环境与测试命令见 [构建指南](BUILDING.md)。
+- **官方玩家交流群（QQ）**：`152598498`（免费开放，日常答疑与挂机经验交流）
+- **官方开发协作群（QQ）**：`1139544355`（代码 PR 与实机样本协作，入群需验证 GitHub 账号）
+- **提交 Issue 与诊断包**：反馈 Bug 请前往 [GitHub Issues](https://github.com/huanxin886/PetitMeow/issues)。请在「任务页 → 日志」点 **导出** 生成 `petit_diag_*.zip`，发送前核对文件名时间戳确认为刚失败那一轮（别误传旧包），并附上 **手机型号、系统版本与所用后端**（手截图片上传前请先打码遮住右下角 UID）。
 
 ---
 

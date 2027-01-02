@@ -6,7 +6,7 @@
 
 [简体中文](README.md) · **English**
 
-An open-source Android automation assistant for *Petit Planet* (《星布谷地》)
+An open-source Android automation & planning assistant for *Petit Planet* (《星布谷地》)
 
 [![Release](https://img.shields.io/github/v/release/huanxin886/PetitMeow?include_prereleases&label=release&color=2f7d57)](https://github.com/huanxin886/PetitMeow/releases)
 [![MirrorChyan](https://img.shields.io/badge/MirrorChyan-Fast%20Download-3b82f6)](https://mirrorchyan.com/en/projects?rid=PetitMeow)
@@ -22,136 +22,129 @@ An open-source Android automation assistant for *Petit Planet* (《星布谷地�
 
 ---
 
-PetitMeow is an independent, open-source Android assistant built on [MaaFramework](https://github.com/MaaXYZ/MaaFramework) and [MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) for *Petit Planet* (《星布谷地》). It covers daily claims, multi-scenario auto-fishing, timed coastal pickup, white-line woodcutting and island mapping, neighbor chat, resident exploration assist, live calibration, and local AI / MCP tooling.
+PetitMeow (`io.github.huanxin886.petitmeow`) is a free, open-source Android assistant built on [MaaFramework](https://github.com/MaaXYZ/MaaFramework) (`v6.0.0`) and [MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) for *Petit Planet* (《星布谷地》). It runs 100% via Android screen capture and simulated touch input (never reading or modifying game memory or network packets), pairing background virtual-display automation with 15+ built-in planning workbenches, multi-server market tools, remote bot controls, and a local MCP server.
 
-- **Application ID**: `io.github.huanxin886.petitmeow`
-- **Requirements**: Android 9+ (background virtual display requires Android 10+ with Shizuku or Root)
-- **Game Clients**: Official CN (`com.miHoYo.Planet`, default), with global switching for Bilibili (`com.miHoYo.Planet.bilibili`), Global (`com.HoYoverse.Planet`), or custom package names
-- **Recommended Baseline**: `1280×720` (240 DPI) or `1920×1080` (280 DPI), in-game `UI缩进 = 0`, Simplified Chinese UI
-- **Hardware Configuration Tiers**: Built-in live inspection across four tiers (Best Performance / Recommended / May Have Issues / Unusable) in **Settings -> Check Device Config**, with pre-start risk warnings (including resettable "Never prompt again"); see [Hardware Configuration Tiers](docs/en/user/manual.md#hardware-configuration-tiers--device-check)
+- **Platform & ABIs**: Android 9+ (`arm64-v8a`, `x86_64`, and `universal` 64-bit APKs; background virtual display requires Android 10+ via Shizuku or Root).
+- **Multi-Server Clients (`Game_ClientServer`)**: Official CN (`com.miHoYo.Planet`, default), Bilibili (`com.miHoYo.Planet.bilibili`), Global (`com.HoYoverse.Planet`), or custom package names.
+- **Unified Resolution Baseline**: **`1280×720` (720P, 240 DPI)** is the standard baseline resolution for the background virtual display and all full-automation vision tasks, paired with in-game **UI Indent (`UI缩进`) = `0`** and 30 FPS across Simplified Chinese, Traditional Chinese, and English lexicons. The bundled `hd_1080p` (`1920×1080`) resource layer applies only to designated foreground/high-DPI adaptation scenarios (such as foreground companion exploration assist).
+- **Current Scale (`v0.4.13`)**: **63 tasks** across **8 groups** · **8 one-click presets** · **436 options** · **51 calibration slots** (18 points + 33 ROIs) · **8 dual-precision ONNX vision model pairs** (16 `.onnx` files) + embedded C++ INT8 reticle classifier + **PP-OCRv6 small** (3 OCR assets) · **5 interactive remote bots** + **14 notification channels** · **68 local MCP tools + 6 resources**.
+- **Device Readiness Check**: Live four-tier hardware inspection (**Best Performance** / **Recommended** / **May Have Issues** / **Unusable**) under **Settings -> Check Device Config**; see [Hardware Configuration Tiers](docs/en/user/manual.md#hardware-configuration-tiers--device-check).
 
-### Hardware Configuration Tiers
+## Download & First Run
 
-Calibrated against *Petit Planet*'s official Android specifications (**Official Minimum**: Snapdragon 855 / Dimensity 1000 / Kirin 990+, 6 GB RAM, Android 9+, ≥ 12 GB storage, emulators officially unsupported; **Official Recommended**: Snapdragon 8 Gen 1 / Dimensity 9000 / Kirin 9010+, 8 GB+ RAM, Android 16+, ≥ 12 GB storage) plus PetitMeow's background virtual display and local vision overhead. Storage checks measure remaining free space after game installation, OS tiers follow real virtual-display readiness (without penalizing Android 12–15 flagships), and OS-restricted CPU clock reads never trigger startup warnings (capping the rating at **Recommended**):
-
-| Tier | OS & ABI | CPU Clock & RAM | Remaining Storage & Runtime | Expected Experience & Startup |
-| :--- | :--- | :--- | :--- | :--- |
-| **Best Performance** | Android 12+ (API ≥ 31), `arm64-v8a` / `x86_64` | ≥ 8 cores @ ≥ 2.8 GHz (or ≥ 12 threads @ ≥ 2.3 GHz high-IPC flagships), 12 GB+ nominal RAM (≥ 9.0 GiB kernel, ≥ 2.5 GiB free) | ≥ 6.0 GiB remaining storage (game requires ≥ 12 GB separately); Shizuku / Root virtual display ready & full vision assets | Full virtual-display and multi-thread concurrency for smooth long runs; starts silently |
-| **Recommended** | Android 10+ (API ≥ 29; calibrated with official Android 16 guidance & virtual-display readiness), 64-bit ABI | ≥ 4 cores @ ≥ 2.2 GHz (max tier when CPU clock is OS-restricted), 8 GB nominal RAM (≥ 6.5 GiB kernel, ≥ 1.0 GiB free) | ≥ 2.0 GiB remaining storage (game requires ≥ 12 GB separately); Shizuku / Root available & full vision assets | Meets official recommended RAM baseline with background virtual display and full recognition; starts silently |
-| **May Have Issues** | Android 9 (API 28, foreground-only) or degraded runtime | 2–3 cores (serial-only), 1.6–2.2 GHz low CPU clock, 6 GB nominal RAM (4.5–6.5 GiB kernel, game minimum only with eviction risk), or < 1.0 GiB free RAM | 0.5–2.0 GiB remaining storage, Accessibility foreground-only mode, missing privileged backend, or incomplete vision assets | Runnable, but prone to lag, foreground-only limits, or background eviction; prompts before start |
-| **Unusable** | Below Android 9, 32-bit-only ABI, or emulator missing 64-bit native libs | Single-core CPU, CPU clock < 1.6 GHz, or < 4.5 GiB kernel total RAM (≤ 4 GB class, below game's 6 GB minimum) | < 512 MiB remaining storage, or corrupted resource pack initialization | Native load failures or frequent out-of-memory crashes expected; strong warning before start |
-
-## Download & Installation
-
-| Channel | Link | Builds Included | Notes |
+| Channel | Link | Included Packages | Notes |
 | :--- | :--- | :--- | :--- |
-| **GitHub Releases (Free)** | [Download Free on GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) | Stable / Beta / Daily & CI Previews | Permanently free direct download; default in-app update source with `.sha256` and `SHA256SUMS.txt` |
-| **MirrorChyan (Accelerated)** | [Fast Download on MirrorChyan](https://mirrorchyan.com/en/projects?rid=PetitMeow) | Stable / Beta Tag Releases (auto-synced) | Accelerated regional mirror (RID: `PetitMeow`); CDK one-tap updates supported in **Settings → Update Check** |
+| **GitHub Releases (Free)** | [Download on GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) | Stable, Beta & CI Previews (`arm64-v8a`, `x86_64`, `universal`, `pi.zip`, `pi-nomodels.zip`) | Permanently free direct source; ships `SHA256SUMS.txt` and default in-app update checks. |
+| **MirrorChyan (CDN Mirror)** | [Fast Download on MirrorChyan](https://mirrorchyan.com/en/projects?rid=PetitMeow) | Stable & Beta Tag APKs (auto-synced) | Optional regional CDN accelerator (`rid=PetitMeow`); supports CDK APK updates under **Settings -> Update Check**. |
 
-- Prebuilt packages default to `arm64-v8a` (`PetitMeow-<version>-arm64-v8a.apk`), with `x86_64` and `universal` build support.
-- Optional standalone resource packs can be hot-imported offline via Android SAF in Settings without clearing your `overrides/` calibration data (available in full and smaller lite variants).
-- For first-time setup, see [Quick Start](docs/en/user/manual.md#quick-start) and the [Backend Setup Guide](docs/en/user/setup-backends.md).
+1. **Pick the right 64-bit APK**: Install `arm64-v8a` on Android phones, `x86_64` on PC emulators (MuMu / LDPlayer), or `universal` if unsure. Every APK bundles the complete `v0.4.13` vision and template pack out of the box.
+2. **Connect a backend**: Authorize **Shizuku** (PC-free wireless debugging on Android 11+, or one-time PC `adb` bootstrap on Android 10), **Root**, or foreground **Accessibility + MediaProjection**. Step-by-step per-OS and OEM keep-alive setup: [Backend Setup Guide](docs/en/user/setup-backends.md).
+3. **Set `UI缩进 = 0` & start a preset**: Set in-game **UI Indent (`UI缩进`) = `0`** at 30 FPS, open **Tasks**, pick one of the 8 built-in presets, and tap **Start** (press **Volume Down** or **dual-volume `300ms`** anytime for hardware emergency stop). Full walkthrough: [Quick Start](docs/en/user/manual.md#quick-start).
 
 <details>
-<summary>APK Signing & In-Place Upgrade Notes</summary>
+<summary>APK Signing Certificate & In-Place Upgrade Rules</summary>
 
-`huanxin886/PetitMeow` uses a persistent Release Keystore (public certificate SHA-256: `38:87:D9:63:02:D8:7B:F1:8D:48:71:39:CD:4B:4B:33:7B:51:86:01:41:D1:31:B1:65:AB:8F:AD:14:5D:46:67`). Official previews and releases built after `v0.2.3-preview.20261207.562` labeled with official Release signing share the same certificate and **support direct in-place upgrades**. When migrating once from earlier ephemeral previews, local debug builds, or unconfigured forks, export your calibration `.zip` and island map `.zip` backups first, uninstall the old APK, and install the Release-signed APK.
+Official releases and Release-signed builds published after `v0.2.3-preview.20261207.562` share a persistent Release Keystore (certificate SHA-256: `38:87:D9:63:02:D8:7B:F1:8D:48:71:39:CD:4B:4B:33:7B:51:86:01:41:D1:31:B1:65:AB:8F:AD:14:5D:46:67`) and upgrade directly in place while keeping `<piRoot>/overrides/` and all profiles intact. If you are migrating once from an older ephemeral debug/PR artifact, export your full user-data `.zip` backup (or calibration `.zip` + island map `.zip`) in Settings first, uninstall the old package, and install the official Release-signed APK.
 
 </details>
 
-## Features
+## What PetitMeow Covers
 
-- **Core Engine & Vision (MaaFramework `v6.0.0`)**: Zero-TCP in-process Agent, 90s idle ORT session reaper, and NNAPI hardware acceleration; bundles **9 dual-precision ONNX vision model pairs (18 files)** + **PP-OCRv6 small** across Simplified Chinese, Traditional Chinese, and English lexicons; supports **Ed25519 dual-layer hotfixes** and one-tap full `.zip` backups.
-- **Multi-Server Launch, Dailies & Shop Resupply (15 Tasks)**: Global Official / Bilibili / Global / Custom package selector; covers Mailbox, Event Center check-ins (strictly skipping purchase/gacha), scheduled Loomi Footprints, 6-category Album Sync, Galactic Bazaar daily, Star Code Visit, online-synced Gift Codes with per-UID hash memory, Open Meteors, 17-neighbor chat, Glenn Shop bulk buy / daily fish select (hard-locked never to tap Sell), and Stamina Resupply.
-- **Five-Scenario Auto-Fishing**: Fixed spot, Coastal (r115–r142 continuous P/PD patrol & harbor dock exits), River, Inland Lake (`inland_seg_v7` hot-spring water & 7 road materials), and Bazaar Bridge. Includes **5 cast strategies** (with `4.0 All-Day Adaptive`), default-on **knock-audio bite detection with dynamic game-UID isolation (music-safe)**, Star Order patrol checks, UID-masked radiant screenshots, and portable cookware stamina recovery.
-- **Gathering, Woodcutting, Flower Picking, Cooking & Rhythm**: Dual-lane coastal pickup, low-angle 5-class white-line woodcutting (`chop_viewgen_seg` + auto-equip axe + orchard selection + 100-step empty-tree stop), white-line flower picking (`3×3`/`3×2`), multi-dish Auto-Cooking (free-cooking mixed dishes, batch exploration, juicer fish/meat exclusion, never consumes radiant ingredients), 5x crafting assist, and audio Auto Rhythm (24 calibrated charts).
-- **Offline Workbenches & Unified Harvest Ledger**: Built-in **Flower Hybrid Workbench** (multi-goal solver, yield forecast, simulated-annealing layout), **Recipe Workbench**, **Album Handbook**, and **Unified Harvest Ledger** (`06:00` game day, multi-account isolation, `loomix.fun` direct-sell vs. soup profit comparison, custom action sequences & scheduling).
-- **Multi-Backend Control, Live Preview & 5 Remote Bots**: Supports Shizuku (recommended), Root (with Cloud Phone `uid=0` touch), and Accessibility; offers 720P/1080P virtual display, lossless primary-screen migration, PiP, floating keyboard, OLED black screensaver, anti-15fps focus boost, and 4 UI themes; remote control via **QQ Official Bot v2 / WeChat ClawBot / Telegram / Discord / KOOK** plus **14 notification channels** (R1–R5 anti-crosstalk).
-- **Local MCP, BYOK AI & Self-Hosted Telemetry**: Local MCP (62 tools + 6 resources) and BYOK AI Assistant are off by default; opt-in telemetry runs exclusively on self-hosted `telemetry.petitmeow.cn` (both master and screenshot toggles strictly off by default, max 1 UID-masked JPEG `<= 250 KiB`).
+- **In-Process C++20 Vision Engine (`MaaFramework v6.0.0`)**: Zero-TCP in-process native agent with a 90s idle ORT session reaper, `Auto` (NCNN / ORT INT8) / `NCNN` / `CPU` (`ORT INT8`) inference switching, on-device **ONNX Model Benchmark**, **8 dual-precision ONNX model pairs**, embedded C++ 4-class INT8 `ReticleTinyClassifier` & 25-class `HudIconTinyClassifier`, **PP-OCRv6 small**, **Ed25519 signed dual-layer hotfixes**, and transactional full `.zip` user backups.
+- **Multi-Server Launch, Dailies, Scans & Glenn Shop (22 Tasks)**: Covers app launch/stop across CN / Bilibili / Global / Custom packages, Mailbox, Event check-ins (hard-locked to skip purchases/gacha), Loomi Footprints (with unified `05:50` / hourly / half-hourly scheduling), Omnidex claims & 6-category `PetitAlbumSync`, Galactic Bazaar daily, Star Code visits, 11 built-in + custom gift codes, Meteor opening, Friend emoji chat (OCR allow/block lists), 12-neighbor preference-aware gifting + 10-neighbor read-only profile scan, 6-tab NCNN backpack scan, 8-swatch furniture dyeing, 17-neighbor multi-round chat, Glenn Shop 4-tab bulk buy & read-only shelf scan, daily fish/dish pre-selection (**permanently hard-locked never to tap Sell**), and portable-cookware stamina resupply.
+- **6-Scenario Auto-Fishing & Music-Safe Audio Hook**: Fixed spot, Coastal 2D contour patrol (`r115–r142` with 180-deg pier exit & Star Order checks), River patrol, Inland Pond line patrol (`inland_seg_v7` hot-spring/night water + white line & paved roads), Galactic Bazaar H-bridge patrol (with player avoidance), and zero-calibration **Dual-Row Six-Pond Clockwise Turbo Fishing** (`PetitSixPondFishing`, `a1 -> a2 -> b1 -> b2`). Ships `v040_adaptive` and `v037_fast_precise` cast strategies, dynamic game-UID knock-audio bite isolation (unaffected by music apps), `45ms/115ms` gentle red-line tension pulses, and UID-masked radiant catch snapshots.
+- **Beachcombing 3+1 Modes, White-Line Timber, Flowers, Value-Cook & Rhythm**: Serpentine shoal beachcombing (`hybrid_pd_map` + 3 alternate nav modes, snowball block & tongs chaining), 5-class `chop_viewgen_seg` white-line/orchard woodcutting + standalone `PetitWoodcutPickup` drop collector, AI white-line `3×3` flower picking & `15×15` auto flower placement, planned `PetitAutoCooking` + decile-rounding **`PetitValueCook`** + stove pantry/recipe scans + zero-cost/guarded `PetitRecipeExplore` (never consumes radiant ingredients), `99`-item `PetitCraftQueue` furniture production, and 24-chart audio `PetitAutoRhythm` + Bazaar loop challenges.
+- **15+ Workbenches, Multi-Server Aggregator Plaza & Planet Blueprints**: Offline Pinyin-searchable **Aggregator Plaza** (CN + Gameta Asia/US/EU/CHT feeds across 5 channels, **Shopping List** `offersToday` seller match, **Price Alerts**, and non-silent shop-scan draft bridge), **Hybrid Flower & Hair Dye Workbench**, **Recipe & Dish Disposal Workbench**, **6-Bin Compost Timers & N-P-K Deadline Reverse Planner**, **Living & Crafting Workbench**, **Starsea Handbook** (islets, 32 Idea Cards, Star Anchor ranker, Dreamcrown), **Neighbors Handbook**, **4-Timezone Daily Checklist**, **Unified Harvest Ledger** (`06:00` day + `loomix.fun` direct vs soup profit), **Island Map Editor + FloatingX Minimap**, and **`world-cell-v1` Planet Blueprint Packs** (JSON/CSV/CIELAB ΔE2000 image matcher across 29 road tiles & 15 stamps, `KEEP` zones, and 8-state `dry_run` diffing).
+- **3 Control Backends, 5 Remote Bots, 14 Push Channels & Local MCP**: `1280×720` background virtual display with lossless primary-screen migration, PiP, floating keyboard, Pure-Black OLED Screensaver, Focus Boost, and 4 UI themes; opt-in two-way control via **QQ Official Bot v2 / WeChat ClawBot / Telegram / Discord / KOOK** + **14 notification channels** (R1–R5 anti-crosstalk); opt-in local **MCP Server (`68 tools + 6 resources`)** and decoupled **BYOK AI Assistant**.
 
 <details>
-<summary>View all 48 tasks, 8 groups, 8 presets & 314 options</summary>
+<summary>Hardware Configuration Tiers (Calibrated Against Official Petit Planet Specs)</summary>
 
-### One-Click Presets (8)
+Storage thresholds measure remaining free space **after** installing *Petit Planet* (`>= 12 GB` required separately by the game). When Android SELinux restricts CPU clock reads, PetitMeow caps the badge at **Recommended** without triggering false startup warnings:
 
-| Preset ID | Label | Default Queue |
+| Tier | OS & 64-Bit ABI | CPU & Memory | Post-Install Free Storage & Runtime | Startup Behavior |
+| :--- | :--- | :--- | :--- | :--- |
+| **Best Performance** | Android 12+ (API `>= 31`), `arm64-v8a` / `x86_64` | `>= 8` cores @ `>= 2.8 GHz` (or `>= 12` threads @ `>= 2.3 GHz`), 12 GB+ nominal RAM (`>= 2.5 GiB` free) | `>= 6.0 GiB` free storage; Shizuku/Root virtual display & full ONNX assets ready | Full multi-thread concurrency; starts silently |
+| **Recommended** | Android 10+ (API `>= 29`), 64-bit ABI | `>= 4` cores @ `>= 2.2 GHz` (cap when clock is OS-hidden), 8 GB nominal RAM (`>= 1.0 GiB` free) | `>= 2.0 GiB` free storage; Shizuku/Root available & full ONNX assets | Smooth `1280×720` virtual display; starts silently |
+| **May Have Issues** | Android 9 (foreground-only) or degraded runtime | 2–3 cores, `1.6–2.2 GHz` clock, 6 GB RAM (`4.5–6.5 GiB` kernel) or `< 1.0 GiB` free RAM | `0.5–2.0 GiB` free storage, Accessibility-only mode, or partial vision assets | Pre-start risk prompt (resettable "Never prompt again") |
+| **Unusable** | Below Android 9, 32-bit-only, or missing `x86_64` libs | Single-core, `< 1.6 GHz`, or `< 4.5 GiB` kernel RAM (`<= 4 GB` class) | `< 512 MiB` free storage or broken resource pack initialization | High OOM / native-load failure risk; strong blocking warning |
+
+</details>
+
+<details>
+<summary>View All 8 Presets & 63 Tasks Across 8 Groups (436 Options)</summary>
+
+### 8 Built-In Presets
+
+| Preset ID | Label | Queued Workflow |
 | :--- | :--- | :--- |
-| `DailyClaims` | Daily Claims Suite | Mailbox + Events + Loomi Footprints + Encyclopedia + Galactic Bazaar daily (optional launch / gift codes / stop app) |
-| `FixedFishing` | Fixed Auto-Fishing | Stand facing water with rod equipped (default 20 casts): auto-aim, ONNX fish detection, audio hook, auto-eat & gentle red-line pulse |
-| `CoastalFishing` | Coastal Patrol Fishing | Start anywhere on island (default 20 catches / 15 min): continuous P/PD patrol, dock exits & Star Order linkage |
-| `CoastalPatrolAcceptance` | Pure Coastal Patrol Acceptance | No-map, no-fishing regression preset for validating shoreline cruising & obstacle bypass |
-| `CoastalPickup` | Timed Coastal Pickup | 5-minute dual-lane beach pickup collecting shells & coral, blocking snowballs & chaining tongs |
-| `ExplorationFull` | Full Exploration Assist | Companion mode enabling 9 helpers (rhythm, dialogue, eat, reel, pickup, jump, tongs, bug catch, cooking) |
-| `AutoWoodcutting` | Auto Woodcutting | White-line road fruit shaking & woodcutting with auto-pickup (no map init needed; auto-equips axe) |
-| `InlandLakeFishing` | Inland Lake Fishing | White-line or 7 road material pond patrol (default 15 min or 20 catches) |
+| `DailyClaims` | Daily Claims Suite | Mailbox + Events + Loomi Footprints + Omnidex + Galactic Bazaar daily (`PetitStartApp`, `PetitRedeemCodes`, `PetitStopApp` optional) |
+| `FixedFishing` | Fixed Auto-Fishing | Spot fishing (`20` casts default, `v040_adaptive`, ONNX fish shadow + knock-audio hook + auto-eat + gentle red-line pulse) |
+| `CoastalFishing` | Coastal Patrol Fishing | Auto-reach coast + 2D contour P/PD shoreline patrol, pier exits, knock-audio hook & optional Star Order / Footprints checks |
+| `CoastalPatrolAcceptance` | Pure Coastal Patrol Acceptance | Patrol-only shoreline acceptance preset (no casting, no map-nav, no auto-eat) to verify obstacle turns |
+| `CoastalPickup` | Timed Coastal Pickup | `5 min` `hybrid_pd_map` shoal sweep picking shells & coral, blocking snowballs, and chaining clamming tongs |
+| `ExplorationFull` | Full Exploration Assist | Manual-play companion enabling 9 helpers (rhythm, dialogue, eat, reel, pickup, jump, tongs, bug net, cooking skip) |
+| `AutoWoodcutting` | Auto Woodcutting | White-line road fruit shaking & 5-class AI woodcutting (`3.5s` hold, auto-equip axe, auto-pickup, no map init needed) |
+| `InlandLakeFishing` | Inland Lake Fishing | White-line or paved pond patrol using `v040_adaptive` and `inland_seg_v7` hot-spring/night water segmentation |
 
-### 8 Groups & 48 Tasks Overview (314 Options)
+### 8 Task Groups & 63 Tasks
 
 1. **Game Control** (`game_control`, 2): `PetitStartApp`, `PetitStopApp`
-2. **Routine** (`routine`, 13): `PetitClaimMail`, `PetitClaimEvents`, `PetitClaimFootprints`, `PetitClaimEncyclopedia`, `PetitAlbumSync`, `PetitClaimBazaarDaily`, `PetitVisitStarCode`, `PetitRedeemCodes`, `PetitOpenMeteors`, `PetitNpcChat`, `PetitShopBulkBuy`, `PetitGlenSellDailyFish`, `PetitStaminaResupply`
-3. **Auto-Fishing** (`periodic`, 5): `PetitFixedFishing`, `PetitCoastalFishing`, `PetitRiverFishing`, `PetitInlandLakeFishing`, `PetitBazaarBridgeFishing`
-4. **Gathering** (`gathering`, 6): `PetitCoastalPickup`, `PetitAutoTongs`, `PetitAutoBugCatch`, `PetitAutoPickup`, `PetitAutoWoodcutting`, `PetitAutoFlowerPicking`
-5. **Crafting & Rhythm** (`crafting`, 4): `PetitAutoCooking`, `PetitAssistCrafting`, `PetitAutoRhythm`, `PetitRhythmChallenge`
+2. **Routine** (`routine`, 20): `PetitClaimMail`, `PetitClaimEvents`, `PetitClaimFootprints`, `PetitClaimEncyclopedia`, `PetitAlbumSync`, `PetitClaimBazaarDaily`, `PetitVisitStarCode`, `PetitRedeemCodes`, `PetitOpenMeteors`, `PetitDailyFriendChat`, `PetitDailyNeighbor`, `PetitNeighborPreferenceScan`, `PetitBackpackScan`, `PetitFurnitureDyeing`, `PetitNpcChat`, `PetitShopBulkBuy`, `PetitShopItemScan`, `PetitGlenSellDailyFish`, `PetitGlenSellDishes`, `PetitStaminaResupply`
+3. **Auto-Fishing** (`periodic`, 6): `PetitFixedFishing`, `PetitCoastalFishing`, `PetitRiverFishing`, `PetitInlandLakeFishing`, `PetitBazaarBridgeFishing`, `PetitSixPondFishing`
+4. **Gathering** (`gathering`, 8): `PetitCoastalPickup`, `PetitAutoTongs`, `PetitAutoBugCatch`, `PetitAutoPickup`, `PetitAutoWoodcutting`, `PetitWoodcutPickup`, `PetitAutoFlowerPicking`, `PetitFlowerPlacement`
+5. **Crafting & Rhythm** (`crafting`, 9): `PetitAutoCooking`, `PetitValueCook`, `PetitCookingInventoryScan`, `PetitCookingRecipeScan`, `PetitRecipeExplore`, `PetitAssistCrafting`, `PetitCraftQueue`, `PetitAutoRhythm`, `PetitRhythmChallenge`
 6. **Mapping & Utilities** (`mapping`, 6): `PetitIslandMapInit`, `PetitIslandMapUpdate`, `PetitPlanetBlueprintBuild`, `PetitAutoNavigate`, `PetitAutoRecovery`, `PetitCustomSequence`
 7. **Exploration Assist** (`assist`, 4): `PetitExplorationAssist`, `PetitAutoReel`, `PetitAutoEat`, `PetitAutoDialogue`
-8. **Developer** (`developer`, 8): `PetitInspectUI` + 7 experimental extended dailies (`PetitExtStarAnchor`, `PetitExtYunguoCommission`, `PetitExtCropMarket`, `PetitExtPhoto78`, `PetitExtRebelStone`, `PetitExtNpcGift`, `PetitExtLucaTree`)
+8. **Developer & Extended Dailies** (`developer`, 8): `PetitInspectUI`, `PetitExtStarAnchor`, `PetitExtYunguoCommission`, `PetitExtCropMarket`, `PetitExtPhoto78`, `PetitExtRebelStone`, `PetitExtNpcGift`, `PetitExtLucaTree`
 
-> See the [Complete User Manual](docs/en/user/manual.md) for detailed option breakdowns and fishing speedup tips.
+See the [Complete User Manual](docs/en/user/manual.md) for per-task prerequisites, hard-locks, workbench guides, and troubleshooting.
 
 </details>
 
 <details>
-<summary>Compare the 3 execution backends</summary>
+<summary>Compare Shizuku, Root & Accessibility Execution Backends</summary>
 
-See the [Backend Setup Guide](docs/en/user/setup-backends.md) for step-by-step instructions and Android 14–16 permissions.
-
-| Backend | Root / PC Required | Background Virtual Display & Migration | Multi-Touch Patrol | Fishing Red-Line Pulse | Recommendation |
+| Backend | Setup Requirement | Background Virtual Display (`1280×720`) | Multi-Touch Patrol & Pinch | Red-Line Tension Pulse | Best For |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **Shizuku (Recommended)** | Wireless Debugging only (PC-free on Android 11+) | Yes (`720P` / `1080P` + primary migration) | Concurrent multi-touch (stick + camera + action) | Precise `45ms` hold / `115ms` release | Best overall; supports screen-off / background runs |
-| **Root** | Root authorization | Yes (`720P` / `1080P` + primary migration) | Concurrent multi-touch (stick + camera + action) | Precise `45ms` hold / `115ms` release | No wireless debugging pairing on rooted devices |
-| **Accessibility + MediaProjection** | Neither Root nor Shizuku | Foreground only | Fallback segmented single-touch movement | Conservative `85ms` / `195ms` fallback | Zero-privilege quick try; prevents gesture queue buildup |
+| **Shizuku (Recommended)** | Android 11+ Wireless Debugging (Android 10: one-time PC `adb` per reboot) | Yes (+ lossless primary migration & PiP) | 5-contact concurrent | `45ms` hold / `115ms` release | Unrooted Android 10+ phones running screen-off or in background |
+| **Root** | Magisk / KernelSU / APatch | Yes (+ lossless primary migration & PiP) | 5-contact concurrent (optional `uid=0` cloud touch) | `45ms` hold / `115ms` release | Rooted phones, PC emulators & Android 10 cloud phones |
+| **Accessibility + MediaProjection** | Standard Android permissions (no PC / Root) | Foreground physical screen only | Degrades to `260ms` single-touch steps | `85ms` hold / `195ms` release | Android 9 devices or quick zero-privilege foreground trials |
+
+See the [Backend Setup Guide](docs/en/user/setup-backends.md) for Xiaomi `USB debugging (Security settings)`, HarmonyOS `Smart resolution`, Android 13+ `Allow restricted settings`, Android 14–16 `Entire screen` capture, and OEM keep-alive tables.
 
 </details>
 
-<details>
-<summary>Resource Packs, Local MCP & BYOK AI Summary</summary>
+## Safety, Privacy & Anti-Resale
 
-- **3-Layer Resource Resolution**: User override layer (`<piRoot>/overrides/`, preserved across APK upgrades and hot-imports) > hot-imported resource pack via Android SAF (with path traversal validation) > APK bundled pack (including 720P and 1080P dual-resolution layers). See [Architecture & Module Overview](docs/en/dev/architecture.md) for full directory layout and engineering internals, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party asset manifests and checksums.
-- **Local MCP Server (Off by Default, 62 Tools + 6 Resources)**: Pure local Streamable HTTP bridge listening on `127.0.0.1:18421` by default (optional LAN opt-in), rejecting `Origin` headers, enforcing a `Host` allowlist, and authenticating with a 256-bit Bearer token. Tiers: `READ_ONLY` (19 tools, default on), `CONFIG_WRITE` (19 tools, default off), and `VIRTUAL_DISPLAY_CONTROL` (24 tools, default off, forbids unattended touches on primary display). Exposes `petitmeow://status`, `tasks`, `anchors`, `templates`, `manual`, and `blueprints/active` alongside the stdlib Python stdio proxy [scripts/mcp/petitmeow_mcp_proxy.py](scripts/mcp/petitmeow_mcp_proxy.py). See [MCP Server Guide](docs/en/user/mcp-guide.md).
-- **Independent BYOK AI Assistant (Off by Default)**: Uses your own OpenAI-compatible endpoint and API key (encrypted via AndroidKeyStore and excluded from cloud backup/device transfer), pauses sensitive mutating/control tools for manual approval, scrubs logs, masks the bottom-right UID on images, and hard-blocks CAPTCHA, payment, and logout actions.
-
-</details>
-
-## Disclaimer & Safety
-
-- **Independent Open-Source Project**: PetitMeow is independently maintained, forked from [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp), and references public algorithms and templates from [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit) and [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB), with no affiliation or partnership with those authors or the game publisher.
-- **Pure Vision & Touch Only**: Operates strictly via Android screen-capture and simulated touch interfaces—never reads, injects, or modifies game process memory or network packets.
-- **Default-Off Telemetry & Privacy**: Automatic update checks on startup are disabled by default. Both the master telemetry toggle and the secondary screenshot toggle are strictly off by default with separate consent dialogs; the master toggle uploads zero screenshots, and the secondary toggle manages a local 6-category UID-masked diagnostic capture pack with transparent counts, export, and clear controls. MCP tokens and BYOK API keys are excluded from cloud backup and device transfers.
-- **Free & Anti-Resale**: PetitMeow is permanently free and open source with no paid groups or software license keys. Official free builds are distributed via [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) (with an optional [MirrorChyan](https://mirrorchyan.com/en/projects?rid=PetitMeow) mirror). If you paid a third party for this app, request a refund and report the listing.
-- **Use at Your Own Risk**: Intended for learning and personal convenience; please evaluate account and device risks responsibly. *Petit Planet* trademarks and game assets belong to their respective owners.
+- **Independent Open-Source Project**: PetitMeow is independently maintained, forked from [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp), and references public algorithms and templates from [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit) and [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB). It has no affiliation with those authors or the game publisher.
+- **Pure Vision & Touch**: Uses only standard Android display capture and touch injection; never reads, injects, or patches game memory, APKs, or network traffic.
+- **Dual Default-Off Self-Hosted Telemetry (`telemetry.petitmeow.cn`)**: Automatic startup update checks, the master telemetry toggle, and the secondary diagnostic screenshot toggle are all **off by default** with separate consent prompts. Enabling only the master toggle uploads zero images; enabling the secondary toggle permits 12 runtime categories of in-memory UID-masked resized frames plus at most 1 UID-masked JPEG (`<= 250 KiB`) per failure (toggling off immediately stops capture and clears queued uploads). MCP tokens, bot secrets, and BYOK API keys are excluded from Android cloud backup and device transfer.
+- **Permanently Free**: Licensed under `AGPL-3.0-only` with zero paid tiers or paid groups. Official free downloads live on [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) and the optional [MirrorChyan](https://mirrorchyan.com/en/projects?rid=PetitMeow) mirror.
+- **Account Responsibility**: Provided as-is for personal convenience and study; evaluate automation risks responsibly. *Petit Planet* trademarks and assets belong to their respective owners.
 
 ## Documentation
 
-- User Guides: [Complete User Manual](docs/en/user/manual.md) · [Backend Setup Guide](docs/en/user/setup-backends.md) · [Live Calibration Guide](docs/en/user/calibration-guide.md) · [Remote Control & Notification Guide](docs/en/user/qqbot-guide.md) · [Local MCP Server Guide](docs/en/user/mcp-guide.md)
-- Developer Reference: [Build Guide](BUILDING.en.md) · [Architecture & Module Overview](docs/en/dev/architecture.md) · [CI / CD Workflows](docs/en/dev/ci-workflows.md) · [Mobile Asset & Navigation Index](docs/en/dev/mobile-asset-and-nav-index.md) · [Documentation Index](docs/README.md)
+- **Player Guides**: [Complete User Manual](docs/en/user/manual.md) · [Backend Setup Guide](docs/en/user/setup-backends.md) · [Live Calibration Guide](docs/en/user/calibration-guide.md) · [Remote Control & Notifications](docs/en/user/qqbot-guide.md) · [Local MCP & BYOK AI Guide](docs/en/user/mcp-guide.md)
+- **Developer Reference**: [Build Guide](BUILDING.en.md) · [System Architecture](docs/en/dev/architecture.md) · [CI / CD Workflows](docs/en/dev/ci-workflows.md) · [Mobile Asset & Navigation Index](docs/en/dev/mobile-asset-and-nav-index.md) · [Documentation Index](docs/README.md) · [Changelog](CHANGELOG.en.md)
 
 ## Community & Contributing
 
-- **Official Community QQ Group**: `152598498` (general discussion, Q&A, and tips; free and open)
-- **Official Developer QQ Group**: `1139544355` (contributors, PRs, and device samples; GitHub verification required to join)
-- **Issues & PRs**: Open a [GitHub Issue](https://github.com/huanxin886/PetitMeow/issues) (please mask your bottom-right UID and redact sensitive account info before uploading screenshots). See [BUILDING.en.md](BUILDING.en.md) for local build and test instructions.
+- **Official Community QQ Group**: `152598498` (free and open for Q&A, tips, and bug reports)
+- **Official Developer QQ Group**: `1139544355` (for code/model contributors; GitHub verification required)
+- **Bug Reports & PRs**: Export `petit_diag_*.zip` from **Tasks -> Logs -> Export** and open a [GitHub Issue](https://github.com/huanxin886/PetitMeow/issues) (mask your bottom-right UID on any manual screenshots). Local build and test commands are documented in [BUILDING.en.md](BUILDING.en.md).
 
 ---
 
 ## Acknowledgements
 
 - [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) (`AGPL-3.0-only`): Android host client foundation.
-- [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit) (`AGPL-3.0-only`): Core vision algorithm references, keyless templates, and open-beta gift code list.
-- [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB) (`GPL-3.0-only`): Fishing bite icon (`bite_icon.png`) and red-line tension anti-snap detection ideas.
-- [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework) (`LGPL-3.0-only`): Cross-platform image recognition and automation runtime (`v6.0.0`).
-- [MaaXYZ/MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets) (`MIT`) / [PaddlePaddle/PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (`Apache-2.0`): Offline text recognition assets and dictionary.
-- [RikkaApps/Shizuku](https://github.com/RikkaApps/Shizuku): Rootless ADB privilege runtime.
-- Self-hosted telemetry endpoint `telemetry.petitmeow.cn`: Strictly default-off opt-in anonymous crash and scrubbed failure diagnostics (replaced Sentry Cloud in `v0.3.7-beta.4`).
+- [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit) (`AGPL-3.0-only`): Core vision algorithm references, keyless templates, and open-beta gift code catalog.
+- [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB) (`GPL-3.0-only`): Fishing bite icon (`bite_icon.png`) and red-line tension pulse concepts.
+- [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework) (`LGPL-3.0-only`): Cross-platform vision and automation runtime (`v6.0.0`).
+- [MaaXYZ/MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets) (`MIT`) & [PaddlePaddle/PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (`Apache-2.0`): Offline PP-OCRv6 small weights and lexicon.
+- [RikkaApps/Shizuku](https://github.com/RikkaApps/Shizuku): Rootless ADB privilege service on Android.
+- Self-hosted `telemetry.petitmeow.cn`: Default-off opt-in crash and scrubbed failure diagnostics (replaced Sentry Cloud in `v0.3.7-beta.4`).
 
 ### Contributors (PetitMeow & Upstream)
 

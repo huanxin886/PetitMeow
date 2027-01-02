@@ -1,86 +1,114 @@
-# GitHub Actions CI / CD Workflows
+# GitHub Actions CI / CD Workflows & Signing Reference
 
 [简体中文](../../zh/dev/ci-workflows.md) · **English** | [Home](../../../README.en.md) · [User Manual](../user/manual.md) · [Changelog](../../../CHANGELOG.en.md) · [Build Guide](../../../BUILDING.en.md)
 
-## 1. Workflow Overview
+PetitMeow defines **9 workflows** under `.github/workflows/` (the legacy `nightly-preview.yml` cron workflow and `-preview.*` auto-synthesized version strings have been permanently removed). Routine code and documentation pushes to `main` do not trigger APK builds; every stable release, pre-release, and hotfix archive is driven by an explicit SemVer 2.0.0 version bump or tag.
 
-| File | Trigger | Core Responsibilities | Permissions / Secrets |
+## 1. Workflow Trigger & Reuse Graph
+
+```mermaid
+flowchart LR
+    PR["pull_request -> main"] --> Gate["pr-check.yml (pr-approval manual gate, zero secrets)"]
+    Gate --> Check["_build-and-check.yml (preflight + ASan/UBSan + unit tests + trial APK)"]
+
+    VerPush["main modifies manifest.json or interface.json"] --> CI["ci.yml (ci_preview_version.py SemVer 2.0.0 check)"]
+    TagPush["v* tag push or manual dispatch"] --> Rel["release.yml (tag release + categorized release notes)"]
+
+    CI --> Check
+    Rel --> Check
+    Check --> Agent["_build-agent.yml (NDK 29 + Maa v6.0.0 + ccache + 16KB check)"]
+
+    CI -->|"Publishes GitHub Release v<version>"| MC["mirrorchyan_release.yml + mirrorchyan_release_note.yml"]
+    Rel -->|"Publishes GitHub Release v<version>"| MC
+
+    HF["Manual workflow_dispatch"] --> Hotfix["hotfix-release.yml (Ed25519 config & grouped ONNX hotfix packs)"]
+    Cron["Daily 19:30 UTC / push(main)"] --> Sync["sync-contributors.yml ([skip ci] updates 4 contributor files)"]
+```
+
+## 2. All 9 Workflows
+
+| Workflow File | Trigger | Execution Pipeline & Outputs | Permissions & Secret Scope |
 | :--- | :--- | :--- | :--- |
-| [`_build-and-check.yml`](../../../.github/workflows/_build-and-check.yml) | Reusable workflow (`workflow_call`) | Runs i18n/BOM/workflow-shell/resource-pack validation, optional Python/C++20 `ctest` and `:app:testDebugUnitTest` suites, NDK 29 multi-ABI (`arm64-v8a` / `x86_64` / `universal`) `libpetit_agent.so` (enforces 16KB `0x4000` alignment), `:app:assembleRelease` + `:app:verifyReleaseR8Keeps`, standalone resource packs, and per-asset SHA-256 | `contents: read`; secrets passed explicitly by callers |
-| [`ci.yml`](../../../.github/workflows/ci.yml) | `push` to `main` (only when `resource/manifest.json` or `resource/interface.json` changes) / manual dispatch | **Version-driven release**: ordinary code/docs/model pushes to `main` do not even start CI; when manifest/interface files are touched, [`scripts/ci_preview_version.py`](../../../scripts/ci_preview_version.py) enforces matching strict SemVer 2.0.0 versions across both files (rejecting any `preview` naming). Skips cleanly within 5s when `"version"` did not change (e.g. model hash updates), when `v<version>` is already published, or when `HEAD` already carries a release tag; for a brand-new unpublished version, builds all 3 ABIs (`arm64-v8a`, `x86_64`, `universal`) + both resource packs + `SHA256SUMS.txt` and publishes GitHub Release `v<version>` directly (`-<prerelease>` -> Pre-release, plain `X.Y.Z` -> Latest Release; official signed releases auto-sync to MirrorChyan) | Check/build: `contents: read`; publish job only: `contents: write`, `actions: write`; inherits optional signing secrets |
-| [`pr-check.yml`](../../../.github/workflows/pr-check.yml) | `pull_request` targeting `main` | Pauses at **`approval-gate` (`environment: pr-approval`) awaiting maintainer approval** (active on this repository); after approval, runs preflight static checks and trial APK build (7-day retention) | Strictly `contents: read`, **never receives any secrets**, `pull_request_target` forbidden |
-| [`release.yml`](../../../.github/workflows/release.yml) | Push of `v*` tag (strict SemVer 2.0.0, excluding `preview` tags) / manual dispatch | Tag-driven stable / `alpha` / `beta` / `rc` releases (conflict-free with `ci.yml`: skips cleanly on push if `ci.yml` already published `v<version>`, supports idempotent overwrite on `workflow_dispatch`); auto-generates commit-categorized release notes below the download table; **stable releases require `ANDROID_KEYSTORE_*` secrets by default**; dispatches `mirrorchyan_release.yml` & `mirrorchyan_release_note.yml` after publishing | Publish job: `contents: write`, `actions: write` |
-| [`sync-contributors.yml`](../../../.github/workflows/sync-contributors.yml) | Daily **19:30 UTC (03:30 CST / UTC+8)** / `push(main)` (`paths-ignore` + non-bot guard) / manual dispatch | Runs `scripts/test_sync_contributors.py` and `scripts/sync_contributors.py` to merge PetitMeow & upstream contributors (bot-filtered, 0-diff idempotent, BOM-checked) and commits all 4 outputs (`app/src/main/assets/contributors.json`, `CONTRIBUTORS.md`, `README.md`, `README.en.md`) with `[skip ci]` when changed (`paths-ignore` + `github.actor != 'github-actions[bot]'` + `[skip ci]` triple loop guard) | `contents: write` (default `GITHUB_TOKEN`) |
-| [`mirrorchyan_release.yml`](../../../.github/workflows/mirrorchyan_release.yml) / [`mirrorchyan_release_note.yml`](../../../.github/workflows/mirrorchyan_release_note.yml) | Triggered via `workflow_dispatch` by `ci.yml` / `release.yml` (`release_note` also listens on `release: [edited]`) | Runs only on the official repo (`huanxin886/PetitMeow`): syncs `arm64-v8a` APK, `x86_64` APK, full resource pack, and Release Notes to [MirrorChyan](https://mirrorchyan.com/en/projects?rid=PetitMeow) (RID: `PetitMeow`) | `MirrorChyanUploadToken` secret |
+| [`_build-agent.yml`](../../../.github/workflows/_build-agent.yml) | `workflow_call` (reusable) | Sets up Python 3.12, MaaFramework `v6.0.0`, NDK `29.0.13599879`, and `ccache` on `ubuntu-latest`; runs `scripts/build-agent.ps1 -AndroidOnly` to cross-compile `arm64-v8a` / `x86_64` `libpetit_agent_inproc.so` and `libpetit_agent.so`, verifies 16KB `0x4000` `PT_LOAD` alignment and `.variant-manifest.json`, and uploads shared `agent-dist` artifacts | `contents: read`; zero secrets |
+| [`_build-and-check.yml`](../../../.github/workflows/_build-and-check.yml) | `workflow_call` (reusable) | Runs 3 jobs: `preflight` (`check_i18n_strings.py`, `check_workflow_shell.py`, UTF-8 BOM scan, `check_arch_gates.py`, `check_pipeline_graph.py`, `build_interface_json.py --check` + unit tests, `build-resource-pack.ps1 -AllReleasePacks -VerifyOnly`, plus optional Python tests and Host C++20 `ctest`), `host-sanitizers` (Linux Host C++20 ASan + UBSan gate), and `android-build-and-test` (consumes `_build-agent.yml`, optional `:core`/`:app` JVM tests, `:app:assembleRelease` + `:app:verifyReleaseR8Keeps`, release resource packs, and `SHA256SUMS.txt`) | `contents: read`; signing secrets passed explicitly only by release callers |
+| [`ci.yml`](../../../.github/workflows/ci.yml) | `push` to `main` (only when `resource/manifest.json` or `resource/interface.json` changes) / `workflow_dispatch` | **Primary version-driven release pipeline**: [`scripts/ci_preview_version.py`](../../../scripts/ci_preview_version.py) enforces identical strict SemVer 2.0.0 `"version"` values across both files (rejecting `preview` tags). Exits cleanly within ~5s if `"version"` did not change (e.g., hash-only updates) or `v<version>` already exists. For a new version, builds `arm64-v8a`, `x86_64`, and `universal` APKs + all release resource packs + `SHA256SUMS.txt` and publishes GitHub Release `v<version>` (`-alpha`/`-beta`/`-rc` -> Pre-release; plain `X.Y.Z` -> Latest) | Check/build: `contents: read`; publish job: `contents: write`, `actions: write`; receives `ANDROID_KEYSTORE_*` |
+| [`pr-check.yml`](../../../.github/workflows/pr-check.yml) | `pull_request` targeting `main` | Pauses at protected environment **`pr-approval` awaiting maintainer review**; once approved, invokes `_build-and-check.yml` with `run_preflight`, `run_unit_tests`, `run_sanitizers`, and `build_apk` enabled (7-day artifact retention) | Strictly `contents: read`; **zero secrets** (`allow_ephemeral_signing: true`), `pull_request_target` forbidden |
+| [`release.yml`](../../../.github/workflows/release.yml) | Push of `v*` tag (excluding `*preview*`) / `workflow_dispatch` | **Tag-driven release pipeline**: skips cleanly on tag push if `ci.yml` already published `v<version>` (zero race/conflict; `workflow_dispatch` supports idempotent overwrite); generates categorized commit release notes below the download table; **blocks stable releases if persistent signing secrets are missing** | Publish job: `contents: write`, `actions: write`; receives `ANDROID_KEYSTORE_*` |
+| [`hotfix-release.yml`](../../../.github/workflows/hotfix-release.yml) | Manual `workflow_dispatch` | Validates SemVer 2.0.0 tag format and runs `build_interface_json.py --check`, `check_arch_gates.py`, `check_pipeline_graph.py`, and `check_i18n_strings.py`; signs and packs Ed25519 config hotfix overlays (`petitmeow-hotfix-*.zip`) plus optional grouped/full ONNX model hotfix packs (`fishing` / `woodcutting` / `explore` / `ocr` / `all` -> `petitmeow-models-manifest-*.json` and `petitmeow-model-pack-*.zip`), publishing to GitHub Release `PetitMeow Hotfix <tag>` | `contents: write`; reads `vars.PETIT_HOTFIX_ED25519_PUBLIC_KEYS` / `KEY_ID` and `secrets.PETIT_HOTFIX_ED25519_PRIVATE_KEY` |
+| [`sync-contributors.yml`](../../../.github/workflows/sync-contributors.yml) | Daily 19:30 UTC (03:30 UTC+8) / `push(main)` (`paths-ignore`) / `workflow_dispatch` | Runs `test_sync_contributors.py` and `sync_contributors.py` to merge PetitMeow and upstream contributors (bot-filtered, 0-diff idempotent, BOM-checked), committing `app/src/main/assets/contributors.json`, `CONTRIBUTORS.md`, `README.md`, and `README.en.md` with `[skip ci]` (`paths-ignore` + non-bot actor guard + `[skip ci]` prevent self-trigger loops) | `contents: write` (default `GITHUB_TOKEN`) |
+| [`mirrorchyan_release.yml`](../../../.github/workflows/mirrorchyan_release.yml) | Dispatched by `ci.yml` / `release.yml` after release creation | Runs only on the official repository (`github.repository_owner == 'huanxin886'`): uploads all 4 matrix assets (`PetitMeow-*-arm64-v8a.apk` as `android/arm64`, `PetitMeow-*-x86_64.apk` as `android/amd64`, `PetitMeow-*-universal.apk` as `android/''`, and `petitmeow-resource-v!(*-lite).zip`) to [MirrorChyan](https://mirrorchyan.com/en/projects?rid=PetitMeow) (RID: `PetitMeow`) | `MirrorChyanUploadToken` secret |
+| [`mirrorchyan_release_note.yml`](../../../.github/workflows/mirrorchyan_release_note.yml) | Dispatched by release workflows, or `release: [edited]` | Runs only on the official repository: syncs the GitHub Release Notes for that version to MirrorChyan (RID: `PetitMeow`) | `MirrorChyanUploadToken` secret |
 
-> **Version-Driven Release Policy**: The legacy nightly cron workflow (`nightly-preview.yml`) and auto-synthesized `-preview.<YYYYMMDD>.<count>` naming have been completely retired. Routine commits pushed to `main` never trigger APK builds. To publish a new pre-release (e.g. `0.3.6-alpha.1`, `0.3.6-beta.1`, `0.3.6-rc.1`) or stable release (e.g. `0.3.6`), bump `"version"` identically in both `resource/manifest.json` and `resource/interface.json` and push to `main` (or push the matching `v<version>` tag). All outputs directly use `<version>`:
-> - Tag & Release title: `v<version>` / `PetitMeow v<version>`
-> - APKs: `PetitMeow-<version>-arm64-v8a.apk`, `PetitMeow-<version>-x86_64.apk`, `PetitMeow-<version>-universal.apk`
-> - Resource packs: `petitmeow-resource-v<version>.zip`, `petitmeow-resource-v<version>-lite.zip`
-> - Artifact names: `petitmeow-release-<version>-<abi>`
+### Cutting a Release & Artifact Naming
 
-> **Tip**: GitHub automatically suspends `schedule` workflows (such as `sync-contributors.yml`) on public repositories after 60 consecutive days without commits. Click **Enable workflow** on the Actions tab to re-enable it.
+To publish a stable release (such as `0.4.14`) or pre-release (such as `0.4.14-beta.1` or `0.4.14-rc.1`), update `"version"` identically in both `resource/manifest.json` and `resource/interface.json` (verify locally with `python scripts/check_arch_gates.py`) and merge to `main`. `ci.yml` automatically produces:
 
-## 2. PR Manual Approval Gate (Active / Self-Host Setup Reference)
+- **Git tag & release title**: `v<version>` / `PetitMeow v<version>` (`versionCode = 560 + commitCount`, with `VERSION_CODE_OFFSET = 560` kept in lockstep across `GitVersion.kt`, `ci_preview_version.py`, and `_build-and-check.yml`)
+- **Three ABI APKs**: `PetitMeow-<version>-arm64-v8a.apk`, `PetitMeow-<version>-x86_64.apk`, and `PetitMeow-<version>-universal.apk` (no leading `v`, matched automatically by channel and installed ABI in `GitHubUpdate.kt` / `UpdateVersion.kt`)
+- **Resource & precision extension packs**: `petitmeow-resource-v<version>.zip` (standard INT8 pack), `petitmeow-resource-v<version>-lite.zip` (model-free lite pack), and `PetitMeow-models-fp32-v<version>.zip` (FP32/FP16 precision extension pack)
+- **Checksums**: Individual `.sha256` files plus consolidated `SHA256SUMS.txt`
 
-> **Current status**: The **`pr-approval` environment gate is already active** on `huanxin886/PetitMeow`. The two-layer setup below is kept for maintenance audits or initial setup when deploying on a fork (free on public repositories).
+GitHub automatically pauses `schedule` triggers (such as `sync-contributors.yml`) on public repositories after 60 days without commits; click **Enable workflow** under the Actions tab to resume.
 
-To ensure **every PR (including external forks and repeat contributors) requires maintainer approval before running checks**, enable both layers:
+## 3. Manual PR Approval Gate (Two-Layer Setup)
 
-1. **Create protected Environment `pr-approval` with Required Reviewer (`huanxin886`)**
-   - Web UI: `Settings → Environments → New environment`, name it `pr-approval` → check **Required reviewers** → add `huanxin886` → save.
-   - Or configure via `gh` CLI:
-     ```bash
-     USER_ID=$(gh api user --jq .id)
-     gh api -X PUT repos/huanxin886/PetitMeow/environments/pr-approval \
-       --input - <<EOF
-     {
-       "reviewers": [{"type": "User", "id": ${USER_ID}}]
-     }
-     EOF
-     ```
-2. **Tighten external fork PR approval policy (prevents a malicious fork from editing `.github/workflows/pr-check.yml` to strip `environment`)**
-   - Web UI: `Settings → Actions → General → Fork pull request workflows from outside collaborators` → select **Require approval for all outside collaborators**.
-   - Or configure via `gh` CLI:
-     ```bash
-     gh api -X PUT repos/huanxin886/PetitMeow/actions/permissions/fork-pr-contributor-approval \
-       -f approval_policy=all_external_contributors
-     ```
+`huanxin886/PetitMeow` enforces a two-layer gate so every PR (including external forks and returning contributors) must be reviewed by a maintainer before any workflow job runs. Self-hosted forks can apply the same free protection on public repositories using `gh` CLI:
 
-## 3. Release Signing Secrets (Active / Self-Host Setup Reference)
+1. **Create protected environment `pr-approval` with required reviewers** (`Settings → Environments → New environment: pr-approval → Required reviewers`):
 
-> **Current status**: The 4 persistent repository secrets below are **already configured** on `huanxin886/PetitMeow`. After `v0.2.3-preview.20261207.562`, both `ci.yml` and `release.yml` default to `signing_mode=release` with the same certificate (`pr-check.yml` intentionally omits secrets and always stays ephemerally signed).
+```bash
+USER_ID=$(gh api user --jq .id)
+gh api -X PUT repos/<owner>/<repo>/environments/pr-approval --input - <<EOF
+{
+  "reviewers": [{"type": "User", "id": ${USER_ID}}]
+}
+EOF
+```
 
-### Official Public Signing Certificate (For APK Verification)
+2. **Require approval for all outside fork collaborators**, preventing a fork PR from editing `.github/workflows/pr-check.yml` to strip `environment: pr-approval` (`Settings → Actions → General → Fork pull request workflows from outside collaborators → Require approval for all outside collaborators`):
+
+```bash
+gh api -X PUT repos/<owner>/<repo>/actions/permissions/fork-pr-contributor-approval \
+  -f approval_policy=all_external_contributors
+```
+
+## 4. Persistent APK Signing & Ed25519 Hotfix Keys
+
+### Official Public Signing Certificate (APK Verification)
+
+Official `ci.yml` and `release.yml` builds share one persistent RSA-4096 certificate, allowing direct in-place upgrades across pre-releases and stable releases:
 
 | Field | Value |
 | :--- | :--- |
 | Subject DN | `CN=PetitMeow, OU=Release, O=PetitMeow Open Source, C=CN` |
-| Algorithm / Validity | `RSA-4096` (`SHA256withRSA`), `2026-12-07` through `2054-04-24` (UTC, 10,000 days) |
-| Cert SHA-256 | `38:87:D9:63:02:D8:7B:F1:8D:48:71:39:CD:4B:4B:33:7B:51:86:01:41:D1:31:B1:65:AB:8F:AD:14:5D:46:67` |
-| Cert SHA-256 (compact) | `3887d96302d87bf18d487139cd4b4b337b51860141d131b165ab8fad145d4667` |
-| Cert SHA-1 | `32:9B:2A:B7:29:CF:5E:DD:EC:A7:41:E2:A7:D9:5C:8A:CA:AF:D7:03` |
+| Algorithm & Validity | `RSA-4096` (`SHA256withRSA`), `2026-12-07` to `2054-04-24` (UTC, 10,000 days) |
+| Certificate SHA-256 | `38:87:D9:63:02:D8:7B:F1:8D:48:71:39:CD:4B:4B:33:7B:51:86:01:41:D1:31:B1:65:AB:8F:AD:14:5D:46:67` |
+| Certificate SHA-256 (compact) | `3887d96302d87bf18d487139cd4b4b337b51860141d131b165ab8fad145d4667` |
+| Certificate SHA-1 | `32:9B:2A:B7:29:CF:5E:DD:EC:A7:41:E2:A7:D9:5C:8A:CA:AF:D7:03` |
 
-Verify any downloaded APK with Android SDK `apksigner verify --print-certs PetitMeow-<version>-arm64-v8a.apk` and confirm `Signer #1 certificate SHA-256 digest` matches the compact digest above. The private `.jks` and passwords live strictly in the maintainer's offline backup and encrypted GitHub Actions secrets — **never commit them to Git**.
+Verify any downloaded APK with Android SDK `apksigner`:
 
-### Self-Host Setup for Forks
+```bash
+apksigner verify --print-certs PetitMeow-<version>-arm64-v8a.apk
+```
 
-Add the following 4 repository secrets under `Settings → Secrets and variables → Actions` (or pipe via `gh secret set` stdin):
+Confirm that `Signer #1 certificate SHA-256 digest` matches `3887d96302d87bf18d487139cd4b4b337b51860141d131b165ab8fad145d4667`.
 
-| Secret Name | Description |
-| :--- | :--- |
-| `ANDROID_KEYSTORE_BASE64` | Single-line Base64-encoded `.jks` (`PKCS12` recommended) file (no line breaks) |
-| `ANDROID_KEYSTORE_PASSWORD` | Keystore password (same as key password for `PKCS12`) |
-| `ANDROID_KEY_ALIAS` | Key alias (official repo example: `petitmeow-release`) |
-| `ANDROID_KEY_PASSWORD` | Key password |
+### Repository Secrets & Variables for Self-Hosted Forks
 
-- **When configured**: Both `ci.yml` and `release.yml` sign automatically with the persistent certificate (`signing_mode=release`), enabling direct in-place upgrades across pre-releases and stable releases. Migrating from historical early ephemeral builds (`≤ v0.2.3-preview.20261207.562`) requires a one-time backup (calibration `.zip` + map `.zip`), uninstall, and reinstall.
-- **When unconfigured / PR trial builds**: `pr-check.yml` intentionally receives zero secrets and always uses an ephemeral `keytool` certificate. Unconfigured forks fall back to an **ephemeral test keystore** on `ci.yml` pre-releases and non-publishing manual builds (highlighted in the Release Notes), whereas stable builds (no prerelease suffix) in both `ci.yml` and `release.yml` **fail fast and block release** by default.
-- **In-app updater compatibility**: All release versions strictly follow SemVer 2.0.0 (`vX.Y.Z` for stable, `vX.Y.Z-alpha.N` / `vX.Y.Z-beta.N` / `vX.Y.Z-rc.N` for pre-releases), and APKs are named `PetitMeow-<version>-<abi>.apk` to match `GitHubUpdate.kt` / `UpdateVersion.kt` automatically by channel and installed ABI (the `<!-- downloads:start --> ... <!-- downloads:end -->` download table is stripped cleanly inside the in-app update dialog).
+Never commit `.jks` keystores or Ed25519 private keys to Git. Configure secrets and variables under `Settings → Secrets and variables → Actions`:
 
-## 4. MirrorChyan Auto-Sync & Accelerated Download Links
+| Kind | Name | Purpose & Fallback Behavior |
+| :--- | :--- | :--- |
+| Secret | `ANDROID_KEYSTORE_BASE64` | Single-line Base64-encoded `.jks` (`PKCS12` recommended); when unset, `ci.yml` pre-releases and trial builds fall back to an ephemeral `keytool` certificate, while **stable releases abort immediately** |
+| Secret | `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
+| Secret | `ANDROID_KEY_ALIAS` | Key alias (e.g., `petitmeow-release`) |
+| Secret | `ANDROID_KEY_PASSWORD` | Key password |
+| Secret | `PETIT_HOTFIX_ED25519_PRIVATE_KEY` | Ed25519 private key used by `hotfix-release.yml` to sign config and ONNX hotfix manifests; aborts if public keys are configured without the private key |
+| Variable | `PETIT_HOTFIX_ED25519_PUBLIC_KEYS` / `PETIT_HOTFIX_ED25519_KEY_ID` | Client verification public-key set and active key ID (defaults to `v1`) |
+| Secret | `MirrorChyanUploadToken` | Official repo only (`repository_owner == 'huanxin886'`); forks skip `mirrorchyan_*` workflows automatically |
 
-- **Auto-sync scope**: After `ci.yml` (with official release signing) or `release.yml` creates a GitHub Release, it automatically dispatches [`mirrorchyan_release.yml`](../../../.github/workflows/mirrorchyan_release.yml) and [`mirrorchyan_release_note.yml`](../../../.github/workflows/mirrorchyan_release_note.yml) (guarded by `github.repository_owner == 'huanxin886'`) to sync `PetitMeow-*-arm64-v8a.apk`, `PetitMeow-*-x86_64.apk`, the full resource pack `petitmeow-resource-v!(*-lite).zip`, and the Release Notes to [**MirrorChyan (RID: `PetitMeow`)**](https://mirrorchyan.com/en/projects?rid=PetitMeow).
-- **Release Notes download notice & boundary**:
-  - Both `ci.yml` and `release.yml` preserve the `<!-- downloads:start -->`, `<!-- downloads:end -->`, and `<!-- petitmeow-commit: <sha> -->` markers while adding a MirrorChyan download notice and footer link (`https://mirrorchyan.com/zh/projects?rid=PetitMeow` / [`en`](https://mirrorchyan.com/en/projects?rid=PetitMeow)).
-  - GitHub Releases remain permanently free for direct downloads; official stable and pre-release versions are synced to MirrorChyan for both browser downloads and in-app CDK updates (**Settings → Update Check**).
+## 5. MirrorChyan Sync & In-App Updater Contract
+
+- **Distribution scope**: GitHub Releases remain permanently free for direct downloads. After each official release, `mirrorchyan_release.yml` and `mirrorchyan_release_note.yml` automatically push the `arm64-v8a`, `x86_64`, and `universal` APKs, full resource pack, and Release Notes to [MirrorChyan (RID: `PetitMeow`)](https://mirrorchyan.com/en/projects?rid=PetitMeow) for optional CDN-accelerated browser downloads and in-app CDK updates (**Settings → Update Check**).
+- **Release Notes markers**: Both `ci.yml` and `release.yml` emit `<!-- downloads:start --> ... <!-- downloads:end -->` and `<!-- petitmeow-commit: <sha> -->` markers so the in-app update dialog strips the download table and displays clean release notes.

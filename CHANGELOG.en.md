@@ -4,7 +4,172 @@
 
 [Home](README.en.md) · [User Manual](docs/en/user/manual.md) · [Build Guide](BUILDING.en.md)
 
-> **Versioning Note**: Built on `MaaFwApp` with full `AGPL-3.0-only` license and upstream attributions preserved, this repository now uses a clean squashed initial commit baseline with `VERSION_CODE_OFFSET = 560` so `versionCode` and `v0.2.3-preview.<YYYYMMDD>.<build>` stay strictly monotonic above earlier published previews (`553`/`554`). The first formal Git tag must be `>= v0.2.3`. The `0.1.0` and `0.2.0` sections below record PetitMeow's historical milestones and resource-pack versions (`resource/manifest.json`).
+> **Versioning Note**: Built on `MaaFwApp` with full `AGPL-3.0-only` license and upstream attributions preserved, this repository uses a clean single-commit baseline with `VERSION_CODE_OFFSET = 560` so `versionCode` stays strictly monotonic. All active stable and pre-release builds follow strict SemVer 2.0.0 (`>= v0.2.3`). The `0.1.0` and `0.2.0` sections at the bottom record early resource-pack milestones after the fork.
+
+## [0.4.13] - 2027-01-01
+
+### Added
+
+- **Backpack Scan, Craft Queue, Value Cooking & Woodcut Pickup**: Registered 4 new automated tasks: 6-tab backpack scanning with per-account inventory storage (`PetitBackpackScan`), 104-material dual-frame crafting queue with profit calculation (`PetitCraftQueue`), value-rounding cooking with starless ingredient slot filling (`PetitValueCook`), and standalone woodcutting drop pickup (`PetitWoodcutPickup`).
+- **Daily Checklist, Compost Planner, Starsea Wishlist & Bazaar OCR**: Added a 4-category daily checklist with automatic completion sync, an N-P-K fertilizer deadline planner with a 3-step wizard, Starsea chest cards grouped by acquisition path with one-tap wishlist import into the craft queue, local Starlight Bazaar share-image OCR import, and an automated planet-gift helper in Exploration Assist (geometry check + 5s cooldown).
+- **Neighbor, Flower & Cooking Workbench Upgrades**: Added an empirical gift planner supporting furniture and wardrobe clothing gifts with extended scroll limits; added a `250`-round preset and custom `1-999` rounds to NPC Chat; upgraded the Flower Workbench solver to the `M3/M1` breeding model with daily quality caps and 3 verified petunia recipes; added quality-based daily proficiency batch estimates, 38 staple tags, and bidirectional Miracle Feast detail links to the Recipe Workbench.
+- **All-Weather Six-Pond Overhaul**: Rebuilt 6-pond chain fishing around all-weather mask vision and SDF fishing (retiring the legacy calibration task and seeds), adding an all-weather relative sprint-ring detector, north-bank stop, pivot planner, and dedicated `SIX_POND` stats bucket.
+- **ONNX Benchmark & Launch Checks**: Added a built-in ONNX CPU/XNNPACK inference benchmark and rhythm free-press detector; game launch now distinguishes missing target packages and warns when the selected server mismatches the installed package.
+
+### Fixed
+
+- **Privacy Redaction & Remote Security**: Masked in-game phone header UIDs and removed plaintext UIDs from local paths; switched notification backup exports to a positive-field redaction allowlist; hardened webhook SSRF checks with explicit CGNAT opt-in and bounded DNS; required user confirmation before enabling Xiaomi USB security settings via Root; numbered bot stop buttons per profile with pre-stop auth rechecks, and persisted WeChat cursors with duplicate/stale filtering.
+- **Fishing, Woodcutting & Stamina Stability**: Guarded the reel loop against network-disconnect modals and post-overlay accidental recasts; added corner overshoot recovery and glide-compensated taps to pond fishing; eliminated a 1s horizon-return livelock in coastal patrol; added post-chop recentering, focus recovery, route-end catch-up, and failed side-turn rollback to woodcutting; treated a hidden quick-food slot without low-stamina cues as sufficient with a post-eat grace window, and ignored generic friend-island return fish toasts in harvest stats.
+- **Encyclopedia, Scheduler & Updater Fixes**: Replaced blind encyclopedia overwrites with a 5-gate stale cleanup proposal bound to account hashes; preserved collection marks when editing or scanning flower stock; refreshed exact-alarm status after privileged permission grants, revoked old `PendingIntent`s before arming the next alarm, and rechecked cancellation/deadlines before shutdown IPC; enforced `TRANSPORT_WIFI` on Wi-Fi-only auto-downloads, cached GitHub Release ETags per page, and kept the screen awake during foreground or PiP runs.
+
+### Optimized
+
+- Early-stopped flower inventory scans once required stock is met; wired green-grid phase locking, jump rules v2, and turn consensus into map navigation; shrank TCP Agent RPC timeouts immediately on child exit; preferred Google Maven mirrors in CI Gradle builds and removed `tracing-perfetto-binary` to avoid Debug native library collisions.
+
+## [0.4.12] - 2026-12-30
+
+### Added
+
+- **White-Line Pond KPI Telemetry**: Added structured debug KPI metrics for white-line pond fishing to measure cast hit rates and route pacing.
+
+### Fixed
+
+- Guarded against collinear visual-odometry stall false positives, isolated cast-gain priors per pond, and auto-switched to the fishing rod when unequipped.
+
+### Optimized
+
+- Tuned universal pond cast gain, 24Hz aim pacing, and recovery thresholds.
+
+## [0.4.11] - 2026-12-30
+
+### Added
+
+- **Six-Pond Turbo Cast & Tri-State Motion Engine**: Added an opt-in Six-Pond Turbo Cast toggle with scoped aim overrides; introduced the tri-state motion observability engine with full-viewport perimeter rings and sparse landmark tracking, unifying stall detection across coastal patrol, beachcombing, map navigation, and blueprint construction.
+- **Optional GitHub Token for Updates**: Supported an optional GitHub API token in update checks to avoid public-IP rate limits.
+
+### Fixed
+
+- Fixed visual-odometry snow masking on bright snowfields that previously misclassified motion.
+
+### Optimized
+
+- Tuned six-pond moving-turn transitions, turbo aim bounds, and eat cooldowns; added `2×2` sparse downsampling and anchor luma caching to reduce coastal vision CPU load.
+
+## [0.4.10] - 2026-12-29
+
+### Added
+
+- **Strict Launch Handshake & World-Ready Fast Path**: Added L4 launch handshakes, staged startup timeouts, and relaunch guards, fast-pathing immediately when the overworld HUD is already active.
+- **Per-Account Excluded Cooking Ingredients**: Added an excluded-ingredient picker that skips protected items during both plan generation and live stove slot selection.
+- **Display & Input Anomaly Ring Export**: Exported a bounded display and input anomaly ring buffer inside diagnostic `.zip` bundles.
+
+### Fixed
+
+- Blocked low-noise false retracts in audio bite detection and logged cast audio diagnostics; debounced visual low-stamina aborts and split hidden-food-slot stops; detected cold-start pond splashes for immediate retract and retry.
+
+## [0.4.9] - 2026-12-28
+
+### Added
+
+- **Planet Blueprint Live Construction & Region Extraction (L0–L3)**: Added a 29-tile color matcher, one-tap material replacer, wide-landscape canvas editor, UBLK live-cache parser and `1:1` region extractor (`blueprint_extract_region`), island-map location picker and automated flat-site planner (`blueprint_set_position` / `blueprint_auto_plan_site`), `3×3` road and white-line stamp compilers, 4-phase terrain/water runner with 3D parallax, and M-map location + camera-fly landmark locking.
+- **Portable Food-Bag Auto-Refill**: Added automatic quick-food slot refilling from the portable food bag with the `AutoRefillFoodBag` toggle.
+
+### Fixed
+
+- **Radiant Ingredient Protection in Cooking**: Classified cooking confirmation modals fail-closed via OCR and badges, automatically cancelling radiant and unknown confirmation dialogs (dropping the brittle color-only slot heuristic).
+- **Blueprint Geometry & SLAM Calibration**: Fixed `3×3` perspective homography fitting, dual vertex-cell grid offsets, NE-vertex (`+1,+1`) terrain/water brush anchoring, odd-width NVDB landmark `+1` offsets, sunny-grass green-preview false positives, zero-motion camera-pan retries, and right-side layer capsule OCR ROIs; aligned high-duty red-line release pacing.
+
+### Optimized
+
+- Interleaved coastal vision inference with chain fishing and deduplicated patrol steps; accelerated reel red-line detection and phase correlation.
+
+## [0.4.8] - 2026-12-27
+
+### Fixed
+
+- Auto-retracted active fishing lines before pond patrol movement and stall recovery; returned typed retract outcomes with stricter cancel guards.
+- Hardened active cast-waiting HUD checks and tool-wheel allowlists; ignored narrow white lines when checking dimmed reward cues.
+
+## [0.4.7] - 2026-12-27
+
+### Added
+
+- **Embedded 25-Class Unified HUD & Tool Classifier**: Compiled the resident C++ static INT8 `hud_icon_tiny` classifier directly into the Agent binary, accelerating multi-slot startup HUD gating, white-line pond fishing, axe checks, jump prompts, and light-background close `X` detection.
+- **Catch Card Settlement & Daily Pass Auto-Claim**: Added catch-card OCR settlement with backpack-model fallback; automatically claimed daily monthly/season pass popups across all tasks whenever the tool HUD disappears (scoped strictly to pass modals with post-clear latch reset).
+
+### Fixed
+
+- Resolved `v0.4.6` pond half-lit HUD deadlocks, dark red-knob false retracts, audio bite latency, idle interlocks, and non-fish catch OCR noise; calibrated reel-icon mode and red-only tension holds.
+- Calibrated `1280×720` cooking `3×3` card/detail ROIs and 4-tab accordion active colors, fixing back-navigation false successes and dynamic sea-wave eat false diffs.
+- Unified deep-sea safety masks and serpentine shoal sweeps in beachcombing with a stuck watchdog and OCR cooldown; fixed background permission failure step decoding, build/runtime inference log splitting, uncompressed framework log tail bounds, and OpenMP runtime pinning.
+
+### Optimized
+
+- Added one-shot subpixel calibration, locked-camera 360° decoupled kinematics, 4-ary heap A\*, dual-layer EDT obstacle clearance, and linear-light stitch shading to map navigation; switched beachcombing paths to octile A\* and early-exit Dijkstra while cutting blind OCR interrupts; added zero-copy reel background views and fast strict-red prescans while speeding up coastal turnarounds, fish alignment, and snow sprints.
+
+## [0.4.6] - 2026-12-27
+
+### Added
+
+- **3-Mode Beachcombing Overhaul & Dedicated Beach Stats**: Added 3 beachcombing sweep modes with hybrid routing, boustrophedon (serpentine) sweeps and grass return-to-shore planning, the `terrain_zones.bin` cross-island true-shoal classifier, 15-class marine multi-frame predictive capture, forward reef sliding, and an auto-sprint toggle; isolated beachcombing sessions from fishing stats with a dedicated beachcombing statistics screen (creature icons and shell/coral yield estimates).
+- **Multi-User Map Cache Discovery & UX Guards**: Resolved game map cache paths dynamically across Android multi-user spaces via Shizuku/Root; added a resolution warning dialog when disabling background virtual display; moved the "Disable Live Preview" toggle into Tasks auto-settings.
+
+### Fixed
+
+- Fixed warm-reuse failures, expired MediaProjection tokens, foreground-service timeouts, and in-process handle races during repeated privileged/Accessibility starts and stops; added virtual-display fallback hints and stepped phone-button presses on Huawei Android 11–12L devices.
+- Fixed unconditional double taps during auto-eat and overeat modal stalls; added vertical camera straightening, curve steering, low-texture snow odometry, and long-press pickup to white-line navigation; required 2-frame confirmation on relaxed audio bite thresholds and added fallback retract on non-idle red-knob cancels; fixed Footprints tap offsets, phone-menu idle loops, and false gift-code timeouts.
+
+## [0.4.5] - 2026-12-26
+
+### Added
+
+- **4,072-Class Unified Backpack Recognizer & NCNN Runtime**: Shipped the always-on `BackpackItemRecognizer` (v3.2 `4,072` backpack classes + `186` flower prototypes) powering neighbor gifting, Glenn fish selling, portable cookware, meteor opening, and flower build-bar recognition (with radiant-item anti-gift guards); added dynamic `libncnn.so` C-API inference with ARM64 `FP16 -> FP32` auto-fallback and mid-core affinity controls; retired on-disk `reticle_cls.onnx` in favor of embedded C++ weights; added model precision cards, an Auto virtual-display drawer, and an experimental disable-live-preview toggle.
+- **Bidirectional Recipe Workbench Sync & Telemetry/Log Quotas**: Linked the Recipe Workbench and Auto-Cooking planner bidirectionally with dual recipe/quality checks; upgraded self-hosted telemetry with Android 11+ WebP uploads, VPN-safe gating, 7-key C++/Kotlin lockstep UID redaction, and an 11-category capture allowlist; added SQLite log snapshot pruning and directory quotas; restored lock-free in-process `.so` hot-swap in Debug builds.
+
+### Fixed
+
+- **Coastal Patrol & Pier Escape Fixes**: Stopped dusk/daylight shallow water from being zeroed by star-grass fusion, vetoed bright winter snow false-ocean detections, eliminated convex-peninsula P/PD oscillation, fixed giant-pier blind-cliff aborts and wide-pier grass-edge deadlocks, capped 315° dock-departure overspins, and self-healed stuck rod-in-water stalls.
+- **Pond, Reeling & Shell Stability**: Fixed multi-fish misses, narrow-dike dry-cancel overshoots and reverse direction, daylight dragged red-knob detection, transient `touchDown` flickers, pull-line dead-hold watchdogs, missing-line 0% release deadlocks, and post-fight celebration recasts; fixed capturer mutexes, Accessibility barriers, dual-corrupt write guards, SSRF checks, and MCP log deduplication.
+
+### Optimized
+
+- **Fishing & OCR Throughput**: Added `AsyncCatchSettler`, `only_rec` fast-path OCR with dual-cache anti-hallucination gating, bit-exact fixed-point HSV LUTs, zero-copy `FrameBufferPool`, and row-major red-line morphology, syncing verified high-throughput `v040` pond defaults.
+- **Build & CI Speedups**: Fixed Gradle Configuration Cache compatibility and enabled it by default, switched `pi.zip` to single-pass packing, deduplicated multi-leg NDK builds in CI, and merged resource-pack checks into one process.
+
+## [0.4.4] - 2026-12-25
+
+### Added
+
+- **Six-Pond Fishing, Whitelisted Pond Visits & YellowPreempt Reeling**: Ported clockwise 6-pond fishing (`PetitSixPondFishing`), whitelisted pond visit approval, and terrace auto-jumping; added inter-frame hue hysteresis, red-line debounce latching, and round-2+ `YellowPreempt` tension relief to reeling; wired knock audio detection into manual and Exploration Assist auto-reeling.
+- **Compost Timer, Bazaar Helper & Radiant Gallery**: Added multi-slot compost countdowns, Starlight Bazaar rotation/buyout helper, and a local Radiant & Miracle Feast gallery (splitting radiant vs normal catches in stats); upgraded Flower Workbench breeding roadmaps, encyclopedia merge, and recipe filters; unified `Cooking_Plan` JSON across account backpack stock, multi-fish reserves, and dish yields.
+- **Android 14+ VDM Virtual Display, OEM Guides & Scheduler**: Added an Android 14+ VDM background virtual-display backend, unified ROM detection with 9-tier battery guides (HyperOS anti-dim, MagicOS proximity guard, ColorOS probe), `RecoveryJournal` crash recovery, cold-start alarm patrol, cross-midnight end windows, abortable countdown auto-shutdown, run-single-task, temporary config overrides, and GitHub Release ETag/304 auto-download policies.
+- **Navigation Tour Planner & Large-Pier Escape**: Added `SpotTour` weighted set-cover waypoint selection with directed `2-opt/Or-opt` tour optimization, large-pier centerline Dijkstra escape with 4-cell safety aprons, two-hit dynamic obstacle persistence, and `3×3` stair/bridge narrow-neck exemptions.
+
+### Fixed
+
+- Isolated touch slots per `displayId` with Android 14+ stuck-pointer self-healing; fixed foreground rotation refresh, foldable right-inset cooking offsets, stalled virtual-display rebuilds, and detach-before-force-stop ordering; switched Accessibility text input to UTF-8 byte bridging with in-flight call barriers.
+- Enforced real user-ID allowlists fail-closed on KOOK channels and Telegram groups; blocked privileged services from copying private game XMLs or relaxing `chmod`; unified per-account storage directories with fail-closed corruption handling; hardened shop anti-spend circuit breakers, return-home confirmation gates, river cast-timeout re-aiming, and snowy pond shadow-oscillation recovery; fixed 64-bit frame-stamp truncation, model-unload UAF, and `zlib` out-of-bounds reads.
+
+### Optimized
+
+- Added zero-ORT two-stage C++ reticle classification, ARM64 mid-core affinity binding, ABI/ISA-keyed ORT graph caches, `FrameMotionGate` segmentation reuse, cross-frame ROI pixel-fingerprint OCR short-circuit caching, lazy frame materialization, on-demand zero-alloc float32 FFT audio capture, and event-driven log flushing (eliminating 1Hz `pidof` forks); upgraded `beach_seg_int8` and 5 CPU `U8S8` quantized models.
+
+## [0.4.3] - 2026-12-25
+
+### Added
+
+- **Daily Friend Chat & Daily Neighbor Tasks**: Added two social routine tasks with compact visual config cards and `128×128` offline avatars for all 12 Stellar Bay neighbors.
+- **Map Navigation Options & Start-Point Pin**: Exposed dual navigation modes, checkpoint density, and navigation timeout in PI V2, plus task start-point pinning and initial waypoint reset in the Map Editor; improved flat-map stitching, 4-tier elevation modeling, and illumination-invariant pathfinding.
+- **6-Class `fish_det` & NNAPI Retirement**: Upgraded to 6-class dynamic `fish_det` (fusing bobber and aim-ring fallbacks), all 8 static INT8 vision models, and dual-verified jump-icon template matching; removed the crash-prone legacy NNAPI provider, probe, and settings in favor of CPU inference.
+
+### Fixed
+
+- Rewrote photo-mode multi-feature fingerprint detection with corrected exit coordinates and debouncing; fixed transitional false "no slot" errors and false-success states in Auto-Cooking; tightened single-run `on_error` screenshot time windows to prevent cross-run leakage.
+- Fixed false red-line tension counts after the reel wheel disappears, radiant dialogue OCR timing, stale segmentation caches after player shifts, per-class YOLO beach thresholds and strict crop sorting, false ORT spin violations on zero-model tasks, privileged background thread crash isolation, Release R8 `ProcessHandle` reflection, and MCP virtual-display `move_camera` `540px/s` gesture scaling.
+
+### Optimized
+
+- Added `8:3` NEON area resize and thread-local zero-alloc letterboxing, fixed-fishing EMA motion gating and 30Hz ZNCC aim tracking, parallel coastal seg+fish inference and pond pre-seg box reuse, native `480×288` low-angle woodcutting mask geometry, tight-ROI beach pickup with Top-2 crop throttling, and pre-clamped OCR cropping with center-toast pill gating.
 
 ## [0.4.2] - 2026-12-24
 
