@@ -47,8 +47,8 @@ class AndroidCommonTest {
     }
 
     @Test
-    fun `shipped locale filters retain traditional chinese alongside simplified chinese and english`() {
-        assertEquals(listOf("zh", "zh-rCN", "zh-rTW", "en"), SHIPPED_LOCALE_FILTERS)
+    fun `shipped locale filters retain simplified chinese and english only`() {
+        assertEquals(listOf("zh", "zh-rCN", "en"), SHIPPED_LOCALE_FILTERS)
     }
 
     @Test

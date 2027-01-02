@@ -1810,6 +1810,12 @@
     <string name="diag_error_code_fmt">%1$s</string>
     <string name="diag_error_node_fmt">Node: %1$s (%2$s)</string>
     <string name="diag_error_hint_label">Suggested Fix</string>
+    <string name="diag_error_cause_label">Likely cause</string>
+    <string name="diag_error_steps_label">Offline steps</string>
+    <string name="diag_open_official_doc">Official guide</string>
+    <string name="diag_open_browser_failed">No browser app available</string>
+    <string name="diag_action_open_settings_failed">Unable to open system settings</string>
+    <string name="diag_action_task_not_in_queue">Task is not in the active queue</string>
     <string name="diag_hint_vd_drifted">The game window drifted back to the primary display (the virtual display and Shizuku/Root are still connected). On Android 15 or emulators such as MuMu, shell (uid=2000) often lacks trusted isolated virtual display permissions. Grant Root, switch to the Root backend, and enable Root Preserve-UID (uid=0) in Settings to pin the game inside an isolated virtual display; without Root, disable freeform/fullscreen takeover or use Foreground mode.</string>
     <string name="diag_hint_vd_disconnected">Virtual display disconnected or target app left the display. Check Shizuku/Root status, disable battery optimization, and retry.</string>
     <string name="diag_hint_app_start_package_not_found">Target game package not found on this device. Please check your server/package settings.</string>

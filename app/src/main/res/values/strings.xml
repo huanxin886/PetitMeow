@@ -1805,6 +1805,12 @@
     <string name="diag_error_code_fmt">%1$s</string>
     <string name="diag_error_node_fmt">节点：%1$s（%2$s）</string>
     <string name="diag_error_hint_label">排查建议</string>
+    <string name="diag_error_cause_label">可能原因</string>
+    <string name="diag_error_steps_label">离线排查步骤</string>
+    <string name="diag_open_official_doc">官网图文详解</string>
+    <string name="diag_open_browser_failed">未找到可用的浏览器应用</string>
+    <string name="diag_action_open_settings_failed">无法打开对应系统设置页</string>
+    <string name="diag_action_task_not_in_queue">当前配置页未添加该任务，请切到任务队列查看</string>
     <string name="diag_hint_vd_drifted">游戏窗口已漂移回主屏（后台虚拟屏与 Shizuku/Root 并未断联）。常见于 Android 15 或 MuMu 等模拟器下 Shell(uid=2000) 缺少独立受信任虚拟屏权限。建议授予 Root 权限，在设置中切换「Root 后端」并开启「Root 保权(uid=0)」从源头固定到独立虚拟屏；若无 Root，请关闭自由窗口/应用自动全屏接管或改用前台模式。</string>
     <string name="diag_hint_vd_disconnected">后台虚拟屏已断开或目标应用离开虚拟屏。请检查 Shizuku/Root 连接、关闭系统省电杀后台限制后重试。</string>
     <string name="diag_hint_app_start_package_not_found">未在本机找到目标游戏包名，请检查服务器/包名设置</string>

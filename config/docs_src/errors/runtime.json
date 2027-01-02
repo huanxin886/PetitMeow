@@ -1,0 +1,552 @@
+{
+  "schema_version": 1,
+  "domain": "runtime",
+  "entries": [
+    {
+      "code": "AUTH_BINDER_PENDING", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_auth_binder_pending", "nextActionKey": "obs_action_open_shizuku_manager", "actionType": "OPEN_SHIZUKU_AUTH", "actionTarget": "",
+      "zh": {
+        "title": "Shizuku 服务未就绪", "nextActionLabel": "打开 Shizuku 授权",
+        "hint": "未连上 Shizuku 服务，无法发起授权。", "cause": "Shizuku 未启动，或手机重启后守护进程已停止。",
+        "steps": ["打开 Shizuku 确认状态为「正在运行」。", "Android 11+ 用无线调试启动；Android 10 连电脑跑一次 adb 启动脚本。"]
+      },
+      "en": {
+        "title": "Shizuku Not Running", "nextActionLabel": "Open Shizuku",
+        "hint": "Cannot reach Shizuku service to request access.", "cause": "Shizuku has not started or stopped after reboot.",
+        "steps": ["Open Shizuku and confirm status says Running.", "Start via Wireless debugging on Android 11+, or PC adb on Android 10."]
+      }
+    },
+    {
+      "code": "AUTH_DENIED", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_auth_denied", "nextActionKey": "obs_action_retry_auth", "actionType": "OPEN_SHIZUKU_AUTH", "actionTarget": "",
+      "zh": {
+        "title": "启动模式授权被拒", "nextActionLabel": "重新授权启动模式",
+        "hint": "Shizuku 或 Root 拒绝了星布喵权限请求。", "cause": "授权框被点拒绝，或管理器内关了星布喵开关。",
+        "steps": ["在 Shizuku「已授权应用」中打开星布喵。", "Root 用户在 Magisk、KernelSU 或 APatch 中放行星布喵。"]
+      },
+      "en": {
+        "title": "Backend Access Denied", "nextActionLabel": "Re-authorize startup mode",
+        "hint": "Shizuku or Root access was denied for PetitMeow.", "cause": "Permission prompt was declined or toggled off in manager.",
+        "steps": ["Enable PetitMeow under Authorized applications in Shizuku.", "Grant superuser access in Magisk, KernelSU, or APatch."]
+      }
+    },
+    {
+      "code": "AUTH_CALLBACK_TIMEOUT", "source": "ObservabilityErrorCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_auth_callback_timeout", "nextActionKey": "obs_action_recheck_auth", "actionType": "OPEN_SHIZUKU_AUTH", "actionTarget": "",
+      "zh": {
+        "title": "授权确认回调超时", "nextActionLabel": "重检授权状态",
+        "hint": "等待权限弹窗响应超时。", "cause": "弹窗退至后台未点击，或系统冻结了管理器进程。",
+        "steps": ["切到 Shizuku 或 Root 管理器前台确认弹窗。", "返回星布喵点击重检授权状态。"]
+      },
+      "en": {
+        "title": "Auth Callback Timeout", "nextActionLabel": "Recheck authorization",
+        "hint": "Timed out waiting for permission dialog response.", "cause": "Prompt stayed hidden in background or manager was frozen.",
+        "steps": ["Approve any pending prompt in Shizuku or Root manager.", "Return to PetitMeow and recheck authorization."]
+      }
+    },
+    {
+      "code": "AUTH_REQUEST_ERROR", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_auth_request_error", "nextActionKey": "obs_action_retry_auth", "actionType": "OPEN_SHIZUKU_AUTH", "actionTarget": "",
+      "zh": {
+        "title": "发起授权请求异常", "nextActionLabel": "重新授权启动模式",
+        "hint": "向 Shizuku 或 Root 请求权限时通信报错。", "cause": "管理器进程刚被系统回收，Binder 通道中途断开。",
+        "steps": ["打开 Shizuku 或 Root 管理器确认服务存活。", "回到「设置 / 启动模式」重新发起授权。"]
+      },
+      "en": {
+        "title": "Auth Request Error", "nextActionLabel": "Re-authorize startup mode",
+        "hint": "IPC error while requesting Shizuku or Root access.", "cause": "Privilege daemon was killed by OS during handshake.",
+        "steps": ["Confirm Shizuku or Root manager service is active.", "Request access again under Settings / Startup mode."]
+      }
+    },
+    {
+      "code": "AUTH_BACKEND_UNAVAILABLE", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_auth_backend_unavailable", "nextActionKey": "obs_action_switch_backend", "actionType": "SWITCH_BACKEND", "actionTarget": "",
+      "zh": {
+        "title": "所选启动模式不可用", "nextActionLabel": "切换启动模式",
+        "hint": "本机未安装或不支持当前选定的启动模式。", "cause": "选了 Shizuku 但未安装应用，或选了 Root 但设备无 Root。",
+        "steps": ["无 Root 手机先安装并启动 Shizuku。", "不便配特权后端时可在「启动模式」改选无障碍模式。"]
+      },
+      "en": {
+        "title": "Startup Mode Unavailable", "nextActionLabel": "Switch startup mode",
+        "hint": "Selected startup mode backend is missing on this device.", "cause": "Shizuku is not installed, or Root was picked without Root.",
+        "steps": ["Install and start Shizuku on unrooted phones first.", "Or switch Startup mode to Accessibility."]
+      }
+    },
+    {
+      "code": "SERVICE_BIND_DENIED", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_service_bind_denied", "nextActionKey": "obs_action_retry_auth", "actionType": "OPEN_SHIZUKU_AUTH", "actionTarget": "",
+      "zh": {
+        "title": "特权服务绑定被拒", "nextActionLabel": "重新授权启动模式",
+        "hint": "系统拒绝绑定后台特权运行服务。", "cause": "授权过期，或厂商权限监控拦截了跨进程绑定。",
+        "steps": ["在 Shizuku 或 Root 管理器重开一次星布喵开关。", "ColorOS 机型在开发者选项底部勾选「禁止权限监控」。"]
+      },
+      "en": {
+        "title": "Service Bind Denied", "nextActionLabel": "Re-authorize startup mode",
+        "hint": "System blocked binding to the privileged runner service.", "cause": "Auth expired or OEM permission monitor blocked IPC bind.",
+        "steps": ["Re-toggle PetitMeow inside Shizuku or Root manager.", "Enable Disable permission monitoring on ColorOS."]
+      }
+    },
+    {
+      "code": "SERVICE_BIND_TIMEOUT", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_service_bind_timeout", "nextActionKey": "obs_action_restart_privileged_service", "actionType": "OPEN_SHIZUKU_AUTH", "actionTarget": "",
+      "zh": {
+        "title": "特权服务连接超时", "nextActionLabel": "重连特权服务",
+        "hint": "拉起后台特权进程超时。", "cause": "省电策略冻结了 Shizuku，或低内存拖慢子进程启动。",
+        "steps": ["将星布喵、Shizuku 与游戏电池均设为「无限制」并加锁。", "在 Shizuku 内重启服务后返回重连。"]
+      },
+      "en": {
+        "title": "Service Bind Timeout", "nextActionLabel": "Reconnect service",
+        "hint": "Timed out connecting to the privileged runner service.", "cause": "Battery saver froze Shizuku or low RAM delayed startup.",
+        "steps": ["Set Unrestricted battery for PetitMeow, Shizuku, and the game.", "Restart Shizuku service and reconnect."]
+      }
+    },
+    {
+      "code": "SERVICE_BIND_ERROR", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_service_bind_error", "nextActionKey": "obs_action_restart_privileged_service", "actionType": "OPEN_SHIZUKU_AUTH", "actionTarget": "",
+      "zh": {
+        "title": "特权服务绑定出错", "nextActionLabel": "重连特权服务",
+        "hint": "连接后台特权服务时收到系统绑定错误。", "cause": "覆盖更新 APK 后旧版特权进程仍驻留内存。",
+        "steps": ["重启 Shizuku 服务，或强停并重开星布喵。", "Root 设备仍复现时重启一次手机或模拟器。"]
+      },
+      "en": {
+        "title": "Service Bind Error", "nextActionLabel": "Reconnect service",
+        "hint": "Android returned an error while binding runner daemon.", "cause": "Stale privileged daemon survived an APK update.",
+        "steps": ["Restart Shizuku, or force-stop and reopen PetitMeow.", "Reboot once on Root devices if needed."]
+      }
+    },
+    {
+      "code": "SERVICE_BINDER_DIED", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_service_binder_died", "nextActionKey": "obs_action_restart_privileged_service", "actionType": "OPEN_SHIZUKU_AUTH", "actionTarget": "",
+      "zh": {
+        "title": "特权服务中途断开", "nextActionLabel": "重连特权服务",
+        "hint": "特权进程运行中退出，Binder 连接中断。", "cause": "锁屏清内存或省电管家杀掉了 Shizuku 或特权子进程。",
+        "steps": ["将星布喵、Shizuku 与游戏电池均设为「无限制」并加锁。", "关闭系统「锁屏清理内存」，重启 Shizuku 后重连。"]
+      },
+      "en": {
+        "title": "Service Binder Died", "nextActionLabel": "Reconnect service",
+        "hint": "Privileged daemon exited mid-run and dropped Binder.", "cause": "OS low-memory or lock-screen cleaner killed the daemon.",
+        "steps": ["Set Unrestricted battery for PetitMeow, Shizuku, and the game.", "Disable lock-screen RAM cleanup and restart Shizuku."]
+      }
+    },
+    {
+      "code": "PI_ROOT_UNAVAILABLE", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_pi_root_unavailable", "nextActionKey": "obs_action_check_pi_directory", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "资源根目录不可访问", "nextActionLabel": "校验资源目录",
+        "hint": "特权进程读取不到星布喵的数据目录。", "cause": "装在应用分身、工作资料，或受挂载命名空间隔离。",
+        "steps": ["将星布喵装在手机主用户空间，勿放分身或隐私空间。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "Resource Root Inaccessible", "nextActionLabel": "Verify resource folder",
+        "hint": "Privileged daemon cannot access PetitMeow data path.", "cause": "Installed in Dual Apps, Work Profile, or isolated mount.",
+        "steps": ["Install PetitMeow in the primary user profile.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "PI_ENTRY_UNREADABLE", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_pi_entry_unreadable", "nextActionKey": "obs_action_reinstall_pi_resources", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "资源入口文件不可读", "nextActionLabel": "重新解压资源",
+        "hint": "找不到或无法读取 interface.json 清单。", "cause": "首次解包中断、存储写满，或清理软件误删了资源。",
+        "steps": ["确认手机剩余存储不少于 2 GB。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "Resource Entry Unreadable", "nextActionLabel": "Extract resources again",
+        "hint": "Cannot read the interface.json resource entry file.", "cause": "Unpacking interrupted, disk full, or cleaner deleted files.",
+        "steps": ["Ensure at least 2 GB of free internal storage.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "LOG_DIR_UNWRITABLE", "source": "ObservabilityErrorCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_log_dir_unwritable", "nextActionKey": "obs_action_export_local_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "日志目录不可写（已降级）", "nextActionLabel": "导出本地诊断包",
+        "hint": "本地日志目录无法写入，已切内存降级模式续跑。", "cause": "剩余存储极低或文件系统权限异常。",
+        "steps": ["当前任务不受阻断，但退出应用后未落盘明细会丢失。", "清理存储空间，需排查时及时导出本地诊断包。"]
+      },
+      "en": {
+        "title": "Log Folder Unwritable", "nextActionLabel": "Export local ZIP",
+        "hint": "Cannot write log files; continuing in memory-only mode.", "cause": "Storage is nearly full or folder permissions failed.",
+        "steps": ["Tasks keep running, though verbose logs reset on exit.", "Free disk space and export local ZIP promptly if needed."]
+      }
+    },
+    {
+      "code": "DISPLAY_CREATE_FAILED", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_display_create_failed", "nextActionKey": "obs_action_try_foreground_mode", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "创建后台虚拟屏失败", "nextActionLabel": "查看虚拟屏与运行模式",
+        "hint": "系统拒绝创建 1280x720 后台虚拟屏。", "cause": "Android 9 不支持虚拟屏，或定制系统封锁了离屏接口。",
+        "steps": ["Android 12+ 在「设置 / 虚拟屏模式」切换 Auto、Legacy 或 VDM。", "不支持虚拟屏的设备回首页切为「前台模式」。"]
+      },
+      "en": {
+        "title": "Virtual Display Failed", "nextActionLabel": "Check display settings",
+        "hint": "Android refused to create the 1280x720 virtual display.", "cause": "Android 9 lacks support or ROM blocked shell displays.",
+        "steps": ["Try Auto, Legacy, or VDM under Virtual display mode.", "Switch Run Mode on Home to Foreground if blocked."]
+      }
+    },
+    {
+      "code": "DISPLAY_GENERATION_STALE", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_display_generation_stale", "nextActionKey": "obs_action_restart_run", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "虚拟屏代次已过期", "nextActionLabel": "重新启动任务",
+        "hint": "绑定的虚拟屏已重建，已停机防点错屏幕。", "cause": "运行中改了显示设置，或特权服务重连刷新了虚拟屏。",
+        "steps": ["运行期间勿手动切换虚拟屏模式与分辨率。", "点击重新启动任务绑定新虚拟屏。"]
+      },
+      "en": {
+        "title": "Stale Display Generation", "nextActionLabel": "Restart run",
+        "hint": "Bound virtual display was recreated; stopped safely.", "cause": "Display settings changed mid-run or daemon reconnected.",
+        "steps": ["Do not change display settings while tasks are active.", "Restart run to bind to the current virtual display."]
+      }
+    },
+    {
+      "code": "DISPLAY_CONFIG_MISMATCH", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_display_config_mismatch", "nextActionKey": "obs_action_check_resolution_settings", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "画面尺寸与 720P 不符", "nextActionLabel": "检查后台模式分辨率",
+        "hint": "分配的画面尺寸与 1280x720 基准不一致，已拦截。", "cause": "系统「智能分辨率」缩放了表面，或手改了非标分辨率。",
+        "steps": ["华为与荣耀机型在系统显示设置中关闭「智能分辨率」。", "在「设置 / 后台模式分辨率」恢复默认 1280x720 基准。"]
+      },
+      "en": {
+        "title": "720P Size Mismatch", "nextActionLabel": "Check resolution",
+        "hint": "Display size differs from 1280x720 baseline; blocked.", "cause": "ROM Smart resolution rescaled surface or custom size set.",
+        "steps": ["Turn off Smart resolution on Huawei and Honor devices.", "Reset Background mode resolution in Settings to 1280x720."]
+      }
+    },
+    {
+      "code": "DISPLAY_TARGET_MISMATCH", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_display_target_mismatch", "nextActionKey": "obs_action_relaunch_on_target_display", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "游戏窗口漂移回主屏", "nextActionLabel": "重绑虚拟屏并重试",
+        "hint": "游戏离开了后台虚拟屏，跑到了物理主屏。", "cause": "点开了桌面游戏图标、游戏空间抢焦点，或 uid=2000 虚拟屏受限。",
+        "steps": ["把游戏移出系统「游戏空间」，挂机看画面请用实时预览。", "Root 设备开启设置「Root 保权兼容（云手机 / 模拟器 uid=0）」后重试。"]
+      },
+      "en": {
+        "title": "Game Drifted to Main Screen", "nextActionLabel": "Rebind and rerun",
+        "hint": "Petit Planet left virtual display onto primary screen.", "cause": "Launcher tapped, Game Space hijacked focus, or uid=2000 restricted.",
+        "steps": ["Remove game from Game Space and watch via Live Preview.", "On Root devices enable Root Preserve-UID Compat (uid=0)."]
+      }
+    },
+    {
+      "code": "DISPLAY_RESOLUTION_INVALID", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_display_resolution_invalid", "nextActionKey": "obs_action_check_resolution_settings", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "显示分辨率参数无效", "nextActionLabel": "检查后台模式分辨率",
+        "hint": "屏幕宽高为零或比例异常，无法建立坐标链。", "cause": "自定义分辨率有误，或游戏处于分屏与小窗模式。",
+        "steps": ["退出应用分屏和悬浮小窗，保持游戏全屏横屏。", "在「设置 / 后台模式分辨率」恢复默认 1280x720。"]
+      },
+      "en": {
+        "title": "Invalid Display Size", "nextActionLabel": "Check resolution",
+        "hint": "Screen dimensions are zero or invalid; mapping aborted.", "cause": "Invalid custom size or game is in split-screen/freeform.",
+        "steps": ["Exit split-screen or floating window mode.", "Restore default 1280x720 in Background mode resolution."]
+      }
+    },
+    {
+      "code": "CAPTURE_STALE", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_capture_stale", "nextActionKey": "obs_action_try_foreground_mode", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "截图画面流停滞", "nextActionLabel": "查看虚拟屏与运行模式",
+        "hint": "连续未采到新帧，游戏渲染或录屏流已冻结。", "cause": "兼容档虚拟屏下按电源键锁屏，或录屏选了「单个应用」断流。",
+        "steps": ["兼容档虚拟屏勿按电源键锁屏，改开快捷选项「运行时自动熄屏」。", "Android 14+ 录屏授权务必选「整个屏幕」。"]
+      },
+      "en": {
+        "title": "Capture Stream Stalled", "nextActionLabel": "Check display settings",
+        "hint": "Screen capture stopped delivering fresh frames.", "cause": "Locked phone in compatibility mode or picked A single app.",
+        "steps": ["Keep phone unlocked in compat mode; enable Turn the screen off while running.", "Select Entire screen on Android 14+ capture prompts."]
+      }
+    },
+    {
+      "code": "FRAME_WHITE_PERSISTENT", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_frame_white_persistent", "nextActionKey": "obs_action_try_foreground_mode", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "画面持续白屏超时", "nextActionLabel": "查看虚拟屏与运行模式",
+        "hint": "连续多帧纯白或无内容，超时未进游戏。", "cause": "游戏卡在首屏热更白屏，或驱动挂起了离屏渲染。",
+        "steps": ["先在主屏手动进一次游戏下完热更新。", "开启设置「虚拟屏防降帧焦点增强」，或切换虚拟屏/前台模式。"]
+      },
+      "en": {
+        "title": "Persistent White Screen", "nextActionLabel": "Check display settings",
+        "hint": "Frames stayed blank or white past startup timeout.", "cause": "Game stuck on splash patch or GPU paused off-screen render.",
+        "steps": ["Open the game manually once to finish in-game updates.", "Enable Virtual Display Focus Boost or try Foreground mode."]
+      }
+    },
+    {
+      "code": "TOUCH_MAPPING_UNVERIFIED", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_touch_mapping_unverified", "nextActionKey": "obs_action_check_resolution_settings", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "触控坐标校验未过", "nextActionLabel": "检查后台模式分辨率",
+        "hint": "截图与原生触控九点往返误差超标，已阻止点击。", "cause": "屏幕旋转未稳、刘海黑边变化，或游戏开着 UI 缩进。",
+        "steps": ["在游戏「手机 / 设置 / 显示」把「UI 缩进」设为 0。", "后台保持 1280x720；异形屏前台先在「实机校准」核对四角。"]
+      },
+      "en": {
+        "title": "Touch Mapping Unverified", "nextActionLabel": "Check resolution",
+        "hint": "Nine-point coordinate check exceeded tolerance.", "cause": "Rotation shifted, cutout changed, or UI Indent is non-zero.",
+        "steps": ["Set in-game UI Indent to 0 under Display settings.", "Use 1280x720 background or verify corners in Live Calibration."]
+      }
+    },
+    {
+      "code": "IME_POLICY_UNTRUSTED_SKIPPED", "source": "ObservabilityErrorCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_warn_ime_policy_skipped", "nextActionKey": "obs_action_none", "actionType": "NONE", "actionTarget": "",
+      "zh": {
+        "title": "虚拟屏输入法策略已跳过", "nextActionLabel": "无需额外操作",
+        "hint": "当前虚拟屏不支持独立输入法策略，已跳过并续跑。", "cause": "部分系统限制非受信任虚拟屏改输入法策略，不影响挂机。",
+        "steps": ["钓鱼、赶海与日常任务完全正常，无需处理。", "虚拟屏需打字时点预览栏内置悬浮键盘即可。"]
+      },
+      "en": {
+        "title": "IME Policy Skipped", "nextActionLabel": "No action needed",
+        "hint": "Skipped per-display IME policy; tasks continue normally.", "cause": "ROM restricts IME policy on untrusted virtual displays.",
+        "steps": ["Normal automation is unaffected; no action needed.", "Use the preview bar floating keyboard to type in-game."]
+      }
+    },
+    {
+      "code": "APP_START_PACKAGE_NOT_FOUND", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_app_start_package_not_found", "nextActionKey": "obs_action_check_game_server_package", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "未找到目标区服包名", "nextActionLabel": "检查启动服务器选项",
+        "hint": "本机未安装当前配置的游戏客户端包名。", "cause": "装了 B 服或国际服，但区服仍停在默认官服。",
+        "steps": ["确认《星布谷地》已安装且未被系统冻结停用。", "在当前任务选项修改 StartApp_Server（或在快捷选项调整全局 Game_ClientServer）。"]
+      },
+      "en": {
+        "title": "Game Package Not Found", "nextActionLabel": "Check StartApp_Server",
+        "hint": "Configured Petit Planet package is not installed.", "cause": "Bilibili or Global client installed while server is set to Official CN.",
+        "steps": ["Confirm Petit Planet is installed and not frozen.", "Change StartApp_Server in task options (or global Game_ClientServer in Options)."]
+      }
+    },
+    {
+      "code": "APP_START_ACTIVITY_FAILED", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_app_start_activity_failed", "nextActionKey": "obs_action_check_game_server_package", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "拉起游戏启动页失败", "nextActionLabel": "检查启动服务器选项",
+        "hint": "找到游戏包名，但系统拒绝启动主 Activity。", "cause": "系统拦截了后台关联启动，或游戏正在应用商店更新。",
+        "steps": ["在系统应用设置允许游戏「自启动」与「关联启动」。", "核对任务选项 StartApp_Server（或快捷选项中的全局 Game_ClientServer）后重试。"]
+      },
+      "en": {
+        "title": "Game Activity Launch Failed", "nextActionLabel": "Check StartApp_Server",
+        "hint": "Found package, yet Android blocked starting main activity.", "cause": "OEM blocked associated launch or game is updating.",
+        "steps": ["Allow Autostart and Associated launch for Petit Planet.", "Verify StartApp_Server in task options (or global Game_ClientServer in Options)."]
+      }
+    },
+    {
+      "code": "APP_START_PIN_FAILED", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_app_start_pin_failed", "nextActionKey": "obs_action_try_foreground_mode", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "游戏未能固定在虚拟屏", "nextActionLabel": "查看虚拟屏与运行模式",
+        "hint": "游戏启动后未能留在虚拟屏，弹回了物理主屏。", "cause": "系统「游戏空间」接管全屏，或 uid=2000 虚拟屏投递被拒。",
+        "steps": ["将《星布谷地》移出系统「游戏空间 / 游戏加速」。", "Root 设备开启「Root 保权兼容（云手机 / 模拟器 uid=0）」，无 Root 被拦时改前台模式。"]
+      },
+      "en": {
+        "title": "Virtual Display Pin Failed", "nextActionLabel": "Check display settings",
+        "hint": "Game opened on main screen instead of virtual display.", "cause": "Game Space hijacked window or uid=2000 pinning was denied.",
+        "steps": ["Remove Petit Planet from ROM Game Space / Game Turbo.", "Enable Root Preserve-UID Compat (uid=0) or use Foreground."]
+      }
+    },
+    {
+      "code": "APP_START_PROCESS_DEAD", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_app_start_process_dead", "nextActionKey": "obs_action_try_foreground_start", "actionType": "OPEN_BATTERY_OPTIMIZATION", "actionTarget": "",
+      "zh": {
+        "title": "游戏启动期进程退出", "nextActionLabel": "检查保活或手动进服",
+        "hint": "游戏刚拉起即退出，未能进入主世界。", "cause": "可用内存不足触发系统杀进程，或游戏本体闪退。",
+        "steps": ["将星布喵、Shizuku 与游戏电池均设为「无限制」并加锁。", "清理其他后台后先在主屏手动开一次游戏确认正常。"]
+      },
+      "en": {
+        "title": "Game Process Died on Boot", "nextActionLabel": "Check battery settings",
+        "hint": "Petit Planet exited right after launch before overworld.", "cause": "Low free RAM triggered OOM kill or game client crashed.",
+        "steps": ["Set Unrestricted battery for PetitMeow, Shizuku, and the game.", "Close other apps and test launching the game manually once."]
+      }
+    },
+    {
+      "code": "WORLD_HUD_TIMEOUT", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_world_hud_timeout", "nextActionKey": "obs_action_try_foreground_start", "actionType": "OPEN_BATTERY_OPTIMIZATION", "actionTarget": "",
+      "zh": {
+        "title": "等待主世界 HUD 超时", "nextActionLabel": "检查保活或手动进服",
+        "hint": "超时未识别到左上角手机等大世界界面标志。", "cause": "停在登录框、热更下载条，或停在子菜单且未开启动任务。",
+        "steps": ["在实时预览或游戏内点掉登录与更新弹窗回到大世界。", "队列首项勾选「启动并进入星布谷地」（PetitStartApp）。"]
+      },
+      "en": {
+        "title": "Overworld HUD Timeout", "nextActionLabel": "Check battery settings",
+        "hint": "Timed out waiting for the in-game overworld HUD.", "cause": "Stuck on login/update dialog or open menu without PetitStartApp.",
+        "steps": ["Clear login or patch prompts via Live Preview or in-game.", "Enable PetitStartApp at the top of your task queue."]
+      }
+    },
+    {
+      "code": "DEPENDENCY_NOT_READY", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_dependency_not_ready", "nextActionKey": "obs_action_inspect_primary_failure", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "前置进游未就绪已跳过", "nextActionLabel": "排查前置失败任务",
+        "hint": "前置进游检查未过，当前任务已零触控安全拦停。", "cause": "队列前面的 PetitStartApp 失败，导致主世界未就绪。",
+        "steps": ["上滑查看同轮诊断首条报错卡（如包名不符或进服超时）。", "先修复首条进游报错再重跑队列。"]
+      },
+      "en": {
+        "title": "Upstream World Not Ready", "nextActionLabel": "Inspect upstream task",
+        "hint": "Skipped with zero taps because upstream world check failed.", "cause": "Earlier PetitStartApp failed before reaching overworld.",
+        "steps": ["Check the first failed task card at the top of this report.", "Fix that startup error first, then rerun the queue."]
+      }
+    },
+    {
+      "code": "RESULT_MISSING", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_result_missing", "nextActionKey": "obs_action_update_or_restart_agent", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "原生 Agent 未写回结果", "nextActionLabel": "检查更新或重新解压资源",
+        "hint": "子进程已结束，但未找到结构化结果文件。", "cause": "C++ Agent 被系统强杀、崩溃，或资源与 APK 版本失配。",
+        "steps": ["展开下方「stderr 尾部日志」检查崩溃或低内存提示。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "Agent Result File Missing", "nextActionLabel": "Update or extract resources",
+        "hint": "Native agent exited without writing its result file.", "cause": "C++ child was killed by OS, crashed, or hit asset mismatch.",
+        "steps": ["Check stderr tail below for crash or OOM details.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "RUNNER_FRAMEWORK_FAILED", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_framework_failed", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "自动化框架派发失败", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "MaaFramework 执行器返回失败终态。", "cause": "节点模板加载失败、控制器断连，或框架内部异常。",
+        "steps": ["在「设置 / 开发者模式」运行「重新解压资源」。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Framework Dispatch Failed", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "MaaFramework tasker reported an execution failure.", "cause": "Node asset load failed, controller dropped, or engine faulted.",
+        "steps": ["Run Extract resources again under Settings / Developer Mode.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "USER_CANCELLED", "source": "ObservabilityErrorCode", "severity": "info", "docSlug": "troubleshooting",
+      "userHintKey": "obs_info_user_cancelled", "nextActionKey": "obs_action_none", "actionType": "NONE", "actionTarget": "",
+      "zh": {
+        "title": "已手动停止队列", "nextActionLabel": "无需额外操作",
+        "hint": "收到停止指令，全部虚拟触点已安全抬起。", "cause": "点击了停止按钮、按下音量键急停，或由通知栏/Bot 停止。",
+        "steps": ["正常手动停机记录，无需修复；随时可再点开始。"]
+      },
+      "en": {
+        "title": "Stopped by User", "nextActionLabel": "No action needed",
+        "hint": "Stopped on your command with all virtual touches released.", "cause": "Triggered via Stop button, Volume key, notification, or bot.",
+        "steps": ["Normal manual stop record; tap Start anytime to resume."]
+      }
+    },
+    {
+      "code": "PROCESS_INTERRUPTED", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_process_interrupted", "nextActionKey": "obs_action_restart_run", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "上轮运行被系统中断", "nextActionLabel": "重新启动任务",
+        "hint": "上轮挂机中主进程被系统回收或手机重启。", "cause": "省电杀后台、锁屏清内存、系统重启或耗尽电量。",
+        "steps": ["将星布喵、Shizuku 与游戏电池均设为「无限制」并加锁。", "在「任务页 / 快捷选项」开启「关闭实时预览」降负载。"]
+      },
+      "en": {
+        "title": "Previous Run Interrupted", "nextActionLabel": "Restart run",
+        "hint": "PetitMeow was killed by OS or device rebooted last run.", "cause": "OEM battery killer, lock-screen cleanup, or reboot occurred.",
+        "steps": ["Set Unrestricted battery for PetitMeow, Shizuku, and the game.", "Enable Disable live preview under Tasks / Options."]
+      }
+    },
+    {
+      "code": "PATROL_INLAND_EXIT", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_patrol_inland_exit", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "海岸巡逻偏入内陆停机", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "角色连续偏离海岸深入内陆，已主动停机。", "cause": "起点离海太远未开地图导航，或护眼滤镜干扰了海岸识别。",
+        "steps": ["站到海边沙滩或开启地图自动寻路，关闭屏幕变色滤镜。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Patrol Drifted Inland", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Character strayed inland from coast; stopped safely.", "cause": "Started far inland without map nav or color filter skewed vision.",
+        "steps": ["Start on beach or enable map nav, and disable color filters.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "PATROL_PIER_ENTRY", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_patrol_pier_entry", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "海岸巡逻卡入码头栈桥", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "角色走上栈桥且多次脱困未回到沙滩，已收尾停机。", "cause": "后台被锁 15 FPS 导致转向滞后，或岸边地形导入栈桥。",
+        "steps": ["开启设置「虚拟屏防降帧焦点增强」，并在任务内启用「深度脱卡（拜访星球回家）」。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Patrol Stuck on Pier", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Character walked onto pier and hit the escape retry limit.", "cause": "15 FPS throttling delayed steering onto dock planks.",
+        "steps": ["Enable Virtual Display Focus Boost and CoastalFish_VisitUnstuck.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "PATROL_LOCATION_UNVERIFIED", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_patrol_location_unverified", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "巡逻坐标核验失败", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "多次检测地图与海岸均未能确认当前坐标。", "cause": "未跑过初始化岛屿地图，或大地图被弹窗遮挡。",
+        "steps": ["先运行一次「初始化岛屿地图」（PetitIslandMapInit）。", "确认 1280x720 与游戏 UI 缩进 0，仍失败则导出脱敏诊断包。"]
+      },
+      "en": {
+        "title": "Patrol Position Unverified", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Failed to confirm map or shore position across retries.", "cause": "Island map cache uninitialized or popup blocked world map.",
+        "steps": ["Run PetitIslandMapInit once to build local map cache.", "Keep 1280x720 with UI Indent 0; export ZIP if repeated."]
+      }
+    },
+    {
+      "code": "OCR_NOT_FOUND", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_ocr_not_found", "nextActionKey": "obs_action_check_ocr_step", "actionType": "OPEN_CALIBRATION", "actionTarget": "",
+      "zh": {
+        "title": "文字识别未找到目标词", "nextActionLabel": "打开实机校准",
+        "hint": "指定区域内未读到预期文字，已放弃点击。", "cause": "异形屏挖孔偏移、游戏语言不符，或菜单尚未加载完。",
+        "steps": ["后台保持 1280x720 且游戏「UI 缩进」设为 0。", "异形屏前台运行请打开「实机校准」核对对应 ROI 识别框。"]
+      },
+      "en": {
+        "title": "Target OCR Text Missing", "nextActionLabel": "Open Live Calibration",
+        "hint": "Expected text was not detected in the target ROI.", "cause": "Cutout shifted ROI, game language differed, or menu lagged.",
+        "steps": ["Keep background at 1280x720 with in-game UI Indent at 0.", "Verify the OCR ROI slot in Live Calibration for foreground."]
+      }
+    },
+    {
+      "code": "OCR_AMBIGUOUS", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_ocr_ambiguous", "nextActionKey": "obs_action_narrow_ocr_roi", "actionType": "OPEN_CALIBRATION", "actionTarget": "",
+      "zh": {
+        "title": "文字识别命中多处重名", "nextActionLabel": "前往校准收窄识别框",
+        "hint": "识别框内同时出现多处匹配词条，已停手防点错。", "cause": "自定义 ROI 框过大纳入相邻行，或浮层文字重叠。",
+        "steps": ["关掉遮挡列表的游戏聊天窗或横幅。", "在「实机校准」收窄该槽位 ROI 或恢复单槽默认。"]
+      },
+      "en": {
+        "title": "Ambiguous OCR Matches", "nextActionLabel": "Narrow ROI in Calibration",
+        "hint": "Multiple matching text hits in ROI; tap aborted safely.", "cause": "Oversized custom ROI included neighbor rows or overlays.",
+        "steps": ["Close overlapping in-game chat panels or banners.", "Narrow or reset that ROI slot in Live Calibration."]
+      }
+    },
+    {
+      "code": "LOG_STORE_DEGRADED", "source": "ObservabilityErrorCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_warn_diagnostics_incomplete", "nextActionKey": "obs_action_free_storage_or_export", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "日志库降级（保关键事件）", "nextActionLabel": "清理空间或导出诊断",
+        "hint": "日志库写入受限，已保留关键报错并省略次要流水。", "cause": "手机存储吃紧或本地 SQLite 遇到写入瓶颈。",
+        "steps": ["当前任务与首因错误记录均不受影响。", "清理存储空间，或在「设置 / 日志与诊断」清理旧归档。"]
+      },
+      "en": {
+        "title": "Log Store Degraded", "nextActionLabel": "Free space or export ZIP",
+        "hint": "SQLite write limited; critical errors kept, verbose lines dropped.", "cause": "Tight device storage or local database I/O bottleneck.",
+        "steps": ["Task execution and root-cause records remain intact.", "Free disk space or prune old log archives in Settings."]
+      }
+    },
+    {
+      "code": "SCREENSHOT_REDACTION_FAILED", "source": "ObservabilityErrorCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_warn_screenshot_omitted", "nextActionKey": "obs_action_none", "actionType": "NONE", "actionTarget": "",
+      "zh": {
+        "title": "未过脱敏截图已跳过导出", "nextActionLabel": "无需额外操作",
+        "hint": "某张截图未能完成 UID 涂黑，已拒绝打入诊断包。", "cause": "截图文件残缺或解码内存不足。",
+        "steps": ["未打码原图绝不外发，可直接提交当前脱敏诊断 ZIP。"]
+      },
+      "en": {
+        "title": "Unmasked Screenshot Omitted", "nextActionLabel": "No action needed",
+        "hint": "A screenshot failed UID masking and was omitted from ZIP.", "cause": "Truncated image file or low RAM during redaction.",
+        "steps": ["Raw images are never exported; share the redacted ZIP as-is."]
+      }
+    },
+    {
+      "code": "UNKNOWN", "source": "ObservabilityErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_unknown", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "未归类运行异常", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "捕获到当前词典未收录的错误码，原始证据已保留。", "cause": "热更实验任务的新增状态码，或罕见环境异常。",
+        "steps": ["展开下方「最近日志」与「stderr 尾部日志」查看最后动作。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Unclassified Runtime Error", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Recorded an unlisted error code; raw evidence preserved.", "cause": "New hotfixed task code or uncommon environment fault.",
+        "steps": ["Inspect Recent Logs and stderr tail below.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    }
+  ]
+}

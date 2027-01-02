@@ -47,12 +47,15 @@ import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.diagnostics.DiagnosticAction
+import com.aliothmoon.maafw.i18n.AppLocales
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.runner.LiveRunMetricsSnapshot
 import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunLogSnapshot
 import com.aliothmoon.maafw.runner.RunLogTaskStatus
 import com.aliothmoon.maafw.runner.groupRunLog
+import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.telemetry.AgentDiagTailBus
 import com.aliothmoon.maafw.telemetry.ErrorHintKind
 import com.aliothmoon.maafw.telemetry.RunDiagnosticReport
@@ -93,6 +96,9 @@ fun RunDiagnosticsSheet(
     onDismiss: () -> Unit,
     initialTab: Int = DIAG_TAB_SUMMARY,
     focusTaskId: String? = null,
+    onIntent: (SessionIntent) -> Unit = {},
+    onJumpSettingAnchor: (String) -> Unit = {},
+    onOpenTaskOptions: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     var selectedTab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
@@ -267,6 +273,7 @@ fun RunDiagnosticsSheet(
                     }
 
                     selectedTab == DIAG_TAB_ERRORS -> {
+                        val isEnglish = AppLocales.currentProjectTag().equals("en", ignoreCase = true)
                         ErrorsAndLogsTab(
                             report = activeReport,
                             runLog = runLog,
@@ -275,6 +282,29 @@ fun RunDiagnosticsSheet(
                             onCopyRedacted = { text ->
                                 context.getSystemService(ClipboardManager::class.java)
                                     ?.setPrimaryClip(ClipData.newPlainText("PetitMeow Diagnostics", text))
+                            },
+                            onExecuteAction = { action, task, target, docSlug ->
+                                dispatchDiagnosticAction(
+                                    context = context,
+                                    action = action,
+                                    task = task,
+                                    actionTarget = target,
+                                    docSlug = docSlug,
+                                    isEnglish = isEnglish,
+                                    onIntent = onIntent,
+                                    onJumpSettingAnchor = onJumpSettingAnchor,
+                                    onOpenTaskOptions = onOpenTaskOptions,
+                                    onExportLogs = onExportLogs,
+                                    onDismissSheet = onDismiss,
+                                )
+                            },
+                            onOpenOfficialDoc = { docSlug, code, en ->
+                                openOfficialErrorGuide(
+                                    context = context,
+                                    docSlug = docSlug,
+                                    errorCode = code,
+                                    isEnglish = en,
+                                )
                             },
                         )
                     }

@@ -50,6 +50,7 @@ REQUIRED_STRING_FILES = (
     "strings.xml",
     "strings_album_sync.xml",
     "strings_daily_checklist.xml",
+    "strings_obs_generated.xml",
 )
 SOURCE_ROOT = PROJECT_ROOT / "app" / "src" / "main" / "java"
 ALLOWLIST = PROJECT_ROOT / "scripts" / "chinese_literal_allowlist.tsv"
@@ -365,6 +366,12 @@ def check() -> int:
             for k, qty, en_t in plural_cjk_in_en:
                 print(f"    - {k}[{qty}]: {en_t}")
 
+    # 5) 校验 Kotlin ObservabilityErrorCode 全量 obs_* userHintKey / nextActionKey 在双语生成 XML 中 100% 存在
+    obs_xml_zh = VALUES_DIR / "strings_obs_generated.xml"
+    obs_xml_en = VALUES_EN_DIR / "strings_obs_generated.xml"
+    if obs_xml_zh.is_file() and obs_xml_en.is_file():
+        errors += check_obs_error_string_keys(obs_xml_zh, obs_xml_en)
+
     print()
     print(
         f"校验完成:覆盖 {len(common_files)} 个资源文件({', '.join(common_files)}), "
@@ -373,6 +380,41 @@ def check() -> int:
         f"错误 {errors},警告 {warns}。"
     )
     return errors
+
+
+def check_obs_error_string_keys(zh_obs_xml: Path, en_obs_xml: Path) -> int:
+    """校验 ObservabilityErrorCode 声明的全部 userHintKey 与 nextActionKey 在双语 strings_obs_generated.xml 中齐全。"""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import build_docs_ssot
+
+    catalog = build_docs_ssot.extract_kotlin_observability_catalog(PROJECT_ROOT)
+    required_keys = catalog.all_user_hint_keys | catalog.all_next_action_keys
+    zh_vals, _ = parse_strings(zh_obs_xml)
+    en_vals, _ = parse_strings(en_obs_xml)
+
+    errs = 0
+    missing_zh = sorted(required_keys - set(zh_vals))
+    missing_en = sorted(required_keys - set(en_vals))
+    if missing_zh:
+        errs += len(missing_zh)
+        print(f"[错误] values/strings_obs_generated.xml 缺失 {len(missing_zh)} 个 obs_* 键: {missing_zh[:10]}")
+    if missing_en:
+        errs += len(missing_en)
+        print(f"[错误] values-en/strings_obs_generated.xml 缺失 {len(missing_en)} 个 obs_* 键: {missing_en[:10]}")
+
+    obs_kt = PROJECT_ROOT / "app" / "src" / "main" / "java" / "com" / "aliothmoon" / "maafw" / "diagnostics" / "ObsErrorStrings.kt"
+    if not obs_kt.is_file():
+        errs += 1
+        print("[错误] 缺少强类型映射文件 app/src/main/java/com/aliothmoon/maafw/diagnostics/ObsErrorStrings.kt")
+    else:
+        kt_src = obs_kt.read_text(encoding="utf-8")
+        missing_kt_refs = sorted(k for k in required_keys if f"R.string.{k}" not in kt_src)
+        if missing_kt_refs:
+            errs += len(missing_kt_refs)
+            print(f"[错误] ObsErrorStrings.kt 缺少 {len(missing_kt_refs)} 个 R.string.obs_* 静态引用: {missing_kt_refs[:10]}")
+    return errs
 
 
 def _string_end(src: str, start: int) -> int:

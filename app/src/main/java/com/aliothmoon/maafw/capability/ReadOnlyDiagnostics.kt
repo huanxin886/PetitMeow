@@ -5,6 +5,8 @@ import com.aliothmoon.maafw.calibration.CalibrationCatalog
 import com.aliothmoon.maafw.calibration.CalibrationStorage
 import com.aliothmoon.maafw.config.passwordPlaintexts
 import com.aliothmoon.maafw.constant.AppFiles
+import com.aliothmoon.maafw.diagnostics.HelpIndexDocument
+import com.aliothmoon.maafw.diagnostics.HelpIndexRepository
 import com.aliothmoon.maafw.domain.OptionDefinition
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.ProjectDefinition
@@ -20,6 +22,7 @@ import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.telemetry.TelemetryScrubber
 import io.github.huanxin886.petitmeow.core.crypto.sha256Hex
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -82,11 +85,13 @@ private fun resolveCapabilityInventoryCounts(platform: CapabilityPlatform): Capa
 }
 
 internal fun executeReadManual(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
-    val sections = loadManualSections(platform)
+    val helpIndex = HelpIndexRepository.load(platform.piRootOrNull())
+    val sections = loadManualSections(platform, helpIndex)
     val requested = args.optString("section")
     if (requested == null) {
         return CapabilityResult.Success(
             buildJsonObject {
+                put("source", if (helpIndex != null) "help_index" else "runtime_fallback")
                 put("count", sections.size)
                 put(
                     "sections",
@@ -105,6 +110,52 @@ internal fun executeReadManual(platform: CapabilityPlatform, args: JsonObject): 
             },
         )
     }
+
+    // 支持按精确错误码（如 GUARD_TOOL_BROKEN / error/GUARD_TOOL_BROKEN）或任务名（如 PetitFixedFishing / task/PetitFixedFishing）直查
+    if (helpIndex != null) {
+        val trimmed = requested.trim()
+        val errorLookupKey = trimmed.removePrefix("error/").removePrefix("errors/")
+        helpIndex.findError(errorLookupKey)?.let { err ->
+            val enCopy = err.en
+            val body = buildString {
+                appendLine("Code: ${err.code} (${err.source} / ${err.severity} / ${err.retryPolicy})")
+                if (enCopy.title.isNotBlank()) appendLine("Title: ${enCopy.title}")
+                if (enCopy.cause.isNotBlank()) appendLine("Cause: ${enCopy.cause}")
+                if (enCopy.hint.isNotBlank()) appendLine("Hint: ${enCopy.hint}")
+                appendLine("Action: ${err.actionType}" + if (enCopy.nextActionLabel.isNotBlank()) " (${enCopy.nextActionLabel})" else "")
+                if (enCopy.steps.isNotEmpty()) {
+                    appendLine("Steps:")
+                    enCopy.steps.forEachIndexed { idx, step -> appendLine("${idx + 1}. $step") }
+                }
+            }.trimEnd()
+            return CapabilityResult.Success(
+                buildJsonObject {
+                    put("section", "error/${err.code}")
+                    put("title", "${err.code} ${enCopy.title}".trim())
+                    put("content", body)
+                },
+            )
+        }
+
+        val taskLookupKey = trimmed.removePrefix("task/").removePrefix("tasks/")
+        helpIndex.findTask(taskLookupKey)?.let { task ->
+            val body = buildString {
+                appendLine("Task: ${task.name} (${task.label})")
+                appendLine("Groups: ${task.groups.joinToString(", ")} | Maturity: ${task.maturity}")
+                if (task.description.isNotBlank()) appendLine("Description: ${task.description}")
+                val optDetail = task.options.joinToString(", ").ifEmpty { "${task.effectiveOptionCount} configured option(s)" }
+                appendLine("Options (${task.effectiveOptionCount}): $optDetail")
+            }.trimEnd()
+            return CapabilityResult.Success(
+                buildJsonObject {
+                    put("section", "task/${task.name}")
+                    put("title", "${task.name} (${task.label})")
+                    put("content", body)
+                },
+            )
+        }
+    }
+
     val needle = requested.lowercase(Locale.ROOT)
     val matched = sections.firstOrNull { it.first.equals(needle, ignoreCase = true) }
         ?: sections.firstOrNull { it.first.lowercase(Locale.ROOT).contains(needle) || it.second.lowercase(Locale.ROOT).contains(needle) }
@@ -121,41 +172,75 @@ internal fun executeReadManual(platform: CapabilityPlatform, args: JsonObject): 
     )
 }
 
-private fun loadManualSections(platform: CapabilityPlatform): List<Triple<String, String, String>> {
+/**
+ * 基于 SSOT `help_index.json`（缺失时安全降级为运行时实时统计）组装结构化手册章节，
+ * 彻底移除旧版扫盘不存在的 `docs/` Markdown 文件与过时静态硬编码计数。
+ */
+private fun loadManualSections(
+    platform: CapabilityPlatform,
+    helpIndex: HelpIndexDocument? = HelpIndexRepository.load(platform.piRootOrNull()),
+): List<Triple<String, String, String>> {
+    val counts = resolveCapabilityInventoryCounts(platform)
     val sections = mutableListOf<Triple<String, String, String>>()
-    val piRoot = platform.piRootOrNull()
-    val docPaths = listOf(
-        "docs/zh/user/manual.md",
-        "docs/en/user/manual.md",
-        "docs/zh/user/setup-backends.md",
-        "docs/en/user/setup-backends.md",
-        "docs/zh/user/calibration-guide.md",
-        "docs/en/user/calibration-guide.md",
-    )
-    val externalDocs = (docPaths + "README.md")
-        .mapNotNull { rel -> piRoot?.let { File(it, rel) } }
-        .filter { it.isFile }
-        .distinctBy { it.nameWithoutExtension }
 
-    for (doc in externalDocs) {
-        val text = runCatching { doc.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
-        splitMarkdownSections(doc.nameWithoutExtension, text).forEach { sections += it }
-    }
+    if (helpIndex != null) {
+        val c = helpIndex.counts
+        sections += Triple(
+            "overview",
+            "PetitMeow Overview (v${helpIndex.version.ifBlank { platform.appVersion() }})",
+            buildString {
+                appendLine("Version: ${helpIndex.version.ifBlank { platform.appVersion() }}")
+                appendLine("Inventory: ${c.tasks} tasks across ${c.groups} groups, ${c.presets} presets, ${c.options} options, ${c.errors} troubleshooting entries (${c.observabilityErrors} ObservabilityErrorCode).")
+                appendLine("MCP capabilities: ${counts.totalTools} tools (${counts.readOnlyTools} READ_ONLY, ${counts.configWriteTools} CONFIG_WRITE, ${counts.virtualDisplayControlTools} VIRTUAL_DISPLAY_CONTROL) + ${counts.resources} read-only resources.")
+                appendLine("Control backends: Shizuku (background virtual display), Root (background virtual display), Accessibility (foreground single-finger only). Baseline resolution: 1280x720 with bottom-right UID auto-masking.")
+            }.trimEnd(),
+        )
 
-    val loadedAssetPrefixes = externalDocs.mapTo(mutableSetOf()) { it.nameWithoutExtension }
-    for (assetPath in docPaths) {
-        val prefix = assetPath.substringAfterLast('/').substringBeforeLast('.')
-        if (prefix in loadedAssetPrefixes) continue
-        val text = platform.readBundledAssetText(assetPath) ?: continue
-        loadedAssetPrefixes += prefix
-        splitMarkdownSections(prefix, text).forEach { sections += it }
-    }
+        sections += Triple(
+            "tasks",
+            "Tasks & Groups (${helpIndex.tasks.size} tasks / ${helpIndex.groups.size} groups)",
+            buildString {
+                val tasksByGroup = helpIndex.tasks.groupBy { it.groups.firstOrNull() ?: "other" }
+                for (group in helpIndex.groups) {
+                    val items = tasksByGroup[group.name].orEmpty()
+                    appendLine("### ${group.name} (${group.label}, ${items.size} tasks)")
+                    for (t in items) {
+                        val descSuffix = if (t.description.isNotBlank()) " - ${t.description}" else ""
+                        appendLine("- ${t.name} [${t.maturity}] (${t.effectiveOptionCount} opts): ${t.label}$descSuffix")
+                    }
+                }
+            }.trimEnd(),
+        )
 
-    if (sections.isEmpty()) {
+        sections += Triple(
+            "presets",
+            "Built-in Presets (${helpIndex.presets.size})",
+            buildString {
+                for (p in helpIndex.presets) {
+                    val enabled = p.enabledTasks.joinToString(", ").ifEmpty { "none" }
+                    val descSuffix = if (p.description.isNotBlank()) " ${p.description}" else ""
+                    appendLine("- ${p.name} (${p.label}): enabled=[$enabled].$descSuffix")
+                }
+            }.trimEnd(),
+        )
+
+        sections += Triple(
+            "error-codes",
+            "Error Codes & Troubleshooting (${helpIndex.errors.size})",
+            buildString {
+                appendLine("Query a specific code with read_manual(section=\"<ERROR_CODE>\") for detailed steps.")
+                for (err in helpIndex.errors) {
+                    val enCopy = err.en
+                    val summary = enCopy.title.ifBlank { enCopy.hint }
+                    appendLine("- ${err.code} [${err.severity}] (${err.actionType}): $summary")
+                }
+            }.trimEnd(),
+        )
+    } else {
         sections += Triple(
             "overview",
             "PetitMeow Mobile Overview",
-            "PetitMeow runs Star Valley automation on Android via MaaFramework and libpetit_agent.so.\n" +
+            "PetitMeow runs Petit Planet automation on Android via MaaFramework and libpetit_agent.so.\n" +
                 "Supported control backends: Shizuku (background virtual display), Root (background virtual display), and Accessibility (foreground single-finger only).\n" +
                 "Virtual display coordinates are normalized to 1280x720 (MatchHeight scaling) with bottom-right UID auto-masking.",
         )
@@ -166,51 +251,35 @@ private fun loadManualSections(platform: CapabilityPlatform): List<Triple<String
                 "- Root: Starts the privileged RemoteService via su with the same isolated MaaFwVirtualDisplay.\n" +
                 "- Accessibility: Single-finger foreground control via MediaProjection + AccessibilityService. Requires explicit in-app confirmation; multi-touch pinch is rejected.",
         )
-        val counts = resolveCapabilityInventoryCounts(platform)
-        sections += Triple(
-            "permission-tiers",
-            "Capability Permission Tiers",
-            "Total registered capabilities: ${counts.totalTools} tools + ${counts.resources} read-only resources.\n" +
-                "- READ_ONLY (${counts.readOnlyTools} tools + ${counts.resources} resources): Status, task catalog, logs, backups, anchors, runtime health, diagnostic bundle export, island maps, resource inspection, and blueprint read/diff.\n" +
-                "- CONFIG_WRITE (${counts.configWriteTools} tools): Task toggles/order/options, atomic batch (up to 50 ops), 20-slot backup & restore, session overrides (max 64), runtime reload, anchor/map overrides, redeem codes, resource management, and blueprint editing.\n" +
-                "- VIRTUAL_DISPLAY_CONTROL (${counts.virtualDisplayControlTools} tools): Virtual display lifecycle, screen capture (UID masked by default), camera/joystick/click/swipe/hold/pinch/text input, task/blueprint execution, offline C++ probe, and offline PP-OCRv6.",
-        )
-        sections += Triple(
-            "calibration-guide",
-            "Calibration Anchors & Safe Zones",
-            "Base reference: 1280x720, MatchHeight scaling, 9-grid anchors (top_left..bottom_right).\n" +
-                "- Total point slots: ${CalibrationCatalog.pointSlots.size} (${CalibrationCatalog.pointSlots.joinToString { it.key }})\n" +
-                "- Total ROI slots: ${CalibrationCatalog.roiSlots.size}\n" +
-                "- Key mobile defaults: camera_drag_center=(660,290), joystick_center=(266,523), jump_button=(992,411), cast_button=(1136,546), unity_bar_dismiss=(1215,668).\n" +
-                "- Custom overrides are stored under <piRoot>/overrides/profiles/<w>x<h>.json and templates under <piRoot>/overrides/images/.",
-        )
+    }
+
+    sections += Triple(
+        "permission-tiers",
+        "Capability Permission Tiers",
+        "Total registered capabilities: ${counts.totalTools} tools + ${counts.resources} read-only resources.\n" +
+            "- READ_ONLY (${counts.readOnlyTools} tools + ${counts.resources} resources): Status, task catalog, logs, backups, anchors, runtime health, diagnostic bundle export, island maps, resource inspection, and blueprint read/diff.\n" +
+            "- CONFIG_WRITE (${counts.configWriteTools} tools): Task toggles/order/options, atomic batch (up to 50 ops), 20-slot backup & restore, session overrides (max 64), runtime reload, anchor/map overrides, redeem codes, resource management, and blueprint editing.\n" +
+            "- VIRTUAL_DISPLAY_CONTROL (${counts.virtualDisplayControlTools} tools): Virtual display lifecycle, screen capture (UID masked by default), camera/joystick/click/swipe/hold/pinch/text input, task/blueprint execution, offline C++ probe, and offline PP-OCRv6.",
+    )
+    sections += Triple(
+        "calibration-guide",
+        "Calibration Anchors & Safe Zones",
+        "Base reference: 1280x720, MatchHeight scaling, 9-grid anchors (top_left..bottom_right).\n" +
+            "- Total point slots: ${CalibrationCatalog.pointSlots.size} (${CalibrationCatalog.pointSlots.joinToString { it.key }})\n" +
+            "- Total ROI slots: ${CalibrationCatalog.roiSlots.size}\n" +
+            "- Custom overrides are stored under <piRoot>/overrides/profiles/<w>x<h>.json and templates under <piRoot>/overrides/images/.",
+    )
+    if (helpIndex == null) {
         sections += Triple(
             "troubleshooting",
             "Safety & Troubleshooting",
-            "- If virtual display touch fails, call get_virtual_display_status and ensure display_id > 0.\n" +
+            "- Registered ObservabilityErrorCode catalog entries: ${ObservabilityErrorCode.catalog.size}.\n" +
+                "- If virtual display touch fails, call get_virtual_display_status and ensure display_id > 0.\n" +
                 "- Run verify_runtime_health to confirm libpetit_agent.so, libMaaFramework.so, template inventory, and ONNX SHA-256 digests.\n" +
-                "- All log outputs and OCR hits are filtered for bottom-right UID and scrubbed with TelemetryScrubber.\n" +
-                "- Before any configuration write, an automatic backup is created in ai-backups/ (latest 20 retained).",
+                "- All log outputs and OCR hits are filtered for bottom-right UID and scrubbed with TelemetryScrubber.",
         )
     }
     return sections
-}
-
-private fun splitMarkdownSections(prefix: String, markdown: String): List<Triple<String, String, String>> {
-    if (markdown.isBlank()) return emptyList()
-    val chunks = markdown.split(Regex("(?m)^(?=##\\s+)"))
-    val out = mutableListOf<Triple<String, String, String>>()
-    chunks.forEachIndexed { idx, chunk ->
-        val trimmed = chunk.trim()
-        if (trimmed.isEmpty()) return@forEachIndexed
-        val firstLine = trimmed.lineSequence().first().trimStart('#').trim()
-        val slug = firstLine.lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9]+"), "-")
-            .trim('-')
-            .ifEmpty { "section-$idx" }
-        out += Triple("$prefix/$slug", firstLine.ifEmpty { prefix }, trimmed)
-    }
-    return out
 }
 
 internal fun buildFullManualMarkdown(platform: CapabilityPlatform): String =

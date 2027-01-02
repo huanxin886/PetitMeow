@@ -1,0 +1,524 @@
+{
+  "schema_version": 1,
+  "domain": "precheck_and_visit",
+  "entries": [
+    {
+      "code": "API_BELOW_MIN", "source": "DeviceConfigIssueCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_OFFICIAL_DOC", "actionTarget": "",
+      "zh": {
+        "title": "系统低于 Android 9", "nextActionLabel": "查看系统要求",
+        "hint": "系统 API 低于 28（Android 9），无法运行原生组件。", "cause": "原生引擎最低需 Android 9，后台虚拟屏需 Android 10+。",
+        "steps": ["升级设备系统至 Android 10 及以上。", "无法升级时换用 Android 10+ 的 64 位手机或模拟器。"]
+      },
+      "en": {
+        "title": "Below Android 9 Minimum", "nextActionLabel": "View requirements",
+        "hint": "API below 28 (Android 9); native runtime cannot load.", "cause": "Runtime needs Android 9+; virtual display needs Android 10+.",
+        "steps": ["Update OS to Android 10 or newer if available.", "Otherwise use a 64-bit Android 10+ device or emulator."]
+      }
+    },
+    {
+      "code": "UNSUPPORTED_32BIT_ABI", "source": "DeviceConfigIssueCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_OFFICIAL_DOC", "actionTarget": "",
+      "zh": {
+        "title": "缺少 64 位指令集", "nextActionLabel": "查看选包指南",
+        "hint": "仅支持 32 位 ABI，无法运行 64 位游戏与视觉库。", "cause": "32 位系统或 32 位模拟器缺少 arm64-v8a 与 x86_64 支持。",
+        "steps": ["模拟器请在多开器新建「Android 12（64 位）」实例。", "32 位老旧真机请更换 64 位设备。"]
+      },
+      "en": {
+        "title": "64-Bit ABI Required", "nextActionLabel": "View package guide",
+        "hint": "32-bit only OS cannot load 64-bit vision libraries.", "cause": "Lacks arm64-v8a and x86_64 64-bit execution support.",
+        "steps": ["Create a 64-bit Android 12 instance in your emulator.", "Switch from 32-bit phones to a 64-bit device."]
+      }
+    },
+    {
+      "code": "EMULATOR_MISSING_X86_64_LIBS", "source": "DeviceConfigIssueCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_OFFICIAL_DOC", "actionTarget": "",
+      "zh": {
+        "title": "模拟器误装纯 arm64 包", "nextActionLabel": "下载对应安装包",
+        "hint": "x86_64 模拟器当前 APK 缺 x86_64 原生桥接库。", "cause": "装了手机专用的 arm64 分包，特权服务无法跨架构加载。",
+        "steps": ["到官网下载 x86_64 模拟器包或 universal 通用包。", "直接覆盖安装即可保留配置。"]
+      },
+      "en": {
+        "title": "Missing x86_64 Emulator Libs", "nextActionLabel": "View download guide",
+        "hint": "arm64-only APK on x86_64 emulator lacks bridge libs.", "cause": "Phone arm64 split APK omits x86_64 native libraries.",
+        "steps": ["Download the x86_64 or universal APK from official site.", "Install over current app to keep settings."]
+      }
+    },
+    {
+      "code": "SINGLE_CORE_CPU", "source": "DeviceConfigIssueCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_OFFICIAL_DOC", "actionTarget": "",
+      "zh": {
+        "title": "仅分配单核 CPU", "nextActionLabel": "查看硬件门槛",
+        "hint": "当前仅 1 核 CPU，无法同时跑游戏与视觉识别。", "cause": "模拟器或云手机只分配了 1 个虚拟核心。",
+        "steps": ["在模拟器设置将 CPU 调至 4 核以上并重启。", "云手机请更换 4 核以上实例。"]
+      },
+      "en": {
+        "title": "Single-Core CPU Detected", "nextActionLabel": "View hardware tiers",
+        "hint": "Only 1 CPU core detected; cannot run game plus vision.", "cause": "Emulator or cloud VM was allocated 1 vCPU.",
+        "steps": ["Assign 4+ CPU cores in emulator settings and reboot.", "Upgrade cloud phone to a 4+ vCPU tier."]
+      }
+    },
+    {
+      "code": "CRITICALLY_LOW_CPU_FREQ", "source": "DeviceConfigIssueCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_OFFICIAL_DOC", "actionTarget": "",
+      "zh": {
+        "title": "CPU 主频低于 1.6 GHz", "nextActionLabel": "查看硬件门槛",
+        "hint": "最高主频低于 1.6 GHz，游戏与识别均难以流畅运行。", "cause": "老旧入门芯片或开启了严苛省电限频。",
+        "steps": ["先关闭系统「超级省电 / 性能限制」后重检。", "硬件本身低于 1.6 GHz 建议换骁龙 855 档以上设备。"]
+      },
+      "en": {
+        "title": "CPU Clock Under 1.6 GHz", "nextActionLabel": "View hardware tiers",
+        "hint": "Max CPU clock below 1.6 GHz; too slow for game and vision.", "cause": "Entry-level legacy chip or strict battery clock cap.",
+        "steps": ["Disable Ultra Battery Saver or CPU limiters and recheck.", "Move to a Snapdragon 855+ class phone or PC emulator."]
+      }
+    },
+    {
+      "code": "CRITICALLY_LOW_TOTAL_RAM", "source": "DeviceConfigIssueCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_OFFICIAL_DOC", "actionTarget": "",
+      "zh": {
+        "title": "总内存低于 6 GB 门槛", "nextActionLabel": "查看硬件门槛",
+        "hint": "物理内存低于游戏 6 GB 最低线（内核可见不足 4.5 GiB）。", "cause": "4 GB 设备同时开游戏与视觉模型必触发系统杀进程。",
+        "steps": ["模拟器请把运行内存调至 8 GB（8192 MB）以上。", "4 GB 手机建议换用 8 GB+ 内存设备。"]
+      },
+      "en": {
+        "title": "Total RAM Under 6 GB", "nextActionLabel": "View hardware tiers",
+        "hint": "Total RAM below game's 6 GB minimum (under 4.5 GiB kernel).", "cause": "4 GB devices hit immediate OOM kills running game + vision.",
+        "steps": ["Raise emulator RAM to 8 GB (8192 MB)+ and reboot.", "Use an 8 GB+ RAM phone for physical runs."]
+      }
+    },
+    {
+      "code": "CRITICALLY_LOW_STORAGE", "source": "DeviceConfigIssueCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "剩余存储少于 512 MiB", "nextActionLabel": "清理后重校验",
+        "hint": "可用存储低于 512 MiB，无法解包资源与保存日志。", "cause": "存储已满会阻断资源解压与配置落盘。",
+        "steps": ["清理无用文件，至少腾出 2 GB 以上空间。", "清理后回星布喵重检或重校验资源。"]
+      },
+      "en": {
+        "title": "Free Storage Under 512 MiB", "nextActionLabel": "Reverify resources",
+        "hint": "Less than 512 MiB free; cannot unpack assets or write logs.", "cause": "Full disk blocks extraction and atomic saves.",
+        "steps": ["Free at least 2 GB of internal storage.", "Recheck config or reverify resources afterward."]
+      }
+    },
+    {
+      "code": "RESOURCE_PACK_FAILED", "source": "DeviceConfigIssueCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "内置资源包校验失败", "nextActionLabel": "重新解压资源",
+        "hint": "核心流水线或模型未解包就绪，无法启动任务。", "cause": "解包中断、热更文件损坏或空间不足。",
+        "steps": ["确认剩余存储大于 2 GB。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "Resource Pack Broken", "nextActionLabel": "Extract resources again",
+        "hint": "Core assets failed unpack or verification; cannot start.", "cause": "Interrupted unpack, corrupt hotfix, or full storage.",
+        "steps": ["Ensure 2 GB+ free internal storage.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "API_NO_VIRTUAL_DISPLAY", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "SWITCH_BACKEND", "actionTarget": "",
+      "zh": {
+        "title": "Android 9 仅支持前台模式", "nextActionLabel": "查看启动模式",
+        "hint": "Android 9（API 28）不支持后台虚拟屏，仅限前台运行。", "cause": "Android 10 起才支持离屏虚拟显示。",
+        "steps": ["首页「运行模式」保持前台即可正常使用。", "需后台息屏挂机请换 Android 10+ 设备。"]
+      },
+      "en": {
+        "title": "Android 9 Foreground Only", "nextActionLabel": "Open Startup mode",
+        "hint": "Android 9 (API 28) lacks virtual displays; foreground only.", "cause": "Background virtual displays require Android 10+.",
+        "steps": ["Run in Foreground mode on the Home tab.", "Use an Android 10+ device for background virtual display."]
+      }
+    },
+    {
+      "code": "LOW_CPU_CORES_SERIAL_ONLY", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "JUMP_SETTING_INFERENCE", "actionTarget": "",
+      "zh": {
+        "title": "核心较少已限制单线程推理", "nextActionLabel": "打开性能、预览与推理",
+        "hint": "CPU 不足 4 核，已锁 1 线程串行推理防卡顿。", "cause": "双核或三核跑并发模型会挤占游戏渲染。",
+        "steps": ["模拟器可调至 4 核或 8 核开启双模型并发。", "在「任务页 / 快捷选项」开启「关闭实时预览」降负载。"]
+      },
+      "en": {
+        "title": "Low Cores (Serial Only)", "nextActionLabel": "Open Performance, Preview and AI",
+        "hint": "Under 4 CPU cores; capped at 1 thread without parallel models.", "cause": "Multi-thread vision on 2 to 3 cores starves rendering.",
+        "steps": ["Assign 4 to 8 CPU cores on emulators.", "Enable Disable live preview under Tasks / Options."]
+      }
+    },
+    {
+      "code": "LOW_CPU_FREQ", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "JUMP_SETTING_INFERENCE", "actionTarget": "",
+      "zh": {
+        "title": "CPU 主频偏低（1.6 至 2.2 GHz）", "nextActionLabel": "打开性能、预览与推理",
+        "hint": "主频偏低或受限频，识别与控竿可能变慢。", "cause": "入门核心、开启了省电模式，或云机低频核。",
+        "steps": ["关闭系统省电模式并运行「ONNX 模型推理测速」。", "在「任务页 / 快捷选项」开启「关闭实时预览」降负载。"]
+      },
+      "en": {
+        "title": "Modest CPU Clock", "nextActionLabel": "Open Performance, Preview and AI",
+        "hint": "CPU clock is 1.6 to 2.2 GHz; vision reactions may lag.", "cause": "Efficiency cores, Battery Saver, or low-clock cloud vCPU.",
+        "steps": ["Turn off Battery Saver and run ONNX Model Benchmark.", "Enable Disable live preview under Tasks / Options."]
+      }
+    },
+    {
+      "code": "TIGHT_TOTAL_RAM", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_BATTERY_OPTIMIZATION", "actionTarget": "",
+      "zh": {
+        "title": "6 GB 总内存余量偏紧", "nextActionLabel": "配置省电保活",
+        "hint": "内存刚达 6 GB 最低线，后台同开易被系统清内存。", "cause": "6 GB 机型可用仅约 5 GiB，多留后台极易杀进程。",
+        "steps": ["开跑前清空其他后台，关掉系统「内存扩展 / 内存融合」。", "将星布喵、Shizuku 与游戏电池均设为「无限制」并加锁。"]
+      },
+      "en": {
+        "title": "Tight 6 GB Total RAM", "nextActionLabel": "Open battery settings",
+        "hint": "RAM barely meets 6 GB minimum, risking background kills.", "cause": "6 GB phones have ~5 GiB usable; extra apps trigger OOM.",
+        "steps": ["Close other apps and disable ROM RAM Plus swap.", "Set Unrestricted battery for PetitMeow, Shizuku, and the game."]
+      }
+    },
+    {
+      "code": "LOW_AVAILABLE_RAM", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_BATTERY_OPTIMIZATION", "actionTarget": "",
+      "zh": {
+        "title": "当前空闲内存不足 1 GiB", "nextActionLabel": "检查后台与保活",
+        "hint": "此刻可用 RAM 偏低，直接启动易中途被杀。", "cause": "其他驻留应用占满了物理内存。",
+        "steps": ["在最近任务划掉无关应用。", "在「任务页 / 快捷选项」开启「关闭实时预览」降负载。"]
+      },
+      "en": {
+        "title": "Low Free RAM (Under 1 GiB)", "nextActionLabel": "Check battery settings",
+        "hint": "Available RAM is below 1 GiB; risks mid-run OOM kills.", "cause": "Resident background apps are consuming free RAM.",
+        "steps": ["Clear unused apps from Recents first.", "Enable Disable live preview under Tasks / Options."]
+      }
+    },
+    {
+      "code": "LOW_STORAGE_HEADROOM", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "剩余存储偏紧（不足 2 GiB）", "nextActionLabel": "检查存储与资源",
+        "hint": "可用存储在 512 MiB 到 2 GiB 间，建图或热更可能写满。", "cause": "存储余量较少（游戏本体更新另需 12 GB+）。",
+        "steps": ["建议清理出 3 到 5 GB 空闲存储。", "可在「设置 / 日志与诊断」清理旧日志归档。"]
+      },
+      "en": {
+        "title": "Tight Storage (Under 2 GiB)", "nextActionLabel": "Check storage",
+        "hint": "Free space is 512 MiB to 2 GiB; caches or updates may fail.", "cause": "Low disk headroom (game client separately needs 12 GB+).",
+        "steps": ["Keep 3 to 5 GB free by clearing unused media.", "Prune old log archives in Settings."]
+      }
+    },
+    {
+      "code": "HARDWARE_PROBE_INCOMPLETE", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "NONE", "actionTarget": "",
+      "zh": {
+        "title": "部分硬件指标读取受限", "nextActionLabel": "无需额外操作",
+        "hint": "系统隐藏了部分内存或主频读数，评级按保守档估算。", "cause": "定制 ROM 或云手机沙盒屏蔽了硬件状态节点。",
+        "steps": ["不影响任务执行，可运行「ONNX 模型推理测速」看真实速度。"]
+      },
+      "en": {
+        "title": "Hardware Probe Restricted", "nextActionLabel": "No action needed",
+        "hint": "Some RAM or clock metrics hidden by ROM; conservative tier.", "cause": "ROM or cloud sandbox hides hardware sysfs nodes.",
+        "steps": ["Tasks run normally; use ONNX Model Benchmark for real timings."]
+      }
+    },
+    {
+      "code": "ACCESSIBILITY_BACKEND_DEGRADED", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "SWITCH_BACKEND", "actionTarget": "",
+      "zh": {
+        "title": "无障碍前台降级模式", "nextActionLabel": "切换启动模式",
+        "hint": "仅限主屏亮屏运行，多指与红线控竿均为保守降级档。", "cause": "无障碍接口无后台虚拟屏，也不支持 45 毫秒高频脉冲。",
+        "steps": ["前台试跑在 Android 14+ 录屏框务必选「整个屏幕」。", "需后台挂机与精准控竿，Android 10+ 建议在「启动模式」改选 Shizuku 或 Root。"]
+      },
+      "en": {
+        "title": "Accessibility Degraded Mode", "nextActionLabel": "Switch startup mode",
+        "hint": "Foreground-only with single-touch and relaxed fishing pulses.", "cause": "Accessibility lacks virtual display and 45 ms pulses.",
+        "steps": ["Pick Entire screen on Android 14+ capture dialogs.", "Select Shizuku or Root in Startup mode on Android 10+ for background play."]
+      }
+    },
+    {
+      "code": "PRIVILEGED_BACKEND_UNAVAILABLE", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "SWITCH_BACKEND", "actionTarget": "",
+      "zh": {
+        "title": "所选特权后端未就绪", "nextActionLabel": "配置启动模式",
+        "hint": "本机尚未安装或启动所选的 Shizuku / Root 后端。", "cause": "Shizuku 未启动，或选了 Root 但无超级用户权限。",
+        "steps": ["Android 11+ 无 Root 手机装 Shizuku 用无线调试配对启动。", "临时前台使用可先在「启动模式」切到无障碍模式。"]
+      },
+      "en": {
+        "title": "Privileged Backend Not Ready", "nextActionLabel": "Configure startup mode",
+        "hint": "Configured Shizuku or Root backend is not active yet.", "cause": "Shizuku is not running or Root lacks superuser manager.",
+        "steps": ["Start Shizuku via Wireless debugging on Android 11+.", "Or switch Startup mode to Accessibility for foreground runs."]
+      }
+    },
+    {
+      "code": "RESOURCE_PACK_INITIALIZING", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "内置资源正在后台解包", "nextActionLabel": "稍候重试",
+        "hint": "首启或更新后的资源解压尚未完成。", "cause": "后台正在校验并解压模板与本地视觉模型。",
+        "steps": ["等 5 到 15 秒直至首页资源显示就绪后再点开始。"]
+      },
+      "en": {
+        "title": "Resources Still Unpacking", "nextActionLabel": "Retry shortly",
+        "hint": "Initial or update asset extraction is still running.", "cause": "Templates and vision models are unpacking in background.",
+        "steps": ["Wait 5 to 15 seconds until Home resource card reads Ready."]
+      }
+    },
+    {
+      "code": "VISION_MODELS_MISSING", "source": "DeviceConfigIssueCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "部分视觉模型缺失", "nextActionLabel": "重新解压资源",
+        "hint": "已装模型少于清单数，受影响任务将退回传统视觉。", "cause": "解包或热更中断漏掉了部分 ONNX 模型。",
+        "steps": ["在「设置 / 开发者模式」运行「重新解压资源」。", "完成后运行「检查本机配置」确认模型全满。"]
+      },
+      "en": {
+        "title": "Some Vision Models Missing", "nextActionLabel": "Extract resources again",
+        "hint": "Fewer models installed than expected; classical CV fallback.", "cause": "Interrupted unpack or partial hotfix omitted ONNX files.",
+        "steps": ["Run Extract resources again under Settings / Developer Mode.", "Run Check Device Config afterward to verify full count."]
+      }
+    },
+    {
+      "code": "framework-not-loaded", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "MaaFramework 核心库未加载", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "无法加载 libMaaFramework 原生动态库。", "cause": "APK 架构分包不匹配（如模拟器装了纯 arm64 包）或安装残缺。",
+        "steps": ["模拟器覆盖装 x86_64 或 universal 包，真机装 arm64 或 universal 包。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Framework Library Load Failed", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Could not load libMaaFramework native library.", "cause": "APK ABI mismatch (arm64 APK on x86_64 emulator) or bad install.",
+        "steps": ["Reinstall matching x86_64, arm64, or universal official APK.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "bridge-not-loaded", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_SHIZUKU_AUTH", "actionTarget": "",
+      "zh": {
+        "title": "原生桥接库 libbridge 未加载", "nextActionLabel": "重连特权服务",
+        "hint": "特权服务未能载入原生屏幕与触控桥接库。", "cause": "模拟器缺 x86_64 库，或更新 APK 后旧特权进程未重启。",
+        "steps": ["重启 Shizuku 服务（Root 强停重开星布喵）。", "模拟器请安装含 x86_64 的 APK。"]
+      },
+      "en": {
+        "title": "Native Bridge Not Loaded", "nextActionLabel": "Reconnect service",
+        "hint": "Privileged daemon failed loading libbridge.so.", "cause": "Missing x86_64 emulator libs or stale daemon after update.",
+        "steps": ["Restart Shizuku or force-stop PetitMeow to reload bridge.", "Install x86_64 or universal APK on PC emulators."]
+      }
+    },
+    {
+      "code": "capture-not-started", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "主屏截图采集未启动", "nextActionLabel": "查看显示设置",
+        "hint": "前台模式未能建立主屏幕采集流。", "cause": "录屏弹窗点取消、选了「单个应用」，或后端未连接。",
+        "steps": ["无障碍授录屏时点允许，Android 14+ 必选「整个屏幕」。", "Shizuku/Root 前台模式先确认后端已连接。"]
+      },
+      "en": {
+        "title": "Primary Capture Not Started", "nextActionLabel": "Check display settings",
+        "hint": "Foreground mode failed opening main screen capture.", "cause": "MediaProjection cancelled, set to single app, or disconnected.",
+        "steps": ["Approve capture and pick Entire screen on Android 14+.", "Confirm Shizuku/Root reads Connected first."]
+      }
+    },
+    {
+      "code": "display-not-started", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "后台虚拟屏未启动", "nextActionLabel": "查看虚拟屏设置",
+        "hint": "准备后台运行时目标虚拟屏未就绪。", "cause": "特权后端断连、Android 9 不支持，或虚拟屏模式被拒。",
+        "steps": ["确认 Shizuku/Root 在线，虚拟屏模式选「自动（优先 Legacy）」。", "不支持虚拟屏的机型回首页切「前台模式」。"]
+      },
+      "en": {
+        "title": "Virtual Display Not Started", "nextActionLabel": "Check virtual display",
+        "hint": "Background virtual display was not active at run start.", "cause": "Backend dropped, Android 9 device, or Legacy/VDM failed.",
+        "steps": ["Verify backend connection and set Virtual display mode to Auto.", "Switch Run Mode on Home to Foreground if unsupported."]
+      }
+    },
+    {
+      "code": "resource-create", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "创建 MaaResource 失败", "nextActionLabel": "重新解压资源",
+        "hint": "分配底层资源实例句柄失败。", "cause": "可用内存极低或原生引擎异常。",
+        "steps": ["清理后台应用，强停并重开星布喵。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "MaaResource Create Failed", "nextActionLabel": "Extract resources again",
+        "hint": "Failed allocating native MaaResource handle.", "cause": "Critically low free RAM or engine state error.",
+        "steps": ["Close background apps and reopen PetitMeow.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "resource-option", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "JUMP_SETTING_INFERENCE", "actionTarget": "",
+      "zh": {
+        "title": "推理加速选项设置失败", "nextActionLabel": "打开性能、预览与推理",
+        "hint": "写入推理后端参数被底层拒绝。", "cause": "设备架构或驱动不支持当前所选推理后端。",
+        "steps": ["在「设置 / 性能、预览与推理」改选 CPU ORT INT8（2 至 4 线程）。", "或切回「自动」后重新开始。"]
+      },
+      "en": {
+        "title": "Inference Option Rejected", "nextActionLabel": "Open Performance, Preview and AI",
+        "hint": "MaaResource rejected selected inference provider option.", "cause": "Device ABI or driver does not support chosen provider.",
+        "steps": ["Select CPU ORT INT8 (2 to 4 threads) under Performance, Preview and AI.", "Or switch back to Auto and restart."]
+      }
+    },
+    {
+      "code": "resource-load", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "加载流水线资源包失败", "nextActionLabel": "重新解压资源",
+        "hint": "读取 pipeline JSON 或模板目录失败。", "cause": "资源解包残缺，或 overrides 自定义 JSON 语法有误。",
+        "steps": ["在「设置 / 开发者模式」运行「重新解压资源」。", "移出 overrides 下手改文件后重试。"]
+      },
+      "en": {
+        "title": "Resource Bundle Load Failed", "nextActionLabel": "Extract resources again",
+        "hint": "Failed loading pipeline JSONs or template assets.", "cause": "Incomplete unpack or syntax error in overrides JSON.",
+        "steps": ["Run Extract resources again under Settings / Developer Mode.", "Remove custom files from overrides and retry."]
+      }
+    },
+    {
+      "code": "controller-create", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_DEVELOPER_SETTINGS", "actionTarget": "",
+      "zh": {
+        "title": "创建触控控制器失败", "nextActionLabel": "打开开发者选项",
+        "hint": "初始化原生或无障碍控制器未成功。", "cause": "无障碍服务被系统关闭，或特权授权刚失效。",
+        "steps": ["无障碍模式去系统设置开启星布喵（Android 13+ 置灰时先点应用详情右上角「允许受限制的设置」）。", "特权模式重连后端并检查开发者选项。"]
+      },
+      "en": {
+        "title": "Controller Create Failed", "nextActionLabel": "Open Developer options",
+        "hint": "Could not instantiate native or accessibility controller.", "cause": "Accessibility turned off or Shizuku/Root permission dropped.",
+        "steps": ["Re-enable Accessibility (allow restricted settings in App info on Android 13+).", "Reconnect Shizuku/Root and verify Developer options."]
+      }
+    },
+    {
+      "code": "controller-connect", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_DEVELOPER_SETTINGS", "actionTarget": "",
+      "zh": {
+        "title": "控制器握手连接失败", "nextActionLabel": "打开开发者选项",
+        "hint": "建立首帧截图与触控注入连接失败。", "cause": "厂商安全调试开关拦截了输入注入。",
+        "steps": ["小米/vivo 开「USB 调试（安全设置）」，ColorOS 勾选「禁止权限监控」。", "Android 10 云手机开设置「Root 保权兼容（云手机 / 模拟器 uid=0）」。"]
+      },
+      "en": {
+        "title": "Controller Connect Failed", "nextActionLabel": "Open Developer options",
+        "hint": "Failed connecting screen capture and touch injection.", "cause": "OEM security toggles blocked simulated touch input.",
+        "steps": ["Enable USB debugging (Security settings) or Disable permission monitoring.", "Enable Root Preserve-UID Compat (uid=0) on Android 10 cloud phones."]
+      }
+    },
+    {
+      "code": "tasker-create", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "创建执行器 MaaTasker 失败", "nextActionLabel": "重新启动任务",
+        "hint": "底层调度器实例分配失败。", "cause": "空闲内存见底或上轮停机回收尚未结束。",
+        "steps": ["等 2 秒并清理闲置后台后重按开始。", "持续失败时强停并重开星布喵。"]
+      },
+      "en": {
+        "title": "Tasker Creation Failed", "nextActionLabel": "Restart run",
+        "hint": "Could not allocate native MaaTasker scheduler.", "cause": "Low free RAM or prior run teardown still finishing.",
+        "steps": ["Wait 2 seconds, close unused apps, and tap Start.", "Force-stop and reopen PetitMeow if repeated."]
+      }
+    },
+    {
+      "code": "tasker-bind", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "执行器绑定资源失败", "nextActionLabel": "重新解压资源",
+        "hint": "将资源与控制器装配到 MaaTasker 失败。", "cause": "装配前资源或控制器句柄已失效。",
+        "steps": ["在「启动模式」重连一次确保绿灯在线。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "Tasker Bind Failed", "nextActionLabel": "Extract resources again",
+        "hint": "Failed binding resource and controller onto MaaTasker.", "cause": "Resource or controller handle invalidated before bind.",
+        "steps": ["Reconnect Startup mode and confirm Connected.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "agent-sinks", "source": "PrepareFailureCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_SHIZUKU_AUTH", "actionTarget": "",
+      "zh": {
+        "title": "注册原生 Agent 通道失败", "nextActionLabel": "重连特权服务",
+        "hint": "登记 C++ Agent 事件与自定义动作通道失败。", "cause": "本地 socket 管道受阻或残留了旧版子进程。",
+        "steps": ["重启 Shizuku 服务（或强停重开星布喵）清掉残留子进程。", "在「启动模式」重连后再点开始。"]
+      },
+      "en": {
+        "title": "Agent Channel Bind Failed", "nextActionLabel": "Reconnect service",
+        "hint": "Failed registering C++ agent sinks with MaaFramework.", "cause": "IPC socket error or zombie child survived earlier run.",
+        "steps": ["Restart Shizuku or force-stop PetitMeow to clear old children.", "Reconnect Startup mode and start again."]
+      }
+    },
+    {
+      "code": "client_version_mismatch", "source": "VisitFailureReason", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "OPEN_OFFICIAL_DOC", "actionTarget": "",
+      "zh": {
+        "title": "联机客户端版本不一致", "nextActionLabel": "查看排障说明",
+        "hint": "双方《星布谷地》版本不同，无法进入对方星球。", "cause": "游戏刚出补丁，你或对方有一边尚未重启更新。",
+        "steps": ["退出重开一次《星布谷地》更完最新补丁。", "对方未更新时批量任务会自动跳过下一位。"]
+      },
+      "en": {
+        "title": "Client Version Mismatch", "nextActionLabel": "View guide",
+        "hint": "Game versions differ between you and target host.", "cause": "Recent game patch not yet applied by you or host.",
+        "steps": ["Restart Petit Planet once to apply pending updates.", "Visit another updated friend or Star Code if host is outdated."]
+      }
+    },
+    {
+      "code": "planet_under_construction", "source": "VisitFailureReason", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "对方星球正在建设中", "nextActionLabel": "稍后重试",
+        "hint": "房主正开启岛屿编辑装修，暂时无法拜访。", "cause": "星球施工模式下游戏会锁定多人进入。",
+        "steps": ["批量拜访任务会自动跳过该目标，无需干预。", "等对方结束装修再试，或换其他星空码。"]
+      },
+      "en": {
+        "title": "Planet Under Construction", "nextActionLabel": "Retry later",
+        "hint": "Host is editing their planet; visits are temporarily locked.", "cause": "Game blocks visitors while owner is in edit mode.",
+        "steps": ["Batch visit tasks skip this host automatically with no manual step needed.", "Retry once they finish editing, or switch to another Star Code."]
+      }
+    },
+    {
+      "code": "permission_closed", "source": "VisitFailureReason", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "NONE", "actionTarget": "",
+      "zh": {
+        "title": "对方未开放拜访权限", "nextActionLabel": "无需额外操作",
+        "hint": "房主关闭了星球联机拜访权限。", "cause": "对方隐私设置禁止访客进入。",
+        "steps": ["批量任务会自动跳下一位；定向拜访请联系对方开权限。"]
+      },
+      "en": {
+        "title": "Visit Permission Closed", "nextActionLabel": "No action needed",
+        "hint": "Planet owner disabled visitor access in privacy settings.", "cause": "Host restricted multiplayer visits.",
+        "steps": ["Batch runs skip automatically; ask host to open access if needed."]
+      }
+    },
+    {
+      "code": "host_no_response", "source": "VisitFailureReason", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "对方未回应或拒绝拜访", "nextActionLabel": "换目标或重试",
+        "hint": "拜访申请超时未同意或被房主婉拒。", "cause": "对方设了手动审批且当前未点同意。",
+        "steps": ["批量拜访会自动换下一位；脱卡建议用免审批公开星空码。"]
+      },
+      "en": {
+        "title": "Host No Response", "nextActionLabel": "Try another host",
+        "hint": "Host timed out on visit request or declined entry.", "cause": "Host requires manual approval and did not accept.",
+        "steps": ["Batch visits move on automatically; use approval-free Star Codes for unstuck."]
+      }
+    },
+    {
+      "code": "host_offline", "source": "VisitFailureReason", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "目标星球主人不在线", "nextActionLabel": "换在线目标重试",
+        "hint": "对方离线且未开放离线拜访。", "cause": "好友已下线且未允许离线参观。",
+        "steps": ["批量拜访自动跳过；单访请换在线好友或全天公开星空码。"]
+      },
+      "en": {
+        "title": "Planet Host Offline", "nextActionLabel": "Try another host",
+        "hint": "Host is offline without offline visits enabled.", "cause": "Friend logged off without offline visitor access.",
+        "steps": ["Pick an online friend or an always-open public Star Code."]
+      }
+    },
+    {
+      "code": "star_code_not_found", "source": "VisitFailureReason", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "", "nextActionKey": "", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "星空码不存在或已失效", "nextActionLabel": "检查任务星空码",
+        "hint": "游戏查不到输入的星空码。", "cause": "填错漏字、带了多余空格备注，或原主人已重置该码。",
+        "steps": ["在任务参数中删掉星空码多余空格备注并核对拼写。", "原码失效时换填有效星空码后重跑。"]
+      },
+      "en": {
+        "title": "Star Code Not Found", "nextActionLabel": "Check Star Code",
+        "hint": "Game found no planet matching the entered Star Code.", "cause": "Typo, extra spaces/notes, or owner revoked the code.",
+        "steps": ["Remove spaces or notes and verify Star Code spelling in options.", "Replace expired codes with an active Star Code."]
+      }
+    }
+  ]
+}

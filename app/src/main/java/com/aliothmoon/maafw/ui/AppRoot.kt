@@ -72,6 +72,7 @@ import com.aliothmoon.maafw.session.SessionViewModel
 import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsViewModel
 import com.aliothmoon.maafw.settings.search.SettingLocation
+import com.aliothmoon.maafw.settings.search.SettingSearchIndex
 import com.aliothmoon.maafw.settings.search.SettingSearchNavigator
 import com.aliothmoon.maafw.theme.LocalReduceMotion
 import com.aliothmoon.maafw.theme.MaaFwTheme
@@ -353,6 +354,22 @@ fun AppRoot(
         val openAnnouncements: () -> Unit = {
             navController.navigate(Routes.ANNOUNCEMENTS) { launchSingleTop = true }
         }
+        val jumpSettingAnchor: (String) -> Unit = { anchor ->
+            val entry = SettingSearchIndex.staticEntries.firstOrNull { it.anchor == anchor }
+            if (entry != null) {
+                searchNavigator.request(entry)
+                when (val location = entry.location) {
+                    is SettingLocation.Section ->
+                        scope.launch { pagerState.animateScrollToPage(TopDestination.Settings.ordinal) }
+                    is SettingLocation.Page ->
+                        navController.navigate(location.route) { launchSingleTop = true }
+                    is SettingLocation.Home ->
+                        scope.launch { pagerState.animateScrollToPage(TopDestination.Home.ordinal) }
+                    SettingLocation.TasksQuickOptions ->
+                        scope.launch { pagerState.animateScrollToPage(TopDestination.Tasks.ordinal) }
+                }
+            }
+        }
         val toggleFloatingMinimap: (Boolean, String?) -> Unit = { enable, targetIslandId ->
             toggleFloatingMinimapOverlay(
                 enable = enable,
@@ -538,6 +555,7 @@ fun AppRoot(
                                         )
                                     },
                                     onExportLogs = { exportSheetVisible = true },
+                                    onJumpSettingAnchor = jumpSettingAnchor,
                                     onIntent = viewModel::onIntent,
                                     backendMode = backendMode,
                                     activeVirtualDisplayId = activeVirtualDisplayId,

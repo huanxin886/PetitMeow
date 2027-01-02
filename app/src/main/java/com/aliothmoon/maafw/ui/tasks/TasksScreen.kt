@@ -91,6 +91,7 @@ fun TasksScreen(
     onEnterFullscreen: () -> Unit,
     onExportLogs: () -> Unit,
     onIntent: (SessionIntent) -> Unit,
+    onJumpSettingAnchor: (String) -> Unit = {},
     backendMode: String = "",
     activeVirtualDisplayId: Int = DefaultDisplayConfig.DISPLAY_NONE,
     isFloatingMinimapActive: Boolean = false,
@@ -156,6 +157,7 @@ fun TasksScreen(
                 onEnterFullscreen = onEnterFullscreen,
                 onExportLogs = onExportLogs,
                 onIntent = onIntent,
+                onJumpSettingAnchor = onJumpSettingAnchor,
                 backendMode = backendMode,
                 activeVirtualDisplayId = activeVirtualDisplayId,
                 isFloatingMinimapActive = isFloatingMinimapActive,
@@ -197,6 +199,7 @@ private fun TasksContent(
     onEnterFullscreen: () -> Unit,
     onExportLogs: () -> Unit,
     onIntent: (SessionIntent) -> Unit,
+    onJumpSettingAnchor: (String) -> Unit,
     backendMode: String,
     activeVirtualDisplayId: Int,
     isFloatingMinimapActive: Boolean,
@@ -222,6 +225,7 @@ private fun TasksContent(
     var showQuickOptions by rememberSaveable { mutableStateOf(false) }
     var activeSubTab by rememberSaveable { mutableStateOf(TasksSubTab.QUEUE) }
     var showLogsDiagnosticsSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingEditTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     val subTabStateHolder = rememberSaveableStateHolder()
 
     // 记下已消费的请求号：首次组合与转屏重建不自动切页，用户手动开始任务递增时切到「日志」页签
@@ -366,6 +370,9 @@ private fun TasksContent(
                                         runLogRequest = runLogRequest,
                                         onExportLogs = onExportLogs,
                                         onIntent = onIntent,
+                                        onJumpSettingAnchor = onJumpSettingAnchor,
+                                        pendingEditTaskId = pendingEditTaskId,
+                                        onConsumePendingEditTaskId = { pendingEditTaskId = null },
                                         showLogToggle = false,
                                         backEnabled = backEnabled,
                                         onOpenMapEditor = onOpenMapEditor,
@@ -446,6 +453,12 @@ private fun TasksContent(
                 running = state.configurationLocked,
                 runLog = runLog,
                 onExportLogs = onExportLogs,
+                onIntent = onIntent,
+                onJumpSettingAnchor = onJumpSettingAnchor,
+                onOpenTaskOptions = { taskId ->
+                    pendingEditTaskId = taskId
+                    activeSubTab = TasksSubTab.QUEUE
+                },
                 onDismiss = { showLogsDiagnosticsSheet = false },
             )
         }
@@ -461,6 +474,9 @@ private fun LogsDiagnosticsSheetHost(
     running: Boolean,
     runLog: () -> RunLogSnapshot,
     onExportLogs: () -> Unit,
+    onIntent: (SessionIntent) -> Unit,
+    onJumpSettingAnchor: (String) -> Unit,
+    onOpenTaskOptions: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val currentMetrics by LiveRunMetricsBus.state.collectAsState()
@@ -475,6 +491,9 @@ private fun LogsDiagnosticsSheetHost(
         initialTab = if (hasFailureResult) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY,
         onExportLogs = onExportLogs,
         onDismiss = onDismiss,
+        onIntent = onIntent,
+        onJumpSettingAnchor = onJumpSettingAnchor,
+        onOpenTaskOptions = onOpenTaskOptions,
     )
 }
 
