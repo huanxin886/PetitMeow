@@ -22,6 +22,7 @@ import io.github.huanxin886.petitmeow.core.logging.TraceContext
 import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -30,8 +31,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 遥测授权状态的一次原子快照，仅在共享锁内捕获。 */
 internal data class TelemetryConsentSnapshot(
@@ -70,6 +73,7 @@ internal class TelemetryReportFinalizer(
     private val deviceMetricsSampler: () -> DeviceRuntimeMetricsSnapshot? = { null },
     private val appLogDroppedProvider: () -> Long = { 0L },
     private val observedFpsProvider: suspend (executionId: String) -> Double? = { null },
+    private val displayHealthProvider: suspend (executionId: String) -> DisplayHealthRawSnapshot? = { null },
 ) {
     private data class RunBoundaryBaseline(
         val startMetrics: DeviceRuntimeMetricsSnapshot? = null,
@@ -86,6 +90,7 @@ internal class TelemetryReportFinalizer(
     private val finishedLocalReports = LinkedHashMap<String, RunDiagnosticReport>()
     private val persistedSnapshotRevisions = mutableMapOf<String, Long>()
     private val reportPersistMutex = Mutex()
+    private val displayHealthProbeInFlight = AtomicBoolean(false)
 
     fun beginRunLocked(
         executionId: String,
@@ -155,6 +160,55 @@ internal class TelemetryReportFinalizer(
         }
     }
 
+    /**
+     * 在锁外按需于 IO 线程单飞（single-flight）探测本轮显示与触控恢复快照，并由 [CompletableDeferred] 配合
+     * [withTimeoutOrNull] 实现真实非阻塞短超时：即使底层同步 Binder IPC 卡顿也能按时返回 `null` 不阻塞主事件循环，
+     * 且单飞门控确保卡死期间绝不堆积线程池；取消异常始终透传。
+     */
+    suspend fun sampleDisplayHealthSafe(
+        executionId: String,
+        timeoutMs: Long = DISPLAY_HEALTH_SAMPLE_TIMEOUT_MS,
+    ): DisplayHealthRawSnapshot? {
+        if (!displayHealthProbeInFlight.compareAndSet(false, true)) {
+            return null
+        }
+        val deferred = CompletableDeferred<DisplayHealthRawSnapshot?>()
+        val probeJob = scope.launch(ioDispatcher) {
+            try {
+                deferred.complete(displayHealthProvider(executionId))
+            } catch (e: CancellationException) {
+                deferred.completeExceptionally(e)
+                throw e
+            } catch (t: Throwable) {
+                Timber.w(t, "[telemetry] failed to sample display health for %s", executionId)
+                deferred.complete(null)
+            } finally {
+                displayHealthProbeInFlight.set(false)
+            }
+        }
+        return try {
+            val result = withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
+                deferred.await()
+            }
+            if (result == null && !deferred.isCompleted) {
+                probeJob.cancel()
+            }
+            result
+        } catch (e: CancellationException) {
+            probeJob.cancel()
+            throw e
+        }
+    }
+
+    /** 仅在尚未收到事件驱动快照时回填 `begin()` 异步初始快照，防止晚到旧快照覆写较新的任务结束快照。 */
+    fun updateInitialDisplayHealthLocked(executionId: String, snapshot: DisplayHealthRawSnapshot?) {
+        if (snapshot == null) return
+        val run = localRun?.takeIf { it.runId == executionId } ?: return
+        if (!run.displayHealthUpdatedByEvent && run.cachedDisplayHealth == null) {
+            run.cachedDisplayHealth = snapshot
+        }
+    }
+
     fun updateRunTagsLocked(executionId: String, tags: Map<String, String>) {
         localRun?.takeIf { it.runId == executionId }?.cachedRunTags = tags
     }
@@ -204,6 +258,7 @@ internal class TelemetryReportFinalizer(
         sampledStartMetrics: DeviceRuntimeMetricsSnapshot? = null,
         sampledEndMetrics: DeviceRuntimeMetricsSnapshot? = null,
         sampledObservedFps: Double? = null,
+        sampledDisplayHealth: DisplayHealthRawSnapshot? = null,
     ): DiagnosticsOutcome {
         val event = envelope.event
         when (event) {
@@ -276,6 +331,10 @@ internal class TelemetryReportFinalizer(
                         it.attempt == event.taskAttempt
                 }
                 if (run != null && activeTask != null) {
+                    if (sampledDisplayHealth != null) {
+                        run.cachedDisplayHealth = sampledDisplayHealth
+                        run.displayHealthUpdatedByEvent = true
+                    }
                     return finalizeTaskFinishedLocked(run, activeTask, event)
                 }
             }
@@ -300,8 +359,12 @@ internal class TelemetryReportFinalizer(
             is RunnerEvent.ExecutionFinished -> {
                 pendingPlans.remove(envelope.executionId)
                 val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return DiagnosticsOutcome()
+                if (sampledDisplayHealth != null) {
+                    run.cachedDisplayHealth = sampledDisplayHealth
+                    run.displayHealthUpdatedByEvent = true
+                }
                 val finalizedDangling = run.activeTask?.let { dangling ->
-                    finalizeDanglingTaskLocked(run, dangling, event.result)
+                    finalizeDanglingTaskLocked(run, dangling, event.result, sampledEndMetrics)
                 }
                 val report = snapshotLocalReportLocked(run, event.result, sampledEndMetrics, sampledObservedFps)
                 localRun = null
@@ -388,12 +451,26 @@ internal class TelemetryReportFinalizer(
                 fpsP95 = task.fps.p95.takeIf { task.fps.hasSamples },
                 fpsSamples = task.fps.sampleCount.coerceAtLeast(0),
                 fishing = fishing,
+                displayHealth = RunsTelemetryReporter.buildDisplayHealth(task.displayHealth, secretsSnapshot),
+                deviceHealth = resolveDeviceHealthForTask(task, secretsSnapshot),
                 timingSummary = task.timingSummary?.let {
                     RunsTelemetryReporter.sanitizeTimingSummary(it, secretsSnapshot)
                 },
             )
             reporter.enqueue(item)
         }
+    }
+
+    private fun resolveDeviceHealthForTask(
+        task: FinalizedTaskSnapshot,
+        secretsSnapshot: Collection<String>,
+    ): DeviceHealthDto? {
+        task.endDeviceMetrics?.let { endSnap ->
+            RunsTelemetryReporter.buildDeviceHealth(endSnap, secretsSnapshot)?.let { return it }
+        }
+        val liveSnap = if (task.endDeviceMetrics == null) sampleDeviceMetricsSafe() else null
+        return RunsTelemetryReporter.buildDeviceHealth(liveSnap, secretsSnapshot)
+            ?: RunsTelemetryReporter.buildDeviceHealth(task.fallbackDeviceMetrics, secretsSnapshot)
     }
 
     fun sendFailure(report: FailureReport) {
@@ -626,6 +703,7 @@ internal class TelemetryReportFinalizer(
         run: LocalRunState,
         dangling: LocalTaskState,
         result: ExecutionResult,
+        sampledEndMetrics: DeviceRuntimeMetricsSnapshot?,
     ): FinalizedTaskSnapshot {
         val status = if (result is ExecutionResult.Cancelled) {
             RunTaskDiagnostic.STATUS_CANCELLED
@@ -643,6 +721,7 @@ internal class TelemetryReportFinalizer(
             diagnostic = diagnostic,
             outcome = outcome,
             stopReason = stopReason,
+            endDeviceMetrics = sampledEndMetrics,
         )
         run.completedTasks += diagnostic
         run.activeTask = null
@@ -681,6 +760,7 @@ internal class TelemetryReportFinalizer(
         diagnostic: RunTaskDiagnostic,
         outcome: String,
         stopReason: String,
+        endDeviceMetrics: DeviceRuntimeMetricsSnapshot? = null,
     ): FinalizedTaskSnapshot {
         val finishedAt = clock()
         val resolvedResolution = run.cachedRunTags["resolution"]?.takeIf(String::isNotBlank) ?: run.resolution
@@ -706,6 +786,9 @@ internal class TelemetryReportFinalizer(
             timingSummary = task.opTimingAggregator.toSafeTelemetrySummary(dynamicSecrets = cachedSecretsProvider()),
             preset = run.preset,
             inferenceEp = RunsTelemetryReporter.normalizeInferenceEp(run.inferenceEp),
+            displayHealth = run.cachedDisplayHealth,
+            endDeviceMetrics = endDeviceMetrics,
+            fallbackDeviceMetrics = runBaselines[run.runId]?.startMetrics,
         )
     }
 
@@ -864,6 +947,8 @@ internal class TelemetryReportFinalizer(
     }
 
     internal companion object {
+        const val DISPLAY_HEALTH_SAMPLE_TIMEOUT_MS = 250L
+
         /** 常规 FPS 样本非空时原样采用；否则当显示实测 `observedFps` 有效且为正时回落为单点统计。 */
         internal fun resolveEffectiveFps(
             primary: FpsStats,

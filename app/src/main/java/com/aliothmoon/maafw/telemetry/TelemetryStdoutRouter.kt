@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.telemetry
 
+import com.aliothmoon.maafw.log.DeviceRuntimeMetricsSnapshot
 import com.aliothmoon.maafw.maa.MaaMsg
 import com.aliothmoon.maafw.runner.FpsStats
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
@@ -110,6 +111,8 @@ internal class LocalRunState(
     var lastIndex = -1
     var lastAttempt = 0
     var cachedRunTags: Map<String, String> = emptyMap()
+    var cachedDisplayHealth: DisplayHealthRawSnapshot? = null
+    var displayHealthUpdatedByEvent: Boolean = false
     val completedTasks = mutableListOf<RunTaskDiagnostic>()
     val recentLogs = ArrayDeque<String>()
     val stderrTail = ArrayDeque<String>()
@@ -139,6 +142,9 @@ internal data class FinalizedTaskSnapshot(
     val timingSummary: SafeTelemetryTimingSummary? = null,
     val preset: String = "",
     val inferenceEp: String? = null,
+    val displayHealth: DisplayHealthRawSnapshot? = null,
+    val endDeviceMetrics: DeviceRuntimeMetricsSnapshot? = null,
+    val fallbackDeviceMetrics: DeviceRuntimeMetricsSnapshot? = null,
 )
 
 /** 单条运行事件经本地诊断处理后的输出（报告落盘、已终结任务、透传 tracer 的指标快照）。 */

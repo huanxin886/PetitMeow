@@ -16,6 +16,7 @@ import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.DisplayDiagnosticsBuilder
+import com.aliothmoon.maafw.runner.InputRecoveryDiagnosticsSnapshot
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.PetitAgentEnv
@@ -29,6 +30,7 @@ import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.util.HttpClientHelper
+import io.github.huanxin886.petitmeow.core.json.AppJson
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.TraceContext
@@ -40,12 +42,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 import timber.log.Timber
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -61,8 +66,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 3. 用户关闭开关后立即取消排队中的诊断采集，执行 `Sentry.endSession()` + `Sentry.close()`；
  * 4. 二级优化开关 `telemetryAttachScreenshots`（「帮助我们优化……」，严格受主开关门控且默认关闭）：
  *    - 关闭态：零截图、零附件、零采集；
- *    - 开启态：允许运行期 12 类场景（stuck/fishing/fish/cast/turnaround/pier_bypass/white_line/inland_seg/coastal_seg/beachcombing/woodcut/backpack）在内存内经 `UidMasker` 涂黑
- *      右下角 UID、缩放（最长边 `<= 960px`）并阶梯高压缩（目标 `<= 112 KiB`）后逐帧轻量连续直传通道 3
+ *    - 开启态：允许运行期 13 类场景（stuck/fishing/fish/cast/turnaround/pier_bypass/white_line/inland_seg/coastal_seg/beachcombing/woodcut/backpack/hud）在内存内经 `UidMasker` 涂黑
+ *      双 ROI UID、缩放（最长边 `<= 960px`）并阶梯高压缩（目标 `<= 112 KiB`）后逐帧轻量连续直传通道 3
  *      （`POST /ingest/v1/optimize-images`），同时允许失败事件附带最多 1 张 UID 涂黑 JPEG；
  *    - [M-01] 切换二级开关时仅动态切换采集/上传授权态，绝不关闭或重启主 Sentry SDK；
  *      关闭/撤回二级开关或主开关立即停止采集、取消在途上传并清理待传队列；
@@ -104,6 +109,7 @@ class TelemetryController internal constructor(
     private val deviceMetricsSampler: () -> DeviceRuntimeMetricsSnapshot? = { null },
     private val appLogDroppedProvider: () -> Long = { 0L },
     private val observedFpsProvider: suspend (executionId: String) -> Double? = { null },
+    private val displayHealthProvider: suspend (executionId: String) -> DisplayHealthRawSnapshot? = { null },
 ) {
     /** 保持与 Koin `RunnerModule` 既有接线一致的公开构造函数，支持注入共享 [HttpClientHelper] 与权威快照源 */
     constructor(
@@ -163,6 +169,7 @@ class TelemetryController internal constructor(
         deviceMetricsSampler = deviceMetricsSampler,
         appLogDroppedProvider = appLogDroppedProvider,
         observedFpsProvider = observedFpsProvider,
+        displayHealthProvider = buildDisplayHealthProvider(servicePort),
     )
 
     private val lock = Any()
@@ -245,6 +252,7 @@ class TelemetryController internal constructor(
         deviceMetricsSampler = deviceMetricsSampler,
         appLogDroppedProvider = appLogDroppedProvider,
         observedFpsProvider = observedFpsProvider,
+        displayHealthProvider = displayHealthProvider,
     )
 
     private val tracer = RunTracer(
@@ -302,7 +310,7 @@ class TelemetryController internal constructor(
     )
 
     init {
-        // 运行期 11 类脱敏单图受主遥测 + 二级优化开关双重门控，内存涂黑压缩后逐帧直传独立通道 3
+        // 运行期 13 类脱敏单图受主遥测 + 二级优化开关双重门控，内存涂黑压缩后逐帧直传独立通道 3
         DatasetCaptureBus.consentProvider = { synchronized(lock) { active?.attachMaskedScreenshot == true } }
         DatasetCaptureBus.frameUploader = ::enqueueOptimizeImage
         DatasetCaptureBus.onRevoke = { optimizeImageUploader?.deactivateAndClear() }
@@ -362,6 +370,20 @@ class TelemetryController internal constructor(
                 } else {
                     null to null
                 }
+                val sampledDisplayHealth = if (
+                    envelope.event is RunnerEvent.TaskFinished || envelope.event is RunnerEvent.ExecutionFinished
+                ) {
+                    val shouldSampleDisplayHealth = synchronized(lock) {
+                        active != null && reportFinalizer.isActiveRunLocked(envelope.executionId)
+                    }
+                    if (shouldSampleDisplayHealth) {
+                        reportFinalizer.sampleDisplayHealthSafe(envelope.executionId)
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
                 var reportToPersist: RunDiagnosticReport? = null
                 var finalizedForTelemetry: List<FinalizedTaskSnapshot> = emptyList()
                 synchronized(lock) {
@@ -370,6 +392,7 @@ class TelemetryController internal constructor(
                         sampledStartMetrics = sampledStartMetrics,
                         sampledEndMetrics = sampledEndMetrics,
                         sampledObservedFps = sampledObservedFps,
+                        sampledDisplayHealth = sampledDisplayHealth,
                     )
                     reportToPersist = diag.reportToPersist
 
@@ -452,11 +475,16 @@ class TelemetryController internal constructor(
             ?: TraceContext.sanitizeTraceId(plan.piEnv[PetitAgentEnv.KEY_TRACE_ID])
         val runSpanId = TraceContext.sanitizeSpanId(plan.spanId)
             ?: TraceContext.sanitizeSpanId(plan.piEnv[PetitAgentEnv.KEY_SPAN_ID])
-        val (enabled, activated, shouldSampleStart) = synchronized(lock) {
+        val (enabled, activated, shouldSampleStart, capturedConsentGen) = synchronized(lock) {
             tracer.begin(executionId, plan)
             val shouldActivate = reportFinalizer.beginRunLocked(executionId, plan, runTraceId, runSpanId)
             val needsStartSample = shouldActivate && reportFinalizer.needsStartMetricsSampleLocked(executionId)
-            Triple(active != null, shouldActivate, needsStartSample)
+            BeginState(
+                enabled = active != null,
+                activated = shouldActivate,
+                shouldSampleStart = needsStartSample,
+                consentGen = consentGeneration,
+            )
         }
         if (shouldSampleStart) {
             val startMetrics = reportFinalizer.sampleDeviceMetricsSafe()
@@ -467,19 +495,36 @@ class TelemetryController internal constructor(
         if (enabled && activated) {
             scope.launch(ioDispatcher) {
                 loadAndCacheSecrets()
-                if (synchronized(lock) { active == null }) return@launch
+                if (synchronized(lock) { active == null || consentGeneration != capturedConsentGen }) return@launch
                 if (runTraceId != null) runtime.setTag("trace.id", runTraceId)
                 if (runSpanId != null) runtime.setTag("span.id", runSpanId)
                 val tags = runCatching { collectRunTags() }.getOrNull().orEmpty()
                 if (tags.isNotEmpty()) {
+                    if (synchronized(lock) { active == null || consentGeneration != capturedConsentGen }) return@launch
                     synchronized(lock) {
                         reportFinalizer.updateRunTagsLocked(executionId, tags)
                     }
                     tags.forEach { (key, value) -> runtime.setTag(key, value) }
                 }
+                if (synchronized(lock) { active == null || consentGeneration != capturedConsentGen }) return@launch
+                val initialDisplayHealth = reportFinalizer.sampleDisplayHealthSafe(executionId)
+                if (initialDisplayHealth != null) {
+                    synchronized(lock) {
+                        if (active != null && consentGeneration == capturedConsentGen) {
+                            reportFinalizer.updateInitialDisplayHealthLocked(executionId, initialDisplayHealth)
+                        }
+                    }
+                }
             }
         }
     }
+
+    private data class BeginState(
+        val enabled: Boolean,
+        val activated: Boolean,
+        val shouldSampleStart: Boolean,
+        val consentGen: Long,
+    )
 
     fun forget(executionId: String) = synchronized(lock) {
         reportFinalizer.forgetRunLocked(executionId)
@@ -665,6 +710,58 @@ class TelemetryController internal constructor(
                     }
                     ?.takeIf { it.isFinite() && it > 0.0 }
             }
+        }
+
+        /**
+         * 仅在主遥测开启时按需于 IO 线程带短超时读取特权进程显示诊断（`DisplayDiagnosticsSnapshot`）与
+         * AIDL #132 触控恢复诊断；两次同步 IPC 之间检查协程取消状态，无特权服务或返回空/未知对象时返回 `null`。
+         */
+        internal fun buildDisplayHealthProvider(
+            servicePort: PrivilegedServicePort,
+        ): suspend (executionId: String) -> DisplayHealthRawSnapshot? = { executionId ->
+            val service = servicePort.serviceOrNull()
+            if (service == null) {
+                null
+            } else {
+                val display = runCatching { service.getDisplayDiagnosticsJson(executionId, null) }
+                    .getOrNull()
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { raw -> runCatching { DisplayDiagnosticsBuilder.decodeFromJson(raw) }.getOrNull() }
+                currentCoroutineContext().ensureActive()
+                val recovery = runCatching { service.getInputRecoveryDiagnosticsJson() }
+                    .getOrNull()
+                    ?.trim()
+                    ?.takeIf(String::isNotEmpty)
+                    ?.let(::parseNonEmptyInputRecoveryJson)
+                if (display == null && recovery == null) {
+                    null
+                } else {
+                    DisplayHealthRawSnapshot(display = display, inputRecovery = recovery)
+                }
+            }
+        }
+
+        private val KNOWN_INPUT_RECOVERY_KEYS = setOf(
+            "l1ToL3LastResult",
+            "l1ToL3CircuitBroken",
+            "l1ToL3RecoveryCount",
+            "l4TriggerCount",
+            "l4LastReason",
+            "l4RecreatedVd",
+            "l4PrevDisplayGeneration",
+            "l4NewDisplayGeneration",
+            "lastAppStartFirstFrameMs",
+            "lastAppStartOutcome",
+        )
+
+        internal fun parseNonEmptyInputRecoveryJson(rawJson: String): InputRecoveryDiagnosticsSnapshot? {
+            val parsed = runCatching {
+                AppJson.Lenient.parseToJsonElement(rawJson) as? JsonObject
+            }.getOrNull()
+            if (parsed == null || parsed.isEmpty() || parsed.keys.none { it in KNOWN_INPUT_RECOVERY_KEYS }) {
+                return null
+            }
+            return InputRecoveryDiagnosticsSnapshot.parseJson(rawJson)
         }
 
         fun buildRunTagsCollector(

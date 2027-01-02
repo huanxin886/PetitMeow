@@ -10,10 +10,21 @@ import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskDefinition
 import com.aliothmoon.maafw.domain.TelemetryDefinition
+import com.aliothmoon.maafw.log.DeviceRuntimeMetricsSnapshot
 import com.aliothmoon.maafw.maa.MaaMsg
+import com.aliothmoon.maafw.privileged.FakePrivilegedService
+import com.aliothmoon.maafw.privileged.FakePrivilegedServicePort
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.runner.DisplayDiagnosticsBuilder
+import com.aliothmoon.maafw.runner.DisplayDiagnosticsSnapshot
+import com.aliothmoon.maafw.runner.DisplayFrameHealthInfo
+import com.aliothmoon.maafw.runner.DisplayRequestedSpec
 import com.aliothmoon.maafw.runner.DisplayResolution
+import com.aliothmoon.maafw.runner.DisplaySizeInfo
+import com.aliothmoon.maafw.runner.DisplayTouchMappingInfo
+import com.aliothmoon.maafw.runner.DisplayWindowInfo
 import com.aliothmoon.maafw.runner.ExecutionResult
+import com.aliothmoon.maafw.runner.InputRecoveryDiagnosticsSnapshot
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
 import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import com.aliothmoon.maafw.runner.PetitAgentEnv
@@ -47,10 +58,13 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.double
+import kotlinx.serialization.json.float
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -1462,6 +1476,717 @@ class RunsTelemetryReporterTest {
                 assertTrue("Expected 500 to ignore Retry-After (< 700ms), got ${elapsed500}ms", elapsed500 < 700L)
 
                 reporter.deactivateAndClear()
+            } finally {
+                scope.cancel()
+                server.close()
+            }
+        }
+
+    @Test
+    fun `fishing telemetry supports six_pond, 9 extended fields, clamping, EncodeDefault NEVER omission, and zero privacy leaks`() {
+        assertTrue(RunsTelemetryReporter.isFishingTask("PetitSixPondFishing"))
+        assertTrue(RunsTelemetryReporter.isFishingTask("six_pond_fishing"))
+        assertFalse(RunsTelemetryReporter.isFishingTask("PetitGlenSellDailyFish"))
+
+        val sessions = listOf(
+            FishingSessionRecord(
+                sessionId = "raw-secret-session-1",
+                parentSessionId = "raw-parent-session-0",
+                dayKey = "2027-01-01",
+                mode = "  SIX_POND  ",
+                startedAtMs = 1_000L,
+                updatedAtMs = 2_000L,
+                durationSecs = 300L,
+                casts = 25,
+                catches = 22,
+                goldRarityCatches = 3,
+                purpleRarityCatches = 7,
+                normalRarityCatches = 10,
+                unknownRarityCatches = 1,
+                unidentifiedCatches = 2,
+                biteTimeouts = 4,
+                reelTimeouts = 1,
+                timeouts = 5,
+                rolloverSplit = true,
+                targetQuality = "  Gold_Priority  ",
+                patrolStrategy = " SIX_PONDS ",
+                castStrategy = "Six_Pond_V040_Turbo",
+                lineModel = "V4_Fallback_V7",
+                fishCounts = mapOf("SecretGoldFish" to 3),
+                radiantFishCounts = mapOf("SecretGoldFish" to 1),
+                fishRarityHints = mapOf("SecretGoldFish" to "gold"),
+            ),
+            FishingSessionRecord(
+                sessionId = "raw-secret-session-2",
+                dayKey = "2027-01-02",
+                mode = "six_pond",
+                startedAtMs = 2_001L,
+                updatedAtMs = 3_000L,
+                durationSecs = 100L,
+                casts = 10,
+                catches = 8,
+                unknownRarityCatches = 1_500_000,
+                unidentifiedCatches = 3,
+                biteTimeouts = 2,
+                reelTimeouts = 1_200_000,
+                rolloverSplit = false,
+                targetQuality = "   ",
+                patrolStrategy = null,
+                castStrategy = null,
+                lineModel = null,
+            ),
+        )
+        val dto = RunsTelemetryReporter.buildFishingStats(sessions, dynamicSecrets = listOf("MySecret"))
+        assertNotNull(dto)
+        val jsonObj = Json.parseToJsonElement(RunsTelemetryReporter.WIRE_JSON.encodeToString(dto!!)).jsonObject
+        assertEquals("six_pond", jsonObj["mode"]!!.jsonPrimitive.content)
+        assertEquals(6, jsonObj["bite_timeouts"]!!.jsonPrimitive.int)
+        assertEquals(1_000_000, jsonObj["reel_timeouts"]!!.jsonPrimitive.int)
+        assertEquals(1_000_000, jsonObj["unknown_rarity_catches"]!!.jsonPrimitive.int)
+        assertEquals(5, jsonObj["unidentified_catches"]!!.jsonPrimitive.int)
+        assertEquals(true, jsonObj["rollover_split"]!!.jsonPrimitive.boolean)
+        assertEquals("gold_priority", jsonObj["target_quality"]!!.jsonPrimitive.content)
+        assertEquals("six_ponds", jsonObj["patrol_strategy"]!!.jsonPrimitive.content)
+        assertEquals("six_pond_v040_turbo", jsonObj["cast_strategy"]!!.jsonPrimitive.content)
+        assertEquals("v4_fallback_v7", jsonObj["line_model"]!!.jsonPrimitive.content)
+
+        val serialized = jsonObj.toString()
+        listOf(
+            "fishCounts", "fish_counts", "radiantFishCounts", "radiant_fish_counts",
+            "fishRarityHints", "fish_rarity_hints", "parentSessionId", "parent_session_id",
+            "sessionId", "session_id", "raw-secret-session-1", "raw-parent-session-0", "SecretGoldFish",
+        ).forEach { forbidden ->
+            assertFalse("Fishing DTO must not leak $forbidden: $serialized", serialized.contains(forbidden))
+        }
+
+        // 策略字段为空或非法/含密文本时必须置 null 并经 @EncodeDefault(NEVER) 整键省略
+        val minimal = RunsTelemetryReporter.buildFishingStats(
+            listOf(
+                FishingSessionRecord(
+                    sessionId = "s-min",
+                    dayKey = "2027-01-02",
+                    mode = "six_pond",
+                    startedAtMs = 100L,
+                    updatedAtMs = 200L,
+                    targetQuality = "UID:12345678 MySecret",
+                    patrolStrategy = "   ",
+                    castStrategy = "unknown_future_secret",
+                    lineModel = null,
+                ),
+            ),
+            dynamicSecrets = listOf("MySecret"),
+        )!!
+        val minJson = Json.parseToJsonElement(RunsTelemetryReporter.WIRE_JSON.encodeToString(minimal)).jsonObject
+        assertFalse(minJson.containsKey("target_quality"))
+        assertFalse(minJson.containsKey("patrol_strategy"))
+        assertFalse(minJson.containsKey("cast_strategy"))
+        assertFalse(minJson.containsKey("line_model"))
+        assertFalse(minJson.toString().contains("12345678"))
+        assertFalse(minJson.toString().contains("MySecret"))
+    }
+
+    @Test
+    fun `display_health 15 fields and device_health 5 fields scrub secrets, clamp bounds, and omit null keys`() {
+        // 无快照时返回 null，且 RunItemDto 整键省略 display_health / device_health
+        assertNull(RunsTelemetryReporter.buildDisplayHealth(null))
+        assertNull(RunsTelemetryReporter.buildDisplayHealth(DisplayHealthRawSnapshot(null, null)))
+        assertNull(RunsTelemetryReporter.buildDeviceHealth(null))
+        assertNull(RunsTelemetryReporter.buildDeviceHealth(DeviceRuntimeMetricsSnapshot(availMemMb = 4096L)))
+
+        val bareItem = RunItemDto(
+            runId = "bare#0",
+            task = "PetitAutoWoodcutting",
+            taskGroup = "mapping",
+            outcome = "completed",
+            startedAtMs = 1_000L,
+            durationMs = 500L,
+            stepCount = 1,
+            stopReason = "normal",
+            backend = "shizuku",
+            displayMode = "virtual",
+            resolution = "1280x720",
+        )
+        val bareJson = Json.parseToJsonElement(RunsTelemetryReporter.WIRE_JSON.encodeToString(bareItem)).jsonObject
+        assertFalse("Null display_health must be omitted", bareJson.containsKey("display_health"))
+        assertFalse("Null device_health must be omitted", bareJson.containsKey("device_health"))
+
+        // 完整 DisplayDiagnosticsSnapshot + AIDL #132（含全部禁止泄露字段与越界值）
+        val displaySnap = DisplayDiagnosticsSnapshot(
+            executionId = "secret-exec-id-999",
+            displayGeneration = 77L,
+            mode = "background",
+            requested = DisplayRequestedSpec(width = 1280, height = 720, dpi = 240, source = "preset"),
+            window = DisplayWindowInfo(displayId = 2, targetVisible = true),
+            touchMapping = DisplayTouchMappingInfo(inputSpace = "display", scaledBy = "direct", verified = true),
+            frameHealth = DisplayFrameHealthInfo(status = "healthy"),
+            readyForBusinessInput = true,
+            blockingReasons = listOf("private_blocking_reason"),
+            creationPath = "  Surface_Control  ",
+            displayGroupId = 9,
+            touchBackend = " Input_Manager ",
+            touchSecurityExceptionCount = 25_000L,
+            touchShellFallbackCount = 999L,
+            touchShellFallbackSuccessCount = 888L,
+            runTouchShellFallbackCount = 4L,
+            runTouchShellFallbackSuccessCount = 7L,
+            remoteUid = 2000,
+            actualDisplaySize = DisplaySizeInfo(2400, 1080),
+            telemetryUnknownReasons = mapOf("secret_key" to "secret_val"),
+            l1ToL3LastResult = "recovered\r\n中文 UID:99887766 TopSecret88",
+            l1ToL3CircuitBroken = true,
+            l4TriggerCount = 2_500L,
+            l4LastReason = "stale_frame token=tok_secret_12345",
+            l4RecreatedVd = true,
+            l4PrevDisplayGeneration = 10L,
+            l4NewDisplayGeneration = 14L,
+            lastAppStartFirstFrameMs = 2_450L,
+            lastAppStartOutcome = "ok TopSecret88",
+        )
+        val recoverySnap = InputRecoveryDiagnosticsSnapshot(
+            l1ToL3LastResult = "none",
+            l1ToL3CircuitBroken = true,
+            l1ToL3RecoveryCount = 15_000L,
+            l4TriggerCount = 2L,
+            l4PrevDisplayGeneration = 10L,
+            l4NewDisplayGeneration = 14L,
+            lastAppStartFirstFrameMs = 2_450L,
+            lastAppStartOutcome = "ok",
+        )
+        val dhDto = RunsTelemetryReporter.buildDisplayHealth(
+            DisplayHealthRawSnapshot(displaySnap, recoverySnap),
+            dynamicSecrets = listOf("TopSecret88"),
+        )!!
+        val dhJson = Json.parseToJsonElement(RunsTelemetryReporter.WIRE_JSON.encodeToString(dhDto)).jsonObject
+        assertEquals(15, dhJson.size)
+        assertEquals("surface_control", dhJson["creation_path"]!!.jsonPrimitive.content)
+        assertEquals("input_manager", dhJson["touch_backend"]!!.jsonPrimitive.content)
+        assertTrue(dhJson["l1_to_l3_last_result"]!!.jsonPrimitive.content.all { it in ' '..'~' })
+        assertEquals(true, dhJson["l1_to_l3_circuit_broken"]!!.jsonPrimitive.boolean)
+        assertEquals(10_000, dhJson["l1_to_l3_recovery_count"]!!.jsonPrimitive.int)
+        assertEquals(1_000, dhJson["l4_trigger_count"]!!.jsonPrimitive.int)
+        assertTrue(dhJson["l4_last_reason"]!!.jsonPrimitive.content.all { it in ' '..'~' })
+        assertEquals(true, dhJson["l4_recreated_vd"]!!.jsonPrimitive.boolean)
+        assertEquals(4, dhJson["vd_generation_delta"]!!.jsonPrimitive.int)
+        assertEquals(2_450, dhJson["app_start_first_frame_ms"]!!.jsonPrimitive.int)
+        assertEquals(4, dhJson["run_touch_shell_fallback_count"]!!.jsonPrimitive.int)
+        assertEquals(4, dhJson["run_touch_shell_fallback_success_count"]!!.jsonPrimitive.int)
+        assertEquals(10_000, dhJson["touch_security_exception_count"]!!.jsonPrimitive.int)
+        assertEquals(true, dhJson["ready_for_business_input"]!!.jsonPrimitive.boolean)
+
+        val dhStr = dhJson.toString()
+        listOf(
+            "99887766", "TopSecret88", "tok_secret_12345", "secret-exec-id-999",
+            "remoteUid", "remote_uid", "displayGroupId", "display_group_id",
+            "executionId", "execution_id", "displayGeneration", "display_generation",
+            "l4PrevDisplayGeneration", "l4NewDisplayGeneration", "actualDisplaySize", "actual_display_size",
+            "2400", "1080", "999", "888", "private_blocking_reason", "blockingReasons",
+            "telemetryUnknownReasons", "secret_val",
+        ).forEach { forbidden ->
+            assertFalse("display_health must not leak $forbidden: $dhStr", dhStr.contains(forbidden))
+        }
+
+        // prevGeneration == 0 时绝不泄露绝对代次，app_start_first_frame_ms <= 0 置 null
+        val zeroPrevDh = RunsTelemetryReporter.buildDisplayHealth(
+            DisplayHealthRawSnapshot(
+                display = null,
+                inputRecovery = InputRecoveryDiagnosticsSnapshot(
+                    l4PrevDisplayGeneration = 0L,
+                    l4NewDisplayGeneration = 55L,
+                    lastAppStartFirstFrameMs = 0L,
+                ),
+            ),
+        )!!
+        assertEquals(0, zeroPrevDh.vdGenerationDelta)
+        assertNull(zeroPrevDh.appStartFirstFrameMs)
+        assertNull(zeroPrevDh.readyForBusinessInput)
+
+        // DeviceHealthDto 5 字段 + 钳位 + 未知枚举降级 + 排除 availMemMb
+        val devDto = RunsTelemetryReporter.buildDeviceHealth(
+            DeviceRuntimeMetricsSnapshot(
+                thermalStatus = "MODERATE",
+                batteryTempC = 37.2f,
+                batteryPct = 78,
+                charging = false,
+                availMemMb = 3072L,
+                lowMemory = false,
+            ),
+        )!!
+        val devJson = Json.parseToJsonElement(RunsTelemetryReporter.WIRE_JSON.encodeToString(devDto)).jsonObject
+        assertEquals("moderate", devJson["thermal_status"]!!.jsonPrimitive.content)
+        assertEquals(37.2f, devJson["battery_temp_c"]!!.jsonPrimitive.float, 1e-4f)
+        assertEquals(78, devJson["battery_pct"]!!.jsonPrimitive.int)
+        assertEquals(false, devJson["charging"]!!.jsonPrimitive.boolean)
+        assertEquals(false, devJson["low_memory"]!!.jsonPrimitive.boolean)
+        assertFalse(devJson.containsKey("avail_mem_mb"))
+        assertFalse(devJson.containsKey("availMemMb"))
+
+        val edgeDev = RunsTelemetryReporter.buildDeviceHealth(
+            DeviceRuntimeMetricsSnapshot(
+                thermalStatus = "VENDOR_CUSTOM_HOT",
+                batteryTempC = Float.NaN,
+                batteryPct = 150,
+            ),
+        )!!
+        val edgeDevJson = Json.parseToJsonElement(RunsTelemetryReporter.WIRE_JSON.encodeToString(edgeDev)).jsonObject
+        assertEquals("unknown", edgeDevJson["thermal_status"]!!.jsonPrimitive.content)
+        assertFalse(edgeDevJson.containsKey("battery_temp_c"))
+        assertEquals(100, edgeDevJson["battery_pct"]!!.jsonPrimitive.int)
+        assertFalse(edgeDevJson.containsKey("charging"))
+        assertFalse(edgeDevJson.containsKey("low_memory"))
+
+        assertNull(TelemetryController.parseNonEmptyInputRecoveryJson(""))
+        assertNull(TelemetryController.parseNonEmptyInputRecoveryJson("{}"))
+        assertNotNull(TelemetryController.parseNonEmptyInputRecoveryJson("""{"l1ToL3RecoveryCount":3}"""))
+    }
+
+    @Test
+    fun `controller emits six_pond fishing, display_health, and device_health only when telemetry is enabled`() =
+        runBlocking {
+            val server = LoopbackServer { _, _ -> 202 to """{"ok":true,"accepted":1,"duplicates":0}""" }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val displayCalls = AtomicInteger(0)
+            try {
+                // 1) 主开关关闭时绝不调用 displayHealthProvider
+                val offEvents = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = 32)
+                val offSettings = FakeAppSettingsGateway().apply {
+                    loaded.value = true
+                    telemetryEnabled.value = false
+                }
+                val offController = TelemetryController(
+                    projectState = MutableStateFlow<ProjectState>(sampleProject()),
+                    settings = offSettings,
+                    runnerEvents = offEvents,
+                    scope = scope,
+                    secrets = { emptyList() },
+                    runtime = NoOpRuntime(),
+                    logSources = { emptyList() },
+                    crashDir = { File("nonexistent") },
+                    collectRunTags = { emptyMap() },
+                    ioDispatcher = Dispatchers.IO,
+                    httpClient = newHttpClient(),
+                    anonIdProvider = { fakeAnonId },
+                    ingestBaseUrlOverride = server.baseUrl,
+                    runsRetryDelayMs = 10L,
+                    displayHealthProvider = {
+                        displayCalls.incrementAndGet()
+                        null
+                    },
+                )
+                offController.setup()
+                Thread.sleep(60L)
+                offEvents.emit(RunnerEventEnvelope("run-dh-off", "SixPond", RunnerEvent.Progress("PetitSixPondFishing", 0, 1, "i0", 1)))
+                offEvents.emit(RunnerEventEnvelope("run-dh-off", "SixPond", RunnerEvent.TaskFinished(0, success = true, taskInstanceId = "i0", taskAttempt = 1)))
+                offEvents.emit(RunnerEventEnvelope("run-dh-off", "SixPond", RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList()))))
+                Thread.sleep(100L)
+                assertEquals("displayHealthProvider must never run when telemetry is off", 0, displayCalls.get())
+                assertEquals(0, server.requests.size)
+
+                // 2) 主开关开启时，端到端上报 six_pond + display_health + device_health
+                val onEvents = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = 32)
+                val onSettings = FakeAppSettingsGateway().apply {
+                    loaded.value = true
+                    telemetryEnabled.value = true
+                    runMode.value = RunMode.BACKGROUND
+                }
+                val onController = TelemetryController(
+                    projectState = MutableStateFlow<ProjectState>(sampleProject()),
+                    settings = onSettings,
+                    runnerEvents = onEvents,
+                    scope = scope,
+                    secrets = { emptyList() },
+                    runtime = NoOpRuntime(),
+                    logSources = { emptyList() },
+                    crashDir = { File("nonexistent") },
+                    collectRunTags = { mapOf("resolution" to "1280x720") },
+                    clock = { 1_797_292_800_000L },
+                    ioDispatcher = Dispatchers.IO,
+                    httpClient = newHttpClient(),
+                    anonIdProvider = { fakeAnonId },
+                    fishingSessionsProvider = { _, _ ->
+                        listOf(
+                            FishingSessionRecord(
+                                sessionId = "sp-1",
+                                dayKey = "2027-01-02",
+                                mode = "six_pond",
+                                startedAtMs = 1_797_292_800_000L,
+                                updatedAtMs = 1_797_292_800_000L,
+                                durationSecs = 600L,
+                                casts = 45,
+                                catches = 42,
+                                biteTimeouts = 2,
+                                reelTimeouts = 1,
+                                targetQuality = "all",
+                                patrolStrategy = "six_ponds",
+                                castStrategy = "six_pond_v040_turbo",
+                                lineModel = "v7",
+                            ),
+                        )
+                    },
+                    deviceMetricsSampler = {
+                        DeviceRuntimeMetricsSnapshot(
+                            thermalStatus = "LIGHT",
+                            batteryTempC = 36.4f,
+                            batteryPct = 82,
+                            charging = true,
+                            availMemMb = 5120L,
+                            lowMemory = false,
+                        )
+                    },
+                    displayHealthProvider = {
+                        displayCalls.incrementAndGet()
+                        DisplayHealthRawSnapshot(
+                            display = DisplayDiagnosticsSnapshot(
+                                mode = "background",
+                                requested = DisplayRequestedSpec(width = 1280, height = 720, dpi = 240, source = "preset"),
+                                window = DisplayWindowInfo(displayId = 2, targetVisible = true),
+                                touchMapping = DisplayTouchMappingInfo(inputSpace = "display", scaledBy = "direct", verified = true),
+                                frameHealth = DisplayFrameHealthInfo(status = "healthy"),
+                                readyForBusinessInput = true,
+                                creationPath = "surface_control",
+                                touchBackend = "input_manager",
+                                runTouchShellFallbackCount = 1L,
+                                runTouchShellFallbackSuccessCount = 1L,
+                                touchSecurityExceptionCount = 0L,
+                                l1ToL3LastResult = "none",
+                                l1ToL3CircuitBroken = false,
+                                l4TriggerCount = 0L,
+                                lastAppStartFirstFrameMs = 1800L,
+                                lastAppStartOutcome = "ok",
+                            ),
+                            inputRecovery = InputRecoveryDiagnosticsSnapshot(
+                                l1ToL3LastResult = "none",
+                                l1ToL3RecoveryCount = 2L,
+                            ),
+                        )
+                    },
+                    ingestBaseUrlOverride = server.baseUrl,
+                    runsRetryDelayMs = 10L,
+                )
+                onController.setup()
+                assertTrue(awaitCondition { onController.currentActive() != null })
+
+                onEvents.emit(RunnerEventEnvelope("run-dh-on", "SixPond", RunnerEvent.Progress("PetitSixPondFishing", 0, 1, "i1", 1)))
+                onEvents.emit(RunnerEventEnvelope("run-dh-on", "SixPond", RunnerEvent.TaskFinished(0, success = true, taskInstanceId = "i1", taskAttempt = 1)))
+                onEvents.emit(RunnerEventEnvelope("run-dh-on", "SixPond", RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList()))))
+
+                assertTrue(server.awaitRequests(1, timeoutMs = 4_000L))
+                val payload = Json.parseToJsonElement(gunzipUtf8(server.requests.single().rawBody)).jsonObject
+                val runObj = payload["runs"]!!.jsonArray.single().jsonObject
+                assertEquals("PetitSixPondFishing", runObj["task"]!!.jsonPrimitive.content)
+
+                val fishing = runObj["fishing"]!!.jsonObject
+                assertEquals("six_pond", fishing["mode"]!!.jsonPrimitive.content)
+                assertEquals(2, fishing["bite_timeouts"]!!.jsonPrimitive.int)
+                assertEquals(1, fishing["reel_timeouts"]!!.jsonPrimitive.int)
+                assertEquals("six_pond_v040_turbo", fishing["cast_strategy"]!!.jsonPrimitive.content)
+
+                val dh = runObj["display_health"]!!.jsonObject
+                assertEquals("surface_control", dh["creation_path"]!!.jsonPrimitive.content)
+                assertEquals("input_manager", dh["touch_backend"]!!.jsonPrimitive.content)
+                assertEquals(2, dh["l1_to_l3_recovery_count"]!!.jsonPrimitive.int)
+                assertEquals(1800, dh["app_start_first_frame_ms"]!!.jsonPrimitive.int)
+                assertEquals(1, dh["run_touch_shell_fallback_count"]!!.jsonPrimitive.int)
+                assertEquals(true, dh["ready_for_business_input"]!!.jsonPrimitive.boolean)
+
+                val dev = runObj["device_health"]!!.jsonObject
+                assertEquals("light", dev["thermal_status"]!!.jsonPrimitive.content)
+                assertEquals(36.4f, dev["battery_temp_c"]!!.jsonPrimitive.float, 1e-4f)
+                assertEquals(82, dev["battery_pct"]!!.jsonPrimitive.int)
+                assertEquals(true, dev["charging"]!!.jsonPrimitive.boolean)
+                assertEquals(false, dev["low_memory"]!!.jsonPrimitive.boolean)
+                assertFalse(dev.containsKey("avail_mem_mb"))
+            } finally {
+                scope.cancel()
+                server.close()
+            }
+        }
+
+    @Test
+    fun `display_health gating blocks when settings unloaded, prevents stale begin overwrite, honors real blocking timeout, and handles dangling execution finish`() =
+        runBlocking {
+            val server = LoopbackServer { _, _ -> 202 to """{"ok":true,"accepted":1,"duplicates":0}""" }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                // 1) settings.loaded == false && telemetryEnabled == true -> 绝不调用 displayHealthProvider
+                val unloadedCalls = AtomicInteger(0)
+                val unloadedEvents = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = 16)
+                val unloadedSettings = FakeAppSettingsGateway().apply {
+                    loaded.value = false
+                    telemetryEnabled.value = true
+                }
+                val unloadedController = TelemetryController(
+                    projectState = MutableStateFlow<ProjectState>(sampleProject()),
+                    settings = unloadedSettings,
+                    runnerEvents = unloadedEvents,
+                    scope = scope,
+                    secrets = { emptyList() },
+                    runtime = NoOpRuntime(),
+                    logSources = { emptyList() },
+                    crashDir = { File("nonexistent") },
+                    collectRunTags = { emptyMap() },
+                    ioDispatcher = Dispatchers.IO,
+                    httpClient = newHttpClient(),
+                    anonIdProvider = { fakeAnonId },
+                    ingestBaseUrlOverride = server.baseUrl,
+                    displayHealthProvider = {
+                        unloadedCalls.incrementAndGet()
+                        null
+                    },
+                )
+                unloadedController.setup()
+                Thread.sleep(50L)
+                unloadedEvents.emit(RunnerEventEnvelope("run-unloaded", "Wood", RunnerEvent.Progress("PetitAutoWoodcutting", 0, 1, "u0", 1)))
+                unloadedEvents.emit(RunnerEventEnvelope("run-unloaded", "Wood", RunnerEvent.TaskFinished(0, success = true, taskInstanceId = "u0", taskAttempt = 1)))
+                unloadedEvents.emit(RunnerEventEnvelope("run-unloaded", "Wood", RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList()))))
+                Thread.sleep(80L)
+                assertEquals("Must not sample displayHealth while settings.loaded == false", 0, unloadedCalls.get())
+
+                // 2) buildDisplayHealthProvider 直测：serviceOrNull == null / 空串 / "{}" / 未知键对象 -> 返回 null；有效快照 -> 解析成功
+                val nullPort = FakePrivilegedServicePort(service = null)
+                assertNull(TelemetryController.buildDisplayHealthProvider(nullPort).invoke("e1"))
+
+                val emptyService = FakePrivilegedService().apply {
+                    displayDiagnosticsJson = ""
+                    inputRecoveryDiagnosticsJsonResult = "{}"
+                }
+                assertNull(TelemetryController.buildDisplayHealthProvider(FakePrivilegedServicePort(emptyService)).invoke("e1"))
+                emptyService.inputRecoveryDiagnosticsJsonResult = """{"v":1}"""
+                assertNull(TelemetryController.buildDisplayHealthProvider(FakePrivilegedServicePort(emptyService)).invoke("e1"))
+
+                val validService = FakePrivilegedService().apply {
+                    displayDiagnosticsJson = DisplayDiagnosticsBuilder.encodeToJson(
+                        DisplayDiagnosticsSnapshot(
+                            mode = "background",
+                            requested = DisplayRequestedSpec(1280, 720, 240, "preset"),
+                            window = DisplayWindowInfo(displayId = 2, targetVisible = true),
+                            touchMapping = DisplayTouchMappingInfo("display", "direct", true),
+                            frameHealth = DisplayFrameHealthInfo("healthy"),
+                            readyForBusinessInput = true,
+                            creationPath = "surface_control",
+                        ),
+                    )
+                    inputRecoveryDiagnosticsJsonResult = """{"l1ToL3RecoveryCount":5,"l1ToL3LastResult":"ok"}"""
+                }
+                val parsedBundle = TelemetryController.buildDisplayHealthProvider(FakePrivilegedServicePort(validService)).invoke("e2")
+                assertNotNull(parsedBundle)
+                assertEquals("surface_control", parsedBundle!!.display?.creationPath)
+                assertEquals(5L, parsedBundle.inputRecovery?.l1ToL3RecoveryCount)
+
+                // 3) sampleDisplayHealthSafe 真实阻塞型同步 IPC 超时 + 异常降级 + CancellationException 透传
+                val blockingRelease = CountDownLatch(1)
+                val finalizerBlocking = TelemetryReportFinalizer(
+                    lock = Any(),
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    settings = FakeAppSettingsGateway(),
+                    runtime = NoOpRuntime(),
+                    metricsAccumulator = LiveRunMetricsAccumulator(),
+                    diagnosticsStoreProvider = { null },
+                    maskedScreenshotProvider = { null },
+                    secrets = { emptyList() },
+                    cachedSecretsProvider = { emptyList() },
+                    clock = { 1_000L },
+                    authoritativeSnapshotFlow = null,
+                    backendProvider = { RemoteBackend.SHIZUKU },
+                    fishingSessionsProvider = { _, _ -> emptyList() },
+                    resolveTaskGroup = { "other" },
+                    runsReporter = null,
+                    consentSnapshotLocked = {
+                        TelemetryConsentSnapshot(null, 0L, 0L, 0L, SupervisorJob())
+                    },
+                    displayHealthProvider = {
+                        blockingRelease.await(3, TimeUnit.SECONDS)
+                        null
+                    },
+                )
+                val t0 = System.currentTimeMillis()
+                val timedOut = finalizerBlocking.sampleDisplayHealthSafe("hang-run", timeoutMs = 80L)
+                val elapsed = System.currentTimeMillis() - t0
+                assertNull("Blocking IPC must time out cleanly to null", timedOut)
+                assertTrue("Timeout must return promptly without waiting for blocking IPC (got ${elapsed}ms)", elapsed < 600L)
+                // 单飞保护：前一个卡死探测仍在途时，二次调用直接短路返回 null
+                assertNull(finalizerBlocking.sampleDisplayHealthSafe("hang-run-2", timeoutMs = 80L))
+                blockingRelease.countDown()
+
+                val finalizerErr = TelemetryReportFinalizer(
+                    lock = Any(),
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    settings = FakeAppSettingsGateway(),
+                    runtime = NoOpRuntime(),
+                    metricsAccumulator = LiveRunMetricsAccumulator(),
+                    diagnosticsStoreProvider = { null },
+                    maskedScreenshotProvider = { null },
+                    secrets = { emptyList() },
+                    cachedSecretsProvider = { emptyList() },
+                    clock = { 1_000L },
+                    authoritativeSnapshotFlow = null,
+                    backendProvider = { RemoteBackend.SHIZUKU },
+                    fishingSessionsProvider = { _, _ -> emptyList() },
+                    resolveTaskGroup = { "other" },
+                    runsReporter = null,
+                    consentSnapshotLocked = {
+                        TelemetryConsentSnapshot(null, 0L, 0L, 0L, SupervisorJob())
+                    },
+                    displayHealthProvider = { throw IllegalStateException("binder dead") },
+                )
+                assertNull(finalizerErr.sampleDisplayHealthSafe("err-run"))
+
+                val finalizerCancel = TelemetryReportFinalizer(
+                    lock = Any(),
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    settings = FakeAppSettingsGateway(),
+                    runtime = NoOpRuntime(),
+                    metricsAccumulator = LiveRunMetricsAccumulator(),
+                    diagnosticsStoreProvider = { null },
+                    maskedScreenshotProvider = { null },
+                    secrets = { emptyList() },
+                    cachedSecretsProvider = { emptyList() },
+                    clock = { 1_000L },
+                    authoritativeSnapshotFlow = null,
+                    backendProvider = { RemoteBackend.SHIZUKU },
+                    fishingSessionsProvider = { _, _ -> emptyList() },
+                    resolveTaskGroup = { "other" },
+                    runsReporter = null,
+                    consentSnapshotLocked = {
+                        TelemetryConsentSnapshot(null, 0L, 0L, 0L, SupervisorJob())
+                    },
+                    displayHealthProvider = { throw CancellationException("cancelled") },
+                )
+                var cancelRethrown = false
+                try {
+                    finalizerCancel.sampleDisplayHealthSafe("cancel-run")
+                } catch (_: CancellationException) {
+                    cancelRethrown = true
+                }
+                assertTrue("CancellationException must be rethrown", cancelRethrown)
+
+                // 4) begin() 晚到初始快照绝不覆写 TaskFinished 新快照；且 ExecutionFinished 悬挂任务也能正确装配 display_health & device_health
+                val allowBeginTagsToFinish = CountDownLatch(1)
+                val beginTagsEntered = CountDownLatch(1)
+                val callSeq = AtomicInteger(0)
+                val raceEvents = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = 32)
+                val raceSettings = FakeAppSettingsGateway().apply {
+                    loaded.value = true
+                    telemetryEnabled.value = true
+                    runMode.value = RunMode.BACKGROUND
+                }
+                val raceController = TelemetryController(
+                    projectState = MutableStateFlow<ProjectState>(sampleProject()),
+                    settings = raceSettings,
+                    runnerEvents = raceEvents,
+                    scope = scope,
+                    secrets = { emptyList() },
+                    runtime = NoOpRuntime(),
+                    logSources = { emptyList() },
+                    crashDir = { File("nonexistent") },
+                    collectRunTags = {
+                        beginTagsEntered.countDown()
+                        allowBeginTagsToFinish.await(3, TimeUnit.SECONDS)
+                        mapOf("resolution" to "1280x720")
+                    },
+                    ioDispatcher = Dispatchers.IO,
+                    httpClient = newHttpClient(),
+                    anonIdProvider = { fakeAnonId },
+                    deviceMetricsSampler = {
+                        DeviceRuntimeMetricsSnapshot(
+                            thermalStatus = "SEVERE",
+                            batteryTempC = 43.0f,
+                            batteryPct = 51,
+                            charging = false,
+                            lowMemory = true,
+                        )
+                    },
+                    displayHealthProvider = {
+                        val n = callSeq.incrementAndGet()
+                        when (n) {
+                            1 -> DisplayHealthRawSnapshot(
+                                inputRecovery = InputRecoveryDiagnosticsSnapshot(
+                                    l1ToL3LastResult = "newer_task0",
+                                    l1ToL3RecoveryCount = 7L,
+                                ),
+                            )
+                            2 -> DisplayHealthRawSnapshot(
+                                inputRecovery = InputRecoveryDiagnosticsSnapshot(
+                                    l1ToL3LastResult = "stale_begin_s1",
+                                    l1ToL3RecoveryCount = 1L,
+                                ),
+                            )
+                            else -> null // 悬挂任务 1 自身采样超时/为空，应继承任务 0 的新快照而非被 begin 的旧快照覆写
+                        }
+                    },
+                    ingestBaseUrlOverride = server.baseUrl,
+                    runsRetryDelayMs = 10L,
+                )
+                raceController.setup()
+                assertTrue(awaitCondition { raceController.currentActive() != null })
+
+                val dummyPlan = RunPlan(
+                    projectName = "PetitMeow",
+                    projectVersion = "0.4.13",
+                    controller = ControllerDefinition(
+                        name = "petit_android",
+                        type = "Adb",
+                        label = "Android",
+                    ),
+                    resource = ResourceDefinition(
+                        name = "default",
+                        paths = emptyList(),
+                        label = "Default",
+                    ),
+                    runConfigurationId = RunConfigurationId("cfg-race"),
+                    tasks = emptyList(),
+                )
+                raceController.begin("run-race", dummyPlan)
+                assertTrue(beginTagsEntered.await(2, TimeUnit.SECONDS))
+
+                // 任务 0 正常结束（拿到第 1 次探测 newer_task0, count=7）
+                raceEvents.emit(RunnerEventEnvelope("run-race", "T0", RunnerEvent.Progress("PetitAutoWoodcutting", 0, 2, "r0", 1)))
+                raceEvents.emit(RunnerEventEnvelope("run-race", "T0", RunnerEvent.TaskFinished(0, success = true, taskInstanceId = "r0", taskAttempt = 1)))
+                assertTrue(awaitCondition { callSeq.get() >= 1 })
+
+                // 放行晚到的 begin() 协程（拿到第 2 次探测 stale_begin_s1, count=1），不应覆写已更新的 newer_task0
+                allowBeginTagsToFinish.countDown()
+                assertTrue(awaitCondition { callSeq.get() >= 2 })
+                Thread.sleep(60L)
+
+                // 任务 1 启动后被 WATCHDOG 悬挂中断（第 3 次探测返回 null -> 应继承 newer_task0 且携带 device_health）
+                raceEvents.emit(RunnerEventEnvelope("run-race", "T1", RunnerEvent.Progress("PetitAutoWoodcutting", 1, 2, "r1", 1)))
+                raceEvents.emit(
+                    RunnerEventEnvelope(
+                        "run-race",
+                        "T1",
+                        RunnerEvent.ExecutionFinished(
+                            ExecutionResult.Cancelled(
+                                taskResults = emptyList(),
+                                errorCode = "WATCHDOG",
+                                stopOrigin = StopOrigin.WATCHDOG,
+                            ),
+                        ),
+                    ),
+                )
+
+                assertTrue(
+                    "Expected both task 0 and dangling task 1 to be reported",
+                    awaitCondition(timeoutMs = 5_000L) {
+                        server.requests.sumOf { req ->
+                            Json.parseToJsonElement(gunzipUtf8(req.rawBody)).jsonObject["runs"]!!.jsonArray.size
+                        } >= 2
+                    },
+                )
+                val allRaceRuns = server.requests.flatMap { req ->
+                    Json.parseToJsonElement(gunzipUtf8(req.rawBody)).jsonObject["runs"]!!.jsonArray.map { it.jsonObject }
+                }.associateBy { it["run_id"]!!.jsonPrimitive.content }
+
+                val danglingRun = allRaceRuns["run-race#1"]!!
+                assertEquals("interrupted", danglingRun["outcome"]!!.jsonPrimitive.content)
+                val danglingDh = danglingRun["display_health"]!!.jsonObject
+                assertEquals("newer_task0", danglingDh["l1_to_l3_last_result"]!!.jsonPrimitive.content)
+                assertEquals(7, danglingDh["l1_to_l3_recovery_count"]!!.jsonPrimitive.int)
+                val danglingDev = danglingRun["device_health"]!!.jsonObject
+                assertEquals("severe", danglingDev["thermal_status"]!!.jsonPrimitive.content)
+                assertEquals(true, danglingDev["low_memory"]!!.jsonPrimitive.boolean)
             } finally {
                 scope.cancel()
                 server.close()

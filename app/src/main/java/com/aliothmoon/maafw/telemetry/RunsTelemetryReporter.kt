@@ -1,7 +1,10 @@
 package com.aliothmoon.maafw.telemetry
 
 import io.github.huanxin886.petitmeow.core.json.AppJson
+import com.aliothmoon.maafw.log.DeviceRuntimeMetricsSnapshot
+import com.aliothmoon.maafw.runner.DisplayDiagnosticsSnapshot
 import com.aliothmoon.maafw.runner.InferenceEp
+import com.aliothmoon.maafw.runner.InputRecoveryDiagnosticsSnapshot
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.util.HttpClientHelper
@@ -78,9 +81,14 @@ internal data class RunItemDto(
     @SerialName("fps_samples") val fpsSamples: Int = 0,
     @SerialName("fishing") val fishing: FishingStatsDto? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_health") val displayHealth: DisplayHealthDto? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("device_health") val deviceHealth: DeviceHealthDto? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("timing_summary") val timingSummary: SafeTelemetryTimingSummary? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 internal data class FishingStatsDto(
     @SerialName("mode") val mode: String,
@@ -96,8 +104,64 @@ internal data class FishingStatsDto(
     @SerialName("eats") val eats: Int,
     @SerialName("escaped") val escaped: Int,
     @SerialName("timeouts") val timeouts: Int,
+    @SerialName("bite_timeouts") val biteTimeouts: Int = 0,
+    @SerialName("reel_timeouts") val reelTimeouts: Int = 0,
+    @SerialName("unknown_rarity_catches") val unknownRarityCatches: Int = 0,
+    @SerialName("unidentified_catches") val unidentifiedCatches: Int = 0,
+    @SerialName("rollover_split") val rolloverSplit: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("target_quality") val targetQuality: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("patrol_strategy") val patrolStrategy: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("cast_strategy") val castStrategy: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("line_model") val lineModel: String? = null,
     @SerialName("red_events") val redEvents: Int,
     @SerialName("interrupt_reason") val interruptReason: String? = null,
+)
+
+/**
+ * 本轮显示与触控恢复原始快照组合（纯内存缓存，严禁在发送阶段发起阻塞 IPC）。
+ * 构造 [DisplayHealthDto] 时严格剥离高基数与私密字段（`remoteUid`/`displayGroupId`/`executionId`/绝对代次/`actualDisplaySize`/进程级累计兜底次数等）。
+ */
+internal data class DisplayHealthRawSnapshot(
+    val display: DisplayDiagnosticsSnapshot? = null,
+    val inputRecovery: InputRecoveryDiagnosticsSnapshot? = null,
+)
+
+@Serializable
+internal data class DisplayHealthDto(
+    @SerialName("creation_path") val creationPath: String? = null,
+    @SerialName("touch_backend") val touchBackend: String? = null,
+    @SerialName("l1_to_l3_last_result") val l1ToL3LastResult: String? = null,
+    @SerialName("l1_to_l3_circuit_broken") val l1ToL3CircuitBroken: Boolean = false,
+    @SerialName("l1_to_l3_recovery_count") val l1ToL3RecoveryCount: Int = 0,
+    @SerialName("l4_trigger_count") val l4TriggerCount: Int = 0,
+    @SerialName("l4_last_reason") val l4LastReason: String? = null,
+    @SerialName("l4_recreated_vd") val l4RecreatedVd: Boolean = false,
+    @SerialName("vd_generation_delta") val vdGenerationDelta: Int = 0,
+    @SerialName("app_start_first_frame_ms") val appStartFirstFrameMs: Int? = null,
+    @SerialName("app_start_outcome") val appStartOutcome: String? = null,
+    @SerialName("run_touch_shell_fallback_count") val runTouchShellFallbackCount: Int = 0,
+    @SerialName("run_touch_shell_fallback_success_count") val runTouchShellFallbackSuccessCount: Int = 0,
+    @SerialName("touch_security_exception_count") val touchSecurityExceptionCount: Int = 0,
+    @SerialName("ready_for_business_input") val readyForBusinessInput: Boolean? = null,
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+internal data class DeviceHealthDto(
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("thermal_status") val thermalStatus: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("battery_temp_c") val batteryTempC: Float? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("battery_pct") val batteryPct: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("charging") val charging: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("low_memory") val lowMemory: Boolean? = null,
 )
 
 /**
@@ -363,9 +427,49 @@ internal class RunsTelemetryReporter(
             "inland_lake",
             "bazaar_bridge",
             "pond",
+            "six_pond",
             "spot",
             "fixed",
             "assist",
+        )
+        private const val MAX_FISHING_COUNT = 1_000_000L
+        private val VALID_TARGET_QUALITIES = setOf("all", "gold_priority", "gold_only")
+        private val VALID_PATROL_STRATEGIES = setOf(
+            "white_line",
+            "white_line_legacy",
+            "water_edge",
+            "inner_bank",
+            "six_ponds",
+        )
+        private val VALID_CAST_STRATEGIES = setOf(
+            "v034_classic",
+            "mobile_refined",
+            "center_recheck",
+            "flick_cast",
+            "v037_fast_precise",
+            "v040_adaptive",
+            "predictive_flick",
+            "adaptive_flick",
+            "independent_reticle",
+            "six_pond_v040_turbo",
+        )
+        private val VALID_LINE_MODELS = setOf(
+            "v4",
+            "v6",
+            "v7",
+            "cv",
+            "v4_fallback_v7",
+            "v6_fallback_v7",
+        )
+        private val VALID_THERMAL_STATUSES = setOf(
+            "none",
+            "light",
+            "moderate",
+            "severe",
+            "critical",
+            "emergency",
+            "shutdown",
+            "unknown",
         )
         // 兼容历史离线队列中的旧版推理后端遥测值（现役仅产出 auto/cpu）。
         private val VALID_INFERENCE_EPS = setOf("auto", "cpu", "nnapi", "xnnpack", "ncnn")
@@ -377,6 +481,7 @@ internal class RunsTelemetryReporter(
             "petitinlandlakefishing",
             "petitbazaarbridgefishing",
             "petitpondfishing",
+            "petitsixpondfishing",
             "petitspotfishing",
             "petitfishingassist",
             "petitautoreel",
@@ -387,6 +492,7 @@ internal class RunsTelemetryReporter(
             "inland_lake_fishing",
             "bazaar_bridge_fishing",
             "pond_fishing",
+            "six_pond_fishing",
             "spot_fishing",
             "fishing_assist",
             "auto_reel",
@@ -487,6 +593,38 @@ internal class RunsTelemetryReporter(
             return scrubbed.takeIf(String::isNotEmpty)?.take(maxLen)
         }
 
+        /** 先经 [TelemetryScrubber.scrubText] 脱敏再过滤可打印 ASCII、可选小写化与截断，杜绝敏感文本与非法控制字符外泄。 */
+        fun scrubAsciiField(
+            raw: String?,
+            maxLen: Int,
+            lowercase: Boolean = false,
+            dynamicSecrets: Collection<String> = emptyList(),
+        ): String? {
+            val trimmed = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            val scrubbed = TelemetryScrubber.scrubText(trimmed, dynamicSecrets)
+            val ascii = buildString(scrubbed.length) {
+                for (ch in scrubbed) {
+                    if (ch in ' '..'~') append(ch)
+                }
+            }.trim()
+            val normalized = if (lowercase) ascii.lowercase(Locale.ROOT) else ascii
+            return normalized.takeIf(String::isNotEmpty)?.take(maxLen)
+        }
+
+        private fun sanitizeFishingStrategy(
+            raw: String?,
+            allowed: Set<String>,
+            dynamicSecrets: Collection<String>,
+        ): String? {
+            // 先按原始大小写脱敏，防止大小写敏感的动态密钥绕过匹配，再规范化小写并做低基数白名单收敛。
+            val scrubbed = scrubField(raw, 48, dynamicSecrets) ?: return null
+            val lower = scrubbed.lowercase(Locale.ROOT)
+            return lower.takeIf { it in allowed }
+        }
+
+        private fun clampFishingCount(sum: Long): Int =
+            sum.coerceIn(0L, MAX_FISHING_COUNT).toInt()
+
         /** 对可选随行上报的 `timing_summary` 执行白名单枚举 + `UnifiedRedactor` 二次脱敏守卫。 */
         fun sanitizeTimingSummary(
             summary: SafeTelemetryTimingSummary,
@@ -523,8 +661,8 @@ internal class RunsTelemetryReporter(
         )
 
         /**
-         * 将时间窗内匹配到的钓鱼会话归并为匿名 `FishingStatsDto`（严格剥离 `fishCounts` 与个人文本）。
-         * 仅在匹配到有效记录且 mode 命中后端 8 项白名单之一时返回非空对象。
+         * 将时间窗内匹配到的钓鱼会话归并为匿名 `FishingStatsDto`（严格剥离 `fishCounts`/`radiantFishCounts`/`fishRarityHints`/`parentSessionId`/原始 `sessionId` 与个人文本）。
+         * 仅在匹配到有效记录且 mode 命中后端 9 项白名单之一时返回非空对象。
          */
         fun buildFishingStats(
             sessions: List<FishingSessionRecord>,
@@ -535,6 +673,10 @@ internal class RunsTelemetryReporter(
             if (valid.isEmpty()) return null
             val mode = valid.last().mode.trim().lowercase(Locale.ROOT)
             val rawInterrupt = valid.lastOrNull { !it.interruptReason.isNullOrBlank() }?.interruptReason
+            val rawTargetQuality = valid.lastOrNull { !it.targetQuality.isNullOrBlank() }?.targetQuality
+            val rawPatrolStrategy = valid.lastOrNull { !it.patrolStrategy.isNullOrBlank() }?.patrolStrategy
+            val rawCastStrategy = valid.lastOrNull { !it.castStrategy.isNullOrBlank() }?.castStrategy
+            val rawLineModel = valid.lastOrNull { !it.lineModel.isNullOrBlank() }?.lineModel
             return FishingStatsDto(
                 mode = mode,
                 durationSecs = valid.sumOf { it.durationSecs.coerceAtLeast(0L) },
@@ -549,8 +691,117 @@ internal class RunsTelemetryReporter(
                 eats = valid.sumOf { it.eats.coerceAtLeast(0) },
                 escaped = valid.sumOf { it.escaped.coerceAtLeast(0) },
                 timeouts = valid.sumOf { it.timeouts.coerceAtLeast(0) },
+                biteTimeouts = clampFishingCount(valid.sumOf { it.biteTimeouts.coerceAtLeast(0).toLong() }),
+                reelTimeouts = clampFishingCount(valid.sumOf { it.reelTimeouts.coerceAtLeast(0).toLong() }),
+                unknownRarityCatches = clampFishingCount(valid.sumOf { it.unknownRarityCatches.coerceAtLeast(0).toLong() }),
+                unidentifiedCatches = clampFishingCount(valid.sumOf { it.unidentifiedCatches.coerceAtLeast(0).toLong() }),
+                rolloverSplit = valid.any { it.rolloverSplit },
+                targetQuality = sanitizeFishingStrategy(rawTargetQuality, VALID_TARGET_QUALITIES, dynamicSecrets),
+                patrolStrategy = sanitizeFishingStrategy(rawPatrolStrategy, VALID_PATROL_STRATEGIES, dynamicSecrets),
+                castStrategy = sanitizeFishingStrategy(rawCastStrategy, VALID_CAST_STRATEGIES, dynamicSecrets),
+                lineModel = sanitizeFishingStrategy(rawLineModel, VALID_LINE_MODELS, dynamicSecrets),
                 redEvents = valid.sumOf { it.redEvents.coerceAtLeast(0) },
                 interruptReason = scrubField(rawInterrupt, 64, dynamicSecrets),
+            )
+        }
+
+        /**
+         * 将本轮已缓存的 [DisplayDiagnosticsSnapshot] 与 AIDL #132 [InputRecoveryDiagnosticsSnapshot] 装配为
+         * 15 字段匿名 `DisplayHealthDto`；无任何快照时返回 `null`（整键省略，绝不伪造默认值）。
+         * 严格排除 `remoteUid`/`displayGroupId`/`executionId`/绝对 `displayGeneration`/`actualDisplaySize`/
+         * 进程级 `touchShellFallbackCount`/`blockingReasons`/`telemetryUnknownReasons`。
+         */
+        fun buildDisplayHealth(
+            raw: DisplayHealthRawSnapshot?,
+            dynamicSecrets: Collection<String> = emptyList(),
+        ): DisplayHealthDto? {
+            if (raw == null) return null
+            val display = raw.display
+            val recovery = raw.inputRecovery
+            if (display == null && recovery == null) return null
+
+            // 优先从同一份快照取成对的 (prev, new) 计算非负增量，防止两次异步 IPC 混用不同轮次的代次，且绝不泄露绝对 displayGeneration。
+            val displayGenPair = display?.let { d ->
+                val prev = d.l4PrevDisplayGeneration?.takeIf { it > 0L }
+                val next = d.l4NewDisplayGeneration?.takeIf { it > 0L }
+                if (prev != null && next != null) prev to next else null
+            }
+            val recoveryGenPair = recovery?.let { r ->
+                val prev = r.l4PrevDisplayGeneration.takeIf { it > 0L }
+                val next = r.l4NewDisplayGeneration.takeIf { it > 0L }
+                if (prev != null && next != null) prev to next else null
+            }
+            val genPair = displayGenPair ?: recoveryGenPair
+            val vdGenerationDelta = if (genPair != null) {
+                (genPair.second - genPair.first).coerceIn(0L, 1_000L).toInt()
+            } else {
+                0
+            }
+
+            val rawFirstFrameMs = display?.lastAppStartFirstFrameMs?.takeIf { it > 0L }
+                ?: recovery?.lastAppStartFirstFrameMs?.takeIf { it > 0L }
+            val appStartFirstFrameMs = rawFirstFrameMs?.coerceIn(1L, 120_000L)?.toInt()
+
+            val runFallbackCount = (display?.runTouchShellFallbackCount ?: 0L)
+                .coerceIn(0L, 100_000L)
+                .toInt()
+            val runFallbackSuccessCount = (display?.runTouchShellFallbackSuccessCount ?: 0L)
+                .coerceIn(0L, runFallbackCount.toLong())
+                .toInt()
+
+            val rawL1ToL3LastResult = display?.l1ToL3LastResult?.takeIf(String::isNotBlank)
+                ?: recovery?.l1ToL3LastResult
+            val rawL4LastReason = display?.l4LastReason?.takeIf(String::isNotBlank)
+                ?: recovery?.l4LastReason
+            val rawAppStartOutcome = display?.lastAppStartOutcome?.takeIf(String::isNotBlank)
+                ?: recovery?.lastAppStartOutcome
+
+            return DisplayHealthDto(
+                creationPath = scrubAsciiField(display?.creationPath, 32, lowercase = true, dynamicSecrets = dynamicSecrets),
+                touchBackend = scrubAsciiField(display?.touchBackend, 32, lowercase = true, dynamicSecrets = dynamicSecrets),
+                l1ToL3LastResult = scrubAsciiField(rawL1ToL3LastResult, 64, lowercase = false, dynamicSecrets = dynamicSecrets),
+                l1ToL3CircuitBroken = (display?.l1ToL3CircuitBroken ?: recovery?.l1ToL3CircuitBroken) == true,
+                l1ToL3RecoveryCount = (recovery?.l1ToL3RecoveryCount ?: 0L).coerceIn(0L, 10_000L).toInt(),
+                l4TriggerCount = (display?.l4TriggerCount ?: recovery?.l4TriggerCount ?: 0L).coerceIn(0L, 1_000L).toInt(),
+                l4LastReason = scrubAsciiField(rawL4LastReason, 64, lowercase = false, dynamicSecrets = dynamicSecrets),
+                l4RecreatedVd = (display?.l4RecreatedVd ?: recovery?.l4RecreatedVd) == true,
+                vdGenerationDelta = vdGenerationDelta,
+                appStartFirstFrameMs = appStartFirstFrameMs,
+                appStartOutcome = scrubAsciiField(rawAppStartOutcome, 64, lowercase = false, dynamicSecrets = dynamicSecrets),
+                runTouchShellFallbackCount = runFallbackCount,
+                runTouchShellFallbackSuccessCount = runFallbackSuccessCount,
+                touchSecurityExceptionCount = (display?.touchSecurityExceptionCount ?: 0L).coerceIn(0L, 10_000L).toInt(),
+                readyForBusinessInput = display?.readyForBusinessInput,
+            )
+        }
+
+        /**
+         * 将 [DeviceRuntimeMetricsSnapshot] 装配为 5 字段匿名 `DeviceHealthDto`（严格排除 `availMemMb` 等高基数/私密字段）；
+         * 5 项全为空时返回 `null`（省略整个 `device_health` 键，绝不伪造默认值）。
+         */
+        fun buildDeviceHealth(
+            snapshot: DeviceRuntimeMetricsSnapshot?,
+            dynamicSecrets: Collection<String> = emptyList(),
+        ): DeviceHealthDto? {
+            if (snapshot == null) return null
+            val thermalStatus = scrubField(snapshot.thermalStatus, 32, dynamicSecrets)
+                ?.lowercase(Locale.ROOT)
+                ?.let { normalized -> if (normalized in VALID_THERMAL_STATUSES) normalized else "unknown" }
+            val batteryTempC = snapshot.batteryTempC
+                ?.takeIf { it.isFinite() }
+                ?.coerceIn(-10f, 90f)
+            val batteryPct = snapshot.batteryPct?.coerceIn(0, 100)
+            val charging = snapshot.charging
+            val lowMemory = snapshot.lowMemory
+            if (thermalStatus == null && batteryTempC == null && batteryPct == null && charging == null && lowMemory == null) {
+                return null
+            }
+            return DeviceHealthDto(
+                thermalStatus = thermalStatus,
+                batteryTempC = batteryTempC,
+                batteryPct = batteryPct,
+                charging = charging,
+                lowMemory = lowMemory,
             )
         }
     }
