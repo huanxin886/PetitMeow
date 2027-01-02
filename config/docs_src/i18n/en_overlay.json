@@ -1,0 +1,2665 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "description": "Offline Android automation resource pack for Petit Planet covering 65 tasks across 8 groups: game control, daily routine, auto fishing, gathering and beachcombing, crafting and rhythm, map utilities, exploration assist, and developer tools.",
+    "contact": "Report issues and feedback on the huanxin886/PetitMeow GitHub Issues page."
+  },
+  "controllers": {
+    "petit_android": {
+      "label": "Android (Auto-Mapped Backend)",
+      "description": "Maps automatically to your active Shizuku, Root, or Accessibility controller with a 720px short-side baseline."
+    }
+  },
+  "resources": {
+    "default": {
+      "label": "Default Assets (720P Baseline)",
+      "description": "Includes 50 720P touch templates, default 1280x720 safe-area anchors (18 points and 33 ROIs), built-in open-beta gift codes, PP-OCRv6 small OCR models, and fish detection ONNX v8."
+    },
+    "hd_1080p": {
+      "label": "HD Assets (1080P Baseline)",
+      "description": "Tuned for 1920x1080 virtual displays and high-DPI foreground screens: overlays 50 1080P touch templates and native 1920x1080 safe-area anchors for 1:1 matching."
+    }
+  },
+  "groups": {
+    "game_control": {
+      "label": "Game Control",
+      "description": "Launch Petit Planet into the overworld HUD, or close the game process after runs finish."
+    },
+    "routine": {
+      "label": "Daily Claims & Social",
+      "description": "Flying Mail, Event Center check-ins, Loomi Footprints, Omnidex claims and sync, Galactic Bazaar daily, Star Code visits, gift codes, meteors, NPC chat, Glenn Shop buying/preselection, and stamina resupply."
+    },
+    "periodic": {
+      "label": "Auto Fishing",
+      "description": "Fixed-spot fishing, coastal and river patrol fishing, pond line fishing, Galactic Bazaar bridge fishing, and dual-row six-pond clockwise fishing."
+    },
+    "gathering": {
+      "label": "Gathering & Beachcombing",
+      "description": "Timed beachcombing, clamming tongs, bug catching, auto pickup, white-line woodcutting, orchard drop pickup, flower picking, and flower layout placement."
+    },
+    "crafting": {
+      "label": "Crafting, Cooking & Rhythm",
+      "description": "Planned auto cooking, value-rounding cooking, pantry/recipe scans, recipe exploration, workbench and table queue crafting, auto rhythm, and looping Bazaar rhythm challenges."
+    },
+    "mapping": {
+      "label": "Map, Blueprints & Utilities",
+      "description": "Island map initialization and incremental updates, planet blueprint auto-build, 3D beacon navigation, unstuck recovery, and custom action sequences."
+    },
+    "assist": {
+      "label": "Companion Assist",
+      "description": "Background helpers alongside manual play: all-in-one exploration assist, manual-cast auto-reel, zero-stamina auto-eat, and auto dialogue advance."
+    },
+    "developer": {
+      "label": "Diagnostics & Extended Dailies",
+      "description": "Offline frame and OCR inspection snapshots plus 7 experimental single-activity daily tasks."
+    }
+  },
+  "tasks": {
+    "PetitStartApp": {
+      "label": "Launch & Enter Petit Planet",
+      "description": "Starts the target game package (virtual-display aware), taps Start/Enter Game, handles hot-update relaunches, waits safely on login verification prompts, closes entry notices, and confirms 2 consecutive overworld HUD frames."
+    },
+    "PetitStopApp": {
+      "label": "Close Petit Planet",
+      "description": "Force-stops the Petit Planet game process after daily or overnight runs to save battery."
+    },
+    "PetitClaimMail": {
+      "label": "Claim Flying Mail",
+      "description": "Opens Phone -> Flying Mail, claims all items across Daily Mail and System Mail tabs, closes reward popups, and optionally deletes read messages."
+    },
+    "PetitClaimEvents": {
+      "label": "Event Center Check-In & Claims",
+      "description": "Sweeps red-dot event tabs and 7-day tea check-in cards to claim rewards while hard-blocking purchase, top-up, redirect, unlock, exchange, gacha, and wish buttons."
+    },
+    "PetitClaimFootprints": {
+      "label": "Claim Loomi Footprints",
+      "description": "Opens the Loomi Footprints handbook, follows orange jump arrows and gift badges to claim rewards, and verifies badge disappearance to prevent loops."
+    },
+    "PetitClaimEncyclopedia": {
+      "label": "Claim Omnidex Rewards",
+      "description": "Opens the Omnidex collection, scans gift badges and tab signatures, and claims newly unlocked collection rewards."
+    },
+    "PetitAlbumSync": {
+      "label": "Sync Omnidex Progress",
+      "description": "Pages through all 6 Omnidex categories (Creatures [Aquatic/Land/Shore], Plants, Furniture, Clothing, Dishes, Misc) including scrollable left sub-tabs, detects color vs grayscale unlock states, and syncs progress locally with breakpoint resume."
+    },
+    "PetitClaimBazaarDaily": {
+      "label": "Claim Galactic Bazaar Daily",
+      "description": "Claims available rewards from the Galactic Bazaar daily panel, clears popups, and optionally returns to your home planet afterward."
+    },
+    "PetitVisitStarCode": {
+      "label": "Star Code Visit",
+      "description": "Visits a target planet by Star Code (masked in UI and logs), with optional flight cutscene skipping and visit status detection."
+    },
+    "PetitRedeemCodes": {
+      "label": "Batch Redeem Gift Codes",
+      "description": "Opens Settings -> Account -> Redeem, enters 11 built-in open-beta codes plus custom codes, and logs claimed, already-used, and expired results."
+    },
+    "PetitOpenMeteors": {
+      "label": "Auto-Open Meteors",
+      "description": "Opens Backpack -> Consumables and unwraps Flying and Drifting Meteors one by one for postcard rewards, with type filtering and per-run caps."
+    },
+    "PetitDailyFriendChat": {
+      "label": "Daily Friend Chat",
+      "description": "From a clean overworld HUD, opens Phone -> Friend Call -> Star Friends, filters friends by OCR full-name allowlist/blocklist if enabled, and sends random or fixed-grid emojis."
+    },
+    "PetitDailyNeighbor": {
+      "label": "Daily Starbay Neighbors",
+      "description": "Checks Phone -> Map -> Neighbors to skip greyed-out or yellow-checked completed chats/gifts, tracks blue beacons (entering/exiting houses automatically), follows per-neighbor chat/gift cards across 12 preference profiles, and optionally accepts requests, triggers free special abilities, invites a companion, and logs the Daily Neighbor Report."
+    },
+    "PetitNeighborPreferenceScan": {
+      "label": "Scan Starbay Neighbor Preferences",
+      "description": "Read-only profile page scan across 10 Starbay neighbors to sync unlocked loved/liked/disliked gifts and settled status into Neighbor Handbook with zero paid taps."
+    },
+    "PetitBackpackScan": {
+      "label": "6-Tab Full Backpack Scan",
+      "description": "Scans all 6 backpack tabs (Consumables, Planting & Materials, Creatures, Clothing, Furniture, Others) via local item classifier, glyph digit reader, and OCR fallback to sync inventory, aborting immediately if opened inside Glenn's sell screen."
+    },
+    "PetitFurnitureDyeing": {
+      "label": "Furniture Dyeing (Footprints Farm)",
+      "description": "Starts from Backpack -> Furniture or an open dye panel: rotates across 8 color swatches skipping the gold-bordered active swatch, verifies confirm modals over 2 frames, hard-blocks store/payment popups, and stops immediately when dye cans run out."
+    },
+    "PetitNpcChat": {
+      "label": "Neighbor NPC Multi-Round Chat",
+      "description": "Runs multi-round safe dialogues with a chosen or nearby neighbor (up to 250 preset, 1-999 custom, or infinite): includes 17 neighbor shortcuts, auto pathfinding or in-place indoor chat, and sensitive-option guards."
+    },
+    "PetitShopBulkBuy": {
+      "label": "Glenn Shop Bulk Purchase",
+      "description": "Buys preset or custom items across Glenn's 4 shop tabs (Memo Needed, Groceries, Garden, Fashion & Home), drags quantity sliders to each item's cap, skips sold-out or unaffordable items, and exits cleanly via a 4-step dialogue chain."
+    },
+    "PetitShopItemScan": {
+      "label": "Glenn Shop Shelf Scanner",
+      "description": "Read-only scan of daily items, prices, and sold-out tags across Fashion & Home, Garden, and Groceries into local collection checks and Aggregator Plaza drafts; never buys, sells, or uploads silently."
+    },
+    "PetitGlenSellDailyFish": {
+      "label": "Glenn Daily Fish Pre-Selector",
+      "description": "Pre-checks fish on Glenn's sell screen based on today's catch ledger while honoring per-slot reserves and skipping undonated or Radiant fish; permanently hard-locked never to tap Sell."
+    },
+    "PetitGlenSellDishes": {
+      "label": "Glenn Dish Price Scan & Pre-Selector",
+      "description": "Scans per-slot dish prices and stamina on Glenn's sell screen into Recipe Workbench's Dish Disposal tab, or preselects dishes after verifying unit-price order (protects buff dishes and Miracle Feasts by default; never taps Sell)."
+    },
+    "PetitStaminaResupply": {
+      "label": "Stamina Food Auto-Resupply",
+      "description": "Buys meat and eggs at Glenn's shop, places portable cookware outdoors to batch-cook stamina dishes (Steamed Eggs with Meat Patty by default), and stows the cookware afterward."
+    },
+    "PetitFixedFishing": {
+      "label": "Fixed-Spot Auto Fishing",
+      "description": "Stand facing water with rod equipped: supports fish-shadow aiming, quality filters, ONNX + multi-lighting vision, zero-stamina auto-eat, yellow-hook + knock-audio bite detection, gentle red-line pulsing, and OCR catch stats."
+    },
+    "PetitCoastalFishing": {
+      "label": "Coastal Patrol Sea Fishing",
+      "description": "Cruises the shoreline using 2D contour tracking and multi-lighting water segmentation (with optional map navigation from inland to the coast), aiming at fish shadows, bypassing piers and reefs, and batch-claiming Loomi Footprints."
+    },
+    "PetitRiverFishing": {
+      "label": "River Patrol Fishing",
+      "description": "Starts beside an inland river: segments river water to patrol along the bank, cast at shadows, bypass obstacles, and optionally link cached island maps."
+    },
+    "PetitInlandLakeFishing": {
+      "label": "Inland Pond Line Fishing",
+      "description": "Follows continuous white lines, paved roads, or pond banks with camera pitched down. Re-confirms fish shadows after stopping, never casts across land bridges, stops at open dead ends, or loops until catch/time caps."
+    },
+    "PetitBazaarBridgeFishing": {
+      "label": "Galactic Bazaar Bridge Fishing",
+      "description": "Starts near the Galactic Bazaar arch bridge: equips the rod and patrols an H-shaped route across all 4 bridge corners, optionally skipping corners occupied by other players."
+    },
+    "PetitSixPondFishing": {
+      "label": "Dual-Row Six-Pond Clockwise Fishing",
+      "description": "Built for standard dual-row 6-pond blueprints on native 16:9 displays (zero calibration): aligns to pond geometry from anywhere on the deck and loops clockwise across a1, a2, b1, and b2 with snow reset, cross-deck eating, and rate stats."
+    },
+    "PetitCoastalPickup": {
+      "label": "Scheduled Auto Beachcombing",
+      "description": "Patrols dual anti-wade beach lanes (with optional map navigation to the coast), picks up shells and coral branches while blocking snowballs, chains clamming tongs, and repeats on timed intervals."
+    },
+    "PetitAutoTongs": {
+      "label": "Auto Clamming Tongs",
+      "description": "Detects yellow clamming prompts via half-res color pre-filtering and 5-scale masked template matching to grab shore creatures, with zero-stamina auto-eat."
+    },
+    "PetitAutoBugCatch": {
+      "label": "Auto Bug Catching",
+      "description": "Detects yellow bug-net prompts via half-res color pre-filtering and 5-scale masked template matching to swing the net automatically, with zero-stamina auto-eat."
+    },
+    "PetitAutoPickup": {
+      "label": "Auto Pickup & Harvest",
+      "description": "Supports tap, hold, and step-forward pickup modes with separate switches for regular drops, mature crops, snowballs, and exact Open chests, backed by charcoal-capsule local OCR and keyword filters."
+    },
+    "PetitAutoWoodcutting": {
+      "label": "Auto Woodcutting",
+      "description": "Follows Tilled Dirt Road stamped with Pitch White Line and Raw Sand Road chop spots: pitches camera down, walks the white line, holds chop to shake fruit and fell timber, and collects drops without needing a map."
+    },
+    "PetitWoodcutPickup": {
+      "label": "Orchard White-Line Drop Pickup",
+      "description": "Walks your orchard white line strictly to sweep leftover wood and fruit drops (never swings an axe, never eats food), auto-finishing after 2 empty laps with full-bag stall protection."
+    },
+    "PetitAutoFlowerPicking": {
+      "label": "White-Line Auto Flower Picking",
+      "description": "Walks straight white-line segments without camera wobble, pauses every N steps to turn toward left/right flowerbeds and hold Pickup for 3x3 area harvests (skipping picked buds), and sweeps corners automatically."
+    },
+    "PetitFlowerPlacement": {
+      "label": "Auto Flower Layout Placement",
+      "description": "Drags flower plants onto grid cells in build/planting mode according to a Flower Workbench layout JSON (with current-page priority and resume support), or scans backpack flower stock."
+    },
+    "PetitAutoCooking": {
+      "label": "Auto Cooking",
+      "description": "Continuously batch-cooks on the stove (maxes + to 5 portions with 2-frame ingredient quality checks, permanently blocking Radiant ingredients), or runs in assist-only skip/confirm mode."
+    },
+    "PetitValueCook": {
+      "label": "Value-Rounding Auto-Cook",
+      "description": "Plans multi-ingredient combos on the Free Cooking stove using tiered ingredient values and x1.2 perfect-proficiency decile rounding to maximize extra rounded coins under quality, star, and reserve guards."
+    },
+    "PetitCookingInventoryScan": {
+      "label": "Scan Cooking Pantry",
+      "description": "Read-only page scan of ingredient star tiers and stack counts on the stove's Free Cooking list into Recipe Workbench (preserves unread slots for review and never starts cooking)."
+    },
+    "PetitCookingRecipeScan": {
+      "label": "Scan Cooking Recipes",
+      "description": "Read-only scan across all 4 stove recipe tabs to sync cooking level, unlocked recipes, proficiency, and unmastered status into Recipe Workbench without altering Omnidex marks."
+    },
+    "PetitRecipeExplore": {
+      "label": "Standalone Recipe Exploration",
+      "description": "Supports Hint-Only (zero cost), Current Recipe, Pending Unmastered Batch, and Full 4-Tab Catalog exploration under quality, reserve, and crab guardrails; Radiant creatures and unknown popups are always cancelled."
+    },
+    "PetitAssistCrafting": {
+      "label": "Workbench Batch Crafting",
+      "description": "Supports active continuous crafting (maxing + up to 5x per round) or assist-only animation skip, tapping Continue Crafting or Claim automatically on completion."
+    },
+    "PetitCraftQueue": {
+      "label": "Auto Crafting Table Queue",
+      "description": "Crafts queued furniture items in batches up to 99 at the crafting table with 2-frame pre-craft count checks and 2-frame settlement checks, halting immediately on mismatch and syncing queue progress."
+    },
+    "PetitAutoRhythm": {
+      "label": "Auto Rhythm Performance",
+      "description": "Recognizes listen/play banners, game audio, and 9 host poses to replay left, center, and right rhythm keys tuned for 30 FPS mobile capture."
+    },
+    "PetitRhythmChallenge": {
+      "label": "Looping Rhythm Challenge (Bazaar)",
+      "description": "Loops registration, matchmaking, timed early-start when under 4 players, performance, settlement, and signboard visual return at Galactic Bazaar."
+    },
+    "PetitIslandMapInit": {
+      "label": "Initialize Island Map",
+      "description": "Opens the world map to stitch a full island panorama and fuse terrain walkability cache, detecting normal trees, fruit trees, and walkable grids offline while optionally preserving manual zones."
+    },
+    "PetitIslandMapUpdate": {
+      "label": "Incremental Island Map Update",
+      "description": "Re-scans the world map by island fingerprint (or specified ID) to refresh fruit-bearing tree states while preserving all drawn zones, tree tags, and pace calibrations."
+    },
+    "PetitPlanetBlueprintBuild": {
+      "label": "Planet Blueprint Auto-Build",
+      "description": "Evaluates the active planet blueprint pack with 3-way diffing, KEEP zone protection, and batched planning; defaults to zero-touch dry_run preview."
+    },
+    "PetitAutoNavigate": {
+      "label": "Auto Beacon Navigation",
+      "description": "Tracks on-screen 3D beacons/neighbors or navigates to the coastline using closed-loop joystick and camera yaw/pitch control with auto-sprint, jump, and flank unstuck."
+    },
+    "PetitAutoRecovery": {
+      "label": "Auto Unstuck Recovery",
+      "description": "Recovers from terrain snags via friend/Star-Code planet visit + home return + custom move steps, or via direct in-place movement without opening the phone."
+    },
+    "PetitCustomSequence": {
+      "label": "Custom Action Sequence",
+      "description": "Executes visually arranged move, wait, normalized 1280x720 tap, and OCR text-tap steps with single-step preview, scheduler support, and remote bot triggers."
+    },
+    "PetitExplorationAssist": {
+      "label": "All-in-One Exploration Assist",
+      "description": "11-tier priority companion for manual play scheduling rhythm, dialogue, auto-eat, auto-reel, planet gift, pickup, jump, tongs, bug net, cooking/crafting skip, and optional Footprints/Omnidex claims."
+    },
+    "PetitAutoReel": {
+      "label": "Manual Cast + Auto-Reel",
+      "description": "Watches yellow hook icons and knock/splash audio after your manual cast, pulses red-line tension, dismisses new-species cards, and logs catch names."
+    },
+    "PetitAutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Watches the orange hollow 0 hunger digit and low-stamina toasts, tolerates axe-swing slot hiding, trips a 3x accidental meal-pouch circuit breaker, and cancels overeat modals."
+    },
+    "PetitAutoDialogue": {
+      "label": "Auto Dialogue Advance",
+      "description": "Advances cream dialogue bubbles with a 150ms close-rebound guard, waits through 3-dot ellipses, and pauses (or applies sensitive-keyword blocks) on choice pills."
+    },
+    "PetitInspectUI": {
+      "label": "UI Diagnostic Snapshot",
+      "description": "Captures the current game frame and writes an offline OCR inspection report under debug/inspect/ for screen adaptation and offset checks."
+    },
+    "PetitExtStarAnchor": {
+      "label": "Daily Star Anchor Exchange",
+      "description": "Experimental extended daily: exchanges or claims daily Star Anchors up to your cap with today-completed skip and zero-click payment blocks."
+    },
+    "PetitExtYunguoCommission": {
+      "label": "Yunguo Commission Delivery",
+      "description": "Experimental extended daily: delivers Yunguo Interstellar Express orders and claims rewards up to your order cap, skipping if already done today."
+    },
+    "PetitExtCropMarket": {
+      "label": "High-Premium Crop Market Sell",
+      "description": "Experimental extended daily: sells crops when the market board hits your minimum premium threshold, with payment-popup hard blocks."
+    },
+    "PetitExtPhoto78": {
+      "label": "Photo 78 & Little Corner Browse",
+      "description": "Experimental extended daily: completes daily Photo 78 and Little Corner browse check-ins with configurable browse count and completion skip."
+    },
+    "PetitExtRebelStone": {
+      "label": "Rebel Stone Collection",
+      "description": "Experimental extended daily: interacts with and collects the daily Rebel Stone with completion skip and payment-popup guards."
+    },
+    "PetitExtNpcGift": {
+      "label": "Single NPC Daily Gift",
+      "description": "Experimental extended daily: triggers the daily social gift button on an active neighbor interaction screen with payment guards."
+    },
+    "PetitExtLucaTree": {
+      "label": "Luca Tree Interaction",
+      "description": "Experimental extended daily: completes daily Luca Tree watering, harvesting, and claim interactions with completion skip."
+    },
+    "PetitMusicPlay": {
+      "label": "Auto Music Play",
+      "description": "Plays back 7-scale touch timeline JSON generated by Auto Music Workbench (supporting wood flute, guitar, maraca, and snare drum) with accurate tap and hold timing, responsive stop handling, and automatic touch release."
+    },
+    "PetitIslandHdStitch": {
+      "label": "HD Full-Island Stitch Only",
+      "description": "Generates a standalone max-zoom transparent PNG panorama of the entire island saved to your local gallery (supporting 1:1 native pixel inspection and batch export) with automatic dual-ROI UID masking and zero reads or writes to island navigation terrain cache."
+    }
+  },
+  "presets": {
+    "DailyClaims": {
+      "label": "Daily Claims Suite",
+      "description": "Chains Flying Mail, Event Center check-ins, Loomi Footprints, Omnidex rewards, and Galactic Bazaar daily; game launch, gift codes, and game close are pre-added unchecked for optional opt-in."
+    },
+    "FixedFishing": {
+      "label": "Fixed-Spot Auto Fishing",
+      "description": "Stand facing water with rod equipped (20 casts default): enables fish-shadow aiming, ONNX fusion, zero-stamina auto-eat, OCR catch stats, and gentle red-line pulsing."
+    },
+    "CoastalFishing": {
+      "label": "Coastal Patrol Sea Fishing",
+      "description": "Starts from anywhere on your island using 4.0 All-Day Adaptive casting: navigates via map to the coastline first, then switches to map-free 2D contour shoreline tracking with no default catch or time cap."
+    },
+    "CoastalPatrolAcceptance": {
+      "label": "Pure Coastal Patrol Test (No Fishing)",
+      "description": "Patrol-only verification preset: forces patrol-only mode without map-nav, fishing, or auto-eat to test continuous shoreline tracking and obstacle turns."
+    },
+    "CoastalPickup": {
+      "label": "Scheduled Auto Beachcombing",
+      "description": "Sweeps beaches for 5 minutes (auto-navigating to the shore first if inland), picking up shells and coral branches while blocking snowballs and chaining clamming tongs."
+    },
+    "ExplorationFull": {
+      "label": "Full Companion Assist",
+      "description": "Enables 9 concurrent helpers during manual play: rhythm, dialogue (pauses on choices), auto-eat, auto-reel, pickup (snowballs blocked), jump, tongs, bug net, and cooking skip."
+    },
+    "AutoWoodcutting": {
+      "label": "Auto Woodcutting",
+      "description": "Walks your paved white-line orchard route to hold-chop trees and collect drops automatically without map initialization. Equip an axe first."
+    },
+    "InlandLakeFishing": {
+      "label": "Inland Pond Line Fishing",
+      "description": "Patrols pond white lines, road tiles, or cached map routes (optional Map Nav to Start supported); runs without catch or time limits unless Custom Stop Conditions are set."
+    },
+    "AutoCook": {
+      "label": "Auto Cooking",
+      "description": "Continuously cooks at the stove with 5-portion auto-fill, blue-or-lower ingredient guard, cutscene skip, and auto-confirm enabled by default; Close Game is pre-added unchecked."
+    }
+  },
+  "options": {
+    "Game_ClientServer": {
+      "label": "Game Server / Client",
+      "description": "Selects your Petit Planet client channel globally for game launch, game close, and terrain cache lookup; individual tasks can still override locally."
+    },
+    "AllowGameCacheRead": {
+      "label": "Allow Read-Only Game Terrain Cache (At Your Own Risk)",
+      "description": "Global hard cap (off by default). When off, all island map init and update tasks strictly refuse reading local game terrain cache (BTID/NVDB) and use screenshot scanning only; per-task A+B or B Cache Only modes take effect only when this switch is manually enabled.",
+      "cases": {
+        "off": "Off (Default - Vision Scan Only)",
+        "on": "On (Allow Per-Task Terrain Cache Modes)"
+      }
+    },
+    "Global_FootprintsUnifiedPolicy": {
+      "label": "Unified Loomi Footprints Policy (Fishing)",
+      "description": "Shared across all fishing tasks that enable Use Global Unified Claim Schedule; defaults to once-daily scheduled batch claiming so menus do not interrupt active fishing."
+    },
+    "Global_FootprintsUnifiedScheduleTime": {
+      "label": "Unified Daily Claim Time",
+      "description": "Shared local 24-hour time (HH:MM) for all fishing tasks following the unified schedule; defaults to 05:50 right before the 06:00 daily reset."
+    },
+    "Global_FootprintsUnifiedPeriodicInterval": {
+      "label": "Unified Periodic Claim Boundary",
+      "description": "Checks and batch-claims Loomi Footprints on natural top-of-hour or half-hour clock boundaries, plus a daily 05:50 pre-reset catch-up."
+    },
+    "Global_FootprintsUnifiedIntervalMin": {
+      "label": "Unified Claim Interval (min)",
+      "description": "Minutes between top-right Loomi Footprints badge checks during idle gaps in unified interval mode (default 60 min)."
+    },
+    "Game_CustomPackage": {
+      "label": "Custom Game Package Name",
+      "description": "Enter a custom client package or package/Activity (e.g. com.miHoYo.Planet.bilibili), synced automatically across app launch/close and terrain cache lookup."
+    },
+    "StartApp_Server": {
+      "label": "Target Client to Launch",
+      "description": "Follows Global Game Server by default; override here only if this launch task should target a specific regional client."
+    },
+    "StartApp_Package": {
+      "label": "Target App Package Name",
+      "description": "Pre-filled with Official CN com.miHoYo.Planet (accepts package or package/Activity) and reused for post-update relaunches."
+    },
+    "StartApp_TimeoutS": {
+      "label": "Login & HUD Wait Timeout (s)",
+      "description": "Maximum seconds to tap Start/Enter Game and confirm the overworld HUD (60-900s, default 300s; increase for large in-game patches)."
+    },
+    "StartApp_AutoRelaunch": {
+      "label": "Auto-Relaunch After In-Game Update",
+      "description": "After confirming an in-game update restart prompt, waits 3 seconds and relaunches the game to finish entering the world."
+    },
+    "StopApp_Server": {
+      "label": "Target Client to Close",
+      "description": "Follows Global Game Server by default; override here only if this close task should target a specific regional client."
+    },
+    "StopApp_Package": {
+      "label": "Package Name to Close",
+      "description": "Closes com.miHoYo.Planet by default; change if using another regional client package."
+    },
+    "Inspect_Tag": {
+      "label": "Diagnostic Snapshot Tag",
+      "description": "Filename label for exported diagnostic snapshots (1-32 ASCII letters, digits, underscores, or hyphens)."
+    },
+    "AutoRecovery_CustomMovement": {
+      "label": "Recovery Method",
+      "description": "Visit, Return & Step Away (default) visits a friend planet, returns home to the overworld HUD, and runs your custom move steps; In-Place Move skips planet visits and runs directional steps right where you stand."
+    },
+    "AutoRecovery_UseStarCode": {
+      "label": "Reset via Specific Star Code",
+      "description": "Off by default (visits via friend list); when on, visits only the specified Star Code below and stops on failure without friend-list fallback (applies to standalone Auto Recovery only)."
+    },
+    "AutoRecovery_StarCode": {
+      "label": "Recovery Target Star Code",
+      "description": "Used when Reset via Specific Star Code is on: enter an 8-character alphanumeric code (at least 1 letter). Masked in UI, encrypted at rest, and excluded from logs, telemetry, and notifications."
+    },
+    "AutoRecovery_Movements": {
+      "label": "Custom Movement Steps",
+      "description": "JSON array of [direction, seconds] steps (max 20), where direction is forward/backward/left/right/wait (or off) and seconds is 0.01-30.0 (up to 2 decimals)."
+    },
+    "Fishing_CastStrategy": {
+      "label": "Cast Strategy",
+      "description": "Aiming and casting algorithm: defaults to 4.0 All-Day Adaptive, with 0.3.4 Classic, Fine Micro-Step, Center Recheck, Direct Flick, and 0.3.7 Fast Precise profiles available."
+    },
+    "Fishing_UseOnnx": {
+      "label": "Enable ONNX Fish & Water Model",
+      "description": "Fuses the bundled YOLO fish-shadow detector with multi-lighting water segmentation, warning and degrading to classic vision if models are missing; never blind-casts when Cast Only When Shadow Visible is on."
+    },
+    "Fishing_BiteTimeoutS": {
+      "label": "Wait-for-Bite Timeout (s)",
+      "description": "Maximum seconds to wait for the yellow hook bite icon after casting (8-40s, default 20s); reels in and re-casts on timeout."
+    },
+    "Fishing_ReelTimeoutS": {
+      "label": "Reeling Struggle Timeout (s)",
+      "description": "Maximum seconds for the reeling struggle after hook-up (15-120s, default 60s; raise to 75-100s for giant gold stingrays)."
+    },
+    "Fishing_OcrCatchName": {
+      "label": "OCR Catch Name Logging",
+      "description": "Uses bundled PP-OCRv6 after each reel to read fish names from new-entry dialogues and left pickup toasts into run logs."
+    },
+    "Fishing_GentleRedline": {
+      "label": "Gentle Red-Line Tension Pulse",
+      "description": "Releases immediately on red line tension and pulses gently (45ms hold / 115ms release on Shizuku/Root; 85ms / 195ms on Accessibility)."
+    },
+    "Fishing_AutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Checks for 0 stamina before casting and after empty swings, eating equipped quick food automatically and halting safely if depleted or full."
+    },
+    "Fishing_AutoRefillFoodBag": {
+      "label": "Auto-Refill Empty Quick Slot from Meal Pouch",
+      "description": "When the quick-food slot empties, opens Backpack -> Portable Meal Pouch, equips up to 3 common foods in reverse order (preserving top rare dishes), and resumes eating; stops safely if no food remains."
+    },
+    "Fishing_UseKnockAudio": {
+      "label": "Knock-Audio Bite Assist (Anti-Early-Reel)",
+      "description": "Listens for fish nibble knocks: suppresses false swim-away aborts once knocks are heard and reels early to re-cast after 8s of silence (falls back to vision if muted)."
+    },
+    "Fishing_CustomStop": {
+      "label": "Custom Stop Conditions",
+      "description": "Overrides Planned Cast Count and stops cleanly as soon as either your custom catch target or duration cap is reached."
+    },
+    "Fishing_CustomStopLimits": {
+      "label": "Custom Stop Thresholds",
+      "description": "Set target catch count or max run minutes; 0 means no limit, and leaving both at 0 runs continuously (24h safety cap, stop anytime via Volume Down)."
+    },
+    "Fishing_AutoClaimFootprints": {
+      "label": "Auto-Claim Loomi Footprints (Fixed)",
+      "description": "Off by default (hiding sub-options); when enabled, follows the global unified claim schedule unless switched to a task-specific schedule."
+    },
+    "Fishing_FootprintsUseUnifiedTime": {
+      "label": "Use Global Unified Claim Schedule",
+      "description": "On by default: follows the global Unified Loomi Footprints Policy to minimize interruptions; turn off to configure this task separately."
+    },
+    "Fishing_FootprintsTriggerMode": {
+      "label": "Claim Trigger Mode",
+      "description": "When to check and claim Loomi Footprints when using a task-specific schedule (defaults to Interval Claim)."
+    },
+    "Fishing_FootprintsIntervalMin": {
+      "label": "Claim Check Interval (min)",
+      "description": "Minutes between top-right Loomi Footprints badge checks during idle gaps in interval mode (default 30 min)."
+    },
+    "Fishing_FootprintsScheduleTime": {
+      "label": "Daily Scheduled Claim Time",
+      "description": "Local 24-hour time (HH:MM) for once-daily batch claiming prior to the 06:00 server reset (default 05:50)."
+    },
+    "Fishing_FootprintsIdlePolicy": {
+      "label": "Fishing Claim Timing Guard",
+      "description": "Never interrupts active bites, reeling, or fresh casts; checks either right after reeling/idle gaps or strictly during no-fish patrol moves."
+    },
+    "Fishing_FootprintsScope": {
+      "label": "Footprints Claim Scope",
+      "description": "Claims Daily Activity rewards only by default for fastest return to fishing; switch to All to clear permanent milestones too."
+    },
+    "Fishing_FootprintsPeriodicInterval": {
+      "label": "Periodic Claim Boundary",
+      "description": "Checks the badge on natural hourly or half-hourly clock boundaries (skipping menu open if no badge is visible) plus a 05:50 pre-reset catch-up."
+    },
+    "Fishing_RadiantScreenshot": {
+      "label": "Auto-Screenshot Radiant Catches",
+      "description": "Saves a non-overwriting PNG screenshot automatically whenever a Radiant fish is caught (off by default)."
+    },
+    "Fishing_RadiantScreenshotDir": {
+      "label": "Radiant Screenshot Folder (Optional)",
+      "description": "Defaults to overrides/fishing_screenshots when blank; accepts a safe relative subfolder without .. traversal."
+    },
+    "Fishing_RadiantScreenshotMaskUid": {
+      "label": "Mask UID in Screenshots",
+      "description": "Masks the bottom-right player UID watermark automatically before saving Radiant catch screenshots (on by default)."
+    },
+    "CoastalFish_CastStrategy": {
+      "label": "Cast Strategy",
+      "description": "Aiming and casting algorithm: defaults to 4.0 All-Day Adaptive, with 0.3.4 Classic, Fine Micro-Step, Center Recheck, Direct Flick, and 0.3.7 Fast Precise profiles available."
+    },
+    "CoastalFish_UseOnnx": {
+      "label": "Enable ONNX Fish & Water Model",
+      "description": "Fuses ONNX fish-shadow detection with multi-lighting coastal water segmentation across dawn, sunny, sunset, and shallow waters."
+    },
+    "CoastalFish_BiteTimeoutS": {
+      "label": "Wait-for-Bite Timeout (s)",
+      "description": "Maximum seconds to wait for the yellow hook bite icon after casting (8-40s, default 20s); reels in and resumes patrol on timeout."
+    },
+    "CoastalFish_ReelTimeoutS": {
+      "label": "Reeling Struggle Timeout (s)",
+      "description": "Maximum seconds for the reeling struggle after hook-up (15-120s, default 60s; raise to 75-100s for giant gold stingrays)."
+    },
+    "CoastalFish_OcrCatchName": {
+      "label": "OCR Catch Name Logging",
+      "description": "Reads fish names from new-entry dialogues and left pickup toasts after each catch and summarizes them in logs."
+    },
+    "CoastalFish_GentleRedline": {
+      "label": "Gentle Red-Line Tension Pulse",
+      "description": "Releases automatically on red line tension and pulses to prevent line snaps (conservative cadence on Accessibility)."
+    },
+    "CoastalFish_AutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Checks for 0 stamina before casting, eats equipped quick food, and stops safely if full or out of food."
+    },
+    "CoastalFish_AutoRefillFoodBag": {
+      "label": "Auto-Refill Empty Quick Slot from Meal Pouch",
+      "description": "When the quick-food slot empties, opens Backpack -> Portable Meal Pouch, equips up to 3 common foods in reverse order (preserving top rare dishes), and resumes eating; stops safely if no food remains."
+    },
+    "CoastalFish_UseKnockAudio": {
+      "label": "Knock-Audio Bite Assist (Anti-Early-Reel)",
+      "description": "Listens for fish nibble knocks: suppresses false swim-away aborts once knocks are heard and reels early to re-cast after 8s of silence (falls back to vision if muted)."
+    },
+    "CoastalFish_CustomStop": {
+      "label": "Custom Stop Conditions",
+      "description": "Stops cleanly once either your custom catch target or duration limit is reached; when off, runs uncapped up to the 24h safety limit."
+    },
+    "CoastalFish_CustomStopLimits": {
+      "label": "Custom Stop Thresholds",
+      "description": "Set target catch count or max run minutes; 0 means no limit, and leaving both at 0 runs continuously (24h safety cap, stop anytime via Volume Down)."
+    },
+    "CoastalFish_AutoClaimFootprints": {
+      "label": "Auto-Claim Loomi Footprints (Coastal)",
+      "description": "Off by default; when enabled, batch-claims Loomi Footprints on the unified schedule and re-locks top-down camera pitch to continue coastal patrol."
+    },
+    "CoastalFish_FootprintsUseUnifiedTime": {
+      "label": "Use Global Unified Claim Schedule",
+      "description": "On by default: follows the global Unified Loomi Footprints Policy to avoid mid-patrol interruptions; turn off to set a task-specific schedule."
+    },
+    "CoastalFish_FootprintsTriggerMode": {
+      "label": "Claim Trigger Mode",
+      "description": "When to check and claim Loomi Footprints when using a task-specific schedule (defaults to Interval Claim)."
+    },
+    "CoastalFish_FootprintsIntervalMin": {
+      "label": "Claim Check Interval (min)",
+      "description": "Minutes between top-right Loomi Footprints badge checks during idle gaps in interval mode (default 30 min)."
+    },
+    "CoastalFish_FootprintsScheduleTime": {
+      "label": "Daily Scheduled Claim Time",
+      "description": "Local 24-hour time (HH:MM) for once-daily batch claiming prior to the 06:00 server reset (default 05:50)."
+    },
+    "CoastalFish_FootprintsIdlePolicy": {
+      "label": "Fishing Claim Timing Guard",
+      "description": "Never interrupts active bites, reeling, or fresh casts; checks either right after reeling/idle gaps or strictly during no-fish patrol moves."
+    },
+    "CoastalFish_FootprintsScope": {
+      "label": "Footprints Claim Scope",
+      "description": "Claims Daily Activity rewards only by default for fastest return to fishing; switch to All to clear permanent milestones too."
+    },
+    "CoastalFish_FootprintsPeriodicInterval": {
+      "label": "Periodic Claim Boundary",
+      "description": "Checks the badge on natural hourly or half-hourly clock boundaries (skipping menu open if no badge is visible) plus a 05:50 pre-reset catch-up."
+    },
+    "CoastalFish_RadiantScreenshot": {
+      "label": "Auto-Screenshot Radiant Catches",
+      "description": "Saves a non-overwriting PNG screenshot automatically whenever a Radiant fish is caught (off by default)."
+    },
+    "CoastalFish_RadiantScreenshotDir": {
+      "label": "Radiant Screenshot Folder (Optional)",
+      "description": "Defaults to overrides/fishing_screenshots when blank; accepts a safe relative subfolder without .. traversal."
+    },
+    "CoastalFish_RadiantScreenshotMaskUid": {
+      "label": "Mask UID in Screenshots",
+      "description": "Masks the bottom-right player UID watermark automatically before saving Radiant catch screenshots (on by default)."
+    },
+    "RiverFish_CastStrategy": {
+      "label": "Cast Strategy",
+      "description": "Aiming and casting algorithm: defaults to 4.0 All-Day Adaptive, with 0.3.4 Classic, Fine Micro-Step, Center Recheck, Direct Flick, and 0.3.7 Fast Precise profiles available."
+    },
+    "RiverFish_UseOnnx": {
+      "label": "Enable ONNX Fish & Water Model",
+      "description": "Fuses ONNX fish-shadow detection with river water segmentation, falling back to classic vision if models are missing."
+    },
+    "RiverFish_BiteTimeoutS": {
+      "label": "Wait-for-Bite Timeout (s)",
+      "description": "Maximum seconds to wait for the yellow hook bite icon after casting (8-40s, default 20s); reels in and resumes patrol on timeout."
+    },
+    "RiverFish_ReelTimeoutS": {
+      "label": "Reeling Struggle Timeout (s)",
+      "description": "Maximum seconds for the reeling struggle after hook-up (15-120s, default 60s; raise to 75-100s for high-tension giant fish)."
+    },
+    "RiverFish_OcrCatchName": {
+      "label": "OCR Catch Name Logging",
+      "description": "Reads fish names from new-entry dialogues and left pickup toasts after each catch and summarizes them in logs."
+    },
+    "RiverFish_GentleRedline": {
+      "label": "Gentle Red-Line Tension Pulse",
+      "description": "Releases on red line tension and uses gentle pulse taps to protect the line (conservative cadence on Accessibility)."
+    },
+    "RiverFish_AutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Checks for 0 stamina before casting, eats equipped quick food, and stops safely if full or out of food."
+    },
+    "RiverFish_AutoRefillFoodBag": {
+      "label": "Auto-Refill Empty Quick Slot from Meal Pouch",
+      "description": "When the quick-food slot empties, opens Backpack -> Portable Meal Pouch, equips up to 3 common foods in reverse order (preserving top rare dishes), and resumes eating; stops safely if no food remains."
+    },
+    "RiverFish_UseKnockAudio": {
+      "label": "Knock-Audio Bite Assist (Anti-Early-Reel)",
+      "description": "Listens for fish nibble knocks: suppresses false swim-away aborts once knocks are heard and reels early to re-cast after 8s of silence (falls back to vision if muted)."
+    },
+    "RiverFish_CustomStop": {
+      "label": "Custom Stop Conditions",
+      "description": "Stops cleanly once either your custom catch target or duration limit is reached; when off, runs uncapped up to the 24h safety limit."
+    },
+    "RiverFish_CustomStopLimits": {
+      "label": "Custom Stop Thresholds",
+      "description": "Set target catch count or max run minutes; 0 means no limit, and leaving both at 0 runs continuously (24h safety cap, stop anytime via Volume Down)."
+    },
+    "RiverFish_AutoClaimFootprints": {
+      "label": "Auto-Claim Loomi Footprints (River)",
+      "description": "Off by default; when enabled, batch-claims Loomi Footprints on the unified schedule and re-locks top-down camera pitch to continue river patrol."
+    },
+    "RiverFish_FootprintsUseUnifiedTime": {
+      "label": "Use Global Unified Claim Schedule",
+      "description": "On by default: follows the global Unified Loomi Footprints Policy to minimize interruptions; turn off to configure this task separately."
+    },
+    "RiverFish_FootprintsTriggerMode": {
+      "label": "Claim Trigger Mode",
+      "description": "When to check and claim Loomi Footprints when using a task-specific schedule (defaults to Interval Claim)."
+    },
+    "RiverFish_FootprintsIntervalMin": {
+      "label": "Claim Check Interval (min)",
+      "description": "Minutes between top-right Loomi Footprints badge checks during idle gaps in interval mode (default 30 min)."
+    },
+    "RiverFish_FootprintsScheduleTime": {
+      "label": "Daily Scheduled Claim Time",
+      "description": "Local 24-hour time (HH:MM) for once-daily batch claiming prior to the 06:00 server reset (default 05:50)."
+    },
+    "RiverFish_FootprintsIdlePolicy": {
+      "label": "Fishing Claim Timing Guard",
+      "description": "Never interrupts active bites, reeling, or fresh casts; checks either right after reeling/idle gaps or strictly during no-fish patrol moves."
+    },
+    "RiverFish_FootprintsScope": {
+      "label": "Footprints Claim Scope",
+      "description": "Claims Daily Activity rewards only by default for fastest return to fishing; switch to All to clear permanent milestones too."
+    },
+    "RiverFish_FootprintsPeriodicInterval": {
+      "label": "Periodic Claim Boundary",
+      "description": "Checks the badge on natural hourly or half-hourly clock boundaries (skipping menu open if no badge is visible) plus a 05:50 pre-reset catch-up."
+    },
+    "RiverFish_RadiantScreenshot": {
+      "label": "Auto-Screenshot Radiant Catches",
+      "description": "Saves a non-overwriting PNG screenshot automatically whenever a Radiant fish is caught (off by default)."
+    },
+    "RiverFish_RadiantScreenshotDir": {
+      "label": "Radiant Screenshot Folder (Optional)",
+      "description": "Defaults to overrides/fishing_screenshots when blank; accepts a safe relative subfolder without .. traversal."
+    },
+    "RiverFish_RadiantScreenshotMaskUid": {
+      "label": "Mask UID in Screenshots",
+      "description": "Masks the bottom-right player UID watermark automatically before saving Radiant catch screenshots (on by default)."
+    },
+    "PondFish_CastStrategy": {
+      "label": "Cast Strategy",
+      "description": "Aiming and casting algorithm: defaults to 4.0 All-Day Adaptive, with 0.3.4 Classic, Fine Micro-Step, Center Recheck, Direct Flick, and 0.3.7 Fast Precise profiles available."
+    },
+    "PondFish_UseOnnx": {
+      "label": "Enable ONNX Fish & Water Model",
+      "description": "Fuses ONNX fish-shadow detection with 4-class inland water/white-line/soil segmentation, falling back to classic vision if models are missing."
+    },
+    "PondFish_BiteTimeoutS": {
+      "label": "Wait-for-Bite Timeout (s)",
+      "description": "Maximum seconds to wait for the yellow hook bite icon after casting (8-40s, default 20s); reels in and re-verifies path and shadow on timeout."
+    },
+    "PondFish_ReelTimeoutS": {
+      "label": "Reeling Struggle Timeout (s)",
+      "description": "Maximum seconds for the reeling struggle after hook-up (15-120s, default 60s; raise to 75-100s for large fish to avoid timeout)."
+    },
+    "PondFish_OcrCatchName": {
+      "label": "OCR Catch Name Logging",
+      "description": "Whether to OCR and tally fish species names; catch confirmation checks still run when off."
+    },
+    "PondFish_GentleRedline": {
+      "label": "Gentle Red-Line Tension Pulse",
+      "description": "Releases on red line tension and uses gentle pulse taps to protect the line (conservative cadence on Accessibility)."
+    },
+    "PondFish_AutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Eats from the quick-food slot when stamina runs out, stopping safely if recovery cannot be confirmed."
+    },
+    "PondFish_AutoRefillFoodBag": {
+      "label": "Auto-Refill Empty Quick Slot from Meal Pouch",
+      "description": "When the quick-food slot empties, opens Backpack -> Portable Meal Pouch, equips up to 3 common foods in reverse order (preserving top rare dishes), and resumes eating; stops safely if no food remains."
+    },
+    "PondFish_UseKnockAudio": {
+      "label": "Knock-Audio Bite Assist (Anti-Early-Reel)",
+      "description": "Listens for fish nibble knocks: suppresses false swim-away aborts once knocks are heard and reels early to re-cast after 8s of silence (falls back to vision if muted)."
+    },
+    "PondFish_CustomStop": {
+      "label": "Custom Stop Conditions",
+      "description": "Stops cleanly once either your custom catch target or duration limit is reached; when off, runs uncapped up to the 24h safety limit."
+    },
+    "PondFish_CustomStopLimits": {
+      "label": "Custom Stop Thresholds",
+      "description": "Set target catch count or max run minutes; 0 means no limit, and leaving both at 0 runs continuously (24h safety cap, stop anytime via Volume Down)."
+    },
+    "PondFish_AutoClaimFootprints": {
+      "label": "Auto-Claim Loomi Footprints (Pond)",
+      "description": "Off by default; when enabled, batch-claims Loomi Footprints on the unified schedule and resumes pond line fishing afterward."
+    },
+    "PondFish_FootprintsUseUnifiedTime": {
+      "label": "Use Global Unified Claim Schedule",
+      "description": "On by default: follows the global Unified Loomi Footprints Policy during pond line runs; turn off to configure a separate schedule."
+    },
+    "PondFish_FootprintsTriggerMode": {
+      "label": "Claim Trigger Mode",
+      "description": "When to check and claim Loomi Footprints when using a task-specific schedule (defaults to Interval Claim)."
+    },
+    "PondFish_FootprintsIntervalMin": {
+      "label": "Claim Check Interval (min)",
+      "description": "Minutes between top-right Loomi Footprints badge checks during idle gaps in interval mode (default 30 min)."
+    },
+    "PondFish_FootprintsScheduleTime": {
+      "label": "Daily Scheduled Claim Time",
+      "description": "Local 24-hour time (HH:MM) for once-daily batch claiming prior to the 06:00 server reset (default 05:50)."
+    },
+    "PondFish_FootprintsIdlePolicy": {
+      "label": "Fishing Claim Timing Guard",
+      "description": "Never interrupts active bites, reeling, or fresh casts; checks either right after reeling/idle gaps or strictly during no-fish patrol moves."
+    },
+    "PondFish_FootprintsScope": {
+      "label": "Footprints Claim Scope",
+      "description": "Claims Daily Activity rewards only by default for fastest return to fishing; switch to All to clear permanent milestones too."
+    },
+    "PondFish_FootprintsPeriodicInterval": {
+      "label": "Periodic Claim Boundary",
+      "description": "Checks the badge on natural hourly or half-hourly clock boundaries (skipping menu open if no badge is visible) plus a 05:50 pre-reset catch-up."
+    },
+    "PondFish_RadiantScreenshot": {
+      "label": "Auto-Screenshot Radiant Catches",
+      "description": "Saves a non-overwriting PNG screenshot automatically whenever a Radiant fish is caught (off by default)."
+    },
+    "PondFish_RadiantScreenshotDir": {
+      "label": "Radiant Screenshot Folder (Optional)",
+      "description": "Defaults to overrides/fishing_screenshots when blank; accepts a safe relative subfolder without .. traversal."
+    },
+    "PondFish_RadiantScreenshotMaskUid": {
+      "label": "Mask UID in Screenshots",
+      "description": "Masks the bottom-right player UID watermark automatically before saving Radiant catch screenshots (on by default)."
+    },
+    "SixPond_AutoClaimFootprints": {
+      "label": "Auto-Claim Loomi Footprints (Six-Pond)",
+      "description": "Off by default; when enabled, batch-claims Loomi Footprints on the unified schedule and resumes six-pond fishing after confirming the overworld HUD."
+    },
+    "SixPond_FootprintsUseUnifiedTime": {
+      "label": "Use Global Unified Claim Schedule",
+      "description": "On by default: follows the global Unified Loomi Footprints Policy during six-pond runs; turn off to configure a separate schedule."
+    },
+    "SixPond_FootprintsTriggerMode": {
+      "label": "Claim Trigger Mode",
+      "description": "When to check and claim Loomi Footprints when using a task-specific schedule (defaults to Interval Claim)."
+    },
+    "SixPond_FootprintsIntervalMin": {
+      "label": "Claim Check Interval (min)",
+      "description": "Minutes between top-right Loomi Footprints badge checks during idle gaps in interval mode (default 30 min)."
+    },
+    "SixPond_FootprintsScheduleTime": {
+      "label": "Daily Scheduled Claim Time",
+      "description": "Local 24-hour time (HH:MM) for once-daily batch claiming prior to the 06:00 server reset (default 05:50)."
+    },
+    "SixPond_FootprintsIdlePolicy": {
+      "label": "Fishing Claim Timing Guard",
+      "description": "Never interrupts active bites, reeling, or fresh casts; checks either right after reeling/idle gaps or strictly during no-fish patrol moves."
+    },
+    "SixPond_FootprintsScope": {
+      "label": "Footprints Claim Scope",
+      "description": "Claims Daily Activity rewards only by default for fastest return to fishing; switch to All to clear permanent milestones too."
+    },
+    "SixPond_FootprintsPeriodicInterval": {
+      "label": "Periodic Claim Boundary",
+      "description": "Checks the badge on natural hourly or half-hourly clock boundaries (skipping menu open if no badge is visible) plus a 05:50 pre-reset catch-up."
+    },
+    "SixPond_RadiantScreenshot": {
+      "label": "Auto-Screenshot Radiant Catches",
+      "description": "Saves a non-overwriting PNG screenshot automatically whenever a Radiant fish is caught (off by default)."
+    },
+    "SixPond_RadiantScreenshotDir": {
+      "label": "Radiant Screenshot Folder (Optional)",
+      "description": "Defaults to overrides/fishing_screenshots when blank; accepts a safe relative subfolder without .. traversal."
+    },
+    "SixPond_RadiantScreenshotMaskUid": {
+      "label": "Mask UID in Screenshots",
+      "description": "Masks the bottom-right player UID watermark automatically before saving Radiant catch screenshots (on by default)."
+    },
+    "BazaarFish_CastStrategy": {
+      "label": "Cast Strategy",
+      "description": "Aiming and casting algorithm: defaults to 4.0 All-Day Adaptive, with 0.3.4 Classic, Fine Micro-Step, Center Recheck, Direct Flick, and 0.3.7 Fast Precise profiles available."
+    },
+    "BazaarFish_UseOnnx": {
+      "label": "Enable ONNX Fish & Water Model",
+      "description": "Fuses ONNX fish-shadow detection with bazaar canal water segmentation, falling back to classic vision if models are missing."
+    },
+    "BazaarFish_BiteTimeoutS": {
+      "label": "Wait-for-Bite Timeout (s)",
+      "description": "Maximum seconds to wait for the yellow hook bite icon after casting (8-40s, default 20s); reels in and resumes patrol on timeout."
+    },
+    "BazaarFish_ReelTimeoutS": {
+      "label": "Reeling Struggle Timeout (s)",
+      "description": "Maximum seconds for the reeling struggle after hook-up (15-120s, default 60s; raise to 75-100s for high-tension giant fish)."
+    },
+    "BazaarFish_OcrCatchName": {
+      "label": "OCR Catch Name Logging",
+      "description": "Reads fish names from new-entry dialogues and left pickup toasts after each catch and summarizes them in logs."
+    },
+    "BazaarFish_GentleRedline": {
+      "label": "Gentle Red-Line Tension Pulse",
+      "description": "Releases on red line tension and uses gentle pulse taps to protect the line (conservative cadence on Accessibility)."
+    },
+    "BazaarFish_AutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Checks for 0 stamina before casting, eats equipped quick food, and stops safely if full or out of food."
+    },
+    "BazaarFish_AutoRefillFoodBag": {
+      "label": "Auto-Refill Empty Quick Slot from Meal Pouch",
+      "description": "When the quick-food slot empties, opens Backpack -> Portable Meal Pouch, equips up to 3 common foods in reverse order (preserving top rare dishes), and resumes eating; stops safely if no food remains."
+    },
+    "BazaarFish_UseKnockAudio": {
+      "label": "Knock-Audio Bite Assist (Anti-Early-Reel)",
+      "description": "Listens for fish nibble knocks: suppresses false swim-away aborts once knocks are heard and reels early to re-cast after 8s of silence (falls back to vision if muted)."
+    },
+    "BazaarFish_CustomStop": {
+      "label": "Custom Stop Conditions",
+      "description": "Stops cleanly once either your custom catch target or duration limit is reached; when off, runs uncapped up to the 24h safety limit."
+    },
+    "BazaarFish_CustomStopLimits": {
+      "label": "Custom Stop Thresholds",
+      "description": "Set target catch count or max run minutes; 0 means no limit, and leaving both at 0 runs continuously (24h safety cap, stop anytime via Volume Down)."
+    },
+    "Fishing_MaxCasts": {
+      "label": "Planned Cast Count",
+      "description": "Range 1-200, default 20; stops automatically when reached or when a full bag or broken rod is detected."
+    },
+    "Fishing_CastHoldMs": {
+      "label": "Fixed Cast Hold Duration (ms)",
+      "description": "Milliseconds to hold the cast button when auto-aim is off (80-1500 ms, default 350 ms mid-cast)."
+    },
+    "Fishing_AutoAim": {
+      "label": "Auto-Aim at Fish Shadows",
+      "description": "Detects visible fish shadows before casting to align camera and hold duration; turn off to cast straight ahead with fixed hold time."
+    },
+    "Fishing_RequireFishShadow": {
+      "label": "Cast Only When Fish Shadow Visible",
+      "description": "Waits in place for water spawns and double-checks a fish shadow before casting (never moves your spot or blind-casts); turn off to allow fixed-force casts without visible shadows."
+    },
+    "Fishing_PostCatchRecenterWater": {
+      "label": "Re-Center Camera on Water After Reel",
+      "description": "Adjusts camera yaw gently on the right screen after each catch to re-center water without touching the left movement joystick."
+    },
+    "Fishing_TargetQuality": {
+      "label": "Target Fish Shadow Quality",
+      "description": "Filters cast targets by fish shadow size and golden glow (defaults to All Fish Shadows)."
+    },
+    "CoastalFish_NavMode": {
+      "label": "Navigation & Patrol Mode",
+      "description": "Choose coastal patrol navigation: Coastal Visual Patrol (recommended map-free shoreline hugging), Cached-Map Waypoint Patrol, or White-Line / Road Tile Route."
+    },
+    "CoastalFish_MapNavToStart": {
+      "label": "Map Navigate to Start Point",
+      "description": "Navigates via the island map to the start point on launch, then stops map pathing as soon as you arrive or step onto the target white line/road."
+    },
+    "CoastalFish_CheckpointDensity": {
+      "label": "Map Checkpoint Frequency",
+      "description": "Controls how often the world map opens mid-route to recalibrate position: choose Low on open terrain for speed, or High on multi-ledge layouts."
+    },
+    "CoastalFish_MapNavTimeoutS": {
+      "label": "Map Navigation Timeout (s)",
+      "description": "Maximum seconds allowed for map navigation to the start point or coastline (15-600s, default 90s; raise for cross-island starts)."
+    },
+    "CoastalFish_InitStartPoint": {
+      "label": "Calibrate Start Waypoint Here",
+      "description": "How to calibrate:\n1. Stand at your desired route start point (such as the white-line head or fishing spot);\n2. Turn this switch on and start the task;\n3. PetitMeow records your map coordinates as the start point, turns this switch back off automatically, and continues the run."
+    },
+    "CoastalFish_RouteMaterial": {
+      "label": "White-Line / Road Tile Material",
+      "description": "Stamp white lines on 1-tile Tilled Dirt Road, or follow the centerline of a continuous, uniform-width paved road without forks."
+    },
+    "CoastalFish_SunHours": {
+      "label": "Server Daylight Window (UTC+8)",
+      "description": "Sunrise-to-sunset window used to compensate white-line tint shifts at dawn, dusk, and night (independent of phone timezone)."
+    },
+    "CoastalFish_CustomHSV": {
+      "label": "Custom Road HSV Color Ranges",
+      "description": "Format: Hmin-Hmax, Smin-Smax, Vmin-Vmax (up to 8 semicolon-separated groups). H is 0-179 with red wrap-around support (e.g. 166-12); S and V are 0-255."
+    },
+    "CoastalFish_PatrolMode": {
+      "label": "Patrol Loop Mode",
+      "description": "Back-and-Forth Loop turns around automatically at reefs or pier ends; Single Pass stops after one shoreline run."
+    },
+    "CoastalFish_PatrolOnly": {
+      "label": "Patrol Coast Only (No-Fishing Test)",
+      "description": "Walks the shoreline loop to test obstacle detours and turns without equipping the rod or stopping to fish."
+    },
+    "CoastalFish_ContinuousSprint": {
+      "label": "Sprint Strategy",
+      "description": "Coastal sprint policy: Smart Sprint (recommended) sprints on straightaways and slows for bends/obstacles; Always Sprint holds sprint; No Sprint walks throughout."
+    },
+    "CoastalFish_ShoreMode": {
+      "label": "Shoreline Tracking Algorithm",
+      "description": "2D contour tracking follows a shoreline distance field and ignores opposite-shore water across peninsulas, cutting cove stalls and wading false alarms; legacy 1D scanline remains available as a fallback."
+    },
+    "CoastalFish_AutoNavToCoast": {
+      "label": "Auto-Navigate to Coast When Inland",
+      "description": "Sub-option of Map Navigate to Start Point: when no fixed start point is saved and the coast is out of view, navigates to the shoreline first, then stops map pathing to begin patrol."
+    },
+    "CoastalFish_TargetQuality": {
+      "label": "Target Fish Shadow Quality",
+      "description": "Selects which fish shadow qualities to stop and cast for (All Fish Shadows by default)."
+    },
+    "CoastalFish_AutoJump": {
+      "label": "Auto-Jump on Prompt",
+      "description": "Whether to tap yellow jump prompts during patrol and pathing (off by default to avoid stray jumps off the route)."
+    },
+    "RiverFish_AutoJump": {
+      "label": "Auto-Jump on Prompt",
+      "description": "Whether to tap yellow jump prompts automatically during river patrol and navigation (off by default)."
+    },
+    "PondFish_AutoJump": {
+      "label": "Auto-Jump on Prompt",
+      "description": "Active during white-line patrol only: taps yellow jump prompts at terrace ledges to continue along the line ahead, retrying once after 2.5s if needed (off by default)."
+    },
+    "CoastalFish_NoCatchStopMin": {
+      "label": "No-Catch Auto-Stop (min)",
+      "description": "Triggers protection after N active minutes without landing a fish (runs Deep Unstuck once if enabled, otherwise stops cleanly; excludes pause/load/unstuck time)."
+    },
+    "RiverFish_NavMode": {
+      "label": "Navigation & Patrol Mode",
+      "description": "Choose river patrol navigation: River Visual Patrol (recommended), Cached-Map Waypoint Patrol, or White-Line / Road Tile Route."
+    },
+    "RiverFish_MapNavToStart": {
+      "label": "Map Navigate to Start Point",
+      "description": "Navigates via the island map to the start point on launch, then stops map pathing as soon as you arrive or step onto the target white line/road."
+    },
+    "RiverFish_CheckpointDensity": {
+      "label": "Map Checkpoint Frequency",
+      "description": "Controls how often the world map opens mid-route to recalibrate position: choose Low on open terrain for speed, or High on multi-ledge layouts."
+    },
+    "RiverFish_MapNavTimeoutS": {
+      "label": "Map Navigation Timeout (s)",
+      "description": "Maximum seconds allowed for map navigation to the start point or coastline (15-600s, default 90s; raise for cross-island starts)."
+    },
+    "RiverFish_InitStartPoint": {
+      "label": "Calibrate Start Waypoint Here",
+      "description": "How to calibrate:\n1. Stand at your desired route start point (such as the white-line head or fishing spot);\n2. Turn this switch on and start the task;\n3. PetitMeow records your map coordinates as the start point, turns this switch back off automatically, and continues the run."
+    },
+    "RiverFish_RouteMaterial": {
+      "label": "White-Line / Road Tile Material",
+      "description": "Stamp white lines on 1-tile Tilled Dirt Road, or follow the centerline of a continuous, uniform-width paved road without forks."
+    },
+    "RiverFish_SunHours": {
+      "label": "Server Daylight Window (UTC+8)",
+      "description": "Sunrise-to-sunset window used to compensate white-line tint shifts at dawn, dusk, and night (independent of phone timezone)."
+    },
+    "RiverFish_CustomHSV": {
+      "label": "Custom Road HSV Color Ranges",
+      "description": "Format: Hmin-Hmax, Smin-Smax, Vmin-Vmax (up to 8 semicolon-separated groups). H is 0-179 with red wrap-around support (e.g. 166-12); S and V are 0-255."
+    },
+    "RiverFish_PatrolMode": {
+      "label": "Patrol Loop Mode",
+      "description": "Back-and-Forth Loop reverses direction automatically along the riverbank; Single Pass finishes after one pass."
+    },
+    "BazaarFish_AvoidCompetition": {
+      "label": "Politely Skip Occupied Bridge Corners",
+      "description": "Skips a bridge corner politely and moves to the next corner when another player is already fishing there."
+    },
+    "AutoReel_MaxCatches": {
+      "label": "Target Reeled Catches",
+      "description": "Range 0-200, default 0 (waits continuously for manual casts until stopped)."
+    },
+    "AutoReel_ReelTimeoutS": {
+      "label": "Reeling Struggle Timeout (s)",
+      "description": "Maximum seconds for the reeling struggle after hook-up (15-120s, default 60s; raise to 75-100s for heavy gold stingrays)."
+    },
+    "AutoReel_AutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Checks for 0 stamina around hook-ups and eats from the quick-food slot automatically."
+    },
+    "AutoReel_AutoRefillFoodBag": {
+      "label": "Auto-Refill Empty Quick Slot from Meal Pouch",
+      "description": "When the quick-food slot empties, opens Backpack -> Portable Meal Pouch, equips up to 3 common foods in reverse order (preserving top rare dishes), and resumes eating; stops safely if no food remains."
+    },
+    "AutoReel_OcrCatchName": {
+      "label": "OCR Catch Name Logging",
+      "description": "Reads fish names from new-entry dialogues and left pickup toasts after each catch and summarizes them in logs."
+    },
+    "AutoReel_GentleRedline": {
+      "label": "Gentle Red-Line Tension Pulse",
+      "description": "Releases immediately on red line tension and switches to gentle pulse reeling (conservative cadence on Accessibility)."
+    },
+    "AutoReel_UseKnockAudio": {
+      "label": "Knock-Audio Bite Assist (Visual Fallback)",
+      "description": "Fuses nibble and bite splash audio with yellow hook detection so splash-occluded bites still hook reliably (degrades automatically to pure vision if muted)."
+    },
+    "CoastalFish_VisitUnstuck": {
+      "label": "Deep Unstuck (Visit Planet & Return)",
+      "description": "When stuck or timed out without catches, visits a Star Code or friend planet, returns to your home pier, and walks back to the shoreline to resume fishing (1 quota per leg, restored on catch; off by default)."
+    },
+    "CoastalFish_VisitStarCode": {
+      "label": "Deep-Unstuck Star Code (Optional)",
+      "description": "Preferred Star Code to visit during Deep Unstuck; leave blank to pick an offline friend or passerby planet automatically."
+    },
+    "PondFish_NavMode": {
+      "label": "Navigation Mode",
+      "description": "Choose pond patrol navigation: White-Line / Road Tile Route (recommended) or Cached-Map Waypoint Patrol."
+    },
+    "PondFish_MapNavToStart": {
+      "label": "Map Navigate to Start Point",
+      "description": "Navigates via the island map to the start point on launch, then stops map pathing as soon as you arrive or step onto the target white line/road."
+    },
+    "PondFish_CheckpointDensity": {
+      "label": "Map Checkpoint Frequency",
+      "description": "Controls how often the world map opens mid-route to recalibrate position: choose Low on open terrain for speed, or High on multi-ledge layouts."
+    },
+    "PondFish_MapNavTimeoutS": {
+      "label": "Map Navigation Timeout (s)",
+      "description": "Maximum seconds allowed for map navigation to the start point or coastline (15-600s, default 90s; raise for cross-island starts)."
+    },
+    "PondFish_InitStartPoint": {
+      "label": "Calibrate Start Waypoint Here",
+      "description": "How to calibrate:\n1. Stand at your desired route start point (such as the white-line head or fishing spot);\n2. Turn this switch on and start the task;\n3. PetitMeow records your map coordinates as the start point, turns this switch back off automatically, and continues the run."
+    },
+    "PondFish_TargetQuality": {
+      "label": "Target Fish Shadow Quality",
+      "description": "Filters cast targets by fish shadow size and golden glow (defaults to All Fish Shadows)."
+    },
+    "PondFish_EnableSprint": {
+      "label": "Pond Straightaway Auto-Sprint",
+      "description": "Sprints automatically on straight pond paths with pre-corner slowdown and heading gates to stay on the bank (on by default)."
+    },
+    "PondFish_PatrolSource": {
+      "label": "Pond Patrol Route Source",
+      "description": "Follows white lines by default; switch to Pond Water Edge when snow covers lines (auto-fallbacks to white line if lost 3x), or Segmented Inner Pond Bank for multi-pond central-lawn layouts without white lines."
+    },
+    "PondFish_FastBite": {
+      "label": "Pond Fast Bite ROI",
+      "description": "Scans a 240x240 local ROI around the bobber first (with 0.20s full-frame fallback) and logs per-cast bite latency (off by default)."
+    },
+    "PondFish_LineModel": {
+      "label": "Pond Line & Water Model",
+      "description": "Pond path and water detector: defaults to the 480x288 multi-lighting 4-class v7 model (separates day/dusk/night water, bridges, and soil), or switch to Classic CV."
+    },
+    "PondFish_NnWhiteLineFastPath": {
+      "label": "Neural-Direct White-Line Fast Path (Low-Spec)",
+      "description": "Off by default (uses full CV + neural mask fusion on every frame for best corner stability); enable on low-end devices to use neural-direct tracking on straightaways while keeping full fusion on corners."
+    },
+    "PondFish_RouteMaterial": {
+      "label": "Pond Road Material",
+      "description": "Stamp white lines on 1-tile Tilled Dirt Road, or pave a continuous single-width road without forks; Mixed Road allows switching built-in tiles along the route."
+    },
+    "PondFish_SunHours": {
+      "label": "Server Daylight Window (UTC+8)",
+      "description": "Sunrise-to-sunset window compensating pond white-line color shifts across dawn, dusk, and night (independent of phone timezone)."
+    },
+    "PondFish_CustomHSV": {
+      "label": "Custom Road HSV Color Ranges",
+      "description": "Format: Hmin-Hmax, Smin-Smax, Vmin-Vmax (up to 8 semicolon-separated groups). H is 0-179 with red wrap-around support (e.g. 166-12); S and V are 0-255."
+    },
+    "PondFish_NoCatchNotify": {
+      "label": "5-Minute No-Catch Alert",
+      "description": "Triggers a notification and warning after 5 active fishing minutes with zero catches (excluding pause/reconnect/unstuck time; on by default)."
+    },
+    "PondFish_AutoAcceptVisit": {
+      "label": "Auto-Accept Allowlisted Visit Requests",
+      "description": "Checks top-right planet visit requests during safe pond-fishing intervals (never mid-reel or mid-aim) and auto-accepts allowlisted nicknames verified over 2 frames."
+    },
+    "PondFish_VisitWhitelist": {
+      "label": "Visit Request Allowlist (Exact Nicknames)",
+      "description": "Exact friend nicknames separated by semicolons (;); matching ignores case and spaces and requires full-name equality (no partial substring matches)."
+    },
+    "SixPond_RouteOnly": {
+      "label": "Test 1 Clockwise Lap Only",
+      "description": "Walks 1 clockwise lap across a1, a2, b1, and b2 without casting or eating to verify blueprint deck alignment (off by default)."
+    },
+    "SixPond_StopLimits": {
+      "label": "Stop Limits (Catches & Laps)",
+      "description": "Stop thresholds for six-pond fishing: 0 means unlimited; stops cleanly as soon as any non-zero catch or lap limit is reached."
+    },
+    "SixPond_AutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Checks for 0 stamina before casting and after empty swings, eating equipped quick food automatically and halting safely if depleted or full."
+    },
+    "SixPond_AutoRefillFoodBag": {
+      "label": "Auto-Refill Empty Quick Slot from Meal Pouch",
+      "description": "When the quick-food slot empties, opens Backpack -> Portable Meal Pouch, equips up to 3 common foods in reverse order (preserving top rare dishes), and resumes eating; stops safely if no food remains."
+    },
+    "SixPond_TravelFood": {
+      "label": "Pre-Eat During Cross-Deck Walks",
+      "description": "Checks low stamina and eats from the quick slot while walking across deck sides to cut pre-cast pauses (on by default)."
+    },
+    "SixPond_TurboCastV4": {
+      "label": "Enable Six-Pond 4.0 Turbo Cast",
+      "description": "On by default: uses the six-pond 4.0 zero-calibration cast and concurrent station-shift profile (pre-biased right-pond camera, micro-turn alignment, and cropped shadow detection), overriding Cast Strategy below."
+    },
+    "SixPond_CastStrategy": {
+      "label": "Six-Pond Cast Strategy",
+      "description": "Defaults to 4.0 All-Day Adaptive casting; Predictive Flick, Center Recheck, and Adaptive Flick 2.0 are also available."
+    },
+    "SixPond_TargetQuality": {
+      "label": "Six-Pond Target Shadow Quality",
+      "description": "Filters six-pond cast targets by shadow quality: All Shadows by default, Gold Priority, or Golden Only."
+    },
+    "SixPond_FastBite": {
+      "label": "Six-Pond Fast Bite ROI",
+      "description": "Checks a tight ROI around the bobber first for fast bite detection with periodic full-frame fallback (on by default)."
+    },
+    "SixPond_BiteTimeoutS": {
+      "label": "Wait-for-Bite Timeout (s)",
+      "description": "Maximum seconds to wait for the yellow hook bite icon after casting (8-40s, default 20s); reels in and re-casts on timeout."
+    },
+    "SixPond_ReelTimeoutS": {
+      "label": "Reeling Struggle Timeout (s)",
+      "description": "Maximum seconds for the reeling struggle after hook-up (15-120s, default 60s; raise to 75-100s for giant gold stingrays)."
+    },
+    "SixPond_EnableSprint": {
+      "label": "Six-Pond Transition Auto-Sprint",
+      "description": "Sprints automatically while transitioning between the 4 six-pond stations (degrades safely to steady steps on Accessibility; on by default)."
+    },
+    "SixPond_NoCatchNotify": {
+      "label": "5-Minute No-Catch Alert",
+      "description": "Sends a local alert and notification after 5 minutes without a catch (inactive in route-only mode; on by default)."
+    },
+    "SixPond_AutoAcceptVisit": {
+      "label": "Auto-Accept Allowlisted Visit Requests",
+      "description": "Checks top-right planet visit requests during safe six-pond windows and auto-accepts when the requester's exact nickname matches your allowlist across 2 frames."
+    },
+    "SixPond_VisitWhitelist": {
+      "label": "Visit Request Allowlist (Exact Nicknames)",
+      "description": "Exact friend nicknames separated by semicolons (;); matching ignores case and spaces and requires full-name equality."
+    },
+    "SixPond_UseOnnx": {
+      "label": "Enable ONNX Fish & Water Model",
+      "description": "Fuses the bundled YOLO fish-shadow detector with multi-lighting water segmentation, warning and degrading to classic vision if models are missing; never blind-casts when Cast Only When Shadow Visible is on."
+    },
+    "SixPond_UseKnockAudio": {
+      "label": "Knock-Audio Bite Assist (Anti-Early-Reel)",
+      "description": "Listens for fish nibble knocks: suppresses false swim-away aborts once knocks are heard and reels early to re-cast after 7.5s of silence (falls back to vision if muted)."
+    },
+    "SixPond_Debug": {
+      "label": "Six-Pond Verbose Debug Logs",
+      "description": "Logs per-station water geometry, turn angles, and bank alignment details for troubleshooting (off by default)."
+    },
+    "Mail_DeleteRead": {
+      "label": "Delete Read Mail After Claiming",
+      "description": "Keeps claimed mail history by default; turn on to tap Delete Read and confirm after claiming."
+    },
+    "Events_MaxRounds": {
+      "label": "Max Event Claim Rounds",
+      "description": "Maximum safe reward-claim passes across Event Center tabs (1-30, default 6)."
+    },
+    "Footprints_Scope": {
+      "label": "Footprints Claim Scope",
+      "description": "Claim both permanent milestone and daily activity rewards, or daily activity rewards only."
+    },
+    "Footprints_MaxRounds": {
+      "label": "Max Claim Rounds",
+      "description": "Maximum claim passes across Loomi Footprints tabs (1-100, default 40)."
+    },
+    "Encyclopedia_MaxRounds": {
+      "label": "Max Claim Rounds",
+      "description": "Maximum rounds to scan Omnidex gift badges and claim rewards (1-100, default 30)."
+    },
+    "AlbumSync_Categories": {
+      "label": "Omnidex Categories to Sync",
+      "description": "Omnidex categories to scan and sync; defaults to all 6 categories and their sub-tabs."
+    },
+    "AlbumSync_Speed": {
+      "label": "Page-Turn Speed Tier",
+      "description": "Controls Omnidex page-turn and OCR sampling pace; switch to Slow or Standard if a slower device misses entries."
+    },
+    "AlbumSync_Overwrite": {
+      "label": "Overwrite Existing Category Marks",
+      "description": "Uses incremental union merge by default so previously synced and manual marks stay intact; turn on to overwrite the selected category completely."
+    },
+    "BazaarDaily_MaxRounds": {
+      "label": "Max Claim Rounds",
+      "description": "Maximum claim passes on the Galactic Bazaar daily panel (1-50, default 12)."
+    },
+    "BazaarDaily_AutoReturnHome": {
+      "label": "Return Home After Bazaar Claim",
+      "description": "Off by default (stays in Galactic Bazaar after claiming); turn on to teleport back to your home planet automatically afterward."
+    },
+    "ExtStarAnchor_Limit": {
+      "label": "Daily Exchange Limit",
+      "description": "Maximum Star Anchors to exchange today (default 1, bounded by daily game cap and zero-click payment guards)."
+    },
+    "ExtYunguo_MaxOrders": {
+      "label": "Max Orders to Deliver",
+      "description": "Maximum Yunguo Express orders to deliver per run (1-5, default 2)."
+    },
+    "ExtCropMarket_MinRatio": {
+      "label": "Minimum Market Premium Ratio",
+      "description": "Triggers crop selling only when today's market price meets or exceeds this premium threshold (default 150%)."
+    },
+    "ExtPhoto78_BrowseCount": {
+      "label": "Daily Browse Count",
+      "description": "Maximum browse flips per Photo 78 & Little Corner check-in run (1-20, default 5)."
+    },
+    "StarVisit_Code": {
+      "label": "Target Planet Star Code",
+      "description": "Enter a 4-32 character alphanumeric Star Code; redacted automatically in all logs."
+    },
+    "StarVisit_SkipAnimation": {
+      "label": "Auto-Skip Flight Cutscene",
+      "description": "Taps the Skip button automatically during planet flight cutscenes."
+    },
+    "Redeem_UseBuiltin": {
+      "label": "Use Built-In Open-Beta Codes",
+      "description": "Redeems the 11 bundled open-beta gift codes automatically; turn off to redeem only your custom codes below."
+    },
+    "Redeem_CustomCodes": {
+      "label": "Custom Extra Gift Codes",
+      "description": "Optional comma- or space-separated gift codes to redeem in addition to built-in codes."
+    },
+    "NpcChat_Target": {
+      "label": "Target Neighbor Shortcut",
+      "description": "Pick a common neighbor shortcut; any custom name entered below takes priority. Any Nearby Neighbor interacts directly with whoever is adjacent or already talking."
+    },
+    "NpcChat_TargetName": {
+      "label": "Custom Neighbor Name (Overrides Shortcut)",
+      "description": "Optional custom neighbor name taking priority over the shortcut above; leave blank to use the shortcut or any nearby neighbor."
+    },
+    "NpcChat_NavMode": {
+      "label": "Neighbor Locating Mode",
+      "description": "Auto-Locate checks nearby prompts first and pathfinds if needed; Chat In Place never moves your character, ideal when already facing a neighbor indoors."
+    },
+    "NpcChat_Rounds": {
+      "label": "Dialogue Rounds",
+      "description": "Consecutive dialogue rounds: default 5, presets up to 250 (matching 150 affinity and 250 Footprints milestones), plus Custom (1-999) or Infinite."
+    },
+    "NpcChat_CustomRounds": {
+      "label": "Custom Dialogue Rounds",
+      "description": "Enter 1-999 rounds (each finished conversation counts as 1); active only when Custom is selected above."
+    },
+    "Meteor_Types": {
+      "label": "Meteor Types to Open",
+      "description": "Which meteor consumables to unwrap: both Flying and Drifting Meteors by default."
+    },
+    "Meteor_MaxOpen": {
+      "label": "Max Meteors to Open",
+      "description": "Maximum meteors to unwrap in one run; defaults to Open All (500 hard safety cap)."
+    },
+    "BackpackScan_Tabs": {
+      "label": "Backpack Tabs to Scan",
+      "description": "Scan all 6 backpack tabs or restrict to a single tab for a faster update."
+    },
+    "BackpackScan_AutoOpen": {
+      "label": "Auto-Open Backpack from HUD",
+      "description": "Taps the top-right Backpack icon from the overworld HUD automatically before scanning (off by default, requiring an already open backpack)."
+    },
+    "FriendChat_FilterEnabled": {
+      "label": "Filter Friends by Name List",
+      "description": "Off by default: sends emoji greetings to all friends in Star Friends.\n\nTurn on to filter friends by exact OCR full name:\n- Allowlist: greets only listed friends and finishes early once all are done.\n- Blocklist: skips listed friends and greets everyone else.\n- Separate multiple full names with commas (,)."
+    },
+    "FriendChat_FilterMode": {
+      "label": "Friend Filter Mode",
+      "description": "Allowlist greets only listed friends; Blocklist skips listed friends and greets everyone else."
+    },
+    "FriendChat_FilterNames": {
+      "label": "Friend Full Names",
+      "description": "Matches friends by exact OCR full name; separate multiple names with commas (,)."
+    },
+    "FriendChat_EmojiMode": {
+      "label": "Emoji Selection Mode",
+      "description": "Random picks any sticker from the emoji panel each time; Fixed sends the same chosen row/column slot."
+    },
+    "FriendChat_FixedEmoji": {
+      "label": "Fixed Emoji Slot (Row & Column)",
+      "description": "Calibrated against all 24 slots of the 5x5 chat emoji grid (R5C5 is blank; rows 4-5 scroll to bottom automatically), or pick Custom Row & Column."
+    },
+    "FriendChat_CustomEmojiPos": {
+      "label": "Custom Emoji Grid Position",
+      "description": "Target emoji row (1-5; rows 4-5 scroll down automatically) and column (1-5; blank R5C5 falls back to R5C4)."
+    },
+    "DailyNeighbor_Plan": {
+      "label": "Neighbor Visit Plan",
+      "description": "When no neighbor is selected, visits all Starbay neighbors showing Daily Chat / Daily Gift on the map.\n\nTap neighbors above to add per-neighbor cards with separate Gift and Chat toggles (turn both off to skip that neighbor).\n\nGreyed-out or yellow-checked completed actions are skipped automatically; indoor neighbors are visited by entering and exiting their homes cleanly."
+    },
+    "DailyNeighbor_PreferFavorite": {
+      "label": "Prioritize Neighbor Favorite Gifts",
+      "description": "Pages through your bag and scores items against 12 Starbay neighbor profiles (Custom Priority > Loved Items > Liked Tags), hard-skipping disliked tags and falling back safely to neutral items."
+    },
+    "DailyNeighbor_GiftCategory": {
+      "label": "Gift Search Bag Category",
+      "description": "Bag tabs searched for gifts: Auto All-Tab Fallback prioritizes Planting, Consumables, and Creatures by neighbor preference before checking Furniture, Clothing, and Others (protecting Radiant and non-allowlisted Gold items), or lock a single tab."
+    },
+    "DailyNeighbor_GiftItems": {
+      "label": "Custom Priority Gift Items (Optional)",
+      "description": "Optional comma-separated item names searched first across your backpack before falling back to neighbor favorite scoring above."
+    },
+    "DailyNeighbor_NavTimeout": {
+      "label": "Neighbor Pathfind Timeout (s)",
+      "description": "Maximum seconds (15-300, default 60) to reach a neighbor after lighting their blue map beacon (including house entry); skips to the next neighbor on timeout."
+    },
+    "DailyNeighbor_AcceptRequests": {
+      "label": "Auto-Accept Neighbor Commissions",
+      "description": "Checks neighbor sub-menus during visits to accept daily commissions automatically, with strict zero-click payment/gem guards (off by default)."
+    },
+    "DailyNeighbor_UseSpecialAbility": {
+      "label": "Use Neighbor Free Special Abilities",
+      "description": "Triggers free special interactions with Medowlyn (plush exchange), Dorjelang (free hat box), Rebella (lucky stone guess, up to 3/day), and Harpeno (traffic quiz) with strict payment/gem blocks (off by default)."
+    },
+    "DailyNeighbor_InviteCompanion": {
+      "label": "Invite First Available Neighbor Companion",
+      "description": "Invites the first available neighbor to travel with you during daily visits (at most one active companion, off by default)."
+    },
+    "FurnitureDyeing_Rounds": {
+      "label": "Target Dyeing Rounds",
+      "description": "Consecutive furniture dyeing rounds (1-999, default 5); halts immediately if dye cans run out."
+    },
+    "FurnitureDyeing_StartColor": {
+      "label": "Initial Dye Swatch",
+      "description": "Skips the active gold-bordered swatch and rotates 0..7 automatically by default, or pick a preferred starting swatch index."
+    },
+    "Cooking_Mode": {
+      "label": "Cooking Mode",
+      "description": "Active Batch Cooking maxes portion count and loops Start Cooking; Assist Skip & Confirm Only waits for manual starts and clears animations/popups."
+    },
+    "Cooking_MaxQuality": {
+      "label": "Max Allowed Ingredient Quality",
+      "description": "Verifies all ingredient slot rarities across 2 consecutive frames before cooking; halts immediately on exceeding your cap or detecting Radiant/unknown ingredients."
+    },
+    "Cooking_MaxBatch": {
+      "label": "Max Out to 5 Portions per Round",
+      "description": "Taps + to max batch size (up to 5 portions) before cooking and re-verifies all slot rarities across 2 frames."
+    },
+    "Cooking_MaxRounds": {
+      "label": "Max Cooking Rounds",
+      "description": "Caps total active cooking rounds; Unlimited cooks until ingredients run out, a quality guard trips, or you stop manually."
+    },
+    "Cooking_CustomMaxRounds": {
+      "label": "Custom Cooking Rounds",
+      "description": "Cooking rounds to run (0-10000; 0 runs until out of stock, stopped by quality guard, or halted manually; active when Custom Rounds is selected)."
+    },
+    "Cooking_MiracleFeastScreenshot": {
+      "label": "Auto-Screenshot Miracle Feasts",
+      "description": "Saves a non-overwriting PNG screenshot automatically whenever cooking produces a Miracle Feast (off by default)."
+    },
+    "Cooking_MiracleFeastMaskUid": {
+      "label": "Mask UID in Screenshots",
+      "description": "Masks the bottom-right player UID watermark automatically before saving Miracle Feast screenshots (on by default)."
+    },
+    "Cooking_MiracleFeastScreenshotDir": {
+      "label": "Miracle Feast Screenshot Folder (Optional)",
+      "description": "Defaults to overrides/cooking_screenshots/miracle_feast when blank; accepts a safe relative subfolder without .. traversal."
+    },
+    "Cooking_MaxDishes": {
+      "label": "Planned Dishes to Cook",
+      "description": "Range 0-200, default 20; enter 0 to cook continuously until stopped manually."
+    },
+    "Cooking_SkipAnimation": {
+      "label": "Auto-Skip Cooking Animation",
+      "description": "Taps the top-right skip icon automatically to speed up cooking animations."
+    },
+    "Cooking_AutoConfirm": {
+      "label": "Auto-Confirm Finished Dish Popup",
+      "description": "Dismisses finished-dish showcase and item-reward popups automatically."
+    },
+    "Cooking_Plan": {
+      "label": "Cooking Recipe Plan",
+      "description": "Optional multi-dish plan JSON pushed from Recipe Workbench (leave blank to cook the stove's currently selected dish)."
+    },
+    "Cooking_PlanFallback": {
+      "label": "Fallback to Selected Dish on Scan Fail",
+      "description": "Falls back safely to cooking the currently selected stove dish if pantry or recipe catalog recognition fails (on by default)."
+    },
+    "Cooking_ExploreUnmastered": {
+      "label": "Prioritize Unmastered Recipes in Plan",
+      "description": "Prioritizes unlocking or leveling unmastered dishes first when executing a cooking plan (off by default)."
+    },
+    "Cooking_StopWhenDailyFull": {
+      "label": "Stop Dish When Daily Proficiency Full",
+      "description": "Checks for Daily Proficiency Full before each pot and advances to the next planned dish when capped (off by default)."
+    },
+    "Crafting_Mode": {
+      "label": "Crafting Mode",
+      "description": "Active Batch Crafting taps + to max quantity and loops Confirm Crafting; Assist Only waits for manual starts and skips animations while tapping Continue."
+    },
+    "Crafting_MaxBatch": {
+      "label": "Max Out to 5x Crafting per Round",
+      "description": "Taps + up to the 5x batch limit (or available material cap) before confirming each craft; turn off to craft 1 item per round."
+    },
+    "Crafting_MaxRounds": {
+      "label": "Max Crafting Rounds",
+      "description": "Stops after the selected round count, or runs until materials run out when Unlimited is chosen."
+    },
+    "Crafting_SkipAnimation": {
+      "label": "Auto-Skip Crafting Animation",
+      "description": "Taps the top-right skip icon automatically during workbench crafting animations."
+    },
+    "Crafting_AutoContinue": {
+      "label": "Auto-Continue When Crafting Ends",
+      "description": "Taps Continue Crafting automatically after each batch, or Claim when materials run out."
+    },
+    "ShopBuy_ItemsList": {
+      "label": "Shop Purchase Item List",
+      "description": "Pick presets or add custom item names across Glenn's 4 shop tabs (Memo Needed, Groceries, Garden, Fashion & Home); preloaded with meat, eggs, and milk."
+    },
+    "ShopBuy_MaxBatch": {
+      "label": "Max Out Quantity Slider",
+      "description": "Drags the purchase slider all the way right on each buy modal (matching 5/10/20 per-item caps); turn off to buy 1 unit at a time."
+    },
+    "ShopBuy_Loops": {
+      "label": "Purchase Loops per Item",
+      "description": "Purchase loops to run per listed item; sold-out or unaffordable items are skipped automatically."
+    },
+    "ShopBuy_CustomLoops": {
+      "label": "Custom Purchase Loops",
+      "description": "Range 1-999; active only when Custom Rounds is selected above."
+    },
+    "ShopBuy_AutoClose": {
+      "label": "Auto-Exit Shop to Overworld",
+      "description": "Exits Glenn's shop cleanly back to the overworld via a 4-step close dialogue sequence once purchases finish."
+    },
+    "ShopBuy_AutoNavigate": {
+      "label": "Auto-Navigate to Glenn When Outdoors",
+      "description": "Pathfinds from the overworld to Glenn and opens the buy shelf automatically if not already inside the shop."
+    },
+    "GlenSell_QuotaMode": {
+      "label": "Preselect Quota Mode",
+      "description": "Selects preselection quota: cap by today's catch counts, all stacks of today's species, or all fish species in bag (forces Keep >= 1 per slot)."
+    },
+    "GlenSell_ExcludeUndonated": {
+      "label": "Skip Undonated Fish",
+      "description": "Skips any slot showing the green Undonated badge so uncollected Omnidex species are never sold."
+    },
+    "GlenSell_ExcludeRadiant": {
+      "label": "Skip Radiant Fish",
+      "description": "Skips slots carrying Radiant variant tags so rare Radiant fish are never checked for sale."
+    },
+    "GlenSell_ReserveCount": {
+      "label": "Reserve Count per Bag Slot",
+      "description": "Fish count kept independently inside each individual bag slot (never merged across slots); forced to at least 1 in All Fish Species mode."
+    },
+    "ValueCook_Least": {
+      "label": "Minimum Rounding Gain per Dish",
+      "description": "Cooks only ingredient combinations whose x1.2 perfect-proficiency rounded sell price gains at least this extra coin margin per portion."
+    },
+    "ValueCook_MaxPortions": {
+      "label": "Max Portions to Cook (0 = Unlimited)",
+      "description": "Maximum portions to cook in one value-rounding session; enter 0 to cook until no qualifying combos remain (0-999)."
+    },
+    "ValueCook_FruitTier": {
+      "label": "Max Allowed Fruit Tier",
+      "description": "Highest fruit acquisition tier allowed in value-rounding cooking (ordered from easiest to rarest)."
+    },
+    "ValueCook_VegetableTier": {
+      "label": "Max Allowed Vegetable Tier",
+      "description": "Highest vegetable and grain tier allowed in value-rounding cooking."
+    },
+    "ValueCook_FishTier": {
+      "label": "Max Allowed Fish & Seafood Tier",
+      "description": "Highest aquatic and shore creature tier allowed in value-rounding cooking."
+    },
+    "ValueCook_FlowerTier": {
+      "label": "Max Allowed Flower Tier",
+      "description": "Highest flower tier allowed in value-rounding cooking."
+    },
+    "ValueCook_MaxQuality": {
+      "label": "Max Allowed Ingredient Quality",
+      "description": "Highest ingredient rarity background allowed into stove slots (Radiant and unknown-rarity items are permanently blocked at every tier)."
+    },
+    "ValueCook_MaxStars": {
+      "label": "Max Allowed Ingredient Star Tier",
+      "description": "Highest star tier allowed for starred ingredients (fish/seafood); higher-star stacks are never selected."
+    },
+    "ValueCook_Keep": {
+      "label": "Min Reserve Count per Ingredient",
+      "description": "Minimum count kept in your bag for each ingredient at each star tier (0-999, default 0)."
+    },
+    "ValueCook_Preview": {
+      "label": "Preview Plan Only (Zero Touch)",
+      "description": "Checks the stove screen and logs recommended ingredient combos and rounding gains with zero touch input; turn off for live batch cooking."
+    },
+    "CraftQueue_PlanJson": {
+      "label": "Crafting Queue JSON",
+      "description": "Paste or dispatch a crafting queue JSON from Living Workbench; stops safely with a prompt if left empty."
+    },
+    "StaminaResupply_Recipe": {
+      "label": "Resupply Stamina Recipe",
+      "description": "Stamina dish to cook during automated resupply (Steamed Eggs with Meat Patty by default)."
+    },
+    "StaminaResupply_CookRounds": {
+      "label": "Max Resupply Cook Rounds",
+      "description": "Maximum consecutive cooking rounds after placing portable cookware (1-200, default 20)."
+    },
+    "StaminaResupply_MaxQuality": {
+      "label": "Max Resupply Ingredient Quality",
+      "description": "Highest ingredient rarity allowed during stamina resupply cooking (Radiant ingredients are permanently blocked)."
+    },
+    "StaminaResupply_BuyIngredients": {
+      "label": "Buy Meat & Eggs Before Cooking",
+      "description": "Walks to Glenn's shop to bulk-buy meat and eggs before placing cookware; turn off to cook directly from existing bag stock."
+    },
+    "StaminaResupply_ReturnToCoast": {
+      "label": "Return to Coast After Resupply",
+      "description": "Pathfinds back to the coastline automatically after stowing portable cookware to chain sea fishing or beachcombing (off by default)."
+    },
+    "ShopItemScan_Tabs": {
+      "label": "Shop Tabs to Scan",
+      "description": "Scan all 3 Glenn Shop merchandise tabs (Fashion & Home, Garden, Groceries) or a single tab; strictly read-only with zero buy/sell clicks."
+    },
+    "ShopItemScan_AutoPublishDraft": {
+      "label": "Save Local Aggregator Draft After Scan",
+      "description": "Writes scanned shelf items into local collection checks and an Aggregator Plaza draft for manual review; never uploads silently (on by default)."
+    },
+    "RecipeExplore_Mode": {
+      "label": "Recipe Exploration Mode",
+      "description": "Recipe Hints Only extracts hints with zero clicks and zero cost; Current Recipe tries only the active dish; Batch Pending and Full Catalog unlock unmastered dishes under quality and reserve guards."
+    },
+    "RecipeExplore_MaxQuality": {
+      "label": "Max Allowed Ingredient Quality",
+      "description": "Checks slot rarities strictly before starting exploration; Radiant and unknown-rarity items are permanently blocked at every tier."
+    },
+    "RecipeExplore_Reserve": {
+      "label": "Reserve Count per Ingredient & Star",
+      "description": "Minimum stock kept per ingredient (0-999, default 1); blocks usage whenever stock is at/below this reserve or unread."
+    },
+    "RecipeExplore_MaxRuns": {
+      "label": "Max Recipes to Explore",
+      "description": "Maximum unmastered recipes to explore per run (1-100, default 5; fixed at 1 in Current Recipe mode)."
+    },
+    "RecipeExplore_ConfirmRare": {
+      "label": "Auto-Confirm High-Quality Ingredient Prompt",
+      "description": "Auto-confirms rarity prompts only in live exploration when max quality allows Purple/Gold; Radiant creatures and unknown popups are always cancelled."
+    },
+    "RecipeExplore_Rescan": {
+      "label": "Rescan Catalog from First Tab",
+      "description": "Applies to Batch Pending and Full Catalog modes: restarts scanning from the first recipe tab across all 4 categories in order."
+    },
+    "RecipeExplore_PlanJson": {
+      "label": "Exploration Config JSON (Workbench)",
+      "description": "Exploration config JSON dispatched from Recipe Workbench; overrides individual options above when non-empty."
+    },
+    "GlenSellDishes_Mode": {
+      "label": "Execution Mode",
+      "description": "Scan Prices reads per-slot dish prices and stamina on Glenn's sell screen back to Recipe Workbench; Auto-Preselect checks dishes after verifying unit prices (permanently hard-locked never to tap Sell)."
+    },
+    "GlenSellDishes_PlanJson": {
+      "label": "Dish Preselect Plan JSON",
+      "description": "Preselect plan JSON dispatched from Recipe Workbench's Dish Disposal tab; active only in Auto-Preselect mode and never permits auto-sell flags."
+    },
+    "GlenSellDishes_ProtectBuff": {
+      "label": "Protect Buff Dishes",
+      "description": "Hard-skips all buff-granting dishes during sell preselection so utility meals are preserved (on by default)."
+    },
+    "GlenSellDishes_ProtectMiracle": {
+      "label": "Protect Miracle Feasts",
+      "description": "Hard-skips all Miracle Feast dishes during sell preselection so rare dishes are never checked (on by default)."
+    },
+    "CoastalPickup_FilterMode": {
+      "label": "Beach Pickup Filter",
+      "description": "Collects shells and coral branches only by default to avoid clutter and stray NPC conversations."
+    },
+    "CoastalPickup_BlockSnowball": {
+      "label": "Block Snowball Pickups",
+      "description": "Skips snowball pickup tags in winter scenes so snowballs do not clog your backpack."
+    },
+    "CoastalPickup_PatrolMode": {
+      "label": "Patrol Loop Mode",
+      "description": "Back-and-Forth Loop alternates along dual beach lanes continuously; Single Pass finishes the cycle after one sweep."
+    },
+    "CoastalPickup_NavMode": {
+      "label": "Navigation & Patrol Mode",
+      "description": "Choose beachcombing mode: P/PD + Cached Map Hybrid (recommended, falls back to visual P/PD if uncached), Pure-Vision P/PD Waterline Patrol (tongs only, skips shells/coral), Cached-Map Beach Waypoints, or White-Line / Road Tile Route."
+    },
+    "CoastalPickup_AutoHybridRoute": {
+      "label": "Build Full-Island Hybrid Route on Start",
+      "description": "Orders all true island shoals from the cached map on launch for multi-pass serpentine sweeps; turn off to patrol from your current shore spot and sweep shoals as encountered."
+    },
+    "CoastalPickup_MapNavToStart": {
+      "label": "Map Navigate to Start Point",
+      "description": "Navigates via the island map to the start point on launch, then stops map pathing as soon as you arrive or step onto the target white line/road."
+    },
+    "CoastalPickup_CheckpointDensity": {
+      "label": "Map Checkpoint Frequency",
+      "description": "Controls how often the world map opens mid-route to recalibrate position: choose Low on open terrain for speed, or High on multi-ledge layouts."
+    },
+    "CoastalPickup_MapNavTimeoutS": {
+      "label": "Map Navigation Timeout (s)",
+      "description": "Maximum seconds allowed for map navigation to the start point or coastline (15-600s, default 90s; raise for cross-island starts)."
+    },
+    "CoastalPickup_InitStartPoint": {
+      "label": "Calibrate Start Waypoint Here",
+      "description": "How to calibrate:\n1. Stand at your desired route start point (such as the white-line head or fishing spot);\n2. Turn this switch on and start the task;\n3. PetitMeow records your map coordinates as the start point, turns this switch back off automatically, and continues the run."
+    },
+    "CoastalPickup_RouteMaterial": {
+      "label": "White-Line / Road Tile Material",
+      "description": "Stamp white lines on 1-tile Tilled Dirt Road, or follow the centerline of a continuous, uniform-width paved road without forks."
+    },
+    "CoastalPickup_SunHours": {
+      "label": "Server Daylight Window (UTC+8)",
+      "description": "Sunrise-to-sunset window used to compensate white-line tint shifts at dawn, dusk, and night (independent of phone timezone)."
+    },
+    "CoastalPickup_CustomHSV": {
+      "label": "Custom Road HSV Color Ranges",
+      "description": "Format: Hmin-Hmax, Smin-Smax, Vmin-Vmax (up to 8 semicolon-separated groups). H is 0-179 with red wrap-around support (e.g. 166-12); S and V are 0-255."
+    },
+    "CoastalPickup_AutoNavToCoast": {
+      "label": "Auto-Navigate to Coast When Inland",
+      "description": "Sub-option of Map Navigate to Start Point: when no fixed start point is saved and you are inland, navigates to the beach first and closes map pathing upon arrival."
+    },
+    "CoastalPickup_PatrolMinutes": {
+      "label": "Patrol Duration per Cycle (min)",
+      "description": "Active beachcombing patrol duration per cycle in minutes (1-120, default 5)."
+    },
+    "CoastalPickup_IntervalMinutes": {
+      "label": "Cooldown Between Cycles (min)",
+      "description": "Minutes to wait between consecutive timed beachcombing cycles (1-240, default 30)."
+    },
+    "CoastalPickup_MaxCycles": {
+      "label": "Max Patrol Cycles",
+      "description": "Range 0-50, default 1 (single cycle); enter 0 to repeat on interval until stopped."
+    },
+    "CoastalPickup_EnableTongs": {
+      "label": "Chain Clamming Tongs",
+      "description": "Detects yellow clamming tongs prompts while patrolling the beach and grabs creatures automatically."
+    },
+    "CoastalPickup_AutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Checks for 0 stamina before clamming tongs drain energy and eats equipped quick food automatically."
+    },
+    "CoastalPickup_AutoSprint": {
+      "label": "Auto-Sprint During Patrol",
+      "description": "Sprints on steady straight beach runs and slows automatically for deep-water avoidance, sharp turns, creature grabs, pickups, or reefs (requires Shizuku or Root multi-touch)."
+    },
+    "Explore_EnableRhythm": {
+      "label": "Auto Rhythm Performance (Top Priority)",
+      "description": "Takes exclusive priority upon detecting a rhythm performance banner to record cues and replay 3-key notes until the song ends."
+    },
+    "Explore_EnableRhythmAudio": {
+      "label": "Audio-Assisted Rhythm Recognition",
+      "description": "Uses in-game audio cues alongside pre-calibrated charts for rhythm playback, falling back to visual pose tracking when muted."
+    },
+    "Explore_EnableRhythmFreePress": {
+      "label": "Auto-Tap Free-Play Rhythm Prompts",
+      "description": "Off by default (plays only during formal performance banners); turn on to tap along during free-play rhythm prompts without blocking banner detection."
+    },
+    "Explore_EnableDialogue": {
+      "label": "Auto-Advance Dialogue",
+      "description": "Advances cream dialogue bubbles automatically while suppressing pickup, jump, and tool actions during active conversations."
+    },
+    "Explore_EnableAutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Checks whether stamina is 0 periodically and before stamina-draining tool actions, with a brief post-meal cooldown."
+    },
+    "Explore_EnableAutoReel": {
+      "label": "Auto-Hook & Reel In",
+      "description": "Watches yellow hook icons and knock audio after your manual cast and reels fish in with gentle red-line pulses."
+    },
+    "Explore_AutoReelUseKnockAudio": {
+      "label": "Auto-Reel Knock-Audio Assist",
+      "description": "Fuses splash/knock audio with the yellow hook icon during manual casting so occluded bites still hook reliably (degrades silently to pure vision when muted)."
+    },
+    "Explore_EnablePickup": {
+      "label": "Auto-Pickup Ground Items",
+      "description": "Taps interact automatically when a pickup prompt passes your item tag filters."
+    },
+    "Explore_EnablePlanetGift": {
+      "label": "Auto-Gift Friendship Surprise Box",
+      "description": "Verifies the box title and button layout at gift stations to send Friendship Surprise Boxes automatically with a 5s cooldown (off by default)."
+    },
+    "Explore_EnableAutoJump": {
+      "label": "Auto-Tap Jump Prompts",
+      "description": "Taps Jump automatically when the bottom-right yellow jump prompt appears."
+    },
+    "Explore_AutoSprint": {
+      "label": "Auto-Sprint on Full Joystick (Experimental)",
+      "description": "Taps Sprint automatically while holding the joystick at full tilt; suppressed during low stamina, fishing, dialogue, or menus (off by default)."
+    },
+    "Explore_EnableTongs": {
+      "label": "Auto Clamming Tongs",
+      "description": "Taps yellow clamming tongs prompts on beaches automatically (mutually exclusive with bug net on the same frame)."
+    },
+    "Explore_EnableBugCatch": {
+      "label": "Auto Bug-Net Catch",
+      "description": "Swings the bug net automatically when yellow bug-catch prompts appear."
+    },
+    "Explore_EnableCooking": {
+      "label": "Auto-Skip & Confirm Cooking",
+      "description": "Skips cooking animations and confirms finished dish reward popups automatically."
+    },
+    "Explore_EnableCrafting": {
+      "label": "Auto-Skip & Continue Crafting",
+      "description": "Skips crafting animations and taps Continue Crafting at the crafting table (guarded by detail-page checks so story cutscenes are untouched; off by default)."
+    },
+    "Explore_EnableFootprints": {
+      "label": "Auto-Claim When Footprints Opened",
+      "description": "Claims visible rewards automatically whenever you open the Loomi Footprints screen manually (off by default)."
+    },
+    "Explore_EnableEncyclopedia": {
+      "label": "Auto-Claim When Omnidex Opened",
+      "description": "Claims visible collection gift badges automatically whenever you open the Omnidex screen manually (off by default)."
+    },
+    "Explore_PickupMode": {
+      "label": "Auto-Pickup Trigger Style",
+      "description": "Match trigger style to your target: Single Tap for shells/coral, Hold for flowerbeds, or Step-Forward for timber drops."
+    },
+    "Explore_PickupAllowPick": {
+      "label": "Regular Pickup (Loot & Forage)",
+      "description": "Triggers regular pickup prompts for drops, weeds, shells, and flowers while ignoring snowballs and furniture."
+    },
+    "Explore_PickupAllowHarvest": {
+      "label": "Harvest Mature Crops",
+      "description": "Harvests mature crops automatically when passing plots (off by default to protect decorative crops)."
+    },
+    "Explore_PickupAllowSnowball": {
+      "label": "Pick Up Snowballs",
+      "description": "Picks up snowballs while running across snowfields (off by default to prevent full bags and movement interruptions)."
+    },
+    "Explore_PickupAllowOpen": {
+      "label": "Open Chests (Exact 'Open' Only)",
+      "description": "Interacts only with exact 'Open' chest prompts without triggering compound furniture prompts like 'Open Fridge' (off by default)."
+    },
+    "Explore_PickupWhitelist": {
+      "label": "Pickup Allowlist Keywords",
+      "description": "Optional comma- or space-separated keywords; when set, picks up only matching item names (leave blank for no allowlist filter)."
+    },
+    "Explore_PickupBlacklist": {
+      "label": "Pickup Blocklist Keywords",
+      "description": "Optional comma- or space-separated keywords to skip; leave blank to filter only by the snowball toggle."
+    },
+    "Explore_PauseOnChoice": {
+      "label": "Pause Dialogue on Choice Pills",
+      "description": "Pauses auto-dialogue on gold quest choices or dark branch pills for manual choice; turn off to auto-select with sensitive-option blocklists."
+    },
+    "Explore_DialogueSkipNpc": {
+      "label": "Block Neighbor & System Menu Choices",
+      "description": "Pauses dialogue automatically whenever visible choices contain sensitive menu actions such as Starsea Travel, Galactic Bazaar, Gift, Outfit, Relocate, Shop, Buy, or Goodbye."
+    },
+    "Explore_DialogueChoiceBlacklist": {
+      "label": "Custom Excluded Choice Keywords",
+      "description": "Optional comma- or space-separated keywords; pauses auto-selection whenever any visible choice contains a match, stacked on top of built-in neighbor menu guards."
+    },
+    "Explore_MaxMinutes": {
+      "label": "Max Run Duration (min)",
+      "description": "Range 0-480, default 0 (runs continuously until manual or emergency stop)."
+    },
+    "Pickup_TriggerMode": {
+      "label": "Pickup Trigger Style",
+      "description": "Pick interaction style by scene: Single Tap for beach shells/coral, Hold for flowerbeds, or Step-Forward for scattered timber drops."
+    },
+    "Pickup_AllowPick": {
+      "label": "Regular Pickup (Loot & Forage)",
+      "description": "Picks up ground drops, weeds, shells, and flowers automatically without triggering snowballs or furniture."
+    },
+    "Pickup_AllowHarvest": {
+      "label": "Harvest Mature Crops",
+      "description": "Harvests mature crops automatically when passing farmland (off by default to avoid picking decorative plots)."
+    },
+    "Pickup_AllowSnowball": {
+      "label": "Pick Up Snowballs",
+      "description": "Allows picking up snowballs on snowy ground (off by default so snowballs do not fill your backpack)."
+    },
+    "Pickup_AllowOpen": {
+      "label": "Open Chests (Exact 'Open' Only)",
+      "description": "Interacts only with exact 'Open' prompts (such as chests) and ignores compound furniture prompts like 'Open Fridge' (off by default)."
+    },
+    "Pickup_Whitelist": {
+      "label": "Pickup Allowlist Keywords",
+      "description": "Optional comma- or space-separated keywords; picks up only items matching at least one keyword."
+    },
+    "Pickup_Blacklist": {
+      "label": "Pickup Blocklist Keywords",
+      "description": "Optional comma- or space-separated keywords; skips pickup whenever an item label matches."
+    },
+    "Pickup_MaxMinutes": {
+      "label": "Max Run Duration (min)",
+      "description": "Range 0-480, default 0 (runs continuously until stopped manually)."
+    },
+    "BugCatch_MaxCatches": {
+      "label": "Target Bug Catches",
+      "description": "Range 0-200, default 0 (runs without cap until stopped manually)."
+    },
+    "BugCatch_AutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Checks for 0 stamina before swinging the bug net and eats equipped quick food automatically."
+    },
+    "BugCatch_MaxMinutes": {
+      "label": "Max Run Duration (min)",
+      "description": "Range 0-480, default 0 (runs continuously until stopped manually)."
+    },
+    "Tongs_MaxCatches": {
+      "label": "Target Tongs Catches",
+      "description": "Range 0-200, default 0 (runs without cap until stopped manually)."
+    },
+    "Tongs_AutoEat": {
+      "label": "Zero-Stamina Auto-Eat",
+      "description": "Checks for zero stamina before using clamming tongs and eats from the quick-food slot automatically."
+    },
+    "Tongs_MaxMinutes": {
+      "label": "Max Run Duration (min)",
+      "description": "Range 0-480, default 0 (runs continuously until stopped manually)."
+    },
+    "Rhythm_MaxSongs": {
+      "label": "Target Songs to Play",
+      "description": "Range 0-50, default 0 (listens and plays songs continuously until stopped)."
+    },
+    "Rhythm_ReplayBiasMs": {
+      "label": "Rhythm Replay Timing Offset (ms)",
+      "description": "Shifts rhythm key taps earlier or later (-100 to 100 ms, default -15 ms; negative values tap earlier to offset touch latency)."
+    },
+    "Rhythm_EnableAudio": {
+      "label": "Audio-Assisted Rhythm Recognition",
+      "description": "Uses in-game audio cues alongside pre-calibrated charts for rhythm playback, falling back to visual pose tracking when muted."
+    },
+    "RhythmChallenge_Rounds": {
+      "label": "Challenge Rounds",
+      "description": "Number of consecutive Galactic Bazaar rhythm challenge matches to complete (1-9999, default 2)."
+    },
+    "RhythmChallenge_Interval": {
+      "label": "Early-Start Retry Interval (s)",
+      "description": "Seconds between Early Start taps when matchmaking has fewer than 4 players (1-9999, default 60)."
+    },
+    "Food_MaxEatAttempts": {
+      "label": "Max Eat Attempts per Trigger",
+      "description": "Range 1-5, default 2; halts safely if stamina fails to recover or after 3 accidental meal-pouch opens (ignores temporary slot hiding during axe swings)."
+    },
+    "Dialogue_PauseOnChoice": {
+      "label": "Pause on Choice Pills",
+      "description": "Pauses on gold quest choices or dark dialogue choice pills for manual selection; turn off to auto-pick the first safe option under sensitive-keyword blocks."
+    },
+    "Dialogue_SkipNpcMenu": {
+      "label": "Block Neighbor & System Menu Choices",
+      "description": "Pauses immediately for manual input if visible choices include built-in sensitive menu actions like Starsea Travel, Galactic Bazaar, Gift, Outfit, Relocate, Shop, or Buy."
+    },
+    "Dialogue_ChoiceBlacklist": {
+      "label": "Custom Excluded Choice Keywords",
+      "description": "Optional comma- or space-separated keywords; pauses auto-selection whenever any visible choice matches, combined with default neighbor menu guards."
+    },
+    "Dialogue_TapWhileTyping": {
+      "label": "Tap to Fast-Forward Typing",
+      "description": "Taps to reveal typewriter dialogue text faster while always pausing during 3-dot wait animations."
+    },
+    "Nav_TargetType": {
+      "label": "Navigation Target Type",
+      "description": "Either track an on-screen neighbor/3D beacon or navigate automatically to the coastline."
+    },
+    "Nav_TargetName": {
+      "label": "Arrival OCR Target Name",
+      "description": "Optional target neighbor or place name for arrival OCR confirmation; leave blank to follow the active beacon until it clears."
+    },
+    "Nav_TimeoutS": {
+      "label": "Navigation Timeout (s)",
+      "description": "Maximum seconds allowed for a single beacon navigation run (15-600, default 120)."
+    },
+    "Nav_AllowSprint": {
+      "label": "Allow Sprinting While Navigating",
+      "description": "Taps Sprint automatically on stable straightaways outside the target slowdown radius."
+    },
+    "Nav_AllowJump": {
+      "label": "Allow Auto-Jump Unstuck",
+      "description": "Attempts jumps and flank detours automatically on jump prompts or terrain movement stalls."
+    },
+    "Nav_CheckpointDensity": {
+      "label": "Map Checkpoint Frequency",
+      "description": "Controls how often the world map opens mid-route to recalibrate position: choose Low on open terrain for speed, or High on multi-ledge layouts."
+    },
+    "CoastalPickup_VisitUnstuck": {
+      "label": "Deep Unstuck (Visit Planet & Return)",
+      "description": "When persistently stuck, visits a Star Code or friend planet, returns to your home pier, and walks back to the beach (off by default)."
+    },
+    "CoastalPickup_VisitStarCode": {
+      "label": "Deep-Unstuck Star Code (Optional)",
+      "description": "Preferred Star Code to visit during Deep Unstuck; leave blank to pick an offline friend or passerby planet automatically."
+    },
+    "CustomSeq_StepsJson": {
+      "label": "Custom Action Steps",
+      "description": "Build move, wait, 1280x720 coordinate tap, and OCR text-tap steps in the visual sequence editor, validated automatically on save."
+    },
+    "Wood_RouteStyle": {
+      "label": "Orchard Route Mode",
+      "description": "Walks Tilled Dirt + Pitch White Line top-down by default (AI segmentation with classic CV fallback), or switch to Low-Angle Backward Walk or Orchard Tree-Code Harvest."
+    },
+    "Wood_OrchardCode": {
+      "label": "Orchard Selection Code",
+      "description": "Paste an exported orchard tree-selection code (<12-char rev>|<tree coords>|<blocked coords>), or leave blank to sample the current map fingerprint."
+    },
+    "Wood_OrchardHeading": {
+      "label": "Orchard Initial Heading",
+      "description": "Preferred stepping direction between adjacent trees in the same column (North by default)."
+    },
+    "Wood_OrchardFast": {
+      "label": "Same-Column Fast Step (Experimental)",
+      "description": "For flat, evenly spaced orchards only: steps directly along the same column after confirming timber drops, falling back to map pathing when changing columns or blocked."
+    },
+    "Wood_LineWalk": {
+      "label": "Orchard Line Walk Direction",
+      "description": "Walks forward along the line by default (covering both sides); switch to Sideways Strafe when trees stand on one side so tall south canopies do not block your view."
+    },
+    "Wood_LowAnglePitchU": {
+      "label": "Low-Angle Camera Pitch u (0 = Keep Manual)",
+      "description": "Normalized camera pitch u (0.15-0.95, default 0.55; higher values look flatter); enter 0 to keep your manual camera pitch."
+    },
+    "Wood_SunHours": {
+      "label": "In-Game Daylight Window (Sunrise / Sunset)",
+      "description": "Sunrise and sunset window (UTC+8) matching the in-game weather clock to compensate white-line color shifts at dawn, dusk, and night."
+    },
+    "Wood_HoldChopSeconds": {
+      "label": "Axe Hold Duration (s)",
+      "description": "Maximum seconds to hold the chop button at each tree spot (1-15s, default 3.5s); releases early once the tree falls or drops appear."
+    },
+    "Wood_AutoPickup": {
+      "label": "Auto-Pickup Drops",
+      "description": "Collects timber and fruit drops on the ground automatically after felling a tree."
+    },
+    "Wood_PickupOnMove": {
+      "label": "Opportunistic Pickup While Moving",
+      "description": "Briefly pauses between white-line chopping steps to hold-collect detected timber and fruit pickup capsules (off by default; automatically excludes snowballs and neighbor chat, guarded by full-bag and step limits)."
+    },
+    "Wood_AutoEat": {
+      "label": "Auto-Eat When Stamina Hits 0",
+      "description": "Eats equipped quick food on detecting 0 hunger or low-stamina toasts, stopping safely when out of food."
+    },
+    "Wood_MapNavToStart": {
+      "label": "Map Navigate to Start Point",
+      "description": "Navigates via the island map to the start point on launch, then stops map pathing as soon as you arrive or step onto the target white line/road."
+    },
+    "Wood_CheckpointDensity": {
+      "label": "Map Checkpoint Frequency",
+      "description": "Controls how often the world map opens mid-route to recalibrate position: choose Low on open terrain for speed, or High on multi-ledge layouts."
+    },
+    "Wood_MapNavTimeoutS": {
+      "label": "Map Navigation Timeout (s)",
+      "description": "Maximum seconds allowed for map navigation to the start point or coastline (15-600s, default 90s; raise for cross-island starts)."
+    },
+    "Wood_InitStartPoint": {
+      "label": "Calibrate Start Waypoint Here",
+      "description": "How to calibrate:\n1. Stand at your desired route start point (such as the white-line head or fishing spot);\n2. Turn this switch on and start the task;\n3. PetitMeow records your map coordinates as the start point, turns this switch back off automatically, and continues the run."
+    },
+    "WoodcutPickup_WalkMode": {
+      "label": "White-Line Walk Style",
+      "description": "Walking and camera style for sweeping orchard drops along the white line (never swings an axe or eats food)."
+    },
+    "WoodcutPickup_MaxMinutes": {
+      "label": "Max Run Duration",
+      "description": "Safety duration cap for standalone orchard drop pickup (also finishes early after 2 consecutive laps with zero new drops)."
+    },
+    "MapInit_TerrainSource": {
+      "label": "Terrain Data Source",
+      "description": "A+B fuses map screenshots (trees/player) with game terrain cache (true elevation and walkability). A uses screenshots only without slope data. B reads terrain cache only without tree positions. White-line woodcutting does not require a map.",
+      "cases": {
+        "a_only": "A Vision Scan Only (Default - No Game Cache)",
+        "a_plus_b": "A+B Vision + Terrain Cache (Requires Global Switch)",
+        "b_only": "B Terrain Cache Only (Requires Global Switch, No Trees)"
+      }
+    },
+    "MapUpdate_TerrainSource": {
+      "label": "Terrain Data Source",
+      "description": "Same terrain data source modes as Initialize Island Map.",
+      "cases": {
+        "a_only": "A Vision Scan Only (Default - No Game Cache)",
+        "a_plus_b": "A+B Vision + Terrain Cache (Requires Global Switch)",
+        "b_only": "B Terrain Cache Only (Requires Global Switch, Pathfind Only)"
+      }
+    },
+    "MapInit_SweepMode": {
+      "label": "Map Sweep Strategy",
+      "description": "Max-Zoom Region-Load Grid Stitch enables the top-right region-load overlay, zooms in fully (+), and stitches 16x16 grid blocks from the southwest; 4-Ocean Adaptive and Fixed Serpentine sweeps are also available."
+    },
+    "MapInit_PreserveOverrides": {
+      "label": "Preserve Existing Manual Overrides",
+      "description": "Preserves your drawn whitelist/blacklist zones and manual tree tags when re-initializing the same island."
+    },
+    "MapInit_AssumeMinZoom": {
+      "label": "Assume Map Already Zoomed Out (Accessibility)",
+      "description": "Affects Accessibility single-finger mode only: skips the manual pinch-zoom wait (Shizuku and Root pinch-zoom automatically)."
+    },
+    "MapInit_ManualZoomGraceS": {
+      "label": "Manual Pinch-Zoom Grace Time (s)",
+      "description": "Seconds to wait for manual two-finger pinch zoom-out in Accessibility mode when Assume Zoomed Out is off (0-30s, default 8s)."
+    },
+    "MapInit_FallbackName": {
+      "label": "Fallback Island Name",
+      "description": "Fallback local cache name used when world-map header OCR cannot read the island title (default: island)."
+    },
+    "MapInit_SaveDebugTiles": {
+      "label": "Save Raw Sweep Tiles (Debug)",
+      "description": "Saves raw per-tile map screenshots and grid manifests under debug_tiles inside the island cache directory for offline stitching diagnosis."
+    },
+    "MapUpdate_SaveDebugTiles": {
+      "label": "Save Raw Sweep Tiles (Debug)",
+      "description": "Saves raw sweep tile screenshots and grid manifests under the island cache's debug_tiles subfolder during incremental updates."
+    },
+    "MapUpdate_IslandId": {
+      "label": "Target Island ID (Optional)",
+      "description": "Leave blank to match cached maps automatically by visual island fingerprint, or enter an explicit Island ID."
+    },
+    "MapUpdate_SweepMode": {
+      "label": "Update Map Sweep Strategy",
+      "description": "Max-Zoom Region-Load Grid Stitch enables the region-load overlay at full zoom (+) and refreshes tiles block by block; 4-Ocean Adaptive and Fixed Serpentine sweeps are also available."
+    },
+    "MapUpdate_AssumeMinZoom": {
+      "label": "Assume Map Already Zoomed Out (Accessibility)",
+      "description": "Affects Accessibility single-finger mode only: skips the manual pinch-zoom grace wait and starts sweeping right away."
+    },
+    "MapUpdate_ManualZoomGraceS": {
+      "label": "Manual Pinch-Zoom Grace Time (s)",
+      "description": "Seconds to wait for manual two-finger pinch zoom-out on the world map in Accessibility mode (0-30s, default 8s)."
+    },
+    "Blueprint_Source": {
+      "label": "Blueprint Pack Source",
+      "description": "Select which blueprint pack under overrides/blueprints/ to load (persisted across resource updates)."
+    },
+    "Blueprint_ExecutionMode": {
+      "label": "Execution Mode",
+      "description": "Defaults to read-only 3-way diffing and batch preview with zero touch inputs; Verified Batch Build requires passing island-binding and visual calibration gates."
+    },
+    "Blueprint_BatchLimit": {
+      "label": "Max Cells per Build Batch",
+      "description": "Maximum blueprint cells placed and verified per batch (default 3 cells/batch for staged snapshot checks)."
+    },
+    "Blueprint_ConflictPolicy": {
+      "label": "Conflict & Unknown Cell Policy",
+      "description": "All policies strictly preserve KEEP protection zones and never replay unconfirmed WAITING_SYNC or UNKNOWN cell actions."
+    },
+    "Blueprint_VerifyIslandMatch": {
+      "label": "Enforce Island Template Match",
+      "description": "Verifies that the active island template matches the blueprint's bound island type, blocking cross-account or wrong-island application."
+    },
+    "Flower_NavMode": {
+      "label": "Navigation Mode",
+      "description": "Choose flower-picking navigation: White-Line / Road Tile Route (recommended) or Cached-Map Waypoint Harvest."
+    },
+    "Flower_MapNavToStart": {
+      "label": "Map Navigate to Start Point",
+      "description": "Navigates via the island map to the start point on launch, then stops map pathing as soon as you arrive or step onto the target white line/road."
+    },
+    "Flower_CheckpointDensity": {
+      "label": "Map Checkpoint Frequency",
+      "description": "Controls how often the world map opens mid-route to recalibrate position: choose Low on open terrain for speed, or High on multi-ledge layouts."
+    },
+    "Flower_MapNavTimeoutS": {
+      "label": "Map Navigation Timeout (s)",
+      "description": "Maximum seconds allowed for map navigation to the start point or coastline (15-600s, default 90s; raise for cross-island starts)."
+    },
+    "Flower_InitStartPoint": {
+      "label": "Calibrate Start Waypoint Here",
+      "description": "How to calibrate:\n1. Stand at your desired route start point (such as the white-line head or fishing spot);\n2. Turn this switch on and start the task;\n3. PetitMeow records your map coordinates as the start point, turns this switch back off automatically, and continues the run."
+    },
+    "Flower_PatrolOnly": {
+      "label": "Follow White Line Only (No Picking)",
+      "description": "Follows the white line and corner turns without rotating toward flowerbeds or holding Pickup, ideal for testing newly paved paths."
+    },
+    "Flower_LineDetector": {
+      "label": "White-Line Detection Backend",
+      "description": "AI semantic segmentation is recommended to distinguish ground white lines from white lilies and pale flowers, falling back to classic CV if unavailable."
+    },
+    "Flower_HarvestSides": {
+      "label": "Flowerbed Sides to Harvest",
+      "description": "Which sides of the white line to face and hold Pickup at each stop (each side covers two flowerbed rows)."
+    },
+    "Flower_StepsPerStop": {
+      "label": "Steps Between Harvest Stops",
+      "description": "Steps walked along the white line between harvest stops; 2 steps (default) overlaps 3x3 pickup areas so no blooms are missed."
+    },
+    "Flower_HoldPickupSeconds": {
+      "label": "Hold-Pickup Duration",
+      "description": "Hold duration on the Pickup prompt required to trigger 3x3 area flower harvesting."
+    },
+    "Flower_DeadEndMode": {
+      "label": "White-Line Dead-End Behavior",
+      "description": "Action to take upon reaching an open white-line end with no left or right corner branch."
+    },
+    "Flower_MaxTotalMinutes": {
+      "label": "Max Run Duration",
+      "description": "Safety duration cap for a single white-line flower-picking run."
+    },
+    "Flower_AutoJump": {
+      "label": "Auto-Jump on Ledge Prompts",
+      "description": "Whether to tap the bottom-right jump prompt automatically during patrol (off by default)."
+    },
+    "FlowerPlacement_Mode": {
+      "label": "Flower Placement Mode",
+      "description": "Either place flowers onto plots from a layout JSON, or scan held flower stock read-only for Flower Workbench."
+    },
+    "FlowerPlacement_PlanJson": {
+      "label": "Flower Layout Plan JSON",
+      "description": "Paste or dispatch a flower layout JSON (rows, cols, grid) from Flower Workbench; leave blank in Scan Flower Stock Only mode."
+    },
+    "MusicPlay_PlanJson": {
+      "label": "Play Timeline JSON (From Music Workbench)",
+      "description": "7-scale play timeline JSON generated or pasted from Auto Music Workbench (containing bpm, instrument, and keys); stops safely if left blank.",
+      "inputs": {
+        "plan_json": "Play Timeline JSON"
+      }
+    },
+    "HdStitch_Mode": {
+      "label": "Full-Island Stitch Scan Mode",
+      "description": "Generates a standalone HD full-island panorama saved to your local gallery without reading or modifying island navigation terrain cache. Default HD Drag Sweep uses max-zoom staggered serpentine sweeps; Planar Grid enables the region-load grid for row-by-row panning.",
+      "cases": {
+        "hd_drag": "HD Drag Sweep (Default - Max-Zoom Staggered Serpentine)",
+        "planar_grid": "Planar Grid (Row-by-Row Panning with Region-Load Overlay)"
+      }
+    },
+    "HdStitch_SouthEdgeSupplement": {
+      "label": "High-Overlap South Edge Supplement",
+      "description": "Adds an extra high-overlap pass along the island's southern boundary to prevent southern piers and shorelines from clipping in the final stitch (on by default)."
+    },
+    "HdStitch_ShareQualityTelemetry": {
+      "label": "Share Stitch Quality Summary (Off by Default)",
+      "description": "Strictly off by default. Only when explicitly enabled emits a privacy-free alignment residual and tile-count diagnostic summary without any account or image data."
+    }
+  },
+  "case_labels": {
+    "+0.2 及以上": "+0.2 Coins or Higher",
+    "0 - 慢速（最稳）": "0 - Slow (Steadiest)",
+    "0.3.4 经典算法": "0.3.4 Classic",
+    "0.3.7 极速精准": "0.3.7 Fast Precise",
+    "0.65 秒（较快）": "0.65s (Fast)",
+    "0.85 秒（推荐）": "0.85s (Recommended)",
+    "1 - 标准（推荐）": "1 - Standard (Recommended)",
+    "1 格 / 批（最保守）": "1 Cell / Batch (Safest)",
+    "1 次": "1 Round",
+    "1.10 秒（稳妥蓄满）": "1.10s (Full Hold)",
+    "10 个": "10 Meteors",
+    "10 分钟": "10 min",
+    "10 格 / 批": "10 Cells / Batch",
+    "10 次": "10 Rounds",
+    "10 轮": "10 Rounds",
+    "10 轮（默认）": "10 Rounds (Default)",
+    "100 个": "100 Meteors",
+    "100 次": "100 Rounds",
+    "120 分钟": "120 min",
+    "120 分钟（2 小时）": "120 min (2 hr)",
+    "15 分钟": "15 min",
+    "150 次": "150 Rounds",
+    "150% 及以上（默认）": "150% or Higher (Default)",
+    "180 分钟（3 小时）": "180 min (3 hr)",
+    "2 - 较快": "2 - Fast",
+    "20 个": "20 Meteors",
+    "20 次": "20 Rounds",
+    "20 轮": "20 Rounds",
+    "200% 及以上": "200% or Higher",
+    "240 分钟（4 小时）": "240 min (4 hr)",
+    "250 次": "250 Rounds",
+    "2D 等高线纯追踪（推荐）": "2D Contour Tracking (Recommended)",
+    "2★ 及以下（默认）": "2-Star & Below (Default)",
+    "3 - 极速": "3 - Turbo",
+    "3 分钟": "3 min",
+    "3 格 / 批（默认）": "3 Cells / Batch (Default)",
+    "30 分钟": "30 min",
+    "30 分钟（推荐）": "30 min (Recommended)",
+    "30 分钟（默认）": "30 min (Default)",
+    "30 轮": "30 Rounds",
+    "3★ 及以下（全部星级）": "3-Star & Below (All Stars)",
+    "4.0 全时段自适应（默认）": "4.0 All-Day Adaptive (Default)",
+    "45 分钟": "45 min",
+    "5 分钟（默认）": "5 min (Default)",
+    "5 格 / 批": "5 Cells / Batch",
+    "5 次（推荐）": "5 Rounds (Recommended)",
+    "5 轮": "5 Rounds",
+    "50 个": "50 Meteors",
+    "50 次": "50 Rounds",
+    "50 轮": "50 Rounds",
+    "60 分钟": "60 min",
+    "60 分钟（推荐）": "60 min (Recommended)",
+    "8 分钟": "8 min",
+    "90 分钟": "90 min",
+    "A 仅截图扫图": "A: Map Screenshots Only",
+    "A 仅截图扫图（不读游戏缓存）": "A: Map Screenshots Only (No Cache)",
+    "A+B 扫图 + 缓存地形（推荐）": "A+B: Map Screenshots + Terrain Cache (Recommended)",
+    "AI 语义分割（推荐，防白花干扰）": "AI Semantic Segmentation (Recommended)",
+    "B 仅缓存地形（不含树木）": "B: Terrain Cache Only (No Trees)",
+    "B 仅缓存地形（只能寻路）": "B: Terrain Cache Only (Pathing Only)",
+    "B服 / 哔哩哔哩（com.miHoYo.Planet.bilibili）": "Bilibili CN (com.miHoYo.Planet.bilibili)",
+    "P/PD + 缓存地图混用（推荐）": "P/PD + Cached Map Hybrid (Recommended)",
+    "不少卖就做（0 及以上）": "Break-Even or Better (+0.0 & Up)",
+    "不疾跑": "No Sprint (Walk Only)",
+    "不限次数（默认）": "Unlimited (Default)",
+    "不限（最长 24 小时）": "Unlimited (24h Safety Cap)",
+    "不限（默认）": "Unlimited (Default)",
+    "中（默认，均衡校准）": "Medium (Default Balanced)",
+    "主动连续做菜（默认）": "Active Batch Cooking (Default)",
+    "主动连续制作（默认）": "Active Batch Crafting (Default)",
+    "云果": "Yunguo",
+    "仅 1★": "1-Star Only",
+    "仅 AI·MCP 生成蓝图包": "AI / MCP Blueprint Pack Only",
+    "仅中型鱼影": "Medium Shadows Only",
+    "仅其他": "Others Tab Only",
+    "仅其他（杂项/特殊物品）": "Others Only (Misc / Special)",
+    "仅原地聊天（适合室内）": "Chat In Place Only (Indoors)",
+    "仅右侧花田": "Right Flowerbed Only",
+    "仅大型鱼影": "Large Shadows Only",
+    "仅家具": "Furniture Tab Only",
+    "仅家具（含全部子分类与黑白解锁识别）": "Furniture Only (All Sub-Tabs)",
+    "仅家具（摆件/装饰/建筑）": "Furniture Only (Decor & Buildings)",
+    "仅小型鱼影": "Small Shadows Only",
+    "仅巡逻换位无鱼空隙": "Patrol Move Gaps Only",
+    "仅左侧花田": "Left Flowerbed Only",
+    "仅差异分析与预演（默认，只读不落点）": "Dry-Run Diff Preview Only (Default, Zero Touch)",
+    "仅扫价并同步至料理处置面板（默认）": "Scan Prices to Dish Disposal Only (Default)",
+    "仅扫描花朵库存": "Scan Flower Stock Only",
+    "仅按分类顺序赠送": "Follow Bag Tab Order Only",
+    "仅服装": "Clothing Tab Only",
+    "仅服装（衣裙/鞋帽/饰品）": "Clothing Only (Apparel & Accessories)",
+    "仅服饰": "Clothing Only",
+    "仅服饰家居": "Fashion & Home Only",
+    "仅杂物": "Misc Only",
+    "仅杂货小物": "Groceries Only",
+    "仅植物": "Plants Only",
+    "仅水生生物": "Aquatic Creatures Only",
+    "仅海岸生物": "Shore Creatures Only",
+    "仅消耗品": "Consumables Tab Only",
+    "仅消耗品（水果/饮品/料理）": "Consumables Only (Fruit & Dishes)",
+    "仅漂流星": "Drifting Meteors Only",
+    "仅珊瑚枝": "Coral Branches Only",
+    "仅生物": "Creatures Tab Only",
+    "仅生物（水生 / 陆地 / 海岸）": "Creatures Only (Aquatic / Land / Shore)",
+    "仅生物（鱼/虫/赶海）": "Creatures Only (Fish / Bugs / Shore)",
+    "仅用户上传蓝图包": "User-Imported Blueprint Pack Only",
+    "仅白色普通": "White (Common) Only",
+    "仅白色普通（默认）": "White (Common) Only (Default)",
+    "仅白色（普通）": "White (Common) Only",
+    "仅种植及材料": "Planting & Materials Tab Only",
+    "仅种植及材料（作物/种子/花木）": "Planting & Materials Only (Crops & Timber)",
+    "仅竹笋": "Bamboo Shoots Only",
+    "仅缤纷园艺": "Garden Only",
+    "仅菜肴": "Dishes Only",
+    "仅贝壳类": "Shells Only",
+    "仅跳过未知格继续安全待建格（仍硬拦 KEEP 与冲突）": "Skip Unknown Cells Only (Still Block KEEP & Conflicts)",
+    "仅辅助跳过与确认": "Assist Skip & Confirm Only",
+    "仅辅助跳过与继续": "Assist Skip & Continue Only",
+    "仅配方提示（零消耗，默认）": "Recipe Hints Only (Zero Cost, Default)",
+    "仅金色稀有鱼影": "Golden Rare Shadows Only",
+    "仅金色鱼影": "Golden Shadows Only",
+    "仅陆地生物": "Land Creatures Only",
+    "仅领每日活跃奖励": "Daily Activity Rewards Only",
+    "仅领每日活跃奖励（推荐）": "Daily Activity Rewards Only (Recommended)",
+    "仅飞流星": "Flying Meteors Only",
+    "今日钓获物种不限数量": "Today's Caught Species (Uncapped)",
+    "任意附近友邻 / 下方自定义": "Any Nearby Neighbor / Custom Below",
+    "伊佐奇": "Isaki",
+    "优先喜爱并自动避坑（默认）": "Prioritize Favorites & Skip Dislikes (Default)",
+    "传统 1D 扫描线": "Legacy 1D Scanline",
+    "传统视觉（CV）": "Classic CV (Color Threshold)",
+    "低俯角倒走": "Low-Angle Backward Walk",
+    "低俯角倒走白线（实验）": "Low-Angle Backward White Line (Experimental)",
+    "低（高精度少开图，推荐）": "Low (Fewer Map Opens, Recommended)",
+    "侧向平移": "Sideways Strafe",
+    "侧向平移（树在前进方向右侧）": "Strafe (Trees on Right)",
+    "侧向平移（树在前进方向左侧）": "Strafe (Trees on Left)",
+    "保留 0 条": "Keep 0 per Slot",
+    "保留 1 条（推荐）": "Keep 1 per Slot (Recommended)",
+    "保留 2 条": "Keep 2 per Slot",
+    "保留 5 条": "Keep 5 per Slot",
+    "全目录扫描探索未掌握菜谱": "Scan All 4 Tabs & Explore Unmastered",
+    "全部六大类（生物 / 植物 / 家具 / 服饰 / 菜肴 / 杂物）": "All 6 Categories (Creatures / Plants / Furniture / Clothing / Dishes / Misc)",
+    "全部六页签（默认）": "All 6 Tabs (Default)",
+    "全部可拾取物": "All Pickable Items",
+    "全部打开（不限）": "Open All (Uncapped)",
+    "全部水果（含限定蓝莓）": "All Fruits (Incl. Limited Blueberry)",
+    "全部蔬菜（含奇异/丰硕/大蒜）": "All Vegetables (Incl. Rare / Bountiful / Garlic)",
+    "全部页签（默认）": "All Shelf Tabs (Default)",
+    "全部鱼影（推荐）": "All Fish Shadows (Recommended)",
+    "全部鱼影（默认）": "All Fish Shadows (Default)",
+    "全部鱼种（每格至少保留 1）": "All Fish Species (Forces Keep >= 1)",
+    "全部鱼类（含季节/限定）": "All Fish (Incl. Seasonal / Limited)",
+    "全部鲜花（含季节限定）": "All Flowers (Incl. Seasonal / Limited)",
+    "全部（飞流星 + 漂流星）": "All (Flying + Drifting)",
+    "关闭": "Off",
+    "关闭（不捡贝壳与珊瑚枝）": "None (Skip Shells & Coral)",
+    "关闭（不限制）": "Off (No Limit)",
+    "关闭（不限制，24h 兜底）": "Off (Unlimited, 24h Safety Cap)",
+    "关闭（仅兑换自定义码）": "Off (Custom Codes Only)",
+    "关闭（仅出现泪滴箭头时点击）": "Off (Tap After Typing Completes)",
+    "关闭（仅吃当前快捷槽）": "Off (Quick Slot Only)",
+    "关闭（仅本地识别）": "Off (Local Scan Only)",
+    "关闭（仅松手待恢复）": "Off (Release & Hold Steady)",
+    "关闭（仅用现有食材）": "Off (Use Existing Stock Only)",
+    "关闭（仅视觉）": "Off (Vision Only)",
+    "关闭（仅限离线预演调试）": "Off (Offline Dry-Run Debug Only)",
+    "关闭（从当前位置直接起步）": "Off (Start Directly from Here)",
+    "关闭（保留记录，推荐）": "Off (Keep Read Mail, Recommended)",
+    "关闭（假定已在海边）": "Off (Assume Already Waterside)",
+    "关闭（好友列表拜访，默认）": "Off (Visit via Friend List, Default)",
+    "关闭（推荐）": "Off (Recommended)",
+    "关闭（本任务独立设置）": "Off (Use Task-Specific Schedule)",
+    "关闭（正常巡海钓鱼）": "Off (Normal Coastal Fishing)",
+    "关闭（正常巡线采花）": "Off (Normal Flower Harvesting)",
+    "关闭（沿用下方抛竿策略）": "Off (Use Cast Strategy Below)",
+    "关闭（沿用最大抛竿数）": "Off (Use Planned Cast Count)",
+    "关闭（留在街市，默认）": "Off (Stay in Bazaar, Default)",
+    "关闭（等待手动缩放，推荐）": "Off (Wait for Manual Zoom, Recommended)",
+    "关闭（纯视觉等咬）": "Off (Visual Bite Only)",
+    "关闭（纯视觉）": "Off (Pure Vision)",
+    "关闭（自动选择并启用黑名单保护）": "Off (Auto-Select with Blocklist Guard)",
+    "关闭（自动选格烹饪，默认）": "Off (Live Auto-Cook, Default)",
+    "关闭（识别失败即停机）": "Off (Stop on Recognition Failure)",
+    "关闭（遇滩再扫）": "Off (Sweep Shoals as Encountered)",
+    "关闭（重置覆写）": "Off (Clear Manual Overrides)",
+    "关闭（隐藏子项）": "Off (Hide Sub-Options)",
+    "关闭（默认与全部好友互动）": "Off (Greet All Friends, Default)",
+    "关闭（默认）": "Off (Default)",
+    "关闭（默认，完整融合最稳）": "Off (Default, Full CV+AI Fusion)",
+    "关闭（默认，正常巡回钓鱼）": "Off (Default, Normal Six-Pond Fishing)",
+    "关闭（默认，需已开背包）": "Off (Default, Backpack Must Be Open)",
+    "出现角标即时触发": "Immediate on Badge Detection",
+    "分批核验施工（需通过岛型校验与实机视觉标定门禁）": "Verified Batch Build (Requires Island & Visual Gates)",
+    "分段环塘内岸（无需白线，自动处理塘间岔路）": "Segmented Inner Pond Bank (No White Line Needed)",
+    "分池预判快瞄（在线自适应）": "Predictive Flick (Online Adaptive)",
+    "到头 180° 掉头往返一次": "180-Deg Turn for One Return Pass",
+    "到头掉头持续循环": "Continuous Back-and-Forth Loop",
+    "到头结束任务（默认）": "Stop at Path End (Default)",
+    "区域负荷最大放大逐格拼接（推荐）": "Max-Zoom Region-Load Grid Stitch (Recommended)",
+    "单程巡逻一遍即停": "Single One-Way Pass",
+    "原地脱困（跳过拜访）": "In-Place Move Unstuck (Skip Visit)",
+    "只做 +0.4（默认，收益最高）": "+0.4 Coins Only (Default, Best Margin)",
+    "向前一步自动拾取（砍树拾取）": "Step-Forward Pickup (Timber Drops)",
+    "向北（默认）": "North (Default)",
+    "向南": "South",
+    "含星屿花色": "Up to Starsea Islet Flowers",
+    "含星屿鱼类与海鲜": "Up to Starsea Islet Fish & Seafood",
+    "含杂交花色": "Up to Hybrid Flowers",
+    "含蘑菇类": "Up to Mushrooms",
+    "含赶海/沙滩生物": "Up to Beach & Tongs Creatures",
+    "哈佩诺": "Harpeno",
+    "商店基础花色（默认）": "Shop Base Flowers Only (Default)",
+    "四方砖路": "Square Brick Road",
+    "四边见海自适应扫图（最小缩放）": "4-Ocean Adaptive Sweep (Min Zoom)",
+    "固定行列蛇形扫图": "Fixed Grid Serpentine Sweep",
+    "固定表情（按排/列选择）": "Fixed Emoji (By Row & Column)",
+    "国际服（com.HoYoverse.Planet）": "Global (com.HoYoverse.Planet)",
+    "地图寻路巡逻": "Cached-Map Waypoint Patrol",
+    "地图寻路巡采": "Cached-Map Waypoint Harvest",
+    "城市柏油路": "Urban Asphalt Road",
+    "培育/奇异丰硕水果": "Up to Bred / Bountiful Fruits",
+    "增量合并（推荐）": "Incremental Union Merge (Recommended)",
+    "墨尔斯": "Mors",
+    "复古街区路": "Retro Street Road",
+    "多光照四类 v7（默认，480×288）": "Multi-Lighting 4-Class v7 (Default, 480x288)",
+    "多杰朗": "Dorjelang",
+    "官服（com.miHoYo.Planet）": "Official CN (com.miHoYo.Planet)",
+    "官服（默认 · com.miHoYo.Planet）": "Official CN (Default · com.miHoYo.Planet)",
+    "家树水果（李子/芒果，默认）": "Home Tree Fruits Only (Plum / Mango, Default)",
+    "左右双侧（默认，各两排）": "Both Left & Right Sides (Default)",
+    "巴彦": "Bayan",
+    "常驻 + 每日全部领取": "All (Permanent + Daily)",
+    "常驻 + 每日全部领取（默认）": "All (Permanent + Daily, Default)",
+    "幻雪": "Huanxue",
+    "开启": "On",
+    "开启（仅使用指定星空码）": "On (Use Specified Star Code Only)",
+    "开启（仅同意白名单好友）": "On (Allowlisted Friends Only)",
+    "开启（仅寻路测试 1 圈）": "On (1-Lap Route Test Only)",
+    "开启（仅沿白线寻路）": "On (Follow White Line Only)",
+    "开启（仅预览不触控）": "On (Zero-Touch Preview Only)",
+    "开启（低配直道纯神经加速）": "On (Neural-Direct Straightaways)",
+    "开启（保存分段原图）": "On (Save Raw Sweep Tiles)",
+    "开启（删除已读）": "On (Delete Read Mail)",
+    "开启（只巡逻不钓鱼）": "On (Patrol Only, No Fishing)",
+    "开启（地图导至开始点后停用地图）": "On (Map-Nav to Start, Then Close Map)",
+    "开启（实验）": "On (Experimental)",
+    "开启（局部快检 + 逐竿耗时日志）": "On (Local ROI Fast Bite + Per-Cast Logs)",
+    "开启（按黑白名单筛选好友）": "On (Filter by Allowlist / Blocklist)",
+    "开启（推荐）": "On (Recommended)",
+    "开启（标定完成后自动关闭）": "On (Auto-Resets After Calibrating)",
+    "开启（直接扫图）": "On (Sweep Immediately)",
+    "开启（空槽自动打开便携餐食包补食）": "On (Auto-Refill from Meal Pouch)",
+    "开启（自动使用能力）": "On (Use Free Abilities)",
+    "开启（自动接取委托）": "On (Auto-Accept Commissions)",
+    "开启（自动点击背包入口）": "On (Auto-Tap Backpack Icon)",
+    "开启（自由按键试按）": "On (Auto-Tap Free-Play Prompts)",
+    "开启（补给后返回海岸）": "On (Return to Coast Afterward)",
+    "开启（诊断排障）": "On (Verbose Diagnostics)",
+    "开启（跟随全局统一时间）": "On (Follow Global Unified Schedule)",
+    "开启（邀请同行）": "On (Invite Companion)",
+    "开启（领完回家）": "On (Return Home Afterward)",
+    "开启（默认）": "On (Default)",
+    "开启（默认，5 分钟提醒）": "On (Default, 5-Min Alert)",
+    "开启（默认，先购肉蛋）": "On (Default, Buy Meat & Eggs First)",
+    "开启（默认，写入本地草稿）": "On (Default, Save Local Draft)",
+    "开启（默认，启用六池 4.0 极速特调）": "On (Default, Six-Pond 4.0 Turbo)",
+    "开启（默认，直道自动疾跑）": "On (Default, Straightaway Sprint)",
+    "当前激活蓝图包（用户上传 / AI·MCP 托管，默认）": "Active Blueprint Pack (Imported or AI/MCP, Default)",
+    "往返循环巡逻（推荐）": "Back-and-Forth Loop (Recommended)",
+    "扇形拼砖路": "Fan-Pattern Stone Road",
+    "批量探索待掌握菜谱": "Batch-Explore Pending Unmastered",
+    "拜访回家并移动（默认）": "Visit Planet, Return Home & Step Away (Default)",
+    "持续疾跑": "Always Sprint",
+    "按今日钓获数量限额（推荐）": "Cap at Today's Catch Count (Recommended)",
+    "按处置方案自动预选（不点击出售）": "Auto-Preselect by Plan (Never Taps Sell)",
+    "按统一长间隔顺便领取": "Unified Long-Interval Claim",
+    "按自然整点 / 半小时定时批量领取（+05:50 补领）": "Hourly / Half-Hourly Natural Clock (+05:50 Catch-Up)",
+    "按间隔顺便领取（推荐）": "Interval Claim on Idle Gaps (Recommended)",
+    "探索当前菜谱（单道）": "Explore Current Selected Recipe (Single)",
+    "收竿后或巡逻无鱼空隙（推荐）": "After Reel or Patrol No-Fish Gap (Recommended)",
+    "无限（手动停止）": "Infinite (Stop Manually)",
+    "星屿树果（含苹果/牛油果）": "Up to Islet Tree Fruits (Apple / Avocado)",
+    "普通作物水果（含草莓/菠萝/甜瓜）": "Up to Standard Crop Fruits (Strawberry / Pineapple / Melon)",
+    "普通农作物（默认）": "Standard Crops (Default)",
+    "智能疾跑（推荐）": "Smart Sprint (Recommended)",
+    "最多 1 个（默认）": "Up to 1 (Default)",
+    "最多 3 个": "Up to 3",
+    "林区地图选树巡收（实验）": "Orchard Map Tree-Code Harvest (Experimental)",
+    "格连": "Glenn",
+    "正向沿线（默认）": "Walk Forward Along Line (Default)",
+    "每 1 步停采（最密集，不漏花）": "Every 1 Step (Densest, Zero Misses)",
+    "每 2 步停采（推荐，3x3 重叠）": "Every 2 Steps (Recommended, 3x3 Overlap)",
+    "每 3 步停采（高效推进）": "Every 3 Steps (Faster Pace)",
+    "每 4 步停采（快速稀疏花田）": "Every 4 Steps (Sparse Beds)",
+    "每半小时（00:00 / 00:30 ...）": "Every Half Hour (00:00 / 00:30 ...)",
+    "每小时整点（00:00 / 01:00 ...，推荐）": "Every Hour on the Hour (00:00 / 01:00 ..., Recommended)",
+    "每日定点集中领取": "Daily Scheduled Batch Claim",
+    "每日定点集中领取（推荐 · 不打断钓鱼）": "Daily Scheduled Batch Claim (Recommended, Zero Interruption)",
+    "河道视觉巡逻（推荐）": "River Visual Patrol (Recommended)",
+    "沿塘水岸（雪天/白线被遮挡时可选，回退白线保底）": "Pond Water Edge (Snow Fallback to White Line)",
+    "海岸视觉巡逻（推荐）": "Coastal Visual Patrol (Recommended)",
+    "海鲜烩饭": "Seafood Risotto",
+    "混合路面（四种内置材质）": "Mixed Road (All 4 Built-In Tiles)",
+    "点按自动拾取（海滩珊瑚 / 贝壳，默认）": "Single Tap (Shells & Coral, Default)",
+    "烤鱼": "Grilled Fish",
+    "热贝尔": "Rebella",
+    "独立标定瞄准": "Independent Reticle Aim",
+    "甩狙 2.0": "Adaptive Flick 2.0",
+    "白名单（仅与名单内好友互动）": "Allowlist (Listed Friends Only)",
+    "白线 / 地砖寻路": "White-Line / Road Tile Route",
+    "白线 / 地砖寻路（兼容）": "White-Line / Road Tile Route (Compat)",
+    "白线 / 地砖寻路（推荐）": "White-Line / Road Tile Route (Recommended)",
+    "白线寻路（旧版）": "White-Line Tracking (Legacy)",
+    "白线寻路（默认）": "White-Line Tracking (Default)",
+    "白线（默认）": "Pitch White Line (Default)",
+    "直推快瞄": "Direct Flick Cast",
+    "移动精准微调": "Fine Micro-Step Aim",
+    "第1排第1列 · 微笑": "R1C1 · Smile",
+    "第1排第2列 · 大笑": "R1C2 · Laugh",
+    "第1排第3列 · 委屈": "R1C3 · Pout",
+    "第1排第4列 · 大哭": "R1C4 · Cry",
+    "第1排第5列 · 害羞": "R1C5 · Shy",
+    "第2排第1列 · 沮丧": "R2C1 · Gloomy",
+    "第2排第2列 · 卖萌": "R2C2 · Cute",
+    "第2排第3列 · 呆住": "R2C3 · Stunned",
+    "第2排第4列 · 耍酷": "R2C4 · Cool",
+    "第2排第5列 · 惊讶": "R2C5 · Surprised",
+    "第3排第1列 · 疑惑": "R3C1 · Puzzled",
+    "第3排第2列 · 嗨": "R3C2 · Hi",
+    "第3排第3列 · 点赞": "R3C3 · Thumbs Up",
+    "第3排第4列 · 思考": "R3C4 · Thinking",
+    "第3排第5列 · 鼓掌": "R3C5 · Clap",
+    "第4排第1列 · 握手": "R4C1 · Handshake",
+    "第4排第2列 · 抱抱": "R4C2 · Hug",
+    "第4排第3列 · 拜托": "R4C3 · Please",
+    "第4排第4列 · 送花": "R4C4 · Flower",
+    "第4排第5列 · 跳舞": "R4C5 · Dance",
+    "第5排第1列 · 早安": "R5C1 · Good Morning",
+    "第5排第2列 · 晚安": "R5C2 · Good Night",
+    "第5排第3列 · 庆祝": "R5C3 · Celebrate",
+    "第5排第4列 · 爱心": "R5C4 · Heart",
+    "紫色及以下": "Purple & Below",
+    "纯视觉 CV（不加载 ONNX 模型）": "Classic CV Only (No ONNX Model)",
+    "纯视觉 P/PD 沿海巡航": "Pure-Vision P/PD Waterline Patrol",
+    "纳蕾娜": "Nalena",
+    "统一间隔领取 + 每日定点兜底": "Unified Interval + 05:50 Daily Floor",
+    "绵朵莉": "Medowlyn",
+    "缇卡": "Tika",
+    "缓存地图巡滩导航": "Cached-Map Beach Waypoints",
+    "耕种土路 + 绿茵场白线（推荐）": "Tilled Dirt + Pitch White Line (Recommended)",
+    "肉饼蒸蛋（默认）": "Steamed Eggs with Meat Patty (Default)",
+    "自动全分类回退（推荐：按友邻偏好优先检索，涵盖家具/服装/其他）": "Auto All-Tab Fallback (Recommended: Preference-Ranked)",
+    "自动定位（先检面前或对话中，未找到再寻路）": "Auto-Locate (Check Nearby First, Then Pathfind)",
+    "自动寻路到海边（配合一键海钓）": "Navigate to Coastline",
+    "自动按方案摆阵（默认）": "Auto-Place Layout Plan (Default)",
+    "自动轮换（默认）": "Auto-Rotate Swatches (Default)",
+    "自定义": "Custom",
+    "自定义 HSV 色域": "Custom HSV Color Range",
+    "自定义包名": "Custom Package Name",
+    "自定义排/列（1–5 排 × 1–5 列）": "Custom Row & Column (1-5 x 1-5)",
+    "自定义轮数": "Custom Rounds",
+    "自家鱼塘/河海常见鱼（默认）": "Home Pond, River & Coast Fish (Default)",
+    "色块 1（索引 0）": "Swatch 1 (Index 0)",
+    "色块 2（索引 1）": "Swatch 2 (Index 1)",
+    "色块 3（索引 2）": "Swatch 3 (Index 2)",
+    "色块 4（索引 3）": "Swatch 4 (Index 3)",
+    "色块 5（索引 4）": "Swatch 5 (Index 4)",
+    "色块 6（索引 5）": "Swatch 6 (Index 5)",
+    "色块 7（索引 6）": "Swatch 7 (Index 6)",
+    "色块 8（索引 7）": "Swatch 8 (Index 7)",
+    "艾莎莎尼": "Esassani",
+    "莫白": "Mobai",
+    "菌菇汤": "Mushroom Soup",
+    "萨飞里": "Msafiri",
+    "落点复核微调": "Center Recheck Aim",
+    "蓝色及以下": "Blue & Below",
+    "蓝色及以下（默认）": "Blue & Below (Default)",
+    "蛋奶布丁": "Egg Custard Pudding",
+    "蛮蛮": "Manna",
+    "覆盖所选分类": "Overwrite Selected Category",
+    "贝壳与珊瑚枝（推荐）": "Shells & Coral Branches (Recommended)",
+    "跟随全局设置（推荐）": "Follow Global Server (Recommended)",
+    "追踪友邻 / 信标": "Track Neighbor / 3D Beacon",
+    "遇冲突或未知格立即暂停（默认）": "Pause Immediately on Conflict or Unknown (Default)",
+    "金色及以下": "Gold & Below",
+    "金色及以下（仍禁炫彩）": "Gold & Below (Radiant Still Blocked)",
+    "金鱼优先（有金钓金，无金普钓）": "Gold Priority (Gold First, Else Normal)",
+    "长按自动拾取（花卉采集）": "Hold to Harvest (Flowerbeds)",
+    "间隔领取 + 每日定点兜底": "Interval Claim + 05:50 Daily Floor",
+    "随机表情（默认）": "Random Emoji (Default)",
+    "高（频繁开图校准）": "High (Frequent Map Recalibration)",
+    "鹤玉": "Heyu",
+    "黑名单（跳过名单内好友）": "Blocklist (Skip Listed Friends)"
+  },
+  "input_labels": {
+    "HSV 范围": "HSV Ranges",
+    "上限次数（1–100）": "Max Runs (1-100)",
+    "保存目录（可留空）": "Subfolder Path (Optional)",
+    "保留件数（0–999）": "Reserve Count (0-999)",
+    "俯仰参数 u": "Pitch Parameter u",
+    "偏移毫秒数（-100–100）": "Offset ms (-100 to 100)",
+    "兑换码列表（可选）": "Extra Gift Codes (Optional)",
+    "兜底名称": "Fallback Name",
+    "分钟数（0–480）": "Minutes (0-480)",
+    "动作序列 JSON": "Action Sequence JSON",
+    "包名": "Package Name",
+    "单轮分钟数（1–120）": "Minutes per Cycle (1-120)",
+    "友邻互动清单": "Neighbor Visit Plan",
+    "好友全名（多个用 , 分隔）": "Friend Full Names (Comma-Separated)",
+    "好友昵称（分号分隔）": "Friend Nicknames (Semicolon-Separated)",
+    "宽限秒数（0–30）": "Grace Seconds (0-30)",
+    "对话轮数（1–999）": "Dialogue Rounds (1-999)",
+    "寻找超时（秒）": "Pathfind Timeout (s)",
+    "尝试次数（1–5）": "Max Attempts (1-5)",
+    "岛屿 ID（留空自动识别）": "Island ID (Blank = Auto-Detect)",
+    "循环轮数（0–50）": "Cycle Count (0-50)",
+    "快照标签": "Snapshot Tag",
+    "抓取次数（0–200）": "Target Grabs (0-200)",
+    "抛竿次数（1–200）": "Cast Count (1-200)",
+    "拉鱼超时秒数（15–120）": "Reel Timeout Seconds (15-120)",
+    "挑战场数": "Challenge Rounds",
+    "挥斧长按总时长（秒）": "Axe Hold Seconds",
+    "捕捉次数（0–200）": "Target Catches (0-200)",
+    "排除词（可选）": "Excluded Keywords (Optional)",
+    "探索配置 JSON（可留空）": "Exploration Config JSON (Optional)",
+    "摆阵方案 JSON": "Flower Layout JSON",
+    "收竿数量（0–200）": "Target Reels (0-200)",
+    "日出–日落（HH:mm-HH:mm）": "Sunrise-Sunset (HH:mm-HH:mm)",
+    "日出时间": "Sunrise Time",
+    "日落时间": "Sunset Time",
+    "星码（支持连字符）": "Star Code (Hyphens Allowed)",
+    "星空码（8 位字母数字）": "Star Code (8 Alphanumeric Chars)",
+    "星空码（可留空）": "Star Code (Optional)",
+    "最大交付单数（1–5）": "Max Orders (1-5)",
+    "最大份数（0–999）": "Max Portions (0-999)",
+    "最大巡回圈数（0 表示不限，范围 0–9999）": "Max Laps (0 = Unlimited, 0-9999)",
+    "最大轮数（1–100）": "Max Rounds (1-100)",
+    "最大轮数（1–200）": "Max Rounds (1-200)",
+    "最大轮数（1–30）": "Max Rounds (1-30)",
+    "最大轮数（1–50）": "Max Rounds (1-50)",
+    "最大钓获数（0 表示不限，范围 0–500）": "Max Catches (0 = Unlimited, 0-500)",
+    "最长执行分钟数（0=不限，1–999）": "Max Duration Minutes (0 = Unlimited, 1-999)",
+    "染色次数（1–999）": "Dyeing Rounds (1-999)",
+    "步骤列表（JSON）": "Movement Steps (JSON)",
+    "浏览次数（1–20）": "Browse Count (1-20)",
+    "演奏场数（0–50）": "Songs to Play (0-50)",
+    "烹饪道数（0–200）": "Dishes to Cook (0-200)",
+    "白名单（可选）": "Allowlist Keywords (Optional)",
+    "目标名称（可选）": "Target Name (Optional)",
+    "目标钓获条数（0=不限，1–999）": "Target Catches (0 = Unlimited, 1-999)",
+    "第几列（1–5）": "Column (1-5)",
+    "第几排（1–5）": "Row (1-5)",
+    "等咬超时秒数（8–40）": "Bite Timeout Seconds (8-40)",
+    "统一领取时间（HH:MM）": "Unified Claim Time (HH:MM)",
+    "自定义友邻名称（可选）": "Custom Neighbor Name (Optional)",
+    "自选礼物列表（留空自动查背包）": "Priority Gift Names (Blank = Auto)",
+    "蓄力毫秒数（80–1500）": "Cast Hold ms (80-1500)",
+    "购买商品清单": "Purchase Items List",
+    "超时秒数（15–600）": "Timeout Seconds (15-600)",
+    "超时秒数（60–900）": "Timeout Seconds (60-900)",
+    "轮数（0=不限，1–10000）": "Rounds (0 = Unlimited, 1-10000)",
+    "轮数（1–999）": "Rounds (1-999)",
+    "选树码": "Orchard Tree Code",
+    "重试间隔（秒）": "Retry Interval (s)",
+    "间隔分钟数（1–240）": "Interval Minutes (1-240)",
+    "队列 JSON（可由工具页一键下发）": "Crafting Queue JSON (Dispatched from Workbench)",
+    "预选方案 JSON（可由料理处置面板下发）": "Preselect Plan JSON (Dispatched from Dish Disposal)",
+    "领取时间（HH:MM）": "Claim Time (HH:MM)",
+    "食谱计划序列": "Cooking Plan JSON",
+    "黑名单（可选）": "Blocklist Keywords (Optional)"
+  },
+  "input_descriptions": {
+    "可通过 adb shell pm list packages 或系统应用信息页查询。": "Check via adb shell pm list packages or the system App Info page.",
+    "支持合法 Android 包名或包名与主 Activity 全名。": "Accepts a valid Android package name or full package/Activity name."
+  },
+  "pattern_msgs": {
+    "请填写 1–8 组有效 HSV 范围（允许空格与 H 红区回绕），例如 166-12, 85-190, 64-235。": "Enter 1-8 valid HSV ranges (spaces and red hue wrap-around allowed), e.g. 166-12, 85-190, 64-235.",
+    "请填写合法的 Android 包名（例如 com.miHoYo.Planet 或 com.miHoYo.Planet.bilibili）": "Enter a valid Android package name (e.g. com.miHoYo.Planet or com.miHoYo.Planet.bilibili)",
+    "请填写合法的 Android 包名（例如 com.miHoYo.Planet）": "Enter a valid Android package name (e.g. com.miHoYo.Planet)",
+    "请填写合法的 Android 包名（例如 com.miHoYo.Planet），或取消勾选本任务": "Enter a valid Android package name (e.g. com.miHoYo.Planet), or uncheck this task",
+    "请留空或输入 1 到 64 位英文字母、数字、下划线或短横线": "Leave blank or enter 1-64 letters, digits, underscores, or hyphens",
+    "请留空或输入 8 位字母与数字组合（至少包含 1 位字母）": "Leave blank or enter an 8-character alphanumeric code containing at least 1 letter",
+    "请输入 -100 到 100 之间的整数": "Enter an integer between -100 and 100",
+    "请输入 0 到 10000 之间的整数（0 表示不限次数）": "Enter an integer between 0 and 10000 (0 for unlimited)",
+    "请输入 0 到 200 之间的整数": "Enter an integer between 0 and 200",
+    "请输入 0 到 30 之间的整数": "Enter an integer between 0 and 30",
+    "请输入 0 到 480 之间的整数": "Enter an integer between 0 and 480",
+    "请输入 0 到 50 之间的整数": "Enter an integer between 0 and 50",
+    "请输入 0 到 500 之间的整数": "Enter an integer between 0 and 500",
+    "请输入 0 到 999 之间的整数": "Enter an integer between 0 and 999",
+    "请输入 0 到 9999 之间的整数": "Enter an integer between 0 and 9999",
+    "请输入 1 到 100 之间的整数": "Enter an integer between 1 and 100",
+    "请输入 1 到 120 之间的整数": "Enter an integer between 1 and 120",
+    "请输入 1 到 15 之间的数字（最多 2 位小数）": "Enter a number between 1 and 15 (up to 2 decimal places)",
+    "请输入 1 到 20 之间的整数": "Enter an integer between 1 and 20",
+    "请输入 1 到 200 之间的整数": "Enter an integer between 1 and 200",
+    "请输入 1 到 240 之间的整数": "Enter an integer between 1 and 240",
+    "请输入 1 到 30 之间的整数": "Enter an integer between 1 and 30",
+    "请输入 1 到 32 位中英文、数字、下划线或短横线": "Enter 1-32 letters, CJK characters, digits, underscores, or hyphens",
+    "请输入 1 到 32 位英文字母、数字、下划线或短横线": "Enter 1-32 ASCII letters, digits, underscores, or hyphens",
+    "请输入 1 到 5 之间的整数": "Enter an integer between 1 and 5",
+    "请输入 1 到 50 之间的整数": "Enter an integer between 1 and 50",
+    "请输入 1 到 999 之间的整数": "Enter an integer between 1 and 999",
+    "请输入 1 到 9999 之间的正整数": "Enter a positive integer between 1 and 9999",
+    "请输入 15 到 120 之间的整数": "Enter an integer between 15 and 120",
+    "请输入 15 到 300 之间的整数秒数": "Enter an integer between 15 and 300 seconds",
+    "请输入 15 到 600 之间的整数": "Enter an integer between 15 and 600",
+    "请输入 24 小时时间，例如 07:00": "Enter a 24-hour time, e.g. 07:00",
+    "请输入 24 小时时间，例如 16:00": "Enter a 24-hour time, e.g. 16:00",
+    "请输入 60 到 900 之间的整数": "Enter an integer between 60 and 900",
+    "请输入 8 到 40 之间的整数": "Enter an integer between 8 and 40",
+    "请输入 80 到 1500 之间的整数": "Enter an integer between 80 and 1500",
+    "请输入 UTC+8 24 小时时段，例如 07:00-16:00": "Enter a UTC+8 24-hour window, e.g. 07:00-16:00",
+    "请输入有效的 24 小时制时间，例如 05:50 或 23:30": "Enter a valid 24-hour time, e.g. 05:50 or 23:30"
+  }
+}

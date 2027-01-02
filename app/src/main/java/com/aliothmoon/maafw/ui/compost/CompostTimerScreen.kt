@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.compost
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -188,6 +189,7 @@ fun CompostTimerScreen(
                             contentDescription = stringResource(R.string.compost_action_refresh),
                         )
                     }
+                    PetitHelpButton(workbenchId = "compost")
                 },
             )
         },

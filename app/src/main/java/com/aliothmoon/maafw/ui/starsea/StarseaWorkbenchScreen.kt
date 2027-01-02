@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.starsea
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import android.content.Context
 import android.widget.Toast
 import androidx.annotation.StringRes
@@ -248,6 +249,9 @@ fun StarseaWorkbenchScreen(
                             contentDescription = stringResource(R.string.starsea_detail_close),
                         )
                     }
+                },
+                actions = {
+                    PetitHelpButton(workbenchId = "starsea")
                 },
             )
         },

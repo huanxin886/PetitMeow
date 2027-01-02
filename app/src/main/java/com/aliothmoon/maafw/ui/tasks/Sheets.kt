@@ -103,6 +103,7 @@ fun AddTasksSheet(
     onConfirm: (List<String>) -> Unit,
     onDismiss: () -> Unit,
     targetLoop: TaskLoopGroup? = null,
+    initialQuery: String = "",
     experimentalTasksEnabled: Boolean = false,
     acknowledgedExperimentalTasks: Set<String> = emptySet(),
     onAcknowledgeExperimentalTask: (String) -> Unit = {},
@@ -115,6 +116,7 @@ fun AddTasksSheet(
             onConfirm = onConfirm,
             onClose = onDismiss,
             targetLoop = targetLoop,
+            initialQuery = initialQuery,
             experimentalTasksEnabled = experimentalTasksEnabled,
             acknowledgedExperimentalTasks = acknowledgedExperimentalTasks,
             onAcknowledgeExperimentalTask = onAcknowledgeExperimentalTask,
@@ -135,13 +137,14 @@ internal fun AddTasksContent(
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)? = null,
     targetLoop: TaskLoopGroup? = null,
+    initialQuery: String = "",
     experimentalTasksEnabled: Boolean = false,
     acknowledgedExperimentalTasks: Set<String> = emptySet(),
     onAcknowledgeExperimentalTask: (String) -> Unit = {},
     onEnableExperimentalTasks: (() -> Unit)? = null,
 ) {
     val selected = remember(catalog) { mutableStateListOf<String>() }
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
     var maturityFilter by rememberSaveable { mutableStateOf(TaskMaturityFilter.ALL) }
     var pendingExperimentalItem by remember { mutableStateOf<TaskCatalogItem?>(null) }
     var selectedGroupName by rememberSaveable(catalog) {

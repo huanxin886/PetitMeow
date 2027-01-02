@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.bazaar
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -207,6 +208,7 @@ fun GalacticBazaarScreen(
                             contentDescription = stringResource(R.string.bazaar_action_refresh),
                         )
                     }
+                    PetitHelpButton(workbenchId = "shop_bazaar")
                 },
             )
         },

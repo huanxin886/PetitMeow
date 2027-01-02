@@ -838,7 +838,7 @@ class CapabilityRegistryAndToolsTest {
     }
 
     @Test
-    fun `read_manual resolves zh and en user docs with graceful built-in fallback`() = runTest {
+    fun `read_manual serves structured help_index_json sections and falls back to live runtime summary`() = runTest {
         val tiers = setOf(PermissionTier.READ_ONLY)
         val ctx = contextWith(tiers)
 
@@ -855,81 +855,126 @@ class CapabilityRegistryAndToolsTest {
             return (res as CapabilityResult.Success).data["content"]!!.jsonPrimitive.content
         }
 
-        // 1) Missing docs fall back cleanly to built-in sections
+        // 1) Missing help_index.json falls back cleanly to live runtime-derived sections (never scans docs/*.md)
+        File(piRoot, "docs/zh/user/manual.md").apply {
+            parentFile!!.mkdirs()
+            writeText("## Legacy Disk Doc\n\nMust be ignored.", Charsets.UTF_8)
+        }
+        every { platform.readBundledAssetText(any()) } returns "## Legacy Asset Doc\n\nMust be ignored."
         assertEquals(
             listOf("overview", "setup-backends", "permission-tiers", "calibration-guide", "troubleshooting"),
             listSectionIds(),
         )
+        assertTrue(readSectionContent("troubleshooting").contains("87"))
+        File(piRoot, "docs").deleteRecursively()
+        every { platform.readBundledAssetText(any()) } returns null
 
-        // 2) Stale legacy docs/*.md paths are ignored
-        val staleBackends = File(piRoot, "docs/setup-backends.md").apply {
+        // 2) Populated resource/data/help_index.json drives real tasks, presets, error-codes, and direct lookup
+        File(piRoot, "resource/data/help_index.json").apply {
             parentFile!!.mkdirs()
-            writeText("## Stale Backends\n\nLegacy path.", Charsets.UTF_8)
+            writeText(
+                """
+                {
+                  "schema_version": 1,
+                  "version": "0.4.13",
+                  "counts": {
+                    "tasks": 1,
+                    "groups": 1,
+                    "presets": 1,
+                    "options": 2,
+                    "errors": 1,
+                    "observability_errors": 87,
+                    "mcp_tools": 68,
+                    "mcp_resources": 6
+                  },
+                  "groups": [
+                    {"name": "periodic", "label": "Auto Fishing", "description": "Fishing group", "task_count": 1}
+                  ],
+                  "tasks": [
+                    {
+                      "name": "PetitFixedFishing",
+                      "label": "Fixed Fishing",
+                      "description": "Fish in place with ONNX.",
+                      "groups": ["periodic"],
+                      "maturity": "stable",
+                      "options": ["Fishing_MaxCasts"],
+                      "docSlug": "reference"
+                    }
+                  ],
+                  "presets": [
+                    {
+                      "name": "FixedFishing",
+                      "label": "Fixed Fishing Preset",
+                      "description": "Default 20 casts",
+                      "tasks": ["PetitFixedFishing"],
+                      "enabled_tasks": ["PetitFixedFishing"],
+                      "docSlug": "reference"
+                    }
+                  ],
+                  "errors": [
+                    {
+                      "code": "GUARD_TOOL_BROKEN",
+                      "domain": "cross_end",
+                      "source": "CrossEndErrorCodes",
+                      "severity": "warn",
+                      "stage": "guard",
+                      "module": "guard",
+                      "retryPolicy": "USER_ACTION_REQUIRED",
+                      "userHintKey": "obs_err_guard_tool_broken",
+                      "nextActionKey": "obs_action_repair_tool",
+                      "actionType": "JUMP_TASK_OPTIONS",
+                      "actionTarget": "",
+                      "docSlug": "troubleshooting",
+                      "zh": {
+                        "title": "工具耐久耗尽",
+                        "hint": "工具已损坏",
+                        "nextActionLabel": "查看修理选项",
+                        "cause": "耐久归零",
+                        "steps": ["补充备用工具"]
+                      },
+                      "en": {
+                        "title": "Tool Broken",
+                        "hint": "The tool broke and no spare was found.",
+                        "nextActionLabel": "Check repair options",
+                        "cause": "Stopped safely at zero durability.",
+                        "steps": ["Restock a spare tool and retry."]
+                      }
+                    }
+                  ]
+                }
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
         }
-        val staleCalib = File(piRoot, "docs/calibration-guide.md").apply {
-            writeText("## Stale Calibration\n\nLegacy path.", Charsets.UTF_8)
-        }
+
+        val listRes = executeReadManual(platform, buildJsonObject { }) as CapabilityResult.Success
+        assertEquals("help_index", listRes.data["source"]!!.jsonPrimitive.content)
         assertEquals(
-            listOf("overview", "setup-backends", "permission-tiers", "calibration-guide", "troubleshooting"),
+            listOf("overview", "tasks", "presets", "error-codes", "permission-tiers", "calibration-guide"),
             listSectionIds(),
         )
-        staleBackends.delete()
-        staleCalib.delete()
+        assertTrue(readSectionContent("tasks").contains("PetitFixedFishing"))
+        assertTrue(readSectionContent("presets").contains("FixedFishing"))
+        assertTrue(readSectionContent("error-codes").contains("GUARD_TOOL_BROKEN"))
 
-        // 3) Localized docs/zh/user/*.md resolve and take precedence over docs/en/user/*.md
-        val zhManual = File(piRoot, "docs/zh/user/manual.md").apply {
-            parentFile!!.mkdirs()
-            writeText("## Zh Start\n\nZh manual body.", Charsets.UTF_8)
-        }
-        File(piRoot, "docs/en/user/manual.md").apply {
-            parentFile!!.mkdirs()
-            writeText("## En Start\n\nEn manual body.", Charsets.UTF_8)
-        }
-        val zhBackends = File(piRoot, "docs/zh/user/setup-backends.md").apply {
-            writeText("## Zh Backends\n\nShizuku zh guide.", Charsets.UTF_8)
-        }
-        val zhCalib = File(piRoot, "docs/zh/user/calibration-guide.md").apply {
-            writeText("## Zh Anchors\n\nAnchor zh guide.", Charsets.UTF_8)
-        }
-
-        assertEquals(
-            listOf("manual/zh-start", "setup-backends/zh-backends", "calibration-guide/zh-anchors"),
-            listSectionIds(),
-        )
-        assertTrue(readSectionContent("manual/zh-start").contains("Zh manual body."))
-        assertTrue(readSectionContent("setup-backends/zh-backends").contains("Shizuku zh guide."))
-        assertTrue(readSectionContent("calibration-guide/zh-anchors").contains("Anchor zh guide."))
-
-        // 3b) Bundled asset with same doc prefix is skipped when external piRoot doc is already loaded
-        every { platform.readBundledAssetText("docs/zh/user/manual.md") } returns "## Asset Zh\n\nDuplicate asset body."
-        assertEquals(
-            listOf("manual/zh-start", "setup-backends/zh-backends", "calibration-guide/zh-anchors"),
-            listSectionIds(),
-        )
-        every { platform.readBundledAssetText("docs/zh/user/manual.md") } returns null
-
-        // 4) Removing zh docs falls back cleanly to docs/en/user/*.md
-        assertTrue(zhManual.delete())
-        assertTrue(zhBackends.delete())
-        assertTrue(zhCalib.delete())
-        File(piRoot, "docs/en/user/setup-backends.md").writeText("## En Backends\n\nShizuku en guide.", Charsets.UTF_8)
-        File(piRoot, "docs/en/user/calibration-guide.md").writeText("## En Anchors\n\nAnchor en guide.", Charsets.UTF_8)
-
-        val enViaRegistry = registry.invokeTool(
+        // 3) Direct error code and task lookup via registry
+        val errLookup = registry.invokeTool(
             name = "read_manual",
-            args = buildJsonObject { put("section", "manual/en-start") },
+            args = buildJsonObject { put("section", "GUARD_TOOL_BROKEN") },
             allowedTiers = tiers,
             ctx = ctx,
-        )
-        assertTrue(enViaRegistry is CapabilityResult.Success)
-        assertTrue((enViaRegistry as CapabilityResult.Success).data["content"]!!.jsonPrimitive.content.contains("En manual body."))
-        assertTrue(readSectionContent("setup-backends/en-backends").contains("Shizuku en guide."))
-        assertTrue(readSectionContent("calibration-guide/en-anchors").contains("Anchor en guide."))
+        ) as CapabilityResult.Success
+        assertEquals("error/GUARD_TOOL_BROKEN", errLookup.data["section"]!!.jsonPrimitive.content)
+        assertTrue(errLookup.data["content"]!!.jsonPrimitive.content.contains("Restock a spare tool"))
 
-        // 5) Bundled asset fallback also resolves docs/en/user/manual.md
-        File(piRoot, "docs").deleteRecursively()
-        every { platform.readBundledAssetText("docs/en/user/manual.md") } returns "## Asset En\n\nBundled manual body."
-        assertTrue(readSectionContent("manual/asset-en").contains("Bundled manual body."))
+        val taskLookup = registry.invokeTool(
+            name = "read_manual",
+            args = buildJsonObject { put("section", "PetitFixedFishing") },
+            allowedTiers = tiers,
+            ctx = ctx,
+        ) as CapabilityResult.Success
+        assertEquals("task/PetitFixedFishing", taskLookup.data["section"]!!.jsonPrimitive.content)
+        assertTrue(taskLookup.data["content"]!!.jsonPrimitive.content.contains("Fishing_MaxCasts"))
     }
 
     private fun locateRepoRoot(): File {

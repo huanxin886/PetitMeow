@@ -325,6 +325,7 @@ internal fun AppRootDialogs(
     onDismissDiagnosticsDialog: () -> Unit,
     announcementState: AnnouncementUiState = AnnouncementUiState(),
     currentRoute: String? = null,
+    suppressOnboardingConflicts: Boolean = false,
     onAcknowledgeAnnouncementPopup: (AnnouncementDisplayItem) -> Unit = {},
     onOpenAnnouncements: () -> Unit = {},
 ) {
@@ -332,16 +333,18 @@ internal fun AppRootDialogs(
     val abiMismatch = remember(context) { AbiCompatibility.detectMissingX8664ForIoApp(context) }
     var abiWarningDismissed by rememberSaveable { mutableStateOf(false) }
 
-    // 未装/未启动/未授权时的引导；needsGuidance 为 false 时自身不渲染
-    ShizukuReadinessDialog(
-        readiness = state.shizukuReadiness,
-        onInstall = { viewModel.onIntent(SessionIntent.InstallShizuku) },
-        onOpenApp = { viewModel.onIntent(SessionIntent.OpenShizuku) },
-        onRequestAuth = { viewModel.onIntent(SessionIntent.RequestRemoteAccess) },
-        onDismiss = { viewModel.onIntent(SessionIntent.SkipShizukuCheck) },
-        onSwitchToRoot = { settingsViewModel.onIntent(SettingsIntent.SetBackend(RemoteBackend.ROOT)) },
-        isRequesting = state.remoteAccessGranting,
-    )
+    // 未装/未启动/未授权时的引导；L0 首启向导活跃时暂让位避免双窗叠压
+    if (!suppressOnboardingConflicts) {
+        ShizukuReadinessDialog(
+            readiness = state.shizukuReadiness,
+            onInstall = { viewModel.onIntent(SessionIntent.InstallShizuku) },
+            onOpenApp = { viewModel.onIntent(SessionIntent.OpenShizuku) },
+            onRequestAuth = { viewModel.onIntent(SessionIntent.RequestRemoteAccess) },
+            onDismiss = { viewModel.onIntent(SessionIntent.SkipShizukuCheck) },
+            onSwitchToRoot = { settingsViewModel.onIntent(SettingsIntent.SetBackend(RemoteBackend.ROOT)) },
+            isRequesting = state.remoteAccessGranting,
+        )
+    }
 
     // 排在 Shizuku 引导之后才盖得住它：PI 没铺好之前，授不授权都无事可做
     PiInstallDialog(
@@ -354,7 +357,9 @@ internal fun AppRootDialogs(
     LaunchedEffect(state.welcomePrompt) {
         if (state.welcomePrompt.isEmpty()) dismissedWelcomeForSession = null
     }
-    val welcomeShowing = state.welcomePrompt.isNotEmpty() && dismissedWelcomeForSession != state.welcomePrompt
+    val welcomeShowing = !suppressOnboardingConflicts &&
+        state.welcomePrompt.isNotEmpty() &&
+        dismissedWelcomeForSession != state.welcomePrompt
     if (welcomeShowing) {
         MaaAnnouncementDialog(
             title = stringResource(R.string.notice_dialog_announcement_title),
@@ -371,7 +376,7 @@ internal fun AppRootDialogs(
     // 在线公告首屏单弹窗：严格排在本地欢迎公告关闭后才弹出，在公告中心页内抑制，并用 key 重置单条状态
     val onAnnouncementsScreen = currentRoute == Routes.ANNOUNCEMENTS
     val activeOnlinePopup = announcementState.activePopup
-    if (!welcomeShowing && !onAnnouncementsScreen && activeOnlinePopup != null) {
+    if (!suppressOnboardingConflicts && !welcomeShowing && !onAnnouncementsScreen && activeOnlinePopup != null) {
         key(activeOnlinePopup.id) {
             AnnouncementPopupDialog(
                 item = activeOnlinePopup,

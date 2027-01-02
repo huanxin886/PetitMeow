@@ -69,6 +69,7 @@ import com.aliothmoon.maafw.calibration.SlotKind
 import com.aliothmoon.maafw.calibration.SlotModule
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -418,6 +419,11 @@ fun CalibrationScreen(
                             tint = if (panelVisible) Color(0xFF80DEEA) else Color.White,
                         )
                     }
+                    PetitHelpButton(
+                        workbenchId = "calibration",
+                        tint = Color.White,
+                        iconButtonSize = 34.dp,
+                    )
                 }
             }
 

@@ -1,0 +1,356 @@
+{
+  "schema_version": 1,
+  "domain": "storage_and_config",
+  "entries": [
+    {
+      "code": "STORAGE_IO_WRITE_FAILED", "source": "StorageErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_storage_io_write_failed", "nextActionKey": "obs_action_free_storage_or_export", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "本地存档写入失败", "nextActionLabel": "清理空间或导出诊断",
+        "hint": "保存设置或工作台数据无法落盘（原存档完好）。", "cause": "手机存储已满导致原子写临时文件失败。",
+        "steps": ["腾出至少 1 GB 内部存储空间。", "清理后重新保存一次设置。"]
+      },
+      "en": {
+        "title": "Store Write Failed", "nextActionLabel": "Free space or export ZIP",
+        "hint": "Could not write settings or data to disk; old file intact.", "cause": "Full device storage blocked atomic temp-file write.",
+        "steps": ["Free at least 1 GB of internal storage.", "Save your change again afterward."]
+      }
+    },
+    {
+      "code": "STORAGE_BACKUP_MIRROR_FAILED", "source": "StorageErrorCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_storage_backup_mirror_failed", "nextActionKey": "obs_action_free_storage_or_export", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "镜像备份同步失败", "nextActionLabel": "清理空间或导出诊断",
+        "hint": "主存档已保存，但同目录防损坏备份副本写入失败。", "cause": "剩余存储临近耗尽，不够写入第二份镜像。",
+        "steps": ["尽快清理手机存储恢复双副本保护。", "在「设置 / 资源、配置与更新」点「导出配置」留备份。"]
+      },
+      "en": {
+        "title": "Backup Mirror Failed", "nextActionLabel": "Free space or export ZIP",
+        "hint": "Primary file saved, yet redundancy mirror update failed.", "cause": "Disk space too tight to write secondary backup copy.",
+        "steps": ["Free device storage to restore dual-copy safety.", "Use Export configuration under Resources, Config and Updates."]
+      }
+    },
+    {
+      "code": "STORAGE_PRIMARY_CORRUPT_RECOVERED", "source": "StorageErrorCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_warn_storage_recovered_from_backup", "nextActionKey": "obs_action_none", "actionType": "NONE", "actionTarget": "",
+      "zh": {
+        "title": "主存档已从备份自动恢复", "nextActionLabel": "无需额外操作",
+        "hint": "检测到主文件残缺，已用完好镜像备份无损恢复。", "cause": "上次写入时遇断电或强杀导致半截落盘。",
+        "steps": ["已自动恢复最近一次完好数据，无需手动修复。", "可顺手核对最后刚改过的单个开关。"]
+      },
+      "en": {
+        "title": "Recovered from Backup", "nextActionLabel": "No action needed",
+        "hint": "Corrupted primary file restored automatically from mirror.", "cause": "Power loss or forced kill interrupted an earlier save.",
+        "steps": ["Data is already restored; no manual repair needed.", "Optionally verify your latest toggle change."]
+      }
+    },
+    {
+      "code": "STORAGE_DUAL_CORRUPTION", "source": "StorageErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_storage_dual_corruption", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "主存档与备份同时损坏", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "主文件与镜像副本均校验失败，损坏现场已隔离。", "cause": "闪存坏块、清理软件篡改私有目录，或连续断电。",
+        "steps": ["若有外部备份，在「设置 / 资源、配置与更新」点「导入配置」恢复。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Dual Store Corruption", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Both primary and mirror files failed integrity checks.", "cause": "Flash error, third-party cleaner, or repeated hard crashes.",
+        "steps": ["Use Import configuration in Settings if you exported a backup.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "STORAGE_PATH_UNSAFE", "source": "StorageErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_storage_path_unsafe", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "不安全存储路径已拦截", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "文件路径含跨目录跳转或越出沙盒，已拒绝访问。", "cause": "外部导入包或自定义截图目录含 .. 等非法片段。",
+        "steps": ["自定义目录仅用纯字母数字相对目录名。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Unsafe Storage Path", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Blocked path traversal or out-of-sandbox file access.", "cause": "Imported archive or custom folder contained .. segments.",
+        "steps": ["Use plain alphanumeric relative folder names.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "STORAGE_MIGRATION_SNAPSHOT_FAILED", "source": "StorageErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_storage_migration_snapshot_failed", "nextActionKey": "obs_action_free_storage_or_export", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "升级前建快照失败", "nextActionLabel": "清理空间或导出诊断",
+        "hint": "无法创建回滚快照，数据升级已暂停以保护旧存档。", "cause": "更新 APK 后首启时剩余空间不足复制快照。",
+        "steps": ["原数据未改动，先腾出 1 GB 以上存储空间。", "重开星布喵即可自动完成迁移。"]
+      },
+      "en": {
+        "title": "Migration Snapshot Failed", "nextActionLabel": "Free space or export ZIP",
+        "hint": "Could not create rollback snapshot; migration paused safely.", "cause": "Insufficient free disk space on first boot after update.",
+        "steps": ["Free 1 GB+ of storage; existing data is untouched.", "Reopen PetitMeow to complete migration."]
+      }
+    },
+    {
+      "code": "STORAGE_MIGRATION_STEP_FAILED", "source": "StorageErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_storage_migration_step_failed", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "存档升级迁移失败", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "旧版存档转换新格式出错，已自动回滚。", "cause": "旧文件含有手改或非标历史字段。",
+        "steps": ["复现时点击「导出脱敏诊断包」保存日志反馈。", "可执行「重置全部默认配置」后重新导入外部备份。"]
+      },
+      "en": {
+        "title": "Migration Step Failed", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Schema upgrade failed and rolled back automatically.", "cause": "Legacy file contained malformed or hand-edited fields.",
+        "steps": ["Tap Export diagnostic ZIP to save logs if it persists.", "Run Reset All Default Settings and re-import backup if available."]
+      }
+    },
+    {
+      "code": "STORAGE_MIGRATION_ROLLBACK_FAILED", "source": "StorageErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_storage_migration_rollback_failed", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "迁移失败后回滚受阻", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "恢复迁移前快照时再次遭遇磁盘写入报错。", "cause": "存储空间彻底归零或文件系统变只读。",
+        "steps": ["立即腾出 1 到 2 GB 空间，勿卸载应用以免丢隔离快照。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Migration Rollback Failed", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Restoring pre-migration snapshot hit a disk error.", "cause": "Storage hit zero free bytes or remounted read-only.",
+        "steps": ["Free 1 to 2 GB without uninstalling the app, then reboot.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "STORAGE_MIGRATION_DOWNGRADE_UNSUPPORTED", "source": "StorageErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_storage_migration_downgrade", "nextActionKey": "obs_action_update_or_restart_agent", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "旧版 APK 不兼容新存档", "nextActionLabel": "检查更新或重新解压资源",
+        "hint": "本地数据版本高于当前 APK 版本，已阻止加载。", "cause": "升级新版后又覆盖降级装回了旧版 APK。",
+        "steps": ["安装最新版星布喵 APK 即可无损读取现有数据。", "执意用旧版需先执行「重置全部默认配置」或清应用数据。"]
+      },
+      "en": {
+        "title": "APK Downgrade Unsupported", "nextActionLabel": "Update or extract resources",
+        "hint": "Local data schema is newer than this installed APK.", "cause": "Older APK installed over data migrated by newer release.",
+        "steps": ["Update to the latest PetitMeow APK to keep your data.", "Run Reset All Default Settings or clear data only if downgrading."]
+      }
+    },
+    {
+      "code": "STORAGE_LEGACY_RESCUE_FAILED", "source": "StorageErrorCode", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_warn_storage_legacy_rescue_failed", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "早期残缺缓存已跳过", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "转换远古遗留缓存时跳过坏条目，已正常启动。", "cause": "极早期版本的零散临时文件残缺。",
+        "steps": ["任务与全部工作台均正常可用。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Legacy Rescue Skipped", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Skipped damaged cache entries from a very early build.", "cause": "Truncated leftover files from an old version.",
+        "steps": ["Core tasks and workbenches work normally.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "CONFIG_ORT_SPINNING_VIOLATION", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_ort_spinning_violation", "nextActionKey": "obs_action_restart_run", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "ONNX 防空转校验未过", "nextActionLabel": "重新启动任务",
+        "hint": "原生会话未关闭线程自旋，已拦截启动防发烫。", "cause": "旧版驻留 Agent 子进程未遵循零自旋节能策略。",
+        "steps": ["重启 Shizuku 服务或强停重开星布喵清理旧进程。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "ORT Spinning Violation", "nextActionLabel": "Restart run",
+        "hint": "Native ONNX session left thread spinning on; aborted.", "cause": "Stale resident agent child broke zero-spin policy.",
+        "steps": ["Restart Shizuku or force-stop and reopen PetitMeow.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "CONFIG_ACK_TIMEOUT", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_ack_timeout", "nextActionKey": "obs_action_restart_run", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "等待配置回执超时", "nextActionLabel": "重新启动任务",
+        "hint": "C++ Agent 未按时返回参数确认回执，已在触控前中止。", "cause": "CPU 或内存高负载拖慢了原生进程初始化。",
+        "steps": ["清理闲置后台，首启等资源解包完再点开始。", "点击重新启动任务重试。"]
+      },
+      "en": {
+        "title": "Config ACK Timeout", "nextActionLabel": "Restart run",
+        "hint": "Timed out waiting for C++ config ACK before first tap.", "cause": "High CPU or RAM load slowed agent startup.",
+        "steps": ["Close unused apps and wait for unpacking to finish.", "Tap Restart run to retry."]
+      }
+    },
+    {
+      "code": "CONFIG_SEMANTIC_HASH_MISMATCH", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_hash_mismatch", "nextActionKey": "obs_action_check_task_config", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "参数语义哈希不一致", "nextActionLabel": "检查任务参数",
+        "hint": "下发的任务参数哈希与原生 Agent 实收不一致，已中止启动。", "cause": "选项合并后的归一化摘要与预期不符，多因热更缓存未同步。",
+        "steps": ["在「设置 / 开发者模式」运行「重新解压资源」。", "重置或重选一次该任务参数后重试。"]
+      },
+      "en": {
+        "title": "Semantic Hash Mismatch", "nextActionLabel": "Check task options",
+        "hint": "Task option hash mismatch between app and native agent.", "cause": "Normalized option digest drifted after hotfix or cache lag.",
+        "steps": ["Run Extract resources again under Settings / Developer Mode.", "Reset or re-toggle task options and rerun."]
+      }
+    },
+    {
+      "code": "CONFIG_ACK_HASH_MISMATCH", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_hash_mismatch", "nextActionKey": "obs_action_check_task_config", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "回执参数哈希不匹配", "nextActionLabel": "检查任务参数",
+        "hint": "下发的任务参数哈希与原生 Agent 实收不一致，已中止启动。", "cause": "C++ Agent 回传哈希与派发冻结值不符，存在旧驻留进程。",
+        "steps": ["重启 Shizuku 或重开星布喵清掉旧子进程。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "ACK Hash Mismatch", "nextActionLabel": "Check task options",
+        "hint": "Task option hash mismatch between app and native agent.", "cause": "Agent applied hash differed from dispatcher stamp.",
+        "steps": ["Restart Shizuku or reopen PetitMeow.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "CONFIG_ACK_REJECTED", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_ack_rejected", "nextActionKey": "obs_action_check_task_config", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "原生侧拒绝当前配置", "nextActionLabel": "检查任务参数",
+        "hint": "原生 Agent 未通过触控前配置回执核验，已安全拦停。", "cause": "C++ 本地校验判定参数组合违反安全约束。",
+        "steps": ["核对该任务的停机次数、巡逻时长与寻路模式。", "重置该任务为默认参数后按需重勾。"]
+      },
+      "en": {
+        "title": "Config Rejected by Agent", "nextActionLabel": "Check task options",
+        "hint": "Native agent failed pre-touch config acknowledgement.", "cause": "C++ pre-touch check rejected an unsafe option combo.",
+        "steps": ["Check stop limits, duration, and nav mode on the task.", "Reset task options to default and reconfigure."]
+      }
+    },
+    {
+      "code": "CONFIG_ACK_WRONG_INSTANCE", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_ack_rejected", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "配置回执实例号串位", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "原生 Agent 未通过触控前配置回执核验，已安全拦停。", "cause": "收到上一轮或另一同名任务实例的迟到回执。",
+        "steps": ["在「启动模式」重连一次特权服务清掉残留进程再开跑。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "ACK Instance Mismatch", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Native agent failed pre-touch config acknowledgement.", "cause": "Received late ACK from prior run or duplicate instance.",
+        "steps": ["Reconnect Startup mode once and restart the queue.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "CONFIG_ACK_OUT_OF_ORDER", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_ack_rejected", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "配置回执序号乱序", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "原生 Agent 未通过触控前配置回执核验，已安全拦停。", "cause": "快速切换任务时握手序号失序。",
+        "steps": ["直接重新启动队列即可恢复干净序号。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Out-of-Order Config ACK", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Native agent failed pre-touch config acknowledgement.", "cause": "Config handshake sequence arrived out of order.",
+        "steps": ["Restart the queue cleanly.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "CONFIG_ACK_DUPLICATE", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_ack_rejected", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "收到重复配置回执", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "原生 Agent 未通过触控前配置回执核验，已安全拦停。", "cause": "单任务实例重复发送了两次配置回执。",
+        "steps": ["重新启动任务即可恢复。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Duplicate Config ACK", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Native agent failed pre-touch config acknowledgement.", "cause": "Single task instance emitted duplicate config ACKs.",
+        "steps": ["Restart the task run.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "CONFIG_ACK_MALFORMED", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_ack_rejected", "nextActionKey": "obs_action_export_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "配置回执报文损坏", "nextActionLabel": "导出脱敏诊断包",
+        "hint": "原生 Agent 未通过触控前配置回执核验，已安全拦停。", "cause": "回传的回执 JSON 截断或协议版本失配。",
+        "steps": ["在「设置 / 开发者模式」运行「重新解压资源」。", "复现时点击「导出脱敏诊断包」保存日志反馈。"]
+      },
+      "en": {
+        "title": "Malformed Config ACK", "nextActionLabel": "Export diagnostic ZIP",
+        "hint": "Native agent failed pre-touch config acknowledgement.", "cause": "Agent ACK JSON was truncated or schema-mismatched.",
+        "steps": ["Run Extract resources again under Settings / Developer Mode.", "Tap Export diagnostic ZIP to save logs if it persists."]
+      }
+    },
+    {
+      "code": "CONFIG_INVALID_JSON", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_validation_failed", "nextActionKey": "obs_action_check_task_config", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "覆盖配置 JSON 语法错误", "nextActionLabel": "检查任务参数",
+        "hint": "任务含越界、类型不符或已失效的参数值，未通过启动校验。", "cause": "导入配置或本地 overrides 自定义 JSON 语法损坏。",
+        "steps": ["移除或修正 overrides 目录下的手改 JSON。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "Invalid Override JSON", "nextActionLabel": "Check task options",
+        "hint": "Task options failed pre-run type, range, or enum check.", "cause": "Imported backup or local override file has invalid JSON.",
+        "steps": ["Remove or fix custom files in overrides folder.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "CONFIG_TYPE_MISMATCH", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_validation_failed", "nextActionKey": "obs_action_check_task_config", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "任务参数类型不匹配", "nextActionLabel": "检查任务参数",
+        "hint": "任务含越界、类型不符或已失效的参数值，未通过启动校验。", "cause": "数字或开关字段混入了字母或符号字符串。",
+        "steps": ["确保数字输入框只填纯数字且无空格标点。", "旧配置导入引起时重置该任务参数。"]
+      },
+      "en": {
+        "title": "Option Type Mismatch", "nextActionLabel": "Check task options",
+        "hint": "Task options failed pre-run type, range, or enum check.", "cause": "Numeric or boolean field received non-numeric text.",
+        "steps": ["Enter plain digits only in numeric option fields.", "Reset task options if caused by an old import."]
+      }
+    },
+    {
+      "code": "CONFIG_OUT_OF_RANGE", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_validation_failed", "nextActionKey": "obs_action_check_task_config", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "任务数值超出范围", "nextActionLabel": "检查任务参数",
+        "hint": "任务含越界、类型不符或已失效的参数值，未通过启动校验。", "cause": "条数、分钟数或偏移像素超出安全上下限。",
+        "steps": ["按选项说明把数值改回允许区间（如 0 或合法正数）。", "保存修改后重试。"]
+      },
+      "en": {
+        "title": "Option Out of Range", "nextActionLabel": "Check task options",
+        "hint": "Task options failed pre-run type, range, or enum check.", "cause": "Count, duration, or pixel offset exceeded min/max bounds.",
+        "steps": ["Adjust numbers back within the documented bounds.", "Save and rerun."]
+      }
+    },
+    {
+      "code": "CONFIG_INVALID_ENUM", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_validation_failed", "nextActionKey": "obs_action_check_task_config", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "下拉选项值已废弃", "nextActionLabel": "检查任务参数",
+        "hint": "任务含越界、类型不符或已失效的参数值，未通过启动校验。", "cause": "旧配置保留了新版已移除的策略枚举名。",
+        "steps": ["点开任务参数重选一次抛竿或寻路等下拉项。", "或直接重置该任务默认参数。"]
+      },
+      "en": {
+        "title": "Deprecated Enum Option", "nextActionLabel": "Check task options",
+        "hint": "Task options failed pre-run type, range, or enum check.", "cause": "Saved profile used an old enum value removed in updates.",
+        "steps": ["Reselect active dropdown choices in task options.", "Or reset that task's options to default."]
+      }
+    },
+    {
+      "code": "CONFIG_PATROL_ONLY_VIOLATION", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_validation_failed", "nextActionKey": "obs_action_check_task_config", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "纯巡逻锁定与抛竿冲突", "nextActionLabel": "检查任务参数",
+        "hint": "任务含越界、类型不符或已失效的参数值，未通过启动校验。", "cause": "纯巡逻任务入口下 patrol_only 被覆盖为关闭。",
+        "steps": ["边走边钓请改选「海岸巡逻海钓」任务。", "仅探路请重置纯巡逻任务为默认参数。"]
+      },
+      "en": {
+        "title": "Pure-Patrol Lock Conflict", "nextActionLabel": "Check task options",
+        "hint": "Task options failed pre-run type, range, or enum check.", "cause": "Pure-patrol entry launched with patrol_only set false.",
+        "steps": ["Pick PetitCoastalFishing if you want casting.", "Otherwise reset pure-patrol options to default."]
+      }
+    },
+    {
+      "code": "CONFIG_FALLBACK_REJECTED", "source": "PiConfigErrorCode", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_config_validation_failed", "nextActionKey": "obs_action_check_task_config", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "联动选项冲突已被硬拒", "nextActionLabel": "检查任务参数",
+        "hint": "任务含越界、类型不符或已失效的参数值，未通过启动校验。", "cause": "关闭了地图导航却选了依赖地图的巡逻分支，拒绝暗改配置。",
+        "steps": ["开启地图导航前置开关，或改选纯视觉贴岸模式。", "保存任务参数后重新运行。"]
+      },
+      "en": {
+        "title": "Conflicting Linked Options", "nextActionLabel": "Check task options",
+        "hint": "Task options failed pre-run type, range, or enum check.", "cause": "Map-dependent mode picked while map navigation was off.",
+        "steps": ["Enable map startup nav or pick visual shore mode.", "Save task options and rerun."]
+      }
+    }
+  ]
+}

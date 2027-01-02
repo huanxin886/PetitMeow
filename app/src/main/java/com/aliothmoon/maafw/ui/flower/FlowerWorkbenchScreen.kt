@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.flower
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -517,6 +518,7 @@ fun FlowerWorkbenchScreen(
                             )
                         }
                     }
+                    PetitHelpButton(workbenchId = "flower_dye")
                 },
             )
         },

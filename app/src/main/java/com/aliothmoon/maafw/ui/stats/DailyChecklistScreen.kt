@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.stats
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -82,6 +83,9 @@ fun DailyChecklistScreen(
                             contentDescription = stringResource(R.string.daily_checklist_done),
                         )
                     }
+                },
+                actions = {
+                    PetitHelpButton(workbenchId = "daily_checklist")
                 },
             )
         },

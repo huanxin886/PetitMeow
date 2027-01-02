@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.cooking
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -370,6 +371,7 @@ fun RecipeWorkbenchScreen(
                             Text(stringResource(R.string.recipe_workbench_reset_filters))
                         }
                     }
+                    PetitHelpButton(workbenchId = "cooking")
                 },
             )
         },

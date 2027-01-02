@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.neighbor
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
@@ -503,6 +504,9 @@ fun NeighborHandbookScreen(
                             contentDescription = stringResource(R.string.starsea_detail_close),
                         )
                     }
+                },
+                actions = {
+                    PetitHelpButton(workbenchId = "neighbors")
                 },
             )
         },

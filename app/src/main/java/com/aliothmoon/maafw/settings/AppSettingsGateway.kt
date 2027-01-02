@@ -369,6 +369,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_FLOATING_LIVE_STATS_CARD_FLOW
     suspend fun setFloatingLiveStatsCardEnabled(enabled: Boolean) = Unit
 
+    /** L0 首次启动 90 秒三步分流向导是否已完成或跳过（默认 false，严禁加入 PORTABLE_SETTINGS）。 */
+    val firstRunWizardCompleted: StateFlow<Boolean>
+        get() = DEFAULT_FIRST_RUN_WIZARD_COMPLETED_FLOW
+    suspend fun setFirstRunWizardCompleted(completed: Boolean) = Unit
+
     fun fishDetLutConfigSnapshot(): FishDetLutConfig = FishDetLutConfig(
         enabled = fishDetLutEnabled.value,
         mode = fishDetLutMode.value,
@@ -429,6 +434,7 @@ interface AppSettingsGateway {
         private val DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW = MutableStateFlow(false)
         private val DEFAULT_DISABLE_LIVE_PREVIEW_FLOW = MutableStateFlow(false)
         private val DEFAULT_FLOATING_LIVE_STATS_CARD_FLOW = MutableStateFlow(false)
+        private val DEFAULT_FIRST_RUN_WIZARD_COMPLETED_FLOW = MutableStateFlow(false)
         private val DEFAULT_GITHUB_TOKEN_FLOW = MutableStateFlow("")
         private val DEFAULT_TELEMETRY_POLICY_VERSION_FLOW = MutableStateFlow("")
         private val DEFAULT_TELEMETRY_CONFIRMED_AT_FLOW = MutableStateFlow(0L)

@@ -522,6 +522,9 @@ class AppSettingsManager internal constructor(
     private val _floatingLiveStatsCardEnabled = MutableStateFlow(defaults.floatingLiveStatsCardEnabled.toBoolean())
     override val floatingLiveStatsCardEnabled: StateFlow<Boolean> = _floatingLiveStatsCardEnabled.asStateFlow()
 
+    private val _firstRunWizardCompleted = MutableStateFlow(defaults.firstRunWizardCompleted)
+    override val firstRunWizardCompleted: StateFlow<Boolean> = _firstRunWizardCompleted.asStateFlow()
+
     private val snapshotLock = Any()
     private var lastAppliedSnapshot: AppSettings? = null
     // 仅在密文变化时才调用 Keystore AES-GCM 解密，避免任意无关开关写入都触发跨进程 Keystore 解密
@@ -956,6 +959,9 @@ class AppSettingsManager internal constructor(
             }
             if (prev == null || prev.floatingLiveStatsCardEnabled != s.floatingLiveStatsCardEnabled) {
                 _floatingLiveStatsCardEnabled.value = s.floatingLiveStatsCardEnabled.toBoolean()
+            }
+            if (prev == null || prev.firstRunWizardCompleted != s.firstRunWizardCompleted) {
+                _firstRunWizardCompleted.value = s.firstRunWizardCompleted
             }
             lastAppliedSnapshot = s
         }
@@ -1521,6 +1527,11 @@ class AppSettingsManager internal constructor(
     override suspend fun setFloatingLiveStatsCardEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[floatingLiveStatsCardEnabled] = enabled.toString() }
         _floatingLiveStatsCardEnabled.value = enabled
+    }
+
+    override suspend fun setFirstRunWizardCompleted(completed: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[firstRunWizardCompleted] = completed }
+        _firstRunWizardCompleted.value = completed
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

@@ -1,5 +1,7 @@
 package com.aliothmoon.maafw.ui
 
+import android.content.Intent
+import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -49,6 +51,8 @@ import androidx.navigation.compose.rememberNavController
 import com.aliothmoon.maafw.announcement.AnnouncementRepository
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.di.FloatingMinimapNavigator
+import com.aliothmoon.maafw.diagnostics.DiagnosticAction
+import com.aliothmoon.maafw.diagnostics.HelpIndexRepository
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.RemoteBackend
@@ -63,7 +67,9 @@ import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverContent
 import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
+import com.aliothmoon.maafw.privileged.SystemPermission
 import com.aliothmoon.maafw.privileged.VirtualDisplayIdTracker
+import com.aliothmoon.maafw.project.PiInstallState
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.isBusy
@@ -73,22 +79,28 @@ import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionViewModel
 import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsViewModel
+import com.aliothmoon.maafw.settings.search.SettingAnchors
 import com.aliothmoon.maafw.settings.search.SettingLocation
+import com.aliothmoon.maafw.settings.search.SettingSearchEntry
+import com.aliothmoon.maafw.settings.search.SettingSearchIndex
 import com.aliothmoon.maafw.settings.search.SettingSearchNavigator
 import com.aliothmoon.maafw.theme.LocalReduceMotion
 import com.aliothmoon.maafw.theme.MaaFwTheme
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.WallpaperHost
 import com.aliothmoon.maafw.ui.blueprint.BlueprintPackManagerSheet
-import com.aliothmoon.maafw.ui.components.DefaultGuidedTourSteps
-import com.aliothmoon.maafw.ui.components.GuidedTourOverlay
-import com.aliothmoon.maafw.ui.components.LocalActiveTourAnchor
-import com.aliothmoon.maafw.ui.components.LocalTourAnchorRegistry
-import com.aliothmoon.maafw.ui.components.TourAnchorRegistry
+import com.aliothmoon.maafw.ui.calibration.CalibrationActivity
+import com.aliothmoon.maafw.ui.components.ErrorCodeHelpSheet
+import com.aliothmoon.maafw.ui.components.HELP_SCENE_ACTION_OPEN_WIZARD
+import com.aliothmoon.maafw.ui.components.LocalOpenHelpCenter
+import com.aliothmoon.maafw.ui.components.OfflineHelpCenterSheet
+import com.aliothmoon.maafw.ui.components.PetitHelpSheet
 import com.aliothmoon.maafw.ui.components.clearFocusOnBlankTap
+import com.aliothmoon.maafw.ui.components.openTrustedOfficialDocUrl
 import com.aliothmoon.maafw.ui.home.HomeScreen
 import com.aliothmoon.maafw.ui.logs.LogExportController
 import com.aliothmoon.maafw.ui.navigation.Routes
+import com.aliothmoon.maafw.ui.onboarding.FirstRunWizardSheet
 import com.aliothmoon.maafw.ui.pip.LocalIsInPip
 import com.aliothmoon.maafw.ui.schedule.ScheduleScreen
 import com.aliothmoon.maafw.ui.settings.ConfigBackupAction
@@ -99,6 +111,7 @@ import com.aliothmoon.maafw.ui.tasks.FullscreenPreview
 import com.aliothmoon.maafw.ui.tasks.TasksScreen
 import com.aliothmoon.maafw.ui.tasks.rememberMovablePreview
 import com.aliothmoon.maafw.wallpaper.WallpaperStore
+import com.aliothmoon.maafw.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
@@ -235,6 +248,31 @@ fun AppRoot(
         var configBackupAction by remember { mutableStateOf<ConfigBackupAction?>(null) }
         var pendingExperimentalMapTask by remember { mutableStateOf<TaskCatalogItem?>(null) }
 
+        // L0 首启 90 秒向导、L3 离线帮助中心与统一搜索弹层状态
+        var manualWizardVisible by rememberSaveable { mutableStateOf(false) }
+        var wizardDismissedInSession by rememberSaveable { mutableStateOf(false) }
+        var helpCenterVisible by rememberSaveable { mutableStateOf(false) }
+        var helpCenterInitialSceneId by rememberSaveable { mutableStateOf<String?>(null) }
+        var searchWorkbenchHelpId by rememberSaveable { mutableStateOf<String?>(null) }
+        var searchErrorCode by rememberSaveable { mutableStateOf<String?>(null) }
+        var pendingSearchTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+        var settingsSearchFocusRequest by rememberSaveable { mutableIntStateOf(0) }
+
+        val piBlockingWizard = state.piInstallState is PiInstallState.Checking ||
+            state.piInstallState is PiInstallState.Unpacking ||
+            state.piInstallState is PiInstallState.Failed
+        val autoWizardVisible = !wizardDismissedInSession &&
+            settingsState.settingsLoaded &&
+            !settingsState.firstRunWizardCompleted &&
+            !piBlockingWizard &&
+            state.projectState is ProjectState.Ready
+        val showFirstRunWizard = manualWizardVisible || autoWizardVisible
+
+        val openHelpCenter: (String?) -> Unit = { sceneId ->
+            helpCenterInitialSceneId = sceneId
+            helpCenterVisible = true
+        }
+
         // 从触发日志过来时栈上已有日志页，再推一层；单顶避免连点叠两页
         val openWakeUnlock: () -> Unit = {
             navController.navigate(Routes.SCHEDULE_WAKE_UNLOCK) { launchSingleTop = true }
@@ -364,6 +402,93 @@ fun AppRoot(
         val openAnnouncements: () -> Unit = {
             navController.navigate(Routes.ANNOUNCEMENTS) { launchSingleTop = true }
         }
+        val dispatchSearchEntry: (SettingSearchEntry) -> Unit = { entry ->
+            when (val location = entry.location) {
+                is SettingLocation.Section -> {
+                    searchNavigator.request(entry)
+                    if (pagerState.currentPage != TopDestination.Settings.ordinal) {
+                        scope.launch { pagerState.animateScrollToPage(TopDestination.Settings.ordinal) }
+                    }
+                }
+                is SettingLocation.Page -> {
+                    searchNavigator.request(entry)
+                    navController.navigate(location.route) { launchSingleTop = true }
+                }
+                is SettingLocation.Home -> {
+                    searchNavigator.request(entry)
+                    scope.launch { pagerState.animateScrollToPage(TopDestination.Home.ordinal) }
+                }
+                SettingLocation.TasksQuickOptions -> {
+                    searchNavigator.request(entry)
+                    scope.launch { pagerState.animateScrollToPage(TopDestination.Tasks.ordinal) }
+                }
+                is SettingLocation.TaskDetail -> {
+                    pendingSearchTaskId = location.taskName
+                    scope.launch { pagerState.animateScrollToPage(TopDestination.Tasks.ordinal) }
+                }
+                is SettingLocation.TaskOption -> {
+                    pendingSearchTaskId = location.taskName
+                    scope.launch { pagerState.animateScrollToPage(TopDestination.Tasks.ordinal) }
+                }
+                is SettingLocation.ErrorCodeCard -> {
+                    searchErrorCode = location.code
+                }
+                is SettingLocation.WorkbenchGuide -> {
+                    if (location.isHelpScene) {
+                        openHelpCenter(location.topicId)
+                    } else {
+                        searchWorkbenchHelpId = location.topicId
+                    }
+                }
+            }
+        }
+        val jumpSettingAnchor: (String) -> Unit = { anchor ->
+            val entry = SettingSearchIndex.staticEntries.firstOrNull { it.anchor == anchor }
+            if (entry != null) {
+                dispatchSearchEntry(entry)
+            }
+        }
+        val dispatchHelpAction: (DiagnosticAction, String, String, Boolean) -> Unit = { action, target, docSlug, isEn ->
+            when (action) {
+                DiagnosticAction.OPEN_SHIZUKU_AUTH -> viewModel.onIntent(SessionIntent.RequestRemoteAccess)
+                DiagnosticAction.SWITCH_BACKEND -> jumpSettingAnchor(target.ifBlank { SettingAnchors.BACKEND })
+                DiagnosticAction.OPEN_DEVELOPER_SETTINGS -> {
+                    val opened = listOf(
+                        Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS,
+                        Settings.ACTION_SETTINGS,
+                    ).any { act ->
+                        runCatching {
+                            context.startActivity(Intent(act).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            true
+                        }.getOrDefault(false)
+                    }
+                    if (!opened) {
+                        Toast.makeText(context, R.string.diag_action_open_settings_failed, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                DiagnosticAction.OPEN_BATTERY_OPTIMIZATION ->
+                    viewModel.onIntent(SessionIntent.RequestSystemPermission(SystemPermission.BatteryWhitelist))
+                DiagnosticAction.OPEN_CALIBRATION -> CalibrationActivity.launch(context)
+                DiagnosticAction.JUMP_SETTING_INFERENCE ->
+                    jumpSettingAnchor(target.ifBlank { SettingAnchors.AI_INFERENCE_EP })
+                DiagnosticAction.JUMP_SETTING_DISPLAY ->
+                    jumpSettingAnchor(target.ifBlank { SettingAnchors.RESOLUTION })
+                DiagnosticAction.JUMP_TASK_OPTIONS -> {
+                    if (target.isNotBlank()) pendingSearchTaskId = target
+                    scope.launch { pagerState.animateScrollToPage(TopDestination.Tasks.ordinal) }
+                }
+                DiagnosticAction.REVERIFY_RESOURCES -> viewModel.onIntent(SessionIntent.ReinstallPi)
+                DiagnosticAction.EXPORT_DIAG_BUNDLE -> exportSheetVisible = true
+                DiagnosticAction.OPEN_OFFICIAL_DOC -> openTrustedOfficialDocUrl(
+                    context = context,
+                    url = HelpIndexRepository.buildOfficialDocUrl(docSlug = docSlug, isEnglish = isEn),
+                )
+                DiagnosticAction.RETRY_RUN -> scope.launch {
+                    pagerState.animateScrollToPage(TopDestination.Tasks.ordinal)
+                }
+                DiagnosticAction.NONE -> Unit
+            }
+        }
         val toggleFloatingMinimap: (Boolean, String?) -> Unit = { enable, targetIslandId ->
             toggleFloatingMinimapOverlay(
                 enable = enable,
@@ -450,17 +575,8 @@ fun AppRoot(
             }
         }
 
-        val tourRegistry = remember { TourAnchorRegistry() }
-        var guidedTourVisible by rememberSaveable { mutableStateOf(false) }
-        var guidedTourStep by rememberSaveable { mutableIntStateOf(0) }
-
         // 整窗的空白失焦铺在这一层；另开窗口的（sheet、Dialog）不在这棵命中树里，各自挂
-        CompositionLocalProvider(
-            LocalTourAnchorRegistry provides tourRegistry,
-            LocalActiveTourAnchor provides (
-                if (guidedTourVisible) DefaultGuidedTourSteps.getOrNull(guidedTourStep)?.anchor else null
-                ),
-        ) {
+        CompositionLocalProvider(LocalOpenHelpCenter provides { openHelpCenter(null) }) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -524,6 +640,7 @@ fun AppRoot(
                                     onSettingsIntent = settingsViewModel::onIntent,
                                     announcementUnreadCount = announcementState.unreadCount,
                                     onOpenAnnouncements = openAnnouncements,
+                                    onOpenHelpCenter = { openHelpCenter(null) },
                                     onOpenFishingStats = openFishingStats,
                                     onOpenFlowerWorkbench = openFlowerWorkbench,
                                     modifier = Modifier.fillMaxSize(),
@@ -560,6 +677,10 @@ fun AppRoot(
                                         )
                                     },
                                     onExportLogs = { exportSheetVisible = true },
+                                    onJumpSettingAnchor = jumpSettingAnchor,
+                                    onOpenHelpCenter = { openHelpCenter(null) },
+                                    pendingSearchTaskId = pendingSearchTaskId,
+                                    onConsumePendingSearchTaskId = { pendingSearchTaskId = null },
                                     onIntent = viewModel::onIntent,
                                     backendMode = backendMode,
                                     activeVirtualDisplayId = activeVirtualDisplayId,
@@ -619,26 +740,12 @@ fun AppRoot(
                                     onOpenRedeemCodes = openRedeemCodes,
                                     announcementUnreadCount = announcementState.unreadCount,
                                     onOpenAnnouncements = openAnnouncements,
-                                    onStartGuidedTour = {
-                                        guidedTourStep = 0
-                                        guidedTourVisible = true
-                                    },
+                                    onOpenHelpCenter = { openHelpCenter(null) },
+                                    onStartQuickSetupWizard = { manualWizardVisible = true },
+                                    searchFocusRequest = settingsSearchFocusRequest,
                                     onExportLogs = { exportSheetVisible = true },
                                     onConfigBackup = { configBackupAction = it },
-                                    onOpenSearchResult = { entry ->
-                                        // 先发请求再切页：目标页一进组合就能读到它
-                                        searchNavigator.request(entry)
-                                        when (val location = entry.location) {
-                                            // 就在本页：锚点自己滚过去，可折叠卡自己展开
-                                            is SettingLocation.Section -> Unit
-                                            is SettingLocation.Page ->
-                                                navController.navigate(location.route) { launchSingleTop = true }
-                                            is SettingLocation.Home ->
-                                                scope.launch { pagerState.animateScrollToPage(TopDestination.Home.ordinal) }
-                                            SettingLocation.TasksQuickOptions ->
-                                                scope.launch { pagerState.animateScrollToPage(TopDestination.Tasks.ordinal) }
-                                        }
-                                    },
+                                    onOpenSearchResult = dispatchSearchEntry,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -693,19 +800,80 @@ fun AppRoot(
                         }
                     }
                 }
-                if (guidedTourVisible) {
-                    GuidedTourOverlay(
-                        steps = DefaultGuidedTourSteps,
-                        currentStepIndex = guidedTourStep,
-                        registry = tourRegistry,
-                        onNavigateToPage = { page ->
-                            scope.launch { pagerState.animateScrollToPage(page) }
-                        },
-                        onStepChange = { guidedTourStep = it },
-                        onDismiss = { guidedTourVisible = false },
-                    )
-                }
             }
+        }
+
+        // L0 首启 90 秒三步分流向导（完成或跳过即持久化，设置页/帮助中心可随时重跑）
+        if (showFirstRunWizard) {
+            FirstRunWizardSheet(
+                state = state,
+                onSelectBackend = { backend ->
+                    settingsViewModel.onIntent(SettingsIntent.SetBackend(backend))
+                },
+                onSessionIntent = viewModel::onIntent,
+                onComplete = { openTasksAfterFinish ->
+                    manualWizardVisible = false
+                    wizardDismissedInSession = true
+                    if (!settingsState.firstRunWizardCompleted) {
+                        settingsViewModel.onIntent(SettingsIntent.SetFirstRunWizardCompleted(true))
+                    }
+                    if (openTasksAfterFinish) {
+                        scope.launch { pagerState.animateScrollToPage(TopDestination.Tasks.ordinal) }
+                    }
+                },
+                onOpenHelpCenter = { openHelpCenter(null) },
+            )
+        }
+
+        // L3 离线帮助中心（7 大场景折叠卡 + 统一搜索与重跑向导入口）
+        if (helpCenterVisible) {
+            OfflineHelpCenterSheet(
+                initialExpandedSceneId = helpCenterInitialSceneId,
+                onDismiss = {
+                    helpCenterVisible = false
+                    helpCenterInitialSceneId = null
+                },
+                onOpenUnifiedSearch = {
+                    scope.launch {
+                        pagerState.animateScrollToPage(TopDestination.Settings.ordinal)
+                        settingsSearchFocusRequest++
+                    }
+                },
+                onRerunQuickSetupWizard = { manualWizardVisible = true },
+                onExecuteSceneAction = { actionType, docSlug, isEn ->
+                    helpCenterVisible = false
+                    helpCenterInitialSceneId = null
+                    if (actionType.equals(HELP_SCENE_ACTION_OPEN_WIZARD, ignoreCase = true)) {
+                        manualWizardVisible = true
+                    } else {
+                        val parsed = DiagnosticAction.entries.firstOrNull {
+                            it.name.equals(actionType.trim(), ignoreCase = true)
+                        } ?: DiagnosticAction.NONE
+                        dispatchHelpAction(parsed, "", docSlug, isEn)
+                    }
+                },
+            )
+        }
+
+        // 统一搜索点击工作台指南结果时直达对应工作台速查抽屉
+        searchWorkbenchHelpId?.let { topicId ->
+            PetitHelpSheet(
+                workbenchId = topicId,
+                onDismiss = { searchWorkbenchHelpId = null },
+                onOpenHelpCenter = {
+                    searchWorkbenchHelpId = null
+                    openHelpCenter(null)
+                },
+            )
+        }
+
+        // 统一搜索点击错误码结果时直达离线排障抽屉
+        searchErrorCode?.let { code ->
+            ErrorCodeHelpSheet(
+                errorCode = code,
+                onDismiss = { searchErrorCode = null },
+                onExecuteAction = dispatchHelpAction,
+            )
         }
 
         // 无条件挂在这一层：它注册的 SAF launcher 要活得比 sheet 的显隐久
@@ -829,6 +997,7 @@ fun AppRoot(
             settingsState = settingsState,
             announcementState = announcementState,
             currentRoute = currentRoute,
+            suppressOnboardingConflicts = showFirstRunWizard,
             viewModel = viewModel,
             settingsViewModel = settingsViewModel,
             onAcknowledgeAnnouncementPopup = { item ->

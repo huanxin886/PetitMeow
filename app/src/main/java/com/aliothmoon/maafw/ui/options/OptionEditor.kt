@@ -1,19 +1,22 @@
 package com.aliothmoon.maafw.ui.options
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,9 +30,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.customseq.CUSTOM_SEQ_STEPS_OPTION
-import com.aliothmoon.maafw.ui.customseq.CustomSequenceOptionEditor
-import com.aliothmoon.maafw.ui.customseq.RecoveryMovementStepsEditor
-import com.aliothmoon.maafw.ui.customseq.isRecoveryMovementStepsOption
 import com.aliothmoon.maafw.domain.OptionCaseState
 import com.aliothmoon.maafw.domain.OptionEditorState
 import com.aliothmoon.maafw.domain.OptionKind
@@ -39,15 +39,69 @@ import com.aliothmoon.maafw.domain.validateInputCandidate
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
-import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
+import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaDescriptionPanel
-import com.aliothmoon.maafw.ui.components.MaaLabeledControlRow
-import com.aliothmoon.maafw.ui.components.MaaSwitch
-import com.aliothmoon.maafw.ui.components.MaaMarkdown
 import com.aliothmoon.maafw.ui.components.MaaFieldLabel
+import com.aliothmoon.maafw.ui.components.MaaLabeledControlRow
+import com.aliothmoon.maafw.ui.components.MaaMarkdown
 import com.aliothmoon.maafw.ui.components.MaaPiIcon
+import com.aliothmoon.maafw.ui.components.MaaSwitch
+import com.aliothmoon.maafw.ui.customseq.CustomSequenceOptionEditor
+import com.aliothmoon.maafw.ui.customseq.RecoveryMovementStepsEditor
+import com.aliothmoon.maafw.ui.customseq.isRecoveryMovementStepsOption
+import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
+
+/** 超过该字符数的长选项说明默认收起为首句摘要，点击「展开详情」查看全文。 */
+internal const val OPTION_DESC_COLLAPSE_THRESHOLD = 100
+
+internal fun shouldCollapseOptionDescription(description: String): Boolean =
+    description.trim().length > OPTION_DESC_COLLAPSE_THRESHOLD
+
+/**
+ * 提取长选项描述的首句摘要：优先在首个自然句末标点或段尾截断，
+ * 避免切断小数（如 `0.85`）与版本号（如 `v0.4.0`）；超长单句平滑截断并附省略号。
+ */
+internal fun extractOptionDescriptionSummary(
+    description: String,
+    maxLength: Int = OPTION_DESC_COLLAPSE_THRESHOLD,
+): String {
+    val trimmed = description.trim()
+    if (trimmed.length <= maxLength) return trimmed
+
+    val firstParagraph = trimmed.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    val candidate = firstParagraph.ifEmpty { trimmed }
+    val sentenceEnd = findFirstSentenceEnd(candidate)
+    if (sentenceEnd in 1..maxLength) {
+        return candidate.substring(0, sentenceEnd).trimEnd()
+    }
+
+    val hardCut = candidate.substring(0, maxLength).trimEnd()
+    val lastSpace = hardCut.lastIndexOf(' ')
+    val cleanCut = if (lastSpace > maxLength * 2 / 3) hardCut.substring(0, lastSpace).trimEnd() else hardCut
+    return "$cleanCut…"
+}
+
+private fun findFirstSentenceEnd(text: String): Int {
+    for (i in text.indices) {
+        val ch = text[i]
+        if (ch == '。' || ch == '！' || ch == '？' || ch == '；') {
+            return i + 1
+        }
+        if (ch == '!' || ch == '?') {
+            return i + 1
+        }
+        if (ch == '.') {
+            val prevIsDigit = i > 0 && text[i - 1].isDigit()
+            val nextIsWhitespaceOrEnd = i == text.lastIndex || text[i + 1].isWhitespace()
+            if (!prevIsDigit && nextIsWhitespaceOrEnd) {
+                return i + 1
+            }
+        }
+    }
+    return -1
+}
 
 /**
  * 按 OptionEditorState 树渲染；子 option 与父共用 task 级 value map
@@ -161,14 +215,13 @@ private fun OptionDescriptionAndChildren(
     locked: Boolean,
     onSetOption: (String, OptionValue) -> Unit,
 ) {
+    // 标准两态 Switch 不经过 ChoiceChipFlow / CheckboxCases；若当前选中分支带有说明，在此补齐轻量提示条
+    if (option.standardSwitchCases() != null) {
+        ActiveCaseDescriptionHint(activeCases = option.activeCases, showCaseLabel = false)
+    }
     if (!hasOptionHelpDialog(option.name)) {
-        option.description?.let {
-            MaaDescriptionPanel {
-                MaaMarkdown(
-                    text = it,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
+        option.description?.takeIf(String::isNotBlank)?.let { desc ->
+            CollapsibleOptionDescription(optionName = option.name, description = desc)
         }
     }
     val children = option.activeCases.flatMap { it.children }
@@ -179,6 +232,102 @@ private fun OptionDescriptionAndChildren(
             onSetOption = onSetOption,
             modifier = Modifier.padding(start = MaaDesignTokens.Spacing.sm),
         )
+    }
+}
+
+/**
+ * 选项说明面板：<= 100 字符直出全文；超过 100 字符默认收起为首句摘要，
+ * 附带 `MaaIcons.Help` 问号图标与「展开详情 / 收起详情」轻量切换。
+ */
+@Composable
+private fun CollapsibleOptionDescription(
+    optionName: String,
+    description: String,
+) {
+    val collapsible = remember(description) { shouldCollapseOptionDescription(description) }
+    if (!collapsible) {
+        MaaDescriptionPanel {
+            MaaMarkdown(
+                text = description,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+        return
+    }
+
+    var expanded by remember(optionName) { mutableStateOf(false) }
+    val summary = remember(description) { extractOptionDescriptionSummary(description) }
+    MaaDescriptionPanel {
+        Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
+            MaaMarkdown(
+                text = if (expanded) description else summary,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Row(
+                modifier = Modifier
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = MaaDesignTokens.Spacing.xxs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+            ) {
+                Icon(
+                    imageVector = MaaIcons.Help,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(MaaDesignTokens.IconSize.xs),
+                )
+                Text(
+                    text = stringResource(
+                        if (expanded) R.string.option_desc_collapse_detail
+                        else R.string.option_desc_expand_detail,
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 在 ChoiceChipFlow / CheckboxCases 下方展示当前选中 `OptionCaseState.description`：
+ * 仅在非空时渲染轻量提示条，未配置分支说明时零占位、零视觉噪音。
+ */
+@Composable
+private fun ActiveCaseDescriptionHint(
+    activeCases: List<OptionCaseState>,
+    showCaseLabel: Boolean,
+) {
+    val described = remember(activeCases) {
+        activeCases.filter { !it.description.isNullOrBlank() }
+    }
+    if (described.isEmpty()) return
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(MaaTheme.style.radii.inner),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = MaaDesignTokens.Spacing.sm,
+                vertical = MaaDesignTokens.Spacing.xs,
+            ),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+        ) {
+            described.forEach { case ->
+                val text = if (showCaseLabel && case.label.isNotBlank()) {
+                    "${case.label}: ${case.description.orEmpty()}"
+                } else {
+                    case.description.orEmpty()
+                }
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -232,20 +381,26 @@ private fun ChoiceChipFlow(
     locked: Boolean,
     onSetOption: (String, OptionValue) -> Unit,
 ) {
-    FlowRow(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
         verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
     ) {
-        option.cases.forEach { case ->
-            MaaChoiceChip(
-                label = case.label,
-                selected = case.active,
-                enabled = !locked,
-                leading = case.icon?.let { { MaaPiIcon(it, MaaDesignTokens.IconSize.xs, null) } },
-                onClick = { onSetOption(option.name, OptionValue.SingleCase(case.name)) },
-            )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            option.cases.forEach { case ->
+                MaaChoiceChip(
+                    label = case.label,
+                    selected = case.active,
+                    enabled = !locked,
+                    leading = case.icon?.let { { MaaPiIcon(it, MaaDesignTokens.IconSize.xs, null) } },
+                    onClick = { onSetOption(option.name, OptionValue.SingleCase(case.name)) },
+                )
+            }
         }
+        ActiveCaseDescriptionHint(activeCases = option.activeCases, showCaseLabel = false)
     }
 }
 
@@ -493,6 +648,10 @@ private fun CheckboxCases(
                 )
             }
         }
+        ActiveCaseDescriptionHint(
+            activeCases = option.activeCases,
+            showCaseLabel = option.activeCases.size > 1,
+        )
         option.countRule?.let { rule ->
             Text(
                 text = rule.asString(),

@@ -84,6 +84,7 @@ import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaSwitch
+import com.aliothmoon.maafw.ui.components.PetitHelpCenterIconButton
 import com.aliothmoon.maafw.ui.components.currentRunLogVisibility
 import com.aliothmoon.maafw.ui.components.maaClickable
 
@@ -100,6 +101,7 @@ internal fun TasksSubTabBar(
     enabledTaskCount: Int,
     runLog: () -> RunLogSnapshot,
     onSelectTab: (TasksSubTab) -> Unit,
+    onOpenHelpCenter: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -114,6 +116,10 @@ internal fun TasksSubTabBar(
                     }
                 }
             }
+            PetitHelpCenterIconButton(
+                onClick = onOpenHelpCenter,
+                tint = MaterialTheme.colorScheme.primary,
+            )
         }
         HorizontalDivider(thickness = MaaDesignTokens.Separator.thickness, color = MaterialTheme.colorScheme.outlineVariant)
     }

@@ -1,111 +1,152 @@
-# Remote Control & Multi-Channel Notification Guide (QQ Bot / WeChat ClawBot / 14 Channels)
+# Remote Control & Multi-Channel Notification Guide (5 Bots & 14 Channels)
 
-[简体中文](../../zh/user/qqbot-guide.md) · **English** | [Home](../../../README.en.md) · [User Manual](manual.md) · [Backend Setup](setup-backends.md) · [Changelog](../../../CHANGELOG.en.md)
+[简体中文](../../zh/user/qqbot-guide.md) · **English** | [Home](../../../README.en.md) · [User Manual](manual.md) · [Backend Setup](setup-backends.md) · [Live Calibration](calibration-guide.md) · [Local MCP Guide](mcp-guide.md) · [Changelog](../../../CHANGELOG.en.md)
 
-This guide explains how to set up PetitMeow's **5 interactive remote bots** (QQ Official Bot v2, Telegram, Discord, KOOK, and WeChat ClawBot) and **14 notification channels** for safe remote start/stop, live fishing progress & daily summaries, custom action sequence triggers, hourly Star Order reminders, and radiant catch alerts.
+PetitMeow includes **5 two-way interactive remote bots** (`QQBot`, `Telegram`, `Discord`, `KOOK`, and `WeChatClawBot`) and **14 outbound notification channels** under **Settings -> Notifications & Remote Control**. Use them to start or stop profiles remotely, check live fishing catch rates and `06:00` daily profit summaries, receive Aggregator crop-price alerts, and get instant warnings on thermal pauses or 5-minute dry spells.
 
-> **Privacy & Security**: All remote listeners and push channels are **off by default** (zero silent networking). Secrets are encrypted via Android Keystore and excluded from cloud backups/device transfers. Every control command enforces constant-time sender verification and cross-task anti-crosstalk guards (R1–R5).
-
----
-
-## 1. QQ Official Bot (API v2) Setup
-
-### 1.1 QQ Open Platform Prerequisites
-
-1. Sign in to [QQ Open Platform](https://q.qq.com/), open your bot app, and copy your **AppID** and **AppSecret**.
-2. **Important Mobile Rule (Keep IP Allowlist Empty)**:
-   - Leave **Server IP Allowlist** empty. Mobile devices switch IPs between Wi-Fi and cellular, which triggers `11298` / `40023002` errors if fixed IPs are set.
-3. **Test Access & Proactive Messaging**:
-   - Add your QQ account under **Internal Test Numbers**;
-   - Open the bot profile card in mobile or desktop QQ and enable **Allow Proactive Messages**.
-4. In PetitMeow, go to **Settings → Notifications & Remote Control → QQ Official Bot**:
-   - Enter **AppID**;
-   - Enter **AppSecret** and tap **Save Secret**;
-   - Enable **DM Command Listener (WebSocket)** and wait until status shows Online.
-
-### 1.2 Binding Your Owner OpenID
-
-Except `/info` (`/信息`) for initial onboarding, every status, menu, remote start/stop, and fishing command enforces constant-time `MessageDigest.isEqual(ownerOpenId, senderOpenId)`:
-
-1. DM `/info` (or `/信息`) to your bot to receive your personal `user_openid`.
-2. Paste that `OpenID` into **Bound Receiver OpenID** in PetitMeow.
-3. **Unbound Protection**: While empty, any DM receives a polite binding guide while leaking **zero** profile, task, or fishing data.
-4. **Unauthorized Isolation**: Once bound, any other sender is politely refused with zero data leakage and zero side effects.
+> [!IMPORTANT]
+> **Security & Zero-Networking Default**:
+> Every bot listener and push channel is **off by default** and makes zero network requests until enabled. Tokens and secrets are encrypted via **Android Keystore** and excluded from Android cloud backups and device transfers. All interactive commands enforce constant-time sender verification (`MessageDigest.isEqual`), 10-minute `msg_id` replay deduplication, and **R1–R5 cross-task anti-crosstalk isolation** so alerts from an earlier run never leak into a new session.
 
 ---
 
-## 2. Remote Command Reference
+## 1. Interactive Remote Bot Setup (5 Platforms)
 
-All commands ignore leading/trailing spaces, letter case, and full-width spaces, supporting both English and Chinese aliases across QQ, Telegram, Discord, KOOK, and WeChat ClawBot:
+### 1.1 QQ Official Bot v2 (`QQBot`)
 
-### Core & Fishing Commands
+#### Step 1: Configure QQ Open Platform
 
-| Command | Aliases | Access | Description |
-| :--- | :--- | :--- | :--- |
-| `/info` | `/信息` | Open (sender's own OpenID only) | Shows your OpenID, binding status, App version, and gateway state |
-| `/menu` | `/help`, `/菜单`, `/帮助` | Bound Owner Only | Lists commands, profiles with `[Running]` / `[Idle]` badges, and 3-row quick buttons |
-| `/status` | `/状态` | Bound Owner Only | Live queue progress bar, current task, virtual display/FPS health, latest run, and today's fishing |
-| `/start [N]` | `/开始自动流 [N]`, `/开始任务 [N]`, `/开始 [N]` | Bound Owner Only | Starts the active profile (no arg) or `#N` (including custom sequences); blocks re-entry while running |
-| `/stop` | `/停止自动流`, `/停止任务`, `/停止` | Bound Owner Only | Dispatches a safe stop signal with stage summary; replies cleanly when idle |
-| `/fishing` | `/progress`, `/钓鱼进度` | Bound Owner Only | Shows active/latest session mode, elapsed time, casts/catches, rate/speed, rarity counts, rare species, and stop reason |
-| `/summary` | `/钓鱼小结` | Bound Owner Only | Shows today's (`06:00` game day) sessions, duration, casts/catches/rate, grouped rare species, and estimated profit |
+1. Sign in to [QQ Open Platform](https://q.qq.com/), create or select a bot application, and copy its **AppID** and **AppSecret**.
+2. **Leave Server IP Allowlist completely empty**: Phones change public IPs whenever switching between Wi-Fi, cellular towers, or carrier NAT. Putting a fixed IP in **Server IP Allowlist** causes immediate `11298` / `40023002` rejections.
+3. **Authorize your test account**:
+   - Add your personal QQ number under **Sandbox / Internal Test Numbers** (keep PetitMeow's **Legacy Sandbox Domain** toggle **Off** for modern QQ Open Platform apps).
+   - Add the bot as a friend in QQ, open the bot's profile card, and enable **Allow Proactive Messages**.
+   - Ensure C2C / private-message event intents are enabled so the WebSocket gateway does not return `4014`.
 
-### Profile & Task Flow Commands
+#### Step 2: Connect & Bind Your Owner OpenID in PetitMeow
 
-| Command | Aliases | Description |
-| :--- | :--- | :--- |
-| `/profiles` | `/flows`, `/方案` | List all profiles with active/running badge and enabled task counts |
-| `/flow [N]` | `/tasks`, `/任务流` | Inspect tasks, enabled flags, and key options in active or `#N` profile |
-| `/switch <N>` | `/select`, `/切换方案` | Switch the active profile (blocked while running) |
-| `/enable <taskN> [flowN]` | `/启用任务` | Enable a task and persist (blocked while running) |
-| `/disable <taskN> [flowN]` | `/禁用任务` | Disable a task and persist (blocked while running) |
-| `/move <from> <to>` | `/移动任务` | Reorder a task in the flow (blocked while running) |
-| `/run <taskN>` | `/单跑任务`, `/启动任务` | Run a single task from the active flow without mutating saved config |
+1. Open PetitMeow **Settings -> Notifications & Remote Control -> QQ Official Bot**.
+2. Paste **Bot AppID**, enter **Bot AppSecret**, and tap **Save Secret** (status changes to `Encrypted & Saved`).
+3. Leave **Bound Receiver OpenID** blank for a moment and turn on **DM Command Listener (WebSocket)**. Wait until status reads `Gateway: Online (/menu & remote control ready)`.
+4. Send `/info` (or `/信息`) to your bot in QQ private chat. The bot replies with your `user_openid`.
+5. Paste that string into **Bound Receiver OpenID** in PetitMeow.
+   - **While unbound**: Every command other than `/info` returns a short binding guide and exposes zero profile, queue, or fishing details.
+   - **Once bound**: Only your exact `OpenID` can query status or control tasks; any other sender is rejected with zero side effects.
 
----
+#### QQ Inline Keyboard & 3-Tier Format Fallback
 
-## 3. QQ Inline Keyboard & 3-Tier Seamless Degradation
+Sending `/menu` attaches a 3-row interactive QQ Bot API v2 command keyboard (`action.type = 2`):
 
-`/menu` attaches a 3-row QQ Bot API v2 command keyboard (`action.type = 2`, routed through the same constant-time auth and 10-minute `msg_id` deduplication):
-
-- **Row 1**: Quick start for the first 3 profiles (`Start 1` | `Start 2` | `Start 3`; use `/start [N]` for others)
+- **Row 1**: `Start 1` | `Start 2` | `Start 3` (use `/start [N]` in text for profile `#4` and above)
 - **Row 2**: `■ Stop Current` | `Status` | `Menu`
 - **Row 3**: `Fishing Progress` | `Fishing Summary`
 
-If your QQ Bot account lacks custom keyboard or native Markdown permissions, the client increments `msg_seq` and degrades automatically without dropping messages:
+Most personal QQ Bot apps do not have native Markdown (`msg_type = 2`) or custom keyboard permissions approved. PetitMeow handles this automatically by incrementing `msg_seq` and stepping down across three tiers without losing the reply:
 
-1. **Tier 1**: `msg_type = 2` (Native Markdown) + `keyboard` (Inline Keyboard)
-2. **Tier 2**: Strips `keyboard` and retries `msg_type = 2` (Markdown only)
-3. **Tier 3**: Retries `msg_type = 0` (Structured Plain Text Card)
+1. **Tier 1**: Native Markdown (`msg_type = 2`) + Inline Keyboard (`keyboard`)
+2. **Tier 2**: Native Markdown (`msg_type = 2`) without keyboard
+3. **Tier 3**: Structured Plain Text Card (`msg_type = 0`)
 
-> Selecting **Plain Text Card** in Settings skips probing and sends `msg_type = 0` directly.
+To skip Tier 1/2 probing altogether, switch **Message Format Mode** in QQ Bot settings from **Auto (Markdown First)** to **Plain Text Card** (or **Custom Template ID** if your bot owns an approved Markdown template).
+
+### 1.2 WeChat ClawBot (`WeChatClawBot`)
+
+- Pairs your device with WeChat ClawBot under **Settings -> Notifications & Remote Control -> WeChat ClawBot** for two-way session sync and WeChat push delivery.
+- Accepts the same slash commands (`/menu`, `/status`, `/start [N]`, `/stop`, `/fishing`, `/summary`, `/flow`) and pushes run summaries, hourly Star Order reminders, radiant/miracle catch alerts, and 5-minute no-catch alerts directly to WeChat.
+
+### 1.3 Telegram Bot (`Telegram`)
+
+1. Create a bot via `@BotFather` to get your Bot Token, and obtain your numeric user/chat ID.
+2. Enter the Bot Token and authorized Chat ID under **Settings -> Notifications & Remote Control -> Telegram**, then enable the command listener.
+3. Uses outbound `getUpdates` long polling (no public webhook or port forwarding needed on your phone), registers slash commands automatically via `setMyCommands`, attaches `inline_keyboard` quick buttons, and folds long diagnostic excerpts inside `<blockquote expandable>`.
+
+### 1.4 Discord Bot (`Discord`)
+
+1. Create an application in the Discord Developer Portal, copy the **Bot Token**, enable Message Content Intent if using text commands in channels, and invite the bot to your private server (or DM it).
+2. Configure the Bot Token, target channel/DM recipient, and authorized owner User ID under **Settings -> Notifications & Remote Control -> Discord**.
+3. Connects over **Discord Gateway v10**, rendering semantic-color Rich Embeds, live queue progress bars, and clickable `ActionRow` control buttons.
+
+### 1.5 KOOK Bot (`KOOK`)
+
+1. Create a bot in the KOOK Developer Center (WebSocket mode) and copy its **Bot Token**.
+2. Paste the Bot Token and authorized user/channel target under **Settings -> Notifications & Remote Control -> KOOK**.
+3. Connects via WebSocket (`compress=0`) and sends `type=10` `CardMessage` layouts with `action-group` buttons, falling back automatically to `type=9` `KMarkdown` if card rendering is rejected.
 
 ---
 
-## 4. WeChat ClawBot & 14 Notification Channels
+## 2. Remote Slash Command Reference
 
-### 4.1 Interactive Remote Bot Platforms (5)
+All 5 interactive bots accept the exact same command set. Parsing ignores letter case, leading/trailing spaces, and full-width spaces, and supports both English and Chinese aliases:
 
-- **QQ Official Bot v2**: WebSocket listener + Native Markdown + 3-row Inline Keyboard + 3-tier fallback.
-- **WeChat ClawBot (New in v0.3.11)**: WeChat push & session sync with hourly Star Order alerts, no-catch/radiant alerts, and run summaries.
-- **Telegram Bot**: `getUpdates` long polling + `<blockquote expandable>` for long logs + `inline_keyboard` + `setMyCommands`.
-- **Discord Bot / Webhook**: Gateway v10 + semantic-color Rich Embeds + progress bars + ActionRow buttons.
-- **KOOK Bot**: WebSocket (`compress=0`) + `type=10` CardMessage with `action-group` buttons (fallback to `type=9` KMarkdown).
+### 2.1 Status, Control & Fishing Commands
 
-### 4.2 Push Channels & Alert Isolation (14 Channels Total)
+| Command | Accepted Aliases | Access | What It Returns or Executes |
+| :--- | :--- | :--- | :--- |
+| `/info` | `/信息` | Open (returns caller's own ID only) | Sender OpenID/UserID, binding match state, PetitMeow version, and gateway health. |
+| `/menu` | `/help`, `/菜单`, `/帮助` | Bound Owner | Command cheat-sheet, profile list with `[Running]` / `[Idle]` tags, and interactive quick buttons. |
+| `/status` | `/状态` | Bound Owner | Active profile, elapsed time, queue progress counts (`OK` / `Failed` / `Blocked` / `Skipped` / `Retries`), current task step, virtual display & live FPS (`avg` / `P95`), latest run outcome, and today's fishing totals. |
+| `/start [N]` | `/开始自动流 [N]`, `/开始任务 [N]`, `/开始 [N]` | Bound Owner | Launches the active profile (no argument) or profile `#N` (1-indexed, including custom action sequences). Rejects re-entry if a flow is already running. |
+| `/stop` | `/停止自动流`, `/停止任务`, `/停止` | Bound Owner | Sends a clean stop signal to the active runner, releases all touch contacts, and reports the stop stage. |
+| `/fishing` | `/progress`, `/钓鱼进度` | Bound Owner | Active or most recent fishing session: mode (Coastal / River / Inland Pond / Six-Pond / Bazaar Bridge / Fixed Spot / Auto Reel), elapsed time, casts vs catches, catch rate & hourly speed, rarity split (Gold / Purple / Normal / Radiant), rare species names, and stop reason. |
+| `/summary` | `/钓鱼小结` | Bound Owner | Today's (`06:00` game day) aggregated sessions, total duration, casts/catches/rate, grouped rare species, and `loomix.fun` estimated **Direct Sell vs Fish Soup** coin profit. |
 
-Also supports **ServerChan (Turbo / 3), Gotify, DingTalk, WeCom, Feishu, Bark, SMTP Email (responsive HTML card + CID screenshot + plain-text fallback), Qmsg / QmsgV3, and Custom Webhooks**:
+### 2.2 Profile & Queue Management Commands
 
-- **ServerChan / Gotify**: Compact GFM Markdown fishing tables (strictly zero raw HTML in ServerChan).
-- **DingTalk**: Preserves unescaped `[MaaFwApp]` keyword prefix and `"  \n"` line breaks.
-- **Bark**: JSON POST `/push` with `title`, `subtitle`, `body`, `group`, and `level`.
-- **Alerts & Anti-Crosstalk (R1–R5)**: Supports run completion/failure, **hourly Star Order reminders**, **radiant/miracle catch alerts**, **no-catch alerts**, and thermal-pause alerts; R1–R5 cross-task isolation prevents stale status from leaking between consecutive runs.
+Flow-editing commands are locked while a task is actively running; send `/stop` first before mutating a profile.
+
+| Command | Accepted Aliases | What It Does |
+| :--- | :--- | :--- |
+| `/profiles` | `/flows`, `/方案` | Lists all saved profiles with `[Active]` / `[Running]` badges and `enabled/total` task counts. |
+| `/flow [N]` | `/tasks`, `/任务流` | Lists every task `#1..#K`, its `On`/`Off` toggle state, and key options in the active profile (or profile `#N`). |
+| `/switch <N>` | `/select`, `/切换方案` | Switches the active profile to `#N` and persists the selection. |
+| `/enable <taskN> [flowN]` | `/启用任务` | Enables task `#taskN` in the active profile (or `#flowN`) and saves. |
+| `/disable <taskN> [flowN]` | `/禁用任务` | Disables task `#taskN` in the active profile (or `#flowN`) and saves. |
+| `/move <from> <to>` | `/移动任务` | Moves task `#from` to position `#to` in the active profile queue. |
+| `/run <taskN>` | `/单跑任务`, `/启动任务` | Runs task `#taskN` from the active profile as a one-off job without altering saved checkboxes. |
 
 ---
 
-## 5. Troubleshooting
+## 3. Complete 14-Channel Notification Catalog
 
-- **`11298` / `40023002` (IP Allowlist)**: Clear the Server IP Allowlist in QQ Open Platform.
-- **`4014` (Disallowed Intents)**: Verify C2C/group message event intents are enabled in QQ Open Platform.
-- **`40054013` (Proactive Rejected)**: Enable Allow Proactive Messages on the bot profile card in QQ.
-- **No Buttons Displayed**: Your bot account lacks custom keyboard permission; automatic degradation delivered Markdown/plain text, and text commands work identically.
+PetitMeow ships **14 real notification providers** (defined in `NotificationProviderCatalog.kt`, matching the exact display order in **Settings -> Notifications & Remote Control**). Use `CustomWebhook` if you relay messages to other self-hosted or third-party HTTP endpoints.
+
+| # | Channel ID | Type | Format & Configuration Details |
+| ---: | :--- | :--- | :--- |
+| 1 | `ServerChan` | One-way Push | Supports both ServerChan Turbo (`sctapi.ftqq.com`) and ServerChan 3 (`SendKey`). Formats fishing stats as compact GFM Markdown tables with zero raw HTML. |
+| 2 | `Telegram` | Two-way Bot & Push | Bot API push + optional `getUpdates` interactive command listener (`inline_keyboard` & `<blockquote expandable>`). |
+| 3 | `Discord` | Two-way Bot & Push | Bot token push + optional Gateway v10 listener with semantic-color Rich Embeds and `ActionRow` buttons. |
+| 4 | `DingTalk` | One-way Push | Custom group robot webhook (optional HMAC-SHA256 secret signing); preserves the unescaped `[MaaFwApp]` keyword prefix and `"  \n"` Markdown line breaks. |
+| 5 | `KOOK` | Two-way Bot & Push | Bot API push + optional WebSocket (`compress=0`) command listener using `CardMessage` / `KMarkdown`. |
+| 6 | `Discord Webhook` | One-way Push | Standalone channel webhook URL delivery (no bot application or Gateway connection required). |
+| 7 | `SMTP` | One-way Email | Direct SMTP/SMTPS submission delivering responsive HTML summary cards, CID-embedded UID-masked screenshots, and a `text/plain` fallback part. |
+| 8 | `Bark` | One-way iOS Push | JSON `POST /push` supporting custom server URLs, device key, `title`, `subtitle`, `body`, `group`, and interruption `level`. |
+| 9 | `Qmsg` | One-way QQ Push | Legacy Qmsg HTTP push endpoint for quick one-way QQ notices. |
+| 10 | `QmsgV3` | One-way QQ Push | Qmsg v3 endpoint with updated token/key payload format. |
+| 11 | `Gotify` | One-way Self-Hosted | Self-hosted Gotify server URL + App Token with GFM Markdown extras enabled. |
+| 12 | `CustomWebhook` | One-way Generic HTTP | Custom `POST` webhook with templated JSON headers and body variables for Home Assistant, n8n, or third-party relays. |
+| 13 | `QQBot` | Two-way Bot & Push | QQ Official Bot API v2 proactive C2C push + WebSocket command listener with 3-tier Markdown/Plain-Text degradation. |
+| 14 | `WeChatClawBot` | Two-way Bot & Push | WeChat ClawBot push and bidirectional remote command sync. |
+
+### Supported Alert Events
+
+You can toggle individual alert types per workflow:
+
+- **Queue Completion & Failure Summaries**: Final task breakdown (`OK` / `Failed` / `Blocked`), elapsed duration, primary error hint, and UID-masked failure snapshot (on supported image-capable channels).
+- **Hourly Star Order Reminders**: Periodic reminders to check refreshed Star Orders outside your configured DND windows.
+- **Radiant Catch & Miracle Feast Alerts**: Fired when OCR/vision records a radiant creature catch or a Miracle Feast dish.
+- **5-Minute No-Catch Warning**: Triggered by `PondFish_NoCatchNotify` / `SixPond_NoCatchNotify` / `CoastalFish_NoCatchStopMin` when patrol fishing stalls without catches (automatically excluding pause, reconnect, and unstuck time).
+- **Thermal Guard Pause & Aggregator Price Alerts**: Notifies you when Smart Thermal Guard pauses execution at `45°C`, or when a manual/triggered check in **Aggregator Plaza -> Price Alerts** hits your target crop price.
+
+---
+
+## 4. Troubleshooting Remote Control & Push
+
+| Error / Symptom | Root Cause | Exact Fix |
+| :--- | :--- | :--- |
+| **`11298` or `40023002`** (QQ Bot IP blocked) | Fixed IP entries exist in QQ Open Platform's **Server IP Allowlist**, and your phone's IP changed. | Log in to [q.qq.com](https://q.qq.com/), clear **Server IP Allowlist** completely, save, and tap **Reconnect** in PetitMeow. |
+| **`4014`** (Disallowed Intents) | Your QQ Bot app has not enabled C2C / group message event intents. | Enable private/group message intents in QQ Open Platform -> Bot Events, then reconnect the WebSocket listener. |
+| **`4914` / `4915`** (Auto-reconnect stopped) | `4914`: Bot is restricted to sandbox/offline state; `4915`: Bot was suspended on QQ Open Platform. | Add your QQ account to **Internal Test Numbers** (for `4914`) or check platform review notices in QQ Open Platform. |
+| **`40054013`** (Proactive message rejected) | Receiver has not friended the QQ Bot or has not enabled proactive DMs. | Add the bot as a friend in QQ, open its profile card, and toggle on **Allow Proactive Messages**. |
+| **Replies arrive as plain text with no buttons** | Personal QQ Bot accounts usually lack custom `keyboard` and native `msg_type = 2` approval. | Normal 3-tier fallback behavior. Set **Message Format Mode** to **Plain Text Card** to skip Tier 1/2 retries; all text commands (`/start 1`, `/stop`, `/status`) work identically. |
+| **Gateway drops when the phone screen locks** | OEM battery killer suspended the WebSocket foreground service, or Android 14+ denied background FGS start. | Set PetitMeow battery usage to **Unrestricted**, enable **Autostart** (see [Backend Setup Guide](setup-backends.md#5-oem-background-keep-alive--game-booster-pitfalls)), and reopen PetitMeow once to restart `qqbot_fgs` cleanly. |
+| **DingTalk webhook returns keyword mismatch** | Your DingTalk custom robot uses keyword security without `[MaaFwApp]` (or HMAC signing is misconfigured). | Add `MaaFwApp` to the DingTalk robot's allowed keywords, or switch the robot to HMAC-SHA256 signing secret mode. |

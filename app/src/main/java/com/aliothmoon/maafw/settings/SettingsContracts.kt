@@ -62,6 +62,8 @@ data class SettingsUiState(
     val disableLivePreview: Boolean = false,
     val volumeKeyEmergencyStop: Boolean = true,
     val autoFetchAnnouncements: Boolean = true,
+    val settingsLoaded: Boolean = false,
+    val firstRunWizardCompleted: Boolean = false,
 )
 
 /** 手机极速模型（`mobile_exp/`）对单个模型的生效接管模式，严格对齐 C++ 运行时路由。 */
@@ -293,6 +295,7 @@ sealed interface SettingsIntent {
     data class SetShutdownAfterTaskEnabled(val enabled: Boolean) : SettingsIntent
     data class SetDisableLivePreview(val disabled: Boolean) : SettingsIntent
     data class SetVolumeKeyEmergencyStop(val enabled: Boolean) : SettingsIntent
+    data class SetFirstRunWizardCompleted(val completed: Boolean) : SettingsIntent
     /** 重置全部默认配置（含全局偏好、任务选项、壁纸/语言与实机框选校准，保留历史统计与 CDK） */
     data object ResetAllDefaults : SettingsIntent
     data object CheckUpdate : SettingsIntent

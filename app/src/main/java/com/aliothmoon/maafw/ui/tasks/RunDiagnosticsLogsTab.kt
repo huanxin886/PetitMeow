@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +18,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -26,24 +29,36 @@ import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.constant.AppFiles
+import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.diagnostics.DiagnosticAction
+import com.aliothmoon.maafw.diagnostics.HelpErrorEntry
+import com.aliothmoon.maafw.diagnostics.HelpIndexDocument
+import com.aliothmoon.maafw.diagnostics.HelpIndexRepository
+import com.aliothmoon.maafw.diagnostics.ObsErrorStrings
+import com.aliothmoon.maafw.i18n.AppLocales
 import com.aliothmoon.maafw.i18n.resolve
 import com.aliothmoon.maafw.runner.LogSeverityFilter
 import com.aliothmoon.maafw.runner.RunLogFilterState
@@ -64,9 +79,12 @@ import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.logs.LogConsoleBar
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
+import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
-/** 诊断弹窗「错误与日志」页：按级别筛选错误/警告、展示失败任务诊断卡与排查建议，并支持复制脱敏摘要/JSONL */
+/** 诊断弹窗「错误与日志」页：按级别筛选错误/警告、展示 87 结构化错码自愈排障卡，并支持复制脱敏摘要/JSONL */
 @Composable
 internal fun ErrorsAndLogsTab(
     report: RunDiagnosticReport?,
@@ -74,8 +92,20 @@ internal fun ErrorsAndLogsTab(
     isLiveReport: Boolean,
     focusTaskId: String?,
     onCopyRedacted: (String) -> Unit,
+    onExecuteAction: (DiagnosticAction, RunTaskDiagnostic, String, String) -> Unit = { _, _, _, _ -> },
+    onOpenOfficialDoc: (String, String, Boolean) -> Unit = { _, _, _ -> },
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isEnglish = remember(configuration) {
+        AppLocales.currentProjectTag().equals("en", ignoreCase = true)
+    }
+    val helpIndex by produceState<HelpIndexDocument?>(initialValue = null) {
+        value = withContext(MaaDispatchers.IO) {
+            val piRoot = runCatching { File(AppPaths.ROOT, AppFiles.PI_DIR) }.getOrNull()
+            HelpIndexRepository.load(piRoot)
+        }
+    }
     val scheme = MaterialTheme.colorScheme
     val palette = MaaTheme.palette
     var copied by remember { mutableStateOf(false) }
@@ -331,11 +361,17 @@ internal fun ErrorsAndLogsTab(
             }
         } else {
             itemsIndexed(failedTasks, key = { idx, t -> "err_${idx}_${t.taskId}" }) { _, task ->
-                val hintKind = RunDiagnosticsStore.classifyErrorHint(
-                    errorCode = task.errorCode,
-                    errorMessage = task.errorMessage,
-                    failureNode = task.failureNode,
-                )
+                val rawCode = task.errorCode?.trim()?.takeIf(String::isNotEmpty)
+                val obsMeta = remember(rawCode) { ObservabilityErrorCode.lookup(rawCode) }
+                val helpEntry = remember(rawCode, helpIndex) { helpIndex?.findError(rawCode) }
+                val structuredKnown = rawCode != null && (obsMeta != null || helpEntry != null)
+                val hintKind = remember(task.errorCode, task.errorMessage, task.failureNode) {
+                    RunDiagnosticsStore.classifyErrorHint(
+                        errorCode = task.errorCode,
+                        errorMessage = task.errorMessage,
+                        failureNode = task.failureNode,
+                    )
+                }
                 val highlighted = !focusTaskId.isNullOrBlank() &&
                     (task.taskId == focusTaskId || task.label == focusTaskId)
                 Surface(
@@ -368,7 +404,7 @@ internal fun ErrorsAndLogsTab(
                                 color = scheme.onErrorContainer,
                                 modifier = Modifier.weight(1f),
                             )
-                            task.errorCode?.takeIf(String::isNotBlank)?.let { code ->
+                            rawCode?.let { code ->
                                 TaskInlineBadge(
                                     label = stringResource(R.string.diag_error_code_fmt, code),
                                     contentColor = scheme.onError,
@@ -395,34 +431,109 @@ internal fun ErrorsAndLogsTab(
                                 color = scheme.onErrorContainer,
                             )
                         }
-                        Surface(
-                            shape = RoundedCornerShape(MaaTheme.style.radii.inner),
-                            color = scheme.surface.copy(alpha = 0.85f),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(MaaDesignTokens.Spacing.sm),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.Top,
+                        if (structuredKnown) {
+                            StructuredErrorGuidanceCard(
+                                code = rawCode,
+                                obsHintKey = obsMeta?.userHintKey,
+                                obsActionKey = obsMeta?.nextActionKey,
+                                helpEntry = helpEntry,
+                                isEnglish = isEnglish,
+                                onPrimaryAction = { action, target, slug ->
+                                    onExecuteAction(action, task, target, slug)
+                                },
+                                onOpenOfficialDoc = { slug, code ->
+                                    onOpenOfficialDoc(slug, code, isEnglish)
+                                },
+                            )
+                        } else {
+                            // 仅当旧日志无结构化 errorCode 或未收录未知码时回落关键词启发式提示
+                            Surface(
+                                shape = RoundedCornerShape(MaaTheme.style.radii.inner),
+                                color = scheme.surface.copy(alpha = 0.85f),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Lightbulb,
-                                    contentDescription = null,
-                                    tint = MaaTheme.palette.warning.content,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = stringResource(R.string.diag_error_hint_label),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaaTheme.palette.warning.content,
-                                    )
-                                    Text(
-                                        text = errorHintText(hintKind),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = scheme.onSurface,
-                                    )
+                                Column(
+                                    modifier = Modifier.padding(MaaDesignTokens.Spacing.sm),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Lightbulb,
+                                            contentDescription = null,
+                                            tint = MaaTheme.palette.warning.content,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = stringResource(R.string.diag_error_hint_label),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaaTheme.palette.warning.content,
+                                            )
+                                            Text(
+                                                text = if (rawCode != null) {
+                                                    stringResource(ObsErrorStrings.userHintRes(null))
+                                                } else {
+                                                    errorHintText(hintKind)
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = scheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                    if (rawCode != null) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                                            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                                        ) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    onExecuteAction(
+                                                        DiagnosticAction.EXPORT_DIAG_BUNDLE,
+                                                        task,
+                                                        "",
+                                                        ObsErrorStrings.DEFAULT_DOC_SLUG,
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Build,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = stringResource(ObsErrorStrings.nextActionRes(null)),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onOpenOfficialDoc(
+                                                        ObsErrorStrings.DEFAULT_DOC_SLUG,
+                                                        rawCode,
+                                                        isEnglish,
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = stringResource(R.string.diag_open_official_doc),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -497,6 +608,159 @@ internal fun ErrorsAndLogsTab(
                             lineHeight = 16.sp,
                         ),
                         color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * L1 结构化错误码排障卡：消费编译期强类型 [ObsErrorStrings] + 离线 [HelpIndexRepository]，
+ * 呈现精确人话原因、1-3 步离线排障步骤、封闭 [DiagnosticAction] 一键修复按钮与受信官网图文深链。
+ */
+@Composable
+private fun StructuredErrorGuidanceCard(
+    code: String,
+    obsHintKey: String?,
+    obsActionKey: String?,
+    helpEntry: HelpErrorEntry?,
+    isEnglish: Boolean,
+    onPrimaryAction: (DiagnosticAction, String, String) -> Unit,
+    onOpenOfficialDoc: (String, String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val palette = MaaTheme.palette
+    val localeCopy = helpEntry?.localized(isEnglish)
+
+    val titleText = localeCopy?.title?.takeIf(String::isNotBlank)
+    val hintRes = ObsErrorStrings.userHintResOrNull(obsHintKey)
+    val hintText = when {
+        hintRes != null -> stringResource(hintRes)
+        !localeCopy?.hint.isNullOrBlank() -> localeCopy.hint
+        else -> stringResource(ObsErrorStrings.userHintRes(null))
+    }
+    val causeText = localeCopy?.cause?.takeIf { it.isNotBlank() && it != hintText }
+    val steps = localeCopy?.steps.orEmpty()
+
+    val resolvedAction = helpEntry?.resolvedAction() ?: ObsErrorStrings.actionForErrorCode(code)
+    val actionTarget = helpEntry?.actionTarget?.takeIf(String::isNotBlank)
+        ?: ObsErrorStrings.actionTargetForErrorCode(code)
+    val docSlug = helpEntry?.docSlug?.takeIf(String::isNotBlank)
+        ?: ObsErrorStrings.docSlugForErrorCode(code)
+
+    val actionRes = ObsErrorStrings.nextActionResOrNull(obsActionKey)
+    val actionLabel = when {
+        actionRes != null -> stringResource(actionRes)
+        !localeCopy?.nextActionLabel.isNullOrBlank() -> localeCopy.nextActionLabel
+        else -> ""
+    }
+    val showPrimaryAction = resolvedAction != DiagnosticAction.NONE &&
+        resolvedAction != DiagnosticAction.OPEN_OFFICIAL_DOC &&
+        actionLabel.isNotBlank()
+
+    Surface(
+        shape = RoundedCornerShape(MaaTheme.style.radii.inner),
+        color = scheme.surface.copy(alpha = 0.88f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(MaaDesignTokens.Spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lightbulb,
+                    contentDescription = null,
+                    tint = palette.warning.content,
+                    modifier = Modifier.size(16.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = titleText ?: stringResource(R.string.diag_error_hint_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.warning.content,
+                    )
+                    Text(
+                        text = hintText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurface,
+                    )
+                }
+            }
+
+            if (causeText != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.diag_error_cause_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = causeText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (steps.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.diag_error_steps_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    steps.forEachIndexed { idx, step ->
+                        Text(
+                            text = "${idx + 1}. $step",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurface,
+                        )
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+            ) {
+                if (showPrimaryAction) {
+                    FilledTonalButton(
+                        onClick = { onPrimaryAction(resolvedAction, actionTarget, docSlug) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Build,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = actionLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = { onOpenOfficialDoc(docSlug, code) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.diag_open_official_doc),
+                        style = MaterialTheme.typography.labelMedium,
                     )
                 }
             }

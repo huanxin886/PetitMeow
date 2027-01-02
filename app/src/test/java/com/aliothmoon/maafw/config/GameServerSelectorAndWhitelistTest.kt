@@ -50,7 +50,11 @@ class GameServerSelectorAndWhitelistTest {
         val def = ready.definition
 
         assertEquals(
-            listOf(GameServerPackageResolver.OPTION_GLOBAL_SERVER, "Global_FootprintsUnifiedPolicy"),
+            listOf(
+                GameServerPackageResolver.OPTION_GLOBAL_SERVER,
+                "AllowGameCacheRead",
+                "Global_FootprintsUnifiedPolicy",
+            ),
             def.globalOptionNames,
         )
         val taskManifest = Json.parseToJsonElement(File(piRoot, "manifest.json").readText())

@@ -166,12 +166,13 @@ fun MaaModalSheet(
     }
 }
 
-/** 无拖拽把手 sheet 的统一标题栏：可选返回键 + 标题 + 关闭钮（M3 默认 ≥48dp 触控） */
+/** 无拖拽把手 sheet 的统一标题栏：可选返回键 + 标题 + 可选尾部动作 + 关闭钮（M3 默认 ≥48dp 触控） */
 @Composable
 fun MaaSheetHeader(
     title: String,
     onClose: () -> Unit,
     onBack: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -187,6 +188,7 @@ fun MaaSheetHeader(
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.weight(1f),
         )
+        trailing?.invoke()
         IconButton(onClick = onClose) {
             Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.common_close))
         }

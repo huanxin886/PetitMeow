@@ -2,23 +2,29 @@ package com.aliothmoon.maafw.settings.search
 
 import android.os.SystemClock
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.diagnostics.HelpIndexDocument
+import com.aliothmoon.maafw.domain.OptionDefinition
 import com.aliothmoon.maafw.domain.OptionEditorState
 import com.aliothmoon.maafw.domain.OptionSectionState
+import com.aliothmoon.maafw.domain.ProjectDefinition
+import com.aliothmoon.maafw.domain.casesOrEmpty
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextFromProject
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.ui.navigation.Routes
+import com.aliothmoon.maafw.util.PinyinSearch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.text.Normalizer
+import java.util.Locale
 
 /**
- * 设置搜索（移植自 MaaMeow 的 SettingSearch）
+ * 统一搜索索引与匹配引擎（兼容原 SettingSearch 全部反射契约）
  *
- * 索引手写、锚点手贴：没有代码生成，靠 `SettingSearchContractTest` 扫源码保证
- * 「索引里的每个锚点都真有一个 `SettingSearchTarget` 贴着」。
- * 和 MaaMeow 的区别：FwApp 一半设置来自 PI（`setting[]` 分区与各类 option），
- * 那部分在运行时由 [SettingSearchIndex.projectEntries] 现生成，文案是 PI 自己的，所以标题用 [UiText] 而不是 resId
+ * - 静态设置条目：锚点手贴，由 `SettingSearchTest` 反射扫描保证「77 枚常量都有对应 `SettingSearchTarget`」；
+ * - 动态业务条目：任务（63）、任务选项及全局条件子项（覆盖全部 436 项）、错误码（125）与工作台/离线场景指南
+ *   均通过 [SettingSearchIndex.dynamicEntries] 运行时构建，绝不写入 [SettingAnchors] 常量或 [SettingSearchIndex.staticEntries]。
  */
 
 /** 设置页可折叠分区的定位键；PI 分区的键由 [projectSection] 现拼 */
@@ -46,7 +52,11 @@ object SettingsSections {
     fun projectSection(sectionName: String) = "${PI_PREFIX}section.$sectionName"
 }
 
-/** 手写条目的锚点；值只要全局唯一，契约测试按常量名去源码里找 `SettingSearchTarget(SettingAnchors.X` */
+/**
+ * 手写条目的锚点；值只要全局唯一，契约测试按常量名去源码里找 `SettingSearchTarget(SettingAnchors.X`
+ *
+ * 严禁向本对象新增动态条目的 `const val` 常量；动态锚点一律通过下方工厂函数生成。
+ */
 object SettingAnchors {
     const val USER_GUIDE = "guide.user_guide"
     const val AUTO_CHECK_UPDATE = "update.auto_check"
@@ -131,6 +141,24 @@ object SettingAnchors {
     const val TOUCH_PREVIEW = "tasks.touch_preview"
 
     fun projectOption(scope: String, optionName: String) = "$scope.option.$optionName"
+
+    fun taskDetail(taskName: String) = "task.$taskName"
+
+    fun taskOption(taskName: String, optionName: String) = "task.$taskName.option.$optionName"
+
+    fun errorCode(code: String) = "error.$code"
+
+    fun workbenchGuide(topicId: String, isHelpScene: Boolean = false) =
+        if (isHelpScene) "guide.scene.$topicId" else "guide.workbench.$topicId"
+}
+
+/** 统一搜索结果的五大分类（按 UI 折叠展示顺序声明） */
+enum class SearchResultCategory {
+    SETTINGS,
+    TASKS,
+    TASK_OPTIONS,
+    ERROR_CODES,
+    WORKBENCH_GUIDES,
 }
 
 /** 条目在哪；[path] 是结果下方那行面包屑 */
@@ -155,7 +183,46 @@ sealed interface SettingLocation {
         override val path: List<UiText> =
             listOf(uiTextOf(R.string.nav_tasks), uiTextOf(R.string.runner_quick_options))
     }
+
+    /** 任务详情：跳转任务页并定位/高亮对应任务 */
+    data class TaskDetail(
+        val taskName: String,
+        override val path: List<UiText> = listOf(uiTextOf(R.string.nav_tasks)),
+    ) : SettingLocation
+
+    /** 单任务参数：跳转任务页并打开对应任务参数弹窗 */
+    data class TaskOption(
+        val taskName: String,
+        val optionName: String,
+        override val path: List<UiText> = listOf(uiTextOf(R.string.nav_tasks)),
+    ) : SettingLocation
+
+    /** 离线排障错误码卡片：打开对应错误码的排障详情抽屉/弹窗 */
+    data class ErrorCodeCard(
+        val code: String,
+        override val path: List<UiText> = listOf(uiTextOf(R.string.settings_section_log_diagnostics)),
+    ) : SettingLocation
+
+    /** 工作台速查卡或 L3 离线场景帮助卡 */
+    data class WorkbenchGuide(
+        val topicId: String,
+        val isHelpScene: Boolean = false,
+        override val path: List<UiText> = listOf(uiTextOf(R.string.settings_section_user_guide)),
+    ) : SettingLocation
 }
+
+val SettingLocation.category: SearchResultCategory
+    get() = when (this) {
+        is SettingLocation.Section,
+        is SettingLocation.Page,
+        is SettingLocation.Home,
+        SettingLocation.TasksQuickOptions,
+        -> SearchResultCategory.SETTINGS
+        is SettingLocation.TaskDetail -> SearchResultCategory.TASKS
+        is SettingLocation.TaskOption -> SearchResultCategory.TASK_OPTIONS
+        is SettingLocation.ErrorCodeCard -> SearchResultCategory.ERROR_CODES
+        is SettingLocation.WorkbenchGuide -> SearchResultCategory.WORKBENCH_GUIDES
+    }
 
 /** 条目只在某些条件下才渲染；不满足就别出现在结果里，否则点了定位不到 */
 enum class SearchCondition { PIP_SUPPORTED, TELEMETRY_DECLARED, BACKGROUND_MODE, FOREGROUND_MODE, FOREGROUND_ALLOWED, CONTROLLER_CHOICE, VDM_SUPPORTED }
@@ -171,6 +238,12 @@ data class SettingSearchEntry(
     val description: UiText? = null,
     val keywords: UiText? = null,
     val condition: SearchCondition? = null,
+)
+
+/** 单个搜索分类下的命中分组，供 LazyColumn 折叠与 Top-5 截断使用 */
+data class SearchResultGroup(
+    val category: SearchResultCategory,
+    val items: List<SearchableSetting>,
 )
 
 /** 只收常显项：依赖其它开关才出现的子项定位不到，交给父项 */
@@ -457,6 +530,271 @@ object SettingSearchIndex {
         )
     }
 
+    /**
+     * 汇总全量动态条目：63 任务 + 全部任务选项与全局条件子项（覆盖 436 项）+ 125 错误码 + 工作台/离线场景指南。
+     *
+     * 绝不写入 [SettingAnchors] 或 [staticEntries]，保证 `SettingSearchTest` 反射契约零破坏。
+     */
+    fun dynamicEntries(
+        project: ProjectDefinition?,
+        helpIndex: HelpIndexDocument?,
+        isEnglish: Boolean,
+    ): List<SettingSearchEntry> = buildList {
+        if (project != null) {
+            addAll(globalConditionalOptionEntries(project))
+            addAll(taskEntries(project, helpIndex))
+            addAll(taskOptionEntries(project))
+        }
+        if (helpIndex != null) {
+            addAll(errorCodeEntries(helpIndex, isEnglish))
+            addAll(workbenchAndSceneEntries(helpIndex, isEnglish))
+        }
+    }
+
+    /** 63 项 PI 自动化任务搜索条目（含任务 ID、组别与说明，支持双语与拼音检索）。 */
+    fun taskEntries(
+        project: ProjectDefinition,
+        helpIndex: HelpIndexDocument? = null,
+    ): List<SettingSearchEntry> {
+        val groupsByName = project.groups.associateBy { it.name }
+        return project.tasks.map { task ->
+            val groupName = task.groups.firstOrNull()
+            val groupLabel = groupName?.let { groupsByName[it]?.label }?.takeIf(String::isNotBlank)
+            val helpSummary = helpIndex?.findTask(task.name)
+            val path = buildList {
+                add(uiTextOf(R.string.nav_tasks))
+                if (groupLabel != null) add(uiTextFromProject(groupLabel))
+            }
+            val keywords = buildList {
+                add(task.name)
+                if (task.entry != task.name) add(task.entry)
+                if (groupName != null) add(groupName)
+                if (groupLabel != null) add(groupLabel)
+                add(task.maturity.name)
+                helpSummary?.label?.takeIf { it.isNotBlank() && it != task.label }?.let(::add)
+            }.joinToString(" ")
+
+            SettingSearchEntry(
+                title = uiTextFromProject(task.label.ifBlank { task.name }),
+                location = SettingLocation.TaskDetail(taskName = task.name, path = path),
+                anchor = SettingAnchors.taskDetail(task.name),
+                description = task.description?.takeIf(String::isNotBlank)?.let(::uiTextFromProject),
+                keywords = uiTextFromProject(keywords),
+            )
+        }
+    }
+
+    /**
+     * 全部任务直属及条件子选项（DFS 展开，防环），点击后经 [SettingLocation.TaskOption] 定位至对应任务参数弹窗。
+     */
+    fun taskOptionEntries(project: ProjectDefinition): List<SettingSearchEntry> = buildList {
+        for (task in project.tasks) {
+            val taskLabel = task.label.ifBlank { task.name }
+            val path = listOf(uiTextOf(R.string.nav_tasks), uiTextFromProject(taskLabel))
+            val visited = linkedSetOf<String>()
+
+            fun visitOption(optName: String) {
+                if (!visited.add(optName)) return
+                val opt = project.options[optName] ?: return
+                add(
+                    SettingSearchEntry(
+                        title = uiTextFromProject(opt.label.ifBlank { opt.name }),
+                        location = SettingLocation.TaskOption(
+                            taskName = task.name,
+                            optionName = opt.name,
+                            path = path,
+                        ),
+                        anchor = SettingAnchors.taskOption(task.name, opt.name),
+                        description = opt.description?.takeIf(String::isNotBlank)?.let(::uiTextFromProject),
+                        keywords = uiTextFromProject(buildOptionKeywords(opt, ownerHint = "${task.name} $taskLabel")),
+                    ),
+                )
+                for (case in opt.casesOrEmpty()) {
+                    for (child in case.childOptionNames) {
+                        visitOption(child)
+                    }
+                }
+            }
+
+            for (rootOpt in task.optionNames) {
+                visitOption(rootOpt)
+            }
+        }
+    }
+
+    /**
+     * 全局选项的条件子项（如 `Game_CustomPackage`、`Global_FootprintsUnifiedScheduleTime`）：
+     * 借父全局选项锚点落回设置页，使 `project.options` 全量 436 项覆盖率达到 100%。
+     */
+    fun globalConditionalOptionEntries(project: ProjectDefinition): List<SettingSearchEntry> = buildList {
+        val sectionByGlobal = buildMap<String, Pair<String, UiText>> {
+            for (section in project.settingSections) {
+                val sectionKey = SettingsSections.projectSection(section.name)
+                val title = uiTextFromProject(section.label.ifBlank { section.name })
+                for (optName in section.optionNames) {
+                    putIfAbsent(optName, sectionKey to title)
+                }
+            }
+        }
+        val visited = linkedSetOf<String>()
+        for (rootName in project.globalOptionNames) {
+            val rootOpt = project.options[rootName] ?: continue
+            val (sectionKey, sectionTitle) = sectionByGlobal[rootName]
+                ?: (SettingsSections.PI_GLOBAL to uiTextOf(R.string.settings_group_task))
+            val location = SettingLocation.Section(sectionKey, sectionTitle)
+            val parentAnchor = SettingAnchors.projectOption(sectionKey, rootName)
+
+            fun visitChild(optName: String) {
+                if (!visited.add(optName)) return
+                val opt = project.options[optName] ?: return
+                add(
+                    SettingSearchEntry(
+                        title = uiTextFromProject(opt.label.ifBlank { opt.name }),
+                        location = location,
+                        anchor = parentAnchor,
+                        description = opt.description?.takeIf(String::isNotBlank)?.let(::uiTextFromProject),
+                        keywords = uiTextFromProject(buildOptionKeywords(opt, ownerHint = "$rootName ${rootOpt.label}")),
+                    ),
+                )
+                for (case in opt.casesOrEmpty()) {
+                    for (child in case.childOptionNames) {
+                        visitChild(child)
+                    }
+                }
+            }
+
+            visited += rootName
+            for (case in rootOpt.casesOrEmpty()) {
+                for (child in case.childOptionNames) {
+                    visitChild(child)
+                }
+            }
+        }
+    }
+
+    /** 125 条离线错误码与预检失败码搜索条目（同时收录中英文标题、原因与错误码本身）。 */
+    fun errorCodeEntries(
+        helpIndex: HelpIndexDocument,
+        isEnglish: Boolean,
+    ): List<SettingSearchEntry> = helpIndex.errors.map { err ->
+        val primary = err.localized(isEnglish)
+        val secondary = err.localized(!isEnglish)
+        val displayTitle = primary.title.ifBlank { secondary.title }.ifBlank { err.code }
+        val desc = primary.cause.ifBlank { primary.hint }.ifBlank { secondary.cause }
+        val keywords = buildList {
+            add(err.code)
+            if (err.domain.isNotBlank()) add(err.domain)
+            if (err.source.isNotBlank()) add(err.source)
+            if (err.userHintKey.isNotBlank()) add(err.userHintKey)
+            if (primary.hint.isNotBlank()) add(primary.hint)
+            if (primary.nextActionLabel.isNotBlank()) add(primary.nextActionLabel)
+            if (secondary.title.isNotBlank() && secondary.title != displayTitle) add(secondary.title)
+            if (secondary.hint.isNotBlank()) add(secondary.hint)
+            if (secondary.cause.isNotBlank()) add(secondary.cause)
+        }.joinToString(" ")
+
+        SettingSearchEntry(
+            title = uiTextFromProject("${err.code} · $displayTitle"),
+            location = SettingLocation.ErrorCodeCard(
+                code = err.code,
+                path = listOf(
+                    uiTextOf(R.string.settings_section_log_diagnostics),
+                    uiTextFromProject(err.code),
+                ),
+            ),
+            anchor = SettingAnchors.errorCode(err.code),
+            description = desc.takeIf(String::isNotBlank)?.let(::uiTextFromProject),
+            keywords = uiTextFromProject(keywords),
+        )
+    }
+
+    /** 工作台速查卡与 L3 离线场景帮助卡搜索条目（双语关键词同步入索引）。 */
+    fun workbenchAndSceneEntries(
+        helpIndex: HelpIndexDocument,
+        isEnglish: Boolean,
+    ): List<SettingSearchEntry> = buildList {
+        for (wb in helpIndex.workbenches) {
+            val primary = wb.localized(isEnglish)
+            val secondary = wb.localized(!isEnglish)
+            val title = primary.title.ifBlank { secondary.title }.ifBlank { wb.id }
+            val summary = primary.summary.ifBlank { secondary.summary }
+            val keywords = buildList {
+                add(wb.id)
+                if (wb.docSlug.isNotBlank()) add(wb.docSlug)
+                if (secondary.title.isNotBlank() && secondary.title != title) add(secondary.title)
+                if (secondary.summary.isNotBlank()) add(secondary.summary)
+                addAll(primary.steps)
+                addAll(primary.pitfalls)
+                addAll(secondary.steps)
+            }.joinToString(" ")
+
+            add(
+                SettingSearchEntry(
+                    title = uiTextFromProject(title),
+                    location = SettingLocation.WorkbenchGuide(
+                        topicId = wb.id,
+                        isHelpScene = false,
+                        path = listOf(
+                            uiTextOf(R.string.settings_section_user_guide),
+                            uiTextFromProject(wb.id),
+                        ),
+                    ),
+                    anchor = SettingAnchors.workbenchGuide(wb.id, isHelpScene = false),
+                    description = summary.takeIf(String::isNotBlank)?.let(::uiTextFromProject),
+                    keywords = uiTextFromProject(keywords),
+                ),
+            )
+        }
+        for (scene in helpIndex.helpScenes) {
+            val primary = scene.localized(isEnglish)
+            val secondary = scene.localized(!isEnglish)
+            val title = primary.title.ifBlank { secondary.title }.ifBlank { scene.id }
+            val summary = primary.summary.ifBlank { secondary.summary }
+            val keywords = buildList {
+                add(scene.id)
+                if (scene.docSlug.isNotBlank()) add(scene.docSlug)
+                if (secondary.title.isNotBlank() && secondary.title != title) add(secondary.title)
+                if (secondary.summary.isNotBlank()) add(secondary.summary)
+                addAll(primary.steps)
+                addAll(primary.tips)
+                addAll(secondary.steps)
+            }.joinToString(" ")
+
+            add(
+                SettingSearchEntry(
+                    title = uiTextFromProject(title),
+                    location = SettingLocation.WorkbenchGuide(
+                        topicId = scene.id,
+                        isHelpScene = true,
+                        path = listOf(
+                            uiTextOf(R.string.settings_section_user_guide),
+                            uiTextFromProject(scene.id),
+                        ),
+                    ),
+                    anchor = SettingAnchors.workbenchGuide(scene.id, isHelpScene = true),
+                    description = summary.takeIf(String::isNotBlank)?.let(::uiTextFromProject),
+                    keywords = uiTextFromProject(keywords),
+                ),
+            )
+        }
+    }
+
+    private fun buildOptionKeywords(opt: OptionDefinition, ownerHint: String): String = buildList {
+        add(opt.name)
+        if (ownerHint.isNotBlank()) add(ownerHint)
+        for (case in opt.casesOrEmpty()) {
+            add(case.name)
+            if (case.label.isNotBlank() && case.label != case.name) add(case.label)
+            case.description?.takeIf(String::isNotBlank)?.let(::add)
+        }
+        if (opt is OptionDefinition.Input) {
+            for (field in opt.fields) {
+                add(field.name)
+                if (field.label.isNotBlank() && field.label != field.name) add(field.label)
+            }
+        }
+    }.joinToString(" ")
+
     private fun MutableList<SettingSearchEntry>.addOptions(
         options: List<OptionEditorState>,
         location: SettingLocation.Section,
@@ -469,13 +807,29 @@ object SettingSearchIndex {
                     location = location,
                     anchor = SettingAnchors.projectOption(scope, option.name),
                     description = option.description?.let { uiTextFromProject(it) },
+                    keywords = uiTextFromProject(option.name),
                 ),
             )
         }
     }
 }
 
-/** 解析好文本的一条；进入搜索才建，换语言时重建 */
+private fun SettingLocation.exactIdentifier(): String? = when (this) {
+    is SettingLocation.TaskDetail -> taskName
+    is SettingLocation.TaskOption -> optionName
+    is SettingLocation.ErrorCodeCard -> code
+    is SettingLocation.WorkbenchGuide -> topicId
+    else -> null
+}
+
+private fun normalizeSearchText(raw: String): String {
+    if (raw.isEmpty()) return ""
+    val nfkc = if (Normalizer.isNormalized(raw, Normalizer.Form.NFKC)) raw
+    else Normalizer.normalize(raw, Normalizer.Form.NFKC)
+    return nfkc.lowercase(Locale.ROOT)
+}
+
+/** 解析好文本与归一化检索字段的一条；按语言缓存，换语言时重建 */
 data class SearchableSetting(
     val entry: SettingSearchEntry,
     val title: String,
@@ -483,19 +837,145 @@ data class SearchableSetting(
     val keywords: String,
     val path: String,
 ) {
-    internal val titleLower = title.lowercase()
-    internal val haystack = listOf(title, description, keywords, path).joinToString("\n").lowercase()
+    internal val exactIdLower: String? = entry.location.exactIdentifier()?.let(::normalizeSearchText)
+    internal val titleLower: String = normalizeSearchText(title)
+    internal val haystack: String = normalizeSearchText(listOf(title, description, keywords, path).joinToString("\n"))
+    internal val titleInitials: String = PinyinSearch.initials(title)
+    internal val titlePinyin: String = PinyinSearch.fullPinyin(title)
+    internal val haystackInitials: String = PinyinSearch.initials(listOf(title, keywords).joinToString(" "))
+}
+
+/**
+ * 按语言标签与条目快照缓存预编译的 [SearchableSetting] 列表，
+ * 避免反复进出搜索栏时对 ~680 条数据重复做 NFKC 归一与拼音首字母索引。
+ */
+internal object SettingSearchIndexCache {
+    private data class CacheKey(
+        val localeKey: String,
+        val entries: List<SettingSearchEntry>,
+    )
+
+    private val lock = Any()
+    private var cachedKey: CacheKey? = null
+    private var cachedItems: List<SearchableSetting> = emptyList()
+
+    fun getOrBuild(
+        localeKey: String,
+        entries: List<SettingSearchEntry>,
+        builder: () -> List<SearchableSetting>,
+    ): List<SearchableSetting> {
+        synchronized(lock) {
+            val current = cachedKey
+            if (current != null && current.localeKey == localeKey &&
+                (current.entries === entries || current.entries == entries)
+            ) {
+                return cachedItems
+            }
+        }
+        val built = builder()
+        synchronized(lock) {
+            cachedKey = CacheKey(localeKey, entries)
+            cachedItems = built
+        }
+        return built
+    }
+
+    internal fun clearForTest() {
+        synchronized(lock) {
+            cachedKey = null
+            cachedItems = emptyList()
+        }
+    }
 }
 
 object SettingSearchMatcher {
 
-    /** 空格分词，每个词都要命中；标题直接命中的排前面，其余保持清单顺序 */
+    /**
+     * 空格分词 AND 匹配，支持任务 ID、错误码、中文、英文及拼音首字母/全拼：
+     * 排序优先级（同级保持清单原序）：
+     * 0. 精确 ID / 错误码命中（`exactIdLower == normalizedQuery`）
+     * 1. 标题直接字面命中（兼容既有单测排序契约）
+     * 2. 标题拼音首字母 / 全拼命中
+     * 3. 描述 / 关键词 / 路径字面命中
+     * 4. 关键词拼音首字母命中
+     */
     fun filter(items: List<SearchableSetting>, query: String): List<SearchableSetting> {
-        val tokens = query.trim().lowercase().split(WHITESPACE).filter { it.isNotEmpty() }
+        val normalized = normalizeSearchText(query).trim()
+        if (normalized.isEmpty()) return emptyList()
+        val tokens = normalized.split(WHITESPACE).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
+
         return items
-            .filter { item -> tokens.all { it in item.haystack } }
-            .sortedBy { item -> if (tokens.all { it in item.titleLower }) 0 else 1 }
+            .mapNotNull { item ->
+                val rank = rankItem(item, normalized, tokens) ?: return@mapNotNull null
+                item to rank
+            }
+            .sortedBy { it.second }
+            .map { it.first }
+    }
+
+    /** 将筛选后的结果按五大业务分类有序聚合，自动剔除空分组。 */
+    fun groupByCategory(results: List<SearchableSetting>): List<SearchResultGroup> {
+        if (results.isEmpty()) return emptyList()
+        val buckets = linkedMapOf<SearchResultCategory, MutableList<SearchableSetting>>()
+        for (cat in SearchResultCategory.entries) {
+            buckets[cat] = mutableListOf()
+        }
+        for (item in results) {
+            buckets.getValue(item.entry.location.category).add(item)
+        }
+        return SearchResultCategory.entries.mapNotNull { cat ->
+            val list = buckets.getValue(cat)
+            if (list.isEmpty()) null else SearchResultGroup(cat, list)
+        }
+    }
+
+    private fun rankItem(
+        item: SearchableSetting,
+        normalizedQuery: String,
+        tokens: List<String>,
+    ): Int? {
+        var allTitleLiteral = true
+        var allTitleWithPinyin = true
+        var allHaystackLiteral = true
+
+        for (token in tokens) {
+            val inTitleLiteral = token in item.titleLower
+            val inHaystackLiteral = inTitleLiteral || token in item.haystack
+            if (!inTitleLiteral) allTitleLiteral = false
+            if (!inHaystackLiteral) allHaystackLiteral = false
+
+            if (inTitleLiteral) continue
+
+            val isPinyinCandidate = isAsciiLetters(token)
+            val inTitlePinyin = isPinyinCandidate && (
+                token in item.titleInitials ||
+                    token in item.titlePinyin ||
+                    PinyinSearch.matches(item.title, token)
+                )
+            if (!inTitlePinyin) allTitleWithPinyin = false
+
+            if (inHaystackLiteral || inTitlePinyin) continue
+
+            val inHaystackPinyin = isPinyinCandidate && token in item.haystackInitials
+            if (!inHaystackPinyin) return null
+        }
+
+        return when {
+            item.exactIdLower != null && item.exactIdLower == normalizedQuery -> 0
+            allTitleLiteral -> 1
+            allTitleWithPinyin -> 2
+            allHaystackLiteral -> 3
+            else -> 4
+        }
+    }
+
+    private fun isAsciiLetters(token: String): Boolean {
+        if (token.isEmpty()) return false
+        for (ch in token) {
+            if (ch !in 'a'..'z') return false
+        }
+        return true
     }
 
     private val WHITESPACE = Regex("\\s+")

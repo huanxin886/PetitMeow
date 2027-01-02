@@ -16,9 +16,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
@@ -82,13 +86,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.net.toUri
 import com.aliothmoon.maafw.BuildConfig
+import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.constant.AndroidVersions
+import com.aliothmoon.maafw.diagnostics.HelpIndexDocument
+import com.aliothmoon.maafw.diagnostics.HelpIndexRepository
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.ThemeMode
 import com.aliothmoon.maafw.domain.VirtualDisplayBackend
 import com.aliothmoon.maafw.domain.labelRes
 import com.aliothmoon.maafw.i18n.AppLocales
+import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
@@ -130,9 +138,12 @@ import com.aliothmoon.maafw.ui.components.MaaSettingRow
 import com.aliothmoon.maafw.ui.components.MaaSettingSwitchRow
 import com.aliothmoon.maafw.ui.components.MaaSettingsDividedColumn
 import com.aliothmoon.maafw.ui.components.MaaSettingsSection
+import com.aliothmoon.maafw.ui.components.PetitHelpCenterIconButton
 import com.aliothmoon.maafw.ui.components.ThemeStylePicker
 import com.aliothmoon.maafw.ui.components.cardRowClickable
+import com.aliothmoon.maafw.ui.components.resolveHelpPiRoot
 import com.aliothmoon.maafw.ui.components.themeStyleNameRes
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -155,7 +166,9 @@ fun SettingsScreen(
     onOpenRedeemCodes: () -> Unit = {},
     announcementUnreadCount: Int = 0,
     onOpenAnnouncements: () -> Unit = {},
-    onStartGuidedTour: () -> Unit = {},
+    onOpenHelpCenter: () -> Unit = {},
+    onStartQuickSetupWizard: () -> Unit = {},
+    searchFocusRequest: Int = 0,
     onExportLogs: () -> Unit,
     onConfigBackup: (ConfigBackupAction) -> Unit,
     /** 点了某条搜索结果：发定位请求、按位置切页由 AppRoot 做，本页只管清掉输入 */
@@ -165,7 +178,16 @@ fun SettingsScreen(
     var query by rememberSaveable { mutableStateOf("") }
     val searching by remember { derivedStateOf { query.isNotBlank() } }
     val focusManager = LocalFocusManager.current
+    val searchFocusRequester = remember { FocusRequester() }
     val scrollState = rememberScrollState()
+    var handledSearchFocusRequest by rememberSaveable { mutableIntStateOf(searchFocusRequest) }
+    LaunchedEffect(searchFocusRequest) {
+        if (searchFocusRequest != handledSearchFocusRequest) {
+            handledSearchFocusRequest = searchFocusRequest
+            scrollState.animateScrollTo(0)
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
     // 横屏游戏模拟器（如 MuMu 1280x720 @ 160/240/320dpi 对应 720dp/480dp/360dp 横屏）垂直空间受限：
     // 横屏或高度 <=540dp 时一律让顶栏随列表滚走以释放 64dp 视口，并加大底部留白确保最末项越过底栏。
     val cfg = LocalConfiguration.current
@@ -180,6 +202,9 @@ fun SettingsScreen(
                     fontWeight = if (MaaTheme.style.isArcFlatLedger) null else FontWeight.SemiBold,
                 )
             },
+            actions = {
+                PetitHelpCenterIconButton(onClick = onOpenHelpCenter)
+            },
             windowInsets = WindowInsets(0, 0, 0, 0),
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = MaterialTheme.colorScheme.background,
@@ -192,29 +217,28 @@ fun SettingsScreen(
         if (!compactHeight) {
             SettingsTopBar()
         }
-        Column(
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = MaaTheme.style.layout.pageHorizontalPadding,
+                    vertical = MaaDesignTokens.Spacing.xs,
+                )
+                .tourAnchor(TourAnchor.SETTINGS_SEARCH),
+        ) {
+            SettingSearchField(
+                query = query,
+                onQueryChange = { query = it },
+                modifier = Modifier.focusRequester(searchFocusRequester),
+            )
+        }
+        // 搜索结果使用 LazyColumn，必须置于外层 verticalScroll 之外以获得有限高度约束
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                // 主 tab 里唯一有行内输入框的一页，键盘只压这一列：底栏不动，另外三个 tab 也不必每帧重测
-                // 必须排在 verticalScroll 之前，排后面只是给内容尾部垫一段，视口照旧被键盘盖住
-                .imePadding()
-                .maaVerticalScrollbar(scrollState)
-                .verticalScroll(scrollState)
-                .padding(
-                    start = MaaTheme.style.layout.pageHorizontalPadding,
-                    end = MaaTheme.style.layout.pageHorizontalPadding,
-                    top = if (compactHeight) 0.dp else MaaDesignTokens.Spacing.sm,
-                    bottom = MaaDesignTokens.Spacing.xxl + 88.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
+                .imePadding(),
         ) {
-            if (compactHeight) {
-                SettingsTopBar()
-            }
-            Box(modifier = Modifier.tourAnchor(TourAnchor.SETTINGS_SEARCH)) {
-                SettingSearchField(query = query, onQueryChange = { query = it })
-            }
             if (searching) {
                 SettingSearchResults(
                     entries = searchEntries(state),
@@ -224,21 +248,37 @@ fun SettingsScreen(
                         query = ""
                         onOpenSearchResult(entry)
                     },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = MaaTheme.style.layout.pageHorizontalPadding),
                 )
             }
             // 搜索时只是不量不摆，不移出组合：卡片折叠态与没提交的输入草稿都挂在组合里，移出去就丢了
-            // 放在结果后面，多出的那份 spacedBy 间距只落在末尾
             Column(
-                modifier = Modifier.layout { measurable, constraints ->
-                    if (searching) return@layout layout(0, 0) {}
-                    val placeable = measurable.measure(constraints)
-                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layout { measurable, constraints ->
+                        if (searching) return@layout layout(0, 0) {}
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                    }
+                    .maaVerticalScrollbar(scrollState)
+                    .verticalScroll(scrollState)
+                    .padding(
+                        start = MaaTheme.style.layout.pageHorizontalPadding,
+                        end = MaaTheme.style.layout.pageHorizontalPadding,
+                        top = if (compactHeight) 0.dp else MaaDesignTokens.Spacing.xs,
+                        bottom = MaaDesignTokens.Spacing.xxl + 88.dp,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
             ) {
+                if (compactHeight) {
+                    SettingsTopBar()
+                }
                 // 0. 使用文档&引导（默认收起）
                 UserGuideSection(
-                    onStartGuidedTour = onStartGuidedTour,
+                    onOpenOfflineHelpCenter = onOpenHelpCenter,
+                    onStartQuickSetupWizard = onStartQuickSetupWizard,
                 )
 
                 // 1. 运行与权限（默认展开：启动模式、后台模式分辨率、Root 保权、虚拟屏焦点增强、音量键紧急急停）
@@ -1012,13 +1052,24 @@ private fun AboutSection(
 }
 
 /**
- * 当下能搜到的条目：手写的 + 当前 PI 的选项，滤掉此刻不会渲染的
+ * 当下能搜到的条目：手写的 + 当前 PI 的选项 + 动态任务/参数/错码/工作台与离线场景指南
  *
  * 渲染条件与各卡片自己的判断同源（画中画、遥测、运行模式），否则点了定位不到
  */
 @Composable
 private fun searchEntries(state: SessionUiState): List<SettingSearchEntry> {
-    val pipSupported = PipController.isSupported(LocalContext.current)
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val pipSupported = PipController.isSupported(context)
+    val isEnglish = remember(configuration) {
+        AppLocales.currentProjectTag().equals("en", ignoreCase = true)
+    }
+    val helpIndex by produceState<HelpIndexDocument?>(initialValue = null, context, state.projectState) {
+        value = withContext(MaaDispatchers.IO) {
+            HelpIndexRepository.load(resolveHelpPiRoot(context))
+        }
+    }
+    val projectDefinition = (state.projectState as? ProjectState.Ready)?.definition
     return remember(
         state.settingSections,
         state.globalOptions,
@@ -1028,6 +1079,9 @@ private fun searchEntries(state: SessionUiState): List<SettingSearchEntry> {
         state.runMode,
         state.environment,
         pipSupported,
+        projectDefinition,
+        helpIndex,
+        isEnglish,
     ) {
         val static = SettingSearchIndex.staticEntries.filter { entry ->
             when (entry.condition) {
@@ -1048,6 +1102,10 @@ private fun searchEntries(state: SessionUiState): List<SettingSearchEntry> {
             globalOptions = state.globalOptions,
             resourceOptions = state.resourceOptions,
             controllerOptions = state.controllerOptions,
+        ) + SettingSearchIndex.dynamicEntries(
+            project = projectDefinition,
+            helpIndex = helpIndex,
+            isEnglish = isEnglish,
         )
     }
 }

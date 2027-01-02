@@ -1,209 +1,182 @@
-# PetitMeow Architecture & Repository Guide
+# PetitMeow System Architecture & Codebase Guide
 
-[简体中文](../../zh/dev/architecture.md) · **English** | [Home](../../../README.en.md) · [User Manual](../user/manual.md) · [Build Guide](../../../BUILDING.en.md)
+[简体中文](../../zh/dev/architecture.md) · **English** | [Home](../../../README.en.md) · [User Manual](../user/manual.md) · [Changelog](../../../CHANGELOG.en.md) · [Build Guide](../../../BUILDING.en.md)
 
-This document summarizes PetitMeow's layered architecture, Gradle submodules, decoupled MCP / BYOK AI boundaries, self-contained C++20 Native Agent (7-model dual-precision direct ORT inference with `<=50%` CPU thread hard cap), P0/P1 preview pacing, S0.5 redacted diagnostics, and Project Interface V2 resource layout.
+PetitMeow combines a Kotlin + Jetpack Compose Android shell, the MaaFramework `v6.0.0` runner, an in-process zero-TCP 4-layer C++20 Native Agent, and a modular PI V2 resource bundle. Optional external bridges (local MCP, on-device BYOK AI, and self-hosted telemetry) all ship off by default with zero coupling to core task execution.
 
----
-
-## 1. High-Level Architecture
+## 1. End-to-End Data Flow & Module Topology
 
 ```mermaid
-flowchart LR
-    UI["Jetpack Compose UI (:app)"] --> Cap["capability/ Protocol-Agnostic Kernel"]
-    UI --> Core[":core Config/Logs/ThermalGuardPolicy/RiskPopupCircuitBreaker"]
-
-    subgraph ExtMCP["External MCP Bridge (Default Off)"]
-        Proxy["scripts/mcp/petitmeow_mcp_proxy.py (stdio)"] -->|"adb forward / opt-in LAN"| MCP["mcp/ Local Streamable HTTP (62 tools + 6 resources)"]
+flowchart TD
+    subgraph SSOT["Compile-Time Modular PI V2 Source"]
+        ISrc["config/interface_src/ (meta + presets + 9 tasks + 16 options)"] -->|"scripts/build_interface_json.py"| IJson["resource/interface.json (63 tasks / 8 groups / 8 presets / 436 options)"]
+        PJson["resource/resource/pipeline/*.json (15 v6 pipelines)"] --> PiZip["3-Layer PI V2 Root (overrides > Ed25519 hotfix/SAF pack > assets/pi.zip)"]
+        IJson --> PiZip
     end
 
-    subgraph OnDeviceAI["On-Device BYOK AI Assistant (Default Off)"]
-        AI["ai/ OpenAI-Compatible Client + Keystore AES-GCM + Approval Gate + VLM Fallback"]
+    subgraph Adapters["Upper Adapters & Entry Points (Zero Mutual Coupling)"]
+        UI["Jetpack Compose UI + 14-Channel Notifications + 5-Platform BotBridge (:app)"]
+        Proxy["scripts/mcp/petitmeow_mcp_proxy.py (PC stdio)"] -->|"adb forward / explicit LAN"| MCP["mcp/ Local Streamable HTTP (68 tools + 6 resources, default off)"]
+        AI["ai/ On-Device BYOK AI (Keystore AES-GCM + Approval Gate + VLM, default off)"]
     end
 
+    UI --> Cap["capability/ Protocol-Agnostic Kernel (20 read_only + 24 config_write + 24 virtual_display_control)"]
     MCP --> Cap
     AI --> Cap
 
-    Cap --> Runner["MaaFramework v5.16.1 Runner"]
-    Runner --> Priv["Shizuku / Root (MaaAndroidNativeController + 720P/1080P VD & Primary Migration)"]
-    Runner --> A11y["Accessibility + MediaProjection (MaaCustomController JNI)"]
-    Runner -->|"IPC"| Agent["agent/ libpetit_agent.so (C++20, 30 actions, 7-model direct ORT <=50% cores)"]
-    Cap -->|"--probe 8 ops"| Agent
+    UI --> Core[":core Config Merge / SQLite v2 Events / 87 Error Codes / 42-45C Thermal / Risk Breaker"]
+    Cap --> Core
+    Core -.->|"Dual default-off opt-in"| Tele["telemetry/ Self-Hosted telemetry.petitmeow.cn"]
 
-    subgraph PIV2["3-Layer PI V2 Resource Resolution"]
-        Res1["1. overrides/ (Calibration/Templates/Model Variants)"] --> Res2["2. Hot-Imported resource.zip"] --> Res3["3. Built-In assets/pi.zip (720P + 1080P)"]
+    Cap --> Runner["runner/ MaaFramework v6.0.0 Runner"]
+    Runner --> Priv["privileged/ Shizuku or Root (MaaAndroidNativeController + 1280x720 VD/VDM)"]
+    Runner --> A11y["accessibility/ Accessibility + MediaProjection (MaaCustomController JNI single-touch)"]
+    Runner -->|"Zero-TCP In-Process C API (12 symbols)"| Inproc["libpetit_agent_inproc.so / libpetit_agent.so (--probe 8 offline ops)"]
+
+    subgraph CppAgent["agent/ 4-Layer Zero-Upward-Ref C++20 Architecture"]
+        L3["L3 petit_tasks + petit_blueprint_b0 (9 domains / 60 CustomActions / 3 CustomRecognitions)"] --> L2["L2 petit_services (OverlayGuard / PhoneMenu / Eat / Tool / Dialogue)"]
+        L2 --> L1["L1 petit_perception (8 ONNX pairs + Embedded Reticle/HUD INT8 + 4072-class Backpack + NCNN)"]
+        L1 --> L0["L0 petit_common (CoordMapper / 25 Cross-End ErrorCodes / 18-Cat OpTracer / TouchGuard / NEON SAT)"]
     end
 
-    Agent --> PIV2
+    Inproc --> L3
+    L0 --> PiZip
 ```
 
-### Core Design Principles
+### Key Architectural Boundaries
 
-1. **Protocol-Agnostic `capability/` Kernel with Zero-Coupling Adapters**
-   - `com.aliothmoon.maafw.capability` implements all shared operations: atomic task config mutations, scrubbed log reads, S0.5 6-file diagnostic bundle export (`export_diagnostic_bundle`), resource management (`inspect_resources` / `manage_resources`), read-only & pack-management `BlueprintTools`, offline OCR, UID masking, `AgentProbeBridge`, virtual display lifecycle, and guarded touch input.
-   - `mcp/` and `ai/` have **zero mutual dependency**, are **both off by default**, persist settings in separate `SharedPreferences` files (`petit_mcp_settings` and `petit_ai_settings`), are excluded from portable config exports, and are blocked from Android cloud backup and device transfer.
-2. **Unified Dual Control Backends, Display Migration & Preview Pacing**
-   - **Shizuku / Root**: Bridges privileged processes to `MaaAndroidNativeController`, enabling Android 10+ background virtual displays (`MaaFwVirtualDisplay`, `720P` `1280×720 @ 240dpi` / `1080P` `1920×1080 @ 280dpi`), dynamic foreground/primary-display migration, and up to 5 concurrent touch contacts. Passes physical short-side `PETIT_DISPLAY_SHORT_SIDE` alongside `PETIT_DISPLAY_DPI` so 1080P devices keep accurate DPI yaw/cast scaling even when frames capture at 720P. Global target package selection is centralized in `GameServerPackageResolver` (`official` / `bilibili` / `global` / `custom`).
-   - **Accessibility + MediaProjection**: Registers `MaaCustomController` JNI callbacks via `app/src/main/native/custom_controller.cpp`, dispatching strokes through `AccessibilityService.dispatchGesture()` with API 26+ `willContinue` continuation and isolated Accessibility run state. The agent automatically degrades to foreground single-touch moves and conservative red-line pulses (`85ms / 195ms`).
-   - **Preview P0/P1 Telemetry & Pacing (`preview_contract.h`, `preview_pacer.h`, `bridge_preview.cpp`)**: Defaults strictly to **`PreviewMode::kPassthroughOff`** (zero extra frame queue overhead). When debug-gated via `setPreviewPacingDebugEnabled`, enables P0 per-frame telemetry and pure C++17 P1 `RealFramePacer` (touch preemption cancel, frame dedup, epoch isolation, lazy BGR24 conversion), validated offline by `scripts/preview_quality_validator.py`.
-3. **Self-Contained C++20 Native Agent (`agent/`) & Bounded 7-Model Direct ORT Runtime**
-   - The static core library `petit_core` has zero OpenCV dependency and provides **30 C++ custom actions** (all 28 task actions beyond MAA's standard `StartApp`/`StopApp`, plus `PetitStartGame` and `PetitCoastalMicroStep`), exact integer SAT + zero-drift variance + ARMv8-A NEON + `2×` pyramid template matching (`image_match.cpp`), Issue `#10` constant-pixel-speed yaw & `PETIT_DISPLAY_SHORT_SIDE` physical short-side DPI compensation, Issue `#712` 196-point calibrated cast sector & 4 unified cast strategies (keeping the rod equipped after coastal casts without repeatedly opening the toolbar), Issue `#482` `ReelBackgroundModel` phase-aligned background subtraction, white-line woodcutting `#427` / calibrated paving `#470` / `inland_seg` white-line pond fishing `#473`, default-on `beach_seg` 4-step safety dual-model synergy (strictly isolating shoals out of navigable `ocean.mask_small`), 15-class `beachcombing_det*` tiered detection (`beach_vision.cpp`), `nav/` panorama mapping & navigation, `blueprint/` B0/B1 offline validation & `dry_run` topological preview, RAII `TouchGuard`, and phase-based frame-rate pacing.
-   - **7-Model Dual-Precision ONNX Ecosystem & `<=50%` Real CPU Core Hard Cap**: `CoastalAiBundle` manages **7 direct ONNX Runtime vision models** (all 7 shipped with base FP32/FP16 + static QDQ U8S8 `*_int8.onnx` variants, totaling **14 non-OCR `.onnx` files**; legacy `fish_n_640.onnx` removed; missing models fall back cleanly to pure vision): `coastal_seg` (coast & wooden pier), `fish_det` (v8 fish & goldfish), `reticle_cls` (4-class cast reticle), `inland_seg` (3-class inland water & white-line segmentation), `beach_seg` (4-class beach & shoal segmentation, default-on 4-step safety synergy with `coastal_seg` while keeping navigable `ocean.mask_small` pure deep ocean), `beachcombing_det` (15-class full-frame beachcombing detector), and `beachcombing_det_crop` (512×512 distant clawed-lobster crop verifier with bounded `{6, 9}` warning pause guard & class-14 `reef_rock` 4px deep-ocean mask erasure). MaaFramework's `InferenceEp` (`auto/cpu/ncnn`) separately controls framework-managed inference such as OCR. `CpuTopologyProbe` (reading `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` to ignore big.LITTLE online-core jitter) and C++ `compute_ort_hard_cap` enforce `maxAllowedThreads = max(1, (realCores * 50) / 100)`, locking serial single-thread protection when capped at 1. Settings exposes a collapsible responsive columnar per-model precision drawer for all 7 models, paired with the 4-tier live device config check (`DeviceConfigEvaluator` / `AndroidDeviceHardwareProbe`), pre-start risk warning, and MAA-style left-sidebar announcement dialog.
-   - The `libpetit_agent.so` binary (supporting both Android **`arm64-v8a` and `x86_64`** with enforced **16 KB `0x4000` ELF `PT_LOAD` alignment**) **dynamically links only `libMaaAgentServer.so`** (plus standard Android `log` / `z` / `dl`) and dynamically loads `libonnxruntime.so` via `dlopen` at runtime.
-   - Exposes an offline **`--probe` protocol** (also built as host binary `petit_probe`) supporting **8 offline vision operations**:
-     - `inspect_water_vision`: Coastal/river segmentation (with `beach_seg` synergy & shoal isolation), fish shadow, and beach pickup detection
-     - `inspect_coastal_ai`: Offline inference diagnostics for all 7 vision ONNX models (14 variants: `coastal_seg` / `fish_det` / `reticle_cls` / `inland_seg` / `beach_seg` / `beachcombing_det` / `beachcombing_det_crop`)
-     - `match_template_region`: Multi-scale template matching (`CCoeffNormed` + `1-SqDiffNormed`)
-     - `sample_region_colors`: ROI BGR/HSV statistics, cream bubble, and dark-capsule ratios
-     - `detect_incoming_call`: Top-right neighbor incoming-call red/green blob detection
-     - `detect_game_state`: Single-frame whole-scene summary (dialogue, bubble, capsule, jump, bite, gold ring, bug/tongs, bobber, stamina, incoming call, fish shadows)
-     - `test_template`: Crop a candidate template and score it across positive/negative frames
-     - `nav_detect`: Offline map/navigation detector (`mode = objects | arrow | dhash | all` for voxel objects, player arrow, and island fingerprint)
-4. **3-Layer PI V2 Resource Resolution & Dual-Resolution Layers**
-   - `overrides/` (user-calibrated `profiles/*.json`, `images/*.png`, and optional custom model variants; preserved across APK upgrades and hot-imports) **>** hot-imported `resource.zip` **>** APK built-in `assets/pi.zip` (bundling both `resource/` 720P baseline and `resource_1080p/` 38-file 1080P override layer).
+1. **Modular PI V2 Config Pipeline & 3-Layer Resource Resolution**
+   - **Compile-time single source of truth**: Every task, group, preset, and option template is authored under `config/interface_src/` and compiled deterministically by `scripts/build_interface_json.py` into `resource/interface.json` (**63 tasks, 8 groups, 8 one-tap presets, 436 options**), paired with **15** MaaFramework v6 declarative pipeline JSON files under `resource/resource/pipeline/`. CI runs `build_interface_json.py --check` and `check_pipeline_graph.py` to block manual edits, dangling nodes, and unregistered callbacks.
+   - **Runtime 3-layer overlay (`ResourceResolver`)**: `overrides/` (user-calibrated `profiles/*.json`, cropped `images/*.png`, and optional precision `.onnx` variants; preserved across APK upgrades and pack imports) **>** Ed25519-verified hotfix overlays (`pi/hotfix/` for configs and `pi/model-hotfix/` for ONNX models) and SAF-imported packs **>** APK built-in `assets/pi.zip` (bundling `resource/` `1280×720` baseline 90 PNG templates plus `resource_1080p/` 52-file designated foreground/HD override layer).
+2. **Protocol-Agnostic `capability/` Kernel Decoupled from `mcp/` and `ai/`**
+   - `com.aliothmoon.maafw.capability` implements every shared operation independent of transport protocol: atomic task config updates, redacted log queries, S0.5 6-file diagnostic bundle export (`export_diagnostic_bundle`), resource inspection and hot-import management, blueprint validation and planning (`BlueprintTools`, 14 tools), island map overrides, offline OCR, UID masking, `AgentProbeBridge`, and guarded virtual-display touch actions.
+   - All **68 tools** enforce a 3-tier permission model: **20 `READ_ONLY`**, **24 `CONFIG_WRITE`**, and **24 `VIRTUAL_DISPLAY_CONTROL`**, alongside **6 read-only resources** (recorded authoritatively in `resource/manifest.json` under `mcp` and verified 1:1 against the live `CapabilityRegistry` in `CapabilityRegistryAndToolsTest`).
+   - `mcp/` (zero-dependency local Streamable HTTP server paired with stdlib-only PC proxy `scripts/mcp/petitmeow_mcp_proxy.py`) and `ai/` (on-device OpenAI-compatible BYOK assistant) have zero mutual dependency, are **both off by default**, store preferences in separate `SharedPreferences` files (`petit_mcp_settings` and `petit_ai_settings`) excluded from cloud backup and device transfer, and never leak into portable user backups.
+3. **Dual Control Backends, Resolution Baseline & On-Demand Preview Pacing**
+   - **Shizuku / Root privileged backend**: Bridges to `MaaAndroidNativeController`, enabling Android 10+ background virtual displays (`MaaFwVirtualDisplay` and Android 14+ VDM, standardized on **`1280×720 @ 240dpi`**; `hd_1080p` `1920×1080 @ 280dpi` is used only for designated foreground/HD scenarios), live migration between virtual and primary displays, and up to 5 concurrent touch contacts. Passes physical short-side `PETIT_DISPLAY_SHORT_SIDE` and `PETIT_DISPLAY_DPI` so high-DPI screens retain exact camera-yaw angular velocity and cast distances when capturing at 720P. Target game packages are resolved centrally by `GameServerPackageResolver` (`official` / `bilibili` / `global` / `custom`).
+   - **Accessibility + MediaProjection foreground backend**: Registers `MaaCustomController` JNI callbacks in `app/src/main/native/custom_controller.cpp`, dispatching strokes via `AccessibilityService.dispatchGesture()` with API 26+ stroke continuation. The C++ Agent automatically switches to foreground single-finger gestures and conservative red-line reel pulses (`85ms / 195ms`).
+   - **Preview pacing (`bridge_preview.cpp` / `preview_pacer.h`)**: Defaults to `PreviewMode::kPassthroughOff` with zero extra queue overhead. Enabling the preview debug toggle activates P0 per-frame latency telemetry and C++17 P1 `RealFramePacer` (immediate touch preemption cancel, duplicate-frame drop, and lazy BGR24 conversion).
 
----
+## 2. 4-Layer C++20 Native Agent & Vision Runtime
 
-## 2. Gradle Modules
+`agent/CMakeLists.txt` organizes native code into four strict zero-upward-reference static layers, linking two 16KB (`0x4000`) page-aligned Android shared libraries (`arm64-v8a` and `x86_64`) plus host test and probe binaries:
 
-| Module / Build | Path | Responsibility |
+| Layer / Target | CMake Target | Source Path | Responsibilities & Constraints |
+| :--- | :--- | :--- | :--- |
+| **L0 Common Runtime** | `petit_json_lite`, `petit_common` | `agent/src/common/{input,io,json,math,runtime,text,vision}/` | Safe-area `CoordMapper` (`coord_mapper.cpp`), 3-layer `ResourceResolver`, 25 cross-end `ErrorCode`s (`error.hpp`), zero-alloc 18-category `OperationTracer`, RAII anti-stuck `TouchGuard` (`touch_guard.cpp`), exact integer SAT + ARMv8 NEON template matching (`image_match.cpp`), fixed-point HSV LUT, `FrameBufferPool`, and tri-state `motion_observability.cpp` |
+| **L1 Perception & Inference** | `petit_perception` | `agent/src/perception/` (incl. `onnx/`, `flower/`, `lexicon/`, `rhythm/`) | Single-frame shared cache `ScopedFramePerception`, `FrameMotionGate` static-scene segmentation reuse, cross-frame ROI pixel-fingerprint OCR short-circuit cache, 8 dual-precision ONNX vision pairs via `dlopen("libonnxruntime.so")` + ABI/ISA graph cache (`ort_cache.cpp`), optional dynamic `libncnn.so` C-API (`ncnn_session.cpp`), embedded C++ static INT8 classifiers (4-class cast reticle `ReticleTinyClassifier` & 25-class `HudIconTinyClassifier`), unified `4,072`-class `BackpackItemRecognizer`, and 24-chart audio/beat tracking |
+| **L2 Shared Services** | `petit_services` | `agent/src/services/` | `OverlayGuard` (zero-tap payment/exit risk blocking, daily monthly/season card auto-claim, incoming-call hangup, network reconnect), `PhoneMenuService`, `DialogueService`, `EatService` (including portable food-bag auto-refill and Miracle Feast confirm protection), `ToolService`, and `GuardArbiter` |
+| **L3 Task Domains** | `petit_blueprint_b0`, `petit_tasks` (alias `petit_core`) | `agent/src/tasks/{blueprint,craft_shop,explore,fishing,flower,lifecycle,nav,routine,woodcutting}/` | 9 task domains registering **60 `CustomAction`s** (`maa_agent_actions.cpp`) and **3 thin `CustomRecognition`s** (`PetitSafeClaimButtonReco`, `PetitGiftBadgeReco`, `PetitMeteorItemReco` in `maa_agent_recognitions.cpp`) |
+| **Zero-TCP In-Process Agent** | `libpetit_agent_inproc.so` | `agent/src/maa_agent_runtime.cpp` | Exports **12 C API symbols** (`inproc_agent_api.h`) invoked directly inside the runner process with zero TCP IPC serialization overhead; `build-agent.ps1` enforces zero static `NEEDED` dependency on `libMaaFramework.so` / `libMaaAgentServer.so` |
+| **CLI Fallback & Probe** | `libpetit_agent.so` / host `petit_probe` | `agent/src/maa_agent_cli_stub.cpp`, `tasks/lifecycle/probe_runner.cpp` | Out-of-process TCP fallback binary and `--probe` CLI exposing **8 offline vision operations**: `inspect_water_vision`, `inspect_coastal_ai`, `match_template_region`, `sample_region_colors`, `detect_incoming_call`, `detect_game_state`, `test_template`, and `nav_detect` |
+
+### Vision Model Suite & `<=50%` Real CPU Core Hard Cap
+
+- **Model inventory**: `resource/manifest.json` tracks **19 on-disk model entries**: **3 required PP-OCRv6 small files** (`det.onnx`, `rec.onnx`, `keys.txt`, managed by MaaFramework `InferenceEp`) and **8 dual-precision non-OCR vision model pairs (16 `.onnx` files)**: `fish_det` (6-class fish & golden-fish detector), `coastal_seg` (coastal water & wooden pier), `beach_seg` (4-class beach & shoal segmentation isolating wadeable shoals out of deep-ocean navigation masks), `inland_seg_v7` (4-class inland water / white-line / dirt road), `chop_tile_seg` (3-class woodcutting chop-tile), `chop_viewgen_seg` (low-angle 5-class woodcutting), `beachcombing_det` (15-class full-frame beachcombing), and `beachcombing_det_crop` (`512×512` crop verifier). Standard builds bundle the 8 static QDQ INT8 models, while base FP32/FP16 models ship separately in `PetitMeow-models-fp32-v<ver>.zip` for `overrides/model/`. Missing optional models fall back cleanly to classical vision.
+- **CPU thread & memory bounds**: `CpuTopologyProbe.kt` reads `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` to measure true physical core count unaffected by big.LITTLE core parking, and together with C++ `compute_ort_hard_cap` enforces `maxAllowedThreads = max(1, (realCores * 50) / 100)` (disabling dual-model concurrency when capped at 1 core). Combined with ARM64 mid-core affinity (`cpu_affinity.cpp`) and **90-second idle ORT session reclamation**, long unattended sessions keep thermal and RAM footprint bounded.
+
+## 3. Cross-End Observability & 87 Stable Error Codes
+
+Kotlin `:core` and the C++20 Agent share one structured observability contract (`OBSERVABILITY_SCHEMA_VERSION = 2`):
+
+- **87-code unified error catalog (`ObservabilityErrorCode.catalog`)**: Declared in `core/src/main/kotlin/io/github/huanxin886/petitmeow/core/logging/ObservabilitySchema.kt`, each code specifies `stage`, `module`, `requiredEvidenceKeys`, `retryPolicy` (`NO_RETRY`, `LIMITED_RETRY`, `USER_ACTION_REQUIRED`, `DEGRADE_AND_CONTINUE`), and localization keys across four sub-catalogs:
+  1. **Shell auth, virtual display, startup & log codes (38 codes)**: Defined directly in `ObservabilitySchema.kt` (`AUTH_*`, `SERVICE_BIND_*`, `PI_*`, `DISPLAY_*`, `CAPTURE_STALE`, `APP_START_*`, `WORLD_HUD_TIMEOUT`, `PATROL_*`, `OCR_*`, etc.).
+  2. **Cross-end native error codes (24 `CrossEndErrorCodes.kt` entries + `STORAGE_DUAL_CORRUPTION`)**: Aligned 1:1 with all **25 non-`None` `petit::ErrorCode` enum values** in C++ `agent/include/petit/common/runtime/error.hpp`, spanning `ENV_*` (2), `MODEL_*` (7), `PERCEPTION_*` (3), `GUARD_*` (6), `STORAGE_*` (2), and `TASK_*` (5).
+  3. **Storage & chained migration codes (10 `StorageErrorCode` entries)**: Covers primary/mirror atomic writes, corrupt-primary auto-recovery, migration snapshots, and path safety checks.
+  4. **Config preflight & runtime ACK rejection codes (15 `PiConfigErrorCode` entries)**: Covers JSON/enum/range validation, semantic hash mismatches, out-of-order/timed-out ACKs, and ORT spin violations.
+- **Locked timing categories**: The 18 timing literals returned by C++ `op_category_name()` (`op_span.hpp`) are verified 1:1 against Kotlin `OP_TIMING_ALLOWED_CATEGORIES` (`OpTimingModels.kt`) by `scripts/check_arch_gates.py`, with `trace_id` and `span_id` propagated end-to-end across SQLite log events.
+
+## 4. Gradle Modules & Repository Tree
+
+### Gradle Modules
+
+| Module / Build | Path | Core Responsibility |
 | :--- | :--- | :--- |
-| `:app` | `app/` | Main Android client (Kotlin + Jetpack Compose + Material 3 + Koin + JNI `src/main/native/`), housing `blueprint/`, `capability/`, `config/`, `dataset/`, `mcp/`, `ai/`, `map/`, `calibration/`, `accessibility/`, `overlay/`, `privileged/`, `root/`, `telemetry/`, `update/`, and `ui/` |
-| `:core` | `core/` | PI config merge/mirror, SQLite log store, `ThermalGuardPolicy` (42°C/45°C thermal guard), `RiskPopupCircuitBreaker` (`@@PETIT:RISK@@` immediate risk stop), and shared buffer helpers |
-| `:hidden-api` | `modules/hidden-api/` | Compile-only Android hidden API stubs (also mocked in JVM unit tests) for privileged virtual display and input APIs |
+| `:app` | `app/` | Main Android client (Kotlin + Jetpack Compose + Material 3 + Koin + JNI `app/src/main/native/`): UI workbenches, online multi-server plaza, blueprint manager, 51-slot calibration, 3 control backends, local MCP, BYOK AI, 5-platform BotBridge, 14 notification channels, Ed25519 hotfixes, and self-hosted telemetry |
+| `:core` | `core/` | PI config merge/mirror, SQLite v2 structured log store, 87 `ObservabilityErrorCode` entries, `ThermalGuardPolicy` (42°C throttle / 45°C cooldown pause), `RiskPopupCircuitBreaker` (`@@PETIT:RISK@@` immediate stop), and safe storage primitives |
+| `:hidden-api` | `modules/hidden-api/` | `compileOnly` Android hidden-API stubs for privileged virtual display and input injection (mockable in JVM tests) |
 | `:annotation-api` | `modules/annotation-api/` | Preferences DataStore schema annotations (`@PrefSchema` / `@PrefKey`) |
-| `:ksp-processor` | `modules/ksp-processor/` | KSP code generator producing type-safe DataStore accessors |
+| `:ksp-processor` | `modules/ksp-processor/` | Compile-time KSP generator producing type-safe DataStore accessors |
 | `:semi-icons` | `modules/semi-icons/` | Semi Design vector drawables and `SemiIconRes` bindings |
-| `:macrobenchmark` | `modules/macrobenchmark/` | On-device performance benchmarks and Baseline Profile producer (`mergeIntoMain = true`) |
-| `:testapp` | `modules/testapp/` | Minimal landscape text-input target app used for on-device end-to-end control verification (e.g., `InputText`) |
+| `:macrobenchmark` | `modules/macrobenchmark/` | On-device startup/frame benchmarks and Baseline Profile generator |
+| `:testapp` | `modules/testapp/` | Minimal landscape text-input app used for end-to-end `InputText` and touch verification |
 | `build-logic` | `build-logic/` | Included build hosting convention plugins (`maafw.android.*`, `maafw.pi.assets`, `maafw.agent.runtime`, `PiAssetsValidator`, `VerifyR8KeepsTask`, `GitVersion`) |
 
-> SDK and toolchain baselines are centralized in `build-logic`'s `AndroidCommon.kt`: `compileSdk = 37`, `targetSdk = 36`, `minSdk = 28`, Java / Kotlin JVM target `17`. MaaFramework is pinned in `.maafwversion` (`v5.16.1`).
-
----
-
-## 3. Repository Layout
+### Core Directory Layout
 
 ```text
 PetitMeow/
-├── app/                          # Main Android app (Compose UI / Koin / backends / MCP / AI)
-│   └── src/main/
-│       ├── java/com/aliothmoon/maafw/
-│       │   ├── accessibility/    # Accessibility controller bridge & MediaProjection capture session
-│       │   ├── ai/               # Independent BYOK AI assistant (default off; Keystore AES-GCM / approvals / VLM)
-│       │   ├── blueprint/        # Blueprint pack store, 3-way diff & read-only preview (BlueprintPackStore / BlueprintDiffService)
-│       │   ├── bridge/           # Privileged input/screen capture bridge & P0/P1 preview contract
-│       │   ├── calibration/      # Overhauled 51-slot calibration panel (vertical scroll/reset/icon preview), AutoCornerCalibrator & SAF zip
-│       │   ├── capability/       # Protocol-agnostic kernel (DiagnosticBundleTool/ResourceManagementTools/BlueprintTools/IslandMapTools)
-│       │   ├── config/           # Global package resolver (GameServerPackageResolver) & cross-end semantic hash
-│       │   ├── dataset/          # Unified 6-category masked runtime diagnostic capture store (.staging/ UID mask -> atomic move)
-│       │   ├── map/              # Island map models/repo, interactive canvas, box-select editor & ViewModel
-│       │   ├── mcp/              # Independent local Streamable HTTP MCP server (62 tools + 6 resources, default off)
-│       │   ├── overlay/          # FloatingX ball, FloatingMinimapController, border, and screensaver
-│       │   ├── privileged/       # Shizuku / Root lifecycle, permission gateway, watchdog
-│       │   ├── project/          # PI V2 parsing, 3-layer loader, model variant scan, ETag description fetcher
-│       │   ├── root/             # Root UserService bootstrap
-│       │   ├── runner/           # MaaFramework runner, CpuTopologyProbe, DeviceConfigEvaluator, PetitAgentEnv & LiveRunMetrics
-│       │   ├── schedule/         # Scheduled execution & health checks
-│       │   ├── telemetry/        # Dual-opt-in Sentry, S0.5 6-file bundle export, TelemetryScrubber & RunDiagnosticsStore
-│       │   ├── ui/               # Compose screens (home, tasks, blueprints, calibration, logs, schedules, MAA left-sidebar notices, 4-tier device check & folded 7-model precision)
-│       │   └── update/           # GitHub Releases / MirrorChyan updater & SemVer 2.0.0 ABI asset matching
-│       ├── native/               # JNI layer (custom_controller.cpp, bridge_*.cpp, bridge_preview.cpp, preview_pacer.h, agent_exec.c)
-│       └── res/xml/              # backup_rules.xml, data_extraction_rules.xml, accessibility XML
-├── core/                         # Shared core module (ThermalGuardPolicy, RiskPopupCircuitBreaker, PI merge & logs)
-├── agent/                        # Self-contained C++20 Native Agent (CMake + Ninja + CTest)
-│   ├── CMakeLists.txt            # petit_core / libpetit_agent.so / petit_agent_tests / petit_probe
-│   ├── include/petit/            # Public headers (cast_strategy / beach_vision / reel_background / virtual_joystick / runtime_shot / nav/ / blueprint/)
-│   ├── src/                      # 30 custom actions, vision kernels, CoastalAiBundle 7-model ORT, beach_vision / paving / task_pond & --probe (8 ops)
-│   │   ├── nav/                  # Panorama stitch, island cache, pose estimator, A*/TSP, white-line woodcutting (task_woodcutting.cpp) & nav actions
-│   │   └── blueprint/            # B0/B1 offline blueprint validation, topological batching & dry_run read-only preview
+├── app/src/main/
+│   ├── java/com/aliothmoon/maafw/
+│   │   ├── accessibility/        # Accessibility gesture controller & MediaProjection capture session
+│   │   ├── ai/                   # On-device BYOK AI assistant (default off; Keystore AES-GCM / approvals / VLM)
+│   │   ├── blueprint/            # Planet blueprint pack store, 3-way diff & site planner (BlueprintPackStore / BlueprintDiffService)
+│   │   ├── bridge/               # Privileged input/frame bridge & P0/P1 preview contract
+│   │   ├── calibration/          # 51-slot live calibration panel, AutoCornerCalibrator & SAF zip I/O
+│   │   ├── capability/           # Protocol-agnostic business kernel (68 tools + 6 resources registry SSOT)
+│   │   ├── config/               # Multi-server package resolver (GameServerPackageResolver) & semantic config hash
+│   │   ├── cooking/ creature/ crop/  # Cooking scan/explore bridge, creature/crop handbooks & workbench stores
+│   │   ├── dataset/              # 12-category runtime masked diagnostic capture stream (in-memory UID mask & resize)
+│   │   ├── map/                  # Island panorama repository, interactive canvas & zone/start-point editor
+│   │   ├── mcp/                  # Zero-dependency local Streamable HTTP MCP Server (default off)
+│   │   ├── overlay/              # Floating ball, virtual-display transparent minimap & pure-black OLED screensaver
+│   │   ├── privileged/ & root/   # Shizuku / Root gateways, UserService watchdog & Android 14+ VDM virtual display
+│   │   ├── project/              # PI V2 loader, 3-layer resource resolver, Ed25519 dual-layer hotfixes & model scan
+│   │   ├── runner/               # MaaFramework runner, CpuTopologyProbe, 4-tier hardware check & live metrics
+│   │   ├── schedule/             # Exact-alarm scheduler, cross-midnight windows & cold-start survival patrol
+│   │   ├── telemetry/            # Dual-default-off self-hosted telemetry (telemetry.petitmeow.cn) & S0.5 6-file bundle
+│   │   ├── ui/                   # Compose screens (Home, Tasks, Blueprints, Calibration, Logs, Stats, Recipes, Flowers, Compost, Checklist, Plaza, Settings)
+│   │   └── update/               # GitHub Releases (optional Token + per-page ETag cache) & MirrorChyan CDK updater
+│   └── native/                   # JNI bridges (custom_controller.cpp, bridge_preview.cpp, preview_pacer.h, etc.)
+├── core/                         # Shared JVM/Android core (ObservabilitySchema, CrossEndErrorCodes, thermal & risk breakers)
+├── config/interface_src/         # Modular PI V2 sources (meta.json, presets.json, tasks/*.json, options/*.json)
+├── agent/                        # Self-contained 4-layer C++20 Native Agent (CMake + Ninja + CTest)
+│   ├── include/petit/            # Layered public headers (common/, perception/, services/, blueprint/, coastal/, explore/, nav/)
+│   ├── src/
+│   │   ├── common/               # L0 CoordMapper, 25 ErrorCodes, 18-cat OpTracer, TouchGuard, NEON SAT & tri-state motion
+│   │   ├── perception/           # L1 frame cache, 8-pair direct ORT, NCNN, embedded reticle/HUD INT8, backpack & rhythm audio
+│   │   ├── services/             # L2 OverlayGuard, PhoneMenu, Dialogue, Eat & Tool services
+│   │   ├── tasks/                # L3 9 task domains (blueprint / craft_shop / explore / fishing / flower / lifecycle / nav / routine / woodcutting)
+│   │   ├── maa_agent_actions.cpp       # 60 CustomAction registration table
+│   │   └── maa_agent_recognitions.cpp  # 3 declarative-pipeline thin CustomRecognitions
 │   └── tests/                    # Host unit tests & probe_main.cpp
-├── resource/                     # PI V2 resource root (packaged into assets/pi.zip & standalone zips)
-│   ├── interface.json            # 30 tasks / 6 groups / 8 presets / 184 options schema (incl. global Game_ClientServer)
-│   ├── manifest.json             # Version, template counts & 17-entry model/OCR SHA-256 manifest
-│   ├── LICENSE & THIRD_PARTY_NOTICES.md
-│   ├── resource_1080p/           # 1080P native high-res override layer (38 files)
-│   └── resource/
-│       ├── data/redeem_codes.json                             # 11 built-in CN beta redeem codes
-│       ├── image/{dialogue,exploration,fishing,nav,rhythm,ui}/  # 37 touch visual templates
-│       ├── model/ocr/{det.onnx,rec.onnx,keys.txt}             # PP-OCRv6 small (required)
-│       ├── model/coastal/{coastal_seg,reticle_cls,beach_seg}[_int8].onnx  # Coast/reticle/beach dual precision
-│       ├── model/inland/{inland_seg,inland_seg_int8}.onnx     # Inland water & white-line dual precision
-│       ├── model/detect/fishing/{fish_det,fish_det_int8}.onnx # fish_det v8 FP16-B + static QDQ U8S8 INT8
-│       ├── model/detect/beachcombing/beachcombing_det[_crop][_int8].onnx  # 15-class beachcombing full + crop dual precision
-│       ├── pipeline/*.json                                    # 10 MaaFramework pipeline definitions (incl. nav_map.json, blueprint.json)
-│       └── presets/default_anchors.json                       # 18 points + 33 ROIs default safe-area anchors
-├── ai/skills/petitmeow-setup/    # Setup skill (SKILL.md) for external AI MCP clients
-├── scripts/                      # Build, validation, contributors sync, quantization, preview pacing, benchmark & MCP proxy scripts
-│   ├── build-agent.ps1           # Cross-compile arm64-v8a / x86_64 libpetit_agent.so (16KB check) & run host ctest
-│   ├── build-resource-pack.ps1   # Build full / -lite zips, validate URL allowlist & SHA-256
-│   ├── check_i18n_strings.py     # i18n literal check (with chinese_literal_allowlist.tsv)
-│   ├── check_workflow_shell.py   # GitHub Actions workflow run-block bash syntax gate
-│   ├── ci_preview_version.py     # SemVer 2.0.0 preview tag computation (with test_ci_preview_version.py)
-│   ├── preview_quality_validator.py  # Offline P0/P1 preview pacing quality validator (with unit tests)
-│   ├── quantize_onnx_models.py   # Unified ONNX static QDQ INT8 quantization CLI (with unit tests)
-│   ├── setup_maa_framework.py    # Fetch & cache pinned MaaFramework prebuilts
-│   ├── sync_contributors.py      # Merged dual-repo contributors sync (contributors.json/CONTRIBUTORS.md/both READMEs, with unit tests)
-│   ├── vision_benchmark.py       # Offline vision benchmark (0 FP hard gate, schema & unit tests)
-│   └── mcp/                      # Stdlib-only Python 3 MCP stdio proxy & tests
-│       ├── petitmeow_mcp_proxy.py
-│       └── test_petitmeow_mcp_proxy.py
-├── build-logic/                  # Gradle convention plugins, R8 keep check & PI validator
-├── gradle/                       # Gradle wrapper & libs.versions.toml
-├── licenses/                     # Upstream & third-party license texts
-├── modules/                      # Internal Gradle helper modules (same :project paths)
-│   └── {annotation-api,hidden-api,ksp-processor,macrobenchmark,semi-icons,testapp}/
-├── docs/                         # Categorized bilingual docs (README.md + zh/{user,dev} + en/{user,dev})
-├── .github/                      # CI/CD workflows & bilingual ISSUE_TEMPLATE / PR template
-├── petitmeow.pi-profile.yaml     # PI V2 packaging profile, virtual display presets & log rules
-└── THIRD_PARTY_NOTICES.md        # Third-party attributions & checksums (3-copy LF synced)
+├── resource/                     # PI V2 resource root (63 tasks / 8 groups / 8 presets / 436 options / 15 pipelines / 90 720P PNGs + 52-file 1080P layer)
+├── scripts/                      # Build, static gates, modular interface compiler, packager, quantizer, benchmark & MCP proxy
+├── build-logic/                  # Gradle convention plugins, PI asset validator & R8 keep verification task
+├── modules/                      # 6 internal helper modules (annotation-api / hidden-api / ksp-processor / macrobenchmark / semi-icons / testapp)
+└── .github/workflows/            # 9 CI/CD, Ed25519 hotfix, contributor sync & MirrorChyan release workflows
 ```
 
-### Runtime Island Cache Disk Schema (`<piRoot>/cache/islands/<island_id>/`)
+### Island Map Cache On-Disk Schema (`<piRoot>/cache/islands/<island_id>/`)
 
-C++ `island_cache` and Kotlin `IslandMapRepository` share one atomic on-disk directory (OOM-safe `pano_rect.png` decode capped at `<= 2048px`):
+C++ `agent/src/tasks/nav/island_cache.cpp` and Kotlin `IslandMapRepository` read and write the same atomic directory (`pano_rect.png` decode capped at `<= 2048px` for OOM safety):
 
 | File | Purpose |
 | :--- | :--- |
-| `pano_rect.png` | Rectified orthographic island panorama stitched via `H_rect` and serpentine sweep |
-| `pano_meta.json` | Island metadata, dimensions, fingerprint, and update timestamp (MCP summary omits `self_player_name`, emits `has_self_player_name`) |
-| `grid.bin` | Traversability / cost grid (binary magic `"PMGD"`, version `1`, optional compression) |
-| `objects.json` | Trees, fruit trees, obstacles, and objects detected by `ClassicalVoxelObjectDetector` |
-| `user_overrides.json` | User edits (`include_zones` whitelist, `exclude_zones` blacklist, `excluded_ids`, `force_included_ids`, type overrides, block cells, and monotonic `revision` for zero-restart agent hot-reload) |
-| `user_overrides.backup.json` | Pre-write atomic backup written by `set_map_overrides` |
-| `calibration.json` | Per-island speed / camera safe-ray auto-calibration constants |
-| `daily_progress.json` | Daily woodcutting / fruit-shake progress (resets at `06:00` UTC+8) |
+| `pano_rect.png` | Orthographic full-island panorama rectified via `H_rect` |
+| `pano_meta.json` | Dimensions, dHash fingerprint, and timestamp (MCP summary strips `self_player_name`, exposing only `has_self_player_name`) |
+| `grid.bin` | Traversability and cost grid (binary magic `"PMGD"`, version `1`) |
+| `terrain_zones.bin` | Read-only cross-island true-shoal and terrain-zone sidecar used by serpentine beachcombing and deep-ocean isolation |
+| `objects.json` | Trees, fruit trees, and static obstacles detected by the voxel object detector |
+| `user_overrides.json` / `.backup.json` | User include/exclude zones, task start point, blocked cells, and monotonic `revision` (writes atomic `.backup.json` first; hot-reloaded by the Agent without restart) |
+| `calibration.json` | Per-island running speed and camera safe-ray calibration constants |
+| `daily_progress.json` | Daily woodcutting and fruit-shaking ledger (resets at `06:00` UTC+8) |
 | `minimap_state.json` | Live pose, target, and planned route snapshot rendered by `LiveMinimapCard` and `FloatingMinimapController` |
 
----
+## 5. Safety, Anti-Misclick & Privacy Guardrails
 
-## 4. Security & Privacy Boundaries
-
-| Boundary | Location | Enforcement |
+| Guardrail | Source Location | Enforcement Mechanism |
 | :--- | :--- | :--- |
-| Anti-stuck touch | `agent/src/touch_guard.cpp` | RAII `TouchGuard` releases all contacts on exit, error, timeout, or emergency stop |
-| Thermal & risk breakers | `core/.../ThermalGuardPolicy.kt` + `RiskPopupCircuitBreaker.kt` | **Active default-on guards**: `42°C` triggers 3× frame throttling and `45°C` pauses for cooldown (`41.5°C` / `40.5°C` hysteresis); `@@PETIT:RISK@@` (remote-login kick / CAPTCHA / account risk) immediately halts execution |
-| Inference thread hard cap | `runner/CpuTopologyProbe.kt` + `agent/src/coastal_ai.cpp` | Probes `/sys/devices/system/cpu/` for true total cores and caps ORT threads at `<= max(1, floor(realCores * 50%))`, disabling dual-model concurrency when capped at 1 |
-| Blueprint read-only gate | `agent/src/blueprint/` + `capability/BlueprintTools.kt` | `PetitPlanetBlueprintBuild` and `blueprint_dispatch_build` allow only read-only planning and `dry_run` preview; `verified_batch` live builds fail-closed at the B1/B3 calibration gate (`zero_touch_guaranteed`) |
-| Primary screen isolation | `capability/VirtualDisplayTools.kt` + `overlay/FloatingMinimapController.kt` | `VIRTUAL_DISPLAY_CONTROL` locks to `displayId > 0` (forbids unattended touch on `Display #0`); `FloatingMinimapController` requires `(shizuku\|root) && activeVirtualDisplayId > 0` and auto-dismisses at process level on `accessibility` |
-| UID redaction | `capability/UidMasker.kt` + `agent/src/radiant_screenshot.cpp` | MCP captures default to `mask_uid=true`; BYOK VLM, radiant catch screenshots (default on), `RunDiagnosticsSheet`, 6-category diagnostic captures (`.staging/` masked before atomic move), and optional failure snapshots all mask the bottom-right UID |
-| Secrets & tokens | `ai/AiSecretCipher.kt` + `res/xml/*backup*` | API keys scoped per endpoint and encrypted via `AndroidKeyStore` `AES/GCM/NoPadding`; MCP/AI prefs & `unlock/` excluded from cloud backup & device transfer |
-| Telemetry & S0.5 diagnostics | `telemetry/TelemetryController.kt` + `dataset/DatasetCaptureStore.kt` + `LogExportService.kt` | **Dual opt-in (both default off)**: master `telemetryEnabled` attaches scrubbed `run_metrics` (**zero screenshots by default**); only after explicitly consenting to the separate `telemetryAttachScreenshots` toggle does PetitMeow persist the 6-category masked diagnostic capture pack and attach at most 1 masked JPEG (`<= 250 KiB`) per failure; S0.5 unified 6-file redacted diagnostic bundle (`manifest.json`, `summary.txt`, `events.jsonl`, `progress.json`, `display.json`, `config.redacted.json`) exports even before any task starts |
-| Resource integrity | `scripts/build-resource-pack.ps1` + calibration import | Strict `interface.json` URL allowlist; model SHA-256 checks; zip-slip validation on calibration imports |
-| CI PR gate | `.github/workflows/pr-check.yml` | Requires manual `pr-approval` review; `contents: read` only with zero secrets exposed |
+| Anti-stuck touch release | `agent/src/common/input/touch_guard.cpp` + `privileged/` | RAII `TouchGuard` releases all contacts on exit, exception, timeout, or emergency stop, paired with per-`displayId` slot isolation and Android 14+ stuck-pointer self-healing |
+| Thermal & risk circuit breakers | `core/.../ops/AutoOpsPolicy.kt` (`ThermalGuardPolicy` + `RiskPopupCircuitBreaker`) | Enabled by default: battery temperature at `42°C` triggers `3×` frame throttling and `45°C` pauses for cooldown (`41.5°C` / `40.5°C` hysteresis); `@@PETIT:RISK@@` (remote-login kick / CAPTCHA / account risk) or spend prompts trigger an immediate zero-tap halt |
+| Inference thread hard cap | `app/.../runner/CpuTopologyProbe.kt` + `agent/src/perception/onnx/coastal_ai.cpp` | Reads true total cores from `/sys/devices/system/cpu/` and locks ORT threads to `<= max(1, floor(realCores * 50%))`, disabling dual-model concurrency when capped at 1 core |
+| Planet blueprint safety gate | `app/.../capability/BlueprintTools.kt` + `agent/src/tasks/blueprint/` | Defaults to read-only `dry_run` planning (zero touch); `verified_batch` live construction is fail-closed blocked by the B1/B3 calibration gate unless B1/B3 passes or the caller explicitly sets `verify_island_match=false` with `conflict_policy="skip_unknown_safe_only"` to hand off live visual calibration to the L3 runner |
+| Primary display isolation | `app/.../capability/VirtualDisplayTools.kt` + `overlay/FloatingMinimapController.kt` | `VIRTUAL_DISPLAY_CONTROL` requires `displayId > 0`, forbidding unattended touch on primary `Display #0`; the transparent floating minimap attaches only when `(shizuku \| root) && activeVirtualDisplayId > 0` and stays disabled at process level under Accessibility |
+| End-to-end UID masking & redaction | `app/.../capability/UidMasker.kt` + `agent/src/common/runtime/telemetry_redact.cpp` + `tasks/craft_shop/radiant_screenshot.cpp` | 7-key lockstep C++/Kotlin redaction with zero plaintext UIDs in local file paths; MCP captures default to `mask_uid=true`; BYOK VLM, radiant catch screenshots, in-game phone header UIDs, diagnostic views, and telemetry frames mask UIDs in memory before storage or upload |
+| Keystore encryption & backup isolation | `app/.../ai/AiSecretCipher.kt` + `res/xml/*backup*` + notification allowlist | AI API keys and Bot tokens are encrypted with `AndroidKeyStore` `AES/GCM/NoPadding`; MCP/AI preferences are excluded from cloud backup and portable exports; notification backups apply a strict positive-field redaction allowlist; webhooks enforce SSRF guards with bounded DNS |
+| Self-hosted telemetry & S0.5 bundle | `app/.../telemetry/TelemetryController.kt` + `dataset/DatasetCaptureStore.kt` + `scripts/check_arch_gates.py` | Targets self-hosted `telemetry.petitmeow.cn` with both `telemetryEnabled` and `telemetryAttachScreenshots` **off by default** (enforced statically by `check_arch_gates.py` and `io.sentry.auto-init="false"`); enabling the master toggle sends scrubbed metrics only (zero screenshots), while the secondary consent toggle streams 12 runtime categories of in-memory UID-masked resized frames; S0.5 6-file diagnostic bundles export offline even before starting a run |
+| System proxy respect & CI isolation | `scripts/check_arch_gates.py` + `.github/workflows/pr-check.yml` | `Proxy.NO_PROXY` is banned across production sources; all PRs pause at the `pr-approval` manual environment gate and run with `contents: read` and zero secrets |
 
 ---
 
-## 5. `v0.3.5` Evolution Status
-
-- **Landed (M1–M4 + `v0.3.5` Vision / Inference / Diagnostics / Multi-Server Upgrade)**:
-  - **M1–M4 Vision Hot Path, Panorama Mapping & Unified Navigation**: Exact integer SAT + NEON + `2×` pyramid in `image_match.cpp` & `scripts/vision_benchmark.py` (`0 FP` gate); max-zoom `flat_grid` stitching + BPP 208×144 terrain fusion + unified `NavSession` migration; dual-mode interactive minimap, overhauled calibration panel, and 1-frame 4-corner auto-calibration.
-  - **7-Model Vision Ecosystem, Fishing & Beachcombing Upgrade**: Removed legacy `fish_n_640.onnx` and bundled **all 7 vision models × base + static QDQ U8S8 INT8 variants (14 non-OCR `.onnx` files)** with collapsible columnar per-model precision UI & `<=50%` real CPU core hard cap; landed `inland_seg` white-line pond fishing `#473`, default-on `beach_seg` 4-step safety dual-model synergy (isolating shoals out of navigable `ocean.mask_small`), 15-class `beachcombing_det` + `beachcombing_det_crop` beachcombing detectors (with bounded `{6, 9}` pause guard & class-14 `reef_rock` 4px erasure), `PETIT_DISPLAY_SHORT_SIDE` 1080P physical short-side DPI fix, Issues `#10` constant-speed yaw, `#712` 196-point cast sector + 4 cast strategies (keeping rod equipped after coastal casts), `#482` phase-aligned background subtraction, radiant catch screenshots, 3-tier coastal sprint, white-line woodcutting `#427`, and calibrated paving `#470` (7 road materials).
-  - **4-Tier Device Config Check, Observability, Multi-Server & Blueprint Read-Only Foundation**: Added the 4-tier live device config check (`DeviceConfigEvaluator` / `AndroidDeviceHardwareProbe`), pre-start risk warning (local-only suppression excluded from portable backups), and MAA-style left-sidebar announcement dialog; added `GameServerPackageResolver` (Official/Bilibili/Global/Custom), foreground/virtual-display migration, default-off P0/P1 preview pacing, S0.5 6-file redacted diagnostic bundle, 6-category masked diagnostic shot pack, active `ThermalGuardPolicy` + `RiskPopupCircuitBreaker`, B0/B1 read-only blueprint management & `dry_run` preview, plus **62 MCP tools + 6 read-only resources + 8 `--probe` ops**.
-- **Next Steps**:
-  - **Blueprint Real-Device Calibration Gate (B1/B3)**: Keep `verified_batch` fail-closed blocked until real-device placement coordinate & state-verification gates are calibrated and proven safe.
-  - **M5 Gated Templates & Multi-Class Lightweight Models**: Capture the remaining 20/37 scene-gated native mobile templates and iterate on lightweight multi-class ONNX models (tracked in [Mobile Asset & Navigation Index](mobile-asset-and-nav-index.md)).
-
----
-
-**Related Guides**: [User Manual](../user/manual.md) · [Setup Backends](../user/setup-backends.md) · [Calibration Guide](../user/calibration-guide.md) · [MCP Server Guide](../user/mcp-guide.md) · [CI / CD Workflows](ci-workflows.md) · [Mobile Asset & Navigation Index](mobile-asset-and-nav-index.md)
+**Further Reading**: [Build Guide](../../../BUILDING.en.md) · [CI / CD Workflows](ci-workflows.md) · [Mobile Asset & Navigation Index](mobile-asset-and-nav-index.md) · [MCP Server Guide](../user/mcp-guide.md) · [Calibration Guide](../user/calibration-guide.md)

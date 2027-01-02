@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.aggregator
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -324,6 +325,7 @@ fun AggregatorScreen(
                             )
                         }
                     }
+                    PetitHelpButton(workbenchId = "aggregator")
                 },
             )
         },

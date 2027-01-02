@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.config.GameServerPackageResolver
 import com.aliothmoon.maafw.config.StartAppServerMismatch
 import com.aliothmoon.maafw.ui.components.currentRunLogVisibility
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -54,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -106,15 +108,20 @@ internal fun TaskWorkspace(
     runLogRequest: Int = 0,
     modifier: Modifier = Modifier,
     liveMetricsState: StateFlow<LiveRunMetricsSnapshot> = LiveRunMetricsBus.state,
+    onJumpSettingAnchor: (String) -> Unit = {},
+    pendingEditTaskId: String? = null,
+    onConsumePendingEditTaskId: () -> Unit = {},
     onOpenMapEditor: (() -> Unit)? = null,
     onOpenBlueprintManager: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val locked = state.configurationLocked
     val active = state.activeConfiguration
 
     var showAddTasks by rememberSaveable { mutableStateOf(false) }
     var addTasksTargetLoopId by rememberSaveable { mutableStateOf<String?>(null) }
     var addTasksTargetLoopRounds by rememberSaveable { mutableIntStateOf(0) }
+    var addTasksInitialQuery by rememberSaveable { mutableStateOf("") }
     var editingTaskInstanceId by rememberSaveable { mutableStateOf<String?>(null) }
     var showConfigSheet by rememberSaveable { mutableStateOf(false) }
     var showRunLog by rememberSaveable { mutableStateOf(false) }
@@ -123,6 +130,33 @@ internal fun TaskWorkspace(
     var showDiagnosticsSheet by rememberSaveable { mutableStateOf(false) }
     var diagnosticsInitialTab by rememberSaveable { mutableIntStateOf(DIAG_TAB_SUMMARY) }
     var diagnosticsFocusTask by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val openTaskOptionsById: (String) -> Unit = { taskId ->
+        val matched = active?.tasks?.firstOrNull {
+            it.taskName == taskId || it.instanceId == taskId || it.label == taskId
+        }
+        if (matched != null) {
+            editingTaskInstanceId = matched.instanceId
+        } else {
+            val catalogHit = state.taskCatalog.asSequence()
+                .flatMap { it.tasks.asSequence() }
+                .firstOrNull { it.taskName == taskId || it.label == taskId }
+            if (catalogHit != null && active != null && !locked) {
+                addTasksTargetLoopId = null
+                addTasksTargetLoopRounds = 0
+                addTasksInitialQuery = catalogHit.label.ifBlank { catalogHit.taskName }
+                showAddTasks = true
+            } else {
+                Toast.makeText(context, R.string.diag_action_task_not_in_queue, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    LaunchedEffect(pendingEditTaskId, active?.tasks) {
+        val target = pendingEditTaskId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
+        openTaskOptionsById(target)
+        onConsumePendingEditTaskId()
+    }
 
     var latestReport by remember { mutableStateOf<RunDiagnosticReport?>(null) }
     LaunchedEffect(locked, state.runner.latestResult) {
@@ -183,6 +217,7 @@ internal fun TaskWorkspace(
                 onAddTasks = {
                     addTasksTargetLoopId = null
                     addTasksTargetLoopRounds = 0
+                    addTasksInitialQuery = ""
                     showAddTasks = true
                 },
                 onToggleLog = {
@@ -241,11 +276,13 @@ internal fun TaskWorkspace(
                     onRequestAddTasks = {
                         addTasksTargetLoopId = null
                         addTasksTargetLoopRounds = 0
+                        addTasksInitialQuery = ""
                         showAddTasks = true
                     },
                     onRequestAddTasksToLoop = { loop ->
                         addTasksTargetLoopId = loop.id
                         addTasksTargetLoopRounds = loop.rounds
+                        addTasksInitialQuery = ""
                         showAddTasks = true
                     },
                     onEditTask = { editingTaskInstanceId = it },
@@ -324,6 +361,7 @@ internal fun TaskWorkspace(
                 catalog = state.taskCatalog,
                 locked = locked,
                 targetLoop = activeTargetLoop,
+                initialQuery = addTasksInitialQuery,
                 onConfirm = { orderedNames ->
                     onIntent(
                         SessionIntent.ConfirmAddTasks(
@@ -334,11 +372,13 @@ internal fun TaskWorkspace(
                     )
                     addTasksTargetLoopId = null
                     addTasksTargetLoopRounds = 0
+                    addTasksInitialQuery = ""
                     showAddTasks = false
                 },
                 onDismiss = {
                     addTasksTargetLoopId = null
                     addTasksTargetLoopRounds = 0
+                    addTasksInitialQuery = ""
                     showAddTasks = false
                 },
                 experimentalTasksEnabled = state.experimentalTasksEnabled,
@@ -445,6 +485,9 @@ internal fun TaskWorkspace(
             focusTaskId = diagnosticsFocusTask,
             onExportLogs = onExportLogs,
             onDismiss = { showDiagnosticsSheet = false },
+            onIntent = onIntent,
+            onJumpSettingAnchor = onJumpSettingAnchor,
+            onOpenTaskOptions = openTaskOptionsById,
         )
     }
 }

@@ -1,11 +1,26 @@
 package com.aliothmoon.maafw.settings.search
 
+import com.aliothmoon.maafw.diagnostics.HelpErrorEntry
+import com.aliothmoon.maafw.diagnostics.HelpErrorLocaleCopy
+import com.aliothmoon.maafw.diagnostics.HelpIndexDocument
+import com.aliothmoon.maafw.diagnostics.HelpIndexRepository
+import com.aliothmoon.maafw.diagnostics.HelpSceneEntry
+import com.aliothmoon.maafw.diagnostics.HelpSceneLocaleCopy
+import com.aliothmoon.maafw.diagnostics.WorkbenchHelpEntry
+import com.aliothmoon.maafw.diagnostics.WorkbenchHelpLocaleCopy
 import com.aliothmoon.maafw.domain.OptionEditorState
 import com.aliothmoon.maafw.domain.OptionKind
 import com.aliothmoon.maafw.domain.OptionSectionState
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.project.DirectoryProjectSource
+import com.aliothmoon.maafw.project.ProjectLoadResult
+import com.aliothmoon.maafw.project.ProjectLoader
+import com.aliothmoon.maafw.ui.options.OPTION_DESC_COLLAPSE_THRESHOLD
+import com.aliothmoon.maafw.ui.options.extractOptionDescriptionSummary
+import com.aliothmoon.maafw.ui.options.shouldCollapseOptionDescription
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -347,5 +362,301 @@ class SettingSearchTest {
         assertTrue("en banner title should be non-empty", enBanner.isNotBlank())
         assertFalse("zh banner title must drop 实验性 suffix", zhBanner.contains("实验性"))
         assertFalse("en banner title must drop Experimental suffix", enBanner.contains("Experimental", ignoreCase = true))
+    }
+
+    // ── P2 统一动态搜索、拼音匹配、五分类聚合与长选项描述摘要 ──────────
+
+    private fun locateRepoPiRoot(): File {
+        val candidates = listOf(File("../resource"), File("resource"))
+        return candidates.first { File(it, "interface.json").isFile }
+    }
+
+    private fun resolveForTest(entry: SettingSearchEntry): SearchableSetting {
+        fun UiText?.toTestString(): String = when (this) {
+            null, UiText.Empty -> ""
+            is UiText.Verbatim -> value
+            is UiText.Resource -> "res:$resId"
+            is UiText.Plural -> "plural:$resId:$count"
+            is UiText.Joined -> parts.joinToString(separator.toTestString()) { it.toTestString() }
+        }
+        return SearchableSetting(
+            entry = entry,
+            title = entry.title.toTestString(),
+            description = entry.description.toTestString(),
+            keywords = entry.keywords.toTestString(),
+            path = entry.location.path.joinToString(" › ") { it.toTestString() },
+        )
+    }
+
+    @Test
+    fun `SettingAnchors stays strictly static with zero dynamic anchor constants`() {
+        assertEquals(77, anchorConstants.size)
+        val forbiddenPrefixes = listOf("TASK_", "OPTION_", "ERROR_", "WORKBENCH_", "HELP_SCENE_")
+        for (name in anchorConstants.keys) {
+            for (prefix in forbiddenPrefixes) {
+                assertFalse("Dynamic anchor constant $name must not be declared in SettingAnchors", name.startsWith(prefix))
+            }
+        }
+    }
+
+    @Test
+    fun `dynamic entries cover 100 percent of repo tasks options and error codes`() {
+        val piRoot = locateRepoPiRoot()
+        val ready = ProjectLoader(DirectoryProjectSource(piRoot)).load() as ProjectLoadResult.Ready
+        val project = ready.definition
+        HelpIndexRepository.clearCacheForTest()
+        val helpIndex = HelpIndexRepository.load(piRoot)
+        assertNotNull("Expected repo help_index.json", helpIndex)
+
+        val dynamic = SettingSearchIndex.dynamicEntries(
+            project = project,
+            helpIndex = helpIndex,
+            isEnglish = false,
+        )
+
+        val taskEntries = dynamic.filter { it.location is SettingLocation.TaskDetail }
+        val taskOptEntries = dynamic.filter { it.location is SettingLocation.TaskOption }
+        val globalChildEntries = dynamic.filter { it.location is SettingLocation.Section }
+        val errorEntries = dynamic.filter { it.location is SettingLocation.ErrorCodeCard }
+
+        assertEquals(65, taskEntries.size)
+        assertEquals(project.tasks.map { it.name }.toSet(), taskEntries.map { (it.location as SettingLocation.TaskDetail).taskName }.toSet())
+
+        // 覆盖全部 442 项 PI 选项（顶层全局选项 + 全局条件子项 + 全部任务直属与条件子选项 = 100%）
+        val coveredOptionNames = buildSet {
+            addAll(project.globalOptionNames)
+            globalChildEntries.forEach { entry ->
+                val kw = (entry.keywords as? UiText.Verbatim)?.value.orEmpty()
+                kw.split(' ').firstOrNull()?.takeIf(String::isNotBlank)?.let(::add)
+            }
+            taskOptEntries.forEach { add((it.location as SettingLocation.TaskOption).optionName) }
+        }
+        assertEquals(
+            "Dynamic + global search index must cover 100% of project options",
+            project.options.keys,
+            coveredOptionNames,
+        )
+
+        assertEquals(helpIndex!!.errors.size, errorEntries.size)
+        assertTrue("Expected at least 125 error codes", errorEntries.size >= 125)
+    }
+
+    @Test
+    fun `matcher ranks exact id and error code first and supports pinyin initials and 5 categories`() {
+        val sampleHelp = HelpIndexDocument(
+            errors = listOf(
+                HelpErrorEntry(
+                    code = "GUARD_TOOL_BROKEN",
+                    domain = "cross_end",
+                    zh = HelpErrorLocaleCopy(title = "工具耐久耗尽", cause = "工具已损坏需要修理"),
+                    en = HelpErrorLocaleCopy(title = "Tool durability depleted", cause = "Repair tool in game"),
+                ),
+            ),
+            workbenches = listOf(
+                WorkbenchHelpEntry(
+                    id = "aggregator",
+                    docSlug = "manual",
+                    zh = WorkbenchHelpLocaleCopy(title = "多服广场聚合工作台", summary = "跨服市场与路线聚合"),
+                    en = WorkbenchHelpLocaleCopy(title = "Multi-server Plaza Hub", summary = "Cross-server bazaar hub"),
+                ),
+            ),
+            helpScenes = listOf(
+                HelpSceneEntry(
+                    id = "quick_start",
+                    docSlug = "quick-start",
+                    zh = HelpSceneLocaleCopy(title = "90 秒快速上手", summary = "首次授权与三后端选择"),
+                    en = HelpSceneLocaleCopy(title = "90s Quick Start", summary = "First-run backend setup"),
+                ),
+            ),
+        )
+
+        val entries = listOf(
+            SettingSearchEntry(
+                title = UiText.Verbatim("主题风格"),
+                location = dummyLocation,
+                anchor = "static.theme",
+            ),
+            SettingSearchEntry(
+                title = UiText.Verbatim("定点钓鱼"),
+                location = SettingLocation.TaskDetail("PetitFixedFishing"),
+                anchor = SettingAnchors.taskDetail("PetitFixedFishing"),
+                keywords = UiText.Verbatim("PetitFixedFishing fishing"),
+            ),
+            SettingSearchEntry(
+                title = UiText.Verbatim("抛竿策略"),
+                location = SettingLocation.TaskOption("PetitFixedFishing", "Fishing_CastStrategy"),
+                anchor = SettingAnchors.taskOption("PetitFixedFishing", "Fishing_CastStrategy"),
+                keywords = UiText.Verbatim("Fishing_CastStrategy v040_adaptive"),
+            ),
+        ) + SettingSearchIndex.errorCodeEntries(sampleHelp, isEnglish = false) +
+            SettingSearchIndex.workbenchAndSceneEntries(sampleHelp, isEnglish = false)
+
+        val searchables = entries.map(::resolveForTest)
+
+        // 1) 精确错误码命中置顶
+        val errHits = SettingSearchMatcher.filter(searchables, "GUARD_TOOL_BROKEN")
+        assertEquals(1, errHits.size)
+        assertEquals(SettingLocation.ErrorCodeCard::class, errHits.single().entry.location::class)
+
+        // 2) 精确任务 ID 与选项 ID 命中
+        val taskHits = SettingSearchMatcher.filter(searchables, "PetitFixedFishing")
+        assertEquals("PetitFixedFishing", (taskHits.first().entry.location as SettingLocation.TaskDetail).taskName)
+        val optHits = SettingSearchMatcher.filter(searchables, "Fishing_CastStrategy")
+        assertEquals("Fishing_CastStrategy", (optHits.single().entry.location as SettingLocation.TaskOption).optionName)
+
+        // 3) 英文关键词跨语命中中文条目
+        val enHits = SettingSearchMatcher.filter(searchables, "Plaza Hub")
+        assertEquals("aggregator", (enHits.single().entry.location as SettingLocation.WorkbenchGuide).topicId)
+
+        // 4) 拼音首字母与全拼命中
+        val pinyinInitialHits = SettingSearchMatcher.filter(searchables, "dddy")
+        assertEquals("PetitFixedFishing", (pinyinInitialHits.single().entry.location as SettingLocation.TaskDetail).taskName)
+        val fullPinyinHits = SettingSearchMatcher.filter(searchables, "paogan")
+        assertEquals("Fishing_CastStrategy", (fullPinyinHits.single().entry.location as SettingLocation.TaskOption).optionName)
+        val errPinyinHits = SettingSearchMatcher.filter(searchables, "gjnj")
+        assertEquals("GUARD_TOOL_BROKEN", (errPinyinHits.single().entry.location as SettingLocation.ErrorCodeCard).code)
+
+        // 5) 五大分类聚合顺序稳定且自动过滤空组
+        val groups = SettingSearchMatcher.groupByCategory(searchables)
+        assertEquals(
+            listOf(
+                SearchResultCategory.SETTINGS,
+                SearchResultCategory.TASKS,
+                SearchResultCategory.TASK_OPTIONS,
+                SearchResultCategory.ERROR_CODES,
+                SearchResultCategory.WORKBENCH_GUIDES,
+            ),
+            groups.map { it.category },
+        )
+        val guides = groups.last().items.map { it.entry.location as SettingLocation.WorkbenchGuide }
+        assertEquals(listOf(false, true), guides.map { it.isHelpScene })
+    }
+
+    @Test
+    fun `search index cache hits on same locale and rebuilds on locale switch`() {
+        SettingSearchIndexCache.clearForTest()
+        val entries = listOf(
+            SettingSearchEntry(UiText.Verbatim("A"), dummyLocation, anchor = "a"),
+        )
+        var builds = 0
+        val first = SettingSearchIndexCache.getOrBuild("zh-CN", entries) {
+            builds++
+            entries.map(::resolveForTest)
+        }
+        val second = SettingSearchIndexCache.getOrBuild("zh-CN", entries) {
+            builds++
+            entries.map(::resolveForTest)
+        }
+        assertSame(first, second)
+        assertEquals(1, builds)
+
+        val enBuilt = SettingSearchIndexCache.getOrBuild("en-US", entries) {
+            builds++
+            entries.map(::resolveForTest)
+        }
+        assertEquals(2, builds)
+        assertEquals(first.size, enBuilt.size)
+    }
+
+    @Test
+    fun `long option description collapses over 100 chars and preserves decimals when extracting first sentence`() {
+        val shortDesc = "开启后使用 v0.4.0 自适应抛竿策略。"
+        assertFalse(shouldCollapseOptionDescription(shortDesc))
+        assertEquals(shortDesc, extractOptionDescriptionSummary(shortDesc))
+
+        val longZh = "开启后按 0.85 秒长按挥斧并自动拾取掉落木材。当树桩附近存在干扰物体时会自动微调镜头并在连续失败后回退安全重定位策略，建议在白线稳定路段启用此项以获得更高效率，同时开启自动吃食确保长时间巡逻续航不断档并减少回城耗时。"
+        assertTrue(longZh.length > OPTION_DESC_COLLAPSE_THRESHOLD)
+        assertTrue(shouldCollapseOptionDescription(longZh))
+        assertEquals("开启后按 0.85 秒长按挥斧并自动拾取掉落木材。", extractOptionDescriptionSummary(longZh))
+
+        val longEn = "Uses v0.4.0 adaptive cast scaling with 0.85s hold time. Automatically recalibrates cast strength after missed bites and switches back to the safe fallback curve when lighting drops."
+        assertTrue(longEn.length > OPTION_DESC_COLLAPSE_THRESHOLD)
+        assertEquals("Uses v0.4.0 adaptive cast scaling with 0.85s hold time.", extractOptionDescriptionSummary(longEn))
+    }
+
+    @Test
+    fun `HelpIndexRepository supports workbenches help scenes hotfix overlay fallback and safe doc urls`() {
+        val tempRoot = kotlin.io.path.createTempDirectory("help-index-repo-test").toFile()
+        try {
+            HelpIndexRepository.clearCacheForTest()
+            val bundledFile = File(tempRoot, HelpIndexRepository.RELATIVE_PATH)
+            bundledFile.parentFile!!.mkdirs()
+            bundledFile.writeText(
+                """
+                {
+                  "schema_version": 1,
+                  "version": "0.4.13",
+                  "workbenches": [
+                    {
+                      "id": "aggregator",
+                      "docSlug": "manual",
+                      "docAnchor": "plaza-hub",
+                      "zh": { "title": "多服广场", "summary": "跨服聚合", "steps": ["步骤1"], "pitfalls": ["坑1"] },
+                      "en": { "title": "Plaza Hub", "summary": "Cross-server hub", "steps": ["Step 1"], "pitfalls": ["Pitfall 1"] }
+                    }
+                  ],
+                  "help_scenes": [
+                    {
+                      "id": "quick_start",
+                      "docSlug": "setup-backends",
+                      "actionType": "OPEN_WIZARD",
+                      "zh": { "title": "快速上手", "summary": "三步起跑", "steps": ["选后端"], "tips": ["音量减急停"] },
+                      "en": { "title": "Quick Start", "summary": "3 steps", "steps": ["Pick backend"], "tips": ["Volume down stops"] }
+                    }
+                  ]
+                }
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
+
+            val wb = HelpIndexRepository.findWorkbench(tempRoot, "AGGREGATOR")
+            assertNotNull(wb)
+            assertEquals("Plaza Hub", wb!!.localized(isEnglish = true).title)
+            assertEquals("https://petitmeow.cn/docs/manual/#plaza-hub", wb.officialDocUrl(isEnglish = false))
+            assertEquals("https://petitmeow.cn/en/docs/manual/#plaza-hub", wb.officialDocUrl(isEnglish = true))
+            assertEquals(1, HelpIndexRepository.listWorkbenches(tempRoot).size)
+
+            val scene = HelpIndexRepository.findHelpScene(tempRoot, "quick_start")
+            assertNotNull(scene)
+            assertEquals("OPEN_WIZARD", scene!!.actionType)
+            assertEquals(1, HelpIndexRepository.listHelpScenes(tempRoot).size)
+
+            // 非法 slug 与 anchor 必须安全消毒，永不拼接路径遍历或非官方域
+            assertEquals(
+                "https://petitmeow.cn/docs/manual/",
+                HelpIndexRepository.buildOfficialDocUrl("../evil?x=1", "bad anchor!", isEnglish = false),
+            )
+
+            // 损坏的 hotfix/ 叠加层必须安全回退至内置 help_index.json
+            val hotfixFile = File(tempRoot, "hotfix/${HelpIndexRepository.RELATIVE_PATH}")
+            hotfixFile.parentFile!!.mkdirs()
+            hotfixFile.writeText("{corrupt json", Charsets.UTF_8)
+            HelpIndexRepository.clearCacheForTest()
+            assertEquals("多服广场", HelpIndexRepository.findWorkbench(tempRoot, "aggregator")?.zh?.title)
+
+            // 合法的 hotfix/ 叠加层优先覆盖内置副本
+            hotfixFile.writeText(
+                """
+                {
+                  "schema_version": 1,
+                  "version": "0.4.14-hf",
+                  "workbenches": [
+                    {
+                      "id": "aggregator",
+                      "docSlug": "manual",
+                      "zh": { "title": "多服广场（热更）", "summary": "新版摘要", "steps": ["步骤1"], "pitfalls": [] },
+                      "en": { "title": "Plaza Hub (HF)", "summary": "Updated", "steps": ["Step 1"], "pitfalls": [] }
+                    }
+                  ]
+                }
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
+            HelpIndexRepository.clearCacheForTest()
+            assertEquals("多服广场（热更）", HelpIndexRepository.findWorkbench(tempRoot, "aggregator")?.zh?.title)
+        } finally {
+            HelpIndexRepository.clearCacheForTest()
+            tempRoot.deleteRecursively()
+        }
     }
 }

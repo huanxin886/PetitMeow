@@ -493,6 +493,13 @@ data class AppSettings(
      */
     @PrefKey(default = "false")
     val floatingLiveStatsCardEnabled: String = "false",
+
+    /**
+     * L0 首次启动 90 秒三步分流向导完成/跳过标记；默认 false，首次完成或跳过后置 true。
+     * 属于本机引导状态，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "false")
+    val firstRunWizardCompleted: Boolean = false,
 ) {
     /** 当前设置是否携带对 [TELEMETRY_POLICY_VERSION] 的有效隐私政策遥测同意（PR #1926）。 */
     fun hasValidTelemetryConsent(): Boolean =

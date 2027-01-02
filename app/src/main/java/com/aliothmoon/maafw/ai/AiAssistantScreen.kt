@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ai
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -142,6 +143,7 @@ fun AiAssistantScreen(
                             contentDescription = stringResource(R.string.ai_settings_title),
                         )
                     }
+                    PetitHelpButton(workbenchId = "ai_assistant")
                 },
             )
         },

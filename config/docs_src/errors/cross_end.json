@@ -1,0 +1,342 @@
+{
+  "schema_version": 1,
+  "domain": "cross_end",
+  "entries": [
+    {
+      "code": "ENV_RESOURCE_MISSING", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_env_resource_missing", "nextActionKey": "obs_action_reinstall_pi_resources", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "运行期模板或数据缺失", "nextActionLabel": "重新解压资源",
+        "hint": "原生 Agent 找不到必需的模板图片或数据文件。", "cause": "解包不完整、热更中断，或清理软件误删了缓存图片。",
+        "steps": ["把星布喵加入清理软件白名单。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "Runtime Asset Missing", "nextActionLabel": "Extract resources again",
+        "hint": "Native agent could not find required template or data files.", "cause": "Incomplete extraction or a storage cleaner deleted PNGs.",
+        "steps": ["Whitelist PetitMeow in storage cleaner apps.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "ENV_RUNTIME_UNAVAILABLE", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_env_runtime_unavailable", "nextActionKey": "obs_action_restart_run", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "原生运行环境未就绪", "nextActionLabel": "重新启动任务",
+        "hint": "C++ Agent 缺少有效的画面采集或控制器句柄。", "cause": "派发时特权服务正重连，或模拟器装错了缺库架构包。",
+        "steps": ["在「设置 / 启动模式」确认显示已连接后重启任务。", "电脑模拟器请装 x86_64 或 universal APK。"]
+      },
+      "en": {
+        "title": "Native Runtime Unavailable", "nextActionLabel": "Restart run",
+        "hint": "C++ agent lacked active frame capture or controller handle.", "cause": "Service was reconnecting or emulator lacked ABI libs.",
+        "steps": ["Confirm Startup mode shows Connected and restart run.", "Install x86_64 or universal APK on PC emulators."]
+      }
+    },
+    {
+      "code": "MODEL_FILE_MISSING", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_model_file_missing", "nextActionKey": "obs_action_reinstall_pi_resources", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "本地视觉模型缺失", "nextActionLabel": "重新解压资源",
+        "hint": "磁盘缺少当前任务所需的 ONNX 或 NCNN 模型。", "cause": "解包空间不足或热更目录残缺。",
+        "steps": ["确认手机剩余存储大于 2 GB。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "Vision Model File Missing", "nextActionLabel": "Extract resources again",
+        "hint": "Required local ONNX or NCNN model file is missing.", "cause": "Low disk space during unpack or partial hotfix folder.",
+        "steps": ["Ensure at least 2 GB of free storage.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "MODEL_LOAD_FAILED", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_model_load_failed", "nextActionKey": "obs_action_restart_run", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "视觉模型加载失败", "nextActionLabel": "重新启动任务",
+        "hint": "模型文件存在，但推理引擎载入内存失败。", "cause": "空闲 RAM 不足，或所选硬件加速驱动不支持该算子。",
+        "steps": ["清理后台释放内存后重试。", "在「设置 / 性能、预览与推理」改选 CPU ORT INT8（2 至 4 线程）。"]
+      },
+      "en": {
+        "title": "Vision Model Load Failed", "nextActionLabel": "Restart run",
+        "hint": "Model file exists, yet engine initialization failed.", "cause": "Low free RAM or unsupported hardware accelerator op.",
+        "steps": ["Close background apps and retry.", "Select CPU ORT INT8 (2 to 4 threads) under Performance, Preview and AI."]
+      }
+    },
+    {
+      "code": "MODEL_SHAPE_MISMATCH", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_model_shape_mismatch", "nextActionKey": "obs_action_reinstall_pi_resources", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "模型张量尺寸不匹配", "nextActionLabel": "重新解压资源",
+        "hint": "模型输入输出维度与当前原生 Agent 不符。", "cause": "升级 APK 后残留了旧版模型文件。",
+        "steps": ["在「设置 / 开发者模式」运行「重新解压资源」。", "在「设置 / 配置与任务热更新」同步配套热更。"]
+      },
+      "en": {
+        "title": "Model Shape Mismatch", "nextActionLabel": "Extract resources again",
+        "hint": "Model input/output dimensions mismatch current native agent.", "cause": "Stale model weights remained after an APK update.",
+        "steps": ["Run Extract resources again under Settings / Developer Mode.", "Sync matching hotfix under Config and Task Hotfix."]
+      }
+    },
+    {
+      "code": "MODEL_INFER_FAILED", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_model_infer_failed", "nextActionKey": "obs_action_export_local_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "视觉模型推理报错", "nextActionLabel": "导出本地诊断包",
+        "hint": "单帧模型前向推理抛出运行异常。", "cause": "NPU/GPU 硬件加速驱动计算出错或内存见底。",
+        "steps": ["在「设置 / 性能、预览与推理」改选 CPU ORT INT8（2 至 4 线程）。", "运行「ONNX 模型推理测速」，仍报错导出本地诊断包。"]
+      },
+      "en": {
+        "title": "Model Inference Failed", "nextActionLabel": "Export local ZIP",
+        "hint": "Vision model threw an error during frame inference.", "cause": "Unstable NPU/GPU driver or critically low free RAM.",
+        "steps": ["Select CPU ORT INT8 (2 to 4 threads) under Performance, Preview and AI.", "Run ONNX Model Benchmark or export local ZIP."]
+      }
+    },
+    {
+      "code": "MODEL_INFER_SLOW", "source": "CrossEndErrorCodes", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_warn_model_infer_slow", "nextActionKey": "obs_action_none", "actionType": "NONE", "actionTarget": "",
+      "zh": {
+        "title": "视觉推理耗时偏高", "nextActionLabel": "无需额外操作",
+        "hint": "单帧识别偏慢，控竿与巡逻响应可能变钝。", "cause": "发热降频、实时预览占算力，或线程过多引发争抢。",
+        "steps": ["在「任务页 / 快捷选项」开启「关闭实时预览」降负载。", "在「设置 / 性能、预览与推理」改选 CPU ORT INT8（2 至 4 线程）。"]
+      },
+      "en": {
+        "title": "Slow Model Inference", "nextActionLabel": "No action needed",
+        "hint": "Single-frame inference is slow, delaying reactions.", "cause": "Thermal throttling, Live Preview load, or thread contention.",
+        "steps": ["Enable Disable live preview under Tasks / Options.", "Select CPU ORT INT8 (2 to 4 threads) under Performance, Preview and AI."]
+      }
+    },
+    {
+      "code": "MODEL_EP_FALLBACK", "source": "CrossEndErrorCodes", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_warn_model_ep_fallback", "nextActionKey": "obs_action_none", "actionType": "NONE", "actionTarget": "",
+      "zh": {
+        "title": "硬件加速已自动回退 CPU", "nextActionLabel": "无需额外操作",
+        "hint": "首选加速后端不可用，已无感切回 CPU 续跑。", "cause": "设备驱动不支持目标算子，触发内置 CPU 兜底。",
+        "steps": ["任务已在 CPU 正常执行，无需停机。", "在「设置 / 性能、预览与推理」改选 CPU ORT INT8（2 至 4 线程）。"]
+      },
+      "en": {
+        "title": "Accelerator Fell Back to CPU", "nextActionLabel": "No action needed",
+        "hint": "Hardware accelerator failed init; running on CPU fallback.", "cause": "Device driver rejected op; built-in CPU fallback engaged.",
+        "steps": ["Tasks continue normally on CPU.", "Select CPU ORT INT8 (2 to 4 threads) under Performance, Preview and AI."]
+      }
+    },
+    {
+      "code": "MODEL_EP_CIRCUIT_OPEN", "source": "CrossEndErrorCodes", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_warn_model_ep_circuit_open", "nextActionKey": "obs_action_none", "actionType": "NONE", "actionTarget": "",
+      "zh": {
+        "title": "硬件加速连续异常已熔断", "nextActionLabel": "无需额外操作",
+        "hint": "加速后端连续出错达阈值，本轮已锁死 CPU 安全模式。", "cause": "NPU/GPU 驱动高负载下报错，熔断器主动隔离故障后端。",
+        "steps": ["本轮已锁定 CPU 安全续跑。", "在「设置 / 性能、预览与推理」改选 CPU ORT INT8（2 至 4 线程）。"]
+      },
+      "en": {
+        "title": "Accelerator Circuit Tripped", "nextActionLabel": "No action needed",
+        "hint": "Repeated accelerator faults tripped breaker; locked to CPU.", "cause": "NPU/GPU driver faulted under load and was isolated.",
+        "steps": ["Session continues safely on CPU.", "Select CPU ORT INT8 (2 to 4 threads) under Performance, Preview and AI."]
+      }
+    },
+    {
+      "code": "PERCEPTION_EMPTY_FRAME", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_perception_empty_frame", "nextActionKey": "obs_action_try_foreground_mode", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "感知层收到空画面", "nextActionLabel": "查看虚拟屏与运行模式",
+        "hint": "原生 Agent 截屏返回了空图像缓冲。", "cause": "虚拟屏被释放、录屏令牌过期，或安全窗口禁截屏。",
+        "steps": ["无障碍重开任务授录屏时，Android 14+ 选「整个屏幕」。", "后台模式确认 Shizuku/Root 在线，或换虚拟屏模式。"]
+      },
+      "en": {
+        "title": "Empty Frame Captured", "nextActionLabel": "Check display settings",
+        "hint": "Screen capture returned an empty buffer to native agent.", "cause": "Virtual display closed, MediaProjection expired, or secure flag.",
+        "steps": ["Re-grant capture in Accessibility and pick Entire screen.", "Check Shizuku/Root connection or switch Virtual display mode."]
+      }
+    },
+    {
+      "code": "PERCEPTION_STALE_FRAME", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_perception_stale_frame", "nextActionKey": "obs_action_try_foreground_mode", "actionType": "JUMP_SETTING_DISPLAY", "actionTarget": "",
+      "zh": {
+        "title": "感知画面静止冻结", "nextActionLabel": "查看虚拟屏与运行模式",
+        "hint": "连续读到像素未刷新的旧帧，已停止点击。", "cause": "系统挂起了后台虚拟屏，或在兼容档虚拟屏下按电源键锁了屏。",
+        "steps": ["开启设置「虚拟屏防降帧焦点增强」，把游戏移出游戏空间。", "兼容档虚拟屏勿锁物理屏，改开「运行时自动熄屏」。"]
+      },
+      "en": {
+        "title": "Frozen Stale Frame", "nextActionLabel": "Check display settings",
+        "hint": "Received unchanged frozen frames past safety limit.", "cause": "OS suspended virtual display or phone locked in compat mode.",
+        "steps": ["Enable Virtual Display Focus Boost and exit Game Space.", "Do not lock phone in compat mode; enable Turn the screen off while running."]
+      }
+    },
+    {
+      "code": "PERCEPTION_OCR_FAILED", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_perception_ocr_failed", "nextActionKey": "obs_action_export_local_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "本地 OCR 识别报错", "nextActionLabel": "导出本地诊断包",
+        "hint": "PP-OCR 解析裁剪文字区域时失败。", "cause": "OCR 权重字典损坏，或低内存导致分配失败。",
+        "steps": ["在「设置 / 开发者模式」运行「重新解压资源」。", "清理后台内存，仍复现时导出本地诊断包。"]
+      },
+      "en": {
+        "title": "Local OCR Failed", "nextActionLabel": "Export local ZIP",
+        "hint": "PP-OCR failed while recognizing cropped text.", "cause": "Corrupt OCR files or low free RAM.",
+        "steps": ["Run Extract resources again under Settings / Developer Mode.", "Free RAM and export local ZIP if repeated."]
+      }
+    },
+    {
+      "code": "GUARD_NETWORK_CIRCUIT_OPEN", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_guard_network_circuit_open", "nextActionKey": "obs_action_check_network", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "断线重连超限或需重登", "nextActionLabel": "恢复网络后重试",
+        "hint": "断线重连达上限或弹出顶号登录框，已停机保护。", "cause": "网络不稳频繁掉线，或账号登录态失效。",
+        "steps": ["恢复网络并手动进游戏处理重连或登录提示。", "回到大世界界面后重新启动任务。"]
+      },
+      "en": {
+        "title": "Network Guard Stop", "nextActionLabel": "Check network and rerun",
+        "hint": "Reconnect quota hit or manual login required; stopped.", "cause": "Unstable network drops or expired account session.",
+        "steps": ["Restore network and clear login dialogs in-game.", "Rerun once back on the overworld HUD."]
+      }
+    },
+    {
+      "code": "GUARD_PAYMENT_RISK_BLOCKED", "source": "CrossEndErrorCodes", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_guard_payment_risk_blocked", "nextActionKey": "obs_action_handle_payment_manually", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "付费或退游弹窗已零点击阻断", "nextActionLabel": "手动关弹窗后重试",
+        "hint": "识别到充值、付费礼包或退出账号字样，已立刻停手。", "cause": "活动页跳出直购框，或误入商城消费与退游确认框。",
+        "steps": ["零付费硬锁绝不代点涉钱确认钮。", "手动关掉该弹窗回到大世界后再重试。"]
+      },
+      "en": {
+        "title": "Payment Risk Blocked", "nextActionLabel": "Close popup and rerun",
+        "hint": "Detected purchase or logout text; stopped with zero taps.", "cause": "Paid bundle popup or logout modal appeared on screen.",
+        "steps": ["Zero-purchase lock never taps paid confirmations.", "Close the dialog manually in-game and rerun."]
+      }
+    },
+    {
+      "code": "GUARD_OVERLAY_TIMEOUT", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_guard_overlay_timeout", "nextActionKey": "obs_action_restart_run", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "遮罩弹窗关闭超时", "nextActionLabel": "重新启动任务",
+        "hint": "连续点击关闭达上限后弹窗仍未消失，已停止盲点。", "cause": "跳出陌生引导弹窗，或模拟触控被开发者安全开关静默拦截。",
+        "steps": ["点不动时：小米/vivo 开「USB 调试（安全设置）」，ColorOS 开「禁止权限监控」。", "触控正常时手动关掉新弹窗后重启任务。"]
+      },
+      "en": {
+        "title": "Overlay Dismiss Timeout", "nextActionLabel": "Restart run",
+        "hint": "Popup stayed open past tap limit; stopped blind tapping.", "cause": "Unfamiliar tutorial modal or OS blocked simulated taps.",
+        "steps": ["If taps fail: enable USB debugging (Security settings) or Disable permission monitoring.", "Otherwise close the modal manually and restart."]
+      }
+    },
+    {
+      "code": "GUARD_EAT_BLOCKED", "source": "CrossEndErrorCodes", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_guard_eat_blocked", "nextActionKey": "obs_action_check_food_inventory", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "自动进食回体受阻", "nextActionLabel": "查看自动进食选项",
+        "hint": "体力不足吃料理时无可用餐食或过饱框未关闭。", "cause": "背包设定餐食已吃空，或角色处于过饱状态。",
+        "steps": ["回游戏背包烹饪或补充体力料理。", "检查当前任务的自动进食开关与选餐策略后重试。"]
+      },
+      "en": {
+        "title": "Auto-Eat Blocked", "nextActionLabel": "Check auto-eat options",
+        "hint": "Could not eat food due to empty stock or overfull modal.", "cause": "Configured stamina dishes ran out or character is full.",
+        "steps": ["Restock stamina dishes in your in-game bag.", "Check auto-eat options in task settings and rerun."]
+      }
+    },
+    {
+      "code": "GUARD_TOOL_BROKEN", "source": "CrossEndErrorCodes", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_guard_tool_broken", "nextActionKey": "obs_action_repair_tool", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "工具耐久耗尽保护停机", "nextActionLabel": "修理或补工具后重试",
+        "hint": "鱼竿、斧头或采集工具已损坏且背包无可用替补。", "cause": "耐久归零后主动停机，防止原地空挥卡死。",
+        "steps": ["回游戏工作台手动修理损坏工具，或往背包补充同类型备用工具。", "确认工具可用后返回重新启动任务。"]
+      },
+      "en": {
+        "title": "Tool Durability Guard Stop", "nextActionLabel": "Repair tool and rerun",
+        "hint": "Active rod, axe, or tool broke with no spare in bag.", "cause": "Stopped after durability hit zero to avoid empty swings.",
+        "steps": ["Repair the broken tool manually at a workbench or add spares to your bag.", "Return and restart the task once a usable tool is ready."]
+      }
+    },
+    {
+      "code": "GUARD_BAIT_EXHAUSTED", "source": "CrossEndErrorCodes", "severity": "warn", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_guard_bait_exhausted", "nextActionKey": "obs_action_restock_bait", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "鱼饵耗尽保护停机", "nextActionLabel": "补充鱼饵后重试",
+        "hint": "所选钓鱼鱼饵数量归零，已主动收竿停机。", "cause": "背包内的目标鱼饵已全部用完。",
+        "steps": ["回游戏商店购买或在工作台手动合成补充鱼饵。", "确认背包鱼饵充足后返回重新启动任务。"]
+      },
+      "en": {
+        "title": "Fishing Bait Exhausted", "nextActionLabel": "Restock bait and rerun",
+        "hint": "Selected fishing bait hit zero; stopped casting cleanly.", "cause": "All configured bait in bag was consumed.",
+        "steps": ["Buy more bait at an in-game shop or craft bait manually at a workbench.", "Return and restart the fishing task after restocking your bag."]
+      }
+    },
+    {
+      "code": "STORAGE_IO_FAILED", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_storage_io_failed", "nextActionKey": "obs_action_check_storage_space", "actionType": "REVERIFY_RESOURCES", "actionTarget": "",
+      "zh": {
+        "title": "原生侧文件读写失败", "nextActionLabel": "检查存储与资源",
+        "hint": "C++ Agent 读写地图缓存或统计数据时磁盘报错。", "cause": "手机存储已满或应用目录权限异常。",
+        "steps": ["腾出至少 1 到 2 GB 内部存储空间。", "在「设置 / 开发者模式」运行「重新解压资源」。"]
+      },
+      "en": {
+        "title": "Native File I/O Failed", "nextActionLabel": "Check storage",
+        "hint": "C++ agent hit disk I/O error on caches or local data.", "cause": "Internal storage is full or directory access failed.",
+        "steps": ["Free at least 1 to 2 GB of internal storage.", "Run Extract resources again under Settings / Developer Mode."]
+      }
+    },
+    {
+      "code": "TASK_INVALID_CONFIG", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_task_invalid_config", "nextActionKey": "obs_action_check_task_config", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "任务参数组合无效", "nextActionLabel": "检查任务参数",
+        "hint": "检测到必填参数留空或互斥开关冲突。", "cause": "未填星空码、未选蓝图包，或旧导入配置含冲突项。",
+        "steps": ["打开该任务参数面板补全必填项并核对范围。", "必要时重置该任务为默认参数。"]
+      },
+      "en": {
+        "title": "Invalid Task Config", "nextActionLabel": "Check task options",
+        "hint": "Missing required task inputs or conflicting switches.", "cause": "Required field like Star Code or blueprint was left empty.",
+        "steps": ["Fill required fields in the task's options.", "Reset task options to default if imported values conflict."]
+      }
+    },
+    {
+      "code": "TASK_TIMEOUT", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_task_timeout", "nextActionKey": "obs_action_restart_run", "actionType": "RETRY_RUN", "actionTarget": "",
+      "zh": {
+        "title": "单任务执行超时", "nextActionLabel": "重新启动任务",
+        "hint": "任务超过安全时长上限，已被看门狗中止。", "cause": "卡过场加载、虚拟屏被锁 15 FPS，或单轮目标数过高。",
+        "steps": ["开启设置「虚拟屏防降帧焦点增强」，检查预览是否卡加载。", "适当下调单轮目标数量或时长后重试。"]
+      },
+      "en": {
+        "title": "Task Execution Timeout", "nextActionLabel": "Restart run",
+        "hint": "Task exceeded safety duration limit and stopped.", "cause": "Stuck loading, 15 FPS throttle, or high per-run target.",
+        "steps": ["Enable Virtual Display Focus Boost and check Live Preview.", "Lower per-run target limits if needed and rerun."]
+      }
+    },
+    {
+      "code": "TASK_CANCELLED", "source": "CrossEndErrorCodes", "severity": "info", "docSlug": "troubleshooting",
+      "userHintKey": "obs_info_task_cancelled", "nextActionKey": "obs_action_none", "actionType": "NONE", "actionTarget": "",
+      "zh": {
+        "title": "原生任务已安全取消", "nextActionLabel": "无需额外操作",
+        "hint": "C++ Agent 收到停机信号，已释放全部触点退出。", "cause": "手动停止、按音量键急停，或到达总运行时长上限。",
+        "steps": ["TouchGuard 已抬起所有按键不会卡键，随时可重新启动。"]
+      },
+      "en": {
+        "title": "Native Task Cancelled", "nextActionLabel": "No action needed",
+        "hint": "C++ agent stopped and released all virtual touches.", "cause": "Manual stop, Volume key stop, or duration limit reached.",
+        "steps": ["All virtual contacts released cleanly; start again anytime."]
+      }
+    },
+    {
+      "code": "TASK_PRECONDITION_FAILED", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_task_precondition_failed", "nextActionKey": "obs_action_check_task_precondition", "actionType": "JUMP_TASK_OPTIONS", "actionTarget": "",
+      "zh": {
+        "title": "游戏内前置条件未满足", "nextActionLabel": "核对起始画面与参数",
+        "hint": "角色所处场景、菜单或解锁状态不符合任务要求。", "cause": "未站在指定场地（如六池）、功能未解锁，或停在禁扫的售卖页。",
+        "steps": ["核对该任务说明要求的起始画面（背包扫描禁停售卖页）。", "移到目标起点或打开自动导航后重跑。"]
+      },
+      "en": {
+        "title": "Precondition Not Met", "nextActionLabel": "Check start screen",
+        "hint": "In-game scene, menu, or unlock state missed requirements.", "cause": "Wrong starting spot, locked feature, or blocked sell screen.",
+        "steps": ["Check required starting screen in task options.", "Move to the expected spot or enable auto-nav, then rerun."]
+      }
+    },
+    {
+      "code": "TASK_INTERNAL_ERROR", "source": "CrossEndErrorCodes", "severity": "error", "docSlug": "troubleshooting",
+      "userHintKey": "obs_err_task_internal_error", "nextActionKey": "obs_action_export_local_diagnostics", "actionType": "EXPORT_DIAG_BUNDLE", "actionTarget": "",
+      "zh": {
+        "title": "原生状态机内部异常", "nextActionLabel": "导出本地诊断包",
+        "hint": "C++ Agent 命中保护性异常分支，已安全停机。", "cause": "游戏界面微调或极端边缘状态触发防御中止。",
+        "steps": ["在「设置 / 配置与任务热更新」检查是否有最新热更包。", "已是最新仍复现时导出本地诊断包反馈。"]
+      },
+      "en": {
+        "title": "Native Internal Error", "nextActionLabel": "Export local ZIP",
+        "hint": "C++ state machine hit a defensive abort branch.", "cause": "Minor game UI shift or edge-case state.",
+        "steps": ["Check Config and Task Hotfix in Settings for latest hotfix.", "Export local ZIP if reproducible on latest assets."]
+      }
+    }
+  ]
+}

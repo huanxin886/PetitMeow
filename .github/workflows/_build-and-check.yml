@@ -124,6 +124,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.checkout_ref }}
+          fetch-depth: 0
 
       - name: 配置 Python 3.12
         uses: actions/setup-python@v6
@@ -170,6 +171,18 @@ jobs:
 
       - name: 校验静态 Pipeline 图谱与跨端自定义能力契约
         run: python3 scripts/check_pipeline_graph.py
+
+      - name: 校验模块化 interface.json 零漂移与回归单测
+        run: |
+          set -euo pipefail
+          python3 scripts/build_interface_json.py --check
+          python3 -m unittest scripts/test_build_interface_json.py
+
+      - name: 校验文档与错误码 SSOT 零漂移与回归单测
+        run: |
+          set -euo pipefail
+          python3 scripts/build_docs_ssot.py --check
+          python3 -m unittest scripts/test_build_docs_ssot.py
 
       - name: 校验资源包清单、外链白名单与三副本许可一致性
         shell: pwsh
