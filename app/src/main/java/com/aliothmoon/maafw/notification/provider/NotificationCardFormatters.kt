@@ -113,6 +113,13 @@ object NotificationCardFormatters {
                 inline = true,
             )
         }
+        report.deviceBattery?.let { bat ->
+            tryAddField(
+                labels.fieldBattery,
+                e(NotificationReport.formatBattery(bat, labels)),
+                inline = true,
+            )
+        }
 
         report.tasks?.let { ts ->
             val taskText = buildString {
@@ -270,6 +277,12 @@ object NotificationCardFormatters {
                     val range = NotificationReport.formatTimeRange(t, zoneId)
                     val dur = NotificationReport.formatDuration(t.durationSecs, labels)
                     add("**${e(labels.fieldTime)}**${e(labels.colonSeparator)}`$range` (${e(dur)})")
+                }
+                report.deviceBattery?.let { bat ->
+                    val batText = NotificationTextSanitizer.sanitizeInlineCodeContent(
+                        NotificationReport.formatBattery(bat, labels),
+                    )
+                    add("**${e(labels.fieldBattery)}**${e(labels.colonSeparator)}`$batText`")
                 }
                 report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
                     add("**${e(labels.fieldTimingBottlenecks)}**${e(labels.colonSeparator)}`${NotificationTextSanitizer.sanitizeCodeFenceContent(NotificationTextSanitizer.sanitizeInline(perf, 180))}`")

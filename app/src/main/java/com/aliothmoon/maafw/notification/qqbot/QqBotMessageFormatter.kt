@@ -132,6 +132,9 @@ object QqBotMessageFormatter {
                 val dur = NotificationReport.formatDuration(t.durationSecs, reportLabels)
                 add("`${NotificationReport.formatTimeRange(t, zoneId)}` (${escapeQqMarkdown(dur)})")
             }
+            report.deviceBattery?.let { bat ->
+                add("\uD83D\uDD0B ${escapeQqMarkdown(NotificationReport.formatBattery(bat, reportLabels))}")
+            }
         }.joinToString(" \u00B7 ")
         val summaryLine = escapeQqMarkdown(NotificationTextSanitizer.sanitizeInline(report.summary, 360))
         blocks += buildString {
@@ -239,6 +242,9 @@ object QqBotMessageFormatter {
                 val range = NotificationReport.formatTimeRange(t, zoneId)
                 val dur = NotificationReport.formatDuration(t.durationSecs, reportLabels)
                 add("\u2022 ${reportLabels.fieldTime}${reportLabels.colonSeparator}$range ($dur)")
+            }
+            report.deviceBattery?.let { bat ->
+                add("\u2022 ${reportLabels.fieldBattery}${reportLabels.colonSeparator}${NotificationReport.formatBattery(bat, reportLabels)}")
             }
         }
         sections += top.joinToString("\n")

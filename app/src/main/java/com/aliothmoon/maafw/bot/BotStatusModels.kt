@@ -98,6 +98,8 @@ data class BotStatusSnapshot(
     val fishing: FishingOverviewView? = null,
     /** Phase U2/U4：当前轮或最近一轮 Top 操作耗时瓶颈摘要（无样本时为空，绝不伪造）。 */
     val timingBottlenecks: List<TimingBottleneckView> = emptyList(),
+    /** 当前手机电量快照（零轮询按需读取，不可观测时保持 null）。 */
+    val deviceBattery: NotificationReport.DeviceBattery? = null,
 ) {
     data class TimingBottleneckView(
         val category: String,

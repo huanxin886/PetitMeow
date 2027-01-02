@@ -116,6 +116,8 @@ data class ReportLabels(
     val fieldProfitSoup: String = "Fish Soup",
     val fieldProfitNote: String = "Profit Note",
     val fieldTimingBottlenecks: String = "Top Bottlenecks",
+    val fieldBattery: String = "Battery",
+    val labelBatteryCharging: String = "Charging",
     val unitHour: String = "h",
     val unitMinute: String = "m",
     val unitSecond: String = "s",
@@ -201,6 +203,8 @@ data class ReportLabels(
             fieldProfitSoup = renderText(uiTextOf(R.string.notification_report_field_profit_soup)),
             fieldProfitNote = renderText(uiTextOf(R.string.notification_report_field_profit_note)),
             fieldTimingBottlenecks = renderText(uiTextOf(R.string.notification_report_field_timing_bottlenecks)),
+            fieldBattery = renderText(uiTextOf(R.string.notification_report_field_battery)),
+            labelBatteryCharging = renderText(uiTextOf(R.string.notification_report_label_battery_charging)),
             unitHour = renderText(uiTextOf(R.string.notification_report_unit_hour)),
             unitMinute = renderText(uiTextOf(R.string.notification_report_unit_minute)),
             unitSecond = renderText(uiTextOf(R.string.notification_report_unit_second)),
@@ -305,6 +309,8 @@ data class NotificationReport(
     val errorCode: String? = null,
     val stopReason: String? = null,
     val executionId: String = "",
+    /** 发送时刻按需采样的当前手机电量（零轮询，不可观测时保持 null，绝不伪造 0%）。 */
+    val deviceBattery: DeviceBattery? = null,
 ) {
     /** 有效品牌名（优先取 [brand]，回退 [labels.footerBrand] 与 `PetitMeow`）。 */
     fun effectiveBrand(): String =
@@ -343,6 +349,10 @@ data class NotificationReport(
             timing?.let { t ->
                 append(labels.fieldTime).append(labels.colonSeparator).append(formatTimeRange(t, zoneId))
                 append(" (").append(formatDuration(t.durationSecs, labels)).appendLine(')')
+            }
+            deviceBattery?.let { bat ->
+                append(labels.fieldBattery).append(labels.colonSeparator)
+                appendLine(formatBattery(bat, labels))
             }
             timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
                 append(labels.fieldTimingBottlenecks).append(labels.colonSeparator)
@@ -400,6 +410,12 @@ data class NotificationReport(
         val endedAtMs: Long,
         val durationSecs: Long = ((endedAtMs - startedAtMs) / 1000L).coerceAtLeast(0L),
         val crossesCalendarDay: Boolean = false,
+    )
+
+    /** 手机当前电量快照（仅包含百分比与充电状态，无任何设备敏感标识）。 */
+    data class DeviceBattery(
+        val percent: Int,
+        val charging: Boolean? = null,
     )
 
     data class TaskItem(
@@ -481,6 +497,16 @@ data class NotificationReport(
 
         fun formatDuration(durationSecs: Long, labels: ReportLabels): String =
             formatDurationSecs(durationSecs, labels.unitHour, labels.unitMinute, labels.unitSecond)
+
+        /** 格式化手机当前电量文案（如 `82% (充电中)` 或 `82%`），百分比钳位至 `0..100`。 */
+        fun formatBattery(battery: DeviceBattery, labels: ReportLabels): String {
+            val pct = battery.percent.coerceIn(0, 100)
+            return if (battery.charging == true) {
+                "$pct% (${labels.labelBatteryCharging})"
+            } else {
+                "$pct%"
+            }
+        }
 
         /** 统一格式化秒级时长（小时/分钟/秒本地化单位），委托 core 模板引擎避免重复实现。 */
         internal fun formatDurationSecs(

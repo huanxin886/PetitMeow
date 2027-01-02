@@ -53,7 +53,7 @@ object TaskNotificationTemplateEngine {
             "{error_code}\n" +
             "{logs}"
 
-    /** 支持的全部 18 个通用模板占位符清单（供设置页提示与帮助文档展示）。 */
+    /** 支持的全部 19 个通用模板占位符清单（供设置页提示与帮助文档展示）。 */
     val SUPPORTED_PLACEHOLDERS: List<String> = listOf(
         "{brand}",
         "{badge}",
@@ -69,6 +69,7 @@ object TaskNotificationTemplateEngine {
         "{duration}",
         "{queue}",
         "{timing_summary}",
+        "{battery}",
         "{sections}",
         "{error_code}",
         "{stop_reason}",
@@ -276,6 +277,7 @@ object TaskNotificationTemplateEngine {
             "{duration}" to durationText,
             "{queue}" to dyn(queueText),
             "{timing_summary}" to dyn(timingSummary),
+            "{battery}" to dyn(event.batterySummary.orEmpty()),
             "{sections}" to sectionsText,
             "{error_code}" to dyn(event.errorCode.orEmpty()),
             "{stop_reason}" to dyn(event.stopReason.orEmpty()),

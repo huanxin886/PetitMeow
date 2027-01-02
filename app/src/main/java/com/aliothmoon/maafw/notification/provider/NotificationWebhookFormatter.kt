@@ -46,6 +46,7 @@ object NotificationWebhookFormatter {
         val taskName = report.taskRef?.displayName.orEmpty()
         val domain = report.taskRef?.domain.orEmpty()
         val timingSummary = report.timingSummary.orEmpty()
+        val batterySummary = report.deviceBattery?.let { NotificationReport.formatBattery(it, report.labels) }.orEmpty()
 
         val summaryJson = buildSummaryJson(report, zoneId).toString()
         val reportJson = buildReportJson(report, zoneId, includeLogs = true).toString()
@@ -63,6 +64,7 @@ object NotificationWebhookFormatter {
                 "{task_name}" to taskName,
                 "{domain}" to domain,
                 "{timing_summary}" to timingSummary,
+                "{battery}" to batterySummary,
             ),
             rawJsonValues = mapOf(
                 "{summary_json}" to summaryJson,
@@ -88,6 +90,7 @@ object NotificationWebhookFormatter {
                 "{task_name}" to taskName,
                 "{domain}" to domain,
                 "{timing_summary}" to timingSummary,
+                "{battery}" to batterySummary,
             ),
             rawJsonValues = mapOf(
                 "{summary_json}" to summaryJson,
@@ -167,6 +170,10 @@ object NotificationWebhookFormatter {
             put("duration_secs", t.durationSecs)
             put("time_range", NotificationReport.formatTimeRange(t, zoneId))
         }
+        report.deviceBattery?.let { bat ->
+            put("battery_pct", bat.percent.coerceIn(0, 100))
+            bat.charging?.let { put("battery_charging", it) }
+        }
         report.tasks?.let { ts ->
             putJsonObject("tasks") {
                 put("total", ts.total)
@@ -221,6 +228,12 @@ object NotificationWebhookFormatter {
                 put("duration_secs", t.durationSecs)
                 put("time_range", NotificationReport.formatTimeRange(t, zoneId))
                 put("crosses_calendar_day", t.crossesCalendarDay)
+            }
+        }
+        report.deviceBattery?.let { bat ->
+            putJsonObject("device_battery") {
+                put("percent", bat.percent.coerceIn(0, 100))
+                bat.charging?.let { put("charging", it) }
             }
         }
         report.tasks?.let { ts ->

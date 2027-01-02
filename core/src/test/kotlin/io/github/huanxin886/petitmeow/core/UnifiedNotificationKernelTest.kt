@@ -563,4 +563,26 @@ class UnifiedNotificationKernelTest {
         assertTrue("plainBody uses timingSummaryOverride", doc.plainBody.contains("capture/grab (p95=12ms)"))
         assertTrue("markdownBody escapes dynamic syntax", doc.markdownBody.contains("""Caught \[Fish\_1\]"""))
     }
+
+    @Test
+    fun `template engine expands battery placeholder when present and omits when null`() {
+        assertTrue(TaskNotificationTemplateEngine.SUPPORTED_PLACEHOLDERS.contains("{battery}"))
+        val withBattery = makeEvent(
+            type = NotificationEventType.RUN_COMPLETED,
+            taskId = "PetitCoastalFishing",
+            title = "Done",
+            summary = "OK",
+        ).copy(batterySummary = "78% (Charging)")
+        val doc = TaskNotificationTemplateEngine.render(
+            event = withBattery,
+            config = NotificationTemplateConfig(
+                preset = NotificationTemplatePreset.CUSTOM,
+                customTitleTemplate = "{title}",
+                customBodyTemplate = "{summary}\nBattery: {battery}",
+            ),
+            zoneId = shanghai,
+        )
+        assertTrue(doc.plainBody.contains("Battery: 78% (Charging)"))
+        assertTrue(doc.markdownBody.contains("Battery: 78% (Charging)"))
+    }
 }

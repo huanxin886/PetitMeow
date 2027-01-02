@@ -114,6 +114,9 @@ object NotificationChannelFormatters {
                 val dur = NotificationReport.formatDuration(t.durationSecs, labels)
                 add("${e(labels.fieldTime)}${e(labels.colonSeparator)}<code>${e(range)}</code> (${e(dur)})")
             }
+            report.deviceBattery?.let { bat ->
+                add("${e(labels.fieldBattery)}${e(labels.colonSeparator)}<code>${e(NotificationReport.formatBattery(bat, labels))}</code>")
+            }
             report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
                 add("${e(labels.fieldTimingBottlenecks)}${e(labels.colonSeparator)}<code>${e(NotificationTextSanitizer.sanitizeInline(perf, 180))}</code>")
             }
@@ -284,6 +287,9 @@ object NotificationChannelFormatters {
                 report.timing?.let { t ->
                     add("${labels.fieldTime}${labels.colonSeparator}${NotificationReport.formatTimeRange(t, zoneId)} (${NotificationReport.formatDuration(t.durationSecs, labels)})")
                 }
+                report.deviceBattery?.let { bat ->
+                    add("${labels.fieldBattery}${labels.colonSeparator}${NotificationReport.formatBattery(bat, labels)}")
+                }
                 report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
                     add("${labels.fieldTimingBottlenecks}${labels.colonSeparator}${NotificationTextSanitizer.sanitizeInline(perf, 140)}")
                 }
@@ -416,6 +422,9 @@ object NotificationChannelFormatters {
                 val range = NotificationReport.formatTimeRange(t, zoneId)
                 val dur = NotificationReport.formatDuration(t.durationSecs, labels)
                 add("${labels.fieldTime}${labels.colonSeparator}$range ($dur)")
+            }
+            report.deviceBattery?.let { bat ->
+                add("${labels.fieldBattery}${labels.colonSeparator}${NotificationReport.formatBattery(bat, labels)}")
             }
             report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
                 add("${labels.fieldTimingBottlenecks}${labels.colonSeparator}${NotificationTextSanitizer.sanitizeInline(perf, 140)}")
@@ -579,6 +588,12 @@ object NotificationChannelFormatters {
                 val range = NotificationReport.formatTimeRange(t, zoneId)
                 val dur = NotificationReport.formatDuration(t.durationSecs, labels)
                 add("- **${escape(labels.fieldTime)}**${escape(labels.colonSeparator)}`$range` (${escape(dur)})")
+            }
+            report.deviceBattery?.let { bat ->
+                val batText = NotificationTextSanitizer.sanitizeInlineCodeContent(
+                    NotificationReport.formatBattery(bat, labels),
+                )
+                add("- **${escape(labels.fieldBattery)}**${escape(labels.colonSeparator)}`$batText`")
             }
             report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
                 add("- **${escape(labels.fieldTimingBottlenecks)}**${escape(labels.colonSeparator)}`${NotificationTextSanitizer.sanitizeInlineCodeContent(NotificationTextSanitizer.sanitizeInline(perf, 180))}`")

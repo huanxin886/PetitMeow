@@ -62,6 +62,7 @@ class NotificationCenter(
                 maskUid = maskUid,
             )
         },
+    private val deviceBatteryProvider: () -> NotificationReport.DeviceBattery? = { null },
 ) {
     /** 供 [NotificationScheduler] 订阅配置变更以秒级动态重排。 */
     val settingsFlow: Flow<NotificationSettings>
@@ -659,8 +660,14 @@ class NotificationCenter(
         coalesceGroupKey: String? = null,
         timingBottlenecks: List<TimingBottleneckItem> = emptyList(),
     ): Boolean {
+        val enrichedReport = if (baseReport.deviceBattery != null) {
+            baseReport
+        } else {
+            val sampled = runCatching { deviceBatteryProvider() }.getOrNull()
+            if (sampled != null) baseReport.copy(deviceBattery = sampled) else baseReport
+        }
         val event = NotificationEventBridge.toTaskNotificationEvent(
-            report = baseReport,
+            report = enrichedReport,
             dedupKey = dedupKey,
             coalesceGroupKey = coalesceGroupKey,
             timingBottlenecks = timingBottlenecks,
@@ -668,7 +675,7 @@ class NotificationCenter(
         return when (val decision = rateLimiter.evaluateGlobal(event, policy, nowMs)) {
             is DispatchDecision.Allow -> {
                 val styled = NotificationEventBridge.applyTemplate(
-                    report = baseReport,
+                    report = enrichedReport,
                     policy = policy,
                     timingBottlenecks = timingBottlenecks,
                     zoneId = zoneId,

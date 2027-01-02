@@ -41,6 +41,7 @@ class ExternalNotificationService(
     val receiptTracker: ManualTestReceiptTracker = ManualTestReceiptTracker(),
     private val rateLimiter: NotificationRateLimiter? = null,
     private val zoneId: () -> ZoneId = ZoneId::systemDefault,
+    private val deviceBatteryProvider: () -> NotificationReport.DeviceBattery? = { null },
 ) {
 
     private val providers = providerList.associateBy(NotificationProvider::id)
@@ -151,10 +152,16 @@ class ExternalNotificationService(
         image: NotificationImage? = null,
         permit: NotificationRunPermit? = null,
     ) {
+        val baseReport = if (report.deviceBattery != null) {
+            report
+        } else {
+            val sampled = runCatching { deviceBatteryProvider() }.getOrNull()
+            if (sampled != null) report.copy(deviceBattery = sampled) else report
+        }
         val current = settingsManager.current()
         val policy = current.resolvedUnifiedPolicy()
         val channelEvent = if (!isTest && rateLimiter != null) {
-            NotificationEventBridge.toTaskNotificationEvent(report)
+            NotificationEventBridge.toTaskNotificationEvent(baseReport)
         } else {
             null
         }
@@ -302,14 +309,14 @@ class ExternalNotificationService(
             targets.map { target ->
                 val effectiveReport = if (target.templateOverride != null) {
                     NotificationEventBridge.applyTemplate(
-                        report = report,
+                        report = baseReport,
                         policy = policy,
                         templateOverridePreset = target.templateOverride,
-                        timingBottlenecks = report.timingBottlenecks,
+                        timingBottlenecks = baseReport.timingBottlenecks,
                         zoneId = resolvedZone,
                     )
                 } else {
-                    report
+                    baseReport
                 }
                 target.id to async { sendOneReport(target, effectiveReport) }
             }.mapNotNull { (id, deferred) ->

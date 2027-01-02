@@ -68,6 +68,7 @@ class BotStatusProvider(
     private val projectInfoProvider: () -> Pair<String?, String?> = { null to null },
     private val latestDiagnosticReportProvider: suspend () -> RunDiagnosticReport? = { null },
     private val profitEstimator: ((List<FishingSessionRecord>) -> NotificationReport.ProfitEstimate?)? = null,
+    private val deviceBatteryProvider: () -> NotificationReport.DeviceBattery? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
 ) {
@@ -264,6 +265,7 @@ class BotStatusProvider(
             lastRunSummary = lastRunSummary,
             fishing = fishing,
             timingBottlenecks = effectiveBottlenecks,
+            deviceBattery = runCatching { deviceBatteryProvider() }.getOrNull(),
         )
     }
 
@@ -473,6 +475,7 @@ class BotStatusProvider(
             projectRepository: ProjectRepository,
             appSettingsManager: AppSettingsManager,
             profitEstimator: ((List<FishingSessionRecord>) -> NotificationReport.ProfitEstimate?)? = null,
+            deviceBatteryProvider: () -> NotificationReport.DeviceBattery? = { null },
         ): BotStatusProvider = BotStatusProvider(
             progressSnapshotProvider = { progressAggregator.snapshot.value },
             runnerStateProvider = { runnerPort.state.value },
@@ -507,6 +510,7 @@ class BotStatusProvider(
                 }
             },
             profitEstimator = profitEstimator,
+            deviceBatteryProvider = deviceBatteryProvider,
         )
 
         /** 从实时 [LiveRunMetricsSnapshot] 提取 Top-N 耗时瓶颈（复用 Phase U3 排序口径）。 */

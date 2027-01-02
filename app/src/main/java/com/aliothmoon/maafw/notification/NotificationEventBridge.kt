@@ -175,6 +175,7 @@ object NotificationEventBridge {
             stopReason = report.stopReason ?: report.fishingSummary?.stopOrInterruptReason,
             timingBottlenecks = timingBottlenecks.ifEmpty { report.timingBottlenecks },
             timingSummaryOverride = report.timingSummary,
+            batterySummary = report.deviceBattery?.let { NotificationReport.formatBattery(it, report.labels) },
             sections = sections,
             logTail = report.logTail,
             timestampMs = report.timestampMs,

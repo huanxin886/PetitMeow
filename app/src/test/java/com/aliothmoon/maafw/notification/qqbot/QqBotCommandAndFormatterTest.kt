@@ -683,4 +683,34 @@ class QqBotCommandAndFormatterTest {
             zoneId = fixedZone,
         )
     }
+
+    @Test
+    fun statusReplyIncludesDeviceBatteryWhenSampledAndOmitsWhenUnavailable() = runTest {
+        val withBattery = buildRunningSnapshotProvider().capture().copy(
+            deviceBattery = com.aliothmoon.maafw.notification.NotificationReport.DeviceBattery(
+                percent = 64,
+                charging = false,
+            ),
+        )
+        val rendered = QqBotCommandFormatter.formatStatusReply(withBattery, zoneId = fixedZone)
+        assertTrue(rendered.markdown.contains("Battery"))
+        assertTrue(rendered.markdown.contains("64%"))
+        assertFalse(rendered.markdown.contains("Charging"))
+        assertTrue(rendered.plainText.contains("Battery: 64%"))
+
+        val chargingSnap = withBattery.copy(
+            deviceBattery = com.aliothmoon.maafw.notification.NotificationReport.DeviceBattery(
+                percent = 88,
+                charging = true,
+            ),
+        )
+        val renderedCharging = QqBotCommandFormatter.formatStatusReply(chargingSnap, zoneId = fixedZone)
+        assertTrue(renderedCharging.markdown.contains("88% (Charging)"))
+        assertTrue(renderedCharging.plainText.contains("88% (Charging)"))
+
+        val withoutBattery = withBattery.copy(deviceBattery = null)
+        val renderedNoBat = QqBotCommandFormatter.formatStatusReply(withoutBattery, zoneId = fixedZone)
+        assertFalse(renderedNoBat.markdown.contains("Battery"))
+        assertFalse(renderedNoBat.plainText.contains("Battery"))
+    }
 }

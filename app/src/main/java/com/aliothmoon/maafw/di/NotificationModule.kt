@@ -1,7 +1,9 @@
 package com.aliothmoon.maafw.di
 
+import android.content.Context
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.log.DeviceRuntimeMetricsSampler
 import com.aliothmoon.maafw.bot.AndroidBotForegroundBridge
 import com.aliothmoon.maafw.bot.BotCommandRouter
 import com.aliothmoon.maafw.bot.BotControlPort
@@ -118,6 +120,7 @@ val notificationModule = module {
                     renderText = renderer::render,
                 )
             },
+            deviceBatteryProvider = { sampleDeviceBattery(context) },
         )
     }
     single<BotControlPort> {
@@ -297,6 +300,7 @@ val notificationModule = module {
                 }
             },
             rateLimiter = get(),
+            deviceBatteryProvider = { sampleDeviceBattery(androidContext()) },
         )
     }
 
@@ -351,8 +355,18 @@ val notificationModule = module {
             },
             rateLimiter = get(),
             observerScope = get(named<AppCoroutineScope>()),
+            deviceBatteryProvider = { sampleDeviceBattery(context) },
         )
     }
+}
+
+internal fun sampleDeviceBattery(context: Context): NotificationReport.DeviceBattery? {
+    val snapshot = runCatching { DeviceRuntimeMetricsSampler.sample(context) }.getOrNull() ?: return null
+    val pct = snapshot.batteryPct ?: return null
+    return NotificationReport.DeviceBattery(
+        percent = pct,
+        charging = snapshot.charging,
+    )
 }
 
 internal fun buildNotificationProfitEstimate(

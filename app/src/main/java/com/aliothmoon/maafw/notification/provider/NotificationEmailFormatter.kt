@@ -116,6 +116,9 @@ object NotificationEmailFormatter {
                 appendKvRow(e(labels.fieldTime), e(range))
                 appendKvRow(e(labels.fieldDuration), e(dur))
             }
+            report.deviceBattery?.let { bat ->
+                appendKvRow(e(labels.fieldBattery), e(NotificationReport.formatBattery(bat, labels)))
+            }
             report.timingSummary?.takeIf(String::isNotBlank)?.let { perf ->
                 appendKvRow(e(labels.fieldTimingBottlenecks), e(NotificationTextSanitizer.sanitizeInline(perf, 180)))
             }

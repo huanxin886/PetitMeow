@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.bot
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationReport
 import io.github.huanxin886.petitmeow.core.notification.TaskNotificationTemplateEngine
 import java.util.Locale
 
@@ -119,6 +120,8 @@ data class BotCommandLabels(
     val statusSectionDisplay: String = "Display & Frame Health",
     val statusFieldDisplay: String = "Virtual Display",
     val statusFieldFrame: String = "Live FPS",
+    val statusFieldBattery: String = "Battery",
+    val statusBatteryCharging: String = "Charging",
     val statusDisplayForegroundNone: String = "Foreground mode (no virtual display)",
     val statusDisplayDisconnected: String = "Privileged service not connected",
     val statusDisplayInputReady: String = "Input Ready",
@@ -287,6 +290,11 @@ data class BotCommandLabels(
     fun formatFpsLine(cur: String, avg: String, p95: String): String = localizedRenderer?.invoke(
         uiTextOf(R.string.qqbot_status_fps_line_fmt, cur, avg, p95),
     ) ?: safeFmt(statusFpsLineFmt, cur, avg, p95)
+
+    fun formatBattery(battery: NotificationReport.DeviceBattery): String {
+        val pct = battery.percent.coerceIn(0, 100)
+        return if (battery.charging == true) "$pct% ($statusBatteryCharging)" else "$pct%"
+    }
 
     fun formatBottleneckItem(
         opName: String,
@@ -498,6 +506,8 @@ data class BotCommandLabels(
             statusSectionDisplay = renderText(uiTextOf(R.string.qqbot_status_section_display)),
             statusFieldDisplay = renderText(uiTextOf(R.string.qqbot_status_field_display)),
             statusFieldFrame = renderText(uiTextOf(R.string.qqbot_status_field_frame)),
+            statusFieldBattery = renderText(uiTextOf(R.string.notification_report_field_battery)),
+            statusBatteryCharging = renderText(uiTextOf(R.string.notification_report_label_battery_charging)),
             statusDisplayForegroundNone = renderText(uiTextOf(R.string.qqbot_status_display_foreground_none)),
             statusDisplayDisconnected = renderText(uiTextOf(R.string.qqbot_status_display_disconnected)),
             statusDisplayInputReady = renderText(uiTextOf(R.string.qqbot_status_display_input_ready)),

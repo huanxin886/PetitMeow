@@ -255,6 +255,10 @@ internal object BotStatusFormatter {
         val lines = mutableListOf("### \uD83D\uDDA5\uFE0F ${e(labels.statusSectionDisplay)}")
         lines += "- **${e(labels.statusFieldDisplay)}**${e(labels.colonSep)}${formatDisplaySummaryMarkdown(snapshot, labels)}"
         lines += "- **${e(labels.statusFieldFrame)}**${e(labels.colonSep)}${formatFrameSummaryMarkdown(snapshot, labels)}"
+        snapshot.deviceBattery?.let { bat ->
+            val batText = NotificationTextSanitizer.sanitizeInlineCodeContent(labels.formatBattery(bat))
+            lines += "- **${e(labels.statusFieldBattery)}**${e(labels.colonSep)}`$batText`"
+        }
         return lines.joinToString("\n")
     }
 
@@ -462,6 +466,10 @@ internal object BotStatusFormatter {
             append('[').append(labels.statusSectionDisplay).append("]\n")
             append("\u2022 ").append(formatDisplaySummaryText(snapshot, labels)).append('\n')
             append("\u2022 ").append(formatFrameSummaryText(snapshot, labels))
+            snapshot.deviceBattery?.let { bat ->
+                append("\n\u2022 ").append(labels.statusFieldBattery).append(labels.colonSep)
+                    .append(labels.formatBattery(bat))
+            }
         }
 
         snapshot.fishing?.let { fish ->

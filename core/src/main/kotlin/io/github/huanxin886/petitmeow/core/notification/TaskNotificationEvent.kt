@@ -355,6 +355,8 @@ data class TaskNotificationEvent(
     val timingBottlenecks: List<TimingBottleneckItem> = emptyList(),
     /** 当上游已预渲染耗时瓶颈摘要但未附原始列表时，作为 `{timing_summary}` 回退文本。 */
     val timingSummaryOverride: String? = null,
+    /** 当前手机电量摘要（例如 `82% (充电中)`），不可观测时为 null，供 `{battery}` 占位符使用。 */
+    val batterySummary: String? = null,
     val sections: List<DomainSection> = emptyList(),
     val logTail: List<String> = emptyList(),
     val timestampMs: Long = 0L,

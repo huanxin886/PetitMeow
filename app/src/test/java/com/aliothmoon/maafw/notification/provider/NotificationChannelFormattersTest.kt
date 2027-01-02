@@ -549,6 +549,70 @@ class NotificationChannelFormattersTest {
         assertFalse(scClean.desp.contains("unidentified"))
     }
 
+    @Test
+    fun deviceBatteryRendersAcrossAllBotAndWebhookChannelsAndOmitsWhenNull() {
+        val reportWithBattery = sampleReport().copy(
+            deviceBattery = NotificationReport.DeviceBattery(percent = 76, charging = true),
+        )
+        val (_, plainBody) = reportWithBattery.toPlainText(zone)
+        assertTrue(plainBody.contains("76%"))
+        assertTrue(plainBody.contains("Charging"))
+
+        val qqRendered = com.aliothmoon.maafw.notification.qqbot.QqBotMessageFormatter.formatReport(
+            reportWithBattery,
+            zoneId = zone,
+        )
+        assertTrue(qqRendered.markdown.contains("76% (Charging)"))
+        assertTrue(qqRendered.plainText.contains("76% (Charging)"))
+
+        val tg = NotificationChannelFormatters.formatTelegramHtml(reportWithBattery, zone)
+        assertTrue(tg.text.contains("76% (Charging)"))
+
+        val discordJson = NotificationChannelFormatters.formatDiscordEmbedJson(reportWithBattery, zoneId = zone)
+        assertTrue(discordJson.contains("76% (Charging)"))
+
+        val kook = NotificationChannelFormatters.formatKook(reportWithBattery, zone)
+        assertTrue(kook.content.contains("76% (Charging)"))
+
+        val sc = NotificationChannelFormatters.formatServerChan(reportWithBattery, zone)
+        assertTrue(sc.desp.contains("76% (Charging)"))
+
+        val dt = NotificationChannelFormatters.formatDingTalkMarkdown(reportWithBattery, zone)
+        assertTrue(dt.markdownText.contains("76% (Charging)"))
+
+        val bark = NotificationChannelFormatters.formatBark(reportWithBattery, deviceKey = "dev-key", zoneId = zone)
+        assertTrue(bark.body.contains("76% (Charging)"))
+
+        val qmsg = NotificationChannelFormatters.formatQmsgPlainCard(reportWithBattery, zone)
+        assertTrue(qmsg.contains("76% (Charging)"))
+
+        val smtp = NotificationEmailFormatter.format(reportWithBattery, zoneId = zone)
+        assertTrue(smtp.htmlBody.contains("76% (Charging)"))
+
+        val webhookJson = NotificationChannelFormatters.renderCustomWebhookBody(
+            template = """{"battery":"{battery}","summary":{summary_json},"report":{report_json}}""",
+            report = reportWithBattery,
+            zoneId = zone,
+        )
+        val parsed = Json.parseToJsonElement(webhookJson).jsonObject
+        assertEquals("76% (Charging)", parsed["battery"]!!.jsonPrimitive.content)
+        assertEquals(76, parsed["summary"]!!.jsonObject["battery_pct"]!!.jsonPrimitive.int)
+        assertEquals(76, parsed["report"]!!.jsonObject["device_battery"]!!.jsonObject["percent"]!!.jsonPrimitive.int)
+
+        // 未采集到电量时严格省略，绝不伪造 0%
+        val reportWithoutBattery = sampleReport().copy(deviceBattery = null)
+        val (_, plainNoBat) = reportWithoutBattery.toPlainText(zone)
+        assertFalse(plainNoBat.contains("Battery:"))
+        val webhookNoBat = NotificationChannelFormatters.renderCustomWebhookBody(
+            template = """{"summary":{summary_json},"report":{report_json}}""",
+            report = reportWithoutBattery,
+            zoneId = zone,
+        )
+        val parsedNoBat = Json.parseToJsonElement(webhookNoBat).jsonObject
+        assertFalse(parsedNoBat["summary"]!!.jsonObject.containsKey("battery_pct"))
+        assertFalse(parsedNoBat["report"]!!.jsonObject.containsKey("device_battery"))
+    }
+
     private fun countOccurrences(haystack: String, needle: String): Int {
         var count = 0
         var idx = haystack.indexOf(needle)

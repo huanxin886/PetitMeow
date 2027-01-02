@@ -3792,6 +3792,8 @@
 
     <!-- Phase U3: 统一通知管理、任务过滤、免打扰调度与通用模板引擎 -->
     <string name="notification_report_field_timing_bottlenecks">耗时瓶颈</string>
+    <string name="notification_report_field_battery">手机电量</string>
+    <string name="notification_report_label_battery_charging">充电中</string>
     <string name="notification_report_status_started">已启动</string>
     <string name="notification_event_run_started_title">任务队列已启动</string>
     <string name="notification_event_run_started_body">配置「%1$s」已开始执行，共计划 %2$d 个任务</string>
@@ -3876,7 +3878,7 @@
     <string name="notification_template_brand_hint">默认 PetitMeow，用于跨渠道标题前缀与页脚</string>
     <string name="notification_template_custom_title_label">自定义标题模板</string>
     <string name="notification_template_custom_body_label">自定义正文模板</string>
-    <string name="notification_template_placeholders_hint">支持占位符：{brand} {badge} {date} {time} {profile} {task_name} {domain} {status} {severity} {title} {summary} {duration} {queue} {timing_summary} {sections} {error_code} {stop_reason} {logs}</string>
+    <string name="notification_template_placeholders_hint">支持占位符：{brand} {badge} {date} {time} {profile} {task_name} {domain} {status} {severity} {title} {summary} {duration} {queue} {timing_summary} {battery} {sections} {error_code} {stop_reason} {logs}</string>
     <string name="notification_template_reset_default">恢复默认模板</string>
     <string name="notification_template_preview_title">实时渲染预览</string>
     <string name="notification_template_preview_sample_title">任务已全部完成</string>
