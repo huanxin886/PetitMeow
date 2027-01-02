@@ -473,4 +473,10 @@ data class AppSettings(
      */
     @PrefKey(default = "false")
     val suppressForegroundModeWarning: String = "false",
+
+    /**
+     * 后台虚拟屏任务运行期自动显示轻量实时统计悬浮卡（严格默认关闭，仅 Shizuku/Root 虚拟屏生效，不进 PORTABLE_SETTINGS）。
+     */
+    @PrefKey(default = "false")
+    val floatingLiveStatsCardEnabled: String = "false",
 )

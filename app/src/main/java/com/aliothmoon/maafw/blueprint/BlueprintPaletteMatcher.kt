@@ -93,16 +93,107 @@ data class PaletteMatchResult(
     val document: BlueprintDocument,
 )
 
+enum class LockedDimensionAxis {
+    WIDTH,
+    HEIGHT,
+}
+
+data class LockedDimensionResult(
+    val width: Int,
+    val height: Int,
+    val clamped: Boolean = false,
+    val overflow: Boolean = false,
+    val rawComputed: Int = 0,
+)
+
 /**
  * 图片 / 像素网格 → 星球 29 种路砖颜色与材质匹配器 + 多格式蓝图导入编译器（纯 JVM 零 Android 依赖）。
  *
  * 算法要点：
  * 1. 固定匹配色板与日光预览色分离，避免游戏光影系统偏色；
  * 2. 3×3 子像素超采样（总 Alpha < 3.6/9 留空不铺）抑制边缘锯齿；
- * 3. 支持 CIELAB ΔE2000 与 `tileArt` 加权 RGB 双距离指标 + 可选 15 向白线印花混色；
- * 4. 内置 9 种扫描序最优 3×3 打包（兼容任意尺寸世界格），与 C++ `blueprint_plan_compiler` 同构。
+ * 3. 支持 1×1 至 160×160 自由宽高与锁比计算、CIELAB ΔE2000 与 `tileArt` 加权 RGB 双距离指标 + 可选 15 向白线印花混色；
+ * 4. 内置 9 种扫描序最优 3×3 打包（稠密网格零装箱快路径 + 稀疏回退），与 C++ `blueprint_plan_compiler` 同构。
  */
 object BlueprintPaletteMatcher {
+    const val MIN_CANVAS_SIDE: Int = 1
+    const val MAX_CANVAS_SIDE: Int = 160
+    const val DEFAULT_CANVAS_SIDE: Int = 20
+    const val MAX_CANVAS_CELLS: Int = MAX_CANVAS_SIDE * MAX_CANVAS_SIDE
+    val CANVAS_SIZE_PRESETS: List<Int> = listOf(12, 20, 32, 48, 80, 120, 160)
+
+    private const val POW25_7: Double = 6103515625.0
+    private const val DENSE_PACK_MAX_AREA: Long = 262_144L
+
+    /**
+     * 按源图宽高比计算锁比后的画布宽高（范围 [minSide]..[maxSide]，对齐电脑端 `Beads.proportionalSize`）。
+     *
+     * 当按比例推导的另一轴超出边界时安全夹紧至边界并标记 [LockedDimensionResult.clamped] / [LockedDimensionResult.overflow]。
+     */
+    fun computeLockedDimensions(
+        srcWidth: Int,
+        srcHeight: Int,
+        editedValue: Int,
+        editedAxis: LockedDimensionAxis = LockedDimensionAxis.WIDTH,
+        minSide: Int = MIN_CANVAS_SIDE,
+        maxSide: Int = MAX_CANVAS_SIDE,
+    ): LockedDimensionResult {
+        val safeMin = minSide.coerceAtLeast(1)
+        val safeMax = maxSide.coerceAtLeast(safeMin)
+        val fixed = editedValue.coerceIn(safeMin, safeMax)
+        if (srcWidth <= 0 || srcHeight <= 0) {
+            return LockedDimensionResult(
+                width = fixed,
+                height = fixed,
+                clamped = editedValue != fixed,
+                overflow = editedValue > safeMax,
+                rawComputed = fixed,
+            )
+        }
+        val rawOther = when (editedAxis) {
+            LockedDimensionAxis.WIDTH ->
+                ((fixed.toDouble() * srcHeight.toDouble()) / srcWidth.toDouble()).roundToInt()
+            LockedDimensionAxis.HEIGHT ->
+                ((fixed.toDouble() * srcWidth.toDouble()) / srcHeight.toDouble()).roundToInt()
+        }
+        val clampedOther = rawOther.coerceIn(safeMin, safeMax)
+        val width = if (editedAxis == LockedDimensionAxis.WIDTH) fixed else clampedOther
+        val height = if (editedAxis == LockedDimensionAxis.WIDTH) clampedOther else fixed
+        return LockedDimensionResult(
+            width = width,
+            height = height,
+            clamped = (editedValue != fixed) || (rawOther != clampedOther),
+            overflow = (editedValue > safeMax) || (rawOther > safeMax),
+            rawComputed = rawOther,
+        )
+    }
+
+    /**
+     * 按源图宽高比将较长边对齐到 [presetMaxEdge]（1..160），用于点选预设尺寸时避免拉伸变形。
+     */
+    fun computeLockedDimensionsForPreset(
+        srcWidth: Int,
+        srcHeight: Int,
+        presetMaxEdge: Int,
+        minSide: Int = MIN_CANVAS_SIDE,
+        maxSide: Int = MAX_CANVAS_SIDE,
+    ): LockedDimensionResult {
+        val axis = if (srcWidth >= srcHeight) LockedDimensionAxis.WIDTH else LockedDimensionAxis.HEIGHT
+        return computeLockedDimensions(
+            srcWidth = srcWidth,
+            srcHeight = srcHeight,
+            editedValue = presetMaxEdge,
+            editedAxis = axis,
+            minSide = minSide,
+            maxSide = maxSide,
+        )
+    }
+
+    private fun pow7(x: Double): Double {
+        val x2 = x * x
+        val x4 = x2 * x2
+        return x4 * x2 * x
+    }
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -152,8 +243,8 @@ object BlueprintPaletteMatcher {
         val c1Mag = sqrt(c1.a * c1.a + c1.b * c1.b)
         val c2Mag = sqrt(c2.a * c2.a + c2.b * c2.b)
         val avgC = (c1Mag + c2Mag) * 0.5
-        val avgC7 = avgC.pow(7.0)
-        val g = 0.5 * (1.0 - sqrt(avgC7 / (avgC7 + 25.0.pow(7.0))))
+        val avgC7 = pow7(avgC)
+        val g = 0.5 * (1.0 - sqrt(avgC7 / (avgC7 + POW25_7)))
         val a1p = (1.0 + g) * c1.a
         val a2p = (1.0 + g) * c2.a
         val c1p = sqrt(a1p * a1p + c1.b * c1.b)
@@ -188,10 +279,13 @@ object BlueprintPaletteMatcher {
             0.24 * cos((2.0 * avgHp) * PI / 180.0) +
             0.32 * cos((3.0 * avgHp + 6.0) * PI / 180.0) -
             0.20 * cos((4.0 * avgHp - 63.0) * PI / 180.0)
-        val dTheta = 30.0 * exp(-((avgHp - 275.0) / 25.0).pow(2.0))
-        val avgCp7 = avgCp.pow(7.0)
-        val rc = 2.0 * sqrt(avgCp7 / (avgCp7 + 25.0.pow(7.0)))
-        val sl = 1.0 + (0.015 * (avgL - 50.0).pow(2.0)) / sqrt(20.0 + (avgL - 50.0).pow(2.0))
+        val thetaNorm = (avgHp - 275.0) / 25.0
+        val dTheta = 30.0 * exp(-(thetaNorm * thetaNorm))
+        val avgCp7 = pow7(avgCp)
+        val rc = 2.0 * sqrt(avgCp7 / (avgCp7 + POW25_7))
+        val avgLM50 = avgL - 50.0
+        val avgLM50Sq = avgLM50 * avgLM50
+        val sl = 1.0 + (0.015 * avgLM50Sq) / sqrt(20.0 + avgLM50Sq)
         val sc = 1.0 + 0.045 * avgCp
         val sh = 1.0 + 0.015 * avgCp * t
         val rt = -sin(2.0 * dTheta * PI / 180.0) * rc
@@ -268,8 +362,8 @@ object BlueprintPaletteMatcher {
         require(srcWidth > 0 && srcHeight > 0 && argbPixels.size >= srcWidth * srcHeight) {
             "Invalid source pixel buffer: ${srcWidth}x${srcHeight}, len=${argbPixels.size}."
         }
-        val tw = config.targetWidth.coerceIn(1, 160)
-        val th = config.targetHeight.coerceIn(1, 160)
+        val tw = config.targetWidth.coerceIn(MIN_CANVAS_SIDE, MAX_CANVAS_SIDE)
+        val th = config.targetHeight.coerceIn(MIN_CANVAS_SIDE, MAX_CANVAS_SIDE)
 
         val allowed = if (config.allowedMaterialIds.isEmpty()) {
             catalog
@@ -308,7 +402,7 @@ object BlueprintPaletteMatcher {
             }
         }
 
-        // 3×3 超采样每格（与 tileArt 等价的 9 子采样加权平均）。
+        // 3×3 超采样每格（与 tileArt 等价的 9 子采样加权平均）；对纯色同值单元格做精确 RGB 缓存，显著加速 160×160 大画布。
         val subW = tw * 3
         val subH = th * 3
         val matGrid = arrayOfNulls<String>(tw * th)
@@ -316,6 +410,7 @@ object BlueprintPaletteMatcher {
         val lightGrid = DoubleArray(tw * th) { -1.0 }
         val insideGrid = BooleanArray(tw * th)
         val subSamples = DoubleArray(9)
+        val uniformRgbOptionCache = HashMap<Int, CandidateOption>(256)
 
         for (row in 0 until th) {
             for (col in 0 until tw) {
@@ -324,11 +419,19 @@ object BlueprintPaletteMatcher {
                 var bSum = 0.0
                 var aSum = 0.0
                 var subIdx = 0
+                var firstPx = 0
+                var allUniform = true
                 for (sy in 0 until 3) {
                     val srcY = (((row * 3 + sy) + 0.5) * srcHeight / subH).toInt().coerceIn(0, srcHeight - 1)
+                    val rowOffset = srcY * srcWidth
                     for (sx in 0 until 3) {
                         val srcX = (((col * 3 + sx) + 0.5) * srcWidth / subW).toInt().coerceIn(0, srcWidth - 1)
-                        val px = argbPixels[srcY * srcWidth + srcX]
+                        val px = argbPixels[rowOffset + srcX]
+                        if (subIdx == 0) {
+                            firstPx = px
+                        } else if (px != firstPx) {
+                            allUniform = false
+                        }
                         val a = ((px ushr 24) and 0xFF) / 255.0
                         val r = ((px ushr 16) and 0xFF).toDouble()
                         val g = ((px ushr 8) and 0xFF).toDouble()
@@ -356,20 +459,30 @@ object BlueprintPaletteMatcher {
                     continue
                 }
 
-                val cellLab = if (config.metric == PaletteDistanceMetric.CIELAB_DE2000) rgbToLab(avgR, avgG, avgB) else null
-                var bestOpt = options.first()
-                var bestLoss = Double.POSITIVE_INFINITY
-                for (opt in options) {
-                    val dist = if (cellLab != null) {
-                        deltaE2000(cellLab, opt.lab)
-                    } else {
-                        weightedRgbDistanceSq(avgR, avgG, avgB, opt.r, opt.g, opt.b)
+                val rgbKey = firstPx and 0x00FFFFFF
+                val cachedOpt = if (allUniform) uniformRgbOptionCache[rgbKey] else null
+                val bestOpt = if (cachedOpt != null) {
+                    cachedOpt
+                } else {
+                    val cellLab = if (config.metric == PaletteDistanceMetric.CIELAB_DE2000) rgbToLab(avgR, avgG, avgB) else null
+                    var picked = options.first()
+                    var bestLoss = Double.POSITIVE_INFINITY
+                    for (opt in options) {
+                        val dist = if (cellLab != null) {
+                            deltaE2000(cellLab, opt.lab)
+                        } else {
+                            weightedRgbDistanceSq(avgR, avgG, avgB, opt.r, opt.g, opt.b)
+                        }
+                        val loss = dist + opt.mixPenalty
+                        if (loss < bestLoss) {
+                            bestLoss = loss
+                            picked = opt
+                        }
                     }
-                    val loss = dist + opt.mixPenalty
-                    if (loss < bestLoss) {
-                        bestLoss = loss
-                        bestOpt = opt
+                    if (allUniform && uniformRgbOptionCache.size < 4096) {
+                        uniformRgbOptionCache[rgbKey] = picked
                     }
+                    picked
                 }
                 matGrid[cellIdx] = bestOpt.material.id
                 if (bestOpt.strokeIndices.isNotEmpty()) {
@@ -803,8 +916,136 @@ object BlueprintPaletteMatcher {
         )
     }
 
-    /** 9 序最优 3×3 打包（8 轴向扫描序 + 5×5 冲突最少优先序）。 */
+    /** 9 序最优 3×3 打包（8 轴向扫描序 + 5×5 冲突最少优先序）；稠密画布走零装箱位图快路径保护 160×160 内存与耗时。 */
     internal fun packOptimal3x3Centers(available: Set<WorldCell>): List<WorldCell> {
+        if (available.size < 9) return emptyList()
+        var availMinGx = Int.MAX_VALUE
+        var availMaxGx = Int.MIN_VALUE
+        var availMinGz = Int.MAX_VALUE
+        var availMaxGz = Int.MIN_VALUE
+        for (c in available) {
+            if (c.gx < availMinGx) availMinGx = c.gx
+            if (c.gx > availMaxGx) availMaxGx = c.gx
+            if (c.gz < availMinGz) availMinGz = c.gz
+            if (c.gz > availMaxGz) availMaxGz = c.gz
+        }
+        val boxW = availMaxGx.toLong() - availMinGx.toLong() + 1L
+        val boxH = availMaxGz.toLong() - availMinGz.toLong() + 1L
+        if (boxW >= 3L && boxH >= 3L && boxW * boxH <= DENSE_PACK_MAX_AREA) {
+            return packOptimal3x3CentersDense(
+                available = available,
+                minGx = availMinGx,
+                minGz = availMinGz,
+                w = boxW.toInt(),
+                h = boxH.toInt(),
+            )
+        }
+        return packOptimal3x3CentersSparse(available)
+    }
+
+    private fun packOptimal3x3CentersDense(
+        available: Set<WorldCell>,
+        minGx: Int,
+        minGz: Int,
+        w: Int,
+        h: Int,
+    ): List<WorldCell> {
+        val grid = BooleanArray(w * h)
+        for (c in available) {
+            grid[(c.gz - minGz) * w + (c.gx - minGx)] = true
+        }
+        val candGrid = BooleanArray(w * h)
+        val candList = ArrayList<Int>(available.size)
+        for (z in 1 until h - 1) {
+            val rowPrev = (z - 1) * w
+            val rowCur = z * w
+            val rowNext = (z + 1) * w
+            for (x in 1 until w - 1) {
+                if (grid[rowCur + x] &&
+                    grid[rowCur + x - 1] && grid[rowCur + x + 1] &&
+                    grid[rowPrev + x - 1] && grid[rowPrev + x] && grid[rowPrev + x + 1] &&
+                    grid[rowNext + x - 1] && grid[rowNext + x] && grid[rowNext + x + 1]
+                ) {
+                    val idx = rowCur + x
+                    candGrid[idx] = true
+                    candList += idx
+                }
+            }
+        }
+        if (candList.isEmpty()) return emptyList()
+
+        val spanX = w.toLong() + 2L
+        val spanZ = h.toLong() + 2L
+        val orders = ArrayList<IntArray>(9)
+        for (swap in booleanArrayOf(false, true)) {
+            for (sx in intArrayOf(1, -1)) {
+                for (sz in intArrayOf(1, -1)) {
+                    orders += candList.sortedWith(
+                        compareBy<Int> { idx ->
+                            val ax = (idx % w).toLong() * sx
+                            val az = (idx / w).toLong() * sz
+                            if (swap) ax * spanZ + az else az * spanX + ax
+                        }.thenBy { it % w }.thenBy { it / w },
+                    ).toIntArray()
+                }
+            }
+        }
+        val conflicts = IntArray(w * h)
+        for (idx in candList) {
+            val cx = idx % w
+            val cz = idx / w
+            var cnt = 0
+            val z0 = max(0, cz - 2)
+            val z1 = min(h - 1, cz + 2)
+            val x0 = max(0, cx - 2)
+            val x1 = min(w - 1, cx + 2)
+            for (zz in z0..z1) {
+                val base = zz * w
+                for (xx in x0..x1) {
+                    if (candGrid[base + xx]) cnt++
+                }
+            }
+            conflicts[idx] = cnt
+        }
+        orders += candList.sortedWith(
+            compareBy<Int> { conflicts[it] }.thenBy { it % w }.thenBy { it / w },
+        ).toIntArray()
+
+        val usedGen = IntArray(w * h)
+        var gen = 0
+        var best = IntArray(0)
+        val picksBuf = IntArray(candList.size)
+        for (ord in orders) {
+            gen++
+            var pickCount = 0
+            for (idx in ord) {
+                val rowPrev = idx - w
+                val rowNext = idx + w
+                if (usedGen[rowPrev - 1] == gen || usedGen[rowPrev] == gen || usedGen[rowPrev + 1] == gen ||
+                    usedGen[idx - 1] == gen || usedGen[idx] == gen || usedGen[idx + 1] == gen ||
+                    usedGen[rowNext - 1] == gen || usedGen[rowNext] == gen || usedGen[rowNext + 1] == gen
+                ) {
+                    continue
+                }
+                picksBuf[pickCount++] = idx
+                usedGen[rowPrev - 1] = gen
+                usedGen[rowPrev] = gen
+                usedGen[rowPrev + 1] = gen
+                usedGen[idx - 1] = gen
+                usedGen[idx] = gen
+                usedGen[idx + 1] = gen
+                usedGen[rowNext - 1] = gen
+                usedGen[rowNext] = gen
+                usedGen[rowNext + 1] = gen
+            }
+            if (pickCount > best.size) {
+                best = picksBuf.copyOf(pickCount)
+            }
+        }
+        return best.map { idx -> WorldCell(gx = minGx + (idx % w), gz = minGz + (idx / w)) }
+    }
+
+    private fun packOptimal3x3CentersSparse(available: Set<WorldCell>): List<WorldCell> {
         val candidates = ArrayList<WorldCell>()
         for (c in available) {
             var ok = true

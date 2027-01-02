@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.ui.navigation
 import com.aliothmoon.maafw.ui.aggregator.AggregatorRoutes
 import com.aliothmoon.maafw.ui.creatures.CreatureRoutes
 import com.aliothmoon.maafw.ui.crop.CropWorkbenchRoutes
+import com.aliothmoon.maafw.ui.music.MusicWorkbenchRoutes
 
 /**
  * 二级页面路由
@@ -94,6 +95,9 @@ object Routes {
 
     /** 独立生物百科、实时游戏时钟与捕捉计划器工作台 */
     const val CREATURE_WORKBENCH = CreatureRoutes.CREATURE_WORKBENCH
+
+    /** 自动音乐工作台（布谷小调曲库、MIDI/音频离线扒谱、七音阶地砖模板与自动演奏） */
+    const val MUSIC_WORKBENCH = MusicWorkbenchRoutes.MUSIC_WORKBENCH
 
     /** 星空街市轮换日历、梗力收购短评队列与集市收益试算 */
     const val GALACTIC_BAZAAR = "galactic_bazaar"

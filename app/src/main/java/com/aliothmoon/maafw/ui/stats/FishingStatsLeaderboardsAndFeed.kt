@@ -38,6 +38,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.stats.FishHabitatFilterEngine
+import com.aliothmoon.maafw.stats.FishLocationFilterState
 import com.aliothmoon.maafw.stats.FishProfitEstimator
 import com.aliothmoon.maafw.stats.FishProfitOptions
 import com.aliothmoon.maafw.stats.FishRarity
@@ -67,13 +69,18 @@ internal fun SpeciesLeaderboardCard(
     onSelectTab: (SpeciesFilterTab) -> Unit,
     onInspectSpecies: (String) -> Unit,
     onToggleExpand: () -> Unit,
+    locationFilter: FishLocationFilterState = FishLocationFilterState.DEFAULT,
 ) {
     val scheme = MaterialTheme.colorScheme
     val style = MaaTheme.style
     val radiantTone = radiantTone()
+    val harvestCatalog = rememberHarvestCatalog()
 
-    val allRanked = remember(snapshot.speciesBreakdown) {
-        snapshot.speciesBreakdown.sortedWith(
+    val locationFiltered = remember(snapshot.speciesBreakdown, locationFilter, harvestCatalog) {
+        FishHabitatFilterEngine.filterSpecies(snapshot.speciesBreakdown, locationFilter, harvestCatalog)
+    }
+    val allRanked = remember(locationFiltered) {
+        locationFiltered.sortedWith(
             compareBy<SpeciesStatItem> { it.rarity.sortRank }
                 .thenByDescending { it.count }
                 .thenByDescending { it.radiantCount }

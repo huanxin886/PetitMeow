@@ -352,6 +352,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_DISABLE_LIVE_PREVIEW_FLOW
     suspend fun setDisableLivePreview(disabled: Boolean) = Unit
 
+    /** 后台虚拟屏任务运行期自动显示轻量实时钓鱼/赶海统计悬浮卡（默认关闭，严守虚拟屏物理隔离，严禁加入 PORTABLE_SETTINGS）。 */
+    val floatingLiveStatsCardEnabled: StateFlow<Boolean>
+        get() = DEFAULT_FLOATING_LIVE_STATS_CARD_FLOW
+    suspend fun setFloatingLiveStatsCardEnabled(enabled: Boolean) = Unit
+
     fun fishDetLutConfigSnapshot(): FishDetLutConfig = FishDetLutConfig(
         enabled = fishDetLutEnabled.value,
         mode = fishDetLutMode.value,
@@ -411,6 +416,7 @@ interface AppSettingsGateway {
         private val DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW = MutableStateFlow(true)
         private val DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW = MutableStateFlow(false)
         private val DEFAULT_DISABLE_LIVE_PREVIEW_FLOW = MutableStateFlow(false)
+        private val DEFAULT_FLOATING_LIVE_STATS_CARD_FLOW = MutableStateFlow(false)
         private val DEFAULT_GITHUB_TOKEN_FLOW = MutableStateFlow("")
     }
 }

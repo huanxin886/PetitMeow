@@ -23,8 +23,10 @@ import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskCatalogItem
 import com.aliothmoon.maafw.domain.requiresExperimentalGuardrail
 import com.aliothmoon.maafw.i18n.resolve
+import com.aliothmoon.maafw.overlay.FloatingLiveStatsCardController
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
+import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
@@ -244,6 +246,49 @@ internal fun toggleFloatingMinimapOverlay(
                     Toast.LENGTH_SHORT,
                 ).show()
         }
+    }
+}
+
+/**
+ * 切换轻量实时统计悬浮卡默认关闭开关：
+ * - 严守虚拟屏物理隔离，无障碍模式直接拒绝；
+ * - 未授悬浮窗权限时走系统授权页而不强行索要额外前台权限；
+ * - 开启且当前任务正在虚拟屏运行时立即显示，关闭时立即撤窗。
+ */
+internal fun toggleFloatingLiveStatsOverlay(
+    enable: Boolean,
+    context: Context,
+    scope: CoroutineScope,
+    viewModel: SessionViewModel,
+    appSettings: AppSettingsGateway,
+    floatingLiveStatsCardController: FloatingLiveStatsCardController,
+    activeVirtualDisplayId: Int,
+) {
+    if (!enable) {
+        scope.launch { appSettings.setFloatingLiveStatsCardEnabled(false) }
+        floatingLiveStatsCardController.dismiss()
+        return
+    }
+    val latestSession = viewModel.uiState.value
+    val configuredBackend = latestSession.remoteAccess.configuredBackend
+    if (configuredBackend == RemoteBackend.ACCESSIBILITY) {
+        Toast.makeText(
+            context,
+            context.getString(R.string.map_floating_disabled_accessibility),
+            Toast.LENGTH_SHORT,
+        ).show()
+        return
+    }
+    if (!android.provider.Settings.canDrawOverlays(context)) {
+        viewModel.onIntent(SessionIntent.RequestSystemPermission(SystemPermission.Overlay))
+        return
+    }
+    scope.launch { appSettings.setFloatingLiveStatsCardEnabled(true) }
+    val backendMode = PetitAgentEnv.backendModeValue(configuredBackend)
+    if (latestSession.runner.phase.isBusy &&
+        FloatingLiveStatsCardController.canShowLiveStatsCard(backendMode, activeVirtualDisplayId)
+    ) {
+        floatingLiveStatsCardController.show(configuredBackend, activeVirtualDisplayId)
     }
 }
 

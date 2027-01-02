@@ -83,6 +83,7 @@ import com.aliothmoon.maafw.ui.logs.AppLogDetailScreen
 import com.aliothmoon.maafw.ui.logs.AppLogScreen
 import com.aliothmoon.maafw.ui.logs.RunLogArchiveScreen
 import com.aliothmoon.maafw.ui.logs.RunLogDetailScreen
+import com.aliothmoon.maafw.ui.music.MusicWorkbenchScreen
 import com.aliothmoon.maafw.ui.navigation.Routes
 import com.aliothmoon.maafw.ui.neighbor.NeighborHandbookScreen
 import com.aliothmoon.maafw.ui.notification.LiveStyleScreen
@@ -115,12 +116,14 @@ internal const val TASK_COOKING_INVENTORY_SCAN = "PetitCookingInventoryScan"
 internal const val TASK_COOKING_RECIPE_SCAN = "PetitCookingRecipeScan"
 internal const val TASK_RECIPE_EXPLORE = "PetitRecipeExplore"
 internal const val TASK_NEIGHBOR_PREF_SCAN = "PetitNeighborPreferenceScan"
+internal const val TASK_MUSIC_PLAY = "PetitMusicPlay"
 internal const val OPTION_CRAFT_QUEUE_PLAN_JSON = "CraftQueue_PlanJson"
 internal const val OPTION_FLOWER_PLACEMENT_MODE = "FlowerPlacement_Mode"
 internal const val OPTION_FLOWER_PLACEMENT_PLAN_JSON = "FlowerPlacement_PlanJson"
 internal const val OPTION_GLEN_SELL_DISHES_MODE = "GlenSellDishes_Mode"
 internal const val OPTION_GLEN_SELL_DISHES_PLAN_JSON = "GlenSellDishes_PlanJson"
 internal const val OPTION_RECIPE_EXPLORE_PLAN_JSON = "RecipeExplore_PlanJson"
+internal const val OPTION_MUSIC_PLAY_PLAN_JSON = "MusicPlay_PlanJson"
 internal const val OPTION_STAR_VISIT_CODE = "StarVisit_Code"
 internal const val FIELD_PLAN_JSON = "plan_json"
 internal const val FIELD_STAR_CODE = "star_code"
@@ -493,6 +496,19 @@ internal fun NavGraphBuilder.registerAppSubPages(
             },
         )
     }
+    subPage(Routes.MUSIC_WORKBENCH) {
+        MusicWorkbenchScreen(
+            onBack = { navController.popBackStack() },
+            onLaunchMusicPlay = { planJson ->
+                onRunSingleTask(
+                    TASK_MUSIC_PLAY,
+                    mapOf(
+                        OPTION_MUSIC_PLAY_PLAN_JSON to OptionValue.Inputs(mapOf(FIELD_PLAN_JSON to planJson)),
+                    ),
+                )
+            },
+        )
+    }
     subPage(Routes.GALACTIC_BAZAAR) {
         GalacticBazaarScreen(onBack = { navController.popBackStack() })
     }
@@ -807,6 +823,7 @@ internal fun dispatchChecklistJumpTarget(
         "aggregator" -> Routes.AGGREGATOR
         "stats" -> Routes.FISHING_STATS
         "neighbor" -> Routes.NEIGHBOR_HANDBOOK
+        "music" -> Routes.MUSIC_WORKBENCH
         else -> null
     } ?: return
     if (navController.currentDestination?.route == route) return

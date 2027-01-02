@@ -37,10 +37,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.settings.search.SettingAnchors
+import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.AlbumCollectionFilter
 import com.aliothmoon.maafw.stats.AlbumHandbookSlot
 import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.AlbumProgressStore
+import com.aliothmoon.maafw.stats.FishLocationFilterState
 import com.aliothmoon.maafw.stats.FishProfitEstimator
 import com.aliothmoon.maafw.stats.FishProfitOptions
 import com.aliothmoon.maafw.stats.FishingMode
@@ -86,6 +88,7 @@ fun FishingStatsScreen(
     val context = LocalContext.current
     val rawSnapshot by FishingStatsBus.state.collectAsStateWithLifecycle()
     val harvestSnapshot by HarvestStatsBus.state.collectAsStateWithLifecycle()
+    val accountRegistry by AccountScopedStatsBus.registryState.collectAsStateWithLifecycle()
     val albumSnapshot by AlbumProgressBus.state.collectAsStateWithLifecycle()
     val pickupSnapshot by com.aliothmoon.maafw.stats.PickupStatsBus.state.collectAsStateWithLifecycle()
     val todoSnapshot by com.aliothmoon.maafw.stats.DailyTodoBus.state.collectAsStateWithLifecycle()
@@ -163,6 +166,7 @@ fun FishingStatsScreen(
     var selectedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedSpecies by rememberSaveable { mutableStateOf<String?>(null) }
+    var fishLocationFilter by remember { mutableStateOf(FishLocationFilterState.DEFAULT) }
     var inspectedFishName by remember { mutableStateOf<String?>(null) }
     var inspectedHarvestSpeciesName by remember { mutableStateOf<String?>(null) }
     var trendMetricName by rememberSaveable { mutableStateOf(TrendMetric.CATCHES.name) }
@@ -343,6 +347,7 @@ fun FishingStatsScreen(
         selectedSessionId = null
         selectedModeName = null
         selectedSpecies = null
+        fishLocationFilter = FishLocationFilterState.DEFAULT
         speciesTabName = SpeciesFilterTab.ALL.name
     }
 
@@ -732,6 +737,33 @@ fun FishingStatsScreen(
                 }
             }
 
+            // 2.5 脱敏 JSON 报告导出、按哈希账号安全清理与水域/区域栖息地筛选工具卡
+            item(key = "stats_export_and_habitat_toolbar") {
+                StatsExportAndHabitatToolbarCard(
+                    locationFilter = fishLocationFilter,
+                    onLocationFilterChange = { fishLocationFilter = it },
+                    speciesItems = speciesRankSnapshot.speciesBreakdown,
+                    onJumpToHandbook = { target ->
+                        activeTabName = StatsSectionTab.ALBUM.name
+                        albumKindFilterName = target.kind.name
+                        albumQuery = target.canonicalName
+                    },
+                    // 导出口径传入全量账号快照 rawSnapshot，与 harvestSnapshot 保持一致，避免局部筛选口径混装
+                    fishingSnapshot = rawSnapshot,
+                    harvestSnapshot = harvestSnapshot,
+                    registry = accountRegistry,
+                    showFilteredPreviewList = fishLocationFilter.isFiltered,
+                    onAccountCleared = { result ->
+                        if (result.ok) {
+                            resetFilters()
+                            selectedDayKey = null
+                            FishingStatsBus.reload()
+                            HarvestStatsBus.reload()
+                        }
+                    },
+                )
+            }
+
             if (rawSnapshot.totalSessions == 0) {
                 item(key = "empty_ledger") {
                     MaaCard {
@@ -829,7 +861,7 @@ fun FishingStatsScreen(
                     }
                 }
 
-                // 6. 鱼种全量分类榜单
+                // 6. 鱼种全量分类榜单（联动水域/区域栖息地筛选）
                 item(key = "species_leaderboard") {
                     SpeciesLeaderboardCard(
                         snapshot = speciesRankSnapshot,
@@ -839,6 +871,7 @@ fun FishingStatsScreen(
                         onSelectTab = { speciesTabName = it.name },
                         onInspectSpecies = { inspectedFishName = it },
                         onToggleExpand = { speciesExpanded = !speciesExpanded },
+                        locationFilter = fishLocationFilter,
                     )
                 }
 

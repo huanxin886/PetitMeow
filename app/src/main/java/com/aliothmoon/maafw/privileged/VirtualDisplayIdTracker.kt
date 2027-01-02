@@ -127,6 +127,7 @@ class VirtualDisplayIdTracker(
     companion object {
         const val DEFAULT_POLL_INTERVAL_MS: Long = 1_500L
         const val OWNER_FLOATING_MINIMAP: String = "floating_minimap"
+        const val OWNER_FLOATING_LIVE_STATS: String = "floating_live_stats"
         const val OWNER_APP_ROOT: String = "app_root"
     }
 }

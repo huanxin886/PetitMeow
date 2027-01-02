@@ -2,12 +2,15 @@ package com.aliothmoon.maafw.ui.blueprint
 
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -51,14 +54,19 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.ColorLens
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -115,6 +123,7 @@ import com.aliothmoon.maafw.blueprint.BlueprintPackMeta
 import com.aliothmoon.maafw.blueprint.BlueprintPackSource
 import com.aliothmoon.maafw.blueprint.BlueprintPackStore
 import com.aliothmoon.maafw.blueprint.BlueprintPaletteMatcher
+import com.aliothmoon.maafw.blueprint.LockedDimensionAxis
 import com.aliothmoon.maafw.blueprint.MaterialReplacementOutcome
 import com.aliothmoon.maafw.blueprint.PaletteDistanceMetric
 import com.aliothmoon.maafw.blueprint.PaletteMatchConfig
@@ -122,6 +131,11 @@ import com.aliothmoon.maafw.blueprint.PaletteMatchMode
 import com.aliothmoon.maafw.blueprint.PaletteMatchResult
 import com.aliothmoon.maafw.blueprint.RoadMaterialSpec
 import com.aliothmoon.maafw.blueprint.RoadStampSpec
+import com.aliothmoon.maafw.blueprint.TileArtCsvFormat
+import com.aliothmoon.maafw.blueprint.TileArtCsvLabels
+import com.aliothmoon.maafw.blueprint.TileArtExporter
+import com.aliothmoon.maafw.blueprint.TileArtPngOptions
+import com.aliothmoon.maafw.blueprint.TileArtRenderMode
 import com.aliothmoon.maafw.blueprint.WorldCell
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaTheme
@@ -130,8 +144,11 @@ import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaModalSheet
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaSheetHeader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.max
@@ -303,9 +320,10 @@ fun BlueprintMaterialEditorSheet(
     var activeTool by remember { mutableStateOf(BlueprintCanvasTool.PAN_ZOOM) }
     var daylightPreview by remember { mutableStateOf(true) }
     var brushMaterialId by remember { mutableStateOf(BlueprintMaterialCatalog.builtInMaterials.first().id) }
-    var highlightedMaterialId by remember { mutableStateOf<String?>(null) }
+    var highlightedMaterialIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var canvasScale by remember { mutableFloatStateOf(1f) }
     var canvasPan by remember { mutableStateOf(Offset.Zero) }
+    var exporting by remember { mutableStateOf(false) }
 
     // 弹窗状态：源材质一键替换 / 画笔材质选择 / 色系批量替换 / 已解锁材质自动映射
     var replaceSourceItem by remember { mutableStateOf<BlueprintMaterialSummaryItem?>(null) }
@@ -314,6 +332,96 @@ fun BlueprintMaterialEditorSheet(
     var replaceGroupTarget by remember { mutableStateOf<String?>(null) }
     var showUnlockedAutoMap by remember { mutableStateOf(false) }
     var showMapLocationPicker by remember { mutableStateOf(false) }
+
+    // SAF 导出 launcher 必须在组合顶层无条件注册
+    val editorExportPngLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/png"),
+    ) { uri ->
+        val doc = history?.current ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        exporting = true
+        banner = null
+        val snapHighlights = highlightedMaterialIds
+        val snapDaylight = daylightPreview
+        val snapTitle = packMeta?.name.orEmpty()
+        val snapCatalog = catalog
+        val snapStamps = stamps
+        scope.launch {
+            try {
+                val artifact = withContext(MaaDispatchers.Default) {
+                    TileArtExporter.exportPlanPng(
+                        document = doc,
+                        options = TileArtPngOptions(
+                            mode = TileArtRenderMode.CONSTRUCTION_PLAN,
+                            daylightPreview = snapDaylight,
+                            highlightedMaterialIds = snapHighlights,
+                            title = snapTitle,
+                        ),
+                        catalog = snapCatalog,
+                        stamps = snapStamps,
+                    )
+                }
+                withContext(MaaDispatchers.IO) {
+                    writeBytesToUri(context, uri, artifact.pngBytes)
+                }
+                banner = EditorBanner(
+                    message = context.getString(R.string.tileart_exp_export_png_saved, artifact.widthPx, artifact.heightPx),
+                    isError = false,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                banner = EditorBanner(
+                    message = context.getString(R.string.tileart_exp_export_failed, e.message ?: e.javaClass.simpleName),
+                    isError = true,
+                )
+            } finally {
+                exporting = false
+            }
+        }
+    }
+
+    val editorExportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri ->
+        val doc = history?.current ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        exporting = true
+        banner = null
+        val snapCatalog = catalog
+        val snapStamps = stamps
+        val csvLabels = buildLocalizedCsvLabels(context)
+        scope.launch {
+            try {
+                val snapshot = withContext(MaaDispatchers.Default) { TileArtExporter.fromDocument(doc) }
+                val csvText = withContext(MaaDispatchers.Default) {
+                    TileArtExporter.exportCsv(
+                        snapshot = snapshot,
+                        format = TileArtCsvFormat.ROW_LIST,
+                        catalog = snapCatalog,
+                        stamps = snapStamps,
+                        labels = csvLabels,
+                    )
+                }
+                withContext(MaaDispatchers.IO) {
+                    writeBytesToUri(context, uri, csvText.toByteArray(Charsets.UTF_8))
+                }
+                banner = EditorBanner(
+                    message = context.getString(R.string.tileart_exp_export_csv_saved, snapshot.cells.size),
+                    isError = false,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                banner = EditorBanner(
+                    message = context.getString(R.string.tileart_exp_export_failed, e.message ?: e.javaClass.simpleName),
+                    isError = true,
+                )
+            } finally {
+                exporting = false
+            }
+        }
+    }
 
     LaunchedEffect(packId, packStore) {
         loading = true
@@ -705,7 +813,7 @@ fun BlueprintMaterialEditorSheet(
                                 materialById = materialById,
                                 stampById = stampById,
                                 daylightPreview = daylightPreview,
-                                highlightedMaterialId = highlightedMaterialId,
+                                highlightedMaterialIds = highlightedMaterialIds,
                                 interactiveTool = activeTool,
                                 scale = canvasScale,
                                 pan = canvasPan,
@@ -757,7 +865,7 @@ fun BlueprintMaterialEditorSheet(
                                 MaaButton(
                                     enabled = summaryItems.isNotEmpty(),
                                     onClick = {
-                                        val target = summaryItems.firstOrNull { it.materialId == highlightedMaterialId }
+                                        val target = summaryItems.firstOrNull { it.materialId in highlightedMaterialIds }
                                             ?: summaryItems.firstOrNull()
                                         replaceSourceItem = target
                                     },
@@ -819,12 +927,151 @@ fun BlueprintMaterialEditorSheet(
                                 }
                             }
 
-                            Text(
-                                text = stringResource(R.string.blueprint_editor_materials_header, summaryItems.size),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                MaaOutlinedButton(
+                                    enabled = summaryItems.isNotEmpty() && !exporting,
+                                    onClick = {
+                                        val slug = sanitizeBlueprintSlug(meta.name)
+                                        try {
+                                            editorExportPngLauncher.launch("${slug}_plan.png")
+                                        } catch (_: ActivityNotFoundException) {
+                                            val doc = history?.current ?: return@MaaOutlinedButton
+                                            exporting = true
+                                            scope.launch {
+                                                try {
+                                                    val artifact = withContext(MaaDispatchers.Default) {
+                                                        TileArtExporter.exportPlanPng(
+                                                            document = doc,
+                                                            options = TileArtPngOptions(
+                                                                mode = TileArtRenderMode.CONSTRUCTION_PLAN,
+                                                                daylightPreview = daylightPreview,
+                                                                highlightedMaterialIds = highlightedMaterialIds,
+                                                                title = meta.name,
+                                                            ),
+                                                            catalog = catalog,
+                                                            stamps = stamps,
+                                                        )
+                                                    }
+                                                    shareTileArtFile(
+                                                        context = context,
+                                                        fileName = "${slug}_plan.png",
+                                                        mimeType = "image/png",
+                                                        chooserTitle = context.getString(R.string.tileart_exp_share_chooser),
+                                                        bytes = artifact.pngBytes,
+                                                    )
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (e: Exception) {
+                                                    banner = EditorBanner(
+                                                        message = context.getString(
+                                                            R.string.tileart_exp_export_failed,
+                                                            e.message ?: e.javaClass.simpleName,
+                                                        ),
+                                                        isError = true,
+                                                    )
+                                                } finally {
+                                                    exporting = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.tileart_exp_export_png),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                MaaOutlinedButton(
+                                    enabled = summaryItems.isNotEmpty() && !exporting,
+                                    onClick = {
+                                        val slug = sanitizeBlueprintSlug(meta.name)
+                                        try {
+                                            editorExportCsvLauncher.launch("${slug}.csv")
+                                        } catch (_: ActivityNotFoundException) {
+                                            val doc = history?.current ?: return@MaaOutlinedButton
+                                            exporting = true
+                                            scope.launch {
+                                                try {
+                                                    val csvText = withContext(MaaDispatchers.Default) {
+                                                        TileArtExporter.exportCsv(
+                                                            document = doc,
+                                                            format = TileArtCsvFormat.ROW_LIST,
+                                                            catalog = catalog,
+                                                            stamps = stamps,
+                                                            labels = buildLocalizedCsvLabels(context),
+                                                        )
+                                                    }
+                                                    shareTileArtFile(
+                                                        context = context,
+                                                        fileName = "${slug}.csv",
+                                                        mimeType = "text/csv",
+                                                        chooserTitle = context.getString(R.string.tileart_exp_share_csv_chooser),
+                                                        bytes = csvText.toByteArray(Charsets.UTF_8),
+                                                    )
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (e: Exception) {
+                                                    banner = EditorBanner(
+                                                        message = context.getString(
+                                                            R.string.tileart_exp_export_failed,
+                                                            e.message ?: e.javaClass.simpleName,
+                                                        ),
+                                                        isError = true,
+                                                    )
+                                                } finally {
+                                                    exporting = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.tileart_exp_export_csv),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (highlightedMaterialIds.isEmpty()) {
+                                        stringResource(R.string.blueprint_editor_materials_header, summaryItems.size)
+                                    } else {
+                                        stringResource(
+                                            R.string.tileart_exp_highlight_header_fmt,
+                                            highlightedMaterialIds.size,
+                                            summaryItems.size,
+                                        )
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (highlightedMaterialIds.isNotEmpty()) {
+                                    TextButton(onClick = { highlightedMaterialIds = emptySet() }) {
+                                        Text(
+                                            text = stringResource(R.string.tileart_exp_highlight_clear),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                }
+                            }
 
                             if (summaryItems.isEmpty()) {
                                 Text(
@@ -843,13 +1090,17 @@ fun BlueprintMaterialEditorSheet(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     items(summaryItems, key = { it.materialId }) { item ->
-                                        val isSelected = highlightedMaterialId == item.materialId
+                                        val isSelected = item.materialId in highlightedMaterialIds
                                         Surface(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable {
-                                                    highlightedMaterialId = if (isSelected) null else item.materialId
+                                                    highlightedMaterialIds = if (isSelected) {
+                                                        highlightedMaterialIds - item.materialId
+                                                    } else {
+                                                        highlightedMaterialIds + item.materialId
+                                                    }
                                                 },
                                             color = if (isSelected) {
                                                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
@@ -976,8 +1227,12 @@ fun BlueprintMaterialEditorSheet(
                     recompile3x3 = true,
                     catalog = catalog,
                 )
-                if (highlightedMaterialId == src.materialId) {
-                    highlightedMaterialId = destId
+                if (src.materialId in highlightedMaterialIds) {
+                    highlightedMaterialIds = if (destId != null) {
+                        (highlightedMaterialIds - src.materialId) + destId
+                    } else {
+                        highlightedMaterialIds - src.materialId
+                    }
                 }
                 applyOutcome(outcome, showNotice = true)
             },
@@ -1136,7 +1391,8 @@ fun BlueprintMaterialEditorSheet(
 }
 
 /**
- * 本地图片 → 29 路砖颜色与材质匹配向导弹窗（支持 ΔE2000 / tileArt RGB、3 种印花模式、孤点降噪、已解锁筛选与实时预览）。
+ * 本地图片 → 29 路砖颜色与材质匹配向导弹窗（支持 1×1 至 160×160 自由宽高 + 锁比计算、多选材质同步高亮预览、
+ * 施工图 PNG / CSV 导出与分享、ΔE2000 / tileArt RGB、3 种印花模式、孤点降噪与已解锁材质筛选）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1161,7 +1417,10 @@ fun BlueprintImageImportDialog(
 
     var imageBuffer by remember { mutableStateOf<DecodedImageBuffer?>(null) }
     var blueprintName by remember { mutableStateOf("road_art") }
-    var targetSize by remember { mutableIntStateOf(20) }
+    var widthText by remember { mutableStateOf(BlueprintPaletteMatcher.DEFAULT_CANVAS_SIDE.toString()) }
+    var heightText by remember { mutableStateOf(BlueprintPaletteMatcher.DEFAULT_CANVAS_SIDE.toString()) }
+    var lockAspectRatio by remember { mutableStateOf(true) }
+    var clampedRawHint by remember { mutableStateOf<Int?>(null) }
     var anchorGxText by remember { mutableStateOf("400") }
     var anchorGzText by remember { mutableStateOf("200") }
     var metric by remember { mutableStateOf(PaletteDistanceMetric.CIELAB_DE2000) }
@@ -1170,16 +1429,89 @@ fun BlueprintImageImportDialog(
     var allowedMaterialIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showMaterialFilter by remember { mutableStateOf(false) }
 
+    var previewDaylight by remember { mutableStateOf(true) }
+    var highlightedMaterialIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var previewScale by remember { mutableFloatStateOf(1f) }
+    var previewPan by remember { mutableStateOf(Offset.Zero) }
+
     var matching by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
     var matchResult by remember { mutableStateOf<PaletteMatchResult?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var exportNotice by remember { mutableStateOf<EditorBanner?>(null) }
+
+    val parsedWidth = widthText.trim().toIntOrNull()?.coerceIn(
+        BlueprintPaletteMatcher.MIN_CANVAS_SIDE,
+        BlueprintPaletteMatcher.MAX_CANVAS_SIDE,
+    )
+    val parsedHeight = heightText.trim().toIntOrNull()?.coerceIn(
+        BlueprintPaletteMatcher.MIN_CANVAS_SIDE,
+        BlueprintPaletteMatcher.MAX_CANVAS_SIDE,
+    )
+
+    fun applyWidthEdit(raw: String) {
+        val cleaned = raw.filter(Char::isDigit).take(3)
+        widthText = cleaned
+        val w = cleaned.toIntOrNull()
+        val buf = imageBuffer
+        if (lockAspectRatio && buf != null && w != null && w > 0) {
+            val locked = BlueprintPaletteMatcher.computeLockedDimensions(
+                srcWidth = buf.width,
+                srcHeight = buf.height,
+                editedValue = w,
+                editedAxis = LockedDimensionAxis.WIDTH,
+            )
+            heightText = locked.height.toString()
+            clampedRawHint = if (locked.clamped) locked.rawComputed else null
+        } else {
+            clampedRawHint = null
+        }
+    }
+
+    fun applyHeightEdit(raw: String) {
+        val cleaned = raw.filter(Char::isDigit).take(3)
+        heightText = cleaned
+        val h = cleaned.toIntOrNull()
+        val buf = imageBuffer
+        if (lockAspectRatio && buf != null && h != null && h > 0) {
+            val locked = BlueprintPaletteMatcher.computeLockedDimensions(
+                srcWidth = buf.width,
+                srcHeight = buf.height,
+                editedValue = h,
+                editedAxis = LockedDimensionAxis.HEIGHT,
+            )
+            widthText = locked.width.toString()
+            clampedRawHint = if (locked.clamped) locked.rawComputed else null
+        } else {
+            clampedRawHint = null
+        }
+    }
+
+    fun applyPresetSize(presetSize: Int) {
+        val buf = imageBuffer
+        if (lockAspectRatio && buf != null) {
+            val locked = BlueprintPaletteMatcher.computeLockedDimensionsForPreset(
+                srcWidth = buf.width,
+                srcHeight = buf.height,
+                presetMaxEdge = presetSize,
+            )
+            widthText = locked.width.toString()
+            heightText = locked.height.toString()
+            clampedRawHint = if (locked.clamped) locked.rawComputed else null
+        } else {
+            widthText = presetSize.toString()
+            heightText = presetSize.toString()
+            clampedRawHint = null
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         errorMessage = null
+        exportNotice = null
         matching = true
         scope.launch {
             val decoded = withContext(MaaDispatchers.IO) {
@@ -1190,17 +1522,206 @@ fun BlueprintImageImportDialog(
                 errorMessage = context.getString(R.string.blueprint_img_decode_failed)
             } else {
                 imageBuffer = decoded
+                highlightedMaterialIds = emptySet()
+                previewScale = 1f
+                previewPan = Offset.Zero
                 val stem = decoded.fileName.substringBeforeLast('.').trim()
                 if (stem.isNotEmpty()) {
                     blueprintName = stem.take(36)
                 }
+                if (lockAspectRatio) {
+                    val curMax = max(parsedWidth ?: 20, parsedHeight ?: 20)
+                        .coerceIn(BlueprintPaletteMatcher.MIN_CANVAS_SIDE, BlueprintPaletteMatcher.MAX_CANVAS_SIDE)
+                    val locked = BlueprintPaletteMatcher.computeLockedDimensionsForPreset(
+                        srcWidth = decoded.width,
+                        srcHeight = decoded.height,
+                        presetMaxEdge = curMax,
+                    )
+                    widthText = locked.width.toString()
+                    heightText = locked.height.toString()
+                    clampedRawHint = if (locked.clamped) locked.rawComputed else null
+                }
+            }
+        }
+    }
+
+    val exportPngLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/png"),
+    ) { uri ->
+        val res = matchResult ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        exporting = true
+        exportNotice = null
+        val snapHighlights = highlightedMaterialIds
+        val snapDaylight = previewDaylight
+        val snapTitle = blueprintName
+        val snapCatalog = catalog
+        val snapStamps = stamps
+        scope.launch {
+            try {
+                val artifact = withContext(MaaDispatchers.Default) {
+                    TileArtExporter.exportPlanPng(
+                        result = res,
+                        options = TileArtPngOptions(
+                            mode = TileArtRenderMode.CONSTRUCTION_PLAN,
+                            daylightPreview = snapDaylight,
+                            highlightedMaterialIds = snapHighlights,
+                            title = snapTitle,
+                        ),
+                        catalog = snapCatalog,
+                        stamps = snapStamps,
+                    )
+                }
+                withContext(MaaDispatchers.IO) {
+                    writeBytesToUri(context, uri, artifact.pngBytes)
+                }
+                exportNotice = EditorBanner(
+                    message = context.getString(R.string.tileart_exp_export_png_saved, artifact.widthPx, artifact.heightPx),
+                    isError = false,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                exportNotice = EditorBanner(
+                    message = context.getString(R.string.tileart_exp_export_failed, e.message ?: e.javaClass.simpleName),
+                    isError = true,
+                )
+            } finally {
+                exporting = false
+            }
+        }
+    }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri ->
+        val res = matchResult ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        exporting = true
+        exportNotice = null
+        val snapCatalog = catalog
+        val snapStamps = stamps
+        val csvLabels = buildLocalizedCsvLabels(context)
+        scope.launch {
+            try {
+                val csvText = withContext(MaaDispatchers.Default) {
+                    TileArtExporter.exportCsv(
+                        result = res,
+                        format = TileArtCsvFormat.ROW_LIST,
+                        catalog = snapCatalog,
+                        stamps = snapStamps,
+                        labels = csvLabels,
+                    )
+                }
+                withContext(MaaDispatchers.IO) {
+                    writeBytesToUri(context, uri, csvText.toByteArray(Charsets.UTF_8))
+                }
+                val filledCount = res.materialCounts.values.sum()
+                exportNotice = EditorBanner(
+                    message = context.getString(R.string.tileart_exp_export_csv_saved, filledCount),
+                    isError = false,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                exportNotice = EditorBanner(
+                    message = context.getString(R.string.tileart_exp_export_failed, e.message ?: e.javaClass.simpleName),
+                    isError = true,
+                )
+            } finally {
+                exporting = false
+            }
+        }
+    }
+
+    fun sharePlanPngNow(res: PaletteMatchResult) {
+        if (exporting) return
+        exporting = true
+        exportNotice = null
+        val slug = sanitizeBlueprintSlug(blueprintName)
+        val snapHighlights = highlightedMaterialIds
+        val snapDaylight = previewDaylight
+        val snapTitle = blueprintName
+        val snapCatalog = catalog
+        val snapStamps = stamps
+        scope.launch {
+            try {
+                val artifact = withContext(MaaDispatchers.Default) {
+                    TileArtExporter.exportPlanPng(
+                        result = res,
+                        options = TileArtPngOptions(
+                            mode = TileArtRenderMode.CONSTRUCTION_PLAN,
+                            daylightPreview = snapDaylight,
+                            highlightedMaterialIds = snapHighlights,
+                            title = snapTitle,
+                        ),
+                        catalog = snapCatalog,
+                        stamps = snapStamps,
+                    )
+                }
+                shareTileArtFile(
+                    context = context,
+                    fileName = "${slug}_plan.png",
+                    mimeType = "image/png",
+                    chooserTitle = context.getString(R.string.tileart_exp_share_chooser),
+                    bytes = artifact.pngBytes,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                exportNotice = EditorBanner(
+                    message = context.getString(R.string.tileart_exp_export_failed, e.message ?: e.javaClass.simpleName),
+                    isError = true,
+                )
+            } finally {
+                exporting = false
+            }
+        }
+    }
+
+    fun shareCsvNow(res: PaletteMatchResult) {
+        if (exporting) return
+        exporting = true
+        exportNotice = null
+        val slug = sanitizeBlueprintSlug(blueprintName)
+        val snapCatalog = catalog
+        val snapStamps = stamps
+        val csvLabels = buildLocalizedCsvLabels(context)
+        scope.launch {
+            try {
+                val csvText = withContext(MaaDispatchers.Default) {
+                    TileArtExporter.exportCsv(
+                        result = res,
+                        format = TileArtCsvFormat.ROW_LIST,
+                        catalog = snapCatalog,
+                        stamps = snapStamps,
+                        labels = csvLabels,
+                    )
+                }
+                shareTileArtFile(
+                    context = context,
+                    fileName = "${slug}.csv",
+                    mimeType = "text/csv",
+                    chooserTitle = context.getString(R.string.tileart_exp_share_csv_chooser),
+                    bytes = csvText.toByteArray(Charsets.UTF_8),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                exportNotice = EditorBanner(
+                    message = context.getString(R.string.tileart_exp_export_failed, e.message ?: e.javaClass.simpleName),
+                    isError = true,
+                )
+            } finally {
+                exporting = false
             }
         }
     }
 
     LaunchedEffect(
         imageBuffer,
-        targetSize,
+        parsedWidth,
+        parsedHeight,
         anchorGxText,
         anchorGzText,
         metric,
@@ -1210,18 +1731,17 @@ fun BlueprintImageImportDialog(
         catalog,
     ) {
         val buf = imageBuffer ?: return@LaunchedEffect
+        val tw = parsedWidth ?: return@LaunchedEffect
+        val th = parsedHeight ?: return@LaunchedEffect
         matching = true
         errorMessage = null
+        if (tw * th >= 1600) {
+            delay(160)
+        }
         val gx = anchorGxText.trim().toIntOrNull() ?: 400
         val gz = anchorGzText.trim().toIntOrNull() ?: 200
-        val aspect = buf.width.toDouble() / buf.height.coerceAtLeast(1).toDouble()
-        val (tw, th) = if (aspect >= 1.0) {
-            targetSize to max(4, (targetSize / aspect).toInt()).coerceIn(4, 64)
-        } else {
-            max(4, (targetSize * aspect).toInt()).coerceIn(4, 64) to targetSize
-        }
-        val computed = withContext(MaaDispatchers.Default) {
-            runCatching {
+        val computed = try {
+            withContext(MaaDispatchers.Default) {
                 BlueprintPaletteMatcher.matchArgbImage(
                     srcWidth = buf.width,
                     srcHeight = buf.height,
@@ -1242,20 +1762,32 @@ fun BlueprintImageImportDialog(
                     catalog = catalog,
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            matching = false
+            matchResult = null
+            errorMessage = e.message ?: e.javaClass.simpleName
+            return@LaunchedEffect
         }
         matching = false
-        computed.fold(
-            onSuccess = { res -> matchResult = res },
-            onFailure = { err ->
-                matchResult = null
-                errorMessage = err.message ?: err.javaClass.simpleName
-            },
-        )
+        matchResult = computed
+        if (highlightedMaterialIds.isNotEmpty()) {
+            val validKeys = computed.materialCounts.keys
+            highlightedMaterialIds = highlightedMaterialIds.intersect(validKeys)
+        }
     }
 
     val materialById = remember(catalog) { catalog.associateBy { it.id } }
     val stampById = remember(stamps) { stamps.associateBy { it.id } }
     val previewBounds = remember(matchResult) { matchResult?.let { extractCanvasBounds(it.document) } }
+    val sortedMatchMaterials = remember(matchResult) {
+        matchResult?.materialCounts
+            ?.entries
+            ?.filter { it.value > 0 }
+            ?.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .orEmpty()
+    }
 
     MaaModalSheet(onDismiss = onDismiss) { sheetModifier ->
         Column(
@@ -1303,7 +1835,30 @@ fun BlueprintImageImportDialog(
                 }
             }
 
-            if (matching) {
+            exportNotice?.let { notice ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (notice.isError) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    },
+                ) {
+                    Text(
+                        text = notice.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (notice.isError) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+
+            if (matching || exporting) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1314,16 +1869,20 @@ fun BlueprintImageImportDialog(
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = stringResource(R.string.blueprint_img_matching),
+                        text = stringResource(
+                            if (exporting) R.string.tileart_exp_exporting else R.string.blueprint_img_matching,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-            } else if (previewBounds != null && matchResult != null) {
+            }
+
+            if (!matching && previewBounds != null && matchResult != null) {
                 val res = matchResult!!
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp)
+                        .height(220.dp)
                         .clip(RoundedCornerShape(MaaTheme.style.radii.card))
                         .border(
                             width = MaaDesignTokens.Separator.thickness,
@@ -1335,15 +1894,59 @@ fun BlueprintImageImportDialog(
                         bounds = previewBounds,
                         materialById = materialById,
                         stampById = stampById,
-                        daylightPreview = true,
-                        highlightedMaterialId = null,
+                        daylightPreview = previewDaylight,
+                        highlightedMaterialIds = highlightedMaterialIds,
                         interactiveTool = BlueprintCanvasTool.PAN_ZOOM,
-                        scale = 1f,
-                        pan = Offset.Zero,
-                        onTransform = { _, _ -> },
+                        scale = previewScale,
+                        pan = previewPan,
+                        onTransform = { zoomDelta, panDelta ->
+                            previewScale = (previewScale * zoomDelta).coerceIn(0.6f, 8f)
+                            previewPan = Offset(previewPan.x + panDelta.x, previewPan.y + panDelta.y)
+                        },
                         onPaintCell = {},
                         modifier = Modifier.fillMaxSize(),
                     )
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { previewDaylight = !previewDaylight },
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (previewDaylight) R.string.blueprint_editor_preview_daylight
+                                    else R.string.blueprint_editor_preview_match,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        if (previewScale != 1f || previewPan != Offset.Zero) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        previewScale = 1f
+                                        previewPan = Offset.Zero
+                                    },
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.blueprint_editor_reset_view),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
                 }
                 Text(
                     text = stringResource(
@@ -1359,6 +1962,126 @@ fun BlueprintImageImportDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                // 多选材质同步高亮芯片条
+                if (sortedMatchMaterials.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.tileart_exp_highlight_header_fmt,
+                                highlightedMaterialIds.size,
+                                sortedMatchMaterials.size,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (highlightedMaterialIds.isNotEmpty()) {
+                            TextButton(onClick = { highlightedMaterialIds = emptySet() }) {
+                                Icon(Icons.Outlined.Clear, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(
+                                    text = stringResource(R.string.tileart_exp_highlight_clear),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.tileart_exp_highlight_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for ((matId, count) in sortedMatchMaterials) {
+                            val spec = materialById[matId]
+                            val selected = matId in highlightedMaterialIds
+                            val chipLabel = if (spec != null) {
+                                "${spec.csvCode} ${spec.localizedName()} ×$count"
+                            } else {
+                                "$matId ×$count"
+                            }
+                            MaaChoiceChip(
+                                label = chipLabel,
+                                selected = selected,
+                                onClick = {
+                                    highlightedMaterialIds = if (selected) {
+                                        highlightedMaterialIds - matId
+                                    } else {
+                                        highlightedMaterialIds + matId
+                                    }
+                                },
+                                leading = {
+                                    val argb = when {
+                                        spec == null -> 0xFF9E9E9E.toInt()
+                                        previewDaylight -> spec.previewArgb()
+                                        else -> spec.matchArgb()
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(argb)),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // 导出施工图 PNG / 导出 CSV（SAF 优先，精简 ROM 自动回退分享）+ 快捷分享按钮
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MaaOutlinedButton(
+                        enabled = !exporting,
+                        onClick = {
+                            val slug = sanitizeBlueprintSlug(blueprintName)
+                            try {
+                                exportPngLauncher.launch("${slug}_plan.png")
+                            } catch (_: ActivityNotFoundException) {
+                                sharePlanPngNow(res)
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.tileart_exp_export_png))
+                    }
+                    MaaOutlinedButton(
+                        enabled = !exporting,
+                        onClick = {
+                            val slug = sanitizeBlueprintSlug(blueprintName)
+                            try {
+                                exportCsvLauncher.launch("${slug}.csv")
+                            } catch (_: ActivityNotFoundException) {
+                                shareCsvNow(res)
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.tileart_exp_export_csv))
+                    }
+                    MaaOutlinedButton(
+                        enabled = !exporting,
+                        onClick = { sharePlanPngNow(res) },
+                    ) {
+                        Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.tileart_exp_share_png))
+                    }
+                }
             }
 
             OutlinedTextField(
@@ -1369,8 +2092,114 @@ fun BlueprintImageImportDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            // 画布自由宽/高输入（1..160）+ 锁定原图宽高比开关
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (lockAspectRatio) Icons.Outlined.Link else Icons.Outlined.LinkOff,
+                    contentDescription = null,
+                    tint = if (lockAspectRatio) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.tileart_exp_lock_aspect_ratio),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                if (imageBuffer != null) {
+                    TextButton(
+                        onClick = {
+                            val buf = imageBuffer ?: return@TextButton
+                            val curW = parsedWidth ?: BlueprintPaletteMatcher.DEFAULT_CANVAS_SIDE
+                            val locked = BlueprintPaletteMatcher.computeLockedDimensions(
+                                srcWidth = buf.width,
+                                srcHeight = buf.height,
+                                editedValue = curW,
+                                editedAxis = LockedDimensionAxis.WIDTH,
+                            )
+                            widthText = locked.width.toString()
+                            heightText = locked.height.toString()
+                            clampedRawHint = if (locked.clamped) locked.rawComputed else null
+                        },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.tileart_exp_lock_aspect_sync),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+                Switch(
+                    checked = lockAspectRatio,
+                    onCheckedChange = { checked ->
+                        lockAspectRatio = checked
+                        if (checked) {
+                            val buf = imageBuffer
+                            val curW = parsedWidth
+                            if (buf != null && curW != null) {
+                                val locked = BlueprintPaletteMatcher.computeLockedDimensions(
+                                    srcWidth = buf.width,
+                                    srcHeight = buf.height,
+                                    editedValue = curW,
+                                    editedAxis = LockedDimensionAxis.WIDTH,
+                                )
+                                heightText = locked.height.toString()
+                                clampedRawHint = if (locked.clamped) locked.rawComputed else null
+                            }
+                        } else {
+                            clampedRawHint = null
+                        }
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = widthText,
+                    onValueChange = ::applyWidthEdit,
+                    label = { Text(stringResource(R.string.tileart_exp_width_label)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = heightText,
+                    onValueChange = ::applyHeightEdit,
+                    label = { Text(stringResource(R.string.tileart_exp_height_label)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            clampedRawHint?.let { rawVal ->
+                Text(
+                    text = stringResource(R.string.tileart_exp_dimension_clamped_hint, rawVal),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaaTheme.palette.warning.content,
+                )
+            }
+
+            if (parsedWidth != null && parsedHeight != null && parsedWidth * parsedHeight >= 6400) {
+                Text(
+                    text = stringResource(
+                        R.string.tileart_exp_large_canvas_hint,
+                        parsedWidth,
+                        parsedHeight,
+                        parsedWidth * parsedHeight,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
             Text(
-                text = stringResource(R.string.blueprint_img_size_label),
+                text = stringResource(R.string.tileart_exp_presets_label),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1378,11 +2207,17 @@ fun BlueprintImageImportDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                for (sz in listOf(12, 20, 32, 48)) {
+                val activeMax = max(parsedWidth ?: 0, parsedHeight ?: 0)
+                for (sz in BlueprintPaletteMatcher.CANVAS_SIZE_PRESETS) {
+                    val isPresetSelected = if (lockAspectRatio && imageBuffer != null) {
+                        activeMax == sz
+                    } else {
+                        parsedWidth == sz && parsedHeight == sz
+                    }
                     MaaChoiceChip(
                         label = "${sz}×${sz}",
-                        selected = targetSize == sz,
-                        onClick = { targetSize = sz },
+                        selected = isPresetSelected,
+                        onClick = { applyPresetSize(sz) },
                     )
                 }
             }
@@ -1553,7 +2388,7 @@ private fun BlueprintRoadCanvas(
     materialById: Map<String, RoadMaterialSpec>,
     stampById: Map<String, RoadStampSpec>,
     daylightPreview: Boolean,
-    highlightedMaterialId: String?,
+    highlightedMaterialIds: Set<String>,
     interactiveTool: BlueprintCanvasTool,
     scale: Float,
     pan: Offset,
@@ -1653,11 +2488,12 @@ private fun BlueprintRoadCanvas(
                         else -> spec.matchArgb()
                     },
                 )
-                val isHighlighted = highlightedMaterialId != null && visual.materialId == highlightedMaterialId
+                val hasHighlightFilter = highlightedMaterialIds.isNotEmpty()
+                val isHighlighted = hasHighlightFilter && (visual.materialId in highlightedMaterialIds)
                 val alpha = when {
-                    highlightedMaterialId == null -> 1f
+                    !hasHighlightFilter -> 1f
                     isHighlighted -> 1f
-                    else -> 0.22f
+                    else -> 0.20f
                 }
                 drawRect(
                     color = rawColor.copy(alpha = alpha),
@@ -2130,4 +2966,55 @@ private fun resolveImageDisplayName(context: Context, uri: Uri): String {
 private fun sanitizeBlueprintSlug(raw: String): String {
     val cleaned = raw.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_-]+"), "_").trim('_')
     return cleaned.ifEmpty { "palette_matched_road" }.take(40)
+}
+
+private fun buildLocalizedCsvLabels(context: Context): TileArtCsvLabels = TileArtCsvLabels(
+    rowHeader = context.getString(R.string.tileart_exp_csv_col_row),
+    colHeader = context.getString(R.string.tileart_exp_csv_col_col),
+    codeHeader = context.getString(R.string.tileart_exp_csv_col_code),
+    materialHeader = context.getString(R.string.tileart_exp_csv_col_material),
+    stampHeader = context.getString(R.string.tileart_exp_csv_col_stamp),
+    armsHeader = context.getString(R.string.tileart_exp_csv_col_arms),
+    armNorth = context.getString(R.string.tileart_exp_csv_arm_n),
+    armEast = context.getString(R.string.tileart_exp_csv_arm_e),
+    armSouth = context.getString(R.string.tileart_exp_csv_arm_s),
+    armWest = context.getString(R.string.tileart_exp_csv_arm_w),
+    useChineseMaterialNames = isChineseLocale(),
+)
+
+private fun writeBytesToUri(context: Context, uri: Uri, bytes: ByteArray) {
+    val stream = context.contentResolver.openOutputStream(uri)
+        ?: error("Unable to open destination URI for writing.")
+    stream.use { out ->
+        out.write(bytes)
+        out.flush()
+    }
+}
+
+private suspend fun shareTileArtFile(
+    context: Context,
+    fileName: String,
+    mimeType: String,
+    chooserTitle: String,
+    bytes: ByteArray,
+) {
+    val file = withContext(MaaDispatchers.IO) {
+        val dir = File(context.cacheDir, "tileart_exports").apply { mkdirs() }
+        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]+"), "_").ifBlank { "tile_art_export" }
+        File(dir, safeName).also { f -> f.writeBytes(bytes) }
+    }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = mimeType
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val chooser = Intent.createChooser(intent, chooserTitle).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(chooser)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, R.string.blueprint_mgr_picker_unavailable, Toast.LENGTH_SHORT).show()
+    }
 }

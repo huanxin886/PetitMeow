@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.di
 
 import android.content.Intent
 import com.aliothmoon.maafw.MainActivity
+import com.aliothmoon.maafw.overlay.FloatingLiveStatsCardController
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.OverlayViewModelOwner
@@ -60,6 +61,13 @@ val overlayModule = module {
                     .onFailure { Timber.w(it, "Failed to bring MainActivity to front for map editor") }
                 navigator.requestExpand(islandId)
             },
+        )
+    }
+
+    single {
+        FloatingLiveStatsCardController(
+            context = androidContext() as android.app.Application,
+            appSettings = get(),
         )
     }
 

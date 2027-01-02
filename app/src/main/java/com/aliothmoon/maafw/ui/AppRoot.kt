@@ -55,8 +55,10 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskCatalogItem
 import com.aliothmoon.maafw.domain.ThemeMode
+import com.aliothmoon.maafw.overlay.FloatingLiveStatsCardController
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
+import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverContent
 import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
@@ -111,6 +113,8 @@ fun AppRoot(
     settingsViewModel: SettingsViewModel = koinViewModel(),
     overlayController: OverlayController = koinInject(),
     floatingMinimapController: FloatingMinimapController = koinInject(),
+    floatingLiveStatsCardController: FloatingLiveStatsCardController = koinInject(),
+    appSettingsGateway: AppSettingsGateway = koinInject(),
     floatingMinimapNavigator: FloatingMinimapNavigator = koinInject(),
     servicePort: PrivilegedServicePort = koinInject(),
     virtualDisplayTracker: VirtualDisplayIdTracker = koinInject(),
@@ -125,6 +129,7 @@ fun AppRoot(
     val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val announcementState by announcementRepository.uiState.collectAsStateWithLifecycle()
     val isFloatingMinimapActive by floatingMinimapController.isShowing.collectAsStateWithLifecycle()
+    val isFloatingLiveStatsEnabled by appSettingsGateway.floatingLiveStatsCardEnabled.collectAsStateWithLifecycle()
     val blackScreensaverFallback by pureBlackScreensaverManager.inAppFallbackActive.collectAsStateWithLifecycle()
     val activeVirtualDisplayId by virtualDisplayTracker.activeDisplayId.collectAsStateWithLifecycle()
     // 触点与运行日志各自单独一条流，不并进 SessionUiState（见 SessionViewModel）
@@ -323,6 +328,9 @@ fun AppRoot(
         val openCreatureWorkbench: () -> Unit = {
             navController.navigate(Routes.CREATURE_WORKBENCH) { launchSingleTop = true }
         }
+        val openMusicWorkbench: () -> Unit = {
+            navController.navigate(Routes.MUSIC_WORKBENCH) { launchSingleTop = true }
+        }
         val openGalacticBazaar: () -> Unit = {
             navController.navigate(Routes.GALACTIC_BAZAAR) { launchSingleTop = true }
         }
@@ -360,6 +368,17 @@ fun AppRoot(
                 viewModel = viewModel,
                 targetIslandId = targetIslandId,
                 floatingMinimapController = floatingMinimapController,
+                activeVirtualDisplayId = activeVirtualDisplayId,
+            )
+        }
+        val toggleFloatingLiveStats: (Boolean) -> Unit = { enable ->
+            toggleFloatingLiveStatsOverlay(
+                enable = enable,
+                context = context,
+                scope = scope,
+                viewModel = viewModel,
+                appSettings = appSettingsGateway,
+                floatingLiveStatsCardController = floatingLiveStatsCardController,
                 activeVirtualDisplayId = activeVirtualDisplayId,
             )
         }
@@ -542,6 +561,7 @@ fun AppRoot(
                                     backendMode = backendMode,
                                     activeVirtualDisplayId = activeVirtualDisplayId,
                                     isFloatingMinimapActive = isFloatingMinimapActive,
+                                    isFloatingLiveStatsEnabled = isFloatingLiveStatsEnabled,
                                     onOpenMapEditor = openMapEditor,
                                     onOpenBlueprintManager = { showBlueprintPackSheet = true },
                                     onOpenRedeemCodes = openRedeemCodes,
@@ -551,6 +571,7 @@ fun AppRoot(
                                     onOpenCompostTimer = openCompostTimer,
                                     onOpenCropWorkbench = openCropWorkbench,
                                     onOpenCreatureWorkbench = openCreatureWorkbench,
+                                    onOpenMusicWorkbench = openMusicWorkbench,
                                     onOpenGalacticBazaar = openGalacticBazaar,
                                     onOpenAggregator = openAggregator,
                                     onOpenLocalGallery = openLocalGallery,
@@ -559,6 +580,7 @@ fun AppRoot(
                                     onOpenNeighborHandbook = openNeighborHandbook,
                                     onOpenDailyChecklist = openDailyChecklist,
                                     onToggleFloatingMinimap = toggleFloatingMinimap,
+                                    onToggleFloatingLiveStats = toggleFloatingLiveStats,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                                 TopDestination.Schedule -> ScheduleScreen(

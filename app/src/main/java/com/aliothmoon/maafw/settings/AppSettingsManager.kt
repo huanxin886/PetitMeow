@@ -509,6 +509,9 @@ class AppSettingsManager internal constructor(
     private val _disableLivePreview = MutableStateFlow(defaults.disableLivePreview.toBoolean())
     override val disableLivePreview: StateFlow<Boolean> = _disableLivePreview.asStateFlow()
 
+    private val _floatingLiveStatsCardEnabled = MutableStateFlow(defaults.floatingLiveStatsCardEnabled.toBoolean())
+    override val floatingLiveStatsCardEnabled: StateFlow<Boolean> = _floatingLiveStatsCardEnabled.asStateFlow()
+
     private val snapshotLock = Any()
     private var lastAppliedSnapshot: AppSettings? = null
     // 仅在密文变化时才调用 Keystore AES-GCM 解密，避免任意无关开关写入都触发跨进程 Keystore 解密
@@ -923,6 +926,9 @@ class AppSettingsManager internal constructor(
             }
             if (prev == null || prev.disableLivePreview != s.disableLivePreview) {
                 _disableLivePreview.value = s.disableLivePreview.toBoolean()
+            }
+            if (prev == null || prev.floatingLiveStatsCardEnabled != s.floatingLiveStatsCardEnabled) {
+                _floatingLiveStatsCardEnabled.value = s.floatingLiveStatsCardEnabled.toBoolean()
             }
             lastAppliedSnapshot = s
         }
@@ -1470,6 +1476,11 @@ class AppSettingsManager internal constructor(
     override suspend fun setDisableLivePreview(disabled: Boolean): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[disableLivePreview] = disabled.toString() }
         _disableLivePreview.value = disabled
+    }
+
+    override suspend fun setFloatingLiveStatsCardEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[floatingLiveStatsCardEnabled] = enabled.toString() }
+        _floatingLiveStatsCardEnabled.value = enabled
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

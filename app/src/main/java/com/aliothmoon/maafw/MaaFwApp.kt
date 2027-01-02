@@ -55,6 +55,7 @@ import com.aliothmoon.maafw.notification.remote.TelegramCommandListener
 import com.aliothmoon.maafw.notification.remote.wechat.WeChatCommandListener
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
+import com.aliothmoon.maafw.overlay.FloatingLiveStatsCardController
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.screensaver.PureBlackScreensaverManager
@@ -554,8 +555,9 @@ class MaaFwApp : Application() {
         // 可选后台子系统（Telemetry / MCP 62 工具 / 5 大 Bot / 星订单整点提醒）移出冷启主线程关键路径，
         // 在后台按开关流惰性实例化与启动；默认全关闭时冷启零构造、零主线程 I/O、零联网
         startLazyOptionalServices(koin, appScope)
-        // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
+        // 进程级守护透明小地图与轻量实时统计悬浮卡的虚拟屏物理隔离与运行期显隐生命周期
         observeFloatingMinimapIsolation(koin)
+        observeFloatingLiveStatsCard(koin)
         // 空闲态本地诊断目录配额清理：启动先扫一次，再仅在 runner 从忙转闲的边沿异步触发（严防 #631 并发冲突）
         observeIdleStorageCleanup(koin, appScope)
         // App 切回前台时巡检一次已挂起/晚到的定时闹钟（避免与冷启首次重排竞争）
@@ -653,6 +655,7 @@ class MaaFwApp : Application() {
         val screenSaver = koin.get<ScreenSaverOverlayManager>()
         val pureBlackScreensaver = koin.get<PureBlackScreensaverManager>()
         val floatingMinimap = koin.get<FloatingMinimapController>()
+        val floatingLiveStats = koin.get<FloatingLiveStatsCardController>()
         AppShutdownCoordinator.registerRuntimeHooks(
             AppShutdownCoordinator.RuntimeHooks(
                 stopRunner = {
@@ -689,6 +692,7 @@ class MaaFwApp : Application() {
                     runBlocking(Dispatchers.Main.immediate) {
                         runCatching { overlayController.hideAll() }
                         runCatching { floatingMinimap.dismiss() }
+                        runCatching { floatingLiveStats.dismiss() }
                         runCatching { screenSaver.hide() }
                         runCatching { pureBlackScreensaver.hide() }
                     }
@@ -790,6 +794,71 @@ class MaaFwApp : Application() {
                 val mode = PetitAgentEnv.backendModeValue(backend)
                 withContext(Dispatchers.Main) {
                     floatingMinimap.enforceIsolation(mode, vdId)
+                }
+            }
+        }
+    }
+
+    private data class LiveStatsOverlayPolicy(
+        val enabled: Boolean,
+        val busy: Boolean,
+        val backend: com.aliothmoon.maafw.domain.RemoteBackend,
+        val vdId: Int,
+    )
+
+    /**
+     * 进程级守护轻量实时统计悬浮卡生命周期与虚拟屏物理隔离：
+     * - 默认关闭，不请求任何额外前台权限；
+     * - 开启且任务运行于虚拟屏时调用 [FloatingLiveStatsCardController.show]；
+     * - 后端切无障碍或虚拟屏失效时立即调用 [FloatingLiveStatsCardController.enforceIsolation]；
+     * - 任务停止、开关关闭或进程停机时立即调用 [FloatingLiveStatsCardController.dismiss]。
+     */
+    private fun observeFloatingLiveStatsCard(koin: Koin) {
+        val floatingLiveStats = koin.get<FloatingLiveStatsCardController>()
+        val virtualDisplayTracker = koin.get<VirtualDisplayIdTracker>()
+        val runnerPort = koin.get<RunnerPort>()
+        val appScope = koin.get<CoroutineScope>(named<AppCoroutineScope>())
+
+        appScope.launch {
+            combine(
+                settings.floatingLiveStatsCardEnabled,
+                floatingLiveStats.isShowing,
+                runnerPort.state.map { it.phase.isBusy }.distinctUntilChanged(),
+            ) { enabled, showing, busy ->
+                showing || (enabled && busy)
+            }.distinctUntilChanged().collect { needPoll ->
+                virtualDisplayTracker.setPollingRequired(
+                    VirtualDisplayIdTracker.OWNER_FLOATING_LIVE_STATS,
+                    needPoll,
+                )
+            }
+        }
+        appScope.launch {
+            combine(
+                settings.floatingLiveStatsCardEnabled,
+                runnerPort.state.map { it.phase.isBusy }.distinctUntilChanged(),
+                settings.startupBackend,
+                virtualDisplayTracker.activeDisplayId,
+            ) { enabled, busy, backend, vdId ->
+                LiveStatsOverlayPolicy(enabled = enabled, busy = busy, backend = backend, vdId = vdId)
+            }.distinctUntilChanged().collect { policy ->
+                if (AppShutdownCoordinator.isShuttingDown) {
+                    withContext(Dispatchers.Main) { floatingLiveStats.dismiss() }
+                    return@collect
+                }
+                val mode = PetitAgentEnv.backendModeValue(policy.backend)
+                withContext(Dispatchers.Main) {
+                    if (!policy.enabled || !policy.busy) {
+                        if (floatingLiveStats.isShowing.value) {
+                            floatingLiveStats.dismiss()
+                        }
+                    } else if (FloatingLiveStatsCardController.canShowLiveStatsCard(mode, policy.vdId)) {
+                        if (!floatingLiveStats.isShowing.value) {
+                            floatingLiveStats.show(policy.backend, policy.vdId)
+                        }
+                    } else {
+                        floatingLiveStats.enforceIsolation(mode, policy.vdId)
+                    }
                 }
             }
         }

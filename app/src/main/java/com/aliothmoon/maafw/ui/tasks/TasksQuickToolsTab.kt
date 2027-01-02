@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.LocalFlorist
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Pets
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Public
@@ -180,14 +181,17 @@ internal fun TasksQuickToolsTab(
     backendMode: String,
     activeVirtualDisplayId: Int,
     isFloatingMinimapActive: Boolean,
+    isFloatingLiveStatsEnabled: Boolean = false,
     onOpenMapEditor: () -> Unit,
     onToggleFloatingMinimap: (Boolean, String?) -> Unit,
+    onToggleFloatingLiveStats: (Boolean) -> Unit = {},
     onOpenFishingStats: () -> Unit,
     onOpenFlowerWorkbench: () -> Unit,
     onOpenRecipeWorkbench: () -> Unit = {},
     onOpenCompostTimer: () -> Unit = {},
     onOpenCropWorkbench: () -> Unit = {},
     onOpenCreatureWorkbench: () -> Unit = {},
+    onOpenMusicWorkbench: () -> Unit = {},
     onOpenGalacticBazaar: () -> Unit = {},
     onOpenAggregator: () -> Unit = {},
     onOpenLocalGallery: () -> Unit = {},
@@ -234,12 +238,14 @@ internal fun TasksQuickToolsTab(
             backendMode = backendMode,
             activeVirtualDisplayId = activeVirtualDisplayId,
             isFloatingActive = isFloatingMinimapActive,
+            isFloatingLiveStatsEnabled = isFloatingLiveStatsEnabled,
             onOpenEditor = onOpenMapEditor,
             onToggleFloating = { enable ->
                 val targetId = islandMapState.selectedIslandId
                     ?: islandMapState.islands.firstOrNull()?.islandId
                 onToggleFloatingMinimap(enable, targetId)
             },
+            onToggleFloatingLiveStats = onToggleFloatingLiveStats,
         )
         QuickToolsSpecialGridCard(
             onOpenFishingStats = onOpenFishingStats,
@@ -248,6 +254,7 @@ internal fun TasksQuickToolsTab(
             onOpenCompostTimer = onOpenCompostTimer,
             onOpenCropWorkbench = onOpenCropWorkbench,
             onOpenCreatureWorkbench = onOpenCreatureWorkbench,
+            onOpenMusicWorkbench = onOpenMusicWorkbench,
             onOpenGalacticBazaar = onOpenGalacticBazaar,
             onOpenAggregator = onOpenAggregator,
             onOpenLocalGallery = onOpenLocalGallery,
@@ -267,8 +274,10 @@ private fun QuickToolsMinimapCard(
     backendMode: String,
     activeVirtualDisplayId: Int,
     isFloatingActive: Boolean,
+    isFloatingLiveStatsEnabled: Boolean,
     onOpenEditor: () -> Unit,
     onToggleFloating: (Boolean) -> Unit,
+    onToggleFloatingLiveStats: (Boolean) -> Unit,
 ) {
     val canFloat = FloatingMinimapController.canEnableFloatingMinimap(backendMode, activeVirtualDisplayId)
     val isAccessibility = backendMode.trim().equals("accessibility", ignoreCase = true)
@@ -352,6 +361,36 @@ private fun QuickToolsMinimapCard(
             MaaSwitch(checked = isFloatingActive && canFloat, onCheckedChange = onToggleFloating, enabled = canFloat)
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs)) {
+                Text(
+                    text = stringResource(R.string.tasks_tools_live_stats_floating_toggle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (!isAccessibility) scheme.onSurface else scheme.onSurfaceVariant,
+                )
+                Text(
+                    text = stringResource(
+                        if (isAccessibility) {
+                            R.string.map_floating_disabled_accessibility
+                        } else {
+                            R.string.tasks_tools_live_stats_floating_hint
+                        },
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            MaaSwitch(
+                checked = isFloatingLiveStatsEnabled && !isAccessibility,
+                onCheckedChange = onToggleFloatingLiveStats,
+                enabled = !isAccessibility,
+            )
+        }
+
         MaaOutlinedButton(onClick = onOpenEditor, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.tasks_tools_open_map_editor), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -373,6 +412,7 @@ private fun QuickToolsSpecialGridCard(
     onOpenCompostTimer: () -> Unit,
     onOpenCropWorkbench: () -> Unit,
     onOpenCreatureWorkbench: () -> Unit,
+    onOpenMusicWorkbench: () -> Unit,
     onOpenGalacticBazaar: () -> Unit,
     onOpenAggregator: () -> Unit,
     onOpenLocalGallery: () -> Unit,
@@ -393,6 +433,7 @@ private fun QuickToolsSpecialGridCard(
         QuickToolItem(Icons.Outlined.Groups, R.string.tasks_tools_neighbor_title, R.string.tasks_tools_neighbor_desc, onOpenNeighborHandbook),
         QuickToolItem(Icons.Outlined.LocalFlorist, R.string.tasks_tools_flower_title, R.string.tasks_tools_flower_desc, onOpenFlowerWorkbench),
         QuickToolItem(Icons.Outlined.RestaurantMenu, R.string.recipe_workbench_tile_title, R.string.recipe_workbench_tile_desc, onOpenRecipeWorkbench),
+        QuickToolItem(Icons.Outlined.MusicNote, R.string.tasks_tools_music_title, R.string.tasks_tools_music_desc, onOpenMusicWorkbench),
         QuickToolItem(Icons.Outlined.Timer, R.string.compost_screen_title, R.string.tasks_tools_compost_desc, onOpenCompostTimer),
         QuickToolItem(Icons.Outlined.Storefront, R.string.bazaar_screen_title, R.string.tasks_tools_bazaar_desc, onOpenGalacticBazaar),
         QuickToolItem(Icons.Outlined.Public, R.string.tasks_tools_aggregator_title, R.string.tasks_tools_aggregator_desc, onOpenAggregator),
