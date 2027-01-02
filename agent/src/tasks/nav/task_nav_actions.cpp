@@ -417,6 +417,18 @@ IslandMapInitConfig IslandMapInitConfig::from_json(std::string_view json_text) {
     if (const auto* f = o.find("use_spherical_unwarp")) {
         c.use_spherical_unwarp = f->as_bool(c.use_spherical_unwarp);
     }
+    if (const auto* f = o.find("allow_game_cache_read")) {
+        if (f->is_bool()) {
+            c.allow_game_cache_read = f->as_bool(c.allow_game_cache_read);
+        } else if (f->is_string()) {
+            const std::string low = common::to_lower_ascii(common::trim_ascii(f->as_string()));
+            if (low == "on" || low == "true" || low == "1" || low == "yes") {
+                c.allow_game_cache_read = true;
+            } else if (low == "off" || low == "false" || low == "0" || low == "no") {
+                c.allow_game_cache_read = false;
+            }
+        }
+    }
     if (const auto* f = o.find("use_game_cache_terrain")) {
         c.use_game_cache_terrain = f->as_bool(c.use_game_cache_terrain);
     }
@@ -432,6 +444,9 @@ IslandMapInitConfig IslandMapInitConfig::from_json(std::string_view json_text) {
             c.use_game_cache_terrain = true;
         }
     }
+    // PR #1927 合规硬上限：全局 AllowGameCacheRead 关闭时强制禁止读取游戏本地缓存地形。
+    c.use_game_cache_terrain =
+        resolve_game_cache_read_enabled(c.allow_game_cache_read, c.use_game_cache_terrain);
     if (const auto* f = o.find("game_cache_root"); f && f->is_string()) {
         c.game_cache_root = f->as_string();
     }
@@ -484,6 +499,18 @@ IslandMapUpdateConfig IslandMapUpdateConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("use_spherical_unwarp")) {
         c.use_spherical_unwarp = f->as_bool(c.use_spherical_unwarp);
     }
+    if (const auto* f = o.find("allow_game_cache_read")) {
+        if (f->is_bool()) {
+            c.allow_game_cache_read = f->as_bool(c.allow_game_cache_read);
+        } else if (f->is_string()) {
+            const std::string low = common::to_lower_ascii(common::trim_ascii(f->as_string()));
+            if (low == "on" || low == "true" || low == "1" || low == "yes") {
+                c.allow_game_cache_read = true;
+            } else if (low == "off" || low == "false" || low == "0" || low == "no") {
+                c.allow_game_cache_read = false;
+            }
+        }
+    }
     if (const auto* f = o.find("use_game_cache_terrain")) {
         c.use_game_cache_terrain = f->as_bool(c.use_game_cache_terrain);
     }
@@ -497,6 +524,9 @@ IslandMapUpdateConfig IslandMapUpdateConfig::from_json(std::string_view json_tex
             c.use_game_cache_terrain = true;
         }
     }
+    // PR #1927 合规硬上限：全局 AllowGameCacheRead 关闭时强制禁止读取游戏本地缓存地形。
+    c.use_game_cache_terrain =
+        resolve_game_cache_read_enabled(c.allow_game_cache_read, c.use_game_cache_terrain);
     if (const auto* f = o.find("game_cache_root"); f && f->is_string()) {
         c.game_cache_root = f->as_string();
     }

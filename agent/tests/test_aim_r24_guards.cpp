@@ -621,6 +621,55 @@ PETIT_TEST(Run134_CancelIdlePollBudget_ExtendsAfterConfirmedRed) {
     EXPECT_EQ(resolve_aim_edge_clamp_streak_frames(33.3), 5);
 }
 
+PETIT_TEST(PR47_CoastalLowerLeftGuard_PredicatesAndIsolation) {
+    // 1. 严格隔离：仅 coastal_patrol=true && strict_hit=true && 左下象限 (x<640, y>420) 激活
+    EXPECT_TRUE(should_enable_coastal_lower_left_guard(true, true, 320.0, 560.0));
+    EXPECT_FALSE(should_enable_coastal_lower_left_guard(false, true, 320.0, 560.0)); // 定点/白线/六池/内河/集市一律关闭
+    EXPECT_FALSE(should_enable_coastal_lower_left_guard(true, false, 320.0, 560.0)); // 非 strict_hit 关闭
+    EXPECT_FALSE(should_enable_coastal_lower_left_guard(true, true, 700.0, 560.0));  // 右下不激活
+    EXPECT_FALSE(should_enable_coastal_lower_left_guard(true, true, 320.0, 380.0));  // 左上不激活
+    EXPECT_FALSE(should_enable_coastal_lower_left_guard(true, true, 640.0, 420.0));  // 边界不激活
+
+    // 2. 搜索下界放宽至 y<=665，未激活时保持 610
+    EXPECT_NEAR(resolve_coastal_aim_max_y_720(true), 665.0, 1e-6);
+    EXPECT_NEAR(resolve_coastal_aim_max_y_720(false), 610.0, 1e-6);
+
+    // 3. 连续跟踪半径有界 [75, 145]
+    EXPECT_NEAR(coastal_lower_left_tracking_radius_720(0.0), 75.0, 1e-6);
+    EXPECT_NEAR(coastal_lower_left_tracking_radius_720(0.2), 91.0, 1e-6);
+    EXPECT_NEAR(coastal_lower_left_tracking_radius_720(1.0), 145.0, 1e-6);
+
+    // 4. 命中半径上限 95px + 失锁阻断；非护栏模式恒放行
+    EXPECT_TRUE(coastal_lower_left_hit_allowed(true, 95.0, 0));
+    EXPECT_FALSE(coastal_lower_left_hit_allowed(true, 95.5, 0));
+    EXPECT_FALSE(coastal_lower_left_hit_allowed(true, 20.0, 1));
+    EXPECT_TRUE(coastal_lower_left_hit_allowed(false, 150.0, 0));
+
+    // 5. 护栏激活时禁止居中微调；非护栏模式保持放行
+    EXPECT_FALSE(coastal_lower_left_allow_center_nudge(true, 0));
+    EXPECT_TRUE(coastal_lower_left_allow_center_nudge(false, 0));
+
+    // 6. 失锁仅原地重看 1 帧，第 2 帧起立即取消
+    int lost = 0;
+    EXPECT_EQ(evaluate_coastal_lower_left_miss(lost), CoastalLowerLeftMissAction::RetryInPlace);
+    EXPECT_EQ(lost, 1);
+    EXPECT_EQ(evaluate_coastal_lower_left_miss(lost), CoastalLowerLeftMissAction::Cancel);
+    EXPECT_EQ(lost, 2);
+
+    // 7. 专属目标关联拒绝超出半径的邻鱼
+    FishShadow near_f{};
+    near_f.cx = 350;
+    near_f.cy = 570;
+    FishShadow far_neighbor{};
+    far_neighbor.cx = 520;
+    far_neighbor.cy = 560;
+    const auto matched = select_coastal_lower_left_fish({far_neighbor, near_f}, Point{320, 560}, 95.0, 1.0);
+    EXPECT_TRUE(matched.has_value());
+    EXPECT_EQ(matched->cx, 350);
+    const auto none_matched = select_coastal_lower_left_fish({far_neighbor}, Point{320, 560}, 145.0, 1.0);
+    EXPECT_FALSE(none_matched.has_value());
+}
+
 } // namespace
 
 int main() {

@@ -346,7 +346,8 @@ FishAttemptResult attempt_fish_with_stamina_retry(
     const std::function<Image(const ImageView&)>& approach_water_mask_fn = {},
     fishing_core::PatrolSessionStats* session_stats = nullptr,
     std::optional<double> initial_body_heading_screen_deg = std::nullopt,
-    const LocalFishDetectFn& local_aim_detect_fn = {});
+    const LocalFishDetectFn& local_aim_detect_fn = {},
+    bool coastal_patrol = false);
 
 // 上游 #1789：巡逻主视带（y ∈ [110, 600)@720p）海面占比，排除顶部远海地平线误触发贴岸早停。
 inline constexpr double kPatrolOceanMinRatio = 0.08;

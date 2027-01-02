@@ -40,6 +40,28 @@ struct PostChopMemoryReconcileResult {
     double dx_720 = 0.0;
 };
 
+// PR #1803：砍树主循环与回正/拾取链路共享的横向恢复状态与推进结果类型。
+struct PostAdvanceRecoveryState {
+    int return_side = 0;                  // -1 左, +1 右, 0 无遗留横向恢复方向
+    int return_budget = 0;                // 遗留横向恢复步数预算
+    std::optional<double> mem_rail_x_720; // 记忆对账白线横向锚点（720p）
+};
+
+enum class LineAdvanceKind : std::uint8_t {
+    Forward = 0,
+    Jog,
+    JogReverted,
+    Turned,
+};
+
+// PR #1803：nav.advance 结束后统一清空遗留横向恢复方向/预算与旧锚点；
+// 仅在 jog_reverted 且导航器无 prev_rail_x 时，按 anchor_rail + lateral_shift_px 重新锚定 mem_rail_x。
+void reconcile_recovery_after_advance(PostAdvanceRecoveryState& state,
+                                      LineAdvanceKind adv_kind,
+                                      bool nav_has_prev_rail_x,
+                                      std::optional<double> view_rail_x_720,
+                                      double lateral_shift_px_720 = 0.0) noexcept;
+
 // PR #1803：砍树后已砍记忆/追踪器按重新看到的白线横向坐标对账，单次位移严格封顶 <= 260px；
 // 若当前实时砍树砖在未平移坐标下的匹配分更优，则跳过平移以防误偏。
 [[nodiscard]] PostChopMemoryReconcileResult compute_post_chop_memory_reconcile(

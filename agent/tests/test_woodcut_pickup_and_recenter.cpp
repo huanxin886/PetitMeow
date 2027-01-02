@@ -12,6 +12,7 @@
 #include "petit/task_woodcut_pickup.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
+#include "../src/tasks/woodcutting/woodcut_low_angle.hpp"
 #include "../src/tasks/woodcutting/woodcut_wl_hooks.hpp"
 
 using namespace petit;
@@ -873,6 +874,158 @@ void test_pickup_on_move_hooks_end_to_end_and_cleanup() {
     }
 }
 
+void test_pr1803_post_advance_recovery_and_jog_reverted_anchor() {
+    using namespace petit::nav;
+
+    // 1. Forward / Jog / Turned 推进后必须清空遗留横向恢复方向、预算与旧 mem_rail_x
+    {
+        PostAdvanceRecoveryState st{};
+        st.return_side = 1;
+        st.return_budget = 2;
+        st.mem_rail_x_720 = 620.0;
+        reconcile_recovery_after_advance(st, LineAdvanceKind::Forward, false, 640.0, 15.0);
+        EXPECT_EQ(st.return_side, 0);
+        EXPECT_EQ(st.return_budget, 0);
+        EXPECT_FALSE(st.mem_rail_x_720.has_value());
+    }
+    {
+        PostAdvanceRecoveryState st{};
+        st.return_side = -1;
+        st.return_budget = 1;
+        st.mem_rail_x_720 = 615.0;
+        reconcile_recovery_after_advance(st, LineAdvanceKind::Turned, false, 640.0, 0.0);
+        EXPECT_EQ(st.return_side, 0);
+        EXPECT_EQ(st.return_budget, 0);
+        EXPECT_FALSE(st.mem_rail_x_720.has_value());
+    }
+
+    // 2. JogReverted 无线分支（!nav_has_prev_rail_x）清空遗留方向/预算并锚定 mem_rail_x = anchor + lateral_shift
+    {
+        PostAdvanceRecoveryState st{};
+        st.return_side = -1;
+        st.return_budget = 2;
+        st.mem_rail_x_720 = std::nullopt;
+        reconcile_recovery_after_advance(st, LineAdvanceKind::JogReverted, /*nav_has_prev_rail_x=*/false, 610.0, 24.0);
+        EXPECT_EQ(st.return_side, 0);
+        EXPECT_EQ(st.return_budget, 0);
+        EXPECT_TRUE(st.mem_rail_x_720.has_value());
+        if (st.mem_rail_x_720.has_value()) {
+            EXPECT_NEAR(*st.mem_rail_x_720, 634.0, 1e-6);
+        }
+    }
+
+    // 3. JogReverted 若导航器已有 prev_rail_x，则清空遗留恢复态且不覆盖 mem_rail_x
+    {
+        PostAdvanceRecoveryState st{};
+        st.return_side = 1;
+        st.return_budget = 1;
+        st.mem_rail_x_720 = 605.0;
+        reconcile_recovery_after_advance(st, LineAdvanceKind::JogReverted, /*nav_has_prev_rail_x=*/true, 610.0, 24.0);
+        EXPECT_EQ(st.return_side, 0);
+        EXPECT_EQ(st.return_budget, 0);
+        EXPECT_FALSE(st.mem_rail_x_720.has_value());
+    }
+
+    // 4. WoodcutHooks::on_step_progress 清空遗留 mem_rail_x 与恢复提示；on_recovery_step(0) 无线分支锚定 mem_rail_x
+    {
+        FakeClock clock;
+        CountingTouchBackend touch_backend;
+        TouchGuard touch(touch_backend, capability_for_backend(BackendMode::Shizuku));
+        BlankFrameSource frames;
+        CoordMapper mapper(1280, 720, Insets{});
+
+        TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &touch;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+
+        AutoWoodcuttingConfig cfg{};
+        cfg.line_detector = "cv";
+        cfg.auto_eat = false;
+
+        WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+        petit::nav::detail::set_post_chop_mem_rail_x(&hooks, 622.0);
+        WhiteLineSnapshot prog_snap{};
+        prog_snap.route.status = RouteStatus::Follow;
+        prog_snap.route.nearest = Point{640, 360};
+        hooks.on_step_progress(1, prog_snap);
+        EXPECT_FALSE(petit::nav::detail::take_post_chop_mem_rail_x(&hooks).has_value());
+
+        // jog_reverted (side_sign == 0) 在白线丢失时锚定 mem_rail_x = 上一拍已知白线 X (640.0)
+        hooks.on_recovery_step(0);
+        const auto anchored = petit::nav::detail::take_post_chop_mem_rail_x(&hooks);
+        EXPECT_TRUE(anchored.has_value());
+        if (anchored.has_value()) {
+            EXPECT_NEAR(*anchored, 640.0, 1e-6);
+        }
+    }
+}
+
+void test_pr1890_low_angle_bounded_end_probe() {
+    // 1. 明确已到终点 (ClearEnd) 或非 dead_end 严禁探步
+    {
+        LowAngleObs obs{};
+        obs.dead_end = true;
+        obs.valid_rail = true;
+        obs.wl_y_max = 660;
+        obs.white_line_px = 220;
+        obs.rail_angle_deg = 2.0;
+        const auto d = evaluate_low_angle_end_probe(obs, LowAngleRouteEndKind::ClearEnd, 0, 0.0);
+        EXPECT_FALSE(d.allow_probe);
+
+        obs.dead_end = false;
+        EXPECT_FALSE(evaluate_low_angle_end_probe(obs, LowAngleRouteEndKind::Uncertain, 0, 0.0).allow_probe);
+    }
+
+    // 2. 探步次数硬上限 kLowAngleMaxEndProbes == 1（彻底杜绝旧版 3×0.16s 盲探越界 1.68-2.23 格）
+    {
+        LowAngleObs obs{};
+        obs.dead_end = true;
+        obs.valid_rail = true;
+        obs.wl_y_max = 655;
+        obs.white_line_px = 600;
+        obs.rail_angle_deg = 1.0;
+        const auto d0 = evaluate_low_angle_end_probe(obs, LowAngleRouteEndKind::Uncertain, 0, 0.0);
+        EXPECT_TRUE(d0.allow_probe);
+        EXPECT_TRUE(d0.step_s >= kLowAngleEndProbeMinStepS - 1e-9);
+        EXPECT_TRUE(d0.step_s <= kLowAngleEndProbeMaxStepS + 1e-9);
+        EXPECT_TRUE(d0.expected_progress_px > 0.0 &&
+                    d0.expected_progress_px <= kLowAngleEndProbeMaxTotalPx + 1e-6);
+
+        const auto d1 = evaluate_low_angle_end_probe(obs, LowAngleRouteEndKind::Uncertain, 1, d0.expected_progress_px);
+        EXPECT_FALSE(d1.allow_probe);
+    }
+
+    // 3. 像素余量 / 底边安全门控：白线过短 (wl_y_max < 630)、偏角超 15°、或已用像素接近 28px 上限时一律拦截
+    {
+        LowAngleObs shallow{};
+        shallow.dead_end = true;
+        shallow.valid_rail = true;
+        shallow.wl_y_max = 600; // < 630
+        shallow.white_line_px = 500;
+        shallow.rail_angle_deg = 0.0;
+        EXPECT_FALSE(evaluate_low_angle_end_probe(shallow, LowAngleRouteEndKind::Uncertain, 0, 0.0).allow_probe);
+
+        LowAngleObs skewed{};
+        skewed.dead_end = true;
+        skewed.valid_rail = true;
+        skewed.wl_y_max = 655;
+        skewed.white_line_px = 500;
+        skewed.rail_angle_deg = 18.0; // > 15°
+        EXPECT_FALSE(evaluate_low_angle_end_probe(skewed, LowAngleRouteEndKind::Uncertain, 0, 0.0).allow_probe);
+
+        LowAngleObs ok_obs{};
+        ok_obs.dead_end = true;
+        ok_obs.valid_rail = true;
+        ok_obs.wl_y_max = 655;
+        ok_obs.white_line_px = 500;
+        ok_obs.rail_angle_deg = 3.0;
+        // 剩余预算 28 - 20 = 8px < 12px 最小余量门控 -> 拦截
+        EXPECT_FALSE(evaluate_low_angle_end_probe(ok_obs, LowAngleRouteEndKind::Uncertain, 0, 20.0).allow_probe);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -887,6 +1040,8 @@ int main() {
     test_woodcut_hooks_destructor_clears_post_chop_mem_rail_x();
     test_pickup_on_move_config_and_guard();
     test_pickup_on_move_hooks_end_to_end_and_cleanup();
+    test_pr1803_post_advance_recovery_and_jog_reverted_anchor();
+    test_pr1890_low_angle_bounded_end_probe();
 
     if (g_failures > 0) {
         std::cerr << "[FAIL] test_woodcut_pickup_and_recenter failures=" << g_failures << "\n";

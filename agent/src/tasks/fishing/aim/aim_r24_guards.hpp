@@ -1090,4 +1090,101 @@ inline constexpr double kAimCancelUnconfirmedRedIdleMinS = 0.35;
     return std::max(2, static_cast<int>(std::ceil(142.0 / eff_ms)));
 }
 
+// ---- #47 海岸左下鱼影瞄准护栏（严格隔离在海岸模式 coastal_patrol=true） ----
+
+inline constexpr double kCoastalLowerLeftAimMaxY720 = 665.0;
+inline constexpr double kCoastalLowerLeftDefaultMaxY720 = 610.0;
+inline constexpr double kCoastalLowerLeftPlayerY720 = 420.0;
+inline constexpr double kCoastalLowerLeftSnapRadius720 = 145.0;
+inline constexpr double kCoastalLowerLeftHitRadius720 = 95.0;
+inline constexpr int kCoastalLowerLeftMissRetries = 1;
+inline constexpr double kCoastalLowerLeftMissSleepS = 0.065;
+
+enum class CoastalLowerLeftMissAction {
+    RetryInPlace = 0,
+    Cancel,
+};
+
+// 仅在海岸巡逻严格命中模式且目标位于角色左下方（x < mid_x 且 y > 420@720p）时启用左下护栏，
+// 定点/内河/集市/白线鱼塘/六池一律返回 false，保证零跨模式副作用。
+[[nodiscard]] inline bool should_enable_coastal_lower_left_guard(
+    bool coastal_patrol,
+    bool strict_hit,
+    double target_x_720,
+    double target_y_720,
+    double screen_mid_x_720 = 640.0) noexcept {
+    return coastal_patrol && strict_hit &&
+           std::isfinite(target_x_720) && std::isfinite(target_y_720) &&
+           std::isfinite(screen_mid_x_720) &&
+           target_x_720 < screen_mid_x_720 &&
+           target_y_720 > kCoastalLowerLeftPlayerY720;
+}
+
+// 海岸左下切镜后鱼影搜索下界放宽至 y<=665@720p，避免进瞄缩放下拉后左下目标被 610px 下界误裁。
+[[nodiscard]] inline double resolve_coastal_aim_max_y_720(bool guard_lower_left) noexcept {
+    return guard_lower_left ? kCoastalLowerLeftAimMaxY720 : kCoastalLowerLeftDefaultMaxY720;
+}
+
+// 首帧重标定后连续跟踪半径随帧间隔放宽但严格封顶 145px@720p，防止跳锁邻鱼。
+[[nodiscard]] inline double coastal_lower_left_tracking_radius_720(double dt_s) noexcept {
+    if (!std::isfinite(dt_s) || dt_s < 0.0) {
+        return 75.0;
+    }
+    return std::clamp(55.0 + 180.0 * dt_s, 75.0, kCoastalLowerLeftSnapRadius720);
+}
+
+// 海岸左下命中半径上限门控：失锁或浮标距锁定目标 > 95px@720p 时一律禁止判实线/松手，防错锁邻鱼。
+[[nodiscard]] inline bool coastal_lower_left_hit_allowed(
+    bool guard_lower_left,
+    double reticle_to_target_dist_720,
+    int lower_left_lost_frames) noexcept {
+    if (!guard_lower_left) {
+        return true;
+    }
+    return lower_left_lost_frames == 0 &&
+           std::isfinite(reticle_to_target_dist_720) &&
+           reticle_to_target_dist_720 <= kCoastalLowerLeftHitRadius720;
+}
+
+// 海岸左下护栏激活期间禁止任何实线居中微调，避免切镜边界反向微调拖偏或甩向邻鱼。
+[[nodiscard]] inline bool coastal_lower_left_allow_center_nudge(
+    bool guard_lower_left,
+    int lower_left_lost_frames = 0) noexcept {
+    return !guard_lower_left && lower_left_lost_frames == 0;
+}
+
+// 海岸左下护栏失锁状态转移：第 1 帧原地重看 1 帧（禁移动摇杆），第 2 帧起立即取消撤竿。
+[[nodiscard]] inline CoastalLowerLeftMissAction evaluate_coastal_lower_left_miss(
+    int& io_lost_frames) noexcept {
+    ++io_lost_frames;
+    return (io_lost_frames > kCoastalLowerLeftMissRetries)
+               ? CoastalLowerLeftMissAction::Cancel
+               : CoastalLowerLeftMissAction::RetryInPlace;
+}
+
+// 海岸左下护栏专属目标关联：仅在半径上限内选取距预测目标最近的鱼影，拒绝远距跳锁邻鱼。
+[[nodiscard]] inline std::optional<FishShadow> select_coastal_lower_left_fish(
+    const std::vector<FishShadow>& fishes,
+    Point pred_pt,
+    double max_radius_720,
+    double scale) noexcept {
+    const double s = std::max(0.25, scale);
+    const double max_r_px = std::max(0.0, max_radius_720) * s;
+    const FishShadow* best = nullptr;
+    double best_d = max_r_px + 1.0;
+    for (const auto& f : fishes) {
+        const double d = std::hypot(
+            static_cast<double>(f.cx - pred_pt.x),
+            static_cast<double>(f.cy - pred_pt.y));
+        if (d <= max_r_px && d < best_d) {
+            best_d = d;
+            best = &f;
+        }
+    }
+    if (best != nullptr) {
+        return *best;
+    }
+    return std::nullopt;
+}
+
 } // namespace petit

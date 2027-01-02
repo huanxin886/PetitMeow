@@ -1578,6 +1578,116 @@ int main() {
         }
     }
 
+    // 15. PR #1939 严格多帧一致协议 + 万象 MAX 同帧名称成对采信
+    {
+        // 15a) 同名多帧 + 同帧精确非猜测名称配 MAX -> 采信名称与 MAX
+        const auto ok_paired = petit::reconcile_album_cell_observations({
+            {"红纹刺鳅", /*guessed=*/false, /*low_confidence=*/false, /*has_max_badge=*/false},
+            {"红纹刺鳅", /*guessed=*/false, /*low_confidence=*/false, /*has_max_badge=*/true},
+        });
+        expect_true(!ok_paired.conflict && ok_paired.name == "红纹刺鳅" && ok_paired.radiant_max && !ok_paired.guessed,
+                    "15a consistent name with same-frame MAX must be accepted");
+
+        // 15b) 2 vs 1 多数票冲突 -> 严格置未知（name=""、conflict=true、radiant_max=false）
+        const auto conflict_maj = petit::reconcile_album_cell_observations({
+            {"红纹刺鳅", false, false, true},
+            {"红纹刺鳅", false, false, true},
+            {"银鲳", false, false, false},
+        });
+        expect_true(conflict_maj.conflict && conflict_maj.name.empty() && !conflict_maj.radiant_max,
+                    "15b majority name conflict must strictly resolve to unknown without radiant_max");
+
+        // 15c) MAX 仅出现在无名帧或猜测帧 -> 绝不跨帧迁移给另一帧的精确名称
+        const auto unpaired_max_empty = petit::reconcile_album_cell_observations({
+            {"红纹刺鳅", /*guessed=*/false, /*low_confidence=*/false, /*has_max_badge=*/false},
+            {"", /*guessed=*/false, /*low_confidence=*/false, /*has_max_badge=*/true},
+        });
+        expect_true(!unpaired_max_empty.conflict && unpaired_max_empty.name == "红纹刺鳅" &&
+                        !unpaired_max_empty.radiant_max,
+                    "15c MAX on nameless frame must not transfer to another frame's name");
+
+        const auto unpaired_max_guessed = petit::reconcile_album_cell_observations({
+            {"红纹刺鳅", /*guessed=*/false, /*low_confidence=*/false, /*has_max_badge=*/false},
+            {"红纹刺鳅", /*guessed=*/true, /*low_confidence=*/false, /*has_max_badge=*/true},
+        });
+        expect_true(!unpaired_max_guessed.conflict && unpaired_max_guessed.name == "红纹刺鳅" &&
+                        !unpaired_max_guessed.radiant_max,
+                    "15c MAX on guessed frame must not mark radiant_max");
+
+        // 15d) 端到端多页回归：前页已合法确认 A，后页某格发生 A/B 多帧冲突时绝不抹除前页已确认的 A，
+        //      同时拒绝冲突格的 B 且正常保留后页另一无冲突格的 C。
+        {
+            std::string fishA, fishB, fishC;
+            for (const auto& sp : cat.all()) {
+                if (sp.kind == "fish") {
+                    if (fishA.empty()) fishA = sp.name;
+                    else if (fishB.empty() && sp.name != fishA) fishB = sp.name;
+                    else if (fishC.empty() && sp.name != fishA && sp.name != fishB) {
+                        fishC = sp.name;
+                        break;
+                    }
+                }
+            }
+            expect_true(!fishA.empty() && !fishB.empty() && !fishC.empty(), "15d catalog has >=3 fish");
+
+            FakeClock clock;
+            MockTouch touch;
+            petit::TouchGuard guard(touch, petit::BackendCapability{});
+            // 帧序列：scroll_category_to_top(2帧同色停顶) + page0(green=40) + wait_settled(2帧green=120) +
+            //         page1(green=120) + wait_settled(2帧green=120) + page2(同页静止green=120)
+            SeqFrames frames;
+            frames.greens = {40, 40, 40, 120, 120, 120, 120, 120, 120, 120, 120};
+            SeqOcr ocr;
+            ocr.pages = {
+                // Page 0（green=40）：合法确认 fishA
+                {petit::OcrHit{fishA, petit::Rect{150, 200, 100, 24}, 0.96}},
+                // Page 1 第 1 拍（green=120）：格 1 读成 fishA，格 2 读成 fishC
+                {petit::OcrHit{fishA, petit::Rect{150, 200, 100, 24}, 0.95},
+                 petit::OcrHit{fishC, petit::Rect{350, 200, 100, 24}, 0.95}},
+                // Page 1 静止复读拍（green=120）：格 1 冲突读成 fishB，格 2 仍一致读成 fishC
+                {petit::OcrHit{fishB, petit::Rect{150, 200, 100, 24}, 0.95},
+                 petit::OcrHit{fishC, petit::Rect{350, 200, 100, 24}, 0.95}},
+            };
+            petit::CoordMapper mapper(1280, 720);
+            petit::TaskContext ctx{};
+            ctx.clock = &clock;
+            ctx.touch = &guard;
+            ctx.frames = &frames;
+            ctx.ocr = &ocr;
+            ctx.mapper = &mapper;
+
+            petit::AlbumSyncConfig cfg{};
+            cfg.categories = {"fish"};
+            cfg.verify_entry = false;
+            cfg.boundary_repeats = 1;
+            cfg.max_pages_per_category = 4;
+
+            const auto res = petit::run_album_sync(ctx, cfg, &cat);
+            expect_true(res.ok, "15d multi-page conflict preservation scan should succeed");
+            bool hasA = false, hasB = false, hasC = false;
+            for (const auto& n : res.collected_names) {
+                if (n == fishA) hasA = true;
+                if (n == fishB) hasB = true;
+                if (n == fishC) hasC = true;
+            }
+            expect_true(hasA, "15d previously confirmed A from page 0 must NOT be erased by later-page A/B conflict");
+            expect_true(!hasB, "15d conflicting B on page 1 must be rejected");
+            expect_true(hasC, "15d non-conflicting C on page 1 must still be recorded");
+
+            const auto tab_it = res.tab_telemetry.find("fish");
+            bool tabHasA = false, tabHasB = false, tabHasC = false;
+            if (tab_it != res.tab_telemetry.end()) {
+                for (const auto& n : tab_it->second.names) {
+                    if (n == fishA) tabHasA = true;
+                    if (n == fishB) tabHasB = true;
+                    if (n == fishC) tabHasC = true;
+                }
+            }
+            expect_true(tabHasA && !tabHasB && tabHasC,
+                        "15d tab_telemetry.names must keep A and C while rejecting conflicting B");
+        }
+    }
+
     if (g_failures == 0) {
         std::cout << "[PASS] test_task_album_sync (all checks passed)\n";
         return 0;

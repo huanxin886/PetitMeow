@@ -66,6 +66,7 @@
   ],
   "global_option": [
     "Game_ClientServer",
+    "AllowGameCacheRead",
     "Global_FootprintsUnifiedPolicy"
   ],
   "group": [
@@ -1579,6 +1580,46 @@
             "Game_CustomPackage"
           ],
           "pipeline_override": {}
+        }
+      ]
+    },
+    "AllowGameCacheRead": {
+      "type": "switch",
+      "label": "允许只读读取游戏本地缓存地形（风险自担）",
+      "description": "全局硬上限开关（默认关闭）。关闭时所有岛屿建图与更新任务均强制禁止读取游戏本地缓存地形（BTID/NVDB），仅使用纯截图扫图；仅在手动开启本开关后，任务级的「A+B」或「B 仅缓存地形」选项才会生效。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认 · 仅使用图像识别）",
+          "pipeline_override": {
+            "PetitIslandMapInit": {
+              "custom_action_param": {
+                "allow_game_cache_read": false
+              }
+            },
+            "PetitIslandMapUpdate": {
+              "custom_action_param": {
+                "allow_game_cache_read": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（允许任务级缓存地形选项生效）",
+          "pipeline_override": {
+            "PetitIslandMapInit": {
+              "custom_action_param": {
+                "allow_game_cache_read": true
+              }
+            },
+            "PetitIslandMapUpdate": {
+              "custom_action_param": {
+                "allow_game_cache_read": true
+              }
+            }
+          }
         }
       ]
     },
@@ -16182,23 +16223,12 @@
     "MapInit_TerrainSource": {
       "type": "select",
       "label": "地形来源",
-      "description": "A+B：截图扫图（地图/树/玩家）+ 游戏缓存地形（真实高程与通行性）。A：仅截图扫图，不读游戏缓存，无坡度/台阶信息。B：仅读游戏缓存地形，不含树木视觉数据。白线砍树不依赖地图。",
-      "default_case": "a_plus_b",
+      "description": "A（默认）：仅截图扫图，不读游戏缓存，合规零侵入。A+B：截图扫图 + 游戏缓存地形（真实高程与通行性，需先开启全局「允许只读读取游戏本地缓存地形」开关）。B：仅读游戏缓存地形，不含树木视觉数据（需先开启全局缓存读取开关）。白线砍树不依赖地图。",
+      "default_case": "a_only",
       "cases": [
         {
-          "name": "a_plus_b",
-          "label": "A+B 扫图 + 缓存地形（推荐）",
-          "pipeline_override": {
-            "PetitIslandMapInit": {
-              "custom_action_param": {
-                "terrain_source": "a_plus_b"
-              }
-            }
-          }
-        },
-        {
           "name": "a_only",
-          "label": "A 仅截图扫图（不读游戏缓存）",
+          "label": "A 仅截图扫图（默认 · 不读游戏缓存）",
           "pipeline_override": {
             "PetitIslandMapInit": {
               "custom_action_param": {
@@ -16208,8 +16238,19 @@
           }
         },
         {
+          "name": "a_plus_b",
+          "label": "A+B 扫图 + 缓存地形（需开启全局缓存开关）",
+          "pipeline_override": {
+            "PetitIslandMapInit": {
+              "custom_action_param": {
+                "terrain_source": "a_plus_b"
+              }
+            }
+          }
+        },
+        {
           "name": "b_only",
-          "label": "B 仅缓存地形（不含树木）",
+          "label": "B 仅缓存地形（需开启全局缓存开关，不含树木）",
           "pipeline_override": {
             "PetitIslandMapInit": {
               "custom_action_param": {
@@ -16223,23 +16264,12 @@
     "MapUpdate_TerrainSource": {
       "type": "select",
       "label": "地形来源",
-      "description": "同「初始化岛屿地图」的地形来源选项。",
-      "default_case": "a_plus_b",
+      "description": "同「初始化岛屿地图」的地形来源选项（默认仅截图扫图；使用缓存地形需先开启全局缓存读取开关）。",
+      "default_case": "a_only",
       "cases": [
         {
-          "name": "a_plus_b",
-          "label": "A+B 扫图 + 缓存地形（推荐）",
-          "pipeline_override": {
-            "PetitIslandMapUpdate": {
-              "custom_action_param": {
-                "terrain_source": "a_plus_b"
-              }
-            }
-          }
-        },
-        {
           "name": "a_only",
-          "label": "A 仅截图扫图",
+          "label": "A 仅截图扫图（默认 · 不读游戏缓存）",
           "pipeline_override": {
             "PetitIslandMapUpdate": {
               "custom_action_param": {
@@ -16249,8 +16279,19 @@
           }
         },
         {
+          "name": "a_plus_b",
+          "label": "A+B 扫图 + 缓存地形（需开启全局缓存开关）",
+          "pipeline_override": {
+            "PetitIslandMapUpdate": {
+              "custom_action_param": {
+                "terrain_source": "a_plus_b"
+              }
+            }
+          }
+        },
+        {
           "name": "b_only",
-          "label": "B 仅缓存地形（只能寻路）",
+          "label": "B 仅缓存地形（需开启全局缓存开关，只能寻路）",
           "pipeline_override": {
             "PetitIslandMapUpdate": {
               "custom_action_param": {

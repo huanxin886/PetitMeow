@@ -572,7 +572,7 @@ const std::vector<NeighborPrefCatalogEntry>& builtin_neighbor_pref_catalog() {
             {{"外婆菜饭", 2010062}, {"竹香苹果冰", 2010056}, {"苹果", 30161}, {"竹子", 30109}},
             {},
             {},
-            {"农牧装饰", "绿色", "红色", "肥料袋", "竹制", "神秘菜肴"},
+            {"农牧装饰", "绿色", "红色", "肥料", "竹制", "神秘菜肴"},
             {},
             {"黑色", "塑料"},
         },
@@ -648,6 +648,9 @@ std::string neighbor_pref_gift_key(const std::map<std::string, std::int64_t>& it
     if (const auto it = items.find(std::string(name)); it != items.end()) {
         return std::to_string(it->second);
     }
+    if (name == "肥料袋" || name == "#肥料袋") {
+        return "#肥料";
+    }
     return "#" + std::string(name);
 }
 
@@ -675,6 +678,17 @@ std::vector<NeighborPrefMark> detect_pref_row_marks(const ImageView& frame_bgr,
     return detect_pref_row_marks_impl(frame_bgr, mapper, row_y_720, panel_hits, nullptr);
 }
 
+std::string normalize_pref_tag_name(std::string_view raw) {
+    // PR #1952：云果旧标签「肥料袋」统一归一到「肥料」，同时兼容旧截图/旧词表字串输入。
+    if (raw == "肥料袋") {
+        return "肥料";
+    }
+    if (raw == "#肥料袋") {
+        return "#肥料";
+    }
+    return std::string(raw);
+}
+
 NeighborPrefSectionDiff resolve_pref_section_found_out(
     const std::vector<NeighborPrefMark>& marks,
     const std::map<std::string, std::int64_t>& listed_items,
@@ -688,7 +702,7 @@ NeighborPrefSectionDiff resolve_pref_section_found_out(
             if (m.is_item != is_item) continue;
             own.push_back(&m);
             if (m.shown) {
-                shown_names.push_back(m.name);
+                shown_names.push_back(is_item ? m.name : normalize_pref_tag_name(m.name));
             }
         }
         std::set<std::string> right;
@@ -716,7 +730,8 @@ NeighborPrefSectionDiff resolve_pref_section_found_out(
 
     std::set<std::string> item_names;
     for (const auto& kv : listed_items) item_names.insert(kv.first);
-    std::set<std::string> tag_names(listed_tags.begin(), listed_tags.end());
+    std::set<std::string> tag_names;
+    for (const auto& tag : listed_tags) tag_names.insert(normalize_pref_tag_name(tag));
 
     process_kind(true, item_names);
     process_kind(false, tag_names);

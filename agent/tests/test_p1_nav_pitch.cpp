@@ -1272,8 +1272,23 @@ PETIT_TEST(Nav14OfflineBOnlyMapUpdateProtectsVisualIslands) {
     ctx.clock = &clk;
     ctx.mapper = &mapper;
 
+    // 0. #1927 合规红线：未开启全局 AllowGameCacheRead 时，即使显式 terrain_source=b_only 也必须硬拒绝（0 触控 0 截帧）
+    {
+        nav::IslandMapInitConfig blocked_cfg =
+            nav::IslandMapInitConfig::from_json(R"({"terrain_source":"b_only"})");
+        blocked_cfg.pi_root = pi_root;
+        blocked_cfg.game_cache_root = game_root;
+        blocked_cfg.package = "com.miHoYo.Planet";
+        EXPECT_FALSE(blocked_cfg.allow_game_cache_read);
+        EXPECT_FALSE(blocked_cfg.effective_use_game_cache_terrain());
+        EXPECT_FALSE(petit::run_island_map_init(ctx, blocked_cfg));
+        EXPECT_EQ(tb.ops, 0);
+        EXPECT_EQ(frames.calls, 0);
+    }
+
     // 1. 先离线 Init 一份纯 B 岛屿，确认 0 触控 0 截帧并生成 generation.json + elevation.bin
-    nav::IslandMapInitConfig icfg = nav::IslandMapInitConfig::from_json(R"({"terrain_source":"b_only"})");
+    nav::IslandMapInitConfig icfg = nav::IslandMapInitConfig::from_json(
+        R"({"allow_game_cache_read":true,"terrain_source":"b_only"})");
     icfg.pi_root = pi_root;
     icfg.game_cache_root = game_root;
     icfg.package = "com.miHoYo.Planet";
@@ -1313,7 +1328,21 @@ PETIT_TEST(Nav14OfflineBOnlyMapUpdateProtectsVisualIslands) {
     write_bytes(nav_dir / "navmesh_2_10000031_99.nav", make_nvdb(10000031, 4.2f));
     write_bytes(btid_dir / "2_10000031_Beach.bin", make_btid(2, 10000031, {{10, 10}, {11, 10}, {12, 10}}));
 
-    nav::IslandMapUpdateConfig ucfg = nav::IslandMapUpdateConfig::from_json(R"({"terrain_source":"b_only"})");
+    {
+        nav::IslandMapUpdateConfig blocked_ucfg =
+            nav::IslandMapUpdateConfig::from_json(R"({"terrain_source":"b_only"})");
+        blocked_ucfg.pi_root = pi_root;
+        blocked_ucfg.game_cache_root = game_root;
+        blocked_ucfg.package = "com.miHoYo.Planet";
+        EXPECT_FALSE(blocked_ucfg.allow_game_cache_read);
+        EXPECT_FALSE(blocked_ucfg.effective_use_game_cache_terrain());
+        EXPECT_FALSE(petit::run_island_map_update(ctx, blocked_ucfg));
+        EXPECT_EQ(tb.ops, 0);
+        EXPECT_EQ(frames.calls, 0);
+    }
+
+    nav::IslandMapUpdateConfig ucfg = nav::IslandMapUpdateConfig::from_json(
+        R"({"allow_game_cache_read":true,"terrain_source":"b_only"})");
     ucfg.pi_root = pi_root;
     ucfg.game_cache_root = game_root;
     ucfg.package = "com.miHoYo.Planet";

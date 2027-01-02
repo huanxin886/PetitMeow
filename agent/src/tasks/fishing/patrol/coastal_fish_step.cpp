@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "../aim/aim_r24_guards.hpp"
 #include "petit/hud_icon_tiny_classifier.hpp"
 #include "petit/stamina_resupply.hpp"
 
@@ -603,6 +604,16 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                 if (!shared_scene_computed) {
                     refresh_cached_scene();
                 }
+                // #47 海岸左下鱼影切镜后下界放宽至 y<=665@720p（仅海岸模式且目标位于角色左下方时激活）。
+                auto compute_coastal_live_aim_max_y_720 = [&](const FishShadow& t) noexcept -> double {
+                    const double tx_720 = static_cast<double>(t.cx - safe_pre.x) / s_cf_pre;
+                    const double ty_720 = static_cast<double>(t.cy - safe_pre.y) / s_cf_pre;
+                    const double mid_x_720 = (static_cast<double>(safe_pre.w) * 0.5) / s_cf_pre;
+                    const bool ll_guard = should_enable_coastal_lower_left_guard(
+                        /*coastal_patrol=*/true, has_bobber_tpl, tx_720, ty_720, mid_x_720);
+                    return resolve_coastal_aim_max_y_720(ll_guard);
+                };
+                double live_aim_max_y_720 = compute_coastal_live_aim_max_y_720(target);
                 auto run_live_aim_full = [&](const CoastalSceneSegment& sc, const ImageView& rf) -> std::vector<FishShadow> {
                     const OceanSegmentResult cfo = build_fish_shadow_ocean_mask(sc);
                     if (cfg.use_onnx && fish_ai != nullptr && fish_ai->ready() && !cfo.mask_small.empty()) {
@@ -621,7 +632,7 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                         return filter_onnx_fish_boxes(
                             rf, *ctx.mapper, boxes, cfo.mask_small.view(), sc.pier_mask_small.view(),
                             std::nullopt, cfg.target_quality,
-                            /*min_y_720=*/35.0, /*max_y_720=*/610.0,
+                            /*min_y_720=*/35.0, /*max_y_720=*/live_aim_max_y_720,
                             /*water_tol_px_720=*/24.0, /*strict_water_inside=*/false,
                             /*bazaar_layout=*/false, /*player_y_720=*/410.0);
                     }
@@ -650,7 +661,7 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                         if (cfo.mask_small.empty()) return {};
                         LocalFishCropFilterOptions fopts{};
                         fopts.min_y_720 = 35.0;
-                        fopts.max_y_720 = 610.0;
+                        fopts.max_y_720 = live_aim_max_y_720;
                         fopts.bypass_ocean_cyan_fallback = true;
                         return detect_fish_shadows_in_local_crop(
                             rf, *ctx.mapper, crop_roi, cfo, *fish_ai,
@@ -694,6 +705,7 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                     const int reel_to_before = session_stats.reel_timeouts;
                     // 独立克隆水体掩膜副本，避免 attempt 内 refresh_cached_scene() 重建 cached_scene 时悬空 ImageView。
                     const Image cancel_water_mask = cached_scene.ocean.mask_small.clone();
+                    live_aim_max_y_720 = compute_coastal_live_aim_max_y_720(target);
                     f_res = attempt_fish_with_stamina_retry(
                         ctx, stick, eff_fish_cfg, illum, res, last_call_check_t, target,
                         /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
@@ -701,7 +713,7 @@ TickFlow CoastalPatrolSession::run_fish_step(CoastalTickState& ts) {
                         /*guard_competitor=*/false, cancel_water_mask.view(), deadline, &pre_aim_cam_dx,
                         aim_detect_fn, refresh_cached_scene, coast_water_mask_fn, &session_stats,
                         has_pre_aim_body_heading ? std::optional<double>(pre_aim_body_heading_deg) : std::nullopt,
-                        aim_local_detect_fn);
+                        aim_local_detect_fn, /*coastal_patrol=*/true);
                     delta_casts = std::max(0, res.casts_attempted - casts_before);
                     record_patrol_fish_cycle_metrics(
                         ctx, funnel, "coastal", f_res, delta_casts,

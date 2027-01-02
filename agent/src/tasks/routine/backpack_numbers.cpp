@@ -554,17 +554,15 @@ std::optional<int> read_bag_number(const ImageView& cell_bgr, const BagNumberOcr
 
 std::optional<int> vote_stack_count(std::optional<int> own,
                                     const std::vector<std::optional<int>>& view_counts) noexcept {
-    int multi_val = 0;
-    bool multi_conflict = false;
+    // PR #1939：使用严格一致协议（ReadingAgreement），任何两个不同的 >1 读数立即判冲突返回 nullopt，禁多数票。
+    ReadingAgreement<int> multi_agree;
+    bool has_multi = false;
     int view_valid_count = 0;
 
     auto observe_multi = [&](int n) noexcept {
         if (n <= 1) return;
-        if (multi_val == 0) {
-            multi_val = n;
-        } else if (multi_val != n) {
-            multi_conflict = true;
-        }
+        has_multi = true;
+        multi_agree.add(n);
     };
 
     if (own.has_value()) {
@@ -575,11 +573,8 @@ std::optional<int> vote_stack_count(std::optional<int> own,
         ++view_valid_count;
         observe_multi(*v);
     }
-    if (multi_conflict) {
-        return std::nullopt;
-    }
-    if (multi_val > 1) {
-        return multi_val;
+    if (has_multi) {
+        return multi_agree.value();
     }
     if ((own.has_value() && *own == 1) || view_valid_count > 1) {
         return 1;
@@ -651,19 +646,18 @@ int detect_creature_stars(const ImageView& cell_bgr) {
 }
 
 int vote_creature_stars(int own, const std::vector<int>& view_stars) noexcept {
-    if (own > 0) {
-        return own;
-    }
-    int unique_star = 0;
+    // PR #1939：严格多帧一致协议——0 表示未读出/被选中环遮挡；own 与各视角间一旦出现不同非零星级，
+    // 严格置未知（0），绝不盲信 own 或少数服从多数。
+    ReadingAgreement<int> agree(own > 0 ? std::optional<int>(own) : std::nullopt);
     for (int s : view_stars) {
-        if (s <= 0) continue;
-        if (unique_star == 0) {
-            unique_star = s;
-        } else if (unique_star != s) {
-            return 0;
+        if (s > 0) {
+            agree.add(s);
+            if (agree.conflict) {
+                return 0;
+            }
         }
     }
-    return unique_star;
+    return agree.value().value_or(0);
 }
 
 void render_bag_number_glyph_for_test(Image& cell_bgr,

@@ -56,6 +56,29 @@ PostChopMemoryReconcileResult compute_post_chop_memory_reconcile(
     return out;
 }
 
+void reconcile_recovery_after_advance(PostAdvanceRecoveryState& state,
+                                      LineAdvanceKind adv_kind,
+                                      bool nav_has_prev_rail_x,
+                                      std::optional<double> view_rail_x_720,
+                                      double lateral_shift_px_720) noexcept {
+    const std::optional<double> pre_advance_mem_rail_x = state.mem_rail_x_720;
+    state.return_side = 0;
+    state.return_budget = 0;
+    state.mem_rail_x_720.reset();
+
+    if (adv_kind == LineAdvanceKind::JogReverted && !nav_has_prev_rail_x) {
+        std::optional<double> anchor_rail;
+        if (view_rail_x_720.has_value() && std::isfinite(*view_rail_x_720)) {
+            anchor_rail = *view_rail_x_720;
+        } else if (pre_advance_mem_rail_x.has_value() && std::isfinite(*pre_advance_mem_rail_x)) {
+            anchor_rail = *pre_advance_mem_rail_x;
+        }
+        if (anchor_rail.has_value() && std::isfinite(lateral_shift_px_720)) {
+            state.mem_rail_x_720 = *anchor_rail + lateral_shift_px_720;
+        }
+    }
+}
+
 bool needs_post_chop_yaw_realign(bool has_rail_x,
                                  int leg_rows_720,
                                  int line_px_720,
@@ -1096,7 +1119,15 @@ public:
                                                int /*forward_steps*/,
                                                const nav::WhiteLineSnapshot& snap,
                                                VirtualJoystick& joy) override {
-        const double rail_x = snap.rail_x_720.value_or(DropPickupTracker::kPlayerTileCenterX);
+        if (snap.rail_x_720.has_value() && std::isfinite(*snap.rail_x_720)) {
+            last_rail_x_720_ = *snap.rail_x_720;
+            if (std::abs(snap.lateral_offset_720) <= nav::kRailOffRoadPx) {
+                recovery_state_.return_side = 0;
+                recovery_state_.return_budget = 0;
+            }
+        }
+        const double rail_x = snap.rail_x_720.value_or(
+            recovery_state_.mem_rail_x_720.value_or(DropPickupTracker::kPlayerTileCenterX));
         const double gone_cells = pending_step_cells_;
         pending_step_cells_ = 0.0;
 
@@ -1121,10 +1152,41 @@ public:
     nav::WhiteLineHookResult on_step_progress(int /*forward_steps*/,
                                               const nav::WhiteLineSnapshot& snap) override {
         pending_step_cells_ += snap.route.bend ? 0.75 : 1.0;
+        // PR #1803：nav.advance 正常推进后统一清空遗留横向恢复方向/预算与旧锚点。
+        nav::reconcile_recovery_after_advance(
+            recovery_state_,
+            nav::LineAdvanceKind::Forward,
+            snap.rail_x_720.has_value(),
+            snap.rail_x_720,
+            0.0);
+        if (snap.rail_x_720.has_value() && std::isfinite(*snap.rail_x_720)) {
+            last_rail_x_720_ = *snap.rail_x_720;
+        }
         return {};
     }
 
+    nav::WhiteLineHookResult on_recovery_step(int side_sign) override {
+        if (side_sign == 0) {
+            // PR #1803：overshoot-back / jog_reverted 无线分支清空遗留恢复方向与预算，并锚定 mem_rail_x。
+            nav::reconcile_recovery_after_advance(
+                recovery_state_,
+                nav::LineAdvanceKind::JogReverted,
+                /*nav_has_prev_rail_x=*/false,
+                last_rail_x_720_,
+                0.0);
+        }
+        return {};
+    }
+
+    void clear_missing_line_recovery_hint() override {
+        recovery_state_.return_side = 0;
+        recovery_state_.return_budget = 0;
+    }
+
     void on_corner_turned(int quarter_turns) override {
+        nav::reconcile_recovery_after_advance(
+            recovery_state_, nav::LineAdvanceKind::Turned, false, std::nullopt, 0.0);
+        last_rail_x_720_.reset();
         if (std::abs(quarter_turns) == 1) {
             (void)session_.tracker().record_turn(quarter_turns);
         }
@@ -1193,6 +1255,13 @@ private:
                     (void)joy.step_move(common::kPi * 0.5, 0.72, 0.22, /*release_after=*/true);
                     joy.release_all(TouchReleaseReason::Interact);
                     session_.wait(0.08);
+                    // 回退至拐角端头后按 jog_reverted 清空遗留横向恢复并锚定 mem_rail_x。
+                    nav::reconcile_recovery_after_advance(
+                        recovery_state_,
+                        nav::LineAdvanceKind::JogReverted,
+                        /*nav_has_prev_rail_x=*/false,
+                        geom.rail_x_720,
+                        0.0);
                     return false;
                 }
                 return straight;
@@ -1214,6 +1283,8 @@ private:
     TaskContext& ctx_;
     const WoodcutPickupConfig& cfg_;
     DropPickupSession& session_;
+    nav::PostAdvanceRecoveryState recovery_state_{};
+    std::optional<double> last_rail_x_720_;
     double pending_step_cells_ = 0.0;
     bool initial_back_flipped_ = false;
     bool start_dead_end_flipped_ = false;

@@ -126,6 +126,29 @@
       }
     ]
   },
+  "AllowGameCacheRead": {
+    "$kind": "switch",
+    "label": "允许只读读取游戏本地缓存地形（风险自担）",
+    "description": "全局硬上限开关（默认关闭）。关闭时所有岛屿建图与更新任务均强制禁止读取游戏本地缓存地形（BTID/NVDB），仅使用纯截图扫图；仅在手动开启本开关后，任务级的「A+B」或「B 仅缓存地形」选项才会生效。",
+    "nodes": [
+      "PetitIslandMapInit",
+      "PetitIslandMapUpdate"
+    ],
+    "param": "allow_game_cache_read",
+    "default_case": "off",
+    "names": [
+      "off",
+      "on"
+    ],
+    "values": [
+      false,
+      true
+    ],
+    "labels": [
+      "关闭（默认 · 仅使用图像识别）",
+      "开启（允许任务级缓存地形选项生效）"
+    ]
+  },
   "Global_FootprintsUnifiedPolicy": {
     "$kind": "select",
     "label": "钓鱼「络米足迹」统一领取策略",

@@ -2149,6 +2149,36 @@ void test_w3_neighbor_pref_scan_parsing_and_zero_guess_invariant() {
     EXPECT_EQ(sev.find("phase")->as_string(), std::string("neighbor_pref_scan_result"));
     EXPECT_TRUE(sev.find("settled")->find("yunguo")->as_bool(false));
     EXPECT_TRUE(sev.find("results")->find("yunguo")->find("dislike")->find("#黑色")->as_bool(false));
+
+    // 6. PR #1952 词表对齐：云果好感词表使用「肥料」替代旧「肥料袋」，且同时兼容旧字串「肥料袋/#肥料袋」归一到「#肥料」
+    {
+        bool has_fertilizer = false;
+        bool has_legacy_bag = false;
+        for (const auto& tag : yg->like_tags) {
+            if (tag == "肥料") has_fertilizer = true;
+            if (tag == "肥料袋") has_legacy_bag = true;
+        }
+        EXPECT_TRUE(has_fertilizer);
+        EXPECT_TRUE(!has_legacy_bag);
+
+        EXPECT_EQ(petit::neighbor_pref_gift_key({}, "肥料"), std::string("#肥料"));
+        EXPECT_EQ(petit::neighbor_pref_gift_key({}, "肥料袋"), std::string("#肥料"));
+        EXPECT_EQ(petit::neighbor_pref_gift_key({}, "#肥料袋"), std::string("#肥料"));
+
+        const std::vector<petit::NeighborPrefMark> legacy_marks = {
+            {false, true, "肥料袋", 900, 68},
+        };
+        const auto res_legacy = petit::resolve_pref_section_found_out(legacy_marks, {}, yg->like_tags);
+        EXPECT_TRUE(res_legacy.odd.empty());
+        EXPECT_TRUE(res_legacy.found.count("#肥料") == 1u && res_legacy.found.at("#肥料"));
+
+        const std::vector<petit::NeighborPrefMark> new_marks = {
+            {false, true, "肥料", 900, 68},
+        };
+        const auto res_new = petit::resolve_pref_section_found_out(new_marks, {}, yg->like_tags);
+        EXPECT_TRUE(res_new.odd.empty());
+        EXPECT_TRUE(res_new.found.count("#肥料") == 1u && res_new.found.at("#肥料"));
+    }
 }
 
 void test_w3_rebeier_max_stones_distinguishes_user_cap_from_exhausted() {

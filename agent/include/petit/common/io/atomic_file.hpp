@@ -6,9 +6,15 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace petit::common {
+
+// PR #1936：面向 UI/日志/报告的脱敏文件错误原因，严格剥离本机绝对路径与原始系统文本（禁用 strerror/ec.message）。
+[[nodiscard]] std::string file_error_reason(int err);
+[[nodiscard]] std::string file_error_reason_ec(const std::error_code& ec);
+[[nodiscard]] std::string file_error_reason_win32(unsigned long win_err);
 
 enum class AtomicWriteMode : std::uint8_t {
     Fast = 0, // 常规流写 + flush + 同目录原子替换（缓存/快照/检查点）

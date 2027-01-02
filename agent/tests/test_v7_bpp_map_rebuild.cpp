@@ -534,14 +534,53 @@ PETIT_TEST(BppLoadSyncedSnapshotSupportsPrivilegedNavmeshLayoutAndTerrainSourceJ
               std::string("navmesh_2_10000031_1.nav"));
     EXPECT_EQ(static_cast<int>(loaded.value.layer_paths.size()), 6);
 
+    // #1927 合规红线：默认关闭游戏缓存读取与 terrain_source=a_only；仅当全局 allow_game_cache_read=true 才放行。
+    const petit::nav::IslandMapInitConfig def_init{};
+    EXPECT_FALSE(def_init.allow_game_cache_read);
+    EXPECT_FALSE(def_init.use_game_cache_terrain);
+    EXPECT_EQ(def_init.terrain_source, std::string("a_only"));
+    EXPECT_FALSE(def_init.effective_use_game_cache_terrain());
+
+    const petit::nav::IslandMapUpdateConfig def_upd{};
+    EXPECT_FALSE(def_upd.allow_game_cache_read);
+    EXPECT_FALSE(def_upd.use_game_cache_terrain);
+    EXPECT_EQ(def_upd.terrain_source, std::string("a_only"));
+    EXPECT_FALSE(def_upd.effective_use_game_cache_terrain());
+
+    // 全局开关未开时，无论任务级传 use_game_cache_terrain=true 还是 terrain_source=b_only/a_plus_b 均强压关闭。
+    const auto blocked_b = petit::nav::IslandMapUpdateConfig::from_json(
+        R"({"use_game_cache_terrain":true,"terrain_source":"b_only"})");
+    EXPECT_EQ(blocked_b.terrain_source, std::string("b_only"));
+    EXPECT_FALSE(blocked_b.allow_game_cache_read);
+    EXPECT_FALSE(blocked_b.use_game_cache_terrain);
+    EXPECT_FALSE(blocked_b.effective_use_game_cache_terrain());
+
+    const auto blocked_init = petit::nav::IslandMapInitConfig::from_json(
+        R"({"allow_game_cache_read":"off","use_game_cache_terrain":true,"terrain_source":"a_plus_b"})");
+    EXPECT_FALSE(blocked_init.allow_game_cache_read);
+    EXPECT_FALSE(blocked_init.use_game_cache_terrain);
+
+    // 全局开启 allow_game_cache_read=true 时，任务级 b_only 放行，但 a_only 仍严格禁读缓存。
     const auto upd_b = petit::nav::IslandMapUpdateConfig::from_json(
-        R"({"use_game_cache_terrain":false,"terrain_source":"b_only"})");
+        R"({"allow_game_cache_read":true,"use_game_cache_terrain":false,"terrain_source":"b_only"})");
     EXPECT_EQ(upd_b.terrain_source, std::string("b_only"));
+    EXPECT_TRUE(upd_b.allow_game_cache_read);
     EXPECT_TRUE(upd_b.use_game_cache_terrain);
+    EXPECT_TRUE(upd_b.effective_use_game_cache_terrain());
     const auto upd_a = petit::nav::IslandMapUpdateConfig::from_json(
-        R"({"use_game_cache_terrain":true,"terrain_source":"a_only"})");
+        R"({"allow_game_cache_read":true,"use_game_cache_terrain":true,"terrain_source":"a_only"})");
     EXPECT_EQ(upd_a.terrain_source, std::string("a_only"));
     EXPECT_FALSE(upd_a.use_game_cache_terrain);
+    EXPECT_FALSE(upd_a.effective_use_game_cache_terrain());
+
+    // #1936 面向报告/UI 错误路径脱敏：bpp_map_io_parse 失败错误绝不泄露本机路径或原始系统文本。
+    const fs::path secret_missing = tmp.path / "secret_uid_1936_dir" / "missing_secret.nav";
+    const auto miss_res = bpp::read_file_bytes(secret_missing);
+    EXPECT_FALSE(miss_res.ok());
+    EXPECT_TRUE(miss_res.error.find("secret_uid_1936_dir") == std::string::npos);
+    EXPECT_TRUE(miss_res.error.find("missing_secret.nav") == std::string::npos);
+    EXPECT_TRUE(miss_res.error.find("文件或目录不存在") != std::string::npos ||
+                miss_res.error.find("系统错误") != std::string::npos);
 }
 
 PETIT_TEST(BppPrivilegedCommandsNoXmlCopyNoPermWideningAndSaltedUidHash) {

@@ -446,6 +446,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         zncc_tracker.invalidate();
     }
     const bool in_non_verify_phase =
+        !guard_lower_left &&
         !first_live_snap &&
         (bh.state != BobberState::Hit) &&
         (bh.state != BobberState::Red) &&
@@ -460,7 +461,9 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     const bool zncc_due =
         zncc_window_open && ((now - last_fish_sync_t) >= LocalFishZnccTracker::kMinTrackIntervalS);
     const bool onnx_due =
-        first_live_snap || zncc_reanchor_due || ((now - last_fish_sync_t) >= fish_sync_interval_s);
+        first_live_snap || zncc_reanchor_due ||
+        (guard_lower_left && lower_left_lost_frames > 0) ||
+        ((now - last_fish_sync_t) >= fish_sync_interval_s);
     if (has_live_fish_fn && (onnx_due || zncc_due)) {
         const auto [pred_now_x, pred_now_y] = prof.predictive_lead
             ? tracker.predict_position(now, s)
@@ -537,7 +540,46 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
         const bool was_first_live_snap = first_live_snap;
         const double fish_t0 = ctx.clock->now_s();
         AimLocalCropMatchResult match_res{};
-        if (should_use_first_snap_camera_shift_path(
+        if (guard_lower_left) {
+            // #47 海岸左下护栏：严格按首帧 145px / 跟踪 75..145px 半径关联锁定鱼影，禁止 camera-shift 跳锁远邻鱼。
+            const double ll_radius_720 = was_first_live_snap
+                ? kCoastalLowerLeftSnapRadius720
+                : coastal_lower_left_tracking_radius_720(now - last_real_fish_obs_t);
+            bool need_full_fallback = true;
+            if (local_fish_detect_fn && !fv.empty()) {
+                const Rect crop = compute_aim_local_crop_rect(
+                    pred_pt, fv.width(), fv.height(), s, kAimR24FirstSnapWindowPx720);
+                if (!crop.empty()) {
+                    match_res.crop_roi = crop;
+                    match_res.used_local_crop = true;
+                    const auto local_fishes = local_fish_detect_fn(fv, crop);
+                    const auto local_hit = select_coastal_lower_left_fish(
+                        local_fishes, pred_pt, ll_radius_720, s);
+                    if (local_hit.has_value()) {
+                        const bool near_edge = is_point_near_local_crop_edge(
+                            Point{local_hit->cx, local_hit->cy}, crop,
+                            fv.width(), fv.height(), s, kAimR24FirstSnapEdgeMarginPx720);
+                        match_res.matched = local_hit;
+                        if (!near_edge) {
+                            need_full_fallback = false;
+                        } else {
+                            match_res.fallback_due_to_edge = true;
+                        }
+                    }
+                }
+            }
+            if (need_full_fallback && live_fish_detect_fn) {
+                if (match_res.used_local_crop) {
+                    match_res.fell_back_to_full = true;
+                }
+                const auto full_fishes = live_fish_detect_fn(fv);
+                const auto full_hit = select_coastal_lower_left_fish(
+                    full_fishes, pred_pt, ll_radius_720, s);
+                if (full_hit.has_value()) {
+                    match_res.matched = full_hit;
+                }
+            }
+        } else if (should_use_first_snap_camera_shift_path(
                 prof.fast_damped_first_jump, was_first_live_snap, ever_saw_real_fish,
                 bh.state == BobberState::Miss)) {
             const bool bob_is_hit = (bh.state == BobberState::Hit);
@@ -679,6 +721,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
             stale_micro_probe_active = false;
             stale_micro_probe_steps = 0;
             fish_miss_ticks = 0;
+            lower_left_lost_frames = 0;
             last_sync_saw_fish = true;
             ever_saw_real_fish = true;
             last_real_fish_obs_t = now;
@@ -688,6 +731,21 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
             tracker.note_miss();
             if (prof.predictive_lead) {
                 (void)kalman_tracker.update(now, {}, s);
+            }
+            if (guard_lower_left) {
+                // #47 海岸左下护栏：目标鱼影失锁仅原地重看 1 帧（零推杆/禁微调），第 2 帧失锁立即撤竿。
+                ++fish_miss_ticks;
+                last_fish_sync_t = now;
+                last_sent_dx = 0.0;
+                last_sent_dy = 0.0;
+                clear_in_flight();
+                if (evaluate_coastal_lower_left_miss(lower_left_lost_frames) ==
+                    CoastalLowerLeftMissAction::Cancel) {
+                    detail::emit_info(ctx, "海岸左下护栏：左下鱼影连续失锁，取消抛竿防错锁邻鱼");
+                    return AimFlow::BreakLoop;
+                }
+                ctx.clock->sleep_s(kCoastalLowerLeftMissSleepS);
+                return AimFlow::ContinueTick;
             }
             const double d_reticle_fish_720 =
                 std::hypot(static_cast<double>(bh.center.x) - pred_now_x,
@@ -795,7 +853,9 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     const double eff_p_solid_now =
         (bh.ai_label == ReticleClass::Solid) ? std::max(ts.p_solid_now, bh.ai_confidence) : ts.p_solid_now;
     last_d_body_720 = ts.d_body_720;
-    ts.reticle_solid_verified = is_verified_solid_reticle(bh, ts.d_body_720);
+    ts.reticle_solid_verified =
+        is_verified_solid_reticle(bh, ts.d_body_720) &&
+        coastal_lower_left_hit_allowed(guard_lower_left, ts.d_body_720, lower_left_lost_frames);
     if (bh.state == BobberState::Hit) {
         stale_micro_probe_active = false;
     }
@@ -911,6 +971,7 @@ AimFlow AimSession::run_observe_and_sync_step(AimTickState& ts) {
     const bool geometric_candidate =
         !prof.verify_fish_before_release && (bh.state == BobberState::Miss) &&
         geom_strong_solid_ring && ai_allows_geom_solid && geom_obs_fresh &&
+        coastal_lower_left_hit_allowed(guard_lower_left, ts.d_body_720, lower_left_lost_frames) &&
         (ts.d_body_720 <= (prof.strict_geometric_candidate ? 18.0 : 20.0));
     miss_center_streak = geometric_candidate ? (miss_center_streak + 1) : 0;
     if (geometric_candidate && miss_center_streak >= 2) {

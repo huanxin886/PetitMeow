@@ -40,11 +40,16 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     // NAV-14：terrain_source="b_only" 走真实离线纯 B 地形增量更新与原子发布，零开图零触控，
     // 并严守 NAV-03 视觉岛保护红线（绝不覆盖任何已有 A/A+B 视觉地图目录）。
     if (cfg.terrain_source == "b_only") {
+        if (!cfg.effective_use_game_cache_terrain()) {
+            petit::detail::emit_err(
+                ctx, "纯 B 档增量更新已拦截：全局开关 AllowGameCacheRead 未开启，禁止读取游戏本地缓存地形");
+            return false;
+        }
         if (ctx.should_stop()) return false;
         petit::detail::emit_info(ctx, "开始岛屿地图增量更新（档位=B 纯游戏缓存）：离线解析 NVDB + BTID 地形……");
         BppTerrainProbe bpp_probe = probe_bpp_terrain(
             ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
-            cfg.game_cache_cell_px, /*enabled=*/true, /*ocr_uid=*/{}, cfg.package);
+            cfg.game_cache_cell_px, cfg.effective_use_game_cache_terrain(), /*ocr_uid=*/{}, cfg.package);
         if (!bpp_probe.available) {
             petit::detail::emit_err(ctx, "纯 B 档增量更新失败：未读到可用的 BPP 游戏缓存地形（" + bpp_probe.error + "）");
             return false;
@@ -260,7 +265,7 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
 
     BppTerrainProbe bpp_probe = probe_bpp_terrain(
         ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
-        cfg.game_cache_cell_px, cfg.use_game_cache_terrain, upd_ocr_uid, cfg.package);
+        cfg.game_cache_cell_px, cfg.effective_use_game_cache_terrain(), upd_ocr_uid, cfg.package);
     const int target_bpp_w = (bpp_probe.available && bpp_probe.fusion.model.cols > 0)
                                  ? bpp_probe.fusion.model.cols
                                  : bpp::kWorldGridWidth;

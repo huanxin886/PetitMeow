@@ -1,4 +1,5 @@
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -245,6 +246,40 @@ void test_atomic_file_write() {
         expect_true(fs::exists(manual_tmp, ec), "temp file exists before guard scope ends");
     }
     expect_true(!fs::exists(manual_tmp, ec), "TempFileGuard removes uncommitted temp file");
+
+    // #1936 file_error_reason 中文脱敏原因映射与错误路径脱敏校验
+    expect_true(file_error_reason(0) == "系统未提供错误码", "file_error_reason(0)");
+    expect_true(file_error_reason(ENOSPC) == "磁盘空间不足", "file_error_reason(ENOSPC)");
+    expect_true(file_error_reason(EACCES) == "访问被拒绝", "file_error_reason(EACCES)");
+    expect_true(file_error_reason(EPERM) == "访问被拒绝", "file_error_reason(EPERM)");
+    expect_true(file_error_reason(EBUSY) == "被别的程序占用", "file_error_reason(EBUSY)");
+    expect_true(file_error_reason(EDEADLK) == "被别的程序占用，等了约 10 秒仍未释放", "file_error_reason(EDEADLK)");
+    expect_true(file_error_reason(ENOENT) == "文件或目录不存在", "file_error_reason(ENOENT)");
+    expect_true(file_error_reason(99999) == "系统错误 99999", "file_error_reason(unknown)");
+    expect_true(file_error_reason_win32(0ul) == "系统未提供错误码", "file_error_reason_win32(0)");
+    expect_true(file_error_reason_win32(112ul) == "磁盘空间不足", "file_error_reason_win32(ERROR_DISK_FULL)");
+    expect_true(file_error_reason_win32(5ul) == "访问被拒绝", "file_error_reason_win32(ERROR_ACCESS_DENIED)");
+    expect_true(file_error_reason_win32(32ul) == "被别的程序占用", "file_error_reason_win32(ERROR_SHARING_VIOLATION)");
+    expect_true(file_error_reason_win32(2ul) == "文件或目录不存在", "file_error_reason_win32(ERROR_FILE_NOT_FOUND)");
+
+    // 失败错误信息严禁泄露绝对路径、私密目录名、文件名或 .tmp 路径
+    const fs::path secret_missing = root.path / "secret_user_1936" / "missing_parent" / "secret_target.json";
+    err.clear();
+    expect_true(!write_file_atomic(secret_missing, std::string_view("x"),
+                                   AtomicWriteMode::Fast, &err, /*create_parent_dirs=*/false),
+                "atomic missing parent fails cleanly");
+    expect_true(!err.empty(), "atomic missing parent sets sanitized error");
+    expect_true(err.find("secret_user_1936") == std::string::npos, "error must not leak parent dir name");
+    expect_true(err.find("secret_target.json") == std::string::npos, "error must not leak target filename");
+    expect_true(err.find(".tmp.") == std::string::npos, "error must not leak temp filename");
+    expect_true(err.find("文件或目录不存在") != std::string::npos || err.find("系统错误") != std::string::npos,
+                "error uses sanitized Chinese reason");
+
+    err.clear();
+    expect_true(!write_file_atomic(dir_target, std::string_view("x"), AtomicWriteMode::Durable, &err),
+                "atomic dir target fails cleanly");
+    expect_true(err.find("existing_dir") == std::string::npos, "dir target error must not leak dir name");
+    expect_true(err.find(".tmp.") == std::string::npos, "dir target error must not leak temp path");
 }
 
 void test_npy_reader() {

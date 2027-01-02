@@ -1035,6 +1035,202 @@ PETIT_TEST(furniture_dyeing_confirm_roi_and_wait_modal_bottom_safety_hard_block)
     }
 }
 
+// ============================================================================
+// 10. PR #1918 增强：<8 色有效色块跳过空槽 + selected_ring 锁定家具 (row,col) + 面板滑入静止 abs(dx)<=2
+// ============================================================================
+
+PETIT_TEST(furniture_dyeing_pr1918_present_blocks_locked_cell_and_panel_settle) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1) <8 色家具：仅绘制 0, 1, 2 三个有效色块，3..7 留空（面板底色）
+    auto make_partial_palette_frame = [&](int present_count, int selected_idx, int panel_x_offset) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24);
+        img.fill_bgr(175, 195, 210);
+        petit::Rect panel = mapper.map_roi({petit::Anchor::CenterRight, -355.0 + panel_x_offset, -245.0, 310.0, 445.0})
+                                .clamped(1280, 720);
+        img.fill_rect_bgr(panel, 44, 48, 56);
+        const auto slots = petit::compute_dye_palette_slots(panel);
+        for (int i = 0; i < present_count; ++i) {
+            const auto& slot = slots[static_cast<std::size_t>(i)];
+            const auto& col = kSwatchColorsBgr[static_cast<std::size_t>(i)];
+            if (i == selected_idx) {
+                const petit::Rect outer{slot.box.x - 4, slot.box.y - 4, slot.box.w + 8, slot.box.h + 8};
+                draw_rect_border(img, outer, 4, 45, 196, 246);
+            }
+            img.fill_rect_bgr(slot.box, col[0], col[1], col[2]);
+        }
+        const petit::Rect confirm_box = mapper.map_roi({petit::Anchor::BottomRight, -305.0, -100.0, 210.0, 52.0})
+                                            .clamped(1280, 720);
+        img.fill_rect_bgr(confirm_box, 42, 46, 52);
+        img.fill_rect_bgr({confirm_box.x + confirm_box.w / 4, confirm_box.y + confirm_box.h / 3,
+                           confirm_box.w / 2, std::max(4, confirm_box.h / 3)},
+                          235, 240, 245);
+        return img;
+    };
+
+    const std::vector<petit::OcrHit> confirm_hits = {{"确认", {1030, 632, 96, 30}, 0.98}};
+    const petit::Image three_color = make_partial_palette_frame(3, 1, 0);
+    const auto det3 = petit::detect_dye_palette(three_color.view(), mapper, &confirm_hits);
+    EXPECT_TRUE(det3.valid);
+    EXPECT_EQ(det3.present_blocks.size(), 3u);
+    EXPECT_EQ(det3.present_blocks[0], 0);
+    EXPECT_EQ(det3.present_blocks[1], 1);
+    EXPECT_EQ(det3.present_blocks[2], 2);
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_EQ(det3.slots[static_cast<std::size_t>(i)].present, (i < 3));
+    }
+    EXPECT_TRUE(det3.selected_index.has_value() && *det3.selected_index == 1);
+    // 按 present_blocks 轮换：1 -> 2 -> 0 -> 1，绝不点击空槽 3..7
+    EXPECT_EQ(petit::pick_next_dye_color_index(1, std::nullopt, std::nullopt, true, det3.present_blocks), 2);
+    EXPECT_EQ(petit::pick_next_dye_color_index(2, 2, std::nullopt, false, det3.present_blocks), 0);
+    EXPECT_EQ(petit::pick_next_dye_color_index(0, 0, std::nullopt, false, det3.present_blocks), 1);
+
+    // 2) 面板滑入静止判定：abs(dx) <= 2 才放行
+    EXPECT_FALSE(petit::is_dye_palette_panel_settled(std::nullopt, 925));
+    EXPECT_FALSE(petit::is_dye_palette_panel_settled(1040, 980));
+    EXPECT_FALSE(petit::is_dye_palette_panel_settled(980, 925));
+    EXPECT_TRUE(petit::is_dye_palette_panel_settled(925, 927));
+    EXPECT_TRUE(petit::is_dye_palette_panel_settled(925, 923));
+    EXPECT_TRUE(petit::is_dye_palette_panel_settled(925, 925));
+
+    // 3) 端到端：第 0 轮背包选中第 2 格 (0, 1)（selected_ring）+ 3 色面板先滑入再静止 ->
+    //    滑入期间零点击，色块仅在 {0,1,2} 内轮换，且第 2 轮返回背包后严格点回 (0, 1) 而非 cards.front() (0, 0)！
+    enum class SimScreen { Backpack, DyePalette, ConfirmModal, SuccessPage };
+    const petit::Rect panel_settled = mapper.map_roi({petit::Anchor::CenterRight, -355.0, -245.0, 310.0, 445.0});
+    const auto slots = petit::compute_dye_palette_slots(panel_settled);
+    const petit::Rect confirm_box{1015, 625, 130, 44};
+    const petit::Rect apply_box{720, 440, 110, 34};
+    const petit::Rect accept_box{590, 610, 100, 32};
+    const petit::Rect dye_btn_box{640, 566, 80, 28};
+    const petit::Rect card0_box{919 - 32, 102 - 32, 64, 64};
+    const petit::Rect card1_box{988 - 32, 102 - 32, 64, 64};
+
+    auto make_bag_with_ring = [&](std::optional<int> ring_col, bool dye_lit) {
+        petit::Image img = make_backpack_furniture_frame(true, dye_lit, true);
+        if (ring_col.has_value()) {
+            const int cx = (*ring_col == 0) ? 919 : 988;
+            const petit::Rect box{cx - 32, 102 - 32, 64, 64};
+            // 背包选中暖白/金色亮环（对齐 kBagRingBgr = {226, 254, 254}）
+            draw_rect_border(img, box, 2, 226, 254, 254);
+        }
+        return img;
+    };
+
+    SimScreen screen = SimScreen::Backpack;
+    std::optional<int> bag_ring_col = 1; // 初始即选中第 2 格 (0, 1)
+    bool bag_dye_lit = true;
+    int palette_frame_in_round = 0;
+    int current_color = 1;
+    int pending_color = 1;
+    int clicks_during_slide = 0;
+    int card0_clicks = 0;
+    int card1_clicks = 0;
+    std::vector<int> clicked_colors;
+
+    RecordingTouch touch_backend;
+    touch_backend.on_click = [&](int x, int y) {
+        if (screen == SimScreen::Backpack) {
+            if (rect_contains(card0_box, x, y)) {
+                ++card0_clicks;
+                bag_ring_col = 0;
+                bag_dye_lit = true;
+                return;
+            }
+            if (rect_contains(card1_box, x, y)) {
+                ++card1_clicks;
+                bag_ring_col = 1;
+                bag_dye_lit = true;
+                return;
+            }
+            if (bag_dye_lit && rect_contains(dye_btn_box, x, y)) {
+                screen = SimScreen::DyePalette;
+                palette_frame_in_round = 0;
+                return;
+            }
+        } else if (screen == SimScreen::DyePalette) {
+            // 前 2 帧面板仍在滑入（offset=80, 35），绝不允许提前点击
+            if (palette_frame_in_round <= 2) {
+                ++clicks_during_slide;
+            }
+            for (int i = 0; i < 8; ++i) {
+                if (rect_contains(slots[static_cast<std::size_t>(i)].box, x, y)) {
+                    pending_color = i;
+                    clicked_colors.push_back(i);
+                    return;
+                }
+            }
+            if (rect_contains(confirm_box, x, y)) {
+                screen = SimScreen::ConfirmModal;
+                return;
+            }
+        } else if (screen == SimScreen::ConfirmModal && rect_contains(apply_box, x, y)) {
+            current_color = pending_color;
+            screen = SimScreen::SuccessPage;
+            return;
+        } else if (screen == SimScreen::SuccessPage && rect_contains(accept_box, x, y)) {
+            // 收下回到背包且取消亮环，迫使下一轮必须凭锁定 (0, 1) 点回第 2 格
+            screen = SimScreen::Backpack;
+            bag_ring_col.reset();
+            bag_dye_lit = false;
+            return;
+        }
+    };
+
+    FnFrameSource frames([&]() -> petit::Image {
+        if (screen == SimScreen::Backpack) {
+            return make_bag_with_ring(bag_ring_col, bag_dye_lit);
+        }
+        if (screen == SimScreen::DyePalette) {
+            ++palette_frame_in_round;
+            int offset = 0;
+            if (palette_frame_in_round == 1) offset = 80;
+            else if (palette_frame_in_round == 2) offset = 35;
+            return make_partial_palette_frame(3, current_color, offset);
+        }
+        if (screen == SimScreen::ConfirmModal) return make_confirm_modal_frame();
+        return make_success_page_frame();
+    });
+
+    FnOcrProvider ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        std::vector<petit::OcrHit> out;
+        auto add_if = [&](const char* txt, const petit::Rect& box) {
+            if (rect_overlaps(roi, box)) out.push_back({txt, box, 0.97});
+        };
+        if (screen == SimScreen::Backpack) {
+            add_if("家具", {880, 22, 80, 32});
+            if (bag_dye_lit) add_if("染色", dye_btn_box);
+        } else if (screen == SimScreen::DyePalette) {
+            add_if("确认", confirm_box);
+        } else if (screen == SimScreen::ConfirmModal) {
+            add_if("是否消耗 1 个色彩罐头应用本次染色？", {420, 260, 440, 36});
+            add_if("取消", {460, 440, 90, 34});
+            add_if("应用", apply_box);
+        } else if (screen == SimScreen::SuccessPage) {
+            add_if("收下", accept_box);
+        }
+        return out;
+    });
+
+    SimClock clock;
+    petit::TouchGuard touch_guard(touch_backend, petit::BackendCapability{}, &clock);
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch_guard;
+    ctx.clock = &clock;
+    ctx.ocr = &ocr;
+    ctx.mapper = &mapper;
+
+    const auto res = petit::run_furniture_dyeing_detailed(ctx, make_fast_cfg(/*rounds=*/2));
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.completed_rounds, 2);
+    EXPECT_EQ(clicks_during_slide, 0);
+    EXPECT_EQ(card0_clicks, 0);   // 严禁盲点 cards.front() (0, 0)！
+    EXPECT_TRUE(card1_clicks >= 1); // 第 2 轮精准点回锁定的 (0, 1)！
+    EXPECT_EQ(clicked_colors.size(), 2u);
+    EXPECT_EQ(clicked_colors[0], 2); // 1 -> 2
+    EXPECT_EQ(clicked_colors[1], 0); // 2 -> 0（跳过空槽 3..7！）
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

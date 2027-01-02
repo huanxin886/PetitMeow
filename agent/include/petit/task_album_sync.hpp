@@ -126,6 +126,27 @@ bool is_album_card_unlocked_color(const ImageView& frame_bgr,
                                   const Rect& text_box,
                                   const CoordMapper& mapper);
 
+// PR #1939：万象图鉴单格多帧观测（名称与同帧 MAX 徽标成对绑定）。
+struct AlbumCellObservation {
+    std::string resolved_name; // 空表示本帧未读出确定名称
+    bool guessed = false;      // 模糊猜测名称不得用于自动采信 MAX
+    bool low_confidence = false;
+    bool has_max_badge = false;
+};
+
+struct AlbumCellAgreedResult {
+    std::string name;         // 严格一致时为确定规范名；多帧名称冲突时置空（未知）
+    bool conflict = false;    // 不同帧读出不同非空名称时为 true（严禁少数服从多数）
+    bool radiant_max = false; // 仅当存在同帧「精确非猜测名称 == 最终一致名」且 has_max_badge==true 时为 true
+    bool guessed = false;
+};
+
+// PR #1939 严格多帧一致协议 + 万象 MAX 同帧成对采信：
+// 1) 不同帧读出不同非空名称时严格判冲突并置未知（禁止少数服从多数误判）；
+// 2) MAX 徽标必须与同一帧的精确非猜测名称成对采信，绝不跨不同名称或无名帧迁移 MAX 证据。
+[[nodiscard]] AlbumCellAgreedResult reconcile_album_cell_observations(
+    const std::vector<AlbumCellObservation>& observations);
+
 // 对齐上游 PR #1917：仅检查生物名称上方「棕色笔刷包围掩膜」内部的金字 MAX 徽标，
 // 避免金色底盘干扰导致漏识或误判。
 bool is_album_creature_radiant_max(const ImageView& frame_bgr,

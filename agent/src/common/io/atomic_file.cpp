@@ -4,7 +4,6 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <cstring>
 #include <fstream>
 #include <system_error>
 
@@ -23,6 +22,77 @@
 #endif
 
 namespace petit::common {
+
+std::string file_error_reason(int err) {
+    if (err == 0) {
+        return "系统未提供错误码";
+    }
+#ifdef EDEADLK
+    if (err == EDEADLK) {
+        return "被别的程序占用，等了约 10 秒仍未释放";
+    }
+#endif
+    if (err == EBUSY
+#ifdef ETXTBSY
+        || err == ETXTBSY
+#endif
+    ) {
+        return "被别的程序占用";
+    }
+    if (err == ENOSPC
+#ifdef EDQUOT
+        || err == EDQUOT
+#endif
+    ) {
+        return "磁盘空间不足";
+    }
+    if (err == EACCES || err == EPERM
+#ifdef EROFS
+        || err == EROFS
+#endif
+    ) {
+        return "访问被拒绝";
+    }
+    if (err == ENOENT) {
+        return "文件或目录不存在";
+    }
+    return "系统错误 " + std::to_string(err);
+}
+
+std::string file_error_reason_win32(unsigned long win_err) {
+    if (win_err == 0ul) {
+        return "系统未提供错误码";
+    }
+    // 32=ERROR_SHARING_VIOLATION, 33=ERROR_LOCK_VIOLATION
+    if (win_err == 32ul || win_err == 33ul) {
+        return "被别的程序占用";
+    }
+    // 39=ERROR_HANDLE_DISK_FULL, 112=ERROR_DISK_FULL
+    if (win_err == 39ul || win_err == 112ul) {
+        return "磁盘空间不足";
+    }
+    // 5=ERROR_ACCESS_DENIED, 19=ERROR_WRITE_PROTECT
+    if (win_err == 5ul || win_err == 19ul) {
+        return "访问被拒绝";
+    }
+    // 2=ERROR_FILE_NOT_FOUND, 3=ERROR_PATH_NOT_FOUND
+    if (win_err == 2ul || win_err == 3ul) {
+        return "文件或目录不存在";
+    }
+    return "系统错误 " + std::to_string(win_err);
+}
+
+std::string file_error_reason_ec(const std::error_code& ec) {
+    if (!ec) {
+        return "系统未提供错误码";
+    }
+#ifdef _WIN32
+    if (ec.category() == std::system_category()) {
+        return file_error_reason_win32(static_cast<unsigned long>(ec.value()));
+    }
+#endif
+    return file_error_reason(ec.value());
+}
 
 namespace {
 
@@ -46,22 +116,32 @@ bool write_temp_fast(const std::filesystem::path& tmp_path,
                      const void* data,
                      std::size_t size,
                      std::string* err_out) {
+    errno = 0;
     std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) {
-        set_err(err_out, "cannot create temp file: " + tmp_path.generic_string());
+        set_err(err_out, "无法创建临时文件：" + file_error_reason(errno));
         return false;
     }
     if (size > 0) {
+        errno = 0;
         ofs.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+        if (!ofs.good()) {
+            const int write_err = errno;
+            set_err(err_out, "写入临时文件失败：" + file_error_reason(write_err));
+            return false;
+        }
     }
+    errno = 0;
     ofs.flush();
     if (!ofs.good()) {
-        set_err(err_out, "temp file write failed: " + tmp_path.generic_string());
+        const int flush_err = errno;
+        set_err(err_out, "写入临时文件失败：" + file_error_reason(flush_err));
         return false;
     }
+    errno = 0;
     ofs.close();
     if (ofs.fail()) {
-        set_err(err_out, "temp file close failed: " + tmp_path.generic_string());
+        set_err(err_out, "关闭临时文件失败：" + file_error_reason(errno));
         return false;
     }
     return true;
@@ -89,8 +169,7 @@ bool write_temp_durable(const std::filesystem::path& tmp_path,
         if (out_already_exists != nullptr && last_err == ERROR_FILE_EXISTS) {
             *out_already_exists = true;
         }
-        set_err(err_out, "CreateFileW failed (err=" + std::to_string(last_err) + "): " +
-                             tmp_path.generic_string());
+        set_err(err_out, "创建临时文件失败：" + file_error_reason_win32(last_err));
         return false;
     }
     struct HandleCloser {
@@ -108,22 +187,19 @@ bool write_temp_durable(const std::filesystem::path& tmp_path,
         const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - offset, 0x40000000u));
         DWORD written = 0;
         if (!::WriteFile(handle, bytes + offset, chunk, &written, nullptr) || written == 0) {
-            set_err(err_out, "WriteFile failed (err=" + std::to_string(::GetLastError()) + "): " +
-                                 tmp_path.generic_string());
+            set_err(err_out, "写入临时文件失败：" + file_error_reason_win32(::GetLastError()));
             return false;
         }
         offset += static_cast<std::size_t>(written);
     }
     if (!::FlushFileBuffers(handle)) {
-        set_err(err_out, "FlushFileBuffers failed (err=" + std::to_string(::GetLastError()) + "): " +
-                             tmp_path.generic_string());
+        set_err(err_out, "刷盘临时文件失败：" + file_error_reason_win32(::GetLastError()));
         return false;
     }
     const BOOL closed = ::CloseHandle(handle);
     closer.h = INVALID_HANDLE_VALUE;
     if (closed == 0) {
-        set_err(err_out, "CloseHandle failed (err=" + std::to_string(::GetLastError()) + "): " +
-                             tmp_path.generic_string());
+        set_err(err_out, "关闭临时文件失败：" + file_error_reason_win32(::GetLastError()));
         return false;
     }
     return true;
@@ -134,8 +210,7 @@ bool write_temp_durable(const std::filesystem::path& tmp_path,
         if (out_already_exists != nullptr && open_errno == EEXIST) {
             *out_already_exists = true;
         }
-        set_err(err_out, "open temp file failed (" + std::string(std::strerror(open_errno)) + "): " +
-                             tmp_path.generic_string());
+        set_err(err_out, "创建临时文件失败：" + file_error_reason(open_errno));
         return false;
     }
     struct FdCloser {
@@ -155,12 +230,11 @@ bool write_temp_durable(const std::filesystem::path& tmp_path,
             if (errno == EINTR) {
                 continue;
             }
-            set_err(err_out, "write temp file failed (" + std::string(std::strerror(errno)) + "): " +
-                                 tmp_path.generic_string());
+            set_err(err_out, "写入临时文件失败：" + file_error_reason(errno));
             return false;
         }
         if (n == 0) {
-            set_err(err_out, "write temp file returned 0: " + tmp_path.generic_string());
+            set_err(err_out, "写入临时文件未推进（返回 0 字节）");
             return false;
         }
         offset += static_cast<std::size_t>(n);
@@ -169,15 +243,13 @@ bool write_temp_durable(const std::filesystem::path& tmp_path,
         if (errno == EINTR) {
             continue;
         }
-        set_err(err_out, "fsync temp file failed (" + std::string(std::strerror(errno)) + "): " +
-                             tmp_path.generic_string());
+        set_err(err_out, "刷盘临时文件失败：" + file_error_reason(errno));
         return false;
     }
     const int rc = ::close(fd);
     closer.f = -1;
     if (rc != 0) {
-        set_err(err_out, "close temp file failed (" + std::string(std::strerror(errno)) + "): " +
-                             tmp_path.generic_string());
+        set_err(err_out, "关闭临时文件失败：" + file_error_reason(errno));
         return false;
     }
     return true;
@@ -209,11 +281,11 @@ bool write_temp_file(const std::filesystem::path& tmp_path,
         err_out->clear();
     }
     if (tmp_path.empty()) {
-        set_err(err_out, "empty temp file path");
+        set_err(err_out, "临时文件路径为空");
         return false;
     }
     if (size > 0 && data == nullptr) {
-        set_err(err_out, "null data with non-zero size");
+        set_err(err_out, "写入数据为空但长度非零");
         return false;
     }
     if (mode == AtomicWriteMode::Durable) {
@@ -230,7 +302,7 @@ bool atomic_replace_file(const std::filesystem::path& tmp_path,
         err_out->clear();
     }
     if (tmp_path.empty() || target_path.empty()) {
-        set_err(err_out, "empty path for atomic replace");
+        set_err(err_out, "原子替换文件路径为空");
         return false;
     }
 #ifdef _WIN32
@@ -241,8 +313,7 @@ bool atomic_replace_file(const std::filesystem::path& tmp_path,
     const std::wstring wdst = target_path.wstring();
     if (::MoveFileExW(wtmp.c_str(), wdst.c_str(),
                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
-        set_err(err_out, "MoveFileExW failed (err=" + std::to_string(::GetLastError()) + "): " +
-                             target_path.generic_string());
+        set_err(err_out, "原子替换目标文件失败：" + file_error_reason_win32(::GetLastError()));
         return false;
     }
     return true;
@@ -250,7 +321,7 @@ bool atomic_replace_file(const std::filesystem::path& tmp_path,
     std::error_code ec;
     std::filesystem::rename(tmp_path, target_path, ec);
     if (ec) {
-        set_err(err_out, "rename failed (" + ec.message() + "): " + target_path.generic_string());
+        set_err(err_out, "原子替换目标文件失败：" + file_error_reason_ec(ec));
         return false;
     }
 #ifdef O_DIRECTORY
@@ -281,19 +352,18 @@ bool write_file_atomic(const std::filesystem::path& target_path,
         err_out->clear();
     }
     if (target_path.empty()) {
-        set_err(err_out, "empty target path");
+        set_err(err_out, "目标文件路径为空");
         return false;
     }
     if (size > 0 && data == nullptr) {
-        set_err(err_out, "null data with non-zero size");
+        set_err(err_out, "写入数据为空但长度非零");
         return false;
     }
     if (create_parent_dirs && target_path.has_parent_path()) {
         std::error_code ec;
         std::filesystem::create_directories(target_path.parent_path(), ec);
         if (ec) {
-            set_err(err_out, "create parent directories failed (" + ec.message() + "): " +
-                                 target_path.parent_path().generic_string());
+            set_err(err_out, "创建父目录失败：" + file_error_reason_ec(ec));
             return false;
         }
     }

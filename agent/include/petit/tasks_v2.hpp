@@ -438,7 +438,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const LocalFishDetectFn& local_fish_detect_fn = {},
     const std::function<bool(const ImageView&, Point)>& authorize_release = {},
     bool use_onnx = true,
-    std::optional<Point> player_feet = std::nullopt);
+    std::optional<Point> player_feet = std::nullopt,
+    bool coastal_patrol = false);
 
 inline constexpr double kReacquireFishRadiusPx720 = 145.0;
 

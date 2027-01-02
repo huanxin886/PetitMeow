@@ -242,7 +242,8 @@ AimSession::AimSession(TaskContext& ctx_in,
                        const LocalFishDetectFn& local_fish_detect_fn_in,
                        const std::function<bool(const ImageView&, Point)>& authorize_release_in,
                        bool use_onnx_in,
-                       std::optional<Point> player_feet_in)
+                       std::optional<Point> player_feet_in,
+                       bool coastal_patrol_in)
     : ctx(ctx_in),
       target_xy(target_xy_in),
       fallback_hold_s(fallback_hold_s_in),
@@ -257,6 +258,7 @@ AimSession::AimSession(TaskContext& ctx_in,
       authorize_release(authorize_release_in),
       use_onnx(use_onnx_in),
       player_feet(player_feet_in),
+      coastal_patrol(coastal_patrol_in),
       hot(active_pond_hot_tuning()),
       prof(resolve_effective_aim_cast_profile(cast_strategy_in, ctx_in.resolver)),
       verify_step_prof(load_fishing_tuning_profile(ctx_in.resolver)->cast_aim.aim_verify_step),
@@ -319,6 +321,11 @@ AimSession::AimSession(TaskContext& ctx_in,
     safe_y0 = std::clamp(safe.y, 0, frame_h - 1);
     safe_x1 = std::clamp(safe.right() - 1, safe_x0, frame_w - 1);
     safe_y1 = std::clamp(safe.bottom() - 1, safe_y0, frame_h - 1);
+    const double target_x_720 = static_cast<double>(target_xy.x - safe_x0) / s;
+    const double target_y_720 = static_cast<double>(target_xy.y - safe_y0) / s;
+    const double mid_x_720 = (static_cast<double>(safe_x1 - safe_x0 + 1) * 0.5) / s;
+    guard_lower_left = should_enable_coastal_lower_left_guard(
+        coastal_patrol, strict_hit, target_x_720, target_y_720, mid_x_720);
     // 独立触控拖拽边界：避开左半屏移动摇杆区（实测 x<=412 触控重置）与顶栏，严禁污染 safe_x0/y0 鱼影屏幕目标区。
     const int min_dx = static_cast<int>(std::lround(std::clamp(hot.min_drag_x_720, 280.0, 960.0) * s));
     const int min_dy = static_cast<int>(std::lround(std::clamp(hot.min_drag_y_720, 40.0, 320.0) * s));
@@ -1045,7 +1052,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const LocalFishDetectFn& local_fish_detect_fn,
     const std::function<bool(const ImageView&, Point)>& authorize_release,
     bool use_onnx,
-    std::optional<Point> player_feet) {
+    std::optional<Point> player_feet,
+    bool coastal_patrol) {
     (void)cancel_down;
     (void)coast_side;
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return AimCastOutcome{};
@@ -1053,7 +1061,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     aim_internal::AimSession session(
         ctx, target_xy, fallback_hold_s, timeout_s, strict_hit, guard_competitor, canal_mask_small,
         live_fish_detect_fn, std::move(initial_fish_velocity), cast_strategy, local_fish_detect_fn,
-        authorize_release, use_onnx, player_feet);
+        authorize_release, use_onnx, player_feet, coastal_patrol);
     return session.run();
 }
 

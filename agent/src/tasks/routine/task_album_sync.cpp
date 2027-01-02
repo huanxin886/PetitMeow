@@ -1220,6 +1220,42 @@ bool scan_extended_major_category(TaskContext& ctx,
 
 }  // namespace
 
+AlbumCellAgreedResult reconcile_album_cell_observations(
+    const std::vector<AlbumCellObservation>& observations) {
+    AlbumCellAgreedResult out{};
+    std::string agreed_name;
+    bool has_exact_name = false;
+    bool has_paired_max = false;
+
+    for (const auto& obs : observations) {
+        if (obs.low_confidence || obs.resolved_name.empty()) {
+            // 缺失或低置信帧不提供名称信息，且其 MAX 徽标绝不得跨帧迁移给其他帧的名称。
+            continue;
+        }
+        if (agreed_name.empty()) {
+            agreed_name = obs.resolved_name;
+        } else if (agreed_name != obs.resolved_name) {
+            // PR #1939：多视图名称冲突严格置未知，严禁少数服从多数。
+            out.name.clear();
+            out.conflict = true;
+            out.radiant_max = false;
+            out.guessed = false;
+            return out;
+        }
+        if (!obs.guessed) {
+            has_exact_name = true;
+            if (obs.has_max_badge) {
+                has_paired_max = true;
+            }
+        }
+    }
+
+    out.name = std::move(agreed_name);
+    out.guessed = !out.name.empty() && !has_exact_name;
+    out.radiant_max = !out.name.empty() && has_paired_max;
+    return out;
+}
+
 bool is_album_creature_radiant_max(const ImageView& frame_bgr,
                                    const Rect& text_box,
                                    const CoordMapper& mapper) {
@@ -1794,6 +1830,58 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
 
         Image prev_frame;
         int stable_streak = 0;
+        struct StationarySlotObs {
+            Point center{};
+            std::vector<AlbumCellObservation> views;
+        };
+        std::vector<StationarySlotObs> stationary_slots;
+        std::vector<AlbumCellObservation> stationary_unboxed;
+        int stationary_first_page = -1;
+        bool stationary_recorded = false;
+        const int slot_match_tol_px = std::max(10, static_cast<int>(std::lround(18.0 * ctx.mapper->scale())));
+
+        // 仅在翻页或当前分类收尾时统一提交静止页内无冲突格位，绝不因后页冲突全局抹除前页已合法确认物种。
+        auto commit_agreed = [&](const AlbumCellAgreedResult& agreed, std::vector<std::string>& out_names) {
+            if (agreed.conflict || agreed.name.empty()) return;
+            if (tab_seen_names.insert(agreed.name).second) {
+                tab_tel.names.push_back(agreed.name);
+            }
+            if (seen_names.insert(agreed.name).second) {
+                out_names.push_back(agreed.name);
+                res.collected_names.push_back(agreed.name);
+            }
+            // 对齐上游 PR #1917 + #1939：仅在同帧精确匹配且检测到棕色笔刷金字 MAX、
+            // 且同格多视图无名称冲突时自动补记焕彩。
+            if (agreed.radiant_max) {
+                if (tab_seen_radiant.insert(agreed.name).second) {
+                    tab_tel.radiant_names.push_back(agreed.name);
+                }
+                if (seen_radiant_names.insert(agreed.name).second) {
+                    res.radiant_species.push_back(agreed.name);
+                }
+            }
+        };
+
+        auto flush_stationary_slots = [&]() {
+            if (!stationary_recorded && stationary_slots.empty() && stationary_unboxed.empty()) {
+                stationary_first_page = -1;
+                return;
+            }
+            std::vector<std::string> flushed_names;
+            for (const auto& sl : stationary_slots) {
+                commit_agreed(reconcile_album_cell_observations(sl.views), flushed_names);
+            }
+            for (const auto& obs : stationary_unboxed) {
+                commit_agreed(reconcile_album_cell_observations({obs}), flushed_names);
+            }
+            if (stationary_first_page >= 0) {
+                emit_album_progress(ctx, cat, stationary_first_page, flushed_names);
+            }
+            stationary_slots.clear();
+            stationary_unboxed.clear();
+            stationary_first_page = -1;
+            stationary_recorded = false;
+        };
 
         for (int page = 0; page < cfg.max_pages_per_category; ++page) {
             PETIT_OP_ROUND(ctx);
@@ -1817,6 +1905,11 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
                 --page;
                 continue;
             }
+            const bool same_page_as_prev =
+                !prev_frame.empty() && album_grid_frame_delta(prev_frame.view(), fv) < kStableDeltaThreshold;
+            if (!same_page_as_prev) {
+                flush_stationary_slots();
+            }
             const Rect grid_roi = album_grid_ocr_roi(*ctx.mapper);
             const auto hits = ctx.ocr->recognize(fv, grid_roi);
 
@@ -1830,9 +1923,12 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
                 continue;
             }
 
-            std::vector<std::string> page_names;
             const bool should_record = !(cat == cfg.resume_category && page < cfg.resume_page);
             if (should_record) {
+                if (!stationary_recorded) {
+                    stationary_recorded = true;
+                    stationary_first_page = page;
+                }
                 auto maybe_record_crop = [&](const OcrHit& hit,
                                              std::string_view raw_label,
                                              std::string_view suggested,
@@ -1900,32 +1996,34 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
                             maybe_record_crop(h, h.text, resolved, /*guessed_flag=*/true,
                                               /*low_conf_flag=*/(h.score < kLowConfidenceCropMaxScore), has_max);
                         }
-                        if (tab_seen_names.insert(resolved).second) {
-                            tab_tel.names.push_back(resolved);
-                        }
-                        if (seen_names.insert(resolved).second) {
-                            page_names.push_back(resolved);
-                            res.collected_names.push_back(resolved);
-                        }
-                        // 对齐上游 PR #1917：仅在精确匹配且检测到棕色笔刷金字 MAX 时自动补记焕彩；
-                        // 疑似误读（guessed=true）走原图复核确认链路，避免误标焕彩。
-                        if (has_max && !was_guessed) {
-                            if (tab_seen_radiant.insert(resolved).second) {
-                                tab_tel.radiant_names.push_back(resolved);
+                        // PR #1939：同格多视图严格一致协议 + 同帧 (名称, MAX) 成对采信，
+                        // 暂存于当前静止页缓冲，待翻页或结束时统一提交无冲突格位。
+                        AlbumCellObservation cell_obs{resolved, was_guessed, /*low_confidence=*/false, has_max};
+                        if (!h.box.empty()) {
+                            const Point hc = h.box.center();
+                            StationarySlotObs* matched_slot = nullptr;
+                            for (auto& sl : stationary_slots) {
+                                if (std::abs(sl.center.x - hc.x) <= slot_match_tol_px &&
+                                    std::abs(sl.center.y - hc.y) <= slot_match_tol_px) {
+                                    matched_slot = &sl;
+                                    break;
+                                }
                             }
-                            if (seen_radiant_names.insert(resolved).second) {
-                                res.radiant_species.push_back(resolved);
+                            if (matched_slot == nullptr) {
+                                stationary_slots.push_back(StationarySlotObs{hc, {cell_obs}});
+                            } else {
+                                matched_slot->views.push_back(cell_obs);
                             }
+                        } else {
+                            stationary_unboxed.push_back(cell_obs);
                         }
                     }
                 }
-                emit_album_progress(ctx, cat, page, page_names);
                 ++res.pages_scanned;
             }
 
             if (!prev_frame.empty()) {
-                const double delta = album_grid_frame_delta(prev_frame.view(), fv);
-                if (delta < kStableDeltaThreshold) {
+                if (same_page_as_prev) {
                     ++stable_streak;
                     if (stable_streak >= cfg.boundary_repeats) {
                         break;
@@ -1944,6 +2042,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
             (void)ctx.touch->swipe(p_from.x, p_from.y, p_to.x, p_to.y, prof.swipe_ms);
             (void)wait_until_grid_settled(ctx, ap, prof.settle_s, current_speed);
         }
+        flush_stationary_slots();
 
         if (!prev_frame.empty()) {
             uid_tracker.observe_pair(ctx, prev_frame.view(), tab_start_frame.view());

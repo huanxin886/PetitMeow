@@ -178,18 +178,19 @@ std::string sanitize_digits_uid(std::string_view raw) {
 }
 
 Result<bool> copy_file_shared(const fs::path& src, const fs::path& dst) {
+    errno = 0;
     std::ifstream in(src, std::ios::binary);
     if (!in.is_open()) {
         const int err = errno;
-        std::string msg = "无法读取源缓存文件: " + src.string();
-        if (err != 0) msg += " (" + std::string(std::strerror(err)) + ")";
-        return Result<bool>::failure(std::move(msg));
+        return Result<bool>::failure("无法读取源缓存文件：" + petit::common::file_error_reason(err));
     }
     std::error_code ec;
     if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+    errno = 0;
     std::ofstream out(dst, std::ios::binary | std::ios::trunc);
     if (!out.is_open()) {
-        return Result<bool>::failure("无法创建快照文件: " + dst.string());
+        const int err = errno;
+        return Result<bool>::failure("无法创建快照文件：" + petit::common::file_error_reason(err));
     }
     std::array<char, 64 * 1024> buf{};
     while (in.good()) {
@@ -198,7 +199,8 @@ Result<bool> copy_file_shared(const fs::path& src, const fs::path& dst) {
         if (got > 0) out.write(buf.data(), got);
     }
     if (!in.eof() || !out.good()) {
-        return Result<bool>::failure("拷贝缓存文件失败: " + src.string());
+        const int err = errno;
+        return Result<bool>::failure("拷贝缓存文件失败：" + petit::common::file_error_reason(err));
     }
     // 快照仅对本应用所有者可读写（0600），绝不放宽为全局可读。
     fs::permissions(dst,
@@ -491,7 +493,7 @@ Result<bool> run_su_shell(const std::string& command) {
     if (rc == 0) return Result<bool>::success(true);
     std::string msg = std::string(is_root ? "Root sh 复制通道失败 (rc=" : "su 复制通道失败 (rc=") +
                       std::to_string(rc) + ")";
-    if (errno != 0) msg += "：" + std::string(std::strerror(errno));
+    if (errno != 0) msg += "：" + petit::common::file_error_reason(errno);
     return Result<bool>::failure(std::move(msg));
 }
 
@@ -509,7 +511,7 @@ Result<std::string> run_su_shell_capture(const std::string& command) {
     std::FILE* pipe = ::popen(full.c_str(), "r");
     if (pipe == nullptr) {
         std::string msg = is_root ? "Root sh 管道启动失败" : "su 管道启动失败";
-        if (errno != 0) msg += "：" + std::string(std::strerror(errno));
+        if (errno != 0) msg += "：" + petit::common::file_error_reason(errno);
         return Result<std::string>::failure(std::move(msg));
     }
     std::string out;
@@ -986,7 +988,7 @@ Result<bool> privileged_copy_file(const fs::path& source, const fs::path& destin
         if (fs::is_regular_file(destination, ec) && file_size_u64(destination) > 0) {
             return Result<bool>::success(true);
         }
-        return Result<bool>::failure("su 复制后目标文件不可读: " + destination.string());
+        return Result<bool>::failure("su 复制后目标文件不可读");
     }
     return Result<bool>::failure(direct.error + "；" + raised.error);
 #else

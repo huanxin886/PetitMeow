@@ -114,7 +114,9 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     const double d_reloc_prev_720 = std::hypot(
                         static_cast<double>(scan.relocated->cx - res.final_fish.x),
                         static_cast<double>(scan.relocated->cy - res.final_fish.y)) / s;
-                    if (!use_v037_verify2 || d_reloc_prev_720 <= 85.0 || v037_jump_resets < 1) {
+                    const bool ll_reloc_ok =
+                        !guard_lower_left || (d_reloc_prev_720 <= kCoastalLowerLeftHitRadius720);
+                    if (ll_reloc_ok && (!use_v037_verify2 || d_reloc_prev_720 <= 85.0 || v037_jump_resets < 1)) {
                         apply_relocated_fish(ts, *scan.relocated, rnow, use_v037_verify2, use_v037_verify2);
                         if (use_v037_verify2 && scan.relocated_d_720 > kVerifyRelocFastJumpMinDist720 && v037_jump_resets < 1) {
                             ++v037_jump_resets;
@@ -183,6 +185,26 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
             const double nearby_d_720 = scan.nearby_d_720;
             const FishShadow* relocated = scan.relocated;
             double relocated_d_720 = scan.relocated_d_720;
+            if (guard_lower_left) {
+                // #47 海岸左下护栏：严禁把距原锁目标或浮标 > 95px 的邻鱼当成 nearby/relocated 放竿或跳锁。
+                if (nearby != nullptr) {
+                    const double d_nearby_to_locked_720 = std::hypot(
+                        static_cast<double>(nearby->cx - res.final_fish.x),
+                        static_cast<double>(nearby->cy - res.final_fish.y)) / s;
+                    if (!coastal_lower_left_hit_allowed(guard_lower_left, nearby_d_720, lower_left_lost_frames) ||
+                        d_nearby_to_locked_720 > kCoastalLowerLeftHitRadius720) {
+                        nearby = nullptr;
+                    }
+                }
+                if (relocated != nullptr) {
+                    const double d_reloc_to_locked_720 = std::hypot(
+                        static_cast<double>(relocated->cx - res.final_fish.x),
+                        static_cast<double>(relocated->cy - res.final_fish.y)) / s;
+                    if (d_reloc_to_locked_720 > kCoastalLowerLeftHitRadius720) {
+                        relocated = nullptr;
+                    }
+                }
+            }
 
             const bool v037_origin_fresh =
                 origin_guard.has_anchor() &&
@@ -302,6 +324,9 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                                remain_s > kCastCenterMinRemainS) {
                         do_center_nudge = true;
                     }
+                    if (!coastal_lower_left_allow_center_nudge(guard_lower_left, lower_left_lost_frames)) {
+                        do_center_nudge = false;
+                    }
                     if (do_center_nudge) {
                         ++recheck_center_nudge_count;
                         const double edge_dx_720 = (target_cx - static_cast<double>(rbh.center.x)) / s;
@@ -321,6 +346,11 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                             ctx.clock->sleep_s(center_nudge_sleep_s);
                             continue;
                         }
+                    }
+                    if (!coastal_lower_left_hit_allowed(guard_lower_left, nearby_d_720, lower_left_lost_frames)) {
+                        last_sent_dx = 0.0;
+                        last_sent_dy = 0.0;
+                        break;
                     }
                     verified_bobber = rbh.center;
                     verified_frame = std::move(rcap.value);
@@ -443,7 +473,9 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 const double max_off_720 = (valid_lead_speed && v_sp_720 >= 18.0)
                     ? std::max(nearby_d_720, pred_d_720)
                     : nearby_d_720;
-                const bool need_nudge = !solid_core_ready && (max_off_720 >= nudge_thresh_720);
+                const bool need_nudge =
+                    coastal_lower_left_allow_center_nudge(guard_lower_left, lower_left_lost_frames) &&
+                    !solid_core_ready && (max_off_720 >= nudge_thresh_720);
                 const int max_v037_nudges =
                     (nearby_d_720 > eff_v037_release_max_dist_720 || !below_dy_ok)
                         ? 2
@@ -587,9 +619,14 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     }
                     break;
                 }
+                if (!coastal_lower_left_hit_allowed(guard_lower_left, nearby_d_720, lower_left_lost_frames)) {
+                    reject_or_reanchor_far_v037(/*update_intercept=*/false, nudge_edge_saturated);
+                    break;
+                }
                 if (nearby_d_720 > eff_v037_release_max_dist_720) {
                     const bool wide_release_ok =
                         v040_ai_solid_lock || inner_shore_edge_solid ||
+                        (guard_lower_left && is_verified_solid_reticle(rbh, nearby_d_720)) ||
                         (nudge_edge_saturated && edge_sat_solid_geom_ok) ||
                         (!nudge_edge_saturated && v037_nudges >= max_v037_nudges &&
                          rbh.ai_used && is_verified_solid_reticle(rbh, d_body_720) &&
@@ -685,10 +722,11 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 solid_protected_on_origin &&
                 (d_solid_anchor_720 <= std::min(kAimR24SolidOriginMaxDist720, hot.solid_wide_max_dist_720));
             const bool allow_occluded_release =
-                (relocated == nullptr)
-                    ? (stable_occluded || (inflight_done && !nudge_edge_saturated && occluded_origin_in_range))
-                    : (inflight_done && locked_real_fish_occluded &&
-                       (drift_720 <= eff_v037_release_max_drift_720) && strong_ai_solid);
+                !guard_lower_left &&
+                ((relocated == nullptr)
+                     ? (stable_occluded || (inflight_done && !nudge_edge_saturated && occluded_origin_in_range))
+                     : (inflight_done && locked_real_fish_occluded &&
+                        (drift_720 <= eff_v037_release_max_drift_720) && strong_ai_solid));
             if (allow_occluded_release) {
                 if (verify_pass == 0 && seed_outer_solid_frame1 && v037_solid_confirm_streak == 1) {
                     v037_solid_confirm_streak = 0;
@@ -724,14 +762,15 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                     (relocated_d_720 <= 210.0 && d_solid_anchor_720 <= hot.solid_zero_nudge_max_dist_720) &&
                     (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 2.2));
                 const bool solid_locked_on_school =
-                    (inflight_done && !nudge_edge_saturated && solid_protected_on_origin) ||
-                    high_conf_school_occluded_hit ||
-                    (rbh.state == BobberState::Hit && is_verified_solid_reticle(rbh, d_body_720) &&
-                     (!rbh.ai_used || rbh.ai_confidence >= 0.82) &&
-                     (d_bob_to_pred_v037_720 <= 62.0) &&
-                     (drift_720 <= eff_v037_release_max_drift_720) &&
-                     (telem.verify2_relocates >= 1 ||
-                      (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 1.8))));
+                    !guard_lower_left &&
+                    ((inflight_done && !nudge_edge_saturated && solid_protected_on_origin) ||
+                     high_conf_school_occluded_hit ||
+                     (rbh.state == BobberState::Hit && is_verified_solid_reticle(rbh, d_body_720) &&
+                      (!rbh.ai_used || rbh.ai_confidence >= 0.82) &&
+                      (d_bob_to_pred_v037_720 <= 62.0) &&
+                      (drift_720 <= eff_v037_release_max_drift_720) &&
+                      (telem.verify2_relocates >= 1 ||
+                       (ever_saw_real_fish && ((rnow - last_real_fish_obs_t) <= 1.8)))));
                 if (solid_locked_on_school) {
                     if (verify_pass == 0 && seed_outer_solid_frame1 && v037_solid_confirm_streak == 1) {
                         v037_solid_confirm_streak = 0;
@@ -749,6 +788,11 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                                  std::to_string(static_cast<int>(std::lround(rbh.ai_confidence * 100.0))) +
                                  "% dist=" + std::to_string(static_cast<int>(std::lround(d_solid_anchor_720))) +
                                  "px streak=" + std::to_string(v037_solid_confirm_streak) + "]");
+                    if (!coastal_lower_left_hit_allowed(guard_lower_left, nearby_d_720, lower_left_lost_frames)) {
+                        last_sent_dx = 0.0;
+                        last_sent_dy = 0.0;
+                        break;
+                    }
                     verified_bobber = rbh.center;
                     verified_frame = std::move(rcap.value);
                     confirmed_hit = true;
@@ -788,7 +832,7 @@ AimFlow AimSession::run_hit_verify_step(AimTickState& ts) {
                 continue;
             }
             ++v037_occluded_reject_streak;
-            if ((v037_occluded_reject_streak >= 2) && (v037_solid_confirm_streak >= 2) &&
+            if (!guard_lower_left && (v037_occluded_reject_streak >= 2) && (v037_solid_confirm_streak >= 2) &&
                 !obs_truly_stale && !nudge_edge_saturated &&
                 is_verified_solid_reticle(rbh, d_body_720) && (rbh.ai_confidence >= 0.85) &&
                 (d_solid_anchor_720 <= 68.0) && inflight_done &&

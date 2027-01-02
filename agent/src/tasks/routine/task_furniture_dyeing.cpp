@@ -757,9 +757,9 @@ DyePaletteDetection detect_dye_palette(const ImageView& frame_bgr,
     out.panel_rect = panel_rect;
     out.slots = compute_dye_palette_slots(panel_rect);
 
-    // 评估 8 个色块的内部颜色区分度（拒绝纯黑加载屏）以及外环四边金色描边占比（避免黄色染料块误判）。
+    // 评估 8 个色块的实际存在性（PR #1918 present_blocks，支持 <8 色家具跳过空槽）
+    // 以及外环四边金色描边占比（避免黄色染料块误判）。
     std::array<std::array<double, 3>, kFurnitureDyeColorCount> slot_means{};
-    int contrasted_slots = 0;
     double best_gold = 0.0;
     double second_gold = 0.0;
     int best_idx = -1;
@@ -767,16 +767,18 @@ DyePaletteDetection detect_dye_palette(const ImageView& frame_bgr,
 
     for (int i = 0; i < kFurnitureDyeColorCount; ++i) {
         auto& slot = out.slots[static_cast<std::size_t>(i)];
+        slot.present = false;
         const Rect b = slot.box.clamped(frame_bgr.width(), frame_bgr.height());
         if (b.w < 6 || b.h < 6) continue;
 
-        // 1) 内核采样（内缩 25%，避开边框描边）
+        // 1) 内核采样（内缩 25%，避开边框描边）：同时统计与深色面板底色差异 > 12 的像素占比，判定该槽位是否有色块。
         const int in_x = std::max(1, b.w / 4);
         const int in_y = std::max(1, b.h / 4);
         const Rect core = Rect{b.x + in_x, b.y + in_y, std::max(2, b.w - 2 * in_x), std::max(2, b.h - 2 * in_y)}
                               .clamped(frame_bgr.width(), frame_bgr.height());
         double sb = 0.0, sg = 0.0, sr = 0.0;
         int core_n = 0;
+        int diff_px = 0;
         for (int y = core.y; y < core.bottom(); ++y) {
             const std::uint8_t* row = frame_bgr.row(y);
             for (int x = core.x; x < core.right(); ++x) {
@@ -784,6 +786,14 @@ DyePaletteDetection detect_dye_palette(const ImageView& frame_bgr,
                 sb += static_cast<double>(p[0]);
                 sg += static_cast<double>(p[1]);
                 sr += static_cast<double>(p[2]);
+                const double px_diff = std::max({
+                    std::abs(static_cast<double>(p[0]) - panel_bg[0]),
+                    std::abs(static_cast<double>(p[1]) - panel_bg[1]),
+                    std::abs(static_cast<double>(p[2]) - panel_bg[2]),
+                });
+                if (px_diff > 12.0) {
+                    ++diff_px;
+                }
                 ++core_n;
             }
         }
@@ -793,12 +803,16 @@ DyePaletteDetection detect_dye_palette(const ImageView& frame_bgr,
             slot.mean_luma = 0.114 * slot_means[static_cast<std::size_t>(i)][0] +
                              0.587 * slot_means[static_cast<std::size_t>(i)][1] +
                              0.299 * slot_means[static_cast<std::size_t>(i)][2];
+            const double diff_share = static_cast<double>(diff_px) * inv;
             const double bg_delta = std::max({
                 std::abs(slot_means[static_cast<std::size_t>(i)][0] - panel_bg[0]),
                 std::abs(slot_means[static_cast<std::size_t>(i)][1] - panel_bg[1]),
                 std::abs(slot_means[static_cast<std::size_t>(i)][2] - panel_bg[2]),
             });
-            if (bg_delta >= 18.0) ++contrasted_slots;
+            // 有效色块须相对面板背景存在明显像素色差占比（对齐 PR #1918 present_blocks）。
+            if (diff_share >= 0.25 && bg_delta >= 12.0) {
+                slot.present = true;
+            }
         }
 
         // 2) 外环四边金色描边采样（仅查紧贴色块外侧边框环，不深入色块内部，防止黄色色块自触发）
@@ -850,10 +864,28 @@ DyePaletteDetection detect_dye_palette(const ImageView& frame_bgr,
         }
     }
 
-    // 计算 8 个色块之间的平均颜色差异，确保不是整块纯黑或均匀单色误检。
-    double max_pair_diff = 0.0;
+    const bool has_gold_selected =
+        best_idx >= 0 && best_gold >= kGoldSelectedMinRatio && best_sides >= kGoldSelectedMinSides &&
+        (best_gold >= second_gold + kGoldLeadMargin || second_gold < 0.12);
+    if (has_gold_selected) {
+        // 深色系染料块可能与暗面板接近，但金色选中外框可确证该槽位存在。
+        out.slots[static_cast<std::size_t>(best_idx)].present = true;
+    }
+
+    out.present_blocks.clear();
+    out.present_blocks.reserve(kFurnitureDyeColorCount);
     for (int i = 0; i < kFurnitureDyeColorCount; ++i) {
-        for (int j = i + 1; j < kFurnitureDyeColorCount; ++j) {
+        if (out.slots[static_cast<std::size_t>(i)].present) {
+            out.present_blocks.push_back(i);
+        }
+    }
+
+    // 计算实际存在色块之间的最大颜色差异，确保不是整块纯黑或均匀单色误检，同时允许 2..7 色家具正常染色。
+    double max_pair_diff = 0.0;
+    for (std::size_t a = 0; a < out.present_blocks.size(); ++a) {
+        const int i = out.present_blocks[a];
+        for (std::size_t b = a + 1; b < out.present_blocks.size(); ++b) {
+            const int j = out.present_blocks[b];
             const double d = std::max({
                 std::abs(slot_means[static_cast<std::size_t>(i)][0] - slot_means[static_cast<std::size_t>(j)][0]),
                 std::abs(slot_means[static_cast<std::size_t>(i)][1] - slot_means[static_cast<std::size_t>(j)][1]),
@@ -863,13 +895,12 @@ DyePaletteDetection detect_dye_palette(const ImageView& frame_bgr,
         }
     }
 
-    if (contrasted_slots < 4 || max_pair_diff < 18.0) {
+    if (out.present_blocks.size() < 2u || max_pair_diff < 18.0) {
         return DyePaletteDetection{};
     }
 
     out.valid = true;
-    if (best_idx >= 0 && best_gold >= kGoldSelectedMinRatio && best_sides >= kGoldSelectedMinSides &&
-        (best_gold >= second_gold + kGoldLeadMargin || second_gold < 0.12)) {
+    if (has_gold_selected) {
         out.selected_index = best_idx;
         out.slots[static_cast<std::size_t>(best_idx)].selected = true;
     }
@@ -924,30 +955,106 @@ DyePaletteDetection detect_dye_palette(const ImageView& frame_bgr,
 int pick_next_dye_color_index(std::optional<int> current_selected,
                               std::optional<int> last_target,
                               std::optional<int> start_color_index,
-                              bool is_first_round) noexcept {
+                              bool is_first_round,
+                              const std::vector<int>& present_blocks) noexcept {
+    // 规范化有效色块掩码（0..7 升序去重），为空时回退默认 8 槽。
+    std::array<bool, kFurnitureDyeColorCount> present_mask{};
+    int present_count = 0;
+    for (int idx : present_blocks) {
+        if (idx >= 0 && idx < kFurnitureDyeColorCount && !present_mask[static_cast<std::size_t>(idx)]) {
+            present_mask[static_cast<std::size_t>(idx)] = true;
+            ++present_count;
+        }
+    }
+    if (present_count == 0) {
+        present_mask.fill(true);
+        present_count = kFurnitureDyeColorCount;
+    }
+
+    std::array<int, kFurnitureDyeColorCount> avail{};
+    int n = 0;
+    for (int i = 0; i < kFurnitureDyeColorCount; ++i) {
+        if (present_mask[static_cast<std::size_t>(i)]) {
+            avail[static_cast<std::size_t>(n++)] = i;
+        }
+    }
+
     auto wrap8 = [](int idx) noexcept -> int {
         const int m = idx % kFurnitureDyeColorCount;
         return (m < 0) ? (m + kFurnitureDyeColorCount) : m;
     };
+    const std::optional<int> cur_norm =
+        current_selected.has_value() ? std::optional<int>(wrap8(*current_selected)) : std::nullopt;
 
-    int candidate = 0;
-    if (is_first_round && start_color_index.has_value()) {
-        candidate = wrap8(*start_color_index);
-    } else if (last_target.has_value()) {
-        candidate = wrap8(*last_target + 1);
-    } else if (current_selected.has_value()) {
-        candidate = wrap8(*current_selected + 1);
-    } else {
-        candidate = 0;
+    if (n == 1) {
+        return (cur_norm.has_value() && avail[0] == *cur_norm) ? -1 : avail[0];
     }
 
-    if (current_selected.has_value()) {
-        const int cur = wrap8(*current_selected);
-        if (candidate == cur) {
-            candidate = wrap8(cur + 1);
+    auto next_strictly_after = [&](int after_idx) noexcept -> int {
+        const int norm = wrap8(after_idx);
+        for (int i = 0; i < n; ++i) {
+            if (avail[static_cast<std::size_t>(i)] > norm) {
+                return i;
+            }
+        }
+        return 0;
+    };
+    auto first_at_or_after = [&](int target_idx) noexcept -> int {
+        const int norm = wrap8(target_idx);
+        for (int i = 0; i < n; ++i) {
+            if (avail[static_cast<std::size_t>(i)] >= norm) {
+                return i;
+            }
+        }
+        return 0;
+    };
+
+    int pos = 0;
+    if (is_first_round && start_color_index.has_value()) {
+        pos = first_at_or_after(*start_color_index);
+    } else if (last_target.has_value()) {
+        pos = next_strictly_after(*last_target);
+    } else if (cur_norm.has_value()) {
+        pos = next_strictly_after(*cur_norm);
+    } else {
+        pos = 0;
+    }
+
+    if (cur_norm.has_value() && avail[static_cast<std::size_t>(pos)] == *cur_norm) {
+        pos = (pos + 1) % n;
+    }
+    return avail[static_cast<std::size_t>(pos)];
+}
+
+int pick_next_dye_color_index(std::optional<int> current_selected,
+                              std::optional<int> last_target,
+                              std::optional<int> start_color_index,
+                              bool is_first_round) noexcept {
+    static const std::vector<int> kAllEight = {0, 1, 2, 3, 4, 5, 6, 7};
+    return pick_next_dye_color_index(
+        current_selected, last_target, start_color_index, is_first_round, kAllEight);
+}
+
+std::optional<std::pair<int, int>> find_selected_furniture_cell(
+    const std::vector<BackpackFurnitureCard>& cards) noexcept {
+    for (const auto& card : cards) {
+        if (card.selected_ring) {
+            return std::make_pair(card.row, card.col);
         }
     }
-    return candidate;
+    return std::nullopt;
+}
+
+const BackpackFurnitureCard* find_furniture_card_by_cell(
+    const std::vector<BackpackFurnitureCard>& cards,
+    int row,
+    int col) noexcept {
+    for (const auto& card : cards) {
+        if (card.row == row && card.col == col) {
+            return &card;
+        }
+    }
+    return nullptr;
 }
 
 // ============================================================================
@@ -1033,13 +1140,17 @@ std::vector<BackpackFurnitureCard> detect_backpack_furniture_cards(const ImageVi
         // 卡片区域须具备一定内部纹理或相对于面板背景的清晰色差（排除空槽或反光块）。
         double mean_diff = 0.0;
         int colored_border_px = 0;
-        int bright_ring_px = 0;
         int border_total = 0;
+        int bright_ring_px = 0;
+        int ring_total = 0;
         const int bw = std::max(2, std::min(box.w, box.h) / 8);
+        // 选中亮环仅存在于卡片最外缘 ~2-3px 描边带；严禁向卡片内部采样 8px 误把白底普通家具卡判成选中环。
+        const int ring_bw = std::max(2, static_cast<int>(std::lround(3.0 * s)));
 
         for (int y = 0; y < patch.height(); ++y) {
             const std::uint8_t* row = patch.row(y);
             const bool on_y_edge = (y < bw || y >= patch.height() - bw);
+            const bool on_y_ring = (y < ring_bw || y >= patch.height() - ring_bw);
             for (int x = 0; x < patch.width(); ++x) {
                 const std::uint8_t* p = row + static_cast<std::size_t>(x * ch);
                 mean_diff += std::max({std::abs(static_cast<double>(p[0]) - bg_b),
@@ -1050,8 +1161,15 @@ std::vector<BackpackFurnitureCard> detect_backpack_furniture_cards(const ImageVi
                     std::uint8_t hh = 0, ss = 0, vv = 0;
                     bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
                     if (ss >= 75 && vv >= 95) ++colored_border_px;
-                    // 选中亮环（对齐背包亮白/浅奶油环 BGR≈(226,254,254) 或亮金环）
-                    if ((p[0] >= 205 && p[1] >= 230 && p[2] >= 230) || is_dye_gold_border_pixel(p[0], p[1], p[2])) {
+                }
+                if (on_y_ring || x < ring_bw || x >= patch.width() - ring_bw) {
+                    ++ring_total;
+                    // 选中亮环（对齐背包暖奶油亮环 BGR≈(226,254,254) 或亮金环；排除普通灰白卡片底/灰框）
+                    const bool is_cream_ring =
+                        (p[1] >= 242 && p[2] >= 242 && p[0] >= 180) &&
+                        ((static_cast<int>(std::max(p[1], p[2])) - static_cast<int>(p[0])) >= 8 ||
+                         (p[0] >= 220 && p[1] >= 248 && p[2] >= 248));
+                    if (is_cream_ring || is_dye_gold_border_pixel(p[0], p[1], p[2])) {
                         ++bright_ring_px;
                     }
                 }
@@ -1067,8 +1185,8 @@ std::vector<BackpackFurnitureCard> detect_backpack_furniture_cards(const ImageVi
             border_total > 0 &&
             (static_cast<double>(colored_border_px) / static_cast<double>(border_total)) >= 0.22;
         card.selected_ring =
-            border_total > 0 &&
-            (static_cast<double>(bright_ring_px) / static_cast<double>(border_total)) >= 0.35;
+            ring_total > 0 &&
+            (static_cast<double>(bright_ring_px) / static_cast<double>(ring_total)) >= 0.40;
         cards.push_back(card);
     }
 
@@ -1388,6 +1506,9 @@ FurnitureDyeingResult run_furniture_dyeing_detailed(TaskContext& ctx,
     detail::TransientCaptureTracker cap_tracker{};
 
     std::optional<int> last_target_color;
+    std::optional<std::pair<int, int>> locked_furniture_cell; // PR #1918：跨轮锁定同一件家具 (row, col)
+    std::optional<int> prev_palette_panel_x;                  // PR #1918：面板滑入静止判定 abs(dx)<=2
+    int last_present_color_count = kFurnitureDyeColorCount;
     std::optional<DyeConfirmModalDetection> prev_confirm_frame;
     double phase_enter_t = start_t;
     int phase_retries = 0;
@@ -1403,6 +1524,9 @@ FurnitureDyeingResult run_furniture_dyeing_detailed(TaskContext& ctx,
         phase_retries = 0;
         if (next != Phase::WaitConfirmModal) {
             prev_confirm_frame.reset();
+        }
+        if (next != Phase::DyeSelectAndConfirm) {
+            prev_palette_panel_x.reset();
         }
         if (next == Phase::LocateEntry) {
             selected_card_clicks = 0;
@@ -1501,8 +1625,11 @@ FurnitureDyeingResult run_furniture_dyeing_detailed(TaskContext& ctx,
             }
             const DyePaletteDetection pal = detect_dye_palette(fv, mapper, &confirm_hits);
             if (pal.valid) {
+                const int panel_x = pal.panel_rect.x;
                 fp.detach_frame();
                 switch_phase(Phase::DyeSelectAndConfirm);
+                // 仅作静止比对首帧锚点：进入 DyeSelectAndConfirm 后仍须下一帧满足 abs(dx)<=2 才点击。
+                prev_palette_panel_x = panel_x;
                 continue;
             }
 
@@ -1539,26 +1666,60 @@ FurnitureDyeingResult run_furniture_dyeing_detailed(TaskContext& ctx,
                 continue;
             }
 
-            if (bag.dye_button.has_value() && bag.dye_button_lit) {
-                (void)ctx.touch->click(bag.dye_button->x, bag.dye_button->y);
-                if (!sleep_checked(ctx, cfg.action_settle_s)) continue;
-                switch_phase(Phase::DyeSelectAndConfirm);
-                continue;
+            // PR #1918：优先从 selected_ring 锁定 (row, col)，跨轮始终点回同一件家具，绝不盲点 cards.front()。
+            const std::optional<std::pair<int, int>> ringed_cell =
+                find_selected_furniture_cell(bag.cards);
+            if (!locked_furniture_cell.has_value() && ringed_cell.has_value()) {
+                locked_furniture_cell = ringed_cell;
             }
 
-            if (!bag.cards.empty() && selected_card_clicks < 2) {
-                const Point card0 = bag.cards.front().center;
-                ++selected_card_clicks;
-                (void)ctx.touch->click(card0.x, card0.y);
-                if (!sleep_checked(ctx, cfg.action_settle_s)) continue;
-                continue;
+            if (locked_furniture_cell.has_value()) {
+                const BackpackFurnitureCard* locked_card = find_furniture_card_by_cell(
+                    bag.cards, locked_furniture_cell->first, locked_furniture_cell->second);
+                const bool wrong_ring =
+                    ringed_cell.has_value() && (*ringed_cell != *locked_furniture_cell);
+                if (locked_card != nullptr) {
+                    if (bag.dye_button.has_value() && bag.dye_button_lit && !wrong_ring) {
+                        (void)ctx.touch->click(bag.dye_button->x, bag.dye_button->y);
+                        if (!sleep_checked(ctx, cfg.action_settle_s)) continue;
+                        switch_phase(Phase::DyeSelectAndConfirm);
+                        continue;
+                    }
+                    if (selected_card_clicks < 2) {
+                        ++selected_card_clicks;
+                        (void)ctx.touch->click(locked_card->center.x, locked_card->center.y);
+                        if (!sleep_checked(ctx, cfg.action_settle_s)) continue;
+                        continue;
+                    }
+                }
+            } else {
+                if (bag.dye_button.has_value() && bag.dye_button_lit) {
+                    (void)ctx.touch->click(bag.dye_button->x, bag.dye_button->y);
+                    if (!sleep_checked(ctx, cfg.action_settle_s)) continue;
+                    switch_phase(Phase::DyeSelectAndConfirm);
+                    continue;
+                }
+                // 首轮背包未带亮环时仅在第 0 轮兜底首格并立即锁定其 (row, col)；跨轮后严禁猜测点击。
+                if (res.completed_rounds == 0 && !bag.cards.empty() && selected_card_clicks < 2) {
+                    const auto& first_card = bag.cards.front();
+                    locked_furniture_cell = std::make_pair(first_card.row, first_card.col);
+                    ++selected_card_clicks;
+                    (void)ctx.touch->click(first_card.center.x, first_card.center.y);
+                    if (!sleep_checked(ctx, cfg.action_settle_s)) continue;
+                    continue;
+                }
             }
 
             ++phase_retries;
             if (phase_retries > cfg.max_step_retries) {
-                const std::string msg = bag.dye_button.has_value() && !bag.dye_button_lit
-                                            ? "第 1 格家具的「染色」按钮未亮起（可能不可染色），安全停机"
-                                            : "未检测到背包家具卡片/亮起「染色」按钮或染色色板界面，安全停机";
+                const std::string msg =
+                    locked_furniture_cell.has_value() &&
+                            find_furniture_card_by_cell(bag.cards, locked_furniture_cell->first,
+                                                        locked_furniture_cell->second) == nullptr
+                        ? "回到背包后未在原位置找到已锁定的家具（列表位置可能已变化），安全停机"
+                        : (bag.dye_button.has_value() && !bag.dye_button_lit
+                               ? "目标家具的「染色」按钮未亮起（可能不可染色），安全停机"
+                               : "未检测到背包家具卡片/亮起「染色」按钮或染色色板界面，安全停机");
                 detail::emit_warn(ctx, msg);
                 finalize_result(ctx, res, FurnitureDyeingStopReason::FurnitureNotFoundOrLocked, false, msg);
                 return res;
@@ -1583,6 +1744,7 @@ FurnitureDyeingResult run_furniture_dyeing_detailed(TaskContext& ctx,
             }
             const DyePaletteDetection pal = detect_dye_palette(fv, mapper, &confirm_hits);
             if (!pal.valid) {
+                prev_palette_panel_x.reset();
                 // 若界面已退回背包则回到 LocateEntry 重新进入染色页。
                 const BackpackDyeEntryDetection bag = inspect_backpack_entry(ctx, fp, mapper);
                 fp.detach_frame();
@@ -1600,9 +1762,31 @@ FurnitureDyeingResult run_furniture_dyeing_detailed(TaskContext& ctx,
                 continue;
             }
 
+            // PR #1918：右侧色板滑入静止判定（相邻两帧面板左缘位移 abs(dx) <= 2 才允许点击色块）。
+            if (!is_dye_palette_panel_settled(prev_palette_panel_x, pal.panel_rect.x)) {
+                prev_palette_panel_x = pal.panel_rect.x;
+                fp.detach_frame();
+                if (++phase_retries > cfg.max_step_retries * 2) {
+                    finalize_result(ctx, res, FurnitureDyeingStopReason::StateTimeout, false,
+                                    "等待染色色板滑入静止超时，安全停机");
+                    return res;
+                }
+                if (!sleep_checked(ctx, cfg.poll_interval_s)) continue;
+                continue;
+            }
+
             const bool is_first_round = (res.completed_rounds == 0 && !last_target_color.has_value());
+            last_present_color_count =
+                std::max(1, static_cast<int>(pal.present_blocks.size()));
             const int target_idx = pick_next_dye_color_index(
-                pal.selected_index, last_target_color, cfg.start_color_index, is_first_round);
+                pal.selected_index, last_target_color, cfg.start_color_index, is_first_round,
+                pal.present_blocks);
+            if (target_idx < 0 || target_idx >= kFurnitureDyeColorCount) {
+                fp.detach_frame();
+                finalize_result(ctx, res, FurnitureDyeingStopReason::FurnitureNotFoundOrLocked, false,
+                                "当前家具可用色块不足，无法切换颜色，安全停机");
+                return res;
+            }
             const Point swatch_pt = pal.slots[static_cast<std::size_t>(target_idx)].center;
             const std::optional<Point> confirm_pt = pal.confirm_button;
             fp.detach_frame();
@@ -1643,12 +1827,13 @@ FurnitureDyeingResult run_furniture_dyeing_detailed(TaskContext& ctx,
         if (phase == Phase::WaitConfirmModal) {
             if (toast.same_color_notice) {
                 fp.detach_frame();
-                if (++same_color_retries >= kFurnitureDyeColorCount) {
+                const int retry_cap = std::clamp(last_present_color_count, 2, kFurnitureDyeColorCount);
+                if (++same_color_retries >= retry_cap) {
                     finalize_result(ctx, res, FurnitureDyeingStopReason::StateTimeout, false,
-                                    "连续 8 个色块均触发同色提示，安全停机");
+                                    "连续多个有效色块均触发同色提示，安全停机");
                     return res;
                 }
-                // 偶发同色提示时推进至下一色块重试，受 consecutive 上限保护。
+                // 偶发同色提示时推进至下一有效色块重试，受 consecutive 上限保护。
                 switch_phase(Phase::DyeSelectAndConfirm);
                 continue;
             }
@@ -1824,8 +2009,11 @@ FurnitureDyeingResult run_furniture_dyeing_detailed(TaskContext& ctx,
             const auto confirm_hits =
                 cached_ocr_roi(ctx, fp, mapper.map_roi(FurnitureDyeLayout720::kPaletteConfirmRoi));
             const DyePaletteDetection pal = detect_dye_palette(fv, mapper, &confirm_hits);
+            const std::optional<int> next_panel_x =
+                pal.valid ? std::optional<int>(pal.panel_rect.x) : std::nullopt;
             fp.detach_frame();
             switch_phase(pal.valid ? Phase::DyeSelectAndConfirm : Phase::LocateEntry);
+            prev_palette_panel_x = next_panel_x;
             continue;
         }
     }

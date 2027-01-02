@@ -430,7 +430,8 @@ PETIT_TEST(creature_stars_and_selected_ring_suppression) {
     EXPECT_EQ(petit::detect_creature_stars(make_creature_cell(3, true).view()), 0);
     EXPECT_EQ(petit::vote_creature_stars(0, {0, 3, 3}), 3);
     EXPECT_EQ(petit::vote_creature_stars(0, {2, 3}), 0);
-    EXPECT_EQ(petit::vote_creature_stars(2, {0, 3}), 2);
+    // PR #1939：own 与视角的任意冲突严格置 0（未知），禁忽视冲突或少数服从多数
+    EXPECT_EQ(petit::vote_creature_stars(2, {0, 3}), 0);
 }
 
 // 5. 校验 MISREAD 错字映射与 shared_icon_groups 共享图标隔离索引。
@@ -891,6 +892,57 @@ PETIT_TEST(uncatalogued_id_zero_unknown_duplicate_name_nullopt_and_disjoint_colu
     EXPECT_EQ(cfg_one.tabs.size(), 1u);
     EXPECT_EQ(cfg_one.tabs[0], std::string("creatures"));
     EXPECT_FALSE(cfg_one.auto_open_backpack);
+}
+
+// 9. PR #1939：严格多帧读数一致协议（冲突一律置未知，禁止少数服从多数误判）
+PETIT_TEST(pr1939_strict_agreement_rejects_conflicts_and_majority_vote) {
+    // 1) ReadingAgreement<T> / agreed_reading
+    {
+        petit::ReadingAgreement<int> ag(std::optional<int>(10));
+        ag.add(std::nullopt);
+        ag.add(10);
+        EXPECT_FALSE(ag.conflict);
+        EXPECT_TRUE(ag.value().has_value() && *ag.value() == 10);
+
+        ag.add(11);
+        EXPECT_TRUE(ag.conflict);
+        EXPECT_FALSE(ag.value().has_value());
+
+        // 冲突锁存：即便再补 2 个 10 也不得翻盘（禁多数票）
+        ag.add(10);
+        ag.add(10);
+        EXPECT_TRUE(ag.conflict);
+        EXPECT_FALSE(ag.value().has_value());
+
+        EXPECT_TRUE(petit::agreed_reading<int>({std::nullopt, 7, 7}).has_value());
+        EXPECT_EQ(*petit::agreed_reading<int>({std::nullopt, 7, 7}), 7);
+        EXPECT_FALSE(petit::agreed_reading<int>({7, 7, 8}).has_value());
+        EXPECT_FALSE(petit::agreed_reading<int>({}).has_value());
+    }
+
+    // 2) vote_stack_count 严格一致（2 vs 1 多数票必须置 nullopt）
+    {
+        const auto ok_same = petit::vote_stack_count(5, {std::nullopt, 5, 5});
+        EXPECT_TRUE(ok_same.has_value() && *ok_same == 5);
+
+        const auto conflict_maj = petit::vote_stack_count(5, {5, 5, 7});
+        EXPECT_FALSE(conflict_maj.has_value());
+
+        const auto conflict_views_only = petit::vote_stack_count(std::nullopt, {6, 6, 9});
+        EXPECT_FALSE(conflict_views_only.has_value());
+
+        const auto ok_one = petit::vote_stack_count(1, {1, 1});
+        EXPECT_TRUE(ok_one.has_value() && *ok_one == 1);
+    }
+
+    // 3) vote_creature_stars 严格一致（own 与视图、视图间任意 2 vs 1 冲突均置 0）
+    {
+        EXPECT_EQ(petit::vote_creature_stars(2, {0, 2, 2}), 2);
+        EXPECT_EQ(petit::vote_creature_stars(2, {2, 2, 3}), 0);
+        EXPECT_EQ(petit::vote_creature_stars(0, {3, 3, 2}), 0);
+        EXPECT_EQ(petit::vote_creature_stars(1, {0, 0}), 1);
+        EXPECT_EQ(petit::vote_creature_stars(0, {0, 0}), 0);
+    }
 }
 
 int main() {

@@ -2098,6 +2098,7 @@ PETIT_TEST(BppNav02CrossAccountSixVsSevenLayerAndUnbakedTemplateGuard) {
         nav::IslandMapInitConfig icfg{};
         icfg.pi_root = tmp.path / "pi";
         icfg.terrain_source = "b_only";
+        icfg.allow_game_cache_read = true;
         icfg.use_game_cache_terrain = true;
         icfg.game_cache_root = src;
         icfg.game_cache_scene = 2;
@@ -2198,6 +2199,7 @@ PETIT_TEST(BppNav03TerrainOnlyPreservesExistingVisualIslandAndBlocksProjection) 
     nav::IslandMapInitConfig icfg{};
     icfg.pi_root = pi_root;
     icfg.terrain_source = "b_only";
+    icfg.allow_game_cache_read = true;
     icfg.use_game_cache_terrain = true;
     icfg.game_cache_root = src;
     icfg.game_cache_scene = 2;

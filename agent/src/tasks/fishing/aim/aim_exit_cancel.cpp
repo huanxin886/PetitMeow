@@ -896,6 +896,7 @@ bool AimSession::finalize_exit_release_or_cancel() {
             hot.solid_edge_saturated_max_dist_720, 0.98, clamp_abs_dy_720);
         const bool solid_hit_clamped_near =
             (last_seen_state == BobberState::Hit &&
+             coastal_lower_left_hit_allowed(guard_lower_left, clamp_dist_720, lower_left_lost_frames) &&
              (clamp_dist_720 <= clamp_high_conf_cap || clamp_inner_shore_near));
         Image release_frame;
         if (strict_hit && solid_hit_clamped_near && !dashed_cancel_abort) {
@@ -962,6 +963,7 @@ bool AimSession::finalize_exit_release_or_cancel() {
             hot.solid_edge_saturated_max_dist_720, 0.98, pre_abs_dy_720);
         if (!never_saw_reticle && !dashed_cancel_abort && !zero_detect_cast_dropped &&
             last_seen_state == BobberState::Hit &&
+            coastal_lower_left_hit_allowed(guard_lower_left, pre_dist_720, lower_left_lost_frames) &&
             (pre_dist_720 <= pre_high_conf_cap || pre_inner_shore_near) &&
             res.final_bobber.x > 0 && res.final_bobber.y > 0) {
             precancel_solid_release = try_two_frame_precancel_solid_recheck(

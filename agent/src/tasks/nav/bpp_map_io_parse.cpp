@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/common/io/atomic_file.hpp"
 #include "petit/common/io/binary_le.hpp"
 #include "petit/common/math/checked.hpp"
 #include "petit/common/text/ascii_str.hpp"
@@ -634,20 +635,23 @@ Result<std::vector<std::uint8_t>> read_file_bytes(const fs::path& path) {
     std::ifstream ifs(path, std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
         const int err = errno;
-        std::string msg = "无法打开文件: " + path.string();
-        if (err != 0) msg += " (" + std::string(std::strerror(err)) + ")";
-        return Result<std::vector<std::uint8_t>>::failure(std::move(msg));
+        return Result<std::vector<std::uint8_t>>::failure(
+            "无法打开文件：" + petit::common::file_error_reason(err));
     }
+    errno = 0;
     const auto sz = ifs.tellg();
     if (sz < 0) {
-        return Result<std::vector<std::uint8_t>>::failure("获取文件大小失败: " + path.string());
+        return Result<std::vector<std::uint8_t>>::failure(
+            "获取文件大小失败：" + petit::common::file_error_reason(errno));
     }
     std::vector<std::uint8_t> buf(static_cast<std::size_t>(sz));
     ifs.seekg(0, std::ios::beg);
     if (!buf.empty()) {
+        errno = 0;
         ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
         if (!ifs) {
-            return Result<std::vector<std::uint8_t>>::failure("读取文件截断: " + path.string());
+            return Result<std::vector<std::uint8_t>>::failure(
+                "读取文件截断：" + petit::common::file_error_reason(errno));
         }
     }
     return Result<std::vector<std::uint8_t>>::success(std::move(buf));

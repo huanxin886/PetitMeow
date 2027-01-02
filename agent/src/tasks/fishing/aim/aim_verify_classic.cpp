@@ -28,7 +28,8 @@ AimFlow AimSession::run_hit_verify_classic_fallback(AimTickState& ts) {
         (has_live_fish_fn && (fish_miss_ticks >= 4) && (d_body_720 > 130.0)) || stale_fish_obs;
     if (!mirage_far_empty) {
         lost_hit_recover_tries = 0;
-        if (solid_center_nudges < prof.max_solid_center_nudges && bh.ai_used &&
+        if (coastal_lower_left_allow_center_nudge(guard_lower_left, lower_left_lost_frames) &&
+            solid_center_nudges < prof.max_solid_center_nudges && bh.ai_used &&
             reticle_aim_calib().total_samples() >= 2) {
             const double edge_dx = (ts.cur_fx - bh.center.x) / s;
             const double edge_dy = (ts.cur_fy - bh.center.y) / s;
@@ -76,17 +77,20 @@ AimFlow AimSession::run_hit_verify_classic_fallback(AimTickState& ts) {
         (p_solid_now >= 0.80) || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.82);
     const bool stick_near_edge_solid =
         high_conf_solid && (std::hypot(stick_x, stick_y) >= max_stick_radius_720 * 0.85);
+    const bool ll_hit_ok =
+        coastal_lower_left_hit_allowed(guard_lower_left, d_body_720, lower_left_lost_frames);
     const bool close_enough_for_ai_solid =
-        !prof.require_ai_solid_dist_gate ||
-        (d_body_720 <= (high_conf_solid ? 96.0 : 64.0)) || solid_occluding_fish ||
-        stick_near_edge_solid ||
-        (hit_refine_ticks >= 4 && d_body_720 <= 96.0);
+        ll_hit_ok &&
+        (!prof.require_ai_solid_dist_gate ||
+         (d_body_720 <= (high_conf_solid ? 96.0 : 64.0)) || solid_occluding_fish ||
+         stick_near_edge_solid ||
+         (hit_refine_ticks >= 4 && d_body_720 <= 96.0));
     const bool ai_solid_confirmed =
         bh.ai_used && ts.reticle_solid_verified && close_enough_for_ai_solid &&
         (!has_live_fish_fn || fish_miss_ticks <= 2 || solid_occluding_fish) &&
         (p_solid_now >= 0.78 || (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.80));
 
-    if (!mirage_far_empty && ts.reticle_solid_verified &&
+    if (!mirage_far_empty && ts.reticle_solid_verified && ll_hit_ok &&
         (ai_solid_confirmed || centered_now || refined_close_enough)) {
         if (ai_solid_confirmed || ++hit_confirm_streak >= 2) {
             if (bh.ai_used) {

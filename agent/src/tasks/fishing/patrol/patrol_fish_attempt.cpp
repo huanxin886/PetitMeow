@@ -139,7 +139,8 @@ FishAttemptResult attempt_fish_with_stamina_retry(
     const std::function<Image(const ImageView&)>& approach_water_mask_fn,
     fishing_core::PatrolSessionStats* session_stats,
     std::optional<double> initial_body_heading_screen_deg,
-    const LocalFishDetectFn& local_aim_detect_fn) {
+    const LocalFishDetectFn& local_aim_detect_fn,
+    bool coastal_patrol) {
     const CastStrategyProfile prof = resolve_effective_cast_strategy_profile(cfg.cast_strategy, ctx.resolver);
     // 进抛竿前强制释放任何残留镜头按住，防止 contact 1 与抛竿 contact 0 并发抢占。
     stick.release_camera(TouchReleaseReason::Interact);
@@ -281,7 +282,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         const AimCastOutcome ar = aim_and_cast_reticle_guarded(
             ctx, {target.cx, target.cy}, eff_hold_before_drag_s, eff_max_aim_s, strict_hit, cancel_down,
             side, guard_competitor, canal_mask_small, live_detect_fn, init_vel, cfg.cast_strategy,
-            local_aim_detect_fn, {}, cfg.use_onnx, coastal_feet);
+            local_aim_detect_fn, {}, cfg.use_onnx, coastal_feet, coastal_patrol);
         if (ar.status == AimCastStatus::Stopped || ctx.should_stop()) {
             fishing_timing.finish(RouteResult::Cancelled);
             return FishAttemptResult::Aborted;

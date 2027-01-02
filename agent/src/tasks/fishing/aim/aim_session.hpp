@@ -366,6 +366,9 @@ struct AimSession {
     const std::function<bool(const ImageView&, Point)>& authorize_release;
     bool use_onnx = true;
     std::optional<Point> player_feet;
+    bool coastal_patrol = false;
+    bool guard_lower_left = false;
+    int lower_left_lost_frames = 0;
 
     AimCastOutcome res{};
     PondHotTuningProfile hot{};
@@ -459,7 +462,8 @@ struct AimSession {
                std::optional<std::pair<double, double>> initial_fish_velocity_in,
                CastStrategy cast_strategy_in, const LocalFishDetectFn& local_fish_detect_fn_in,
                const std::function<bool(const ImageView&, Point)>& authorize_release_in,
-               bool use_onnx_in, std::optional<Point> player_feet_in = std::nullopt);
+               bool use_onnx_in, std::optional<Point> player_feet_in = std::nullopt,
+               bool coastal_patrol_in = false);
 
     // 瞄准主循环定周期下限（1/14s ≈ 71.4ms，严格封顶 14 Hz，落于 12–15 Hz），
     // 确保 ZNCC 跳过 fish_det 推理后不会反向推高 screencap() 抓帧率。

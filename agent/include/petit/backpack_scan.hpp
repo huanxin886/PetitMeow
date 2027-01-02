@@ -241,13 +241,65 @@ using BagNumberOcrFn = std::function<std::pair<std::string, double>(const ImageV
 [[nodiscard]] std::optional<int> plain_bag_number(const ImageView& cell_bgr);
 [[nodiscard]] std::optional<int> read_bag_number(const ImageView& cell_bgr, const BagNumberOcrFn& ocr_fn);
 
-// 多视角堆叠数量投票：任一 >1 覆盖 1/nullopt；两个冲突的 >1 返回 nullopt；判 1 需 own==1 或 >=2 视角==1。
+// PR #1939：严格多帧读数一致协议（对齐上游 shared/readings.py Agreement[T] / agreed）。
+// 缺失读数（nullopt）不提供信息；任意两个不同的已知读数即判冲突并置未知（nullopt），严禁少数服从多数。
+template <typename T>
+struct ReadingAgreement {
+    std::optional<T> initial;
+    bool repeated = false;
+    bool conflict = false;
+
+    explicit ReadingAgreement(std::optional<T> first = std::nullopt) noexcept
+        : initial(std::move(first)) {}
+
+    void add(const std::optional<T>& reading) {
+        repeated = true;
+        if (!reading.has_value() || conflict) {
+            return;
+        }
+        const auto cur = value();
+        if (cur.has_value() && *cur != *reading) {
+            conflict = true;
+        } else {
+            later_ = reading;
+        }
+    }
+
+    [[nodiscard]] std::optional<T> value() const {
+        if (conflict) {
+            return std::nullopt;
+        }
+        return initial.has_value() ? initial : later_;
+    }
+
+private:
+    std::optional<T> later_;
+};
+
+template <typename T>
+[[nodiscard]] std::optional<T> agreed_reading(const std::vector<std::optional<T>>& readings) {
+    if (readings.empty()) {
+        return std::nullopt;
+    }
+    ReadingAgreement<T> acc(readings.front());
+    for (std::size_t i = 1; i < readings.size(); ++i) {
+        acc.add(readings[i]);
+        if (acc.conflict) {
+            break;
+        }
+    }
+    return acc.value();
+}
+
+// 多视角堆叠数量严格一致融合（PR #1939）：任意两个冲突的 >1 读数严格置未知（nullopt，禁多数票）；
+// 判 1 需 own==1 或 >=2 视角读到有效值且无 >1 读数。
 [[nodiscard]] std::optional<int> vote_stack_count(std::optional<int> own,
                                                   const std::vector<std::optional<int>>& view_counts) noexcept;
 
 // 生物奶油星标检测与选中亮环抑制（选中亮环覆盖 >=60% 时返回 0 表示不确定）。
 [[nodiscard]] bool is_cream_star_pixel(std::uint8_t b, std::uint8_t g, std::uint8_t r) noexcept;
 [[nodiscard]] int detect_creature_stars(const ImageView& cell_bgr);
+// PR #1939：多视角生物星级严格一致融合（0 表遮挡/未读出；own 与所有视角间任意冲突均严格置 0 未知，禁多数票）。
 [[nodiscard]] int vote_creature_stars(int own, const std::vector<int>& view_stars) noexcept;
 
 // 辅助测试绘制：按与游戏一致的 9x13 字模与描边配色渲染堆叠数字到 64x64 格位。

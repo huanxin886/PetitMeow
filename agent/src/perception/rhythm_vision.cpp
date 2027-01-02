@@ -145,33 +145,40 @@ RhythmBanner RhythmDetector::detect_banner_fast(const ImageView& frame_bgr, cons
 }
 
 RhythmBanner RhythmDetector::detect_banner_confirmed(const ImageView& frame_bgr, const CoordMapper& mapper) const {
-    const RhythmBanner fast = detect_banner_fast(frame_bgr, mapper);
-    if (fast == RhythmBanner::None) return RhythmBanner::None;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return RhythmBanner::None;
+    // PR #1938：移除绝对 RGB>220 的 detect_banner_fast 前置早退，避免 HDR/夜间调光/OEM 压暗导致首轮 LISTEN 漏检；
+    // 仅在未加载任何横幅模板时回退快速色域检测，模板就绪时直接走双横幅掩码 NCC。
+    if (play_bgr_.empty() && listen_bgr_.empty()) {
+        return detect_banner_fast(frame_bgr, mapper);
+    }
     const double s = std::max(0.25, mapper.scale());
     const Rect roi = padded_rhythm_banner_roi(frame_bgr, mapper);
     if (roi.empty()) return RhythmBanner::None;
     const Image crop = to_bgr24(frame_bgr.subview(roi));
 
     static constexpr std::array<double, 5> kScaleMults = {1.0, 1.12, 0.88, 1.20, 0.82};
-    auto confirm_tpl = [&](const Image& tpl_bgr, const Image& tpl_alpha, double tpl_sc) -> bool {
-        if (tpl_bgr.empty()) return true;
+    auto best_tpl_score = [&](const Image& tpl_bgr, const Image& tpl_alpha, double tpl_sc) -> double {
+        if (tpl_bgr.empty()) return -1.0;
+        double best = -1.0;
         for (double mult : kScaleMults) {
             const double eff = s * tpl_sc * mult;
             const Image tpl = scale_tpl(tpl_bgr, eff, eff > 1.0 ? InterpMode::Bilinear : InterpMode::Area);
             const Image msk = scale_tpl(tpl_alpha, eff, InterpMode::Nearest);
             if (tpl.width() > crop.width() || tpl.height() > crop.height()) continue;
             const MatchResult mr = match_template_best(crop.view(), tpl.view(), MatchMethod::CCoeffNormed, msk.view());
-            if (mr.valid && mr.score >= kBannerMatchThreshold) {
-                return true;
+            if (mr.valid && mr.score > best) {
+                best = mr.score;
             }
         }
-        return false;
+        return best;
     };
 
-    if (fast == RhythmBanner::Play) {
-        return confirm_tpl(play_bgr_, play_alpha_, play_scale_) ? RhythmBanner::Play : RhythmBanner::None;
+    const double listen_score = best_tpl_score(listen_bgr_, listen_alpha_, listen_scale_);
+    const double play_score = best_tpl_score(play_bgr_, play_alpha_, play_scale_);
+    if (listen_score < kBannerMatchThreshold && play_score < kBannerMatchThreshold) {
+        return RhythmBanner::None;
     }
-    return confirm_tpl(listen_bgr_, listen_alpha_, listen_scale_) ? RhythmBanner::Listen : RhythmBanner::None;
+    return (play_score > listen_score) ? RhythmBanner::Play : RhythmBanner::Listen;
 }
 
 RhythmPoseResult RhythmDetector::match_host_pose(const ImageView& frame_bgr, const CoordMapper& mapper) const {

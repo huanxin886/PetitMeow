@@ -105,6 +105,7 @@ struct DyeSwatchSlot {
     double gold_border_ratio = 0.0; // 外环四边金色描边像素占比
     int gold_sides_hit = 0;         // 命中金色描边的边数（0..4）
     double mean_luma = 0.0;         // 色块内部平均亮度
+    bool present = true;            // PR #1918：当前家具是否实际存在该色块（跳过 <8 空槽）
     bool selected = false;          // 是否为当前金色描边选中色块
 };
 
@@ -113,6 +114,7 @@ struct DyePaletteDetection {
     Rect panel_rect{};
     double panel_dark_ratio = 0.0;
     std::array<DyeSwatchSlot, kFurnitureDyeColorCount> slots{};
+    std::vector<int> present_blocks; // PR #1918：当前实际存在的色块索引（升序，元素在 0..7）
     std::optional<int> selected_index;
     std::optional<Point> confirm_button;
     bool confirm_enabled = false;
@@ -183,11 +185,40 @@ struct DyeSuccessPageDetection {
     const CoordMapper& mapper,
     const std::vector<OcrHit>* confirm_ocr_hits = nullptr);
 
-// 按 0..7 顺序轮换选择下一个非当前选中色块；首轮优先尝试 start_color_index（若与当前色相同则顺延）。
+// 按有效色块（present_blocks）顺序轮换选择下一个非当前选中色块；跳过 <8 色家具空槽。
+// 若无可用其他色块返回 -1。
+[[nodiscard]] int pick_next_dye_color_index(std::optional<int> current_selected,
+                                            std::optional<int> last_target,
+                                            std::optional<int> start_color_index,
+                                            bool is_first_round,
+                                            const std::vector<int>& present_blocks) noexcept;
+
+// 默认全 8 色块兼容重载（0..7）。
 [[nodiscard]] int pick_next_dye_color_index(std::optional<int> current_selected,
                                             std::optional<int> last_target,
                                             std::optional<int> start_color_index,
                                             bool is_first_round) noexcept;
+
+// PR #1918：从背包家具卡片中提取带选中亮环（selected_ring）的唯一 (row, col) 坐标，用于跨轮点回同一件家具。
+[[nodiscard]] std::optional<std::pair<int, int>> find_selected_furniture_cell(
+    const std::vector<BackpackFurnitureCard>& cards) noexcept;
+
+// PR #1918：按锁定 (row, col) 在当前背包网格中定位对应家具卡片（找不到返回 nullptr，绝不盲点 cards.front()）。
+[[nodiscard]] const BackpackFurnitureCard* find_furniture_card_by_cell(
+    const std::vector<BackpackFurnitureCard>& cards,
+    int row,
+    int col) noexcept;
+
+// PR #1918：右侧色板面板滑入静止判定（相邻两帧面板左缘水平位移 abs(dx) <= 2）。
+[[nodiscard]] constexpr bool is_dye_palette_panel_settled(std::optional<int> prev_panel_x,
+                                                          int curr_panel_x,
+                                                          int max_dx_px = 2) noexcept {
+    if (!prev_panel_x.has_value()) {
+        return false;
+    }
+    const int dx = curr_panel_x - *prev_panel_x;
+    return (dx >= -max_dx_px) && (dx <= max_dx_px);
+}
 
 // 检测背包家具页签中的家具卡片网格（基于面板背景差分与边缘双线索，完全兼容无彩色品质框的普通家具卡）。
 [[nodiscard]] std::vector<BackpackFurnitureCard> detect_backpack_furniture_cards(

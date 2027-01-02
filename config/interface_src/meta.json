@@ -66,6 +66,7 @@
   ],
   "global_option": [
     "Game_ClientServer",
+    "AllowGameCacheRead",
     "Global_FootprintsUnifiedPolicy"
   ],
   "group": [

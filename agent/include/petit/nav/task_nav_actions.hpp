@@ -83,6 +83,13 @@ std::string resolve_bpp_target_package(
     const std::filesystem::path& game_cache_root = {},
     const std::vector<std::filesystem::path>& probe_storage_roots = {});
 
+// PR #1927 全局硬上限解析：全局 allow_game_cache_read 关闭时强制禁读游戏本地缓存地形，
+// 仅全局开启时任务级请求（terrain_source / use_game_cache_terrain）才生效。
+[[nodiscard]] inline bool resolve_game_cache_read_enabled(bool global_allow,
+                                                          bool task_requested) noexcept {
+    return global_allow && task_requested;
+}
+
 struct IslandMapInitConfig {
     std::filesystem::path pi_root; // 空则自动从 resolver / PETIT_PI_ROOT / debug_root 解析
     int grid_cols = 3;             // 基础网格列数（flat_grid / adaptive_ocean 自动扩扫至海边）
@@ -99,19 +106,25 @@ struct IslandMapInitConfig {
     // 若运行于无「区域负荷显示」开关的合成单测帧则无感自动回退 adaptive_ocean。
     std::string sweep_mode = "flat_grid"; // "flat_grid" | "adaptive_ocean" | "fixed_grid"
     bool use_spherical_unwarp = true;     // adaptive_ocean / fixed_grid 回退时使用球面逆投影
-    // BPP 游戏缓存地形融合（BTID 7 层 + NVDB，208x144 / 0.6m）。
-    bool use_game_cache_terrain = true;
+    // PR #1927 全局硬上限开关（默认关闭）：仅当全局 AllowGameCacheRead 开启时才允许任务级缓存地形读取生效。
+    bool allow_game_cache_read = false;
+    // BPP 游戏缓存地形融合（BTID 7 层 + NVDB，208x144 / 0.6m），默认关闭（合规红线）。
+    bool use_game_cache_terrain = false;
     // 地形来源档位：
-    //   "a_plus_b" 截图扫图 + 缓存地形（寻路 + 树木图层 + 小地图）
-    //   "a_only"   仅截图扫图（PR #54 区域负荷最大缩放逐格拼接）
-    //   "b_only"   仅缓存地形（仅地形，无树木图层）
-    std::string terrain_source = "a_plus_b";
+    //   "a_only"   仅截图扫图（默认，不读游戏缓存）
+    //   "a_plus_b" 截图扫图 + 缓存地形（需全局 AllowGameCacheRead 开启）
+    //   "b_only"   仅缓存地形（需全局 AllowGameCacheRead 开启，不含树木图层）
+    std::string terrain_source = "a_only";
     std::filesystem::path game_cache_root;
     int game_cache_scene = 2;
     int game_cache_map_id = 10000031;
     int game_cache_cell_px = 32;
     bool save_debug_tiles = false; // Debug：将每次大地图扫描的原始分段图与清单落盘至 <island_dir>/debug_tiles/
     std::string package;           // 可选客户端包名（支持 package/Activity）；空则按官服->B服->国际服自动探测
+
+    [[nodiscard]] bool effective_use_game_cache_terrain() const noexcept {
+        return resolve_game_cache_read_enabled(allow_game_cache_read, use_game_cache_terrain);
+    }
 
     static IslandMapInitConfig from_json(std::string_view json_text);
 };
@@ -129,14 +142,20 @@ struct IslandMapUpdateConfig {
     double manual_zoom_grace_s = 8.0;
     std::string sweep_mode = "flat_grid"; // "flat_grid" | "adaptive_ocean" | "fixed_grid"
     bool use_spherical_unwarp = true;
-    bool use_game_cache_terrain = true;
-    std::string terrain_source = "a_plus_b";
+    // PR #1927 全局硬上限开关（默认关闭）：仅当全局 AllowGameCacheRead 开启时才允许任务级缓存地形读取生效。
+    bool allow_game_cache_read = false;
+    bool use_game_cache_terrain = false;
+    std::string terrain_source = "a_only";
     std::filesystem::path game_cache_root;
     int game_cache_scene = 2;
     int game_cache_map_id = 10000031;
     int game_cache_cell_px = 32;
     bool save_debug_tiles = false; // Debug：保存增量扫描分段原图至 <island_dir>/debug_tiles/
     std::string package;           // 可选客户端包名（支持 package/Activity）；空则按官服->B服->国际服自动探测
+
+    [[nodiscard]] bool effective_use_game_cache_terrain() const noexcept {
+        return resolve_game_cache_read_enabled(allow_game_cache_read, use_game_cache_terrain);
+    }
 
     static IslandMapUpdateConfig from_json(std::string_view json_text);
 };

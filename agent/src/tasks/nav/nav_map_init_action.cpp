@@ -36,12 +36,17 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     bpp::ScopedBppMapTuningProfile bpp_tuning_scope(ctx.resolver);
     const double t0 = ctx.clock->now_s();
     if (cfg.terrain_source == "b_only") {
+        if (!cfg.effective_use_game_cache_terrain()) {
+            petit::detail::emit_err(
+                ctx, "纯 B 档建图已拦截：全局开关 AllowGameCacheRead 未开启，禁止读取游戏本地缓存地形");
+            return false;
+        }
         if (ctx.should_stop()) return false;
         const std::filesystem::path pi_root = resolve_pi_root(ctx, cfg.pi_root);
         petit::detail::emit_info(ctx, "开始岛屿地图初始化/重建（档位=B 纯游戏缓存）：直接解析 NVDB + BTID 地形……");
         BppTerrainProbe bpp_probe = probe_bpp_terrain(
             ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
-            cfg.game_cache_cell_px, /*enabled=*/true, /*ocr_uid=*/{}, cfg.package);
+            cfg.game_cache_cell_px, cfg.effective_use_game_cache_terrain(), /*ocr_uid=*/{}, cfg.package);
         if (!bpp_probe.available) {
             petit::detail::emit_err(ctx, "纯 B 档建图失败：未读到可用的 BPP 游戏缓存地形（" + bpp_probe.error + "）");
             return false;
@@ -195,10 +200,10 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     // 扫图与中心定位完成后立刻关闭地图浮层，再执行离线拼接、对象检测与多速度平地标定。
     close_guard.close_now();
 
-    // B 侧缓存先探测：即使后续 A（拼接/检测）失败，也能降级产出 terrain_only 缓存。
+    // B 侧缓存先探测：受全局 AllowGameCacheRead 硬上限约束，未开启时绝不触碰游戏本地缓存。
     BppTerrainProbe bpp_probe = probe_bpp_terrain(
         ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
-        cfg.game_cache_cell_px, cfg.use_game_cache_terrain, screen_ocr_uid, cfg.package);
+        cfg.game_cache_cell_px, cfg.effective_use_game_cache_terrain(), screen_ocr_uid, cfg.package);
     PETIT_DBG_LOG(ctx, "[NAV_INIT] bpp_probe available=" + std::to_string(bpp_probe.available ? 1 : 0) +
                            " flat_grid=" + std::to_string(use_pr54_flat_grid ? 1 : 0));
 

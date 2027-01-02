@@ -714,18 +714,41 @@ BackpackScanResult run_backpack_scan(TaskContext& ctx,
         BackpackScanOptions rec_opts{};
         rec_opts.tabs = tab->bpp_tabs;
         rec_opts.skip_empty_check = true;
+        auto classify_non_shared = [&](const ImageView& view) -> std::optional<std::pair<int, std::string>> {
+            if (recognizer == nullptr || view.empty()) return std::nullopt;
+            const Rect full{0, 0, view.width(), view.height()};
+            const auto pred = recognizer->classify_crop(view, full, rec_opts);
+            if (!pred.has_value() || !pred->is_high_confidence() || pred->canonical_name.empty()) {
+                return std::nullopt;
+            }
+            const bool is_shared = shared_idx->is_shared_class(pred->class_index) ||
+                                   shared_idx->is_shared_item_id(pred->item_id) ||
+                                   shared_idx->is_shared_name(pred->canonical_name);
+            if (is_shared) {
+                return std::nullopt;
+            }
+            return std::make_pair(pred->item_id, pred->canonical_name);
+        };
         for (const auto& [place, cell] : cells) {
             if (ctx.should_stop()) break;
             bool matched = false;
             if (recognizer != nullptr) {
-                const Rect full{0, 0, cell.width(), cell.height()};
-                if (const auto pred = recognizer->classify_crop(cell.view(), full, rec_opts);
-                    pred.has_value() && pred->is_high_confidence() && !pred->canonical_name.empty()) {
-                    const bool is_shared = shared_idx->is_shared_class(pred->class_index) ||
-                                           shared_idx->is_shared_item_id(pred->item_id) ||
-                                           shared_idx->is_shared_name(pred->canonical_name);
-                    if (!is_shared) {
-                        resolved_items.emplace(place, std::make_pair(pred->item_id, pred->canonical_name));
+                const auto own_pred = classify_non_shared(cell.view());
+                ReadingAgreement<std::pair<int, std::string>> item_agree(own_pred);
+                if (loose.find(place.first) == loose.end()) {
+                    const auto& views = listed.views(place.first, place.second);
+                    if (views.size() > 1u) {
+                        for (const auto& v : views) {
+                            if (v.data() == cell.data()) continue;
+                            item_agree.add(classify_non_shared(v.view()));
+                            if (item_agree.conflict) break;
+                        }
+                    }
+                }
+                // PR #1939：多视角分类冲突时严格置未知进入 unsure（绝不按首帧或多数票误判）。
+                if (!item_agree.conflict) {
+                    if (const auto agreed = item_agree.value(); agreed.has_value()) {
+                        resolved_items.emplace(place, *agreed);
                         matched = true;
                     }
                 }
@@ -775,13 +798,18 @@ BackpackScanResult run_backpack_scan(TaskContext& ctx,
                 for (const auto& v : views) view_cnts.push_back(read_bag_number(v.view(), num_ocr));
                 item.count = vote_stack_count(own_cnt, view_cnts);
             }
-            if (loose.find(place.first) != loose.end()) item.count = std::nullopt;
+            const bool is_loose_row = (loose.find(place.first) != loose.end());
+            if (is_loose_row) item.count = std::nullopt;
             if (tab->stars) {
                 const int own_stars = detect_creature_stars(cell.view());
-                std::vector<int> view_stars;
-                view_stars.reserve(views.size());
-                for (const auto& v : views) view_stars.push_back(detect_creature_stars(v.view()));
-                item.stars = vote_creature_stars(own_stars, view_stars);
+                if (is_loose_row) {
+                    item.stars = own_stars;
+                } else {
+                    std::vector<int> view_stars;
+                    view_stars.reserve(views.size());
+                    for (const auto& v : views) view_stars.push_back(detect_creature_stars(v.view()));
+                    item.stars = vote_creature_stars(own_stars, view_stars);
+                }
             }
             tab_res.items.push_back(std::move(item));
         }

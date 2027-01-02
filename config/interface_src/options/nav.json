@@ -10,19 +10,19 @@
     "$vars": {
       "node": "PetitIslandMapUpdate"
     },
-    "description": "同「初始化岛屿地图」的地形来源选项。",
+    "description": "同「初始化岛屿地图」的地形来源选项（默认仅截图扫图；使用缓存地形需先开启全局缓存读取开关）。",
     "cases": [
       {
-        "name": "a_plus_b",
-        "label": "A+B 扫图 + 缓存地形（推荐）"
+        "name": "a_only",
+        "label": "A 仅截图扫图（默认 · 不读游戏缓存）"
       },
       {
-        "name": "a_only",
-        "label": "A 仅截图扫图"
+        "name": "a_plus_b",
+        "label": "A+B 扫图 + 缓存地形（需开启全局缓存开关）"
       },
       {
         "name": "b_only",
-        "label": "B 仅缓存地形（只能寻路）"
+        "label": "B 仅缓存地形（需开启全局缓存开关，只能寻路）"
       }
     ]
   },

@@ -278,6 +278,25 @@ AimFlow AimSession::handle_zero_detect_none(AimTickState& ts) {
         prev_bobber_scale = 1.0;
     }
 
+    // #47 海岸左下护栏：抛竿圈出现后失锁仅原地重看 1 帧（禁推杆/禁重按），第 2 帧失锁立即撤竿。
+    if (guard_lower_left) {
+        if (reticle_ever_seen) {
+            if (evaluate_coastal_lower_left_miss(lower_left_lost_frames) ==
+                CoastalLowerLeftMissAction::Cancel) {
+                detail::emit_info(ctx, "海岸左下护栏：抛竿圈连续失锁，取消抛竿防误锁邻鱼");
+                return AimFlow::BreakLoop;
+            }
+            ctx.clock->sleep_s(kCoastalLowerLeftMissSleepS);
+            return AimFlow::ContinueTick;
+        }
+        const double zero_elapsed = now - started;
+        if (none_streak >= 6 && zero_elapsed >= 0.95) {
+            return AimFlow::BreakLoop;
+        }
+        ctx.clock->sleep_s(kCoastalLowerLeftMissSleepS);
+        return AimFlow::ContinueTick;
+    }
+
     // 全程从未检出浮标时的零检出自愈：
     // 1) 使用 3 段微斜坡（每段 12ms）向鱼影方向推进 48px 真正唤醒 Unity IBeginDragHandler，推出被遮挡落点圈；
     // 2) 超时抬手前需满足 none_streak>=5 防低帧误杀；抬手后先检是否已落水（非空闲 HUD），

@@ -1217,3 +1217,57 @@ PETIT_TEST(CoordMapperSlotGuardAndTapSlotStaticScan) {
     EXPECT_TRUE(scanned_literals >= 15);
     EXPECT_TRUE(unregistered.empty());
 }
+
+// #1938：detect_banner_confirmed 去除 detect_banner_fast 绝对 RGB >220 早退，
+// 在暗化/夜色首轮横幅（所有像素 RGB < 160，fast 返回 None）上仍经双横幅掩码 NCC 稳定识别 LISTEN/PLAY。
+PETIT_TEST(RhythmBannerConfirmedDetectsDarkenedFramesWithoutFastExit) {
+    petit::ResourceResolver resolver(PETIT_REPO_RESOURCE_DIR, "");
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::RhythmDetector rd;
+    const auto listen_path = resolver.resolve_image("rhythm/banner_listen.png");
+    const auto play_path = resolver.resolve_image("rhythm/banner_play.png");
+    EXPECT_TRUE(listen_path.has_value());
+    EXPECT_TRUE(play_path.has_value());
+    if (!listen_path.has_value() || !play_path.has_value()) return;
+
+    auto listen_tpl = petit::load_png_file(*listen_path);
+    auto play_tpl = petit::load_png_file(*play_path);
+    EXPECT_TRUE(listen_tpl.ok());
+    EXPECT_TRUE(play_tpl.ok());
+    if (!listen_tpl.ok() || !play_tpl.ok()) return;
+
+    rd.set_banner_templates(listen_tpl.value, play_tpl.value);
+
+    auto make_darkened_banner_frame = [&](const petit::Image& tpl, double scale_bright) {
+        petit::Image frame(1280, 720, 3);
+        frame.fill_bgr(24, 28, 34);
+        // 放置在 banner ROI (510, 175, 260, 72) 居中位置
+        const int ox = 510 + (260 - tpl.width()) / 2;
+        const int oy = 175 + (72 - tpl.height()) / 2;
+        for (int y = 0; y < tpl.height(); ++y) {
+            for (int x = 0; x < tpl.width(); ++x) {
+                const std::uint8_t* p = tpl.ptr(x, y);
+                const auto b = static_cast<std::uint8_t>(std::clamp(std::lround(p[0] * scale_bright), 0L, 255L));
+                const auto g = static_cast<std::uint8_t>(std::clamp(std::lround(p[1] * scale_bright), 0L, 255L));
+                const auto r = static_cast<std::uint8_t>(std::clamp(std::lround(p[2] * scale_bright), 0L, 255L));
+                frame.set_bgr(ox + x, oy + y, b, g, r);
+            }
+        }
+        return frame;
+    };
+
+    // 0.55x 暗化后全部像素 RGB <= 141，确保旧 detect_banner_fast 严格返回 None，而 detect_banner_confirmed 仍命中！
+    const petit::Image dark_listen = make_darkened_banner_frame(listen_tpl.value, 0.55);
+    EXPECT_EQ(petit::RhythmDetector::detect_banner_fast(dark_listen.view(), mapper), petit::RhythmBanner::None);
+    EXPECT_EQ(rd.detect_banner_confirmed(dark_listen.view(), mapper), petit::RhythmBanner::Listen);
+
+    const petit::Image dark_play = make_darkened_banner_frame(play_tpl.value, 0.55);
+    EXPECT_EQ(petit::RhythmDetector::detect_banner_fast(dark_play.view(), mapper), petit::RhythmBanner::None);
+    EXPECT_EQ(rd.detect_banner_confirmed(dark_play.view(), mapper), petit::RhythmBanner::Play);
+
+    // 纯色背景不得误报
+    petit::Image plain_bg(1280, 720, 3);
+    plain_bg.fill_bgr(40, 48, 56);
+    EXPECT_EQ(rd.detect_banner_confirmed(plain_bg.view(), mapper), petit::RhythmBanner::None);
+}

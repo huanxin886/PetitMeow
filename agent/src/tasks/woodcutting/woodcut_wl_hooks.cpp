@@ -1111,6 +1111,19 @@ WhiteLineHookResult WoodcutHooks::on_step_progress(int /*forward_steps*/,
         chopped_row_side_mask_ = 0;
         chopped_row_mask_step_ = -1;
     }
+    // PR #1803：nav.advance 正常步进后立即清空遗留横向恢复方向/预算与旧锚点，防止泄漏至后续弯道或丢线分支。
+    {
+        PostAdvanceRecoveryState rec{
+            missing_line_recovery_side_,
+            missing_line_recovery_budget_,
+            detail::take_post_chop_mem_rail_x(this),
+        };
+        reconcile_recovery_after_advance(
+            rec, LineAdvanceKind::Forward, snap.rail_x_720.has_value(), snap.rail_x_720, 0.0);
+        missing_line_recovery_side_ = rec.return_side;
+        missing_line_recovery_budget_ = rec.return_budget;
+        detail::clear_post_chop_mem_rail_x(this);
+    }
     prev_nearest_ = snap.route.nearest;
     prev_heading_ = snap.route.heading;
     prev_ahead_px_720_ = snap.ahead_px_720;
@@ -1122,6 +1135,23 @@ WhiteLineHookResult WoodcutHooks::on_recovery_step(int side_sign) {
     if (side_sign != 0) {
         turn_hint_sign_ = side_sign;
         turn_hint_decay_ = kTurnHintDecayFrames;
+    } else {
+        // PR #1803：jog_reverted / 越角回退无线分支清空遗留横向恢复方向与预算，
+        // 并在无 prev_rail_x 时按既有锚点或上一拍白线 X 锚定 mem_rail_x 供后续对账。
+        PostAdvanceRecoveryState rec{
+            missing_line_recovery_side_,
+            missing_line_recovery_budget_,
+            detail::take_post_chop_mem_rail_x(this),
+        };
+        const std::optional<double> prev_view_rail =
+            (has_prev_route_ && prev_nearest_.x > 0)
+                ? std::optional<double>(static_cast<double>(prev_nearest_.x) / std::max(0.25, scale_))
+                : std::nullopt;
+        reconcile_recovery_after_advance(
+            rec, LineAdvanceKind::JogReverted, /*nav_has_prev_rail_x=*/false, prev_view_rail, 0.0);
+        missing_line_recovery_side_ = rec.return_side;
+        missing_line_recovery_budget_ = rec.return_budget;
+        detail::set_post_chop_mem_rail_x(this, rec.mem_rail_x_720);
     }
     leg_pos_px_720_ = 0.0;
     behind_cleared_720_[0] = -1e9;
