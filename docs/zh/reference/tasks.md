@@ -3,7 +3,7 @@
 
 # 任务、预设与参数速查
 
-本文档由 `scripts/build_docs_ssot.py` 直接编译自 `resource/interface.json` 与 `config/interface_src/`（当前基线 `v0.4.13`）。公共参数已按 `options/templates.json` 中的 32 个公共模板与 4 个参数套件自动去重归类。
+本文档由 `scripts/build_docs_ssot.py` 直接编译自 `resource/interface.json` 与 `config/interface_src/`（当前基线 `v0.5.0`）。公共参数已按 `options/templates.json` 中的 32 个公共模板与 4 个参数套件自动去重归类。
 
 ## 规模总览
 

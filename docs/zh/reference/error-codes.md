@@ -3,7 +3,7 @@
 
 # 错误码与离线排障速查
 
-本文档由 `scripts/build_docs_ssot.py` 从 `config/docs_src/errors/*.json` 与 Kotlin 错误码目录自动生成（当前基线 `v0.4.13`），与 App 内「报错与排查」卡片及热更包 `help_index.json` 保持单源同步。
+本文档由 `scripts/build_docs_ssot.py` 从 `config/docs_src/errors/*.json` 与 Kotlin 错误码目录自动生成（当前基线 `v0.5.0`），与 App 内「报错与排查」卡片及热更包 `help_index.json` 保持单源同步。
 
 ## 覆盖统计
 
