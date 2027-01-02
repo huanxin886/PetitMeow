@@ -23,18 +23,23 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Checkroom
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Weekend
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -53,8 +58,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -63,34 +73,102 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.creature.MultiNeighborCombinator
+import com.aliothmoon.maafw.creature.MultiNeighborGiftFilter
 import com.aliothmoon.maafw.living.LivingCatalog
 import com.aliothmoon.maafw.living.LivingCatalogId
-import com.aliothmoon.maafw.living.LivingWayOption
+import com.aliothmoon.maafw.neighbor.GiftReaction
+import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaChoiceChip
+import com.aliothmoon.maafw.ui.components.MaaModalSheet
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.components.MaaSheetHeader
+import com.aliothmoon.maafw.ui.handbook.HandbookActiveFilterChip
+import com.aliothmoon.maafw.ui.handbook.HandbookActiveFilterChipsBar
+import com.aliothmoon.maafw.ui.handbook.HandbookFilterOption
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
+import com.aliothmoon.maafw.ui.handbook.HandbookMultiFilterSelector
+import com.aliothmoon.maafw.ui.handbook.HandbookMultiSelection
 
 /**
  * Tab 1：家具（1055 件）与服饰（776 件）生活图鉴。
  * 支持全局拼音检索、分类/套组/获取途径分组（含凉草/裁荷 3 档创想礼盒细分）筛选、收集状态对照与一键加入愿望单。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LivingCatalogTab(
     state: LivingWorkbenchUiState,
     onSelectCatalog: (LivingCatalogId) -> Unit,
     onUpdateFilter: ((LivingCatalogFilter) -> LivingCatalogFilter) -> Unit,
     onResetFilters: () -> Unit,
+    onUndoClearFilters: () -> Unit = {},
+    onRemoveFilterChip: (HandbookActiveFilterChip) -> Unit = {},
+    onToggleNeighborReaction: (String, GiftReaction, Boolean) -> Unit = { _, _, _ -> },
+    onNeighborCombinatorChange: (MultiNeighborCombinator) -> Unit = {},
+    onClearNeighborFilter: () -> Unit = {},
+    onToggleCollected: (String) -> Unit = {},
     onToggleWish: (String) -> Unit,
     onEnqueueCraft: (String) -> Unit,
     onOpenDetail: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val gridColumns = if (LocalConfiguration.current.screenWidthDp >= 700) 3 else 2
-    val activeWayOption = state.catalogFilter.wayGroup?.let { grp ->
-        state.wayOptions.firstOrNull { it.group == grp }
+    val filter = state.catalogFilter
+    var moreFiltersOpen by remember { mutableStateOf(false) }
+    var neighborSheetOpen by remember { mutableStateOf(false) }
+
+    val qualityOptions = state.qualityOptions.mapNotNull { opt ->
+        val q = opt.key.toIntOrNull() ?: return@mapNotNull null
+        HandbookFilterOption(
+            value = q,
+            label = stringResource(livingQualityLabelRes(q)),
+            count = opt.count,
+        )
+    }
+    val wayGroupOptions = state.wayOptions.map { opt ->
+        HandbookFilterOption(
+            value = opt.group,
+            label = resolveWayGroupLabel(opt.group),
+            count = opt.count,
+        )
+    }
+    val selectedWayGroups = filter.effectiveWayGroups
+    val subWayOptions = state.wayOptions
+        .filter { !selectedWayGroups.isEmpty && selectedWayGroups.matches(it.group) && it.hasSubWays }
+        .flatMap { it.ways }
+        .distinctBy { it.way }
+        .map { sub ->
+            HandbookFilterOption(
+                value = sub.way,
+                label = resolveWayGroupLabel(sub.way),
+                count = sub.count,
+            )
+        }
+    val kindOptions = state.kindOptions.map { opt ->
+        HandbookFilterOption(value = opt.key, label = opt.label, count = opt.count)
+    }
+    val setOptions = state.setOptions.map { opt ->
+        HandbookFilterOption(value = opt.key, label = opt.label, count = opt.count)
+    }
+    val styleOptions = state.styleOptions.map { opt ->
+        HandbookFilterOption(value = opt.key, label = opt.label, count = opt.count)
+    }
+    val colorOptions = state.colorOptions.map { opt ->
+        HandbookFilterOption(value = opt.key, label = opt.label, count = opt.count)
+    }
+    val materialOptions = state.materialOptions.map { opt ->
+        HandbookFilterOption(value = opt.key, label = opt.label, count = opt.count)
     }
 
+    val moreFilterCount = filter.styleSelection.activeCount +
+        filter.colorSelection.activeCount +
+        filter.materialSelection.activeCount +
+        filter.neighborGiftFilter.activeCriteria.size
+    val activeChips = buildLivingActiveFilterChips(state)
+
     Column(modifier = modifier.fillMaxSize()) {
-        // 顶部家具/服饰双图鉴切换 + 拼音搜索 + 多维筛选条
+        // 顶部家具/服饰双图鉴切换 + 拼音搜索 + PR #1897 统一多选/反选筛选条
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -125,7 +203,7 @@ internal fun LivingCatalogTab(
             }
 
             OutlinedTextField(
-                value = state.catalogFilter.query,
+                value = filter.query,
                 onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
                 placeholder = {
                     Text(
@@ -135,7 +213,7 @@ internal fun LivingCatalogTab(
                     )
                 },
                 leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
-                trailingIcon = if (state.catalogFilter.query.isNotEmpty()) {
+                trailingIcon = if (filter.query.isNotEmpty()) {
                     {
                         IconButton(onClick = { onUpdateFilter { it.copy(query = "") } }) {
                             Icon(Icons.Outlined.Close, stringResource(R.string.living_search_clear), Modifier.size(18.dp))
@@ -149,26 +227,26 @@ internal fun LivingCatalogTab(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // 收集状态 + 仅可制作
+            // 收集状态单独一行 + 仅可制作（对齐上游 #1897）
             LivingFilterStrip(label = stringResource(R.string.living_catalog_filter_collection)) {
                 FilterChip(
-                    selected = state.catalogFilter.collection == LivingCollectionFilter.ALL,
+                    selected = filter.collection == LivingCollectionFilter.ALL,
                     onClick = { onUpdateFilter { it.copy(collection = LivingCollectionFilter.ALL) } },
                     label = { Text(stringResource(R.string.living_filter_all)) },
                 )
                 FilterChip(
-                    selected = state.catalogFilter.collection == LivingCollectionFilter.COLLECTED,
+                    selected = filter.collection == LivingCollectionFilter.COLLECTED,
                     onClick = { onUpdateFilter { it.copy(collection = LivingCollectionFilter.COLLECTED) } },
                     label = { Text(stringResource(R.string.living_catalog_collected)) },
                 )
                 FilterChip(
-                    selected = state.catalogFilter.collection == LivingCollectionFilter.UNCOLLECTED,
+                    selected = filter.collection == LivingCollectionFilter.UNCOLLECTED,
                     onClick = { onUpdateFilter { it.copy(collection = LivingCollectionFilter.UNCOLLECTED) } },
                     label = { Text(stringResource(R.string.living_catalog_uncollected)) },
                 )
                 if (state.activeCatalogId == LivingCatalogId.FURNITURE) {
                     FilterChip(
-                        selected = state.catalogFilter.craftableOnly,
+                        selected = filter.craftableOnly,
                         onClick = { onUpdateFilter { it.copy(craftableOnly = !it.craftableOnly) } },
                         leadingIcon = { Icon(Icons.Outlined.Build, null, Modifier.size(15.dp)) },
                         label = { Text(stringResource(R.string.living_catalog_craftable_only)) },
@@ -176,78 +254,152 @@ internal fun LivingCatalogTab(
                 }
             }
 
-            // 获取途径一级分组（含创想礼盒 boxes）
-            if (state.wayOptions.isNotEmpty()) {
-                LivingFilterStrip(label = stringResource(R.string.living_catalog_filter_way)) {
-                    FilterChip(
-                        selected = state.catalogFilter.wayGroup == null,
-                        onClick = { onUpdateFilter { it.copy(wayGroup = null, subWay = null) } },
-                        label = { Text(stringResource(R.string.living_filter_all)) },
+            // PR #1897 统一多选/反选下拉行：品质首位 + 来源 + 联动细分来源 + 分类 + 套组 + 更多筛选
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (qualityOptions.isNotEmpty()) {
+                    HandbookMultiFilterSelector(
+                        title = stringResource(R.string.hb_exp_filter_quality),
+                        options = qualityOptions,
+                        selection = filter.qualities,
+                        onSelectionChange = { sel -> onUpdateFilter { it.copy(qualities = sel) } },
                     )
-                    state.wayOptions.forEach { opt ->
-                        val label = resolveWayGroupLabel(opt.group)
-                        FilterChip(
-                            selected = state.catalogFilter.wayGroup == opt.group,
-                            onClick = {
-                                onUpdateFilter {
-                                    val nextGroup = if (it.wayGroup == opt.group) null else opt.group
-                                    it.copy(wayGroup = nextGroup, subWay = null)
-                                }
-                            },
-                            label = { Text("$label (${opt.count})", maxLines = 1) },
-                        )
-                    }
                 }
-            }
-
-            // 获取途径二级细分（例如点击「创想礼盒」后展示塔法/禾夏三档礼盒）
-            if (activeWayOption != null && activeWayOption.hasSubWays) {
-                SubWayFilterRow(
-                    option = activeWayOption,
-                    selectedSubWay = state.catalogFilter.subWay,
-                    onSelectSubWay = { sub ->
-                        onUpdateFilter { it.copy(subWay = if (it.subWay == sub) null else sub) }
+                if (wayGroupOptions.isNotEmpty()) {
+                    HandbookMultiFilterSelector(
+                        title = stringResource(R.string.hb_exp_filter_way),
+                        options = wayGroupOptions,
+                        selection = filter.effectiveWayGroups,
+                        onSelectionChange = { sel ->
+                            onUpdateFilter { it.copy(wayGroup = null, wayGroupSelection = sel) }
+                        },
+                    )
+                }
+                if (subWayOptions.isNotEmpty()) {
+                    HandbookMultiFilterSelector(
+                        title = stringResource(R.string.hb_exp_filter_subway),
+                        options = subWayOptions,
+                        selection = filter.effectiveSubWays,
+                        onSelectionChange = { sel ->
+                            onUpdateFilter { it.copy(subWay = null, subWaySelection = sel) }
+                        },
+                    )
+                }
+                if (kindOptions.isNotEmpty()) {
+                    HandbookMultiFilterSelector(
+                        title = stringResource(R.string.hb_exp_filter_kind),
+                        options = kindOptions,
+                        selection = filter.effectiveKinds,
+                        onSelectionChange = { sel ->
+                            onUpdateFilter { it.copy(kind = null, kindSelection = sel) }
+                        },
+                    )
+                }
+                if (setOptions.isNotEmpty()) {
+                    HandbookMultiFilterSelector(
+                        title = stringResource(R.string.hb_exp_filter_set),
+                        options = setOptions,
+                        selection = filter.effectiveSets,
+                        onSelectionChange = { sel ->
+                            onUpdateFilter { it.copy(set = null, setSelection = sel) }
+                        },
+                    )
+                }
+                MaaChoiceChip(
+                    label = if (moreFilterCount > 0) {
+                        stringResource(R.string.hb_exp_more_filters_count_fmt, moreFilterCount)
+                    } else {
+                        stringResource(R.string.hb_exp_more_filters)
                     },
+                    selected = moreFiltersOpen || moreFilterCount > 0,
+                    leading = { Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    onClick = { moreFiltersOpen = !moreFiltersOpen },
                 )
             }
 
-            // 分类筛选
-            if (state.kindOptions.isNotEmpty()) {
-                LivingFilterStrip(label = stringResource(R.string.living_catalog_filter_kind)) {
-                    FilterChip(
-                        selected = state.catalogFilter.kind == null,
-                        onClick = { onUpdateFilter { it.copy(kind = null) } },
-                        label = { Text(stringResource(R.string.living_filter_all)) },
-                    )
-                    state.kindOptions.forEach { opt ->
-                        FilterChip(
-                            selected = state.catalogFilter.kind == opt.key,
-                            onClick = {
-                                onUpdateFilter { it.copy(kind = if (it.kind == opt.key) null else opt.key) }
+            if (moreFiltersOpen) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (styleOptions.isNotEmpty()) {
+                        HandbookMultiFilterSelector(
+                            title = stringResource(R.string.hb_exp_filter_style),
+                            options = styleOptions,
+                            selection = filter.styleSelection,
+                            onSelectionChange = { sel -> onUpdateFilter { it.copy(styleSelection = sel) } },
+                        )
+                    }
+                    if (colorOptions.isNotEmpty()) {
+                        HandbookMultiFilterSelector(
+                            title = stringResource(R.string.hb_exp_filter_color),
+                            options = colorOptions,
+                            selection = filter.colorSelection,
+                            onSelectionChange = { sel -> onUpdateFilter { it.copy(colorSelection = sel) } },
+                        )
+                    }
+                    if (materialOptions.isNotEmpty()) {
+                        HandbookMultiFilterSelector(
+                            title = stringResource(R.string.hb_exp_filter_material),
+                            options = materialOptions,
+                            selection = filter.materialSelection,
+                            onSelectionChange = { sel -> onUpdateFilter { it.copy(materialSelection = sel) } },
+                        )
+                    }
+                    if (state.neighborOptions.isNotEmpty()) {
+                        MaaChoiceChip(
+                            label = if (filter.neighborGiftFilter.isActive) {
+                                stringResource(
+                                    R.string.hb_exp_filter_neighbor_gifts_count_fmt,
+                                    filter.neighborGiftFilter.activeCriteria.size,
+                                )
+                            } else {
+                                stringResource(R.string.hb_exp_filter_neighbor_gifts)
                             },
-                            label = { Text("${opt.label} (${opt.count})", maxLines = 1) },
+                            selected = filter.neighborGiftFilter.isActive,
+                            leading = { Icon(Icons.Outlined.Groups, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            onClick = { neighborSheetOpen = true },
                         )
                     }
                 }
             }
 
-            // 套组筛选
-            if (state.setOptions.isNotEmpty()) {
-                LivingFilterStrip(label = stringResource(R.string.living_catalog_filter_set)) {
-                    FilterChip(
-                        selected = state.catalogFilter.set == null,
-                        onClick = { onUpdateFilter { it.copy(set = null) } },
-                        label = { Text(stringResource(R.string.living_filter_all)) },
+            // 已生效条件芯片条（逐项 × 移除 + 清空原位撤销）
+            HandbookActiveFilterChipsBar(
+                chips = activeChips,
+                canUndoClear = state.canUndoClearCatalogFilters,
+                onRemoveChip = onRemoveFilterChip,
+                onClearAll = onResetFilters,
+                onUndoClear = onUndoClearFilters,
+            )
+
+            if (state.filteredCatalogRows.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.hb_exp_living_tap_icon_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                    state.setOptions.forEach { opt ->
-                        FilterChip(
-                            selected = state.catalogFilter.set == opt.key,
-                            onClick = {
-                                onUpdateFilter { it.copy(set = if (it.set == opt.key) null else opt.key) }
-                            },
-                            label = { Text("${opt.label} (${opt.count})", maxLines = 1) },
-                        )
-                    }
+                    Text(
+                        text = stringResource(
+                            R.string.living_workbench_count_fmt,
+                            state.filteredCatalogRows.size,
+                            state.activeCatalogTotal,
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
         }
@@ -279,7 +431,7 @@ internal fun LivingCatalogTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (state.catalogFilter.hasActiveFilters) {
+                    if (filter.hasActiveFilters) {
                         MaaOutlinedButton(onClick = onResetFilters) {
                             Text(stringResource(R.string.living_filter_reset))
                         }
@@ -301,12 +453,24 @@ internal fun LivingCatalogTab(
                     LivingCatalogCard(
                         row = row,
                         onOpenDetail = { onOpenDetail(row.item.itemId) },
+                        onToggleCollected = { onToggleCollected(row.item.itemId) },
                         onToggleWish = { onToggleWish(row.item.itemId) },
                         onEnqueueCraft = { onEnqueueCraft(row.item.itemId) },
                     )
                 }
             }
         }
+    }
+
+    if (neighborSheetOpen) {
+        LivingNeighborGiftFilterSheet(
+            neighbors = state.neighborOptions,
+            filter = filter.neighborGiftFilter,
+            onCombinatorChange = onNeighborCombinatorChange,
+            onToggleReaction = onToggleNeighborReaction,
+            onClear = onClearNeighborFilter,
+            onDismiss = { neighborSheetOpen = false },
+        )
     }
 
     state.selectedDetailRow?.let { detailRow ->
@@ -320,24 +484,259 @@ internal fun LivingCatalogTab(
 }
 
 @Composable
-private fun SubWayFilterRow(
-    option: LivingWayOption,
-    selectedSubWay: String?,
-    onSelectSubWay: (String?) -> Unit,
-) {
-    LivingFilterStrip(label = stringResource(R.string.living_catalog_filter_subway)) {
-        FilterChip(
-            selected = selectedSubWay == null,
-            onClick = { onSelectSubWay(null) },
-            label = { Text(stringResource(R.string.living_filter_all)) },
+private fun buildLivingActiveFilterChips(state: LivingWorkbenchUiState): List<HandbookActiveFilterChip> {
+    val filter = state.catalogFilter
+    val kindLabelMap = remember(state.kindOptions) { state.kindOptions.associate { it.key to it.label } }
+    val neighborLabelMap = remember(state.neighborOptions) { state.neighborOptions.toMap() }
+    val chips = ArrayList<HandbookActiveFilterChip>()
+    if (filter.query.isNotBlank()) {
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_QUERY,
+            filter.query,
+            stringResource(R.string.hb_exp_chip_query_fmt, filter.query.trim()),
         )
-        option.ways.forEach { sub ->
-            val label = resolveWayGroupLabel(sub.way)
-            FilterChip(
-                selected = selectedSubWay == sub.way,
-                onClick = { onSelectSubWay(sub.way) },
-                label = { Text("$label (${sub.count})", maxLines = 1) },
+    }
+    if (filter.collection != LivingCollectionFilter.ALL) {
+        val label = stringResource(
+            if (filter.collection == LivingCollectionFilter.COLLECTED) {
+                R.string.living_catalog_collected
+            } else {
+                R.string.living_catalog_uncollected
+            },
+        )
+        chips += HandbookActiveFilterChip(LivingWorkbenchViewModel.CHIP_COLLECTION, filter.collection.name, label)
+    }
+    if (filter.craftableOnly) {
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_CRAFTABLE,
+            "craftable",
+            stringResource(R.string.living_catalog_craftable_only),
+        )
+    }
+    filter.qualities.included.forEach { q ->
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_QUALITY,
+            q.toString(),
+            stringResource(livingQualityLabelRes(q)),
+        )
+    }
+    filter.qualities.excluded.forEach { q ->
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_QUALITY,
+            q.toString(),
+            stringResource(R.string.hb_exp_chip_exclude_fmt, stringResource(livingQualityLabelRes(q))),
+            excluded = true,
+        )
+    }
+    filter.effectiveWayGroups.included.forEach { g ->
+        chips += HandbookActiveFilterChip(LivingWorkbenchViewModel.CHIP_WAY_GROUP, g, resolveWayGroupLabel(g))
+    }
+    filter.effectiveWayGroups.excluded.forEach { g ->
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_WAY_GROUP,
+            g,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, resolveWayGroupLabel(g)),
+            excluded = true,
+        )
+    }
+    filter.effectiveSubWays.included.forEach { s ->
+        chips += HandbookActiveFilterChip(LivingWorkbenchViewModel.CHIP_SUB_WAY, s, resolveWayGroupLabel(s))
+    }
+    filter.effectiveSubWays.excluded.forEach { s ->
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_SUB_WAY,
+            s,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, resolveWayGroupLabel(s)),
+            excluded = true,
+        )
+    }
+    filter.effectiveKinds.included.forEach { k ->
+        chips += HandbookActiveFilterChip(LivingWorkbenchViewModel.CHIP_KIND, k, kindLabelMap[k] ?: k)
+    }
+    filter.effectiveKinds.excluded.forEach { k ->
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_KIND,
+            k,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, kindLabelMap[k] ?: k),
+            excluded = true,
+        )
+    }
+    filter.effectiveSets.included.forEach { s ->
+        chips += HandbookActiveFilterChip(LivingWorkbenchViewModel.CHIP_SET, s, s)
+    }
+    filter.effectiveSets.excluded.forEach { s ->
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_SET,
+            s,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, s),
+            excluded = true,
+        )
+    }
+    filter.styleSelection.included.forEach { s ->
+        chips += HandbookActiveFilterChip(LivingWorkbenchViewModel.CHIP_STYLE, s, s)
+    }
+    filter.styleSelection.excluded.forEach { s ->
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_STYLE,
+            s,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, s),
+            excluded = true,
+        )
+    }
+    filter.colorSelection.included.forEach { c ->
+        chips += HandbookActiveFilterChip(LivingWorkbenchViewModel.CHIP_COLOR, c, c)
+    }
+    filter.colorSelection.excluded.forEach { c ->
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_COLOR,
+            c,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, c),
+            excluded = true,
+        )
+    }
+    filter.materialSelection.included.forEach { m ->
+        chips += HandbookActiveFilterChip(LivingWorkbenchViewModel.CHIP_MATERIAL, m, m)
+    }
+    filter.materialSelection.excluded.forEach { m ->
+        chips += HandbookActiveFilterChip(
+            LivingWorkbenchViewModel.CHIP_MATERIAL,
+            m,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, m),
+            excluded = true,
+        )
+    }
+    filter.neighborGiftFilter.activeCriteria.forEach { criterion ->
+        val name = neighborLabelMap[criterion.neighborId] ?: criterion.neighborId
+        val reactionParts = buildList {
+            criterion.includeReactions.forEach { add(livingReactionLabel(it)) }
+            criterion.excludeReactions.forEach {
+                add(stringResource(R.string.hb_exp_chip_exclude_fmt, livingReactionLabel(it)))
+            }
+        }
+        chips += HandbookActiveFilterChip(
+            groupKey = LivingWorkbenchViewModel.CHIP_NEIGHBOR,
+            itemKey = criterion.neighborId,
+            label = stringResource(R.string.hb_exp_chip_neighbor_fmt, name, reactionParts.joinToString("/")),
+            excluded = criterion.includeReactions.isEmpty() && criterion.excludeReactions.isNotEmpty(),
+        )
+    }
+    return chips
+}
+
+@Composable
+private fun livingReactionLabel(reaction: GiftReaction): String = when (reaction) {
+    GiftReaction.LOVE -> stringResource(R.string.hb_exp_reaction_love)
+    GiftReaction.LIKE -> stringResource(R.string.hb_exp_reaction_like)
+    GiftReaction.DISLIKE -> stringResource(R.string.hb_exp_reaction_dislike)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun LivingNeighborGiftFilterSheet(
+    neighbors: List<Pair<String, String>>,
+    filter: MultiNeighborGiftFilter,
+    onCombinatorChange: (MultiNeighborCombinator) -> Unit,
+    onToggleReaction: (String, GiftReaction, Boolean) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    MaaModalSheet(onDismiss = onDismiss) { contentModifier ->
+        Column(
+            modifier = contentModifier,
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            MaaSheetHeader(
+                title = stringResource(R.string.hb_exp_neighbor_sheet_title),
+                onClose = onDismiss,
             )
+            Text(
+                text = stringResource(R.string.hb_exp_neighbor_sheet_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MaaChoiceChip(
+                    label = stringResource(R.string.hb_exp_neighbor_combinator_any),
+                    selected = filter.combinator == MultiNeighborCombinator.ANY,
+                    onClick = { onCombinatorChange(MultiNeighborCombinator.ANY) },
+                )
+                MaaChoiceChip(
+                    label = stringResource(R.string.hb_exp_neighbor_combinator_all),
+                    selected = filter.combinator == MultiNeighborCombinator.ALL,
+                    onClick = { onCombinatorChange(MultiNeighborCombinator.ALL) },
+                )
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onClear, enabled = filter.isActive) {
+                    Text(stringResource(R.string.hb_exp_neighbor_clear))
+                }
+            }
+            HorizontalDivider()
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                neighbors.forEach { (nbId, nbName) ->
+                    val criterion = filter.criterionOf(nbId)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = scheme.surfaceContainerLowest,
+                        border = BorderStroke(MaaDesignTokens.Separator.thickness, scheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = nbName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                GiftReaction.entries.forEach { reaction ->
+                                    val inc = criterion != null && reaction in criterion.includeReactions
+                                    val exc = criterion != null && reaction in criterion.excludeReactions
+                                    val rLabel = livingReactionLabel(reaction)
+                                    MaaChoiceChip(
+                                        label = rLabel,
+                                        selected = inc,
+                                        onClick = { onToggleReaction(nbId, reaction, false) },
+                                    )
+                                    MaaChoiceChip(
+                                        label = stringResource(R.string.hb_exp_chip_exclude_fmt, rLabel),
+                                        selected = exc,
+                                        leading = if (exc) {
+                                            { Icon(Icons.Outlined.Block, null, Modifier.size(13.dp)) }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = { onToggleReaction(nbId, reaction, true) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            MaaButton(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.creature_wb_done))
+            }
         }
     }
 }
@@ -375,6 +774,7 @@ internal fun LivingFilterStrip(
 private fun LivingCatalogCard(
     row: LivingCatalogRowUi,
     onOpenDetail: () -> Unit,
+    onToggleCollected: () -> Unit,
     onToggleWish: () -> Unit,
     onEnqueueCraft: () -> Unit,
 ) {
@@ -403,12 +803,40 @@ private fun LivingCatalogCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Top,
             ) {
-                LivingFramedIcon(
-                    itemName = item.name,
-                    quality = item.quality,
-                    isClothing = item.catalogId == LivingCatalogId.CLOTHING,
-                    sizeDp = 44,
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(
+                            onClickLabel = stringResource(R.string.hb_exp_living_toggle_collected_cd),
+                            onClick = onToggleCollected,
+                        ),
+                ) {
+                    LivingFramedIcon(
+                        itemName = item.name,
+                        quality = item.quality,
+                        isClothing = item.catalogId == LivingCatalogId.CLOTHING,
+                        sizeDp = 44,
+                        modifier = if (row.collected) Modifier else Modifier.alpha(0.72f),
+                    )
+                    if (row.collected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary)
+                                .border(1.5.dp, scheme.surface, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = null,
+                                tint = scheme.onPrimary,
+                                modifier = Modifier.size(10.dp),
+                            )
+                        }
+                    }
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),

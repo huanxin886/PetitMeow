@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Eco
+import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.LocalFlorist
@@ -191,6 +192,7 @@ internal fun TasksQuickToolsTab(
     onOpenCompostTimer: () -> Unit = {},
     onOpenCropWorkbench: () -> Unit = {},
     onOpenCreatureWorkbench: () -> Unit = {},
+    onOpenFootprintsHandbook: () -> Unit = {},
     onOpenMusicWorkbench: () -> Unit = {},
     onOpenGalacticBazaar: () -> Unit = {},
     onOpenAggregator: () -> Unit = {},
@@ -254,6 +256,7 @@ internal fun TasksQuickToolsTab(
             onOpenCompostTimer = onOpenCompostTimer,
             onOpenCropWorkbench = onOpenCropWorkbench,
             onOpenCreatureWorkbench = onOpenCreatureWorkbench,
+            onOpenFootprintsHandbook = onOpenFootprintsHandbook,
             onOpenMusicWorkbench = onOpenMusicWorkbench,
             onOpenGalacticBazaar = onOpenGalacticBazaar,
             onOpenAggregator = onOpenAggregator,
@@ -412,6 +415,7 @@ private fun QuickToolsSpecialGridCard(
     onOpenCompostTimer: () -> Unit,
     onOpenCropWorkbench: () -> Unit,
     onOpenCreatureWorkbench: () -> Unit,
+    onOpenFootprintsHandbook: () -> Unit,
     onOpenMusicWorkbench: () -> Unit,
     onOpenGalacticBazaar: () -> Unit,
     onOpenAggregator: () -> Unit,
@@ -427,6 +431,7 @@ private fun QuickToolsSpecialGridCard(
         QuickToolItem(Icons.Outlined.BarChart, R.string.tasks_tools_fishing_stats_title, R.string.tasks_tools_fishing_stats_desc, onOpenFishingStats),
         QuickToolItem(Icons.Outlined.CheckCircle, R.string.tasks_tools_checklist_title, R.string.tasks_tools_checklist_desc, onOpenDailyChecklist),
         QuickToolItem(Icons.Outlined.Pets, R.string.tasks_tools_creature_title, R.string.tasks_tools_creature_desc, onOpenCreatureWorkbench),
+        QuickToolItem(Icons.Outlined.EmojiEvents, R.string.fp_quick_tool_title, R.string.fp_quick_tool_desc, onOpenFootprintsHandbook),
         QuickToolItem(Icons.Outlined.Eco, R.string.tasks_tools_crop_title, R.string.tasks_tools_crop_desc, onOpenCropWorkbench),
         QuickToolItem(Icons.Outlined.Build, R.string.tasks_tools_living_title, R.string.tasks_tools_living_desc, onOpenLivingWorkbench),
         QuickToolItem(Icons.Outlined.Explore, R.string.tasks_tools_starsea_title, R.string.tasks_tools_starsea_desc, onOpenStarseaWorkbench),

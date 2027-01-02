@@ -13,6 +13,8 @@ import com.aliothmoon.maafw.living.StarseaCatalog
 import com.aliothmoon.maafw.living.StarseaIslet
 import com.aliothmoon.maafw.living.StarseaProgressStore
 import com.aliothmoon.maafw.stats.HarvestCatalog
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressUndoState
+import com.aliothmoon.maafw.ui.handbook.ProgressBatchAction
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,6 +78,7 @@ data class StarseaWorkbenchUiState(
     val dreamcrownQuery: String = "",
     val dreamcrownNotes: List<DreamcrownGuideNote> = emptyList(),
     val dreamcrownQuickFact: DreamcrownQuickFact = DreamcrownGuide.quickFact("zh-CN"),
+    val progressUndoState: HandbookProgressUndoState = HandbookProgressUndoState.EMPTY,
     val storageErrorMessage: String? = null,
 ) {
     val visitedCount: Int get() = catalog?.islets?.count { it.id in progress.visitedIsletIds } ?: 0
@@ -98,6 +101,8 @@ class StarseaWorkbenchViewModel(
     initialTab: StarseaTab = StarseaTab.ISLETS,
     initialIsletId: String? = null,
 ) : ViewModel() {
+
+    private val progressUndoByAccount = LinkedHashMap<String, HandbookProgressUndoState>()
 
     private val _uiState = MutableStateFlow(
         StarseaWorkbenchUiState(
@@ -126,6 +131,7 @@ class StarseaWorkbenchViewModel(
                     harvestCatalog = harvest,
                     progress = loadedProgress,
                     collectedCreatureIds = collectedCreatureIds,
+                    progressUndoState = progressUndoByAccount[accountId] ?: HandbookProgressUndoState.EMPTY,
                 ),
             )
         }
@@ -153,6 +159,7 @@ class StarseaWorkbenchViewModel(
                     languageTag = languageTag,
                     progress = nextProgress,
                     collectedCreatureIds = collectedCreatureIds,
+                    progressUndoState = progressUndoByAccount[accountId] ?: HandbookProgressUndoState.EMPTY,
                 ),
             )
         }
@@ -189,10 +196,18 @@ class StarseaWorkbenchViewModel(
     fun toggleVisited(isletId: String) {
         val accountId = _uiState.value.accountId
         val result = progressStore.toggleVisited(accountId, isletId)
+        val nextUndo = if (result.writeResult.ok) {
+            (progressUndoByAccount[accountId] ?: HandbookProgressUndoState.EMPTY)
+                .invalidateForExternalChange(setOf(isletId))
+                .also { progressUndoByAccount[accountId] = it }
+        } else {
+            progressUndoByAccount[accountId] ?: HandbookProgressUndoState.EMPTY
+        }
         _uiState.update { state ->
             recompute(
                 state.copy(
                     progress = result.state,
+                    progressUndoState = nextUndo,
                     storageErrorMessage = result.writeResult.errorMessage.takeIf { !result.writeResult.ok },
                 ),
             )
@@ -204,11 +219,81 @@ class StarseaWorkbenchViewModel(
         val ids = cur.visibleIslets.map { it.id }
         if (ids.isEmpty()) return
         val result = progressStore.batchSetVisited(cur.accountId, ids, visited)
+        val nextUndo = if (result.writeResult.ok) {
+            (progressUndoByAccount[cur.accountId] ?: HandbookProgressUndoState.EMPTY)
+                .invalidateForExternalChange(ids.toSet())
+                .also { progressUndoByAccount[cur.accountId] = it }
+        } else {
+            progressUndoByAccount[cur.accountId] ?: HandbookProgressUndoState.EMPTY
+        }
         _uiState.update { state ->
             recompute(
                 state.copy(
                     progress = result.state,
+                    progressUndoState = nextUndo,
                     storageErrorMessage = result.writeResult.errorMessage.takeIf { !result.writeResult.ok },
+                ),
+            )
+        }
+    }
+
+    /** 页头进度明细弹窗批量全选/清空已到访星屿，保留按账号隔离的原位撤销与重叠失效保护（#1903）。 */
+    fun applyVisitedProgressBatch(targetKey: String, itemIds: List<String>, action: ProgressBatchAction) {
+        val cur = _uiState.value
+        val acct = cur.accountId
+        val currentVisited = cur.progress.visitedIsletIds
+        val prevUndo = progressUndoByAccount[acct] ?: HandbookProgressUndoState.EMPTY
+        val (nextUndo, nextVisited) = prevUndo.recordOperation(
+            targetKey = targetKey,
+            itemIds = itemIds,
+            currentCollectedIds = currentVisited,
+            action = action,
+        )
+        if (nextVisited == currentVisited) return
+        val delta = LinkedHashMap<String, Boolean>()
+        for (id in nextVisited - currentVisited) delta[id] = true
+        for (id in currentVisited - nextVisited) delta[id] = false
+        if (delta.isEmpty()) return
+        val res = progressStore.applyVisitedStates(acct, delta)
+        val finalUndo = if (res.writeResult.ok) {
+            nextUndo.also { progressUndoByAccount[acct] = it }
+        } else {
+            prevUndo
+        }
+        _uiState.update { state ->
+            recompute(
+                state.copy(
+                    progress = res.state,
+                    progressUndoState = finalUndo,
+                    storageErrorMessage = res.writeResult.errorMessage.takeIf { !res.writeResult.ok },
+                ),
+            )
+        }
+    }
+
+    /** 原位撤销指定分组或整本的星屿到访批操作（#1903）。 */
+    fun undoVisitedProgressBatch(targetKey: String) {
+        val cur = _uiState.value
+        val acct = cur.accountId
+        val prevUndo = progressUndoByAccount[acct] ?: return
+        val currentVisited = cur.progress.visitedIsletIds
+        val outcome = prevUndo.undoOperation(targetKey, currentVisited) ?: return
+        val (nextUndo, restoredVisited) = outcome
+        val delta = LinkedHashMap<String, Boolean>()
+        for (id in restoredVisited - currentVisited) delta[id] = true
+        for (id in currentVisited - restoredVisited) delta[id] = false
+        val res = progressStore.applyVisitedStates(acct, delta)
+        val finalUndo = if (res.writeResult.ok) {
+            nextUndo.also { progressUndoByAccount[acct] = it }
+        } else {
+            prevUndo
+        }
+        _uiState.update { state ->
+            recompute(
+                state.copy(
+                    progress = res.state,
+                    progressUndoState = finalUndo,
+                    storageErrorMessage = res.writeResult.errorMessage.takeIf { !res.writeResult.ok },
                 ),
             )
         }

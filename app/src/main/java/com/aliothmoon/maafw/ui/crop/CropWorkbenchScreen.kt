@@ -65,6 +65,7 @@ import com.aliothmoon.maafw.compost.CompostReminderGateway
 import com.aliothmoon.maafw.compost.CompostTimerStore
 import com.aliothmoon.maafw.crop.CropCatalog
 import com.aliothmoon.maafw.crop.CropDef
+import com.aliothmoon.maafw.crop.CropFruitTier
 import com.aliothmoon.maafw.crop.CropProgressStore
 import com.aliothmoon.maafw.flower.FlowerColorId
 import com.aliothmoon.maafw.flower.FlowerFamilyId
@@ -78,6 +79,10 @@ import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressGroup
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressPill
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSection
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSheet
 import java.util.Locale
 
 /** 种植与配肥中心独立路由常量（供协调者无冲突接入导航图）。 */
@@ -123,6 +128,7 @@ fun CropWorkbenchScreen(
     )
     val state by resolvedVm.uiState.collectAsStateWithLifecycle()
     val languageTag = currentCropLanguageTag()
+    var progressSheetOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.notice?.token) {
         val notice = state.notice ?: return@LaunchedEffect
@@ -152,24 +158,12 @@ fun CropWorkbenchScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    R.string.crop_hb_progress_pill_fmt,
-                                    state.progress.ownedCount,
-                                    CropCatalog.TOTAL_FRUIT_COUNT,
-                                ),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
+                        HandbookProgressPill(
+                            label = stringResource(R.string.hb_exp_progress_pill_collected),
+                            collected = state.progress.ownedCount,
+                            total = CropCatalog.TOTAL_FRUIT_COUNT,
+                            onClick = { progressSheetOpen = true },
+                        )
                     }
                 },
                 navigationIcon = {
@@ -314,6 +308,60 @@ fun CropWorkbenchScreen(
                 )
             }
         }
+    }
+
+    // 页头进度明细弹窗 (#1903)：按果实形态（普通/焕彩果王/梦幻果王/其他）与按 17 种农作物双视角批操作与原位撤销
+    if (progressSheetOpen) {
+        val allFruitIds = remember {
+            CropCatalog.ALL_CROPS.flatMap { crop -> crop.fruits.map { it.id.toString() } }
+        }
+        val ownedIdStrings = remember(state.progress.ownedFruitIds) {
+            state.progress.ownedFruitIds.mapTo(LinkedHashSet()) { it.toString() }
+        }
+        val normalIds = remember {
+            CropCatalog.ALL_CROPS.flatMap { c -> c.fruits.filter { it.tier == CropFruitTier.NORMAL }.map { it.id.toString() } }
+        }
+        val radiantIds = remember {
+            CropCatalog.ALL_CROPS.flatMap { c -> c.fruits.filter { it.isRadiant }.map { it.id.toString() } }
+        }
+        val dreamIds = remember {
+            CropCatalog.ALL_CROPS.flatMap { c -> c.fruits.filter { it.tier == CropFruitTier.DREAM_KING }.map { it.id.toString() } }
+        }
+        val otherIds = remember {
+            CropCatalog.ALL_CROPS.flatMap { c ->
+                c.fruits.filter {
+                    it.tier != CropFruitTier.NORMAL && !it.isRadiant && it.tier != CropFruitTier.DREAM_KING
+                }.map { it.id.toString() }
+            }
+        }
+        val typeGroups = listOf(
+            HandbookProgressGroup("normal", "type", stringResource(R.string.hb_exp_progress_group_crop_normal), normalIds),
+            HandbookProgressGroup("radiant", "type", stringResource(R.string.hb_exp_progress_group_crop_radiant), radiantIds),
+            HandbookProgressGroup("dream", "type", stringResource(R.string.hb_exp_progress_group_crop_dream), dreamIds),
+            HandbookProgressGroup("other", "type", stringResource(R.string.hb_exp_progress_group_crop_other), otherIds),
+        ).filter { it.itemIds.isNotEmpty() }
+        val cropGroups = CropCatalog.ALL_CROPS.map { crop ->
+            HandbookProgressGroup(
+                id = crop.seedId.toString(),
+                sectionKey = "crop",
+                title = crop.localizedName(languageTag),
+                itemIds = crop.fruits.map { it.id.toString() },
+            )
+        }
+        val sections = listOf(
+            HandbookProgressSection("type", stringResource(R.string.hb_exp_progress_sec_by_fruit_type), typeGroups),
+            HandbookProgressSection("crop", stringResource(R.string.hb_exp_progress_sec_by_crop), cropGroups),
+        )
+        HandbookProgressSheet(
+            title = stringResource(R.string.hb_exp_progress_sheet_crop),
+            allItemIds = allFruitIds,
+            collectedIds = ownedIdStrings,
+            sections = sections,
+            undoState = state.progressUndoState,
+            onApplyBatch = resolvedVm::applyProgressBatch,
+            onUndoBatch = resolvedVm::undoProgressBatch,
+            onDismiss = { progressSheetOpen = false },
+        )
     }
 
     state.detailCrop?.let { crop ->

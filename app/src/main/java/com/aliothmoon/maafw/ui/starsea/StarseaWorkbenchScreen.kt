@@ -101,6 +101,10 @@ import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressGroup
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressPill
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSection
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSheet
 import java.util.Locale
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -185,6 +189,7 @@ fun StarseaWorkbenchScreen(
     )
 
     val uiState by vm.uiState.collectAsStateWithLifecycle()
+    var progressSheetOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(context, vm) {
         if (uiState.catalog == null) {
@@ -222,7 +227,20 @@ fun StarseaWorkbenchScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.starsea_title), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(stringResource(R.string.starsea_title), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        HandbookProgressPill(
+                            label = stringResource(R.string.hb_exp_progress_pill_visited),
+                            collected = if (!uiState.isLoading) uiState.visitedCount else null,
+                            total = uiState.totalIsletCount,
+                            onClick = { progressSheetOpen = true },
+                        )
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
@@ -279,6 +297,85 @@ fun StarseaWorkbenchScreen(
                     )
                 }
             }
+        }
+    }
+
+    // 页头进度明细弹窗 (#1903)：按星区与偶遇、按星屿类型与高阶星屿全选/清空与原位撤销
+    if (progressSheetOpen && !uiState.isLoading) {
+        val catalog = uiState.catalog
+        if (catalog != null) {
+            val allIsletIds = remember(catalog) { catalog.islets.map { it.id } }
+            val regionGroups = buildList {
+                for (region in catalog.regions) {
+                    val ids = catalog.islets.filter { it.region == region.id }.map { it.id }
+                    if (ids.isNotEmpty()) {
+                        add(
+                            HandbookProgressGroup(
+                                id = region.id,
+                                sectionKey = "region",
+                                title = regionLocalizedName(region.names, uiState.languageTag, region.id),
+                                itemIds = ids,
+                            ),
+                        )
+                    }
+                }
+                val encounterIds = catalog.islets.filter { it.region.isNullOrBlank() }.map { it.id }
+                if (encounterIds.isNotEmpty()) {
+                    add(
+                        HandbookProgressGroup(
+                            id = StarseaCatalog.ENCOUNTER_REGION_ID,
+                            sectionKey = "region",
+                            title = stringResource(R.string.starsea_region_encounter),
+                            itemIds = encounterIds,
+                        ),
+                    )
+                }
+            }
+            val typeGroups = buildList {
+                val distinctTypes = catalog.islets.map { it.type }.distinct()
+                for (t in distinctTypes) {
+                    val ids = catalog.islets.filter { it.type == t }.map { it.id }
+                    if (ids.isNotEmpty()) {
+                        add(
+                            HandbookProgressGroup(
+                                id = t,
+                                sectionKey = "type",
+                                title = stringResource(isletTypeLabelRes(t)),
+                                itemIds = ids,
+                            ),
+                        )
+                    }
+                }
+                val plusIds = catalog.islets.filter { it.plus }.map { it.id }
+                if (plusIds.isNotEmpty()) {
+                    add(
+                        HandbookProgressGroup(
+                            id = "__plus__",
+                            sectionKey = "type",
+                            title = stringResource(R.string.hb_exp_progress_group_starsea_plus),
+                            itemIds = plusIds,
+                        ),
+                    )
+                }
+            }
+            val sections = buildList {
+                if (regionGroups.isNotEmpty()) {
+                    add(HandbookProgressSection("region", stringResource(R.string.hb_exp_progress_sec_by_region), regionGroups))
+                }
+                if (typeGroups.isNotEmpty()) {
+                    add(HandbookProgressSection("type", stringResource(R.string.hb_exp_progress_sec_by_islet_type), typeGroups))
+                }
+            }
+            HandbookProgressSheet(
+                title = stringResource(R.string.hb_exp_progress_sheet_starsea),
+                allItemIds = allIsletIds,
+                collectedIds = uiState.progress.visitedIsletIds,
+                sections = sections,
+                undoState = uiState.progressUndoState,
+                onApplyBatch = vm::applyVisitedProgressBatch,
+                onUndoBatch = vm::undoVisitedProgressBatch,
+                onDismiss = { progressSheetOpen = false },
+            )
         }
     }
 

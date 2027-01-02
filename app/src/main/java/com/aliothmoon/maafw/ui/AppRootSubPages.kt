@@ -77,6 +77,7 @@ import com.aliothmoon.maafw.ui.cooking.mergeAppliedCookingPlanDocument
 import com.aliothmoon.maafw.ui.creatures.CreatureWorkbenchScreen
 import com.aliothmoon.maafw.ui.crop.CropWorkbenchScreen
 import com.aliothmoon.maafw.ui.flower.FlowerWorkbenchScreen
+import com.aliothmoon.maafw.ui.footprints.FootprintsHandbookScreen
 import com.aliothmoon.maafw.ui.gallery.LocalGalleryScreen
 import com.aliothmoon.maafw.ui.living.LivingWorkbenchScreen
 import com.aliothmoon.maafw.ui.logs.AppLogDetailScreen
@@ -496,6 +497,11 @@ internal fun NavGraphBuilder.registerAppSubPages(
             },
         )
     }
+    subPage(Routes.FOOTPRINTS_HANDBOOK) {
+        FootprintsHandbookScreen(
+            onBack = { navController.popBackStack() },
+        )
+    }
     subPage(Routes.MUSIC_WORKBENCH) {
         MusicWorkbenchScreen(
             onBack = { navController.popBackStack() },
@@ -817,6 +823,7 @@ internal fun dispatchChecklistJumpTarget(
         "compost" -> Routes.COMPOST_TIMER
         "crop", "crops" -> Routes.CROP_WORKBENCH
         "creature", "creatures" -> Routes.CREATURE_WORKBENCH
+        "footprint", "footprints" -> Routes.FOOTPRINTS_HANDBOOK
         "cooking" -> Routes.RECIPE_WORKBENCH
         "living" -> Routes.LIVING_WORKBENCH
         "bazaar" -> Routes.GALACTIC_BAZAAR

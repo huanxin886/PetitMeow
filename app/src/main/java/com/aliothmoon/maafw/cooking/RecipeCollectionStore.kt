@@ -43,6 +43,27 @@ data class RecipeCollectionState(
 }
 
 /**
+ * 菜谱图鉴收集态单点或批量切换后的跨账号安全撤销句柄（对齐上游 PR #1902 / #1903）：
+ * - 绑定变更发生时的账号私有存储目录 [accountDir]（按规范路径比对）；
+ * - 记录每个受影响菜谱变更前的收集态 [previousCollected] 与本次写入后的预期态 [appliedCollected]；
+ * - 调用 [RecipeCollectionStore.undoCollected] 时仅在活跃目录未切换且受影响条目未发生后续手工漂移时回滚，
+ *   并严格保留解锁态、熟练度与烹饪等级不动。
+ */
+data class RecipeCollectionUndoHandle(
+    val accountDir: File,
+    val previousCollected: Map<String, Boolean>,
+    val appliedCollected: Map<String, Boolean>,
+) {
+    val affectedIds: Set<String> get() = previousCollected.keys
+}
+
+/** 带跨账号安全撤销句柄的菜谱收集写操作结果。 */
+data class RecipeCollectionMutationResult(
+    val state: RecipeCollectionState,
+    val undoHandle: RecipeCollectionUndoHandle?,
+)
+
+/**
  * 按账号目录隔离的菜谱收集/解锁状态与烹饪等级持久化存储。
  *
  * 直接接收账号私有目录 [File]（无 Android `Context` 耦合），提供 [switchDir] 与账号分账联动；
@@ -113,16 +134,36 @@ class RecipeCollectionStore(
     /**
      * PR #1902：切换单道菜谱的图鉴收集态，严格保留既有的解锁与熟练度记录不动。
      */
-    fun toggleCollected(recipeId: String): Result<RecipeCollectionState> {
+    fun toggleCollected(recipeId: String): Result<RecipeCollectionState> =
+        toggleCollectedWithUndo(recipeId).map { it.state }
+
+    /**
+     * PR #1902：切换单道菜谱的图鉴收集态，并返回绑定当前账号目录的跨账号安全撤销句柄。
+     */
+    fun toggleCollectedWithUndo(recipeId: String): Result<RecipeCollectionMutationResult> {
         val cleanId = recipeId.trim()
-        if (cleanId.isEmpty()) return Result.success(_state.value)
-        return updateState { cur ->
-            val nextCollected = if (cleanId in cur.collectedIds) {
-                cur.collectedIds - cleanId
-            } else {
-                cur.collectedIds + cleanId
+        if (cleanId.isEmpty()) {
+            return Result.success(RecipeCollectionMutationResult(_state.value, undoHandle = null))
+        }
+        return synchronized(lock) {
+            if (!loadedFromDisk) reloadLocked()
+            val cur = _state.value
+            val wasCollected = cleanId in cur.collectedIds
+            val targetCollected = !wasCollected
+            val nextCollected = if (targetCollected) cur.collectedIds + cleanId else cur.collectedIds - cleanId
+            val next = cur.copy(collectedIds = nextCollected, updatedAtMs = clock())
+            val dirSnapshot = currentDir
+            guard.saveResult(next).map {
+                _state.value = next
+                RecipeCollectionMutationResult(
+                    state = next,
+                    undoHandle = RecipeCollectionUndoHandle(
+                        accountDir = dirSnapshot,
+                        previousCollected = linkedMapOf(cleanId to wasCollected),
+                        appliedCollected = linkedMapOf(cleanId to targetCollected),
+                    ),
+                )
             }
-            cur.copy(collectedIds = nextCollected, updatedAtMs = clock())
         }
     }
 
@@ -142,17 +183,99 @@ class RecipeCollectionStore(
     }
 
     /** 批量标记或取消标记一组菜谱的图鉴收集态（无变化时不触发写盘）。 */
-    fun setCollectedBatch(recipeIds: Collection<String>, collected: Boolean): Result<RecipeCollectionState> {
-        val cleanIds = recipeIds.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
-        if (cleanIds.isEmpty()) return Result.success(_state.value)
-        return updateState { cur ->
-            val nextCollected = LinkedHashSet(cur.collectedIds)
-            val changed = if (collected) {
-                nextCollected.addAll(cleanIds)
-            } else {
-                nextCollected.removeAll(cleanIds.toSet())
+    fun setCollectedBatch(recipeIds: Collection<String>, collected: Boolean): Result<RecipeCollectionState> =
+        setCollectedBatchWithUndo(recipeIds, collected).map { it.state }
+
+    /**
+     * PR #1902 / #1903：批量标记或取消标记一组菜谱的图鉴收集态，返回跨账号安全撤销句柄；
+     * 若目标集合均已处于目标状态则不写盘且返回 `undoHandle = null`。
+     */
+    fun setCollectedBatchWithUndo(
+        recipeIds: Collection<String>,
+        collected: Boolean,
+    ): Result<RecipeCollectionMutationResult> {
+        val targetMap = LinkedHashMap<String, Boolean>()
+        for (raw in recipeIds) {
+            val clean = raw.trim()
+            if (clean.isNotEmpty()) {
+                targetMap[clean] = collected
             }
-            if (!changed) cur else cur.copy(collectedIds = nextCollected, updatedAtMs = clock())
+        }
+        return applyCollectedStatesWithUndo(targetMap)
+    }
+
+    /**
+     * 原子应用一组菜谱的混合收集目标态（单次写盘，保留解锁/熟练度/等级），返回跨账号安全撤销句柄。
+     */
+    fun applyCollectedStatesWithUndo(
+        targetStates: Map<String, Boolean>,
+    ): Result<RecipeCollectionMutationResult> {
+        if (targetStates.isEmpty()) {
+            return Result.success(RecipeCollectionMutationResult(_state.value, undoHandle = null))
+        }
+        return synchronized(lock) {
+            if (!loadedFromDisk) reloadLocked()
+            val cur = _state.value
+            val prevMap = LinkedHashMap<String, Boolean>()
+            val appliedMap = LinkedHashMap<String, Boolean>()
+            val nextCollected = LinkedHashSet(cur.collectedIds)
+            for ((rawId, target) in targetStates) {
+                val cleanId = rawId.trim()
+                if (cleanId.isEmpty()) continue
+                val wasCollected = cleanId in cur.collectedIds
+                if (wasCollected == target) continue
+                prevMap[cleanId] = wasCollected
+                appliedMap[cleanId] = target
+                if (target) nextCollected.add(cleanId) else nextCollected.remove(cleanId)
+            }
+            if (prevMap.isEmpty()) {
+                return@synchronized Result.success(RecipeCollectionMutationResult(cur, undoHandle = null))
+            }
+            val next = cur.copy(collectedIds = nextCollected, updatedAtMs = clock())
+            val dirSnapshot = currentDir
+            guard.saveResult(next).map {
+                _state.value = next
+                RecipeCollectionMutationResult(
+                    state = next,
+                    undoHandle = RecipeCollectionUndoHandle(
+                        accountDir = dirSnapshot,
+                        previousCollected = prevMap,
+                        appliedCollected = appliedMap,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * 跨账号安全撤销菜谱收集态变更（PR #1902）：
+     * - 活跃账号目录已切换至其他账号时直接返回 `Result.success(false)`，严禁篡改其他账号存档；
+     * - 若句柄覆盖的任一菜谱已被后续操作改写（当前收集态不再匹配 [RecipeCollectionUndoHandle.appliedCollected]），
+     *   直接返回 `Result.success(false)` 防止覆盖更新的编辑；
+     * - 撤销仅恢复 `collectedIds`，严格保留 `unlockedIds`、`proficiencies` 与 `cookingLevel`。
+     */
+    fun undoCollected(handle: RecipeCollectionUndoHandle): Result<Boolean> {
+        if (handle.previousCollected.isEmpty()) return Result.success(false)
+        return synchronized(lock) {
+            if (!loadedFromDisk) reloadLocked()
+            if (!isSameDir(currentDir, handle.accountDir)) {
+                return@synchronized Result.success(false)
+            }
+            val cur = _state.value
+            for ((id, expectedCurrent) in handle.appliedCollected) {
+                if ((id in cur.collectedIds) != expectedCurrent) {
+                    return@synchronized Result.success(false)
+                }
+            }
+            val restored = LinkedHashSet(cur.collectedIds)
+            for ((id, wasCollected) in handle.previousCollected) {
+                if (wasCollected) restored.add(id) else restored.remove(id)
+            }
+            val next = cur.copy(collectedIds = restored, updatedAtMs = clock())
+            guard.saveResult(next).map {
+                _state.value = next
+                true
+            }
         }
     }
 

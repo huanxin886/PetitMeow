@@ -30,6 +30,8 @@ import com.aliothmoon.maafw.stats.AccountProfileEntry
 import com.aliothmoon.maafw.stats.AccountRegistrySnapshot
 import com.aliothmoon.maafw.stats.AccountScopedStats
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressUndoState
+import com.aliothmoon.maafw.ui.handbook.ProgressBatchAction
 import com.aliothmoon.maafw.util.PinyinSearch
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
@@ -107,6 +109,7 @@ data class CropWorkbenchUiState(
     val progress: AccountCropProgress = AccountCropProgress(AccountScopedStats.DEFAULT_ACCOUNT_KEY),
     val storageBlocked: Boolean = false,
     val undoOwnedFruitIds: Set<Int>? = null,
+    val progressUndoState: HandbookProgressUndoState = HandbookProgressUndoState.EMPTY,
     val notice: CropWorkbenchNotice? = null,
     // Tab 1: 图鉴目录与详情
     val query: String = "",
@@ -214,6 +217,8 @@ class CropWorkbenchViewModel(
     private val accountLoadSeq = AtomicLong(0L)
     /** 串行化全部进度读写与账号切载，杜绝并发 IO 乱序回写覆盖新态。 */
     private val progressIoMutex = Mutex()
+    /** 按账号隔离页头进度弹窗原位撤销栈（#1903）。 */
+    private val progressUndoByAccount = LinkedHashMap<String, HandbookProgressUndoState>()
 
     private val _marketNowMs = MutableStateFlow(clock())
     /** 独立 1s 菜市倒计时流，仅在 [CropMarketTab] 内收集且仅在菜市页签活跃时推进。 */
@@ -348,6 +353,7 @@ class CropWorkbenchViewModel(
                     progress = loaded,
                     storageBlocked = blocked,
                     undoOwnedFruitIds = null,
+                    progressUndoState = progressUndoByAccount[accountKey] ?: HandbookProgressUndoState.EMPTY,
                     cookingBundle = nextBundle,
                 ),
             )
@@ -391,7 +397,13 @@ class CropWorkbenchViewModel(
         val clean = accountKey.trim().ifEmpty { AccountScopedStats.DEFAULT_ACCOUNT_KEY }
         if (clean == _uiState.value.activeAccountKey) return
         val seq = accountLoadSeq.incrementAndGet()
-        _uiState.update { it.copy(activeAccountKey = clean, undoOwnedFruitIds = null) }
+        _uiState.update {
+            it.copy(
+                activeAccountKey = clean,
+                undoOwnedFruitIds = null,
+                progressUndoState = progressUndoByAccount[clean] ?: HandbookProgressUndoState.EMPTY,
+            )
+        }
         viewModelScope.launch {
             loadAccountState(clean, seq)
         }
@@ -465,6 +477,9 @@ class CropWorkbenchViewModel(
                 val res = withContext(ioDispatcher) {
                     progressStore.toggleFruit(acct, fruitId)
                 }
+                if (res.writeResult.ok) {
+                    invalidateProgressUndoLocked(acct, setOf(fruitId.toString()))
+                }
                 applyMutationResult(acct, res, clearUndo = true)
             }
         }
@@ -477,6 +492,11 @@ class CropWorkbenchViewModel(
                 if (acct != _uiState.value.activeAccountKey) return@withLock
                 val res = withContext(ioDispatcher) {
                     progressStore.setCropAllOwned(acct, seedId, owned)
+                }
+                if (res.writeResult.ok) {
+                    val changed = (res.previousOwnedFruitIds - res.state.ownedFruitIds) +
+                        (res.state.ownedFruitIds - res.previousOwnedFruitIds)
+                    invalidateProgressUndoLocked(acct, changed.mapTo(HashSet()) { it.toString() })
                 }
                 val undoSnap = res.previousOwnedFruitIds.takeIf { it != res.state.ownedFruitIds }
                 applyMutationResult(acct, res, undoSnapshot = undoSnap)
@@ -495,6 +515,12 @@ class CropWorkbenchViewModel(
                 if (res.previousOwnedFruitIds.isEmpty() && res.state.ownedFruitIds.isEmpty()) {
                     return@withLock
                 }
+                if (res.writeResult.ok) {
+                    invalidateProgressUndoLocked(
+                        acct,
+                        res.previousOwnedFruitIds.mapTo(HashSet()) { it.toString() },
+                    )
+                }
                 val undoSnap = res.previousOwnedFruitIds.takeIf { it != res.state.ownedFruitIds }
                 applyMutationResult(acct, res, undoSnapshot = undoSnap)
             }
@@ -510,9 +536,69 @@ class CropWorkbenchViewModel(
                 val res = withContext(ioDispatcher) {
                     progressStore.restoreOwnedFruits(acct, snapshot)
                 }
+                if (res.writeResult.ok) {
+                    val changed = (res.previousOwnedFruitIds - res.state.ownedFruitIds) +
+                        (res.state.ownedFruitIds - res.previousOwnedFruitIds)
+                    invalidateProgressUndoLocked(acct, changed.mapTo(HashSet()) { it.toString() })
+                }
                 applyMutationResult(acct, res, clearUndo = true)
             }
         }
+    }
+
+    /** 页头进度明细弹窗批量全选/清空（按账号隔离原位撤销并支持跨重叠分组失效保护，#1903）。 */
+    fun applyProgressBatch(targetKey: String, itemIds: List<String>, action: ProgressBatchAction) {
+        val acct = _uiState.value.activeAccountKey
+        viewModelScope.launch {
+            progressIoMutex.withLock {
+                if (acct != _uiState.value.activeAccountKey) return@withLock
+                val curOwnedIds = _uiState.value.progress.ownedFruitIds.mapTo(LinkedHashSet()) { it.toString() }
+                val prevUndo = progressUndoByAccount[acct] ?: HandbookProgressUndoState.EMPTY
+                val (nextUndo, nextIds) = prevUndo.recordOperation(
+                    targetKey = targetKey,
+                    itemIds = itemIds,
+                    currentCollectedIds = curOwnedIds,
+                    action = action,
+                )
+                if (nextIds == curOwnedIds) return@withLock
+                val nextInts = nextIds.mapNotNullTo(LinkedHashSet()) { it.toIntOrNull() }
+                val res = withContext(ioDispatcher) {
+                    progressStore.restoreOwnedFruits(acct, nextInts)
+                }
+                if (res.writeResult.ok) {
+                    progressUndoByAccount[acct] = nextUndo
+                }
+                applyMutationResult(acct, res, clearUndo = false)
+            }
+        }
+    }
+
+    /** 原位撤销指定分组或整本的最近一次果实批量操作（#1903）。 */
+    fun undoProgressBatch(targetKey: String) {
+        val acct = _uiState.value.activeAccountKey
+        viewModelScope.launch {
+            progressIoMutex.withLock {
+                if (acct != _uiState.value.activeAccountKey) return@withLock
+                val prevUndo = progressUndoByAccount[acct] ?: return@withLock
+                val curOwnedIds = _uiState.value.progress.ownedFruitIds.mapTo(LinkedHashSet()) { it.toString() }
+                val outcome = prevUndo.undoOperation(targetKey, curOwnedIds) ?: return@withLock
+                val (nextUndo, restoredIds) = outcome
+                val restoredInts = restoredIds.mapNotNullTo(LinkedHashSet()) { it.toIntOrNull() }
+                val res = withContext(ioDispatcher) {
+                    progressStore.restoreOwnedFruits(acct, restoredInts)
+                }
+                if (res.writeResult.ok) {
+                    progressUndoByAccount[acct] = nextUndo
+                }
+                applyMutationResult(acct, res, clearUndo = false)
+            }
+        }
+    }
+
+    private fun invalidateProgressUndoLocked(accountKey: String, changedIds: Set<String>) {
+        if (changedIds.isEmpty()) return
+        val existing = progressUndoByAccount[accountKey] ?: return
+        progressUndoByAccount[accountKey] = existing.invalidateForExternalChange(changedIds)
     }
 
     fun setPlantingLevel(level: Int) {
@@ -582,6 +668,7 @@ class CropWorkbenchViewModel(
                     progress = result.state,
                     storageBlocked = blocked,
                     undoOwnedFruitIds = nextUndo,
+                    progressUndoState = progressUndoByAccount[accountKey] ?: HandbookProgressUndoState.EMPTY,
                 ),
             )
         }

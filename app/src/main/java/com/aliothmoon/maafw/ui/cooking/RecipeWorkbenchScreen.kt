@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,13 +26,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Eco
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.RestaurantMenu
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sort
@@ -41,15 +46,17 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -76,6 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.MaaFwApp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.cooking.ALL_FISH_RESERVE_KEY
@@ -94,8 +102,28 @@ import com.aliothmoon.maafw.cooking.MAX_COOKING_PLAN_ENTRIES
 import com.aliothmoon.maafw.cooking.MAX_COOKING_PLAN_ROUNDS
 import com.aliothmoon.maafw.cooking.RecipeCollectionState
 import com.aliothmoon.maafw.cooking.RecipeCollectionStore
+import com.aliothmoon.maafw.creature.MultiNeighborCombinator
+import com.aliothmoon.maafw.creature.MultiNeighborGiftFilter
+import com.aliothmoon.maafw.neighbor.GiftReaction
+import com.aliothmoon.maafw.stats.AccountScopedStatsBus
+import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaChoiceChip
+import com.aliothmoon.maafw.ui.components.MaaModalSheet
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.components.MaaSheetHeader
+import com.aliothmoon.maafw.ui.handbook.ClearableFilterSnapshot
+import com.aliothmoon.maafw.ui.handbook.HandbookActiveFilterChip
+import com.aliothmoon.maafw.ui.handbook.HandbookActiveFilterChipsBar
+import com.aliothmoon.maafw.ui.handbook.HandbookFilterOption
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
+import com.aliothmoon.maafw.ui.handbook.HandbookMultiFilterSelector
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressGroup
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressPill
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSection
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSheet
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressUndoState
+import com.aliothmoon.maafw.ui.handbook.ProgressBatchAction
 import java.io.File
 import java.util.Locale
 import kotlin.math.ceil
@@ -153,15 +181,36 @@ fun RecipeWorkbenchScreen(
     }
     val backpackState by effectiveBackpackStore.state.collectAsState()
     val collectionState by effectiveCollectionStore.state.collectAsState()
+    val registryState by AccountScopedStatsBus.registryState.collectAsStateWithLifecycle()
+    val accountScopeKey = remember(registryState.activeAccountKey, collectionState) {
+        "${registryState.activeAccountKey}|${effectiveCollectionStore.activeDir().absolutePath}"
+    }
 
     var activeTab by remember { mutableStateOf(RecipeWorkbenchTab.CATALOG) }
     var rawRecipes by remember { mutableStateOf<List<CookingRecipe>>(emptyList()) }
     var detailsCatalog by remember { mutableStateOf(CookingDetailsCatalog.EMPTY) }
     var loading by remember { mutableStateOf(true) }
-    var filter by remember { mutableStateOf(RecipeWorkbenchFilter()) }
+    var filterSnapshot by remember { mutableStateOf(ClearableFilterSnapshot(RecipeWorkbenchFilter())) }
+    val filter = filterSnapshot.current
     var detailStack by remember { mutableStateOf<List<String>>(emptyList()) }
-    var showCollectionOverview by remember { mutableStateOf(false) }
+    var progressSheetOpen by remember { mutableStateOf(false) }
     var showLevelDialog by remember { mutableStateOf(false) }
+    var progressUndoByAccount by remember {
+        mutableStateOf<Map<String, HandbookProgressUndoState>>(emptyMap())
+    }
+    val currentUndoState = progressUndoByAccount[accountScopeKey] ?: HandbookProgressUndoState.EMPTY
+
+    fun mutateFilter(next: RecipeWorkbenchFilter) {
+        filterSnapshot = filterSnapshot.mutate(next)
+    }
+
+    fun clearAllFilters() {
+        filterSnapshot = filterSnapshot.clearAll(RecipeWorkbenchFilter())
+    }
+
+    fun undoClearFilters() {
+        filterSnapshot = filterSnapshot.undoClear()
+    }
 
     LaunchedEffect(context, effectiveBackpackStore, effectiveCollectionStore) {
         loading = true
@@ -206,9 +255,81 @@ fun RecipeWorkbenchScreen(
     }
     val gridColumns = if (LocalConfiguration.current.screenWidthDp >= 700) 3 else 2
 
+    val undoActionLabel = stringResource(R.string.hb_exp_recipe_undo_action)
+
     fun toggleRecipeCollected(recipeId: String) {
-        uiScope.launch(Dispatchers.IO) {
-            effectiveCollectionStore.toggleCollected(recipeId)
+        val recipeName = entriesById[recipeId]?.recipe?.name ?: recipeId
+        val targetScope = accountScopeKey
+        uiScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                effectiveCollectionStore.toggleCollectedWithUndo(recipeId)
+            }
+            val mutation = res.getOrNull() ?: return@launch
+            val handle = mutation.undoHandle ?: return@launch
+            progressUndoByAccount = progressUndoByAccount.toMutableMap().apply {
+                val existing = this[targetScope] ?: HandbookProgressUndoState.EMPTY
+                this[targetScope] = existing.invalidateForExternalChange(setOf(recipeId))
+            }
+            val nowCollected = mutation.state.isCollected(recipeId)
+            val msg = context.getString(
+                if (nowCollected) R.string.hb_exp_recipe_undo_collected_fmt else R.string.hb_exp_recipe_undo_uncollected_fmt,
+                recipeName,
+            )
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val snackRes = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = undoActionLabel,
+                duration = SnackbarDuration.Short,
+            )
+            if (snackRes == SnackbarResult.ActionPerformed) {
+                withContext(Dispatchers.IO) {
+                    effectiveCollectionStore.undoCollected(handle)
+                }
+            }
+        }
+    }
+
+    fun applyProgressBatch(targetKey: String, itemIds: List<String>, action: ProgressBatchAction) {
+        val targetScope = accountScopeKey
+        val prevUndo = progressUndoByAccount[targetScope] ?: HandbookProgressUndoState.EMPTY
+        val currentIds = collectionState.collectedIds
+        val (nextUndo, nextIds) = prevUndo.recordOperation(
+            targetKey = targetKey,
+            itemIds = itemIds,
+            currentCollectedIds = currentIds,
+            action = action,
+        )
+        if (nextIds == currentIds) return
+        val delta = LinkedHashMap<String, Boolean>()
+        for (id in itemIds) {
+            val was = id in currentIds
+            val now = id in nextIds
+            if (was != now) delta[id] = now
+        }
+        if (delta.isEmpty()) return
+        uiScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                effectiveCollectionStore.applyCollectedStatesWithUndo(delta)
+            }
+            if (res.isSuccess) {
+                progressUndoByAccount = progressUndoByAccount + (targetScope to nextUndo)
+            }
+        }
+    }
+
+    fun undoProgressBatch(targetKey: String) {
+        val targetScope = accountScopeKey
+        val prevUndo = progressUndoByAccount[targetScope] ?: return
+        val entry = prevUndo.entryFor(targetKey) ?: return
+        val outcome = prevUndo.undoOperation(targetKey, collectionState.collectedIds) ?: return
+        val (nextUndo, _) = outcome
+        uiScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                effectiveCollectionStore.applyCollectedStatesWithUndo(entry.previousStates)
+            }
+            if (res.isSuccess) {
+                progressUndoByAccount = progressUndoByAccount + (targetScope to nextUndo)
+            }
         }
     }
 
@@ -227,26 +348,12 @@ fun RecipeWorkbenchScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (!loading) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                            ) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.recipe_workbench_count_fmt,
-                                        filteredEntries.size,
-                                        entries.size,
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
+                        HandbookProgressPill(
+                            label = stringResource(R.string.hb_exp_progress_pill_collected),
+                            collected = if (!loading) collectedCount else null,
+                            total = entries.size,
+                            onClick = { progressSheetOpen = true },
+                        )
                     }
                 },
                 navigationIcon = {
@@ -259,7 +366,7 @@ fun RecipeWorkbenchScreen(
                 },
                 actions = {
                     if (filter.hasActiveFilters) {
-                        TextButton(onClick = { filter = RecipeWorkbenchFilter() }) {
+                        TextButton(onClick = ::clearAllFilters) {
                             Text(stringResource(R.string.recipe_workbench_reset_filters))
                         }
                     }
@@ -340,19 +447,15 @@ fun RecipeWorkbenchScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
-                // PR #1902：菜谱收集总览进度胶囊 + 烹饪等级设置入口
+                // PR #1902/#1903：菜谱收集进度弹窗快捷入口 + 烹饪等级设置入口
                 if (!loading) {
                     RecipeCollectionProgressBar(
                         collectedCount = collectedCount,
                         totalCount = entries.size,
+                        filteredCount = filteredEntries.size,
                         cookingLevel = collectionState.cookingLevel,
-                        expanded = showCollectionOverview,
-                        onToggleExpand = { showCollectionOverview = !showCollectionOverview },
+                        onOpenProgressSheet = { progressSheetOpen = true },
                         onEditCookingLevel = { showLevelDialog = true },
-                        onSelectCollectionFilter = { cf ->
-                            filter = filter.copy(collectionFilter = cf)
-                        },
-                        activeCollectionFilter = filter.collectionFilter,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -360,9 +463,14 @@ fun RecipeWorkbenchScreen(
                 }
 
                 RecipeSearchAndFilterPanel(
+                    entries = entries,
                     filter = filter,
+                    canUndoClear = filterSnapshot.canUndoClear,
                     hasInventory = usableInventory.isNotEmpty(),
-                    onFilterChange = { filter = it },
+                    onFilterChange = ::mutateFilter,
+                    onRemoveChip = { chip -> mutateFilter(removeRecipeFilterChip(filter, chip)) },
+                    onClearAll = ::clearAllFilters,
+                    onUndoClear = ::undoClearFilters,
                     modifier = Modifier.fillMaxWidth(),
                 )
 
@@ -442,7 +550,7 @@ fun RecipeWorkbenchScreen(
                             )
                             if (filter.hasActiveFilters) {
                                 Spacer(Modifier.height(4.dp))
-                                MaaOutlinedButton(onClick = { filter = RecipeWorkbenchFilter() }) {
+                                MaaOutlinedButton(onClick = ::clearAllFilters) {
                                     Text(stringResource(R.string.recipe_workbench_reset_filters))
                                 }
                             }
@@ -485,6 +593,87 @@ fun RecipeWorkbenchScreen(
         )
     }
 
+    // 页头进度明细弹窗 (#1903)：料理按快捷分组（零稀有基础菜/主食）、厨具与菜式三视角全选/清空与原位撤销
+    if (progressSheetOpen && !loading) {
+        val allRecipeIds = remember(entries) { entries.map { it.recipe.id } }
+        val zeroRareIds = remember(entries) { entries.filter { it.zeroRareIngredients }.map { it.recipe.id } }
+        val stapleIds = remember(entries) { entries.filter { isStapleRecipe(it.recipe) }.map { it.recipe.id } }
+        val quickGroups = buildList {
+            if (zeroRareIds.isNotEmpty()) {
+                add(
+                    HandbookProgressGroup(
+                        id = "zero_rare",
+                        sectionKey = "quick",
+                        title = stringResource(R.string.hb_exp_progress_group_zero_rare),
+                        itemIds = zeroRareIds,
+                    ),
+                )
+            }
+            if (stapleIds.isNotEmpty()) {
+                add(
+                    HandbookProgressGroup(
+                        id = "staple",
+                        sectionKey = "quick",
+                        title = stringResource(R.string.hb_exp_progress_group_staple),
+                        itemIds = stapleIds,
+                    ),
+                )
+            }
+        }
+        val applianceGroups = listOf(
+            CookingAppliance.POT,
+            CookingAppliance.OVEN,
+            CookingAppliance.JUICER,
+            CookingAppliance.ANY,
+        ).mapNotNull { app ->
+            val ids = entries.filter { it.recipe.appliance == app }.map { it.recipe.id }
+            if (ids.isEmpty()) null else HandbookProgressGroup(
+                id = app.name,
+                sectionKey = "appliance",
+                title = stringResource(applianceLabelRes(app)),
+                itemIds = ids,
+            )
+        }
+        val categoryGroups = listOf(
+            CookingCategory.SIMPLE,
+            CookingCategory.SIGNATURE,
+            CookingCategory.BANQUET,
+            CookingCategory.SECRET,
+            CookingCategory.FREE,
+            CookingCategory.MIRACLE,
+            CookingCategory.MYSTERIOUS,
+        ).mapNotNull { cat ->
+            val ids = entries.filter { it.recipe.category == cat }.map { it.recipe.id }
+            if (ids.isEmpty()) null else HandbookProgressGroup(
+                id = cat.name,
+                sectionKey = "category",
+                title = stringResource(categoryLabelRes(cat)),
+                itemIds = ids,
+            )
+        }
+        val sections = buildList {
+            if (quickGroups.isNotEmpty()) {
+                add(HandbookProgressSection("quick", stringResource(R.string.hb_exp_progress_sec_quick), quickGroups))
+            }
+            if (applianceGroups.isNotEmpty()) {
+                add(HandbookProgressSection("appliance", stringResource(R.string.hb_exp_progress_sec_by_appliance), applianceGroups))
+            }
+            if (categoryGroups.isNotEmpty()) {
+                add(HandbookProgressSection("category", stringResource(R.string.hb_exp_progress_sec_by_category), categoryGroups))
+            }
+        }
+        HandbookProgressSheet(
+            title = stringResource(R.string.hb_exp_progress_sheet_recipe),
+            allItemIds = allRecipeIds,
+            collectedIds = collectionState.collectedIds,
+            sections = sections,
+            undoState = currentUndoState,
+            onApplyBatch = ::applyProgressBatch,
+            onUndoBatch = ::undoProgressBatch,
+            onDismiss = { progressSheetOpen = false },
+        )
+    }
+
     if (showLevelDialog) {
         CookingLevelEditorDialog(
             initialLevel = collectionState.cookingLevel,
@@ -503,138 +692,83 @@ fun RecipeWorkbenchScreen(
 private fun RecipeCollectionProgressBar(
     collectedCount: Int,
     totalCount: Int,
+    filteredCount: Int,
     cookingLevel: Int?,
-    expanded: Boolean,
-    activeCollectionFilter: RecipeCollectionFilter,
-    onToggleExpand: () -> Unit,
+    onOpenProgressSheet: () -> Unit,
     onEditCookingLevel: () -> Unit,
-    onSelectCollectionFilter: (RecipeCollectionFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val pct = if (totalCount > 0) ((collectedCount * 100) / totalCount).coerceIn(0, 100) else 0
-    val fraction = if (totalCount > 0) (collectedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) else 0f
-
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = scheme.secondaryContainer.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, scheme.outlineVariant),
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable(onClick = onOpenProgressSheet),
         ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = if (expanded) scheme.primaryContainer else scheme.secondaryContainer.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, if (expanded) scheme.primary else scheme.outlineVariant),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(onClick = onToggleExpand),
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = null,
-                        tint = if (expanded) scheme.onPrimaryContainer else scheme.primary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.recipe_col_pill_fmt, collectedCount, totalCount),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = if (expanded) scheme.onPrimaryContainer else scheme.onSecondaryContainer,
-                    )
-                }
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = scheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, scheme.outlineVariant),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(onClick = onEditCookingLevel),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.recipe_col_cooking_level_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = cookingLevel?.let { stringResource(R.string.recipe_col_cooking_level_fmt, it) }
-                            ?: stringResource(R.string.recipe_col_cooking_level_unset),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = if (cookingLevel != null) scheme.primary else scheme.onSurfaceVariant,
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = null,
+                    tint = scheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = stringResource(R.string.recipe_col_pill_fmt, collectedCount, totalCount),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = scheme.onSecondaryContainer,
+                )
             }
         }
 
-        if (expanded) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = scheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, scheme.outlineVariant),
+        Text(
+            text = stringResource(R.string.recipe_workbench_count_fmt, filteredCount, totalCount),
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = scheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.weight(1f))
+
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = scheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, scheme.outlineVariant),
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .clickable(onClick = onEditCookingLevel),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.recipe_col_progress_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(R.string.recipe_col_progress_detail_fmt, collectedCount, totalCount, pct),
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            color = scheme.primary,
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { fraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        listOf(
-                            RecipeCollectionFilter.ALL to R.string.recipe_col_filter_all,
-                            RecipeCollectionFilter.COLLECTED to R.string.recipe_col_filter_collected,
-                            RecipeCollectionFilter.UNCOLLECTED to R.string.recipe_col_filter_uncollected,
-                        ).forEach { (cf, res) ->
-                            FilterChip(
-                                selected = activeCollectionFilter == cf,
-                                onClick = { onSelectCollectionFilter(cf) },
-                                label = { Text(stringResource(res)) },
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = stringResource(R.string.recipe_col_cooking_level_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Text(
+                    text = cookingLevel?.let { stringResource(R.string.recipe_col_cooking_level_fmt, it) }
+                        ?: stringResource(R.string.recipe_col_cooking_level_unset),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = if (cookingLevel != null) scheme.primary else scheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -736,34 +870,91 @@ private fun InventoryPlanActionBanner(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RecipeSearchAndFilterPanel(
+    entries: List<RecipeCatalogEntry>,
     filter: RecipeWorkbenchFilter,
+    canUndoClear: Boolean,
     hasInventory: Boolean,
     onFilterChange: (RecipeWorkbenchFilter) -> Unit,
+    onRemoveChip: (HandbookActiveFilterChip) -> Unit,
+    onClearAll: () -> Unit,
+    onUndoClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val appliances = remember {
-        listOf(CookingAppliance.POT, CookingAppliance.OVEN, CookingAppliance.JUICER, CookingAppliance.ANY)
-    }
-    val categories = remember {
-        listOf(
-            CookingCategory.SIMPLE,
-            CookingCategory.SIGNATURE,
-            CookingCategory.BANQUET,
-            CookingCategory.SECRET,
-            CookingCategory.FREE,
-            CookingCategory.MIRACLE,
-            CookingCategory.MYSTERIOUS,
+    var neighborSheetOpen by remember { mutableStateOf(false) }
+
+    val qualityOptions = listOf(
+        CookingQuality.GOLD,
+        CookingQuality.PURPLE,
+        CookingQuality.NORMAL,
+    ).map { q ->
+        HandbookFilterOption(
+            value = q,
+            label = stringResource(qualityLabelRes(q)),
+            count = entries.count { it.recipe.quality == q },
         )
     }
-    val qualities = remember {
-        listOf(CookingQuality.NORMAL, CookingQuality.PURPLE, CookingQuality.GOLD)
+    val applianceOptions = listOf(
+        CookingAppliance.POT,
+        CookingAppliance.OVEN,
+        CookingAppliance.JUICER,
+        CookingAppliance.ANY,
+    ).map { app ->
+        HandbookFilterOption(
+            value = app,
+            label = stringResource(applianceLabelRes(app)),
+            count = entries.count { it.recipe.appliance == app },
+        )
     }
+    val categoryOptions = listOf(
+        CookingCategory.SIMPLE,
+        CookingCategory.SIGNATURE,
+        CookingCategory.BANQUET,
+        CookingCategory.SECRET,
+        CookingCategory.FREE,
+        CookingCategory.MIRACLE,
+        CookingCategory.MYSTERIOUS,
+    ).map { cat ->
+        HandbookFilterOption(
+            value = cat,
+            label = stringResource(categoryLabelRes(cat)),
+            count = entries.count { it.recipe.category == cat },
+        )
+    }
+    val distinctTags = remember(entries) {
+        entries.flatMap { it.recipe.tags }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
+    }
+    val tagOptions = distinctTags.map { (rawTag, count) ->
+        val labelRes = recipeTagLabelRes(rawTag)
+        HandbookFilterOption(
+            value = rawTag,
+            label = if (labelRes != null) stringResource(labelRes) else rawTag,
+            count = count,
+        )
+    }
+    val neighborIds = remember(entries) {
+        entries.flatMap { it.detail?.giftReactions.orEmpty().map { r -> r.neighborId } }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+    }
+    val neighborPairs = neighborIds.map { id ->
+        val resId = neighborNameRes(id)
+        id to (if (resId != null) stringResource(resId) else id)
+    }
+    val activeChips = buildRecipeActiveFilterChips(filter, neighborPairs.toMap())
 
     Column(
         modifier = modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         OutlinedTextField(
             value = filter.query,
@@ -790,61 +981,29 @@ private fun RecipeSearchAndFilterPanel(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        FilterChipStrip(label = stringResource(R.string.recipe_workbench_filter_appliance_label)) {
-            FilterChip(
-                selected = filter.appliance == null,
-                onClick = { onFilterChange(filter.copy(appliance = null)) },
-                label = { Text(stringResource(R.string.recipe_workbench_filter_all)) },
-            )
-            appliances.forEach { appliance ->
+        // 收集态与快捷开关单独一行（对齐上游 PR #1897）
+        FilterChipStrip(label = stringResource(R.string.recipe_col_progress_title)) {
+            listOf(
+                RecipeCollectionFilter.ALL to R.string.recipe_col_filter_all,
+                RecipeCollectionFilter.COLLECTED to R.string.recipe_col_filter_collected,
+                RecipeCollectionFilter.UNCOLLECTED to R.string.recipe_col_filter_uncollected,
+            ).forEach { (cf, res) ->
                 FilterChip(
-                    selected = filter.appliance == appliance,
-                    onClick = { onFilterChange(filter.copy(appliance = if (filter.appliance == appliance) null else appliance)) },
-                    label = { Text(stringResource(applianceLabelRes(appliance))) },
-                )
-            }
-        }
-
-        FilterChipStrip(label = stringResource(R.string.recipe_workbench_filter_category_label)) {
-            FilterChip(
-                selected = filter.category == null,
-                onClick = { onFilterChange(filter.copy(category = null)) },
-                label = { Text(stringResource(R.string.recipe_workbench_filter_all)) },
-            )
-            FilterChip(
-                selected = filter.stapleOnly,
-                onClick = { onFilterChange(filter.copy(stapleOnly = !filter.stapleOnly)) },
-                label = { Text(stringResource(R.string.recipe_col_filter_staple)) },
-            )
-            categories.forEach { category ->
-                FilterChip(
-                    selected = filter.category == category,
-                    onClick = { onFilterChange(filter.copy(category = if (filter.category == category) null else category)) },
-                    label = { Text(stringResource(categoryLabelRes(category))) },
-                )
-            }
-        }
-
-        FilterChipStrip(label = stringResource(R.string.recipe_workbench_filter_quality_label)) {
-            FilterChip(
-                selected = filter.quality == null,
-                onClick = { onFilterChange(filter.copy(quality = null)) },
-                label = { Text(stringResource(R.string.recipe_workbench_filter_all)) },
-            )
-            qualities.forEach { quality ->
-                val accent = recipeQualityAccentColor(quality)
-                FilterChip(
-                    selected = filter.quality == quality,
-                    onClick = { onFilterChange(filter.copy(quality = if (filter.quality == quality) null else quality)) },
-                    leadingIcon = { Box(Modifier.size(8.dp).clip(RoundedCornerShape(999.dp)).background(accent)) },
-                    label = { Text(stringResource(qualityLabelRes(quality))) },
+                    selected = filter.collectionFilter == cf,
+                    onClick = { onFilterChange(filter.copy(collectionFilter = cf)) },
+                    label = { Text(stringResource(res)) },
                 )
             }
             FilterChip(
                 selected = filter.zeroRareOnly,
                 onClick = { onFilterChange(filter.copy(zeroRareOnly = !filter.zeroRareOnly)) },
-                leadingIcon = { Icon(Icons.Outlined.Eco, null, Modifier.size(16.dp)) },
+                leadingIcon = { Icon(Icons.Outlined.Eco, null, Modifier.size(15.dp)) },
                 label = { Text(stringResource(R.string.recipe_workbench_zero_rare_only)) },
+            )
+            FilterChip(
+                selected = filter.stapleOnly,
+                onClick = { onFilterChange(filter.copy(stapleOnly = !filter.stapleOnly)) },
+                label = { Text(stringResource(R.string.recipe_col_filter_staple)) },
             )
             if (hasInventory) {
                 FilterChip(
@@ -853,21 +1012,71 @@ private fun RecipeSearchAndFilterPanel(
                     label = { Text(stringResource(R.string.recipe_workbench_craftable_only)) },
                 )
             }
-            listOf(
-                RecipeCollectionFilter.COLLECTED to R.string.recipe_col_filter_collected,
-                RecipeCollectionFilter.UNCOLLECTED to R.string.recipe_col_filter_uncollected,
-            ).forEach { (cf, res) ->
-                val active = filter.collectionFilter == cf
-                FilterChip(
-                    selected = active,
-                    onClick = {
-                        onFilterChange(
-                            filter.copy(collectionFilter = if (active) RecipeCollectionFilter.ALL else cf),
-                        )
-                    },
-                    label = { Text(stringResource(res)) },
+        }
+
+        // PR #1897 统一多选/反选下拉行：品质首位 + 厨具 + 菜式 + 风味标签 + 多友邻送礼 + 排序
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            HandbookMultiFilterSelector(
+                title = stringResource(R.string.hb_exp_filter_quality),
+                options = qualityOptions,
+                selection = filter.effectiveQualities,
+                onSelectionChange = { sel ->
+                    onFilterChange(filter.copy(quality = null, qualitySelection = sel))
+                },
+            )
+            HandbookMultiFilterSelector(
+                title = stringResource(R.string.hb_exp_filter_appliance),
+                options = applianceOptions,
+                selection = filter.effectiveAppliances,
+                onSelectionChange = { sel ->
+                    onFilterChange(filter.copy(appliance = null, applianceSelection = sel))
+                },
+            )
+            HandbookMultiFilterSelector(
+                title = stringResource(R.string.hb_exp_filter_category),
+                options = categoryOptions,
+                selection = filter.effectiveCategories,
+                onSelectionChange = { sel ->
+                    onFilterChange(filter.copy(category = null, categorySelection = sel))
+                },
+            )
+            if (tagOptions.isNotEmpty()) {
+                HandbookMultiFilterSelector(
+                    title = stringResource(R.string.hb_exp_filter_tag),
+                    options = tagOptions,
+                    selection = filter.tagSelection,
+                    onSelectionChange = { sel -> onFilterChange(filter.copy(tagSelection = sel)) },
                 )
             }
+            if (neighborPairs.isNotEmpty()) {
+                MaaChoiceChip(
+                    label = if (filter.neighborGiftFilter.isActive) {
+                        stringResource(
+                            R.string.hb_exp_filter_neighbor_gifts_count_fmt,
+                            filter.neighborGiftFilter.activeCriteria.size,
+                        )
+                    } else {
+                        stringResource(R.string.hb_exp_filter_neighbor_gifts)
+                    },
+                    selected = filter.neighborGiftFilter.isActive,
+                    leading = { Icon(Icons.Outlined.Groups, null, Modifier.size(15.dp)) },
+                    onClick = { neighborSheetOpen = true },
+                )
+            }
+        }
+
+        // 排序快捷行
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             listOf(
                 RecipeSortOrder.STAMINA_DESC to R.string.recipe_workbench_sort_stamina_desc,
                 RecipeSortOrder.EFFICIENCY_DESC to R.string.recipe_workbench_sort_efficiency_desc,
@@ -879,9 +1088,274 @@ private fun RecipeSearchAndFilterPanel(
                     onClick = {
                         onFilterChange(filter.copy(sortOrder = if (active) RecipeSortOrder.DEFAULT else mode))
                     },
-                    leadingIcon = { Icon(Icons.Outlined.Sort, null, Modifier.size(16.dp)) },
+                    leadingIcon = { Icon(Icons.Outlined.Sort, null, Modifier.size(15.dp)) },
                     label = { Text(stringResource(labelRes)) },
                 )
+            }
+        }
+
+        // 已生效条件芯片条（逐项 × 移除 + 清空原位撤销）
+        HandbookActiveFilterChipsBar(
+            chips = activeChips,
+            canUndoClear = canUndoClear,
+            onRemoveChip = onRemoveChip,
+            onClearAll = onClearAll,
+            onUndoClear = onUndoClear,
+        )
+    }
+
+    if (neighborSheetOpen) {
+        RecipeNeighborGiftFilterSheet(
+            neighbors = neighborPairs,
+            filter = filter.neighborGiftFilter,
+            onCombinatorChange = { comb ->
+                onFilterChange(filter.copy(neighborGiftFilter = filter.neighborGiftFilter.copy(combinator = comb)))
+            },
+            onToggleReaction = { nbId, reaction, exclude ->
+                onFilterChange(
+                    filter.copy(
+                        neighborGiftFilter = filter.neighborGiftFilter.toggleReaction(nbId, reaction, exclude),
+                    ),
+                )
+            },
+            onClear = { onFilterChange(filter.copy(neighborGiftFilter = MultiNeighborGiftFilter.EMPTY)) },
+            onDismiss = { neighborSheetOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun buildRecipeActiveFilterChips(
+    filter: RecipeWorkbenchFilter,
+    neighborLabelMap: Map<String, String>,
+): List<HandbookActiveFilterChip> {
+    val chips = ArrayList<HandbookActiveFilterChip>()
+    if (filter.query.isNotBlank()) {
+        chips += HandbookActiveFilterChip(
+            RECIPE_CHIP_QUERY,
+            filter.query,
+            stringResource(R.string.hb_exp_chip_query_fmt, filter.query.trim()),
+        )
+    }
+    if (filter.collectionFilter != RecipeCollectionFilter.ALL) {
+        val label = stringResource(
+            if (filter.collectionFilter == RecipeCollectionFilter.COLLECTED) {
+                R.string.recipe_col_filter_collected
+            } else {
+                R.string.recipe_col_filter_uncollected
+            },
+        )
+        chips += HandbookActiveFilterChip(RECIPE_CHIP_COLLECTION, filter.collectionFilter.name, label)
+    }
+    if (filter.zeroRareOnly) {
+        chips += HandbookActiveFilterChip(
+            RECIPE_CHIP_ZERO_RARE,
+            "zeroRare",
+            stringResource(R.string.recipe_workbench_zero_rare_only),
+        )
+    }
+    if (filter.stapleOnly) {
+        chips += HandbookActiveFilterChip(
+            RECIPE_CHIP_STAPLE,
+            "staple",
+            stringResource(R.string.recipe_col_filter_staple),
+        )
+    }
+    if (filter.craftableOnly) {
+        chips += HandbookActiveFilterChip(
+            RECIPE_CHIP_CRAFTABLE,
+            "craftable",
+            stringResource(R.string.recipe_workbench_craftable_only),
+        )
+    }
+    filter.effectiveQualities.included.forEach { q ->
+        chips += HandbookActiveFilterChip(RECIPE_CHIP_QUALITY, q.name, stringResource(qualityLabelRes(q)))
+    }
+    filter.effectiveQualities.excluded.forEach { q ->
+        chips += HandbookActiveFilterChip(
+            RECIPE_CHIP_QUALITY,
+            q.name,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, stringResource(qualityLabelRes(q))),
+            excluded = true,
+        )
+    }
+    filter.effectiveAppliances.included.forEach { a ->
+        chips += HandbookActiveFilterChip(RECIPE_CHIP_APPLIANCE, a.name, stringResource(applianceLabelRes(a)))
+    }
+    filter.effectiveAppliances.excluded.forEach { a ->
+        chips += HandbookActiveFilterChip(
+            RECIPE_CHIP_APPLIANCE,
+            a.name,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, stringResource(applianceLabelRes(a))),
+            excluded = true,
+        )
+    }
+    filter.effectiveCategories.included.forEach { c ->
+        chips += HandbookActiveFilterChip(RECIPE_CHIP_CATEGORY, c.name, stringResource(categoryLabelRes(c)))
+    }
+    filter.effectiveCategories.excluded.forEach { c ->
+        chips += HandbookActiveFilterChip(
+            RECIPE_CHIP_CATEGORY,
+            c.name,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, stringResource(categoryLabelRes(c))),
+            excluded = true,
+        )
+    }
+    filter.tagSelection.included.forEach { tag ->
+        val label = recipeTagLabelRes(tag)?.let { stringResource(it) } ?: tag
+        chips += HandbookActiveFilterChip(RECIPE_CHIP_TAG, tag, label)
+    }
+    filter.tagSelection.excluded.forEach { tag ->
+        val label = recipeTagLabelRes(tag)?.let { stringResource(it) } ?: tag
+        chips += HandbookActiveFilterChip(
+            RECIPE_CHIP_TAG,
+            tag,
+            stringResource(R.string.hb_exp_chip_exclude_fmt, label),
+            excluded = true,
+        )
+    }
+    filter.neighborGiftFilter.activeCriteria.forEach { criterion ->
+        val name = neighborLabelMap[criterion.neighborId] ?: criterion.neighborId
+        val reactionParts = buildList {
+            criterion.includeReactions.forEach { add(recipeReactionLabel(it)) }
+            criterion.excludeReactions.forEach {
+                add(stringResource(R.string.hb_exp_chip_exclude_fmt, recipeReactionLabel(it)))
+            }
+        }
+        chips += HandbookActiveFilterChip(
+            groupKey = RECIPE_CHIP_NEIGHBOR,
+            itemKey = criterion.neighborId,
+            label = stringResource(R.string.hb_exp_chip_neighbor_fmt, name, reactionParts.joinToString("/")),
+            excluded = criterion.includeReactions.isEmpty() && criterion.excludeReactions.isNotEmpty(),
+        )
+    }
+    if (filter.sortOrder != RecipeSortOrder.DEFAULT) {
+        val sortLabel = when (filter.sortOrder) {
+            RecipeSortOrder.STAMINA_DESC -> stringResource(R.string.recipe_workbench_sort_stamina_desc)
+            RecipeSortOrder.EFFICIENCY_DESC -> stringResource(R.string.recipe_workbench_sort_efficiency_desc)
+            RecipeSortOrder.PROFIT_DESC -> stringResource(R.string.recipe_workbench_sort_profit_desc)
+            RecipeSortOrder.DEFAULT -> ""
+        }
+        if (sortLabel.isNotEmpty()) {
+            chips += HandbookActiveFilterChip(RECIPE_CHIP_SORT, filter.sortOrder.name, sortLabel)
+        }
+    }
+    return chips
+}
+
+@Composable
+private fun recipeReactionLabel(reaction: GiftReaction): String = when (reaction) {
+    GiftReaction.LOVE -> stringResource(R.string.hb_exp_reaction_love)
+    GiftReaction.LIKE -> stringResource(R.string.hb_exp_reaction_like)
+    GiftReaction.DISLIKE -> stringResource(R.string.hb_exp_reaction_dislike)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecipeNeighborGiftFilterSheet(
+    neighbors: List<Pair<String, String>>,
+    filter: MultiNeighborGiftFilter,
+    onCombinatorChange: (MultiNeighborCombinator) -> Unit,
+    onToggleReaction: (String, GiftReaction, Boolean) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    MaaModalSheet(onDismiss = onDismiss) { contentModifier ->
+        Column(
+            modifier = contentModifier,
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            MaaSheetHeader(
+                title = stringResource(R.string.hb_exp_neighbor_sheet_title),
+                onClose = onDismiss,
+            )
+            Text(
+                text = stringResource(R.string.hb_exp_neighbor_sheet_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MaaChoiceChip(
+                    label = stringResource(R.string.hb_exp_neighbor_combinator_any),
+                    selected = filter.combinator == MultiNeighborCombinator.ANY,
+                    onClick = { onCombinatorChange(MultiNeighborCombinator.ANY) },
+                )
+                MaaChoiceChip(
+                    label = stringResource(R.string.hb_exp_neighbor_combinator_all),
+                    selected = filter.combinator == MultiNeighborCombinator.ALL,
+                    onClick = { onCombinatorChange(MultiNeighborCombinator.ALL) },
+                )
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onClear, enabled = filter.isActive) {
+                    Text(stringResource(R.string.hb_exp_neighbor_clear))
+                }
+            }
+            HorizontalDivider()
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                neighbors.forEach { (nbId, nbName) ->
+                    val criterion = filter.criterionOf(nbId)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = scheme.surfaceContainerLowest,
+                        border = BorderStroke(MaaDesignTokens.Separator.thickness, scheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = nbName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                GiftReaction.entries.forEach { reaction ->
+                                    val inc = criterion != null && reaction in criterion.includeReactions
+                                    val exc = criterion != null && reaction in criterion.excludeReactions
+                                    val rLabel = recipeReactionLabel(reaction)
+                                    MaaChoiceChip(
+                                        label = rLabel,
+                                        selected = inc,
+                                        onClick = { onToggleReaction(nbId, reaction, false) },
+                                    )
+                                    MaaChoiceChip(
+                                        label = stringResource(R.string.hb_exp_chip_exclude_fmt, rLabel),
+                                        selected = exc,
+                                        leading = if (exc) {
+                                            { Icon(Icons.Outlined.Block, null, Modifier.size(13.dp)) }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = { onToggleReaction(nbId, reaction, true) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            MaaButton(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.creature_wb_done))
             }
         }
     }

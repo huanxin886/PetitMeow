@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- #1947 常驻足迹图鉴与下一档推荐 -->
+    <string name="fp_title">常驻足迹</string>
+    <string name="fp_back">返回</string>
+    <string name="fp_quick_tool_title">常驻足迹图鉴</string>
+    <string name="fp_quick_tool_desc">16 组 78 项 254 档进度与下一档推荐</string>
+
+    <string name="fp_progress_pill_label">足迹</string>
+    <string name="fp_progress_sheet_title">常驻足迹进度明细</string>
+    <string name="fp_progress_catalog_fmt">全目录 %1$d 项 · %2$d 档</string>
+    <string name="fp_progress_catalog_rewards_fmt">全目录合计 %1$d 足迹 · %2$d 露卡</string>
+    <string name="fp_progress_visible_fmt">游戏可见档位 %1$d / %2$d</string>
+    <string name="fp_progress_summary_fmt">已盖章 %1$d · 进行中 %2$d · 可领取 %3$d</string>
+    <string name="fp_progress_hidden_count_fmt">未解锁隐藏项 %1$d</string>
+    <string name="fp_progress_hidden_tip">仅统计游戏中可见的档位，分组满档后仍可能有隐藏或条件解锁的足迹。</string>
+    <string name="fp_progress_last_full_fmt">上次完整扫描：%1$s</string>
+    <string name="fp_progress_never_full">尚未完成完整扫描</string>
+    <string name="fp_progress_group_done_fmt">%1$d / %2$d 档</string>
+    <string name="fp_progress_group_unknown_fmt">? / %1$d 档</string>
+
+    <string name="fp_mode_all">全图鉴</string>
+    <string name="fp_mode_recommend">进行中推荐 (%1$d)</string>
+    <string name="fp_next_sum_fmt">各达下一档共 %1$d 足迹 · %2$d 露卡</string>
+    <string name="fp_first_hint">还没有记录进度，点击任意卡片可手动记录或等待扫描同步。</string>
+    <string name="fp_partial_hint_fmt">本次扫描未能完整核对，待核对 %1$d 项；旧读数不参与下一档推荐。</string>
+
+    <string name="fp_search_hint">搜索足迹名称、达成条件、分组或拼音</string>
+    <string name="fp_search_clear">清空搜索</string>
+    <string name="fp_found_fmt">共 %1$d 项</string>
+    <string name="fp_folded_fmt">已折叠 %1$d 项未记录隐藏成就</string>
+    <string name="fp_reveal_hidden">展开隐藏项</string>
+    <string name="fp_hide_hidden">折叠隐藏项</string>
+
+    <string name="fp_filter_road">路线</string>
+    <string name="fp_filter_group">分组</string>
+    <string name="fp_filter_status">状态</string>
+    <string name="fp_filter_visibility">可见性</string>
+    <string name="fp_filter_steps">档数</string>
+    <string name="fp_steps_option_fmt">%1$d 档</string>
+
+    <string name="fp_vis_normal">普通</string>
+    <string name="fp_vis_gated">条件解锁</string>
+    <string name="fp_vis_secret">隐藏成就</string>
+
+    <string name="fp_status_progress">进行中</string>
+    <string name="fp_status_ready">可领取</string>
+    <string name="fp_status_stamped">已盖章</string>
+    <string name="fp_status_hidden">未解锁</string>
+    <string name="fp_status_gated">尚未显示</string>
+    <string name="fp_status_review">待核对</string>
+    <string name="fp_status_old">上次记录</string>
+    <string name="fp_status_unknown">未读到</string>
+
+    <string name="fp_order_ratio">进度优先</string>
+    <string name="fp_order_gap">缺口最小</string>
+    <string name="fp_order_luca">露卡最多</string>
+    <string name="fp_catalog_order_default">默认顺序</string>
+    <string name="fp_catalog_order_points">足迹总量</string>
+    <string name="fp_catalog_order_luca">露卡总量</string>
+
+    <string name="fp_view_cards">卡片</string>
+    <string name="fp_view_list">列表</string>
+    <string name="fp_view_groups">分组</string>
+
+    <string name="fp_reward_points_fmt">%1$d 足迹</string>
+    <string name="fp_reward_luca_fmt">%1$d 露卡</string>
+    <string name="fp_reward_pair_fmt">%1$d 足迹 · %2$d 露卡</string>
+    <string name="fp_reward_next_fmt">下档：%1$d 足迹 · %2$d 露卡</string>
+    <string name="fp_reward_ready_fmt">可领：%1$d 足迹 · %2$d 露卡</string>
+    <string name="fp_reward_first_fmt">首档：%1$d 足迹 · %2$d 露卡</string>
+    <string name="fp_reward_no_next">无下一档</string>
+    <string name="fp_left_fmt">还差 %1$d</string>
+    <string name="fp_progress_ratio_fmt">%1$d / %2$d</string>
+    <string name="fp_stage_fmt">第 %1$d 档</string>
+    <string name="fp_cleared_fmt">已过 %1$d 档</string>
+    <string name="fp_current_fmt">当前 %1$d</string>
+    <string name="fp_unresolved_stage">档位待核对</string>
+
+    <string name="fp_detail_col_stage">档位</string>
+    <string name="fp_detail_col_target">目标</string>
+    <string name="fp_detail_col_reward">足迹 · 露卡</string>
+    <string name="fp_detail_total">合计</string>
+    <string name="fp_detail_read_at_fmt">记录时间：%1$s</string>
+    <string name="fp_detail_stamp_fmt">盖章日期：%1$s</string>
+    <string name="fp_detail_claim_hint">仅提示可领，扫描不会领取；领奖后请更新记录或重新扫描。</string>
+    <string name="fp_detail_historical_hint">这里保留上次确认的读数，旧读数不参与下一档推荐。</string>
+    <string name="fp_detail_close">关闭</string>
+
+    <string name="fp_manual_title">手动记录进度</string>
+    <string name="fp_manual_stage_label">当前档位</string>
+    <string name="fp_manual_current_label">当前数值（需小于本档目标 %1$d）</string>
+    <string name="fp_manual_save_progress">记为进行中</string>
+    <string name="fp_manual_mark_ready">记为可领取</string>
+    <string name="fp_manual_mark_stamped">记为已盖章</string>
+    <string name="fp_manual_clear_record">清除记录</string>
+    <string name="fp_manual_saved">已保存足迹记录</string>
+    <string name="fp_manual_invalid_value">数值无效或已达到目标阈值</string>
+    <string name="fp_storage_blocked_banner">足迹进度主备文件均损坏，已阻断自动写入；请确认后重置以恢复记录。</string>
+    <string name="fp_storage_reset_btn">重置记录</string>
+    <string name="fp_storage_reset_done">已重置足迹进度存储</string>
+    <string name="fp_empty_title">没有符合条件的足迹</string>
+    <string name="fp_empty_desc">请调整搜索词或筛选条件，或展开隐藏成就。</string>
+
+    <!-- #1897 / #1903 / #1902 全图鉴多选反选筛选与进度批操作扩页 -->
+    <string name="hb_exp_filter_quality">品质</string>
+    <string name="hb_exp_filter_way">来源</string>
+    <string name="hb_exp_filter_subway">细分来源</string>
+    <string name="hb_exp_filter_kind">分类</string>
+    <string name="hb_exp_filter_set">套组</string>
+    <string name="hb_exp_filter_style">风格</string>
+    <string name="hb_exp_filter_color">颜色</string>
+    <string name="hb_exp_filter_material">材质</string>
+    <string name="hb_exp_filter_appliance">厨具</string>
+    <string name="hb_exp_filter_category">菜式</string>
+    <string name="hb_exp_filter_tag">风味标签</string>
+    <string name="hb_exp_filter_neighbor_gifts">友邻送礼</string>
+    <string name="hb_exp_filter_neighbor_gifts_count_fmt">友邻送礼 (%1$d)</string>
+    <string name="hb_exp_more_filters">更多筛选</string>
+    <string name="hb_exp_more_filters_count_fmt">更多筛选 (%1$d)</string>
+    <string name="hb_exp_chip_exclude_fmt">排除 %1$s</string>
+    <string name="hb_exp_chip_query_fmt">搜索：%1$s</string>
+    <string name="hb_exp_chip_neighbor_fmt">%1$s：%2$s</string>
+    <string name="hb_exp_neighbor_sheet_title">多位友邻送礼筛选</string>
+    <string name="hb_exp_neighbor_sheet_hint">同一友邻正选命中任意反应即可；反选始终排除。</string>
+    <string name="hb_exp_neighbor_combinator_any">满足任一友邻</string>
+    <string name="hb_exp_neighbor_combinator_all">同时满足所有友邻</string>
+    <string name="hb_exp_neighbor_clear">清空友邻条件</string>
+    <string name="hb_exp_reaction_love">最喜爱</string>
+    <string name="hb_exp_reaction_like">喜欢</string>
+    <string name="hb_exp_reaction_dislike">不喜欢</string>
+
+    <string name="hb_exp_progress_pill_collected">已收集</string>
+    <string name="hb_exp_progress_pill_visited">已到访</string>
+    <string name="hb_exp_progress_pill_prefs">喜好</string>
+    <string name="hb_exp_progress_sheet_living_fmt">%1$s图鉴进度</string>
+    <string name="hb_exp_progress_sheet_recipe">料理图鉴进度</string>
+    <string name="hb_exp_progress_sheet_crop">农作物果实进度</string>
+    <string name="hb_exp_progress_sheet_flower">花朵图鉴进度</string>
+    <string name="hb_exp_progress_sheet_starsea">星海星屿进度</string>
+    <string name="hb_exp_progress_sheet_neighbor">友邻喜好解锁进度</string>
+
+    <string name="hb_exp_progress_sec_by_kind">按分类查看</string>
+    <string name="hb_exp_progress_sec_by_set">按套组查看</string>
+    <string name="hb_exp_progress_group_no_set">未列套组</string>
+    <string name="hb_exp_progress_sec_quick">快捷分组</string>
+    <string name="hb_exp_progress_group_zero_rare">零稀有基础菜</string>
+    <string name="hb_exp_progress_group_staple">主食类料理</string>
+    <string name="hb_exp_progress_sec_by_appliance">按厨具查看</string>
+    <string name="hb_exp_progress_sec_by_category">按菜式查看</string>
+    <string name="hb_exp_progress_sec_by_fruit_type">按果实形态查看</string>
+    <string name="hb_exp_progress_sec_by_crop">按农作物查看</string>
+    <string name="hb_exp_progress_group_crop_normal">普通果实</string>
+    <string name="hb_exp_progress_group_crop_radiant">焕彩果王</string>
+    <string name="hb_exp_progress_group_crop_dream">梦幻果王</string>
+    <string name="hb_exp_progress_group_crop_other">其他特殊形态</string>
+    <string name="hb_exp_progress_sec_by_family">按花系查看</string>
+    <string name="hb_exp_progress_sec_by_flower_tier">按杂交代数查看</string>
+    <string name="hb_exp_progress_group_flower_base">基础花色</string>
+    <string name="hb_exp_progress_group_flower_gen_fmt">第 %1$d 代杂交色</string>
+    <string name="hb_exp_progress_sec_by_region">按星区与偶遇查看</string>
+    <string name="hb_exp_progress_sec_by_islet_type">按星屿类型查看</string>
+    <string name="hb_exp_progress_group_starsea_plus">高阶星屿</string>
+    <string name="hb_exp_progress_sec_by_neighbor">按友邻查看</string>
+    <string name="hb_exp_progress_sec_by_reaction">按反应类型查看</string>
+    <string name="hb_exp_neighbor_unrecorded">未记录</string>
+    <string name="hb_exp_neighbor_unmet">未结识</string>
+
+    <string name="hb_exp_recipe_undo_collected_fmt">已标记「%1$s」为已收集</string>
+    <string name="hb_exp_recipe_undo_uncollected_fmt">已取消「%1$s」的收集标记</string>
+    <string name="hb_exp_recipe_undo_action">撤销</string>
+    <string name="hb_exp_living_toggle_collected_cd">切换收集状态</string>
+    <string name="hb_exp_living_tap_icon_hint">点击图标可切换收集状态；点击顶部进度胶囊可按分类或套组批量标记并原位撤销。</string>
+</resources>

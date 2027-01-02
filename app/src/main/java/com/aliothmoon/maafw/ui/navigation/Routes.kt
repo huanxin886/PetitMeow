@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.ui.navigation
 import com.aliothmoon.maafw.ui.aggregator.AggregatorRoutes
 import com.aliothmoon.maafw.ui.creatures.CreatureRoutes
 import com.aliothmoon.maafw.ui.crop.CropWorkbenchRoutes
+import com.aliothmoon.maafw.ui.footprints.FootprintsRoutes
 import com.aliothmoon.maafw.ui.music.MusicWorkbenchRoutes
 
 /**
@@ -95,6 +96,9 @@ object Routes {
 
     /** 独立生物百科、实时游戏时钟与捕捉计划器工作台 */
     const val CREATURE_WORKBENCH = CreatureRoutes.CREATURE_WORKBENCH
+
+    /** 常驻足迹图鉴、进度管理与下一档推荐工作台（#1947） */
+    const val FOOTPRINTS_HANDBOOK = FootprintsRoutes.FOOTPRINTS_HANDBOOK
 
     /** 自动音乐工作台（布谷小调曲库、MIDI/音频离线扒谱、七音阶地砖模板与自动演奏） */
     const val MUSIC_WORKBENCH = MusicWorkbenchRoutes.MUSIC_WORKBENCH

@@ -27,7 +27,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +40,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.living.LivingCatalogId
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressGroup
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressPill
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSection
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSheet
 
 /**
  * 生活与制造总工作台二级页面（Material 3 / Jetpack Compose）。
@@ -66,6 +73,7 @@ fun LivingWorkbenchScreen(
         },
     )
     val state by resolvedVm.uiState.collectAsStateWithLifecycle()
+    var progressSheetOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.notice?.token) {
         val notice = state.notice ?: return@LaunchedEffect
@@ -95,24 +103,12 @@ fun LivingWorkbenchScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (!state.loading && state.activeTab == LivingWorkbenchTab.CATALOG) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                            ) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.living_workbench_count_fmt,
-                                        state.filteredCatalogRows.size,
-                                        state.activeCatalogTotal,
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                                )
-                            }
+                            HandbookProgressPill(
+                                label = stringResource(R.string.hb_exp_progress_pill_collected),
+                                collected = state.activeCatalogCollectedCount,
+                                total = state.activeCatalogTotal,
+                                onClick = { progressSheetOpen = true },
+                            )
                         }
                     }
                 },
@@ -190,6 +186,12 @@ fun LivingWorkbenchScreen(
                         onSelectCatalog = resolvedVm::selectCatalog,
                         onUpdateFilter = resolvedVm::updateCatalogFilter,
                         onResetFilters = resolvedVm::resetCatalogFilters,
+                        onUndoClearFilters = resolvedVm::undoClearCatalogFilters,
+                        onRemoveFilterChip = resolvedVm::removeCatalogFilterChip,
+                        onToggleNeighborReaction = resolvedVm::toggleNeighborGiftReaction,
+                        onNeighborCombinatorChange = resolvedVm::setNeighborGiftCombinator,
+                        onClearNeighborFilter = resolvedVm::clearNeighborGiftFilter,
+                        onToggleCollected = resolvedVm::toggleItemCollected,
                         onToggleWish = resolvedVm::toggleWishlistItem,
                         onEnqueueCraft = { id -> resolvedVm.enqueueCraftItem(id, 1) },
                         onOpenDetail = resolvedVm::openItemDetail,
@@ -244,5 +246,60 @@ fun LivingWorkbenchScreen(
                 }
             }
         }
+    }
+
+    // 页头进度明细弹窗 (#1903)：家具与服饰均支持按分类 + 按套组（含未列套组）全选/清空与原位撤销
+    if (progressSheetOpen && !state.loading) {
+        val catalogName = stringResource(
+            if (state.activeCatalogId == LivingCatalogId.FURNITURE) {
+                R.string.living_bag_tab_furniture
+            } else {
+                R.string.living_bag_tab_clothing
+            },
+        )
+        val noSetLabel = stringResource(R.string.hb_exp_progress_group_no_set)
+        val setGroups = buildList {
+            addAll(state.progressSetGroups)
+            if (state.progressNoSetItemIds.isNotEmpty()) {
+                add(
+                    HandbookProgressGroup(
+                        id = "__no_set__",
+                        sectionKey = "set",
+                        title = noSetLabel,
+                        itemIds = state.progressNoSetItemIds,
+                    ),
+                )
+            }
+        }
+        val sections = buildList {
+            if (state.progressKindGroups.isNotEmpty()) {
+                add(
+                    HandbookProgressSection(
+                        key = "kind",
+                        title = stringResource(R.string.hb_exp_progress_sec_by_kind),
+                        groups = state.progressKindGroups,
+                    ),
+                )
+            }
+            if (setGroups.isNotEmpty()) {
+                add(
+                    HandbookProgressSection(
+                        key = "set",
+                        title = stringResource(R.string.hb_exp_progress_sec_by_set),
+                        groups = setGroups,
+                    ),
+                )
+            }
+        }
+        HandbookProgressSheet(
+            title = stringResource(R.string.hb_exp_progress_sheet_living_fmt, catalogName),
+            allItemIds = state.activeAllItemIds,
+            collectedIds = state.activeCollectedIds,
+            sections = sections,
+            undoState = state.activeProgressUndoState,
+            onApplyBatch = resolvedVm::applyProgressBatch,
+            onUndoBatch = resolvedVm::undoProgressBatch,
+            onDismiss = { progressSheetOpen = false },
+        )
     }
 }

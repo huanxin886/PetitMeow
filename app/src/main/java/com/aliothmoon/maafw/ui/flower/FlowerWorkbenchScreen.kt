@@ -5,7 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -28,9 +30,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.flower.BoundaryMode
 import com.aliothmoon.maafw.flower.FlowerBoardAndJournal
@@ -52,6 +58,13 @@ import com.aliothmoon.maafw.flower.SolveMultiRecipeResult
 import com.aliothmoon.maafw.flower.SolveObjective
 import com.aliothmoon.maafw.flower.SpaceMode
 import com.aliothmoon.maafw.flower.YieldEstimate
+import com.aliothmoon.maafw.stats.AccountScopedStatsBus
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressGroup
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressPill
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSection
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSheet
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressUndoState
+import com.aliothmoon.maafw.ui.handbook.ProgressBatchAction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -219,6 +232,21 @@ fun FlowerWorkbenchScreen(
     var stateLoaded by remember { mutableStateOf(false) }
     var hasLocalEdits by remember { mutableStateOf(false) }
     var flowerDetails by remember { mutableStateOf<Map<String, FlowerDetailEntry>>(emptyMap()) }
+    var progressSheetOpen by remember { mutableStateOf(false) }
+    val registryState by AccountScopedStatsBus.registryState.collectAsStateWithLifecycle()
+    val activeAccountKey = registryState.activeAccountKey.ifBlank { "default" }
+    var progressUndoByAccount by remember {
+        mutableStateOf<Map<String, HandbookProgressUndoState>>(emptyMap())
+    }
+    val currentUndoState = progressUndoByAccount[activeAccountKey] ?: HandbookProgressUndoState.EMPTY
+    val allFlowerKeys = remember {
+        FlowerFamilyId.entries.flatMap { fam ->
+            FlowerCatalog.getFamilyColorTiers(fam).map { (color, _) -> FlowerCatalog.flowerKey(fam, color) }
+        }
+    }
+    val totalCollectedFlowers = remember(persistedState.collected, allFlowerKeys) {
+        allFlowerKeys.count { it in persistedState.collected }
+    }
 
     LaunchedEffect(store, effectiveScanCoordinator) {
         effectiveScanCoordinator.onWorkbenchOpened()
@@ -386,8 +414,40 @@ fun FlowerWorkbenchScreen(
             color = color,
         )
         if (nextState == persistedState) return
+        val toggledKey = FlowerCatalog.flowerKey(family, color)
         persistedState = nextState
         hasLocalEdits = true
+        progressUndoByAccount = progressUndoByAccount + (
+            activeAccountKey to currentUndoState.invalidateForExternalChange(setOf(toggledKey))
+        )
+        FlowerWorkbenchPersistExecutor.enqueue(store, nextState)
+    }
+
+    fun applyProgressBatch(targetKey: String, itemIds: List<String>, action: ProgressBatchAction) {
+        if (!stateLoaded || store.isPersistBlocked) return
+        val validIds = itemIds.filter { it in FlowerCatalog.KNOWN_FLOWER_KEYS }
+        val (nextUndo, nextCollected) = currentUndoState.recordOperation(
+            targetKey = targetKey,
+            itemIds = validIds,
+            currentCollectedIds = persistedState.collected,
+            action = action,
+        )
+        if (nextCollected == persistedState.collected) return
+        val nextState = persistedState.copy(collected = nextCollected)
+        persistedState = nextState
+        hasLocalEdits = true
+        progressUndoByAccount = progressUndoByAccount + (activeAccountKey to nextUndo)
+        FlowerWorkbenchPersistExecutor.enqueue(store, nextState)
+    }
+
+    fun undoProgressBatch(targetKey: String) {
+        if (!stateLoaded || store.isPersistBlocked) return
+        val outcome = currentUndoState.undoOperation(targetKey, persistedState.collected) ?: return
+        val (nextUndo, restoredCollected) = outcome
+        val nextState = persistedState.copy(collected = restoredCollected)
+        persistedState = nextState
+        hasLocalEdits = true
+        progressUndoByAccount = progressUndoByAccount + (activeAccountKey to nextUndo)
         FlowerWorkbenchPersistExecutor.enqueue(store, nextState)
     }
 
@@ -417,7 +477,24 @@ fun FlowerWorkbenchScreen(
         modifier = modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.flower_workbench_title)) },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.flower_workbench_title),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        HandbookProgressPill(
+                            label = stringResource(R.string.hb_exp_progress_pill_collected),
+                            collected = if (stateLoaded) totalCollectedFlowers else null,
+                            total = allFlowerKeys.size,
+                            onClick = { progressSheetOpen = true },
+                        )
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
@@ -676,5 +753,56 @@ fun FlowerWorkbenchScreen(
                 )
             }
         }
+    }
+
+    // 页头进度明细弹窗 (#1903)：按花系与按杂交代数双视角全选/清空与原位撤销
+    if (progressSheetOpen && stateLoaded) {
+        val familyGroups = remember {
+            FlowerFamilyId.entries.map { fam ->
+                HandbookProgressGroup(
+                    id = fam.id,
+                    sectionKey = "family",
+                    title = fam.zhName,
+                    itemIds = FlowerCatalog.getFamilyColorTiers(fam).map { (color, _) ->
+                        FlowerCatalog.flowerKey(fam, color)
+                    },
+                )
+            }
+        }
+        val tierMap = remember {
+            val grouped = sortedMapOf<Int, MutableList<String>>()
+            for (fam in FlowerFamilyId.entries) {
+                for ((color, gen) in FlowerCatalog.getFamilyColorTiers(fam)) {
+                    grouped.getOrPut(gen) { ArrayList() }.add(FlowerCatalog.flowerKey(fam, color))
+                }
+            }
+            grouped
+        }
+        val tierGroups = tierMap.entries.map { (gen, ids) ->
+            HandbookProgressGroup(
+                id = "gen_$gen",
+                sectionKey = "tier",
+                title = if (gen == 0) {
+                    stringResource(R.string.hb_exp_progress_group_flower_base)
+                } else {
+                    stringResource(R.string.hb_exp_progress_group_flower_gen_fmt, gen)
+                },
+                itemIds = ids,
+            )
+        }
+        val sections = listOf(
+            HandbookProgressSection("family", stringResource(R.string.hb_exp_progress_sec_by_family), familyGroups),
+            HandbookProgressSection("tier", stringResource(R.string.hb_exp_progress_sec_by_flower_tier), tierGroups),
+        )
+        HandbookProgressSheet(
+            title = stringResource(R.string.hb_exp_progress_sheet_flower),
+            allItemIds = allFlowerKeys,
+            collectedIds = persistedState.collected,
+            sections = sections,
+            undoState = currentUndoState,
+            onApplyBatch = ::applyProgressBatch,
+            onUndoBatch = ::undoProgressBatch,
+            onDismiss = { progressSheetOpen = false },
+        )
     }
 }

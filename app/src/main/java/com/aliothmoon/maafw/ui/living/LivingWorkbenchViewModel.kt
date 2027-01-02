@@ -30,6 +30,8 @@ import com.aliothmoon.maafw.crafting.CraftableFurnitureItem
 import com.aliothmoon.maafw.crafting.MAX_CRAFT_KINDS
 import com.aliothmoon.maafw.crafting.MaterialCategory
 import com.aliothmoon.maafw.crafting.MaterialShelf
+import com.aliothmoon.maafw.creature.MultiNeighborCombinator
+import com.aliothmoon.maafw.creature.MultiNeighborGiftFilter
 import com.aliothmoon.maafw.living.AccountWishlistState
 import com.aliothmoon.maafw.living.CraftEntry
 import com.aliothmoon.maafw.living.CraftImportDraft
@@ -49,12 +51,21 @@ import com.aliothmoon.maafw.living.WishPrice
 import com.aliothmoon.maafw.living.WishSection
 import com.aliothmoon.maafw.living.WishSourceGroup
 import com.aliothmoon.maafw.living.WishlistStore
+import com.aliothmoon.maafw.neighbor.GiftReaction
+import com.aliothmoon.maafw.neighbor.NeighborGiftCatalog
 import com.aliothmoon.maafw.stats.AccountProfileEntry
 import com.aliothmoon.maafw.stats.AccountRegistrySnapshot
 import com.aliothmoon.maafw.stats.AccountScopedStats
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.AlbumProgressSnapshot
+import com.aliothmoon.maafw.ui.handbook.ClearableFilterSnapshot
+import com.aliothmoon.maafw.ui.handbook.HandbookActiveFilterChip
+import com.aliothmoon.maafw.ui.handbook.HandbookMultiSelection
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressGroup
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressUndoState
+import com.aliothmoon.maafw.ui.handbook.ProgressBatchAction
+import com.aliothmoon.maafw.ui.neighbor.NeighborDirectoryRuntime
 import com.aliothmoon.maafw.util.PinyinSearch
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
@@ -69,6 +80,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
@@ -93,7 +106,7 @@ enum class LivingStockSubMode {
     BACKPACK_TABS,
 }
 
-/** Tab 1 图鉴筛选状态。 */
+/** Tab 1 图鉴筛选状态（兼容单选旧字段与 PR #1897 多选/反选/多友邻送礼组合）。 */
 data class LivingCatalogFilter(
     val query: String = "",
     val kind: String? = null,
@@ -102,13 +115,43 @@ data class LivingCatalogFilter(
     val subWay: String? = null,
     val collection: LivingCollectionFilter = LivingCollectionFilter.ALL,
     val craftableOnly: Boolean = false,
+    val qualities: HandbookMultiSelection<Int> = HandbookMultiSelection.empty(),
+    val kindSelection: HandbookMultiSelection<String> = HandbookMultiSelection.empty(),
+    val setSelection: HandbookMultiSelection<String> = HandbookMultiSelection.empty(),
+    val wayGroupSelection: HandbookMultiSelection<String> = HandbookMultiSelection.empty(),
+    val subWaySelection: HandbookMultiSelection<String> = HandbookMultiSelection.empty(),
+    val styleSelection: HandbookMultiSelection<String> = HandbookMultiSelection.empty(),
+    val colorSelection: HandbookMultiSelection<String> = HandbookMultiSelection.empty(),
+    val materialSelection: HandbookMultiSelection<String> = HandbookMultiSelection.empty(),
+    val neighborGiftFilter: MultiNeighborGiftFilter = MultiNeighborGiftFilter.EMPTY,
 ) {
+    val effectiveKinds: HandbookMultiSelection<String>
+        get() = if (!kindSelection.isEmpty) kindSelection
+        else kind?.let { HandbookMultiSelection(included = linkedSetOf(it)) } ?: HandbookMultiSelection.empty()
+
+    val effectiveSets: HandbookMultiSelection<String>
+        get() = if (!setSelection.isEmpty) setSelection
+        else set?.let { HandbookMultiSelection(included = linkedSetOf(it)) } ?: HandbookMultiSelection.empty()
+
+    val effectiveWayGroups: HandbookMultiSelection<String>
+        get() = if (!wayGroupSelection.isEmpty) wayGroupSelection
+        else wayGroup?.let { HandbookMultiSelection(included = linkedSetOf(it)) } ?: HandbookMultiSelection.empty()
+
+    val effectiveSubWays: HandbookMultiSelection<String>
+        get() = if (!subWaySelection.isEmpty) subWaySelection
+        else subWay?.let { HandbookMultiSelection(included = linkedSetOf(it)) } ?: HandbookMultiSelection.empty()
+
     val hasActiveFilters: Boolean
         get() = query.isNotBlank() ||
-            kind != null ||
-            set != null ||
-            wayGroup != null ||
-            subWay != null ||
+            !effectiveKinds.isEmpty ||
+            !effectiveSets.isEmpty ||
+            !effectiveWayGroups.isEmpty ||
+            !effectiveSubWays.isEmpty ||
+            !qualities.isEmpty ||
+            !styleSelection.isEmpty ||
+            !colorSelection.isEmpty ||
+            !materialSelection.isEmpty ||
+            neighborGiftFilter.isActive ||
             collection != LivingCollectionFilter.ALL ||
             craftableOnly
 }
@@ -185,6 +228,7 @@ data class LivingWorkbenchCatalogBundle(
     val clothingCatalog: LivingCatalog,
     val craftCatalog: CraftMaterialCatalog,
     val cookingCatalog: CookingDetailsCatalog = CookingDetailsCatalog.EMPTY,
+    val neighborCatalog: NeighborGiftCatalog? = null,
 ) {
     companion object {
         val EMPTY = LivingWorkbenchCatalogBundle(
@@ -192,6 +236,7 @@ data class LivingWorkbenchCatalogBundle(
             clothingCatalog = LivingCatalog.empty(LivingCatalogId.CLOTHING),
             craftCatalog = CraftMaterialCatalog(emptyMap(), emptyMap(), emptyMap()),
             cookingCatalog = CookingDetailsCatalog.EMPTY,
+            neighborCatalog = null,
         )
 
         fun fromAssets(context: Context): LivingWorkbenchCatalogBundle {
@@ -201,11 +246,14 @@ data class LivingWorkbenchCatalogBundle(
             val craft = CraftMaterialCatalog.fromAssets(assets)
             val cooking = runCatching { CookingDetailsCatalog.fromAssets(context) }
                 .getOrDefault(CookingDetailsCatalog.EMPTY)
+            val neighbor = runCatching { NeighborDirectoryRuntime.loadCatalogFromAssets(context) }
+                .getOrNull()
             return LivingWorkbenchCatalogBundle(
                 furnitureCatalog = furniture,
                 clothingCatalog = clothing,
                 craftCatalog = craft,
                 cookingCatalog = cooking,
+                neighborCatalog = neighbor,
             )
         }
     }
@@ -225,10 +273,22 @@ data class LivingWorkbenchUiState(
     val clothingTotal: Int = 0,
     val furnitureCollectedCount: Int = 0,
     val clothingCollectedCount: Int = 0,
-    val catalogFilter: LivingCatalogFilter = LivingCatalogFilter(),
+    val catalogFilterSnapshot: ClearableFilterSnapshot<LivingCatalogFilter> =
+        ClearableFilterSnapshot(LivingCatalogFilter()),
     val kindOptions: List<LivingFilterOption> = emptyList(),
     val setOptions: List<LivingFilterOption> = emptyList(),
     val wayOptions: List<LivingWayOption> = emptyList(),
+    val qualityOptions: List<LivingFilterOption> = emptyList(),
+    val styleOptions: List<LivingFilterOption> = emptyList(),
+    val colorOptions: List<LivingFilterOption> = emptyList(),
+    val materialOptions: List<LivingFilterOption> = emptyList(),
+    val neighborOptions: List<Pair<String, String>> = emptyList(),
+    val activeAllItemIds: List<String> = emptyList(),
+    val activeCollectedIds: Set<String> = emptySet(),
+    val progressKindGroups: List<HandbookProgressGroup> = emptyList(),
+    val progressSetGroups: List<HandbookProgressGroup> = emptyList(),
+    val progressNoSetItemIds: List<String> = emptyList(),
+    val activeProgressUndoState: HandbookProgressUndoState = HandbookProgressUndoState.EMPTY,
     val filteredCatalogRows: List<LivingCatalogRowUi> = emptyList(),
     val detailItemId: String? = null,
     // Tab 2: 愿望单
@@ -264,8 +324,17 @@ data class LivingWorkbenchUiState(
     val presets: Map<String, List<CraftEntry>> = emptyMap(),
     val maxQueueKinds: Int = MAX_CRAFT_KINDS,
 ) {
+    val catalogFilter: LivingCatalogFilter
+        get() = catalogFilterSnapshot.current
+
+    val canUndoClearCatalogFilters: Boolean
+        get() = catalogFilterSnapshot.canUndoClear
+
     val activeCatalogTotal: Int
         get() = if (activeCatalogId == LivingCatalogId.FURNITURE) furnitureTotal else clothingTotal
+
+    val activeCatalogCollectedCount: Int
+        get() = if (activeCatalogId == LivingCatalogId.FURNITURE) furnitureCollectedCount else clothingCollectedCount
 
     val selectedDetailRow: LivingCatalogRowUi?
         get() = detailItemId?.let { id -> filteredCatalogRows.firstOrNull { it.item.itemId == id } }
@@ -289,12 +358,15 @@ class LivingWorkbenchViewModel(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val livingCollectionStore: LivingCollectionStore = LivingCollectionStore(rootDir = null, clock = clock),
 ) : ViewModel() {
 
     private val noticeSeq = AtomicLong(1L)
     private val sessionSeq = AtomicLong(1L)
     private val rebuildSeq = AtomicLong(0L)
     private val wishlistLoadSeq = AtomicLong(0L)
+    /** 串行化全部图鉴收集/进度批操作与账号切载读写，防快速连点乱序写回或撤销失步（#1903）。 */
+    private val progressIoMutex = Mutex()
     private var rebuildJob: Job? = null
 
     private var catalogs: LivingWorkbenchCatalogBundle = LivingWorkbenchCatalogBundle.EMPTY
@@ -302,6 +374,10 @@ class LivingWorkbenchViewModel(
     private var wishlistState: AccountWishlistState = AccountWishlistState(
         accountId = accountRegistryFlow.value.activeAccountKey,
     )
+    private var livingCollectionState: AccountLivingCollectionState = AccountLivingCollectionState(
+        accountId = accountRegistryFlow.value.activeAccountKey,
+    )
+    private val progressUndoByScope = LinkedHashMap<Pair<String, LivingCatalogId>, HandbookProgressUndoState>()
     private var cachedPresets: Map<String, List<CraftEntry>> = emptyMap()
     private var latestBackpackState: BackpackInventoryState = backpackStore.state.value
     private var latestCookingState: CookingBackpackState = cookingStore.state.value
@@ -335,6 +411,7 @@ class LivingWorkbenchViewModel(
                     val acctId = accountRegistryFlow.value.activeAccountKey
                     val loadedWishlist = wishlistStore.load(acctId)
                     val loadedPresets = craftQueueStore.loadPresets()
+                    livingCollectionState = livingCollectionStore.load(acctId)
                     // 若运行态队列为空而旧版 CraftQueueStore 存在队列，做一次温和承接不丢数据
                     if (craftRuntimeStore.state.value.entries.isEmpty()) {
                         val legacyQueue = craftQueueStore.loadQueue()
@@ -388,22 +465,39 @@ class LivingWorkbenchViewModel(
                     latestAlbumSnapshot = inputs.album
                     latestRegistry = inputs.registry
 
-                    if (inputs.registry.activeAccountKey != prevActiveAccount &&
-                        _uiState.value.wishlistAccountId == prevActiveAccount
-                    ) {
+                    if (inputs.registry.activeAccountKey != prevActiveAccount) {
                         val nextAcct = inputs.registry.activeAccountKey
-                        val loadSeq = wishlistLoadSeq.incrementAndGet()
-                        _uiState.update {
-                            it.copy(
-                                activeAccountKey = nextAcct,
-                                wishlistAccountId = nextAcct,
-                                accounts = inputs.registry.accounts,
-                                wishImportDraft = null,
-                            )
+                        progressIoMutex.withLock {
+                            val loadedCol = withContext(ioDispatcher) { livingCollectionStore.load(nextAcct) }
+                            if (latestRegistry.activeAccountKey == nextAcct) {
+                                livingCollectionState = loadedCol
+                            }
                         }
-                        val loaded = withContext(ioDispatcher) { wishlistStore.load(nextAcct) }
-                        if (loadSeq == wishlistLoadSeq.get() && _uiState.value.wishlistAccountId == nextAcct) {
-                            wishlistState = loaded
+                        if (_uiState.value.wishlistAccountId == prevActiveAccount) {
+                            val loadSeq = wishlistLoadSeq.incrementAndGet()
+                            _uiState.update {
+                                it.copy(
+                                    activeAccountKey = nextAcct,
+                                    wishlistAccountId = nextAcct,
+                                    accounts = inputs.registry.accounts,
+                                    wishImportDraft = null,
+                                    activeProgressUndoState = progressUndoByScope[nextAcct to it.activeCatalogId]
+                                        ?: HandbookProgressUndoState.EMPTY,
+                                )
+                            }
+                            val loaded = withContext(ioDispatcher) { wishlistStore.load(nextAcct) }
+                            if (loadSeq == wishlistLoadSeq.get() && _uiState.value.wishlistAccountId == nextAcct) {
+                                wishlistState = loaded
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    activeAccountKey = nextAcct,
+                                    accounts = inputs.registry.accounts,
+                                    activeProgressUndoState = progressUndoByScope[nextAcct to it.activeCatalogId]
+                                        ?: HandbookProgressUndoState.EMPTY,
+                                )
+                            }
                         }
                     } else {
                         _uiState.update {
@@ -457,15 +551,25 @@ class LivingWorkbenchViewModel(
     fun selectCatalog(catalogId: LivingCatalogId) {
         if (_uiState.value.activeCatalogId == catalogId) return
         _uiState.update { cur ->
+            val nextFilter = cur.catalogFilter.copy(
+                kind = null,
+                set = null,
+                wayGroup = null,
+                subWay = null,
+                craftableOnly = false,
+                kindSelection = HandbookMultiSelection.empty(),
+                setSelection = HandbookMultiSelection.empty(),
+                wayGroupSelection = HandbookMultiSelection.empty(),
+                subWaySelection = HandbookMultiSelection.empty(),
+                styleSelection = HandbookMultiSelection.empty(),
+                colorSelection = HandbookMultiSelection.empty(),
+                materialSelection = HandbookMultiSelection.empty(),
+            )
             cur.copy(
                 activeCatalogId = catalogId,
-                catalogFilter = cur.catalogFilter.copy(
-                    kind = null,
-                    set = null,
-                    wayGroup = null,
-                    subWay = null,
-                    craftableOnly = false,
-                ),
+                catalogFilterSnapshot = ClearableFilterSnapshot(nextFilter),
+                activeProgressUndoState = progressUndoByScope[cur.activeAccountKey to catalogId]
+                    ?: HandbookProgressUndoState.EMPTY,
                 detailItemId = null,
             )
         }
@@ -475,17 +579,14 @@ class LivingWorkbenchViewModel(
     fun updateCatalogFilter(transform: (LivingCatalogFilter) -> LivingCatalogFilter) {
         var changed = false
         _uiState.update { cur ->
-            val next = transform(cur.catalogFilter)
-            if (next == cur.catalogFilter) {
+            val prev = cur.catalogFilter
+            val next = transform(prev)
+            if (next == prev) {
                 cur
             } else {
                 changed = true
-                val normalized = if (next.wayGroup != cur.catalogFilter.wayGroup) {
-                    next.copy(subWay = null)
-                } else {
-                    next
-                }
-                cur.copy(catalogFilter = normalized)
+                val normalized = normalizeSubWaysForWayGroups(cur.activeCatalogId, prev, next)
+                cur.copy(catalogFilterSnapshot = cur.catalogFilterSnapshot.mutate(normalized))
             }
         }
         if (changed) {
@@ -494,8 +595,271 @@ class LivingWorkbenchViewModel(
     }
 
     fun resetCatalogFilters() {
-        _uiState.update { it.copy(catalogFilter = LivingCatalogFilter()) }
+        _uiState.update { cur ->
+            cur.copy(catalogFilterSnapshot = cur.catalogFilterSnapshot.clearAll(LivingCatalogFilter()))
+        }
         scheduleRebuild(loading = false)
+    }
+
+    /** 原位撤销「清空筛选」（#1897）。 */
+    fun undoClearCatalogFilters() {
+        _uiState.update { cur ->
+            if (!cur.canUndoClearCatalogFilters) cur
+            else cur.copy(catalogFilterSnapshot = cur.catalogFilterSnapshot.undoClear())
+        }
+        scheduleRebuild(loading = false)
+    }
+
+    /** 逐项清除已生效筛选芯片（#1897）。 */
+    fun removeCatalogFilterChip(chip: HandbookActiveFilterChip) {
+        updateCatalogFilter { cur ->
+            when (chip.groupKey) {
+                CHIP_QUERY -> cur.copy(query = "")
+                CHIP_COLLECTION -> cur.copy(collection = LivingCollectionFilter.ALL)
+                CHIP_CRAFTABLE -> cur.copy(craftableOnly = false)
+                CHIP_QUALITY -> chip.itemKey.toIntOrNull()?.let { q ->
+                    cur.copy(qualities = cur.qualities.remove(q))
+                } ?: cur
+                CHIP_KIND -> cur.copy(
+                    kind = null,
+                    kindSelection = cur.effectiveKinds.remove(chip.itemKey),
+                )
+                CHIP_SET -> cur.copy(
+                    set = null,
+                    setSelection = cur.effectiveSets.remove(chip.itemKey),
+                )
+                CHIP_WAY_GROUP -> cur.copy(
+                    wayGroup = null,
+                    wayGroupSelection = cur.effectiveWayGroups.remove(chip.itemKey),
+                )
+                CHIP_SUB_WAY -> cur.copy(
+                    subWay = null,
+                    subWaySelection = cur.effectiveSubWays.remove(chip.itemKey),
+                )
+                CHIP_STYLE -> cur.copy(styleSelection = cur.styleSelection.remove(chip.itemKey))
+                CHIP_COLOR -> cur.copy(colorSelection = cur.colorSelection.remove(chip.itemKey))
+                CHIP_MATERIAL -> cur.copy(materialSelection = cur.materialSelection.remove(chip.itemKey))
+                CHIP_NEIGHBOR -> cur.copy(
+                    neighborGiftFilter = cur.neighborGiftFilter.removeNeighbor(chip.itemKey),
+                )
+                else -> cur
+            }
+        }
+    }
+
+    fun toggleNeighborGiftReaction(neighborId: String, reaction: GiftReaction, exclude: Boolean = false) {
+        updateCatalogFilter { cur ->
+            cur.copy(
+                neighborGiftFilter = cur.neighborGiftFilter.toggleReaction(
+                    neighborId = neighborId,
+                    reaction = reaction,
+                    exclude = exclude,
+                ),
+            )
+        }
+    }
+
+    fun setNeighborGiftCombinator(combinator: MultiNeighborCombinator) {
+        updateCatalogFilter { cur ->
+            cur.copy(neighborGiftFilter = cur.neighborGiftFilter.copy(combinator = combinator))
+        }
+    }
+
+    fun clearNeighborGiftFilter() {
+        updateCatalogFilter { cur -> cur.copy(neighborGiftFilter = MultiNeighborGiftFilter.EMPTY) }
+    }
+
+    /** 点击家具/服饰图标直接切换收集状态，并使重叠分组的批操作撤销失效（#1903）。 */
+    fun toggleItemCollected(itemId: String) {
+        val accountKey = _uiState.value.activeAccountKey
+        val catalogId = _uiState.value.activeCatalogId
+        viewModelScope.launch {
+            progressIoMutex.withLock {
+                if (accountKey != _uiState.value.activeAccountKey || catalogId != _uiState.value.activeCatalogId) {
+                    return@withLock
+                }
+                val baseIds = baseAlbumCollectedIds(latestAlbumSnapshot, activeCatalogOf(catalogId))
+                val currentColState = if (livingCollectionState.accountId == accountKey) {
+                    livingCollectionState
+                } else {
+                    withContext(ioDispatcher) { livingCollectionStore.load(accountKey) }
+                }
+                val currentCollected = currentColState.resolveCollected(catalogId, baseIds)
+                val currentlyCollected = itemId in currentCollected
+                val targetStates = mapOf(itemId to !currentlyCollected)
+                val res = withContext(ioDispatcher) {
+                    livingCollectionStore.applyCollectedStates(
+                        accountId = accountKey,
+                        catalogId = catalogId,
+                        targetStates = targetStates,
+                        baseCollectedIds = baseIds,
+                    )
+                }
+                if (!res.writeResult.ok) {
+                    postNotice(R.string.living_craft_storage_error_banner)
+                    return@withLock
+                }
+                if (accountKey == _uiState.value.activeAccountKey) {
+                    livingCollectionState = res.state
+                    val scopeKey = accountKey to catalogId
+                    val nextUndo = (progressUndoByScope[scopeKey] ?: HandbookProgressUndoState.EMPTY)
+                        .invalidateForExternalChange(setOf(itemId))
+                    progressUndoByScope[scopeKey] = nextUndo
+                    if (catalogId == _uiState.value.activeCatalogId) {
+                        val updatedCollected = res.state.resolveCollected(catalogId, baseIds)
+                        _uiState.update {
+                            it.copy(
+                                activeCollectedIds = updatedCollected,
+                                activeProgressUndoState = nextUndo,
+                            )
+                        }
+                    }
+                    scheduleRebuild(loading = false)
+                }
+            }
+        }
+    }
+
+    /** 页头进度明细弹窗批量全选/清空（按 `(accountKey, catalogId)` 维护独立原位撤销与重叠失效保护，#1903）。 */
+    fun applyProgressBatch(targetKey: String, itemIds: List<String>, action: ProgressBatchAction) {
+        val accountKey = _uiState.value.activeAccountKey
+        val catalogId = _uiState.value.activeCatalogId
+        viewModelScope.launch {
+            progressIoMutex.withLock {
+                if (accountKey != _uiState.value.activeAccountKey || catalogId != _uiState.value.activeCatalogId) {
+                    return@withLock
+                }
+                val scopeKey = accountKey to catalogId
+                val baseIds = baseAlbumCollectedIds(latestAlbumSnapshot, activeCatalogOf(catalogId))
+                val currentColState = if (livingCollectionState.accountId == accountKey) {
+                    livingCollectionState
+                } else {
+                    withContext(ioDispatcher) { livingCollectionStore.load(accountKey) }
+                }
+                val currentCollected = currentColState.resolveCollected(catalogId, baseIds)
+                val prevUndo = progressUndoByScope[scopeKey] ?: HandbookProgressUndoState.EMPTY
+                val (nextUndo, nextCollected) = prevUndo.recordOperation(
+                    targetKey = targetKey,
+                    itemIds = itemIds,
+                    currentCollectedIds = currentCollected,
+                    action = action,
+                )
+                if (nextCollected == currentCollected) return@withLock
+                val delta = LinkedHashMap<String, Boolean>()
+                for (id in itemIds) {
+                    val was = id in currentCollected
+                    val now = id in nextCollected
+                    if (was != now) delta[id] = now
+                }
+                if (delta.isEmpty()) return@withLock
+                val res = withContext(ioDispatcher) {
+                    livingCollectionStore.applyCollectedStates(
+                        accountId = accountKey,
+                        catalogId = catalogId,
+                        targetStates = delta,
+                        baseCollectedIds = baseIds,
+                    )
+                }
+                if (!res.writeResult.ok) {
+                    postNotice(R.string.living_craft_storage_error_banner)
+                    return@withLock
+                }
+                if (accountKey == _uiState.value.activeAccountKey) {
+                    livingCollectionState = res.state
+                    progressUndoByScope[scopeKey] = nextUndo
+                    if (catalogId == _uiState.value.activeCatalogId) {
+                        val updatedCollected = res.state.resolveCollected(catalogId, baseIds)
+                        _uiState.update {
+                            it.copy(
+                                activeCollectedIds = updatedCollected,
+                                activeProgressUndoState = nextUndo,
+                            )
+                        }
+                    }
+                    scheduleRebuild(loading = false)
+                }
+            }
+        }
+    }
+
+    /** 原位撤销指定分组或整本的最近一次批量操作（#1903）。 */
+    fun undoProgressBatch(targetKey: String) {
+        val accountKey = _uiState.value.activeAccountKey
+        val catalogId = _uiState.value.activeCatalogId
+        viewModelScope.launch {
+            progressIoMutex.withLock {
+                if (accountKey != _uiState.value.activeAccountKey || catalogId != _uiState.value.activeCatalogId) {
+                    return@withLock
+                }
+                val scopeKey = accountKey to catalogId
+                val prevUndo = progressUndoByScope[scopeKey] ?: return@withLock
+                val entry = prevUndo.entryFor(targetKey) ?: return@withLock
+                val baseIds = baseAlbumCollectedIds(latestAlbumSnapshot, activeCatalogOf(catalogId))
+                val currentColState = if (livingCollectionState.accountId == accountKey) {
+                    livingCollectionState
+                } else {
+                    withContext(ioDispatcher) { livingCollectionStore.load(accountKey) }
+                }
+                val currentCollected = currentColState.resolveCollected(catalogId, baseIds)
+                val outcome = prevUndo.undoOperation(targetKey, currentCollected) ?: return@withLock
+                val (nextUndo, _) = outcome
+                val res = withContext(ioDispatcher) {
+                    livingCollectionStore.applyCollectedStates(
+                        accountId = accountKey,
+                        catalogId = catalogId,
+                        targetStates = entry.previousStates,
+                        baseCollectedIds = baseIds,
+                    )
+                }
+                if (!res.writeResult.ok) {
+                    postNotice(R.string.living_craft_storage_error_banner)
+                    return@withLock
+                }
+                if (accountKey == _uiState.value.activeAccountKey) {
+                    livingCollectionState = res.state
+                    progressUndoByScope[scopeKey] = nextUndo
+                    if (catalogId == _uiState.value.activeCatalogId) {
+                        val updatedCollected = res.state.resolveCollected(catalogId, baseIds)
+                        _uiState.update {
+                            it.copy(
+                                activeCollectedIds = updatedCollected,
+                                activeProgressUndoState = nextUndo,
+                            )
+                        }
+                    }
+                    scheduleRebuild(loading = false)
+                }
+            }
+        }
+    }
+
+    private fun activeCatalogOf(catalogId: LivingCatalogId): LivingCatalog =
+        if (catalogId == LivingCatalogId.FURNITURE) catalogs.furnitureCatalog else catalogs.clothingCatalog
+
+    private fun normalizeSubWaysForWayGroups(
+        catalogId: LivingCatalogId,
+        prev: LivingCatalogFilter,
+        next: LivingCatalogFilter,
+    ): LivingCatalogFilter {
+        if (prev.effectiveWayGroups == next.effectiveWayGroups) return next
+        val allowedGroups = next.effectiveWayGroups
+        if (allowedGroups.isEmpty) {
+            return next.copy(subWay = null, subWaySelection = HandbookMultiSelection.empty())
+        }
+        val currentSub = next.effectiveSubWays
+        val prunedIncluded = currentSub.included.filterTo(LinkedHashSet()) { w ->
+            allowedGroups.matches(LivingCatalog.livingWayGroup(catalogId, w))
+        }
+        val prunedExcluded = currentSub.excluded.filterTo(LinkedHashSet()) { w ->
+            allowedGroups.matches(LivingCatalog.livingWayGroup(catalogId, w))
+        }
+        val keptSub = next.subWay?.takeIf { w ->
+            allowedGroups.matches(LivingCatalog.livingWayGroup(catalogId, w))
+        }
+        return next.copy(
+            subWay = keptSub,
+            subWaySelection = HandbookMultiSelection(prunedIncluded, prunedExcluded),
+        )
     }
 
     fun openItemDetail(itemId: String?) {
@@ -990,6 +1354,16 @@ class LivingWorkbenchViewModel(
         val kindOptions: List<LivingFilterOption>,
         val setOptions: List<LivingFilterOption>,
         val wayOptions: List<LivingWayOption>,
+        val qualityOptions: List<LivingFilterOption>,
+        val styleOptions: List<LivingFilterOption>,
+        val colorOptions: List<LivingFilterOption>,
+        val materialOptions: List<LivingFilterOption>,
+        val neighborOptions: List<Pair<String, String>>,
+        val activeAllItemIds: List<String>,
+        val activeCollectedIds: Set<String>,
+        val progressKindGroups: List<HandbookProgressGroup>,
+        val progressSetGroups: List<HandbookProgressGroup>,
+        val progressNoSetItemIds: List<String>,
         val filteredCatalogRows: List<LivingCatalogRowUi>,
         val wishTotalDistinct: Int,
         val wishGroups: List<WishSourceGroup>,
@@ -1034,34 +1408,41 @@ class LivingWorkbenchViewModel(
         val registrySnapshot = latestRegistry
         val presets = cachedPresets
         val profitBase = allProfitRanking
+        val livingColState = if (livingCollectionState.accountId == cur.activeAccountKey) {
+            livingCollectionState
+        } else {
+            AccountLivingCollectionState(cur.activeAccountKey)
+        }
 
         val computed = withContext(computeDispatcher) {
             val shelves = bagState.toBagShelves(cookingState)
             val finished = buildFinishedInventory(bagState, cur.activeAccountKey)
 
-            // 1. 图鉴收集态集合（兼容万象收藏按名称同步与按 ID 同步）
-            val furnitureUnlockedNames = unlockedNamesOf(album, LivingCatalogId.FURNITURE)
-            val clothingUnlockedNames = unlockedNamesOf(album, LivingCatalogId.CLOTHING)
+            // 1. 图鉴收集态集合（合并万象扫描底表 + 账号隔离手动批操作覆写）
+            val furnitureBaseCollected = baseAlbumCollectedIds(album, bundle.furnitureCatalog)
+            val clothingBaseCollected = baseAlbumCollectedIds(album, bundle.clothingCatalog)
+            val furnitureEffectiveCollected = livingColState.resolveCollected(
+                LivingCatalogId.FURNITURE,
+                furnitureBaseCollected,
+            )
+            val clothingEffectiveCollected = livingColState.resolveCollected(
+                LivingCatalogId.CLOTHING,
+                clothingBaseCollected,
+            )
 
-            fun isCollected(item: LivingItem): Boolean {
-                val names = if (item.catalogId == LivingCatalogId.FURNITURE) {
-                    furnitureUnlockedNames
-                } else {
-                    clothingUnlockedNames
-                }
-                return item.name in names ||
-                    item.itemId in album.collectedIds ||
-                    "${item.catalogId.wireId}:${item.itemId}" in album.collectedIds
-            }
-
-            val furnitureCollected = bundle.furnitureCatalog.items.count(::isCollected)
-            val clothingCollected = bundle.clothingCatalog.items.count(::isCollected)
+            val furnitureCollected = bundle.furnitureCatalog.items.count { it.itemId in furnitureEffectiveCollected }
+            val clothingCollected = bundle.clothingCatalog.items.count { it.itemId in clothingEffectiveCollected }
 
             // Tab 1 当前图鉴筛选
             val activeCatalog = if (cur.activeCatalogId == LivingCatalogId.FURNITURE) {
                 bundle.furnitureCatalog
             } else {
                 bundle.clothingCatalog
+            }
+            val activeEffectiveCollected = if (cur.activeCatalogId == LivingCatalogId.FURNITURE) {
+                furnitureEffectiveCollected
+            } else {
+                clothingEffectiveCollected
             }
             val bagSectionForCatalog = if (cur.activeCatalogId == LivingCatalogId.FURNITURE) {
                 BagSectionId.FURNITURE
@@ -1073,31 +1454,103 @@ class LivingWorkbenchViewModel(
 
             val kindCounts = LinkedHashMap<String, Int>()
             val setCounts = LinkedHashMap<String, Int>()
+            val qualityCounts = LinkedHashMap<Int, Int>()
+            val styleCounts = LinkedHashMap<String, Int>()
+            val colorCounts = LinkedHashMap<String, Int>()
+            val materialCounts = LinkedHashMap<String, Int>()
+            val idsByKind = LinkedHashMap<String, MutableList<String>>()
+            val idsBySet = LinkedHashMap<String, MutableList<String>>()
+            val noSetIds = ArrayList<String>()
             for (item in activeCatalog.items) {
                 kindCounts[item.kind] = (kindCounts[item.kind] ?: 0) + 1
-                item.set?.takeIf { it.isNotBlank() }?.let { s ->
-                    setCounts[s] = (setCounts[s] ?: 0) + 1
+                idsByKind.getOrPut(item.kind) { ArrayList() }.add(item.itemId)
+                qualityCounts[item.quality] = (qualityCounts[item.quality] ?: 0) + 1
+                val cleanSet = item.set?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanSet != null) {
+                    setCounts[cleanSet] = (setCounts[cleanSet] ?: 0) + 1
+                    idsBySet.getOrPut(cleanSet) { ArrayList() }.add(item.itemId)
+                } else {
+                    noSetIds.add(item.itemId)
                 }
+                for (s in item.styles) if (s.isNotBlank()) styleCounts[s] = (styleCounts[s] ?: 0) + 1
+                for (c in item.colors) if (c.isNotBlank()) colorCounts[c] = (colorCounts[c] ?: 0) + 1
+                for (m in item.materials) if (m.isNotBlank()) materialCounts[m] = (materialCounts[m] ?: 0) + 1
             }
             val kindOptions = kindCounts.entries
                 .sortedByDescending { it.value }
                 .map { (k, c) -> LivingFilterOption(k, activeCatalog.kindName(k), c) }
             val setOptions = activeCatalog.sets
                 .mapNotNull { s -> setCounts[s]?.let { c -> LivingFilterOption(s, s, c) } }
+            val qualityOptions = qualityCounts.entries
+                .sortedByDescending { it.key }
+                .map { (q, c) -> LivingFilterOption(q.toString(), q.toString(), c) }
+            val styleOptions = styleCounts.entries
+                .sortedByDescending { it.value }
+                .map { (k, c) -> LivingFilterOption(k, k, c) }
+            val colorOptions = colorCounts.entries
+                .sortedByDescending { it.value }
+                .map { (k, c) -> LivingFilterOption(k, k, c) }
+            val materialOptions = materialCounts.entries
+                .sortedByDescending { it.value }
+                .map { (k, c) -> LivingFilterOption(k, k, c) }
             val wayOptions = activeCatalog.wayOptions()
+            val neighborOptions = bundle.neighborCatalog?.neighbors
+                ?.map { nb -> nb.id to nb.names.zhCn }
+                .orEmpty()
+
+            val progressKindGroups = kindOptions.map { opt ->
+                HandbookProgressGroup(
+                    id = opt.key,
+                    sectionKey = "kind",
+                    title = opt.label,
+                    itemIds = idsByKind[opt.key].orEmpty(),
+                )
+            }
+            val progressSetGroups = setOptions.map { opt ->
+                HandbookProgressGroup(
+                    id = opt.key,
+                    sectionKey = "set",
+                    title = opt.label,
+                    itemIds = idsBySet[opt.key].orEmpty(),
+                )
+            }
 
             val f = cur.catalogFilter
+            val effectiveKinds = f.effectiveKinds
+            val effectiveSets = f.effectiveSets
+            val effectiveWayGroups = f.effectiveWayGroups
+            val effectiveSubWays = f.effectiveSubWays
+            val neighborCatalog = bundle.neighborCatalog
+
             val filteredRows = activeCatalog.items.mapNotNull { item ->
-                if (f.kind != null && item.kind != f.kind) return@mapNotNull null
-                if (f.set != null && item.set != f.set) return@mapNotNull null
-                if (f.craftableOnly && !item.canCraft) return@mapNotNull null
-                if (f.wayGroup != null) {
-                    val ways = item.ways
-                    val groupHit = ways.any { w -> LivingCatalog.livingWayGroup(activeCatalog.id, w) == f.wayGroup }
-                    if (!groupHit) return@mapNotNull null
-                    if (f.subWay != null && f.subWay !in ways) return@mapNotNull null
+                if (!f.qualities.matches(item.quality)) return@mapNotNull null
+                if (!effectiveKinds.matches(item.kind)) return@mapNotNull null
+                if (!effectiveSets.isEmpty) {
+                    val itemSets = listOfNotNull(item.set?.trim()?.takeIf { it.isNotEmpty() })
+                    if (!effectiveSets.matchesAny(itemSets)) return@mapNotNull null
                 }
-                val collected = isCollected(item)
+                if (f.craftableOnly && !item.canCraft) return@mapNotNull null
+                val ways = item.ways
+                if (!effectiveWayGroups.isEmpty) {
+                    val groups = ways.map { w -> LivingCatalog.livingWayGroup(activeCatalog.id, w) }.distinct()
+                    if (!effectiveWayGroups.matchesAny(groups)) return@mapNotNull null
+                }
+                if (!effectiveSubWays.isEmpty && !effectiveSubWays.matchesAny(ways)) return@mapNotNull null
+                if (!f.styleSelection.isEmpty && !f.styleSelection.matchesAny(item.styles)) return@mapNotNull null
+                if (!f.colorSelection.isEmpty && !f.colorSelection.matchesAny(item.colors)) return@mapNotNull null
+                if (!f.materialSelection.isEmpty && !f.materialSelection.matchesAny(item.materials)) return@mapNotNull null
+                if (f.neighborGiftFilter.isActive && neighborCatalog != null) {
+                    val entry = neighborCatalog.livingByName[item.name]
+                    val matchesGift = matchesLivingMultiNeighborFilter(
+                        filter = f.neighborGiftFilter,
+                        reactionsOf = { nbId ->
+                            if (entry == null) emptySet()
+                            else neighborCatalog.livingGiftReactions(entry, nbId).toSet()
+                        },
+                    )
+                    if (!matchesGift) return@mapNotNull null
+                }
+                val collected = item.itemId in activeEffectiveCollected
                 when (f.collection) {
                     LivingCollectionFilter.COLLECTED -> if (!collected) return@mapNotNull null
                     LivingCollectionFilter.UNCOLLECTED -> if (collected) return@mapNotNull null
@@ -1268,7 +1721,8 @@ class LivingWorkbenchViewModel(
                     backpackStore.isPersistBlocked ||
                     cookingStore.isPersistBlocked ||
                     craftRuntimeStore.isPersistBlocked ||
-                    craftQueueStore.isPersistBlocked,
+                    craftQueueStore.isPersistBlocked ||
+                    livingCollectionStore.isPersistBlocked,
                 furnitureTotal = bundle.furnitureCatalog.items.size,
                 clothingTotal = bundle.clothingCatalog.items.size,
                 furnitureCollectedCount = furnitureCollected,
@@ -1276,6 +1730,16 @@ class LivingWorkbenchViewModel(
                 kindOptions = kindOptions,
                 setOptions = setOptions,
                 wayOptions = wayOptions,
+                qualityOptions = qualityOptions,
+                styleOptions = styleOptions,
+                colorOptions = colorOptions,
+                materialOptions = materialOptions,
+                neighborOptions = neighborOptions,
+                activeAllItemIds = activeCatalog.items.map { it.itemId },
+                activeCollectedIds = activeEffectiveCollected,
+                progressKindGroups = progressKindGroups,
+                progressSetGroups = progressSetGroups,
+                progressNoSetItemIds = noSetIds,
                 filteredCatalogRows = filteredRows,
                 wishTotalDistinct = wishTotalDistinct,
                 wishGroups = mergedWishGroups,
@@ -1311,6 +1775,18 @@ class LivingWorkbenchViewModel(
                 kindOptions = computed.kindOptions,
                 setOptions = computed.setOptions,
                 wayOptions = computed.wayOptions,
+                qualityOptions = computed.qualityOptions,
+                styleOptions = computed.styleOptions,
+                colorOptions = computed.colorOptions,
+                materialOptions = computed.materialOptions,
+                neighborOptions = computed.neighborOptions,
+                activeAllItemIds = computed.activeAllItemIds,
+                activeCollectedIds = computed.activeCollectedIds,
+                progressKindGroups = computed.progressKindGroups,
+                progressSetGroups = computed.progressSetGroups,
+                progressNoSetItemIds = computed.progressNoSetItemIds,
+                activeProgressUndoState = progressUndoByScope[latest.activeAccountKey to latest.activeCatalogId]
+                    ?: HandbookProgressUndoState.EMPTY,
                 filteredCatalogRows = computed.filteredCatalogRows,
                 wishTotalDistinct = computed.wishTotalDistinct,
                 wishGroups = computed.wishGroups,
@@ -1420,6 +1896,62 @@ class LivingWorkbenchViewModel(
                 )
         }
 
+        const val CHIP_QUERY: String = "query"
+        const val CHIP_COLLECTION: String = "collection"
+        const val CHIP_CRAFTABLE: String = "craftable"
+        const val CHIP_QUALITY: String = "quality"
+        const val CHIP_KIND: String = "kind"
+        const val CHIP_SET: String = "set"
+        const val CHIP_WAY_GROUP: String = "wayGroup"
+        const val CHIP_SUB_WAY: String = "subWay"
+        const val CHIP_STYLE: String = "style"
+        const val CHIP_COLOR: String = "color"
+        const val CHIP_MATERIAL: String = "material"
+        const val CHIP_NEIGHBOR: String = "neighbor"
+
+        internal fun matchesLivingMultiNeighborFilter(
+            filter: MultiNeighborGiftFilter,
+            reactionsOf: (neighborId: String) -> Set<GiftReaction>,
+        ): Boolean {
+            if (!filter.isActive) return true
+            val active = filter.activeCriteria
+            for (criterion in active) {
+                if (criterion.excludeReactions.isNotEmpty()) {
+                    val reactions = reactionsOf(criterion.neighborId)
+                    if (reactions.any { it in criterion.excludeReactions }) return false
+                }
+            }
+            val includeCriteria = active.filter { it.includeReactions.isNotEmpty() }
+            if (includeCriteria.isEmpty()) return true
+            return when (filter.combinator) {
+                MultiNeighborCombinator.ANY -> includeCriteria.any { criterion ->
+                    val reactions = reactionsOf(criterion.neighborId)
+                    reactions.any { it in criterion.includeReactions }
+                }
+                MultiNeighborCombinator.ALL -> includeCriteria.all { criterion ->
+                    val reactions = reactionsOf(criterion.neighborId)
+                    reactions.any { it in criterion.includeReactions }
+                }
+            }
+        }
+
+        internal fun baseAlbumCollectedIds(
+            album: AlbumProgressSnapshot,
+            catalog: LivingCatalog,
+        ): Set<String> {
+            val names = unlockedNamesOf(album, catalog.id)
+            val result = LinkedHashSet<String>()
+            for (item in catalog.items) {
+                if (item.name in names ||
+                    item.itemId in album.collectedIds ||
+                    "${catalog.id.wireId}:${item.itemId}" in album.collectedIds
+                ) {
+                    result.add(item.itemId)
+                }
+            }
+            return result
+        }
+
         internal fun unlockedNamesOf(
             album: AlbumProgressSnapshot,
             catalogId: LivingCatalogId,
@@ -1509,6 +2041,7 @@ class LivingWorkbenchViewModel(
                     ?: CraftQueueRuntimeStore(fallbackDir, deferInitialLoad = true)
                 val wishlistStore = WishlistStore(appContext)
                 val craftQueueStore = CraftQueueStore(appContext)
+                val livingCollectionStore = LivingCollectionStore(appContext)
                 return LivingWorkbenchViewModel(
                     catalogLoader = { LivingWorkbenchCatalogBundle.fromAssets(appContext) },
                     wishlistStore = wishlistStore,
@@ -1517,6 +2050,7 @@ class LivingWorkbenchViewModel(
                     craftQueueStore = craftQueueStore,
                     craftRuntimeStore = craftRuntimeStore,
                     initialTab = initialTab,
+                    livingCollectionStore = livingCollectionStore,
                 ) as T
             }
         }

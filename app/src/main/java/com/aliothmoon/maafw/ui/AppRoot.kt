@@ -328,6 +328,9 @@ fun AppRoot(
         val openCreatureWorkbench: () -> Unit = {
             navController.navigate(Routes.CREATURE_WORKBENCH) { launchSingleTop = true }
         }
+        val openFootprintsHandbook: () -> Unit = {
+            navController.navigate(Routes.FOOTPRINTS_HANDBOOK) { launchSingleTop = true }
+        }
         val openMusicWorkbench: () -> Unit = {
             navController.navigate(Routes.MUSIC_WORKBENCH) { launchSingleTop = true }
         }
@@ -571,6 +574,7 @@ fun AppRoot(
                                     onOpenCompostTimer = openCompostTimer,
                                     onOpenCropWorkbench = openCropWorkbench,
                                     onOpenCreatureWorkbench = openCreatureWorkbench,
+                                    onOpenFootprintsHandbook = openFootprintsHandbook,
                                     onOpenMusicWorkbench = openMusicWorkbench,
                                     onOpenGalacticBazaar = openGalacticBazaar,
                                     onOpenAggregator = openAggregator,

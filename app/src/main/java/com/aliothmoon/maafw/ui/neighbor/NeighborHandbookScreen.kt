@@ -60,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -103,6 +104,12 @@ import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressGroup
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressPill
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSection
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressSheet
+import com.aliothmoon.maafw.ui.handbook.HandbookProgressUndoState
+import com.aliothmoon.maafw.ui.handbook.ProgressBatchAction
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
@@ -111,6 +118,213 @@ import timber.log.Timber
 /** 独立友邻图鉴与送礼规划页路由常量（供协调者统一接线）。 */
 object NeighborHandbookRoutes {
     const val NEIGHBOR_HANDBOOK = "neighbor_handbook"
+}
+
+/** 友邻进度弹窗单条喜好编码键（格式：`neighborId|reactionKey|giftKey`）。 */
+internal data class NeighborPrefItemRef(
+    val neighborId: String,
+    val reaction: GiftReaction,
+    val giftKey: String,
+) {
+    val encodedId: String get() = "$neighborId|${reaction.key}|$giftKey"
+
+    companion object {
+        fun decode(encoded: String): NeighborPrefItemRef? {
+            val first = encoded.indexOf('|')
+            if (first <= 0) return null
+            val second = encoded.indexOf('|', first + 1)
+            if (second <= first + 1 || second >= encoded.lastIndex) return null
+            val nbId = encoded.substring(0, first)
+            val reaction = GiftReaction.fromKey(encoded.substring(first + 1, second)) ?: return null
+            val key = encoded.substring(second + 1)
+            return NeighborPrefItemRef(nbId, reaction, key)
+        }
+    }
+}
+
+/** 单次友邻喜好批量操作的可还原快照（同时保留每条喜好的三态 `Boolean?` 与因全选自动结识的撤销句柄）。 */
+internal data class NeighborPrefRichUndoSnapshot(
+    val previousPrefValues: Map<String, Boolean?>,
+    val metUndoHandle: NeighborMetUndoHandle?,
+)
+
+/**
+ * 友邻页头进度明细批量全选/清空与原位撤销控制器（严格对齐上游 PR #1903）：
+ * - 按账号隔离撤销栈；
+ * - `SELECT_ALL` 将目标喜好全部标为 `true`（已解锁）并把涉及的未结识友邻标为已结识；
+ * - `CLEAR_ALL` 将目标喜好全部标为 `false`（未解锁），同时**保持原结识状态不动**；
+ * - `UNDO` 精确还原每条喜好原来的 `true`（已解锁）/ `false`（未解锁）/ `null`（未记录）三态，
+ *   并还原 `SELECT_ALL` 触发的结识态变更；
+ * - 互不重叠的分组独立保留撤销；跨重叠分组（如单人组与反应类型组/整本）后操作自动失效较早的重叠撤销。
+ */
+internal class NeighborProgressBatchUndoController {
+    private val undoByAccount = LinkedHashMap<String, HandbookProgressUndoState>()
+    private val richByAccount = LinkedHashMap<String, MutableMap<String, NeighborPrefRichUndoSnapshot>>()
+
+    fun undoStateFor(accountId: String): HandbookProgressUndoState =
+        undoByAccount[accountId] ?: HandbookProgressUndoState.EMPTY
+
+    fun applyBatch(
+        accountId: String,
+        targetKey: String,
+        itemIds: List<String>,
+        action: ProgressBatchAction,
+        currentUnlockedIds: Set<String>,
+        effectiveMetIds: Set<String>,
+        preferenceStore: NeighborPreferenceStore,
+        directoryStore: NeighborDirectoryStore,
+    ): Boolean {
+        val refs = itemIds.mapNotNull { id -> NeighborPrefItemRef.decode(id)?.let { id to it } }
+        if (refs.isEmpty()) return false
+        val prevUndo = undoStateFor(accountId)
+        val prevValues = LinkedHashMap<String, Boolean?>(refs.size)
+        val affectedNeighborIds = LinkedHashSet<String>()
+        var hasEffectiveChange = false
+
+        for ((encoded, ref) in refs) {
+            val prevVal = preferenceStore.getPreference(accountId, ref.neighborId, ref.reaction, ref.giftKey)
+            prevValues[encoded] = prevVal
+            affectedNeighborIds.add(ref.neighborId)
+            val targetBool = action == ProgressBatchAction.SELECT_ALL
+            if (prevVal != targetBool) {
+                hasEffectiveChange = true
+            }
+        }
+        val unmetToMarkMet = if (action == ProgressBatchAction.SELECT_ALL) {
+            affectedNeighborIds.filter { it !in effectiveMetIds }
+        } else {
+            emptyList()
+        }
+        if (!hasEffectiveChange && unmetToMarkMet.isEmpty()) return false
+
+        // 记录标准 HandbookProgressUndoState 以沿用重叠分组自动失效语义
+        val targetSet = refs.mapTo(LinkedHashSet()) { it.first }
+        val (recordedUndo, _) = prevUndo.recordOperation(
+            targetKey = targetKey,
+            itemIds = refs.map { it.first },
+            currentCollectedIds = currentUnlockedIds,
+            action = action,
+        )
+        // 若由未记录(null)批量清空为未解锁(false)或为未结识友邻解锁，即使 currentUnlockedIds 未变也应保留原位撤销入口
+        val effectiveUndo = if (recordedUndo.canUndo(targetKey)) {
+            recordedUndo
+        } else {
+            val nextEntries = LinkedHashMap(prevUndo.entriesByTargetKey.filter { (k, e) ->
+                k != targetKey && e.affectedItemIds.none { it in targetSet }
+            })
+            nextEntries[targetKey] = com.aliothmoon.maafw.ui.handbook.ProgressBatchUndoEntry(
+                targetKey = targetKey,
+                affectedItemIds = targetSet,
+                previousStates = refs.associate { (id, _) -> id to (id in currentUnlockedIds) },
+                action = action,
+            )
+            HandbookProgressUndoState(nextEntries)
+        }
+
+        val targetBool = action == ProgressBatchAction.SELECT_ALL
+        val appliedPrefRefs = ArrayList<Pair<String, NeighborPrefItemRef>>(refs.size)
+        for ((encoded, ref) in refs) {
+            val ok = preferenceStore.setPreference(accountId, ref.neighborId, ref.reaction, ref.giftKey, targetBool)
+            if (!ok) {
+                for ((prevEncoded, prevRef) in appliedPrefRefs) {
+                    preferenceStore.setPreference(
+                        accountId,
+                        prevRef.neighborId,
+                        prevRef.reaction,
+                        prevRef.giftKey,
+                        prevValues[prevEncoded],
+                    )
+                }
+                return false
+            }
+            appliedPrefRefs.add(encoded to ref)
+        }
+
+        val metUndoHandle = if (unmetToMarkMet.isNotEmpty()) {
+            val metMut = directoryStore.batchSetMet(accountId, unmetToMarkMet, met = true)
+            if (!metMut.writeResult.ok) {
+                for ((prevEncoded, prevRef) in appliedPrefRefs) {
+                    preferenceStore.setPreference(
+                        accountId,
+                        prevRef.neighborId,
+                        prevRef.reaction,
+                        prevRef.giftKey,
+                        prevValues[prevEncoded],
+                    )
+                }
+                return false
+            }
+            metMut.undoHandle
+        } else {
+            null
+        }
+
+        undoByAccount[accountId] = effectiveUndo
+        val richMap = richByAccount.getOrPut(accountId) { LinkedHashMap() }
+        // 清理已失效的重叠快照，确保 richMap 与 effectiveUndo 严格同步
+        richMap.keys.retainAll(effectiveUndo.entriesByTargetKey.keys)
+        richMap[targetKey] = NeighborPrefRichUndoSnapshot(
+            previousPrefValues = prevValues,
+            metUndoHandle = metUndoHandle,
+        )
+        return true
+    }
+
+    fun undoBatch(
+        accountId: String,
+        targetKey: String,
+        currentUnlockedIds: Set<String>,
+        preferenceStore: NeighborPreferenceStore,
+        directoryStore: NeighborDirectoryStore,
+    ): Boolean {
+        val prevUndo = undoStateFor(accountId)
+        val outcome = prevUndo.undoOperation(targetKey, currentUnlockedIds) ?: return false
+        val rich = richByAccount[accountId]?.get(targetKey) ?: return false
+
+        for ((encoded, prevVal) in rich.previousPrefValues) {
+            val ref = NeighborPrefItemRef.decode(encoded) ?: continue
+            preferenceStore.setPreference(accountId, ref.neighborId, ref.reaction, ref.giftKey, prevVal)
+        }
+        rich.metUndoHandle?.let { directoryStore.undoMet(it) }
+
+        val (nextUndo, _) = outcome
+        undoByAccount[accountId] = nextUndo
+        richByAccount[accountId]?.keys?.retainAll(nextUndo.entriesByTargetKey.keys)
+        return true
+    }
+
+    fun invalidateExternal(accountId: String, changedItemIds: Set<String>) {
+        if (changedItemIds.isEmpty()) return
+        val existing = undoByAccount[accountId] ?: return
+        val next = existing.invalidateForExternalChange(changedItemIds)
+        undoByAccount[accountId] = next
+        richByAccount[accountId]?.keys?.retainAll(next.entriesByTargetKey.keys)
+    }
+}
+
+/** 汇总所有友邻的喜好编码列表与当前已解锁编码集合（未结识计 0，对齐 PR #1903）。 */
+internal fun collectNeighborPreferenceProgress(
+    neighbors: List<NeighborProfileData>,
+    effectiveMetIds: Set<String>,
+    foundByNeighbor: Map<String, Map<GiftReaction, Map<String, Boolean>>>,
+): Pair<List<String>, Set<String>> {
+    val allIds = ArrayList<String>(128)
+    val unlockedIds = LinkedHashSet<String>()
+    for (neighbor in neighbors) {
+        val isMet = neighbor.id in effectiveMetIds
+        val found = foundByNeighbor[neighbor.id]
+        for (reaction in GiftReaction.entries) {
+            for (gift in neighbor.gifts.entriesFor(reaction)) {
+                val key = giftKey(gift)
+                val encoded = NeighborPrefItemRef(neighbor.id, reaction, key).encodedId
+                allIds.add(encoded)
+                if (isMet && foundState(found, reaction, key) == FoundState.FOUND) {
+                    unlockedIds.add(encoded)
+                }
+            }
+        }
+    }
+    return allIds to unlockedIds
 }
 
 /**
@@ -164,6 +378,32 @@ fun NeighborHandbookScreen(
 
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var progressSheetOpen by remember { mutableStateOf(false) }
+    val progressUndoController = remember { NeighborProgressBatchUndoController() }
+    var progressUndoRevision by remember { mutableIntStateOf(0) }
+    val (allPrefIds, unlockedPrefIds) = remember(
+        uiState.catalog,
+        uiState.effectiveMetIds,
+        uiState.foundByNeighbor,
+    ) {
+        val neighbors = uiState.catalog?.neighbors.orEmpty()
+        collectNeighborPreferenceProgress(neighbors, uiState.effectiveMetIds, uiState.foundByNeighbor)
+    }
+    var lastObservedUnlocked by remember(activeAccountId) { mutableStateOf<Set<String>?>(null) }
+    var skipNextExternalInvalidation by remember(activeAccountId) { mutableStateOf(false) }
+    LaunchedEffect(activeAccountId, unlockedPrefIds) {
+        val prev = lastObservedUnlocked
+        lastObservedUnlocked = unlockedPrefIds
+        if (skipNextExternalInvalidation) {
+            skipNextExternalInvalidation = false
+            return@LaunchedEffect
+        }
+        if (prev != null && prev != unlockedPrefIds) {
+            val diff = (prev - unlockedPrefIds) + (unlockedPrefIds - prev)
+            progressUndoController.invalidateExternal(activeAccountId, diff)
+            progressUndoRevision++
+        }
+    }
 
     LaunchedEffect(context, vm, resolvedBackpackStore) {
         val loadedBackpack = withContext(MaaDispatchers.IO) {
@@ -239,11 +479,22 @@ fun NeighborHandbookScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = stringResource(R.string.neighbor_hb_title),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.neighbor_hb_title),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        HandbookProgressPill(
+                            label = stringResource(R.string.hb_exp_progress_pill_prefs),
+                            collected = if (!uiState.isLoading) unlockedPrefIds.size else null,
+                            total = allPrefIds.size,
+                            onClick = { progressSheetOpen = true },
+                        )
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -284,6 +535,101 @@ fun NeighborHandbookScreen(
                     NeighborHandbookTab.GIFT_PLAN -> NeighborGiftPlanTab(state = uiState, vm = vm)
                 }
             }
+        }
+    }
+
+    // 页头进度明细弹窗 (#1903)：按友邻与按反应类型双视角批量全选/清空与原位撤销
+    if (progressSheetOpen && !uiState.isLoading) {
+        val catalog = uiState.catalog
+        if (catalog != null) {
+            val undoState = remember(progressUndoRevision, activeAccountId) {
+                progressUndoController.undoStateFor(activeAccountId)
+            }
+            val neighborGroups = catalog.neighbors.map { profile ->
+                val isMet = profile.id in uiState.effectiveMetIds
+                val hasRecord = uiState.foundByNeighbor[profile.id] != null
+                val suffix = when {
+                    !isMet -> " (${stringResource(R.string.hb_exp_neighbor_unmet)})"
+                    !hasRecord -> " (?)"
+                    else -> ""
+                }
+                val ids = buildList {
+                    for (reaction in GiftReaction.entries) {
+                        for (gift in profile.gifts.entriesFor(reaction)) {
+                            add(NeighborPrefItemRef(profile.id, reaction, giftKey(gift)).encodedId)
+                        }
+                    }
+                }
+                HandbookProgressGroup(
+                    id = profile.id,
+                    sectionKey = "neighbor",
+                    title = profile.names.resolve(uiState.languageTag) + suffix,
+                    itemIds = ids,
+                )
+            }
+            val reactionGroups = GiftReaction.entries.map { reaction ->
+                val ids = buildList {
+                    for (profile in catalog.neighbors) {
+                        for (gift in profile.gifts.entriesFor(reaction)) {
+                            add(NeighborPrefItemRef(profile.id, reaction, giftKey(gift)).encodedId)
+                        }
+                    }
+                }
+                val titleRes = when (reaction) {
+                    GiftReaction.LOVE -> R.string.hb_exp_reaction_love
+                    GiftReaction.LIKE -> R.string.hb_exp_reaction_like
+                    GiftReaction.DISLIKE -> R.string.hb_exp_reaction_dislike
+                }
+                HandbookProgressGroup(
+                    id = reaction.key,
+                    sectionKey = "reaction",
+                    title = stringResource(titleRes),
+                    itemIds = ids,
+                )
+            }
+            val sections = listOf(
+                HandbookProgressSection("neighbor", stringResource(R.string.hb_exp_progress_sec_by_neighbor), neighborGroups),
+                HandbookProgressSection("reaction", stringResource(R.string.hb_exp_progress_sec_by_reaction), reactionGroups),
+            )
+            HandbookProgressSheet(
+                title = stringResource(R.string.hb_exp_progress_sheet_neighbor),
+                allItemIds = allPrefIds,
+                collectedIds = unlockedPrefIds,
+                sections = sections,
+                undoState = undoState,
+                onApplyBatch = { targetKey, itemIds, action ->
+                    val applied = progressUndoController.applyBatch(
+                        accountId = activeAccountId,
+                        targetKey = targetKey,
+                        itemIds = itemIds,
+                        action = action,
+                        currentUnlockedIds = unlockedPrefIds,
+                        effectiveMetIds = uiState.effectiveMetIds,
+                        preferenceStore = resolvedPrefStore,
+                        directoryStore = resolvedDirStore,
+                    )
+                    if (applied) {
+                        skipNextExternalInvalidation = true
+                        progressUndoRevision++
+                        vm.syncContext(activeAccountId, languageTag, backpackState)
+                    }
+                },
+                onUndoBatch = { targetKey ->
+                    val undone = progressUndoController.undoBatch(
+                        accountId = activeAccountId,
+                        targetKey = targetKey,
+                        currentUnlockedIds = unlockedPrefIds,
+                        preferenceStore = resolvedPrefStore,
+                        directoryStore = resolvedDirStore,
+                    )
+                    if (undone) {
+                        skipNextExternalInvalidation = true
+                        progressUndoRevision++
+                        vm.syncContext(activeAccountId, languageTag, backpackState)
+                    }
+                },
+                onDismiss = { progressSheetOpen = false },
+            )
         }
     }
 

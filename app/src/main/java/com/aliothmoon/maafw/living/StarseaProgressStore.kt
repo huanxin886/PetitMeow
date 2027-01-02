@@ -156,6 +156,44 @@ class StarseaProgressStore(
         }
     }
 
+    /** 单次原子应用多个星屿的混合目标到访态（`true` 标为已到访、`false` 标为未到访），避免混合批操作或撤销拆成两次独立落盘。 */
+    fun applyVisitedStates(
+        accountId: String,
+        targetStates: Map<String, Boolean>,
+    ): StarseaProgressMutationResult {
+        val cleanAccount = normalizeAccountId(accountId)
+        if (targetStates.isEmpty()) {
+            return StarseaProgressMutationResult(
+                state = load(cleanAccount),
+                writeResult = okNoOpWriteResult(cleanAccount),
+            )
+        }
+        val normalized = LinkedHashMap<String, Boolean>(targetStates.size)
+        for ((rawId, visited) in targetStates) {
+            val cleanId = rawId.trim()
+            if (cleanId.isNotEmpty()) {
+                normalized[cleanId] = visited
+            }
+        }
+        if (normalized.isEmpty()) {
+            return StarseaProgressMutationResult(
+                state = load(cleanAccount),
+                writeResult = okNoOpWriteResult(cleanAccount),
+            )
+        }
+        return mutateLocked(cleanAccount) { current ->
+            val nextVisited = LinkedHashSet(current.visitedIsletIds)
+            for ((isletId, visited) in normalized) {
+                if (visited) {
+                    nextVisited.add(isletId)
+                } else {
+                    nextVisited.remove(isletId)
+                }
+            }
+            current.copy(visitedIsletIds = nextVisited)
+        }
+    }
+
     fun setChestOpened(
         accountId: String,
         isletId: String,

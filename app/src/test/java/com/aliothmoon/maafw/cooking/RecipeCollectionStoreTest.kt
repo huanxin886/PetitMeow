@@ -149,4 +149,52 @@ class RecipeCollectionStoreTest {
         )
         assertEquals(listOf("天然沙拉"), uncollectedStaples.map { it.recipe.id })
     }
+
+    @Test
+    fun `PR 1902 undo handle is cross-account safe preserves unlock proficiency and blocks drifted overwrite`() {
+        val root = tempDir("recipe_col_undo_cross_acct")
+        val acctA = File(root, "acct_a")
+        val acctB = File(root, "acct_b")
+        try {
+            val store = RecipeCollectionStore(acctA)
+            assertTrue(store.setUnlocked("时鱼汤", true).isSuccess)
+            assertTrue(store.setProficiency("时鱼汤", 4).isSuccess)
+            assertTrue(store.setCookingLevel(9).isSuccess)
+
+            // 账号 A 点图标切换收集态并拿到撤销句柄
+            val toggleRes = store.toggleCollectedWithUndo("时鱼汤").getOrThrow()
+            val handleA = toggleRes.undoHandle
+            assertNotNull(handleA)
+            assertTrue(store.state.value.isCollected("时鱼汤"))
+
+            // 切换到账号 B：使用账号 A 的句柄撤销必须被拒绝，且绝不污染账号 B！
+            store.switchDir(acctB)
+            assertTrue(store.setCollected("时鱼汤", true).isSuccess)
+            val crossUndo = store.undoCollected(handleA!!).getOrThrow()
+            assertFalse("Cross-account undo must be rejected", crossUndo)
+            assertTrue("Account B must remain untouched", store.state.value.isCollected("时鱼汤"))
+
+            // 切回账号 A：状态未漂移，原位撤销成功且完整保留解锁/熟练度/烹饪等级
+            store.switchDir(acctA)
+            val okUndo = store.undoCollected(handleA).getOrThrow()
+            assertTrue(okUndo)
+            assertFalse(store.state.value.isCollected("时鱼汤"))
+            assertTrue(store.state.value.isUnlocked("时鱼汤"))
+            assertEquals(4, store.state.value.proficiencyOf("时鱼汤"))
+            assertEquals(9, store.state.value.cookingLevel)
+
+            // 批量切换并验证漂移保护：期间手动改写其中一项后，旧批量句柄拒绝覆盖
+            assertTrue(store.setCollected("乡野粥", true).isSuccess)
+            val batchRes = store.setCollectedBatchWithUndo(listOf("乡野粥", "天然沙拉"), collected = true).getOrThrow()
+            val batchHandle = batchRes.undoHandle!!
+            assertEquals(setOf("天然沙拉"), batchHandle.affectedIds)
+            // 手动把天然沙拉改回未收集 -> 旧批量句柄检测到漂移拒绝回写
+            assertTrue(store.setCollected("天然沙拉", false).isSuccess)
+            assertFalse(store.undoCollected(batchHandle).getOrThrow())
+            assertFalse(store.state.value.isCollected("天然沙拉"))
+            assertTrue(store.state.value.isCollected("乡野粥"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

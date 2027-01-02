@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- #1947 Permanent footprints handbook & next-stage recommendations -->
+    <string name="fp_title">Footprints</string>
+    <string name="fp_back">Back</string>
+    <string name="fp_quick_tool_title">Footprint Guide</string>
+    <string name="fp_quick_tool_desc">16 groups, 78 entries, 254 stages &amp; next-stage ranking</string>
+
+    <string name="fp_progress_pill_label">Footprints</string>
+    <string name="fp_progress_sheet_title">Permanent Footprints Progress</string>
+    <string name="fp_progress_catalog_fmt">Catalog: %1$d entries · %2$d stages</string>
+    <string name="fp_progress_catalog_rewards_fmt">Catalog total: %1$d Footprints · %2$d Luca</string>
+    <string name="fp_progress_visible_fmt">Visible in game: %1$d / %2$d</string>
+    <string name="fp_progress_summary_fmt">Stamped %1$d · Active %2$d · Ready %3$d</string>
+    <string name="fp_progress_hidden_count_fmt">Locked hidden: %1$d</string>
+    <string name="fp_progress_hidden_tip">Visible totals exclude hidden or gated entries that have not appeared yet.</string>
+    <string name="fp_progress_last_full_fmt">Last full scan: %1$s</string>
+    <string name="fp_progress_never_full">No full scan recorded yet</string>
+    <string name="fp_progress_group_done_fmt">%1$d / %2$d stages</string>
+    <string name="fp_progress_group_unknown_fmt">? / %1$d stages</string>
+
+    <string name="fp_mode_all">All Entries</string>
+    <string name="fp_mode_recommend">In Progress (%1$d)</string>
+    <string name="fp_next_sum_fmt">Next stages total: %1$d Footprints · %2$d Luca</string>
+    <string name="fp_first_hint">No progress recorded yet. Tap any entry to log progress or sync a scan.</string>
+    <string name="fp_partial_hint_fmt">Partial scan: %1$d entries need review. Old readings are excluded from recommendations.</string>
+
+    <string name="fp_search_hint">Search title, action, group, or pinyin</string>
+    <string name="fp_search_clear">Clear search</string>
+    <string name="fp_found_fmt">%1$d entries</string>
+    <string name="fp_folded_fmt">%1$d unrecorded hidden entries collapsed</string>
+    <string name="fp_reveal_hidden">Reveal hidden</string>
+    <string name="fp_hide_hidden">Hide spoilers</string>
+
+    <string name="fp_filter_road">Path</string>
+    <string name="fp_filter_group">Group</string>
+    <string name="fp_filter_status">Status</string>
+    <string name="fp_filter_visibility">Visibility</string>
+    <string name="fp_filter_steps">Stages</string>
+    <string name="fp_steps_option_fmt">%1$d stages</string>
+
+    <string name="fp_vis_normal">Normal</string>
+    <string name="fp_vis_gated">Gated</string>
+    <string name="fp_vis_secret">Hidden</string>
+
+    <string name="fp_status_progress">In progress</string>
+    <string name="fp_status_ready">Ready to claim</string>
+    <string name="fp_status_stamped">Stamped</string>
+    <string name="fp_status_hidden">Locked</string>
+    <string name="fp_status_gated">Not shown</string>
+    <string name="fp_status_review">Check needed</string>
+    <string name="fp_status_old">Earlier record</string>
+    <string name="fp_status_unknown">Not scanned</string>
+
+    <string name="fp_order_ratio">Highest progress</string>
+    <string name="fp_order_gap">Fewest left</string>
+    <string name="fp_order_luca">Most Luca</string>
+    <string name="fp_catalog_order_default">Default order</string>
+    <string name="fp_catalog_order_points">Total Footprints</string>
+    <string name="fp_catalog_order_luca">Total Luca</string>
+
+    <string name="fp_view_cards">Cards</string>
+    <string name="fp_view_list">List</string>
+    <string name="fp_view_groups">Groups</string>
+
+    <string name="fp_reward_points_fmt">%1$d Footprints</string>
+    <string name="fp_reward_luca_fmt">%1$d Luca</string>
+    <string name="fp_reward_pair_fmt">%1$d Footprints · %2$d Luca</string>
+    <string name="fp_reward_next_fmt">Next: %1$d Footprints · %2$d Luca</string>
+    <string name="fp_reward_ready_fmt">Ready: %1$d Footprints · %2$d Luca</string>
+    <string name="fp_reward_first_fmt">First: %1$d Footprints · %2$d Luca</string>
+    <string name="fp_reward_no_next">No next stage</string>
+    <string name="fp_left_fmt">%1$d left</string>
+    <string name="fp_progress_ratio_fmt">%1$d / %2$d</string>
+    <string name="fp_stage_fmt">Stage %1$d</string>
+    <string name="fp_cleared_fmt">%1$d cleared</string>
+    <string name="fp_current_fmt">Current %1$d</string>
+    <string name="fp_unresolved_stage">Stage unclear</string>
+
+    <string name="fp_detail_col_stage">Stage</string>
+    <string name="fp_detail_col_target">Goal</string>
+    <string name="fp_detail_col_reward">Footprints · Luca</string>
+    <string name="fp_detail_total">Total</string>
+    <string name="fp_detail_read_at_fmt">Recorded: %1$s</string>
+    <string name="fp_detail_stamp_fmt">Stamped on: %1$s</string>
+    <string name="fp_detail_claim_hint">Scanning never claims rewards. Update or rescan after claiming.</string>
+    <string name="fp_detail_historical_hint">Showing the last confirmed reading. Old readings are excluded from recommendations.</string>
+    <string name="fp_detail_close">Close</string>
+
+    <string name="fp_manual_title">Manual Progress Entry</string>
+    <string name="fp_manual_stage_label">Active stage</string>
+    <string name="fp_manual_current_label">Current count (must be below goal %1$d)</string>
+    <string name="fp_manual_save_progress">Save In Progress</string>
+    <string name="fp_manual_mark_ready">Mark Ready</string>
+    <string name="fp_manual_mark_stamped">Mark Stamped</string>
+    <string name="fp_manual_clear_record">Clear Record</string>
+    <string name="fp_manual_saved">Footprint record saved</string>
+    <string name="fp_manual_invalid_value">Invalid count or already reached stage goal</string>
+    <string name="fp_storage_blocked_banner">Both primary and backup footprint files are corrupted. Automatic writes are blocked until reset.</string>
+    <string name="fp_storage_reset_btn">Reset</string>
+    <string name="fp_storage_reset_done">Footprint progress storage reset</string>
+    <string name="fp_empty_title">No matching entries</string>
+    <string name="fp_empty_desc">Adjust search terms or filters, or reveal hidden achievements.</string>
+
+    <!-- #1897 / #1903 / #1902 Handbook multi-filter & progress batch expansion -->
+    <string name="hb_exp_filter_quality">Quality</string>
+    <string name="hb_exp_filter_way">Source</string>
+    <string name="hb_exp_filter_subway">Sub-source</string>
+    <string name="hb_exp_filter_kind">Category</string>
+    <string name="hb_exp_filter_set">Set</string>
+    <string name="hb_exp_filter_style">Style</string>
+    <string name="hb_exp_filter_color">Color</string>
+    <string name="hb_exp_filter_material">Material</string>
+    <string name="hb_exp_filter_appliance">Appliance</string>
+    <string name="hb_exp_filter_category">Cuisine</string>
+    <string name="hb_exp_filter_tag">Tag</string>
+    <string name="hb_exp_filter_neighbor_gifts">Neighbor Gifts</string>
+    <string name="hb_exp_filter_neighbor_gifts_count_fmt">Neighbor Gifts (%1$d)</string>
+    <string name="hb_exp_more_filters">More Filters</string>
+    <string name="hb_exp_more_filters_count_fmt">More Filters (%1$d)</string>
+    <string name="hb_exp_chip_exclude_fmt">Exclude %1$s</string>
+    <string name="hb_exp_chip_query_fmt">Search: %1$s</string>
+    <string name="hb_exp_chip_neighbor_fmt">%1$s: %2$s</string>
+    <string name="hb_exp_neighbor_sheet_title">Multi-Neighbor Gift Filter</string>
+    <string name="hb_exp_neighbor_sheet_hint">Positive reactions for the same neighbor match any; exclusions always apply.</string>
+    <string name="hb_exp_neighbor_combinator_any">Match any neighbor</string>
+    <string name="hb_exp_neighbor_combinator_all">Match all neighbors</string>
+    <string name="hb_exp_neighbor_clear">Clear neighbor filters</string>
+    <string name="hb_exp_reaction_love">Favorite</string>
+    <string name="hb_exp_reaction_like">Like</string>
+    <string name="hb_exp_reaction_dislike">Dislike</string>
+
+    <string name="hb_exp_progress_pill_collected">Collected</string>
+    <string name="hb_exp_progress_pill_visited">Visited</string>
+    <string name="hb_exp_progress_pill_prefs">Likes</string>
+    <string name="hb_exp_progress_sheet_living_fmt">%1$s Collection Progress</string>
+    <string name="hb_exp_progress_sheet_recipe">Recipe Collection Progress</string>
+    <string name="hb_exp_progress_sheet_crop">Crop Fruit Progress</string>
+    <string name="hb_exp_progress_sheet_flower">Flower Collection Progress</string>
+    <string name="hb_exp_progress_sheet_starsea">Starsea Islet Progress</string>
+    <string name="hb_exp_progress_sheet_neighbor">Neighbor Preferences Progress</string>
+
+    <string name="hb_exp_progress_sec_by_kind">By Category</string>
+    <string name="hb_exp_progress_sec_by_set">By Set</string>
+    <string name="hb_exp_progress_group_no_set">No Set</string>
+    <string name="hb_exp_progress_sec_quick">Quick Groups</string>
+    <string name="hb_exp_progress_group_zero_rare">Zero-Rare Basics</string>
+    <string name="hb_exp_progress_group_staple">Staple Dishes</string>
+    <string name="hb_exp_progress_sec_by_appliance">By Appliance</string>
+    <string name="hb_exp_progress_sec_by_category">By Cuisine</string>
+    <string name="hb_exp_progress_sec_by_fruit_type">By Fruit Form</string>
+    <string name="hb_exp_progress_sec_by_crop">By Crop</string>
+    <string name="hb_exp_progress_group_crop_normal">Normal Fruits</string>
+    <string name="hb_exp_progress_group_crop_radiant">Radiant Kings</string>
+    <string name="hb_exp_progress_group_crop_dream">Dream Kings</string>
+    <string name="hb_exp_progress_group_crop_other">Other Giant Forms</string>
+    <string name="hb_exp_progress_sec_by_family">By Flower Family</string>
+    <string name="hb_exp_progress_sec_by_flower_tier">By Hybrid Generation</string>
+    <string name="hb_exp_progress_group_flower_base">Base Colors</string>
+    <string name="hb_exp_progress_group_flower_gen_fmt">Gen %1$d Hybrids</string>
+    <string name="hb_exp_progress_sec_by_region">By Region &amp; Encounter</string>
+    <string name="hb_exp_progress_sec_by_islet_type">By Islet Type</string>
+    <string name="hb_exp_progress_group_starsea_plus">Advanced Islets</string>
+    <string name="hb_exp_progress_sec_by_neighbor">By Neighbor</string>
+    <string name="hb_exp_progress_sec_by_reaction">By Reaction</string>
+    <string name="hb_exp_neighbor_unrecorded">Unrecorded</string>
+    <string name="hb_exp_neighbor_unmet">Unmet</string>
+
+    <string name="hb_exp_recipe_undo_collected_fmt">Marked %1$s as collected</string>
+    <string name="hb_exp_recipe_undo_uncollected_fmt">Unmarked %1$s as collected</string>
+    <string name="hb_exp_recipe_undo_action">Undo</string>
+    <string name="hb_exp_living_toggle_collected_cd">Toggle collected status</string>
+    <string name="hb_exp_living_tap_icon_hint">Tap an icon to toggle collected; tap the header progress pill for batch mark &amp; in-place undo.</string>
+</resources>

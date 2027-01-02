@@ -14,6 +14,11 @@ import com.aliothmoon.maafw.cooking.CookingRecipeDetail
 import com.aliothmoon.maafw.cooking.IngredientSlot
 import com.aliothmoon.maafw.cooking.MAX_COOKING_PLAN_PORTIONS
 import com.aliothmoon.maafw.cooking.RecipeValueMetrics
+import com.aliothmoon.maafw.creature.MultiNeighborCombinator
+import com.aliothmoon.maafw.creature.MultiNeighborGiftFilter
+import com.aliothmoon.maafw.neighbor.GiftReaction
+import com.aliothmoon.maafw.ui.handbook.HandbookActiveFilterChip
+import com.aliothmoon.maafw.ui.handbook.HandbookMultiSelection
 import java.util.Locale
 
 /** 菜谱工作台列表排序方式（对齐上游 #1633：默认 / 体力 / 性价比 / 卖出收益）。 */
@@ -31,7 +36,7 @@ enum class RecipeCollectionFilter {
     UNCOLLECTED,
 }
 
-/** 菜谱工作台多维筛选与排序状态。 */
+/** 菜谱工作台多维筛选与排序状态（兼容单选旧字段与 PR #1897 多选/反选/多友邻送礼组合）。 */
 data class RecipeWorkbenchFilter(
     val query: String = "",
     val appliance: CookingAppliance? = null,
@@ -42,18 +47,120 @@ data class RecipeWorkbenchFilter(
     val stapleOnly: Boolean = false,
     val collectionFilter: RecipeCollectionFilter = RecipeCollectionFilter.ALL,
     val sortOrder: RecipeSortOrder = RecipeSortOrder.DEFAULT,
+    val qualitySelection: HandbookMultiSelection<CookingQuality> = HandbookMultiSelection.empty(),
+    val applianceSelection: HandbookMultiSelection<CookingAppliance> = HandbookMultiSelection.empty(),
+    val categorySelection: HandbookMultiSelection<CookingCategory> = HandbookMultiSelection.empty(),
+    val tagSelection: HandbookMultiSelection<String> = HandbookMultiSelection.empty(),
+    val neighborGiftFilter: MultiNeighborGiftFilter = MultiNeighborGiftFilter.EMPTY,
 ) {
+    val effectiveQualities: HandbookMultiSelection<CookingQuality>
+        get() = if (!qualitySelection.isEmpty) qualitySelection
+        else quality?.let { HandbookMultiSelection(included = linkedSetOf(it)) } ?: HandbookMultiSelection.empty()
+
+    val effectiveAppliances: HandbookMultiSelection<CookingAppliance>
+        get() = if (!applianceSelection.isEmpty) applianceSelection
+        else appliance?.let { HandbookMultiSelection(included = linkedSetOf(it)) } ?: HandbookMultiSelection.empty()
+
+    val effectiveCategories: HandbookMultiSelection<CookingCategory>
+        get() = if (!categorySelection.isEmpty) categorySelection
+        else category?.let { HandbookMultiSelection(included = linkedSetOf(it)) } ?: HandbookMultiSelection.empty()
+
     /** 存在任一非默认搜索、筛选或排序条件时返回 true，用于控制重置按钮显隐。 */
     val hasActiveFilters: Boolean
         get() = query.isNotBlank() ||
-            appliance != null ||
-            category != null ||
-            quality != null ||
+            !effectiveAppliances.isEmpty ||
+            !effectiveCategories.isEmpty ||
+            !effectiveQualities.isEmpty ||
+            !tagSelection.isEmpty ||
+            neighborGiftFilter.isActive ||
             zeroRareOnly ||
             craftableOnly ||
             stapleOnly ||
             collectionFilter != RecipeCollectionFilter.ALL ||
             sortOrder != RecipeSortOrder.DEFAULT
+}
+
+const val RECIPE_CHIP_QUERY: String = "query"
+const val RECIPE_CHIP_COLLECTION: String = "collection"
+const val RECIPE_CHIP_QUALITY: String = "quality"
+const val RECIPE_CHIP_APPLIANCE: String = "appliance"
+const val RECIPE_CHIP_CATEGORY: String = "category"
+const val RECIPE_CHIP_TAG: String = "tag"
+const val RECIPE_CHIP_ZERO_RARE: String = "zeroRare"
+const val RECIPE_CHIP_CRAFTABLE: String = "craftable"
+const val RECIPE_CHIP_STAPLE: String = "staple"
+const val RECIPE_CHIP_SORT: String = "sort"
+const val RECIPE_CHIP_NEIGHBOR: String = "neighbor"
+
+/** 按单颗芯片标识从 [RecipeWorkbenchFilter] 移除对应筛选条件（#1897 逐项 × 清除）。 */
+fun removeRecipeFilterChip(
+    filter: RecipeWorkbenchFilter,
+    chip: HandbookActiveFilterChip,
+): RecipeWorkbenchFilter = when (chip.groupKey) {
+    RECIPE_CHIP_QUERY -> filter.copy(query = "")
+    RECIPE_CHIP_COLLECTION -> filter.copy(collectionFilter = RecipeCollectionFilter.ALL)
+    RECIPE_CHIP_ZERO_RARE -> filter.copy(zeroRareOnly = false)
+    RECIPE_CHIP_CRAFTABLE -> filter.copy(craftableOnly = false)
+    RECIPE_CHIP_STAPLE -> filter.copy(stapleOnly = false)
+    RECIPE_CHIP_SORT -> filter.copy(sortOrder = RecipeSortOrder.DEFAULT)
+    RECIPE_CHIP_QUALITY -> CookingQuality.entries.firstOrNull { it.name == chip.itemKey }?.let { q ->
+        filter.copy(quality = null, qualitySelection = filter.effectiveQualities.remove(q))
+    } ?: filter
+    RECIPE_CHIP_APPLIANCE -> CookingAppliance.entries.firstOrNull { it.name == chip.itemKey }?.let { a ->
+        filter.copy(appliance = null, applianceSelection = filter.effectiveAppliances.remove(a))
+    } ?: filter
+    RECIPE_CHIP_CATEGORY -> CookingCategory.entries.firstOrNull { it.name == chip.itemKey }?.let { c ->
+        filter.copy(category = null, categorySelection = filter.effectiveCategories.remove(c))
+    } ?: filter
+    RECIPE_CHIP_TAG -> filter.copy(tagSelection = filter.tagSelection.remove(chip.itemKey))
+    RECIPE_CHIP_NEIGHBOR -> filter.copy(neighborGiftFilter = filter.neighborGiftFilter.removeNeighbor(chip.itemKey))
+    else -> filter
+}
+
+/** 计算单道菜谱针对某友邻的所有送礼反应集合。 */
+fun recipeNeighborReactions(entry: RecipeCatalogEntry, neighborId: String): Set<GiftReaction> {
+    val cleanNb = neighborId.trim()
+    val detail = entry.detail ?: return emptySet()
+    val result = LinkedHashSet<GiftReaction>()
+    for (gr in detail.giftReactions) {
+        if (!gr.neighborId.equals(cleanNb, ignoreCase = true)) continue
+        for (rule in gr.rules) {
+            when (parseGiftReactionKind(rule.response)) {
+                GiftReactionKind.LOVE -> result.add(GiftReaction.LOVE)
+                GiftReactionKind.LIKE -> result.add(GiftReaction.LIKE)
+                GiftReactionKind.DISLIKE -> result.add(GiftReaction.DISLIKE)
+                GiftReactionKind.OTHER -> Unit
+            }
+        }
+    }
+    return result
+}
+
+/** 校验单道菜谱是否满足多位友邻组合送礼筛选（同友邻正选任一命中、跨友邻 ANY/ALL、反选始终生效）。 */
+fun matchesRecipeNeighborGiftFilter(
+    entry: RecipeCatalogEntry,
+    filter: MultiNeighborGiftFilter,
+): Boolean {
+    if (!filter.isActive) return true
+    val active = filter.activeCriteria
+    for (criterion in active) {
+        if (criterion.excludeReactions.isNotEmpty()) {
+            val reactions = recipeNeighborReactions(entry, criterion.neighborId)
+            if (reactions.any { it in criterion.excludeReactions }) return false
+        }
+    }
+    val includeCriteria = active.filter { it.includeReactions.isNotEmpty() }
+    if (includeCriteria.isEmpty()) return true
+    return when (filter.combinator) {
+        MultiNeighborCombinator.ANY -> includeCriteria.any { criterion ->
+            val reactions = recipeNeighborReactions(entry, criterion.neighborId)
+            reactions.any { it in criterion.includeReactions }
+        }
+        MultiNeighborCombinator.ALL -> includeCriteria.all { criterion ->
+            val reactions = recipeNeighborReactions(entry, criterion.neighborId)
+            reactions.any { it in criterion.includeReactions }
+        }
+    }
 }
 
 /** 合并基础菜谱、补充详情、各槽位候选食材、材料价/收益与库存可做份数后的只读展示条目。 */
@@ -308,11 +415,19 @@ fun filterAndSortRecipes(
         .split(Regex("\\s+"))
         .filter { it.isNotEmpty() }
 
+    val effectiveAppliances = filter.effectiveAppliances
+    val effectiveCategories = filter.effectiveCategories
+    val effectiveQualities = filter.effectiveQualities
+
     val filtered = entries.filter { entry ->
         val recipe = entry.recipe
-        if (filter.appliance != null && recipe.appliance != filter.appliance) return@filter false
-        if (filter.category != null && recipe.category != filter.category) return@filter false
-        if (filter.quality != null && recipe.quality != filter.quality) return@filter false
+        if (!effectiveAppliances.matches(recipe.appliance)) return@filter false
+        if (!effectiveCategories.matches(recipe.category)) return@filter false
+        if (!effectiveQualities.matches(recipe.quality)) return@filter false
+        if (!filter.tagSelection.isEmpty && !filter.tagSelection.matchesAny(recipe.tags)) return@filter false
+        if (filter.neighborGiftFilter.isActive && !matchesRecipeNeighborGiftFilter(entry, filter.neighborGiftFilter)) {
+            return@filter false
+        }
         if (filter.zeroRareOnly && !entry.zeroRareIngredients) return@filter false
         if (filter.craftableOnly && (entry.craftableDishes ?: 0) <= 0) return@filter false
         if (filter.stapleOnly && !isStapleRecipe(recipe)) return@filter false
